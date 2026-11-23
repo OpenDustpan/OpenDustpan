@@ -28,6 +28,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/firstadmin"
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -169,6 +170,25 @@ type faFixture struct {
 func newFAFixture(t *testing.T) faFixture {
 	t.Helper()
 
+	return newFAFixtureOf(t, func(*apiserver.Config, *sqlite.Store, *fakeLimiter) {})
+}
+
+// withFALocalUsers makes the handler of the fixture serve the local user
+// routes, with the limiter of the fixture as the password limiter.
+func withFALocalUsers(t *testing.T) func(*apiserver.Config, *sqlite.Store, *fakeLimiter) {
+	t.Helper()
+
+	return func(cfg *apiserver.Config, st *sqlite.Store, limiter *fakeLimiter) {
+		cfg.LocalUsers = newRouteLocalUsers(t, st)
+		cfg.SignIn.PasswordLimiter = limiter
+	}
+}
+
+// newFAFixtureOf is newFAFixture with tweak applied to the handler
+// configuration before the handler is made.
+func newFAFixtureOf(t *testing.T, tweak func(*apiserver.Config, *sqlite.Store, *fakeLimiter)) faFixture {
+	t.Helper()
+
 	path := filepath.Join(t.TempDir(), "dustpan.db")
 	st := openServerTemplateStore(t, path)
 	logs := &faLog{mu: sync.Mutex{}, buf: bytes.Buffer{}}
@@ -254,7 +274,7 @@ func newFAFixture(t *testing.T) faFixture {
 	spy := &faSpy{inner: svc, fail: nil, mu: sync.Mutex{}, offers: 0, redeems: 0}
 	limiter := &fakeLimiter{mu: sync.Mutex{}, failures: 0, refuse: false}
 
-	handler, err := newCheckedHandler(t, &apiserver.Config{
+	cfg := &apiserver.Config{
 		ProxyRules:       nil,
 		Cursors:          testCursors(t),
 		LocalUsers:       nil,
@@ -302,7 +322,11 @@ func newFAFixture(t *testing.T) faFixture {
 		StoreChecks:        nil,
 		Reach:              reach,
 		FirstAdministrator: spy,
-	})
+	}
+
+	tweak(cfg, st, limiter)
+
+	handler, err := newCheckedHandler(t, cfg)
 	if err != nil {
 		t.Fatalf("handler: %v", err)
 	}
@@ -1029,9 +1053,10 @@ func TestRedeemIgnoresFreshAuthEnabled(t *testing.T) {
 // as before: a stale sign-in is refused with mfa.fresh-step-required, and a
 // recent sign-in passes. The source of the route asks neither the policy nor
 // a gated freshness check, so a later owner decision moves the route
-// deliberately. The other steps that stay (the factor change and reset, the
-// enrollment code and the break-glass proof) are not in this package: their
-// tests are in the packages that hold them.
+// deliberately. The change of the own password (a factor change) with no
+// current password still needs a young sign-in. The other steps that stay
+// (the factor reset, the enrollment code and the break-glass proof) are not
+// in this package: their tests are in the packages that hold them.
 func TestStepsThatStayAreNotGated(t *testing.T) {
 	t.Parallel()
 
@@ -1058,16 +1083,41 @@ func TestStepsThatStayAreNotGated(t *testing.T) {
 		}
 	}
 
-	// The change of the own password is a factor change. Its young sign-in
-	// that replaces the current password does not ask the policy.
-	users, err := packageSources.ReadFile("localusers.go")
-	if err != nil {
-		t.Fatalf("read the source of the password route: %v", err)
+	// The change of the own password is a factor change. With the setting off,
+	// a change with no current password still needs a young sign-in.
+	users := newFAFixtureOf(t, withFALocalUsers(t))
+	users.localUser(t, faAlice, "alice")
+
+	body := `{"newPassword":"` + routeNewPassword + `"}`
+
+	staleChange := users.send(t, http.MethodPost, "/api/dustpan/v1/me/password", body,
+		asSession("alice").signedInAgo(48*time.Hour))
+	faWant(t, "password change of a stale sign-in with the setting off", staleChange, http.StatusForbidden,
+		errcode.LocalUserCurrentRequired)
+
+	freshChange := users.send(t, http.MethodPost, "/api/dustpan/v1/me/password", body, asSession("alice"))
+	faWant(t, "password change of a fresh sign-in with the setting off", freshChange, http.StatusNoContent, "")
+}
+
+// localUser stores a local user with no password for the person principalID.
+func (f faFixture) localUser(t *testing.T, principalID, userName string) {
+	t.Helper()
+
+	at := time.Date(2026, time.October, 13, 12, 0, 0, 0, time.UTC)
+	u := localuser.User{
+		CreatedAt: at, PasswordSetAt: time.Time{}, ID: "lus-" + userName, PrincipalID: principalID,
+		UserName: userName, CreatedBy: "seed", ChangeRequired: false, Demo: false,
+	}
+	e := audit.Entry{
+		At: at, Namespace: audit.ServerScope, Subject: "seed", IDPSubject: "", TokenID: "",
+		Action: "local-user.created", Object: "local-user:" + u.ID, Version: "", ValuePath: "", ValueCount: nil,
+		Changes: nil, SourceIP: "", UserAgent: "", Channel: audit.ChannelAPI, Kind: audit.KindChange,
+		Outcome: audit.OutcomeSuccess, RequestID: "", ObjectID: "", PrevHash: "", Hash: "", Sequence: 0,
+		FenceVersion: 0, Reason: "", PrincipalKind: "", JobID: "", Origin: nil,
 	}
 
-	if bytes.Contains(users, []byte("checkTokenFreshness")) ||
-		!bytes.Contains(users, []byte(`req.CurrentPassword == "" && h.checkSignInFreshness(r) == nil`)) {
-		t.Fatal("localusers.go: the password change must check the sign-in age with no policy")
+	if err := f.store.CreateUser(t.Context(), u, e); err != nil {
+		t.Fatalf("seed the local user %s: %v", userName, err)
 	}
 }
 
