@@ -147,7 +147,19 @@ func (s *Store) TOTP(ctx context.Context, personID string) (stepup.TOTP, error) 
 // activeTOTP reads the active factor of the person, or returns
 // stepup.ErrNotFound.
 func activeTOTP(ctx context.Context, q *db.Queries, personID string) (stepup.TOTP, error) {
-	row, err := q.TOTPFactorOfPerson(ctx, personID)
+	return factorFromRead(q.TOTPFactorOfPerson(ctx, personID))
+}
+
+// lockedTOTP is activeTOTP with a row lock (SELECT ... FOR UPDATE) that the
+// transaction holds to its end. A read that is followed by a write of the
+// same factor uses it, so that two transactions never read the same state.
+func lockedTOTP(ctx context.Context, q *db.Queries, personID string) (stepup.TOTP, error) {
+	return factorFromRead(q.TOTPFactorOfPersonForUpdate(ctx, personID))
+}
+
+// factorFromRead turns the result of a factor read into the factor or a
+// domain error.
+func factorFromRead(row db.MfaTotpFactor, err error) (stepup.TOTP, error) {
 	if errors.Is(err, pgx.ErrNoRows) {
 		return stepup.TOTP{}, stepup.ErrNotFound
 	}
@@ -190,10 +202,10 @@ func (s *Store) BeginTOTPAttempt(
 
 	var attempt stepup.Attempt
 
-	err := s.inAuditedTx(ctx, e, func(q *db.Queries) error {
+	err := s.inAuditedTxOf(ctx, &e, func(tx serverAuditTx) error {
 		var err error
 
-		attempt, err = beginAttempt(ctx, q, personID, at, lockout)
+		attempt, err = beginAttempt(ctx, tx, personID, at, lockout)
 
 		return err
 	})
@@ -208,9 +220,13 @@ func (s *Store) BeginTOTPAttempt(
 // one failure, sets the lock and the disable that the new count calls for, and
 // stores the reservation.
 func beginAttempt(
-	ctx context.Context, q *db.Queries, personID string, at time.Time, lockout audit.Entry,
+	ctx context.Context, tx serverAuditTx, personID string, at time.Time, lockout audit.Entry,
 ) (stepup.Attempt, error) {
-	f, err := activeTOTP(ctx, q, personID)
+	q := tx.q
+
+	// The row lock makes the read, the count and the lock one step for this
+	// factor, whatever the isolation level of the transaction is.
+	f, err := lockedTOTP(ctx, q, personID)
 	if err != nil {
 		return stepup.Attempt{}, err
 	}
@@ -235,7 +251,7 @@ func beginAttempt(
 
 	order := lockOrder{lockout: lockout, at: at, count: count}
 
-	if lockErr := setAttemptLock(ctx, q, f, &order); lockErr != nil {
+	if lockErr := setAttemptLock(ctx, tx, f, &order); lockErr != nil {
 		return stepup.Attempt{}, lockErr
 	}
 
@@ -304,7 +320,7 @@ type lockOrder struct {
 // setAttemptLock sets the lock when the count of o is a multiple of the lock
 // limit, and the disable when it reaches the upper limit. The attempt that
 // takes the count there still passes.
-func setAttemptLock(ctx context.Context, q *db.Queries, f stepup.TOTP, o *lockOrder) error {
+func setAttemptLock(ctx context.Context, tx serverAuditTx, f stepup.TOTP, o *lockOrder) error {
 	locks := o.count%stepup.TOTPLockLimit == 0
 	disables := o.count >= stepup.TOTPDisableLimit
 
@@ -318,7 +334,7 @@ func setAttemptLock(ctx context.Context, q *db.Queries, f stepup.TOTP, o *lockOr
 		until = codec.Millis(o.at.Add(stepup.TOTPLockDuration))
 	}
 
-	_, err := q.SetTOTPLock(ctx, db.SetTOTPLockParams{
+	_, err := tx.q.SetTOTPLock(ctx, db.SetTOTPLockParams{
 		LockedUntilMs: until,
 		Disabled:      disables,
 		ID:            f.ID,
@@ -329,7 +345,7 @@ func setAttemptLock(ctx context.Context, q *db.Queries, f stepup.TOTP, o *lockOr
 	}
 
 	if locks {
-		if _, appendErr := appendAuditEntry(ctx, q, o.lockout); appendErr != nil {
+		if _, appendErr := appendServerEntry(ctx, tx, o.lockout); appendErr != nil {
 			return fmt.Errorf("append the lockout entry: %w", appendErr)
 		}
 	}

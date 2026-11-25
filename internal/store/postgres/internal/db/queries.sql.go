@@ -26058,6 +26058,30 @@ func (q *Queries) TOTPFactorOfPerson(ctx context.Context, personID string) (MfaT
 	return i, err
 }
 
+const tOTPFactorOfPersonForUpdate = `-- name: TOTPFactorOfPersonForUpdate :one
+SELECT id, person_id, sealed, pending, pending_until_ms, last_step, failures, locked_until_ms, disabled
+FROM mfa_totp_factors WHERE person_id = $1 AND pending = FALSE FOR UPDATE
+`
+
+// Reads the active factor and holds its row lock until the transaction ends,
+// so that two attempts never read the same failure count.
+func (q *Queries) TOTPFactorOfPersonForUpdate(ctx context.Context, personID string) (MfaTotpFactor, error) {
+	row := q.db.QueryRow(ctx, tOTPFactorOfPersonForUpdate, personID)
+	var i MfaTotpFactor
+	err := row.Scan(
+		&i.ID,
+		&i.PersonID,
+		&i.Sealed,
+		&i.Pending,
+		&i.PendingUntilMs,
+		&i.LastStep,
+		&i.Failures,
+		&i.LockedUntilMs,
+		&i.Disabled,
+	)
+	return i, err
+}
+
 const takeBlobDeleteLease = `-- name: TakeBlobDeleteLease :one
 WITH running AS (
     SELECT kind, id

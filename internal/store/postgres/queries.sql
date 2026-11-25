@@ -7026,3 +7026,9 @@ FROM mfa_totp_attempts WHERE id = $1;
 -- name: TOTPFactorOfPerson :one
 SELECT id, person_id, sealed, pending, pending_until_ms, last_step, failures, locked_until_ms, disabled
 FROM mfa_totp_factors WHERE person_id = $1 AND pending = FALSE;
+
+-- name: TOTPFactorOfPersonForUpdate :one
+-- Reads the active factor and holds its row lock until the transaction ends,
+-- so that two attempts never read the same failure count.
+SELECT id, person_id, sealed, pending, pending_until_ms, last_step, failures, locked_until_ms, disabled
+FROM mfa_totp_factors WHERE person_id = $1 AND pending = FALSE FOR UPDATE;
