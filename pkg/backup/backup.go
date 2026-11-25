@@ -87,6 +87,10 @@ const (
 	TableJobTokens            = "job_tokens"
 	TableLocalUserResets      = "local_user_resets"
 	TablePasskeyChallenges    = "passkey_challenges"
+	TableMFAPendingSignIns    = "mfa_pending_sign_ins"
+	TableMFARecoveryCodes     = "mfa_recovery_codes"
+	TableMFATOTPFactors       = "mfa_totp_factors"
+	TableMFATOTPAttempts      = "mfa_totp_attempts"
 	// TableProfileOpenSessions holds the open sessions of profiles: each row
 	// holds a result that is sealed with the data key of a profile and that
 	// ends within hours. A backup leaves it out and a restore empties it.

@@ -148,6 +148,11 @@ var caseNames = []string{
 	"a good code sets the failure count to 0",
 	"an accept after a reset or a new active factor fails with ErrNotFound",
 	"a reset deletes the active and the pending factor, revokes the TOTP credentials and appends one entry",
+	signInStepHigherName,
+	signInStepEqualName,
+	signInStepInactiveName,
+	signInStepCountName,
+	signInStepRaceName,
 	// ResetStore.
 	"a factor reset deletes each key and both TOTP factors, revokes each credential, voids each open or accepted challenge and appends exactly one entry",
 	"an accepted challenge does not complete after a factor reset",
@@ -174,6 +179,12 @@ func Run(t *testing.T, newStore Factory) {
 
 			if newStore == nil {
 				t.Fatal("stepuptest.Run needs a store factory")
+			}
+
+			if _, ok := signInCheckFor(name); ok {
+				CheckSignInCase(t.Context(), newStore(t), name, t.Errorf)
+
+				return
 			}
 
 			t.Skip("no adapter implements the stepup ports yet")

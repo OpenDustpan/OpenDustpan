@@ -6910,3 +6910,119 @@ UPDATE unmanaged_targets SET pool_id = sqlc.arg(pool_id), scopes_json = sqlc.arg
     command_json = sqlc.arg(command_json), every_ms = sqlc.arg(every_ms), timeout_ms = sqlc.arg(timeout_ms),
     enabled = sqlc.arg(enabled)
 WHERE namespace_id = sqlc.arg(namespace_id) AND name = sqlc.arg(name);
+
+-- name: AcceptTOTPSignInStep :execrows
+-- Sets the last step of the active factor to step, when step is higher than
+-- the stored step. It touches no failure and no lock column.
+UPDATE mfa_totp_factors SET last_step = sqlc.arg('step')::bigint
+WHERE id = sqlc.arg('id') AND person_id = sqlc.arg('person_id') AND pending = FALSE AND last_step < sqlc.arg('step')::bigint;
+
+-- name: AcceptTOTPStep :execrows
+-- Sets the last step of the active factor to step, when step is higher than
+-- the stored step. It also sets the failures to 0 and ends the lock and the
+-- disable. A factor that is not the active factor of the person gets no row.
+UPDATE mfa_totp_factors SET last_step = sqlc.arg('step')::bigint, failures = 0, locked_until_ms = 0, disabled = FALSE
+WHERE id = sqlc.arg('id') AND person_id = sqlc.arg('person_id') AND pending = FALSE AND last_step < sqlc.arg('step')::bigint;
+
+-- name: ConfirmTOTPFactor :execrows
+-- Makes the pending factor active, when its wait has not ended at at_ms.
+UPDATE mfa_totp_factors SET pending = FALSE, pending_until_ms = 0
+WHERE id = sqlc.arg('id') AND person_id = sqlc.arg('person_id') AND pending = TRUE AND pending_until_ms > sqlc.arg('at_ms')::bigint;
+
+-- name: ConsumeTOTPAttempt :execrows
+-- Marks a reservation consumed, when it is not consumed yet and has not
+-- expired at at_ms.
+UPDATE mfa_totp_attempts SET consumed_at_ms = sqlc.arg('at_ms')::bigint
+WHERE id = sqlc.arg('id') AND consumed_at_ms IS NULL AND expires_at_ms > sqlc.arg('at_ms')::bigint;
+
+-- name: CountPendingSignInFailure :one
+-- Adds one wrong factor to a live pending sign-in that has fewer than
+-- max_failures failures, and answers the count after the add. A void or an
+-- expired sign-in gets no row.
+UPDATE mfa_pending_sign_ins SET failures = failures + 1
+WHERE digest = sqlc.arg('digest') AND expires_at_ms > sqlc.arg('at_ms')::bigint AND failures < sqlc.arg('max_failures')::bigint
+RETURNING failures;
+
+-- name: CountRecoveryCodes :one
+SELECT COUNT(*) FROM mfa_recovery_codes WHERE person_id = $1;
+
+-- name: CountTOTPFailure :one
+-- Adds one wrong code to the active factor id of the person, when it is not
+-- disabled, not locked at at_ms and has fewer than max_failures failures, and
+-- answers the count after the add. A factor that gets no row is not counted:
+-- the caller reads the factor to tell the case.
+UPDATE mfa_totp_factors SET failures = failures + 1
+WHERE id = sqlc.arg('id') AND person_id = sqlc.arg('person_id') AND pending = FALSE AND disabled = FALSE
+  AND locked_until_ms <= sqlc.arg('at_ms')::bigint AND failures < sqlc.arg('max_failures')::bigint
+RETURNING failures;
+
+-- name: CreatePendingSignIn :execrows
+INSERT INTO mfa_pending_sign_ins (digest, id, person_id, method, enrolls_only, source_ip, user_agent, failures,
+                                  first_at_ms, created_at_ms, expires_at_ms)
+VALUES (sqlc.arg('digest'), sqlc.arg('id'), sqlc.arg('person_id'), sqlc.arg('method'), sqlc.arg('enrolls_only'),
+        sqlc.arg('source_ip'), sqlc.arg('user_agent'), sqlc.arg('failures')::integer, sqlc.arg('first_at_ms'),
+        sqlc.arg('created_at_ms'), sqlc.arg('expires_at_ms'))
+ON CONFLICT (digest) DO NOTHING;
+
+-- name: DeleteExpiredPendingSignIns :execrows
+DELETE FROM mfa_pending_sign_ins WHERE expires_at_ms <= $1;
+
+-- name: DeleteOtherTOTPFactorsOfPerson :execrows
+-- Deletes every factor of the person except the factor id, so that a confirmed
+-- factor is the only one left.
+DELETE FROM mfa_totp_factors WHERE person_id = sqlc.arg('person_id') AND id <> sqlc.arg('id');
+
+-- name: DeletePendingSignIn :execrows
+DELETE FROM mfa_pending_sign_ins WHERE digest = $1;
+
+-- name: DeletePendingTOTPFactorsOfPerson :execrows
+-- Deletes the pending factors of the person. The active factor stays.
+DELETE FROM mfa_totp_factors WHERE person_id = $1 AND pending = TRUE;
+
+-- name: DeleteRecoveryCode :execrows
+DELETE FROM mfa_recovery_codes WHERE person_id = sqlc.arg('person_id') AND digest = sqlc.arg('digest');
+
+-- name: DeleteRecoveryCodesOfPerson :execrows
+DELETE FROM mfa_recovery_codes WHERE person_id = $1;
+
+-- name: DeleteTOTPFactorsOfPerson :execrows
+-- Deletes the active and the pending factors of the person.
+DELETE FROM mfa_totp_factors WHERE person_id = $1;
+
+-- name: EnrollTOTPFactor :execrows
+INSERT INTO mfa_totp_factors (id, person_id, sealed, pending, pending_until_ms)
+VALUES ($1, $2, $3, TRUE, $4);
+
+-- name: InsertRecoveryCode :exec
+INSERT INTO mfa_recovery_codes (person_id, digest) VALUES ($1, $2);
+
+-- name: InsertTOTPAttempt :execrows
+-- Stores the reservation of one TOTP attempt. It starts not consumed.
+INSERT INTO mfa_totp_attempts (id, person_id, totp_id, count, at_ms, expires_at_ms)
+VALUES ($1, $2, $3, $4, $5, $6);
+
+-- name: PendingSignInByDigest :one
+-- A sign-in whose wait has ended at at_ms gets no row. The caller checks the
+-- failures for a void sign-in.
+SELECT id, person_id, method, enrolls_only, source_ip, user_agent, failures, first_at_ms, created_at_ms, expires_at_ms
+FROM mfa_pending_sign_ins WHERE digest = sqlc.arg('digest') AND expires_at_ms > sqlc.arg('at_ms')::bigint;
+
+-- name: PendingTOTPFactorByID :one
+-- The end of the wait of a pending factor, so that the caller can tell a
+-- factor whose wait ended from a factor that does not exist.
+SELECT pending_until_ms FROM mfa_totp_factors
+WHERE id = sqlc.arg('id') AND person_id = sqlc.arg('person_id') AND pending = TRUE;
+
+-- name: SetTOTPLock :execrows
+-- Sets the end of the lock and the disable of the active factor id of the
+-- person.
+UPDATE mfa_totp_factors SET locked_until_ms = sqlc.arg('locked_until_ms')::bigint, disabled = sqlc.arg('disabled')::boolean
+WHERE id = sqlc.arg('id') AND person_id = sqlc.arg('person_id') AND pending = FALSE;
+
+-- name: TOTPAttemptByID :one
+SELECT id, person_id, totp_id, count, at_ms, expires_at_ms, consumed_at_ms
+FROM mfa_totp_attempts WHERE id = $1;
+
+-- name: TOTPFactorOfPerson :one
+SELECT id, person_id, sealed, pending, pending_until_ms, last_step, failures, locked_until_ms, disabled
+FROM mfa_totp_factors WHERE person_id = $1 AND pending = FALSE;
