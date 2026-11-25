@@ -660,6 +660,18 @@ type TOTP struct {
 // is older than this is not a live attempt.
 const ReservationTTL = 5 * time.Minute
 
+// Limits of the wrong codes in a row on the step-up of one TOTP factor.
+const (
+	// TOTPLockLimit is the count of wrong codes in a row that locks the
+	// factor for TOTPLockDuration. Each multiple of it locks again.
+	TOTPLockLimit = 10
+	// TOTPLockDuration is how long a lock lasts.
+	TOTPLockDuration = 15 * time.Minute
+	// TOTPDisableLimit is the count of wrong codes in a row that disables
+	// the factor until the person enrolls again.
+	TOTPDisableLimit = 100
+)
+
 // Attempt is one reserved TOTP attempt. BeginTOTPAttempt counts it as a
 // failure and records the reservation in the store, and AcceptStep consumes
 // the reservation and cancels that count for a good code. A value that the
@@ -684,10 +696,10 @@ type TOTPStore interface {
 	// factor that is not pending or has an empty field.
 	EnrollTOTP(ctx context.Context, f TOTP, e audit.Entry) error
 	// ConfirmTOTP makes the pending factor id active at the time at:
-	// it deletes the earlier active factor, revokes each credential that
-	// the earlier factor made and appends e, in one transaction. It
-	// returns ErrNotFound for no pending factor with that id, and ErrExpired
-	// after its PendingUntil.
+	// it deletes the earlier active factor and appends e, in one
+	// transaction. The store keeps no step-up credential yet, so it revokes
+	// none. It returns ErrNotFound for no pending factor with that id, and
+	// ErrExpired after its PendingUntil.
 	ConfirmTOTP(ctx context.Context, personID, id string, at time.Time, e audit.Entry) error
 	// TOTP returns the active factor of the person personID, or
 	// ErrNotFound.
@@ -733,8 +745,9 @@ type TOTPStore interface {
 	// step. It touches no step-up counter: it takes no attempt, and it does not
 	// change the failures, the lock or the disable.
 	AcceptSignInStep(ctx context.Context, personID, id string, step int64) error
-	// ResetTOTP deletes the active and the pending factor, revokes each
-	// credential that TOTP made and appends e, in one transaction.
+	// ResetTOTP deletes the active and the pending factor and appends e, in
+	// one transaction. The store keeps no step-up credential yet, so it
+	// revokes none.
 	ResetTOTP(ctx context.Context, personID string, e audit.Entry) error
 }
 

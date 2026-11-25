@@ -15,104 +15,77 @@ import (
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
-// faults names the rules that a fake store breaks. The zero value breaks
-// none.
-type faults struct {
+// fault names a rule that a fake store breaks.
+type fault int
+
+const (
 	// replaceKeepsOld keeps the earlier set of codes at a replace.
-	replaceKeepsOld bool
+	replaceKeepsOld fault = iota + 1
 	// replaceAnyCount accepts a set of any count.
-	replaceAnyCount bool
+	replaceAnyCount
 	// useKeepsCode does not delete a code that a use took.
-	useKeepsCode bool
+	useKeepsCode
 	// useAnyPerson finds a code of another person.
-	useAnyPerson bool
+	useAnyPerson
 	// pendingNeverExpires reads a pending sign-in after its expiry.
-	pendingNeverExpires bool
+	pendingNeverExpires
 	// failNeverVoid counts failures and never makes the sign-in void.
-	failNeverVoid bool
-	// failVoidCounts counts a failure of a void sign-in.
-	failVoidCounts bool
+	failNeverVoid
 	// completeKeepsPending keeps the pending sign-in after a complete.
-	completeKeepsPending bool
+	completeKeepsPending
 	// completeOtherPerson makes the session of another person.
-	completeOtherPerson bool
+	completeOtherPerson
 	// completeNoEntry appends no entry at a complete.
-	completeNoEntry bool
+	completeNoEntry
 	// completeVoid completes a void pending sign-in.
-	completeVoid bool
+	completeVoid
 	// completeDropsOnError deletes the pending sign-in before the session
 	// write, so that a failed write loses it.
-	completeDropsOnError bool
+	completeDropsOnError
 	// pruneAll deletes each pending sign-in at a prune.
-	pruneAll bool
+	pruneAll
 	// anyScope accepts an entry of another scope.
-	anyScope bool
+	anyScope
 	// racy runs a check and its write in two critical sections.
-	racy bool
-}
-
-type pendingRow struct {
-	p mfa.Pending
-}
+	racy
+)
 
 // fakeStore is an in-memory store of the ports of the suite.
 type fakeStore struct {
 	mfatest.Store
 
 	codes    map[string]map[mfa.Digest]bool
-	pending  map[mfa.Digest]*pendingRow
+	pending  map[mfa.Digest]*mfa.Pending
 	sessions map[string]session.Session
 	digests  map[session.Digest]string
-	people   map[string]bool
 	disabled map[string]bool
+	faults   map[fault]bool
 	log      []audit.Entry
-	f        faults
 	mu       sync.Mutex
 }
 
-func newFakeStore(f faults) *fakeStore {
+// newFakeStore returns a store that breaks the rules of faults, and no
+// other.
+func newFakeStore(faults ...fault) *fakeStore {
+	broken := make(map[fault]bool, len(faults))
+	for _, f := range faults {
+		broken[f] = true
+	}
+
 	return &fakeStore{
 		Store:    nil,
 		codes:    map[string]map[mfa.Digest]bool{},
-		pending:  map[mfa.Digest]*pendingRow{},
+		pending:  map[mfa.Digest]*mfa.Pending{},
 		sessions: map[string]session.Session{},
 		digests:  map[session.Digest]string{},
-		people:   map[string]bool{},
 		disabled: map[string]bool{},
+		faults:   broken,
 		log:      nil,
-		f:        f,
 		mu:       sync.Mutex{},
 	}
 }
 
-// key returns the key of a record of a secret: the digest.
-func (s *fakeStore) key(d mfa.Digest) mfa.Digest {
-	return d
-}
-
-// checkEntry returns the error of an entry that the log refuses.
-func (s *fakeStore) checkEntry(e audit.Entry) error {
-	if s.f.anyScope {
-		return nil
-	}
-
-	if err := e.Validate(); err != nil {
-		return err
-	}
-
-	if e.Namespace != audit.ServerScope {
-		return audit.ErrInvalidEntry
-	}
-
-	return nil
-}
-
-func (s *fakeStore) CreatePrincipal(_ context.Context, p principal.Principal, _ audit.Entry) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	s.people[p.ID] = true
-
+func (s *fakeStore) CreatePrincipal(_ context.Context, _ principal.Principal, _ audit.Entry) error {
 	return nil
 }
 
@@ -149,13 +122,13 @@ func (s *fakeStore) ReplaceRecoveryCodes(_ context.Context, personID string, ds 
 		return err
 	}
 
-	if !s.f.replaceAnyCount {
-		seen := map[mfa.Digest]bool{}
+	if !s.faults[replaceAnyCount] {
+		distinct := map[mfa.Digest]bool{}
 		for _, d := range ds {
-			seen[d] = true
+			distinct[d] = true
 		}
 
-		if len(ds) != mfa.RecoveryCodeCount || len(seen) != len(ds) {
+		if len(ds) != mfa.RecoveryCodeCount || len(distinct) != len(ds) {
 			return mfa.ErrInvalid
 		}
 	}
@@ -164,15 +137,12 @@ func (s *fakeStore) ReplaceRecoveryCodes(_ context.Context, personID string, ds 
 	defer s.mu.Unlock()
 
 	set := map[mfa.Digest]bool{}
-	if s.f.replaceKeepsOld {
+	if s.faults[replaceKeepsOld] && s.codes[personID] != nil {
 		set = s.codes[personID]
-		if set == nil {
-			set = map[mfa.Digest]bool{}
-		}
 	}
 
 	for _, d := range ds {
-		set[s.key(d)] = true
+		set[d] = true
 	}
 
 	s.codes[personID] = set
@@ -181,30 +151,13 @@ func (s *fakeStore) ReplaceRecoveryCodes(_ context.Context, personID string, ds 
 	return nil
 }
 
-func (s *fakeStore) UseRecoveryCode(_ context.Context, personID string, d mfa.Digest, e audit.Entry) (int, error) {
+func (s *fakeStore) UseRecoveryCode(ctx context.Context, personID string, d mfa.Digest, e audit.Entry) (int, error) {
 	if err := s.checkEntry(e); err != nil {
 		return 0, err
 	}
 
-	if s.f.racy {
-		s.mu.Lock()
-		found := s.codes[personID][s.key(d)]
-		s.mu.Unlock()
-
-		time.Sleep(time.Millisecond)
-
-		if !found {
-			return 0, mfa.ErrNotFound
-		}
-
-		// The write runs with no second check: two calls pass the first.
-		s.mu.Lock()
-		defer s.mu.Unlock()
-
-		delete(s.codes[personID], s.key(d))
-		s.log = append(s.log, e)
-
-		return len(s.codes[personID]), nil
+	if s.faults[racy] {
+		return s.useApart(ctx, personID, d, e)
 	}
 
 	s.mu.Lock()
@@ -212,20 +165,20 @@ func (s *fakeStore) UseRecoveryCode(_ context.Context, personID string, d mfa.Di
 
 	owner := personID
 
-	if s.f.useAnyPerson {
+	if s.faults[useAnyPerson] {
 		for p, set := range s.codes {
-			if set[s.key(d)] {
+			if set[d] {
 				owner = p
 			}
 		}
 	}
 
-	if !s.codes[owner][s.key(d)] {
+	if !s.codes[owner][d] {
 		return 0, mfa.ErrNotFound
 	}
 
-	if !s.f.useKeepsCode {
-		delete(s.codes[owner], s.key(d))
+	if !s.faults[useKeepsCode] {
+		delete(s.codes[owner], d)
 	}
 
 	s.log = append(s.log, e)
@@ -248,28 +201,13 @@ func (s *fakeStore) CreatePending(_ context.Context, p mfa.Pending, d mfa.Digest
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.pending[s.key(d)] != nil {
+	if s.pending[d] != nil {
 		return mfa.ErrAlreadyExists
 	}
 
-	s.pending[s.key(d)] = &pendingRow{p: p}
+	s.pending[d] = &p
 
 	return nil
-}
-
-// live returns the pending sign-in d, with the errors of PendingByDigest.
-// The caller holds the lock.
-func (s *fakeStore) live(d mfa.Digest, at time.Time) (*pendingRow, error) {
-	row := s.pending[s.key(d)]
-	if row == nil || (!s.f.pendingNeverExpires && !at.Before(row.p.ExpiresAt)) {
-		return nil, mfa.ErrNotFound
-	}
-
-	if row.p.Failures >= mfa.PendingMaxFailures {
-		return row, mfa.ErrVoid
-	}
-
-	return row, nil
 }
 
 func (s *fakeStore) PendingByDigest(_ context.Context, d mfa.Digest, at time.Time) (mfa.Pending, error) {
@@ -281,28 +219,12 @@ func (s *fakeStore) PendingByDigest(_ context.Context, d mfa.Digest, at time.Tim
 		return mfa.Pending{}, err
 	}
 
-	return row.p, nil
+	return *row, nil
 }
 
-func (s *fakeStore) FailPending(_ context.Context, d mfa.Digest, at time.Time) (int, error) {
-	if s.f.racy {
-		s.mu.Lock()
-		_, err := s.live(d, at)
-		s.mu.Unlock()
-
-		time.Sleep(time.Millisecond)
-
-		if err != nil {
-			return 0, err
-		}
-
-		// The write runs with no second check: many calls pass the first.
-		s.mu.Lock()
-		defer s.mu.Unlock()
-
-		s.pending[s.key(d)].p.Failures++
-
-		return s.pending[s.key(d)].p.Failures, nil
+func (s *fakeStore) FailPending(ctx context.Context, d mfa.Digest, at time.Time) (int, error) {
+	if s.faults[racy] {
+		return s.failApart(ctx, d, at)
 	}
 
 	s.mu.Lock()
@@ -310,31 +232,22 @@ func (s *fakeStore) FailPending(_ context.Context, d mfa.Digest, at time.Time) (
 
 	row, err := s.live(d, at)
 	if err != nil {
-		if row != nil && s.f.failVoidCounts {
-			row.p.Failures++
-		}
-
 		return 0, err
 	}
 
-	row.p.Failures++
+	row.Failures++
 
-	if s.f.failNeverVoid && row.p.Failures >= mfa.PendingMaxFailures {
-		row.p.Failures = mfa.PendingMaxFailures - 1
+	if s.faults[failNeverVoid] && row.Failures >= mfa.PendingMaxFailures {
+		row.Failures = mfa.PendingMaxFailures - 1
 	}
 
-	return row.p.Failures, nil
+	return row.Failures, nil
 }
 
 func (s *fakeStore) CompletePending(
-	_ context.Context,
-	d mfa.Digest,
-	at time.Time,
-	ss session.Session,
-	sd session.Digest,
-	e audit.Entry,
+	_ context.Context, d mfa.Digest, at time.Time, c mfa.Completion,
 ) (mfa.Pending, error) {
-	if err := s.checkEntry(e); err != nil {
+	if err := s.checkEntry(c.Entry()); err != nil {
 		return mfa.Pending{}, err
 	}
 
@@ -342,55 +255,32 @@ func (s *fakeStore) CompletePending(
 	defer s.mu.Unlock()
 
 	row, err := s.live(d, at)
-	if err != nil && !(errors.Is(err, mfa.ErrVoid) && s.f.completeVoid) {
+	if err != nil && (!errors.Is(err, mfa.ErrVoid) || !s.faults[completeVoid]) {
 		return mfa.Pending{}, err
 	}
 
-	if s.f.completeDropsOnError {
-		delete(s.pending, s.key(d))
+	p := *row
+
+	if s.faults[completeDropsOnError] {
+		delete(s.pending, d)
 	}
 
-	if err := s.checkSession(row.p, ss, sd); err != nil {
-		return mfa.Pending{}, err
+	if refused := s.checkSession(p, c); refused != nil {
+		return mfa.Pending{}, refused
 	}
 
-	s.sessions[ss.ID] = ss
-	s.digests[sd] = ss.ID
+	s.sessions[c.Session().ID] = c.Session()
+	s.digests[c.Digest()] = c.Session().ID
 
-	if !s.f.completeKeepsPending {
-		delete(s.pending, s.key(d))
+	if !s.faults[completeKeepsPending] {
+		delete(s.pending, d)
 	}
 
-	if !s.f.completeNoEntry {
-		s.log = append(s.log, e)
+	if !s.faults[completeNoEntry] {
+		s.log = append(s.log, c.Entry())
 	}
 
-	return row.p, nil
-}
-
-// checkSession returns the error of a session that CreateSession refuses.
-func (s *fakeStore) checkSession(p mfa.Pending, ss session.Session, sd session.Digest) error {
-	if ss.PrincipalID != p.PersonID && !s.f.completeOtherPerson {
-		return mfa.ErrInvalid
-	}
-
-	if err := ss.Validate(); err != nil {
-		return err
-	}
-
-	if _, taken := s.sessions[ss.ID]; taken {
-		return session.ErrAlreadyExists
-	}
-
-	if _, taken := s.digests[sd]; taken {
-		return session.ErrAlreadyExists
-	}
-
-	if s.disabled[ss.PrincipalID] {
-		return session.ErrPrincipalDisabled
-	}
-
-	return nil
+	return p, nil
 }
 
 func (s *fakeStore) PrunePending(_ context.Context, at time.Time) (int64, error) {
@@ -400,7 +290,7 @@ func (s *fakeStore) PrunePending(_ context.Context, at time.Time) (int64, error)
 	var n int64
 
 	for d, row := range s.pending {
-		if s.f.pruneAll || !at.Before(row.p.ExpiresAt) {
+		if s.faults[pruneAll] || !at.Before(row.ExpiresAt) {
 			delete(s.pending, d)
 
 			n++
@@ -445,5 +335,124 @@ func (s *fakeStore) GetSessionByDigest(_ context.Context, d session.Digest) (ses
 		return session.Match{}, session.ErrNotFound
 	}
 
-	return session.Match{Session: s.sessions[id]}, nil
+	var m session.Match
+
+	m.Session = s.sessions[id]
+	m.Digest = d
+
+	return m, nil
+}
+
+// checkEntry returns the error of an entry that the log refuses.
+func (s *fakeStore) checkEntry(e audit.Entry) error {
+	if s.faults[anyScope] {
+		return nil
+	}
+
+	if err := e.Validate(); err != nil {
+		return err
+	}
+
+	if e.Namespace != audit.ServerScope {
+		return audit.ErrInvalidEntry
+	}
+
+	return nil
+}
+
+// live returns the pending sign-in d, with the errors of PendingByDigest.
+// The caller holds the lock. A void sign-in comes back with ErrVoid.
+func (s *fakeStore) live(d mfa.Digest, at time.Time) (*mfa.Pending, error) {
+	row := s.pending[d]
+	if row == nil || (!s.faults[pendingNeverExpires] && !at.Before(row.ExpiresAt)) {
+		return nil, mfa.ErrNotFound
+	}
+
+	if row.Failures >= mfa.PendingMaxFailures {
+		return row, mfa.ErrVoid
+	}
+
+	return row, nil
+}
+
+// useApart is a use of a code that checks in one critical section and writes
+// in another: two calls pass the check.
+func (s *fakeStore) useApart(ctx context.Context, personID string, d mfa.Digest, e audit.Entry) (int, error) {
+	s.mu.Lock()
+	found := s.codes[personID][d]
+	s.mu.Unlock()
+
+	pause(ctx)
+
+	if !found {
+		return 0, mfa.ErrNotFound
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	delete(s.codes[personID], d)
+	s.log = append(s.log, e)
+
+	return len(s.codes[personID]), nil
+}
+
+// failApart is a failure that checks in one critical section and counts in
+// another: many calls pass the check.
+func (s *fakeStore) failApart(ctx context.Context, d mfa.Digest, at time.Time) (int, error) {
+	s.mu.Lock()
+	_, err := s.live(d, at)
+	s.mu.Unlock()
+
+	pause(ctx)
+
+	if err != nil {
+		return 0, err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.pending[d].Failures++
+
+	return s.pending[d].Failures, nil
+}
+
+// checkSession returns the error of a session that CreateSession refuses.
+func (s *fakeStore) checkSession(p mfa.Pending, c mfa.Completion) error {
+	ss := c.Session()
+
+	if ss.PrincipalID != p.PersonID && !s.faults[completeOtherPerson] {
+		return mfa.ErrInvalid
+	}
+
+	if err := ss.Validate(); err != nil {
+		return err
+	}
+
+	if _, taken := s.sessions[ss.ID]; taken {
+		return session.ErrAlreadyExists
+	}
+
+	if _, taken := s.digests[c.Digest()]; taken {
+		return session.ErrAlreadyExists
+	}
+
+	if s.disabled[ss.PrincipalID] {
+		return session.ErrPrincipalDisabled
+	}
+
+	return nil
+}
+
+// pause waits one millisecond, so that a second call can pass a check that
+// the first call passed.
+func pause(ctx context.Context) {
+	timer := time.NewTimer(time.Millisecond)
+	defer timer.Stop()
+
+	select {
+	case <-timer.C:
+	case <-ctx.Done():
+	}
 }

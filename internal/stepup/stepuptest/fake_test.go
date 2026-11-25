@@ -1,0 +1,471 @@
+package stepuptest_test
+
+import (
+	"context"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"opendustpan.org/opendustpan/internal/stepup"
+	"opendustpan.org/opendustpan/internal/stepup/stepuptest"
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/principal"
+)
+
+// fault names a rule that the fake store breaks.
+type fault int
+
+const (
+	// signInCountsFailure counts a failure when a sign-in step is not higher.
+	signInCountsFailure fault = iota + 1
+	// signInRacy checks a sign-in step and stores it in two critical sections.
+	signInRacy
+	// acceptKeepsReservation does not consume a reservation.
+	acceptKeepsReservation
+	// acceptSkipsRecord does not compare a reservation with its record.
+	acceptSkipsRecord
+	// acceptIgnoresExpiry accepts a reservation after its expiry.
+	acceptIgnoresExpiry
+	// acceptKeepsFailures keeps the failure count after a good code.
+	acceptKeepsFailures
+	// acceptRacy consumes a reservation in a second critical section.
+	acceptRacy
+	// beginNeverLocks sets no lock.
+	beginNeverLocks
+	// beginNeverDisables sets no disable.
+	beginNeverDisables
+	// beginCountsWhenLocked counts an attempt that the lock refuses.
+	beginCountsWhenLocked
+	// beginRacy checks the lock and counts in two critical sections.
+	beginRacy
+	// confirmKeepsEarlier keeps the earlier factor at a confirm.
+	confirmKeepsEarlier
+	// confirmIgnoresExpiry confirms a pending factor after its wait.
+	confirmIgnoresExpiry
+	// enrollAcceptsAnything checks no field of a factor.
+	enrollAcceptsAnything
+	// resetKeepsPending keeps the pending factor at a reset.
+	resetKeepsPending
+	// resetKeepsReservations keeps the reservations of a factor that a reset
+	// or a confirm deleted.
+	resetKeepsReservations
+)
+
+// attemptRow is the record of one reservation.
+type attemptRow struct {
+	a        stepup.Attempt
+	consumed bool
+}
+
+// fakeStore is an in-memory TOTP store.
+type fakeStore struct {
+	stepuptest.TOTPStore
+
+	factors  map[string]*stepup.TOTP
+	attempts map[string]*attemptRow
+	faults   map[fault]bool
+	log      []audit.Entry
+	seq      int
+	mu       sync.Mutex
+}
+
+// newFakeStore returns a store that breaks the rules of faults, and no other.
+func newFakeStore(faults ...fault) *fakeStore {
+	broken := make(map[fault]bool, len(faults))
+	for _, f := range faults {
+		broken[f] = true
+	}
+
+	return &fakeStore{
+		TOTPStore: nil,
+		factors:   map[string]*stepup.TOTP{},
+		attempts:  map[string]*attemptRow{},
+		faults:    broken,
+		log:       nil,
+		seq:       0,
+		mu:        sync.Mutex{},
+	}
+}
+
+func (s *fakeStore) CreatePrincipal(_ context.Context, _ principal.Principal, _ audit.Entry) error {
+	return nil
+}
+
+func (s *fakeStore) Append(_ context.Context, _ namespace.Fence, e audit.Entry) (audit.Entry, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.log = append(s.log, e)
+
+	return e, nil
+}
+
+func (s *fakeStore) List(_ context.Context, _ namespace.Name, _ audit.Page) (audit.Listing, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	out := slices.Clone(s.log)
+	slices.Reverse(out)
+
+	return audit.Listing{Entries: out, More: false}, nil
+}
+
+func (s *fakeStore) EnrollTOTP(_ context.Context, f stepup.TOTP, e audit.Entry) error {
+	if !s.faults[enrollAcceptsAnything] &&
+		(!f.Pending || !strings.HasPrefix(f.ID, "tot-") || f.PersonID == "" || len(f.Sealed) == 0) {
+		return stepup.ErrInvalid
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for id, old := range s.factors {
+		if old.PersonID == f.PersonID && old.Pending {
+			delete(s.factors, id)
+		}
+	}
+
+	f.Sealed = slices.Clone(f.Sealed)
+	s.factors[f.ID] = &f
+	s.log = append(s.log, e)
+
+	return nil
+}
+
+func (s *fakeStore) ConfirmTOTP(_ context.Context, personID, id string, at time.Time, e audit.Entry) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	f := s.factors[id]
+	if f == nil || f.PersonID != personID || !f.Pending {
+		return stepup.ErrNotFound
+	}
+
+	if !s.faults[confirmIgnoresExpiry] && !at.Before(f.PendingUntil) {
+		return stepup.ErrExpired
+	}
+
+	if !s.faults[confirmKeepsEarlier] {
+		s.deleteOthers(personID, id)
+	}
+
+	f.Pending = false
+	f.PendingUntil = time.Time{}
+	s.log = append(s.log, e)
+
+	return nil
+}
+
+func (s *fakeStore) TOTP(_ context.Context, personID string) (stepup.TOTP, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	f := s.active(personID)
+	if f == nil {
+		return stepup.TOTP{}, stepup.ErrNotFound
+	}
+
+	return *f, nil
+}
+
+func (s *fakeStore) BeginTOTPAttempt(
+	ctx context.Context, personID string, at time.Time, e, lockout audit.Entry,
+) (stepup.Attempt, error) {
+	if s.faults[beginRacy] {
+		return s.beginApart(ctx, personID, at, e, lockout)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	f := s.active(personID)
+	if f == nil {
+		return stepup.Attempt{}, stepup.ErrNotFound
+	}
+
+	if err := s.refusal(f, at); err != nil {
+		if s.faults[beginCountsWhenLocked] {
+			f.Failures++
+		}
+
+		return stepup.Attempt{}, err
+	}
+
+	return s.count(f, at, e, lockout), nil
+}
+
+func (s *fakeStore) AcceptStep(ctx context.Context, a stepup.Attempt, step int64, at time.Time) error {
+	if s.faults[acceptRacy] {
+		return s.acceptApart(ctx, a, step, at)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	row, err := s.reservation(a, at)
+	if err != nil {
+		return err
+	}
+
+	if !s.faults[acceptKeepsReservation] {
+		row.consumed = true
+	}
+
+	return s.setStep(s.factors[a.TOTPID], step)
+}
+
+func (s *fakeStore) AcceptSignInStep(ctx context.Context, personID, id string, step int64) error {
+	if s.faults[signInRacy] {
+		s.mu.Lock()
+		f := s.active(personID)
+		stale := f != nil && f.ID == id && step > f.LastStep
+		s.mu.Unlock()
+
+		pause(ctx)
+
+		if stale {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+
+			s.factors[id].LastStep = step
+
+			return nil
+		}
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	f := s.active(personID)
+	if f == nil || f.ID != id {
+		return stepup.ErrNotFound
+	}
+
+	if step <= f.LastStep {
+		if s.faults[signInCountsFailure] {
+			f.Failures++
+		}
+
+		return stepup.ErrUsed
+	}
+
+	f.LastStep = step
+
+	return nil
+}
+
+func (s *fakeStore) ResetTOTP(_ context.Context, personID string, e audit.Entry) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for id, f := range s.factors {
+		if f.PersonID != personID || (f.Pending && s.faults[resetKeepsPending]) {
+			continue
+		}
+
+		s.deleteFactor(id)
+	}
+
+	s.log = append(s.log, e)
+
+	return nil
+}
+
+// active returns the active factor of the person, or nil. The caller holds
+// the lock.
+func (s *fakeStore) active(personID string) *stepup.TOTP {
+	for _, f := range s.factors {
+		if f.PersonID == personID && !f.Pending {
+			return f
+		}
+	}
+
+	return nil
+}
+
+// deleteFactor deletes the factor id and its reservations. The caller holds
+// the lock.
+func (s *fakeStore) deleteFactor(id string) {
+	delete(s.factors, id)
+
+	if s.faults[resetKeepsReservations] {
+		return
+	}
+
+	for key, row := range s.attempts {
+		if row.a.TOTPID == id {
+			delete(s.attempts, key)
+		}
+	}
+}
+
+// deleteOthers deletes each factor of the person except the factor keep. The
+// caller holds the lock.
+func (s *fakeStore) deleteOthers(personID, keep string) {
+	for id, f := range s.factors {
+		if f.PersonID == personID && id != keep {
+			s.deleteFactor(id)
+		}
+	}
+}
+
+// refusal returns the error of an attempt that the lock or the disable
+// refuses. The caller holds the lock.
+func (s *fakeStore) refusal(f *stepup.TOTP, at time.Time) error {
+	if f.Disabled {
+		return stepup.ErrDisabled
+	}
+
+	if at.Before(f.LockedUntil) {
+		return stepup.ErrLocked
+	}
+
+	return nil
+}
+
+// count counts one attempt on f, sets the lock and the disable, and records
+// the reservation. The caller holds the lock.
+func (s *fakeStore) count(f *stepup.TOTP, at time.Time, e, lockout audit.Entry) stepup.Attempt {
+	f.Failures++
+
+	if f.Failures%stepup.TOTPLockLimit == 0 && !s.faults[beginNeverLocks] {
+		f.LockedUntil = at.Add(stepup.TOTPLockDuration)
+		s.log = append(s.log, lockout)
+	}
+
+	if f.Failures >= stepup.TOTPDisableLimit && !s.faults[beginNeverDisables] {
+		f.Disabled = true
+	}
+
+	s.seq++
+
+	a := stepup.Attempt{
+		ID:        "tra-" + strconv.Itoa(s.seq),
+		PersonID:  f.PersonID,
+		TOTPID:    f.ID,
+		Count:     f.Failures,
+		At:        at,
+		ExpiresAt: at.Add(stepup.ReservationTTL),
+	}
+
+	s.attempts[a.ID] = &attemptRow{a: a, consumed: false}
+	s.log = append(s.log, e)
+
+	return a
+}
+
+// beginApart checks the lock and counts in two critical sections: many calls
+// pass the check.
+func (s *fakeStore) beginApart(
+	ctx context.Context, personID string, at time.Time, e, lockout audit.Entry,
+) (stepup.Attempt, error) {
+	s.mu.Lock()
+	f := s.active(personID)
+
+	var err error
+
+	if f == nil {
+		err = stepup.ErrNotFound
+	} else {
+		err = s.refusal(f, at)
+	}
+
+	s.mu.Unlock()
+
+	pause(ctx)
+
+	if err != nil {
+		return stepup.Attempt{}, err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.count(s.active(personID), at, e, lockout), nil
+}
+
+// reservation returns the record of the reservation a, with the errors of
+// AcceptStep that come before the step. The caller holds the lock.
+func (s *fakeStore) reservation(a stepup.Attempt, at time.Time) (*attemptRow, error) {
+	row := s.attempts[a.ID]
+	f := s.factors[a.TOTPID]
+
+	if row == nil || f == nil || f.Pending || f.PersonID != a.PersonID {
+		return nil, stepup.ErrNotFound
+	}
+
+	if !s.faults[acceptSkipsRecord] && !sameAttempt(row.a, a) {
+		return nil, stepup.ErrNotFound
+	}
+
+	if row.consumed {
+		return nil, stepup.ErrUsed
+	}
+
+	if !s.faults[acceptIgnoresExpiry] && !at.Before(row.a.ExpiresAt) {
+		return nil, stepup.ErrExpired
+	}
+
+	return row, nil
+}
+
+// setStep stores the step of a good code, or returns ErrUsed. The caller
+// holds the lock.
+func (s *fakeStore) setStep(f *stepup.TOTP, step int64) error {
+	if step <= f.LastStep {
+		return stepup.ErrUsed
+	}
+
+	f.LastStep = step
+
+	if !s.faults[acceptKeepsFailures] {
+		f.Failures = 0
+		f.LockedUntil = time.Time{}
+		f.Disabled = false
+	}
+
+	return nil
+}
+
+// acceptApart checks a reservation in one critical section and consumes it
+// in another: two calls pass the check.
+func (s *fakeStore) acceptApart(ctx context.Context, a stepup.Attempt, step int64, at time.Time) error {
+	s.mu.Lock()
+	_, err := s.reservation(a, at)
+	s.mu.Unlock()
+
+	pause(ctx)
+
+	if err != nil {
+		return err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.attempts[a.ID].consumed = true
+	s.factors[a.TOTPID].LastStep = max(s.factors[a.TOTPID].LastStep, step)
+
+	return nil
+}
+
+// sameAttempt reports whether two reservations are the same record.
+func sameAttempt(a, b stepup.Attempt) bool {
+	return a.ID == b.ID && a.PersonID == b.PersonID && a.TOTPID == b.TOTPID && a.Count == b.Count &&
+		a.At.Equal(b.At) && a.ExpiresAt.Equal(b.ExpiresAt)
+}
+
+// pause waits one millisecond, so that a second call can pass a check that
+// the first call passed.
+func pause(ctx context.Context) {
+	timer := time.NewTimer(time.Millisecond)
+	defer timer.Stop()
+
+	select {
+	case <-timer.C:
+	case <-ctx.Done():
+	}
+}

@@ -8,7 +8,8 @@
 //
 // The suite holds the names of its cases only. Each case skips until an
 // adapter implements the ports, so that the names are the contract that the
-// first adapter meets.
+// first adapter meets. The cases of stepup.TOTPStore that need no step-up
+// credential run in RunTOTP, which needs the TOTP port only.
 package stepuptest
 
 import (
@@ -118,41 +119,10 @@ var caseNames = []string{
 	"a revoke of the credentials of a key leaves other credentials working",
 	"a revoke of the credentials of a TOTP factor leaves key credentials working",
 	"a revoke of the credentials of a person stops each of them",
-	// TOTPStore.
-	"an enrolled factor is pending and stores and returns the sealed bytes unchanged",
-	"an enroll with an empty field or a factor that is not pending fails with ErrInvalid",
-	"a pending factor does not replace the active factor",
+	// TOTPStore. The cases that need no step-up credential run in RunTOTP.
+	// These two stay here, because no step-up credential exists to revoke.
 	"a confirm makes the pending factor active, deletes the earlier factor and revokes its credentials",
-	"a confirm after the pending expiry fails with ErrExpired",
-	"a confirm with no pending factor fails with ErrNotFound",
-	"a person with no active factor is ErrNotFound",
-	"an accepted step cannot be accepted again",
-	"a begun attempt records a reservation with an ID and an expiry",
-	"an accept with a fabricated reservation, or one whose person, factor, count or times differ from the record, fails with ErrNotFound and changes nothing",
-	"an accept of a consumed reservation fails with ErrUsed, also with a higher step, and changes nothing",
-	"an accept after the expiry of the reservation fails with ErrExpired and changes nothing",
-	"an accept with a step that is not higher consumes the reservation, keeps the failure count and a retry fails",
-	"a valid reservation still passes after a lock or a disable that the same attempt set",
-	"a valid reservation still passes after a lock or a disable that a concurrent attempt set",
-	"a reset or a new active factor ends the reservations of the earlier factor",
-	"an earlier step than the last accepted step fails with ErrUsed",
-	"two accepts at the same time with one step: one wins",
-	"each begun attempt counts as a failure and appends its entry",
-	"wrong codes in a row lock the factor until the lockout ends",
-	"the attempt at the lock limit accepts a good code",
-	"an attempt after the lock limit fails with ErrLocked and counts nothing",
-	"wrong codes up to the upper limit disable the factor",
-	"the attempt at the upper limit accepts a good code",
-	"an attempt after the upper limit fails with ErrDisabled and counts nothing",
-	"concurrent attempts never pass the lock limit or the upper limit",
-	"a good code sets the failure count to 0",
-	"an accept after a reset or a new active factor fails with ErrNotFound",
 	"a reset deletes the active and the pending factor, revokes the TOTP credentials and appends one entry",
-	signInStepHigherName,
-	signInStepEqualName,
-	signInStepInactiveName,
-	signInStepCountName,
-	signInStepRaceName,
 	// ResetStore.
 	"a factor reset deletes each key and both TOTP factors, revokes each credential, voids each open or accepted challenge and appends exactly one entry",
 	"an accepted challenge does not complete after a factor reset",
@@ -179,12 +149,6 @@ func Run(t *testing.T, newStore Factory) {
 
 			if newStore == nil {
 				t.Fatal("stepuptest.Run needs a store factory")
-			}
-
-			if _, ok := signInCheckFor(name); ok {
-				CheckSignInCase(t.Context(), newStore(t), name, t.Errorf)
-
-				return
 			}
 
 			t.Skip("no adapter implements the stepup ports yet")

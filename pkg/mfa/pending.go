@@ -3,7 +3,6 @@ package mfa
 import (
 	"fmt"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"opendustpan.org/opendustpan/internal/ident"
@@ -78,10 +77,10 @@ func (p Pending) validateTimes() error {
 	}
 }
 
-// validText returns ErrInvalid unless s is valid UTF-8 of at most max bytes
-// with no control character.
+// validText returns ErrInvalid unless s is valid UTF-8 of at most limit bytes
+// with no control character and no hidden character.
 func validText(field, s string, limit int) error {
-	if len(s) > limit || !utf8.ValidString(s) || strings.ContainsFunc(s, unicode.IsControl) {
+	if len(s) > limit || !utf8.ValidString(s) || ident.HasHidden(s) {
 		return fmt.Errorf("%w: %s is not UTF-8 text of at most %d bytes with no control character", ErrInvalid, field,
 			limit)
 	}

@@ -405,6 +405,32 @@ func ruleBody(groups, users string, owners bool) string {
 	return fmt.Sprintf(bodyRule, groups, users, owners)
 }
 
+// devStripMFACases lists the cases of the second-factor rows. A backup carries
+// the TOTP factor only. The attempts, the recovery codes and the pending
+// sign-ins stay out of a backup, so the strip finds no row of them to count.
+func devStripMFACases() []devStripCase {
+	return []devStripCase{
+		{
+			name: "a dev principal with a TOTP factor",
+			add: func(t *testing.T, e *devExport) *devExport {
+				t.Helper()
+
+				out := e.with(t, "principals", DevPrincipalRow("prn-dev", "dev:admin"))
+
+				return out.with(t, "mfa_totp_factors", DevTOTPFactorRow("tot-dev", "prn-dev"))
+			},
+			classes: map[backup.DevRemovalClass]int64{backup.RemovedPrincipals: 1, backup.RemovedTOTPFactors: 1},
+			principals: map[string]map[backup.DevRemovalClass]int64{
+				"dev:admin": {backup.RemovedTOTPFactors: 1},
+			},
+			approvers: nil,
+			noDev:     false,
+			bodies:    nil,
+			after:     nil,
+		},
+	}
+}
+
 //nolint:exhaustruct_v5 // Each case names only the fields that it tests.
 func devStripCases() []devStripCase {
 	return []devStripCase{
@@ -642,7 +668,7 @@ func testDevStrip(t *testing.T, env *devEnv) {
 
 	// Each case has its own target store and reads base only, so the cases
 	// run at the same time.
-	for _, tc := range devStripCases() {
+	for _, tc := range slices.Concat(devStripCases(), devStripMFACases()) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 

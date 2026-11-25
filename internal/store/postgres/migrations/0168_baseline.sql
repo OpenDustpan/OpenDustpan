@@ -841,16 +841,14 @@ CREATE TABLE mfa_pending_sign_ins (
     CONSTRAINT mfa_pending_sign_ins_first_at_check CHECK ((first_at_ms >= 0)),
     CONSTRAINT mfa_pending_sign_ins_source_ip_check CHECK ((char_length(source_ip) <= 128)),
     CONSTRAINT mfa_pending_sign_ins_user_agent_check CHECK ((char_length(user_agent) <= 512)),
-    PRIMARY KEY (digest),
-    FOREIGN KEY (person_id) REFERENCES principals (id)
+    PRIMARY KEY (digest)
 );
 
 CREATE TABLE mfa_recovery_codes (
     person_id text NOT NULL,
     digest text NOT NULL,
     CONSTRAINT mfa_recovery_codes_digest_check CHECK ((digest ~ '^[0-9a-f]{64}$'::text)),
-    PRIMARY KEY (person_id, digest),
-    FOREIGN KEY (person_id) REFERENCES principals (id) ON DELETE CASCADE
+    PRIMARY KEY (person_id, digest)
 );
 
 CREATE TABLE mfa_totp_factors (
@@ -868,8 +866,7 @@ CREATE TABLE mfa_totp_factors (
     CONSTRAINT mfa_totp_factors_pending_until_ms_check CHECK ((pending_until_ms >= 0)),
     CONSTRAINT mfa_totp_factors_failures_check CHECK ((failures >= 0)),
     CONSTRAINT mfa_totp_factors_locked_until_ms_check CHECK ((locked_until_ms >= 0)),
-    PRIMARY KEY (id),
-    FOREIGN KEY (person_id) REFERENCES principals (id)
+    PRIMARY KEY (id)
 );
 
 CREATE TABLE mfa_totp_attempts (
@@ -885,9 +882,7 @@ CREATE TABLE mfa_totp_attempts (
     CONSTRAINT mfa_totp_attempts_at_ms_check CHECK ((at_ms >= 0)),
     CONSTRAINT mfa_totp_attempts_expires_check CHECK ((expires_at_ms > at_ms)),
     CONSTRAINT mfa_totp_attempts_consumed_check CHECK ((consumed_at_ms IS NULL OR consumed_at_ms >= 0)),
-    PRIMARY KEY (id),
-    FOREIGN KEY (person_id) REFERENCES principals (id),
-    FOREIGN KEY (totp_id) REFERENCES mfa_totp_factors (id) ON DELETE CASCADE
+    PRIMARY KEY (id)
 );
 
 CREATE INDEX mfa_totp_attempts_totp_id ON mfa_totp_attempts (totp_id);
@@ -2687,6 +2682,21 @@ ALTER TABLE ONLY local_users
 
 ALTER TABLE ONLY manual_locks
     ADD CONSTRAINT manual_locks_namespace_fkey FOREIGN KEY (namespace) REFERENCES namespaces(name);
+
+ALTER TABLE ONLY mfa_pending_sign_ins
+    ADD CONSTRAINT mfa_pending_sign_ins_person_id_fkey FOREIGN KEY (person_id) REFERENCES principals(id);
+
+ALTER TABLE ONLY mfa_recovery_codes
+    ADD CONSTRAINT mfa_recovery_codes_person_id_fkey FOREIGN KEY (person_id) REFERENCES principals(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY mfa_totp_attempts
+    ADD CONSTRAINT mfa_totp_attempts_person_id_fkey FOREIGN KEY (person_id) REFERENCES principals(id);
+
+ALTER TABLE ONLY mfa_totp_attempts
+    ADD CONSTRAINT mfa_totp_attempts_totp_id_fkey FOREIGN KEY (totp_id) REFERENCES mfa_totp_factors(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY mfa_totp_factors
+    ADD CONSTRAINT mfa_totp_factors_person_id_fkey FOREIGN KEY (person_id) REFERENCES principals(id);
 
 ALTER TABLE ONLY object_context
     ADD CONSTRAINT object_context_namespace_id_fkey FOREIGN KEY (namespace_id) REFERENCES namespaces(id);

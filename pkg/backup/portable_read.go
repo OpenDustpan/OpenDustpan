@@ -238,6 +238,10 @@ func checkOtherValue(table, column string, value any) error {
 		return checkLocalUserValue(column, value)
 	}
 
+	if table == TableMFATOTPFactors {
+		return checkMFAFactorValue(column, value)
+	}
+
 	if table == TableOutputSharingRules {
 		return checkOutputSharingRuleValue(column, value)
 	}

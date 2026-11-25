@@ -1,0 +1,457 @@
+package postgres_test
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"opendustpan.org/opendustpan/internal/stepup"
+	"opendustpan.org/opendustpan/internal/stepup/stepuptest"
+	"opendustpan.org/opendustpan/internal/store/postgres"
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/backup/backuptest"
+	"opendustpan.org/opendustpan/pkg/mfa"
+	"opendustpan.org/opendustpan/pkg/mfa/mfatest"
+	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/session"
+)
+
+// mfaStore is a store with the URL of its schema, so that a case can read the
+// rows of the tables with a second connection.
+type mfaStore struct {
+	*postgres.Store
+
+	url string
+}
+
+// openMFA returns a store in a fresh schema of the database at base.
+func openMFA(t *testing.T, base string) *mfaStore {
+	t.Helper()
+
+	schemaURL := isolatedURL(t, base)
+
+	return &mfaStore{Store: openURL(t, schemaURL), url: schemaURL}
+}
+
+// mfaBase returns the URL of the test database, or skips the test.
+func mfaBase(t *testing.T) string {
+	t.Helper()
+
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL conformance suite", envURL)
+	}
+
+	return base
+}
+
+// TestMFA runs the suite of the recovery codes and the pending sign-ins.
+func TestMFA(t *testing.T) {
+	t.Parallel()
+
+	base := mfaBase(t)
+
+	mfatest.Run(t, func(t *testing.T) mfatest.Store {
+		t.Helper()
+
+		return openMFA(t, base)
+	})
+}
+
+// TestMFATOTP runs the suite of the TOTP port, with the cases of
+// AcceptSignInStep.
+func TestMFATOTP(t *testing.T) {
+	t.Parallel()
+
+	base := mfaBase(t)
+
+	stepuptest.RunTOTP(t, func(t *testing.T) stepuptest.TOTPStore {
+		t.Helper()
+
+		return openMFA(t, base)
+	})
+}
+
+// TestMFARestore runs the hostile tests of the restore rules of the second
+// factor.
+func TestMFARestore(t *testing.T) {
+	t.Parallel()
+
+	base := mfaBase(t)
+
+	backuptest.RunMFARestore(t, func(t *testing.T) backuptest.MFARestoreStore {
+		t.Helper()
+
+		return openMFA(t, base)
+	})
+}
+
+// mfaEntry returns a valid audit entry in the scope @server.
+func mfaEntry(action, object string) audit.Entry {
+	return audit.Entry{
+		At:            time.Date(2026, time.November, 25, 9, 0, 0, 0, time.UTC),
+		Namespace:     audit.ServerScope,
+		Subject:       "admin",
+		IDPSubject:    "",
+		TokenID:       "",
+		Action:        action,
+		Object:        object,
+		Version:       "",
+		ValuePath:     "",
+		ValueCount:    nil,
+		Changes:       nil,
+		SourceIP:      "",
+		UserAgent:     "",
+		Channel:       audit.ChannelAPI,
+		Kind:          audit.KindChange,
+		Outcome:       audit.OutcomeSuccess,
+		RequestID:     "",
+		ObjectID:      "",
+		PrevHash:      "",
+		Hash:          "",
+		Sequence:      0,
+		FenceVersion:  0,
+		PrincipalKind: "",
+		JobID:         "",
+		Reason:        "",
+		Origin:        nil,
+	}
+}
+
+// mustPerson creates the person prn-1.
+func (s *mfaStore) mustPerson(t *testing.T) {
+	t.Helper()
+
+	id := "prn-1"
+	now := time.Date(2026, time.November, 25, 9, 0, 0, 0, time.UTC)
+	p := principal.Principal{
+		CreatedAt:   now,
+		UpdatedAt:   now,
+		DisabledAt:  time.Time{},
+		ID:          id,
+		Subject:     "subject-" + id,
+		DisplayName: "Name of " + id,
+		Kind:        principal.KindPerson,
+		Source:      principal.SourceLocal,
+		Namespace:   "",
+		GroupCount:  0,
+		BreakGlass:  false,
+	}
+
+	if err := s.CreatePrincipal(t.Context(), p, mfaEntry("person:create", principal.Ref(id))); err != nil {
+		t.Fatalf("create person %s: %v", id, err)
+	}
+}
+
+// mfaSelect returns the select of the table that the cases read. It names the
+// columns, so that a case reads each value of a row.
+func mfaSelect(t *testing.T, table string) string {
+	t.Helper()
+
+	switch table {
+	case "mfa_recovery_codes":
+		return "SELECT person_id, digest FROM mfa_recovery_codes"
+	case "mfa_pending_sign_ins":
+		return "SELECT digest, id, person_id, method, source_ip, user_agent FROM mfa_pending_sign_ins"
+	case "mfa_totp_factors":
+		return "SELECT id, person_id, sealed FROM mfa_totp_factors"
+	case "mfa_totp_attempts":
+		return "SELECT id, person_id, totp_id FROM mfa_totp_attempts"
+	default:
+		t.Fatalf("no select for the table %s", table)
+
+		return ""
+	}
+}
+
+// rawRows returns the text of each value of each row of the table. It reads
+// with a second connection, so it sees what the schema holds.
+func (s *mfaStore) rawRows(t *testing.T, table string) []string {
+	t.Helper()
+
+	conn, err := pgx.Connect(t.Context(), s.url)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+
+	defer func() {
+		if closeErr := conn.Close(t.Context()); closeErr != nil {
+			t.Errorf("close the raw connection: %v", closeErr)
+		}
+	}()
+
+	rows, err := conn.Query(t.Context(), mfaSelect(t, table))
+	if err != nil {
+		t.Fatalf("select %s: %v", table, err)
+	}
+
+	defer rows.Close()
+
+	var out []string
+
+	for rows.Next() {
+		values, valuesErr := rows.Values()
+		if valuesErr != nil {
+			t.Fatalf("values of %s: %v", table, valuesErr)
+		}
+
+		for _, v := range values {
+			out = append(out, fmt.Sprint(v))
+
+			if b, isBytes := v.([]byte); isBytes {
+				out = append(out, string(b))
+			}
+		}
+	}
+
+	if rowsErr := rows.Err(); rowsErr != nil {
+		t.Fatalf("rows of %s: %v", table, rowsErr)
+	}
+
+	return out
+}
+
+// execRaw runs the statement on a second connection and returns its error.
+func (s *mfaStore) execRaw(t *testing.T, query string, args ...any) error {
+	t.Helper()
+
+	conn, err := pgx.Connect(t.Context(), s.url)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+
+	defer func() {
+		if closeErr := conn.Close(t.Context()); closeErr != nil {
+			t.Errorf("close the raw connection: %v", closeErr)
+		}
+	}()
+
+	if _, err := conn.Exec(t.Context(), query, args...); err != nil {
+		return fmt.Errorf("exec: %w", err)
+	}
+
+	return nil
+}
+
+// TestMFAKeepsNoSecret reads each row of the tables of the three ports: no
+// row holds a plain code or a plain pending secret.
+func TestMFAKeepsNoSecret(t *testing.T) {
+	t.Parallel()
+
+	s := openMFA(t, mfaBase(t))
+	s.mustPerson(t)
+
+	plainCode, plainSecret := "plain-recovery-code-0", "plain-pending-secret"
+
+	ds := make([]mfa.Digest, 0, mfa.RecoveryCodeCount)
+	for i := range mfa.RecoveryCodeCount {
+		ds = append(ds, mfa.DigestOf([]byte(fmt.Sprintf("plain-recovery-code-%d", i))))
+	}
+
+	replace := mfaEntry("person:codes", "recovery-codes:prn-1")
+
+	if err := s.ReplaceRecoveryCodes(t.Context(), "prn-1", ds, replace); err != nil {
+		t.Fatalf("replace the codes: %v", err)
+	}
+
+	now := time.Date(2026, time.November, 25, 9, 0, 0, 0, time.UTC)
+	pending := mfa.Pending{
+		CreatedAt: now, ExpiresAt: now.Add(mfa.PendingLifetime), FirstAt: now, ID: "psi-1", PersonID: "prn-1",
+		Method: mfa.FirstPassword, SourceIP: "192.0.2.1", UserAgent: "agent", Failures: 0, EnrollsOnly: false,
+	}
+
+	if err := s.CreatePending(t.Context(), pending, mfa.DigestOf([]byte(plainSecret))); err != nil {
+		t.Fatalf("create the pending sign-in: %v", err)
+	}
+
+	for _, table := range []string{"mfa_recovery_codes", "mfa_pending_sign_ins"} {
+		for _, v := range s.rawRows(t, table) {
+			if strings.Contains(v, plainCode) || strings.Contains(v, plainSecret) {
+				t.Fatalf("a row of %s holds a plain secret: %q", table, v)
+			}
+		}
+	}
+}
+
+// TestMFAAdapterRefusesHostileInput sends hostile values straight to the
+// adapter, as if the service had not checked them. Each is refused, and no
+// row changes.
+func TestMFAAdapterRefusesHostileInput(t *testing.T) {
+	t.Parallel()
+
+	s := openMFA(t, mfaBase(t))
+	s.mustPerson(t)
+
+	now := time.Date(2026, time.November, 25, 9, 0, 0, 0, time.UTC)
+	good := stepup.TOTP{
+		ID: "tot-1", PersonID: "prn-1", Sealed: []byte("sealed"), Pending: true, PendingUntil: now.Add(time.Hour),
+		LastStep: 0, Failures: 0, LockedUntil: time.Time{}, Disabled: false,
+	}
+
+	hostile := map[string]func(f *stepup.TOTP){
+		"an ID with a quote":      func(f *stepup.TOTP) { f.ID = "tot-1'; DROP TABLE mfa_totp_factors; --" },
+		"an ID with a newline":    func(f *stepup.TOTP) { f.ID = "tot-1\nx" },
+		"an ID of 129 characters": func(f *stepup.TOTP) { f.ID = "tot-" + strings.Repeat("a", 125) },
+		"a sealed secret too big": func(f *stepup.TOTP) { f.Sealed = make([]byte, 4097) },
+		"a person that is absent": func(f *stepup.TOTP) { f.PersonID = "prn-absent" },
+		"a person with a quote":   func(f *stepup.TOTP) { f.PersonID = "prn-1' OR '1'='1" },
+		"a preset step":           func(f *stepup.TOTP) { f.LastStep = 1 << 40 },
+		"a preset disable":        func(f *stepup.TOTP) { f.Disabled = true },
+		"a preset lock":           func(f *stepup.TOTP) { f.LockedUntil = now.Add(time.Hour) },
+	}
+
+	for name, change := range hostile {
+		f := good
+		change(&f)
+
+		err := s.EnrollTOTP(t.Context(), f, mfaEntry("person:enroll-totp", "totp:tot-1"))
+		if !errors.Is(err, stepup.ErrInvalid) {
+			t.Errorf("an enroll with %s: err = %v, want ErrInvalid", name, err)
+		}
+	}
+
+	if rows := s.rawRows(t, "mfa_totp_factors"); len(rows) != 0 {
+		t.Fatalf("the refused enrolls left rows: %v", rows)
+	}
+
+	// A completion that NewCompletion did not make.
+	_, err := s.CompletePending(t.Context(), mfa.DigestOf([]byte("x")), now, mfa.Completion{})
+	if !errors.Is(err, mfa.ErrInvalid) {
+		t.Fatalf("a zero completion: err = %v, want ErrInvalid", err)
+	}
+
+	// A set of codes with a hostile person.
+	ds := make([]mfa.Digest, mfa.RecoveryCodeCount)
+	for i := range ds {
+		ds[i] = mfa.DigestOf([]byte(strconv.Itoa(i)))
+	}
+
+	err = s.ReplaceRecoveryCodes(t.Context(), "prn-1' OR '1'='1", ds, mfaEntry("person:codes", "recovery-codes:x"))
+	if !errors.Is(err, mfa.ErrInvalid) {
+		t.Fatalf("codes of a hostile person: err = %v, want ErrInvalid", err)
+	}
+
+	if rows := s.rawRows(t, "mfa_recovery_codes"); len(rows) != 0 {
+		t.Fatalf("the refused replace left rows: %v", rows)
+	}
+}
+
+// TestMFASchemaRefusesHostileRows writes hostile rows with a second
+// connection, as if the adapter had not checked them. The CHECK clauses and
+// the foreign keys of the schema refuse each of them, so the schema is a layer
+// of its own.
+func TestMFASchemaRefusesHostileRows(t *testing.T) {
+	t.Parallel()
+
+	s := openMFA(t, mfaBase(t))
+	s.mustPerson(t)
+
+	cases := []struct {
+		name  string
+		query string
+		args  []any
+	}{
+		{
+			name:  "a recovery code digest that is not hex",
+			query: "INSERT INTO mfa_recovery_codes (person_id, digest) VALUES ($1, $2)",
+			args:  []any{"prn-1", strings.Repeat("Z", 64)},
+		},
+		{
+			name:  "a recovery code digest of a plain code",
+			query: "INSERT INTO mfa_recovery_codes (person_id, digest) VALUES ($1, $2)",
+			args:  []any{"prn-1", "ABCD-EFGH-IJKL-MNOP"},
+		},
+		{
+			name: "a factor ID with no prefix",
+			query: "INSERT INTO mfa_totp_factors (id, person_id, sealed, pending, pending_until_ms) " +
+				"VALUES ($1, $2, $3, TRUE, 1)",
+			args: []any{"x-1", "prn-1", []byte("sealed")},
+		},
+		{
+			name: "an empty sealed secret",
+			query: "INSERT INTO mfa_totp_factors (id, person_id, sealed, pending, pending_until_ms) " +
+				"VALUES ($1, $2, $3, TRUE, 1)",
+			args: []any{"tot-1", "prn-1", []byte{}},
+		},
+		{
+			name: "a pending sign-in with a method that is not on the list",
+			query: "INSERT INTO mfa_pending_sign_ins (digest, id, person_id, method, first_at_ms, created_at_ms, " +
+				"expires_at_ms) VALUES ($1, 'psi-1', 'prn-1', 'saml', 1, 1, 2)",
+			args: []any{strings.Repeat("a", 64)},
+		},
+		{
+			name: "a pending sign-in that expires before it is made",
+			query: "INSERT INTO mfa_pending_sign_ins (digest, id, person_id, method, first_at_ms, created_at_ms, " +
+				"expires_at_ms) VALUES ($1, 'psi-1', 'prn-1', 'password', 1, 5, 2)",
+			args: []any{strings.Repeat("a", 64)},
+		},
+		{
+			name: "a pending sign-in of a person that is absent",
+			query: "INSERT INTO mfa_pending_sign_ins (digest, id, person_id, method, first_at_ms, created_at_ms, " +
+				"expires_at_ms) VALUES ($1, 'psi-1', 'prn-absent', 'password', 1, 1, 2)",
+			args: []any{strings.Repeat("a", 64)},
+		},
+	}
+
+	for _, c := range cases {
+		if err := s.execRaw(t, c.query, c.args...); err == nil {
+			t.Errorf("the schema accepts %s", c.name)
+		}
+	}
+}
+
+// TestMFAReservationsEndWithTheirFactor deletes a factor with a second
+// connection: the foreign key ends its reservations, so that no reservation of
+// a factor that is gone stays.
+func TestMFAReservationsEndWithTheirFactor(t *testing.T) {
+	t.Parallel()
+
+	s := openMFA(t, mfaBase(t))
+	s.mustPerson(t)
+
+	now := time.Date(2026, time.November, 25, 9, 0, 0, 0, time.UTC)
+	f := stepup.TOTP{
+		ID: "tot-1", PersonID: "prn-1", Sealed: []byte("sealed"), Pending: true, PendingUntil: now.Add(time.Hour),
+		LastStep: 0, Failures: 0, LockedUntil: time.Time{}, Disabled: false,
+	}
+
+	if err := s.EnrollTOTP(t.Context(), f, mfaEntry("person:enroll-totp", "totp:tot-1")); err != nil {
+		t.Fatalf("enroll: %v", err)
+	}
+
+	confirm := mfaEntry("person:confirm-totp", "totp:tot-1")
+
+	if err := s.ConfirmTOTP(t.Context(), "prn-1", "tot-1", now, confirm); err != nil {
+		t.Fatalf("confirm: %v", err)
+	}
+
+	attempt, lockout := mfaEntry("person:totp-attempt", "totp:tot-1"), mfaEntry("person:totp-lockout", "totp:tot-1")
+
+	if _, err := s.BeginTOTPAttempt(t.Context(), "prn-1", now, attempt, lockout); err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+
+	if len(s.rawRows(t, "mfa_totp_attempts")) == 0 {
+		t.Fatal("no reservation row")
+	}
+
+	if err := s.execRaw(t, "DELETE FROM mfa_totp_factors WHERE id = $1", "tot-1"); err != nil {
+		t.Fatalf("delete the factor: %v", err)
+	}
+
+	if rows := s.rawRows(t, "mfa_totp_attempts"); len(rows) != 0 {
+		t.Fatalf("reservations of a deleted factor stay: %v", rows)
+	}
+}
+
+var (
+	_ mfatest.Store        = (*mfaStore)(nil)
+	_ stepuptest.TOTPStore = (*mfaStore)(nil)
+	_ session.Store        = (*mfaStore)(nil)
+)

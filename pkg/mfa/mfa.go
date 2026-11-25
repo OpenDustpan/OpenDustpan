@@ -24,7 +24,6 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
-	"opendustpan.org/opendustpan/pkg/session"
 )
 
 // Defaults and limits of the factors.
@@ -301,25 +300,19 @@ type PendingStore interface {
 	// ErrNotFound and ErrVoid as PendingByDigest does, and counts nothing
 	// then.
 	FailPending(ctx context.Context, d Digest, at time.Time) (int, error)
-	// CompletePending turns the pending sign-in d into the session s, in
+	// CompletePending turns the pending sign-in d into the session of c, in
 	// one transaction: it checks that the pending sign-in exists, did not
-	// expire at or before at and is not void, deletes it, stores s with the
-	// digest sd of its secret, sets the last sign-in time of the person, and
-	// appends e. So a good factor makes one session only, and a failed
-	// session write leaves the pending sign-in as it was. The adapter writes
-	// the session with the same code as session.Store.CreateSession, so the
-	// session meets each check of that method. The caller clears the
-	// lockout counts only after the commit. It returns the
-	// errors of PendingByDigest, ErrInvalid when s names another person than
-	// the pending sign-in, and the errors of session.Store.CreateSession.
-	CompletePending(
-		ctx context.Context,
-		d Digest,
-		at time.Time,
-		s session.Session,
-		sd session.Digest,
-		e audit.Entry,
-	) (Pending, error)
+	// expire at or before at and is not void, deletes it, stores the session
+	// of c with the digest of its secret, sets the last sign-in time of the
+	// person, and appends the entry of c. So a good factor makes one session
+	// only, and a failed session write leaves the pending sign-in as it was.
+	// The adapter writes the session with the same code as
+	// session.Store.CreateSession, so the session meets each check of that
+	// method. The caller clears the lockout counts only after the commit. It
+	// returns the errors of PendingByDigest, ErrInvalid when the session of c
+	// names another person than the pending sign-in or c is the zero value,
+	// and the errors of session.Store.CreateSession.
+	CompletePending(ctx context.Context, d Digest, at time.Time, c Completion) (Pending, error)
 	// PrunePending deletes the pending sign-ins that expired at or before
 	// at, and returns how many it deleted.
 	PrunePending(ctx context.Context, at time.Time) (int64, error)

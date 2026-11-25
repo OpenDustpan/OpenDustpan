@@ -1,5 +1,7 @@
 package postgres
 
+import "opendustpan.org/opendustpan/pkg/backup"
+
 // pgCopyLocalUserTables holds the COPY columns of the table of local users,
 // of the table of session generations and of the table of passkeys, in the
 // order of backup.Tables.
@@ -25,6 +27,59 @@ func pgCopyLocalUserTables() []pgCopyTable {
 				"backup_eligible", pgColCreatedAtMs, "last_used_at_ms", "suspended_at_ms",
 			},
 			orderBy: []string{"id"},
+		},
+		{
+			table: backup.TableMFATOTPFactors,
+			columns: []string{
+				"id", pgColPersonID, pgColSealed, "pending", "pending_until_ms", "last_step", pgColFailures,
+				"locked_until_ms", "disabled",
+			},
+			orderBy: []string{"id"},
+		},
+	}
+}
+
+// The columns of the tables of the second factor that more than one list
+// names.
+const (
+	pgColPersonID  = "person_id"
+	pgColFailures  = "failures"
+	pgColCount     = "count"
+	pgColSourceIP  = "source_ip"
+	pgColUserAgent = "user_agent"
+	pgColMethod    = "method"
+)
+
+// pgMFAControlTables lists the table of the TOTP attempts, which a backup
+// leaves out and a restore keeps for the factors that the restored data holds.
+func pgMFAControlTables() []pgCopyTable {
+	return []pgCopyTable{
+		{
+			table: backup.TableMFATOTPAttempts,
+			columns: []string{
+				"id", pgColPersonID, "totp_id", pgColCount, pgColAtMs, pgColExpiresAtMs, "consumed_at_ms",
+			},
+			orderBy: []string{"id"},
+		},
+	}
+}
+
+// pgMFAEmptiedTables lists the tables of the pending sign-ins and of the
+// recovery codes, which a backup leaves out and a restore leaves empty.
+func pgMFAEmptiedTables() []pgCopyTable {
+	return []pgCopyTable{
+		{
+			table: backup.TableMFAPendingSignIns,
+			columns: []string{
+				pgColDigest, "id", pgColPersonID, pgColMethod, pgColSourceIP, pgColUserAgent, "first_at_ms",
+				pgColFailures, "enrolls_only", pgColCreatedAtMs, pgColExpiresAtMs,
+			},
+			orderBy: []string{pgColDigest},
+		},
+		{
+			table:   backup.TableMFARecoveryCodes,
+			columns: []string{pgColPersonID, pgColDigest},
+			orderBy: []string{pgColPersonID, pgColDigest},
 		},
 	}
 }

@@ -543,6 +543,10 @@ func sqliteControlTables() []sqliteBackupTable {
 			columns: []string{"source", "window_end_ms", "count"},
 		},
 		{
+			table:   backup.TableMFATOTPAttempts,
+			columns: sqliteMFAControlColumns(),
+		},
+		{
 			table:   backup.TableAuditChainCheck,
 			columns: []string{"id", "checked_at_ms", "invalid"},
 		},
@@ -655,7 +659,7 @@ func sqliteBlobDeleteLeaseControlTables() []sqliteBackupTable {
 // sqliteEmptiedTables lists the column list of every table of
 // backup.EmptiedTables. CheckCoverage compares each list with the live schema.
 func sqliteEmptiedTables() []sqliteBackupTable {
-	return append(sqliteEmptiedBaseTables(), sqliteClaimBackupTables()...)
+	return slices.Concat(sqliteEmptiedBaseTables(), sqliteMFAEmptiedTables(), sqliteClaimBackupTables())
 }
 
 // sqliteEmptiedBaseTables lists the emptied tables that are not claim tables.

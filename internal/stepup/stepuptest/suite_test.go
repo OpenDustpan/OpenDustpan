@@ -7,7 +7,8 @@ import (
 )
 
 // TestCaseNames checks that each case name of each suite is set and unique,
-// because a subtest name that repeats hides a case.
+// because a subtest name that repeats hides a case, and that no name is in
+// two lists.
 func TestCaseNames(t *testing.T) {
 	t.Parallel()
 
@@ -16,30 +17,148 @@ func TestCaseNames(t *testing.T) {
 		names []string
 	}{
 		{name: "store", names: stepuptest.CaseNames()},
+		{name: "totp", names: stepuptest.TOTPCaseNames()},
 		{name: "verifier", names: stepuptest.VerifierCaseNames()},
 	}
 
+	seen := map[string]string{}
+
 	for _, s := range suites {
-		t.Run(s.name, func(t *testing.T) {
+		if len(s.names) == 0 {
+			t.Fatalf("the suite %q has no case", s.name)
+		}
+
+		for _, name := range s.names {
+			if name == "" {
+				t.Fatalf("a case of the suite %q has no name", s.name)
+			}
+
+			if other, ok := seen[name]; ok {
+				t.Fatalf("the case name %q is in the lists %q and %q", name, other, s.name)
+			}
+
+			seen[name] = s.name
+		}
+	}
+}
+
+// TestRunTOTPFake runs the TOTP suite against a fake store that keeps each
+// rule.
+func TestRunTOTPFake(t *testing.T) {
+	t.Parallel()
+
+	stepuptest.RunTOTP(t, func(*testing.T) stepuptest.TOTPStore { return newFakeStore() })
+}
+
+// TestTOTPCasesHaveTeeth checks that a store that breaks one rule fails the
+// case of that rule.
+func TestTOTPCasesHaveTeeth(t *testing.T) {
+	t.Parallel()
+
+	broken := []struct {
+		name   string
+		caseOf string
+		f      fault
+	}{
+		{
+			"a sign-in step that counts a step-up failure",
+			"AcceptSignInStep: the failure count, the lock and the disable stay as they were",
+			signInCountsFailure,
+		},
+		{
+			"a sign-in step with a check and a store apart",
+			"AcceptSignInStep: two calls at the same time with one step: one wins",
+			signInRacy,
+		},
+		{
+			"an accept that keeps the reservation",
+			"an accept of a consumed reservation fails with ErrUsed, also with a higher step, and changes nothing",
+			acceptKeepsReservation,
+		},
+		{
+			"an accept that skips the record",
+			"an accept with a fabricated reservation, or one whose person, factor, count or times differ from " +
+				"the record, fails with ErrNotFound and changes nothing",
+			acceptSkipsRecord,
+		},
+		{
+			"an accept after the expiry",
+			"an accept after the expiry of the reservation fails with ErrExpired and changes nothing",
+			acceptIgnoresExpiry,
+		},
+		{
+			"a good code that keeps the failure count",
+			"a good code sets the failure count to 0",
+			acceptKeepsFailures,
+		},
+		{
+			"an accept with a check and a consume apart",
+			"two accepts at the same time with one step: one wins",
+			acceptRacy,
+		},
+		{
+			"an attempt that never locks",
+			"wrong codes in a row lock the factor until the lockout ends",
+			beginNeverLocks,
+		},
+		{
+			"an attempt that never disables",
+			"wrong codes up to the upper limit disable the factor",
+			beginNeverDisables,
+		},
+		{
+			"an attempt that counts when the lock refuses it",
+			"an attempt after the lock limit fails with ErrLocked and counts nothing",
+			beginCountsWhenLocked,
+		},
+		{
+			"an attempt with a check and a count apart",
+			"concurrent attempts never pass the lock limit or the upper limit",
+			beginRacy,
+		},
+		{
+			"a confirm that keeps the earlier factor",
+			"a confirm makes the pending factor active, deletes the earlier factor and appends one entry",
+			confirmKeepsEarlier,
+		},
+		{
+			"a confirm after the wait",
+			"a confirm after the pending expiry fails with ErrExpired",
+			confirmIgnoresExpiry,
+		},
+		{
+			"an enroll that checks no field",
+			"an enroll with an empty field or a factor that is not pending fails with ErrInvalid",
+			enrollAcceptsAnything,
+		},
+		{
+			"a reset that keeps the pending factor",
+			"a reset deletes the active and the pending factor and appends one entry",
+			resetKeepsPending,
+		},
+		{
+			"a reset that keeps the reservations",
+			"a reset or a new active factor ends the reservations of the earlier factor",
+			resetKeepsReservations,
+		},
+	}
+
+	for _, b := range broken {
+		t.Run(b.name, func(t *testing.T) {
 			t.Parallel()
 
-			if len(s.names) == 0 {
-				t.Fatal("the suite has no case")
-			}
-
-			seen := make(map[string]bool, len(s.names))
-
-			for _, name := range s.names {
-				if name == "" {
-					t.Fatal("a case has no name")
-				}
-
-				if seen[name] {
-					t.Fatalf("the case name %q repeats", name)
-				}
-
-				seen[name] = true
+			if err := stepuptest.CheckTOTPCase(t.Context(), newFakeStore(b.f), b.caseOf); err == nil {
+				t.Fatalf("the case %q passes against a store that breaks its rule", b.caseOf)
 			}
 		})
+	}
+}
+
+// TestCheckTOTPCaseUnknown checks that a name that is not a case is an error.
+func TestCheckTOTPCaseUnknown(t *testing.T) {
+	t.Parallel()
+
+	if err := stepuptest.CheckTOTPCase(t.Context(), newFakeStore(), "no such case"); err == nil {
+		t.Fatal("an unknown case name passes")
 	}
 }

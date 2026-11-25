@@ -1,0 +1,465 @@
+package backuptest
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"testing"
+	"time"
+
+	"opendustpan.org/opendustpan/internal/stepup"
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/backup"
+	"opendustpan.org/opendustpan/pkg/installation"
+	"opendustpan.org/opendustpan/pkg/mfa"
+	"opendustpan.org/opendustpan/pkg/principal"
+)
+
+// MFARestoreStore is every port that the restore guards of the second factor
+// use: the recovery codes, the TOTP factor, the persons, the audit log, the
+// export of a backup, the stage of a restore and its swap. The swap is the
+// restore of a caller who holds server:restore-access: it replaces the access
+// tables.
+type MFARestoreStore interface {
+	mfa.RecoveryCodeStore
+	stepup.TOTPStore
+	principal.RecordStore
+	audit.Store
+	backup.PortableExporter
+	backup.PortableStager
+	backup.Applier
+}
+
+// MFARestoreFactory returns a fresh, empty store for one subtest of
+// RunMFARestore.
+type MFARestoreFactory func(t *testing.T) MFARestoreStore
+
+// RunMFARestore runs the hostile tests of the restore rules of the second
+// factor against the stores that newStore returns. Each test fails when its
+// guard is removed:
+//
+//   - a restore of an older backup does not make a used recovery code valid
+//     again: the restore leaves the table of the recovery codes empty;
+//   - a restore does not end a lock and does not make a used step valid again:
+//     the carry step takes the stricter live lock state into the restored
+//     factor;
+//   - a restore that replaces access leaves no attempts row of a factor that
+//     the restored data does not have, and writes one audit entry with the
+//     count.
+func RunMFARestore(t *testing.T, newStore MFARestoreFactory) {
+	t.Helper()
+
+	if newStore == nil {
+		t.Fatal("backuptest.RunMFARestore needs a store factory")
+	}
+
+	cases := []struct {
+		test func(t *testing.T, s MFARestoreStore)
+		name string
+	}{
+		{
+			name: "a restore of an older backup does not make a used recovery code valid again",
+			test: testRestoreKeepsUsedRecoveryCode,
+		},
+		{
+			name: "a restore does not end a lock and does not make a used step valid again",
+			test: testRestoreKeepsLock,
+		},
+		{
+			name: "a restore that replaces access leaves no attempts row of a factor that the restored data does " +
+				"not have, and writes one audit entry with the count",
+			test: testRestoreDropsAttempts,
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			c.test(t, newStore(t))
+		})
+	}
+}
+
+const (
+	mfaPerson = "prn-mfa-restore"
+	mfaFactor = "tot-mfa-restore"
+	// mfaCodes is the count of the recovery codes of a person.
+	mfaCodes = mfa.RecoveryCodeCount
+	// mfaUsedStep is the time step that the lock test uses before the restore.
+	mfaUsedStep = int64(41)
+	// mfaOlderStep is the step that a restore of the older backup would make valid
+	// again, one step after the used one.
+	mfaOlderStep = int64(40)
+)
+
+// mfaNow is the time of the rows that the tests write. It is the time of the
+// real clock, with whole milliseconds, because a lock that ended before the
+// restore is no lock.
+func mfaNow() time.Time {
+	return time.Now().UTC().Truncate(time.Millisecond)
+}
+
+// mfaEntry returns a valid audit entry in the scope @server.
+func mfaEntry(at time.Time, action, object string) audit.Entry {
+	return audit.Entry{
+		At:            at,
+		Namespace:     audit.ServerScope,
+		Subject:       "admin",
+		IDPSubject:    "",
+		TokenID:       "",
+		Action:        action,
+		Object:        object,
+		Version:       "",
+		ValuePath:     "",
+		ValueCount:    nil,
+		Changes:       nil,
+		SourceIP:      "",
+		UserAgent:     "",
+		Channel:       audit.ChannelAPI,
+		Kind:          audit.KindChange,
+		Outcome:       audit.OutcomeSuccess,
+		RequestID:     "",
+		ObjectID:      "",
+		PrevHash:      "",
+		Hash:          "",
+		Sequence:      0,
+		FenceVersion:  0,
+		PrincipalKind: "",
+		JobID:         "",
+		Reason:        "",
+		Origin:        nil,
+	}
+}
+
+// mfaCase is one case: the store, its context and the time of its rows.
+type mfaCase struct {
+	s   MFARestoreStore
+	t   *testing.T
+	now time.Time
+}
+
+func newMFACase(t *testing.T, s MFARestoreStore) *mfaCase {
+	t.Helper()
+
+	return &mfaCase{s: s, t: t, now: mfaNow()}
+}
+
+// person makes the person of the case.
+func (c *mfaCase) person() {
+	c.t.Helper()
+
+	p := principal.Principal{
+		CreatedAt:   c.now,
+		UpdatedAt:   c.now,
+		DisabledAt:  time.Time{},
+		ID:          mfaPerson,
+		Subject:     "person-mfa-restore",
+		DisplayName: "Person of the restore case",
+		Kind:        principal.KindPerson,
+		Source:      principal.SourceLocal,
+		Namespace:   "",
+		GroupCount:  0,
+		BreakGlass:  false,
+	}
+
+	create := mfaEntry(c.now, "person:create", principal.Ref(mfaPerson))
+
+	if err := c.s.CreatePrincipal(c.t.Context(), p, create); err != nil {
+		c.t.Fatalf("create the person: %v", err)
+	}
+}
+
+// codes gives the person a set of recovery codes.
+func (c *mfaCase) codes() []mfa.Digest {
+	c.t.Helper()
+
+	ds := make([]mfa.Digest, 0, mfaCodes)
+	for i := range mfaCodes {
+		ds = append(ds, mfa.DigestOf([]byte(fmt.Sprintf("mfa-restore-code-%d", i))))
+	}
+
+	e := mfaEntry(c.now, "person:replace-recovery-codes", "recovery-codes:"+mfaPerson)
+	if err := c.s.ReplaceRecoveryCodes(c.t.Context(), mfaPerson, ds, e); err != nil {
+		c.t.Fatalf("replace the recovery codes: %v", err)
+	}
+
+	return ds
+}
+
+// factor gives the person an active TOTP factor.
+func (c *mfaCase) factor() {
+	c.t.Helper()
+
+	f := stepup.TOTP{
+		ID:           mfaFactor,
+		PersonID:     mfaPerson,
+		Sealed:       []byte("sealed-mfa-restore"),
+		Pending:      true,
+		PendingUntil: c.now.Add(time.Hour),
+		LastStep:     0,
+		Failures:     0,
+		LockedUntil:  time.Time{},
+		Disabled:     false,
+	}
+
+	if err := c.s.EnrollTOTP(c.t.Context(), f, mfaEntry(c.now, "person:enroll-totp", "totp:"+mfaFactor)); err != nil {
+		c.t.Fatalf("enroll the factor: %v", err)
+	}
+
+	confirm := mfaEntry(c.now, "person:confirm-totp", "totp:"+mfaFactor)
+	if err := c.s.ConfirmTOTP(c.t.Context(), mfaPerson, mfaFactor, c.now, confirm); err != nil {
+		c.t.Fatalf("confirm the factor: %v", err)
+	}
+}
+
+// attempt sends one wrong code of the person and returns its reservation.
+func (c *mfaCase) attempt() stepup.Attempt {
+	c.t.Helper()
+
+	attempt := mfaEntry(c.now, "person:totp-attempt", "totp:"+mfaFactor)
+	lockout := mfaEntry(c.now, "person:totp-lockout", "totp:"+mfaFactor)
+
+	a, err := c.s.BeginTOTPAttempt(c.t.Context(), mfaPerson, c.now, attempt, lockout)
+	if err != nil {
+		c.t.Fatalf("begin an attempt: %v", err)
+	}
+
+	return a
+}
+
+// entriesOf returns the entries of the log with the action.
+func (c *mfaCase) entriesOf(action string) []audit.Entry {
+	c.t.Helper()
+
+	listing, err := c.s.List(c.t.Context(), audit.ServerScope, audit.Page{Size: audit.MaxPageSize, Before: 0})
+	if err != nil {
+		c.t.Fatalf("list the audit entries: %v", err)
+	}
+
+	var out []audit.Entry
+
+	for i := range listing.Entries {
+		if listing.Entries[i].Action == action {
+			out = append(out, listing.Entries[i])
+		}
+	}
+
+	return out
+}
+
+// memorySink holds the bytes of each file of an export.
+type memorySink struct {
+	files map[string]*bytes.Buffer
+}
+
+// memoryWriter is the writer of one file of a memorySink.
+type memoryWriter struct{ *bytes.Buffer }
+
+// Close does nothing: the buffer stays in the sink.
+func (memoryWriter) Close() error { return nil }
+
+func (m *memorySink) open(path string) (io.WriteCloser, error) {
+	buf := &bytes.Buffer{}
+	m.files[path] = buf
+
+	return memoryWriter{Buffer: buf}, nil
+}
+
+func (m *memorySink) read(path string) (io.ReadCloser, error) {
+	buf, ok := m.files[path]
+	if !ok {
+		return nil, io.ErrUnexpectedEOF
+	}
+
+	return io.NopCloser(bytes.NewReader(buf.Bytes())), nil
+}
+
+// olderBackup is an export of the store as it was at one time: the older
+// backup of a case.
+type olderBackup struct {
+	sink  *memorySink
+	sum   backup.Summary
+	files []backup.PortableFile
+}
+
+// export makes the older backup of the store as it is now.
+func (c *mfaCase) export() *olderBackup {
+	c.t.Helper()
+
+	sink := &memorySink{files: map[string]*bytes.Buffer{}}
+
+	sum, files, err := c.s.ExportPortable(c.t.Context(), sink.open)
+	if err != nil {
+		c.t.Fatalf("export the older backup: %v", err)
+	}
+
+	return &olderBackup{sink: sink, sum: sum, files: files}
+}
+
+// restore stages the older backup and swaps it in, as a caller who holds
+// server:restore-access does.
+func (c *mfaCase) restore(b *olderBackup) {
+	c.t.Helper()
+
+	opts := backup.StageOptions{
+		BackupKind: installation.KindProduction,
+		AllowDev:   false,
+		RestoreAt:  time.Date(2100, time.January, 1, 0, 0, 0, 0, time.UTC),
+	}
+
+	if claimer, ok := c.s.(installation.KindStore); ok {
+		if _, err := claimer.ClaimKind(c.t.Context(), installation.KindProduction); err != nil {
+			c.t.Fatalf("claim the installation kind: %v", err)
+		}
+	}
+
+	if _, err := c.s.StagePortable(c.t.Context(), b.sink.read, b.sum, b.files, opts); err != nil {
+		c.t.Fatalf("stage the older backup: %v", err)
+	}
+
+	if err := c.s.ApplyStaging(c.t.Context()); err != nil {
+		c.t.Fatalf("restore the older backup: %v", err)
+	}
+}
+
+func testRestoreKeepsUsedRecoveryCode(t *testing.T, s MFARestoreStore) {
+	t.Helper()
+
+	c := newMFACase(t, s)
+	c.person()
+
+	ds := c.codes()
+	older := c.export()
+
+	// The person uses one code after the older backup.
+	use := mfaEntry(c.now, "person:use-recovery-code", "recovery-codes:"+mfaPerson)
+	if left, err := s.UseRecoveryCode(t.Context(), mfaPerson, ds[0], use); err != nil || left != mfaCodes-1 {
+		t.Fatalf("use a recovery code: left %d, err %v", left, err)
+	}
+
+	c.restore(older)
+
+	// A backup carries no recovery code, so the restore leaves none: the used
+	// code is refused, and so is each code of the set.
+	for i, d := range ds {
+		_, err := s.UseRecoveryCode(t.Context(), mfaPerson, d, mfaEntry(c.now, "person:use-recovery-code", "x"))
+		if !errors.Is(err, mfa.ErrNotFound) {
+			t.Errorf("code %d after the restore: err = %v, want ErrNotFound", i, err)
+		}
+	}
+
+	if left, err := s.RecoveryCodesLeft(t.Context(), mfaPerson); err != nil || left != 0 {
+		t.Fatalf("codes left after the restore = %d, err %v, want 0", left, err)
+	}
+
+	entries := c.entriesOf(backup.ActionClearedRecoveryCodes)
+	if len(entries) != 1 || !strings.Contains(entries[0].Object, fmt.Sprintf("%d recovery codes", mfaCodes-1)) {
+		t.Fatalf("entries of the removal of the recovery codes = %+v, want one that names %d codes", entries,
+			mfaCodes-1)
+	}
+}
+
+func testRestoreKeepsLock(t *testing.T, s MFARestoreStore) {
+	t.Helper()
+
+	c := newMFACase(t, s)
+	c.person()
+	c.factor()
+
+	// The older backup holds an unlocked factor that never saw a step.
+	older := c.export()
+
+	if err := s.AcceptSignInStep(t.Context(), mfaPerson, mfaFactor, mfaUsedStep); err != nil {
+		t.Fatalf("use a step: %v", err)
+	}
+
+	for range stepup.TOTPLockLimit {
+		c.attempt()
+	}
+
+	locked, err := s.TOTP(t.Context(), mfaPerson)
+	if err != nil || locked.LockedUntil.IsZero() || locked.Failures != stepup.TOTPLockLimit {
+		t.Fatalf("the live factor before the restore: %+v, err %v, want a lock", locked, err)
+	}
+
+	c.restore(older)
+
+	c.wantStricter(locked)
+	c.wantLockedAndUsed()
+}
+
+// wantStricter fails the test unless the factor after the restore holds the
+// lock state of the live factor before it.
+func (c *mfaCase) wantStricter(live stepup.TOTP) {
+	c.t.Helper()
+
+	got, err := c.s.TOTP(c.t.Context(), mfaPerson)
+	if err != nil {
+		c.t.Fatalf("read the factor after the restore: %v", err)
+	}
+
+	weaker := got.Failures < live.Failures || got.LockedUntil.Before(live.LockedUntil) || got.Disabled ||
+		got.LastStep < mfaUsedStep
+	if weaker {
+		c.t.Fatalf("the factor after the restore is %+v, want the stricter live state of %+v", got, live)
+	}
+}
+
+// wantLockedAndUsed fails the test unless an attempt is refused for the lock,
+// and the step that the person used before the restore, and the step before
+// it, are refused as used.
+func (c *mfaCase) wantLockedAndUsed() {
+	c.t.Helper()
+
+	attempt := mfaEntry(c.now, "person:totp-attempt", "totp:"+mfaFactor)
+	lockout := mfaEntry(c.now, "person:totp-lockout", "totp:"+mfaFactor)
+
+	_, err := c.s.BeginTOTPAttempt(c.t.Context(), mfaPerson, c.now, attempt, lockout)
+	if !errors.Is(err, stepup.ErrLocked) {
+		c.t.Fatalf("an attempt after the restore: err = %v, want ErrLocked", err)
+	}
+
+	for _, step := range []int64{mfaUsedStep, mfaOlderStep} {
+		if err := c.s.AcceptSignInStep(c.t.Context(), mfaPerson, mfaFactor, step); !errors.Is(err, stepup.ErrUsed) {
+			c.t.Errorf("step %d after the restore: err = %v, want ErrUsed", step, err)
+		}
+	}
+}
+
+func testRestoreDropsAttempts(t *testing.T, s MFARestoreStore) {
+	t.Helper()
+
+	c := newMFACase(t, s)
+	c.person()
+
+	// The older backup holds the person and no factor.
+	older := c.export()
+
+	c.factor()
+
+	const attempts = 2
+
+	reserved := make([]stepup.Attempt, 0, attempts)
+	for range attempts {
+		reserved = append(reserved, c.attempt())
+	}
+
+	c.restore(older)
+
+	if _, err := s.TOTP(t.Context(), mfaPerson); !errors.Is(err, stepup.ErrNotFound) {
+		t.Fatalf("the factor after the restore: err = %v, want ErrNotFound", err)
+	}
+
+	for i, a := range reserved {
+		if err := s.AcceptStep(t.Context(), a, mfaUsedStep, a.At); !errors.Is(err, stepup.ErrNotFound) {
+			t.Errorf("reservation %d after the restore: err = %v, want ErrNotFound", i, err)
+		}
+	}
+
+	entries := c.entriesOf(backup.ActionDroppedTOTPAttempts)
+	if len(entries) != 1 || !strings.Contains(entries[0].Object, fmt.Sprintf("%d TOTP attempts", attempts)) {
+		t.Fatalf("entries of the dropped attempts = %+v, want one that names %d attempts", entries, attempts)
+	}
+}

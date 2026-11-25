@@ -520,6 +520,11 @@ func keepControlTables(ctx context.Context, tx pgx.Tx, srv serverAuditTx, live, 
 		return err
 	}
 
+	second, err := droppedSecondFactorRows(ctx, tx, live, previous)
+	if err != nil {
+		return err
+	}
+
 	stmts := make([]string, 0, len(kept))
 
 	// The deletes run children first, the copies parents first: backup.ControlTables
@@ -541,7 +546,113 @@ func keepControlTables(ctx context.Context, tx pgx.Tx, srv serverAuditTx, live, 
 		}
 	}
 
-	return appendDroppedRunnerCredentials(ctx, srv, dropped)
+	if err := carryTOTPLocks(ctx, tx, live, previous); err != nil {
+		return err
+	}
+
+	if err := appendDroppedRunnerCredentials(ctx, srv, dropped); err != nil {
+		return err
+	}
+
+	return appendDroppedSecondFactorRows(ctx, srv, second)
+}
+
+// secondFactorDrops is what the swap does not keep of the second-factor rows:
+// the live TOTP attempts of a factor that the restored schema does not hold,
+// and the live recovery codes.
+type secondFactorDrops struct {
+	attempts backup.DroppedTOTPAttempts
+	codes    backup.ClearedRecoveryCodes
+}
+
+// stagedTOTPFactorOf returns the condition that a row t of mfa_totp_attempts
+// of the schema previous has its factor of the same person in the restored
+// schema live.
+func stagedTOTPFactorOf(live string) string {
+	return "EXISTS (SELECT 1 FROM " + pgIdent(live) + ".mfa_totp_factors f " +
+		"WHERE f.id = t.totp_id AND f.person_id = t.person_id)"
+}
+
+// droppedSecondFactorRows counts the live rows that the copy of the control
+// tables drops, in tx, after the lock of the control tables and before the
+// copy replaces their rows: the copy removes them, so this read is the only
+// record of them. The recovery codes are not a control table: the restored
+// schema holds none, because a backup carries none, and the swap drops the
+// codes of the schema previous with it.
+func droppedSecondFactorRows(ctx context.Context, tx pgx.Tx, live, previous string) (secondFactorDrops, error) {
+	attempts := "SELECT count(*) FROM " + pgIdent(previous) + ".mfa_totp_attempts t WHERE NOT " +
+		stagedTOTPFactorOf(live)
+	codes := "SELECT count(*) FROM " + pgIdent(previous) + ".mfa_recovery_codes"
+
+	var drops secondFactorDrops
+
+	if err := tx.QueryRow(ctx, attempts).Scan(&drops.attempts.Count); err != nil {
+		return secondFactorDrops{}, fmt.Errorf("count dropped TOTP attempts: %w", err)
+	}
+
+	if err := tx.QueryRow(ctx, codes).Scan(&drops.codes.Count); err != nil {
+		return secondFactorDrops{}, fmt.Errorf("count removed recovery codes: %w", err)
+	}
+
+	return drops, nil
+}
+
+// carryTOTPLocks copies the live lock state of the active TOTP factor of each
+// person into the active factor of the same person in the restored schema live,
+// and takes the stricter value of each field: the higher failure count, the
+// later end of the lock, the disable when either is set, and the higher last
+// step. A restore never ends a lock and never makes a used time step valid
+// again.
+//
+// Defense in depth: the swap of a restore that keeps the access tables keeps
+// the live factor rows too, so this step changes nothing there. A restore that
+// replaces the access tables takes the factor rows of the backup, and only
+// this step keeps the live lock state. It does not rely on the backup.
+func carryTOTPLocks(ctx context.Context, tx pgx.Tx, live, previous string) error {
+	carry := "UPDATE " + pgIdent(live) + ".mfa_totp_factors AS m SET " +
+		"failures = GREATEST(m.failures, l.failures), " +
+		"locked_until_ms = GREATEST(m.locked_until_ms, l.locked_until_ms), " +
+		"disabled = (m.disabled OR l.disabled), " +
+		"last_step = GREATEST(m.last_step, l.last_step) " +
+		"FROM " + pgIdent(previous) + ".mfa_totp_factors AS l " +
+		"WHERE l.person_id = m.person_id AND NOT l.pending AND NOT m.pending"
+
+	if _, err := tx.Exec(ctx, carry); err != nil {
+		return fmt.Errorf("carry TOTP lock state: %w", err)
+	}
+
+	return nil
+}
+
+// appendDroppedSecondFactorRows appends the audit entries of the second-factor
+// rows that the swap did not keep, in srv, the locked server audit transaction
+// of the swap. It writes no entry for a count of 0. The entries follow the
+// chain state that the swap kept.
+func appendDroppedSecondFactorRows(ctx context.Context, srv serverAuditTx, drops secondFactorDrops) error {
+	if drops.attempts.Empty() && drops.codes.Empty() {
+		return nil
+	}
+
+	nowMs, err := storeNow(ctx, srv.q)
+	if err != nil {
+		return err
+	}
+
+	at := codec.FromMillis(nowMs)
+
+	if !drops.attempts.Empty() {
+		if _, err := appendServerEntry(ctx, srv, drops.attempts.Entry(at)); err != nil {
+			return fmt.Errorf("append dropped TOTP attempts entry: %w", err)
+		}
+	}
+
+	if !drops.codes.Empty() {
+		if _, err := appendServerEntry(ctx, srv, drops.codes.Entry(at)); err != nil {
+			return fmt.Errorf("append removed recovery codes entry: %w", err)
+		}
+	}
+
+	return nil
 }
 
 // droppedRunnerCredentials returns the live handoff tokens and job sessions
@@ -638,6 +749,12 @@ func keepFrom(live, previous string, spec pgCopyTable) string {
 
 	if spec.table == "runner_handoff_tokens" || spec.table == "runner_sessions" {
 		return from + " t WHERE EXISTS (SELECT 1 FROM " + pgIdent(live) + ".runners r WHERE r.id = t.runner_id)"
+	}
+
+	// A reservation of a factor that the restored schema does not hold is
+	// dropped: its factor is gone, and the foreign key refuses the row.
+	if spec.table == backup.TableMFATOTPAttempts {
+		return from + " t WHERE " + stagedTOTPFactorOf(live)
 	}
 
 	return from

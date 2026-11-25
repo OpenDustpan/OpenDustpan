@@ -743,6 +743,7 @@ var keepControlStatements = []string{
 	`DELETE FROM main.durable_operations`,
 	`DELETE FROM main.durable_schedules`,
 	`DELETE FROM main.sign_in_failures`,
+	`DELETE FROM main.mfa_totp_attempts`,
 	`DELETE FROM main.audit_chain_check`,
 	`DELETE FROM main.audit_chain_mark`,
 	`DELETE FROM main.backups`,
@@ -767,6 +768,13 @@ var keepControlStatements = []string{
 		`SELECT ` + durableScheduleColumns + ` FROM live.durable_schedules`,
 	`INSERT INTO main.sign_in_failures (` + signInFailureColumns + `) ` +
 		`SELECT ` + signInFailureColumns + ` FROM live.sign_in_failures`,
+	// A reservation names a factor, and the factor names a person. The copy
+	// keeps a reservation only while the staged file holds its factor of the
+	// same person: a reservation of a factor that the restored data does not
+	// hold is dropped, and copyControlTables records the count.
+	`INSERT INTO main.mfa_totp_attempts (` + totpAttemptColumns + `) ` +
+		`SELECT ` + totpAttemptColumns + ` FROM live.mfa_totp_attempts t ` +
+		`WHERE ` + stagedTOTPFactorOf,
 	`INSERT INTO main.audit_chain_check (` + auditChainCheckColumns + `) ` +
 		`SELECT ` + auditChainCheckColumns + ` FROM live.audit_chain_check`,
 	`INSERT INTO main.audit_chain_mark (` + auditChainMarkColumns + `) ` +
@@ -832,6 +840,15 @@ const revocationColumns = `id, kind, target, end_reason, actor, object, at_ms`
 // of the control tables.
 const signInFailureColumns = `source, window_end_ms, count`
 
+// totpAttemptColumns lists every column of mfa_totp_attempts, for the copy of
+// the control tables.
+const totpAttemptColumns = `id, person_id, totp_id, count, at_ms, expires_at_ms, consumed_at_ms`
+
+// stagedTOTPFactorOf is the condition that a live row t of mfa_totp_attempts
+// has its factor of the same person in the staged file.
+const stagedTOTPFactorOf = `EXISTS (SELECT 1 FROM main.mfa_totp_factors f ` +
+	`WHERE f.id = t.totp_id AND f.person_id = t.person_id)`
+
 // auditChainCheckColumns lists every column of audit_chain_check, for the
 // copy of the control tables.
 const auditChainCheckColumns = `id, checked_at_ms, invalid`
@@ -850,13 +867,115 @@ func copyControlTables(ctx context.Context, tx *sql.Tx) error {
 		return err
 	}
 
+	second, err := droppedSecondFactorRows(ctx, tx)
+	if err != nil {
+		return err
+	}
+
 	for _, stmt := range keepControlStatements {
 		if _, err := tx.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("keep control tables: %w", err)
 		}
 	}
 
-	return appendDroppedRunnerCredentials(ctx, tx, dropped)
+	if err := carryTOTPLocks(ctx, tx); err != nil {
+		return err
+	}
+
+	if err := appendDroppedRunnerCredentials(ctx, tx, dropped); err != nil {
+		return err
+	}
+
+	return appendDroppedSecondFactorRows(ctx, tx, second)
+}
+
+// secondFactorDrops is what the swap does not keep of the second-factor rows:
+// the live TOTP attempts of a factor that the staged file does not hold, and
+// the live recovery codes.
+type secondFactorDrops struct {
+	attempts backup.DroppedTOTPAttempts
+	codes    backup.ClearedRecoveryCodes
+}
+
+// droppedSecondFactorRows counts the live rows that the copy of the control
+// tables drops, in tx, which holds the live database attached as live. It
+// reads them before the copy: the copy drops them, so this read is the only
+// record of them.
+func droppedSecondFactorRows(ctx context.Context, tx *sql.Tx) (secondFactorDrops, error) {
+	const attempts = `SELECT COUNT(*) FROM live.mfa_totp_attempts t WHERE NOT ` + stagedTOTPFactorOf
+
+	const codes = `SELECT COUNT(*) FROM live.mfa_recovery_codes`
+
+	var drops secondFactorDrops
+
+	if err := tx.QueryRowContext(ctx, attempts).Scan(&drops.attempts.Count); err != nil {
+		return secondFactorDrops{}, fmt.Errorf("count dropped TOTP attempts: %w", err)
+	}
+
+	if err := tx.QueryRowContext(ctx, codes).Scan(&drops.codes.Count); err != nil {
+		return secondFactorDrops{}, fmt.Errorf("count removed recovery codes: %w", err)
+	}
+
+	return drops, nil
+}
+
+// carryTOTPLocks copies the live lock state of the active TOTP factor of each
+// person into the active factor of the same person in the staged file, and
+// takes the stricter value of each field: the higher failure count, the later
+// end of the lock, the disable when either is set, and the higher last step. A
+// restore never ends a lock and never makes a used time step valid again.
+//
+// Defense in depth: the swap of a restore that keeps the access tables keeps
+// the live factor rows too, so this step changes nothing there. A restore that
+// replaces the access tables takes the factor rows of the backup, and only
+// this step keeps the live lock state. It does not rely on the backup.
+func carryTOTPLocks(ctx context.Context, tx *sql.Tx) error {
+	const carry = `UPDATE main.mfa_totp_factors AS m SET
+    failures = MAX(m.failures, l.failures),
+    locked_until_ms = MAX(m.locked_until_ms, l.locked_until_ms),
+    disabled = MAX(m.disabled, l.disabled),
+    last_step = MAX(m.last_step, l.last_step)
+FROM live.mfa_totp_factors AS l
+WHERE l.person_id = m.person_id AND l.pending = 0 AND m.pending = 0`
+
+	if _, err := tx.ExecContext(ctx, carry); err != nil {
+		return fmt.Errorf("carry TOTP lock state: %w", err)
+	}
+
+	return nil
+}
+
+// appendDroppedSecondFactorRows appends the audit entries of the second-factor
+// rows that the copy did not keep, in tx, which holds the staged file. It
+// writes no entry for a count of 0. The entries follow the chain state that
+// the swap kept.
+func appendDroppedSecondFactorRows(ctx context.Context, tx *sql.Tx, drops secondFactorDrops) error {
+	if drops.attempts.Empty() && drops.codes.Empty() {
+		return nil
+	}
+
+	q := db.New(tx)
+
+	nowMs, err := storeNow(ctx, q)
+	if err != nil {
+		return err
+	}
+
+	at := codec.FromMillis(nowMs)
+
+	if !drops.attempts.Empty() {
+		if _, err := appendAuditEntry(ctx, q, drops.attempts.Entry(at)); err != nil {
+			return fmt.Errorf("append dropped TOTP attempts entry: %w", err)
+		}
+	}
+
+	if !drops.codes.Empty() {
+		if _, err := appendAuditEntry(ctx, q, drops.codes.Entry(at)); err != nil {
+			return fmt.Errorf("append removed recovery codes entry: %w", err)
+		}
+	}
+
+	return nil
 }
 
 // droppedRunnerCredentials returns the live handoff tokens and job sessions

@@ -16,18 +16,24 @@ type T interface {
 	Fatalf(format string, args ...any)
 }
 
+var (
+	// ErrCaseFailed is the error of CheckCase for a case that fails.
+	ErrCaseFailed = errors.New("conformance case failed")
+	// ErrUnknownCase is the error of CheckCase for a name that is not a case.
+	ErrUnknownCase = errors.New("not a conformance case")
+)
+
 // stop is the panic value that ends a case at its first failure.
 type stop struct{}
 
 // recorder records the first failure of a case.
 type recorder struct {
-	ctx context.Context
 	msg string
 }
 
 func (r *recorder) Helper() {}
 
-func (r *recorder) Context() context.Context { return r.ctx }
+func (r *recorder) Context() context.Context { return context.Background() }
 
 func (r *recorder) Fatal(args ...any) { r.Fatalf("%s", fmt.Sprint(args...)) }
 
@@ -38,29 +44,36 @@ func (r *recorder) Fatalf(format string, args ...any) {
 }
 
 // CheckCase runs the case named name of Run against s and returns its first
-// failure, or nil when it passes. A name that is not a case is an error.
-func CheckCase(ctx context.Context, s Store, name string) (err error) {
+// failure, wrapped in ErrCaseFailed, or nil when it passes. It returns
+// ErrUnknownCase for a name that is not a case.
+func CheckCase(s Store, name string) error {
 	for _, c := range storeCases() {
-		if c.name != name {
-			continue
+		if c.name == name {
+			return runRecorded(c, s)
 		}
-
-		r := &recorder{ctx: ctx, msg: ""}
-
-		defer func() {
-			if v := recover(); v != nil {
-				if _, ok := v.(stop); !ok {
-					panic(v)
-				}
-
-				err = errors.New(r.msg)
-			}
-		}()
-
-		c.test(r, s)
-
-		return nil
 	}
 
-	return fmt.Errorf("%q is not a case", name)
+	return fmt.Errorf("%w: %q", ErrUnknownCase, name)
+}
+
+// runRecorded runs the case c and turns its first failure into an error.
+func runRecorded(c storeCase, s Store) (err error) {
+	r := &recorder{msg: ""}
+
+	defer func() {
+		v := recover()
+		if v == nil {
+			return
+		}
+
+		if _, ok := v.(stop); !ok {
+			panic(v)
+		}
+
+		err = fmt.Errorf("%w: %s", ErrCaseFailed, r.msg)
+	}()
+
+	c.test(r, s)
+
+	return nil
 }

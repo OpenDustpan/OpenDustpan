@@ -1,0 +1,487 @@
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/internal/stepup"
+	"opendustpan.org/opendustpan/internal/store/codec"
+	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
+	"opendustpan.org/opendustpan/pkg/audit"
+)
+
+var _ stepup.TOTPStore = (*Store)(nil)
+
+// Limits of a TOTP factor row. The schema holds the same limits in CHECK
+// clauses.
+const (
+	totpIDPrefix       = "tot-"
+	attemptIDPrefix    = "tra-"
+	maxTOTPIDLength    = 128
+	maxSealedTOTPBytes = 4096
+)
+
+// EnrollTOTP implements stepup.TOTPStore.
+func (s *Store) EnrollTOTP(ctx context.Context, f stepup.TOTP, e audit.Entry) error {
+	if err := checkNewTOTP(f); err != nil {
+		return err
+	}
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	return s.inAuditedTx(ctx, e, func(q *db.Queries) error {
+		if n, err := q.PrincipalExists(ctx, f.PersonID); err != nil {
+			return fmt.Errorf("select person: %w", err)
+		} else if n == 0 {
+			return fmt.Errorf("%w: the person of the factor does not exist", stepup.ErrInvalid)
+		}
+
+		if _, err := q.DeletePendingTOTPFactorsOfPerson(ctx, f.PersonID); err != nil {
+			return fmt.Errorf("delete the pending factor: %w", err)
+		}
+
+		_, err := q.EnrollTOTPFactor(ctx, db.EnrollTOTPFactorParams{
+			ID:             f.ID,
+			PersonID:       f.PersonID,
+			Sealed:         f.Sealed,
+			PendingUntilMs: codec.Millis(f.PendingUntil),
+		})
+		if isUniqueViolation(err) {
+			return fmt.Errorf("%w: the factor ID is in use", stepup.ErrInvalid)
+		}
+
+		if err != nil {
+			return fmt.Errorf("insert the factor: %w", err)
+		}
+
+		return nil
+	})
+}
+
+// checkNewTOTP returns stepup.ErrInvalid for a factor that is not a new
+// pending factor.
+//
+// Defense in depth: the CHECK clauses of mfa_totp_factors refuse the same
+// values, and the service builds the factor. This check stays so that a new
+// caller cannot send a factor that the service never builds, and it does not
+// rely on the schema.
+func checkNewTOTP(f stepup.TOTP) error {
+	switch {
+	case !strings.HasPrefix(f.ID, totpIDPrefix) || !ident.Valid(f.ID, maxTOTPIDLength):
+		return fmt.Errorf("%w: factor ID", stepup.ErrInvalid)
+	case !ident.Valid(f.PersonID, maxTOTPIDLength):
+		return fmt.Errorf("%w: person ID", stepup.ErrInvalid)
+	case len(f.Sealed) == 0 || len(f.Sealed) > maxSealedTOTPBytes:
+		return fmt.Errorf("%w: sealed secret of %d bytes, want 1 to %d", stepup.ErrInvalid, len(f.Sealed),
+			maxSealedTOTPBytes)
+	default:
+		return checkNewTOTPState(f)
+	}
+}
+
+// checkNewTOTPState returns stepup.ErrInvalid for a factor that is not
+// pending, or that has a step, a failure, a lock or a disable already.
+func checkNewTOTPState(f stepup.TOTP) error {
+	switch {
+	case !f.Pending || f.PendingUntil.IsZero():
+		return fmt.Errorf("%w: a new factor is pending and has the end of its wait", stepup.ErrInvalid)
+	case f.LastStep != 0 || f.Failures != 0 || !f.LockedUntil.IsZero() || f.Disabled:
+		return fmt.Errorf("%w: a new factor has no step, no failure, no lock and no disable", stepup.ErrInvalid)
+	default:
+		return nil
+	}
+}
+
+// ConfirmTOTP implements stepup.TOTPStore. It deletes the earlier factors of
+// the person, and the foreign key of the reservations ends theirs. It revokes
+// no credential, because the store keeps no step-up credential.
+func (s *Store) ConfirmTOTP(ctx context.Context, personID, id string, at time.Time, e audit.Entry) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	return s.inAuditedTx(ctx, e, func(q *db.Queries) error {
+		n, err := q.ConfirmTOTPFactor(ctx, db.ConfirmTOTPFactorParams{
+			ID:       id,
+			PersonID: personID,
+			AtMs:     codec.Millis(at),
+		})
+		if err != nil {
+			return fmt.Errorf("confirm the factor: %w", err)
+		}
+
+		if n == 0 {
+			return missingPendingTOTP(ctx, q, personID, id)
+		}
+
+		others := db.DeleteOtherTOTPFactorsOfPersonParams{PersonID: personID, ID: id}
+
+		if _, err := q.DeleteOtherTOTPFactorsOfPerson(ctx, others); err != nil {
+			return fmt.Errorf("delete the earlier factors: %w", err)
+		}
+
+		return nil
+	})
+}
+
+// missingPendingTOTP returns the error of a confirm that changed no row: the
+// wait of a pending factor ended, or there is no such pending factor.
+func missingPendingTOTP(ctx context.Context, q *db.Queries, personID, id string) error {
+	_, err := q.PendingTOTPFactorByID(ctx, db.PendingTOTPFactorByIDParams{ID: id, PersonID: personID})
+	if errors.Is(err, sql.ErrNoRows) {
+		return stepup.ErrNotFound
+	}
+
+	if err != nil {
+		return fmt.Errorf("select the pending factor: %w", err)
+	}
+
+	return stepup.ErrExpired
+}
+
+// TOTP implements stepup.TOTPStore.
+func (s *Store) TOTP(ctx context.Context, personID string) (stepup.TOTP, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	return activeTOTP(ctx, s.queries, personID)
+}
+
+// activeTOTP reads the active factor of the person, or returns
+// stepup.ErrNotFound.
+func activeTOTP(ctx context.Context, q *db.Queries, personID string) (stepup.TOTP, error) {
+	row, err := q.TOTPFactorOfPerson(ctx, personID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return stepup.TOTP{}, stepup.ErrNotFound
+	}
+
+	if err != nil {
+		return stepup.TOTP{}, fmt.Errorf("select the factor: %w", err)
+	}
+
+	return totpFromRow(row), nil
+}
+
+// totpFromRow returns the factor of a row. The sealed bytes are a copy.
+func totpFromRow(row db.MfaTotpFactor) stepup.TOTP {
+	return stepup.TOTP{
+		ID:           row.ID,
+		PersonID:     row.PersonID,
+		Sealed:       append([]byte(nil), row.Sealed...),
+		Pending:      row.Pending == 1,
+		PendingUntil: codec.FromOptionalMillis(row.PendingUntilMs),
+		LastStep:     row.LastStep,
+		Failures:     int(row.Failures),
+		LockedUntil:  codec.FromOptionalMillis(row.LockedUntilMs),
+		Disabled:     row.Disabled == 1,
+	}
+}
+
+// BeginTOTPAttempt implements stepup.TOTPStore. The transaction takes the
+// write lock of SQLite, so two attempts never read the same count.
+func (s *Store) BeginTOTPAttempt(
+	ctx context.Context, personID string, at time.Time, e, lockout audit.Entry,
+) (stepup.Attempt, error) {
+	// Defense in depth: inAuditedTx checks e too. The lockout entry is
+	// appended inside the transaction, so it is checked here, before any
+	// write, and it does not rely on the append to refuse it.
+	if err := validServerEntry(lockout); err != nil {
+		return stepup.Attempt{}, err
+	}
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	var attempt stepup.Attempt
+
+	err := s.inAuditedTx(ctx, e, func(q *db.Queries) error {
+		var err error
+
+		attempt, err = beginAttempt(ctx, q, personID, at, lockout)
+
+		return err
+	})
+	if err != nil {
+		return stepup.Attempt{}, err
+	}
+
+	return attempt, nil
+}
+
+// beginAttempt checks the lock and the disable of the active factor, counts
+// one failure, sets the lock and the disable that the new count calls for, and
+// stores the reservation.
+func beginAttempt(
+	ctx context.Context, q *db.Queries, personID string, at time.Time, lockout audit.Entry,
+) (stepup.Attempt, error) {
+	f, err := activeTOTP(ctx, q, personID)
+	if err != nil {
+		return stepup.Attempt{}, err
+	}
+
+	if refused := attemptRefusal(f, at); refused != nil {
+		return stepup.Attempt{}, refused
+	}
+
+	count, err := q.CountTOTPFailure(ctx, db.CountTOTPFailureParams{
+		ID:          f.ID,
+		PersonID:    personID,
+		AtMs:        codec.Millis(at),
+		MaxFailures: stepup.TOTPDisableLimit,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return stepup.Attempt{}, lostAttempt(ctx, q, personID, at)
+	}
+
+	if err != nil {
+		return stepup.Attempt{}, fmt.Errorf("count the failure: %w", err)
+	}
+
+	order := lockOrder{lockout: lockout, at: at, count: count}
+
+	if lockErr := setAttemptLock(ctx, q, f, &order); lockErr != nil {
+		return stepup.Attempt{}, lockErr
+	}
+
+	a := stepup.Attempt{
+		ID:        ident.NewID(attemptIDPrefix),
+		PersonID:  personID,
+		TOTPID:    f.ID,
+		Count:     int(count),
+		At:        at,
+		ExpiresAt: at.Add(stepup.ReservationTTL),
+	}
+
+	_, err = q.InsertTOTPAttempt(ctx, db.InsertTOTPAttemptParams{
+		ID:          a.ID,
+		PersonID:    a.PersonID,
+		TotpID:      a.TOTPID,
+		Count:       count,
+		AtMs:        codec.Millis(a.At),
+		ExpiresAtMs: codec.Millis(a.ExpiresAt),
+	})
+	if err != nil {
+		return stepup.Attempt{}, fmt.Errorf("store the reservation: %w", err)
+	}
+
+	return a, nil
+}
+
+// lostAttempt returns the error of an attempt whose count changed no row: the
+// factor was disabled or locked, or gone, after the read. It reads the factor
+// again to tell which. The factor is at its upper limit when it is neither.
+func lostAttempt(ctx context.Context, q *db.Queries, personID string, at time.Time) error {
+	f, err := activeTOTP(ctx, q, personID)
+	if err != nil {
+		return err
+	}
+
+	if refused := attemptRefusal(f, at); refused != nil {
+		return refused
+	}
+
+	return stepup.ErrDisabled
+}
+
+// attemptRefusal returns the error of an attempt that the disable or the lock
+// of f refuses at the time at.
+func attemptRefusal(f stepup.TOTP, at time.Time) error {
+	if f.Disabled {
+		return stepup.ErrDisabled
+	}
+
+	if at.Before(f.LockedUntil) {
+		return stepup.ErrLocked
+	}
+
+	return nil
+}
+
+// lockOrder is the count that an attempt reached, the time of the attempt and
+// the entry of a lockout that the count may need.
+type lockOrder struct {
+	lockout audit.Entry
+	at      time.Time
+	count   int64
+}
+
+// setAttemptLock sets the lock when the count of o is a multiple of the lock
+// limit, and the disable when it reaches the upper limit. The attempt that
+// takes the count there still passes.
+func setAttemptLock(ctx context.Context, q *db.Queries, f stepup.TOTP, o *lockOrder) error {
+	locks := o.count%stepup.TOTPLockLimit == 0
+	disables := o.count >= stepup.TOTPDisableLimit
+
+	if !locks && !disables {
+		return nil
+	}
+
+	until := codec.OptionalMillis(f.LockedUntil)
+
+	if locks {
+		until = codec.Millis(o.at.Add(stepup.TOTPLockDuration))
+	}
+
+	_, err := q.SetTOTPLock(ctx, db.SetTOTPLockParams{
+		LockedUntilMs: until,
+		Disabled:      codec.Flag(disables),
+		ID:            f.ID,
+		PersonID:      f.PersonID,
+	})
+	if err != nil {
+		return fmt.Errorf("set the lock: %w", err)
+	}
+
+	if locks {
+		if _, appendErr := appendAuditEntry(ctx, q, o.lockout); appendErr != nil {
+			return fmt.Errorf("append the lockout entry: %w", appendErr)
+		}
+	}
+
+	return nil
+}
+
+// AcceptStep implements stepup.TOTPStore. A step that is not higher consumes
+// the reservation and commits that, and then returns stepup.ErrUsed.
+func (s *Store) AcceptStep(ctx context.Context, a stepup.Attempt, step int64, at time.Time) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	notHigher := false
+
+	err := s.inTx(ctx, func(q *db.Queries) error {
+		if err := checkReservation(ctx, q, a, at); err != nil {
+			return err
+		}
+
+		n, err := q.ConsumeTOTPAttempt(ctx, db.ConsumeTOTPAttemptParams{
+			AtMs: sql.NullInt64{Int64: codec.Millis(at), Valid: true},
+			ID:   a.ID,
+		})
+		if err != nil {
+			return fmt.Errorf("consume the reservation: %w", err)
+		}
+
+		if n == 0 {
+			return stepup.ErrUsed
+		}
+
+		n, err = q.AcceptTOTPStep(ctx, db.AcceptTOTPStepParams{Step: step, ID: a.TOTPID, PersonID: a.PersonID})
+		if err != nil {
+			return fmt.Errorf("accept the step: %w", err)
+		}
+
+		notHigher = n == 0
+
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+
+	if notHigher {
+		return stepup.ErrUsed
+	}
+
+	return nil
+}
+
+// checkReservation compares a with the record that BeginTOTPAttempt stored,
+// and returns the errors of AcceptStep that come before the step, in their
+// order.
+//
+// Defense in depth: the service passes the value that BeginTOTPAttempt
+// returned. This check stays so that a forged value, or a value of a person
+// or a factor that is gone, never consumes or changes anything, and it does
+// not rely on the service.
+func checkReservation(ctx context.Context, q *db.Queries, a stepup.Attempt, at time.Time) error {
+	row, err := q.TOTPAttemptByID(ctx, a.ID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return stepup.ErrNotFound
+	}
+
+	if err != nil {
+		return fmt.Errorf("select the reservation: %w", err)
+	}
+
+	if !sameReservation(row, a) {
+		return stepup.ErrNotFound
+	}
+
+	f, err := activeTOTP(ctx, q, a.PersonID)
+	if err != nil {
+		return err
+	}
+
+	if f.ID != a.TOTPID {
+		return stepup.ErrNotFound
+	}
+
+	switch {
+	case row.ConsumedAtMs.Valid:
+		return stepup.ErrUsed
+	case codec.Millis(at) >= row.ExpiresAtMs:
+		return stepup.ErrExpired
+	default:
+		return nil
+	}
+}
+
+// sameReservation reports whether a holds the values of the stored row.
+func sameReservation(row db.MfaTotpAttempt, a stepup.Attempt) bool {
+	return row.PersonID == a.PersonID && row.TotpID == a.TOTPID && row.Count == int64(a.Count) &&
+		row.AtMs == codec.Millis(a.At) && row.ExpiresAtMs == codec.Millis(a.ExpiresAt)
+}
+
+// AcceptSignInStep implements stepup.TOTPStore. It takes no reservation and
+// changes no failure count, lock or disable.
+func (s *Store) AcceptSignInStep(ctx context.Context, personID, id string, step int64) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	return s.inTx(ctx, func(q *db.Queries) error {
+		n, err := q.AcceptTOTPSignInStep(ctx, db.AcceptTOTPSignInStepParams{Step: step, ID: id, PersonID: personID})
+		if err != nil {
+			return fmt.Errorf("accept the sign-in step: %w", err)
+		}
+
+		if n == 1 {
+			return nil
+		}
+
+		f, err := activeTOTP(ctx, q, personID)
+		if err != nil {
+			return err
+		}
+
+		if f.ID != id {
+			return stepup.ErrNotFound
+		}
+
+		return stepup.ErrUsed
+	})
+}
+
+// ResetTOTP implements stepup.TOTPStore. It revokes no credential, because
+// the store keeps no step-up credential.
+func (s *Store) ResetTOTP(ctx context.Context, personID string, e audit.Entry) error {
+	if !ident.Valid(personID, maxTOTPIDLength) {
+		return fmt.Errorf("%w: person ID", stepup.ErrInvalid)
+	}
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	return s.inAuditedTx(ctx, e, func(q *db.Queries) error {
+		if _, err := q.DeleteTOTPFactorsOfPerson(ctx, personID); err != nil {
+			return fmt.Errorf("delete the factors: %w", err)
+		}
+
+		return nil
+	})
+}

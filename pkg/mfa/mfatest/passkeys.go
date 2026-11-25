@@ -339,7 +339,7 @@ func wantEntries(t T, s audit.Store, object string, n int) {
 }
 
 // wantErr fails the test when err does not match want.
-func wantErr(t *testing.T, what string, err, want error) {
+func wantErr(t T, what string, err, want error) {
 	t.Helper()
 
 	if !errors.Is(err, want) {

@@ -501,7 +501,7 @@ func pgControlTables() []pgCopyTable {
 
 	return slices.Concat(
 		core, pgStoreCheckControlTables(), pgBlobDeleteLeaseControlTables(), pgRunnerControlTables(),
-		pgNameLockControlTables(),
+		pgNameLockControlTables(), pgMFAControlTables(),
 	)
 }
 
@@ -570,7 +570,7 @@ func pgProfileOpenSessionColumns() []string {
 // backup.EmptiedTables. CheckCoverage compares each list with the live
 // columns.
 func pgEmptiedTables() []pgCopyTable {
-	return append(pgEmptiedBaseTables(), pgCopyClaimTables()...)
+	return slices.Concat(pgEmptiedBaseTables(), pgMFAEmptiedTables(), pgCopyClaimTables())
 }
 
 // pgEmptiedBaseTables lists the emptied tables that are not claim tables.

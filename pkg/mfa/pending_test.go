@@ -56,7 +56,10 @@ func TestPendingValidate(t *testing.T) {
 		{name: "no first-method time", change: func(p *mfa.Pending) { p.FirstAt = time.Time{} }},
 		{name: "expiry equals creation", change: func(p *mfa.Pending) { p.ExpiresAt = p.CreatedAt }},
 		{name: "expiry before creation", change: func(p *mfa.Pending) { p.ExpiresAt = p.CreatedAt.Add(-time.Second) }},
-		{name: "lifetime too long", change: func(p *mfa.Pending) { p.ExpiresAt = p.CreatedAt.Add(mfa.PendingLifetime + time.Second) }},
+		{
+			name:   "lifetime too long",
+			change: func(p *mfa.Pending) { p.ExpiresAt = p.CreatedAt.Add(mfa.PendingLifetime + time.Second) },
+		},
 	}
 
 	for _, c := range cases {

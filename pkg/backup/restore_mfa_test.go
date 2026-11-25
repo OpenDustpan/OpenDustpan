@@ -1,0 +1,67 @@
+package backup_test
+
+import (
+	"strings"
+	"testing"
+
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/backup"
+)
+
+// TestRestoreMFAEntries checks the audit entries of the second-factor rows
+// that a restore does not keep: each entry is valid in the scope @server, it
+// names the count, and an empty record writes none.
+func TestRestoreMFAEntries(t *testing.T) {
+	t.Parallel()
+
+	attempts := backup.DroppedTOTPAttempts{Count: 3}
+	codes := backup.ClearedRecoveryCodes{Count: 7}
+
+	cases := []struct {
+		name   string
+		entry  audit.Entry
+		action string
+		want   string
+	}{
+		{
+			name:   "dropped attempts",
+			entry:  attempts.Entry(droppedAt()),
+			action: backup.ActionDroppedTOTPAttempts,
+			want:   "3 TOTP attempts",
+		},
+		{
+			name:   "cleared recovery codes",
+			entry:  codes.Entry(droppedAt()),
+			action: backup.ActionClearedRecoveryCodes,
+			want:   "7 recovery codes",
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			if err := c.entry.Validate(); err != nil {
+				t.Fatalf("the entry is not valid: %v", err)
+			}
+
+			if c.entry.Namespace != audit.ServerScope || c.entry.Action != c.action ||
+				!strings.Contains(c.entry.Object, c.want) {
+				t.Fatalf("entry = %+v, want the scope @server, the action %q and %q in the object", c.entry,
+					c.action, c.want)
+			}
+		})
+	}
+
+	if !(backup.DroppedTOTPAttempts{Count: 0}).Empty() || !(backup.ClearedRecoveryCodes{Count: 0}).Empty() {
+		t.Fatal("a record of no row is not empty")
+	}
+
+	if attempts.Empty() || codes.Empty() {
+		t.Fatal("a record of rows is empty")
+	}
+
+	if got := codes.Entry(droppedAt()).Reason; !strings.Contains(got, "not valid again") {
+		t.Fatalf("the reason of the recovery code entry is %q, want the reason", got)
+	}
+}
