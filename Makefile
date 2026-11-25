@@ -12,7 +12,7 @@
 
 .PHONY: cover regenerate-baseline release-record-check release-build release-verify ai-pr-spec-check pin-frozen files-check ignored-check check fmt lint subtestcheck nolint-check nilaway vuln semgrep trivy trivy-canary trufflehog licenses docs-lint openspec-validate adr-index adr-decisions chart-lint test test-changed test-nocache test-postgres test-s3 bench bench-s3 bench-s3-protocol load e2e docs-commands-check e2e-ha upgrade-test mixed-version-test crash-test soak faults generate build build-launcher image-smoke compose-smoke demo checks-agent clients-conformance clients-generate clients-check clients-ts-test pr-body-check change-archived-check
 
-check: lint subtestcheck lint-journal-build nilaway vuln semgrep trivy trufflehog licenses docs-lint openspec-validate release-record-check pin-frozen files-check ignored-check test bench journal-guard journal-test ## Everything CI checks.
+check: lint subtestcheck nilaway vuln semgrep trivy trufflehog licenses docs-lint openspec-validate release-record-check pin-frozen files-check ignored-check test bench ## Everything CI checks.
 
 fmt: ## Format Go code (gofumpt, gci, golines).
 	golangci-lint fmt ./...
@@ -38,14 +38,6 @@ BASE ?= origin/main
 
 nolint-check: ## Fail when the lines added since BASE (default origin/main) carry a suppression marker. Not part of check: CI skips it for the label nolint-approved.
 	./scripts/check-nolint.sh '$(BASE)'
-
-# Extra flags for golangci-lint, for example LINT_FLAGS=--timeout=15m in CI.
-LINT_FLAGS ?=
-# The packages of lint-journal-build; test-changed sets only the changed ones.
-LINT_PKGS ?= ./...
-
-lint-journal-build: ## Lint the journal recording build: some files are left out of it, so it needs its own run.
-	golangci-lint run $(LINT_FLAGS) --build-tags e2e,journalrecording $(LINT_PKGS)
 
 # The same build tags as .golangci.yml, so the e2e and upgrade packages are checked too.
 ANALYSIS_TAGS := e2e,upgrade,soak
@@ -258,7 +250,7 @@ chart-lint: ## Lint and render the Helm chart (helm lint, helm template, kubecon
 GO_TEST_TIMEOUT := 20m
 
 # TEST_TIMEOUT is the limit for each package in test, test-nocache,
-# test-postgres, journal-test, bench and test-s3: each target that runs whole
+# test-postgres, bench and test-s3: each target that runs whole
 # packages. A target that runs one named test keeps the go test default. The
 # first three targets run the store packages together with all other
 # packages. In a session container with 4 CPUs and 15 GB, pkg/dustpan took
@@ -382,8 +374,8 @@ faults: ## Run Toxiproxy network fault tests against a self-started server (down
 	if [ -z "$$TOXIPROXY_URL" ]; then TOXIPROXY_BIN="$$(./scripts/toxiproxy.sh)" && export TOXIPROXY_BIN; fi && \
 	go test -tags faults $(RACE_TEST_FLAGS) -count=1 -timeout 20m ./e2e/faults/...
 
-e2e-journal: ## Drive the real Pulumi CLI through the journal route on the recording build (ADR 43, work item 9). Not part of check.
-	E2E_PULUMI_VERSIONS=3.268.0 go test -tags "e2e journalrecording" $(RACE_TEST_FLAGS) -count=1 -run 'TestPulumiJournalingOn|TestPulumiJournalRefusalCancel|TestPulumiJournalingOnVersion|TestPulumiJournalStateMigration' -timeout 60m ./e2e/...
+e2e-journal: ## Drive each verified Pulumi CLI through the journal route, with journaling on and off. Not part of check.
+	E2E_PULUMI_VERSIONS=journal go test -tags e2e $(RACE_TEST_FLAGS) -count=1 -run 'TestPulumiJournalingBothModes|TestPulumiJournalingOn|TestPulumiJournalRefusalCancel|TestPulumiJournalStateMigration' -timeout 60m ./e2e/...
 
 upgrade-test: ## Restart the current binary on the same database and check data, secrets and the held lock survive (downloads CLIs; empty-database case without a v* tag, previous-tag case with one). Not part of check.
 	E2E_SERVER=binary go test -tags "e2e upgrade" $(RACE_TEST_FLAGS) -count=1 -v -timeout 20m ./e2e/ -run TestUpgrade
@@ -430,15 +422,6 @@ generate: zones-generate ## Regenerate sqlc query code after editing queries.sql
 	$(CLIENTGEN)
 	go test ./internal/cli/ -run TestConfigurationReference -update -count=1
 	go test ./internal/pulumijournal/internal/gen/ -run TestGenerateMatchesCommittedFile -update -count=1
-
-journal-test: ## Journal route tests of the recording build. No CLI download; part of check.
-	go test -tags journalrecording $(RACE_TEST_FLAGS) -count=1 -timeout $(TEST_TIMEOUT) ./internal/api/pulumi/ ./pkg/dustpan/
-
-journal-guard: ## Refuse a release build that uses the journalrecording tag (ADR 43, work item 9).
-	@if grep -rq journalrecording Dockerfile .github/workflows scripts 2>/dev/null || \
-		sed -n '/^build:/,/^[a-z-]*:/p' Makefile | grep -q journalrecording; then \
-		echo "journal-guard: a release path uses the journalrecording tag. Remove it."; exit 1; \
-	fi
 
 build: ## Build the server binary.
 	go build -ldflags "-X main.version=$$(git describe --tags --always --dirty)" -o bin/opendustpan ./cmd/opendustpan

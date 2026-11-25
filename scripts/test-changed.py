@@ -180,8 +180,6 @@ def package_checks(lint_dirs, test_dirs, timeout):
         pkgs = " ".join(lint)
         checks += [
             ("golangci-lint", "golangci-lint", ["golangci-lint", "run", *lint]),
-            ("golangci-lint of the journal build", "golangci-lint",
-             make("lint-journal-build", f"LINT_PKGS={pkgs}")),
             ("nilaway", "make", make("nilaway", f"NILAWAY_PKGS={pkgs}")),
         ]
     if test:

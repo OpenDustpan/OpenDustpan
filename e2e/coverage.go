@@ -213,7 +213,6 @@ func CoverageAllowlist() []AllowEntry {
 		tofuStateAtAllowEntries(),
 		unitsStateAllowEntries(),
 		restoreAllowEntries(),
-		journalAllowEntries(),
 		tofuHTTPAllowEntries(),
 		principalAllowEntries(),
 		accessAllowEntries(),

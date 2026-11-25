@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/e2e"
+	"opendustpan.org/opendustpan/internal/api/pulumi"
 )
 
 // TestPulumiJournalingBothModes runs each supported Pulumi CLI version with
@@ -88,54 +89,87 @@ func runPulumiJournalingBothModes(t *testing.T, pulumiCLI e2e.Install, store e2e
 		)
 	}
 
-	checkJournalingOn(t, onEnv)
+	checkJournalingOn(t, onEnv, pulumiCLI.Version)
 	checkJournalingOffAnswersZero(t, offEnv)
 	checkNoJournalBatches(t, offEnv)
 }
 
-// checkJournalingOn proves the on run negotiated journaling: at least one
-// update start answered the journalVersion field. In a build that answers a
-// nonzero version the starts must answer nonzero or the server must accept
-// journal batches; the release build answers 0 by design, so there the
-// check proves the negotiation ran.
-func checkJournalingOn(t *testing.T, env *e2e.Env) {
+// checkJournalingOn proves the gate of the on run. For a CLI in the verified
+// range, an update start answers a nonzero journalVersion and the server
+// accepts at least one journal batch. A preview start answers 0, so the check
+// does not need each start to answer nonzero. For a CLI outside the range,
+// each start answers 0 and the server accepts no batch.
+func checkJournalingOn(t *testing.T, env *e2e.Env, cliVersion string) {
 	t.Helper()
 
-	entries := env.Recorder.Entries()
-
-	starts := 0
-
-	nonzero := false
-
-	batches := 0
-
-	for i := range entries {
-		if isJournalVersionStart(&entries[i]) {
-			starts++
-
-			if journalVersionOf(t, entries[i].ResponseBody) != 0 {
-				nonzero = true
-			}
-		}
-
-		if isAcceptedJournalBatch(&entries[i]) {
-			batches++
-		}
-	}
-
-	if starts == 0 {
+	got := countJournalOn(t, env)
+	if got.starts == 0 {
 		t.Fatal("no update start answered journalVersion")
 	}
 
-	if !journalingBuildAnswersNonzero() {
-		t.Logf("release build answers journalVersion 0 with journaling on; %d update starts negotiated", starts)
+	if inVerifiedJournalRange(t, cliVersion) {
+		if got.nonzero == 0 || got.batches == 0 {
+			t.Fatalf("CLI %s is in the verified range: %+v, want journaling on", cliVersion, got)
+		}
 
 		return
 	}
 
-	if !nonzero && batches == 0 {
-		t.Fatal("update starts answer journalVersion 0 and no journal batch was accepted, want journaling on")
+	if got.nonzero != 0 || got.batches != 0 {
+		t.Fatalf("CLI %s is outside the verified range: %+v, want 0 and no batch", cliVersion, got)
 	}
+}
+
+// journalOnCounts holds what the on run showed: the update starts that
+// answered journalVersion, the starts that answered a nonzero version and the
+// accepted journal batches.
+type journalOnCounts struct {
+	starts, nonzero, batches int
+}
+
+// inVerifiedJournalRange answers whether the CLI version is inside the range
+// that the journaling gate lets through.
+func inVerifiedJournalRange(t *testing.T, cliVersion string) bool {
+	t.Helper()
+
+	verified := pulumi.VerifiedJournalCLIRange()
+
+	belowNewest, err := e2e.VersionAtLeast(verified.Newest, cliVersion)
+	if err != nil {
+		t.Fatalf("compare the CLI version: %v", err)
+	}
+
+	aboveOldest, err := e2e.VersionAtLeast(cliVersion, verified.Oldest)
+	if err != nil {
+		t.Fatalf("compare the CLI version: %v", err)
+	}
+
+	return belowNewest && aboveOldest
+}
+
+// countJournalOn counts what the recorder holds for the on run.
+func countJournalOn(t *testing.T, env *e2e.Env) journalOnCounts {
+	t.Helper()
+
+	var got journalOnCounts
+
+	entries := env.Recorder.Entries()
+
+	for i := range entries {
+		if isJournalVersionStart(&entries[i]) {
+			got.starts++
+
+			if journalVersionOf(t, entries[i].ResponseBody) != 0 {
+				got.nonzero++
+			}
+		}
+
+		if isAcceptedJournalBatch(&entries[i]) {
+			got.batches++
+		}
+	}
+
+	return got
 }
 
 // checkJournalingOffAnswersZero proves the off run answered journalVersion 0

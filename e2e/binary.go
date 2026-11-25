@@ -259,7 +259,7 @@ func BuildBinaryWithVersion(ctx context.Context, tb testing.TB, dir, version str
 func buildBinary(ctx context.Context, tb testing.TB, out, version string) string {
 	tb.Helper()
 
-	args := []string{"build", "-tags=" + serverBuildTags}
+	args := []string{"build"}
 	if version != "" {
 		args = append(args, "-ldflags", "-X main.version="+version)
 	}
