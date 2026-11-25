@@ -750,6 +750,47 @@ type MemberRemovalAlert struct {
 	AlertedAtMs int64
 }
 
+type MfaPendingSignIn struct {
+	Digest      string
+	ID          string
+	PersonID    string
+	Method      string
+	SourceIp    string
+	UserAgent   string
+	FirstAtMs   int64
+	Failures    int64
+	EnrollsOnly int64
+	CreatedAtMs int64
+	ExpiresAtMs int64
+}
+
+type MfaRecoveryCode struct {
+	PersonID string
+	Digest   string
+}
+
+type MfaTotpAttempt struct {
+	ID           string
+	PersonID     string
+	TotpID       string
+	Count        int64
+	AtMs         int64
+	ExpiresAtMs  int64
+	ConsumedAtMs sql.NullInt64
+}
+
+type MfaTotpFactor struct {
+	ID             string
+	PersonID       string
+	Sealed         []byte
+	Pending        int64
+	PendingUntilMs int64
+	LastStep       int64
+	Failures       int64
+	LockedUntilMs  int64
+	Disabled       int64
+}
+
 type NameLock struct {
 	Scope         string
 	Name          string

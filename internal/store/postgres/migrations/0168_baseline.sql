@@ -822,6 +822,76 @@ CREATE TABLE name_lock_key (
     CONSTRAINT name_lock_key_key_check CHECK ((length(key) = 32))
 );
 
+CREATE TABLE mfa_pending_sign_ins (
+    digest text NOT NULL,
+    id text NOT NULL,
+    person_id text NOT NULL,
+    method text NOT NULL,
+    source_ip text DEFAULT ''::text NOT NULL,
+    user_agent text DEFAULT ''::text NOT NULL,
+    first_at_ms bigint NOT NULL,
+    failures integer DEFAULT 0 NOT NULL,
+    enrolls_only boolean DEFAULT false NOT NULL,
+    created_at_ms bigint NOT NULL,
+    expires_at_ms bigint NOT NULL,
+    CONSTRAINT mfa_pending_sign_ins_digest_check CHECK ((digest ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT mfa_pending_sign_ins_id_check CHECK ((("left"(id, 4) = 'psi-'::text) AND (char_length(id) <= 128))),
+    CONSTRAINT mfa_pending_sign_ins_method_check CHECK ((method = ANY (ARRAY['password'::text, 'ldap'::text]))),
+    CONSTRAINT mfa_pending_sign_ins_expires_check CHECK ((expires_at_ms > created_at_ms)),
+    CONSTRAINT mfa_pending_sign_ins_first_at_check CHECK ((first_at_ms >= 0)),
+    CONSTRAINT mfa_pending_sign_ins_source_ip_check CHECK ((char_length(source_ip) <= 128)),
+    CONSTRAINT mfa_pending_sign_ins_user_agent_check CHECK ((char_length(user_agent) <= 512)),
+    PRIMARY KEY (digest),
+    FOREIGN KEY (person_id) REFERENCES principals (id)
+);
+
+CREATE TABLE mfa_recovery_codes (
+    person_id text NOT NULL,
+    digest text NOT NULL,
+    CONSTRAINT mfa_recovery_codes_digest_check CHECK ((digest ~ '^[0-9a-f]{64}$'::text)),
+    PRIMARY KEY (person_id, digest),
+    FOREIGN KEY (person_id) REFERENCES principals (id) ON DELETE CASCADE
+);
+
+CREATE TABLE mfa_totp_factors (
+    id text NOT NULL,
+    person_id text NOT NULL,
+    sealed bytea NOT NULL,
+    pending boolean DEFAULT false NOT NULL,
+    pending_until_ms bigint DEFAULT 0 NOT NULL,
+    last_step bigint DEFAULT 0 NOT NULL,
+    failures integer DEFAULT 0 NOT NULL,
+    locked_until_ms bigint DEFAULT 0 NOT NULL,
+    disabled boolean DEFAULT false NOT NULL,
+    CONSTRAINT mfa_totp_factors_id_check CHECK ((("left"(id, 4) = 'tot-'::text) AND (char_length(id) <= 128))),
+    CONSTRAINT mfa_totp_factors_sealed_check CHECK (((length(sealed) >= 1) AND (length(sealed) <= 4096))),
+    CONSTRAINT mfa_totp_factors_pending_until_ms_check CHECK ((pending_until_ms >= 0)),
+    CONSTRAINT mfa_totp_factors_failures_check CHECK ((failures >= 0)),
+    CONSTRAINT mfa_totp_factors_locked_until_ms_check CHECK ((locked_until_ms >= 0)),
+    PRIMARY KEY (id),
+    FOREIGN KEY (person_id) REFERENCES principals (id)
+);
+
+CREATE TABLE mfa_totp_attempts (
+    id text NOT NULL,
+    person_id text NOT NULL,
+    totp_id text NOT NULL,
+    count integer NOT NULL,
+    at_ms bigint NOT NULL,
+    expires_at_ms bigint NOT NULL,
+    consumed_at_ms bigint,
+    CONSTRAINT mfa_totp_attempts_id_check CHECK ((("left"(id, 4) = 'tra-'::text) AND (char_length(id) <= 128))),
+    CONSTRAINT mfa_totp_attempts_count_check CHECK ((count >= 0)),
+    CONSTRAINT mfa_totp_attempts_at_ms_check CHECK ((at_ms >= 0)),
+    CONSTRAINT mfa_totp_attempts_expires_check CHECK ((expires_at_ms > at_ms)),
+    CONSTRAINT mfa_totp_attempts_consumed_check CHECK ((consumed_at_ms IS NULL OR consumed_at_ms >= 0)),
+    PRIMARY KEY (id),
+    FOREIGN KEY (person_id) REFERENCES principals (id),
+    FOREIGN KEY (totp_id) REFERENCES mfa_totp_factors (id) ON DELETE CASCADE
+);
+
+CREATE INDEX mfa_totp_attempts_totp_id ON mfa_totp_attempts (totp_id);
+
 CREATE TABLE name_locks (
     scope text NOT NULL,
     name text NOT NULL,
