@@ -1520,6 +1520,7 @@ type Update struct {
 	JournalRecordsChanged bool
 	JobID                 string
 	GitHead               string
+	CliVersion            string
 }
 
 type UpdateEvent struct {

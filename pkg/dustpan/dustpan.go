@@ -2071,7 +2071,7 @@ func newUpdateService(
 		Logger:             cfg.logger,
 		MaxCheckpointBytes: cfg.maxCheckpointBytes,
 		Journal:            journal,
-		Replayer:           pulumijournal.NewReplayer(clockOf(cfg), ""),
+		Replayer:           cliVersionReplayer{inner: pulumijournal.NewReplayer(clockOf(cfg), "")},
 		ManualLocks:        locks,
 		BlobGuard:          cfg.blobGuard,
 		OnDeleteWait:       blobDeleteWait(cfg.observed),

@@ -1,6 +1,8 @@
 package stack_test
 
 import (
+	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -72,6 +74,120 @@ func TestStartByPreviewStoresJournalVersionZero(t *testing.T) {
 	}
 }
 
+// TestStartByRejectsInvalidCLIVersion checks that StartBy refuses a CLI
+// version that is not a release version, and that the refused start stores
+// nothing: the update stays not started. A start with no version, or with a
+// release version, starts and stores the value.
+func TestStartByRejectsInvalidCLIVersion(t *testing.T) {
+	t.Parallel()
+
+	// A version of the right shape that is one byte over the limit: 33 bytes.
+	longVersion := "1.2." + strings.Repeat("9", 29)
+
+	tests := []struct {
+		name       string
+		cliVersion string
+		wantErr    bool
+		wantStored string
+	}{
+		{name: "no version is valid", cliVersion: "", wantErr: false, wantStored: ""},
+		{name: "a release version is valid", cliVersion: "3.268.0", wantErr: false, wantStored: "3.268.0"},
+		{name: "two parts", cliVersion: "3.268", wantErr: true, wantStored: ""},
+		{name: "a leading v", cliVersion: "v3.268.0", wantErr: true, wantStored: ""},
+		{name: "a pre-release", cliVersion: "3.268.0-rc1", wantErr: true, wantStored: ""},
+		{name: "a build suffix", cliVersion: "3.268.0+x", wantErr: true, wantStored: ""},
+		{name: "33 bytes", cliVersion: longVersion, wantErr: true, wantStored: ""},
+		{name: "a carriage return", cliVersion: "3.2\r68.0", wantErr: true, wantStored: ""},
+		{name: "a line feed", cliVersion: "3.2\n68.0", wantErr: true, wantStored: ""},
+		{name: "a nul byte", cliVersion: "3.2\x0068.0", wantErr: true, wantStored: ""},
+		{name: "a space", cliVersion: " 3.268.0", wantErr: true, wantStored: ""},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			if tc.wantErr {
+				checkStartRefusesCLIVersion(t, tc.cliVersion)
+
+				return
+			}
+
+			checkStartStoresCLIVersion(t, tc.cliVersion, tc.wantStored)
+		})
+	}
+}
+
+// checkStartRefusesCLIVersion starts one update with cliVersion and checks
+// that the start answers ErrInvalidCLIVersion and stores nothing.
+func checkStartRefusesCLIVersion(t *testing.T, cliVersion string) {
+	t.Helper()
+
+	svc, ref := newStartJournalFixture(t)
+
+	ctx := t.Context()
+
+	plan := stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: ""}
+	u, err := svc.Create(ctx, ref, plan)
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	_, err = svc.StartBy(
+		ctx, ref, u.ID,
+		stack.StartedBy{TokenID: "", JobID: "", CLIVersion: cliVersion}, 0,
+	)
+	if !errors.Is(err, stack.ErrInvalidCLIVersion) {
+		t.Fatalf("start with CLI version %q = %v, want ErrInvalidCLIVersion", cliVersion, err)
+	}
+
+	got, getErr := svc.Get(ctx, ref, u.ID)
+	if getErr != nil {
+		t.Fatalf("get after a refused start: %v", getErr)
+	}
+
+	if got.Status != stack.StatusNotStarted {
+		t.Fatalf("update status after a refused start = %q, want %q", got.Status, stack.StatusNotStarted)
+	}
+}
+
+// checkStartStoresCLIVersion starts one update with cliVersion and checks
+// that the start stores wantStored.
+func checkStartStoresCLIVersion(t *testing.T, cliVersion, wantStored string) {
+	t.Helper()
+
+	svc, ref := newStartJournalFixture(t)
+
+	ctx := t.Context()
+
+	plan := stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: ""}
+	u, err := svc.Create(ctx, ref, plan)
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	started, err := svc.StartBy(
+		ctx, ref, u.ID,
+		stack.StartedBy{TokenID: "", JobID: "", CLIVersion: cliVersion}, 0,
+	)
+	if err != nil {
+		t.Fatalf("start with CLI version %q: %v", cliVersion, err)
+	}
+
+	if started.Update.CLIVersion != wantStored {
+		t.Fatalf("started CLI version = %q, want %q", started.Update.CLIVersion, wantStored)
+	}
+
+	got, err := svc.Get(ctx, ref, u.ID)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+
+	if got.CLIVersion != wantStored {
+		t.Fatalf("stored CLI version = %q, want %q", got.CLIVersion, wantStored)
+	}
+}
+
 // checkStartJournalVersion creates an update from plan, starts it with the
 // offered version, and checks that the started and the stored update carry
 // the wanted journal version.
@@ -88,7 +204,7 @@ func checkStartJournalVersion(t *testing.T, plan stack.Plan, offered, want int64
 	}
 
 	started, err := svc.StartBy(
-		ctx, ref, u.ID, stack.StartedBy{TokenID: "", JobID: ""}, offered,
+		ctx, ref, u.ID, stack.StartedBy{TokenID: "", JobID: "", CLIVersion: ""}, offered,
 	)
 	if err != nil {
 		t.Fatalf("start: %v", err)

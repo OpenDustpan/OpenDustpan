@@ -456,7 +456,9 @@ func (s *Updates) Create(ctx context.Context, ref Ref, plan Plan) (Update, error
 		JobID: "",
 		// GitHead comes from the body of the create: no later request of the
 		// update carries it.
-		GitHead:         plan.GitHead,
+		GitHead: plan.GitHead,
+		// The CLI version comes with the start, not with the create.
+		CLIVersion:      "",
 		RestoredFrom:    plan.RestoredFrom,
 		CheckpointBytes: 0,
 	}
@@ -485,7 +487,46 @@ func (s *Updates) Start(ctx context.Context, ref Ref, id UpdateID) (Started, err
 func (s *Updates) StartWithJournalVersion(
 	ctx context.Context, ref Ref, id UpdateID, journalVersion int64,
 ) (Started, error) {
-	return s.StartBy(ctx, ref, id, StartedBy{TokenID: "", JobID: ""}, journalVersion)
+	return s.StartBy(ctx, ref, id, StartedBy{TokenID: "", JobID: "", CLIVersion: ""}, journalVersion)
+}
+
+// ErrInvalidCLIVersion reports a StartedBy.CLIVersion that is neither a CLI
+// release version nor empty.
+var ErrInvalidCLIVersion = errors.New("invalid CLI version")
+
+// maxCLIVersionBytes bounds the CLI version that a start stores.
+const maxCLIVersionBytes = 32
+
+// cliVersionPartCount is the number of dot-separated parts of a CLI version:
+// major, minor and patch.
+const cliVersionPartCount = 3
+
+// ValidCLIVersion reports whether s is a CLI version that a start may store:
+// three dot-separated numbers of digits, at most 32 bytes, or the empty
+// string for a start that offered none. The HTTP handler holds an allowlist
+// of its own, so this check stays even when every current caller sends a
+// parsed value.
+func ValidCLIVersion(s string) bool {
+	if s == "" {
+		return true
+	}
+
+	if len(s) > maxCLIVersionBytes {
+		return false
+	}
+
+	parts := strings.Split(s, ".")
+	if len(parts) != cliVersionPartCount {
+		return false
+	}
+
+	for _, part := range parts {
+		if part == "" || strings.Trim(part, "0123456789") != "" {
+			return false
+		}
+	}
+
+	return true
 }
 
 // StartedBy names who starts an update: the access token, and the job whose job
@@ -499,6 +540,11 @@ type StartedBy struct {
 	// update that a job starts from a phase that began before a manual lock
 	// passes that lock.
 	JobID string
+	// CLIVersion is the CLI release that started the update, without the
+	// leading v, for example "3.268.0", or empty when the start offered none.
+	// StartBy stores it on the update and refuses a value that ValidCLIVersion
+	// refuses.
+	CLIVersion string
 }
 
 // StartBy starts the update like StartWithJournalVersion, for the caller by.
@@ -548,9 +594,17 @@ func (s *Updates) StartBy(
 		journalVersion = 0
 	}
 
+	// The CLI version carries into the row and the built checkpoint, so the
+	// check runs here, where every caller of the port passes: a value that no
+	// release version allows cannot reach the store.
+	if !ValidCLIVersion(by.CLIVersion) {
+		return Started{}, fmt.Errorf("start update %s of %s: %w", id, ref, ErrInvalidCLIVersion)
+	}
+
 	u.JournalVersion = journalVersion
 	u.TokenID = by.TokenID
 	u.JobID = by.JobID
+	u.CLIVersion = by.CLIVersion
 
 	u, err = s.updates.StartUpdate(ctx, u, fence)
 	if err != nil {

@@ -280,7 +280,7 @@ func startBenchLease(b *testing.B, updates *stack.Updates, stackName, tokenID st
 		b.Fatalf("create update: %v", err)
 	}
 
-	started, err := updates.StartBy(ctx, ref, u.ID, stack.StartedBy{TokenID: tokenID, JobID: ""}, 0)
+	started, err := updates.StartBy(ctx, ref, u.ID, stack.StartedBy{TokenID: tokenID, JobID: "", CLIVersion: ""}, 0)
 	if err != nil {
 		b.Fatalf("start update: %v", err)
 	}

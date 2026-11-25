@@ -460,11 +460,18 @@ func (h *Handler) startUpdate(w http.ResponseWriter, r *http.Request, p identity
 
 	journal := h.journalVersionFor(r.UserAgent(), offer)
 
+	// The version that the allowlist parses is the only one that the start
+	// stores; any other User-Agent stores none.
+	cliVersion := ""
+	if v, ok := cliVersionOf(r.UserAgent()); ok {
+		cliVersion = v.String()
+	}
+
 	started, err := h.updates.StartBy(
 		ctx,
 		ref,
 		id,
-		stack.StartedBy{TokenID: p.TokenID, JobID: p.JobTokenID()},
+		stack.StartedBy{TokenID: p.TokenID, JobID: p.JobTokenID(), CLIVersion: cliVersion},
 		int64(journal),
 	)
 	if err != nil {

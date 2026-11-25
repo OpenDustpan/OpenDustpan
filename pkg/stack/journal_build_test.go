@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -670,6 +671,98 @@ func TestJournalBuildCancelStoresReplay(t *testing.T) {
 
 	if keys := f.journalKeys(t, s.Update.ID); len(keys) != 0 {
 		t.Fatalf("journal keys after cancel = %v, want none", keys)
+	}
+}
+
+// cliVersionReplayer is a replayer that takes the CLI version of the update
+// through the optional port, the way a composition root hands the replayer
+// to the service.
+type cliVersionReplayer struct {
+	inner *pulumijournal.Replayer
+}
+
+// builtManifest is the manifest of a built checkpoint.
+type builtManifest struct {
+	Magic   string `json:"magic"`
+	Version string `json:"version"`
+}
+
+// manifestNames is the deployment document that holds the manifest.
+type manifestNames struct {
+	Manifest builtManifest `json:"manifest"`
+}
+
+func (r cliVersionReplayer) Replay(
+	ctx context.Context,
+	openBase func(context.Context) (io.ReadCloser, error),
+	batches [][]byte,
+	out io.Writer,
+) error {
+	return r.inner.Replay(ctx, openBase, batches, out)
+}
+
+func (r cliVersionReplayer) WithCLIVersion(version string) stack.CLIVersionReplay {
+	return stack.CLIVersionReplay{Replayer: cliVersionReplayer{inner: r.inner.WithCLIVersion(version)}}
+}
+
+// TestJournalBuildNamesTheCLIVersion checks that the build gives the CLI
+// version of the update to a replayer that takes it, so the manifest of the
+// built checkpoint names the CLI that ran the update. A replayer without the
+// port keeps the empty version, which the other build tests replay.
+func TestJournalBuildNamesTheCLIVersion(t *testing.T) {
+	t.Parallel()
+
+	clk := newClock()
+	f := newBuildFixture(t, clk, cliVersionReplayer{inner: pulumijournal.NewReplayer(clk.Now, "")})
+
+	ctx := t.Context()
+
+	plan := stack.Plan{Kind: stack.KindUpdate, DryRun: false, CreatedBy: "", RestoredFrom: 0, GitHead: ""}
+
+	u, err := f.svc.Create(ctx, f.ref, plan)
+	if err != nil {
+		t.Fatalf("create journaled update: %v", err)
+	}
+
+	s, err := f.svc.StartBy(ctx, f.ref, u.ID, stack.StartedBy{TokenID: "", JobID: "", CLIVersion: "3.268.0"}, 1)
+	if err != nil {
+		t.Fatalf("start journaled update: %v", err)
+	}
+
+	batches := [][]byte{
+		journalBatch(beginEntry(1, 1)),
+		journalBatch(successEntry(2, 1, newResource)),
+	}
+
+	for _, body := range batches {
+		if appendErr := f.svc.AppendJournal(ctx, f.ref, s.Update.ID, s.Token, body); appendErr != nil {
+			t.Fatalf("append journal batch: %v", appendErr)
+		}
+	}
+
+	if _, completeErr := f.svc.Complete(ctx, f.ref, s.Update.ID, s.Token, stack.StatusSucceeded); completeErr != nil {
+		t.Fatalf("complete journaled update: %v", completeErr)
+	}
+
+	cp, err := f.svc.Export(ctx, f.ref)
+	if err != nil {
+		t.Fatalf("export after complete: %v", err)
+	}
+
+	var built manifestNames
+
+	if err := json.Unmarshal(cp.Deployment, &built); err != nil {
+		t.Fatalf("decode built checkpoint: %v (%s)", err, cp.Deployment)
+	}
+
+	sum := sha256.Sum256([]byte("3.268.0"))
+
+	if got, want := built.Manifest.Version, "3.268.0"; got != want {
+		t.Fatalf("built manifest version = %q, want %q", got, want)
+	}
+
+	if got, want := built.Manifest.Magic, hex.EncodeToString(sum[:]); got != want {
+		t.Fatalf("built manifest magic = %q, want the magic of %q", got, want)
 	}
 }
 

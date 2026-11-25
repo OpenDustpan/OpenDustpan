@@ -39,7 +39,7 @@ func (q *Queries) AbandonIdempotencyRecord(ctx context.Context, arg AbandonIdemp
 const activeUpdate = `-- name: ActiveUpdate :one
 SELECT u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
-       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.git_head,
+       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.git_head, u.cli_version,
        COALESCE(c.size, 0)::BIGINT AS checkpoint_bytes
 FROM updates AS u
 JOIN stacks AS st ON st.id = u.stack_id
@@ -73,6 +73,7 @@ type ActiveUpdateRow struct {
 	TokenID          string
 	JobID            string
 	GitHead          string
+	CliVersion       string
 	CheckpointBytes  int64
 }
 
@@ -100,6 +101,7 @@ func (q *Queries) ActiveUpdate(ctx context.Context, arg ActiveUpdateParams) (Act
 		&i.TokenID,
 		&i.JobID,
 		&i.GitHead,
+		&i.CliVersion,
 		&i.CheckpointBytes,
 	)
 	return i, err
@@ -3503,8 +3505,8 @@ const createUpdate = `-- name: CreateUpdate :exec
 INSERT INTO updates (
     stack_id, id, kind, dry_run, status, version, revision,
     lease_digest, lease_expires_at_ms, created_at_ms, started_at_ms, ended_at_ms,
-    created_by, restored_from, token_id, job_id, git_head
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+    created_by, restored_from, token_id, job_id, git_head, cli_version
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
 `
 
 type CreateUpdateParams struct {
@@ -3525,6 +3527,7 @@ type CreateUpdateParams struct {
 	TokenID          string
 	JobID            string
 	GitHead          string
+	CliVersion       string
 }
 
 func (q *Queries) CreateUpdate(ctx context.Context, arg CreateUpdateParams) error {
@@ -3546,6 +3549,7 @@ func (q *Queries) CreateUpdate(ctx context.Context, arg CreateUpdateParams) erro
 		arg.TokenID,
 		arg.JobID,
 		arg.GitHead,
+		arg.CliVersion,
 	)
 	return err
 }
@@ -11400,7 +11404,7 @@ func (q *Queries) GetUnmanagedTarget(ctx context.Context, arg GetUnmanagedTarget
 const getUpdate = `-- name: GetUpdate :one
 SELECT u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
-       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.git_head,
+       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.git_head, u.cli_version,
        COALESCE(c.size, 0)::BIGINT AS checkpoint_bytes
 FROM updates AS u
 JOIN stacks AS st ON st.id = u.stack_id
@@ -11434,6 +11438,7 @@ type GetUpdateRow struct {
 	TokenID          string
 	JobID            string
 	GitHead          string
+	CliVersion       string
 	CheckpointBytes  int64
 }
 
@@ -11466,6 +11471,7 @@ func (q *Queries) GetUpdate(ctx context.Context, arg GetUpdateParams) (GetUpdate
 		&i.TokenID,
 		&i.JobID,
 		&i.GitHead,
+		&i.CliVersion,
 		&i.CheckpointBytes,
 	)
 	return i, err
@@ -21089,7 +21095,7 @@ func (q *Queries) ListUnmanagedTargets(ctx context.Context, namespace string) ([
 const listUpdates = `-- name: ListUpdates :many
 SELECT u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
-       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.git_head,
+       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.git_head, u.cli_version,
        COALESCE(c.size, 0)::BIGINT AS checkpoint_bytes
 FROM updates AS u
 LEFT JOIN checkpoints AS c ON c.stack_id = u.stack_id AND c.update_id = u.id
@@ -21124,6 +21130,7 @@ type ListUpdatesRow struct {
 	TokenID          string
 	JobID            string
 	GitHead          string
+	CliVersion       string
 	CheckpointBytes  int64
 }
 
@@ -21155,6 +21162,7 @@ func (q *Queries) ListUpdates(ctx context.Context, arg ListUpdatesParams) ([]Lis
 			&i.TokenID,
 			&i.JobID,
 			&i.GitHead,
+			&i.CliVersion,
 			&i.CheckpointBytes,
 		); err != nil {
 			return nil, err
@@ -24365,9 +24373,10 @@ UPDATE updates
 SET status = $1, version = $2, revision = $3,
     lease_digest = $4, lease_expires_at_ms = $5,
     started_at_ms = $6, ended_at_ms = $7,
-    journal_version = $8, token_id = $9, job_id = $10
-WHERE stack_id = $11 AND id = $12
-  AND revision = $13
+    journal_version = $8, token_id = $9, job_id = $10,
+    cli_version = $11
+WHERE stack_id = $12 AND id = $13
+  AND revision = $14
 `
 
 type SaveUpdateParams struct {
@@ -24381,6 +24390,7 @@ type SaveUpdateParams struct {
 	JournalVersion   int64
 	TokenID          string
 	JobID            string
+	CliVersion       string
 	StackID          string
 	ID               string
 	ExpectedRevision int64
@@ -24400,6 +24410,7 @@ func (q *Queries) SaveUpdate(ctx context.Context, arg SaveUpdateParams) (int64, 
 		arg.JournalVersion,
 		arg.TokenID,
 		arg.JobID,
+		arg.CliVersion,
 		arg.StackID,
 		arg.ID,
 		arg.ExpectedRevision,

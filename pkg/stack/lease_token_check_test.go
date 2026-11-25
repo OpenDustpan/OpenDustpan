@@ -121,7 +121,7 @@ func (f updatesFixture) startByToken(t *testing.T, svc *stack.Updates) stack.Sta
 		t.Fatalf("create: %v", err)
 	}
 
-	s, err := svc.StartBy(t.Context(), f.ref, u.ID, stack.StartedBy{TokenID: "tok-svc", JobID: ""}, 0)
+	s, err := svc.StartBy(t.Context(), f.ref, u.ID, stack.StartedBy{TokenID: "tok-svc", JobID: "", CLIVersion: ""}, 0)
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}

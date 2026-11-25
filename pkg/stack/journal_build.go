@@ -78,7 +78,16 @@ func (s *Updates) buildJournalCheckpoint(
 
 	var out bytes.Buffer
 
-	if err := s.replayer.Replay(buildCtx, open, batches, &out); err != nil {
+	// The build gives the CLI version of the update to the replayer when it
+	// takes one, so the manifest of the built checkpoint names the CLI that
+	// ran the update. A replayer without the method keeps the version that it
+	// was built with, the same as a start that stored no version.
+	replayer := s.replayer
+	if versioned, ok := s.replayer.(CLIVersionedReplayer); ok {
+		replayer = versioned.WithCLIVersion(u.CLIVersion).Replayer
+	}
+
+	if err := replayer.Replay(buildCtx, open, batches, &out); err != nil {
 		if errors.Is(buildCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
 			return zero, fmt.Errorf("build checkpoint of update %s: %w", u.ID, ErrJournalBuildTimeout)
 		}

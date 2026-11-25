@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/e2e"
-	"opendustpan.org/opendustpan/internal/api/pulumi"
+	pulumiapi "opendustpan.org/opendustpan/internal/api/pulumi"
 )
 
 // TestPulumiJournalingBothModes runs each supported Pulumi CLI version with
@@ -132,7 +132,7 @@ type journalOnCounts struct {
 func inVerifiedJournalRange(t *testing.T, cliVersion string) bool {
 	t.Helper()
 
-	verified := pulumi.VerifiedJournalCLIRange()
+	verified := pulumiapi.VerifiedJournalCLIRange()
 
 	belowNewest, err := e2e.VersionAtLeast(verified.Newest, cliVersion)
 	if err != nil {

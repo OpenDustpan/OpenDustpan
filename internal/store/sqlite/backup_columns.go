@@ -143,6 +143,7 @@ func sqliteBackupTables() []sqliteBackupTable {
 				"journal_records_changed",
 				backupColJobID,
 				"git_head",
+				"cli_version",
 			},
 		},
 		{

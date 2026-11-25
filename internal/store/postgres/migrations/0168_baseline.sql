@@ -1685,7 +1685,8 @@ CREATE TABLE updates (
     token_id text DEFAULT ''::text NOT NULL,
     journal_records_changed boolean DEFAULT false NOT NULL,
     job_id text DEFAULT ''::text NOT NULL,
-    git_head text DEFAULT ''::text NOT NULL
+    git_head text DEFAULT ''::text NOT NULL,
+    cli_version text DEFAULT ''::text NOT NULL
 );
 
 CREATE TABLE used_tickets (

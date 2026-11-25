@@ -76,6 +76,9 @@ func (v cliVersion) less(w cliVersion) bool {
 
 // parseCLIVersion parses a release version such as v3.268.0. The leading v is
 // optional. It rejects a pre-release, a build suffix and any other form.
+// Defense in depth: stack.ValidCLIVersion refuses a value that is not a
+// release version again in StartBy, without relying on this check, so this
+// check stays even when a caller passes a version that another path parsed.
 func parseCLIVersion(s string) (cliVersion, bool) {
 	parts := strings.Split(strings.TrimPrefix(s, "v"), ".")
 	if len(parts) != cliVersionParts {

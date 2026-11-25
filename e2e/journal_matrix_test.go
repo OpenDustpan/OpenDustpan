@@ -7,12 +7,12 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/e2e"
-	"opendustpan.org/opendustpan/internal/api/pulumi"
+	pulumiapi "opendustpan.org/opendustpan/internal/api/pulumi"
 )
 
 // journalMatrixHoldsRange reports whether the list holds the oldest and the
 // newest version of the verified range.
-func journalMatrixHoldsRange(list []string, verified pulumi.VerifiedRange) bool {
+func journalMatrixHoldsRange(list []string, verified pulumiapi.VerifiedRange) bool {
 	return slices.Contains(list, verified.Oldest) && slices.Contains(list, verified.Newest)
 }
 
@@ -22,7 +22,7 @@ func journalMatrixHoldsRange(list []string, verified pulumi.VerifiedRange) bool 
 func TestJournalMatrixCoversGateBounds(t *testing.T) {
 	t.Parallel()
 
-	verified := pulumi.VerifiedJournalCLIRange()
+	verified := pulumiapi.VerifiedJournalCLIRange()
 	list := e2e.ExpandVersions(e2e.Pulumi(), e2e.Journal)
 
 	if !journalMatrixHoldsRange(list, verified) {

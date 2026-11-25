@@ -94,6 +94,16 @@ func NewReplayer(now func() time.Time, cliVersion string) *Replayer {
 	return &Replayer{now: now, cliVersion: cliVersion}
 }
 
+// WithCLIVersion returns a copy of the replayer that writes version in the
+// manifest of each deployment it builds, in place of the version that the
+// constructor got. It does not change the receiver.
+func (r *Replayer) WithCLIVersion(version string) *Replayer {
+	copied := *r
+	copied.cliVersion = version
+
+	return &copied
+}
+
 // Replay applies the entries of batches to the base deployment and writes the
 // deployment that results to out. Each batch is a batch body (DecodeEntries),
 // in the order the update sent them; the entries are applied in that order,

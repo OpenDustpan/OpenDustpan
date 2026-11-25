@@ -371,7 +371,13 @@ func TestStartOfAnEarlierJobPhasePasses(t *testing.T) {
 				t.Fatalf("Create: %v", err)
 			}
 
-			_, err = svc.StartBy(t.Context(), f.ref, u.ID, stack.StartedBy{TokenID: "", JobID: tc.jobID}, 0)
+			_, err = svc.StartBy(
+				t.Context(),
+				f.ref,
+				u.ID,
+				stack.StartedBy{TokenID: "", JobID: tc.jobID, CLIVersion: ""},
+				0,
+			)
 			if tc.wantError {
 				checkRefusal(t, err, locks, startUnit(f))
 			} else if err != nil {
@@ -408,7 +414,7 @@ func TestStartAfterARenamePassesTheLock(t *testing.T) {
 		t.Fatalf("Create: %v", err)
 	}
 
-	_, err = svc.StartBy(t.Context(), renamed, u.ID, stack.StartedBy{TokenID: "", JobID: "job-1"}, 0)
+	_, err = svc.StartBy(t.Context(), renamed, u.ID, stack.StartedBy{TokenID: "", JobID: "job-1", CLIVersion: ""}, 0)
 	if err != nil {
 		t.Fatalf("start after a rename = %v, want it to pass", err)
 	}
