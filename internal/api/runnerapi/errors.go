@@ -251,6 +251,14 @@ func claimRefused(err error) (int, protocol.Error, bool) {
 func classifyProtocolOther(
 	err error, mk func(status int, code string, sentinels ...error) (int, protocol.Error),
 ) (int, protocol.Error) {
+	// A report above its bound wraps ErrInvalid, so
+	// this check stays before the claim checks and the ErrInvalid case of
+	// classifyProtocolRest: the answer is 413 with the protocol error
+	// shape, not 400.
+	if errors.Is(err, runner.ErrReportTooLarge) {
+		return mk(http.StatusRequestEntityTooLarge, protocol.ErrorInvalid, runner.ErrReportTooLarge)
+	}
+
 	if status, body, ok := claimRefused(err); ok {
 		return status, body
 	}

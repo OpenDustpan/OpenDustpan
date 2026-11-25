@@ -266,8 +266,9 @@ type SweepClaimer interface {
 	// Report stores the report of the sweep from r, and ends the claim and
 	// the operation in one transaction: the upload of the report is the
 	// end of a sweep. It returns ErrClaimLost when c is not live, and
-	// ErrInvalid for a report above the limit of the design of sweeps. It
-	// returns namespace.ErrFenced when the fence is stale.
+	// ErrInvalid for a report above its limit, as
+	// ErrReportTooLarge. It returns namespace.ErrFenced when the fence is
+	// stale.
 	Report(ctx context.Context, c durable.Claim, fence namespace.Fence, r io.Reader) error
 }
 

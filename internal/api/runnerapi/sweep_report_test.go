@@ -1,6 +1,9 @@
 package runnerapi_test
 
 import (
+	"context"
+	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -8,9 +11,11 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/api/runnerapi"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
@@ -50,6 +55,22 @@ func (p *reportProbe) drain(r io.Reader) error {
 	return nil
 }
 
+// ignore reads the body to its end and drops the error of the read, as a store
+// that hides the mismatch of the hash.
+func (p *reportProbe) ignore(r io.Reader) error {
+	b, err := io.ReadAll(r)
+
+	p.mu.Lock()
+	p.calls++
+	p.body = b
+	p.mu.Unlock()
+
+	return dropped(err)
+}
+
+// dropped returns no error, whatever err holds.
+func dropped(error) error { return nil }
+
 // early reads one byte and returns with no error, as a store that stops before
 // the end of the body.
 func (p *reportProbe) early(r io.Reader) error {
@@ -79,14 +100,17 @@ func (p *reportProbe) fail(err error) func(io.Reader) error {
 }
 
 // sweepRefusals returns the audit entries of the refused sweep reports.
-func (a *testAudit) sweepRefusals() []audit.Entry {
+func (a *testAudit) sweepRefusals() []audit.Entry { return a.entriesOf(sweepReportAction) }
+
+// entriesOf returns the audit entries with the action.
+func (a *testAudit) entriesOf(action string) []audit.Entry {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
 	var out []audit.Entry
 
 	for i := range a.entries {
-		if a.entries[i].Action == sweepReportAction {
+		if a.entries[i].Action == action {
 			out = append(out, a.entries[i])
 		}
 	}
@@ -210,6 +234,19 @@ func reportCases() []reportCase {
 			status: http.StatusUnauthorized, code: protocol.ErrorBadProof, calls: 1, audited: true,
 		},
 		{
+			// Without the matched check, the store that drops the read error
+			// gets 204 for a body that differs from the signed hash.
+			name:  "store that ignores the read error of a changed body",
+			store: func(p *reportProbe) func(io.Reader) error { return p.ignore },
+			call: func(l *launcher) lcall {
+				c := l.upload(protocol.PathSessionSweepReport, []byte(reportLine))
+				c.body = []byte("{\"version\":2}\n")
+
+				return c
+			},
+			status: http.StatusUnauthorized, code: protocol.ErrorBadProof, calls: 1, audited: true,
+		},
+		{
 			name:   "store that stops before the end of the body",
 			store:  func(p *reportProbe) func(io.Reader) error { return p.early },
 			call:   func(l *launcher) lcall { return l.upload(protocol.PathSessionSweepReport, []byte(reportLine)) },
@@ -255,6 +292,15 @@ func reportCases() []reportCase {
 			status: http.StatusConflict, code: protocol.ErrorConflict, calls: 1, audited: true,
 		},
 		{
+			// Without the 413 mapping, an over-bound report answers 400.
+			name: "report above the bound",
+			store: func(p *reportProbe) func(io.Reader) error {
+				return p.fail(fmt.Errorf("%w: a line above 64 KiB", runner.ErrReportTooLarge))
+			},
+			call:   func(l *launcher) lcall { return l.upload(protocol.PathSessionSweepReport, []byte(reportLine)) },
+			status: http.StatusRequestEntityTooLarge, code: protocol.ErrorInvalid, calls: 1, audited: true,
+		},
+		{
 			name:   "lost claim in the store",
 			store:  func(p *reportProbe) func(io.Reader) error { return p.fail(runner.ErrClaimLost) },
 			call:   func(l *launcher) lcall { return l.upload(protocol.PathSessionSweepReport, []byte(reportLine)) },
@@ -295,44 +341,283 @@ func requireSweepRefusal(t *testing.T, s *sessionEnv, entries []audit.Entry) {
 func TestSweepReportNeedsASweepSession(t *testing.T) {
 	t.Parallel()
 
+	cases := map[string]func(t *testing.T, b backend){
+		"job session":               refuseJobSessionReport,
+		"server with no sweeps":     refuseReportWithNoSweeps,
+		"lost claim at the handler": refuseReportOfLostClaimAtHandler,
+		"lost claim":                refuseReportOfLostClaim,
+	}
+
 	for _, b := range wiringBackends() {
-		t.Run(b.name+"/job session", func(t *testing.T) {
-			t.Parallel()
+		for name, run := range cases {
+			t.Run(b.name+"/"+name, func(t *testing.T) {
+				t.Parallel()
 
-			s := newSessionEnv(t, b)
-			l := s.launch()
+				run(t, b)
+			})
+		}
+	}
+}
 
-			l.expect(t, "report of a job session", l.upload(protocol.PathSessionSweepReport, []byte(reportLine)),
-				http.StatusBadRequest, protocol.ErrorInvalid)
+// refuseJobSessionReport sends a report to a job session.
+func refuseJobSessionReport(t *testing.T, b backend) {
+	t.Helper()
+
+	var log *testAudit
+
+	s := newSessionEnvWith(t, b, func(cfg *runnerapi.Config) {
+		if a, ok := cfg.Audit.(*testAudit); ok {
+			log = a
+		}
+	})
+	l := s.launch()
+
+	l.expect(t, "report of a job session", l.upload(protocol.PathSessionSweepReport, []byte(reportLine)),
+		http.StatusBadRequest, protocol.ErrorInvalid)
+
+	if log == nil {
+		t.Fatal("the handler has no test audit log")
+	}
+
+	requireSweepRefusal(t, s, log.sweepRefusals())
+}
+
+// refuseReportWithNoSweeps sends a report to a server with no sweep claimer.
+func refuseReportWithNoSweeps(t *testing.T, b backend) {
+	t.Helper()
+
+	s := newSweepEnv(t, b)
+	l := s.launchSweep()
+
+	var log *testAudit
+
+	url := s.replica(func(cfg *runnerapi.Config) {
+		cfg.Sweeps = nil
+
+		if a, ok := cfg.Audit.(*testAudit); ok {
+			log = a
+		}
+	})
+
+	l.expect(t, "report with no sweep claimer",
+		via(l.upload(protocol.PathSessionSweepReport, []byte(reportLine)), url),
+		http.StatusNotFound, protocol.ErrorNotFound)
+
+	if log == nil {
+		t.Fatal("the replica has no test audit log")
+	}
+
+	requireSweepRefusal(t, s, log.sweepRefusals())
+}
+
+// refuseReportOfLostClaimAtHandler calls the handler alone after a takeover, as
+// a race between checkSession and the read of the claim: the refusal reaches the
+// server, so it writes an audit entry.
+func refuseReportOfLostClaimAtHandler(t *testing.T, b backend) {
+	t.Helper()
+
+	probe := &reportProbe{mu: sync.Mutex{}, calls: 0, body: nil}
+	s, log := newSweepEnvWith(t, b, probe.drain)
+	_ = s.launchSweep()
+
+	s.takeOver()
+
+	signed := sha256.Sum256([]byte(reportLine))
+
+	status, body := runnerapi.SweepReportPut(t.Context(), s.handler, sweepSessionOf(s),
+		runnerapi.SweepReportCall{
+			Signed: signed[:], Body: strings.NewReader(reportLine), Length: int64(len(reportLine)),
 		})
 
-		t.Run(b.name+"/server with no sweeps", func(t *testing.T) {
+	if status != http.StatusConflict || errorCode(t, body) != protocol.ErrorClaimLost {
+		t.Fatalf("report after the takeover = %d %s, want 409 claim-lost", status, body)
+	}
+
+	if calls, _ := probe.seen(); calls != 0 {
+		t.Fatalf("report store calls after a lost claim = %d, want 0", calls)
+	}
+
+	requireSweepRefusal(t, s, log.sweepRefusals())
+}
+
+// refuseReportOfLostClaim sends a report after a takeover. The session store
+// refuses the upload in checkSession with claim-lost, before the handler runs,
+// as for a step or a log chunk of a job session. The handler writes no audit
+// entry for a refusal that never reaches it.
+func refuseReportOfLostClaim(t *testing.T, b backend) {
+	t.Helper()
+
+	probe := &reportProbe{mu: sync.Mutex{}, calls: 0, body: nil}
+	s, _ := newSweepEnvWith(t, b, probe.drain)
+	l := s.launchSweep()
+
+	s.takeOver()
+
+	l.expect(t, "report after the takeover", l.upload(protocol.PathSessionSweepReport, []byte(reportLine)),
+		http.StatusConflict, protocol.ErrorClaimLost)
+
+	if calls, _ := probe.seen(); calls != 0 {
+		t.Fatalf("report store calls after a lost claim = %d, want 0", calls)
+	}
+}
+
+// sweepSessionOf returns the session of the sweep claim of s for a direct
+// call of the handler, as putLogBody does for a job session. The proof check
+// is skipped, so the key stays empty.
+func sweepSessionOf(s *sessionEnv) runner.Session {
+	return runner.Session{
+		ID: "", Kind: runner.SessionKindLauncher, Operation: s.work.Operation, Token: s.work.Token,
+		Runner: s.runner.id, Key: runner.Key{Public: nil, CreatedAt: time.Time{}}, CreatedAt: time.Time{},
+	}
+}
+
+// TestSweepReportHandlerChecks proves the checks of the handler that the
+// proof wrapper refuses first: the length of the signed hash and the declared
+// size of the body. Each case calls the handler alone, so only these checks
+// stop the request and the report store sees no call.
+func TestSweepReportHandlerChecks(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range wiringBackends() {
+		t.Run(b.name+"/signed hash that is not a SHA-256", func(t *testing.T) {
+			t.Parallel()
+
+			probe := &reportProbe{mu: sync.Mutex{}, calls: 0, body: nil}
+			s, log := newSweepEnvWith(t, b, probe.drain)
+
+			// Without the length check, the store would drain the body and
+			// the answer would be 401 bad-proof, not 400 invalid. The
+			// answer holds the sentence of the sentinel only, never the
+			// name of the header.
+			status, body := runnerapi.SweepReportPut(t.Context(), s.handler, sweepSessionOf(s),
+				runnerapi.SweepReportCall{
+					Signed: []byte("short"), Body: strings.NewReader(reportLine),
+					Length: int64(len(reportLine)),
+				})
+
+			if status != http.StatusBadRequest || errorCode(t, body) != protocol.ErrorInvalid {
+				t.Fatalf("report with a short signed hash = %d %s, want 400 invalid", status, body)
+			}
+
+			if calls, _ := probe.seen(); calls != 0 {
+				t.Fatalf("report store calls = %d, want 0", calls)
+			}
+
+			requireSweepRefusal(t, s, log.sweepRefusals())
+		})
+
+		t.Run(b.name+"/declared size above the bound", func(t *testing.T) {
+			t.Parallel()
+
+			probe := &reportProbe{mu: sync.Mutex{}, calls: 0, body: nil}
+			s, log := newSweepEnvWith(t, b, probe.drain)
+			signed := sha256.Sum256([]byte(reportLine))
+
+			// Without the declared-size check, the store would drain the
+			// small body and the answer would be 204, not 413.
+			status, body := runnerapi.SweepReportPut(t.Context(), s.handler, sweepSessionOf(s),
+				runnerapi.SweepReportCall{
+					Signed: signed[:], Body: strings.NewReader(reportLine), Length: 2 << 30,
+				})
+
+			if status != http.StatusRequestEntityTooLarge || errorCode(t, body) != protocol.ErrorInvalid {
+				t.Fatalf("report that declares 2 GiB = %d %s, want 413 invalid", status, body)
+			}
+
+			if calls, _ := probe.seen(); calls != 0 {
+				t.Fatalf("report store calls = %d, want 0", calls)
+			}
+
+			requireSweepRefusal(t, s, log.sweepRefusals())
+		})
+	}
+}
+
+// TestSweepReportFinishRefused proves that a finish of a sweep session is
+// refused with the message that a sweep has no finish, and changes nothing.
+func TestSweepReportFinishRefused(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range wiringBackends() {
+		t.Run(b.name, func(t *testing.T) {
 			t.Parallel()
 
 			s := newSweepEnv(t, b)
 			l := s.launchSweep()
-			url := s.replica(func(cfg *runnerapi.Config) { cfg.Sweeps = nil })
 
-			l.expect(t, "report with no sweep claimer",
-				via(l.upload(protocol.PathSessionSweepReport, []byte(reportLine)), url),
-				http.StatusNotFound, protocol.ErrorNotFound)
-		})
-
-		t.Run(b.name+"/lost claim", func(t *testing.T) {
-			t.Parallel()
-
-			probe := &reportProbe{mu: sync.Mutex{}, calls: 0, body: nil}
-			s, _ := newSweepEnvWith(t, b, probe.drain)
-			l := s.launchSweep()
-
-			s.takeOver()
-
-			l.expect(t, "report after the takeover", l.upload(protocol.PathSessionSweepReport, []byte(reportLine)),
-				http.StatusConflict, protocol.ErrorClaimLost)
-
-			if calls, _ := probe.seen(); calls != 0 {
-				t.Fatalf("report store calls after a lost claim = %d, want 0", calls)
+			// The answer holds the sentence of the sentinel only: a sweep
+			// has no finish is the wrap text of the handler, which the log
+			// holds. The scenario is the "No finish route" scenario of the
+			// spec.
+			status, body := l.do(l.post(protocol.PathSessionFinish, protocol.Finish{Succeeded: true, Message: ""}))
+			if status != http.StatusBadRequest || errorCode(t, body) != protocol.ErrorInvalid {
+				t.Fatalf("finish of a sweep = %d %s, want 400 invalid", status, body)
 			}
 		})
+	}
+}
+
+// refusingSweeps is a sweep claimer whose claim returns err.
+type refusingSweeps struct {
+	fakeSweeps
+
+	err error
+}
+
+func (r refusingSweeps) Claim(context.Context, durable.ClaimRequest) (runner.SweepClaim, error) {
+	return runner.SweepClaim{}, r.err
+}
+
+// TestSweepClaimReleaseIsRecorded proves that a sweep claim that the claimer
+// took, refused and released writes an audit entry, and that another claim
+// error writes none.
+func TestSweepClaimReleaseIsRecorded(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		err  error
+		want int
+	}{
+		{
+			name: "claim released after a change of the pool",
+			err:  fmt.Errorf("%w: %w", runner.ErrSweepClaimRefused, runner.ErrInvalid), want: 1,
+		},
+		{name: "claim that fails with another error", err: errUnused, want: 0},
+	}
+
+	for _, b := range wiringBackends() {
+		for _, tc := range cases {
+			t.Run(b.name+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				requireReleaseRecords(t, b, tc.err, tc.want)
+			})
+		}
+	}
+}
+
+// requireReleaseRecords polls with a sweep claimer whose claim returns claimErr
+// and checks the number of audit entries of a released claim.
+func requireReleaseRecords(t *testing.T, b backend, claimErr error, want int) {
+	t.Helper()
+
+	s, log := newSweepEnvWith(t, b, nil)
+
+	sweeps := refusingSweeps{ops: nil, report: nil, err: claimErr}
+
+	err := runnerapi.ClaimSweepWith(t.Context(), s.handler, sweeps,
+		runnerapi.SweepPoll{Runner: s.runner.id, Pool: s.pool, Namespace: "acme"})
+	if !errors.Is(err, claimErr) {
+		t.Fatalf("claim error = %v, want %v", err, claimErr)
+	}
+
+	entries := log.entriesOf("runner.sweep.claim.released")
+	if len(entries) != want {
+		t.Fatalf("release entries = %+v, want %d", entries, want)
+	}
+
+	if want == 1 && (entries[0].Outcome != audit.OutcomeDenied || entries[0].Subject != s.runner.id) {
+		t.Fatalf("entry = %+v, want a record for the runner", entries[0])
 	}
 }

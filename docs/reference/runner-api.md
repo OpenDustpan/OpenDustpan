@@ -323,8 +323,13 @@ credentials, so those paths are not used by a sweep.
 `Dustpan-Content-SHA256`. The proof of the launcher signs that hash. A body that
 does not have the signed hash gets 401 `bad-proof`. A request of a session that
 is not a sweep session gets 400 `invalid`, and a request of a session that lost
-its claim gets 409 `claim-lost`. Each refusal with a status below 500 writes an
-audit entry with the action `runner.sweep.report.refused`.
+its claim gets 409 `claim-lost`. The server checks the proof and the session
+claim before the handler runs. A refusal of that check, for example a proof of
+another key or a missing hash header, writes no audit entry. Each refusal of
+the handler with a status below 500 writes an audit entry with the action
+`runner.sweep.report.refused`. When a poll takes a sweep claim and then
+refuses it because the pool or its fence changed, the server releases the claim
+and writes an audit entry with the action `runner.sweep.claim.released`.
 
 This server does not serve the route yet: it has no report store, so the route
 answers 404 `not-found`, and a sweep pool gets no work. The bounds of the

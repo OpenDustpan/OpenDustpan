@@ -26,8 +26,8 @@ type SweepOperationStore interface {
 }
 
 // SweepScopeReader returns the pool of a sweep kind and the fences of its
-// namespace. The design of sweeps owns the adapter, so it reads the stored
-// purpose of the pool, never a purpose that the request carries.
+// namespace. The adapter reads the stored purpose of the pool, never a purpose
+// that the request carries.
 type SweepScopeReader interface {
 	// Scope returns the pool that kind names and the current fence of its
 	// namespace. It returns ErrInvalid for a kind that names no pool.
@@ -38,16 +38,28 @@ type SweepScopeReader interface {
 
 // SweepReportStore checks and stores the report of a sweep under the fence of
 // its namespace, and ends the claim and the operation in one transaction. The
-// design of sweeps owns the adapter: it applies the bounds of the report, the
-// rules of its format and the rules of its scopes. The adapter reads r to its
-// end before it commits the report. A reader that fails ends the upload, and
+// adapter applies the bounds of the report, the rules of its format and the
+// rules of its scopes. The adapter reads r to its end before it commits the
+// report. A reader that fails ends the upload, and
 // the adapter drops the staged report.
 type SweepReportStore interface {
 	StoreSweepReport(ctx context.Context, c durable.Claim, fence namespace.Fence, r io.Reader) error
 }
 
-// sweepClaimer is the SweepClaimer over the ports of the design of sweeps. The
-// protocol adds no rule to it: the poll calls Claim, the release path calls
+// ErrReportTooLarge reports a sweep report above its bound: more than 1 GiB or
+// 5,000,000 records, or a line above 64 KiB. It wraps ErrInvalid, so the
+// contract of SweepClaimer.Report stays true: Report returns ErrInvalid for a
+// report above its limit. The runner protocol answers it with 413.
+var ErrReportTooLarge = fmt.Errorf("%w: the sweep report is above its bound", ErrInvalid)
+
+// ErrSweepClaimRefused reports a sweep claim that the claimer took and then
+// refused because the pool or the fence changed during the claim. The claimer
+// released the claim, so the operation stays queued. The poll handler writes a
+// record of the release.
+var ErrSweepClaimRefused = errors.New("the sweep claim was taken, then refused and released")
+
+// sweepClaimer is the SweepClaimer over the operation, scope and report ports.
+// The protocol adds no rule to it: the poll calls Claim, the release path calls
 // Release, and the report path calls Report.
 type sweepClaimer struct {
 	operations SweepOperationStore
@@ -113,7 +125,7 @@ func (c *sweepClaimer) Claim(ctx context.Context, req durable.ClaimRequest) (Swe
 			err = errors.Join(err, fmt.Errorf("release the sweep claim: %w", relErr))
 		}
 
-		return none, err
+		return none, fmt.Errorf("%w: %w", ErrSweepClaimRefused, err)
 	}
 
 	return SweepClaim{

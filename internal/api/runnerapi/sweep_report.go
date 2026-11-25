@@ -2,6 +2,7 @@ package runnerapi
 
 import (
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"hash"
 	"io"
@@ -9,7 +10,9 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/refusal"
+	"opendustpan.org/opendustpan/internal/unmanaged"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
@@ -22,15 +25,23 @@ import (
 func (h *Handler) sweepReport(w http.ResponseWriter, r *http.Request, c *call) {
 	ctx := r.Context()
 
+	// The session store refuses a session whose claim is lost in
+	// checkSession, before this handler. A phase error here is a race between
+	// that check and this read. It reaches the server, so it writes an audit
+	// entry under the namespace of the runner.
 	sp, err := h.phaseOf(r, &c.session)
 	if err != nil {
+		if rn, rnErr := h.members.Runner(ctx, c.session.Runner); rnErr == nil {
+			h.recordSweepRefusal(r, c, rn.Namespace, err)
+		}
+
 		h.writeError(ctx, w, err)
 
 		return
 	}
 
 	if err = h.storeSweepReport(r, c, &sp); err != nil {
-		h.recordSweepRefusal(r, c, &sp, err)
+		h.recordSweepRefusal(r, c, sp.pool.Namespace, err)
 		h.writeError(ctx, w, err)
 
 		return
@@ -49,6 +60,19 @@ func (h *Handler) storeSweepReport(r *http.Request, c *call, sp *sessionPhase) e
 		return fmt.Errorf("%w: this server claims no sweeps", runner.ErrNotFound)
 	}
 
+	// Defense in depth: the report store counts the stream too; this check
+	// stays so that a declared body above the bound is refused before the
+	// handler reads a byte. An unknown declared size skips this check, and
+	// the bounded reader below stops the stream instead.
+	if r.ContentLength > unmanaged.MaxReportBytes {
+		return fmt.Errorf(
+			"%w: the report declares %d bytes, above %d",
+			runner.ErrReportTooLarge,
+			r.ContentLength,
+			unmanaged.MaxReportBytes,
+		)
+	}
+
 	// Defense in depth: checkSession refuses a header that is not a SHA-256
 	// before the handler runs; this check stays so that a new caller of
 	// sweepReport cannot store a report with no signed hash.
@@ -56,17 +80,26 @@ func (h *Handler) storeSweepReport(r *http.Request, c *call, sp *sessionPhase) e
 		return fmt.Errorf("%w: the %s header is not a SHA-256 in hex", runner.ErrInvalid, protocol.HeaderContentSHA256)
 	}
 
-	body := &signedHashReader{source: r.Body, digest: sha256.New(), signed: c.contentSHA256, checked: false}
+	// Defense in depth: the report store counts the stream too; this bound
+	// stays so that an unbounded body stops at the handler even when the
+	// store reads without a bound.
+	bounded := &sweepBoundReader{source: r.Body, limit: unmanaged.MaxReportBytes, seen: 0}
+	body := &signedHashReader{
+		source: bounded, digest: sha256.New(), signed: c.contentSHA256, checked: false, matched: false,
+	}
 	if err := h.sweeps.Report(r.Context(), sp.claim.Claim, sp.claim.Fence, body); err != nil {
 		return fmt.Errorf("sweep report: %w", err)
 	}
 
 	// Defense in depth: the report store must read the body to its end, where
-	// the reader compares the hash. This check stays so that a store that
-	// returns before the end of the body cannot accept a body that was never
-	// compared with the signed hash.
-	if !body.checked {
-		return fmt.Errorf("%w: the report store ended before the end of the body", runner.ErrBadProof)
+	// the reader compares the hash, and must return the error of the read.
+	// This check stays so that a store that returns before the end of the
+	// body, or that drops the error of a body with another hash, cannot
+	// accept a body that did not match the signed hash.
+	if !body.checked || !body.matched {
+		return fmt.Errorf(
+			"%w: the report store did not compare the whole body with the signed hash", runner.ErrBadProof,
+		)
 	}
 
 	return nil
@@ -80,7 +113,7 @@ const actionSweepReportRefused identity.Action = "runner.sweep.report.refused"
 // request that the server refuses with a client status. An error of the server
 // writes no entry. The entry names the claim and the status, and never holds
 // the bytes of the body.
-func (h *Handler) recordSweepRefusal(r *http.Request, c *call, sp *sessionPhase, err error) {
+func (h *Handler) recordSweepRefusal(r *http.Request, c *call, ns namespace.Name, err error) {
 	status, body := classifyProtocol(err)
 	if status >= http.StatusInternalServerError {
 		return
@@ -94,9 +127,89 @@ func (h *Handler) recordSweepRefusal(r *http.Request, c *call, sp *sessionPhase,
 		c.session.Token)
 
 	h.refusals.Record(r.Context(), r, p, refusal.Denial{
-		Action: actionSweepReportRefused, Object: identity.NamespaceObject(sp.pool.Namespace), Reason: reason,
+		Action: actionSweepReportRefused, Object: identity.NamespaceObject(ns), Reason: reason,
 		ReasonWithin: nil, Window: 0,
 	})
+}
+
+// actionSweepClaimReleased is the action of the audit entry of a sweep claim
+// that the claimer took, refused and released.
+const actionSweepClaimReleased identity.Action = "runner.sweep.claim.released"
+
+// recordSweepRelease writes the audit entry of a sweep claim that the claimer
+// released because the pool or the fence changed during the claim. The
+// operation stays queued.
+func (h *Handler) recordSweepRelease(r *http.Request, rn *runner.Runner, pool *runner.Pool) {
+	p := identity.Principal{
+		Subject: rn.ID, DisplayName: "", Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
+		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Kind: "", Credential: "", JobID: "",
+	}
+	reason := fmt.Sprintf("sweep claim released: pool %s changed or its fence moved during the claim", pool.ID)
+
+	h.refusals.Record(r.Context(), r, p, refusal.Denial{
+		Action: actionSweepClaimReleased, Object: identity.NamespaceObject(pool.Namespace), Reason: reason,
+		ReasonWithin: nil, Window: 0,
+	})
+}
+
+// sweepBoundReader stops the body of a sweep report above limit bytes: the
+// read past the bound returns an error that wraps runner.ErrReportTooLarge,
+// so the handler answers 413. A body within the bound passes through.
+type sweepBoundReader struct {
+	source io.Reader
+	// limit is the most bytes that the reader gives.
+	limit int64
+	// seen is the bytes given so far.
+	seen int64
+}
+
+// Read implements io.Reader. A body within the bound passes through,
+// ending with the EOF of the source. The read past the bound returns an
+// error that wraps runner.ErrReportTooLarge, before the byte past the bound
+// reaches the caller.
+func (b *sweepBoundReader) Read(p []byte) (int, error) {
+	if b.seen >= b.limit {
+		return b.probe()
+	}
+
+	if room := b.limit - b.seen; int64(len(p)) > room {
+		p = p[:room]
+	}
+
+	n, err := b.source.Read(p)
+	b.seen += int64(n)
+
+	switch {
+	case err == nil:
+		return n, nil
+	case errors.Is(err, io.EOF):
+		return n, io.EOF
+	default:
+		return n, fmt.Errorf("read the sweep report: %w", err)
+	}
+}
+
+// probe reads past the bound: one more byte overflows, and the EOF of the
+// source ends a body that is exactly at the bound. A read of no bytes with
+// no error tries again, as a body read does.
+func (b *sweepBoundReader) probe() (int, error) {
+	var one [1]byte
+
+	for {
+		n, err := b.source.Read(one[:])
+		b.seen += int64(n)
+
+		switch {
+		case n > 0:
+			return 0, fmt.Errorf("%w: the sweep report is above %d bytes", runner.ErrReportTooLarge, b.limit)
+		case err == nil:
+			continue
+		case errors.Is(err, io.EOF):
+			return 0, io.EOF
+		default:
+			return 0, fmt.Errorf("read the sweep report: %w", err)
+		}
+	}
 }
 
 // signedHashReader hashes what the source gives and compares the digest with
@@ -107,6 +220,8 @@ type signedHashReader struct {
 	signed []byte
 	// checked is true after the reader compared the digest once.
 	checked bool
+	// matched is true when that comparison found the signed hash.
+	matched bool
 }
 
 // Read implements io.Reader. The end of the stream returns ErrBadProof when the
@@ -126,7 +241,9 @@ func (s *signedHashReader) Read(p []byte) (int, error) {
 		return n, io.EOF
 	default:
 		s.checked = true
+		hashErr := runner.CheckContentHash(s.signed, s.digest.Sum(nil))
+		s.matched = hashErr == nil
 
-		return n, runner.CheckContentHash(s.signed, s.digest.Sum(nil))
+		return n, hashErr
 	}
 }

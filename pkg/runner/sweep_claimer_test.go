@@ -48,6 +48,9 @@ type fakeOperations struct {
 	claims   int
 	released int
 	op       durable.Operation
+	// extendErr and releaseErr are what Extend and Release return.
+	extendErr  error
+	releaseErr error
 }
 
 func newOperations() *fakeOperations {
@@ -55,7 +58,7 @@ func newOperations() *fakeOperations {
 
 	op.ID, op.Key, op.Claim = "op-1", "sweep-key", testClaim()
 
-	return &fakeOperations{claims: 0, released: 0, op: op}
+	return &fakeOperations{claims: 0, released: 0, op: op, extendErr: nil, releaseErr: nil}
 }
 
 func (f *fakeOperations) Claim(_ context.Context, _ durable.ClaimRequest) (durable.Operation, error) {
@@ -65,13 +68,13 @@ func (f *fakeOperations) Claim(_ context.Context, _ durable.ClaimRequest) (durab
 }
 
 func (f *fakeOperations) Extend(_ context.Context, c durable.Claim, _ time.Duration) (durable.Claim, error) {
-	return c, nil
+	return c, f.extendErr
 }
 
 func (f *fakeOperations) Release(_ context.Context, _ durable.Claim) error {
 	f.released++
 
-	return nil
+	return f.releaseErr
 }
 
 type fakeReports struct {
@@ -155,8 +158,10 @@ func released(name string, wantErr error, req durable.ClaimRequest, answers ...s
 
 // checkClaimResult checks the answer of Claim: the claim of the operation for
 // no error, and an error that wraps wantErr, with no claim, otherwise.
-func checkClaimResult(t *testing.T, got runner.SweepClaim, err, wantErr error, fence namespace.Fence) {
+func checkClaimResult(t *testing.T, got runner.SweepClaim, err error, tc *claimCase, fence namespace.Fence) {
 	t.Helper()
+
+	wantErr, wasReleased := tc.wantErr, tc.wantFreed > 0
 
 	if wantErr == nil {
 		if err != nil {
@@ -174,6 +179,12 @@ func checkClaimResult(t *testing.T, got runner.SweepClaim, err, wantErr error, f
 		t.Fatalf("Claim error = %v, want %v", err, wantErr)
 	}
 
+	// A claim that the claimer took and released says so, so that the poll
+	// handler writes the record of the release.
+	if got := errors.Is(err, runner.ErrSweepClaimRefused); got != wasReleased {
+		t.Fatalf("Claim error = %v, ErrSweepClaimRefused = %t, want %t", err, got, wasReleased)
+	}
+
 	if got.Claim.Token != 0 {
 		t.Fatalf("Claim returned the claim %+v with an error", got.Claim)
 	}
@@ -188,6 +199,9 @@ func claimCases() []claimCase {
 		claimed("sweep pool claims a sweep operation", claimRequest(nil, kind), ok),
 		refused("jobs pool gets no work", claimRequest(nil, kind), scopeAnswer{pool: jobsPool("rp-1"), fence: fence}),
 		refused("kind of a job gets no work", claimRequest(nil, "job.rp-1"), ok),
+		// Without the sweep prefix check, the kind "rp-1" would name the pool
+		// "rp-1" and claim its sweep.
+		refused("kind with no sweep prefix gets no work", claimRequest(nil, "rp-1"), ok),
 		refused("kind of another pool gets no work", claimRequest(nil, kind),
 			scopeAnswer{pool: sweepsPool("rp-2"), fence: fence}),
 		refused("kinds of two pools get no work", claimRequest(nil, kind, runner.SweepKind("rp-2")), ok),
@@ -223,7 +237,7 @@ func TestSweepClaimer(t *testing.T) {
 
 			got, err := c.Claim(t.Context(), tc.req)
 
-			checkClaimResult(t, got, err, tc.wantErr, fence)
+			checkClaimResult(t, got, err, &tc, fence)
 
 			if ops.claims != tc.wantClaims || ops.released != tc.wantFreed {
 				t.Fatalf("claims = %d, releases = %d, want %d and %d", ops.claims, ops.released, tc.wantClaims,
@@ -307,6 +321,51 @@ func TestSweepClaimerFence(t *testing.T) {
 		err := c.Report(t.Context(), claim, fence, strings.NewReader("x"))
 		if !errors.Is(err, errTestStore) {
 			t.Fatalf("Report = %v, want the store error", err)
+		}
+	})
+}
+
+// TestSweepClaimerLostClaim proves that Renew and Release map the lost claim of
+// the operation store to ErrClaimLost, so the runner protocol answers 409.
+func TestSweepClaimerLostClaim(t *testing.T) {
+	t.Parallel()
+
+	fence, claim := testFence(3), testClaim()
+
+	newClaimer := func(t *testing.T, ops *fakeOperations) runner.SweepClaimer {
+		t.Helper()
+
+		scopes := newScopes(fence, scopeAnswer{pool: sweepsPool("rp-1"), fence: fence})
+
+		c, err := runner.NewSweepClaimer(ops, scopes, &fakeReports{calls: 0, err: nil})
+		if err != nil {
+			t.Fatalf("NewSweepClaimer: %v", err)
+		}
+
+		return c
+	}
+
+	t.Run("renew", func(t *testing.T) {
+		t.Parallel()
+
+		ops := newOperations()
+		ops.extendErr = durable.ErrClaimLost
+
+		_, err := newClaimer(t, ops).Renew(t.Context(), claim, fence, time.Minute)
+		if !errors.Is(err, runner.ErrClaimLost) {
+			t.Fatalf("Renew = %v, want ErrClaimLost", err)
+		}
+	})
+
+	t.Run("release", func(t *testing.T) {
+		t.Parallel()
+
+		ops := newOperations()
+		ops.releaseErr = durable.ErrClaimLost
+
+		err := newClaimer(t, ops).Release(t.Context(), claim, fence)
+		if !errors.Is(err, runner.ErrClaimLost) {
+			t.Fatalf("Release = %v, want ErrClaimLost", err)
 		}
 	})
 }
