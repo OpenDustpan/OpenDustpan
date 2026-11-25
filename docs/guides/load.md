@@ -47,15 +47,15 @@ The default token is test-only and never leaves the local process.
 
 ## Measure journaled updates
 
-The release build answers journal version 0 for every update, so the Pulumi CLI saves checkpoints and the server takes no journal batch.
-In that build the harness reports `journal.supported` as `false` and sends no batch.
-Build the harness with the `journalrecording` tag to measure journaled updates:
+The harness replays journaled updates and reports them in `journal`.
+`journal.supported` is `true` when the server chooses journal version 2.
+If the server chooses version 0, the harness reports `false` and sends no batch.
 
 ```sh
-go run -tags journalrecording ./load -out /tmp/load-report.json
+go run ./load -out /tmp/load-report.json
 ```
 
-Use the tag for the nightly run, so that the report holds the journal timings.
+Use this command for the nightly run, so that the report holds the journal timings.
 
 ## Cost in `make check`
 

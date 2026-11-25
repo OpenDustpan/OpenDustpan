@@ -1,7 +1,5 @@
-//go:build journalrecording
-
 package pulumi_test
 
 // startJournalVersion is the journal version that a start answers for an offer
-// of 2 in this build: the recording build answers 2.
+// of 2: the server accepts it.
 const startJournalVersion = 2

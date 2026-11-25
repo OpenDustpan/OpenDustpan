@@ -569,6 +569,13 @@ comes before the exit test of each of milestones 1 to 7 passes. Its gate:
   script refuses from then on. `scripts/release-build.sh` refuses a version
   that the record does not list
   ([ADR 325](adr/0325-the-release-record-turns-the-shipped-migration-checks-on.md)).
+- [ ] Pulumi journaling is ready for a release
+  ([ADR 43](adr/0043-pulumi-journaling-support.md), decision 2.4 and work item
+  19): the build of the checkpoint holds no full copy of the base and its
+  memory bound is measured (#456), the build time bound is measured against
+  the wait of the CLI at `complete` (#672), the nightly run covers journaling
+  on and off (#419), and the recorded corpus covers each verified CLI release
+  (#3207).
 
 ## Milestone 8. Concurrent applies on one state
 

@@ -1,6 +1,6 @@
 ## 0. Confirm against the code first
 
-- [ ] 0.1 Confirm against the code first: read each fact of "What main already does" and each row of "Preconditions of ADR 43" in the proposal at its file and line on the current main. Record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
+- [x] 0.1 Confirm against the code first: read each fact of "What main already does" and each row of "Preconditions of ADR 43" in the proposal at its file and line on the current main. Record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
 
 ## 1. Failing tests first
 
@@ -35,6 +35,6 @@
 
 - [ ] 5.1 `make e2e-journal` passes: each of v3.250.0, v3.262.0 and v3.268.0 runs with journaling on and off with equal normalized exports, on SQLite and PostgreSQL. Check: the CI job `e2e-journal` is green on the pull request. Confirmed by: CI. The step calls `POST /api/stacks/{namespace}/{project}/{stack}/update/{update}` with an access token.
 - [ ] 5.2 `make e2e` passes with the default matrix: v3.262.0 and v3.250.0 journal in the on run, v3.200.0 answers 0. Check: the CI job `e2e` is green on the pull request. Confirmed by: CI. The step calls `POST /api/stacks/{namespace}/{project}/{stack}/update/{update}` with an access token.
-- [ ] 5.3 Agent pre-run (human run-through in person-steps (pulumi-journaling-in-release-build 5.3)): Usability check: an operator follows `docs/reference/journaling.md` alone, turns journaling off with `DUSTPAN_DISABLE_PULUMI_JOURNALING=true`, restarts, and a `pulumi up` saves checkpoints. Check: `TestPulumiJournalingBothModes` covers the off run with that variable; the pull request body records each command that the operator ran and its output. Record the transcript in the pull request body.
+- [x] 5.3 Agent pre-run (human run-through in person-steps (pulumi-journaling-in-release-build 5.3)): Usability check: an operator follows `docs/reference/journaling.md` alone, turns journaling off with `DUSTPAN_DISABLE_PULUMI_JOURNALING=true`, restarts, and a `pulumi up` saves checkpoints. Check: `TestPulumiJournalingBothModes` covers the off run with that variable; the pull request body records each command that the operator ran and its output. Record the transcript in the pull request body.
 - [ ] 5.4 `make check` passes with zero findings. Check: the CI jobs of `make check` are green. Confirmed by: CI (the agent runs the fast checks only).
-- [ ] 5.5 Close #2041 with the pull request. Keep #423 open until the first-tag item of 4.3 is ticked. Check: the pull request body has "Closes #2041" and "Part of #423".
+- [x] 5.5 Close #2041 with the pull request. Keep #423 open until the first-tag item of 4.3 is ticked. Check: the pull request body has "Closes #2041" and "Part of #423".

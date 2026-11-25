@@ -3376,17 +3376,29 @@ func TestStartAnswersJournalVersion(t *testing.T) {
 }
 
 // TestStartNegotiatesJournalVersion checks that a start answers the journal
-// version of the gate. The production server supports only version 0, so a
-// CLI that offers version 2 still gets 0, and a start that carries a body
-// that is not JSON is refused.
+// version of the gate. The server supports version 2, so a verified CLI that
+// offers version 2 on an update gets 2.
 func TestStartNegotiatesJournalVersion(t *testing.T) {
 	t.Parallel()
 
 	f := newUpdateFixture(t, allowAll())
-	id := createPreviewUpdate(t, f)
-	paths := mintedPaths(id)
 
-	status, body := f.doUpdate(t, updateRequest{
+	status, body := f.doUpdate(t, accessRequest(http.MethodPost, "/api/stacks/acme/web/prod/update", `{}`))
+	if status != http.StatusOK {
+		t.Fatalf("create answers %d, want %d (%s)", status, http.StatusOK, body)
+	}
+
+	var created struct {
+		UpdateID string `json:"updateID"`
+	}
+
+	if err := json.Unmarshal([]byte(body), &created); err != nil || created.UpdateID == "" {
+		t.Fatalf("create answers %q, want an update ID: %v", body, err)
+	}
+
+	paths := mintedPaths(stack.UpdateID(created.UpdateID))
+
+	status, body = f.doUpdate(t, updateRequest{
 		Method:    http.MethodPost,
 		Target:    paths.Start,
 		Access:    "test-token",

@@ -543,6 +543,11 @@ func (s *Updates) StartBy(
 		return Started{}, err
 	}
 
+	// Previews and dry runs never journal, so they keep journal version 0.
+	if !u.Mutates() {
+		journalVersion = 0
+	}
+
 	u.JournalVersion = journalVersion
 	u.TokenID = by.TokenID
 	u.JobID = by.JobID
