@@ -66,6 +66,10 @@ func (s *Store) keepAccessTx(
 		return err
 	}
 
+	if err := keepRecoveryCodes(ctx, tx, live, plan.staging); err != nil {
+		return err
+	}
+
 	previous, drop := previousSchema(live, plan.previous)
 
 	return swapSchemas(

@@ -39,6 +39,9 @@ const (
 	beginNeverDisables
 	// beginCountsWhenLocked counts an attempt that the lock refuses.
 	beginCountsWhenLocked
+	// beginRefusesSilently appends no entry for an attempt that the lock or
+	// the disable refuses.
+	beginRefusesSilently
 	// beginRacy checks the lock and counts in two critical sections.
 	beginRacy
 	// confirmKeepsEarlier keeps the earlier factor at a confirm.
@@ -189,6 +192,10 @@ func (s *fakeStore) BeginTOTPAttempt(
 	if err := s.refusal(f, at); err != nil {
 		if s.faults[beginCountsWhenLocked] {
 			f.Failures++
+		}
+
+		if !s.faults[beginRefusesSilently] {
+			s.log = append(s.log, e)
 		}
 
 		return stepup.Attempt{}, err
@@ -369,8 +376,8 @@ func (s *fakeStore) beginApart(
 
 	if f == nil {
 		err = stepup.ErrNotFound
-	} else {
-		err = s.refusal(f, at)
+	} else if err = s.refusal(f, at); err != nil {
+		s.log = append(s.log, e)
 	}
 
 	s.mu.Unlock()

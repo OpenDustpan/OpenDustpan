@@ -557,9 +557,32 @@ func keepControlTables(ctx context.Context, tx pgx.Tx, srv serverAuditTx, live, 
 	return appendDroppedSecondFactorRows(ctx, srv, second)
 }
 
+// keepRecoveryCodes replaces the recovery codes of the schema staging with
+// the live codes of the schema live, in tx, for a swap that keeps the access
+// tables. A backup carries no recovery code, and only a swap that replaces the
+// access tables leaves the table empty. The lock holds each use of a live code
+// out until the swap commits, so no use is lost between the copy and the swap.
+// The persons of the codes are the live persons that keepAccessTables kept.
+func keepRecoveryCodes(ctx context.Context, tx pgx.Tx, live, staging string) error {
+	stmts := []string{
+		"LOCK TABLE " + pgIdent(live) + ".mfa_recovery_codes IN SHARE MODE",
+		"DELETE FROM " + pgIdent(staging) + ".mfa_recovery_codes",
+		"INSERT INTO " + pgIdent(staging) + ".mfa_recovery_codes (person_id, digest) " +
+			"SELECT person_id, digest FROM " + pgIdent(live) + ".mfa_recovery_codes",
+	}
+
+	for _, stmt := range stmts {
+		if _, err := tx.Exec(ctx, stmt); err != nil {
+			return fmt.Errorf("keep recovery codes: %w", err)
+		}
+	}
+
+	return nil
+}
+
 // secondFactorDrops is what the swap does not keep of the second-factor rows:
 // the live TOTP attempts of a factor that the restored schema does not hold,
-// and the live recovery codes.
+// and the live recovery codes that the restored schema does not hold.
 type secondFactorDrops struct {
 	attempts backup.DroppedTOTPAttempts
 	codes    backup.ClearedRecoveryCodes
@@ -576,13 +599,16 @@ func stagedTOTPFactorOf(live string) string {
 // droppedSecondFactorRows counts the live rows that the copy of the control
 // tables drops, in tx, after the lock of the control tables and before the
 // copy replaces their rows: the copy removes them, so this read is the only
-// record of them. The recovery codes are not a control table: the restored
-// schema holds none, because a backup carries none, and the swap drops the
-// codes of the schema previous with it.
+// record of them. The recovery codes are not a control table: a swap that
+// replaces the access tables restores none, because a backup carries none,
+// and drops the codes of the schema previous with it. A swap that keeps the
+// access tables kept the live codes in the restored schema, so it drops none.
 func droppedSecondFactorRows(ctx context.Context, tx pgx.Tx, live, previous string) (secondFactorDrops, error) {
 	attempts := "SELECT count(*) FROM " + pgIdent(previous) + ".mfa_totp_attempts t WHERE NOT " +
 		stagedTOTPFactorOf(live)
-	codes := "SELECT count(*) FROM " + pgIdent(previous) + ".mfa_recovery_codes"
+	codes := "SELECT count(*) FROM " + pgIdent(previous) + ".mfa_recovery_codes t WHERE NOT EXISTS " +
+		"(SELECT 1 FROM " + pgIdent(live) + ".mfa_recovery_codes m " +
+		"WHERE m.person_id = t.person_id AND m.digest = t.digest)"
 
 	var drops secondFactorDrops
 

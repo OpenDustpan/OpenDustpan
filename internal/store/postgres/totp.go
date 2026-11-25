@@ -200,12 +200,23 @@ func (s *Store) BeginTOTPAttempt(
 		return stepup.Attempt{}, err
 	}
 
-	var attempt stepup.Attempt
+	var (
+		attempt stepup.Attempt
+		refused error
+	)
 
 	err := s.inAuditedTxOf(ctx, &e, func(tx serverAuditTx) error {
 		var err error
 
 		attempt, err = beginAttempt(ctx, tx, personID, at, lockout)
+
+		// A refusal of the lock or the disable wrote nothing. The transaction
+		// commits, so that e is the audit record of the denial.
+		if refusedAttempt(err) {
+			refused = err
+
+			return nil
+		}
 
 		return err
 	})
@@ -213,7 +224,17 @@ func (s *Store) BeginTOTPAttempt(
 		return stepup.Attempt{}, err
 	}
 
+	if refused != nil {
+		return stepup.Attempt{}, refused
+	}
+
 	return attempt, nil
+}
+
+// refusedAttempt reports whether err is the refusal of an attempt by the lock
+// or the disable of the factor.
+func refusedAttempt(err error) bool {
+	return errors.Is(err, stepup.ErrLocked) || errors.Is(err, stepup.ErrDisabled)
 }
 
 // beginAttempt checks the lock and the disable of the active factor, counts

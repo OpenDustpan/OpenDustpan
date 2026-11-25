@@ -30,6 +30,9 @@ type MFARestoreStore interface {
 	backup.PortableExporter
 	backup.PortableStager
 	backup.Applier
+	// AccessKeepingApplier is the swap of a caller who does not hold
+	// server:restore-access: it keeps the access tables.
+	backup.AccessKeepingApplier
 }
 
 // MFARestoreFactory returns a fresh, empty store for one subtest of
@@ -47,7 +50,10 @@ type MFARestoreFactory func(t *testing.T) MFARestoreStore
 //     factor;
 //   - a restore that replaces access leaves no attempts row of a factor that
 //     the restored data does not have, and writes one audit entry with the
-//     count.
+//     count;
+//   - a restore that keeps access keeps the live recovery codes, so a used
+//     code stays refused and the other codes stay valid, and writes no entry
+//     of removed codes.
 func RunMFARestore(t *testing.T, newStore MFARestoreFactory) {
 	t.Helper()
 
@@ -71,6 +77,10 @@ func RunMFARestore(t *testing.T, newStore MFARestoreFactory) {
 			name: "a restore that replaces access leaves no attempts row of a factor that the restored data does " +
 				"not have, and writes one audit entry with the count",
 			test: testRestoreDropsAttempts,
+		},
+		{
+			name: "a restore that keeps access keeps the live recovery codes and writes no entry of removed codes",
+			test: testRestoreKeepingAccessKeepsRecoveryCodes,
 		},
 	}
 
@@ -303,6 +313,30 @@ func (c *mfaCase) export() *olderBackup {
 func (c *mfaCase) restore(b *olderBackup) {
 	c.t.Helper()
 
+	c.stage(b)
+
+	if err := c.s.ApplyStaging(c.t.Context()); err != nil {
+		c.t.Fatalf("restore the older backup: %v", err)
+	}
+}
+
+// restoreKeepingAccess stages the older backup and swaps it in, as a caller
+// who does not hold server:restore-access does: the swap keeps the live access
+// tables.
+func (c *mfaCase) restoreKeepingAccess(b *olderBackup) {
+	c.t.Helper()
+
+	c.stage(b)
+
+	if _, err := c.s.ApplyStagingKeepingAccess(c.t.Context()); err != nil {
+		c.t.Fatalf("restore the older backup and keep access: %v", err)
+	}
+}
+
+// stage stages the older backup.
+func (c *mfaCase) stage(b *olderBackup) {
+	c.t.Helper()
+
 	opts := backup.StageOptions{
 		BackupKind: installation.KindProduction,
 		AllowDev:   false,
@@ -317,10 +351,6 @@ func (c *mfaCase) restore(b *olderBackup) {
 
 	if _, err := c.s.StagePortable(c.t.Context(), b.sink.read, b.sum, b.files, opts); err != nil {
 		c.t.Fatalf("stage the older backup: %v", err)
-	}
-
-	if err := c.s.ApplyStaging(c.t.Context()); err != nil {
-		c.t.Fatalf("restore the older backup: %v", err)
 	}
 }
 
@@ -358,6 +388,37 @@ func testRestoreKeepsUsedRecoveryCode(t *testing.T, s MFARestoreStore) {
 	if len(entries) != 1 || !strings.Contains(entries[0].Object, fmt.Sprintf("%d recovery codes", mfaCodes-1)) {
 		t.Fatalf("entries of the removal of the recovery codes = %+v, want one that names %d codes", entries,
 			mfaCodes-1)
+	}
+}
+
+func testRestoreKeepingAccessKeepsRecoveryCodes(t *testing.T, s MFARestoreStore) {
+	t.Helper()
+
+	c := newMFACase(t, s)
+	c.person()
+
+	ds := c.codes()
+	older := c.export()
+
+	use := mfaEntry(c.now, "person:use-recovery-code", "recovery-codes:"+mfaPerson)
+	if left, err := s.UseRecoveryCode(t.Context(), mfaPerson, ds[0], use); err != nil || left != mfaCodes-1 {
+		t.Fatalf("use a recovery code: left %d, err %v", left, err)
+	}
+
+	c.restoreKeepingAccess(older)
+
+	// The swap keeps the live codes: the used code stays refused, and the
+	// person keeps the other codes.
+	if _, err := s.UseRecoveryCode(t.Context(), mfaPerson, ds[0], use); !errors.Is(err, mfa.ErrNotFound) {
+		t.Errorf("the used code after the restore: err = %v, want ErrNotFound", err)
+	}
+
+	if left, err := s.RecoveryCodesLeft(t.Context(), mfaPerson); err != nil || left != mfaCodes-1 {
+		t.Fatalf("codes left after the restore = %d, err %v, want %d", left, err, mfaCodes-1)
+	}
+
+	if entries := c.entriesOf(backup.ActionClearedRecoveryCodes); len(entries) != 0 {
+		t.Fatalf("entries of the removal of the recovery codes = %+v, want none", entries)
 	}
 }
 

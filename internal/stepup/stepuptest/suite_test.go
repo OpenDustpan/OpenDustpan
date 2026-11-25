@@ -112,6 +112,16 @@ func TestTOTPCasesHaveTeeth(t *testing.T) {
 			beginCountsWhenLocked,
 		},
 		{
+			"an attempt that the lock refuses with no entry",
+			"an attempt after the lock limit fails with ErrLocked and counts nothing",
+			beginRefusesSilently,
+		},
+		{
+			"an attempt that the disable refuses with no entry",
+			"an attempt after the upper limit fails with ErrDisabled and counts nothing",
+			beginRefusesSilently,
+		},
+		{
 			"an attempt with a check and a count apart",
 			"concurrent attempts never pass the lock limit or the upper limit",
 			beginRacy,

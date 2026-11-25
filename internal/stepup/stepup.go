@@ -707,7 +707,9 @@ type TOTPStore interface {
 	// BeginTOTPAttempt checks the lock and the disable of the active factor
 	// and counts one failure, in one transaction, before the service
 	// checks the code. It appends e. It returns ErrNotFound, ErrLocked
-	// before LockedUntil, and ErrDisabled, and then counts nothing. The
+	// before LockedUntil, and ErrDisabled, and then counts nothing. For
+	// ErrLocked and ErrDisabled it still appends e, as the record of the
+	// denial. The
 	// lock and the disable come only from earlier attempts: the attempt
 	// that takes the count to a multiple of the lock limit passes, sets the
 	// lock and appends lockout in the same transaction, and the attempt that

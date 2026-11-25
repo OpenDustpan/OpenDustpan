@@ -413,7 +413,56 @@ func (s *Store) keepLive(ctx context.Context, path string, plan swapPlan) error 
 		return nil
 	}
 
-	return s.keepLiveAccessTables(ctx, path)
+	if err := s.keepLiveAccessTables(ctx, path); err != nil {
+		return err
+	}
+
+	return s.keepLiveRecoveryCodes(ctx, path)
+}
+
+// keepLiveRecoveryCodes replaces the recovery codes of the staged file at path
+// with the live codes, for a swap that keeps the access tables. A backup
+// carries no recovery code, and only a swap that replaces the access tables
+// leaves the table empty. The caller holds the write lock, so no code is used
+// between the copy and the swap. The persons of the codes are the live persons
+// that keepLiveAccessTables kept.
+func (s *Store) keepLiveRecoveryCodes(ctx context.Context, path string) error {
+	conn, err := openFencedStaged(path)
+	if err != nil {
+		return err
+	}
+
+	defer func() {
+		if closeErr := conn.Close(); closeErr != nil {
+			_ = closeErr // Best-effort close of the staging handle.
+		}
+	}()
+
+	if attachErr := attachLiveDatabase(ctx, conn, s.path); attachErr != nil {
+		return attachErr
+	}
+
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("keep recovery codes: %w", err)
+	}
+
+	stmts := []string{
+		`DELETE FROM main.mfa_recovery_codes`,
+		`INSERT INTO main.mfa_recovery_codes (person_id, digest) SELECT person_id, digest FROM live.mfa_recovery_codes`,
+	}
+
+	for _, stmt := range stmts {
+		if _, execErr := tx.ExecContext(ctx, stmt); execErr != nil {
+			return errors.Join(fmt.Errorf("keep recovery codes: %w", execErr), tx.Rollback())
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("keep recovery codes: %w", err)
+	}
+
+	return nil
 }
 
 // fenceStagedFile fences the staged file at path, copies the control tables
@@ -891,7 +940,7 @@ func copyControlTables(ctx context.Context, tx *sql.Tx) error {
 
 // secondFactorDrops is what the swap does not keep of the second-factor rows:
 // the live TOTP attempts of a factor that the staged file does not hold, and
-// the live recovery codes.
+// the live recovery codes that the staged file does not hold.
 type secondFactorDrops struct {
 	attempts backup.DroppedTOTPAttempts
 	codes    backup.ClearedRecoveryCodes
@@ -900,11 +949,14 @@ type secondFactorDrops struct {
 // droppedSecondFactorRows counts the live rows that the copy of the control
 // tables drops, in tx, which holds the live database attached as live. It
 // reads them before the copy: the copy drops them, so this read is the only
-// record of them.
+// record of them. A swap that replaces the access tables drops each live
+// recovery code, because a backup carries none. A swap that keeps the access
+// tables kept the live codes in the staged file, so it drops none.
 func droppedSecondFactorRows(ctx context.Context, tx *sql.Tx) (secondFactorDrops, error) {
 	const attempts = `SELECT COUNT(*) FROM live.mfa_totp_attempts t WHERE NOT ` + stagedTOTPFactorOf
 
-	const codes = `SELECT COUNT(*) FROM live.mfa_recovery_codes`
+	const codes = `SELECT COUNT(*) FROM live.mfa_recovery_codes t WHERE NOT EXISTS ` +
+		`(SELECT 1 FROM main.mfa_recovery_codes m WHERE m.person_id = t.person_id AND m.digest = t.digest)`
 
 	var drops secondFactorDrops
 

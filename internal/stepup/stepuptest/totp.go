@@ -872,8 +872,10 @@ func checkAttemptAfterLock(e *totpEnv) {
 	_, err := e.begin(at)
 	e.want("an attempt after the lock limit", err, stepup.ErrLocked)
 
+	// The refused attempt counts no failure, but its entry is the record of
+	// the denial.
 	e.wantFactor("the factor after the refused attempt", 0, stepup.TOTPLockLimit, false)
-	e.wantCount(actionAttempt, stepup.TOTPLockLimit)
+	e.wantCount(actionAttempt, stepup.TOTPLockLimit+1)
 }
 
 func checkDisables(e *totpEnv) {
@@ -907,8 +909,10 @@ func checkAttemptAfterDisable(e *totpEnv) {
 	_, err := e.begin(at.Add(totpLongAfter))
 	e.want("an attempt after the upper limit", err, stepup.ErrDisabled)
 
+	// The refused attempt counts no failure, but its entry is the record of
+	// the denial.
 	e.wantFactor("the factor after the refused attempt", 0, stepup.TOTPDisableLimit, true)
-	e.wantCount(actionAttempt, stepup.TOTPDisableLimit)
+	e.wantCount(actionAttempt, stepup.TOTPDisableLimit+1)
 }
 
 func checkAttemptRace(e *totpEnv) {
