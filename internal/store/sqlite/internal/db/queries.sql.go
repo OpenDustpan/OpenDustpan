@@ -10465,7 +10465,7 @@ func (q *Queries) GetUnitState(ctx context.Context, arg GetUnitStateParams) (Get
 
 const getUnmanagedScan = `-- name: GetUnmanagedScan :one
 SELECT s.id, n.name AS namespace, s.seq, s.target, s.kind, s.status, s.started_by, s.reason, s.scopes_json,
-       s.counts_json, s.created_at_ms, s.ended_at_ms
+       s.counts_json, s.report_key, s.created_at_ms, s.ended_at_ms
 FROM unmanaged_scans AS s
 JOIN namespaces AS n ON n.id = s.namespace_id
 WHERE n.name = ?1 AND s.id = ?2
@@ -10487,6 +10487,7 @@ type GetUnmanagedScanRow struct {
 	Reason      string
 	ScopesJson  string
 	CountsJson  string
+	ReportKey   string
 	CreatedAtMs int64
 	EndedAtMs   int64
 }
@@ -10505,6 +10506,7 @@ func (q *Queries) GetUnmanagedScan(ctx context.Context, arg GetUnmanagedScanPara
 		&i.Reason,
 		&i.ScopesJson,
 		&i.CountsJson,
+		&i.ReportKey,
 		&i.CreatedAtMs,
 		&i.EndedAtMs,
 	)
@@ -13801,12 +13803,12 @@ func (q *Queries) InsertUnitSettings(ctx context.Context, arg InsertUnitSettings
 
 const insertUnmanagedScan = `-- name: InsertUnmanagedScan :exec
 INSERT INTO unmanaged_scans (
-    id, namespace_id, seq, target, kind, status, started_by, reason, scopes_json, counts_json,
+    id, namespace_id, seq, target, kind, status, started_by, reason, scopes_json, counts_json, report_key,
     created_at_ms, ended_at_ms
 ) VALUES (
     ?1, ?2, ?3, ?4, ?5, ?6,
-    ?7, ?8, ?9, ?10,
-    ?11, ?12
+    ?7, ?8, ?9, ?10, ?11,
+    ?12, ?13
 )
 `
 
@@ -13821,6 +13823,7 @@ type InsertUnmanagedScanParams struct {
 	Reason      string
 	ScopesJson  string
 	CountsJson  string
+	ReportKey   string
 	CreatedAtMs int64
 	EndedAtMs   int64
 }
@@ -13837,6 +13840,7 @@ func (q *Queries) InsertUnmanagedScan(ctx context.Context, arg InsertUnmanagedSc
 		arg.Reason,
 		arg.ScopesJson,
 		arg.CountsJson,
+		arg.ReportKey,
 		arg.CreatedAtMs,
 		arg.EndedAtMs,
 	)
@@ -20502,7 +20506,7 @@ func (q *Queries) ListUnitGateObjectKeys(ctx context.Context, arg ListUnitGateOb
 
 const listUnmanagedScans = `-- name: ListUnmanagedScans :many
 SELECT s.id, n.name AS namespace, s.seq, s.target, s.kind, s.status, s.started_by, s.reason, s.scopes_json,
-       s.counts_json, s.created_at_ms, s.ended_at_ms
+       s.counts_json, s.report_key, s.created_at_ms, s.ended_at_ms
 FROM unmanaged_scans AS s
 JOIN namespaces AS n ON n.id = s.namespace_id
 WHERE n.name = ?1
@@ -20532,6 +20536,7 @@ type ListUnmanagedScansRow struct {
 	Reason      string
 	ScopesJson  string
 	CountsJson  string
+	ReportKey   string
 	CreatedAtMs int64
 	EndedAtMs   int64
 }
@@ -20564,6 +20569,7 @@ func (q *Queries) ListUnmanagedScans(ctx context.Context, arg ListUnmanagedScans
 			&i.Reason,
 			&i.ScopesJson,
 			&i.CountsJson,
+			&i.ReportKey,
 			&i.CreatedAtMs,
 			&i.EndedAtMs,
 		); err != nil {
@@ -26098,8 +26104,9 @@ func (q *Queries) UpdateUnitSettings(ctx context.Context, arg UpdateUnitSettings
 
 const updateUnmanagedScan = `-- name: UpdateUnmanagedScan :exec
 UPDATE unmanaged_scans SET status = ?1, reason = ?2,
-    scopes_json = ?3, counts_json = ?4, ended_at_ms = ?5
-WHERE namespace_id = ?6 AND id = ?7
+    scopes_json = ?3, counts_json = ?4, report_key = ?5,
+    ended_at_ms = ?6
+WHERE namespace_id = ?7 AND id = ?8
 `
 
 type UpdateUnmanagedScanParams struct {
@@ -26107,19 +26114,21 @@ type UpdateUnmanagedScanParams struct {
 	Reason      string
 	ScopesJson  string
 	CountsJson  string
+	ReportKey   string
 	EndedAtMs   int64
 	NamespaceID string
 	ID          string
 }
 
-// It replaces the status, the reason, the scopes, the counts and the end of the
-// sweep. The caller read the sweep in the same transaction.
+// It replaces the status, the reason, the scopes, the counts, the report key
+// and the end of the sweep. The caller read the sweep in the same transaction.
 func (q *Queries) UpdateUnmanagedScan(ctx context.Context, arg UpdateUnmanagedScanParams) error {
 	_, err := q.db.ExecContext(ctx, updateUnmanagedScan,
 		arg.Status,
 		arg.Reason,
 		arg.ScopesJson,
 		arg.CountsJson,
+		arg.ReportKey,
 		arg.EndedAtMs,
 		arg.NamespaceID,
 		arg.ID,

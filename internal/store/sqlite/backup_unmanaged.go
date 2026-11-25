@@ -40,6 +40,7 @@ func sqliteUnmanagedBackupTables() []sqliteBackupTable {
 				backupColReason,
 				"scopes_json",
 				"counts_json",
+				"report_key",
 				backupColCreatedAtMs,
 				backupColEndedAtMs,
 			},
@@ -141,7 +142,7 @@ func checkStagedTargetPoolNamespace(name string, targetNS, poolNS sql.NullString
 
 func checkStagedUnmanagedScans(ctx context.Context, conn *sql.DB) error {
 	const query = `SELECT n.name, s.id, s.seq, s.target, s.kind, s.status, s.started_by, s.reason, s.scopes_json,
-s.counts_json, s.created_at_ms, s.ended_at_ms
+s.counts_json, s.report_key, s.created_at_ms, s.ended_at_ms
 FROM unmanaged_scans AS s LEFT JOIN namespaces AS n ON n.id = s.namespace_id`
 
 	rows, err := conn.QueryContext(ctx, query)
@@ -163,7 +164,7 @@ FROM unmanaged_scans AS s LEFT JOIN namespaces AS n ON n.id = s.namespace_id`
 
 		scanErr := rows.Scan(
 			&ns, &row.ID, &row.Seq, &row.Target, &row.Kind, &row.Status, &row.StartedBy, &row.Reason,
-			&row.ScopesJSON, &row.CountsJSON, &row.CreatedAtMs, &row.EndedAtMs,
+			&row.ScopesJSON, &row.CountsJSON, &row.ReportKey, &row.CreatedAtMs, &row.EndedAtMs,
 		)
 		if scanErr != nil {
 			return fmt.Errorf("read staged sweeps: %w", backup.ErrExportRead)

@@ -40,7 +40,8 @@ type TargetRow struct {
 
 // ScanRow is the column representation of a sweep. Namespace is the name that a
 // read joins, Seq is the sequence number of the sweep in its namespace, and
-// EndedAtMs is 0 for a sweep that did not end.
+// EndedAtMs is 0 for a sweep that did not end. ReportKey names the encrypted
+// report blob of a sweep that ended with ScanEventUploaded.
 type ScanRow struct {
 	ID          string
 	Namespace   string
@@ -52,6 +53,7 @@ type ScanRow struct {
 	Reason      string
 	ScopesJSON  string
 	CountsJSON  string
+	ReportKey   string
 	CreatedAtMs int64
 	EndedAtMs   int64
 }
@@ -161,7 +163,7 @@ func EncodeScan(s unmanaged.Scan, seq int64) (ScanRow, error) {
 	return ScanRow{
 		ID: s.ID, Namespace: s.Namespace.String(), Seq: seq, Target: s.Target, Kind: string(s.Kind),
 		Status: string(s.Status), StartedBy: s.StartedBy, Reason: s.Reason, ScopesJSON: scopes, CountsJSON: counts,
-		CreatedAtMs: millis(s.CreatedAt), EndedAtMs: millis(s.EndedAt),
+		ReportKey: "", CreatedAtMs: millis(s.CreatedAt), EndedAtMs: millis(s.EndedAt),
 	}, nil
 }
 

@@ -33,6 +33,7 @@ func portableUnmanagedTables() []PortableTable {
 				{Name: portColReason, Kind: KindText},
 				{Name: "scopes_json", Kind: KindJSON},
 				{Name: "counts_json", Kind: KindJSON},
+				{Name: "report_key", Kind: KindText},
 				{Name: portColCreatedAtMs, Kind: KindTime},
 				{Name: portColEndedAtMs, Kind: KindTime},
 			},

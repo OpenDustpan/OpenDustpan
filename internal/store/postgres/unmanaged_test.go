@@ -222,6 +222,7 @@ func unmanagedBackend(base string) unmanagedtest.Factory {
 			SetPool:         unmanagedDomain{s: s}.SetPool,
 			RenameNamespace: unmanagedDomain{s: s}.RenameNamespace,
 			FailAudit:       unmanagedDomain{s: s}.FailAudit,
+			ClaimScan:       nil,
 		}
 	}
 }

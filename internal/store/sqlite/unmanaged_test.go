@@ -231,6 +231,7 @@ func newUnmanagedHarness(t *testing.T) unmanagedtest.Harness {
 		SetPool:         unmanagedDomain{s: s}.SetPool,
 		RenameNamespace: unmanagedDomain{s: s}.RenameNamespace,
 		FailAudit:       unmanagedDomain{s: s}.FailAudit,
+		ClaimScan:       nil,
 	}
 }
 

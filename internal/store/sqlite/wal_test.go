@@ -28,6 +28,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/installation"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
@@ -507,8 +508,17 @@ func importWALBackup(ctx context.Context, t *testing.T, dir string, bk walBackup
 		}
 	})
 
-	//nolint:contextcheck // StageAs takes the context of t.
-	opts := storetest.StageAs(t, dst)
+	// Claim the kind with ctx, as storetest.StageAs does with the context of t.
+	_, err = dst.ClaimKind(ctx, installation.KindProduction)
+	if err != nil {
+		t.Fatalf("claim the installation kind: %v", err)
+	}
+
+	opts := backup.StageOptions{
+		BackupKind: installation.KindProduction,
+		AllowDev:   false,
+		RestoreAt:  time.Date(2100, time.January, 1, 0, 0, 0, 0, time.UTC),
+	}
 
 	_, err = dst.StagePortable(ctx, storetest.PortableOpener(bk.files), bk.sum, bk.descs, opts)
 	if err != nil {

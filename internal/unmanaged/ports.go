@@ -330,10 +330,9 @@ type ScanAdvance struct {
 	Update    ScanUpdate
 }
 
-// ScanStore is the persistence port of sweep targets and sweeps. Every write
-// checks the fence of the namespace in the same transaction. Every adapter
-// runs the suite in unmanagedtest.
-type ScanStore interface {
+// ScanTargetStore is the target part of the sweep store. Every write checks the
+// fence of the namespace in the same transaction.
+type ScanTargetStore interface {
 	// CreateTarget creates t and appends e. It returns ErrInvalidTarget,
 	// also for a pool of another namespace or a pool whose purpose is jobs,
 	// not sweeps. The purpose of a pool is set when the pool is made and
@@ -353,6 +352,27 @@ type ScanStore interface {
 	DeleteTarget(ctx context.Context, ns namespace.Name, name string, fence namespace.Fence, e audit.Entry) error
 	// Targets returns the targets of ns ordered by name.
 	Targets(ctx context.Context, ns namespace.Name) ([]Target, error)
+}
+
+// ScanReportStore is the report part of the sweep store. Every write checks the
+// fence of the namespace in the same transaction.
+type ScanReportStore interface {
+	// CompleteScan ends the claim and the sweep of c in one transaction. It
+	// stores the report key for ScanEventUploaded and no key for ScanEventFail.
+	// It returns ErrClaimLost for a stale or foreign claim, ErrInvalidScan,
+	// ErrNotFound, ErrTransition and namespace.ErrFenced.
+	CompleteScan(ctx context.Context, c ScanCompletion, fence namespace.Fence, e audit.Entry) (Scan, error)
+	// ScanReportKey returns the stored report key of the sweep id of ns, or
+	// the empty string when the sweep has no report.
+	ScanReportKey(ctx context.Context, ns namespace.Name, id string) (string, error)
+}
+
+// ScanStore is the persistence port of sweep targets and sweeps. Every write
+// checks the fence of the namespace in the same transaction. Every adapter
+// runs the suite in unmanagedtest.
+type ScanStore interface {
+	ScanTargetStore
+	ScanReportStore
 	// StartScan stores s with the status ScanQueued and appends e. For a
 	// cloud sweep, it starts the durable operation that a runner of the pool
 	// of the target claims, in the same transaction. It returns

@@ -13,6 +13,7 @@ import (
 	"opendustpan.org/opendustpan/internal/unmanaged"
 	"opendustpan.org/opendustpan/internal/unmanaged/unmanagedtest"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -26,38 +27,42 @@ type indexed struct {
 // mem is the reference adapter of the three ports. It runs the suite, so
 // each case runs before any SQL adapter exists.
 type mem struct {
-	fences   map[namespace.Name]int64
-	pools    map[namespace.Name]map[string]string
-	ids      map[namespace.Name]int
-	gone     map[int]bool
-	links    map[int]map[int]bool
-	index    map[graph.Unit]*indexed
-	findings map[namespace.Name]map[unmanaged.ResourceKey]*unmanaged.Finding
-	seen     map[string]map[unmanaged.ResourceKey]bool
-	rules    map[namespace.Name]map[string]unmanaged.IgnoreRule
-	targets  map[namespace.Name]map[string]unmanaged.Target
-	scans    map[namespace.Name][]*unmanaged.Scan
-	audited  []audit.Entry
-	next     int
-	mu       sync.Mutex
+	fences     map[namespace.Name]int64
+	pools      map[namespace.Name]map[string]string
+	ids        map[namespace.Name]int
+	gone       map[int]bool
+	links      map[int]map[int]bool
+	index      map[graph.Unit]*indexed
+	findings   map[namespace.Name]map[unmanaged.ResourceKey]*unmanaged.Finding
+	seen       map[string]map[unmanaged.ResourceKey]bool
+	rules      map[namespace.Name]map[string]unmanaged.IgnoreRule
+	targets    map[namespace.Name]map[string]unmanaged.Target
+	scans      map[namespace.Name][]*unmanaged.Scan
+	reportKeys map[string]string
+	scanClaims map[string]durable.Claim
+	audited    []audit.Entry
+	next       int
+	mu         sync.Mutex
 }
 
 func newMem() *mem {
 	return &mem{
-		fences:   map[namespace.Name]int64{},
-		pools:    map[namespace.Name]map[string]string{},
-		ids:      map[namespace.Name]int{},
-		gone:     map[int]bool{},
-		links:    map[int]map[int]bool{},
-		index:    map[graph.Unit]*indexed{},
-		findings: map[namespace.Name]map[unmanaged.ResourceKey]*unmanaged.Finding{},
-		seen:     map[string]map[unmanaged.ResourceKey]bool{},
-		rules:    map[namespace.Name]map[string]unmanaged.IgnoreRule{},
-		targets:  map[namespace.Name]map[string]unmanaged.Target{},
-		scans:    map[namespace.Name][]*unmanaged.Scan{},
-		audited:  nil,
-		next:     0,
-		mu:       sync.Mutex{},
+		fences:     map[namespace.Name]int64{},
+		pools:      map[namespace.Name]map[string]string{},
+		ids:        map[namespace.Name]int{},
+		gone:       map[int]bool{},
+		links:      map[int]map[int]bool{},
+		index:      map[graph.Unit]*indexed{},
+		findings:   map[namespace.Name]map[unmanaged.ResourceKey]*unmanaged.Finding{},
+		seen:       map[string]map[unmanaged.ResourceKey]bool{},
+		rules:      map[namespace.Name]map[string]unmanaged.IgnoreRule{},
+		targets:    map[namespace.Name]map[string]unmanaged.Target{},
+		scans:      map[namespace.Name][]*unmanaged.Scan{},
+		reportKeys: map[string]string{},
+		scanClaims: map[string]durable.Claim{},
+		audited:    nil,
+		next:       0,
+		mu:         sync.Mutex{},
 	}
 }
 
@@ -943,6 +948,63 @@ func (m *mem) DropNamespace(_ context.Context, ns namespace.Name, e audit.Entry)
 	return nil
 }
 
+func (m *mem) CompleteScan(
+	_ context.Context, c unmanaged.ScanCompletion, fence namespace.Fence, e audit.Entry,
+) (unmanaged.Scan, error) {
+	if err := unmanaged.CheckCompletion(c); err != nil {
+		return unmanaged.Scan{}, err
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if err := m.fenced(fence); err != nil {
+		return unmanaged.Scan{}, err
+	}
+
+	s := m.scanOf(c.Namespace, c.ID)
+	if s == nil {
+		return unmanaged.Scan{}, unmanaged.ErrNotFound
+	}
+
+	ck := scanClaimKey(c.Namespace, c.ID)
+	claim, ok := m.scanClaims[ck]
+	if !ok || claim.Token != c.Claim.Token {
+		return unmanaged.Scan{}, durable.ErrClaimLost
+	}
+
+	to, err := unmanaged.NextScan(s.Kind, s.Status, c.Event)
+	if err != nil {
+		return unmanaged.Scan{}, err
+	}
+
+	s.Status = to
+	if c.Update.Scopes != nil {
+		s.Scopes = slices.Clone(c.Update.Scopes)
+	}
+	if c.Update.Counts != nil {
+		s.Counts = *c.Update.Counts
+	}
+	if c.Update.Reason != "" {
+		s.Reason = c.Update.Reason
+	}
+	if c.Event == unmanaged.ScanEventUploaded {
+		m.reportKeys[ck] = c.ReportKey
+	}
+	if to.Terminal() {
+		s.EndedAt = e.At
+		m.audited = append(m.audited, e)
+	}
+	delete(m.scanClaims, ck)
+	return *s, nil
+}
+
+func (m *mem) ScanReportKey(_ context.Context, ns namespace.Name, id string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.reportKeys[scanClaimKey(ns, id)], nil
+}
+
 // liveLinks returns the names of the live namespaces linked with ns, or none
 // when ns is deleted. The caller holds m.mu.
 func (m *mem) liveLinks(ns namespace.Name) map[namespace.Name]bool {
@@ -1004,6 +1066,10 @@ func (m *mem) allHolders(ns namespace.Name) map[unmanaged.ResourceKey][]unmanage
 	}
 
 	return out
+}
+
+func scanClaimKey(ns namespace.Name, id string) string {
+	return ns.String() + "\x00" + id
 }
 
 func (m *mem) scanOf(ns namespace.Name, id string) *unmanaged.Scan {
@@ -1182,6 +1248,17 @@ func TestMem(t *testing.T) {
 				}
 
 				return namespace.Fence{Namespace: ns, FailoverVersion: 1}
+			},
+			ClaimScan: func(_ *testing.T, ns namespace.Name, id string) durable.Claim {
+				m.mu.Lock()
+				defer m.mu.Unlock()
+				c := durable.Claim{
+					Operation: durable.ID(id), Owner: "runner-1", Token: int64(m.next + 1),
+					ExpiresAt: time.Time{},
+				}
+				m.next++
+				m.scanClaims[scanClaimKey(ns, id)] = c
+				return c
 			},
 			PurgeNamespace: func(_ *testing.T, name string) {
 				m.mu.Lock()
