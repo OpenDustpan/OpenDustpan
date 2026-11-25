@@ -24,13 +24,19 @@ import (
 	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/session"
 )
 
-// Store is every persistence port the suite of Run exercises.
+// Store is every persistence port the suite of Run exercises: the recovery
+// code port and the pending sign-in port, the port that makes the persons of
+// the cases, the session port that reads back the session of a complete, and
+// the audit log. The new tables reference the principals, so a case creates
+// each person first.
 type Store interface {
-	mfa.PasskeyStore
 	mfa.RecoveryCodeStore
 	mfa.PendingStore
+	principal.RecordStore
+	session.Store
 	audit.Store
 }
 
@@ -55,31 +61,14 @@ type PasskeyFactory func(t *testing.T) PasskeyStore
 
 // CaseNames returns the names of the cases of Run, in the order of the run.
 func CaseNames() []string {
-	return []string{
-		// RecoveryCodeStore.
-		"a replace stores the digests and deletes the earlier set",
-		"a replace with a count other than RecoveryCodeCount fails with ErrInvalid",
-		"a code works once and the count of codes left goes down",
-		"a code of another person fails with ErrNotFound",
-		"two uses of one code at the same time: one wins",
-		// PendingStore.
-		"a created pending sign-in reads back by its digest",
-		"a pending sign-in after its expiry fails with ErrNotFound",
-		"each failure counts and the failure at the limit makes it void",
-		"a pending sign-in that is void fails with ErrVoid and counts nothing",
-		"concurrent failures never pass PendingMaxFailures",
-		"a complete makes the session, deletes the pending sign-in and appends one entry in one transaction",
-		"a second complete fails with ErrNotFound and makes no session",
-		"a complete whose session write fails keeps the pending sign-in",
-		"a complete for a session of another person fails with ErrInvalid",
-		"a session from CompletePending reads back through session.Store and meets each check of CreateSession",
-		"a complete of a void pending sign-in fails with ErrVoid",
-		"two completes at the same time: one wins and one session exists",
-		"a prune deletes the expired pending sign-ins only",
-		// All ports.
-		"a change with an entry of another scope fails with audit.ErrInvalidEntry and changes nothing",
-		"the store keeps the digest of a code and a pending secret, never the secret",
+	cases := storeCases()
+	names := make([]string, 0, len(cases))
+
+	for _, c := range cases {
+		names = append(names, c.name)
 	}
+
+	return names
 }
 
 // PasskeyCaseNames returns the names of the cases of RunPasskeys, in the
@@ -99,15 +88,14 @@ func PasskeyCaseNames() []string {
 func Run(t *testing.T, newStore Factory) {
 	t.Helper()
 
-	for _, name := range CaseNames() {
-		t.Run(name, func(t *testing.T) {
+	if newStore == nil {
+		t.Fatal("mfatest.Run needs a store factory")
+	}
+
+	for _, c := range storeCases() {
+		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-
-			if newStore == nil {
-				t.Fatal("mfatest.Run needs a store factory")
-			}
-
-			t.Skip("no adapter implements the recovery code and pending sign-in ports yet")
+			c.test(t, newStore(t))
 		})
 	}
 }
