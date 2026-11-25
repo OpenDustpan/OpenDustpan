@@ -58,6 +58,7 @@ func TestHeaderFlagsMatchTheHandler(t *testing.T) {
 		"POST " + protocol.PathSessionStepBegin:   noHeaders("{}"),
 		"POST " + protocol.PathSessionStepEnd:     noHeaders("{}"),
 		"PUT " + protocol.PathSessionLog:          noHeaders("{}"),
+		"PUT " + protocol.PathSessionSweepReport:  noHeaders("{}"),
 		"POST " + protocol.PathSessionFinish:      noHeaders("{}"),
 		"PUT " + protocol.PathSessionPlanUpload:   noHeaders("{}"),
 		"POST " + protocol.PathSessionPlanCommit:  noHeaders("{}"),

@@ -63,6 +63,9 @@ an administrator retires it or changes the pool again.
 A namespace has at most 50 pools. `DELETE` fails with 409 while a phase or a
 sweep that did not end names the pool.
 
+A sweep runs on a pool of the namespace with the purpose `sweeps`. The host
+identity of such a pool has no write access.
+
 ### Join tokens
 
 `POST /runner-pools/{pool}/join-tokens` has an optional body `{"ttl": <milliseconds>}`.
@@ -306,6 +309,28 @@ text `job token is for one unit only. Read the job to see its unit.` A job token
 that is not known, or that ended, gets 401 with the text `job token ended. Read
 the job state.` A job token cannot call the REST API.
 
+### Sweeps
+
+A sweep is a durable operation of a pool of the purpose `sweeps`. A poll of a
+runner of that pool claims it, and the claim gives the launcher the work of the
+sweep with no steps.
+
+The launcher opens a job session for a sweep claim, and then uploads the report
+under that session. A session of a sweep has no steps, no logs, no plan and no
+credentials, so those paths are not used by a sweep.
+
+`PUT /session/sweep-report` takes the report of the sweep, with the header
+`Dustpan-Content-SHA256`. The proof of the launcher signs that hash. A body that
+does not have the signed hash gets 401 `bad-proof`. A request of a session that
+is not a sweep session gets 400 `invalid`, and a request of a session that lost
+its claim gets 409 `claim-lost`. Each refusal with a status below 500 writes an
+audit entry with the action `runner.sweep.report.refused`.
+
+This server does not serve the route yet: it has no report store, so the route
+answers 404 `not-found`, and a sweep pool gets no work. The bounds of the
+report, the format of its lines and the drop of a failed report are rules of the
+report store, and they are not part of this page until that store exists.
+
 ## The job proxy session
 
 The job proxy of a claim exchanges its own handoff token for a proxy session.
@@ -326,9 +351,8 @@ rules with their digest, the server host, the allowed ranges and the upstream
 URL. It never holds the credential. The proxy reads the credential with the
 second path, and each read writes an audit entry.
 
-The paths for the source and the report of a sweep are not part of this API
-yet. A session of a sweep has no steps, no logs, no plan, no credentials and no
-finish.
+The source of a sweep and its finish are not part of this API. A session of a
+sweep has no steps, no logs, no plan, no credentials and no finish.
 
 ## Errors of the protocol
 

@@ -218,7 +218,7 @@ func newSweepTokenEnv(t *testing.T) *tokenEnv {
 		}
 
 		o.mutate = func(cfg *runnerapi.Config) {
-			cfg.Sweeps = fakeSweeps{ops: s.operations}
+			cfg.Sweeps = fakeSweeps{ops: s.operations, report: nil}
 			tokens = jobtoken.NewService(s.jobtokens, cfg.Now)
 			cfg.JobTokens = tokens
 			cfg.Starters = records

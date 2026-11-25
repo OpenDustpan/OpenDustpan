@@ -405,6 +405,39 @@ func TestPoolUpdate(t *testing.T) {
 	}
 }
 
+// TestSweepPurposeOnTeamPool proves that a pool of a namespace can have the
+// purpose sweeps, and that a pool keeps the purpose that it was made with.
+func TestSweepPurposeOnTeamPool(t *testing.T) {
+	t.Parallel()
+
+	e := newEnv(t)
+	path := "/api/dustpan/v1/namespaces/acme/runner-pools"
+
+	status, body := e.admin(http.MethodPost, path, map[string]any{"name": "sweepers", "purpose": "sweeps"})
+	if status != http.StatusCreated {
+		t.Fatalf("create a sweep pool = %d %s, want 201", status, body)
+	}
+
+	status, body = e.admin(http.MethodGet, path, nil)
+	if status != http.StatusOK {
+		t.Fatalf("list the pools of the namespace = %d %s, want 200", status, body)
+	}
+
+	if !strings.Contains(string(body), `"purpose":"sweeps"`) {
+		t.Fatalf("list the pools = %d %s, want the sweep purpose of the pool", status, body)
+	}
+
+	status, body = e.admin(http.MethodPatch, path+"/sweepers", map[string]any{"purpose": "jobs"})
+	if status != http.StatusConflict {
+		t.Fatalf("update a sweep pool with another purpose = %d %s, want 409", status, body)
+	}
+
+	status, body = e.admin(http.MethodGet, path+"/sweepers", nil)
+	if status != http.StatusOK || !strings.Contains(string(body), `"purpose":"sweeps"`) {
+		t.Fatalf("get a sweep pool = %d %s, want its purpose to stay sweeps", status, body)
+	}
+}
+
 // onlyIn allows every action on the objects of one namespace.
 type onlyIn struct {
 	ns namespace.Name

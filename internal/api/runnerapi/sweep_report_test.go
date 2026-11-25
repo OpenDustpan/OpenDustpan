@@ -1,0 +1,338 @@
+package runnerapi_test
+
+import (
+	"fmt"
+	"io"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"opendustpan.org/opendustpan/internal/api/runnerapi"
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/runner"
+	"opendustpan.org/opendustpan/pkg/runner/protocol"
+)
+
+const sweepReportAction = "runner.sweep.report.refused"
+
+// reportProbe is the report store of a test: it counts its calls and keeps the
+// body that it read.
+type reportProbe struct {
+	mu    sync.Mutex
+	calls int
+	body  []byte
+}
+
+func (p *reportProbe) seen() (int, []byte) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	return p.calls, slices.Clone(p.body)
+}
+
+// drain reads the body to its end, as a report store does, and returns the
+// error of the reader.
+func (p *reportProbe) drain(r io.Reader) error {
+	b, err := io.ReadAll(r)
+
+	p.mu.Lock()
+	p.calls++
+	p.body = b
+	p.mu.Unlock()
+
+	if err != nil {
+		return fmt.Errorf("read the report: %w", err)
+	}
+
+	return nil
+}
+
+// early reads one byte and returns with no error, as a store that stops before
+// the end of the body.
+func (p *reportProbe) early(r io.Reader) error {
+	one := make([]byte, 1)
+	_, err := r.Read(one)
+
+	p.mu.Lock()
+	p.calls++
+	p.mu.Unlock()
+
+	if err != nil {
+		return fmt.Errorf("read the report: %w", err)
+	}
+
+	return nil
+}
+
+// fail returns err without a read, as a store that refuses the report.
+func (p *reportProbe) fail(err error) func(io.Reader) error {
+	return func(io.Reader) error {
+		p.mu.Lock()
+		p.calls++
+		p.mu.Unlock()
+
+		return err
+	}
+}
+
+// sweepRefusals returns the audit entries of the refused sweep reports.
+func (a *testAudit) sweepRefusals() []audit.Entry {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	var out []audit.Entry
+
+	for i := range a.entries {
+		if a.entries[i].Action == sweepReportAction {
+			out = append(out, a.entries[i])
+		}
+	}
+
+	return out
+}
+
+const reportLine = "{\"version\":1}\n"
+
+// TestSweepReportRoute proves that the server serves the report route of a
+// sweep session, with the action of the session key.
+func TestSweepReportRoute(t *testing.T) {
+	t.Parallel()
+
+	e := newEnv(t)
+
+	var found *runnerapi.Route
+
+	routes := e.handler.Routes()
+	for i := range routes {
+		r := &routes[i]
+		if r.Method == http.MethodPut && r.Path == protocol.PathSessionSweepReport {
+			found = r
+
+			break
+		}
+	}
+
+	if found == nil {
+		t.Fatalf("the protocol serves no %s route", protocol.PathSessionSweepReport)
+	}
+
+	if found.Scope != runnerapi.ScopeSessionKey {
+		t.Fatalf("the %s route has scope %v, want %v", protocol.PathSessionSweepReport, found.Scope,
+			runnerapi.ScopeSessionKey)
+	}
+
+	want := identity.ActionRunnerClaim
+	if len(found.Actions) != 1 || found.Actions[0] != want {
+		t.Fatalf("the %s route has actions %v, want %v", protocol.PathSessionSweepReport, found.Actions, want)
+	}
+}
+
+// TestSweepReport proves the guards of the report route with hostile input: a
+// body that differs from the signed hash, a store that stops early, a proof of
+// another key, a missing hash header and each refusal of the report store. Each
+// refusal gets its answer and, for a client status, an audit entry. A refused
+// report never gives a second answer of success.
+func TestSweepReport(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range wiringBackends() {
+		for _, tc := range reportCases() {
+			t.Run(b.name+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				tc.run(t, b)
+			})
+		}
+	}
+}
+
+// reportCase is one request of TestSweepReport.
+type reportCase struct {
+	name  string
+	store func(p *reportProbe) func(io.Reader) error
+	call  func(l *launcher) lcall
+	// status and code are the answer.
+	status int
+	code   string
+	// calls is the number of calls that reached the report store.
+	calls int
+	// audited is true when the refusal writes an audit entry.
+	audited bool
+}
+
+// run sends the request of tc to a sweep session and checks the answer, the
+// calls of the report store and the audit entries.
+func (tc *reportCase) run(t *testing.T, b backend) {
+	t.Helper()
+
+	probe := &reportProbe{mu: sync.Mutex{}, calls: 0, body: nil}
+	s, log := newSweepEnvWith(t, b, tc.store(probe))
+	l := s.launchSweep()
+
+	l.expect(t, tc.name, tc.call(l), tc.status, tc.code)
+
+	calls, body := probe.seen()
+	if calls != tc.calls {
+		t.Fatalf("report store calls = %d, want %d", calls, tc.calls)
+	}
+
+	if tc.status == http.StatusNoContent && string(body) != reportLine {
+		t.Fatalf("the store read %q, want %q", body, reportLine)
+	}
+
+	if entries := log.sweepRefusals(); tc.audited {
+		requireSweepRefusal(t, s, entries)
+	} else if len(entries) != 0 {
+		t.Fatalf("audit entries = %+v, want none", entries)
+	}
+}
+
+func reportCases() []reportCase {
+	return []reportCase{
+		{
+			name:   "valid report",
+			store:  func(p *reportProbe) func(io.Reader) error { return p.drain },
+			call:   func(l *launcher) lcall { return l.upload(protocol.PathSessionSweepReport, []byte(reportLine)) },
+			status: http.StatusNoContent, code: "", calls: 1, audited: false,
+		},
+		{
+			name:  "body that differs from the signed hash",
+			store: func(p *reportProbe) func(io.Reader) error { return p.drain },
+			call: func(l *launcher) lcall {
+				c := l.upload(protocol.PathSessionSweepReport, []byte(reportLine))
+				c.body = []byte("{\"version\":2}\n")
+
+				return c
+			},
+			status: http.StatusUnauthorized, code: protocol.ErrorBadProof, calls: 1, audited: true,
+		},
+		{
+			name:   "store that stops before the end of the body",
+			store:  func(p *reportProbe) func(io.Reader) error { return p.early },
+			call:   func(l *launcher) lcall { return l.upload(protocol.PathSessionSweepReport, []byte(reportLine)) },
+			status: http.StatusUnauthorized, code: protocol.ErrorBadProof, calls: 1, audited: true,
+		},
+		{
+			name:  "proof of another key",
+			store: func(p *reportProbe) func(io.Reader) error { return p.drain },
+			call: func(l *launcher) lcall {
+				_, other := newKeyPair(l.e.t)
+				c := l.upload(protocol.PathSessionSweepReport, []byte(reportLine))
+				c.key = other
+
+				return c
+			},
+			status: http.StatusUnauthorized, code: protocol.ErrorBadProof, calls: 0, audited: false,
+		},
+		{
+			name:  "no hash header",
+			store: func(p *reportProbe) func(io.Reader) error { return p.drain },
+			call: func(l *launcher) lcall {
+				c := l.upload(protocol.PathSessionSweepReport, []byte(reportLine))
+				c.content = nil
+
+				return c
+			},
+			status: http.StatusBadRequest, code: protocol.ErrorInvalid, calls: 0, audited: false,
+		},
+		{
+			name: "report with a line that the store refuses",
+			store: func(p *reportProbe) func(io.Reader) error {
+				return p.fail(fmt.Errorf("%w: line 2 is not a record", runner.ErrInvalid))
+			},
+			call:   func(l *launcher) lcall { return l.upload(protocol.PathSessionSweepReport, []byte(reportLine)) },
+			status: http.StatusBadRequest, code: protocol.ErrorInvalid, calls: 1, audited: true,
+		},
+		{
+			name: "second report",
+			store: func(p *reportProbe) func(io.Reader) error {
+				return p.fail(fmt.Errorf("%w: the sweep has a report", runner.ErrConflict))
+			},
+			call:   func(l *launcher) lcall { return l.upload(protocol.PathSessionSweepReport, []byte(reportLine)) },
+			status: http.StatusConflict, code: protocol.ErrorConflict, calls: 1, audited: true,
+		},
+		{
+			name:   "lost claim in the store",
+			store:  func(p *reportProbe) func(io.Reader) error { return p.fail(runner.ErrClaimLost) },
+			call:   func(l *launcher) lcall { return l.upload(protocol.PathSessionSweepReport, []byte(reportLine)) },
+			status: http.StatusConflict, code: protocol.ErrorClaimLost, calls: 1, audited: true,
+		},
+		{
+			name:   "store failure of the server",
+			store:  func(p *reportProbe) func(io.Reader) error { return p.fail(errUnused) },
+			call:   func(l *launcher) lcall { return l.upload(protocol.PathSessionSweepReport, []byte(reportLine)) },
+			status: http.StatusInternalServerError, code: "", calls: 1, audited: false,
+		},
+	}
+}
+
+// requireSweepRefusal checks that entries hold one denial of the runner of s
+// that names the claim, and no byte of the body.
+func requireSweepRefusal(t *testing.T, s *sessionEnv, entries []audit.Entry) {
+	t.Helper()
+
+	if len(entries) != 1 {
+		t.Fatalf("audit entries = %+v, want 1", entries)
+	}
+
+	e := &entries[0]
+	if e.Outcome != audit.OutcomeDenied || e.Subject != s.runner.id ||
+		!strings.Contains(e.Reason, "claim "+s.work.Operation+" ") {
+		t.Fatalf("entry = %+v, want a denial of the runner that names the claim", *e)
+	}
+
+	if strings.Contains(fmt.Sprintf("%+v", *e), "version") {
+		t.Fatalf("entry holds the bytes of the body: %+v", *e)
+	}
+}
+
+// TestSweepReportNeedsASweepSession proves that a job session, a server with
+// no sweep claimer and a session that lost its claim each get a refusal and no
+// call of the report store.
+func TestSweepReportNeedsASweepSession(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range wiringBackends() {
+		t.Run(b.name+"/job session", func(t *testing.T) {
+			t.Parallel()
+
+			s := newSessionEnv(t, b)
+			l := s.launch()
+
+			l.expect(t, "report of a job session", l.upload(protocol.PathSessionSweepReport, []byte(reportLine)),
+				http.StatusBadRequest, protocol.ErrorInvalid)
+		})
+
+		t.Run(b.name+"/server with no sweeps", func(t *testing.T) {
+			t.Parallel()
+
+			s := newSweepEnv(t, b)
+			l := s.launchSweep()
+			url := s.replica(func(cfg *runnerapi.Config) { cfg.Sweeps = nil })
+
+			l.expect(t, "report with no sweep claimer",
+				via(l.upload(protocol.PathSessionSweepReport, []byte(reportLine)), url),
+				http.StatusNotFound, protocol.ErrorNotFound)
+		})
+
+		t.Run(b.name+"/lost claim", func(t *testing.T) {
+			t.Parallel()
+
+			probe := &reportProbe{mu: sync.Mutex{}, calls: 0, body: nil}
+			s, _ := newSweepEnvWith(t, b, probe.drain)
+			l := s.launchSweep()
+
+			s.takeOver()
+
+			l.expect(t, "report after the takeover", l.upload(protocol.PathSessionSweepReport, []byte(reportLine)),
+				http.StatusConflict, protocol.ErrorClaimLost)
+
+			if calls, _ := probe.seen(); calls != 0 {
+				t.Fatalf("report store calls after a lost claim = %d, want 0", calls)
+			}
+		})
+	}
+}
