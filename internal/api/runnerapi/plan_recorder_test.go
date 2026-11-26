@@ -25,6 +25,12 @@ import (
 
 // noRefusals drops each out-of-scope refusal and each mismatch. The real
 // recorder of these cases never refuses a key.
+// allowApplyGate accepts every apply phase: these tests do not check the
+// claim gate.
+type allowApplyGate struct{}
+
+func (allowApplyGate) ApplyClaimHeld(context.Context, job.PhaseClaim) error { return nil }
+
 type noRefusals struct{}
 
 func (noRefusals) RecordOutOfScope(context.Context, namespace.ID, string, scopeaudit.Where) error {
@@ -108,7 +114,8 @@ func newDurablePlans(t *testing.T, st *sqlite.Store) *job.DurableRecorder {
 
 	rec, err := job.NewRecorder(job.RecorderConfig{
 		Store: st.Jobs(), Jobs: st.Jobs(), Blobs: artifacts, Sealer: sealer, Namespaces: st,
-		Retention: history.DefaultRetentionSettings(), Now: time.Now, Log: slog.New(slog.DiscardHandler),
+		Retention: history.DefaultRetentionSettings(), ApplyGate: allowApplyGate{}, Now: time.Now,
+		Log: slog.New(slog.DiscardHandler),
 	})
 	if err != nil {
 		t.Fatalf("recorder: %v", err)

@@ -317,6 +317,11 @@ func (h *Handler) jobPhaseOf(r *http.Request, c *call) (sessionPhase, error) {
 //   - Pulumi: a stack has no workspace claim, so the apply needs none. This
 //     is a code rule.
 //   - Any other tool: the apply is denied.
+//
+// Defense in depth: the job layer in pkg/job (requireApplyClaim through the
+// ApplyClaimGate port) denies the record and the end of an apply phase
+// without an accepted claim too. This session denial does not rely on it:
+// it denies the apply start even when the job guard is removed.
 func (h *Handler) applyClaim(ctx context.Context, j *job.Job) error {
 	switch tool := j.Spec.Unit.Tool(); tool {
 	case "opentofu":

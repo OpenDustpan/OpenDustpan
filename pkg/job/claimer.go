@@ -108,6 +108,7 @@ type DurableClaimer struct {
 	operations durable.Store
 	namespaces NamespaceReader
 	gates      GateGuard
+	applyGate  ApplyClaimGate
 	observer   ClaimObserver
 	now        func() time.Time
 	log        *slog.Logger
@@ -147,6 +148,15 @@ func WithClaimObserver(observer ClaimObserver) ClaimerOption {
 	}
 }
 
+// WithApplyClaimGate gives the claimer the gate that denies the end of an
+// apply phase without an accepted claim. A nil gate leaves the claimer
+// without a gate: Finish of an apply phase then denies with
+// ErrApplyClaimRequired, so a claimer that nobody gave a gate cannot end an
+// apply.
+func WithApplyClaimGate(gate ApplyClaimGate) ClaimerOption {
+	return func(c *DurableClaimer) { c.applyGate = gate }
+}
+
 // NewClaimer returns the claimer of the phases of jobs. namespaces gives the
 // current fence of the namespace of a unit. gates tells which enforced gates
 // cover the unit of a job at each claim. It is required: a claimer with a nil
@@ -157,8 +167,8 @@ func NewClaimer(
 	jobs Store, operations durable.Store, namespaces NamespaceReader, gates GateGuard, opts ...ClaimerOption,
 ) *DurableClaimer {
 	c := &DurableClaimer{
-		jobs: jobs, operations: operations, namespaces: namespaces, gates: gates, now: time.Now,
-		observer: NoopClaimObserver{}, log: slog.New(slog.DiscardHandler),
+		jobs: jobs, operations: operations, namespaces: namespaces, gates: gates, applyGate: nil,
+		now: time.Now, observer: NoopClaimObserver{}, log: slog.New(slog.DiscardHandler),
 	}
 
 	for _, o := range opts {
@@ -273,9 +283,28 @@ func releaseEnd(j *Job, phase int, claim durable.Claim) phaseEnd {
 // endContext, so a canceled request does not stop it. It returns ErrInvalid
 // for a successful end of a deliver phase while the job has no delivery: the
 // write-back executor calls Recorder.Delivered first.
+//
+// Defense in depth: the session layer in internal/api/runnerapi denies the
+// apply start without an accepted claim too. This guard does not rely on it:
+// it denies the end of the apply even when the session layer is removed.
 func (c *DurableClaimer) Finish(ctx context.Context, pc PhaseClaim, o Outcome) error {
 	ctx, cancel := endContext(ctx)
 	defer cancel()
+
+	j, err := c.jobs.Get(ctx, pc.Job)
+	if err != nil {
+		return fmt.Errorf("read job %s: %w", pc.Job, err)
+	}
+
+	var kind PhaseKind
+
+	if pc.Phase >= 0 && pc.Phase < len(j.Phases) {
+		kind = j.Phases[pc.Phase].Kind
+	}
+
+	if err := requireApplyClaim(ctx, c.applyGate, pc, kind); err != nil {
+		return err
+	}
 
 	return c.end(ctx, &pc, func(j *Job) (phaseEnd, error) {
 		ev := FinishEvent(j.Phases[pc.Phase].Kind, pc.Phase == len(j.Phases)-1, o)

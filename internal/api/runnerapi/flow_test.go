@@ -211,7 +211,8 @@ func (w *claimWorld) mirrorJobState(t *testing.T, jobID string) {
 
 	state := w.jobOf(t, jobID).State
 
-	for d, m := range w.tokens.matches {
+	for d := range w.tokens.matches {
+		m := w.tokens.matches[d]
 		if string(m.Token.JobID) != jobID {
 			continue
 		}
