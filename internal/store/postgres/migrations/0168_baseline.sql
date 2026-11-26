@@ -815,13 +815,6 @@ CREATE TABLE member_removals (
     CONSTRAINT member_removals_source_kind_check CHECK ((source_kind = ANY (ARRAY['identity-provider'::text, 'scim-token'::text])))
 );
 
-CREATE TABLE name_lock_key (
-    id integer NOT NULL,
-    key bytea NOT NULL,
-    CONSTRAINT name_lock_key_id_check CHECK ((id = 1)),
-    CONSTRAINT name_lock_key_key_check CHECK ((length(key) = 32))
-);
-
 CREATE TABLE mfa_pending_sign_ins (
     digest text NOT NULL,
     id text NOT NULL,
@@ -851,6 +844,22 @@ CREATE TABLE mfa_recovery_codes (
     PRIMARY KEY (person_id, digest)
 );
 
+CREATE TABLE mfa_totp_attempts (
+    id text NOT NULL,
+    person_id text NOT NULL,
+    totp_id text NOT NULL,
+    count integer NOT NULL,
+    at_ms bigint NOT NULL,
+    expires_at_ms bigint NOT NULL,
+    consumed_at_ms bigint,
+    CONSTRAINT mfa_totp_attempts_id_check CHECK ((("left"(id, 4) = 'tra-'::text) AND (char_length(id) <= 128))),
+    CONSTRAINT mfa_totp_attempts_count_check CHECK ((count >= 0)),
+    CONSTRAINT mfa_totp_attempts_at_ms_check CHECK ((at_ms >= 0)),
+    CONSTRAINT mfa_totp_attempts_expires_check CHECK ((expires_at_ms > at_ms)),
+    CONSTRAINT mfa_totp_attempts_consumed_check CHECK ((consumed_at_ms IS NULL OR consumed_at_ms >= 0)),
+    PRIMARY KEY (id)
+);
+
 CREATE TABLE mfa_totp_factors (
     id text NOT NULL,
     person_id text NOT NULL,
@@ -869,23 +878,12 @@ CREATE TABLE mfa_totp_factors (
     PRIMARY KEY (id)
 );
 
-CREATE TABLE mfa_totp_attempts (
-    id text NOT NULL,
-    person_id text NOT NULL,
-    totp_id text NOT NULL,
-    count integer NOT NULL,
-    at_ms bigint NOT NULL,
-    expires_at_ms bigint NOT NULL,
-    consumed_at_ms bigint,
-    CONSTRAINT mfa_totp_attempts_id_check CHECK ((("left"(id, 4) = 'tra-'::text) AND (char_length(id) <= 128))),
-    CONSTRAINT mfa_totp_attempts_count_check CHECK ((count >= 0)),
-    CONSTRAINT mfa_totp_attempts_at_ms_check CHECK ((at_ms >= 0)),
-    CONSTRAINT mfa_totp_attempts_expires_check CHECK ((expires_at_ms > at_ms)),
-    CONSTRAINT mfa_totp_attempts_consumed_check CHECK ((consumed_at_ms IS NULL OR consumed_at_ms >= 0)),
-    PRIMARY KEY (id)
+CREATE TABLE name_lock_key (
+    id integer NOT NULL,
+    key bytea NOT NULL,
+    CONSTRAINT name_lock_key_id_check CHECK ((id = 1)),
+    CONSTRAINT name_lock_key_key_check CHECK ((length(key) = 32))
 );
-
-CREATE INDEX mfa_totp_attempts_totp_id ON mfa_totp_attempts (totp_id);
 
 CREATE TABLE name_locks (
     scope text NOT NULL,
@@ -2475,6 +2473,8 @@ CREATE INDEX local_user_resets_expiry ON local_user_resets USING btree (expires_
 CREATE INDEX manual_locks_namespace ON manual_locks USING btree (namespace);
 
 CREATE INDEX member_removals_source ON member_removals USING btree (source_kind, source_id, at_ms);
+
+CREATE INDEX mfa_totp_attempts_totp_id ON mfa_totp_attempts USING btree (totp_id);
 
 CREATE UNIQUE INDEX namespaces_id ON namespaces USING btree (id);
 

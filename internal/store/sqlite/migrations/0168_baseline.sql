@@ -1595,6 +1595,50 @@ CREATE TABLE local_user_resets (
     FOREIGN KEY (user_id, principal_id) REFERENCES local_users (id, principal_id) ON DELETE CASCADE
 ) STRICT;
 
+CREATE TABLE mfa_pending_sign_ins (
+    digest        TEXT    NOT NULL PRIMARY KEY CHECK (length(digest) = 64 AND digest NOT GLOB '*[^0-9a-f]*'),
+    id            TEXT    NOT NULL CHECK (substr(id, 1, 4) = 'psi-' AND length(id) <= 128),
+    person_id     TEXT    NOT NULL REFERENCES principals (id),
+    method        TEXT    NOT NULL CHECK (method IN ('password', 'ldap')),
+    source_ip     TEXT    NOT NULL DEFAULT '' CHECK (length(source_ip) <= 128),
+    user_agent    TEXT    NOT NULL DEFAULT '' CHECK (length(user_agent) <= 512),
+    first_at_ms   INTEGER NOT NULL CHECK (first_at_ms >= 0),
+    failures      INTEGER NOT NULL DEFAULT 0 CHECK (failures >= 0),
+    enrolls_only  INTEGER NOT NULL DEFAULT 0 CHECK (enrolls_only IN (0, 1)),
+    created_at_ms INTEGER NOT NULL,
+    expires_at_ms INTEGER NOT NULL CHECK (expires_at_ms > created_at_ms)
+) STRICT;
+
+CREATE TABLE mfa_recovery_codes (
+    person_id TEXT NOT NULL REFERENCES principals (id) ON DELETE CASCADE,
+    digest    TEXT NOT NULL CHECK (length(digest) = 64 AND digest NOT GLOB '*[^0-9a-f]*'),
+    PRIMARY KEY (person_id, digest)
+) STRICT;
+
+CREATE TABLE mfa_totp_attempts (
+    id             TEXT    NOT NULL PRIMARY KEY CHECK (substr(id, 1, 4) = 'tra-' AND length(id) <= 128),
+    person_id      TEXT    NOT NULL REFERENCES principals (id),
+    totp_id        TEXT    NOT NULL REFERENCES mfa_totp_factors (id) ON DELETE CASCADE,
+    count          INTEGER NOT NULL CHECK (count >= 0),
+    at_ms          INTEGER NOT NULL CHECK (at_ms >= 0),
+    expires_at_ms  INTEGER NOT NULL CHECK (expires_at_ms > at_ms),
+    consumed_at_ms INTEGER CHECK (consumed_at_ms IS NULL OR consumed_at_ms >= 0)
+) STRICT;
+
+CREATE INDEX mfa_totp_attempts_totp_id ON mfa_totp_attempts (totp_id);
+
+CREATE TABLE mfa_totp_factors (
+    id               TEXT    NOT NULL PRIMARY KEY CHECK (substr(id, 1, 4) = 'tot-' AND length(id) <= 128),
+    person_id        TEXT    NOT NULL REFERENCES principals (id),
+    sealed           BLOB    NOT NULL CHECK (length(sealed) BETWEEN 1 AND 4096),
+    pending          INTEGER NOT NULL DEFAULT 0 CHECK (pending IN (0, 1)),
+    pending_until_ms INTEGER NOT NULL DEFAULT 0 CHECK (pending_until_ms >= 0),
+    last_step        INTEGER NOT NULL DEFAULT 0,
+    failures         INTEGER NOT NULL DEFAULT 0 CHECK (failures >= 0),
+    locked_until_ms  INTEGER NOT NULL DEFAULT 0 CHECK (locked_until_ms >= 0),
+    disabled         INTEGER NOT NULL DEFAULT 0 CHECK (disabled IN (0, 1))
+) STRICT;
+
 CREATE TABLE passkey_challenges (
     digest        TEXT    NOT NULL PRIMARY KEY CHECK (length(digest) = 64 AND digest NOT GLOB '*[^0-9a-f]*'),
     kind          TEXT    NOT NULL CHECK (kind IN ('register', 'sign-in', 'second-factor', 'fresh')),
@@ -1629,50 +1673,6 @@ CREATE TABLE principal_session_generations (
     principal_id TEXT    NOT NULL PRIMARY KEY REFERENCES principals (id),
     generation   INTEGER NOT NULL CHECK (generation >= 2)
 ) STRICT;
-
-CREATE TABLE mfa_pending_sign_ins (
-    digest        TEXT    NOT NULL PRIMARY KEY CHECK (length(digest) = 64 AND digest NOT GLOB '*[^0-9a-f]*'),
-    id            TEXT    NOT NULL CHECK (substr(id, 1, 4) = 'psi-' AND length(id) <= 128),
-    person_id     TEXT    NOT NULL REFERENCES principals (id),
-    method        TEXT    NOT NULL CHECK (method IN ('password', 'ldap')),
-    source_ip     TEXT    NOT NULL DEFAULT '' CHECK (length(source_ip) <= 128),
-    user_agent    TEXT    NOT NULL DEFAULT '' CHECK (length(user_agent) <= 512),
-    first_at_ms   INTEGER NOT NULL CHECK (first_at_ms >= 0),
-    failures      INTEGER NOT NULL DEFAULT 0 CHECK (failures >= 0),
-    enrolls_only  INTEGER NOT NULL DEFAULT 0 CHECK (enrolls_only IN (0, 1)),
-    created_at_ms INTEGER NOT NULL,
-    expires_at_ms INTEGER NOT NULL CHECK (expires_at_ms > created_at_ms)
-) STRICT;
-
-CREATE TABLE mfa_recovery_codes (
-    person_id TEXT NOT NULL REFERENCES principals (id) ON DELETE CASCADE,
-    digest    TEXT NOT NULL CHECK (length(digest) = 64 AND digest NOT GLOB '*[^0-9a-f]*'),
-    PRIMARY KEY (person_id, digest)
-) STRICT;
-
-CREATE TABLE mfa_totp_factors (
-    id               TEXT    NOT NULL PRIMARY KEY CHECK (substr(id, 1, 4) = 'tot-' AND length(id) <= 128),
-    person_id        TEXT    NOT NULL REFERENCES principals (id),
-    sealed           BLOB    NOT NULL CHECK (length(sealed) BETWEEN 1 AND 4096),
-    pending          INTEGER NOT NULL DEFAULT 0 CHECK (pending IN (0, 1)),
-    pending_until_ms INTEGER NOT NULL DEFAULT 0 CHECK (pending_until_ms >= 0),
-    last_step        INTEGER NOT NULL DEFAULT 0,
-    failures         INTEGER NOT NULL DEFAULT 0 CHECK (failures >= 0),
-    locked_until_ms  INTEGER NOT NULL DEFAULT 0 CHECK (locked_until_ms >= 0),
-    disabled         INTEGER NOT NULL DEFAULT 0 CHECK (disabled IN (0, 1))
-) STRICT;
-
-CREATE TABLE mfa_totp_attempts (
-    id             TEXT    NOT NULL PRIMARY KEY CHECK (substr(id, 1, 4) = 'tra-' AND length(id) <= 128),
-    person_id      TEXT    NOT NULL REFERENCES principals (id),
-    totp_id        TEXT    NOT NULL REFERENCES mfa_totp_factors (id) ON DELETE CASCADE,
-    count          INTEGER NOT NULL CHECK (count >= 0),
-    at_ms          INTEGER NOT NULL CHECK (at_ms >= 0),
-    expires_at_ms  INTEGER NOT NULL CHECK (expires_at_ms > at_ms),
-    consumed_at_ms INTEGER CHECK (consumed_at_ms IS NULL OR consumed_at_ms >= 0)
-) STRICT;
-
-CREATE INDEX mfa_totp_attempts_totp_id ON mfa_totp_attempts (totp_id);
 
 CREATE TABLE name_locks (
     scope            TEXT    NOT NULL CHECK (length(scope) BETWEEN 1 AND 32 AND scope NOT GLOB '*[^a-z]*'),
