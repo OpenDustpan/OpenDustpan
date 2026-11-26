@@ -58,6 +58,8 @@ type fakeOperations struct {
 	claimErr   error
 	extendErr  error
 	releaseErr error
+	// getErr is what Get returns when it is not nil.
+	getErr error
 }
 
 func newOperations() *fakeOperations {
@@ -67,7 +69,7 @@ func newOperations() *fakeOperations {
 
 	return &fakeOperations{
 		claims: 0, released: 0, op: op, pool: "", fence: namespace.Fence{Namespace: "", FailoverVersion: 0},
-		claimErr: nil, extendErr: nil, releaseErr: nil,
+		claimErr: nil, extendErr: nil, releaseErr: nil, getErr: nil,
 	}
 }
 
@@ -96,6 +98,10 @@ func (f *fakeOperations) Release(_ context.Context, _ durable.Claim) error {
 }
 
 func (f *fakeOperations) Get(_ context.Context, id durable.ID) (durable.Operation, error) {
+	if f.getErr != nil {
+		return durable.Operation{}, f.getErr
+	}
+
 	if id != f.op.ID {
 		return durable.Operation{}, durable.ErrNotFound
 	}
@@ -530,7 +536,7 @@ func TestSweepClaimEvents(t *testing.T) {
 		}
 	})
 
-	t.Run("a failed MarkClaimed gives no work and releases the durable claim", func(t *testing.T) {
+	t.Run("an ErrSweepState from MarkClaimed gives no work and releases the durable claim", func(t *testing.T) {
 		t.Parallel()
 
 		ops, states := newOperations(), newStates(runner.ErrSweepState, nil)
@@ -546,7 +552,7 @@ func TestSweepClaimEvents(t *testing.T) {
 		}
 	})
 
-	t.Run("an ErrSweepState from MarkClaimed gives no work", func(t *testing.T) {
+	t.Run("a failed MarkClaimed gives no work and releases the durable claim", func(t *testing.T) {
 		t.Parallel()
 
 		ops, states := newOperations(), newStates(errTestStore, nil)
@@ -619,6 +625,50 @@ func TestSweepReleaseEvents(t *testing.T) {
 	})
 }
 
+// TestSweepReleaseOfGoneOperation proves that a release whose durable release
+// took effect, and whose operation is gone when the claimer reads it, succeeds
+// and moves no sweep.
+func TestSweepReleaseOfGoneOperation(t *testing.T) {
+	t.Parallel()
+
+	fence, claim := testFence(3), testClaim()
+
+	ops, states := newOperations(), newStates(nil, nil)
+	c := newStateClaimer(t, ops, states, fence)
+
+	gone := claim
+	gone.Operation = "op-gone"
+
+	if err := c.Release(t.Context(), gone, fence); err != nil {
+		t.Fatalf("Release = %v, want nil: the durable release took effect", err)
+	}
+
+	if ops.released != 1 || states.released != 0 {
+		t.Fatalf("releases = %d, MarkReleased = %d, want 1 and 0", ops.released, states.released)
+	}
+}
+
+// TestSweepReleaseReadFailure proves that a release whose read of the operation
+// fails with a store error returns that error and moves no sweep.
+func TestSweepReleaseReadFailure(t *testing.T) {
+	t.Parallel()
+
+	fence, claim := testFence(3), testClaim()
+
+	ops, states := newOperations(), newStates(nil, nil)
+	ops.getErr = errTestStore
+	c := newStateClaimer(t, ops, states, fence)
+
+	err := c.Release(t.Context(), claim, fence)
+	if !errors.Is(err, errTestStore) || !strings.Contains(err.Error(), "read the sweep of the claim") {
+		t.Fatalf("Release = %v, want the read error of the sweep", err)
+	}
+
+	if ops.released != 1 || states.released != 0 {
+		t.Fatalf("releases = %d, MarkReleased = %d, want 1 and 0", ops.released, states.released)
+	}
+}
+
 // TestSweepStateFailureIsRecorded proves that a failed MarkClaimed gives no
 // work, releases the durable claim and returns ErrSweepClaimRefused, so the
 // poll handler writes the record of the release and answers 204. Without the
@@ -663,6 +713,67 @@ func TestSweepStateFailureReleaseLogs(t *testing.T) {
 	}
 
 	requireLogNames(t, buf, "op-1", "runner-1")
+}
+
+// TestSweepClaimerLogsHoldNoCRLF proves that each log line of the claimer holds
+// no CR and no LF of the runner or the operation: a runner that names itself
+// with CR and LF cannot forge a second log line.
+func TestSweepClaimerLogsHoldNoCRLF(t *testing.T) {
+	t.Parallel()
+
+	fence := testFence(3)
+	kind := runner.SweepKind("rp-1")
+
+	forged := "runner-1\r\nlevel=ERROR msg=forged"
+
+	t.Run("state failure and its release", func(t *testing.T) {
+		t.Parallel()
+
+		ops, states := newOperations(), newStates(runner.ErrSweepState, nil)
+		ops.op.Claim.Owner = forged
+		ops.op.ID = "op-1\r\nforged"
+		ops.releaseErr = errTestStore
+
+		logger, buf := logBuffer()
+		c := newLoggedStateClaimer(t, ops, states, fence, logger)
+
+		if _, err := c.Claim(t.Context(), claimRequest(nil, kind)); !errors.Is(err, durable.ErrNoWork) {
+			t.Fatalf("Claim = %v, want ErrNoWork", err)
+		}
+
+		requireOneLinePerRecord(t, buf, 2)
+	})
+
+	t.Run("refusal of the claim transaction", func(t *testing.T) {
+		t.Parallel()
+
+		ops, states := newOperations(), newStates(nil, nil)
+		ops.claimErr = runner.ErrInvalid
+
+		logger, buf := logBuffer()
+		c := newLoggedStateClaimer(t, ops, states, fence, logger)
+
+		_, err := c.Claim(t.Context(), claimRequest(func(r *durable.ClaimRequest) { r.Owner = forged }, kind))
+		if !errors.Is(err, durable.ErrNoWork) {
+			t.Fatalf("Claim = %v, want ErrNoWork", err)
+		}
+
+		requireOneLinePerRecord(t, buf, 1)
+	})
+}
+
+// requireOneLinePerRecord checks that the log holds records lines, and that no
+// value kept its CR or LF: the text handler would show a kept CR or LF as the
+// escape `\r` or `\n`, so the claimer must remove them before it logs.
+func requireOneLinePerRecord(t *testing.T, buf *bytes.Buffer, records int) {
+	t.Helper()
+
+	got := buf.String()
+
+	if strings.Contains(got, "\r") || strings.Contains(got, `\r`) || strings.Contains(got, `\n`) ||
+		strings.Count(got, "\n") != records {
+		t.Fatalf("log = %q, want %d lines and no CR or LF in a value", got, records)
+	}
 }
 
 // TestSweepClaimerStoreRefusal proves that the claimer passes the pool and the

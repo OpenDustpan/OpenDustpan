@@ -49,8 +49,9 @@ const (
 // its ID. FailAudit makes each later append of an audit entry fail inside the
 // write transaction, after the fence check and after the write of the rows.
 // ClaimScan makes a live durable claim for the sweep id of ns and returns it;
-// the suite uses it for CompleteScan. Each is nil for an adapter that cannot
-// do it.
+// the suite uses it for CompleteScan. Audited returns the audit entries that
+// the adapter appended for ns, oldest first. Each is nil for an adapter that
+// cannot do it.
 type Harness struct {
 	Index           unmanaged.Index
 	Links           unmanaged.Links
@@ -64,6 +65,7 @@ type Harness struct {
 	RenameNamespace func(t *testing.T, ns, newName string)
 	FailAudit       func(t *testing.T)
 	ClaimScan       func(t *testing.T, ns namespace.Name, id string) durable.Claim
+	Audited         func(t *testing.T, ns namespace.Name) []audit.Entry
 }
 
 // Factory returns a fresh harness for one subtest.

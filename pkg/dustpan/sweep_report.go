@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"strings"
 
+	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/unmanaged"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
@@ -61,6 +62,14 @@ func (s *sweepReportStore) StoreSweepReport(
 		return fmt.Errorf("read the sweep of the report: %w", err)
 	}
 
+	// The claim must be the live claim of the operation before the server
+	// writes a byte. CompleteScan checks the claim again in its transaction, as
+	// a layer that does not rely on this read: the claim can end between this
+	// read and the completion.
+	if claimErr := checkLiveClaim(op, c); claimErr != nil {
+		return claimErr
+	}
+
 	sweep, err := s.scans.Scan(ctx, fence.Namespace, op.Key)
 	if err != nil {
 		return fmt.Errorf("read the sweep of the report: %w", err)
@@ -100,6 +109,18 @@ func (s *sweepReportStore) StoreSweepReport(
 		s.drop(ctx, key)
 
 		return fmt.Errorf("complete the sweep of the report: %w", err)
+	}
+
+	return nil
+}
+
+// checkLiveClaim returns durable.ErrClaimLost when c is not the claim that op
+// holds now: a claim that ended, a takeover under another token, or a claim of
+// another owner or operation. A stale claim then writes no blob.
+func checkLiveClaim(op durable.Operation, c durable.Claim) error {
+	held := op.Claim
+	if held.Token == 0 || held.Token != c.Token || held.Owner != c.Owner || held.Operation != c.Operation {
+		return fmt.Errorf("%w: the claim of the report is not the live claim of the sweep", durable.ErrClaimLost)
 	}
 
 	return nil
@@ -376,9 +397,11 @@ func (s *sweepReportStore) targetOf(
 }
 
 // stagedKey returns the per-attempt blob key of the report: the sweep prefix,
-// the claim token and the operation, so a second attempt writes another key.
+// the claim token, the operation and a random value that the server makes for
+// this call. Two uploads under one claim write two keys, so a call deletes only
+// a blob that it wrote itself.
 func stagedKey(ns namespace.Name, sweep string, c durable.Claim) (string, error) {
-	attempt := fmt.Sprintf("%d-%s", c.Token, c.Operation)
+	attempt := fmt.Sprintf("%d-%s-%s", c.Token, c.Operation, ident.NewID("a"))
 	key := unmanaged.SweepReportPrefix(ns.String(), sweep) + attempt
 
 	if _, err := blob.ParseKey(key); err != nil {

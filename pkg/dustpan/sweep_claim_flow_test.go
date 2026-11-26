@@ -19,6 +19,7 @@ import (
 	"opendustpan.org/opendustpan/internal/unmanaged"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob/fs"
+	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/dustpan"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -41,6 +42,25 @@ type sweepFlowServer struct {
 
 // newSweepFlowServer builds the server that TestSweepClaimFlow drives.
 func newSweepFlowServer(t *testing.T) *sweepFlowServer {
+	t.Helper()
+
+	return buildSweepFlowServer(t, withScanStore)
+}
+
+// withScanStore gives the server the sweep store of st.
+func withScanStore(st *sqlite.Store) []dustpan.Option {
+	return []dustpan.Option{dustpan.WithScanStore(st.UnmanagedScans())}
+}
+
+// withoutScanStore gives the server no sweep store, so it must build no sweep
+// claimer. The test still seeds sweeps through the SQLite store.
+func withoutScanStore(*sqlite.Store) []dustpan.Option {
+	return nil
+}
+
+// buildSweepFlowServer builds the server of the sweep flow tests with the
+// options that extra returns for the store.
+func buildSweepFlowServer(t *testing.T, extra func(st *sqlite.Store) []dustpan.Option) *sweepFlowServer {
 	t.Helper()
 
 	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
@@ -86,15 +106,17 @@ func newSweepFlowServer(t *testing.T) *sweepFlowServer {
 		},
 	}}
 
-	srv, err := dustpan.NewServer(
+	opts := append([]dustpan.Option{
 		dustpan.WithInstallation(installationName), dustpan.WithNamespaceStore(st), dustpan.WithStackStore(st),
 		dustpan.WithUpdateStore(st), dustpan.WithCheckpointStore(st), dustpan.WithEventStore(st),
 		dustpan.WithSecretKeyStore(st), dustpan.WithSecretWrapper(wrapper), dustpan.WithWorkspaceStore(st),
 		dustpan.WithStateStore(st), dustpan.WithBlobStore(blobs), dustpan.WithInventoryReader(st),
 		dustpan.WithAuthenticator(authn), dustpan.WithDurableStore(st.DurableOperations()),
 		dustpan.WithPublicURL("https://dustpan.test/"), dustpan.WithRunners(st.Runners()),
-		dustpan.WithScanStore(st.UnmanagedScans()), dustpan.WithClock(flowNow),
-	)
+		dustpan.WithClock(flowNow),
+	}, extra(st)...)
+
+	srv, err := dustpan.NewServer(opts...)
 	if err != nil {
 		t.Fatalf("new server: %v", err)
 	}
@@ -505,6 +527,58 @@ func TestSweepClaimFlow(t *testing.T) {
 
 	if reportKey == "" {
 		t.Fatal("report key is empty, want the stored key")
+	}
+}
+
+// TestSweepClaimFlowWithoutScanStore proves that a server with no sweep store
+// builds no sweep claimer: a poll of a runner of a sweep pool finds no work
+// and leaves the sweep as it was, and the report of a live sweep claim is
+// refused with 404 and stores no report.
+func TestSweepClaimFlowWithoutScanStore(t *testing.T) {
+	t.Parallel()
+
+	s := buildSweepFlowServer(t, withoutScanStore)
+	pool := seedSweepPool(t, s.store)
+	scan := seedSweep(t, s.store)
+
+	runnerClient := newFlowRunner(t, s.handler)
+	runnerClient.join(pool)
+
+	if work := runnerClient.poll(100); work != nil {
+		t.Fatalf("poll got work %+v from a server with no sweep store, want 204", work)
+	}
+
+	requireSweepStatus(t, s, scan.ID, scan.Status)
+
+	// The sweep claim goes through the runner store, as the claimer would, so
+	// that the launcher has a live claim and a session for the report route.
+	op, err := s.store.Runners().ClaimSweep(t.Context(), pool, durable.ClaimRequest{
+		Owner: runnerClient.id, Kinds: []durable.Kind{runner.SweepKind(pool)}, MaxVersions: nil,
+		Lease: runner.DefaultLease, TakeCanceled: false,
+	}, namespace.Fence{Namespace: "acme", FailoverVersion: 1})
+	if err != nil {
+		t.Fatalf("claim sweep: %v", err)
+	}
+
+	if err = s.store.Runners().RecordClaim(t.Context(), op.Claim, "", 0); err != nil {
+		t.Fatalf("record claim: %v", err)
+	}
+
+	handoff := runnerClient.handoff(string(op.Claim.Operation))
+	session, key := runnerClient.openSession(s.store.Runners(), handoff)
+
+	status, body := runnerClient.uploadReport(session, key, flowReport())
+	if status != http.StatusNotFound {
+		t.Fatalf("upload report = %d %s, want 404", status, body)
+	}
+
+	reportKey, err := s.store.UnmanagedScans().ScanReportKey(t.Context(), "acme", scan.ID)
+	if err != nil {
+		t.Fatalf("report key: %v", err)
+	}
+
+	if reportKey != "" {
+		t.Fatalf("report key = %q after a refused report, want none", reportKey)
 	}
 }
 

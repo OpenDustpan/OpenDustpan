@@ -816,26 +816,6 @@ func (m *mem) AdvanceScan(
 	return *s, nil
 }
 
-// AdvanceScanRecorded applies a as AdvanceScan does, and appends e for a move
-// that does not end the sweep too. The reference adapter has no append that
-// can fail, so the move and its entry cannot split.
-func (m *mem) AdvanceScanRecorded(
-	ctx context.Context, a unmanaged.ScanAdvance, fence namespace.Fence, e audit.Entry,
-) (unmanaged.Scan, error) {
-	s, err := m.AdvanceScan(ctx, a, fence, e)
-	if err != nil {
-		return unmanaged.Scan{}, err
-	}
-
-	if !s.Status.Terminal() {
-		m.mu.Lock()
-		m.audited = append(m.audited, e)
-		m.mu.Unlock()
-	}
-
-	return s, nil
-}
-
 func (m *mem) Scan(_ context.Context, ns namespace.Name, id string) (unmanaged.Scan, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -1018,8 +998,9 @@ func (m *mem) CompleteScan(
 	}
 	if to.Terminal() {
 		s.EndedAt = e.At
-		m.audited = append(m.audited, e)
 	}
+
+	m.audited = append(m.audited, e)
 	delete(m.scanClaims, ck)
 	return *s, nil
 }
@@ -1040,7 +1021,7 @@ func (m *mem) liveScanClaim(ck string, got durable.Claim) bool {
 
 	// Authorization at the point of use: the claim must name the operation of
 	// this sweep, not another operation that happens to hold the same token.
-	return got.Operation == "" || got.Operation == claim.Operation
+	return got.Operation == claim.Operation
 }
 
 // applyScanUpdate writes the parts of u that are set to s.
@@ -1349,10 +1330,25 @@ func TestMem(t *testing.T) {
 
 				m.pools[namespace.Name(ns)][name] = purpose
 			},
-			// The memory adapter keys its rows by namespace name and writes no
-			// audit entry, so it has no rename by ID and no audit to fail.
+			// The memory adapter keys its rows by namespace name and keeps its
+			// audit entries in a list with no transaction, so it has no rename by
+			// ID and no audit to fail. Audited reads that list.
 			RenameNamespace: nil,
 			FailAudit:       nil,
+			Audited: func(_ *testing.T, ns namespace.Name) []audit.Entry {
+				m.mu.Lock()
+				defer m.mu.Unlock()
+
+				var out []audit.Entry
+
+				for _, e := range m.audited {
+					if e.Namespace == ns {
+						out = append(out, e)
+					}
+				}
+
+				return out
+			},
 		}
 	})
 }

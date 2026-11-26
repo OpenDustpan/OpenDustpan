@@ -14,9 +14,11 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/runnerapi"
+	"opendustpan.org/opendustpan/internal/unmanaged"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
@@ -207,11 +209,40 @@ func (tc *reportCase) run(t *testing.T, b backend) {
 		t.Fatalf("the store read %q, want %q", body, reportLine)
 	}
 
-	if entries := log.sweepRefusals(); tc.audited {
+	entries := log.sweepRefusals()
+
+	if reason, checked := checkRefusalReasons()[tc.name]; checked {
+		requireSessionRefusal(t, s, log, reason)
+
+		if len(entries) != 0 {
+			t.Fatalf("sweep refusal entries = %+v, want none: the session check refused the report", entries)
+		}
+	} else if tc.audited {
 		requireSweepRefusal(t, s, entries)
 	} else if len(entries) != 0 {
 		t.Fatalf("audit entries = %+v, want none", entries)
 	}
+}
+
+// checkRefusalReasons maps the rows of TestSweepReport that the shared session
+// check refuses to the reason of their denial entry. Such a row never reaches the
+// report store, so it writes no sweep entry.
+func checkRefusalReasons() map[string]string {
+	return map[string]string{
+		"proof of another key": "proof-key",
+		"no hash header":       "hash-header",
+		"no proof header":      "proof-header",
+	}
+}
+
+// extraScopeError returns the refusal of a report whose header names a scope
+// that its target does not hold, as the report store gives it: the check of the
+// header, with the sentence of the bad request.
+func extraScopeError() error {
+	target := []unmanaged.TargetScope{{Provider: "aws", Scope: "111111111111", Regions: nil}}
+	header := []unmanaged.ReportScope{{Provider: "aws", Scope: "222222222222", Error: "", Regions: nil, Complete: true}}
+
+	return fmt.Errorf("%w: %w", runner.ErrInvalid, unmanaged.CheckHeaderScopes(target, header))
 }
 
 func reportCases() []reportCase {
@@ -273,7 +304,26 @@ func reportCases() []reportCase {
 
 				return c
 			},
-			status: http.StatusBadRequest, code: protocol.ErrorInvalid, calls: 0, audited: false,
+			status: http.StatusUnauthorized, code: protocol.ErrorBadProof, calls: 0, audited: false,
+		},
+		{
+			name:  "no proof header",
+			store: func(p *reportProbe) func(io.Reader) error { return p.drain },
+			call: func(l *launcher) lcall {
+				c := l.upload(protocol.PathSessionSweepReport, []byte(reportLine))
+				c.noProof = true
+
+				return c
+			},
+			status: http.StatusUnauthorized, code: protocol.ErrorBadProof, calls: 0, audited: false,
+		},
+		{
+			name: "header that carries an extra scope",
+			store: func(p *reportProbe) func(io.Reader) error {
+				return p.fail(extraScopeError())
+			},
+			call:   func(l *launcher) lcall { return l.upload(protocol.PathSessionSweepReport, []byte(reportLine)) },
+			status: http.StatusBadRequest, code: protocol.ErrorInvalid, calls: 1, audited: true,
 		},
 		{
 			name: "report with a line that the store refuses",
@@ -442,13 +492,14 @@ func refuseReportOfLostClaimAtHandler(t *testing.T, b backend) {
 
 // refuseReportOfLostClaim sends a report after a takeover. The session store
 // refuses the upload in checkSession with claim-lost, before the handler runs,
-// as for a step or a log chunk of a job session. The handler writes no audit
-// entry for a refusal that never reaches it.
+// as for a step or a log chunk of a job session. The shared session check writes
+// the denial entry of that refusal: the session is expired, so no runner is
+// named.
 func refuseReportOfLostClaim(t *testing.T, b backend) {
 	t.Helper()
 
 	probe := &reportProbe{mu: sync.Mutex{}, calls: 0, body: nil}
-	s, _ := newSweepEnvWith(t, b, probe.drain)
+	s, log := newSweepEnvWith(t, b, probe.drain)
 	l := s.launchSweep()
 
 	s.takeOver()
@@ -459,6 +510,8 @@ func refuseReportOfLostClaim(t *testing.T, b backend) {
 	if calls, _ := probe.seen(); calls != 0 {
 		t.Fatalf("report store calls after a lost claim = %d, want 0", calls)
 	}
+
+	requireSessionRefusal(t, s, log, "session-expired")
 }
 
 // sweepSessionOf returns the session of the sweep claim of s for a direct
@@ -654,6 +707,69 @@ func TestSweepStateFailureReleaseIsRecorded(t *testing.T) {
 				t.Fatalf("entry = %+v, want a record for the runner", entries[0])
 			}
 		})
+	}
+}
+
+// TestSweepClaimRefusalIsRecorded proves that each refusal of a sweep claim
+// before a claim exists writes one refusal entry and no release entry: a pool
+// or a kind that the claimer refuses, a fence of another namespace, a refusal of
+// the claim transaction, and a missing pool. The poll answers no work when the
+// error wraps durable.ErrNoWork.
+func TestSweepClaimRefusalIsRecorded(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		err  error
+	}{
+		{"pool that does not run sweeps", fmt.Errorf("scope of the sweep pool: %w", runner.ErrInvalid)},
+		{"kind of another pool", fmt.Errorf("%w: kind names pool", runner.ErrInvalid)},
+		{"fence of another namespace", fmt.Errorf("claim: %w", namespace.ErrFenced)},
+		{"pool that is gone", fmt.Errorf("scope: %w", runner.ErrNotFound)},
+		{
+			"claim transaction that refuses",
+			fmt.Errorf("%w: the claim transaction refused the sweep: %w", durable.ErrNoWork, runner.ErrInvalid),
+		},
+	}
+
+	for _, b := range wiringBackends() {
+		for _, tc := range cases {
+			t.Run(b.name+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				requireRefusalRecord(t, b, tc.err)
+			})
+		}
+	}
+}
+
+// requireRefusalRecord polls with a sweep claimer whose claim returns claimErr
+// and checks that the poll wrote one refusal entry and no release entry.
+func requireRefusalRecord(t *testing.T, b backend, claimErr error) {
+	t.Helper()
+
+	s, log := newSweepEnvWith(t, b, nil)
+
+	sweeps := refusingSweeps{ops: nil, report: nil, err: claimErr}
+
+	// The poll answers no work or the error, by the wrap of ErrNoWork.
+	err := runnerapi.ClaimSweepWith(t.Context(), s.handler, sweeps,
+		runnerapi.SweepPoll{Runner: s.runner.id, Pool: s.pool, Namespace: "acme"})
+	if err != nil && !errors.Is(err, claimErr) {
+		t.Fatalf("claim error = %v, want nil or %v", err, claimErr)
+	}
+
+	entries := log.entriesOf("runner.sweep.claim.refused")
+	if len(entries) != 1 {
+		t.Fatalf("refusal entries = %+v, want 1", entries)
+	}
+
+	if entries[0].Outcome != audit.OutcomeDenied || entries[0].Subject != s.runner.id {
+		t.Fatalf("entry = %+v, want a record for the runner", entries[0])
+	}
+
+	if released := log.entriesOf("runner.sweep.claim.released"); len(released) != 0 {
+		t.Fatalf("release entries = %+v, want none", released)
 	}
 }
 

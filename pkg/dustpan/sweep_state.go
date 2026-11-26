@@ -22,8 +22,8 @@ const maxSweepIDLength = 100
 // ScanStore.AdvanceScan under the fence, so the sweep moves through the state
 // table of unmanaged.NextScan.
 //
-// Each move goes through ScanStore.AdvanceScanRecorded, which appends the
-// audit entry of the move in the transaction of the move.
+// AdvanceScan appends the audit entry only at an end status, so a move in the
+// middle of the life of the sweep writes no entry of its own.
 type sweepStateStore struct {
 	scans unmanaged.ScanStore
 	now   func() time.Time
@@ -32,7 +32,7 @@ type sweepStateStore struct {
 var _ runner.SweepStateStore = (*sweepStateStore)(nil)
 
 // newSweepStateStore returns the state store of the sweeps over scans. It
-// records each move with the time from now.
+// stamps the audit entry of each move with the time from now.
 func newSweepStateStore(scans unmanaged.ScanStore, now func() time.Time) *sweepStateStore {
 	return &sweepStateStore{scans: scans, now: now}
 }
@@ -75,8 +75,7 @@ func (s *sweepStateStore) MarkReleased(
 }
 
 // advance applies the event to the sweep under the fence, with an audit entry
-// that names the runner, the operation and the event. The move and its entry
-// share one transaction: when the append fails, the sweep does not move.
+// that names the runner, the operation and the event.
 func (s *sweepStateStore) advance(
 	ctx context.Context, sweep string, ev unmanaged.ScanEvent, fence namespace.Fence, c durable.Claim,
 ) error {
@@ -84,7 +83,7 @@ func (s *sweepStateStore) advance(
 	entry.Reason = string(ev)
 	entry.At = s.now()
 
-	_, err := s.scans.AdvanceScanRecorded(ctx, unmanaged.ScanAdvance{
+	_, err := s.scans.AdvanceScan(ctx, unmanaged.ScanAdvance{
 		Namespace: fence.Namespace, ID: sweep, Event: ev,
 		Update: unmanaged.ScanUpdate{Scopes: nil, Counts: nil, Reason: ""},
 	}, fence, entry)
@@ -120,7 +119,7 @@ func sweepStateError(err error) error {
 
 // sweepStateEntry is the audit entry of a state move: it names the runner (the
 // claim owner), the operation and the token, so a reader can see who moved the
-// sweep. The sweep store appends it with each move.
+// sweep. The sweep store appends it when the move ends the sweep.
 func sweepStateEntry(ns namespace.Name, sweep string, c durable.Claim) audit.Entry {
 	return sweepClaimEntry("runner.sweep.state", ns, sweep, c)
 }
@@ -131,7 +130,7 @@ func sweepClaimEntry(action string, ns namespace.Name, sweep string, c durable.C
 	return audit.Entry{
 		At: time.Time{}, Namespace: ns, Subject: c.Owner, IDPSubject: "", TokenID: "",
 		Action: action, Object: "sweep:" + sweep, Version: "", ValuePath: "",
-		ValueCount: nil, Changes: nil, SourceIP: "192.0.2.1", UserAgent: "runner",
+		ValueCount: nil, Changes: nil, SourceIP: "", UserAgent: "",
 		Channel: audit.ChannelAPI, Kind: audit.KindChange, Outcome: audit.OutcomeSuccess,
 		RequestID: "", ObjectID: "", PrevHash: "", Hash: "", Sequence: 0,
 		FenceVersion:  0,

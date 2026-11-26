@@ -354,9 +354,11 @@ type ScanTargetStore interface {
 	Targets(ctx context.Context, ns namespace.Name) ([]Target, error)
 }
 
-// ScanReportStore is the report part of the sweep store. Every write checks the
-// fence of the namespace in the same transaction.
-type ScanReportStore interface {
+// ScanStore is the persistence port of sweep targets and sweeps. Every write
+// checks the fence of the namespace in the same transaction. Every adapter
+// runs the suite in unmanagedtest.
+type ScanStore interface {
+	ScanTargetStore
 	// CompleteScan ends the claim and the sweep of c in one transaction. It
 	// stores the report key for ScanEventUploaded and no key for ScanEventFail.
 	// It returns ErrClaimLost for a stale or foreign claim, ErrInvalidScan,
@@ -365,14 +367,6 @@ type ScanReportStore interface {
 	// ScanReportKey returns the stored report key of the sweep id of ns, or
 	// the empty string when the sweep has no report.
 	ScanReportKey(ctx context.Context, ns namespace.Name, id string) (string, error)
-}
-
-// ScanStore is the persistence port of sweep targets and sweeps. Every write
-// checks the fence of the namespace in the same transaction. Every adapter
-// runs the suite in unmanagedtest.
-type ScanStore interface {
-	ScanTargetStore
-	ScanReportStore
 	// StartScan stores s with the status ScanQueued and appends e. For a
 	// cloud sweep, it starts the durable operation that a runner of the pool
 	// of the target claims, in the same transaction. It returns
@@ -386,11 +380,6 @@ type ScanStore interface {
 	// advance that fails CheckAdvance, ErrNotFound, ErrTransition and
 	// namespace.ErrFenced.
 	AdvanceScan(ctx context.Context, a ScanAdvance, fence namespace.Fence, e audit.Entry) (Scan, error)
-	// AdvanceScanRecorded is AdvanceScan that appends e at each move, also at
-	// a status in the middle of the life of the sweep, in the transaction of
-	// the move: when the append fails, the sweep does not move. It returns
-	// the errors of AdvanceScan.
-	AdvanceScanRecorded(ctx context.Context, a ScanAdvance, fence namespace.Fence, e audit.Entry) (Scan, error)
 	// Scan returns the sweep id of ns, or ErrNotFound.
 	Scan(ctx context.Context, ns namespace.Name, id string) (Scan, error)
 	// Scans returns the sweeps of ns for target, newest first, or of every

@@ -1,8 +1,6 @@
 package dustpan
 
 import (
-	"context"
-	"errors"
 	"testing"
 	"time"
 
@@ -190,108 +188,6 @@ func runRunningReleased(t *testing.T, f sweepFixture, store *sweepStateStore) {
 	}
 }
 
-// countStateRecords counts the state records of the sweep id and checks that
-// each one names the runner and the operation of the claim.
-func countStateRecords(
-	t *testing.T, f sweepFixture, ns namespace.Name, id string, claim durable.Claim,
-) int {
-	t.Helper()
-
-	listing, err := f.store.List(t.Context(), ns, audit.Page{Size: audit.MaxPageSize, Before: 0})
-	if err != nil {
-		t.Fatalf("list audit: %v", err)
-	}
-
-	n := 0
-
-	for i := range listing.Entries {
-		e := &listing.Entries[i]
-		if e.Action != "runner.sweep.state" || e.Object != "sweep:"+id {
-			continue
-		}
-
-		n++
-
-		if e.Subject != claim.Owner || e.JobID != string(claim.Operation) {
-			t.Fatalf("record names %q and %q, want %q and %q",
-				e.Subject, e.JobID, claim.Owner, claim.Operation)
-		}
-	}
-
-	return n
-}
-
-// runMovesAreRecorded reads the audit log after dispatch, claim and release,
-// and expects one record for each move, with the runner and the operation.
-func runMovesAreRecorded(t *testing.T, f sweepFixture, store *sweepStateStore) {
-	t.Helper()
-
-	ns, scan, pool := seedSweepTarget(t, f)
-	fence := namespaceFence(t, f, ns)
-	claim := claimOf(t, f, scan.ID, pool)
-
-	countMoves := func() int { return countStateRecords(t, f, ns, scan.ID, claim) }
-
-	if err := store.MarkClaimed(t.Context(), scan.ID, claim, fence); err != nil {
-		t.Fatalf("MarkClaimed: %v", err)
-	}
-
-	// A queued sweep takes two moves: dispatch, then claim.
-	if got := countMoves(); got != 2 {
-		t.Fatalf("records after claim = %d, want 2", got)
-	}
-
-	if err := store.MarkReleased(t.Context(), scan.ID, claim, fence); err != nil {
-		t.Fatalf("MarkReleased: %v", err)
-	}
-
-	if got := countMoves(); got != 3 {
-		t.Fatalf("records after release = %d, want 3", got)
-	}
-}
-
-// errRecordFailed is the forced error of failingRecordScans.
-var errRecordFailed = errors.New("forced record failure")
-
-// failingRecordScans is the sweep store of the fixture with a move that fails
-// as a failed append of its entry does: the move returns an error and the
-// sweep does not move. Each other method reaches the sweep store.
-type failingRecordScans struct {
-	unmanaged.ScanStore
-}
-
-func (failingRecordScans) AdvanceScanRecorded(
-	context.Context, unmanaged.ScanAdvance, namespace.Fence, audit.Entry,
-) (unmanaged.Scan, error) {
-	return unmanaged.Scan{}, errRecordFailed
-}
-
-// runFailedRecordKeepsState makes the record of the move fail. The state store
-// returns the error and has no second write that moves the sweep, so the sweep
-// stays queued with no record. The sweep store conformance suite proves that a
-// failed append rolls back the move in the SQL adapters.
-func runFailedRecordKeepsState(t *testing.T, f sweepFixture, _ *sweepStateStore) {
-	t.Helper()
-
-	ns, scan, pool := seedSweepTarget(t, f)
-	fence := namespaceFence(t, f, ns)
-	claim := claimOf(t, f, scan.ID, pool)
-	failing := newSweepStateStore(failingRecordScans{ScanStore: f.store.UnmanagedScans()}, f.clock.Now)
-
-	err := failing.MarkClaimed(t.Context(), scan.ID, claim, fence)
-	if !errors.Is(err, errRecordFailed) {
-		t.Fatalf("MarkClaimed with a failed record: %v, want %v", err, errRecordFailed)
-	}
-
-	if got := scanStatus(t, f, ns, scan.ID); got != unmanaged.ScanQueued {
-		t.Fatalf("status after a failed record = %q, want queued", got)
-	}
-
-	if got := countStateRecords(t, f, ns, scan.ID, claim); got != 0 {
-		t.Fatalf("records after a failed record = %d, want 0", got)
-	}
-}
-
 func runEmptyID(t *testing.T, f sweepFixture, store *sweepStateStore) {
 	t.Helper()
 
@@ -371,8 +267,6 @@ func TestSweepState(t *testing.T) {
 	store := newSweepStateStore(f.store.UnmanagedScans(), f.clock.Now)
 
 	cases := []sweepStateCase{
-		{"each state move writes an audit record", runMovesAreRecorded},
-		{"a failed record leaves the sweep where it was", runFailedRecordKeepsState},
 		{"a queued sweep is dispatched then claimed", runQueuedClaimed},
 		{"a running sweep is released to dispatched", runRunningReleased},
 		{"an empty ID is refused", runEmptyID},

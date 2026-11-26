@@ -56,8 +56,7 @@ type SweepReportStore interface {
 // claimer calls MarkClaimed right after the durable claim, with the sweep ID
 // from the key of the claimed operation, and MarkReleased after the durable
 // release. The adapter reads the sweep with unmanaged.ScanStore.Scan and
-// applies each event with unmanaged.ScanStore.AdvanceScanRecorded under the
-// fence, which records the move in the transaction of the move.
+// applies each event with unmanaged.ScanStore.AdvanceScan under the fence.
 type SweepStateStore interface {
 	// MarkClaimed applies dispatch, when the sweep is queued, and then claim.
 	// It returns ErrSweepState when the sweep takes no claim event.
@@ -289,6 +288,12 @@ func (c *sweepClaimer) Release(ctx context.Context, claim durable.Claim, fence n
 	// operation ID, so the claimer reads the operation to get its key, which
 	// is the sweep ID.
 	op, getErr := c.operations.Get(ctx, claim.Operation)
+	if errors.Is(getErr, durable.ErrNotFound) {
+		// The operation is gone, so no sweep waits for the event. The durable
+		// release took effect, so the release succeeds.
+		return nil
+	}
+
 	if getErr != nil {
 		return fmt.Errorf("read the sweep of the claim: %w", getErr)
 	}
@@ -331,7 +336,7 @@ func (c *sweepClaimer) stateFailure(
 	ctx context.Context, op durable.Operation, stateErr error,
 ) error {
 	c.log.WarnContext(ctx, "sweep claim released after a state failure",
-		slog.String("runner", op.Claim.Owner), slog.String("operation", string(op.ID)),
+		slog.String("runner", logText(op.Claim.Owner)), slog.String("operation", logText(string(op.ID))),
 		slog.Any("error", stateErr))
 
 	releaseErr := c.releaseAfterStateFailure(ctx, op.Claim)
@@ -353,13 +358,19 @@ func (c *sweepClaimer) releaseAfterStateFailure(ctx context.Context, claim durab
 	if err := c.operations.Release(context.WithoutCancel(ctx), claim); err != nil &&
 		!errors.Is(err, durable.ErrClaimLost) {
 		c.log.WarnContext(ctx, "release of a sweep claim after a state failure",
-			slog.String("runner", claim.Owner), slog.String("operation", string(claim.Operation)),
+			slog.String("runner", logText(claim.Owner)), slog.String("operation", logText(string(claim.Operation))),
 			slog.Any("error", err))
 
 		return err
 	}
 
 	return nil
+}
+
+// logText removes CR and LF from a value that a runner or a store gave, so that
+// a log line cannot hold a forged second line.
+func logText(s string) string {
+	return strings.NewReplacer("\r", "", "\n", "").Replace(s)
 }
 
 // storeRefusal returns the answer to an error of ClaimSweep. A refusal of the
@@ -373,7 +384,7 @@ func (c *sweepClaimer) storeRefusal(ctx context.Context, req durable.ClaimReques
 	}
 
 	c.log.WarnContext(ctx, "sweep claim refused in the claim transaction",
-		slog.String("runner", req.Owner), slog.Any("error", err))
+		slog.String("runner", logText(req.Owner)), slog.Any("error", err))
 
 	return fmt.Errorf("%w: the claim transaction refused the sweep: %w", durable.ErrNoWork, err)
 }

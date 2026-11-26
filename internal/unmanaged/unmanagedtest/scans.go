@@ -38,7 +38,7 @@ func sweepStoreCases() []suiteCase {
 		{"sweep store: CompleteScan refuses a fence of another namespace", testCompleteScanFenced},
 		{"sweep store: CompleteScan rolls back when a step fails", testCompleteScanAtomic},
 		{"sweep store: ScanReportKey reads the stored key", testScanReportKeyRead},
-		{"sweep store: AdvanceScanRecorded appends the entry of each move with the move", testAdvanceScanRecorded},
+		{"sweep store: CompleteScan appends the entry of an uploaded report", testCompleteScanUploadedRecorded},
 	}
 }
 
@@ -1586,6 +1586,11 @@ func testCompleteScanUploaded(t *testing.T, h Harness) {
 
 	c := completionOf(t, h, f.Namespace, s.ID, nil)
 
+	var before int
+	if h.Audited != nil {
+		before = len(h.Audited(t, f.Namespace))
+	}
+
 	got, err := h.Scans.CompleteScan(t.Context(), c, f, e)
 	must(t, "complete", err)
 
@@ -1598,6 +1603,26 @@ func testCompleteScanUploaded(t *testing.T, h Harness) {
 
 	if key != c.ReportKey {
 		t.Errorf("report key = %q, want %q", key, c.ReportKey)
+	}
+
+	// An adapter with no audit reader proves the append with FailAudit in
+	// testCompleteScanUploadedRecorded.
+	if h.Audited != nil {
+		wantAppended(t, h.Audited(t, f.Namespace), before, e)
+	}
+}
+
+// wantAppended checks that entries holds one entry after the first before
+// entries, and that it is e.
+func wantAppended(t *testing.T, entries []audit.Entry, before int, e audit.Entry) {
+	t.Helper()
+
+	if len(entries) != before+1 {
+		t.Fatalf("audit entries after the upload = %d, want %d", len(entries), before+1)
+	}
+
+	if got := entries[before]; got.Action != e.Action || got.Namespace != e.Namespace {
+		t.Errorf("audit entry of the upload = %+v, want %+v", got, e)
 	}
 }
 
@@ -1735,6 +1760,8 @@ func testCompleteScanInvalid(t *testing.T, h Harness) {
 		{"bad namespace", func(c *unmanaged.ScanCompletion) { c.Namespace = "Bad Namespace!" }},
 		{"empty id", func(c *unmanaged.ScanCompletion) { c.ID = "" }},
 		{"id with CR and LF", func(c *unmanaged.ScanCompletion) { c.ID = "scn\r\nx" }},
+		{"no claim token", func(c *unmanaged.ScanCompletion) { c.Claim.Token = 0 }},
+		{"claim with no operation", func(c *unmanaged.ScanCompletion) { c.Claim.Operation = "" }},
 		{"event matched", func(c *unmanaged.ScanCompletion) { c.Event = unmanaged.ScanEventMatched }},
 		{"event empty", func(c *unmanaged.ScanCompletion) { c.Event = "" }},
 		{"empty key uploaded", func(c *unmanaged.ScanCompletion) { c.ReportKey = "" }},
@@ -1822,50 +1849,39 @@ func testCompleteScanAtomic(t *testing.T, h Harness) {
 	}
 }
 
-// testAdvanceScanRecorded proves that AdvanceScanRecorded moves the sweep, that
-// a stale fence refuses the move, and that a failed append of the entry rolls
-// back a move in the middle of the life of the sweep.
-func testAdvanceScanRecorded(t *testing.T, h Harness) {
+// testCompleteScanUploadedRecorded proves that an uploaded completion appends
+// its audit entry although the sweep moves to the match and not to an end
+// status: a forced failure of the append rolls back the move, the key and the
+// claim.
+func testCompleteScanUploadedRecorded(t *testing.T, h Harness) {
 	t.Helper()
 	if h.Scans == nil {
 		t.Skip("sweep store not wired")
 	}
 
-	f := h.Namespace(t, "acme")
-	e := auditOf("acme", "runner.sweep.state")
-	must(t, "create", h.Scans.CreateTarget(t.Context(), targetOf("acme", "aws"), f, e))
-
-	s, err := h.Scans.StartScan(t.Context(), scanOf(f.Namespace, unmanaged.ScanCloud, "aws"), f, e)
-	must(t, "start", err)
-
-	move := func(ev unmanaged.ScanEvent) unmanaged.ScanAdvance {
-		return unmanaged.ScanAdvance{
-			Namespace: f.Namespace, ID: s.ID, Event: ev,
-			Update: unmanaged.ScanUpdate{Scopes: nil, Counts: nil, Reason: ""},
-		}
-	}
-
-	_, err = h.Scans.AdvanceScanRecorded(t.Context(), move(unmanaged.ScanEventDispatch), stale(f), e)
-	wantErr(t, "stale fence", err, namespace.ErrFenced)
-	wantScanStatus(t, h, "stale fence", s.ID, unmanaged.ScanQueued)
-
-	_, err = h.Scans.AdvanceScanRecorded(t.Context(), move(unmanaged.ScanEventDispatch), f, e)
-	must(t, "dispatch", err)
-	wantScanStatus(t, h, "dispatch", s.ID, unmanaged.ScanDispatched)
-
 	if h.FailAudit == nil {
-		return
+		t.Skip("adapter cannot force an audit failure")
 	}
+
+	f := h.Namespace(t, "acme")
+	s := runningScan(t, h, f, "aws")
+	c := completionOf(t, h, f.Namespace, s.ID, nil)
 
 	h.FailAudit(t)
 
-	// The claim event does not end the sweep. The entry is appended all the
-	// same, so the forced error aborts the move.
-	if _, err := h.Scans.AdvanceScanRecorded(t.Context(), move(unmanaged.ScanEventClaim), f, e); err == nil {
-		t.Fatal("claim with a forced error after the write: nil error, want an error")
+	_, err := h.Scans.CompleteScan(t.Context(), c, f, auditOf("acme", "namespace:complete-sweep"))
+	if err == nil {
+		t.Fatal("uploaded completion with a forced audit error: nil error, want an error")
 	}
 
-	wantScanStatus(t, h, "forced error", s.ID, unmanaged.ScanDispatched)
+	wantScanStatus(t, h, "forced error", s.ID, unmanaged.ScanRunning)
+
+	key, keyErr := h.Scans.ScanReportKey(t.Context(), f.Namespace, s.ID)
+	must(t, "report key", keyErr)
+
+	if key != "" {
+		t.Errorf("report key after a rolled back upload = %q, want empty", key)
+	}
 }
 
 // testScanReportKeyRead proves that ScanReportKey returns the stored key of a

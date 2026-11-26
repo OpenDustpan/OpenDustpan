@@ -460,6 +460,10 @@ func CheckCompletion(c ScanCompletion) error {
 		return fmt.Errorf("%w: the completion names no claim", ErrInvalidScan)
 	}
 
+	if c.Claim.Operation == "" {
+		return fmt.Errorf("%w: the claim of the completion names no operation", ErrInvalidScan)
+	}
+
 	switch c.Event {
 	case ScanEventUploaded:
 		if err := checkCompletionReportKey(c); err != nil {

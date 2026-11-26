@@ -149,9 +149,170 @@ func runLostClaim(t *testing.T, f sweepFixture) {
 	seed := seedReportSweep(t, f)
 	seed.claim.Token++
 
-	err := seed.store.StoreSweepReport(t.Context(), seed.claim, seed.fence, strings.NewReader(reportBody()))
+	requireLostClaim(t, f, seed)
+}
+
+// runLostClaimOwner proves that a claim with the live token and operation but
+// another owner is refused before the store reads the report.
+func runLostClaimOwner(t *testing.T, f sweepFixture) {
+	t.Helper()
+
+	seed := seedReportSweep(t, f)
+	seed.claim.Owner = "runner-2"
+
+	requireLostClaim(t, f, seed)
+}
+
+// runLostClaimOperation proves that a claim with the live token and owner but
+// another operation is refused before the store reads the report. The
+// operation reader answers the live operation for each ID, so that only the
+// operation term of the claim check can refuse the claim.
+func runLostClaimOperation(t *testing.T, f sweepFixture) {
+	t.Helper()
+
+	seed := seedReportSweep(t, f)
+
+	op, err := f.store.DurableOperations().Get(t.Context(), seed.claim.Operation)
+	if err != nil {
+		t.Fatalf("get operation: %v", err)
+	}
+
+	seed.store.operations = liveClaimOps{op: op}
+	seed.claim.Operation = "op-other"
+
+	requireLostClaim(t, f, seed)
+}
+
+// requireLostClaim fails the test when the report of the claim of the seed is
+// not refused with durable.ErrClaimLost, when the store reads a byte of the
+// report, or when a report blob remains.
+func requireLostClaim(t *testing.T, f sweepFixture, seed reportSeed) {
+	t.Helper()
+
+	// The body fails the test when the store reads it: a stale claim writes no
+	// byte of the report.
+	err := seed.store.StoreSweepReport(t.Context(), seed.claim, seed.fence, unreadReport{t: t})
+	if !errors.Is(err, durable.ErrClaimLost) {
+		t.Fatalf("StoreSweepReport with a lost claim = %v, want ErrClaimLost", err)
+	}
+
+	if n := reportBlobs(t, f, seed); n != 0 {
+		t.Fatalf("report blobs = %d after a lost claim, want 0", n)
+	}
+}
+
+// unreadReport is a report body that fails the test when a caller reads it.
+type unreadReport struct {
+	t *testing.T
+}
+
+func (u unreadReport) Read([]byte) (int, error) {
+	u.t.Error("the store read the report of a lost claim")
+
+	return 0, io.EOF
+}
+
+// liveClaimOps is an operation reader that answers the claim as it was live, so
+// that a second upload passes the early claim check and reaches CompleteScan.
+type liveClaimOps struct {
+	op durable.Operation
+}
+
+func (l liveClaimOps) Get(context.Context, durable.ID) (durable.Operation, error) {
+	return l.op, nil
+}
+
+// runSecondUpload proves that two uploads under one claim write two keys: the
+// second upload fails in CompleteScan, and its drop deletes only its own blob,
+// so the blob that the committed sweep names stays.
+func runSecondUpload(t *testing.T, f sweepFixture) {
+	t.Helper()
+
+	seed := seedReportSweep(t, f)
+
+	op, err := f.store.DurableOperations().Get(t.Context(), seed.claim.Operation)
+	if err != nil {
+		t.Fatalf("get operation: %v", err)
+	}
+
+	seed.store.operations = liveClaimOps{op: op}
+
+	err = seed.store.StoreSweepReport(t.Context(), seed.claim, seed.fence, strings.NewReader(reportBody()))
+	if err != nil {
+		t.Fatalf("first StoreSweepReport: %v", err)
+	}
+
+	key, err := f.store.UnmanagedScans().ScanReportKey(t.Context(), seed.name, seed.sweep)
+	if err != nil || key == "" {
+		t.Fatalf("report key after the first upload = %q, %v, want a key", key, err)
+	}
+
+	err = seed.store.StoreSweepReport(t.Context(), seed.claim, seed.fence, strings.NewReader(reportBody()))
 	if err == nil {
-		t.Fatal("StoreSweepReport with a lost claim: nil error, want an error")
+		t.Fatal("second StoreSweepReport under the same claim: nil error, want an error")
+	}
+
+	if n := reportBlobs(t, f, seed); n != 1 {
+		t.Fatalf("report blobs = %d after the second upload, want 1", n)
+	}
+
+	blobKey, err := blob.ParseKey(key)
+	if err != nil {
+		t.Fatalf("parse key: %v", err)
+	}
+
+	rc, err := f.blobs.Get(t.Context(), blobKey)
+	if err != nil {
+		t.Fatalf("blob of the committed key after the second upload: %v", err)
+	}
+
+	if err = rc.Close(); err != nil {
+		t.Fatalf("close blob: %v", err)
+	}
+}
+
+// runStaleFence proves that an upload under a stale fence stores no blob and
+// leaves the sweep running.
+func runStaleFence(t *testing.T, f sweepFixture) {
+	t.Helper()
+
+	seed := seedReportSweep(t, f)
+	stale := seed.fence
+	stale.FailoverVersion--
+
+	err := seed.store.StoreSweepReport(t.Context(), seed.claim, stale, strings.NewReader(reportBody()))
+	if !errors.Is(err, namespace.ErrFenced) {
+		t.Fatalf("StoreSweepReport under a stale fence = %v, want ErrFenced", err)
+	}
+
+	if n := reportBlobs(t, f, seed); n != 0 {
+		t.Fatalf("report blobs = %d after a stale fence, want 0", n)
+	}
+}
+
+// TestStagedKeyIsUniquePerCall proves that two calls with one claim build two
+// keys under the sweep prefix.
+func TestStagedKeyIsUniquePerCall(t *testing.T) {
+	t.Parallel()
+
+	claim := durable.Claim{Operation: "op-1", Owner: "runner-1", Token: 7, ExpiresAt: time.Time{}}
+
+	a, err := stagedKey("acme", "scn-1", claim)
+	if err != nil {
+		t.Fatalf("stagedKey: %v", err)
+	}
+
+	b, err := stagedKey("acme", "scn-1", claim)
+	if err != nil {
+		t.Fatalf("stagedKey: %v", err)
+	}
+
+	if a == b {
+		t.Fatalf("two calls built the key %q, want two keys", a)
+	}
+
+	if prefix := unmanaged.SweepReportPrefix("acme", "scn-1"); !strings.HasPrefix(a, prefix) {
+		t.Fatalf("key %q has no prefix %q", a, prefix)
 	}
 }
 
@@ -227,6 +388,96 @@ func requireReportRead(t *testing.T, r *reportReader, body string, want error) {
 
 	if string(got) != body || !r.finished() {
 		t.Fatalf("read %q (finished %v), want %q and finished", got, r.finished(), body)
+	}
+}
+
+// TestSweepScopeReader is the hostile table of the scope reader of the sweeps:
+// a kind that is not a sweep kind, a sweep kind with no pool ID and a kind
+// that names no pool are refused, and a sweep kind of a pool gives the stored
+// pool and the current fence of its namespace.
+func TestSweepScopeReader(t *testing.T) {
+	t.Parallel()
+
+	f := newSweepFixture(t)
+	name, _, pool := seedSweepTarget(t, f)
+	fence := namespaceFence(t, f, name)
+	scopes := newSweepScopeReader(f.store.Runners(), f.svc.namespaces)
+
+	cases := []struct {
+		name string
+		kind durable.Kind
+		want error
+	}{
+		{"a job kind", "job.run", runner.ErrInvalid},
+		{"an empty kind", "", runner.ErrInvalid},
+		{"the sweep prefix with no pool ID", durable.Kind(runner.SweepKindPrefix), runner.ErrInvalid},
+		{"the sweep prefix inside the kind", durable.Kind("x" + runner.SweepKindPrefix + pool), runner.ErrInvalid},
+		{"a pool ID with no sweep prefix", durable.Kind(pool), runner.ErrInvalid},
+		{"an unknown pool", runner.SweepKind("pool-unknown"), runner.ErrNotFound},
+		{"the sweep kind of the pool", runner.SweepKind(pool), nil},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			if tc.want != nil {
+				requireScopeRefused(t, scopes, tc.kind, tc.want)
+
+				return
+			}
+
+			got, gotFence, err := scopes.Scope(t.Context(), tc.kind)
+			if err != nil {
+				t.Fatalf("Scope(%q): %v", tc.kind, err)
+			}
+
+			if got.ID != pool || got.Namespace != name || got.Purpose != runner.PurposeSweeps {
+				t.Fatalf("Scope(%q) pool = %+v, want the sweep pool %s of %s", tc.kind, got, pool, name)
+			}
+
+			if gotFence != fence {
+				t.Fatalf("Scope(%q) fence = %+v, want %+v", tc.kind, gotFence, fence)
+			}
+		})
+	}
+}
+
+// requireScopeRefused fails the test when Scope does not refuse kind with
+// want, or when it gives a pool or a fence with the refusal.
+func requireScopeRefused(t *testing.T, scopes *sweepScopeReader, kind durable.Kind, want error) {
+	t.Helper()
+
+	got, gotFence, err := scopes.Scope(t.Context(), kind)
+	if !errors.Is(err, want) {
+		t.Fatalf("Scope(%q) = %v, want %v", kind, err, want)
+	}
+
+	if got.ID != "" || gotFence != (namespace.Fence{Namespace: "", FailoverVersion: 0}) {
+		t.Fatalf("Scope(%q) = %+v, %+v with a refusal, want zero values", kind, got, gotFence)
+	}
+}
+
+// TestSweepScopeReaderFence proves that Fence gives the current fence of a
+// namespace and refuses a namespace that does not exist.
+func TestSweepScopeReaderFence(t *testing.T) {
+	t.Parallel()
+
+	f := newSweepFixture(t)
+	scopes := newSweepScopeReader(f.store.Runners(), f.svc.namespaces)
+
+	got, err := scopes.Fence(t.Context(), "acme")
+	if err != nil {
+		t.Fatalf("Fence(acme): %v", err)
+	}
+
+	if want := namespaceFence(t, f, "acme"); got != want {
+		t.Fatalf("Fence(acme) = %+v, want %+v", got, want)
+	}
+
+	got, err = scopes.Fence(t.Context(), "missing")
+	if !errors.Is(err, namespace.ErrNotFound) {
+		t.Fatalf("Fence(missing) = %+v, %v, want namespace.ErrNotFound", got, err)
 	}
 }
 
@@ -429,7 +680,11 @@ func TestSweepReport(t *testing.T) {
 		{"a scope outside the target is refused", runForeignScope},
 		{"a malformed line is refused", runMalformedLine},
 		{"an oversized report is refused", runOversizedReport},
-		{"a report of a lost claim is refused", runLostClaim},
+		{"a report of a lost claim is refused and writes no blob", runLostClaim},
+		{"a report of another owner is refused and writes no blob", runLostClaimOwner},
+		{"a report of another operation is refused and writes no blob", runLostClaimOperation},
+		{"a second upload under one claim keeps the first blob", runSecondUpload},
+		{"a report under a stale fence leaves no blob", runStaleFence},
 		{"a report with no header is refused", runNoHeader},
 		{"a report with a blank first line is refused", runBlankFirstLine},
 		{"a malformed line after a record leaves no blob", runLateMalformedLine},

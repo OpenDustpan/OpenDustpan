@@ -236,6 +236,9 @@ func newUnmanagedHarness(t *testing.T) unmanagedtest.Harness {
 
 			return claimSweep(t, s, id)
 		},
+		// FailAudit proves that each write appends its entry in its own
+		// transaction, so the suite needs no audit reader here.
+		Audited: nil,
 	}
 }
 

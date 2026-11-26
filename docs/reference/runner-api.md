@@ -328,12 +328,17 @@ credentials, so those paths are not used by a sweep.
 does not have the signed hash gets 401 `bad-proof`. A request of a session that
 is not a sweep session gets 400 `invalid`, and a request of a session that lost
 its claim gets 409 `claim-lost`. The server checks the proof and the session
-claim before the handler runs. A refusal of that check, for example a proof of
-another key or a missing hash header, writes no audit entry. Each refusal of
+claim before the handler runs. Each refusal of that check, for example a proof
+of another key or a missing hash header, writes a denial entry with the action
+`runner.session.refused` and the reason of the refusal. Each refusal of
 the handler with a status below 500 writes an audit entry with the action
 `runner.sweep.report.refused`. When a poll takes a sweep claim and then
 refuses it because the pool or its fence changed, the server releases the claim
-and writes an audit entry with the action `runner.sweep.claim.released`.
+and writes an audit entry with the action `runner.sweep.claim.released`. When
+a poll asks for a sweep claim that the server refuses before it takes a claim,
+for example for a pool that does not run sweeps, a kind of another pool or a
+fence of another namespace, the server writes an audit entry with the action
+`runner.sweep.claim.refused`.
 
 The server serves the route and gives sweep work to a sweep pool when it has a
 sweep store, a blob store, a durable store and a secret key store. The built-in

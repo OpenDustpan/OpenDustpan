@@ -130,16 +130,16 @@ func (h *Handler) checkSession(r *http.Request, rt Route, c *call) error {
 
 	proof, err := parseProof(r.Header.Get(protocol.HeaderProof))
 	if err != nil {
-		return err
+		return h.refuseSession(r, rt, nil, sessionRefusedProofHeader, err)
 	}
 
 	if proof.Subject == "" || len(proof.Subject) > maxSessionID {
-		return errProofRefused
+		return h.refuseSession(r, rt, nil, sessionRefusedProofHeader, errProofRefused)
 	}
 
 	sess, err := h.handoffs.Session(r.Context(), proof.Subject)
 	if errors.Is(err, runner.ErrNotFound) {
-		return errProofRefused
+		return h.refuseSession(r, rt, nil, sessionRefusedUnknown, errProofRefused)
 	}
 
 	if err != nil {
@@ -147,12 +147,12 @@ func (h *Handler) checkSession(r *http.Request, rt Route, c *call) error {
 			h.logCredentialsSessionRefusal(r.Context(), proof.Subject, err)
 		}
 
-		return fmt.Errorf("select job session: %w", err)
+		return h.refuseSession(r, rt, nil, sessionStoreReason(err), fmt.Errorf("select job session: %w", err))
 	}
 
 	signed := runner.Signed{Method: r.Method, PathQuery: r.URL.RequestURI(), BodySHA256: sum}
 	if err = runner.CheckProof(sess.Key, proof, signed, h.now()); err != nil {
-		return errProofRefused
+		return h.refuseSession(r, rt, &sess, sessionRefusedProofKey, errProofRefused)
 	}
 
 	// The proof came first, so a caller without the key learns nothing about
@@ -176,10 +176,15 @@ func (h *Handler) checkSession(r *http.Request, rt Route, c *call) error {
 func (h *Handler) signedHash(r *http.Request, rt Route, c *call) ([]byte, error) {
 	if isUpload(rt.Path) {
 		if err := h.checkRelease(r); err != nil {
-			return nil, err
+			return nil, h.refuseSession(r, rt, nil, sessionRefusedRelease, err)
 		}
 
-		return contentHash(r)
+		sum, err := contentHash(r)
+		if err != nil {
+			return nil, h.refuseSession(r, rt, nil, sessionRefusedHashHeader, err)
+		}
+
+		return sum, nil
 	}
 
 	if err := h.checkProtocol(r, c); err != nil {
@@ -193,13 +198,94 @@ func (h *Handler) signedHash(r *http.Request, rt Route, c *call) ([]byte, error)
 
 // contentHash returns the SHA-256 of the body of an upload, from its header.
 func contentHash(r *http.Request) ([]byte, error) {
-	sum, err := hex.DecodeString(r.Header.Get(protocol.HeaderContentSHA256))
+	raw := r.Header.Get(protocol.HeaderContentSHA256)
+
+	// Without the header the proof has no signed hash, so it cannot verify: it
+	// is bad-proof, as for a proof that does not match the body. A header that
+	// is present but is no hash stays invalid.
+	if raw == "" {
+		return nil, fmt.Errorf("%w: the request has no %s header", runner.ErrBadProof, protocol.HeaderContentSHA256)
+	}
+
+	sum, err := hex.DecodeString(raw)
 	if err != nil || len(sum) != sha256.Size {
 		return nil, fmt.Errorf("%w: the %s header is not a SHA-256 in hex", runner.ErrInvalid,
 			protocol.HeaderContentSHA256)
 	}
 
 	return sum, nil
+}
+
+// actionSessionRefused is the action of the audit entry of a refusal of the
+// shared session check of an upload.
+const actionSessionRefused identity.Action = "runner.session.refused"
+
+// The reasons of the audit entry of a refusal of the shared session check of an
+// upload.
+const (
+	sessionRefusedRelease     = "release"
+	sessionRefusedHashHeader  = "hash-header"
+	sessionRefusedProofHeader = "proof-header"
+	sessionRefusedProofKey    = "proof-key"
+	sessionRefusedUnknown     = "session-unknown"
+	sessionRefusedExpired     = "session-expired"
+	sessionRefusedRetired     = "session-retired"
+	sessionRefusedStore       = "session-store"
+)
+
+// sessionStoreReason returns the reason of a refusal that the session store
+// gave for a session.
+func sessionStoreReason(err error) string {
+	switch {
+	case errors.Is(err, runner.ErrClaimLost):
+		return sessionRefusedExpired
+	case errors.Is(err, runner.ErrRetired):
+		return sessionRefusedRetired
+	default:
+		return sessionRefusedStore
+	}
+}
+
+// refuseSession writes the denial entry of a refusal of the shared session check
+// of an upload, and returns err unchanged. A route that is not an upload writes
+// no entry here, and a server error (status 500) writes none either. A session
+// whose proof verified names its runner and its claim, in the namespace of the
+// runner. Any other refusal names no runner and lands in the installation scope.
+//
+// Defense in depth: the handler answers the same refusal; this entry stays so
+// that each refusal of the check is audited, whichever layer makes it.
+func (h *Handler) refuseSession(r *http.Request, rt Route, sess *runner.Session, reason string, err error) error {
+	if !isUpload(rt.Path) {
+		return err
+	}
+
+	if status, _ := classifyProtocol(err); status >= http.StatusInternalServerError {
+		return err
+	}
+
+	p := identity.Principal{
+		Subject: unverifiedSubject, DisplayName: "", Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
+		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Kind: "", Credential: "", JobID: "",
+	}
+	obj := identity.ServerObject()
+	claim := ""
+
+	if sess != nil {
+		p.Subject = sess.Runner
+		claim = fmt.Sprintf("; claim %s token %d", sess.Operation, sess.Token)
+
+		// A runner that the lookup does not find keeps the installation scope.
+		if rn, rnErr := h.members.Runner(r.Context(), sess.Runner); rnErr == nil {
+			obj = identity.NamespaceObject(rn.Namespace)
+		}
+	}
+
+	h.refusals.Record(r.Context(), r, p, refusal.Denial{
+		Action: actionSessionRefused, Object: obj, Reason: "session check refused: reason " + reason + claim,
+		ReasonWithin: nil, Window: 0,
+	})
+
+	return err
 }
 
 // sessionPhase is the phase that a job session works on, with what a write
