@@ -31,11 +31,13 @@ func TestMemConformance(t *testing.T) {
 		db := newMemDB()
 
 		return jobtest.Harness{
-			Claims:     nil,
-			Jobs:       db,
-			Durable:    db.durable,
-			Freezes:    db,
-			Claimer:    job.NewClaimer(db, db.durable, db, jobtest.NoGates{}),
+			Claims:  nil,
+			Jobs:    db,
+			Durable: db.durable,
+			Freezes: db,
+			Claimer: job.NewClaimer(
+				db, db.durable, db, jobtest.NoGates{}, job.WithApplyClaimGate(jobtest.AllowApplyGate{}),
+			),
 			Namespaces: db,
 			Domain:     db,
 			WriteState: nil,
@@ -1038,7 +1040,7 @@ func (m *memDB) dispatch(ctx context.Context, next *job.Job, c *job.Change, now 
 // afterChange starts or cancels the operations that the change of cur to
 // next needs.
 func (m *memDB) afterChange(ctx context.Context, cur, next *job.Job, ev job.Event) error {
-	if ev == job.EventCancel && cur.State.HoldsUnit() && cur.Current < len(cur.Phases) {
+	if (ev == job.EventCancel || ev == job.EventBlocked) && cur.State.HoldsUnit() && cur.Current < len(cur.Phases) {
 		id := durable.ID(cur.Phases[cur.Current].Operation)
 		if err := m.durable.Cancel(ctx, id); err != nil && !errors.Is(err, durable.ErrFinished) {
 			return fmt.Errorf("cancel %s: %w", id, err)

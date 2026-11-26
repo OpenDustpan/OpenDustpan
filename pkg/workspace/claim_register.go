@@ -20,7 +20,8 @@ import (
 var (
 	// ErrClaimOverlap reports a claim that shares an address with an
 	// accepted claim. The error is an OverlapError that names the blocking
-	// claim. The server answers 409 and stores no claim.
+	// claim. The server answers 409. A claim of a job is stored as refused; a
+	// claim with no job is not stored.
 	ErrClaimOverlap = errors.New("claim overlaps an accepted claim")
 	// ErrClaimEmptySet reports a claim with no resource address. The server
 	// answers 422 and stores no claim.
@@ -59,6 +60,11 @@ var (
 	// ErrClaimEnded reports a use of a claim that already ended. The server
 	// refuses the request.
 	ErrClaimEnded = errors.New("claim already ended")
+	// ErrClaimRequired reports an apply of a job that has no accepted claim:
+	// its claim ended, or it has none. The server answers 409. Code rule: the
+	// apply of an OpenTofu job needs an accepted claim, the apply of a Pulumi
+	// stack needs none, and the apply of any other tool is denied.
+	ErrClaimRequired = errors.New("job has no accepted claim")
 )
 
 // MaxClaimAddresses bounds the address set of one claim. The registry, the
@@ -87,6 +93,10 @@ const (
 	// ClaimEnded is a claim whose job ended or whose lease expired. It
 	// keeps its record, so a later claim can name it as the blocker.
 	ClaimEnded ClaimState = "ended"
+	// ClaimRefused is a claim of a job that overlapped an accepted claim. It
+	// has no lease, it is in no overlap set, and it never ends: the job that
+	// registered it stays blocked.
+	ClaimRefused ClaimState = "refused"
 )
 
 // Claim is the reservation of the resource instances that one saved plan
@@ -111,8 +121,14 @@ type Claim struct {
 	// Trigger names what started the job: a schedule, an API trigger or a
 	// merge request. It is empty when the caller names none.
 	Trigger string
-	// State is accepted or ended.
+	// State is accepted, ended or refused.
 	State ClaimState
+	// BlockerID is the ID of the accepted claim that blocked this claim. It is
+	// set for a refused claim only.
+	BlockerID string
+	// OverlapAddress is the first address that this claim shares with the
+	// blocker. It is set for a refused claim only.
+	OverlapAddress string
 	// StartedAt is when the server accepted the claim.
 	StartedAt time.Time
 	// EndedAt is when the job of the claim ended or its lease expired.
@@ -131,11 +147,20 @@ type Claim struct {
 type OverlapError struct {
 	// Blocker is the ID of the accepted claim that blocks the request.
 	Blocker string
+	// Address is the first address that the request shares with the blocker.
+	Address string
+	// Refused is the refused claim that the registry committed, or the zero
+	// claim when it stored none (a request with no job).
+	Refused Claim
 }
 
 // Error reports the refusal with the blocking claim.
 func (e *OverlapError) Error() string {
-	return fmt.Sprintf("%s: blocked by %s", ErrClaimOverlap, e.Blocker)
+	if e.Address == "" {
+		return fmt.Sprintf("%s: blocked by %s", ErrClaimOverlap, e.Blocker)
+	}
+
+	return fmt.Sprintf("%s: blocked by %s at %s", ErrClaimOverlap, e.Blocker, e.Address)
 }
 
 // Is reports whether the target is ErrClaimOverlap.
@@ -342,7 +367,57 @@ func (r *ClaimRegistry) Register(
 		return Claim{}, err
 	}
 
+	// A refused claim is committed. The refusal is the answer, and it comes
+	// after the commit.
+	if out.State == ClaimRefused {
+		return Claim{}, refusalOf(&out)
+	}
+
 	return out, nil
+}
+
+// refusalOf returns the OverlapError that a stored refused claim answers.
+func refusalOf(refused *Claim) *OverlapError {
+	return &OverlapError{Blocker: refused.BlockerID, Address: refused.OverlapAddress, Refused: *refused}
+}
+
+// ApplyClaim checks that the job holds an accepted claim on the workspace, for
+// the start of its apply. It returns nil for a job with an accepted claim. It
+// returns the OverlapError of the stored refusal for a job whose claim was
+// refused, and an error that matches ErrClaimRequired for a job whose claim
+// ended and for a job with no claim. It fails closed on a store error.
+func (r *ClaimRegistry) ApplyClaim(ctx context.Context, workspaceID ID, jobID string) error {
+	if jobID == "" {
+		return fmt.Errorf("%w: no job", ErrClaimRequired)
+	}
+
+	claims, err := r.store.ListClaims(ctx, workspaceID)
+	if err != nil {
+		return fmt.Errorf("list claims of workspace %s: %w", workspaceID, err)
+	}
+
+	var refused *Claim
+
+	for i := range claims {
+		c := &claims[i]
+		if c.JobID != jobID {
+			continue
+		}
+
+		if c.State == ClaimAccepted {
+			return nil
+		}
+
+		if c.State == ClaimRefused {
+			refused = c
+		}
+	}
+
+	if refused != nil {
+		return refusalOf(refused)
+	}
+
+	return fmt.Errorf("%w: job %s on workspace %s", ErrClaimRequired, jobID, workspaceID)
 }
 
 // Workspace returns the workspace with id, for route resolution. It
@@ -488,11 +563,57 @@ func (r *ClaimRegistry) registerIn(
 		return Claim{}, fmt.Errorf("read touches: %w", err)
 	}
 
-	if disjointErr := checkClaimDisjoint(claims, touches, normalized); disjointErr != nil {
+	disjointErr := checkClaimDisjoint(claims, touches, normalized)
+	if overlap, ok := errors.AsType[*OverlapError](disjointErr); ok && req.JobID != "" {
+		// The refusal commits: the claim of a job is stored as refused, so that
+		// the job stays blocked and a retry gets the same answer. A claim with no
+		// job has no row that the schema can hold, so it stores nothing.
+		return r.insertRefused(ctx, tx, w, call, overlap)
+	}
+
+	if disjointErr != nil {
 		return Claim{}, disjointErr
 	}
 
 	return r.insert(ctx, tx, w, req, normalized)
+}
+
+// insertRefused stores the refused claim of a job that overlapped the accepted
+// claim of overlap, with its audit entry, in the transaction tx. The refused
+// claim has no lease and no end time.
+func (r *ClaimRegistry) insertRefused(
+	ctx context.Context, tx ClaimTx, w Workspace, call *registerCall, overlap *OverlapError,
+) (Claim, error) {
+	req, normalized := call.req, call.normalized
+	now := r.now().UTC().Truncate(time.Millisecond)
+
+	claim := Claim{
+		ID:             ident.NewID(ClaimIDPrefix),
+		WorkspaceID:    w.ID,
+		Base:           req.Base,
+		Addresses:      normalized,
+		Principal:      req.Principal,
+		JobID:          req.JobID,
+		Trigger:        req.Trigger,
+		State:          ClaimRefused,
+		BlockerID:      overlap.Blocker,
+		OverlapAddress: overlap.Address,
+		StartedAt:      now,
+		EndedAt:        time.Time{},
+		LeaseEndsAt:    time.Time{},
+		RenewedAt:      time.Time{},
+	}
+
+	entry, err := ClaimRefusalEntry(w.Ref.Namespace, w.Ref.Name, &claim, now)
+	if err != nil {
+		return Claim{}, err
+	}
+
+	if err := tx.Insert(ctx, claim, entry); err != nil {
+		return Claim{}, fmt.Errorf("record the refusal of claim %s: %w", claim.ID, err)
+	}
+
+	return claim, nil
 }
 
 // checkLocksIn reads the locks again inside the transaction, under the claim
@@ -656,8 +777,10 @@ func findClaimRetry(
 		stored := &claims[i]
 
 		// An ended claim is no claim to retry: a claim whose lease ended is
-		// registered again as a new claim.
-		if stored.State == ClaimAccepted && stored.JobID == jobID && stored.Principal == principal &&
+		// registered again as a new claim. A refused claim is a retry: the job
+		// gets the same refusal, also after the blocker ended.
+		retryable := stored.State == ClaimAccepted || stored.State == ClaimRefused
+		if retryable && stored.JobID == jobID && stored.Principal == principal &&
 			stored.Base == base &&
 			slices.Equal(stored.Addresses, normalized) {
 			return *stored, true
@@ -678,7 +801,9 @@ func checkClaimDisjoint(claims []Claim, touches []ClaimTouch, normalized []strin
 		}
 
 		if shared := firstShared(claims[i].Addresses, normalized); shared != "" {
-			return &OverlapError{Blocker: claims[i].ID}
+			var stored Claim // an overlap found here has no stored claim yet
+
+			return &OverlapError{Blocker: claims[i].ID, Address: shared, Refused: stored}
 		}
 	}
 
@@ -711,6 +836,9 @@ func (r *ClaimRegistry) insert(
 		EndedAt:     time.Time{},
 		LeaseEndsAt: time.Time{},
 		RenewedAt:   time.Time{},
+
+		BlockerID:      "",
+		OverlapAddress: "",
 	}
 
 	if claim.JobID == "" {

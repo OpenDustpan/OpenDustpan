@@ -39,6 +39,10 @@ const (
 	// StateExpired: the job waited longer than its limit for approval, for
 	// a dispatch, or for the state version.
 	StateExpired State = "expired"
+	// StateBlocked: the server refused the claim of the job because it
+	// overlaps an accepted claim. The job ends with no apply and no provider
+	// call. Job.Reason names the blocking claim and the address.
+	StateBlocked State = "blocked"
 )
 
 // States lists every state, in the order of the table above.
@@ -46,13 +50,14 @@ func States() []State {
 	return []State{
 		StateQueued, StateAwaitingApproval, StateDispatched, StateRunning, StateCanceling, StateAwaitingState,
 		StateSucceeded, StateFailed, StateCanceled, StateRejected, StateExpired,
+		StateBlocked,
 	}
 }
 
 // Terminal reports whether s is an end state.
 func (s State) Terminal() bool {
 	return s == StateSucceeded || s == StateFailed || s == StateCanceled || s == StateRejected ||
-		s == StateExpired
+		s == StateExpired || s == StateBlocked
 }
 
 // HoldsUnit reports whether a job in state s holds its unit for a change,
@@ -139,6 +144,9 @@ const (
 	EventStateObserved Event = "state-observed"
 	// EventExpire: the job waited longer than its limit.
 	EventExpire Event = "expire"
+	// EventBlocked: the server refused the claim of the job because it
+	// overlaps an accepted claim. A dispatched or running job takes it.
+	EventBlocked Event = "blocked"
 )
 
 // Events lists every event, in the order of the table above.
@@ -160,6 +168,7 @@ func Events() []Event {
 		EventMerged,
 		EventStateObserved,
 		EventExpire,
+		EventBlocked,
 	}
 }
 
@@ -198,6 +207,8 @@ var transitions = map[State]map[Event]State{
 		// The durable operation can end failed with no claim that the job
 		// saw, for example at its limit of expired claims.
 		EventPhaseFailed: StateFailed,
+		// The server refused the claim of the job before any executor ran it.
+		EventBlocked: StateBlocked,
 	},
 	StateRunning: {
 		// A takeover after a lost claim: the same operation, a new token.
@@ -208,6 +219,8 @@ var transitions = map[State]map[Event]State{
 		EventDelivered:     StateAwaitingState,
 		EventPhaseFailed:   StateFailed,
 		EventCancel:        StateCanceling,
+		// The server refused the claim of the job while an executor held it.
+		EventBlocked: StateBlocked,
 	},
 	StateCanceling: {
 		// The executor gave the phase back and no claim of the phase began a

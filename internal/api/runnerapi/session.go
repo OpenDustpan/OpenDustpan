@@ -2,6 +2,7 @@ package runnerapi
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
@@ -22,6 +23,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 // maxFinishMessage bounds the reason that a launcher gives for a failed
@@ -287,7 +289,52 @@ func (h *Handler) jobPhaseOf(r *http.Request, c *call) (sessionPhase, error) {
 		return sessionPhase{}, fmt.Errorf("%w: the claim of a sweep has no steps, logs or finish", runner.ErrInvalid)
 	}
 
+	// A step, a log or a finish of an apply phase needs the accepted claim of
+	// its job: a stale runner that lost its claim accepts no state. The check
+	// reads the job of the phase, as the assignment does.
+	j, err := h.jobs.Get(r.Context(), sp.claim.Job)
+	if err != nil {
+		return sessionPhase{}, fmt.Errorf("get job: %w", err)
+	}
+
+	if sp.claim.Phase < 0 || sp.claim.Phase >= len(j.Phases) {
+		return sessionPhase{}, fmt.Errorf("%w: job %s has no phase %d", runner.ErrInvalid, j.ID, sp.claim.Phase)
+	}
+
+	if j.Phases[sp.claim.Phase].Kind == job.PhaseApply {
+		if claimErr := h.applyClaim(r.Context(), &j); claimErr != nil {
+			return sessionPhase{}, claimErr
+		}
+	}
+
 	return sp, nil
+}
+
+// applyClaim checks the accepted claim of an apply phase. The rule is by
+// tool, and it fails closed:
+//   - OpenTofu: the job needs an accepted claim on its workspace. A server
+//     with no claim registry cannot check it, so it denies the apply.
+//   - Pulumi: a stack has no workspace claim, so the apply needs none. This
+//     is a code rule.
+//   - Any other tool: the apply is denied.
+//
+// Defense in depth: the job layer in pkg/job (requireApplyClaim through the
+// ApplyClaimGate port) denies the record and the end of an apply phase
+// without an accepted claim too. This session denial does not rely on it:
+// it denies the apply start even when the job guard is removed.
+func (h *Handler) applyClaim(ctx context.Context, j *job.Job) error {
+	switch tool := j.Spec.Unit.Tool(); tool {
+	case "opentofu":
+		if h.claims == nil {
+			return fmt.Errorf("%w: this server has no claim registry", workspace.ErrClaimRequired)
+		}
+
+		return h.claims.ApplyClaim(ctx, workspace.ID(j.Spec.Unit.UnitID()), string(j.ID))
+	case "pulumi":
+		return nil
+	default:
+		return fmt.Errorf("%w: the tool %q has no apply claim rule", workspace.ErrClaimRequired, tool)
+	}
 }
 
 // openSession exchanges the handoff token for a job session and answers the
@@ -355,6 +402,12 @@ func (h *Handler) sessionResponse(r *http.Request, sess *runner.Session) (protoc
 
 	kind := j.Phases[sp.claim.Phase].Kind
 	unit := j.Spec.Unit
+
+	if kind == job.PhaseApply {
+		if claimErr := h.applyClaim(ctx, &j); claimErr != nil {
+			return none, claimErr
+		}
+	}
 
 	return protocol.SessionResponse{
 		Session: sess.ID, ExpiresAt: sp.claim.Claim.ExpiresAt.UTC(), Lease: protocol.FromStd(sp.pool.EffectiveLease()),

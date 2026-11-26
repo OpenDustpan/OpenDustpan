@@ -19,7 +19,7 @@ func TestClaimFromRowRefusesDamagedRows(t *testing.T) {
 	good := codec.ClaimRow{
 		ID: "clm-1", WorkspaceID: "ws-1", Base: "sv-1", Addresses: `["a","b"]`, Principal: "ada", JobID: "job-1",
 		TriggerName: "", State: "accepted", StartedAtMs: 1_700_000_000_000, EndedAtMs: 0,
-		LeaseEndsAtMs: 0, RenewedAtMs: 0,
+		LeaseEndsAtMs: 0, RenewedAtMs: 0, BlockerID: "", OverlapAddress: "",
 	}
 
 	claim, err := codec.ClaimFromRow(good)
@@ -66,6 +66,15 @@ func TestClaimFromRowRefusesDamagedRows(t *testing.T) {
 		{"claim of a job with a lease", func(r *codec.ClaimRow) { r.LeaseEndsAtMs = 1 }},
 		{"claim with no job and no lease", func(r *codec.ClaimRow) { r.JobID = "" }},
 		{"claim of a job with a renewal", func(r *codec.ClaimRow) { r.RenewedAtMs = 1 }},
+		{"accepted claim with a blocker", func(r *codec.ClaimRow) { r.BlockerID, r.OverlapAddress = "clm-0", "a" }},
+		{"refused claim with no blocker", func(r *codec.ClaimRow) { r.State = "refused" }},
+		{"refused claim with no address", func(r *codec.ClaimRow) { r.State, r.BlockerID = "refused", "clm-0" }},
+		{"refused claim with a lease", func(r *codec.ClaimRow) {
+			r.State, r.BlockerID, r.OverlapAddress, r.LeaseEndsAtMs = "refused", "clm-0", "a", 1
+		}},
+		{"refused claim with no job", func(r *codec.ClaimRow) {
+			r.State, r.BlockerID, r.OverlapAddress, r.JobID, r.LeaseEndsAtMs = "refused", "clm-0", "a", "", 1
+		}},
 	} {
 		row := good
 		c.mutate(&row)
@@ -73,6 +82,24 @@ func TestClaimFromRowRefusesDamagedRows(t *testing.T) {
 		if _, err = codec.ClaimFromRow(row); !errors.Is(err, codec.ErrClaimRow) {
 			t.Errorf("%s: ClaimFromRow = %v, want ErrClaimRow", c.name, err)
 		}
+	}
+}
+
+// TestClaimFromRowReadsRefusedRow proves that a refused row reads as a refused
+// claim with its blocker and address.
+func TestClaimFromRowReadsRefusedRow(t *testing.T) {
+	t.Parallel()
+
+	row := codec.ClaimRow{
+		ID: "clm-1", WorkspaceID: "ws-1", Base: "sv-1", Addresses: `["a","b"]`, Principal: "ada", JobID: "job-1",
+		TriggerName: "", State: "refused", StartedAtMs: 1_700_000_000_000, EndedAtMs: 0,
+		LeaseEndsAtMs: 0, RenewedAtMs: 0, BlockerID: "clm-0", OverlapAddress: "b",
+	}
+
+	refused, err := codec.ClaimFromRow(row)
+	if err != nil || refused.State != workspace.ClaimRefused || refused.BlockerID != "clm-0" ||
+		refused.OverlapAddress != "b" {
+		t.Fatalf("refused row = %+v, %v, want a refused claim with its blocker", refused, err)
 	}
 }
 

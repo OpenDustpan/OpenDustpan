@@ -153,6 +153,17 @@ func WithJobRecorder(r job.CheckedRecorder) Option {
 	return func(o *settings) { o.jobRecorder = r }
 }
 
+// wireClaimerGate gives the claimer its apply gate, so that its Finish denies
+// an apply without a claim even when the session layer is removed.
+//
+// Defense in depth: the job layer denies the record and the end of an apply
+// phase without an accepted claim too. The session layer does not rely on it.
+func wireClaimerGate(claimer job.Claimer, applyGate job.ApplyClaimGate) {
+	if dc, ok := claimer.(*job.DurableClaimer); ok {
+		job.WithApplyClaimGate(applyGate)(dc)
+	}
+}
+
 // newRunnerHandler builds the runner protocol and the runner management API,
 // or returns nil when the server has no runner stores or no public URL. The
 // join challenge names the public URL without a trailing slash, so a runner
@@ -186,16 +197,29 @@ func newRunnerHandler(
 
 	var claimer job.Claimer
 
+	var blocker job.Blocker
+
 	if cfg.jobClaimer != nil {
-		guard, claimErr := claimGates(cfg, svc.stateWrite)
-		if claimErr != nil {
-			return nil, claimErr
+		guard, guardErr := claimGates(cfg, svc.stateWrite)
+		if guardErr != nil {
+			return nil, guardErr
 		}
 
 		claimer = cfg.jobClaimer(guard)
+
+		b, ok := claimer.(job.Blocker)
+		if !ok && claims != nil {
+			return nil, fmt.Errorf("runner api: %w", errClaimerCannotBlock)
+		}
+
+		blocker = b
+
+		wireClaimerGate(claimer, runnerapi.NewApplyClaimGate(cfg.jobStore, claims))
 	}
 
-	deps, err := sessionDepsOf(cfg, svc)
+	applyGate := runnerapi.NewApplyClaimGate(cfg.jobStore, claims)
+
+	deps, err := sessionDepsOf(cfg, svc, applyGate)
 	if err != nil {
 		return nil, err
 	}
@@ -209,7 +233,7 @@ func newRunnerHandler(
 		Audit: neutralAudit, OnAuditFailure: onFailure, DenialLimiter: cfg.denialLimiter,
 		Plans: deps.plans.plans, Artifacts: deps.plans.artifacts, OnHandoffRefusalSuppressed: nil,
 		JobTokens: deps.issuer.tokens, Starters: deps.issuer.starters, Proxies: proxies,
-		Claims: claims,
+		Claims: claims, JobBlocker: blocker,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("runner api: %w", err)
@@ -229,7 +253,7 @@ type sessionDeps struct {
 
 // sessionDepsOf returns the parts of the job session paths. The recorder is
 // the one of WithJobRecorder, else the one that the server builds itself.
-func sessionDepsOf(cfg *settings, svc services) (sessionDeps, error) {
+func sessionDepsOf(cfg *settings, svc services, applyGate job.ApplyClaimGate) (sessionDeps, error) {
 	var deps sessionDeps
 
 	deps.recorder = cfg.jobRecorder
@@ -238,7 +262,7 @@ func sessionDepsOf(cfg *settings, svc services) (sessionDeps, error) {
 		built, ok, err := newDurableRecorder(&jobRecorderInputs{
 			jobs: cfg.jobStore, blobs: cfg.blobStore, updates: cfg.updateStore, namespaceStore: cfg.namespaceStore,
 			wrapper: cfg.secretWrapper, now: cfg.now, namespaces: svc.namespaces, logger: cfg.logger,
-			retention: cfg.jobRetention,
+			retention: cfg.jobRetention, gate: applyGate,
 		})
 		if err != nil {
 			return deps, err
@@ -273,6 +297,10 @@ type jobTokenIssuer struct {
 // errNoStarterRecords is the error of a server that issues job tokens and
 // keeps no records of principals.
 var errNoStarterRecords = errors.New("the namespace store keeps no principals, which the job token issuer needs")
+
+// errClaimerCannotBlock is the error of a server that keeps apply claims and
+// runs jobs with a claimer that cannot block the job of a refused claim.
+var errClaimerCannotBlock = errors.New("the job claimer cannot block the job of a refused claim")
 
 // jobTokenIssuerOf returns the issuer of the credentials path. A server with
 // no job token store issues no job tokens, and the path answers not-found. A
@@ -360,6 +388,8 @@ type jobRecorderInputs struct {
 	namespaces     *namespace.Service
 	// retention is the period of each new plan and each new job log version.
 	retention jobRetention
+	// gate denies an apply write without an accepted claim.
+	gate job.ApplyClaimGate
 }
 
 // newDurableRecorder returns the recorder that the steps and the log chunks of
@@ -395,7 +425,7 @@ func newDurableRecorder(in *jobRecorderInputs) (*job.DurableRecorder, bool, erro
 	recorder, err := job.NewRecorder(job.RecorderConfig{
 		Store: records, Jobs: in.jobs, Blobs: blobs, Sealer: sealer,
 		Namespaces: jobNamespaces{namespaces: in.namespaces}, Retention: in.retention,
-		Now: in.now, Log: in.logger,
+		ApplyGate: in.gate, Now: in.now, Log: in.logger,
 	})
 	if err != nil {
 		return nil, false, fmt.Errorf("job recorder: %w", err)

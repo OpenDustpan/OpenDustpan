@@ -62,6 +62,10 @@ type ClaimRow struct {
 	// RenewedAtMs is the time of the last renewal, or 0 for a claim that no
 	// one renewed.
 	RenewedAtMs int64
+	// BlockerID is the blocking claim of a refused claim, or empty.
+	BlockerID string
+	// OverlapAddress is the shared address of a refused claim, or empty.
+	OverlapAddress string
 }
 
 // LeaseMillis returns the stored form of the end of a lease: Unix
@@ -121,6 +125,9 @@ func ClaimFromRow(r ClaimRow) (workspace.Claim, error) {
 		EndedAt:     ended,
 		LeaseEndsAt: lease,
 		RenewedAt:   renewed,
+
+		BlockerID:      r.BlockerID,
+		OverlapAddress: r.OverlapAddress,
 	}, nil
 }
 
@@ -164,14 +171,31 @@ func checkClaimState(r *ClaimRow) (workspace.ClaimState, error) {
 	state := workspace.ClaimState(r.State)
 
 	switch {
-	case state != workspace.ClaimAccepted && state != workspace.ClaimEnded:
+	case state != workspace.ClaimAccepted && state != workspace.ClaimEnded && state != workspace.ClaimRefused:
 		return "", fmt.Errorf("%w: unknown state %q", ErrClaimRow, r.State)
 	case state == workspace.ClaimAccepted && r.EndedAtMs != 0:
 		return "", fmt.Errorf("%w: an accepted claim has an end time", ErrClaimRow)
 	case state == workspace.ClaimEnded && r.EndedAtMs == 0:
 		return "", fmt.Errorf("%w: an ended claim has no end time", ErrClaimRow)
 	default:
-		return state, nil
+		return state, checkClaimBlocker(state, r)
+	}
+}
+
+// checkClaimBlocker checks that only a refused claim has a blocker, and that a
+// refused claim has a job, a blocker and an address, and no lease or end time.
+func checkClaimBlocker(state workspace.ClaimState, r *ClaimRow) error {
+	hasBlocker := r.BlockerID != "" || r.OverlapAddress != ""
+
+	switch {
+	case state != workspace.ClaimRefused && hasBlocker:
+		return fmt.Errorf("%w: only a refused claim has a blocker", ErrClaimRow)
+	case state == workspace.ClaimRefused && (r.EndedAtMs != 0 || r.LeaseEndsAtMs != 0 || r.JobID == "" ||
+		r.BlockerID == "" || r.OverlapAddress == ""):
+		return fmt.Errorf("%w: a refused claim has a job, a blocker and an address, and no lease or end time",
+			ErrClaimRow)
+	default:
+		return nil
 	}
 }
 

@@ -91,7 +91,8 @@ func StateOf(j *job.Job) (RevisionState, error) {
 		return StateAwaitingState, nil
 	case job.StateSucceeded:
 		return StateApplied, nil
-	case job.StateFailed:
+	case job.StateFailed, job.StateBlocked:
+		// A blocked job shows as failed. Its Reason names the blocking claim.
 		return StateFailed, nil
 	case job.StateRejected:
 		return StateRejected, nil

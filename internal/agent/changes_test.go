@@ -164,8 +164,8 @@ func TestChangePolicyPlan(t *testing.T) {
 func TestChangeStates(t *testing.T) {
 	t.Parallel()
 
-	// The states are the eleven states of a job, five of them terminal.
-	const wantStates, wantTerminal = 11, 5
+	// The states are the twelve states of a job, six of them terminal.
+	const wantStates, wantTerminal = 12, 6
 
 	terminal := 0
 
