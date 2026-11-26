@@ -166,6 +166,11 @@ func missingPendingTOTP(ctx context.Context, q *db.Queries, personID, id string)
 
 // TOTP implements stepup.TOTPStore.
 func (s *Store) TOTP(ctx context.Context, personID string) (stepup.TOTP, error) {
+	// Defense in depth: the service validates the person ID too; this check stays so that a new caller cannot skip it.
+	if !ident.Valid(personID, maxTOTPIDLength) {
+		return stepup.TOTP{}, fmt.Errorf("%w: person ID", stepup.ErrInvalid)
+	}
+
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -207,6 +212,11 @@ func totpFromRow(row db.MfaTotpFactor) stepup.TOTP {
 func (s *Store) BeginTOTPAttempt(
 	ctx context.Context, personID string, at time.Time, e, lockout audit.Entry,
 ) (stepup.Attempt, error) {
+	// Defense in depth: the service validates the person ID too; this check stays so that a new caller cannot skip it.
+	if !ident.Valid(personID, maxTOTPIDLength) {
+		return stepup.Attempt{}, fmt.Errorf("%w: person ID", stepup.ErrInvalid)
+	}
+
 	// Defense in depth: inAuditedTx checks e too. The lockout entry is
 	// appended inside the transaction, so it is checked here, before any
 	// write, and it does not rely on the append to refuse it.
@@ -515,6 +525,7 @@ func (s *Store) AcceptSignInStep(ctx context.Context, personID, id string, step 
 // ResetTOTP implements stepup.TOTPStore. It revokes no credential, because
 // the store keeps no step-up credential.
 func (s *Store) ResetTOTP(ctx context.Context, personID string, e audit.Entry) error {
+	// Defense in depth: the service validates the person ID too; this check stays so that a new caller cannot skip it.
 	if !ident.Valid(personID, maxTOTPIDLength) {
 		return fmt.Errorf("%w: person ID", stepup.ErrInvalid)
 	}

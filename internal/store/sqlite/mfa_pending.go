@@ -10,7 +10,6 @@ import (
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/pkg/mfa"
-	"opendustpan.org/opendustpan/pkg/session"
 )
 
 var _ mfa.PendingStore = (*Store)(nil)
@@ -153,12 +152,9 @@ func (s *Store) CompletePending(
 	// completion with no session ID, no digest or no action. The zero
 	// Completion has none of them. This check is the layer that keeps the
 	// zero value out of the transaction, and it does not rely on the
-	// constructor. A test package can make no Completion with a session ID
-	// and a zero digest or no action, so the adapter test reaches this check
-	// with the zero value only; TestNewCompletion in pkg/mfa covers the
-	// digest and action rules.
-	if ss.ID == "" || c.Digest() == (session.Digest{}) || c.Entry().Action == "" {
-		return mfa.Pending{}, fmt.Errorf("%w: the completion is not made by NewCompletion", mfa.ErrInvalid)
+	// constructor having run.
+	if err := c.Validate(); err != nil {
+		return mfa.Pending{}, err
 	}
 
 	// Defense in depth: the service builds the session, and NewCompletion

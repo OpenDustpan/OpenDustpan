@@ -249,7 +249,9 @@ type RecoveryCodeStore interface {
 	// UseRecoveryCode deletes the code d of the person personID and appends
 	// e, in one transaction, and returns the count of codes that remain. It
 	// returns ErrNotFound when the person has no such code. Of two uses at
-	// the same time, one wins.
+	// the same time, one wins. On ErrNotFound the adapter rolls back its
+	// transaction and has no caller identity, so the calling service writes
+	// the denial audit entry in its own write.
 	UseRecoveryCode(ctx context.Context, personID string, d Digest, e audit.Entry) (int, error)
 	// RecoveryCodesLeft returns the count of codes of the person personID.
 	RecoveryCodesLeft(ctx context.Context, personID string) (int, error)
@@ -287,7 +289,9 @@ type Pending struct {
 // PendingStore is the persistence port of pending sign-ins.
 type PendingStore interface {
 	// CreatePending stores p keyed by d. It returns ErrInvalid for a value
-	// that fails a check, and ErrAlreadyExists when d is taken.
+	// that fails a check, and ErrAlreadyExists when d is taken. On ErrInvalid
+	// the adapter rolls back its transaction and has no caller identity, so
+	// the calling service writes the denial audit entry in its own write.
 	CreatePending(ctx context.Context, p Pending, d Digest) error
 	// PendingByDigest returns the pending sign-in d. It returns ErrNotFound
 	// when none has the digest or when it expired at or before at, and
@@ -297,8 +301,8 @@ type PendingStore interface {
 	// the service checks the factor, and returns the count after the add.
 	// The add that reaches PendingMaxFailures makes it void. Of calls at
 	// the same time, no more than PendingMaxFailures pass. It returns
-	// ErrNotFound and ErrVoid as PendingByDigest does, and counts nothing
-	// then.
+	// ErrNotFound and ErrVoid as PendingByDigest does. Then it counts
+	// nothing and returns the count 0.
 	FailPending(ctx context.Context, d Digest, at time.Time) (int, error)
 	// CompletePending turns the pending sign-in d into the session of c, in
 	// one transaction: it checks that the pending sign-in exists, did not

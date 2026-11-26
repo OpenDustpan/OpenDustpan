@@ -670,11 +670,13 @@ func removedRecoveryCodes(ctx context.Context, tx pgx.Tx, live, previous string)
 }
 
 // carryTOTPLocks copies the live lock state of the active TOTP factor of each
-// person into the active factor of the same person in the restored schema live,
-// and takes the stricter value of each field: the higher failure count, the
-// later end of the lock, the disable when either is set, and the higher last
-// step. A restore never ends a lock and never makes a used time step valid
-// again.
+// person into every factor row of the same person in the restored schema live,
+// active or pending, and takes the stricter value of each field: the higher
+// failure count, the later end of the lock, the disable when either is set,
+// and the higher last step. A restore never ends a lock and never makes a used
+// time step valid again. The pending rows get the state too, because a backup
+// taken before the confirm holds the factor as pending only, and the confirm
+// keeps the lock state of the row.
 //
 // Only a swap that replaces the access tables runs this step: it takes the
 // factor rows of the backup, and only this step keeps the live lock state. A
@@ -686,7 +688,7 @@ func carryTOTPLocks(ctx context.Context, tx pgx.Tx, live, previous string) error
 		"disabled = (m.disabled OR l.disabled), " +
 		"last_step = GREATEST(m.last_step, l.last_step) " +
 		"FROM " + pgIdent(previous) + ".mfa_totp_factors AS l " +
-		"WHERE l.person_id = m.person_id AND NOT l.pending AND NOT m.pending"
+		"WHERE l.person_id = m.person_id AND NOT l.pending"
 
 	if _, err := tx.Exec(ctx, carry); err != nil {
 		return fmt.Errorf("carry TOTP lock state: %w", err)

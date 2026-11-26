@@ -90,3 +90,25 @@ func TestNewCompletion(t *testing.T) {
 		}
 	})
 }
+
+// TestCompletionValidate checks that Validate refuses the zero value, which
+// a store can get without NewCompletion, and accepts a value that
+// NewCompletion made. TestNewCompletion reaches each rule of Validate.
+func TestCompletionValidate(t *testing.T) {
+	t.Parallel()
+
+	if err := (mfa.Completion{}).Validate(); !errors.Is(err, mfa.ErrInvalid) {
+		t.Fatalf("the zero completion: err = %v, want ErrInvalid", err)
+	}
+
+	s, d, e := completionParts()
+
+	c, err := mfa.NewCompletion(s, d, e)
+	if err != nil {
+		t.Fatalf("a valid completion: %v", err)
+	}
+
+	if err := c.Validate(); err != nil {
+		t.Fatalf("a completion of NewCompletion: err = %v, want nil", err)
+	}
+}

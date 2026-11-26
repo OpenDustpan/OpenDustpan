@@ -460,6 +460,15 @@ func TestMFAAdapterRefusesHostileReferences(t *testing.T) {
 		if _, leftErr := s.RecoveryCodesLeft(t.Context(), person); !errors.Is(leftErr, mfa.ErrInvalid) {
 			t.Errorf("a count of the codes of the person %q: err = %v, want ErrInvalid", person, leftErr)
 		}
+
+		if _, readErr := s.TOTP(t.Context(), person); !errors.Is(readErr, stepup.ErrInvalid) {
+			t.Errorf("a read of the factor of the person %q: err = %v, want ErrInvalid", person, readErr)
+		}
+
+		_, beginErr := s.BeginTOTPAttempt(t.Context(), person, now, entry, mfaEntry("person:lockout", "totp:tot-1"))
+		if !errors.Is(beginErr, stepup.ErrInvalid) {
+			t.Errorf("an attempt of the person %q: err = %v, want ErrInvalid", person, beginErr)
+		}
 	}
 }
 
@@ -515,12 +524,30 @@ func TestMFAAdapterRefusesHostilePending(t *testing.T) {
 		t.Fatalf("make the completion: %v", err)
 	}
 
-	if _, err := s.CompletePending(t.Context(), d, now, c); !errors.Is(err, session.ErrInvalid) {
+	if _, err = s.CompletePending(t.Context(), d, now, c); !errors.Is(err, session.ErrInvalid) {
 		t.Fatalf("a completion with a session ID with no prefix: err = %v, want session.ErrInvalid", err)
 	}
 
-	if _, err := s.PendingByDigest(t.Context(), d, now); err != nil {
+	if _, err = s.PendingByDigest(t.Context(), d, now); err != nil {
 		t.Fatalf("the refused completion ended the pending sign-in: %v", err)
+	}
+
+	// A valid session of another person than the pending sign-in.
+	other := ss
+	other.ID = "ses-1"
+	other.PrincipalID = "prn-2"
+
+	c, err = mfa.NewCompletion(other, session.Digest{1}, mfaEntry("person:sign-in", "session:ses-1"))
+	if err != nil {
+		t.Fatalf("make the completion of another person: %v", err)
+	}
+
+	if _, err := s.CompletePending(t.Context(), d, now, c); !errors.Is(err, mfa.ErrInvalid) {
+		t.Fatalf("a completion with a session of another person: err = %v, want ErrInvalid", err)
+	}
+
+	if _, err := s.PendingByDigest(t.Context(), d, now); err != nil {
+		t.Fatalf("the completion of another person ended the pending sign-in: %v", err)
 	}
 }
 

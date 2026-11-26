@@ -46,6 +46,11 @@ func TestCasesHaveTeeth(t *testing.T) {
 			"each failure counts and the failure at the limit makes it void",
 			failNeverVoid,
 		},
+		{
+			"a failure that counts on a void pending sign-in",
+			"a pending sign-in that is void fails with ErrVoid and counts nothing",
+			failCountsVoid,
+		},
 		{"a failure with a check and a count apart", "concurrent failures never pass PendingMaxFailures", racy},
 		{
 			"a complete that keeps the pending sign-in",
@@ -98,6 +103,11 @@ func TestCasesHaveTeeth(t *testing.T) {
 			"a session from CompletePending reads back through session.Store and meets each check of " +
 				"CreateSession",
 			sessionUnchecked,
+		},
+		{
+			"a store that also keys a pending sign-in by its secret",
+			"the store keeps the digest of a code and a pending secret, never the secret",
+			pendingKeyedBySecret,
 		},
 	}
 

@@ -47,7 +47,7 @@ type MFARestoreFactory func(t *testing.T) MFARestoreStore
 //     again: the restore leaves the table of the recovery codes empty;
 //   - a restore does not end a lock and does not make a used step valid again:
 //     the carry step takes the stricter live lock state into the restored
-//     factor;
+//     factor, also when the backup holds the factor as pending;
 //   - a restore that replaces access leaves no attempts row of a factor that
 //     the restored data does not have, and writes one audit entry with the
 //     count;
@@ -72,6 +72,11 @@ func RunMFARestore(t *testing.T, newStore MFARestoreFactory) {
 		{
 			name: "a restore does not end a lock and does not make a used step valid again",
 			test: testRestoreKeepsLock,
+		},
+		{
+			name: "a restore of a backup that holds the factor as pending does not end a lock and does not make " +
+				"a used step valid again",
+			test: testRestoreKeepsLockOnPendingFactor,
 		},
 		{
 			name: "a restore that replaces access leaves no attempts row of a factor that the restored data does " +
@@ -210,6 +215,14 @@ func (c *mfaCase) codes() []mfa.Digest {
 func (c *mfaCase) factor() {
 	c.t.Helper()
 
+	c.enroll()
+	c.confirm()
+}
+
+// enroll gives the person a pending TOTP factor.
+func (c *mfaCase) enroll() {
+	c.t.Helper()
+
 	f := stepup.TOTP{
 		ID:           mfaFactor,
 		PersonID:     mfaPerson,
@@ -225,6 +238,11 @@ func (c *mfaCase) factor() {
 	if err := c.s.EnrollTOTP(c.t.Context(), f, mfaEntry(c.now, "person:enroll-totp", "totp:"+mfaFactor)); err != nil {
 		c.t.Fatalf("enroll the factor: %v", err)
 	}
+}
+
+// confirm makes the pending TOTP factor of the person active.
+func (c *mfaCase) confirm() {
+	c.t.Helper()
 
 	confirm := mfaEntry(c.now, "person:confirm-totp", "totp:"+mfaFactor)
 	if err := c.s.ConfirmTOTP(c.t.Context(), mfaPerson, mfaFactor, c.now, confirm); err != nil {
@@ -474,6 +492,42 @@ func testRestoreKeepsLock(t *testing.T, s MFARestoreStore) {
 	}
 
 	c.restore(older)
+
+	c.wantStricter(locked)
+	c.wantLockedAndUsed()
+}
+
+func testRestoreKeepsLockOnPendingFactor(t *testing.T, s MFARestoreStore) {
+	t.Helper()
+
+	c := newMFACase(t, s)
+	c.person()
+	c.enroll()
+
+	// The older backup holds the factor of the person as pending only: it was
+	// taken before the confirm.
+	older := c.export()
+
+	c.confirm()
+
+	if err := s.AcceptSignInStep(t.Context(), mfaPerson, mfaFactor, mfaUsedStep); err != nil {
+		t.Fatalf("use a step: %v", err)
+	}
+
+	for range stepup.TOTPLockLimit {
+		c.attempt()
+	}
+
+	locked, err := s.TOTP(t.Context(), mfaPerson)
+	if err != nil || locked.LockedUntil.IsZero() || locked.Failures != stepup.TOTPLockLimit {
+		t.Fatalf("the live factor before the restore: %+v, err %v, want a lock", locked, err)
+	}
+
+	c.restore(older)
+
+	// The restored factor is pending. The confirm makes it active and keeps
+	// its lock state, so the person gets the stricter live state back.
+	c.confirm()
 
 	c.wantStricter(locked)
 	c.wantLockedAndUsed()

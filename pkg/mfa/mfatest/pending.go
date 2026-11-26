@@ -506,9 +506,16 @@ func testPendingVoid(t T, s Store) {
 	mustPending(t, s, 1, person, 1)
 	makeVoid(t, s, 1)
 
+	// The port gives no read of the count of a void sign-in, so the case
+	// checks the count that FailPending returns: 0, because it counts
+	// nothing.
 	for i := range 3 {
-		_, err := failPending(t, s, 1, 3+i)
+		n, err := failPending(t, s, 1, 3+i)
 		wantErr(t, "a failure of a void pending sign-in", err, mfa.ErrVoid)
+
+		if n != 0 {
+			t.Fatalf("a failure %d of a void pending sign-in returned the count %d, want 0", i+1, n)
+		}
 	}
 
 	// The sign-in is void at the limit, and it stays void.

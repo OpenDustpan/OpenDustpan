@@ -237,7 +237,7 @@ func (s *fakeStore) AcceptSignInStep(ctx context.Context, personID, id string, s
 	if s.faults[signInRacy] {
 		s.mu.Lock()
 		f, ok := s.active(personID)
-		stale := ok && f.ID == id && step > f.LastStep
+		stale := ok && f != nil && f.ID == id && step > f.LastStep
 		s.mu.Unlock()
 
 		pause(ctx)

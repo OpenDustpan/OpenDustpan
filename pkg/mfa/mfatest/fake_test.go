@@ -3,6 +3,7 @@ package mfatest_test
 import (
 	"context"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -30,6 +31,9 @@ const (
 	pendingNeverExpires
 	// failNeverVoid counts failures and never makes the sign-in void.
 	failNeverVoid
+	// failCountsVoid counts a failure on a void sign-in and returns the new
+	// count with ErrVoid.
+	failCountsVoid
 	// completeKeepsPending keeps the pending sign-in after a complete.
 	completeKeepsPending
 	// completeOtherPerson makes the session of another person.
@@ -53,6 +57,9 @@ const (
 	readDropsRow
 	// sessionUnchecked skips the checks of a session at a complete.
 	sessionUnchecked
+	// pendingKeyedBySecret also keys a pending sign-in by the bytes of its
+	// secret, as a store that keeps the secret would.
+	pendingKeyedBySecret
 )
 
 // fakeStore is an in-memory store of the ports of the suite.
@@ -66,8 +73,10 @@ type fakeStore struct {
 	disabled map[string]bool
 	persons  map[string]bool
 	faults   map[fault]bool
-	log      []audit.Entry
-	mu       sync.Mutex
+	// nextCheck closes at the next check of a racy call.
+	nextCheck chan struct{}
+	log       []audit.Entry
+	mu        sync.Mutex
 }
 
 // newFakeStore returns a store that breaks the rules of faults, and no
@@ -79,16 +88,17 @@ func newFakeStore(faults ...fault) *fakeStore {
 	}
 
 	return &fakeStore{
-		Store:    nil,
-		codes:    map[string]map[mfa.Digest]bool{},
-		pending:  map[mfa.Digest]*mfa.Pending{},
-		sessions: map[string]session.Session{},
-		digests:  map[session.Digest]string{},
-		disabled: map[string]bool{},
-		persons:  map[string]bool{},
-		faults:   broken,
-		log:      nil,
-		mu:       sync.Mutex{},
+		Store:     nil,
+		codes:     map[string]map[mfa.Digest]bool{},
+		pending:   map[mfa.Digest]*mfa.Pending{},
+		sessions:  map[string]session.Session{},
+		digests:   map[session.Digest]string{},
+		disabled:  map[string]bool{},
+		persons:   map[string]bool{},
+		faults:    broken,
+		nextCheck: nil,
+		log:       nil,
+		mu:        sync.Mutex{},
 	}
 }
 
@@ -227,6 +237,14 @@ func (s *fakeStore) CreatePending(_ context.Context, p mfa.Pending, d mfa.Digest
 
 	s.pending[d] = &p
 
+	if s.faults[pendingKeyedBySecret] {
+		var secretKey mfa.Digest
+
+		// The suite makes the secret of the pending sign-in psi-<n> from n.
+		copy(secretKey[:], "pending-secret-"+strings.TrimPrefix(p.ID, mfa.PendingIDPrefix))
+		s.pending[secretKey] = &p
+	}
+
 	return nil
 }
 
@@ -264,6 +282,12 @@ func (s *fakeStore) FailPending(ctx context.Context, d mfa.Digest, at time.Time)
 	}
 
 	if void(*row) {
+		if s.faults[failCountsVoid] {
+			row.Failures++
+
+			return row.Failures, mfa.ErrVoid
+		}
+
 		return 0, mfa.ErrVoid
 	}
 
@@ -434,9 +458,10 @@ func void(p mfa.Pending) bool {
 func (s *fakeStore) useApart(ctx context.Context, personID string, d mfa.Digest, e audit.Entry) (int, error) {
 	s.mu.Lock()
 	found := s.codes[personID][d]
+	next := s.checked()
 	s.mu.Unlock()
 
-	pause(ctx)
+	pause(ctx, next)
 
 	if !found {
 		return 0, mfa.ErrNotFound
@@ -464,9 +489,10 @@ func (s *fakeStore) failApart(ctx context.Context, d mfa.Digest, at time.Time) (
 		err = mfa.ErrVoid
 	}
 
+	next := s.checked()
 	s.mu.Unlock()
 
-	pause(ctx)
+	pause(ctx, next)
 
 	if err != nil {
 		return 0, err
@@ -505,9 +531,10 @@ func (s *fakeStore) completeApart(
 		p = *row
 	}
 
+	next := s.checked()
 	s.mu.Unlock()
 
-	pause(ctx)
+	pause(ctx, next)
 
 	if err != nil {
 		return mfa.Pending{}, err
@@ -555,13 +582,27 @@ func (s *fakeStore) checkSession(p mfa.Pending, c mfa.Completion) error {
 	return nil
 }
 
-// pause waits one millisecond, so that a second call can pass a check that
-// the first call passed.
-func pause(ctx context.Context) {
-	timer := time.NewTimer(time.Millisecond)
+// checked records the check of a racy call and returns a channel that closes
+// at the next check. The caller holds s.mu.
+func (s *fakeStore) checked() <-chan struct{} {
+	if s.nextCheck != nil {
+		close(s.nextCheck)
+	}
+
+	s.nextCheck = make(chan struct{})
+
+	return s.nextCheck
+}
+
+// pause waits until the next racy call has passed its check, so that each
+// call checks before the call before it writes. The last call of a race waits
+// for the limit of 100 milliseconds.
+func pause(ctx context.Context, next <-chan struct{}) {
+	timer := time.NewTimer(100 * time.Millisecond)
 	defer timer.Stop()
 
 	select {
+	case <-next:
 	case <-timer.C:
 	case <-ctx.Done():
 	}
