@@ -371,6 +371,12 @@ func (s *Store) finishSwap(
 		return err
 	}
 
+	// finishSwap runs only in a swap that replaces the access tables, so the
+	// recovery codes of the schema previous are removed here and nowhere else.
+	if err := appendClearedRecoveryCodes(ctx, tx, srv, live, previous); err != nil {
+		return err
+	}
+
 	// The restored access tables come from the backup. Apply again the
 	// revocations that ran in this stay in maintenance mode, so the swap does not
 	// bring back a session or a token that an operator ended.
@@ -520,7 +526,7 @@ func keepControlTables(ctx context.Context, tx pgx.Tx, srv serverAuditTx, live, 
 		return err
 	}
 
-	second, err := droppedSecondFactorRows(ctx, tx, live, previous)
+	attempts, err := droppedTOTPAttempts(ctx, tx, live, previous)
 	if err != nil {
 		return err
 	}
@@ -554,7 +560,7 @@ func keepControlTables(ctx context.Context, tx pgx.Tx, srv serverAuditTx, live, 
 		return err
 	}
 
-	return appendDroppedSecondFactorRows(ctx, srv, second)
+	return appendDroppedTOTPAttempts(ctx, srv, attempts)
 }
 
 // keepRecoveryCodes replaces the recovery codes of the schema staging with
@@ -580,14 +586,6 @@ func keepRecoveryCodes(ctx context.Context, tx pgx.Tx, live, staging string) err
 	return nil
 }
 
-// secondFactorDrops is what the swap does not keep of the second-factor rows:
-// the live TOTP attempts of a factor that the restored schema does not hold,
-// and the live recovery codes that the restored schema does not hold.
-type secondFactorDrops struct {
-	attempts backup.DroppedTOTPAttempts
-	codes    backup.ClearedRecoveryCodes
-}
-
 // stagedTOTPFactorOf returns the condition that a row t of mfa_totp_attempts
 // of the schema previous has its factor of the same person in the restored
 // schema live.
@@ -596,31 +594,38 @@ func stagedTOTPFactorOf(live string) string {
 		"WHERE f.id = t.totp_id AND f.person_id = t.person_id)"
 }
 
-// droppedSecondFactorRows counts the live rows that the copy of the control
-// tables drops, in tx, after the lock of the control tables and before the
-// copy replaces their rows: the copy removes them, so this read is the only
-// record of them. The recovery codes are not a control table: a swap that
-// replaces the access tables restores none, because a backup carries none,
-// and drops the codes of the schema previous with it. A swap that keeps the
-// access tables kept the live codes in the restored schema, so it drops none.
-func droppedSecondFactorRows(ctx context.Context, tx pgx.Tx, live, previous string) (secondFactorDrops, error) {
+// droppedTOTPAttempts counts the live TOTP attempts that the copy of the
+// control tables drops, in tx, after the lock of the control tables and before
+// the copy replaces their rows: the copy removes them, so this read is the
+// only record of them.
+func droppedTOTPAttempts(ctx context.Context, tx pgx.Tx, live, previous string) (backup.DroppedTOTPAttempts, error) {
 	attempts := "SELECT count(*) FROM " + pgIdent(previous) + ".mfa_totp_attempts t WHERE NOT " +
 		stagedTOTPFactorOf(live)
+
+	var dropped backup.DroppedTOTPAttempts
+
+	if err := tx.QueryRow(ctx, attempts).Scan(&dropped.Count); err != nil {
+		return backup.DroppedTOTPAttempts{}, fmt.Errorf("count dropped TOTP attempts: %w", err)
+	}
+
+	return dropped, nil
+}
+
+// removedRecoveryCodes counts the recovery codes of the schema previous that
+// the restored schema live does not hold, in tx. A backup carries no recovery
+// code, so a swap that replaces the access tables removes each live code.
+func removedRecoveryCodes(ctx context.Context, tx pgx.Tx, live, previous string) (backup.ClearedRecoveryCodes, error) {
 	codes := "SELECT count(*) FROM " + pgIdent(previous) + ".mfa_recovery_codes t WHERE NOT EXISTS " +
 		"(SELECT 1 FROM " + pgIdent(live) + ".mfa_recovery_codes m " +
 		"WHERE m.person_id = t.person_id AND m.digest = t.digest)"
 
-	var drops secondFactorDrops
+	var cleared backup.ClearedRecoveryCodes
 
-	if err := tx.QueryRow(ctx, attempts).Scan(&drops.attempts.Count); err != nil {
-		return secondFactorDrops{}, fmt.Errorf("count dropped TOTP attempts: %w", err)
+	if err := tx.QueryRow(ctx, codes).Scan(&cleared.Count); err != nil {
+		return backup.ClearedRecoveryCodes{}, fmt.Errorf("count removed recovery codes: %w", err)
 	}
 
-	if err := tx.QueryRow(ctx, codes).Scan(&drops.codes.Count); err != nil {
-		return secondFactorDrops{}, fmt.Errorf("count removed recovery codes: %w", err)
-	}
-
-	return drops, nil
+	return cleared, nil
 }
 
 // carryTOTPLocks copies the live lock state of the active TOTP factor of each
@@ -650,12 +655,12 @@ func carryTOTPLocks(ctx context.Context, tx pgx.Tx, live, previous string) error
 	return nil
 }
 
-// appendDroppedSecondFactorRows appends the audit entries of the second-factor
-// rows that the swap did not keep, in srv, the locked server audit transaction
-// of the swap. It writes no entry for a count of 0. The entries follow the
-// chain state that the swap kept.
-func appendDroppedSecondFactorRows(ctx context.Context, srv serverAuditTx, drops secondFactorDrops) error {
-	if drops.attempts.Empty() && drops.codes.Empty() {
+// appendDroppedTOTPAttempts appends the audit entry of the TOTP attempts that
+// the swap did not keep, in srv, the locked server audit transaction of the
+// swap. It writes no entry for a count of 0. The entry follows the chain state
+// that the swap kept.
+func appendDroppedTOTPAttempts(ctx context.Context, srv serverAuditTx, dropped backup.DroppedTOTPAttempts) error {
+	if dropped.Empty() {
 		return nil
 	}
 
@@ -664,18 +669,35 @@ func appendDroppedSecondFactorRows(ctx context.Context, srv serverAuditTx, drops
 		return err
 	}
 
-	at := codec.FromMillis(nowMs)
-
-	if !drops.attempts.Empty() {
-		if _, err := appendServerEntry(ctx, srv, drops.attempts.Entry(at)); err != nil {
-			return fmt.Errorf("append dropped TOTP attempts entry: %w", err)
-		}
+	if _, err := appendServerEntry(ctx, srv, dropped.Entry(codec.FromMillis(nowMs))); err != nil {
+		return fmt.Errorf("append dropped TOTP attempts entry: %w", err)
 	}
 
-	if !drops.codes.Empty() {
-		if _, err := appendServerEntry(ctx, srv, drops.codes.Entry(at)); err != nil {
-			return fmt.Errorf("append removed recovery codes entry: %w", err)
-		}
+	return nil
+}
+
+// appendClearedRecoveryCodes counts the recovery codes that a swap that
+// replaces the access tables removes, and appends one audit entry with the
+// count, in srv, the locked server audit transaction of the swap. It writes no
+// entry when no code is removed. Only the replace-access path calls it, so an
+// ordinary swap never counts or writes it.
+func appendClearedRecoveryCodes(ctx context.Context, tx pgx.Tx, srv serverAuditTx, live, previous string) error {
+	cleared, err := removedRecoveryCodes(ctx, tx, live, previous)
+	if err != nil {
+		return err
+	}
+
+	if cleared.Empty() {
+		return nil
+	}
+
+	nowMs, err := storeNow(ctx, srv.q)
+	if err != nil {
+		return err
+	}
+
+	if _, err := appendServerEntry(ctx, srv, cleared.Entry(codec.FromMillis(nowMs))); err != nil {
+		return fmt.Errorf("append removed recovery codes entry: %w", err)
 	}
 
 	return nil

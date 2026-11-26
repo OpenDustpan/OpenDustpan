@@ -82,6 +82,10 @@ func RunMFARestore(t *testing.T, newStore MFARestoreFactory) {
 			name: "a restore that keeps access keeps the live recovery codes and writes no entry of removed codes",
 			test: testRestoreKeepingAccessKeepsRecoveryCodes,
 		},
+		{
+			name: "a restore that replaces access and removes no recovery code writes no recovery-code entry",
+			test: testRestoreWithoutCodesWritesNoEntry,
+		},
 	}
 
 	for _, c := range cases {
@@ -388,6 +392,22 @@ func testRestoreKeepsUsedRecoveryCode(t *testing.T, s MFARestoreStore) {
 	if len(entries) != 1 || !strings.Contains(entries[0].Object, fmt.Sprintf("%d recovery codes", mfaCodes-1)) {
 		t.Fatalf("entries of the removal of the recovery codes = %+v, want one that names %d codes", entries,
 			mfaCodes-1)
+	}
+}
+
+func testRestoreWithoutCodesWritesNoEntry(t *testing.T, s MFARestoreStore) {
+	t.Helper()
+
+	c := newMFACase(t, s)
+	c.person()
+
+	// The person has no recovery code, so the restore removes none.
+	older := c.export()
+
+	c.restore(older)
+
+	if entries := c.entriesOf(backup.ActionClearedRecoveryCodes); len(entries) != 0 {
+		t.Fatalf("entries of the removal of the recovery codes = %+v, want none", entries)
 	}
 }
 

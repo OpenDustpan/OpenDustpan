@@ -209,19 +209,7 @@ func (s *Store) swapStaged(ctx context.Context, plan swapPlan) (backup.KeepAcces
 		return backup.KeepAccessResult{}, err
 	}
 
-	var after func(context.Context, *sql.Tx, int64) error
-
-	if plan.after != nil {
-		after = func(ctx context.Context, tx *sql.Tx, expired int64) error {
-			return plan.after(
-				ctx,
-				tx,
-				backup.KeepAccessResult{ExpiredUpdateLeases: expired},
-			)
-		}
-	}
-
-	expired, err := s.fenceStagedFile(ctx, work, s.path, keep, after)
+	expired, err := s.fenceStagedFile(ctx, work, s.path, keep, afterFenceHook(plan))
 	if err != nil {
 		return backup.KeepAccessResult{}, err
 	}
@@ -236,6 +224,26 @@ func (s *Store) swapStaged(ctx context.Context, plan swapPlan) (backup.KeepAcces
 	}
 
 	return backup.KeepAccessResult{ExpiredUpdateLeases: expired}, nil
+}
+
+// afterFenceHook returns the step that runs in the fence transaction after
+// the copy of the control tables. A swap that replaces the access tables
+// removes the live recovery codes, so only that swap counts them and writes
+// their audit entry. Then it runs plan.after, when set.
+func afterFenceHook(plan swapPlan) func(context.Context, *sql.Tx, int64) error {
+	return func(ctx context.Context, tx *sql.Tx, expired int64) error {
+		if !plan.keepAccess {
+			if clearErr := appendClearedRecoveryCodes(ctx, tx); clearErr != nil {
+				return clearErr
+			}
+		}
+
+		if plan.after == nil {
+			return nil
+		}
+
+		return plan.after(ctx, tx, backup.KeepAccessResult{ExpiredUpdateLeases: expired})
+	}
 }
 
 // keepOnWorkCopy makes the file that one swap attempt changes, keeps the live
@@ -916,7 +924,7 @@ func copyControlTables(ctx context.Context, tx *sql.Tx) error {
 		return err
 	}
 
-	second, err := droppedSecondFactorRows(ctx, tx)
+	attempts, err := droppedTOTPAttempts(ctx, tx)
 	if err != nil {
 		return err
 	}
@@ -935,40 +943,40 @@ func copyControlTables(ctx context.Context, tx *sql.Tx) error {
 		return err
 	}
 
-	return appendDroppedSecondFactorRows(ctx, tx, second)
+	return appendDroppedTOTPAttempts(ctx, tx, attempts)
 }
 
-// secondFactorDrops is what the swap does not keep of the second-factor rows:
-// the live TOTP attempts of a factor that the staged file does not hold, and
-// the live recovery codes that the staged file does not hold.
-type secondFactorDrops struct {
-	attempts backup.DroppedTOTPAttempts
-	codes    backup.ClearedRecoveryCodes
-}
-
-// droppedSecondFactorRows counts the live rows that the copy of the control
-// tables drops, in tx, which holds the live database attached as live. It
-// reads them before the copy: the copy drops them, so this read is the only
-// record of them. A swap that replaces the access tables drops each live
-// recovery code, because a backup carries none. A swap that keeps the access
-// tables kept the live codes in the staged file, so it drops none.
-func droppedSecondFactorRows(ctx context.Context, tx *sql.Tx) (secondFactorDrops, error) {
+// droppedTOTPAttempts counts the live TOTP attempts of a factor that the
+// staged file does not hold, in tx, which holds the live database attached as
+// live. It reads them before the copy: the copy drops them, so this read is
+// the only record of them.
+func droppedTOTPAttempts(ctx context.Context, tx *sql.Tx) (backup.DroppedTOTPAttempts, error) {
 	const attempts = `SELECT COUNT(*) FROM live.mfa_totp_attempts t WHERE NOT ` + stagedTOTPFactorOf
 
+	var dropped backup.DroppedTOTPAttempts
+
+	if err := tx.QueryRowContext(ctx, attempts).Scan(&dropped.Count); err != nil {
+		return backup.DroppedTOTPAttempts{}, fmt.Errorf("count dropped TOTP attempts: %w", err)
+	}
+
+	return dropped, nil
+}
+
+// removedRecoveryCodes counts the live recovery codes that the staged file
+// does not hold, in tx, which holds the live database attached as live. A
+// backup carries no recovery code, so a swap that replaces the access tables
+// removes each live code.
+func removedRecoveryCodes(ctx context.Context, tx *sql.Tx) (backup.ClearedRecoveryCodes, error) {
 	const codes = `SELECT COUNT(*) FROM live.mfa_recovery_codes t WHERE NOT EXISTS ` +
 		`(SELECT 1 FROM main.mfa_recovery_codes m WHERE m.person_id = t.person_id AND m.digest = t.digest)`
 
-	var drops secondFactorDrops
+	var cleared backup.ClearedRecoveryCodes
 
-	if err := tx.QueryRowContext(ctx, attempts).Scan(&drops.attempts.Count); err != nil {
-		return secondFactorDrops{}, fmt.Errorf("count dropped TOTP attempts: %w", err)
+	if err := tx.QueryRowContext(ctx, codes).Scan(&cleared.Count); err != nil {
+		return backup.ClearedRecoveryCodes{}, fmt.Errorf("count removed recovery codes: %w", err)
 	}
 
-	if err := tx.QueryRowContext(ctx, codes).Scan(&drops.codes.Count); err != nil {
-		return secondFactorDrops{}, fmt.Errorf("count removed recovery codes: %w", err)
-	}
-
-	return drops, nil
+	return cleared, nil
 }
 
 // carryTOTPLocks copies the live lock state of the active TOTP factor of each
@@ -997,12 +1005,11 @@ WHERE l.person_id = m.person_id AND l.pending = 0 AND m.pending = 0`
 	return nil
 }
 
-// appendDroppedSecondFactorRows appends the audit entries of the second-factor
-// rows that the copy did not keep, in tx, which holds the staged file. It
-// writes no entry for a count of 0. The entries follow the chain state that
-// the swap kept.
-func appendDroppedSecondFactorRows(ctx context.Context, tx *sql.Tx, drops secondFactorDrops) error {
-	if drops.attempts.Empty() && drops.codes.Empty() {
+// appendDroppedTOTPAttempts appends the audit entry of the TOTP attempts that
+// the copy did not keep, in tx, which holds the staged file. It writes no
+// entry for a count of 0. The entry follows the chain state that the swap kept.
+func appendDroppedTOTPAttempts(ctx context.Context, tx *sql.Tx, dropped backup.DroppedTOTPAttempts) error {
+	if dropped.Empty() {
 		return nil
 	}
 
@@ -1013,18 +1020,37 @@ func appendDroppedSecondFactorRows(ctx context.Context, tx *sql.Tx, drops second
 		return err
 	}
 
-	at := codec.FromMillis(nowMs)
-
-	if !drops.attempts.Empty() {
-		if _, err := appendAuditEntry(ctx, q, drops.attempts.Entry(at)); err != nil {
-			return fmt.Errorf("append dropped TOTP attempts entry: %w", err)
-		}
+	if _, err := appendAuditEntry(ctx, q, dropped.Entry(codec.FromMillis(nowMs))); err != nil {
+		return fmt.Errorf("append dropped TOTP attempts entry: %w", err)
 	}
 
-	if !drops.codes.Empty() {
-		if _, err := appendAuditEntry(ctx, q, drops.codes.Entry(at)); err != nil {
-			return fmt.Errorf("append removed recovery codes entry: %w", err)
-		}
+	return nil
+}
+
+// appendClearedRecoveryCodes counts the recovery codes that a swap that
+// replaces the access tables removes, and appends one audit entry with the
+// count, in tx, which holds the staged file and the live database. It writes
+// no entry when no code is removed. Only the replace-access path calls it, so
+// an ordinary swap never counts or writes it.
+func appendClearedRecoveryCodes(ctx context.Context, tx *sql.Tx) error {
+	cleared, err := removedRecoveryCodes(ctx, tx)
+	if err != nil {
+		return err
+	}
+
+	if cleared.Empty() {
+		return nil
+	}
+
+	q := db.New(tx)
+
+	nowMs, err := storeNow(ctx, q)
+	if err != nil {
+		return err
+	}
+
+	if _, err := appendAuditEntry(ctx, q, cleared.Entry(codec.FromMillis(nowMs))); err != nil {
+		return fmt.Errorf("append removed recovery codes entry: %w", err)
 	}
 
 	return nil
