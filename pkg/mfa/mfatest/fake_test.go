@@ -2,7 +2,6 @@ package mfatest_test
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"sync"
 	"time"
@@ -229,9 +228,13 @@ func (s *fakeStore) PendingByDigest(_ context.Context, d mfa.Digest, at time.Tim
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	row, err := s.live(d, at)
-	if err != nil {
-		return mfa.Pending{}, err
+	row, ok := s.live(d, at)
+	if !ok {
+		return mfa.Pending{}, mfa.ErrNotFound
+	}
+
+	if void(*row) {
+		return mfa.Pending{}, mfa.ErrVoid
 	}
 
 	return *row, nil
@@ -245,9 +248,13 @@ func (s *fakeStore) FailPending(ctx context.Context, d mfa.Digest, at time.Time)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	row, err := s.live(d, at)
-	if err != nil {
-		return 0, err
+	row, ok := s.live(d, at)
+	if !ok {
+		return 0, mfa.ErrNotFound
+	}
+
+	if void(*row) {
+		return 0, mfa.ErrVoid
 	}
 
 	row.Failures++
@@ -269,9 +276,13 @@ func (s *fakeStore) CompletePending(
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	row, err := s.live(d, at)
-	if err != nil && (!errors.Is(err, mfa.ErrVoid) || !s.faults[completeVoid]) {
-		return mfa.Pending{}, err
+	row, ok := s.live(d, at)
+	if !ok {
+		return mfa.Pending{}, mfa.ErrNotFound
+	}
+
+	if void(*row) && !s.faults[completeVoid] {
+		return mfa.Pending{}, mfa.ErrVoid
 	}
 
 	p := *row
@@ -383,19 +394,21 @@ func (s *fakeStore) checkEntry(e audit.Entry) error {
 	return nil
 }
 
-// live returns the pending sign-in d, with the errors of PendingByDigest.
-// The caller holds the lock. A void sign-in comes back with ErrVoid.
-func (s *fakeStore) live(d mfa.Digest, at time.Time) (*mfa.Pending, error) {
-	row := s.pending[d]
-	if row == nil || (!s.faults[pendingNeverExpires] && !at.Before(row.ExpiresAt)) {
-		return nil, mfa.ErrNotFound
+// live returns the pending sign-in d and true, or false when the store has
+// no pending sign-in d or it expired. A void sign-in comes back with true:
+// the caller checks it with void. The caller holds the lock.
+func (s *fakeStore) live(d mfa.Digest, at time.Time) (*mfa.Pending, bool) {
+	row, ok := s.pending[d]
+	if !ok || row == nil || (!s.faults[pendingNeverExpires] && !at.Before(row.ExpiresAt)) {
+		return nil, false
 	}
 
-	if row.Failures >= mfa.PendingMaxFailures {
-		return row, mfa.ErrVoid
-	}
+	return row, true
+}
 
-	return row, nil
+// void reports whether the pending sign-in has too many failures.
+func void(p mfa.Pending) bool {
+	return p.Failures >= mfa.PendingMaxFailures
 }
 
 // useApart is a use of a code that checks in one critical section and writes
@@ -424,7 +437,15 @@ func (s *fakeStore) useApart(ctx context.Context, personID string, d mfa.Digest,
 // another: many calls pass the check.
 func (s *fakeStore) failApart(ctx context.Context, d mfa.Digest, at time.Time) (int, error) {
 	s.mu.Lock()
-	_, err := s.live(d, at)
+
+	var err error
+
+	if row, ok := s.live(d, at); !ok {
+		err = mfa.ErrNotFound
+	} else if void(*row) {
+		err = mfa.ErrVoid
+	}
+
 	s.mu.Unlock()
 
 	pause(ctx)
@@ -436,9 +457,14 @@ func (s *fakeStore) failApart(ctx context.Context, d mfa.Digest, at time.Time) (
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.pending[d].Failures++
+	row, ok := s.pending[d]
+	if !ok || row == nil {
+		return 0, mfa.ErrNotFound
+	}
 
-	return s.pending[d].Failures, nil
+	row.Failures++
+
+	return row.Failures, nil
 }
 
 // checkSession returns the error of a session that CreateSession refuses.

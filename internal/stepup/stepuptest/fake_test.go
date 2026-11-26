@@ -166,8 +166,8 @@ func (s *fakeStore) TOTP(_ context.Context, personID string) (stepup.TOTP, error
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	f := s.active(personID)
-	if f == nil {
+	f, ok := s.active(personID)
+	if !ok {
 		return stepup.TOTP{}, stepup.ErrNotFound
 	}
 
@@ -188,8 +188,8 @@ func (s *fakeStore) BeginTOTPAttempt(
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	f := s.active(personID)
-	if f == nil {
+	f, ok := s.active(personID)
+	if !ok {
 		return stepup.Attempt{}, stepup.ErrNotFound
 	}
 
@@ -225,14 +225,19 @@ func (s *fakeStore) AcceptStep(ctx context.Context, a stepup.Attempt, step int64
 		row.consumed = true
 	}
 
-	return s.setStep(s.factors[a.TOTPID], step)
+	f, ok := s.factors[a.TOTPID]
+	if !ok || f == nil {
+		return stepup.ErrNotFound
+	}
+
+	return s.setStep(f, step)
 }
 
 func (s *fakeStore) AcceptSignInStep(ctx context.Context, personID, id string, step int64) error {
 	if s.faults[signInRacy] {
 		s.mu.Lock()
-		f := s.active(personID)
-		stale := f != nil && f.ID == id && step > f.LastStep
+		f, ok := s.active(personID)
+		stale := ok && f.ID == id && step > f.LastStep
 		s.mu.Unlock()
 
 		pause(ctx)
@@ -241,7 +246,12 @@ func (s *fakeStore) AcceptSignInStep(ctx context.Context, personID, id string, s
 			s.mu.Lock()
 			defer s.mu.Unlock()
 
-			s.factors[id].LastStep = step
+			stored, found := s.factors[id]
+			if !found || stored == nil {
+				return stepup.ErrNotFound
+			}
+
+			stored.LastStep = step
 
 			return nil
 		}
@@ -250,8 +260,8 @@ func (s *fakeStore) AcceptSignInStep(ctx context.Context, personID, id string, s
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	f := s.active(personID)
-	if f == nil || f.ID != id {
+	f, ok := s.active(personID)
+	if !ok || f.ID != id {
 		return stepup.ErrNotFound
 	}
 
@@ -285,16 +295,16 @@ func (s *fakeStore) ResetTOTP(_ context.Context, personID string, e audit.Entry)
 	return nil
 }
 
-// active returns the active factor of the person, or nil. The caller holds
-// the lock.
-func (s *fakeStore) active(personID string) *stepup.TOTP {
+// active returns the active factor of the person and true, or false when the
+// person has no active factor. The caller holds the lock.
+func (s *fakeStore) active(personID string) (*stepup.TOTP, bool) {
 	for _, f := range s.factors {
-		if f.PersonID == personID && !f.Pending {
-			return f
+		if f != nil && f.PersonID == personID && !f.Pending {
+			return f, true
 		}
 	}
 
-	return nil
+	return nil, false
 }
 
 // deleteFactor deletes the factor id and its reservations. The caller holds
@@ -374,11 +384,11 @@ func (s *fakeStore) beginApart(
 	ctx context.Context, personID string, at time.Time, e, lockout audit.Entry,
 ) (stepup.Attempt, error) {
 	s.mu.Lock()
-	f := s.active(personID)
+	f, ok := s.active(personID)
 
 	var err error
 
-	if f == nil {
+	if !ok {
 		err = stepup.ErrNotFound
 	} else if err = s.refusal(f, at); err != nil {
 		s.log = append(s.log, e)
@@ -395,7 +405,12 @@ func (s *fakeStore) beginApart(
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	return s.count(s.active(personID), at, e, lockout), nil
+	f, ok = s.active(personID)
+	if !ok {
+		return stepup.Attempt{}, stepup.ErrNotFound
+	}
+
+	return s.count(f, at, e, lockout), nil
 }
 
 // reservation returns the record of the reservation a, with the errors of
@@ -457,8 +472,15 @@ func (s *fakeStore) acceptApart(ctx context.Context, a stepup.Attempt, step int6
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.attempts[a.ID].consumed = true
-	s.factors[a.TOTPID].LastStep = max(s.factors[a.TOTPID].LastStep, step)
+	row, ok := s.attempts[a.ID]
+	f, found := s.factors[a.TOTPID]
+
+	if !ok || row == nil || !found || f == nil {
+		return stepup.ErrNotFound
+	}
+
+	row.consumed = true
+	f.LastStep = max(f.LastStep, step)
 
 	return nil
 }
