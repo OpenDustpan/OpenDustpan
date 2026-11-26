@@ -16,7 +16,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob/fs"
 	"opendustpan.org/opendustpan/pkg/dustpan"
-	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -319,7 +318,7 @@ func seedTempAdmin(t *testing.T, st *sqlite.Store, base time.Time, now func() ti
 
 	tokens, err := accesstoken.NewService(accesstoken.Config{
 		Makers: nil,
-		Store:  st, Principals: st, TempAdmins: st, Freshness: nil, Authorizer: nil,
+		Store:  st, Principals: st, Audit: st, TempAdmins: st, Guard: noFreshStepGuard(t), Authorizer: nil,
 		Reach: access.ReachConfig{
 			Grants:      nil,
 			Roles:       nil,
@@ -331,7 +330,6 @@ func seedTempAdmin(t *testing.T, st *sqlite.Store, base time.Time, now func() ti
 		},
 		Logger: nil,
 		Now:    now, NewID: nil,
-		Guard: freshstep.Guard{},
 	})
 	if err != nil {
 		t.Fatalf("access token service: %v", err)

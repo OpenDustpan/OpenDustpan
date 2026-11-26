@@ -20,7 +20,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/dustpan"
-	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/installation"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -241,14 +240,14 @@ func checkHostToken(ctx context.Context, t *testing.T, st *sqlite.Store, token, 
 			Settings:    access.FixedSettings(true),
 		},
 		Store:      st,
+		Audit:      st,
 		Principals: st,
 		TempAdmins: st,
-		Freshness:  nil,
+		Guard:      noFreshStepGuard(t),
 		Authorizer: nil,
 		Logger:     nil,
 		Now:        nil,
 		NewID:      nil,
-		Guard:      freshstep.Guard{},
 	})
 	if err != nil {
 		t.Fatalf("access token service: %v", err)
@@ -373,14 +372,14 @@ func TestHostWorksWhileBreakGlassDisableIsRefused(t *testing.T) {
 			Settings:    access.FixedSettings(true),
 		},
 		Store:      st,
+		Audit:      st,
 		Principals: st,
 		TempAdmins: st,
-		Freshness:  nil,
+		Guard:      noFreshStepGuard(t),
 		Authorizer: nil,
 		Logger:     nil,
 		Now:        nil,
 		NewID:      nil,
-		Guard:      freshstep.Guard{},
 	})
 	if err != nil {
 		st.close()
@@ -425,14 +424,14 @@ func TestHostWorksWhileBreakGlassDisableIsRefused(t *testing.T) {
 			Settings:    access.FixedSettings(true),
 		},
 		Store:      checkSt,
+		Audit:      checkSt,
 		Principals: checkSt,
 		TempAdmins: checkSt,
-		Freshness:  nil,
+		Guard:      noFreshStepGuard(t),
 		Authorizer: nil,
 		Logger:     nil,
 		Now:        nil,
 		NewID:      nil,
-		Guard:      freshstep.Guard{},
 	})
 	if err != nil {
 		t.Fatalf("access token service: %v", err)
@@ -541,14 +540,14 @@ func setHostMaxLifetime(ctx context.Context, t *testing.T, db string, capped tim
 			Settings:    access.FixedSettings(true),
 		},
 		Store:      st,
+		Audit:      st,
 		Principals: st,
 		TempAdmins: st,
-		Freshness:  nil,
+		Guard:      noFreshStepGuard(t),
 		Authorizer: nil,
 		Logger:     nil,
 		Now:        nil,
 		NewID:      nil,
-		Guard:      freshstep.Guard{},
 	})
 	if err != nil {
 		t.Fatalf("access token service: %v", err)
@@ -814,14 +813,14 @@ func requireHostRetry(ctx context.Context, t *testing.T, st store) {
 			Settings:    access.FixedSettings(true),
 		},
 		Store:      st,
+		Audit:      st,
 		Principals: st,
 		TempAdmins: st,
-		Freshness:  nil,
+		Guard:      noFreshStepGuard(t),
 		Authorizer: nil,
 		Logger:     nil,
 		Now:        nil,
 		NewID:      nil,
-		Guard:      freshstep.Guard{},
 	})
 	if err != nil {
 		t.Fatalf("access token service: %v", err)

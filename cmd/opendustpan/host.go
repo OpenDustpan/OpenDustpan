@@ -42,7 +42,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/dustpan"
-	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/setting"
 	"opendustpan.org/opendustpan/pkg/tempadmin"
@@ -93,6 +92,50 @@ const (
 // when the sweep of ended temporary administrators does not end every record.
 const hostSweepNote = "some ended temporary administrators did not expire: " +
 	"run the command again, then check the server log"
+
+// hostTokenService returns the access token service of the host command. Its
+// fresh step guard is the guard of the server, so the setting freshAuthEnabled
+// decides the step for a token change of the host command too. Its reach
+// config has no store of grants: a host command makes a token and reads no
+// reach. It holds the settings reader, as each reach config does.
+func hostTokenService(st store) (*accesstoken.Service, error) {
+	fresh, err := dustpan.FreshGuard(st.builtin())
+	if err != nil {
+		return nil, fmt.Errorf("fresh step guard: %w", err)
+	}
+
+	settings, err := hostSettings(st)
+	if err != nil {
+		return nil, err
+	}
+
+	tokens, err := accesstoken.NewService(accesstoken.Config{
+		Makers: nil,
+		Reach: access.ReachConfig{
+			Grants:      nil,
+			Roles:       nil,
+			Callers:     nil,
+			Principals:  nil,
+			Collections: nil,
+			Units:       nil,
+			Settings:    settings,
+		},
+		Store:      st,
+		Principals: st,
+		Audit:      st,
+		TempAdmins: st,
+		Guard:      fresh,
+		Authorizer: nil,
+		Logger:     nil,
+		Now:        nil,
+		NewID:      nil,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("access token service: %w", err)
+	}
+
+	return tokens, nil
+}
 
 // hostReviewNote is the line that the host command writes to standard error
 // after a create: no store keeps break-glass reviews yet, so no review opens
@@ -466,43 +509,6 @@ func hostSettings(st store) (*setting.Service, error) {
 	}
 
 	return setting.NewService(builtin.SettingStore(), registry, nil, nil, nil), nil
-}
-
-// hostTokenService returns the access token service of a host command. Its
-// reach config has no store of grants: a host command makes a token and reads
-// no reach. It holds the settings reader, as each reach config does.
-func hostTokenService(st store) (*accesstoken.Service, error) {
-	settings, err := hostSettings(st)
-	if err != nil {
-		return nil, err
-	}
-
-	tokens, err := accesstoken.NewService(accesstoken.Config{
-		Makers: nil,
-		Reach: access.ReachConfig{
-			Grants:      nil,
-			Roles:       nil,
-			Callers:     nil,
-			Principals:  nil,
-			Collections: nil,
-			Units:       nil,
-			Settings:    settings,
-		},
-		Store:      st,
-		Principals: st,
-		TempAdmins: st,
-		Freshness:  nil,
-		Authorizer: nil,
-		Logger:     nil,
-		Now:        nil,
-		NewID:      nil,
-		Guard:      freshstep.Guard{},
-	})
-	if err != nil {
-		return nil, fmt.Errorf("access token service: %w", err)
-	}
-
-	return tokens, nil
 }
 
 // personExists returns the refusal of a person name that a principal
