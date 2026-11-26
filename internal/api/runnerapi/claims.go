@@ -4,14 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"strings"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
-	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/workspace"
@@ -113,22 +111,16 @@ type claimRegisterRequest struct {
 
 // claimResponse is one claim in an answer.
 type claimResponse struct {
-	ID          string   `json:"id"`
-	WorkspaceID string   `json:"workspaceID"`
-	Base        string   `json:"base"`
-	Addresses   []string `json:"addresses"`
-	Principal   string   `json:"principal"`
-	JobID       string   `json:"jobID,omitempty"`
-	Trigger     string   `json:"trigger,omitempty"`
-	State       string   `json:"state"`
-	// Blocker is the accepted claim that refused this one, for a refused
-	// claim only.
-	Blocker string `json:"blockerID,omitempty"`
-	// Overlap is the resource address that the blocker and this claim name,
-	// for a refused claim only.
-	Overlap   string     `json:"overlapAddress,omitempty"`
-	StartedAt time.Time  `json:"startedAt"`
-	EndedAt   *time.Time `json:"endedAt,omitempty"`
+	ID          string     `json:"id"`
+	WorkspaceID string     `json:"workspaceID"`
+	Base        string     `json:"base"`
+	Addresses   []string   `json:"addresses"`
+	Principal   string     `json:"principal"`
+	JobID       string     `json:"jobID,omitempty"`
+	Trigger     string     `json:"trigger,omitempty"`
+	State       string     `json:"state"`
+	StartedAt   time.Time  `json:"startedAt"`
+	EndedAt     *time.Time `json:"endedAt,omitempty"`
 	// LeaseEndsAt is when the lease of a claim with no job ends. A claim of a
 	// job has none.
 	LeaseEndsAt *time.Time `json:"leaseEndsAt,omitempty"`
@@ -205,14 +197,6 @@ func (h *Handler) registerClaim(w http.ResponseWriter, r *http.Request, c *call)
 		Audit:       h.claimEntry(r, fence.Namespace, caller.principal, unit),
 	}, fence)
 	if err != nil {
-		// A refused claim of a runner job ends that job: the job read shows
-		// blocked with the blocking claim. The refusal is answered even when
-		// the job read or write fails.
-		if overlap, ok := errors.AsType[*workspace.OverlapError](err); ok &&
-			overlap.Refused.State == workspace.ClaimRefused {
-			h.blockJob(ctx, job.ID(req.JobID), overlap, fence)
-		}
-
 		h.writeError(ctx, w, err)
 
 		return
@@ -341,33 +325,6 @@ func (h *Handler) listClaims(w http.ResponseWriter, r *http.Request, _ *call) {
 	claims, err := h.claims.List(ctx, wsID)
 	if err != nil {
 		h.writeError(ctx, w, err)
-
-		return
-	}
-
-	// A refused claim is the record of a job. A caller that may read the
-	// workspace but may not read its jobs learns neither the blocking claim
-	// nor its address: the list answers as a workspace that does not exist,
-	// as a refused action does elsewhere on this route.
-	for i := range claims {
-		if claims[i].State != workspace.ClaimRefused {
-			continue
-		}
-
-		authErr := h.authorizer.Authorize(ctx, caller.principal, identity.ActionJobRead, target.unit)
-		if authErr == nil {
-			break
-		}
-
-		if !errors.Is(authErr, identity.ErrDenied) {
-			h.writeError(ctx, w, fmt.Errorf("authorize %s: %w", identity.ActionJobRead, authErr))
-
-			return
-		}
-
-		h.writeError(ctx, w, fmt.Errorf(
-			"%w: the caller lacks %s on the workspace", workspace.ErrClaimNotFound, identity.ActionJobRead,
-		))
 
 		return
 	}
@@ -569,8 +526,6 @@ func newClaimResponse(claim workspace.Claim) claimResponse {
 		JobID:       claim.JobID,
 		Trigger:     claim.Trigger,
 		State:       string(claim.State),
-		Blocker:     claim.BlockerID,
-		Overlap:     claim.OverlapAddress,
 		StartedAt:   claim.StartedAt,
 		EndedAt:     nil,
 		LeaseEndsAt: nil,
@@ -596,35 +551,6 @@ func newClaimResponse(claim workspace.Claim) claimResponse {
 	}
 
 	return out
-}
-
-// blockJob moves the job of a refused claim to blocked, with the blocking
-// claim and the overlapping address. A job read or write error leaves the
-// refusal as it is: the caller still learns the refusal. A claim of the local
-// wrapper has no job, so nothing is blocked. A handler with no job blocker
-// logs that it left the job as it is.
-func (h *Handler) blockJob(
-	ctx context.Context, id job.ID, overlap *workspace.OverlapError, fence namespace.Fence,
-) {
-	if id == "" {
-		return
-	}
-
-	// Defense in depth: the server does not start with claims and a claimer
-	// that cannot block. This check stays so that a handler built another way
-	// records the skip instead of a silent return.
-	if h.jobBlocker == nil {
-		h.logger.WarnContext(ctx, "the server has no job blocker, so the job of a refused claim is not blocked",
-			slog.String("job", string(id)), slog.String("blocker", overlap.Blocker))
-
-		return
-	}
-
-	err := h.jobBlocker.Block(ctx, id, overlap.Blocker, overlap.Address, fence)
-	if err != nil {
-		h.logger.WarnContext(ctx, "block the job of a refused claim",
-			slog.String("job", string(id)), slog.String("error", err.Error()))
-	}
 }
 
 // claimEntry returns the audit entry of an accepted claim: who registered it

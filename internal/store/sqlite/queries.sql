@@ -3515,14 +3515,13 @@ UPDATE workspace_claims SET state = 'ended', ended_at_ms = ? WHERE id = ? AND st
 -- claim lock of the workspace, and the unique key refuses a repeat.
 INSERT INTO workspace_claims (
     id, workspace_id, seq, base, addresses, principal, job_id, trigger_name, state, started_at_ms, ended_at_ms,
-    lease_ends_at_ms, blocker_id, overlap_address
+    lease_ends_at_ms
 )
 VALUES (
     sqlc.arg(id), sqlc.arg(workspace_id),
     (SELECT COALESCE(MAX(c.seq), 0) + 1 FROM workspace_claims AS c WHERE c.workspace_id = sqlc.arg(workspace_id)),
     sqlc.arg(base), sqlc.arg(addresses), sqlc.arg(principal), sqlc.arg(job_id), sqlc.arg(trigger_name),
-    sqlc.arg(state), sqlc.arg(started_at_ms), 0, sqlc.arg(lease_ends_at_ms), sqlc.arg(blocker_id),
-    sqlc.arg(overlap_address)
+    'accepted', sqlc.arg(started_at_ms), 0, sqlc.arg(lease_ends_at_ms)
 );
 
 -- name: InsertWorkspaceClaimTouch :exec
@@ -3563,7 +3562,7 @@ SELECT version_id, addresses FROM workspace_claim_touches WHERE workspace_id = ?
 
 -- name: ListWorkspaceClaims :many
 SELECT id, workspace_id, base, addresses, principal, job_id, trigger_name, state, started_at_ms, ended_at_ms,
-       lease_ends_at_ms, renewed_at_ms, blocker_id, overlap_address
+       lease_ends_at_ms, renewed_at_ms
 FROM workspace_claims WHERE workspace_id = ? ORDER BY seq;
 
 -- name: LockWorkspaceForClaims :one
@@ -3578,7 +3577,7 @@ UPDATE workspace_claims SET lease_ends_at_ms = sqlc.arg(lease_ends_at_ms), renew
 WHERE id = sqlc.arg(id) AND workspace_id = sqlc.arg(workspace_id) AND principal = sqlc.arg(principal)
   AND state = 'accepted' AND lease_ends_at_ms > sqlc.arg(now_ms)
 RETURNING id, workspace_id, base, addresses, principal, job_id, trigger_name, state, started_at_ms, ended_at_ms,
-          lease_ends_at_ms, renewed_at_ms, blocker_id, overlap_address;
+          lease_ends_at_ms, renewed_at_ms;
 
 -- name: AdvanceWorkspaceBlameCursor :execrows
 -- Moves the blame cursor of a workspace up to an ordinal. It changes nothing,
@@ -4262,12 +4261,14 @@ WHERE n.name = sqlc.arg(namespace) AND j.idempotency_key = sqlc.arg(idempotency_
 
 -- name: UpdateJob :execrows
 -- It changes no row when the stored version is not the one that the caller
--- read.
+-- read. The query never sets or changes a key: only an update that carries
+-- the clear signal clears the stored key.
 UPDATE jobs
 SET state = sqlc.arg(state), wait = sqlc.arg(wait), current_phase = sqlc.arg(current_phase),
     current_changes = sqlc.arg(current_changes), current_operation = sqlc.arg(current_operation),
     version = sqlc.arg(version), body = sqlc.arg(body), updated_at_ms = sqlc.arg(updated_at_ms),
-    state_changed_at_ms = sqlc.arg(state_changed_at_ms)
+    state_changed_at_ms = sqlc.arg(state_changed_at_ms),
+    idempotency_key = CASE WHEN CAST(sqlc.arg(clear_key) AS BOOLEAN) THEN '' ELSE idempotency_key END
 WHERE id = sqlc.arg(id) AND version = sqlc.arg(prev_version);
 
 -- name: CountOpenJobsOfUnit :one

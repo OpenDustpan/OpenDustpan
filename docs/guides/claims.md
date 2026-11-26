@@ -114,16 +114,12 @@ job ID, start time, end time, lease end and renewal time, oldest first:
 }
 ```
 
-A refused claim also holds `blockerID`, the ID of the accepted claim that blocks
-it, and `overlapAddress`, the address that both claims hold. See [Refused apply
-claims and blocked jobs](refused-claims.md).
-
 ## Refusals
 
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
 | Claim base is touched by a later version on an address of the claim. | Server answers 422 with the touching version and names the current state version. Plan again from the current state version, then register a new claim. | `tofu plan` |
-| Claim overlaps an accepted claim. | Server answers 409 with the blocking claim ID and the overlapping address, stores a claim in state `refused`, and moves the job to state `blocked`. A blocked job cannot register again. After the blocking claim ends, start a new plan job, then register a new claim. See [Refused apply claims and blocked jobs](refused-claims.md). | `GET /runner/v1/workspaces/{id}/claims` |
+| Claim overlaps an accepted claim. | Server answers 409 with the blocking claim ID and stores no claim. Wait for the blocking claim to end, plan again, then register a new claim. | `GET /runner/v1/workspaces/{id}/claims` |
 | Claim holds a replace action. | Server answers 409 with the code `claim.closure-unproven` and stores no claim. The closure test is not built yet, and a closure that the server cannot prove is a conflict. Wait for the accepted claims to end, then register again. | `GET /runner/v1/workspaces/{id}/claims` |
 | Principal lacks unit:claim-register on the workspace, or unit:read for the list. | Server answers 404, as for a workspace that does not exist: a 403 would tell a caller that the workspace exists. Check the workspace ID, ask a namespace administrator for the grant, then register again. | `GET /api/server/principals/{}/grants` |
 | Claim holds an empty resource set. | Server answers 422 and changes nothing. Plan with at least one non-replace resource change, then register again. | `tofu plan` |

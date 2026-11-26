@@ -326,8 +326,8 @@ func TestClaimOverlapRefused(t *testing.T) {
 		t.Fatalf("blocker = %q, want %q", overlap.Blocker, first.ID)
 	}
 
-	if got := f.list(t, r); len(got) != 2 || got[1].State != workspace.ClaimRefused {
-		t.Fatalf("list = %v, want the accepted claim and the refused claim", got)
+	if got := f.list(t, r); len(got) != 1 {
+		t.Fatalf("list holds %d claims, want 1", len(got))
 	}
 }
 

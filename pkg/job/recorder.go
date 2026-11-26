@@ -21,17 +21,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/secret"
 )
 
-// ErrApplyClaimRequired reports an apply write without an accepted claim of
-// its job. The server answers 409 with the claim-required code.
-var ErrApplyClaimRequired = errors.New("the job holds no accepted claim for the apply")
-
-// ApplyClaimGate checks that the job of a phase claim may run its apply
-// phase. It returns nil when the tool needs no claim or the job holds an
-// accepted claim with a live lease, and ErrApplyClaimRequired otherwise.
-type ApplyClaimGate interface {
-	ApplyClaimHeld(ctx context.Context, c PhaseClaim) error
-}
-
 // RecorderConfig holds the dependencies of a DurableRecorder. Every field is
 // required but Now.
 type RecorderConfig struct {
@@ -48,9 +37,6 @@ type RecorderConfig struct {
 	// Retention gives the end of the retention period of each new plan and log
 	// version.
 	Retention history.RetentionSettings
-	// ApplyGate checks that an apply phase holds an accepted claim. It is
-	// required.
-	ApplyGate ApplyClaimGate
 	// Now is the time source. The default is time.Now.
 	Now func() time.Time
 	// Log receives the warnings of the recorder. It is required.
@@ -74,32 +60,8 @@ type DurableRecorder struct {
 	sealer     secret.ItemSealer
 	namespaces NamespaceReader
 	retention  history.RetentionSettings
-	applyGate  ApplyClaimGate
 	now        func() time.Time
 	log        *slog.Logger
-}
-
-// requireApplyClaim denies an apply write without an accepted claim. It
-// returns nil for any other phase kind. The gate decides by tool: a Pulumi
-// job needs no workspace claim. A nil gate allows: NewRecorder refuses a nil
-// gate, so production always has one; direct construction in older tests has
-// none and keeps its behavior.
-//
-// Defense in depth: the session layer in internal/api/runnerapi denies the
-// apply start without an accepted claim too. This guard does not rely on it:
-// it denies the record of the apply even when the session layer is removed.
-func requireApplyClaim(
-	ctx context.Context, gate ApplyClaimGate, pc PhaseClaim, kind PhaseKind,
-) error {
-	if kind != PhaseApply {
-		return nil
-	}
-
-	if gate == nil {
-		return nil
-	}
-
-	return gate.ApplyClaimHeld(ctx, pc)
 }
 
 var _ Recorder = (*DurableRecorder)(nil)
@@ -117,8 +79,6 @@ func NewRecorder(cfg RecorderConfig) (*DurableRecorder, error) {
 		return nil, fmt.Errorf("%w: item sealer", ErrInvalid)
 	case cfg.Namespaces == nil:
 		return nil, fmt.Errorf("%w: namespace reader", ErrInvalid)
-	case cfg.ApplyGate == nil:
-		return nil, fmt.Errorf("%w: apply claim gate", ErrInvalid)
 	case cfg.Log == nil:
 		return nil, fmt.Errorf("%w: logger", ErrInvalid)
 	}
@@ -134,7 +94,7 @@ func NewRecorder(cfg RecorderConfig) (*DurableRecorder, error) {
 
 	return &DurableRecorder{
 		store: cfg.Store, jobs: cfg.Jobs, blobs: cfg.Blobs, sealer: cfg.Sealer, namespaces: cfg.Namespaces,
-		retention: cfg.Retention, applyGate: cfg.ApplyGate, now: now, log: cfg.Log,
+		retention: cfg.Retention, now: now, log: cfg.Log,
 	}, nil
 }
 
@@ -148,15 +108,6 @@ func (r *DurableRecorder) Retention() history.RetentionSettings {
 func (r *DurableRecorder) BeginStep(ctx context.Context, c PhaseClaim, name string) error {
 	if err := checkStepName(name); err != nil {
 		return err
-	}
-
-	kind, err := r.kindOf(ctx, c)
-	if err != nil {
-		return err
-	}
-
-	if gateErr := requireApplyClaim(ctx, r.applyGate, c, kind); gateErr != nil {
-		return gateErr
 	}
 
 	return r.store.BeginStep(ctx, c, name)
@@ -451,10 +402,7 @@ type chunkAppend struct {
 }
 
 // storeLogChunk stores the chunk a. The reserve checks a.caps in its
-// transaction. It serves AppendLog and AppendLogCapped: the apply claim check
-// of both lives here, so that neither can skip it. The check runs after the
-// job read, so a chunk that the recorder cannot read or a job that it cannot
-// find returns its own error with no extra read.
+// transaction.
 func (r *DurableRecorder) storeLogChunk(ctx context.Context, c PhaseClaim, a *chunkAppend) error {
 	step, seq := a.step, a.seq
 
@@ -472,16 +420,6 @@ func (r *DurableRecorder) storeLogChunk(ctx context.Context, c PhaseClaim, a *ch
 	j, err := r.jobOf(ctx, c)
 	if err != nil {
 		return err
-	}
-
-	var kind PhaseKind
-
-	if c.Phase >= 0 && c.Phase < len(j.Phases) {
-		kind = j.Phases[c.Phase].Kind
-	}
-
-	if gateErr := requireApplyClaim(ctx, r.applyGate, c, kind); gateErr != nil {
-		return gateErr
 	}
 
 	newLog, err := r.newLogVersion(&j, c, step, seq)
@@ -573,20 +511,10 @@ func deliveryEntry(j *Job, unit identity.Object, d *DeliveryResult, c PhaseClaim
 }
 
 // finishStep ends the step of rec. With want, it compares the log before the
-// write of the store. It serves EndStep and EndStepChecked: the apply claim
-// check of both lives here, so that neither can skip it.
+// write of the store.
 func (r *DurableRecorder) finishStep(ctx context.Context, c PhaseClaim, rec StepRecord, want *LogExpectation) error {
 	if err := checkStepName(rec.Name); err != nil {
 		return err
-	}
-
-	kind, err := r.kindOf(ctx, c)
-	if err != nil {
-		return err
-	}
-
-	if gateErr := requireApplyClaim(ctx, r.applyGate, c, kind); gateErr != nil {
-		return gateErr
 	}
 
 	if rec.Token != c.Claim.Token {
@@ -714,21 +642,6 @@ func (r *DurableRecorder) closeLog(ctx context.Context, c PhaseClaim, name strin
 		SHA256:  hex.EncodeToString(h.Sum(nil)),
 		Size:    size,
 	}, nil
-}
-
-// kindOf returns the kind of the phase that pc names, or ErrNotFound for a
-// job or phase that does not exist.
-func (r *DurableRecorder) kindOf(ctx context.Context, pc PhaseClaim) (PhaseKind, error) {
-	j, err := r.jobs.Get(ctx, pc.Job)
-	if err != nil {
-		return "", fmt.Errorf("read job %s: %w", pc.Job, err)
-	}
-
-	if pc.Phase < 0 || pc.Phase >= len(j.Phases) {
-		return "", fmt.Errorf("%w: job %s has no phase %d", ErrNotFound, j.ID, pc.Phase)
-	}
-
-	return j.Phases[pc.Phase].Kind, nil
 }
 
 // jobOf reads the job of c and checks that it is a job of the namespace of the

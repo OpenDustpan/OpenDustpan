@@ -226,7 +226,6 @@ const (
 // each.
 const (
 	ErrorClaimOverlap         = "claim-overlap"          // 409: the claim shares an address with an accepted claim
-	ErrorClaimRequired        = "claim-required"         // 409: the job has no accepted claim
 	ErrorClaimClosureUnproven = "claim.closure-unproven" // 409: the claim holds a replace action
 	ErrorClaimStaleBase       = "claim-stale-base"       // 422: a later version touched the claim after its base
 	ErrorClaimEmptySet        = "claim-empty-set"        // 422: the claim holds no resource address

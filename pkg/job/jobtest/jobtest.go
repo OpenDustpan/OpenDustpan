@@ -16,7 +16,6 @@ package jobtest
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -57,6 +56,10 @@ type Harness struct {
 	// until the test ends. A harness that cannot make the append fail leaves
 	// it nil, and the suite skips the case that needs it.
 	FailAudit func(t *testing.T)
+	// AgeJob moves the creation time of the stored job id back by by, as an
+	// old job row does. A harness that cannot change the stored creation time
+	// leaves it nil, and the suite skips the cases of the key retention.
+	AgeJob func(t *testing.T, id job.ID, by time.Duration)
 	// Claims is the claim store of the same database. A harness whose
 	// database keeps no claims leaves it nil, and the cases of the claims of a
 	// job do not run.
@@ -195,8 +198,9 @@ func Run(t *testing.T, newHarness Factory) {
 		{"parallel creates in several namespaces, then paging returns every job", testParallelNamespaces},
 		{"parallel creates in one namespace, then paging returns every job", testParallelCreatesOneNamespace},
 		{"freezes list, end once, and validate", testFreezes},
-	}, createRuleCases(), reconcileCases(), approveCases(), damagedCases(), claimerCases(), missingNamespaceCases(),
-		endClaimCases(), claimBoundCases(), claimGateCases(), claimCases(), blockedCases())
+	}, createRuleCases(), keyRetentionCases(), reconcileCases(), approveCases(), damagedCases(), claimerCases(),
+		missingNamespaceCases(),
+		endClaimCases(), claimBoundCases(), claimGateCases(), claimCases())
 
 	runCases(t, newHarness, cases)
 
@@ -214,48 +218,6 @@ func Run(t *testing.T, newHarness Factory) {
 	}
 
 	runCases(t, newHarness, stateVersionCases())
-}
-
-// blockedCases returns the cases of a job that a refused claim blocked.
-func blockedCases() []suiteCase {
-	return []suiteCase{
-		{"a blocked job is terminal: cancel and approve are refused, the reconcile skips it", testBlockedTerminal},
-	}
-}
-
-// testBlockedTerminal proves that the blocked state ends the job: a cancel and
-// an approval are refused with ErrFinished, and the reconcile leaves the job
-// as it is.
-func testBlockedTerminal(t *testing.T, h Harness) {
-	t.Helper()
-
-	f := setUp(t, h)
-	j := runApplyPhase(t, h, f)
-	blocked := apply(t, h, f, change(&j, job.EventBlocked))
-
-	if blocked.State != job.StateBlocked || !blocked.State.Terminal() {
-		t.Fatalf("job after the event blocked is %s, want the terminal state blocked", blocked.State)
-	}
-
-	for _, ev := range []job.Event{job.EventCancel, job.EventApproved} {
-		_, err := h.Jobs.Apply(t.Context(), change(&blocked, ev), f.fence,
-			[]audit.Entry{entry(f.unit, job.ActionJobRead)})
-		if !errors.Is(err, job.ErrFinished) {
-			t.Fatalf("Apply(%s) of a blocked job = %v, want ErrFinished", ev, err)
-		}
-	}
-
-	runReconcile(t, h, 0)
-
-	after, err := h.Jobs.Get(t.Context(), j.ID)
-	if err != nil {
-		t.Fatalf("Get after the reconcile = %v", err)
-	}
-
-	if after.State != job.StateBlocked || after.Version != blocked.Version {
-		t.Fatalf("job after the reconcile = %s at version %d, want blocked at version %d",
-			after.State, after.Version, blocked.Version)
-	}
 }
 
 // stateVersionCases returns the cases that need a state version of a unit.
