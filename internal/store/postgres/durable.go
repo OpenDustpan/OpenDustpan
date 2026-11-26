@@ -192,8 +192,6 @@ func (d *DurableOperations) Claim(ctx context.Context, req durable.ClaimRequest)
 		return durable.Operation{}, err
 	}
 
-	kinds, maxVersions := claimLimits(req)
-
 	var (
 		op    durable.Operation
 		found bool
@@ -202,27 +200,9 @@ func (d *DurableOperations) Claim(ctx context.Context, req durable.ClaimRequest)
 	// No work is not an error of the transaction: the end of the canceled
 	// operations commits also when no operation can run.
 	err := d.store.inMinimumTx(ctx, func(q *db.Queries) error {
-		if !req.TakeCanceled {
-			ended := db.EndExpiredCanceledDurableOperationsParams{Kinds: kinds, MaxVersions: maxVersions}
-			if err := q.EndExpiredCanceledDurableOperations(ctx, ended); err != nil {
-				return fmt.Errorf("end canceled operations: %w", err)
-			}
-		}
+		var err error
 
-		row, err := q.ClaimDurableOperation(ctx, db.ClaimDurableOperationParams{
-			Kinds: kinds, MaxVersions: maxVersions, Owner: req.Owner, LeaseMs: req.Lease.Milliseconds(),
-			TakeCanceled: req.TakeCanceled,
-		})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
-
-		if err != nil {
-			return fmt.Errorf("claim operation: %w", err)
-		}
-
-		found = true
-		op, err = withSteps(ctx, q, row)
+		op, found, err = claimNext(ctx, q, req)
 
 		return err
 	})
@@ -235,6 +215,39 @@ func (d *DurableOperations) Claim(ctx context.Context, req durable.ClaimRequest)
 	}
 
 	return op, nil
+}
+
+// claimNext ends the expired operations of the kinds of req that have a
+// cancel request (unless req.TakeCanceled is true), then claims the oldest
+// operation that req allows and that can run, in the transaction of q. It
+// reports false when no operation can run.
+func claimNext(ctx context.Context, q *db.Queries, req durable.ClaimRequest) (durable.Operation, bool, error) {
+	kinds, maxVersions := claimLimits(req)
+
+	if !req.TakeCanceled {
+		ended := db.EndExpiredCanceledDurableOperationsParams{Kinds: kinds, MaxVersions: maxVersions}
+		if err := q.EndExpiredCanceledDurableOperations(ctx, ended); err != nil {
+			return durable.Operation{}, false, fmt.Errorf("end canceled operations: %w", err)
+		}
+	}
+
+	row, err := q.ClaimDurableOperation(ctx, db.ClaimDurableOperationParams{
+		Kinds: kinds, MaxVersions: maxVersions, Owner: req.Owner, LeaseMs: req.Lease.Milliseconds(),
+		TakeCanceled: req.TakeCanceled,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		var none durable.Operation
+
+		return none, false, nil
+	}
+
+	if err != nil {
+		return durable.Operation{}, false, fmt.Errorf("claim operation: %w", err)
+	}
+
+	op, err := withSteps(ctx, q, row)
+
+	return op, err == nil, err
 }
 
 // claimLimits returns the kinds of req and the version limit of each kind,

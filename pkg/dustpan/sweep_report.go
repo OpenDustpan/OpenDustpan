@@ -28,15 +28,21 @@ type sweepReportStore struct {
 	blobs      blob.Store
 	secrets    *secret.Service
 	scans      unmanaged.ScanStore
-	operations runner.SweepOperationStore
+	operations sweepOperationReader
 	log        *slog.Logger
+}
+
+// sweepOperationReader reads the operation of a claim, whose Key is the sweep
+// ID. durable.Store implements it.
+type sweepOperationReader interface {
+	Get(ctx context.Context, id durable.ID) (durable.Operation, error)
 }
 
 var _ runner.SweepReportStore = (*sweepReportStore)(nil)
 
 // newSweepReportStore returns the report store of the sweeps.
 func newSweepReportStore(
-	blobs blob.Store, secrets *secret.Service, scans unmanaged.ScanStore, operations runner.SweepOperationStore,
+	blobs blob.Store, secrets *secret.Service, scans unmanaged.ScanStore, operations sweepOperationReader,
 	log *slog.Logger,
 ) *sweepReportStore {
 	return &sweepReportStore{blobs: blobs, secrets: secrets, scans: scans, operations: operations, log: log}

@@ -551,13 +551,13 @@ func (h *Handler) claimSweep(
 		TakeCanceled: false,
 	})
 	if errors.Is(err, durable.ErrNoWork) {
+		h.recordSweepReleaseIfRefused(r, rn, pool, err)
+
 		return none, false, nil
 	}
 
 	if err != nil {
-		if errors.Is(err, runner.ErrSweepClaimRefused) {
-			h.recordSweepRelease(r, rn, pool)
-		}
+		h.recordSweepReleaseIfRefused(r, rn, pool, err)
 
 		return none, false, fmt.Errorf("claim sweep: %w", err)
 	}

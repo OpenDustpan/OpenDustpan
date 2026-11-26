@@ -346,10 +346,79 @@ func runStoredReportBlob(t *testing.T, f sweepFixture) {
 	}
 }
 
+// plainTagValue is distinctive tag text of the encrypted blob case: the
+// stored blob must hold none of it in plain text.
+const plainTagValue = "plain-tag-team-encrypted-check-7f3a"
+
+// taggedReportBody returns a valid report with one record that carries the
+// distinctive tag text.
+func taggedReportBody() string {
+	return strings.Join([]string{
+		reportHeader,
+		`{"provider":"aws","id":"arn:aws:s3:::bucket","type":"AWS::S3::Bucket","name":"bucket",` +
+			`"tags":{"team":"` + plainTagValue + `"}}`,
+		"",
+	}, "\n")
+}
+
+// storedReportBytes returns the bytes of the one report blob of the seed.
+func storedReportBytes(t *testing.T, f sweepFixture, seed reportSeed) []byte {
+	t.Helper()
+
+	page, err := f.blobs.ListPage(t.Context(), blob.PageRequest{
+		Prefix: unmanaged.SweepReportPrefix(seed.name.String(), seed.sweep), After: "", Limit: blob.MaxPageLimit,
+	})
+	if err != nil {
+		t.Fatalf("list report blobs: %v", err)
+	}
+
+	if len(page.Objects) != 1 {
+		t.Fatalf("report blobs = %d, want 1", len(page.Objects))
+	}
+
+	rc, err := f.blobs.Get(t.Context(), page.Objects[0].Key)
+	if err != nil {
+		t.Fatalf("get report blob: %v", err)
+	}
+
+	defer func() {
+		if closeErr := rc.Close(); closeErr != nil {
+			t.Errorf("close report blob: %v", closeErr)
+		}
+	}()
+
+	out, err := io.ReadAll(rc)
+	if err != nil {
+		t.Fatalf("read report blob: %v", err)
+	}
+
+	return out
+}
+
+// runStoredReportEncrypted proves the valid report stored encrypted scenario:
+// the server stores the stream encrypted, so the stored blob holds no plain
+// tag text.
+func runStoredReportEncrypted(t *testing.T, f sweepFixture) {
+	t.Helper()
+
+	seed := seedReportSweep(t, f)
+
+	err := seed.store.StoreSweepReport(t.Context(), seed.claim, seed.fence, strings.NewReader(taggedReportBody()))
+	if err != nil {
+		t.Fatalf("StoreSweepReport: %v", err)
+	}
+
+	stored := storedReportBytes(t, f, seed)
+	if strings.Contains(string(stored), plainTagValue) {
+		t.Fatalf("stored blob holds plain tag text %q", plainTagValue)
+	}
+}
+
 // TestSweepReport is the hostile table of the sweep report store: a valid
 // report ends the sweep, a scope outside the target is refused, an oversized
 // report is refused, a malformed line is refused, a report with no header is
-// refused, and the staged blob is dropped when a step fails.
+// refused, and the staged blob is dropped when a step fails. The encrypted
+// case proves that a valid report is stored encrypted.
 func TestSweepReport(t *testing.T) {
 	t.Parallel()
 
@@ -367,6 +436,7 @@ func TestSweepReport(t *testing.T) {
 		{"a cut stream leaves no blob", runCutStream},
 		{"a blob store that stops early leaves no blob", runShortBlobStore},
 		{"a valid report leaves one blob", runStoredReportBlob},
+		{"a valid report is stored encrypted", runStoredReportEncrypted},
 	}
 
 	for _, tc := range cases {

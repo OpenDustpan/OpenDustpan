@@ -19,9 +19,10 @@ import (
 )
 
 var (
-	_ runner.PoolStore    = (*Runners)(nil)
-	_ runner.MemberStore  = (*Runners)(nil)
-	_ runner.SessionStore = (*Runners)(nil)
+	_ runner.PoolStore       = (*Runners)(nil)
+	_ runner.MemberStore     = (*Runners)(nil)
+	_ runner.SessionStore    = (*Runners)(nil)
+	_ runner.SweepClaimStore = (*Runners)(nil)
 )
 
 // Runners is the store of runner pools, join tokens, runners, handoff tokens
@@ -1327,6 +1328,57 @@ func (r *Runners) RunnerRenew(
 	}
 
 	return out, nil
+}
+
+// ClaimSweep implements runner.SweepClaimStore. It runs in one IMMEDIATE
+// transaction, as DurableOperations.Claim does: it reads the pool, checks it
+// and the fence, and then claims the oldest sweep of the pool. The write lock
+// holds from the start, so the pool and the fence cannot change before the
+// claim commits.
+func (r *Runners) ClaimSweep(
+	ctx context.Context, pool string, req durable.ClaimRequest, fence namespace.Fence,
+) (durable.Operation, error) {
+	if err := req.Validate(); err != nil {
+		return durable.Operation{}, fmt.Errorf("%w: %w", runner.ErrInvalid, err)
+	}
+
+	r.store.mu.RLock()
+	defer r.store.mu.RUnlock()
+
+	var (
+		claimed durable.Operation
+		found   bool
+	)
+
+	err := r.store.inWriteTx(ctx, func(tx *sql.Tx, q *db.Queries) error {
+		p, _, loadErr := loadPool(ctx, q, pool)
+		if loadErr != nil {
+			return loadErr
+		}
+
+		if checkErr := runner.CheckSweepClaim(p, req, fence); checkErr != nil {
+			return checkErr
+		}
+
+		if fenceErr := checkNamespaceFence(ctx, q, fence); fenceErr != nil {
+			return fenceErr
+		}
+
+		var claimErr error
+
+		claimed, found, claimErr = claimNext(ctx, tx, q, req)
+
+		return claimErr
+	})
+	if err != nil {
+		return durable.Operation{}, err
+	}
+
+	if !found {
+		return durable.Operation{}, durable.ErrNoWork
+	}
+
+	return claimed, nil
 }
 
 // lockSessionClaim returns the claim of the job session id, locked for the

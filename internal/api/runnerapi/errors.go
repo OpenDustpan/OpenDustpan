@@ -247,6 +247,20 @@ func claimRefused(err error) (int, protocol.Error, bool) {
 	return 0, protocol.Error{Code: "", Message: "", Supported: ""}, false
 }
 
+// sweepFinishRefused maps the refusal of a finish for a sweep session: 400
+// invalid with the message that a sweep has no finish.
+func sweepFinishRefused(
+	err error, mk func(status int, code string, sentinels ...error) (int, protocol.Error),
+) (int, protocol.Error, bool) {
+	if errors.Is(err, errSweepNoFinish) {
+		status, body := mk(http.StatusBadRequest, protocol.ErrorInvalid, errSweepNoFinish)
+
+		return status, body, true
+	}
+
+	return 0, protocol.Error{Code: "", Message: "", Supported: ""}, false
+}
+
 // classifyProtocolOther maps the errors of claims and requests.
 func classifyProtocolOther(
 	err error, mk func(status int, code string, sentinels ...error) (int, protocol.Error),
@@ -257,6 +271,10 @@ func classifyProtocolOther(
 	// shape, not 400.
 	if errors.Is(err, runner.ErrReportTooLarge) {
 		return mk(http.StatusRequestEntityTooLarge, protocol.ErrorInvalid, runner.ErrReportTooLarge)
+	}
+
+	if status, body, ok := sweepFinishRefused(err, mk); ok {
+		return status, body
 	}
 
 	if status, body, ok := claimRefused(err); ok {
@@ -322,6 +340,10 @@ func classifyProtocolRest(
 		}
 	}
 }
+
+// errSweepNoFinish reports a finish request for a sweep session. A sweep has
+// no finish: the upload of its report ends it.
+var errSweepNoFinish = errors.New("a sweep has no finish")
 
 // errBadBody reports a body that is not the JSON object of its path.
 var errBadBody = errors.New("the body is not the JSON object of this path")

@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/proxysessionsvc"
 	"opendustpan.org/opendustpan/pkg/blob"
+	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -26,13 +27,14 @@ import (
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
-// RunnerStores are the ports of runner pools, runners, join tokens and job
-// sessions. Both SQL adapters serve them from the same database connection
-// as the other ports.
+// RunnerStores are the ports of runner pools, runners, join tokens, job
+// sessions and sweep claims. Both SQL adapters serve them from the same
+// database connection as the other ports.
 type RunnerStores interface {
 	runner.PoolStore
 	runner.MemberStore
 	runner.SessionStore
+	runner.SweepClaimStore
 }
 
 // WithRunners sets the stores of the runner protocol. With them and a public
@@ -177,12 +179,38 @@ func newSweepClaimerSlot(cfg *settings, svc services) (sweepClaimerSlot, error) 
 	reports := newSweepReportStore(cfg.blobStore, svc.secrets, cfg.scanStore, cfg.durableStore, cfg.logger)
 	scopes := newSweepScopeReader(cfg.runners, svc.namespaces)
 
-	built, err := runner.NewSweepClaimer(cfg.durableStore, scopes, reports, states)
+	operations := sweepOperations{Store: cfg.durableStore, claims: cfg.runners}
+
+	built, err := runner.NewSweepClaimer(
+		operations, scopes, reports, states, runner.WithSweepClaimerLogger(cfg.logger),
+	)
 	if err != nil {
 		return sweepClaimerSlot{claimer: nil}, fmt.Errorf("sweep claimer: %w", err)
 	}
 
 	return sweepClaimerSlot{claimer: built}, nil
+}
+
+// sweepOperations is the runner.SweepOperationStore of the server: the sweep
+// claim of the runner stores, which reads the pool and checks the fence in the
+// claim transaction, and the durable store for the moves after the claim.
+// Both SQL adapters serve the two from one database.
+type sweepOperations struct {
+	durable.Store
+
+	claims runner.SweepClaimStore
+}
+
+// ClaimSweep implements runner.SweepOperationStore.
+func (o sweepOperations) ClaimSweep(
+	ctx context.Context, pool string, req durable.ClaimRequest, fence namespace.Fence,
+) (durable.Operation, error) {
+	op, err := o.claims.ClaimSweep(ctx, pool, req, fence)
+	if err != nil {
+		return durable.Operation{}, fmt.Errorf("claim the sweep of pool %s: %w", pool, err)
+	}
+
+	return op, nil
 }
 
 // newRunnerHandler builds the runner protocol and the runner management API,

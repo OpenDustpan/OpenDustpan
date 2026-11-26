@@ -545,13 +545,12 @@ func TestSweepReportFinishRefused(t *testing.T) {
 			s := newSweepEnv(t, b)
 			l := s.launchSweep()
 
-			// The answer holds the sentence of the sentinel only: a sweep
-			// has no finish is the wrap text of the handler, which the log
-			// holds. The scenario is the "No finish route" scenario of the
-			// spec.
+			// The scenario is the "No finish route" scenario of the spec:
+			// the body holds the message that a sweep has no finish.
 			status, body := l.do(l.post(protocol.PathSessionFinish, protocol.Finish{Succeeded: true, Message: ""}))
-			if status != http.StatusBadRequest || errorCode(t, body) != protocol.ErrorInvalid {
-				t.Fatalf("finish of a sweep = %d %s, want 400 invalid", status, body)
+			if status != http.StatusBadRequest || errorCode(t, body) != protocol.ErrorInvalid ||
+				errorMessage(t, body) != "a sweep has no finish" {
+				t.Fatalf("finish of a sweep = %d %s, want 400 invalid with a sweep has no finish", status, body)
 			}
 		})
 	}
@@ -619,5 +618,67 @@ func requireReleaseRecords(t *testing.T, b backend, claimErr error, want int) {
 
 	if want == 1 && (entries[0].Outcome != audit.OutcomeDenied || entries[0].Subject != s.runner.id) {
 		t.Fatalf("entry = %+v, want a record for the runner", entries[0])
+	}
+}
+
+// TestSweepStateFailureReleaseIsRecorded proves that a sweep claim that the
+// claimer took, failed to move and released writes the record of the release
+// and answers no work. Without the ErrSweepClaimRefused wrap, the handler
+// writes no entry.
+func TestSweepStateFailureReleaseIsRecorded(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range wiringBackends() {
+		t.Run(b.name+"/state failure after the claim", func(t *testing.T) {
+			t.Parallel()
+
+			s, log := newSweepEnvWith(t, b, nil)
+
+			claimErr := fmt.Errorf(
+				"%w: %w: %w", runner.ErrSweepClaimRefused, durable.ErrNoWork, runner.ErrSweepState,
+			)
+			sweeps := refusingSweeps{ops: nil, report: nil, err: claimErr}
+
+			err := runnerapi.ClaimSweepWith(t.Context(), s.handler, sweeps,
+				runnerapi.SweepPoll{Runner: s.runner.id, Pool: s.pool, Namespace: "acme"})
+			if err != nil {
+				t.Fatalf("claim error = %v, want nil for no work", err)
+			}
+
+			entries := log.entriesOf("runner.sweep.claim.released")
+			if len(entries) != 1 {
+				t.Fatalf("release entries = %+v, want 1", entries)
+			}
+
+			if entries[0].Outcome != audit.OutcomeDenied || entries[0].Subject != s.runner.id {
+				t.Fatalf("entry = %+v, want a record for the runner", entries[0])
+			}
+		})
+	}
+}
+
+// TestSweepNoWorkWritesNoRelease proves that a claim that finds no work and
+// took no claim writes no release record.
+func TestSweepNoWorkWritesNoRelease(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range wiringBackends() {
+		t.Run(b.name+"/no work with no release writes none", func(t *testing.T) {
+			t.Parallel()
+
+			s, log := newSweepEnvWith(t, b, nil)
+
+			sweeps := refusingSweeps{ops: nil, report: nil, err: durable.ErrNoWork}
+
+			err := runnerapi.ClaimSweepWith(t.Context(), s.handler, sweeps,
+				runnerapi.SweepPoll{Runner: s.runner.id, Pool: s.pool, Namespace: "acme"})
+			if err != nil {
+				t.Fatalf("claim error = %v, want nil for no work", err)
+			}
+
+			if entries := log.entriesOf("runner.sweep.claim.released"); len(entries) != 0 {
+				t.Fatalf("release entries = %+v, want none", entries)
+			}
+		})
 	}
 }

@@ -1,9 +1,11 @@
 package runner_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -48,7 +50,12 @@ type fakeOperations struct {
 	claims   int
 	released int
 	op       durable.Operation
-	// extendErr and releaseErr are what Extend and Release return.
+	// pool and fence are the arguments of the last ClaimSweep.
+	pool  string
+	fence namespace.Fence
+	// claimErr, extendErr and releaseErr are what ClaimSweep, Extend and
+	// Release return. A ClaimSweep with an error claims nothing.
+	claimErr   error
 	extendErr  error
 	releaseErr error
 }
@@ -58,10 +65,21 @@ func newOperations() *fakeOperations {
 
 	op.ID, op.Key, op.Claim = "op-1", "sweep-key", testClaim()
 
-	return &fakeOperations{claims: 0, released: 0, op: op, extendErr: nil, releaseErr: nil}
+	return &fakeOperations{
+		claims: 0, released: 0, op: op, pool: "", fence: namespace.Fence{Namespace: "", FailoverVersion: 0},
+		claimErr: nil, extendErr: nil, releaseErr: nil,
+	}
 }
 
-func (f *fakeOperations) Claim(_ context.Context, _ durable.ClaimRequest) (durable.Operation, error) {
+func (f *fakeOperations) ClaimSweep(
+	_ context.Context, pool string, _ durable.ClaimRequest, fence namespace.Fence,
+) (durable.Operation, error) {
+	f.pool, f.fence = pool, fence
+
+	if f.claimErr != nil {
+		return durable.Operation{}, f.claimErr
+	}
+
 	f.claims++
 
 	return f.op, nil
@@ -441,14 +459,46 @@ func newStateClaimer(
 ) stateClaimer {
 	t.Helper()
 
+	return newLoggedStateClaimer(t, ops, states, fence, nil)
+}
+
+// newLoggedStateClaimer builds a claimer with the given operations, state
+// store and logger. A nil logger keeps the discard logger.
+func newLoggedStateClaimer(
+	t *testing.T, ops *fakeOperations, states *fakeStates, fence namespace.Fence, logger *slog.Logger,
+) stateClaimer {
+	t.Helper()
+
 	scopes := newScopes(fence, scopeAnswer{pool: sweepsPool("rp-1"), fence: fence})
 
-	c, err := runner.NewSweepClaimer(ops, scopes, &fakeReports{calls: 0, err: nil}, states)
+	var opts []runner.SweepClaimerOption
+	if logger != nil {
+		opts = append(opts, runner.WithSweepClaimerLogger(logger))
+	}
+
+	c, err := runner.NewSweepClaimer(ops, scopes, &fakeReports{calls: 0, err: nil}, states, opts...)
 	if err != nil {
 		t.Fatalf("NewSweepClaimer: %v", err)
 	}
 
 	return stateClaimer{SweepClaimer: c}
+}
+
+// logBuffer returns a logger that writes to a buffer and the buffer.
+func logBuffer() (*slog.Logger, *bytes.Buffer) {
+	var buf bytes.Buffer
+
+	return slog.New(slog.NewTextHandler(&buf, nil)), &buf
+}
+
+// requireLogNames checks that buf holds the operation and the runner.
+func requireLogNames(t *testing.T, buf *bytes.Buffer, operation, runnerID string) {
+	t.Helper()
+
+	got := buf.String()
+	if !strings.Contains(got, operation) || !strings.Contains(got, runnerID) {
+		t.Fatalf("log = %q, want operation %q and runner %q", got, operation, runnerID)
+	}
 }
 
 // TestSweepClaimEvents proves the claim moves of the claimer: a claim applies
@@ -567,4 +617,149 @@ func TestSweepReleaseEvents(t *testing.T) {
 			t.Fatalf("MarkReleased = %d, want 1", states.released)
 		}
 	})
+}
+
+// TestSweepStateFailureIsRecorded proves that a failed MarkClaimed gives no
+// work, releases the durable claim and returns ErrSweepClaimRefused, so the
+// poll handler writes the record of the release and answers 204. Without the
+// ErrSweepClaimRefused wrap, the handler writes no entry.
+func TestSweepStateFailureIsRecorded(t *testing.T) {
+	t.Parallel()
+
+	fence := testFence(3)
+	kind := runner.SweepKind("rp-1")
+
+	ops, states := newOperations(), newStates(runner.ErrSweepState, nil)
+	c := newStateClaimer(t, ops, states, fence)
+
+	_, err := c.Claim(t.Context(), claimRequest(nil, kind))
+	if !errors.Is(err, durable.ErrNoWork) || !errors.Is(err, runner.ErrSweepClaimRefused) {
+		t.Fatalf("Claim = %v, want ErrNoWork and ErrSweepClaimRefused", err)
+	}
+
+	if ops.released != 1 {
+		t.Fatalf("releases = %d, want 1", ops.released)
+	}
+}
+
+// TestSweepStateFailureReleaseLogs proves that a release that fails after a
+// failed MarkClaimed is logged with the operation and the runner and joined
+// into the answer. Without the log, a failing release is silent.
+func TestSweepStateFailureReleaseLogs(t *testing.T) {
+	t.Parallel()
+
+	fence := testFence(3)
+	kind := runner.SweepKind("rp-1")
+
+	ops, states := newOperations(), newStates(runner.ErrSweepState, nil)
+	ops.releaseErr = errTestStore
+
+	logger, buf := logBuffer()
+	c := newLoggedStateClaimer(t, ops, states, fence, logger)
+
+	_, err := c.Claim(t.Context(), claimRequest(nil, kind))
+	if !errors.Is(err, errTestStore) || !errors.Is(err, durable.ErrNoWork) {
+		t.Fatalf("Claim = %v, want the release error and ErrNoWork", err)
+	}
+
+	requireLogNames(t, buf, "op-1", "runner-1")
+}
+
+// TestSweepClaimerStoreRefusal proves that the claimer passes the pool and the
+// fence that it read to ClaimSweep, and that a refusal of the claim
+// transaction gives no work, with no release and no state move, because the
+// store claimed nothing. Another store error stays an error.
+func TestSweepClaimerStoreRefusal(t *testing.T) {
+	t.Parallel()
+
+	fence := testFence(3)
+	kind := runner.SweepKind("rp-1")
+
+	for name, tc := range map[string]struct {
+		claimErr   error
+		wantNoWork bool
+	}{
+		"purpose changed in the claim transaction": {claimErr: runner.ErrInvalid, wantNoWork: true},
+		"pool deleted in the claim transaction":    {claimErr: runner.ErrNotFound, wantNoWork: true},
+		"fence moved in the claim transaction":     {claimErr: namespace.ErrFenced, wantNoWork: true},
+		"another store error":                      {claimErr: errTestStore, wantNoWork: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			ops, states := newOperations(), newStates(nil, nil)
+			ops.claimErr = tc.claimErr
+
+			logger, buf := logBuffer()
+			c := newLoggedStateClaimer(t, ops, states, fence, logger)
+
+			_, err := c.Claim(t.Context(), claimRequest(nil, kind))
+			if !errors.Is(err, tc.claimErr) || errors.Is(err, durable.ErrNoWork) != tc.wantNoWork {
+				t.Fatalf("Claim = %v, want %v with ErrNoWork %t", err, tc.claimErr, tc.wantNoWork)
+			}
+
+			requireNothingClaimed(t, err, ops, states, fence)
+
+			if tc.wantNoWork && !strings.Contains(buf.String(), "runner-1") {
+				t.Fatalf("log = %q, want the runner of the refused claim", buf.String())
+			}
+		})
+	}
+}
+
+// requireNothingClaimed checks that a claim that the store refused got the
+// pool rp-1 and fence, and caused no release, no release record and no state
+// move.
+func requireNothingClaimed(
+	t *testing.T, err error, ops *fakeOperations, states *fakeStates, fence namespace.Fence,
+) {
+	t.Helper()
+
+	if errors.Is(err, runner.ErrSweepClaimRefused) || ops.released != 0 || states.claimed != 0 {
+		t.Fatalf("Claim = %v with %d releases and %d state moves, want no release record, 0 and 0",
+			err, ops.released, states.claimed)
+	}
+
+	if ops.pool != "rp-1" || ops.fence != fence {
+		t.Fatalf("ClaimSweep got pool %q and fence %+v, want rp-1 and %+v", ops.pool, ops.fence, fence)
+	}
+}
+
+// TestCheckSweepClaim proves each rule of CheckSweepClaim with a hostile
+// input, so a store adapter that calls it refuses each one.
+func TestCheckSweepClaim(t *testing.T) {
+	t.Parallel()
+
+	fence, other := testFence(3), namespace.Fence{Namespace: "other", FailoverVersion: 3}
+	kind := runner.SweepKind("rp-1")
+
+	pool := sweepsPool("rp-1")
+	pool.Namespace = fence.Namespace
+
+	jobs := jobsPool("rp-1")
+	jobs.Namespace = fence.Namespace
+
+	for name, tc := range map[string]struct {
+		pool    runner.Pool
+		req     durable.ClaimRequest
+		fence   namespace.Fence
+		wantErr error
+	}{
+		"sweep kind of a sweep pool": {pool, claimRequest(nil, kind), fence, nil},
+		"pool for jobs":              {jobs, claimRequest(nil, kind), fence, runner.ErrInvalid},
+		"fence of another namespace": {pool, claimRequest(nil, kind), other, runner.ErrInvalid},
+		"no kind":                    {pool, claimRequest(nil), fence, runner.ErrInvalid},
+		"kind of another pool":       {pool, claimRequest(nil, runner.SweepKind("rp-2")), fence, runner.ErrInvalid},
+		"kind of a job":              {pool, claimRequest(nil, "job.runner.rp-1"), fence, runner.ErrInvalid},
+		"second kind of a pool":      {pool, claimRequest(nil, kind, "rp-1"), fence, runner.ErrInvalid},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			err := runner.CheckSweepClaim(tc.pool, tc.req, tc.fence)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("CheckSweepClaim = %v, want %v", err, tc.wantErr)
+			}
+		})
+	}
 }

@@ -315,6 +315,10 @@ A sweep is a durable operation of a pool of the purpose `sweeps`. A poll of a
 runner of that pool claims it, and the claim gives the launcher the work of the
 sweep with no steps.
 
+The claim reads the purpose of the pool and the fence of its namespace in the
+same database transaction. When the purpose is not `sweeps` or the fence
+changed, the poll gets 204 with no work, and the sweep stays queued.
+
 The report of a sweep goes up under the job session of the sweep claim. A
 session of a sweep has no steps, no logs, no plan and no
 credentials, so those paths are not used by a sweep.

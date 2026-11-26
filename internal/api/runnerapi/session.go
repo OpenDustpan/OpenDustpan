@@ -876,7 +876,7 @@ func (h *Handler) finish(w http.ResponseWriter, r *http.Request, c *call) {
 	}
 
 	if sp.sweep {
-		h.writeError(ctx, w, fmt.Errorf("%w: a sweep has no finish", runner.ErrInvalid))
+		h.writeError(ctx, w, fmt.Errorf("finish of a sweep session: %w", errSweepNoFinish))
 
 		return
 	}

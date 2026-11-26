@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -12,11 +13,12 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
-// SweepOperationStore is the part of durable.Store that a sweep claim uses.
-// durable.Store implements it.
+// SweepOperationStore is the operation store of a sweep claim: the claim of
+// SweepClaimStore, which reads the purpose of the pool and checks the fence in
+// the claim transaction, and the part of durable.Store that the claimer uses
+// after the claim.
 type SweepOperationStore interface {
-	// Claim takes one operation that req allows, or returns durable.ErrNoWork.
-	Claim(ctx context.Context, req durable.ClaimRequest) (durable.Operation, error)
+	SweepClaimStore
 	// Extend moves the expiry of c to now plus lease, or returns
 	// durable.ErrClaimLost.
 	Extend(ctx context.Context, c durable.Claim, lease time.Duration) (durable.Claim, error)
@@ -89,15 +91,33 @@ type sweepClaimer struct {
 	scopes     SweepScopeReader
 	reports    SweepReportStore
 	states     SweepStateStore
+	log        *slog.Logger
 }
 
 var _ SweepClaimer = (*sweepClaimer)(nil)
+
+// SweepClaimerOption sets an option of a sweep claimer.
+type SweepClaimerOption func(*sweepClaimer)
+
+// WithSweepClaimerLogger sets the logger that records a state move that
+// fails and the release that follows it. The default is a discard logger.
+func WithSweepClaimerLogger(logger *slog.Logger) SweepClaimerOption {
+	return func(c *sweepClaimer) {
+		if logger != nil {
+			c.log = logger
+		}
+	}
+}
 
 // NewSweepClaimer returns the claimer of the sweeps. It rejects a nil port, so
 // a server that cannot store a report or move the sweep state never claims a
 // sweep.
 func NewSweepClaimer(
-	operations SweepOperationStore, scopes SweepScopeReader, reports SweepReportStore, states SweepStateStore,
+	operations SweepOperationStore,
+	scopes SweepScopeReader,
+	reports SweepReportStore,
+	states SweepStateStore,
+	opts ...SweepClaimerOption,
 ) (*sweepClaimer, error) {
 	switch {
 	case operations == nil:
@@ -109,13 +129,24 @@ func NewSweepClaimer(
 	case states == nil:
 		return nil, fmt.Errorf("%w: the sweep claimer has no state store", ErrInvalid)
 	default:
-		return &sweepClaimer{operations: operations, scopes: scopes, reports: reports, states: states}, nil
+		c := &sweepClaimer{
+			operations: operations, scopes: scopes, reports: reports, states: states,
+			log: slog.New(slog.DiscardHandler),
+		}
+
+		for _, o := range opts {
+			o(c)
+		}
+
+		return c, nil
 	}
 }
 
-// Claim implements SweepClaimer. It reads the stored purpose of the pool
-// before it claims, so a kind of a pool that does not run sweeps gets no work
-// and the operation stays queued.
+// Claim implements SweepClaimer. The operation store reads the stored purpose
+// of the pool and checks the fence in the claim transaction
+// (SweepClaimStore.ClaimSweep), so a kind of a pool that does not run sweeps gets
+// no work and the operation stays queued. The claimer also reads the pool
+// before and after the claim, as layers that do not rely on the store.
 func (c *sweepClaimer) Claim(ctx context.Context, req durable.ClaimRequest) (SweepClaim, error) {
 	var none SweepClaim
 
@@ -127,21 +158,25 @@ func (c *sweepClaimer) Claim(ctx context.Context, req durable.ClaimRequest) (Swe
 		return none, fmt.Errorf("%w: the lease is not positive", ErrInvalid)
 	}
 
-	fence, err := c.scopeOf(ctx, req.Kinds)
+	// Defense in depth: ClaimSweep checks the purpose and the fence in its
+	// claim transaction too. This check stays so that a kind of a pool that
+	// does not run sweeps never reaches a store that drops its check.
+	pool, fence, err := c.scopeOf(ctx, req.Kinds)
 	if err != nil {
 		return none, err
 	}
 
-	op, err := c.operations.Claim(ctx, req)
+	op, err := c.operations.ClaimSweep(ctx, pool, req, fence)
 	if err != nil {
-		return none, fmt.Errorf("claim the sweep: %w", err)
+		return none, c.storeRefusal(ctx, req, err)
 	}
 
-	// The operation port takes no pool, so it cannot check the purpose in its
-	// own transaction. The claimer reads the pool again after the claim: when
-	// the pool no longer runs sweeps or its fence moved, the claim is released
-	// and the operation stays queued.
-	recheck, err := c.scopeOf(ctx, req.Kinds)
+	// Defense in depth: ClaimSweep reads the purpose of the pool and checks the
+	// fence in its claim transaction. The claimer reads the pool again after
+	// the claim, so that a store that drops its check still hands out no work:
+	// when the pool no longer runs sweeps or its fence moved, the claim is
+	// released and the operation stays queued.
+	_, recheck, err := c.scopeOf(ctx, req.Kinds)
 	if err == nil && recheck != fence {
 		err = fmt.Errorf("%w: the fence of %s moved during the claim", namespace.ErrFenced, fence.Namespace)
 	}
@@ -159,9 +194,7 @@ func (c *sweepClaimer) Claim(ctx context.Context, req durable.ClaimRequest) (Swe
 	// running right after the durable claim. When the state move fails, release
 	// the durable claim with a context that is not canceled and give no work.
 	if stateErr := c.states.MarkClaimed(ctx, op.Key, op.Claim, fence); stateErr != nil {
-		c.releaseAfterStateFailure(ctx, op.Claim)
-
-		return none, fmt.Errorf("%w: %w", durable.ErrNoWork, stateErr)
+		return none, c.stateFailure(ctx, op, stateErr)
 	}
 
 	return SweepClaim{
@@ -172,6 +205,33 @@ func (c *sweepClaimer) Claim(ctx context.Context, req durable.ClaimRequest) (Swe
 			Job: "", Phase: 0, Sweep: op.Key, Image: "", ServiceAccount: "", Deadline: 0, Grace: 0,
 		},
 	}, nil
+}
+
+// CheckSweepClaim returns ErrInvalid when a sweep claim of req under fence may
+// not take work of the pool p: p does not run sweeps, fence names another
+// namespace than p, req names no kind, or a kind of req is not SweepKind(p.ID).
+// The adapters of SweepClaimStore.ClaimSweep call it with the pool that they read
+// in the claim transaction.
+func CheckSweepClaim(p Pool, req durable.ClaimRequest, fence namespace.Fence) error {
+	if p.Purpose != PurposeSweeps {
+		return fmt.Errorf("%w: pool %s runs %s, not sweeps", ErrInvalid, p.ID, p.Purpose)
+	}
+
+	if fence.Namespace != p.Namespace {
+		return fmt.Errorf("%w: the fence names %s, not the namespace of pool %s", ErrInvalid, fence.Namespace, p.ID)
+	}
+
+	if len(req.Kinds) == 0 {
+		return fmt.Errorf("%w: the claim names no kind", ErrInvalid)
+	}
+
+	for _, kind := range req.Kinds {
+		if kind != SweepKind(p.ID) {
+			return fmt.Errorf("%w: kind %q is not the sweep kind of pool %s", ErrInvalid, kind, p.ID)
+		}
+	}
+
+	return nil
 }
 
 // sweepPoolID returns the pool ID of a sweep kind, or ErrInvalid for a kind of
@@ -261,55 +321,99 @@ func (c *sweepClaimer) Report(
 	return nil
 }
 
-// releaseAfterStateFailure releases the durable claim after a failed state
-// move. It uses a context that is not canceled, so the release runs even when
-// the poll request ended. A release that fails is not joined into the answer:
-// the claim lapses and the next claim takes it, and the durable operation keeps
-// its own claim history.
-func (c *sweepClaimer) releaseAfterStateFailure(ctx context.Context, claim durable.Claim) {
-	if err := c.operations.Release(context.WithoutCancel(ctx), claim); err != nil &&
-		!errors.Is(err, durable.ErrClaimLost) {
-		return
+// stateFailure releases the durable claim after a failed state move and
+// returns the refusal that the poll handler records. It logs the state move
+// with the operation and the runner, and the release logs its own failure
+// the same way. The error wraps ErrSweepClaimRefused so the handler writes
+// the record of the release, and durable.ErrNoWork so the poll answers 204.
+func (c *sweepClaimer) stateFailure(
+	ctx context.Context, op durable.Operation, stateErr error,
+) error {
+	c.log.WarnContext(ctx, "sweep claim released after a state failure",
+		slog.String("runner", op.Claim.Owner), slog.String("operation", string(op.ID)),
+		slog.Any("error", stateErr))
+
+	releaseErr := c.releaseAfterStateFailure(ctx, op.Claim)
+
+	err := fmt.Errorf("%w: %w: %w", ErrSweepClaimRefused, durable.ErrNoWork, stateErr)
+	if releaseErr != nil {
+		err = errors.Join(err, fmt.Errorf("release the sweep claim: %w", releaseErr))
 	}
+
+	return err
 }
 
-// scopeOf returns the fence of the pool of kinds, or ErrInvalid for a kind of
-// another purpose or of another pool.
-func (c *sweepClaimer) scopeOf(ctx context.Context, kinds []durable.Kind) (namespace.Fence, error) {
+// releaseAfterStateFailure releases the durable claim after a failed state
+// move. It uses a context that is not canceled, so the release runs even when
+// the poll request ended. It logs a release that fails with the operation and
+// the runner and returns it, so the caller joins it into the answer: the claim
+// lapses and the next claim takes it when the release fails too.
+func (c *sweepClaimer) releaseAfterStateFailure(ctx context.Context, claim durable.Claim) error {
+	if err := c.operations.Release(context.WithoutCancel(ctx), claim); err != nil &&
+		!errors.Is(err, durable.ErrClaimLost) {
+		c.log.WarnContext(ctx, "release of a sweep claim after a state failure",
+			slog.String("runner", claim.Owner), slog.String("operation", string(claim.Operation)),
+			slog.Any("error", err))
+
+		return err
+	}
+
+	return nil
+}
+
+// storeRefusal returns the answer to an error of ClaimSweep. A refusal of the
+// pool or the fence in the claim transaction means that the pool or the fence
+// changed after the read of the claimer: the store claimed nothing, the
+// operation stays queued, and the poll gets no work. The claimer logs it with
+// the runner. Any other error stays as it is.
+func (c *sweepClaimer) storeRefusal(ctx context.Context, req durable.ClaimRequest, err error) error {
+	if !errors.Is(err, ErrInvalid) && !errors.Is(err, ErrNotFound) && !errors.Is(err, namespace.ErrFenced) {
+		return fmt.Errorf("claim the sweep: %w", err)
+	}
+
+	c.log.WarnContext(ctx, "sweep claim refused in the claim transaction",
+		slog.String("runner", req.Owner), slog.Any("error", err))
+
+	return fmt.Errorf("%w: the claim transaction refused the sweep: %w", durable.ErrNoWork, err)
+}
+
+// scopeOf returns the ID and the fence of the pool of kinds, or ErrInvalid for
+// a kind of another purpose or of another pool.
+func (c *sweepClaimer) scopeOf(ctx context.Context, kinds []durable.Kind) (string, namespace.Fence, error) {
 	if len(kinds) == 0 {
-		return namespace.Fence{}, fmt.Errorf("%w: the claim names no kind", ErrInvalid)
+		return "", namespace.Fence{}, fmt.Errorf("%w: the claim names no kind", ErrInvalid)
 	}
 
 	pool, fence, err := c.scopes.Scope(ctx, kinds[0])
 	if err != nil {
-		return namespace.Fence{}, fmt.Errorf("scope of the sweep pool: %w", err)
+		return "", namespace.Fence{}, fmt.Errorf("scope of the sweep pool: %w", err)
 	}
 
 	want, err := sweepPoolID(kinds[0])
 	if err != nil {
-		return namespace.Fence{}, err
+		return "", namespace.Fence{}, err
 	}
 
 	if pool.ID != want {
-		return namespace.Fence{}, fmt.Errorf("%w: kind %q names pool %q", ErrInvalid, kinds[0], want)
+		return "", namespace.Fence{}, fmt.Errorf("%w: kind %q names pool %q", ErrInvalid, kinds[0], want)
 	}
 
 	if pool.Purpose != PurposeSweeps {
-		return namespace.Fence{}, fmt.Errorf("%w: pool %s runs %s, not sweeps", ErrInvalid, pool.ID, pool.Purpose)
+		return "", namespace.Fence{}, fmt.Errorf("%w: pool %s runs %s, not sweeps", ErrInvalid, pool.ID, pool.Purpose)
 	}
 
 	for _, kind := range kinds[1:] {
 		id, idErr := sweepPoolID(kind)
 		if idErr != nil {
-			return namespace.Fence{}, idErr
+			return "", namespace.Fence{}, idErr
 		}
 
 		if id != pool.ID {
-			return namespace.Fence{}, fmt.Errorf("%w: the kinds name pools %q and %q", ErrInvalid, pool.ID, id)
+			return "", namespace.Fence{}, fmt.Errorf("%w: the kinds name pools %q and %q", ErrInvalid, pool.ID, id)
 		}
 	}
 
-	return fence, nil
+	return pool.ID, fence, nil
 }
 
 // checkFence returns namespace.ErrFenced when fence is not the current fence of

@@ -84,6 +84,15 @@ func (d *runnerDomain) ClaimLease(
 	return op.Claim, nil
 }
 
+func (d *runnerDomain) StartOperation(ctx context.Context, kind durable.Kind, key string) (durable.ID, error) {
+	op, _, err := d.s.DurableOperations().Start(ctx, durable.StartRequest{Key: key, Kind: kind, Version: 0, Input: nil})
+	if err != nil {
+		return "", fmt.Errorf("start operation: %w", err)
+	}
+
+	return op.ID, nil
+}
+
 func (d *runnerDomain) Shorten(ctx context.Context, c durable.Claim, lease time.Duration) (durable.Claim, error) {
 	shorter, err := d.s.DurableOperations().Extend(ctx, c, lease)
 	if err != nil {
@@ -211,7 +220,7 @@ func TestRunnersConformance(t *testing.T) {
 		domain := &runnerDomain{t: t, s: s, counter: atomic.Int64{}}
 
 		return runnertest.Harness{
-			Pools: r, Members: r, Sessions: r, Domain: domain, Canceler: domain,
+			Pools: r, Members: r, Sessions: r, Domain: domain, Canceler: domain, Sweeps: r, SweepStarter: domain,
 		}
 	})
 }

@@ -136,15 +136,30 @@ func (h *Handler) recordSweepRefusal(r *http.Request, c *call, ns namespace.Name
 // that the claimer took, refused and released.
 const actionSweepClaimReleased identity.Action = "runner.sweep.claim.released"
 
+// recordSweepReleaseIfRefused writes the audit entry of a sweep claim that
+// the claimer took, refused and released, when err wraps
+// runner.ErrSweepClaimRefused. It keeps the poll answer 204 for a state move
+// that fails: the error also wraps durable.ErrNoWork, and the caller returns
+// no work after this record.
+func (h *Handler) recordSweepReleaseIfRefused(
+	r *http.Request, rn *runner.Runner, pool *runner.Pool, err error,
+) {
+	if errors.Is(err, runner.ErrSweepClaimRefused) {
+		h.recordSweepRelease(r, rn, pool)
+	}
+}
+
 // recordSweepRelease writes the audit entry of a sweep claim that the claimer
-// released because the pool or the fence changed during the claim. The
-// operation stays queued.
+// released after it took the claim: the pool or the fence changed during the
+// claim, or the state move failed. The operation stays queued.
 func (h *Handler) recordSweepRelease(r *http.Request, rn *runner.Runner, pool *runner.Pool) {
 	p := identity.Principal{
 		Subject: rn.ID, DisplayName: "", Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
 		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Kind: "", Credential: "", JobID: "",
 	}
-	reason := fmt.Sprintf("sweep claim released: pool %s changed or its fence moved during the claim", pool.ID)
+	reason := fmt.Sprintf(
+		"sweep claim released: pool %s changed, its fence moved, or its state move failed during the claim", pool.ID,
+	)
 
 	h.refusals.Record(r.Context(), r, p, refusal.Denial{
 		Action: actionSweepClaimReleased, Object: identity.NamespaceObject(pool.Namespace), Reason: reason,
