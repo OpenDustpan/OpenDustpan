@@ -178,6 +178,15 @@ func (f *planJobs) Get(ctx context.Context, id job.ID) (job.Job, error) {
 		return job.Job{}, err
 	}
 
+	// The job of the plan routes is a Pulumi stack: its apply phase needs no
+	// workspace claim, so these cases run with no claim registry. The apply
+	// claim guard has its own tests.
+	unit, err := identity.UnitObject("pulumi", "acme", "web/prod")
+	if err != nil {
+		return job.Job{}, fmt.Errorf("unit: %w", err)
+	}
+
+	j.Spec.Unit = unit
 	j.Phases[0].Plan = f.plan
 	j.Phases = append(j.Phases, job.Phase{
 		Kind: job.PhaseApply, Operation: string(id), Claims: 1, Executor: "", Steps: nil, StateVersion: "",

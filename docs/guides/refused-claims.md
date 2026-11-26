@@ -41,8 +41,8 @@ The server answers 409 with the code `claim-overlap`:
 ```
 
 The message names the blocking claim ID and the address that both claims
-hold. The server stores one claim with state `refused`, `blocker` set to the
-blocking claim ID and `overlap` set to the address. The job read and the claim
+hold. The server stores one claim with state `refused`, `blockerID` set to the
+blocking claim ID and `overlapAddress` set to the address. The job read and the claim
 list give the same two values.
 
 A second register with the same job, base and address set gets the same
@@ -66,7 +66,7 @@ The answer holds the state and the reason:
 {
   "id": "job-c1d2e3f4g5h6i7j8k9l0",
   "state": "blocked",
-  "reason": "blocked by claim clm-a1b2c3d4e5f6g7h8i9j0 at aws_instance.a"
+  "reason": "claim clm-a1b2c3d4e5f6g7h8i9j0 overlaps aws_instance.a"
 }
 ```
 
@@ -100,8 +100,8 @@ The answer holds the accepted claim of job A and the refused claim of job C:
       "addresses": ["aws_instance.a"],
       "jobID": "job-c1d2e3f4g5h6i7j8k9l0",
       "state": "refused",
-      "blocker": "clm-a1b2c3d4e5f6g7h8i9j0",
-      "overlap": "aws_instance.a",
+      "blockerID": "clm-a1b2c3d4e5f6g7h8i9j0",
+      "overlapAddress": "aws_instance.a",
       "startedAt": "2026-11-14T12:01:00Z"
     }
   ]
@@ -116,7 +116,9 @@ well as `unit:read`. A caller with `unit:read` and without `job:read` gets the
 
 The refused claim writes one audit entry in the transaction that stores it.
 The entry names the workspace, job C and the blocking claim, and its reason is
-`refused: overlaps accepted claim clm-a1b2c3d4e5f6g7h8i9j0 at aws_instance.a`.
+`claim clm-c1d2e3f4g5h6i7j8k9l0 refused: overlaps claim clm-a1b2c3d4e5f6g7h8i9j0`.
+The overlapping address is in the change `overlapAddress` of the entry, not
+in the reason, because an address can be longer than a reason.
 The entry holds IDs and names, never a token.
 
 ## The next step
@@ -140,6 +142,6 @@ The routes and their actions:
 | --- | --- | --- |
 | The claim overlaps an accepted claim. | Server answers 409 with the code `claim-overlap` and the blocking claim ID at the overlapping address. It stores a refused claim and the job ends blocked. | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job}` |
 | The job is blocked and the person applies the old plan. | The plan belongs to a blocked job. Start a new plan job from the current state version, then register the new claim. | `POST /api/dustpan/v1/namespaces/{namespace}/jobs` |
-| The caller lacks `job:read` on the unit. | The job read answers 404, as for an unknown job, and the claim list answers 404 with no claim content. Ask a namespace administrator for the grant, then read again. | `GET /api/server/principals/{}/grants` |
-| The caller lacks `unit:claim-register` on the unit. | The register answers 404, as for a workspace that does not exist. Check the workspace ID, ask a namespace administrator for the grant, then register again. | `GET /api/server/principals/{}/grants` |
+| The caller lacks `job:read` on the unit. | The job read answers 404, as for an unknown job, and the claim list answers 404 with no claim content. Ask a namespace administrator for the grant, then read again. | `GET /api/dustpan/v1/me/grants` |
+| The caller lacks `unit:claim-register` on the unit. | The register answers 404, as for a workspace that does not exist. Check the workspace ID, ask a namespace administrator for the grant, then register again. | `GET /api/dustpan/v1/me/grants` |
 | The base of the claim is stale. | Server answers 422 with the code `claim-stale-base` and names the version that touched the address. Plan again from the current state version, then register a new claim. | `tofu plan` |

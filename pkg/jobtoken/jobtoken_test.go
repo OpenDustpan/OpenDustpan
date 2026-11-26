@@ -233,6 +233,16 @@ func checkDigestBadParse(t *testing.T, _ jobtoken.Secret, _, _ jobtoken.Digest) 
 	}
 }
 
+// TestJobStateLiveBlocked is the hostile case of a refused job: a job token of
+// a blocked job is not live, so the runner gets no apply with it.
+func TestJobStateLiveBlocked(t *testing.T) {
+	t.Parallel()
+
+	if jobtoken.JobStateLive(job.StateBlocked) {
+		t.Fatalf("JobStateLive(%q) = true, want false", job.StateBlocked)
+	}
+}
+
 func TestMaxLifetime(t *testing.T) {
 	t.Parallel()
 

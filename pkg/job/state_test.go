@@ -209,6 +209,41 @@ func canEnd(s job.State, seen map[job.State]bool) bool {
 	return false
 }
 
+// TestBlockedTransition is the hostile case of the event blocked: only a
+// running or dispatched job moves to blocked.
+func TestBlockedTransition(t *testing.T) {
+	t.Parallel()
+
+	checkAllowed(t, job.StateRunning, job.EventBlocked, job.StateBlocked)
+	checkAllowed(t, job.StateDispatched, job.EventBlocked, job.StateBlocked)
+
+	for _, from := range job.States() {
+		if from == job.StateRunning || from == job.StateDispatched || from.Terminal() {
+			continue
+		}
+
+		checkRefused(t, from, job.EventBlocked)
+	}
+}
+
+// TestBlockedIsTerminal is the hostile case of the blocked state: every event
+// is refused, so no approve, cancel, claim or reconcile step leaves it.
+func TestBlockedIsTerminal(t *testing.T) {
+	t.Parallel()
+
+	if !job.StateBlocked.Terminal() {
+		t.Fatalf("%s.Terminal() = false, want true", job.StateBlocked)
+	}
+
+	if job.StateBlocked.HoldsUnit() {
+		t.Errorf("%s.HoldsUnit() = true, want false", job.StateBlocked)
+	}
+
+	for _, ev := range job.Events() {
+		checkRefused(t, job.StateBlocked, ev)
+	}
+}
+
 func TestHoldsUnit(t *testing.T) {
 	t.Parallel()
 
@@ -216,7 +251,6 @@ func TestHoldsUnit(t *testing.T) {
 		job.StateDispatched: true,
 		job.StateRunning:    true,
 		job.StateCanceling:  true,
-		job.StateBlocked:    false,
 	}
 
 	for _, s := range job.States() {

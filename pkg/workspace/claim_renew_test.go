@@ -21,8 +21,8 @@ func TestCheckRenewableRefusesWhatCannotRenew(t *testing.T) {
 	now := time.UnixMilli(1_700_000_000_000).UTC()
 	live := workspace.Claim{
 		ID: "clm-1", WorkspaceID: "ws-1", Base: "sv-1", Addresses: []string{"a"}, Principal: "ada", JobID: "",
-		Trigger: "", State: workspace.ClaimAccepted, Blocker: "", Overlap: "", StartedAt: now, EndedAt: time.Time{},
-		LeaseEndsAt: now.Add(time.Minute), RenewedAt: time.Time{},
+		Trigger: "", State: workspace.ClaimAccepted, StartedAt: now, EndedAt: time.Time{},
+		LeaseEndsAt: now.Add(time.Minute), RenewedAt: time.Time{}, BlockerID: "", OverlapAddress: "",
 	}
 	renewal := workspace.ClaimRenewal{
 		Workspace: "ws-1", ClaimID: "clm-1", Principal: "ada", Now: now, Lease: workspace.ClaimLease,
@@ -71,8 +71,8 @@ func TestCheckRenewableRefusesWhatCannotRenew(t *testing.T) {
 func foreignRenewals(now time.Time) map[string]workspace.Claim {
 	own := workspace.Claim{
 		ID: "clm-1", WorkspaceID: "ws-1", Base: "sv-1", Addresses: []string{"a"}, Principal: "ada", JobID: "",
-		Trigger: "", State: workspace.ClaimAccepted, Blocker: "", Overlap: "", StartedAt: now, EndedAt: time.Time{},
-		LeaseEndsAt: now.Add(time.Minute), RenewedAt: now,
+		Trigger: "", State: workspace.ClaimAccepted, StartedAt: now, EndedAt: time.Time{},
+		LeaseEndsAt: now.Add(time.Minute), RenewedAt: now, BlockerID: "", OverlapAddress: "",
 	}
 
 	other, job, elsewhere, another := own, own, own, own

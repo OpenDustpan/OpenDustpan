@@ -1613,12 +1613,12 @@ type WorkspaceClaim struct {
 	JobID          string
 	TriggerName    string
 	State          string
-	BlockerID      string
-	OverlapAddress string
 	StartedAtMs    int64
 	EndedAtMs      int64
 	LeaseEndsAtMs  int64
 	RenewedAtMs    int64
+	BlockerID      string
+	OverlapAddress string
 }
 
 type WorkspaceClaimTouch struct {

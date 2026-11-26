@@ -123,10 +123,10 @@ type claimResponse struct {
 	State       string   `json:"state"`
 	// Blocker is the accepted claim that refused this one, for a refused
 	// claim only.
-	Blocker string `json:"blocker,omitempty"`
+	Blocker string `json:"blockerID,omitempty"`
 	// Overlap is the resource address that the blocker and this claim name,
 	// for a refused claim only.
-	Overlap   string     `json:"overlap,omitempty"`
+	Overlap   string     `json:"overlapAddress,omitempty"`
 	StartedAt time.Time  `json:"startedAt"`
 	EndedAt   *time.Time `json:"endedAt,omitempty"`
 	// LeaseEndsAt is when the lease of a claim with no job ends. A claim of a
@@ -569,8 +569,8 @@ func newClaimResponse(claim workspace.Claim) claimResponse {
 		JobID:       claim.JobID,
 		Trigger:     claim.Trigger,
 		State:       string(claim.State),
-		Blocker:     claim.Blocker,
-		Overlap:     claim.Overlap,
+		Blocker:     claim.BlockerID,
+		Overlap:     claim.OverlapAddress,
 		StartedAt:   claim.StartedAt,
 		EndedAt:     nil,
 		LeaseEndsAt: nil,
@@ -600,34 +600,27 @@ func newClaimResponse(claim workspace.Claim) claimResponse {
 
 // blockJob moves the job of a refused claim to blocked, with the blocking
 // claim and the overlapping address. A job read or write error leaves the
-// refusal as it is: the caller still learns the refusal.
+// refusal as it is: the caller still learns the refusal. A claim of the local
+// wrapper has no job, so nothing is blocked. A handler with no job blocker
+// logs that it left the job as it is.
 func (h *Handler) blockJob(
 	ctx context.Context, id job.ID, overlap *workspace.OverlapError, fence namespace.Fence,
 ) {
-	if h.jobBlocker == nil || id == "" {
+	if id == "" {
 		return
 	}
 
-	stored, err := h.jobBlocker.Get(ctx, id)
-	if err != nil {
-		h.logger.WarnContext(ctx, "read the job of a refused claim",
-			slog.String("job", string(id)), slog.String("error", err.Error()))
+	// Defense in depth: the server does not start with claims and a claimer
+	// that cannot block. This check stays so that a handler built another way
+	// records the skip instead of a silent return.
+	if h.jobBlocker == nil {
+		h.logger.WarnContext(ctx, "the server has no job blocker, so the job of a refused claim is not blocked",
+			slog.String("job", string(id)), slog.String("blocker", overlap.Blocker))
 
 		return
 	}
 
-	if stored.State.Terminal() {
-		return
-	}
-
-	_, err = h.jobBlocker.Apply(ctx, job.Change{
-		Job: id, Version: stored.Version, Event: job.EventBlocked, Wait: job.WaitNone,
-		Reason: fmt.Sprintf("blocked by claim %s at %s", overlap.Blocker, overlap.Address), Dispatch: nil,
-		PlanNotBefore: time.Time{}, Executor: "", Claim: nil, Delivery: nil, MergedAt: time.Time{}, Approval: nil,
-		End:          nil,
-		ClaimBlocker: overlap.Blocker,
-		ClaimOverlap: overlap.Address,
-	}, fence, nil)
+	err := h.jobBlocker.Block(ctx, id, overlap.Blocker, overlap.Address, fence)
 	if err != nil {
 		h.logger.WarnContext(ctx, "block the job of a refused claim",
 			slog.String("job", string(id)), slog.String("error", err.Error()))

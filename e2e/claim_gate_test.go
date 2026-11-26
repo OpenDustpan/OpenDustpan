@@ -56,8 +56,8 @@ type claimPoolDoc struct {
 type refusedClaimDoc struct {
 	ID      string `json:"id"`
 	State   string `json:"state"`
-	Blocker string `json:"blocker"`
-	Overlap string `json:"overlap"`
+	Blocker string `json:"blockerID"`
+	Overlap string `json:"overlapAddress"`
 	JobID   string `json:"jobID"`
 }
 

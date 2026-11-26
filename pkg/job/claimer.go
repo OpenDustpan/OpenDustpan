@@ -11,6 +11,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -310,6 +311,105 @@ func (c *DurableClaimer) Finish(ctx context.Context, pc PhaseClaim, o Outcome) e
 			},
 		}, nil
 	})
+}
+
+// Blocker moves a job to the state blocked after the server refused its
+// claim. DurableClaimer implements it. Block has the rules that its
+// documentation tells.
+type Blocker interface {
+	Block(ctx context.Context, id ID, blockerClaimID, address string, fence namespace.Fence) error
+}
+
+var _ Blocker = (*DurableClaimer)(nil)
+
+// BlockReason returns the Job.Reason of a job that the claim blockerClaimID
+// blocks at the address. It is display text only. No code parses it.
+func BlockReason(blockerClaimID, address string) string {
+	return "claim " + blockerClaimID + " overlaps " + address
+}
+
+// Block moves the dispatched or running job id to the terminal state blocked,
+// because the server refused its claim: the claim blockerClaimID holds the
+// address. The event, its audit entry (outcome denied, actor the server) and
+// the end of the durable operation of the current phase commit in one
+// transaction of the job store. The operation ends as for a cancel, so no
+// operation stays open, and no provider call follows. Job.Reason is
+// BlockReason. fence is the current fence of the namespace of the job.
+//
+// A job that is blocked or in another terminal state is not changed, and Block
+// returns nil: a retry of a refusal is safe. A job in a state that cannot be
+// blocked (for example queued) gives ErrTransition. Block returns ErrInvalid
+// for an empty blockerClaimID or address.
+func (c *DurableClaimer) Block(
+	ctx context.Context, id ID, blockerClaimID, address string, fence namespace.Fence,
+) error {
+	if blockerClaimID == "" || address == "" {
+		return fmt.Errorf("%w: a block needs the blocking claim and the address", ErrInvalid)
+	}
+
+	ctx, cancel := endContext(ctx)
+	defer cancel()
+
+	var lastErr error
+
+	for range claimAttempts {
+		j, err := c.jobs.Get(ctx, id)
+		if err != nil {
+			return fmt.Errorf("read job %s: %w", id, err)
+		}
+
+		// Defense in depth: the job store checks the fence in the transaction of
+		// the event. This check of the fence and of the namespace ID of the job
+		// stays so that a stale fence stops here too.
+		current, err := c.fence(ctx, &j)
+		if err != nil {
+			return err
+		}
+
+		if current != fence {
+			return fmt.Errorf("block job %s: %w", id, namespace.ErrFenced)
+		}
+
+		if j.State.Terminal() {
+			return nil
+		}
+
+		reason := BlockReason(blockerClaimID, address)
+
+		_, err = c.jobs.Apply(ctx, Change{
+			Job: id, Version: j.Version, Event: EventBlocked, Wait: WaitNone, Reason: reason, Dispatch: nil,
+			PlanNotBefore: time.Time{}, Executor: "", Claim: nil, Delivery: nil, MergedAt: time.Time{},
+			Approval: nil, End: nil,
+		}, fence, []audit.Entry{c.blockEntry(&j, reason)})
+		if errors.Is(err, ErrConflict) {
+			lastErr = err
+
+			continue
+		}
+
+		if err != nil {
+			return fmt.Errorf("block job %s: %w", id, err)
+		}
+
+		return nil
+	}
+
+	return fmt.Errorf("block job %s: %w", id, lastErr)
+}
+
+// blockEntry returns the audit entry of the refusal that blocks j. The server
+// is the actor, and the reason names the blocking claim and the address.
+func (c *DurableClaimer) blockEntry(j *Job, reason string) audit.Entry {
+	unit := j.Spec.Unit
+
+	return audit.Entry{
+		At: c.now().UTC(), Namespace: unit.Namespace(), Subject: history.ServerSubject, IDPSubject: "", TokenID: "",
+		Action: string(ActionRunnerClaim), Object: unit.String(), Version: "", ValuePath: "", ValueCount: nil,
+		Changes: nil, SourceIP: "", UserAgent: "", Channel: audit.ChannelAPI, Kind: audit.KindChange,
+		Outcome: audit.OutcomeDenied, RequestID: "", ObjectID: unit.UnitID(), PrevHash: "", Hash: "", Sequence: 0,
+		FenceVersion: 0, PrincipalKind: audit.PrincipalKindService, JobID: string(j.ID), Reason: reason,
+		Origin: nil,
+	}
 }
 
 // endContext returns a context that outlives the request of ctx and has the

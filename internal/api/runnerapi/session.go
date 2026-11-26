@@ -310,16 +310,26 @@ func (h *Handler) jobPhaseOf(r *http.Request, c *call) (sessionPhase, error) {
 	return sp, nil
 }
 
-// applyClaim checks the accepted claim of an apply phase of an OpenTofu job.
-// A server with no claim registry runs plan-phase tests only and starts no
-// apply job, so it has no claim to check; the server that starts apply jobs
-// sets Claims. A Pulumi stack job has no workspace claim.
+// applyClaim checks the accepted claim of an apply phase. The rule is by
+// tool, and it fails closed:
+//   - OpenTofu: the job needs an accepted claim on its workspace. A server
+//     with no claim registry cannot check it, so it denies the apply.
+//   - Pulumi: a stack has no workspace claim, so the apply needs none. This
+//     is a code rule.
+//   - Any other tool: the apply is denied.
 func (h *Handler) applyClaim(ctx context.Context, j *job.Job) error {
-	if j.Spec.Unit.Tool() != "opentofu" || h.claims == nil {
-		return nil
-	}
+	switch tool := j.Spec.Unit.Tool(); tool {
+	case "opentofu":
+		if h.claims == nil {
+			return fmt.Errorf("%w: this server has no claim registry", workspace.ErrClaimRequired)
+		}
 
-	return h.claims.ApplyClaim(ctx, workspace.ID(j.Spec.Unit.UnitID()), string(j.ID))
+		return h.claims.ApplyClaim(ctx, workspace.ID(j.Spec.Unit.UnitID()), string(j.ID))
+	case "pulumi":
+		return nil
+	default:
+		return fmt.Errorf("%w: the tool %q has no apply claim rule", workspace.ErrClaimRequired, tool)
+	}
 }
 
 // openSession exchanges the handoff token for a job session and answers the

@@ -184,7 +184,10 @@ func newRunnerHandler(
 		return nil, err
 	}
 
-	var claimer job.Claimer
+	var (
+		claimer job.Claimer
+		blocker job.Blocker
+	)
 
 	if cfg.jobClaimer != nil {
 		guard, claimErr := claimGates(cfg, svc.stateWrite)
@@ -193,6 +196,16 @@ func newRunnerHandler(
 		}
 
 		claimer = cfg.jobClaimer(guard)
+
+		// The claimer blocks the job of a refused claim. A server that keeps
+		// claims and runs jobs with a claimer that cannot block does not
+		// start: a refused job would stay dispatched with a live token.
+		b, ok := claimer.(job.Blocker)
+		if !ok && claims != nil {
+			return nil, fmt.Errorf("runner api: %w", errClaimerCannotBlock)
+		}
+
+		blocker = b
 	}
 
 	deps, err := sessionDepsOf(cfg, svc)
@@ -209,7 +222,7 @@ func newRunnerHandler(
 		Audit: neutralAudit, OnAuditFailure: onFailure, DenialLimiter: cfg.denialLimiter,
 		Plans: deps.plans.plans, Artifacts: deps.plans.artifacts, OnHandoffRefusalSuppressed: nil,
 		JobTokens: deps.issuer.tokens, Starters: deps.issuer.starters, Proxies: proxies,
-		Claims: claims,
+		Claims: claims, JobBlocker: blocker,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("runner api: %w", err)
@@ -273,6 +286,10 @@ type jobTokenIssuer struct {
 // errNoStarterRecords is the error of a server that issues job tokens and
 // keeps no records of principals.
 var errNoStarterRecords = errors.New("the namespace store keeps no principals, which the job token issuer needs")
+
+// errClaimerCannotBlock is the error of a server that keeps apply claims and
+// runs jobs with a claimer that cannot block the job of a refused claim.
+var errClaimerCannotBlock = errors.New("the job claimer cannot block the job of a refused claim")
 
 // jobTokenIssuerOf returns the issuer of the credentials path. A server with
 // no job token store issues no job tokens, and the path answers not-found. A

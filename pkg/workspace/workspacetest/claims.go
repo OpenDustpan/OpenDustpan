@@ -14,6 +14,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/token"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/manuallock"
@@ -67,8 +68,12 @@ const (
 	claimPrincipal = "ada"
 	claimJob1      = "job-1"
 	claimJob2      = "job-2"
+	// claimBlocker is the ID of the blocking claim in the hostile record cases.
+	claimBlocker = "clm-0"
 	// claimPair is the count of claims in the cases that register two.
 	claimPair = 2
+	// claimExpireBatch is the bound of one lease expiry run in the cases.
+	claimExpireBatch = 100
 	// claimTouchVersion is the ID of the later version in the touch cases.
 	claimTouchVersion = "sv-2"
 )
@@ -114,6 +119,8 @@ func RunClaimStore(t *testing.T, newBackend ClaimBackendFactory) {
 	}{
 		{"disjoint claims both accepted", claimDisjoint},
 		{"overlap refused and names the blocker", claimOverlap},
+		{"two blockers: the earliest accepted claim is named", claimOverlapTwoBlockers},
+		{"refused claim stored", claimRefusedStored},
 		{"same job retry is idempotent", claimRetry},
 		{"hostile register requests", claimHostileRegister},
 		{"claim on a workspace of another namespace", claimOtherNamespace},
@@ -409,7 +416,7 @@ func (w *claimWorld) claimRecord(id string) workspace.Claim {
 	return workspace.Claim{
 		ID: id, WorkspaceID: w.wsAcme, Base: w.baseAcme, Addresses: []string{"a"}, Principal: claimPrincipal,
 		JobID: claimJob1, Trigger: "", State: workspace.ClaimAccepted, StartedAt: claimNow(), EndedAt: time.Time{},
-		LeaseEndsAt: time.Time{}, RenewedAt: time.Time{},
+		LeaseEndsAt: time.Time{}, RenewedAt: time.Time{}, BlockerID: "", OverlapAddress: "",
 	}
 }
 
@@ -457,11 +464,156 @@ func claimOverlap(t *testing.T, w *claimWorld) {
 	}
 
 	overlap, _ := errors.AsType[*workspace.OverlapError](err)
-	if overlap == nil || overlap.Blocker != first.ID {
-		t.Fatalf("overlap error = %v, want blocker %s", err, first.ID)
+	if overlap == nil || overlap.Blocker != first.ID || !slices.Contains(first.Addresses, overlap.Address) {
+		t.Fatalf("overlap error = %v, want blocker %s at one of its addresses", err, first.ID)
 	}
 
-	w.wantCount(t, w.wsAcme, 1)
+	// The refusal of a job commits as a refused claim.
+	w.wantCount(t, w.wsAcme, claimPair)
+	w.wantAccepted(t, w.wsAcme, 1)
+}
+
+// claimOverlapTwoBlockers proves that a claim that overlaps two accepted
+// claims of the workspace names the earliest accepted claim. The earlier
+// claim holds the address that sorts last, so an answer by address order
+// names the wrong claim.
+func claimOverlapTwoBlockers(t *testing.T, w *claimWorld) {
+	t.Helper()
+
+	const early, late = "aws_instance.z", "aws_instance.a"
+
+	first := w.register(t, claimJob1, early)
+
+	w.advance(time.Second)
+
+	second := w.register(t, "job-3", late)
+
+	overlap := w.refuse(t, claimJob2, late, early)
+	if overlap.Blocker != first.ID || overlap.Address != early {
+		t.Fatalf("overlap = blocker %s at %s, want the earliest claim %s at %s (not %s)",
+			overlap.Blocker, overlap.Address, first.ID, early, second.ID)
+	}
+
+	if overlap.Refused.BlockerID != first.ID || overlap.Refused.OverlapAddress != early {
+		t.Fatalf("refused claim = %+v, want blocker %s at %s", overlap.Refused, first.ID, early)
+	}
+}
+
+// claimRefusedStored proves that the refusal of a job commits a refused claim
+// with its blocker, address and audit entry, that the claim is in no overlap
+// set and is not ended by the job release or the lease expiry, that a retry
+// gets the same claim, and that a request with no job stores nothing.
+func claimRefusedStored(t *testing.T, w *claimWorld) {
+	t.Helper()
+
+	const blocked, free = "aws_instance.a", "aws_instance.b"
+
+	first := w.register(t, claimJob1, blocked)
+	set := []string{blocked, free}
+
+	overlap := w.refuse(t, claimJob2, set...)
+
+	got := w.list(t, w.wsAcme)
+	if len(got) != claimPair {
+		t.Fatalf("list holds %d claims, want 2", len(got))
+	}
+
+	refused := got[1]
+	if refused.ID != overlap.Refused.ID || refused.State != workspace.ClaimRefused || refused.BlockerID != first.ID ||
+		refused.OverlapAddress != blocked || refused.JobID != claimJob2 || !refused.LeaseEndsAt.IsZero() ||
+		!refused.EndedAt.IsZero() || !slices.Equal(refused.Addresses, set) {
+		t.Fatalf("stored refused claim = %+v, want blocker %s at %s", refused, first.ID, blocked)
+	}
+
+	w.wantRefusalAudit(t, &refused)
+
+	// A retry gets the same claim and writes no second record.
+	if again := w.refuse(t, claimJob2, set...); again.Refused.ID != refused.ID {
+		t.Fatalf("retry = %+v, want the refused claim %s", again, refused.ID)
+	}
+
+	w.wantCount(t, w.wsAcme, claimPair)
+
+	// The refused claim is not in the overlap set: a claim on its other address
+	// is accepted.
+	w.register(t, "job-3", free)
+	w.wantRefusedStays(t, &refused)
+
+	// A request with no job stores nothing.
+	_, err := w.registry.Register(t.Context(), w.request("", blocked), w.acme)
+	if !errors.Is(err, workspace.ErrClaimOverlap) {
+		t.Fatalf("overlap with no job = %v, want ErrClaimOverlap", err)
+	}
+
+	w.wantCount(t, w.wsAcme, claimPair+1)
+}
+
+// refuse registers a claim that the registry refuses with an overlap, and
+// returns the error. It fails the test for any other answer.
+func (w *claimWorld) refuse(t *testing.T, job string, addresses ...string) *workspace.OverlapError {
+	t.Helper()
+
+	_, err := w.registry.Register(t.Context(), w.request(job, addresses...), w.acme)
+
+	overlap, _ := errors.AsType[*workspace.OverlapError](err)
+	if overlap == nil || overlap.Refused.State != workspace.ClaimRefused {
+		t.Fatalf("register of %s = %v, want an overlap error with the stored claim", job, err)
+	}
+
+	return overlap
+}
+
+// wantRefusalAudit fails the test unless the refused claim has one audit entry
+// of the server that names the job, the blocker and the address.
+func (w *claimWorld) wantRefusalAudit(t *testing.T, refused *workspace.Claim) {
+	t.Helper()
+
+	entries := w.entriesOf(t, refused.ID)
+	if len(entries) != 1 {
+		t.Fatalf("refused claim has %d audit entries, want 1", len(entries))
+	}
+
+	e := entries[0]
+	if e.Subject != history.ServerSubject || e.JobID != refused.JobID {
+		t.Fatalf("refusal entry = %+v, want the server and job %s", e, refused.JobID)
+	}
+
+	var text strings.Builder
+
+	text.WriteString(e.Reason)
+
+	for i := range e.Changes {
+		text.WriteString(" " + e.Changes[i].New)
+	}
+
+	got := text.String()
+	if !strings.Contains(got, refused.BlockerID) || !strings.Contains(got, refused.OverlapAddress) {
+		t.Fatalf("refusal entry %q lacks the blocker or the address", got)
+	}
+}
+
+// wantRefusedStays ends the claims of both jobs and expires leases, then fails
+// the test unless the refused claim is still refused.
+func (w *claimWorld) wantRefusedStays(t *testing.T, refused *workspace.Claim) {
+	t.Helper()
+
+	if n, err := w.registry.ReleaseByJob(t.Context(), w.acme, refused.JobID, w.now()); err != nil || n != 0 {
+		t.Fatalf("release of the refused job = %d, %v, want 0", n, err)
+	}
+
+	w.advance(workspace.ClaimLease + workspace.ClaimLease)
+
+	if _, err := w.registry.ExpireLeases(t.Context(), w.acme, claimExpireBatch); err != nil {
+		t.Fatalf("expire: %v", err)
+	}
+
+	list := w.list(t, w.wsAcme)
+	for i := range list {
+		c := &list[i]
+		if c.ID == refused.ID && (c.State != workspace.ClaimRefused || !c.EndedAt.IsZero()) {
+			t.Fatalf("refused claim after release and expiry = %+v, want it refused with no end", c)
+		}
+	}
 }
 
 func claimRetry(t *testing.T, w *claimWorld) {
@@ -484,7 +636,9 @@ func claimRetry(t *testing.T, w *claimWorld) {
 		t.Fatalf("same job, other principal = %v, want ErrClaimOverlap", err)
 	}
 
-	w.wantCount(t, w.wsAcme, 1)
+	// The refusal is stored as a second claim.
+	w.wantCount(t, w.wsAcme, claimPair)
+	w.wantAccepted(t, w.wsAcme, 1)
 }
 
 // manyAddresses returns n distinct addresses.
@@ -782,7 +936,7 @@ func (w *claimWorld) hostileRecordCases() []recordCase {
 func claimHostileRecords(t *testing.T, w *claimWorld) {
 	t.Helper()
 
-	for i, c := range w.hostileRecordCases() {
+	for i, c := range slices.Concat(w.hostileRecordCases(), hostileRefusedRecordCases()) {
 		claim := w.claimRecord("clm-x" + strconv.Itoa(i))
 		c.mutate(&claim)
 
@@ -792,6 +946,43 @@ func claimHostileRecords(t *testing.T, w *claimWorld) {
 	}
 
 	w.wantCount(t, w.wsAcme, 0)
+}
+
+// hostileRefusedRecordCases lists the hostile records of the blocker fields: a
+// blocker on an accepted claim, and a refused claim that lacks a blocker, an
+// address of its set or a job, or that holds a lease.
+func hostileRefusedRecordCases() []recordCase {
+	refuse := func(c *workspace.Claim) {
+		c.State, c.BlockerID, c.OverlapAddress = workspace.ClaimRefused, claimBlocker, "a"
+	}
+
+	return []recordCase{
+		{
+			"blocker on an accepted claim",
+			func(c *workspace.Claim) { c.BlockerID = claimBlocker },
+			workspace.ErrClaimInvalid,
+		},
+		{
+			"refused claim with no blocker",
+			func(c *workspace.Claim) { refuse(c); c.BlockerID = "" },
+			workspace.ErrClaimInvalid,
+		},
+		{
+			"refused claim with an address outside its set",
+			func(c *workspace.Claim) { refuse(c); c.OverlapAddress = "z" },
+			workspace.ErrClaimInvalid,
+		},
+		{
+			"refused claim with no job",
+			func(c *workspace.Claim) { refuse(c); c.JobID, c.LeaseEndsAt = "", claimNow().Add(workspace.ClaimLease) },
+			workspace.ErrClaimInvalid,
+		},
+		{
+			"refused claim with a lease",
+			func(c *workspace.Claim) { refuse(c); c.LeaseEndsAt = claimNow().Add(workspace.ClaimLease) },
+			workspace.ErrClaimInvalid,
+		},
+	}
 }
 
 var errClaimAbort = errors.New("the transaction aborts")
@@ -1266,7 +1457,27 @@ func claimParallel(t *testing.T, w *claimWorld) {
 		t.Fatalf("race winners = %d, want exactly 1", wins)
 	}
 
-	w.wantCount(t, w.wsAcme, callers+1)
+	// The winner is accepted and the loser is stored as refused.
+	w.wantCount(t, w.wsAcme, callers+claimPair)
+	w.wantAccepted(t, w.wsAcme, callers+1)
+}
+
+// wantAccepted fails the test unless the workspace holds n accepted claims.
+func (w *claimWorld) wantAccepted(t *testing.T, ws workspace.ID, n int) {
+	t.Helper()
+
+	count := 0
+
+	list := w.list(t, ws)
+	for i := range list {
+		if list[i].State == workspace.ClaimAccepted {
+			count++
+		}
+	}
+
+	if count != n {
+		t.Fatalf("workspace %s holds %d accepted claims, want %d", ws, count, n)
+	}
 }
 
 // hookClaimStore runs before just before each transaction of the store opens,

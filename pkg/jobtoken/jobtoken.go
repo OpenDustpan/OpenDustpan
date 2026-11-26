@@ -160,7 +160,7 @@ func (d Digest) Equal(other Digest) bool {
 func JobStateLive(s job.State) bool {
 	switch s {
 	case job.StateQueued, job.StateAwaitingApproval, job.StateAwaitingState, job.StateSucceeded,
-		job.StateFailed, job.StateCanceled, job.StateRejected, job.StateExpired:
+		job.StateFailed, job.StateCanceled, job.StateRejected, job.StateExpired, job.StateBlocked:
 		return false
 	case job.StateDispatched, job.StateRunning, job.StateCanceling:
 		return true

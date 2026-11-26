@@ -197,8 +197,8 @@ type claimDoc struct {
 	JobID       string   `json:"jobID"`
 	Trigger     string   `json:"trigger"`
 	State       string   `json:"state"`
-	Blocker     string   `json:"blocker"`
-	Overlap     string   `json:"overlap"`
+	Blocker     string   `json:"blockerID"`
+	Overlap     string   `json:"overlapAddress"`
 	StartedAt   string   `json:"startedAt"`
 	EndedAt     string   `json:"endedAt"`
 	LeaseEndsAt string   `json:"leaseEndsAt"`
@@ -356,7 +356,7 @@ func newClaimWorld(t *testing.T, authz identity.Authorizer) *claimWorld {
 			cfg.Claims = registry
 			cfg.JobTokens = tokenService
 			cfg.Jobs = s.jobs
-			cfg.JobBlocker = s.jobs
+			cfg.JobBlocker = job.NewClaimer(s.jobs, s.operations, s.namespaces, nil)
 
 			records, ok := s.namespaces.(runnerapi.StarterRecords)
 			if !ok {

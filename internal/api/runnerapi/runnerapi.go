@@ -138,15 +138,9 @@ type JobReader interface {
 	Get(ctx context.Context, id job.ID) (job.Job, error)
 }
 
-// JobBlocker is the part of job.Store that the refusal of a claim needs: it
-// reads the job for its version and applies the blocked event.
-type JobBlocker interface {
-	// Get returns the job id, or job.ErrNotFound.
-	Get(ctx context.Context, id job.ID) (job.Job, error)
-	// Apply applies the change c to the job, or returns job.ErrConflict for
-	// a version that the store no longer holds.
-	Apply(ctx context.Context, c job.Change, fence namespace.Fence, e []audit.Entry) (job.Job, error)
-}
+// JobBlocker moves the job of a refused claim to blocked. The job claimer
+// implements it.
+type JobBlocker = job.Blocker
 
 // StarterRecords reads the records of the principals by their subject. The
 // credentials path resolves the subject of the principal that started the job

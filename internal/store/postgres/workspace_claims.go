@@ -159,15 +159,18 @@ func (t *workspaceClaimTx) Insert(ctx context.Context, c workspace.Claim, entry 
 	}
 
 	err = t.q.InsertWorkspaceClaim(ctx, db.InsertWorkspaceClaimParams{
-		ID:            c.ID,
-		WorkspaceID:   c.WorkspaceID.String(),
-		Base:          c.Base.String(),
-		Addresses:     addresses,
-		Principal:     c.Principal,
-		JobID:         c.JobID,
-		TriggerName:   c.Trigger,
-		StartedAtMs:   codec.Millis(c.StartedAt),
-		LeaseEndsAtMs: codec.LeaseMillis(c.LeaseEndsAt),
+		ID:             c.ID,
+		WorkspaceID:    c.WorkspaceID.String(),
+		Base:           c.Base.String(),
+		Addresses:      addresses,
+		Principal:      c.Principal,
+		JobID:          c.JobID,
+		TriggerName:    c.Trigger,
+		StartedAtMs:    codec.Millis(c.StartedAt),
+		LeaseEndsAtMs:  codec.LeaseMillis(c.LeaseEndsAt),
+		State:          string(c.State),
+		BlockerID:      c.BlockerID,
+		OverlapAddress: c.OverlapAddress,
 	})
 	if err != nil {
 		return fmt.Errorf("insert claim: %w", err)

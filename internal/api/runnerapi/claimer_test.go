@@ -3,12 +3,14 @@ package runnerapi_test
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -96,11 +98,9 @@ func dispatchJob(t *testing.T, e *env, id job.ID, pool string, unit identity.Obj
 			Pool: pool, Profile: "prf-default", Edits: nil, Delivery: "",
 			Defaulted: nil,
 		},
-		State:        job.StateQueued,
-		Wait:         job.WaitNone,
-		Reason:       "",
-		ClaimBlocker: "",
-		ClaimOverlap: "",
+		State:  job.StateQueued,
+		Wait:   job.WaitNone,
+		Reason: "",
 		Phases: []job.Phase{{
 			Kind: job.PhasePlan, Operation: "", Claims: 0, Executor: "", Steps: nil, StateVersion: "", Plan: nil,
 			Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
@@ -362,10 +362,9 @@ func wantBlockedJob(t *testing.T, w *claimWorld, id, blocker string) {
 	t.Helper()
 
 	blocked := w.jobOf(t, id)
-	if blocked.State != job.StateBlocked || blocked.ClaimBlocker != blocker ||
-		blocked.ClaimOverlap != "aws_instance.b" || !strings.Contains(blocked.Reason, blocker) {
-		t.Fatalf("job %s = %s, blocker %q, overlap %q, reason %q; want blocked by %s at aws_instance.b",
-			id, blocked.State, blocked.ClaimBlocker, blocked.ClaimOverlap, blocked.Reason, blocker)
+	if blocked.State != job.StateBlocked || blocked.Reason != job.BlockReason(blocker, "aws_instance.b") {
+		t.Fatalf("job %s = %s, reason %q; want blocked with reason %q",
+			id, blocked.State, blocked.Reason, job.BlockReason(blocker, "aws_instance.b"))
 	}
 }
 
@@ -549,9 +548,15 @@ func TestRefusedClaimAuditEntry(t *testing.T) {
 
 		found++
 
-		if e.JobID != "job-2" || !strings.Contains(e.Reason, first.ID) ||
-			!strings.Contains(e.Reason, "aws_instance.a") {
-			t.Errorf("entry = %+v, want the refused claim %s, the blocker %s and the address", e, refused.ID, first.ID)
+		// The address is in a change, not in the reason: an address can be
+		// longer than a reason.
+		hasAddress := slices.ContainsFunc(e.Changes, func(c audit.Change) bool {
+			return c.Key == "overlapAddress" && c.New == "aws_instance.a"
+		})
+		if e.JobID != "job-2" || !strings.Contains(e.Reason, refused.ID) || !strings.Contains(e.Reason, first.ID) ||
+			strings.Contains(e.Reason, "aws_instance.a") || !hasAddress {
+			t.Errorf("entry = %+v, want the refused claim %s, the blocker %s and the address change",
+				e, refused.ID, first.ID)
 		}
 	}
 
