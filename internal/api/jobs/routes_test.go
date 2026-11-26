@@ -443,8 +443,6 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 		State:          job.StateRunning,
 		Wait:           job.WaitNone,
 		Reason:         "",
-		ClaimBlocker:   "",
-		ClaimOverlap:   "",
 		Current:        1,
 		StartedBy:      "ada",
 		Source:         job.SourceSchedule,
