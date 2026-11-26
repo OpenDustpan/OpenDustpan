@@ -66,6 +66,11 @@ func TestTOTPCasesHaveTeeth(t *testing.T) {
 			signInCountsFailure,
 		},
 		{
+			"a sign-in step that accepts a disabled factor",
+			"AcceptSignInStep: a disabled factor fails with ErrDisabled and keeps the last step",
+			signInIgnoresDisable,
+		},
+		{
 			"a sign-in step with a check and a store apart",
 			"AcceptSignInStep: two calls at the same time with one step: one wins",
 			signInRacy,

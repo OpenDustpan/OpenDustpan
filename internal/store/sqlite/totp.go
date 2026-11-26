@@ -518,6 +518,10 @@ func (s *Store) AcceptSignInStep(ctx context.Context, personID, id string, step 
 			return stepup.ErrNotFound
 		}
 
+		if f.Disabled {
+			return stepup.ErrDisabled
+		}
+
 		return stepup.ErrUsed
 	})
 }

@@ -30,6 +30,15 @@ const (
 	// wrong code only while the count is below this limit, so no stored
 	// count is above it. A test pins it to that limit.
 	maxTOTPFailures = 100
+	// maxTOTPEndMs is the highest lock end and pending end of a restored
+	// factor: 2100-01-01T00:00:00Z in Unix milliseconds. The store writes an
+	// end time as the time of the write plus the lock duration of 15 minutes
+	// or the wait of a pending factor, so each stored value is near the time
+	// of the backup. The check has no clock, so this fixed horizon is far
+	// above any such value, with a margin of decades. A value above it is
+	// refused, never reduced: a lock end that is far in the future would lock
+	// the person out for good.
+	maxTOTPEndMs = 4_102_444_800_000
 )
 
 // portableMFATables is the portable description of the table of TOTP factors,
@@ -95,15 +104,17 @@ func mfaIntegerHighest(column string) (int64, bool) {
 		// schema. The schema has no upper limit, so this check is the only
 		// layer that refuses a count above the disable limit.
 		return maxTOTPFailures, true
-	case portColLastStep, portColLockedUntil, portColPendingUntil:
+	case portColLastStep:
 		// The schema has no CHECK clause on the last step. A TOTP step counts
 		// from the Unix epoch, so it is never negative.
-		//
+		return math.MaxInt64, true
+	case portColLockedUntil, portColPendingUntil:
 		// Defense in depth: the CHECK clauses of the table refuse a negative
 		// lock end and a negative pending end too. This check stays so that a
 		// restored backup is refused before any write, and it does not rely
-		// on the schema.
-		return math.MaxInt64, true
+		// on the schema. The schema has no upper limit, so this check is the
+		// only layer that refuses an end time above maxTOTPEndMs.
+		return maxTOTPEndMs, true
 	default:
 		return 0, false
 	}

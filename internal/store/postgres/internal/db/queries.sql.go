@@ -38,7 +38,7 @@ func (q *Queries) AbandonIdempotencyRecord(ctx context.Context, arg AbandonIdemp
 
 const acceptTOTPSignInStep = `-- name: AcceptTOTPSignInStep :execrows
 UPDATE mfa_totp_factors SET last_step = $1::bigint
-WHERE id = $2 AND person_id = $3 AND pending = FALSE AND last_step < $1::bigint
+WHERE id = $2 AND person_id = $3 AND pending = FALSE AND disabled = FALSE AND last_step < $1::bigint
 `
 
 type AcceptTOTPSignInStepParams struct {
@@ -48,7 +48,8 @@ type AcceptTOTPSignInStepParams struct {
 }
 
 // Sets the last step of the active factor to step, when step is higher than
-// the stored step. It touches no failure and no lock column.
+// the stored step. It touches no failure and no lock column. A disabled
+// factor gets no row.
 func (q *Queries) AcceptTOTPSignInStep(ctx context.Context, arg AcceptTOTPSignInStepParams) (int64, error) {
 	result, err := q.db.Exec(ctx, acceptTOTPSignInStep, arg.Step, arg.ID, arg.PersonID)
 	if err != nil {

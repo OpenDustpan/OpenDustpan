@@ -743,8 +743,9 @@ type TOTPStore interface {
 	// AcceptSignInStep checks the time step of a sign-in on the active factor
 	// of personID. For a step that is higher than the stored step, it sets the
 	// last step to step. It returns ErrNotFound when the factor id is not the
-	// active factor, and ErrUsed for a step that is not higher than the stored
-	// step. It touches no step-up counter: it takes no attempt, and it does not
+	// active factor, ErrDisabled when the factor is disabled (also for a
+	// higher step, and the last step stays), and ErrUsed for a step that is
+	// not higher than the stored step. It touches no step-up counter: it takes no attempt, and it does not
 	// change the failures, the lock or the disable.
 	AcceptSignInStep(ctx context.Context, personID, id string, step int64) error
 	// ResetTOTP deletes the active and the pending factor and appends e, in

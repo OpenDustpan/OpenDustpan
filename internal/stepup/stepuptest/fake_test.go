@@ -21,6 +21,8 @@ type fault int
 const (
 	// signInCountsFailure counts a failure when a sign-in step is not higher.
 	signInCountsFailure fault = iota + 1
+	// signInIgnoresDisable accepts a sign-in step for a disabled factor.
+	signInIgnoresDisable
 	// signInRacy checks a sign-in step and stores it in two critical sections.
 	signInRacy
 	// acceptKeepsReservation does not consume a reservation.
@@ -235,25 +237,9 @@ func (s *fakeStore) AcceptStep(ctx context.Context, a stepup.Attempt, step int64
 
 func (s *fakeStore) AcceptSignInStep(ctx context.Context, personID, id string, step int64) error {
 	if s.faults[signInRacy] {
-		s.mu.Lock()
-		f, ok := s.active(personID)
-		stale := ok && f != nil && f.ID == id && step > f.LastStep
-		s.mu.Unlock()
-
-		pause(ctx)
-
-		if stale {
-			s.mu.Lock()
-			defer s.mu.Unlock()
-
-			stored, found := s.factors[id]
-			if !found || stored == nil {
-				return stepup.ErrNotFound
-			}
-
-			stored.LastStep = step
-
-			return nil
+		done, err := s.acceptSignInStepRacy(ctx, personID, id, step)
+		if done {
+			return err
 		}
 	}
 
@@ -263,6 +249,10 @@ func (s *fakeStore) AcceptSignInStep(ctx context.Context, personID, id string, s
 	f, ok := s.active(personID)
 	if !ok || f.ID != id {
 		return stepup.ErrNotFound
+	}
+
+	if f.Disabled && !s.faults[signInIgnoresDisable] {
+		return stepup.ErrDisabled
 	}
 
 	if step <= f.LastStep {
@@ -483,6 +473,34 @@ func (s *fakeStore) acceptApart(ctx context.Context, a stepup.Attempt, step int6
 	f.LastStep = max(f.LastStep, step)
 
 	return nil
+}
+
+// acceptSignInStepRacy is the signInRacy fault: it checks the step and
+// writes it in two separate locks, so two calls can both accept one step.
+// It reports done=false when the check fails and the normal path must run.
+func (s *fakeStore) acceptSignInStepRacy(ctx context.Context, personID, id string, step int64) (bool, error) {
+	s.mu.Lock()
+	f, ok := s.active(personID)
+	stale := ok && f != nil && f.ID == id && step > f.LastStep
+	s.mu.Unlock()
+
+	pause(ctx)
+
+	if !stale {
+		return false, nil
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	stored, found := s.factors[id]
+	if !found || stored == nil {
+		return true, stepup.ErrNotFound
+	}
+
+	stored.LastStep = step
+
+	return true, nil
 }
 
 // sameAttempt reports whether two reservations are the same record.

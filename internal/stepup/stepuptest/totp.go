@@ -53,6 +53,7 @@ const (
 	nameSignInEqual    = "AcceptSignInStep: an equal or lower step fails with ErrUsed and keeps the last step"
 	nameSignInInactive = "AcceptSignInStep: a factor that is not active fails with ErrNotFound"
 	nameSignInCounters = "AcceptSignInStep: the failure count, the lock and the disable stay as they were"
+	nameSignInDisabled = "AcceptSignInStep: a disabled factor fails with ErrDisabled and keeps the last step"
 	nameSignInRace     = "AcceptSignInStep: two calls at the same time with one step: one wins"
 )
 
@@ -177,6 +178,7 @@ func totpAttemptCases() []totpCase {
 		{name: nameSignInEqual, check: checkSignInEqual},
 		{name: nameSignInInactive, check: checkSignInInactive},
 		{name: nameSignInCounters, check: checkSignInCounters},
+		{name: nameSignInDisabled, check: checkSignInDisabled},
 		{name: nameSignInRace, check: checkSignInRace},
 	}
 }
@@ -1120,8 +1122,20 @@ func checkSignInCounters(e *totpEnv) {
 
 	_, _ = e.driveFrom(stepup.TOTPLockLimit, at, stepup.TOTPDisableLimit)
 
-	e.stepKeepsCounters(totpSecond, stepup.ErrUsed)
-	e.stepKeepsCounters(totpThirdStep, nil)
+	e.stepKeepsCounters(totpSecond, stepup.ErrDisabled)
+	e.stepKeepsCounters(totpThirdStep, stepup.ErrDisabled)
+}
+
+func checkSignInDisabled(e *totpEnv) {
+	e.active(totpPerson, totpFactor)
+	e.wantNoErr("step 5", e.signIn(totpFactor, totpFirst))
+
+	_, _ = e.driveTo(stepup.TOTPDisableLimit)
+
+	e.checkLastStep(totpFirst)
+	e.want("a higher step on a disabled factor", e.signIn(totpFactor, totpSecond), stepup.ErrDisabled)
+	e.want("an equal step on a disabled factor", e.signIn(totpFactor, totpFirst), stepup.ErrDisabled)
+	e.checkLastStep(totpFirst)
 }
 
 // stepKeepsCounters sends one sign-in step. It checks that the step returns

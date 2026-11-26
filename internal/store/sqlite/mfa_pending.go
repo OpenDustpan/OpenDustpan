@@ -150,9 +150,11 @@ func (s *Store) CompletePending(
 	// Defense in depth: only the constructor mfa.NewCompletion makes a
 	// Completion, because its fields are unexported, and it refuses a
 	// completion with no session ID, no digest or no action. The zero
-	// Completion has none of them. This check is the layer that keeps the
-	// zero value out of the transaction, and it does not rely on the
-	// constructor having run.
+	// Completion has none of them. Defense in depth: this check stays so that
+	// the zero value never reaches the transaction. It does not rely on
+	// mfa.NewCompletion having run, and it does not rely on the HTTP handler of
+	// the second-factor sign-in, which checks the request before it calls the
+	// service.
 	if err := c.Validate(); err != nil {
 		return mfa.Pending{}, err
 	}

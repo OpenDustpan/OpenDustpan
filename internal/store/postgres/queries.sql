@@ -6698,9 +6698,10 @@ DELETE FROM passkey_challenges WHERE digest = $1 RETURNING *;
 
 -- name: AcceptTOTPSignInStep :execrows
 -- Sets the last step of the active factor to step, when step is higher than
--- the stored step. It touches no failure and no lock column.
+-- the stored step. It touches no failure and no lock column. A disabled
+-- factor gets no row.
 UPDATE mfa_totp_factors SET last_step = sqlc.arg('step')::bigint
-WHERE id = sqlc.arg('id') AND person_id = sqlc.arg('person_id') AND pending = FALSE AND last_step < sqlc.arg('step')::bigint;
+WHERE id = sqlc.arg('id') AND person_id = sqlc.arg('person_id') AND pending = FALSE AND disabled = FALSE AND last_step < sqlc.arg('step')::bigint;
 
 -- name: AcceptTOTPStep :execrows
 -- Sets the last step of the active factor to step, when step is higher than
