@@ -98,10 +98,30 @@ func checkNewTOTPState(f stepup.TOTP) error {
 	}
 }
 
+// checkTOTPRef returns stepup.ErrInvalid for a person ID or a factor ID that
+// is not an identifier, or a factor ID with no factor prefix.
+//
+// Defense in depth: the service validates it too; this check stays so that a
+// new caller cannot skip it.
+func checkTOTPRef(personID, id string) error {
+	switch {
+	case !strings.HasPrefix(id, totpIDPrefix) || !ident.Valid(id, maxTOTPIDLength):
+		return fmt.Errorf("%w: factor ID", stepup.ErrInvalid)
+	case !ident.Valid(personID, maxTOTPIDLength):
+		return fmt.Errorf("%w: person ID", stepup.ErrInvalid)
+	default:
+		return nil
+	}
+}
+
 // ConfirmTOTP implements stepup.TOTPStore. It deletes the earlier factors of
 // the person, and the foreign key of the reservations ends theirs. It revokes
 // no credential, because the store keeps no step-up credential.
 func (s *Store) ConfirmTOTP(ctx context.Context, personID, id string, at time.Time, e audit.Entry) error {
+	if err := checkTOTPRef(personID, id); err != nil {
+		return err
+	}
+
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -462,6 +482,10 @@ func sameReservation(row db.MfaTotpAttempt, a stepup.Attempt) bool {
 // AcceptSignInStep implements stepup.TOTPStore. It takes no reservation and
 // changes no failure count, lock or disable.
 func (s *Store) AcceptSignInStep(ctx context.Context, personID, id string, step int64) error {
+	if err := checkTOTPRef(personID, id); err != nil {
+		return err
+	}
+
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 

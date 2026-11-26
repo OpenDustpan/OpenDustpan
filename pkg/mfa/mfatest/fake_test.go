@@ -59,6 +59,7 @@ type fakeStore struct {
 	sessions map[string]session.Session
 	digests  map[session.Digest]string
 	disabled map[string]bool
+	persons  map[string]bool
 	faults   map[fault]bool
 	log      []audit.Entry
 	mu       sync.Mutex
@@ -79,13 +80,19 @@ func newFakeStore(faults ...fault) *fakeStore {
 		sessions: map[string]session.Session{},
 		digests:  map[session.Digest]string{},
 		disabled: map[string]bool{},
+		persons:  map[string]bool{},
 		faults:   broken,
 		log:      nil,
 		mu:       sync.Mutex{},
 	}
 }
 
-func (s *fakeStore) CreatePrincipal(_ context.Context, _ principal.Principal, _ audit.Entry) error {
+func (s *fakeStore) CreatePrincipal(_ context.Context, p principal.Principal, _ audit.Entry) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.persons[p.ID] = true
+
 	return nil
 }
 
@@ -120,6 +127,10 @@ func (s *fakeStore) List(_ context.Context, _ namespace.Name, _ audit.Page) (aud
 func (s *fakeStore) ReplaceRecoveryCodes(_ context.Context, personID string, ds []mfa.Digest, e audit.Entry) error {
 	if err := s.checkEntry(e); err != nil {
 		return err
+	}
+
+	if !s.hasPerson(personID) {
+		return mfa.ErrInvalid
 	}
 
 	if !s.faults[replaceAnyCount] {
@@ -196,6 +207,10 @@ func (s *fakeStore) RecoveryCodesLeft(_ context.Context, personID string) (int, 
 func (s *fakeStore) CreatePending(_ context.Context, p mfa.Pending, d mfa.Digest) error {
 	if err := p.Validate(); err != nil {
 		return err
+	}
+
+	if !s.hasPerson(p.PersonID) {
+		return mfa.ErrInvalid
 	}
 
 	s.mu.Lock()
@@ -341,6 +356,14 @@ func (s *fakeStore) GetSessionByDigest(_ context.Context, d session.Digest) (ses
 	m.Digest = d
 
 	return m, nil
+}
+
+// hasPerson reports whether the person was created.
+func (s *fakeStore) hasPerson(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.persons[id]
 }
 
 // checkEntry returns the error of an entry that the log refuses.

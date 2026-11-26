@@ -92,7 +92,14 @@ type totpCase struct {
 	name  string
 }
 
+// totpCases returns the cases of RunTOTP, in the order of the run.
 func totpCases() []totpCase {
+	return append(totpFactorCases(), totpAttemptCases()...)
+}
+
+// totpFactorCases returns the cases of the factor and of the accept of a
+// reservation.
+func totpFactorCases() []totpCase {
 	return []totpCase{
 		{
 			name:  "an enrolled factor is pending and stores and returns the sealed bytes unchanged",
@@ -141,7 +148,18 @@ func totpCases() []totpCase {
 		},
 		{name: "an earlier step than the last accepted step fails with ErrUsed", check: checkEarlierStep},
 		{name: "two accepts at the same time with one step: one wins", check: checkAcceptRace},
+	}
+}
+
+// totpAttemptCases returns the cases of the attempts, the limits, the reset
+// and the sign-in step.
+func totpAttemptCases() []totpCase {
+	return []totpCase{
 		{name: "each begun attempt counts as a failure and appends its entry", check: checkAttemptCounts},
+		{
+			name:  "an attempt with a lockout entry of another scope fails with ErrInvalidEntry and counts nothing",
+			check: checkAttemptOtherScopeLockout,
+		},
 		{name: "wrong codes in a row lock the factor until the lockout ends", check: checkLocks},
 		{name: "the attempt at the lock limit accepts a good code", check: checkAttemptAtLockLimit},
 		{name: "an attempt after the lock limit fails with ErrLocked and counts nothing", check: checkAttemptAfterLock},
@@ -821,6 +839,26 @@ func checkAttemptCounts(e *totpEnv) {
 
 	e.wantCount(actionAttempt, totpFew)
 	e.wantCount(actionLockout, 0)
+}
+
+func checkAttemptOtherScopeLockout(e *totpEnv) {
+	e.active(totpPerson, totpFactor)
+
+	at := totpNow()
+	other := e.entry(at, actionLockout, totpFactor)
+	other.Namespace = "other-scope"
+
+	_, err := e.s.BeginTOTPAttempt(e.ctx(), totpPerson, at, e.entry(at, actionAttempt, totpFactor), other)
+	e.want("an attempt with a lockout entry of another scope", err, audit.ErrInvalidEntry)
+	e.wantFactor("the factor after the refused attempt", 0, 0, false)
+	e.wantCount(actionAttempt, 0)
+	e.wantCount(actionLockout, 0)
+
+	// The reservation of the refused attempt must not exist: the next attempt
+	// counts 1.
+	if a := e.mustBegin(at); a.Count != 1 {
+		e.fail("the attempt after the refusal has the count %d, want 1", a.Count)
+	}
 }
 
 func checkLocks(e *totpEnv) {

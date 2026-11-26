@@ -75,6 +75,11 @@ func checkRecoveryCodeSet(personID string, ds []mfa.Digest) error {
 // UseRecoveryCode implements mfa.RecoveryCodeStore. The delete of the row is
 // the use: of two calls at the same time, one deletes the row.
 func (s *Store) UseRecoveryCode(ctx context.Context, personID string, d mfa.Digest, e audit.Entry) (int, error) {
+	// Defense in depth: the service validates it too; this check stays so that a new caller cannot skip it.
+	if !ident.Valid(personID, mfa.MaxIDLength) {
+		return 0, fmt.Errorf("%w: person ID", mfa.ErrInvalid)
+	}
+
 	left := 0
 
 	err := s.inAuditedTx(ctx, e, func(q *db.Queries) error {

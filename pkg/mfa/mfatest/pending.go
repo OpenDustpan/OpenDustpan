@@ -25,6 +25,10 @@ func storeCases() []storeCase {
 		// RecoveryCodeStore.
 		{name: "a replace stores the digests and deletes the earlier set", test: testReplaceCodes},
 		{name: "a replace with a count other than RecoveryCodeCount fails with ErrInvalid", test: testReplaceInvalid},
+		{
+			name: "a pending sign-in or a replace for a person that does not exist fails with ErrInvalid",
+			test: testAbsentPerson,
+		},
 		{name: "a code works once and the count of codes left goes down", test: testCodeOnce},
 		{name: "a code of another person fails with ErrNotFound", test: testCodeOther},
 		{name: "two uses of one code at the same time: one wins", test: testCodeRace},
@@ -223,6 +227,22 @@ func testReplaceInvalid(t T, s Store) {
 
 	_, err := useCode(t, s, p, "a", 0)
 	wantErr(t, "a code of the earlier set after the refused replaces", err, nil)
+}
+
+func testAbsentPerson(t T, s Store) {
+	absent := storePersonID(9)
+
+	err := s.CreatePending(t.Context(), pendingOf(1, absent, 1), pendingDigest(1))
+	wantErr(t, "a pending sign-in of a person that does not exist", err, mfa.ErrInvalid)
+
+	_, err = readPending(t, s, 1, 2)
+	wantErr(t, "the refused pending sign-in", err, mfa.ErrNotFound)
+
+	err = s.ReplaceRecoveryCodes(t.Context(), absent, codeSet("a"), entry(codesObject(absent), at(1)))
+	wantErr(t, "a replace for a person that does not exist", err, mfa.ErrInvalid)
+
+	wantLeft(t, s, absent, 0)
+	wantEntries(t, s, codesObject(absent), 0)
 }
 
 func testCodeOnce(t T, s Store) {

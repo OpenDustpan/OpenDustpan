@@ -375,6 +375,35 @@ func TestMFAAdapterRefusesHostileInput(t *testing.T) {
 	if rows := s.rawRows(t, "mfa_recovery_codes"); len(rows) != 0 {
 		t.Fatalf("the refused replace left rows: %v", rows)
 	}
+
+	// A person ID or a factor ID that is not an identifier.
+	const quoted = "prn-1' OR '1'='1"
+
+	entry := mfaEntry("person:hostile", "totp:tot-1")
+
+	refs := []struct{ name, person, factor string }{
+		{"a person with a quote", quoted, "tot-1"},
+		{"a person of 129 characters", "prn-" + strings.Repeat("a", 125), "tot-1"},
+		{"a factor with no prefix", "prn-1", "x-1"},
+		{"a factor with a quote", "prn-1", "tot-1' OR '1'='1"},
+	}
+
+	for _, r := range refs {
+		confirmErr := s.ConfirmTOTP(t.Context(), r.person, r.factor, now, entry)
+		if !errors.Is(confirmErr, stepup.ErrInvalid) {
+			t.Errorf("a confirm with %s: err = %v, want ErrInvalid", r.name, confirmErr)
+		}
+
+		acceptErr := s.AcceptSignInStep(t.Context(), r.person, r.factor, 1)
+		if !errors.Is(acceptErr, stepup.ErrInvalid) {
+			t.Errorf("an accept with %s: err = %v, want ErrInvalid", r.name, acceptErr)
+		}
+	}
+
+	_, err = s.UseRecoveryCode(t.Context(), quoted, mfa.DigestOf([]byte("x")), entry)
+	if !errors.Is(err, mfa.ErrInvalid) {
+		t.Errorf("a use of a code with a hostile person: err = %v, want ErrInvalid", err)
+	}
 }
 
 // TestMFASchemaRefusesHostileRows writes hostile rows with a second handle,

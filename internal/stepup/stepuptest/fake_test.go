@@ -177,6 +177,10 @@ func (s *fakeStore) TOTP(_ context.Context, personID string) (stepup.TOTP, error
 func (s *fakeStore) BeginTOTPAttempt(
 	ctx context.Context, personID string, at time.Time, e, lockout audit.Entry,
 ) (stepup.Attempt, error) {
+	if lockout.Namespace != audit.ServerScope {
+		return stepup.Attempt{}, audit.ErrInvalidEntry
+	}
+
 	if s.faults[beginRacy] {
 		return s.beginApart(ctx, personID, at, e, lockout)
 	}

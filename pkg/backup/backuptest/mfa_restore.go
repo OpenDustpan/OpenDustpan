@@ -86,6 +86,10 @@ func RunMFARestore(t *testing.T, newStore MFARestoreFactory) {
 			name: "a restore that replaces access and removes no recovery code writes no recovery-code entry",
 			test: testRestoreWithoutCodesWritesNoEntry,
 		},
+		{
+			name: "a restore that replaces access and drops no attempt writes no dropped-attempts entry",
+			test: testRestoreWithoutAttemptsWritesNoEntry,
+		},
 	}
 
 	for _, c := range cases {
@@ -506,6 +510,23 @@ func (c *mfaCase) wantLockedAndUsed() {
 		if err := c.s.AcceptSignInStep(c.t.Context(), mfaPerson, mfaFactor, step); !errors.Is(err, stepup.ErrUsed) {
 			c.t.Errorf("step %d after the restore: err = %v, want ErrUsed", step, err)
 		}
+	}
+}
+
+func testRestoreWithoutAttemptsWritesNoEntry(t *testing.T, s MFARestoreStore) {
+	t.Helper()
+
+	c := newMFACase(t, s)
+	c.person()
+	c.factor()
+
+	// The live store has no attempt, so the restore drops none.
+	older := c.export()
+
+	c.restore(older)
+
+	if entries := c.entriesOf(backup.ActionDroppedTOTPAttempts); len(entries) != 0 {
+		t.Fatalf("entries of the dropped attempts = %+v, want none", entries)
 	}
 }
 
