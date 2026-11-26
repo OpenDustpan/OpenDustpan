@@ -14676,30 +14676,26 @@ func (q *Queries) InsertWorkspaceBlameItem(ctx context.Context, arg InsertWorksp
 const insertWorkspaceClaim = `-- name: InsertWorkspaceClaim :exec
 INSERT INTO workspace_claims (
     id, workspace_id, seq, base, addresses, principal, job_id, trigger_name, state, started_at_ms, ended_at_ms,
-    lease_ends_at_ms, blocker_id, overlap_address
+    lease_ends_at_ms
 )
 VALUES (
     $1, $2,
     (SELECT COALESCE(MAX(c.seq), 0) + 1 FROM workspace_claims AS c WHERE c.workspace_id = $2),
     $3, $4, $5, $6, $7,
-    $8, $9, 0, $10, $11,
-    $12
+    'accepted', $8, 0, $9
 )
 `
 
 type InsertWorkspaceClaimParams struct {
-	ID             string
-	WorkspaceID    string
-	Base           string
-	Addresses      string
-	Principal      string
-	JobID          string
-	TriggerName    string
-	State          string
-	StartedAtMs    int64
-	LeaseEndsAtMs  int64
-	BlockerID      string
-	OverlapAddress string
+	ID            string
+	WorkspaceID   string
+	Base          string
+	Addresses     string
+	Principal     string
+	JobID         string
+	TriggerName   string
+	StartedAtMs   int64
+	LeaseEndsAtMs int64
 }
 
 // The sequence number is the next one of the workspace. The caller holds the
@@ -14713,11 +14709,8 @@ func (q *Queries) InsertWorkspaceClaim(ctx context.Context, arg InsertWorkspaceC
 		arg.Principal,
 		arg.JobID,
 		arg.TriggerName,
-		arg.State,
 		arg.StartedAtMs,
 		arg.LeaseEndsAtMs,
-		arg.BlockerID,
-		arg.OverlapAddress,
 	)
 	return err
 }
@@ -21267,25 +21260,23 @@ func (q *Queries) ListWorkspaceClaimTouches(ctx context.Context, workspaceID str
 
 const listWorkspaceClaims = `-- name: ListWorkspaceClaims :many
 SELECT id, workspace_id, base, addresses, principal, job_id, trigger_name, state, started_at_ms, ended_at_ms,
-       lease_ends_at_ms, renewed_at_ms, blocker_id, overlap_address
+       lease_ends_at_ms, renewed_at_ms
 FROM workspace_claims WHERE workspace_id = $1 ORDER BY seq
 `
 
 type ListWorkspaceClaimsRow struct {
-	ID             string
-	WorkspaceID    string
-	Base           string
-	Addresses      string
-	Principal      string
-	JobID          string
-	TriggerName    string
-	State          string
-	StartedAtMs    int64
-	EndedAtMs      int64
-	LeaseEndsAtMs  int64
-	RenewedAtMs    int64
-	BlockerID      string
-	OverlapAddress string
+	ID            string
+	WorkspaceID   string
+	Base          string
+	Addresses     string
+	Principal     string
+	JobID         string
+	TriggerName   string
+	State         string
+	StartedAtMs   int64
+	EndedAtMs     int64
+	LeaseEndsAtMs int64
+	RenewedAtMs   int64
 }
 
 func (q *Queries) ListWorkspaceClaims(ctx context.Context, workspaceID string) ([]ListWorkspaceClaimsRow, error) {
@@ -21310,8 +21301,6 @@ func (q *Queries) ListWorkspaceClaims(ctx context.Context, workspaceID string) (
 			&i.EndedAtMs,
 			&i.LeaseEndsAtMs,
 			&i.RenewedAtMs,
-			&i.BlockerID,
-			&i.OverlapAddress,
 		); err != nil {
 			return nil, err
 		}
@@ -23518,7 +23507,7 @@ UPDATE workspace_claims SET lease_ends_at_ms = $1, renewed_at_ms = $2
 WHERE id = $3 AND workspace_id = $4 AND principal = $5
   AND state = 'accepted' AND lease_ends_at_ms > $2
 RETURNING id, workspace_id, base, addresses, principal, job_id, trigger_name, state, started_at_ms, ended_at_ms,
-          lease_ends_at_ms, renewed_at_ms, blocker_id, overlap_address
+          lease_ends_at_ms, renewed_at_ms
 `
 
 type RenewWorkspaceClaimParams struct {
@@ -23530,20 +23519,18 @@ type RenewWorkspaceClaimParams struct {
 }
 
 type RenewWorkspaceClaimRow struct {
-	ID             string
-	WorkspaceID    string
-	Base           string
-	Addresses      string
-	Principal      string
-	JobID          string
-	TriggerName    string
-	State          string
-	StartedAtMs    int64
-	EndedAtMs      int64
-	LeaseEndsAtMs  int64
-	RenewedAtMs    int64
-	BlockerID      string
-	OverlapAddress string
+	ID            string
+	WorkspaceID   string
+	Base          string
+	Addresses     string
+	Principal     string
+	JobID         string
+	TriggerName   string
+	State         string
+	StartedAtMs   int64
+	EndedAtMs     int64
+	LeaseEndsAtMs int64
+	RenewedAtMs   int64
 }
 
 // Extends the lease of one accepted claim of one principal that has a lease
@@ -23570,8 +23557,6 @@ func (q *Queries) RenewWorkspaceClaim(ctx context.Context, arg RenewWorkspaceCla
 		&i.EndedAtMs,
 		&i.LeaseEndsAtMs,
 		&i.RenewedAtMs,
-		&i.BlockerID,
-		&i.OverlapAddress,
 	)
 	return i, err
 }
@@ -26311,8 +26296,9 @@ UPDATE jobs
 SET state = $1, wait = $2, current_phase = $3,
     current_changes = $4, current_operation = $5,
     version = $6, body = $7, updated_at_ms = $8,
-    state_changed_at_ms = $9
-WHERE id = $10 AND version = $11
+    state_changed_at_ms = $9,
+    idempotency_key = CASE WHEN $10::boolean THEN '' ELSE idempotency_key END
+WHERE id = $11 AND version = $12
 `
 
 type UpdateJobParams struct {
@@ -26325,12 +26311,14 @@ type UpdateJobParams struct {
 	Body             string
 	UpdatedAtMs      int64
 	StateChangedAtMs int64
+	ClearKey         bool
 	ID               string
 	PrevVersion      int64
 }
 
 // It changes no row when the stored version is not the one that the caller
-// read.
+// read. The query never sets or changes a key: only an update that carries
+// the clear signal clears the stored key.
 func (q *Queries) UpdateJob(ctx context.Context, arg UpdateJobParams) (int64, error) {
 	result, err := q.db.Exec(ctx, updateJob,
 		arg.State,
@@ -26342,6 +26330,7 @@ func (q *Queries) UpdateJob(ctx context.Context, arg UpdateJobParams) (int64, er
 		arg.Body,
 		arg.UpdatedAtMs,
 		arg.StateChangedAtMs,
+		arg.ClearKey,
 		arg.ID,
 		arg.PrevVersion,
 	)

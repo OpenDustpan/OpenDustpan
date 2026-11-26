@@ -152,8 +152,8 @@ func TestStoreLogChunkStopsAtEachError(t *testing.T) {
 			store := &chunkReserves{RecordStore: nil, reserves: 0}
 			r := &DurableRecorder{
 				store: store, jobs: jobs, blobs: nil, sealer: nil, namespaces: nil,
-				retention: history.RetentionSettings{Plan: 0, JobLog: 0}, applyGate: nil,
-				now: time.Now, log: slog.New(slog.DiscardHandler),
+				retention: history.RetentionSettings{Plan: 0, JobLog: 0},
+				now:       time.Now, log: slog.New(slog.DiscardHandler),
 			}
 
 			var c PhaseClaim
@@ -200,7 +200,7 @@ func TestStoreLogChunkStopsAtTheReserveError(t *testing.T) {
 	clockReads := 0
 	r := &DurableRecorder{
 		store: store, jobs: jobs, blobs: nil, sealer: nil, namespaces: nil,
-		retention: history.RetentionSettings{Plan: 0, JobLog: 0}, applyGate: nil,
+		retention: history.RetentionSettings{Plan: 0, JobLog: 0},
 		now: func() time.Time {
 			clockReads++
 
@@ -290,8 +290,8 @@ func runDeletePartsWithLog(t *testing.T, faults []blobfault.Fault) string {
 
 	r := &DurableRecorder{
 		store: nil, jobs: nil, blobs: artifacts, sealer: nil, namespaces: nil,
-		retention: history.RetentionSettings{Plan: 0, JobLog: 0}, applyGate: nil,
-		now: nil, log: logger,
+		retention: history.RetentionSettings{Plan: 0, JobLog: 0},
+		now:       nil, log: logger,
 	}
 
 	ns := namespace.NewID()

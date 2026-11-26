@@ -351,7 +351,6 @@ func protocolConfigFor(
 		Members:       s.runners,
 		Handoffs:      s.runners,
 		Claimer:       phases,
-		JobBlocker:    nil,
 		Operations:    s.operations,
 		Authenticator: adminAuthenticator{},
 		Authorizer:    opts.authz,

@@ -209,60 +209,6 @@ func TestRenewStatementHoldsItsRules(t *testing.T) {
 	}
 }
 
-// TestClaimTableHoldsARefusedClaimWithoutALease sends refused rows straight to
-// the database. A refused claim has a job, a blocker and an overlap address,
-// and no lease: that row goes in. A refused row with a lease, with no job or
-// with no blocker is refused.
-func TestClaimTableHoldsARefusedClaimWithoutALease(t *testing.T) {
-	t.Parallel()
-
-	base := os.Getenv(envURL)
-	if base == "" {
-		t.Skipf("set %s to run the PostgreSQL conformance suite", envURL)
-	}
-
-	schemaURL := isolatedURL(t, base)
-	s := openURL(t, schemaURL)
-	_, ws := workspacetest.SeedClaimWorkspace(t, s)
-
-	conn, err := pgx.Connect(t.Context(), schemaURL)
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-
-	t.Cleanup(func() {
-		if closeErr := conn.Close(context.Background()); closeErr != nil {
-			t.Errorf("close the connection: %v", closeErr)
-		}
-	})
-
-	const insert = `INSERT INTO workspace_claims
-(id, workspace_id, seq, base, addresses, principal, job_id, trigger_name, state, started_at_ms, ended_at_ms,
- lease_ends_at_ms, renewed_at_ms, blocker_id, overlap_address)
-VALUES ($1, $2, $3, 'sv-acme', '["a"]', 'ada', $4, '', $5, 1, 0, $6, 0, $7, $8)`
-
-	for i, c := range []struct {
-		name    string
-		job     string
-		state   string
-		lease   int64
-		blocker string
-		overlap string
-		ok      bool
-	}{
-		{"refused claim of a job with no lease", "job-1", "refused", 0, "clm-other", "aws_instance.a", true},
-		{"refused claim with a lease", "job-1", "refused", 90, "clm-other", "aws_instance.a", false},
-		{"refused claim with no job", "", "refused", 0, "clm-other", "aws_instance.a", false},
-		{"refused claim with no blocker", "job-1", "refused", 0, "", "", false},
-	} {
-		_, execErr := conn.Exec(t.Context(), insert, "clm-"+c.name, ws.String(), i+1, c.job, c.state,
-			c.lease, c.blocker, c.overlap)
-		if (execErr == nil) != c.ok {
-			t.Errorf("%s: insert = %v, want ok %v", c.name, execErr, c.ok)
-		}
-	}
-}
-
 // TestClaimTableRefusesALeaseThatDisagreesWithItsJob sends rows that break the
 // CHECK of the table straight to the database: a claim of a job with a lease,
 // and a claim with no job and no lease. A good row of each kind goes in.

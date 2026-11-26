@@ -32,7 +32,7 @@ func renewRow() db.RenewWorkspaceClaimRow {
 	return db.RenewWorkspaceClaimRow{
 		ID: "clm-1", WorkspaceID: "ws-1", Base: "sv-1", Addresses: `["a"]`, Principal: "ada", JobID: "",
 		TriggerName: "", State: "accepted", StartedAtMs: 1_700_000_000_000, EndedAtMs: 0,
-		LeaseEndsAtMs: 1_700_000_090_000, RenewedAtMs: 1_700_000_000_000, BlockerID: "", OverlapAddress: "",
+		LeaseEndsAtMs: 1_700_000_090_000, RenewedAtMs: 1_700_000_000_000,
 	}
 }
 
@@ -121,43 +121,6 @@ func TestRenewStatementHoldsItsRules(t *testing.T) {
 
 	if _, renewErr := s.queries.RenewWorkspaceClaim(t.Context(), ok); renewErr != nil {
 		t.Fatalf("the statement with the rules met = %v, want a row", renewErr)
-	}
-}
-
-// TestClaimTableHoldsARefusedClaimWithoutALease sends refused rows straight to
-// the database. A refused claim has a job, a blocker and an overlap address,
-// and no lease: that row goes in. A refused row with a lease, with no job or
-// with no blocker is refused.
-func TestClaimTableHoldsARefusedClaimWithoutALease(t *testing.T) {
-	t.Parallel()
-
-	s := openInternalTemplated(t)
-	_, ws := workspacetest.SeedClaimWorkspace(t, s)
-
-	const insert = `INSERT INTO workspace_claims
-(id, workspace_id, seq, base, addresses, principal, job_id, trigger_name, state, started_at_ms, ended_at_ms,
- lease_ends_at_ms, renewed_at_ms, blocker_id, overlap_address)
-VALUES (?, ?, ?, 'sv-acme', '["a"]', 'ada', ?, '', ?, 1, 0, ?, 0, ?, ?)`
-
-	for i, c := range []struct {
-		name    string
-		job     string
-		state   string
-		lease   int64
-		blocker string
-		overlap string
-		ok      bool
-	}{
-		{"refused claim of a job with no lease", "job-1", "refused", 0, "clm-other", "aws_instance.a", true},
-		{"refused claim with a lease", "job-1", "refused", 90, "clm-other", "aws_instance.a", false},
-		{"refused claim with no job", "", "refused", 0, "clm-other", "aws_instance.a", false},
-		{"refused claim with no blocker", "job-1", "refused", 0, "", "", false},
-	} {
-		_, err := s.conn.ExecContext(t.Context(), insert, "clm-"+c.name, ws.String(), i+1, c.job, c.state,
-			c.lease, c.blocker, c.overlap)
-		if (err == nil) != c.ok {
-			t.Errorf("%s: insert = %v, want ok %v", c.name, err, c.ok)
-		}
 	}
 }
 

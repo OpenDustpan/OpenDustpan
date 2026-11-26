@@ -1,7 +1,6 @@
 package dustpan
 
 import (
-	"context"
 	"log/slog"
 	"path/filepath"
 	"testing"
@@ -9,15 +8,9 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/blob/fs"
-	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
 )
-
-// allowGate holds every apply claim for the recorder tests.
-type allowGate struct{}
-
-func (allowGate) ApplyClaimHeld(context.Context, job.PhaseClaim) error { return nil }
 
 // recorderKey is a key-encryption key of 32 bytes for the test.
 const recorderKey = "0123456789abcdef0123456789abcdef"
@@ -55,7 +48,6 @@ func fullRecorderInputs(t *testing.T) *jobRecorderInputs {
 	return &jobRecorderInputs{
 		jobs: st.Jobs(), blobs: blobs, updates: st, namespaceStore: st, wrapper: wrapper, now: time.Now,
 		logger: slog.New(slog.DiscardHandler), namespaces: namespaces, retention: defaultJobRetention(),
-		gate: allowGate{},
 	}
 }
 
@@ -67,48 +59,16 @@ func TestNewDurableRecorderNeedsItsStores(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name    string
-		mutate  func(*jobRecorderInputs)
-		want    bool
-		wantErr bool
+		name   string
+		mutate func(*jobRecorderInputs)
+		want   bool
 	}{
-		{
-			name:    "no job store",
-			mutate:  func(in *jobRecorderInputs) { in.jobs = nil },
-			want:    false,
-			wantErr: false,
-		},
-		{
-			name:    "no blob store",
-			mutate:  func(in *jobRecorderInputs) { in.blobs = nil },
-			want:    false,
-			wantErr: false,
-		},
-		{
-			name:    "no update store",
-			mutate:  func(in *jobRecorderInputs) { in.updates = nil },
-			want:    false,
-			wantErr: false,
-		},
-		{
-			name:    "no namespace store",
-			mutate:  func(in *jobRecorderInputs) { in.namespaceStore = nil },
-			want:    false,
-			wantErr: false,
-		},
-		{
-			name:    "no namespace service",
-			mutate:  func(in *jobRecorderInputs) { in.namespaces = nil },
-			want:    false,
-			wantErr: false,
-		},
-		{
-			name:    "no apply gate",
-			mutate:  func(in *jobRecorderInputs) { in.gate = nil },
-			want:    false,
-			wantErr: true,
-		},
-		{name: "every store", mutate: func(*jobRecorderInputs) {}, want: true, wantErr: false},
+		{name: "no job store", mutate: func(in *jobRecorderInputs) { in.jobs = nil }, want: false},
+		{name: "no blob store", mutate: func(in *jobRecorderInputs) { in.blobs = nil }, want: false},
+		{name: "no update store", mutate: func(in *jobRecorderInputs) { in.updates = nil }, want: false},
+		{name: "no namespace store", mutate: func(in *jobRecorderInputs) { in.namespaceStore = nil }, want: false},
+		{name: "no namespace service", mutate: func(in *jobRecorderInputs) { in.namespaces = nil }, want: false},
+		{name: "every store", mutate: func(*jobRecorderInputs) {}, want: true},
 	}
 
 	for _, tc := range tests {
@@ -119,14 +79,6 @@ func TestNewDurableRecorderNeedsItsStores(t *testing.T) {
 			tc.mutate(in)
 
 			got, ok, err := newDurableRecorder(in)
-			if tc.wantErr {
-				if err == nil {
-					t.Fatalf("newDurableRecorder = %v, %t, want an error for no gate", got, ok)
-				}
-
-				return
-			}
-
 			if err != nil {
 				t.Fatalf("newDurableRecorder: %v", err)
 			}

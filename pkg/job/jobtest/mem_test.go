@@ -45,6 +45,7 @@ func TestMemConformance(t *testing.T) {
 
 				db.failAudit = true
 			},
+			AgeJob: nil,
 		}
 	})
 }
@@ -1037,7 +1038,7 @@ func (m *memDB) dispatch(ctx context.Context, next *job.Job, c *job.Change, now 
 // afterChange starts or cancels the operations that the change of cur to
 // next needs.
 func (m *memDB) afterChange(ctx context.Context, cur, next *job.Job, ev job.Event) error {
-	if (ev == job.EventCancel || ev == job.EventBlocked) && cur.State.HoldsUnit() && cur.Current < len(cur.Phases) {
+	if ev == job.EventCancel && cur.State.HoldsUnit() && cur.Current < len(cur.Phases) {
 		id := durable.ID(cur.Phases[cur.Current].Operation)
 		if err := m.durable.Cancel(ctx, id); err != nil && !errors.Is(err, durable.ErrFinished) {
 			return fmt.Errorf("cancel %s: %w", id, err)
