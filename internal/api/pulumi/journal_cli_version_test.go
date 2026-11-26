@@ -39,6 +39,14 @@ func TestStartDropsUnacceptableCLIVersion(t *testing.T) {
 			wantJournalVer: 0,
 		},
 		{
+			// Each part fits an int, so the allowlist parses it, but the
+			// value is 59 bytes, longer than a start may store.
+			name:           "a version of three 19-digit parts stores no version",
+			userAgent:      "pulumi-cli/1 (9223372036854775807.9223372036854775807.9223372036854775807; linux)",
+			wantStored:     "",
+			wantJournalVer: 0,
+		},
+		{
 			name:           "a carriage return in the version stores no version",
 			userAgent:      "pulumi-cli/1 (3.2\r68.0; linux)",
 			wantStored:     "",

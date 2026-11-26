@@ -175,7 +175,7 @@ func TestReplayNormalizesViewOf(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := `{"version":4,"features":["views"],"deployment":{"manifest":{"time":"` + replayTime +
-		`","magic":"` + magic() + `","version":"` + cliVersion + `"},"resources":[` +
+		`","magic":"` + magic() + `","version":"` + cliVersion + `"},"metadata":{},"resources":[` +
 		`{"urn":"` + urnNewA + `","custom":true,"type":"t:mod:T","id":"x"},` +
 		`{"urn":"urn:v","custom":true,"type":"t:mod:T","viewOf":"` + urnNewA + `"}]}}`
 	if !reflect.DeepEqual(decodeAny(t, got), decodeAny(t, want)) {
@@ -217,7 +217,7 @@ func TestReplayNormalizesNewAndBaseRecords(t *testing.T) {
 func expectReplaceWithDeployment(t *testing.T, got, resources string) {
 	t.Helper()
 	want := `{"version":4,"features":["replaceWith"],"deployment":{"manifest":{"time":"` + replayTime +
-		`","magic":"` + magic() + `","version":"` + cliVersion + `"},"resources":[` + resources + `]}}`
+		`","magic":"` + magic() + `","version":"` + cliVersion + `"},"metadata":{},"resources":[` + resources + `]}}`
 	if !reflect.DeepEqual(decodeAny(t, got), decodeAny(t, want)) {
 		t.Fatalf("output is\n%s\nwant\n%s", got, want)
 	}

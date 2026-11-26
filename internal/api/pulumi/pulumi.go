@@ -1333,7 +1333,7 @@ func classify(err error) failure {
 	}
 
 	switch {
-	case errors.Is(err, stack.ErrInvalidUpdate):
+	case errors.Is(err, stack.ErrInvalidUpdate), errors.Is(err, stack.ErrInvalidCLIVersion):
 		return coded(http.StatusBadRequest, err.Error(), errcode.UpdateInvalid)
 	case errors.Is(err, stack.ErrUpdateNotFound):
 		return coded(http.StatusNotFound, err.Error(), errcode.UpdateNotFound)

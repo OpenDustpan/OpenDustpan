@@ -95,9 +95,9 @@ func runPulumiJournalingBothModes(t *testing.T, pulumiCLI e2e.Install, store e2e
 }
 
 // checkJournalingOn proves the gate of the on run. For a CLI in the verified
-// range, an update start answers a nonzero journalVersion and the server
-// accepts at least one journal batch. A preview start answers 0, so the check
-// does not need each start to answer nonzero. For a CLI outside the range,
+// range, each mutating update start answers a nonzero journalVersion and the
+// server accepts at least one journal batch. A preview start answers 0, so the
+// check leaves previews out. For a CLI outside the range,
 // each start answers 0 and the server accepts no batch.
 func checkJournalingOn(t *testing.T, env *e2e.Env, cliVersion string) {
 	t.Helper()
@@ -108,8 +108,9 @@ func checkJournalingOn(t *testing.T, env *e2e.Env, cliVersion string) {
 	}
 
 	if inVerifiedJournalRange(t, cliVersion) {
-		if got.nonzero == 0 || got.batches == 0 {
-			t.Fatalf("CLI %s is in the verified range: %+v, want journaling on", cliVersion, got)
+		if got.mutating == 0 || got.mutatingNonzero != got.mutating || got.batches == 0 {
+			t.Fatalf("in range: starts=%d nonzero=%d mutating=%d mutatingNonzero=%d batches=%d",
+				got.starts, got.nonzero, got.mutating, got.mutatingNonzero, got.batches)
 		}
 
 		return
@@ -122,9 +123,106 @@ func checkJournalingOn(t *testing.T, env *e2e.Env, cliVersion string) {
 
 // journalOnCounts holds what the on run showed: the update starts that
 // answered journalVersion, the starts that answered a nonzero version and the
-// accepted journal batches.
+// accepted journal batches. The mutating counts leave out the starts of a
+// preview, which answer 0.
 type journalOnCounts struct {
-	starts, nonzero, batches int
+	starts, nonzero, mutating, mutatingNonzero, batches int
+}
+
+// isUpdateCreatePath answers whether the path is the create route of an update
+// kind: /api/stacks/{namespace}/{project}/{stack}/{kind}.
+func isUpdateCreatePath(path string) bool {
+	rest, ok := strings.CutPrefix(path, "/api/stacks/")
+	if !ok {
+		return false
+	}
+
+	parts := strings.Split(rest, "/")
+	if len(parts) != 4 {
+		return false
+	}
+
+	switch parts[3] {
+	case "update", "preview", "refresh", "destroy":
+		return true
+	default:
+		return false
+	}
+}
+
+// previewUpdateIDs answers the update IDs that a create of kind preview
+// or a create with the dryRun option returned.
+func previewUpdateIDs(t *testing.T, entries []e2e.Entry) map[string]bool {
+	t.Helper()
+
+	ids := map[string]bool{}
+
+	for i := range entries {
+		if entries[i].Method != http.MethodPost || !isUpdateCreatePath(entries[i].Path) {
+			continue
+		}
+
+		var request createRequestBody
+
+		// A body that does not decode leaves DryRun false: only the route then
+		// says that the create is a preview.
+		if err := json.Unmarshal([]byte(entries[i].RequestBody), &request); err != nil {
+			request.Options.DryRun = false
+		}
+
+		if !strings.HasSuffix(entries[i].Path, "/preview") && !request.Options.DryRun {
+			continue
+		}
+
+		var created createResponseBody
+
+		if err := json.Unmarshal([]byte(entries[i].ResponseBody), &created); err != nil || created.UpdateID == "" {
+			continue
+		}
+
+		ids[created.UpdateID] = true
+	}
+
+	return ids
+}
+
+// createRequestBody is the part of an update create request that the check reads.
+type createRequestBody struct {
+	Options createRequestOptions `json:"options"`
+}
+
+// createRequestOptions holds the dryRun option of a create request.
+type createRequestOptions struct {
+	DryRun bool `json:"dryRun"`
+}
+
+// createResponseBody is the part of an update create answer that the check reads.
+type createResponseBody struct {
+	UpdateID string `json:"updateID"`
+}
+
+// add counts one update start. A start of a preview is in starts and nonzero
+// only.
+func (c *journalOnCounts) add(t *testing.T, entry *e2e.Entry, previews map[string]bool) {
+	t.Helper()
+
+	c.starts++
+
+	nonzero := journalVersionOf(t, entry.ResponseBody) != 0
+	if nonzero {
+		c.nonzero++
+	}
+
+	_, id, _ := strings.Cut(entry.Path, "/update/")
+	if previews[id] {
+		return
+	}
+
+	c.mutating++
+
+	if nonzero {
+		c.mutatingNonzero++
+	}
 }
 
 // inVerifiedJournalRange answers whether the CLI version is inside the range
@@ -155,13 +253,11 @@ func countJournalOn(t *testing.T, env *e2e.Env) journalOnCounts {
 
 	entries := env.Recorder.Entries()
 
+	previews := previewUpdateIDs(t, entries)
+
 	for i := range entries {
 		if isJournalVersionStart(&entries[i]) {
-			got.starts++
-
-			if journalVersionOf(t, entries[i].ResponseBody) != 0 {
-				got.nonzero++
-			}
+			got.add(t, &entries[i], previews)
 		}
 
 		if isAcceptedJournalBatch(&entries[i]) {

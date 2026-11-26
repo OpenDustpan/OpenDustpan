@@ -190,5 +190,15 @@ func (h *Handler) writeStateError(
 		})
 	}
 
+	// Defense in depth: the start handler stores only a version that passes
+	// stack.ValidCLIVersion, so this refusal is not expected. It is audited
+	// so that a new caller that skips that check still leaves a record.
+	if errors.Is(err, stack.ErrInvalidCLIVersion) {
+		h.guard.Record(r.Context(), r, p, refusal.Denial{
+			Action: identity.ActionUnitWrite, Object: obj,
+			Reason: "invalid CLI version", ReasonWithin: nil, Window: 0,
+		})
+	}
+
 	h.writeError(r.Context(), w, err)
 }

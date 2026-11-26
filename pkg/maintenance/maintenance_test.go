@@ -701,6 +701,7 @@ func addRunningUpdate(f *fixture, ref stack.Ref, id stack.UpdateID, stackID stac
 	f.updates.updates[id] = stack.Update{
 		TokenID:         "",
 		JournalVersion:  0,
+		CLIVersion:      "",
 		CreatedAt:       time.Now(),
 		StartedAt:       time.Now(),
 		EndedAt:         time.Now(),

@@ -755,9 +755,9 @@ func TestJournalBuildNamesTheCLIVersion(t *testing.T) {
 		t.Fatalf("decode built checkpoint: %v (%s)", err, cp.Deployment)
 	}
 
-	sum := sha256.Sum256([]byte("3.268.0"))
+	sum := sha256.Sum256([]byte("v3.268.0"))
 
-	if got, want := built.Manifest.Version, "3.268.0"; got != want {
+	if got, want := built.Manifest.Version, "v3.268.0"; got != want {
 		t.Fatalf("built manifest version = %q, want %q", got, want)
 	}
 

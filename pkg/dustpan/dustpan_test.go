@@ -955,6 +955,32 @@ func checkMissingOption(t *testing.T, full []dustpan.Option, drop int, name stri
 	}
 }
 
+// updateStoreWithoutJournal hides the journal rows of an update store: it
+// embeds the interface only, so it does not satisfy stack.JournalStore.
+type updateStoreWithoutJournal struct {
+	stack.UpdateStore
+}
+
+// TestNewServerRefusesStoreWithoutJournalRows proves NewServer refuses an
+// update store that has no journal rows, because the journal route needs them.
+func TestNewServerRefusesStoreWithoutJournalRows(t *testing.T) {
+	t.Parallel()
+
+	st, blobs, authn := requireServerPorts(t)
+
+	opts := append(fullServerOptions(t, st, blobs, authn),
+		dustpan.WithUpdateStore(updateStoreWithoutJournal{UpdateStore: st}))
+
+	_, err := dustpan.NewServer(opts...)
+	if !errors.Is(err, stack.ErrMissingDependency) {
+		t.Fatalf("NewServer with a store without journal rows: err = %v, want ErrMissingDependency", err)
+	}
+
+	if !strings.Contains(err.Error(), "journal rows") {
+		t.Fatalf("NewServer error = %q, want it to name the journal rows", err)
+	}
+}
+
 // TestRunRefusesMismatchedKey proves Run runs the key-encryption key
 // start-up check itself (ADR 23): a program that embeds the server and never
 // calls secret.CheckWrapper still refuses to start with the wrong key.

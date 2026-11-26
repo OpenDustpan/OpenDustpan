@@ -1168,10 +1168,13 @@ func (s *replayState) writeTail(enc *jsontext.Encoder, scan *baseScan) error {
 	if merr != nil {
 		return merr
 	}
-	if present(metadata) {
-		if err := writeKeyRaw(enc, "metadata", metadata); err != nil {
-			return err
-		}
+	if !present(metadata) {
+		// The CLI writes an empty object when the base holds no metadata, so
+		// the built deployment has the member too.
+		metadata = jsontext.Value("{}")
+	}
+	if err := writeKeyRaw(enc, "metadata", metadata); err != nil {
+		return err
 	}
 	snippets, serr := s.snippetsOut(scan)
 	if serr != nil {
@@ -1195,7 +1198,7 @@ func (s *replayState) writeTail(enc *jsontext.Encoder, scan *baseScan) error {
 // metadataOut returns the metadata member of the output. The other members of the
 // base metadata are kept. The integrity_error member is dropped when the integrity
 // check passed, and set with the schema version and the error text when it failed.
-// An empty metadata is omitted.
+// An absent metadata gives an empty object, as the CLI writes it.
 func (s *replayState) metadataOut(scan *baseScan) (jsontext.Value, error) {
 	var members map[string]jsontext.Value
 	if raw := scan.members["metadata"]; present(raw) {

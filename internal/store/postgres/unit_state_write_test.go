@@ -718,7 +718,7 @@ func unitStatePulumiStart(
 		Lease: stack.Lease{ExpiresAt: time.Time{}, Digest: token.Digest{}},
 		ID:    stack.UpdateID(ident.NewID("upd-")), Kind: stack.KindUpdate, Status: stack.StatusNotStarted,
 		Ref: ref, DryRun: false, Version: 0, Revision: 1, CreatedBy: "", TokenID: "", JobID: "",
-		GitHead: "", RestoredFrom: 0, JournalVersion: journal, CheckpointBytes: 0,
+		GitHead: "", RestoredFrom: 0, JournalVersion: journal, CLIVersion: "", CheckpointBytes: 0,
 	}
 
 	if err = s.CreateUpdate(t.Context(), u, storetest.UnrecordedKey(), fence); err != nil {

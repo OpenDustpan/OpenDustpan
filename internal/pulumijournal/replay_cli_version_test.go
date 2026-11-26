@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"opendustpan.org/opendustpan/internal/pulumijournal"
 )
@@ -75,6 +76,18 @@ func TestReplayerWithCLIVersionKeepsManifestMagicFixed(t *testing.T) {
 
 	bare := pulumijournal.NewReplayer(now, "")
 
+	// The fixed document that a replayer with the empty version writes: the
+	// replay time, an empty magic and version, the base resource, and the
+	// metadata object that a base without metadata gets, and the newline that
+	// ends the document.
+	wantBare := `{"version":3,"deployment":{"manifest":{"time":"` + replayTime +
+		`","magic":"","version":""},"resources":[` + resourceJSON(urnNewA) + `],"metadata":{}}}` + "\n"
+
+	if got := replayOf(bare); got != wantBare {
+		i := firstDifference(got, wantBare)
+		t.Fatalf("replay with the empty version differs at byte %d: got %q, want %q", i, got[i:], wantBare[i:])
+	}
+
 	emptyMagic, emptyVersion := manifestOf(replayOf(bare))
 	if emptyMagic != "" || emptyVersion != "" {
 		t.Fatalf("manifest of the empty version = magic %q, version %q, want empty values", emptyMagic, emptyVersion)
@@ -94,7 +107,103 @@ func TestReplayerWithCLIVersionKeepsManifestMagicFixed(t *testing.T) {
 		)
 	}
 
-	if replayOf(bare) != replayOf(pulumijournal.NewReplayer(now, "")) {
-		t.Fatal("the receiver changed: its replay is no longer byte-equal to a fresh replayer")
+	if got := replayOf(bare); got != wantBare {
+		i := firstDifference(got, wantBare)
+		t.Fatalf("the receiver changed: its replay differs at byte %d: got %q, want %q", i, got[i:], wantBare[i:])
+	}
+}
+
+// firstDifference answers the index of the first byte where a and b differ,
+// or the length of the shorter string when one is a prefix of the other.
+func firstDifference(a, b string) int {
+	n := min(len(a), len(b))
+	for i := range n {
+		if a[i] != b[i] {
+			return i
+		}
+	}
+
+	return n
+}
+
+// TestReplayerWithCLIVersionEscapesHostileValues sends hostile versions
+// straight to WithCLIVersion, as if the handler and the domain check did not
+// run. Defense in depth: the replayer must still write one valid JSON document
+// with the value escaped, and a magic of fixed length.
+func TestReplayerWithCLIVersionEscapesHostileValues(t *testing.T) {
+	t.Parallel()
+
+	now := func() time.Time {
+		return time.Date(2026, time.October, 12, 12, 0, 0, 0, time.UTC)
+	}
+
+	hostile := map[string]string{
+		"carriage return":  "3.268.0\r\nX-Injected: 1",
+		"quote and brace":  `3.268.0","magic":"x"}}`,
+		"long value":       strings.Repeat("9", 200),
+		"pre-release":      "3.268.0-rc1",
+		"nul and newline":  "3.268.0\x00\n",
+		"invalid UTF-8":    "3.268.\xff",
+		"markup":           "<script>3.268.0</script>",
+		"sql quote":        "3.268.0'; DROP TABLE updates;--",
+		"leading v":        "v3.268.0",
+		"non-ASCII digits": "٣.٢.٠",
+	}
+
+	for name, value := range hostile {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			out, err := replayWithVersion(now, value)
+			if !utf8.ValidString(value) {
+				// Fail closed: the encoder refuses the value and the replay
+				// writes no deployment.
+				if err == nil {
+					t.Fatalf("replay with version %q succeeded, want an error", value)
+				}
+
+				return
+			}
+
+			if err != nil {
+				t.Fatalf("replay with version %q: %v", value, err)
+			}
+
+			checkEscapedManifest(t, out, value)
+		})
+	}
+}
+
+// replayWithVersion replays one batch over a small base with the CLI version.
+func replayWithVersion(now func() time.Time, version string) (string, error) {
+	open := func(context.Context) (io.ReadCloser, error) {
+		return io.NopCloser(strings.NewReader(baseJSON(resourceJSON(urnNewA)))), nil
+	}
+
+	var out bytes.Buffer
+
+	err := pulumijournal.NewReplayer(now, "").WithCLIVersion(version).
+		Replay(context.Background(), open, [][]byte{[]byte(batch())}, &out)
+
+	return out.String(), err
+}
+
+// checkEscapedManifest checks that out is one JSON document with a magic of
+// fixed length and no raw control byte.
+func checkEscapedManifest(t *testing.T, out, version string) {
+	t.Helper()
+
+	var got builtDeployment
+
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("output is not one JSON document for version %q: %v", version, err)
+	}
+
+	if len(got.Deployment.Manifest.Magic) != sha256.Size*2 {
+		t.Fatalf("magic length = %d, want %d", len(got.Deployment.Manifest.Magic), sha256.Size*2)
+	}
+
+	if strings.ContainsAny(out, "\r\x00") {
+		t.Fatalf("output holds a raw control byte for version %q", version)
 	}
 }
