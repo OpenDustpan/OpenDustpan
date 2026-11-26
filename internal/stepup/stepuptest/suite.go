@@ -9,7 +9,8 @@
 // The suite holds the names of its cases only. Each case skips until an
 // adapter implements the ports, so that the names are the contract that the
 // first adapter meets. The cases of stepup.TOTPStore that need no step-up
-// credential run in RunTOTP, which needs the TOTP port only.
+// credential run in RunTOTP, which needs the TOTP port, audit.Store and
+// principal.RecordStore.
 package stepuptest
 
 import (

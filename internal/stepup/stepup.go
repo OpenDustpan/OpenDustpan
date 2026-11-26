@@ -653,6 +653,11 @@ type TOTP struct {
 	// Disabled reports a factor after the upper limit of wrong codes on the
 	// step-up.
 	Disabled bool
+	// SignInFailures is the count of failed TOTP checks at the sign-in. It
+	// is apart from Failures.
+	SignInFailures int
+	// SignInLockedUntil is the end of a sign-in lock, or the zero time.
+	SignInLockedUntil time.Time
 }
 
 // ReservationTTL is how long the reservation of a TOTP attempt lasts. The
@@ -670,7 +675,20 @@ const (
 	// TOTPDisableLimit is the count of wrong codes in a row that disables
 	// the factor until the person enrolls again.
 	TOTPDisableLimit = 100
+	// TOTPSignInMaxFailures is the count of failed TOTP checks at the sign-in,
+	// across pending sign-ins, that locks the sign-in of the factor for
+	// TOTPLockDuration. The first check after the lock ends starts the count
+	// again at 1, so the count is in the range 0 to this value.
+	TOTPSignInMaxFailures = 5
 )
+
+// SignInStep is one time step that a sign-in checks on the active factor.
+type SignInStep struct {
+	At       time.Time
+	PersonID string
+	TOTPID   string
+	Step     int64
+}
 
 // Attempt is one reserved TOTP attempt. BeginTOTPAttempt counts it as a
 // failure and records the reservation in the store, and AcceptStep consumes
@@ -735,19 +753,41 @@ type TOTPStore interface {
 	//     consumes the reservation and keeps the failure count of the
 	//     attempt, so that a retry of the reservation with another step fails.
 	//
-	// A lock or a disable that a or a concurrent attempt set does not refuse
-	// a, because BeginTOTPAttempt passed it. Of two calls at the same time
+	// The lock does not refuse a, also when the attempt of a or a concurrent
+	// attempt set the lock after BeginTOTPAttempt passed a. The disable does
+	// not refuse a when a.Count is TOTPDisableLimit, because the attempt of a
+	// set the disable. The disable refuses each other reservation with
+	// ErrDisabled (after the check 1, and before the check 2), and changes
+	// nothing, so that a stale reservation never enables the factor again.
+	// Of two calls at the same time
 	// with one reservation, one wins. A reset or a new active factor ends the
 	// reservations of the earlier factor.
 	AcceptStep(ctx context.Context, a Attempt, step int64, at time.Time) error
 	// AcceptSignInStep checks the time step of a sign-in on the active factor
-	// of personID. For a step that is higher than the stored step, it sets the
-	// last step to step. It returns ErrNotFound when the factor id is not the
-	// active factor, ErrDisabled when the factor is disabled (also for a
-	// higher step, and the last step stays), and ErrUsed for a step that is
-	// not higher than the stored step. It touches no step-up counter: it takes no attempt, and it does not
-	// change the failures, the lock or the disable.
-	AcceptSignInStep(ctx context.Context, personID, id string, step int64) error
+	// s.TOTPID of s.PersonID at the time s.At. It returns, in this order:
+	//
+	//  1. ErrNotFound when the factor s.TOTPID is not the active factor.
+	//  2. ErrDisabled when the factor is disabled (also for a higher step).
+	//     The last step stays.
+	//  3. ErrLocked while the sign-in lock holds at s.At, also for a good
+	//     code. It appends refusal, in a committed transaction, as the record
+	//     of the denial, and changes nothing else.
+	//  4. ErrUsed for a step that is not higher than the stored step.
+	//
+	// For a higher step, it sets the last step to s.Step and the sign-in
+	// failure count to 0. It touches no step-up counter: it takes no attempt,
+	// and it does not change the failures, the lock or the disable. Of two
+	// calls at the same time with one step, one wins. It appends no entry
+	// except for the refusal of step 3.
+	AcceptSignInStep(ctx context.Context, s SignInStep, refusal audit.Entry) error
+	// FailSignInStep counts one failed TOTP check at the sign-in on the active
+	// factor id of personID, across all pending sign-ins, in one transaction.
+	// The check that takes the count to TOTPSignInMaxFailures sets the
+	// sign-in lock until TOTPLockDuration after at and appends
+	// lockout. It returns ErrNotFound when id is not the active factor, and
+	// ErrLocked while the sign-in lock holds at at: then it counts nothing and
+	// appends nothing. It touches no step-up counter.
+	FailSignInStep(ctx context.Context, personID, id string, at time.Time, lockout audit.Entry) error
 	// ResetTOTP deletes the active and the pending factor and appends e, in
 	// one transaction. The store keeps no step-up credential yet, so it
 	// revokes none.

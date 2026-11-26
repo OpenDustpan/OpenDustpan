@@ -76,6 +76,43 @@ func TestTOTPCasesHaveTeeth(t *testing.T) {
 			signInRacy,
 		},
 		{
+			"a sign-in lock that is never set",
+			"AcceptSignInStep: the fifth failed check across five pending sign-ins locks the sign-in of the " +
+				"factor and appends one entry",
+			signInNeverLocks,
+		},
+		{
+			"a sign-in count that never starts again after a lock",
+			"AcceptSignInStep: the lock ends TOTPLockDuration after it began",
+			signInNeverRestarts,
+		},
+		{
+			"a sign-in step that a lock does not refuse",
+			"AcceptSignInStep: a locked factor refuses a good code with ErrLocked and appends one refusal entry",
+			signInAcceptsWhenLocked,
+		},
+		{
+			"a sign-in refusal with no entry",
+			"AcceptSignInStep: a locked factor refuses a good code with ErrLocked and appends one refusal entry",
+			signInRefusesSilently,
+		},
+		{
+			"a failed check that counts while locked",
+			"AcceptSignInStep: a failed check while locked counts nothing",
+			signInCountsWhileLocked,
+		},
+		{
+			"a good sign-in step that keeps the sign-in count",
+			"AcceptSignInStep: a success sets the sign-in count to 0",
+			signInKeepsCount,
+		},
+		{
+			"a sign-in failure that counts on the step-up",
+			"AcceptSignInStep: a step-up lock does not change the sign-in count and a sign-in lock does not " +
+				"change a step-up counter",
+			signInSharesStepUp,
+		},
+		{
 			"an accept that keeps the reservation",
 			"an accept of a consumed reservation fails with ErrUsed, also with a higher step, and changes nothing",
 			acceptKeepsReservation,
@@ -90,6 +127,11 @@ func TestTOTPCasesHaveTeeth(t *testing.T) {
 			"an accept after the expiry",
 			"an accept after the expiry of the reservation fails with ErrExpired and changes nothing",
 			acceptIgnoresExpiry,
+		},
+		{
+			"an accept of a stale reservation of a disabled factor",
+			"disabled factor with a stale reservation",
+			acceptIgnoresDisable,
 		},
 		{
 			"a good code that keeps the failure count",

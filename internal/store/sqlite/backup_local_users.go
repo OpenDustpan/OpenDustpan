@@ -39,7 +39,7 @@ func sqliteLocalUserBackupTables() []sqliteBackupTable {
 			table: backup.TableMFATOTPFactors,
 			columns: []string{
 				"id", backupColPersonID, backupColSealed, "pending", "pending_until_ms", "last_step",
-				backupColFailures, "locked_until_ms", "disabled",
+				backupColFailures, "locked_until_ms", "disabled", "sign_in_failures", "sign_in_locked_until_ms",
 			},
 		},
 	}

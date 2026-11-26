@@ -25,12 +25,28 @@ const (
 	signInIgnoresDisable
 	// signInRacy checks a sign-in step and stores it in two critical sections.
 	signInRacy
+	// signInNeverLocks sets no sign-in lock.
+	signInNeverLocks
+	// signInNeverRestarts keeps counting after a lock that has ended.
+	signInNeverRestarts
+	// signInAcceptsWhenLocked accepts a sign-in step while the sign-in lock holds.
+	signInAcceptsWhenLocked
+	// signInRefusesSilently appends no entry for a sign-in step that the lock refuses.
+	signInRefusesSilently
+	// signInCountsWhileLocked counts a failed check while the sign-in lock holds.
+	signInCountsWhileLocked
+	// signInKeepsCount keeps the sign-in count after a good step.
+	signInKeepsCount
+	// signInSharesStepUp counts a failed sign-in check on the step-up count too.
+	signInSharesStepUp
 	// acceptKeepsReservation does not consume a reservation.
 	acceptKeepsReservation
 	// acceptSkipsRecord does not compare a reservation with its record.
 	acceptSkipsRecord
 	// acceptIgnoresExpiry accepts a reservation after its expiry.
 	acceptIgnoresExpiry
+	// acceptIgnoresDisable accepts a stale reservation of a disabled factor.
+	acceptIgnoresDisable
 	// acceptKeepsFailures keeps the failure count after a good code.
 	acceptKeepsFailures
 	// acceptRacy consumes a reservation in a second critical section.
@@ -242,12 +258,50 @@ func (s *fakeStore) AcceptStep(ctx context.Context, a stepup.Attempt, step int64
 	return s.setStep(f, step)
 }
 
-func (s *fakeStore) AcceptSignInStep(ctx context.Context, personID, id string, step int64) error {
+func (s *fakeStore) AcceptSignInStep(ctx context.Context, st stepup.SignInStep, refusal audit.Entry) error {
+	if refusal.Namespace != audit.ServerScope {
+		return audit.ErrInvalidEntry
+	}
+
 	if s.faults[signInRacy] {
-		done, err := s.acceptSignInStepRacy(ctx, personID, id, step)
+		done, err := s.acceptSignInStepRacy(ctx, st)
 		if done {
 			return err
 		}
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	f, ok := s.active(st.PersonID)
+	if !ok || f.ID != st.TOTPID {
+		return stepup.ErrNotFound
+	}
+
+	if err := s.signInRefusal(f, st.At, refusal); err != nil {
+		return err
+	}
+
+	if st.Step <= f.LastStep {
+		if s.faults[signInCountsFailure] {
+			f.Failures++
+		}
+
+		return stepup.ErrUsed
+	}
+
+	f.LastStep = st.Step
+
+	if !s.faults[signInKeepsCount] {
+		f.SignInFailures = 0
+	}
+
+	return nil
+}
+
+func (s *fakeStore) FailSignInStep(_ context.Context, personID, id string, at time.Time, lockout audit.Entry) error {
+	if lockout.Namespace != audit.ServerScope {
+		return audit.ErrInvalidEntry
 	}
 
 	s.mu.Lock()
@@ -258,19 +312,25 @@ func (s *fakeStore) AcceptSignInStep(ctx context.Context, personID, id string, s
 		return stepup.ErrNotFound
 	}
 
-	if f.Disabled && !s.faults[signInIgnoresDisable] {
-		return stepup.ErrDisabled
+	if at.Before(f.SignInLockedUntil) && !s.faults[signInCountsWhileLocked] {
+		return stepup.ErrLocked
 	}
 
-	if step <= f.LastStep {
-		if s.faults[signInCountsFailure] {
-			f.Failures++
-		}
-
-		return stepup.ErrUsed
+	// A count at the limit belongs to a lock that has ended: start again.
+	if f.SignInFailures >= stepup.TOTPSignInMaxFailures && !s.faults[signInNeverRestarts] {
+		f.SignInFailures = 0
 	}
 
-	f.LastStep = step
+	f.SignInFailures++
+
+	if s.faults[signInSharesStepUp] {
+		f.Failures++
+	}
+
+	if f.SignInFailures == stepup.TOTPSignInMaxFailures && !s.faults[signInNeverLocks] {
+		f.SignInLockedUntil = at.Add(stepup.TOTPLockDuration)
+		s.log = append(s.log, lockout)
+	}
 
 	return nil
 }
@@ -290,6 +350,32 @@ func (s *fakeStore) ResetTOTP(_ context.Context, personID string, e audit.Entry)
 	s.log = append(s.log, e)
 
 	return nil
+}
+
+// signInRefusal returns the error of a sign-in step that the disable or the
+// sign-in lock of f refuses, and appends refusal for the lock. The caller holds
+// the lock.
+func (s *fakeStore) signInRefusal(f *stepup.TOTP, at time.Time, refusal audit.Entry) error {
+	if f.Disabled && !s.faults[signInIgnoresDisable] {
+		return stepup.ErrDisabled
+	}
+
+	if at.Before(f.SignInLockedUntil) && !s.faults[signInAcceptsWhenLocked] {
+		if !s.faults[signInRefusesSilently] {
+			s.log = append(s.log, refusal)
+		}
+
+		return stepup.ErrLocked
+	}
+
+	return nil
+}
+
+// staleDisable reports whether the reservation a is an earlier one that a
+// disable of f ended. The attempt at the upper limit set the disable and still
+// passes. The caller holds the lock.
+func (s *fakeStore) staleDisable(f *stepup.TOTP, a stepup.Attempt) bool {
+	return f.Disabled && a.Count < stepup.TOTPDisableLimit && !s.faults[acceptIgnoresDisable]
 }
 
 // active returns the active factor of the person and true, or false when the
@@ -424,6 +510,10 @@ func (s *fakeStore) reservation(a stepup.Attempt, at time.Time) (*attemptRow, er
 		return nil, stepup.ErrNotFound
 	}
 
+	if s.staleDisable(f, a) {
+		return nil, stepup.ErrDisabled
+	}
+
 	if row.consumed {
 		return nil, stepup.ErrUsed
 	}
@@ -485,9 +575,11 @@ func (s *fakeStore) acceptApart(ctx context.Context, a stepup.Attempt, step int6
 // acceptSignInStepRacy is the signInRacy fault: it checks the step and
 // writes it in two separate locks, so two calls can both accept one step.
 // It reports done=false when the check fails and the normal path must run.
-func (s *fakeStore) acceptSignInStepRacy(ctx context.Context, personID, id string, step int64) (bool, error) {
+func (s *fakeStore) acceptSignInStepRacy(ctx context.Context, st stepup.SignInStep) (bool, error) {
+	id, step := st.TOTPID, st.Step
+
 	s.mu.Lock()
-	f, ok := s.active(personID)
+	f, ok := s.active(st.PersonID)
 	stale := ok && f != nil && f.ID == id && step > f.LastStep
 	s.mu.Unlock()
 

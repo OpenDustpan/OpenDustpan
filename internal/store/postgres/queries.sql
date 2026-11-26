@@ -6697,18 +6697,28 @@ UPDATE passkeys SET suspended_at_ms = sqlc.arg('at_ms') WHERE id = sqlc.arg('id'
 DELETE FROM passkey_challenges WHERE digest = $1 RETURNING *;
 
 -- name: AcceptTOTPSignInStep :execrows
--- Sets the last step of the active factor to step, when step is higher than
--- the stored step. It touches no failure and no lock column. A disabled
--- factor gets no row.
-UPDATE mfa_totp_factors SET last_step = sqlc.arg('step')::bigint
-WHERE id = sqlc.arg('id') AND person_id = sqlc.arg('person_id') AND pending = FALSE AND disabled = FALSE AND last_step < sqlc.arg('step')::bigint;
+-- Sets the last step of the active factor to step and the sign-in count to 0,
+-- when step is higher than the stored step and the sign-in lock does not hold
+-- at at_ms. It touches no step-up column. A disabled factor gets no row.
+UPDATE mfa_totp_factors SET last_step = sqlc.arg('step')::bigint, sign_in_failures = 0
+WHERE id = sqlc.arg('id') AND person_id = sqlc.arg('person_id') AND pending = FALSE AND disabled = FALSE
+  AND sign_in_locked_until_ms <= sqlc.arg('at_ms')::bigint AND last_step < sqlc.arg('step')::bigint;
 
 -- name: AcceptTOTPStep :execrows
 -- Sets the last step of the active factor to step, when step is higher than
 -- the stored step. It also sets the failures to 0 and ends the lock and the
 -- disable. A factor that is not the active factor of the person gets no row.
+-- A disabled factor gets no row, except when the stored reservation
+-- attempt_id of the factor has a count of disable_limit or more: that attempt
+-- set the disable. So a stale reservation never enables the factor again.
 UPDATE mfa_totp_factors SET last_step = sqlc.arg('step')::bigint, failures = 0, locked_until_ms = 0, disabled = FALSE
-WHERE id = sqlc.arg('id') AND person_id = sqlc.arg('person_id') AND pending = FALSE AND last_step < sqlc.arg('step')::bigint;
+WHERE mfa_totp_factors.id = sqlc.arg('id') AND mfa_totp_factors.person_id = sqlc.arg('person_id')
+  AND mfa_totp_factors.pending = FALSE AND mfa_totp_factors.last_step < sqlc.arg('step')::bigint
+  AND (mfa_totp_factors.disabled = FALSE OR EXISTS (
+    SELECT 1 FROM mfa_totp_attempts
+    WHERE mfa_totp_attempts.id = sqlc.arg('attempt_id')::text AND mfa_totp_attempts.totp_id = mfa_totp_factors.id
+      AND mfa_totp_attempts.count >= sqlc.arg('disable_limit')::integer
+  ));
 
 -- name: ConfirmTOTPFactor :execrows
 -- Makes the pending factor active, when its wait has not ended at at_ms.
@@ -6741,6 +6751,19 @@ UPDATE mfa_totp_factors SET failures = failures + 1
 WHERE id = sqlc.arg('id') AND person_id = sqlc.arg('person_id') AND pending = FALSE AND disabled = FALSE
   AND locked_until_ms <= sqlc.arg('at_ms')::bigint AND failures < sqlc.arg('max_failures')::bigint
 RETURNING failures;
+
+-- name: CountTOTPSignInFailure :one
+-- Adds one failed sign-in check to the active factor id of the person, when
+-- the sign-in lock does not hold at at_ms, and answers the count after the
+-- add. A count that reached max_failures belongs to a lock that has ended, so
+-- the next check starts the count again at 1, and the count stays in the range
+-- 0 to max_failures. A factor that gets no row is not counted: the caller
+-- reads the factor to tell the case.
+UPDATE mfa_totp_factors SET sign_in_failures = CASE
+    WHEN sign_in_failures >= sqlc.arg('max_failures')::integer THEN 1 ELSE sign_in_failures + 1 END
+WHERE id = sqlc.arg('id') AND person_id = sqlc.arg('person_id') AND pending = FALSE
+  AND sign_in_locked_until_ms <= sqlc.arg('at_ms')::bigint
+RETURNING sign_in_failures;
 
 -- name: CreatePendingSignIn :execrows
 INSERT INTO mfa_pending_sign_ins (digest, id, person_id, method, enrolls_only, source_ip, user_agent, failures,
@@ -6805,18 +6828,25 @@ WHERE id = sqlc.arg('id') AND person_id = sqlc.arg('person_id') AND pending = TR
 UPDATE mfa_totp_factors SET locked_until_ms = sqlc.arg('locked_until_ms')::bigint, disabled = sqlc.arg('disabled')::boolean
 WHERE id = sqlc.arg('id') AND person_id = sqlc.arg('person_id') AND pending = FALSE;
 
+-- name: SetTOTPSignInLock :execrows
+-- Sets the end of the sign-in lock of the active factor id of the person.
+UPDATE mfa_totp_factors SET sign_in_locked_until_ms = sqlc.arg('sign_in_locked_until_ms')::bigint
+WHERE id = sqlc.arg('id') AND person_id = sqlc.arg('person_id') AND pending = FALSE;
+
 -- name: TOTPAttemptByID :one
 SELECT id, person_id, totp_id, count, at_ms, expires_at_ms, consumed_at_ms
 FROM mfa_totp_attempts WHERE id = $1;
 
 -- name: TOTPFactorOfPerson :one
-SELECT id, person_id, sealed, pending, pending_until_ms, last_step, failures, locked_until_ms, disabled
+SELECT id, person_id, sealed, pending, pending_until_ms, last_step, failures, locked_until_ms, disabled,
+       sign_in_failures, sign_in_locked_until_ms
 FROM mfa_totp_factors WHERE person_id = $1 AND pending = FALSE;
 
 -- name: TOTPFactorOfPersonForUpdate :one
 -- Reads the active factor and holds its row lock until the transaction ends,
 -- so that two attempts never read the same failure count.
-SELECT id, person_id, sealed, pending, pending_until_ms, last_step, failures, locked_until_ms, disabled
+SELECT id, person_id, sealed, pending, pending_until_ms, last_step, failures, locked_until_ms, disabled,
+       sign_in_failures, sign_in_locked_until_ms
 FROM mfa_totp_factors WHERE person_id = $1 AND pending = FALSE FOR UPDATE;
 
 -- name: EnsureNameLock :exec

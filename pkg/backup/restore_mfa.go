@@ -40,8 +40,11 @@ func (d DroppedTOTPAttempts) Object() string {
 
 // Entry returns the audit entry of the swap that dropped d, at the time at, in
 // the scope @server. The server acts on its own here: the drop has no caller.
+// Its reason says why: the restored data does not hold the factor of these
+// attempts.
 func (d DroppedTOTPAttempts) Entry(at time.Time) audit.Entry {
-	return restoreEntry(at, ActionDroppedTOTPAttempts, d.Object(), "")
+	return restoreEntry(at, ActionDroppedTOTPAttempts, d.Object(),
+		"the restored data does not hold the factor of these attempts")
 }
 
 // ClearedRecoveryCodes is what a swap emptied: the live recovery codes. A

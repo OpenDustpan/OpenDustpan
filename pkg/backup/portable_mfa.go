@@ -20,6 +20,9 @@ const (
 	portColFailures     = "failures"
 	portColLockedUntil  = "locked_until_ms"
 	portColDisabled     = "disabled"
+
+	portColSignInFailures    = "sign_in_failures"
+	portColSignInLockedUntil = "sign_in_locked_until_ms"
 )
 
 // The limits of a row of the table of TOTP factors. The schema holds the same
@@ -85,6 +88,8 @@ func portableMFATables() []PortableTable {
 				{Name: portColFailures, Kind: KindInteger},
 				{Name: portColLockedUntil, Kind: KindInteger},
 				{Name: portColDisabled, Kind: KindBool},
+				{Name: portColSignInFailures, Kind: KindInteger},
+				{Name: portColSignInLockedUntil, Kind: KindInteger},
 			},
 		},
 	}
@@ -138,7 +143,14 @@ func mfaIntegerHighest(column string, now time.Time) (int64, bool) {
 		// upper limit, so this check is the only layer that refuses a step
 		// above lastStepCap.
 		return lastStepCap(now), true
-	case portColLockedUntil:
+	case portColSignInFailures:
+		// Defense in depth: the CHECK clause of the table refuses a negative
+		// count too. The store keeps the count in the range 0 to
+		// stepup.TOTPSignInMaxFailures. This check stays so that a restored
+		// backup cannot bring in a count that the store never writes, and it
+		// does not rely on the schema, which has no upper limit.
+		return stepup.TOTPSignInMaxFailures, true
+	case portColLockedUntil, portColSignInLockedUntil:
 		// Defense in depth: the CHECK clause of the table refuses a negative
 		// lock end too. This check stays so that a restored backup is refused
 		// before any write, and it does not rely on the schema. The schema has

@@ -18,6 +18,10 @@ import (
 
 var _ stepup.TOTPStore = (*Store)(nil)
 
+// errSignInCountLost is the error of a failed sign-in check whose count changed
+// no row for the active factor that is not locked. It is an internal fault.
+var errSignInCountLost = errors.New("the sign-in count changed no row")
+
 // Limits of a TOTP factor row. The schema holds the same limits in CHECK
 // clauses.
 const (
@@ -89,7 +93,8 @@ func checkNewTOTPState(f stepup.TOTP) error {
 	switch {
 	case !f.Pending || f.PendingUntil.IsZero():
 		return fmt.Errorf("%w: a new factor is pending and has the end of its wait", stepup.ErrInvalid)
-	case f.LastStep != 0 || f.Failures != 0 || !f.LockedUntil.IsZero() || f.Disabled:
+	case f.LastStep != 0 || f.Failures != 0 || !f.LockedUntil.IsZero() || f.Disabled ||
+		f.SignInFailures != 0 || !f.SignInLockedUntil.IsZero():
 		return fmt.Errorf("%w: a new factor has no step, no failure, no lock and no disable", stepup.ErrInvalid)
 	default:
 		return nil
@@ -208,6 +213,9 @@ func totpFromRow(row db.MfaTotpFactor) stepup.TOTP {
 		Failures:     int(row.Failures),
 		LockedUntil:  codec.FromOptionalMillis(row.LockedUntilMs),
 		Disabled:     row.Disabled,
+
+		SignInFailures:    int(row.SignInFailures),
+		SignInLockedUntil: codec.FromOptionalMillis(row.SignInLockedUntilMs),
 	}
 }
 
@@ -425,7 +433,9 @@ func (s *Store) AcceptStep(ctx context.Context, a stepup.Attempt, step int64, at
 			return stepup.ErrUsed
 		}
 
-		n, err = q.AcceptTOTPStep(ctx, db.AcceptTOTPStepParams{Step: step, ID: a.TOTPID, PersonID: a.PersonID})
+		n, err = q.AcceptTOTPStep(ctx, db.AcceptTOTPStepParams{
+			Step: step, ID: a.TOTPID, PersonID: a.PersonID, AttemptID: a.ID, DisableLimit: stepup.TOTPDisableLimit,
+		})
 		if err != nil {
 			return fmt.Errorf("accept the step: %w", err)
 		}
@@ -476,6 +486,17 @@ func checkReservation(ctx context.Context, q *db.Queries, a stepup.Attempt, at t
 		return stepup.ErrNotFound
 	}
 
+	// A disable comes from the attempt that reached the upper limit, and only
+	// that attempt may still accept a good code. A reservation of an earlier
+	// count that arrives after the disable must not set disabled to 0 again.
+	//
+	// Defense in depth: the query of the accept refuses a stale reservation of
+	// a disabled factor too; this check stays so that the error is ErrDisabled
+	// and so that a change of the query cannot skip it.
+	if f.Disabled && a.Count < stepup.TOTPDisableLimit {
+		return stepup.ErrDisabled
+	}
+
 	switch {
 	case row.ConsumedAtMs.Valid:
 		return stepup.ErrUsed
@@ -493,14 +514,31 @@ func sameReservation(row db.MfaTotpAttempt, a stepup.Attempt) bool {
 }
 
 // AcceptSignInStep implements stepup.TOTPStore. It takes no reservation and
-// changes no failure count, lock or disable.
-func (s *Store) AcceptSignInStep(ctx context.Context, personID, id string, step int64) error {
-	if err := checkTOTPRef(personID, id); err != nil {
+// changes no step-up failure count, lock or disable. A step that the sign-in
+// lock refuses commits the refusal entry, and then returns stepup.ErrLocked.
+// The conditional update is the use: of two calls at the same time with one
+// step, the second finds no row and gets stepup.ErrUsed.
+func (s *Store) AcceptSignInStep(ctx context.Context, st stepup.SignInStep, refusal audit.Entry) error {
+	if err := checkTOTPRef(st.PersonID, st.TOTPID); err != nil {
 		return err
 	}
 
-	return s.inTx(ctx, func(q *db.Queries) error {
-		n, err := q.AcceptTOTPSignInStep(ctx, db.AcceptTOTPSignInStepParams{Step: step, ID: id, PersonID: personID})
+	// Defense in depth: the refusal entry is appended inside the transaction,
+	// so it is checked here, before any write, and it does not rely on the
+	// append to refuse it.
+	if err := validServerEntry(refusal); err != nil {
+		return err
+	}
+
+	locked := false
+
+	err := runServerAuditTx(ctx, s.inTx, func(tx serverAuditTx) error {
+		n, err := tx.q.AcceptTOTPSignInStep(ctx, db.AcceptTOTPSignInStepParams{
+			Step:     st.Step,
+			ID:       st.TOTPID,
+			PersonID: st.PersonID,
+			AtMs:     codec.Millis(st.At),
+		})
 		if err != nil {
 			return fmt.Errorf("accept the sign-in step: %w", err)
 		}
@@ -509,21 +547,119 @@ func (s *Store) AcceptSignInStep(ctx context.Context, personID, id string, step 
 			return nil
 		}
 
-		f, err := activeTOTP(ctx, q, personID)
-		if err != nil {
-			return err
+		refused := signInRefusal(ctx, tx.q, st)
+		if !errors.Is(refused, stepup.ErrLocked) {
+			return refused
 		}
 
-		if f.ID != id {
-			return stepup.ErrNotFound
+		locked = true
+
+		if _, appendErr := appendServerEntry(ctx, tx, refusal); appendErr != nil {
+			return fmt.Errorf("append the refusal entry: %w", appendErr)
 		}
 
-		if f.Disabled {
-			return stepup.ErrDisabled
-		}
-
-		return stepup.ErrUsed
+		return nil
 	})
+	if err != nil {
+		return err
+	}
+
+	if locked {
+		return stepup.ErrLocked
+	}
+
+	return nil
+}
+
+// signInRefusal returns the error of a sign-in step that changed no row, in
+// the order of the port: no active factor, the disable, the sign-in lock, a
+// step that is not higher.
+func signInRefusal(ctx context.Context, q *db.Queries, st stepup.SignInStep) error {
+	f, err := activeTOTP(ctx, q, st.PersonID)
+	if err != nil {
+		return err
+	}
+
+	switch {
+	case f.ID != st.TOTPID:
+		return stepup.ErrNotFound
+	case f.Disabled:
+		return stepup.ErrDisabled
+	case st.At.Before(f.SignInLockedUntil):
+		return stepup.ErrLocked
+	default:
+		return stepup.ErrUsed
+	}
+}
+
+// FailSignInStep implements stepup.TOTPStore. It counts on the sign-in
+// columns only. The statement that counts adds one only for a factor whose
+// sign-in lock does not hold, so the guard holds under READ COMMITTED too.
+func (s *Store) FailSignInStep(ctx context.Context, personID, id string, at time.Time, lockout audit.Entry) error {
+	if err := checkTOTPRef(personID, id); err != nil {
+		return err
+	}
+
+	// Defense in depth: the lockout entry is appended inside the transaction,
+	// so it is checked here, before any write, and it does not rely on the
+	// append to refuse it.
+	if err := validServerEntry(lockout); err != nil {
+		return err
+	}
+
+	return runServerAuditTx(ctx, s.inTx, func(tx serverAuditTx) error {
+		count, err := tx.q.CountTOTPSignInFailure(ctx, db.CountTOTPSignInFailureParams{
+			ID:          id,
+			PersonID:    personID,
+			AtMs:        codec.Millis(at),
+			MaxFailures: stepup.TOTPSignInMaxFailures,
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return lostSignInCheck(ctx, tx.q, personID, id, at)
+		}
+
+		if err != nil {
+			return fmt.Errorf("count the sign-in failure: %w", err)
+		}
+
+		if count != stepup.TOTPSignInMaxFailures {
+			return nil
+		}
+
+		_, err = tx.q.SetTOTPSignInLock(ctx, db.SetTOTPSignInLockParams{
+			SignInLockedUntilMs: codec.Millis(at.Add(stepup.TOTPLockDuration)),
+			ID:                  id,
+			PersonID:            personID,
+		})
+		if err != nil {
+			return fmt.Errorf("set the sign-in lock: %w", err)
+		}
+
+		if _, appendErr := appendServerEntry(ctx, tx, lockout); appendErr != nil {
+			return fmt.Errorf("append the lockout entry: %w", appendErr)
+		}
+
+		return nil
+	})
+}
+
+// lostSignInCheck returns the error of a failed check whose count changed no
+// row: the factor is not the active factor, or the sign-in lock holds.
+func lostSignInCheck(ctx context.Context, q *db.Queries, personID, id string, at time.Time) error {
+	f, err := activeTOTP(ctx, q, personID)
+	if err != nil {
+		return err
+	}
+
+	if f.ID != id {
+		return stepup.ErrNotFound
+	}
+
+	if at.Before(f.SignInLockedUntil) {
+		return stepup.ErrLocked
+	}
+
+	return fmt.Errorf("count the sign-in failure of %s: %w", id, errSignInCountLost)
 }
 
 // ResetTOTP implements stepup.TOTPStore. It revokes no credential, because

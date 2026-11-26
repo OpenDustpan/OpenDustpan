@@ -201,6 +201,7 @@ func DevTOTPFactorRow(id, personID string) map[string]any {
 	return map[string]any{
 		"id": id, "person_id": personID, "sealed": []byte("sealed-" + id), "pending": false,
 		"pending_until_ms": 0, "last_step": 0, "failures": 0, "locked_until_ms": 0, "disabled": false,
+		"sign_in_failures": 0, "sign_in_locked_until_ms": 0,
 	}
 }
 

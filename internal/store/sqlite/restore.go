@@ -1030,7 +1030,9 @@ func carryTOTPLocks(ctx context.Context, tx *sql.Tx) error {
     failures = MAX(m.failures, l.failures),
     locked_until_ms = MAX(m.locked_until_ms, l.locked_until_ms),
     disabled = MAX(m.disabled, l.disabled),
-    last_step = MAX(m.last_step, l.last_step)
+    last_step = MAX(m.last_step, l.last_step),
+    sign_in_failures = MAX(m.sign_in_failures, l.sign_in_failures),
+    sign_in_locked_until_ms = MAX(m.sign_in_locked_until_ms, l.sign_in_locked_until_ms)
 FROM live.mfa_totp_factors AS l
 WHERE l.person_id = m.person_id AND l.pending = 0`
 

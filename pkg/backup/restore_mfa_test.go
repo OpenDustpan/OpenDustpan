@@ -64,4 +64,8 @@ func TestRestoreMFAEntries(t *testing.T) {
 	if got := codes.Entry(droppedAt()).Reason; !strings.Contains(got, "not valid again") {
 		t.Fatalf("the reason of the recovery code entry is %q, want the reason", got)
 	}
+
+	if got := attempts.Entry(droppedAt()).Reason; !strings.Contains(got, "does not hold the factor") {
+		t.Fatalf("the reason of the TOTP attempt entry is %q, want the reason", got)
+	}
 }

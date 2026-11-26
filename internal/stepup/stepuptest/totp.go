@@ -42,6 +42,9 @@ const (
 	actionAttempt = "person:totp-attempt"
 	actionLockout = "person:totp-lockout"
 	actionReset   = "person:reset-totp"
+
+	actionSignInLockout = "person:totp-sign-in-lockout"
+	actionSignInRefusal = "person:totp-sign-in-refused"
 )
 
 // The names of the cases that RunTOTP adds to the names that moved from Run.
@@ -55,6 +58,17 @@ const (
 	nameSignInCounters = "AcceptSignInStep: the failure count, the lock and the disable stay as they were"
 	nameSignInDisabled = "AcceptSignInStep: a disabled factor fails with ErrDisabled and keeps the last step"
 	nameSignInRace     = "AcceptSignInStep: two calls at the same time with one step: one wins"
+
+	nameSignInLocks = "AcceptSignInStep: the fifth failed check across five pending sign-ins locks the sign-in of " +
+		"the factor and appends one entry"
+	nameSignInLocked = "AcceptSignInStep: a locked factor refuses a good code with ErrLocked and appends one " +
+		"refusal entry"
+	nameSignInFailLocked = "AcceptSignInStep: a failed check while locked counts nothing"
+	nameSignInLockEnds   = "AcceptSignInStep: the lock ends TOTPLockDuration after it began"
+	nameSignInReset      = "AcceptSignInStep: a success sets the sign-in count to 0"
+	nameSignInApart      = "AcceptSignInStep: a step-up lock does not change the sign-in count and a sign-in lock " +
+		"does not change a step-up counter"
+	nameSignInEntries = "AcceptSignInStep: an entry of another scope fails with ErrInvalidEntry and changes nothing"
 )
 
 const (
@@ -148,6 +162,10 @@ func totpFactorCases() []totpCase {
 			check: checkReservationAfterOtherLock,
 		},
 		{
+			name:  "disabled factor with a stale reservation",
+			check: checkDisabledStaleReservation,
+		},
+		{
 			name:  "a reset or a new active factor ends the reservations of the earlier factor",
 			check: checkReservationsEnd,
 		},
@@ -184,6 +202,13 @@ func totpAttemptCases() []totpCase {
 		{name: nameSignInCounters, check: checkSignInCounters},
 		{name: nameSignInDisabled, check: checkSignInDisabled},
 		{name: nameSignInRace, check: checkSignInRace},
+		{name: nameSignInLocks, check: checkSignInLocks},
+		{name: nameSignInLocked, check: checkSignInLocked},
+		{name: nameSignInFailLocked, check: checkSignInFailWhileLocked},
+		{name: nameSignInLockEnds, check: checkSignInLockEnds},
+		{name: nameSignInReset, check: checkSignInReset},
+		{name: nameSignInApart, check: checkSignInApart},
+		{name: nameSignInEntries, check: checkSignInEntries},
 	}
 }
 
@@ -347,6 +372,9 @@ func factorOf(personID, id string, until time.Time) stepup.TOTP {
 		Failures:     0,
 		LockedUntil:  time.Time{},
 		Disabled:     false,
+
+		SignInFailures:    0,
+		SignInLockedUntil: time.Time{},
 	}
 }
 
@@ -403,7 +431,37 @@ func (e *totpEnv) mustBegin(at time.Time) stepup.Attempt {
 
 // signIn sends a sign-in step of the main person for the factor id.
 func (e *totpEnv) signIn(id string, step int64) error {
-	return e.s.AcceptSignInStep(e.ctx(), totpPerson, id, step)
+	return e.signInAt(id, step, totpNow())
+}
+
+// signInAt sends a sign-in step of the main person for the factor id at the
+// time at.
+func (e *totpEnv) signInAt(id string, step int64, at time.Time) error {
+	st := stepup.SignInStep{At: at, PersonID: totpPerson, TOTPID: id, Step: step}
+
+	return e.s.AcceptSignInStep(e.ctx(), st, e.entry(at, actionSignInRefusal, id))
+}
+
+// failSignIn sends one failed sign-in check of the main person at the time at.
+func (e *totpEnv) failSignIn(at time.Time) error {
+	return e.s.FailSignInStep(e.ctx(), totpPerson, totpFactor, at, e.entry(at, actionSignInLockout, totpFactor))
+}
+
+// lockSignIn sends the failed checks that lock the sign-in at the time at.
+func (e *totpEnv) lockSignIn(at time.Time) {
+	for range stepup.TOTPSignInMaxFailures {
+		e.wantNoErr("a failed sign-in check", e.failSignIn(at))
+	}
+}
+
+// wantSignIn fails the case unless the active factor has the sign-in count and
+// the end of the sign-in lock.
+func (e *totpEnv) wantSignIn(what string, failures int, until time.Time) {
+	f := e.factor()
+	if f.SignInFailures != failures || !f.SignInLockedUntil.Equal(until) {
+		e.fail("%s: the sign-in count is %d and the lock ends %s; want %d and %s", what, f.SignInFailures,
+			f.SignInLockedUntil, failures, until)
+	}
 }
 
 // want fails the case unless err is the error want. A nil want means no
@@ -767,6 +825,19 @@ func checkReservationAfterOtherLock(e *totpEnv) {
 
 	e.wantNoErr("an accept of the first reservation after the lock", e.accept(first, totpFirst))
 	e.wantFactor("the factor after the accept", totpFirst, 0, false)
+}
+
+// checkDisabledStaleReservation: a reservation of an earlier count must not
+// enable the factor again after the attempt at the upper limit disabled it.
+func checkDisabledStaleReservation(e *totpEnv) {
+	e.active(totpPerson, totpFactor)
+
+	first := e.mustBegin(totpNow())
+	_, _ = e.driveFrom(1, totpNow(), stepup.TOTPDisableLimit)
+
+	e.wantFactor("the factor at the upper limit", 0, stepup.TOTPDisableLimit, true)
+	e.want("an accept of the stale reservation", e.accept(first, totpFirst), stepup.ErrDisabled)
+	e.wantFactor("the factor after the stale accept", 0, stepup.TOTPDisableLimit, true)
 }
 
 func checkReservationsEnd(e *totpEnv) {
@@ -1141,7 +1212,9 @@ func checkSignInInactive(e *totpEnv) {
 
 	e.want("an ID that is not the active factor", e.signIn(totpNext, totpSecond), stepup.ErrNotFound)
 
-	err := e.s.AcceptSignInStep(e.ctx(), totpOther, totpFactor, totpSecond)
+	at := totpNow()
+	other := stepup.SignInStep{At: at, PersonID: totpOther, TOTPID: totpFactor, Step: totpSecond}
+	err := e.s.AcceptSignInStep(e.ctx(), other, e.entry(at, actionSignInRefusal, totpFactor))
 	e.want("a person with no factor", err, stepup.ErrNotFound)
 
 	e.checkLastStep(0)
@@ -1198,4 +1271,136 @@ func checkSignInRace(e *totpEnv) {
 	if o := tallyTOTP(errs, stepup.ErrUsed); o.passed != 1 || o.refused != 1 {
 		e.fail("two sign-in steps: %+v (%v), want 1 passed and 1 refused", o, errs)
 	}
+}
+
+func checkSignInLocks(e *totpEnv) {
+	e.active(totpPerson, totpFactor)
+
+	at := totpNow()
+
+	for i := 1; i < stepup.TOTPSignInMaxFailures; i++ {
+		e.wantNoErr("a failed sign-in check", e.failSignIn(at))
+	}
+
+	e.wantSignIn("before the fifth check", stepup.TOTPSignInMaxFailures-1, time.Time{})
+	e.wantCount(actionSignInLockout, 0)
+
+	e.wantNoErr("the fifth failed sign-in check", e.failSignIn(at))
+	e.wantSignIn("after the fifth check", stepup.TOTPSignInMaxFailures, at.Add(stepup.TOTPLockDuration))
+	e.wantCount(actionSignInLockout, 1)
+}
+
+func checkSignInLocked(e *totpEnv) {
+	e.active(totpPerson, totpFactor)
+
+	at := totpNow()
+	e.lockSignIn(at)
+
+	e.want("a good step while locked", e.signInAt(totpFactor, totpFirst, at), stepup.ErrLocked)
+	e.checkLastStep(0)
+	e.wantCount(actionSignInRefusal, 1)
+
+	e.want("a second good step while locked", e.signInAt(totpFactor, totpSecond, at), stepup.ErrLocked)
+	e.wantCount(actionSignInRefusal, totpPair)
+	e.wantSignIn("after the refusals", stepup.TOTPSignInMaxFailures, at.Add(stepup.TOTPLockDuration))
+}
+
+func checkSignInFailWhileLocked(e *totpEnv) {
+	e.active(totpPerson, totpFactor)
+
+	at := totpNow()
+	e.lockSignIn(at)
+
+	e.want("a failed check while locked", e.failSignIn(at.Add(time.Minute)), stepup.ErrLocked)
+	e.wantSignIn("after the failed check", stepup.TOTPSignInMaxFailures, at.Add(stepup.TOTPLockDuration))
+	e.wantCount(actionSignInLockout, 1)
+}
+
+func checkSignInLockEnds(e *totpEnv) {
+	e.active(totpPerson, totpFactor)
+
+	at := totpNow()
+	e.lockSignIn(at)
+
+	end := at.Add(stepup.TOTPLockDuration)
+
+	e.want("a step before the end of the lock", e.signInAt(totpFactor, totpFirst, end.Add(-time.Second)),
+		stepup.ErrLocked)
+	// The first failed check after the lock starts the count again at 1.
+	e.wantNoErr("a failed check at the end of the lock", e.failSignIn(end))
+	e.wantSignIn("after the check at the end of the lock", 1, end)
+	e.wantCount(actionSignInLockout, 1)
+
+	e.wantNoErr("a step at the end of the lock", e.signInAt(totpFactor, totpFirst, end))
+	e.checkLastStep(totpFirst)
+}
+
+func checkSignInReset(e *totpEnv) {
+	e.active(totpPerson, totpFactor)
+
+	at := totpNow()
+
+	for range stepup.TOTPSignInMaxFailures - 1 {
+		e.wantNoErr("a failed sign-in check", e.failSignIn(at))
+	}
+
+	e.wantNoErr("a good step", e.signInAt(totpFactor, totpFirst, at))
+	e.wantSignIn("after the good step", 0, time.Time{})
+
+	// With the count at 0, the next four failures do not lock.
+	for range stepup.TOTPSignInMaxFailures - 1 {
+		e.wantNoErr("a failed check after the good step", e.failSignIn(at))
+	}
+
+	e.wantSignIn("after four more checks", stepup.TOTPSignInMaxFailures-1, time.Time{})
+}
+
+func checkSignInApart(e *totpEnv) {
+	e.active(totpPerson, totpFactor)
+
+	at := totpNow()
+	e.lockSignIn(at)
+
+	if f := e.factor(); f.Failures != 0 || !f.LockedUntil.IsZero() || f.Disabled {
+		e.fail("a sign-in lock changed the step-up: failures %d, lock %s, disabled %t", f.Failures, f.LockedUntil,
+			f.Disabled)
+	}
+
+	// The step-up still passes, and a step-up lock leaves the sign-in state.
+	_, stepUpEnd := e.driveTo(stepup.TOTPLockLimit)
+
+	if f := e.factor(); f.LockedUntil.IsZero() || f.Failures != stepup.TOTPLockLimit {
+		e.fail("the step-up is not locked after %d attempts: %+v", stepup.TOTPLockLimit, f)
+	}
+
+	e.wantSignIn("after the step-up lock", stepup.TOTPSignInMaxFailures, at.Add(stepup.TOTPLockDuration))
+
+	// The step-up lock is over at stepUpEnd. A good sign-in after both locks
+	// sets the sign-in count to 0 and leaves the step-up counters.
+	e.wantNoErr("a sign-in step after both locks", e.signInAt(totpFactor, totpFirst, stepUpEnd))
+	e.wantSignIn("after the good step", 0, at.Add(stepup.TOTPLockDuration))
+
+	if f := e.factor(); f.Failures != stepup.TOTPLockLimit {
+		e.fail("the sign-in step changed the step-up failures to %d", f.Failures)
+	}
+}
+
+func checkSignInEntries(e *totpEnv) {
+	e.active(totpPerson, totpFactor)
+
+	at := totpNow()
+	other := e.entry(at, actionSignInLockout, totpFactor)
+	other.Namespace = "other-scope"
+
+	err := e.s.FailSignInStep(e.ctx(), totpPerson, totpFactor, at, other)
+	e.want("a failed check with a lockout entry of another scope", err, audit.ErrInvalidEntry)
+	e.wantSignIn("after the refused check", 0, time.Time{})
+
+	e.lockSignIn(at)
+
+	st := stepup.SignInStep{At: at, PersonID: totpPerson, TOTPID: totpFactor, Step: totpFirst}
+	err = e.s.AcceptSignInStep(e.ctx(), st, other)
+	e.want("a locked step with a refusal entry of another scope", err, audit.ErrInvalidEntry)
+	e.wantCount(actionSignInRefusal, 0)
+	e.checkLastStep(0)
 }

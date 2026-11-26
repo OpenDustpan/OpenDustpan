@@ -780,15 +780,17 @@ type MfaTotpAttempt struct {
 }
 
 type MfaTotpFactor struct {
-	ID             string
-	PersonID       string
-	Sealed         []byte
-	Pending        bool
-	PendingUntilMs int64
-	LastStep       int64
-	Failures       int32
-	LockedUntilMs  int64
-	Disabled       bool
+	ID                  string
+	PersonID            string
+	Sealed              []byte
+	Pending             bool
+	PendingUntilMs      int64
+	LastStep            int64
+	Failures            int32
+	LockedUntilMs       int64
+	Disabled            bool
+	SignInFailures      int32
+	SignInLockedUntilMs int64
 }
 
 type NameLock struct {

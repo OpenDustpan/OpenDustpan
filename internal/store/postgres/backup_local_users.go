@@ -32,7 +32,7 @@ func pgCopyLocalUserTables() []pgCopyTable {
 			table: backup.TableMFATOTPFactors,
 			columns: []string{
 				"id", pgColPersonID, pgColSealed, "pending", "pending_until_ms", "last_step", pgColFailures,
-				"locked_until_ms", "disabled",
+				"locked_until_ms", "disabled", "sign_in_failures", "sign_in_locked_until_ms",
 			},
 			orderBy: []string{"id"},
 		},

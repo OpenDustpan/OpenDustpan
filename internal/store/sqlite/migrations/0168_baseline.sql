@@ -1636,7 +1636,9 @@ CREATE TABLE mfa_totp_factors (
     last_step        INTEGER NOT NULL DEFAULT 0,
     failures         INTEGER NOT NULL DEFAULT 0 CHECK (failures >= 0),
     locked_until_ms  INTEGER NOT NULL DEFAULT 0 CHECK (locked_until_ms >= 0),
-    disabled         INTEGER NOT NULL DEFAULT 0 CHECK (disabled IN (0, 1))
+    disabled         INTEGER NOT NULL DEFAULT 0 CHECK (disabled IN (0, 1)),
+    sign_in_failures INTEGER NOT NULL DEFAULT 0 CHECK (sign_in_failures >= 0),
+    sign_in_locked_until_ms INTEGER NOT NULL DEFAULT 0 CHECK (sign_in_locked_until_ms >= 0)
 ) STRICT;
 
 CREATE TABLE passkey_challenges (

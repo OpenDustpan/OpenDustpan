@@ -327,6 +327,7 @@ func TestMFAAdapterRefusesHostileInput(t *testing.T) {
 	good := stepup.TOTP{
 		ID: "tot-1", PersonID: "prn-1", Sealed: []byte("sealed"), Pending: true, PendingUntil: now.Add(time.Hour),
 		LastStep: 0, Failures: 0, LockedUntil: time.Time{}, Disabled: false,
+		SignInFailures: 0, SignInLockedUntil: time.Time{},
 	}
 
 	hostile := map[string]func(f *stepup.TOTP){
@@ -473,10 +474,9 @@ func TestMFAAdapterRefusesHostileReferences(t *testing.T) {
 			t.Errorf("a confirm with %s: err = %v, want ErrInvalid", r.name, confirmErr)
 		}
 
-		acceptErr := s.AcceptSignInStep(t.Context(), r.person, r.factor, 1)
-		if !errors.Is(acceptErr, stepup.ErrInvalid) {
-			t.Errorf("an accept with %s: err = %v, want ErrInvalid", r.name, acceptErr)
-		}
+		st := stepup.SignInStep{At: now, PersonID: r.person, TOTPID: r.factor, Step: 1}
+
+		wantSignInRefused(t, s, r.name, st, entry)
 	}
 
 	_, err := s.UseRecoveryCode(t.Context(), quoted, mfa.DigestOf([]byte("x")), entry)
@@ -501,6 +501,22 @@ func TestMFAAdapterRefusesHostileReferences(t *testing.T) {
 		if !errors.Is(beginErr, stepup.ErrInvalid) {
 			t.Errorf("an attempt of the person %q: err = %v, want ErrInvalid", person, beginErr)
 		}
+	}
+}
+
+// wantSignInRefused fails t unless both sign-in methods refuse the hostile
+// reference of st with ErrInvalid.
+func wantSignInRefused(t *testing.T, s *mfaStore, name string, st stepup.SignInStep, entry audit.Entry) {
+	t.Helper()
+
+	acceptErr := s.AcceptSignInStep(t.Context(), st, entry)
+	if !errors.Is(acceptErr, stepup.ErrInvalid) {
+		t.Errorf("an accept with %s: err = %v, want ErrInvalid", name, acceptErr)
+	}
+
+	failErr := s.FailSignInStep(t.Context(), st.PersonID, st.TOTPID, st.At, entry)
+	if !errors.Is(failErr, stepup.ErrInvalid) {
+		t.Errorf("a failed check with %s: err = %v, want ErrInvalid", name, failErr)
 	}
 }
 
@@ -659,6 +675,7 @@ func TestMFAReservationsEndWithTheirFactor(t *testing.T) {
 	f := stepup.TOTP{
 		ID: "tot-1", PersonID: "prn-1", Sealed: []byte("sealed"), Pending: true, PendingUntil: now.Add(time.Hour),
 		LastStep: 0, Failures: 0, LockedUntil: time.Time{}, Disabled: false,
+		SignInFailures: 0, SignInLockedUntil: time.Time{},
 	}
 
 	if err := s.EnrollTOTP(t.Context(), f, mfaEntry("person:enroll-totp", "totp:tot-1")); err != nil {

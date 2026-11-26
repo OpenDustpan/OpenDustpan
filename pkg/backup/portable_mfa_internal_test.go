@@ -51,6 +51,10 @@ func TestCheckMFAFactorValue(t *testing.T) {
 		{column: "last_step", value: lastStepCap(now)},
 		{column: "pending", value: true},
 		{column: "disabled", value: false},
+		{column: portColSignInFailures, value: int64(0)},
+		{column: portColSignInFailures, value: int64(stepup.TOTPSignInMaxFailures)},
+		{column: portColSignInLockedUntil, value: int64(0)},
+		{column: portColSignInLockedUntil, value: lockEndCapMs(now)},
 	}
 
 	for _, c := range good {
@@ -79,6 +83,18 @@ func TestCheckMFAFactorValue(t *testing.T) {
 		{name: "a failure count that is the lowest integer", column: "failures", value: int64(math.MinInt64)},
 		{name: "a failure count that is text", column: "failures", value: "3"},
 		{name: "a failure count that is null", column: "failures", value: nil},
+		{name: "a negative sign-in count", column: portColSignInFailures, value: int64(-1)},
+		{
+			name: "a sign-in count above the limit", column: portColSignInFailures,
+			value: int64(stepup.TOTPSignInMaxFailures + 1),
+		},
+		{name: "a sign-in count that is text", column: portColSignInFailures, value: "3"},
+		{name: "a negative sign-in lock end", column: portColSignInLockedUntil, value: int64(-1)},
+		{name: "a sign-in lock end above the cap", column: portColSignInLockedUntil, value: lockEndCapMs(now) + 1},
+		{
+			name: "a sign-in lock end that is the highest integer", column: portColSignInLockedUntil,
+			value: int64(math.MaxInt64),
+		},
 		{name: "a negative last step", column: "last_step", value: int64(-1)},
 		{name: "a last step that is text", column: "last_step", value: "1"},
 		{name: "a negative lock end", column: "locked_until_ms", value: int64(-1)},

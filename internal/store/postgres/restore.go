@@ -686,7 +686,9 @@ func carryTOTPLocks(ctx context.Context, tx pgx.Tx, live, previous string) error
 		"failures = GREATEST(m.failures, l.failures), " +
 		"locked_until_ms = GREATEST(m.locked_until_ms, l.locked_until_ms), " +
 		"disabled = (m.disabled OR l.disabled), " +
-		"last_step = GREATEST(m.last_step, l.last_step) " +
+		"last_step = GREATEST(m.last_step, l.last_step), " +
+		"sign_in_failures = GREATEST(m.sign_in_failures, l.sign_in_failures), " +
+		"sign_in_locked_until_ms = GREATEST(m.sign_in_locked_until_ms, l.sign_in_locked_until_ms) " +
 		"FROM " + pgIdent(previous) + ".mfa_totp_factors AS l " +
 		"WHERE l.person_id = m.person_id AND NOT l.pending"
 

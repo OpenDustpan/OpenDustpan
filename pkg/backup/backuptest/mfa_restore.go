@@ -233,6 +233,9 @@ func (c *mfaCase) enroll() {
 		Failures:     0,
 		LockedUntil:  time.Time{},
 		Disabled:     false,
+
+		SignInFailures:    0,
+		SignInLockedUntil: time.Time{},
 	}
 
 	if err := c.s.EnrollTOTP(c.t.Context(), f, mfaEntry(c.now, "person:enroll-totp", "totp:"+mfaFactor)); err != nil {
@@ -263,6 +266,29 @@ func (c *mfaCase) attempt() stepup.Attempt {
 	}
 
 	return a
+}
+
+// signIn sends one sign-in step of the person at the time at.
+func (c *mfaCase) signIn(step int64, at time.Time) error {
+	c.t.Helper()
+
+	st := stepup.SignInStep{At: at, PersonID: mfaPerson, TOTPID: mfaFactor, Step: step}
+
+	return c.s.AcceptSignInStep(c.t.Context(), st, mfaEntry(at, "person:totp-sign-in-refused", "totp:"+mfaFactor))
+}
+
+// lockSignIn sends the failed sign-in checks that lock the sign-in of the
+// factor at the time of the case.
+func (c *mfaCase) lockSignIn() {
+	c.t.Helper()
+
+	lockout := mfaEntry(c.now, "person:totp-sign-in-lockout", "totp:"+mfaFactor)
+
+	for range stepup.TOTPSignInMaxFailures {
+		if err := c.s.FailSignInStep(c.t.Context(), mfaPerson, mfaFactor, c.now, lockout); err != nil {
+			c.t.Fatalf("fail a sign-in check: %v", err)
+		}
+	}
 }
 
 // entriesOf returns the entries of the log with the action.
@@ -478,23 +504,37 @@ func testRestoreKeepsLock(t *testing.T, s MFARestoreStore) {
 	// The older backup holds an unlocked factor that never saw a step.
 	older := c.export()
 
-	if err := s.AcceptSignInStep(t.Context(), mfaPerson, mfaFactor, mfaUsedStep); err != nil {
-		t.Fatalf("use a step: %v", err)
+	locked := c.lockLive()
+
+	c.restore(older)
+
+	c.wantStricter(locked)
+	c.wantLockedAndUsed()
+}
+
+// lockLive uses a step, and then locks the step-up and the sign-in of the
+// active factor. It returns the locked factor.
+func (c *mfaCase) lockLive() stepup.TOTP {
+	c.t.Helper()
+
+	if err := c.signIn(mfaUsedStep, c.now); err != nil {
+		c.t.Fatalf("use a step: %v", err)
 	}
 
 	for range stepup.TOTPLockLimit {
 		c.attempt()
 	}
 
-	locked, err := s.TOTP(t.Context(), mfaPerson)
-	if err != nil || locked.LockedUntil.IsZero() || locked.Failures != stepup.TOTPLockLimit {
-		t.Fatalf("the live factor before the restore: %+v, err %v, want a lock", locked, err)
+	c.lockSignIn()
+
+	locked, err := c.s.TOTP(c.t.Context(), mfaPerson)
+	if err != nil || locked.LockedUntil.IsZero() || locked.Failures != stepup.TOTPLockLimit ||
+		locked.SignInLockedUntil.IsZero() || locked.SignInFailures != stepup.TOTPSignInMaxFailures {
+		c.t.Fatalf("the live factor before the restore: %+v, err %v, want a step-up lock and a sign-in lock", locked,
+			err)
 	}
 
-	c.restore(older)
-
-	c.wantStricter(locked)
-	c.wantLockedAndUsed()
+	return locked
 }
 
 func testRestoreKeepsLockOnPendingFactor(t *testing.T, s MFARestoreStore) {
@@ -510,18 +550,7 @@ func testRestoreKeepsLockOnPendingFactor(t *testing.T, s MFARestoreStore) {
 
 	c.confirm()
 
-	if err := s.AcceptSignInStep(t.Context(), mfaPerson, mfaFactor, mfaUsedStep); err != nil {
-		t.Fatalf("use a step: %v", err)
-	}
-
-	for range stepup.TOTPLockLimit {
-		c.attempt()
-	}
-
-	locked, err := s.TOTP(t.Context(), mfaPerson)
-	if err != nil || locked.LockedUntil.IsZero() || locked.Failures != stepup.TOTPLockLimit {
-		t.Fatalf("the live factor before the restore: %+v, err %v, want a lock", locked, err)
-	}
+	locked := c.lockLive()
 
 	c.restore(older)
 
@@ -544,7 +573,8 @@ func (c *mfaCase) wantStricter(live stepup.TOTP) {
 	}
 
 	weaker := got.Failures < live.Failures || got.LockedUntil.Before(live.LockedUntil) ||
-		(live.Disabled && !got.Disabled) || got.LastStep < mfaUsedStep
+		(live.Disabled && !got.Disabled) || got.LastStep < mfaUsedStep ||
+		got.SignInFailures < live.SignInFailures || got.SignInLockedUntil.Before(live.SignInLockedUntil)
 	if weaker {
 		c.t.Fatalf("the factor after the restore is %+v, want the stricter live state of %+v", got, live)
 	}
@@ -564,8 +594,16 @@ func (c *mfaCase) wantLockedAndUsed() {
 		c.t.Fatalf("an attempt after the restore: err = %v, want ErrLocked", err)
 	}
 
+	// The sign-in lock holds, also for a step that is higher than each used step.
+	if err := c.signIn(mfaUsedStep+1, c.now); !errors.Is(err, stepup.ErrLocked) {
+		c.t.Errorf("a new step after the restore: err = %v, want ErrLocked", err)
+	}
+
+	// After the sign-in lock the used steps stay used.
+	after := c.now.Add(stepup.TOTPLockDuration)
+
 	for _, step := range []int64{mfaUsedStep, mfaOlderStep} {
-		if err := c.s.AcceptSignInStep(c.t.Context(), mfaPerson, mfaFactor, step); !errors.Is(err, stepup.ErrUsed) {
+		if err := c.signIn(step, after); !errors.Is(err, stepup.ErrUsed) {
 			c.t.Errorf("step %d after the restore: err = %v, want ErrUsed", step, err)
 		}
 	}

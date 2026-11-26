@@ -1,0 +1,135 @@
+package sqlite
+
+import (
+	"testing"
+	"time"
+
+	"opendustpan.org/opendustpan/internal/stepup"
+	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/principal"
+)
+
+// totpQueryEntry returns a valid audit entry in the scope @server.
+func totpQueryEntry(action, object string) audit.Entry {
+	return audit.Entry{
+		At: time.Date(2026, time.November, 25, 9, 0, 0, 0, time.UTC), Namespace: audit.ServerScope,
+		Subject: "admin", IDPSubject: "", TokenID: "", Action: action, Object: object, Version: "",
+		ValuePath: "", ValueCount: nil, Changes: nil, SourceIP: "", UserAgent: "", Channel: audit.ChannelAPI,
+		Kind: audit.KindChange, Outcome: audit.OutcomeSuccess, RequestID: "", ObjectID: "", PrevHash: "",
+		Hash: "", Sequence: 0, FenceVersion: 0, PrincipalKind: "", JobID: "", Reason: "", Origin: nil,
+	}
+}
+
+// TestAcceptTOTPStepQueryKeepsTheDisable sends a stale reservation of a
+// disabled factor straight to the query of the accept, as if the check of the
+// reservation in the adapter had failed. The query alone must keep the
+// disable. The reservation of the attempt that set the disable still passes.
+func TestAcceptTOTPStepQueryKeepsTheDisable(t *testing.T) {
+	t.Parallel()
+
+	s := openInternalTemplated(t)
+	a := seedTOTPReservation(t, s)
+
+	execTOTPQuery(t, s, "UPDATE mfa_totp_factors SET disabled = 1 WHERE id = 'tot-1'")
+
+	if n := acceptTOTPRows(t, s, a.ID); n != 0 || !totpDisabled(t, s) {
+		t.Fatalf("a stale reservation: %d rows, disabled %v; want 0 rows and the disable kept", n, totpDisabled(t, s))
+	}
+
+	execTOTPQuery(t, s, "UPDATE mfa_totp_attempts SET count = ? WHERE id = ?", stepup.TOTPDisableLimit, a.ID)
+
+	if n := acceptTOTPRows(t, s, a.ID); n != 1 || totpDisabled(t, s) {
+		t.Fatalf("the reservation at the disable limit: %d rows, disabled %v; want 1 row and no disable",
+			n, totpDisabled(t, s))
+	}
+}
+
+// seedTOTPReservation makes the person prn-1 with the active factor tot-1, and
+// returns one reservation of an attempt on it.
+func seedTOTPReservation(t *testing.T, s *Store) stepup.Attempt {
+	t.Helper()
+
+	now := time.Date(2026, time.November, 25, 9, 0, 0, 0, time.UTC)
+	p := principal.Principal{
+		CreatedAt: now, UpdatedAt: now, DisabledAt: time.Time{}, ID: "prn-1", Subject: "subject-prn-1",
+		DisplayName: "Name of prn-1", Kind: principal.KindPerson, Source: principal.SourceLocal, Namespace: "",
+		GroupCount: 0, BreakGlass: false,
+	}
+
+	err := s.CreatePrincipal(t.Context(), p, totpQueryEntry("person:create", principal.Ref("prn-1")))
+	if err != nil {
+		t.Fatalf("create person: %v", err)
+	}
+
+	f := stepup.TOTP{
+		ID: "tot-1", PersonID: "prn-1", Sealed: []byte("sealed"), Pending: true, PendingUntil: now.Add(time.Hour),
+		LastStep: 0, Failures: 0, LockedUntil: time.Time{}, Disabled: false,
+		SignInFailures: 0, SignInLockedUntil: time.Time{},
+	}
+
+	err = s.EnrollTOTP(t.Context(), f, totpQueryEntry("person:enroll-totp", "totp:tot-1"))
+	if err != nil {
+		t.Fatalf("enroll: %v", err)
+	}
+
+	err = s.ConfirmTOTP(t.Context(), "prn-1", "tot-1", now, totpQueryEntry("person:confirm-totp", "totp:tot-1"))
+	if err != nil {
+		t.Fatalf("confirm: %v", err)
+	}
+
+	a, err := s.BeginTOTPAttempt(t.Context(), "prn-1", now,
+		totpQueryEntry("person:totp-attempt", "totp:tot-1"), totpQueryEntry("person:totp-lockout", "totp:tot-1"))
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+
+	return a
+}
+
+// execTOTPQuery runs a raw write, as if the adapter had not checked it.
+func execTOTPQuery(t *testing.T, s *Store, query string, args ...any) {
+	t.Helper()
+
+	_, err := s.conn.ExecContext(t.Context(), query, args...)
+	if err != nil {
+		t.Fatalf("%s: %v", query, err)
+	}
+}
+
+// acceptTOTPRows runs the query of the accept for the factor tot-1 with the
+// reservation attemptID, and returns the count of the changed rows.
+func acceptTOTPRows(t *testing.T, s *Store, attemptID string) int64 {
+	t.Helper()
+
+	var n int64
+
+	err := s.inTx(t.Context(), func(q *db.Queries) error {
+		var acceptErr error
+
+		n, acceptErr = q.AcceptTOTPStep(t.Context(), db.AcceptTOTPStepParams{
+			Step: 5, ID: "tot-1", PersonID: "prn-1", AttemptID: attemptID, DisableLimit: stepup.TOTPDisableLimit,
+		})
+
+		return acceptErr
+	})
+	if err != nil {
+		t.Fatalf("accept: %v", err)
+	}
+
+	return n
+}
+
+// totpDisabled reports whether the factor tot-1 is disabled.
+func totpDisabled(t *testing.T, s *Store) bool {
+	t.Helper()
+
+	var v int64
+
+	err := s.conn.QueryRowContext(t.Context(), "SELECT disabled FROM mfa_totp_factors WHERE id = 'tot-1'").Scan(&v)
+	if err != nil {
+		t.Fatalf("read the factor: %v", err)
+	}
+
+	return v == 1
+}

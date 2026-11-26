@@ -37,21 +37,28 @@ func (q *Queries) AbandonIdempotencyRecord(ctx context.Context, arg AbandonIdemp
 }
 
 const acceptTOTPSignInStep = `-- name: AcceptTOTPSignInStep :execrows
-UPDATE mfa_totp_factors SET last_step = $1::bigint
-WHERE id = $2 AND person_id = $3 AND pending = FALSE AND disabled = FALSE AND last_step < $1::bigint
+UPDATE mfa_totp_factors SET last_step = $1::bigint, sign_in_failures = 0
+WHERE id = $2 AND person_id = $3 AND pending = FALSE AND disabled = FALSE
+  AND sign_in_locked_until_ms <= $4::bigint AND last_step < $1::bigint
 `
 
 type AcceptTOTPSignInStepParams struct {
 	Step     int64
 	ID       string
 	PersonID string
+	AtMs     int64
 }
 
-// Sets the last step of the active factor to step, when step is higher than
-// the stored step. It touches no failure and no lock column. A disabled
-// factor gets no row.
+// Sets the last step of the active factor to step and the sign-in count to 0,
+// when step is higher than the stored step and the sign-in lock does not hold
+// at at_ms. It touches no step-up column. A disabled factor gets no row.
 func (q *Queries) AcceptTOTPSignInStep(ctx context.Context, arg AcceptTOTPSignInStepParams) (int64, error) {
-	result, err := q.db.Exec(ctx, acceptTOTPSignInStep, arg.Step, arg.ID, arg.PersonID)
+	result, err := q.db.Exec(ctx, acceptTOTPSignInStep,
+		arg.Step,
+		arg.ID,
+		arg.PersonID,
+		arg.AtMs,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -60,20 +67,37 @@ func (q *Queries) AcceptTOTPSignInStep(ctx context.Context, arg AcceptTOTPSignIn
 
 const acceptTOTPStep = `-- name: AcceptTOTPStep :execrows
 UPDATE mfa_totp_factors SET last_step = $1::bigint, failures = 0, locked_until_ms = 0, disabled = FALSE
-WHERE id = $2 AND person_id = $3 AND pending = FALSE AND last_step < $1::bigint
+WHERE mfa_totp_factors.id = $2 AND mfa_totp_factors.person_id = $3
+  AND mfa_totp_factors.pending = FALSE AND mfa_totp_factors.last_step < $1::bigint
+  AND (mfa_totp_factors.disabled = FALSE OR EXISTS (
+    SELECT 1 FROM mfa_totp_attempts
+    WHERE mfa_totp_attempts.id = $4::text AND mfa_totp_attempts.totp_id = mfa_totp_factors.id
+      AND mfa_totp_attempts.count >= $5::integer
+  ))
 `
 
 type AcceptTOTPStepParams struct {
-	Step     int64
-	ID       string
-	PersonID string
+	Step         int64
+	ID           string
+	PersonID     string
+	AttemptID    string
+	DisableLimit int32
 }
 
 // Sets the last step of the active factor to step, when step is higher than
 // the stored step. It also sets the failures to 0 and ends the lock and the
 // disable. A factor that is not the active factor of the person gets no row.
+// A disabled factor gets no row, except when the stored reservation
+// attempt_id of the factor has a count of disable_limit or more: that attempt
+// set the disable. So a stale reservation never enables the factor again.
 func (q *Queries) AcceptTOTPStep(ctx context.Context, arg AcceptTOTPStepParams) (int64, error) {
-	result, err := q.db.Exec(ctx, acceptTOTPStep, arg.Step, arg.ID, arg.PersonID)
+	result, err := q.db.Exec(ctx, acceptTOTPStep,
+		arg.Step,
+		arg.ID,
+		arg.PersonID,
+		arg.AttemptID,
+		arg.DisableLimit,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -2619,6 +2643,39 @@ func (q *Queries) CountTOTPFailure(ctx context.Context, arg CountTOTPFailurePara
 	var failures int32
 	err := row.Scan(&failures)
 	return failures, err
+}
+
+const countTOTPSignInFailure = `-- name: CountTOTPSignInFailure :one
+UPDATE mfa_totp_factors SET sign_in_failures = CASE
+    WHEN sign_in_failures >= $1::integer THEN 1 ELSE sign_in_failures + 1 END
+WHERE id = $2 AND person_id = $3 AND pending = FALSE
+  AND sign_in_locked_until_ms <= $4::bigint
+RETURNING sign_in_failures
+`
+
+type CountTOTPSignInFailureParams struct {
+	MaxFailures int32
+	ID          string
+	PersonID    string
+	AtMs        int64
+}
+
+// Adds one failed sign-in check to the active factor id of the person, when
+// the sign-in lock does not hold at at_ms, and answers the count after the
+// add. A count that reached max_failures belongs to a lock that has ended, so
+// the next check starts the count again at 1, and the count stays in the range
+// 0 to max_failures. A factor that gets no row is not counted: the caller
+// reads the factor to tell the case.
+func (q *Queries) CountTOTPSignInFailure(ctx context.Context, arg CountTOTPSignInFailureParams) (int32, error) {
+	row := q.db.QueryRow(ctx, countTOTPSignInFailure,
+		arg.MaxFailures,
+		arg.ID,
+		arg.PersonID,
+		arg.AtMs,
+	)
+	var sign_in_failures int32
+	err := row.Scan(&sign_in_failures)
+	return sign_in_failures, err
 }
 
 const countTrustRulesInNamespace = `-- name: CountTrustRulesInNamespace :one
@@ -25707,6 +25764,26 @@ func (q *Queries) SetTOTPLock(ctx context.Context, arg SetTOTPLockParams) (int64
 	return result.RowsAffected(), nil
 }
 
+const setTOTPSignInLock = `-- name: SetTOTPSignInLock :execrows
+UPDATE mfa_totp_factors SET sign_in_locked_until_ms = $1::bigint
+WHERE id = $2 AND person_id = $3 AND pending = FALSE
+`
+
+type SetTOTPSignInLockParams struct {
+	SignInLockedUntilMs int64
+	ID                  string
+	PersonID            string
+}
+
+// Sets the end of the sign-in lock of the active factor id of the person.
+func (q *Queries) SetTOTPSignInLock(ctx context.Context, arg SetTOTPSignInLockParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setTOTPSignInLock, arg.SignInLockedUntilMs, arg.ID, arg.PersonID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const setTransactionTimeout = `-- name: SetTransactionTimeout :exec
 SELECT set_config('transaction_timeout', $1::text, true)
 `
@@ -26038,7 +26115,8 @@ func (q *Queries) TOTPAttemptByID(ctx context.Context, id string) (MfaTotpAttemp
 }
 
 const tOTPFactorOfPerson = `-- name: TOTPFactorOfPerson :one
-SELECT id, person_id, sealed, pending, pending_until_ms, last_step, failures, locked_until_ms, disabled
+SELECT id, person_id, sealed, pending, pending_until_ms, last_step, failures, locked_until_ms, disabled,
+       sign_in_failures, sign_in_locked_until_ms
 FROM mfa_totp_factors WHERE person_id = $1 AND pending = FALSE
 `
 
@@ -26055,12 +26133,15 @@ func (q *Queries) TOTPFactorOfPerson(ctx context.Context, personID string) (MfaT
 		&i.Failures,
 		&i.LockedUntilMs,
 		&i.Disabled,
+		&i.SignInFailures,
+		&i.SignInLockedUntilMs,
 	)
 	return i, err
 }
 
 const tOTPFactorOfPersonForUpdate = `-- name: TOTPFactorOfPersonForUpdate :one
-SELECT id, person_id, sealed, pending, pending_until_ms, last_step, failures, locked_until_ms, disabled
+SELECT id, person_id, sealed, pending, pending_until_ms, last_step, failures, locked_until_ms, disabled,
+       sign_in_failures, sign_in_locked_until_ms
 FROM mfa_totp_factors WHERE person_id = $1 AND pending = FALSE FOR UPDATE
 `
 
@@ -26079,6 +26160,8 @@ func (q *Queries) TOTPFactorOfPersonForUpdate(ctx context.Context, personID stri
 		&i.Failures,
 		&i.LockedUntilMs,
 		&i.Disabled,
+		&i.SignInFailures,
+		&i.SignInLockedUntilMs,
 	)
 	return i, err
 }
