@@ -153,13 +153,7 @@ var classes = []class{
 		only: "", extra: nil,
 	},
 	{name: backup.RemovedPasskeys, table: backup.TablePasskeys, link: colPrincipalID, only: "", extra: nil},
-	// The reservations come before the factors, so that the count of the
-	// reservations is the count of the rows that the strip removes, not the
-	// count that the cascade of the factors leaves.
-	{name: backup.RemovedTOTPAttempts, table: backup.TableMFATOTPAttempts, link: colPersonID, only: "", extra: nil},
 	{name: backup.RemovedTOTPFactors, table: backup.TableMFATOTPFactors, link: colPersonID, only: "", extra: nil},
-	{name: backup.RemovedRecoveryCodes, table: backup.TableMFARecoveryCodes, link: colPersonID, only: "", extra: nil},
-	{name: backup.RemovedPendingSignIns, table: backup.TableMFAPendingSignIns, link: colPersonID, only: "", extra: nil},
 }
 
 // where returns the SQL condition of the rows of c that the strip removes.

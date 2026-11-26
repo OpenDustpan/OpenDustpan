@@ -224,9 +224,8 @@ func (r *reporter) remove(ctx context.Context, q Querier, d Dialect) error {
 
 // dangling removes the rows that name a principal that the staging area does
 // not hold: grants, group memberships, sessions, access tokens,
-// preferences, trust rules, local users, session generations, passkeys, TOTP
-// attempts, TOTP factors, recovery codes and pending sign-ins. The
-// foreign keys of the staged data may be wrong already, so the strip does not
+// preferences, trust rules, local users, session generations, passkeys and
+// TOTP factors. The foreign keys of the staged data may be wrong already, so the strip does not
 // rely on them.
 func (r *reporter) dangling(ctx context.Context, q Querier) error {
 	const missing = "NOT IN (SELECT id FROM principals)"
@@ -247,10 +246,7 @@ func (r *reporter) dangling(ctx context.Context, q Querier) error {
 		{table: backup.TableLocalUsers, where: "principal_id " + missing},
 		{table: backup.TableSessionGenerations, where: "principal_id " + missing},
 		{table: backup.TablePasskeys, where: "principal_id " + missing},
-		{table: backup.TableMFATOTPAttempts, where: "person_id " + missing},
 		{table: backup.TableMFATOTPFactors, where: "person_id " + missing},
-		{table: backup.TableMFARecoveryCodes, where: "person_id " + missing},
-		{table: backup.TableMFAPendingSignIns, where: "person_id " + missing},
 	} {
 		n, err := q.Exec(ctx, "DELETE FROM "+step.table+" WHERE "+step.where)
 		if err != nil {

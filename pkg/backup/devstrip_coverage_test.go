@@ -23,7 +23,7 @@ type devDecision struct {
 // ID, by subject or as text. The coverage test fails for a column that
 // matches and has no decision, so a new column forces its author to decide.
 var principalColumn = regexp.MustCompile(
-	`(?i)(principal|subject|owner|author|actor|user|holder|approver|_by$|^by_|granted|requested|member|identity|email|display_name)`,
+	`(?i)(principal|person|subject|owner|author|actor|user|holder|approver|_by$|^by_|granted|requested|member|identity|email|display_name)`,
 )
 
 // devColumnDecisions lists every column that names a principal, with the
@@ -67,6 +67,7 @@ var devColumnDecisions = map[string]devDecision{
 		strip: true, reason: "session generation of a removed principal",
 	},
 	"passkeys.principal_id":        {strip: true, reason: "passkey of a removed principal"},
+	"mfa_totp_factors.person_id":   {strip: true, reason: "TOTP factor of a removed person"},
 	"trust_rules.created_by":       {strip: false, reason: "history text of who made the trust rule"},
 	"group_mappings.created_by":    {strip: false, reason: "history text of who made the group mapping"},
 	"grants.subject_kind":          {strip: false, reason: "a kind word, not a subject"},

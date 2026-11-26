@@ -145,14 +145,6 @@ const (
 	RemovedPasskeys DevRemovalClass = "passkeys"
 	// RemovedTOTPFactors counts the TOTP factors of a removed principal.
 	RemovedTOTPFactors DevRemovalClass = "totp-factors"
-	// RemovedTOTPAttempts counts the reservations of the TOTP attempts of a
-	// removed principal.
-	RemovedTOTPAttempts DevRemovalClass = "totp-attempts"
-	// RemovedRecoveryCodes counts the recovery codes of a removed principal.
-	RemovedRecoveryCodes DevRemovalClass = "recovery-codes"
-	// RemovedPendingSignIns counts the pending sign-ins of a removed
-	// principal.
-	RemovedPendingSignIns DevRemovalClass = "pending-sign-ins"
 	// RemovedApprovers counts dev subjects removed from Approvers.Users of
 	// approval rules, approval defaults and ownership rules. The rule stays.
 	// A rule that loses its last approver gets Users with the value
@@ -162,8 +154,7 @@ const (
 	RemovedApprovers DevRemovalClass = "approvers"
 	// RemovedDangling counts grants, group memberships, sessions, tokens,
 	// preferences, trust rules, local user records, session generations,
-	// passkeys, TOTP factors, TOTP attempts, recovery codes and pending
-	// sign-ins that name a principal
+	// passkeys and TOTP factors that name a principal
 	// that does not exist, or a subject with the reserved prefix and no
 	// principal row. Data that was already wrong
 	// before the restore is in this class.
@@ -187,9 +178,8 @@ type DevRemoval struct {
 	// owns: RemovedGrants, RemovedGroupMembers, RemovedSessions,
 	// RemovedAccessTokens, RemovedPreferences, RemovedForgeLinks,
 	// RemovedForgeLinkRequests, RemovedTempAdmins, RemovedTrustRules,
-	// RemovedLocalUsers, RemovedSessionGenerations, RemovedPasskeys,
-	// RemovedTOTPFactors, RemovedTOTPAttempts, RemovedRecoveryCodes and
-	// RemovedPendingSignIns. The other classes are not in it.
+	// RemovedLocalUsers, RemovedSessionGenerations, RemovedPasskeys and
+	// RemovedTOTPFactors. The other classes are not in it.
 	Counts map[DevRemovalClass]int64 `json:"counts"`
 }
 
