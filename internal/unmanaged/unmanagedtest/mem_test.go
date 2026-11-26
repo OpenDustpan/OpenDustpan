@@ -955,6 +955,19 @@ func (m *mem) CompleteScan(
 		return unmanaged.Scan{}, err
 	}
 
+	// Defense in depth: the report store checks the completion too. This check
+	// stays so that the reference adapter refuses what the SQL adapters refuse.
+	// It does not rely on the report store.
+	if c.Namespace != fence.Namespace {
+		return unmanaged.Scan{}, fmt.Errorf("%w: sweep names %q, fence names %q",
+			namespace.ErrFenced, c.Namespace, fence.Namespace)
+	}
+
+	if e.Namespace != fence.Namespace {
+		return unmanaged.Scan{}, fmt.Errorf("%w: entry names %q, fence names %q",
+			audit.ErrInvalidEntry, e.Namespace, fence.Namespace)
+	}
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -968,8 +981,7 @@ func (m *mem) CompleteScan(
 	}
 
 	ck := scanClaimKey(c.Namespace, c.ID)
-	claim, ok := m.scanClaims[ck]
-	if !ok || claim.Token != c.Claim.Token {
+	if !m.liveScanClaim(ck, c.Claim) {
 		return unmanaged.Scan{}, durable.ErrClaimLost
 	}
 
@@ -979,15 +991,8 @@ func (m *mem) CompleteScan(
 	}
 
 	s.Status = to
-	if c.Update.Scopes != nil {
-		s.Scopes = slices.Clone(c.Update.Scopes)
-	}
-	if c.Update.Counts != nil {
-		s.Counts = *c.Update.Counts
-	}
-	if c.Update.Reason != "" {
-		s.Reason = c.Update.Reason
-	}
+	applyScanUpdate(s, c.Update)
+
 	if c.Event == unmanaged.ScanEventUploaded {
 		m.reportKeys[ck] = c.ReportKey
 	}
@@ -1003,6 +1008,34 @@ func (m *mem) ScanReportKey(_ context.Context, ns namespace.Name, id string) (st
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.reportKeys[scanClaimKey(ns, id)], nil
+}
+
+// liveScanClaim reports whether got is the live claim of the sweep ck. The
+// caller holds m.mu.
+func (m *mem) liveScanClaim(ck string, got durable.Claim) bool {
+	claim, ok := m.scanClaims[ck]
+	if !ok || claim.Token != got.Token {
+		return false
+	}
+
+	// Authorization at the point of use: the claim must name the operation of
+	// this sweep, not another operation that happens to hold the same token.
+	return got.Operation == "" || got.Operation == claim.Operation
+}
+
+// applyScanUpdate writes the parts of u that are set to s.
+func applyScanUpdate(s *unmanaged.Scan, u unmanaged.ScanUpdate) {
+	if u.Scopes != nil {
+		s.Scopes = slices.Clone(u.Scopes)
+	}
+
+	if u.Counts != nil {
+		s.Counts = *u.Counts
+	}
+
+	if u.Reason != "" {
+		s.Reason = u.Reason
+	}
 }
 
 // liveLinks returns the names of the live namespaces linked with ns, or none

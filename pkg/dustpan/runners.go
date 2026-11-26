@@ -153,6 +153,38 @@ func WithJobRecorder(r job.CheckedRecorder) Option {
 	return func(o *settings) { o.jobRecorder = r }
 }
 
+// hasSweepStores reports whether the server has the sweep store, the blob
+// store, the durable store and the secret key store. Without them the sweep
+// pool gets no work and the report route answers not-found.
+func hasSweepStores(cfg *settings, svc services) bool {
+	return cfg.scanStore != nil && cfg.blobStore != nil && cfg.durableStore != nil && svc.secrets != nil
+}
+
+// sweepClaimerSlot holds the sweep claimer of the server. Its claimer is nil
+// when the server lacks a store that a sweep needs.
+type sweepClaimerSlot struct {
+	claimer runner.SweepClaimer
+}
+
+// newSweepClaimerSlot builds the sweep claimer over the stores of the server,
+// or returns an empty slot when the server lacks one of them.
+func newSweepClaimerSlot(cfg *settings, svc services) (sweepClaimerSlot, error) {
+	if !hasSweepStores(cfg, svc) {
+		return sweepClaimerSlot{claimer: nil}, nil
+	}
+
+	states := newSweepStateStore(cfg.scanStore)
+	reports := newSweepReportStore(cfg.blobStore, svc.secrets, cfg.scanStore, cfg.durableStore, cfg.logger)
+	scopes := newSweepScopeReader(cfg.runners, svc.namespaces)
+
+	built, err := runner.NewSweepClaimer(cfg.durableStore, scopes, reports, states)
+	if err != nil {
+		return sweepClaimerSlot{claimer: nil}, fmt.Errorf("sweep claimer: %w", err)
+	}
+
+	return sweepClaimerSlot{claimer: built}, nil
+}
+
 // newRunnerHandler builds the runner protocol and the runner management API,
 // or returns nil when the server has no runner stores or no public URL. The
 // join challenge names the public URL without a trailing slash, so a runner
@@ -200,9 +232,14 @@ func newRunnerHandler(
 		return nil, err
 	}
 
+	sweeps, err := newSweepClaimerSlot(cfg, svc)
+	if err != nil {
+		return nil, err
+	}
+
 	handler, err := runnerapi.NewHandler(runnerapi.Config{
 		Namespaces: svc.namespaces, Pools: cfg.runners, Members: cfg.runners, Handoffs: cfg.runners,
-		Claimer: claimer, Sweeps: nil, Operations: cfg.durableStore,
+		Claimer: claimer, Sweeps: sweeps.claimer, Operations: cfg.durableStore,
 		Recorder: deps.recorder, Jobs: cfg.jobStore, Authenticator: cfg.authenticator,
 		Authorizer: cfg.authorizer, Sessions: cfg.sessionCookies, Logger: cfg.logger, Release: release,
 		ServerURL: publicURL, Now: cfg.now, PollInterval: 0,

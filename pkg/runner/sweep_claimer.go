@@ -23,6 +23,10 @@ type SweepOperationStore interface {
 	// Release returns the operation of c to pending, or returns
 	// durable.ErrClaimLost.
 	Release(ctx context.Context, c durable.Claim) error
+	// Get returns the operation id, whose Key is the sweep ID. The claimer
+	// uses it to name the sweep in a release, because a claim carries the
+	// operation ID and not its key.
+	Get(ctx context.Context, id durable.ID) (durable.Operation, error)
 }
 
 // SweepScopeReader returns the pool of a sweep kind and the fences of its
@@ -46,6 +50,25 @@ type SweepReportStore interface {
 	StoreSweepReport(ctx context.Context, c durable.Claim, fence namespace.Fence, r io.Reader) error
 }
 
+// SweepStateStore moves the sweep of a claim through its state table. The
+// claimer calls MarkClaimed right after the durable claim, with the sweep ID
+// from the key of the claimed operation, and MarkReleased after the durable
+// release. The adapter reads the sweep with unmanaged.ScanStore.Scan and
+// applies each event with unmanaged.ScanStore.AdvanceScan under the fence.
+type SweepStateStore interface {
+	// MarkClaimed applies dispatch, when the sweep is queued, and then claim.
+	// It returns ErrSweepState when the sweep takes no claim event.
+	MarkClaimed(ctx context.Context, sweep string, c durable.Claim, fence namespace.Fence) error
+	// MarkReleased applies release. It returns ErrSweepState when the sweep is
+	// not running.
+	MarkReleased(ctx context.Context, sweep string, c durable.Claim, fence namespace.Fence) error
+}
+
+// ErrSweepState reports a sweep whose status takes no such event: canceled,
+// expired, ended, matching, or a state check, or a sweep that is not found. The
+// claimer treats it as no work.
+var ErrSweepState = errors.New("sweep takes no such event")
+
 // ErrReportTooLarge reports a sweep report above its bound: more than 1 GiB or
 // 5,000,000 records, or a line above 64 KiB. It wraps ErrInvalid, so the
 // contract of SweepClaimer.Report stays true: Report returns ErrInvalid for a
@@ -58,21 +81,23 @@ var ErrReportTooLarge = fmt.Errorf("%w: the sweep report is above its bound", Er
 // record of the release.
 var ErrSweepClaimRefused = errors.New("the sweep claim was taken, then refused and released")
 
-// sweepClaimer is the SweepClaimer over the operation, scope and report ports.
-// The protocol adds no rule to it: the poll calls Claim, the release path calls
-// Release, and the report path calls Report.
+// sweepClaimer is the SweepClaimer over the operation, scope, report and state
+// ports. The protocol adds no rule to it: the poll calls Claim, the release
+// path calls Release, and the report path calls Report.
 type sweepClaimer struct {
 	operations SweepOperationStore
 	scopes     SweepScopeReader
 	reports    SweepReportStore
+	states     SweepStateStore
 }
 
 var _ SweepClaimer = (*sweepClaimer)(nil)
 
 // NewSweepClaimer returns the claimer of the sweeps. It rejects a nil port, so
-// a server that cannot store a report never claims a sweep.
+// a server that cannot store a report or move the sweep state never claims a
+// sweep.
 func NewSweepClaimer(
-	operations SweepOperationStore, scopes SweepScopeReader, reports SweepReportStore,
+	operations SweepOperationStore, scopes SweepScopeReader, reports SweepReportStore, states SweepStateStore,
 ) (*sweepClaimer, error) {
 	switch {
 	case operations == nil:
@@ -81,8 +106,10 @@ func NewSweepClaimer(
 		return nil, fmt.Errorf("%w: the sweep claimer has no scope reader", ErrInvalid)
 	case reports == nil:
 		return nil, fmt.Errorf("%w: the sweep claimer has no report store", ErrInvalid)
+	case states == nil:
+		return nil, fmt.Errorf("%w: the sweep claimer has no state store", ErrInvalid)
 	default:
-		return &sweepClaimer{operations: operations, scopes: scopes, reports: reports}, nil
+		return &sweepClaimer{operations: operations, scopes: scopes, reports: reports, states: states}, nil
 	}
 }
 
@@ -126,6 +153,15 @@ func (c *sweepClaimer) Claim(ctx context.Context, req durable.ClaimRequest) (Swe
 		}
 
 		return none, fmt.Errorf("%w: %w", ErrSweepClaimRefused, err)
+	}
+
+	// The sweep ID is the key of the claimed operation. Move the sweep to
+	// running right after the durable claim. When the state move fails, release
+	// the durable claim with a context that is not canceled and give no work.
+	if stateErr := c.states.MarkClaimed(ctx, op.Key, op.Claim, fence); stateErr != nil {
+		c.releaseAfterStateFailure(ctx, op.Claim)
+
+		return none, fmt.Errorf("%w: %w", durable.ErrNoWork, stateErr)
 	}
 
 	return SweepClaim{
@@ -186,6 +222,21 @@ func (c *sweepClaimer) Release(ctx context.Context, claim durable.Claim, fence n
 		return fmt.Errorf("release the sweep claim: %w", err)
 	}
 
+	// The durable release succeeded, so the claim token was live. Move the
+	// sweep to dispatched. A sweep that is canceled, ended or not found takes
+	// no release event, which is no error for the release. A claim carries the
+	// operation ID, so the claimer reads the operation to get its key, which
+	// is the sweep ID.
+	op, getErr := c.operations.Get(ctx, claim.Operation)
+	if getErr != nil {
+		return fmt.Errorf("read the sweep of the claim: %w", getErr)
+	}
+
+	if stateErr := c.states.MarkReleased(ctx, op.Key, claim, fence); stateErr != nil &&
+		!errors.Is(stateErr, ErrSweepState) {
+		return fmt.Errorf("release the sweep state: %w", stateErr)
+	}
+
 	return nil
 }
 
@@ -208,6 +259,18 @@ func (c *sweepClaimer) Report(
 	}
 
 	return nil
+}
+
+// releaseAfterStateFailure releases the durable claim after a failed state
+// move. It uses a context that is not canceled, so the release runs even when
+// the poll request ended. A release that fails is not joined into the answer:
+// the claim lapses and the next claim takes it, and the durable operation keeps
+// its own claim history.
+func (c *sweepClaimer) releaseAfterStateFailure(ctx context.Context, claim durable.Claim) {
+	if err := c.operations.Release(context.WithoutCancel(ctx), claim); err != nil &&
+		!errors.Is(err, durable.ErrClaimLost) {
+		return
+	}
 }
 
 // scopeOf returns the fence of the pool of kinds, or ErrInvalid for a kind of

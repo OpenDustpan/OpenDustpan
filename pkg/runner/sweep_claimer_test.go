@@ -77,6 +77,45 @@ func (f *fakeOperations) Release(_ context.Context, _ durable.Claim) error {
 	return f.releaseErr
 }
 
+func (f *fakeOperations) Get(_ context.Context, id durable.ID) (durable.Operation, error) {
+	if id != f.op.ID {
+		return durable.Operation{}, durable.ErrNotFound
+	}
+
+	return f.op, nil
+}
+
+// fakeStates is a fake SweepStateStore: it records the calls and returns the
+// errors that the test sets.
+type fakeStates struct {
+	claimed    int
+	released   int
+	claimErr   error
+	releaseErr error
+}
+
+// newStates returns a state store that answers MarkClaimed with claimErr and
+// MarkReleased with releaseErr.
+func newStates(claimErr, releaseErr error) *fakeStates {
+	return &fakeStates{claimed: 0, released: 0, claimErr: claimErr, releaseErr: releaseErr}
+}
+
+func (f *fakeStates) MarkClaimed(
+	_ context.Context, _ string, _ durable.Claim, _ namespace.Fence,
+) error {
+	f.claimed++
+
+	return f.claimErr
+}
+
+func (f *fakeStates) MarkReleased(
+	_ context.Context, _ string, _ durable.Claim, _ namespace.Fence,
+) error {
+	f.released++
+
+	return f.releaseErr
+}
+
 type fakeReports struct {
 	calls int
 	err   error
@@ -230,7 +269,9 @@ func TestSweepClaimer(t *testing.T) {
 
 			ops := newOperations()
 
-			c, err := runner.NewSweepClaimer(ops, newScopes(fence, tc.answers...), &fakeReports{calls: 0, err: nil})
+			c, err := runner.NewSweepClaimer(
+				ops, newScopes(fence, tc.answers...), &fakeReports{calls: 0, err: nil}, newStates(nil, nil),
+			)
 			if err != nil {
 				t.Fatalf("NewSweepClaimer: %v", err)
 			}
@@ -260,7 +301,7 @@ func TestSweepClaimerFence(t *testing.T) {
 		ops := newOperations()
 		scopes := newScopes(fence, scopeAnswer{pool: sweepsPool("rp-1"), fence: fence})
 
-		c, err := runner.NewSweepClaimer(ops, scopes, reports)
+		c, err := runner.NewSweepClaimer(ops, scopes, reports, newStates(nil, nil))
 		if err != nil {
 			t.Fatalf("NewSweepClaimer: %v", err)
 		}
@@ -337,7 +378,7 @@ func TestSweepClaimerLostClaim(t *testing.T) {
 
 		scopes := newScopes(fence, scopeAnswer{pool: sweepsPool("rp-1"), fence: fence})
 
-		c, err := runner.NewSweepClaimer(ops, scopes, &fakeReports{calls: 0, err: nil})
+		c, err := runner.NewSweepClaimer(ops, scopes, &fakeReports{calls: 0, err: nil}, newStates(nil, nil))
 		if err != nil {
 			t.Fatalf("NewSweepClaimer: %v", err)
 		}
@@ -375,14 +416,155 @@ func TestSweepClaimerNilPorts(t *testing.T) {
 	t.Parallel()
 
 	ops, scopes, reports := newOperations(), newScopes(testFence(1)), &fakeReports{calls: 0, err: nil}
+	states := newStates(nil, nil)
 
 	for name, build := range map[string]func() (any, error){
-		"no operations": func() (any, error) { return runner.NewSweepClaimer(nil, scopes, reports) },
-		"no scopes":     func() (any, error) { return runner.NewSweepClaimer(ops, nil, reports) },
-		"no reports":    func() (any, error) { return runner.NewSweepClaimer(ops, scopes, nil) },
+		"no operations": func() (any, error) { return runner.NewSweepClaimer(nil, scopes, reports, states) },
+		"no scopes":     func() (any, error) { return runner.NewSweepClaimer(ops, nil, reports, states) },
+		"no reports":    func() (any, error) { return runner.NewSweepClaimer(ops, scopes, nil, states) },
+		"no states":     func() (any, error) { return runner.NewSweepClaimer(ops, scopes, reports, nil) },
 	} {
 		if c, err := build(); !errors.Is(err, runner.ErrInvalid) {
 			t.Errorf("%s: NewSweepClaimer = %v, %v, want ErrInvalid", name, c, err)
 		}
 	}
+}
+
+// stateClaimer is a claimer with the given operations and state store.
+type stateClaimer struct {
+	runner.SweepClaimer
+}
+
+// newStateClaimer builds a claimer with the given operations and state store.
+func newStateClaimer(
+	t *testing.T, ops *fakeOperations, states *fakeStates, fence namespace.Fence,
+) stateClaimer {
+	t.Helper()
+
+	scopes := newScopes(fence, scopeAnswer{pool: sweepsPool("rp-1"), fence: fence})
+
+	c, err := runner.NewSweepClaimer(ops, scopes, &fakeReports{calls: 0, err: nil}, states)
+	if err != nil {
+		t.Fatalf("NewSweepClaimer: %v", err)
+	}
+
+	return stateClaimer{SweepClaimer: c}
+}
+
+// TestSweepClaimEvents proves the claim moves of the claimer: a claim applies
+// MarkClaimed after the durable claim, and a failed MarkClaimed gives no work
+// and releases the durable claim.
+func TestSweepClaimEvents(t *testing.T) {
+	t.Parallel()
+
+	fence := testFence(3)
+	kind := runner.SweepKind("rp-1")
+
+	t.Run("claim applies MarkClaimed after the durable claim", func(t *testing.T) {
+		t.Parallel()
+
+		ops, states := newOperations(), newStates(nil, nil)
+		c := newStateClaimer(t, ops, states, fence)
+
+		got, err := c.Claim(t.Context(), claimRequest(nil, kind))
+		if err != nil {
+			t.Fatalf("Claim: %v", err)
+		}
+
+		if ops.claims != 1 || states.claimed != 1 {
+			t.Fatalf("claims = %d, MarkClaimed = %d, want 1 and 1", ops.claims, states.claimed)
+		}
+
+		if got.Work.Sweep != "sweep-key" {
+			t.Fatalf("sweep = %q, want sweep-key", got.Work.Sweep)
+		}
+	})
+
+	t.Run("a failed MarkClaimed gives no work and releases the durable claim", func(t *testing.T) {
+		t.Parallel()
+
+		ops, states := newOperations(), newStates(runner.ErrSweepState, nil)
+		c := newStateClaimer(t, ops, states, fence)
+
+		_, err := c.Claim(t.Context(), claimRequest(nil, kind))
+		if !errors.Is(err, durable.ErrNoWork) {
+			t.Fatalf("Claim = %v, want ErrNoWork", err)
+		}
+
+		if ops.released != 1 {
+			t.Fatalf("releases = %d, want 1", ops.released)
+		}
+	})
+
+	t.Run("an ErrSweepState from MarkClaimed gives no work", func(t *testing.T) {
+		t.Parallel()
+
+		ops, states := newOperations(), newStates(errTestStore, nil)
+		c := newStateClaimer(t, ops, states, fence)
+
+		_, err := c.Claim(t.Context(), claimRequest(nil, kind))
+		if !errors.Is(err, durable.ErrNoWork) {
+			t.Fatalf("Claim = %v, want ErrNoWork", err)
+		}
+
+		if ops.released != 1 {
+			t.Fatalf("releases = %d, want 1", ops.released)
+		}
+	})
+}
+
+// TestSweepReleaseEvents proves the release moves of the claimer: a release
+// applies MarkReleased after the durable release, and a lost claim applies no
+// event.
+func TestSweepReleaseEvents(t *testing.T) {
+	t.Parallel()
+
+	fence, claim := testFence(3), testClaim()
+
+	t.Run("release applies MarkReleased after the durable release", func(t *testing.T) {
+		t.Parallel()
+
+		ops, states := newOperations(), newStates(nil, nil)
+		c := newStateClaimer(t, ops, states, fence)
+
+		if err := c.Release(t.Context(), claim, fence); err != nil {
+			t.Fatalf("Release: %v", err)
+		}
+
+		if ops.released != 1 || states.released != 1 {
+			t.Fatalf("releases = %d, MarkReleased = %d, want 1 and 1", ops.released, states.released)
+		}
+	})
+
+	t.Run("a lost claim applies no release event", func(t *testing.T) {
+		t.Parallel()
+
+		ops, states := newOperations(), newStates(nil, nil)
+		ops.releaseErr = durable.ErrClaimLost
+		c := newStateClaimer(t, ops, states, fence)
+
+		err := c.Release(t.Context(), claim, fence)
+		if !errors.Is(err, runner.ErrClaimLost) {
+			t.Fatalf("Release = %v, want ErrClaimLost", err)
+		}
+
+		if states.released != 0 {
+			t.Fatalf("MarkReleased = %d, want 0", states.released)
+		}
+	})
+
+	t.Run("ErrSweepState from MarkReleased is no error", func(t *testing.T) {
+		t.Parallel()
+
+		ops, states := newOperations(), newStates(nil, runner.ErrSweepState)
+		c := newStateClaimer(t, ops, states, fence)
+
+		if err := c.Release(t.Context(), claim, fence); err != nil {
+			t.Fatalf("Release = %v, want nil", err)
+		}
+
+		if states.released != 1 {
+			t.Fatalf("MarkReleased = %d, want 1", states.released)
+		}
+	})
 }

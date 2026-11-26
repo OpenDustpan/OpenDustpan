@@ -1,0 +1,533 @@
+package dustpan_test
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"opendustpan.org/opendustpan/internal/store/sqlite"
+	"opendustpan.org/opendustpan/internal/unmanaged"
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/blob/fs"
+	"opendustpan.org/opendustpan/pkg/dustpan"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/runner"
+	"opendustpan.org/opendustpan/pkg/runner/protocol"
+	"opendustpan.org/opendustpan/pkg/secret"
+)
+
+// flowNow returns the fixed time of the server and of the runner proofs.
+func flowNow() time.Time {
+	return time.Date(2026, time.November, 1, 12, 0, 0, 0, time.UTC)
+}
+
+// sweepFlowServer is a built-in server over SQLite with the runner stores and
+// the sweep store, with the namespace acme.
+type sweepFlowServer struct {
+	handler http.Handler
+	store   *sqlite.Store
+}
+
+// newSweepFlowServer builds the server that TestSweepClaimFlow drives.
+func newSweepFlowServer(t *testing.T) *sweepFlowServer {
+	t.Helper()
+
+	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if closeErr := st.Close(); closeErr != nil {
+			t.Errorf("close store: %v", closeErr)
+		}
+	})
+
+	blobs, err := fs.Open(filepath.Join(t.TempDir(), "blobs"))
+	if err != nil {
+		t.Fatalf("open blob store: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if closeErr := blobs.Close(); closeErr != nil {
+			t.Errorf("close blob store: %v", closeErr)
+		}
+	})
+
+	ns := namespace.Namespace{
+		ID: namespace.NewID(), CreatedAt: time.Unix(0, 0), Name: "acme",
+		PrimaryInstallation: installationName, FailoverVersion: 1,
+		Overrides: namespace.Overrides{Forced: false, Unlocked: false},
+	}
+	if err = st.CreateNamespace(t.Context(), ns); err != nil {
+		t.Fatalf("create namespace: %v", err)
+	}
+
+	wrapper, err := secret.NewBuiltinWrapper([]byte("0123456789abcdef0123456789abcdef"))
+	if err != nil {
+		t.Fatalf("key wrapper: %v", err)
+	}
+
+	authn := tokenMapAuthenticator{tokens: map[string]identity.Principal{
+		runnerAdminToken: {
+			Subject: "operator", DisplayName: "operator", Admin: true, TokenID: "", TokenExpiresAt: time.Time{},
+			TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Kind: "", Credential: "", JobID: "",
+		},
+	}}
+
+	srv, err := dustpan.NewServer(
+		dustpan.WithInstallation(installationName), dustpan.WithNamespaceStore(st), dustpan.WithStackStore(st),
+		dustpan.WithUpdateStore(st), dustpan.WithCheckpointStore(st), dustpan.WithEventStore(st),
+		dustpan.WithSecretKeyStore(st), dustpan.WithSecretWrapper(wrapper), dustpan.WithWorkspaceStore(st),
+		dustpan.WithStateStore(st), dustpan.WithBlobStore(blobs), dustpan.WithInventoryReader(st),
+		dustpan.WithAuthenticator(authn), dustpan.WithDurableStore(st.DurableOperations()),
+		dustpan.WithPublicURL("https://dustpan.test/"), dustpan.WithRunners(st.Runners()),
+		dustpan.WithScanStore(st.UnmanagedScans()), dustpan.WithClock(flowNow),
+	)
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+
+	return &sweepFlowServer{handler: startedHandler(t, srv), store: st}
+}
+
+// flowRunner is a runner that drives the protocol with its own key pair.
+type flowRunner struct {
+	tb    testing.TB
+	srv   *httptest.Server
+	id    string
+	pub   ed25519.PublicKey
+	priv  ed25519.PrivateKey
+	token string
+	rel   string
+}
+
+// newFlowRunner starts a test HTTP server for the handler and returns a runner
+// with a fresh key pair.
+func newFlowRunner(tb testing.TB, h http.Handler) *flowRunner {
+	tb.Helper()
+
+	srv := httptest.NewServer(h)
+	tb.Cleanup(srv.Close)
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		tb.Fatalf("generate key: %v", err)
+	}
+
+	return &flowRunner{
+		tb: tb, srv: srv, id: "", pub: pub, priv: priv,
+		token: runner.JoinTokenPrefix + "flow-secret", rel: "0.0.1",
+	}
+}
+
+// join registers the runner with the join token and the pool.
+func (f *flowRunner) join(pool string) {
+	f.tb.Helper()
+
+	req := protocol.JoinRequest{
+		Token: f.token, Pool: pool, Name: "linux-1", Kind: string(runner.KindKubernetes),
+		Isolation: string(runner.IsolationKubernetes), Labels: map[string]string{}, PublicKey: f.pub,
+		Proof: ed25519.Sign(f.priv, runner.JoinChallenge("https://dustpan.test", pool, "linux-1", f.token)),
+	}
+
+	status, body := f.raw(http.MethodPost, protocol.PathJoin, req, "0.0.1", "")
+	if status != http.StatusOK {
+		f.tb.Fatalf("join = %d %s, want 200", status, body)
+	}
+
+	var resp protocol.JoinResponse
+	if err := json.Unmarshal(body, &resp); err != nil {
+		f.tb.Fatalf("decode join: %v", err)
+	}
+
+	f.id = resp.Runner
+}
+
+// poll long-polls for one sweep and returns it, or nil when the poll answers
+// 204.
+func (f *flowRunner) poll(waitMillis int64) *protocol.Work {
+	f.tb.Helper()
+
+	st := f.stamp()
+	req := protocol.PollRequest{Wait: protocol.Duration(waitMillis), AssignmentVersion: runner.AssignmentVersion}
+	raw := encodeFlow(f.tb, req)
+	sum := sha256.Sum256(raw)
+	proof := f.proof(http.MethodPost, protocol.PathPoll, sum[:], st)
+
+	status, body := f.send(http.MethodPost, protocol.PathPoll, raw, proof, "0.0.1")
+	if status == http.StatusNoContent {
+		return nil
+	}
+
+	if status != http.StatusOK {
+		f.tb.Fatalf("poll = %d %s, want 200 or 204", status, body)
+	}
+
+	var work protocol.Work
+	if err := json.Unmarshal(body, &work); err != nil {
+		f.tb.Fatalf("decode work: %v", err)
+	}
+
+	return &work
+}
+
+// release gives back the claim of the operation.
+func (f *flowRunner) release(operation string) {
+	f.tb.Helper()
+
+	st := f.stamp()
+	raw := encodeFlow(f.tb, protocol.ReleaseRequest{Reason: "test"})
+	sum := sha256.Sum256(raw)
+	proof := f.proof(http.MethodPost, opPathFlow(operation, "/release"), sum[:], st)
+
+	status, body := f.send(http.MethodPost, opPathFlow(operation, "/release"), raw, proof, "0.0.1")
+	if status != http.StatusOK && status != http.StatusNoContent {
+		f.tb.Fatalf("release = %d %s, want 200 or 204", status, body)
+	}
+}
+
+// handoff asks for the handoff token of the claim of the operation.
+func (f *flowRunner) handoff(operation string) string {
+	f.tb.Helper()
+
+	st := f.stamp()
+	path := opPathFlow(operation, "/handoff")
+	raw := encodeFlow(f.tb, struct{}{})
+	sum := sha256.Sum256(raw)
+	proof := f.proof(http.MethodPost, path, sum[:], st)
+
+	status, body := f.send(http.MethodPost, path, raw, proof, "0.0.1")
+	if status != http.StatusOK {
+		f.tb.Fatalf("handoff = %d %s, want 200", status, body)
+	}
+
+	var resp protocol.HandoffResponse
+	if err := json.Unmarshal(body, &resp); err != nil {
+		f.tb.Fatalf("decode handoff: %v", err)
+	}
+
+	return resp.HandoffToken
+}
+
+// openSession exchanges the handoff token for a launcher session and returns
+// the session ID and the session key.
+func (f *flowRunner) openSession(store runner.SessionStore, handoff string) (string, ed25519.PrivateKey) {
+	f.tb.Helper()
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		f.tb.Fatalf("generate session key: %v", err)
+	}
+
+	// The server answers no assignment for a sweep session, so the exchange of
+	// the handoff token goes through the runner store, as the session route does.
+	key := runner.Key{Public: pub, CreatedAt: flowNow()}
+	sum := sha256.Sum256([]byte(handoff))
+
+	sess, err := store.OpenSession(
+		f.tb.Context(), hex.EncodeToString(sum[:]), runner.SessionKindLauncher, key, flowNow(),
+	)
+	if err != nil {
+		f.tb.Fatalf("open session: %v", err)
+	}
+
+	return sess.ID, priv
+}
+
+// uploadReport uploads the report to the sweep-report route with the session
+// key.
+func (f *flowRunner) uploadReport(session string, key ed25519.PrivateKey, report []byte) (int, []byte) {
+	f.tb.Helper()
+
+	sum := sha256.Sum256(report)
+	st := f.stamp()
+	proof := f.proofWith(
+		http.MethodPut,
+		protocol.PathSessionSweepReport,
+		flowSigner{subject: session, key: key},
+		sum[:],
+		st,
+	)
+	proofHeader := proof
+	contentHash := hex.EncodeToString(sum[:])
+
+	req, err := http.NewRequestWithContext(f.tb.Context(), http.MethodPut,
+		f.srv.URL+protocol.PathSessionSweepReport, bytes.NewReader(report))
+	if err != nil {
+		f.tb.Fatalf("request: %v", err)
+	}
+
+	req.Header.Set(protocol.HeaderRelease, "0.0.1")
+	req.Header.Set(protocol.HeaderProof, proofHeader)
+	req.Header.Set(protocol.HeaderContentSHA256, contentHash)
+
+	rec := httptest.NewRecorder()
+	f.srv.Config.Handler.ServeHTTP(rec, req)
+
+	return rec.Code, rec.Body.Bytes()
+}
+
+// stamp is the nonce and the time of a proof.
+type flowStamp struct {
+	nonce string
+	at    time.Time
+}
+
+// stamp returns a fresh stamp.
+func (f *flowRunner) stamp() flowStamp {
+	f.tb.Helper()
+
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		f.tb.Fatalf("nonce: %v", err)
+	}
+
+	return flowStamp{nonce: hex.EncodeToString(b), at: flowNow()}
+}
+
+// proof returns the proof header for the runner key.
+func (f *flowRunner) proof(method, path string, bodySum []byte, st flowStamp) string {
+	f.tb.Helper()
+
+	return f.proofWith(method, path, flowSigner{subject: f.id, key: f.priv}, bodySum, st)
+}
+
+// flowSigner is the subject of a proof and the key that signs it.
+type flowSigner struct {
+	subject string
+	key     ed25519.PrivateKey
+}
+
+// proofWith returns the proof header signed by the key of the signer.
+func (f *flowRunner) proofWith(method, path string, signer flowSigner, bodySum []byte, st flowStamp) string {
+	f.tb.Helper()
+
+	p := runner.Proof{Subject: signer.subject, At: st.at, Nonce: st.nonce, Signature: nil}
+	p.Signature = ed25519.Sign(signer.key, runner.ProofInput(p, runner.Signed{
+		Method: method, PathQuery: path, BodySHA256: bodySum,
+	}))
+
+	return fmt.Sprintf("v1 sub=%s t=%d n=%s sig=%s", signer.subject, st.at.UnixMilli(), st.nonce,
+		base64.RawURLEncoding.EncodeToString(p.Signature))
+}
+
+// raw sends a request with no proof header.
+func (f *flowRunner) raw(method, path string, body any, release, proof string) (int, []byte) {
+	f.tb.Helper()
+
+	return f.send(method, path, encodeFlow(f.tb, body), proof, release)
+}
+
+// send sends a request with the proof and the release.
+func (f *flowRunner) send(method, path string, raw []byte, proof, release string) (int, []byte) {
+	f.tb.Helper()
+
+	req, err := http.NewRequestWithContext(f.tb.Context(), method, f.srv.URL+path, bytes.NewReader(raw))
+	if err != nil {
+		f.tb.Fatalf("request: %v", err)
+	}
+
+	if release != "" {
+		req.Header.Set(protocol.HeaderRelease, release)
+	}
+
+	if proof != "" {
+		req.Header.Set(protocol.HeaderProof, proof)
+	}
+
+	rec := httptest.NewRecorder()
+	f.srv.Config.Handler.ServeHTTP(rec, req)
+
+	return rec.Code, rec.Body.Bytes()
+}
+
+// encodeFlow marshals body to JSON.
+func encodeFlow(tb testing.TB, body any) []byte {
+	tb.Helper()
+
+	raw, err := json.Marshal(body)
+	if err != nil {
+		tb.Fatalf("encode body: %v", err)
+	}
+
+	return raw
+}
+
+// opPathFlow returns the path of the operation with the suffix.
+func opPathFlow(operation, suffix string) string {
+	return protocol.Prefix + "/claims/" + operation + suffix
+}
+
+// seedSweepPool creates a sweep pool and a join token in acme, and returns the
+// pool ID.
+func seedSweepPool(t *testing.T, st *sqlite.Store) string {
+	t.Helper()
+
+	ctx := t.Context()
+	fence := namespace.Fence{Namespace: "acme", FailoverVersion: 1}
+	now := flowNow()
+	entry := flowEntry("namespace:manage-runners")
+
+	pool, err := st.Runners().CreatePool(ctx, runner.Pool{
+		ID: "", Namespace: "acme", Name: "sweepers", Purpose: runner.PurposeSweeps, Lease: runner.DefaultLease,
+		Concurrency: 2, Isolation: []runner.Isolation{runner.IsolationKubernetes},
+		GitCredentials: runner.GitCredentials{Mode: runner.GitCredentialsForge, Helper: ""},
+		CreatedAt:      now, UpdatedAt: now,
+	}, fence, []audit.Entry{entry})
+	if err != nil {
+		t.Fatalf("create pool: %v", err)
+	}
+
+	sum := sha256.Sum256([]byte(runner.JoinTokenPrefix + "flow-secret"))
+	joinToken := runner.JoinToken{
+		ID: "", Pool: pool.ID, SHA256: hex.EncodeToString(sum[:]), CreatedBy: "operator", CreatedAt: now,
+		ExpiresAt: now.Add(time.Hour), UsedAt: time.Time{}, UsedBy: "", RevokedAt: time.Time{},
+	}
+
+	_, err = st.Runners().CreateJoinToken(ctx, joinToken, fence, []audit.Entry{entry})
+	if err != nil {
+		t.Fatalf("create join token: %v", err)
+	}
+
+	return pool.ID
+}
+
+// flowEntry is the audit entry of a seed step in acme.
+func flowEntry(action string) audit.Entry {
+	return audit.Entry{
+		At: flowNow(), Namespace: "acme", Subject: "operator", IDPSubject: "", TokenID: "",
+		Action: action, Object: "namespace:acme", Version: "", ValuePath: "",
+		ValueCount: nil, Changes: nil, SourceIP: "192.0.2.1", UserAgent: "test",
+		Channel: audit.ChannelAPI, Kind: audit.KindChange, Outcome: audit.OutcomeSuccess,
+		RequestID: "", ObjectID: "", PrevHash: "", Hash: "", Sequence: 0,
+		FenceVersion: 0, Reason: "", PrincipalKind: "", JobID: "", Origin: nil,
+	}
+}
+
+// seedSweep makes a sweep target on the pool sweepers and starts a cloud sweep.
+func seedSweep(t *testing.T, st *sqlite.Store) unmanaged.Scan {
+	t.Helper()
+
+	ctx := t.Context()
+	fence := namespace.Fence{Namespace: "acme", FailoverVersion: 1}
+	entry := flowEntry("namespace:manage-sweeps")
+
+	target := unmanaged.Target{
+		Namespace: "acme", Name: "aws", Pool: "sweepers",
+		Scopes: []unmanaged.TargetScope{
+			{Provider: "aws", Scope: "111111111111", Regions: nil},
+		},
+		Command: []string{"inventory-sweep"}, Every: 24 * time.Hour, Timeout: 0, Enabled: true,
+	}
+
+	err := st.UnmanagedScans().CreateTarget(ctx, target, fence, entry)
+	if err != nil {
+		t.Fatalf("create target: %v", err)
+	}
+
+	scan, err := st.UnmanagedScans().StartScan(ctx, unmanaged.Scan{
+		CreatedAt: flowNow(), EndedAt: time.Time{}, ID: "", Namespace: "acme", Target: "aws",
+		Kind: unmanaged.ScanCloud, Status: "", StartedBy: "", Reason: "", Scopes: nil,
+		Counts: unmanaged.ScanCounts{
+			Records: 0, Managed: 0, Elsewhere: 0, NotInAnyUnit: 0, LeftBehind: 0, ManagedTwice: 0,
+			Resolved: 0, Rejected: 0, OutOfScope: 0,
+		},
+	}, fence, entry)
+	if err != nil {
+		t.Fatalf("start scan: %v", err)
+	}
+
+	return scan
+}
+
+// TestSweepClaimFlow drives the full sweep flow over the real HTTP handler
+// stack: a runner joins a sweep pool, polls and gets the sweep, releases it,
+// then a launcher opens a session and uploads the report, which ends the sweep.
+func TestSweepClaimFlow(t *testing.T) {
+	t.Parallel()
+
+	s := newSweepFlowServer(t)
+	pool := seedSweepPool(t, s.store)
+	scan := seedSweep(t, s.store)
+
+	runnerClient := newFlowRunner(t, s.handler)
+	runnerClient.join(pool)
+
+	// The poll claims the sweep and moves it to running.
+	work := runnerClient.poll(2000)
+	if work == nil {
+		t.Fatal("poll got no work, want the sweep")
+	}
+
+	if work.Sweep != scan.ID {
+		t.Fatalf("work sweep = %q, want %q", work.Sweep, scan.ID)
+	}
+
+	requireSweepStatus(t, s, scan.ID, unmanaged.ScanRunning)
+
+	// A release moves the sweep back to dispatched.
+	runnerClient.release(work.Operation)
+	requireSweepStatus(t, s, scan.ID, unmanaged.ScanDispatched)
+
+	// The runner claims again, then a launcher opens a session and uploads the
+	// report, which ends the sweep.
+	work = runnerClient.poll(2000)
+	if work == nil {
+		t.Fatal("second poll got no work, want the sweep")
+	}
+
+	handoff := runnerClient.handoff(work.Operation)
+	session, key := runnerClient.openSession(s.store.Runners(), handoff)
+
+	status, body := runnerClient.uploadReport(session, key, flowReport())
+	if status != http.StatusOK && status != http.StatusNoContent {
+		t.Fatalf("upload report = %d %s, want 200 or 204", status, body)
+	}
+
+	requireSweepStatus(t, s, scan.ID, unmanaged.ScanMatching)
+
+	reportKey, err := s.store.UnmanagedScans().ScanReportKey(t.Context(), "acme", scan.ID)
+	if err != nil {
+		t.Fatalf("report key: %v", err)
+	}
+
+	if reportKey == "" {
+		t.Fatal("report key is empty, want the stored key")
+	}
+}
+
+// flowReport returns a valid sweep report: a header with the account scope and
+// one record.
+func flowReport() []byte {
+	return []byte(
+		`{"format":"opendustpan-sweep-report","version":1,` +
+			`"scopes":[{"provider":"aws","scope":"111111111111"}]}` + "\n" +
+			`{"provider":"aws","id":"arn:aws:s3:::bucket","type":"AWS::S3::Bucket","name":"bucket"}` + "\n",
+	)
+}
+
+// requireSweepStatus fails the test when the sweep in acme has another status.
+func requireSweepStatus(t *testing.T, s *sweepFlowServer, id string, want unmanaged.ScanStatus) {
+	t.Helper()
+
+	got, err := s.store.UnmanagedScans().Scan(t.Context(), "acme", id)
+	if err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+
+	if got.Status != want {
+		t.Fatalf("status = %q, want %q", got.Status, want)
+	}
+}

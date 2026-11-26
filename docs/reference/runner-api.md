@@ -315,8 +315,8 @@ A sweep is a durable operation of a pool of the purpose `sweeps`. A poll of a
 runner of that pool claims it, and the claim gives the launcher the work of the
 sweep with no steps.
 
-The launcher opens a job session for a sweep claim, and then uploads the report
-under that session. A session of a sweep has no steps, no logs, no plan and no
+The report of a sweep goes up under the job session of the sweep claim. A
+session of a sweep has no steps, no logs, no plan and no
 credentials, so those paths are not used by a sweep.
 
 `PUT /session/sweep-report` takes the report of the sweep, with the header
@@ -331,10 +331,25 @@ the handler with a status below 500 writes an audit entry with the action
 refuses it because the pool or its fence changed, the server releases the claim
 and writes an audit entry with the action `runner.sweep.claim.released`.
 
-This server does not serve the route yet: it has no report store, so the route
-answers 404 `not-found`, and a sweep pool gets no work. The bounds of the
-report, the format of its lines and the drop of a failed report are rules of the
-report store, and they are not part of this page until that store exists.
+The server serves the route and gives sweep work to a sweep pool when it has a
+sweep store, a blob store, a durable store and a secret key store. The built-in
+SQLite and PostgreSQL stores have all four. A poll that claims a sweep moves it
+to `running`. A release moves it back to `dispatched`. A report that the server
+accepts moves the sweep to `matching` and ends the claim.
+
+The report is lines of JSON. The first line is the header, and each scope of
+the header must be a scope of the target of the sweep. Each other line is one
+record, and the server skips an empty line after the header. The bounds are
+1 GiB for the report, 64 KiB for one line and 5,000,000 records. A report above
+a bound gets 413 `invalid`. A report with no header, a malformed line or a
+scope outside the target gets 400 `invalid`. The server writes the report
+encrypted under a key for each attempt, and deletes it when the report is
+refused or the sweep does not end. The upload ends the claim, so a second
+upload gets 409 `claim-lost`.
+
+This server refuses the exchange of the handoff token of a sweep claim at
+`POST /session` with 400 `invalid`, so a launcher cannot open the session of a
+sweep yet.
 
 ## The job proxy session
 

@@ -1,0 +1,440 @@
+package dustpan
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"strings"
+
+	"opendustpan.org/opendustpan/internal/unmanaged"
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/blob"
+	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/runner"
+	"opendustpan.org/opendustpan/pkg/secret"
+)
+
+// sweepReportStore is the runner.SweepReportStore over the blob store, the
+// secret service, the durable store and the sweep store. It writes the
+// encrypted report under a per-attempt key that the server builds, then calls
+// ScanStore.CompleteScan, which ends the claim and the sweep in one
+// transaction. It deletes its own staged blob when any step fails.
+type sweepReportStore struct {
+	blobs      blob.Store
+	secrets    *secret.Service
+	scans      unmanaged.ScanStore
+	operations runner.SweepOperationStore
+	log        *slog.Logger
+}
+
+var _ runner.SweepReportStore = (*sweepReportStore)(nil)
+
+// newSweepReportStore returns the report store of the sweeps.
+func newSweepReportStore(
+	blobs blob.Store, secrets *secret.Service, scans unmanaged.ScanStore, operations runner.SweepOperationStore,
+	log *slog.Logger,
+) *sweepReportStore {
+	return &sweepReportStore{blobs: blobs, secrets: secrets, scans: scans, operations: operations, log: log}
+}
+
+// StoreSweepReport reads the report from r, checks its bounds and its scopes,
+// writes it encrypted under a per-attempt key, and ends the claim and the sweep
+// with CompleteScan. It deletes the staged blob when any step fails.
+func (s *sweepReportStore) StoreSweepReport(
+	ctx context.Context, c durable.Claim, fence namespace.Fence, r io.Reader,
+) error {
+	// The claim carries the operation ID. The sweep ID is the key of the
+	// operation.
+	op, err := s.operations.Get(ctx, c.Operation)
+	if err != nil {
+		return fmt.Errorf("read the sweep of the report: %w", err)
+	}
+
+	sweep, err := s.scans.Scan(ctx, fence.Namespace, op.Key)
+	if err != nil {
+		return fmt.Errorf("read the sweep of the report: %w", err)
+	}
+
+	target, err := s.targetOf(ctx, fence.Namespace, sweep)
+	if err != nil {
+		return err
+	}
+
+	key, err := stagedKey(fence.Namespace, sweep.ID, c)
+	if err != nil {
+		return err
+	}
+
+	scopes, err := s.write(ctx, reportInput{
+		key: key, fence: fence, claim: c, reader: r, target: target,
+	})
+	if errors.Is(err, unmanaged.ErrInvalidReport) && !errors.Is(err, runner.ErrInvalid) {
+		// The runner protocol answers runner.ErrInvalid with 400.
+		return fmt.Errorf("%w: %w", runner.ErrInvalid, err)
+	}
+
+	if err != nil {
+		return err
+	}
+
+	_, err = s.scans.CompleteScan(ctx, unmanaged.ScanCompletion{
+		Namespace: fence.Namespace,
+		ID:        sweep.ID,
+		Claim:     c,
+		Event:     unmanaged.ScanEventUploaded,
+		ReportKey: key,
+		Update:    unmanaged.ScanUpdate{Scopes: scopes, Counts: nil, Reason: ""},
+	}, fence, sweepReportEntry(fence.Namespace, sweep.ID, c))
+	if err != nil {
+		s.drop(ctx, key)
+
+		return fmt.Errorf("complete the sweep of the report: %w", err)
+	}
+
+	return nil
+}
+
+// reportInput is one report write: the staged key, the fence and the claim,
+// the stream and the target whose scopes bound it.
+type reportInput struct {
+	key    string
+	fence  namespace.Fence
+	claim  durable.Claim
+	reader io.Reader
+	target unmanaged.Target
+}
+
+// write reads the report from the input stream under the bounds and the scope
+// rules, and writes it encrypted under the staged key. It returns the scopes
+// of the header. It drops the staged blob when a step fails.
+func (s *sweepReportStore) write(ctx context.Context, in reportInput) ([]unmanaged.ReportScope, error) {
+	blobKey, err := blob.ParseKey(in.key)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", runner.ErrInvalid, err)
+	}
+
+	scoper, err := secret.NewScope(in.fence.Namespace, string(in.claim.Operation))
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", runner.ErrInvalid, err)
+	}
+
+	// The checker reads the stream once while the blob store reads the sealed
+	// stream, so the server holds at most one line of the report in memory. A
+	// failed check fails the read, so the write fails and the blob is dropped.
+	checked := newReportReader(in.reader, in.target, unmanaged.MaxReportBytes, unmanaged.MaxReportRecords)
+
+	sealed, err := s.secrets.SealStream(ctx, scoper, []byte(in.key), checked)
+	if err != nil {
+		return nil, fmt.Errorf("seal the sweep report: %w", err)
+	}
+
+	stored := &eofReader{r: sealed, eof: false}
+
+	if err := s.blobs.Put(ctx, blobKey, stored); err != nil {
+		s.drop(ctx, in.key)
+
+		if checked.err != nil {
+			return nil, checked.err
+		}
+
+		return nil, fmt.Errorf("write the sweep report blob: %w", err)
+	}
+
+	// Defense in depth: a failed check fails the read and the write above;
+	// this check stays so that a blob store that stops before the end of the
+	// sealed stream cannot keep a part of a report as the report.
+	if !checked.finished() || !stored.eof {
+		s.drop(ctx, in.key)
+
+		return nil, fmt.Errorf("%w: the blob store did not read the report to its end", unmanaged.ErrInvalidReport)
+	}
+
+	return checked.parser.header.Scopes, nil
+}
+
+// eofReader records that its caller read r to its end.
+type eofReader struct {
+	r   io.Reader
+	eof bool
+}
+
+// Read reads from r and records the end of the stream.
+func (e *eofReader) Read(b []byte) (int, error) {
+	n, err := e.r.Read(b)
+
+	switch {
+	case err == nil:
+		return n, nil
+	case errors.Is(err, io.EOF):
+		e.eof = true
+
+		return n, io.EOF
+	default:
+		return n, fmt.Errorf("read the sealed sweep report: %w", err)
+	}
+}
+
+// errNoReportHeader is the refusal of a report whose first line is not a
+// header.
+var errNoReportHeader = fmt.Errorf("%w: the first line is not a header", unmanaged.ErrInvalidReport)
+
+// reportReader checks a report line by line while a caller reads it, and gives
+// the caller the bytes of each line only after the line passed its checks. A
+// failed check, a read error or a bound gives an error to the caller and keeps
+// it in err.
+type reportReader struct {
+	br      *bufio.Reader
+	parser  reportParser
+	pending []byte
+	done    bool
+	err     error
+}
+
+// newReportReader returns a checking reader over r for the target, with the
+// byte and record bounds.
+func newReportReader(r io.Reader, target unmanaged.Target, maxBytes int64, maxRecords int) *reportReader {
+	return &reportReader{
+		br: bufio.NewReaderSize(r, unmanaged.MaxLineBytes),
+		parser: reportParser{
+			target: target, header: unmanaged.ReportHeader{Format: "", Scopes: nil, Version: 0},
+			headerSeen: false, records: 0, seen: 0, maxBytes: maxBytes, maxRecords: maxRecords,
+		},
+		pending: nil, done: false, err: nil,
+	}
+}
+
+// Read gives the bytes of the checked lines of the report.
+func (r *reportReader) Read(b []byte) (int, error) {
+	for len(r.pending) == 0 {
+		if r.err != nil {
+			return 0, r.err
+		}
+
+		if r.done {
+			return 0, io.EOF
+		}
+
+		line, done, err := r.parser.next(r.br)
+		if err != nil {
+			r.err = err
+
+			return 0, err
+		}
+
+		r.pending, r.done = line, done
+	}
+
+	n := copy(b, r.pending)
+	r.pending = r.pending[n:]
+
+	return n, nil
+}
+
+// finished reports whether the reader gave every byte of a report that passed
+// all checks.
+func (r *reportReader) finished() bool {
+	return r.err == nil && r.done && len(r.pending) == 0 && r.parser.headerSeen
+}
+
+// reportParser checks the lines of one report: its size, the header and each
+// record.
+type reportParser struct {
+	target     unmanaged.Target
+	header     unmanaged.ReportHeader
+	headerSeen bool
+	records    int
+	seen       int64
+	maxBytes   int64
+	maxRecords int
+}
+
+// next reads and checks one line of the report: the header for the first
+// line, a record for any other line. It returns a copy of the line with its
+// newline, and true at the end of the stream. It returns
+// runner.ErrReportTooLarge past a bound and unmanaged.ErrInvalidReport for a
+// malformed line, a scope outside the target or a report with no header.
+func (p *reportParser) next(br *bufio.Reader) ([]byte, bool, error) {
+	raw, err := br.ReadSlice('\n')
+	p.seen += int64(len(raw))
+
+	switch {
+	case p.seen > p.maxBytes:
+		return nil, false, fmt.Errorf("%w: the report is above %d bytes", runner.ErrReportTooLarge, p.maxBytes)
+	case errors.Is(err, bufio.ErrBufferFull):
+		return nil, false, fmt.Errorf(
+			"%w: a line is above %d bytes", runner.ErrReportTooLarge, unmanaged.MaxLineBytes,
+		)
+	case err != nil && !errors.Is(err, io.EOF):
+		return nil, false, fmt.Errorf("read the sweep report: %w", err)
+	}
+
+	eof := errors.Is(err, io.EOF)
+	line := bytes.Clone(raw)
+
+	if checkErr := p.check(bytes.TrimSuffix(line, []byte("\n"))); checkErr != nil {
+		return nil, false, checkErr
+	}
+
+	if eof && !p.headerSeen {
+		return nil, false, errNoReportHeader
+	}
+
+	return line, eof, nil
+}
+
+// check checks one line without its newline. The first line must be the
+// header; an empty line after the header is skipped.
+func (p *reportParser) check(line []byte) error {
+	if !p.headerSeen {
+		if len(line) == 0 {
+			return errNoReportHeader
+		}
+
+		return p.parseHeader(line)
+	}
+
+	if len(line) == 0 {
+		return nil
+	}
+
+	return p.parseRecord(line)
+}
+
+// parseHeader checks the header line and keeps its scopes.
+func (p *reportParser) parseHeader(line []byte) error {
+	header, err := unmanaged.ParseHeader(line)
+	if err != nil {
+		return err
+	}
+
+	if scopeErr := unmanaged.CheckHeaderScopes(p.target.Scopes, header.Scopes); scopeErr != nil {
+		return scopeErr
+	}
+
+	p.header = header
+	p.headerSeen = true
+
+	return nil
+}
+
+// parseRecord checks one record line and counts it.
+func (p *reportParser) parseRecord(line []byte) error {
+	if _, _, recErr := unmanaged.ParseRecord(line); recErr != nil {
+		return recErr
+	}
+
+	p.records++
+
+	if p.records > p.maxRecords {
+		return fmt.Errorf("%w: the report is above %d records", runner.ErrReportTooLarge, p.maxRecords)
+	}
+
+	return nil
+}
+
+// drop deletes the staged blob of key. A delete that fails is only logged:
+// the blob is garbage for a reaper, and the sweep is already failed.
+func (s *sweepReportStore) drop(ctx context.Context, key string) {
+	blobKey, err := blob.ParseKey(key)
+	if err != nil {
+		return
+	}
+
+	if err := s.blobs.Delete(ctx, blobKey); err != nil {
+		s.log.WarnContext(ctx, "staged sweep report blob remains for the sweep",
+			slog.String("key", key), slog.String("error", err.Error()))
+	}
+}
+
+// targetOf returns the target of the sweep, whose scopes bound the report.
+func (s *sweepReportStore) targetOf(
+	ctx context.Context, ns namespace.Name, sweep unmanaged.Scan,
+) (unmanaged.Target, error) {
+	targets, err := s.scans.Targets(ctx, ns)
+	if err != nil {
+		return unmanaged.Target{}, fmt.Errorf("read the targets of the sweep: %w", err)
+	}
+
+	for _, t := range targets {
+		if t.Name == sweep.Target {
+			return t, nil
+		}
+	}
+
+	return unmanaged.Target{}, fmt.Errorf("%w: target %q of the sweep", unmanaged.ErrNotFound, sweep.Target)
+}
+
+// stagedKey returns the per-attempt blob key of the report: the sweep prefix,
+// the claim token and the operation, so a second attempt writes another key.
+func stagedKey(ns namespace.Name, sweep string, c durable.Claim) (string, error) {
+	attempt := fmt.Sprintf("%d-%s", c.Token, c.Operation)
+	key := unmanaged.SweepReportPrefix(ns.String(), sweep) + attempt
+
+	if _, err := blob.ParseKey(key); err != nil {
+		return "", fmt.Errorf("%w: %w", runner.ErrInvalid, err)
+	}
+
+	return key, nil
+}
+
+// sweepReportEntry is the audit entry of an uploaded report: it names the
+// runner (the claim owner), the operation and the token.
+func sweepReportEntry(ns namespace.Name, sweep string, c durable.Claim) audit.Entry {
+	return sweepClaimEntry("runner.sweep.report", ns, sweep, c)
+}
+
+// sweepScopeReader is the runner.SweepScopeReader over the runner pool store
+// and the namespace service. It reads the stored purpose of the pool, never a
+// purpose that the request carries.
+type sweepScopeReader struct {
+	pools      runner.PoolStore
+	namespaces *namespace.Service
+}
+
+var _ runner.SweepScopeReader = (*sweepScopeReader)(nil)
+
+// newSweepScopeReader returns the scope reader of the sweeps.
+func newSweepScopeReader(pools runner.PoolStore, namespaces *namespace.Service) *sweepScopeReader {
+	return &sweepScopeReader{pools: pools, namespaces: namespaces}
+}
+
+// Scope returns the pool that kind names and the current fence of its
+// namespace. It returns runner.ErrInvalid for a kind that names no pool.
+func (s *sweepScopeReader) Scope(ctx context.Context, kind durable.Kind) (runner.Pool, namespace.Fence, error) {
+	id, ok := strings.CutPrefix(string(kind), runner.SweepKindPrefix)
+	if !ok || id == "" {
+		return runner.Pool{}, namespace.Fence{}, fmt.Errorf("%w: kind %q is not a sweep kind", runner.ErrInvalid, kind)
+	}
+
+	pool, err := s.pools.Pool(ctx, id)
+	if err != nil {
+		return runner.Pool{}, namespace.Fence{}, fmt.Errorf("read the sweep pool: %w", err)
+	}
+
+	fence, err := s.currentFence(ctx, pool.Namespace)
+	if err != nil {
+		return runner.Pool{}, namespace.Fence{}, err
+	}
+
+	return pool, fence, nil
+}
+
+// Fence returns the current fence of the namespace called name.
+func (s *sweepScopeReader) Fence(ctx context.Context, name namespace.Name) (namespace.Fence, error) {
+	return s.currentFence(ctx, name)
+}
+
+// currentFence returns the current fence of the namespace called name.
+func (s *sweepScopeReader) currentFence(ctx context.Context, name namespace.Name) (namespace.Fence, error) {
+	ns, err := s.namespaces.Get(ctx, name)
+	if err != nil {
+		return namespace.Fence{}, fmt.Errorf("read the namespace of the sweep: %w", err)
+	}
+
+	return ns.Fence(), nil
+}
