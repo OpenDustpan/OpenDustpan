@@ -14675,27 +14675,31 @@ func (q *Queries) InsertWorkspaceBlameItem(ctx context.Context, arg InsertWorksp
 
 const insertWorkspaceClaim = `-- name: InsertWorkspaceClaim :exec
 INSERT INTO workspace_claims (
-    id, workspace_id, seq, base, addresses, principal, job_id, trigger_name, state, started_at_ms, ended_at_ms,
-    lease_ends_at_ms
+    id, workspace_id, seq, base, addresses, principal, job_id, trigger_name, state, blocker_id, overlap_address,
+    started_at_ms, ended_at_ms, lease_ends_at_ms
 )
 VALUES (
     $1, $2,
     (SELECT COALESCE(MAX(c.seq), 0) + 1 FROM workspace_claims AS c WHERE c.workspace_id = $2),
     $3, $4, $5, $6, $7,
-    'accepted', $8, 0, $9
+    $8, $9, $10, $11, 0,
+    $12
 )
 `
 
 type InsertWorkspaceClaimParams struct {
-	ID            string
-	WorkspaceID   string
-	Base          string
-	Addresses     string
-	Principal     string
-	JobID         string
-	TriggerName   string
-	StartedAtMs   int64
-	LeaseEndsAtMs int64
+	ID             string
+	WorkspaceID    string
+	Base           string
+	Addresses      string
+	Principal      string
+	JobID          string
+	TriggerName    string
+	State          string
+	BlockerID      string
+	OverlapAddress string
+	StartedAtMs    int64
+	LeaseEndsAtMs  int64
 }
 
 // The sequence number is the next one of the workspace. The caller holds the
@@ -14709,6 +14713,9 @@ func (q *Queries) InsertWorkspaceClaim(ctx context.Context, arg InsertWorkspaceC
 		arg.Principal,
 		arg.JobID,
 		arg.TriggerName,
+		arg.State,
+		arg.BlockerID,
+		arg.OverlapAddress,
 		arg.StartedAtMs,
 		arg.LeaseEndsAtMs,
 	)
@@ -21259,24 +21266,26 @@ func (q *Queries) ListWorkspaceClaimTouches(ctx context.Context, workspaceID str
 }
 
 const listWorkspaceClaims = `-- name: ListWorkspaceClaims :many
-SELECT id, workspace_id, base, addresses, principal, job_id, trigger_name, state, started_at_ms, ended_at_ms,
-       lease_ends_at_ms, renewed_at_ms
+SELECT id, workspace_id, base, addresses, principal, job_id, trigger_name, state, blocker_id, overlap_address,
+       started_at_ms, ended_at_ms, lease_ends_at_ms, renewed_at_ms
 FROM workspace_claims WHERE workspace_id = $1 ORDER BY seq
 `
 
 type ListWorkspaceClaimsRow struct {
-	ID            string
-	WorkspaceID   string
-	Base          string
-	Addresses     string
-	Principal     string
-	JobID         string
-	TriggerName   string
-	State         string
-	StartedAtMs   int64
-	EndedAtMs     int64
-	LeaseEndsAtMs int64
-	RenewedAtMs   int64
+	ID             string
+	WorkspaceID    string
+	Base           string
+	Addresses      string
+	Principal      string
+	JobID          string
+	TriggerName    string
+	State          string
+	BlockerID      string
+	OverlapAddress string
+	StartedAtMs    int64
+	EndedAtMs      int64
+	LeaseEndsAtMs  int64
+	RenewedAtMs    int64
 }
 
 func (q *Queries) ListWorkspaceClaims(ctx context.Context, workspaceID string) ([]ListWorkspaceClaimsRow, error) {
@@ -21297,6 +21306,8 @@ func (q *Queries) ListWorkspaceClaims(ctx context.Context, workspaceID string) (
 			&i.JobID,
 			&i.TriggerName,
 			&i.State,
+			&i.BlockerID,
+			&i.OverlapAddress,
 			&i.StartedAtMs,
 			&i.EndedAtMs,
 			&i.LeaseEndsAtMs,
@@ -23506,8 +23517,8 @@ const renewWorkspaceClaim = `-- name: RenewWorkspaceClaim :one
 UPDATE workspace_claims SET lease_ends_at_ms = $1, renewed_at_ms = $2
 WHERE id = $3 AND workspace_id = $4 AND principal = $5
   AND state = 'accepted' AND lease_ends_at_ms > $2
-RETURNING id, workspace_id, base, addresses, principal, job_id, trigger_name, state, started_at_ms, ended_at_ms,
-          lease_ends_at_ms, renewed_at_ms
+RETURNING id, workspace_id, base, addresses, principal, job_id, trigger_name, state, blocker_id, overlap_address,
+          started_at_ms, ended_at_ms, lease_ends_at_ms, renewed_at_ms
 `
 
 type RenewWorkspaceClaimParams struct {
@@ -23519,18 +23530,20 @@ type RenewWorkspaceClaimParams struct {
 }
 
 type RenewWorkspaceClaimRow struct {
-	ID            string
-	WorkspaceID   string
-	Base          string
-	Addresses     string
-	Principal     string
-	JobID         string
-	TriggerName   string
-	State         string
-	StartedAtMs   int64
-	EndedAtMs     int64
-	LeaseEndsAtMs int64
-	RenewedAtMs   int64
+	ID             string
+	WorkspaceID    string
+	Base           string
+	Addresses      string
+	Principal      string
+	JobID          string
+	TriggerName    string
+	State          string
+	BlockerID      string
+	OverlapAddress string
+	StartedAtMs    int64
+	EndedAtMs      int64
+	LeaseEndsAtMs  int64
+	RenewedAtMs    int64
 }
 
 // Extends the lease of one accepted claim of one principal that has a lease
@@ -23553,6 +23566,8 @@ func (q *Queries) RenewWorkspaceClaim(ctx context.Context, arg RenewWorkspaceCla
 		&i.JobID,
 		&i.TriggerName,
 		&i.State,
+		&i.BlockerID,
+		&i.OverlapAddress,
 		&i.StartedAtMs,
 		&i.EndedAtMs,
 		&i.LeaseEndsAtMs,

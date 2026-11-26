@@ -36,6 +36,7 @@ var allowed = []edge{
 	{job.StateDispatched, job.EventCancel, job.StateCanceled},
 	{job.StateDispatched, job.EventExpire, job.StateExpired},
 	{job.StateDispatched, job.EventPhaseFailed, job.StateFailed},
+	{job.StateDispatched, job.EventBlocked, job.StateBlocked},
 
 	{job.StateRunning, job.EventClaim, job.StateRunning},
 	{job.StateRunning, job.EventRelease, job.StateDispatched},
@@ -44,6 +45,7 @@ var allowed = []edge{
 	{job.StateRunning, job.EventDelivered, job.StateAwaitingState},
 	{job.StateRunning, job.EventPhaseFailed, job.StateFailed},
 	{job.StateRunning, job.EventCancel, job.StateCanceling},
+	{job.StateRunning, job.EventBlocked, job.StateBlocked},
 
 	{job.StateCanceling, job.EventRelease, job.StateCanceled},
 	{job.StateCanceling, job.EventPhaseFailed, job.StateFailed},
@@ -214,6 +216,7 @@ func TestHoldsUnit(t *testing.T) {
 		job.StateDispatched: true,
 		job.StateRunning:    true,
 		job.StateCanceling:  true,
+		job.StateBlocked:    false,
 	}
 
 	for _, s := range job.States() {

@@ -69,7 +69,7 @@ func testJob(unit identity.Object, updatedAt time.Time) job.Job {
 			}},
 			Pool: "", Profile: "", Edits: nil, Delivery: "", Defaulted: nil,
 		},
-		State: job.StateQueued, Wait: job.WaitNone, Reason: "",
+		State: job.StateQueued, Wait: job.WaitNone, Reason: "", ClaimBlocker: "", ClaimOverlap: "",
 		Phases:  []job.Phase{testPhase(job.PhaseApply, "")},
 		Current: 0, StartedBy: "ada", Source: job.SourceAPI, Agent: "", AgentMode: "", BreakGlass: nil,
 		Trigger: nil, Delivery: nil, Closed: nil, Verification: job.VerificationNone, IdempotencyKey: "",
@@ -127,7 +127,7 @@ func changeOf(id job.ID, v int64, ev job.Event) job.Change {
 	return job.Change{
 		Job: id, Version: v, Event: ev, Wait: job.WaitNone, Reason: "", Dispatch: nil,
 		PlanNotBefore: time.Time{}, Executor: "", Claim: nil, Delivery: nil, MergedAt: time.Time{},
-		Approval: nil, End: nil,
+		Approval: nil, ClaimBlocker: "", ClaimOverlap: "", End: nil,
 	}
 }
 

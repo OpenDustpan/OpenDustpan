@@ -228,6 +228,8 @@ func driveArtifactSweep(t *testing.T, w blobWaitWorld) {
 		State:          job.StateQueued,
 		Wait:           job.WaitNone,
 		Reason:         "",
+		ClaimBlocker:   "",
+		ClaimOverlap:   "",
 		Phases:         nil,
 		Current:        0,
 		StartedBy:      "",

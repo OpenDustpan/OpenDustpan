@@ -472,3 +472,32 @@ func checkNoInputInError(t *testing.T, text string) {
 		}
 	}
 }
+
+// TestRunnerJobBlockedOnRefusal proves that a runner job whose claim is
+// refused ends blocked before an apply starts, and stays blocked.
+func TestRunnerJobBlockedOnRefusal(t *testing.T) {
+	t.Parallel()
+
+	for _, from := range []job.State{job.StateDispatched, job.StateRunning} {
+		to, err := job.Next(from, job.EventBlocked)
+		if err != nil || to != job.StateBlocked {
+			t.Fatalf("Next(%s, blocked) = %s, %v; want blocked", from, to, err)
+		}
+	}
+
+	if !job.StateBlocked.Terminal() {
+		t.Fatal("a blocked job is not terminal")
+	}
+
+	if job.StateBlocked.HoldsUnit() {
+		t.Fatal("a blocked job holds its unit")
+	}
+
+	if _, err := job.Next(job.StateBlocked, job.EventPhaseDone); !errors.Is(err, job.ErrFinished) {
+		t.Fatalf("a blocked job takes a phase = %v, want ErrFinished", err)
+	}
+
+	if _, err := job.Next(job.StateBlocked, job.EventBlocked); !errors.Is(err, job.ErrFinished) {
+		t.Fatalf("a blocked job takes a second block = %v, want ErrFinished", err)
+	}
+}

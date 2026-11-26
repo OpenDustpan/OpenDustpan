@@ -21,7 +21,7 @@ func TestCheckRenewableRefusesWhatCannotRenew(t *testing.T) {
 	now := time.UnixMilli(1_700_000_000_000).UTC()
 	live := workspace.Claim{
 		ID: "clm-1", WorkspaceID: "ws-1", Base: "sv-1", Addresses: []string{"a"}, Principal: "ada", JobID: "",
-		Trigger: "", State: workspace.ClaimAccepted, StartedAt: now, EndedAt: time.Time{},
+		Trigger: "", State: workspace.ClaimAccepted, Blocker: "", Overlap: "", StartedAt: now, EndedAt: time.Time{},
 		LeaseEndsAt: now.Add(time.Minute), RenewedAt: time.Time{},
 	}
 	renewal := workspace.ClaimRenewal{
@@ -71,7 +71,7 @@ func TestCheckRenewableRefusesWhatCannotRenew(t *testing.T) {
 func foreignRenewals(now time.Time) map[string]workspace.Claim {
 	own := workspace.Claim{
 		ID: "clm-1", WorkspaceID: "ws-1", Base: "sv-1", Addresses: []string{"a"}, Principal: "ada", JobID: "",
-		Trigger: "", State: workspace.ClaimAccepted, StartedAt: now, EndedAt: time.Time{},
+		Trigger: "", State: workspace.ClaimAccepted, Blocker: "", Overlap: "", StartedAt: now, EndedAt: time.Time{},
 		LeaseEndsAt: now.Add(time.Minute), RenewedAt: now,
 	}
 

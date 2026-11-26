@@ -69,6 +69,9 @@ type Config struct {
 	// Jobs reads the job of a session, for its assignment. Without it, the
 	// session exchange answers not-found before it uses the handoff token.
 	Jobs JobReader
+	// JobBlocker applies the blocked event to the job of a refused claim.
+	// Without it, the refusal is answered and the job is not changed.
+	JobBlocker JobBlocker
 
 	// JobTokens issues the job tokens of the credentials path of a job
 	// session. Without it, that path answers not-found. JobTokens needs Jobs
@@ -135,6 +138,16 @@ type JobReader interface {
 	Get(ctx context.Context, id job.ID) (job.Job, error)
 }
 
+// JobBlocker is the part of job.Store that the refusal of a claim needs: it
+// reads the job for its version and applies the blocked event.
+type JobBlocker interface {
+	// Get returns the job id, or job.ErrNotFound.
+	Get(ctx context.Context, id job.ID) (job.Job, error)
+	// Apply applies the change c to the job, or returns job.ErrConflict for
+	// a version that the store no longer holds.
+	Apply(ctx context.Context, c job.Change, fence namespace.Fence, e []audit.Entry) (job.Job, error)
+}
+
 // StarterRecords reads the records of the principals by their subject. The
 // credentials path resolves the subject of the principal that started the job
 // to its record, so the token names the record that the store keeps.
@@ -156,6 +169,7 @@ type Handler struct {
 	operations durable.Store
 	recorder   job.CheckedRecorder
 	jobs       JobReader
+	jobBlocker JobBlocker
 	tokens     *jobtoken.Service
 	starters   StarterRecords
 	// authorizer checks that the starter of a job still holds the grant to
@@ -302,6 +316,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		operations:          cfg.Operations,
 		recorder:            cfg.Recorder,
 		jobs:                cfg.Jobs,
+		jobBlocker:          cfg.JobBlocker,
 		tokens:              cfg.JobTokens,
 		starters:            cfg.Starters,
 		authorizer:          cfg.Authorizer,

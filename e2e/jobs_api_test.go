@@ -180,6 +180,7 @@ func jobsScenario(t *testing.T, env *e2e.Env) {
 	memberStartsNothing(ctx, t, env, started)
 	aGateStopsAClaim(ctx, t, env)
 	aDisjointClaimsAccepted(ctx, t, env)
+	aRefusedRunnerClaim(ctx, t, env)
 	aDamagedJobIsRefusedAndCanceled(ctx, t, env, started)
 }
 

@@ -59,6 +59,28 @@ func (denyAllAuthorizer) ListObjects(
 	return identity.Scope{Namespaces: nil, Collections: nil, Units: nil, Principals: nil}, nil
 }
 
+// denyJobReadAuthorizer allows every action but job:read, for the refusal
+// read test: the caller may read the workspace and may not read its jobs.
+type denyJobReadAuthorizer struct{}
+
+func (denyJobReadAuthorizer) Authorize(
+	_ context.Context, p identity.Principal, action identity.Action, obj identity.Object,
+) error {
+	if action == identity.ActionJobRead {
+		return &identity.DeniedError{Subject: p.Subject, Action: action, Object: obj}
+	}
+
+	return nil
+}
+
+func (denyJobReadAuthorizer) ScopeExact() bool { return false }
+
+func (denyJobReadAuthorizer) ListObjects(
+	_ context.Context, _ identity.Principal, _ identity.Action,
+) (identity.Scope, error) {
+	return identity.Scope{Namespaces: nil, Collections: nil, Units: nil, Principals: nil}, nil
+}
+
 // fakeJobTokenStore is a jobtoken.Store that serves canned matches by
 // digest. Issue is a no-op: claims tests mint matches directly.
 type fakeJobTokenStore struct {
@@ -175,6 +197,8 @@ type claimDoc struct {
 	JobID       string   `json:"jobID"`
 	Trigger     string   `json:"trigger"`
 	State       string   `json:"state"`
+	Blocker     string   `json:"blocker"`
+	Overlap     string   `json:"overlap"`
 	StartedAt   string   `json:"startedAt"`
 	EndedAt     string   `json:"endedAt"`
 	LeaseEndsAt string   `json:"leaseEndsAt"`
@@ -205,6 +229,10 @@ type claimWorld struct {
 	spaces  *testClaimWorkspaces
 	// clock is the clock of the claim registry, in Unix milliseconds.
 	clock *atomic.Int64
+	// registry is the claim registry of the world.
+	registry *workspace.ClaimRegistry
+	// store keeps the claims and their audit entries.
+	store *workspace.MemoryClaimStore
 }
 
 // liveTokenMatch returns a live job token match for job jobID on unit.
@@ -292,7 +320,7 @@ func newClaimWorld(t *testing.T, authz identity.Authorizer) *claimWorld {
 	tokens := &fakeJobTokenStore{matches: make(map[jobtoken.Digest]jobtoken.Match)}
 	secrets := make(map[string]string)
 
-	for _, jobID := range []string{"job-1", "job-2"} {
+	for _, jobID := range []string{"job-1", "job-2", "job-3"} {
 		secret, secretErr := jobtoken.NewSecret()
 		if secretErr != nil {
 			t.Fatalf("new secret: %v", secretErr)
@@ -305,12 +333,14 @@ func newClaimWorld(t *testing.T, authz identity.Authorizer) *claimWorld {
 	clock := new(atomic.Int64)
 	clock.Store(now.UnixMilli())
 
+	store := workspace.NewMemoryClaimStore(spaces)
+
 	registry, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
 		Workspaces: spaces,
 		Versions:   versions,
 		Deleted:    deleted,
 		Manual:     nil,
-		Store:      workspace.NewMemoryClaimStore(spaces),
+		Store:      store,
 		Now:        func() time.Time { return time.UnixMilli(clock.Load()).UTC() },
 		Lease:      0,
 	})
@@ -326,6 +356,7 @@ func newClaimWorld(t *testing.T, authz identity.Authorizer) *claimWorld {
 			cfg.Claims = registry
 			cfg.JobTokens = tokenService
 			cfg.Jobs = s.jobs
+			cfg.JobBlocker = s.jobs
 
 			records, ok := s.namespaces.(runnerapi.StarterRecords)
 			if !ok {
@@ -336,9 +367,17 @@ func newClaimWorld(t *testing.T, authz identity.Authorizer) *claimWorld {
 		}
 	})
 
+	if err = e.store.units.CreateWorkspace(t.Context(), spaces.spaces[wsID], e.fence); err != nil {
+		t.Fatalf("create the workspace of the jobs: %v", err)
+	}
+
+	for _, id := range []string{"job-1", "job-2", "job-3"} {
+		dispatchJob(t, e, job.ID(id), "ci", unit)
+	}
+
 	return &claimWorld{
 		env: e, wsID: string(wsID), base: string(base), unit: unit, secret: secrets, tokens: tokens,
-		deleted: deleted, spaces: spaces, clock: clock,
+		deleted: deleted, spaces: spaces, clock: clock, registry: registry, store: store,
 	}
 }
 

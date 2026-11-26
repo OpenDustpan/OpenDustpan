@@ -96,6 +96,7 @@ func (r *rig) seed(mod func(*job.Job)) job.Job {
 			Defaulted: nil, LocationSource: "",
 		},
 		State: job.StateAwaitingApproval, Wait: job.WaitNone, Reason: "",
+		ClaimBlocker: "", ClaimOverlap: "",
 		Phases: []job.Phase{
 			approvePhase(job.PhasePlan, &plan, nil),
 			approvePhase(job.PhaseApply, nil, []job.Gate{twoApprovals()}),

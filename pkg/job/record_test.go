@@ -44,6 +44,8 @@ func recordJob() *job.Job {
 		Current:        0,
 		Wait:           job.WaitNone,
 		Reason:         "",
+		ClaimBlocker:   "",
+		ClaimOverlap:   "",
 		StartedBy:      "",
 		Source:         "",
 		Agent:          "",

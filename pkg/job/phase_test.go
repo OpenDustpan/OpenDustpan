@@ -363,6 +363,8 @@ func jobIn(s job.State, d *job.DeliveryResult) job.Job {
 		State:          s,
 		Wait:           job.WaitNone,
 		Reason:         "",
+		ClaimBlocker:   "",
+		ClaimOverlap:   "",
 		Phases:         nil,
 		Current:        0,
 		StartedBy:      "al",
