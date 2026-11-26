@@ -346,9 +346,23 @@ func TestMFAAdapterRefusesHostileRecoveryCodes(t *testing.T) {
 		ds[i] = mfa.DigestOf([]byte(strconv.Itoa(i)))
 	}
 
-	err := s.ReplaceRecoveryCodes(t.Context(), "prn-1' OR '1'='1", ds, mfaEntry("person:codes", "recovery-codes:x"))
-	if !errors.Is(err, mfa.ErrInvalid) {
-		t.Fatalf("codes of a hostile person: err = %v, want ErrInvalid", err)
+	// The text "person ID" comes only from the identifier guard: a person
+	// that does not exist gives another text, so the test fails without
+	// the guard.
+	for name, person := range map[string]string{
+		"a quoted person ID":       "prn-1' OR '1'='1",
+		"a person ID of 129 chars": "prn-" + strings.Repeat("a", 125),
+	} {
+		err := s.ReplaceRecoveryCodes(t.Context(), person, ds, mfaEntry("person:codes", "recovery-codes:x"))
+		if !errors.Is(err, mfa.ErrInvalid) {
+			t.Errorf("%s: err = %v, want ErrInvalid", name, err)
+
+			continue
+		}
+
+		if !strings.Contains(err.Error(), "person ID") {
+			t.Errorf("%s: err = %q, want the text %q", name, err, "person ID")
+		}
 	}
 
 	if rows := s.rawRows(t, "mfa_recovery_codes"); len(rows) != 0 {

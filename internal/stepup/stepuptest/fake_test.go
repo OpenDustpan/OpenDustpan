@@ -52,6 +52,9 @@ const (
 	confirmIgnoresExpiry
 	// enrollAcceptsAnything checks no field of a factor.
 	enrollAcceptsAnything
+	// enrollOverwritesID replaces a stored factor that has the ID of the new
+	// factor.
+	enrollOverwritesID
 	// resetKeepsPending keeps the pending factor at a reset.
 	resetKeepsPending
 	// resetKeepsReservations keeps the reservations of a factor that a reset
@@ -131,6 +134,10 @@ func (s *fakeStore) EnrollTOTP(_ context.Context, f stepup.TOTP, e audit.Entry) 
 		if old.PersonID == f.PersonID && old.Pending {
 			delete(s.factors, id)
 		}
+	}
+
+	if _, used := s.factors[f.ID]; used && !s.faults[enrollOverwritesID] {
+		return stepup.ErrInvalid
 	}
 
 	f.Sealed = slices.Clone(f.Sealed)

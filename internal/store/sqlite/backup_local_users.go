@@ -3,8 +3,8 @@ package sqlite
 import "opendustpan.org/opendustpan/pkg/backup"
 
 // sqliteLocalUserBackupTables holds the backup columns of the table of local
-// users, of the table of session generations and of the table of passkeys, in
-// the order of backup.Tables.
+// users, of the table of session generations, of the table of passkeys and of
+// the table of TOTP factors, in the order of backup.Tables.
 func sqliteLocalUserBackupTables() []sqliteBackupTable {
 	return []sqliteBackupTable{
 		{

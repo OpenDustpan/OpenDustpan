@@ -110,6 +110,10 @@ func totpFactorCases() []totpCase {
 			name:  "an enroll with an empty field or a factor that is not pending fails with ErrInvalid",
 			check: checkEnrollInvalid,
 		},
+		{
+			name:  "an enroll with a factor ID that is in use fails with ErrInvalid and changes nothing",
+			check: checkEnrollUsedID,
+		},
 		{name: "a pending factor does not replace the active factor", check: checkPendingKeepsActive},
 		{name: nameConfirm, check: checkConfirm},
 		{name: "a confirm after the pending expiry fails with ErrExpired", check: checkConfirmExpired},
@@ -528,6 +532,39 @@ func checkEnrollInvalid(e *totpEnv) {
 	e.want("a read after the refused enrolls", err, stepup.ErrNotFound)
 
 	e.confirmErr(totpFactor, stepup.ErrNotFound)
+}
+
+// checkEnrollUsedID enrolls the ID of the active factor again, for the same
+// person and for another person. The delete of the pending factor at an
+// enroll does not touch an active factor, so only the store's refusal of a
+// used ID keeps the active factor.
+func checkEnrollUsedID(e *totpEnv) {
+	e.active(totpPerson, totpFactor)
+
+	at := totpNow()
+
+	for _, personID := range []string{totpPerson, totpOther} {
+		f := factorOf(personID, totpFactor, at.Add(time.Hour))
+		f.Sealed = []byte("sealed-other")
+
+		err := e.s.EnrollTOTP(e.ctx(), f, e.entry(at, actionEnroll, totpFactor))
+		e.want("an enroll of a used ID for "+personID, err, stepup.ErrInvalid)
+	}
+
+	e.wantCount(actionEnroll, 1)
+
+	f := e.factor()
+	sealed := "sealed-" + totpFactor + "\x00\xff"
+
+	if f.ID != totpFactor || f.PersonID != totpPerson || f.Pending || string(f.Sealed) != sealed {
+		e.fail("the active factor reads back as %+v after the refused enrolls", f)
+	}
+
+	_, err := e.s.TOTP(e.ctx(), totpOther)
+	e.want("a read of the other person after the refused enroll", err, stepup.ErrNotFound)
+
+	err = e.s.ConfirmTOTP(e.ctx(), totpOther, totpFactor, at, e.entry(at, actionConfirm, totpFactor))
+	e.want("a confirm of the used ID by the other person", err, stepup.ErrNotFound)
 }
 
 // confirmErr fails the case unless a confirm of the factor id returns want.

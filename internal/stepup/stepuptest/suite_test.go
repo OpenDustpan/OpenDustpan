@@ -147,6 +147,11 @@ func TestTOTPCasesHaveTeeth(t *testing.T) {
 			enrollAcceptsAnything,
 		},
 		{
+			"an enroll that overwrites a used ID",
+			"an enroll with a factor ID that is in use fails with ErrInvalid and changes nothing",
+			enrollOverwritesID,
+		},
+		{
 			"a reset that keeps the pending factor",
 			"a reset deletes the active and the pending factor and appends one entry",
 			resetKeepsPending,

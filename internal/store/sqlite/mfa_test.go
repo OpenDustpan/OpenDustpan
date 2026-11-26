@@ -412,6 +412,38 @@ func TestMFAAdapterRefusesHostileRecoveryCodes(t *testing.T) {
 	}
 }
 
+// TestReplaceRecoveryCodesNamesTheBadPersonID sends a valid set of codes with a
+// hostile person ID straight to the adapter. The refusal must come from the
+// person ID guard, not from the lookup of the person: the error names the
+// person ID, and the lookup of a missing person gives other text.
+func TestReplaceRecoveryCodesNamesTheBadPersonID(t *testing.T) {
+	t.Parallel()
+
+	s := openMFA(t)
+	s.mustPerson(t)
+
+	ds := make([]mfa.Digest, mfa.RecoveryCodeCount)
+	for i := range ds {
+		ds[i] = mfa.DigestOf([]byte(strconv.Itoa(i)))
+	}
+
+	for name, person := range map[string]string{
+		"a quoted person ID":       "prn-1' OR '1'='1",
+		"a person ID of 129 chars": "prn-" + strings.Repeat("a", 125),
+	} {
+		err := s.ReplaceRecoveryCodes(t.Context(), person, ds, mfaEntry("person:codes", "recovery-codes:x"))
+		if !errors.Is(err, mfa.ErrInvalid) {
+			t.Errorf("%s: err = %v, want ErrInvalid", name, err)
+
+			continue
+		}
+
+		if !strings.Contains(err.Error(), "person ID") {
+			t.Errorf("%s: err = %q, want the text %q", name, err, "person ID")
+		}
+	}
+}
+
 // TestMFAAdapterRefusesHostileReferences sends person IDs and factor IDs
 // that are not identifiers straight to the adapter, as if the service had
 // not checked them. Each is refused.

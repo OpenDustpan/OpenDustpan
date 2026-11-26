@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -239,7 +240,9 @@ func checkOtherValue(table, column string, value any) error {
 	}
 
 	if table == TableMFATOTPFactors {
-		return checkMFAFactorValue(column, value)
+		// The reader has no creation time of the backup, so the caps of the
+		// TOTP end times use the time of the restore.
+		return checkMFAFactorValue(column, value, time.Now().UTC())
 	}
 
 	if table == TableOutputSharingRules {

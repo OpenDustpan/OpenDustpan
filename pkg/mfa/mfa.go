@@ -251,7 +251,9 @@ type RecoveryCodeStore interface {
 	// returns ErrNotFound when the person has no such code. Of two uses at
 	// the same time, one wins. On ErrNotFound the adapter rolls back its
 	// transaction and has no caller identity, so the calling service writes
-	// the denial audit entry in its own write.
+	// the denial audit entry in its own write. The change mfa writes that
+	// entry and tests it in TestSecondFactorDenialIsAudited
+	// (internal/mfasvc/second_factor_denial_test.go).
 	UseRecoveryCode(ctx context.Context, personID string, d Digest, e audit.Entry) (int, error)
 	// RecoveryCodesLeft returns the count of codes of the person personID.
 	RecoveryCodesLeft(ctx context.Context, personID string) (int, error)
@@ -291,7 +293,10 @@ type PendingStore interface {
 	// CreatePending stores p keyed by d. It returns ErrInvalid for a value
 	// that fails a check, and ErrAlreadyExists when d is taken. On ErrInvalid
 	// the adapter rolls back its transaction and has no caller identity, so
-	// the calling service writes the denial audit entry in its own write.
+	// the calling service writes the denial audit entry in its own write. The
+	// change mfa writes that entry and tests it in
+	// TestSecondFactorDenialIsAudited
+	// (internal/mfasvc/second_factor_denial_test.go).
 	CreatePending(ctx context.Context, p Pending, d Digest) error
 	// PendingByDigest returns the pending sign-in d. It returns ErrNotFound
 	// when none has the digest or when it expired at or before at, and

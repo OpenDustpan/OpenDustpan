@@ -5,6 +5,7 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/stepup"
 )
@@ -26,6 +27,9 @@ func TestMaxTOTPFailuresMatchesStepUp(t *testing.T) {
 func TestCheckMFAFactorValue(t *testing.T) {
 	t.Parallel()
 
+	// The check takes the time as an argument, so the caps are fixed here.
+	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
+
 	good := []struct {
 		column string
 		value  any
@@ -42,14 +46,15 @@ func TestCheckMFAFactorValue(t *testing.T) {
 		{column: "locked_until_ms", value: int64(1_790_000_000_000)},
 		{column: "pending_until_ms", value: int64(0)},
 		{column: "pending_until_ms", value: int64(1_790_000_000_000)},
-		{column: "locked_until_ms", value: int64(maxTOTPEndMs)},
-		{column: "pending_until_ms", value: int64(maxTOTPEndMs)},
+		{column: "locked_until_ms", value: lockEndCapMs(now)},
+		{column: "pending_until_ms", value: pendingEndCapMs(now)},
+		{column: "last_step", value: lastStepCap(now)},
 		{column: "pending", value: true},
 		{column: "disabled", value: false},
 	}
 
 	for _, c := range good {
-		if err := checkMFAFactorValue(c.column, c.value); err != nil {
+		if err := checkMFAFactorValue(c.column, c.value, now); err != nil {
 			t.Errorf("a good %s: %v", c.column, err)
 		}
 	}
@@ -81,10 +86,14 @@ func TestCheckMFAFactorValue(t *testing.T) {
 		{name: "a lock end that is a boolean", column: "locked_until_ms", value: true},
 		{name: "a negative pending end", column: "pending_until_ms", value: int64(-1)},
 		{name: "a pending end that is null", column: "pending_until_ms", value: nil},
-		{name: "a lock end above the highest", column: "locked_until_ms", value: int64(maxTOTPEndMs + 1)},
+		{name: "a lock end above the cap", column: "locked_until_ms", value: lockEndCapMs(now) + 1},
+		{name: "a lock end in the year 2200", column: "locked_until_ms", value: int64(7_258_118_400_000)},
 		{name: "a lock end that is the highest integer", column: "locked_until_ms", value: int64(math.MaxInt64)},
-		{name: "a pending end above the highest", column: "pending_until_ms", value: int64(maxTOTPEndMs + 1)},
+		{name: "a pending end above the cap", column: "pending_until_ms", value: pendingEndCapMs(now) + 1},
+		{name: "a pending end in the year 2200", column: "pending_until_ms", value: int64(7_258_118_400_000)},
 		{name: "a pending end that is the highest integer", column: "pending_until_ms", value: int64(math.MaxInt64)},
+		{name: "a last step above the cap", column: "last_step", value: lastStepCap(now) + 1},
+		{name: "a last step that is the highest integer", column: "last_step", value: int64(math.MaxInt64)},
 		{name: "a pending flag that is a number", column: "pending", value: int64(1)},
 		{name: "a pending flag that is null", column: "pending", value: nil},
 		{name: "a disabled flag that is a number", column: "disabled", value: int64(1)},
@@ -92,7 +101,7 @@ func TestCheckMFAFactorValue(t *testing.T) {
 	}
 
 	for _, c := range hostile {
-		if err := checkMFAFactorValue(c.column, c.value); !errors.Is(err, ErrCorrupt) {
+		if err := checkMFAFactorValue(c.column, c.value, now); !errors.Is(err, ErrCorrupt) {
 			t.Errorf("%s: err = %v, want ErrCorrupt", c.name, err)
 		}
 	}

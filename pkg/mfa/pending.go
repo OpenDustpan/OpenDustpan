@@ -33,7 +33,9 @@ func ValidFirstMethod(m FirstMethod) bool {
 // PendingLifetime. The source address and the user agent go to the audit log,
 // so they hold no line break. On ErrInvalid the adapter rolls back its
 // transaction and has no caller identity, so the calling service writes the
-// denial audit entry in its own write.
+// denial audit entry in its own write. The change mfa writes that entry and
+// tests it in TestSecondFactorDenialIsAudited
+// (internal/mfasvc/second_factor_denial_test.go).
 func (p Pending) Validate() error {
 	if !strings.HasPrefix(p.ID, PendingIDPrefix) {
 		return fmt.Errorf("%w: pending sign-in ID has no prefix %q", ErrInvalid, PendingIDPrefix)
