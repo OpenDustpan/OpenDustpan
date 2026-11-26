@@ -93,6 +93,8 @@ func TestStartByRejectsInvalidCLIVersion(t *testing.T) {
 		{name: "no version is valid", cliVersion: "", wantErr: false, wantStored: ""},
 		{name: "a release version is valid", cliVersion: "3.268.0", wantErr: false, wantStored: "3.268.0"},
 		{name: "two parts", cliVersion: "3.268", wantErr: true, wantStored: ""},
+		{name: "an empty middle part", cliVersion: "3..0", wantErr: true, wantStored: ""},
+		{name: "an empty first part", cliVersion: ".3.0", wantErr: true, wantStored: ""},
 		{name: "a leading v", cliVersion: "v3.268.0", wantErr: true, wantStored: ""},
 		{name: "a pre-release", cliVersion: "3.268.0-rc1", wantErr: true, wantStored: ""},
 		{name: "a build suffix", cliVersion: "3.268.0+x", wantErr: true, wantStored: ""},
