@@ -21,11 +21,18 @@ import (
 // counts the rows of each class of the dev strip once, so a new class adds
 // one statement. The 47 statements of the first form count the eleven classes
 // that were there before the Git host links; the two Git host classes add
-// forgeStripClassTrips more. Each attempt takes the advisory lock of the
+// forgeStripClassTrips more, and the class of the TOTP factors adds
+// totpStripClassTrips. Each attempt takes the advisory lock of the
 // server audit scope first, so it adds serverAuditLockTrips more. The check of
 // the working break-glass accounts reads the clock and counts the live data
 // before the swap fails, which adds breakGlassFloorRetryTrips.
-const swapRetryTrips = 47 + forgeStripClassTrips + serverAuditLockTrips + breakGlassFloorRetryTrips
+const swapRetryTrips = 47 + forgeStripClassTrips + totpStripClassTrips + serverAuditLockTrips +
+	breakGlassFloorRetryTrips
+
+// totpStripClassTrips is the number of round trips of the count of the TOTP
+// factors of dev persons in a failed attempt of the swap step: the dev strip
+// counts the rows of that class in one statement.
+const totpStripClassTrips = 1
 
 // breakGlassFloorRetryTrips is the number of round trips of the check of the
 // working break-glass accounts in a failed attempt of the swap step: the read

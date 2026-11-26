@@ -116,6 +116,12 @@ func (s *Store) UseRecoveryCode(ctx context.Context, personID string, d mfa.Dige
 
 // RecoveryCodesLeft implements mfa.RecoveryCodeStore.
 func (s *Store) RecoveryCodesLeft(ctx context.Context, personID string) (int, error) {
+	// Defense in depth: the service validates it too; this check stays so
+	// that a new caller cannot skip it, and it does not rely on the service.
+	if !ident.Valid(personID, mfa.MaxIDLength) {
+		return 0, fmt.Errorf("%w: person ID", mfa.ErrInvalid)
+	}
+
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 

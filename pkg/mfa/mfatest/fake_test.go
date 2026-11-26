@@ -47,6 +47,12 @@ const (
 	anyScope
 	// racy runs a check and its write in two critical sections.
 	racy
+	// anyPerson accepts a person that does not exist.
+	anyPerson
+	// readDropsRow reads no pending sign-in, also one that it stores.
+	readDropsRow
+	// sessionUnchecked skips the checks of a session at a complete.
+	sessionUnchecked
 )
 
 // fakeStore is an in-memory store of the ports of the suite.
@@ -225,6 +231,10 @@ func (s *fakeStore) CreatePending(_ context.Context, p mfa.Pending, d mfa.Digest
 }
 
 func (s *fakeStore) PendingByDigest(_ context.Context, d mfa.Digest, at time.Time) (mfa.Pending, error) {
+	if s.faults[readDropsRow] {
+		return mfa.Pending{}, mfa.ErrNotFound
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -267,10 +277,14 @@ func (s *fakeStore) FailPending(ctx context.Context, d mfa.Digest, at time.Time)
 }
 
 func (s *fakeStore) CompletePending(
-	_ context.Context, d mfa.Digest, at time.Time, c mfa.Completion,
+	ctx context.Context, d mfa.Digest, at time.Time, c mfa.Completion,
 ) (mfa.Pending, error) {
 	if err := s.checkEntry(c.Entry()); err != nil {
 		return mfa.Pending{}, err
+	}
+
+	if s.faults[racy] {
+		return s.completeApart(ctx, d, at, c)
 	}
 
 	s.mu.Lock()
@@ -371,6 +385,10 @@ func (s *fakeStore) GetSessionByDigest(_ context.Context, d session.Digest) (ses
 
 // hasPerson reports whether the person was created.
 func (s *fakeStore) hasPerson(id string) bool {
+	if s.faults[anyPerson] {
+		return true
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -467,6 +485,49 @@ func (s *fakeStore) failApart(ctx context.Context, d mfa.Digest, at time.Time) (
 	return row.Failures, nil
 }
 
+// completeApart is a complete that checks the pending sign-in in one critical
+// section and writes the session in another: two calls pass the check.
+func (s *fakeStore) completeApart(
+	ctx context.Context, d mfa.Digest, at time.Time, c mfa.Completion,
+) (mfa.Pending, error) {
+	s.mu.Lock()
+
+	var (
+		p   mfa.Pending
+		err error
+	)
+
+	if row, ok := s.live(d, at); !ok {
+		err = mfa.ErrNotFound
+	} else if void(*row) {
+		err = mfa.ErrVoid
+	} else {
+		p = *row
+	}
+
+	s.mu.Unlock()
+
+	pause(ctx)
+
+	if err != nil {
+		return mfa.Pending{}, err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if refused := s.checkSession(p, c); refused != nil {
+		return mfa.Pending{}, refused
+	}
+
+	s.sessions[c.Session().ID] = c.Session()
+	s.digests[c.Digest()] = c.Session().ID
+	delete(s.pending, d)
+	s.log = append(s.log, c.Entry())
+
+	return p, nil
+}
+
 // checkSession returns the error of a session that CreateSession refuses.
 func (s *fakeStore) checkSession(p mfa.Pending, c mfa.Completion) error {
 	ss := c.Session()
@@ -475,7 +536,7 @@ func (s *fakeStore) checkSession(p mfa.Pending, c mfa.Completion) error {
 		return mfa.ErrInvalid
 	}
 
-	if err := ss.Validate(); err != nil {
+	if err := ss.Validate(); err != nil && !s.faults[sessionUnchecked] {
 		return err
 	}
 

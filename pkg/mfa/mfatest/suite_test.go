@@ -82,6 +82,23 @@ func TestCasesHaveTeeth(t *testing.T) {
 			"a change with an entry of another scope fails with audit.ErrInvalidEntry and changes nothing",
 			anyScope,
 		},
+		{
+			"a store that accepts a person that does not exist",
+			"a pending sign-in or a replace for a person that does not exist fails with ErrInvalid",
+			anyPerson,
+		},
+		{"a read that drops the row", "a created pending sign-in reads back by its digest", readDropsRow},
+		{
+			"a complete with a check and a write apart",
+			"two completes at the same time: one wins and one session exists",
+			racy,
+		},
+		{
+			"a complete that skips the session checks",
+			"a session from CompletePending reads back through session.Store and meets each check of " +
+				"CreateSession",
+			sessionUnchecked,
+		},
 	}
 
 	for _, b := range broken {

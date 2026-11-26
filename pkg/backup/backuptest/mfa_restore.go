@@ -397,6 +397,10 @@ func testRestoreKeepsUsedRecoveryCode(t *testing.T, s MFARestoreStore) {
 		t.Fatalf("entries of the removal of the recovery codes = %+v, want one that names %d codes", entries,
 			mfaCodes-1)
 	}
+
+	if !strings.Contains(entries[0].Reason, "not valid again") {
+		t.Fatalf("the reason of the removal of the recovery codes = %q, want one that says why", entries[0].Reason)
+	}
 }
 
 func testRestoreWithoutCodesWritesNoEntry(t *testing.T, s MFARestoreStore) {
@@ -485,8 +489,8 @@ func (c *mfaCase) wantStricter(live stepup.TOTP) {
 		c.t.Fatalf("read the factor after the restore: %v", err)
 	}
 
-	weaker := got.Failures < live.Failures || got.LockedUntil.Before(live.LockedUntil) || got.Disabled ||
-		got.LastStep < mfaUsedStep
+	weaker := got.Failures < live.Failures || got.LockedUntil.Before(live.LockedUntil) ||
+		(live.Disabled && !got.Disabled) || got.LastStep < mfaUsedStep
 	if weaker {
 		c.t.Fatalf("the factor after the restore is %+v, want the stricter live state of %+v", got, live)
 	}

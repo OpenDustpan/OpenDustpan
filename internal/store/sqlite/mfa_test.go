@@ -333,7 +333,11 @@ func TestMFAAdapterRefusesHostileInput(t *testing.T) {
 		"an ID with a quote":      func(f *stepup.TOTP) { f.ID = "tot-1'; DROP TABLE mfa_totp_factors; --" },
 		"an ID with a newline":    func(f *stepup.TOTP) { f.ID = "tot-1\nx" },
 		"an ID of 129 characters": func(f *stepup.TOTP) { f.ID = "tot-" + strings.Repeat("a", 125) },
+		"an ID with no prefix":    func(f *stepup.TOTP) { f.ID = "x-1" },
 		"a sealed secret too big": func(f *stepup.TOTP) { f.Sealed = make([]byte, 4097) },
+		"an empty sealed secret":  func(f *stepup.TOTP) { f.Sealed = nil },
+		"a factor not pending":    func(f *stepup.TOTP) { f.Pending = false },
+		"a zero end of the wait":  func(f *stepup.TOTP) { f.PendingUntil = time.Time{} },
 		"a person that is absent": func(f *stepup.TOTP) { f.PersonID = "prn-absent" },
 		"a person with a quote":   func(f *stepup.TOTP) { f.PersonID = "prn-1' OR '1'='1" },
 		"a preset step":           func(f *stepup.TOTP) { f.LastStep = 1 << 40 },
@@ -360,6 +364,16 @@ func TestMFAAdapterRefusesHostileInput(t *testing.T) {
 	if !errors.Is(err, mfa.ErrInvalid) {
 		t.Fatalf("a zero completion: err = %v, want ErrInvalid", err)
 	}
+}
+
+// TestMFAAdapterRefusesHostileRecoveryCodes sends hostile sets of recovery
+// codes straight to the adapter, as if the service had not checked them.
+// Each is refused, and no row changes.
+func TestMFAAdapterRefusesHostileRecoveryCodes(t *testing.T) {
+	t.Parallel()
+
+	s := openMFA(t)
+	s.mustPerson(t)
 
 	// A set of codes with a hostile person.
 	ds := make([]mfa.Digest, mfa.RecoveryCodeCount)
@@ -367,7 +381,7 @@ func TestMFAAdapterRefusesHostileInput(t *testing.T) {
 		ds[i] = mfa.DigestOf([]byte(strconv.Itoa(i)))
 	}
 
-	err = s.ReplaceRecoveryCodes(t.Context(), "prn-1' OR '1'='1", ds, mfaEntry("person:codes", "recovery-codes:x"))
+	err := s.ReplaceRecoveryCodes(t.Context(), "prn-1' OR '1'='1", ds, mfaEntry("person:codes", "recovery-codes:x"))
 	if !errors.Is(err, mfa.ErrInvalid) {
 		t.Fatalf("codes of a hostile person: err = %v, want ErrInvalid", err)
 	}
@@ -375,6 +389,39 @@ func TestMFAAdapterRefusesHostileInput(t *testing.T) {
 	if rows := s.rawRows(t, "mfa_recovery_codes"); len(rows) != 0 {
 		t.Fatalf("the refused replace left rows: %v", rows)
 	}
+
+	// A short set and a set with a repeated digest.
+	repeated := append([]mfa.Digest(nil), ds...)
+	repeated[1] = repeated[0]
+
+	sets := map[string][]mfa.Digest{
+		"a short set":             ds[:mfa.RecoveryCodeCount-1],
+		"a set with a repeat":     repeated,
+		"an empty set of digests": nil,
+	}
+
+	for name, set := range sets {
+		setErr := s.ReplaceRecoveryCodes(t.Context(), "prn-1", set, mfaEntry("person:codes", "recovery-codes:x"))
+		if !errors.Is(setErr, mfa.ErrInvalid) {
+			t.Errorf("codes with %s: err = %v, want ErrInvalid", name, setErr)
+		}
+	}
+
+	if rows := s.rawRows(t, "mfa_recovery_codes"); len(rows) != 0 {
+		t.Fatalf("the refused sets left rows: %v", rows)
+	}
+}
+
+// TestMFAAdapterRefusesHostileReferences sends person IDs and factor IDs
+// that are not identifiers straight to the adapter, as if the service had
+// not checked them. Each is refused.
+func TestMFAAdapterRefusesHostileReferences(t *testing.T) {
+	t.Parallel()
+
+	s := openMFA(t)
+	s.mustPerson(t)
+
+	now := time.Date(2026, time.November, 25, 9, 0, 0, 0, time.UTC)
 
 	// A person ID or a factor ID that is not an identifier.
 	const quoted = "prn-1' OR '1'='1"
@@ -400,9 +447,80 @@ func TestMFAAdapterRefusesHostileInput(t *testing.T) {
 		}
 	}
 
-	_, err = s.UseRecoveryCode(t.Context(), quoted, mfa.DigestOf([]byte("x")), entry)
+	_, err := s.UseRecoveryCode(t.Context(), quoted, mfa.DigestOf([]byte("x")), entry)
 	if !errors.Is(err, mfa.ErrInvalid) {
 		t.Errorf("a use of a code with a hostile person: err = %v, want ErrInvalid", err)
+	}
+
+	for _, person := range []string{quoted, "prn-" + strings.Repeat("a", 125), ""} {
+		if resetErr := s.ResetTOTP(t.Context(), person, entry); !errors.Is(resetErr, stepup.ErrInvalid) {
+			t.Errorf("a reset of the person %q: err = %v, want ErrInvalid", person, resetErr)
+		}
+
+		if _, leftErr := s.RecoveryCodesLeft(t.Context(), person); !errors.Is(leftErr, mfa.ErrInvalid) {
+			t.Errorf("a count of the codes of the person %q: err = %v, want ErrInvalid", person, leftErr)
+		}
+	}
+}
+
+// TestMFAAdapterRefusesHostilePending sends hostile pending sign-ins and a
+// hostile session straight to the adapter, as if the service and the domain
+// constructor had not checked them. Each is refused, and no row changes.
+func TestMFAAdapterRefusesHostilePending(t *testing.T) {
+	t.Parallel()
+
+	s := openMFA(t)
+	s.mustPerson(t)
+
+	now := time.Date(2026, time.November, 25, 9, 0, 0, 0, time.UTC)
+	good := mfa.Pending{
+		CreatedAt: now, ExpiresAt: now.Add(mfa.PendingLifetime), FirstAt: now, ID: "psi-1", PersonID: "prn-1",
+		Method: mfa.FirstPassword, SourceIP: "192.0.2.1", UserAgent: "agent", Failures: 0, EnrollsOnly: false,
+	}
+
+	hostile := map[string]func(p *mfa.Pending){
+		"an ID with no prefix":                  func(p *mfa.Pending) { p.ID = "x-1" },
+		"a user agent with a control character": func(p *mfa.Pending) { p.UserAgent = "agent\r\nX-Injected: 1" },
+	}
+
+	for name, change := range hostile {
+		p := good
+		change(&p)
+
+		err := s.CreatePending(t.Context(), p, mfa.DigestOf([]byte(name)))
+		if !errors.Is(err, mfa.ErrInvalid) {
+			t.Errorf("a pending sign-in with %s: err = %v, want ErrInvalid", name, err)
+		}
+	}
+
+	if rows := s.rawRows(t, "mfa_pending_sign_ins"); len(rows) != 0 {
+		t.Fatalf("the refused pending sign-ins left rows: %v", rows)
+	}
+
+	// A session that fails its Validate, in a completion of a live pending
+	// sign-in.
+	d := mfa.DigestOf([]byte("pending-secret"))
+
+	if err := s.CreatePending(t.Context(), good, d); err != nil {
+		t.Fatalf("create the pending sign-in: %v", err)
+	}
+
+	ss := session.Session{
+		CreatedAt: now, LastSeenAt: now, AuthTime: now, EndedAt: time.Time{}, ID: "x-1", PrincipalID: "prn-1",
+		Provider: "local", EndReason: "", SourceIP: "192.0.2.1", UserAgent: "agent", Generation: 0,
+	}
+
+	c, err := mfa.NewCompletion(ss, session.Digest{1}, mfaEntry("person:sign-in", "session:x-1"))
+	if err != nil {
+		t.Fatalf("make the completion: %v", err)
+	}
+
+	if _, err := s.CompletePending(t.Context(), d, now, c); !errors.Is(err, session.ErrInvalid) {
+		t.Fatalf("a completion with a session ID with no prefix: err = %v, want session.ErrInvalid", err)
+	}
+
+	if _, err := s.PendingByDigest(t.Context(), d, now); err != nil {
+		t.Fatalf("the refused completion ended the pending sign-in: %v", err)
 	}
 }
 

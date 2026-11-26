@@ -367,7 +367,7 @@ func (s *Store) finishSwap(
 		return err
 	}
 
-	if err := keepControlTables(ctx, tx, srv, live, previous); err != nil {
+	if err := keepControlTablesReplacingAccess(ctx, tx, srv, live, previous); err != nil {
 		return err
 	}
 
@@ -499,6 +499,47 @@ func fenceRestored(ctx context.Context, tx pgx.Tx, live string, kept *backup.Kee
 // instance out until the swap commits, so the copy has the last committed
 // rows.
 func keepControlTables(ctx context.Context, tx pgx.Tx, srv serverAuditTx, live, previous string) error {
+	if err := lockControlTables(ctx, tx, previous); err != nil {
+		return err
+	}
+
+	return copyKeptControlTables(ctx, tx, srv, live, previous)
+}
+
+// keepControlTablesReplacingAccess is keepControlTables for a swap that
+// replaces the access tables. Under the lock of the control tables and before
+// the copy, it counts the live TOTP attempts whose factor the restored schema
+// does not hold: the copy drops them, and this read is the only record of
+// them. After the copy, it carries the live TOTP locks into the restored
+// factors and writes the entry of the dropped attempts. Only this path runs
+// these steps, so a swap that keeps the access tables never counts or writes
+// them.
+func keepControlTablesReplacingAccess(
+	ctx context.Context, tx pgx.Tx, srv serverAuditTx, live, previous string,
+) error {
+	if err := lockControlTables(ctx, tx, previous); err != nil {
+		return err
+	}
+
+	attempts, err := droppedTOTPAttempts(ctx, tx, live, previous)
+	if err != nil {
+		return err
+	}
+
+	if err := copyKeptControlTables(ctx, tx, srv, live, previous); err != nil {
+		return err
+	}
+
+	if err := carryTOTPLocks(ctx, tx, live, previous); err != nil {
+		return err
+	}
+
+	return appendDroppedTOTPAttempts(ctx, srv, attempts)
+}
+
+// lockControlTables locks the kept control tables of the schema previous in
+// tx.
+func lockControlTables(ctx context.Context, tx pgx.Tx, previous string) error {
 	kept, err := keptControlTables()
 	if err != nil {
 		return err
@@ -517,16 +558,24 @@ func keepControlTables(ctx context.Context, tx pgx.Tx, srv serverAuditTx, live, 
 		return fmt.Errorf("keep control tables: %w", lockErr)
 	}
 
+	return nil
+}
+
+// copyKeptControlTables replaces the rows of the kept control tables in the
+// schema live with the rows of the schema previous, in tx, after
+// lockControlTables, and records the runner credentials that the copy does not
+// keep.
+func copyKeptControlTables(ctx context.Context, tx pgx.Tx, srv serverAuditTx, live, previous string) error {
+	kept, err := keptControlTables()
+	if err != nil {
+		return err
+	}
+
 	// The copy drops the live handoff tokens and job sessions whose runner
 	// the restored schema does not hold. Read them under the lock, before
 	// the copy: the copy removes them, and this read is the only record of
 	// them.
 	dropped, err := droppedRunnerCredentials(ctx, tx, live, previous)
-	if err != nil {
-		return err
-	}
-
-	attempts, err := droppedTOTPAttempts(ctx, tx, live, previous)
 	if err != nil {
 		return err
 	}
@@ -552,15 +601,7 @@ func keepControlTables(ctx context.Context, tx pgx.Tx, srv serverAuditTx, live, 
 		}
 	}
 
-	if err := carryTOTPLocks(ctx, tx, live, previous); err != nil {
-		return err
-	}
-
-	if err := appendDroppedRunnerCredentials(ctx, srv, dropped); err != nil {
-		return err
-	}
-
-	return appendDroppedTOTPAttempts(ctx, srv, attempts)
+	return appendDroppedRunnerCredentials(ctx, srv, dropped)
 }
 
 // keepRecoveryCodes replaces the recovery codes of the schema staging with
@@ -635,10 +676,9 @@ func removedRecoveryCodes(ctx context.Context, tx pgx.Tx, live, previous string)
 // step. A restore never ends a lock and never makes a used time step valid
 // again.
 //
-// Defense in depth: the swap of a restore that keeps the access tables keeps
-// the live factor rows too, so this step changes nothing there. A restore that
-// replaces the access tables takes the factor rows of the backup, and only
-// this step keeps the live lock state. It does not rely on the backup.
+// Only a swap that replaces the access tables runs this step: it takes the
+// factor rows of the backup, and only this step keeps the live lock state. A
+// swap that keeps the access tables keeps the live factor rows.
 func carryTOTPLocks(ctx context.Context, tx pgx.Tx, live, previous string) error {
 	carry := "UPDATE " + pgIdent(live) + ".mfa_totp_factors AS m SET " +
 		"failures = GREATEST(m.failures, l.failures), " +

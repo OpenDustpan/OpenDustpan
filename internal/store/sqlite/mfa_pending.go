@@ -18,6 +18,9 @@ var _ mfa.PendingStore = (*Store)(nil)
 // CreatePending implements mfa.PendingStore. The store keeps the digest of the
 // secret, as 64 lowercase hex digits, and never the secret.
 func (s *Store) CreatePending(ctx context.Context, p mfa.Pending, d mfa.Digest) error {
+	// Defense in depth: the service builds and checks the pending sign-in
+	// too; this check stays so that a new caller cannot skip it, and it does
+	// not rely on the service or on the CHECK clauses of the schema.
 	if err := p.Validate(); err != nil {
 		return err
 	}
@@ -145,14 +148,23 @@ func (s *Store) CompletePending(
 ) (mfa.Pending, error) {
 	ss := c.Session()
 
-	// Defense in depth: mfa.NewCompletion refuses a completion with no
-	// session ID, no digest or no action, and a zero Completion has none of
-	// them. The store checks again, so that the zero value never reaches the
-	// transaction, and it does not rely on the constructor.
+	// Defense in depth: only the constructor mfa.NewCompletion makes a
+	// Completion, because its fields are unexported, and it refuses a
+	// completion with no session ID, no digest or no action. The zero
+	// Completion has none of them. This check is the layer that keeps the
+	// zero value out of the transaction, and it does not rely on the
+	// constructor. A test package can make no Completion with a session ID
+	// and a zero digest or no action, so the adapter test reaches this check
+	// with the zero value only; TestNewCompletion in pkg/mfa covers the
+	// digest and action rules.
 	if ss.ID == "" || c.Digest() == (session.Digest{}) || c.Entry().Action == "" {
 		return mfa.Pending{}, fmt.Errorf("%w: the completion is not made by NewCompletion", mfa.ErrInvalid)
 	}
 
+	// Defense in depth: the service builds the session, and NewCompletion
+	// checks that it has an ID. This check stays so that a session that a store must
+	// not keep never reaches the transaction, and it does not rely on the
+	// service or on the constructor.
 	if err := ss.Validate(); err != nil {
 		return mfa.Pending{}, err
 	}

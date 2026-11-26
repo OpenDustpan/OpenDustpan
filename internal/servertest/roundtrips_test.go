@@ -1626,13 +1626,43 @@ func restoreModel() costModel {
 			breakGlassFloorTrips + breakGlassPasswordTrips + serverAuditLockTrips + checkpointSupersedesTrips +
 			droppedRunnerCredentialTrips + proxyRuleSetTrips + poolProxySettingsTrips + sharingRuleTrips + trustBundleTrips +
 			updateLeaseExpireTrips + swappedSettingTrips + settingChangeEntryTrips - eventReceiptTrips - profileOpenSessionTrips +
-			firstAdministratorTrips + claimTableTrips,
+			firstAdministratorTrips + claimTableTrips + replaceAccessSwapTrips - mfaEmptiedTableTrips +
+			mfaAttemptControlTrips,
 		perTable:     7 + claimReadTrips,
 		perOther:     2,
 		perMigration: 2,
 		perUnit:      maintenanceScans + stateVersionReads,
 	}
 }
+
+// replaceAccessSwapTrips is the number of round trips of the 3 fixed
+// statements of the second factor in a swap that replaces the access tables,
+// which the cost per table does not hold: droppedTOTPAttempts and
+// carryTOTPLocks (keepControlTablesReplacingAccess in
+// internal/store/postgres/restore.go) and removedRecoveryCodes
+// (appendClearedRecoveryCodes). The restores of this file send no keep-access
+// request, so each replaces the access tables. A swap that keeps the access
+// tables runs none of the 3 and runs the 3 statements of keepRecoveryCodes
+// instead; no round-trip test measures that path, so the model has no term for
+// it. The count does not grow with the units or the tables.
+const replaceAccessSwapTrips = 3
+
+// mfaEmptiedTableTrips is the number of round trips that the two emptied
+// tables of the second factor, mfa_pending_sign_ins and mfa_recovery_codes,
+// take off the fixed part. A backup holds no row of them and the swap deletes
+// no row of them, so the restore reads each only for its column check, 1
+// round trip, 1 less than the 2 that perOther gives, as for
+// first_administrator_codes.
+const mfaEmptiedTableTrips = 2
+
+// mfaAttemptControlTrips is the number of round trips that the control table
+// mfa_totp_attempts adds to the fixed part. The restore keeps it, so it costs
+// 3 round trips, the column check, one delete and one copy, 1 more than the 2
+// of perOther, as for blob_delete_leases. With replaceAccessSwapTrips and
+// mfaEmptiedTableTrips the net is 3 - 2 + 1 = +2, the measured change: 1686
+// round trips against 1684 for 3 stacks and 3 workspaces, and 1821 against
+// 1819 for 30 of each.
+const mfaAttemptControlTrips = 1
 
 // swappedSettingTrips is the number of round trips of the read of the restore
 // access setting row in the swap transaction: one SELECT after the swap and

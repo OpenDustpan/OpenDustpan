@@ -209,7 +209,7 @@ func (s *Store) swapStaged(ctx context.Context, plan swapPlan) (backup.KeepAcces
 		return backup.KeepAccessResult{}, err
 	}
 
-	expired, err := s.fenceStagedFile(ctx, work, s.path, keep, afterFenceHook(plan))
+	expired, err := s.fenceStagedFile(ctx, work, s.path, keep, fenceStepsOf(plan))
 	if err != nil {
 		return backup.KeepAccessResult{}, err
 	}
@@ -226,12 +226,23 @@ func (s *Store) swapStaged(ctx context.Context, plan swapPlan) (backup.KeepAcces
 	return backup.KeepAccessResult{ExpiredUpdateLeases: expired}, nil
 }
 
-// afterFenceHook returns the step that runs in the fence transaction after
-// the copy of the control tables. A swap that replaces the access tables
-// removes the live recovery codes, so only that swap counts them and writes
-// their audit entry. Then it runs plan.after, when set.
-func afterFenceHook(plan swapPlan) func(context.Context, *sql.Tx, int64) error {
-	return func(ctx context.Context, tx *sql.Tx, expired int64) error {
+// fenceSteps are the steps of the fence transaction that depend on the plan
+// of the swap.
+type fenceSteps struct {
+	// replaceAccess is true for a swap that replaces the access tables. Only
+	// that swap counts the dropped TOTP attempts, carries the TOTP locks and
+	// writes the entry of the attempts (see copyControl).
+	replaceAccess bool
+	// after runs after the copy of the control tables.
+	after func(context.Context, *sql.Tx, int64) error
+}
+
+// fenceStepsOf returns the steps of the fence transaction of plan. A swap
+// that replaces the access tables removes the live recovery codes, so only
+// that swap counts them and writes their audit entry, after the copy of the
+// control tables. Then the steps run plan.after, when set.
+func fenceStepsOf(plan swapPlan) fenceSteps {
+	after := func(ctx context.Context, tx *sql.Tx, expired int64) error {
 		if !plan.keepAccess {
 			if clearErr := appendClearedRecoveryCodes(ctx, tx); clearErr != nil {
 				return clearErr
@@ -244,6 +255,19 @@ func afterFenceHook(plan swapPlan) func(context.Context, *sql.Tx, int64) error {
 
 		return plan.after(ctx, tx, backup.KeepAccessResult{ExpiredUpdateLeases: expired})
 	}
+
+	return fenceSteps{replaceAccess: !plan.keepAccess, after: after}
+}
+
+// copyControl copies the control tables in tx: with the steps of the TOTP
+// attempts and locks for a swap that replaces the access tables, without them
+// for a swap that keeps the access tables.
+func (f fenceSteps) copyControl(ctx context.Context, tx *sql.Tx) error {
+	if f.replaceAccess {
+		return copyControlTablesReplacingAccess(ctx, tx)
+	}
+
+	return copyControlTables(ctx, tx)
 }
 
 // keepOnWorkCopy makes the file that one swap attempt changes, keeps the live
@@ -481,7 +505,7 @@ func (s *Store) keepLiveRecoveryCodes(ctx context.Context, path string) error {
 // survives the fence to leak beside the renamed database. It returns the
 // count of the update leases that the fence expired.
 func (s *Store) fenceStagedFile(
-	ctx context.Context, path, live string, keep bookkeeping, after func(context.Context, *sql.Tx, int64) error,
+	ctx context.Context, path, live string, keep bookkeeping, steps fenceSteps,
 ) (int64, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, fmt.Errorf("fence staged namespaces: %w", err)
@@ -502,7 +526,7 @@ func (s *Store) fenceStagedFile(
 		return 0, attachErr
 	}
 
-	return applyStagedFence(ctx, conn, s.logger, keep, after)
+	return applyStagedFence(ctx, conn, s.logger, keep, steps)
 }
 
 // openFencedStaged opens the staged file at path in rollback-journal mode
@@ -556,8 +580,7 @@ func attachLiveDatabase(ctx context.Context, conn *sql.DB, live string) error {
 // revocations again, in one transaction. It returns the count of the update
 // leases that it expired.
 func applyStagedFence(
-	ctx context.Context, conn *sql.DB, logger *slog.Logger, keep bookkeeping,
-	after func(context.Context, *sql.Tx, int64) error,
+	ctx context.Context, conn *sql.DB, logger *slog.Logger, keep bookkeeping, steps fenceSteps,
 ) (int64, error) {
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
@@ -583,7 +606,7 @@ func applyStagedFence(
 		return 0, errors.Join(err, tx.Rollback())
 	}
 
-	if err := copyControlTables(ctx, tx); err != nil {
+	if err := steps.copyControl(ctx, tx); err != nil {
 		return 0, errors.Join(err, tx.Rollback())
 	}
 
@@ -599,8 +622,8 @@ func applyStagedFence(
 		return 0, errors.Join(err, tx.Rollback())
 	}
 
-	if after != nil {
-		if err := after(ctx, tx, expired); err != nil {
+	if steps.after != nil {
+		if err := steps.after(ctx, tx, expired); err != nil {
 			return 0, errors.Join(err, tx.Rollback())
 		}
 	}
@@ -924,22 +947,33 @@ func copyControlTables(ctx context.Context, tx *sql.Tx) error {
 		return err
 	}
 
-	attempts, err := droppedTOTPAttempts(ctx, tx)
-	if err != nil {
-		return err
-	}
-
 	for _, stmt := range keepControlStatements {
 		if _, err := tx.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("keep control tables: %w", err)
 		}
 	}
 
-	if err := carryTOTPLocks(ctx, tx); err != nil {
+	return appendDroppedRunnerCredentials(ctx, tx, dropped)
+}
+
+// copyControlTablesReplacingAccess is copyControlTables for a swap that
+// replaces the access tables. Before the copy, it counts the live TOTP
+// attempts that the copy drops: the copy removes them, and this read is the
+// only record of them. After the copy, it carries the live TOTP locks into the
+// staged factors and writes the entry of the dropped attempts. A swap that
+// keeps the access tables keeps the live factors and runs copyControlTables
+// only, so it never counts or writes these.
+func copyControlTablesReplacingAccess(ctx context.Context, tx *sql.Tx) error {
+	attempts, err := droppedTOTPAttempts(ctx, tx)
+	if err != nil {
 		return err
 	}
 
-	if err := appendDroppedRunnerCredentials(ctx, tx, dropped); err != nil {
+	if err := copyControlTables(ctx, tx); err != nil {
+		return err
+	}
+
+	if err := carryTOTPLocks(ctx, tx); err != nil {
 		return err
 	}
 
@@ -985,10 +1019,9 @@ func removedRecoveryCodes(ctx context.Context, tx *sql.Tx) (backup.ClearedRecove
 // end of the lock, the disable when either is set, and the higher last step. A
 // restore never ends a lock and never makes a used time step valid again.
 //
-// Defense in depth: the swap of a restore that keeps the access tables keeps
-// the live factor rows too, so this step changes nothing there. A restore that
-// replaces the access tables takes the factor rows of the backup, and only
-// this step keeps the live lock state. It does not rely on the backup.
+// Only a swap that replaces the access tables runs this step: it takes the
+// factor rows of the backup, and only this step keeps the live lock state. A
+// swap that keeps the access tables keeps the live factor rows.
 func carryTOTPLocks(ctx context.Context, tx *sql.Tx) error {
 	const carry = `UPDATE main.mfa_totp_factors AS m SET
     failures = MAX(m.failures, l.failures),
