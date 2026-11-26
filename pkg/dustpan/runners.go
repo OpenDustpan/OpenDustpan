@@ -175,7 +175,7 @@ func newSweepClaimerSlot(cfg *settings, svc services) (sweepClaimerSlot, error) 
 		return sweepClaimerSlot{claimer: nil}, nil
 	}
 
-	states := newSweepStateStore(cfg.scanStore)
+	states := newSweepStateStore(cfg.scanStore, cfg.now)
 	reports := newSweepReportStore(cfg.blobStore, svc.secrets, cfg.scanStore, cfg.durableStore, cfg.logger)
 	scopes := newSweepScopeReader(cfg.runners, svc.namespaces)
 

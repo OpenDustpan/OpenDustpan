@@ -386,6 +386,11 @@ type ScanStore interface {
 	// advance that fails CheckAdvance, ErrNotFound, ErrTransition and
 	// namespace.ErrFenced.
 	AdvanceScan(ctx context.Context, a ScanAdvance, fence namespace.Fence, e audit.Entry) (Scan, error)
+	// AdvanceScanRecorded is AdvanceScan that appends e at each move, also at
+	// a status in the middle of the life of the sweep, in the transaction of
+	// the move: when the append fails, the sweep does not move. It returns
+	// the errors of AdvanceScan.
+	AdvanceScanRecorded(ctx context.Context, a ScanAdvance, fence namespace.Fence, e audit.Entry) (Scan, error)
 	// Scan returns the sweep id of ns, or ErrNotFound.
 	Scan(ctx context.Context, ns namespace.Name, id string) (Scan, error)
 	// Scans returns the sweeps of ns for target, newest first, or of every

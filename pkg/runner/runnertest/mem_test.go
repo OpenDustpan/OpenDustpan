@@ -25,7 +25,9 @@ func TestReferenceStore(t *testing.T) {
 	runnertest.Run(t, func(*testing.T) runnertest.Harness {
 		m := newMem()
 
-		return runnertest.Harness{Pools: m, Members: m, Sessions: m, Domain: m, Canceler: m}
+		return runnertest.Harness{
+			Pools: m, Members: m, Sessions: m, Domain: m, Canceler: m, Sweeps: m, SweepStarter: m,
+		}
 	})
 }
 
@@ -44,6 +46,9 @@ type op struct {
 	canceled bool
 	// canceledAt is the time of the cancel.
 	canceledAt time.Time
+	// key is the start key of the operation. A job claim of the suite has
+	// none, and a sweep carries the sweep ID.
+	key string
 }
 
 // nonceKey is a nonce of one subject.
@@ -133,7 +138,7 @@ func (m *mem) ClaimLease(
 	expires := time.Now().Add(lease)
 	m.ops[id] = op{
 		kind: kind, owner: owner, token: 1, expires: expires, claimedAt: time.Time{}, recorded: false, job: "",
-		phase: 0, canceled: false, canceledAt: time.Time{},
+		phase: 0, canceled: false, canceledAt: time.Time{}, key: "",
 	}
 
 	return durable.Claim{Operation: id, Owner: owner, Token: 1, ExpiresAt: expires}, nil
@@ -767,6 +772,122 @@ func releaseOp(m *mem, id durable.ID) {
 	o.owner, o.claimedAt, o.recorded, o.expires = "", time.Time{}, false, time.Time{}
 	m.ops[id] = o
 }
+
+// StartOperation starts the operation of kind with the start key key, as a
+// sweep start does: two starts with one key give one operation. The
+// operation waits for a claim.
+func (m *mem) StartOperation(_ context.Context, kind durable.Kind, key string) (durable.ID, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if key == "" || kind == "" {
+		return "", durable.ErrInvalid
+	}
+
+	for id := range m.ops {
+		if m.ops[id].key == key {
+			return id, nil
+		}
+	}
+
+	id := durable.ID(nextID(m, "op-"))
+	m.ops[id] = op{
+		kind: kind, owner: "", token: 0, expires: time.Time{}, claimedAt: time.Time{}, recorded: false, job: "",
+		phase: 0, canceled: false, canceledAt: time.Time{}, key: key,
+	}
+
+	return id, nil
+}
+
+// ClaimSweep claims one operation of the kinds for the pool of id, as
+// durable.Store.Claim does for the sweeps of one pool. In the claim, it reads
+// the stored pool, checks it with CheckSweepClaim and checks the fence, so a
+// pool that does not run sweeps and a stale fence claim nothing. It returns
+// durable.ErrNoWork when no sweep of the pool can run.
+func (m *mem) ClaimSweep(
+	_ context.Context, pool string, req durable.ClaimRequest, fence namespace.Fence,
+) (durable.Operation, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if err := req.Validate(); err != nil {
+		return durable.Operation{}, fmt.Errorf("%w: %w", runner.ErrInvalid, err)
+	}
+
+	p, ok := m.pools[pool]
+	if !ok {
+		return durable.Operation{}, runner.ErrNotFound
+	}
+
+	if err := runner.CheckSweepClaim(p, req, fence); err != nil {
+		return durable.Operation{}, err
+	}
+
+	if err := checkFence(m, fence); err != nil {
+		return durable.Operation{}, err
+	}
+
+	id, ok := claimableSweep(m, req.Kinds)
+	if !ok {
+		return durable.Operation{}, durable.ErrNoWork
+	}
+
+	o := m.ops[id]
+	o.token++
+	o.owner, o.claimedAt, o.recorded = req.Owner, time.Time{}, false
+	o.expires = time.Now().Add(req.Lease)
+	m.ops[id] = o
+
+	return durable.Operation{
+		ID: id, Key: o.key, Kind: o.kind, Version: 0, Input: nil, State: durable.StateRunning,
+		Steps: nil, Attempt: int(o.token), Failures: 0, Expiries: 0, DeadlineReleases: 0, LastError: "",
+		Claim:           durable.Claim{Operation: id, Owner: req.Owner, Token: o.token, ExpiresAt: o.expires},
+		CancelRequested: false, NotBefore: time.Time{}, CreatedAt: time.Time{}, UpdatedAt: time.Time{},
+	}, nil
+}
+
+// claimableSweep returns the operation of the kinds that a claim can take:
+// not canceled, and with no claim or an expired claim. It prefers the oldest
+// start, and reports false when no operation is due.
+func claimableSweep(m *mem, kinds []durable.Kind) (durable.ID, bool) {
+	best, bestSeq := durable.ID(""), -1
+
+	for id := range m.ops {
+		o := m.ops[id]
+
+		if !slices.Contains(kinds, o.kind) || o.canceled {
+			continue
+		}
+
+		if o.token != 0 && o.expires.After(time.Now()) {
+			continue
+		}
+
+		if s := opSeq(id); best == "" || s < bestSeq {
+			best, bestSeq = id, s
+		}
+	}
+
+	return best, best != ""
+}
+
+// opSeq is the start order of the operation id, which nextID gives as op-<n>.
+func opSeq(id durable.ID) int {
+	s := string(id)
+	if len(s) <= len(opIDPrefix) || s[:len(opIDPrefix)] != opIDPrefix {
+		return 0
+	}
+
+	n, err := strconv.Atoi(s[len(opIDPrefix):])
+	if err != nil {
+		return 0
+	}
+
+	return n
+}
+
+// opIDPrefix is the prefix of the operation IDs of the reference adapter.
+const opIDPrefix = "op-"
 
 // hasSession reports whether the claim token of the operation id has a
 // job session.

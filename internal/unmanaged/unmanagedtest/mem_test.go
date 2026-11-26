@@ -816,6 +816,26 @@ func (m *mem) AdvanceScan(
 	return *s, nil
 }
 
+// AdvanceScanRecorded applies a as AdvanceScan does, and appends e for a move
+// that does not end the sweep too. The reference adapter has no append that
+// can fail, so the move and its entry cannot split.
+func (m *mem) AdvanceScanRecorded(
+	ctx context.Context, a unmanaged.ScanAdvance, fence namespace.Fence, e audit.Entry,
+) (unmanaged.Scan, error) {
+	s, err := m.AdvanceScan(ctx, a, fence, e)
+	if err != nil {
+		return unmanaged.Scan{}, err
+	}
+
+	if !s.Status.Terminal() {
+		m.mu.Lock()
+		m.audited = append(m.audited, e)
+		m.mu.Unlock()
+	}
+
+	return s, nil
+}
+
 func (m *mem) Scan(_ context.Context, ns namespace.Name, id string) (unmanaged.Scan, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

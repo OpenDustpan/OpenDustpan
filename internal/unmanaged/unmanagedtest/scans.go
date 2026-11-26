@@ -38,6 +38,7 @@ func sweepStoreCases() []suiteCase {
 		{"sweep store: CompleteScan refuses a fence of another namespace", testCompleteScanFenced},
 		{"sweep store: CompleteScan rolls back when a step fails", testCompleteScanAtomic},
 		{"sweep store: ScanReportKey reads the stored key", testScanReportKeyRead},
+		{"sweep store: AdvanceScanRecorded appends the entry of each move with the move", testAdvanceScanRecorded},
 	}
 }
 
@@ -1819,6 +1820,52 @@ func testCompleteScanAtomic(t *testing.T, h Harness) {
 	if key != "" {
 		t.Errorf("report key after a rolled back completion = %q, want empty", key)
 	}
+}
+
+// testAdvanceScanRecorded proves that AdvanceScanRecorded moves the sweep, that
+// a stale fence refuses the move, and that a failed append of the entry rolls
+// back a move in the middle of the life of the sweep.
+func testAdvanceScanRecorded(t *testing.T, h Harness) {
+	t.Helper()
+	if h.Scans == nil {
+		t.Skip("sweep store not wired")
+	}
+
+	f := h.Namespace(t, "acme")
+	e := auditOf("acme", "runner.sweep.state")
+	must(t, "create", h.Scans.CreateTarget(t.Context(), targetOf("acme", "aws"), f, e))
+
+	s, err := h.Scans.StartScan(t.Context(), scanOf(f.Namespace, unmanaged.ScanCloud, "aws"), f, e)
+	must(t, "start", err)
+
+	move := func(ev unmanaged.ScanEvent) unmanaged.ScanAdvance {
+		return unmanaged.ScanAdvance{
+			Namespace: f.Namespace, ID: s.ID, Event: ev,
+			Update: unmanaged.ScanUpdate{Scopes: nil, Counts: nil, Reason: ""},
+		}
+	}
+
+	_, err = h.Scans.AdvanceScanRecorded(t.Context(), move(unmanaged.ScanEventDispatch), stale(f), e)
+	wantErr(t, "stale fence", err, namespace.ErrFenced)
+	wantScanStatus(t, h, "stale fence", s.ID, unmanaged.ScanQueued)
+
+	_, err = h.Scans.AdvanceScanRecorded(t.Context(), move(unmanaged.ScanEventDispatch), f, e)
+	must(t, "dispatch", err)
+	wantScanStatus(t, h, "dispatch", s.ID, unmanaged.ScanDispatched)
+
+	if h.FailAudit == nil {
+		return
+	}
+
+	h.FailAudit(t)
+
+	// The claim event does not end the sweep. The entry is appended all the
+	// same, so the forced error aborts the move.
+	if _, err := h.Scans.AdvanceScanRecorded(t.Context(), move(unmanaged.ScanEventClaim), f, e); err == nil {
+		t.Fatal("claim with a forced error after the write: nil error, want an error")
+	}
+
+	wantScanStatus(t, h, "forced error", s.ID, unmanaged.ScanDispatched)
 }
 
 // testScanReportKeyRead proves that ScanReportKey returns the stored key of a

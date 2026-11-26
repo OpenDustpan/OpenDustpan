@@ -56,7 +56,8 @@ type SweepReportStore interface {
 // claimer calls MarkClaimed right after the durable claim, with the sweep ID
 // from the key of the claimed operation, and MarkReleased after the durable
 // release. The adapter reads the sweep with unmanaged.ScanStore.Scan and
-// applies each event with unmanaged.ScanStore.AdvanceScan under the fence.
+// applies each event with unmanaged.ScanStore.AdvanceScanRecorded under the
+// fence, which records the move in the transaction of the move.
 type SweepStateStore interface {
 	// MarkClaimed applies dispatch, when the sweep is queued, and then claim.
 	// It returns ErrSweepState when the sweep takes no claim event.

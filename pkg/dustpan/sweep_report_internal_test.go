@@ -67,7 +67,7 @@ func seedReportSweep(t *testing.T, f sweepFixture) reportSeed {
 	)
 
 	// The claimer moves the sweep to running before the report.
-	states := newSweepStateStore(f.store.UnmanagedScans())
+	states := newSweepStateStore(f.store.UnmanagedScans(), f.clock.Now)
 	if err := states.MarkClaimed(t.Context(), scan.ID, op.Claim, fence); err != nil {
 		t.Fatalf("MarkClaimed: %v", err)
 	}

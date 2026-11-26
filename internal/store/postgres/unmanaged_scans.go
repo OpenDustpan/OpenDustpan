@@ -392,6 +392,31 @@ func startSweepOperation(ctx context.Context, q *db.Queries, s unmanaged.Scan, p
 func (u *UnmanagedScans) AdvanceScan(
 	ctx context.Context, a unmanaged.ScanAdvance, fence namespace.Fence, e audit.Entry,
 ) (unmanaged.Scan, error) {
+	return applyScanAdvance(ctx, u, a, fence, scanRecord{e: e, eachMove: false})
+}
+
+// AdvanceScanRecorded implements unmanaged.ScanStore. Each move appends e in
+// its transaction, so a failed append leaves the sweep where it was.
+func (u *UnmanagedScans) AdvanceScanRecorded(
+	ctx context.Context, a unmanaged.ScanAdvance, fence namespace.Fence, e audit.Entry,
+) (unmanaged.Scan, error) {
+	return applyScanAdvance(ctx, u, a, fence, scanRecord{e: e, eachMove: true})
+}
+
+// scanRecord is the audit entry of an advance, and when it is appended: at
+// each move when eachMove is true, at an end status only when it is false.
+type scanRecord struct {
+	e        audit.Entry
+	eachMove bool
+}
+
+// applyScanAdvance applies a under the fence in one transaction of u, and
+// appends the entry of rec in the same transaction.
+func applyScanAdvance(
+	ctx context.Context, u *UnmanagedScans, a unmanaged.ScanAdvance, fence namespace.Fence, rec scanRecord,
+) (unmanaged.Scan, error) {
+	e := rec.e
+
 	// Defense in depth: the service and the runner protocol check the sweep ID
 	// and the event too, the queries bind them as placeholders, and NextScan
 	// refuses an unknown event later. This check stays so that a new caller
@@ -418,7 +443,7 @@ func (u *UnmanagedScans) AdvanceScan(
 
 	err := fencedOnMissing(u.s.inFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
 		next, err := advanceScan(ctx, q, fence, scanAdvance{
-			ns: a.Namespace, id: a.ID, ev: a.Event, upd: a.Update, e: e,
+			ns: a.Namespace, id: a.ID, ev: a.Event, upd: a.Update, e: e, record: rec.eachMove,
 		})
 		out = next
 
@@ -586,17 +611,20 @@ func completionUpdate(s *unmanaged.Scan, c unmanaged.ScanCompletion) string {
 }
 
 // scanAdvance is one advance of a sweep: the sweep, the event, the update of
-// the event, and the entry that the end of the sweep appends.
+// the event, and the entry that the end of the sweep appends. When record is
+// true, each move appends the entry, also a move that does not end the sweep.
 type scanAdvance struct {
-	ns  namespace.Name
-	id  string
-	ev  unmanaged.ScanEvent
-	upd unmanaged.ScanUpdate
-	e   audit.Entry
+	ns     namespace.Name
+	id     string
+	ev     unmanaged.ScanEvent
+	upd    unmanaged.ScanUpdate
+	e      audit.Entry
+	record bool
 }
 
 // advanceScan applies the event of a with its update to the sweep, and appends
-// the entry when the new status ends the sweep. It returns the new sweep.
+// the entry when the new status ends the sweep or when a.record is true. It
+// returns the new sweep.
 func advanceScan(
 	ctx context.Context, q *db.Queries, fence namespace.Fence, a scanAdvance,
 ) (unmanaged.Scan, error) {
@@ -638,7 +666,7 @@ func advanceScan(
 		return unmanaged.Scan{}, err
 	}
 
-	if !to.Terminal() {
+	if !to.Terminal() && !a.record {
 		return s, nil
 	}
 
