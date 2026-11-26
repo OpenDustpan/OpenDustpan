@@ -42,11 +42,15 @@ The server answers 409 with the code `claim-overlap`:
 
 The message names the blocking claim ID and the address that both claims
 hold. The server stores one claim with state `refused`, `blockerID` set to the
-blocking claim ID and `overlapAddress` set to the address. The job read and the claim
-list give the same two values.
+blocking claim ID and `overlapAddress` set to the address. The claim list gives
+these two values. The job read gives the blocking claim ID and the address in its
+`reason`.
 
-A second register with the same job, base and address set gets the same
-answer and writes no second claim. A register with an access token and no job
+A blocked job's token is not live. A second register with the job token of job
+C gets 401 and writes no second claim. The 409 answer comes back only for a
+retry after a 503 answer that came before the refusal committed. The person
+reads the refusal from the job read or the claim list, not from a second
+register. A register with an access token and no job
 ID never stores a claim: it gets the 409 and no record, because the refusal
 is the record of a job. See [Apply claims](claims.md) for the register route
 and its other refusals.
@@ -56,7 +60,7 @@ and its other refusals.
 The server moves job C to the state `blocked` in the same call. Read the job:
 
 ```sh
-curl -s -H "Authorization: Bearer $TOKEN" \
+curl -s -H "Authorization: token $TOKEN" \
   https://dustpan.example.com/api/dustpan/v1/namespaces/$NAMESPACE/jobs/$JOB
 ```
 

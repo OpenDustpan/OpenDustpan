@@ -168,6 +168,59 @@ func mustKey(t *testing.T) []byte {
 	return pub
 }
 
+// TestRetryAfterBlockGets401 proves that a retry of the register call with the
+// job token of a job that the overlap refusal blocked answers 401 and stores no
+// second claim. The route runs the real checks of the jobtoken service; the
+// job state that those checks read is copied from the job store after the
+// refusal, so a route that skipped the job state check would not answer 401.
+func TestRetryAfterBlockGets401(t *testing.T) {
+	t.Parallel()
+
+	w := newClaimWorld(t, allowAllAuthorizer{})
+	first := w.registerClaim(t, "job-1", "aws_instance.a", "aws_instance.b")
+
+	refused := w.refuseOverlap(t, "aws_instance.b", "aws_instance.z")
+	if refused.Code != "claim-overlap" || !strings.Contains(refused.Message, first.ID) {
+		t.Fatalf("refusal = %+v, want claim-overlap naming %s", refused, first.ID)
+	}
+
+	wantBlockedJob(t, w, "job-2", first.ID)
+	w.mirrorJobState(t, "job-2")
+
+	status, raw := w.call(t, http.MethodPost, claimPath(w.wsID), w.bearer("job-2"),
+		registerBody(w, "job-2", "aws_instance.b", "aws_instance.z"))
+	if status != http.StatusUnauthorized {
+		t.Fatalf("retry of job-2 after the block = %d %s, want 401", status, raw)
+	}
+
+	claims := w.listClaims(t)
+	if len(claims.Claims) != 2 {
+		t.Fatalf("claims = %+v, want the accepted claim and one refused claim", claims.Claims)
+	}
+
+	wantRefusedClaim(t, claims.Claims[1], first.ID)
+	wantBlockedJob(t, w, "job-2", first.ID)
+}
+
+// mirrorJobState copies the state of the job of jobID from the job store into
+// the token matches that the fake token store serves. The fake keeps the token
+// rows only; the state comes from the job store, and the jobtoken service still
+// runs every check on it.
+func (w *claimWorld) mirrorJobState(t *testing.T, jobID string) {
+	t.Helper()
+
+	state := w.jobOf(t, jobID).State
+
+	for d, m := range w.tokens.matches {
+		if string(m.Token.JobID) != jobID {
+			continue
+		}
+
+		m.Claim.JobState = state
+		w.tokens.matches[d] = m
+	}
+}
+
 // TestCancelReachesTheRunner proves the heartbeat and the renewal tell a
 // runner about a cancel.
 func TestCancelReachesTheRunner(t *testing.T) {
