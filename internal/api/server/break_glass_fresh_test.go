@@ -15,9 +15,12 @@ import (
 	"testing"
 	"time"
 
+	apiserver "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/mfasvc"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -196,6 +199,45 @@ func checkBreakGlassList(t *testing.T, f accessFixture) {
 	if list.Working != 0 || list.Missing != 2 || list.Floor != 2 {
 		t.Fatalf("counts = %+v, want 0 working, 2 missing and the floor 2", list)
 	}
+}
+
+// TestBreakGlassRouteFreshStepSettingOff checks that with the setting
+// freshAuthEnabled off, a break-glass rotation with a stale sign-in is still
+// refused with 403 and a denial audit entry. The step is always on for a
+// change of a factor.
+func TestBreakGlassRouteFreshStepSettingOff(t *testing.T) {
+	t.Parallel()
+
+	f := newAccessFixture(t)
+	f.handler.SetFreshPolicy(freshstep.PolicyFunc(func(context.Context) bool { return false }))
+	f.seedSessionAdmin(t, "admin")
+
+	fresh := f.freshPasskeyClient(t, "admin")
+	rec := fresh.do(http.MethodPost, breakGlassPath, []byte(breakGlassAddBody))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("fresh add = %d %s, want 201", rec.Code, rec.Body.String())
+	}
+
+	var account breakGlassAccountDoc
+	if err := json.Unmarshal(rec.Body.Bytes(), &account); err != nil {
+		t.Fatalf("decode the account %q: %v", rec.Body.String(), err)
+	}
+
+	rotatePath := breakGlassPath + "/" + account.ID + "/rotate"
+	rotateBody := []byte(`{"oldPasskey":"` + account.Passkeys[0].ID + `","name":"next-key",` +
+		`"credential":"BwgJ","publicKey":"CgsM","transports":["nfc"]}`)
+
+	failures := breakGlassFailureCount(t, f)
+
+	stale := f.passkeyClientOf(t, "admin", f.sessions.Now().Add(-48*time.Hour))
+	rec = stale.do(http.MethodPost, rotatePath, rotateBody)
+	got := decodeErrorBody(t, rec)
+	if rec.Code != http.StatusForbidden || got.ErrorCode != freshErrorCode {
+		t.Fatalf("stale rotation with the setting off = %d %s, want 403 with errorCode %s",
+			rec.Code, rec.Body.String(), freshErrorCode)
+	}
+
+	expectOneMoreBreakGlassFailure(t, f, failures, "stale rotation with the setting off")
 }
 
 // TestBreakGlassNoFactorNamesEnrollmentPath sends a console session with an old
@@ -955,6 +997,62 @@ func TestBreakGlassRotateReadFailureReason(t *testing.T) {
 	}
 
 	checkBreakGlassKeptPasskey(t, f, account)
+}
+
+// TestBreakGlassActorWithoutSessionIsFailClosed proves the fail-closed branch
+// of breakGlassActor: a request with no console session gives an actor with no
+// principal and no sign-in time, and the passkey service refuses that actor
+// with one denied entry. The route's fresh check refuses such a request first,
+// so this test calls the actor through the export helper without the route.
+// The mfasvc no-caller rows (TestBreakGlassRotateGuards/no_caller and
+// TestBreakGlassAddPersonGuards/no_caller) prove the same refusal at the
+// service layer.
+func TestBreakGlassActorWithoutSessionIsFailClosed(t *testing.T) {
+	t.Parallel()
+
+	f := newAccessFixture(t)
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, breakGlassPath, nil)
+	caller := identity.Principal{
+		Subject: "admin", DisplayName: "admin", Admin: true, TokenID: "",
+		TokenExpiresAt: time.Time{}, TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{},
+		Kind: identity.KindPerson, Credential: identity.CredentialSession, JobID: "",
+	}
+	entry := audit.Entry{
+		At:        time.Date(2026, time.November, 1, 12, 0, 0, 0, time.UTC),
+		Namespace: audit.ServerScope, Subject: "admin", IDPSubject: "",
+		TokenID: "", Action: "test", Object: "x", Version: "", ValuePath: "", ValueCount: nil,
+		Changes: nil, SourceIP: "192.0.2.1", UserAgent: "mfasvc-test", Channel: audit.ChannelAPI,
+		Kind: audit.KindChange, Outcome: audit.OutcomeSuccess, RequestID: "", ObjectID: "",
+		PrevHash: "", Hash: "", Sequence: 0, FenceVersion: 0, Reason: "", PrincipalKind: "", JobID: "",
+		Origin: nil,
+	}
+
+	actor := apiserver.BreakGlassActorForTest(r, entry, caller)
+	if actor.PrincipalID != "" || actor.SessionID != "" || !actor.SignedInAt.IsZero() || actor.Fresh {
+		t.Fatalf("actor without a session = %+v, want no principal, no session, no sign-in time and no fresh step",
+			actor)
+	}
+
+	svc := newRoutePasskeys(t, f.store)
+
+	next := mfa.Passkey{
+		CreatedAt: time.Time{}, LastUsedAt: time.Time{}, SuspendedAt: time.Time{},
+		ID: "", PersonID: "", Name: "", CredentialID: nil, PublicKey: nil,
+		Transports: nil, AAGUID: [16]byte{}, SignCount: 0, BackupEligible: false,
+	}
+	err := svc.RotatePasskey(t.Context(), actor, "prn-glass", "pky-old", next)
+	if !errors.Is(err, mfa.ErrWrongPerson) {
+		t.Fatalf("rotate with the empty actor = %v, want an error that matches %v", err, mfa.ErrWrongPerson)
+	}
+
+	denied := floorEntries(t, f.store, mfasvc.ActionRotateRefused, audit.OutcomeDenied, mfasvc.Object("pky-old"))
+	if len(denied) != 1 {
+		t.Fatalf("denied entries for the empty actor = %d, want 1", len(denied))
+	}
+
+	if changes := denied[0].Changes; len(changes) != 1 || changes[0].New != "no caller" {
+		t.Fatalf("refusal changes = %+v, want the cause %q", changes, "no caller")
+	}
 }
 
 // checkBreakGlassKeptPasskey proves that a refusal left the real account with

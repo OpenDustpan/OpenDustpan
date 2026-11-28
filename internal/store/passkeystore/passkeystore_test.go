@@ -242,3 +242,138 @@ func TestRotateChecksTheDeleteCount(t *testing.T) {
 		t.Fatalf("inserts = %d, want 0", *tx.created)
 	}
 }
+
+// errInsert is the error of a principal insert that fails.
+var errInsert = errors.New("insert failed")
+
+// addTx is a Tx of a store with no principal yet. It counts the inserts of a
+// principal and of a passkey. Each principal insert inserts one row and returns
+// fail, unless fail is nil.
+type addTx struct {
+	*looseTx
+
+	principals *int
+	passkeys   *int
+	fail       error
+}
+
+func (t addTx) CreatePrincipal(context.Context, principal.Principal) (int64, error) {
+	*t.principals++
+
+	if t.fail != nil {
+		return 1, t.fail
+	}
+
+	return 1, nil
+}
+
+func (addTx) LockPrincipal(context.Context, string) (passkeystore.Principal, error) {
+	return passkeystore.Principal{Kind: string(principal.KindPerson), BreakGlass: true}, nil
+}
+
+func (addTx) CountPasskeys(context.Context, string) (int64, error) { return 0, nil }
+
+func (t addTx) CreatePasskey(context.Context, passkeystore.Row) (int64, error) {
+	*t.passkeys++
+
+	return 1, nil
+}
+
+// breakGlassPerson returns a break-glass person of the installation that
+// every check passes.
+func breakGlassPerson() principal.Principal {
+	return principal.Principal{
+		CreatedAt: time.UnixMilli(1_000).UTC(), UpdatedAt: time.UnixMilli(1_000).UTC(), DisabledAt: time.Time{},
+		ID: "prn-1", Subject: "break-glass-1", DisplayName: "Break glass 1", Kind: principal.KindPerson,
+		Source: principal.SourceLocal, Namespace: "", GroupCount: 0, BreakGlass: true,
+	}
+}
+
+// firstPasskey returns a first passkey of prn-1 that every check passes.
+func firstPasskey() mfa.Passkey {
+	return mfa.Passkey{
+		CreatedAt: time.UnixMilli(1_000).UTC(), LastUsedAt: time.Time{}, SuspendedAt: time.Time{}, ID: "pky-1",
+		PersonID: "prn-1", Name: "laptop", CredentialID: []byte("credential"), PublicKey: []byte("key"),
+		Transports: []string{mfa.TransportUSB}, AAGUID: [16]byte{}, SignCount: 0, BackupEligible: false,
+	}
+}
+
+// TestAddBreakGlassPersonChecksItself sends hostile inputs to the store
+// helper alone. The Tx accepts each insert, so only the check of the helper
+// stops the row.
+func TestAddBreakGlassPersonChecksItself(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name           string
+		person         func(p *principal.Principal)
+		first          func(k *mfa.Passkey)
+		fail           error
+		wantErr        error
+		wantPrincipals int
+	}{
+		{
+			name:           "an invalid person",
+			person:         func(p *principal.Principal) { p.Subject = "" },
+			first:          func(*mfa.Passkey) {},
+			fail:           nil,
+			wantErr:        principal.ErrInvalid,
+			wantPrincipals: 0,
+		},
+		{
+			name:           "an invalid first passkey",
+			person:         func(*principal.Principal) {},
+			first:          func(k *mfa.Passkey) { k.CredentialID = nil },
+			fail:           nil,
+			wantErr:        mfa.ErrInvalid,
+			wantPrincipals: 0,
+		},
+		{
+			name:           "a principal insert that fails",
+			person:         func(*principal.Principal) {},
+			first:          func(*mfa.Passkey) {},
+			fail:           errInsert,
+			wantErr:        errInsert,
+			wantPrincipals: 1,
+		},
+	}
+
+	for _, c := range cases {
+		principals, passkeys := 0, 0
+		tx := addTx{looseTx: &looseTx{deleted: new(int)}, principals: &principals, passkeys: &passkeys, fail: c.fail}
+
+		p := breakGlassPerson()
+		c.person(&p)
+
+		first := firstPasskey()
+		c.first(&first)
+
+		err := passkeystore.AddBreakGlassPerson(t.Context(), tx, p, first)
+		if !errors.Is(err, c.wantErr) {
+			t.Errorf("%s: err = %v, want %v", c.name, err, c.wantErr)
+		}
+
+		if principals != c.wantPrincipals || passkeys != 0 {
+			t.Errorf("%s: principal inserts = %d, passkey inserts = %d; want %d and 0", c.name, principals, passkeys,
+				c.wantPrincipals)
+		}
+	}
+}
+
+// TestAddBreakGlassPersonAcceptsAGoodPerson checks that the fake of the
+// hostile cases stores a good person and its first passkey, so that each
+// hostile case fails for its own check only.
+func TestAddBreakGlassPersonAcceptsAGoodPerson(t *testing.T) {
+	t.Parallel()
+
+	principals, passkeys := 0, 0
+	tx := addTx{looseTx: &looseTx{deleted: new(int)}, principals: &principals, passkeys: &passkeys, fail: nil}
+
+	if err := passkeystore.AddBreakGlassPerson(t.Context(), tx, breakGlassPerson(), firstPasskey()); err != nil {
+		t.Fatalf("add a good break-glass person: %v", err)
+	}
+
+	if principals != 1 || passkeys != 1 {
+		t.Fatalf("principal inserts = %d, passkey inserts = %d; want 1 and 1", principals, passkeys)
+	}
+}

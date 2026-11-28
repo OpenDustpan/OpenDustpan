@@ -7,7 +7,9 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/mfasvc"
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
@@ -115,6 +117,41 @@ func TestBreakGlassRotate(t *testing.T) {
 		t.Parallel()
 		checkRotateInvalidID(t)
 	})
+}
+
+// TestBreakGlassRotateFreshStepSettingOff checks that the service's own fresh
+// sign-in check stays on when the setting freshAuthEnabled is off: a rotation
+// with a stale sign-in returns the fresh-step refusal and changes nothing.
+// The service reads no setting and no policy, so this holds with the handler
+// policy off.
+func TestBreakGlassRotateFreshStepSettingOff(t *testing.T) {
+	t.Parallel()
+
+	f := newBreakGlassFixture(t)
+	authz, _ := accessPortsOf(t, f)
+	svc := windowedService(t, f, authz, testFreshWindow)
+	grantInstallationTo(t, f, glass, access.RoleSiteAdministrator, "grt-glass")
+	seedCaller(t, f, "prn-site", "corp:site")
+	grantInstallationTo(t, f, "prn-site", access.RoleSiteAdministrator, "grt-site")
+
+	old := storedPasskey(t, f, storedPasskeyInput{
+		personID: glass, id: "pky-old", body: "old-material", name: "old-key",
+	})
+
+	a := reachCaller(f, "prn-site", "corp:site")
+	a.SignedInAt = f.clock.now().Add(-16 * time.Minute)
+
+	err := svc.RotatePasskey(t.Context(), a, glass, old.ID, newPasskey("new"))
+	if !errors.Is(err, identity.ErrDenied) {
+		t.Fatalf("rotate = %v, want an error that matches identity.ErrDenied", err)
+	}
+
+	refusal := oneRefusal(t, f)
+	if changes := refusal.Changes; len(changes) != 1 || changes[0].New != "no fresh sign-in" {
+		t.Fatalf("refusal changes = %+v, want the cause of the fresh check", changes)
+	}
+
+	wantGlassUnchanged(t, f, old, mfasvc.ActionPasskeyRotated)
 }
 
 // checkRotateNotBreakGlass proves that the service refuses the rotation of a
@@ -230,7 +267,9 @@ func checkRotateByService(t *testing.T) {
 }
 
 // checkRotateUnknown proves that an unknown passkey and one of another person
-// leave both people unchanged.
+// leave both people unchanged. Each refusal writes one ActionRotateRefused
+// entry with the cause "store refused the rotation", because the store
+// refuses the unknown or foreign passkey after the service checks pass.
 func checkRotateUnknown(t *testing.T) {
 	t.Helper()
 
@@ -246,6 +285,19 @@ func checkRotateUnknown(t *testing.T) {
 		err := f.svc.RotatePasskey(t.Context(), actor(glass, "ses-glass"), glass, id, newPasskey(id))
 		if !errors.Is(err, mfa.ErrNotFound) {
 			t.Fatalf("rotate %q = %v, want ErrNotFound", id, err)
+		}
+
+		f.wantRefusal(t, "rotate "+id, err, mfa.ErrNotFound, mfasvc.ActionRotateRefused)
+	}
+
+	refusals := f.entries(t, mfasvc.ActionRotateRefused)
+	if len(refusals) != 2 {
+		t.Fatalf("rotation refusal entries = %d, want 2", len(refusals))
+	}
+
+	for i := range refusals {
+		if changes := refusals[i].Changes; len(changes) != 1 || changes[0].New != "store refused the rotation" {
+			t.Fatalf("refusal %d changes = %+v, want the cause %q", i, changes, "store refused the rotation")
 		}
 	}
 

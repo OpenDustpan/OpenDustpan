@@ -62,6 +62,8 @@ func freshCallSites() []freshSite {
 		{"internal/api/server/freshness.go", "Handler.requireAlwaysFresh", "checkSignInFreshness"},
 		{"internal/api/server/freshness.go", "Handler.freshAlways", "requireAlwaysFresh"},
 		{"internal/api/server/passkeys.go", "Handler.passkeyActor", "requireAlwaysFresh"},
+		{"internal/api/server/break_glass.go", "Handler.breakGlassFresh", "requireAlwaysFresh"},
+		{"internal/mfasvc/service.go", "Service.checkFreshSignIn", "Fresh"},
 		{"internal/api/server/localusers.go", "Handler.changeOwnPassword", "checkSignInFreshness"},
 
 		// A gated check (see gatedFreshChecks) that calls the age check after

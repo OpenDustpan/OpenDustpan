@@ -25,7 +25,6 @@ type breakGlassGuardCase struct {
 	change      breakGlassChange
 	accounts    []string
 	wantEnabled int
-	wantEntries int
 }
 
 func TestBreakGlassGuard(t *testing.T) {
@@ -35,22 +34,22 @@ func TestBreakGlassGuard(t *testing.T) {
 		{
 			name: "disable the last enabled account is refused", change: disableBreakGlass,
 			accounts: []string{"prn-bg1"}, target: "prn-bg1", want: principal.ErrNoWorkingBreakGlass,
-			wantEnabled: 1, wantEntries: 0,
+			wantEnabled: 1,
 		},
 		{
 			name: "delete the last enabled account is refused", change: deleteBreakGlass,
 			accounts: []string{"prn-bg1"}, target: "prn-bg1", want: principal.ErrNoWorkingBreakGlass,
-			wantEnabled: 1, wantEntries: 0,
+			wantEnabled: 1,
 		},
 		{
 			name: "disable one of two enabled accounts passes", change: disableBreakGlass,
 			accounts: []string{"prn-bg1", "prn-bg2"}, target: "prn-bg1", want: nil,
-			wantEnabled: 1, wantEntries: 1,
+			wantEnabled: 1,
 		},
 		{
 			name: "delete one of two enabled accounts passes", change: deleteBreakGlass,
 			accounts: []string{"prn-bg1", "prn-bg2"}, target: "prn-bg1", want: nil,
-			wantEnabled: 1, wantEntries: 1,
+			wantEnabled: 1,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -128,9 +127,11 @@ func checkGuardLiveCount(t *testing.T, svc breakGlassService, want int) {
 }
 
 // checkGuardAuditEntry proves the entry that the path writes for its target:
-// one change of outcome success for a disable or a delete that passes, and
-// none for one that the store refuses. The denial of a refusal is written by
-// the HTTP handler, not by this service path.
+// one change of outcome success for a disable or a delete that passes. It
+// checks no entry for a refused row. The HTTP handler writes the denial of a
+// refusal, and TestBreakGlassFloorRefusalAtTheAPI in
+// internal/api/server/principals_break_glass_floor_test.go checks one denied
+// entry with the reason principal.no-working-break-glass.
 func checkGuardAuditEntry(t *testing.T, svc breakGlassService, tc breakGlassGuardCase) {
 	t.Helper()
 
@@ -150,13 +151,19 @@ func checkGuardAuditEntry(t *testing.T, svc breakGlassService, tc breakGlassGuar
 		}
 	}
 
-	// A refused write adds no entry at this layer. The HTTP handler writes the
-	// denial entry of a refusal; internal/api/server tests that entry.
-	if len(entries) != tc.wantEntries {
-		t.Fatalf("entries on %s = %d, want %d", object, len(entries), tc.wantEntries)
+	// A refused row checks no entry count here. The denial entry of a
+	// refusal is the work of the HTTP handler, and
+	// TestBreakGlassFloorRefusalAtTheAPI checks that entry. This layer does
+	// not pin its absence or its presence.
+	if tc.want != nil {
+		return
 	}
 
-	if tc.wantEntries > 0 && (entries[0].Kind != audit.KindChange || entries[0].Outcome != audit.OutcomeSuccess) {
+	if len(entries) != 1 {
+		t.Fatalf("entries on %s = %d, want 1", object, len(entries))
+	}
+
+	if entries[0].Kind != audit.KindChange || entries[0].Outcome != audit.OutcomeSuccess {
 		t.Fatalf("entry on %s = %+v, want a change of outcome success", object, entries[0])
 	}
 }

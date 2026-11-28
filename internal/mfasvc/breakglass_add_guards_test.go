@@ -174,6 +174,24 @@ func TestBreakGlassRotateUsesTheWindowOfTheConfig(t *testing.T) {
 	wantGlassUnchanged(t, f, old, mfasvc.ActionPasskeyRotated)
 }
 
+// TestBreakGlassAddStoreRefusesDuplicate proves that an add whose subject is
+// taken is refused by the store after the service checks pass. The refusal
+// writes one ActionAddRefused entry with the cause "store refused the add",
+// and stores no person and no passkey.
+func TestBreakGlassAddStoreRefusesDuplicate(t *testing.T) {
+	t.Parallel()
+
+	f, svc, a := siteAdministratorAdd(t, testFreshWindow)
+	before := len(listPersons(t, f))
+
+	in := newPersonInput("corp:site")
+
+	_, _, err := svc.AddBreakGlassPerson(t.Context(), a, in, newPasskey("new"))
+	f.wantRefusal(t, "add a person with a taken subject", err, principal.ErrAlreadyExists,
+		mfasvc.ActionAddRefused)
+	wantOneAddRefusal(t, f, before, "store refused the add")
+}
+
 // siteAdministratorAdd returns a fixture, a service with the window, and the
 // actor of a site administrator that signed in at the time of the clock.
 func siteAdministratorAdd(

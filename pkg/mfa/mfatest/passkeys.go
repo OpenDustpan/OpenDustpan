@@ -99,6 +99,11 @@ func passkeyCases() []passkeyCase {
 			test: testAddBreakGlassPersonSubjectTaken,
 		},
 		{
+			name: "an add of a break-glass person whose ID another person holds is refused and gives that person " +
+				"no passkey",
+			test: testAddBreakGlassPersonIDTaken,
+		},
+		{
 			name: "an add of a hostile principal or passkey is refused and stores nothing",
 			test: testAddBreakGlassPersonGuards,
 		},
@@ -1141,6 +1146,39 @@ func testAddBreakGlassPersonSubjectTaken(t *testing.T, s PasskeyStore) {
 	}
 
 	wantEntries(t, s, principal.Ref(p.ID), 0)
+	wantEntries(t, s, passkeyObject(1), 0)
+}
+
+// testAddBreakGlassPersonIDTaken proves that an ID that another person holds
+// is refused with principal.ErrAlreadyExists at the principal insert. The
+// other person stays as it was: it gets no passkey, it does not become a
+// break-glass account, and the store appends no entry. The subject of the new
+// person is free, so only the count of the principal insert stops the add.
+func testAddBreakGlassPersonIDTaken(t *testing.T, s PasskeyStore) {
+	t.Helper()
+
+	p := breakGlassPrincipal()
+	mustPrincipal(t, s, principalOf(p.ID, "person-1", principal.KindPerson))
+
+	err := s.AddBreakGlassPerson(t.Context(), p, passkeyOf(1, p.ID),
+		entry(principal.Ref(p.ID), at(1)), entry(passkeyObject(1), at(11)))
+	wantErr(t, "add a break-glass person whose ID another person holds", err, principal.ErrAlreadyExists)
+
+	got, err := s.GetPrincipal(t.Context(), p.ID)
+	if err != nil || got.BreakGlass || got.Subject != "person-1" {
+		t.Fatalf("principal after the refused add = %+v, %v; want the first person, not a break-glass account",
+			got, err)
+	}
+
+	if _, err := s.PasskeyByCredentialID(t.Context(), credential(1)); !errors.Is(err, mfa.ErrNotFound) {
+		t.Fatalf("passkey after the refused add: err = %v, want ErrNotFound", err)
+	}
+
+	if n := count(t, s, p.ID); n != 0 {
+		t.Fatalf("passkeys of the first person = %d, want 0", n)
+	}
+
+	wantEntries(t, s, principal.Ref(p.ID), 1)
 	wantEntries(t, s, passkeyObject(1), 0)
 }
 

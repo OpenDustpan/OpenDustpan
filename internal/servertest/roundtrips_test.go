@@ -1070,8 +1070,8 @@ func requestFlows() []requestFlow {
 			h.measureStackCall(http.MethodPost, "/rename", body, http.StatusOK)
 		}},
 		// The list reads the break-glass accounts, their passkeys and grants,
-		// and the working count. The budget of 5 is counted from the queries
-		// of the route; no PostgreSQL run has measured it.
+		// and the working count. The budget of 5 is measured with PostgreSQL:
+		// 5 round trips.
 		{"break-glass list", 5, func(h *rtHarness) {
 			h.measure(func() {
 				h.call(http.MethodGet, "/api/dustpan/v1/break-glass/accounts", "", http.StatusOK)

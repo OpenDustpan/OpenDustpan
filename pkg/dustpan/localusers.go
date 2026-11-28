@@ -12,6 +12,7 @@ import (
 	"opendustpan.org/opendustpan/internal/removalalertsvc"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/localuser/argon2id"
@@ -65,8 +66,7 @@ func newServerExtras(cfg *settings, deps installationDeps, principals *principal
 		}
 	}
 
-	// Without grants, only an administrator rotates a break-glass passkey.
-	var guard principal.Guard = principal.AdminOnlyGuard{}
+	var guard principal.Guard = noGrantsGuard{}
 	if deps.services.access != nil {
 		guard = deps.services.access
 	}
@@ -146,6 +146,28 @@ func removalAlertServiceOf(
 	}
 
 	return removalAlertWiring{service: svc}, nil
+}
+
+// noGrantsGuard is the Guard of the rotation of a break-glass passkey when
+// the store keeps no grants. It refuses every caller, an administrator too. A
+// rotation hands the caller the account, and without grants no stored grant
+// can show that the caller holds what the account holds, so the rotation
+// fails closed.
+type noGrantsGuard struct{}
+
+// errNoGrants is the reason of each refusal of noGrantsGuard.
+var errNoGrants = fmt.Errorf("%w: the store keeps no grants", identity.ErrDenied)
+
+// CheckGroupGrants implements principal.Guard. It refuses every caller.
+func (noGrantsGuard) CheckGroupGrants(
+	context.Context, identity.Principal, string, string, principal.GroupChange,
+) error {
+	return errNoGrants
+}
+
+// CheckPrincipalGrants implements principal.Guard. It refuses every caller.
+func (noGrantsGuard) CheckPrincipalGrants(context.Context, identity.Principal, string) error {
+	return errNoGrants
 }
 
 // breakGlassLimitOf returns the reader of the limit of a break-glass session

@@ -180,14 +180,16 @@ func (h *Handler) breakGlassRoutes() []Route {
 // enrollment path when the person holds no passkey; see breakGlassRefusal.
 func (h *Handler) breakGlassFresh(action identity.Action, serve RouteHandler) RouteHandler {
 	return func(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
-		ctx := context.WithValue(r.Context(), freshnessKey{}, h.checkTokenFreshness)
+		ctx := h.withFreshness(r.Context())
 
 		r = r.WithContext(ctx)
 
 		// Defense in depth: the handlers behind this wrapper do not check the
 		// session themselves. This check runs for each write, so a new route
-		// cannot answer a token by default.
-		if err := requireFresh(r); err != nil {
+		// cannot answer a token by default. The break-glass write is a change
+		// of a factor, so the step is always on: use requireAlwaysFresh, not
+		// the gated requireFresh, so freshAuthEnabled cannot turn it off.
+		if err := h.requireAlwaysFresh(r); err != nil {
 			h.appendObjectChange(r, p, obj, serverChange{
 				at: h.now(), action: action, object: obj.String(), outcome: audit.OutcomeFailure,
 			})
@@ -587,7 +589,8 @@ func rotateIDRefusal(id, oldPasskey string) string {
 // session, and the audit entry of the request. The fresh check has refused
 // a request with no session before the handler runs. A request that reaches
 // this function without a session keeps an empty principal and no sign-in
-// time, so the checks of the passkey service refuse it and write nothing.
+// time, so the checks of the passkey service refuse it and write a denial
+// entry. This branch is fail closed and never passes.
 func breakGlassActor(r *http.Request, e audit.Entry, p identity.Principal) *mfasvc.Actor {
 	caller, ok := sessionFromRequest(r)
 	if !ok {

@@ -254,6 +254,9 @@ func (s *Service) ListBreakGlassAccounts(ctx context.Context) ([]Principal, erro
 // count.
 func (s *Service) CountWorkingBreakGlass(ctx context.Context, at time.Time) (int64, error) {
 	counter, ok := s.store.(WorkingBreakGlassCounter)
+	// Defense in depth: NewService accepts any Store, and the built-in
+	// stores implement the count. This check stays so that a store without
+	// the count cannot reach a nil call and fails closed.
 	if !ok {
 		return 0, fmt.Errorf("%w: the principal store does not count break-glass accounts", ErrBreakGlassUnavailable)
 	}

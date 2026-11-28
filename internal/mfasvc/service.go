@@ -27,6 +27,7 @@ import (
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -91,16 +92,14 @@ type Config struct {
 // ErrMissingDependency reports a Config with a required field that is nil.
 var ErrMissingDependency = errors.New("mfasvc: missing dependency")
 
-// ErrMissingActor reports a call with a nil Actor. The HTTP adapter always
-// passes one; this error keeps a new caller from reaching a nil dereference.
+// ErrMissingActor reports a call with a nil Actor. This error keeps a new
+// caller from reaching a nil dereference. Each refusal writes one denial entry
+// of the refused action on a server-side base (see refuseNilActor), because
+// the Actor that holds the base of the caller is missing.
 //
-// Defense in depth: this refusal writes no audit entry, because the Actor
-// holds the base of every entry (the subject, the source address, the channel
-// and the request ID), and an entry without them names no caller. A nil Actor
-// never comes from a request: the HTTP adapter builds the Actor before it
-// calls the service and writes its own entry for each refusal of the request.
-// This check does not rely on the adapter; it stops the call before any store
-// or audit write.
+// Defense in depth: the HTTP adapter always builds an Actor before it calls
+// the service. This check stays so that a new caller cannot skip it: it stops
+// the call before any store write.
 var ErrMissingActor = errors.New("mfasvc: missing actor")
 
 // Service is the service of the passkeys.
@@ -189,7 +188,7 @@ type Binding struct {
 // creation options. p is the person of the caller.
 func (s *Service) BeginRegistration(ctx context.Context, a *Actor, p mfa.Person) ([]byte, error) {
 	if a == nil {
-		return nil, ErrMissingActor
+		return nil, s.refuseNilActor(ctx, ActionAddRefused)
 	}
 	object := principal.Ref(p.ID)
 
@@ -239,7 +238,7 @@ func (s *Service) FinishRegistration(
 	ctx context.Context, a *Actor, p mfa.Person, name string, response []byte,
 ) (mfa.Passkey, error) {
 	if a == nil {
-		return mfa.Passkey{}, ErrMissingActor
+		return mfa.Passkey{}, s.refuseNilActor(ctx, ActionAddRefused)
 	}
 	var none mfa.Passkey
 
@@ -329,7 +328,7 @@ func registerBoundToCaller(c mfa.Challenge, a *Actor, p mfa.Person) bool {
 // person and the session of the caller.
 func (s *Service) BeginAssertion(ctx context.Context, a *Actor, k mfa.Ceremony, b Binding) ([]byte, error) {
 	if a == nil {
-		return nil, ErrMissingActor
+		return nil, s.refuseNilActor(ctx, ActionCeremonyRefused)
 	}
 	var (
 		personID, pendingID, sessionID string
@@ -438,7 +437,7 @@ func (s *Service) FinishAssertion(
 	ctx context.Context, a *Actor, k mfa.Ceremony, b Binding, response []byte,
 ) (mfa.Passkey, error) {
 	if a == nil {
-		return mfa.Passkey{}, ErrMissingActor
+		return mfa.Passkey{}, s.refuseNilActor(ctx, ActionCeremonyRefused)
 	}
 	key, _, err := finishCeremony(ctx, s, &finishInput{response: response, bind: b, actor: a, kind: k})
 
@@ -462,7 +461,7 @@ type SignedIn struct {
 func (s *Service) FinishSignIn(ctx context.Context, a *Actor, response []byte) (SignedIn, error) {
 	var none SignedIn
 	if a == nil {
-		return none, ErrMissingActor
+		return none, s.refuseNilActor(ctx, ActionCeremonyRefused)
 	}
 
 	key, got, err := finishCeremony(ctx, s, &finishInput{
@@ -627,7 +626,7 @@ func owns(k mfa.Ceremony, c mfa.Challenge, h mfa.ResponseHead, key mfa.Passkey) 
 // Passkeys returns the passkeys of the caller.
 func (s *Service) Passkeys(ctx context.Context, a *Actor) ([]mfa.Passkey, error) {
 	if a == nil {
-		return nil, ErrMissingActor
+		return nil, s.refuseNilActor(ctx, ActionListRefused)
 	}
 	if a.PrincipalID == "" {
 		return nil, s.refuse(ctx, a.Entry, on(ActionListRefused, unknownObject), "no caller", mfa.ErrWrongPerson)
@@ -646,7 +645,7 @@ func (s *Service) Passkeys(ctx context.Context, a *Actor) ([]mfa.Passkey, error)
 // person.
 func (s *Service) RemovePasskey(ctx context.Context, a *Actor, id string) error {
 	if a == nil {
-		return ErrMissingActor
+		return s.refuseNilActor(ctx, ActionRemoveRefused)
 	}
 	object := Object(id)
 
@@ -757,7 +756,7 @@ func (s *Service) AddBreakGlassPerson(
 // or the reach check. Each refusal writes one denial entry.
 func (s *Service) RotatePasskey(ctx context.Context, a *Actor, personID, oldID string, next mfa.Passkey) error {
 	if a == nil {
-		return ErrMissingActor
+		return s.refuseNilActor(ctx, ActionRotateRefused)
 	}
 	object := Object(oldID)
 
@@ -832,7 +831,7 @@ func (s *Service) RotatePasskey(ctx context.Context, a *Actor, personID, oldID s
 // person. Each refusal writes one entry of ActionAddRefused.
 func (s *Service) checkAddCaller(ctx context.Context, a *Actor, kind principal.Kind) error {
 	if a == nil {
-		return ErrMissingActor
+		return s.refuseNilActor(ctx, ActionAddRefused)
 	}
 
 	if a.PrincipalID == "" {
@@ -989,6 +988,23 @@ func (s *Service) refuse(ctx context.Context, base audit.Entry, tg target, cause
 	}
 
 	return err
+}
+
+// refuseNilActor appends the denial entry of a call with a nil Actor for the
+// refused action, and returns ErrMissingActor. With no Actor there is no
+// caller and no request data, so the entry has the subject of the server and
+// the API channel. A refused append is joined to ErrMissingActor, so the
+// caller still refuses.
+func (s *Service) refuseNilActor(ctx context.Context, refused string) error {
+	base := audit.Entry{
+		At: time.Time{}, Namespace: audit.ServerScope, Subject: history.ServerSubject, IDPSubject: "", TokenID: "",
+		Action: "", Object: "", Version: "", ValuePath: "", ValueCount: nil, Changes: nil, SourceIP: "",
+		UserAgent: "", Channel: audit.ChannelAPI, Kind: audit.KindChange, Outcome: audit.OutcomeDenied,
+		RequestID: "", ObjectID: "", PrevHash: "", Hash: "", Sequence: 0, FenceVersion: 0, PrincipalKind: "",
+		JobID: "", Reason: "", Origin: nil,
+	}
+
+	return s.refuse(ctx, base, on(refused, unknownObject), "no actor", ErrMissingActor)
 }
 
 // challengeSource returns the budget key of the source and the key of the site

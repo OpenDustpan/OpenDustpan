@@ -8,6 +8,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/localusersvc"
+	"opendustpan.org/opendustpan/internal/mfasvc"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -320,4 +321,11 @@ func CheckBreakGlassDisplayNameForTest(s string) error {
 // break-glass display name accepts r.
 func BreakGlassDisplayNameRuneForTest(r rune) bool {
 	return breakGlassDisplayNameRune(r)
+}
+
+// BreakGlassActorForTest returns the actor that the break-glass routes build
+// for r, so a test can reach the branch of a request with no console session
+// without the fresh check in front of it.
+func BreakGlassActorForTest(r *http.Request, e audit.Entry, p identity.Principal) *mfasvc.Actor {
+	return breakGlassActor(r, e, p)
 }
