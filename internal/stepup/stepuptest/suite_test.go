@@ -1,6 +1,7 @@
 package stepuptest_test
 
 import (
+	"errors"
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/stepup/stepuptest"
@@ -98,8 +99,13 @@ func TestTOTPCasesHaveTeeth(t *testing.T) {
 		},
 		{
 			"a failed check that counts while locked",
-			"AcceptSignInStep: a failed check while locked counts nothing",
+			"AcceptSignInStep: a failed check while locked counts nothing and appends one refusal entry",
 			signInCountsWhileLocked,
+		},
+		{
+			"a failed check that the lock refuses with no entry",
+			"AcceptSignInStep: a failed check while locked counts nothing and appends one refusal entry",
+			signInFailRefusesSilently,
 		},
 		{
 			"a good sign-in step that keeps the sign-in count",
@@ -209,8 +215,15 @@ func TestTOTPCasesHaveTeeth(t *testing.T) {
 		t.Run(b.name, func(t *testing.T) {
 			t.Parallel()
 
-			if err := stepuptest.CheckTOTPCase(t.Context(), newFakeStore(b.f), b.caseOf); err == nil {
+			err := stepuptest.CheckTOTPCase(t.Context(), newFakeStore(b.f), b.caseOf)
+			if err == nil {
 				t.Fatalf("the case %q passes against a store that breaks its rule", b.caseOf)
+			}
+
+			// Any other error (an unknown case name, a store that fails to
+			// start) says nothing about the teeth of the case.
+			if !errors.Is(err, stepuptest.ErrTOTPCaseFailed) {
+				t.Fatalf("the case %q: got %v, want %v", b.caseOf, err, stepuptest.ErrTOTPCaseFailed)
 			}
 		})
 	}

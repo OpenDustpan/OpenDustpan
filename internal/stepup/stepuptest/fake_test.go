@@ -35,6 +35,9 @@ const (
 	signInRefusesSilently
 	// signInCountsWhileLocked counts a failed check while the sign-in lock holds.
 	signInCountsWhileLocked
+	// signInFailRefusesSilently appends no entry for a failed check that the
+	// sign-in lock refuses.
+	signInFailRefusesSilently
 	// signInKeepsCount keeps the sign-in count after a good step.
 	signInKeepsCount
 	// signInSharesStepUp counts a failed sign-in check on the step-up count too.
@@ -300,38 +303,28 @@ func (s *fakeStore) AcceptSignInStep(ctx context.Context, st stepup.SignInStep, 
 	return nil
 }
 
-func (s *fakeStore) FailSignInStep(_ context.Context, personID, id string, at time.Time, lockout audit.Entry) error {
-	if lockout.Namespace != audit.ServerScope {
+func (s *fakeStore) FailSignInStep(_ context.Context, sf stepup.SignInFailure, lockout, refusal audit.Entry) error {
+	if lockout.Namespace != audit.ServerScope || refusal.Namespace != audit.ServerScope {
 		return audit.ErrInvalidEntry
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	f, ok := s.active(personID)
-	if !ok || f.ID != id {
+	f, ok := s.active(sf.PersonID)
+	if !ok || f.ID != sf.TOTPID {
 		return stepup.ErrNotFound
 	}
 
-	if at.Before(f.SignInLockedUntil) && !s.faults[signInCountsWhileLocked] {
+	if sf.At.Before(f.SignInLockedUntil) && !s.faults[signInCountsWhileLocked] {
+		if !s.faults[signInFailRefusesSilently] {
+			s.log = append(s.log, refusal)
+		}
+
 		return stepup.ErrLocked
 	}
 
-	// A count at the limit belongs to a lock that has ended: start again.
-	if f.SignInFailures >= stepup.TOTPSignInMaxFailures && !s.faults[signInNeverRestarts] {
-		f.SignInFailures = 0
-	}
-
-	f.SignInFailures++
-
-	if s.faults[signInSharesStepUp] {
-		f.Failures++
-	}
-
-	if f.SignInFailures == stepup.TOTPSignInMaxFailures && !s.faults[signInNeverLocks] {
-		f.SignInLockedUntil = at.Add(stepup.TOTPLockDuration)
-		s.log = append(s.log, lockout)
-	}
+	s.countSignInFailure(f, sf.At, lockout)
 
 	return nil
 }
@@ -351,6 +344,27 @@ func (s *fakeStore) ResetTOTP(_ context.Context, personID string, e audit.Entry)
 	s.log = append(s.log, e)
 
 	return nil
+}
+
+// countSignInFailure counts one failed sign-in check of f at the time at, and
+// sets the sign-in lock and appends lockout at the limit. The caller holds the
+// lock.
+func (s *fakeStore) countSignInFailure(f *stepup.TOTP, at time.Time, lockout audit.Entry) {
+	// A count at the limit belongs to a lock that has ended: start again.
+	if f.SignInFailures >= stepup.TOTPSignInMaxFailures && !s.faults[signInNeverRestarts] {
+		f.SignInFailures = 0
+	}
+
+	f.SignInFailures++
+
+	if s.faults[signInSharesStepUp] {
+		f.Failures++
+	}
+
+	if f.SignInFailures == stepup.TOTPSignInMaxFailures && !s.faults[signInNeverLocks] {
+		f.SignInLockedUntil = at.Add(stepup.TOTPLockDuration)
+		s.log = append(s.log, lockout)
+	}
 }
 
 // signInRefusal returns the error of a sign-in step that the disable or the

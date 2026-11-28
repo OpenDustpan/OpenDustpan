@@ -52,6 +52,7 @@ func TestPendingValidate(t *testing.T) {
 		{name: "user agent with a newline", change: func(p *mfa.Pending) { p.UserAgent = "a\r\nX: y" }},
 		{name: "no person", change: func(p *mfa.Pending) { p.PersonID = "" }},
 		{name: "person with a newline", change: func(p *mfa.Pending) { p.PersonID = "prn-1\n" }},
+		{name: "person with a control character", change: func(p *mfa.Pending) { p.PersonID = "prn-1\x00" }},
 		{name: "unknown method", change: func(p *mfa.Pending) { p.Method = "saml" }},
 		{name: "empty method", change: func(p *mfa.Pending) { p.Method = "" }},
 		{name: "source with a newline", change: func(p *mfa.Pending) { p.SourceIP = "192.0.2.1\nX: y" }},

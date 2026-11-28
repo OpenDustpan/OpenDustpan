@@ -63,7 +63,7 @@ const (
 		"the factor and appends one entry"
 	nameSignInLocked = "AcceptSignInStep: a locked factor refuses a good code with ErrLocked and appends one " +
 		"refusal entry"
-	nameSignInFailLocked = "AcceptSignInStep: a failed check while locked counts nothing"
+	nameSignInFailLocked = "AcceptSignInStep: a failed check while locked counts nothing and appends one refusal entry"
 	nameSignInLockEnds   = "AcceptSignInStep: the lock ends TOTPLockDuration after it began"
 	nameSignInReset      = "AcceptSignInStep: a success sets the sign-in count to 0"
 	nameSignInApart      = "AcceptSignInStep: a step-up lock does not change the sign-in count and a sign-in lock " +
@@ -444,7 +444,14 @@ func (e *totpEnv) signInAt(id string, step int64, at time.Time) error {
 
 // failSignIn sends one failed sign-in check of the main person at the time at.
 func (e *totpEnv) failSignIn(at time.Time) error {
-	return e.s.FailSignInStep(e.ctx(), totpPerson, totpFactor, at, e.entry(at, actionSignInLockout, totpFactor))
+	return e.s.FailSignInStep(e.ctx(), signInFailure(at), e.entry(at, actionSignInLockout, totpFactor),
+		e.entry(at, actionSignInRefusal, totpFactor))
+}
+
+// signInFailure is a failed sign-in check of the main person on the main
+// factor at the time at.
+func signInFailure(at time.Time) stepup.SignInFailure {
+	return stepup.SignInFailure{At: at, PersonID: totpPerson, TOTPID: totpFactor}
 }
 
 // lockSignIn sends the failed checks that lock the sign-in at the time at.
@@ -1326,9 +1333,12 @@ func checkSignInFailWhileLocked(e *totpEnv) {
 	at := totpNow()
 	e.lockSignIn(at)
 
+	e.wantCount(actionSignInRefusal, 0)
+
 	e.want("a failed check while locked", e.failSignIn(at.Add(time.Minute)), stepup.ErrLocked)
 	e.wantSignIn("after the failed check", stepup.TOTPSignInMaxFailures, at.Add(stepup.TOTPLockDuration))
 	e.wantCount(actionSignInLockout, 1)
+	e.wantCount(actionSignInRefusal, 1)
 }
 
 func checkSignInLockEnds(e *totpEnv) {
@@ -1407,11 +1417,22 @@ func checkSignInEntries(e *totpEnv) {
 	other := e.entry(at, actionSignInLockout, totpFactor)
 	other.Namespace = "other-scope"
 
-	err := e.s.FailSignInStep(e.ctx(), totpPerson, totpFactor, at, other)
+	refusal := e.entry(at, actionSignInRefusal, totpFactor)
+
+	lockout := e.entry(at, actionSignInLockout, totpFactor)
+
+	err := e.s.FailSignInStep(e.ctx(), signInFailure(at), other, refusal)
 	e.want("a failed check with a lockout entry of another scope", err, audit.ErrInvalidEntry)
 	e.wantSignIn("after the refused check", 0, time.Time{})
 
+	err = e.s.FailSignInStep(e.ctx(), signInFailure(at), lockout, other)
+	e.want("a failed check with a refusal entry of another scope", err, audit.ErrInvalidEntry)
+	e.wantSignIn("after the refused check", 0, time.Time{})
+
 	e.lockSignIn(at)
+
+	err = e.s.FailSignInStep(e.ctx(), signInFailure(at), lockout, other)
+	e.want("a locked check with a refusal entry of another scope", err, audit.ErrInvalidEntry)
 
 	st := stepup.SignInStep{At: at, PersonID: totpPerson, TOTPID: totpFactor, Step: totpFirst}
 	err = e.s.AcceptSignInStep(e.ctx(), st, other)

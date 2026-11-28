@@ -462,7 +462,9 @@ func wantSignInRefused(t *testing.T, s *mfaStore, name string, st stepup.SignInS
 		t.Errorf("an accept with %s: err = %v, want ErrInvalid", name, acceptErr)
 	}
 
-	failErr := s.FailSignInStep(t.Context(), st.PersonID, st.TOTPID, st.At, entry)
+	failure := stepup.SignInFailure{At: st.At, PersonID: st.PersonID, TOTPID: st.TOTPID}
+
+	failErr := s.FailSignInStep(t.Context(), failure, entry, entry)
 	if !errors.Is(failErr, stepup.ErrInvalid) {
 		t.Errorf("a failed check with %s: err = %v, want ErrInvalid", name, failErr)
 	}

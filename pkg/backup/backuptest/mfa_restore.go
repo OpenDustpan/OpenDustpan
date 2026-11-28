@@ -300,9 +300,12 @@ func (c *mfaCase) lockSignIn() {
 	c.t.Helper()
 
 	lockout := mfaEntry(c.now, "person:totp-sign-in-lockout", "totp:"+mfaFactor)
+	refusal := mfaEntry(c.now, "person:totp-sign-in-refused", "totp:"+mfaFactor)
+
+	failure := stepup.SignInFailure{At: c.now, PersonID: mfaPerson, TOTPID: mfaFactor}
 
 	for range stepup.TOTPSignInMaxFailures {
-		if err := c.s.FailSignInStep(c.t.Context(), mfaPerson, mfaFactor, c.now, lockout); err != nil {
+		if err := c.s.FailSignInStep(c.t.Context(), failure, lockout, refusal); err != nil {
 			c.t.Fatalf("fail a sign-in check: %v", err)
 		}
 	}

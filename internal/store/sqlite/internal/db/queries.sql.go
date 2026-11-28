@@ -38,7 +38,7 @@ func (q *Queries) AbandonIdempotencyRecord(ctx context.Context, arg AbandonIdemp
 
 const acceptTOTPSignInStep = `-- name: AcceptTOTPSignInStep :execrows
 UPDATE mfa_totp_factors SET last_step = ?1, sign_in_failures = 0
-WHERE id = ?2 AND person_id = ?3 AND pending = 0
+WHERE id = ?2 AND person_id = ?3 AND pending = 0 AND disabled = 0
   AND sign_in_locked_until_ms <= ?4 AND last_step < ?1
 `
 
