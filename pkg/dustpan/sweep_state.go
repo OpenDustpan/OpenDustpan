@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/ident"
@@ -25,30 +26,44 @@ const maxSweepIDLength = 100
 // AdvanceScan appends the audit entry only at an end status, so a move in the
 // middle of the life of the sweep writes no entry of its own.
 type sweepStateStore struct {
-	scans unmanaged.ScanStore
-	now   func() time.Time
+	scans   unmanaged.ScanStore
+	now     func() time.Time
+	denials *sweepDenials
 }
 
 var _ runner.SweepStateStore = (*sweepStateStore)(nil)
 
 // newSweepStateStore returns the state store of the sweeps over scans. It
-// stamps the audit entry of each move with the time from now.
-func newSweepStateStore(scans unmanaged.ScanStore, now func() time.Time) *sweepStateStore {
-	return &sweepStateStore{scans: scans, now: now}
+// stamps the audit entry of each move with the time from now, and writes the
+// denial entry of each refusal through denials.
+func newSweepStateStore(scans unmanaged.ScanStore, now func() time.Time, denials *sweepDenials) *sweepStateStore {
+	return &sweepStateStore{scans: scans, now: now, denials: denials}
 }
 
+const (
+	denialSweepID    = "the sweep ID is not valid"
+	denialSweepState = "the sweep takes no such event"
+	denialSweepMove  = "the move of the sweep failed"
+)
+
 // MarkClaimed applies dispatch, when the sweep is queued, and then claim. It
-// returns runner.ErrSweepState when the sweep takes no claim event.
+// returns runner.ErrSweepState when the sweep takes no claim event. Each
+// refusal writes a denial entry.
 func (s *sweepStateStore) MarkClaimed(
 	ctx context.Context, sweep string, c durable.Claim, fence namespace.Fence,
 ) error {
 	if err := checkSweepID(sweep); err != nil {
+		s.denials.record(ctx, fence, sweep, c, denialSweepID)
+
 		return err
 	}
 
 	current, err := s.scans.Scan(ctx, fence.Namespace, sweep)
 	if err != nil {
-		return sweepStateError(err)
+		err = sweepStateError(err)
+		s.denials.record(ctx, fence, sweep, c, stateDenialReason(err))
+
+		return err
 	}
 
 	// A queued sweep is dispatched first, then claimed. A dispatched or running
@@ -63,15 +78,27 @@ func (s *sweepStateStore) MarkClaimed(
 }
 
 // MarkReleased applies release. It returns runner.ErrSweepState when the sweep
-// is not running.
+// is not running. Each refusal writes a denial entry.
 func (s *sweepStateStore) MarkReleased(
 	ctx context.Context, sweep string, c durable.Claim, fence namespace.Fence,
 ) error {
 	if err := checkSweepID(sweep); err != nil {
+		s.denials.record(ctx, fence, sweep, c, denialSweepID)
+
 		return err
 	}
 
 	return s.advance(ctx, sweep, unmanaged.ScanEventRelease, fence, c)
+}
+
+// stateDenialReason names the class of a refusal of a state move. The
+// sentences are fixed, so a hostile ID cannot put its bytes into the log.
+func stateDenialReason(err error) string {
+	if errors.Is(err, runner.ErrSweepState) {
+		return denialSweepState
+	}
+
+	return denialSweepMove
 }
 
 // advance applies the event to the sweep under the fence, with an audit entry
@@ -88,10 +115,57 @@ func (s *sweepStateStore) advance(
 		Update: unmanaged.ScanUpdate{Scopes: nil, Counts: nil, Reason: ""},
 	}, fence, entry)
 	if err != nil {
-		return sweepStateError(err)
+		err = sweepStateError(err)
+		s.denials.record(ctx, fence, sweep, c, stateDenialReason(err))
+
+		return err
 	}
 
 	return nil
+}
+
+// sweepDenials writes the denial entry of a refusal of the sweep stores. The
+// entry goes through the audit store in a write of its own, so it survives the
+// rollback of the transaction that the refusal ended, and it needs no live
+// claim. A write that fails is only logged: the refusal itself stays the
+// answer of the caller.
+type sweepDenials struct {
+	entries audit.Store
+	now     func() time.Time
+	log     *slog.Logger
+}
+
+// newSweepDenials returns the denial writer over the audit store.
+func newSweepDenials(entries audit.Store, now func() time.Time, log *slog.Logger) *sweepDenials {
+	return &sweepDenials{entries: entries, now: now, log: log}
+}
+
+// record appends the denial entry of a refusal in the namespace of the fence.
+// The entry names the claim owner as the subject, or "unknown-runner" for a
+// claim with no owner, and the class of the refusal. A sweep ID that is not
+// valid never enters the entry.
+func (d *sweepDenials) record(
+	ctx context.Context, fence namespace.Fence, sweep string, c durable.Claim, reason string,
+) {
+	object := sweep
+	if !ident.Valid(sweep, maxSweepIDLength) {
+		object = "invalid"
+	}
+
+	e := sweepClaimEntry("runner.sweep.denied", fence.Namespace, object, c)
+	e.Outcome = audit.OutcomeFailure
+	e.Reason = reason
+	e.At = d.now()
+
+	if e.Subject == "" {
+		e.Subject = "unknown-runner"
+	}
+
+	// The refusal can come from a canceled request. The entry still goes in.
+	if _, err := d.entries.Append(context.WithoutCancel(ctx), fence, e); err != nil {
+		d.log.WarnContext(ctx, "denial entry of a sweep refusal",
+			slog.String("reason", reason), slog.Any("error", err))
+	}
 }
 
 // checkSweepID refuses an empty sweep ID and an ID with a hidden character.

@@ -392,8 +392,7 @@ func failingReplica(t *testing.T, s *sessionEnv, fail error) (string, *testAudit
 
 // TestSessionStoreRefusalIsRecorded proves the reason of a refusal that the
 // session store gives: a retired runner is session-retired, and another error
-// of the store that answers below 500 is session-store. A store error that
-// answers 500 or more writes no denial entry: it is no refusal of the caller.
+// of the store is session-store, also when it answers 500 or more.
 func TestSessionStoreRefusalIsRecorded(t *testing.T) {
 	t.Parallel()
 
@@ -408,11 +407,11 @@ func TestSessionStoreRefusalIsRecorded(t *testing.T) {
 		},
 		{
 			name: "server error", err: errDiskFailed,
-			status: http.StatusInternalServerError, code: "", reason: "",
+			status: http.StatusInternalServerError, code: "", reason: "session-store",
 		},
 		{
 			name: "database unavailable", err: fmt.Errorf("select session: %w", namespace.ErrUnavailable),
-			status: http.StatusServiceUnavailable, code: protocol.ErrorUnavailable, reason: "",
+			status: http.StatusServiceUnavailable, code: protocol.ErrorUnavailable, reason: "session-store",
 		},
 	}
 

@@ -248,7 +248,7 @@ func sessionStoreReason(err error) string {
 
 // refuseSession writes the denial entry of a refusal of the shared session check
 // of an upload, and returns err unchanged. A route that is not an upload writes
-// no entry here, and a server error (status 500) writes none either. A session
+// no entry here. A refusal with a server status writes an entry too. A session
 // whose proof verified names its runner and its claim, in the namespace of the
 // runner. Any other refusal names no runner and lands in the installation scope.
 //
@@ -256,10 +256,6 @@ func sessionStoreReason(err error) string {
 // that each refusal of the check is audited, whichever layer makes it.
 func (h *Handler) refuseSession(r *http.Request, rt Route, sess *runner.Session, reason string, err error) error {
 	if !isUpload(rt.Path) {
-		return err
-	}
-
-	if status, _ := classifyProtocol(err); status >= http.StatusInternalServerError {
 		return err
 	}
 
@@ -962,7 +958,9 @@ func (h *Handler) finish(w http.ResponseWriter, r *http.Request, c *call) {
 	}
 
 	if sp.sweep {
-		h.writeError(ctx, w, fmt.Errorf("finish of a sweep session: %w", errSweepNoFinish))
+		err = fmt.Errorf("finish of a sweep session: %w", errSweepNoFinish)
+		h.recordSweepRefusal(r, c, sp.pool.Namespace, err)
+		h.writeError(ctx, w, err)
 
 		return
 	}

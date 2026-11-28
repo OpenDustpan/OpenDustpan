@@ -514,8 +514,8 @@ func TestSweepClaimFlow(t *testing.T) {
 	session, key := runnerClient.openSession(s.store.Runners(), handoff)
 
 	status, body := runnerClient.uploadReport(session, key, flowReport())
-	if status != http.StatusOK && status != http.StatusNoContent {
-		t.Fatalf("upload report = %d %s, want 200 or 204", status, body)
+	if status != http.StatusNoContent {
+		t.Fatalf("upload report = %d %s, want 204", status, body)
 	}
 
 	requireSweepStatus(t, s, scan.ID, unmanaged.ScanMatching)

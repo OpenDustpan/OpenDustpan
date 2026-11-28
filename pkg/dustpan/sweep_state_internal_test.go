@@ -1,6 +1,8 @@
 package dustpan
 
 import (
+	"errors"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -40,6 +42,43 @@ func namespaceFence(t *testing.T, f sweepFixture, name namespace.Name) namespace
 	}
 
 	return ns.Fence()
+}
+
+// fixtureDenials returns the denial writer of the sweep stores over the audit
+// log of the fixture.
+func fixtureDenials(f sweepFixture) *sweepDenials {
+	return newSweepDenials(f.store, f.clock.Now, slog.New(slog.DiscardHandler))
+}
+
+// requireDenial fails the test when the audit log of ns does not hold exactly
+// want denial entries, or when one of them does not name subject with the
+// outcome of a failure and a reason.
+func requireDenial(t *testing.T, f sweepFixture, ns namespace.Name, subject string, want int) {
+	t.Helper()
+
+	listing, err := f.store.List(t.Context(), ns, audit.Page{Size: 100, Before: 0})
+	if err != nil {
+		t.Fatalf("audit entries: %v", err)
+	}
+
+	found := 0
+
+	for i := range listing.Entries {
+		e := &listing.Entries[i]
+		if e.Action != "runner.sweep.denied" {
+			continue
+		}
+
+		found++
+
+		if e.Outcome != audit.OutcomeFailure || e.Subject != subject || e.Reason == "" {
+			t.Fatalf("denial entry = %+v, want subject %q, the failure outcome and a reason", *e, subject)
+		}
+	}
+
+	if found != want {
+		t.Fatalf("denial entries = %d, want %d in %+v", found, want, listing.Entries)
+	}
 }
 
 // stateEntry is the audit entry of a sweep state move in the namespace name.
@@ -201,6 +240,8 @@ func runEmptyID(t *testing.T, f sweepFixture, store *sweepStateStore) {
 	if err := store.MarkReleased(t.Context(), "", noClaim(), fence); err == nil {
 		t.Fatal("MarkReleased with an empty ID: nil error, want an error")
 	}
+
+	requireDenial(t, f, ns, "unknown-runner", 2)
 }
 
 func runCRLFID(t *testing.T, f sweepFixture, store *sweepStateStore) {
@@ -212,6 +253,8 @@ func runCRLFID(t *testing.T, f sweepFixture, store *sweepStateStore) {
 	if err := store.MarkClaimed(t.Context(), "scn\r\nx", noClaim(), fence); err == nil {
 		t.Fatal("MarkClaimed with CR and LF: nil error, want an error")
 	}
+
+	requireDenial(t, f, ns, "unknown-runner", 1)
 }
 
 func runForeignFence(t *testing.T, f sweepFixture, store *sweepStateStore) {
@@ -244,6 +287,8 @@ func runCanceled(t *testing.T, f sweepFixture, store *sweepStateStore) {
 	if err := store.MarkClaimed(t.Context(), scan.ID, claim, fence); err == nil {
 		t.Fatal("MarkClaimed on a canceled sweep: nil error, want an error")
 	}
+
+	requireDenial(t, f, ns, claim.Owner, 1)
 }
 
 func runUnknown(t *testing.T, f sweepFixture, store *sweepStateStore) {
@@ -255,6 +300,84 @@ func runUnknown(t *testing.T, f sweepFixture, store *sweepStateStore) {
 	if err := store.MarkClaimed(t.Context(), "scn-missing", noClaim(), fence); err == nil {
 		t.Fatal("MarkClaimed on a missing sweep: nil error, want an error")
 	}
+
+	requireDenial(t, f, ns, "unknown-runner", 1)
+}
+
+// advanceTo applies the events to the sweep, so that it reaches the status that
+// the last event gives.
+func advanceTo(t *testing.T, f sweepFixture, ns namespace.Name, id string, events ...unmanaged.ScanEvent) {
+	t.Helper()
+
+	fence := namespaceFence(t, f, ns)
+
+	for _, ev := range events {
+		_, err := f.store.UnmanagedScans().AdvanceScan(t.Context(), unmanaged.ScanAdvance{
+			Namespace: ns, ID: id, Event: ev,
+			Update: unmanaged.ScanUpdate{Scopes: nil, Counts: nil, Reason: ""},
+		}, fence, stateEntry(ns))
+		if err != nil {
+			t.Fatalf("advance %q: %v", ev, err)
+		}
+	}
+}
+
+// runStatusTakesNoClaim returns a case that brings a sweep to want with the
+// events, and proves that MarkClaimed refuses it with runner.ErrSweepState,
+// leaves its status as it was and writes one denial entry.
+func runStatusTakesNoClaim(want unmanaged.ScanStatus, events ...unmanaged.ScanEvent) func(
+	t *testing.T, f sweepFixture, store *sweepStateStore,
+) {
+	return func(t *testing.T, f sweepFixture, store *sweepStateStore) {
+		t.Helper()
+
+		ns, scan, pool := seedSweepTarget(t, f)
+		claim := claimOf(t, f, scan.ID, pool)
+		advanceTo(t, f, ns, scan.ID, events...)
+
+		if got := scanStatus(t, f, ns, scan.ID); got != want {
+			t.Fatalf("status before = %q, want %q", got, want)
+		}
+
+		err := store.MarkClaimed(t.Context(), scan.ID, claim, namespaceFence(t, f, ns))
+		if !errors.Is(err, runner.ErrSweepState) {
+			t.Fatalf("MarkClaimed on a %s sweep = %v, want runner.ErrSweepState", want, err)
+		}
+
+		if got := scanStatus(t, f, ns, scan.ID); got != want {
+			t.Fatalf("status after = %q, want %q", got, want)
+		}
+
+		requireDenial(t, f, ns, claim.Owner, 1)
+	}
+}
+
+// runTakeover proves that a running sweep whose claim lapsed is claimed again
+// by another runner, and stays running.
+func runTakeover(t *testing.T, f sweepFixture, store *sweepStateStore) {
+	t.Helper()
+
+	ns, scan, pool := seedSweepTarget(t, f)
+	fence := namespaceFence(t, f, ns)
+	claim := claimOf(t, f, scan.ID, pool)
+
+	if err := store.MarkClaimed(t.Context(), scan.ID, claim, fence); err != nil {
+		t.Fatalf("MarkClaimed: %v", err)
+	}
+
+	taker := claim
+	taker.Owner = "runner-2"
+	taker.Token++
+
+	if err := store.MarkClaimed(t.Context(), scan.ID, taker, fence); err != nil {
+		t.Fatalf("MarkClaimed by the taker: %v", err)
+	}
+
+	if got := scanStatus(t, f, ns, scan.ID); got != unmanaged.ScanRunning {
+		t.Fatalf("status = %q, want running", got)
+	}
+
+	requireDenial(t, f, ns, "", 0)
 }
 
 // TestSweepState is the hostile table of the sweep state store over the
@@ -264,9 +387,22 @@ func TestSweepState(t *testing.T) {
 	t.Parallel()
 
 	f := newSweepFixture(t)
-	store := newSweepStateStore(f.store.UnmanagedScans(), f.clock.Now)
+	store := newSweepStateStore(f.store.UnmanagedScans(), f.clock.Now, fixtureDenials(f))
+
+	dispatch, claim := unmanaged.ScanEventDispatch, unmanaged.ScanEventClaim
+	uploaded, matched := unmanaged.ScanEventUploaded, unmanaged.ScanEventMatched
+	fail, expire := unmanaged.ScanEventFail, unmanaged.ScanEventExpire
 
 	cases := []sweepStateCase{
+		{"a running sweep with a lapsed claim is taken over", runTakeover},
+		{"a matching sweep takes no claim event", runStatusTakesNoClaim(
+			unmanaged.ScanMatching, dispatch, claim, uploaded,
+		)},
+		{"a succeeded sweep takes no claim event", runStatusTakesNoClaim(
+			unmanaged.ScanSucceeded, dispatch, claim, uploaded, matched,
+		)},
+		{"a failed sweep takes no claim event", runStatusTakesNoClaim(unmanaged.ScanFailed, dispatch, claim, fail)},
+		{"an expired sweep takes no claim event", runStatusTakesNoClaim(unmanaged.ScanExpired, expire)},
 		{"a queued sweep is dispatched then claimed", runQueuedClaimed},
 		{"a running sweep is released to dispatched", runRunningReleased},
 		{"an empty ID is refused", runEmptyID},

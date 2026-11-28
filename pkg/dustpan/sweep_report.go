@@ -30,6 +30,7 @@ type sweepReportStore struct {
 	secrets    *secret.Service
 	scans      unmanaged.ScanStore
 	operations sweepOperationReader
+	denials    *sweepDenials
 	log        *slog.Logger
 }
 
@@ -44,9 +45,11 @@ var _ runner.SweepReportStore = (*sweepReportStore)(nil)
 // newSweepReportStore returns the report store of the sweeps.
 func newSweepReportStore(
 	blobs blob.Store, secrets *secret.Service, scans unmanaged.ScanStore, operations sweepOperationReader,
-	log *slog.Logger,
+	denials *sweepDenials,
 ) *sweepReportStore {
-	return &sweepReportStore{blobs: blobs, secrets: secrets, scans: scans, operations: operations, log: log}
+	return &sweepReportStore{
+		blobs: blobs, secrets: secrets, scans: scans, operations: operations, denials: denials, log: denials.log,
+	}
 }
 
 // StoreSweepReport reads the report from r, checks its bounds and its scopes,
@@ -67,6 +70,10 @@ func (s *sweepReportStore) StoreSweepReport(
 	// a layer that does not rely on this read: the claim can end between this
 	// read and the completion.
 	if claimErr := checkLiveClaim(op, c); claimErr != nil {
+		// The denial entry needs no live claim: it goes through the audit
+		// store with the fence only.
+		s.denials.record(ctx, fence, op.Key, c, "the claim of the report is not the live claim")
+
 		return claimErr
 	}
 
@@ -90,10 +97,17 @@ func (s *sweepReportStore) StoreSweepReport(
 	})
 	if errors.Is(err, unmanaged.ErrInvalidReport) && !errors.Is(err, runner.ErrInvalid) {
 		// The runner protocol answers runner.ErrInvalid with 400.
-		return fmt.Errorf("%w: %w", runner.ErrInvalid, err)
+		err = fmt.Errorf("%w: %w", runner.ErrInvalid, err)
 	}
 
 	if err != nil {
+		// A refused report fails the sweep under the live claim, so the claim
+		// does not stay open until its lease ends and the sweep does not stay
+		// running, and the staged blob goes away. The caller gets the error of
+		// the refusal.
+		s.failSweep(ctx, fence, sweep.ID, c, refusalReason(err))
+		s.drop(ctx, key)
+
 		return err
 	}
 
@@ -107,6 +121,10 @@ func (s *sweepReportStore) StoreSweepReport(
 	}, fence, sweepReportEntry(fence.Namespace, sweep.ID, c))
 	if err != nil {
 		s.drop(ctx, key)
+
+		// CompleteScan rolled back its own entry, so the denial goes in a write
+		// of its own.
+		s.denials.record(ctx, fence, sweep.ID, c, "the completion of the report failed")
 
 		return fmt.Errorf("complete the sweep of the report: %w", err)
 	}
@@ -140,6 +158,9 @@ type reportInput struct {
 // rules, and writes it encrypted under the staged key. It returns the scopes
 // of the header. It drops the staged blob when a step fails.
 func (s *sweepReportStore) write(ctx context.Context, in reportInput) ([]unmanaged.ReportScope, error) {
+	// Defense in depth: stagedKey checks the key when it builds it, and the blob
+	// store and CompleteScan check it too; this check stays so that a new caller
+	// of write cannot store a blob under a key that is not a blob key.
 	blobKey, err := blob.ParseKey(in.key)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", runner.ErrInvalid, err)
@@ -404,6 +425,9 @@ func stagedKey(ns namespace.Name, sweep string, c durable.Claim) (string, error)
 	attempt := fmt.Sprintf("%d-%s-%s", c.Token, c.Operation, ident.NewID("a"))
 	key := unmanaged.SweepReportPrefix(ns.String(), sweep) + attempt
 
+	// Defense in depth: write checks the key again before it stores a blob, and
+	// the blob store and CompleteScan check it too; this check stays so that a
+	// new caller of stagedKey cannot use a key that is not a blob key.
 	if _, err := blob.ParseKey(key); err != nil {
 		return "", fmt.Errorf("%w: %w", runner.ErrInvalid, err)
 	}
@@ -415,6 +439,53 @@ func stagedKey(ns namespace.Name, sweep string, c durable.Claim) (string, error)
 // runner (the claim owner), the operation and the token.
 func sweepReportEntry(ns namespace.Name, sweep string, c durable.Claim) audit.Entry {
 	return sweepClaimEntry("runner.sweep.report", ns, sweep, c)
+}
+
+// sweepFailEntry is the audit entry of a sweep that a refused report fails: it
+// names the runner (the claim owner), the operation, the token and the class
+// of the refusal, with the outcome of a failure.
+func sweepFailEntry(ns namespace.Name, sweep string, c durable.Claim, reason string) audit.Entry {
+	e := sweepReportEntry(ns, sweep, c)
+	e.Outcome = audit.OutcomeFailure
+	e.Reason = reason
+
+	return e
+}
+
+// refusalReason names the class of a refused report for the fail entry and
+// the completion. The sentences are fixed, so a hostile report cannot put its
+// bytes into the audit log. The log of the server holds the error itself.
+func refusalReason(err error) string {
+	switch {
+	case errors.Is(err, runner.ErrReportTooLarge):
+		return "the report is above its bound"
+	case errors.Is(err, runner.ErrInvalid) || errors.Is(err, unmanaged.ErrInvalidReport):
+		return "the report is not valid"
+	default:
+		return "the report write failed"
+	}
+}
+
+// failSweep ends the sweep with the event fail under the live claim after a
+// refused report, so the claim does not stay open until its lease ends and
+// the sweep does not stay running. A completion that fails is only logged:
+// the claim then ends at its lease, and the sweep stays running for an
+// operator.
+func (s *sweepReportStore) failSweep(
+	ctx context.Context, fence namespace.Fence, sweep string, c durable.Claim, reason string,
+) {
+	_, err := s.scans.CompleteScan(ctx, unmanaged.ScanCompletion{
+		Namespace: fence.Namespace,
+		ID:        sweep,
+		Claim:     c,
+		Event:     unmanaged.ScanEventFail,
+		ReportKey: "",
+		Update:    unmanaged.ScanUpdate{Scopes: nil, Counts: nil, Reason: reason},
+	}, fence, sweepFailEntry(fence.Namespace, sweep, c, reason))
+	if err != nil {
+		s.log.WarnContext(ctx, "fail of the sweep after a refused report",
+			slog.String("sweep", sweep), slog.String("reason", reason), slog.Any("error", err))
+	}
 }
 
 // sweepScopeReader is the runner.SweepScopeReader over the runner pool store

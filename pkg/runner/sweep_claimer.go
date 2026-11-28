@@ -83,6 +83,14 @@ var ErrReportTooLarge = fmt.Errorf("%w: the sweep report is above its bound", Er
 // record of the release.
 var ErrSweepClaimRefused = errors.New("the sweep claim was taken, then refused and released")
 
+// ErrSweepClaimDenied reports a sweep claim that the server refused before it
+// took any claim: a pool that does not run sweeps, a kind of another pool, a
+// pool that is gone, or a refusal of the claim transaction. No claim exists,
+// so nothing is released, and the operation stays queued. The poll handler
+// writes a record of the refusal and answers no work. A defect of the server,
+// like an owner or a lease that CheckSweepClaim never sees, names no sentinel.
+var ErrSweepClaimDenied = errors.New("the sweep claim was refused before any claim was taken")
+
 // sweepClaimer is the SweepClaimer over the operation, scope, report and state
 // ports. The protocol adds no rule to it: the poll calls Claim, the release
 // path calls Release, and the report path calls Report.
@@ -163,7 +171,7 @@ func (c *sweepClaimer) Claim(ctx context.Context, req durable.ClaimRequest) (Swe
 	// does not run sweeps never reaches a store that drops its check.
 	pool, fence, err := c.scopeOf(ctx, req.Kinds)
 	if err != nil {
-		return none, err
+		return none, c.scopeRefusal(ctx, req, err)
 	}
 
 	op, err := c.operations.ClaimSweep(ctx, pool, req, fence)
@@ -210,24 +218,28 @@ func (c *sweepClaimer) Claim(ctx context.Context, req durable.ClaimRequest) (Swe
 // CheckSweepClaim returns ErrInvalid when a sweep claim of req under fence may
 // not take work of the pool p: p does not run sweeps, fence names another
 // namespace than p, req names no kind, or a kind of req is not SweepKind(p.ID).
-// The adapters of SweepClaimStore.ClaimSweep call it with the pool that they read
-// in the claim transaction.
+// Each refusal also wraps ErrSweepClaimDenied, because the claim transaction
+// that calls it has claimed nothing. The adapters of SweepClaimStore.ClaimSweep
+// call it with the pool that they read in the claim transaction.
 func CheckSweepClaim(p Pool, req durable.ClaimRequest, fence namespace.Fence) error {
 	if p.Purpose != PurposeSweeps {
-		return fmt.Errorf("%w: pool %s runs %s, not sweeps", ErrInvalid, p.ID, p.Purpose)
+		return fmt.Errorf("%w: %w: pool %s runs %s, not sweeps",
+			ErrSweepClaimDenied, ErrInvalid, p.ID, p.Purpose)
 	}
 
 	if fence.Namespace != p.Namespace {
-		return fmt.Errorf("%w: the fence names %s, not the namespace of pool %s", ErrInvalid, fence.Namespace, p.ID)
+		return fmt.Errorf("%w: %w: the fence names %s, not the namespace of pool %s",
+			ErrSweepClaimDenied, ErrInvalid, fence.Namespace, p.ID)
 	}
 
 	if len(req.Kinds) == 0 {
-		return fmt.Errorf("%w: the claim names no kind", ErrInvalid)
+		return fmt.Errorf("%w: %w: the claim names no kind", ErrSweepClaimDenied, ErrInvalid)
 	}
 
 	for _, kind := range req.Kinds {
 		if kind != SweepKind(p.ID) {
-			return fmt.Errorf("%w: kind %q is not the sweep kind of pool %s", ErrInvalid, kind, p.ID)
+			return fmt.Errorf("%w: %w: kind %q is not the sweep kind of pool %s",
+				ErrSweepClaimDenied, ErrInvalid, kind, p.ID)
 		}
 	}
 
@@ -373,11 +385,31 @@ func logText(s string) string {
 	return strings.NewReplacer("\r", "", "\n", "").Replace(s)
 }
 
+// scopeRefusal returns the answer to an error of the scope read before the
+// claim. A pool of another purpose, a kind of another pool, a pool that is
+// gone, or a fence of another namespace is a refusal before any claim: the
+// claimer took no claim, the operation stays queued, and the poll gets no
+// work. The error wraps ErrSweepClaimDenied so the poll handler writes the
+// record of the refusal. Any other error is a failure of the server and stays
+// as it is.
+func (c *sweepClaimer) scopeRefusal(ctx context.Context, req durable.ClaimRequest, err error) error {
+	if !errors.Is(err, ErrInvalid) && !errors.Is(err, ErrNotFound) && !errors.Is(err, namespace.ErrFenced) {
+		return fmt.Errorf("scope of the sweep pool: %w", err)
+	}
+
+	c.log.WarnContext(ctx, "sweep claim refused before the claim",
+		slog.String("runner", logText(req.Owner)), slog.Any("error", err))
+
+	return fmt.Errorf("%w: %w: the scope read refused the sweep claim: %w",
+		ErrSweepClaimDenied, durable.ErrNoWork, err)
+}
+
 // storeRefusal returns the answer to an error of ClaimSweep. A refusal of the
 // pool or the fence in the claim transaction means that the pool or the fence
 // changed after the read of the claimer: the store claimed nothing, the
-// operation stays queued, and the poll gets no work. The claimer logs it with
-// the runner. Any other error stays as it is.
+// operation stays queued, and the poll gets no work. The error wraps
+// ErrSweepClaimDenied so the poll handler writes the record of the refusal.
+// The claimer logs it with the runner. Any other error stays as it is.
 func (c *sweepClaimer) storeRefusal(ctx context.Context, req durable.ClaimRequest, err error) error {
 	if !errors.Is(err, ErrInvalid) && !errors.Is(err, ErrNotFound) && !errors.Is(err, namespace.ErrFenced) {
 		return fmt.Errorf("claim the sweep: %w", err)
@@ -386,7 +418,8 @@ func (c *sweepClaimer) storeRefusal(ctx context.Context, req durable.ClaimReques
 	c.log.WarnContext(ctx, "sweep claim refused in the claim transaction",
 		slog.String("runner", logText(req.Owner)), slog.Any("error", err))
 
-	return fmt.Errorf("%w: the claim transaction refused the sweep: %w", durable.ErrNoWork, err)
+	return fmt.Errorf("%w: %w: the claim transaction refused the sweep: %w",
+		ErrSweepClaimDenied, durable.ErrNoWork, err)
 }
 
 // scopeOf returns the ID and the fence of the pool of kinds, or ErrInvalid for

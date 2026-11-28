@@ -510,7 +510,8 @@ func completeScan(
 		s.EndedAt = e.At
 	}
 
-	err = saveScan(ctx, q, scanWrite{nsID: nsID, id: c.ID, s: s, reportKey: completionUpdate(&s, c)})
+	reportKey := completionUpdate(&s, c)
+	err = saveScan(ctx, q, scanWrite{nsID: nsID, id: c.ID, s: s, reportKey: reportKey})
 	if err != nil {
 		return unmanaged.Scan{}, err
 	}

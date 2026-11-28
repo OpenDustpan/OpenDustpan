@@ -318,7 +318,11 @@ func reportCases() []reportCase {
 			status: http.StatusUnauthorized, code: protocol.ErrorBadProof, calls: 0, audited: false,
 		},
 		{
-			name: "header that carries an extra scope",
+			// The report store checks the scopes of the header, not the
+			// handler: this row proves only the answer and the audit entry of
+			// that refusal. TestSweepReport "a scope outside the target is
+			// refused" in pkg/dustpan proves the check itself.
+			name: "store refuses an extra scope",
 			store: func(p *reportProbe) func(io.Reader) error {
 				return p.fail(extraScopeError())
 			},
@@ -360,7 +364,7 @@ func reportCases() []reportCase {
 			name:   "store failure of the server",
 			store:  func(p *reportProbe) func(io.Reader) error { return p.fail(errUnused) },
 			call:   func(l *launcher) lcall { return l.upload(protocol.PathSessionSweepReport, []byte(reportLine)) },
-			status: http.StatusInternalServerError, code: "", calls: 1, audited: false,
+			status: http.StatusInternalServerError, code: "", calls: 1, audited: true,
 		},
 	}
 }
@@ -595,15 +599,20 @@ func TestSweepReportFinishRefused(t *testing.T) {
 		t.Run(b.name, func(t *testing.T) {
 			t.Parallel()
 
-			s := newSweepEnv(t, b)
+			s, log := newSweepEnvWith(t, b, nil)
 			l := s.launchSweep()
 
-			// The scenario is the "No finish route" scenario of the spec:
-			// the body holds the message that a sweep has no finish.
+			// A finish of a sweep session is refused with 400 invalid and
+			// writes one audit entry.
 			status, body := l.do(l.post(protocol.PathSessionFinish, protocol.Finish{Succeeded: true, Message: ""}))
 			if status != http.StatusBadRequest || errorCode(t, body) != protocol.ErrorInvalid ||
 				errorMessage(t, body) != "a sweep has no finish" {
 				t.Fatalf("finish of a sweep = %d %s, want 400 invalid with a sweep has no finish", status, body)
+			}
+
+			entries := log.entriesOf(sweepReportAction)
+			if len(entries) != 1 {
+				t.Fatalf("sweep report refusal entries = %+v, want 1", entries)
 			}
 		})
 	}
@@ -614,6 +623,13 @@ type refusingSweeps struct {
 	fakeSweeps
 
 	err error
+}
+
+// newRefusingSweeps returns a sweep claimer whose claim returns err.
+func newRefusingSweeps(err error) refusingSweeps {
+	var base fakeSweeps
+
+	return refusingSweeps{fakeSweeps: base, err: err}
 }
 
 func (r refusingSweeps) Claim(context.Context, durable.ClaimRequest) (runner.SweepClaim, error) {
@@ -656,7 +672,7 @@ func requireReleaseRecords(t *testing.T, b backend, claimErr error, want int) {
 
 	s, log := newSweepEnvWith(t, b, nil)
 
-	sweeps := refusingSweeps{ops: nil, report: nil, err: claimErr}
+	sweeps := newRefusingSweeps(claimErr)
 
 	err := runnerapi.ClaimSweepWith(t.Context(), s.handler, sweeps,
 		runnerapi.SweepPoll{Runner: s.runner.id, Pool: s.pool, Namespace: "acme"})
@@ -690,7 +706,7 @@ func TestSweepStateFailureReleaseIsRecorded(t *testing.T) {
 			claimErr := fmt.Errorf(
 				"%w: %w: %w", runner.ErrSweepClaimRefused, durable.ErrNoWork, runner.ErrSweepState,
 			)
-			sweeps := refusingSweeps{ops: nil, report: nil, err: claimErr}
+			sweeps := newRefusingSweeps(claimErr)
 
 			err := runnerapi.ClaimSweepWith(t.Context(), s.handler, sweeps,
 				runnerapi.SweepPoll{Runner: s.runner.id, Pool: s.pool, Namespace: "acme"})
@@ -750,7 +766,7 @@ func requireRefusalRecord(t *testing.T, b backend, claimErr error) {
 
 	s, log := newSweepEnvWith(t, b, nil)
 
-	sweeps := refusingSweeps{ops: nil, report: nil, err: claimErr}
+	sweeps := newRefusingSweeps(claimErr)
 
 	// The poll answers no work or the error, by the wrap of ErrNoWork.
 	err := runnerapi.ClaimSweepWith(t.Context(), s.handler, sweeps,
@@ -784,7 +800,7 @@ func TestSweepNoWorkWritesNoRelease(t *testing.T) {
 
 			s, log := newSweepEnvWith(t, b, nil)
 
-			sweeps := refusingSweeps{ops: nil, report: nil, err: durable.ErrNoWork}
+			sweeps := newRefusingSweeps(durable.ErrNoWork)
 
 			err := runnerapi.ClaimSweepWith(t.Context(), s.handler, sweeps,
 				runnerapi.SweepPoll{Runner: s.runner.id, Pool: s.pool, Namespace: "acme"})

@@ -110,14 +110,11 @@ func (h *Handler) storeSweepReport(r *http.Request, c *call, sp *sessionPhase) e
 const actionSweepReportRefused identity.Action = "runner.sweep.report.refused"
 
 // recordSweepRefusal writes the audit entry of a refused sweep report: a
-// request that the server refuses with a client status. An error of the server
-// writes no entry. The entry names the claim and the status, and never holds
-// the bytes of the body.
+// request that the server refuses, with a client status or a server status.
+// The entry names the claim and the status, and never holds the bytes of the
+// body.
 func (h *Handler) recordSweepRefusal(r *http.Request, c *call, ns namespace.Name, err error) {
-	status, body := classifyProtocol(err)
-	if status >= http.StatusInternalServerError {
-		return
-	}
+	_, body := classifyProtocol(err)
 
 	p := identity.Principal{
 		Subject: c.session.Runner, DisplayName: "", Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
@@ -145,11 +142,14 @@ const actionSweepClaimRefused identity.Action = "runner.sweep.claim.refused"
 // recordSweepClaimFailure writes the audit entry of a sweep claim that the
 // server refused. When err wraps runner.ErrSweepClaimRefused, the claimer took
 // the claim, refused it and released it, and the entry says so. When err wraps
-// runner.ErrInvalid, runner.ErrNotFound or namespace.ErrFenced, the claimer or
-// the claim transaction refused the claim before any claim existed. Any other
-// error is a failure of the server and writes no entry. It keeps the poll
-// answer 204 for a state move that fails: the error also wraps
-// durable.ErrNoWork, and the caller returns no work after this record.
+// runner.ErrSweepClaimDenied, the claimer refused the claim before any claim
+// existed. The sentinels runner.ErrInvalid, runner.ErrNotFound and
+// namespace.ErrFenced keep the record for a refusal that reaches the handler
+// without the denial sentinel, as the defense in depth of the classification.
+// Any other error is a failure of the server and writes no entry. It keeps the
+// poll answer 204 for a refused claim or a state move that fails: the error
+// also wraps durable.ErrNoWork, and the caller returns no work after this
+// record.
 func (h *Handler) recordSweepClaimFailure(
 	r *http.Request, rn *runner.Runner, pool *runner.Pool, err error,
 ) {
@@ -159,7 +159,9 @@ func (h *Handler) recordSweepClaimFailure(
 		return
 	}
 
-	if errors.Is(err, runner.ErrInvalid) || errors.Is(err, runner.ErrNotFound) || errors.Is(err, namespace.ErrFenced) {
+	if errors.Is(err, runner.ErrSweepClaimDenied) ||
+		errors.Is(err, runner.ErrInvalid) || errors.Is(err, runner.ErrNotFound) ||
+		errors.Is(err, namespace.ErrFenced) {
 		h.recordSweepClaimDenial(r, rn, pool, actionSweepClaimRefused,
 			fmt.Sprintf("sweep claim refused: pool %s, its fence or its kind did not allow the claim", pool.ID))
 	}

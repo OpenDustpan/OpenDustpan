@@ -24,30 +24,43 @@ type scopeAnswer struct {
 }
 
 // fakeScopes answers Scope from a list, one answer for each call, and keeps the
-// last answer for the later calls.
+// last answer for the later calls. scopeErr and fenceErr are what Scope and
+// Fence return when they are not nil.
 type fakeScopes struct {
-	answers []scopeAnswer
-	calls   int
-	current namespace.Fence
+	answers  []scopeAnswer
+	calls    int
+	current  namespace.Fence
+	scopeErr error
+	fenceErr error
 }
 
 func newScopes(current namespace.Fence, answers ...scopeAnswer) *fakeScopes {
-	return &fakeScopes{answers: answers, calls: 0, current: current}
+	return &fakeScopes{answers: answers, calls: 0, current: current, scopeErr: nil, fenceErr: nil}
 }
 
 func (f *fakeScopes) Scope(_ context.Context, _ durable.Kind) (runner.Pool, namespace.Fence, error) {
-	i := min(f.calls, len(f.answers)-1)
 	f.calls++
+
+	if f.scopeErr != nil {
+		return runner.Pool{}, namespace.Fence{}, f.scopeErr
+	}
+
+	i := min(f.calls-1, len(f.answers)-1)
 
 	return f.answers[i].pool, f.answers[i].fence, nil
 }
 
 func (f *fakeScopes) Fence(_ context.Context, _ namespace.Name) (namespace.Fence, error) {
+	if f.fenceErr != nil {
+		return namespace.Fence{}, f.fenceErr
+	}
+
 	return f.current, nil
 }
 
 type fakeOperations struct {
 	claims   int
+	extends  int
 	released int
 	op       durable.Operation
 	// pool and fence are the arguments of the last ClaimSweep.
@@ -68,7 +81,7 @@ func newOperations() *fakeOperations {
 	op.ID, op.Key, op.Claim = "op-1", "sweep-key", testClaim()
 
 	return &fakeOperations{
-		claims: 0, released: 0, op: op, pool: "", fence: namespace.Fence{Namespace: "", FailoverVersion: 0},
+		claims: 0, extends: 0, released: 0, op: op, pool: "", fence: namespace.Fence{Namespace: "", FailoverVersion: 0},
 		claimErr: nil, extendErr: nil, releaseErr: nil, getErr: nil,
 	}
 }
@@ -88,6 +101,8 @@ func (f *fakeOperations) ClaimSweep(
 }
 
 func (f *fakeOperations) Extend(_ context.Context, c durable.Claim, _ time.Duration) (durable.Claim, error) {
+	f.extends++
+
 	return c, f.extendErr
 }
 
@@ -201,26 +216,49 @@ type claimCase struct {
 	// operation store sees.
 	wantClaims int
 	wantFreed  int
+	// denied is true when the refusal wraps ErrSweepClaimDenied, so the poll
+	// handler writes the record of the refusal.
+	denied bool
 }
 
 // claimed is the case of a claim that works.
 func claimed(name string, req durable.ClaimRequest, answers ...scopeAnswer) claimCase {
-	return claimCase{name: name, req: req, answers: answers, wantErr: nil, wantClaims: 1, wantFreed: 0}
+	return claimCase{name: name, req: req, answers: answers, wantErr: nil, wantClaims: 1, wantFreed: 0, denied: false}
 }
 
-// refused is the case of a request that the claimer refuses before the claim.
+// refused is the case of a claim that the claimer refuses before it takes a
+// claim. The refusal wraps ErrSweepClaimDenied, so the poll handler writes the
+// record of the refusal and answers no work.
 func refused(name string, req durable.ClaimRequest, answers ...scopeAnswer) claimCase {
-	return claimCase{name: name, req: req, answers: answers, wantErr: runner.ErrInvalid, wantClaims: 0, wantFreed: 0}
+	return claimCase{
+		name: name, req: req, answers: answers, wantErr: runner.ErrInvalid,
+		wantClaims: 0, wantFreed: 0, denied: true,
+	}
+}
+
+// defect is the case of a claim request that the claimer refuses before it
+// takes a claim without the sentinel of a refusal: the poll of the server
+// built the owner and the lease, so an invalid one is a defect of the server
+// and not a refusal that the handler records.
+func defect(name string, req durable.ClaimRequest, answers ...scopeAnswer) claimCase {
+	return claimCase{
+		name: name, req: req, answers: answers, wantErr: runner.ErrInvalid,
+		wantClaims: 0, wantFreed: 0, denied: false,
+	}
 }
 
 // released is the case of a claim that the claimer takes back after a change of
 // the pool.
 func released(name string, wantErr error, req durable.ClaimRequest, answers ...scopeAnswer) claimCase {
-	return claimCase{name: name, req: req, answers: answers, wantErr: wantErr, wantClaims: 1, wantFreed: 1}
+	return claimCase{
+		name: name, req: req, answers: answers, wantErr: wantErr, wantClaims: 1, wantFreed: 1, denied: false,
+	}
 }
 
 // checkClaimResult checks the answer of Claim: the claim of the operation for
-// no error, and an error that wraps wantErr, with no claim, otherwise.
+// no error, and an error that wraps wantErr, with no claim, otherwise. A
+// refusal before the claim wraps ErrSweepClaimDenied, and a claim that the
+// claimer took and released wraps ErrSweepClaimRefused.
 func checkClaimResult(t *testing.T, got runner.SweepClaim, err error, tc *claimCase, fence namespace.Fence) {
 	t.Helper()
 
@@ -243,9 +281,15 @@ func checkClaimResult(t *testing.T, got runner.SweepClaim, err error, tc *claimC
 	}
 
 	// A claim that the claimer took and released says so, so that the poll
-	// handler writes the record of the release.
+	// handler writes the record of the release. A refusal before any claim
+	// names the denial sentinel instead, and a defect of the server names
+	// neither.
 	if got := errors.Is(err, runner.ErrSweepClaimRefused); got != wasReleased {
 		t.Fatalf("Claim error = %v, ErrSweepClaimRefused = %t, want %t", err, got, wasReleased)
+	}
+
+	if got := errors.Is(err, runner.ErrSweepClaimDenied); got != tc.denied {
+		t.Fatalf("Claim error = %v, ErrSweepClaimDenied = %t, want %t", err, got, tc.denied)
 	}
 
 	if got.Claim.Token != 0 {
@@ -269,8 +313,8 @@ func claimCases() []claimCase {
 			scopeAnswer{pool: sweepsPool("rp-2"), fence: fence}),
 		refused("kinds of two pools get no work", claimRequest(nil, kind, runner.SweepKind("rp-2")), ok),
 		refused("no kind gets no work", claimRequest(nil), ok),
-		refused("no owner gets no work", claimRequest(func(r *durable.ClaimRequest) { r.Owner = "" }, kind), ok),
-		refused("lease that is not positive gets no work",
+		defect("no owner gets no work", claimRequest(func(r *durable.ClaimRequest) { r.Owner = "" }, kind), ok),
+		defect("lease that is not positive gets no work",
 			claimRequest(func(r *durable.ClaimRequest) { r.Lease = 0 }, kind), ok),
 		released("purpose change during the claim releases the claim", runner.ErrInvalid, claimRequest(nil, kind), ok,
 			scopeAnswer{pool: jobsPool("rp-1"), fence: fence}),
@@ -390,6 +434,41 @@ func TestSweepClaimerFence(t *testing.T) {
 	})
 }
 
+// TestSweepClaimerFenceReadFails proves that a fence read that fails refuses
+// the report, the release and the renewal, and that each of them changes
+// nothing.
+func TestSweepClaimerFenceReadFails(t *testing.T) {
+	t.Parallel()
+
+	fence, claim := testFence(3), testClaim()
+
+	ops := newOperations()
+	reports := &fakeReports{calls: 0, err: nil}
+	states := newStates(nil, nil)
+	scopes := newScopes(fence, scopeAnswer{pool: sweepsPool("rp-1"), fence: fence})
+	scopes.fenceErr = errTestStore
+
+	c, err := runner.NewSweepClaimer(ops, scopes, reports, states)
+	if err != nil {
+		t.Fatalf("NewSweepClaimer: %v", err)
+	}
+
+	if err := c.Report(t.Context(), claim, fence, strings.NewReader("x")); !errors.Is(err, errTestStore) ||
+		reports.calls != 0 {
+		t.Fatalf("Report = %v with %d store calls, want the fence error and 0", err, reports.calls)
+	}
+
+	if err := c.Release(t.Context(), claim, fence); !errors.Is(err, errTestStore) ||
+		ops.released != 0 || states.released != 0 {
+		t.Fatalf("Release = %v with %d releases and %d state moves, want the fence error, 0 and 0",
+			err, ops.released, states.released)
+	}
+
+	if _, err := c.Renew(t.Context(), claim, fence, time.Minute); !errors.Is(err, errTestStore) || ops.extends != 0 {
+		t.Fatalf("Renew = %v with %d extensions, want the fence error and 0", err, ops.extends)
+	}
+}
+
 // TestSweepClaimerLostClaim proves that Renew and Release map the lost claim of
 // the operation store to ErrClaimLost, so the runner protocol answers 409.
 func TestSweepClaimerLostClaim(t *testing.T) {
@@ -476,6 +555,17 @@ func newLoggedStateClaimer(
 	t.Helper()
 
 	scopes := newScopes(fence, scopeAnswer{pool: sweepsPool("rp-1"), fence: fence})
+
+	return newLoggedStateClaimerWith(t, ops, scopes, states, logger)
+}
+
+// newLoggedStateClaimerWith builds a claimer with the given ports and logger,
+// for a test that needs other answers of the scope reader. A nil logger keeps
+// the discard logger.
+func newLoggedStateClaimerWith(
+	t *testing.T, ops *fakeOperations, scopes *fakeScopes, states *fakeStates, logger *slog.Logger,
+) stateClaimer {
+	t.Helper()
 
 	var opts []runner.SweepClaimerOption
 	if logger != nil {
@@ -625,6 +715,27 @@ func TestSweepReleaseEvents(t *testing.T) {
 	})
 }
 
+// TestSweepReleaseStateError proves that a MarkReleased error that is no
+// ErrSweepState is the error of the release, after the durable release took
+// effect.
+func TestSweepReleaseStateError(t *testing.T) {
+	t.Parallel()
+
+	fence, claim := testFence(3), testClaim()
+
+	ops, states := newOperations(), newStates(nil, errTestStore)
+	c := newStateClaimer(t, ops, states, fence)
+
+	err := c.Release(t.Context(), claim, fence)
+	if !errors.Is(err, errTestStore) || !strings.Contains(err.Error(), "release the sweep state") {
+		t.Fatalf("Release = %v, want the state error of the release", err)
+	}
+
+	if ops.released != 1 || states.released != 1 {
+		t.Fatalf("releases = %d, MarkReleased = %d, want 1 and 1", ops.released, states.released)
+	}
+}
+
 // TestSweepReleaseOfGoneOperation proves that a release whose durable release
 // took effect, and whose operation is gone when the claimer reads it, succeeds
 // and moves no sweep.
@@ -689,6 +800,147 @@ func TestSweepStateFailureIsRecorded(t *testing.T) {
 
 	if ops.released != 1 {
 		t.Fatalf("releases = %d, want 1", ops.released)
+	}
+}
+
+// TestSweepPreClaimRefusalIsRecorded proves that each refusal before a claim
+// wraps ErrSweepClaimDenied and durable.ErrNoWork, so the poll handler writes
+// the record of the refusal and answers no work, with no release and no state
+// move, because no claim exists. A failure of the scope store wraps neither
+// sentinel: it is a failure of the server and not a refusal.
+func TestSweepPreClaimRefusalIsRecorded(t *testing.T) {
+	t.Parallel()
+
+	fence := testFence(3)
+	kind := runner.SweepKind("rp-1")
+	ok := scopeAnswer{pool: sweepsPool("rp-1"), fence: fence}
+
+	goneScopes := func() *fakeScopes {
+		s := newScopes(fence, ok)
+		s.scopeErr = runner.ErrNotFound
+
+		return s
+	}
+
+	cases := []struct {
+		name   string
+		req    durable.ClaimRequest
+		scopes func() *fakeScopes
+		ops    func(*fakeOperations)
+	}{
+		{
+			name: "a pool of another purpose",
+			req:  claimRequest(nil, kind),
+			scopes: func() *fakeScopes {
+				return newScopes(fence, scopeAnswer{pool: poolOf("rp-1", runner.PurposeJobs), fence: fence})
+			},
+			ops: nil,
+		},
+		{
+			name:   "a kind of another pool",
+			req:    claimRequest(nil, runner.SweepKind("rp-2")),
+			scopes: func() *fakeScopes { return newScopes(fence, ok) },
+			ops:    nil,
+		},
+		{
+			name:   "a kind that is not a sweep kind",
+			req:    claimRequest(nil, "job.rp-1"),
+			scopes: func() *fakeScopes { return newScopes(fence, ok) },
+			ops:    nil,
+		},
+		{
+			name:   "a pool that is gone",
+			req:    claimRequest(nil, kind),
+			scopes: goneScopes,
+			ops:    nil,
+		},
+		{
+			name:   "a claim transaction that refuses the purpose",
+			req:    claimRequest(nil, kind),
+			scopes: func() *fakeScopes { return newScopes(fence, ok) },
+			ops:    func(f *fakeOperations) { f.claimErr = runner.ErrInvalid },
+		},
+		{
+			name:   "a claim transaction that refuses the fence",
+			req:    claimRequest(nil, kind),
+			scopes: func() *fakeScopes { return newScopes(fence, ok) },
+			ops:    func(f *fakeOperations) { f.claimErr = namespace.ErrFenced },
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			ops, states := newOperations(), newStates(nil, nil)
+			if tc.ops != nil {
+				tc.ops(ops)
+			}
+
+			logger, buf := logBuffer()
+			c := newLoggedStateClaimerWith(t, ops, tc.scopes(), states, logger)
+
+			_, err := c.Claim(t.Context(), tc.req)
+
+			requirePreClaimRefusal(t, err, ops, states, buf)
+		})
+	}
+
+	t.Run("a scope store that fails is a failure and not a refusal", func(t *testing.T) {
+		t.Parallel()
+
+		ops, states := newOperations(), newStates(nil, nil)
+		scopes := newScopes(fence, ok)
+		scopes.scopeErr = errTestStore
+
+		c := newLoggedStateClaimerWith(t, ops, scopes, states, nil)
+
+		_, err := c.Claim(t.Context(), claimRequest(nil, kind))
+
+		requireScopeStoreFailure(t, err, ops, states)
+	})
+}
+
+// requirePreClaimRefusal checks the answer of a claim that the server refused
+// before any claim: the denial sentinel and no work, the runner in the log of
+// the refusal, and no claim, no release and no state move.
+func requirePreClaimRefusal(
+	t *testing.T, err error, ops *fakeOperations, states *fakeStates, buf *bytes.Buffer,
+) {
+	t.Helper()
+
+	if !errors.Is(err, runner.ErrSweepClaimDenied) || !errors.Is(err, durable.ErrNoWork) {
+		t.Fatalf("Claim = %v, want ErrSweepClaimDenied and ErrNoWork", err)
+	}
+
+	if !errors.Is(err, runner.ErrSweepClaimRefused) && !strings.Contains(buf.String(), "runner-1") {
+		t.Fatalf("log = %q, want the runner of the refused claim", buf.String())
+	}
+
+	if ops.claims != 0 || ops.released != 0 || states.claimed != 0 {
+		t.Fatalf("claims = %d, releases = %d, MarkClaimed = %d, want 0, 0 and 0",
+			ops.claims, ops.released, states.claimed)
+	}
+}
+
+// requireScopeStoreFailure checks the answer of a claim whose scope store
+// failed: the error of the store, no refusal sentinel, and no claim, no
+// release and no state move.
+func requireScopeStoreFailure(t *testing.T, err error, ops *fakeOperations, states *fakeStates) {
+	t.Helper()
+
+	if !errors.Is(err, errTestStore) {
+		t.Fatalf("Claim = %v, want the store error", err)
+	}
+
+	if errors.Is(err, runner.ErrSweepClaimDenied) || errors.Is(err, durable.ErrNoWork) ||
+		errors.Is(err, runner.ErrSweepClaimRefused) {
+		t.Fatalf("Claim = %v, want no refusal sentinel", err)
+	}
+
+	if ops.claims != 0 || ops.released != 0 || states.claimed != 0 {
+		t.Fatalf("claims = %d, releases = %d, MarkClaimed = %d, want 0, 0 and 0",
+			ops.claims, ops.released, states.claimed)
 	}
 }
 
@@ -807,6 +1059,14 @@ func TestSweepClaimerStoreRefusal(t *testing.T) {
 			_, err := c.Claim(t.Context(), claimRequest(nil, kind))
 			if !errors.Is(err, tc.claimErr) || errors.Is(err, durable.ErrNoWork) != tc.wantNoWork {
 				t.Fatalf("Claim = %v, want %v with ErrNoWork %t", err, tc.claimErr, tc.wantNoWork)
+			}
+
+			// A refusal of the claim transaction wraps ErrSweepClaimDenied, so
+			// the poll handler writes the record of the refusal. A store error
+			// wraps no sentinel.
+			if errors.Is(err, runner.ErrSweepClaimDenied) != tc.wantNoWork {
+				t.Fatalf("Claim = %v, ErrSweepClaimDenied = %t, want %t",
+					err, errors.Is(err, runner.ErrSweepClaimDenied), tc.wantNoWork)
 			}
 
 			requireNothingClaimed(t, err, ops, states, fence)

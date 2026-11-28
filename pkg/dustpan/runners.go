@@ -175,8 +175,16 @@ func newSweepClaimerSlot(cfg *settings, svc services) (sweepClaimerSlot, error) 
 		return sweepClaimerSlot{claimer: nil}, nil
 	}
 
-	states := newSweepStateStore(cfg.scanStore, cfg.now)
-	reports := newSweepReportStore(cfg.blobStore, svc.secrets, cfg.scanStore, cfg.durableStore, cfg.logger)
+	entries, err := auditStoreOf(cfg)
+	if err != nil {
+		return sweepClaimerSlot{claimer: nil}, err
+	}
+
+	denials := newSweepDenials(entries, cfg.now, cfg.logger)
+	states := newSweepStateStore(cfg.scanStore, cfg.now, denials)
+	reports := newSweepReportStore(
+		cfg.blobStore, svc.secrets, cfg.scanStore, cfg.durableStore, denials,
+	)
 	scopes := newSweepScopeReader(cfg.runners, svc.namespaces)
 
 	operations := sweepOperations{Store: cfg.durableStore, claims: cfg.runners}

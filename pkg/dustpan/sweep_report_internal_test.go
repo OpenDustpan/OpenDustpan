@@ -3,14 +3,15 @@ package dustpan
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
-	"log/slog"
 	"strings"
 	"testing"
 	"testing/iotest"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/unmanaged"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -63,11 +64,11 @@ func seedReportSweep(t *testing.T, f sweepFixture) reportSeed {
 
 	store := newSweepReportStore(
 		f.blobs, f.svc.secrets, f.store.UnmanagedScans(), f.store.DurableOperations(),
-		slog.New(slog.DiscardHandler),
+		fixtureDenials(f),
 	)
 
 	// The claimer moves the sweep to running before the report.
-	states := newSweepStateStore(f.store.UnmanagedScans(), f.clock.Now)
+	states := newSweepStateStore(f.store.UnmanagedScans(), f.clock.Now, fixtureDenials(f))
 	if err := states.MarkClaimed(t.Context(), scan.ID, op.Claim, fence); err != nil {
 		t.Fatalf("MarkClaimed: %v", err)
 	}
@@ -114,6 +115,10 @@ func runForeignScope(t *testing.T, f sweepFixture) {
 	if err == nil {
 		t.Fatal("StoreSweepReport with a foreign scope: nil error, want an error")
 	}
+
+	// A scope that the target does not name refuses the report and fails the
+	// sweep.
+	requireSweepFailed(t, f, seed)
 }
 
 func runMalformedLine(t *testing.T, f sweepFixture) {
@@ -127,6 +132,9 @@ func runMalformedLine(t *testing.T, f sweepFixture) {
 	if !errors.Is(err, runner.ErrInvalid) || !errors.Is(err, unmanaged.ErrInvalidReport) {
 		t.Fatalf("StoreSweepReport with a malformed line = %v, want runner.ErrInvalid and ErrInvalidReport", err)
 	}
+
+	// A malformed line refuses the report and fails the sweep.
+	requireSweepFailed(t, f, seed)
 }
 
 func runOversizedReport(t *testing.T, f sweepFixture) {
@@ -199,6 +207,8 @@ func requireLostClaim(t *testing.T, f sweepFixture, seed reportSeed) {
 	if n := reportBlobs(t, f, seed); n != 0 {
 		t.Fatalf("report blobs = %d after a lost claim, want 0", n)
 	}
+
+	requireDenial(t, f, seed.name, seed.claim.Owner, 1)
 }
 
 // unreadReport is a report body that fails the test when a caller reads it.
@@ -255,6 +265,9 @@ func runSecondUpload(t *testing.T, f sweepFixture) {
 	if n := reportBlobs(t, f, seed); n != 1 {
 		t.Fatalf("report blobs = %d after the second upload, want 1", n)
 	}
+
+	// The failed completion rolled back its own entry; the denial stays.
+	requireDenial(t, f, seed.name, seed.claim.Owner, 1)
 
 	blobKey, err := blob.ParseKey(key)
 	if err != nil {
@@ -316,6 +329,63 @@ func TestStagedKeyIsUniquePerCall(t *testing.T) {
 	}
 }
 
+// TestStagedKeyRefusesABadKey proves that stagedKey refuses a sweep ID or a
+// namespace that makes a key that is not a blob key, with no help from write,
+// the blob store or CompleteScan.
+func TestStagedKeyRefusesABadKey(t *testing.T) {
+	t.Parallel()
+
+	claim := durable.Claim{Operation: "op-1", Owner: "runner-1", Token: 7, ExpiresAt: time.Time{}}
+
+	cases := []struct {
+		name  string
+		ns    namespace.Name
+		sweep string
+	}{
+		{"a sweep ID with a parent element", "acme", ".."},
+		{"a sweep ID with a path element", "acme", "../escape"},
+		{"an empty sweep ID", "acme", ""},
+		{"a namespace with a parent element", "..", "scn-1"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			key, err := stagedKey(tc.ns, tc.sweep, claim)
+			if !errors.Is(err, runner.ErrInvalid) {
+				t.Fatalf("stagedKey(%q, %q) = %q, %v, want runner.ErrInvalid", tc.ns, tc.sweep, key, err)
+			}
+
+			if key != "" {
+				t.Fatalf("stagedKey(%q, %q) key = %q, want no key", tc.ns, tc.sweep, key)
+			}
+		})
+	}
+}
+
+// runWriteBadKey proves that write refuses a key that is not a blob key before
+// it reads the report or stores a blob, with no help from stagedKey or the blob
+// store.
+func runWriteBadKey(t *testing.T, f sweepFixture) {
+	t.Helper()
+
+	seed := seedReportSweep(t, f)
+
+	// The body fails the test when write reads it: a bad key stores no byte.
+	_, err := seed.store.write(t.Context(), reportInput{
+		key: "../escape", fence: seed.fence, claim: seed.claim,
+		reader: unreadReport{t: t}, target: reportTarget(),
+	})
+	if !errors.Is(err, runner.ErrInvalid) {
+		t.Fatalf("write with the key ../escape = %v, want runner.ErrInvalid", err)
+	}
+
+	if n := reportBlobs(t, f, seed); n != 0 {
+		t.Fatalf("report blobs = %d after a bad key, want 0", n)
+	}
+}
+
 // reportRecord is a valid record line of the aws target, with its newline.
 const reportRecord = `{"provider":"aws","id":"arn:aws:s3:::bucket","type":"AWS::S3::Bucket","name":"bucket"}` + "\n"
 
@@ -326,6 +396,30 @@ func reportTarget() unmanaged.Target {
 		Scopes:  []unmanaged.TargetScope{{Provider: "aws", Scope: "111111111111", Regions: nil}},
 		Command: []string{"inventory-sweep"}, Every: 24 * time.Hour, Timeout: 0, Enabled: true,
 	}
+}
+
+// recordWithTags returns one valid record line whose tags hold n entries.
+func recordWithTags(n int) string {
+	tags := make([]string, 0, n)
+
+	for i := range n {
+		tags = append(tags, fmt.Sprintf(`"tag-%03d":"value-%03d"`, i, i))
+	}
+
+	return `{"provider":"aws","id":"arn:aws:s3:::bucket","type":"AWS::S3::Bucket","name":"bucket",` +
+		`"tags":{` + strings.Join(tags, ",") + `}}` + "\n"
+}
+
+// headerWithScopes returns a valid header line whose scopes hold n scopes of
+// the aws provider.
+func headerWithScopes(n int) string {
+	scopes := make([]string, 0, n)
+
+	for i := range n {
+		scopes = append(scopes, fmt.Sprintf(`{"provider":"aws","scope":"%012d","complete":true}`, i))
+	}
+
+	return `{"format":"opendustpan-sweep-report","version":1,"scopes":[` + strings.Join(scopes, ",") + `]}` + "\n"
 }
 
 // TestSweepReportReader is the hostile table of the checking reader of a
@@ -352,6 +446,22 @@ func TestSweepReportReader(t *testing.T) {
 		{"a report above the byte bound", header + reportRecord, int64(len(header)), 10, runner.ErrReportTooLarge},
 		{"a report above the record bound", header + reportRecord + reportRecord, 1 << 20, 1, runner.ErrReportTooLarge},
 		{"a line above the line bound", long, 1 << 30, 10, runner.ErrReportTooLarge},
+		{
+			// One tag more than the cap refuses the record, and the reader
+			// gives no byte of it.
+			name: "a record above the tag cap", body: header + recordWithTags(unmanaged.MaxTags+1),
+			maxBytes: 1 << 20, maxRecords: 10, want: unmanaged.ErrInvalidReport,
+		},
+		{
+			name: "a record at the tag cap", body: header + recordWithTags(unmanaged.MaxTags),
+			maxBytes: 1 << 20, maxRecords: 10, want: nil,
+		},
+		{
+			// One scope more than the cap refuses the header, and the reader
+			// gives no byte of it.
+			name: "a header above the scope cap", body: headerWithScopes(unmanaged.MaxReportScopes + 1),
+			maxBytes: 1 << 20, maxRecords: 10, want: unmanaged.ErrInvalidReport,
+		},
 	}
 
 	for _, tc := range cases {
@@ -498,9 +608,9 @@ func reportBlobs(t *testing.T, f sweepFixture, seed reportSeed) int {
 	return len(page.Objects)
 }
 
-// requireRefusedReport fails the test when the report body is not refused with
-// unmanaged.ErrInvalidReport, when a report blob remains, or when the sweep
-// left the status running.
+// requireRefusedReport fails the test when the report body is not refused, when
+// a report blob remains, when the sweep did not fail, or when the fail of the
+// sweep wrote no audit entry for the runner.
 func requireRefusedReport(t *testing.T, f sweepFixture, seed reportSeed, body io.Reader) {
 	t.Helper()
 
@@ -508,6 +618,16 @@ func requireRefusedReport(t *testing.T, f sweepFixture, seed reportSeed, body io
 	if err == nil {
 		t.Fatal("StoreSweepReport: nil error, want a refusal")
 	}
+
+	requireSweepFailed(t, f, seed)
+}
+
+// requireSweepFailed fails the test when the sweep of the seed did not fail,
+// when a report blob remains, or when the audit log holds not exactly one
+// report entry of the runner with the outcome of a failure. A refused report
+// fails the sweep, so its claim does not stay open.
+func requireSweepFailed(t *testing.T, f sweepFixture, seed reportSeed) {
+	t.Helper()
 
 	if n := reportBlobs(t, f, seed); n != 0 {
 		t.Fatalf("report blobs = %d after a refusal, want 0", n)
@@ -518,8 +638,32 @@ func requireRefusedReport(t *testing.T, f sweepFixture, seed reportSeed, body io
 		t.Fatalf("scan: %v", err)
 	}
 
-	if scan.Status != unmanaged.ScanRunning {
-		t.Fatalf("status = %q after a refusal, want running", scan.Status)
+	if scan.Status != unmanaged.ScanFailed {
+		t.Fatalf("status = %q after a refusal, want failed", scan.Status)
+	}
+
+	listing, err := f.store.List(t.Context(), seed.name, audit.Page{Size: 100, Before: 0})
+	if err != nil {
+		t.Fatalf("audit entries: %v", err)
+	}
+
+	found := 0
+
+	for i := range listing.Entries {
+		e := &listing.Entries[i]
+		if e.Action != "runner.sweep.report" {
+			continue
+		}
+
+		found++
+
+		if e.Outcome != audit.OutcomeFailure || e.Subject != seed.claim.Owner || e.Reason == "" {
+			t.Fatalf("fail entry = %+v, want the runner as the subject, the failure outcome and a reason", *e)
+		}
+	}
+
+	if found != 1 {
+		t.Fatalf("sweep report entries = %d after a refusal, want 1 in %+v", found, listing.Entries)
 	}
 }
 
@@ -527,12 +671,14 @@ func runNoHeader(t *testing.T, f sweepFixture) {
 	t.Helper()
 
 	seed := seedReportSweep(t, f)
-	requireRefusedReport(t, f, seed, strings.NewReader(""))
 
 	err := seed.store.StoreSweepReport(t.Context(), seed.claim, seed.fence, strings.NewReader(""))
 	if !errors.Is(err, unmanaged.ErrInvalidReport) {
 		t.Fatalf("StoreSweepReport with no header = %v, want ErrInvalidReport", err)
 	}
+
+	// A report with no header refuses the report and fails the sweep.
+	requireSweepFailed(t, f, seed)
 }
 
 func runBlankFirstLine(t *testing.T, f sweepFixture) {
@@ -576,10 +722,41 @@ func runShortBlobStore(t *testing.T, f sweepFixture) {
 	seed := seedReportSweep(t, f)
 	seed.store = newSweepReportStore(
 		shortBlobs{Store: f.blobs}, f.svc.secrets, f.store.UnmanagedScans(), f.store.DurableOperations(),
-		slog.New(slog.DiscardHandler),
+		fixtureDenials(f),
 	)
 
 	requireRefusedReport(t, f, seed, strings.NewReader(reportBody()))
+}
+
+// errPutFailed is the error of a blob store that refuses each write.
+var errPutFailed = errors.New("blob store refused the write")
+
+// failBlobs is a blob store whose Put fails before it stores a byte.
+type failBlobs struct {
+	blob.Store
+}
+
+func (f failBlobs) Put(context.Context, blob.Key, io.Reader) error {
+	return errPutFailed
+}
+
+// runFailingBlobStore proves that a blob store whose write fails refuses the
+// report, leaves no blob and fails the sweep under the live claim.
+func runFailingBlobStore(t *testing.T, f sweepFixture) {
+	t.Helper()
+
+	seed := seedReportSweep(t, f)
+	seed.store = newSweepReportStore(
+		failBlobs{Store: f.blobs}, f.svc.secrets, f.store.UnmanagedScans(), f.store.DurableOperations(),
+		fixtureDenials(f),
+	)
+
+	err := seed.store.StoreSweepReport(t.Context(), seed.claim, seed.fence, strings.NewReader(reportBody()))
+	if !errors.Is(err, errPutFailed) || !strings.Contains(err.Error(), "write the sweep report blob") {
+		t.Fatalf("StoreSweepReport with a failing blob store = %v, want the write error of the blob", err)
+	}
+
+	requireSweepFailed(t, f, seed)
 }
 
 func runStoredReportBlob(t *testing.T, f sweepFixture) {
@@ -685,11 +862,13 @@ func TestSweepReport(t *testing.T) {
 		{"a report of another operation is refused and writes no blob", runLostClaimOperation},
 		{"a second upload under one claim keeps the first blob", runSecondUpload},
 		{"a report under a stale fence leaves no blob", runStaleFence},
+		{"a write with a key that is not a blob key is refused", runWriteBadKey},
 		{"a report with no header is refused", runNoHeader},
 		{"a report with a blank first line is refused", runBlankFirstLine},
 		{"a malformed line after a record leaves no blob", runLateMalformedLine},
 		{"a cut stream leaves no blob", runCutStream},
 		{"a blob store that stops early leaves no blob", runShortBlobStore},
+		{"a blob store that refuses the write leaves no blob", runFailingBlobStore},
 		{"a valid report leaves one blob", runStoredReportBlob},
 		{"a valid report is stored encrypted", runStoredReportEncrypted},
 	}
