@@ -108,6 +108,11 @@ func RunMFARestore(t *testing.T, newStore MFARestoreFactory) {
 				"writes no ended-lock entry",
 			test: testRestoreKeepsLockOfFactorInBackup,
 		},
+		{
+			name: "a restore that replaces access keeps the lock of a factor that replaced the restored factor of " +
+				"its person, and writes no ended-lock entry",
+			test: testRestoreKeepsLockOfLaterFactor,
+		},
 	}
 
 	for _, c := range cases {
@@ -121,6 +126,8 @@ func RunMFARestore(t *testing.T, newStore MFARestoreFactory) {
 const (
 	mfaPerson = "prn-mfa-restore"
 	mfaFactor = "tot-mfa-restore"
+	// mfaLaterFactor is the factor that replaces mfaFactor after the backup.
+	mfaLaterFactor = "tot-mfa-restore-later"
 	// mfaCodes is the count of the recovery codes of a person.
 	mfaCodes = mfa.RecoveryCodeCount
 	// mfaUsedStep is the time step that the lock test uses before the restore.
@@ -174,6 +181,9 @@ type mfaCase struct {
 	s   MFARestoreStore
 	t   *testing.T
 	now time.Time
+	// factorID is the ID of the factor that the helpers enroll, confirm and
+	// use.
+	factorID string
 	// attempted is the count of the attempts that the case sent.
 	attempted int
 }
@@ -181,7 +191,7 @@ type mfaCase struct {
 func newMFACase(t *testing.T, s MFARestoreStore) *mfaCase {
 	t.Helper()
 
-	return &mfaCase{s: s, t: t, now: mfaNow(), attempted: 0}
+	return &mfaCase{s: s, t: t, now: mfaNow(), factorID: mfaFactor, attempted: 0}
 }
 
 // person makes the person of the case.
@@ -239,7 +249,7 @@ func (c *mfaCase) enroll() {
 	c.t.Helper()
 
 	f := stepup.TOTP{
-		ID:           mfaFactor,
+		ID:           c.factorID,
 		PersonID:     mfaPerson,
 		Sealed:       []byte("sealed-mfa-restore"),
 		Pending:      true,
@@ -253,7 +263,7 @@ func (c *mfaCase) enroll() {
 		SignInLockedUntil: time.Time{},
 	}
 
-	if err := c.s.EnrollTOTP(c.t.Context(), f, mfaEntry(c.now, "person:enroll-totp", "totp:"+mfaFactor)); err != nil {
+	if err := c.s.EnrollTOTP(c.t.Context(), f, mfaEntry(c.now, "person:enroll-totp", "totp:"+c.factorID)); err != nil {
 		c.t.Fatalf("enroll the factor: %v", err)
 	}
 }
@@ -262,8 +272,8 @@ func (c *mfaCase) enroll() {
 func (c *mfaCase) confirm() {
 	c.t.Helper()
 
-	confirm := mfaEntry(c.now, "person:confirm-totp", "totp:"+mfaFactor)
-	if err := c.s.ConfirmTOTP(c.t.Context(), mfaPerson, mfaFactor, c.now, confirm); err != nil {
+	confirm := mfaEntry(c.now, "person:confirm-totp", "totp:"+c.factorID)
+	if err := c.s.ConfirmTOTP(c.t.Context(), mfaPerson, c.factorID, c.now, confirm); err != nil {
 		c.t.Fatalf("confirm the factor: %v", err)
 	}
 }
@@ -272,8 +282,8 @@ func (c *mfaCase) confirm() {
 func (c *mfaCase) attempt() stepup.Attempt {
 	c.t.Helper()
 
-	attempt := mfaEntry(c.now, "person:totp-attempt", "totp:"+mfaFactor)
-	lockout := mfaEntry(c.now, "person:totp-lockout", "totp:"+mfaFactor)
+	attempt := mfaEntry(c.now, "person:totp-attempt", "totp:"+c.factorID)
+	lockout := mfaEntry(c.now, "person:totp-lockout", "totp:"+c.factorID)
 
 	a, err := c.s.BeginTOTPAttempt(c.t.Context(), mfaPerson, c.now, attempt, lockout)
 	if err != nil {
@@ -289,9 +299,9 @@ func (c *mfaCase) attempt() stepup.Attempt {
 func (c *mfaCase) signIn(step int64, at time.Time) error {
 	c.t.Helper()
 
-	st := stepup.SignInStep{At: at, PersonID: mfaPerson, TOTPID: mfaFactor, Step: step}
+	st := stepup.SignInStep{At: at, PersonID: mfaPerson, TOTPID: c.factorID, Step: step}
 
-	return c.s.AcceptSignInStep(c.t.Context(), st, mfaEntry(at, "person:totp-sign-in-refused", "totp:"+mfaFactor))
+	return c.s.AcceptSignInStep(c.t.Context(), st, mfaEntry(at, "person:totp-sign-in-refused", "totp:"+c.factorID))
 }
 
 // lockSignIn sends the failed sign-in checks that lock the sign-in of the
@@ -299,10 +309,10 @@ func (c *mfaCase) signIn(step int64, at time.Time) error {
 func (c *mfaCase) lockSignIn() {
 	c.t.Helper()
 
-	lockout := mfaEntry(c.now, "person:totp-sign-in-lockout", "totp:"+mfaFactor)
-	refusal := mfaEntry(c.now, "person:totp-sign-in-refused", "totp:"+mfaFactor)
+	lockout := mfaEntry(c.now, "person:totp-sign-in-lockout", "totp:"+c.factorID)
+	refusal := mfaEntry(c.now, "person:totp-sign-in-refused", "totp:"+c.factorID)
 
-	failure := stepup.SignInFailure{At: c.now, PersonID: mfaPerson, TOTPID: mfaFactor}
+	failure := stepup.SignInFailure{At: c.now, PersonID: mfaPerson, TOTPID: c.factorID}
 
 	for range stepup.TOTPSignInMaxFailures {
 		if err := c.s.FailSignInStep(c.t.Context(), failure, lockout, refusal); err != nil {
@@ -606,8 +616,8 @@ func (c *mfaCase) wantStricter(live stepup.TOTP) {
 func (c *mfaCase) wantLockedAndUsed() {
 	c.t.Helper()
 
-	attempt := mfaEntry(c.now, "person:totp-attempt", "totp:"+mfaFactor)
-	lockout := mfaEntry(c.now, "person:totp-lockout", "totp:"+mfaFactor)
+	attempt := mfaEntry(c.now, "person:totp-attempt", "totp:"+c.factorID)
+	lockout := mfaEntry(c.now, "person:totp-lockout", "totp:"+c.factorID)
 
 	_, err := c.s.BeginTOTPAttempt(c.t.Context(), mfaPerson, c.now, attempt, lockout)
 	if !errors.Is(err, stepup.ErrLocked) {
@@ -749,5 +759,37 @@ func testRestoreKeepsLockOfFactorInBackup(t *testing.T, s MFARestoreStore) {
 
 	if entries := c.entriesOf(backup.ActionEndedTOTPLocks); len(entries) != 0 {
 		t.Fatalf("entries of the ended locks = %+v, want none for a factor that the restored data holds", entries)
+	}
+}
+
+func testRestoreKeepsLockOfLaterFactor(t *testing.T, s MFARestoreStore) {
+	t.Helper()
+
+	c := newMFACase(t, s)
+	c.person()
+	c.factor()
+
+	// The older backup holds the first factor of the person.
+	older := c.export()
+
+	// After the backup, a second factor of the person replaces the first one,
+	// and the step-up and the sign-in lock the second factor.
+	c.factorID = mfaLaterFactor
+	c.factor()
+
+	locked := c.lockLive()
+
+	c.restore(older)
+
+	// The restored data holds the first factor of the person. The lock of the
+	// second factor goes to it, so the lock holds and no lock ended.
+	c.factorID = mfaFactor
+
+	c.wantStricter(locked)
+	c.wantLockedAndUsed()
+
+	if entries := c.entriesOf(backup.ActionEndedTOTPLocks); len(entries) != 0 {
+		t.Fatalf("entries of the ended locks = %+v, want none for a person whose restored data holds a factor",
+			entries)
 	}
 }

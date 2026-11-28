@@ -348,6 +348,9 @@ func TestMFAAdapterRefusesHostileInput(t *testing.T) {
 		"a preset step":           func(f *stepup.TOTP) { f.LastStep = 1 << 40 },
 		"a preset disable":        func(f *stepup.TOTP) { f.Disabled = true },
 		"a preset lock":           func(f *stepup.TOTP) { f.LockedUntil = now.Add(time.Hour) },
+		"a preset failure count":  func(f *stepup.TOTP) { f.Failures = 1 },
+		"a preset sign-in count":  func(f *stepup.TOTP) { f.SignInFailures = 1 },
+		"a preset sign-in lock":   func(f *stepup.TOTP) { f.SignInLockedUntil = now.Add(time.Hour) },
 	}
 
 	for name, change := range hostile {

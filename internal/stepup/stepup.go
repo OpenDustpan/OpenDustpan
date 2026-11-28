@@ -776,18 +776,18 @@ type TOTPStore interface {
 	//
 	//  1. ErrNotFound when the factor s.TOTPID is not the active factor.
 	//  2. ErrDisabled when the factor is disabled (also for a higher step).
-	//     The last step stays. It appends refusal, in a committed
-	//     transaction, as the record of the denial, and changes nothing else.
+	//     The last step stays.
 	//  3. ErrLocked while the sign-in lock holds at s.At, also for a good
-	//     code. It appends refusal, in a committed transaction, as the record
-	//     of the denial, and changes nothing else.
+	//     code.
 	//  4. ErrUsed for a step that is not higher than the stored step.
 	//
+	// For each of these refusals it appends refusal, in a committed
+	// transaction, as the record of the denial, and changes nothing else.
 	// For a higher step, it sets the last step to s.Step and the sign-in
 	// failure count to 0. It touches no step-up counter: it takes no attempt,
 	// and it does not change the failures, the lock or the disable. Of two
-	// calls at the same time with one step, one wins. It appends no entry
-	// except for the refusals of steps 2 and 3.
+	// calls at the same time with one step, one wins. A success appends no
+	// entry.
 	AcceptSignInStep(ctx context.Context, s SignInStep, refusal audit.Entry) error
 	// FailSignInStep counts one failed TOTP check f at the sign-in on the
 	// active factor f.TOTPID of f.PersonID, across all pending sign-ins, in one
@@ -796,7 +796,8 @@ type TOTPStore interface {
 	// lockout. It returns ErrNotFound when f.TOTPID is not the active factor,
 	// and ErrLocked while the sign-in lock holds at f.At: then it counts
 	// nothing and appends refusal, in a committed transaction, as the record
-	// of the denial. It appends no other entry. It touches no step-up counter.
+	// of the denial. It appends no other entry: the calling service appends
+	// the denial entry of the wrong code. It touches no step-up counter.
 	FailSignInStep(ctx context.Context, f SignInFailure, lockout, refusal audit.Entry) error
 	// ResetTOTP deletes the active and the pending factor and appends e, in
 	// one transaction. The store keeps no step-up credential yet, so it

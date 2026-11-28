@@ -38,6 +38,15 @@ const (
 	// signInFailRefusesSilently appends no entry for a failed check that the
 	// sign-in lock refuses.
 	signInFailRefusesSilently
+	// signInUsedSilently appends no entry for a sign-in step that is not
+	// higher than the last step.
+	signInUsedSilently
+	// signInNotFoundSilently appends no entry for a sign-in step of a factor
+	// that is not active.
+	signInNotFoundSilently
+	// signInFailNotFoundSilently appends no entry for a failed check of a
+	// factor that is not active.
+	signInFailNotFoundSilently
 	// signInKeepsCount keeps the sign-in count after a good step.
 	signInKeepsCount
 	// signInSharesStepUp counts a failed sign-in check on the step-up count too.
@@ -279,6 +288,10 @@ func (s *fakeStore) AcceptSignInStep(ctx context.Context, st stepup.SignInStep, 
 
 	f, ok := s.active(st.PersonID)
 	if !ok || f.ID != st.TOTPID {
+		if !s.faults[signInNotFoundSilently] {
+			s.log = append(s.log, refusal)
+		}
+
 		return stepup.ErrNotFound
 	}
 
@@ -289,6 +302,10 @@ func (s *fakeStore) AcceptSignInStep(ctx context.Context, st stepup.SignInStep, 
 	if st.Step <= f.LastStep {
 		if s.faults[signInCountsFailure] {
 			f.Failures++
+		}
+
+		if !s.faults[signInUsedSilently] {
+			s.log = append(s.log, refusal)
 		}
 
 		return stepup.ErrUsed
@@ -313,6 +330,10 @@ func (s *fakeStore) FailSignInStep(_ context.Context, sf stepup.SignInFailure, l
 
 	f, ok := s.active(sf.PersonID)
 	if !ok || f.ID != sf.TOTPID {
+		if !s.faults[signInFailNotFoundSilently] {
+			s.log = append(s.log, refusal)
+		}
+
 		return stepup.ErrNotFound
 	}
 
@@ -398,15 +419,19 @@ func (s *fakeStore) staleDisable(f *stepup.TOTP, a stepup.Attempt) bool {
 }
 
 // active returns the active factor of the person and true, or false when the
-// person has no active factor. The caller holds the lock.
+// person has no active factor. The caller holds the lock. A fault can leave
+// two active factors, so it returns the one with the lowest ID: the order of
+// a map changes from run to run, and a case must fail on each run.
 func (s *fakeStore) active(personID string) (*stepup.TOTP, bool) {
+	var found *stepup.TOTP
+
 	for _, f := range s.factors {
-		if f != nil && f.PersonID == personID && !f.Pending {
-			return f, true
+		if f != nil && f.PersonID == personID && !f.Pending && (found == nil || f.ID < found.ID) {
+			found = f
 		}
 	}
 
-	return nil, false
+	return found, found != nil
 }
 
 // deleteFactor deletes the factor id and its reservations. The caller holds

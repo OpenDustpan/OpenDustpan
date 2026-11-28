@@ -68,8 +68,25 @@ func TestTOTPCasesHaveTeeth(t *testing.T) {
 		},
 		{
 			"a sign-in step that accepts a disabled factor",
-			"AcceptSignInStep: a disabled factor fails with ErrDisabled and keeps the last step",
+			"AcceptSignInStep: a factor that the step-up failures disabled refuses the step with ErrDisabled and " +
+				"appends one refusal entry",
 			signInIgnoresDisable,
+		},
+		{
+			"a used sign-in step with no entry",
+			"AcceptSignInStep: an equal or lower step fails with ErrUsed and appends one refusal entry",
+			signInUsedSilently,
+		},
+		{
+			"a sign-in step of a factor that is not active with no entry",
+			"AcceptSignInStep: a factor that is not active fails with ErrNotFound and appends one refusal entry",
+			signInNotFoundSilently,
+		},
+		{
+			"a failed check of a factor that is not active with no entry",
+			"AcceptSignInStep: a failed check on a factor that is not active fails with ErrNotFound and appends " +
+				"one refusal entry",
+			signInFailNotFoundSilently,
 		},
 		{
 			"a sign-in step with a check and a store apart",

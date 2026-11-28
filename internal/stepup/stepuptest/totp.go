@@ -53,11 +53,15 @@ const (
 	nameReset   = "a reset deletes the active and the pending factor and appends one entry"
 
 	nameSignInHigher   = "AcceptSignInStep: a higher step passes and sets the last step"
-	nameSignInEqual    = "AcceptSignInStep: an equal or lower step fails with ErrUsed and keeps the last step"
-	nameSignInInactive = "AcceptSignInStep: a factor that is not active fails with ErrNotFound"
+	nameSignInEqual    = "AcceptSignInStep: an equal or lower step fails with ErrUsed and appends one refusal entry"
+	nameSignInInactive = "AcceptSignInStep: a factor that is not active fails with ErrNotFound and appends one " +
+		"refusal entry"
+	nameSignInFailInactive = "AcceptSignInStep: a failed check on a factor that is not active fails with ErrNotFound " +
+		"and appends one refusal entry"
 	nameSignInCounters = "AcceptSignInStep: the failure count, the lock and the disable stay as they were"
-	nameSignInDisabled = "AcceptSignInStep: a disabled factor fails with ErrDisabled and keeps the last step"
-	nameSignInRace     = "AcceptSignInStep: two calls at the same time with one step: one wins"
+	nameSignInDisabled = "AcceptSignInStep: a factor that the step-up failures disabled refuses the step with " +
+		"ErrDisabled and appends one refusal entry"
+	nameSignInRace = "AcceptSignInStep: two calls at the same time with one step: one wins"
 
 	nameSignInLocks = "AcceptSignInStep: the fifth failed check across five pending sign-ins locks the sign-in of " +
 		"the factor and appends one entry"
@@ -199,8 +203,8 @@ func totpAttemptCases() []totpCase {
 		{name: nameSignInHigher, check: checkSignInHigher},
 		{name: nameSignInEqual, check: checkSignInEqual},
 		{name: nameSignInInactive, check: checkSignInInactive},
+		{name: nameSignInFailInactive, check: checkSignInFailInactive},
 		{name: nameSignInCounters, check: checkSignInCounters},
-		{name: nameSignInDisabled, check: checkSignInDisabled},
 		{name: nameSignInRace, check: checkSignInRace},
 		{name: nameSignInLocks, check: checkSignInLocks},
 		{name: nameSignInLocked, check: checkSignInLocked},
@@ -208,6 +212,7 @@ func totpAttemptCases() []totpCase {
 		{name: nameSignInLockEnds, check: checkSignInLockEnds},
 		{name: nameSignInReset, check: checkSignInReset},
 		{name: nameSignInApart, check: checkSignInApart},
+		{name: nameSignInDisabled, check: checkSignInDisabled},
 		{name: nameSignInEntries, check: checkSignInEntries},
 	}
 }
@@ -1213,8 +1218,11 @@ func checkSignInEqual(e *totpEnv) {
 	e.active(totpPerson, totpFactor)
 	e.wantNoErr("step 5", e.signIn(totpFactor, totpFirst))
 
-	for _, step := range []int64{totpFirst, totpEarlier} {
+	e.wantCount(actionSignInRefusal, 0)
+
+	for i, step := range []int64{totpFirst, totpEarlier} {
 		e.want(fmt.Sprintf("step %d", step), e.signIn(totpFactor, step), stepup.ErrUsed)
+		e.wantCount(actionSignInRefusal, i+1)
 	}
 
 	e.checkLastStep(totpFirst)
@@ -1223,17 +1231,45 @@ func checkSignInEqual(e *totpEnv) {
 func checkSignInInactive(e *totpEnv) {
 	e.enroll(totpPerson, totpFactor)
 	e.want("a pending factor", e.signIn(totpFactor, totpFirst), stepup.ErrNotFound)
+	e.wantCount(actionSignInRefusal, 1)
 
 	e.confirm(totpPerson, totpFactor)
 
 	e.want("an ID that is not the active factor", e.signIn(totpNext, totpSecond), stepup.ErrNotFound)
+	e.wantCount(actionSignInRefusal, totpPair)
 
 	at := totpNow()
 	other := stepup.SignInStep{At: at, PersonID: totpOther, TOTPID: totpFactor, Step: totpSecond}
 	err := e.s.AcceptSignInStep(e.ctx(), other, e.entry(at, actionSignInRefusal, totpFactor))
 	e.want("a person with no factor", err, stepup.ErrNotFound)
+	e.wantCount(actionSignInRefusal, totpFew)
 
 	e.checkLastStep(0)
+}
+
+func checkSignInFailInactive(e *totpEnv) {
+	e.enroll(totpPerson, totpFactor)
+
+	at := totpNow()
+	e.want("a failed check on a pending factor", e.failSignIn(at), stepup.ErrNotFound)
+	e.wantCount(actionSignInRefusal, 1)
+
+	e.confirm(totpPerson, totpFactor)
+
+	next := stepup.SignInFailure{At: at, PersonID: totpPerson, TOTPID: totpNext}
+	err := e.s.FailSignInStep(e.ctx(), next, e.entry(at, actionSignInLockout, totpNext),
+		e.entry(at, actionSignInRefusal, totpNext))
+	e.want("a failed check on an ID that is not the active factor", err, stepup.ErrNotFound)
+	e.wantCount(actionSignInRefusal, totpPair)
+
+	other := stepup.SignInFailure{At: at, PersonID: totpOther, TOTPID: totpFactor}
+	err = e.s.FailSignInStep(e.ctx(), other, e.entry(at, actionSignInLockout, totpFactor),
+		e.entry(at, actionSignInRefusal, totpFactor))
+	e.want("a failed check of a person with no factor", err, stepup.ErrNotFound)
+	e.wantCount(actionSignInRefusal, totpFew)
+
+	e.wantSignIn("after the refused checks", 0, time.Time{})
+	e.wantCount(actionSignInLockout, 0)
 }
 
 func checkSignInCounters(e *totpEnv) {
@@ -1251,8 +1287,9 @@ func checkSignInCounters(e *totpEnv) {
 	e.stepKeepsCounters(totpSecond, stepup.ErrDisabled)
 	e.stepKeepsCounters(totpThirdStep, stepup.ErrDisabled)
 
-	// Each refusal of the disabled factor has its own entry.
-	e.wantCount(actionSignInRefusal, totpPair)
+	// Each refusal has its own entry: the used step and the two steps of the
+	// disabled factor.
+	e.wantCount(actionSignInRefusal, totpFew)
 }
 
 func checkSignInDisabled(e *totpEnv) {

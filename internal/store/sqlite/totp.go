@@ -511,9 +511,9 @@ func sameReservation(row db.MfaTotpAttempt, a stepup.Attempt) bool {
 }
 
 // AcceptSignInStep implements stepup.TOTPStore. It takes no reservation and
-// changes no step-up failure count, lock or disable. A step that the sign-in
-// lock or the disable refuses commits the refusal entry, and then returns
-// stepup.ErrLocked or stepup.ErrDisabled.
+// changes no step-up failure count, lock or disable. A step that it refuses
+// (stepup.ErrNotFound, stepup.ErrDisabled, stepup.ErrLocked or
+// stepup.ErrUsed) commits the refusal entry, and then returns the refusal.
 func (s *Store) AcceptSignInStep(ctx context.Context, st stepup.SignInStep, refusal audit.Entry) error {
 	if err := checkTOTPRef(st.PersonID, st.TOTPID); err != nil {
 		return err
@@ -547,7 +547,7 @@ func (s *Store) AcceptSignInStep(ctx context.Context, st stepup.SignInStep, refu
 		}
 
 		refused := signInRefusal(ctx, q, st)
-		if !refusedAttempt(refused) {
+		if !refusedSignIn(refused) {
 			return refused
 		}
 
@@ -564,6 +564,14 @@ func (s *Store) AcceptSignInStep(ctx context.Context, st stepup.SignInStep, refu
 	}
 
 	return refusedErr
+}
+
+// refusedSignIn reports whether err is a refusal of a sign-in step or of a
+// failed sign-in check that the store records with a refusal entry. Each
+// other error rolls the transaction back.
+func refusedSignIn(err error) bool {
+	return errors.Is(err, stepup.ErrNotFound) || errors.Is(err, stepup.ErrDisabled) ||
+		errors.Is(err, stepup.ErrLocked) || errors.Is(err, stepup.ErrUsed)
 }
 
 // signInRefusal returns the error of a sign-in step that changed no row, in
@@ -609,12 +617,15 @@ func (s *Store) FailSignInStep(ctx context.Context, f stepup.SignInFailure, lock
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	locked := false
+	var refusedErr error
 
 	err := s.inTx(ctx, func(q *db.Queries) error {
-		var err error
+		err := countSignInFailure(ctx, q, f, lockout, refusal)
+		if refused, ok := errors.AsType[signInRefusalError](err); ok {
+			refusedErr = refused.refusal
 
-		locked, err = countSignInFailure(ctx, q, f, lockout, refusal)
+			return nil
+		}
 
 		return err
 	})
@@ -622,20 +633,27 @@ func (s *Store) FailSignInStep(ctx context.Context, f stepup.SignInFailure, lock
 		return err
 	}
 
-	if locked {
-		return stepup.ErrLocked
-	}
-
-	return nil
+	return refusedErr
 }
 
+// signInRefusalError is a refusal of a failed sign-in check whose refusal
+// entry is appended. The transaction commits for it, so that the record of
+// the denial stays, and FailSignInStep returns the refusal after the commit.
+type signInRefusalError struct {
+	refusal error
+}
+
+func (e signInRefusalError) Error() string { return e.refusal.Error() }
+
+func (e signInRefusalError) Unwrap() error { return e.refusal }
+
 // countSignInFailure counts the failed check f, and sets the sign-in lock and
-// appends lockout at the limit. When the sign-in lock refuses f, it appends
-// refusal and returns true with a nil error, so that the transaction commits
-// the record of the denial. Each error rolls the transaction back.
+// appends lockout at the limit. When the store refuses f (stepup.ErrLocked or
+// stepup.ErrNotFound), it appends refusal and returns a signInRefusalError.
+// Each other error rolls the transaction back.
 func countSignInFailure(
 	ctx context.Context, q *db.Queries, f stepup.SignInFailure, lockout, refusal audit.Entry,
-) (bool, error) {
+) error {
 	count, err := q.CountTOTPSignInFailure(ctx, db.CountTOTPSignInFailureParams{
 		ID:          f.TOTPID,
 		PersonID:    f.PersonID,
@@ -647,11 +665,11 @@ func countSignInFailure(
 	}
 
 	if err != nil {
-		return false, fmt.Errorf("count the sign-in failure: %w", err)
+		return fmt.Errorf("count the sign-in failure: %w", err)
 	}
 
 	if count != stepup.TOTPSignInMaxFailures {
-		return false, nil
+		return nil
 	}
 
 	_, err = q.SetTOTPSignInLock(ctx, db.SetTOTPSignInLockParams{
@@ -660,30 +678,31 @@ func countSignInFailure(
 		PersonID:            f.PersonID,
 	})
 	if err != nil {
-		return false, fmt.Errorf("set the sign-in lock: %w", err)
+		return fmt.Errorf("set the sign-in lock: %w", err)
 	}
 
 	if _, appendErr := appendAuditEntry(ctx, q, lockout); appendErr != nil {
-		return false, fmt.Errorf("append the lockout entry: %w", appendErr)
+		return fmt.Errorf("append the lockout entry: %w", appendErr)
 	}
 
-	return false, nil
+	return nil
 }
 
 // refuseSignInCheck handles a failed check whose count changed no row. When
-// the sign-in lock holds, it appends refusal as the record of the denial and
-// returns true. Otherwise it returns the error of lostSignInCheck.
-func refuseSignInCheck(ctx context.Context, q *db.Queries, f stepup.SignInFailure, refusal audit.Entry) (bool, error) {
+// the factor is not active or the sign-in lock holds, it appends refusal as
+// the record of the denial and returns a signInRefusalError. Otherwise it
+// returns the error of lostSignInCheck.
+func refuseSignInCheck(ctx context.Context, q *db.Queries, f stepup.SignInFailure, refusal audit.Entry) error {
 	lost := lostSignInCheck(ctx, q, f)
-	if !errors.Is(lost, stepup.ErrLocked) {
-		return false, lost
+	if !errors.Is(lost, stepup.ErrLocked) && !errors.Is(lost, stepup.ErrNotFound) {
+		return lost
 	}
 
 	if _, appendErr := appendAuditEntry(ctx, q, refusal); appendErr != nil {
-		return false, fmt.Errorf("append the refusal entry: %w", appendErr)
+		return fmt.Errorf("append the refusal entry: %w", appendErr)
 	}
 
-	return true, nil
+	return signInRefusalError{refusal: lost}
 }
 
 // lostSignInCheck returns the error of a failed check whose count changed no
