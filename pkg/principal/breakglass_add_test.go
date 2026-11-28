@@ -1,7 +1,9 @@
 package principal_test
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -96,6 +98,98 @@ func TestCountWorkingBreakGlassFailsClosedWithoutCounter(t *testing.T) {
 	count, err := svc.CountWorkingBreakGlass(t.Context(), svc.Now())
 	if !errors.Is(err, principal.ErrBreakGlassUnavailable) || count != 0 {
 		t.Fatalf("count = %d, %v; want 0 and ErrBreakGlassUnavailable", count, err)
+	}
+}
+
+// errCountFails is the failure of the count of failingCounterStore.
+var errCountFails = errors.New("count failed")
+
+// failingCounterStore is a store whose working count fails: it embeds the
+// principal store and implements the counter with an error.
+type failingCounterStore struct {
+	principal.Store
+}
+
+// CountWorkingBreakGlass implements principal.WorkingBreakGlassCounter with a
+// failure that wraps ErrBreakGlassUnavailable.
+func (failingCounterStore) CountWorkingBreakGlass(
+	context.Context, time.Time,
+) (int64, error) {
+	return 0, fmt.Errorf("%w: %w", errCountFails, principal.ErrBreakGlassUnavailable)
+}
+
+// CountWorkingBreakGlassInNamespace implements
+// principal.WorkingBreakGlassCounter with the same failure.
+func (failingCounterStore) CountWorkingBreakGlassInNamespace(
+	context.Context, namespace.Name, time.Time,
+) (int64, error) {
+	return 0, fmt.Errorf("%w: %w", errCountFails, principal.ErrBreakGlassUnavailable)
+}
+
+// TestCountWorkingBreakGlassFailsClosedOnCountError proves the error return
+// after the counter: a store whose count fails makes the service return 0
+// with the wrapped error.
+func TestCountWorkingBreakGlassFailsClosedOnCountError(t *testing.T) {
+	t.Parallel()
+
+	svc, err := principal.NewService(principal.Config{
+		TempAdmins: nil,
+		Store:      failingCounterStore{Store: openStore(t)},
+		Guard:      principal.AdminOnlyGuard{},
+		Namespaces: nil,
+		Tokens:     nil,
+		GroupReach: nil,
+		Now:        nil,
+		NewID:      nil,
+	})
+	if err != nil {
+		t.Fatalf("service: %v", err)
+	}
+
+	count, err := svc.CountWorkingBreakGlass(t.Context(), svc.Now())
+	if !errors.Is(err, principal.ErrBreakGlassUnavailable) || !errors.Is(err, errCountFails) || count != 0 {
+		t.Fatalf("count = %d, %v; want 0 with ErrBreakGlassUnavailable and the count error", count, err)
+	}
+}
+
+// errListFails is the failure of the list of failingListStore.
+var errListFails = errors.New("list failed")
+
+// failingListStore is a store whose list of principals fails.
+type failingListStore struct {
+	principal.Store
+}
+
+// ListPrincipals implements principal.Store with a failure.
+func (failingListStore) ListPrincipals(
+	context.Context, principal.Query, principal.Kind,
+) ([]principal.Principal, int64, error) {
+	return nil, 0, errListFails
+}
+
+// TestListBreakGlassAccountsFailsClosedOnListError proves that a failing list
+// of principals makes the list of break-glass accounts return the error and
+// no account.
+func TestListBreakGlassAccountsFailsClosedOnListError(t *testing.T) {
+	t.Parallel()
+
+	svc, err := principal.NewService(principal.Config{
+		TempAdmins: nil,
+		Store:      failingListStore{Store: openStore(t)},
+		Guard:      principal.AdminOnlyGuard{},
+		Namespaces: nil,
+		Tokens:     nil,
+		GroupReach: nil,
+		Now:        nil,
+		NewID:      nil,
+	})
+	if err != nil {
+		t.Fatalf("service: %v", err)
+	}
+
+	accounts, err := svc.ListBreakGlassAccounts(t.Context())
+	if !errors.Is(err, errListFails) || len(accounts) != 0 {
+		t.Fatalf("accounts = %+v, %v; want none with the list error", accounts, err)
 	}
 }
 

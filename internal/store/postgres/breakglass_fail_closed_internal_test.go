@@ -1,5 +1,10 @@
 package postgres
 
+// This file tests the unexported sweep helpers of the store directly:
+// sweepInactive and breakGlassScopeCounts have no exported equivalent that
+// isolates each failing read, so this file stays in package postgres. The
+// black-box suite in package postgres_test covers the exported paths.
+
 import (
 	"context"
 	"errors"

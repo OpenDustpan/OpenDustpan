@@ -8,6 +8,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/postgres"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
@@ -54,8 +55,8 @@ func TestBreakGlassSweepExemptionAppendFailsClosed(t *testing.T) {
 }
 
 // TestBreakGlassAddPersonAuditAppendFailsClosed proves that a failed append of
-// one of the two entries of an add of a break-glass person stores nothing: the
-// person and its first passkey roll back with the entry.
+// the entry of an add of a break-glass person stores nothing: the person and
+// its first passkey roll back with the entry.
 func TestBreakGlassAddPersonAuditAppendFailsClosed(t *testing.T) {
 	t.Parallel()
 
@@ -81,8 +82,10 @@ func TestBreakGlassAddPersonAuditAppendFailsClosed(t *testing.T) {
 
 	fault := postgres.FailStatementForTest(s, "InsertAuditEntry")
 
-	err := s.AddBreakGlassPerson(t.Context(), p, first,
-		storetest.ServerChange(at, principal.Ref(p.ID)), storetest.ServerChange(at, "passkey:"+first.ID))
+	entry := storetest.ServerChange(at, principal.Ref(p.ID))
+	entry.Changes = []audit.Change{{Key: "passkey", Old: nil, New: first.ID, Layer: "", TakesEffect: ""}}
+
+	err := s.AddBreakGlassPerson(t.Context(), p, first, entry)
 	if err == nil {
 		t.Fatal("add with a failed audit append = nil, want an error")
 	}

@@ -434,8 +434,10 @@ func breakGlassHostileCases() []breakGlassHostileCase {
 // expectBreakGlassRefusal marks the test failed unless rec answers 413 with
 // request.body-too-large for the size row, and 400 with mfa.passkey-invalid
 // for each other row. It also asserts one denied audit entry on the
-// "break-glass" object for the body refusal. It does not stop the test, so
-// the caller still checks that the refusal changed nothing.
+// "break-glass" object for the body refusal, with a reason of one line. The
+// cap of the transport value in the reason is TestBreakGlassAddCapsTransportInReason,
+// not here. It does not stop the test, so the caller still checks that the
+// refusal changed nothing.
 func expectBreakGlassRefusal(
 	t *testing.T, rec *httptest.ResponseRecorder, c breakGlassHostileCase, st *sqlite.Store,
 ) {
@@ -453,6 +455,13 @@ func expectBreakGlassRefusal(
 	denied := floorEntries(t, st, identity.ActionServerManagePrincipals, audit.OutcomeDenied, "break-glass")
 	if len(denied) == 0 || denied[len(denied)-1].Reason == "" {
 		t.Errorf("denied entries on break-glass = %+v, want at least one with a reason", denied)
+	}
+
+	if len(denied) != 0 {
+		reason := denied[len(denied)-1].Reason
+		if strings.Contains(reason, "\r") || strings.Contains(reason, "\n") {
+			t.Errorf("denied reason = %q, want one line without CR or LF", reason)
+		}
 	}
 }
 

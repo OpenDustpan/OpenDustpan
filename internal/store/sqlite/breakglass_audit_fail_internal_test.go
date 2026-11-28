@@ -167,8 +167,8 @@ func TestSweepExemptionRefusesEntryOutsideServerScope(t *testing.T) {
 }
 
 // TestAddBreakGlassPersonAuditAppendFailsClosed proves that a failed append of
-// one of the two entries of an add of a break-glass person stores nothing: the
-// person and its first passkey roll back with the entry.
+// the entry of an add of a break-glass person stores nothing: the person and
+// its first passkey roll back with the entry.
 func TestAddBreakGlassPersonAuditAppendFailsClosed(t *testing.T) {
 	t.Parallel()
 
@@ -189,8 +189,10 @@ func TestAddBreakGlassPersonAuditAppendFailsClosed(t *testing.T) {
 
 	failAuditInserts(t, s)
 
-	err := s.AddBreakGlassPerson(t.Context(), p, first,
-		storetest.ServerChange(at, principal.Ref(p.ID)), storetest.ServerChange(at, "passkey:"+first.ID))
+	entry := storetest.ServerChange(at, principal.Ref(p.ID))
+	entry.Changes = []audit.Change{{Key: "passkey", Old: nil, New: first.ID, Layer: "", TakesEffect: ""}}
+
+	err := s.AddBreakGlassPerson(t.Context(), p, first, entry)
 	if err == nil {
 		t.Fatal("add with a failed audit append = nil, want an error")
 	}

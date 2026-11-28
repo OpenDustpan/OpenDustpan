@@ -122,6 +122,9 @@ func (s *Store) RemovePasskey(ctx context.Context, personID, id string, e audit.
 
 // RotatePasskey implements mfa.PasskeyStore.
 func (s *Store) RotatePasskey(ctx context.Context, personID, oldID string, next mfa.Passkey, e audit.Entry) error {
+	// Defense in depth: the handler decodes the body and the service validates
+	// next too. This check does not rely on them, so that a new caller cannot
+	// store a passkey that no store must hold.
 	if err := next.Validate(); err != nil {
 		return err
 	}
@@ -132,16 +135,17 @@ func (s *Store) RotatePasskey(ctx context.Context, personID, oldID string, next 
 }
 
 // AddBreakGlassPerson implements mfa.PasskeyStore. It takes the lock of the
-// scope @server first, so the person, its first passkey and both entries
-// commit in one transaction, or none of them does.
+// scope @server first, so the person, its first passkey and the entry commit
+// in one transaction, or none of them does. The entry names both records: its
+// object is the principal reference and its changes name the first passkey.
 func (s *Store) AddBreakGlassPerson(
-	ctx context.Context, p principal.Principal, first mfa.Passkey, principalEntry, passkeyEntry audit.Entry,
+	ctx context.Context, p principal.Principal, first mfa.Passkey, e audit.Entry,
 ) error {
-	if err := validServerEntry(principalEntry); err != nil {
-		return err
-	}
-
-	if err := validServerEntry(passkeyEntry); err != nil {
+	// Defense in depth: the service builds the entry in the server scope with
+	// the principal reference and the passkey ID. This check does not rely on
+	// it, so that a new caller cannot write the entry to another scope or with
+	// an invalid entry.
+	if err := validServerEntry(e); err != nil {
 		return err
 	}
 
@@ -150,11 +154,7 @@ func (s *Store) AddBreakGlassPerson(
 			return err
 		}
 
-		if _, err := appendServerEntry(ctx, tx, principalEntry); err != nil {
-			return fmt.Errorf("append audit entry: %w", err)
-		}
-
-		if _, err := appendServerEntry(ctx, tx, passkeyEntry); err != nil {
+		if _, err := appendServerEntry(ctx, tx, e); err != nil {
 			return fmt.Errorf("append audit entry: %w", err)
 		}
 

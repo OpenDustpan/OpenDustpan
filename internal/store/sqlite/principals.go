@@ -242,22 +242,22 @@ func endInstallationPrincipal(ctx context.Context, q *db.Queries, id string, at 
 		// The write changed no row. When the principal is an enabled
 		// break-glass account of the installation, the conditional update
 		// kept it as the last one. This read must stay: the update returns
-		// only its row count, and it runs only on this refusal path.
+		// only its row count, and it runs only on this refusal path. The
+		// read counts only the row of id. It only separates a refusal from
+		// a principal that is already ended or disabled; the conditional
+		// update decides the refusal.
 		enabledBreakGlass, countErr := q.CountEnabledBreakGlassPrincipal(ctx, id)
 		if countErr != nil {
 			return 0, fmt.Errorf("select break-glass principal: %w", countErr)
 		}
 
 		if enabledBreakGlass > 0 {
-			// The conditional update kept the account. Its WHERE clause keeps
-			// an enabled break-glass account only when no other enabled
+			// The conditional update kept the account: no other enabled
 			// break-glass account of the installation exists in this
-			// transaction. So 0 other enabled break-glass accounts remain; the
-			// literal 0 is that count of other accounts, not a guess. The
-			// refused account stays enabled. The store writes no entry for
-			// this refusal: the transaction rolls back, and the HTTP handler
-			// writes the denied entry (appendBreakGlassRefusal).
-			return 0, principal.CheckBreakGlassNotLast(0)
+			// transaction. The refused account stays enabled. The store writes
+			// no entry for this refusal: the transaction rolls back, and the
+			// HTTP handler writes the denied entry (appendBreakGlassRefusal).
+			return 0, principal.ErrNoWorkingBreakGlass
 		}
 
 		return 0, nil
@@ -333,21 +333,21 @@ func (s *Store) DisablePrincipal(ctx context.Context, id string, e audit.Entry) 
 		// would answer "already disabled" and the handler would write no
 		// denied entry with the break-glass code. The read runs only on the
 		// refusal path, so a disable that changes a row reads nothing more.
+		// The read counts only the row of id. It only separates a refusal
+		// from "already disabled"; the conditional update decides the
+		// refusal.
 		enabledBreakGlass, err := q.CountEnabledBreakGlassPrincipal(ctx, id)
 		if err != nil {
 			return fmt.Errorf("select break-glass principal: %w", err)
 		}
 
 		if enabledBreakGlass > 0 {
-			// The conditional update kept the account. Its WHERE clause keeps
-			// an enabled break-glass account only when no other enabled
+			// The conditional update kept the account: no other enabled
 			// break-glass account of the installation exists in this
-			// transaction. So 0 other enabled break-glass accounts remain; the
-			// literal 0 is that count of other accounts, not a guess. The
-			// refused account stays enabled. The store writes no entry for
-			// this refusal: the transaction rolls back, and the HTTP handler
-			// writes the denied entry (appendBreakGlassRefusal).
-			return principal.CheckBreakGlassNotLast(0)
+			// transaction. The refused account stays enabled. The store writes
+			// no entry for this refusal: the transaction rolls back, and the
+			// HTTP handler writes the denied entry (appendBreakGlassRefusal).
+			return principal.ErrNoWorkingBreakGlass
 		}
 
 		return principal.ErrDisabled

@@ -45,16 +45,18 @@ grant in two requests. Each needs a recent sign-in.
 1. Make the passkey with an authenticator. Send `POST
    /api/dustpan/v1/break-glass/accounts` with the person and the passkey:
 
-   ```json
-   {
-     "subject": "break-glass:recovery",
-     "displayName": "Recovery",
-     "name": "recovery-key",
-     "credential": "<base64url>",
-     "publicKey": "<base64url>",
-     "transports": ["usb"]
-   }
-   ```
+    ```json
+    {
+      "subject": "break-glass:recovery",
+      "displayName": "Recovery",
+      "name": "recovery-key",
+      "credential": "<base64url>",
+      "publicKey": "<base64url>",
+      "transports": ["usb"],
+      "signCount": 0,
+      "backupEligible": false
+    }
+    ```
 
    The credential ID and the public key are base64url without padding. The
    `displayName` value can be empty. It has a maximum of 255 bytes. It can
@@ -109,7 +111,9 @@ the old passkey and the new one:
   "name": "next-key",
   "credential": "<base64url>",
   "publicKey": "<base64url>",
-  "transports": ["usb"]
+  "transports": ["usb"],
+  "signCount": 0,
+  "backupEligible": false
 }
 ```
 

@@ -235,6 +235,16 @@ func otherScope(object string, when time.Time) audit.Entry {
 	return e
 }
 
+// breakGlassAddEntry returns the single audit entry of an add of a break-glass
+// person: its object is the principal reference and its changes name the first
+// passkey with its stable ID, so one entry names both records.
+func breakGlassAddEntry(principalID, passkeyID string, when time.Time) audit.Entry {
+	e := entry(principal.Ref(principalID), when)
+	e.Changes = []audit.Change{{Key: "passkey", Old: nil, New: passkeyID, Layer: "", TakesEffect: ""}}
+
+	return e
+}
+
 // hash returns a valid stored password hash. The suite never verifies it.
 func hash(n int) localuser.PasswordHash {
 	enc := base64.RawStdEncoding
@@ -1071,15 +1081,15 @@ func breakGlassPrincipal() principal.Principal {
 }
 
 // testAddBreakGlassPerson proves that one call stores the break-glass person
-// and its first passkey, with one entry for each change.
+// and its first passkey, with one entry that names both records with their
+// stable IDs.
 func testAddBreakGlassPerson(t *testing.T, s PasskeyStore) {
 	t.Helper()
 
 	p := breakGlassPrincipal()
 	first := passkeyOf(1, p.ID)
 
-	err := s.AddBreakGlassPerson(t.Context(), p, first,
-		entry(principal.Ref(p.ID), at(0)), entry(passkeyObject(1), at(11)))
+	err := s.AddBreakGlassPerson(t.Context(), p, first, breakGlassAddEntry(p.ID, first.ID, at(0)))
 	if err != nil {
 		t.Fatalf("add break-glass person: %v", err)
 	}
@@ -1095,7 +1105,13 @@ func testAddBreakGlassPerson(t *testing.T, s PasskeyStore) {
 	}
 
 	wantEntries(t, s, principal.Ref(p.ID), 1)
-	wantEntries(t, s, passkeyObject(1), 1)
+	wantEntries(t, s, passkeyObject(1), 0)
+
+	storedEntries := entries(t, s, principal.Ref(p.ID))
+	if len(storedEntries) != 1 || len(storedEntries[0].Changes) == 0 ||
+		storedEntries[0].Changes[0].New != first.ID {
+		t.Fatalf("entry of the add = %+v, want one entry whose changes name %q", storedEntries, first.ID)
+	}
 }
 
 // testAddBreakGlassPersonInsertFails proves that a failed passkey insert
@@ -1110,8 +1126,7 @@ func testAddBreakGlassPersonInsertFails(t *testing.T, s PasskeyStore) {
 	first := passkeyOf(2, p.ID)
 	first.CredentialID = credential(1)
 
-	err := s.AddBreakGlassPerson(t.Context(), p, first,
-		entry(principal.Ref(p.ID), at(0)), entry(passkeyObject(2), at(12)))
+	err := s.AddBreakGlassPerson(t.Context(), p, first, breakGlassAddEntry(p.ID, first.ID, at(0)))
 	wantErr(t, "add a break-glass person whose credential ID another person holds", err, mfa.ErrAlreadyExists)
 
 	if _, err := s.GetPrincipal(t.Context(), p.ID); !errors.Is(err, principal.ErrNotFound) {
@@ -1133,8 +1148,7 @@ func testAddBreakGlassPersonSubjectTaken(t *testing.T, s PasskeyStore) {
 
 	first := passkeyOf(1, p.ID)
 
-	err := s.AddBreakGlassPerson(t.Context(), p, first,
-		entry(principal.Ref(p.ID), at(0)), entry(passkeyObject(1), at(11)))
+	err := s.AddBreakGlassPerson(t.Context(), p, first, breakGlassAddEntry(p.ID, first.ID, at(0)))
 	wantErr(t, "add a break-glass person whose subject another principal holds", err, principal.ErrAlreadyExists)
 
 	if _, err := s.GetPrincipal(t.Context(), p.ID); !errors.Is(err, principal.ErrNotFound) {
@@ -1161,7 +1175,7 @@ func testAddBreakGlassPersonIDTaken(t *testing.T, s PasskeyStore) {
 	mustPrincipal(t, s, principalOf(p.ID, "person-1", principal.KindPerson))
 
 	err := s.AddBreakGlassPerson(t.Context(), p, passkeyOf(1, p.ID),
-		entry(principal.Ref(p.ID), at(1)), entry(passkeyObject(1), at(11)))
+		breakGlassAddEntry(p.ID, passkeyOf(1, p.ID).ID, at(1)))
 	wantErr(t, "add a break-glass person whose ID another person holds", err, principal.ErrAlreadyExists)
 
 	got, err := s.GetPrincipal(t.Context(), p.ID)
@@ -1266,8 +1280,7 @@ func checkBreakGlassPersonGuard(t *testing.T, s PasskeyStore, tc breakGlassPerso
 		tc.mutate(&first)
 	}
 
-	err := s.AddBreakGlassPerson(t.Context(), p, first,
-		entry(principal.Ref(p.ID), at(0)), entry(passkeyObject(1), at(11)))
+	err := s.AddBreakGlassPerson(t.Context(), p, first, breakGlassAddEntry(p.ID, first.ID, at(0)))
 	wantErr(t, "add "+tc.name, err, tc.wantErr)
 
 	if _, err := s.GetPrincipal(t.Context(), p.ID); !errors.Is(err, principal.ErrNotFound) {
@@ -1286,48 +1299,33 @@ func checkBreakGlassPersonGuard(t *testing.T, s PasskeyStore, tc breakGlassPerso
 	wantEntries(t, s, passkeyObject(1), 0)
 }
 
-// testAddBreakGlassPersonInvalidEntry sends an invalid principal entry and an
-// invalid passkey entry to the store alone. Each refusal stores no person, no
-// passkey and no entry.
+// testAddBreakGlassPersonInvalidEntry sends an invalid entry to the store
+// alone. Each refusal stores no person, no passkey and no entry.
 func testAddBreakGlassPersonInvalidEntry(t *testing.T, s PasskeyStore) {
 	t.Helper()
 
 	p := breakGlassPrincipal()
+	first := passkeyOf(1, p.ID)
 	cases := []struct {
-		name           string
-		principalEntry audit.Entry
-		passkeyEntry   audit.Entry
-		wantErr        error
+		name    string
+		entry   audit.Entry
+		wantErr error
 	}{
 		{
-			name:           "a principal entry with no subject",
-			principalEntry: refused(principal.Ref(p.ID), at(0)),
-			passkeyEntry:   entry(passkeyObject(1), at(11)),
-			wantErr:        audit.ErrInvalidEntry,
+			name:    "an entry with no subject",
+			entry:   refused(principal.Ref(p.ID), at(0)),
+			wantErr: audit.ErrInvalidEntry,
 		},
 		{
-			name:           "a principal entry of a namespace",
-			principalEntry: otherScope(principal.Ref(p.ID), at(0)),
-			passkeyEntry:   entry(passkeyObject(1), at(11)),
-			wantErr:        audit.ErrInvalidEntry,
-		},
-		{
-			name:           "a passkey entry with no subject",
-			principalEntry: entry(principal.Ref(p.ID), at(0)),
-			passkeyEntry:   refused(passkeyObject(1), at(11)),
-			wantErr:        audit.ErrInvalidEntry,
-		},
-		{
-			name:           "a passkey entry of a namespace",
-			principalEntry: entry(principal.Ref(p.ID), at(0)),
-			passkeyEntry:   otherScope(passkeyObject(1), at(11)),
-			wantErr:        audit.ErrInvalidEntry,
+			name:    "an entry of a namespace",
+			entry:   otherScope(principal.Ref(p.ID), at(0)),
+			wantErr: audit.ErrInvalidEntry,
 		},
 	}
 
 	for i := range cases {
 		tc := &cases[i]
-		err := s.AddBreakGlassPerson(t.Context(), p, passkeyOf(1, p.ID), tc.principalEntry, tc.passkeyEntry)
+		err := s.AddBreakGlassPerson(t.Context(), p, first, tc.entry)
 		wantErr(t, "add with "+tc.name, err, tc.wantErr)
 
 		if _, err := s.GetPrincipal(t.Context(), p.ID); !errors.Is(err, principal.ErrNotFound) {

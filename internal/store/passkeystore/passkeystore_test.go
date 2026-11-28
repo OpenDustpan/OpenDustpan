@@ -377,3 +377,55 @@ func TestAddBreakGlassPersonAcceptsAGoodPerson(t *testing.T) {
 		t.Fatalf("principal inserts = %d, passkey inserts = %d; want 1 and 1", principals, passkeys)
 	}
 }
+
+// zeroPrincipalTx is a Tx whose principal insert inserts no row, as a taken
+// ID or subject does, while the passkey insert would succeed. Only the n != 1
+// guard of AddBreakGlassPerson stops the add.
+type zeroPrincipalTx struct {
+	*looseTx
+
+	principalInserts *int
+	passkeyInserts   *int
+}
+
+func (t zeroPrincipalTx) CreatePrincipal(context.Context, principal.Principal) (int64, error) {
+	*t.principalInserts++
+
+	return 0, nil
+}
+
+func (zeroPrincipalTx) LockPrincipal(context.Context, string) (passkeystore.Principal, error) {
+	return passkeystore.Principal{Kind: string(principal.KindPerson), BreakGlass: true}, nil
+}
+
+func (zeroPrincipalTx) CountPasskeys(context.Context, string) (int64, error) { return 0, nil }
+
+func (t zeroPrincipalTx) CreatePasskey(context.Context, passkeystore.Row) (int64, error) {
+	*t.passkeyInserts++
+
+	return 1, nil
+}
+
+// TestAddBreakGlassPersonChecksInsertCount proves the n != 1 guard of the
+// principal insert alone: the Tx inserts no principal row, so only the count
+// check stops the add, with principal.ErrAlreadyExists and no passkey insert.
+func TestAddBreakGlassPersonChecksInsertCount(t *testing.T) {
+	t.Parallel()
+
+	principalInserts, passkeyInserts := 0, 0
+	tx := zeroPrincipalTx{
+		looseTx:          &looseTx{deleted: new(int)},
+		principalInserts: &principalInserts,
+		passkeyInserts:   &passkeyInserts,
+	}
+
+	err := passkeystore.AddBreakGlassPerson(t.Context(), tx, breakGlassPerson(), firstPasskey())
+	if !errors.Is(err, principal.ErrAlreadyExists) {
+		t.Fatalf("add with no inserted principal row: err = %v, want ErrAlreadyExists", err)
+	}
+
+	if principalInserts != 1 || passkeyInserts != 0 {
+		t.Fatalf("principal inserts = %d, passkey inserts = %d; want 1 and 0",
+			principalInserts, passkeyInserts)
+	}
+}

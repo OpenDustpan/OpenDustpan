@@ -678,9 +678,11 @@ func (s *Service) RemovePasskey(ctx context.Context, a *Actor, id string) error 
 // AddBreakGlassPerson stores a new break-glass person and its first passkey in
 // one store transaction. It accepts the add whatever the current count. The
 // caller names the new person in its authorization. The service makes the ID
-// of the person, checks its input and the passkey, and writes two entries: one
-// for the person and one for the passkey. It calls the store once and never
-// adds the passkey on its own, so a failed passkey write leaves no person.
+// of the person, checks its input and the passkey, and writes one entry that
+// names both records with their stable IDs: its object is the principal
+// reference and its changes name the first passkey. It calls the store once
+// and never adds the passkey on its own, so a failed passkey write leaves no
+// person.
 func (s *Service) AddBreakGlassPerson(
 	ctx context.Context, a *Actor, in principal.Input, first mfa.Passkey,
 ) (principal.Principal, mfa.Passkey, error) {
@@ -731,10 +733,10 @@ func (s *Service) AddBreakGlassPerson(
 			s.refuse(ctx, a.Entry, on(ActionAddRefused, principal.Ref(id)), "the passkey is not valid", err)
 	}
 
-	principalEntry := s.entry(a.Entry, a.Entry.Action, principal.Ref(id), audit.KindChange, audit.OutcomeSuccess)
-	passkeyEntry := s.entry(a.Entry, ActionPasskeyAdded, Object(first.ID), audit.KindChange, audit.OutcomeSuccess)
+	entry := s.entry(a.Entry, ActionPasskeyAdded, principal.Ref(id), audit.KindChange, audit.OutcomeSuccess)
+	entry.Changes = []audit.Change{{Key: "passkey", Old: nil, New: first.ID, Layer: "", TakesEffect: ""}}
 
-	if err := s.store.AddBreakGlassPerson(ctx, p, first, principalEntry, passkeyEntry); err != nil {
+	if err := s.store.AddBreakGlassPerson(ctx, p, first, entry); err != nil {
 		return principal.Principal{}, mfa.Passkey{}, s.refuse(
 			ctx, a.Entry, on(ActionAddRefused, principal.Ref(id)), "store refused the add", err,
 		)
