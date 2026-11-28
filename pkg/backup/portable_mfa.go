@@ -26,7 +26,7 @@ const (
 )
 
 // The limits of a row of the table of TOTP factors. The schema holds the same
-// limits in CHECK clauses, except maxTOTPFailures.
+// limits in CHECK clauses.
 const (
 	totpFactorIDPrefix = "tot-"
 	maxTOTPFactorIDLen = 128
@@ -121,7 +121,9 @@ func checkMFAFactorValue(column string, value any, now time.Time) error {
 	case portColPending, portColDisabled:
 		return checkMFABool(column, value)
 	default:
-		return nil
+		// Fail closed: each column of the table has a check above, so a column
+		// with no check is not valid.
+		return fmt.Errorf("TOTP factor row has a column %q with no check: %w", column, ErrCorrupt)
 	}
 }
 
@@ -131,38 +133,39 @@ func checkMFAFactorValue(column string, value any, now time.Time) error {
 func mfaIntegerHighest(column string, now time.Time) (int64, bool) {
 	switch column {
 	case portColFailures:
-		// Defense in depth: the CHECK clause of the table refuses a negative
-		// count too. This check stays so that a restored backup cannot bring
-		// in a count that the store never writes, and it does not rely on the
-		// schema. The schema has no upper limit, so this check is the only
-		// layer that refuses a count above the disable limit.
+		// Defense in depth: the CHECK clause of the table refuses a count below
+		// 0 or above the disable limit too. This check stays so that a
+		// restored backup cannot bring in a count that the store never writes,
+		// and it does not rely on the schema.
 		return maxTOTPFailures, true
 	case portColLastStep:
 		// The schema has no CHECK clause on the last step. A TOTP step counts
-		// from the Unix epoch, so it is never negative. The schema has no
-		// upper limit, so this check is the only layer that refuses a step
-		// above lastStepCap.
+		// from the Unix epoch, so it is never negative. lastStepCap depends on
+		// the time of the restore, so a fixed CHECK clause cannot hold it, and
+		// this check is the only layer that refuses a step above it.
 		return lastStepCap(now), true
 	case portColSignInFailures:
-		// Defense in depth: the CHECK clause of the table refuses a negative
-		// count too. The store keeps the count in the range 0 to
-		// stepup.TOTPSignInMaxFailures. This check stays so that a restored
-		// backup cannot bring in a count that the store never writes, and it
-		// does not rely on the schema, which has no upper limit.
+		// Defense in depth: the CHECK clause of the table refuses a count below
+		// 0 or above stepup.TOTPSignInMaxFailures too. The store keeps the
+		// count in that range. This check stays so that a restored backup
+		// cannot bring in a count that the store never writes, and it does not
+		// rely on the schema.
 		return stepup.TOTPSignInMaxFailures, true
 	case portColLockedUntil, portColSignInLockedUntil:
 		// Defense in depth: the CHECK clause of the table refuses a negative
 		// lock end too. This check stays so that a restored backup is refused
-		// before any write, and it does not rely on the schema. The schema has
-		// no upper limit, so this check is the only layer that refuses a lock
-		// end above lockEndCapMs.
+		// before any write, and it does not rely on the schema. lockEndCapMs
+		// depends on the time of the restore, so a fixed CHECK clause cannot
+		// hold it, and this check is the only layer that refuses a lock end
+		// above it.
 		return lockEndCapMs(now), true
 	case portColPendingUntil:
 		// Defense in depth: the CHECK clause of the table refuses a negative
 		// pending end too. This check stays so that a restored backup is
-		// refused before any write, and it does not rely on the schema. The
-		// schema has no upper limit, so this check is the only layer that
-		// refuses a pending end above pendingEndCapMs.
+		// refused before any write, and it does not rely on the schema.
+		// pendingEndCapMs depends on the time of the restore, so a fixed CHECK
+		// clause cannot hold it, and this check is the only layer that refuses
+		// a pending end above it.
 		return pendingEndCapMs(now), true
 	default:
 		return 0, false

@@ -114,6 +114,8 @@ func TestCheckMFAFactorValue(t *testing.T) {
 		{name: "a pending flag that is null", column: "pending", value: nil},
 		{name: "a disabled flag that is a number", column: "disabled", value: int64(1)},
 		{name: "a disabled flag that is text", column: "disabled", value: "true"},
+		{name: "a column that the table does not have", column: "extra", value: "x"},
+		{name: "an empty column name", column: "", value: int64(0)},
 	}
 
 	for _, c := range hostile {

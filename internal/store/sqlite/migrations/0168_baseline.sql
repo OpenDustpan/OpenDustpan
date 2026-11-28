@@ -1634,10 +1634,10 @@ CREATE TABLE mfa_totp_factors (
     pending          INTEGER NOT NULL DEFAULT 0 CHECK (pending IN (0, 1)),
     pending_until_ms INTEGER NOT NULL DEFAULT 0 CHECK (pending_until_ms >= 0),
     last_step        INTEGER NOT NULL DEFAULT 0,
-    failures         INTEGER NOT NULL DEFAULT 0 CHECK (failures >= 0),
+    failures         INTEGER NOT NULL DEFAULT 0 CHECK (failures BETWEEN 0 AND 100),
     locked_until_ms  INTEGER NOT NULL DEFAULT 0 CHECK (locked_until_ms >= 0),
     disabled         INTEGER NOT NULL DEFAULT 0 CHECK (disabled IN (0, 1)),
-    sign_in_failures INTEGER NOT NULL DEFAULT 0 CHECK (sign_in_failures >= 0),
+    sign_in_failures INTEGER NOT NULL DEFAULT 0 CHECK (sign_in_failures BETWEEN 0 AND 5),
     sign_in_locked_until_ms INTEGER NOT NULL DEFAULT 0 CHECK (sign_in_locked_until_ms >= 0)
 ) STRICT;
 

@@ -295,7 +295,10 @@ type PendingStore interface {
 	CreatePending(ctx context.Context, p Pending, d Digest) error
 	// PendingByDigest returns the pending sign-in d. It returns ErrNotFound
 	// when none has the digest or when it expired at or before at, and
-	// ErrVoid after PendingMaxFailures failures.
+	// ErrVoid after PendingMaxFailures failures. It returns ErrInvalid for a
+	// stored row that fails Pending.Validate (with its failure count set to
+	// 0) or that has a failure count out of the range 0 to
+	// PendingMaxFailures.
 	PendingByDigest(ctx context.Context, d Digest, at time.Time) (Pending, error)
 	// FailPending counts one wrong factor on the pending sign-in d before
 	// the service checks the factor, and returns the count after the add.

@@ -605,6 +605,58 @@ func TestMFAAdapterRefusesHostilePending(t *testing.T) {
 	}
 }
 
+// TestMFAAdapterRefusesHostileStoredPending writes pending sign-ins that the
+// CHECK clauses of the table accept but Pending.Validate refuses, with a
+// second handle, as if the write path had not checked them. The read of each
+// fails with ErrInvalid.
+func TestMFAAdapterRefusesHostileStoredPending(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, time.November, 25, 9, 0, 0, 0, time.UTC)
+	created := now.UnixMilli()
+	expires := now.Add(mfa.PendingLifetime).UnixMilli()
+
+	cases := []struct {
+		name      string
+		id        string
+		userAgent string
+		failures  int
+		expiresMs int64
+	}{
+		{name: "an ID with a line break", id: "psi-1\n", userAgent: "agent", failures: 0, expiresMs: expires},
+		{
+			name: "a user agent with a line break", id: "psi-1", userAgent: "agent\r\nX: 1", failures: 0,
+			expiresMs: expires,
+		},
+		{
+			name: "a lifetime above PendingLifetime", id: "psi-1", userAgent: "agent", failures: 0,
+			expiresMs: now.Add(mfa.PendingLifetime + time.Millisecond).UnixMilli(),
+		},
+		{
+			name: "a failure count above the limit", id: "psi-1", userAgent: "agent",
+			failures: mfa.PendingMaxFailures + 1, expiresMs: expires,
+		},
+	}
+
+	for _, c := range cases {
+		s := openMFA(t)
+		s.mustPerson(t)
+
+		d := mfa.DigestOf([]byte(c.name))
+
+		err := s.execRaw(t, "INSERT INTO mfa_pending_sign_ins (digest, id, person_id, method, source_ip, user_agent, "+
+			"first_at_ms, failures, created_at_ms, expires_at_ms) VALUES (?, ?, 'prn-1', 'password', '192.0.2.1', ?, "+
+			"?, ?, ?, ?)", d.String(), c.id, c.userAgent, created, c.failures, created, c.expiresMs)
+		if err != nil {
+			t.Fatalf("%s: write the row: %v", c.name, err)
+		}
+
+		if _, err := s.PendingByDigest(t.Context(), d, now); !errors.Is(err, mfa.ErrInvalid) {
+			t.Errorf("a read of a pending sign-in with %s: err = %v, want ErrInvalid", c.name, err)
+		}
+	}
+}
+
 // TestMFASchemaRefusesHostileRows writes hostile rows with a second handle,
 // as if the adapter had not checked them. The CHECK clauses of the schema
 // refuse each of them, so the schema is a layer of its own.
@@ -652,6 +704,18 @@ func TestMFASchemaRefusesHostileRows(t *testing.T) {
 				"VALUES (?, ?, ?, 1, 1)",
 			args: []any{"tot-1", "prn-1", []byte{}},
 			code: checkViolation,
+		},
+		{
+			name:  "a failure count above the disable limit",
+			query: "INSERT INTO mfa_totp_factors (id, person_id, sealed, failures) VALUES (?, ?, ?, ?)",
+			args:  []any{"tot-failures", "prn-1", []byte("sealed"), stepup.TOTPDisableLimit + 1},
+			code:  checkViolation,
+		},
+		{
+			name:  "a sign-in count above the sign-in limit",
+			query: "INSERT INTO mfa_totp_factors (id, person_id, sealed, sign_in_failures) VALUES (?, ?, ?, ?)",
+			args:  []any{"tot-sign-in", "prn-1", []byte("sealed"), stepup.TOTPSignInMaxFailures + 1},
+			code:  checkViolation,
 		},
 		{
 			name: "a pending sign-in with a method that is not on the list",

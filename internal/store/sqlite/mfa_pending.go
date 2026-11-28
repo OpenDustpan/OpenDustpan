@@ -91,11 +91,39 @@ func livePending(ctx context.Context, q *db.Queries, d mfa.Digest, at time.Time)
 		EnrollsOnly: row.EnrollsOnly == 1,
 	}
 
+	// Defense in depth: CreatePending validates each pending sign-in before
+	// the write, and the CHECK clauses of the table refuse a part of the bad
+	// values. This check stays so that a row of another version or a row that
+	// a second handle wrote is refused on read, and it does not rely on the
+	// write path or on the schema. A stored row can have failures, so the copy
+	// that Validate checks has none, and the count has its own check.
+	if err := validStoredPending(p); err != nil {
+		return mfa.Pending{}, err
+	}
+
 	if p.Failures >= mfa.PendingMaxFailures {
 		return p, mfa.ErrVoid
 	}
 
 	return p, nil
+}
+
+// validStoredPending returns mfa.ErrInvalid for a stored pending sign-in that
+// fails Pending.Validate, with its failure count set to 0, or that has a
+// failure count below 0 or above mfa.PendingMaxFailures.
+func validStoredPending(p mfa.Pending) error {
+	if p.Failures < 0 || p.Failures > mfa.PendingMaxFailures {
+		return fmt.Errorf("%w: stored pending sign-in has a failure count out of range", mfa.ErrInvalid)
+	}
+
+	check := p
+	check.Failures = 0
+
+	if err := check.Validate(); err != nil {
+		return fmt.Errorf("stored pending sign-in: %w", err)
+	}
+
+	return nil
 }
 
 // FailPending implements mfa.PendingStore. The count is one statement that

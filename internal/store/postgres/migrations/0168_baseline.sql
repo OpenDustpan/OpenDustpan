@@ -875,9 +875,9 @@ CREATE TABLE mfa_totp_factors (
     CONSTRAINT mfa_totp_factors_id_check CHECK ((("left"(id, 4) = 'tot-'::text) AND (char_length(id) <= 128))),
     CONSTRAINT mfa_totp_factors_sealed_check CHECK (((length(sealed) >= 1) AND (length(sealed) <= 4096))),
     CONSTRAINT mfa_totp_factors_pending_until_ms_check CHECK ((pending_until_ms >= 0)),
-    CONSTRAINT mfa_totp_factors_failures_check CHECK ((failures >= 0)),
+    CONSTRAINT mfa_totp_factors_failures_check CHECK (((failures >= 0) AND (failures <= 100))),
     CONSTRAINT mfa_totp_factors_locked_until_ms_check CHECK ((locked_until_ms >= 0)),
-    CONSTRAINT mfa_totp_factors_sign_in_failures_check CHECK ((sign_in_failures >= 0)),
+    CONSTRAINT mfa_totp_factors_sign_in_failures_check CHECK (((sign_in_failures >= 0) AND (sign_in_failures <= 5))),
     CONSTRAINT mfa_totp_factors_sign_in_locked_until_ms_check CHECK ((sign_in_locked_until_ms >= 0)),
     PRIMARY KEY (id)
 );

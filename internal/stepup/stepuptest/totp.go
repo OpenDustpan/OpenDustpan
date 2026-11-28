@@ -1429,12 +1429,18 @@ func checkSignInEntries(e *totpEnv) {
 	e.want("a failed check with a refusal entry of another scope", err, audit.ErrInvalidEntry)
 	e.wantSignIn("after the refused check", 0, time.Time{})
 
+	// A good step needs no refusal entry, so only the check of the entry
+	// before any write refuses this call.
+	st := stepup.SignInStep{At: at, PersonID: totpPerson, TOTPID: totpFactor, Step: totpFirst}
+	err = e.s.AcceptSignInStep(e.ctx(), st, other)
+	e.want("a good step with a refusal entry of another scope", err, audit.ErrInvalidEntry)
+	e.checkLastStep(0)
+
 	e.lockSignIn(at)
 
 	err = e.s.FailSignInStep(e.ctx(), signInFailure(at), lockout, other)
 	e.want("a locked check with a refusal entry of another scope", err, audit.ErrInvalidEntry)
 
-	st := stepup.SignInStep{At: at, PersonID: totpPerson, TOTPID: totpFactor, Step: totpFirst}
 	err = e.s.AcceptSignInStep(e.ctx(), st, other)
 	e.want("a locked step with a refusal entry of another scope", err, audit.ErrInvalidEntry)
 	e.wantCount(actionSignInRefusal, 0)
