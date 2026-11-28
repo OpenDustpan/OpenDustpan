@@ -34,7 +34,6 @@ import (
 	blobfs "opendustpan.org/opendustpan/pkg/blob/fs"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/durable/durabletest"
-	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/installation"
 	"opendustpan.org/opendustpan/pkg/inventory"
@@ -366,6 +365,7 @@ func newServiceBackedHandlerAt(
 	}
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		Agent:            nil,
 		ProxyRules:       nil,
 		Cursors:          testCursors(t),
 		Workers:          nil,
@@ -539,8 +539,9 @@ func seedRouteTokens(t *testing.T, st *sqlite.Store) *accesstoken.Service {
 		Makers:     nil,
 		TempAdmins: nil,
 		Store:      st,
+		Audit:      st,
 		Principals: st,
-		Freshness:  nil,
+		Guard:      noFreshStepGuard(t),
 		Authorizer: allowAll{},
 		Reach: access.ReachConfig{
 			Grants: st, Roles: st, Callers: st, Principals: st, Collections: stubCollections{}, Units: st,
@@ -548,7 +549,6 @@ func seedRouteTokens(t *testing.T, st *sqlite.Store) *accesstoken.Service {
 		Logger: nil,
 		Now:    nil,
 		NewID:  nil,
-		Guard:  freshstep.Guard{},
 	})
 	if err != nil {
 		t.Fatalf("token service: %v", err)
@@ -1723,6 +1723,7 @@ func TestNewHandlerRequiresDependencies(t *testing.T) {
 	}
 
 	full := &apiserver.Config{
+		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
 		Cursors:            testCursors(t),
@@ -1909,6 +1910,7 @@ func TestNewHandlerKeepsBackupService(t *testing.T) {
 	}
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
 		Cursors:            testCursors(t),
@@ -1961,6 +1963,7 @@ func TestNewHandlerKeepsBackupService(t *testing.T) {
 	}
 
 	without, err := newCheckedHandler(t, &apiserver.Config{
+		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
 		Cursors:            testCursors(t),
