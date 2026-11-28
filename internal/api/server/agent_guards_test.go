@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/agentsvc"
 	"opendustpan.org/opendustpan/pkg/audit"
 )
 
@@ -94,6 +95,36 @@ func TestSecretRoutes_HandlerRefusesBadItem(t *testing.T) {
 			wantCode: "agent-connection.secret-invalid", wantText: "the value of a secret item is empty",
 		})
 	})
+}
+
+// TestSecretRoutes_HandlerRefusesBadRef sends a path reference that is no
+// item reference to the replace and the delete route. The check of the
+// handler (agentSecretRef) refuses it before the service: the answer keeps
+// the text of ErrInvalidRef, and the refusal of the service has another
+// text, so the test fails when only the check of the handler is removed. Each
+// subtest builds its own fixture, so the count of the audit entries is its own.
+func TestSecretRoutes_HandlerRefusesBadRef(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name   string
+		method string
+		body   string
+	}{
+		{name: "replace", method: http.MethodPut, body: `{"value":"guard-test-value-1"}`},
+		{name: "delete", method: http.MethodDelete, body: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := allowAgent(t)
+
+			wantHandlerRefusal(t, f, handlerRefusalCase{
+				method: tc.method, target: "/api/agent/secrets/not-a-ref", body: tc.body,
+				wantCode: "agent-connection.secret-invalid", wantText: agentsvc.ErrInvalidRef.Error(),
+			})
+		})
+	}
 }
 
 // TestEgressAllowlistRoutes_HandlerRefusesTheRule sends the hostile bodies to

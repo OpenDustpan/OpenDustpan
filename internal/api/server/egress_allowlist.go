@@ -212,9 +212,10 @@ func (h *Handler) writeEgressAllowlist(
 	}
 
 	for _, rule := range a.CIDRs {
-		// Defense in depth: the service and the store check the range of
-		// each rule too; this check stays so that a new caller cannot skip
-		// it.
+		// Defense in depth: the service checks the range of each rule too
+		// (SetAllowlist in internal/agentsvc); no store adapter does, so the
+		// service is the only other layer. This check stays so that a new
+		// caller of the handler cannot skip it.
 		if err := checkEgressAllowlistRange(rule); err != nil {
 			h.writeAgentRefusal(w, r, p, identity.ActionServerManageSettings, err)
 
