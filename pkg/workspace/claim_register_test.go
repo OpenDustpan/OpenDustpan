@@ -694,6 +694,116 @@ func TestClaimBadWorkspaceOrBase(t *testing.T) {
 	})
 }
 
+// refuse registers a claim of job that the registry must refuse, and returns
+// the overlap error. It fails the test when the registry accepts the claim.
+func (f *claimFixture) refuse(
+	t *testing.T, r *workspace.ClaimRegistry, job string, addresses ...string,
+) *workspace.OverlapError {
+	t.Helper()
+
+	_, err := r.Register(t.Context(), &workspace.RegisterClaimRequest{
+		ViaJobToken: false,
+		Audit:       claimAudit(),
+		WorkspaceID: f.ws,
+		Base:        f.base,
+		Addresses:   addresses,
+		Principal:   "ada",
+		JobID:       job,
+		Replace:     false,
+		Trigger:     "",
+	}, f.fence)
+
+	overlap, _ := errors.AsType[*workspace.OverlapError](err)
+	if overlap == nil || !errors.Is(err, workspace.ErrClaimOverlap) {
+		t.Fatalf("register of %s = %v, want an overlap error", job, err)
+	}
+
+	return overlap
+}
+
+// wantRefusedClaim fails the test unless stored is the refused claim of job-2
+// that the registry returned in answer, with blocker as its blocker and no
+// lease.
+func wantRefusedClaim(t *testing.T, stored, answer *workspace.Claim, blocker string) {
+	t.Helper()
+
+	if stored.ID == "" || stored.ID != answer.ID || stored.State != workspace.ClaimRefused ||
+		stored.BlockerID != blocker || stored.OverlapAddress != "aws_instance.a" || stored.JobID != "job-2" ||
+		!stored.LeaseEndsAt.IsZero() || !stored.EndedAt.IsZero() {
+		t.Fatalf("stored claim = %+v, want a refused claim of job-2 with blocker %s", stored, blocker)
+	}
+}
+
+// TestClaimRefusedStored proves that the registry commits the refused claim of
+// a job with the 409: the claim has the state refused, the blocker, the
+// shared address and the set of the request, and no lease. A retry with the
+// same job gets the same claim and stores no second record.
+func TestClaimRefusedStored(t *testing.T) {
+	t.Parallel()
+
+	f := newClaimFixture()
+	r := f.registry()
+	set := []string{"aws_instance.a", "aws_instance.b"}
+
+	first := f.register(t, r, "job-1", "aws_instance.a")
+	overlap := f.refuse(t, r, "job-2", set...)
+
+	if overlap.Blocker != first.ID || overlap.Address != "aws_instance.a" {
+		t.Fatalf("overlap = %+v, want blocker %s at aws_instance.a", overlap, first.ID)
+	}
+
+	got := f.list(t, r)
+	if len(got) != 2 {
+		t.Fatalf("list holds %d claims, want the accepted claim and the refused claim", len(got))
+	}
+
+	refused := got[1]
+	wantRefusedClaim(t, &refused, &overlap.Refused, first.ID)
+
+	again := f.refuse(t, r, "job-2", set...)
+	if again.Refused.ID != refused.ID {
+		t.Fatalf("retry claim ID = %q, want %q", again.Refused.ID, refused.ID)
+	}
+
+	if after := f.list(t, r); len(after) != 2 {
+		t.Fatalf("list holds %d claims after the retry, want 2", len(after))
+	}
+}
+
+// TestClaimRefusedNotInAcceptedSet proves that a refused claim is not in the
+// accepted set: the job of a refused claim gets the refusal and not nil when
+// it asks for an apply, and the refused claim blocks no later claim on its
+// other address.
+func TestClaimRefusedNotInAcceptedSet(t *testing.T) {
+	t.Parallel()
+
+	f := newClaimFixture()
+	r := f.registry()
+
+	first := f.register(t, r, "job-1", "aws_instance.a")
+	refused := f.refuse(t, r, "job-2", "aws_instance.a", "aws_instance.b").Refused
+
+	err := r.ApplyClaim(t.Context(), f.ws, "job-2")
+
+	overlap, _ := errors.AsType[*workspace.OverlapError](err)
+	if overlap == nil || overlap.Refused.ID != refused.ID {
+		t.Fatalf("apply claim of the refused job = %v, want the refusal %s", err, refused.ID)
+	}
+
+	if err := r.ApplyClaim(t.Context(), f.ws, "job-1"); err != nil {
+		t.Fatalf("apply claim of the accepted job = %v, want nil", err)
+	}
+
+	later := f.register(t, r, "job-3", "aws_instance.b")
+	if later.State != workspace.ClaimAccepted || later.ID == first.ID || later.ID == refused.ID {
+		t.Fatalf("later claim = %+v, want a new accepted claim: the refused claim blocks nothing", later)
+	}
+
+	if err := r.ApplyClaim(t.Context(), f.ws, "job-3"); err != nil {
+		t.Fatalf("apply claim of the later job = %v, want nil", err)
+	}
+}
+
 // TestClaimStaleFenceRefused proves that a write with a stale fence is
 // refused, as in the fenced stores.
 func TestClaimStaleFenceRefused(t *testing.T) {

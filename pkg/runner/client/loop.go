@@ -39,6 +39,10 @@ var (
 	// ErrClaimLost reports the code claim-lost, or a claim that the server
 	// does not know any more: the work stops.
 	ErrClaimLost = errors.New("the claim of the runner is lost")
+	// ErrClaimRefused reports the code claim-overlap: the server refused the
+	// claim of the job because it shares an address with an accepted claim, and
+	// blocked the job. The job stops, calls no provider step and is not retried.
+	ErrClaimRefused = errors.New("the server refused the claim of the job")
 	// ErrRetired reports the code retired: the server retired the runner.
 	ErrRetired = errors.New("the runner is retired")
 	// ErrBadProof reports the code bad-proof: the server does not accept the
@@ -116,6 +120,8 @@ func sentinelForCode(code string) error {
 	switch code {
 	case protocol.ErrorClaimLost:
 		return ErrClaimLost
+	case protocol.ErrorClaimOverlap:
+		return ErrClaimRefused
 	case protocol.ErrorRetired:
 		return ErrRetired
 	case protocol.ErrorBadProof:
@@ -133,7 +139,7 @@ func sentinelForCode(code string) error {
 
 func isMappedSentinelCode(code string) bool {
 	switch code {
-	case protocol.ErrorClaimLost, protocol.ErrorRetired, protocol.ErrorBadProof,
+	case protocol.ErrorClaimLost, protocol.ErrorClaimOverlap, protocol.ErrorRetired, protocol.ErrorBadProof,
 		protocol.ErrorNotFound, protocol.ErrorRateLimited, protocol.ErrorUnavailable:
 		return true
 	default:
@@ -975,7 +981,7 @@ func isProtocolCode(code string) bool {
 		protocol.ErrorGrantLost, protocol.ErrorTokenUsed, protocol.ErrorTokenExpired, protocol.ErrorNotFound,
 		protocol.ErrorClaimLost, protocol.ErrorCanceled, protocol.ErrorConflict, protocol.ErrorSourceNotReady,
 		protocol.ErrorPlanStale, protocol.ErrorVersionUnsupported, protocol.ErrorVersionAhead,
-		protocol.ErrorRateLimited, protocol.ErrorUnavailable:
+		protocol.ErrorRateLimited, protocol.ErrorUnavailable, protocol.ErrorClaimOverlap:
 		return true
 	default:
 		return false

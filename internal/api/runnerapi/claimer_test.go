@@ -341,7 +341,7 @@ func TestClaimRefusedNamesBlocker(t *testing.T) {
 	}
 
 	wantRefusedClaim(t, claims.Claims[1], first.ID)
-	wantBlockedJob(t, w, "job-2", first.ID)
+	wantBlockedJob(t, w, first.ID)
 
 	if w.jobOf(t, "job-1").State != job.StateDispatched {
 		t.Fatalf("job of the accepted claim = %s, want dispatched", w.jobOf(t, "job-1").State)
@@ -357,14 +357,14 @@ func wantRefusedClaim(t *testing.T, c claimDoc, blocker string) {
 	}
 }
 
-// wantBlockedJob checks that job id is blocked by the claim blocker.
-func wantBlockedJob(t *testing.T, w *claimWorld, id, blocker string) {
+// wantBlockedJob checks that job-2 is blocked by the claim blocker.
+func wantBlockedJob(t *testing.T, w *claimWorld, blocker string) {
 	t.Helper()
 
-	blocked := w.jobOf(t, id)
+	blocked := w.jobOf(t, "job-2")
 	if blocked.State != job.StateBlocked || blocked.Reason != job.BlockReason(blocker, "aws_instance.b") {
-		t.Fatalf("job %s = %s, reason %q; want blocked with reason %q",
-			id, blocked.State, blocked.Reason, job.BlockReason(blocker, "aws_instance.b"))
+		t.Fatalf("job job-2 = %s, reason %q; want blocked with reason %q",
+			blocked.State, blocked.Reason, job.BlockReason(blocker, "aws_instance.b"))
 	}
 }
 

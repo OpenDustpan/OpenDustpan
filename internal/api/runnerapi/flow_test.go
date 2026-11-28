@@ -1,9 +1,12 @@
 package runnerapi_test
 
 import (
+	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"strings"
@@ -12,10 +15,13 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/runnerapi"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 // TestFakeRunnerLifecycle drives the protocol as a runner does: it joins,
@@ -184,7 +190,7 @@ func TestRetryAfterBlockGets401(t *testing.T) {
 		t.Fatalf("refusal = %+v, want claim-overlap naming %s", refused, first.ID)
 	}
 
-	wantBlockedJob(t, w, "job-2", first.ID)
+	wantBlockedJob(t, w, first.ID)
 	w.mirrorJobState(t, "job-2")
 
 	status, raw := w.call(t, http.MethodPost, claimPath(w.wsID), w.bearer("job-2"),
@@ -199,7 +205,7 @@ func TestRetryAfterBlockGets401(t *testing.T) {
 	}
 
 	wantRefusedClaim(t, claims.Claims[1], first.ID)
-	wantBlockedJob(t, w, "job-2", first.ID)
+	wantBlockedJob(t, w, first.ID)
 }
 
 // mirrorJobState copies the state of the job of jobID from the job store into
@@ -220,6 +226,171 @@ func (w *claimWorld) mirrorJobState(t *testing.T, jobID string) {
 		m.Claim.JobState = state
 		w.tokens.matches[d] = m
 	}
+}
+
+// applyJobs is the job reader of the apply cases: the job of the OpenTofu
+// workspace unit, with a plan phase at index 0 and the apply phase at index 1.
+type applyJobs struct {
+	*sessionJobs
+
+	unit identity.Object
+}
+
+func (f *applyJobs) Get(ctx context.Context, id job.ID) (job.Job, error) {
+	j, err := f.sessionJobs.Get(ctx, id)
+	if err != nil {
+		return job.Job{}, err
+	}
+
+	j.Spec.Unit = f.unit
+	j.Phases = append(j.Phases, job.Phase{
+		Kind: job.PhaseApply, Operation: string(id), Claims: 1, Executor: "", Steps: nil, StateVersion: "",
+		Plan: nil, Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
+	})
+
+	return j, nil
+}
+
+// applyClaimer hands out the apply phase of the job that the case names.
+type applyClaimer struct {
+	*sessionClaimer
+
+	jobID string
+}
+
+func (c *applyClaimer) Claim(ctx context.Context, req job.ClaimRequest) (job.Assignment, error) {
+	a, err := c.sessionClaimer.Claim(ctx, req)
+	if err != nil {
+		return job.Assignment{}, err
+	}
+
+	a.Claim.Job, a.Claim.Phase = job.ID(c.jobID), 1
+
+	return a, nil
+}
+
+// newApplyEnv serves a handler that uses the claim registry of w, and joins a
+// runner that holds the apply phase of the job jobID. The handler runs the
+// real session checks.
+func newApplyEnv(t *testing.T, w *claimWorld, jobID string) *sessionEnv {
+	t.Helper()
+
+	jobs := &applyJobs{sessionJobs: newSessionJobs(), unit: w.unit}
+	logs := &syncBuffer{mu: sync.Mutex{}, buf: bytes.Buffer{}}
+	base := &sessionClaimer{opsClaimer: nil, finished: atomic.Int64{}, outcome: atomic.Pointer[job.Outcome]{}}
+
+	e := newEnvServing(t, openSQLite, func(s stores, o *serveOptions) {
+		base.opsClaimer = &opsClaimer{ops: s.operations, released: atomic.Int64{}}
+		o.claimer, o.recorder, o.jobs = &applyClaimer{sessionClaimer: base, jobID: jobID}, jobs, jobs
+		o.logger = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+		o.mutate = func(cfg *runnerapi.Config) { cfg.Claims = w.registry }
+	})
+
+	pool := e.createPool()
+	r := e.newRunner("builder-1")
+
+	if status, body := r.join(pool, e.joinToken(pool)); status != http.StatusOK {
+		t.Fatalf("join = %d %s, want 200", status, body)
+	}
+
+	e.startOperation(pool)
+
+	work := r.poll(2 * time.Second)
+	if work == nil {
+		t.Fatal("poll = 204, want the phase")
+	}
+
+	return &sessionEnv{env: e, jobs: jobs.sessionJobs, claimer: base, logs: logs, pool: pool, runner: r, work: work}
+}
+
+// wantApplyDenied starts the apply session of s and proves that the server
+// answers 409 with the code want, and that nothing of the apply starts: the
+// answer holds no assignment and the recorder got no call.
+func wantApplyDenied(t *testing.T, s *sessionEnv, want string) []byte {
+	t.Helper()
+
+	status, body := s.sendExchange(s.newExchange(s.runner.handoff(s.work.Operation)))
+	if status != http.StatusConflict {
+		t.Fatalf("apply session = %d %s, want 409", status, body)
+	}
+
+	var refusal claimErrorDoc
+
+	decode(t, body, &refusal)
+
+	if refusal.Code != want {
+		t.Fatalf("apply session answer = %s, want the code %s", body, want)
+	}
+
+	var started protocol.SessionResponse
+
+	decode(t, body, &started)
+
+	if started.Session != "" || started.Assignment.Job != "" {
+		t.Fatalf("denied apply session = %s, want no session and no assignment", body)
+	}
+
+	s.jobs.mu.Lock()
+	defer s.jobs.mu.Unlock()
+
+	if len(s.jobs.calls) != 0 {
+		t.Fatalf("recorder calls after the denial = %v, want none", s.jobs.calls)
+	}
+
+	return body
+}
+
+// TestApplyDeniedWithRefusedClaim proves that a job whose claim the overlap
+// refusal rejected cannot start its apply: the session layer answers 409 and
+// names the blocking claim. The route runs the real session checks over the
+// real claim registry.
+func TestApplyDeniedWithRefusedClaim(t *testing.T) {
+	t.Parallel()
+
+	w := newClaimWorld(t, allowAllAuthorizer{})
+	first := w.registerClaim(t, "job-1", "aws_instance.a", "aws_instance.b")
+
+	refused := w.refuseOverlap(t, "aws_instance.b", "aws_instance.z")
+	if refused.Code != protocol.ErrorClaimOverlap {
+		t.Fatalf("refusal = %+v, want the code %s", refused, protocol.ErrorClaimOverlap)
+	}
+
+	wantBlockedJob(t, w, first.ID)
+
+	s := newApplyEnv(t, w, "job-2")
+	body := wantApplyDenied(t, s, protocol.ErrorClaimOverlap)
+
+	if !strings.Contains(string(body), first.ID) {
+		t.Fatalf("denied apply session = %s, want the blocking claim %s", body, first.ID)
+	}
+}
+
+// TestStaleRunnerDeniedAfterLeaseLoss proves that a runner whose accepted claim
+// ended cannot start its apply. The job holds the claim before the end, so the
+// denial comes from the ended claim alone.
+func TestStaleRunnerDeniedAfterLeaseLoss(t *testing.T) {
+	t.Parallel()
+
+	w := newClaimWorld(t, allowAllAuthorizer{})
+	held := w.registerClaim(t, "job-1", "aws_instance.a")
+
+	if err := w.registry.ApplyClaim(t.Context(), workspace.ID(w.wsID), "job-1"); err != nil {
+		t.Fatalf("apply claim before the lease ends = %v, want nil", err)
+	}
+
+	// A claim of a job has no lease of its own: it ends with its job, which is
+	// how the server ends the claim of a runner that it no longer serves.
+	ended, err := w.registry.ReleaseByJob(t.Context(), w.env.fence, "job-1", time.UnixMilli(w.clock.Load()).UTC())
+	if err != nil || ended != 1 {
+		t.Fatalf("release claims of the job = %d, %v; want 1 claim ended", ended, err)
+	}
+
+	if got := w.listedClaim(t, held.ID); got.State != "ended" {
+		t.Fatalf("claim %s after the lease loss = %q, want ended", held.ID, got.State)
+	}
+
+	s := newApplyEnv(t, w, "job-1")
+	wantApplyDenied(t, s, protocol.ErrorClaimRequired)
 }
 
 // TestCancelReachesTheRunner proves the heartbeat and the renewal tell a

@@ -350,6 +350,18 @@ suffix" for each reason that gets this text.
   the code `access.denied` and writes an audit entry with the outcome
   `denied` and the reason `only the person who started the job can confirm
   it`, with the route suffix.
+<!-- code-rule: workspace.ErrClaimRequired -->
+- A write of an apply phase needs an accepted claim of the job on the
+  workspace. The writes are: begin a step, add a log chunk, end a step and
+  finish the phase. A refused claim, an ended claim and no claim all deny the
+  write, and nothing is stored. The job layer returns the sentinel
+  `job.ErrApplyClaimRequired`, and the claim registry returns
+  `workspace.ErrClaimRequired`. The tool decides what the apply needs: an
+  OpenTofu job needs an accepted claim, a Pulumi job needs none, and a job of
+  any other tool is denied. A plan phase is not checked. The reason: two
+  applies on the same workspace addresses must not run together, and a refused
+  claim must not start an apply. The server answers 409 with the code
+  `claim-required`.
 
 ## IP allowlists
 

@@ -1,0 +1,250 @@
+package job_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"opendustpan.org/opendustpan/internal/scopeaudit"
+	"opendustpan.org/opendustpan/pkg/blob"
+	"opendustpan.org/opendustpan/pkg/history"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/job/jobtest"
+	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/secret"
+)
+
+var (
+	errGateInjected = errors.New("injected gate failure")
+	errGateReserve  = errors.New("injected chunk reserve")
+)
+
+// recordingGate is an ApplyClaimGate that counts its calls and returns err.
+type recordingGate struct {
+	err error
+
+	mu    sync.Mutex
+	calls int
+}
+
+func (g *recordingGate) ApplyClaimHeld(context.Context, job.PhaseClaim) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	g.calls++
+
+	return g.err
+}
+
+func (g *recordingGate) count() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	return g.calls
+}
+
+// gateWrites is a record store that counts each write that the apply gate
+// guards. The embedded interface is nil: any other store call panics.
+type gateWrites struct {
+	job.RecordStore
+
+	mu     sync.Mutex
+	writes int
+}
+
+func (s *gateWrites) BeginStep(context.Context, job.PhaseClaim, string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.writes++
+
+	return nil
+}
+
+func (s *gateWrites) ReserveLogChunk(
+	context.Context, job.PhaseClaim, string, job.ChunkReserve, *job.NewLog,
+) (job.ChunkPlan, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.writes++
+
+	return job.ChunkPlan{}, errGateReserve
+}
+
+func (s *gateWrites) count() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.writes
+}
+
+// gateJobs is a job store that holds one job. The embedded interface is nil:
+// any call but Get panics, so a write of the claimer fails the test.
+type gateJobs struct {
+	job.Store
+
+	job job.Job
+}
+
+func (s *gateJobs) Get(context.Context, job.ID) (job.Job, error) { return s.job, nil }
+
+// gateRefusals drops every refusal of the artifact blobs.
+type gateRefusals struct{}
+
+func (gateRefusals) RecordOutOfScope(context.Context, namespace.ID, string, scopeaudit.Where) error {
+	return nil
+}
+
+// gateBlobs and the other holders below are blob store, item sealer and
+// namespace reader values that the denied writes never reach.
+type gateBlobs struct{ blob.Store }
+
+type gateSealer struct{ secret.ItemSealer }
+
+type gateNamespaces struct{ job.NamespaceReader }
+
+// gateRig is a recorder and a claimer over one job, behind one gate.
+type gateRig struct {
+	recorder *job.DurableRecorder
+	claimer  *job.DurableClaimer
+	gate     *recordingGate
+	store    *gateWrites
+	claim    job.PhaseClaim
+}
+
+// newGateRig returns a rig with a job of tool whose only phase has kind, and a
+// gate that returns gateErr.
+func newGateRig(t *testing.T, tool string, kind job.PhaseKind, gateErr error) *gateRig {
+	t.Helper()
+
+	unit, err := identity.UnitObject(tool, "acme", "network")
+	if err != nil {
+		t.Fatalf("unit: %v", err)
+	}
+
+	var j job.Job
+
+	j.ID = "job-1"
+	j.Spec.Unit = unit
+	j.Phases = make([]job.Phase, 1)
+	j.Phases[0].Kind = kind
+
+	var pc job.PhaseClaim
+
+	pc.Job, pc.Fence.Namespace = "job-1", "acme"
+
+	gate := &recordingGate{err: gateErr, mu: sync.Mutex{}, calls: 0}
+	jobs := &gateJobs{Store: nil, job: j}
+	store := &gateWrites{RecordStore: nil, mu: sync.Mutex{}, writes: 0}
+
+	artifacts, err := job.NewArtifactBlobs(gateBlobs{Store: nil}, gateRefusals{})
+	if err != nil {
+		t.Fatalf("artifact blobs: %v", err)
+	}
+
+	recorder, err := job.NewRecorder(job.RecorderConfig{
+		Store: store, Jobs: jobs, Blobs: artifacts, Sealer: gateSealer{ItemSealer: nil},
+		Namespaces: gateNamespaces{NamespaceReader: nil},
+		Retention:  history.RetentionSettings{Plan: history.MinRetention, JobLog: history.MinRetention},
+		ApplyGate:  gate, Now: time.Now, Log: slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatalf("recorder: %v", err)
+	}
+
+	claimer := job.NewClaimer(jobs, nil, gateNamespaces{NamespaceReader: nil}, jobtest.NoGates{},
+		job.WithApplyClaimGate(gate))
+
+	return &gateRig{recorder: recorder, claimer: claimer, gate: gate, store: store, claim: pc}
+}
+
+// write runs the write that op names.
+func (g *gateRig) write(t *testing.T, op string) error {
+	t.Helper()
+
+	ctx := t.Context()
+
+	switch op {
+	case "begin":
+		return g.recorder.BeginStep(ctx, g.claim, "apply")
+	case "log":
+		return g.recorder.AppendLogCapped(ctx, g.claim, job.CappedChunk{
+			Step: "apply", Seq: 0, Body: strings.NewReader("x"),
+			Caps: job.LogCaps{ChunksPerStep: 1, BytesPerStep: 1, ChunksPerPhase: 1, BytesPerPhase: 1},
+		})
+	case "end":
+		rec := job.StepRecord{
+			Name: "apply", Token: 0, ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, Log: nil,
+		}
+
+		return g.recorder.EndStepChecked(ctx, g.claim, rec, job.LogExpectation{Chunks: 0, SHA256: ""})
+	case "finish":
+		return g.claimer.Finish(ctx, g.claim, job.Outcome{Succeeded: true, Message: ""})
+	}
+
+	t.Fatalf("unknown write %q", op)
+
+	return nil
+}
+
+// TestApplyPhaseDeniedWithoutAcceptedClaim proves the job-layer guard of the
+// apply gate alone: each write of an apply phase (begin step, log chunk, end
+// step, finish) returns ErrApplyClaimRequired and writes nothing when the gate
+// denies. A Pulumi job that the gate allows, and a plan phase that the gate
+// does not see, reach the store.
+func TestApplyPhaseDeniedWithoutAcceptedClaim(t *testing.T) {
+	t.Parallel()
+
+	const tofu = "opentofu"
+
+	errReq := job.ErrApplyClaimRequired
+	denied := fmt.Errorf("%w: no accepted claim", errReq)
+
+	tests := []struct {
+		name      string
+		tool      string
+		kind      job.PhaseKind
+		gateErr   error
+		op        string
+		wantErr   error
+		wantGate  int
+		wantWrite bool
+	}{
+		{"begin step of a denied apply", tofu, job.PhaseApply, denied, "begin", errReq, 1, false},
+		{"log chunk of a denied apply", tofu, job.PhaseApply, denied, "log", errReq, 1, false},
+		{"checked end step of a denied apply", tofu, job.PhaseApply, denied, "end", errReq, 1, false},
+		{"finish of a denied apply", tofu, job.PhaseApply, denied, "finish", errReq, 1, false},
+		{"begin step of a Pulumi apply that the gate allows", "pulumi", job.PhaseApply, nil, "begin", nil, 1, true},
+		{"begin step of a plan phase", tofu, job.PhasePlan, denied, "begin", nil, 0, true},
+		{"log chunk of a plan phase", tofu, job.PhasePlan, denied, "log", errGateReserve, 0, true},
+		{"a gate that fails", tofu, job.PhaseApply, errGateInjected, "begin", errGateInjected, 1, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			rig := newGateRig(t, tt.tool, tt.kind, tt.gateErr)
+
+			got := rig.write(t, tt.op)
+			if !errors.Is(got, tt.wantErr) && (tt.wantErr != nil || got != nil) {
+				t.Fatalf("%s = %v, want %v", tt.op, got, tt.wantErr)
+			}
+
+			if rig.gate.count() != tt.wantGate {
+				t.Fatalf("gate calls = %d, want %d", rig.gate.count(), tt.wantGate)
+			}
+
+			if writes := rig.store.count(); (writes > 0) != tt.wantWrite {
+				t.Fatalf("store writes = %d, want a write: %v", writes, tt.wantWrite)
+			}
+		})
+	}
+}

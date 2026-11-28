@@ -1,15 +1,29 @@
 package runner_test
 
 import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"log/slog"
 	"math"
+	"net/http"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/launcher/session"
 	"opendustpan.org/opendustpan/pkg/runner"
+	"opendustpan.org/opendustpan/pkg/runner/client"
+	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
 
 // pool returns a valid pool of the namespace acme for purpose.
@@ -459,6 +473,143 @@ func TestPoolValidateGivesFieldErrors(t *testing.T) {
 
 			checkNoInputInError(t, err.Error()+fe.Sentence())
 		})
+	}
+}
+
+// refusingServer is a fake server for TestRunnerJobBlockedOnRefusal. It gives
+// one phase on the first poll and blocks the next polls until the test ends. It
+// answers each claim registration with 409 and the code claim-overlap.
+type refusingServer struct {
+	mu        sync.Mutex
+	polls     int
+	registers int
+	stopped   <-chan struct{}
+}
+
+// Do implements client.Transport.
+func (s *refusingServer) Do(ctx context.Context, req *session.Request) (*client.Answer, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	switch req.Path {
+	case protocol.PathPoll:
+		s.polls++
+
+		if s.polls == 1 {
+			work, err := json.Marshal(protocol.Work{
+				Operation: "op-1", Token: 1, ExpiresAt: time.Now().Add(time.Hour),
+				Lease: protocol.FromStd(runner.DefaultLease), Job: "job-c", Phase: 1,
+				Image: "", ServiceAccount: "", Sweep: "", Deadline: 0, Grace: 0,
+			})
+			if err != nil {
+				return nil, fmt.Errorf("encode the work: %w", err)
+			}
+
+			return &client.Answer{Status: http.StatusOK, RetryAfter: 0, Body: io.NopCloser(bytes.NewReader(work))}, nil
+		}
+
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("poll: %w", ctx.Err())
+		case <-s.stopped:
+			return &client.Answer{Status: http.StatusNoContent, RetryAfter: 0, Body: nil}, nil
+		}
+	case "/runner/v1/workspaces/ws-1/claims":
+		s.registers++
+
+		body, err := json.Marshal(protocol.Error{
+			Code: protocol.ErrorClaimOverlap, Supported: "",
+			Message: "claim cl-1 overlaps aws_instance.web",
+		})
+		if err != nil {
+			return nil, fmt.Errorf("encode the refusal: %w", err)
+		}
+
+		return &client.Answer{
+			Status: http.StatusConflict, RetryAfter: 0, Body: io.NopCloser(bytes.NewReader(body)),
+		}, nil
+	default:
+		return &client.Answer{Status: http.StatusNoContent, RetryAfter: 0, Body: nil}, nil
+	}
+}
+
+// TestRunnerJobBlockedOnRefusal proves that a job whose claim registration the
+// server refuses with claim-overlap stops at once, calls no provider step, and
+// reports the refusal as a claim refusal that is neither a lost claim nor an
+// error that the runner retries.
+func TestRunnerJobBlockedOnRefusal(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	srv := &refusingServer{mu: sync.Mutex{}, polls: 0, registers: 0, stopped: ctx.Done()}
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("make the runner key: %v", err)
+	}
+
+	loop, err := client.New(client.Config{
+		Server: "https://dustpan.example", Transport: srv, RunnerID: "rn-1", Key: key, Release: "0.1.0",
+		Lease: runner.DefaultLease, Wait: time.Second, Ticker: nil, Now: nil, Random: nil,
+		Logger: slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatalf("make the loop: %v", err)
+	}
+
+	var (
+		applies   atomic.Int32
+		refusedBy atomic.Pointer[error]
+	)
+
+	handle := func(hctx context.Context, w protocol.Work) error {
+		answer, err := srv.Do(hctx, &session.Request{
+			Method: http.MethodPost, Path: "/runner/v1/workspaces/ws-1/claims", Body: nil, Header: nil,
+		})
+		if err != nil {
+			return fmt.Errorf("register the claim of %s: %w", w.Job, err)
+		}
+
+		refusal := &client.Error{
+			Status: answer.Status, Code: protocol.ErrorClaimOverlap, Message: "claim cl-1 overlaps aws_instance.web",
+			RetryAfter: 0,
+		}
+
+		refusedBy.Store(&[]error{refusal}[0])
+		cancel()
+
+		// The provider apply step. A refused claim must never reach it.
+		if !errors.Is(refusal, client.ErrClaimRefused) {
+			applies.Add(1)
+		}
+
+		return refusal
+	}
+
+	if err := loop.Run(ctx, handle); err != nil {
+		t.Fatalf("Run = %v, want nil after the job stopped", err)
+	}
+
+	if got := applies.Load(); got != 0 {
+		t.Errorf("provider apply calls = %d, want 0", got)
+	}
+
+	refusal := refusedBy.Load()
+	if refusal == nil {
+		t.Fatal("the job never registered its claim")
+	}
+
+	if !errors.Is(*refusal, client.ErrClaimRefused) {
+		t.Errorf("refusal = %v, want client.ErrClaimRefused", *refusal)
+	}
+
+	if errors.Is(*refusal, client.ErrClaimLost) || errors.Is(*refusal, client.ErrRefused) {
+		t.Errorf("refusal = %v, want a claim refusal that is not a lost claim or a generic refusal", *refusal)
+	}
+
+	if srv.registers != 1 {
+		t.Errorf("claim registrations = %d, want 1: a refusal is not retried", srv.registers)
 	}
 }
 
