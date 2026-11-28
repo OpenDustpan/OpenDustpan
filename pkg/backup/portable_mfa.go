@@ -58,6 +58,13 @@ func lockEndCapMs(now time.Time) int64 {
 // pendingEndCapMs is the highest pending end of a restored factor in Unix
 // milliseconds: the time of the check, plus mfa.PendingLifetime, plus
 // totpEndMargin. A value above it is refused, never reduced.
+//
+// No constant sets the wait of a pending TOTP factor: the caller of
+// stepup.TOTPStore.EnrollTOTP sets PendingUntil. The cap assumes that this wait
+// is not longer than mfa.PendingLifetime plus totpEndMargin (about 24 hours).
+// A backup with a pending factor that waits longer fails closed: the check
+// refuses the value as ErrCorrupt, and the whole restore fails. When a
+// constant for the wait comes, derive this cap from it.
 func pendingEndCapMs(now time.Time) int64 {
 	return now.Add(mfa.PendingLifetime + totpEndMargin).UnixMilli()
 }

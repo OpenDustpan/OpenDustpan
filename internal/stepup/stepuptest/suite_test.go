@@ -187,6 +187,11 @@ func TestTOTPCasesHaveTeeth(t *testing.T) {
 			beginRefusesSilently,
 		},
 		{
+			"an attempt with no active factor and no entry",
+			"an attempt with no active factor fails with ErrNotFound, counts nothing and appends its entry",
+			beginRefusesSilently,
+		},
+		{
 			"an attempt that the disable refuses with no entry",
 			"an attempt after the upper limit fails with ErrDisabled and counts nothing",
 			beginRefusesSilently,

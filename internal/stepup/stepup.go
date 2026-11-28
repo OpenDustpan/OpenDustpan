@@ -734,8 +734,8 @@ type TOTPStore interface {
 	// and counts one failure, in one transaction, before the service
 	// checks the code. It appends e. It returns ErrNotFound, ErrLocked
 	// before LockedUntil, and ErrDisabled, and then counts nothing. For
-	// ErrLocked and ErrDisabled it still appends e, as the record of the
-	// denial. The
+	// each of these refusals it still appends e, in a committed transaction,
+	// as the record of the denial. The
 	// lock and the disable come only from earlier attempts: the attempt
 	// that takes the count to a multiple of the lock limit passes, sets the
 	// lock and appends lockout in the same transaction, and the attempt that
@@ -794,10 +794,11 @@ type TOTPStore interface {
 	// transaction. The check that takes the count to TOTPSignInMaxFailures
 	// sets the sign-in lock until TOTPLockDuration after f.At and appends
 	// lockout. It returns ErrNotFound when f.TOTPID is not the active factor,
-	// and ErrLocked while the sign-in lock holds at f.At: then it counts
-	// nothing and appends refusal, in a committed transaction, as the record
-	// of the denial. It appends no other entry: the calling service appends
-	// the denial entry of the wrong code. It touches no step-up counter.
+	// and ErrLocked while the sign-in lock holds at f.At. For each of these
+	// two refusals it counts nothing and appends refusal, in a committed
+	// transaction, as the record of the denial. It appends no other entry:
+	// the calling service appends the denial entry of the wrong code. It
+	// touches no step-up counter.
 	FailSignInStep(ctx context.Context, f SignInFailure, lockout, refusal audit.Entry) error
 	// ResetTOTP deletes the active and the pending factor and appends e, in
 	// one transaction. The store keeps no step-up credential yet, so it

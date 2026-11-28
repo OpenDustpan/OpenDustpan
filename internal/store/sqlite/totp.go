@@ -245,8 +245,9 @@ func (s *Store) BeginTOTPAttempt(
 
 		attempt, err = beginAttempt(ctx, q, personID, at, lockout)
 
-		// A refusal of the lock or the disable wrote nothing. The transaction
-		// commits, so that e is the audit record of the denial.
+		// A refusal of the lock or the disable, or of a person with no active
+		// factor, wrote nothing. The transaction commits, so that e is the
+		// audit record of the denial.
 		if refusedAttempt(err) {
 			refused = err
 
@@ -267,9 +268,10 @@ func (s *Store) BeginTOTPAttempt(
 }
 
 // refusedAttempt reports whether err is the refusal of an attempt by the lock
-// or the disable of the factor.
+// or the disable of the factor, or because the person has no active factor.
 func refusedAttempt(err error) bool {
-	return errors.Is(err, stepup.ErrLocked) || errors.Is(err, stepup.ErrDisabled)
+	return errors.Is(err, stepup.ErrLocked) || errors.Is(err, stepup.ErrDisabled) ||
+		errors.Is(err, stepup.ErrNotFound)
 }
 
 // beginAttempt checks the lock and the disable of the active factor, counts

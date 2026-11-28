@@ -52,6 +52,9 @@ const (
 	nameConfirm = "a confirm makes the pending factor active, deletes the earlier factor and appends one entry"
 	nameReset   = "a reset deletes the active and the pending factor and appends one entry"
 
+	nameAttemptInactive = "an attempt with no active factor fails with ErrNotFound, counts nothing and appends its " +
+		"entry"
+
 	nameSignInHigher   = "AcceptSignInStep: a higher step passes and sets the last step"
 	nameSignInEqual    = "AcceptSignInStep: an equal or lower step fails with ErrUsed and appends one refusal entry"
 	nameSignInInactive = "AcceptSignInStep: a factor that is not active fails with ErrNotFound and appends one " +
@@ -190,6 +193,7 @@ func totpAttemptCases() []totpCase {
 		{name: "wrong codes in a row lock the factor until the lockout ends", check: checkLocks},
 		{name: "the attempt at the lock limit accepts a good code", check: checkAttemptAtLockLimit},
 		{name: "an attempt after the lock limit fails with ErrLocked and counts nothing", check: checkAttemptAfterLock},
+		{name: nameAttemptInactive, check: checkAttemptInactive},
 		{name: "wrong codes up to the upper limit disable the factor", check: checkDisables},
 		{name: "the attempt at the upper limit accepts a good code", check: checkAttemptAtUpperLimit},
 		{
@@ -1045,6 +1049,19 @@ func checkAttemptAfterLock(e *totpEnv) {
 	// the denial.
 	e.wantFactor("the factor after the refused attempt", 0, stepup.TOTPLockLimit, false)
 	e.wantCount(actionAttempt, stepup.TOTPLockLimit+1)
+}
+
+func checkAttemptInactive(e *totpEnv) {
+	_, err := e.begin(totpNow())
+	e.want("an attempt of a person with no factor", err, stepup.ErrNotFound)
+	e.wantCount(actionAttempt, 1)
+
+	e.enroll(totpPerson, totpFactor)
+
+	_, err = e.begin(totpNow())
+	e.want("an attempt of a person with a pending factor only", err, stepup.ErrNotFound)
+	e.wantCount(actionAttempt, 1+1)
+	e.wantCount(actionLockout, 0)
 }
 
 func checkDisables(e *totpEnv) {
