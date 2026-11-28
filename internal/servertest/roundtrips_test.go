@@ -964,13 +964,18 @@ func requestFlows() []requestFlow {
 			h.measure(h.lock)
 			h.unlock()
 		}},
-		// The budget is 49. The cancel reads the job and its pool, ends the
-		// durable operation of the job, writes the job row and its audit entry
-		// in one transaction, and reads the pool again for the answer. The write
-		// of a job row that moves the job to a terminal state also reads the
-		// accepted claims of the job, 1 round trip, to end them in the same
-		// transaction.
-		{"job cancel", 49 + reachSettingReadTrips, func(h *rtHarness) {
+		// The budget is 49 plus two reads of the reach setting. The cancel reads
+		// the job and its pool, ends the durable operation of the job, writes the
+		// job row and its audit entry in one transaction, and reads the pool
+		// again for the answer. The write of a job row that moves the job to a
+		// terminal state also reads the accepted claims of the job, 1 round
+		// trip, to end them in the same transaction. The first reach-setting
+		// read (ListSettings, GetSettingsState, 2 trips) is the authorization at
+		// the start of the request. The second reach-setting read is the
+		// post-commit answer path in internal/api/jobs/serve.go answerStartedJob
+		// and poolName, which reads the runner pool after the cancel commit; that
+		// step reads the reach setting again without the access request cache.
+		{"job cancel", 49 + 2*reachSettingReadTrips, func(h *rtHarness) {
 			jobID := h.startPlanJob()
 			h.measure(func() {
 				h.call(http.MethodPost, "/api/dustpan/v1/namespaces/acme/jobs/"+jobID+"/cancel",
