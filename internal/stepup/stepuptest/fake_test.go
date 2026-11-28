@@ -146,14 +146,15 @@ func (s *fakeStore) EnrollTOTP(_ context.Context, f stepup.TOTP, e audit.Entry) 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	// A refused enroll changes nothing, so the check comes before the delete.
+	if _, used := s.factors[f.ID]; used && !s.faults[enrollOverwritesID] {
+		return stepup.ErrInvalid
+	}
+
 	for id, old := range s.factors {
 		if old.PersonID == f.PersonID && old.Pending {
 			delete(s.factors, id)
 		}
-	}
-
-	if _, used := s.factors[f.ID]; used && !s.faults[enrollOverwritesID] {
-		return stepup.ErrInvalid
 	}
 
 	f.Sealed = slices.Clone(f.Sealed)
@@ -357,6 +358,10 @@ func (s *fakeStore) ResetTOTP(_ context.Context, personID string, e audit.Entry)
 // the lock.
 func (s *fakeStore) signInRefusal(f *stepup.TOTP, at time.Time, refusal audit.Entry) error {
 	if f.Disabled && !s.faults[signInIgnoresDisable] {
+		if !s.faults[signInRefusesSilently] {
+			s.log = append(s.log, refusal)
+		}
+
 		return stepup.ErrDisabled
 	}
 

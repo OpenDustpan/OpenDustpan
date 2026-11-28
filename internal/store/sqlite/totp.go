@@ -512,7 +512,8 @@ func sameReservation(row db.MfaTotpAttempt, a stepup.Attempt) bool {
 
 // AcceptSignInStep implements stepup.TOTPStore. It takes no reservation and
 // changes no step-up failure count, lock or disable. A step that the sign-in
-// lock refuses commits the refusal entry, and then returns stepup.ErrLocked.
+// lock or the disable refuses commits the refusal entry, and then returns
+// stepup.ErrLocked or stepup.ErrDisabled.
 func (s *Store) AcceptSignInStep(ctx context.Context, st stepup.SignInStep, refusal audit.Entry) error {
 	if err := checkTOTPRef(st.PersonID, st.TOTPID); err != nil {
 		return err
@@ -528,7 +529,7 @@ func (s *Store) AcceptSignInStep(ctx context.Context, st stepup.SignInStep, refu
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	locked := false
+	var refusedErr error
 
 	err := s.inTx(ctx, func(q *db.Queries) error {
 		n, err := q.AcceptTOTPSignInStep(ctx, db.AcceptTOTPSignInStepParams{
@@ -546,11 +547,11 @@ func (s *Store) AcceptSignInStep(ctx context.Context, st stepup.SignInStep, refu
 		}
 
 		refused := signInRefusal(ctx, q, st)
-		if !errors.Is(refused, stepup.ErrLocked) {
+		if !refusedAttempt(refused) {
 			return refused
 		}
 
-		locked = true
+		refusedErr = refused
 
 		if _, appendErr := appendAuditEntry(ctx, q, refusal); appendErr != nil {
 			return fmt.Errorf("append the refusal entry: %w", appendErr)
@@ -562,11 +563,7 @@ func (s *Store) AcceptSignInStep(ctx context.Context, st stepup.SignInStep, refu
 		return err
 	}
 
-	if locked {
-		return stepup.ErrLocked
-	}
-
-	return nil
+	return refusedErr
 }
 
 // signInRefusal returns the error of a sign-in step that changed no row, in

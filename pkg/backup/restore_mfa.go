@@ -16,7 +16,39 @@ const (
 	// ActionClearedRecoveryCodes is the action of the entry for the live
 	// recovery codes that a restore empties.
 	ActionClearedRecoveryCodes = "restore:clear-recovery-codes"
+	// ActionEndedTOTPLocks is the action of the entry for the live locks of a
+	// TOTP factor that the restored data does not hold.
+	ActionEndedTOTPLocks = "restore:end-totp-locks"
 )
+
+// EndedTOTPLocks is what a swap ended: the live TOTP factors with a lock that
+// still holds (the step-up lock or the sign-in lock) whose person has no factor
+// in the restored data. The lock ends with the factor, and this is the only
+// case where a restore ends a lock.
+type EndedTOTPLocks struct {
+	// Count is the count of the locked factors.
+	Count int64
+}
+
+// Empty reports whether the swap ended no lock. An empty record writes no audit
+// entry.
+func (e EndedTOTPLocks) Empty() bool {
+	return e.Count == 0
+}
+
+// Object returns the object text of the entry of e: the count of the locked
+// factors. It names no person and no factor.
+func (e EndedTOTPLocks) Object() string {
+	return "restore ended the lock of " + countText(e.Count, "locked TOTP factor")
+}
+
+// Entry returns the audit entry of the swap that ended e, at the time at, in
+// the scope @server. Its reason says why: the restored data does not hold the
+// factor, so its lock ends with it.
+func (e EndedTOTPLocks) Entry(at time.Time) audit.Entry {
+	return restoreEntry(at, ActionEndedTOTPLocks, e.Object(),
+		"the restored data does not hold the factor of this lock, so the lock ends with the factor")
+}
 
 // DroppedTOTPAttempts is what a swap dropped: the live reservations of a TOTP
 // attempt whose factor the restored data does not hold. A reservation of a

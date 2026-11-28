@@ -16,6 +16,7 @@ func TestRestoreMFAEntries(t *testing.T) {
 
 	attempts := backup.DroppedTOTPAttempts{Count: 3}
 	codes := backup.ClearedRecoveryCodes{Count: 7}
+	locks := backup.EndedTOTPLocks{Count: 2}
 
 	cases := []struct {
 		name   string
@@ -34,6 +35,12 @@ func TestRestoreMFAEntries(t *testing.T) {
 			entry:  codes.Entry(droppedAt()),
 			action: backup.ActionClearedRecoveryCodes,
 			want:   "7 recovery codes",
+		},
+		{
+			name:   "ended locks",
+			entry:  locks.Entry(droppedAt()),
+			action: backup.ActionEndedTOTPLocks,
+			want:   "2 locked TOTP factors",
 		},
 	}
 
@@ -67,5 +74,25 @@ func TestRestoreMFAEntries(t *testing.T) {
 
 	if got := attempts.Entry(droppedAt()).Reason; !strings.Contains(got, "does not hold the factor") {
 		t.Fatalf("the reason of the TOTP attempt entry is %q, want the reason", got)
+	}
+}
+
+// TestEndedTOTPLocksRecord checks the empty rule and the reason of the entry
+// of the locks that a restore ends.
+func TestEndedTOTPLocksRecord(t *testing.T) {
+	t.Parallel()
+
+	if !(backup.EndedTOTPLocks{Count: 0}).Empty() {
+		t.Fatal("a record of no lock is not empty")
+	}
+
+	locks := backup.EndedTOTPLocks{Count: 2}
+
+	if locks.Empty() {
+		t.Fatal("a record of locks is empty")
+	}
+
+	if got := locks.Entry(droppedAt()).Reason; !strings.Contains(got, "does not hold the factor") {
+		t.Fatalf("the reason of the ended lock entry is %q, want the reason", got)
 	}
 }

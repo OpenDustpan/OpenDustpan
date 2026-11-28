@@ -51,6 +51,9 @@ type MFARestoreFactory func(t *testing.T) MFARestoreStore
 //   - a restore that replaces access leaves no attempts row of a factor that
 //     the restored data does not have, and writes one audit entry with the
 //     count;
+//   - a restore that replaces access ends the lock of a factor that the
+//     restored data does not hold, and writes one audit entry with the count;
+//     a factor that the restored data holds keeps its lock and no entry;
 //   - a restore that keeps access keeps the live recovery codes, so a used
 //     code stays refused and the other codes stay valid, and writes no entry
 //     of removed codes.
@@ -94,6 +97,16 @@ func RunMFARestore(t *testing.T, newStore MFARestoreFactory) {
 		{
 			name: "a restore that replaces access and drops no attempt writes no dropped-attempts entry",
 			test: testRestoreWithoutAttemptsWritesNoEntry,
+		},
+		{
+			name: "a restore that replaces access ends the lock of a factor that the restored data does not hold, " +
+				"and writes one audit entry with the count",
+			test: testRestoreEndsLockOfFactorNotInBackup,
+		},
+		{
+			name: "a restore that replaces access keeps the lock of a factor that the restored data holds and " +
+				"writes no ended-lock entry",
+			test: testRestoreKeepsLockOfFactorInBackup,
 		},
 	}
 
@@ -161,12 +174,14 @@ type mfaCase struct {
 	s   MFARestoreStore
 	t   *testing.T
 	now time.Time
+	// attempted is the count of the attempts that the case sent.
+	attempted int
 }
 
 func newMFACase(t *testing.T, s MFARestoreStore) *mfaCase {
 	t.Helper()
 
-	return &mfaCase{s: s, t: t, now: mfaNow()}
+	return &mfaCase{s: s, t: t, now: mfaNow(), attempted: 0}
 }
 
 // person makes the person of the case.
@@ -264,6 +279,8 @@ func (c *mfaCase) attempt() stepup.Attempt {
 	if err != nil {
 		c.t.Fatalf("begin an attempt: %v", err)
 	}
+
+	c.attempted++
 
 	return a
 }
@@ -521,7 +538,7 @@ func (c *mfaCase) lockLive() stepup.TOTP {
 		c.t.Fatalf("use a step: %v", err)
 	}
 
-	for range stepup.TOTPLockLimit {
+	for range stepup.TOTPLockLimit - c.attempted {
 		c.attempt()
 	}
 
@@ -659,5 +676,75 @@ func testRestoreDropsAttempts(t *testing.T, s MFARestoreStore) {
 	entries := c.entriesOf(backup.ActionDroppedTOTPAttempts)
 	if len(entries) != 1 || !strings.Contains(entries[0].Object, fmt.Sprintf("%d TOTP attempts", attempts)) {
 		t.Fatalf("entries of the dropped attempts = %+v, want one that names %d attempts", entries, attempts)
+	}
+
+	// The factor was not locked, so no lock ended.
+	if entries := c.entriesOf(backup.ActionEndedTOTPLocks); len(entries) != 0 {
+		t.Fatalf("entries of the ended locks = %+v, want none for a factor with no lock", entries)
+	}
+}
+
+func testRestoreEndsLockOfFactorNotInBackup(t *testing.T, s MFARestoreStore) {
+	t.Helper()
+
+	c := newMFACase(t, s)
+	c.person()
+
+	// The older backup holds the person and no factor: the person enrolls the
+	// factor after the backup, and the step-up and the sign-in lock it.
+	older := c.export()
+
+	c.factor()
+
+	reserved := c.attempt()
+
+	c.lockLive()
+
+	c.restore(older)
+
+	// The lock ended with the factor, and no attempts row of it stays.
+	if _, err := s.TOTP(t.Context(), mfaPerson); !errors.Is(err, stepup.ErrNotFound) {
+		t.Fatalf("the factor after the restore: err = %v, want ErrNotFound", err)
+	}
+
+	if err := s.AcceptStep(t.Context(), reserved, mfaUsedStep, reserved.At); !errors.Is(err, stepup.ErrNotFound) {
+		t.Errorf("the reservation after the restore: err = %v, want ErrNotFound", err)
+	}
+
+	// A new factor of the person starts with no lock.
+	c.factor()
+
+	attempt := mfaEntry(c.now, "person:totp-attempt", "totp:"+mfaFactor)
+	lockout := mfaEntry(c.now, "person:totp-lockout", "totp:"+mfaFactor)
+
+	if _, err := s.BeginTOTPAttempt(t.Context(), mfaPerson, c.now, attempt, lockout); err != nil {
+		t.Errorf("an attempt of the new factor after the restore: err = %v, want none", err)
+	}
+
+	entries := c.entriesOf(backup.ActionEndedTOTPLocks)
+	if len(entries) != 1 || !strings.Contains(entries[0].Object, "1 locked TOTP factor") {
+		t.Fatalf("entries of the ended locks = %+v, want one that names 1 locked factor", entries)
+	}
+}
+
+func testRestoreKeepsLockOfFactorInBackup(t *testing.T, s MFARestoreStore) {
+	t.Helper()
+
+	c := newMFACase(t, s)
+	c.person()
+	c.factor()
+
+	// The older backup holds the factor, so the restore keeps its lock.
+	older := c.export()
+
+	locked := c.lockLive()
+
+	c.restore(older)
+
+	c.wantStricter(locked)
+	c.wantLockedAndUsed()
+
+	if entries := c.entriesOf(backup.ActionEndedTOTPLocks); len(entries) != 0 {
+		t.Fatalf("entries of the ended locks = %+v, want none for a factor that the restored data holds", entries)
 	}
 }

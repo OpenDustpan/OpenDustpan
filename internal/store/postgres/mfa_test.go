@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"opendustpan.org/opendustpan/internal/stepup"
 	"opendustpan.org/opendustpan/internal/stepup/stepuptest"
@@ -556,56 +557,85 @@ func TestMFASchemaRefusesHostileRows(t *testing.T) {
 	s := openMFA(t, mfaBase(t))
 	s.mustPerson(t)
 
+	// The wanted SQLSTATE is part of each case: a typo or a missing table
+	// gives another code and fails the test.
+	const (
+		checkViolation      = "23514"
+		foreignKeyViolation = "23503"
+	)
+
 	cases := []struct {
 		name  string
 		query string
 		args  []any
+		state string
 	}{
 		{
 			name:  "a recovery code digest that is not hex",
 			query: "INSERT INTO mfa_recovery_codes (person_id, digest) VALUES ($1, $2)",
 			args:  []any{"prn-1", strings.Repeat("Z", 64)},
+			state: checkViolation,
 		},
 		{
 			name:  "a recovery code digest of a plain code",
 			query: "INSERT INTO mfa_recovery_codes (person_id, digest) VALUES ($1, $2)",
 			args:  []any{"prn-1", "ABCD-EFGH-IJKL-MNOP"},
+			state: checkViolation,
 		},
 		{
 			name: "a factor ID with no prefix",
 			query: "INSERT INTO mfa_totp_factors (id, person_id, sealed, pending, pending_until_ms) " +
 				"VALUES ($1, $2, $3, TRUE, 1)",
-			args: []any{"x-1", "prn-1", []byte("sealed")},
+			args:  []any{"x-1", "prn-1", []byte("sealed")},
+			state: checkViolation,
 		},
 		{
 			name: "an empty sealed secret",
 			query: "INSERT INTO mfa_totp_factors (id, person_id, sealed, pending, pending_until_ms) " +
 				"VALUES ($1, $2, $3, TRUE, 1)",
-			args: []any{"tot-1", "prn-1", []byte{}},
+			args:  []any{"tot-1", "prn-1", []byte{}},
+			state: checkViolation,
 		},
 		{
 			name: "a pending sign-in with a method that is not on the list",
 			query: "INSERT INTO mfa_pending_sign_ins (digest, id, person_id, method, first_at_ms, created_at_ms, " +
 				"expires_at_ms) VALUES ($1, 'psi-1', 'prn-1', 'saml', 1, 1, 2)",
-			args: []any{strings.Repeat("a", 64)},
+			args:  []any{strings.Repeat("a", 64)},
+			state: checkViolation,
 		},
 		{
 			name: "a pending sign-in that expires before it is made",
 			query: "INSERT INTO mfa_pending_sign_ins (digest, id, person_id, method, first_at_ms, created_at_ms, " +
 				"expires_at_ms) VALUES ($1, 'psi-1', 'prn-1', 'password', 1, 5, 2)",
-			args: []any{strings.Repeat("a", 64)},
+			args:  []any{strings.Repeat("a", 64)},
+			state: checkViolation,
 		},
 		{
 			name: "a pending sign-in of a person that is absent",
 			query: "INSERT INTO mfa_pending_sign_ins (digest, id, person_id, method, first_at_ms, created_at_ms, " +
 				"expires_at_ms) VALUES ($1, 'psi-1', 'prn-absent', 'password', 1, 1, 2)",
-			args: []any{strings.Repeat("a", 64)},
+			args:  []any{strings.Repeat("a", 64)},
+			state: foreignKeyViolation,
 		},
 	}
 
 	for _, c := range cases {
-		if err := s.execRaw(t, c.query, c.args...); err == nil {
+		err := s.execRaw(t, c.query, c.args...)
+		if err == nil {
 			t.Errorf("the schema accepts %s", c.name)
+
+			continue
+		}
+
+		pgErr, ok := errors.AsType[*pgconn.PgError](err)
+		if !ok || pgErr == nil {
+			t.Errorf("%s: err = %v, want a PostgreSQL error with SQLSTATE %s", c.name, err, c.state)
+
+			continue
+		}
+
+		if pgErr.Code != c.state {
+			t.Errorf("%s: SQLSTATE = %s (%v), want %s", c.name, pgErr.Code, err, c.state)
 		}
 	}
 }

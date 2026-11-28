@@ -768,7 +768,8 @@ type TOTPStore interface {
 	//
 	//  1. ErrNotFound when the factor s.TOTPID is not the active factor.
 	//  2. ErrDisabled when the factor is disabled (also for a higher step).
-	//     The last step stays.
+	//     The last step stays. It appends refusal, in a committed
+	//     transaction, as the record of the denial, and changes nothing else.
 	//  3. ErrLocked while the sign-in lock holds at s.At, also for a good
 	//     code. It appends refusal, in a committed transaction, as the record
 	//     of the denial, and changes nothing else.
@@ -778,7 +779,7 @@ type TOTPStore interface {
 	// failure count to 0. It touches no step-up counter: it takes no attempt,
 	// and it does not change the failures, the lock or the disable. Of two
 	// calls at the same time with one step, one wins. It appends no entry
-	// except for the refusal of step 3.
+	// except for the refusals of steps 2 and 3.
 	AcceptSignInStep(ctx context.Context, s SignInStep, refusal audit.Entry) error
 	// FailSignInStep counts one failed TOTP check at the sign-in on the active
 	// factor id of personID, across all pending sign-ins, in one transaction.

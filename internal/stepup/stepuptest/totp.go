@@ -595,9 +595,11 @@ func checkEnrollInvalid(e *totpEnv) {
 // checkEnrollUsedID enrolls the ID of the active factor again, for the same
 // person and for another person. The delete of the pending factor at an
 // enroll does not touch an active factor, so only the store's refusal of a
-// used ID keeps the active factor.
+// used ID keeps the active factor. A pending factor of the person exists
+// first: a refused enroll must not delete it.
 func checkEnrollUsedID(e *totpEnv) {
 	e.active(totpPerson, totpFactor)
+	e.enroll(totpPerson, totpNext)
 
 	at := totpNow()
 
@@ -609,7 +611,7 @@ func checkEnrollUsedID(e *totpEnv) {
 		e.want("an enroll of a used ID for "+personID, err, stepup.ErrInvalid)
 	}
 
-	e.wantCount(actionEnroll, 1)
+	e.wantCount(actionEnroll, totpPair)
 
 	f := e.factor()
 	sealed := "sealed-" + totpFactor + "\x00\xff"
@@ -623,6 +625,13 @@ func checkEnrollUsedID(e *totpEnv) {
 
 	err = e.s.ConfirmTOTP(e.ctx(), totpOther, totpFactor, at, e.entry(at, actionConfirm, totpFactor))
 	e.want("a confirm of the used ID by the other person", err, stepup.ErrNotFound)
+
+	// The pending factor of the person survived the refused enrolls.
+	e.confirm(totpPerson, totpNext)
+
+	if f := e.factor(); f.ID != totpNext {
+		e.fail("the active factor is %s after the confirm of the pending factor, want %s", f.ID, totpNext)
+	}
 }
 
 // confirmErr fails the case unless a confirm of the factor id returns want.
@@ -1234,6 +1243,9 @@ func checkSignInCounters(e *totpEnv) {
 
 	e.stepKeepsCounters(totpSecond, stepup.ErrDisabled)
 	e.stepKeepsCounters(totpThirdStep, stepup.ErrDisabled)
+
+	// Each refusal of the disabled factor has its own entry.
+	e.wantCount(actionSignInRefusal, totpPair)
 }
 
 func checkSignInDisabled(e *totpEnv) {
@@ -1243,8 +1255,11 @@ func checkSignInDisabled(e *totpEnv) {
 	_, _ = e.driveTo(stepup.TOTPDisableLimit)
 
 	e.checkLastStep(totpFirst)
+	e.wantCount(actionSignInRefusal, 0)
 	e.want("a higher step on a disabled factor", e.signIn(totpFactor, totpSecond), stepup.ErrDisabled)
+	e.wantCount(actionSignInRefusal, 1)
 	e.want("an equal step on a disabled factor", e.signIn(totpFactor, totpFirst), stepup.ErrDisabled)
+	e.wantCount(actionSignInRefusal, totpPair)
 	e.checkLastStep(totpFirst)
 }
 

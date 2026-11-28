@@ -526,6 +526,11 @@ func keepControlTablesReplacingAccess(
 		return err
 	}
 
+	locks, err := endedTOTPLocks(ctx, tx, srv, live, previous)
+	if err != nil {
+		return err
+	}
+
 	if err := copyKeptControlTables(ctx, tx, srv, live, previous); err != nil {
 		return err
 	}
@@ -534,7 +539,11 @@ func keepControlTablesReplacingAccess(
 		return err
 	}
 
-	return appendDroppedTOTPAttempts(ctx, srv, attempts)
+	if err := appendDroppedTOTPAttempts(ctx, srv, attempts); err != nil {
+		return err
+	}
+
+	return appendEndedTOTPLocks(ctx, srv, locks)
 }
 
 // lockControlTables locks the kept control tables of the schema previous in
@@ -650,6 +659,53 @@ func droppedTOTPAttempts(ctx context.Context, tx pgx.Tx, live, previous string) 
 	}
 
 	return dropped, nil
+}
+
+// endedTOTPLocks counts the live active TOTP factors of the schema previous
+// with a lock that still holds (the step-up lock or the sign-in lock) whose
+// person has no factor in the restored schema live, in tx, after the lock of
+// the control tables and before the copy. The carry step finds no factor row
+// to take such a lock, so the lock ends with the factor. It is the only lock
+// that a restore ends.
+func endedTOTPLocks(
+	ctx context.Context, tx pgx.Tx, srv serverAuditTx, live, previous string,
+) (backup.EndedTOTPLocks, error) {
+	nowMs, err := storeNow(ctx, srv.q)
+	if err != nil {
+		return backup.EndedTOTPLocks{}, err
+	}
+
+	locks := "SELECT count(*) FROM " + pgIdent(previous) + ".mfa_totp_factors l " +
+		"WHERE NOT l.pending AND (l.locked_until_ms > $1 OR l.sign_in_locked_until_ms > $1) " +
+		"AND NOT EXISTS (SELECT 1 FROM " + pgIdent(live) + ".mfa_totp_factors m WHERE m.person_id = l.person_id)"
+
+	var ended backup.EndedTOTPLocks
+
+	if err := tx.QueryRow(ctx, locks, nowMs).Scan(&ended.Count); err != nil {
+		return backup.EndedTOTPLocks{}, fmt.Errorf("count ended TOTP locks: %w", err)
+	}
+
+	return ended, nil
+}
+
+// appendEndedTOTPLocks appends the audit entry of the TOTP locks that the swap
+// ended, in srv, the locked server audit transaction of the swap. It writes no
+// entry for a count of 0. Only the replace-access path calls it.
+func appendEndedTOTPLocks(ctx context.Context, srv serverAuditTx, ended backup.EndedTOTPLocks) error {
+	if ended.Empty() {
+		return nil
+	}
+
+	nowMs, err := storeNow(ctx, srv.q)
+	if err != nil {
+		return err
+	}
+
+	if _, err := appendServerEntry(ctx, srv, ended.Entry(codec.FromMillis(nowMs))); err != nil {
+		return fmt.Errorf("append ended TOTP locks entry: %w", err)
+	}
+
+	return nil
 }
 
 // removedRecoveryCodes counts the recovery codes of the schema previous that

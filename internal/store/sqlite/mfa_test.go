@@ -10,6 +10,9 @@ import (
 	"testing"
 	"time"
 
+	driver "modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
+
 	"opendustpan.org/opendustpan/internal/stepup"
 	"opendustpan.org/opendustpan/internal/stepup/stepuptest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
@@ -267,9 +270,10 @@ func (s *mfaStore) execRaw(t *testing.T, query string, args ...any) error {
 	return nil
 }
 
-// TestMFAKeepsNoSecret reads each row of the tables of the three ports: no
-// row holds a plain code, a plain pending secret or a plain session secret,
-// and each digest is 64 lowercase hex digits.
+// TestMFAKeepsNoSecret stores a set of recovery codes and a pending sign-in,
+// then reads each row of the two tables mfa_recovery_codes and
+// mfa_pending_sign_ins with a second handle: no row holds a plain code or a
+// plain pending secret, and a 64-character digest of a code is lowercase.
 func TestMFAKeepsNoSecret(t *testing.T) {
 	t.Parallel()
 
@@ -433,7 +437,7 @@ func TestReplaceRecoveryCodesNamesTheBadPersonID(t *testing.T) {
 		"a person ID of 129 chars": "prn-" + strings.Repeat("a", 125),
 	} {
 		err := s.ReplaceRecoveryCodes(t.Context(), person, ds, mfaEntry("person:codes", "recovery-codes:x"))
-		if !errors.Is(err, mfa.ErrInvalid) {
+		if err == nil || !errors.Is(err, mfa.ErrInvalid) {
 			t.Errorf("%s: err = %v, want ErrInvalid", name, err)
 
 			continue
@@ -608,56 +612,85 @@ func TestMFASchemaRefusesHostileRows(t *testing.T) {
 	s := openMFA(t)
 	s.mustPerson(t)
 
+	// The wanted constraint code is part of each case: a typo or a missing
+	// table gives another code and fails the test.
+	const (
+		checkViolation      = sqlite3.SQLITE_CONSTRAINT_CHECK
+		foreignKeyViolation = sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY
+	)
+
 	cases := []struct {
 		name  string
 		query string
 		args  []any
+		code  int
 	}{
 		{
 			name:  "a recovery code digest that is not hex",
 			query: "INSERT INTO mfa_recovery_codes (person_id, digest) VALUES (?, ?)",
 			args:  []any{"prn-1", strings.Repeat("Z", 64)},
+			code:  checkViolation,
 		},
 		{
 			name:  "a recovery code digest of a plain code",
 			query: "INSERT INTO mfa_recovery_codes (person_id, digest) VALUES (?, ?)",
 			args:  []any{"prn-1", "ABCD-EFGH-IJKL-MNOP"},
+			code:  checkViolation,
 		},
 		{
 			name: "a factor ID with no prefix",
 			query: "INSERT INTO mfa_totp_factors (id, person_id, sealed, pending, pending_until_ms) " +
 				"VALUES (?, ?, ?, 1, 1)",
 			args: []any{"x-1", "prn-1", []byte("sealed")},
+			code: checkViolation,
 		},
 		{
 			name: "an empty sealed secret",
 			query: "INSERT INTO mfa_totp_factors (id, person_id, sealed, pending, pending_until_ms) " +
 				"VALUES (?, ?, ?, 1, 1)",
 			args: []any{"tot-1", "prn-1", []byte{}},
+			code: checkViolation,
 		},
 		{
 			name: "a pending sign-in with a method that is not on the list",
 			query: "INSERT INTO mfa_pending_sign_ins (digest, id, person_id, method, first_at_ms, created_at_ms, " +
 				"expires_at_ms) VALUES (?, 'psi-1', 'prn-1', 'saml', 1, 1, 2)",
 			args: []any{strings.Repeat("a", 64)},
+			code: checkViolation,
 		},
 		{
 			name: "a pending sign-in that expires before it is made",
 			query: "INSERT INTO mfa_pending_sign_ins (digest, id, person_id, method, first_at_ms, created_at_ms, " +
 				"expires_at_ms) VALUES (?, 'psi-1', 'prn-1', 'password', 1, 5, 2)",
 			args: []any{strings.Repeat("a", 64)},
+			code: checkViolation,
 		},
 		{
 			name: "a pending sign-in of a person that is absent",
 			query: "INSERT INTO mfa_pending_sign_ins (digest, id, person_id, method, first_at_ms, created_at_ms, " +
 				"expires_at_ms) VALUES (?, 'psi-1', 'prn-absent', 'password', 1, 1, 2)",
 			args: []any{strings.Repeat("a", 64)},
+			code: foreignKeyViolation,
 		},
 	}
 
 	for _, c := range cases {
-		if err := s.execRaw(t, c.query, c.args...); err == nil {
+		err := s.execRaw(t, c.query, c.args...)
+		if err == nil {
 			t.Errorf("the schema accepts %s", c.name)
+
+			continue
+		}
+
+		sqliteErr, ok := errors.AsType[*driver.Error](err)
+		if !ok || sqliteErr == nil {
+			t.Errorf("%s: err = %v, want a SQLite constraint error with code %d", c.name, err, c.code)
+
+			continue
+		}
+
+		if sqliteErr.Code() != c.code {
+			t.Errorf("%s: code = %d (%v), want %d", c.name, sqliteErr.Code(), err, c.code)
 		}
 	}
 }

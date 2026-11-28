@@ -969,6 +969,11 @@ func copyControlTablesReplacingAccess(ctx context.Context, tx *sql.Tx) error {
 		return err
 	}
 
+	locks, err := endedTOTPLocks(ctx, tx)
+	if err != nil {
+		return err
+	}
+
 	if err := copyControlTables(ctx, tx); err != nil {
 		return err
 	}
@@ -977,7 +982,57 @@ func copyControlTablesReplacingAccess(ctx context.Context, tx *sql.Tx) error {
 		return err
 	}
 
-	return appendDroppedTOTPAttempts(ctx, tx, attempts)
+	if err := appendDroppedTOTPAttempts(ctx, tx, attempts); err != nil {
+		return err
+	}
+
+	return appendEndedTOTPLocks(ctx, tx, locks)
+}
+
+// endedTOTPLocks counts the live active TOTP factors with a lock that still
+// holds (the step-up lock or the sign-in lock) whose person has no factor in
+// the staged file, in tx, which holds the live database attached as live. The
+// carry step finds no factor row to take such a lock, so the lock ends with
+// the factor. It is the only lock that a restore ends.
+func endedTOTPLocks(ctx context.Context, tx *sql.Tx) (backup.EndedTOTPLocks, error) {
+	nowMs, err := storeNow(ctx, db.New(tx))
+	if err != nil {
+		return backup.EndedTOTPLocks{}, err
+	}
+
+	const locks = `SELECT COUNT(*) FROM live.mfa_totp_factors l
+WHERE l.pending = 0 AND (l.locked_until_ms > ?1 OR l.sign_in_locked_until_ms > ?1)
+AND NOT EXISTS (SELECT 1 FROM main.mfa_totp_factors m WHERE m.person_id = l.person_id)`
+
+	var ended backup.EndedTOTPLocks
+
+	if err := tx.QueryRowContext(ctx, locks, nowMs).Scan(&ended.Count); err != nil {
+		return backup.EndedTOTPLocks{}, fmt.Errorf("count ended TOTP locks: %w", err)
+	}
+
+	return ended, nil
+}
+
+// appendEndedTOTPLocks appends the audit entry of the TOTP locks that the swap
+// ended, in tx, which holds the staged file. It writes no entry for a count of
+// 0. Only the replace-access path calls it.
+func appendEndedTOTPLocks(ctx context.Context, tx *sql.Tx, ended backup.EndedTOTPLocks) error {
+	if ended.Empty() {
+		return nil
+	}
+
+	q := db.New(tx)
+
+	nowMs, err := storeNow(ctx, q)
+	if err != nil {
+		return err
+	}
+
+	if _, err := appendAuditEntry(ctx, q, ended.Entry(codec.FromMillis(nowMs))); err != nil {
+		return fmt.Errorf("append ended TOTP locks entry: %w", err)
+	}
+
+	return nil
 }
 
 // droppedTOTPAttempts counts the live TOTP attempts of a factor that the
