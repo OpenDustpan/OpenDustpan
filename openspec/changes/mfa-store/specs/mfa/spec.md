@@ -55,7 +55,11 @@ The TOTP port SHALL count each failed TOTP check at the sign-in on the factor, a
 
 ### Requirement: restore-keeps-second-factor-safe
 
-A restore SHALL NOT make a used recovery code valid again, SHALL NOT end a lock of a TOTP factor (the step-up lock or the sign-in lock) or make a used step valid again, except in one case: a factor that the restored data does not hold (the person enrolled it after the backup) has no factor in the restored data, so its lock ends with its attempts row and the restore SHALL write one audit entry with the count of such factors, and SHALL leave no TOTP attempts row of a factor that the restored data does not have. A backup SHALL carry no recovery code, and a restore that replaces access SHALL empty the recovery codes and, when it removes one or more codes, write one audit entry that names the reason. A restore that removes no recovery code SHALL write no such entry.
+A restore SHALL NOT make a used recovery code valid again, and SHALL NOT make a used step valid again. A restore SHALL NOT end a lock of a TOTP factor (the step-up lock or the sign-in lock) while the restored data holds a factor of the same person. The restore SHALL match a lock to a person, not to a factor ID. If the restored data holds no factor of the person, the lock ends with the attempts row of the factor, and the restore SHALL write one audit entry with the count of such factors. If the match cannot be made, the lock SHALL carry over (fail closed). A restore SHALL leave no TOTP attempts row of a person that the restored data does not have.
+
+A restore that loses the disable of a factor SHALL write one audit entry for each such factor. There is no exception. The ConfirmTOTP, EnrollTOTP and ResetTOTP refusals SHALL write their denial entry in the same transaction as the refusal. There is no exception.
+
+A backup SHALL carry no recovery code, and a restore that replaces access SHALL empty the recovery codes and, when it removes one or more codes, write one audit entry that names the reason. A restore that removes no recovery code SHALL write no such entry.
 
 #### Scenario: Older backup and a used recovery code
 - **WHEN** a person uses a recovery code and a restore of an older backup replaces access
@@ -71,11 +75,24 @@ A restore SHALL NOT make a used recovery code valid again, SHALL NOT end a lock 
 - **AND** a step that the person used before the restore stays refused
 
 #### Scenario: Factor not in the backup
-- **WHEN** a restore replaces access and the restored data does not have a factor that has a TOTP attempts row
-- **THEN** no attempts row of that factor stays and the audit log has one entry that gives the count
+- **WHEN** a restore replaces access and the restored data holds no factor of a person who has a TOTP attempts row
+- **THEN** no attempts row of that person stays and the audit log has one entry that gives the count
 
 #### Scenario: Locked factor enrolled after the backup
-- **WHEN** a TOTP factor is locked, the person enrolled it after the backup, and a restore of that backup replaces access
-- **THEN** the lock ends with the factor, because the restored data has no such factor
+- **WHEN** a TOTP factor is locked, the person enrolled it after the backup, a restore of that backup replaces access, and the restored data holds no factor of the person
+- **THEN** the lock ends with the attempts row of the factor
 - **AND** the audit log has one entry that gives the count of such factors
-- **AND** this is the only case where a restore ends a lock
+
+#### Scenario: Second restored factor of the same person
+- **WHEN** a TOTP factor is locked, the person enrolled it after the backup, and the restored data holds another factor of the same person
+- **THEN** the lock carries over to the person, and the sign-in with the restored factor is refused with `ErrLocked` until the lock duration ends
+- **AND** the refusal has an audit entry
+
+#### Scenario: Restore loses a disable
+- **WHEN** a person disabled a factor, and a restore of an older backup replaces access with the factor enabled
+- **THEN** the audit log has one entry for that factor
+
+#### Scenario: Refusal and denial entry
+- **WHEN** ConfirmTOTP, EnrollTOTP or ResetTOTP refuses a call
+- **THEN** the denial entry is written in the same transaction as the refusal
+- **AND** no refusal exists without its entry
