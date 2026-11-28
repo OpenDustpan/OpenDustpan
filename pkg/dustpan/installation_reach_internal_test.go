@@ -1,6 +1,7 @@
 package dustpan
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -70,6 +71,63 @@ func checkBuiltinStoreRefusal(t *testing.T, err error) {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("NewServer error = %v, want it to name %s", err, want)
 		}
+	}
+}
+
+// errStubListReached is the error of stubReachStore. A test that gets it knows
+// that a call passed the reach check and reached the store.
+var errStubListReached = errors.New("stub list reached the store")
+
+// stubStores is the namespace store and the principal store of one database.
+type stubStores interface {
+	namespace.Store
+	principal.Store
+}
+
+// stubReachStore is a namespace and principal store whose ListPrincipals
+// returns errStubListReached. The other methods of the ports are not used.
+type stubReachStore struct {
+	stubStores
+}
+
+func (stubReachStore) ListPrincipals(
+	context.Context, principal.Query, principal.Kind,
+) ([]principal.Principal, int64, error) {
+	return nil, 0, errStubListReached
+}
+
+// stubNoReachAuthorizer is an authorizer that does not read the installation
+// reach. The other methods of the port are not used.
+type stubNoReachAuthorizer struct {
+	identity.Authorizer
+}
+
+// TestPrincipalServiceWithoutReachSourceFailsClosed proves that the principal
+// service of a server with no access service and no authorizer that reads the
+// reach denies a namespace check. Without a reach source the service cannot read
+// the setting, so the list of principals returns an error and does not reach the
+// store.
+func TestPrincipalServiceWithoutReachSourceFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	cfg := defaultSettings()
+	cfg.namespaceStore = stubReachStore{stubStores: nil}
+	cfg.authorizer = stubNoReachAuthorizer{Authorizer: nil}
+
+	svc, err := newPrincipalService(cfg, nil)
+	if err != nil {
+		t.Fatalf("newPrincipalService: %v", err)
+	}
+
+	if svc == nil {
+		t.Fatal("newPrincipalService = nil, want a service")
+	}
+
+	req := principal.PageRequest{Prefix: "", Cursor: "", Limit: 0}
+
+	_, err = svc.ListPrincipals(t.Context(), req, principal.Kind(""))
+	if !errors.Is(err, principal.ErrMissingDependency) {
+		t.Fatalf("ListPrincipals without a reach source = %v, want principal.ErrMissingDependency", err)
 	}
 }
 

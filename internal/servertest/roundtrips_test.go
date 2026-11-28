@@ -1526,17 +1526,26 @@ func backupModel() costModel {
 // a put under the directory of an attempt.
 const claimReadTrips = 4
 
-// reachSettingReadTrips is the number of round trips of the read of the reach
-// setting for one authorized request. The authorizer reads the reach setting once for each request that it
-// authorizes, and the request cache keeps the value. So each request flow and
-// the fixed part of restoreModel count one such read for the authorized
-// request. The backup path counts no settings statement.
-const reachSettingReadTrips = settingReadTrips
-
 // settingReadTrips is the number of round trips of one read of a setting
 // through pkg/setting/service.go: ListSettings (Effective, :65) and then
 // GetSettingsState (Get, :54), two statements.
 const settingReadTrips = 2
+
+// reachSettingReadTrips is the number of round trips of the read of the reach
+// setting for one authorized request in a request flow. The authorizer reads
+// the setting once for each authorized request and the request cache keeps the
+// value, so each request flow budget counts one such read. restoreModel also
+// adds this constant once: the measured plain restore adds 2 round trips over
+// main (1669/1804, main 1667/1802) and the operator trace names the source as
+// the two setting reads in stepSwap through swapDecision,
+// readAccessSetting (pkg/backup/restore_access_setting.go:139,
+// pkg/dustpan/settings_resource.go:167) and the static reader
+// (pkg/backup/restore_access_setting.go:158,
+// pkg/dustpan/settings_resource.go:147). Each read goes to
+// pkg/setting/service.go Effective (:65, ListSettings) and Get (:54,
+// GetSettingsState), two statements. The backup path counts no settings
+// statement, so backupModel does not hold it.
+const reachSettingReadTrips = settingReadTrips
 
 // attemptClaimTrips is the number of round trips that the reads of the claim
 // before the writes that are not a table file add to the fixed part of a

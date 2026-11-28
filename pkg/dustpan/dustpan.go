@@ -3323,9 +3323,21 @@ func newPrincipalService(cfg *settings, grants *access.Service) (*principal.Serv
 		svc = svc.WithInstallationReach(grants.Authorizer())
 	} else if installationReach, ok := cfg.authorizer.(principal.InstallationReach); ok {
 		svc = svc.WithInstallationReach(installationReach)
+	} else {
+		svc = svc.WithInstallationReach(noInstallationReach{})
 	}
 
 	return svc, nil
+}
+
+// noInstallationReach is the reach port of a principal service that has no
+// access service and no authorizer that reads the reach. It cannot read the
+// setting, so each namespace check fails and denies.
+type noInstallationReach struct{}
+
+// GrantsReachNamespaces always returns an error, so the service denies.
+func (noInstallationReach) GrantsReachNamespaces(context.Context) (bool, error) {
+	return false, fmt.Errorf("installation reach: %w", principal.ErrMissingDependency)
 }
 
 // withRequestCache gives each request its own access cache, so the

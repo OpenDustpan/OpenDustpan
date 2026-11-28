@@ -12,6 +12,11 @@ import (
 	"opendustpan.org/opendustpan/pkg/setting"
 )
 
+// This file is in package access, not access_test, only because it calls the
+// unexported method principalReviewScope, which returns the containers of the
+// export scope that the tests check. The public Review method does not expose
+// them. The other tests of the reach are black-box.
+
 // errReviewReachRead is the failure of the read of the reach setting in the
 // review scope of a test.
 var errReviewReachRead = errors.New("reach setting read failed")

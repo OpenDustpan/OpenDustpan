@@ -7,6 +7,10 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 )
 
+// This file is in package access, not access_test, only because it calls the
+// unexported function confineInstallationGrants. The other tests of the reach
+// are black-box.
+
 // serverGrant returns a grant on the installation for the confine tests.
 func serverGrant() Grant {
 	return Grant{
