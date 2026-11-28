@@ -141,8 +141,10 @@ func updateOp() func(t *testing.T, svc principal.Service, pid string) error {
 	return func(t *testing.T, svc principal.Service, pid string) error {
 		t.Helper()
 
+		name := "changed"
+
 		_, err := svc.UpdatePrincipal(
-			t.Context(), testEntry(), nonAdminCaller(), pid, principal.Change{DisplayName: nil},
+			t.Context(), testEntry(), nonAdminCaller(), pid, principal.Change{DisplayName: &name},
 		)
 
 		return err
@@ -226,7 +228,20 @@ func reachCases() []reachOp {
 			run: disableOp(),
 		},
 		{
-			name: "unreadable denies", reach: errReach{}, id: "p7", wantDenied: true, disabled: false, run: updateOp(),
+			name: "unreadable denies update", reach: errReach{}, id: "p7", wantDenied: true, disabled: false,
+			run: updateOp(),
+		},
+		{
+			name: "unreadable denies delete", reach: errReach{}, id: "p17", wantDenied: true, disabled: false,
+			run: deleteOp(),
+		},
+		{
+			name: "unreadable denies enable", reach: errReach{}, id: "p18", wantDenied: true, disabled: true,
+			run: enableOp(),
+		},
+		{
+			name: "unreadable denies disable", reach: errReach{}, id: "p19", wantDenied: true, disabled: false,
+			run: disableOp(),
 		},
 		{
 			name: "namespace principal update still works", reach: falseReach{}, id: "p8",
@@ -287,11 +302,26 @@ func runReachCase(t *testing.T, tc reachOp) {
 		}
 	}
 
-	err := tc.run(t, svc, tc.id)
+	before, err := st.GetPrincipal(t.Context(), tc.id)
+	if err != nil {
+		t.Fatalf("read the principal before the operation: %v", err)
+	}
+
+	err = tc.run(t, svc, tc.id)
 
 	if tc.wantDenied {
 		if !errors.Is(err, identity.ErrDenied) {
 			t.Fatalf("%s = %v, want denied", tc.name, err)
+		}
+
+		// A denial stores nothing: the principal is still there, unchanged.
+		after, getErr := st.GetPrincipal(t.Context(), tc.id)
+		if getErr != nil {
+			t.Fatalf("read the principal after the denial: %v", getErr)
+		}
+
+		if after != before {
+			t.Fatalf("%s changed the stored principal: %+v, want %+v", tc.name, after, before)
 		}
 
 		return
@@ -323,7 +353,7 @@ type principalListCase struct {
 	name    string
 	reach   principal.InstallationReach
 	want    []string
-	wantErr bool
+	wantErr error
 }
 
 // TestInstallationReachPrincipalList checks the list of principals: with the
@@ -335,13 +365,13 @@ func TestInstallationReachPrincipalList(t *testing.T) {
 	tests := []principalListCase{
 		{
 			name: "false lists the installation only", reach: falseReach{}, want: []string{"prn-inst"},
-			wantErr: false,
+			wantErr: nil,
 		},
 		{
 			name: "true lists every principal", reach: trueReach{}, want: []string{"prn-inst", "prn-ns"},
-			wantErr: false,
+			wantErr: nil,
 		},
-		{name: "an unreadable setting returns the error", reach: errReach{}, want: nil, wantErr: true},
+		{name: "an unreadable setting returns the error", reach: errReach{}, want: nil, wantErr: errReachRead},
 	}
 
 	for _, tc := range tests {
@@ -364,9 +394,9 @@ func runPrincipalListCase(t *testing.T, tc principalListCase) {
 	putNamespacePrincipal(t, st, "prn-ns")
 
 	page, err := svc.ListPrincipals(t.Context(), principal.PageRequest{Prefix: "", Cursor: "", Limit: 0}, "")
-	if tc.wantErr {
-		if !errors.Is(err, errReachRead) {
-			t.Fatalf("ListPrincipals error = %v, want it to wrap errReachRead", err)
+	if tc.wantErr != nil {
+		if !errors.Is(err, tc.wantErr) {
+			t.Fatalf("ListPrincipals error = %v, want it to wrap %v", err, tc.wantErr)
 		}
 
 		return

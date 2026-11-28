@@ -36,8 +36,12 @@ const swapRetryTrips = 47 + forgeStripClassTrips + serverAuditLockTrips + breakG
 // ListSettings (Effective) then GetSettingsState (Get), two statements. The
 // step runs the decision before the first statement of ApplyRestoreArea, the
 // read of swapStartSQL, so the decision of the next attempt falls in the
-// round trips that withoutSwapRetries drops with the failed attempt. The test
-// server wires a settings service, so these readers are not nil. These reads
+// round trips that withoutSwapRetries drops with the failed attempt. These
+// reads are new in the count: before the reach setting, the test server
+// wired no settings service, so both readers were nil and an attempt made no
+// read of a setting. The reach setting needs a settings service, so
+// serverOptions and explicitStoreOptions now wire one, and the readers of the
+// restore access setting read through it in each attempt. These reads
 // are not reads of the reach setting: the request cache is a value of the
 // context, so each authorizer of one request shares the reach value.
 const swapAccessSettingReadTrips = 2 * settingReadTrips

@@ -21,7 +21,7 @@ func policyConfig(f *fixture, g freshstep.Guard) accesstoken.Config {
 		Makers:     nil,
 		TempAdmins: nil,
 		Store:      f.store, Principals: f.store, Audit: f.store, Guard: g, Authorizer: nil, Reach: access.ReachConfig{
-			Grants: nil, Roles: nil, Callers: nil, Principals: nil, Collections: nil, Units: nil,
+			Grants: nil, Roles: nil, Callers: nil, Principals: nil, Collections: nil, Units: nil, Settings: nil,
 		},
 		Logger: nil, Now: f.clock.Now, NewID: nil,
 	}
