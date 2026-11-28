@@ -240,8 +240,8 @@ func (s *mfaStore) execRaw(t *testing.T, query string, args ...any) error {
 	return nil
 }
 
-// TestMFAKeepsNoSecret reads each row of the tables of the three ports: no
-// row holds a plain code or a plain pending secret.
+// TestMFAKeepsNoSecret reads each row of two tables, mfa_recovery_codes and
+// mfa_pending_sign_ins: no row holds a plain code or a plain pending secret.
 func TestMFAKeepsNoSecret(t *testing.T) {
 	t.Parallel()
 
