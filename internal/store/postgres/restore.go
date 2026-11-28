@@ -526,7 +526,7 @@ func keepControlTablesReplacingAccess(
 		return err
 	}
 
-	locks, err := endedTOTPLocks(ctx, tx, srv, live, previous)
+	locks, err := endedTOTPLocks(ctx, tx, live, previous)
 	if err != nil {
 		return err
 	}
@@ -667,21 +667,17 @@ func droppedTOTPAttempts(ctx context.Context, tx pgx.Tx, live, previous string) 
 // the control tables and before the copy. The carry step finds no factor row
 // to take such a lock, so the lock ends with the factor. It is the only lock
 // that a restore ends.
-func endedTOTPLocks(
-	ctx context.Context, tx pgx.Tx, srv serverAuditTx, live, previous string,
-) (backup.EndedTOTPLocks, error) {
-	nowMs, err := storeNow(ctx, srv.q)
-	if err != nil {
-		return backup.EndedTOTPLocks{}, err
-	}
-
-	locks := "SELECT count(*) FROM " + pgIdent(previous) + ".mfa_totp_factors l " +
-		"WHERE NOT l.pending AND (l.locked_until_ms > $1 OR l.sign_in_locked_until_ms > $1) " +
+func endedTOTPLocks(ctx context.Context, tx pgx.Tx, live, previous string) (backup.EndedTOTPLocks, error) {
+	// The query reads the database clock itself, the same clock as DatabaseNowMs,
+	// so that the count costs one round trip and not two.
+	locks := "WITH c AS (SELECT FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint AS now_ms) " +
+		"SELECT count(*) FROM " + pgIdent(previous) + ".mfa_totp_factors l, c " +
+		"WHERE NOT l.pending AND (l.locked_until_ms > c.now_ms OR l.sign_in_locked_until_ms > c.now_ms) " +
 		"AND NOT EXISTS (SELECT 1 FROM " + pgIdent(live) + ".mfa_totp_factors m WHERE m.person_id = l.person_id)"
 
 	var ended backup.EndedTOTPLocks
 
-	if err := tx.QueryRow(ctx, locks, nowMs).Scan(&ended.Count); err != nil {
+	if err := tx.QueryRow(ctx, locks).Scan(&ended.Count); err != nil {
 		return backup.EndedTOTPLocks{}, fmt.Errorf("count ended TOTP locks: %w", err)
 	}
 

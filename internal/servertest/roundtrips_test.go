@@ -1627,7 +1627,7 @@ func restoreModel() costModel {
 			droppedRunnerCredentialTrips + proxyRuleSetTrips + poolProxySettingsTrips + sharingRuleTrips + trustBundleTrips +
 			updateLeaseExpireTrips + swappedSettingTrips + settingChangeEntryTrips - eventReceiptTrips - profileOpenSessionTrips +
 			firstAdministratorTrips + claimTableTrips + replaceAccessSwapTrips - mfaEmptiedTableTrips +
-			mfaAttemptControlTrips,
+			mfaAttemptControlTrips + endedTOTPLockCountTrips,
 		perTable:     7 + claimReadTrips,
 		perOther:     2,
 		perMigration: 2,
@@ -1663,6 +1663,13 @@ const mfaEmptiedTableTrips = 2
 // round trips against 1684 for 3 stacks and 3 workspaces, and 1821 against
 // 1819 for 30 of each.
 const mfaAttemptControlTrips = 1
+
+// endedTOTPLockCountTrips is the number of round trips of endedTOTPLocks in
+// the swap that replaces the access tables: one count of the live locks that
+// the restored factors do not hold, with the database clock read inside the
+// query. It is one statement for each restore and does not grow with the units
+// or the tables.
+const endedTOTPLockCountTrips = 1
 
 // swappedSettingTrips is the number of round trips of the read of the restore
 // access setting row in the swap transaction: one SELECT after the swap and
