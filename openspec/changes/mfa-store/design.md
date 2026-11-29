@@ -44,6 +44,7 @@ The pending sign-in is `mfa.Pending`, kept in `mfa.PendingStore`. This change ad
 
 - `AcceptSignInStep`: pre: none. Post: Each refusal appends exactly one refusal entry in the same transaction and changes nothing else: `stepup.ErrNotFound` when the factor is not active, `stepup.ErrDisabled` when the step-up failures disabled the factor, `stepup.ErrLocked` while the sign-in lock holds, and `stepup.ErrUsed` for an equal or lower time step. Otherwise a higher time step is stored and the sign-in count is 0; no step-up counter changes.
 - `FailSignInStep`: pre: none. Post: A factor that is not active returns `stepup.ErrNotFound`, appends one refusal entry in the same transaction and changes nothing else. Otherwise the sign-in count is one higher; at `stepup.TOTPSignInMaxFailures` the sign-in lock is set until `stepup.TOTPLockDuration` after the call, and one entry is appended. While the lock holds, it counts nothing, appends one refusal audit entry in the same transaction, and returns `stepup.ErrLocked`. No step-up counter changes.
+- `ResetTOTP`: pre: none. Post: A person ID that is not valid returns `stepup.ErrInvalid` with the same rule as `BeginTOTPAttempt`, appends one entry in the same transaction and changes nothing else. The case list of the TOTP runner is in task 2.2 by name; the count follows from that list.
 
 **mfa.PendingStore**
 
@@ -56,3 +57,5 @@ The pending sign-in is `mfa.Pending`, kept in `mfa.PendingStore`. This change ad
 | Accept a time step | Two calls with one step | The loser uses a new code. | One call wins. |
 | Sign in with a factor | 5 failed checks across pending sign-ins | Wait for `stepup.TOTPLockDuration`. | The sign-in of the factor is locked; the step-up is not. |
 | Restore | Older backup | None. | Locks and used codes stay. |
+
+**Touches added for the restore and the boundary check.** pkg/store/storetest/restore_mfa_refusal_cases.go (NEW) and pkg/store/storetest/restore_worker_cases.go hold the shared restore case of a TOTP factor with a last step above the cap (task 3.6). `Pending.Validate` in NEW file pkg/mfa/pending.go is the boundary check of a pending sign-in, with its hostile test in pkg/mfa/pending_test.go (task 1.2). The audit question of `ErrDisabled` is not part of this change.
