@@ -5,7 +5,7 @@
 ## 1. Failing tests first
 
 - [ ] 1.1 Add failing hostile step tests for bounds and bad program form. Check: TestLauncherRefusesShellArgs in pkg/launcher/run/run_test.go fails on main.
-- [ ] 1.2 Add failing tests for ReportExit (NEW), duplicate report, wrong claim, signal kill, and stream resume in pkg/launcher/run/run_test.go. The restart test reads the step state file from the NEW file pkg/launcher/run/stepstate.go. Check: TestLauncherReportExitAfterRestart fails on main.
+- [ ] 1.2 Add failing tests for ReportExit (NEW), duplicate report, wrong claim, signal kill, and stream resume in pkg/launcher/run/run_test.go. The signal kill test is a table with a SIGTERM row (exit code 143) and a SIGKILL row (exit code 137). The restart test reads the step state file from the NEW file pkg/launcher/run/stepstate.go. Check: TestLauncherReportExitAfterRestart fails on main.
 
 - [ ] 1.3 SECURITY. Add a failing hostile test TestLauncherDeniesTokenFromOtherClaim in the existing file pkg/launcher/run/run_test.go. It sends a handoff token from another claim straight to open, stream and exit. Check: the test fails on main and expects denial with code claim-lost and status 409.
 - [ ] 1.4 SECURITY. Add a failing hostile test TestLauncherFailsClosedOnBadProgram in the existing file pkg/launcher/run/run_test.go. It sends a program that is neither a bare name nor a clean absolute path straight to the check. Check: the test fails on main and expects denial plus an audit entry with claim and step.
