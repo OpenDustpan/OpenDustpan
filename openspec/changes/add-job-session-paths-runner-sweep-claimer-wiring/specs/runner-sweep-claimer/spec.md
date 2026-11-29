@@ -94,7 +94,7 @@ While a sweep session uploads its report, the server SHALL enforce the bounds of
 
 #### Scenario: No scan store
 - **WHEN** the server has no scan store and the launcher calls `PUT /runner/v1/session/sweep-report`
-- **THEN** the server answers 404 with code `not-found` and the protocol error shape, and it stores nothing.
+- **THEN** the server answers 404 with code `not-found`, the message "the server has no scan store; start it with --database set to a SQLite or PostgreSQL database" and the protocol error shape, and it stores nothing.
 
 #### Scenario: Cut stream
 - **WHEN** the connection drops before the end of the upload
