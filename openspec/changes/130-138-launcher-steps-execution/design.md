@@ -11,6 +11,18 @@ The launcher starts untrusted step commands on runner hosts and streams output u
 
 Unexported type checkedCommand with constructor CheckCommand that checks bounds and program form; only the constructor makes a value.
 
+Files of the change (each is named in a task):
+
+- pkg/launcher/run/step.go (existing): CheckCommand, StartStep, streaming and ReportExit.
+- pkg/launcher/run/stepstate.go (NEW): the durable local step state store of decision 2. One file per step holds state starting, running or done, the exit code and the next log sequence number. Only this file reads or writes the state files.
+- pkg/launcher/run/run.go (existing): the NEW `steps` field of the launcher and the NEW Config.StepState field that gives the store its directory. Run opens the store before the first step.
+- cmd/opendustpan/job_steps_validate.go (NEW): the command `opendustpan job steps validate`.
+- cmd/opendustpan/commands.go (existing): one row for the command in commandTable.
+- cmd/opendustpan/main.go (existing): the one place that may exit; it maps the step-invalid refusal of the command to exit code 2.
+- internal/errcode/catalog_launcher.go (NEW): the code launcher.step-invalid and its launcherSpecs.
+- internal/errcode/catalog.go (existing): the line `launcherSpecs,` in the list of specs, in name order.
+- internal/errcode/testdata/catalog/launcher.txt (NEW): the line of launcher.step-invalid.
+
 ## Risks
 
 - Shell injection through step text.
