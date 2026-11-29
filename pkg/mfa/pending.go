@@ -30,8 +30,10 @@ func ValidFirstMethod(m FirstMethod) bool {
 // on the allowlist, a source address or a user agent that is too long, is not
 // UTF-8 or holds a control character, a failure count other than 0, a zero
 // time, an expiry that is not after the creation, or a lifetime above
-// PendingLifetime. The source address and the user agent go to the audit log,
-// so they hold no line break. On ErrInvalid the adapter rolls back its
+// PendingLifetime. The source address and the user agent come from the
+// request, and the store gives them back to the caller, which can show or log
+// them. So they hold no control character, which includes CR and LF. The
+// store itself writes neither value to the audit log. On ErrInvalid the adapter rolls back its
 // transaction, and no denial audit entry is written for this refusal.
 func (p Pending) Validate() error {
 	if !strings.HasPrefix(p.ID, PendingIDPrefix) {

@@ -22,6 +22,11 @@ var _ stepup.TOTPStore = (*Store)(nil)
 // no row for the active factor that is not locked. It is an internal fault.
 var errSignInCountLost = errors.New("the sign-in count changed no row")
 
+// errFactorIDTaken is the cause of an enroll that the insert refused: a row
+// with the factor ID came after the check of the ID. It wraps under
+// stepup.ErrInvalid, so that a test can tell the two refusals apart.
+var errFactorIDTaken = errors.New("another writer took the factor ID")
+
 // Limits of a TOTP factor row. The schema holds the same limits in CHECK
 // clauses.
 const (
@@ -114,7 +119,7 @@ func insertTOTPFactor(ctx context.Context, q *db.Queries, f stepup.TOTP) error {
 	}
 
 	if inserted == 0 {
-		return fmt.Errorf("%w: the factor ID is in use", stepup.ErrInvalid)
+		return fmt.Errorf("%w: %w", stepup.ErrInvalid, errFactorIDTaken)
 	}
 
 	others := db.DeletePendingTOTPFactorsOfPersonParams{PersonID: f.PersonID, KeepID: f.ID}

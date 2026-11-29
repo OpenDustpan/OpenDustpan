@@ -109,7 +109,7 @@ func checkRefusedRestore(t *testing.T, restores *backup.RestoreService, dest *ba
 func seedTOTPFactorAtStep(t *testing.T, st *backupStore, lastStep int64) {
 	t.Helper()
 
-	now := time.Now().UTC()
+	now := time.Date(2026, time.November, 25, 9, 0, 0, 0, time.UTC)
 	p := principal.Principal{
 		CreatedAt: now, UpdatedAt: now, DisabledAt: time.Time{}, ID: "prn-1", Subject: "subject-prn-1",
 		DisplayName: "Name of prn-1", Kind: principal.KindPerson, Source: principal.SourceLocal, Namespace: "",

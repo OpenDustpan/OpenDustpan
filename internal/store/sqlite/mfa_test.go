@@ -983,6 +983,17 @@ func TestMFASchemaRefusesHostileRows(t *testing.T) {
 	s := openMFA(t)
 	s.mustPerson(t)
 
+	// The reservation cases refer to this factor, so that only the clause of
+	// the case can refuse the row.
+	const baseInsert = "INSERT INTO mfa_totp_factors (id, person_id, sealed) VALUES ('tot-base', 'prn-1', ?)"
+
+	if err := s.execRaw(t, baseInsert, []byte("sealed")); err != nil {
+		t.Fatalf("insert the factor of the reservations: %v", err)
+	}
+
+	const attemptInsert = "INSERT INTO mfa_totp_attempts (id, person_id, totp_id, count, at_ms, expires_at_ms, " +
+		"consumed_at_ms) VALUES (?, 'prn-1', 'tot-base', ?, ?, ?, ?)"
+
 	// The wanted constraint code is part of each case: a typo or a missing
 	// table gives another code and fails the test.
 	const (
@@ -1032,6 +1043,60 @@ func TestMFASchemaRefusesHostileRows(t *testing.T) {
 			name:  "a sign-in count above the sign-in limit",
 			query: "INSERT INTO mfa_totp_factors (id, person_id, sealed, sign_in_failures) VALUES (?, ?, ?, ?)",
 			args:  []any{"tot-sign-in", "prn-1", []byte("sealed"), stepup.TOTPSignInMaxFailures + 1},
+			code:  checkViolation,
+		},
+		{
+			name:  "a sealed secret above 4096 bytes",
+			query: "INSERT INTO mfa_totp_factors (id, person_id, sealed) VALUES (?, ?, ?)",
+			args:  []any{"tot-big", "prn-1", make([]byte, 4097)},
+			code:  checkViolation,
+		},
+		{
+			name:  "a negative pending end",
+			query: "INSERT INTO mfa_totp_factors (id, person_id, sealed, pending, pending_until_ms) VALUES (?, ?, ?, 1, -1)",
+			args:  []any{"tot-pending", "prn-1", []byte("sealed")},
+			code:  checkViolation,
+		},
+		{
+			name:  "a negative lock end",
+			query: "INSERT INTO mfa_totp_factors (id, person_id, sealed, locked_until_ms) VALUES (?, ?, ?, -1)",
+			args:  []any{"tot-locked", "prn-1", []byte("sealed")},
+			code:  checkViolation,
+		},
+		{
+			name:  "a negative sign-in lock end",
+			query: "INSERT INTO mfa_totp_factors (id, person_id, sealed, sign_in_locked_until_ms) VALUES (?, ?, ?, -1)",
+			args:  []any{"tot-sign-in-locked", "prn-1", []byte("sealed")},
+			code:  checkViolation,
+		},
+		{
+			name:  "a reservation ID with no prefix",
+			query: attemptInsert,
+			args:  []any{"x-1", 0, 1, 2, nil},
+			code:  checkViolation,
+		},
+		{
+			name:  "a reservation with a negative count",
+			query: attemptInsert,
+			args:  []any{"tra-count", -1, 1, 2, nil},
+			code:  checkViolation,
+		},
+		{
+			name:  "a reservation with a negative time",
+			query: attemptInsert,
+			args:  []any{"tra-at", 0, -2, 1, nil},
+			code:  checkViolation,
+		},
+		{
+			name:  "a reservation that expires at the time it is made",
+			query: attemptInsert,
+			args:  []any{"tra-expiry", 0, 5, 5, nil},
+			code:  checkViolation,
+		},
+		{
+			name:  "a reservation with a negative use time",
+			query: attemptInsert,
+			args:  []any{"tra-consumed", 0, 1, 2, -1},
 			code:  checkViolation,
 		},
 		{

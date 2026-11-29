@@ -13,7 +13,8 @@ import (
 // path, as if the CHECK clause of the table had failed. The table refuses a
 // negative count, so no raw row can reach the check through the store. The
 // check alone must refuse it with mfa.ErrInvalid. The test fails when the
-// clause for the count below 0 is removed.
+// range check of the failure count in validStoredPending (p.Failures < 0 or
+// above mfa.PendingMaxFailures) is removed.
 func TestValidStoredPendingRefusesAFailureCountOutOfRange(t *testing.T) {
 	t.Parallel()
 

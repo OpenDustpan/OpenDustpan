@@ -52,8 +52,8 @@ func TestInsertTOTPFactorRefusesAnIDInUse(t *testing.T) {
 		t.Fatalf("the transaction after the refused insert: %v", err)
 	}
 
-	if !errors.Is(insertErr, stepup.ErrInvalid) {
-		t.Fatalf("an insert of an ID in use: err = %v, want ErrInvalid", insertErr)
+	if !errors.Is(insertErr, stepup.ErrInvalid) || !errors.Is(insertErr, errFactorIDTaken) {
+		t.Fatalf("an insert of an ID in use: err = %v, want ErrInvalid from the insert", insertErr)
 	}
 
 	var n int
@@ -66,5 +66,44 @@ func TestInsertTOTPFactorRefusesAnIDInUse(t *testing.T) {
 
 	if n != 1 {
 		t.Fatalf("pending factors tot-2 after the refused insert = %d, want 1", n)
+	}
+}
+
+// TestEnrollTOTPChecksTheFactorIDBeforeTheInsert sends a factor whose ID is in
+// use to the enroll step. The check of the ID must refuse it with
+// stepup.ErrInvalid. The refusal of the insert has another cause, so the test
+// fails when the check of the ID is removed and only the insert refuses.
+func TestEnrollTOTPChecksTheFactorIDBeforeTheInsert(t *testing.T) {
+	t.Parallel()
+
+	s := openInternalTemplated(t)
+
+	seedTOTPReservation(t, s)
+
+	now := time.Date(2026, time.November, 25, 9, 0, 0, 0, time.UTC)
+	used := stepup.TOTP{
+		ID: "tot-1", PersonID: "prn-1", Sealed: []byte("sealed-other"), Pending: true, PendingUntil: now.Add(time.Hour),
+		LastStep: 0, Failures: 0, LockedUntil: time.Time{}, Disabled: false,
+		SignInFailures: 0, SignInLockedUntil: time.Time{},
+	}
+
+	var enrollErr error
+
+	err := s.inTx(t.Context(), func(q *db.Queries) error {
+		enrollErr = enrollTOTP(t.Context(), q, used)
+
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("the transaction of the refused enroll: %v", err)
+	}
+
+	if !errors.Is(enrollErr, stepup.ErrInvalid) {
+		t.Fatalf("an enroll of an ID in use: err = %v, want ErrInvalid", enrollErr)
+	}
+
+	if errors.Is(enrollErr, errFactorIDTaken) {
+		t.Fatalf("an enroll of an ID in use: err = %v, want the refusal of the ID check, not of the insert",
+			enrollErr)
 	}
 }

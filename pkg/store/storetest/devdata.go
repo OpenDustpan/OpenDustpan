@@ -408,6 +408,8 @@ func ruleBody(groups, users string, owners bool) string {
 // devStripMFACases lists the cases of the second-factor rows. A backup carries
 // the TOTP factor only. The attempts, the recovery codes and the pending
 // sign-ins stay out of a backup, so the strip finds no row of them to count.
+// The case is not in devStripCases, because that function is at the limit of
+// the maintainability index of the linter.
 func devStripMFACases() []devStripCase {
 	return []devStripCase{
 		{
