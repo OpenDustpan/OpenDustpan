@@ -160,6 +160,18 @@ When the sweep store completes a sweep, the store SHALL end the durable claim, a
 - **WHEN** a step of the transaction fails after the claim check
 - **THEN** the claim stays open, the sweep state stays, and the key stays empty.
 
+### Requirement: sweep-denial-is-recorded
+
+When the server refuses a sweep claim or a sweep report, the server SHALL write one denial entry to the audit log. The entry goes to the namespace of the sweep that detected the refusal.
+
+#### Scenario: Denial under a stale own fence
+- **WHEN** the denial entry cannot be written under the fence of the namespace of the sweep, because the store returns `namespace.ErrFenced` for a stale failover version
+- **THEN** the server writes the entry to the installation scope of the audit log, and the entry names the namespace, the stale version and the refusal, the same as for a gone runner.
+
+#### Scenario: Denial from a foreign fence
+- **WHEN** a sweep refusal comes from the fence of another namespace
+- **THEN** the server writes the denial entry to the namespace of the sweep that detected it, and writes nothing to the foreign namespace.
+
 ### Requirement: sweep-purpose-on-team-pool
 
 When a caller creates a pool of a namespace with the sweep purpose, the server SHALL apply the same rules as for the jobs purpose.
