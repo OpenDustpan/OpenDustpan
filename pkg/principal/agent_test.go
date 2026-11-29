@@ -147,11 +147,11 @@ func TestCreateAgentReturnsTheStoreError(t *testing.T) {
 	}
 }
 
-// TestValidateRefusesSignInMethodsForAgent proves that Validate refuses a
+// TestValidateRefusesSignInSourceForAgent proves that Validate refuses a
 // principal of the kind agent that a sign-in method or a directory sync
 // made: Dusty comes from the model connect request only, with the source
 // local.
-func TestValidateRefusesSignInMethodsForAgent(t *testing.T) {
+func TestValidateRefusesSignInSourceForAgent(t *testing.T) {
 	t.Parallel()
 
 	for _, source := range []principal.Source{

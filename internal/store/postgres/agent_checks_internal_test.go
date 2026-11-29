@@ -323,7 +323,7 @@ func TestCheckStagedAgentRecordsRefusesSeparatedRows(t *testing.T) {
 func checkStagedRefused(t *testing.T, staging string, stmts []string, want string) {
 	t.Helper()
 
-	st := agentChecksOpen(t)
+	st := agentChecksIsolated(t)
 	ctx := t.Context()
 
 	if err := st.createStagingSchema(ctx, staging); err != nil {

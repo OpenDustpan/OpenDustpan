@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -1634,7 +1635,7 @@ func (f *FakeConnectStore) Principals() []principal.Principal {
 	}
 
 	slices.SortFunc(out, func(a, b principal.Principal) int {
-		return len(a.ID) - len(b.ID)
+		return strings.Compare(a.ID, b.ID)
 	})
 
 	return out
