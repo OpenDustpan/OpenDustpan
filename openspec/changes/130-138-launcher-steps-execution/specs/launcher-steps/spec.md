@@ -66,7 +66,7 @@ When the server gets a stream chunk or an exit report, the server SHALL check th
 
 #### Scenario: deny stream on lost claim
 - **WHEN** a stream chunk carries a handoff token with no claim
-- **THEN** the server denies the chunk with code `claim-lost` and status 409 and stops the session. (existing server behavior; this change adds no server work)
+- **THEN** the server denies the chunk with code `claim-lost` and status 409 (existing server behavior; this change adds no server work), and the launcher stops the step and reports no exit.
 
 ### Requirement: validate local file
 
