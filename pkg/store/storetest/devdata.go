@@ -405,34 +405,6 @@ func ruleBody(groups, users string, owners bool) string {
 	return fmt.Sprintf(bodyRule, groups, users, owners)
 }
 
-// devStripMFACases lists the cases of the second-factor rows. A backup carries
-// the TOTP factor only. The attempts, the recovery codes and the pending
-// sign-ins stay out of a backup, so the strip finds no row of them to count.
-// The case is not in devStripCases, because that function is at the limit of
-// the maintainability index of the linter.
-func devStripMFACases() []devStripCase {
-	return []devStripCase{
-		{
-			name: "a dev principal with a TOTP factor",
-			add: func(t *testing.T, e *devExport) *devExport {
-				t.Helper()
-
-				out := e.with(t, "principals", DevPrincipalRow("prn-dev", "dev:admin"))
-
-				return out.with(t, "mfa_totp_factors", DevTOTPFactorRow("tot-dev", "prn-dev"))
-			},
-			classes: map[backup.DevRemovalClass]int64{backup.RemovedPrincipals: 1, backup.RemovedTOTPFactors: 1},
-			principals: map[string]map[backup.DevRemovalClass]int64{
-				"dev:admin": {backup.RemovedTOTPFactors: 1},
-			},
-			approvers: nil,
-			noDev:     false,
-			bodies:    nil,
-			after:     nil,
-		},
-	}
-}
-
 //nolint:exhaustruct_v5 // Each case names only the fields that it tests.
 func devStripCases() []devStripCase {
 	return []devStripCase{
@@ -468,6 +440,23 @@ func devStripCases() []devStripCase {
 					backup.RemovedForgeLinkRequests: 1, backup.RemovedLocalUsers: 1,
 					backup.RemovedSessionGenerations: 1, backup.RemovedPasskeys: 1,
 				},
+			},
+		},
+		{
+			// A backup carries the TOTP factor only. The attempts, the recovery
+			// codes and the pending sign-ins stay out of a backup, so the strip
+			// finds no row of them to count.
+			name: "a dev principal with a TOTP factor",
+			add: func(t *testing.T, e *devExport) *devExport {
+				t.Helper()
+
+				out := e.with(t, "principals", DevPrincipalRow("prn-dev", "dev:admin"))
+
+				return out.with(t, "mfa_totp_factors", DevTOTPFactorRow("tot-dev", "prn-dev"))
+			},
+			classes: map[backup.DevRemovalClass]int64{backup.RemovedPrincipals: 1, backup.RemovedTOTPFactors: 1},
+			principals: map[string]map[backup.DevRemovalClass]int64{
+				"dev:admin": {backup.RemovedTOTPFactors: 1},
 			},
 		},
 		{
@@ -567,58 +556,6 @@ func devStripCases() []devStripCase {
 			noDev: true,
 		},
 		{
-			name: "a dev subject in the approvers of an approval rule",
-			add: func(t *testing.T, e *devExport) *devExport {
-				t.Helper()
-
-				return e.with(t, "gate_objects", DevGateObjectRow(kindRule, "rule-a",
-					ruleBody(`[]`, `["dev:admin","alice"]`, false)))
-			},
-			classes: map[backup.DevRemovalClass]int64{backup.RemovedApprovers: 1},
-			approvers: []backup.DevApproverRemoval{
-				{Kind: kindRule, Scope: "installation", ID: "rule-a", Replaced: false},
-			},
-			bodies: map[string]approverWant{"rule-a": {users: []string{"alice"}, groups: []string{}}},
-		},
-		{
-			name: "a dev subject in an approval default that has other approvers",
-			add: func(t *testing.T, e *devExport) *devExport {
-				t.Helper()
-
-				return e.with(t, "gate_objects", DevGateObjectRow(kindDefault, "",
-					ruleBody(`["ops"]`, `["DEV:x"]`, false)))
-			},
-			classes:   map[backup.DevRemovalClass]int64{backup.RemovedApprovers: 1},
-			approvers: []backup.DevApproverRemoval{{Kind: kindDefault, Scope: "installation", ID: "", Replaced: false}},
-			bodies:    map[string]approverWant{"": {users: []string{}, groups: []string{"ops"}}},
-		},
-		{
-			name: "a dev subject as the only approver of an approval default",
-			add: func(t *testing.T, e *devExport) *devExport {
-				t.Helper()
-
-				return e.with(t, "gate_objects", DevGateObjectRow(kindDefault, "",
-					ruleBody(`[]`, `["Dev:Y"]`, false)))
-			},
-			classes:   map[backup.DevRemovalClass]int64{backup.RemovedApprovers: 1},
-			approvers: []backup.DevApproverRemoval{{Kind: kindDefault, Scope: "installation", ID: "", Replaced: true}},
-			bodies:    map[string]approverWant{"": {users: []string{"!no-approver"}, groups: []string{}}},
-		},
-		{
-			name: "a dev subject as the only approver of an ownership rule",
-			add: func(t *testing.T, e *devExport) *devExport {
-				t.Helper()
-
-				return e.with(t, "gate_objects", DevGateObjectRow(kindOwnerRle, "own-a",
-					ruleBody(`[]`, `["dev:a","DEV:b"]`, false)))
-			},
-			classes: map[backup.DevRemovalClass]int64{backup.RemovedApprovers: 2},
-			approvers: []backup.DevApproverRemoval{
-				{Kind: kindOwnerRle, Scope: "installation", ID: "own-a", Replaced: true},
-			},
-			bodies: map[string]approverWant{"own-a": {users: []string{"!no-approver"}, groups: []string{}}},
-		},
-		{
 			name: "a grant whose text subject names a dev principal and whose ID names another",
 			add: func(t *testing.T, e *devExport) *devExport {
 				t.Helper()
@@ -631,20 +568,6 @@ func devStripCases() []devStripCase {
 				return out.with(t, "grants", grant)
 			},
 			classes: map[backup.DevRemovalClass]int64{backup.RemovedPrincipals: 1, backup.RemovedGrants: 1},
-		},
-		{
-			name: "a dev subject with a group and the unit owners: both stay",
-			add: func(t *testing.T, e *devExport) *devExport {
-				t.Helper()
-
-				return e.with(t, "gate_objects", DevGateObjectRow(kindRule, "rule-b",
-					ruleBody(`["ops"]`, `["dev:z"]`, true)))
-			},
-			classes: map[backup.DevRemovalClass]int64{backup.RemovedApprovers: 1},
-			approvers: []backup.DevApproverRemoval{
-				{Kind: kindRule, Scope: "installation", ID: "rule-b", Replaced: false},
-			},
-			bodies: map[string]approverWant{"rule-b": {users: []string{}, groups: []string{"ops"}, owners: true}},
 		},
 		{
 			name: "no dev data",
@@ -663,6 +586,85 @@ func devStripCases() []devStripCase {
 	}
 }
 
+// approverStrip is a case of a dev subject in the approvers of one gate
+// object: the object, its body before the strip, the count of approvers that
+// the strip removes, and the body that stays.
+type approverStrip struct {
+	name     string
+	kind     string
+	id       string
+	body     string
+	removed  int64
+	replaced bool
+	want     approverWant
+}
+
+// devCase returns the dev-strip case of a.
+func (a approverStrip) devCase() devStripCase {
+	return devStripCase{
+		name: a.name,
+		add: func(t *testing.T, e *devExport) *devExport {
+			t.Helper()
+
+			return e.with(t, "gate_objects", DevGateObjectRow(a.kind, a.id, a.body))
+		},
+		classes:    map[backup.DevRemovalClass]int64{backup.RemovedApprovers: a.removed},
+		principals: nil,
+		approvers: []backup.DevApproverRemoval{
+			{Kind: a.kind, Scope: "installation", ID: a.id, Replaced: a.replaced},
+		},
+		noDev:  false,
+		bodies: map[string]approverWant{a.id: a.want},
+		after:  nil,
+	}
+}
+
+// devStripApproverCases lists the cases of dev subjects in the approvers of
+// approval rules, approval defaults and ownership rules. They are not in
+// devStripCases, so that each function stays under the maintainability index
+// limit of the linter.
+func devStripApproverCases() []devStripCase {
+	strips := []approverStrip{
+		{
+			name: "a dev subject in the approvers of an approval rule",
+			kind: kindRule, id: "rule-a", body: ruleBody(`[]`, `["dev:admin","alice"]`, false),
+			removed: 1, replaced: false,
+			want: approverWant{users: []string{"alice"}, groups: []string{}, owners: false},
+		},
+		{
+			name: "a dev subject in an approval default that has other approvers",
+			kind: kindDefault, id: "", body: ruleBody(`["ops"]`, `["DEV:x"]`, false),
+			removed: 1, replaced: false,
+			want: approverWant{users: []string{}, groups: []string{"ops"}, owners: false},
+		},
+		{
+			name: "a dev subject as the only approver of an approval default",
+			kind: kindDefault, id: "", body: ruleBody(`[]`, `["Dev:Y"]`, false),
+			removed: 1, replaced: true,
+			want: approverWant{users: []string{"!no-approver"}, groups: []string{}, owners: false},
+		},
+		{
+			name: "a dev subject as the only approver of an ownership rule",
+			kind: kindOwnerRle, id: "own-a", body: ruleBody(`[]`, `["dev:a","DEV:b"]`, false),
+			removed: 2, replaced: true,
+			want: approverWant{users: []string{"!no-approver"}, groups: []string{}, owners: false},
+		},
+		{
+			name: "a dev subject with a group and the unit owners: both stay",
+			kind: kindRule, id: "rule-b", body: ruleBody(`["ops"]`, `["dev:z"]`, true),
+			removed: 1, replaced: false,
+			want: approverWant{users: []string{}, groups: []string{"ops"}, owners: true},
+		},
+	}
+
+	cases := make([]devStripCase, 0, len(strips))
+	for i := range strips {
+		cases = append(cases, strips[i].devCase())
+	}
+
+	return cases
+}
+
 func testDevStrip(t *testing.T, env *devEnv) {
 	t.Helper()
 
@@ -670,7 +672,7 @@ func testDevStrip(t *testing.T, env *devEnv) {
 
 	// Each case has its own target store and reads base only, so the cases
 	// run at the same time.
-	for _, tc := range slices.Concat(devStripCases(), devStripMFACases()) {
+	for _, tc := range slices.Concat(devStripCases(), devStripApproverCases()) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 

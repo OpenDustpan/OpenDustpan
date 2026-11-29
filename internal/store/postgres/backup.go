@@ -136,6 +136,7 @@ func pgCopyTables() []pgCopyTable {
 	tables = append(tables, pgCopyForgeLinkTables()...)
 	tables = append(tables, pgCopyFirstAdministratorTables()...)
 	tables = append(tables, pgCopyLocalUserTables()...)
+	tables = append(tables, pgCopyMFATables()...)
 	tables = append(tables, pgCopySavedViewTables()...)
 	tables = append(tables, pgCopyDriftTables()...)
 	tables = append(tables, pgCopyUnitSettingsTables()...)
@@ -153,6 +154,21 @@ func pgCopyTables() []pgCopyTable {
 	tables = append(tables, pgCopyProxyRuleTables()...)
 
 	return tables
+}
+
+// pgCopyMFATables holds the COPY columns of the table of TOTP factors, the
+// only table of the second factor that a backup carries.
+func pgCopyMFATables() []pgCopyTable {
+	return []pgCopyTable{
+		{
+			table: backup.TableMFATOTPFactors,
+			columns: []string{
+				"id", pgColPersonID, pgColSealed, "pending", "pending_until_ms", "last_step", pgColFailures,
+				"locked_until_ms", "disabled", "sign_in_failures", "sign_in_locked_until_ms",
+			},
+			orderBy: []string{"id"},
+		},
+	}
 }
 
 // pgCopyStackTables holds the COPY columns of the namespace and stack

@@ -3,8 +3,8 @@ package postgres
 import "opendustpan.org/opendustpan/pkg/backup"
 
 // pgCopyLocalUserTables holds the COPY columns of the table of local users,
-// of the table of session generations, of the table of passkeys and of the
-// table of TOTP factors, in the order of backup.Tables.
+// of the table of session generations and of the table of passkeys, in the
+// order of backup.Tables.
 func pgCopyLocalUserTables() []pgCopyTable {
 	return []pgCopyTable{
 		{
@@ -25,14 +25,6 @@ func pgCopyLocalUserTables() []pgCopyTable {
 			columns: []string{
 				"id", pgColPrincipalID, pgColName, "credential_id", "public_key", "transports", "aaguid", "sign_count",
 				"backup_eligible", pgColCreatedAtMs, "last_used_at_ms", "suspended_at_ms",
-			},
-			orderBy: []string{"id"},
-		},
-		{
-			table: backup.TableMFATOTPFactors,
-			columns: []string{
-				"id", pgColPersonID, pgColSealed, "pending", "pending_until_ms", "last_step", pgColFailures,
-				"locked_until_ms", "disabled", "sign_in_failures", "sign_in_locked_until_ms",
 			},
 			orderBy: []string{"id"},
 		},

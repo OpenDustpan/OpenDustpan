@@ -179,8 +179,11 @@ func (s *Store) CompletePending(
 	// mfa.NewCompletion having run, and it does not rely on the HTTP handler of
 	// the second-factor sign-in, which checks the request before it calls the
 	// service.
-	if err := c.Validate(); err != nil {
-		return mfa.Pending{}, err
+	if ss.ID == "" || c.Digest() == (mfa.Completion{}).Digest() || c.Entry().Action == "" {
+		return mfa.Pending{}, fmt.Errorf(
+			"%w: completion has no session ID, no session secret digest or no entry action",
+			mfa.ErrInvalid,
+		)
 	}
 
 	// Defense in depth: the service builds the session, and NewCompletion

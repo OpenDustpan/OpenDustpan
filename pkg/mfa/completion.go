@@ -25,33 +25,15 @@ type Completion struct {
 // session as session.Store.CreateSession does, and the audit log checks the
 // entry.
 func NewCompletion(s session.Session, d session.Digest, e audit.Entry) (Completion, error) {
-	c := Completion{session: &s, entry: &e, digest: d}
-
-	if err := c.Validate(); err != nil {
-		return Completion{}, err
-	}
-
-	return c, nil
-}
-
-// Validate returns ErrInvalid for a completion with no session ID, a zero
-// digest, or an entry with no action. NewCompletion and each store call it,
-// so that a store refuses the zero Completion.
-//
-// Defense in depth: NewCompletion already refuses these values, and the
-// unexported fields keep a caller from changing them. The call in each store
-// stays so that the zero Completion, which no constructor makes, is refused
-// before any write, and it does not rely on NewCompletion.
-func (c Completion) Validate() error {
 	switch {
-	case c.Session().ID == "":
-		return fmt.Errorf("%w: completion has no session ID", ErrInvalid)
-	case c.digest == (session.Digest{}):
-		return fmt.Errorf("%w: completion has no session secret digest", ErrInvalid)
-	case c.Entry().Action == "":
-		return fmt.Errorf("%w: completion entry has no action", ErrInvalid)
+	case s.ID == "":
+		return Completion{}, fmt.Errorf("%w: completion has no session ID", ErrInvalid)
+	case d == (session.Digest{}):
+		return Completion{}, fmt.Errorf("%w: completion has no session secret digest", ErrInvalid)
+	case e.Action == "":
+		return Completion{}, fmt.Errorf("%w: completion entry has no action", ErrInvalid)
 	default:
-		return nil
+		return Completion{session: &s, entry: &e, digest: d}, nil
 	}
 }
 
