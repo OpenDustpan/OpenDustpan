@@ -81,7 +81,7 @@ If you give no file argument, or more than one, the command writes this text
 to the standard error and exits with 1:
 
 ```text
-job steps validate needs the path of a steps file: run opendustpan job steps validate <file>
+opendustpan: job steps validate needs the path of a steps file: run opendustpan job steps validate <file>
 ```
 
 ## Who starts the launcher
