@@ -50,8 +50,8 @@ When the server refuses a log chunk or an exit report after the proof check, the
 | --- | --- | --- |
 | no release header, an unparsable one, or one outside the skew | `release` | no |
 | body over the protocol bound | `body-too-large` | no |
-| proof header that does not parse | `bad-proof-header` | no |
-| empty proof subject, or one over the bound | `subject-bound` | no |
+| proof header that does not parse, including an empty or malformed `sub=` value | `bad-proof-header` | no |
+| proof subject over the bound | `subject-bound` | no |
 | runner.ErrNotFound | `unknown-session` | yes |
 | runner.ErrClaimLost | `claim-lost` | yes |
 | runner.ErrRetired | `retired` | yes |
