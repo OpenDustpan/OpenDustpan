@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/launcher"
@@ -107,6 +108,7 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 		home:     "",
 		tmp:      "",
 		steps:    cfg.StepState,
+		kill:     syscall.Kill,
 	}
 
 	if err := checkConfig(cfg); err != nil {
@@ -179,6 +181,9 @@ type phaseRun struct {
 	tmp      string
 	// steps keeps the local state of each step across a restart.
 	steps *StepStore
+	// kill sends a signal to a process or a process group. The launcher sets
+	// syscall.Kill; a test sets a fake that records the call.
+	kill func(pid int, sig syscall.Signal) error
 }
 
 // prepareDirs creates the checkout, the home and the temporary directory of

@@ -5,7 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"os"
-	"os/signal"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -21,14 +21,16 @@ import (
 
 // recordingAudit is the test double of StepAudit of the internal tests.
 type recordingAudit struct {
-	mu    sync.Mutex
-	steps []string
+	mu     sync.Mutex
+	claims []string
+	steps  []string
 }
 
-func (a *recordingAudit) RecordStepRefusal(_ context.Context, _, step, _ string) error {
+func (a *recordingAudit) RecordStepRefusal(_ context.Context, claim, step, _ string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
+	a.claims = append(a.claims, claim)
 	a.steps = append(a.steps, step)
 
 	return nil
@@ -40,7 +42,7 @@ const guardClaim = "job-1.plan"
 // guardRun returns a run with an open session of the claim job-1 and the
 // handoff token handoff, and its audit.
 func guardRun(handoff string) (*phaseRun, *recordingAudit) {
-	audit := &recordingAudit{mu: sync.Mutex{}, steps: nil}
+	audit := &recordingAudit{mu: sync.Mutex{}, claims: nil, steps: nil}
 
 	cfg := new(Config)
 	cfg.Handoff, cfg.Audit = handoff, audit
@@ -51,7 +53,7 @@ func guardRun(handoff string) (*phaseRun, *recordingAudit) {
 	return &phaseRun{
 		cfg: cfg, log: slog.New(slog.DiscardHandler), sess: sess, profile: "", mu: sync.Mutex{},
 		lost: false, canceled: false, events: make(chan struct{}, 1), checkout: "", home: "", tmp: "",
-		steps: nil,
+		steps: nil, kill: syscall.Kill,
 	}, audit
 }
 
@@ -273,8 +275,8 @@ func TestStartStepRefusesALargeChunkSize(t *testing.T) {
 
 // TestRunStepRefusesAHostileName sends a step with a hostile name straight to
 // runStep, as if the server and the session client did not check it. No
-// process starts and no state file is written. An audit entry must name a
-// valid step, so the refusal writes no audit entry.
+// process starts and no state file is written. The refusal has one audit
+// entry, which names the fixed label and not the hostile name.
 func TestRunStepRefusesAHostileName(t *testing.T) {
 	t.Parallel()
 
@@ -304,9 +306,7 @@ func TestRunStepRefusesAHostileName(t *testing.T) {
 				t.Fatalf("step state directory = %v, %v; want no file", entries, err)
 			}
 
-			if len(audit.steps) != 0 {
-				t.Fatalf("audit = %v, want no entry that names a hostile step", audit.steps)
-			}
+			wantAuditOf(t, audit, "job-1", invalidStepLabel)
 		})
 	}
 }
@@ -362,21 +362,100 @@ func TestRunStepRefusesAHostileClaim(t *testing.T) {
 // process group of this test, and the kill of a negative ID would signal
 // this process. The test uses SIGWINCH, whose default action is to ignore
 // it, so that a removed check fails the test and ends no other process.
+// The signal function is a fake that records each call: no real signal goes
+// to this process.
 func TestKillGroupRefusesAProcessIDThatIsNotPositive(t *testing.T) {
 	t.Parallel()
 
-	got := make(chan os.Signal, 1)
-	signal.Notify(got, syscall.SIGWINCH)
-	t.Cleanup(func() { signal.Stop(got) })
-
 	r, _ := guardRun("token")
+
+	var calls []int
+
+	r.kill = func(pid int, _ syscall.Signal) error {
+		calls = append(calls, pid)
+
+		return nil
+	}
+
 	r.killGroup(0, syscall.SIGWINCH)
 	r.killGroup(-os.Getpid(), syscall.SIGWINCH)
 
-	select {
-	case sig := <-got:
-		t.Fatalf("killGroup sent %v, want no signal for a process ID that is not positive", sig)
-	case <-time.After(200 * time.Millisecond):
+	if len(calls) != 0 {
+		t.Fatalf("killGroup signaled %v, want no call for a process ID that is not positive", calls)
+	}
+}
+
+// TestKillGroupSignalsTheProcessGroup checks that a valid process ID reaches
+// the signal function as the negative ID of its group.
+func TestKillGroupSignalsTheProcessGroup(t *testing.T) {
+	t.Parallel()
+
+	r, _ := guardRun("token")
+
+	var (
+		gotPID int
+		gotSig syscall.Signal
+	)
+
+	r.kill = func(pid int, sig syscall.Signal) error {
+		gotPID, gotSig = pid, sig
+
+		return nil
+	}
+
+	r.killGroup(4242, syscall.SIGKILL)
+
+	if gotPID != -4242 || gotSig != syscall.SIGKILL {
+		t.Fatalf("signal function got %d, %v; want -4242, SIGKILL", gotPID, gotSig)
+	}
+}
+
+// errSaveFailed is the error of an onStart that cannot store the process ID.
+var errSaveFailed = errors.New("save failed")
+
+// TestWaitStartedEndsTheGroupWhenOnStartFails starts a real process in its
+// own group and gives waitStarted an onStart that fails, as if the step state
+// could not store the process ID. The signal function records each call and
+// then sends the signal. The first call is SIGKILL to the group of the
+// process, and the step fails.
+func TestWaitStartedEndsTheGroupWhenOnStartFails(t *testing.T) {
+	t.Parallel()
+
+	r, _ := guardRun("token")
+
+	type call struct {
+		pid int
+		sig syscall.Signal
+	}
+
+	var calls []call
+
+	r.kill = func(pid int, sig syscall.Signal) error {
+		calls = append(calls, call{pid: pid, sig: sig})
+
+		return syscall.Kill(pid, sig)
+	}
+
+	cmd := exec.CommandContext(t.Context(), "sleep", "30")
+	attr := new(syscall.SysProcAttr)
+	attr.Setpgid = true
+	cmd.SysProcAttr = attr
+
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start the process: %v", err)
+	}
+
+	var step protocol.Step
+
+	step.Name = "build"
+
+	res := r.waitStarted(t.Context(), cmd, &step, func(int) error { return errSaveFailed })
+	if res.exitCode != -1 || res.reason != "the local step state could not be stored" {
+		t.Fatalf("waitStarted = %+v, want the step failed on the step state", res)
+	}
+
+	if len(calls) == 0 || calls[0] != (call{pid: -cmd.Process.Pid, sig: syscall.SIGKILL}) {
+		t.Fatalf("signals = %v, want SIGKILL to the group %d first", calls, -cmd.Process.Pid)
 	}
 }
 
@@ -494,6 +573,54 @@ func TestLogSinkContinuesFromTheStoredSequence(t *testing.T) {
 	}
 }
 
+// errStreamBroken is the error of an upload of a stream that stays broken.
+var errStreamBroken = errors.New("stream broken")
+
+// TestLogSinkFailsAStreamThatStaysBroken sends maxPendingChunks+1 chunks
+// through a sink whose upload always fails. The first chunk breaks the
+// stream, the next chunks wait in the queue, and the chunk above the queue
+// limit fails the log. A flush after that sends no chunk again.
+func TestLogSinkFailsAStreamThatStaysBroken(t *testing.T) {
+	t.Parallel()
+
+	r, _ := guardRun("token")
+	r.cfg.ChunkSize = 4
+	r.steps = internalStore(t, t.TempDir())
+
+	st := StepState{
+		Claim: guardClaim, Name: "build", State: StepRunning, ExitCode: -1, StartedAt: time.Time{},
+		FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "", NextLogSeq: 0, Pid: 0, PidStart: "", Reported: false,
+	}
+	if err := r.steps.Save(st); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+
+	puts := 0
+
+	logs := newLogSink(t.Context(), r, guardClaim, "build")
+	logs.put = func(int, []byte) error {
+		puts++
+
+		return errStreamBroken
+	}
+
+	for range maxPendingChunks + 1 {
+		if err := logs.add([]byte("aaaa")); err != nil {
+			t.Fatalf("add: %v", err)
+		}
+	}
+
+	if err := logs.failure(); !errors.Is(err, errLogNotStored) {
+		t.Fatalf("failure after %d chunks = %v, want errLogNotStored", maxPendingChunks+1, err)
+	}
+
+	logs.flush()
+
+	if puts != 1 {
+		t.Fatalf("puts = %d, want 1: no upload after the log failed", puts)
+	}
+}
+
 // wantAudit checks that audit holds one refusal of the step build.
 func wantAudit(t *testing.T, audit *recordingAudit) {
 	t.Helper()
@@ -506,23 +633,38 @@ func wantAudit(t *testing.T, audit *recordingAudit) {
 	}
 }
 
-// TestRecordStepRefusalNeedsAClaim checks that a refusal with no claim or a
-// hostile step name writes no ambiguous audit entry.
+// wantAuditOf checks that audit holds one refusal of claim and step.
+func wantAuditOf(t *testing.T, audit *recordingAudit, claim, step string) {
+	t.Helper()
+
+	audit.mu.Lock()
+	defer audit.mu.Unlock()
+
+	if len(audit.steps) != 1 || audit.claims[0] != claim || audit.steps[0] != step {
+		t.Fatalf("audit = %v %v, want one refusal of %s %s", audit.claims, audit.steps, claim, step)
+	}
+}
+
+// TestRecordStepRefusalNeedsAClaim sends a refusal with no claim or with a
+// hostile step name straight to recordStepRefusal, as if runStep did not
+// check them. Each refusal has one audit entry, which names a fixed label in
+// place of the value that is not valid.
 func TestRecordStepRefusalNeedsAClaim(t *testing.T) {
 	t.Parallel()
 
 	r, audit := guardRun("token")
 	r.sess.Assignment.Job = ""
 	r.recordStepRefusal(t.Context(), "build", "refused")
+	wantAuditOf(t, audit, invalidClaimLabel, "build")
 
 	r2, audit2 := guardRun("token")
 	r2.recordStepRefusal(t.Context(), "../build", "refused")
+	wantAuditOf(t, audit2, "job-1", invalidStepLabel)
 
-	for _, a := range []*recordingAudit{audit, audit2} {
-		if len(a.steps) != 0 {
-			t.Fatalf("audit = %v, want no entry with no claim or a hostile step", a.steps)
-		}
-	}
+	r4, audit4 := guardRun("token")
+	r4.sess.Assignment.Job = "../x"
+	r4.recordStepRefusal(t.Context(), "build", "refused")
+	wantAuditOf(t, audit4, invalidClaimLabel, "build")
 
 	r3, audit3 := guardRun("token")
 	r3.recordStepRefusal(t.Context(), "build", "refused")
@@ -560,7 +702,7 @@ func TestRefuseStepAfterALostClaim(t *testing.T) {
 			r := &phaseRun{
 				cfg: &cfg, log: slog.New(slog.DiscardHandler), sess: nil, profile: "", mu: sync.Mutex{},
 				lost: false, canceled: false, events: make(chan struct{}, 1), checkout: "", home: "", tmp: "",
-				steps: nil,
+				steps: nil, kill: syscall.Kill,
 			}
 
 			if tt.lost {

@@ -98,27 +98,24 @@ func readStepsFile(path string) ([]jobStepInput, []jobStepsValidateError) {
 	return file.Steps, nil
 }
 
-// checkSteps checks the name and the argument list of each step.
+// checkSteps checks the name and the argument list of each step. It checks
+// the name as the file gives it, with no trim and no default, because the
+// launcher refuses each name that job.ValidStepName refuses.
 func checkSteps(steps []jobStepInput) []jobStepsValidateError {
 	var errs []jobStepsValidateError
 
-	for i, st := range steps {
-		name := strings.TrimSpace(st.Name)
-		if name == "" {
-			name = fmt.Sprintf("step-%d", i+1)
-		}
-
-		if err := launcherrun.CheckStepArgs(st.Args); err != nil {
-			msg := strings.TrimPrefix(err.Error(), launcherrun.ErrStepRefused.Error()+": ")
-			errs = append(errs, jobStepsValidateError{Step: name, Code: launcherrun.StepInvalidCode, Message: msg})
+	for _, st := range steps {
+		if !job.ValidStepName(st.Name) {
+			errs = append(errs, jobStepsValidateError{
+				Step: st.Name, Code: launcherrun.StepInvalidCode, Message: "the step name is not valid",
+			})
 
 			continue
 		}
 
-		if !job.ValidStepName(name) {
-			errs = append(errs, jobStepsValidateError{
-				Step: name, Code: launcherrun.StepInvalidCode, Message: "the step name is not valid",
-			})
+		if err := launcherrun.CheckStepArgs(st.Args); err != nil {
+			msg := strings.TrimPrefix(err.Error(), launcherrun.ErrStepRefused.Error()+": ")
+			errs = append(errs, jobStepsValidateError{Step: st.Name, Code: launcherrun.StepInvalidCode, Message: msg})
 		}
 	}
 

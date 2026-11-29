@@ -50,7 +50,13 @@ and the command exits with 2:
 ## Restart of the launcher
 
 The launcher keeps one state file for each step in the directory `steps` of its
-work directory, as `steps/<job>.<phase>/<step>.json`. A state file of another
+work directory, as `steps/<job>.<phase>/<step>.json`. The work directory
+(`--work-dir`, default `/dustpan/work`) must exist and be an absolute path
+before the launcher starts. The launcher makes only the directory `steps` in
+it. If the work directory does not exist, or `steps` is a file, the launcher
+writes "prepare the step state directory" to its log, runs no step and exits
+with the exit code 67. Make the work directory in the image or the volume of
+the launcher. A state file of another
 job or phase is never used. The state is `starting`, `running` or `done`. After
 a restart the launcher reads the file. It starts no step a second time. A step
 that was `done` and not reported gets its stored exit code reported once. A step

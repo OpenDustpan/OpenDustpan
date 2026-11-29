@@ -241,8 +241,7 @@ func (r *phaseRun) runStep(ctx context.Context, step *protocol.Step) stepResult 
 	// check stays so that a hostile name never reaches a path or a message.
 	if !job.ValidStepName(step.Name) {
 		reason := "the step name is not valid"
-		// An audit entry must name a valid step, so this refusal goes to the
-		// launcher log only.
+		// The audit entry names invalidStepLabel, not the hostile name.
 		r.recordStepRefusal(ctx, step.Name, reason)
 
 		return stepResult{exitCode: -1, reason: reason}
@@ -445,9 +444,19 @@ func (r *phaseRun) flushEvery() time.Duration {
 // loop recorded the loss, and the launcher reports nothing more.
 const claimLostReason = "the claim is lost"
 
+// The labels of an audit entry for a refusal whose claim or step name is not
+// valid. A hostile value never goes into the audit record.
+const (
+	invalidClaimLabel = "invalid-claim"
+	invalidStepLabel  = "invalid-step-name"
+)
+
 // recordStepRefusal writes an audit entry for a step refusal that the
 // launcher denies before start. It fails closed for the refusal: the step
 // still does not start when the audit write fails.
+//
+// A job ID that is not valid is recorded as invalidClaimLabel, and a step
+// name that is not valid as invalidStepLabel.
 func (r *phaseRun) recordStepRefusal(ctx context.Context, step, reason string) {
 	// Defense in depth: Run refuses a Config with no Audit, and a refusal
 	// needs an open session; this check stays so that a new caller of a
@@ -460,13 +469,16 @@ func (r *phaseRun) recordStepRefusal(ctx context.Context, step, reason string) {
 	}
 
 	claim := r.sess.Assignment.Job
-	// Defense in depth: audit records must name claim and step; this check
-	// stays so that an empty claim or invalid step name never produces an
-	// ambiguous denial record. The refusal still goes to the launcher log.
-	if claim == "" || !job.ValidStepName(step) {
-		r.log.WarnContext(ctx, "the step refusal names no valid claim and step", slog.String("reason", reason))
+	// Defense in depth: runStep and ClaimKey check the step name and the
+	// claim too; this check stays so that a hostile name never reaches the
+	// audit record. The record then names a fixed label, so that each
+	// refusal still has one audit entry.
+	if !validClaimPart(claim) {
+		claim = invalidClaimLabel
+	}
 
-		return
+	if !job.ValidStepName(step) {
+		step = invalidStepLabel
 	}
 
 	if err := r.cfg.Audit.RecordStepRefusal(ctx, claim, step, reason); err != nil {
@@ -747,7 +759,7 @@ func (r *phaseRun) killGroup(pid int, sig syscall.Signal) {
 		return
 	}
 
-	if err := syscall.Kill(-pid, sig); err != nil && !errors.Is(err, syscall.ESRCH) {
+	if err := r.kill(-pid, sig); err != nil && !errors.Is(err, syscall.ESRCH) {
 		r.log.Warn("signal the process group of a step", slog.Int("pid", pid), slog.Any("error", err))
 	}
 }

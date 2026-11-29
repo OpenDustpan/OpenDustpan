@@ -34,16 +34,16 @@ func TestJobStepsValidate(t *testing.T) {
 		{"no steps", `{"steps":[]}`, "no steps", true},
 		{"bad name", `{"steps":[{"name":"../x","args":["sh"]}]}`, "the step name is not valid", true},
 		{"too large", tooLarge, "too large", true},
+		{"padded name", `{"steps":[{"name":" build","args":["sh"]}]}`, "the step name is not valid", true},
+		{"empty name", `{"steps":[{"name":"","args":["sh"]}]}`, `"step":"","code":"launcher.step-invalid"`, true},
+		{"missing file", "", `"code":"launcher.step-invalid"`, true},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			path := filepath.Join(t.TempDir(), "steps.json")
-			if err := os.WriteFile(path, []byte(tc.body), 0o600); err != nil {
-				t.Fatalf("write: %v", err)
-			}
+			path := stepsFile(t, tc.body)
 
 			var stdout, stderr bytes.Buffer
 
@@ -59,6 +59,23 @@ func TestJobStepsValidate(t *testing.T) {
 			}
 		})
 	}
+}
+
+// stepsFile returns the path of a steps file in a new directory. The file
+// holds body, and does not exist when body is empty.
+func stepsFile(t *testing.T, body string) string {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "steps.json")
+	if body == "" {
+		return path
+	}
+
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	return path
 }
 
 // TestJobStepsValidateNeedsOneFile checks the usage error.

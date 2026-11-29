@@ -1,6 +1,7 @@
 package run
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -72,6 +73,21 @@ func TestStepStateRootRefusesEscape(t *testing.T) {
 	} {
 		if _, err := os.Lstat(path); err == nil {
 			t.Errorf("%s exists; a file was written outside the steps directory", path)
+		}
+	}
+}
+
+// TestProcStartTicksRefusesAProcessIDThatIsNotPositive sends the process IDs
+// 0 and -1 straight to the read of /proc, as if ownsGroup did not check them.
+// Without the check, the names "0/stat" and "-1/stat" would reach /proc and
+// fail with another error, or on a host with no /proc with the error of the
+// missing root.
+func TestProcStartTicksRefusesAProcessIDThatIsNotPositive(t *testing.T) {
+	t.Parallel()
+
+	for _, pid := range []int{0, -1} {
+		if _, err := procStartTicks(pid); !errors.Is(err, ErrStepStateInvalid) {
+			t.Errorf("procStartTicks(%d) = %v, want ErrStepStateInvalid", pid, err)
 		}
 	}
 }
