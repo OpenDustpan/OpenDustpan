@@ -93,6 +93,16 @@ func TestCasesHaveTeeth(t *testing.T) {
 			"a pending sign-in or a replace for a person that does not exist fails with ErrInvalid",
 			anyPerson,
 		},
+		{
+			"a store that accepts a recovery code write for a principal that is not a person",
+			"a replace or a use for a principal that is not a person fails with ErrInvalid and stores no code",
+			anyKind,
+		},
+		{
+			"a store that accepts a pending sign-in for a principal that is not a person",
+			"a pending sign-in for a principal that is not a person fails with ErrInvalid and stores no row",
+			anyKind,
+		},
 		{"a read that drops the row", "a created pending sign-in reads back by its digest", readDropsRow},
 		{
 			"a complete with a check and a write apart",

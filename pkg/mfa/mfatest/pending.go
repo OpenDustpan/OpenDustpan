@@ -31,6 +31,14 @@ func storeCases() []storeCase {
 		},
 		{name: "a code works once and the count of codes left goes down", test: testCodeOnce},
 		{name: "a code of another person fails with ErrNotFound", test: testCodeOther},
+		{
+			name: "a replace or a use for a principal that is not a person fails with ErrInvalid and stores no code",
+			test: testRecoveryNotPerson,
+		},
+		{
+			name: "a pending sign-in for a principal that is not a person fails with ErrInvalid and stores no row",
+			test: testPendingNotPerson,
+		},
 		{name: "two uses of one code at the same time: one wins", test: testCodeRace},
 		// PendingStore.
 		{name: "a created pending sign-in reads back by its digest", test: testPendingReads},
@@ -243,6 +251,46 @@ func testAbsentPerson(t T, s Store) {
 
 	wantLeft(t, s, absent, 0)
 	wantEntries(t, s, codesObject(absent), 0)
+}
+
+// notPersonIDs makes a principal of the kind agent and one of the kind service
+// and returns their IDs and an ID that no principal has.
+func notPersonIDs(t T, s Store) []string {
+	t.Helper()
+
+	agent, service, absent := "agt-1", "svc-1", storePersonID(9)
+
+	mustPrincipal(t, s, principalOf(agent, "agent1", principal.KindAgent))
+	mustPrincipal(t, s, principalOf(service, "service1", principal.KindService))
+
+	return []string{agent, service, absent}
+}
+
+func testRecoveryNotPerson(t T, s Store) {
+	for _, id := range notPersonIDs(t, s) {
+		err := s.ReplaceRecoveryCodes(t.Context(), id, codeSet("a"), entry(codesObject(id), at(1)))
+		wantErr(t, "a replace for "+id, err, mfa.ErrInvalid)
+		wantErr(t, "a replace for "+id, err, principal.ErrNotFound)
+
+		_, err = useCode(t, s, id, "a", 0)
+		wantErr(t, "a use for "+id, err, mfa.ErrInvalid)
+		wantErr(t, "a use for "+id, err, principal.ErrNotFound)
+
+		wantLeft(t, s, id, 0)
+	}
+}
+
+func testPendingNotPerson(t T, s Store) {
+	for i, id := range notPersonIDs(t, s) {
+		n := i + 1
+
+		err := s.CreatePending(t.Context(), pendingOf(n, id, 1), pendingDigest(n))
+		wantErr(t, "a pending sign-in for "+id, err, mfa.ErrInvalid)
+		wantErr(t, "a pending sign-in for "+id, err, principal.ErrNotFound)
+
+		_, err = readPending(t, s, n, 2)
+		wantErr(t, "the refused pending sign-in of "+id, err, mfa.ErrNotFound)
+	}
 }
 
 func testCodeOnce(t T, s Store) {

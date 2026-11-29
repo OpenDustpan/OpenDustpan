@@ -667,13 +667,15 @@ const ReservationTTL = 5 * time.Minute
 
 // Limits of the wrong codes in a row on the step-up of one TOTP factor.
 const (
-	// TOTPLockLimit is the count of wrong codes in a row that locks the
-	// factor for TOTPLockDuration. Each multiple of it locks again.
+	// TOTPLockLimit is the count of wrong step-up codes that locks the
+	// factor for the step-up for TOTPLockDuration. Each multiple of it locks
+	// again. A sign-in is not locked by it.
 	TOTPLockLimit = 10
 	// TOTPLockDuration is how long a lock lasts.
 	TOTPLockDuration = 15 * time.Minute
-	// TOTPDisableLimit is the count of wrong codes in a row that disables
-	// the factor until the person enrolls again.
+	// TOTPDisableLimit is the count of wrong step-up codes that disables the
+	// factor until the person enrolls again. It is the upper limit of NIST
+	// SP 800-63B-4 for consecutive failed attempts on one authenticator.
 	TOTPDisableLimit = 100
 	// TOTPSignInMaxFailures is the count of failed TOTP checks at the sign-in,
 	// across pending sign-ins, that locks the sign-in of the factor for

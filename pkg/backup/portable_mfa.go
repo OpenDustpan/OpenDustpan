@@ -130,7 +130,7 @@ func checkMFAFactorValue(column string, value any, now time.Time) error {
 	default:
 		// Fail closed: each column of the table has a check above, so a column
 		// with no check is not valid.
-		return fmt.Errorf("TOTP factor row has a column %q with no check: %w", column, ErrCorrupt)
+		return fmt.Errorf("%s.%s: the column has no check: %w", TableMFATOTPFactors, column, ErrCorrupt)
 	}
 }
 
@@ -189,7 +189,8 @@ func mfaIntegerHighest(column string, now time.Time) (int64, bool) {
 func checkMFASealed(value any) error {
 	sealed, isBytes := value.([]byte)
 	if !isBytes || len(sealed) == 0 || len(sealed) > maxSealedTOTPBytes {
-		return fmt.Errorf("TOTP factor row has a sealed secret out of its size: %w", ErrCorrupt)
+		return fmt.Errorf("%s.%s: the secret is not 1 to %d bytes: %w",
+			TableMFATOTPFactors, portColSealed, maxSealedTOTPBytes, ErrCorrupt)
 	}
 
 	return nil
@@ -202,7 +203,7 @@ func checkMFASealed(value any) error {
 // stays so that a new caller cannot skip the reader.
 func checkMFABool(column string, value any) error {
 	if _, isBool := value.(bool); !isBool {
-		return fmt.Errorf("TOTP factor row has a %s that is not a boolean: %w", column, ErrCorrupt)
+		return fmt.Errorf("%s.%s: the flag is not a boolean: %w", TableMFATOTPFactors, column, ErrCorrupt)
 	}
 
 	return nil
@@ -213,7 +214,8 @@ func checkMFABool(column string, value any) error {
 func checkMFAInteger(column string, value any, highest int64) error {
 	n, isInteger := value.(int64)
 	if !isInteger || n < 0 || n > highest {
-		return fmt.Errorf("TOTP factor row has a %s out of its range 0 to %d: %w", column, highest, ErrCorrupt)
+		return fmt.Errorf("%s.%s: the value is not an integer from 0 to %d: %w",
+			TableMFATOTPFactors, column, highest, ErrCorrupt)
 	}
 
 	return nil
@@ -231,7 +233,7 @@ func checkMFAInteger(column string, value any, highest int64) error {
 func checkMFAText(column string, value any, prefix string) error {
 	text, isText := value.(string)
 	if !isText || !strings.HasPrefix(text, prefix) || !ident.Valid(text, maxTOTPFactorIDLen) {
-		return fmt.Errorf("TOTP factor row has an invalid %s: %w", column, ErrCorrupt)
+		return fmt.Errorf("%s.%s: the value is not an allowed identifier: %w", TableMFATOTPFactors, column, ErrCorrupt)
 	}
 
 	return nil

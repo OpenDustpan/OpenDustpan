@@ -26,10 +26,8 @@ func (s *Store) CreatePending(ctx context.Context, p mfa.Pending, d mfa.Digest) 
 	}
 
 	return s.inTx(ctx, func(q *db.Queries) error {
-		if n, err := q.PrincipalExists(ctx, p.PersonID); err != nil {
-			return fmt.Errorf("select person: %w", err)
-		} else if n == 0 {
-			return fmt.Errorf("%w: the person of the pending sign-in does not exist", mfa.ErrInvalid)
+		if err := requirePerson(ctx, q, p.PersonID, mfa.ErrInvalid); err != nil {
+			return err
 		}
 
 		n, err := q.CreatePendingSignIn(ctx, db.CreatePendingSignInParams{

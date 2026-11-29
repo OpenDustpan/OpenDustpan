@@ -81,9 +81,11 @@ const (
 	nameAcceptUsed = "AcceptStep: a consumed reservation or a step that is not higher fails with ErrUsed and " +
 		"appends one refusal entry"
 
-	nameEnrollNoPerson = "EnrollTOTP: a person that does not exist fails with ErrInvalid and appends one entry"
-	nameBeginBadID     = "BeginTOTPAttempt: a person ID that is not valid fails with ErrInvalid and appends one entry"
-	nameSignInBadID    = "AcceptSignInStep: a person ID or a factor ID that is not valid fails with ErrInvalid and " +
+	nameEnrollNoPerson  = "EnrollTOTP: a person that does not exist fails with ErrInvalid and appends one entry"
+	nameEnrollNotPerson = "EnrollTOTP: a principal that is not a person fails with ErrInvalid, wrapped with " +
+		"principal.ErrNotFound, and stores no factor"
+	nameBeginBadID  = "BeginTOTPAttempt: a person ID that is not valid fails with ErrInvalid and appends one entry"
+	nameSignInBadID = "AcceptSignInStep: a person ID or a factor ID that is not valid fails with ErrInvalid and " +
 		"appends one refusal entry"
 	nameSignInFailBadID = "FailSignInStep: a person ID or a factor ID that is not valid fails with ErrInvalid and " +
 		"appends one refusal entry"
@@ -240,6 +242,7 @@ func totpAttemptCases() []totpCase {
 		{name: nameAcceptMissing, check: checkAcceptMissingEntries},
 		{name: nameAcceptUsed, check: checkAcceptUsedEntries},
 		{name: nameEnrollNoPerson, check: checkEnrollNoPerson},
+		{name: nameEnrollNotPerson, check: testEnrollNotPerson},
 		{name: nameBeginBadID, check: checkBeginBadID},
 		{name: nameSignInBadID, check: checkSignInBadID},
 		{name: nameSignInFailBadID, check: checkSignInFailBadID},
@@ -1404,6 +1407,54 @@ func checkEnrollNoPerson(e *totpEnv) {
 	// person that exists passes.
 	e.enroll(totpPerson, totpFactor)
 	e.wantCount(actionEnroll, totpPair)
+}
+
+// testEnrollNotPerson enrolls a factor for a principal of the kind agent, for
+// one of the kind service and for an ID that no principal has. Each call fails
+// with ErrInvalid wrapped with principal.ErrNotFound and stores no factor.
+func testEnrollNotPerson(e *totpEnv) {
+	at := totpNow()
+	agent, service := "agt-totp-1", "svc-totp-1"
+
+	for i, p := range []struct {
+		id   string
+		kind principal.Kind
+	}{{agent, principal.KindAgent}, {service, principal.KindService}} {
+		rec := principal.Principal{
+			CreatedAt:   at,
+			UpdatedAt:   at,
+			DisabledAt:  time.Time{},
+			ID:          p.id,
+			Subject:     fmt.Sprintf("not-person-totp-%d", i+1),
+			DisplayName: "Name of " + p.id,
+			Kind:        p.kind,
+			Source:      principal.SourceLocal,
+			Namespace:   "",
+			GroupCount:  0,
+			BreakGlass:  false,
+		}
+
+		created := totpEntry(at, "principal:create", principal.Ref(p.id))
+
+		if err := e.s.CreatePrincipal(e.ctx(), rec, created); err != nil {
+			e.fail("create the principal %s: %v", p.id, err)
+		}
+	}
+
+	for i, id := range []string{agent, service, totpMissing} {
+		f := factorOf(id, totpFactor, at.Add(time.Hour))
+
+		err := e.s.EnrollTOTP(e.ctx(), f, e.entry(at, actionEnroll, totpFactor))
+		e.want("an enroll for "+id, err, stepup.ErrInvalid)
+		e.want("an enroll for "+id, err, principal.ErrNotFound)
+		e.wantCount(actionEnroll, i+1)
+
+		_, err = e.s.TOTP(e.ctx(), id)
+		e.want("the factor of "+id, err, stepup.ErrNotFound)
+	}
+
+	// The ID of each refused factor is free: an enroll for a person passes.
+	e.enroll(totpPerson, totpFactor)
 }
 
 // checkBeginBadID sends a person ID that is not an identifier. The refusal

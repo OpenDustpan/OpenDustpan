@@ -70,13 +70,8 @@ func (s *Store) EnrollTOTP(ctx context.Context, f stepup.TOTP, e audit.Entry) er
 // transaction of q. It returns stepup.ErrInvalid before its first write, so
 // that the caller commits the audit entry of the denial.
 func enrollTOTP(ctx context.Context, q *db.Queries, f stepup.TOTP) error {
-	n, err := q.PrincipalExists(ctx, f.PersonID)
-	if err != nil {
-		return fmt.Errorf("select person: %w", err)
-	}
-
-	if n == 0 {
-		return fmt.Errorf("%w: the person of the factor does not exist", stepup.ErrInvalid)
+	if err := requirePerson(ctx, q, f.PersonID, stepup.ErrInvalid); err != nil {
+		return err
 	}
 
 	// Defense in depth: the insert uses ON CONFLICT (id) DO NOTHING and

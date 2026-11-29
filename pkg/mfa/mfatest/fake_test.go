@@ -2,6 +2,7 @@ package mfatest_test
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -60,7 +61,12 @@ const (
 	// pendingKeyedBySecret also keys a pending sign-in by the bytes of its
 	// secret, as a store that keeps the secret would.
 	pendingKeyedBySecret
+	// anyKind accepts a principal that is not a person.
+	anyKind
 )
+
+// errNotPerson is the refusal of a write for a principal that is not a person.
+var errNotPerson = fmt.Errorf("%w: %w", mfa.ErrInvalid, principal.ErrNotFound)
 
 // fakeStore is an in-memory store of the ports of the suite.
 type fakeStore struct {
@@ -106,7 +112,8 @@ func (s *fakeStore) CreatePrincipal(_ context.Context, p principal.Principal, _ 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.persons[p.ID] = true
+	// Only a person holds a second factor, unless the fault lifts the rule.
+	s.persons[p.ID] = p.Kind == principal.KindPerson || s.faults[anyKind]
 
 	return nil
 }
@@ -145,7 +152,7 @@ func (s *fakeStore) ReplaceRecoveryCodes(_ context.Context, personID string, ds 
 	}
 
 	if !s.hasPerson(personID) {
-		return mfa.ErrInvalid
+		return errNotPerson
 	}
 
 	if !s.faults[replaceAnyCount] {
@@ -180,6 +187,10 @@ func (s *fakeStore) ReplaceRecoveryCodes(_ context.Context, personID string, ds 
 func (s *fakeStore) UseRecoveryCode(ctx context.Context, personID string, d mfa.Digest, e audit.Entry) (int, error) {
 	if err := s.checkEntry(e); err != nil {
 		return 0, err
+	}
+
+	if !s.hasPerson(personID) {
+		return 0, errNotPerson
 	}
 
 	if s.faults[racy] {
@@ -225,7 +236,7 @@ func (s *fakeStore) CreatePending(_ context.Context, p mfa.Pending, d mfa.Digest
 	}
 
 	if !s.hasPerson(p.PersonID) {
-		return mfa.ErrInvalid
+		return errNotPerson
 	}
 
 	s.mu.Lock()

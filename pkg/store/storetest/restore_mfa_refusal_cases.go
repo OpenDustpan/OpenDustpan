@@ -1,8 +1,21 @@
 package storetest
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -43,6 +56,11 @@ func restoreMFARefusalCases() []restoreCase {
 		{
 			name: "a restore of a TOTP factor row with a last step below the cap restores the factor",
 			test: testRestoreOrdinaryLastStep,
+		},
+		{
+			name: "a restore of a TOTP factor row that a check of the row refuses fails as corrupt, writes one " +
+				"failure entry, applies no factor and logs the table and the column without the value",
+			test: testRestoreRefusedFactorRows,
 		},
 	}
 }
@@ -198,5 +216,252 @@ func testRestoreOrdinaryLastStep(t *testing.T, newStore RestoreFactory) {
 
 	if n := len(r.failureEntries(t, id)); n != 0 {
 		t.Fatalf("failure entries of restore %s = %d, want 0", id, n)
+	}
+}
+
+// refusalRow is one row of the table of refusals: a value that one check of
+// pkg/backup/portable_mfa.go refuses, put in one column of the factor row of a
+// backup.
+type refusalRow struct {
+	// value is the JSON value of the column in the portable file.
+	value any
+	name  string
+	// column is the column that the check names.
+	column string
+	// leak is text of the value that the log must not hold, or empty for a
+	// value with no text.
+	leak string
+}
+
+// refusalRows returns one row for each refusal of the check of the factor row.
+// The decoder of the portable reader refuses a value of another JSON type
+// before the check runs, so each value has the type of its column, or is null.
+func refusalRows() []refusalRow {
+	const (
+		hostileFailures = 91827
+		hostilePerson   = "prn bad"
+	)
+
+	longSealed := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("S"), 4097))
+
+	return []refusalRow{
+		{name: "a sealed value above its size", column: "sealed", value: longSealed, leak: longSealed},
+		{name: "a flag that is not a boolean", column: "disabled", value: nil, leak: ""},
+		{
+			name: "an integer above its range", column: "locked_until_ms", value: hostileLastStep,
+			leak: strconv.FormatInt(hostileLastStep, 10),
+		},
+		{name: "a text outside its allowlist", column: "person_id", value: hostilePerson, leak: hostilePerson},
+		{
+			name: "a failure count above its range", column: "failures", value: hostileFailures,
+			leak: strconv.Itoa(hostileFailures),
+		},
+	}
+}
+
+// logCapture is the buffer of a log that the services of a rig write to.
+type logCapture struct {
+	buf bytes.Buffer
+	mu  sync.Mutex
+}
+
+func (l *logCapture) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	n, err := l.buf.Write(p)
+	if err != nil {
+		return n, fmt.Errorf("write the log capture: %w", err)
+	}
+
+	return n, nil
+}
+
+func (l *logCapture) text() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return l.buf.String()
+}
+
+// tamperTOTPRow puts value in the column of the only row of the file of TOTP
+// factors in the backup of the rig. It writes the new size and SHA-256 in the
+// descriptor of the file, and the totals of the manifest, so that only the
+// checks of the row can refuse the backup.
+func (r *workerRig) tamperTOTPRow(t *testing.T, column string, value any) {
+	t.Helper()
+
+	manifestAt := manifestKey(t, r.target, r.backupID)
+
+	var manifest backup.Manifest
+	if err := json.Unmarshal(readBlob(t, r.target, manifestAt.String()), &manifest); err != nil {
+		t.Fatalf("decode the manifest: %v", err)
+	}
+
+	idx := slices.IndexFunc(manifest.SQLFiles, func(f backup.PortableFile) bool {
+		return f.Table == backup.TableMFATOTPFactors
+	})
+	if idx < 0 {
+		t.Fatalf("the backup holds no file of table %s", backup.TableMFATOTPFactors)
+	}
+
+	file := &manifest.SQLFiles[idx]
+	fileAt := mustBlobKey(t, strings.TrimSuffix(manifestAt.String(), "manifest.json")+file.Path)
+	edited := editedTOTPFile(t, readBlob(t, r.target, fileAt.String()), column, value)
+
+	digest := sha256.Sum256(edited)
+	file.SHA256 = hex.EncodeToString(digest[:])
+	file.Size = int64(len(edited))
+	manifest.SQLSize = 0
+
+	for _, f := range manifest.SQLFiles {
+		manifest.SQLSize += f.Size
+	}
+
+	descriptors, err := json.Marshal(manifest.SQLFiles)
+	if err != nil {
+		t.Fatalf("encode the descriptors: %v", err)
+	}
+
+	total := sha256.Sum256(descriptors)
+	manifest.SQLSHA256 = hex.EncodeToString(total[:])
+
+	raw, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatalf("encode the manifest: %v", err)
+	}
+
+	putBlob(t, r.target, fileAt, edited)
+	putBlob(t, r.target, manifestAt, raw)
+}
+
+// editedTOTPFile returns the gzip bytes of the file of TOTP factors with value
+// in the column of its only row.
+func editedTOTPFile(t *testing.T, data []byte, column string, value any) []byte {
+	t.Helper()
+
+	zr, err := gzip.NewReader(bytes.NewReader(data))
+	if err != nil {
+		t.Fatalf("open the gzip of the factor file: %v", err)
+	}
+
+	plain, err := io.ReadAll(zr)
+	if err != nil {
+		t.Fatalf("read the factor file: %v", err)
+	}
+
+	lines := strings.Split(strings.TrimSpace(string(plain)), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("the factor file holds %d rows, want 1", len(lines))
+	}
+
+	var row map[string]json.RawMessage
+	if err = json.Unmarshal([]byte(lines[0]), &row); err != nil {
+		t.Fatalf("decode the factor row: %v", err)
+	}
+
+	if _, ok := row[column]; !ok {
+		t.Fatalf("the factor row has no column %q", column)
+	}
+
+	if row[column], err = json.Marshal(value); err != nil {
+		t.Fatalf("encode the value of %q: %v", column, err)
+	}
+
+	line, err := json.Marshal(row)
+	if err != nil {
+		t.Fatalf("encode the factor row: %v", err)
+	}
+
+	var out bytes.Buffer
+
+	zw := gzip.NewWriter(&out)
+
+	if _, err = zw.Write(append(line, '\n')); err != nil {
+		t.Fatalf("write the factor file: %v", err)
+	}
+
+	if err = zw.Close(); err != nil {
+		t.Fatalf("finish the factor file: %v", err)
+	}
+
+	return out.Bytes()
+}
+
+// testRestoreRefusedFactorRows restores a backup whose factor row holds a value
+// that one check of the row refuses. Each restore fails as corrupt with one
+// failure entry, applies no factor row, and logs the table and the column of
+// the check without the value. The restore row and the entry keep only the
+// stable text of the sentinel.
+func testRestoreRefusedFactorRows(t *testing.T, newStore RestoreFactory) {
+	t.Helper()
+
+	for _, tc := range refusalRows() {
+		t.Run(tc.name, func(t *testing.T) { runRefusedFactorRow(t, newStore, tc) })
+	}
+}
+
+// runRefusedFactorRow runs the restore of one row of refusalRows and checks
+// its four results.
+func runRefusedFactorRow(t *testing.T, newStore RestoreFactory, tc refusalRow) {
+	t.Helper()
+
+	r := newWorkerRig(t, newStore)
+	logs := &logCapture{buf: bytes.Buffer{}, mu: sync.Mutex{}}
+	r.logger = slog.New(slog.NewTextHandler(logs, nil))
+
+	r.backupTOTPFactor(t, ordinaryLastStep)
+	r.tamperTOTPRow(t, tc.column, tc.value)
+
+	// The live data holds no factor after this call, so a factor that the
+	// restore applied would show.
+	st, ok := r.st.(refusalTOTPStore)
+	if !ok {
+		t.Fatal("the store does not implement the TOTP port and the principal port")
+	}
+
+	if err := st.ResetTOTP(t.Context(), refusalPerson, ServerChange(now(), "totp:"+refusalFactor)); err != nil {
+		t.Fatalf("reset the live factor: %v", err)
+	}
+
+	a := r.service(t, workerService{
+		owner: "instance-a", ops: nil, live: nil, maint: nil, blobs: nil, afterApply: nil, lockWait: 0,
+	})
+
+	id := r.start(t, a, false, false)
+	row := r.driveToEnd(t, a, id)
+
+	if row.State != backup.RestoreFailed || !strings.Contains(row.Error, backup.ErrCorrupt.Error()) {
+		t.Fatalf("restore with %s = %q %q, want failed as corrupt", tc.name, row.State, row.Error)
+	}
+
+	failures := r.failureEntries(t, id)
+	if len(failures) != 1 {
+		t.Fatalf("failure entries of restore %s = %d, want 1", id, len(failures))
+	}
+
+	if tc.leak != "" && strings.Contains(failures[0].Reason, tc.leak) {
+		t.Fatalf("reason of the failure entry of restore %s holds the value of %s", id, tc.column)
+	}
+
+	if _, err := st.TOTP(t.Context(), refusalPerson); !errors.Is(err, stepup.ErrNotFound) {
+		t.Fatalf("factor of the person after the refused restore: err = %v, want ErrNotFound", err)
+	}
+
+	assertRefusalLog(t, logs.text(), tc)
+}
+
+// assertRefusalLog fails the test unless the log line of the failed restore
+// names the table and the column of the check and holds no text of the value.
+func assertRefusalLog(t *testing.T, logged string, tc refusalRow) {
+	t.Helper()
+
+	want := backup.TableMFATOTPFactors + "." + tc.column
+	if !strings.Contains(logged, want) {
+		t.Fatalf("log of the refused restore does not name %q:\n%s", want, logged)
+	}
+
+	if tc.leak != "" && strings.Contains(logged, tc.leak) {
+		t.Fatalf("log of the refused restore holds the value of %s", tc.column)
 	}
 }

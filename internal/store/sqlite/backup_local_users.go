@@ -1,10 +1,8 @@
 package sqlite
 
-import "opendustpan.org/opendustpan/pkg/backup"
-
 // sqliteLocalUserBackupTables holds the backup columns of the table of local
-// users, of the table of session generations, of the table of passkeys and of
-// the table of TOTP factors, in the order of backup.Tables.
+// users, of the table of session generations and of the table of passkeys, in
+// the order of backup.Tables.
 func sqliteLocalUserBackupTables() []sqliteBackupTable {
 	return []sqliteBackupTable{
 		{
@@ -34,52 +32,6 @@ func sqliteLocalUserBackupTables() []sqliteBackupTable {
 				"last_used_at_ms",
 				"suspended_at_ms",
 			},
-		},
-		{
-			table: backup.TableMFATOTPFactors,
-			columns: []string{
-				"id", backupColPersonID, backupColSealed, "pending", "pending_until_ms", "last_step",
-				backupColFailures, "locked_until_ms", "disabled", "sign_in_failures", "sign_in_locked_until_ms",
-			},
-		},
-	}
-}
-
-// The columns of the tables of the second factor that more than one list
-// names.
-const (
-	backupColPersonID  = "person_id"
-	backupColFailures  = "failures"
-	backupColCount     = "count"
-	backupColSourceIP  = "source_ip"
-	backupColUserAgent = "user_agent"
-	backupColMethod    = "method"
-)
-
-// sqliteMFAControlColumns holds the columns of the table of the TOTP attempts,
-// which a backup leaves out and a restore keeps for the factors that the
-// restored data holds.
-func sqliteMFAControlColumns() []string {
-	return []string{
-		"id", backupColPersonID, "totp_id", backupColCount, backupColAtMs, backupColExpiresAtMs, "consumed_at_ms",
-	}
-}
-
-// sqliteMFAEmptiedTables lists the columns of the tables of the pending
-// sign-ins and of the recovery codes, which a backup leaves out and a restore
-// leaves empty.
-func sqliteMFAEmptiedTables() []sqliteBackupTable {
-	return []sqliteBackupTable{
-		{
-			table: backup.TableMFAPendingSignIns,
-			columns: []string{
-				backupColDigest, "id", backupColPersonID, backupColMethod, backupColSourceIP, backupColUserAgent,
-				"first_at_ms", backupColFailures, "enrolls_only", backupColCreatedAtMs, backupColExpiresAtMs,
-			},
-		},
-		{
-			table:   backup.TableMFARecoveryCodes,
-			columns: []string{backupColPersonID, backupColDigest},
 		},
 	}
 }

@@ -1,9 +1,11 @@
 package postgres_test
 
 import (
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -194,7 +196,7 @@ func mfaSelect(t *testing.T, table string) string {
 	case "mfa_pending_sign_ins":
 		return "SELECT digest, id, person_id, method, source_ip, user_agent FROM mfa_pending_sign_ins"
 	case "mfa_totp_factors":
-		return "SELECT id, person_id, sealed FROM mfa_totp_factors"
+		return "SELECT id, person_id, encode(sealed, 'hex') FROM mfa_totp_factors"
 	case "mfa_totp_attempts":
 		return "SELECT id, person_id, totp_id FROM mfa_totp_attempts"
 	default:
@@ -304,12 +306,63 @@ func TestMFAKeepsNoSecret(t *testing.T) {
 		t.Fatalf("create the pending sign-in: %v", err)
 	}
 
-	for _, table := range []string{"mfa_recovery_codes", "mfa_pending_sign_ins"} {
-		for _, v := range s.rawRows(t, table) {
-			if strings.Contains(v, plainCode) || strings.Contains(v, plainSecret) {
-				t.Fatalf("a row of %s holds a plain secret: %q", table, v)
+	plainTOTP, sealed := "plain-totp-secret", []byte("sealed-value-of-the-totp-secret")
+	enrollSealedFactor(t, s, now, sealed)
+
+	assertNoPlainSecret(t, s, plainCode, plainSecret, plainTOTP, hex.EncodeToString([]byte(plainTOTP)))
+
+	// The raw read gives the sealed value as hex.
+	if !slices.Contains(s.rawRows(t, "mfa_totp_factors"), hex.EncodeToString(sealed)) {
+		t.Fatalf("the factor row does not hold the sealed value unchanged: %q", s.rawRows(t, "mfa_totp_factors"))
+	}
+}
+
+// assertNoPlainSecret fails the test unless each table of the three ports has
+// a row, and no value of a row holds one of the plain secrets.
+func assertNoPlainSecret(t *testing.T, s *mfaStore, secrets ...string) {
+	t.Helper()
+
+	for _, table := range []string{"mfa_recovery_codes", "mfa_pending_sign_ins", "mfa_totp_factors", "mfa_totp_attempts"} {
+		rows := s.rawRows(t, table)
+		if len(rows) == 0 {
+			t.Fatalf("no row of %s to read", table)
+		}
+
+		for _, v := range rows {
+			for _, secret := range secrets {
+				if strings.Contains(v, secret) {
+					t.Fatalf("a row of %s holds a plain secret: %q", table, v)
+				}
 			}
 		}
+	}
+}
+
+// enrollSealedFactor enrolls and confirms the factor tot-1 of prn-1 with the
+// sealed value sealed, and reserves one attempt for it.
+func enrollSealedFactor(t *testing.T, s *mfaStore, now time.Time, sealed []byte) {
+	t.Helper()
+
+	f := stepup.TOTP{
+		ID: "tot-1", PersonID: "prn-1", Sealed: sealed, Pending: true, PendingUntil: now.Add(time.Hour),
+		LastStep: 0, Failures: 0, LockedUntil: time.Time{}, Disabled: false,
+		SignInFailures: 0, SignInLockedUntil: time.Time{},
+	}
+
+	if err := s.EnrollTOTP(t.Context(), f, mfaEntry("person:enroll-totp", "totp:tot-1")); err != nil {
+		t.Fatalf("enroll: %v", err)
+	}
+
+	confirm := mfaEntry("person:confirm-totp", "totp:tot-1")
+
+	if err := s.ConfirmTOTP(t.Context(), "prn-1", "tot-1", now, confirm); err != nil {
+		t.Fatalf("confirm: %v", err)
+	}
+
+	attempt, lockout := mfaEntry("person:totp-attempt", "totp:tot-1"), mfaEntry("person:totp-lockout", "totp:tot-1")
+
+	if _, err := s.BeginTOTPAttempt(t.Context(), "prn-1", now, attempt, lockout); err != nil {
+		t.Fatalf("begin: %v", err)
 	}
 }
 

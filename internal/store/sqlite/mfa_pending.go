@@ -28,10 +28,8 @@ func (s *Store) CreatePending(ctx context.Context, p mfa.Pending, d mfa.Digest) 
 	defer s.mu.RUnlock()
 
 	return s.inTx(ctx, func(q *db.Queries) error {
-		if n, err := q.PrincipalExists(ctx, p.PersonID); err != nil {
-			return fmt.Errorf("select person: %w", err)
-		} else if n == 0 {
-			return fmt.Errorf("%w: the person of the pending sign-in does not exist", mfa.ErrInvalid)
+		if err := requirePerson(ctx, q, p.PersonID, mfa.ErrInvalid); err != nil {
+			return err
 		}
 
 		n, err := q.CreatePendingSignIn(ctx, db.CreatePendingSignInParams{
@@ -112,6 +110,12 @@ func livePending(ctx context.Context, q *db.Queries, d mfa.Digest, at time.Time)
 // fails Pending.Validate, with its failure count set to 0, or that has a
 // failure count below 0 or above mfa.PendingMaxFailures.
 func validStoredPending(p mfa.Pending) error {
+	// Defense in depth: the CHECK clause of the table refuses a negative count
+	// too, so no row of the store reaches the lower bound of this check, and the
+	// count statement of FailPending adds one only below the limit. The check
+	// stays so that a row that a later schema or a later writer lets through is
+	// refused, and it does not rely on the schema or on the count statement. An
+	// internal test sends each value to the check directly.
 	if p.Failures < 0 || p.Failures > mfa.PendingMaxFailures {
 		return fmt.Errorf("%w: stored pending sign-in has a failure count out of range", mfa.ErrInvalid)
 	}

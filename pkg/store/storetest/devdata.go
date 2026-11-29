@@ -621,8 +621,8 @@ func (a approverStrip) devCase() devStripCase {
 
 // devStripApproverCases lists the cases of dev subjects in the approvers of
 // approval rules, approval defaults and ownership rules. They are not in
-// devStripCases, so that each function stays under the maintainability index
-// limit of the linter.
+// devStripCases, so that each function stays under the limits of the funlen,
+// cyclop and gocognit linters.
 func devStripApproverCases() []devStripCase {
 	strips := []approverStrip{
 		{

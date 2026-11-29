@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
@@ -149,6 +150,8 @@ type workerRig struct {
 	// lease is the lease of the restore operations of the services of the
 	// rig: heldLease, unless a case sets another.
 	lease time.Duration
+	// logger is the logger of the restore services of the rig, nil for none.
+	logger *slog.Logger
 }
 
 // newWorkerRig opens a store, seeds a namespace with a data key and an item
@@ -193,6 +196,7 @@ func newWorkerRig(t *testing.T, newStore RestoreFactory) *workerRig {
 		seed:     noSeed(),
 		failover: 0,
 		lease:    heldLease,
+		logger:   nil,
 	}
 
 	r.seed = seedItemKeyBackup(
@@ -285,7 +289,7 @@ func (r *workerRig) service(t *testing.T, w workerService) *backup.RestoreServic
 		Live: w.live, Operations: w.ops, Backups: r.backups, Maintenance: w.maint, Blobs: w.blobs,
 		Leases: r.st, Target: r.target, Key: r.key, Installation: "local", AfterApply: w.afterApply, Admit: nil,
 		AllowDevBackups: false, AllowDevHint: "", Owner: w.owner, Lease: r.lease,
-		CleanupLockWait: w.lockWait, RetryBase: time.Millisecond, Now: nil, Logger: nil,
+		CleanupLockWait: w.lockWait, RetryBase: time.Millisecond, Now: nil, Logger: r.logger,
 		AccessSetting:       nil,
 		AccessSettingStatic: nil,
 	})

@@ -3,6 +3,7 @@ package stepuptest_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -98,6 +99,9 @@ const (
 	// enrollAcceptsUnknownPerson enrolls a factor for a person that does not
 	// exist.
 	enrollAcceptsUnknownPerson
+	// enrollAcceptsNotPerson enrolls a factor for a principal that is not a
+	// person.
+	enrollAcceptsNotPerson
 	// beginAcceptsBadID does not refuse a person ID that is not valid.
 	beginAcceptsBadID
 	// signInAcceptsBadID does not refuse a person ID or a factor ID that is not
@@ -171,7 +175,8 @@ func (s *fakeStore) CreatePrincipal(_ context.Context, p principal.Principal, _ 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.persons[p.ID] = true
+	// Only a person holds a factor, unless the fault lifts the rule.
+	s.persons[p.ID] = p.Kind == principal.KindPerson || s.faults[enrollAcceptsNotPerson]
 
 	return nil
 }
@@ -198,6 +203,10 @@ func (s *fakeStore) List(_ context.Context, _ namespace.Name, _ audit.Page) (aud
 func (s *fakeStore) EnrollTOTP(_ context.Context, f stepup.TOTP, e audit.Entry) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if !s.persons[f.PersonID] && !s.faults[enrollAcceptsUnknownPerson] {
+		return s.refuse(e, fmt.Errorf("%w: %w", stepup.ErrInvalid, principal.ErrNotFound))
+	}
 
 	if s.enrollRefused(f) {
 		return s.refuse(e, stepup.ErrInvalid)

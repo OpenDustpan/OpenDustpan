@@ -851,7 +851,7 @@ var keepControlStatements = []string{
 	// A reservation names a factor, and the factor names a person. The copy
 	// keeps a reservation only while the staged file holds its factor of the
 	// same person: a reservation of a factor that the restored data does not
-	// hold is dropped, and copyControlTables records the count.
+	// hold is dropped, and copyControlTablesReplacingAccess records the count.
 	`INSERT INTO main.mfa_totp_attempts (` + totpAttemptColumns + `) ` +
 		`SELECT ` + totpAttemptColumns + ` FROM live.mfa_totp_attempts t ` +
 		`WHERE ` + stagedTOTPFactorOf,

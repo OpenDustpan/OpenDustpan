@@ -64,7 +64,56 @@ const (
 	backupColJobID       = "job_id"
 	backupColPoolID      = "pool_id"
 	backupColEnabled     = "enabled"
+	backupColPersonID    = "person_id"
+	backupColFailures    = "failures"
+	backupColCount       = "count"
+	backupColSourceIP    = "source_ip"
+	backupColUserAgent   = "user_agent"
+	backupColMethod      = "method"
 )
+
+// sqliteMFABackupTables holds the backup columns of the table of TOTP
+// factors, the only table of the second factor that a backup carries, in the
+// order of backup.Tables.
+func sqliteMFABackupTables() []sqliteBackupTable {
+	return []sqliteBackupTable{
+		{
+			table: backup.TableMFATOTPFactors,
+			columns: []string{
+				"id", backupColPersonID, backupColSealed, "pending", "pending_until_ms", "last_step",
+				backupColFailures, "locked_until_ms", "disabled", "sign_in_failures", "sign_in_locked_until_ms",
+			},
+		},
+	}
+}
+
+// sqliteMFAControlColumns holds the columns of the table of the TOTP attempts,
+// which a backup leaves out and a restore keeps for the factors that the
+// restored data holds.
+func sqliteMFAControlColumns() []string {
+	return []string{
+		"id", backupColPersonID, "totp_id", backupColCount, backupColAtMs, backupColExpiresAtMs, "consumed_at_ms",
+	}
+}
+
+// sqliteMFAEmptiedTables lists the columns of the tables of the pending
+// sign-ins and of the recovery codes, which a backup leaves out and a restore
+// leaves empty.
+func sqliteMFAEmptiedTables() []sqliteBackupTable {
+	return []sqliteBackupTable{
+		{
+			table: backup.TableMFAPendingSignIns,
+			columns: []string{
+				backupColDigest, "id", backupColPersonID, backupColMethod, backupColSourceIP, backupColUserAgent,
+				"first_at_ms", backupColFailures, "enrolls_only", backupColCreatedAtMs, backupColExpiresAtMs,
+			},
+		},
+		{
+			table:   backup.TableMFARecoveryCodes,
+			columns: []string{backupColPersonID, backupColDigest},
+		},
+	}
+}
 
 // sqliteBackupTable is the column list of one backup table: the columns of the
 // table in the SQLite schema, in schema order. The portable format names each
@@ -469,6 +518,7 @@ func sqliteLaterBackupTables() []sqliteBackupTable {
 		sqliteForgeLinkBackupTables(),
 		sqliteFirstAdministratorBackupTables(),
 		sqliteLocalUserBackupTables(),
+		sqliteMFABackupTables(),
 		sqliteSavedViewBackupTables(),
 		sqliteDriftBackupTables(),
 		sqliteUnitSettingsBackupTables(),

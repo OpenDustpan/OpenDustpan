@@ -22,10 +22,8 @@ func (s *Store) ReplaceRecoveryCodes(
 	}
 
 	return s.inAuditedTx(ctx, e, func(q *db.Queries) error {
-		if n, err := q.PrincipalExists(ctx, personID); err != nil {
-			return fmt.Errorf("select person: %w", err)
-		} else if n == 0 {
-			return fmt.Errorf("%w: the person of the codes does not exist", mfa.ErrInvalid)
+		if err := requirePerson(ctx, q, personID, mfa.ErrInvalid); err != nil {
+			return err
 		}
 
 		if _, err := q.DeleteRecoveryCodesOfPerson(ctx, personID); err != nil {
@@ -83,6 +81,10 @@ func (s *Store) UseRecoveryCode(ctx context.Context, personID string, d mfa.Dige
 	left := 0
 
 	err := s.inAuditedTx(ctx, e, func(q *db.Queries) error {
+		if err := requirePerson(ctx, q, personID, mfa.ErrInvalid); err != nil {
+			return err
+		}
+
 		n, err := q.DeleteRecoveryCode(ctx, db.DeleteRecoveryCodeParams{PersonID: personID, Digest: d.String()})
 		if err != nil {
 			return fmt.Errorf("delete the code: %w", err)

@@ -274,6 +274,12 @@ func TestTOTPCasesHaveTeeth(t *testing.T) {
 			enrollAcceptsUnknownPerson,
 		},
 		{
+			"an enroll for a principal that is not a person",
+			"EnrollTOTP: a principal that is not a person fails with ErrInvalid, wrapped with " +
+				"principal.ErrNotFound, and stores no factor",
+			enrollAcceptsNotPerson,
+		},
+		{
 			"an attempt with a person ID that is not valid",
 			"BeginTOTPAttempt: a person ID that is not valid fails with ErrInvalid and appends one entry",
 			beginAcceptsBadID,
