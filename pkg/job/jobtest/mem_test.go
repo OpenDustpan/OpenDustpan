@@ -22,28 +22,22 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
-// allowApplyGate accepts every apply phase: the conformance cases do not check
-// the claim gate, and a claimer without a gate denies every apply.
-type allowApplyGate struct{}
-
-func (allowApplyGate) ApplyClaimHeld(context.Context, job.PhaseClaim) error { return nil }
-
 // TestMemConformance runs the suite against the reference adapter in
 // memory, so that the cases of the suite run before the first SQL adapter.
 func TestMemConformance(t *testing.T) {
 	t.Parallel()
 
-	jobtest.Run(t, func(*testing.T) jobtest.Harness {
+	jobtest.Run(t, func(t *testing.T) jobtest.Harness {
+		t.Helper()
+
 		db := newMemDB()
 
 		return jobtest.Harness{
-			Claims:  nil,
-			Jobs:    db,
-			Durable: db.durable,
-			Freezes: db,
-			Claimer: job.NewClaimer(
-				db, db.durable, db, jobtest.NoGates{}, job.WithApplyClaimGate(allowApplyGate{}),
-			),
+			Claims:     nil,
+			Jobs:       db,
+			Durable:    db.durable,
+			Freezes:    db,
+			Claimer:    allowApplyClaimer(t, db, db.durable, db),
 			Namespaces: db,
 			Domain:     db,
 			WriteState: nil,
@@ -56,6 +50,36 @@ func TestMemConformance(t *testing.T) {
 			AgeJob: nil,
 		}
 	})
+}
+
+// allowApplyGate accepts every apply phase: the cases of the suite do not
+// check the claim gate.
+type allowApplyGate struct{}
+
+func (allowApplyGate) ApplyClaimHeld(context.Context, job.PhaseClaim) error { return nil }
+
+// dropDenials keeps no entry: allowApplyGate denies nothing.
+type dropDenials struct{}
+
+func (dropDenials) Append(_ context.Context, _ namespace.Fence, e audit.Entry) (audit.Entry, error) {
+	return e, nil
+}
+
+// allowApplyClaimer returns a claimer over the stores with allowApplyGate.
+func allowApplyClaimer(
+	t *testing.T, jobs job.Store, operations durable.Store, namespaces job.NamespaceReader,
+) *job.DurableClaimer {
+	t.Helper()
+
+	c, err := job.NewApplyClaimer(job.ApplyClaimerConfig{
+		Jobs: jobs, Operations: operations, Namespaces: namespaces, Gates: jobtest.NoGates{},
+		Gate: allowApplyGate{}, Denials: dropDenials{},
+	})
+	if err != nil {
+		t.Fatalf("claimer with the apply gate: %v", err)
+	}
+
+	return c
 }
 
 // errAuditAppend is the error of an audit append that the fault of the memory

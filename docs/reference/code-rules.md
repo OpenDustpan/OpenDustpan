@@ -365,7 +365,10 @@ suffix" for each reason that gets this text.
   claim must not start an apply. The server answers 409 with the code
   `claim-required`. Each denial of an apply writes an audit entry with the
   outcome `denied`, with the job ID, the phase and the claim state or the
-  blocking claim ID. A denial stays a denial when the audit write fails.
+  blocking claim ID. When the job layer cannot check the claim, for example
+  because a store does not answer, it denies the write, and the audit entry has
+  the code `claim-check-failed`. A denial stays a denial when the audit write
+  fails.
 <!-- code-rule: workspace.ErrClaimTooLarge -->
 - An address of a claim has at most 256 characters, is valid UTF-8, and holds
   only printable characters. The server refuses a control, format,

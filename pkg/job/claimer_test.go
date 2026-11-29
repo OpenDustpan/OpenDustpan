@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -242,6 +243,77 @@ func wantSafeReason(t *testing.T, store *blockStore, address string) {
 
 	if strings.Contains(store.reason, address) && len(address) > 64 {
 		t.Fatalf("reason holds the raw address: %q", store.reason)
+	}
+
+	// The cut at 64 characters: the address part is at most 64 characters and
+	// the marker, whatever the address and the 500 character bound hold.
+	shown := strings.TrimPrefix(store.reason, "claim clm-1 overlaps ")
+	if n := utf8.RuneCountInString(shown); n > 64+len("...") {
+		t.Fatalf("address part of the reason has %d characters, want at most 67: %q", n, shown)
+	}
+
+	if utf8.RuneCountInString(address) > 64 && !strings.HasSuffix(shown, "...") {
+		t.Fatalf("address part %q of a long address has no cut marker", shown)
+	}
+}
+
+// TestBlockReasonBoundedTo500 proves that Block bounds Job.Reason to the 500
+// characters of the audit reason limit: a blocker claim ID that makes the text
+// longer gives the first 500 characters, not the fixed text and not an error.
+// The cut at 64 characters of the address is the other layer and does not
+// bound the blocker claim ID.
+func TestBlockReasonBoundedTo500(t *testing.T) {
+	t.Parallel()
+
+	c, store := blockClaimer(t)
+	blocker := "clm-" + strings.Repeat("b", 600)
+
+	fence := namespace.Fence{Namespace: "acme", FailoverVersion: 1}
+
+	err := c.Block(t.Context(), "job-1", blocker, "aws_instance.a", fence)
+	if err != nil {
+		t.Fatalf("Block = %v, want nil", err)
+	}
+
+	if !store.applied {
+		t.Fatal("Block did not end the job")
+	}
+
+	if n := utf8.RuneCountInString(store.reason); n != audit.MaxReasonLen {
+		t.Fatalf("reason has %d characters, want %d", n, audit.MaxReasonLen)
+	}
+
+	if !strings.HasPrefix(store.reason, "claim clm-bbbb") {
+		t.Fatalf("reason = %q, want the first characters of the text, not the fixed text", store.reason)
+	}
+
+	if len(store.entries) != 1 {
+		t.Fatalf("audit entries = %d, want 1", len(store.entries))
+	}
+}
+
+// TestBlockReasonFixedTextFallback proves that a reason that the audit log
+// refuses becomes the fixed text alone: a blocker claim ID with a control
+// character gives the fixed text as Job.Reason and an accepted audit entry,
+// and Block does not fail.
+func TestBlockReasonFixedTextFallback(t *testing.T) {
+	t.Parallel()
+
+	c, store := blockClaimer(t)
+
+	fence := namespace.Fence{Namespace: "acme", FailoverVersion: 1}
+
+	err := c.Block(t.Context(), "job-1", "clm-\x01x", "aws_instance.a", fence)
+	if err != nil {
+		t.Fatalf("Block = %v, want nil", err)
+	}
+
+	if !store.applied || store.reason != "claim overlaps another claim" {
+		t.Fatalf("applied = %v, reason = %q, want the fixed text", store.applied, store.reason)
+	}
+
+	if len(store.entries) != 1 {
+		t.Fatalf("audit entries = %d, want 1 accepted entry", len(store.entries))
 	}
 }
 

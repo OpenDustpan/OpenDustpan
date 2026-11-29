@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/runnerapi"
 	"opendustpan.org/opendustpan/internal/scopeaudit"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
+	"opendustpan.org/opendustpan/pkg/audit"
 	blobfs "opendustpan.org/opendustpan/pkg/blob/fs"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -28,6 +29,13 @@ import (
 type allowApplyGate struct{}
 
 func (allowApplyGate) ApplyClaimHeld(context.Context, job.PhaseClaim) error { return nil }
+
+// dropDenials keeps no entry: allowApplyGate denies nothing.
+type dropDenials struct{}
+
+func (dropDenials) Append(_ context.Context, _ namespace.Fence, e audit.Entry) (audit.Entry, error) {
+	return e, nil
+}
 
 // noRefusals drops each out-of-scope refusal and each mismatch. The real
 // recorder of these cases never refuses a key.
@@ -113,9 +121,16 @@ func newDurablePlans(t *testing.T, st *sqlite.Store) *job.DurableRecorder {
 	}
 
 	rec, err := job.NewRecorder(job.RecorderConfig{
-		Store: st.Jobs(), Jobs: st.Jobs(), Blobs: artifacts, Sealer: sealer, Namespaces: st,
-		Retention: history.DefaultRetentionSettings(), ApplyGate: allowApplyGate{}, DenialAudit: nil, Now: time.Now,
-		Log: slog.New(slog.DiscardHandler),
+		Store:       st.Jobs(),
+		Jobs:        st.Jobs(),
+		Blobs:       artifacts,
+		Sealer:      sealer,
+		Namespaces:  st,
+		Retention:   history.DefaultRetentionSettings(),
+		ApplyGate:   allowApplyGate{},
+		DenialAudit: dropDenials{},
+		Now:         time.Now,
+		Log:         slog.New(slog.DiscardHandler),
 	})
 	if err != nil {
 		t.Fatalf("recorder: %v", err)

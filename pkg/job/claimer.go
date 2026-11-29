@@ -151,20 +151,25 @@ func WithClaimObserver(observer ClaimObserver) ClaimerOption {
 	}
 }
 
-// WithApplyClaimGate gives the claimer the gate that denies the end of an
-// apply phase without an accepted claim. A nil gate leaves the claimer
-// without a gate: Finish of an apply phase then denies with
-// ErrApplyClaimRequired, so a claimer that nobody gave a gate cannot end an
-// apply.
-func WithApplyClaimGate(gate ApplyClaimGate) ClaimerOption {
-	return func(c *DurableClaimer) { c.applyGate = gate }
-}
-
 // WithApplyDenialAudit gives the claimer the auditor that receives the audit
 // entry of each apply that its gate denies, with the outcome denied. A claimer
-// with no auditor denies the apply and writes no entry.
+// that holds the apply gate needs it: NewApplyClaimer and UseApplyGate refuse
+// a claimer that has none.
 func WithApplyDenialAudit(auditor DenialAuditor) ClaimerOption {
 	return func(c *DurableClaimer) { c.denialAudit = auditor }
+}
+
+// ApplyClaimerConfig holds the dependencies of NewApplyClaimer. Every field is
+// required.
+type ApplyClaimerConfig struct {
+	Jobs       Store
+	Operations durable.Store
+	Namespaces NamespaceReader
+	Gates      GateGuard
+	// Gate denies the end of an apply phase without an accepted claim.
+	Gate ApplyClaimGate
+	// Denials receives the audit entry of each denied apply.
+	Denials DenialAuditor
 }
 
 // NewClaimer returns the claimer of the phases of jobs. namespaces gives the
@@ -186,6 +191,40 @@ func NewClaimer(
 	}
 
 	return c
+}
+
+// NewApplyClaimer returns the claimer of NewClaimer with the gate that denies
+// the end of an apply phase without an accepted claim. A nil gate or a nil
+// denial auditor gives ErrInvalid and no claimer, so a claimer that holds the
+// gate always writes the audit entry of a denial.
+func NewApplyClaimer(cfg ApplyClaimerConfig, opts ...ClaimerOption) (*DurableClaimer, error) {
+	c := NewClaimer(cfg.Jobs, cfg.Operations, cfg.Namespaces, cfg.Gates, opts...)
+	WithApplyDenialAudit(cfg.Denials)(c)
+
+	if err := c.UseApplyGate(cfg.Gate); err != nil {
+		return nil, err
+	}
+
+	return c, nil
+}
+
+// UseApplyGate gives c the gate that denies the end of an apply phase without
+// an accepted claim, for a claimer that a caller built before the gate exists.
+// It returns ErrInvalid, and leaves c as it was, for a nil gate or when c has no
+// denial auditor. A claimer that no caller gave a gate denies each Finish of an
+// apply phase with ErrApplyClaimRequired.
+func (c *DurableClaimer) UseApplyGate(gate ApplyClaimGate) error {
+	if gate == nil {
+		return fmt.Errorf("%w: no apply claim gate", ErrInvalid)
+	}
+
+	if c.denialAudit == nil {
+		return fmt.Errorf("%w: a claimer with an apply claim gate needs a denial auditor", ErrInvalid)
+	}
+
+	c.applyGate = gate
+
+	return nil
 }
 
 // Claim implements Claimer.
@@ -379,6 +418,9 @@ func BlockReason(blockerClaimID, address string) string {
 	n := 0
 
 	for _, r := range address {
+		// Defense in depth: this cut stays so that a long address never makes a long
+		// reason. It does not rely on the checks of the address in the handler and
+		// the registry, or on the bound of auditSafeBlockReason.
 		if n == blockAddressChars {
 			b.WriteString("...")
 
@@ -404,10 +446,16 @@ func BlockReason(blockerClaimID, address string) string {
 func auditSafeBlockReason(blockerClaimID, address string) string {
 	reason := BlockReason(blockerClaimID, address)
 
+	// Defense in depth: this bound stays so that a long blocker claim ID keeps the
+	// reason valid. It does not rely on the cut of the address in BlockReason or
+	// on the fixed text below.
 	if utf8.RuneCountInString(reason) > audit.MaxReasonLen {
 		reason = string([]rune(reason)[:audit.MaxReasonLen])
 	}
 
+	// Defense in depth: this fallback stays so that a reason that the audit log
+	// refuses never makes Block fail. It does not rely on the cut, on the bound,
+	// or on the checks of the claim ID and the address in the registry.
 	if audit.ValidateReason(reason) != nil {
 		return blockFallbackReason
 	}

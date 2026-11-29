@@ -13,6 +13,8 @@ import (
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/job/jobtest"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
@@ -224,10 +226,36 @@ func livePhaseClaim(jobID job.ID) job.PhaseClaim {
 	return pc
 }
 
+// applyJobStore is a job store that holds one OpenTofu job with a plan phase
+// and an apply phase. The embedded interface is nil: any call but Get panics.
+type applyJobStore struct {
+	job.Store
+
+	j job.Job
+}
+
+func (s *applyJobStore) Get(context.Context, job.ID) (job.Job, error) { return s.j, nil }
+
+// applyJobOf returns the job jobID of unit with a plan phase and an apply phase.
+func applyJobOf(jobID job.ID, unit identity.Object) job.Job {
+	var j job.Job
+
+	j.ID, j.Spec.Unit = jobID, unit
+	j.Phases = make([]job.Phase, 2)
+	j.Phases[0].Kind, j.Phases[1].Kind = job.PhasePlan, job.PhaseApply
+
+	return j
+}
+
 // TestApplyClaimGateDeniesLostLease proves that the job-layer gate denies the
 // apply of a job with an accepted claim when the runner lost its lease: the
 // claim of a job holds no lease of its own, so the gate reads the operation of
 // the phase claim. A store that does not answer gives its error, never nil.
+// Each case isolates one check: "a phase claim that expired" has a live stored
+// operation claim, so only the expiry of the phase claim denies, and "an
+// operation that ended" keeps its token and a live expiry, so only the
+// operation state denies. Each denial also writes one denial entry when the
+// claimer ends the apply phase through the gate.
 func TestApplyClaimGateDeniesLostLease(t *testing.T) {
 	t.Parallel()
 
@@ -235,6 +263,7 @@ func TestApplyClaimGateDeniesLostLease(t *testing.T) {
 	w.registerClaim(t, "job-1", "aws_instance.a")
 
 	live := livePhaseClaim("job-1")
+	live.Phase, live.Fence = 1, namespace.Fence{Namespace: "acme", FailoverVersion: 1}
 	expired := live
 	expired.Claim.ExpiresAt = time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC)
 
@@ -243,7 +272,6 @@ func TestApplyClaimGateDeniesLostLease(t *testing.T) {
 
 	ended := liveOps(live)
 	ended.op.State = durable.StateSucceeded
-	ended.op.Claim = durable.Claim{Operation: "", Owner: "", Token: 0, ExpiresAt: time.Time{}}
 
 	expiredInStore := liveOps(live)
 	expiredInStore.op.Claim.ExpiresAt = time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC)
@@ -261,7 +289,7 @@ func TestApplyClaimGateDeniesLostLease(t *testing.T) {
 	}{
 		{"a live lease", liveOps(live), live, nil},
 		{"a lease that expired in the store", expiredInStore, live, job.ErrApplyClaimRequired},
-		{"a phase claim that expired", liveOps(expired), expired, job.ErrApplyClaimRequired},
+		{"a phase claim that expired", liveOps(live), expired, job.ErrApplyClaimRequired},
 		{"a takeover by another claim", taken, live, job.ErrApplyClaimRequired},
 		{"an operation that ended", ended, live, job.ErrApplyClaimRequired},
 		{"an operation that does not exist", missing, live, job.ErrApplyClaimRequired},
@@ -273,8 +301,9 @@ func TestApplyClaimGateDeniesLostLease(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			err := runnerapi.NewApplyClaimGate(w.env.store.jobs, tc.ops, w.registry, time.Now).
-				ApplyClaimHeld(t.Context(), tc.pc)
+			gate := runnerapi.NewApplyClaimGate(w.env.store.jobs, tc.ops, w.registry, time.Now)
+
+			err := gate.ApplyClaimHeld(t.Context(), tc.pc)
 			if tc.want == nil && err != nil {
 				t.Fatalf("ApplyClaimHeld = %v, want nil", err)
 			}
@@ -282,7 +311,39 @@ func TestApplyClaimGateDeniesLostLease(t *testing.T) {
 			if tc.want != nil && !errors.Is(err, tc.want) {
 				t.Fatalf("ApplyClaimHeld = %v, want %v", err, tc.want)
 			}
+
+			if !errors.Is(tc.want, job.ErrApplyClaimRequired) {
+				return
+			}
+
+			wantDenialEntryOnFinish(t, w, gate, tc.pc)
 		})
+	}
+}
+
+// wantDenialEntryOnFinish ends the apply phase pc through a claimer that holds
+// gate, and fails the test unless the end is denied and the audit log holds
+// one denial entry.
+func wantDenialEntryOnFinish(t *testing.T, w *claimWorld, gate job.ApplyClaimGate, pc job.PhaseClaim) {
+	t.Helper()
+
+	log := newTestAudit()
+
+	claimer, err := job.NewApplyClaimer(job.ApplyClaimerConfig{
+		Jobs: &applyJobStore{Store: nil, j: applyJobOf("job-1", w.unit)}, Operations: nil, Namespaces: nil,
+		Gates: jobtest.NoGates{}, Gate: gate, Denials: log,
+	})
+	if err != nil {
+		t.Fatalf("NewApplyClaimer: %v", err)
+	}
+
+	finishErr := claimer.Finish(t.Context(), pc, job.Outcome{Succeeded: true, Message: ""})
+	if !errors.Is(finishErr, job.ErrApplyClaimRequired) {
+		t.Fatalf("Finish = %v, want ErrApplyClaimRequired", finishErr)
+	}
+
+	if got := deniedEntries(t, log, string(job.ActionRunnerClaim)); len(got) != 1 {
+		t.Fatalf("denial entries = %d, want 1", len(got))
 	}
 }
 

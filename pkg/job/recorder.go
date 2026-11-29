@@ -52,8 +52,7 @@ type RecorderConfig struct {
 	// required.
 	ApplyGate ApplyClaimGate
 	// DenialAudit receives the audit entry of each denied apply, with the
-	// outcome denied. A recorder with no auditor denies the apply and writes no
-	// entry, so the server sets it.
+	// outcome denied. It is required.
 	DenialAudit DenialAuditor
 	// Now is the time source. The default is time.Now.
 	Now func() time.Time
@@ -97,8 +96,11 @@ type DurableRecorder struct {
 //
 // Each denial writes an audit entry with the outcome denied, with the job ID,
 // the phase and the claim state or the blocking claim, through the auditor of
-// the guard. An append that fails is logged and does not turn the denial into
-// an allow. A guard with no auditor writes no entry.
+// the guard. A gate that fails for another reason, for example a store that
+// does not answer, denies the apply too, and its entry has the code
+// ApplyDenialCheckFailed. An append that fails is logged and does not turn the
+// denial into an allow. A guard with no auditor logs a warning and writes no
+// entry.
 func checkApplyClaim(ctx context.Context, g *applyGuard, pc PhaseClaim, kind PhaseKind) error {
 	if kind != PhaseApply {
 		return nil
@@ -115,7 +117,7 @@ func checkApplyClaim(ctx context.Context, g *applyGuard, pc PhaseClaim, kind Pha
 		err = g.gate.ApplyClaimHeld(ctx, pc)
 	}
 
-	if errors.Is(err, ErrApplyClaimRequired) {
+	if err != nil {
 		g.recordDenial(ctx, pc, err)
 	}
 
@@ -139,6 +141,8 @@ func NewRecorder(cfg RecorderConfig) (*DurableRecorder, error) {
 		return nil, fmt.Errorf("%w: namespace reader", ErrInvalid)
 	case cfg.ApplyGate == nil:
 		return nil, fmt.Errorf("%w: apply claim gate", ErrInvalid)
+	case cfg.DenialAudit == nil:
+		return nil, fmt.Errorf("%w: a recorder with an apply claim gate needs a denial auditor", ErrInvalid)
 	case cfg.Log == nil:
 		return nil, fmt.Errorf("%w: logger", ErrInvalid)
 	}

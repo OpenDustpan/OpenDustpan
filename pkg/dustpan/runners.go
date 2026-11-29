@@ -165,8 +165,11 @@ func wireClaimerGate(claimer job.Claimer, applyGate job.ApplyClaimGate, denials 
 		return errClaimerNoApplyGate
 	}
 
-	job.WithApplyClaimGate(applyGate)(dc)
 	job.WithApplyDenialAudit(denials)(dc)
+
+	if err := dc.UseApplyGate(applyGate); err != nil {
+		return fmt.Errorf("give the claimer its apply gate: %w", err)
+	}
 
 	return nil
 }

@@ -97,9 +97,32 @@ func (g *ApplyClaimGate) leaseHeld(ctx context.Context, c durable.Claim) error {
 		return fmt.Errorf("read operation %s: %w", c.Operation, err)
 	}
 
+	// Defense in depth: this check of the state of the operation stays so that an
+	// operation that ended denies the apply. It does not rely on the token check
+	// below, on the stored operation claim, or on the durable store.
+	if op.State != durable.StateRunning {
+		return requiredDenial(fmt.Errorf("%w: operation %s is not running", errLeaseLost, c.Operation))
+	}
+
+	// Defense in depth: this check of the token stays so that a takeover by
+	// another claim denies the apply. It does not rely on the expiry checks.
+	if op.Claim.Token != c.Token {
+		return requiredDenial(fmt.Errorf("%w: operation %s", errLeaseLost, c.Operation))
+	}
+
 	now := g.now()
-	if op.State != durable.StateRunning || op.Claim.Token != c.Token ||
-		!now.Before(c.ExpiresAt) || !now.Before(op.Claim.ExpiresAt) {
+
+	// Defense in depth: this check of the expiry of the phase claim stays so that
+	// the phase claim that the caller holds denies the apply when it expired. It
+	// does not rely on the stored operation claim or on the token check.
+	if !now.Before(c.ExpiresAt) {
+		return requiredDenial(fmt.Errorf("%w: operation %s", errLeaseLost, c.Operation))
+	}
+
+	// Defense in depth: this check of the stored expiry stays so that a lease that
+	// ended in the store denies the apply. It does not rely on the expiry of the
+	// phase claim.
+	if !now.Before(op.Claim.ExpiresAt) {
 		return requiredDenial(fmt.Errorf("%w: operation %s", errLeaseLost, c.Operation))
 	}
 
