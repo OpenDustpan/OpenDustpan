@@ -32,7 +32,6 @@ Evidence for the claims above:
 - Write one audit entry for each refused exit report in `stepEnd`. The entry names the claim, the job, the step and the reason, through the same refusal recorder as a refused log chunk.
 - Keep the refusal of a second exit report with another code (existing behavior). Add its test row and its audit entry.
 - Update docs/reference/runner-api.md for the bound and the refusal table.
-- Amend ADR 131 for the chunk bound (a wording refinement with a Changelog entry, see the ADR check).
 
 Out of scope:
 
@@ -72,7 +71,7 @@ Each quote is copied from the file in `docs/adr/`.
 - Changed by: ADR 139 extends decision 6. Chain to the end: ADR 139, ADR 282, ADR 304, ADR 343, ADR 310.
 - Current rule: this ADR, with ADR 139.
 - Quote: "Limits. A JSON body has at most 4 MiB. A log chunk has at most 1 MiB, a part of a plan at most 256 MiB, and a sweep report at most the limit of ADR 164."
-- Effect: The ADR sets an upper bound of 1 MiB. A bound of 64 KiB is inside it, so no decision is broken. The sentence about the chunk is refined to 64 KiB with a Changelog entry and a Changed-by item, as the ADR rules allow for a wording refinement. No tag shipped, so no shipped client needs the old bound.
+- Effect: 64 KiB is inside the ADR 131 bound of at most 1 MiB. No amendment: a changed number in the ADR would be a change of decision. No tag shipped, so no shipped client needs the old bound.
 - Conflict: none.
 
 **ADR 164: Cloud sweeps on the team's runner, with the runner's read-only identity** (not owner-tagged).
