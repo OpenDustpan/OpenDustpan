@@ -40,6 +40,14 @@ When the claim of a runner job is refused, the server SHALL move that job to sta
 - **WHEN** claim C of a runner job is refused while claim A applies
 - **THEN** job C ends as blocked and the provider log holds no call from job C
 
+### Requirement: Runner serves next job after refusal
+
+When the claim of a runner job is refused, the runner SHALL end only that job and keep polling for the next job.
+
+#### Scenario: Next job after a refusal
+- **WHEN** job C is refused and ends as blocked, and the server then offers job D on another unit
+- **THEN** the same runner claims and runs job D, and the runner loop does not stop
+
 ### Requirement: Blocked status is final
 
 When a blocking claim ends, the server SHALL keep the blocked job in status blocked.

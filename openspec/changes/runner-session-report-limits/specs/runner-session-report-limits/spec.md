@@ -30,7 +30,7 @@ When a launcher reports the exit of a step that already has an exit code, the se
 
 ### Requirement: audit refused reports
 
-When the server refuses a log chunk or an exit report after the proof check, the server SHALL write one audit entry with the claim, the job, the step and the reason. When the server refuses a request on the step-end route before it verifies a session, with the reason `release`, `body-too-large`, `bad-proof-header`, `subject-bound`, `unknown-session`, `claim-lost`, `retired`, `unavailable` or `bad-proof`, the server SHALL write one audit entry in the installation scope with the reason, a mark that the subject is not verified, the hash of the session ID when a session ID is parsed and in bounds, and no claim, no job, no runner ID, no token and no proof. A denial limiter keyed by client IP, action, reason and scope SHALL bound these entries, and a report over the limit SHALL still be refused.
+When the server refuses a log chunk or an exit report after the proof check, the server SHALL write one audit entry with the claim, the job, the step and the reason. When the server refuses a request on the step-end route before it verifies a session, with the reason `release`, `body-too-large`, `body-unreadable`, `bad-proof-header`, `subject-bound`, `unknown-session`, `claim-lost`, `retired`, `unavailable` or `bad-proof`, the server SHALL write one audit entry in the installation scope with the reason, a mark that the subject is not verified, the hash of the session ID when a session ID is parsed and in bounds, and no claim, no job, no runner ID, no token and no proof. A denial limiter keyed by client IP, action, reason and scope SHALL bound these entries, and a report over the limit SHALL still be refused.
 
 #### Scenario: refused exit report audited
 - **WHEN** the server refuses an exit report for another exit code, after the proof check
@@ -50,13 +50,19 @@ When the server refuses a log chunk or an exit report after the proof check, the
 | --- | --- | --- |
 | no release header, an unparsable one, or one outside the skew | `release` | no |
 | body over the protocol bound | `body-too-large` | no |
-| proof header that does not parse | `bad-proof-header` | no |
-| empty proof subject, or one over the bound | `subject-bound` | no |
+| body that cannot be read to the end, for example a client that stops the body in the middle | `body-unreadable` | no |
+| proof header that does not parse, including an empty or malformed `sub=` value | `bad-proof-header` | no |
+| proof subject over the bound | `subject-bound` | no |
 | runner.ErrNotFound | `unknown-session` | yes |
 | runner.ErrClaimLost | `claim-lost` | yes |
 | runner.ErrRetired | `retired` | yes |
 | any other error of the session lookup | `unavailable` | yes |
 | signature, time or nonce of the proof refused | `bad-proof` | yes |
+
+#### Scenario: exit report with a cut body audited as unreadable
+- **WHEN** a client starts an exit report and stops the body in the middle
+- **THEN** the server answers 400 `invalid` and the audit log holds one entry with the action `runner.step.end-refused`, the reason `body-unreadable` and the unverified mark, in the installation scope
+- **AND** the entry has no session hash, and neither the response nor the entry has the text of the read error.
 
 #### Scenario: client address is cleaned in the entry
 - **WHEN** the client address of a refused exit report holds CR or LF, or is longer than the bound
