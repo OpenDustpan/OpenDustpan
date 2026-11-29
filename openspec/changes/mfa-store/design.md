@@ -57,3 +57,5 @@ The pending sign-in is `mfa.Pending`, kept in `mfa.PendingStore`. This change ad
 | Accept a time step | Two calls with one step | The loser uses a new code. | One call wins. |
 | Sign in with a factor | 5 failed checks across pending sign-ins | Wait for `stepup.TOTPLockDuration`. | The sign-in of the factor is locked; the step-up is not. |
 | Restore | Older backup | None. | Locks and used codes stay. |
+
+**Touches added for the restore and the boundary check.** pkg/store/storetest/restore_mfa_refusal_cases.go (NEW) and pkg/store/storetest/restore_worker_cases.go hold the shared restore case of a TOTP factor with a last step above the cap (task 3.6). `Pending.Validate` in NEW file pkg/mfa/pending.go is the boundary check of a pending sign-in, with its hostile test in pkg/mfa/pending_test.go (task 1.2). The audit question of `ErrDisabled` is not part of this change.
