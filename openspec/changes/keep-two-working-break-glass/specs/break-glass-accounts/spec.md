@@ -82,7 +82,8 @@ If a restore leaves fewer than two working break-glass paths in the staged data 
 
 #### Scenario: Old backup with one account
 - **WHEN** an operator restores a backup with one working account
-- **THEN** the start route still answers 202, the restore ends failed with the code principal.no-working-break-glass, and the data stays unchanged
+- **THEN** the start route still answers 202, the restore ends in state failed with the code principal.no-working-break-glass, and the live data stays unchanged
+- **AND** the audit log of the server holds a failure entry of the action server.restore that names the restore and says that it failed before the swap
 
 #### Scenario: Backup with two accounts
 - **WHEN** an operator restores a backup with two working accounts
