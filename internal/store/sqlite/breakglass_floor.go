@@ -48,8 +48,6 @@ type swapReader struct {
 	at time.Time
 }
 
-var _ principal.SwapReader = swapReader{tx: nil, at: time.Time{}}
-
 // schemaOf returns the schema that holds the data of the side.
 func schemaOf(side principal.Side) (breakGlassSchema, error) {
 	switch side {
@@ -63,7 +61,7 @@ func schemaOf(side principal.Side) (breakGlassSchema, error) {
 	}
 }
 
-// BreakGlassScopes implements principal.SwapReader.
+// BreakGlassScopes reads the namespaces of a side for the swap check.
 func (r swapReader) BreakGlassScopes(ctx context.Context, side principal.Side) ([]namespace.Name, error) {
 	schema, err := schemaOf(side)
 	if err != nil {
@@ -73,7 +71,7 @@ func (r swapReader) BreakGlassScopes(ctx context.Context, side principal.Side) (
 	return breakGlassNamespaceScopes(ctx, r.tx, schema)
 }
 
-// WorkingInScope implements principal.SwapReader.
+// WorkingInScope reads the working count of a scope for the swap check.
 func (r swapReader) WorkingInScope(ctx context.Context, side principal.Side, ns namespace.Name) (int64, error) {
 	schema, err := schemaOf(side)
 	if err != nil {
@@ -93,7 +91,7 @@ func replayStagedRevocations(ctx context.Context, tx *sql.Tx) error {
 		return nowErr
 	}
 
-	floor := principal.SwapOf(swapReader{tx: tx, at: codec.FromMillis(nowMs)})
+	floor := principal.NewBreakGlassChange(nil, "", swapReader{tx: tx, at: codec.FromMillis(nowMs)})
 
 	if err := principal.Enforce(ctx, floor); err != nil {
 		return err

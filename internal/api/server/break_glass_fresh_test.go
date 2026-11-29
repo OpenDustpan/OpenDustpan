@@ -538,6 +538,94 @@ func TestBreakGlassRotateRefusesHostileBody(t *testing.T) {
 	}
 }
 
+// TestBreakGlassBodyRefused sends a body that the strict decode of
+// readBreakGlassBody refuses to the add and to the rotation: an empty body and
+// an otherwise valid body with an unknown field. Each answers 400 with
+// request.body-invalid, writes the denied entry of the handler on the
+// "break-glass" object, and does not call the service: no account is added and
+// the old passkey stays.
+func TestBreakGlassBodyRefused(t *testing.T) {
+	t.Parallel()
+
+	// unknownField is a field that no break-glass body has.
+	unknownField := map[string]any{"extra": "x"}
+
+	rows := []struct {
+		name   string
+		rotate bool
+		fields map[string]any
+	}{
+		// Guard: the decode error check of decodeBody.
+		{name: "add with an empty body", rotate: false, fields: nil},
+		// Guard: DisallowUnknownFields of decodeBody.
+		{name: "add with an unknown field", rotate: false, fields: unknownField},
+		// Guard: the decode error check of decodeBody.
+		{name: "rotation with an empty body", rotate: true, fields: nil},
+		// Guard: DisallowUnknownFields of decodeBody.
+		{name: "rotation with an unknown field", rotate: true, fields: unknownField},
+	}
+
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newAccessFixture(t)
+			f.seedSessionAdmin(t, "admin")
+
+			path, oldPasskey := breakGlassPath, ""
+			valid := map[string]any{"subject": "break-glass:recovery", "displayName": "Recovery"}
+
+			if row.rotate {
+				account := addBreakGlassAccount(t, f)
+				path, oldPasskey = breakGlassPath+"/"+account.ID+"/rotate", account.Passkeys[0].ID
+				valid = map[string]any{"oldPasskey": oldPasskey, "name": "next-key"}
+			}
+
+			var body []byte
+			if row.fields != nil {
+				maps.Copy(valid, row.fields)
+				body = breakGlassBody(t, valid)
+			}
+
+			rec := f.freshPasskeyClient(t, "admin").do(http.MethodPost, path, body)
+			expectBodyRefused(t, f, rec, oldPasskey)
+		})
+	}
+}
+
+// expectBodyRefused proves the refusal of a break-glass body: 400 with
+// request.body-invalid, one denied entry of the body check on the
+// "break-glass" object, and no change. An empty oldPasskey means an add: no
+// account exists. Else the one account keeps only oldPasskey.
+func expectBodyRefused(t *testing.T, f accessFixture, rec *httptest.ResponseRecorder, oldPasskey string) {
+	t.Helper()
+
+	if got := decodeErrorBody(t, rec); rec.Code != http.StatusBadRequest ||
+		got.ErrorCode != errcode.RequestBodyInvalid {
+		t.Errorf("answer = %d %s, want 400 with errorCode %s", rec.Code, rec.Body.String(),
+			errcode.RequestBodyInvalid)
+	}
+
+	denied := floorEntries(t, f.store, identity.ActionServerManagePrincipals, audit.OutcomeDenied,
+		"break-glass")
+	if len(denied) != 1 || !strings.HasPrefix(denied[0].Reason, "invalid break-glass body") {
+		t.Errorf("denied entries on break-glass = %+v, want one of the body check", denied)
+	}
+
+	accounts := breakGlassAccounts(t, f)
+	if oldPasskey == "" {
+		if len(accounts) != 0 {
+			t.Fatalf("accounts = %+v, want none: the service was called", accounts)
+		}
+
+		return
+	}
+
+	if len(accounts) != 1 || len(accounts[0].Passkeys) != 1 || accounts[0].Passkeys[0].ID != oldPasskey {
+		t.Fatalf("accounts = %+v, want the old passkey %s only: the service was called", accounts, oldPasskey)
+	}
+}
+
 // addBreakGlassAccount adds a break-glass account with one passkey and
 // returns it.
 func addBreakGlassAccount(t *testing.T, f accessFixture) breakGlassAccountDoc {

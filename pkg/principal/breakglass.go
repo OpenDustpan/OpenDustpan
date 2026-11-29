@@ -49,11 +49,11 @@ func (s breakGlassSet) requireFloor() error {
 	return nil
 }
 
-// EndReader reads, in the transaction of a disable or a delete, the enabled
+// endReader reads, in the transaction of a disable or a delete, the enabled
 // break-glass persons of the scope of its target. The generated queries of the
 // SQL adapters implement it. A scope is the namespace of the target: the
 // installation (an empty namespace) or one namespace.
-type EndReader interface {
+type endReader interface {
 	// CountEnabledBreakGlassTarget returns 1 when id is an enabled break-glass
 	// person, in any scope, and 0 otherwise.
 	CountEnabledBreakGlassTarget(ctx context.Context, id string) (int64, error)
@@ -62,7 +62,7 @@ type EndReader interface {
 	CountOtherEnabledBreakGlassInScope(ctx context.Context, id string) (int64, error)
 }
 
-// Side names the data that a SwapReader reads in a restore swap.
+// Side names the data that a swap reader reads in a restore swap.
 type Side int
 
 const (
@@ -72,10 +72,10 @@ const (
 	SideAfter
 )
 
-// SwapReader reads, in the swap transaction of a restore, the break-glass
+// swapReader reads, in the swap transaction of a restore, the break-glass
 // accounts of one side of the swap. Each SQL adapter builds it from the
 // queries of that transaction.
-type SwapReader interface {
+type swapReader interface {
 	// BreakGlassScopes returns the namespaces that hold a break-glass person on
 	// the side. The installation is no row: its scope is the empty namespace.
 	BreakGlassScopes(ctx context.Context, side Side) ([]namespace.Name, error)
@@ -85,13 +85,13 @@ type SwapReader interface {
 }
 
 // BreakGlassChange is one write that the break-glass rules check: the disable or the
-// delete of an account (EndOf), or the swap of a restore (SwapOf). It holds a
-// reader and no count, so a caller cannot make a count: each count comes from
-// a read in the transaction of the write.
+// delete of an account, or the swap of a restore. It holds a reader and no
+// count, so a caller cannot make a count: each count comes from a read in the
+// transaction of the write.
 type BreakGlassChange struct {
-	end  EndReader
+	end  endReader
 	id   string
-	swap SwapReader
+	swap swapReader
 
 	// before holds the counts that the first Enforce of a swap read, and
 	// scopes holds their order. phase is the number of calls of Enforce.
@@ -100,28 +100,25 @@ type BreakGlassChange struct {
 	phase  int
 }
 
-// EndOf returns the change that disables or deletes the account id, which r
-// reads in the transaction of the write.
-func EndOf(r EndReader, id string) *BreakGlassChange {
-	return &BreakGlassChange{end: r, id: id, swap: nil, before: nil, scopes: nil, phase: 0}
-}
-
-// SwapOf returns the change of a restore swap, which r reads in the swap
-// transaction.
-func SwapOf(r SwapReader) *BreakGlassChange {
-	return &BreakGlassChange{end: nil, id: "", swap: r, before: nil, scopes: nil, phase: 0}
+// NewBreakGlassChange returns a change for the SQL adapters. For the disable or
+// the delete of the account id, pass end and no swap: end reads in the
+// transaction of the write. For a restore swap, pass swap and no end, and an
+// empty id. The readers are unexported interfaces, so no exported type reads
+// or returns a count. Only the adapters call this function.
+func NewBreakGlassChange(end endReader, id string, swap swapReader) *BreakGlassChange {
+	return &BreakGlassChange{end: end, id: id, swap: swap, before: nil, scopes: nil, phase: 0}
 }
 
 // Enforce counts the scope rows in the transaction of the write and refuses the
 // change that the rules do not allow. It is the one entry point of the
 // adapters. It takes no count.
 //
-//   - For EndOf, Enforce returns ErrNoWorkingBreakGlass when the target is an
+//   - For a change with an end reader, Enforce returns ErrNoWorkingBreakGlass when the target is an
 //     enabled break-glass person and no other enabled one of its namespace
 //     remains. It returns nil for an account that is not one. The call may come
 //     after the conditional write of the adapter, which refuses the same change
 //     in its own statement.
-//   - For SwapOf, call Enforce two times in the swap transaction: before the
+//   - For a change with a swap reader, call Enforce two times in the swap transaction: before the
 //     swap, to read the counts of SideBefore, and after it, to read the counts
 //     of SideAfter. The second call returns ErrNoWorkingBreakGlass when the swap
 //     lowers the working count of a scope below FloorWorkingPaths. A third call

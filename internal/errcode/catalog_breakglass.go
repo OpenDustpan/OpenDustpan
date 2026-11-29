@@ -3,7 +3,8 @@ package errcode
 const (
 	// BreakGlassSelfReview means that a person of a break-glass use tried to record the verdict of its review.
 	BreakGlassSelfReview = "break-glass.self-review"
-	// BreakGlassNotFound means that no break-glass account has the ID, or that the passkey is not one of the account.
+	// BreakGlassNotFound means that no break-glass account has the ID, or that
+	// the passkey does not belong to the account.
 	BreakGlassNotFound = "break-glass.not-found"
 )
 
@@ -18,7 +19,7 @@ func breakGlassSpecs() []Spec {
 		},
 		{
 			Code:    BreakGlassNotFound,
-			Meaning: "no break-glass account has the ID, or the passkey is not one of the account",
+			Meaning: "no break-glass account has the ID, or the passkey does not belong to the account",
 			Args:    nil,
 		},
 	}

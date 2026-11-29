@@ -63,7 +63,8 @@ func TestBreakGlassScopeCountsFailsClosed(t *testing.T) {
 
 			tx := &scriptTx{fail: tt.fail, rows: []string{"acme", "globex"}, count: 2, ran: nil}
 
-			floor := principal.SwapOf(swapReader{q: db.New(tx), at: time.UnixMilli(1_700_000_000_000)})
+			reader := swapReader{q: db.New(tx), at: time.UnixMilli(1_700_000_000_000)}
+			floor := principal.NewBreakGlassChange(nil, "", reader)
 
 			err := principal.Enforce(t.Context(), floor)
 			if !errors.Is(err, principal.ErrBreakGlassUnavailable) {

@@ -220,8 +220,8 @@ func (s *Service) ListPrincipals(ctx context.Context, req PageRequest, kind Kind
 	return pageOf(rows, total, limit, func(p Principal) string { return p.Subject }), nil
 }
 
-// ListBreakGlassAccounts returns each person of the installation that is a
-// break-glass account, deleted or not, ordered by subject. An account of a
+// ListBreakGlassAccounts returns each live break-glass person of the
+// installation, ordered by subject. A deleted account is not listed. An account of a
 // namespace is not listed: the list, the rotate route and the working count
 // read the same set. The read pages all persons of the installation, MaxLimit
 // rows in each page, and keeps the break-glass accounts in Go. Its cost grows
@@ -257,7 +257,9 @@ func (s *Service) CountWorkingBreakGlass(ctx context.Context, at time.Time) (int
 	counter, ok := s.store.(WorkingBreakGlassCounter)
 	// Defense in depth: NewService accepts any Store, and the built-in
 	// stores implement the count. This check stays so that a store without
-	// the count cannot reach a nil call and fails closed.
+	// the count cannot reach a nil call and fails closed. It does not rely on
+	// the HTTP handler, on the wiring of the server or on the store adapters:
+	// each of them may change without this check.
 	if !ok {
 		return 0, fmt.Errorf("%w: the principal store does not count break-glass accounts", ErrBreakGlassUnavailable)
 	}

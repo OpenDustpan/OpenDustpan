@@ -1,3 +1,8 @@
+// This test stays in package mfasvc: it calls the unexported method coverReach
+// and builds Service with its unexported fields (reach and the others). No
+// exported method reaches the empty-ID check alone, without an earlier check
+// that would hide it.
+
 package mfasvc
 
 import (

@@ -154,6 +154,74 @@ func TestBreakGlassRotateStaleSignInRefused(t *testing.T) {
 	wantGlassUnchanged(t, f, old, mfasvc.ActionPasskeyRotated)
 }
 
+// TestBreakGlassNilActorRefused proves that the rotation and the add refuse a
+// nil Actor with ErrMissingActor and leave the store unchanged: the old
+// passkey stays, the new credential and the new person are not stored, and no
+// success entry is written. The HTTP adapter always passes an Actor, so this
+// check is a defense-in-depth layer: a new caller that passes nil must still
+// stop before any store write.
+func TestBreakGlassNilActorRefused(t *testing.T) {
+	t.Parallel()
+
+	calls := []struct {
+		name    string
+		success string
+		call    func(f *fixture, oldID string) error
+	}{
+		{name: "rotation", success: mfasvc.ActionPasskeyRotated, call: func(f *fixture, oldID string) error {
+			return f.svc.RotatePasskey(t.Context(), nil, glass, oldID, newPasskey("new"))
+		}},
+		{name: "add", success: mfasvc.ActionPasskeyAdded, call: func(f *fixture, _ string) error {
+			_, _, err := f.svc.AddBreakGlassPerson(t.Context(), nil, newPersonInput("break-glass-two"),
+				newPasskey("new"))
+			return err
+		}},
+	}
+
+	for _, tc := range calls {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newBreakGlassFixture(t)
+			old := storedPasskey(t, f, storedPasskeyInput{
+				personID: glass, id: "pky-old", body: "old-material", name: "old-key",
+			})
+			persons := listPersons(t, f)
+
+			if err := tc.call(f, old.ID); !errors.Is(err, mfasvc.ErrMissingActor) {
+				t.Fatalf("%s with a nil actor = %v, want ErrMissingActor", tc.name, err)
+			}
+
+			wantNoBreakGlassChange(t, f, old.ID, len(persons), tc.success)
+		})
+	}
+}
+
+// wantNoBreakGlassChange proves that the store of f still holds only the old
+// passkey of glass, no passkey of the new credential, the same number of
+// persons, and no entry of the success action.
+func wantNoBreakGlassChange(t *testing.T, f *fixture, oldID string, persons int, success string) {
+	t.Helper()
+
+	keys, err := f.store.Passkeys(t.Context(), glass)
+	if err != nil || len(keys) != 1 || keys[0].ID != oldID {
+		t.Fatalf("passkeys of %q = %+v, %v; want the old one", glass, keys, err)
+	}
+
+	_, keyErr := f.store.PasskeyByCredentialID(t.Context(), []byte("credential-new"))
+	if !errors.Is(keyErr, mfa.ErrNotFound) {
+		t.Fatalf("new passkey err = %v, want ErrNotFound", keyErr)
+	}
+
+	if after := listPersons(t, f); len(after) != persons {
+		t.Fatalf("persons = %d, want %d", len(after), persons)
+	}
+
+	if got := f.entries(t, success); len(got) != 0 {
+		t.Fatalf("%s entries = %d, want 0", success, len(got))
+	}
+}
+
 // checkRotateNotBreakGlass proves that the service refuses the rotation of a
 // passkey of a person that is not a break-glass account, before the store,
 // and that the old passkey stays.

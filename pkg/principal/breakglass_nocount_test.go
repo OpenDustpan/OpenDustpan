@@ -10,7 +10,7 @@ import (
 // TestBreakGlassTakesNoCount proves that no exported function or method of
 // breakglass.go takes a count or a closure that makes one, so a caller outside
 // the package cannot give the floor check a made-up number. The counts come
-// from the readers of the transaction (EndReader, SwapReader) only. The test
+// from the unexported readers of the transaction only. The test
 // fails when a function with an integer or a function parameter is exported.
 func TestBreakGlassTakesNoCount(t *testing.T) {
 	t.Parallel()
@@ -45,8 +45,9 @@ func TestBreakGlassTakesNoCount(t *testing.T) {
 		}
 	}
 
-	// EndOf, SwapOf and Enforce: the one entry point and the readers it takes.
-	if exported != 3 {
-		t.Fatalf("breakglass.go exports %d functions, want 3 (EndOf, SwapOf, Enforce)", exported)
+	// NewBreakGlassChange and Enforce: the one constructor of the adapters and
+	// the one entry point. The readers are unexported interfaces.
+	if exported != 2 {
+		t.Fatalf("breakglass.go exports %d functions, want 2 (NewBreakGlassChange, Enforce)", exported)
 	}
 }

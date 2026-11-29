@@ -21,12 +21,12 @@ type fakeEndReader struct {
 	othersRead int
 }
 
-// CountEnabledBreakGlassTarget implements principal.EndReader.
+// CountEnabledBreakGlassTarget implements the end reader of the change.
 func (f *fakeEndReader) CountEnabledBreakGlassTarget(context.Context, string) (int64, error) {
 	return f.target, f.targetErr
 }
 
-// CountOtherEnabledBreakGlassInScope implements principal.EndReader.
+// CountOtherEnabledBreakGlassInScope implements the end reader of the change.
 func (f *fakeEndReader) CountOtherEnabledBreakGlassInScope(context.Context, string) (int64, error) {
 	f.othersRead++
 
@@ -77,7 +77,7 @@ func TestEnforceEnd(t *testing.T) {
 				targetErr: tc.targetErr, othersErr: tc.othersErr, target: tc.target, others: tc.others,
 				othersRead: 0,
 			}
-			got := principal.Enforce(t.Context(), principal.EndOf(r, "prn-bg1"))
+			got := principal.Enforce(t.Context(), principal.NewBreakGlassChange(r, "prn-bg1", nil))
 
 			if !errors.Is(got, tc.want) || (tc.want == nil && got != nil) {
 				t.Fatalf("Enforce = %v, want %v", got, tc.want)
@@ -103,8 +103,8 @@ func TestEnforceNilChange(t *testing.T) {
 		t.Fatalf("Enforce(nil) = %v, want %v", err, principal.ErrBreakGlassUnavailable)
 	}
 
-	err := principal.Enforce(t.Context(), principal.SwapOf(nil))
+	err := principal.Enforce(t.Context(), principal.NewBreakGlassChange(nil, "", nil))
 	if !errors.Is(err, principal.ErrBreakGlassUnavailable) {
-		t.Fatalf("Enforce(SwapOf(nil)) = %v, want %v", err, principal.ErrBreakGlassUnavailable)
+		t.Fatalf("Enforce(no reader) = %v, want %v", err, principal.ErrBreakGlassUnavailable)
 	}
 }

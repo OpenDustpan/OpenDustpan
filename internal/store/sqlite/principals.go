@@ -322,7 +322,7 @@ func (s *Store) DisablePrincipal(ctx context.Context, id string, e audit.Entry) 
 		// store writes no entry for this refusal: the transaction rolls back,
 		// and the HTTP handler writes the denied entry
 		// (appendBreakGlassRefusal).
-		if err := principal.Enforce(ctx, principal.EndOf(q, id)); err != nil {
+		if err := principal.Enforce(ctx, principal.NewBreakGlassChange(q, id, nil)); err != nil {
 			return err
 		}
 
@@ -358,7 +358,7 @@ func refuseLastBreakGlass(ctx context.Context, q *db.Queries, id string, ns name
 		return nil
 	}
 
-	return principal.Enforce(ctx, principal.EndOf(q, id))
+	return principal.Enforce(ctx, principal.NewBreakGlassChange(q, id, nil))
 }
 
 // endPrincipal ends the principal id of the namespace ns ("" for the

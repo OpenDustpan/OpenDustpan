@@ -41,9 +41,7 @@ type swapReader struct {
 	at time.Time
 }
 
-var _ principal.SwapReader = swapReader{q: nil, at: time.Time{}}
-
-// BreakGlassScopes implements principal.SwapReader.
+// BreakGlassScopes reads the namespaces of a side for the swap check.
 func (r swapReader) BreakGlassScopes(ctx context.Context, _ principal.Side) ([]namespace.Name, error) {
 	names, err := r.q.ListBreakGlassNamespaceScopes(ctx)
 	if err != nil {
@@ -59,7 +57,7 @@ func (r swapReader) BreakGlassScopes(ctx context.Context, _ principal.Side) ([]n
 	return out, nil
 }
 
-// WorkingInScope implements principal.SwapReader.
+// WorkingInScope reads the working count of a scope for the swap check.
 func (r swapReader) WorkingInScope(ctx context.Context, _ principal.Side, ns namespace.Name) (int64, error) {
 	return countWorkingBreakGlassInNamespace(ctx, r.q, ns, r.at)
 }

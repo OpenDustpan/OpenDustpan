@@ -27,7 +27,7 @@ func newFakeSwapReader(before, after map[namespace.Name]int64) *fakeSwapReader {
 	return &fakeSwapReader{before: before, after: after, listErr: nil, countErr: nil, negatives: false}
 }
 
-// BreakGlassScopes implements principal.SwapReader. The installation is no row.
+// BreakGlassScopes implements the swap reader of the change. The installation is no row.
 func (f *fakeSwapReader) BreakGlassScopes(_ context.Context, side principal.Side) ([]namespace.Name, error) {
 	if f.listErr != nil {
 		return nil, f.listErr
@@ -44,7 +44,7 @@ func (f *fakeSwapReader) BreakGlassScopes(_ context.Context, side principal.Side
 	return out, nil
 }
 
-// WorkingInScope implements principal.SwapReader.
+// WorkingInScope implements the swap reader of the change.
 func (f *fakeSwapReader) WorkingInScope(_ context.Context, side principal.Side, ns namespace.Name) (int64, error) {
 	if f.countErr != nil {
 		return 3, f.countErr
@@ -68,8 +68,8 @@ func (f *fakeSwapReader) side(side principal.Side) map[namespace.Name]int64 {
 
 // enforceSwap runs the two calls of a swap on r and returns the error of the
 // first call that fails.
-func enforceSwap(ctx context.Context, r principal.SwapReader) error {
-	c := principal.SwapOf(r)
+func enforceSwap(ctx context.Context, r *fakeSwapReader) error {
+	c := principal.NewBreakGlassChange(nil, "", r)
 
 	if err := principal.Enforce(ctx, c); err != nil {
 		return err
@@ -150,7 +150,7 @@ func TestEnforceSwapFloor(t *testing.T) {
 		})
 	}
 
-	c := principal.SwapOf(newFakeSwapReader(nil, nil))
+	c := principal.NewBreakGlassChange(nil, "", newFakeSwapReader(nil, nil))
 
 	for range 2 {
 		if err := principal.Enforce(t.Context(), c); err != nil {

@@ -257,7 +257,7 @@ func (s *Store) swapInWithBreakGlassFloor(
 
 	q := s.queries.WithTx(tx)
 
-	floor := principal.SwapOf(swapReader{q: q, at: at})
+	floor := principal.NewBreakGlassChange(nil, "", swapReader{q: q, at: at})
 
 	if err := principal.Enforce(ctx, floor); err != nil {
 		return err
