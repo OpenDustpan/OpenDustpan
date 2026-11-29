@@ -1629,7 +1629,7 @@ func restoreModel() costModel {
 			breakGlassFloorTrips + breakGlassPasswordTrips + serverAuditLockTrips + checkpointSupersedesTrips +
 			droppedRunnerCredentialTrips + proxyRuleSetTrips + poolProxySettingsTrips + sharingRuleTrips + trustBundleTrips +
 			updateLeaseExpireTrips + swappedSettingTrips + settingChangeEntryTrips - eventReceiptTrips - profileOpenSessionTrips +
-			firstAdministratorTrips + claimTableTrips + agentConnectionTablesTrips +
+			firstAdministratorTrips + claimTableTrips + agentConnectionTablesTrips + carriedTOTPDisableReadTrips +
 			replaceAccessSwapTrips - mfaEmptiedTableTrips + mfaAttemptControlTrips + endedTOTPLockCountTrips,
 		perTable:     7 + claimReadTrips,
 		perOther:     2,
@@ -1662,10 +1662,18 @@ const mfaEmptiedTableTrips = 2
 // mfa_totp_attempts adds to the fixed part. The restore keeps it, so it costs
 // 3 round trips, the column check, one delete and one copy, 1 more than the 2
 // of perOther, as for blob_delete_leases. With replaceAccessSwapTrips,
-// mfaEmptiedTableTrips and endedTOTPLockCountTrips the net of the second
-// factor is 3 - 2 + 1 + 1 = +3. The measured restore takes 1742 round trips
-// for 3 stacks and 3 workspaces, and 1877 for 30 of each, as the model gives.
+// mfaEmptiedTableTrips, endedTOTPLockCountTrips and
+// carriedTOTPDisableReadTrips the net of the second factor is
+// 3 - 2 + 1 + 1 + 1 = +4. The measured restore takes 1743 round trips for 3
+// stacks and 3 workspaces, and 1878 for 30 of each, as the model gives.
 const mfaAttemptControlTrips = 1
+
+// carriedTOTPDisableReadTrips is the number of round trips of
+// carriedTOTPDisables in the swap that replaces the access tables: one read of
+// the restored factors that the carry disables. The restores of this file
+// disable no factor, so the read finds no row and appends no entry. It does
+// not grow with the units or the tables.
+const carriedTOTPDisableReadTrips = 1
 
 // endedTOTPLockCountTrips is the number of round trips of endedTOTPLocks in
 // the swap that replaces the access tables: one count of the live locks that

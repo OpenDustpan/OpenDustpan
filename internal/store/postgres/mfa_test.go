@@ -396,6 +396,137 @@ func TestMFAAdapterRefusesHostileRecoveryCodes(t *testing.T) {
 	}
 }
 
+// TestMFAEnrollNamesTheBadPersonID sends a factor with a hostile person ID
+// straight to EnrollTOTP. The refusal must come from the person ID guard, not
+// from the lookup of the person: the error names the person ID, and the lookup
+// of a missing person gives other text. Each refusal commits its entry.
+func TestMFAEnrollNamesTheBadPersonID(t *testing.T) {
+	t.Parallel()
+
+	s := openMFA(t, mfaBase(t))
+	s.mustPerson(t)
+
+	now := time.Date(2026, time.November, 25, 9, 0, 0, 0, time.UTC)
+	persons := map[string]string{
+		"a quoted person ID":       "prn-1' OR '1'='1",
+		"a person ID of 129 chars": "prn-" + strings.Repeat("a", 125),
+	}
+
+	for name, person := range persons {
+		f := pendingTOTP("tot-1", now)
+		f.PersonID = person
+
+		err := s.EnrollTOTP(t.Context(), f, mfaEntry(enrollAction, "totp:tot-1"))
+		if !errors.Is(err, stepup.ErrInvalid) {
+			t.Errorf("%s: err = %v, want ErrInvalid", name, err)
+
+			continue
+		}
+
+		if !strings.Contains(err.Error(), "person ID") {
+			t.Errorf("%s: err = %q, want the text %q", name, err, "person ID")
+		}
+	}
+
+	if rows := s.rawRows(t, "mfa_totp_factors"); len(rows) != 0 {
+		t.Fatalf("the refused enrolls left rows: %v", rows)
+	}
+
+	s.wantEntries(t, map[string]int{enrollAction: len(persons)})
+}
+
+// The actions of the entries of an enroll and of a confirm of a factor.
+const (
+	enrollAction  = "person:enroll-totp"
+	confirmAction = "person:confirm-totp"
+)
+
+// pendingTOTP returns a new pending factor of the person prn-1 whose wait ends
+// one hour after now.
+func pendingTOTP(id string, now time.Time) stepup.TOTP {
+	return stepup.TOTP{
+		ID: id, PersonID: "prn-1", Sealed: []byte("sealed"), Pending: true, PendingUntil: now.Add(time.Hour),
+		LastStep: 0, Failures: 0, LockedUntil: time.Time{}, Disabled: false,
+		SignInFailures: 0, SignInLockedUntil: time.Time{},
+	}
+}
+
+// TestMFAEnrollAndConfirmRefusalsCommitTheirEntry sends an enroll and a
+// confirm that the transaction refuses, after the checks of the input. Each
+// refusal returns its error and commits exactly one entry as the record of
+// the denial, and changes no factor.
+func TestMFAEnrollAndConfirmRefusalsCommitTheirEntry(t *testing.T) {
+	t.Parallel()
+
+	base := mfaBase(t)
+	now := time.Date(2026, time.November, 25, 9, 0, 0, 0, time.UTC)
+
+	cases := []struct {
+		name   string
+		action string
+		want   error
+		call   func(s *mfaStore) error
+	}{
+		{
+			name: "an enroll with a factor ID in use", action: enrollAction, want: stepup.ErrInvalid,
+			call: func(s *mfaStore) error {
+				f := pendingTOTP("tot-1", now)
+				f.Sealed = []byte("sealed-other")
+
+				return s.EnrollTOTP(t.Context(), f, mfaEntry(enrollAction, "totp:tot-1"))
+			},
+		},
+		{
+			name: "an enroll of a person that is absent", action: enrollAction, want: stepup.ErrInvalid,
+			call: func(s *mfaStore) error {
+				f := pendingTOTP("tot-2", now)
+				f.PersonID = "prn-absent"
+
+				return s.EnrollTOTP(t.Context(), f, mfaEntry(enrollAction, "totp:tot-2"))
+			},
+		},
+		{
+			name: "a confirm of a factor that does not exist", action: confirmAction, want: stepup.ErrNotFound,
+			call: func(s *mfaStore) error {
+				return s.ConfirmTOTP(t.Context(), "prn-1", "tot-none", now, mfaEntry(confirmAction, "totp:tot-none"))
+			},
+		},
+		{
+			name: "a confirm after the end of the wait", action: confirmAction, want: stepup.ErrExpired,
+			call: func(s *mfaStore) error {
+				return s.ConfirmTOTP(t.Context(), "prn-1", "tot-1", now.Add(2*time.Hour),
+					mfaEntry(confirmAction, "totp:tot-1"))
+			},
+		},
+	}
+
+	for _, c := range cases {
+		s := openMFA(t, base)
+		s.mustPerson(t)
+
+		seed := mfaEntry(enrollAction, "totp:tot-1")
+
+		if err := s.EnrollTOTP(t.Context(), pendingTOTP("tot-1", now), seed); err != nil {
+			t.Fatalf("%s: enroll tot-1: %v", c.name, err)
+		}
+
+		before := s.rawRows(t, "mfa_totp_factors")
+		entries := s.entriesOf(t, c.action)
+
+		if err := c.call(s); !errors.Is(err, c.want) {
+			t.Errorf("%s: err = %v, want %v", c.name, err, c.want)
+		}
+
+		if got := s.entriesOf(t, c.action) - entries; got != 1 {
+			t.Errorf("%s: new entries of %s = %d, want 1", c.name, c.action, got)
+		}
+
+		if after := s.rawRows(t, "mfa_totp_factors"); strings.Join(after, "|") != strings.Join(before, "|") {
+			t.Errorf("%s: the factors changed from %v to %v", c.name, before, after)
+		}
+	}
+}
+
 // The actions of the denial entries of TestMFAAdapterRefusesHostileReferences,
 // one for each method, so that the test counts the entries of each.
 const (
@@ -541,6 +672,13 @@ func TestMFAAdapterRefusesHostileEntries(t *testing.T) {
 			st := stepup.SignInStep{At: now, PersonID: "prn-1", TOTPID: "tot-1", Step: 1}
 
 			return s.AcceptSignInStep(t.Context(), st, bad)
+		},
+		"a step accept with a refusal entry with no action": func() error {
+			a := stepup.Attempt{
+				ID: "tra-none", PersonID: "prn-1", TOTPID: "tot-1", Count: 0, At: now, ExpiresAt: now.Add(time.Minute),
+			}
+
+			return s.AcceptStep(t.Context(), a, 1, now, bad)
 		},
 		"a failed check with a lockout entry with no action": func() error {
 			return s.FailSignInStep(t.Context(), failure, bad, good)

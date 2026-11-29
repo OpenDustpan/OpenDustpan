@@ -2,6 +2,7 @@ package stepuptest_test
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -63,6 +64,8 @@ const (
 	acceptKeepsFailures
 	// acceptRacy consumes a reservation in a second critical section.
 	acceptRacy
+	// acceptRefusesSilently appends no entry for an accept that it refuses.
+	acceptRefusesSilently
 	// beginNeverLocks sets no lock.
 	beginNeverLocks
 	// beginNeverDisables sets no disable.
@@ -257,29 +260,24 @@ func (s *fakeStore) BeginTOTPAttempt(
 	return s.count(f, at, e, lockout), nil
 }
 
-func (s *fakeStore) AcceptStep(ctx context.Context, a stepup.Attempt, step int64, at time.Time) error {
-	if s.faults[acceptRacy] {
-		return s.acceptApart(ctx, a, step, at)
+func (s *fakeStore) AcceptStep(
+	ctx context.Context, a stepup.Attempt, step int64, at time.Time, refusal audit.Entry,
+) error {
+	if refusal.Namespace != audit.ServerScope {
+		return audit.ErrInvalidEntry
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	err := s.acceptReserved(ctx, a, step, at)
 
-	row, err := s.reservation(a, at)
-	if err != nil {
-		return err
+	// ErrDisabled appends no entry.
+	refused := errors.Is(err, stepup.ErrNotFound) || errors.Is(err, stepup.ErrExpired) || errors.Is(err, stepup.ErrUsed)
+	if refused && !s.faults[acceptRefusesSilently] {
+		s.mu.Lock()
+		s.log = append(s.log, refusal)
+		s.mu.Unlock()
 	}
 
-	if !s.faults[acceptKeepsReservation] {
-		row.consumed = true
-	}
-
-	f, ok := s.factors[a.TOTPID]
-	if !ok || f == nil {
-		return stepup.ErrNotFound
-	}
-
-	return s.setStep(f, step)
+	return err
 }
 
 func (s *fakeStore) AcceptSignInStep(ctx context.Context, st stepup.SignInStep, refusal audit.Entry) error {
@@ -380,6 +378,32 @@ func (s *fakeStore) ResetTOTP(_ context.Context, personID string, e audit.Entry)
 	s.log = append(s.log, e)
 
 	return nil
+}
+
+// acceptReserved is AcceptStep before the refusal entry.
+func (s *fakeStore) acceptReserved(ctx context.Context, a stepup.Attempt, step int64, at time.Time) error {
+	if s.faults[acceptRacy] {
+		return s.acceptApart(ctx, a, step, at)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	row, err := s.reservation(a, at)
+	if err != nil {
+		return err
+	}
+
+	if !s.faults[acceptKeepsReservation] {
+		row.consumed = true
+	}
+
+	f, ok := s.factors[a.TOTPID]
+	if !ok || f == nil {
+		return stepup.ErrNotFound
+	}
+
+	return s.setStep(f, step)
 }
 
 // refuse appends e, the entry of the denial, and returns refusal. The caller

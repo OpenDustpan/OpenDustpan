@@ -181,6 +181,11 @@ func mfaIntegerHighest(column string, now time.Time) (int64, bool) {
 
 // checkMFASealed refuses a TOTP factor row whose sealed secret is not bytes
 // of 1 to maxSealedTOTPBytes.
+//
+// Defense in depth: the CHECK clause of the sealed column of
+// mfa_totp_factors refuses the same sizes when the restore writes the row.
+// This check stays so that a restore refuses the backup before any write,
+// and does not rely on the schema of the target database.
 func checkMFASealed(value any) error {
 	sealed, isBytes := value.([]byte)
 	if !isBytes || len(sealed) == 0 || len(sealed) > maxSealedTOTPBytes {
@@ -216,6 +221,13 @@ func checkMFAInteger(column string, value any, highest int64) error {
 
 // checkMFAText refuses a TOTP factor row whose text value is not an
 // identifier of at most maxTOTPFactorIDLen characters with the prefix.
+//
+// Defense in depth: the CHECK clause of the id column of mfa_totp_factors
+// refuses an ID with no prefix or a long ID when the restore writes the row,
+// and the foreign key refuses a person that does not exist. This check stays
+// so that a restore refuses the backup before any write, does not rely on the
+// schema of the target database, and also refuses a control character that
+// the schema does not check.
 func checkMFAText(column string, value any, prefix string) error {
 	text, isText := value.(string)
 	if !isText || !strings.HasPrefix(text, prefix) || !ident.Valid(text, maxTOTPFactorIDLen) {

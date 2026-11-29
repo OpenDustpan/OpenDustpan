@@ -535,6 +535,13 @@ func keepControlTablesReplacingAccess(
 		return err
 	}
 
+	// Read the factors that the carry disables before the carry: the carry
+	// changes the column, and this read is the only record of them.
+	carried, readErr := carriedTOTPDisables(ctx, tx, live, previous)
+	if readErr != nil {
+		return readErr
+	}
+
 	if err := carryTOTPLocks(ctx, tx, live, previous); err != nil {
 		return err
 	}
@@ -543,7 +550,69 @@ func keepControlTablesReplacingAccess(
 		return err
 	}
 
+	if err := appendCarriedTOTPDisables(ctx, srv, carried); err != nil {
+		return err
+	}
+
 	return appendEndedTOTPLocks(ctx, srv, locks)
+}
+
+// carriedTOTPDisables returns the TOTP factors of the restored schema live that
+// the carry changes from enabled to disabled, in tx: the restored factor is
+// enabled, and the active factor of the same person in the schema previous is
+// disabled. It reads them before carryTOTPLocks.
+func carriedTOTPDisables(ctx context.Context, tx pgx.Tx, live, previous string) ([]backup.CarriedTOTPDisable, error) {
+	carried := "SELECT m.id FROM " + pgIdent(live) + ".mfa_totp_factors m " +
+		"WHERE NOT m.disabled AND EXISTS (SELECT 1 FROM " + pgIdent(previous) + ".mfa_totp_factors l " +
+		"WHERE l.person_id = m.person_id AND NOT l.pending AND l.disabled) ORDER BY m.id"
+
+	rows, err := tx.Query(ctx, carried)
+	if err != nil {
+		return nil, fmt.Errorf("read carried TOTP disables: %w", err)
+	}
+
+	defer rows.Close()
+
+	var out []backup.CarriedTOTPDisable
+
+	for rows.Next() {
+		var c backup.CarriedTOTPDisable
+
+		if err := rows.Scan(&c.FactorID); err != nil {
+			return nil, fmt.Errorf("scan carried TOTP disable: %w", err)
+		}
+
+		out = append(out, c)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read carried TOTP disables: %w", err)
+	}
+
+	return out, nil
+}
+
+// appendCarriedTOTPDisables appends one audit entry for each factor that the
+// carry disabled, in srv, the locked server audit transaction of the swap. It
+// writes no entry when the carry disabled no factor. Only the replace-access
+// path calls it.
+func appendCarriedTOTPDisables(ctx context.Context, srv serverAuditTx, carried []backup.CarriedTOTPDisable) error {
+	if len(carried) == 0 {
+		return nil
+	}
+
+	nowMs, err := storeNow(ctx, srv.q)
+	if err != nil {
+		return err
+	}
+
+	for _, c := range carried {
+		if _, err := appendServerEntry(ctx, srv, c.Entry(codec.FromMillis(nowMs))); err != nil {
+			return fmt.Errorf("append carried TOTP disable entry: %w", err)
+		}
+	}
+
+	return nil
 }
 
 // lockControlTables locks the kept control tables of the schema previous in

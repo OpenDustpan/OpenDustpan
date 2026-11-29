@@ -43,6 +43,8 @@ const (
 	actionLockout = "person:totp-lockout"
 	actionReset   = "person:reset-totp"
 
+	actionStepRefusal = "person:totp-step-refused"
+
 	actionSignInLockout = "person:totp-sign-in-lockout"
 	actionSignInRefusal = "person:totp-sign-in-refused"
 )
@@ -73,6 +75,11 @@ const (
 	nameSignInApart      = "AcceptSignInStep: a step-up lock does not change the sign-in count and a sign-in lock " +
 		"does not change a step-up counter"
 	nameSignInEntries = "AcceptSignInStep: an entry of another scope fails with ErrInvalidEntry and changes nothing"
+
+	nameAcceptMissing = "AcceptStep: a reservation that is not found or is expired fails with ErrNotFound or " +
+		"ErrExpired and appends one refusal entry"
+	nameAcceptUsed = "AcceptStep: a consumed reservation or a step that is not higher fails with ErrUsed and " +
+		"appends one refusal entry"
 )
 
 const (
@@ -214,6 +221,8 @@ func totpAttemptCases() []totpCase {
 		{name: nameSignInApart, check: checkSignInApart},
 		{name: nameSignInDisabled, check: checkSignInDisabled},
 		{name: nameSignInEntries, check: checkSignInEntries},
+		{name: nameAcceptMissing, check: checkAcceptMissingEntries},
+		{name: nameAcceptUsed, check: checkAcceptUsedEntries},
 	}
 }
 
@@ -768,7 +777,13 @@ func checkNoActive(e *totpEnv) {
 
 // accept sends the reservation a with the step at the time of a.
 func (e *totpEnv) accept(a stepup.Attempt, step int64) error {
-	return e.s.AcceptStep(e.ctx(), a, step, a.At)
+	return e.acceptAt(a, step, a.At)
+}
+
+// acceptAt sends the reservation a with the step at the time at, and the
+// refusal entry of the step.
+func (e *totpEnv) acceptAt(a stepup.Attempt, step int64, at time.Time) error {
+	return e.s.AcceptStep(e.ctx(), a, step, at, e.entry(at, actionStepRefusal, a.TOTPID))
 }
 
 func checkStepOnce(e *totpEnv) {
@@ -811,11 +826,15 @@ func checkAcceptFabricated(e *totpEnv) {
 		f := a
 		change(&f)
 
-		e.want("an accept with "+name, e.s.AcceptStep(e.ctx(), f, totpFirst, a.At), stepup.ErrNotFound)
+		e.want("an accept with "+name, e.accept(f, totpFirst), stepup.ErrNotFound)
 		e.wantFactor("the factor after "+name, 0, 1, false)
 	}
 
+	// Each refusal appended its entry.
+	e.wantCount(actionStepRefusal, len(forged))
+
 	e.wantNoErr("the real reservation", e.accept(a, totpFirst))
+	e.wantCount(actionStepRefusal, len(forged))
 }
 
 func checkAcceptConsumed(e *totpEnv) {
@@ -824,8 +843,10 @@ func checkAcceptConsumed(e *totpEnv) {
 	a := e.mustBegin(totpNow())
 
 	e.wantNoErr("a first accept", e.accept(a, totpFirst))
+	e.wantCount(actionStepRefusal, 0)
 	e.want("a second accept with a higher step", e.accept(a, totpSecond), stepup.ErrUsed)
 	e.wantFactor("the factor after the second accept", totpFirst, 0, false)
+	e.wantCount(actionStepRefusal, 1)
 }
 
 func checkAcceptExpired(e *totpEnv) {
@@ -833,12 +854,14 @@ func checkAcceptExpired(e *totpEnv) {
 
 	a := e.mustBegin(totpNow())
 
-	err := e.s.AcceptStep(e.ctx(), a, totpFirst, a.ExpiresAt)
+	err := e.acceptAt(a, totpFirst, a.ExpiresAt)
 	e.want("an accept at the expiry", err, stepup.ErrExpired)
 	e.wantFactor("the factor after the late accept", 0, 1, false)
+	e.wantCount(actionStepRefusal, 1)
 
 	// The refusal did not consume the reservation.
-	e.wantNoErr("an accept before the expiry", e.s.AcceptStep(e.ctx(), a, totpFirst, a.At.Add(time.Second)))
+	e.wantNoErr("an accept before the expiry", e.acceptAt(a, totpFirst, a.At.Add(time.Second)))
+	e.wantCount(actionStepRefusal, 1)
 }
 
 func checkAcceptNotHigher(e *totpEnv) {
@@ -849,8 +872,54 @@ func checkAcceptNotHigher(e *totpEnv) {
 
 	e.want("an accept of the same step", e.accept(a, totpFirst), stepup.ErrUsed)
 	e.wantFactor("the factor after the refused step", totpFirst, 1, false)
+
+	// The entry of the refusal commits with the consumed reservation.
+	e.wantCount(actionStepRefusal, 1)
 	e.want("a retry with a higher step", e.accept(a, totpSecond), stepup.ErrUsed)
 	e.wantFactor("the factor after the retry", totpFirst, 1, false)
+	e.wantCount(actionStepRefusal, 1+1)
+}
+
+// wantRefusal fails the case unless the accept returns want and appends
+// exactly one refusal entry.
+func (e *totpEnv) wantRefusal(what string, accept func() error, want error) {
+	before := e.count(actionStepRefusal)
+
+	e.want(what, accept(), want)
+
+	if got := e.count(actionStepRefusal); got != before+1 {
+		e.fail("%s: entries of %s = %d, want %d", what, actionStepRefusal, got, before+1)
+	}
+}
+
+func checkAcceptMissingEntries(e *totpEnv) {
+	e.active(totpPerson, totpFactor)
+
+	a := e.mustBegin(totpNow())
+	fabricated := a
+	fabricated.ID = "tra-fabricated"
+
+	e.wantRefusal("an accept of a reservation that is not found",
+		func() error { return e.accept(fabricated, totpFirst) }, stepup.ErrNotFound)
+	e.wantRefusal("an accept at the expiry",
+		func() error { return e.acceptAt(a, totpFirst, a.ExpiresAt) }, stepup.ErrExpired)
+	e.wantFactor("the factor after the refusals", 0, 1, false)
+}
+
+func checkAcceptUsedEntries(e *totpEnv) {
+	e.active(totpPerson, totpFactor)
+
+	a := e.mustBegin(totpNow())
+	e.wantNoErr("a first accept", e.accept(a, totpFirst))
+	e.wantCount(actionStepRefusal, 0)
+
+	e.wantRefusal("an accept of the consumed reservation",
+		func() error { return e.accept(a, totpSecond) }, stepup.ErrUsed)
+
+	b := e.mustBegin(totpNow())
+	e.wantRefusal("an accept of a step that is not higher",
+		func() error { return e.accept(b, totpFirst) }, stepup.ErrUsed)
+	e.wantFactor("the factor after the refusals", totpFirst, 1, false)
 }
 
 func checkReservationAfterOwnLock(e *totpEnv) {
@@ -899,6 +968,9 @@ func checkDisabledStaleReservation(e *totpEnv) {
 	e.wantFactor("the factor at the upper limit", 0, stepup.TOTPDisableLimit, true)
 	e.want("an accept of the stale reservation", e.accept(first, totpFirst), stepup.ErrDisabled)
 	e.wantFactor("the factor after the stale accept", 0, stepup.TOTPDisableLimit, true)
+
+	// ErrDisabled appends no refusal entry.
+	e.wantCount(actionStepRefusal, 0)
 }
 
 func checkReservationsEnd(e *totpEnv) {
@@ -1199,7 +1271,8 @@ func checkAcceptAfterReplace(e *totpEnv) {
 	b := e.mustBeginFor(totpNext)
 
 	e.wantNoErr("a reset", e.s.ResetTOTP(e.ctx(), totpPerson, e.entry(totpNow(), actionReset, totpNext)))
-	e.want("an accept for a reset factor", e.s.AcceptStep(e.ctx(), b, totpFirst, b.At), stepup.ErrNotFound)
+	e.want("an accept for a reset factor", e.accept(b, totpFirst), stepup.ErrNotFound)
+	e.wantCount(actionStepRefusal, 1+1)
 }
 
 // mustBeginFor sends one attempt of the main person that must pass, for the

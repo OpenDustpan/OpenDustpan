@@ -978,6 +978,13 @@ func copyControlTablesReplacingAccess(ctx context.Context, tx *sql.Tx) error {
 		return err
 	}
 
+	// Read the factors that the carry disables before the carry: the carry
+	// changes the column, and this read is the only record of them.
+	carried, readErr := carriedTOTPDisables(ctx, tx)
+	if readErr != nil {
+		return readErr
+	}
+
 	if err := carryTOTPLocks(ctx, tx); err != nil {
 		return err
 	}
@@ -986,7 +993,90 @@ func copyControlTablesReplacingAccess(ctx context.Context, tx *sql.Tx) error {
 		return err
 	}
 
+	if err := appendCarriedTOTPDisables(ctx, tx, carried); err != nil {
+		return err
+	}
+
 	return appendEndedTOTPLocks(ctx, tx, locks)
+}
+
+// carriedTOTPDisables returns the staged TOTP factors that the carry changes
+// from enabled to disabled, in tx, which holds the live database attached as
+// live: the staged factor is enabled, and the live active factor of the same
+// person is disabled. It reads them before carryTOTPLocks.
+func carriedTOTPDisables(ctx context.Context, tx *sql.Tx) ([]backup.CarriedTOTPDisable, error) {
+	const carried = `SELECT m.id FROM main.mfa_totp_factors m
+WHERE m.disabled = 0 AND EXISTS (SELECT 1 FROM live.mfa_totp_factors l
+WHERE l.person_id = m.person_id AND l.pending = 0 AND l.disabled = 1)
+ORDER BY m.id`
+
+	rows, err := tx.QueryContext(ctx, carried)
+	if err != nil {
+		return nil, fmt.Errorf("read carried TOTP disables: %w", err)
+	}
+
+	return scanCarriedTOTPDisables(rows)
+}
+
+// scanCarriedTOTPDisables reads the factor IDs of rows and closes rows.
+func scanCarriedTOTPDisables(rows *sql.Rows) ([]backup.CarriedTOTPDisable, error) {
+	out, err := readCarriedTOTPDisables(rows)
+	closeErr := rows.Close()
+
+	if err != nil {
+		return nil, err
+	}
+
+	if closeErr != nil {
+		return nil, fmt.Errorf("close carried TOTP disables: %w", closeErr)
+	}
+
+	return out, nil
+}
+
+// readCarriedTOTPDisables reads the factor IDs of rows.
+func readCarriedTOTPDisables(rows *sql.Rows) ([]backup.CarriedTOTPDisable, error) {
+	var out []backup.CarriedTOTPDisable
+
+	for rows.Next() {
+		var c backup.CarriedTOTPDisable
+
+		if err := rows.Scan(&c.FactorID); err != nil {
+			return nil, fmt.Errorf("scan carried TOTP disable: %w", err)
+		}
+
+		out = append(out, c)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read carried TOTP disables: %w", err)
+	}
+
+	return out, nil
+}
+
+// appendCarriedTOTPDisables appends one audit entry for each factor that the
+// carry disabled, in tx, which holds the staged file. It writes no entry when
+// the carry disabled no factor. Only the replace-access path calls it.
+func appendCarriedTOTPDisables(ctx context.Context, tx *sql.Tx, carried []backup.CarriedTOTPDisable) error {
+	if len(carried) == 0 {
+		return nil
+	}
+
+	q := db.New(tx)
+
+	nowMs, err := storeNow(ctx, q)
+	if err != nil {
+		return err
+	}
+
+	for _, c := range carried {
+		if _, err := appendAuditEntry(ctx, q, c.Entry(codec.FromMillis(nowMs))); err != nil {
+			return fmt.Errorf("append carried TOTP disable entry: %w", err)
+		}
+	}
+
+	return nil
 }
 
 // endedTOTPLocks counts the live active TOTP factors with a lock that still

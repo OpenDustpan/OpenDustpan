@@ -33,16 +33,58 @@ func TestAcceptTOTPStepQueryKeepsTheDisable(t *testing.T) {
 
 	execTOTPQuery(t, s, "UPDATE mfa_totp_factors SET disabled = 1 WHERE id = 'tot-1'")
 
-	if n := acceptTOTPRows(t, s, a.ID); n != 0 || !totpDisabled(t, s) {
+	if n := acceptTOTPRows(t, s, a.ID, totpQueryPerson); n != 0 || !totpDisabled(t, s) {
 		t.Fatalf("a stale reservation: %d rows, disabled %v; want 0 rows and the disable kept", n, totpDisabled(t, s))
 	}
 
 	execTOTPQuery(t, s, "UPDATE mfa_totp_attempts SET count = ? WHERE id = ?", stepup.TOTPDisableLimit, a.ID)
 
-	if n := acceptTOTPRows(t, s, a.ID); n != 1 || totpDisabled(t, s) {
+	if n := acceptTOTPRows(t, s, a.ID, totpQueryPerson); n != 1 || totpDisabled(t, s) {
 		t.Fatalf("the reservation at the disable limit: %d rows, disabled %v; want 1 row and no disable",
 			n, totpDisabled(t, s))
 	}
+}
+
+// TestAcceptTOTPStepQueryKeepsItsGuards sends a hostile row of the factor
+// straight to the query of the step-up accept, as if the check of the adapter
+// had failed. The query alone must refuse a pending factor, a factor of another
+// person and a step that is not higher.
+func TestAcceptTOTPStepQueryKeepsItsGuards(t *testing.T) {
+	t.Parallel()
+
+	const readLast = "SELECT last_step FROM mfa_totp_factors WHERE id = 'tot-1'"
+
+	cases := []totpQueryCase{
+		{
+			name: "a higher step on an active factor passes", setup: "", person: totpQueryPerson,
+			want: 1, read: readLast, wantRead: 5,
+		},
+		{
+			name:   "a pending factor gets no row",
+			setup:  "UPDATE mfa_totp_factors SET pending = 1 WHERE id = 'tot-1'",
+			person: totpQueryPerson, want: 0, read: readLast, wantRead: 0,
+		},
+		{
+			name:   "an equal step gets no row",
+			setup:  "UPDATE mfa_totp_factors SET last_step = 5 WHERE id = 'tot-1'",
+			person: totpQueryPerson, want: 0, read: readLast, wantRead: 5,
+		},
+		{
+			name:   "a lower step gets no row and keeps the last step",
+			setup:  "UPDATE mfa_totp_factors SET last_step = 9 WHERE id = 'tot-1'",
+			person: totpQueryPerson, want: 0, read: readLast, wantRead: 9,
+		},
+		{
+			name: "the factor of another person gets no row", setup: "", person: totpQueryOtherPerson,
+			want: 0, read: readLast, wantRead: 0,
+		},
+	}
+
+	runTOTPQueryCases(t, cases, func(t *testing.T, s *Store, a attemptRef, person string) int64 {
+		t.Helper()
+
+		return acceptTOTPRows(t, s, a.ID, person)
+	})
 }
 
 // seedTOTPReservation makes the person prn-1 with the active factor tot-1, and
@@ -98,8 +140,9 @@ func execTOTPQuery(t *testing.T, s *Store, query string, args ...any) {
 }
 
 // acceptTOTPRows runs the query of the accept for the factor tot-1 with the
-// reservation attemptID, and returns the count of the changed rows.
-func acceptTOTPRows(t *testing.T, s *Store, attemptID string) int64 {
+// reservation attemptID and the person personID, and returns the count of the
+// changed rows.
+func acceptTOTPRows(t *testing.T, s *Store, attemptID, personID string) int64 {
 	t.Helper()
 
 	var n int64
@@ -108,7 +151,7 @@ func acceptTOTPRows(t *testing.T, s *Store, attemptID string) int64 {
 		var acceptErr error
 
 		n, acceptErr = q.AcceptTOTPStep(t.Context(), db.AcceptTOTPStepParams{
-			Step: 5, ID: "tot-1", PersonID: "prn-1", AttemptID: attemptID, DisableLimit: stepup.TOTPDisableLimit,
+			Step: 5, ID: "tot-1", PersonID: personID, AttemptID: attemptID, DisableLimit: stepup.TOTPDisableLimit,
 		})
 
 		return acceptErr

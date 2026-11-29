@@ -162,6 +162,18 @@ func TestTOTPCasesHaveTeeth(t *testing.T) {
 			acceptKeepsFailures,
 		},
 		{
+			"an accept that refuses a missing or expired reservation with no entry",
+			"AcceptStep: a reservation that is not found or is expired fails with ErrNotFound or ErrExpired and " +
+				"appends one refusal entry",
+			acceptRefusesSilently,
+		},
+		{
+			"an accept that refuses a used reservation or step with no entry",
+			"AcceptStep: a consumed reservation or a step that is not higher fails with ErrUsed and appends one " +
+				"refusal entry",
+			acceptRefusesSilently,
+		},
+		{
 			"an accept with a check and a consume apart",
 			"two accepts at the same time with one step: one wins",
 			acceptRacy,

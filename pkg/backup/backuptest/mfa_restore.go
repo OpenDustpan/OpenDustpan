@@ -696,7 +696,9 @@ func testRestoreDropsAttempts(t *testing.T, s MFARestoreStore) {
 	}
 
 	for i, a := range reserved {
-		if err := s.AcceptStep(t.Context(), a, mfaUsedStep, a.At); !errors.Is(err, stepup.ErrNotFound) {
+		refusal := mfaEntry(a.At, "person:totp-step-refused", "totp:"+a.TOTPID)
+
+		if err := s.AcceptStep(t.Context(), a, mfaUsedStep, a.At, refusal); !errors.Is(err, stepup.ErrNotFound) {
 			t.Errorf("reservation %d after the restore: err = %v, want ErrNotFound", i, err)
 		}
 	}
@@ -735,7 +737,10 @@ func testRestoreEndsLockOfFactorNotInBackup(t *testing.T, s MFARestoreStore) {
 		t.Fatalf("the factor after the restore: err = %v, want ErrNotFound", err)
 	}
 
-	if err := s.AcceptStep(t.Context(), reserved, mfaUsedStep, reserved.At); !errors.Is(err, stepup.ErrNotFound) {
+	refusal := mfaEntry(reserved.At, "person:totp-step-refused", "totp:"+reserved.TOTPID)
+
+	err := s.AcceptStep(t.Context(), reserved, mfaUsedStep, reserved.At, refusal)
+	if !errors.Is(err, stepup.ErrNotFound) {
 		t.Errorf("the reservation after the restore: err = %v, want ErrNotFound", err)
 	}
 
@@ -838,6 +843,13 @@ func testRestoreKeepsDisableOfFactorInBackup(t *testing.T, s MFARestoreStore) {
 
 	if entries := c.entriesOf(backup.ActionEndedTOTPLocks); len(entries) != 0 {
 		t.Fatalf("entries of the ended locks = %+v, want none for a factor that the restored data holds", entries)
+	}
+
+	// The carry changed the restored factor from enabled to disabled: it is an
+	// automatic action, so it has one entry for that factor.
+	entries := c.entriesOf(backup.ActionCarriedTOTPDisable)
+	if len(entries) != 1 || !strings.Contains(entries[0].Object, c.factorID) {
+		t.Fatalf("entries of the carried disable = %+v, want one that names factor %s", entries, c.factorID)
 	}
 }
 

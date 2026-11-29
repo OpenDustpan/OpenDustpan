@@ -776,7 +776,13 @@ type TOTPStore interface {
 	// Of two calls at the same time
 	// with one reservation, one wins. A reset or a new active factor ends the
 	// reservations of the earlier factor.
-	AcceptStep(ctx context.Context, a Attempt, step int64, at time.Time) error
+	//
+	// For each refusal of ErrNotFound, ErrExpired and ErrUsed (the checks 1 to
+	// 4) it appends refusal, in a committed transaction, as the record of the
+	// denial. A step that is not higher commits the consumed reservation and
+	// refusal together. ErrDisabled appends no entry. A success appends no
+	// entry.
+	AcceptStep(ctx context.Context, a Attempt, step int64, at time.Time, refusal audit.Entry) error
 	// AcceptSignInStep checks the time step of a sign-in on the active factor
 	// s.TOTPID of s.PersonID at the time s.At. It returns, in this order:
 	//
@@ -788,9 +794,9 @@ type TOTPStore interface {
 	//  4. ErrUsed for a step that is not higher than the stored step.
 	//
 	// It returns ErrInvalid, before these checks, for a person ID or a factor
-	// ID that is not valid. For each of these refusals it appends refusal, in
-	// a committed
-	// transaction, as the record of the denial, and changes nothing else.
+	// ID that is not valid. For ErrInvalid and for each of the refusals 1 to
+	// 4 it appends refusal, in a committed transaction, as the record of the
+	// denial, and changes nothing else.
 	// For a higher step, it sets the last step to s.Step and the sign-in
 	// failure count to 0. It touches no step-up counter: it takes no attempt,
 	// and it does not change the failures, the lock or the disable. Of two

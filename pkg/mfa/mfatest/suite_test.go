@@ -1,6 +1,7 @@
 package mfatest_test
 
 import (
+	"errors"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/mfa/mfatest"
@@ -115,8 +116,15 @@ func TestCasesHaveTeeth(t *testing.T) {
 		t.Run(b.name, func(t *testing.T) {
 			t.Parallel()
 
-			if err := mfatest.CheckCase(newFakeStore(b.f), b.caseOf); err == nil {
+			err := mfatest.CheckCase(newFakeStore(b.f), b.caseOf)
+			if err == nil {
 				t.Fatalf("the case %q passes against a store that breaks its rule", b.caseOf)
+			}
+
+			// Any other error (an unknown case name, a store that fails to
+			// start) says nothing about the teeth of the case.
+			if !errors.Is(err, mfatest.ErrCaseFailed) {
+				t.Fatalf("the case %q: got %v, want %v", b.caseOf, err, mfatest.ErrCaseFailed)
 			}
 		})
 	}

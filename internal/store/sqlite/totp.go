@@ -469,38 +469,34 @@ func setAttemptLock(ctx context.Context, q *db.Queries, f stepup.TOTP, o *lockOr
 }
 
 // AcceptStep implements stepup.TOTPStore. A step that is not higher consumes
-// the reservation and commits that, and then returns stepup.ErrUsed.
-func (s *Store) AcceptStep(ctx context.Context, a stepup.Attempt, step int64, at time.Time) error {
+// the reservation and commits that, and then returns stepup.ErrUsed. Each
+// refusal of stepup.ErrNotFound, stepup.ErrExpired and stepup.ErrUsed commits
+// the refusal entry, and then returns the refusal. stepup.ErrDisabled appends
+// no entry.
+func (s *Store) AcceptStep(ctx context.Context, a stepup.Attempt, step int64, at time.Time, refusal audit.Entry) error {
+	// Defense in depth: the refusal entry is appended inside the transaction,
+	// so it is checked here, before any write, and it does not rely on the
+	// append to refuse it.
+	if err := validServerEntry(refusal); err != nil {
+		return err
+	}
+
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	notHigher := false
+	var refusedErr error
 
 	err := s.inTx(ctx, func(q *db.Queries) error {
-		if err := checkReservation(ctx, q, a, at); err != nil {
+		err := acceptStepInTx(ctx, q, a, step, at)
+		if !refusedStep(err) {
 			return err
 		}
 
-		n, err := q.ConsumeTOTPAttempt(ctx, db.ConsumeTOTPAttemptParams{
-			AtMs: sql.NullInt64{Int64: codec.Millis(at), Valid: true},
-			ID:   a.ID,
-		})
-		if err != nil {
-			return fmt.Errorf("consume the reservation: %w", err)
-		}
+		refusedErr = err
 
-		if n == 0 {
-			return stepup.ErrUsed
+		if _, appendErr := appendAuditEntry(ctx, q, refusal); appendErr != nil {
+			return fmt.Errorf("append the refusal entry: %w", appendErr)
 		}
-
-		n, err = q.AcceptTOTPStep(ctx, db.AcceptTOTPStepParams{
-			Step: step, ID: a.TOTPID, PersonID: a.PersonID, AttemptID: a.ID, DisableLimit: stepup.TOTPDisableLimit,
-		})
-		if err != nil {
-			return fmt.Errorf("accept the step: %w", err)
-		}
-
-		notHigher = n == 0
 
 		return nil
 	})
@@ -508,7 +504,45 @@ func (s *Store) AcceptStep(ctx context.Context, a stepup.Attempt, step int64, at
 		return err
 	}
 
-	if notHigher {
+	return refusedErr
+}
+
+// refusedStep reports whether err is a refusal of AcceptStep that the store
+// records with a refusal entry. stepup.ErrDisabled is not one of them. Each
+// other error rolls the transaction back.
+func refusedStep(err error) bool {
+	return errors.Is(err, stepup.ErrNotFound) || errors.Is(err, stepup.ErrExpired) ||
+		errors.Is(err, stepup.ErrUsed)
+}
+
+// acceptStepInTx checks and consumes the reservation a and accepts the step.
+// A step that is not higher keeps the consumed reservation and returns
+// stepup.ErrUsed, so the caller must commit for it.
+func acceptStepInTx(ctx context.Context, q *db.Queries, a stepup.Attempt, step int64, at time.Time) error {
+	if err := checkReservation(ctx, q, a, at); err != nil {
+		return err
+	}
+
+	n, err := q.ConsumeTOTPAttempt(ctx, db.ConsumeTOTPAttemptParams{
+		AtMs: sql.NullInt64{Int64: codec.Millis(at), Valid: true},
+		ID:   a.ID,
+	})
+	if err != nil {
+		return fmt.Errorf("consume the reservation: %w", err)
+	}
+
+	if n == 0 {
+		return stepup.ErrUsed
+	}
+
+	n, err = q.AcceptTOTPStep(ctx, db.AcceptTOTPStepParams{
+		Step: step, ID: a.TOTPID, PersonID: a.PersonID, AttemptID: a.ID, DisableLimit: stepup.TOTPDisableLimit,
+	})
+	if err != nil {
+		return fmt.Errorf("accept the step: %w", err)
+	}
+
+	if n == 0 {
 		return stepup.ErrUsed
 	}
 

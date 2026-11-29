@@ -19,7 +19,34 @@ const (
 	// ActionEndedTOTPLocks is the action of the entry for the live locks of a
 	// TOTP factor that the restored data does not hold.
 	ActionEndedTOTPLocks = "restore:end-totp-locks"
+	// ActionCarriedTOTPDisable is the action of the entry for a restored TOTP
+	// factor that the restore changes from enabled to disabled, because the
+	// live factor of the same person is disabled.
+	ActionCarriedTOTPDisable = "restore:carry-totp-disable"
 )
+
+// CarriedTOTPDisable is one restored TOTP factor that the swap changed from
+// enabled to disabled: the live factor of the same person is disabled, and the
+// restore never enables a factor again.
+type CarriedTOTPDisable struct {
+	// FactorID is the ID of the restored factor.
+	FactorID string
+}
+
+// Object returns the object text of the entry of c. It names the factor by its
+// ID, and no person and no secret.
+func (c CarriedTOTPDisable) Object() string {
+	return "restore disabled TOTP factor " + c.FactorID
+}
+
+// Entry returns the audit entry of the swap that carried c, at the time at, in
+// the scope @server. Its reason says why: the live factor of the person is
+// disabled, and the restored data holds the factor enabled.
+func (c CarriedTOTPDisable) Entry(at time.Time) audit.Entry {
+	return restoreEntry(at, ActionCarriedTOTPDisable, c.Object(),
+		"the live factor of this person is disabled and the restored data holds the factor enabled, "+
+			"so the restore keeps the disable")
+}
 
 // EndedTOTPLocks is what a swap ended: the live TOTP factors with a lock that
 // still holds (the step-up lock, the sign-in lock or the disable) whose person
