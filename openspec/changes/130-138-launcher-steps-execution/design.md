@@ -11,6 +11,18 @@ The launcher starts untrusted step commands on runner hosts and streams output u
 
 Unexported type checkedCommand with constructor CheckCommand that checks bounds and program form; only the constructor makes a value.
 
+Files of the change (each is named in a task):
+
+- pkg/launcher/run/step.go (existing): CheckCommand, StartStep, streaming and ReportExit.
+- pkg/launcher/run/stepstate.go (NEW): the durable local step state store of decision 2. One file per step holds state starting, running or done, the exit code and the next log sequence number. Only this file reads or writes the state files.
+- pkg/launcher/run/run.go (existing): the NEW `steps` field of the launcher and the NEW Config.StepState field that gives the store its directory. Run opens the store before the first step.
+- cmd/opendustpan/job_steps_validate.go (NEW): the command `opendustpan job steps validate`.
+- cmd/opendustpan/commands.go (existing): one row for the command in commandTable.
+- cmd/opendustpan/main.go (existing): the one place that may exit; it maps the step-invalid refusal of the command to exit code 2.
+- internal/errcode/catalog_launcher.go (NEW): the code launcher.step-invalid and its launcherSpecs.
+- internal/errcode/catalog.go (existing): the line `launcherSpecs,` in the list of specs, in name order.
+- internal/errcode/testdata/catalog/launcher.txt (NEW): the line of launcher.step-invalid.
+
 ## Risks
 
 - Shell injection through step text.
@@ -22,7 +34,7 @@ Unexported type checkedCommand with constructor CheckCommand that checks bounds 
 | --- | --- | --- |
 | boundary check | Allowlist check of program and arguments at intake. | Send a step with zero args and see a refusal. |
 | contain step process | Start with argument list and no shell. | Send semicolon text as one argument and see one argument with no shell run. |
-| authorize at point of use | Check that the handoff token owns the claim at open, stream and exit. | Use a token from another claim and see denial with runner.retired. |
+| authorize at point of use | Check that the handoff token owns the claim at open, stream and exit. | Use a token from another claim and see denial with claim-lost and status 409. |
 | fail closed | Deny on unknown program form or check error and write an audit entry with claim and step. | Send a program that is neither bare nor clean absolute path and see denial plus audit entry. |
 
 ## Diagrams
@@ -75,7 +87,7 @@ B-->C
 | Runner host boundary | E | Evil step text runs a shell command on the runner host. | boundary check | Allowlist check: 1 to 256 args, 131072 bytes max, no NUL, bare name or clean absolute path. | Send a step with zero args and expect refusal with launcher.step-invalid. |
 | Runner host boundary | E | Evil step text runs a shell command on the runner host. | encode or contain | Start with argument list and no shell; bare name sh is allowed and `a; rm` stays one argument. | Send semicolon text as one argument and see one argument with no shell run. |
 | Runner host boundary | E | Evil step text runs a shell command on the runner host. | limit | Cap each chunk at 65536 bytes and each step at 100 chunks per second. | Send a 65537 byte chunk and see refusal with runner.limit. |
-| Runner host boundary | E | Evil step text runs a shell command on the runner host. | authorize at point of use | Check handoff token owns the claim at open, stream, and exit. | Use a token from another claim and see denial with runner.retired. |
+| Runner host boundary | E | Evil step text runs a shell command on the runner host. | authorize at point of use | Check handoff token owns the claim at open, stream, and exit. | Use a token from another claim and see denial with claim-lost and status 409. |
 | Runner host boundary | E | Evil step text runs a shell command on the runner host. | fail closed | Deny on unknown program form or check error and write audit entry with claim and step. | Send a program that is neither bare nor clean absolute path and see denial plus audit entry. |
 
 ## Contracts
