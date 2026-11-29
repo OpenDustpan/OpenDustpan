@@ -1,7 +1,7 @@
 # launcher-steps Specification
 
 ## Purpose
-TBD - created by archiving change 130-138-launcher-steps-execution. Update Purpose after archive.
+This capability covers how the launcher starts a checked step. The launcher starts the program with its argument list and no shell, keeps a local state file for each step, sends the log in order and reports one exit, also after a restart. It does not cover how a runner starts the launcher.
 
 ## Requirements
 
