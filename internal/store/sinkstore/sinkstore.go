@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"slices"
 
-	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 )
 
@@ -18,11 +17,13 @@ import (
 // The adapters do not serve such a row.
 var ErrCorrupt = errors.New("stored sink is not valid")
 
-// Row is a sink row as the database holds it. Namespace is the name of the
-// namespace.
+// Row is a sink row as the database holds it. Scope is the namespace ID or
+// audit.ServerScope; ScopeName is the display name that the store read from
+// the namespace row, and empty when that row is gone.
 type Row struct {
 	ID        string
-	Namespace string
+	Scope     string
+	ScopeName string
 	Kind      string
 	Name      string
 	Platform  string
@@ -37,7 +38,7 @@ type Row struct {
 func Sink(r Row, refs []string) (notify.Sink, error) {
 	s := notify.Sink{
 		ID:         r.ID,
-		Scope:      namespace.Name(r.Namespace),
+		Scope:      notify.StoredScope(r.Scope, r.ScopeName),
 		Kind:       notify.SinkKind(r.Kind),
 		Name:       r.Name,
 		Platform:   r.Platform,
@@ -122,13 +123,13 @@ func CheckStaged(sinks []Row, secrets []Secret, held map[string]bool) error {
 	byID := make(map[string]Row, len(sinks))
 	refs := make(map[string][]string, len(sinks))
 
-	for _, r := range sinks {
-		byID[r.ID] = r
+	for i := range sinks {
+		byID[sinks[i].ID] = sinks[i]
 	}
 
 	for _, sec := range secrets {
 		owner, ok := byID[sec.SinkID]
-		if !ok || owner.Namespace != sec.Namespace {
+		if !ok || owner.ScopeName != sec.Namespace {
 			return fmt.Errorf("%w: secret %q names no sink of its namespace", ErrCorrupt, sec.Ref)
 		}
 
@@ -139,9 +140,9 @@ func CheckStaged(sinks []Row, secrets []Secret, held map[string]bool) error {
 		refs[sec.SinkID] = append(refs[sec.SinkID], sec.Ref)
 	}
 
-	for _, r := range sinks {
-		if _, err := Sink(r, refs[r.ID]); err != nil {
-			return fmt.Errorf("staged sink %q: %w", r.ID, err)
+	for i := range sinks {
+		if _, err := Sink(sinks[i], refs[sinks[i].ID]); err != nil {
+			return fmt.Errorf("staged sink %q: %w", sinks[i].ID, err)
 		}
 	}
 
@@ -161,7 +162,7 @@ func CheckWrite(prev *Row, s notify.Sink) (notify.Sink, error) {
 	stored := s
 
 	if prev != nil {
-		if prev.Namespace != s.Scope.String() {
+		if prev.Scope != s.Scope.ID().String() {
 			return notify.Sink{}, fmt.Errorf("put sink %s: %w", s.ID, notify.ErrNotFound)
 		}
 

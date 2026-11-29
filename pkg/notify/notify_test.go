@@ -21,7 +21,7 @@ func sample() notify.Notification {
 	return notify.Notification{
 		ID:       "ntf-1",
 		Type:     notify.JobFailed,
-		Scope:    "shop",
+		Scope:    notify.NewNamespaceScope("ns-shop", "shop"),
 		Object:   "opentofu:shop/network",
 		ObjectID: "u-1",
 		Subject:  "alice",
@@ -191,7 +191,8 @@ func TestSinkValidate(t *testing.T) {
 
 	webhook := func(target string, refs ...string) notify.Sink {
 		return notify.Sink{
-			ID: "snk-1", Scope: "shop", Kind: notify.SinkWebhook, Name: "Ops", Platform: "", Target: target,
+			ID: "snk-1", Scope: notify.NewNamespaceScope("ns-shop", "shop"), Kind: notify.SinkWebhook, Name: "Ops",
+			Platform: "", Target: target,
 			SecretRefs: refs, CreatedBy: "alice", Version: 0,
 		}
 	}
@@ -360,10 +361,85 @@ func (r reader) CanRead(_ context.Context, id string, _ notify.Notification) (bo
 	return r[id], nil
 }
 
+// TestRouteComparesTheScopeID is the removal test of the scope-ID check of
+// Route: a subscription of another namespace that has the same name never
+// receives the notification. Remove the check `!s.Scope.SameID(n.Scope)` in
+// Route and this test fails on the subscription of the remade namespace:
+// "Route = [sub-1], want []".
+func TestRouteComparesTheScopeID(t *testing.T) {
+	t.Parallel()
+
+	n := sample()
+	oldScope, newScope := notify.NewNamespaceScope("ns-shop-1", "shop"), notify.NewNamespaceScope("ns-shop-2", "shop")
+	n.Scope = oldScope
+
+	sub := notify.Subscription{
+		ID: "sub-1", Scope: newScope, Sink: "snk-1", State: notify.SubscriptionStateActive,
+		Reason: "", CreatedBy: "alice", Version: 1,
+		Filter: notify.Filter{Types: []string{"job.*"}, Objects: nil, MinSeverity: 0},
+	}
+
+	got, err := notify.Route(t.Context(), n, []notify.Subscription{sub}, reader{"alice": true})
+	if err != nil {
+		t.Fatalf("Route = %v, want nil", err)
+	}
+
+	if len(got) != 0 {
+		t.Fatalf("Route = %v, want no subscription of the other ID", got)
+	}
+}
+
+// TestRouteScopeMismatchDenialEntry is the denial-entry test of the scope-ID
+// check of Route: the refusal of a subscription of the same name and another
+// ID writes one denial entry, with the creator as the actor and the reason.
+// Remove the check `!s.Scope.SameID(n.Scope)` in Route and this test fails:
+// "denial entries = 0, want 1".
+func TestRouteScopeMismatchDenialEntry(t *testing.T) {
+	t.Parallel()
+
+	n := sample()
+	n.Scope = notify.NewNamespaceScope("ns-shop-1", "shop")
+	sub := notify.Subscription{
+		ID: "sub-1", Scope: notify.NewNamespaceScope("ns-shop-2", "shop"), Sink: "snk-1",
+		State: notify.SubscriptionStateActive, Reason: "", CreatedBy: "alice", Version: 1,
+		Filter: notify.Filter{Types: []string{"job.*"}, Objects: nil, MinSeverity: 0},
+	}
+
+	var entries []audit.Entry
+
+	write := func(_ context.Context, e audit.Entry) error {
+		entries = append(entries, e)
+
+		return nil
+	}
+
+	got, err := notify.Route(t.Context(), n, []notify.Subscription{sub}, reader{"alice": true}, write)
+	if err != nil {
+		t.Fatalf("Route = %v, want nil", err)
+	}
+
+	if len(got) != 0 {
+		t.Fatalf("Route = %v, want no subscription of the other ID", got)
+	}
+
+	if len(entries) != 1 {
+		t.Fatalf("denial entries = %d, want 1", len(entries))
+	}
+
+	e := entries[0]
+	if e.Subject != "alice" || e.Reason != notify.ReasonScopeMismatch ||
+		e.Kind != audit.KindSecurity || e.Outcome != audit.OutcomeDenied ||
+		e.Namespace != "shop" || e.ObjectID != n.ID {
+		t.Fatalf("denial entry = %+v, want the creator, the reason and the notification", e)
+	}
+}
+
 func TestRoute(t *testing.T) {
 	t.Parallel()
 
-	sub := func(id, creator string, scope namespace.Name, state notify.SubscriptionState, types ...string) notify.Subscription {
+	shopScope, otherScope := notify.NewNamespaceScope("ns-shop", "shop"), notify.NewNamespaceScope("ns-other", "other")
+
+	sub := func(id, creator string, scope notify.Scope, state notify.SubscriptionState, types ...string) notify.Subscription {
 		return notify.Subscription{
 			ID: id, Scope: scope, Sink: "snk-1", State: state, Reason: "", CreatedBy: creator, Version: 1,
 			Filter: notify.Filter{Types: types, Objects: nil, MinSeverity: 0},
@@ -371,11 +447,11 @@ func TestRoute(t *testing.T) {
 	}
 
 	subs := []notify.Subscription{
-		sub("sub-1", "alice", "shop", notify.SubscriptionStateActive, "job.*"),
-		sub("sub-2", "alice", "shop", notify.SubscriptionStateSuspended, "job.*"),
-		sub("sub-3", "alice", "shop", notify.SubscriptionStateActive, "freeze.*"),
-		sub("sub-4", "alice", "other", notify.SubscriptionStateActive),
-		sub("sub-5", "bob", "shop", notify.SubscriptionStateActive, "job.*"),
+		sub("sub-1", "alice", shopScope, notify.SubscriptionStateActive, "job.*"),
+		sub("sub-2", "alice", shopScope, notify.SubscriptionStateSuspended, "job.*"),
+		sub("sub-3", "alice", shopScope, notify.SubscriptionStateActive, "freeze.*"),
+		sub("sub-4", "alice", otherScope, notify.SubscriptionStateActive),
+		sub("sub-5", "bob", shopScope, notify.SubscriptionStateActive, "job.*"),
 	}
 
 	cases := []struct {
@@ -389,7 +465,7 @@ func TestRoute(t *testing.T) {
 		{"a grant hides the unit from bob", reader{"alice": true}, subs, []string{"sub-1"}, nil},
 		{"no creator can read", reader{}, subs, nil, nil},
 		{"the check fails", reader{}, []notify.Subscription{
-			sub("sub-9", "broken", "shop", notify.SubscriptionStateActive),
+			sub("sub-9", "broken", shopScope, notify.SubscriptionStateActive),
 		}, nil, errCheck},
 	}
 
@@ -522,7 +598,7 @@ func TestRedeliverableAt(t *testing.T) {
 	base := notify.Delivery{
 		ID:           "dlv-1",
 		Notification: "ntf-1",
-		Scope:        "acme",
+		Scope:        notify.NewNamespaceScope("ns-acme", "acme"),
 		Subscription: "sub-1",
 		Sink:         "snk-1",
 		Contact:      "",
@@ -576,7 +652,7 @@ func TestRedeliverableAtFailsClosed(t *testing.T) {
 			d := notify.Delivery{
 				ID:           "dlv-1",
 				Notification: "ntf-1",
-				Scope:        "acme",
+				Scope:        notify.NewNamespaceScope("ns-acme", "acme"),
 				Subscription: "sub-1",
 				Sink:         "snk-1",
 				Contact:      "",
@@ -617,7 +693,8 @@ func TestRedeliveriesRemaining(t *testing.T) {
 			t.Parallel()
 
 			d := notify.Delivery{
-				ID: "dlv-1", Notification: "ntf-1", Scope: "acme", Subscription: "sub-1", Sink: "snk-1",
+				ID: "dlv-1", Notification: "ntf-1", Scope: notify.NewNamespaceScope("ns-acme", "acme"),
+				Subscription: "sub-1", Sink: "snk-1",
 				Contact: "", Principal: "alice", State: notify.DeliveryPending, Attempts: 0, CreatedAt: time.Time{},
 				Redeliveries: tc.redeliveries, NextAt: time.Time{}, LastError: "", DeliveredAt: time.Time{},
 				Owner: "", LeaseUntil: time.Time{}, Version: 1,
@@ -633,7 +710,8 @@ func TestDeliveryValidate(t *testing.T) {
 	t.Parallel()
 
 	ok := notify.Delivery{
-		ID: "dlv-1", Notification: "ntf-1", Scope: "acme", Subscription: "sub-1", Sink: "snk-1",
+		ID: "dlv-1", Notification: "ntf-1", Scope: notify.NewNamespaceScope("ns-acme", "acme"),
+		Subscription: "sub-1", Sink: "snk-1",
 		Contact: "", Principal: "alice", State: notify.DeliveryPending, Attempts: 0, NextAt: time.Time{},
 		LastError: "", DeliveredAt: time.Time{}, Owner: "", LeaseUntil: time.Time{}, Version: 1,
 		Redeliveries: 0, CreatedAt: time.UnixMilli(1),
@@ -880,13 +958,16 @@ func TestChatHost(t *testing.T) {
 func TestScopeActions(t *testing.T) {
 	t.Parallel()
 
-	withType := func(typ notify.Type, scope namespace.Name) notify.Notification {
+	shopScope, otherScope, serverScope := notify.NewNamespaceScope("ns-shop", "shop"),
+		notify.NewNamespaceScope("ns-other", "other"), notify.ServerScope()
+
+	withType := func(typ notify.Type, scope notify.Scope) notify.Notification {
 		n := sample()
 		n.Type, n.Scope = typ, scope
 
 		return n
 	}
-	withObject := func(object string, scope namespace.Name) notify.Notification {
+	withObject := func(object string, scope notify.Scope) notify.Notification {
 		n := withType(notify.SubscriptionSuspended, scope)
 		n.Object = object
 
@@ -898,22 +979,23 @@ func TestScopeActions(t *testing.T) {
 		n    notify.Notification
 		want string
 	}{
-		{"a job notification", withType(notify.JobFailed, "shop"), "[namespace:read]"},
-		{"a cost estimate", withType(notify.CostEstimated, "shop"), "[namespace:read namespace:read-cost]"},
-		{"a budget threshold", withType(notify.BudgetThreshold, "shop"), "[namespace:read namespace:read-cost]"},
-		{"a notification of the server", withType(notify.SubscriptionSuspended, "@server"), "[server:observe]"},
+		{"a job notification", withType(notify.JobFailed, shopScope), "[namespace:read]"},
+		{"a cost estimate", withType(notify.CostEstimated, shopScope), "[namespace:read namespace:read-cost]"},
+		{"a budget threshold", withType(notify.BudgetThreshold, shopScope), "[namespace:read namespace:read-cost]"},
+		{"a notification of the server", withType(notify.SubscriptionSuspended, serverScope), "[server:observe]"},
 		{
-			"a notice about the notifications of a namespace", withObject(notify.NotificationsObject("shop"), "shop"),
+			"a notice about the notifications of a namespace",
+			withObject(notify.NotificationsObject(shopScope), shopScope),
 			"[namespace:read namespace:manage-notifications]",
 		},
 		{
 			"a notice about the notifications of the server",
-			withObject(notify.NotificationsObject("@server"), "@server"),
+			withObject(notify.NotificationsObject(serverScope), serverScope),
 			"[server:observe server:manage-notifications]",
 		},
 		{
 			"a notice about the notifications of another namespace",
-			withObject(notify.NotificationsObject("other"), "shop"), "[namespace:read]",
+			withObject(notify.NotificationsObject(otherScope), shopScope), "[namespace:read]",
 		},
 	}
 
@@ -956,7 +1038,7 @@ func TestBeforeAttempt(t *testing.T) {
 		return notify.Delivery{
 			ID:           "dlv-1",
 			Notification: "ntf-1",
-			Scope:        "shop",
+			Scope:        notify.NewNamespaceScope("ns-shop", "shop"),
 			Subscription: "sub-1",
 			Sink:         "snk-1",
 			Contact:      contact,
@@ -985,8 +1067,9 @@ func TestBeforeAttempt(t *testing.T) {
 	// change.
 	sub := func(principal string, change func(s *notify.Subscription)) notify.Subscription {
 		s := notify.Subscription{
-			ID: "sub-1", Scope: "shop", Sink: "snk-1", Filter: notify.Filter{Types: nil, Objects: nil, MinSeverity: 0},
-			State: notify.SubscriptionStateActive, Reason: "", CreatedBy: principal, Version: 3,
+			ID: "sub-1", Scope: notify.NewNamespaceScope("ns-shop", "shop"), Sink: "snk-1",
+			Filter: notify.Filter{Types: nil, Objects: nil, MinSeverity: 0},
+			State:  notify.SubscriptionStateActive, Reason: "", CreatedBy: principal, Version: 3,
 		}
 		if change != nil {
 			change(&s)
@@ -1139,7 +1222,7 @@ func TestValidateSecrets(t *testing.T) {
 
 	s := notify.Sink{
 		ID:         "snk-1",
-		Scope:      "shop",
+		Scope:      notify.NewNamespaceScope("ns-shop", "shop"),
 		Kind:       notify.SinkWebhook,
 		Name:       "Ops",
 		Platform:   "",
@@ -1183,8 +1266,9 @@ func TestSinkChangedNotice(t *testing.T) {
 	t.Parallel()
 
 	sub := notify.Subscription{
-		ID: "sub-1", Scope: "shop", Sink: "snk-1", Filter: notify.Filter{Types: nil, Objects: nil, MinSeverity: 0},
-		State: notify.SubscriptionStateActive, Reason: "", CreatedBy: "alice", Version: 3,
+		ID: "sub-1", Scope: notify.NewNamespaceScope("ns-shop", "shop"), Sink: "snk-1",
+		Filter: notify.Filter{Types: nil, Objects: nil, MinSeverity: 0},
+		State:  notify.SubscriptionStateActive, Reason: "", CreatedBy: "alice", Version: 3,
 	}
 	e := audit.Entry{
 		At: time.Date(2026, 10, 20, 10, 0, 0, 0, time.UTC), Namespace: "shop", Subject: "bob", IDPSubject: "",
@@ -1222,7 +1306,7 @@ func TestSinkChangedNotice(t *testing.T) {
 func checkNoticeKeys(t *testing.T, sub notify.Subscription, e audit.Entry, n notify.Notification) {
 	t.Helper()
 
-	if n.Object != notify.NotificationsObject("shop") ||
+	if n.Object != notify.NotificationsObject(notify.NewNamespaceScope("ns-shop", "shop")) ||
 		!slices.Contains(notify.ScopeActions(n), "namespace:manage-notifications") {
 		t.Fatalf("SinkChangedNotice object = %s, want the notifications of shop, which only a manager reads", n.Object)
 	}
@@ -1303,7 +1387,8 @@ func TestWebhookHost(t *testing.T) {
 // allowlist of a write.
 func legacySink(kind notify.SinkKind, target string) notify.Sink {
 	s := notify.Sink{
-		ID: "snk-1", Scope: "acme", Kind: kind, Name: "Ops", Platform: "", Target: target,
+		ID: "snk-1", Scope: notify.NewNamespaceScope("ns-acme", "acme"), Kind: kind, Name: "Ops", Platform: "",
+		Target:     target,
 		SecretRefs: []string{"itm-1"}, CreatedBy: "ana", Version: 1,
 	}
 	if kind == notify.SinkChat {

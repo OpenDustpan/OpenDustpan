@@ -11,7 +11,8 @@ import (
 
 func goodNotification() notifystore.NotificationRow {
 	return notifystore.NotificationRow{
-		Scope: "shop", Sequence: 1, ID: "ntf-1", Type: string(notify.JobFailed), Object: "opentofu:shop/network",
+		Scope: "shop", ScopeName: "shop", Sequence: 1, ID: "ntf-1", Type: string(notify.JobFailed),
+		Object:   "opentofu:shop/network",
 		ObjectID: "u-1", Subject: "alice", Agent: "", Severity: int64(notify.SeverityWarning), Summary: "Failed.",
 		Links:      `[{"title":"Run","url":"https://console.example.com/run","kind":"console"}]`,
 		Attributes: `{"job":"job-1"}`, Recipients: `[{"admins":true}]`, DedupeKey: "job-1/failed",
@@ -72,16 +73,17 @@ func TestStoredRowsAreUntrusted(t *testing.T) {
 
 	subs := []notifystore.SubscriptionRow{
 		{
-			ID: "sub-1", Scope: "shop", SinkID: "snk-1", Types: `["nope.*"]`, Objects: `[]`, MinSeverity: 0,
-			State: "active", Reason: "", CreatedBy: "alice", Version: 1,
+			ID: "sub-1", Scope: "shop", ScopeName: "shop", SinkID: "snk-1", Types: `["nope.*"]`, Objects: `[]`,
+			MinSeverity: 0,
+			State:       "active", Reason: "", CreatedBy: "alice", Version: 1,
 		},
 		{
-			ID: "sub-1", Scope: "shop", SinkID: "snk-1", Types: `[]`, Objects: `[]`, MinSeverity: 0,
-			State: "active", Reason: "", CreatedBy: "alice", Version: 0,
+			ID: "sub-1", Scope: "shop", ScopeName: "shop", SinkID: "snk-1", Types: `[]`, Objects: `[]`,
+			MinSeverity: 0, State: "active", Reason: "", CreatedBy: "alice", Version: 0,
 		},
 		{
-			ID: "sub-1", Scope: "shop", SinkID: "snk-1", Types: `[]`, Objects: `[]`, MinSeverity: 0,
-			State: "weird", Reason: "", CreatedBy: "alice", Version: 1,
+			ID: "sub-1", Scope: "shop", ScopeName: "shop", SinkID: "snk-1", Types: `[]`, Objects: `[]`,
+			MinSeverity: 0, State: "weird", Reason: "", CreatedBy: "alice", Version: 1,
 		},
 	}
 
@@ -94,6 +96,7 @@ func TestStoredRowsAreUntrusted(t *testing.T) {
 	d := notifystore.DeliveryRow{
 		ID:             "dlv-1",
 		Scope:          "shop",
+		ScopeName:      "shop",
 		NotificationID: "ntf-1",
 		SubscriptionID: "sub-1",
 		SinkID:         "snk-1",
@@ -132,7 +135,8 @@ func TestDeliveryStoppedWithNoTimeIsCorrupt(t *testing.T) {
 			t.Parallel()
 
 			d := notifystore.DeliveryRow{
-				ID: "dlv-1", Scope: "shop", NotificationID: "ntf-1", SubscriptionID: "sub-1", SinkID: "snk-1",
+				ID: "dlv-1", Scope: "shop", ScopeName: "shop", NotificationID: "ntf-1", SubscriptionID: "sub-1",
+				SinkID:  "snk-1",
 				Contact: "", Principal: "alice", State: string(state), Attempts: 1, CreatedAtMs: 1, Redeliveries: 0,
 				NextAtMs: 1, LastError: "", DeliveredAtMs: 0, Owner: "", LeaseUntilMs: 0, Version: 1,
 			}

@@ -116,7 +116,7 @@ func notification() notify.Notification {
 	return notify.Notification{
 		ID:       "ntf-1",
 		Type:     notify.JobFailed,
-		Scope:    "shop",
+		Scope:    notify.NewNamespaceScope("ns-shop", "shop"),
 		Object:   "opentofu:shop/network",
 		ObjectID: "u-1",
 		Subject:  "alice",
@@ -138,8 +138,9 @@ func message() notify.Message {
 	return notify.Message{
 		Notification: notification(),
 		Sink: notify.Sink{
-			ID: "snk-1", Scope: "shop", Kind: notify.SinkChat, Name: "Ops", Platform: "slack",
-			Target: "hooks.slack.com", SecretRefs: []string{"itm-1"}, CreatedBy: "alice", Version: 1,
+			ID: "snk-1", Scope: notify.NewNamespaceScope("ns-shop", "shop"), Kind: notify.SinkChat, Name: "Ops",
+			Platform: "slack",
+			Target:   "hooks.slack.com", SecretRefs: []string{"itm-1"}, CreatedBy: "alice", Version: 1,
 		},
 		Secrets: nil,
 		To:      hookURL,
@@ -674,7 +675,8 @@ func TestServes(t *testing.T) {
 		{notify.SinkWebhook, "slack", false},
 	} {
 		sink := notify.Sink{
-			ID: "snk-1", Scope: "shop", Kind: tt.kind, Name: "Ops", Platform: tt.platform, Target: "hooks.slack.com",
+			ID: "snk-1", Scope: notify.NewNamespaceScope("ns-shop", "shop"), Kind: tt.kind, Name: "Ops",
+			Platform: tt.platform, Target: "hooks.slack.com",
 			SecretRefs: nil, CreatedBy: "alice", Version: 1,
 		}
 

@@ -22,10 +22,11 @@ type subscriptionPort = notify.Subscriptions
 // fakeSubs holds one subscription in the namespace acme.
 type fakeSubs struct{ subscriptionPort }
 
-func (fakeSubs) Subscriptions(context.Context, namespace.Name) ([]notify.Subscription, error) {
+func (fakeSubs) Subscriptions(context.Context, notify.Scope) ([]notify.Subscription, error) {
 	return []notify.Subscription{{
-		ID: "sub-1", Scope: "acme", Sink: "snk-1", Filter: notify.Filter{Types: nil, Objects: nil, MinSeverity: 0},
-		State: notify.SubscriptionStateActive, Reason: "", CreatedBy: "alice", Version: 1,
+		ID: "sub-1", Scope: notify.NewNamespaceScope("ns-acme", "acme"), Sink: "snk-1",
+		Filter: notify.Filter{Types: nil, Objects: nil, MinSeverity: 0},
+		State:  notify.SubscriptionStateActive, Reason: "", CreatedBy: "alice", Version: 1,
 	}}, nil
 }
 
@@ -42,7 +43,7 @@ type fakeDeliveries struct {
 }
 
 func (f fakeDeliveries) History(
-	_ context.Context, _ namespace.Name, _ string, after *notify.DeliveryCursor, limit int,
+	_ context.Context, _ notify.Scope, _ string, after *notify.DeliveryCursor, limit int,
 ) ([]notify.Delivery, error) {
 	out := make([]notify.Delivery, 0, len(f.rows))
 	for i := range f.rows {
@@ -73,7 +74,7 @@ func afterCursor(d notify.Delivery, c notify.DeliveryCursor) bool {
 // CountBefore counts the rows of the fake at or before the cursor, capped at
 // maxCount, as the port says.
 func (f fakeDeliveries) CountBefore(
-	_ context.Context, _ namespace.Name, _ string, after *notify.DeliveryCursor, maxCount int,
+	_ context.Context, _ notify.Scope, _ string, after *notify.DeliveryCursor, maxCount int,
 ) (int, error) {
 	if f.countErr != nil {
 		return 0, f.countErr
@@ -105,7 +106,7 @@ func historyRows(next time.Time, first, count int) []notify.Delivery {
 		out = append(out, notify.Delivery{
 			ID:           fmt.Sprintf("dlv-%04d", first+i),
 			Notification: "ntf-1",
-			Scope:        "acme",
+			Scope:        notify.NewNamespaceScope("ns-acme", "acme"),
 			Subscription: "sub-1",
 			Sink:         "snk-1",
 			Contact:      "",
@@ -128,7 +129,7 @@ func historyRows(next time.Time, first, count int) []notify.Delivery {
 func emptyNamespace() namespace.Namespace {
 	return namespace.Namespace{
 		CreatedAt:           time.Time{},
-		ID:                  "",
+		ID:                  "ns-acme",
 		Name:                "acme",
 		PrimaryInstallation: "",
 		Overrides:           namespace.Overrides{Forced: false, Unlocked: false},

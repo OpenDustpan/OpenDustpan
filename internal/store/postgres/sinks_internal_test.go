@@ -35,7 +35,7 @@ func seedSink(t *testing.T, s *Store) {
 	t.Helper()
 
 	ns := namespace.Namespace{
-		ID:                  namespace.NewID(),
+		ID:                  "ns-acme",
 		CreatedAt:           time.UnixMilli(1_700_000_000_000).UTC(),
 		Name:                "acme",
 		PrimaryInstallation: "eu-west",
@@ -48,7 +48,7 @@ func seedSink(t *testing.T, s *Store) {
 
 	sink := notify.Sink{
 		ID:         "snk-aaaaaaaa",
-		Scope:      "acme",
+		Scope:      notify.NewNamespaceScope(ns.ID, ns.Name),
 		Kind:       notify.SinkChat,
 		Name:       "Ops",
 		Platform:   "slack",
@@ -151,7 +151,7 @@ func checkTamperedSink(t *testing.T, tc sinkTampering) {
 
 	s.logger = slog.New(slog.NewTextHandler(&logs, nil))
 
-	got, err := s.NotificationSinks().Sinks(t.Context(), "acme")
+	got, err := s.NotificationSinks().Sinks(t.Context(), notify.NewNamespaceScope("ns-acme", "acme"))
 	if err != nil || len(got) != 0 {
 		t.Fatalf("Sinks of a bad row = %+v, %v; want none", got, err)
 	}
@@ -222,7 +222,7 @@ func checkServedAndNotWritten(t *testing.T, s *Store) {
 
 	s.logger = slog.New(slog.NewTextHandler(&logs, nil))
 
-	got, err := s.NotificationSinks().Sinks(t.Context(), "acme")
+	got, err := s.NotificationSinks().Sinks(t.Context(), notify.NewNamespaceScope("ns-acme", "acme"))
 	if err != nil || len(got) != 1 || !got[0].HostNeedsUpdate() {
 		t.Fatalf("Sinks = %+v, %v; want the sink, flagged for a new host", got, err)
 	}
@@ -297,12 +297,13 @@ func TestSinkSecretIsSealedInTheDatabase(t *testing.T) {
 	}
 
 	// The sealed value opens for its own sink and for no other.
-	sinks, err := s.NotificationSinks().Sinks(t.Context(), "acme")
+	sinks, err := s.NotificationSinks().Sinks(t.Context(), notify.NewNamespaceScope("ns-acme", "acme"))
 	if err != nil || len(sinks) != 1 {
 		t.Fatalf("Sinks = %+v, %v; want one", sinks, err)
 	}
 
-	sealed, err := s.NotificationSinks().SinkSecrets(t.Context(), "acme", sinks[0].ID)
+	sealed, err := s.NotificationSinks().SinkSecrets(t.Context(), notify.NewNamespaceScope("ns-acme", "acme"),
+		sinks[0].ID)
 	if err != nil {
 		t.Fatalf("SinkSecrets: %v", err)
 	}

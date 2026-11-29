@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"time"
 
-	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 )
 
@@ -37,6 +36,7 @@ type recipient struct {
 // Attributes and Recipients are JSON text.
 type NotificationRow struct {
 	Scope      string
+	ScopeName  string
 	Sequence   int64
 	ID         string
 	Type       string
@@ -86,7 +86,8 @@ func EncodeNotification(n notify.Notification, seq int64) (NotificationRow, erro
 	}
 
 	return NotificationRow{
-		Scope: n.Scope.String(), Sequence: seq, ID: n.ID, Type: string(n.Type), Object: n.Object,
+		Scope: n.Scope.ID().String(), ScopeName: n.Scope.Name().String(),
+		Sequence: seq, ID: n.ID, Type: string(n.Type), Object: n.Object,
 		ObjectID: n.ObjectID, Subject: n.Subject, Agent: n.Agent, Severity: int64(n.Severity), Summary: n.Summary,
 		Links: string(l), Attributes: string(a), Recipients: string(r), DedupeKey: n.DedupeKey,
 		AtMs: n.At.UnixMilli(),
@@ -113,8 +114,9 @@ func Notification(r NotificationRow) (notify.Notification, error) {
 	}
 
 	n := notify.Notification{
-		ID: r.ID, Type: notify.Type(r.Type), Scope: namespace.Name(r.Scope), Object: r.Object, ObjectID: r.ObjectID,
-		Subject: r.Subject, Agent: r.Agent, Severity: notify.Severity(r.Severity), Summary: r.Summary,
+		ID: r.ID, Type: notify.Type(r.Type), Scope: notify.StoredScope(r.Scope, r.ScopeName), Object: r.Object,
+		ObjectID: r.ObjectID,
+		Subject:  r.Subject, Agent: r.Agent, Severity: notify.Severity(r.Severity), Summary: r.Summary,
 		Links: nil, Attributes: attrs, Recipients: nil, DedupeKey: r.DedupeKey,
 		At: time.UnixMilli(r.AtMs).UTC(), Sequence: r.Sequence,
 	}
@@ -143,6 +145,7 @@ func Notification(r NotificationRow) (notify.Notification, error) {
 type SubscriptionRow struct {
 	ID          string
 	Scope       string
+	ScopeName   string
 	SinkID      string
 	Types       string
 	Objects     string
@@ -207,7 +210,7 @@ func Subscription(r SubscriptionRow) (notify.Subscription, error) {
 	}
 
 	s := notify.Subscription{
-		ID: r.ID, Scope: namespace.Name(r.Scope), Sink: r.SinkID,
+		ID: r.ID, Scope: notify.StoredScope(r.Scope, r.ScopeName), Sink: r.SinkID,
 		Filter: notify.Filter{Types: types, Objects: objects, MinSeverity: notify.Severity(r.MinSeverity)},
 		State:  notify.SubscriptionState(r.State), Reason: r.Reason, CreatedBy: r.CreatedBy, Version: r.Version,
 	}
@@ -228,6 +231,7 @@ func Subscription(r SubscriptionRow) (notify.Subscription, error) {
 type DeliveryRow struct {
 	ID             string
 	Scope          string
+	ScopeName      string
 	NotificationID string
 	SubscriptionID string
 	SinkID         string
@@ -269,7 +273,7 @@ func Delivery(r DeliveryRow) (notify.Delivery, error) {
 	d := notify.Delivery{
 		ID:           r.ID,
 		Notification: r.NotificationID,
-		Scope:        namespace.Name(r.Scope),
+		Scope:        notify.StoredScope(r.Scope, r.ScopeName),
 		Subscription: r.SubscriptionID,
 		Sink:         r.SinkID,
 		Contact:      r.Contact,
@@ -313,13 +317,13 @@ var (
 	_ StagedRow = (*DeliveryRow)(nil)
 )
 
-// Dest implements StagedRow for the columns scope, sequence, id, type, object,
-// object_id, subject, agent, severity, summary, links, attributes, recipients,
-// dedupe_key and at_ms.
+// Dest implements StagedRow for the columns scope, scope_name, sequence, id,
+// type, object, object_id, subject, agent, severity, summary, links,
+// attributes, recipients, dedupe_key and at_ms.
 func (r *NotificationRow) Dest() []any {
 	return []any{
-		&r.Scope, &r.Sequence, &r.ID, &r.Type, &r.Object, &r.ObjectID, &r.Subject, &r.Agent, &r.Severity,
-		&r.Summary, &r.Links, &r.Attributes, &r.Recipients, &r.DedupeKey, &r.AtMs,
+		&r.Scope, &r.ScopeName, &r.Sequence, &r.ID, &r.Type, &r.Object, &r.ObjectID, &r.Subject, &r.Agent,
+		&r.Severity, &r.Summary, &r.Links, &r.Attributes, &r.Recipients, &r.DedupeKey, &r.AtMs,
 	}
 }
 
@@ -330,12 +334,12 @@ func (r *NotificationRow) Check() (string, error) {
 	return r.ID, err
 }
 
-// Dest implements StagedRow for the columns id, scope, sink_id, types, objects,
-// min_severity, state, reason, created_by and version.
+// Dest implements StagedRow for the columns id, scope, scope_name, sink_id,
+// types, objects, min_severity, state, reason, created_by and version.
 func (r *SubscriptionRow) Dest() []any {
 	return []any{
-		&r.ID, &r.Scope, &r.SinkID, &r.Types, &r.Objects, &r.MinSeverity, &r.State, &r.Reason, &r.CreatedBy,
-		&r.Version,
+		&r.ID, &r.Scope, &r.ScopeName, &r.SinkID, &r.Types, &r.Objects, &r.MinSeverity, &r.State, &r.Reason,
+		&r.CreatedBy, &r.Version,
 	}
 }
 
@@ -346,15 +350,15 @@ func (r *SubscriptionRow) Check() (string, error) {
 	return r.ID, err
 }
 
-// Dest implements StagedRow for the columns id, scope, notification_id,
-// subscription_id, sink_id, contact, principal, state, attempts, created_at_ms,
-// redeliveries, next_at_ms, last_error, delivered_at_ms, owner, lease_until_ms
-// and version.
+// Dest implements StagedRow for the columns id, scope, scope_name,
+// notification_id, subscription_id, sink_id, contact, principal, state,
+// attempts, created_at_ms, redeliveries, next_at_ms, last_error,
+// delivered_at_ms, owner, lease_until_ms and version.
 func (r *DeliveryRow) Dest() []any {
 	return []any{
-		&r.ID, &r.Scope, &r.NotificationID, &r.SubscriptionID, &r.SinkID, &r.Contact, &r.Principal, &r.State,
-		&r.Attempts, &r.CreatedAtMs, &r.Redeliveries, &r.NextAtMs, &r.LastError, &r.DeliveredAtMs, &r.Owner,
-		&r.LeaseUntilMs, &r.Version,
+		&r.ID, &r.Scope, &r.ScopeName, &r.NotificationID, &r.SubscriptionID, &r.SinkID, &r.Contact, &r.Principal,
+		&r.State, &r.Attempts, &r.CreatedAtMs, &r.Redeliveries, &r.NextAtMs, &r.LastError, &r.DeliveredAtMs,
+		&r.Owner, &r.LeaseUntilMs, &r.Version,
 	}
 }
 

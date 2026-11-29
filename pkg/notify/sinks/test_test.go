@@ -73,7 +73,7 @@ func checkTestMessage(t *testing.T, m notify.Message, created sinks.Created) {
 	}
 
 	n := m.Notification
-	if n.Type != notify.SinkTest || n.Scope != shop || n.ObjectID != created.Sink.ID ||
+	if n.Type != notify.SinkTest || !n.Scope.SameID(scopeOfShop()) || n.ObjectID != created.Sink.ID ||
 		n.Severity != notify.SeverityInfo ||
 		!strings.Contains(n.Summary, "test") ||
 		n.Validate() != nil {
@@ -372,7 +372,7 @@ func TestTestFailsClosedWithoutAUsableURL(t *testing.T) {
 				t.Helper()
 
 				items := slices.Clone(f.store.secrets[s.ID])
-				items[0] = notify.StoredSecret(s.Scope, s.ID, s.SecretRefs[0], nil)
+				items[0] = notify.StoredSecret(s.Scope.Name(), s.ID, s.SecretRefs[0], nil)
 
 				return items
 			},
@@ -381,7 +381,7 @@ func TestTestFailsClosedWithoutAUsableURL(t *testing.T) {
 			t.Helper()
 
 			items := slices.Clone(f.store.secrets[s.ID])
-			items[0] = notify.StoredSecret(s.Scope, s.ID, s.SecretRefs[0], bytes.Repeat([]byte{9}, 64))
+			items[0] = notify.StoredSecret(s.Scope.Name(), s.ID, s.SecretRefs[0], bytes.Repeat([]byte{9}, 64))
 
 			return items
 		}},

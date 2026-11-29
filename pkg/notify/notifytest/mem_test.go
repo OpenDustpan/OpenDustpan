@@ -27,7 +27,7 @@ func TestMemConformance(t *testing.T) {
 		db := &memStore{
 			Domain:        opsmem.New(),
 			notifications: nil,
-			sequences:     map[namespace.Name]int64{},
+			sequences:     map[namespace.ID]int64{},
 			cursors:       map[cursorKey]int64{},
 			sinks:         map[string]notify.Sink{},
 			subs:          map[string]notify.Subscription{},
@@ -49,7 +49,7 @@ func TestMemSinkConformance(t *testing.T) {
 		db := &memStore{
 			Domain:        opsmem.New(),
 			notifications: nil,
-			sequences:     map[namespace.Name]int64{},
+			sequences:     map[namespace.ID]int64{},
 			cursors:       map[cursorKey]int64{},
 			sinks:         map[string]notify.Sink{},
 			subs:          map[string]notify.Subscription{},
@@ -64,7 +64,7 @@ func TestMemSinkConformance(t *testing.T) {
 
 type cursorKey struct {
 	name  string
-	scope namespace.Name
+	scope namespace.ID
 }
 
 // secretKey names a secret item of a sink: its scope and its ref.
@@ -85,7 +85,7 @@ type memStore struct {
 	*opsmem.Domain
 
 	notifications []notify.Notification
-	sequences     map[namespace.Name]int64
+	sequences     map[namespace.ID]int64
 	cursors       map[cursorKey]int64
 	sinks         map[string]notify.Sink
 	subs          map[string]notify.Subscription
@@ -117,17 +117,23 @@ func scopedID(err error, label string) error {
 	return err
 }
 
+// scopeOf returns a scope function for a row in scope that is known before
+// the write, for example the row of a create.
+func scopeOf(scope notify.Scope) func() (namespace.Name, error) {
+	return func() (namespace.Name, error) { return scope.Name(), nil }
+}
+
 // common returns a scope function for rows that all have one scope, and
 // ErrInvalid for rows of two scopes.
-func common(scopes []namespace.Name) func() (namespace.Name, error) {
+func common(scopes []notify.Scope) func() (namespace.Name, error) {
 	return func() (namespace.Name, error) {
 		for _, s := range scopes {
-			if s != scopes[0] {
+			if !s.SameID(scopes[0]) {
 				return "", fmt.Errorf("%w: rows of two scopes", notify.ErrInvalid)
 			}
 		}
 
-		return scopes[0], nil
+		return scopes[0].Name(), nil
 	}
 }
 
@@ -136,7 +142,7 @@ func (m *memStore) Append(_ context.Context, fence namespace.Fence, ns []notify.
 		return nil
 	}
 
-	scopes := make([]namespace.Name, 0, len(ns))
+	scopes := make([]notify.Scope, 0, len(ns))
 
 	for i := range ns {
 		if err := ns[i].Validate(); err != nil {
@@ -149,29 +155,30 @@ func (m *memStore) Append(_ context.Context, fence namespace.Fence, ns []notify.
 	return scoped(m.Write(fence, common(scopes), nil, func() error { return m.appendLocked(ns) }), notify.ErrInvalid)
 }
 
-func (m *memStore) Scopes(_ context.Context, name string) ([]namespace.Name, error) {
-	var out []namespace.Name
+func (m *memStore) Scopes(_ context.Context, name string) ([]notify.Scope, error) {
+	var out []notify.Scope
 
 	m.Read(func() {
 		for i := range m.notifications {
 			n := m.notifications[i]
-			if n.Sequence > m.cursors[cursorKey{name, n.Scope}] && !slices.Contains(out, n.Scope) {
+			if n.Sequence > m.cursors[cursorKey{name, n.Scope.ID()}] &&
+				!slices.ContainsFunc(out, func(s notify.Scope) bool { return s.SameID(n.Scope) }) {
 				out = append(out, n.Scope)
 			}
 		}
 	})
 
-	slices.Sort(out)
+	slices.SortFunc(out, func(a, b notify.Scope) int { return strings.Compare(a.ID().String(), b.ID().String()) })
 
 	return out, nil
 }
 
-func (m *memStore) After(_ context.Context, scope namespace.Name, seq int64, limit int) ([]notify.Notification, error) {
+func (m *memStore) After(_ context.Context, scope notify.Scope, seq int64, limit int) ([]notify.Notification, error) {
 	var out []notify.Notification
 
 	m.Read(func() {
 		for i := range m.notifications {
-			if n := m.notifications[i]; n.Scope == scope && n.Sequence > seq && len(out) < limit {
+			if n := m.notifications[i]; n.Scope.SameID(scope) && n.Sequence > seq && len(out) < limit {
 				out = append(out, n)
 			}
 		}
@@ -180,17 +187,17 @@ func (m *memStore) After(_ context.Context, scope namespace.Name, seq int64, lim
 	return out, nil
 }
 
-func (m *memStore) Cursor(_ context.Context, name string, scope namespace.Name) (int64, error) {
+func (m *memStore) Cursor(_ context.Context, name string, scope notify.Scope) (int64, error) {
 	var c int64
 
-	m.Read(func() { c = m.cursors[cursorKey{name, scope}] })
+	m.Read(func() { c = m.cursors[cursorKey{name, scope.ID()}] })
 
 	return c, nil
 }
 
 func (m *memStore) MoveCursor(_ context.Context, fence namespace.Fence, mv notify.CursorMove) error {
-	return scoped(m.Write(fence, opsmem.Scope(mv.Scope), nil, func() error {
-		k := cursorKey{mv.Name, mv.Scope}
+	return scoped(m.Write(fence, scopeOf(mv.Scope), nil, func() error {
+		k := cursorKey{mv.Name, mv.Scope.ID()}
 		if m.cursors[k] != mv.From {
 			return fmt.Errorf("move cursor %s: %w", mv.Name, notify.ErrConflict)
 		}
@@ -216,7 +223,7 @@ func (m *memStore) PutSink(
 		return err
 	}
 
-	return scoped(m.writeEntry(fence, opsmem.Scope(s.Scope), e, func() error {
+	return scoped(m.writeEntry(fence, scopeOf(s.Scope), e, func() error {
 		old, ok := m.sinks[s.ID]
 		if err := checkSinkWrite(old, ok, s); err != nil {
 			return err
@@ -244,7 +251,7 @@ func (m *memStore) PutSink(
 // the zero sink when ok is false.
 func checkSinkWrite(old notify.Sink, ok bool, s notify.Sink) error {
 	switch {
-	case ok && old.Scope != s.Scope:
+	case ok && !old.Scope.SameID(s.Scope):
 		return fmt.Errorf("put sink %s: %w", s.ID, notify.ErrNotFound)
 	case old.Version != s.Version:
 		return fmt.Errorf("put sink %s: %w", s.ID, notify.ErrConflict)
@@ -255,7 +262,7 @@ func checkSinkWrite(old notify.Sink, ok bool, s notify.Sink) error {
 	}
 }
 
-func (m *memStore) SinkSecrets(_ context.Context, scope namespace.Name, id string) ([]notify.SealedSecret, error) {
+func (m *memStore) SinkSecrets(_ context.Context, scope notify.Scope, id string) ([]notify.SealedSecret, error) {
 	var (
 		out   []notify.SealedSecret
 		found bool
@@ -263,14 +270,15 @@ func (m *memStore) SinkSecrets(_ context.Context, scope namespace.Name, id strin
 
 	m.Read(func() {
 		s, ok := m.sinks[id]
-		if !ok || s.Scope != scope {
+		if !ok || !s.Scope.SameID(scope) {
 			return
 		}
 
 		found = true
 
 		for _, ref := range s.SecretRefs {
-			out = append(out, notify.StoredSecret(scope, id, ref, m.secrets[secretKey{scope, ref}].ciphertext))
+			out = append(out, notify.StoredSecret(scope.Name(), id, ref,
+				m.secrets[secretKey{scope.Name(), ref}].ciphertext))
 		}
 	})
 
@@ -290,7 +298,9 @@ func (m *memStore) DeleteSink(_ context.Context, id string, fence namespace.Fenc
 		}
 
 		scope := m.sinks[id].Scope
-		maps.DeleteFunc(m.secrets, func(k secretKey, v storedSecret) bool { return k.scope == scope && v.sink == id })
+		maps.DeleteFunc(m.secrets, func(k secretKey, v storedSecret) bool {
+			return k.scope == scope.Name() && v.sink == id
+		})
 		delete(m.sinks, id)
 
 		return nil
@@ -307,12 +317,12 @@ func (m *memStore) RecordSinkTest(_ context.Context, id string, fence namespace.
 	}), "sink "+id)
 }
 
-func (m *memStore) Sinks(_ context.Context, scope namespace.Name) ([]notify.Sink, error) {
+func (m *memStore) Sinks(_ context.Context, scope notify.Scope) ([]notify.Sink, error) {
 	var out []notify.Sink
 
 	m.Read(func() {
 		for _, id := range slices.Sorted(maps.Keys(m.sinks)) {
-			if s := m.sinks[id]; s.Scope == scope {
+			if s := m.sinks[id]; s.Scope.SameID(scope) {
 				out = append(out, s)
 			}
 		}
@@ -334,13 +344,13 @@ func (m *memStore) PutSubscription(
 		return err
 	}
 
-	return scoped(m.writeEntry(fence, opsmem.Scope(s.Scope), e, func() error {
-		if sk, ok := m.sinks[s.Sink]; !ok || sk.Scope != s.Scope {
+	return scoped(m.writeEntry(fence, scopeOf(s.Scope), e, func() error {
+		if sk, ok := m.sinks[s.Sink]; !ok || !sk.Scope.SameID(s.Scope) {
 			return fmt.Errorf("put subscription %s: sink %s: %w", s.ID, s.Sink, notify.ErrNotFound)
 		}
 
 		old, ok := m.subs[s.ID]
-		if ok && old.Scope != s.Scope {
+		if ok && !old.Scope.SameID(s.Scope) {
 			return fmt.Errorf("put subscription %s: %w", s.ID, notify.ErrNotFound)
 		}
 
@@ -362,7 +372,7 @@ func (m *memStore) DeleteSubscription(_ context.Context, id string, fence namesp
 			return "", fmt.Errorf("subscription %s: %w", id, notify.ErrNotFound)
 		}
 
-		return s.Scope, nil
+		return s.Scope.Name(), nil
 	}
 
 	return scopedID(m.writeEntry(fence, scope, e, func() error {
@@ -375,12 +385,12 @@ func (m *memStore) DeleteSubscription(_ context.Context, id string, fence namesp
 	}), "subscription "+id)
 }
 
-func (m *memStore) Subscriptions(_ context.Context, scope namespace.Name) ([]notify.Subscription, error) {
+func (m *memStore) Subscriptions(_ context.Context, scope notify.Scope) ([]notify.Subscription, error) {
 	var out []notify.Subscription
 
 	m.Read(func() {
 		for _, id := range slices.Sorted(maps.Keys(m.subs)) {
-			if s := m.subs[id]; s.Scope == scope {
+			if s := m.subs[id]; s.Scope.SameID(scope) {
 				out = append(out, s)
 			}
 		}
@@ -394,7 +404,7 @@ func (m *memStore) Enqueue(_ context.Context, fence namespace.Fence, ds []notify
 		return nil
 	}
 
-	scopes := make([]namespace.Name, 0, len(ds))
+	scopes := make([]notify.Scope, 0, len(ds))
 
 	for i := range ds {
 		if err := newDelivery(ds[i]); err != nil {
@@ -445,18 +455,19 @@ func claimable(d notify.Delivery, now time.Time) bool {
 	return d.State == notify.DeliveryPending && !d.NextAt.After(now) && !d.LeaseUntil.After(now)
 }
 
-func (m *memStore) DueScopes(_ context.Context, now time.Time) ([]namespace.Name, error) {
-	var out []namespace.Name
+func (m *memStore) DueScopes(_ context.Context, now time.Time) ([]notify.Scope, error) {
+	var out []notify.Scope
 
 	m.Read(func() {
 		for id := range m.deliveries {
-			if d := m.deliveries[id]; claimable(d, now) && !slices.Contains(out, d.Scope) {
+			if d := m.deliveries[id]; claimable(d, now) &&
+				!slices.ContainsFunc(out, func(s notify.Scope) bool { return s.SameID(d.Scope) }) {
 				out = append(out, d.Scope)
 			}
 		}
 	})
 
-	slices.Sort(out)
+	slices.SortFunc(out, func(a, b notify.Scope) int { return strings.Compare(a.ID().String(), b.ID().String()) })
 
 	return out, nil
 }
@@ -468,9 +479,9 @@ func (m *memStore) Claim(_ context.Context, fence namespace.Fence, req notify.Cl
 
 	var out []notify.Delivery
 
-	err := m.Write(fence, opsmem.Scope(req.Scope), nil, func() error {
+	err := m.Write(fence, scopeOf(req.Scope), nil, func() error {
 		for id := range m.deliveries {
-			if d := m.deliveries[id]; d.Scope == req.Scope && claimable(d, req.Now) {
+			if d := m.deliveries[id]; d.Scope.SameID(req.Scope) && claimable(d, req.Now) {
 				out = append(out, d)
 			}
 		}
@@ -517,7 +528,7 @@ func (m *memStore) Record(_ context.Context, fence namespace.Fence, a notify.Att
 }
 
 func (m *memStore) History(
-	_ context.Context, scope namespace.Name, id string, after *notify.DeliveryCursor, limit int,
+	_ context.Context, scope notify.Scope, id string, after *notify.DeliveryCursor, limit int,
 ) ([]notify.Delivery, error) {
 	var (
 		out   []notify.Delivery
@@ -525,14 +536,14 @@ func (m *memStore) History(
 	)
 
 	m.Read(func() {
-		if s, ok := m.subs[id]; ok && s.Scope != scope {
+		if s, ok := m.subs[id]; ok && !s.Scope.SameID(scope) {
 			other = true
 
 			return
 		}
 
 		for did := range m.deliveries {
-			if d := m.deliveries[did]; d.Subscription == id && d.Scope == scope {
+			if d := m.deliveries[did]; d.Subscription == id && d.Scope.SameID(scope) {
 				out = append(out, d)
 			}
 		}
@@ -564,7 +575,7 @@ func afterCursor(d notify.Delivery, c notify.DeliveryCursor) bool {
 }
 
 func (m *memStore) CountBefore(
-	_ context.Context, scope namespace.Name, id string, after *notify.DeliveryCursor, maxCount int,
+	_ context.Context, scope notify.Scope, id string, after *notify.DeliveryCursor, maxCount int,
 ) (int, error) {
 	var (
 		count int
@@ -572,7 +583,7 @@ func (m *memStore) CountBefore(
 	)
 
 	m.Read(func() {
-		if s, ok := m.subs[id]; ok && s.Scope != scope {
+		if s, ok := m.subs[id]; ok && !s.Scope.SameID(scope) {
 			other = true
 
 			return
@@ -583,7 +594,7 @@ func (m *memStore) CountBefore(
 		}
 
 		for did := range m.deliveries {
-			if d := m.deliveries[did]; d.Subscription == id && d.Scope == scope && !afterCursor(d, *after) {
+			if d := m.deliveries[did]; d.Subscription == id && d.Scope.SameID(scope) && !afterCursor(d, *after) {
 				count++
 			}
 		}
@@ -657,7 +668,7 @@ func (m *memStore) planAppend(ns []notify.Notification) ([]notify.Notification, 
 	for i := range ns {
 		n := ns[i]
 		if slices.ContainsFunc(slices.Concat(m.notifications, add), func(o notify.Notification) bool {
-			return o.Scope == n.Scope && o.DedupeKey == n.DedupeKey
+			return o.Scope.SameID(n.Scope) && o.DedupeKey == n.DedupeKey
 		}) {
 			continue
 		}
@@ -679,8 +690,8 @@ func (m *memStore) planAppend(ns []notify.Notification) ([]notify.Notification, 
 func (m *memStore) commitAppend(add []notify.Notification) {
 	for i := range add {
 		n := add[i]
-		m.sequences[n.Scope]++
-		n.Sequence = m.sequences[n.Scope]
+		m.sequences[n.Scope.ID()]++
+		n.Sequence = m.sequences[n.Scope.ID()]
 		m.notifications = append(m.notifications, n)
 	}
 }
@@ -690,7 +701,7 @@ func (m *memStore) commitAppend(add []notify.Notification) {
 // stored item of the sink s.ID. The caller holds the mutex of the domain.
 func (m *memStore) checkSecrets(s notify.Sink, secrets []notify.SealedSecret) error {
 	for _, sec := range secrets {
-		if m.usedRefs[secretKey{s.Scope, sec.Ref()}] {
+		if m.usedRefs[secretKey{s.Scope.Name(), sec.Ref()}] {
 			return fmt.Errorf("put sink %s: %w: the ref %s exists; store a new value under a new ref",
 				s.ID, notify.ErrInvalid, sec.Ref())
 		}
@@ -698,7 +709,7 @@ func (m *memStore) checkSecrets(s notify.Sink, secrets []notify.SealedSecret) er
 
 	for _, ref := range s.SecretRefs {
 		isNew := slices.ContainsFunc(secrets, func(sec notify.SealedSecret) bool { return sec.Ref() == ref })
-		if stored, ok := m.secrets[secretKey{s.Scope, ref}]; !isNew && (!ok || stored.sink != s.ID) {
+		if stored, ok := m.secrets[secretKey{s.Scope.Name(), ref}]; !isNew && (!ok || stored.sink != s.ID) {
 			return fmt.Errorf("put sink %s: %w: the ref %s names no secret of the sink", s.ID, notify.ErrInvalid, ref)
 		}
 	}
@@ -711,11 +722,11 @@ func (m *memStore) checkSecrets(s notify.Sink, secrets []notify.SealedSecret) er
 // of the domain.
 func (m *memStore) storeSecrets(s notify.Sink, secrets []notify.SealedSecret) {
 	maps.DeleteFunc(m.secrets, func(k secretKey, v storedSecret) bool {
-		return k.scope == s.Scope && v.sink == s.ID && !slices.Contains(s.SecretRefs, k.ref)
+		return k.scope == s.Scope.Name() && v.sink == s.ID && !slices.Contains(s.SecretRefs, k.ref)
 	})
 
 	for _, sec := range secrets {
-		k := secretKey{s.Scope, sec.Ref()}
+		k := secretKey{s.Scope.Name(), sec.Ref()}
 		m.secrets[k] = storedSecret{sink: s.ID, ciphertext: sec.Ciphertext()}
 		m.usedRefs[k] = true
 	}
@@ -729,7 +740,7 @@ func (m *memStore) sinkScope(id string) func() (namespace.Name, error) {
 			return "", fmt.Errorf("sink %s: %w", id, notify.ErrNotFound)
 		}
 
-		return s.Scope, nil
+		return s.Scope.Name(), nil
 	}
 }
 
@@ -741,7 +752,7 @@ func (m *memStore) deliveryScope(id string) func() (namespace.Name, error) {
 			return "", fmt.Errorf("delivery %s: %w", id, notify.ErrNotFound)
 		}
 
-		return d.Scope, nil
+		return d.Scope.Name(), nil
 	}
 }
 
@@ -781,7 +792,7 @@ func (m *memStore) check(d notify.Delivery, add map[string]notify.Delivery) (boo
 	}
 
 	same := func(o notify.Delivery) bool {
-		return o.Scope == d.Scope && o.Notification == d.Notification && o.Subscription == d.Subscription &&
+		return o.Scope.SameID(d.Scope) && o.Notification == d.Notification && o.Subscription == d.Subscription &&
 			o.Contact == d.Contact
 	}
 
@@ -794,7 +805,7 @@ func (m *memStore) check(d notify.Delivery, add map[string]notify.Delivery) (boo
 	_, added := add[d.ID]
 
 	switch {
-	case stored && old.Scope != d.Scope:
+	case stored && !old.Scope.SameID(d.Scope):
 		return false, fmt.Errorf("enqueue %s: %w", d.ID, notify.ErrNotFound)
 	case stored || added:
 		return false, fmt.Errorf("enqueue %s: %w: the ID exists", d.ID, notify.ErrInvalid)
@@ -856,7 +867,7 @@ func (m *memStore) suspendSubscriptionsOf(id string, version int64, e audit.Entr
 func (m *memStore) skipPending(sub notify.Subscription, at time.Time) {
 	for did := range m.deliveries {
 		d := m.deliveries[did]
-		if d.Subscription != sub.ID || d.Scope != sub.Scope || d.State != notify.DeliveryPending {
+		if d.Subscription != sub.ID || !d.Scope.SameID(sub.Scope) || d.State != notify.DeliveryPending {
 			continue
 		}
 
@@ -870,16 +881,16 @@ func (m *memStore) skipPending(sub notify.Subscription, at time.Time) {
 // subscription or a notification of another scope. A row that the store does
 // not hold is allowed.
 func (m *memStore) checkReferences(d notify.Delivery) error {
-	if s, ok := m.sinks[d.Sink]; ok && s.Scope != d.Scope {
+	if s, ok := m.sinks[d.Sink]; ok && !s.Scope.SameID(d.Scope) {
 		return fmt.Errorf("enqueue %s: sink %s: %w", d.ID, d.Sink, notify.ErrNotFound)
 	}
 
-	if s, ok := m.subs[d.Subscription]; ok && s.Scope != d.Scope {
+	if s, ok := m.subs[d.Subscription]; ok && !s.Scope.SameID(d.Scope) {
 		return fmt.Errorf("enqueue %s: subscription %s: %w", d.ID, d.Subscription, notify.ErrNotFound)
 	}
 
 	for i := range m.notifications {
-		if n := m.notifications[i]; n.ID == d.Notification && n.Scope != d.Scope {
+		if n := m.notifications[i]; n.ID == d.Notification && !n.Scope.SameID(d.Scope) {
 			return fmt.Errorf("enqueue %s: notification %s: %w", d.ID, d.Notification, notify.ErrNotFound)
 		}
 	}

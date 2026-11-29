@@ -14,13 +14,17 @@ import (
 // backup that name no namespace of the backup and are not the server scope.
 const stagedScopeQuery = `SELECT DISTINCT t.scope FROM (
     SELECT scope FROM notification_sinks
-    UNION SELECT scope FROM notification_sink_secrets
-    UNION SELECT scope FROM notification_sink_refs
     UNION SELECT scope FROM notifications
     UNION SELECT scope FROM notification_sequences
     UNION SELECT scope FROM notification_cursors
     UNION SELECT scope FROM notification_subscriptions
     UNION SELECT scope FROM notification_deliveries
+) AS t
+WHERE t.scope <> '@server' AND NOT EXISTS (SELECT 1 FROM namespaces AS n WHERE n.id = t.scope)
+UNION ALL
+SELECT DISTINCT t.scope FROM (
+    SELECT scope FROM notification_sink_secrets
+    UNION SELECT scope FROM notification_sink_refs
 ) AS t
 WHERE t.scope <> '@server' AND NOT EXISTS (SELECT 1 FROM namespaces AS n WHERE n.name = t.scope)
 LIMIT 1`
@@ -46,7 +50,8 @@ LIMIT 1`
 const (
 	stagedItemSinkQuery = `SELECT s.ref FROM notification_sink_secrets AS s
 LEFT JOIN notification_sinks AS k ON k.id = s.sink_id
-WHERE k.id IS NULL OR k.scope <> s.scope
+LEFT JOIN namespaces AS n ON n.id = k.scope
+WHERE k.id IS NULL OR (k.scope <> s.scope AND COALESCE(n.name, '') <> s.scope)
 LIMIT 1`
 	stagedSubscriptionSinkQuery = `SELECT s.id FROM notification_subscriptions AS s
 LEFT JOIN notification_sinks AS k ON k.id = s.sink_id
@@ -119,7 +124,10 @@ func checkStagedNotificationRows(ctx context.Context, conn *sql.DB) error {
 		ctx,
 		conn,
 		"notification",
-		"SELECT scope, sequence, id, type, object, object_id, subject, agent, severity, summary, links, attributes, recipients, dedupe_key, at_ms FROM notifications",
+		`SELECT n.scope, COALESCE(ns.name, ''), n.sequence, n.id, n.type, n.object, n.object_id, n.subject,
+       n.agent, n.severity, n.summary, n.links, n.attributes, n.recipients, n.dedupe_key, n.at_ms
+FROM notifications AS n
+LEFT JOIN namespaces AS ns ON ns.id = n.scope`,
 	)
 }
 
@@ -128,7 +136,10 @@ func checkStagedSubscriptionRows(ctx context.Context, conn *sql.DB) error {
 		ctx,
 		conn,
 		"subscription",
-		"SELECT id, scope, sink_id, types, objects, min_severity, state, reason, created_by, version FROM notification_subscriptions",
+		`SELECT s.id, s.scope, COALESCE(n.name, ''), s.sink_id, s.types, s.objects, s.min_severity, s.state,
+       s.reason, s.created_by, s.version
+FROM notification_subscriptions AS s
+LEFT JOIN namespaces AS n ON n.id = s.scope`,
 	)
 }
 
@@ -137,7 +148,11 @@ func checkStagedDeliveryRows(ctx context.Context, conn *sql.DB) error {
 		ctx,
 		conn,
 		"delivery",
-		"SELECT id, scope, notification_id, subscription_id, sink_id, contact, principal, state, attempts, created_at_ms, redeliveries, next_at_ms, last_error, delivered_at_ms, owner, lease_until_ms, version FROM notification_deliveries",
+		`SELECT d.id, d.scope, COALESCE(n.name, ''), d.notification_id, d.subscription_id, d.sink_id, d.contact,
+       d.principal, d.state, d.attempts, d.created_at_ms, d.redeliveries, d.next_at_ms, d.last_error,
+       d.delivered_at_ms, d.owner, d.lease_until_ms, d.version
+FROM notification_deliveries AS d
+LEFT JOIN namespaces AS n ON n.id = d.scope`,
 	)
 }
 

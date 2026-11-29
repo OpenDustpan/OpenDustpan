@@ -49,7 +49,7 @@ func LegacyKeyItems(ctx context.Context, scope namespace.Name) []notify.SealedSe
 // keys only: the shape before the URL became the first secret item.
 func legacySink(scope namespace.Name) notify.Sink {
 	return notify.Sink{
-		ID: LegacyWebhookID, Scope: scope, Kind: notify.SinkWebhook, Name: "Old hook", Platform: "",
+		ID: LegacyWebhookID, Scope: scopeFor(scope), Kind: notify.SinkWebhook, Name: "Old hook", Platform: "",
 		Target: LegacyHost, SecretRefs: LegacyKeyRefs(), CreatedBy: "alice", Version: 1,
 	}
 }
@@ -68,7 +68,7 @@ func legacySink(scope namespace.Name) notify.Sink {
 func CheckMigratedWebhook(t *testing.T, sinks notify.SinkStore, fence namespace.Fence) {
 	t.Helper()
 
-	got, err := sinks.Sinks(t.Context(), shop)
+	got, err := sinks.Sinks(t.Context(), scopeOfShop())
 	if err != nil || len(got) != 1 {
 		t.Fatalf("Sinks after the migration = %+v (%v), want the legacy webhook sink", got, err)
 	}
@@ -79,7 +79,7 @@ func CheckMigratedWebhook(t *testing.T, sinks notify.SinkStore, fence namespace.
 		t.Fatalf("sink after the migration = %+v, want the host as target, a placeholder and the two key refs", s)
 	}
 
-	sealed, err := sinks.SinkSecrets(t.Context(), shop, s.ID)
+	sealed, err := sinks.SinkSecrets(t.Context(), scopeOfShop(), s.ID)
 	if err != nil || len(sealed) != 3 {
 		t.Fatalf("SinkSecrets after the migration = %d items (%v), want 3", len(sealed), err)
 	}
@@ -106,7 +106,7 @@ func replaceLegacyURL(t *testing.T, sinks notify.SinkStore, fence namespace.Fenc
 		t.Fatalf("PutSink of a new URL on the migrated sink: %v", err)
 	}
 
-	stored, err := sinks.SinkSecrets(t.Context(), shop, s.ID)
+	stored, err := sinks.SinkSecrets(t.Context(), scopeOfShop(), s.ID)
 	if err != nil || len(stored) != 3 || stored[0].Ref() != "itm-legacy-url2" {
 		t.Fatalf("SinkSecrets after the replace = %d items (%v), want the new URL item first", len(stored), err)
 	}
@@ -164,7 +164,7 @@ func testSinksWebhookURL(t *testing.T, h SinkHarness) {
 		t.Fatalf("PutSink with a new URL: %v", err)
 	}
 
-	stored, err := h.Sinks.SinkSecrets(t.Context(), shop, s.ID)
+	stored, err := h.Sinks.SinkSecrets(t.Context(), scopeFor(shop), s.ID)
 	if err != nil || len(stored) != 2 {
 		t.Fatalf("SinkSecrets after the replace = %d items (%v), want 2", len(stored), err)
 	}
@@ -178,7 +178,7 @@ func testSinksWebhookURL(t *testing.T, h SinkHarness) {
 		t.Fatalf("DeleteSink: %v", err)
 	}
 
-	if _, err = h.Sinks.SinkSecrets(t.Context(), shop, s.ID); !errors.Is(err, notify.ErrNotFound) {
+	if _, err = h.Sinks.SinkSecrets(t.Context(), scopeFor(shop), s.ID); !errors.Is(err, notify.ErrNotFound) {
 		t.Fatalf("SinkSecrets after the delete: err = %v, want ErrNotFound", err)
 	}
 }
@@ -193,7 +193,7 @@ func readBackWebhook(t *testing.T, h SinkHarness, s notify.Sink, url string) []n
 		t.Fatalf("Sinks = %+v, want the host as the target", got)
 	}
 
-	stored, err := h.Sinks.SinkSecrets(t.Context(), shop, s.ID)
+	stored, err := h.Sinks.SinkSecrets(t.Context(), scopeFor(shop), s.ID)
 	if err != nil || len(stored) != 2 {
 		t.Fatalf("SinkSecrets = %d items (%v), want the URL and the key", len(stored), err)
 	}
@@ -232,8 +232,8 @@ func checkFailsClosed(t *testing.T, s notify.Sink, stored []notify.SealedSecret)
 	t.Helper()
 
 	wrongHost := sealed(t.Context(), s, s.SecretRefs[0], "https://other.example.com/x")
-	empty := notify.StoredSecret(s.Scope, s.ID, s.SecretRefs[0], []byte{0})
-	garbled := notify.StoredSecret(s.Scope, s.ID, s.SecretRefs[0], bytes.Repeat([]byte{7}, 64))
+	empty := notify.StoredSecret(s.Scope.Name(), s.ID, s.SecretRefs[0], []byte{0})
+	garbled := notify.StoredSecret(s.Scope.Name(), s.ID, s.SecretRefs[0], bytes.Repeat([]byte{7}, 64))
 
 	cases := []struct {
 		name   string

@@ -27,6 +27,9 @@ const (
 	canary = "CANARY-TOKEN-4711"
 )
 
+// scopeOfShop returns the scope of shop, as fakeNamespaces answers it.
+func scopeOfShop() notify.Scope { return notify.NewNamespaceScope("ns-1", shop) }
+
 // fakeStore is a SinkStore in memory. It keeps what the service passes and
 // checks nothing else: the conformance suite checks the stores.
 type fakeStore struct {
@@ -86,11 +89,11 @@ func (f *fakeStore) PutSink(
 	return nil
 }
 
-func (f *fakeStore) SinkSecrets(_ context.Context, scope namespace.Name, id string) ([]notify.SealedSecret, error) {
+func (f *fakeStore) SinkSecrets(_ context.Context, scope notify.Scope, id string) ([]notify.SealedSecret, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	if s, ok := f.sinks[id]; !ok || s.Scope != scope {
+	if s, ok := f.sinks[id]; !ok || !s.Scope.SameID(scope) {
 		return nil, notify.ErrNotFound
 	}
 
@@ -115,14 +118,14 @@ func (f *fakeStore) DeleteSink(_ context.Context, id string, _ namespace.Fence, 
 	return nil
 }
 
-func (f *fakeStore) Sinks(_ context.Context, scope namespace.Name) ([]notify.Sink, error) {
+func (f *fakeStore) Sinks(_ context.Context, scope notify.Scope) ([]notify.Sink, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
 	var out []notify.Sink
 
 	for id := range f.sinks {
-		if f.sinks[id].Scope == scope {
+		if f.sinks[id].Scope.SameID(scope) {
 			out = append(out, f.sinks[id])
 		}
 	}
@@ -369,7 +372,7 @@ func checkCreated(t *testing.T, f fixture, got sinks.Created, want *createCase) 
 
 	s := got.Sink
 	if !strings.HasPrefix(s.ID, notify.SinkIDPrefix) || s.Version != 1 || s.Target != want.wantTarget ||
-		s.CreatedBy != "alice" || s.Scope != shop {
+		s.CreatedBy != "alice" || !s.Scope.SameID(scopeOfShop()) {
 		t.Fatalf("sink = %+v, want an snk- ID, version 1, target %q, creator alice", s, want.wantTarget)
 	}
 
@@ -396,7 +399,7 @@ func checkStoredSecret(t *testing.T, f fixture, got sinks.Created, want *createC
 		items = 2
 	}
 
-	sealed, err := f.store.SinkSecrets(t.Context(), shop, got.Sink.ID)
+	sealed, err := f.store.SinkSecrets(t.Context(), scopeOfShop(), got.Sink.ID)
 	if err != nil || len(sealed) != items {
 		t.Fatalf("stored secrets = %d (%v), want %d", len(sealed), err, items)
 	}
@@ -728,7 +731,7 @@ func checkNewChatURL(newURL string) func(t *testing.T, f fixture, before, after 
 			t.Fatalf("refs = %v, want a new ref: a value never replaces the value of a ref", after.SecretRefs)
 		}
 
-		sealed, err := f.store.SinkSecrets(t.Context(), shop, after.ID)
+		sealed, err := f.store.SinkSecrets(t.Context(), scopeOfShop(), after.ID)
 		if err != nil || len(sealed) != 1 {
 			t.Fatalf("stored secrets = %d (%v), want 1", len(sealed), err)
 		}
@@ -894,7 +897,7 @@ func checkNewWebhookURL(newURL string) func(t *testing.T, f fixture, before, aft
 			t.Fatalf("sink = %+v, want the new host, a new URL ref and the old key ref", after)
 		}
 
-		sealed, err := f.store.SinkSecrets(t.Context(), shop, after.ID)
+		sealed, err := f.store.SinkSecrets(t.Context(), scopeOfShop(), after.ID)
 		if err != nil || len(sealed) != 2 {
 			t.Fatalf("stored secrets = %d (%v), want the new URL and the key", len(sealed), err)
 		}

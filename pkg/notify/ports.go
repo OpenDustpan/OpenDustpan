@@ -45,17 +45,18 @@ type Outbox interface {
 	// and namespace.ErrFenced and namespace.ErrNotFound.
 	Append(ctx context.Context, fence namespace.Fence, ns []Notification) error
 	// Scopes returns the scopes that hold a notification above the cursor
-	// name of that scope, ordered by name.
-	Scopes(ctx context.Context, name string) ([]namespace.Name, error)
-	// After returns at most limit notifications of scope with a sequence
-	// above seq, in order of sequence. A sequence never comes back after a
-	// later one of its scope is visible: an adapter that cannot promise
-	// this for transactions that commit out of order waits for them, as
-	// the audit shipper does.
-	After(ctx context.Context, scope namespace.Name, seq int64, limit int) ([]Notification, error)
+	// name of that scope, ordered by ID. The ID keys the rows; the name is
+	// the label that the read of a row shows.
+	Scopes(ctx context.Context, name string) ([]Scope, error)
+	// After returns at most limit notifications of the scope with a sequence
+	// above seq, in order of sequence. All rows have the ID of scope. A
+	// sequence never comes back after a later one of its scope is visible: an
+	// adapter that cannot promise this for transactions that commit out of
+	// order waits for them, as the audit shipper does.
+	After(ctx context.Context, scope Scope, seq int64, limit int) ([]Notification, error)
 	// Cursor returns the last sequence of scope that the dispatcher name
 	// handled, or 0.
-	Cursor(ctx context.Context, name string, scope namespace.Name) (int64, error)
+	Cursor(ctx context.Context, name string, scope Scope) (int64, error)
 	// MoveCursor moves the cursor m.Name of m.Scope from the sequence
 	// m.From to the sequence m.To. It returns ErrConflict when the cursor
 	// is not at m.From, so two instances never both route one
@@ -68,7 +69,7 @@ type Outbox interface {
 // From to the sequence To.
 type CursorMove struct {
 	Name     string
-	Scope    namespace.Name
+	Scope    Scope
 	From, To int64
 }
 
@@ -112,13 +113,13 @@ type SinkStore interface {
 	// in the order of its SecretRefs, each as PutSink got it. It never
 	// returns a plaintext value. It returns ErrNotFound for an unknown sink
 	// or a sink of another scope.
-	SinkSecrets(ctx context.Context, scope namespace.Name, id string) ([]SealedSecret, error)
+	SinkSecrets(ctx context.Context, scope Scope, id string) ([]SealedSecret, error)
 	// DeleteSink deletes the sink id with its secret values. It returns
 	// ErrNotFound for an unknown sink or a sink of another scope than fence,
 	// namespace.ErrFenced and namespace.ErrNotFound.
 	DeleteSink(ctx context.Context, id string, fence namespace.Fence, e audit.Entry) error
 	// Sinks returns the sinks of scope, ordered by ID.
-	Sinks(ctx context.Context, scope namespace.Name) ([]Sink, error)
+	Sinks(ctx context.Context, scope Scope) ([]Sink, error)
 	// RecordSinkTest appends the audit entry e of a test of the sink id, and
 	// changes nothing else. The service sends the test message first, so e
 	// can hold the outcome. It returns ErrNotFound for an unknown sink or a
@@ -184,13 +185,13 @@ type Subscriptions interface {
 	// memory for that send. Only the dispatcher calls it; the API never
 	// answers a value. It returns ErrNotFound for an unknown sink or a
 	// sink of another scope.
-	SinkSecrets(ctx context.Context, scope namespace.Name, id string) ([]SealedSecret, error)
+	SinkSecrets(ctx context.Context, scope Scope, id string) ([]SealedSecret, error)
 	// DeleteSink deletes the sink id. It returns ErrNotFound for an
 	// unknown sink or a sink of another scope than fence, ErrInUse while a
 	// subscription names it, namespace.ErrFenced and namespace.ErrNotFound.
 	DeleteSink(ctx context.Context, id string, fence namespace.Fence, e audit.Entry) error
 	// Sinks returns the sinks of scope, ordered by ID.
-	Sinks(ctx context.Context, scope namespace.Name) ([]Sink, error)
+	Sinks(ctx context.Context, scope Scope) ([]Sink, error)
 	// PutSubscription creates s, or replaces it when s.Version is the
 	// stored version. It sets CreatedBy to e.Subject, the principal of the
 	// write, on each create and each replace, a resume included, and
@@ -206,7 +207,7 @@ type Subscriptions interface {
 	// namespace.ErrNotFound.
 	DeleteSubscription(ctx context.Context, id string, fence namespace.Fence, e audit.Entry) error
 	// Subscriptions returns the subscriptions of scope, ordered by ID.
-	Subscriptions(ctx context.Context, scope namespace.Name) ([]Subscription, error)
+	Subscriptions(ctx context.Context, scope Scope) ([]Subscription, error)
 }
 
 // DeliveryState is the state of a delivery.
@@ -253,7 +254,7 @@ func ValidDeliveryID(id string) bool {
 type Delivery struct {
 	ID           string
 	Notification string
-	Scope        namespace.Name
+	Scope        Scope
 	Subscription string
 	Sink         string
 	Contact      string
@@ -282,7 +283,7 @@ func (d Delivery) Validate() error {
 	case !ValidDeliveryID(d.ID) || !strings.HasPrefix(d.Notification, IDPrefix):
 		return fmt.Errorf("%w: a delivery ID starts with %q and its notification with %q", ErrInvalid,
 			DeliveryIDPrefix, IDPrefix)
-	case d.Scope == "" || d.Principal == "":
+	case d.Scope.Validate() != nil || d.Principal == "":
 		return fmt.Errorf("%w: a delivery needs a scope and a principal", ErrInvalid)
 	case d.CreatedAt.IsZero():
 		return fmt.Errorf("%w: a delivery needs a creation time", ErrInvalid)
@@ -399,7 +400,7 @@ type Deliveries interface {
 	Enqueue(ctx context.Context, fence namespace.Fence, ds []Delivery) error
 	// DueScopes returns the scopes that hold a delivery that Claim can
 	// take at now, ordered by name.
-	DueScopes(ctx context.Context, now time.Time) ([]namespace.Name, error)
+	DueScopes(ctx context.Context, now time.Time) ([]Scope, error)
 	// Claim takes, in one transaction, at most req.Limit pending
 	// deliveries of req.Scope whose NextAt is at or before req.Now and
 	// that no live claim holds, oldest NextAt first. It sets Owner to
@@ -433,7 +434,7 @@ type Deliveries interface {
 	// It returns ErrNotFound when the subscription id is in
 	// another scope, so a caller with the read action on one scope sees no
 	// delivery of another.
-	History(ctx context.Context, scope namespace.Name, id string, after *DeliveryCursor, limit int) ([]Delivery, error)
+	History(ctx context.Context, scope Scope, id string, after *DeliveryCursor, limit int) ([]Delivery, error)
 	// CountBefore returns how many deliveries of the subscription id in
 	// scope come at or before the cursor in the history order (CreatedAt,
 	// newest first, then ID, greatest first): the deliveries that the
@@ -442,7 +443,7 @@ type Deliveries interface {
 	// whole history. A nil cursor names the start of the history, so the
 	// count is zero. It returns ErrNotFound when the subscription id is in
 	// another scope, as History does.
-	CountBefore(ctx context.Context, scope namespace.Name, id string, after *DeliveryCursor, maxCount int) (int, error)
+	CountBefore(ctx context.Context, scope Scope, id string, after *DeliveryCursor, maxCount int) (int, error)
 	// Redeliver makes the delivery id pending again with no attempts and
 	// no claim, and appends e. Only a stopped delivery (delivered,
 	// abandoned or skipped) can be sent again. now is the time of the
@@ -476,7 +477,7 @@ type DeliveryCursor struct {
 // ClaimRequest asks Claim for the due deliveries of Scope at Now. Lease is
 // the time from the claim to its expiry.
 type ClaimRequest struct {
-	Scope namespace.Name
+	Scope Scope
 	Owner string
 	Now   time.Time
 	Lease time.Duration
@@ -486,7 +487,7 @@ type ClaimRequest struct {
 // Validate returns ErrInvalid for a request with no scope, no owner, or a
 // lease or a limit that is not positive.
 func (r ClaimRequest) Validate() error {
-	if r.Scope == "" || r.Owner == "" || r.Lease <= 0 || r.Limit <= 0 {
+	if r.Scope.Validate() != nil || r.Owner == "" || r.Lease <= 0 || r.Limit <= 0 {
 		return fmt.Errorf("%w: a claim needs a scope, an owner, a positive lease and a positive limit", ErrInvalid)
 	}
 

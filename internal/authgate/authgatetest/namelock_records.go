@@ -10,11 +10,16 @@ import (
 	"opendustpan.org/opendustpan/internal/authgate"
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 )
 
 // otherScope is a scope that the audit log of the server refuses.
 const otherScope = "acme"
+
+// otherNotifications is a notification scope that the outbox of the suite
+// refuses: the ID is not the one of the installation.
+var otherNotifications = notify.NewNamespaceScope(namespace.ID("ns-"+otherScope), namespace.Name(otherScope))
 
 // serverSubject is the subject of the records of the suite.
 const serverSubject = "server"
@@ -36,7 +41,7 @@ func events() *authgate.LockEvents {
 		Ended:  ended,
 		Alert: notify.Notification{
 			ID: ident.NewID(notify.IDPrefix), Type: notify.SignInLocked,
-			Scope: audit.ServerScope, Object: notify.NotificationsObject(audit.ServerScope), ObjectID: "",
+			Scope: notify.ServerScope(), Object: notify.NotificationsObject(notify.ServerScope()), ObjectID: "",
 			Subject: serverSubject, Agent: "", Severity: notify.SeverityWarning, Summary: "", Links: nil,
 			Attributes: nil, Recipients: []notify.Recipient{{Principal: "", Group: "", Admins: true}},
 			DedupeKey: "", At: time.Date(2026, time.October, 13, 12, 0, 0, 0, time.UTC), Sequence: 0,
@@ -121,8 +126,8 @@ func checkLockAlert(t *testing.T, notices []notify.Notification) {
 	}
 
 	n := &notices[0]
-	if n.Type != notify.SignInLocked || n.Scope != audit.ServerScope ||
-		n.Object != notify.NotificationsObject(audit.ServerScope) ||
+	if n.Type != notify.SignInLocked || !n.Scope.SameID(notify.ServerScope()) ||
+		n.Object != notify.NotificationsObject(notify.ServerScope()) ||
 		!slices.Equal(n.Recipients, []notify.Recipient{{Principal: "", Group: "", Admins: true}}) ||
 		n.Attributes["scope"] != authgate.ScopePasswordName || n.Attributes["object"] != recordObject {
 		t.Fatalf("alert = %+v", *n)
@@ -405,7 +410,10 @@ func testAlertAppendFails(t *testing.T, h NameLockHarness) {
 		name   string
 	}{
 		{name: "the alert fails its validation", mutate: func(ev *authgate.LockEvents) { ev.Alert.ID = "bad" }},
-		{name: "the outbox refuses the alert", mutate: func(ev *authgate.LockEvents) { ev.Alert.Scope = otherScope }},
+		{
+			name:   "the outbox refuses the alert",
+			mutate: func(ev *authgate.LockEvents) { ev.Alert.Scope = otherNotifications },
+		},
 	}
 
 	for _, tc := range cases {

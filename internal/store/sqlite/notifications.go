@@ -42,7 +42,7 @@ var (
 // for a fence that belongs to another scope. e is the audit entry that the
 // write appends, or nil.
 type scopedWrite struct {
-	scope    func(ctx context.Context, q *db.Queries) (namespace.Name, error)
+	scope    func(ctx context.Context, q *db.Queries) (notify.Scope, error)
 	mismatch error
 	// label names a stored row for the text of notify.ErrNotFound. A fence of
 	// another scope answers with the same text as an unknown row, so a caller
@@ -51,9 +51,25 @@ type scopedWrite struct {
 	entry *audit.Entry
 }
 
+// scopeName returns the display name of the namespace with the ID id from
+// the namespace row. An unknown row has no name: it is the row of a
+// namespace that is gone, and it reaches no namespace.
+func scopeName(ctx context.Context, q *db.Queries, id string) (namespace.Name, error) {
+	row, err := q.GetNamespaceByID(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+
+	if err != nil {
+		return "", fmt.Errorf("read namespace name: %w", err)
+	}
+
+	return namespace.Name(row.Name), nil
+}
+
 // known returns the scope function of a row whose scope the caller gives.
-func known(scope namespace.Name) func(context.Context, *db.Queries) (namespace.Name, error) {
-	return func(context.Context, *db.Queries) (namespace.Name, error) { return scope, nil }
+func known(scope notify.Scope) func(context.Context, *db.Queries) (notify.Scope, error) {
+	return func(context.Context, *db.Queries) (notify.Scope, error) { return scope, nil }
 }
 
 // inScopedTx runs fn in a write transaction for a row of the scope that w
@@ -67,7 +83,7 @@ func known(scope namespace.Name) func(context.Context, *db.Queries) (namespace.N
 // compares the entry with the fence again. This function stays the one place
 // that compares the fence with the scope of the row, so no write can skip it.
 func (s *Store) inScopedTx(
-	ctx context.Context, fence namespace.Fence, w scopedWrite, fn func(q *db.Queries, scope namespace.Name) error,
+	ctx context.Context, fence namespace.Fence, w scopedWrite, fn func(q *db.Queries, scope notify.Scope) error,
 ) error {
 	if w.entry != nil {
 		if err := w.entry.Validate(); err != nil {
@@ -75,7 +91,7 @@ func (s *Store) inScopedTx(
 		}
 	}
 
-	return s.inTx(ctx, func(q *db.Queries) error {
+	err := s.inTx(ctx, func(q *db.Queries) error {
 		scope, err := w.scope(ctx, q)
 		if err != nil {
 			return err
@@ -85,7 +101,7 @@ func (s *Store) inScopedTx(
 			return checkErr
 		}
 
-		if w.entry != nil && w.entry.Namespace != scope {
+		if w.entry != nil && w.entry.Namespace != scope.Name() {
 			return fmt.Errorf("%w: the audit entry is not in the scope %q", notify.ErrInvalid, scope)
 		}
 
@@ -95,6 +111,54 @@ func (s *Store) inScopedTx(
 
 		return appendScopedEntry(ctx, q, w.entry)
 	})
+
+	return s.recordFenceDenial(ctx, err, w)
+}
+
+// fenceIDMismatchError is the error of a fence whose namespace row has
+// another ID than the scope of the row: the namespace was deleted and made
+// again under the same name, and the fence of the new namespace reaches a row
+// of the old one. It carries the row's scope with the name of the fence for
+// the denial entry.
+type fenceIDMismatchError struct {
+	scope notify.Scope
+	err   error
+}
+
+func (e *fenceIDMismatchError) Error() string { return e.err.Error() }
+func (e *fenceIDMismatchError) Unwrap() error { return e.err }
+
+// recordFenceDenial writes the denial entry of a fence that names another ID
+// than the row's scope, in a transaction of its own after the refused write
+// rolled back. A write with no audit entry has no actor to name, so it
+// records nothing. A failure to record stops the write: a refusal without
+// its record is not allowed.
+func (s *Store) recordFenceDenial(ctx context.Context, err error, w scopedWrite) error {
+	var mismatch *fenceIDMismatchError
+	if err == nil || w.entry == nil || !errors.As(err, &mismatch) {
+		return err
+	}
+
+	entry := notify.Denial{
+		At:       time.Now().UTC(),
+		Scope:    mismatch.scope,
+		Actor:    w.entry.Subject,
+		Action:   w.entry.Action,
+		Object:   w.entry.Object,
+		ObjectID: w.entry.ObjectID,
+		Reason:   notify.ReasonFenceMismatch,
+	}.Entry()
+
+	appendErr := s.inTx(ctx, func(q *db.Queries) error {
+		_, appendErr := appendAuditEntry(ctx, q, entry)
+
+		return appendErr
+	})
+	if appendErr != nil {
+		return fmt.Errorf("%w: write denial entry: %w", err, appendErr)
+	}
+
+	return err
 }
 
 // appendScopedEntry appends e in the transaction of q. A nil entry appends
@@ -115,9 +179,9 @@ func appendScopedEntry(ctx context.Context, q *db.Queries, e *audit.Entry) error
 // namespace.ErrNotFound for an unknown namespace, and namespace.ErrFenced for
 // a stale fence.
 func checkNotifyFence(
-	ctx context.Context, q *db.Queries, fence namespace.Fence, scope namespace.Name, w scopedWrite,
+	ctx context.Context, q *db.Queries, fence namespace.Fence, scope notify.Scope, w scopedWrite,
 ) error {
-	if scope == audit.ServerScope {
+	if scope.IsServer() {
 		if fence.Namespace != "" || fence.FailoverVersion != 0 {
 			return fenceMismatch(w)
 		}
@@ -125,24 +189,52 @@ func checkNotifyFence(
 		return nil
 	}
 
-	if fence.Namespace == "" || fence.Namespace != scope {
+	if fence.Namespace == "" {
 		return fenceMismatch(w)
 	}
 
-	version, err := q.GetFailoverVersion(ctx, fence.Namespace.String())
+	row, err := q.GetNamespace(ctx, fence.Namespace.String())
 	if errors.Is(err, sql.ErrNoRows) {
 		return namespace.ErrNotFound
 	}
 
 	if err != nil {
-		return fmt.Errorf("read failover version: %w", err)
+		return fmt.Errorf("read namespace: %w", err)
 	}
 
-	if version != fence.FailoverVersion {
+	if err := checkFenceID(w, row.ID, fence, scope); err != nil {
+		return err
+	}
+
+	if row.FailoverVersion != fence.FailoverVersion {
 		return namespace.ErrFenced
 	}
 
 	return nil
+}
+
+// checkFenceID compares the ID of the namespace row of the fence with the ID
+// of the scope of the row. A namespace that was deleted and made again has a
+// new ID, so the fence of the new namespace never reaches the rows of the old
+// one. A row whose namespace row is gone has no name; the fence names it, and
+// the denied write records the attempted ID with that name.
+func checkFenceID(w scopedWrite, rowID string, fence namespace.Fence, scope notify.Scope) error {
+	if rowID == scope.ID().String() {
+		if scope.Name() != "" && fence.Namespace != scope.Name() {
+			return fenceMismatch(w)
+		}
+
+		return nil
+	}
+
+	if scope.Name() != "" && scope.Name() != fence.Namespace {
+		return fenceMismatch(w)
+	}
+
+	return &fenceIDMismatchError{
+		scope: notify.StoredScope(scope.ID().String(), fence.Namespace.String()),
+		err:   fenceMismatch(w),
+	}
 }
 
 // fenceMismatch returns the error of a fence that does not belong to the scope
@@ -158,10 +250,10 @@ func fenceMismatch(w scopedWrite) error {
 
 // commonScope returns the scope that all of scopes have, and notify.ErrInvalid
 // when there are two.
-func commonScope(scopes []namespace.Name) (namespace.Name, error) {
+func commonScope(scopes []notify.Scope) (notify.Scope, error) {
 	for _, sc := range scopes {
-		if sc != scopes[0] {
-			return "", fmt.Errorf("%w: rows of two scopes", notify.ErrInvalid)
+		if !sc.SameID(scopes[0]) {
+			return notify.Scope{}, fmt.Errorf("%w: rows of two scopes", notify.ErrInvalid)
 		}
 	}
 
@@ -174,7 +266,7 @@ func (k NotificationStore) Append(ctx context.Context, fence namespace.Fence, ns
 		return nil
 	}
 
-	scopes := make([]namespace.Name, 0, len(ns))
+	scopes := make([]notify.Scope, 0, len(ns))
 
 	for i := range ns {
 		if err := ns[i].Validate(); err != nil {
@@ -196,7 +288,7 @@ func (k NotificationStore) Append(ctx context.Context, fence namespace.Fence, ns
 		ctx,
 		fence,
 		scopedWrite{scope: known(scope), mismatch: notify.ErrInvalid, label: "", entry: nil},
-		func(q *db.Queries, scope namespace.Name) error { return appendNotifications(ctx, q, scope, ns) },
+		func(q *db.Queries, scope notify.Scope) error { return appendNotifications(ctx, q, scope, ns) },
 	)
 }
 
@@ -209,16 +301,16 @@ func (k NotificationStore) Append(ctx context.Context, fence namespace.Fence, ns
 // The row of the sequence counter orders the appends of a scope, and the write
 // transaction holds it until the commit, so a later sequence never becomes
 // visible before an earlier one.
-func appendNotifications(ctx context.Context, q *db.Queries, scope namespace.Name, ns []notify.Notification) error {
+func appendNotifications(ctx context.Context, q *db.Queries, scope notify.Scope, ns []notify.Notification) error {
 	if len(ns) == 0 {
 		return nil
 	}
 
-	if err := q.EnsureNotificationSequence(ctx, scope.String()); err != nil {
+	if err := q.EnsureNotificationSequence(ctx, scope.ID().String()); err != nil {
 		return fmt.Errorf("make notification sequence: %w", err)
 	}
 
-	last, err := q.GetNotificationSequence(ctx, scope.String())
+	last, err := q.GetNotificationSequence(ctx, scope.ID().String())
 	if err != nil {
 		return fmt.Errorf("read notification sequence: %w", err)
 	}
@@ -229,7 +321,7 @@ func appendNotifications(ctx context.Context, q *db.Queries, scope namespace.Nam
 	for i := range ns {
 		n := ns[i]
 
-		if n.Scope != scope {
+		if !n.Scope.SameID(scope) {
 			return fmt.Errorf("%w: notification %s is not in the scope %q", notify.ErrInvalid, n.ID, scope)
 		}
 
@@ -261,7 +353,7 @@ func appendNotifications(ctx context.Context, q *db.Queries, scope namespace.Nam
 	}
 
 	setErr := q.SetNotificationSequence(ctx, db.SetNotificationSequenceParams{
-		LastSequence: last, Scope: scope.String(),
+		LastSequence: last, Scope: scope.ID().String(),
 	})
 	if setErr != nil {
 		return fmt.Errorf("write notification sequence: %w", setErr)
@@ -282,7 +374,7 @@ func skipNotification(
 	}
 
 	_, err := q.GetNotificationIDByDedupe(ctx, db.GetNotificationIDByDedupeParams{
-		Scope: n.Scope.String(), DedupeKey: n.DedupeKey,
+		Scope: n.Scope.ID().String(), DedupeKey: n.DedupeKey,
 	})
 
 	switch {
@@ -309,7 +401,7 @@ func skipNotification(
 }
 
 // Scopes implements notify.Outbox.
-func (k NotificationStore) Scopes(ctx context.Context, name string) ([]namespace.Name, error) {
+func (k NotificationStore) Scopes(ctx context.Context, name string) ([]notify.Scope, error) {
 	k.s.mu.RLock()
 	defer k.s.mu.RUnlock()
 
@@ -318,9 +410,14 @@ func (k NotificationStore) Scopes(ctx context.Context, name string) ([]namespace
 		return nil, fmt.Errorf("select notification scopes: %w", err)
 	}
 
-	out := make([]namespace.Name, 0, len(rows))
+	out := make([]notify.Scope, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, namespace.Name(r))
+		name, nameErr := scopeName(ctx, k.s.queries, r)
+		if nameErr != nil {
+			return nil, nameErr
+		}
+
+		out = append(out, notify.StoredScope(r, name.String()))
 	}
 
 	return out, nil
@@ -330,7 +427,7 @@ func (k NotificationStore) Scopes(ctx context.Context, name string) ([]namespace
 // scope, and the commit makes a sequence visible only with every sequence
 // before it, so After never skips one.
 func (k NotificationStore) After(
-	ctx context.Context, scope namespace.Name, seq int64, limit int,
+	ctx context.Context, scope notify.Scope, seq int64, limit int,
 ) ([]notify.Notification, error) {
 	if limit <= 0 {
 		return nil, nil
@@ -340,7 +437,7 @@ func (k NotificationStore) After(
 	defer k.s.mu.RUnlock()
 
 	rows, err := k.s.queries.ListNotificationsAfter(ctx, db.ListNotificationsAfterParams{
-		Scope: scope.String(), After: seq, MaxRows: int64(limit),
+		Scope: scope.ID().String(), After: seq, MaxRows: int64(limit),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("select notifications: %w", err)
@@ -348,12 +445,18 @@ func (k NotificationStore) After(
 
 	out := make([]notify.Notification, 0, len(rows))
 
+	name, err := scopeName(ctx, k.s.queries, scope.ID().String())
+	if err != nil {
+		return nil, err
+	}
+
 	for i := range rows {
 		r := &rows[i]
 
 		n, convErr := notifystore.Notification(notifystore.NotificationRow{
-			Scope: r.Scope, Sequence: r.Sequence, ID: r.ID, Type: r.Type, Object: r.Object, ObjectID: r.ObjectID,
-			Subject: r.Subject, Agent: r.Agent, Severity: r.Severity, Summary: r.Summary, Links: r.Links,
+			Scope: r.Scope, ScopeName: name.String(), Sequence: r.Sequence, ID: r.ID, Type: r.Type, Object: r.Object,
+			ObjectID: r.ObjectID,
+			Subject:  r.Subject, Agent: r.Agent, Severity: r.Severity, Summary: r.Summary, Links: r.Links,
 			Attributes: r.Attributes, Recipients: r.Recipients, DedupeKey: r.DedupeKey, AtMs: r.AtMs,
 		})
 		if convErr != nil {
@@ -367,13 +470,13 @@ func (k NotificationStore) After(
 }
 
 // Cursor implements notify.Outbox.
-func (k NotificationStore) Cursor(ctx context.Context, name string, scope namespace.Name) (int64, error) {
+func (k NotificationStore) Cursor(ctx context.Context, name string, scope notify.Scope) (int64, error) {
 	k.s.mu.RLock()
 	defer k.s.mu.RUnlock()
 
 	seq, err := k.s.queries.GetNotificationCursor(
 		ctx,
-		db.GetNotificationCursorParams{Name: name, Scope: scope.String()},
+		db.GetNotificationCursorParams{Name: name, Scope: scope.ID().String()},
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
@@ -388,7 +491,7 @@ func (k NotificationStore) Cursor(ctx context.Context, name string, scope namesp
 
 // MoveCursor implements notify.Outbox.
 func (k NotificationStore) MoveCursor(ctx context.Context, fence namespace.Fence, m notify.CursorMove) error {
-	if m.Name == "" || m.Scope == "" {
+	if m.Name == "" || m.Scope.IsZero() {
 		return fmt.Errorf("%w: a cursor needs a name and a scope", notify.ErrInvalid)
 	}
 
@@ -399,16 +502,16 @@ func (k NotificationStore) MoveCursor(ctx context.Context, fence namespace.Fence
 		ctx,
 		fence,
 		scopedWrite{scope: known(m.Scope), mismatch: notify.ErrInvalid, label: "", entry: nil},
-		func(q *db.Queries, _ namespace.Name) error {
+		func(q *db.Queries, _ notify.Scope) error {
 			err := q.EnsureNotificationCursor(ctx, db.EnsureNotificationCursorParams{
-				Name: m.Name, Scope: m.Scope.String(),
+				Name: m.Name, Scope: m.Scope.ID().String(),
 			})
 			if err != nil {
 				return fmt.Errorf("make notification cursor: %w", err)
 			}
 
 			n, err := q.MoveNotificationCursor(ctx, db.MoveNotificationCursorParams{
-				ToSequence: m.To, Name: m.Name, Scope: m.Scope.String(), FromSequence: m.From,
+				ToSequence: m.To, Name: m.Name, Scope: m.Scope.ID().String(), FromSequence: m.From,
 			})
 			if err != nil {
 				return fmt.Errorf("move notification cursor: %w", err)
@@ -425,18 +528,23 @@ func (k NotificationStore) MoveCursor(ctx context.Context, fence namespace.Fence
 
 // sinkScope returns the scope function of the stored sink id. An unknown sink
 // is notify.ErrNotFound.
-func sinkScope(id, what string) func(context.Context, *db.Queries) (namespace.Name, error) {
-	return func(ctx context.Context, q *db.Queries) (namespace.Name, error) {
+func sinkScope(id, what string) func(context.Context, *db.Queries) (notify.Scope, error) {
+	return func(ctx context.Context, q *db.Queries) (notify.Scope, error) {
 		row, err := q.GetNotificationSink(ctx, id)
 		if errors.Is(err, sql.ErrNoRows) {
-			return "", fmt.Errorf("%s %s: %w", what, id, notify.ErrNotFound)
+			return notify.Scope{}, fmt.Errorf("%s %s: %w", what, id, notify.ErrNotFound)
 		}
 
 		if err != nil {
-			return "", fmt.Errorf("select sink: %w", err)
+			return notify.Scope{}, fmt.Errorf("select sink: %w", err)
 		}
 
-		return namespace.Name(row.Namespace), nil
+		name, nameErr := scopeName(ctx, q, row.Namespace)
+		if nameErr != nil {
+			return notify.Scope{}, nameErr
+		}
+
+		return notify.StoredScope(row.Namespace, name.String()), nil
 	}
 }
 
@@ -457,7 +565,7 @@ func (k NotificationStore) PutSink(
 
 	w := scopedWrite{scope: known(s.Scope), mismatch: notify.ErrInvalid, label: "", entry: &e}
 
-	return k.s.inScopedTx(ctx, fence, w, func(q *db.Queries, _ namespace.Name) error {
+	return k.s.inScopedTx(ctx, fence, w, func(q *db.Queries, _ notify.Scope) error {
 		changed, err := sinkDestinationChanged(ctx, q, s)
 		if err != nil {
 			return err
@@ -502,12 +610,12 @@ func sinkDestinationChanged(ctx context.Context, q *db.Queries, s notify.Sink) (
 	}
 
 	// A sink of another scope is notify.ErrNotFound at the write.
-	if old.Namespace != s.Scope.String() {
+	if old.Namespace != s.Scope.ID().String() {
 		return false, nil
 	}
 
 	rows, err := q.ListNotificationSinkSecrets(ctx, db.ListNotificationSinkSecretsParams{
-		Namespace: old.Namespace, SinkID: s.ID,
+		Namespace: s.Scope.Name().String(), SinkID: s.ID,
 	})
 	if err != nil {
 		return false, fmt.Errorf("select sink secrets: %w", err)
@@ -524,7 +632,7 @@ func sinkDestinationChanged(ctx context.Context, q *db.Queries, s notify.Sink) (
 // sinkChange names the sink whose destination a write changed, and the version
 // of the sink that the write stores.
 type sinkChange struct {
-	scope   namespace.Name
+	scope   notify.Scope
 	sink    string
 	version int64
 }
@@ -539,13 +647,13 @@ func suspendSubscriptionsOf(ctx context.Context, q *db.Queries, c sinkChange, e 
 	scope, id, version := c.scope, c.sink, c.version
 
 	rows, err := q.ListNotificationSubscriptionsOfSink(ctx, db.ListNotificationSubscriptionsOfSinkParams{
-		Scope: scope.String(), SinkID: id,
+		Scope: scope.ID().String(), SinkID: id,
 	})
 	if err != nil {
 		return fmt.Errorf("select subscriptions of sink: %w", err)
 	}
 
-	subs, err := subscriptionsOf(rows)
+	subs, err := subscriptionsOf(rows, scope.Name())
 	if err != nil {
 		return err
 	}
@@ -565,7 +673,7 @@ func suspendSubscriptionsOf(ctx context.Context, q *db.Queries, c sinkChange, e 
 	for i := range subs {
 		if subs[i].State == notify.SubscriptionStateActive {
 			susErr := q.SuspendNotificationSubscription(ctx, db.SuspendNotificationSubscriptionParams{
-				Reason: notify.ReasonSinkChanged, ID: subs[i].ID, Scope: scope.String(),
+				Reason: notify.ReasonSinkChanged, ID: subs[i].ID, Scope: scope.ID().String(),
 			})
 			if susErr != nil {
 				return fmt.Errorf("suspend subscription: %w", susErr)
@@ -575,7 +683,7 @@ func suspendSubscriptionsOf(ctx context.Context, q *db.Queries, c sinkChange, e 
 		skipErr := q.SkipPendingNotificationDeliveriesOfSubscription(
 			ctx,
 			db.SkipPendingNotificationDeliveriesOfSubscriptionParams{
-				Scope: scope.String(), SubscriptionID: subs[i].ID, DeliveredAtMs: e.AtMs(),
+				Scope: scope.ID().String(), SubscriptionID: subs[i].ID, DeliveredAtMs: e.AtMs(),
 			},
 		)
 		if skipErr != nil {
@@ -587,15 +695,24 @@ func suspendSubscriptionsOf(ctx context.Context, q *db.Queries, c sinkChange, e 
 }
 
 // subscriptionsOf converts stored rows and checks each one again.
-func subscriptionsOf(rows []db.NotificationSubscription) ([]notify.Subscription, error) {
+func subscriptionsOf(rows []db.NotificationSubscription, scopeName namespace.Name) ([]notify.Subscription, error) {
 	out := make([]notify.Subscription, 0, len(rows))
 
 	for i := range rows {
 		r := &rows[i]
 
 		s, err := notifystore.Subscription(notifystore.SubscriptionRow{
-			ID: r.ID, Scope: r.Scope, SinkID: r.SinkID, Types: r.Types, Objects: r.Objects,
-			MinSeverity: r.MinSeverity, State: r.State, Reason: r.Reason, CreatedBy: r.CreatedBy, Version: r.Version,
+			ID:          r.ID,
+			Scope:       r.Scope,
+			ScopeName:   scopeName.String(),
+			SinkID:      r.SinkID,
+			Types:       r.Types,
+			Objects:     r.Objects,
+			MinSeverity: r.MinSeverity,
+			State:       r.State,
+			Reason:      r.Reason,
+			CreatedBy:   r.CreatedBy,
+			Version:     r.Version,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("subscription %s: %w", r.ID, err)
@@ -615,9 +732,9 @@ func (k NotificationStore) DeleteSink(ctx context.Context, id string, fence name
 
 	w := scopedWrite{scope: sinkScope(id, "sink"), mismatch: notify.ErrNotFound, label: "sink " + id, entry: &e}
 
-	return k.s.inScopedTx(ctx, fence, w, func(q *db.Queries, scope namespace.Name) error {
+	return k.s.inScopedTx(ctx, fence, w, func(q *db.Queries, scope notify.Scope) error {
 		users, err := q.ListNotificationSubscriptionsOfSink(ctx, db.ListNotificationSubscriptionsOfSinkParams{
-			Scope: scope.String(), SinkID: id,
+			Scope: scope.ID().String(), SinkID: id,
 		})
 		if err != nil {
 			return fmt.Errorf("select subscriptions of sink: %w", err)
@@ -628,14 +745,14 @@ func (k NotificationStore) DeleteSink(ctx context.Context, id string, fence name
 		}
 
 		delErr := q.DeleteNotificationSinkSecrets(ctx, db.DeleteNotificationSinkSecretsParams{
-			SinkID: id, Namespace: scope.String(),
+			SinkID: id, Namespace: scope.Name().String(),
 		})
 		if delErr != nil {
 			return fmt.Errorf("delete sink secrets: %w", delErr)
 		}
 
 		_, delErr = q.DeleteNotificationSink(ctx, db.DeleteNotificationSinkParams{
-			ID: id, Namespace: scope.String(),
+			ID: id, Namespace: scope.ID().String(),
 		})
 		if delErr != nil {
 			return fmt.Errorf("delete sink: %w", delErr)
@@ -655,7 +772,7 @@ func (k NotificationStore) RecordSinkTest(ctx context.Context, id string, fence 
 		entry: &e,
 	}
 
-	return k.s.inScopedTx(ctx, fence, w, func(q *db.Queries, _ namespace.Name) error {
+	return k.s.inScopedTx(ctx, fence, w, func(q *db.Queries, _ notify.Scope) error {
 		return finishCompletion(ctx, q, id)
 	})
 }
@@ -682,7 +799,7 @@ func (k NotificationStore) PutSubscription(
 
 	w := scopedWrite{scope: known(s.Scope), mismatch: notify.ErrInvalid, label: "", entry: &e}
 
-	return k.s.inScopedTx(ctx, fence, w, func(q *db.Queries, _ namespace.Name) error {
+	return k.s.inScopedTx(ctx, fence, w, func(q *db.Queries, _ notify.Scope) error {
 		exists, checkErr := checkSubscriptionWrite(ctx, q, s)
 		if checkErr != nil {
 			return checkErr
@@ -713,7 +830,7 @@ func (k NotificationStore) PutSubscription(
 // the stored version (0 for a new subscription).
 func checkSubscriptionWrite(ctx context.Context, q *db.Queries, s notify.Subscription) (bool, error) {
 	sink, err := q.GetNotificationSink(ctx, s.Sink)
-	if errors.Is(err, sql.ErrNoRows) || err == nil && sink.Namespace != s.Scope.String() {
+	if errors.Is(err, sql.ErrNoRows) || err == nil && sink.Namespace != s.Scope.ID().String() {
 		return false, fmt.Errorf("put subscription %s: sink %s: %w", s.ID, s.Sink, notify.ErrNotFound)
 	}
 
@@ -728,7 +845,7 @@ func checkSubscriptionWrite(ctx context.Context, q *db.Queries, s notify.Subscri
 	exists := false
 
 	switch {
-	case err == nil && old.Scope != s.Scope.String():
+	case err == nil && old.Scope != s.Scope.ID().String():
 		return false, fmt.Errorf("put subscription %s: %w", s.ID, notify.ErrNotFound)
 	case err == nil:
 		version, exists = old.Version, true
@@ -749,7 +866,7 @@ func checkSubscriptionWrite(ctx context.Context, q *db.Queries, s notify.Subscri
 // when another write made the subscription since.
 func insertSubscription(ctx context.Context, q *db.Queries, s notify.Subscription, f notifystore.Filter) error {
 	n, err := q.InsertNotificationSubscription(ctx, db.InsertNotificationSubscriptionParams{
-		ID: s.ID, Scope: s.Scope.String(), SinkID: s.Sink, Types: f.Types, Objects: f.Objects,
+		ID: s.ID, Scope: s.Scope.ID().String(), SinkID: s.Sink, Types: f.Types, Objects: f.Objects,
 		MinSeverity: int64(s.Filter.MinSeverity), State: string(s.State), Reason: s.Reason,
 		CreatedBy: s.CreatedBy,
 	})
@@ -769,7 +886,7 @@ func insertSubscription(ctx context.Context, q *db.Queries, s notify.Subscriptio
 func updateSubscription(ctx context.Context, q *db.Queries, s notify.Subscription, f notifystore.Filter) error {
 	n, err := q.UpdateNotificationSubscription(ctx, db.UpdateNotificationSubscriptionParams{
 		SinkID: s.Sink, Types: f.Types, Objects: f.Objects, MinSeverity: int64(s.Filter.MinSeverity),
-		State: string(s.State), Reason: s.Reason, CreatedBy: s.CreatedBy, ID: s.ID, Scope: s.Scope.String(),
+		State: string(s.State), Reason: s.Reason, CreatedBy: s.CreatedBy, ID: s.ID, Scope: s.Scope.ID().String(),
 		Version: s.Version,
 	})
 	if err != nil {
@@ -787,17 +904,22 @@ func updateSubscription(ctx context.Context, q *db.Queries, s notify.Subscriptio
 func (k NotificationStore) DeleteSubscription(
 	ctx context.Context, id string, fence namespace.Fence, e audit.Entry,
 ) error {
-	scope := func(ctx context.Context, q *db.Queries) (namespace.Name, error) {
+	scope := func(ctx context.Context, q *db.Queries) (notify.Scope, error) {
 		row, err := q.GetNotificationSubscription(ctx, id)
 		if errors.Is(err, sql.ErrNoRows) {
-			return "", fmt.Errorf("subscription %s: %w", id, notify.ErrNotFound)
+			return notify.Scope{}, fmt.Errorf("subscription %s: %w", id, notify.ErrNotFound)
 		}
 
 		if err != nil {
-			return "", fmt.Errorf("select subscription: %w", err)
+			return notify.Scope{}, fmt.Errorf("select subscription: %w", err)
 		}
 
-		return namespace.Name(row.Scope), nil
+		name, nameErr := scopeName(ctx, q, row.Scope)
+		if nameErr != nil {
+			return notify.Scope{}, nameErr
+		}
+
+		return notify.StoredScope(row.Scope, name.String()), nil
 	}
 
 	k.s.mu.RLock()
@@ -805,16 +927,17 @@ func (k NotificationStore) DeleteSubscription(
 
 	w := scopedWrite{scope: scope, mismatch: notify.ErrNotFound, label: "subscription " + id, entry: &e}
 
-	return k.s.inScopedTx(ctx, fence, w, func(q *db.Queries, scope namespace.Name) error {
+	return k.s.inScopedTx(ctx, fence, w, func(q *db.Queries, scope notify.Scope) error {
 		err := q.DeletePendingNotificationDeliveriesOfSubscription(
-			ctx, db.DeletePendingNotificationDeliveriesOfSubscriptionParams{Scope: scope.String(), SubscriptionID: id},
+			ctx,
+			db.DeletePendingNotificationDeliveriesOfSubscriptionParams{Scope: scope.ID().String(), SubscriptionID: id},
 		)
 		if err != nil {
 			return fmt.Errorf("delete pending deliveries: %w", err)
 		}
 
 		_, err = q.DeleteNotificationSubscription(ctx, db.DeleteNotificationSubscriptionParams{
-			ID: id, Scope: scope.String(),
+			ID: id, Scope: scope.ID().String(),
 		})
 		if err != nil {
 			return fmt.Errorf("delete subscription: %w", err)
@@ -825,16 +948,21 @@ func (k NotificationStore) DeleteSubscription(
 }
 
 // Subscriptions implements notify.Subscriptions.
-func (k NotificationStore) Subscriptions(ctx context.Context, scope namespace.Name) ([]notify.Subscription, error) {
+func (k NotificationStore) Subscriptions(ctx context.Context, scope notify.Scope) ([]notify.Subscription, error) {
 	k.s.mu.RLock()
 	defer k.s.mu.RUnlock()
 
-	rows, err := k.s.queries.ListNotificationSubscriptions(ctx, scope.String())
+	rows, err := k.s.queries.ListNotificationSubscriptions(ctx, scope.ID().String())
 	if err != nil {
 		return nil, fmt.Errorf("select subscriptions: %w", err)
 	}
 
-	return subscriptionsOf(rows)
+	name, err := scopeName(ctx, k.s.queries, scope.ID().String())
+	if err != nil {
+		return nil, err
+	}
+
+	return subscriptionsOf(rows, name)
 }
 
 // Enqueue implements notify.Deliveries.
@@ -843,7 +971,7 @@ func (k NotificationStore) Enqueue(ctx context.Context, fence namespace.Fence, d
 		return nil
 	}
 
-	scopes := make([]namespace.Name, 0, len(ds))
+	scopes := make([]notify.Scope, 0, len(ds))
 
 	for i := range ds {
 		if err := ds[i].Validate(); err != nil {
@@ -869,7 +997,7 @@ func (k NotificationStore) Enqueue(ctx context.Context, fence namespace.Fence, d
 		ctx,
 		fence,
 		scopedWrite{scope: known(scope), mismatch: notify.ErrInvalid, label: "", entry: nil},
-		func(q *db.Queries, _ namespace.Name) error { return enqueueDeliveries(ctx, q, ds) },
+		func(q *db.Queries, _ notify.Scope) error { return enqueueDeliveries(ctx, q, ds) },
 	)
 }
 
@@ -902,7 +1030,11 @@ func enqueueDelivery(ctx context.Context, q *db.Queries, d *notify.Delivery, see
 	}
 
 	count, err := q.CountNotificationDeliveryRoute(ctx, db.CountNotificationDeliveryRouteParams{
-		Scope: d.Scope.String(), NotificationID: d.Notification, SubscriptionID: d.Subscription, Contact: d.Contact,
+		Scope: d.Scope.ID().
+			String(),
+		NotificationID: d.Notification,
+		SubscriptionID: d.Subscription,
+		Contact:        d.Contact,
 	})
 	if err != nil {
 		return fmt.Errorf("count delivery route: %w", err)
@@ -918,7 +1050,7 @@ func enqueueDelivery(ctx context.Context, q *db.Queries, d *notify.Delivery, see
 	}
 
 	insErr := q.InsertNotificationDelivery(ctx, db.InsertNotificationDeliveryParams{
-		ID: d.ID, Scope: d.Scope.String(), NotificationID: d.Notification, SubscriptionID: d.Subscription,
+		ID: d.ID, Scope: d.Scope.ID().String(), NotificationID: d.Notification, SubscriptionID: d.Subscription,
 		SinkID: d.Sink, Contact: d.Contact, Principal: d.Principal,
 		CreatedAtMs: notifystore.Millis(d.CreatedAt), NextAtMs: notifystore.Millis(d.NextAt),
 	})
@@ -938,7 +1070,7 @@ func checkDeliveryID(ctx context.Context, q *db.Queries, d *notify.Delivery, ids
 	old, err := q.GetNotificationDelivery(ctx, d.ID)
 
 	switch {
-	case err == nil && old.Scope != d.Scope.String():
+	case err == nil && old.Scope != d.Scope.ID().String():
 		return fmt.Errorf("enqueue %s: %w", d.ID, notify.ErrNotFound)
 	case err == nil || ids[d.ID]:
 		return fmt.Errorf("enqueue %s: %w: the ID exists", d.ID, notify.ErrInvalid)
@@ -978,7 +1110,7 @@ func checkSinkReference(ctx context.Context, q *db.Queries, d *notify.Delivery) 
 	row, err := q.GetNotificationSink(ctx, d.Sink)
 
 	switch {
-	case err == nil && row.Namespace != d.Scope.String():
+	case err == nil && row.Namespace != d.Scope.ID().String():
 		return fmt.Errorf("enqueue %s: sink %s: %w", d.ID, d.Sink, notify.ErrNotFound)
 	case err != nil && !errors.Is(err, sql.ErrNoRows):
 		return fmt.Errorf("select sink: %w", err)
@@ -996,7 +1128,7 @@ func checkSubscriptionReference(ctx context.Context, q *db.Queries, d *notify.De
 	row, err := q.GetNotificationSubscription(ctx, d.Subscription)
 
 	switch {
-	case err == nil && row.Scope != d.Scope.String():
+	case err == nil && row.Scope != d.Scope.ID().String():
 		return fmt.Errorf("enqueue %s: subscription %s: %w", d.ID, d.Subscription, notify.ErrNotFound)
 	case err != nil && !errors.Is(err, sql.ErrNoRows):
 		return fmt.Errorf("select subscription: %w", err)
@@ -1010,7 +1142,7 @@ func checkNotificationReference(ctx context.Context, q *db.Queries, d *notify.De
 	owner, err := q.GetNotificationScopeByID(ctx, d.Notification)
 
 	switch {
-	case err == nil && owner != d.Scope.String():
+	case err == nil && owner != d.Scope.ID().String():
 		return fmt.Errorf("enqueue %s: notification %s: %w", d.ID, d.Notification, notify.ErrNotFound)
 	case err != nil && !errors.Is(err, sql.ErrNoRows):
 		return fmt.Errorf("select notification: %w", err)
@@ -1021,7 +1153,7 @@ func checkNotificationReference(ctx context.Context, q *db.Queries, d *notify.De
 }
 
 // DueScopes implements notify.Deliveries.
-func (k NotificationStore) DueScopes(ctx context.Context, now time.Time) ([]namespace.Name, error) {
+func (k NotificationStore) DueScopes(ctx context.Context, now time.Time) ([]notify.Scope, error) {
 	k.s.mu.RLock()
 	defer k.s.mu.RUnlock()
 
@@ -1030,9 +1162,14 @@ func (k NotificationStore) DueScopes(ctx context.Context, now time.Time) ([]name
 		return nil, fmt.Errorf("select due scopes: %w", err)
 	}
 
-	out := make([]namespace.Name, 0, len(rows))
+	out := make([]notify.Scope, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, namespace.Name(r))
+		name, nameErr := scopeName(ctx, k.s.queries, r)
+		if nameErr != nil {
+			return nil, nameErr
+		}
+
+		out = append(out, notify.StoredScope(r, name.String()))
 	}
 
 	return out, nil
@@ -1055,16 +1192,21 @@ func (k NotificationStore) Claim(
 		ctx,
 		fence,
 		scopedWrite{scope: known(req.Scope), mismatch: notify.ErrInvalid, label: "", entry: nil},
-		func(q *db.Queries, _ namespace.Name) error {
+		func(q *db.Queries, _ notify.Scope) error {
 			rows, err := q.ClaimNotificationDeliveries(ctx, db.ClaimNotificationDeliveriesParams{
-				Owner: req.Owner, LeaseUntilMs: req.Now.Add(req.Lease).UnixMilli(), Scope: req.Scope.String(),
+				Owner: req.Owner, LeaseUntilMs: req.Now.Add(req.Lease).UnixMilli(), Scope: req.Scope.ID().String(),
 				NowMs: req.Now.UnixMilli(), MaxRows: int64(req.Limit),
 			})
 			if err != nil {
 				return fmt.Errorf("claim deliveries: %w", err)
 			}
 
-			out, err = deliveriesOf(rows)
+			name, nameErr := scopeName(ctx, q, req.Scope.ID().String())
+			if nameErr != nil {
+				return nameErr
+			}
+
+			out, err = deliveriesOf(rows, name)
 
 			return err
 		},
@@ -1085,13 +1227,13 @@ func (k NotificationStore) Claim(
 }
 
 // deliveriesOf converts stored rows and checks each one again.
-func deliveriesOf(rows []db.NotificationDelivery) ([]notify.Delivery, error) {
+func deliveriesOf(rows []db.NotificationDelivery, scopeName namespace.Name) ([]notify.Delivery, error) {
 	out := make([]notify.Delivery, 0, len(rows))
 
 	for i := range rows {
 		r := &rows[i]
 
-		d, err := notifystore.Delivery(deliveryRow(r))
+		d, err := notifystore.Delivery(deliveryRow(r, scopeName))
 		if err != nil {
 			return nil, fmt.Errorf("delivery %s: %w", r.ID, err)
 		}
@@ -1102,10 +1244,11 @@ func deliveriesOf(rows []db.NotificationDelivery) ([]notify.Delivery, error) {
 	return out, nil
 }
 
-func deliveryRow(r *db.NotificationDelivery) notifystore.DeliveryRow {
+func deliveryRow(r *db.NotificationDelivery, scopeName namespace.Name) notifystore.DeliveryRow {
 	return notifystore.DeliveryRow{
 		ID:             r.ID,
 		Scope:          r.Scope,
+		ScopeName:      scopeName.String(),
 		NotificationID: r.NotificationID,
 		SubscriptionID: r.SubscriptionID,
 		SinkID:         r.SinkID,
@@ -1124,18 +1267,23 @@ func deliveryRow(r *db.NotificationDelivery) notifystore.DeliveryRow {
 
 // deliveryScope returns the scope function of the stored delivery id. An
 // unknown delivery is notify.ErrNotFound.
-func deliveryScope(id string) func(context.Context, *db.Queries) (namespace.Name, error) {
-	return func(ctx context.Context, q *db.Queries) (namespace.Name, error) {
+func deliveryScope(id string) func(context.Context, *db.Queries) (notify.Scope, error) {
+	return func(ctx context.Context, q *db.Queries) (notify.Scope, error) {
 		row, err := q.GetNotificationDelivery(ctx, id)
 		if errors.Is(err, sql.ErrNoRows) {
-			return "", fmt.Errorf("delivery %s: %w", id, notify.ErrNotFound)
+			return notify.Scope{}, fmt.Errorf("delivery %s: %w", id, notify.ErrNotFound)
 		}
 
 		if err != nil {
-			return "", fmt.Errorf("select delivery: %w", err)
+			return notify.Scope{}, fmt.Errorf("select delivery: %w", err)
 		}
 
-		return namespace.Name(row.Scope), nil
+		name, nameErr := scopeName(ctx, q, row.Scope)
+		if nameErr != nil {
+			return notify.Scope{}, nameErr
+		}
+
+		return notify.StoredScope(row.Scope, name.String()), nil
 	}
 }
 
@@ -1150,11 +1298,11 @@ func (k NotificationStore) Record(ctx context.Context, fence namespace.Fence, a 
 
 	w := scopedWrite{scope: deliveryScope(a.ID), mismatch: notify.ErrNotFound, label: "delivery " + a.ID, entry: nil}
 
-	return k.s.inScopedTx(ctx, fence, w, func(q *db.Queries, scope namespace.Name) error {
+	return k.s.inScopedTx(ctx, fence, w, func(q *db.Queries, scope notify.Scope) error {
 		n, err := q.RecordNotificationAttempt(ctx, db.RecordNotificationAttemptParams{
 			State: string(a.State), Attempts: int64(a.Attempts), NextAtMs: notifystore.Millis(a.NextAt),
 			LastError: a.LastError, DeliveredAtMs: notifystore.Millis(a.DeliveredAt), ID: a.ID,
-			Scope: scope.String(), Owner: a.Owner, Version: a.Version, NowMs: a.Now.UnixMilli(),
+			Scope: scope.ID().String(), Owner: a.Owner, Version: a.Version, NowMs: a.Now.UnixMilli(),
 		})
 		if err != nil {
 			return fmt.Errorf("record attempt: %w", err)
@@ -1170,7 +1318,7 @@ func (k NotificationStore) Record(ctx context.Context, fence namespace.Fence, a 
 
 // History implements notify.Deliveries.
 func (k NotificationStore) History(
-	ctx context.Context, scope namespace.Name, id string, after *notify.DeliveryCursor, limit int,
+	ctx context.Context, scope notify.Scope, id string, after *notify.DeliveryCursor, limit int,
 ) ([]notify.Delivery, error) {
 	k.s.mu.RLock()
 	defer k.s.mu.RUnlock()
@@ -1178,7 +1326,7 @@ func (k NotificationStore) History(
 	sub, err := k.s.queries.GetNotificationSubscription(ctx, id)
 
 	switch {
-	case err == nil && sub.Scope != scope.String():
+	case err == nil && sub.Scope != scope.ID().String():
 		return nil, fmt.Errorf("history of %s: %w", id, notify.ErrNotFound)
 	case err != nil && !errors.Is(err, sql.ErrNoRows):
 		return nil, fmt.Errorf("select subscription: %w", err)
@@ -1198,12 +1346,12 @@ func (k NotificationStore) History(
 	if after == nil {
 		rows, sel = k.s.queries.ListNotificationDeliveriesOfSubscription(ctx,
 			db.ListNotificationDeliveriesOfSubscriptionParams{
-				Scope: scope.String(), SubscriptionID: id, MaxRows: int64(limit),
+				Scope: scope.ID().String(), SubscriptionID: id, MaxRows: int64(limit),
 			})
 	} else {
 		rows, sel = k.s.queries.ListNotificationDeliveriesOfSubscriptionAfter(ctx,
 			db.ListNotificationDeliveriesOfSubscriptionAfterParams{
-				Scope: scope.String(), SubscriptionID: id,
+				Scope: scope.ID().String(), SubscriptionID: id,
 				AfterMs: after.CreatedAt.UnixMilli(), AfterID: after.ID, MaxRows: int64(limit),
 			})
 	}
@@ -1212,12 +1360,17 @@ func (k NotificationStore) History(
 		return nil, fmt.Errorf("select deliveries: %w", sel)
 	}
 
-	return deliveriesOf(rows)
+	name, err := scopeName(ctx, k.s.queries, scope.ID().String())
+	if err != nil {
+		return nil, err
+	}
+
+	return deliveriesOf(rows, name)
 }
 
 // CountBefore implements notify.Deliveries.
 func (k NotificationStore) CountBefore(
-	ctx context.Context, scope namespace.Name, id string, after *notify.DeliveryCursor, maxCount int,
+	ctx context.Context, scope notify.Scope, id string, after *notify.DeliveryCursor, maxCount int,
 ) (int, error) {
 	k.s.mu.RLock()
 	defer k.s.mu.RUnlock()
@@ -1225,7 +1378,7 @@ func (k NotificationStore) CountBefore(
 	sub, err := k.s.queries.GetNotificationSubscription(ctx, id)
 
 	switch {
-	case err == nil && sub.Scope != scope.String():
+	case err == nil && sub.Scope != scope.ID().String():
 		return 0, fmt.Errorf("count deliveries of %s: %w", id, notify.ErrNotFound)
 	case err != nil && !errors.Is(err, sql.ErrNoRows):
 		return 0, fmt.Errorf("select subscription: %w", err)
@@ -1239,7 +1392,7 @@ func (k NotificationStore) CountBefore(
 
 	count, err := k.s.queries.CountNotificationDeliveriesOfSubscriptionBefore(ctx,
 		db.CountNotificationDeliveriesOfSubscriptionBeforeParams{
-			Scope: scope.String(), SubscriptionID: id,
+			Scope: scope.ID().String(), SubscriptionID: id,
 			AfterMs: after.CreatedAt.UnixMilli(), AfterID: after.ID, MaxRows: int64(maxCount),
 		})
 	if err != nil {
@@ -1258,13 +1411,18 @@ func (k NotificationStore) Redeliver(
 
 	w := scopedWrite{scope: deliveryScope(id), mismatch: notify.ErrNotFound, label: "delivery " + id, entry: &e}
 
-	return k.s.inScopedTx(ctx, fence, w, func(q *db.Queries, scope namespace.Name) error {
+	return k.s.inScopedTx(ctx, fence, w, func(q *db.Queries, scope notify.Scope) error {
 		row, err := q.GetNotificationDelivery(ctx, id)
 		if err != nil {
 			return fmt.Errorf("select delivery: %w", err)
 		}
 
-		d, err := notifystore.Delivery(deliveryRow(&row))
+		name, nameErr := scopeName(ctx, q, row.Scope)
+		if nameErr != nil {
+			return nameErr
+		}
+
+		d, err := notifystore.Delivery(deliveryRow(&row, name))
 		if err != nil {
 			return fmt.Errorf("delivery %s: %w", id, err)
 		}
@@ -1298,9 +1456,9 @@ func (k NotificationStore) Redeliver(
 // returns the count of rows that it changed. The update alone refuses a
 // delivery that is pending or that has MaxAttempts redeliveries. The caller has
 // checked this in Go too; the limit here stays as a second layer.
-func redeliverRow(ctx context.Context, q *db.Queries, id string, scope namespace.Name) (int64, error) {
+func redeliverRow(ctx context.Context, q *db.Queries, id string, scope notify.Scope) (int64, error) {
 	n, err := q.RedeliverNotificationDelivery(ctx, db.RedeliverNotificationDeliveryParams{
-		ID: id, Scope: scope.String(), MaxRedeliveries: notify.MaxAttempts,
+		ID: id, Scope: scope.ID().String(), MaxRedeliveries: notify.MaxAttempts,
 	})
 	if err != nil {
 		return 0, fmt.Errorf("update delivery: %w", err)
@@ -1348,7 +1506,7 @@ func checkSubscriptionSends(ctx context.Context, q *db.Queries, d notify.Deliver
 
 	switch {
 	case err == nil:
-		subs, convErr := subscriptionsOf([]db.NotificationSubscription{row})
+		subs, convErr := subscriptionsOf([]db.NotificationSubscription{row}, d.Scope.Name())
 		if convErr != nil {
 			return convErr
 		}

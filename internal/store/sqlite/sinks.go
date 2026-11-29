@@ -9,7 +9,6 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/sinkstore"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
-	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 )
 
@@ -35,8 +34,8 @@ func putSinkRow(ctx context.Context, q *db.Queries, s notify.Sink) (notify.Sink,
 	switch {
 	case err == nil:
 		prev = &sinkstore.Row{
-			ID: old.ID, Namespace: old.Namespace, Kind: old.Kind, Name: old.Name, Platform: old.Platform,
-			Target: old.Target, CreatedBy: old.CreatedBy, Version: old.Version,
+			ID: old.ID, Scope: old.Namespace, ScopeName: s.Scope.Name().String(), Kind: old.Kind, Name: old.Name,
+			Platform: old.Platform, Target: old.Target, CreatedBy: old.CreatedBy, Version: old.Version,
 		}
 	case !errors.Is(err, sql.ErrNoRows):
 		return notify.Sink{}, fmt.Errorf("select sink: %w", err)
@@ -61,7 +60,7 @@ func putSinkRow(ctx context.Context, q *db.Queries, s notify.Sink) (notify.Sink,
 // sink since.
 func updateSinkRow(ctx context.Context, q *db.Queries, s notify.Sink) error {
 	n, err := q.UpdateNotificationSink(ctx, db.UpdateNotificationSinkParams{
-		Name: s.Name, Target: s.Target, ID: s.ID, Version: s.Version, Namespace: s.Scope.String(),
+		Name: s.Name, Target: s.Target, ID: s.ID, Version: s.Version, Namespace: s.Scope.ID().String(),
 	})
 	if err != nil {
 		return fmt.Errorf("update sink: %w", err)
@@ -78,7 +77,7 @@ func updateSinkRow(ctx context.Context, q *db.Queries, s notify.Sink) error {
 // write made the sink since.
 func insertSinkRow(ctx context.Context, q *db.Queries, s notify.Sink) error {
 	n, err := q.InsertNotificationSink(ctx, db.InsertNotificationSinkParams{
-		ID: s.ID, Namespace: s.Scope.String(), Kind: string(s.Kind), Name: s.Name, Platform: s.Platform,
+		ID: s.ID, Namespace: s.Scope.ID().String(), Kind: string(s.Kind), Name: s.Name, Platform: s.Platform,
 		Target: s.Target, CreatedBy: s.CreatedBy,
 	})
 	if err != nil {
@@ -97,7 +96,7 @@ func insertSinkRow(ctx context.Context, q *db.Queries, s notify.Sink) error {
 func putSinkSecrets(ctx context.Context, q *db.Queries, s notify.Sink, secrets []notify.SealedSecret) error {
 	rows, err := q.ListNotificationSinkSecrets(
 		ctx,
-		db.ListNotificationSinkSecretsParams{Namespace: s.Scope.String(), SinkID: s.ID},
+		db.ListNotificationSinkSecretsParams{Namespace: s.Scope.Name().String(), SinkID: s.ID},
 	)
 	if err != nil {
 		return fmt.Errorf("select sink secrets: %w", err)
@@ -129,7 +128,7 @@ func putSinkSecrets(ctx context.Context, q *db.Queries, s notify.Sink, secrets [
 // records each new ref as held. A ref names one value for good, so a ref that
 // the namespace held before is notify.ErrInvalid.
 func applySecretChange(ctx context.Context, q *db.Queries, s notify.Sink, change sinkstore.Change) error {
-	scope := s.Scope.String()
+	scope := s.Scope.Name().String()
 
 	for _, ref := range change.Drop {
 		err := q.DeleteNotificationSinkSecret(ctx, db.DeleteNotificationSinkSecretParams{
@@ -190,7 +189,7 @@ type secretPlace struct {
 // writeSinkSecret stores the new item of the place, or moves the stored item
 // to the position of the place.
 func writeSinkSecret(ctx context.Context, q *db.Queries, p secretPlace) error {
-	scope := p.sink.Scope.String()
+	scope := p.sink.Scope.Name().String()
 
 	if p.fresh == nil {
 		err := q.MoveNotificationSinkSecret(ctx, db.MoveNotificationSinkSecretParams{
@@ -216,14 +215,14 @@ func writeSinkSecret(ctx context.Context, q *db.Queries, p secretPlace) error {
 // SinkSecrets implements notify.SinkStore.
 func (k NotificationStore) SinkSecrets(
 	ctx context.Context,
-	scope namespace.Name,
+	scope notify.Scope,
 	id string,
 ) ([]notify.SealedSecret, error) {
 	k.s.mu.RLock()
 	defer k.s.mu.RUnlock()
 
 	row, err := k.s.queries.GetNotificationSink(ctx, id)
-	if errors.Is(err, sql.ErrNoRows) || err == nil && row.Namespace != scope.String() {
+	if errors.Is(err, sql.ErrNoRows) || err == nil && row.Namespace != scope.ID().String() {
 		return nil, fmt.Errorf("secrets of sink %s: %w", id, notify.ErrNotFound)
 	}
 
@@ -232,7 +231,7 @@ func (k NotificationStore) SinkSecrets(
 	}
 
 	rows, err := k.s.queries.ListNotificationSinkSecrets(ctx, db.ListNotificationSinkSecretsParams{
-		Namespace: scope.String(), SinkID: id,
+		Namespace: scope.Name().String(), SinkID: id,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("select sink secrets: %w", err)
@@ -240,23 +239,23 @@ func (k NotificationStore) SinkSecrets(
 
 	out := make([]notify.SealedSecret, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, notify.StoredSecret(scope, id, r.Ref, r.Ciphertext))
+		out = append(out, notify.StoredSecret(scope.Name(), id, r.Ref, r.Ciphertext))
 	}
 
 	return out, nil
 }
 
 // Sinks implements notify.SinkStore. A row that fails its checks is left out.
-func (k NotificationStore) Sinks(ctx context.Context, scope namespace.Name) ([]notify.Sink, error) {
+func (k NotificationStore) Sinks(ctx context.Context, scope notify.Scope) ([]notify.Sink, error) {
 	k.s.mu.RLock()
 	defer k.s.mu.RUnlock()
 
-	rows, err := k.s.queries.ListNotificationSinks(ctx, scope.String())
+	rows, err := k.s.queries.ListNotificationSinks(ctx, scope.ID().String())
 	if err != nil {
 		return nil, fmt.Errorf("select sinks: %w", err)
 	}
 
-	refRows, err := k.s.queries.ListNotificationSinkRefs(ctx, scope.String())
+	refRows, err := k.s.queries.ListNotificationSinkRefs(ctx, scope.Name().String())
 	if err != nil {
 		return nil, fmt.Errorf("select sink refs: %w", err)
 	}
@@ -270,13 +269,13 @@ func (k NotificationStore) Sinks(ctx context.Context, scope namespace.Name) ([]n
 
 	for _, row := range rows {
 		s, sinkErr := sinkstore.Sink(sinkstore.Row{
-			ID: row.ID, Namespace: row.Namespace, Kind: row.Kind, Name: row.Name, Platform: row.Platform,
-			Target: row.Target, CreatedBy: row.CreatedBy, Version: row.Version,
+			ID: row.ID, Scope: row.Namespace, ScopeName: scope.Name().String(), Kind: row.Kind, Name: row.Name,
+			Platform: row.Platform, Target: row.Target, CreatedBy: row.CreatedBy, Version: row.Version,
 		}, refs[row.ID])
 		// A row that fails its checks is not served. The warning names the row by
 		// its ID and its namespace: the text of the check can hold a target, so
 		// it stays out of the log.
-		if sinkErr != nil || s.Scope != scope {
+		if sinkErr != nil || !s.Scope.SameID(scope) {
 			k.s.logger.WarnContext(ctx, "notification destination left out: it fails its checks",
 				slog.String("id", row.ID), slog.String("namespace", scope.String()))
 
