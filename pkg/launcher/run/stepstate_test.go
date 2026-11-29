@@ -77,6 +77,10 @@ func TestStepStateRefusesHostileStepID(t *testing.T) {
 		if _, err := store.Load(testClaim, name); !errors.Is(err, run.ErrStepID) {
 			t.Errorf("Load(%q) = %v, want ErrStepID", name, err)
 		}
+
+		if err := store.Remove(testClaim, name); !errors.Is(err, run.ErrStepID) {
+			t.Errorf("Remove(%q) = %v, want ErrStepID", name, err)
+		}
 	}
 
 	entries, err := os.ReadDir(parent)
@@ -113,6 +117,10 @@ func TestStepStateRefusesHostileClaim(t *testing.T) {
 
 		if _, err := store.Load(claim, "ok"); !errors.Is(err, run.ErrStepStateClaim) {
 			t.Errorf("Load(%q) = %v, want ErrStepStateClaim", claim, err)
+		}
+
+		if err := store.Remove(claim, "ok"); !errors.Is(err, run.ErrStepStateClaim) {
+			t.Errorf("Remove(%q) = %v, want ErrStepStateClaim", claim, err)
 		}
 	}
 
@@ -153,6 +161,10 @@ func TestStepStateRefusesALongClaimPart(t *testing.T) {
 
 		if _, err := store.Load(claim, "ok"); !errors.Is(err, run.ErrStepStateClaim) {
 			t.Errorf("Load of a claim part of 129 bytes = %v, want ErrStepStateClaim", err)
+		}
+
+		if err := store.Remove(claim, "ok"); !errors.Is(err, run.ErrStepStateClaim) {
+			t.Errorf("Remove of a claim part of 129 bytes = %v, want ErrStepStateClaim", err)
 		}
 	}
 

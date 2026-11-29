@@ -215,6 +215,51 @@ func TestStillRunsFailsClosed(t *testing.T) {
 	}
 }
 
+// TestStillRunsRefusesAProcessIDThatIsNotPositive sends the IDs 0 and -1 with
+// the start time 150 to stillRuns. The fake host gives that start time for each
+// ID, so only the ID guard can refuse them.
+func TestStillRunsRefusesAProcessIDThatIsNotPositive(t *testing.T) {
+	t.Parallel()
+
+	p := processIdent{
+		boot:    func() (string, error) { return "boot", nil },
+		start:   func(int) (string, error) { return "150", nil },
+		members: nil,
+	}
+
+	for _, pid := range []int{0, -1} {
+		if p.stillRuns(groupMember{pid: pid, ticks: "150"}) {
+			t.Errorf("stillRuns(pid %d) = true, want false", pid)
+		}
+	}
+
+	if !p.stillRuns(groupMember{pid: 4243, ticks: "150"}) {
+		t.Error("stillRuns(pid 4243) = false, want true")
+	}
+}
+
+// TestSurvivorsRefuseAMemberWithAProcessIDThatIsNotPositive calls survivors
+// directly with a list that holds members with the IDs 0 and -4242 and a valid
+// start time, as if the host listed them. The ID guard alone must drop them.
+func TestSurvivorsRefuseAMemberWithAProcessIDThatIsNotPositive(t *testing.T) {
+	t.Parallel()
+
+	const boot = "0123abcd-0000-0000-0000-000000000000"
+
+	p := processIdent{
+		boot:  func() (string, error) { return boot, nil },
+		start: func(int) (string, error) { return "", os.ErrNotExist },
+		members: func(int) ([]groupMember, error) {
+			return []groupMember{{pid: 0, ticks: "150"}, {pid: -4242, ticks: "150"}, {pid: 4243, ticks: "150"}}, nil
+		},
+	}
+
+	got, why := p.survivors(4242, boot+"/100")
+	if why != "" || len(got) != 1 || got[0].pid != 4243 {
+		t.Fatalf("survivors = %v, %q; want only the member 4243", got, why)
+	}
+}
+
 // TestKillProcessRefusesAProcessIDThatIsNotPositive sends the IDs 0 and -1
 // straight to killProcess, as if survivors did not check them. A kill of the
 // ID 0 signals the group of the caller, and a kill of -1 signals each process

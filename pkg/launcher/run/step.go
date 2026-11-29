@@ -368,6 +368,13 @@ func (r *phaseRun) freshStep(ctx context.Context, claim string, step *protocol.S
 	}
 
 	if err := r.retry(ctx, func() error { return r.sess.BeginStep(ctx, step.Name) }); err != nil {
+		// No process started: remove the starting state, so that the next
+		// start does not report a restart for a step that never began. A
+		// failure to remove it is log-only.
+		if rmErr := r.steps.Remove(claim, step.Name); rmErr != nil {
+			r.log.WarnContext(ctx, "remove the step state", slog.String("step", step.Name), slog.Any("error", rmErr))
+		}
+
 		return r.callFailed("record the begin of the step", err)
 	}
 

@@ -448,6 +448,44 @@ func TestLauncherReportsNoRestartItCannotRecord(t *testing.T) {
 	}
 }
 
+// TestLauncherLeavesNoStartingStateWhenTheBeginFails makes the server refuse
+// the begin of a step. No process started, so the next start must run the step
+// as a new step and must not report that the launcher restarted before the
+// step ended.
+func TestLauncherLeavesNoStartingStateWhenTheBeginFails(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	marker := filepath.Join(t.TempDir(), "started")
+
+	first := newFake(step("ok", "touch", marker))
+	first.beginErr = refusal(400, protocol.ErrorInvalid)
+	cfg := config(t, first)
+	cfg.StepState = newStore(t, dir)
+	wantExit(t, cfg, launcher.ExitOK)
+
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("the step started after a refused begin")
+	}
+
+	second := newFake(step("ok", "touch", marker))
+	cfg = config(t, second)
+	cfg.StepState = newStore(t, dir)
+	wantExit(t, cfg, launcher.ExitOK)
+
+	if len(second.begun) != 1 || second.begun[0] != "ok" {
+		t.Fatalf("begun = %v, want the step to begin as a new step", second.begun)
+	}
+
+	if second.finish == nil || strings.Contains(second.finish.Message, "restarted before the step ended") {
+		t.Fatalf("finish = %+v, want no report of a restart for a step that never began", second.finish)
+	}
+
+	if end, ok := second.ends["ok"]; !ok || end.ExitCode != 0 {
+		t.Fatalf("ends = %+v, want exit 0 of the new step", second.ends)
+	}
+}
+
 // wantNotStarted checks that the step "ok" did not make marker, reported no
 // exit, and failed the phase because its state could not be stored.
 func wantNotStarted(t *testing.T, f *fakeServer, marker string) {

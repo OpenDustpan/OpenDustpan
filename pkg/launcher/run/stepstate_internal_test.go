@@ -29,6 +29,34 @@ func internalStore(t *testing.T, dir string) *StepStore {
 	return store
 }
 
+// TestDecodeStepStateRefusesDataAfterTheObject sends a valid state object with
+// hostile data after it. Each row is refused as an invalid state file.
+func TestDecodeStepStateRefusesDataAfterTheObject(t *testing.T) {
+	t.Parallel()
+
+	const object = `{"claim":"job-1.plan","name":"ok","state":"running"}`
+
+	if _, err := decodeStepState([]byte(object + "\n")); err != nil {
+		t.Fatalf("decode a clean object: %v", err)
+	}
+
+	for name, data := range map[string]string{
+		"closing brace":   object + `}`,
+		"closing bracket": object + `]`,
+		"second object":   object + ` {}`,
+		"junk":            object + ` junk`,
+		"second value":    object + ` 1`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			if _, err := decodeStepState([]byte(data)); !errors.Is(err, ErrStepStateInvalid) {
+				t.Fatalf("err = %v, want ErrStepStateInvalid", err)
+			}
+		})
+	}
+}
+
 // TestStepStateRootRefusesEscape calls the file functions of the store
 // without the step ID check, as if that check failed: the os.Root alone must
 // refuse a name with ".." and a symlink that leaves the steps directory.

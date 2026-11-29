@@ -158,6 +158,35 @@ func (s *StepStore) Update(claim, name string, change func(*StepState)) error {
 	return s.writeLocked(st)
 }
 
+// Remove deletes the state file of the step name of the claim key claim. A
+// missing file is not an error. It fails closed on a claim or a name that is
+// not valid. Only a state that no process belongs to is
+// removed, so that the next start runs the step as a new step.
+func (s *StepStore) Remove(claim, name string) error {
+	// Defense in depth: the caller makes the claim key with ClaimKey; this
+	// check stays so that a hostile claim never reaches a path. It does not
+	// rely on the os.Root, which contains the path too.
+	if !validClaimKey(claim) {
+		return ErrStepStateClaim
+	}
+
+	// Defense in depth: the caller checks the step name; this check stays so
+	// that a hostile name never reaches a path. It does not rely on the
+	// os.Root, which contains the path too.
+	if !job.ValidStepName(name) {
+		return ErrStepID
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := s.root.Remove(stepFileName(claim, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove the step state: %w", err)
+	}
+
+	return nil
+}
+
 // stepFileName returns the name of the state file of a step of a claim.
 func stepFileName(claim, name string) string {
 	return claim + "/" + name + ".json"
@@ -227,7 +256,9 @@ func decodeStepState(data []byte) (StepState, error) {
 		return StepState{}, fmt.Errorf("%w: decode: %w", ErrStepStateInvalid, err)
 	}
 
-	if dec.More() {
+	// dec.More reports false for a trailing "}" or "]", so the next token must
+	// be the end of the input.
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return StepState{}, fmt.Errorf("%w: data after the state", ErrStepStateInvalid)
 	}
 
@@ -534,6 +565,10 @@ func (p processIdent) survivors(pgid int, stored string) ([]groupMember, string)
 		ticks, err := strconv.ParseUint(m.ticks, 10, 64)
 		// A process that started before the first process of the step is not
 		// a process of the step.
+		// Defense in depth: the member ID check stays so that a host list with
+		// the ID 0 or a negative ID is never returned, because a signal to such
+		// an ID reaches a group of other processes. It does not rely on
+		// stillRuns or killProcess, which check the ID too.
 		if err != nil || m.pid <= 0 || ticks < first {
 			continue
 		}
@@ -555,7 +590,8 @@ func (p processIdent) survivors(pgid int, stored string) ([]groupMember, string)
 func (p processIdent) stillRuns(m groupMember) bool {
 	// Defense in depth: survivors returns only members with a positive ID and
 	// a start time; this check stays so that a new caller cannot match an
-	// empty start time. It does not rely on survivors.
+	// empty start time. It does not rely on survivors or killProcess, and the
+	// start time check does not stand in for the ID check.
 	if m.pid <= 0 || m.ticks == "" {
 		return false
 	}
