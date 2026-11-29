@@ -30,19 +30,15 @@ When a step ends, the launcher SHALL report one exit code with ReportExit under 
 
 #### Scenario: ReportExit stores one code
 - **WHEN** a step ends with ReportExit
-- **THEN** the server stores one exit code for the step.
+- **THEN** the server stores one exit code for the step. (existing server behavior; this change adds no server work)
 
 #### Scenario: ReportExit after restart
 - **WHEN** the launcher restarts before it reports the exit
 - **THEN** the launcher reads the local step state file and reports the stored exit once with no second start.
 
-#### Scenario: ReportExit duplicate refused
-- **WHEN** a launcher reports an exit twice for one step
-- **THEN** the server keeps the first exit code and refuses the second report.
-
 #### Scenario: ReportExit wrong claim denied
 - **WHEN** an exit report carries a handoff token from another claim
-- **THEN** the server denies the report with code `claim-lost` and status 409.
+- **THEN** the server denies the report with code `claim-lost` and status 409. (existing server behavior; this change adds no server work)
 
 #### Scenario: ReportExit signal kill mapped
 - **WHEN** a step process ends by signal termination
@@ -54,27 +50,23 @@ While a step runs, the launcher SHALL stream output as ordered chunks of at most
 
 #### Scenario: stream in order
 - **WHEN** a step writes output
-- **THEN** the server stores chunks in sequence order with no gap.
+- **THEN** the server stores chunks in sequence order with no gap. (existing server behavior; this change adds no server work)
 
 #### Scenario: resume from next sequence
 - **WHEN** the log stream breaks mid-step
 - **THEN** the launcher resumes from the stored next sequence number with no repeat.
 
-#### Scenario: refuse oversize chunk
-- **WHEN** a log chunk holds more than 65536 bytes
-- **THEN** the server refuses the chunk with code `runner.limit`.
+#### Scenario: cut output at the chunk bound
+- **WHEN** a step writes more than 65536 bytes at once
+- **THEN** the launcher sends the output as chunks of at most 65536 bytes.
 
 ### Requirement: claim check at use
 
-When the server gets a stream chunk or an exit report, the server SHALL check that the handoff token owns the claim.
+When the server gets a stream chunk or an exit report, the server SHALL check that the handoff token owns the claim. (existing server behavior; this change adds no server work)
 
 #### Scenario: deny stream on lost claim
 - **WHEN** a stream chunk carries a handoff token with no claim
-- **THEN** the server denies the chunk with code `claim-lost` and status 409 and stops the session.
-
-#### Scenario: audit denial
-- **WHEN** the server denies a stream chunk or an exit report
-- **THEN** the server writes an audit entry with the claim, the step, and the denial reason.
+- **THEN** the server denies the chunk with code `claim-lost` and status 409 (existing server behavior; this change adds no server work), and the launcher stops the step and reports no exit.
 
 ### Requirement: validate local file
 
@@ -87,3 +79,19 @@ When a runner operator runs the NEW command `opendustpan job steps validate` on 
 #### Scenario: validate bad file fails
 - **WHEN** the file holds a bad bound or a bad program form or malformed JSON or a missing file
 - **THEN** the command prints one machine-readable error per bad step with code `launcher.step-invalid` and exits 2.
+
+### Requirement: Contain the step state files
+
+The launcher SHALL keep each step state file inside the `steps` directory of its work directory and SHALL refuse a step name for which `job.ValidStepName` returns false.
+
+#### Scenario: Hostile step ID is refused
+- **WHEN** the step store gets a step name of `../x`, `a/b`, an absolute path, an empty string, `Foo` or `foo_bar`
+- **THEN** the store refuses the name with an error and touches no file
+
+#### Scenario: Root refuses an escape without the ID check
+- **WHEN** a file name that leaves the `steps` directory reaches the store file function with the ID check bypassed
+- **THEN** the `os.Root` of the `steps` directory refuses it and no file outside the directory changes
+
+#### Scenario: Step directory failure stops the launcher
+- **WHEN** the launcher cannot make or open the `steps` directory in its work directory
+- **THEN** the launcher logs the error, returns the sandbox exit code and runs no step
