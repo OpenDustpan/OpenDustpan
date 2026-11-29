@@ -128,3 +128,15 @@ When a site administrator rotates the credential of a break-glass account, the s
 #### Scenario: Parallel rotations
 - **WHEN** two rotations of the same account run together
 - **THEN** the second waits and then rotates the new credential
+
+### Requirement: rotate-reach
+
+When a caller rotates the credential of a break-glass account, the server SHALL refuse the rotation unless the caller holds every action that the person of the account holds.
+
+#### Scenario: Caller with less power
+- **WHEN** a caller that lacks one action of the person rotates the credential
+- **THEN** the server answers 403 with local-user.outside-reach, the old credential stays active and one denial entry passkey.rotate-refused is written
+
+#### Scenario: Caller with the full reach
+- **WHEN** a caller that holds every action of the person rotates the credential with a fresh step
+- **THEN** the rotation succeeds
