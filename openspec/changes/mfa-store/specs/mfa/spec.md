@@ -57,7 +57,7 @@ The TOTP port SHALL count each failed TOTP check at the sign-in on the factor, a
 
 A restore SHALL NOT make a used recovery code valid again, and SHALL NOT make a used step valid again. A restore SHALL NOT end a lock of a TOTP factor (the step-up lock or the sign-in lock) while the restored data holds a factor of the same person. The restore SHALL match a lock to a person, not to a factor ID. If the restored data holds no factor of the person, the lock ends with the attempts row of the factor, and the restore SHALL write one audit entry with the count of such factors. If the match cannot be made, the lock SHALL carry over (fail closed). A restore SHALL leave no TOTP attempts row of a person that the restored data does not have.
 
-A restore that loses the disable of a factor SHALL write one audit entry for each such factor. There is no exception. The ConfirmTOTP, EnrollTOTP, ResetTOTP and AcceptStep refusals SHALL write their denial entry in the same transaction as the refusal. The AcceptStep refusals are `ErrNotFound` (no reservation), `ErrExpired` (an expired reservation), `ErrUsed` (a consumed reservation, or a step that is not higher than the stored step) and `ErrDisabled` (a stale reservation of a factor that the step-up failures disabled). The server audits each call that reaches it, so the refusal of a stale reservation for a disabled factor writes its denial entry as the other refusals do. The entry is added; no guard is removed. There is no exception.
+A restore that loses the disable of a factor SHALL write one audit entry for each such factor. There is no exception. The ConfirmTOTP, EnrollTOTP, ResetTOTP and AcceptStep refusals SHALL write their denial entry in the same transaction as the refusal. The AcceptStep refusals are `ErrNotFound` (no reservation), `ErrExpired` (an expired reservation), `ErrUsed` (a consumed reservation, or a step that is not higher than the stored step) and `ErrDisabled` (any reservation of a factor that the step-up failures disabled, also the reservation of the attempt that disabled it). The server audits each call that reaches it, so the refusal of a stale reservation for a disabled factor writes its denial entry as the other refusals do. The entry is added; no guard is removed. There is no exception.
 
 A backup SHALL carry no recovery code, and a restore that replaces access SHALL empty the recovery codes and, when it removes one or more codes, write one audit entry that names the reason. A restore that removes no recovery code SHALL write no such entry.
 
@@ -78,6 +78,15 @@ A backup SHALL carry no recovery code, and a restore that replaces access SHALL 
 - **WHEN** `AcceptStep` gets a reservation of a factor that the step-up failures disabled
 - **THEN** it returns `stepup.ErrDisabled`
 - **AND** exactly one denial entry is in the audit log, written in the same transaction as the refusal
+
+#### Scenario: Reservation of the attempt that disabled the factor
+- **WHEN** `AcceptStep` gets the reservation of the attempt whose failure count disabled the factor
+- **THEN** it returns `stepup.ErrDisabled`, also for a valid code
+- **AND** the reservation stays unconsumed and exactly one denial entry is in the audit log
+
+#### Scenario: Valid reservation after a lock
+- **WHEN** a lock has been set by the same attempt or by a concurrent attempt, and `AcceptStep` gets a valid reservation
+- **THEN** the step is accepted, because a lock only stops new attempts
 
 #### Scenario: Restore during a lock
 - **WHEN** a TOTP factor is locked and a restore of an older backup runs
