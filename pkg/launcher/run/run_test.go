@@ -484,7 +484,8 @@ func wantLogOnly(t *testing.T, cfg runConfig, line string) {
 }
 
 // wantOneRefusal checks that the audit of cfg holds one refusal of the claim
-// job-1 and the step step, with a reason that contains want.
+// key job-1.plan (the job and the phase) and the step step, with a reason
+// that contains want.
 func wantOneRefusal(t *testing.T, cfg runConfig, step, want string) {
 	t.Helper()
 
@@ -494,9 +495,9 @@ func wantOneRefusal(t *testing.T, cfg runConfig, step, want string) {
 	}
 
 	entries := audit.recorded()
-	if len(entries) != 1 || entries[0].claim != "job-1" || entries[0].step != step ||
+	if len(entries) != 1 || entries[0].claim != "job-1.plan" || entries[0].step != step ||
 		!strings.Contains(entries[0].reason, want) {
-		t.Fatalf("audit = %+v, want one entry for claim job-1, step %s and %q", entries, step, want)
+		t.Fatalf("audit = %+v, want one entry for claim job-1.plan, step %s and %q", entries, step, want)
 	}
 }
 
@@ -599,10 +600,23 @@ func TestLauncherReportExitAfterRestart(t *testing.T) {
 	t.Run("signal kill mapped", func(t *testing.T) {
 		t.Parallel()
 
-		f := newFake(step("sig", "sh", "-c", "kill -TERM $$"))
-		wantExit(t, config(t, f), launcher.ExitOK)
-		if end := f.ends["sig"]; end.ExitCode != 143 {
-			t.Fatalf("end = %+v, want exit code 143", end)
+		for _, tc := range []struct {
+			name   string
+			signal string
+			want   int
+		}{
+			{name: "SIGTERM", signal: "TERM", want: 143},
+			{name: "SIGKILL", signal: "KILL", want: 137},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				f := newFake(step("sig", "sh", "-c", "kill -"+tc.signal+" $$"))
+				wantExit(t, config(t, f), launcher.ExitOK)
+				if end := f.ends["sig"]; end.ExitCode != tc.want {
+					t.Fatalf("end = %+v, want exit code %d", end, tc.want)
+				}
+			})
 		}
 	})
 
@@ -1052,8 +1066,8 @@ func TestLauncherDeniesTokenFromOtherClaim(t *testing.T) {
 			"ok",
 			protocol.StepEnd{
 				ExitCode:   0,
-				StartedAt:  time.Now().UTC(),
-				FinishedAt: time.Now().UTC(),
+				StartedAt:  time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
+				FinishedAt: time.Date(2026, 1, 2, 3, 4, 6, 0, time.UTC),
 				LogChunks:  0,
 				LogSHA256:  "",
 			},

@@ -3,6 +3,8 @@ package run
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"log/slog"
 	"os"
@@ -310,7 +312,7 @@ func TestRunStepRefusesAHostileName(t *testing.T) {
 				t.Fatalf("step state directory = %v, %v; want no file", entries, err)
 			}
 
-			wantAuditOf(t, audit, "job-1", invalidStepLabel)
+			wantAuditOf(t, audit, guardClaim, invalidStepLabel)
 		})
 	}
 }
@@ -733,8 +735,60 @@ func TestLogSinkContinuesFromTheStoredSequence(t *testing.T) {
 	}
 
 	got, err := r.steps.Load(guardClaim, "build")
-	if err != nil || got.NextLogSeq != 7 {
-		t.Fatalf("state = %+v, %v; want the next sequence 7", got, err)
+	if err != nil || got.NextLogSeq != 7 || got.LogChunks != 2 || got.LogSHA256 != hexSum("aaaabbbb") {
+		t.Fatalf("state = %+v, %v; want the next sequence 7, 2 chunks and the sum of the two chunks", got, err)
+	}
+}
+
+// hexSum returns the hex SHA-256 of s.
+func hexSum(s string) string {
+	h := sha256.Sum256([]byte(s))
+
+	return hex.EncodeToString(h[:])
+}
+
+// TestLogSinkRefusesAStateWithAnotherChunkCount stores a state that holds 2
+// chunks and sends a chunk through a new sink, whose running SHA-256 covers no
+// chunk. The sink sends no chunk, fails the log, and leaves the state as it
+// was, so that the count and the sum of the state stay in agreement.
+func TestLogSinkRefusesAStateWithAnotherChunkCount(t *testing.T) {
+	t.Parallel()
+
+	r, _ := guardRun("token")
+	r.cfg.ChunkSize = 4
+	r.steps = internalStore(t, t.TempDir())
+
+	st := StepState{
+		Claim: guardClaim, Name: "build", State: StepRunning, ExitCode: -1, StartedAt: time.Time{},
+		FinishedAt: time.Time{}, LogChunks: 2, LogSHA256: hexSum("aaaabbbb"), NextLogSeq: 2, Pid: 0, PidStart: "",
+		Reported: false,
+	}
+	if err := r.steps.Save(st); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+
+	puts := 0
+
+	logs := newLogSink(t.Context(), r, guardClaim, "build")
+	logs.put = func(int, []byte) error {
+		puts++
+
+		return nil
+	}
+
+	if err := logs.add([]byte("cccc")); err != nil {
+		t.Fatalf("add: %v", err)
+	}
+
+	logs.finish()
+
+	if puts != 0 || !errors.Is(logs.failure(), errLogCountMismatch) {
+		t.Fatalf("puts = %d, failure %v; want 0 and %v", puts, logs.failure(), errLogCountMismatch)
+	}
+
+	got, err := r.steps.Load(guardClaim, "build")
+	if err != nil || got.NextLogSeq != 2 || got.LogChunks != 2 || got.LogSHA256 != hexSum("aaaabbbb") {
+		t.Fatalf("state = %+v, %v; want the stored state", got, err)
 	}
 }
 
@@ -856,16 +910,29 @@ func TestRecordStepRefusalNeedsAClaim(t *testing.T) {
 
 	r2, audit2 := guardRun("token")
 	r2.recordStepRefusal(t.Context(), "../build", "refused")
-	wantAuditOf(t, audit2, "job-1", invalidStepLabel)
+	wantAuditOf(t, audit2, guardClaim, invalidStepLabel)
 
 	r4, audit4 := guardRun("token")
 	r4.sess.Assignment.Job = "../x"
 	r4.recordStepRefusal(t.Context(), "build", "refused")
 	wantAuditOf(t, audit4, invalidClaimLabel, "build")
 
+	// A hostile phase never reaches the record either.
+	r7, audit7 := guardRun("token")
+	r7.sess.Assignment.Phase = "../x"
+	r7.recordStepRefusal(t.Context(), "build", "refused")
+	wantAuditOf(t, audit7, invalidClaimLabel, "build")
+
+	// The record names the claim key of the phase, so that two phases of
+	// one job write two different claims.
 	r3, audit3 := guardRun("token")
 	r3.recordStepRefusal(t.Context(), "build", "refused")
-	wantAudit(t, audit3)
+	wantAuditOf(t, audit3, guardClaim, "build")
+
+	r8, audit8 := guardRun("token")
+	r8.sess.Assignment.Phase = "apply"
+	r8.recordStepRefusal(t.Context(), "build", "refused")
+	wantAuditOf(t, audit8, "job-1.apply", "build")
 
 	// A run with no session has no claim: the refusal has one audit entry
 	// that names the fixed claim label.

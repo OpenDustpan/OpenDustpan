@@ -151,6 +151,10 @@ func (s *logSink) failure() error {
 // step ended.
 var errLogNotStored = errors.New("the log of the step is not stored")
 
+// errLogCountMismatch reports a step state whose chunk count is not the count
+// of the chunks that the sink stored.
+var errLogCountMismatch = errors.New("the chunk count of the step state does not match the log")
+
 // send queues one chunk and stores the queue, unless the stream is broken.
 // The caller holds mu.
 func (s *logSink) send(chunk []byte) {
@@ -206,6 +210,16 @@ func (s *logSink) drain() {
 			return
 		}
 
+		// Fail closed: the running SHA-256 covers only the chunks that this
+		// sink stored. A state that holds another count would get a count and
+		// a sum that do not agree, so the log stops here.
+		if st.LogChunks != s.chunks {
+			s.fail(fmt.Errorf("%w: the state holds %d chunks, the sink %d",
+				errLogCountMismatch, st.LogChunks, s.chunks))
+
+			return
+		}
+
 		seq, data := st.NextLogSeq, s.pending[0]
 
 		if err = s.put(seq, data); err != nil {
@@ -227,7 +241,7 @@ func (s *logSink) drain() {
 		// covers the masked log, which holds no secret value.
 		s.hash.Write(data)
 
-		chunks, sum := s.chunks+1, hex.EncodeToString(s.hash.Sum(nil))
+		sum := hex.EncodeToString(s.hash.Sum(nil))
 
 		// Fail closed: when the launcher cannot store the progress, the next
 		// chunk could repeat a sequence, so the log stops here. The state holds
@@ -235,7 +249,7 @@ func (s *logSink) drain() {
 		// restart reports what the server holds.
 		err = s.run.steps.Update(s.claim, s.step, func(cur *StepState) {
 			cur.NextLogSeq = seq + 1
-			cur.LogChunks = chunks
+			cur.LogChunks++
 			cur.LogSHA256 = sum
 		})
 		if err != nil {

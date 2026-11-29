@@ -466,19 +466,19 @@ func (r *phaseRun) recordStepRefusal(ctx context.Context, step, reason string) {
 		return
 	}
 
+	// The record names the claim key of the step: the job ID and the phase.
 	// A refusal with no open session has no claim: the record names
 	// invalidClaimLabel, so that the refusal still has one audit entry.
 	claim := invalidClaimLabel
-	if r.sess != nil {
-		claim = r.sess.Assignment.Job
-	}
 
-	// Defense in depth: runStep and ClaimKey check the step name and the
-	// claim too; this check stays so that a hostile name never reaches the
-	// audit record. The record then names a fixed label, so that each
-	// refusal still has one audit entry.
-	if !validClaimPart(claim) {
-		claim = invalidClaimLabel
+	// Defense in depth: runStep checks the claim key too; ClaimKey stays here
+	// so that a hostile job ID or phase never reaches the audit record. The
+	// record then names a fixed label, so that each refusal still has one
+	// audit entry.
+	if r.sess != nil {
+		if key, err := ClaimKey(r.sess.Assignment.Job, r.sess.Assignment.Phase); err == nil {
+			claim = key
+		}
 	}
 
 	if !job.ValidStepName(step) {
