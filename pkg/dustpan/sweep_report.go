@@ -89,6 +89,10 @@ func (s *sweepReportStore) StoreSweepReport(
 
 	key, err := stagedKey(fence.Namespace, sweep.ID, c)
 	if err != nil {
+		// A bad staged key fails the sweep under the live claim and writes a
+		// denial entry, as the write refusal path does.
+		s.failSweep(ctx, fence, sweep.ID, c, refusalReason(err))
+
 		return err
 	}
 
@@ -109,6 +113,16 @@ func (s *sweepReportStore) StoreSweepReport(
 		s.drop(ctx, key)
 
 		return err
+	}
+
+	// If the context was cancelled during the write, fail the sweep and drop
+	// the staged blob. The failSweep uses context.WithoutCancel so it can
+	// complete even when the original context is cancelled.
+	if ctx.Err() != nil {
+		s.failSweep(ctx, fence, sweep.ID, c, refusalReason(ctx.Err()))
+		s.drop(ctx, key)
+
+		return ctx.Err()
 	}
 
 	_, err = s.scans.CompleteScan(ctx, unmanaged.ScanCompletion{
@@ -388,6 +402,8 @@ func (p *reportParser) parseRecord(line []byte) error {
 // drop deletes the staged blob of key. A delete that fails is only logged:
 // the blob is garbage for a reaper, and the sweep is already failed.
 func (s *sweepReportStore) drop(ctx context.Context, key string) {
+	ctx = context.WithoutCancel(ctx)
+
 	blobKey, err := blob.ParseKey(key)
 	if err != nil {
 		return
@@ -474,6 +490,8 @@ func refusalReason(err error) string {
 func (s *sweepReportStore) failSweep(
 	ctx context.Context, fence namespace.Fence, sweep string, c durable.Claim, reason string,
 ) {
+	ctx = context.WithoutCancel(ctx)
+
 	_, err := s.scans.CompleteScan(ctx, unmanaged.ScanCompletion{
 		Namespace: fence.Namespace,
 		ID:        sweep,

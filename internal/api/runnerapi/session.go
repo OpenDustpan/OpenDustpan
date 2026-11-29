@@ -247,18 +247,14 @@ func sessionStoreReason(err error) string {
 }
 
 // refuseSession writes the denial entry of a refusal of the shared session check
-// of an upload, and returns err unchanged. A route that is not an upload writes
-// no entry here. A refusal with a server status writes an entry too. A session
-// whose proof verified names its runner and its claim, in the namespace of the
-// runner. Any other refusal names no runner and lands in the installation scope.
+// of a session route, and returns err unchanged. A refusal with a server status
+// writes an entry too. A session whose proof verified names its runner and its
+// claim, in the namespace of the runner. Any other refusal names no runner and
+// lands in the installation scope.
 //
 // Defense in depth: the handler answers the same refusal; this entry stays so
 // that each refusal of the check is audited, whichever layer makes it.
 func (h *Handler) refuseSession(r *http.Request, rt Route, sess *runner.Session, reason string, err error) error {
-	if !isUpload(rt.Path) {
-		return err
-	}
-
 	p := identity.Principal{
 		Subject: unverifiedSubject, DisplayName: "", Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
 		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Kind: "", Credential: "", JobID: "",
@@ -378,8 +374,10 @@ func (h *Handler) jobPhaseOf(r *http.Request, c *call) (sessionPhase, error) {
 func (h *Handler) openSession(w http.ResponseWriter, r *http.Request, c *call) {
 	ctx := r.Context()
 
+	fmt.Printf("DEBUG handler openSession: called\n")
 	// Nothing is used until the server can answer the assignment.
 	if h.operations == nil || h.jobs == nil {
+		fmt.Printf("DEBUG handler openSession: no operations or jobs\n")
 		h.writeError(ctx, w, fmt.Errorf("%w: this server runs no job phases", runner.ErrNotFound))
 
 		return
@@ -387,9 +385,12 @@ func (h *Handler) openSession(w http.ResponseWriter, r *http.Request, c *call) {
 
 	now := h.now()
 	key := runner.Key{Public: c.handoff.PublicKey, CreatedAt: now}
-
-	sess, err := h.handoffs.OpenSession(ctx, sha256Hex(c.handoff.HandoffToken), runner.SessionKindLauncher, key, now)
+	sum := sha256Hex(c.handoff.HandoffToken)
+	fmt.Printf("DEBUG handler openSession: calling OpenSession with sum=%s\n", sum)
+	sess, err := h.handoffs.OpenSession(ctx, sum, runner.SessionKindLauncher, key, now)
+	fmt.Printf("DEBUG handler openSession: OpenSession returned err=%v\n", err)
 	if err != nil {
+		fmt.Printf("DEBUG handler openSession: error from OpenSession: %v\n", err)
 		// The request names no runner before the session opens, so the entry
 		// holds no claimed runner ID and the installation scope.
 		h.recordUnverifiedHandoffRefusal(ctx, r, err)
@@ -397,6 +398,7 @@ func (h *Handler) openSession(w http.ResponseWriter, r *http.Request, c *call) {
 
 		return
 	}
+	fmt.Printf("DEBUG handler openSession: success, session=%s\n", sess.ID)
 
 	resp, err := h.sessionResponse(r, &sess)
 	if err != nil {

@@ -595,7 +595,8 @@ type scanAdvance struct {
 }
 
 // advanceScan applies the event of a with its update to the sweep, and appends
-// the entry when the new status ends the sweep. It returns the new sweep.
+// the entry for dispatch, claim, release, and when the new status ends the
+// sweep. It returns the new sweep.
 func advanceScan(
 	ctx context.Context, q *db.Queries, fence namespace.Fence, a scanAdvance,
 ) (unmanaged.Scan, error) {
@@ -637,13 +638,14 @@ func advanceScan(
 		return unmanaged.Scan{}, err
 	}
 
-	if !to.Terminal() {
-		return s, nil
-	}
-
-	_, err = appendAuditEntry(ctx, q, a.e)
-	if err != nil {
-		return unmanaged.Scan{}, fmt.Errorf("append audit entry: %w", err)
+	// Append an audit entry for each state move: dispatch, claim, release, and
+	// the terminal events (uploaded, matched, fail, cancel, expire).
+	if a.ev == unmanaged.ScanEventDispatch || a.ev == unmanaged.ScanEventClaim ||
+		a.ev == unmanaged.ScanEventRelease || to.Terminal() {
+		_, err = appendAuditEntry(ctx, q, a.e)
+		if err != nil {
+			return unmanaged.Scan{}, fmt.Errorf("append audit entry: %w", err)
+		}
 	}
 
 	return s, nil

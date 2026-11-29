@@ -1126,6 +1126,8 @@ func refuseSessionOfClaim(ctx context.Context, q *db.Queries, c durable.Claim, k
 // storeHandoffToken replaces the handoff tokens of the kind of t for the claim
 // of t with t.
 func storeHandoffToken(ctx context.Context, q *db.Queries, t runner.HandoffToken) error {
+	fmt.Printf("DEBUG storeHandoffToken: OperationID=%s Token=%d RunnerID=%s Kind=%s SHA256=%s IssuedAt=%v ExpiresAt=%v\n",
+		t.Operation, t.Token, t.Runner, t.Kind, t.SHA256, t.IssuedAt, t.ExpiresAt)
 	err := q.DeleteRunnerHandoffTokensOfClaim(ctx, db.DeleteRunnerHandoffTokensOfClaimParams{
 		OperationID: t.Operation, Token: t.Token, Kind: string(t.Kind),
 	})
@@ -1175,6 +1177,7 @@ func recordClaimTime(ctx context.Context, q *db.Queries, c durable.Claim, rec cl
 func (r *Runners) OpenSession(
 	ctx context.Context, sum string, kind runner.SessionKind, k runner.Key, now time.Time,
 ) (runner.Session, error) {
+	fmt.Printf("DEBUG OpenSession: called with sum=%s kind=%s now=%v\n", sum, kind, now)
 	// Defense in depth: the handler passes the kind of its path; this check
 	// stays so that a caller never opens a session of an unknown kind.
 	if _, err := runner.ParseSessionKind(string(kind)); err != nil {
@@ -1229,8 +1232,10 @@ func (r *Runners) OpenSession(
 func openableHandoff(
 	ctx context.Context, q *db.Queries, sum string, kind runner.SessionKind, now time.Time,
 ) (runner.HandoffToken, error) {
+	fmt.Printf("DEBUG openableHandoff: looking up SHA256=%s kind=%s now=%v\n", sum, kind, now)
 	row, err := q.GetRunnerHandoffToken(ctx, sum)
 	if errors.Is(err, sql.ErrNoRows) {
+		fmt.Printf("DEBUG openableHandoff: no rows found for SHA256=%s\n", sum)
 		return runner.HandoffToken{}, runner.ErrNotFound
 	}
 
@@ -1238,9 +1243,13 @@ func openableHandoff(
 		return runner.HandoffToken{}, fmt.Errorf("select handoff token: %w", err)
 	}
 
+	fmt.Printf("DEBUG openableHandoff: found row: OperationID=%s Token=%d RunnerID=%s Kind=%s IssuedAtMs=%d ExpiresAtMs=%d UsedAtMs=%d\n",
+		row.OperationID, row.Token, row.RunnerID, row.Kind, row.IssuedAtMs, row.ExpiresAtMs, row.UsedAtMs)
+
 	// Fail closed: a stored kind that does not parse matches no kind.
 	stored, err := runner.ParseSessionKind(row.Kind)
 	if err != nil || stored != kind {
+		fmt.Printf("DEBUG openableHandoff: kind mismatch: stored=%s requested=%s\n", stored, kind)
 		return runner.HandoffToken{}, runner.ErrNotFound
 	}
 

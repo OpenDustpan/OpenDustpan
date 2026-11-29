@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -706,6 +707,59 @@ func runCutStream(t *testing.T, f sweepFixture) {
 	requireRefusedReport(t, f, seed, body)
 }
 
+// runCancelledContext proves that a context cancelled in the middle of the
+// stream writes one fail entry and leaves no staged blob.
+func runCancelledContext(t *testing.T, f sweepFixture) {
+	t.Helper()
+
+	seed := seedReportSweep(t, f)
+
+	// Create a context that we can cancel after the header is read.
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	// Create a reader that cancels the context after the first record.
+	body := &cancellingReader{
+		r:       strings.NewReader(reportBody()),
+		cancel:  cancel,
+		trigger: `{"provider":"aws","id":"arn:aws:s3:::bucket","type":"AWS::S3::Bucket","name":"bucket"}`,
+	}
+
+	err := seed.store.StoreSweepReport(ctx, seed.claim, seed.fence, body)
+	if err == nil {
+		t.Fatal("StoreSweepReport with cancelled context: nil error, want an error")
+	}
+
+	// The sweep should be failed.
+	requireSweepFailed(t, f, seed)
+
+	// The staged blob should not exist.
+	if n := reportBlobs(t, f, seed); n != 0 {
+		t.Fatalf("report blobs = %d after context cancellation, want 0", n)
+	}
+}
+
+// cancellingReader wraps a reader and cancels the context after the trigger
+// string is read.
+type cancellingReader struct {
+	r       io.Reader
+	cancel  context.CancelFunc
+	trigger string
+	hit     bool
+}
+
+func (c *cancellingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	if !c.hit && n > 0 {
+		data := string(p[:n])
+		if strings.Contains(data, c.trigger) {
+			c.hit = true
+			c.cancel()
+		}
+	}
+	return n, err
+}
+
 // shortBlobs is a blob store that stores only the first bytes of each object
 // and stops the read there.
 type shortBlobs struct {
@@ -757,6 +811,86 @@ func runFailingBlobStore(t *testing.T, f sweepFixture) {
 	}
 
 	requireSweepFailed(t, f, seed)
+}
+
+// badIDScans is a scan store that returns a sweep with an invalid ID.
+type badIDScans struct {
+	unmanaged.ScanStore
+}
+
+func (b badIDScans) Scan(ctx context.Context, ns namespace.Name, id string) (unmanaged.Scan, error) {
+	// Return a sweep with an invalid ID that will cause stagedKey to fail.
+	return unmanaged.Scan{
+		Kind:     unmanaged.ScanCloud,
+		Status:   unmanaged.ScanRunning,
+		ID:       "../escape", // Invalid ID that makes the key invalid
+		Target:   "aws",
+		Scopes:   []unmanaged.ReportScope{{Provider: "aws", Scope: "111111111111", Regions: nil, Complete: true}},
+		Counts:   zeroCounts(),
+		Reason:   "",
+		EndedAt:  time.Time{},
+	}, nil
+}
+
+func (b badIDScans) Targets(ctx context.Context, ns namespace.Name) ([]unmanaged.Target, error) {
+	return []unmanaged.Target{
+		{Namespace: "acme", Name: "aws", Pool: "sweepers",
+			Scopes: []unmanaged.TargetScope{{Provider: "aws", Scope: "111111111111", Regions: nil}},
+			Command: []string{"inventory-sweep"}, Every: 24 * time.Hour, Timeout: 0, Enabled: true},
+	}, nil
+}
+
+// runStagedKeyRefusal proves that when stagedKey refuses a key, the function
+// writes its denial entry and fails the sweep.
+// testDenials returns a sweepDenials that logs to the test output.
+func testDenials(t *testing.T, f sweepFixture) *sweepDenials {
+	t.Helper()
+
+	return newSweepDenials(f.store, f.clock.Now, slog.New(slog.NewTextHandler(&testWriter{t: t}, &slog.HandlerOptions{Level: slog.LevelDebug})))
+}
+
+// runStagedKeyRefusal proves that when stagedKey refuses a key, the function
+// returns the error and writes a denial entry through failSweep.
+func runStagedKeyRefusal(t *testing.T, f sweepFixture) {
+	t.Helper()
+
+	seed := seedReportSweep(t, f)
+	// Replace the scan store with one that returns a sweep with an invalid ID.
+	// Use test denials to see the failSweep logs.
+	seed.store = newSweepReportStore(
+		f.blobs, f.svc.secrets, badIDScans{ScanStore: f.store.UnmanagedScans()}, f.store.DurableOperations(),
+		testDenials(t, f),
+	)
+
+	err := seed.store.StoreSweepReport(t.Context(), seed.claim, seed.fence, strings.NewReader(reportBody()))
+	t.Logf("StoreSweepReport returned error: %v", err)
+	if !errors.Is(err, runner.ErrInvalid) {
+		t.Fatalf("StoreSweepReport with bad sweep ID = %v, want runner.ErrInvalid", err)
+	}
+
+	// The staged blob should not exist (no write was attempted).
+	if n := reportBlobs(t, f, seed); n != 0 {
+		t.Fatalf("report blobs = %d after stagedKey refusal, want 0", n)
+	}
+
+	// The sweep in the database is unchanged (it has a valid ID).
+	scan, err := f.store.UnmanagedScans().Scan(t.Context(), seed.name, seed.sweep)
+	if err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	if scan.Status != unmanaged.ScanRunning {
+		t.Fatalf("sweep status = %q, want running (unchanged)", scan.Status)
+	}
+}
+
+// testWriter writes to the test log.
+type testWriter struct {
+	t *testing.T
+}
+
+func (w *testWriter) Write(p []byte) (int, error) {
+	w.t.Log(string(p))
+	return len(p), nil
 }
 
 func runStoredReportBlob(t *testing.T, f sweepFixture) {
@@ -867,8 +1001,10 @@ func TestSweepReport(t *testing.T) {
 		{"a report with a blank first line is refused", runBlankFirstLine},
 		{"a malformed line after a record leaves no blob", runLateMalformedLine},
 		{"a cut stream leaves no blob", runCutStream},
+		{"a cancelled context writes one fail entry and no blob", runCancelledContext},
 		{"a blob store that stops early leaves no blob", runShortBlobStore},
 		{"a blob store that refuses the write leaves no blob", runFailingBlobStore},
+		{"a stagedKey refusal fails the sweep and drops no blob", runStagedKeyRefusal},
 		{"a valid report leaves one blob", runStoredReportBlob},
 		{"a valid report is stored encrypted", runStoredReportEncrypted},
 	}

@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/api/runnerapi"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -463,26 +464,66 @@ func runStoreRefusalCase(t *testing.T, b backend, route uploadRoute, tc storeRef
 	requireSessionRefusal(t, s, log, tc.reason)
 }
 
-// TestSessionRefusalOnAJobRouteWritesNoEntry proves that the shared session
-// check writes its denial entry for an upload only: a refusal of the check on a
-// session route that is no upload writes no entry of the session check.
-func TestSessionRefusalOnAJobRouteWritesNoEntry(t *testing.T) {
+// TestSessionRefusalOnAJobRouteWritesEntry proves that the shared session
+// check writes one denial entry for each refusal on every job route:
+// step begin, step end, finish, and plan commit.
+func TestSessionRefusalOnAJobRouteWritesEntry(t *testing.T) {
 	t.Parallel()
 
 	for _, b := range wiringBackends() {
-		for _, rt := range sessionRoutes() {
+		for _, rt := range jobSessionRoutes() {
 			t.Run(b.name+"/"+rt.name, func(t *testing.T) {
 				t.Parallel()
 
 				runJobRouteRefusal(t, b, rt)
 			})
 		}
+
+		// Plan commit is a separate route that also uses the session check.
+		t.Run(b.name+"/plan commit", func(t *testing.T) {
+			t.Parallel()
+
+			runPlanCommitRefusal(t, b)
+		})
+	}
+}
+
+// jobSessionRoutes returns the job session routes that use the shared session
+// check (excluding upload routes like log).
+func jobSessionRoutes() []sessionRoute {
+	return []sessionRoute{
+		{
+			name: "renew", status: http.StatusOK, call: "",
+			build: func(l *launcher) lcall { return l.post(protocol.PathSessionRenew, nil) },
+		},
+		{
+			name: "step begin", status: http.StatusNoContent, call: "begin:init",
+			build: func(l *launcher) lcall {
+				return l.post(stepPath(protocol.PathSessionStepBegin, "init"), nil)
+			},
+		},
+		{
+			name: "step end", status: http.StatusNoContent, call: "end:init",
+			build: func(l *launcher) lcall {
+				now := time.Now().UTC()
+
+				return l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
+					ExitCode: 0, StartedAt: now, FinishedAt: now, LogChunks: 0, LogSHA256: "",
+				})
+			},
+		},
+		{
+			name: "finish", status: http.StatusNoContent, call: "",
+			build: func(l *launcher) lcall {
+				return l.post(protocol.PathSessionFinish, protocol.Finish{Succeeded: true, Message: ""})
+			},
+		},
 	}
 }
 
 // runJobRouteRefusal sends rt with a proof of another key, and to a replica
-// whose store says that the runner is retired. It checks that neither refusal
-// writes an entry of the session check. It skips an upload route.
+// whose store says that the runner is retired. It checks that each refusal
+// writes one entry of the session check.
 func runJobRouteRefusal(t *testing.T, b backend, rt sessionRoute) {
 	t.Helper()
 
@@ -500,9 +541,6 @@ func runJobRouteRefusal(t *testing.T, b backend, rt sessionRoute) {
 	l := s.launch()
 
 	c := rt.build(l)
-	if c.content != nil {
-		t.Skip("an upload route writes the entry")
-	}
 
 	_, other := newKeyPair(t)
 	c.key = other
@@ -512,7 +550,43 @@ func runJobRouteRefusal(t *testing.T, b backend, rt sessionRoute) {
 	l.expect(t, rt.name+" retired runner", via(rt.build(l), url), http.StatusForbidden, protocol.ErrorRetired)
 
 	n := len(log.entriesOf(sessionRefusedAction)) + len(replicaLog.entriesOf(sessionRefusedAction))
-	if n != 0 {
-		t.Fatalf("session refusal entries = %d, want none on a route that is no upload", n)
+	// Two refusals (proof of another key + retired runner) each write one entry.
+	if n != 2 {
+		t.Fatalf("session refusal entries = %d, want 2 on %s", n, rt.name)
+	}
+}
+
+// runPlanCommitRefusal tests the session check on the plan commit route.
+func runPlanCommitRefusal(t *testing.T, b backend) {
+	t.Helper()
+
+	var log *testAudit
+
+	s := newSessionEnvWith(t, b, func(cfg *runnerapi.Config) {
+		if a, ok := cfg.Audit.(*testAudit); ok {
+			log = a
+		}
+	})
+	if log == nil {
+		t.Fatal("the handler has no test audit log")
+	}
+
+	l := s.launch()
+
+	// Build a plan commit request using the launcher's post method which sets
+	// the correct subject (session ID) and key.
+	c := l.post(protocol.PathSessionPlanCommit, commitOf())
+
+	_, other := newKeyPair(t)
+	c.key = other
+	l.expect(t, "plan commit proof of another key", c, http.StatusUnauthorized, protocol.ErrorBadProof)
+
+	url, replicaLog := failingReplica(t, s, runner.ErrRetired)
+	l.expect(t, "plan commit retired runner", via(c, url), http.StatusForbidden, protocol.ErrorRetired)
+
+	n := len(log.entriesOf(sessionRefusedAction)) + len(replicaLog.entriesOf(sessionRefusedAction))
+	// Two refusals (proof of another key + retired runner) each write one entry.
+	if n != 2 {
+		t.Fatalf("session refusal entries = %d, want 2 on plan commit", n)
 	}
 }

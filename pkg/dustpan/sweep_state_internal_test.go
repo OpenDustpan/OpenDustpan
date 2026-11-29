@@ -81,6 +81,37 @@ func requireDenial(t *testing.T, f sweepFixture, ns namespace.Name, subject stri
 	}
 }
 
+// requireStateMove fails the test when the audit log of ns does not hold
+// exactly want entries with action "runner.sweep.state" and the given subject
+// and reason.
+func requireStateMove(t *testing.T, f sweepFixture, ns namespace.Name, subject, reason string, want int) {
+	t.Helper()
+
+	listing, err := f.store.List(t.Context(), ns, audit.Page{Size: 100, Before: 0})
+	if err != nil {
+		t.Fatalf("audit entries: %v", err)
+	}
+
+	found := 0
+
+	for i := range listing.Entries {
+		e := &listing.Entries[i]
+		if e.Action != "runner.sweep.state" {
+			continue
+		}
+
+		if e.Subject != subject || e.Reason != reason {
+			continue
+		}
+
+		found++
+	}
+
+	if found != want {
+		t.Fatalf("state move entries for %s %s = %d, want %d in %+v", subject, reason, found, want, listing.Entries)
+	}
+}
+
 // stateEntry is the audit entry of a sweep state move in the namespace name.
 func stateEntry(name namespace.Name) audit.Entry {
 	return audit.Entry{
@@ -205,6 +236,10 @@ func runQueuedClaimed(t *testing.T, f sweepFixture, store *sweepStateStore) {
 	if got := scanStatus(t, f, ns, scan.ID); got != unmanaged.ScanRunning {
 		t.Fatalf("status = %q, want running", got)
 	}
+
+	// MarkClaimed applies dispatch then claim, so we expect two state move entries.
+	requireStateMove(t, f, ns, claim.Owner, string(unmanaged.ScanEventDispatch), 1)
+	requireStateMove(t, f, ns, claim.Owner, string(unmanaged.ScanEventClaim), 1)
 }
 
 func runRunningReleased(t *testing.T, f sweepFixture, store *sweepStateStore) {
@@ -225,6 +260,9 @@ func runRunningReleased(t *testing.T, f sweepFixture, store *sweepStateStore) {
 	if got := scanStatus(t, f, ns, scan.ID); got != unmanaged.ScanDispatched {
 		t.Fatalf("status = %q, want dispatched", got)
 	}
+
+	// MarkReleased applies release, so we expect one state move entry.
+	requireStateMove(t, f, ns, claim.Owner, string(unmanaged.ScanEventRelease), 1)
 }
 
 func runEmptyID(t *testing.T, f sweepFixture, store *sweepStateStore) {
