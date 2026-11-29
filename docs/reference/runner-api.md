@@ -242,8 +242,9 @@ step end with another exit code than the first one gets `conflict`, and the
 stored exit code stays. For each step end that the server refuses after it
 checks the proof of the session, it writes an audit entry with the action
 `runner.step.end-refused` in the namespace of the pool. The entry names the
-reason (`conflict`, `claim-lost`, `canceled` or `invalid`), the claim, the job
-and the step, and never holds the exit code. A session whose claim is no
+reason (`conflict`, `claim-lost`, `canceled`, `invalid`, or `unavailable` when
+the server cannot record the report), the claim, the job and the step, and
+never holds the exit code. A session whose claim is no
 longer live gets `claim-lost` before the server checks the proof. That refusal
 also writes an entry with the action `runner.step.end-refused` and the reason
 `claim-lost`, in the installation scope. No proof authenticated the request, so

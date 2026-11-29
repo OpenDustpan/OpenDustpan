@@ -134,6 +134,8 @@ func (h *Handler) checkSession(r *http.Request, rt Route, c *call) error {
 		return err
 	}
 
+	// Defense in depth: the session lookup refuses an unknown subject too; this
+	// check stays so that a new caller cannot skip the bound.
 	if proof.Subject == "" || len(proof.Subject) > maxSessionID {
 		return errProofRefused
 	}
@@ -542,11 +544,15 @@ func (h *Handler) stepEnd(w http.ResponseWriter, r *http.Request, c *call) {
 
 	sp, err := h.jobPhaseOf(r, c)
 	if err != nil {
-		// A report under a claim that is no longer the running claim is a
-		// refusal. Another error is a failure of the server and gets no entry.
+		// Fail closed: each refusal gets an entry. A report under a claim that is
+		// no longer the running claim has the reason claim-lost. Another error
+		// is a failure of the server and has the reason unavailable.
+		why := endRefusedUnavailable
 		if errors.Is(err, runner.ErrClaimLost) {
-			h.recordUnphasedEndRefusal(r, c, endRefusedClaimLost)
+			why = endRefusedClaimLost
 		}
+
+		h.recordUnphasedEndRefusal(r, c, why)
 
 		h.writeError(ctx, w, err)
 
@@ -575,15 +581,13 @@ func (h *Handler) stepEnd(w http.ResponseWriter, r *http.Request, c *call) {
 	// writes, so a launcher that sends a wrong end changes nothing.
 	want := job.LogExpectation{Chunks: req.LogChunks, SHA256: req.LogSHA256}
 	if err = h.recorder.EndStepChecked(ctx, sp.claim, rec, want); err != nil {
-		// Fail closed: the answer is the answer of the sentinel. A refusal also
-		// gets an audit entry. An error that endRefusalReason does not know is
-		// a failure of the server, for example a stale fence or a store that
-		// does not answer, and gets no denial entry.
-		if why, ok := endRefusalReason(err); ok {
-			h.recordEndRefusal(r, c, endRefusal{
-				job: string(sp.claim.Job), namespace: sp.pool.Namespace, step: name, why: why,
-			})
-		}
+		// Fail closed: the answer is the answer of the sentinel, and each
+		// refusal gets an audit entry. An error that endRefusalReason does not
+		// know, for example a stale fence or a store that does not answer, has
+		// the reason unavailable.
+		h.recordEndRefusal(r, c, endRefusal{
+			job: string(sp.claim.Job), namespace: sp.pool.Namespace, step: name, why: endRefusalReason(err),
+		})
 
 		h.writeError(ctx, w, err)
 
@@ -599,27 +603,29 @@ const actionStepEndRefused identity.Action = "runner.step.end-refused"
 
 // The reasons of the audit entry of a refused exit report.
 const (
-	endRefusedConflict  = "conflict"
-	endRefusedClaimLost = "claim-lost"
-	endRefusedCanceled  = "canceled"
-	endRefusedInvalid   = "invalid"
+	endRefusedConflict    = "conflict"
+	endRefusedClaimLost   = "claim-lost"
+	endRefusedCanceled    = "canceled"
+	endRefusedInvalid     = "invalid"
+	endRefusedUnavailable = "unavailable"
 )
 
-// endRefusalReason returns the audit reason of err, when err is the refusal of
-// an exit report by the recorder. It reports false for an error that is not a
-// refusal, for example a store that does not answer.
-func endRefusalReason(err error) (string, bool) {
+// endRefusalReason returns the audit reason of err, an error of the recorder
+// for an exit report. An error that it does not know, for example a store that
+// does not answer, has the reason unavailable, so that no refusal goes without
+// an entry.
+func endRefusalReason(err error) string {
 	switch {
 	case errors.Is(err, runner.ErrClaimLost), errors.Is(err, durable.ErrClaimLost), errors.Is(err, job.ErrClaimLost):
-		return endRefusedClaimLost, true
+		return endRefusedClaimLost
 	case errors.Is(err, job.ErrCanceled), errors.Is(err, durable.ErrCanceled):
-		return endRefusedCanceled, true
+		return endRefusedCanceled
 	case errors.Is(err, job.ErrConflict), errors.Is(err, job.ErrLogDiffers), errors.Is(err, durable.ErrStepDone):
-		return endRefusedConflict, true
+		return endRefusedConflict
 	case errors.Is(err, job.ErrInvalid), errors.Is(err, runner.ErrInvalid):
-		return endRefusedInvalid, true
+		return endRefusedInvalid
 	default:
-		return "", false
+		return endRefusedUnavailable
 	}
 }
 
