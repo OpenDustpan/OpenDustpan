@@ -60,6 +60,10 @@ While a namespace has an active freeze, the server SHALL refuse the start of a p
 - **WHEN** a principal without the break-freeze action on the namespace starts a phase that changes a unit in a namespace with an active freeze
 - **THEN** the store returns the frozen error, the server maps it to 409 with code job.frozen, and no phase starts
 
+#### Scenario: Refusal in the store transaction has its entry in that transaction
+- **WHEN** the store refuses a start or phase dispatch with the frozen error inside its transaction
+- **THEN** the server appends one denial audit entry with the freeze ID and the refused action in that transaction, and the entry and the refusal stand or fall together
+
 #### Scenario: Running jobs keep running at freeze start
 - **WHEN** a freeze starts while jobs are queued or running
 - **THEN** the server keeps each queued and running job unchanged and refuses only each new start and phase dispatch
@@ -71,6 +75,26 @@ While a namespace has an active freeze, the server SHALL refuse each phase dispa
 #### Scenario: Cancel during a freeze succeeds
 - **WHEN** a principal who may cancel a job cancels it in a namespace with an active freeze
 - **THEN** the server cancels the job and does not answer job.frozen
+
+### Requirement: Audit each dispatch refusal
+
+The server SHALL write one denial audit entry for each refusal of a start or phase dispatch by the freeze check, and SHALL keep the refusal if the entry write fails.
+
+#### Scenario: Gate refusal before the transaction writes its own entry
+- **WHEN** a gate before the store transaction refuses a dispatch because of an active freeze
+- **THEN** the server writes one denial audit entry in its own fenced write right after the refusal, with the freeze ID, the refused action and the reason
+
+#### Scenario: Failed entry write keeps the refusal
+- **WHEN** a gate refuses a dispatch and the write of its denial entry fails
+- **THEN** the server logs the write failure, keeps the dispatch refused and does not allow it
+
+#### Scenario: Each fail-closed refusal writes an entry
+- **WHEN** the freeze check returns an error other than the frozen error (no freeze store, a failed read of the active freeze, or a read that exceeds its bound) and refuses the dispatch
+- **THEN** the server writes one denial audit entry that names the reason of that error
+
+#### Scenario: Reconcile writes one entry for each refused job in each pass
+- **WHEN** the reconcile loop refuses a queued job because of an active freeze in two passes
+- **THEN** the server writes one denial audit entry for that job in each pass, two entries in all, and does not dedupe them
 
 ### Requirement: Permit break-glass start
 
@@ -95,6 +119,14 @@ When a principal with the namespace read action on the namespace lists the freez
 #### Scenario: List shows active and ended freezes
 - **WHEN** a principal with the namespace read action on the namespace lists the freezes of a namespace
 - **THEN** the server returns the active freeze and each ended freeze in time order with reason, creator subject, and times, with a page token and a limit
+
+#### Scenario: Refused page token is audited
+- **WHEN** a principal with the namespace read action on the namespace lists the freezes with a page token that the server refuses
+- **THEN** the server answers 400 with error text that names `GET /api/dustpan/v1/namespaces/{namespace}/freezes`, returns no freeze, and writes a denial audit entry with the action `namespace:read`
+
+#### Scenario: Frozen refusal text names the list route
+- **WHEN** the server refuses a start with code job.frozen
+- **THEN** the error text names `GET /api/dustpan/v1/namespaces/{namespace}/freezes` as the command that helps
 
 #### Scenario: List without read is refused
 - **WHEN** a principal without the namespace read action on the namespace lists the freezes
