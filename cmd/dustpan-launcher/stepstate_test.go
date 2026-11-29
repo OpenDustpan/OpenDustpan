@@ -162,6 +162,35 @@ func checkRelativeRefused(t *testing.T, _ string, store *run.StepStore, err erro
 	}
 }
 
+// TestRunModeMissingWorkDirStopsLauncher gives the step state of run mode a
+// work directory that does not exist. prepareStepState is the step of runMode
+// that returns before run.Run: it must return the sandbox exit code and no
+// store, so that no step begins. The log names the directory and the flag
+// --work-dir, and the launcher makes no directory.
+func TestRunModeMissingWorkDirStopsLauncher(t *testing.T) {
+	t.Parallel()
+
+	work := filepath.Join(t.TempDir(), "absent")
+
+	var buf bytes.Buffer
+
+	store, code := prepareStepState(work, newLogger(&buf))
+	if code != launcher.ExitSandbox || store != nil {
+		t.Fatalf("prepareStepState = %v, %d; want no store and exit code %d", store, code, launcher.ExitSandbox)
+	}
+
+	out := buf.String()
+	for _, want := range []string{work, "--work-dir", errWorkDirMissing.Error()} {
+		if !strings.Contains(out, want) {
+			t.Errorf("log %q does not name %q", out, want)
+		}
+	}
+
+	if _, statErr := os.Lstat(work); statErr == nil {
+		t.Errorf("%s exists; want no directory made", work)
+	}
+}
+
 func TestLogAuditWritesTheRefusal(t *testing.T) {
 	t.Parallel()
 

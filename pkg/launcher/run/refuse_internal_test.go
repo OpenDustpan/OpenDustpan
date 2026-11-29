@@ -1,6 +1,7 @@
 package run
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
@@ -232,13 +233,15 @@ func TestStepUsePointsRefuseAnotherClaim(t *testing.T) {
 func TestStreamChunkRefusesALargeChunk(t *testing.T) {
 	t.Parallel()
 
-	r, _ := guardRun("token")
+	r, audit := guardRun("token")
 	put := r.streamChunk(t.Context(), guardClaim, "build")
 
 	err := put(0, make([]byte, MaxChunkSize+1))
 	if !errors.Is(err, ErrStepRefused) {
 		t.Fatalf("put of %d bytes = %v, want ErrStepRefused", MaxChunkSize+1, err)
 	}
+
+	wantAudit(t, audit)
 }
 
 // TestStartStepRefusesALargeChunkSize calls StartStep with a chunk size of
@@ -421,7 +424,7 @@ var errSaveFailed = errors.New("save failed")
 func TestWaitStartedEndsTheGroupWhenOnStartFails(t *testing.T) {
 	t.Parallel()
 
-	r, _ := guardRun("token")
+	r, audit := guardRun("token")
 
 	type call struct {
 		pid int
@@ -457,6 +460,8 @@ func TestWaitStartedEndsTheGroupWhenOnStartFails(t *testing.T) {
 	if len(calls) == 0 || calls[0] != (call{pid: -cmd.Process.Pid, sig: syscall.SIGKILL}) {
 		t.Fatalf("signals = %v, want SIGKILL to the group %d first", calls, -cmd.Process.Pid)
 	}
+
+	wantAudit(t, audit)
 }
 
 // errRead is the error of a read of the host that fails in a test.
@@ -484,7 +489,7 @@ func TestOwnsGroupFailsClosed(t *testing.T) {
 		want   bool
 	}{
 		{"same process", 42, boot + "/100", procs(nil, nil, "100"), true},
-		{"first process ended, same boot", 42, boot + "/100", procs(nil, os.ErrNotExist, ""), true},
+		{"first process ended, same boot", 42, boot + "/100", procs(nil, os.ErrNotExist, ""), false},
 		{"another process has the ID", 42, boot + "/100", procs(nil, nil, "200"), false},
 		{"host restarted", 42, "ffff/100", procs(nil, nil, "100"), false},
 		{"no start identity", 42, "", procs(nil, nil, "100"), false},
@@ -502,6 +507,80 @@ func TestOwnsGroupFailsClosed(t *testing.T) {
 			if got, why := tt.procs.ownsGroup(tt.pid, tt.stored); got != tt.want || got == (why != "") {
 				t.Fatalf("ownsGroup = %t, %q; want %t", got, why, tt.want)
 			}
+		})
+	}
+}
+
+// TestEndOrphanSignalsOnlyTheGroupOfTheStep gives endOrphan the state of a
+// running step and a fake host, as after a restart of the launcher. The
+// signal function records each call: no real signal is sent. The group gets
+// one SIGKILL only when the host shows that it is still the group of the
+// step. Each other case sends no signal and writes one audit entry.
+func TestEndOrphanSignalsOnlyTheGroupOfTheStep(t *testing.T) {
+	t.Parallel()
+
+	const boot = "0123abcd-0000-0000-0000-000000000000"
+
+	procs := func(bootID, ticks string, startErr error) processIdent {
+		return processIdent{
+			boot:  func() (string, error) { return bootID, nil },
+			start: func(int) (string, error) { return ticks, startErr },
+		}
+	}
+
+	tests := []struct {
+		name     string
+		pidStart string
+		procs    processIdent
+		wantKill bool
+	}{
+		{"same process", boot + "/100", procs(boot, "100", nil), true},
+		{"another process has the ID", boot + "/100", procs(boot, "200", nil), false},
+		{"host restarted", boot + "/100", procs("ffff", "100", nil), false},
+		{"no start identity", "", procs(boot, "100", nil), false},
+		{"first process ended", boot + "/100", procs(boot, "", os.ErrNotExist), false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			r, audit := guardRun("token")
+
+			type call struct {
+				pid int
+				sig syscall.Signal
+			}
+
+			var calls []call
+
+			r.kill = func(pid int, sig syscall.Signal) error {
+				calls = append(calls, call{pid: pid, sig: sig})
+
+				return nil
+			}
+
+			st := StepState{
+				Claim: guardClaim, Name: "build", State: StepRunning, ExitCode: -1, StartedAt: time.Time{},
+				FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "", NextLogSeq: 0, Pid: 4242,
+				PidStart: tt.pidStart, Reported: false,
+			}
+
+			r.endOrphan(t.Context(), st, tt.procs)
+
+			if tt.wantKill {
+				if len(calls) != 1 || calls[0] != (call{pid: -4242, sig: syscall.SIGKILL}) || len(audit.steps) != 0 {
+					t.Fatalf("signals = %v, audit = %v; want one SIGKILL to -4242 and no audit", calls, audit.steps)
+				}
+
+				return
+			}
+
+			if len(calls) != 0 {
+				t.Fatalf("signals = %v, want none for a group that is not the group of the step", calls)
+			}
+
+			wantAudit(t, audit)
 		})
 	}
 }
@@ -669,6 +748,28 @@ func TestRecordStepRefusalNeedsAClaim(t *testing.T) {
 	r3, audit3 := guardRun("token")
 	r3.recordStepRefusal(t.Context(), "build", "refused")
 	wantAudit(t, audit3)
+
+	// A run with no audit or no session does not panic: the refusal goes to
+	// the launcher log.
+	for _, noAudit := range []bool{true, false} {
+		r5, _ := guardRun("token")
+
+		var buf bytes.Buffer
+
+		r5.log = slog.New(slog.NewTextHandler(&buf, nil))
+		if noAudit {
+			r5.cfg.Audit = nil
+		} else {
+			r5.sess = nil
+		}
+
+		r5.recordStepRefusal(t.Context(), "build", "refused")
+
+		if out := buf.String(); !strings.Contains(out, "the step refusal has no audit to record it") ||
+			!strings.Contains(out, "refused") {
+			t.Fatalf("log with no audit %t = %q; want the refusal in the log", noAudit, out)
+		}
+	}
 }
 
 // TestRefuseStepAfterALostClaim sets the lost state of a run directly and

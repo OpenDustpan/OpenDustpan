@@ -190,9 +190,21 @@ func TestStepStateRefusesHostileFile(t *testing.T) {
 		t.Fatalf("Save: %v", err)
 	}
 
+	// A valid state object, padded with spaces to one byte over 64 KiB: only
+	// the size limit refuses it. The same object with no padding loads.
+	const valid = `{"claim":"job-1.plan","name":"ok","state":"done"}`
+
+	writeStateFile(t, dir, testClaim+"/ok.json", []byte(valid))
+
+	if _, err := store.Load(testClaim, "ok"); err != nil {
+		t.Fatalf("Load of the valid object = %v, want nil", err)
+	}
+
+	tooLarge := []byte(valid + strings.Repeat(" ", 64<<10+1-len(valid)))
+
 	cases := map[string][]byte{
 		"not JSON":        []byte("{"),
-		"too large":       make([]byte, 64<<10+1),
+		"too large":       tooLarge,
 		"another step":    []byte(`{"claim":"job-1.plan","name":"other","state":"done"}`),
 		"another claim":   []byte(`{"claim":"job-2.plan","name":"ok","state":"done"}`),
 		"not an object":   []byte(`[]`),

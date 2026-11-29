@@ -222,9 +222,23 @@ func (s *logSink) drain() {
 			return
 		}
 
+		// The SHA-256 of the log is the check of the protocol that the server
+		// stores the log that the launcher sent. It is not a password hash: it
+		// covers the masked log, which holds no secret value.
+		s.hash.Write(data)
+
+		chunks, sum := s.chunks+1, hex.EncodeToString(s.hash.Sum(nil))
+
 		// Fail closed: when the launcher cannot store the progress, the next
-		// chunk could repeat a sequence, so the log stops here.
-		if err = s.run.steps.Update(s.claim, s.step, func(cur *StepState) { cur.NextLogSeq = seq + 1 }); err != nil {
+		// chunk could repeat a sequence, so the log stops here. The state holds
+		// the chunk count and the running SHA-256 with the sequence, so that a
+		// restart reports what the server holds.
+		err = s.run.steps.Update(s.claim, s.step, func(cur *StepState) {
+			cur.NextLogSeq = seq + 1
+			cur.LogChunks = chunks
+			cur.LogSHA256 = sum
+		})
+		if err != nil {
 			s.fail(fmt.Errorf("store the next log sequence: %w", err))
 
 			return
@@ -234,10 +248,6 @@ func (s *logSink) drain() {
 		s.queued -= len(data)
 		s.chunks++
 		s.bytes += len(data)
-		// The SHA-256 of the log is the check of the protocol that the server
-		// stores the log that the launcher sent. It is not a password hash: it
-		// covers the masked log, which holds no secret value.
-		s.hash.Write(data)
 	}
 
 	s.broken = false

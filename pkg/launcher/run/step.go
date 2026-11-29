@@ -200,7 +200,10 @@ func (r *phaseRun) streamChunk(ctx context.Context, claim, name string) func(seq
 		// a larger chunk. It does not rely on the server: the server has its
 		// own, separate bound of 1 MiB for a log chunk (job.MaxLogChunk).
 		if len(chunk) > MaxChunkSize {
-			return fmt.Errorf("%w: the log chunk has %d bytes, above %d", ErrStepRefused, len(chunk), MaxChunkSize)
+			reason := fmt.Sprintf("the log chunk has %d bytes, above %d", len(chunk), MaxChunkSize)
+			r.recordStepRefusal(ctx, name, reason)
+
+			return fmt.Errorf("%w: %s", ErrStepRefused, reason)
 		}
 
 		if !last.IsZero() {
@@ -682,7 +685,10 @@ func (r *phaseRun) waitStarted(
 	if startErr != nil {
 		r.log.WarnContext(ctx, "write the step state", slog.String("step", step.Name), slog.Any("error", startErr))
 
-		return stepResult{exitCode: -1, reason: "the local step state could not be stored"}
+		reason := "the local step state could not be stored"
+		r.recordStepRefusal(ctx, step.Name, reason)
+
+		return stepResult{exitCode: -1, reason: reason}
 	}
 
 	return res
@@ -745,6 +751,7 @@ func (r *phaseRun) endOrphan(ctx context.Context, st StepState, procs processIde
 	if owns, why := procs.ownsGroup(st.Pid, st.PidStart); !owns {
 		r.log.WarnContext(ctx, "no process of the step was ended after the restart",
 			slog.String("step", st.Name), slog.Int("pid", st.Pid), slog.String("reason", why))
+		r.recordStepRefusal(ctx, st.Name, "the process group is not the group of the step: "+why)
 
 		return
 	}

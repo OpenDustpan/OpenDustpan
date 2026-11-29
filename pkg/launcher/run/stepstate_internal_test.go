@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -89,5 +90,50 @@ func TestProcStartTicksRefusesAProcessIDThatIsNotPositive(t *testing.T) {
 		if _, err := procStartTicks(pid); !errors.Is(err, ErrStepStateInvalid) {
 			t.Errorf("procStartTicks(%d) = %v, want ErrStepStateInvalid", pid, err)
 		}
+	}
+}
+
+// TestStatStartTicksRefusesHostileContent sends each content of a
+// /proc/<pid>/stat file straight to the parse, as if the host gave a short or
+// malformed file. Only content with a name and a decimal start time at field
+// 22 gives a start time.
+func TestStatStartTicksRefusesHostileContent(t *testing.T) {
+	t.Parallel()
+
+	// The fields 3 to 21: 19 fields before the start time.
+	before := strings.Repeat("0 ", statStartField)
+
+	tests := []struct {
+		name string
+		data string
+		want string
+	}{
+		{"good", "42 (a b) c) " + before + "12345 6 7\n", "12345"},
+		{"no name", "42 a " + before + "12345\n", ""},
+		{"empty", "", ""},
+		{"one field short", "42 (sh) " + strings.Repeat("0 ", statStartField-1), ""},
+		{"start time not digits", "42 (sh) " + before + "12a45\n", ""},
+		{"negative start time", "42 (sh) " + before + "-1\n", ""},
+		{"start time too long", "42 (sh) " + before + strings.Repeat("9", maxStartTick+1) + "\n", ""},
+		{"path in start time", "42 (sh) " + before + "../1\n", ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := statStartTicks([]byte(tt.data))
+			if tt.want != "" {
+				if err != nil || got != tt.want {
+					t.Fatalf("statStartTicks = %q, %v; want %q", got, err, tt.want)
+				}
+
+				return
+			}
+
+			if !errors.Is(err, ErrStepStateInvalid) || got != "" {
+				t.Fatalf("statStartTicks = %q, %v; want ErrStepStateInvalid", got, err)
+			}
+		})
 	}
 }

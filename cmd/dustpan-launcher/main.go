@@ -154,12 +154,9 @@ func runMode(args *launcher.Args, log *slog.Logger) launcher.ExitCode {
 
 	client := &session.Client{Server: args.Server, Transport: transport, Release: release(), Now: nil}
 
-	// Fail closed: no step runs without a step state that the launcher made.
-	steps, err := newStepState(args.WorkDir)
-	if err != nil {
-		log.Error("prepare the step state directory", slog.Any("error", err))
-
-		return launcher.ExitSandbox
+	steps, code := prepareStepState(args.WorkDir, log)
+	if code != launcher.ExitOK {
+		return code
 	}
 
 	exit := run.Run(context.Background(), &run.Config{
@@ -175,11 +172,29 @@ func runMode(args *launcher.Args, log *slog.Logger) launcher.ExitCode {
 	return exit
 }
 
+// prepareStepState returns the step state store of runMode, or the exit code
+// that stops the launcher before it runs a step. The code is ExitOK only with
+// a store.
+func prepareStepState(workDir string, log *slog.Logger) (*run.StepStore, launcher.ExitCode) {
+	// Fail closed: no step runs without a step state that the launcher made.
+	steps, err := newStepState(workDir)
+	if err != nil {
+		log.Error("prepare the step state directory", slog.Any("error", err))
+
+		return nil, launcher.ExitSandbox
+	}
+
+	return steps, launcher.ExitOK
+}
+
 // stepsDir is the name of the step state directory in the work directory.
 const stepsDir = "steps"
 
 // errWorkDirRelative is the error for a work directory that is not absolute.
 var errWorkDirRelative = errors.New("the work directory is not an absolute path")
+
+// errWorkDirMissing is the error for a work directory that does not exist.
+var errWorkDirMissing = errors.New("the work directory does not exist")
 
 // errWorkDirRoot is the error for a work directory that is the file system
 // root.
@@ -204,6 +219,13 @@ func newStepState(workDir string) (*run.StepStore, error) {
 	}
 
 	work, err := os.OpenRoot(workDir)
+	if errors.Is(err, os.ErrNotExist) {
+		// Fail closed: the launcher makes no work directory. The operator makes
+		// it before the launcher starts.
+		return nil, fmt.Errorf("%w: %q does not exist; make it before the launcher starts, or set --work-dir",
+			errWorkDirMissing, workDir)
+	}
+
 	if err != nil {
 		return nil, fmt.Errorf("open the work directory: %w", err)
 	}

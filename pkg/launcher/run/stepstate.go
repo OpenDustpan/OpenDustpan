@@ -454,10 +454,11 @@ func (p processIdent) ownsGroup(pid int, stored string) (bool, string) {
 
 	switch {
 	case errors.Is(err, os.ErrNotExist):
-		// The first process ended. The host gives the ID of a process group
-		// that still has a process to no new process, so a group with the ID
-		// pid is still the group of the step.
-		return true, ""
+		// Fail closed: the first process ended, so the launcher cannot prove
+		// that a group with the ID pid is still the group of the step. When the
+		// group has no process left, the host can give the ID to a new process
+		// that makes its own group.
+		return false, "the first process of the step ended; its group cannot be identified"
 	case err != nil:
 		return false, "the start time of the process cannot be read: " + err.Error()
 	case ticks != storedTicks:
@@ -530,6 +531,13 @@ func procStartTicks(pid int) (string, error) {
 		return "", fmt.Errorf("read the start time of the process: %w", readErr)
 	}
 
+	return statStartTicks(data)
+}
+
+// statStartTicks returns the start time from data, the content of a
+// /proc/<pid>/stat file. Content with no name, too few fields or a start time
+// that is not decimal digits is an error.
+func statStartTicks(data []byte) (string, error) {
 	// The name of the process can hold spaces and ')': the fields start after
 	// the last ')'.
 	_, rest, found := bytes.CutLast(data, []byte(")"))

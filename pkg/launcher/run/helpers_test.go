@@ -90,6 +90,9 @@ type fakeServer struct {
 	endErr *session.Response
 	// logErr answers a log chunk seq with the response once.
 	logErr map[int]*session.Response
+	// onLog runs when the server accepts the log chunk seq, before it stores
+	// the chunk. It runs under the lock of the server.
+	onLog func(seq int)
 	// finishAnswer replaces the answer to the finish when it is not nil.
 	finishAnswer *session.Response
 	renewals     int
@@ -113,7 +116,7 @@ func newFake(steps ...protocol.Step) *fakeServer {
 			Profile: "",
 		},
 		openAnswer: nil, renew: nil, begin: nil, beginErr: nil, endErr: nil, logErr: map[int]*session.Response{},
-		finishAnswer: nil, renewals: 0, begun: nil,
+		onLog: nil, finishAnswer: nil, renewals: 0, begun: nil,
 		logs: map[string][][]byte{}, ends: map[string]protocol.StepEnd{}, finish: nil, finishes: 0,
 		endCalls: 0, logAt: nil,
 	}
@@ -263,6 +266,8 @@ func (f *fakeServer) step(req *session.Request) (*session.Response, error) {
 			return refusal(400, protocol.ErrorInvalid), nil
 		}
 
+		f.notifyLog(seq)
+
 		f.logs[name] = append(f.logs[name], bytes.Clone(req.Body))
 		f.logAt = append(f.logAt, time.Now())
 	default:
@@ -270,6 +275,13 @@ func (f *fakeServer) step(req *session.Request) (*session.Response, error) {
 	}
 
 	return noBody(), nil
+}
+
+// notifyLog calls the onLog hook for the log chunk seq, when there is one.
+func (f *fakeServer) notifyLog(seq int) {
+	if f.onLog != nil {
+		f.onLog(seq)
+	}
 }
 
 // log returns the stored log of the step.
