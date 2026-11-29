@@ -779,6 +779,48 @@ func TestStepEndRefusalsAreAudited(t *testing.T) {
 
 			checkEndRefusal(t, s, log, "unavailable")
 		})
+
+		runRecorderErrorReasons(t, b, end)
+	}
+}
+
+// runRecorderErrorReasons runs the cases of TestStepEndRefusalsAreAudited that
+// inject one error of the recorder for each mapping of endRefusalReason and
+// check the reason of the audit entry. With a mapping removed from
+// endRefusalReason, its cases find the reason unavailable.
+func runRecorderErrorReasons(t *testing.T, b backend, end func(l *launcher, code int) lcall) {
+	t.Helper()
+
+	reasons := []struct {
+		name   string
+		err    error
+		reason string
+	}{
+		{"job canceled", job.ErrCanceled, "canceled"},
+		{"durable canceled", durable.ErrCanceled, "canceled"},
+		{"job invalid", job.ErrInvalid, "invalid"},
+		{"runner invalid", runner.ErrInvalid, "invalid"},
+		{"log differs", job.ErrLogDiffers, "conflict"},
+		{"step done", durable.ErrStepDone, "conflict"},
+		{"job claim lost", job.ErrClaimLost, "claim-lost"},
+		{"runner claim lost", runner.ErrClaimLost, "claim-lost"},
+	}
+
+	for _, tc := range reasons {
+		t.Run(b.name+"/recorder error "+tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			s, log := newAuditedSessionEnv(t, b, nil)
+			l := s.launch()
+
+			s.jobs.failWith("end", fmt.Errorf("record: %w", tc.err))
+
+			if status, body := l.do(end(l, 0)); status < 400 {
+				t.Fatalf("answer = %d %s, want a refusal", status, body)
+			}
+
+			checkEndRefusal(t, s, log, tc.reason)
+		})
 	}
 }
 
@@ -890,12 +932,28 @@ func checkEndRefusalOf(t *testing.T, s *sessionEnv, log *testAudit, reason, step
 	}
 
 	e := entries[0]
-	if e.Outcome != audit.OutcomeDenied || e.Subject != s.runner.id || e.JobID == "" ||
+	// The job is the job of the claim, never the placeholder of a job that the
+	// server could not read. The namespace is the namespace of the runner.
+	checkEndRefusalJob(t, s, &e)
+
+	if e.Outcome != audit.OutcomeDenied || e.Subject != s.runner.id ||
+		!strings.Contains(e.Reason, "job "+s.work.Job+";") ||
 		!strings.Contains(e.Reason, "reason "+reason+";") ||
 		!strings.Contains(e.Reason, "claim "+s.work.Operation+" ") ||
 		!strings.Contains(e.Reason, "step "+step) {
 		t.Fatalf("entry = %+v, want a denial of the runner with the reason %s, the claim, the job and the step",
 			e, reason)
+	}
+}
+
+// checkEndRefusalJob checks that the entry names the real job of the claim and
+// the namespace of the runner, and not the placeholder of an unread job.
+func checkEndRefusalJob(t *testing.T, s *sessionEnv, e *audit.Entry) {
+	t.Helper()
+
+	if s.work.Job == "" || e.JobID != s.work.Job || e.JobID == "(unknown)" || e.Namespace != "acme" ||
+		strings.Contains(e.Reason, "(unknown)") {
+		t.Fatalf("entry = %+v, want the job %q and the namespace acme", *e, s.work.Job)
 	}
 }
 
@@ -1960,12 +2018,17 @@ func sendCancelable(ctx context.Context, s *sessionEnv, l *launcher) {
 }
 
 // waitEndRefusal returns when log holds an end refusal entry, or fails the test
-// when the test context ends first.
+// after a bound of 5 seconds. The test context does not end while the test
+// body runs, so it cannot bound the wait.
 func waitEndRefusal(t *testing.T, log *testAudit) {
 	t.Helper()
 
+	deadline := time.After(5 * time.Second)
+
 	for len(log.endRefusals()) == 0 {
 		select {
+		case <-deadline:
+			t.Fatal("no end refusal entry 5 seconds after the canceled request")
 		case <-t.Context().Done():
 			t.Fatal("no end refusal entry after the canceled request")
 		case <-time.After(10 * time.Millisecond):
