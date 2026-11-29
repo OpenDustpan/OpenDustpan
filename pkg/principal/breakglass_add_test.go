@@ -12,6 +12,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/mfa"
+	"opendustpan.org/opendustpan/pkg/mfa/mfatest"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
@@ -71,7 +72,7 @@ func checkBreakGlassAddAtZero(t *testing.T) {
 	first := mfa.Passkey{
 		CreatedAt: at, LastUsedAt: time.Time{}, SuspendedAt: time.Time{},
 		ID: "pky-recovery", PersonID: person.ID, Name: "key-recovery",
-		CredentialID: []byte("credential-recovery"), PublicKey: []byte("cose-key-recovery"),
+		CredentialID: []byte("credential-recovery"), PublicKey: mfatest.ValidPublicKey(),
 		Transports: []string{mfa.TransportUSB}, AAGUID: [16]byte{1}, SignCount: 0,
 		BackupEligible: false,
 	}
@@ -268,7 +269,7 @@ func storeWorkingBreakGlass(t *testing.T, svc breakGlassService, id string) {
 	key := mfa.Passkey{
 		CreatedAt: at, LastUsedAt: time.Time{}, SuspendedAt: time.Time{},
 		ID: "pky-" + strings.TrimPrefix(id, "prn-"), PersonID: id, Name: "recovery-key",
-		CredentialID: []byte("credential-" + id), PublicKey: []byte("cose-key"),
+		CredentialID: []byte("credential-" + id), PublicKey: mfatest.ValidPublicKey(),
 		Transports: nil, AAGUID: [16]byte{}, SignCount: 0, BackupEligible: false,
 	}
 	if err := key.Validate(); err != nil {
@@ -383,7 +384,7 @@ func storeNamespaceWorkingBreakGlass(t *testing.T, svc breakGlassService, name n
 	key := mfa.Passkey{
 		CreatedAt: at, LastUsedAt: time.Time{}, SuspendedAt: time.Time{},
 		ID: "pky-" + id, PersonID: id, Name: "recovery-key",
-		CredentialID: []byte("credential-" + id), PublicKey: []byte("cose-key"),
+		CredentialID: []byte("credential-" + id), PublicKey: mfatest.ValidPublicKey(),
 		Transports: nil, AAGUID: [16]byte{}, SignCount: 0, BackupEligible: false,
 	}
 	if err := key.Validate(); err != nil {

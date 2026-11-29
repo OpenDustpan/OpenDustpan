@@ -10,6 +10,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/mfa"
+	"opendustpan.org/opendustpan/pkg/mfa/mfatest"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
@@ -158,7 +159,7 @@ func seedNamespaceBreakGlass(t *testing.T, f accessFixture, ns namespace.Name, s
 	key := mfa.Passkey{
 		CreatedAt: at, LastUsedAt: time.Time{}, SuspendedAt: time.Time{},
 		ID: "pky-" + subject, PersonID: id, Name: "key-" + subject,
-		CredentialID: []byte("credential-" + subject), PublicKey: []byte("cose-key-" + subject),
+		CredentialID: []byte("credential-" + subject), PublicKey: mfatest.ValidPublicKey(),
 		Transports: []string{mfa.TransportUSB}, AAGUID: [16]byte{}, SignCount: 0, BackupEligible: false,
 	}
 

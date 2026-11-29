@@ -232,6 +232,142 @@ func TestBreakGlassGuardRace(t *testing.T) {
 	}
 }
 
+// TestEnforceAloneRefusesLastBreakGlass proves the layer of principal.Enforce
+// on its own. The reader is a fake and no conditional write runs, so no
+// statement of an adapter helps: Enforce alone must refuse the disable or the
+// delete of the last enabled break-glass account of a scope, for the
+// installation and for a namespace. The scope is the reader's: the counts of
+// the others come from CountOtherEnabledBreakGlassInScope.
+//
+// Enforce writes no audit entry. The store rolls back a refused write with
+// its entry, and the HTTP handler writes the denied entry
+// (TestBreakGlassFloorRefusalAtTheAPI in internal/api/server counts it). So
+// this test proves the refusal and that it is the break-glass sentinel,
+// which the handler maps to its denied entry, and not a read failure.
+func TestEnforceAloneRefusesLastBreakGlass(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name   string
+		id     string
+		target int64
+		others int64
+		want   error
+	}{
+		{
+			name: "the last enabled account of the installation", id: "prn-bg1",
+			target: 1, others: 0, want: principal.ErrNoWorkingBreakGlass,
+		},
+		{
+			name: "the last enabled account of a namespace", id: "prn-ns1",
+			target: 1, others: 0, want: principal.ErrNoWorkingBreakGlass,
+		},
+		{
+			name: "another enabled account of the scope remains", id: "prn-bg1",
+			target: 1, others: 1, want: nil,
+		},
+		{
+			name: "two other enabled accounts of the scope remain", id: "prn-bg1",
+			target: 1, others: 2, want: nil,
+		},
+		{
+			name: "the target is no enabled account", id: "prn-bg1",
+			target: 0, others: 0, want: nil,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			r := &fakeEndReader{targetErr: nil, othersErr: nil, target: tc.target, others: tc.others, othersRead: 0}
+			got := principal.Enforce(t.Context(), principal.NewBreakGlassChange(r, tc.id, nil))
+
+			if tc.want == nil {
+				if got != nil {
+					t.Fatalf("Enforce = %v, want nil", got)
+				}
+
+				return
+			}
+
+			if !errors.Is(got, tc.want) {
+				t.Fatalf("Enforce = %v, want %v", got, tc.want)
+			}
+
+			if errors.Is(got, principal.ErrBreakGlassUnavailable) {
+				t.Fatalf("Enforce = %v: a refusal must not match %v", got, principal.ErrBreakGlassUnavailable)
+			}
+		})
+	}
+}
+
+// TestEnforceEndNegativeCount proves that enforceEnd fails closed on a count
+// that no SQL count returns: a negative count answers ErrBreakGlassUnavailable,
+// whatever the other count says. The rows for zero, one and two show the rule
+// of the last account around it. A broken reader must never pass a change or
+// pose as a refusal of the rule.
+func TestEnforceEndNegativeCount(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name   string
+		target int64
+		others int64
+		want   error
+	}{
+		{name: "negative count of the others", target: 1, others: -1, want: principal.ErrBreakGlassUnavailable},
+		{name: "negative count of the target", target: -1, others: 1, want: principal.ErrBreakGlassUnavailable},
+		{name: "negative counts of both", target: -1, others: -1, want: principal.ErrBreakGlassUnavailable},
+		{name: "negative target with no others", target: -1, others: 0, want: principal.ErrBreakGlassUnavailable},
+		{name: "zero others of an enabled target", target: 1, others: 0, want: principal.ErrNoWorkingBreakGlass},
+		{name: "one other", target: 1, others: 1, want: nil},
+		{name: "two others", target: 1, others: 2, want: nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			r := &fakeEndReader{targetErr: nil, othersErr: nil, target: tc.target, others: tc.others, othersRead: 0}
+			got := principal.Enforce(t.Context(), principal.NewBreakGlassChange(r, "prn-bg1", nil))
+
+			checkEnforceResult(t, fmt.Sprintf("Enforce(target %d, others %d)", tc.target, tc.others), got, tc.want)
+		})
+	}
+
+	t.Run("negative count of a restore", func(t *testing.T) {
+		t.Parallel()
+
+		r := newFakeSwapReader(nil, nil)
+		r.negatives = true
+
+		got := enforceSwap(t.Context(), r)
+		if !errors.Is(got, principal.ErrBreakGlassUnavailable) || errors.Is(got, principal.ErrNoWorkingBreakGlass) {
+			t.Fatalf("restore Enforce with a negative count = %v, want %v", got, principal.ErrBreakGlassUnavailable)
+		}
+	})
+}
+
+// checkEnforceResult fails the test unless got matches want: nil for a pass,
+// and the sentinel want otherwise. A read failure (ErrBreakGlassUnavailable)
+// must never also match the refusal of the rule.
+func checkEnforceResult(t *testing.T, label string, got, want error) {
+	t.Helper()
+
+	if want == nil {
+		if got != nil {
+			t.Fatalf("%s = %v, want nil", label, got)
+		}
+
+		return
+	}
+
+	if !errors.Is(got, want) {
+		t.Fatalf("%s = %v, want %v", label, got, want)
+	}
+
+	if errors.Is(want, principal.ErrBreakGlassUnavailable) && errors.Is(got, principal.ErrNoWorkingBreakGlass) {
+		t.Fatalf("%s = %v: a negative count is no refusal of the rule", label, got)
+	}
+}
+
 // breakGlassService is a service over a fresh store, with a guard that lets an
 // administrator change the break-glass accounts.
 type breakGlassService struct {

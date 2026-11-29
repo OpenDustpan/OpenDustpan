@@ -23,6 +23,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/mfa"
+	"opendustpan.org/opendustpan/pkg/mfa/mfatest"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
 
@@ -30,11 +31,91 @@ import (
 // accounts.
 const breakGlassPath = "/api/dustpan/v1/break-glass/accounts"
 
+// goodKeyText is mfatest.ValidPublicKey, a COSE public key of an accepted
+// algorithm, in base64url without padding. TestGoodKeyTextIsTheFixtureKey
+// keeps the two equal.
+const goodKeyText = "pQECAyYgASFYIGsX0fLhLEJH-Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWIlggT-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU"
+
 // breakGlassAddBody is a valid add of a break-glass account with one
-// passkey. The credential ID and the public key are three bytes each in
-// base64url without padding.
+// passkey. The credential ID is three bytes in base64url without padding, and
+// the public key is a COSE key of an accepted algorithm.
 const breakGlassAddBody = `{"subject":"break-glass:recovery","displayName":"Recovery",` +
-	`"name":"recovery-key","credential":"AQID","publicKey":"BAUG","transports":["usb"]}`
+	`"name":"recovery-key","credential":"AQID","publicKey":"` + goodKeyText + `","transports":["usb"]}`
+
+// TestGoodKeyTextIsTheFixtureKey proves that goodKeyText is the key of
+// mfatest.ValidPublicKey, so the bodies of these tests hold a key that each
+// layer accepts.
+func TestGoodKeyTextIsTheFixtureKey(t *testing.T) {
+	t.Parallel()
+
+	if got := base64.RawURLEncoding.EncodeToString(mfatest.ValidPublicKey()); got != goodKeyText {
+		t.Fatalf("mfatest.ValidPublicKey in base64url = %s, want goodKeyText %s", got, goodKeyText)
+	}
+}
+
+// TestBreakGlassPasskeyKeyRefused sends each bad public key to the add and to
+// the rotation. The handler refuses it with 400 and mfa.passkey-invalid before
+// it calls the passkey service, so the service is not called and nothing is
+// stored. The fake service would accept the key, so only the check of the
+// handler stops it.
+func TestBreakGlassPasskeyKeyRefused(t *testing.T) {
+	t.Parallel()
+
+	const id = "prn-bg-key"
+
+	routes := []struct {
+		name   string
+		path   string
+		fields func(keyText string) map[string]any
+	}{
+		{name: "add", path: breakGlassPath, fields: func(keyText string) map[string]any {
+			return map[string]any{"subject": "break-glass:recovery", "displayName": "Recovery", "publicKey": keyText}
+		}},
+		{name: "rotation", path: breakGlassPath + "/" + id + "/rotate", fields: func(keyText string) map[string]any {
+			return map[string]any{"oldPasskey": "pky-old", "name": "next-key", "publicKey": keyText}
+		}},
+	}
+
+	for _, c := range mfatest.BadPublicKeys() {
+		for _, route := range routes {
+			name := route.name + " with " + c.Name
+			fields := route.fields(base64.RawURLEncoding.EncodeToString(c.Key))
+
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				checkBreakGlassKeyRefused(t, name, id, route.path, fields)
+			})
+		}
+	}
+}
+
+// checkBreakGlassKeyRefused plants the break-glass record id, sends the body
+// fields to path, and proves the 400 with mfa.passkey-invalid and that the
+// passkey service takes no call.
+func checkBreakGlassKeyRefused(t *testing.T, name, id, path string, fields map[string]any) {
+	t.Helper()
+
+	fake := newFakePasskeys(nil)
+	f := newFakePasskeyFixture(t, fake)
+	f.seedSessionAdmin(t, "admin")
+
+	plantBreakGlassRecord(t, f, id, string(principal.KindPerson), "")
+
+	rec := f.freshPasskeyClient(t, "admin").do(http.MethodPost, path, breakGlassBody(t, fields))
+
+	got := decodeErrorBody(t, rec)
+	if rec.Code != http.StatusBadRequest || got.ErrorCode != errcode.MFAKeyInvalid {
+		t.Fatalf("%s = %d %s, want 400 with errorCode %s", name, rec.Code, rec.Body.String(), errcode.MFAKeyInvalid)
+	}
+
+	fake.mu.Lock()
+	calls := fake.calls
+	fake.mu.Unlock()
+
+	if calls != 0 {
+		t.Fatalf("%s passkey service calls = %d, want 0: the handler refuses the key", name, calls)
+	}
+}
 
 // breakGlassPasskeyDoc is the part of a passkey that this test reads.
 type breakGlassPasskeyDoc struct {
@@ -128,7 +209,7 @@ func checkBreakGlassRotateFreshStep(
 
 	rotatePath := breakGlassPath + "/" + account.ID + "/rotate"
 	rotateBody := []byte(`{"oldPasskey":"` + account.Passkeys[0].ID + `","name":"next-key",` +
-		`"credential":"BwgJ","publicKey":"CgsM","transports":["nfc"]}`)
+		`"credential":"BwgJ","publicKey":"` + goodKeyText + `","transports":["nfc"]}`)
 
 	failures := breakGlassFailureCount(t, f)
 
@@ -228,7 +309,7 @@ func checkBreakGlassFreshStepSettingOff(t *testing.T) {
 
 	rotatePath := breakGlassPath + "/" + account.ID + "/rotate"
 	rotateBody := []byte(`{"oldPasskey":"` + account.Passkeys[0].ID + `","name":"next-key",` +
-		`"credential":"BwgJ","publicKey":"CgsM","transports":["nfc"]}`)
+		`"credential":"BwgJ","publicKey":"` + goodKeyText + `","transports":["nfc"]}`)
 
 	failures := breakGlassFailureCount(t, f)
 
@@ -301,7 +382,7 @@ func TestBreakGlassStaleCallerWithPasskeyGetsNoEnrollmentPath(t *testing.T) {
 	key := mfa.Passkey{
 		CreatedAt: at, LastUsedAt: time.Time{}, SuspendedAt: time.Time{},
 		ID: "pky-admin", PersonID: "prn-admin", Name: "admin-key",
-		CredentialID: []byte{9, 8, 7}, PublicKey: []byte("cose-key-admin"),
+		CredentialID: []byte{9, 8, 7}, PublicKey: mfatest.ValidPublicKey(),
 		Transports: []string{mfa.TransportUSB}, AAGUID: [16]byte{}, SignCount: 0, BackupEligible: false,
 	}
 	entry := audit.Entry{
@@ -351,7 +432,7 @@ func breakGlassBody(t *testing.T, fields map[string]any) []byte {
 	t.Helper()
 
 	body := map[string]any{
-		"name": "recovery-key", "credential": "AQID", "publicKey": "BAUG", "transports": []string{"usb"},
+		"name": "recovery-key", "credential": "AQID", "publicKey": goodKeyText, "transports": []string{"usb"},
 	}
 	maps.Copy(body, fields)
 

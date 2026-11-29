@@ -12,6 +12,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/mfa"
+	"opendustpan.org/opendustpan/pkg/mfa/mfatest"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
@@ -99,7 +100,7 @@ func TestNewServerExtrasWithoutAccessRefusesRotation(t *testing.T) {
 	next := mfa.Passkey{
 		CreatedAt: time.Time{}, LastUsedAt: time.Time{}, SuspendedAt: time.Time{}, ID: "pky-next",
 		PersonID: "prn-bg-1", Name: "next-key", CredentialID: []byte("credential-next"),
-		PublicKey: []byte("cose-key"), Transports: nil, AAGUID: [16]byte{}, SignCount: 0,
+		PublicKey: mfatest.ValidPublicKey(), Transports: nil, AAGUID: [16]byte{}, SignCount: 0,
 		BackupEligible: false,
 	}
 

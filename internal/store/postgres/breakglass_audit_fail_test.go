@@ -10,6 +10,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/mfa"
+	"opendustpan.org/opendustpan/pkg/mfa/mfatest"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
@@ -76,7 +77,7 @@ func TestBreakGlassAddPersonAuditAppendFailsClosed(t *testing.T) {
 	first := mfa.Passkey{
 		CreatedAt: at, LastUsedAt: time.Time{}, SuspendedAt: time.Time{},
 		ID: "pky-new", PersonID: p.ID, Name: "first-key",
-		CredentialID: []byte("credential-new"), PublicKey: []byte("cose-key"),
+		CredentialID: []byte("credential-new"), PublicKey: mfatest.ValidPublicKey(),
 		Transports: nil, AAGUID: [16]byte{}, SignCount: 0, BackupEligible: false,
 	}
 
@@ -131,7 +132,7 @@ func TestBreakGlassAddPersonRefusesEntryOutsideServerScope(t *testing.T) {
 	first := mfa.Passkey{
 		CreatedAt: at, LastUsedAt: time.Time{}, SuspendedAt: time.Time{},
 		ID: "pky-scope-add", PersonID: p.ID, Name: "first-key",
-		CredentialID: []byte("credential-scope-add"), PublicKey: []byte("cose-key"),
+		CredentialID: []byte("credential-scope-add"), PublicKey: mfatest.ValidPublicKey(),
 		Transports: nil, AAGUID: [16]byte{}, SignCount: 0, BackupEligible: false,
 	}
 
@@ -194,7 +195,7 @@ func TestBreakGlassRotateAuditAppendFailsClosed(t *testing.T) {
 	old := mfa.Passkey{
 		CreatedAt: at, LastUsedAt: time.Time{}, SuspendedAt: time.Time{},
 		ID: "pky-old", PersonID: p.ID, Name: "old-key",
-		CredentialID: []byte("credential-old"), PublicKey: []byte("cose-key"),
+		CredentialID: []byte("credential-old"), PublicKey: mfatest.ValidPublicKey(),
 		Transports: nil, AAGUID: [16]byte{}, SignCount: 0, BackupEligible: false,
 	}
 	if err := s.AddPasskey(t.Context(), old, storetest.ServerChange(at, "passkey:"+old.ID)); err != nil {
@@ -204,7 +205,7 @@ func TestBreakGlassRotateAuditAppendFailsClosed(t *testing.T) {
 	next := mfa.Passkey{
 		CreatedAt: at, LastUsedAt: time.Time{}, SuspendedAt: time.Time{},
 		ID: "pky-next", PersonID: p.ID, Name: "next-key",
-		CredentialID: []byte("credential-next"), PublicKey: []byte("cose-key"),
+		CredentialID: []byte("credential-next"), PublicKey: mfatest.ValidPublicKey(),
 		Transports: nil, AAGUID: [16]byte{}, SignCount: 0, BackupEligible: false,
 	}
 
@@ -256,7 +257,7 @@ func TestBreakGlassRotateRefusesInvalidNextPasskey(t *testing.T) {
 	old := mfa.Passkey{
 		CreatedAt: at, LastUsedAt: time.Time{}, SuspendedAt: time.Time{},
 		ID: "pky-old-invalid", PersonID: p.ID, Name: "old-key",
-		CredentialID: []byte("credential-old-invalid"), PublicKey: []byte("cose-key"),
+		CredentialID: []byte("credential-old-invalid"), PublicKey: mfatest.ValidPublicKey(),
 		Transports: nil, AAGUID: [16]byte{}, SignCount: 0, BackupEligible: false,
 	}
 	if err := s.AddPasskey(t.Context(), old, storetest.ServerChange(at, "passkey:"+old.ID)); err != nil {
@@ -266,7 +267,7 @@ func TestBreakGlassRotateRefusesInvalidNextPasskey(t *testing.T) {
 	next := mfa.Passkey{
 		CreatedAt: at, LastUsedAt: time.Time{}, SuspendedAt: time.Time{},
 		ID: "key-next-invalid", PersonID: p.ID, Name: "next-key",
-		CredentialID: []byte("credential-next-invalid"), PublicKey: []byte("cose-key"),
+		CredentialID: []byte("credential-next-invalid"), PublicKey: mfatest.ValidPublicKey(),
 		Transports: nil, AAGUID: [16]byte{}, SignCount: 0, BackupEligible: false,
 	}
 

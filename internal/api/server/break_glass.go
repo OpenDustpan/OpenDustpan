@@ -730,8 +730,9 @@ func breakGlassDisplayNameRune(r rune) bool {
 
 // passkeyOf returns the passkey of the fields of a break-glass body. The
 // service sets its ID, its person and its times. A field outside its limits,
-// a transport outside the allowlist, or a value that is not base64url
-// without padding returns mfa.ErrInvalid.
+// a transport outside the allowlist, a value that is not base64url without
+// padding, or a public key that is not a COSE key of an accepted algorithm
+// returns mfa.ErrInvalid.
 func passkeyOf(in breakGlassPasskey) (mfa.Passkey, error) {
 	if err := mfa.ValidatePasskeyName(in.Name); err != nil {
 		return mfa.Passkey{}, err
@@ -744,6 +745,13 @@ func passkeyOf(in breakGlassPasskey) (mfa.Passkey, error) {
 
 	key, err := decodePasskeyValue("publicKey", in.PublicKey, mfa.MaxPublicKeyBytes)
 	if err != nil {
+		return mfa.Passkey{}, err
+	}
+
+	// Defense in depth: the passkey service and mfa.Passkey.Validate check the
+	// key too. This check stays so that a key that the sign-in cannot use never
+	// reaches the service, and it does not rely on them.
+	if err := mfa.ValidatePublicKey(key); err != nil {
 		return mfa.Passkey{}, err
 	}
 

@@ -10,6 +10,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/passkeystore"
 	"opendustpan.org/opendustpan/pkg/mfa"
+	"opendustpan.org/opendustpan/pkg/mfa/mfatest"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
 
@@ -17,7 +18,7 @@ import (
 func row() passkeystore.Row {
 	return passkeystore.Row{
 		ID: "pky-1", PrincipalID: "prn-1", Name: "laptop", Transports: "usb,internal",
-		CredentialID: []byte("credential"), PublicKey: []byte("key"), AAGUID: make([]byte, 16),
+		CredentialID: []byte("credential"), PublicKey: mfatest.ValidPublicKey(), AAGUID: make([]byte, 16),
 		SignCount: 7, CreatedAtMs: 1_000, LastUsedAtMs: 0, SuspendedAtMs: 0, BackupEligible: true,
 	}
 }
@@ -59,6 +60,7 @@ func TestPasskeyOfRefusesAChangedRow(t *testing.T) {
 			r.PublicKey = []byte(strings.Repeat("k", mfa.MaxPublicKeyBytes+1))
 		}},
 		{name: "no credential ID", change: func(r *passkeystore.Row) { r.CredentialID = nil }},
+		{name: "key that is not a COSE key", change: func(r *passkeystore.Row) { r.PublicKey = []byte("key") }},
 	}
 
 	for _, c := range cases {
@@ -385,7 +387,7 @@ func breakGlassPerson() principal.Principal {
 func firstPasskey() mfa.Passkey {
 	return mfa.Passkey{
 		CreatedAt: time.UnixMilli(1_000).UTC(), LastUsedAt: time.Time{}, SuspendedAt: time.Time{}, ID: "pky-1",
-		PersonID: "prn-1", Name: "laptop", CredentialID: []byte("credential"), PublicKey: []byte("key"),
+		PersonID: "prn-1", Name: "laptop", CredentialID: []byte("credential"), PublicKey: mfatest.ValidPublicKey(),
 		Transports: []string{mfa.TransportUSB}, AAGUID: [16]byte{}, SignCount: 0, BackupEligible: false,
 	}
 }

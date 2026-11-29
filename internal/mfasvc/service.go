@@ -82,8 +82,9 @@ type Config struct {
 	// Nil means that no reach can be read: every rotation is refused. This
 	// fails closed.
 	Reach *access.ReachConfig
-	// FreshWindow returns the token freshness window of the session policy: the
-	// oldest console sign-in that a change of a break-glass account accepts.
+	// FreshWindow returns the freshness window that the server configuration
+	// sets: the oldest console sign-in that a change of a break-glass account
+	// accepts.
 	// Nil, or a window of 0, means that no sign-in is fresh: the service fails
 	// closed.
 	FreshWindow func(ctx context.Context) time.Duration
@@ -716,13 +717,14 @@ func (s *Service) AddBreakGlassPerson(
 			s.refuse(ctx, a.Entry, on(ActionAddRefused, principal.Ref(id)), "the person is not valid", err)
 	}
 
-	first.PersonID = id
-	first.CreatedAt = s.now()
-	first.LastUsedAt = time.Time{}
-	first.SuspendedAt = time.Time{}
+	first = s.newPasskeyOf(first, id)
 
-	if first.ID == "" {
-		first.ID = ident.NewID(mfa.PasskeyIDPrefix)
+	// Defense in depth: the HTTP adapter, mfa.Passkey.Validate and the store
+	// check the key too. This check stays so that the service refuses a key
+	// that the sign-in cannot use, and it does not rely on them.
+	addRefused := on(ActionAddRefused, principal.Ref(id))
+	if err := s.checkPublicKey(ctx, a, addRefused, "the passkey is not valid", first.PublicKey); err != nil {
+		return principal.Principal{}, mfa.Passkey{}, err
 	}
 
 	// Defense in depth: the store checks the passkey again before it inserts
@@ -800,13 +802,14 @@ func (s *Service) RotatePasskey(ctx context.Context, a *Actor, personID, oldID s
 		return err
 	}
 
-	next.PersonID = personID
-	next.CreatedAt = s.now()
-	next.LastUsedAt = time.Time{}
-	next.SuspendedAt = time.Time{}
+	next = s.newPasskeyOf(next, personID)
 
-	if next.ID == "" {
-		next.ID = ident.NewID(mfa.PasskeyIDPrefix)
+	// Defense in depth: the HTTP adapter, mfa.Passkey.Validate and the store
+	// check the key too. This check stays so that the service refuses a key
+	// that the sign-in cannot use, and it does not rely on them.
+	rotateRefused := on(ActionRotateRefused, object)
+	if err := s.checkPublicKey(ctx, a, rotateRefused, "the new passkey is not valid", next.PublicKey); err != nil {
+		return err
 	}
 
 	// Defense in depth: the store checks the passkey again before it inserts
@@ -825,6 +828,45 @@ func (s *Service) RotatePasskey(ctx context.Context, a *Actor, personID, oldID s
 
 	if err := s.store.RotatePasskey(ctx, personID, oldID, next, e); err != nil {
 		return s.refuse(ctx, a.Entry, on(ActionRotateRefused, object), "store refused the rotation", err)
+	}
+
+	return nil
+}
+
+// badKeyCause is the cause of the refusal entry of a public key that is not a
+// COSE key of an accepted algorithm.
+const badKeyCause = "the public key is not a COSE key of an accepted algorithm"
+
+// newPasskeyOf returns p as a new passkey of the person personID: the time of
+// the add is now, it has no use and no suspension, and it gets a new ID when
+// it has none.
+func (s *Service) newPasskeyOf(p mfa.Passkey, personID string) mfa.Passkey {
+	p.PersonID = personID
+	p.CreatedAt = s.now()
+	p.LastUsedAt = time.Time{}
+	p.SuspendedAt = time.Time{}
+
+	if p.ID == "" {
+		p.ID = ident.NewID(mfa.PasskeyIDPrefix)
+	}
+
+	return p
+}
+
+// checkPublicKey refuses the public key of a new passkey, for the target
+// tg. A key with no bytes or more than mfa.MaxPublicKeyBytes gets the refusal
+// with sizeCause, the cause of the check of the whole passkey. A key that is
+// not a COSE key of an algorithm of mfa.AcceptedAlgorithms gets the refusal
+// with badKeyCause. Each refusal writes one denial entry and wraps
+// mfa.ErrInvalid.
+func (s *Service) checkPublicKey(ctx context.Context, a *Actor, tg target, sizeCause string, key []byte) error {
+	if len(key) == 0 || len(key) > mfa.MaxPublicKeyBytes {
+		return s.refuse(ctx, a.Entry, tg, sizeCause, fmt.Errorf("%w: public key has %d bytes, want 1 to %d",
+			mfa.ErrInvalid, len(key), mfa.MaxPublicKeyBytes))
+	}
+
+	if err := mfa.ValidatePublicKey(key); err != nil {
+		return s.refuse(ctx, a.Entry, tg, badKeyCause, err)
 	}
 
 	return nil
@@ -895,9 +937,9 @@ func (s *Service) checkManagePrincipals(ctx context.Context, a *Actor, refused, 
 
 // checkFreshSignIn refuses a caller whose console session has no sign-in in
 // the window: a zero time, a sign-in older than the window, and a sign-in
-// after now all refuse. The HTTP adapter checks the same session with the
-// window of the session policy; this check does not rely on it. The window
-// comes from Config.FreshWindow. With no window wired, or a window of 0, no
+// after now all refuse. The HTTP adapter checks the same session; this check
+// does not rely on it. The window comes from the server configuration through
+// Config.FreshWindow. With no window wired, or a window of 0, no
 // sign-in is fresh: this fails closed. The refusal entry has the action refused.
 func (s *Service) checkFreshSignIn(ctx context.Context, a *Actor, refused, object string) error {
 	var window time.Duration

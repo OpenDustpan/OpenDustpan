@@ -1,16 +1,21 @@
 package mfasvc_test
 
 import (
+	"context"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/mfasvc"
+	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/mfa"
+	"opendustpan.org/opendustpan/pkg/mfa/gowebauthn"
+	"opendustpan.org/opendustpan/pkg/mfa/mfatest"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
 
@@ -46,9 +51,185 @@ func newPasskey(suffix string) mfa.Passkey {
 	next := zeroPasskey()
 	next.Name = "new-key"
 	next.CredentialID = []byte("credential-" + suffix)
-	next.PublicKey = []byte("cose-new")
+	next.PublicKey = mfatest.ValidPublicKey()
 
 	return next
+}
+
+// badKeyCause is the cause of the refusal of a public key that is not a COSE
+// key of an accepted algorithm.
+const badKeyCause = "the public key is not a COSE key of an accepted algorithm"
+
+// countingStore is the store of a fixture that counts each call of the add of
+// a break-glass person and of the rotation of a passkey. It passes each call
+// to the store.
+type countingStore struct {
+	*sqlite.Store
+
+	calls *atomic.Int32
+}
+
+func (s countingStore) AddBreakGlassPerson(
+	ctx context.Context, p principal.Principal, first mfa.Passkey, e audit.Entry,
+) error {
+	s.calls.Add(1)
+
+	return s.Store.AddBreakGlassPerson(ctx, p, first, e)
+}
+
+func (s countingStore) RotatePasskey(
+	ctx context.Context, personID, oldID string, next mfa.Passkey, e audit.Entry,
+) error {
+	s.calls.Add(1)
+
+	return s.Store.RotatePasskey(ctx, personID, oldID, next, e)
+}
+
+// countingService returns a service like the one of f, over a countingStore
+// of the store of f that counts its calls in calls.
+func countingService(t *testing.T, f *fixture, calls *atomic.Int32) *mfasvc.Service {
+	t.Helper()
+
+	rp, err := gowebauthn.New(externalURL)
+	if err != nil {
+		t.Fatalf("relying party: %v", err)
+	}
+
+	svc, err := mfasvc.New(mfasvc.Config{
+		Store: countingStore{Store: f.store, calls: calls}, RP: rp, Audit: f.store, Now: f.clock.now, Log: nil,
+		Authorizer: nil,
+		Reach: &access.ReachConfig{
+			Grants: f.store, Roles: f.store, Callers: f.store, Principals: f.store, Collections: nil, Units: nil,
+		},
+		FreshWindow: testFreshWindow,
+	})
+	if err != nil {
+		t.Fatalf("service: %v", err)
+	}
+
+	return svc
+}
+
+// badKeyCall is one call of the service with a passkey: the add of a
+// break-glass person or the rotation of the passkey of glass.
+type badKeyCall struct {
+	name    string
+	refused string
+	success string
+	call    func(t *testing.T, svc *mfasvc.Service, oldID string, next mfa.Passkey) error
+}
+
+// badKeyCalls returns the add and the rotation of the service.
+func badKeyCalls() []badKeyCall {
+	return []badKeyCall{
+		{
+			name: "add", refused: mfasvc.ActionAddRefused, success: mfasvc.ActionPasskeyAdded,
+			call: func(t *testing.T, svc *mfasvc.Service, _ string, next mfa.Passkey) error {
+				t.Helper()
+
+				_, _, err := svc.AddBreakGlassPerson(t.Context(), actor(glass, "ses-glass"),
+					newPersonInput("break-glass-two"), next)
+
+				return err
+			},
+		},
+		{
+			name: "rotation", refused: mfasvc.ActionRotateRefused, success: mfasvc.ActionPasskeyRotated,
+			call: func(t *testing.T, svc *mfasvc.Service, oldID string, next mfa.Passkey) error {
+				t.Helper()
+
+				return svc.RotatePasskey(t.Context(), actor(glass, "ses-glass"), glass, oldID, next)
+			},
+		},
+	}
+}
+
+// TestBreakGlassServiceRefusesBadKey sends each bad public key to the add and
+// to the rotation of the service, as if the HTTP adapter passed it. The
+// service refuses it with mfa.ErrInvalid and the cause of its own key check,
+// before it calls the store: the store takes no call, the old passkey stays,
+// and no success entry exists.
+func TestBreakGlassServiceRefusesBadKey(t *testing.T) {
+	t.Parallel()
+
+	for _, c := range mfatest.BadPublicKeys() {
+		for _, call := range badKeyCalls() {
+			t.Run(call.name+" with "+c.Name, func(t *testing.T) {
+				t.Parallel()
+
+				f := newBreakGlassFixture(t)
+				old := storedPasskey(t, f, storedPasskeyInput{
+					personID: glass, id: "pky-old", body: "old-material", name: "old-key",
+				})
+				persons := len(listPersons(t, f))
+				calls := new(atomic.Int32)
+				svc := countingService(t, f, calls)
+
+				next := newPasskey("new")
+				next.PublicKey = c.Key
+
+				err := call.call(t, svc, old.ID, next)
+				f.wantRefusal(t, call.name+" with "+c.Name, err, mfa.ErrInvalid, call.refused)
+				wantCauses(t, f, call.refused, badKeyCause)
+
+				if got := calls.Load(); got != 0 {
+					t.Fatalf("store calls = %d, want 0: the service refuses the key", got)
+				}
+
+				wantNoBreakGlassChange(t, f, old.ID, persons, call.success)
+			})
+		}
+	}
+}
+
+// TestBreakGlassKeyRefusalEntry proves that each refusal of a bad public key
+// by the service writes exactly one entry with the outcome denied, the refused
+// action and the cause of the key check.
+func TestBreakGlassKeyRefusalEntry(t *testing.T) {
+	t.Parallel()
+
+	for _, call := range badKeyCalls() {
+		t.Run(call.name, func(t *testing.T) {
+			t.Parallel()
+			checkKeyRefusalEntries(t, call)
+		})
+	}
+}
+
+// checkKeyRefusalEntries sends each bad public key to call on one fixture. It
+// proves that each refusal adds exactly one entry of the refused action, and
+// that each entry is a denial with the cause of the key check.
+func checkKeyRefusalEntries(t *testing.T, call badKeyCall) {
+	t.Helper()
+
+	f := newBreakGlassFixture(t)
+	old := storedPasskey(t, f, storedPasskeyInput{
+		personID: glass, id: "pky-old", body: "old-material", name: "old-key",
+	})
+
+	for i, c := range mfatest.BadPublicKeys() {
+		next := newPasskey("new")
+		next.PublicKey = c.Key
+
+		if err := call.call(t, f.svc, old.ID, next); !errors.Is(err, mfa.ErrInvalid) {
+			t.Fatalf("%s with %s = %v, want mfa.ErrInvalid", call.name, c.Name, err)
+		}
+
+		if got := len(f.entries(t, call.refused)); got != i+1 {
+			t.Fatalf("%s with %s: %s entries = %d, want %d", call.name, c.Name, call.refused, got, i+1)
+		}
+	}
+
+	entries := f.entries(t, call.refused)
+	for i := range entries {
+		e := &entries[i]
+		if e.Outcome != audit.OutcomeDenied || len(e.Changes) != 1 || e.Changes[0].New != badKeyCause {
+			t.Fatalf("%s entry %d = outcome %s, changes %+v; want %s with the cause %q", call.refused, i,
+				e.Outcome, e.Changes, audit.OutcomeDenied, badKeyCause)
+		}
+	}
+
+	wantGlassUnchanged(t, f, old, call.success)
 }
 
 // storedPasskeyInput names the passkey of storedPasskey.
@@ -78,7 +259,7 @@ func storedPasskey(t *testing.T, f *fixture, in storedPasskeyInput) mfa.Passkey 
 	p.PersonID = in.personID
 	p.Name = in.name
 	p.CredentialID = []byte(in.body)
-	p.PublicKey = []byte("cose-" + in.id)
+	p.PublicKey = mfatest.ValidPublicKey()
 
 	if err := f.store.AddPasskey(t.Context(), p, base(f.clock.now(), "passkey:"+in.id)); err != nil {
 		t.Fatalf("add passkey %q: %v", in.id, err)
@@ -311,7 +492,7 @@ func checkRotateByService(t *testing.T) {
 	next := zeroPasskey()
 	next.Name = "new-key"
 	next.CredentialID = []byte("credential-new")
-	next.PublicKey = []byte("cose-new")
+	next.PublicKey = mfatest.ValidPublicKey()
 	next.Transports = []string{mfa.TransportUSB}
 	next.BackupEligible = true
 

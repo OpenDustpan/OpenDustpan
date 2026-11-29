@@ -8,6 +8,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/mfa"
+	"opendustpan.org/opendustpan/pkg/mfa/mfatest"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
@@ -139,6 +140,70 @@ func testWorkingBreakGlassCountEmptyNamespace(t *testing.T, s workingBreakGlassS
 
 	_, err := s.CountWorkingBreakGlassInNamespace(t.Context(), "", at(59))
 	wantErr(t, "count of an empty namespace", err, principal.ErrInvalid)
+}
+
+// lastBreakGlassScope is the namespace of LastBreakGlassOfNamespaceRefused.
+const lastBreakGlassScope = namespace.Name("last-bg-team")
+
+// LastBreakGlassOfNamespaceRefused is a conformance case for a store adapter.
+// Each adapter runs it from its own top-level test with a new store, because
+// it seeds the namespaces of the count suite.
+//
+// It proves that the last enabled break-glass person of a namespace gets
+// ErrNoWorkingBreakGlass on a disable and on a delete, even when the
+// installation and another namespace hold more enabled break-glass persons: a
+// person of another scope never counts. With a second enabled person in the
+// namespace, a disable passes, and then the one that is left is refused again.
+// A refused write leaves the person enabled. The store writes no entry for a
+// refusal: the transaction rolls back with its entry, and the HTTP handler
+// writes the denied entry.
+func LastBreakGlassOfNamespaceRefused(t *testing.T, s principal.Store) {
+	t.Helper()
+
+	store, ok := s.(workingBreakGlassStore)
+	if !ok {
+		t.Skip("the store keeps no passkeys, grants or namespaces")
+	}
+
+	ctx := t.Context()
+
+	countCreateNamespace(t, store, lastBreakGlassScope)
+	countCreateNamespace(t, store, countScopeOther)
+
+	// The other scopes hold enabled break-glass persons, so only the scope of
+	// the target decides.
+	breakGlassPerson(t, store, "prn-inst-1", "installation-1")
+	breakGlassPerson(t, store, "prn-inst-2", "installation-2")
+	countNamespaceBreakGlass(t, store, countScopeOther, "prn-other-1")
+	countNamespaceBreakGlass(t, store, countScopeOther, "prn-other-2")
+
+	countNamespaceBreakGlass(t, store, lastBreakGlassScope, "prn-last-1")
+
+	wantErr(t, "disable of the last break-glass person of a namespace",
+		store.DisablePrincipal(ctx, "prn-last-1", entry()), principal.ErrNoWorkingBreakGlass)
+	wantErr(t, "delete of the last break-glass person of a namespace",
+		store.DeleteNamespacePrincipal(ctx, "prn-last-1", fenceOf(lastBreakGlassScope), nsEntry(lastBreakGlassScope)),
+		principal.ErrNoWorkingBreakGlass)
+	wantEnabled(t, store, "prn-last-1")
+
+	// A second enabled person of the namespace lets one of the two go.
+	countNamespaceBreakGlass(t, store, lastBreakGlassScope, "prn-last-2")
+
+	if err := store.DisablePrincipal(ctx, "prn-last-1", entry()); err != nil {
+		t.Fatalf("disable of one of two break-glass persons of a namespace: %v", err)
+	}
+
+	wantErr(t, "disable of the one break-glass person of a namespace that is left",
+		store.DisablePrincipal(ctx, "prn-last-2", entry()), principal.ErrNoWorkingBreakGlass)
+	wantErr(t, "delete of the one break-glass person of a namespace that is left",
+		store.DeleteNamespacePrincipal(ctx, "prn-last-2", fenceOf(lastBreakGlassScope), nsEntry(lastBreakGlassScope)),
+		principal.ErrNoWorkingBreakGlass)
+	wantEnabled(t, store, "prn-last-2")
+
+	// The other scopes are as they were.
+	if got := countEnabled(t, store, "prn-inst-1", "prn-inst-2", "prn-other-1", "prn-other-2"); got != 4 {
+		t.Fatalf("enabled break-glass persons of the other scopes = %d, want 4", got)
+	}
 }
 
 // countNamespaceBreakGlass stores an enabled local break-glass person of ns.
@@ -575,7 +640,7 @@ func countPasskey(t *testing.T, s workingBreakGlassStore, personID, id string) {
 		PersonID:       personID,
 		Name:           "key-" + personID,
 		CredentialID:   []byte("credential-" + id),
-		PublicKey:      []byte("public-key-" + id),
+		PublicKey:      mfatest.ValidPublicKey(),
 		Transports:     nil,
 		AAGUID:         [16]byte{},
 		SignCount:      2,

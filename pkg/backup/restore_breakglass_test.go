@@ -20,6 +20,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/installation"
 	"opendustpan.org/opendustpan/pkg/mfa"
+	"opendustpan.org/opendustpan/pkg/mfa/mfatest"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
@@ -203,7 +204,7 @@ func seedNamespaceWorkingBreakGlass(t *testing.T, st *sqlite.Store, ns namespace
 	passkey := mfa.Passkey{
 		CreatedAt: at, LastUsedAt: time.Time{}, SuspendedAt: time.Time{},
 		ID: "pky-" + id, PersonID: id, Name: "key-" + id,
-		CredentialID: []byte("credential-" + id), PublicKey: []byte("public-key-" + id),
+		CredentialID: []byte("credential-" + id), PublicKey: mfatest.ValidPublicKey(),
 		Transports: nil, AAGUID: [16]byte{}, SignCount: 0, BackupEligible: false,
 	}
 
@@ -485,7 +486,7 @@ func seedWorkingBreakGlass(t *testing.T, st *sqlite.Store, id string) {
 	passkey := mfa.Passkey{
 		CreatedAt: at, LastUsedAt: time.Time{}, SuspendedAt: time.Time{},
 		ID: "pky-" + id, PersonID: id, Name: "key-" + id,
-		CredentialID: []byte("credential-" + id), PublicKey: []byte("public-key-" + id),
+		CredentialID: []byte("credential-" + id), PublicKey: mfatest.ValidPublicKey(),
 		Transports: nil, AAGUID: [16]byte{}, SignCount: 0, BackupEligible: false,
 	}
 

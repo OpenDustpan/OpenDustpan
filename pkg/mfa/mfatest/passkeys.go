@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strconv"
@@ -11,6 +12,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/go-webauthn/webauthn/protocol/webauthncbor"
+	"github.com/go-webauthn/webauthn/protocol/webauthncose"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/installation"
@@ -368,11 +372,115 @@ func passkeyOf(n int, personID string) mfa.Passkey {
 		PersonID:       personID,
 		Name:           "key-" + strconv.Itoa(n),
 		CredentialID:   credential(n),
-		PublicKey:      []byte("cose-key-" + strconv.Itoa(n)),
+		PublicKey:      ValidPublicKey(),
 		Transports:     []string{mfa.TransportUSB, mfa.TransportNFC},
 		AAGUID:         [16]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16},
 		SignCount:      5,
 		BackupEligible: n%2 == 0,
+	}
+}
+
+// The point of the P-256 base point: a valid point of the curve, so that the
+// COSE keys of the fixtures parse. The fixtures need no private key.
+const (
+	basePointX = "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296"
+	basePointY = "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5"
+)
+
+// The COSE values of an EC2 key on the curve P-256.
+const (
+	coseKeyTypeEC2   = 2
+	coseCurveP256    = 1
+	coseAlgES256     = int64(webauthncose.AlgES256)
+	coseAlgES256K    = int64(webauthncose.AlgES256K)
+	coseAlgRS1       = int64(webauthncose.AlgRS1)
+	coseAlgRS256     = int64(webauthncose.AlgRS256)
+	coseAlgUnknownID = -100
+)
+
+// COSEKey returns a COSE EC2 public key with the P-256 base point and the
+// algorithm alg, in the CBOR encoding of the WebAuthn library. With alg -7
+// (ES256) it is a key that the sign-in accepts. Any other alg gives a key
+// that parses but has that algorithm. It returns nil if the encoding fails.
+func COSEKey(alg int64) []byte {
+	x, errX := hex.DecodeString(basePointX)
+	y, errY := hex.DecodeString(basePointY)
+
+	if errX != nil || errY != nil {
+		return nil
+	}
+
+	key := webauthncose.EC2PublicKeyData{
+		KeyType: coseKeyTypeEC2, Algorithm: alg, Curve: coseCurveP256, XCoord: x, YCoord: y,
+	}
+
+	out, err := webauthncbor.Marshal(key)
+	if err != nil {
+		return nil
+	}
+
+	return out
+}
+
+// ValidPublicKey returns a new COSE public key of an accepted algorithm
+// (ES256). Use it for each fixture passkey.
+func ValidPublicKey() []byte {
+	return COSEKey(coseAlgES256)
+}
+
+// KeyCase is a public key with the name of the reason for which it is
+// refused.
+type KeyCase struct {
+	Name string
+	Key  []byte
+}
+
+// BadPublicKeys returns the public keys that no layer may accept: random
+// bytes, COSE keys of an algorithm that the sign-in does not accept (RS1,
+// ES256K and an unknown one), an EC2 key with an RSA algorithm, a cut COSE
+// key, and bytes that are only valid base64url text ("BAUG").
+func BadPublicKeys() []KeyCase {
+	good := ValidPublicKey()
+
+	random := []byte{
+		0x9f, 0x86, 0xd0, 0x81, 0x88, 0x4c, 0x7d, 0x65, 0x9a, 0x2f, 0xea, 0xa0, 0xc5, 0x5a, 0xd0, 0x15,
+		0x9f, 0x86, 0xd0, 0x81, 0x88, 0x4c, 0x7d, 0x65, 0x9a, 0x2f, 0xea, 0xa0, 0xc5, 0x5a, 0xd0, 0x15,
+	}
+
+	return []KeyCase{
+		{Name: "random bytes", Key: random},
+		{Name: "COSE key of the algorithm RS1", Key: COSEKey(coseAlgRS1)},
+		{Name: "COSE key of the algorithm ES256K", Key: COSEKey(coseAlgES256K)},
+		{Name: "COSE key of an unknown algorithm", Key: COSEKey(coseAlgUnknownID)},
+		{Name: "EC2 COSE key with the RSA algorithm RS256", Key: COSEKey(coseAlgRS256)},
+		{Name: "truncated COSE key", Key: good[:len(good)-20]},
+		{Name: "valid base64url only", Key: []byte{0x04, 0x05, 0x06}},
+	}
+}
+
+// TestBreakGlassPasskeyKeyValidate proves that mfa.Passkey.Validate, the port
+// layer, refuses each bad public key with mfa.ErrInvalid as if every other
+// layer passed it, and accepts a COSE key of an accepted algorithm. A
+// package test calls it.
+func TestBreakGlassPasskeyKeyValidate(t *testing.T) {
+	t.Helper()
+
+	good := passkeyOf(1, "prn-1")
+	if err := good.Validate(); err != nil {
+		t.Fatalf("Validate with a COSE key of an accepted algorithm: %v", err)
+	}
+
+	for _, c := range BadPublicKeys() {
+		p := passkeyOf(1, "prn-1")
+		p.PublicKey = c.Key
+
+		if err := p.Validate(); !errors.Is(err, mfa.ErrInvalid) {
+			t.Errorf("Validate with %s: err = %v, want mfa.ErrInvalid", c.Name, err)
+		}
+
+		if err := mfa.ValidatePublicKey(c.Key); !errors.Is(err, mfa.ErrInvalid) {
+			t.Errorf("ValidatePublicKey with %s: err = %v, want mfa.ErrInvalid", c.Name, err)
+		}
 	}
 }
 

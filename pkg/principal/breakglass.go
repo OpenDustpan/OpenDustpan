@@ -86,8 +86,8 @@ type swapReader interface {
 
 // BreakGlassChange is one write that the break-glass rules check: the disable or the
 // delete of an account, or the swap of a restore. It holds a reader and no
-// count, so a caller cannot make a count: each count comes from a read in the
-// transaction of the write.
+// count: each count comes from the reader that the adapter passes, which
+// reads in the transaction of the write.
 type BreakGlassChange struct {
 	end  endReader
 	id   string
@@ -154,6 +154,15 @@ func (c *BreakGlassChange) enforceEnd(ctx context.Context) error {
 	others, err := c.end.CountOtherEnabledBreakGlassInScope(ctx, c.id)
 	if err != nil {
 		return fmt.Errorf("count the other enabled break-glass principals of the scope: %w", err)
+	}
+
+	// Defense in depth: the SQL counts never return a negative number. This
+	// check stays so that a broken reader cannot pass the rule of the last
+	// account or pose as its refusal. It does not rely on the query or on the
+	// conditional write of the adapter.
+	if enabled < 0 || others < 0 {
+		return fmt.Errorf("read the break-glass counts: count %d or %d is negative: %w",
+			enabled, others, ErrBreakGlassUnavailable)
 	}
 
 	return newBreakGlassSet(enabled, others).requireNotLast()

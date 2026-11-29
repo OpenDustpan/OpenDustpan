@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-webauthn/webauthn/protocol/webauthncose"
+
 	"opendustpan.org/opendustpan/internal/ident"
 )
 
@@ -54,6 +56,67 @@ func ValidTransport(t string) bool {
 	return slices.Contains(transports(), t)
 }
 
+// AcceptedAlgorithms returns the COSE algorithms that the passkey sign-in
+// accepts: ES256, ES384, ES512, RS256, RS384, RS512, PS256, PS384, PS512 and
+// EdDSA, in the order of preference. The sign-in asks the browser for these
+// algorithms, and ValidatePublicKey accepts only these, so the two lists are
+// one list. Each call returns a new slice.
+func AcceptedAlgorithms() []webauthncose.COSEAlgorithmIdentifier {
+	return []webauthncose.COSEAlgorithmIdentifier{
+		webauthncose.AlgES256, webauthncose.AlgES384, webauthncose.AlgES512,
+		webauthncose.AlgRS256, webauthncose.AlgRS384, webauthncose.AlgRS512,
+		webauthncose.AlgPS256, webauthncose.AlgPS384, webauthncose.AlgPS512,
+		webauthncose.AlgEdDSA,
+	}
+}
+
+// ValidatePublicKey returns ErrInvalid unless key is a COSE public key that
+// the COSE parser of the WebAuthn library reads, with an algorithm of
+// AcceptedAlgorithms that belongs to its key type. Text that is only valid
+// base64url, random bytes, a cut key, a key of another algorithm and a key
+// whose algorithm is of another key type all return ErrInvalid.
+func ValidatePublicKey(key []byte) error {
+	parsed, err := webauthncose.ParsePublicKey(key)
+	if err != nil {
+		return fmt.Errorf("%w: public key is not a COSE key", ErrInvalid)
+	}
+
+	var (
+		alg    int64
+		ofType []webauthncose.COSEAlgorithmIdentifier
+	)
+
+	switch k := parsed.(type) {
+	case webauthncose.EC2PublicKeyData:
+		alg = k.Algorithm
+		ofType = []webauthncose.COSEAlgorithmIdentifier{
+			webauthncose.AlgES256, webauthncose.AlgES384, webauthncose.AlgES512,
+		}
+	case webauthncose.RSAPublicKeyData:
+		alg = k.Algorithm
+		ofType = []webauthncose.COSEAlgorithmIdentifier{
+			webauthncose.AlgRS256, webauthncose.AlgRS384, webauthncose.AlgRS512,
+			webauthncose.AlgPS256, webauthncose.AlgPS384, webauthncose.AlgPS512,
+		}
+	case webauthncose.OKPPublicKeyData:
+		alg = k.Algorithm
+		ofType = []webauthncose.COSEAlgorithmIdentifier{webauthncose.AlgEdDSA}
+	default:
+		return fmt.Errorf("%w: the passkey sign-in does not accept the public key type", ErrInvalid)
+	}
+
+	id := webauthncose.COSEAlgorithmIdentifier(alg)
+	if !slices.Contains(AcceptedAlgorithms(), id) {
+		return fmt.Errorf("%w: the passkey sign-in does not accept the public key algorithm %d", ErrInvalid, alg)
+	}
+
+	if !slices.Contains(ofType, id) {
+		return fmt.Errorf("%w: the public key algorithm %d is not an algorithm of its key type", ErrInvalid, alg)
+	}
+
+	return nil
+}
+
 // ValidatePasskeyName returns ErrInvalid unless name has the character rules
 // of the name of a principal: 1 to MaxPasskeyNameLength ASCII letters,
 // digits, '-', '_' and '.', not starting with '-' or '.'.
@@ -78,7 +141,8 @@ func validID(field, s string) error {
 // Validate returns ErrInvalid for a passkey that a store must not hold: an
 // ID without the prefix, an empty field, a name that the rules of a
 // principal name refuse, a credential ID or a key out of its limits, a
-// transport out of the allowlist or named twice, or a zero time of the add.
+// transport out of the allowlist or named twice, a public key that is not a
+// COSE key of an accepted algorithm, or a zero time of the add.
 func (p Passkey) Validate() error {
 	if !strings.HasPrefix(p.ID, PasskeyIDPrefix) {
 		return fmt.Errorf("%w: passkey ID has no prefix %q", ErrInvalid, PasskeyIDPrefix)
@@ -104,6 +168,13 @@ func (p Passkey) Validate() error {
 	if len(p.PublicKey) == 0 || len(p.PublicKey) > MaxPublicKeyBytes {
 		return fmt.Errorf("%w: public key has %d bytes, want 1 to %d", ErrInvalid, len(p.PublicKey),
 			MaxPublicKeyBytes)
+	}
+
+	// Defense in depth: the HTTP adapter and the service check the key too.
+	// This check stays so that a store never holds a key that the sign-in
+	// cannot use, and it does not rely on them.
+	if err := ValidatePublicKey(p.PublicKey); err != nil {
+		return err
 	}
 
 	if err := validTransports(p.Transports); err != nil {
