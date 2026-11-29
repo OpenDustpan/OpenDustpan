@@ -2,7 +2,9 @@ package dustpan
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -47,7 +49,12 @@ func namespaceFence(t *testing.T, f sweepFixture, name namespace.Name) namespace
 // fixtureDenials returns the denial writer of the sweep stores over the audit
 // log of the fixture.
 func fixtureDenials(f sweepFixture) *sweepDenials {
-	return newSweepDenials(f.store, f.clock.Now, slog.New(slog.DiscardHandler))
+	return newSweepDenials(f.store, f.clock.Now, slog.New(slog.DiscardHandler)).
+		withServer(f.store).
+		withHome(&sweepHome{
+			operations: f.store.DurableOperations(),
+			scopes:     newSweepScopeReader(f.store.Runners(), f.svc.namespaces),
+		})
 }
 
 // requireDenial fails the test when the audit log of ns does not hold exactly
@@ -287,7 +294,58 @@ func runEmptyID(t *testing.T, f sweepFixture, store *sweepStateStore) {
 		t.Fatal("MarkReleased with an empty ID: nil error, want an error")
 	}
 
-	requireDenial(t, f, ns, "unknown-runner", 2)
+	requireUnknownHomeDenial(
+		t,
+		f,
+		ns,
+		unknownHomeDenial{subject: "unknown-runner", reason: "", object: "sweep:invalid"},
+		2,
+	)
+}
+
+// unknownHomeDenial is the subject, the start of the reason and the object of a
+// denial entry for a sweep of no known namespace.
+type unknownHomeDenial struct {
+	subject string
+	reason  string
+	object  string
+}
+
+// requireUnknownHomeDenial fails the test when the installation scope does not
+// hold exactly want denial entries for a sweep of no known namespace under a
+// fence of ns, with the subject and the object of w and a reason that starts
+// with the reason of w. It fails also when ns holds a denial entry.
+func requireUnknownHomeDenial(t *testing.T, f sweepFixture, ns namespace.Name, w unknownHomeDenial, want int) {
+	t.Helper()
+
+	listing, err := f.store.List(t.Context(), audit.ServerScope, audit.Page{Size: 100, Before: 0})
+	if err != nil {
+		t.Fatalf("installation entries: %v", err)
+	}
+
+	mark := fmt.Sprintf("the fence names namespace %s,", ns)
+	found := 0
+
+	for i := range listing.Entries {
+		e := &listing.Entries[i]
+		if e.Action != "runner.sweep.denied" || !strings.Contains(e.Reason, mark) {
+			continue
+		}
+
+		found++
+
+		if e.Outcome != audit.OutcomeFailure || e.Subject != w.subject || e.Object != w.object ||
+			!strings.HasPrefix(e.Reason, w.reason) {
+			t.Fatalf("installation denial = %+v, want the failure outcome, subject %q, object %q and reason %q",
+				*e, w.subject, w.object, w.reason)
+		}
+	}
+
+	if found != want {
+		t.Fatalf("installation denial entries under the fence of %s = %d, want %d", ns, found, want)
+	}
+
+	requireDenial(t, f, ns, w.subject, 0)
 }
 
 func runCRLFID(t *testing.T, f sweepFixture, store *sweepStateStore) {
@@ -300,8 +358,13 @@ func runCRLFID(t *testing.T, f sweepFixture, store *sweepStateStore) {
 		t.Fatalf("MarkClaimed with CR and LF = %v, want runner.ErrSweepState", err)
 	}
 
-	requireDenial(t, f, ns, "unknown-runner", 1)
-	requireDenialReasons(t, f, ns, denialSweepID, 1)
+	requireUnknownHomeDenial(
+		t,
+		f,
+		ns,
+		unknownHomeDenial{subject: "unknown-runner", reason: denialSweepID + ";", object: "sweep:invalid"},
+		1,
+	)
 }
 
 // runReleaseCRLFID proves that MarkReleased refuses an ID with CR and LF in its
@@ -317,49 +380,142 @@ func runReleaseCRLFID(t *testing.T, f sweepFixture, store *sweepStateStore) {
 		t.Fatalf("MarkReleased with CR and LF = %v, want runner.ErrSweepState", err)
 	}
 
-	requireDenial(t, f, ns, "unknown-runner", 1)
-	requireDenialReasons(t, f, ns, denialSweepID, 1)
+	requireUnknownHomeDenial(
+		t,
+		f,
+		ns,
+		unknownHomeDenial{subject: "unknown-runner", reason: denialSweepID + ";", object: "sweep:invalid"},
+		1,
+	)
 }
 
-// requireDenialReasons fails the test when the audit log of ns does not hold
-// exactly want denial entries with the reason, on the object "sweep:invalid".
-func requireDenialReasons(t *testing.T, f sweepFixture, ns namespace.Name, reason string, want int) {
+func runForeignFence(t *testing.T, f sweepFixture, store *sweepStateStore) {
 	t.Helper()
 
-	listing, err := f.store.List(t.Context(), ns, audit.Page{Size: 100, Before: 0})
+	ns, scan, pool := seedSweepTarget(t, f)
+	claim := claimOf(t, f, scan.ID, pool)
+	foreignNs := namespace.Name("other")
+
+	if _, err := f.svc.namespaces.Create(t.Context(), foreignNs); err != nil {
+		t.Fatalf("create foreign namespace: %v", err)
+	}
+
+	foreign := namespaceFence(t, f, foreignNs)
+
+	if err := store.MarkClaimed(t.Context(), scan.ID, claim, foreign); err == nil {
+		t.Fatal("MarkClaimed under a foreign fence: nil error, want an error")
+	}
+
+	// The denial belongs to the namespace of the sweep, not to the foreign one.
+	requireDenial(t, f, ns, claim.Owner, 1)
+}
+
+// TestSweepDenialForeignFenceOwnNamespace proves that a refusal under a fence
+// of another namespace writes its denial into the namespace of the sweep, and
+// writes nothing into the foreign namespace.
+func TestSweepDenialForeignFenceOwnNamespace(t *testing.T) {
+	t.Parallel()
+
+	f := newSweepFixture(t)
+	store := newSweepStateStore(f.store.UnmanagedScans(), f.clock.Now, fixtureDenials(f))
+
+	ns, scan, pool := seedSweepTarget(t, f)
+	claim := claimOf(t, f, scan.ID, pool)
+	foreignNs := namespace.Name("other-" + ident.NewID("ns"))
+
+	if _, err := f.svc.namespaces.Create(t.Context(), foreignNs); err != nil {
+		t.Fatalf("create foreign namespace: %v", err)
+	}
+
+	err := store.MarkClaimed(t.Context(), scan.ID, claim, namespaceFence(t, f, foreignNs))
+	if !errors.Is(err, runner.ErrSweepState) {
+		t.Fatalf("MarkClaimed under a foreign fence = %v, want runner.ErrSweepState", err)
+	}
+
+	requireDenial(t, f, ns, claim.Owner, 1)
+	requireDenial(t, f, foreignNs, claim.Owner, 0)
+}
+
+// TestSweepDenialForeignFenceUnknownSweep proves that a refusal under a fence
+// of another namespace, for a claim that names no operation, writes nothing
+// into that namespace: the namespace of the sweep is not known, so the entry
+// goes to the installation scope.
+func TestSweepDenialForeignFenceUnknownSweep(t *testing.T) {
+	t.Parallel()
+
+	f := newSweepFixture(t)
+	store := newSweepStateStore(f.store.UnmanagedScans(), f.clock.Now, fixtureDenials(f))
+	foreignNs := namespace.Name("other-" + ident.NewID("ns"))
+
+	if _, err := f.svc.namespaces.Create(t.Context(), foreignNs); err != nil {
+		t.Fatalf("create foreign namespace: %v", err)
+	}
+
+	if err := store.MarkClaimed(t.Context(), "scn-1", noClaim(), namespaceFence(t, f, foreignNs)); err == nil {
+		t.Fatal("MarkClaimed with no claim under a foreign fence: nil error, want an error")
+	}
+
+	requireUnknownHomeDenial(
+		t,
+		f,
+		foreignNs,
+		unknownHomeDenial{subject: "unknown-runner", reason: "", object: "sweep:scn-1"},
+		1,
+	)
+}
+
+// TestSweepDenialStaleFenceInstallationScope proves that a denial that the
+// fence of the sweep refuses as stale goes to the installation scope, with the
+// namespace and the stale version.
+func TestSweepDenialStaleFenceInstallationScope(t *testing.T) {
+	t.Parallel()
+
+	f := newSweepFixture(t)
+	store := newSweepStateStore(f.store.UnmanagedScans(), f.clock.Now, fixtureDenials(f))
+
+	ns, scan, pool := seedSweepTarget(t, f)
+	claim := claimOf(t, f, scan.ID, pool)
+	stale := namespaceFence(t, f, ns)
+	stale.FailoverVersion += 100
+
+	if err := store.MarkClaimed(t.Context(), scan.ID, claim, stale); err == nil {
+		t.Fatal("MarkClaimed under a stale fence: nil error, want an error")
+	}
+
+	listing, err := f.store.List(t.Context(), audit.ServerScope, audit.Page{Size: 100, Before: 0})
 	if err != nil {
-		t.Fatalf("audit entries: %v", err)
+		t.Fatalf("installation entries: %v", err)
 	}
 
 	found := 0
 
 	for i := range listing.Entries {
 		e := &listing.Entries[i]
-		if e.Action == "runner.sweep.denied" && e.Reason == reason && e.Object == "sweep:invalid" {
-			found++
+		if e.Action != "runner.sweep.denied" || e.Object != "sweep:"+scan.ID {
+			continue
+		}
+
+		found++
+
+		want := fmt.Sprintf("namespace %s is stale at version %d", ns, stale.FailoverVersion)
+		if e.Outcome != audit.OutcomeFailure || e.Subject != claim.Owner || !strings.Contains(e.Reason, want) {
+			t.Fatalf("installation denial = %+v, want the failure outcome, subject %q and %q in the reason",
+				*e, claim.Owner, want)
 		}
 	}
 
-	if found != want {
-		t.Fatalf("denial entries with reason %q = %d, want %d in %+v", reason, found, want, listing.Entries)
+	if found != 1 {
+		t.Fatalf("installation denial entries for the sweep = %d, want 1", found)
 	}
 }
 
-func runForeignFence(t *testing.T, f sweepFixture, store *sweepStateStore) {
-	t.Helper()
+// TestCheckSweepIDEmpty reaches the empty-ID guard of checkSweepID directly.
+func TestCheckSweepIDEmpty(t *testing.T) {
+	t.Parallel()
 
-	_, scan, pool := seedSweepTarget(t, f)
-	claim := claimOf(t, f, scan.ID, pool)
-	foreignNs := namespace.Name("other")
-	if _, err := f.svc.namespaces.Create(t.Context(), foreignNs); err != nil {
-		t.Fatalf("create foreign namespace: %v", err)
+	if err := checkSweepID(""); !errors.Is(err, runner.ErrSweepState) {
+		t.Fatalf("checkSweepID(\"\") = %v, want runner.ErrSweepState", err)
 	}
-	foreign := namespace.Fence{Namespace: foreignNs, FailoverVersion: 1}
-
-	if err := store.MarkClaimed(t.Context(), scan.ID, claim, foreign); err == nil {
-		t.Fatal("MarkClaimed under a foreign fence: nil error, want an error")
-	}
-	requireDenial(t, f, foreignNs, "runner-1", 1)
 }
 
 func runCanceled(t *testing.T, f sweepFixture, store *sweepStateStore) {
@@ -394,7 +550,13 @@ func runUnknown(t *testing.T, f sweepFixture, store *sweepStateStore) {
 		t.Fatal("MarkClaimed on a missing sweep: nil error, want an error")
 	}
 
-	requireDenial(t, f, ns, "unknown-runner", 1)
+	requireUnknownHomeDenial(
+		t,
+		f,
+		ns,
+		unknownHomeDenial{subject: "unknown-runner", reason: "", object: "sweep:scn-missing"},
+		1,
+	)
 }
 
 // advanceTo applies the events to the sweep, so that it reaches the status that

@@ -189,13 +189,30 @@ func runLostClaimOperation(t *testing.T, f sweepFixture) {
 	seed.store.operations = liveClaimOps{op: op}
 	seed.claim.Operation = "op-other"
 
-	requireLostClaim(t, f, seed)
+	requireRefusedLostClaim(t, f, seed)
+
+	// The operation of the claim is not known, so the namespace of the sweep is
+	// not known: the denial goes to the installation scope.
+	requireUnknownHomeDenial(t, f, seed.name, unknownHomeDenial{
+		subject: seed.claim.Owner, reason: "", object: "sweep:" + seed.sweep,
+	}, 1)
 }
 
 // requireLostClaim fails the test when the report of the claim of the seed is
 // not refused with durable.ErrClaimLost, when the store reads a byte of the
-// report, or when a report blob remains.
+// report, when a report blob remains, or when the namespace of the sweep does
+// not hold one denial entry.
 func requireLostClaim(t *testing.T, f sweepFixture, seed reportSeed) {
+	t.Helper()
+
+	requireRefusedLostClaim(t, f, seed)
+	requireDenial(t, f, seed.name, seed.claim.Owner, 1)
+}
+
+// requireRefusedLostClaim fails the test when the report of the claim of the
+// seed is not refused with durable.ErrClaimLost, when the store reads a byte of
+// the report, or when a report blob remains.
+func requireRefusedLostClaim(t *testing.T, f sweepFixture, seed reportSeed) {
 	t.Helper()
 
 	// The body fails the test when the store reads it: a stale claim writes no
@@ -208,8 +225,6 @@ func requireLostClaim(t *testing.T, f sweepFixture, seed reportSeed) {
 	if n := reportBlobs(t, f, seed); n != 0 {
 		t.Fatalf("report blobs = %d after a lost claim, want 0", n)
 	}
-
-	requireDenial(t, f, seed.name, seed.claim.Owner, 1)
 }
 
 // unreadReport is a report body that fails the test when a caller reads it.
@@ -868,7 +883,12 @@ func testDenials(t *testing.T, f sweepFixture) *sweepDenials {
 
 	logger := slog.New(slog.NewTextHandler(&testWriter{t: t}, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
-	return newSweepDenials(f.store, f.clock.Now, logger)
+	return newSweepDenials(f.store, f.clock.Now, logger).
+		withServer(f.store).
+		withHome(&sweepHome{
+			operations: f.store.DurableOperations(),
+			scopes:     newSweepScopeReader(f.store.Runners(), f.svc.namespaces),
+		})
 }
 
 // runStagedKeyRefusal proves that when stagedKey refuses a key, the function

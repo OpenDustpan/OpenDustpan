@@ -95,11 +95,13 @@ func (h *Handler) storeSweepReport(r *http.Request, c *call, sp *sessionPhase) e
 		return fmt.Errorf("sweep report: %w", err)
 	}
 
-	// Defense in depth: the report store must read the body to its end, where
-	// the reader compares the hash, and must return the error of the read.
-	// This check stays so that a store that returns before the end of the
-	// body, or that drops the error of a body with another hash, cannot
-	// accept a body that did not match the signed hash.
+	// Defense in depth: the reader returns an error for a body with another
+	// hash, and the report store must read the body to its end and return that
+	// error before it ends the sweep. This check stays so that a store that
+	// returns before the end of the body, or that drops the error of the read,
+	// is detected and the runner gets a refusal. It only detects the mismatch:
+	// it runs after the store returns, so it cannot undo an end of the sweep
+	// that the store already wrote.
 	if !body.checked || !body.matched {
 		return fmt.Errorf(
 			"%w: the report store did not compare the whole body with the signed hash", runner.ErrBadProof,

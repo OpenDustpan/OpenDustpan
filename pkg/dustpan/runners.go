@@ -180,12 +180,19 @@ func newSweepClaimerSlot(cfg *settings, svc services) (sweepClaimerSlot, error) 
 		return sweepClaimerSlot{claimer: nil}, err
 	}
 
-	denials := newSweepDenials(entries, cfg.now, cfg.logger)
+	server, err := serverAuditOf(cfg.namespaceStore)
+	if err != nil {
+		return sweepClaimerSlot{claimer: nil}, err
+	}
+
+	scopes := newSweepScopeReader(cfg.runners, svc.namespaces)
+	denials := newSweepDenials(entries, cfg.now, cfg.logger).
+		withServer(server).
+		withHome(&sweepHome{operations: cfg.durableStore, scopes: scopes})
 	states := newSweepStateStore(cfg.scanStore, cfg.now, denials)
 	reports := newSweepReportStore(
 		cfg.blobStore, svc.secrets, cfg.scanStore, cfg.durableStore, denials,
 	)
-	scopes := newSweepScopeReader(cfg.runners, svc.namespaces)
 
 	operations := sweepOperations{Store: cfg.durableStore, claims: cfg.runners}
 

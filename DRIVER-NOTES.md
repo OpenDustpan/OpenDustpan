@@ -1,4 +1,8 @@
 ## Confirmed by the driver
+- Ladder round 2: step 4, implementer claude opus, reviewer claude haiku (review 1 asked for changes)
+- 2.9: confirmed by the driver: go test ./pkg/runner/ -run 'TestSweepDenial' -count=1
+- Operator instruction 22 (before implement): Operator note (round K15). Rulings of the lead and the spec on main (task 2.6, decision 7, task 2.9). They replace earlier notes where they differ. 1. ScanStore embeds ScanTargetStore, so CompleteScan and ScanReportKey are in the method set of ScanStore (internal/unmanaged/ports.go). Keep the split. Do not weaken the linter. Write one line in DRIVER-NOTES.md: "the PM adds the split to the spec". 2. A sweep denial that cannot be written under the namespace fence of the sweep (a stale failover version, namespace.ErrFenced) goes to the entry of the installation scope, in the same shape as the entry of a gone runner (sweep_report.go, refuseReportOfGoneRunner). The entry names the namespace, the stale version and the refusal. The warn line stays. Add the test TestSweepDenialStaleFenceInstallationScope in pkg/runner/sweep_claimer_test.go (task 2.9): stale fence, reads the installation entry, fails when that write is removed. 3. A denial of a foreign fence belongs to the namespace ns of the sweep that detected the refusal, written under the own current fence of ns. Never write into the foreign namespace "other". Fix the code, not the test: runForeignFence calls requireDenial(t, f, ns, claim.Owner, 1) and asserts that "other" has no new entry. Add TestSweepDenialForeignFenceOwnNamespace (task 2.9). If the own fence of ns is stale, item 2 applies. 4. The guard if sweep == "" (pkg/dustpan/sweep_state.go:177): keep it. Add a test that reaches it directly and a defense-in-depth comment that names the layers it does not rely on. 5. Keep the work of the earlier rounds (audit entry on every session route, audit record of each sweep move in the same transaction, context.WithoutCancel in the refusal path, stagedKey refusal). Keep wal_test.go as on main. Add no nolint. Change nothing under openspec/. Operator note (round K15). Rulings of the lead and the spec on main (task 2.6, decision 7, task 2.9). They replace earlier notes where they differ. 1. ScanStore embeds ScanTargetStore, so CompleteScan and ScanReportKey are in the method set of ScanStore (internal/unmanaged/ports.go). Keep the split. Do not weaken the linter. Write one line in DRIVER-NOTES.md: "the PM adds the split to the spec". 2. A sweep denial that cannot be written under the namespace fence of the sweep (a stale failover version, namespace.ErrFenced) goes to the entry of the installation scope, in the same shape as the entry of a gone runner (sweep_report.go, refuseReportOfGoneRunner). The entry names the namespace, the stale version and the refusal. The warn line stays. Add the test TestSweepDenialStaleFenceInstallationScope in pkg/runner/sweep_claimer_test.go (task 2.9): stale fence, reads the installation entry, fails when that write is removed. 3. A denial of a foreign fence belongs to the namespace ns of the sweep that detected the refusal, written under the own current fence of ns. Never write into the foreign namespace "other". Fix the code, not the test: runForeignFence calls requireDenial(t, f, ns, claim.Owner, 1) and asserts that "other" has no new entry. Add TestSweepDenialForeignFenceOwnNamespace (task 2.9). If the own fence of ns is stale, item 2 applies. 4. The guard if sweep == "" (pkg/dustpan/sweep_state.go:177): keep it. Add a test that reaches it directly and a defense-in-depth comment that names the layers it does not rely on. 5. Keep the work of the earlier rounds (audit entry on every session route, audit record of each sweep move in the same transaction, context.WithoutCancel in the refusal path, stagedKey refusal). Keep wal_test.go as on main. Add no nolint. Change nothing under openspec/.
+- Ladder round 1: step 3, implementer claude sonnet, reviewer claude haiku (start)
 - Ladder round 2: step 2, implementer commandcode custom:deepseek/deepseek-v4.1-flash, reviewer claude haiku (gates: gates failed (golangci-lint (touched packages and their importers), semgrep))
 - Operator instruction 21 (before implement): Operator note (round K13). Rulings of the lead. They replace the upload-only line of earlier notes. 1. Every refusal that reaches the server writes one denial entry, on every session route, not only on uploads. Remove the isUpload gate in refuseSession (internal/api/runnerapi/session.go:258). Change TestSessionRefusalOnAJobRouteWritesNoEntry (internal/api/runnerapi/session_refusal_audit_test.go:469) to expect one entry for each job route (step begin, step end, finish, plan commit) and rename it. Prove by removal of the write. 2. The moves dispatch, claim and release of the sweep state (pkg/dustpan/sweep_state.go:109) each write an audit record in the same transaction as the move. Add a test for each that reads the record and fails without the write. Record this in DRIVER-NOTES.md as a deviation from the Risks text of the spec; the PM corrects the text later. 3. pkg/dustpan/sweep_report.go: failSweep and drop use context.WithoutCancel(ctx) on the refusal path. Add a test that cancels the context in the middle of the stream and expects one fail entry and no staged blob. When stagedKey refuses a key, the function writes its denial entry and fails the sweep, as the line 108 path does. Add a hostile test. 4. pkg/dustpan/sweep_claim_flow_test.go:261: openSession calls the session route over HTTP with the handoff token and takes the session ID and key from the answer (task 4.1). 5. pkg/dustpan/sweep_state.go:55 and :85: add the defense-in-depth comment on checkSweepID (names the layers it does not rely on). pkg/runner/sweep_claimer.go:161 and :165: same comment for the owner and lease checks. 6. pkg/dustpan/sweep_state_internal_test.go:260 runForeignFence: also call requireDenial(t, f, ns, claim.Owner, 1). Keep wal_test.go as on main. Add no nolint. Change nothing under openspec/. Operator note (round K13). Rulings of the lead. They replace the upload-only line of earlier notes. 1. Every refusal that reaches the server writes one denial entry, on every session route, not only on uploads. Remove the isUpload gate in refuseSession (internal/api/runnerapi/session.go:258). Change TestSessionRefusalOnAJobRouteWritesNoEntry (internal/api/runnerapi/session_refusal_audit_test.go:469) to expect one entry for each job route (step begin, step end, finish, plan commit) and rename it. Prove by removal of the write. 2. The moves dispatch, claim and release of the sweep state (pkg/dustpan/sweep_state.go:109) each write an audit record in the same transaction as the move. Add a test for each that reads the record and fails without the write. Record this in DRIVER-NOTES.md as a deviation from the Risks text of the spec; the PM corrects the text later. 3. pkg/dustpan/sweep_report.go: failSweep and drop use context.WithoutCancel(ctx) on the refusal path. Add a test that cancels the context in the middle of the stream and expects one fail entry and no staged blob. When stagedKey refuses a key, the function writes its denial entry and fails the sweep, as the line 108 path does. Add a hostile test. 4. pkg/dustpan/sweep_claim_flow_test.go:261: openSession calls the session route over HTTP with the handoff token and takes the session ID and key from the answer (task 4.1). 5. pkg/dustpan/sweep_state.go:55 and :85: add the defense-in-depth comment on checkSweepID (names the layers it does not rely on). pkg/runner/sweep_claimer.go:161 and :165: same comment for the owner and lease checks. 6. pkg/dustpan/sweep_state_internal_test.go:260 runForeignFence: also call requireDenial(t, f, ns, claim.Owner, 1). Keep wal_test.go as on main. Add no nolint. Change nothing under openspec/.
 - Operator instruction 20 (before implement): Operator note (round K13). Rulings of the lead. They replace the upload-only line of earlier notes. 1. Every refusal that reaches the server writes one denial entry, on every session route, not only on uploads. Remove the isUpload gate in refuseSession (internal/api/runnerapi/session.go:258). Change TestSessionRefusalOnAJobRouteWritesNoEntry (internal/api/runnerapi/session_refusal_audit_test.go:469) to expect one entry for each job route (step begin, step end, finish, plan commit) and rename it. Prove by removal of the write. 2. The moves dispatch, claim and release of the sweep state (pkg/dustpan/sweep_state.go:109) each write an audit record in the same transaction as the move. Add a test for each that reads the record and fails without the write. Record this in DRIVER-NOTES.md as a deviation from the Risks text of the spec; the PM corrects the text later. 3. pkg/dustpan/sweep_report.go: failSweep and drop use context.WithoutCancel(ctx) on the refusal path. Add a test that cancels the context in the middle of the stream and expects one fail entry and no staged blob. When stagedKey refuses a key, the function writes its denial entry and fails the sweep, as the line 108 path does. Add a hostile test. 4. pkg/dustpan/sweep_claim_flow_test.go:261: openSession calls the session route over HTTP with the handoff token and takes the session ID and key from the answer (task 4.1). 5. pkg/dustpan/sweep_state.go:55 and :85: add the defense-in-depth comment on checkSweepID (names the layers it does not rely on). pkg/runner/sweep_claimer.go:161 and :165: same comment for the owner and lease checks. 6. pkg/dustpan/sweep_state_internal_test.go:260 runForeignFence: also call requireDenial(t, f, ns, claim.Owner, 1). Keep wal_test.go as on main. Add no nolint. Change nothing under openspec/. Operator note (round K13). Rulings of the lead. They replace the upload-only line of earlier notes. 1. Every refusal that reaches the server writes one denial entry, on every session route, not only on uploads. Remove the isUpload gate in refuseSession (internal/api/runnerapi/session.go:258). Change TestSessionRefusalOnAJobRouteWritesNoEntry (internal/api/runnerapi/session_refusal_audit_test.go:469) to expect one entry for each job route (step begin, step end, finish, plan commit) and rename it. Prove by removal of the write. 2. The moves dispatch, claim and release of the sweep state (pkg/dustpan/sweep_state.go:109) each write an audit record in the same transaction as the move. Add a test for each that reads the record and fails without the write. Record this in DRIVER-NOTES.md as a deviation from the Risks text of the spec; the PM corrects the text later. 3. pkg/dustpan/sweep_report.go: failSweep and drop use context.WithoutCancel(ctx) on the refusal path. Add a test that cancels the context in the middle of the stream and expects one fail entry and no staged blob. When stagedKey refuses a key, the function writes its denial entry and fails the sweep, as the line 108 path does. Add a hostile test. 4. pkg/dustpan/sweep_claim_flow_test.go:261: openSession calls the session route over HTTP with the handoff token and takes the session ID and key from the answer (task 4.1). 5. pkg/dustpan/sweep_state.go:55 and :85: add the defense-in-depth comment on checkSweepID (names the layers it does not rely on). pkg/runner/sweep_claimer.go:161 and :165: same comment for the owner and lease checks. 6. pkg/dustpan/sweep_state_internal_test.go:260 runForeignFence: also call requireDenial(t, f, ns, claim.Owner, 1). Keep wal_test.go as on main. Add no nolint. Change nothing under openspec/.
@@ -203,26 +207,62 @@ Not fixed, with the reason at the file and line:
   begin and end, finish, plan commit). Remove the gate and change
   `TestSessionRefusalOnAJobRouteWritesNoEntry` if the answer is yes.
   (Done in a later round: the gate is gone and each session route writes an entry.)
-- Decide where the denial entry of a sweep refusal under a stale fence goes.
-  `sweepDenials.record` (`pkg/dustpan/sweep_state.go`) appends with the fence of
-  the caller, and `audit.Store.Append` refuses a stale fence with
-  `namespace.ErrFenced`, so only a log line remains. Options: (a) append to the
-  server scope with `audit.ServerStore.AppendServer`; (b) read a fresh fence of
-  the namespace and retry. Each changes the scope or the fence of the entry, so
-  the owner decides. Then add a test that sends a stale fence to `MarkClaimed`
-  and expects one `runner.sweep.denied` entry.
-- The same decision covers operator ruling 6 (`runForeignFence` in
-  `pkg/dustpan/sweep_state_internal_test.go` must also call
-  `requireDenial(t, f, ns, claim.Owner, 1)`). Under a fence of another
-  namespace, `sweepDenials.record` writes the entry into the audit log of the
-  fence namespace, not of the sweep namespace. The state store cannot find the
-  sweep namespace: a durable operation has no namespace field
-  (`pkg/durable/durable.go:73`), and the sweep store reads by namespace. So
-  the check for `ns` fails with the code as it is. It also means that the
-  entry, with the sweep ID, goes into the log of another namespace. Options:
-  (a) the caller passes the namespace of the pool, and the entry goes there;
-  (b) the entry goes to the server scope; (c) keep the entry in the fence
-  namespace and change the ruling to expect 0 entries in `ns`.
+- None of the questions about the denial entry of a sweep refusal is open (see
+  "Round K15" below).
+- Change the Check of task 2.9 in
+  `openspec/changes/add-job-session-paths-runner-sweep-claimer-wiring/tasks.md`
+  to: "Check: `go test ./pkg/dustpan/ -run 'TestSweepDenial' -count=1` passes."
+  The tests `TestSweepDenialStaleFenceInstallationScope`,
+  `TestSweepDenialForeignFenceOwnNamespace` and
+  `TestSweepDenialForeignFenceUnknownSweep` are in
+  `pkg/dustpan/sweep_state_internal_test.go`. The command in the task, on
+  `./pkg/runner/`, matches no test.
+
+## Review fix round (29 Nov 2026, third)
+
+- `internal/unmanaged/ports.go`: `CompleteScan` and `ScanReportKey` move into
+  `ScanTargetStore`, as design.md "Structure" and task 2.6 say. `ScanStore`
+  keeps the same method set, so no caller changes.
+- `internal/api/runnerapi/sweep_report.go`: the comment on the hash check after
+  `Report` now says that the check only detects a mismatch. It runs after the
+  store returns, so it cannot undo an end of the sweep. The check stays.
+- `docs/reference/runner-api.md`: the report paragraph says that a crash between
+  the upload and the end of the sweep can leave the encrypted report without a
+  reference, and that no cleanup deletes it yet.
+- `pkg/dustpan/sweep_state.go`, `sweepDenials.record`: when the namespace of the
+  sweep is not known (no home reader, or the operation or its pool is not
+  found), the fence of the caller can be foreign. The entry now goes to the
+  installation scope (`serverAppend`), with the namespace of that fence in the
+  reason. Before, it went into the namespace of the caller's fence. With no
+  installation store, nothing is written and the warn line stays.
+- New test `TestSweepDenialForeignFenceUnknownSweep`: an empty claim under the
+  fence of another namespace writes zero entries there, and one entry in the
+  installation scope. The cases with no known sweep (`runEmptyID`, `runCRLFID`,
+  `runReleaseCRLFID`, `runUnknown`, and `runLostClaimOperation` in the report
+  tests) now expect the entry in the installation scope and none in the
+  namespace. I did not run the new test against the old code. By reading the
+  old code, it writes the entry into the foreign namespace, so the test fails.
+- Checks: `go build ./...`; `golangci-lint run --allow-serial-runners` on
+  `./pkg/dustpan/...`, `./internal/unmanaged/...`, `./internal/api/runnerapi/...`
+  (no issues); `go test -short -count=1` on those packages and
+  `./internal/store/sqlite/...` (3296 passed); `make docs-lint` (0 hard).
+
+## Round K15
+
+- The PM adds the split to the spec. (`ScanStore` embeds `ScanTargetStore`.)
+- A denial under a stale fence goes to the installation scope
+  (`sweepDenials.entriesAppend`, `pkg/dustpan/sweep_state.go`). The entry names
+  the namespace, the stale version and the refusal. The warn line stays.
+  `TestSweepDenialStaleFenceInstallationScope` is in
+  `pkg/dustpan/sweep_state_internal_test.go`, not in `pkg/runner`: the runner
+  tests use fakes and cannot read an audit entry.
+- A denial under a foreign fence goes to the namespace of the sweep, under its
+  current fence. `sweepHome` finds it from the durable operation of the claim
+  (operation kind, pool, namespace). `runForeignFence` expects the entry in
+  `ns`; `TestSweepDenialForeignFenceOwnNamespace` expects none in the foreign
+  namespace.
+- The guard `sweep == ""` in `checkSweepID` stays, with a defense-in-depth
+  comment. `TestCheckSweepIDEmpty` reaches it directly.
 
 ## Review fix round (29 Nov 2026, second)
 
