@@ -54,7 +54,8 @@ type breakGlassAccountDoc struct {
 // refused with 403 and mfa.fresh-step-required, a console session with an
 // old sign-in is refused with the path of a new sign-in, and each refusal
 // changes nothing. A console session with a recent sign-in adds the account
-// at zero working accounts and then rotates its passkey.
+// at zero working accounts and then rotates its passkey. With the setting
+// freshAuthEnabled off, a stale rotation is still refused.
 func TestBreakGlassRouteFreshStep(t *testing.T) {
 	t.Parallel()
 
@@ -65,6 +66,7 @@ func TestBreakGlassRouteFreshStep(t *testing.T) {
 	account := checkBreakGlassAddFreshStep(t, f, old)
 	checkBreakGlassRotateFreshStep(t, f, old, account)
 	checkBreakGlassList(t, f)
+	checkBreakGlassFreshStepSettingOff(t)
 }
 
 // checkBreakGlassAddFreshStep proves the fresh step of the add and returns
@@ -201,12 +203,13 @@ func checkBreakGlassList(t *testing.T, f accessFixture) {
 	}
 }
 
-// TestBreakGlassRouteFreshStepSettingOff checks that with the setting
+// checkBreakGlassFreshStepSettingOff checks that with the setting
 // freshAuthEnabled off, a break-glass rotation with a stale sign-in is still
 // refused with 403 and a denial audit entry. The step is always on for a
-// change of a factor.
-func TestBreakGlassRouteFreshStepSettingOff(t *testing.T) {
-	t.Parallel()
+// change of a factor. It uses its own fixture, because the setting applies to
+// the whole handler.
+func checkBreakGlassFreshStepSettingOff(t *testing.T) {
+	t.Helper()
 
 	f := newAccessFixture(t)
 	f.handler.SetFreshPolicy(freshstep.PolicyFunc(func(context.Context) bool { return false }))
@@ -554,15 +557,19 @@ func TestBreakGlassBodyRefused(t *testing.T) {
 		name   string
 		rotate bool
 		fields map[string]any
+		large  bool
 	}{
+		// Guard: the body limit of readBreakGlassBody.
+		{name: "add with a body over the limit", rotate: false, fields: nil, large: true},
+		{name: "rotation with a body over the limit", rotate: true, fields: nil, large: true},
 		// Guard: the decode error check of decodeBody.
-		{name: "add with an empty body", rotate: false, fields: nil},
+		{name: "add with an empty body", rotate: false, fields: nil, large: false},
 		// Guard: DisallowUnknownFields of decodeBody.
-		{name: "add with an unknown field", rotate: false, fields: unknownField},
+		{name: "add with an unknown field", rotate: false, fields: unknownField, large: false},
 		// Guard: the decode error check of decodeBody.
-		{name: "rotation with an empty body", rotate: true, fields: nil},
+		{name: "rotation with an empty body", rotate: true, fields: nil, large: false},
 		// Guard: DisallowUnknownFields of decodeBody.
-		{name: "rotation with an unknown field", rotate: true, fields: unknownField},
+		{name: "rotation with an unknown field", rotate: true, fields: unknownField, large: false},
 	}
 
 	for _, row := range rows {
@@ -587,10 +594,44 @@ func TestBreakGlassBodyRefused(t *testing.T) {
 				body = breakGlassBody(t, valid)
 			}
 
+			if row.large {
+				// The text alone fills the limit, so the body is over it.
+				body = []byte(`{"name":"` + strings.Repeat("a", breakGlassBodyLimit) + `"}`)
+			}
+
 			rec := f.freshPasskeyClient(t, "admin").do(http.MethodPost, path, body)
+			if row.large {
+				expectBodyTooLarge(t, f, rec, oldPasskey)
+
+				return
+			}
+
 			expectBodyRefused(t, f, rec, oldPasskey)
 		})
 	}
+}
+
+// breakGlassBodyLimit is the body limit of the break-glass routes, 16 KiB.
+const breakGlassBodyLimit = 16 * 1024
+
+// expectBodyTooLarge proves the refusal of a break-glass body over the limit:
+// 413 with request.body-too-large and maxBytes, one denied entry on the
+// "break-glass" object, and no change.
+func expectBodyTooLarge(t *testing.T, f accessFixture, rec *httptest.ResponseRecorder, oldPasskey string) {
+	t.Helper()
+
+	var got apiError
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("answer %q is not an error: %v", rec.Body.String(), err)
+	}
+
+	if rec.Code != http.StatusRequestEntityTooLarge ||
+		got.ErrorCode != errcode.RequestBodyTooLarge || got.ErrorArgs["maxBytes"] != float64(breakGlassBodyLimit) {
+		t.Errorf("answer = %d %s, want 413 with errorCode %s and maxBytes %d", rec.Code, rec.Body.String(),
+			errcode.RequestBodyTooLarge, breakGlassBodyLimit)
+	}
+
+	expectBodyRefusedEffects(t, f, oldPasskey, "request body too large")
 }
 
 // expectBodyRefused proves the refusal of a break-glass body: 400 with
@@ -606,10 +647,18 @@ func expectBodyRefused(t *testing.T, f accessFixture, rec *httptest.ResponseReco
 			errcode.RequestBodyInvalid)
 	}
 
+	expectBodyRefusedEffects(t, f, oldPasskey, "invalid break-glass body")
+}
+
+// expectBodyRefusedEffects checks the denied entry of the handler, with a
+// reason that starts with reasonPrefix, and that the service did not run.
+func expectBodyRefusedEffects(t *testing.T, f accessFixture, oldPasskey, reasonPrefix string) {
+	t.Helper()
+
 	denied := floorEntries(t, f.store, identity.ActionServerManagePrincipals, audit.OutcomeDenied,
 		"break-glass")
-	if len(denied) != 1 || !strings.HasPrefix(denied[0].Reason, "invalid break-glass body") {
-		t.Errorf("denied entries on break-glass = %+v, want one of the body check", denied)
+	if len(denied) != 1 || !strings.HasPrefix(denied[0].Reason, reasonPrefix) {
+		t.Errorf("denied entries on break-glass = %+v, want one that starts with %q", denied, reasonPrefix)
 	}
 
 	accounts := breakGlassAccounts(t, f)

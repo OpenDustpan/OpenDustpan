@@ -42,8 +42,24 @@ stored text.
 A site administrator adds a break-glass account, its first passkey and its
 grant in two requests. Each needs a recent sign-in.
 
-1. Make the passkey with an authenticator. Send `POST
-   /api/dustpan/v1/break-glass/accounts` with the person and the passkey:
+1. Make the passkey with an authenticator, in a browser on the origin of the
+   server. Call `navigator.credentials.create()` with a `publicKey` option
+   whose `rp.id` is the host of the server. The answer is a
+   `PublicKeyCredential` (see the WebAuthn specification of the W3C):
+
+   - `credential` is the `rawId` of the answer.
+   - `publicKey` is the COSE public key of the credential. Read it from
+     `response.getAuthenticatorData()`: after 32 bytes of the RP ID hash,
+     1 byte of flags, 4 bytes of the sign count, 16 bytes of the AAGUID,
+     2 bytes of the credential ID length (big-endian) and the credential
+     ID, the COSE key is the next CBOR item. Do not send the value of
+     `response.getPublicKey()`: it is a DER key, not a COSE key.
+
+   The route does not start a ceremony. The routes
+   `/api/dustpan/v1/me/passkeys/register/begin` and `register/finish`
+   enroll a passkey for the person who is signed in, not for a break-glass
+   account. Send `POST /api/dustpan/v1/break-glass/accounts` with the person
+   and the passkey:
 
     ```json
     {
@@ -59,6 +75,8 @@ grant in two requests. Each needs a recent sign-in.
     ```
 
    The credential ID and the public key are base64url without padding. The
+   server refuses a public key that is not a COSE key of a supported
+   algorithm with `400`. The
    `displayName` value can be empty. It has a maximum of 255 bytes. It can
    contain letters, digits, single spaces and the characters
    `. , ' - _ ( ) & @ + : # /`. It cannot start or end with a space. The
@@ -103,7 +121,8 @@ the count without a write.
 ## Rotate a passkey
 
 `POST /api/dustpan/v1/break-glass/accounts/{id}/rotate` replaces one passkey of
-an account with a new one. The rotation needs a recent sign-in. The body names
+an account with a new one. The rotation needs a recent sign-in. Make the new
+passkey as in step 1 of [Add an account](#add-an-account). The body names
 the old passkey and the new one:
 
 ```json
