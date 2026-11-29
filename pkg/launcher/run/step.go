@@ -744,6 +744,8 @@ func (r *phaseRun) note(log launcher.Masker, text string) {
 // when procs shows that the group is still the group of the step, so that a
 // process ID that the host gave to another process is never signaled.
 func (r *phaseRun) endOrphan(ctx context.Context, st StepState, procs processIdent) {
+	// Defense in depth: ownsGroup checks the process ID too; this check stays
+	// for a new caller and does not rely on ownsGroup.
 	if st.Pid <= 0 {
 		return
 	}

@@ -303,9 +303,9 @@ func TestLogAuditWritesTheRefusal(t *testing.T) {
 	}
 }
 
-// TestCloseRootClosesAnOpenRoot checks the close of newStepState on its
-// error path: a missing root is not an error, and an open root is closed, so
-// that no method of it works after the close.
+// TestCloseRootClosesAnOpenRoot checks the success path of closeRoot: a
+// missing root is not an error, and an open root is closed, so that no method
+// of it works after the close.
 func TestCloseRootClosesAnOpenRoot(t *testing.T) {
 	t.Parallel()
 

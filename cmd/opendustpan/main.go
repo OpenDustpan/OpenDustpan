@@ -201,15 +201,28 @@ func main() {
 	stop()
 
 	if err != nil {
-		// The validate command wrote each refusal to stdout as machine-readable
-		// lines; the exit code 2 tells a caller that the file is not valid.
-		if invalid, ok := errors.AsType[jobStepsValidateExitError](err); ok {
-			os.Exit(invalid.code)
+		code := exitCode(err)
+		if code == 1 {
+			writeErrorLine(os.Stderr, "opendustpan", err)
 		}
 
-		writeErrorLine(os.Stderr, "opendustpan", err)
-		os.Exit(1)
+		os.Exit(code)
 	}
+}
+
+// exitCode maps the error of run to the exit code of the process. The validate
+// command wrote each refusal to stdout as machine-readable lines; the exit
+// code 2 tells a caller that the file is not valid. Any other error gives 1.
+func exitCode(err error) int {
+	if err == nil {
+		return 0
+	}
+
+	if invalid, ok := errors.AsType[jobStepsValidateExitError](err); ok {
+		return invalid.code
+	}
+
+	return 1
 }
 
 // common holds the flags shared by every subcommand.

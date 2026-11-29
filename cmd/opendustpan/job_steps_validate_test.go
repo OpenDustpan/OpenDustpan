@@ -61,6 +61,39 @@ func TestJobStepsValidate(t *testing.T) {
 	}
 }
 
+// TestExitCodeOfJobStepsValidate checks the exit code that main takes from the
+// validate command: 2 for a bad file, 0 for a good file, 1 for another error.
+func TestExitCodeOfJobStepsValidate(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		body string
+		want int
+	}{
+		{"bad file", `{"steps":[]}`, 2},
+		{"good file", `{"steps":[{"name":"say","args":["echo"]}]}`, 0},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var stdout, stderr bytes.Buffer
+
+			err := runJobStepsValidate(t.Context(), []string{stepsFile(t, tc.body)}, &stdout, &stderr)
+
+			if got := exitCode(err); got != tc.want {
+				t.Fatalf("exitCode(%v) = %d, want %d", err, got, tc.want)
+			}
+		})
+	}
+
+	if got := exitCode(os.ErrNotExist); got != 1 {
+		t.Fatalf("exitCode(other error) = %d, want 1", got)
+	}
+}
+
 // stepsFile returns the path of a steps file in a new directory. The file
 // holds body, and does not exist when body is empty.
 func stepsFile(t *testing.T, body string) string {

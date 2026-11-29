@@ -430,6 +430,9 @@ func (p processIdent) identity(pid int) (string, error) {
 // also returns the reason. It fails closed: on an empty or unknown identity,
 // or on an error, the group is not the group of the step.
 func (p processIdent) ownsGroup(pid int, stored string) (bool, string) {
+	// Defense in depth: endOrphan checks the process ID too; this check stays
+	// so that a new caller cannot signal a group with no valid process ID. It
+	// does not rely on endOrphan.
 	if pid <= 0 {
 		return false, "the step state holds no process ID"
 	}
@@ -524,6 +527,8 @@ const statStartField = 22 - 3
 // procStartTicks returns the start time of the process pid from
 // /proc/<pid>/stat, in clock ticks after the boot.
 func procStartTicks(pid int) (string, error) {
+	// Defense in depth: ownsGroup and Load do not rely on this check; it
+	// stays so that /proc is never read with a non-positive process ID.
 	if pid <= 0 {
 		return "", fmt.Errorf("%w: the process ID %d is not valid", ErrStepStateInvalid, pid)
 	}
