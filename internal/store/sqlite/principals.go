@@ -246,18 +246,14 @@ func endInstallationPrincipal(ctx context.Context, q *db.Queries, id string, at 
 		// read counts only the row of id. It only separates a refusal from
 		// a principal that is already ended or disabled; the conditional
 		// update decides the refusal.
-		enabledBreakGlass, countErr := q.CountEnabledBreakGlassPrincipal(ctx, id)
-		if countErr != nil {
-			return 0, fmt.Errorf("select break-glass principal: %w", countErr)
-		}
-
-		if enabledBreakGlass > 0 {
-			// The conditional update kept the account: no other enabled
-			// break-glass account of the installation exists in this
-			// transaction. The refused account stays enabled. The store writes
-			// no entry for this refusal: the transaction rolls back, and the
-			// HTTP handler writes the denied entry (appendBreakGlassRefusal).
-			return 0, principal.ErrNoWorkingBreakGlass
+		//
+		// When the read finds an enabled account, the conditional update kept
+		// it: no other enabled break-glass account of the installation exists
+		// in this transaction. The refused account stays enabled. The store
+		// writes no entry for this refusal: the transaction rolls back, and the
+		// HTTP handler writes the denied entry (appendBreakGlassRefusal).
+		if err := principal.RequireNotLast(ctx, q, id); err != nil {
+			return 0, err
 		}
 
 		return 0, nil
@@ -336,18 +332,14 @@ func (s *Store) DisablePrincipal(ctx context.Context, id string, e audit.Entry) 
 		// The read counts only the row of id. It only separates a refusal
 		// from "already disabled"; the conditional update decides the
 		// refusal.
-		enabledBreakGlass, err := q.CountEnabledBreakGlassPrincipal(ctx, id)
-		if err != nil {
-			return fmt.Errorf("select break-glass principal: %w", err)
-		}
-
-		if enabledBreakGlass > 0 {
-			// The conditional update kept the account: no other enabled
-			// break-glass account of the installation exists in this
-			// transaction. The refused account stays enabled. The store writes
-			// no entry for this refusal: the transaction rolls back, and the
-			// HTTP handler writes the denied entry (appendBreakGlassRefusal).
-			return principal.ErrNoWorkingBreakGlass
+		//
+		// When the read finds an enabled account, the conditional update kept
+		// it: no other enabled break-glass account of the installation exists
+		// in this transaction. The refused account stays enabled. The store
+		// writes no entry for this refusal: the transaction rolls back, and the
+		// HTTP handler writes the denied entry (appendBreakGlassRefusal).
+		if err := principal.RequireNotLast(ctx, q, id); err != nil {
+			return err
 		}
 
 		return principal.ErrDisabled

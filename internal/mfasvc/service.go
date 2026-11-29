@@ -162,9 +162,10 @@ type Actor struct {
 	Entry       audit.Entry
 	PrincipalID string
 	SessionID   string
-	// Caller is the principal record of the caller. The service reads its
-	// subject and its administrator flag, never its ID. Zero for a caller
-	// with no principal.
+	// Caller is the principal record of the caller. The service gives the
+	// full record to the authorizer and to the grant guard. The service
+	// itself reads only its subject and its administrator flag, never its
+	// ID. Zero for a caller with no principal.
 	Caller identity.Principal
 	// SignedInAt is the time of the last sign-in of the console session of
 	// the caller. Zero for an access token, which never gives a fresh

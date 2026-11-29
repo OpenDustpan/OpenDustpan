@@ -106,6 +106,62 @@ func TestBreakGlassAddPersonAuditAppendFailsClosed(t *testing.T) {
 	}
 }
 
+// TestBreakGlassAddPersonRefusesEntryOutsideServerScope proves that the store
+// checks the entry of an add of a break-glass person before it opens the
+// transaction: an entry of a namespace scope is refused with
+// audit.ErrInvalidEntry, no statement of the add runs, and no person or
+// passkey is stored. The fault on the insert of the person shows that the
+// refusal comes before the transaction, not from the check of the append.
+func TestBreakGlassAddPersonRefusesEntryOutsideServerScope(t *testing.T) {
+	t.Parallel()
+
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL break-glass entry scope test", envURL)
+	}
+
+	s := open(t, base)
+	at := postgresAuditFailTime()
+
+	p := principal.Principal{
+		CreatedAt: at, UpdatedAt: at, DisabledAt: time.Time{}, ID: "prn-bg-scope-add",
+		Subject: "bg-scope-add@example.com", DisplayName: "", Kind: principal.KindPerson,
+		Source: principal.SourceLocal, Namespace: "", GroupCount: 0, BreakGlass: true,
+	}
+	first := mfa.Passkey{
+		CreatedAt: at, LastUsedAt: time.Time{}, SuspendedAt: time.Time{},
+		ID: "pky-scope-add", PersonID: p.ID, Name: "first-key",
+		CredentialID: []byte("credential-scope-add"), PublicKey: []byte("cose-key"),
+		Transports: nil, AAGUID: [16]byte{}, SignCount: 0, BackupEligible: false,
+	}
+
+	fault := postgres.FailStatementForTest(s, "CreatePrincipal")
+
+	entry := storetest.ServerChange(at, principal.Ref(p.ID))
+	entry.Namespace = "team-a"
+	entry.Changes = []audit.Change{{Key: "passkey", Old: nil, New: first.ID, Layer: "", TakesEffect: ""}}
+
+	err := s.AddBreakGlassPerson(t.Context(), p, first, entry)
+	if !errors.Is(err, audit.ErrInvalidEntry) {
+		t.Fatalf("add with an entry of a namespace = %v, want audit.ErrInvalidEntry", err)
+	}
+
+	if fired := fault.Fired(); fired != 0 {
+		t.Fatalf("insert of the person ran %d times before the refusal, want 0", fired)
+	}
+
+	fault.Restore()
+
+	if _, getErr := s.GetPrincipal(t.Context(), p.ID); !errors.Is(getErr, principal.ErrNotFound) {
+		t.Fatalf("person after the refused add = %v, want principal.ErrNotFound", getErr)
+	}
+
+	keys, keysErr := s.Passkeys(t.Context(), p.ID)
+	if keysErr != nil || len(keys) != 0 {
+		t.Fatalf("passkeys after the refused add = %+v, %v; want none", keys, keysErr)
+	}
+}
+
 // TestBreakGlassRotateAuditAppendFailsClosed proves that a failed append of
 // the entry of a rotation keeps the old passkey: the delete and the insert
 // roll back with the entry.

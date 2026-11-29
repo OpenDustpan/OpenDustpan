@@ -223,8 +223,9 @@ func (s *Service) ListPrincipals(ctx context.Context, req PageRequest, kind Kind
 // ListBreakGlassAccounts returns each person of the installation that is a
 // break-glass account, deleted or not, ordered by subject. An account of a
 // namespace is not listed: the list, the rotate route and the working count
-// read the same set. The list is small by design: the floor rule covers
-// installations with up to 50 accounts.
+// read the same set. The read pages all persons of the installation, MaxLimit
+// rows in each page, and keeps the break-glass accounts in Go. Its cost grows
+// with the number of persons, not with the number of break-glass accounts.
 func (s *Service) ListBreakGlassAccounts(ctx context.Context) ([]Principal, error) {
 	var accounts []Principal
 

@@ -207,6 +207,59 @@ func TestAddBreakGlassPersonAuditAppendFailsClosed(t *testing.T) {
 	}
 }
 
+// TestAddBreakGlassPersonRefusesEntryOutsideServerScope proves that the store
+// checks the entry of an add of a break-glass person: an entry of a namespace
+// scope is refused with audit.ErrInvalidEntry before the transaction, and no
+// person, passkey or entry is stored. The entry is the only hostile input, so
+// the check of the store is the layer that the test reaches.
+func TestAddBreakGlassPersonRefusesEntryOutsideServerScope(t *testing.T) {
+	t.Parallel()
+
+	s := openBreakGlassStore(t)
+	at := breakGlassTestTime()
+
+	p := principal.Principal{
+		CreatedAt: at, UpdatedAt: at, DisabledAt: time.Time{}, ID: "prn-bg-scope-add",
+		Subject: "bg-scope-add@example.com", DisplayName: "", Kind: principal.KindPerson,
+		Source: principal.SourceLocal, Namespace: "", GroupCount: 0, BreakGlass: true,
+	}
+	first := mfa.Passkey{
+		CreatedAt: at, LastUsedAt: time.Time{}, SuspendedAt: time.Time{},
+		ID: "pky-scope-add", PersonID: p.ID, Name: "first-key",
+		CredentialID: []byte("credential-scope-add"), PublicKey: []byte("cose-key"),
+		Transports: nil, AAGUID: [16]byte{}, SignCount: 0, BackupEligible: false,
+	}
+
+	entries := serverEntries(t, s)
+
+	entry := storetest.ServerChange(at, principal.Ref(p.ID))
+	entry.Namespace = "team-a"
+	entry.Changes = []audit.Change{{Key: "passkey", Old: nil, New: first.ID, Layer: "", TakesEffect: ""}}
+
+	err := s.AddBreakGlassPerson(t.Context(), p, first, entry)
+	if !errors.Is(err, audit.ErrInvalidEntry) {
+		t.Fatalf("add with an entry of a namespace = %v, want audit.ErrInvalidEntry", err)
+	}
+
+	if _, getErr := s.GetPrincipal(t.Context(), p.ID); !errors.Is(getErr, principal.ErrNotFound) {
+		t.Fatalf("person after the refused add = %v, want principal.ErrNotFound", getErr)
+	}
+
+	keys, keysErr := s.Passkeys(t.Context(), p.ID)
+	if keysErr != nil || len(keys) != 0 {
+		t.Fatalf("passkeys after the refused add = %+v, %v; want none", keys, keysErr)
+	}
+
+	if after := serverEntries(t, s); after != entries {
+		t.Fatalf("server entries after the refused add = %d, want %d", after, entries)
+	}
+
+	listing, listErr := s.List(t.Context(), "team-a", audit.Page{Size: audit.DefaultPageSize, Before: 0})
+	if listErr != nil || len(listing.Entries) != 0 {
+		t.Fatalf("team-a entries after the refused add = %+v, %v; want none", listing.Entries, listErr)
+	}
+}
+
 // TestRotatePasskeyAuditAppendFailsClosed proves that a failed append of the
 // entry of a rotation keeps the old passkey: the delete and the insert roll
 // back with the entry.

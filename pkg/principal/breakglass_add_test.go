@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/access"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -56,9 +57,30 @@ func checkBreakGlassAddAtZero(t *testing.T) {
 	svc := newBreakGlassService(t)
 	checkBreakGlassCount(t, svc, 0)
 
-	// The add of a break-glass person is a write of the passkey store with its
-	// first passkey; the service of the principals only reads the accounts.
-	storeBreakGlass(t, svc.store, "prn-recovery", "break-glass:recovery")
+	// The add path is AddBreakGlassPerson of the passkey store: it writes the
+	// person and its first passkey in one transaction. At zero accounts it
+	// must accept the add.
+	at := breakGlassTestTime()
+	person := principal.Principal{
+		CreatedAt: at, UpdatedAt: at, DisabledAt: time.Time{},
+		ID: "prn-recovery", Subject: "break-glass:recovery", DisplayName: "recovery",
+		Kind: principal.KindPerson, Source: principal.SourceLocal, Namespace: "",
+		GroupCount: 0, BreakGlass: true,
+	}
+	first := mfa.Passkey{
+		CreatedAt: at, LastUsedAt: time.Time{}, SuspendedAt: time.Time{},
+		ID: "pky-recovery", PersonID: person.ID, Name: "key-recovery",
+		CredentialID: []byte("credential-recovery"), PublicKey: []byte("cose-key-recovery"),
+		Transports: []string{mfa.TransportUSB}, AAGUID: [16]byte{1}, SignCount: 0,
+		BackupEligible: false,
+	}
+
+	e := storetest.ServerChange(at, principal.Ref(person.ID))
+	e.Changes = []audit.Change{{Key: "passkey", Old: nil, New: first.ID, Layer: "", TakesEffect: ""}}
+
+	if addErr := svc.store.AddBreakGlassPerson(t.Context(), person, first, e); addErr != nil {
+		t.Fatalf("add at zero accounts = %v, want it accepted", addErr)
+	}
 
 	stored, err := svc.store.GetPrincipal(t.Context(), "prn-recovery")
 	if err != nil || !stored.BreakGlass || stored.Kind != principal.KindPerson ||
@@ -66,7 +88,8 @@ func checkBreakGlassAddAtZero(t *testing.T) {
 		t.Fatalf("stored account = %+v, %v; want a local break-glass person", stored, err)
 	}
 
-	// The account has no passkey yet, so it is not a working path.
+	// The add stores the first passkey but no administration grant, so the
+	// account is not a working path yet.
 	checkBreakGlassCount(t, svc, 0)
 }
 

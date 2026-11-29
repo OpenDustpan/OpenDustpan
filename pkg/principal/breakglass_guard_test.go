@@ -151,11 +151,16 @@ func checkGuardAuditEntry(t *testing.T, svc breakGlassService, tc breakGlassGuar
 		}
 	}
 
-	// A refused row checks no entry count here. The denial entry of a
-	// refusal is the work of the HTTP handler, and
-	// TestBreakGlassFloorRefusalAtTheAPI checks that entry. This layer does
-	// not pin its absence or its presence.
+	// A refused write rolls back with its entry: the store and the service
+	// write no entry for the target. The denied entry of the refusal is the
+	// work of the HTTP handler; the rows "X disables A" and "X deletes A" of
+	// TestBreakGlassFloorRefusalAtTheAPI assert it. Here the refusal must
+	// leave no success entry.
 	if tc.want != nil {
+		if len(entries) != 0 {
+			t.Fatalf("refused %q left %d entries on %s, want 0: %+v", tc.name, len(entries), object, entries)
+		}
+
 		return
 	}
 
