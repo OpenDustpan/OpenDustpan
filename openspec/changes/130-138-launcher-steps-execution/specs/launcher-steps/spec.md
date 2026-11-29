@@ -46,7 +46,7 @@ When a step ends, the launcher SHALL report one exit code with ReportExit under 
 
 #### Scenario: ReportExit signal kill mapped
 - **WHEN** a step process ends by signal termination
-- **THEN** the launcher reports exit code 143 for the killed step.
+- **THEN** the launcher reports exit code 128 plus the signal number: 143 for SIGTERM, 137 for SIGKILL.
 
 ### Requirement: stream ordered chunks
 
@@ -103,3 +103,11 @@ The launcher SHALL keep each step state file inside the `steps` directory of its
 #### Scenario: Step directory failure stops the launcher
 - **WHEN** the launcher cannot make or open the `steps` directory in its work directory
 - **THEN** the launcher logs the error, returns the sandbox exit code and runs no step
+
+#### Scenario: Startup refusals are log-only and run no step
+- **WHEN** the work directory is a relative path or `/`, cannot be opened, or the launcher cannot make the `steps` directory
+- **THEN** the launcher writes one log line that names the value and the flag `--work-dir`, returns the sandbox exit code, runs no step and writes no audit record
+
+#### Scenario: State file I/O failure never sends a sequence twice
+- **WHEN** the read or the store of the next log sequence fails, or the save of the step state after the exit report fails
+- **THEN** the launcher stops the step, sends no chunk with an unconfirmed sequence, writes one log line and sends no log sequence number twice

@@ -30,7 +30,7 @@ When a launcher reports the exit of a step that already has an exit code, the se
 
 ### Requirement: audit refused reports
 
-When the server refuses a log chunk or an exit report after the proof check, the server SHALL write one audit entry with the claim, the job, the step and the reason. When the server refuses an exit report before the proof check because the claim is not live, the server SHALL write one audit entry in the installation scope with the hash of the session ID, the reason and a mark that the subject is not verified, and no claim, no job, no runner ID, no token and no proof. A denial limiter keyed by client IP, action, reason and scope SHALL bound these entries, and a report over the limit SHALL still be refused.
+When the server refuses a log chunk or an exit report after the proof check, the server SHALL write one audit entry with the claim, the job, the step and the reason. When the server refuses a request on the step-end route before it verifies a session, with the reason `release`, `body-too-large`, `bad-proof-header`, `subject-bound`, `unknown-session`, `claim-lost`, `retired`, `unavailable` or `bad-proof`, the server SHALL write one audit entry in the installation scope with the reason, a mark that the subject is not verified, the hash of the session ID when a session ID is parsed and in bounds, and no claim, no job, no runner ID, no token and no proof. A denial limiter keyed by client IP, action, reason and scope SHALL bound these entries, and a report over the limit SHALL still be refused.
 
 #### Scenario: refused exit report audited
 - **WHEN** the server refuses an exit report for another exit code, after the proof check
@@ -41,13 +41,38 @@ When the server refuses a log chunk or an exit report after the proof check, the
 - **THEN** the server answers 409 `claim-lost` and the audit log holds one entry with the action `runner.step.end-refused`, the reason `claim-lost`, the hash of the session ID of the proof subject and a mark that the subject is not verified.
 - **AND** the entry has no claim, no job, no runner ID and no token text, and the entry is in the installation scope.
 
-#### Scenario: flood of lost-claim reports
-- **WHEN** one client sends more reports under a lost claim than the limiter allows in one window
-- **THEN** each report gets 409 `claim-lost` and the audit log holds a bounded number of entries plus one count entry for the rest.
+#### Scenario: every refusal before the proof check audited as unverified
+- **WHEN** a request to the step-end route is refused for one of the reasons in the table
+- **THEN** the audit log holds one entry with the action `runner.step.end-refused`, the reason of the table and the unverified mark, in the installation scope, and the answer to the client does not change
+- **AND** the entry has the hash of the session ID only where the table says so
 
-#### Scenario: audit write fails
-- **WHEN** the audit write for a refused exit report fails
-- **THEN** the server still answers the refusal.
+| Refusal | Reason | Session hash |
+| --- | --- | --- |
+| no release header, an unparsable one, or one outside the skew | `release` | no |
+| body over the protocol bound | `body-too-large` | no |
+| proof header that does not parse, including an empty or malformed `sub=` value | `bad-proof-header` | no |
+| proof subject over the bound | `subject-bound` | no |
+| runner.ErrNotFound | `unknown-session` | yes |
+| runner.ErrClaimLost | `claim-lost` | yes |
+| runner.ErrRetired | `retired` | yes |
+| any other error of the session lookup | `unavailable` | yes |
+| signature, time or nonce of the proof refused | `bad-proof` | yes |
+
+#### Scenario: client address is cleaned in the entry
+- **WHEN** the client address of a refused exit report holds CR or LF, or is longer than the bound
+- **THEN** the entry holds the address with no CR and no LF and cut to the bound
+
+#### Scenario: a flood of unauthenticated refusals is bounded
+- **WHEN** one client sends more refused reports for one reason than the limiter allows in one window
+- **THEN** each report gets its refusal and the audit log holds a bounded number of entries plus one count entry for the rest.
+
+#### Scenario: the refusal stands when the audit append fails
+- **WHEN** the audit write for a refused exit report fails, or the limiter drops the entry
+- **THEN** the server still answers the refusal with the same status code.
+
+#### Scenario: other routes are not in this requirement
+- **WHEN** a request to another runner route is refused by `checkRelease` or `readBody`
+- **THEN** this requirement does not apply, and issue #4400 covers those routes.
 
 #### Scenario: refused chunk audited
 - **WHEN** the server refuses a log chunk of 65537 bytes
