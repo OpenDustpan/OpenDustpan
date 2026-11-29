@@ -3,6 +3,7 @@ package workspace_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -972,5 +973,96 @@ func TestClaimStaleFenceRefused(t *testing.T) {
 
 	if !errors.Is(err, namespace.ErrFenced) {
 		t.Fatalf("register stale fence = %v, want ErrFenced", err)
+	}
+}
+
+// TestRegisterRefusesHostileAddress proves that the registry refuses a claim
+// with a long address or an address with a hidden character, with the
+// handler bypassed, and stores no claim.
+func TestRegisterRefusesHostileAddress(t *testing.T) {
+	t.Parallel()
+
+	for name, address := range map[string]string{
+		"1024 bytes":         strings.Repeat("a", 1024),
+		"460 characters":     strings.Repeat("é", 460),
+		"257 characters":     strings.Repeat("a", 257),
+		"bidirectional mark": "aws_instance.a" + string(rune(0x202e)) + "b",
+		"NUL":                "aws_instance.a\x00b",
+		"CR and LF":          "aws_instance.a\r\nb",
+		"format character":   "aws_instance.a" + string(rune(0x200b)) + "b",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newClaimFixture()
+			r := f.registry()
+
+			_, err := r.Register(t.Context(), &workspace.RegisterClaimRequest{
+				ViaJobToken: false,
+				Audit:       claimAudit(),
+				WorkspaceID: f.ws,
+				Base:        f.base,
+				Addresses:   []string{address},
+				Principal:   "ada",
+				JobID:       "job-1",
+				Replace:     false,
+				Trigger:     "",
+			}, f.fence)
+
+			if !errors.Is(err, workspace.ErrClaimTooLarge) && !errors.Is(err, workspace.ErrClaimInvalid) {
+				t.Fatalf("register = %v, want ErrClaimTooLarge or ErrClaimInvalid", err)
+			}
+
+			if got := f.list(t, r); len(got) != 0 {
+				t.Fatalf("list holds %d claims, want none", len(got))
+			}
+		})
+	}
+}
+
+// TestValidateNewClaimRefusesHostileAddress proves that the check that each
+// store makes before an insert refuses a hostile address on its own, with the
+// registry and the handler out of the path.
+func TestValidateNewClaimRefusesHostileAddress(t *testing.T) {
+	t.Parallel()
+
+	f := newClaimFixture()
+	valid := f.register(t, f.registry(), "job-1", "aws_instance.a")
+
+	if err := workspace.ValidateNewClaim(valid); err != nil {
+		t.Fatalf("validate a valid claim = %v, want nil", err)
+	}
+
+	for name, address := range map[string]string{
+		"460 characters":     strings.Repeat("é", 460),
+		"bidirectional mark": "aws_instance.a" + string(rune(0x202e)) + "b",
+		"NUL":                "aws_instance.a\x00b",
+		"CR and LF":          "aws_instance.a\r\nb",
+		"format character":   "aws_instance.a" + string(rune(0x200b)) + "b",
+		"invalid UTF-8":      "aws_instance.a\xff",
+	} {
+		c := valid
+		c.Addresses = []string{address}
+
+		err := workspace.ValidateNewClaim(c)
+		if !errors.Is(err, workspace.ErrClaimTooLarge) && !errors.Is(err, workspace.ErrClaimInvalid) {
+			t.Fatalf("validate %s = %v, want ErrClaimTooLarge or ErrClaimInvalid", name, err)
+		}
+	}
+}
+
+// TestApplyClaimEmptyJobIDRefused proves that ApplyClaim with an empty job ID
+// is refused while the accepted claim of the local wrapper, which has no job
+// ID, exists. The stores and the handler do not decide this case.
+func TestApplyClaimEmptyJobIDRefused(t *testing.T) {
+	t.Parallel()
+
+	f := newClaimFixture()
+	r := f.registry()
+
+	f.register(t, r, "", "aws_instance.a")
+
+	if err := r.ApplyClaim(t.Context(), f.ws, ""); !errors.Is(err, workspace.ErrClaimRequired) {
+		t.Fatalf("apply claim with no job ID = %v, want ErrClaimRequired", err)
 	}
 }

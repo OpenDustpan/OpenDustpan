@@ -22,6 +22,12 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
+// allowApplyGate accepts every apply phase: the conformance cases do not check
+// the claim gate, and a claimer without a gate denies every apply.
+type allowApplyGate struct{}
+
+func (allowApplyGate) ApplyClaimHeld(context.Context, job.PhaseClaim) error { return nil }
+
 // TestMemConformance runs the suite against the reference adapter in
 // memory, so that the cases of the suite run before the first SQL adapter.
 func TestMemConformance(t *testing.T) {
@@ -36,7 +42,7 @@ func TestMemConformance(t *testing.T) {
 			Durable: db.durable,
 			Freezes: db,
 			Claimer: job.NewClaimer(
-				db, db.durable, db, jobtest.NoGates{}, job.WithApplyClaimGate(jobtest.AllowApplyGate{}),
+				db, db.durable, db, jobtest.NoGates{}, job.WithApplyClaimGate(allowApplyGate{}),
 			),
 			Namespaces: db,
 			Domain:     db,

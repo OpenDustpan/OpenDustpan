@@ -7,6 +7,8 @@ import (
 	"slices"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/manuallock"
@@ -542,6 +544,37 @@ func checkClaimBounds(addresses []string) error {
 	for _, a := range addresses {
 		if len(a) > MaxClaimAddressLength {
 			return fmt.Errorf("%w: an address is longer than %d bytes", ErrClaimTooLarge, MaxClaimAddressLength)
+		}
+
+		if err := checkClaimAddress(a); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// checkClaimAddress returns ErrClaimTooLarge for an address of more than
+// MaxClaimAddressChars characters, and ErrClaimInvalid for an address that is
+// not valid UTF-8 or that holds a character that is not printable: a control,
+// format, bidirectional, separator or unassigned character. The error text
+// never holds the address.
+//
+// Defense in depth: the HTTP handler checks the same rule on the raw body. This
+// check stays so that a new caller of the registry, and each store, cannot
+// keep an address that the audit log or the reason of a job refuses.
+func checkClaimAddress(a string) error {
+	if !utf8.ValidString(a) {
+		return fmt.Errorf("%w: an address is not valid UTF-8", ErrClaimInvalid)
+	}
+
+	if utf8.RuneCountInString(a) > MaxClaimAddressChars {
+		return fmt.Errorf("%w: an address is longer than %d characters", ErrClaimTooLarge, MaxClaimAddressChars)
+	}
+
+	for _, r := range a {
+		if !unicode.IsPrint(r) {
+			return fmt.Errorf("%w: an address holds a character that is not printable", ErrClaimInvalid)
 		}
 	}
 

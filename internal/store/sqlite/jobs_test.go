@@ -474,7 +474,7 @@ func TestJobConformance(t *testing.T) {
 		return jobtest.Harness{
 			Jobs: j, Durable: ops, Freezes: j, Namespaces: s,
 			Claimer: job.NewClaimer(
-				j, ops, s, jobtest.NoGates{}, job.WithApplyClaimGate(jobtest.AllowApplyGate{}),
+				j, ops, s, jobtest.NoGates{}, job.WithApplyClaimGate(allowApplyGate{}),
 			),
 			Domain: d, WriteState: d.WriteState(), Claims: s,
 			FailAudit: func(t *testing.T) {
@@ -583,7 +583,7 @@ func newRecorderHarnessOf(
 		Harness: jobtest.Harness{
 			Jobs: j, Durable: ops, Freezes: j, Namespaces: s,
 			Claimer: job.NewClaimer(
-				j, ops, s, jobtest.NoGates{}, job.WithApplyClaimGate(jobtest.AllowApplyGate{}),
+				j, ops, s, jobtest.NoGates{}, job.WithApplyClaimGate(allowApplyGate{}),
 			),
 			Domain: d, WriteState: d.WriteState(),
 			FailAudit: nil, Claims: nil, AgeJob: nil,

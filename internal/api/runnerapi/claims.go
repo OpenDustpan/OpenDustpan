@@ -8,7 +8,10 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
+	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -285,12 +288,42 @@ func decodeRegisterBody(raw []byte, req *claimRegisterRequest) error {
 	}
 
 	for _, a := range req.Addresses {
-		if len(a) > maxClaimAddressLength {
-			return fmt.Errorf(
-				"%w: an address holds more than %d bytes",
-				errClaimTooLarge,
-				maxClaimAddressLength,
-			)
+		if err := checkAddressText(a); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// maxClaimAddressChars bounds one address of a register call, in characters.
+const maxClaimAddressChars = 256
+
+// checkAddressText refuses an address of more than maxClaimAddressChars
+// characters, an address that is not valid UTF-8, and an address with a
+// character that is not printable (a control, format, bidirectional or
+// separator character). It does not change the address. The error text never
+// holds the address.
+//
+// Defense in depth: the registry and the stores check the same rule. This
+// check stays so that the handler refuses a hostile address with 422 before it
+// builds a request, and it does not rely on the other layers.
+func checkAddressText(a string) error {
+	if len(a) > maxClaimAddressLength {
+		return fmt.Errorf("%w: an address holds more than %d bytes", errClaimTooLarge, maxClaimAddressLength)
+	}
+
+	if !utf8.ValidString(a) {
+		return fmt.Errorf("%w: an address is not valid UTF-8", errClaimTooLarge)
+	}
+
+	if utf8.RuneCountInString(a) > maxClaimAddressChars {
+		return fmt.Errorf("%w: an address holds more than %d characters", errClaimTooLarge, maxClaimAddressChars)
+	}
+
+	for _, r := range a {
+		if !unicode.IsPrint(r) {
+			return fmt.Errorf("%w: an address holds a character that is not printable", errClaimTooLarge)
 		}
 	}
 
@@ -346,7 +379,7 @@ func (h *Handler) listClaims(w http.ResponseWriter, r *http.Request, _ *call) {
 			continue
 		}
 
-		if readErr := h.authorizeRefusedClaim(ctx, &caller, &claims[i], &target); readErr != nil {
+		if readErr := h.authorizeRefusedClaim(ctx, r, &caller, &claims[i], &target); readErr != nil {
 			h.writeError(ctx, w, readErr)
 
 			return
@@ -367,17 +400,31 @@ func (h *Handler) listClaims(w http.ResponseWriter, r *http.Request, _ *call) {
 // the local wrapper has no job, and its object is the workspace. It fails
 // closed: a handler with no job reader, a job that it cannot read and a job
 // on another unit are denied as a claim that does not exist.
+//
+// Each denial writes an audit entry with the outcome denied, in the same call:
+// the principal, the workspace and the action job:read. An append that fails is
+// logged and counted by the recorder of refusals, and the read stays denied.
 func (h *Handler) authorizeRefusedClaim(
-	ctx context.Context, caller *claimCaller, c *workspace.Claim, target *claimTarget,
+	ctx context.Context, r *http.Request, caller *claimCaller, c *workspace.Claim, target *claimTarget,
 ) error {
-	denied := fmt.Errorf("%w: the caller lacks %s on the job of a refused claim",
-		workspace.ErrClaimNotFound, identity.ActionJobRead)
+	denied := func(why string) error {
+		h.refusals.Record(ctx, r, caller.principal, refusal.Denial{
+			Action: identity.ActionJobRead, Object: target.unit, ReasonWithin: nil, Window: 0,
+			Reason: fmt.Sprintf("read of refused claim %s denied: %s", c.ID, why),
+		})
+
+		return fmt.Errorf("%w: the caller lacks %s on the job of a refused claim",
+			workspace.ErrClaimNotFound, identity.ActionJobRead)
+	}
 
 	obj := target.unit
 
 	if c.JobID != "" {
+		// Defense in depth: the authorizer and the unit check below do not see a
+		// job. This check stays so that a handler with no job reader denies the
+		// read, and it does not rely on those layers.
 		if h.jobs == nil {
-			return denied
+			return denied("the server has no job reader")
 		}
 
 		j, err := h.jobs.Get(ctx, job.ID(c.JobID))
@@ -385,14 +432,14 @@ func (h *Handler) authorizeRefusedClaim(
 			h.logger.WarnContext(ctx, "read the job of a refused claim",
 				slog.String("job", c.JobID), slog.String("error", err.Error()))
 
-			return denied
+			return denied("the job cannot be read")
 		}
 
 		// Defense in depth: the registry stores the claim of a job only on the
 		// unit of its job token. This check stays so that a claim row of
 		// another unit names no job of that unit.
 		if j.Spec.Unit.UnitID() != target.unit.UnitID() {
-			return denied
+			return denied("the job is on another unit")
 		}
 
 		obj = j.Spec.Unit
@@ -407,7 +454,7 @@ func (h *Handler) authorizeRefusedClaim(
 		return fmt.Errorf("authorize %s: %w", identity.ActionJobRead, err)
 	}
 
-	return denied
+	return denied("the policy denies job:read")
 }
 
 // claimWorkspace resolves the workspace of a claims call: its stable ID from

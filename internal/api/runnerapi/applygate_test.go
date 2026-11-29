@@ -7,11 +7,14 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/api/runnerapi"
+	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 // TestApplySessionClaimRuleByTool proves the session layer of the apply claim
@@ -103,7 +106,7 @@ func TestApplyClaimGateRuleByTool(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			gate := runnerapi.NewApplyClaimGate(tc.jobs, nil)
+			gate := runnerapi.NewApplyClaimGate(tc.jobs, nil, nil, time.Now)
 
 			var pc job.PhaseClaim
 
@@ -119,4 +122,195 @@ func TestApplyClaimGateRuleByTool(t *testing.T) {
 			}
 		})
 	}
+}
+
+// errClaimStoreDown is the error of a claim store that does not answer.
+var errClaimStoreDown = errors.New("the claim store does not answer")
+
+// downClaims is a claim store whose list fails.
+type downClaims struct {
+	workspace.ClaimStore
+}
+
+// ListClaims implements workspace.ClaimStore.
+func (downClaims) ListClaims(context.Context, workspace.ID) ([]workspace.Claim, error) {
+	return nil, errClaimStoreDown
+}
+
+// TestApplyClaimGateOverRealRegistry proves the job-layer gate of the server
+// over a real claim registry: an accepted claim gives nil, a refused claim and
+// no claim give job.ErrApplyClaimRequired, a job of a tool with no claim rule
+// is denied, and a registry error gives that error and never nil.
+func TestApplyClaimGateOverRealRegistry(t *testing.T) {
+	t.Parallel()
+
+	w := newClaimWorld(t, allowAllAuthorizer{})
+	w.registerClaim(t, "job-1", "aws_instance.a")
+	w.refuseOverlap(t, "aws_instance.a")
+
+	pc := livePhaseClaim("job-1")
+	ops := liveOps(pc)
+	gate := runnerapi.NewApplyClaimGate(w.env.store.jobs, ops, w.registry, time.Now)
+
+	if err := gate.ApplyClaimHeld(t.Context(), pc); err != nil {
+		t.Fatalf("gate for an accepted claim = %v, want nil", err)
+	}
+
+	for jobID, why := range map[job.ID]string{"job-2": "a refused claim", "job-3": "no claim"} {
+		pc.Job = jobID
+
+		err := gate.ApplyClaimHeld(t.Context(), pc)
+		if !errors.Is(err, job.ErrApplyClaimRequired) {
+			t.Fatalf("gate for %s = %v, want ErrApplyClaimRequired", why, err)
+		}
+	}
+
+	pc.Job = "job-2"
+
+	denial, ok := errors.AsType[*job.ApplyDenialError](gate.ApplyClaimHeld(t.Context(), pc))
+	if !ok || denial.Code != job.ApplyDenialOverlap || denial.ClaimState != "refused" || denial.Blocker == "" {
+		t.Fatalf("gate for a refused claim = %+v, want the code claim-overlap with the blocker", denial)
+	}
+
+	broken, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
+		Workspaces: w.spaces, Versions: &testClaimVersions{versions: nil}, Deleted: w.deleted,
+		Store: downClaims{ClaimStore: w.store}, Manual: nil, Now: nil, Lease: 0,
+	})
+	if err != nil {
+		t.Fatalf("registry: %v", err)
+	}
+
+	pc.Job = "job-1"
+
+	got := runnerapi.NewApplyClaimGate(w.env.store.jobs, ops, broken, time.Now).ApplyClaimHeld(t.Context(), pc)
+	if !errors.Is(got, errClaimStoreDown) {
+		t.Fatalf("gate over a registry that fails = %v, want the error of the store, never nil", got)
+	}
+
+	none := runnerapi.NewApplyClaimGate(w.env.store.jobs, ops, nil, time.Now).ApplyClaimHeld(t.Context(), pc)
+	if !errors.Is(none, job.ErrApplyClaimRequired) {
+		t.Fatalf("gate with no registry = %v, want ErrApplyClaimRequired", none)
+	}
+}
+
+// leaseOps is an operation reader with one operation, or the error err.
+type leaseOps struct {
+	op  durable.Operation
+	err error
+}
+
+func (f leaseOps) Get(context.Context, durable.ID) (durable.Operation, error) { return f.op, f.err }
+
+// liveOps returns an operation reader whose operation runs under the live
+// claim of pc.
+func liveOps(pc job.PhaseClaim) leaseOps {
+	var op durable.Operation
+
+	op.ID, op.State, op.Claim = pc.Claim.Operation, durable.StateRunning, pc.Claim
+
+	return leaseOps{op: op, err: nil}
+}
+
+// livePhaseClaim returns the phase claim of jobID with a live lease.
+func livePhaseClaim(jobID job.ID) job.PhaseClaim {
+	var pc job.PhaseClaim
+
+	pc.Job = jobID
+	pc.Claim = durable.Claim{
+		Operation: durable.ID("op-" + string(jobID)), Owner: "builder-1", Token: 3,
+		ExpiresAt: time.Now().Add(time.Hour),
+	}
+
+	return pc
+}
+
+// TestApplyClaimGateDeniesLostLease proves that the job-layer gate denies the
+// apply of a job with an accepted claim when the runner lost its lease: the
+// claim of a job holds no lease of its own, so the gate reads the operation of
+// the phase claim. A store that does not answer gives its error, never nil.
+func TestApplyClaimGateDeniesLostLease(t *testing.T) {
+	t.Parallel()
+
+	w := newClaimWorld(t, allowAllAuthorizer{})
+	w.registerClaim(t, "job-1", "aws_instance.a")
+
+	live := livePhaseClaim("job-1")
+	expired := live
+	expired.Claim.ExpiresAt = time.Now().Add(-time.Second)
+
+	taken := liveOps(live)
+	taken.op.Claim.Token = live.Claim.Token + 1
+
+	ended := liveOps(live)
+	ended.op.State = durable.StateSucceeded
+	ended.op.Claim = durable.Claim{Operation: "", Owner: "", Token: 0, ExpiresAt: time.Time{}}
+
+	expiredInStore := liveOps(live)
+	expiredInStore.op.Claim.ExpiresAt = time.Now().Add(-time.Second)
+
+	var noOp durable.Operation
+
+	missing := leaseOps{op: noOp, err: durable.ErrNotFound}
+	down := leaseOps{op: noOp, err: errClaimStoreDown}
+
+	cases := []struct {
+		name string
+		ops  runnerapi.OperationReader
+		pc   job.PhaseClaim
+		want error
+	}{
+		{"a live lease", liveOps(live), live, nil},
+		{"a lease that expired in the store", expiredInStore, live, job.ErrApplyClaimRequired},
+		{"a phase claim that expired", liveOps(expired), expired, job.ErrApplyClaimRequired},
+		{"a takeover by another claim", taken, live, job.ErrApplyClaimRequired},
+		{"an operation that ended", ended, live, job.ErrApplyClaimRequired},
+		{"an operation that does not exist", missing, live, job.ErrApplyClaimRequired},
+		{"a store that does not answer", down, live, errClaimStoreDown},
+		{"no operation reader", nil, live, job.ErrApplyClaimRequired},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := runnerapi.NewApplyClaimGate(w.env.store.jobs, tc.ops, w.registry, time.Now).
+				ApplyClaimHeld(t.Context(), tc.pc)
+			if tc.want == nil && err != nil {
+				t.Fatalf("ApplyClaimHeld = %v, want nil", err)
+			}
+
+			if tc.want != nil && !errors.Is(err, tc.want) {
+				t.Fatalf("ApplyClaimHeld = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+// TestApplyDeniedWhenBothLayersFail proves that each layer denies an apply
+// with no accepted claim on its own. The session layer runs with a job layer
+// that allows every apply (the fake recorder has no gate), and the job-layer
+// gate runs with no session layer in front of it.
+func TestApplyDeniedWhenBothLayersFail(t *testing.T) {
+	t.Parallel()
+
+	t.Run("session layer alone", func(t *testing.T) {
+		t.Parallel()
+
+		w := newClaimWorld(t, allowAllAuthorizer{})
+		s := newApplyEnv(t, w, "job-3")
+
+		wantApplyDenied(t, s, protocol.ErrorClaimRequired)
+	})
+
+	t.Run("job layer alone", func(t *testing.T) {
+		t.Parallel()
+
+		w := newClaimWorld(t, allowAllAuthorizer{})
+		pc := livePhaseClaim("job-3")
+		gate := runnerapi.NewApplyClaimGate(w.env.store.jobs, liveOps(pc), w.registry, time.Now)
+
+		if err := gate.ApplyClaimHeld(t.Context(), pc); !errors.Is(err, job.ErrApplyClaimRequired) {
+			t.Fatalf("gate = %v, want ErrApplyClaimRequired", err)
+		}
+	})
 }

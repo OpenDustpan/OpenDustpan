@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/scopeaudit"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -23,6 +24,8 @@ import (
 var (
 	errGateInjected = errors.New("injected gate failure")
 	errGateReserve  = errors.New("injected chunk reserve")
+	errGateOverlap  = errors.New("injected overlap")
+	errAuditDown    = errors.New("the audit log does not answer")
 )
 
 // recordingGate is an ApplyClaimGate that counts its calls and returns err.
@@ -125,6 +128,16 @@ type gateRig struct {
 func newGateRig(t *testing.T, tool string, kind job.PhaseKind, gateErr error) *gateRig {
 	t.Helper()
 
+	return newAuditedGateRig(t, tool, kind, gateErr, nil)
+}
+
+// newAuditedGateRig is newGateRig with the auditor of the denied applies. A nil
+// auditor gives a rig with none.
+func newAuditedGateRig(
+	t *testing.T, tool string, kind job.PhaseKind, gateErr error, auditor job.DenialAuditor,
+) *gateRig {
+	t.Helper()
+
 	unit, err := identity.UnitObject(tool, "acme", "network")
 	if err != nil {
 		t.Fatalf("unit: %v", err)
@@ -154,14 +167,14 @@ func newGateRig(t *testing.T, tool string, kind job.PhaseKind, gateErr error) *g
 		Store: store, Jobs: jobs, Blobs: artifacts, Sealer: gateSealer{ItemSealer: nil},
 		Namespaces: gateNamespaces{NamespaceReader: nil},
 		Retention:  history.RetentionSettings{Plan: history.MinRetention, JobLog: history.MinRetention},
-		ApplyGate:  gate, Now: time.Now, Log: slog.New(slog.DiscardHandler),
+		ApplyGate:  gate, DenialAudit: auditor, Now: time.Now, Log: slog.New(slog.DiscardHandler),
 	})
 	if err != nil {
 		t.Fatalf("recorder: %v", err)
 	}
 
 	claimer := job.NewClaimer(jobs, nil, gateNamespaces{NamespaceReader: nil}, jobtest.NoGates{},
-		job.WithApplyClaimGate(gate))
+		job.WithApplyClaimGate(gate), job.WithApplyDenialAudit(auditor))
 
 	return &gateRig{recorder: recorder, claimer: claimer, jobs: jobs, gate: gate, store: store, claim: pc}
 }
@@ -294,5 +307,155 @@ func TestClaimerWithoutApplyGateDeniesApplyFinish(t *testing.T) {
 	err := claimer.Finish(t.Context(), rig.claim, job.Outcome{Succeeded: true, Message: ""})
 	if !errors.Is(err, job.ErrApplyClaimRequired) {
 		t.Fatalf("Finish = %v, want %v", err, job.ErrApplyClaimRequired)
+	}
+}
+
+// denialLog is a job.DenialAuditor that checks each entry as the audit log does
+// and keeps it, or returns err.
+type denialLog struct {
+	err error
+
+	mu      sync.Mutex
+	entries []audit.Entry
+}
+
+func (d *denialLog) Append(_ context.Context, fence namespace.Fence, e audit.Entry) (audit.Entry, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	if d.err != nil {
+		return audit.Entry{}, d.err
+	}
+
+	if err := e.Validate(); err != nil {
+		return audit.Entry{}, err
+	}
+
+	if e.Namespace != fence.Namespace {
+		return audit.Entry{}, audit.ErrInvalidEntry
+	}
+
+	d.entries = append(d.entries, e)
+
+	return e, nil
+}
+
+func (d *denialLog) list() []audit.Entry {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	return append([]audit.Entry(nil), d.entries...)
+}
+
+// wantDenialEntry fails the test unless entries is one entry of the apply
+// denial with the outcome denied and the named fields.
+func wantDenialEntry(t *testing.T, entries []audit.Entry, code, state, blocker string) {
+	t.Helper()
+
+	if len(entries) != 1 {
+		t.Fatalf("audit entries = %d, want 1", len(entries))
+	}
+
+	e := entries[0]
+	if e.Outcome != audit.OutcomeDenied || e.Subject != history.ServerSubject || e.JobID != "job-1" ||
+		e.Action != string(job.ActionRunnerClaim) {
+		t.Fatalf("entry = %+v, want outcome denied by the server for job-1", e)
+	}
+
+	got := map[string]string{}
+
+	for _, c := range e.Changes {
+		got[c.Key] = c.New
+	}
+
+	if got["code"] != code || got["claimState"] != state || got["blockerId"] != blocker || got["phase"] != "0" {
+		t.Fatalf("entry changes = %v, want code %s, state %s, blocker %s, phase 0", got, code, state, blocker)
+	}
+}
+
+// TestApplyDenialAuditedAtJobLayer proves that each denial of the job layer
+// (begin step, log chunk, end step and finish of an apply phase) writes one
+// audit entry with the outcome denied, the job ID, the phase and the claim
+// state or the blocking claim. A plan phase and a gate that fails without a
+// denial write no entry.
+func TestApplyDenialAuditedAtJobLayer(t *testing.T) {
+	t.Parallel()
+
+	const tofu = "opentofu"
+
+	refused := &job.ApplyDenialError{
+		Code: job.ApplyDenialOverlap, ClaimState: "refused", Blocker: "clm-9", Err: errGateOverlap,
+	}
+	missing := &job.ApplyDenialError{Code: job.ApplyDenialRequired, ClaimState: "none", Blocker: "", Err: nil}
+	plain := fmt.Errorf("%w: no accepted claim", job.ErrApplyClaimRequired)
+
+	for _, op := range []string{"begin", "log", "end", "finish"} {
+		for _, tc := range []struct {
+			name, code, state, blocker string
+			gateErr                    error
+		}{
+			{"refused claim", job.ApplyDenialOverlap, "refused", "clm-9", refused},
+			{"no claim", job.ApplyDenialRequired, "none", "none", missing},
+			{"a denial with no detail", job.ApplyDenialRequired, "none", "none", plain},
+		} {
+			t.Run(op+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				log := &denialLog{err: nil, mu: sync.Mutex{}, entries: nil}
+				rig := newAuditedGateRig(t, tofu, job.PhaseApply, tc.gateErr, log)
+
+				if err := rig.write(t, op); !errors.Is(err, job.ErrApplyClaimRequired) {
+					t.Fatalf("%s = %v, want ErrApplyClaimRequired", op, err)
+				}
+
+				wantDenialEntry(t, log.list(), tc.code, tc.state, tc.blocker)
+			})
+		}
+	}
+
+	for _, tc := range []struct {
+		name string
+		kind job.PhaseKind
+		err  error
+	}{
+		{"a plan phase", job.PhasePlan, plain},
+		{"a gate that fails without a denial", job.PhaseApply, errGateInjected},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			log := &denialLog{err: nil, mu: sync.Mutex{}, entries: nil}
+			rig := newAuditedGateRig(t, tofu, tc.kind, tc.err, log)
+
+			t.Logf("begin = %v", rig.write(t, "begin"))
+
+			if got := log.list(); len(got) != 0 {
+				t.Fatalf("audit entries = %d, want none", len(got))
+			}
+		})
+	}
+}
+
+// TestDenialAuditFailureStillDenies proves that an audit write that fails does
+// not turn the denial into an allow: each write of an apply phase still returns
+// ErrApplyClaimRequired and the store gets no write.
+func TestDenialAuditFailureStillDenies(t *testing.T) {
+	t.Parallel()
+
+	for _, op := range []string{"begin", "log", "end", "finish"} {
+		t.Run(op, func(t *testing.T) {
+			t.Parallel()
+
+			log := &denialLog{err: errAuditDown, mu: sync.Mutex{}, entries: nil}
+			rig := newAuditedGateRig(t, "opentofu", job.PhaseApply, job.ErrApplyClaimRequired, log)
+
+			if err := rig.write(t, op); !errors.Is(err, job.ErrApplyClaimRequired) {
+				t.Fatalf("%s = %v, want ErrApplyClaimRequired", op, err)
+			}
+
+			if writes := rig.store.count(); writes != 0 {
+				t.Fatalf("store writes = %d, want 0", writes)
+			}
+		})
 	}
 }

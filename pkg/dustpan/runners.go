@@ -159,13 +159,14 @@ func WithJobRecorder(r job.CheckedRecorder) Option {
 // Defense in depth: the job layer denies the record and the end of an apply
 // phase without an accepted claim too. The session layer does not rely on it.
 // A claimer that cannot take the gate is an error, not a skip.
-func wireClaimerGate(claimer job.Claimer, applyGate job.ApplyClaimGate) error {
+func wireClaimerGate(claimer job.Claimer, applyGate job.ApplyClaimGate, denials job.DenialAuditor) error {
 	dc, ok := claimer.(*job.DurableClaimer)
 	if !ok {
 		return errClaimerNoApplyGate
 	}
 
 	job.WithApplyClaimGate(applyGate)(dc)
+	job.WithApplyDenialAudit(denials)(dc)
 
 	return nil
 }
@@ -194,7 +195,13 @@ func newJobClaimer(cfg *settings, svc services, claims *workspace.ClaimRegistry)
 		return none, fmt.Errorf("runner api: %w", errClaimerCannotBlock)
 	}
 
-	if gateErr := wireClaimerGate(claimer, runnerapi.NewApplyClaimGate(cfg.jobStore, claims)); gateErr != nil {
+	denials, ok := cfg.namespaceStore.(job.DenialAuditor)
+	if !ok {
+		return none, fmt.Errorf("runner api: %w", errClaimerNoDenialAudit)
+	}
+
+	applyGate := runnerapi.NewApplyClaimGate(cfg.jobStore, cfg.durableStore, claims, cfg.now)
+	if gateErr := wireClaimerGate(claimer, applyGate, denials); gateErr != nil {
 		return none, fmt.Errorf("runner api: %w", gateErr)
 	}
 
@@ -246,7 +253,7 @@ func newRunnerHandler(
 
 	claimer, blocker := claiming.claimer, claiming.blocker
 
-	applyGate := runnerapi.NewApplyClaimGate(cfg.jobStore, claims)
+	applyGate := runnerapi.NewApplyClaimGate(cfg.jobStore, cfg.durableStore, claims, cfg.now)
 
 	deps, err := sessionDepsOf(cfg, svc, applyGate)
 	if err != nil {
@@ -336,6 +343,10 @@ var errClaimerCannotBlock = errors.New("the job claimer cannot block the job of 
 var errClaimerNoApplyGate = errors.New(
 	"the job claimer cannot take the apply gate, so it cannot check the claim of an apply",
 )
+
+// errClaimerNoDenialAudit is the error of a server whose namespace store has no
+// audit log for the denied applies of the job layer.
+var errClaimerNoDenialAudit = errors.New("the namespace store has no audit log for the denied applies of a job")
 
 // jobTokenIssuerOf returns the issuer of the credentials path. A server with
 // no job token store issues no job tokens, and the path answers not-found. A
@@ -457,10 +468,17 @@ func newDurableRecorder(in *jobRecorderInputs) (*job.DurableRecorder, bool, erro
 		return nil, false, fmt.Errorf("job recorder: %w", err)
 	}
 
+	// The server refuses a namespace store with no audit log at start, so this
+	// is an error, not a skip: a denied apply always has its entry.
+	denials, ok := in.namespaceStore.(job.DenialAuditor)
+	if !ok {
+		return nil, false, fmt.Errorf("job recorder: %w", errClaimerNoDenialAudit)
+	}
+
 	recorder, err := job.NewRecorder(job.RecorderConfig{
 		Store: records, Jobs: in.jobs, Blobs: blobs, Sealer: sealer,
 		Namespaces: jobNamespaces{namespaces: in.namespaces}, Retention: in.retention,
-		ApplyGate: in.gate, Now: in.now, Log: in.logger,
+		ApplyGate: in.gate, DenialAudit: denials, Now: in.now, Log: in.logger,
 	})
 	if err != nil {
 		return nil, false, fmt.Errorf("job recorder: %w", err)

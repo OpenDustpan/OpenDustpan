@@ -51,6 +51,10 @@ type RecorderConfig struct {
 	// ApplyGate checks that an apply phase holds an accepted claim. It is
 	// required.
 	ApplyGate ApplyClaimGate
+	// DenialAudit receives the audit entry of each denied apply, with the
+	// outcome denied. A recorder with no auditor denies the apply and writes no
+	// entry, so the server sets it.
+	DenialAudit DenialAuditor
 	// Now is the time source. The default is time.Now.
 	Now func() time.Time
 	// Log receives the warnings of the recorder. It is required.
@@ -75,8 +79,10 @@ type DurableRecorder struct {
 	namespaces NamespaceReader
 	retention  history.RetentionSettings
 	applyGate  ApplyClaimGate
-	now        func() time.Time
-	log        *slog.Logger
+	// denialAudit receives the audit entry of a denied apply.
+	denialAudit DenialAuditor
+	now         func() time.Time
+	log         *slog.Logger
 }
 
 // checkApplyClaim denies an apply write without an accepted claim. It is the
@@ -88,7 +94,12 @@ type DurableRecorder struct {
 // Defense in depth: the session layer in internal/api/runnerapi denies the
 // apply start without an accepted claim too. This guard does not rely on it:
 // it denies the record of the apply even when the session layer is removed.
-func checkApplyClaim(ctx context.Context, gate ApplyClaimGate, pc PhaseClaim, kind PhaseKind) error {
+//
+// Each denial writes an audit entry with the outcome denied, with the job ID,
+// the phase and the claim state or the blocking claim, through the auditor of
+// the guard. An append that fails is logged and does not turn the denial into
+// an allow. A guard with no auditor writes no entry.
+func checkApplyClaim(ctx context.Context, g *applyGuard, pc PhaseClaim, kind PhaseKind) error {
 	if kind != PhaseApply {
 		return nil
 	}
@@ -96,11 +107,19 @@ func checkApplyClaim(ctx context.Context, gate ApplyClaimGate, pc PhaseClaim, ki
 	// Defense in depth: NewRecorder refuses a nil gate too; this check stays
 	// so that a recorder or a claimer built without a gate cannot record an
 	// apply.
-	if gate == nil {
-		return fmt.Errorf("%w: no apply claim gate", ErrApplyClaimRequired)
+	var err error
+
+	if g.gate == nil {
+		err = fmt.Errorf("%w: no apply claim gate", ErrApplyClaimRequired)
+	} else {
+		err = g.gate.ApplyClaimHeld(ctx, pc)
 	}
 
-	return gate.ApplyClaimHeld(ctx, pc)
+	if errors.Is(err, ErrApplyClaimRequired) {
+		g.recordDenial(ctx, pc, err)
+	}
+
+	return err
 }
 
 var _ Recorder = (*DurableRecorder)(nil)
@@ -135,7 +154,7 @@ func NewRecorder(cfg RecorderConfig) (*DurableRecorder, error) {
 
 	return &DurableRecorder{
 		store: cfg.Store, jobs: cfg.Jobs, blobs: cfg.Blobs, sealer: cfg.Sealer, namespaces: cfg.Namespaces,
-		retention: cfg.Retention, applyGate: cfg.ApplyGate, now: now, log: cfg.Log,
+		retention: cfg.Retention, applyGate: cfg.ApplyGate, denialAudit: cfg.DenialAudit, now: now, log: cfg.Log,
 	}, nil
 }
 
@@ -454,7 +473,9 @@ type chunkAppend struct {
 // requireApplyClaim denies an apply write of the recorder without an accepted
 // claim. See checkApplyClaim.
 func (r *DurableRecorder) requireApplyClaim(ctx context.Context, pc PhaseClaim, kind PhaseKind) error {
-	return checkApplyClaim(ctx, r.applyGate, pc, kind)
+	return checkApplyClaim(ctx, &applyGuard{
+		gate: r.applyGate, jobs: r.jobs, audit: r.denialAudit, now: r.now, log: r.log,
+	}, pc, kind)
 }
 
 // storeLogChunk stores the chunk a. The reserve checks a.caps in its

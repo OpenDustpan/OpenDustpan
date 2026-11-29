@@ -354,14 +354,27 @@ suffix" for each reason that gets this text.
 - A write of an apply phase needs an accepted claim of the job on the
   workspace. The writes are: start a step, add a log chunk, end a step and
   finish the phase. A refused claim, an ended claim and no claim all deny the
-  write, and nothing is stored. The job layer returns the sentinel
+  write, and nothing is stored. The job layer also denies the write when the
+  runner lost the lease of its phase claim, because the claim of a job has no
+  lease of its own. The job layer returns the sentinel
   `job.ErrApplyClaimRequired`, and the claim registry returns
   `workspace.ErrClaimRequired`. The tool decides what the apply needs: an
   OpenTofu job needs an accepted claim, a Pulumi job needs none, and a job of
   any other tool is denied. A plan phase has no such gate. The reason: two
   applies on the same workspace addresses must not run together, and a refused
   claim must not start an apply. The server answers 409 with the code
-  `claim-required`.
+  `claim-required`. Each denial of an apply writes an audit entry with the
+  outcome `denied`, with the job ID, the phase and the claim state or the
+  blocking claim ID. A denial stays a denial when the audit write fails.
+<!-- code-rule: workspace.ErrClaimTooLarge -->
+- An address of a claim has at most 256 characters, is valid UTF-8, and holds
+  only printable characters. The server refuses a control, format,
+  bidirectional or separator character. The handler, the claim registry and
+  each store apply the rule alone, and the server answers 422 and stores no
+  claim. The reason:
+  the reason of a blocked job and the audit log refuse such text, and a refusal
+  must always end with the job blocked. The reason of a blocked job holds only
+  printable ASCII of the address, cut at 64 characters.
 
 ## IP allowlists
 

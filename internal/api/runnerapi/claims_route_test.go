@@ -296,6 +296,17 @@ func newClaimWorldBlocking(
 ) *claimWorld {
 	t.Helper()
 
+	return newClaimWorldWith(t, authz, wrap, func(*runnerapi.Config) {})
+}
+
+// newClaimWorldWith opens the world of newClaimWorldBlocking and then lets
+// tweak change the config of the handler.
+func newClaimWorldWith(
+	t *testing.T, authz identity.Authorizer, wrap func(runnerapi.JobBlocker) runnerapi.JobBlocker,
+	tweak func(*runnerapi.Config),
+) *claimWorld {
+	t.Helper()
+
 	now := time.UnixMilli(1_700_000_000_000).UTC()
 	nsName := namespace.Name("acme")
 	wsID := workspace.ID("ws-claims-1")
@@ -377,6 +388,8 @@ func newClaimWorldBlocking(
 			}
 
 			cfg.Starters = records
+
+			tweak(cfg)
 		}
 	})
 

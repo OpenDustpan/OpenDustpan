@@ -50,8 +50,10 @@ var (
 	ErrClaimBadBase = errors.New("unknown base state version")
 	// ErrClaimTooLarge reports a claim whose address set holds more than
 	// MaxClaimAddresses addresses, or an address longer than
-	// MaxClaimAddressLength bytes. The server answers 422 and stores no
-	// claim.
+	// MaxClaimAddressLength bytes, or an address of more than
+	// MaxClaimAddressChars characters. The server answers 422 and stores no
+	// claim. Code rule: an address has at most MaxClaimAddressChars printable
+	// characters; ErrClaimInvalid covers the other characters.
 	ErrClaimTooLarge = errors.New("claim address set is too large")
 	// ErrClaimInvalid reports a claim record that a store refuses: an empty
 	// ID, base or principal, an address set that is not normalized, or a
@@ -73,6 +75,10 @@ const MaxClaimAddresses = 10_000
 
 // MaxClaimAddressLength bounds one address of a claim, in bytes.
 const MaxClaimAddressLength = 1_024
+
+// MaxClaimAddressChars bounds one address of a claim, in characters. The
+// registry and the stores refuse a longer address with ErrClaimTooLarge.
+const MaxClaimAddressChars = 256
 
 // ClaimLease is the lease of a claim that has no job: the claim of the local
 // wrapper. The wrapper renews it before it ends; a lease that nobody renews
@@ -387,6 +393,9 @@ func refusalOf(refused *Claim) *OverlapError {
 // refused, and an error that matches ErrClaimRequired for a job whose claim
 // ended or whose lease ended, and for a job with no claim. It fails closed on a store error.
 func (r *ClaimRegistry) ApplyClaim(ctx context.Context, workspaceID ID, jobID string) error {
+	// Defense in depth: the callers pass the job ID of a job that they read. This
+	// check stays so that an empty ID never matches the accepted claim of the
+	// local wrapper, which has no job ID, and it does not rely on the callers.
 	if jobID == "" {
 		return fmt.Errorf("%w: no job", ErrClaimRequired)
 	}
@@ -406,9 +415,10 @@ func (r *ClaimRegistry) ApplyClaim(ctx context.Context, workspaceID ID, jobID st
 			continue
 		}
 
-		// Defense in depth: the claim of a job holds no lease, and the sweep
-		// ends a claim whose lease expired. This check stays so that a lease
-		// that ended before the sweep ran passes no apply.
+		// Defense in depth: the claim of a job holds no lease of its own, so this
+		// check does not see the lease of its runner; the apply gate checks that
+		// lease. This check stays so that a claim with a lease that ended passes
+		// no apply.
 		if c.State == ClaimAccepted && !c.LeaseEndsAt.IsZero() && !now.Before(c.LeaseEndsAt) {
 			continue
 		}

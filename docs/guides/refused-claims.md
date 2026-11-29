@@ -33,7 +33,12 @@ one of the same addresses. The server does these steps:
    the blocking claim and the address.
 
 A refused claim has no lease. It does not block a later claim. The server
-writes one audit entry for the refusal.
+writes two audit entries for a refusal. The first is the entry of the refused
+claim: it holds both claim IDs, the job ID and the overlapping address. The
+second is the entry of the job transition to `blocked`: its reason holds a
+short form of the address, cut at 64 characters. A claim with an address of more
+than 256 characters, or with a control or format character, is not a refusal:
+the server answers 422 and stores no claim.
 
 ## What the runner sees
 
@@ -52,8 +57,8 @@ with the steps in the next section.
 
 The runner ends that job as blocked, calls no provider for it, and keeps
 polling for the next job. A retry of the
-register call that came before the refusal was stored, for example after a
-503 answer, gets the same 409 with the same blocking claim ID.
+register call that came before the server stored the refusal, for example
+after a 503 answer, gets the same 409 with the same blocking claim ID.
 
 ## Find the blocker
 

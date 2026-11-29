@@ -3,6 +3,7 @@ package job_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -137,6 +138,152 @@ func TestRunningRefusesAnotherNamespaceID(t *testing.T) {
 			err := c.Release(t.Context(), claimerClaim(&j, at))
 			if !errors.Is(err, job.ErrClaimLost) || !errors.Is(err, durable.ErrClaimLost) {
 				t.Fatalf("Release = %v, want ErrClaimLost", err)
+			}
+		})
+	}
+}
+
+// blockStore is a job.Store that answers Get with j and checks each audit
+// entry of Apply as the real store does. It records the last change.
+type blockStore struct {
+	job.Store
+
+	j       job.Job
+	applied bool
+	reason  string
+	entries []audit.Entry
+}
+
+// Get implements job.Store.
+func (b *blockStore) Get(context.Context, job.ID) (job.Job, error) {
+	return b.j, nil
+}
+
+// Apply implements job.Store.
+func (b *blockStore) Apply(
+	_ context.Context, c job.Change, _ namespace.Fence, entries []audit.Entry,
+) (job.Job, error) {
+	for i := range entries {
+		if err := entries[i].Validate(); err != nil {
+			return job.Job{}, err
+		}
+	}
+
+	b.applied = true
+	b.reason = c.Reason
+	b.entries = entries
+
+	return b.j, nil
+}
+
+// blockClaimer returns a claimer over a store with a running job.
+func blockClaimer(t *testing.T) (*job.DurableClaimer, *blockStore) {
+	t.Helper()
+
+	unit, held := claimerUnit(t)
+	at := claimerClock()
+	store := &blockStore{
+		Store: nil, j: claimerJob(unit.WithUnitID("unt-1"), held.ID), applied: false, reason: "", entries: nil,
+	}
+
+	return job.NewClaimer(
+		store, noOperations{Store: nil}, oneNamespace{ns: held}, nil,
+		job.WithClaimerClock(func() time.Time { return at }),
+	), store
+}
+
+// TestBlockWithHostileAddress proves that Block ends the job as blocked for
+// any address: the reason holds the fixed text and a bounded safe form of the
+// address, and the audit entry is accepted.
+func TestBlockWithHostileAddress(t *testing.T) {
+	t.Parallel()
+
+	for name, address := range map[string]string{
+		"1024 bytes":          strings.Repeat("a", 1024),
+		"460 characters":      strings.Repeat("é", 460),
+		"bidirectional mark":  "aws_instance.a" + string(rune(0x202e)) + "b",
+		"NUL":                 "aws_instance.a\x00b",
+		"CR and LF":           "aws_instance.a\r\nb",
+		"format character":    "aws_instance.a" + string(rune(0x200b)) + "b",
+		"invalid UTF-8 bytes": "aws_instance.a\xff\xfeb",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			c, store := blockClaimer(t)
+			fence := namespace.Fence{Namespace: "acme", FailoverVersion: 1}
+
+			err := c.Block(t.Context(), "job-1", "clm-1", address, fence)
+			if err != nil {
+				t.Fatalf("Block = %v, want nil", err)
+			}
+
+			wantSafeReason(t, store, address)
+		})
+	}
+}
+
+// wantSafeReason fails the test unless store holds a blocked job whose reason
+// is a valid audit reason with the fixed text and no long raw address.
+func wantSafeReason(t *testing.T, store *blockStore, address string) {
+	t.Helper()
+
+	if !store.applied {
+		t.Fatal("Block did not end the job")
+	}
+
+	if err := audit.ValidateReason(store.reason); err != nil {
+		t.Fatalf("reason %q is not valid: %v", store.reason, err)
+	}
+
+	if !strings.HasPrefix(store.reason, "claim clm-1 overlaps ") {
+		t.Fatalf("reason = %q, want the fixed text", store.reason)
+	}
+
+	if strings.Contains(store.reason, address) && len(address) > 64 {
+		t.Fatalf("reason holds the raw address: %q", store.reason)
+	}
+}
+
+// TestBlockRefusesStaleFence proves that Block refuses a stale fence and
+// changes nothing. The job store and the namespace check the fence too.
+func TestBlockRefusesStaleFence(t *testing.T) {
+	t.Parallel()
+
+	c, store := blockClaimer(t)
+
+	err := c.Block(t.Context(), "job-1", "clm-1", "aws_instance.a", namespace.Fence{
+		Namespace: "acme", FailoverVersion: 2,
+	})
+	if !errors.Is(err, namespace.ErrFenced) {
+		t.Fatalf("Block = %v, want ErrFenced", err)
+	}
+
+	if store.applied {
+		t.Fatal("Block changed the job with a stale fence")
+	}
+}
+
+// TestBlockRefusesEmptyBlockerOrAddress proves that Block refuses an empty
+// blocker ID or address and changes nothing.
+func TestBlockRefusesEmptyBlockerOrAddress(t *testing.T) {
+	t.Parallel()
+
+	for name, in := range map[string][2]string{
+		"empty blocker": {"", "aws_instance.a"}, "empty address": {"clm-1", ""}, "both empty": {"", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			c, store := blockClaimer(t)
+
+			err := c.Block(t.Context(), "job-1", in[0], in[1], namespace.Fence{Namespace: "acme", FailoverVersion: 1})
+			if !errors.Is(err, job.ErrInvalid) {
+				t.Fatalf("Block = %v, want ErrInvalid", err)
+			}
+
+			if store.applied {
+				t.Fatal("Block changed the job")
 			}
 		})
 	}

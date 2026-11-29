@@ -114,7 +114,7 @@ func newDurablePlans(t *testing.T, st *sqlite.Store) *job.DurableRecorder {
 
 	rec, err := job.NewRecorder(job.RecorderConfig{
 		Store: st.Jobs(), Jobs: st.Jobs(), Blobs: artifacts, Sealer: sealer, Namespaces: st,
-		Retention: history.DefaultRetentionSettings(), ApplyGate: allowApplyGate{}, Now: time.Now,
+		Retention: history.DefaultRetentionSettings(), ApplyGate: allowApplyGate{}, DenialAudit: nil, Now: time.Now,
 		Log: slog.New(slog.DiscardHandler),
 	})
 	if err != nil {

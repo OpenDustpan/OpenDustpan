@@ -39,6 +39,12 @@ type jobDomain struct {
 
 var _ jobtest.Domain = (*jobDomain)(nil)
 
+// allowApplyGate accepts every apply phase: the conformance cases do not check
+// the claim gate, and a claimer without a gate denies every apply.
+type allowApplyGate struct{}
+
+func (allowApplyGate) ApplyClaimHeld(context.Context, job.PhaseClaim) error { return nil }
+
 func (d *jobDomain) CreateNamespace(ctx context.Context, name namespace.Name) (namespace.Fence, error) {
 	ns := namespace.Namespace{
 		ID:                  namespace.NewID(),
@@ -481,7 +487,7 @@ func TestJobConformance(t *testing.T) {
 		return jobtest.Harness{
 			Jobs: j, Durable: ops, Freezes: j, Namespaces: s,
 			Claimer: job.NewClaimer(
-				j, ops, s, jobtest.NoGates{}, job.WithApplyClaimGate(jobtest.AllowApplyGate{}),
+				j, ops, s, jobtest.NoGates{}, job.WithApplyClaimGate(allowApplyGate{}),
 			),
 			Domain: d, WriteState: d.WriteState(), Claims: s,
 			FailAudit: func(t *testing.T) {
@@ -604,7 +610,7 @@ func newRecorderHarnessOf(
 		Harness: jobtest.Harness{
 			Jobs: j, Durable: ops, Freezes: j, Namespaces: s,
 			Claimer: job.NewClaimer(
-				j, ops, s, jobtest.NoGates{}, job.WithApplyClaimGate(jobtest.AllowApplyGate{}),
+				j, ops, s, jobtest.NoGates{}, job.WithApplyClaimGate(allowApplyGate{}),
 			),
 			Domain: d, WriteState: d.WriteState(),
 			FailAudit: nil, Claims: nil, AgeJob: nil,

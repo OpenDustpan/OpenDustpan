@@ -70,13 +70,13 @@ type RecorderParts struct {
 	Wrapper secret.Wrapper
 }
 
-// AllowApplyGate is a job.ApplyClaimGate that accepts every apply phase. A
-// test passes it explicitly when its cases do not check the claim gate: a
-// recorder or a claimer without a gate denies every apply.
-type AllowApplyGate struct{}
+// allowApplyGate is a job.ApplyClaimGate that accepts every apply phase. The
+// harness passes it because its cases do not check the claim gate: a recorder
+// or a claimer without a gate denies every apply.
+type allowApplyGate struct{}
 
 // ApplyClaimHeld implements job.ApplyClaimGate.
-func (AllowApplyGate) ApplyClaimHeld(context.Context, job.PhaseClaim) error { return nil }
+func (allowApplyGate) ApplyClaimHeld(context.Context, job.PhaseClaim) error { return nil }
 
 // noRefusals is a scopeaudit.Recorder and a scopeaudit.IntegrityRecorder that
 // drops every refusal: the cases read a refusal as the error of the call.
@@ -145,8 +145,8 @@ func NewRecorderHarnessWithRetention(
 
 	rec, err := job.NewRecorder(job.RecorderConfig{
 		Store: parts.Records, Jobs: parts.Harness.Jobs, Blobs: artifacts, Sealer: sealer,
-		Namespaces: parts.Harness.Namespaces, Retention: retention, ApplyGate: AllowApplyGate{}, Now: time.Now,
-		Log: slog.New(slog.DiscardHandler),
+		Namespaces: parts.Harness.Namespaces, Retention: retention, ApplyGate: allowApplyGate{}, DenialAudit: nil,
+		Now: time.Now, Log: slog.New(slog.DiscardHandler),
 	})
 	if err != nil {
 		t.Fatalf("recorder: %v", err)

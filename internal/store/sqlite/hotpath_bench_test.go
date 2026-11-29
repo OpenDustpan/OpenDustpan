@@ -173,7 +173,7 @@ func BenchmarkRecorderPutPlan(b *testing.B) {
 
 	rec, err := job.NewRecorder(job.RecorderConfig{
 		Store: s.Jobs(), Jobs: s.Jobs(), Blobs: artifacts, Sealer: sealer, Namespaces: s,
-		Retention: history.DefaultRetentionSettings(), ApplyGate: allowApplyGate{}, Now: time.Now,
+		Retention: history.DefaultRetentionSettings(), ApplyGate: allowApplyGate{}, DenialAudit: nil, Now: time.Now,
 		Log: slog.New(slog.DiscardHandler),
 	})
 	if err != nil {
