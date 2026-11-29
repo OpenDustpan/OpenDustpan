@@ -137,6 +137,10 @@ When a caller rotates the credential of a break-glass account, the server SHALL 
 - **WHEN** a caller that lacks one action of the person rotates the credential
 - **THEN** the server answers 403 with local-user.outside-reach, the old credential stays active and one denial entry passkey.rotate-refused is written
 
+#### Scenario: Denial entry cannot be written
+- **WHEN** a caller that lacks one action of the person rotates the credential and the write of the denial entry fails
+- **THEN** the server still refuses the rotation, the old credential stays active and no rotation transaction starts
+
 #### Scenario: Caller with the full reach
 - **WHEN** a caller that holds every action of the person rotates the credential with a fresh step
 - **THEN** the rotation succeeds
