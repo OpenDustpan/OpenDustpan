@@ -172,6 +172,10 @@ When the server refuses a sweep claim or a sweep report, the server SHALL write 
 - **WHEN** a sweep refusal comes from the fence of another namespace
 - **THEN** the server writes the denial entry to the namespace of the sweep that detected it, and writes nothing to the foreign namespace.
 
+#### Scenario: Claim fails with an unknown error
+- **WHEN** a sweep claim fails with an error that no sentinel matches
+- **THEN** the server answers 500 and writes one denial entry with the reason `server-failure`. A refused claim keeps its 204.
+
 ### Requirement: sweep-purpose-on-team-pool
 
 When a caller creates a pool of a namespace with the sweep purpose, the server SHALL apply the same rules as for the jobs purpose.
