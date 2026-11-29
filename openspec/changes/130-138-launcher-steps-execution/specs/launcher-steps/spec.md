@@ -30,7 +30,7 @@ When a step ends, the launcher SHALL report one exit code with ReportExit under 
 
 #### Scenario: ReportExit stores one code
 - **WHEN** a step ends with ReportExit
-- **THEN** the server stores one exit code for the step.
+- **THEN** the server stores one exit code for the step. (existing server behavior; this change adds no server work)
 
 #### Scenario: ReportExit after restart
 - **WHEN** the launcher restarts before it reports the exit
@@ -38,7 +38,7 @@ When a step ends, the launcher SHALL report one exit code with ReportExit under 
 
 #### Scenario: ReportExit wrong claim denied
 - **WHEN** an exit report carries a handoff token from another claim
-- **THEN** the server denies the report with code `claim-lost` and status 409.
+- **THEN** the server denies the report with code `claim-lost` and status 409. (existing server behavior; this change adds no server work)
 
 #### Scenario: ReportExit signal kill mapped
 - **WHEN** a step process ends by signal termination
@@ -50,7 +50,7 @@ While a step runs, the launcher SHALL stream output as ordered chunks of at most
 
 #### Scenario: stream in order
 - **WHEN** a step writes output
-- **THEN** the server stores chunks in sequence order with no gap.
+- **THEN** the server stores chunks in sequence order with no gap. (existing server behavior; this change adds no server work)
 
 #### Scenario: resume from next sequence
 - **WHEN** the log stream breaks mid-step
@@ -62,11 +62,11 @@ While a step runs, the launcher SHALL stream output as ordered chunks of at most
 
 ### Requirement: claim check at use
 
-When the server gets a stream chunk or an exit report, the server SHALL check that the handoff token owns the claim.
+When the server gets a stream chunk or an exit report, the server SHALL check that the handoff token owns the claim. (existing server behavior; this change adds no server work)
 
 #### Scenario: deny stream on lost claim
 - **WHEN** a stream chunk carries a handoff token with no claim
-- **THEN** the server denies the chunk with code `claim-lost` and status 409 and stops the session.
+- **THEN** the server denies the chunk with code `claim-lost` and status 409 and stops the session. (existing server behavior; this change adds no server work)
 
 ### Requirement: validate local file
 
