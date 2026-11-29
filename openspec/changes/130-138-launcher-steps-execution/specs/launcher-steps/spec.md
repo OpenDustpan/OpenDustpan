@@ -36,6 +36,10 @@ When a step ends, the launcher SHALL report one exit code with ReportExit under 
 - **WHEN** the launcher restarts before it reports the exit
 - **THEN** the launcher reads the local step state file and reports the stored exit once with no second start.
 
+#### Scenario: restart during a running step keeps the log state
+- **WHEN** the launcher restarts while a step runs, after the server acknowledged some chunks
+- **THEN** the state file holds `NextLogSeq`, the chunk count and the running SHA-256 of the acknowledged chunks, and the report after the restart gives that count and that hash, not 0 and an empty hash.
+
 #### Scenario: ReportExit wrong claim denied
 - **WHEN** an exit report carries a handoff token from another claim
 - **THEN** the server denies the report with code `claim-lost` and status 409. (existing server behavior; this change adds no server work)
@@ -91,6 +95,10 @@ The launcher SHALL keep each step state file inside the `steps` directory of its
 #### Scenario: Root refuses an escape without the ID check
 - **WHEN** a file name that leaves the `steps` directory reaches the store file function with the ID check bypassed
 - **THEN** the `os.Root` of the `steps` directory refuses it and no file outside the directory changes
+
+#### Scenario: a missing work directory stops the launcher
+- **WHEN** the work directory that the flag `--work-dir` names does not exist
+- **THEN** the launcher makes no directory, logs an error that names the directory and the flag `--work-dir`, returns the sandbox exit code and runs no step.
 
 #### Scenario: Step directory failure stops the launcher
 - **WHEN** the launcher cannot make or open the `steps` directory in its work directory
