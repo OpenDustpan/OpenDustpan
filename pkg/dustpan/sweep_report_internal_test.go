@@ -1127,7 +1127,7 @@ func runFailingBlobStore(t *testing.T, f sweepFixture) {
 	)
 
 	err := seed.store.StoreSweepReport(t.Context(), seed.claim, seed.fence, strings.NewReader(reportBody()))
-	if !errors.Is(err, errPutFailed) || !strings.Contains(err.Error(), "write the sweep report blob") {
+	if err == nil || !errors.Is(err, errPutFailed) || !strings.Contains(err.Error(), "write the sweep report blob") {
 		t.Fatalf("StoreSweepReport with a failing blob store = %v, want the write error of the blob", err)
 	}
 

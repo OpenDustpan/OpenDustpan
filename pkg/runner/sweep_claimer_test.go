@@ -733,7 +733,7 @@ func TestSweepReleaseStateError(t *testing.T) {
 	c := newStateClaimer(t, ops, states, fence)
 
 	err := c.Release(t.Context(), claim, fence)
-	if !errors.Is(err, errTestStore) || !strings.Contains(err.Error(), "release the sweep state") {
+	if err == nil || !errors.Is(err, errTestStore) || !strings.Contains(err.Error(), "release the sweep state") {
 		t.Fatalf("Release = %v, want the state error of the release", err)
 	}
 
@@ -777,7 +777,7 @@ func TestSweepReleaseReadFailure(t *testing.T) {
 	c := newStateClaimer(t, ops, states, fence)
 
 	err := c.Release(t.Context(), claim, fence)
-	if !errors.Is(err, errTestStore) || !strings.Contains(err.Error(), "read the sweep of the claim") {
+	if err == nil || !errors.Is(err, errTestStore) || !strings.Contains(err.Error(), "read the sweep of the claim") {
 		t.Fatalf("Release = %v, want the read error of the sweep", err)
 	}
 
