@@ -32,7 +32,7 @@ Evidence for the claims above:
 - The IP allowlist code is in internal/api/server/ip_allowlist.go and pkg/ipallow. Proof: The pack path list shows both as existing.
 - The principal domain is in pkg/principal and the guides are in docs/guides. Proof: The pack path list shows both as existing.
 - The passkey or hardware key requirement comes from decision 23 of ADR 70, and ADR 320 decision 23 repeats it. Proof: Pack issue 627 and ADR 320 decision 23 text: it signs in with a passkey or a hardware key only.
-- Main already has a test that the inactivity sweep never disables a break-glass account. Proof: Pack main list: TestSweepNeverDisablesBreakGlass at pkg/accesstoken/accesstoken_test.go:1301.
+- Main already has a test that the inactivity sweep never disables a break-glass account. Proof: Pack main list: TestSweepNeverDisablesBreakGlass at pkg/accesstoken/accesstoken_test.go:1342.
 
 ## What Changes
 
@@ -78,9 +78,9 @@ Where the path still costs the person time or surprises them:
 Each fact names its file, line and function on main. The change specifies only the difference.
 
 - The passkey port removes a passkey in its own transaction. This change adds the rotation method next to it. (`pkg/mfa/mfa.go:227 (func RemovePasskey of PasskeyStore)`)
-- The service removes a passkey of the caller. The rotation service method sits next to it. (`internal/mfasvc/service.go:553 (func RemovePasskey)`)
-- A test shows that the inactivity sweep never disables a break-glass account. This change keeps that rule and adds one audit record for each skipped account. (`pkg/accesstoken/accesstoken_test.go:1301 (func TestSweepNeverDisablesBreakGlass)`)
-- A test shows that the inactivity sweep disables inactive tokens and accounts. (`pkg/accesstoken/accesstoken_test.go:1248 (func TestSweepDisablesInactiveTokensAndAccounts)`)
+- The service removes a passkey of the caller. The rotation service method sits next to it. (`internal/mfasvc/service.go:575 (func RemovePasskey)`)
+- A test shows that the inactivity sweep never disables a break-glass account. This change keeps that rule and adds one audit record for each skipped account. (`pkg/accesstoken/accesstoken_test.go:1342 (func TestSweepNeverDisablesBreakGlass)`)
+- A test shows that the inactivity sweep disables inactive tokens and accounts. (`pkg/accesstoken/accesstoken_test.go:1289 (func TestSweepDisablesInactiveTokensAndAccounts)`)
 - A temporary administrator test exists for the expiry of recovery access. (`pkg/dustpan/tempadmin_test.go:85 (func TestExpiredTempAdminStaysDenied)`)
 - Restore error codes exist on main. (`internal/errcode/catalog_restore.go:7 (error code restore.blobs-missing)`)
 - The PostgreSQL restore swap counts the working break-glass accounts of the installation before and after the swap and checks the floor in one transaction. (`internal/store/postgres/restore.go:247 (function swapInWithBreakGlassFloor)`)
