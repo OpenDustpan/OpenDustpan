@@ -34,7 +34,23 @@ The server SHALL store the ceiling grants of Dusty at connect: the role `agent-t
 
 ### Requirement: agent-has-no-sign-in
 
-The server SHALL refuse a password, a passkey, an MFA factor, a console session, a sign-in method, a group membership, a protected role and the break-glass mark for a principal of the kind `agent`.
+The server SHALL refuse a password, a passkey, a console session, a sign-in source other than local, a group membership, a protected role and the break-glass mark for a principal of the kind `agent`. Each refusal is at the place where the thing attaches to a principal ID: a password at the local user store, a passkey at the passkey store, a console session at the session store, a sign-in source at `Principal.Validate`. No MFA factor can attach to an agent on main: the TOTP factor, the recovery codes and the pending sign-in have a port and no adapter and no table, so no store path takes any principal ID for them.
+
+#### Scenario: password refused
+- **WHEN** a request creates a local user for a principal of the kind `agent`
+- **THEN** the local user store refuses it with `principal.ErrNotFound` and stores no row
+
+#### Scenario: passkey refused
+- **WHEN** a request adds a passkey for a principal of the kind `agent`
+- **THEN** the passkey store refuses it with `mfa.ErrInvalid`, which wraps `principal.ErrNotFound`, and stores no row and no audit entry
+
+#### Scenario: console session refused
+- **WHEN** a sign-in creates a console session for a principal of the kind `agent`
+- **THEN** the session store refuses it with `session.ErrPrincipalNotFound` and stores no row
+
+#### Scenario: sign-in source refused
+- **WHEN** a principal of the kind `agent` has a source other than `local`
+- **THEN** `Principal.Validate` refuses it with `principal.ErrInvalid`
 
 #### Scenario: group membership refused
 - **WHEN** a request adds Dusty to a group
