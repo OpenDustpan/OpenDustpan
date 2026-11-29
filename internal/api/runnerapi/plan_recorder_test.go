@@ -23,14 +23,14 @@ import (
 	"opendustpan.org/opendustpan/pkg/secret"
 )
 
-// noRefusals drops each out-of-scope refusal and each mismatch. The real
-// recorder of these cases never refuses a key.
 // allowApplyGate accepts every apply phase: these tests do not check the
 // claim gate.
 type allowApplyGate struct{}
 
 func (allowApplyGate) ApplyClaimHeld(context.Context, job.PhaseClaim) error { return nil }
 
+// noRefusals drops each out-of-scope refusal and each mismatch. The real
+// recorder of these cases never refuses a key.
 type noRefusals struct{}
 
 func (noRefusals) RecordOutOfScope(context.Context, namespace.ID, string, scopeaudit.Where) error {

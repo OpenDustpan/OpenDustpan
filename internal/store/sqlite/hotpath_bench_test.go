@@ -23,14 +23,14 @@ import (
 	"opendustpan.org/opendustpan/pkg/secret"
 )
 
-// hotpathNoRefusals drops every out-of-scope refusal. The benchmarks never
-// refuse a key, so the recorder needs no real recorder of refusals.
 // allowApplyGate accepts every apply phase: the benchmarks do not check the
 // claim gate.
 type allowApplyGate struct{}
 
 func (allowApplyGate) ApplyClaimHeld(context.Context, job.PhaseClaim) error { return nil }
 
+// hotpathNoRefusals drops every out-of-scope refusal. The benchmarks never
+// refuse a key, so the recorder needs no real recorder of refusals.
 type hotpathNoRefusals struct{}
 
 func (hotpathNoRefusals) RecordOutOfScope(context.Context, namespace.ID, string, scopeaudit.Where) error {

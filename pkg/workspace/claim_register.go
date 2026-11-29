@@ -385,7 +385,7 @@ func refusalOf(refused *Claim) *OverlapError {
 // the start of its apply. It returns nil for a job with an accepted claim. It
 // returns the OverlapError of the stored refusal for a job whose claim was
 // refused, and an error that matches ErrClaimRequired for a job whose claim
-// ended and for a job with no claim. It fails closed on a store error.
+// ended or whose lease ended, and for a job with no claim. It fails closed on a store error.
 func (r *ClaimRegistry) ApplyClaim(ctx context.Context, workspaceID ID, jobID string) error {
 	if jobID == "" {
 		return fmt.Errorf("%w: no job", ErrClaimRequired)
@@ -398,9 +398,18 @@ func (r *ClaimRegistry) ApplyClaim(ctx context.Context, workspaceID ID, jobID st
 
 	var refused *Claim
 
+	now := r.now()
+
 	for i := range claims {
 		c := &claims[i]
 		if c.JobID != jobID {
+			continue
+		}
+
+		// Defense in depth: the claim of a job holds no lease, and the sweep
+		// ends a claim whose lease expired. This check stays so that a lease
+		// that ended before the sweep ran passes no apply.
+		if c.State == ClaimAccepted && !c.LeaseEndsAt.IsZero() && !now.Before(c.LeaseEndsAt) {
 			continue
 		}
 

@@ -805,6 +805,70 @@ func TestClaimRefusedNotInAcceptedSet(t *testing.T) {
 	}
 }
 
+// leasedClaimStore serves the claims of its store with the lease end lease on
+// each accepted claim of a job, as a row from another version can hold.
+type leasedClaimStore struct {
+	*workspace.MemoryClaimStore
+
+	lease time.Time
+}
+
+func (s *leasedClaimStore) ListClaims(ctx context.Context, ws workspace.ID) ([]workspace.Claim, error) {
+	claims, err := s.MemoryClaimStore.ListClaims(ctx, ws)
+
+	for i := range claims {
+		if claims[i].JobID != "" && claims[i].State == workspace.ClaimAccepted {
+			claims[i].LeaseEndsAt = s.lease
+		}
+	}
+
+	return claims, err
+}
+
+// TestApplyClaimDeniedAfterLeaseEnd proves that an accepted claim whose lease
+// ended passes no apply, also before the sweep ends the claim, and that the
+// same claim with a live lease passes.
+func TestApplyClaimDeniedAfterLeaseEnd(t *testing.T) {
+	t.Parallel()
+
+	now := time.UnixMilli(1_700_000_000_000).UTC()
+
+	for _, tc := range []struct {
+		name  string
+		lease time.Time
+		want  error
+	}{
+		{name: "lease ended", lease: now.Add(-time.Second), want: workspace.ErrClaimRequired},
+		{name: "lease ends now", lease: now, want: workspace.ErrClaimRequired},
+		{name: "lease live", lease: now.Add(time.Minute), want: nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newClaimFixture()
+			f.register(t, f.registry(), "job-1", "aws_instance.a")
+
+			r, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
+				Workspaces: f.workspaces,
+				Versions:   f.versions,
+				Deleted:    f.deleted,
+				Manual:     nil,
+				Store:      &leasedClaimStore{MemoryClaimStore: f.store, lease: tc.lease},
+				Now:        func() time.Time { return now },
+				Lease:      0,
+			})
+			if err != nil {
+				t.Fatalf("registry: %v", err)
+			}
+
+			got := r.ApplyClaim(t.Context(), f.ws, "job-1")
+			if !errors.Is(got, tc.want) || (tc.want == nil && got != nil) {
+				t.Fatalf("apply claim = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 // wantRefusalEntry fails the test unless entry is the audit entry of the
 // refusal of the claim refused: the server is the actor, the entry names the
 // job, the blocking claim and the overlapping address.

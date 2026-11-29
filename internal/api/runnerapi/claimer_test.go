@@ -396,6 +396,7 @@ type claimAnswer struct {
 	job    string
 	status int
 	raw    []byte
+	err    error
 }
 
 // registerClaimsInParallel registers one claim of each job at the same time.
@@ -408,18 +409,27 @@ func registerClaimsInParallel(t *testing.T, w *claimWorld, jobs ...string) []cla
 		wg      sync.WaitGroup
 	)
 
+	// The goroutines do not fail the test: FailNow must run on the test
+	// goroutine, so each one returns its error in its answer.
 	for _, jobID := range jobs {
+		auth, body := w.bearer(jobID), registerBody(w, jobID, "aws_instance.a")
+
 		wg.Go(func() {
-			status, raw := w.call(t, http.MethodPost, claimPath(w.wsID), w.bearer(jobID),
-				registerBody(w, jobID, "aws_instance.a"))
+			status, raw, err := w.tryCall(t.Context(), http.MethodPost, claimPath(w.wsID), auth, body)
 
 			mu.Lock()
-			answers = append(answers, claimAnswer{job: jobID, status: status, raw: raw})
+			answers = append(answers, claimAnswer{job: jobID, status: status, raw: raw, err: err})
 			mu.Unlock()
 		})
 	}
 
 	wg.Wait()
+
+	for _, a := range answers {
+		if a.err != nil {
+			t.Fatalf("register the claim of %s: %v", a.job, a.err)
+		}
+	}
 
 	return answers
 }

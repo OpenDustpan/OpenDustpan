@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -285,6 +286,16 @@ func liveTokenMatch(now time.Time, secret jobtoken.Secret, jobID string, unit id
 func newClaimWorld(t *testing.T, authz identity.Authorizer) *claimWorld {
 	t.Helper()
 
+	return newClaimWorldBlocking(t, authz, func(b runnerapi.JobBlocker) runnerapi.JobBlocker { return b })
+}
+
+// newClaimWorldBlocking opens the world of newClaimWorld with the job blocker
+// that wrap returns for the real claimer.
+func newClaimWorldBlocking(
+	t *testing.T, authz identity.Authorizer, wrap func(runnerapi.JobBlocker) runnerapi.JobBlocker,
+) *claimWorld {
+	t.Helper()
+
 	now := time.UnixMilli(1_700_000_000_000).UTC()
 	nsName := namespace.Name("acme")
 	wsID := workspace.ID("ws-claims-1")
@@ -320,7 +331,9 @@ func newClaimWorld(t *testing.T, authz identity.Authorizer) *claimWorld {
 	tokens := &fakeJobTokenStore{matches: make(map[jobtoken.Digest]jobtoken.Match)}
 	secrets := make(map[string]string)
 
-	for _, jobID := range []string{"job-1", "job-2", "job-3"} {
+	// The job store holds no job-4: its live token is that of a job that the
+	// server cannot read.
+	for _, jobID := range []string{"job-1", "job-2", "job-3", "job-4"} {
 		secret, secretErr := jobtoken.NewSecret()
 		if secretErr != nil {
 			t.Fatalf("new secret: %v", secretErr)
@@ -356,7 +369,7 @@ func newClaimWorld(t *testing.T, authz identity.Authorizer) *claimWorld {
 			cfg.Claims = registry
 			cfg.JobTokens = tokenService
 			cfg.Jobs = s.jobs
-			cfg.JobBlocker = job.NewClaimer(s.jobs, s.operations, s.namespaces, nil)
+			cfg.JobBlocker = wrap(job.NewClaimer(s.jobs, s.operations, s.namespaces, nil))
 
 			records, ok := s.namespaces.(runnerapi.StarterRecords)
 			if !ok {
@@ -411,6 +424,38 @@ func (w *claimWorld) call(t *testing.T, method, path, auth string, body any) (in
 	status, raw := w.env.send(req)
 
 	return status, raw
+}
+
+// tryCall sends a claims route request as call does, and returns an error
+// instead of a failure of the test, so that a goroutine other than the test
+// goroutine can send it. It does not record the answer headers.
+func (w *claimWorld) tryCall(ctx context.Context, method, path, auth string, body any) (int, []byte, error) {
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return 0, nil, fmt.Errorf("encode body: %w", err)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, method, w.env.server.URL+path, bytes.NewReader(raw))
+	if err != nil {
+		return 0, nil, fmt.Errorf("request: %w", err)
+	}
+
+	req.Header.Set("Dustpan-Release", "0.4.0")
+	req.Header.Set("Authorization", auth)
+
+	resp, err := w.env.server.Client().Do(req)
+	if err != nil {
+		return 0, nil, fmt.Errorf("send %s %s: %w", method, path, err)
+	}
+
+	out, readErr := io.ReadAll(resp.Body)
+	closeErr := resp.Body.Close()
+
+	if err = errors.Join(readErr, closeErr); err != nil {
+		return 0, nil, fmt.Errorf("read body: %w", err)
+	}
+
+	return resp.StatusCode, out, nil
 }
 
 // decodeClaim decodes a register answer.

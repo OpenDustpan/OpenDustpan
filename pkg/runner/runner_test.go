@@ -476,20 +476,30 @@ func TestPoolValidateGivesFieldErrors(t *testing.T) {
 	}
 }
 
-// refusingServer is a fake server for TestRunnerJobBlockedOnRefusal. It gives
-// one phase on the first poll and blocks the next polls until the test ends. It
-// answers each claim registration with 409 and the code claim-overlap.
-type refusingServer struct {
+const claimsPath = "/runner/v1/workspaces/ws-1/claims"
+
+// claimServer is a fake server for the tests of a job that registers a claim.
+// It gives one phase on the first poll and blocks the next polls until the
+// test ends. With refuse set, it answers each claim registration with 409 and
+// the code claim-overlap, and counts each call after that answer as a late
+// call. Without refuse, it accepts the claim with 201.
+type claimServer struct {
 	mu        sync.Mutex
+	refuse    bool
+	refused   bool
 	polls     int
 	registers int
-	stopped   <-chan struct{}
+	late      int
 }
 
 // Do implements client.Transport.
-func (s *refusingServer) Do(ctx context.Context, req *session.Request) (*client.Answer, error) {
+func (s *claimServer) Do(ctx context.Context, req *session.Request) (*client.Answer, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if s.refused && (req.Path == protocol.PathPoll || req.Path == claimsPath) {
+		s.late++
+	}
 
 	switch req.Path {
 	case protocol.PathPoll:
@@ -508,14 +518,19 @@ func (s *refusingServer) Do(ctx context.Context, req *session.Request) (*client.
 			return &client.Answer{Status: http.StatusOK, RetryAfter: 0, Body: io.NopCloser(bytes.NewReader(work))}, nil
 		}
 
-		select {
-		case <-ctx.Done():
-			return nil, fmt.Errorf("poll: %w", ctx.Err())
-		case <-s.stopped:
-			return &client.Answer{Status: http.StatusNoContent, RetryAfter: 0, Body: nil}, nil
-		}
-	case "/runner/v1/workspaces/ws-1/claims":
+		// Hold the poll until the test ends: a poll after the refusal is
+		// counted as late and the test fails on it.
+		<-ctx.Done()
+
+		return nil, fmt.Errorf("poll: %w", ctx.Err())
+	case claimsPath:
 		s.registers++
+
+		if !s.refuse {
+			return &client.Answer{Status: http.StatusCreated, RetryAfter: 0, Body: nil}, nil
+		}
+
+		s.refused = true
 
 		body, err := json.Marshal(protocol.Error{
 			Code: protocol.ErrorClaimOverlap, Supported: "",
@@ -533,6 +548,20 @@ func (s *refusingServer) Do(ctx context.Context, req *session.Request) (*client.
 	}
 }
 
+// counts returns the registrations and the calls after the refusal.
+func (s *claimServer) counts() serverCounts {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return serverCounts{registers: s.registers, late: s.late}
+}
+
+// serverCounts are the counts of a claimServer.
+type serverCounts struct {
+	registers int
+	late      int
+}
+
 // TestRunnerJobBlockedOnRefusal proves that a job whose claim registration the
 // server refuses with claim-overlap stops at once, calls no provider step, and
 // reports the refusal as a claim refusal that is neither a lost claim nor an
@@ -540,10 +569,80 @@ func (s *refusingServer) Do(ctx context.Context, req *session.Request) (*client.
 func TestRunnerJobBlockedOnRefusal(t *testing.T) {
 	t.Parallel()
 
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	run := runClaimJob(t, true)
+
+	// The loop ends on its own after the refusal. Its timeout is only the
+	// bound of a failure: a loop that polls again waits for it.
+	if !errors.Is(run.err, client.ErrClaimRefused) {
+		t.Fatalf("Run = %v, want client.ErrClaimRefused: the loop must stop on the refusal", run.err)
+	}
+
+	if run.applies != 0 {
+		t.Errorf("provider apply calls = %d, want 0", run.applies)
+	}
+
+	if run.refusal == nil {
+		t.Fatal("the job never registered its claim")
+	}
+
+	if !errors.Is(run.refusal, client.ErrClaimRefused) {
+		t.Errorf("refusal = %v, want client.ErrClaimRefused", run.refusal)
+	}
+
+	if errors.Is(run.refusal, client.ErrClaimLost) || errors.Is(run.refusal, client.ErrRefused) {
+		t.Errorf("refusal = %v, want a claim refusal that is not a lost claim or a generic refusal", run.refusal)
+	}
+
+	if run.registers != 1 {
+		t.Errorf("claim registrations = %d, want 1: a refusal is not retried", run.registers)
+	}
+
+	if run.late != 0 {
+		t.Errorf("calls after the refusal = %d, want 0: the runner must not poll or register again", run.late)
+	}
+}
+
+// TestRunnerJobAppliesWithAcceptedClaim proves that the apply counter of
+// TestRunnerJobBlockedOnRefusal counts: a job whose claim the server accepts
+// reaches the provider apply step one time.
+func TestRunnerJobAppliesWithAcceptedClaim(t *testing.T) {
+	t.Parallel()
+
+	run := runClaimJob(t, false)
+
+	if run.err != nil {
+		t.Fatalf("Run = %v, want nil", run.err)
+	}
+
+	if run.applies != 1 {
+		t.Errorf("provider apply calls = %d, want 1", run.applies)
+	}
+
+	if run.refusal != nil {
+		t.Errorf("refusal = %v, want nil", run.refusal)
+	}
+}
+
+// claimJobRun is the result of runClaimJob.
+type claimJobRun struct {
+	err       error
+	refusal   error
+	applies   int
+	registers int
+	late      int
+}
+
+// runClaimJob runs a loop with a handler that registers a claim and, when the
+// server accepts it, runs the provider apply step. It ends the run after the
+// apply when the server accepts the claim. After a refusal the loop must end
+// by itself.
+func runClaimJob(t *testing.T, refuse bool) claimJobRun {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
-	srv := &refusingServer{mu: sync.Mutex{}, polls: 0, registers: 0, stopped: ctx.Done()}
+	srv := &claimServer{mu: sync.Mutex{}, refuse: refuse, refused: false, polls: 0, registers: 0, late: 0}
 	_, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatalf("make the runner key: %v", err)
@@ -565,52 +664,44 @@ func TestRunnerJobBlockedOnRefusal(t *testing.T) {
 
 	handle := func(hctx context.Context, w protocol.Work) error {
 		answer, err := srv.Do(hctx, &session.Request{
-			Method: http.MethodPost, Path: "/runner/v1/workspaces/ws-1/claims", Body: nil, Header: nil,
+			Method: http.MethodPost, Path: claimsPath, Body: nil, Header: nil,
 		})
 		if err != nil {
 			return fmt.Errorf("register the claim of %s: %w", w.Job, err)
 		}
 
-		refusal := &client.Error{
-			Status: answer.Status, Code: protocol.ErrorClaimOverlap, Message: "claim cl-1 overlaps aws_instance.web",
-			RetryAfter: 0,
+		if answer.Status >= http.StatusBadRequest {
+			var body protocol.Error
+			if err := json.NewDecoder(answer.Body).Decode(&body); err != nil {
+				return fmt.Errorf("decode the refusal of %s: %w", w.Job, err)
+			}
+
+			refusal := &client.Error{Status: answer.Status, Code: body.Code, Message: body.Message, RetryAfter: 0}
+			refusedBy.Store(&[]error{refusal}[0])
+
+			return refusal
 		}
 
-		refusedBy.Store(&[]error{refusal}[0])
+		// The provider apply step: the flow of the job reaches it only with an
+		// accepted claim.
+		applies.Add(1)
 		cancel()
 
-		// The provider apply step. A refused claim must never reach it.
-		if !errors.Is(refusal, client.ErrClaimRefused) {
-			applies.Add(1)
-		}
-
-		return refusal
+		return nil
 	}
 
-	if err := loop.Run(ctx, handle); err != nil {
-		t.Fatalf("Run = %v, want nil after the job stopped", err)
+	runErr := loop.Run(ctx, handle)
+
+	counts := srv.counts()
+	out := claimJobRun{
+		err: runErr, refusal: nil, applies: int(applies.Load()), registers: counts.registers, late: counts.late,
 	}
 
-	if got := applies.Load(); got != 0 {
-		t.Errorf("provider apply calls = %d, want 0", got)
+	if refusal := refusedBy.Load(); refusal != nil {
+		out.refusal = *refusal
 	}
 
-	refusal := refusedBy.Load()
-	if refusal == nil {
-		t.Fatal("the job never registered its claim")
-	}
-
-	if !errors.Is(*refusal, client.ErrClaimRefused) {
-		t.Errorf("refusal = %v, want client.ErrClaimRefused", *refusal)
-	}
-
-	if errors.Is(*refusal, client.ErrClaimLost) || errors.Is(*refusal, client.ErrRefused) {
-		t.Errorf("refusal = %v, want a claim refusal that is not a lost claim or a generic refusal", *refusal)
-	}
-
-	if srv.registers != 1 {
-		t.Errorf("claim registrations = %d, want 1: a refusal is not retried", srv.registers)
-	}
+	return out
 }
 
 // checkNoInputInError fails when text holds a part of a hostile input.

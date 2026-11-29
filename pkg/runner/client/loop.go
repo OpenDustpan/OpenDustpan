@@ -807,6 +807,15 @@ func (l *Loop) runWork(ctx context.Context, stop context.CancelCauseFunc, w prot
 		l.log.WarnContext(ctx, "the work failed", slog.String("operation", w.Operation), errorAttr("error", err))
 	default:
 	}
+
+	// A refused claim ends the loop: the server blocked the job, so the
+	// runner calls no provider step for it and does not register again.
+	if errors.Is(err, ErrClaimRefused) {
+		l.log.WarnContext(ctx, "the server refused the claim: the loop ends",
+			slog.String("operation", w.Operation), errorAttr("error", err))
+
+		stop(fmt.Errorf("the claim of operation %s is refused: %w", w.Operation, ErrClaimRefused))
+	}
 }
 
 // renewals renews the claim of w every third of its lease, until wctx ends.

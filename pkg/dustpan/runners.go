@@ -158,10 +158,54 @@ func WithJobRecorder(r job.CheckedRecorder) Option {
 //
 // Defense in depth: the job layer denies the record and the end of an apply
 // phase without an accepted claim too. The session layer does not rely on it.
-func wireClaimerGate(claimer job.Claimer, applyGate job.ApplyClaimGate) {
-	if dc, ok := claimer.(*job.DurableClaimer); ok {
-		job.WithApplyClaimGate(applyGate)(dc)
+// A claimer that cannot take the gate is an error, not a skip.
+func wireClaimerGate(claimer job.Claimer, applyGate job.ApplyClaimGate) error {
+	dc, ok := claimer.(*job.DurableClaimer)
+	if !ok {
+		return errClaimerNoApplyGate
 	}
+
+	job.WithApplyClaimGate(applyGate)(dc)
+
+	return nil
+}
+
+// newJobClaimer builds the claimer of runner jobs with its apply gate, and
+// returns it as the blocker of the job of a refused claim too. A server with
+// no claimer function returns nil for both. A server that keeps claims refuses
+// a claimer that cannot block, and every server refuses a claimer that cannot
+// take the apply gate.
+func newJobClaimer(cfg *settings, svc services, claims *workspace.ClaimRegistry) (jobClaiming, error) {
+	none := jobClaiming{claimer: nil, blocker: nil}
+
+	if cfg.jobClaimer == nil {
+		return none, nil
+	}
+
+	guard, err := claimGates(cfg, svc.stateWrite)
+	if err != nil {
+		return none, err
+	}
+
+	claimer := cfg.jobClaimer(guard)
+
+	blocker, ok := claimer.(job.Blocker)
+	if !ok && claims != nil {
+		return none, fmt.Errorf("runner api: %w", errClaimerCannotBlock)
+	}
+
+	if gateErr := wireClaimerGate(claimer, runnerapi.NewApplyClaimGate(cfg.jobStore, claims)); gateErr != nil {
+		return none, fmt.Errorf("runner api: %w", gateErr)
+	}
+
+	return jobClaiming{claimer: claimer, blocker: blocker}, nil
+}
+
+// jobClaiming is the claimer of runner jobs and the blocker of the job of a
+// refused claim. Both are nil on a server with no claimer function.
+type jobClaiming struct {
+	claimer job.Claimer
+	blocker job.Blocker
 }
 
 // newRunnerHandler builds the runner protocol and the runner management API,
@@ -195,27 +239,12 @@ func newRunnerHandler(
 		return nil, err
 	}
 
-	var claimer job.Claimer
-
-	var blocker job.Blocker
-
-	if cfg.jobClaimer != nil {
-		guard, guardErr := claimGates(cfg, svc.stateWrite)
-		if guardErr != nil {
-			return nil, guardErr
-		}
-
-		claimer = cfg.jobClaimer(guard)
-
-		b, ok := claimer.(job.Blocker)
-		if !ok && claims != nil {
-			return nil, fmt.Errorf("runner api: %w", errClaimerCannotBlock)
-		}
-
-		blocker = b
-
-		wireClaimerGate(claimer, runnerapi.NewApplyClaimGate(cfg.jobStore, claims))
+	claiming, err := newJobClaimer(cfg, svc, claims)
+	if err != nil {
+		return nil, err
 	}
+
+	claimer, blocker := claiming.claimer, claiming.blocker
 
 	applyGate := runnerapi.NewApplyClaimGate(cfg.jobStore, claims)
 
@@ -301,6 +330,12 @@ var errNoStarterRecords = errors.New("the namespace store keeps no principals, w
 // errClaimerCannotBlock is the error of a server that keeps apply claims and
 // runs jobs with a claimer that cannot block the job of a refused claim.
 var errClaimerCannotBlock = errors.New("the job claimer cannot block the job of a refused claim")
+
+// errClaimerNoApplyGate is the error of a server that runs jobs with a claimer
+// that cannot take the apply gate of the job layer.
+var errClaimerNoApplyGate = errors.New(
+	"the job claimer cannot take the apply gate, so it cannot check the claim of an apply",
+)
 
 // jobTokenIssuerOf returns the issuer of the credentials path. A server with
 // no job token store issues no job tokens, and the path answers not-found. A

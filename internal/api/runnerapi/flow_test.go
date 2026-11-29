@@ -21,6 +21,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 	"opendustpan.org/opendustpan/pkg/workspace"
@@ -516,6 +517,88 @@ func TestBlockedStaysBlockedAfterBlockerEnds(t *testing.T) {
 
 	if got := w.jobOf(t, "job-2"); got.State != job.StateBlocked {
 		t.Fatalf("job after the blocker ended = %s, want blocked", got.State)
+	}
+}
+
+// errBlockDown is the error of a job blocker whose store does not answer.
+var errBlockDown = fmt.Errorf("%w: the job store does not answer", namespace.ErrUnavailable)
+
+// failFirstBlocker fails the first block and passes each later block to the
+// blocker that it wraps.
+type failFirstBlocker struct {
+	runnerapi.JobBlocker
+
+	calls atomic.Int64
+}
+
+func (b *failFirstBlocker) Block(
+	ctx context.Context, id job.ID, blockerClaimID, address string, fence namespace.Fence,
+) error {
+	if b.calls.Add(1) == 1 {
+		return errBlockDown
+	}
+
+	return b.JobBlocker.Block(ctx, id, blockerClaimID, address, fence)
+}
+
+// TestRefusalFailsClosedWhenTheBlockFails proves that a refusal whose job the
+// server could not block is not answered as a refusal: the runner gets an
+// error and retries, the job is not blocked, and the retry blocks the job and
+// answers the stored refusal.
+func TestRefusalFailsClosedWhenTheBlockFails(t *testing.T) {
+	t.Parallel()
+
+	blocker := &failFirstBlocker{JobBlocker: nil, calls: atomic.Int64{}}
+	w := newClaimWorldBlocking(t, allowAllAuthorizer{}, func(b runnerapi.JobBlocker) runnerapi.JobBlocker {
+		blocker.JobBlocker = b
+
+		return blocker
+	})
+	first := w.registerClaim(t, "job-1", "aws_instance.a", "aws_instance.b")
+
+	status, raw := w.call(t, http.MethodPost, claimPath(w.wsID), w.bearer("job-2"),
+		registerBody(w, "job-2", "aws_instance.b"))
+	if status == http.StatusConflict || status < http.StatusInternalServerError {
+		t.Fatalf("refusal with a failed block = %d %s, want a server error", status, raw)
+	}
+
+	if got := w.jobOf(t, "job-2").State; got == job.StateBlocked {
+		t.Fatalf("job after the failed block = %s, want not blocked", got)
+	}
+
+	retry := w.refuseOverlap(t, "aws_instance.b")
+	if retry.Code != protocol.ErrorClaimOverlap || !strings.Contains(retry.Message, first.ID) {
+		t.Fatalf("retry = %+v, want the refusal by %s", retry, first.ID)
+	}
+
+	wantBlockedJob(t, w, first.ID)
+}
+
+// TestRefusedClaimReadDeniedWhenTheJobIsGone proves that the read of a refused
+// claim checks the job of the claim, not the workspace: a refused claim whose
+// job the server cannot read is denied, also to a caller that holds every
+// action on the workspace.
+func TestRefusedClaimReadDeniedWhenTheJobIsGone(t *testing.T) {
+	t.Parallel()
+
+	w := newClaimWorld(t, allowAllAuthorizer{})
+	first := w.registerClaim(t, "job-1", "aws_instance.a")
+
+	// The refusal is stored before the block, and the block of a job that
+	// does not exist fails.
+	status, raw := w.call(t, http.MethodPost, claimPath(w.wsID), w.bearer("job-4"),
+		registerBody(w, "job-4", "aws_instance.a"))
+	if status == http.StatusConflict || status == http.StatusCreated {
+		t.Fatalf("claim of a job that does not exist = %d %s, want an error", status, raw)
+	}
+
+	status, raw = w.call(t, http.MethodGet, claimPath(w.wsID), w.bearer("job-1"), nil)
+	if status != http.StatusNotFound {
+		t.Fatalf("list with the refused claim of a missing job = %d %s, want 404", status, raw)
+	}
+
+	if strings.Contains(string(raw), first.ID) || strings.Contains(string(raw), "aws_instance.a") {
+		t.Fatalf("list answer %s names the blocker or the address", raw)
 	}
 }
 

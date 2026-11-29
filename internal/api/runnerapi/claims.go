@@ -205,15 +205,7 @@ func (h *Handler) registerClaim(w http.ResponseWriter, r *http.Request, c *call)
 		Audit:       h.claimEntry(r, fence.Namespace, caller.principal, unit),
 	}, fence)
 	if err != nil {
-		// A refused claim of a runner job ends that job: the job read shows
-		// blocked with the blocking claim. The refusal is answered even when
-		// the job read or write fails.
-		if overlap, ok := errors.AsType[*workspace.OverlapError](err); ok &&
-			overlap.Refused.State == workspace.ClaimRefused {
-			h.blockJob(ctx, job.ID(req.JobID), overlap, fence)
-		}
-
-		h.writeError(ctx, w, err)
+		h.writeError(ctx, w, h.refusalAnswer(ctx, job.ID(req.JobID), err, fence))
 
 		return
 	}
@@ -346,30 +338,19 @@ func (h *Handler) listClaims(w http.ResponseWriter, r *http.Request, _ *call) {
 	}
 
 	// A refused claim is the record of a job. A caller that may read the
-	// workspace but may not read its jobs learns neither the blocking claim
-	// nor its address: the list answers as a workspace that does not exist,
-	// as a refused action does elsewhere on this route.
+	// workspace but may not read the job of a refused claim learns neither the
+	// blocking claim nor its address: the list answers as a workspace that
+	// does not exist, as a refused action does elsewhere on this route.
 	for i := range claims {
 		if claims[i].State != workspace.ClaimRefused {
 			continue
 		}
 
-		authErr := h.authorizer.Authorize(ctx, caller.principal, identity.ActionJobRead, target.unit)
-		if authErr == nil {
-			break
-		}
-
-		if !errors.Is(authErr, identity.ErrDenied) {
-			h.writeError(ctx, w, fmt.Errorf("authorize %s: %w", identity.ActionJobRead, authErr))
+		if readErr := h.authorizeRefusedClaim(ctx, &caller, &claims[i], &target); readErr != nil {
+			h.writeError(ctx, w, readErr)
 
 			return
 		}
-
-		h.writeError(ctx, w, fmt.Errorf(
-			"%w: the caller lacks %s on the workspace", workspace.ErrClaimNotFound, identity.ActionJobRead,
-		))
-
-		return
 	}
 
 	out := claimListResponse{Claims: make([]claimResponse, 0, len(claims))}
@@ -379,6 +360,54 @@ func (h *Handler) listClaims(w http.ResponseWriter, r *http.Request, _ *call) {
 	}
 
 	h.writeJSON(ctx, w, http.StatusOK, out)
+}
+
+// authorizeRefusedClaim checks the job read action on the job of the refused
+// claim c, with the unit of the stored job as the object. A refused claim of
+// the local wrapper has no job, and its object is the workspace. It fails
+// closed: a handler with no job reader, a job that it cannot read and a job
+// on another unit are denied as a claim that does not exist.
+func (h *Handler) authorizeRefusedClaim(
+	ctx context.Context, caller *claimCaller, c *workspace.Claim, target *claimTarget,
+) error {
+	denied := fmt.Errorf("%w: the caller lacks %s on the job of a refused claim",
+		workspace.ErrClaimNotFound, identity.ActionJobRead)
+
+	obj := target.unit
+
+	if c.JobID != "" {
+		if h.jobs == nil {
+			return denied
+		}
+
+		j, err := h.jobs.Get(ctx, job.ID(c.JobID))
+		if err != nil {
+			h.logger.WarnContext(ctx, "read the job of a refused claim",
+				slog.String("job", c.JobID), slog.String("error", err.Error()))
+
+			return denied
+		}
+
+		// Defense in depth: the registry stores the claim of a job only on the
+		// unit of its job token. This check stays so that a claim row of
+		// another unit names no job of that unit.
+		if j.Spec.Unit.UnitID() != target.unit.UnitID() {
+			return denied
+		}
+
+		obj = j.Spec.Unit
+	}
+
+	err := h.authorizer.Authorize(ctx, caller.principal, identity.ActionJobRead, obj)
+	if err == nil {
+		return nil
+	}
+
+	if !errors.Is(err, identity.ErrDenied) {
+		return fmt.Errorf("authorize %s: %w", identity.ActionJobRead, err)
+	}
+
+	return denied
 }
 
 // claimWorkspace resolves the workspace of a claims call: its stable ID from
@@ -598,34 +627,59 @@ func newClaimResponse(claim workspace.Claim) claimResponse {
 	return out
 }
 
+// refusalAnswer returns the error that a register call answers for the
+// register error err. A refused claim of a runner job ends that job: the job
+// read shows blocked with the blocking claim. A block that fails answers its
+// error, not the refusal: the job token stays live, so the runner retries,
+// and the retry gets the stored refusal and blocks the job.
+func (h *Handler) refusalAnswer(ctx context.Context, id job.ID, err error, fence namespace.Fence) error {
+	overlap, ok := errors.AsType[*workspace.OverlapError](err)
+	if !ok || overlap.Refused.State != workspace.ClaimRefused {
+		return err
+	}
+
+	if blockErr := h.blockJob(ctx, id, overlap, fence); blockErr != nil {
+		return blockErr
+	}
+
+	return err
+}
+
 // blockJob moves the job of a refused claim to blocked, with the blocking
-// claim and the overlapping address. A job read or write error leaves the
-// refusal as it is: the caller still learns the refusal. A claim of the local
-// wrapper has no job, so nothing is blocked. A handler with no job blocker
-// logs that it left the job as it is.
+// claim and the overlapping address. A claim of the local wrapper has no job,
+// so nothing is blocked. It fails closed: a handler with no job blocker and a
+// job read or write error return an error, and the job is not blocked.
 func (h *Handler) blockJob(
 	ctx context.Context, id job.ID, overlap *workspace.OverlapError, fence namespace.Fence,
-) {
+) error {
 	if id == "" {
-		return
+		return nil
 	}
 
 	// Defense in depth: the server does not start with claims and a claimer
 	// that cannot block. This check stays so that a handler built another way
-	// records the skip instead of a silent return.
+	// answers an error instead of a refusal that leaves the job token live.
 	if h.jobBlocker == nil {
 		h.logger.WarnContext(ctx, "the server has no job blocker, so the job of a refused claim is not blocked",
 			slog.String("job", string(id)), slog.String("blocker", overlap.Blocker))
 
-		return
+		return fmt.Errorf("block job %s: %w", id, errNoJobBlocker)
 	}
 
 	err := h.jobBlocker.Block(ctx, id, overlap.Blocker, overlap.Address, fence)
 	if err != nil {
 		h.logger.WarnContext(ctx, "block the job of a refused claim",
 			slog.String("job", string(id)), slog.String("error", err.Error()))
+
+		return fmt.Errorf("block job %s: %w", id, err)
 	}
+
+	return nil
 }
+
+// errNoJobBlocker is the error of a handler that keeps claims and has no job
+// blocker.
+var errNoJobBlocker = errors.New("the server has no job blocker")
 
 // claimEntry returns the audit entry of an accepted claim: who registered it
 // and on which unit. The registry sets the time, the claim ID and the job ID.

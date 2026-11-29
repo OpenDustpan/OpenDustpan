@@ -138,6 +138,38 @@ func TestRunnerWiringRefusesAClaimerThatCannotBlock(t *testing.T) {
 	}
 }
 
+// claimerWithNoGate is a job claimer that can block the job of a refused
+// claim but takes no apply gate: it is not the durable claimer.
+type claimerWithNoGate struct {
+	*job.DurableClaimer
+}
+
+// TestRunnerWiringRefusesAClaimerWithNoApplyGate proves that a server does not
+// start with a job claimer that cannot take the apply gate: its Finish would
+// end an apply phase that the job layer did not check.
+func TestRunnerWiringRefusesAClaimerWithNoApplyGate(t *testing.T) {
+	t.Parallel()
+
+	opts := runnerOptions(t, "https://dustpan.test/",
+		withRunnerStores,
+		func(s *sqlite.Store) dustpan.Option { return dustpan.WithJobStore(s.Jobs()) },
+		func(s *sqlite.Store) dustpan.Option {
+			return dustpan.WithJobClaimer(func(g job.GateGuard) job.Claimer {
+				return claimerWithNoGate{DurableClaimer: job.NewClaimer(s.Jobs(), s.DurableOperations(), s, g)}
+			})
+		},
+	)
+
+	srv, err := dustpan.NewServer(opts...)
+	if err == nil {
+		err = srv.Start(t.Context())
+	}
+
+	if err == nil || !strings.Contains(err.Error(), "apply gate") {
+		t.Fatalf("server with a claimer that takes no apply gate = %v, want a refusal", err)
+	}
+}
+
 // withRunnerStores gives the server the runner stores of the SQLite store.
 func withRunnerStores(st *sqlite.Store) dustpan.Option {
 	return dustpan.WithRunners(st.Runners())
