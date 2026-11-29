@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/runner"
@@ -28,6 +29,38 @@ func JobPhaseOf(ctx context.Context, h *Handler, sess runner.Session) error {
 	c.session = sess
 
 	_, err := h.jobPhaseOf(httptest.NewRequestWithContext(ctx, http.MethodPost, "/", http.NoBody), &c)
+
+	return err
+}
+
+// CheckSessionEmptySubject calls the session check of h for a step-end report
+// whose proof header has a well-formed form and no sub= field, so that the
+// parse of the header passes and the subject is empty. It returns the error of
+// the check.
+func CheckSessionEmptySubject(ctx context.Context, h *Handler) error {
+	r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/", strings.NewReader("{}"))
+	r.Header.Set(protocol.HeaderRelease, "0.4.0")
+	r.Header.Set(protocol.HeaderProof, "v1 x=a t=1 n=b sig=AA")
+
+	var c call
+
+	rt := Route{Method: http.MethodPost, Path: protocol.PathSessionStepEnd, Scope: Scope(0), Actions: nil, Serve: nil}
+
+	return h.checkSession(r, rt, &c)
+}
+
+// SignedHashOfStepEnd calls the hash step of the proof check of h for a
+// step-end report with a valid release header and the body body. It returns
+// the error of the step.
+func SignedHashOfStepEnd(ctx context.Context, h *Handler, body io.Reader) error {
+	r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/", body)
+	r.Header.Set(protocol.HeaderRelease, "0.4.0")
+
+	var c call
+
+	rt := Route{Method: http.MethodPost, Path: protocol.PathSessionStepEnd, Scope: Scope(0), Actions: nil, Serve: nil}
+
+	_, err := h.signedHash(r, rt, &c)
 
 	return err
 }

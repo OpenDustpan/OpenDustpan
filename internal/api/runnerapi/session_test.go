@@ -2174,3 +2174,188 @@ func sendWithAddress(t *testing.T, b backend, set func(h http.Header)) {
 		t.Errorf("source address = %q, want no CR or LF and at most 128 bytes", ip)
 	}
 }
+
+// TestCheckSessionRefusesEmptySubjectAlone proves the empty half of the bound
+// check of the proof subject, alone. The proof header has the form of a proof
+// and no sub= field, so the parse of the header passes with an empty subject,
+// and the session lookup answers a lost claim for every ID. The check answers
+// bad-proof and writes one entry with the reason subject-bound. With the empty
+// half of the check removed, the call reaches the lookup and answers
+// claim-lost, and the test fails.
+func TestCheckSessionRefusesEmptySubjectAlone(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range wiringBackends() {
+		t.Run(b.name, func(t *testing.T) {
+			t.Parallel()
+
+			s, log := newAuditedSessionEnvWith(t, b, func(cfg *runnerapi.Config) {
+				cfg.Handoffs = errLookup{SessionStore: cfg.Handoffs, err: runner.ErrClaimLost}
+			})
+
+			err := runnerapi.CheckSessionEmptySubject(t.Context(), s.handler)
+			if !isError(err, runner.ErrBadProof) || isError(err, runner.ErrClaimLost) {
+				t.Fatalf("check with an empty subject = %v, want bad-proof and no claim-lost", err)
+			}
+
+			entries := log.endRefusals()
+			if len(entries) != 1 || entries[0].Reason != "subject-bound" {
+				t.Fatalf("end refusal entries = %+v, want one with the reason subject-bound", entries)
+			}
+		})
+	}
+}
+
+// failingBody is a request body whose read fails, as a body that the client
+// stops in the middle.
+type failingBody struct{}
+
+func (failingBody) Read([]byte) (int, error) { return 0, errStoreDown }
+
+// TestStepEndUnreadableBodyAudited proves that a step-end body that cannot be
+// read at all is refused as an invalid request and writes one unverified entry.
+// The spec names no reason for this case; the entry has the reason
+// body-too-large, the one reason of the read of the body.
+func TestStepEndUnreadableBodyAudited(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range wiringBackends() {
+		t.Run(b.name, func(t *testing.T) {
+			t.Parallel()
+
+			s, log := newAuditedSessionEnv(t, b, nil)
+
+			err := runnerapi.SignedHashOfStepEnd(t.Context(), s.handler, failingBody{})
+			if !isError(err, runner.ErrInvalid) {
+				t.Fatalf("signed hash of an unreadable body = %v, want invalid", err)
+			}
+
+			if containsText(fmt.Sprint(err), errStoreDown.Error()) {
+				t.Errorf("error holds the text of the read error: %v", err)
+			}
+
+			entries := log.endRefusals()
+			if len(entries) != 1 || !isUnverifiedEnd(&entries[0], "body-too-large") {
+				t.Fatalf("end refusal entries = %+v, want one unverified body-too-large entry", entries)
+			}
+		})
+	}
+}
+
+// failingGetOperations is a durable.Store whose Get fails with errStoreDown
+// once fail is set, as a store that does not answer the read of the phase.
+type failingGetOperations struct {
+	durable.Store
+
+	fail *atomic.Bool
+}
+
+func (o failingGetOperations) Get(ctx context.Context, id durable.ID) (durable.Operation, error) {
+	if o.fail.Load() {
+		return durable.Operation{}, errStoreDown
+	}
+
+	op, err := o.Store.Get(ctx, id)
+	if err != nil {
+		return op, fmt.Errorf("get: %w", err)
+	}
+
+	return op, nil
+}
+
+// TestStepEndPhaseLookupFailureAuditedUnavailable proves that a failure of the
+// phase lookup that is not a lost claim refuses the report as before and writes
+// one entry with the reason unavailable and the step label. With the audit call
+// of that branch removed, the test finds no entry.
+func TestStepEndPhaseLookupFailureAuditedUnavailable(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range wiringBackends() {
+		t.Run(b.name, func(t *testing.T) {
+			t.Parallel()
+
+			fail := &atomic.Bool{}
+			s, log := newAuditedSessionEnvWith(t, b, func(cfg *runnerapi.Config) {
+				cfg.Operations = failingGetOperations{Store: cfg.Operations, fail: fail}
+			})
+			l := s.launch()
+
+			fail.Store(true)
+
+			status, body := l.do(lostEnd(l))
+			if status != http.StatusInternalServerError || errorCode(t, body) != protocol.ErrorUnavailable {
+				t.Fatalf("end with a failing phase lookup = %d %s, want 500 unavailable", status, body)
+			}
+
+			if containsText(string(body), hostileToken) {
+				t.Errorf("response holds the text of the store error: %s", body)
+			}
+
+			checkEndRefusalOf(t, s, log, "unavailable", "init")
+		})
+	}
+}
+
+// countEntries returns the installation-scope entries of the audit log that
+// stand for refusals that the limiter did not record one by one.
+func (a *testAudit) countEntries() []audit.Entry {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	var out []audit.Entry
+
+	for i := range a.entries {
+		if a.entries[i].Action == "denials:suppressed" {
+			out = append(out, a.entries[i])
+		}
+	}
+
+	return out
+}
+
+// TestStepEndUnverifiedFloodWritesCountEntry proves the overflow of the denial
+// limiter for an unverified refusal: the table holds one key, so a refusal of a
+// second reason joins the aggregate and writes one count entry for the rest
+// instead of an entry of its own. Each answer stands. With the overflow branch
+// removed, the refusals write entries of their own and no count entry exists.
+func TestStepEndUnverifiedFloodWritesCountEntry(t *testing.T) {
+	t.Parallel()
+
+	const floods = 6
+
+	for _, b := range wiringBackends() {
+		t.Run(b.name, func(t *testing.T) {
+			t.Parallel()
+
+			clock := newFakeClock()
+			limiter := denylimit.New(denylimit.Config{
+				Window: time.Minute, MaxKeys: 1, MaxFlush: 0, MaxKeysPerPrincipal: 0, Now: clock.Now,
+			})
+
+			s, log := newAuditedSessionEnv(t, b, limiter)
+			l := s.launch()
+
+			noRelease := lostEnd(l)
+			noRelease.release = "-"
+
+			l.expect(t, "end with no release", noRelease, http.StatusBadRequest, protocol.ErrorInvalid)
+
+			wrongKey := lostEnd(l)
+			_, wrongKey.key = newKeyPair(t)
+
+			for range floods {
+				l.expect(t, "end with another key", wrongKey, http.StatusUnauthorized, protocol.ErrorBadProof)
+			}
+
+			if counts := log.countEntries(); len(counts) != 1 {
+				t.Fatalf("count entries = %+v, want 1 for the %d refusals of the second reason", counts, floods)
+			}
+
+			// The refusals of the second reason have no entry of their own.
+			entries := log.endRefusals()
+			if len(entries) != 1 || entries[0].Reason != "release" {
+				t.Fatalf("end refusal entries = %+v, want only the entry of the first reason", entries)
+			}
+		})
+	}
+}

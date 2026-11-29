@@ -137,9 +137,11 @@ func (h *Handler) checkSession(r *http.Request, rt Route, c *call) error {
 		return err
 	}
 
-	// Defense in depth: the session lookup refuses an unknown subject too; this
-	// check stays so that a new caller cannot skip the bound. The entry of the
-	// refusal has no session hash, because the subject is not inside the bounds.
+	// Defense in depth: the session lookup refuses an unknown subject too, and
+	// parseProof refuses an empty sub= field too; this check stays so that a new
+	// caller of checkSession cannot skip the bound. It does not rely on parseProof
+	// or on the lookup. The entry of the refusal has no session hash, because the
+	// subject is not inside the bounds.
 	if proof.Subject == "" || len(proof.Subject) > maxSessionID {
 		h.recordPreProofEndRefusal(r, rt, endRefusedSubjectBound, "")
 
