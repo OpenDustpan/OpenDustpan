@@ -19,6 +19,9 @@ Files of the change (each is named in a task):
 - cmd/opendustpan/job_steps_validate.go (NEW): the command `opendustpan job steps validate`.
 - cmd/opendustpan/commands.go (existing): one row for the command in commandTable.
 - cmd/opendustpan/main.go (existing): the one place that may exit; it maps the step-invalid refusal of the command to exit code 2.
+- internal/cli/client/client.go (existing): the usage text gets the line `opendustpan job steps validate <file>` in the Operate group, after `opendustpan store check`, because TestUsageNamesEveryCommand and TestUsageGroupsByIntent require every command row in the usage.
+- cmd/opendustpan/help_test.go (existing): the Operate group of TestUsageGroupsByIntent lists `job steps validate` after `store check`.
+- internal/cli/reference.go (existing): one row for the command in the client flags table; docs/reference/configuration.md (existing) is regenerated from it.
 - internal/errcode/catalog_launcher.go (NEW): the code launcher.step-invalid and its launcherSpecs.
 - internal/errcode/catalog.go (existing): the line `launcherSpecs,` in the list of specs, in name order.
 - internal/errcode/testdata/catalog/launcher.txt (NEW): the line of launcher.step-invalid.
