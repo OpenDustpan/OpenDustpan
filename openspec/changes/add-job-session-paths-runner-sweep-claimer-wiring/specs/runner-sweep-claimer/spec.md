@@ -70,7 +70,7 @@ If a sweep report request lacks a valid session proof, an open session or owners
 
 ### Requirement: bounded-sweep-report
 
-While a sweep session uploads its report, the server SHALL enforce the bounds of the report and store the stream encrypted with the data key of the namespace.
+While a sweep session uploads its report, the server SHALL enforce the bounds of the report and store the stream sealed with the per-operation scope `secret.NewScope(namespace, operation)`.
 
 #### Scenario: Over-bound line refused
 - **WHEN** the launcher uploads a line above 64 KiB, or a report above 1 GiB or 5,000,000 records
@@ -82,7 +82,19 @@ While a sweep session uploads its report, the server SHALL enforce the bounds of
 
 #### Scenario: Valid report stored encrypted
 - **WHEN** the launcher uploads a bounded report under its sweep session
-- **THEN** the server stores the stream under the data key of the namespace, under a blob key that the server builds for this attempt.
+- **THEN** the server stores the stream sealed with the per-operation scope, under a blob key that the server builds for this attempt.
+
+#### Scenario: Report sealed for one operation does not open as another
+- **WHEN** a report that the server sealed for one sweep operation is opened with the scope of another operation
+- **THEN** the open fails and returns no plain text.
+
+#### Scenario: Open scope comes from the stored row
+- **WHEN** the server opens a stored report
+- **THEN** it builds the scope from the stored sweep row, and it never reads the namespace or the operation from the request.
+
+#### Scenario: No scan store
+- **WHEN** the server has no scan store and the launcher calls `PUT /runner/v1/session/sweep-report`
+- **THEN** the server answers 404 with code `not-found`, the message "the server has no scan store; start it with --database set to a SQLite or PostgreSQL database" and the protocol error shape, and it stores nothing.
 
 #### Scenario: Cut stream
 - **WHEN** the connection drops before the end of the upload
@@ -95,6 +107,14 @@ While a sweep session uploads its report, the server SHALL enforce the bounds of
 #### Scenario: Scope outside the target
 - **WHEN** the header of the report names a scope that the target does not name
 - **THEN** the server answers 400, drops the staged report and fails the sweep.
+
+### Requirement: sweep-report-scope-from-row
+
+The server SHALL build the sealing scope of a sweep report from the stored sweep row, and never from the request, on the open path and on the seal path.
+
+#### Scenario: Request names another operation
+- **WHEN** a request carries a namespace or an operation that differs from the stored sweep row
+- **THEN** the server ignores the value of the request, and it uses the scope of the stored row.
 
 ### Requirement: valid-sweep-report-format
 
