@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"strings"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/unmanaged"
@@ -73,7 +74,7 @@ func (s *sweepReportStore) StoreSweepReport(
 	// writes a byte. CompleteScan checks the claim again in its transaction, as
 	// a layer that does not rely on this read: the claim can end between this
 	// read and the completion.
-	if claimErr := checkLiveClaim(op, c); claimErr != nil {
+	if claimErr := checkLiveClaim(op, c, s.denials.now()); claimErr != nil {
 		// The denial entry needs no live claim: it goes through the audit
 		// store with the fence only.
 		s.denials.record(ctx, fence, op.Key, c, "the claim of the report is not the live claim")
@@ -213,11 +214,19 @@ func (s *sweepReportStore) complete(ctx context.Context, done reportDone) error 
 
 // checkLiveClaim returns durable.ErrClaimLost when c is not the claim that op
 // holds now: a claim that ended, a takeover under another token, or a claim of
-// another owner or operation. A stale claim then writes no blob.
-func checkLiveClaim(op durable.Operation, c durable.Claim) error {
+// another owner or operation. It also refuses a claim whose expiry is not after
+// now, and a claim with no expiry. A stale claim then writes no blob.
+func checkLiveClaim(op durable.Operation, c durable.Claim, now time.Time) error {
 	held := op.Claim
 	if held.Token == 0 || held.Token != c.Token || held.Owner != c.Owner || held.Operation != c.Operation {
 		return fmt.Errorf("%w: the claim of the report is not the live claim of the sweep", durable.ErrClaimLost)
+	}
+
+	// Fail closed: a claim that expired, or that carries no expiry, is lost.
+	// CompleteScan checks the expiry again on the clock of the store; this check
+	// stays so that no byte of the report is written under an expired claim.
+	if !c.ExpiresAt.After(now) {
+		return fmt.Errorf("%w: the claim of the report expired", durable.ErrClaimLost)
 	}
 
 	return nil

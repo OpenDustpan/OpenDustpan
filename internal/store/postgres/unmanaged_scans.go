@@ -550,6 +550,20 @@ func completionClaim(
 		return durable.Claim{}, nil, fmt.Errorf("%w: the claim names another operation", durable.ErrClaimLost)
 	}
 
+	// Defense in depth: the report store of the SDK refuses an expired claim
+	// before it writes a blob, and endClaim checks the stored expiry; this check
+	// stays so that a caller that skips both cannot complete a sweep under a
+	// claim that expired on the clock of the store, or that has no expiry. It
+	// does not rely on either layer.
+	now, err := q.DatabaseNowMs(ctx)
+	if err != nil {
+		return durable.Claim{}, nil, fmt.Errorf("read the clock of the store: %w", err)
+	}
+
+	if c.Claim.ExpiresAt.UnixMilli() <= now {
+		return durable.Claim{}, nil, fmt.Errorf("%w: the claim expired", durable.ErrClaimLost)
+	}
+
 	claim := durable.Claim{
 		Operation: durable.ID(op.ID), Owner: c.Claim.Owner, Token: c.Claim.Token,
 		ExpiresAt: c.Claim.ExpiresAt,

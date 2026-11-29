@@ -990,6 +990,11 @@ func (m *mem) CompleteScan(
 		return unmanaged.Scan{}, durable.ErrClaimLost
 	}
 
+	// A claim that expired, or that has no expiry, is lost.
+	if !c.Claim.ExpiresAt.After(time.Now()) {
+		return unmanaged.Scan{}, durable.ErrClaimLost
+	}
+
 	to, err := unmanaged.NextScan(s.Kind, s.Status, c.Event)
 	if err != nil {
 		return unmanaged.Scan{}, err
@@ -1294,7 +1299,7 @@ func TestMem(t *testing.T) {
 				defer m.mu.Unlock()
 				c := durable.Claim{
 					Operation: durable.ID(id), Owner: "runner-1", Token: int64(m.next + 1),
-					ExpiresAt: time.Time{},
+					ExpiresAt: time.Now().Add(time.Hour),
 				}
 				m.next++
 				m.scanClaims[scanClaimKey(ns, id)] = c

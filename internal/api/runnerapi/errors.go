@@ -11,6 +11,7 @@ import (
 	"strconv"
 
 	"opendustpan.org/opendustpan/internal/api/faultlog"
+	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/proxysessionsvc"
 	"opendustpan.org/opendustpan/internal/store/schema"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -248,17 +249,19 @@ func claimRefused(err error) (int, protocol.Error, bool) {
 }
 
 // sweepFinishRefused maps the refusal of a finish for a sweep session: 400
-// invalid with the message that a sweep has no finish.
+// invalid with the message that a sweep has no finish. It also returns the
+// code of the catalog for the refusal. The wire code stays "invalid", the code
+// that the runner protocol and its clients know.
 func sweepFinishRefused(
 	err error, mk func(status int, code string, sentinels ...error) (int, protocol.Error),
-) (int, protocol.Error, bool) {
+) (int, protocol.Error, string, bool) {
 	if errors.Is(err, errSweepNoFinish) {
 		status, body := mk(http.StatusBadRequest, protocol.ErrorInvalid, errSweepNoFinish)
 
-		return status, body, true
+		return status, body, errcode.RunnerSweepNoFinish, true
 	}
 
-	return 0, protocol.Error{Code: "", Message: "", Supported: ""}, false
+	return 0, protocol.Error{Code: "", Message: "", Supported: ""}, "", false
 }
 
 // classifyProtocolOther maps the errors of claims and requests.
@@ -279,7 +282,7 @@ func classifyProtocolOther(
 		return mk(http.StatusNotFound, protocol.ErrorNotFound, errSweepStoreOff)
 	}
 
-	if status, body, ok := sweepFinishRefused(err, mk); ok {
+	if status, body, _, ok := sweepFinishRefused(err, mk); ok {
 		return status, body
 	}
 

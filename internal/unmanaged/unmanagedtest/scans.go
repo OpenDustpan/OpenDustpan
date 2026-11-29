@@ -1719,6 +1719,10 @@ func testCompleteScanLostClaim(t *testing.T, h Harness) {
 	}{
 		{"stale token", func(c *unmanaged.ScanCompletion) { c.Claim.Token++ }},
 		{"foreign claim", func(c *unmanaged.ScanCompletion) { c.Claim.Operation = "op-other" }},
+		// The stored claim is live: only the expiry that the caller presents is
+		// not after the clock of the store.
+		{"expired claim", func(c *unmanaged.ScanCompletion) { c.Claim.ExpiresAt = time.Now().Add(-time.Minute) }},
+		{"claim with no expiry", func(c *unmanaged.ScanCompletion) { c.Claim.ExpiresAt = time.Time{} }},
 	}
 
 	for i, tc := range cases {
