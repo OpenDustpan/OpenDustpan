@@ -632,8 +632,16 @@ func checkEnrollUsedID(e *totpEnv) {
 		e.want("an enroll of a used ID for "+personID, err, stepup.ErrInvalid)
 	}
 
-	// The two enrolls above and the two refused enrolls each have an entry.
-	e.wantCount(actionEnroll, totpPair+totpPair)
+	// The ID of the pending factor of the person is in use too: an enroll
+	// replaces that factor only with a new ID.
+	again := factorOf(totpPerson, totpNext, at.Add(time.Hour))
+	again.Sealed = []byte("sealed-again")
+
+	err := e.s.EnrollTOTP(e.ctx(), again, e.entry(at, actionEnroll, totpNext))
+	e.want("an enroll of the ID of the pending factor", err, stepup.ErrInvalid)
+
+	// The two enrolls above and the three refused enrolls each have an entry.
+	e.wantCount(actionEnroll, totpPair+totpPair+1)
 
 	f := e.factor()
 	sealed := "sealed-" + totpFactor + "\x00\xff"
@@ -642,7 +650,7 @@ func checkEnrollUsedID(e *totpEnv) {
 		e.fail("the active factor reads back as %+v after the refused enrolls", f)
 	}
 
-	_, err := e.s.TOTP(e.ctx(), totpOther)
+	_, err = e.s.TOTP(e.ctx(), totpOther)
 	e.want("a read of the other person after the refused enroll", err, stepup.ErrNotFound)
 
 	err = e.s.ConfirmTOTP(e.ctx(), totpOther, totpFactor, at, e.entry(at, actionConfirm, totpFactor))

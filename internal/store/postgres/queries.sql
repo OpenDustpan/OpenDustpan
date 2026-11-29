@@ -6918,8 +6918,10 @@ DELETE FROM mfa_totp_factors WHERE person_id = sqlc.arg('person_id') AND id <> s
 DELETE FROM mfa_pending_sign_ins WHERE digest = $1;
 
 -- name: DeletePendingTOTPFactorsOfPerson :execrows
--- Deletes the pending factors of the person. The active factor stays.
-DELETE FROM mfa_totp_factors WHERE person_id = $1 AND pending = TRUE;
+-- Deletes the pending factors of the person other than the factor keep_id.
+-- The active factor stays.
+DELETE FROM mfa_totp_factors
+WHERE person_id = sqlc.arg('person_id') AND pending = TRUE AND id <> sqlc.arg('keep_id');
 
 -- name: DeleteRecoveryCode :execrows
 DELETE FROM mfa_recovery_codes WHERE person_id = sqlc.arg('person_id') AND digest = sqlc.arg('digest');
@@ -6932,8 +6934,12 @@ DELETE FROM mfa_recovery_codes WHERE person_id = $1;
 DELETE FROM mfa_totp_factors WHERE person_id = $1;
 
 -- name: EnrollTOTPFactor :execrows
+-- Inserts a pending factor. A factor ID in use inserts no row, and the
+-- statement does not fail, so the transaction stays usable for the audit entry
+-- of the denial.
 INSERT INTO mfa_totp_factors (id, person_id, sealed, pending, pending_until_ms)
-VALUES ($1, $2, $3, TRUE, $4);
+VALUES ($1, $2, $3, TRUE, $4)
+ON CONFLICT (id) DO NOTHING;
 
 -- name: InsertRecoveryCode :exec
 INSERT INTO mfa_recovery_codes (person_id, digest) VALUES ($1, $2);
@@ -6971,10 +6977,9 @@ SELECT id, person_id, totp_id, count, at_ms, expires_at_ms, consumed_at_ms
 FROM mfa_totp_attempts WHERE id = $1;
 
 -- name: TOTPFactorIDInUse :one
--- Counts the factors with the ID, other than a pending factor of the person.
--- An enroll replaces that pending factor, so it does not use the ID.
-SELECT COUNT(*) FROM mfa_totp_factors
-WHERE id = sqlc.arg('id') AND NOT (person_id = sqlc.arg('person_id') AND pending = TRUE);
+-- Counts the factors with the ID. Each stored factor uses its ID, also a
+-- pending factor of the person that the enroll replaces.
+SELECT COUNT(*) FROM mfa_totp_factors WHERE id = $1;
 
 -- name: TOTPFactorOfPerson :one
 SELECT id, person_id, sealed, pending, pending_until_ms, last_step, failures, locked_until_ms, disabled,
