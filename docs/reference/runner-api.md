@@ -249,7 +249,8 @@ longer live gets `claim-lost` before the server checks the proof. Each step end
 that the server refuses before the proof check, or at it, also writes an entry
 with the action `runner.step.end-refused` in the installation scope. The reason
 is one of `release` (no release header, or a release outside the skew),
-`body-too-large`, `bad-proof-header`, `subject-bound`, `unknown-session`,
+`body-too-large` (the body has more than 4 MiB), `body-unreadable` (the server
+cannot read the body), `bad-proof-header`, `subject-bound`, `unknown-session`,
 `claim-lost`, `retired`, `unavailable` (the lookup of the session fails) and
 `bad-proof` (the signature, the time or the nonce is not valid). No proof
 authenticated the request, so the entry is marked as not verified. It holds the

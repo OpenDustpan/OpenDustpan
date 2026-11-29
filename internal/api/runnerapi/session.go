@@ -249,7 +249,13 @@ func (h *Handler) signedHash(r *http.Request, rt Route, c *call) ([]byte, error)
 	var err error
 
 	if c.body, err = readBody(r, maxProtocolBody); err != nil {
-		h.recordPreProofEndRefusal(r, rt, endRefusedBodyTooLarge, "")
+		why := endRefusedBodyTooLarge
+
+		if _, unreadable := errors.AsType[bodyUnreadableError](err); unreadable {
+			why = endRefusedBodyUnreadable
+		}
+
+		h.recordPreProofEndRefusal(r, rt, why, "")
 
 		return nil, err
 	}
@@ -667,6 +673,7 @@ const (
 const (
 	endRefusedRelease        = "release"
 	endRefusedBodyTooLarge   = "body-too-large"
+	endRefusedBodyUnreadable = "body-unreadable"
 	endRefusedBadProofHeader = "bad-proof-header"
 	endRefusedSubjectBound   = "subject-bound"
 	endRefusedUnknownSession = "unknown-session"

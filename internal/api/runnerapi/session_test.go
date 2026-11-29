@@ -1,12 +1,15 @@
 package runnerapi_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"slices"
 	"strconv"
@@ -1870,9 +1873,14 @@ func preProofCases() []preProofCase {
 		return s.send(req)
 	}
 
+	// cutBody sends a request whose body is shorter than its Content-Length and
+	// then closes its side of the connection, so that the read of the body on the
+	// server fails.
 	return []preProofCase{
 		newPreProofCase("no release header", "release", http.StatusBadRequest, protocol.ErrorInvalid).
 			withCall(func(c *lcall) { c.release = "-" }),
+		newPreProofCase("body cut before its length", "body-unreadable", http.StatusBadRequest, protocol.ErrorInvalid).
+			withSend(sendCutBody),
 		newPreProofCase("body over the bound", "body-too-large", http.StatusBadRequest, protocol.ErrorInvalid).
 			withCall(func(c *lcall) { c.body = bytes.Repeat([]byte{'a'}, protocol.MaxBody+1) }),
 		newPreProofCase("proof header not valid", "bad-proof-header", http.StatusUnauthorized, protocol.ErrorBadProof).
@@ -1892,6 +1900,60 @@ func preProofCases() []preProofCase {
 		newPreProofCase("signature of another key", "bad-proof", http.StatusUnauthorized, protocol.ErrorBadProof).
 			withCall(func(c *lcall) { c.key = otherKey }).withHash(),
 	}
+}
+
+// sendCutBody sends a step-end request whose body is shorter than its
+// Content-Length and then closes its side of the connection, so that the read
+// of the body on the server fails.
+func sendCutBody(s *sessionEnv, l *launcher) (int, []byte) {
+	s.t.Helper()
+
+	host := strings.TrimPrefix(s.server.URL, "http://")
+
+	var dialer net.Dialer
+
+	conn, err := dialer.DialContext(s.t.Context(), "tcp", host)
+	if err != nil {
+		s.t.Fatalf("dial: %v", err)
+	}
+
+	defer func() {
+		if cerr := conn.Close(); cerr != nil {
+			s.t.Logf("close: %v", cerr)
+		}
+	}()
+
+	tcp, ok := conn.(*net.TCPConn)
+	if !ok {
+		s.t.Fatalf("connection is %T, want a TCP connection", conn)
+	}
+
+	head := "POST " + stepPath(protocol.PathSessionStepEnd, "init") + " HTTP/1.1\r\nHost: " + host +
+		"\r\n" + protocol.HeaderRelease + ": 0.4.0\r\n" + protocol.HeaderProof + ": v1 sub=" + l.id +
+		"\r\nContent-Length: 100\r\n\r\n{}"
+	if _, err = tcp.Write([]byte(head)); err != nil {
+		s.t.Fatalf("write: %v", err)
+	}
+
+	if err = tcp.CloseWrite(); err != nil {
+		s.t.Fatalf("close write: %v", err)
+	}
+
+	resp, err := http.ReadResponse(bufio.NewReader(tcp), nil)
+	if err != nil {
+		s.t.Fatalf("read answer: %v", err)
+	}
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		s.t.Fatalf("read answer body: %v", err)
+	}
+
+	if err = resp.Body.Close(); err != nil {
+		s.t.Fatalf("close answer body: %v", err)
+	}
+
+	return resp.StatusCode, body
 }
 
 func newPreProofCase(name, why string, status int, code string) preProofCase {
@@ -2213,9 +2275,8 @@ type failingBody struct{}
 func (failingBody) Read([]byte) (int, error) { return 0, errStoreDown }
 
 // TestStepEndUnreadableBodyAudited proves that a step-end body that cannot be
-// read at all is refused as an invalid request and writes one unverified entry.
-// The spec names no reason for this case; the entry has the reason
-// body-too-large, the one reason of the read of the body.
+// read at all is refused as an invalid request and writes one unverified entry
+// with the reason body-unreadable, not body-too-large.
 func TestStepEndUnreadableBodyAudited(t *testing.T) {
 	t.Parallel()
 
@@ -2235,8 +2296,8 @@ func TestStepEndUnreadableBodyAudited(t *testing.T) {
 			}
 
 			entries := log.endRefusals()
-			if len(entries) != 1 || !isUnverifiedEnd(&entries[0], "body-too-large") {
-				t.Fatalf("end refusal entries = %+v, want one unverified body-too-large entry", entries)
+			if len(entries) != 1 || !isUnverifiedEnd(&entries[0], "body-unreadable") {
+				t.Fatalf("end refusal entries = %+v, want one unverified body-unreadable entry", entries)
 			}
 		})
 	}
