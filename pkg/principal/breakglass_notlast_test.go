@@ -30,6 +30,13 @@ func (f *fakeEnabledReader) CountEnabledBreakGlassPrincipal(context.Context, str
 // of a disable and a delete. The set comes from the read, so a row that reads
 // an enabled account is refused, a row that reads none passes, and a failed
 // read fails closed.
+//
+// The fake reads only the row of id, as the adapters do after a conditional
+// write that matched no row. RequireNotLast does not count the other accounts,
+// so a case with two enabled accounts is not a case of this function: the
+// conformance case testNoWorkingBreakGlassRefused in principaltest disables
+// one of two enabled accounts through each adapter and checks that only the
+// write on the last one is refused.
 func TestRequireNotLast(t *testing.T) {
 	t.Parallel()
 

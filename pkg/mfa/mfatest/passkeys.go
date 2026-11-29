@@ -91,6 +91,10 @@ func passkeyCases() []passkeyCase {
 			test: testAddBreakGlassPerson,
 		},
 		{
+			name: "an add of a new break-glass person with one passkey never fails with ErrLimit",
+			test: testAddBreakGlassPersonNeverLimit,
+		},
+		{
 			name: "an add of a break-glass person whose passkey insert fails stores no person and no entry",
 			test: testAddBreakGlassPersonInsertFails,
 		},
@@ -1111,6 +1115,36 @@ func testAddBreakGlassPerson(t *testing.T, s PasskeyStore) {
 	if len(storedEntries) != 1 || len(storedEntries[0].Changes) == 0 ||
 		storedEntries[0].Changes[0].New != first.ID {
 		t.Fatalf("entry of the add = %+v, want one entry whose changes name %q", storedEntries, first.ID)
+	}
+}
+
+// testAddBreakGlassPersonNeverLimit proves that the add of a new person with
+// its first passkey is never refused with ErrLimit: a new person holds no
+// passkey before the insert. The case fails if an adapter adds a count check
+// that refuses a first passkey.
+func testAddBreakGlassPersonNeverLimit(t *testing.T, s PasskeyStore) {
+	t.Helper()
+
+	p := breakGlassPrincipal()
+	first := passkeyOf(1, p.ID)
+
+	err := s.AddBreakGlassPerson(t.Context(), p, first, breakGlassAddEntry(p.ID, first.ID, at(0)))
+	if errors.Is(err, mfa.ErrLimit) {
+		t.Fatalf("add break-glass person with one passkey: err = %v, want no ErrLimit", err)
+	}
+
+	if err != nil {
+		t.Fatalf("add break-glass person with one passkey: %v", err)
+	}
+
+	_, err = s.GetPrincipal(t.Context(), p.ID)
+	if err != nil {
+		t.Fatalf("principal after the add: %v", err)
+	}
+
+	stored, err := s.PasskeyByCredentialID(t.Context(), credential(1))
+	if err != nil || stored.ID != first.ID || stored.PersonID != p.ID {
+		t.Fatalf("passkey = %+v, %v; want %q of %q", stored, err, first.ID, p.ID)
 	}
 }
 

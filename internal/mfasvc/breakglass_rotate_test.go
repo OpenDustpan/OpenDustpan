@@ -119,12 +119,12 @@ func TestBreakGlassRotate(t *testing.T) {
 	})
 }
 
-// TestBreakGlassRotateFreshStepSettingOff checks the service's own fresh
+// TestBreakGlassRotateStaleSignInRefused checks the service's own fresh
 // sign-in check: a rotation with a stale sign-in returns the fresh-step
-// refusal and changes nothing. The service has no fresh-step setting, so
-// this test does not model one. TestBreakGlassRouteFreshStep in the HTTP
-// adapter checks the step with the installation setting off.
-func TestBreakGlassRotateFreshStepSettingOff(t *testing.T) {
+// refusal and changes nothing. The service reads no fresh-step setting.
+// TestBreakGlassRouteFreshStep in the HTTP adapter checks the step with the
+// installation setting off.
+func TestBreakGlassRotateStaleSignInRefused(t *testing.T) {
 	t.Parallel()
 
 	f := newBreakGlassFixture(t)
