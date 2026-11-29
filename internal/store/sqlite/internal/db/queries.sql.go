@@ -25914,19 +25914,13 @@ func (q *Queries) TOTPAttemptByID(ctx context.Context, id string) (MfaTotpAttemp
 }
 
 const tOTPFactorIDInUse = `-- name: TOTPFactorIDInUse :one
-SELECT COUNT(*) FROM mfa_totp_factors
-WHERE id = ?1 AND NOT (person_id = ?2 AND pending = 1)
+SELECT COUNT(*) FROM mfa_totp_factors WHERE id = ?
 `
 
-type TOTPFactorIDInUseParams struct {
-	ID       string
-	PersonID string
-}
-
-// Counts the factors with the ID, other than a pending factor of the person.
-// An enroll replaces that pending factor, so it does not use the ID.
-func (q *Queries) TOTPFactorIDInUse(ctx context.Context, arg TOTPFactorIDInUseParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, tOTPFactorIDInUse, arg.ID, arg.PersonID)
+// Counts the factors with the ID. Each stored factor uses its ID, also a
+// pending factor of the person that the enroll replaces.
+func (q *Queries) TOTPFactorIDInUse(ctx context.Context, id string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, tOTPFactorIDInUse, id)
 	var count int64
 	err := row.Scan(&count)
 	return count, err

@@ -188,7 +188,7 @@ func TestTOTPCasesHaveTeeth(t *testing.T) {
 		},
 		{
 			"an attempt with no active factor and no entry",
-			"an attempt with no active factor fails with ErrNotFound, counts nothing and appends its entry",
+			"a person with no active factor is ErrNotFound",
 			beginRefusesSilently,
 		},
 		{
@@ -243,7 +243,7 @@ func TestTOTPCasesHaveTeeth(t *testing.T) {
 		},
 		{
 			"a reset that refuses with no entry",
-			"a reset with a person ID that is not valid fails with ErrInvalid and appends its denial entry",
+			"a reset deletes the active and the pending factor and appends one entry",
 			refusalWritesNoEntry,
 		},
 		{

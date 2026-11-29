@@ -52,9 +52,6 @@ const (
 	nameConfirm = "a confirm makes the pending factor active, deletes the earlier factor and appends one entry"
 	nameReset   = "a reset deletes the active and the pending factor and appends one entry"
 
-	nameAttemptInactive = "an attempt with no active factor fails with ErrNotFound, counts nothing and appends its " +
-		"entry"
-
 	nameSignInHigher   = "AcceptSignInStep: a higher step passes and sets the last step"
 	nameSignInEqual    = "AcceptSignInStep: an equal or lower step fails with ErrUsed and appends one refusal entry"
 	nameSignInInactive = "AcceptSignInStep: a factor that is not active fails with ErrNotFound and appends one " +
@@ -193,7 +190,6 @@ func totpAttemptCases() []totpCase {
 		{name: "wrong codes in a row lock the factor until the lockout ends", check: checkLocks},
 		{name: "the attempt at the lock limit accepts a good code", check: checkAttemptAtLockLimit},
 		{name: "an attempt after the lock limit fails with ErrLocked and counts nothing", check: checkAttemptAfterLock},
-		{name: nameAttemptInactive, check: checkAttemptInactive},
 		{name: "wrong codes up to the upper limit disable the factor", check: checkDisables},
 		{name: "the attempt at the upper limit accepts a good code", check: checkAttemptAtUpperLimit},
 		{
@@ -204,10 +200,6 @@ func totpAttemptCases() []totpCase {
 		{name: "a good code sets the failure count to 0", check: checkGoodCodeResets},
 		{name: "an accept after a reset or a new active factor fails with ErrNotFound", check: checkAcceptAfterReplace},
 		{name: nameReset, check: checkReset},
-		{
-			name:  "a reset with a person ID that is not valid fails with ErrInvalid and appends its denial entry",
-			check: checkResetInvalid,
-		},
 		{name: nameSignInHigher, check: checkSignInHigher},
 		{name: nameSignInEqual, check: checkSignInEqual},
 		{name: nameSignInInactive, check: checkSignInInactive},
@@ -662,6 +654,21 @@ func checkEnrollUsedID(e *totpEnv) {
 	if f := e.factor(); f.ID != totpNext {
 		e.fail("the active factor is %s after the confirm of the pending factor, want %s", f.ID, totpNext)
 	}
+
+	// Enrolls of one new ID at the same time: one wins, and each refused
+	// enroll commits its denial entry.
+	before := e.count(actionEnroll)
+	errs := runAll(totpRacers, func(int) error {
+		racer := factorOf(totpOther, totpThird, at.Add(time.Hour))
+
+		return e.s.EnrollTOTP(e.ctx(), racer, e.entry(at, actionEnroll, totpThird))
+	})
+
+	if o := tallyTOTP(errs, stepup.ErrInvalid); o.passed != 1 || o.refused != totpRacers-1 {
+		e.fail("enrolls of one ID at the same time: %+v (%v), want 1 passed and %d refused", o, errs, totpRacers-1)
+	}
+
+	e.wantCount(actionEnroll, before+totpRacers)
 }
 
 // confirmErr fails the case unless a confirm of the factor id returns want.
@@ -742,10 +749,21 @@ func checkNoActive(e *totpEnv) {
 	_, err := e.s.TOTP(e.ctx(), totpPerson)
 	e.want("a person with no factor", err, stepup.ErrNotFound)
 
+	// An attempt with no active factor fails with ErrNotFound, counts
+	// nothing and appends its entry.
+	_, err = e.begin(totpNow())
+	e.want("an attempt of a person with no factor", err, stepup.ErrNotFound)
+	e.wantCount(actionAttempt, 1)
+
 	e.enroll(totpPerson, totpFactor)
 
 	_, err = e.s.TOTP(e.ctx(), totpPerson)
 	e.want("a person with a pending factor only", err, stepup.ErrNotFound)
+
+	_, err = e.begin(totpNow())
+	e.want("an attempt of a person with a pending factor only", err, stepup.ErrNotFound)
+	e.wantCount(actionAttempt, 1+1)
+	e.wantCount(actionLockout, 0)
 }
 
 // accept sends the reservation a with the step at the time of a.
@@ -1069,19 +1087,6 @@ func checkAttemptAfterLock(e *totpEnv) {
 	e.wantCount(actionAttempt, stepup.TOTPLockLimit+1)
 }
 
-func checkAttemptInactive(e *totpEnv) {
-	_, err := e.begin(totpNow())
-	e.want("an attempt of a person with no factor", err, stepup.ErrNotFound)
-	e.wantCount(actionAttempt, 1)
-
-	e.enroll(totpPerson, totpFactor)
-
-	_, err = e.begin(totpNow())
-	e.want("an attempt of a person with a pending factor only", err, stepup.ErrNotFound)
-	e.wantCount(actionAttempt, 1+1)
-	e.wantCount(actionLockout, 0)
-}
-
 func checkDisables(e *totpEnv) {
 	e.active(totpPerson, totpFactor)
 
@@ -1212,29 +1217,24 @@ func (e *totpEnv) mustBeginFor(id string) stepup.Attempt {
 	return a
 }
 
-func checkResetInvalid(e *totpEnv) {
-	e.active(totpPerson, totpFactor)
-
-	at := totpNow()
-	err := e.s.ResetTOTP(e.ctx(), "", e.entry(at, actionReset, totpFactor))
-	e.want("a reset of an empty person ID", err, stepup.ErrInvalid)
-
-	// The refusal commits its denial entry, and changes no factor.
-	e.wantCount(actionReset, 1)
-	e.factor()
-}
-
 func checkReset(e *totpEnv) {
 	e.active(totpOther, totpThird)
 	e.active(totpPerson, totpFactor)
 	e.enroll(totpPerson, totpNext)
 
+	// A reset with a person ID that is not valid fails with ErrInvalid,
+	// commits its denial entry and changes no factor.
+	err := e.s.ResetTOTP(e.ctx(), "", e.entry(totpNow(), actionReset, totpFactor))
+	e.want("a reset of an empty person ID", err, stepup.ErrInvalid)
+	e.wantCount(actionReset, 1)
+	e.factor()
+
 	e.wantNoErr("a reset", e.s.ResetTOTP(e.ctx(), totpPerson, e.entry(totpNow(), actionReset, totpFactor)))
 
-	_, err := e.s.TOTP(e.ctx(), totpPerson)
+	_, err = e.s.TOTP(e.ctx(), totpPerson)
 	e.want("the active factor after the reset", err, stepup.ErrNotFound)
 	e.confirmErr(totpNext, stepup.ErrNotFound)
-	e.wantCount(actionReset, 1)
+	e.wantCount(actionReset, 1+1)
 
 	// The factor of another person stays.
 	f, err := e.s.TOTP(e.ctx(), totpOther)

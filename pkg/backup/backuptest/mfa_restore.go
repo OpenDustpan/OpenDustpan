@@ -887,6 +887,21 @@ func testRestoreKeepsLockOfLaterFactor(t *testing.T, s MFARestoreStore) {
 	c.factorID = mfaFactor
 
 	c.wantStricter(locked)
+
+	// The sign-in with the restored factor is refused with ErrLocked, and the
+	// refusal has its audit entry.
+	const refused = "person:totp-sign-in-refused"
+
+	before := len(c.entriesOf(refused))
+
+	if err := c.signIn(mfaUsedStep+1, c.now); !errors.Is(err, stepup.ErrLocked) {
+		t.Fatalf("a sign-in with the restored factor: err = %v, want ErrLocked", err)
+	}
+
+	if got := len(c.entriesOf(refused)); got != before+1 {
+		t.Fatalf("entries of the refused sign-in = %d, want %d", got, before+1)
+	}
+
 	c.wantLockedAndUsed()
 
 	if entries := c.entriesOf(backup.ActionEndedTOTPLocks); len(entries) != 0 {

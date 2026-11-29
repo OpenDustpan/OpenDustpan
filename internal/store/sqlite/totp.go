@@ -33,7 +33,7 @@ const (
 // EnrollTOTP implements stepup.TOTPStore.
 func (s *Store) EnrollTOTP(ctx context.Context, f stepup.TOTP, e audit.Entry) error {
 	if err := checkNewTOTP(f); err != nil {
-		return s.recordTOTPRefusal(ctx, e, err)
+		return s.recordRefusal(ctx, e, err)
 	}
 
 	s.mu.RLock()
@@ -74,7 +74,7 @@ func enrollTOTP(ctx context.Context, q *db.Queries, f stepup.TOTP) error {
 		return fmt.Errorf("%w: the person of the factor does not exist", stepup.ErrInvalid)
 	}
 
-	used, err := q.TOTPFactorIDInUse(ctx, db.TOTPFactorIDInUseParams{ID: f.ID, PersonID: f.PersonID})
+	used, err := q.TOTPFactorIDInUse(ctx, f.ID)
 	if err != nil {
 		return fmt.Errorf("select the factor ID: %w", err)
 	}
@@ -100,11 +100,11 @@ func enrollTOTP(ctx context.Context, q *db.Queries, f stepup.TOTP) error {
 	return nil
 }
 
-// recordTOTPRefusal commits e, the audit entry of the denial, in its own
+// recordRefusal commits e, the audit entry of the denial, in its own
 // transaction and returns refusal: the check that refused came before any
 // transaction, so nothing else is written. When the entry cannot be written, it
 // returns both errors.
-func (s *Store) recordTOTPRefusal(ctx context.Context, e audit.Entry, refusal error) error {
+func (s *Store) recordRefusal(ctx context.Context, e audit.Entry, refusal error) error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -171,7 +171,7 @@ func checkTOTPRef(personID, id string) error {
 // no credential, because the store keeps no step-up credential.
 func (s *Store) ConfirmTOTP(ctx context.Context, personID, id string, at time.Time, e audit.Entry) error {
 	if err := checkTOTPRef(personID, id); err != nil {
-		return s.recordTOTPRefusal(ctx, e, err)
+		return s.recordRefusal(ctx, e, err)
 	}
 
 	s.mu.RLock()
@@ -283,7 +283,7 @@ func (s *Store) BeginTOTPAttempt(
 ) (stepup.Attempt, error) {
 	// Defense in depth: the service validates the person ID too; this check stays so that a new caller cannot skip it.
 	if !ident.Valid(personID, maxTOTPIDLength) {
-		return stepup.Attempt{}, fmt.Errorf("%w: person ID", stepup.ErrInvalid)
+		return stepup.Attempt{}, s.recordRefusal(ctx, e, fmt.Errorf("%w: person ID", stepup.ErrInvalid))
 	}
 
 	// Defense in depth: inAuditedTx checks e too. The lockout entry is
@@ -579,7 +579,7 @@ func sameReservation(row db.MfaTotpAttempt, a stepup.Attempt) bool {
 // stepup.ErrUsed) commits the refusal entry, and then returns the refusal.
 func (s *Store) AcceptSignInStep(ctx context.Context, st stepup.SignInStep, refusal audit.Entry) error {
 	if err := checkTOTPRef(st.PersonID, st.TOTPID); err != nil {
-		return err
+		return s.recordRefusal(ctx, refusal, err)
 	}
 
 	// Defense in depth: the refusal entry is appended inside the transaction,
@@ -663,7 +663,7 @@ func signInRefusal(ctx context.Context, q *db.Queries, st stepup.SignInStep) err
 // never read the same count.
 func (s *Store) FailSignInStep(ctx context.Context, f stepup.SignInFailure, lockout, refusal audit.Entry) error {
 	if err := checkTOTPRef(f.PersonID, f.TOTPID); err != nil {
-		return err
+		return s.recordRefusal(ctx, refusal, err)
 	}
 
 	// Defense in depth: the lockout and the refusal entry are appended inside
@@ -792,7 +792,7 @@ func lostSignInCheck(ctx context.Context, q *db.Queries, sf stepup.SignInFailure
 func (s *Store) ResetTOTP(ctx context.Context, personID string, e audit.Entry) error {
 	// Defense in depth: the service validates the person ID too; this check stays so that a new caller cannot skip it.
 	if !ident.Valid(personID, maxTOTPIDLength) {
-		return s.recordTOTPRefusal(ctx, e, fmt.Errorf("%w: person ID", stepup.ErrInvalid))
+		return s.recordRefusal(ctx, e, fmt.Errorf("%w: person ID", stepup.ErrInvalid))
 	}
 
 	s.mu.RLock()

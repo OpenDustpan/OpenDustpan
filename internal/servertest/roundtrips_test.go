@@ -1661,10 +1661,10 @@ const mfaEmptiedTableTrips = 2
 // mfaAttemptControlTrips is the number of round trips that the control table
 // mfa_totp_attempts adds to the fixed part. The restore keeps it, so it costs
 // 3 round trips, the column check, one delete and one copy, 1 more than the 2
-// of perOther, as for blob_delete_leases. With replaceAccessSwapTrips and
-// mfaEmptiedTableTrips the net is 3 - 2 + 1 = +2, the measured change: 1686
-// round trips against 1684 for 3 stacks and 3 workspaces, and 1821 against
-// 1819 for 30 of each.
+// of perOther, as for blob_delete_leases. With replaceAccessSwapTrips,
+// mfaEmptiedTableTrips and endedTOTPLockCountTrips the net of the second
+// factor is 3 - 2 + 1 + 1 = +3. The measured restore takes 1742 round trips
+// for 3 stacks and 3 workspaces, and 1877 for 30 of each, as the model gives.
 const mfaAttemptControlTrips = 1
 
 // endedTOTPLockCountTrips is the number of round trips of endedTOTPLocks in

@@ -396,9 +396,21 @@ func TestMFAAdapterRefusesHostileRecoveryCodes(t *testing.T) {
 	}
 }
 
+// The actions of the denial entries of TestMFAAdapterRefusesHostileReferences,
+// one for each method, so that the test counts the entries of each.
+const (
+	hostileConfirm = "person:hostile-confirm"
+	hostileAccept  = "person:hostile-accept"
+	hostileFail    = "person:hostile-fail"
+	hostileLockout = "person:hostile-lockout"
+	hostileReset   = "person:hostile-reset"
+	hostileBegin   = "person:hostile-begin"
+)
+
 // TestMFAAdapterRefusesHostileReferences sends person IDs and factor IDs
 // that are not identifiers straight to the adapter, as if the service had
-// not checked them. Each is refused.
+// not checked them. Each is refused, and each refusal of a TOTP method commits
+// its entry as the record of the denial.
 func TestMFAAdapterRefusesHostileReferences(t *testing.T) {
 	t.Parallel()
 
@@ -410,8 +422,6 @@ func TestMFAAdapterRefusesHostileReferences(t *testing.T) {
 	// A person ID or a factor ID that is not an identifier.
 	const quoted = "prn-1' OR '1'='1"
 
-	entry := mfaEntry("person:hostile", "totp:tot-1")
-
 	refs := []struct{ name, person, factor string }{
 		{"a person with a quote", quoted, "tot-1"},
 		{"a person of 129 characters", "prn-" + strings.Repeat("a", 125), "tot-1"},
@@ -420,57 +430,186 @@ func TestMFAAdapterRefusesHostileReferences(t *testing.T) {
 	}
 
 	for _, r := range refs {
-		confirmErr := s.ConfirmTOTP(t.Context(), r.person, r.factor, now, entry)
+		confirmErr := s.ConfirmTOTP(t.Context(), r.person, r.factor, now, mfaEntry(hostileConfirm, "totp:tot-1"))
 		if !errors.Is(confirmErr, stepup.ErrInvalid) {
 			t.Errorf("a confirm with %s: err = %v, want ErrInvalid", r.name, confirmErr)
 		}
 
 		st := stepup.SignInStep{At: now, PersonID: r.person, TOTPID: r.factor, Step: 1}
 
-		wantSignInRefused(t, s, r.name, st, entry)
+		wantSignInRefused(t, s, r.name, st)
 	}
 
-	_, err := s.UseRecoveryCode(t.Context(), quoted, mfa.DigestOf([]byte("x")), entry)
+	_, err := s.UseRecoveryCode(t.Context(), quoted, mfa.DigestOf([]byte("x")), mfaEntry("person:use-code", "codes:x"))
 	if !errors.Is(err, mfa.ErrInvalid) {
 		t.Errorf("a use of a code with a hostile person: err = %v, want ErrInvalid", err)
 	}
 
-	for _, person := range []string{quoted, "prn-" + strings.Repeat("a", 125), ""} {
-		if resetErr := s.ResetTOTP(t.Context(), person, entry); !errors.Is(resetErr, stepup.ErrInvalid) {
-			t.Errorf("a reset of the person %q: err = %v, want ErrInvalid", person, resetErr)
-		}
+	persons := []string{quoted, "prn-" + strings.Repeat("a", 125), ""}
 
-		if _, leftErr := s.RecoveryCodesLeft(t.Context(), person); !errors.Is(leftErr, mfa.ErrInvalid) {
-			t.Errorf("a count of the codes of the person %q: err = %v, want ErrInvalid", person, leftErr)
-		}
+	for _, person := range persons {
+		wantPersonRefused(t, s, person, now)
+	}
 
-		if _, readErr := s.TOTP(t.Context(), person); !errors.Is(readErr, stepup.ErrInvalid) {
-			t.Errorf("a read of the factor of the person %q: err = %v, want ErrInvalid", person, readErr)
-		}
+	s.wantEntries(t, map[string]int{
+		hostileConfirm: len(refs), hostileAccept: len(refs), hostileFail: len(refs), hostileLockout: 0,
+		hostileReset: len(persons), hostileBegin: len(persons),
+	})
+}
 
-		_, beginErr := s.BeginTOTPAttempt(t.Context(), person, now, entry, mfaEntry("person:lockout", "totp:tot-1"))
-		if !errors.Is(beginErr, stepup.ErrInvalid) {
-			t.Errorf("an attempt of the person %q: err = %v, want ErrInvalid", person, beginErr)
+// wantPersonRefused fails t unless each method that takes a person ID refuses
+// the hostile person ID with ErrInvalid.
+func wantPersonRefused(t *testing.T, s *mfaStore, person string, now time.Time) {
+	t.Helper()
+
+	resetErr := s.ResetTOTP(t.Context(), person, mfaEntry(hostileReset, "totp:tot-1"))
+	if !errors.Is(resetErr, stepup.ErrInvalid) {
+		t.Errorf("a reset of the person %q: err = %v, want ErrInvalid", person, resetErr)
+	}
+
+	if _, leftErr := s.RecoveryCodesLeft(t.Context(), person); !errors.Is(leftErr, mfa.ErrInvalid) {
+		t.Errorf("a count of the codes of the person %q: err = %v, want ErrInvalid", person, leftErr)
+	}
+
+	if _, readErr := s.TOTP(t.Context(), person); !errors.Is(readErr, stepup.ErrInvalid) {
+		t.Errorf("a read of the factor of the person %q: err = %v, want ErrInvalid", person, readErr)
+	}
+
+	_, beginErr := s.BeginTOTPAttempt(t.Context(), person, now,
+		mfaEntry(hostileBegin, "totp:tot-1"), mfaEntry(hostileLockout, "totp:tot-1"))
+	if !errors.Is(beginErr, stepup.ErrInvalid) {
+		t.Errorf("an attempt of the person %q: err = %v, want ErrInvalid", person, beginErr)
+	}
+}
+
+// wantEntries fails t unless the log holds, for each action of want, the
+// given count of entries.
+func (s *mfaStore) wantEntries(t *testing.T, want map[string]int) {
+	t.Helper()
+
+	for action, n := range want {
+		if got := s.entriesOf(t, action); got != n {
+			t.Errorf("entries of %s = %d, want %d", action, got, n)
 		}
 	}
 }
 
 // wantSignInRefused fails t unless both sign-in methods refuse the hostile
 // reference of st with ErrInvalid.
-func wantSignInRefused(t *testing.T, s *mfaStore, name string, st stepup.SignInStep, entry audit.Entry) {
+func wantSignInRefused(t *testing.T, s *mfaStore, name string, st stepup.SignInStep) {
 	t.Helper()
 
-	acceptErr := s.AcceptSignInStep(t.Context(), st, entry)
+	acceptErr := s.AcceptSignInStep(t.Context(), st, mfaEntry(hostileAccept, "totp:tot-1"))
 	if !errors.Is(acceptErr, stepup.ErrInvalid) {
 		t.Errorf("an accept with %s: err = %v, want ErrInvalid", name, acceptErr)
 	}
 
 	failure := stepup.SignInFailure{At: st.At, PersonID: st.PersonID, TOTPID: st.TOTPID}
 
-	failErr := s.FailSignInStep(t.Context(), failure, entry, entry)
+	failErr := s.FailSignInStep(t.Context(), failure,
+		mfaEntry(hostileLockout, "totp:tot-1"), mfaEntry(hostileFail, "totp:tot-1"))
 	if !errors.Is(failErr, stepup.ErrInvalid) {
 		t.Errorf("a failed check with %s: err = %v, want ErrInvalid", name, failErr)
 	}
+}
+
+// TestMFAAdapterRefusesHostileEntries sends a lockout or a refusal entry with
+// no action straight to the methods that append it inside their transaction,
+// as if the service had not built it. Each call fails with
+// audit.ErrInvalidEntry before any write: no attempt, no count and no step
+// changes.
+func TestMFAAdapterRefusesHostileEntries(t *testing.T) {
+	t.Parallel()
+
+	s := openMFA(t, mfaBase(t))
+	s.mustPerson(t)
+
+	now := time.Date(2026, time.November, 25, 9, 0, 0, 0, time.UTC)
+	s.mustActiveFactor(t, now)
+
+	good := mfaEntry("person:totp", "totp:tot-1")
+	bad := mfaEntry("", "totp:tot-1")
+	failure := stepup.SignInFailure{At: now, PersonID: "prn-1", TOTPID: "tot-1"}
+
+	calls := map[string]func() error{
+		"an attempt with a lockout entry with no action": func() error {
+			_, err := s.BeginTOTPAttempt(t.Context(), "prn-1", now, good, bad)
+
+			return err
+		},
+		"a sign-in step with a refusal entry with no action": func() error {
+			st := stepup.SignInStep{At: now, PersonID: "prn-1", TOTPID: "tot-1", Step: 1}
+
+			return s.AcceptSignInStep(t.Context(), st, bad)
+		},
+		"a failed check with a lockout entry with no action": func() error {
+			return s.FailSignInStep(t.Context(), failure, bad, good)
+		},
+		"a failed check with a refusal entry with no action": func() error {
+			return s.FailSignInStep(t.Context(), failure, good, bad)
+		},
+	}
+
+	for name, call := range calls {
+		if err := call(); !errors.Is(err, audit.ErrInvalidEntry) {
+			t.Errorf("%s: err = %v, want ErrInvalidEntry", name, err)
+		}
+	}
+
+	f, err := s.TOTP(t.Context(), "prn-1")
+	if err != nil {
+		t.Fatalf("read the factor: %v", err)
+	}
+
+	if f.LastStep != 0 || f.Failures != 0 || f.SignInFailures != 0 {
+		t.Fatalf("the factor after the refused calls is %+v, want no step and no count", f)
+	}
+
+	if rows := s.rawRows(t, "mfa_totp_attempts"); len(rows) != 0 {
+		t.Fatalf("the refused calls left attempts: %v", rows)
+	}
+}
+
+// mustActiveFactor makes tot-1 the active factor of the person prn-1.
+func (s *mfaStore) mustActiveFactor(t *testing.T, now time.Time) {
+	t.Helper()
+
+	f := stepup.TOTP{
+		ID: "tot-1", PersonID: "prn-1", Sealed: []byte("sealed"), Pending: true, PendingUntil: now.Add(time.Hour),
+		LastStep: 0, Failures: 0, LockedUntil: time.Time{}, Disabled: false,
+		SignInFailures: 0, SignInLockedUntil: time.Time{},
+	}
+
+	if err := s.EnrollTOTP(t.Context(), f, mfaEntry("person:enroll-totp", "totp:tot-1")); err != nil {
+		t.Fatalf("enroll: %v", err)
+	}
+
+	confirm := mfaEntry("person:confirm-totp", "totp:tot-1")
+
+	if err := s.ConfirmTOTP(t.Context(), "prn-1", "tot-1", now, confirm); err != nil {
+		t.Fatalf("confirm: %v", err)
+	}
+}
+
+// entriesOf returns the count of the entries of the action in the scope
+// @server.
+func (s *mfaStore) entriesOf(t *testing.T, action string) int {
+	t.Helper()
+
+	listing, err := s.List(t.Context(), audit.ServerScope, audit.Page{Size: audit.MaxPageSize, Before: 0})
+	if err != nil {
+		t.Fatalf("list the entries: %v", err)
+	}
+
+	n := 0
+
+	for i := range listing.Entries {
+		if listing.Entries[i].Action == action {
+			n++
+		}
+	}
+
+	return n
 }
 
 // TestMFAAdapterRefusesHostilePending sends hostile pending sign-ins and a

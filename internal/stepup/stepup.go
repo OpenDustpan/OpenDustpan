@@ -720,9 +720,10 @@ type TOTPStore interface {
 	// e, in one transaction. It never changes the active factor. A pending
 	// factor that came before is replaced. It returns ErrInvalid for a
 	// factor that is not pending or has an empty field, and for a person that
-	// does not exist or a factor ID in use. For each refusal it still appends
-	// e, in a committed transaction, as the record of the denial, and changes
-	// nothing else.
+	// does not exist or a factor ID in use. Each stored factor uses its ID,
+	// also the pending factor that the enroll replaces. For each refusal it
+	// still appends e, in a committed transaction, as the record of the
+	// denial, and changes nothing else.
 	EnrollTOTP(ctx context.Context, f TOTP, e audit.Entry) error
 	// ConfirmTOTP makes the pending factor id active at the time at:
 	// it deletes the earlier active factor and appends e, in one
@@ -736,10 +737,11 @@ type TOTPStore interface {
 	TOTP(ctx context.Context, personID string) (TOTP, error)
 	// BeginTOTPAttempt checks the lock and the disable of the active factor
 	// and counts one failure, in one transaction, before the service
-	// checks the code. It appends e. It returns ErrNotFound, ErrLocked
-	// before LockedUntil, and ErrDisabled, and then counts nothing. For
-	// each of these refusals it still appends e, in a committed transaction,
-	// as the record of the denial. The
+	// checks the code. It appends e. It returns ErrInvalid for a person ID
+	// that is not valid, ErrNotFound, ErrLocked before LockedUntil, and
+	// ErrDisabled, and then counts nothing. For each of these refusals it
+	// still appends e, in a committed transaction, as the record of the
+	// denial. The
 	// lock and the disable come only from earlier attempts: the attempt
 	// that takes the count to a multiple of the lock limit passes, sets the
 	// lock and appends lockout in the same transaction, and the attempt that
@@ -785,7 +787,9 @@ type TOTPStore interface {
 	//     code.
 	//  4. ErrUsed for a step that is not higher than the stored step.
 	//
-	// For each of these refusals it appends refusal, in a committed
+	// It returns ErrInvalid, before these checks, for a person ID or a factor
+	// ID that is not valid. For each of these refusals it appends refusal, in
+	// a committed
 	// transaction, as the record of the denial, and changes nothing else.
 	// For a higher step, it sets the last step to s.Step and the sign-in
 	// failure count to 0. It touches no step-up counter: it takes no attempt,
@@ -797,9 +801,10 @@ type TOTPStore interface {
 	// active factor f.TOTPID of f.PersonID, across all pending sign-ins, in one
 	// transaction. The check that takes the count to TOTPSignInMaxFailures
 	// sets the sign-in lock until TOTPLockDuration after f.At and appends
-	// lockout. It returns ErrNotFound when f.TOTPID is not the active factor,
-	// and ErrLocked while the sign-in lock holds at f.At. For each of these
-	// two refusals it counts nothing and appends refusal, in a committed
+	// lockout. It returns ErrInvalid for a person ID or a factor ID that is
+	// not valid, ErrNotFound when f.TOTPID is not the active factor, and
+	// ErrLocked while the sign-in lock holds at f.At. For each of these
+	// refusals it counts nothing and appends refusal, in a committed
 	// transaction, as the record of the denial. It appends no other entry:
 	// the calling service appends the denial entry of the wrong code. It
 	// touches no step-up counter.
