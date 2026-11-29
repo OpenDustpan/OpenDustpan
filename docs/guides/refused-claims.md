@@ -50,7 +50,8 @@ The body names the blocking claim and the address only in the message text.
 The fields `blockerID` and `overlapAddress` are on the refused claim. Read them
 with the steps in the next section.
 
-The runner stops on a refused claim. It calls no provider. A retry of the
+The runner ends that job as blocked, calls no provider for it, and keeps
+polling for the next job. A retry of the
 register call that came before the refusal was stored, for example after a
 503 answer, gets the same 409 with the same blocking claim ID.
 

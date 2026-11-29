@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -476,90 +475,96 @@ func TestPoolValidateGivesFieldErrors(t *testing.T) {
 	}
 }
 
-const claimsPath = "/runner/v1/workspaces/ws-1/claims"
-
-// claimServer is a fake server for the tests of a job that registers a claim.
-// It gives one phase on the first poll and blocks the next polls until the
-// test ends. With refuse set, it answers each claim registration with 409 and
-// the code claim-overlap, and counts each call after that answer as a late
-// call. Without refuse, it accepts the claim with 201.
+// claimServer is a fake server for the tests of jobs that register a claim.
+// It gives one phase for each job of works, one for each poll. When the works
+// are all given, the next poll ends the test run and waits for it. A job of
+// refuse gets 409 with the code claim-overlap at each registration, and the
+// server counts each later call of that job as a late call. Another job gets
+// 201.
 type claimServer struct {
 	mu        sync.Mutex
-	refuse    bool
-	refused   bool
+	works     []string
+	refuse    map[string]bool
+	cancel    context.CancelFunc
 	polls     int
-	registers int
-	late      int
+	registers map[string]int
+	refused   map[string]bool
+	applies   map[string]int
+	late      map[string]int
 }
 
 // Do implements client.Transport.
 func (s *claimServer) Do(ctx context.Context, req *session.Request) (*client.Answer, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if s.refused && (req.Path == protocol.PathPoll || req.Path == claimsPath) {
-		s.late++
-	}
-
-	switch req.Path {
-	case protocol.PathPoll:
-		s.polls++
-
-		if s.polls == 1 {
-			work, err := json.Marshal(protocol.Work{
-				Operation: "op-1", Token: 1, ExpiresAt: time.Unix(4_102_444_800, 0),
-				Lease: protocol.FromStd(runner.DefaultLease), Job: "job-c", Phase: 1,
-				Image: "", ServiceAccount: "", Sweep: "", Deadline: 0, Grace: 0,
-			})
-			if err != nil {
-				return nil, fmt.Errorf("encode the work: %w", err)
-			}
-
-			return &client.Answer{Status: http.StatusOK, RetryAfter: 0, Body: io.NopCloser(bytes.NewReader(work))}, nil
-		}
-
-		// Hold the poll until the test ends: a poll after the refusal is
-		// counted as late and the test fails on it.
-		<-ctx.Done()
-
-		return nil, fmt.Errorf("poll: %w", ctx.Err())
-	case claimsPath:
-		s.registers++
-
-		if !s.refuse {
-			return &client.Answer{Status: http.StatusCreated, RetryAfter: 0, Body: nil}, nil
-		}
-
-		s.refused = true
-
-		body, err := json.Marshal(protocol.Error{
-			Code: protocol.ErrorClaimOverlap, Supported: "",
-			Message: "claim cl-1 overlaps aws_instance.web",
-		})
-		if err != nil {
-			return nil, fmt.Errorf("encode the refusal: %w", err)
-		}
-
-		return &client.Answer{
-			Status: http.StatusConflict, RetryAfter: 0, Body: io.NopCloser(bytes.NewReader(body)),
-		}, nil
-	default:
+	if req.Path != protocol.PathPoll {
 		return &client.Answer{Status: http.StatusNoContent, RetryAfter: 0, Body: nil}, nil
 	}
+
+	s.mu.Lock()
+	n := s.polls
+	s.polls++
+	s.mu.Unlock()
+
+	if n < len(s.works) {
+		work, err := json.Marshal(protocol.Work{
+			Operation: fmt.Sprintf("op-%d", n+1), Token: 1, ExpiresAt: time.Unix(4_102_444_800, 0),
+			Lease: protocol.FromStd(runner.DefaultLease), Job: s.works[n], Phase: 1,
+			Image: "", ServiceAccount: "", Sweep: "", Deadline: 0, Grace: 0,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("encode the work: %w", err)
+		}
+
+		return &client.Answer{Status: http.StatusOK, RetryAfter: 0, Body: io.NopCloser(bytes.NewReader(work))}, nil
+	}
+
+	// All works are given: the test run ends here, not in the handler.
+	s.cancel()
+	<-ctx.Done()
+
+	return nil, fmt.Errorf("poll: %w", ctx.Err())
 }
 
-// counts returns the registrations and the calls after the refusal.
-func (s *claimServer) counts() serverCounts {
+// register answers the registration of the claim of job.
+func (s *claimServer) register(id string) (*client.Answer, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	return serverCounts{registers: s.registers, late: s.late}
+	if s.refused[id] {
+		s.late[id]++
+	}
+
+	s.registers[id]++
+
+	if !s.refuse[id] {
+		return &client.Answer{Status: http.StatusCreated, RetryAfter: 0, Body: nil}, nil
+	}
+
+	s.refused[id] = true
+
+	body, err := json.Marshal(protocol.Error{
+		Code: protocol.ErrorClaimOverlap, Supported: "",
+		Message: "claim cl-1 overlaps aws_instance.web",
+	})
+	if err != nil {
+		return nil, fmt.Errorf("encode the refusal: %w", err)
+	}
+
+	return &client.Answer{
+		Status: http.StatusConflict, RetryAfter: 0, Body: io.NopCloser(bytes.NewReader(body)),
+	}, nil
 }
 
-// serverCounts are the counts of a claimServer.
-type serverCounts struct {
-	registers int
-	late      int
+// apply counts one provider apply step of job. A call after the refusal of the
+// job is a late call too.
+func (s *claimServer) apply(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.refused[id] {
+		s.late[id]++
+	}
+
+	s.applies[id]++
 }
 
 // TestRunnerJobBlockedOnRefusal proves that a job whose claim registration the
@@ -569,36 +574,62 @@ type serverCounts struct {
 func TestRunnerJobBlockedOnRefusal(t *testing.T) {
 	t.Parallel()
 
-	run := runClaimJob(t, true)
+	run := runClaimJobs(t, []string{"job-c"}, "job-c")
 
-	// The loop ends on its own after the refusal. Its timeout is only the
-	// bound of a failure: a loop that polls again waits for it.
-	if !errors.Is(run.err, client.ErrClaimRefused) {
-		t.Fatalf("Run = %v, want client.ErrClaimRefused: the loop must stop on the refusal", run.err)
+	if run.err != nil {
+		t.Fatalf("Run = %v, want nil", run.err)
 	}
 
-	if run.applies != 0 {
-		t.Errorf("provider apply calls = %d, want 0", run.applies)
+	if run.srv.applies["job-c"] != 0 {
+		t.Errorf("provider apply calls = %d, want 0", run.srv.applies["job-c"])
 	}
 
-	if run.refusal == nil {
+	refusal := run.refusals["job-c"]
+	if refusal == nil {
 		t.Fatal("the job never registered its claim")
 	}
 
-	if !errors.Is(run.refusal, client.ErrClaimRefused) {
-		t.Errorf("refusal = %v, want client.ErrClaimRefused", run.refusal)
+	if !errors.Is(refusal, client.ErrClaimRefused) {
+		t.Errorf("refusal = %v, want client.ErrClaimRefused", refusal)
 	}
 
-	if errors.Is(run.refusal, client.ErrClaimLost) || errors.Is(run.refusal, client.ErrRefused) {
-		t.Errorf("refusal = %v, want a claim refusal that is not a lost claim or a generic refusal", run.refusal)
+	if errors.Is(refusal, client.ErrClaimLost) || errors.Is(refusal, client.ErrRefused) {
+		t.Errorf("refusal = %v, want a claim refusal that is not a lost claim or a generic refusal", refusal)
 	}
 
-	if run.registers != 1 {
-		t.Errorf("claim registrations = %d, want 1: a refusal is not retried", run.registers)
+	if run.srv.registers["job-c"] != 1 {
+		t.Errorf("claim registrations = %d, want 1: a refusal is not retried", run.srv.registers["job-c"])
 	}
 
-	if run.late != 0 {
-		t.Errorf("calls after the refusal = %d, want 0: the runner must not poll or register again", run.late)
+	if run.srv.late["job-c"] != 0 {
+		t.Errorf("calls of the job after the refusal = %d, want 0", run.srv.late["job-c"])
+	}
+}
+
+// TestRunnerServesNextJobAfterRefusal proves that a refusal stops one job and
+// not the runner: after the server refuses the claim of job C, the loop polls
+// again, and job D on another unit gets its claim and runs. The handler never
+// cancels the run.
+func TestRunnerServesNextJobAfterRefusal(t *testing.T) {
+	t.Parallel()
+
+	run := runClaimJobs(t, []string{"job-c", "job-d"}, "job-c")
+
+	if run.err != nil {
+		t.Fatalf("Run = %v, want nil: a refusal must not end the loop", run.err)
+	}
+
+	if run.srv.registers["job-d"] != 1 {
+		t.Errorf("claim registrations of job D = %d, want 1", run.srv.registers["job-d"])
+	}
+
+	if run.srv.applies["job-d"] != 1 {
+		t.Errorf("provider apply calls of job D = %d, want 1", run.srv.applies["job-d"])
+	}
+
+	if run.srv.applies["job-c"] != 0 || run.srv.late["job-c"] != 0 {
+		t.Errorf("job C applies = %d, late calls = %d, want 0 and 0",
+			run.srv.applies["job-c"], run.srv.late["job-c"])
 	}
 }
 
@@ -608,41 +639,49 @@ func TestRunnerJobBlockedOnRefusal(t *testing.T) {
 func TestRunnerJobAppliesWithAcceptedClaim(t *testing.T) {
 	t.Parallel()
 
-	run := runClaimJob(t, false)
+	run := runClaimJobs(t, []string{"job-c"})
 
 	if run.err != nil {
 		t.Fatalf("Run = %v, want nil", run.err)
 	}
 
-	if run.applies != 1 {
-		t.Errorf("provider apply calls = %d, want 1", run.applies)
+	if run.srv.applies["job-c"] != 1 {
+		t.Errorf("provider apply calls = %d, want 1", run.srv.applies["job-c"])
 	}
 
-	if run.refusal != nil {
-		t.Errorf("refusal = %v, want nil", run.refusal)
+	if run.refusals["job-c"] != nil {
+		t.Errorf("refusal = %v, want nil", run.refusals["job-c"])
 	}
 }
 
-// claimJobRun is the result of runClaimJob.
-type claimJobRun struct {
-	err       error
-	refusal   error
-	applies   int
-	registers int
-	late      int
+// claimJobsRun is the result of runClaimJobs. The maps of srv are safe to
+// read: the run has ended.
+type claimJobsRun struct {
+	err      error
+	srv      *claimServer
+	refusals map[string]error
 }
 
-// runClaimJob runs a loop with a handler that registers a claim and, when the
-// server accepts it, runs the provider apply step. It ends the run after the
-// apply when the server accepts the claim. After a refusal the loop must end
-// by itself.
-func runClaimJob(t *testing.T, refuse bool) claimJobRun {
+// runClaimJobs runs a loop with a handler that registers a claim and, when the
+// server accepts it, runs the provider apply step. The server gives one job of
+// works for each poll and ends the run when it has no more work. The server
+// refuses the claim of each job of refuse.
+func runClaimJobs(t *testing.T, works []string, refuse ...string) claimJobsRun {
 	t.Helper()
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
-	srv := &claimServer{mu: sync.Mutex{}, refuse: refuse, refused: false, polls: 0, registers: 0, late: 0}
+	srv := &claimServer{
+		mu: sync.Mutex{}, works: works, refuse: map[string]bool{}, cancel: cancel, polls: 0,
+		registers: map[string]int{}, refused: map[string]bool{}, applies: map[string]int{}, late: map[string]int{},
+	}
+	for _, id := range refuse {
+		srv.refuse[id] = true
+	}
+
+	refusals := map[string]error{}
+
 	_, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatalf("make the runner key: %v", err)
@@ -657,15 +696,10 @@ func runClaimJob(t *testing.T, refuse bool) claimJobRun {
 		t.Fatalf("make the loop: %v", err)
 	}
 
-	var (
-		applies   atomic.Int32
-		refusedBy atomic.Pointer[error]
-	)
+	var refusalsMu sync.Mutex
 
-	handle := func(hctx context.Context, w protocol.Work) error {
-		answer, err := srv.Do(hctx, &session.Request{
-			Method: http.MethodPost, Path: claimsPath, Body: nil, Header: nil,
-		})
+	handle := func(_ context.Context, w protocol.Work) error {
+		answer, err := srv.register(w.Job)
 		if err != nil {
 			return fmt.Errorf("register the claim of %s: %w", w.Job, err)
 		}
@@ -677,31 +711,26 @@ func runClaimJob(t *testing.T, refuse bool) claimJobRun {
 			}
 
 			refusal := &client.Error{Status: answer.Status, Code: body.Code, Message: body.Message, RetryAfter: 0}
-			refusedBy.Store(&[]error{refusal}[0])
+			refusalsMu.Lock()
+			refusals[w.Job] = refusal
+			refusalsMu.Unlock()
 
 			return refusal
 		}
 
 		// The provider apply step: the flow of the job reaches it only with an
 		// accepted claim.
-		applies.Add(1)
-		cancel()
+		srv.apply(w.Job)
 
 		return nil
 	}
 
 	runErr := loop.Run(ctx, handle)
 
-	counts := srv.counts()
-	out := claimJobRun{
-		err: runErr, refusal: nil, applies: int(applies.Load()), registers: counts.registers, late: counts.late,
-	}
+	refusalsMu.Lock()
+	defer refusalsMu.Unlock()
 
-	if refusal := refusedBy.Load(); refusal != nil {
-		out.refusal = *refusal
-	}
-
-	return out
+	return claimJobsRun{err: runErr, srv: srv, refusals: refusals}
 }
 
 // checkNoInputInError fails when text holds a part of a hostile input.

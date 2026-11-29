@@ -33,14 +33,14 @@ const (
 )
 
 // blockJob calls Block of the claimer of the harness for the job id with the
-// blocking claim by and the address blockedAt, and skips the case when the
-// claimer of the harness has no Block.
+// blocking claim by and the address blockedAt. It fails the case when the
+// claimer of the harness has no Block: a skip would hide the missing method.
 func blockJob(t *testing.T, h Harness, f fixture, id job.ID, by string) error {
 	t.Helper()
 
 	b, ok := h.Claimer.(job.Blocker)
 	if !ok {
-		t.Skip("the claimer of the harness has no Block")
+		t.Fatalf("the claimer of the harness (%T) does not implement job.Blocker: add Block to it", h.Claimer)
 	}
 
 	return b.Block(t.Context(), id, by, blockedAt, f.fence)
