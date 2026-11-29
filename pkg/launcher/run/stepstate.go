@@ -401,12 +401,21 @@ type processIdent struct {
 	// start returns the start time of the process pid. It wraps
 	// os.ErrNotExist when no process has the ID pid.
 	start func(pid int) (string, error)
+	// members returns each process whose process group ID is pgid, with its
+	// start time.
+	members func(pgid int) ([]groupMember, error)
+}
+
+// groupMember is a process of a process group, with its start time.
+type groupMember struct {
+	pid   int
+	ticks string
 }
 
 // hostProcesses returns the processIdent of the /proc file system of the
 // host.
 func hostProcesses() processIdent {
-	return processIdent{boot: procBootID, start: procStartTicks}
+	return processIdent{boot: procBootID, start: procStartTicks, members: procGroupMembers}
 }
 
 // identity returns the start identity of the process pid, as
@@ -472,6 +481,209 @@ func (p processIdent) ownsGroup(pid int, stored string) (bool, string) {
 	default:
 		return true, ""
 	}
+}
+
+// survivors returns the processes, with their start times, that a crashed launcher
+// left in the process group pgid of a step whose first process has ended. It
+// fails closed: it returns no process, and the reason, unless the identity
+// stored for the first process shows that the group is the group of the step.
+// A process of the group must have started at the first process or after it,
+// in the same boot. When another process holds the ID pgid, or the first
+// process still runs, it returns no process: the first case is not the group
+// of the step, and ownsGroup handles the second.
+func (p processIdent) survivors(pgid int, stored string) ([]groupMember, string) {
+	// Defense in depth: endOrphan and ownsGroup check the process ID too; this
+	// check stays so that a new caller cannot signal a group with no valid ID.
+	if pgid <= 0 {
+		return nil, "the step state holds no process ID"
+	}
+
+	// Defense in depth: Load refuses a state file with a start identity that
+	// is not valid; this check stays so that a new caller cannot signal a
+	// group with an identity that was not read from the host.
+	if stored == "" || !validPidStart(stored) {
+		return nil, "the step state holds no start identity of the process"
+	}
+
+	if p.members == nil {
+		return nil, "the host gives no list of the processes of a group"
+	}
+
+	first, why := p.firstEnded(pgid, stored)
+	if why != "" {
+		return nil, why
+	}
+
+	members, err := p.members(pgid)
+	if err != nil {
+		return nil, "the processes of the group cannot be listed: " + err.Error()
+	}
+
+	found := make([]groupMember, 0, len(members))
+
+	for _, m := range members {
+		ticks, err := strconv.ParseUint(m.ticks, 10, 64)
+		// A process that started before the first process of the step is not
+		// a process of the step.
+		if err != nil || m.pid <= 0 || ticks < first {
+			continue
+		}
+
+		found = append(found, m)
+	}
+
+	if len(found) == 0 {
+		return nil, "the group of the step has no process left"
+	}
+
+	return found, ""
+}
+
+// stillRuns reports whether the process m.pid still has the start time m.ticks
+// of the list. A member of the list can end, and the host can give its ID to
+// another process, before the signal. It fails closed: on an error, or on
+// another start time, the process is not the member.
+func (p processIdent) stillRuns(m groupMember) bool {
+	// Defense in depth: survivors returns only members with a positive ID and
+	// a start time; this check stays so that a new caller cannot match an
+	// empty start time. It does not rely on survivors.
+	if m.pid <= 0 || m.ticks == "" {
+		return false
+	}
+
+	ticks, err := p.start(m.pid)
+
+	return err == nil && ticks == m.ticks
+}
+
+// firstEnded checks that the first process of the step, with the stored start
+// identity, ended in this boot, and returns its start time as a number. It
+// returns the reason when it cannot show that.
+func (p processIdent) firstEnded(pgid int, stored string) (uint64, string) {
+	storedBoot, storedTicks, _ := strings.Cut(stored, "/")
+
+	boot, err := p.boot()
+	if err != nil {
+		return 0, "the boot ID of the host cannot be read: " + err.Error()
+	}
+
+	if boot != storedBoot {
+		return 0, "the host restarted after the step started"
+	}
+
+	// The host does not give a process ID to a new process while a process
+	// has it as its group ID. When a process has the ID pgid, it is the first
+	// process of the step, or a process that is not of the step.
+	if _, err = p.start(pgid); !errors.Is(err, os.ErrNotExist) {
+		return 0, "the first process of the step still exists, or its start time cannot be read"
+	}
+
+	first, err := strconv.ParseUint(storedTicks, 10, 64)
+	if err != nil {
+		return 0, "the stored start time is not a number"
+	}
+
+	return first, ""
+}
+
+// procGroupMembers returns the processes of /proc whose process group ID is
+// pgid. A process that ends during the scan is not an error.
+func procGroupMembers(pgid int) ([]groupMember, error) {
+	root, err := procRoot()
+	if err != nil {
+		return nil, err
+	}
+
+	members, scanErr := scanGroupMembers(root, pgid)
+
+	if closeErr := root.Close(); closeErr != nil && scanErr == nil {
+		return nil, fmt.Errorf("%w: close /proc: %w", errProcessStartUnknown, closeErr)
+	}
+
+	return members, scanErr
+}
+
+// scanGroupMembers reads each /proc/<pid>/stat in proc, the root of a /proc
+// file system.
+func scanGroupMembers(proc *os.Root, pgid int) ([]groupMember, error) {
+	dir, err := proc.Open(".")
+	if err != nil {
+		return nil, fmt.Errorf("open /proc: %w", err)
+	}
+
+	entries, readErr := dir.ReadDir(-1)
+
+	if closeErr := dir.Close(); closeErr != nil && readErr == nil {
+		readErr = closeErr
+	}
+
+	if readErr != nil {
+		return nil, fmt.Errorf("list /proc: %w", readErr)
+	}
+
+	var members []groupMember
+
+	for _, e := range entries {
+		pid, convErr := strconv.Atoi(e.Name())
+		if convErr != nil || pid <= 0 {
+			continue
+		}
+
+		group, ticks, err := readGroupAndStart(proc, pid)
+		if err != nil {
+			return nil, err
+		}
+
+		if group == pgid {
+			members = append(members, groupMember{pid: pid, ticks: ticks})
+		}
+	}
+
+	return members, nil
+}
+
+// readGroupAndStart returns the process group ID and the start time of the
+// process pid in proc. A process that ended has group ID 0, which is not the
+// ID of a group.
+func readGroupAndStart(proc *os.Root, pid int) (int, string, error) {
+	data, err := proc.ReadFile(strconv.Itoa(pid) + "/stat")
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, "", nil
+	}
+
+	if err != nil {
+		return 0, "", fmt.Errorf("read the status of the process %d: %w", pid, err)
+	}
+
+	return statGroupAndStart(data)
+}
+
+// statGroupAndStart returns the process group ID and the start time from data,
+// the content of a /proc/<pid>/stat file. The process group ID is field 5.
+func statGroupAndStart(data []byte) (int, string, error) {
+	ticks, err := statStartTicks(data)
+	if err != nil {
+		return 0, "", err
+	}
+
+	_, rest, _ := bytes.CutLast(data, []byte(")"))
+
+	fields := strings.Fields(string(rest))
+
+	// The fields after the name start at field 3: the process group ID is
+	// field 5, at index 2.
+	const groupField = 5 - 3
+
+	if len(fields) <= groupField {
+		return 0, "", fmt.Errorf("%w: the process status has no group ID", ErrStepStateInvalid)
+	}
+
+	group, err := strconv.Atoi(fields[groupField])
+	if err != nil {
+		return 0, "", fmt.Errorf("%w: the process group ID is not a number", ErrStepStateInvalid)
+	}
+
+	return group, ticks, nil
 }
 
 // procRoot opens the /proc file system as a root. It wraps

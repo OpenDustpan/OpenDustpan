@@ -114,6 +114,10 @@ type fakeServer struct {
 	// each stored log chunk.
 	endCalls int
 	logAt    []time.Time
+	// now gives the time of a stored log chunk. The launcher waits on the real
+	// clock to keep its rate cap, so the rate test needs a clock that moves
+	// with it.
+	now func() time.Time
 }
 
 func newFake(steps ...protocol.Step) *fakeServer {
@@ -127,7 +131,7 @@ func newFake(steps ...protocol.Step) *fakeServer {
 		openAnswer: nil, renew: nil, begin: nil, beginErr: nil, endErr: nil, logErr: map[int]*session.Response{},
 		onLog: nil, onEnd: nil, logSeqs: nil, onLogTry: nil, finishAnswer: nil, renewals: 0, begun: nil,
 		logs: map[string][][]byte{}, ends: map[string]protocol.StepEnd{}, finish: nil, finishes: 0,
-		endCalls: 0, logAt: nil,
+		endCalls: 0, logAt: nil, now: time.Now,
 	}
 }
 
@@ -185,7 +189,7 @@ func (f *fakeServer) Do(_ context.Context, req *session.Request) (*session.Respo
 		}
 
 		return answer(200, &protocol.SessionResponse{
-			Session: "ses-1", ExpiresAt: time.Now(), Lease: protocol.FromStd(time.Minute),
+			Session: "ses-1", ExpiresAt: f.now(), Lease: protocol.FromStd(time.Minute),
 			AssignmentVersion: f.version, Assignment: f.assignment,
 		}), nil
 	case protocol.PathSessionRenew:
@@ -196,7 +200,7 @@ func (f *fakeServer) Do(_ context.Context, req *session.Request) (*session.Respo
 			}
 		}
 
-		return answer(200, &protocol.RenewResponse{ExpiresAt: time.Now(), Canceled: false, SessionOpen: false}), nil
+		return answer(200, &protocol.RenewResponse{ExpiresAt: f.now(), Canceled: false, SessionOpen: false}), nil
 	case protocol.PathSessionFinish:
 		f.finishes++
 		if f.finishAnswer != nil {
@@ -282,7 +286,7 @@ func (f *fakeServer) step(req *session.Request) (*session.Response, error) {
 		f.notifyLog(seq)
 
 		f.logs[name] = append(f.logs[name], bytes.Clone(req.Body))
-		f.logAt = append(f.logAt, time.Now())
+		f.logAt = append(f.logAt, f.now())
 	default:
 		return refusal(404, protocol.ErrorNotFound), nil
 	}

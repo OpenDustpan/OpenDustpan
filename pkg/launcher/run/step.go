@@ -750,15 +750,56 @@ func (r *phaseRun) endOrphan(ctx context.Context, st StepState, procs processIde
 		return
 	}
 
-	if owns, why := procs.ownsGroup(st.Pid, st.PidStart); !owns {
-		r.log.WarnContext(ctx, "no process of the step was ended after the restart",
-			slog.String("step", st.Name), slog.Int("pid", st.Pid), slog.String("reason", why))
-		r.recordStepRefusal(ctx, st.Name, "the process group is not the group of the step: "+why)
+	owns, why := procs.ownsGroup(st.Pid, st.PidStart)
+	if owns {
+		r.killGroup(st.Pid, syscall.SIGKILL)
 
 		return
 	}
 
-	r.killGroup(st.Pid, syscall.SIGKILL)
+	// The first process of the step may have ended while other processes of
+	// its group still run. The group is the group of the step when the host
+	// shows that no other process has the ID and the members started after the
+	// first process. Only those members get the signal, one by one, and each
+	// only when its start time just before the signal is still the start time
+	// of the list.
+	if members, _ := procs.survivors(st.Pid, st.PidStart); len(members) > 0 {
+		killed := 0
+
+		for _, m := range members {
+			if !procs.stillRuns(m) {
+				continue
+			}
+
+			r.killProcess(m.pid, syscall.SIGKILL)
+			killed++
+		}
+
+		if killed > 0 {
+			return
+		}
+
+		why = "each process of the group ended, or its ID belongs to another process now"
+	}
+
+	r.log.WarnContext(ctx, "no process of the step was ended after the restart",
+		slog.String("step", st.Name), slog.Int("pid", st.Pid), slog.String("reason", why))
+	r.recordStepRefusal(ctx, st.Name, "the process group is not the group of the step: "+why)
+}
+
+// killProcess sends sig to the one process pid. A process that ended is not an
+// error.
+func (r *phaseRun) killProcess(pid int, sig syscall.Signal) {
+	// Defense in depth: survivors returns only positive process IDs; this check
+	// stays so that a new caller never signals the group of the caller (ID 0)
+	// or a group (negative ID).
+	if pid <= 0 {
+		return
+	}
+
+	if err := r.kill(pid, sig); err != nil && !errors.Is(err, syscall.ESRCH) {
+		r.log.Warn("signal a process of a step", slog.Int("pid", pid), slog.Any("error", err))
+	}
 }
 
 // killGroup sends sig to the process group of the step whose first process

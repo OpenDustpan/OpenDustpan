@@ -493,8 +493,9 @@ func TestOwnsGroupFailsClosed(t *testing.T) {
 
 	procs := func(bootErr, startErr error, ticks string) processIdent {
 		return processIdent{
-			boot:  func() (string, error) { return boot, bootErr },
-			start: func(int) (string, error) { return ticks, startErr },
+			boot:    func() (string, error) { return boot, bootErr },
+			start:   func(int) (string, error) { return ticks, startErr },
+			members: nil,
 		}
 	}
 
@@ -540,8 +541,9 @@ func TestEndOrphanSignalsOnlyTheGroupOfTheStep(t *testing.T) {
 
 	procs := func(bootID, ticks string, startErr error) processIdent {
 		return processIdent{
-			boot:  func() (string, error) { return bootID, nil },
-			start: func(int) (string, error) { return ticks, startErr },
+			boot:    func() (string, error) { return bootID, nil },
+			start:   func(int) (string, error) { return ticks, startErr },
+			members: nil,
 		}
 	}
 

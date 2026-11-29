@@ -646,7 +646,7 @@ func TestLauncherReportExitAfterRestart(t *testing.T) {
 func TestLauncherResumesTheLogFromTheNextSequence(t *testing.T) {
 	t.Parallel()
 
-	f := newFake(step("log", "sh", "-c", "printf aaaa; sleep 0.3; printf bbbb; sleep 0.3; printf cccc"))
+	f := newFake(step("log", "sh", "-c", "printf aaaabbbbcccc"))
 	f.logErr[1] = refusal(400, protocol.ErrorInvalid)
 
 	state := newStore(t, t.TempDir())

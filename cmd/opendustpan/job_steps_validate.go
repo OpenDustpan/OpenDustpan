@@ -136,7 +136,12 @@ func runJobStepsValidate(_ context.Context, args []string, stdout, _ io.Writer) 
 		return writeJobStepsValidateErrors(stdout, errs)
 	}
 
-	if _, err := fmt.Fprintf(stdout, "%d steps are valid\n", len(steps)); err != nil {
+	result := fmt.Sprintf("%d steps are valid\n", len(steps))
+	if len(steps) == 1 {
+		result = "1 step is valid\n"
+	}
+
+	if _, err := io.WriteString(stdout, result); err != nil {
 		return fmt.Errorf("write result: %w", err)
 	}
 

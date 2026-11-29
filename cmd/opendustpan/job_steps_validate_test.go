@@ -25,7 +25,11 @@ func TestJobStepsValidate(t *testing.T) {
 		wantOut string
 		invalid bool
 	}{
-		{"good file", `{"steps":[{"name":"say","args":["echo","a; rm -rf x"]}]}`, "1 steps are valid", false},
+		{"good file", `{"steps":[{"name":"say","args":["echo","a; rm -rf x"]}]}`, "1 step is valid", false},
+		{
+			"two good steps", `{"steps":[{"name":"a","args":["echo"]},{"name":"b","args":["echo"]}]}`,
+			"2 steps are valid", false,
+		},
 		{"zero args", `{"steps":[{"name":"bad","args":[]}]}`, `"code":"launcher.step-invalid"`, true},
 		{"relative program", `{"steps":[{"name":"bad","args":["./run"]}]}`, `"step":"bad"`, true},
 		{"unclean program", `{"steps":[{"name":"bad","args":["/usr/../bin/sh"]}]}`, "not a clean absolute path", true},

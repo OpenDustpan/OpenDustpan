@@ -17,7 +17,8 @@ runs the same check on a local file, and it makes no call to a server.
 A relative path such as `./run` or `bin/run` is not a bare name. A path such as
 `/usr/../usr/bin/sh` is not clean. A step that breaks a rule does not start.
 The launcher writes the refusal to the job log, ends the phase failed, and
-writes an audit entry with the claim and the step. The error code is
+writes a "step refused" record to the launcher log with the claim, the step
+and the reason. The launcher has no audit sink. The error code is
 `launcher.step-invalid`.
 
 ## Check a steps file
@@ -37,7 +38,7 @@ opendustpan job steps validate steps.json
 A good file prints one line and the command exits with 0:
 
 ```text
-1 steps are valid
+1 step is valid
 ```
 
 A bad file prints one JSON line for each refused step on the standard output,
@@ -67,14 +68,19 @@ signal, it compares the boot ID of the host and the start time of the process
 with the values in the state file. If the host restarted, the process ID now
 belongs to another process, or the state has no start identity, the launcher
 stops no process and writes "no process of the step was ended after the
-restart" to its log. The start identity comes from `/proc`. On a host with no
+restart" to its log. If the first process of the step ended but other
+processes of its group still run, the launcher sends SIGKILL to each of these
+processes that started after the first process, one at a time. Just before
+each signal, it reads the start time of the process again, and it does not
+signal a process whose start time changed. The start identity comes from `/proc`. On a host with no
 `/proc`, such as macOS, the launcher stores no start identity and stops no
 process after a restart.
 
-If a state file is not valid, for example an unknown state or a file that is
-not JSON, the launcher does not start the step. The phase fails, and the
-launcher log has a `step refused` record with the claim, the step and the
-reason.
+If a state file is not valid, the launcher does not start the step, and the
+phase fails. For an unknown state, the launcher log has a `step refused` record
+with the claim, the step and the reason. For a state file that the launcher
+cannot read or parse, for example a file that is not JSON, the launcher writes
+one line "read the step state" to its log and no `step refused` record.
 
 ## Log stream
 
