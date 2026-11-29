@@ -76,7 +76,7 @@ var ErrSweepState = errors.New("sweep takes no such event")
 ```
 
 - Claim: the claimer answers `durable.ErrNoWork` after `MarkClaimed` fails, and it releases the durable claim first.
-- Endpoint: `PUT /runner/v1/session/sweep-report` answers 204, 400, 401, 404, 409 and 413 with the protocol error shape. The 404 is for a server with no scan store: the handler returns `runner.ErrNotFound`, and the route answers code `not-found` with the text "runner pool, runner or token not found", as the claim path does when `h.sweeps` is nil. No finish route.
+- Endpoint: `PUT /runner/v1/session/sweep-report` answers 204, 400, 401, 404, 409 and 413 with the protocol error shape. The 404 is for a server with no scan store: the handler returns the NEW sentinel `errSweepStoreOff` of internal/api/runnerapi/errors.go, and the route answers code `not-found` with its own text "the server has no scan store; start it with --database set to a SQLite or PostgreSQL database". The text names the operator action: the built-in stores set the scan store, so the setting is `--database`. The runner protocol error shape is not in the error catalog of internal/errcode, so no catalog entry is added. No finish route.
 
 ## Risks
 
