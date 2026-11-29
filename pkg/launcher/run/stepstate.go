@@ -160,8 +160,9 @@ func (s *StepStore) Update(claim, name string, change func(*StepState)) error {
 
 // Remove deletes the state file of the step name of the claim key claim. A
 // missing file is not an error. It fails closed on a claim or a name that is
-// not valid. Only a state that no process belongs to is
-// removed, so that the next start runs the step as a new step.
+// not valid. It removes the state without a check of the process. Its one
+// caller, freshStep, calls it only after a failed BeginStep, when no process
+// started, so that the next start runs the step as a new step.
 func (s *StepStore) Remove(claim, name string) error {
 	// Defense in depth: the caller makes the claim key with ClaimKey; this
 	// check stays so that a hostile claim never reaches a path. It does not
