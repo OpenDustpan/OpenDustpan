@@ -82,7 +82,7 @@ func (s *sweepReportStore) StoreSweepReport(
 		return fmt.Errorf("read the sweep of the report: %w", err)
 	}
 
-	target, err := s.targetOf(ctx, fence.Namespace, sweep)
+	target, err := s.claimedTarget(ctx, fence, sweep, c)
 	if err != nil {
 		return err
 	}
@@ -415,6 +415,26 @@ func (s *sweepReportStore) drop(ctx context.Context, key string) {
 		s.log.WarnContext(ctx, "staged sweep report blob remains for the sweep",
 			slog.String("key", key), slog.String("error", err.Error()))
 	}
+}
+
+// claimedTarget returns the target of the sweep under the live claim c. A
+// sweep whose target is gone or cannot be read has no scopes to check the
+// report against. The report is then refused before the server reads a byte,
+// the sweep fails under the live claim and a denial entry is written, so the
+// claim does not stay open until its lease ends and the sweep does not stay
+// running.
+func (s *sweepReportStore) claimedTarget(
+	ctx context.Context, fence namespace.Fence, sweep unmanaged.Scan, c durable.Claim,
+) (unmanaged.Target, error) {
+	target, err := s.targetOf(ctx, fence.Namespace, sweep)
+	if err != nil {
+		s.failSweep(ctx, fence, sweep.ID, c, refusalReason(err))
+		s.denials.record(ctx, fence, sweep.ID, c, "the target of the sweep is not readable")
+
+		return unmanaged.Target{}, err
+	}
+
+	return target, nil
 }
 
 // targetOf returns the target of the sweep, whose scopes bound the report.

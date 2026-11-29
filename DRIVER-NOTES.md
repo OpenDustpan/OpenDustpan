@@ -1,4 +1,7 @@
 ## Confirmed by the driver
+- 2.9: confirmed by the driver: go test ./pkg/dustpan/ -run TestSweepDenial -count=1
+- 2.9: confirmed by the driver: go test ./internal/api/runnerapi/ -run TestSweepClaimServerFailureWritesEntry -count=1
+- Operator instruction 23 (before implement): Operator note (round K16). Rulings of the lead. The spec is on main (task 2.9 Check points at pkg/dustpan; a claim that fails with an unknown error writes one denial entry with the reason server-failure). 1. A sweep claim that fails with an error that no sentinel matches answers 500 and writes one denial entry with the reason server-failure (internal/api/runnerapi/sweep_report.go claimSweep). A refused claim keeps the answer 204. Rename the test TestSweepClaimServerFailureWritesNoEntry to TestSweepClaimServerFailureWritesEntry and make it expect the entry; it fails when the write is removed. Change the comment of claimSweep to match. 2. Add four cases to TestSweepState (pkg/dustpan/sweep_state_internal_test.go): (a) a sweep that is dispatched and then claimed; (b) the order: the dispatch entry comes before the claim entry (compare At or the order of the entries); (c) MarkReleased on a canceled sweep in a real store: ErrSweepState and the status does not change; (d) MarkReleased with a foreign fence: refused, the denial belongs to the namespace ns of the sweep, never to "other". Each case fails when its guard is removed alone. 3. The tests TestSweepDenial* stay in pkg/dustpan. Keep the work of the earlier rounds (rulings of K13 to K15: audit entry on every session route; audit record of each sweep move in the same transaction; the stale own fence goes to the installation scope entry; the foreign fence goes to ns; ScanStore embeds ScanTargetStore). Keep wal_test.go as on main. No nolint. Nothing under openspec/. Operator note (round K16). Rulings of the lead. The spec is on main (task 2.9 Check points at pkg/dustpan; a claim that fails with an unknown error writes one denial entry with the reason server-failure). 1. A sweep claim that fails with an error that no sentinel matches answers 500 and writes one denial entry with the reason server-failure (internal/api/runnerapi/sweep_report.go claimSweep). A refused claim keeps the answer 204. Rename the test TestSweepClaimServerFailureWritesNoEntry to TestSweepClaimServerFailureWritesEntry and make it expect the entry; it fails when the write is removed. Change the comment of claimSweep to match. 2. Add four cases to TestSweepState (pkg/dustpan/sweep_state_internal_test.go): (a) a sweep that is dispatched and then claimed; (b) the order: the dispatch entry comes before the claim entry (compare At or the order of the entries); (c) MarkReleased on a canceled sweep in a real store: ErrSweepState and the status does not change; (d) MarkReleased with a foreign fence: refused, the denial belongs to the namespace ns of the sweep, never to "other". Each case fails when its guard is removed alone. 3. The tests TestSweepDenial* stay in pkg/dustpan. Keep the work of the earlier rounds (rulings of K13 to K15: audit entry on every session route; audit record of each sweep move in the same transaction; the stale own fence goes to the installation scope entry; the foreign fence goes to ns; ScanStore embeds ScanTargetStore). Keep wal_test.go as on main. No nolint. Nothing under openspec/.
 - Ladder round 2: step 4, implementer claude opus, reviewer claude haiku (review 1 asked for changes)
 - 2.9: confirmed by the driver: go test ./pkg/runner/ -run 'TestSweepDenial' -count=1
 - Operator instruction 22 (before implement): Operator note (round K15). Rulings of the lead and the spec on main (task 2.6, decision 7, task 2.9). They replace earlier notes where they differ. 1. ScanStore embeds ScanTargetStore, so CompleteScan and ScanReportKey are in the method set of ScanStore (internal/unmanaged/ports.go). Keep the split. Do not weaken the linter. Write one line in DRIVER-NOTES.md: "the PM adds the split to the spec". 2. A sweep denial that cannot be written under the namespace fence of the sweep (a stale failover version, namespace.ErrFenced) goes to the entry of the installation scope, in the same shape as the entry of a gone runner (sweep_report.go, refuseReportOfGoneRunner). The entry names the namespace, the stale version and the refusal. The warn line stays. Add the test TestSweepDenialStaleFenceInstallationScope in pkg/runner/sweep_claimer_test.go (task 2.9): stale fence, reads the installation entry, fails when that write is removed. 3. A denial of a foreign fence belongs to the namespace ns of the sweep that detected the refusal, written under the own current fence of ns. Never write into the foreign namespace "other". Fix the code, not the test: runForeignFence calls requireDenial(t, f, ns, claim.Owner, 1) and asserts that "other" has no new entry. Add TestSweepDenialForeignFenceOwnNamespace (task 2.9). If the own fence of ns is stale, item 2 applies. 4. The guard if sweep == "" (pkg/dustpan/sweep_state.go:177): keep it. Add a test that reaches it directly and a defense-in-depth comment that names the layers it does not rely on. 5. Keep the work of the earlier rounds (audit entry on every session route, audit record of each sweep move in the same transaction, context.WithoutCancel in the refusal path, stagedKey refusal). Keep wal_test.go as on main. Add no nolint. Change nothing under openspec/. Operator note (round K15). Rulings of the lead and the spec on main (task 2.6, decision 7, task 2.9). They replace earlier notes where they differ. 1. ScanStore embeds ScanTargetStore, so CompleteScan and ScanReportKey are in the method set of ScanStore (internal/unmanaged/ports.go). Keep the split. Do not weaken the linter. Write one line in DRIVER-NOTES.md: "the PM adds the split to the spec". 2. A sweep denial that cannot be written under the namespace fence of the sweep (a stale failover version, namespace.ErrFenced) goes to the entry of the installation scope, in the same shape as the entry of a gone runner (sweep_report.go, refuseReportOfGoneRunner). The entry names the namespace, the stale version and the refusal. The warn line stays. Add the test TestSweepDenialStaleFenceInstallationScope in pkg/runner/sweep_claimer_test.go (task 2.9): stale fence, reads the installation entry, fails when that write is removed. 3. A denial of a foreign fence belongs to the namespace ns of the sweep that detected the refusal, written under the own current fence of ns. Never write into the foreign namespace "other". Fix the code, not the test: runForeignFence calls requireDenial(t, f, ns, claim.Owner, 1) and asserts that "other" has no new entry. Add TestSweepDenialForeignFenceOwnNamespace (task 2.9). If the own fence of ns is stale, item 2 applies. 4. The guard if sweep == "" (pkg/dustpan/sweep_state.go:177): keep it. Add a test that reaches it directly and a defense-in-depth comment that names the layers it does not rely on. 5. Keep the work of the earlier rounds (audit entry on every session route, audit record of each sweep move in the same transaction, context.WithoutCancel in the refusal path, stagedKey refusal). Keep wal_test.go as on main. Add no nolint. Change nothing under openspec/.
@@ -217,6 +220,54 @@ Not fixed, with the reason at the file and line:
   `TestSweepDenialForeignFenceUnknownSweep` are in
   `pkg/dustpan/sweep_state_internal_test.go`. The command in the task, on
   `./pkg/runner/`, matches no test.
+  (Done on main: the Check of task 2.9 now names `./pkg/dustpan/`.)
+- Add the answer of a server with no sweep store to the endpoint line in
+  `openspec/changes/add-job-session-paths-runner-sweep-claimer-wiring/design.md:79`.
+  Exact text: "Endpoint: `PUT /runner/v1/session/sweep-report` answers 204,
+  400, 401, 409 and 413 with the protocol error shape, and 404 `not-found`
+  on a server that has no sweep store. No finish route."
+  The handler answers 404 from `runner.ErrNotFound`
+  (`internal/api/runnerapi/sweep_report.go:64`), and
+  `TestSweepClaimFlowWithoutScanStore` checks it.
+
+## Review fix round (29 Nov 2026, fourth)
+
+- `internal/api/runnerapi/sweep_report.go`, `recordSweepClaimFailure`: an
+  error that wraps only `durable.ErrNoWork` (an idle poll) now writes no
+  entry. Before, it fell through to the `server-failure` entry, so each idle
+  poll of a sweep pool wrote one. A refused claim also wraps `ErrNoWork`, but
+  its sentinel branch runs first, so it keeps its entry. I kept the call in
+  the `ErrNoWork` branch of `claimSweep` for that reason: removing the call
+  would lose the record of a refused claim.
+  `TestSweepNoWorkWritesNoRelease` now also expects no
+  `runner.sweep.claim.refused` entry. Before the fix it failed:
+  `sweep_report_test.go:934: claim refusal entries = [{At:... }]`.
+- `internal/api/runnerapi/protocol.go`: the comment of `claimSweep` now says
+  that an unmatched error answers 500 and writes one denial entry with the
+  reason `server-failure`, and that an idle poll writes no entry.
+- `pkg/dustpan/sweep_report.go`: when the target of the sweep is gone or not
+  readable, the new helper `claimedTarget` fails the sweep under the live
+  claim and writes one denial entry before it returns the error. New case
+  `runTargetGone` in `TestSweepReport`. Before the fix it failed:
+  `status = "running" after a refusal, want failed`.
+- `pkg/dustpan/sweep_state_internal_test.go`: new case `runDispatchedClaimed`
+  (a sweep moved to dispatched with `AdvanceScan`, then `MarkClaimed`): the
+  status is running, one claim entry and no dispatch entry of the runner.
+  With the `ScanQueued` guard changed to dispatch always, it failed:
+  `MarkClaimed on a dispatched sweep: sweep takes no such event`. I put the
+  guard back.
+- `docs/reference/runner-api.md`: a server without the four stores gives no
+  sweep work, and a report gets 404 `not-found`.
+- Not changed: the report is sealed with `secret.NewScope(namespace,
+  operation)` (`pkg/dustpan/sweep_report.go`, `write`). A `secret.Scope` is
+  always a namespace and an ID (`pkg/secret/secret.go:80`); no scope covers a
+  whole namespace. Each sealer in the repository uses the ID of its object,
+  and `pkg/dustpan/sinks.go:35` calls such a key "the data key of the
+  namespace" too.
+- Checks: `go build ./...`; `gofmt -l` (clean); `golangci-lint run
+  --allow-serial-runners ./pkg/dustpan/ ./internal/api/runnerapi/` (no
+  issues); `go test -short -count=1 ./pkg/dustpan/ ./internal/api/runnerapi/
+  ./pkg/runner/` (3288 passed); `make docs-lint` (exit 0).
 
 ## Review fix round (29 Nov 2026, third)
 

@@ -257,6 +257,36 @@ func runQueuedClaimed(t *testing.T, f sweepFixture, store *sweepStateStore) {
 	requireStateMove(t, f, ns, sweepStateMove{subject: claim.Owner, reason: string(unmanaged.ScanEventClaim)}, 1)
 }
 
+// runDispatchedClaimed proves that MarkClaimed on a dispatched sweep applies
+// only the claim event: the sweep is running and the claimer wrote no dispatch
+// entry.
+func runDispatchedClaimed(t *testing.T, f sweepFixture, store *sweepStateStore) {
+	t.Helper()
+
+	ns, scan, pool := seedSweepTarget(t, f)
+	fence := namespaceFence(t, f, ns)
+	claim := claimOf(t, f, scan.ID, pool)
+
+	_, err := f.store.UnmanagedScans().AdvanceScan(t.Context(), unmanaged.ScanAdvance{
+		Namespace: ns, ID: scan.ID, Event: unmanaged.ScanEventDispatch,
+		Update: unmanaged.ScanUpdate{Scopes: nil, Counts: nil, Reason: ""},
+	}, fence, stateEntry(ns))
+	if err != nil {
+		t.Fatalf("dispatch: %v", err)
+	}
+
+	if err := store.MarkClaimed(t.Context(), scan.ID, claim, fence); err != nil {
+		t.Fatalf("MarkClaimed on a dispatched sweep: %v", err)
+	}
+
+	if got := scanStatus(t, f, ns, scan.ID); got != unmanaged.ScanRunning {
+		t.Fatalf("status = %q, want running", got)
+	}
+
+	requireStateMove(t, f, ns, sweepStateMove{subject: claim.Owner, reason: string(unmanaged.ScanEventDispatch)}, 0)
+	requireStateMove(t, f, ns, sweepStateMove{subject: claim.Owner, reason: string(unmanaged.ScanEventClaim)}, 1)
+}
+
 func runRunningReleased(t *testing.T, f sweepFixture, store *sweepStateStore) {
 	t.Helper()
 
@@ -540,6 +570,98 @@ func runCanceled(t *testing.T, f sweepFixture, store *sweepStateStore) {
 	requireDenial(t, f, ns, claim.Owner, 1)
 }
 
+// runDispatchBeforeClaim proves that the dispatch entry of a claimed sweep has
+// a lower sequence than its claim entry: the audit log shows the moves in the
+// order in which they happened.
+func runDispatchBeforeClaim(t *testing.T, f sweepFixture, store *sweepStateStore) {
+	t.Helper()
+
+	ns, scan, pool := seedSweepTarget(t, f)
+	claim := claimOf(t, f, scan.ID, pool)
+
+	if err := store.MarkClaimed(t.Context(), scan.ID, claim, namespaceFence(t, f, ns)); err != nil {
+		t.Fatalf("MarkClaimed: %v", err)
+	}
+
+	listing, err := f.store.List(t.Context(), ns, audit.Page{Size: 100, Before: 0})
+	if err != nil {
+		t.Fatalf("audit entries: %v", err)
+	}
+
+	var dispatchSeq, claimSeq int64
+
+	for i := range listing.Entries {
+		e := &listing.Entries[i]
+		if e.Action != "runner.sweep.state" {
+			continue
+		}
+
+		if e.Reason == string(unmanaged.ScanEventDispatch) {
+			dispatchSeq = e.Sequence
+		}
+
+		if e.Reason == string(unmanaged.ScanEventClaim) {
+			claimSeq = e.Sequence
+		}
+	}
+
+	if dispatchSeq == 0 || claimSeq == 0 || dispatchSeq >= claimSeq {
+		t.Fatalf("dispatch sequence = %d, claim sequence = %d, want the dispatch entry first", dispatchSeq, claimSeq)
+	}
+}
+
+// runReleaseCanceled proves that MarkReleased refuses a canceled sweep with
+// runner.ErrSweepState, leaves its status as canceled and writes one denial.
+func runReleaseCanceled(t *testing.T, f sweepFixture, store *sweepStateStore) {
+	t.Helper()
+
+	ns, scan, pool := seedSweepTarget(t, f)
+	claim := claimOf(t, f, scan.ID, pool)
+	advanceTo(t, f, ns, scan.ID, unmanaged.ScanEventCancel)
+
+	err := store.MarkReleased(t.Context(), scan.ID, claim, namespaceFence(t, f, ns))
+	if !errors.Is(err, runner.ErrSweepState) {
+		t.Fatalf("MarkReleased on a canceled sweep = %v, want runner.ErrSweepState", err)
+	}
+
+	if got := scanStatus(t, f, ns, scan.ID); got != unmanaged.ScanCanceled {
+		t.Fatalf("status after = %q, want canceled", got)
+	}
+
+	requireDenial(t, f, ns, claim.Owner, 1)
+}
+
+// runReleaseForeignFence proves that MarkReleased under a fence of another
+// namespace is refused, and that the denial belongs to the namespace of the
+// sweep and not to the foreign one.
+func runReleaseForeignFence(t *testing.T, f sweepFixture, store *sweepStateStore) {
+	t.Helper()
+
+	ns, scan, pool := seedSweepTarget(t, f)
+	claim := claimOf(t, f, scan.ID, pool)
+	foreignNs := namespace.Name("other-" + ident.NewID("ns"))
+
+	if _, err := f.svc.namespaces.Create(t.Context(), foreignNs); err != nil {
+		t.Fatalf("create foreign namespace: %v", err)
+	}
+
+	if err := store.MarkClaimed(t.Context(), scan.ID, claim, namespaceFence(t, f, ns)); err != nil {
+		t.Fatalf("MarkClaimed: %v", err)
+	}
+
+	err := store.MarkReleased(t.Context(), scan.ID, claim, namespaceFence(t, f, foreignNs))
+	if !errors.Is(err, runner.ErrSweepState) {
+		t.Fatalf("MarkReleased under a foreign fence = %v, want runner.ErrSweepState", err)
+	}
+
+	if got := scanStatus(t, f, ns, scan.ID); got != unmanaged.ScanRunning {
+		t.Fatalf("status after = %q, want running", got)
+	}
+
+	requireDenial(t, f, ns, claim.Owner, 1)
+	requireDenial(t, f, foreignNs, claim.Owner, 0)
+}
+
 func runUnknown(t *testing.T, f sweepFixture, store *sweepStateStore) {
 	t.Helper()
 
@@ -659,6 +781,7 @@ func TestSweepState(t *testing.T) {
 		{"a failed sweep takes no claim event", runStatusTakesNoClaim(unmanaged.ScanFailed, dispatch, claim, fail)},
 		{"an expired sweep takes no claim event", runStatusTakesNoClaim(unmanaged.ScanExpired, expire)},
 		{"a queued sweep is dispatched then claimed", runQueuedClaimed},
+		{"a dispatched sweep is claimed", runDispatchedClaimed},
 		{"a running sweep is released to dispatched", runRunningReleased},
 		{"an empty ID is refused", runEmptyID},
 		{"an ID with CR and LF is refused", runCRLFID},
@@ -666,6 +789,9 @@ func TestSweepState(t *testing.T) {
 		{"a fence of another namespace is refused", runForeignFence},
 		{"a canceled sweep takes no claim event", runCanceled},
 		{"an unknown sweep is refused", runUnknown},
+		{"the dispatch entry comes before the claim entry", runDispatchBeforeClaim},
+		{"a canceled sweep takes no release event", runReleaseCanceled},
+		{"a release under a fence of another namespace is refused", runReleaseForeignFence},
 	}
 
 	for _, tc := range cases {

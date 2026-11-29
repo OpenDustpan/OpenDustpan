@@ -11,6 +11,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/unmanaged"
+	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/runner"
@@ -152,10 +153,11 @@ const actionSweepClaimRefused identity.Action = "runner.sweep.claim.refused"
 // existed. The sentinels runner.ErrInvalid, runner.ErrNotFound and
 // namespace.ErrFenced keep the record for a refusal that reaches the handler
 // without the denial sentinel, as the defense in depth of the classification.
-// Any other error is a failure of the server and writes no entry. It keeps the
-// poll answer 204 for a refused claim or a state move that fails: the error
-// also wraps durable.ErrNoWork, and the caller returns no work after this
-// record.
+// An error that wraps durable.ErrNoWork and no sentinel of a refusal is an
+// idle poll and writes no entry. Any other error is a failure of the server:
+// the poll answers 500 and the function writes one entry with the reason
+// server-failure. A refused claim keeps the poll answer 204: its error also
+// wraps durable.ErrNoWork, and the caller returns no work after this record.
 func (h *Handler) recordSweepClaimFailure(
 	r *http.Request, rn *runner.Runner, pool *runner.Pool, err error,
 ) {
@@ -170,7 +172,19 @@ func (h *Handler) recordSweepClaimFailure(
 		errors.Is(err, namespace.ErrFenced) {
 		h.recordSweepClaimDenial(r, rn, pool, actionSweepClaimRefused,
 			fmt.Sprintf("sweep claim refused: pool %s, its fence or its kind did not allow the claim", pool.ID))
+
+		return
 	}
+
+	// An error that wraps only durable.ErrNoWork is an idle poll: no claim and
+	// no refusal, so it writes no entry.
+	if errors.Is(err, durable.ErrNoWork) {
+		return
+	}
+
+	// An error that no sentinel matches is a failure of the server. The poll
+	// answers 500, and the entry gives the reason server-failure.
+	h.recordSweepClaimDenial(r, rn, pool, actionSweepClaimRefused, "server-failure")
 }
 
 // recordSweepClaimDenial writes the audit entry of a sweep claim of the runner

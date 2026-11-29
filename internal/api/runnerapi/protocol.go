@@ -532,11 +532,11 @@ func (h *Handler) claimPhase(
 }
 
 // claimSweep takes one sweep of the kinds for the runner and records the
-// claim. A refusal of the claim writes an audit entry (see
-// recordSweepClaimFailure). An error of the sweep claimer that no sentinel of
-// a refusal matches is a failure of the server, not a refusal: the poll
-// answers 500 and the handler writes no audit entry for it. The error writer
-// logs the error.
+// claim. A refusal of the claim writes an audit entry and the poll answers 204
+// (see recordSweepClaimFailure). A poll that finds no work writes no entry. An
+// error of the sweep claimer that no sentinel matches is a failure of the
+// server: the poll answers 500 and the handler writes one denial entry with
+// the reason server-failure. The error writer logs the error.
 func (h *Handler) claimSweep(
 	r *http.Request, rn *runner.Runner, pool *runner.Pool, kinds []durable.Kind, maxVersions map[durable.Kind]int,
 ) (protocol.Work, bool, error) {

@@ -831,11 +831,10 @@ func requireRefusalRecord(t *testing.T, b backend, claimErr error) {
 	}
 }
 
-// TestSweepClaimServerFailureWritesNoEntry proves that a poll whose sweep
+// TestSweepClaimServerFailureWritesEntry proves that a poll whose sweep
 // claimer fails with an error that no sentinel matches answers 500 and writes
-// no refusal entry and no release entry: a failure of the server is not a
-// refusal.
-func TestSweepClaimServerFailureWritesNoEntry(t *testing.T) {
+// one denial entry with the reason server-failure and no release entry.
+func TestSweepClaimServerFailureWritesEntry(t *testing.T) {
 	t.Parallel()
 
 	for _, b := range wiringBackends() {
@@ -851,8 +850,13 @@ func TestSweepClaimServerFailureWritesNoEntry(t *testing.T) {
 				t.Fatalf("poll with a failing sweep claimer = %d %s, want 500", status, body)
 			}
 
-			if entries := log.entriesOf("runner.sweep.claim.refused"); len(entries) != 0 {
-				t.Fatalf("claim refusal entries = %+v, want none for a server failure", entries)
+			entries := log.entriesOf("runner.sweep.claim.refused")
+			if len(entries) != 1 {
+				t.Fatalf("claim refusal entries = %+v, want 1 for a server failure", entries)
+			}
+
+			if entries[0].Outcome != audit.OutcomeDenied || !strings.Contains(entries[0].Reason, "server-failure") {
+				t.Fatalf("entry = %+v, want a denial with the reason server-failure", entries[0])
 			}
 
 			if entries := log.entriesOf("runner.sweep.claim.released"); len(entries) != 0 {
@@ -904,7 +908,7 @@ func failingSweepRunner(t *testing.T, b backend) (*fakeRunner, *testAudit) {
 }
 
 // TestSweepNoWorkWritesNoRelease proves that a claim that finds no work and
-// took no claim writes no release record.
+// took no claim writes no release record and no refusal record.
 func TestSweepNoWorkWritesNoRelease(t *testing.T) {
 	t.Parallel()
 
@@ -924,6 +928,10 @@ func TestSweepNoWorkWritesNoRelease(t *testing.T) {
 
 			if entries := log.entriesOf("runner.sweep.claim.released"); len(entries) != 0 {
 				t.Fatalf("release entries = %+v, want none", entries)
+			}
+
+			if entries := log.entriesOf("runner.sweep.claim.refused"); len(entries) != 0 {
+				t.Fatalf("claim refusal entries = %+v, want none for an idle poll", entries)
 			}
 		})
 	}

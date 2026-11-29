@@ -319,6 +319,34 @@ func runStaleFence(t *testing.T, f sweepFixture) {
 	}
 }
 
+// goneTargetScans is a sweep store whose target list is empty, as after the
+// target of the sweep was deleted.
+type goneTargetScans struct {
+	unmanaged.ScanStore
+}
+
+func (goneTargetScans) Targets(context.Context, namespace.Name) ([]unmanaged.Target, error) {
+	return nil, nil
+}
+
+// runTargetGone proves that a report whose sweep has no target reads no byte
+// of the report, fails the sweep under the live claim and writes one denial
+// entry, so that the claim does not stay open until its lease ends.
+func runTargetGone(t *testing.T, f sweepFixture) {
+	t.Helper()
+
+	seed := seedReportSweep(t, f)
+	seed.store.scans = goneTargetScans{ScanStore: f.store.UnmanagedScans()}
+
+	err := seed.store.StoreSweepReport(t.Context(), seed.claim, seed.fence, unreadReport{t: t})
+	if !errors.Is(err, unmanaged.ErrNotFound) {
+		t.Fatalf("StoreSweepReport with no target = %v, want ErrNotFound", err)
+	}
+
+	requireSweepFailed(t, f, seed)
+	requireDenial(t, f, seed.name, seed.claim.Owner, 1)
+}
+
 // TestStagedKeyIsUniquePerCall proves that two calls with one claim build two
 // keys under the sweep prefix.
 func TestStagedKeyIsUniquePerCall(t *testing.T) {
@@ -1026,6 +1054,7 @@ func TestSweepReport(t *testing.T) {
 		{"a report of another operation is refused and writes no blob", runLostClaimOperation},
 		{"a second upload under one claim keeps the first blob", runSecondUpload},
 		{"a report under a stale fence leaves no blob", runStaleFence},
+		{"a report whose target is gone fails the sweep", runTargetGone},
 		{"a write with a key that is not a blob key is refused", runWriteBadKey},
 		{"a report with no header is refused", runNoHeader},
 		{"a report with a blank first line is refused", runBlankFirstLine},
