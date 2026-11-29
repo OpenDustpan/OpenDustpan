@@ -365,7 +365,7 @@ suffix" for each reason that gets this text.
   claim must not start an apply. The server answers 409 with the code
   `claim-required`. Each denial of an apply writes an audit entry with the
   outcome `denied`, with the job ID, the phase and the claim state or the
-  blocking claim ID. When the job layer cannot check the claim, for example
+  blocking claim ID. When the job layer cannot confirm the claim, for example
   because a store does not answer, it denies the write, and the audit entry has
   the code `claim-check-failed`. A denial stays a denial when the audit write
   fails.
