@@ -20,6 +20,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
@@ -522,6 +523,12 @@ func (h *Handler) stepEnd(w http.ResponseWriter, r *http.Request, c *call) {
 
 	sp, err := h.jobPhaseOf(r, c)
 	if err != nil {
+		// The proof of the session verified, so a report under a claim that is
+		// no longer the running claim is a refusal with an audit entry.
+		if errors.Is(err, runner.ErrClaimLost) {
+			h.recordLostEndRefusal(r, c)
+		}
+
 		h.writeError(ctx, w, err)
 
 		return
@@ -546,12 +553,119 @@ func (h *Handler) stepEnd(w http.ResponseWriter, r *http.Request, c *call) {
 	// writes, so a launcher that sends a wrong end changes nothing.
 	want := job.LogExpectation{Chunks: req.LogChunks, SHA256: req.LogSHA256}
 	if err = h.recorder.EndStepChecked(ctx, sp.claim, rec, want); err != nil {
+		// Fail closed: the answer is the answer of the sentinel. A refusal also
+		// gets an audit entry. An error that endRefusalReason does not know is
+		// a failure of the server, for example a stale fence or a store that
+		// does not answer, and gets no denial entry.
+		if why, ok := endRefusalReason(err); ok {
+			h.recordEndRefusal(r, c, endRefusal{
+				job: string(sp.claim.Job), namespace: sp.pool.Namespace, step: name, why: why,
+			})
+		}
+
 		h.writeError(ctx, w, err)
 
 		return
 	}
 
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// actionStepEndRefused is the action of the audit entry of a refused exit
+// report.
+const actionStepEndRefused identity.Action = "runner.step.end-refused"
+
+// The reasons of the audit entry of a refused exit report.
+const (
+	endRefusedConflict  = "conflict"
+	endRefusedClaimLost = "claim-lost"
+	endRefusedCanceled  = "canceled"
+	endRefusedInvalid   = "invalid"
+)
+
+// endRefusalReason returns the audit reason of err, when err is the refusal of
+// an exit report by the recorder. It reports false for an error that is not a
+// refusal, for example a store that does not answer.
+func endRefusalReason(err error) (string, bool) {
+	switch {
+	case errors.Is(err, runner.ErrClaimLost), errors.Is(err, durable.ErrClaimLost), errors.Is(err, job.ErrClaimLost):
+		return endRefusedClaimLost, true
+	case errors.Is(err, job.ErrCanceled), errors.Is(err, durable.ErrCanceled):
+		return endRefusedCanceled, true
+	case errors.Is(err, job.ErrConflict), errors.Is(err, job.ErrLogDiffers), errors.Is(err, durable.ErrStepDone):
+		return endRefusedConflict, true
+	case errors.Is(err, job.ErrInvalid), errors.Is(err, runner.ErrInvalid):
+		return endRefusedInvalid, true
+	default:
+		return "", false
+	}
+}
+
+// recordEndRefusal writes the audit entry of a refused exit report, through the
+// shared denial limiter, as recordLogRefusal does for a chunk. The entry names
+// the reason, the claim, the job and the checked step name. It never holds the
+// exit code or the hash of the log.
+func (h *Handler) recordEndRefusal(r *http.Request, c *call, e endRefusal) {
+	p := identity.Principal{
+		Subject: c.session.Runner, DisplayName: "", Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
+		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Kind: "", Credential: "",
+		JobID: e.job,
+	}
+
+	reason := fmt.Sprintf("exit report refused: reason %s; claim %s token %d; job %s; step %s",
+		e.why, c.session.Operation, c.session.Token, e.job, e.step)
+
+	h.refusals.Record(r.Context(), r, p, refusal.Denial{
+		Action: actionStepEndRefused, Object: identity.NamespaceObject(e.namespace), Reason: reason,
+		ReasonWithin: nil, Window: 0,
+	})
+}
+
+// endRefusal is what the audit entry of a refused exit report names, beside
+// the claim of the session.
+type endRefusal struct {
+	job       string
+	namespace namespace.Name
+	step      string
+	why       string
+}
+
+// recordLostEndRefusal writes the audit entry of an exit report that phaseOf
+// refused because the claim of the session is not the running claim, for
+// example after another runner took the phase. The phase is not known then,
+// so the entry takes the namespace from the runner and the job from the
+// stored record of the claim of the session. A value that the server cannot
+// read stands as a fixed placeholder, and the entry is still written.
+func (h *Handler) recordLostEndRefusal(r *http.Request, c *call) {
+	ctx := r.Context()
+	sess := &c.session
+
+	var ns namespace.Name
+
+	rn, err := h.members.Runner(ctx, sess.Runner)
+	if err != nil {
+		h.logger.WarnContext(ctx, "select runner of a refused exit report failed",
+			slog.String("session", sess.ID), slog.String("error", err.Error()))
+	} else {
+		ns = rn.Namespace
+	}
+
+	jobID := "(unknown)"
+
+	claim := durable.Claim{
+		Operation: durable.ID(sess.Operation), Owner: sess.Runner, Token: sess.Token, ExpiresAt: time.Time{},
+	}
+
+	if rec, lookupErr := h.handoffs.LookupClaim(ctx, claim); lookupErr == nil && rec.Job != "" {
+		jobID = rec.Job
+	}
+
+	step, err := stepOf(r)
+	if err != nil {
+		step = "(invalid)"
+	}
+
+	h.recordEndRefusal(r, c, endRefusal{job: jobID, namespace: ns, step: step, why: endRefusedClaimLost})
 }
 
 // checkStepEnd checks the fields of the end of a step that the server does not
@@ -654,7 +768,9 @@ func readLogChunk(r *http.Request, c *call) (logChunk, error) {
 		return chunk, invalidLog(logRefusedCapChunkNumber, name, logCapMessage)
 	}
 
-	data, err := io.ReadAll(io.LimitReader(r.Body, job.MaxLogChunk+1))
+	// The read stops one byte above the bound, so a body of any size costs at
+	// most MaxSessionLogChunk+1 bytes of memory.
+	data, err := io.ReadAll(io.LimitReader(r.Body, protocol.MaxSessionLogChunk+1))
 	if err != nil {
 		// The answer stays 400 invalid of the sentinel, and the refusal gets an
 		// audit entry.
@@ -665,9 +781,12 @@ func readLogChunk(r *http.Request, c *call) (logChunk, error) {
 		}
 	}
 
-	if len(data) > job.MaxLogChunk {
+	// Defense in depth: the read limit above stops the read at one byte over
+	// the bound, and the recorder checks the larger job model bound; this check
+	// stays so that the session path keeps its own bound with neither of them.
+	if len(data) > protocol.MaxSessionLogChunk {
 		return chunk, invalidLog(logRefusedChunkTooLarge, name,
-			fmt.Sprintf("a log chunk has at most %d bytes", job.MaxLogChunk))
+			fmt.Sprintf("a log chunk has at most %d bytes", protocol.MaxSessionLogChunk))
 	}
 
 	// Defense in depth: the proof check refuses a header that is not a

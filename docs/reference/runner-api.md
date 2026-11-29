@@ -166,7 +166,7 @@ runner key cannot call them.
 | `POST /session/renew` | none | the new expiry, `canceled` |
 | `POST /session/steps/{step}/begin` | none | 204 |
 | `POST /session/steps/{step}/end` | the exit code, the times, the number of chunks and the SHA-256 of the log | 204 |
-| `PUT /session/steps/{step}/logs/{seq}` | one chunk of the log, at most 1 MiB, within the caps of the step and the phase | 204 |
+| `PUT /session/steps/{step}/logs/{seq}` | one chunk of the log, at most 64 KiB (65,536 bytes), within the caps of the step and the phase | 204 |
 | `PUT /session/plan/uploads/{part}` | one part of the plan, `plan-display` or `plan-apply` | 204 |
 | `POST /session/plan/commit` | the kind, the size and the SHA-256 of each part, 1 to 8 parts | 204 |
 | `GET /session/plan/parts/{part}` | none | the part, with its size and hash in the headers |
@@ -226,7 +226,7 @@ the next entry.
 | `cap-step` | the chunk passes the cap of 256 MiB of a step | `invalid` |
 | `cap-phase` | the chunk passes the cap of 100,000 chunks or 1 GiB of a phase | `invalid` |
 | `body-unreadable` | the server cannot read the body of the chunk | `invalid` |
-| `chunk-too-large` | the chunk has more than 1 MiB | `invalid` |
+| `chunk-too-large` | the chunk has more than 64 KiB (65,536 bytes) | `invalid` |
 | `hash-header` | the signed `Dustpan-Content-SHA256` is not a SHA-256 | `invalid` |
 | `hash-body` | the body has another SHA-256 than the signed `Dustpan-Content-SHA256` | `bad-proof` |
 | `hash-mismatch` | a stored chunk with the same number has another hash | `conflict` |
@@ -238,6 +238,14 @@ the next entry.
 The end of a step names the number of chunks and the SHA-256 of the whole log.
 The server compares both with the log that it stored, and answers `conflict`
 when they differ. A step end that repeats the first one changes nothing. A
+step end with another exit code than the first one gets `conflict`, and the
+stored exit code stays. For each step end that the server refuses after it
+checks the proof of the session, it writes an audit entry with the action
+`runner.step.end-refused` in the namespace of the pool. The entry names the
+reason (`conflict`, `claim-lost`, `canceled` or `invalid`), the claim, the job
+and the step, and never holds the exit code. A session whose claim is no
+longer live gets `claim-lost` before the server checks the proof, and that
+refusal has no such entry. A
 finish ends the phase once. A second finish gets `claim-lost`, because the
 phase has no live claim.
 

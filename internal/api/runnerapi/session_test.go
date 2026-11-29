@@ -2,6 +2,7 @@ package runnerapi_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
@@ -10,9 +11,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/runnerapi"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -639,6 +643,163 @@ func TestStepWriteWithALostClaim(t *testing.T) {
 	}
 }
 
+// endRefusals returns the audit entries of the exit reports that the server
+// refused.
+func (a *testAudit) endRefusals() []audit.Entry {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	var out []audit.Entry
+
+	for i := range a.entries {
+		if a.entries[i].Action == "runner.step.end-refused" {
+			out = append(out, a.entries[i])
+		}
+	}
+
+	return out
+}
+
+// endedCode returns the exit code that the recorder stored for the step.
+func (f *sessionJobs) endedCode(step string) (int, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	code, ok := f.ended[step]
+
+	return code, ok
+}
+
+// TestStepEndRefusalsAreAudited proves that each refused exit report writes one
+// denial entry with the action runner.step.end-refused: a second report with
+// another exit code answers 409 conflict and keeps the stored code, and a
+// report of a claim that the recorder finds lost answers 409 claim-lost. With
+// the call of recordEndRefusal removed, each case finds no entry.
+func TestStepEndRefusalsAreAudited(t *testing.T) {
+	t.Parallel()
+
+	end := func(l *launcher, code int) lcall {
+		return l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
+			ExitCode: code, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
+		})
+	}
+
+	for _, b := range wiringBackends() {
+		t.Run(b.name+"/second exit report with another code", func(t *testing.T) {
+			t.Parallel()
+
+			s, log := newAuditedSessionEnv(t, b, nil)
+			l := s.launch()
+
+			l.expect(t, "begin", l.post(stepPath(protocol.PathSessionStepBegin, "init"), nil), 204, "")
+			l.expect(t, "first end", end(l, 0), http.StatusNoContent, "")
+			l.expect(t, "second end", end(l, 1), http.StatusConflict, protocol.ErrorConflict)
+
+			if code, ok := s.jobs.endedCode("init"); !ok || code != 0 {
+				t.Fatalf("stored exit code = %d, %v, want 0", code, ok)
+			}
+
+			checkEndRefusal(t, s, log, "conflict")
+		})
+
+		t.Run(b.name+"/lost claim", func(t *testing.T) {
+			t.Parallel()
+
+			s, log := newAuditedSessionEnv(t, b, nil)
+			l := s.launch()
+
+			s.jobs.failWith("end", fmt.Errorf("record: %w", durable.ErrClaimLost))
+			l.expect(t, "end under a lost claim", end(l, 0), http.StatusConflict, protocol.ErrorClaimLost)
+
+			checkEndRefusal(t, s, log, "claim-lost")
+		})
+
+		t.Run(b.name+"/token from another claim", func(t *testing.T) {
+			t.Parallel()
+
+			// The store of the sessions still finds the claim live, as in the
+			// time between the session check and the read of the operation.
+			// The operation names the next token, so the claim of the session
+			// is not the running claim.
+			next := &atomic.Bool{}
+			s, log := newAuditedSessionEnvWith(t, b, func(cfg *runnerapi.Config) {
+				cfg.Operations = nextClaimOperations{Store: cfg.Operations, next: next}
+			})
+			l := s.launch()
+
+			next.Store(true)
+
+			l.expect(t, "end with the token of another claim", end(l, 0), http.StatusConflict,
+				protocol.ErrorClaimLost)
+
+			if got := s.jobs.called(); len(got) != 0 {
+				t.Fatalf("recorder calls = %v, want none", got)
+			}
+
+			checkEndRefusal(t, s, log, "claim-lost")
+		})
+
+		// A failure of the server is not a refusal of the report, so it gets
+		// no denial entry.
+		t.Run(b.name+"/failure of the server", func(t *testing.T) {
+			t.Parallel()
+
+			s, log := newAuditedSessionEnv(t, b, nil)
+			l := s.launch()
+
+			s.jobs.failWith("end", fmt.Errorf("record: %w", namespace.ErrFenced))
+			l.expect(t, "end with a stale fence", end(l, 0), http.StatusServiceUnavailable,
+				protocol.ErrorUnavailable)
+
+			if entries := log.endRefusals(); len(entries) != 0 {
+				t.Fatalf("end refusal entries = %+v, want none", entries)
+			}
+		})
+	}
+}
+
+// nextClaimOperations is a durable.Store whose Get returns each operation with
+// the next claim token once next is set, as after another runner took the
+// phase.
+type nextClaimOperations struct {
+	durable.Store
+
+	next *atomic.Bool
+}
+
+func (o nextClaimOperations) Get(ctx context.Context, id durable.ID) (durable.Operation, error) {
+	op, err := o.Store.Get(ctx, id)
+	if err != nil {
+		return op, fmt.Errorf("get: %w", err)
+	}
+
+	if o.next.Load() {
+		op.Claim.Token++
+	}
+
+	return op, nil
+}
+
+// checkEndRefusal checks that the audit log holds one denial of the runner of s
+// for an exit report, with the reason, the claim and the job, and no exit code.
+func checkEndRefusal(t *testing.T, s *sessionEnv, log *testAudit, reason string) {
+	t.Helper()
+
+	entries := log.endRefusals()
+	if len(entries) != 1 {
+		t.Fatalf("end refusal entries = %+v, want 1", entries)
+	}
+
+	e := entries[0]
+	if e.Outcome != audit.OutcomeDenied || e.Subject != s.runner.id || e.JobID == "" ||
+		!strings.Contains(e.Reason, "reason "+reason+";") ||
+		!strings.Contains(e.Reason, "claim "+s.work.Operation+" ") ||
+		!strings.Contains(e.Reason, "step init") {
+		t.Fatalf("entry = %+v, want a denial of the runner with the reason %s, the claim, the job and the step",
+			e, reason)
+	}
+}
+
 // TestRecorderErrorsAnswerTheirCodes proves the code of each error that the
 // recorder returns for the step and log paths.
 func TestRecorderErrorsAnswerTheirCodes(t *testing.T) {
@@ -899,7 +1060,7 @@ type requestCheck struct {
 
 // requestChecks returns the requests that TestSessionRequestsAreChecked sends.
 func requestChecks() []requestCheck {
-	big := bytes.Repeat([]byte("a"), job.MaxLogChunk+1)
+	big := bytes.Repeat([]byte("a"), protocol.MaxSessionLogChunk+1)
 
 	return []requestCheck{
 		{"step name with a capital", func(l *launcher) lcall {
