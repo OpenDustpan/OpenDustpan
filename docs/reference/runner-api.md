@@ -245,11 +245,18 @@ checks the proof of the session, it writes an audit entry with the action
 reason (`conflict`, `claim-lost`, `canceled`, `invalid`, or `unavailable` when
 the server cannot record the report), the claim, the job and the step, and
 never holds the exit code. A session whose claim is no
-longer live gets `claim-lost` before the server checks the proof. That refusal
-also writes an entry with the action `runner.step.end-refused` and the reason
-`claim-lost`, in the installation scope. No proof authenticated the request, so
-the entry is marked as not verified. It holds the session ID only as a hash of
-16 hex digits, and no runner, claim, job or token text. The server limits these
+longer live gets `claim-lost` before the server checks the proof. Each step end
+that the server refuses before the proof check, or at it, also writes an entry
+with the action `runner.step.end-refused` in the installation scope. The reason
+is one of `release` (no release header, or a release outside the skew),
+`body-too-large`, `bad-proof-header`, `subject-bound`, `unknown-session`,
+`claim-lost`, `retired`, `unavailable` (the lookup of the session fails) and
+`bad-proof` (the signature, the time or the nonce is not valid). No proof
+authenticated the request, so the entry is marked as not verified. It holds the
+session ID only as a hash of 16 hex digits, and only when the header gives a
+session ID that is inside the bounds (`unknown-session`, `claim-lost`,
+`retired`, `unavailable` and `bad-proof`). It holds no runner, claim, job or
+token text. The server limits these
 entries for each client address in one window, and writes one count entry for
 the rest. The refusal stands when the limit or a failed write stops an entry. A
 finish ends the phase once. A second finish gets `claim-lost`, because the

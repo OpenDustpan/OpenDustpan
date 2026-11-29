@@ -1451,31 +1451,59 @@ func TestSecretsNeverReachTheLog(t *testing.T) {
 	}
 }
 
-// lostLookup is the session store with a session lookup that answers a lost
-// claim for every ID, known or not. It removes the refusal of the store for an
-// unknown session, so that a case proves the bound check of the handler alone.
-type lostLookup struct {
-	runner.SessionStore
+// auditedReplica is replica that returns the audit log of the replica too, which
+// is not the log of the first handler.
+func (s *sessionEnv) auditedReplica(mutate func(cfg *runnerapi.Config)) (string, *testAudit) {
+	s.t.Helper()
+
+	var written *testAudit
+
+	url := s.replica(func(cfg *runnerapi.Config) {
+		if a, ok := cfg.Audit.(*testAudit); ok {
+			written = a
+		}
+
+		mutate(cfg)
+	})
+
+	if written == nil {
+		s.t.Fatal("the replica has no test audit log")
+	}
+
+	return url, written
 }
 
-func (lostLookup) Session(context.Context, string) (runner.Session, error) {
-	return runner.Session{}, runner.ErrClaimLost
+// errLookup is the session store with a session lookup that answers err for
+// every ID, known or not. It removes the refusal of the store for an unknown
+// session, so that a case proves the check of the handler alone.
+type errLookup struct {
+	runner.SessionStore
+
+	err error
+}
+
+func (l errLookup) Session(context.Context, string) (runner.Session, error) {
+	return runner.Session{}, l.err
 }
 
 // TestStepEndSubjectBoundStandsAlone proves the bound check of the proof
 // subject: a subject that is empty or longer than the bound answers 401
-// bad-proof and writes no entry, also where the session lookup answers a lost
-// claim for every ID. With the check removed, the answer is 409 claim-lost with
-// an entry, and the test fails.
+// bad-proof and writes one entry, also where the session lookup answers a lost
+// claim for every ID. A subject over the bound has the reason subject-bound.
+// An empty subject never reaches that check: the parse of the proof header
+// refuses the empty field first, with the reason bad-proof-header. With the
+// check removed, the answer for a subject over the bound is 409 claim-lost with
+// the reason claim-lost, and the test fails.
 func TestStepEndSubjectBoundStandsAlone(t *testing.T) {
 	t.Parallel()
 
 	subjects := []struct {
 		name    string
 		subject string
+		why     string
 	}{
-		{name: "empty session ID", subject: ""},
-		{name: "session ID over the bound", subject: overBoundSessionID()},
+		{name: "empty session ID", subject: "", why: "bad-proof-header"},
+		{name: "session ID over the bound", subject: overBoundSessionID(), why: "subject-bound"},
 	}
 
 	for _, b := range wiringBackends() {
@@ -1483,11 +1511,11 @@ func TestStepEndSubjectBoundStandsAlone(t *testing.T) {
 			t.Run(b.name+"/"+sc.name, func(t *testing.T) {
 				t.Parallel()
 
-				s, log := newAuditedSessionEnv(t, b, nil)
+				s := newSessionEnv(t, b)
 				l := s.launch()
 
-				url := s.replica(func(cfg *runnerapi.Config) {
-					cfg.Handoffs = lostLookup{SessionStore: cfg.Handoffs}
+				url, log := s.auditedReplica(func(cfg *runnerapi.Config) {
+					cfg.Handoffs = errLookup{SessionStore: cfg.Handoffs, err: runner.ErrClaimLost}
 				})
 
 				c := lostEnd(l)
@@ -1498,8 +1526,9 @@ func TestStepEndSubjectBoundStandsAlone(t *testing.T) {
 					t.Fatalf("end with the %s = %d %s, want 401 bad-proof", sc.name, status, body)
 				}
 
-				if entries := log.endRefusals(); len(entries) != 0 {
-					t.Fatalf("end refusal entries = %+v, want none", entries)
+				entries := log.endRefusals()
+				if len(entries) != 1 || entries[0].Reason != sc.why {
+					t.Fatalf("end refusal entries = %+v, want one with the reason %s", entries, sc.why)
 				}
 			})
 		}
@@ -1595,8 +1624,8 @@ func TestStepEndLostClaimAuditedUnverified(t *testing.T) {
 // TestStepEndRefusalEntryHasNoTokenText proves that the entry of a refusal
 // before the proof holds the session ID only as a hash and holds no token
 // text. With the raw ID in the entry, the test fails. A session ID that is
-// empty or longer than the bound gets no entry, because the check of the proof
-// subject refuses it before the lookup of the session.
+// empty or longer than the bound gets one entry with the reason subject-bound,
+// with no session hash and no raw subject text.
 func TestStepEndRefusalEntryHasNoTokenText(t *testing.T) {
 	t.Parallel()
 
@@ -1631,16 +1660,19 @@ func TestStepEndRefusalEntryHasNoTokenText(t *testing.T) {
 
 // runRefusedSubjects runs the cases of TestStepEndRefusalEntryHasNoTokenText
 // with a session ID that is empty or longer than the bound: each answers 401
-// bad-proof and writes no entry.
+// bad-proof and writes one entry, no session hash and no raw subject text. The
+// reason is subject-bound for a subject over the bound, and bad-proof-header for
+// an empty subject, which the parse of the header refuses first.
 func runRefusedSubjects(t *testing.T, b backend) {
 	t.Helper()
 
 	subjects := []struct {
 		name    string
 		subject string
+		why     string
 	}{
-		{name: "empty session ID", subject: ""},
-		{name: "session ID over the bound", subject: overBoundSessionID()},
+		{name: "empty session ID", subject: "", why: "bad-proof-header"},
+		{name: "session ID over the bound", subject: overBoundSessionID(), why: "subject-bound"},
 	}
 
 	for _, sc := range subjects {
@@ -1660,10 +1692,26 @@ func runRefusedSubjects(t *testing.T, b backend) {
 				t.Fatalf("end with the %s = %d %s, want 401 bad-proof", sc.name, status, body)
 			}
 
-			if entries := log.endRefusals(); len(entries) != 0 {
-				t.Fatalf("end refusal entries = %+v, want none", entries)
-			}
+			checkRefusedSubjectEntry(t, log.endRefusals(), sc.why, sc.subject)
 		})
+	}
+}
+
+// checkRefusedSubjectEntry checks that entries is one entry with the reason
+// why, with no session hash and no text of the raw subject.
+func checkRefusedSubjectEntry(t *testing.T, entries []audit.Entry, why, subject string) {
+	t.Helper()
+
+	if len(entries) != 1 || entries[0].Reason != why {
+		t.Fatalf("end refusal entries = %+v, want one with the reason %s", entries, why)
+	}
+
+	if _, ok := changeValue(entries[0], "session"); ok {
+		t.Errorf("entry = %+v, want no session hash", entries[0])
+	}
+
+	if subject != "" && containsText(fmt.Sprintf("%+v", entries[0]), subject) {
+		t.Errorf("entry holds the raw subject: %+v", entries[0])
 	}
 }
 
@@ -1780,5 +1828,349 @@ func TestStepEndRefusalStandsWhenAuditFails(t *testing.T) {
 				t.Fatalf("failures counted = %d, want 1", n)
 			}
 		})
+	}
+}
+
+// preProofCase is one refusal of the step-end route before the proof check, or
+// at it.
+type preProofCase struct {
+	name string
+	// why is the reason of the entry.
+	why string
+	// hashed is true when the entry holds the hash of the session ID.
+	hashed bool
+	// subject is the session ID of the proof; empty is the ID of the session.
+	subject string
+	// lookup, when set, is the error of the session lookup of the server.
+	lookup error
+	// call changes the request.
+	call func(c *lcall)
+	// send, when set, sends the request itself.
+	send func(s *sessionEnv, l *launcher) (int, []byte)
+	// status and code are the answer, which the entry does not change.
+	status int
+	code   string
+}
+
+// preProofCases returns one case for each reason of the closed class, in the
+// order of the route.
+func preProofCases() []preProofCase {
+	otherKey := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, ed25519.SeedSize))
+
+	badHeader := func(s *sessionEnv, l *launcher) (int, []byte) {
+		req, err := http.NewRequestWithContext(s.t.Context(), http.MethodPost,
+			s.server.URL+stepPath(protocol.PathSessionStepEnd, "init"), strings.NewReader("{}"))
+		if err != nil {
+			s.t.Fatalf("request: %v", err)
+		}
+
+		req.Header.Set(protocol.HeaderRelease, "0.4.0")
+		req.Header.Set(protocol.HeaderProof, "v1 sub="+l.id)
+
+		return s.send(req)
+	}
+
+	return []preProofCase{
+		newPreProofCase("no release header", "release", http.StatusBadRequest, protocol.ErrorInvalid).
+			withCall(func(c *lcall) { c.release = "-" }),
+		newPreProofCase("body over the bound", "body-too-large", http.StatusBadRequest, protocol.ErrorInvalid).
+			withCall(func(c *lcall) { c.body = bytes.Repeat([]byte{'a'}, protocol.MaxBody+1) }),
+		newPreProofCase("proof header not valid", "bad-proof-header", http.StatusUnauthorized, protocol.ErrorBadProof).
+			withSend(badHeader),
+		newPreProofCase("empty session ID", "bad-proof-header", http.StatusUnauthorized, protocol.ErrorBadProof).
+			withSubject("-"),
+		newPreProofCase("session ID over the bound", "subject-bound", http.StatusUnauthorized, protocol.ErrorBadProof).
+			withSubject(overBoundSessionID()),
+		newPreProofCase("unknown session", "unknown-session", http.StatusUnauthorized, protocol.ErrorBadProof).
+			withSubject(runner.SessionIDPrefix + "unknown").withLookup(runner.ErrNotFound).withHash(),
+		newPreProofCase("lost claim", "claim-lost", http.StatusConflict, protocol.ErrorClaimLost).
+			withLookup(runner.ErrClaimLost).withHash(),
+		newPreProofCase("retired runner", "retired", http.StatusForbidden, protocol.ErrorRetired).
+			withLookup(runner.ErrRetired).withHash(),
+		newPreProofCase("lookup fails", "unavailable", http.StatusInternalServerError, protocol.ErrorUnavailable).
+			withLookup(errStoreDown).withHash(),
+		newPreProofCase("signature of another key", "bad-proof", http.StatusUnauthorized, protocol.ErrorBadProof).
+			withCall(func(c *lcall) { c.key = otherKey }).withHash(),
+	}
+}
+
+func newPreProofCase(name, why string, status int, code string) preProofCase {
+	return preProofCase{
+		name: name, why: why, hashed: false, subject: "", lookup: nil, call: nil, send: nil, status: status, code: code,
+	}
+}
+
+func (c preProofCase) withHash() preProofCase { c.hashed = true; return c }
+
+func (c preProofCase) withSubject(s string) preProofCase { c.subject = s; return c }
+
+func (c preProofCase) withLookup(err error) preProofCase { c.lookup = err; return c }
+
+func (c preProofCase) withCall(f func(c *lcall)) preProofCase { c.call = f; return c }
+
+func (c preProofCase) withSend(f func(s *sessionEnv, l *launcher) (int, []byte)) preProofCase {
+	c.send = f
+
+	return c
+}
+
+// sendPreProof sends the end report of tc under the session of l, to a server
+// whose session lookup fails as tc says. It returns the audit log that gets the
+// entry: log, or the log of the replica for a case with a failing lookup.
+func sendPreProof(s *sessionEnv, l *launcher, tc *preProofCase, log *testAudit) (int, []byte, *testAudit) {
+	s.t.Helper()
+
+	if tc.send != nil {
+		status, body := tc.send(s, l)
+
+		return status, body, log
+	}
+
+	c := lostEnd(l)
+
+	switch tc.subject {
+	case "":
+	case "-":
+		c.subject = ""
+	default:
+		c.subject = tc.subject
+	}
+
+	if tc.call != nil {
+		tc.call(&c)
+	}
+
+	if tc.lookup == nil {
+		status, body := l.do(c)
+
+		return status, body, log
+	}
+
+	url, replicaLog := s.auditedReplica(func(cfg *runnerapi.Config) {
+		cfg.Handoffs = errLookup{SessionStore: cfg.Handoffs, err: tc.lookup}
+	})
+
+	status, body := l.do(via(c, url))
+
+	return status, body, replicaLog
+}
+
+// TestStepEndPreProofRefusalsAudited proves that each refusal of the step-end
+// route before the proof check, or at it, answers as before and writes one
+// unverified entry with its own reason, and that the session hash is in the
+// entry only where a subject is inside the bounds. With the record call of a
+// reason removed, the row of that reason fails.
+func TestStepEndPreProofRefusalsAudited(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range wiringBackends() {
+		for _, tc := range preProofCases() {
+			t.Run(b.name+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				s, log := newAuditedSessionEnv(t, b, nil)
+				l := s.launch()
+
+				status, body, written := sendPreProof(s, l, &tc, log)
+				if status != tc.status || errorCode(t, body) != tc.code {
+					t.Fatalf("answer = %d %s, want %d %s", status, body, tc.status, tc.code)
+				}
+
+				entries := written.endRefusals()
+				if len(entries) != 1 {
+					t.Fatalf("end refusal entries = %+v, want 1", entries)
+				}
+
+				checkPreProofEntry(t, s, l, &tc, &entries[0])
+			})
+		}
+	}
+}
+
+// checkPreProofEntry checks the shape of the entry of tc: installation scope,
+// denied, the reason, no runner, claim or job, the unverified mark, the hash of
+// the session ID only where tc says so, and no token text.
+func checkPreProofEntry(t *testing.T, s *sessionEnv, l *launcher, tc *preProofCase, e *audit.Entry) {
+	t.Helper()
+
+	if !isUnverifiedEnd(e, tc.why) || e.Subject == s.runner.id {
+		t.Errorf("entry = %+v, want a denied %s entry in the installation scope with no runner and no job", e, tc.why)
+	}
+
+	if !holdsChange(*e, "reason", tc.why) || !holdsChange(*e, "sessionVerified", "false") {
+		t.Errorf("entry = %+v, want the changes reason = %s and sessionVerified = false", e, tc.why)
+	}
+
+	subject := l.id
+	if tc.subject != "" && tc.subject != "-" {
+		subject = tc.subject
+	}
+
+	checkPreProofHash(t, tc, e, subject)
+
+	text := fmt.Sprintf("%+v", *e)
+
+	for _, secret := range []string{l.id, subject, s.runner.id, s.work.Operation, hostileToken} {
+		if secret != "" && containsText(text, secret) {
+			t.Errorf("entry holds %q: %s", secret, text)
+		}
+	}
+}
+
+// isUnverifiedEnd reports whether e is a denied entry of the action
+// runner.step.end-refused with the reason why, in the installation scope, with
+// no job.
+func isUnverifiedEnd(e *audit.Entry, why string) bool {
+	inScope := e.Namespace == audit.ServerScope && e.Object == audit.ServerScope.String()
+	denied := e.Outcome == audit.OutcomeDenied && e.Reason == why && e.Action == "runner.step.end-refused"
+
+	return inScope && denied && e.JobID == ""
+}
+
+// checkPreProofHash checks that e holds the hash of subject when tc says so,
+// and holds no hash otherwise.
+func checkPreProofHash(t *testing.T, tc *preProofCase, e *audit.Entry, subject string) {
+	t.Helper()
+
+	hash, ok := changeValue(*e, "session")
+	if tc.hashed && (!ok || hash != sha256Hex(subject)[:16]) {
+		t.Errorf("entry = %+v, want the change session = %s", e, sha256Hex(subject)[:16])
+	}
+
+	if !tc.hashed && ok {
+		t.Errorf("entry = %+v, want no session hash", e)
+	}
+}
+
+// TestStepEndPreProofFloodBounded proves the denial limiter for a refusal
+// before the proof check: many refusals of one reason from one client in one
+// window answer as before and write one entry, and the next window writes one
+// entry with the count of the others. With the limiter removed, each refusal
+// writes an entry.
+func TestStepEndPreProofFloodBounded(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range wiringBackends() {
+		t.Run(b.name, func(t *testing.T) {
+			t.Parallel()
+
+			floodPreProof(t, b)
+		})
+	}
+}
+
+// floodPreProof is the case of TestStepEndPreProofFloodBounded on one backend.
+func floodPreProof(t *testing.T, b backend) {
+	t.Helper()
+
+	const (
+		window = time.Minute
+		floods = 12
+	)
+
+	clock := newFakeClock()
+	limiter := denylimit.New(denylimit.Config{
+		Window: window, MaxKeys: 0, MaxFlush: 0, MaxKeysPerPrincipal: 0, Now: clock.Now,
+	})
+
+	s, log := newAuditedSessionEnv(t, b, limiter)
+	l := s.launch()
+
+	noRelease := lostEnd(l)
+	noRelease.release = "-"
+
+	for range floods {
+		l.expect(t, "end with no release", noRelease, http.StatusBadRequest, protocol.ErrorInvalid)
+	}
+
+	if entries := log.endRefusals(); len(entries) != 1 {
+		t.Fatalf("entries after %d refusals in one window = %d, want 1", floods, len(entries))
+	}
+
+	// A refusal of another reason has its own key, so the limit of one reason
+	// does not hide another.
+	wrongKey := lostEnd(l)
+	_, wrongKey.key = newKeyPair(t)
+
+	l.expect(t, "end with another key", wrongKey, http.StatusUnauthorized, protocol.ErrorBadProof)
+
+	if entries := log.endRefusals(); len(entries) != 2 {
+		t.Fatalf("entries after a refusal of another reason = %d, want 2", len(entries))
+	}
+
+	clock.Advance(window + time.Second)
+	l.expect(t, "end in the next window", noRelease, http.StatusBadRequest, protocol.ErrorInvalid)
+
+	entries := log.endRefusals()
+	if len(entries) < 3 {
+		t.Fatalf("entries after the next window = %d, want at least 3", len(entries))
+	}
+
+	if !slices.ContainsFunc(entries, func(e audit.Entry) bool {
+		return holdsChange(e, "suppressed", strconv.Itoa(floods-1))
+	}) {
+		t.Fatalf("entries = %+v, want one that counts %d suppressed refusals", entries, floods-1)
+	}
+}
+
+// TestStepEndRefusalCleansClientAddress proves that the client address in the
+// entry has no CR or LF and stays inside the bound, for an address in a
+// forwarding header that is hostile or longer than the bound. The address reads
+// as unknown, or as a clean address, and the refusal stands. The client library
+// refuses a header value with CR or LF, and the server reads a client address
+// as a parsed IP address only, so no request reaches the cleaning with such
+// text. TestUnverifiedEndRefusalEntryCleansAddress and
+// TestUnverifiedEndRefusalKeyBoundsAddress send hostile addresses to the
+// cleaning directly.
+func TestStepEndRefusalCleansClientAddress(t *testing.T) {
+	t.Parallel()
+
+	addresses := []struct {
+		name string
+		set  func(h http.Header)
+	}{
+		{name: "text after the address", set: func(h http.Header) { h.Set("X-Forwarded-For", "10.0.0.1 forged: yes") }},
+		{name: "over the bound", set: func(h http.Header) { h.Set("X-Forwarded-For", strings.Repeat("1", 300)) }},
+		{name: "forwarded token", set: func(h http.Header) { h.Set("Forwarded", "for=\"10.0.0.1;forged\"") }},
+	}
+
+	for _, b := range wiringBackends() {
+		for _, a := range addresses {
+			t.Run(b.name+"/"+a.name, func(t *testing.T) {
+				t.Parallel()
+
+				sendWithAddress(t, b, a.set)
+			})
+		}
+	}
+}
+
+// sendWithAddress sends an end report with no release and the address headers
+// that set writes, and checks the answer and the source address of the entry.
+func sendWithAddress(t *testing.T, b backend, set func(h http.Header)) {
+	t.Helper()
+
+	s, log := newAuditedSessionEnv(t, b, nil)
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost,
+		s.server.URL+stepPath(protocol.PathSessionStepEnd, "init"), strings.NewReader("{}"))
+	if err != nil {
+		t.Fatalf("request: %v", err)
+	}
+
+	set(req.Header)
+
+	status, body := s.send(req)
+	if status != http.StatusBadRequest || errorCode(t, body) != protocol.ErrorInvalid {
+		t.Fatalf("end with no release = %d %s, want 400 invalid", status, body)
+	}
+
+	entries := log.endRefusals()
+	if len(entries) != 1 {
+		t.Fatalf("end refusal entries = %+v, want 1", entries)
+	}
+
+	if ip := entries[0].SourceIP; strings.ContainsAny(ip, "\r\n") || len(ip) > 128 {
+		t.Errorf("source address = %q, want no CR or LF and at most 128 bytes", ip)
 	}
 }

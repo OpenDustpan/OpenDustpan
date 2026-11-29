@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"opendustpan.org/opendustpan/internal/api/refusal"
+	"opendustpan.org/opendustpan/internal/clientip"
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -131,17 +132,24 @@ func (h *Handler) checkSession(r *http.Request, rt Route, c *call) error {
 
 	proof, err := parseProof(r.Header.Get(protocol.HeaderProof))
 	if err != nil {
+		h.recordPreProofEndRefusal(r, rt, endRefusedBadProofHeader, "")
+
 		return err
 	}
 
 	// Defense in depth: the session lookup refuses an unknown subject too; this
-	// check stays so that a new caller cannot skip the bound.
+	// check stays so that a new caller cannot skip the bound. The entry of the
+	// refusal has no session hash, because the subject is not inside the bounds.
 	if proof.Subject == "" || len(proof.Subject) > maxSessionID {
+		h.recordPreProofEndRefusal(r, rt, endRefusedSubjectBound, "")
+
 		return errProofRefused
 	}
 
 	sess, err := h.handoffs.Session(r.Context(), proof.Subject)
 	if errors.Is(err, runner.ErrNotFound) {
+		h.recordPreProofEndRefusal(r, rt, endRefusedUnknownSession, proof.Subject)
+
 		return errProofRefused
 	}
 
@@ -153,6 +161,8 @@ func (h *Handler) checkSession(r *http.Request, rt Route, c *call) error {
 
 	signed := runner.Signed{Method: r.Method, PathQuery: r.URL.RequestURI(), BodySHA256: sum}
 	if err = runner.CheckProof(sess.Key, proof, signed, h.now()); err != nil {
+		h.recordPreProofEndRefusal(r, rt, endRefusedBadProof, proof.Subject)
+
 		return errProofRefused
 	}
 
@@ -174,7 +184,9 @@ func (h *Handler) checkSession(r *http.Request, rt Route, c *call) error {
 // recordSessionRefusal records a refusal of the session layer before the proof
 // check. No proof authenticated the request, so a credentials request writes a
 // log record, and an exit report writes an unverified entry that the denial
-// limiter bounds. The refusal stands in each case.
+// limiter bounds. The refusal stands in each case. An error of the lookup that
+// is not a lost claim or a retired runner is a failure of the server and has
+// the reason unavailable.
 func (h *Handler) recordSessionRefusal(r *http.Request, rt Route, sessionID string, err error) {
 	if rt.Path == protocol.PathSessionCredentials {
 		h.logCredentialsSessionRefusal(r.Context(), sessionID, err)
@@ -182,9 +194,33 @@ func (h *Handler) recordSessionRefusal(r *http.Request, rt Route, sessionID stri
 		return
 	}
 
-	if rt.Path == protocol.PathSessionStepEnd && errors.Is(err, runner.ErrClaimLost) {
-		h.recordUnverifiedEndRefusal(r.Context(), r, sessionID)
+	h.recordPreProofEndRefusal(r, rt, lookupRefusalReason(err), sessionID)
+}
+
+// lookupRefusalReason returns the audit reason of err, an error of the session
+// lookup that is not an unknown session.
+func lookupRefusalReason(err error) string {
+	if errors.Is(err, runner.ErrClaimLost) {
+		return endRefusedClaimLost
 	}
+
+	if errors.Is(err, runner.ErrRetired) {
+		return endRefusedRetired
+	}
+
+	return endRefusedUnavailable
+}
+
+// recordPreProofEndRefusal writes the unverified entry of a refusal of the
+// step-end route before the proof check, or at it. Another route writes
+// nothing here. sessionID is empty when no subject is parsed and inside the
+// bounds.
+func (h *Handler) recordPreProofEndRefusal(r *http.Request, rt Route, why, sessionID string) {
+	if rt.Path != protocol.PathSessionStepEnd {
+		return
+	}
+
+	h.recordUnverifiedEndRefusal(r.Context(), r, clientip.String(r), why, sessionID)
 }
 
 // signedHash checks the release and returns the hash that the proof of a
@@ -199,7 +235,20 @@ func (h *Handler) signedHash(r *http.Request, rt Route, c *call) ([]byte, error)
 		return contentHash(r)
 	}
 
-	if err := h.checkProtocol(r, c); err != nil {
+	// The release check and the read of the body are the two steps of
+	// checkProtocol, split so that the step-end route audits each refusal. The
+	// other routes that share checkProtocol keep it.
+	if err := h.checkRelease(r); err != nil {
+		h.recordPreProofEndRefusal(r, rt, endRefusedRelease, "")
+
+		return nil, err
+	}
+
+	var err error
+
+	if c.body, err = readBody(r, maxProtocolBody); err != nil {
+		h.recordPreProofEndRefusal(r, rt, endRefusedBodyTooLarge, "")
+
 		return nil, err
 	}
 
@@ -608,6 +657,19 @@ const (
 	endRefusedCanceled    = "canceled"
 	endRefusedInvalid     = "invalid"
 	endRefusedUnavailable = "unavailable"
+)
+
+// The reasons of the unverified audit entry of an exit report that the server
+// refuses before the proof check, or at it, in the order of the route. The
+// reasons claim-lost and unavailable above are two of them.
+const (
+	endRefusedRelease        = "release"
+	endRefusedBodyTooLarge   = "body-too-large"
+	endRefusedBadProofHeader = "bad-proof-header"
+	endRefusedSubjectBound   = "subject-bound"
+	endRefusedUnknownSession = "unknown-session"
+	endRefusedRetired        = "retired"
+	endRefusedBadProof       = "bad-proof"
 )
 
 // endRefusalReason returns the audit reason of err, an error of the recorder

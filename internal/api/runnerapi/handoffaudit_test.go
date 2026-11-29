@@ -370,6 +370,104 @@ func (*failingAudit) AppendServer(context.Context, audit.Entry) (audit.Entry, er
 	return audit.Entry{}, errStoreDown
 }
 
+// cleanAddress reports whether s has no CR or LF and stays inside the bound of
+// a client address.
+func cleanAddress(s string) bool {
+	return !strings.ContainsAny(s, "\r\n") && len(s) <= 128
+}
+
+// TestUnverifiedEndRefusalEntryCleansAddress proves that the entry of an exit
+// report refusal cleans the client address that it gets. The addresses are
+// ones that the address parser never returns: they go directly to the step, as
+// if the parser failed. With the cleaning of the source address removed, each
+// case fails.
+func TestUnverifiedEndRefusalEntryCleansAddress(t *testing.T) {
+	t.Parallel()
+
+	hostile := []struct{ name, addr string }{
+		{name: "CR and LF", addr: "10.0.0.1\r\nforged: yes"},
+		{name: "LF only", addr: "10.0.0.1\nforged"},
+		{name: "over the bound", addr: strings.Repeat("1", 300)},
+	}
+
+	for _, tc := range hostile {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newHandoffFixture(t)
+
+			runnerapi.RecordUnverifiedEndRefusal(t.Context(), f.handler, f.request, tc.addr, "release")
+
+			if ip := f.onlyEntry(t).SourceIP; !cleanAddress(ip) {
+				t.Errorf("source address = %q, want no CR or LF and at most 128 bytes", ip)
+			}
+		})
+	}
+}
+
+// TestUnverifiedEndRefusalKeyBoundsAddress proves that the limiter key of an
+// exit report refusal holds the client address inside the bound. Addresses
+// that differ only after the bound share one key, so a flood of long addresses
+// cannot make a key for each request. With the cleaning of the key removed,
+// each refusal writes an entry.
+func TestUnverifiedEndRefusalKeyBoundsAddress(t *testing.T) {
+	t.Parallel()
+
+	const flood = 20
+
+	f := newHandoffFixture(t)
+	prefix := strings.Repeat("1", 200)
+
+	for i := range flood {
+		runnerapi.RecordUnverifiedEndRefusal(t.Context(), f.handler, f.request, prefix+strconv.Itoa(i), "release")
+	}
+
+	if got := f.entryCount(t); got != 1 {
+		t.Errorf("entries after %d refusals from addresses over the bound = %d, want 1", flood, got)
+	}
+}
+
+// contextAudit refuses an append when its context is done, as a real store
+// does.
+type contextAudit struct{ testAudit }
+
+func (a *contextAudit) AppendServer(ctx context.Context, e audit.Entry) (audit.Entry, error) {
+	if err := ctx.Err(); err != nil {
+		return audit.Entry{}, fmt.Errorf("append: %w", err)
+	}
+
+	return a.testAudit.AppendServer(ctx, e)
+}
+
+// TestUnverifiedEndRefusalOutlivesRequest proves that the entry of an exit
+// report refusal is written when the client closed the request before the
+// append. With the own context of the entry removed, the append fails.
+func TestUnverifiedEndRefusalOutlivesRequest(t *testing.T) {
+	t.Parallel()
+
+	store, failures := new(contextAudit), new(atomic.Int32)
+	h := runnerapi.NewHandoffAuditHandler(
+		store, slog.New(slog.DiscardHandler), newFakeClock().Now, func() { failures.Add(1) },
+	)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/runner/v1/session", http.NoBody)
+
+	runnerapi.RecordUnverifiedEndRefusal(ctx, h, r, "10.0.0.1", "release")
+
+	listing, err := store.List(t.Context(), audit.ServerScope, audit.Page{Size: audit.MaxPageSize, Before: 0})
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+
+	if len(listing.Entries) != 1 || failures.Load() != 0 {
+		t.Errorf("entries = %d, failures = %d after a closed request, want 1 entry and 0 failures",
+			len(listing.Entries), failures.Load())
+	}
+}
+
 // TestHandoffRefusalAppendFailureFailsClosed proves that a failed append is
 // counted once and does not panic, and that the log does not hold the text of
 // the store error, which could hold a token.
