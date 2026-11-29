@@ -5,7 +5,7 @@ The launcher cuts step output at 65536 bytes. The server adapter reads a chunk a
 ## Files
 
 - pkg/runner/protocol/protocol.go (existing): add the constant `MaxSessionLogChunk = 64 << 10` beside `MaxLogChunksPerStep`.
-- internal/api/runnerapi/session.go (existing): `readLogChunk` reads and compares against `protocol.MaxSessionLogChunk`. `stepEnd` calls the refusal recorder for each refused report, through a NEW helper `recordEndRefusal`.
+- internal/api/runnerapi/session.go (existing): `readLogChunk` reads and compares against `protocol.MaxSessionLogChunk`. `stepEnd` calls the refusal recorder for each refused report, through a NEW helper `recordEndRefusal` for a refusal after the proof check and a NEW helper `recordUnverifiedEndRefusal` for a refusal before it.
 - internal/api/runnerapi/session_hostile_test.go and internal/api/runnerapi/session_test.go (existing): the tests that use the job model bound use the protocol constant, and add the 65537-byte row and the exit report rows.
 - pkg/job/artifact.go (existing): not changed. The job model keeps 1 MiB.
 - internal/errcode: not changed.
@@ -15,7 +15,7 @@ The launcher cuts step output at 65536 bytes. The server adapter reads a chunk a
 
 1. **Keep 400 `invalid` for an oversize chunk.** `runner.limit` is the pool limit (409) and keeps that one meaning. The wire code `invalid` with the reason `chunk-too-large` is what the docs table and the audit entry already say. A new catalog code needs a client that reads it, and none does. Benchmark: AWS and Google APIs answer an oversize body with the one generic invalid-argument code and put the field and the limit in the message.
 2. **The cap is 64 KiB at the adapter, and 1 MiB stays in the model.** No tag shipped, so no launcher in the field sends more (`git tag` lists nothing). The adapter bound is the protocol rule. The model bound is a second layer that does not rely on the adapter. Each layer stops an oversize chunk alone.
-3. **One audit entry for each refused exit report.** The entry goes through the refusal recorder that the log refusal uses, with the action `runner.step.end-refused` (NEW constant beside `runner.log.refused`), the claim, the job, the step and the reason. The shared denial limiter applies, as for the chunk. An entry that the limiter drops is counted, as for the chunk.
+3. **One audit entry for each refused exit report.** The entry goes through the refusal recorder that the log refusal uses, with the action `runner.step.end-refused` (NEW constant beside `runner.log.refused`), and two forms. A refusal after the proof check has the claim, the job, the step and the reason. A refusal before the proof check (`checkSession` gets `claim-lost` from the session lookup, which returns no session) has the unverified session ID, the reason `claim-lost` and a mark that the subject is not verified. It has no claim and no job, and never the token or the proof. The session ID passes the bounds check of the credentials route (not empty, at most `maxSessionID` bytes) and CR and LF are removed. This is the pattern of `recordUnverifiedHandoffRefusal`. The shared denial limiter applies, as for the chunk. If the audit write fails, the refusal stands (fail closed). An entry that the limiter drops is counted, as for the chunk.
 4. **The first exit code stays.** The model already refuses another code with `job.ErrConflict`. The adapter keeps the 409 `conflict` answer and adds the entry only.
 
 ## Threat model
@@ -27,7 +27,7 @@ The launcher cuts step output at 65536 bytes. The server adapter reads a chunk a
 | Runner session route | D | The same. | model check | the job model bound in the recorder stays at 1 MiB, and does not rely on the adapter. | Call the recorder with a reserve of 1 MiB plus 1 byte and see `job.ErrInvalid`. |
 | Runner session route | R | A refused exit report leaves no record. | audit | `recordEndRefusal` writes one entry for each refusal. | Report a second exit with another code and find one entry with the claim, the step and the reason. |
 | Runner session route | T | A second exit report changes the stored code. | model check | `EndStepRecord` returns `job.ErrConflict`. | Report exit 0 then exit 1 and see 409 `conflict` and the code 0 stored. |
-| Runner session route | E | An exit report under a lost claim. | authorize at point of use | The session check answers 409 `claim-lost`. | Use a token from another claim and see 409 and one entry. |
+| Runner session route | E | An exit report under a lost claim. | authorize at point of use | The session check answers 409 `claim-lost`. | Send a report under a taken-over claim and under an expired lease. See 409 and one unverified entry with no claim, no job and no token text. Remove the audit call and see the test fail. |
 
 ## Failure modes
 

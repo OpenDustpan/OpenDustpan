@@ -30,11 +30,20 @@ When a launcher reports the exit of a step that already has an exit code, the se
 
 ### Requirement: audit refused reports
 
-When the server refuses a log chunk or an exit report, the server SHALL write one audit entry with the claim, the job, the step and the reason.
+When the server refuses a log chunk or an exit report after the proof check, the server SHALL write one audit entry with the claim, the job, the step and the reason. When the server refuses an exit report before the proof check because the claim is not live, the server SHALL write one audit entry with the unverified session ID, the reason and a mark that the subject is not verified, and no claim, no job, no token and no proof.
 
 #### Scenario: refused exit report audited
-- **WHEN** the server refuses an exit report for a lost claim or for another exit code
+- **WHEN** the server refuses an exit report for another exit code, after the proof check
 - **THEN** the audit log holds one entry with the action `runner.step.end-refused`, the claim, the job, the step and the reason.
+
+#### Scenario: exit report under a lost claim audited as unverified
+- **WHEN** a launcher sends an exit report with a handoff token whose claim is not live (a takeover or an expired lease)
+- **THEN** the server answers 409 `claim-lost` and the audit log holds one entry with the action `runner.step.end-refused`, the reason `claim-lost`, the session ID of the proof subject and a mark that the subject is not verified.
+- **AND** the entry has no claim, no job, no token text and no CR or LF.
+
+#### Scenario: audit write fails
+- **WHEN** the audit write for a refused exit report fails
+- **THEN** the server still answers the refusal.
 
 #### Scenario: refused chunk audited
 - **WHEN** the server refuses a log chunk of 65537 bytes

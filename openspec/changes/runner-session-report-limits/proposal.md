@@ -9,7 +9,7 @@ version: 1
 The user path this change must make work:
 
 1. **API.** A launcher sends a log chunk to `PUT /runner/v1/session/steps/{step}/logs/{seq}`. A chunk of at most 65536 bytes is stored. A chunk above that is refused with 400 `invalid`, and the refusal has an audit entry.
-2. **API.** A launcher reports the exit of a step on `PUT /runner/v1/session/steps/{step}/end` (the route of `stepEnd`). A refused report has an audit entry with the claim, the step and the reason.
+2. **API.** A launcher reports the exit of a step on `PUT /runner/v1/session/steps/{step}/end` (the route of `stepEnd`). A refused report has an audit entry. An entry after the proof check has the claim, the job, the step and the reason. An entry before the proof check has the unverified session ID and the reason.
 3. **Docs page.** Read the chunk bound and the refusal table in docs/reference/runner-api.md.
 
 Errors the person may hit, and the one command that helps:
@@ -18,7 +18,7 @@ Errors the person may hit, and the one command that helps:
 | --- | --- | --- |
 | A log chunk has more than 65536 bytes. | 400 `invalid`, message "a log chunk has at most 65536 bytes". The chunk is not stored. The audit log has one entry with the reason `chunk-too-large`. | Send chunks of at most 65536 bytes, or use the launcher, which cuts its output at that size. |
 | A step exit report has another exit code than the first report. | 409 `conflict`. The server keeps the first code. The audit log has one entry for the refusal. | Report the exit once. A repeat with the same code is accepted. |
-| An exit report carries a handoff token with no claim. | 409 `claim-lost`. The audit log has one entry. | `opendustpan status` |
+| An exit report carries a handoff token with no live claim (a takeover or an expired lease). | 409 `claim-lost`. The audit log has one entry with the action `runner.step.end-refused`, the reason `claim-lost`, the unverified session ID and a mark that the subject is not verified. The entry has no claim and no job, because the session check refuses the report before the proof check. | `opendustpan status` |
 
 Evidence for the claims above:
 
@@ -29,7 +29,7 @@ Evidence for the claims above:
 
 - Add the NEW constant `MaxSessionLogChunk` (65536) to the runner protocol package, pkg/runner/protocol/protocol.go, beside `MaxLogChunksPerStep`. The adapter in internal/api/runnerapi/session.go reads a chunk against this constant. The job model keeps its own bound of 1 MiB in pkg/job/artifact.go, as a second layer.
 - Refuse a chunk above 65536 bytes with 400 `invalid` and the refusal reason `chunk-too-large`. The change adds no error code in internal/errcode (see design, decision 1).
-- Write one audit entry for each refused exit report in `stepEnd`. The entry names the claim, the job, the step and the reason, through the same refusal recorder as a refused log chunk.
+- Write one audit entry for each refused exit report in `stepEnd`. A report that the session check refuses before the proof check (the claim is no longer live) gets an unverified entry: the session ID from the proof subject, the action `runner.step.end-refused`, the reason `claim-lost` and a mark that the subject is not verified. It has no claim and no job, and never the token or the proof. The session ID passes the same bounds check as on the credentials route, and CR and LF are removed. A report that is refused after the proof check gets the full entry: the claim, the job, the step and the reason, through the same refusal recorder as a refused log chunk. If the audit write fails, the refusal stands.
 - Keep the refusal of a second exit report with another code (existing behavior). Add its test row and its audit entry.
 - Update docs/reference/runner-api.md for the bound and the refusal table.
 
@@ -56,6 +56,8 @@ Each fact names its file, line and function on main. The change specifies only t
 - The server already writes one audit entry for a refused log chunk, with the action `runner.log.refused`, through the shared denial limiter. The change adds no new entry for the chunk. (`internal/api/runnerapi/session.go:833 (func Handler.recordLogRefusal)`)
 - A second end of a step with the same exit code changes nothing. Another exit code returns `job.ErrConflict`, and the adapter answers 409 `conflict`. The first code stays. This is existing behavior: the change adds a test row and the audit entry only. (`pkg/job/record.go:279 (func EndStepRecord)`, `internal/api/runnerapi/errors.go:273 (func writeError mapping of job.ErrConflict)`)
 - `stepEnd` answers a refused report through `writeError` and writes no audit entry. (`internal/api/runnerapi/session.go:505 (func Handler.stepEnd)`)
+- `checkSession` gets `runner.ErrClaimLost` from `handoffs.Session` before `runner.CheckProof`, and the store returns no session for that error. So the claim and the job are not known at that point. (`internal/api/runnerapi/session.go:140 (func Handler.checkSession)`, `pkg/runner/store.go:225 (ErrClaimLost return of Session)`)
+- The credentials route handles the same case with a log record that holds a hash of the session ID, and the handoff routes write an unverified entry through the shared limiter. (`internal/api/runnerapi/session_credentials.go:365 (func Handler.logCredentialsSessionRefusal)`, `internal/api/runnerapi/handoffaudit.go:38 (func Handler.recordUnverifiedHandoffRefusal)`)
 - The log of a step has at most 20,000 chunks and the log of a phase at most 100,000. (`pkg/runner/protocol/protocol.go:157 (MaxLogChunksPerStep)`)
 - `runner.limit` is the code of the pool limit, so it does not fit a chunk. (`internal/errcode/catalog_runner.go:13 (RunnerLimit)`)
 - No tag shipped, so no released launcher sends a chunk above 65536 bytes. (`git tag` of the repository lists nothing at the time of writing)
