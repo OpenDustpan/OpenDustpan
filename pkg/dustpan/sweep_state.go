@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/ident"
@@ -199,19 +200,7 @@ func (d *sweepDenials) withHome(h *sweepHome) *sweepDenials {
 func (d *sweepDenials) record(
 	ctx context.Context, fence namespace.Fence, sweep string, c durable.Claim, reason string,
 ) {
-	object := sweep
-	if !ident.Valid(sweep, maxSweepIDLength) {
-		object = "invalid"
-	}
-
-	e := sweepClaimEntry("runner.sweep.denied", fence.Namespace, object, c)
-	e.Outcome = audit.OutcomeFailure
-	e.Reason = reason
-	e.At = d.now()
-
-	if e.Subject == "" {
-		e.Subject = "unknown-runner"
-	}
+	e := d.entry(fence, sweep, c, reason)
 
 	// The refusal can come from a canceled request. The entry still goes in.
 	ctx = context.WithoutCancel(ctx)
@@ -240,6 +229,44 @@ func (d *sweepDenials) record(
 	}
 
 	if err != nil {
+		d.log.WarnContext(ctx, "denial entry of a sweep refusal",
+			slog.String("reason", reason), slog.Any("error", err))
+	}
+}
+
+// entry builds the denial entry of a refusal in the namespace of the fence.
+func (d *sweepDenials) entry(
+	fence namespace.Fence, sweep string, c durable.Claim, reason string,
+) audit.Entry {
+	object := sweep
+	if !ident.Valid(sweep, maxSweepIDLength) {
+		object = "invalid"
+	}
+
+	e := sweepClaimEntry("runner.sweep.denied", fence.Namespace, object, c)
+	e.Outcome = audit.OutcomeFailure
+	e.Reason = reason
+	e.At = d.now()
+
+	if e.Subject == "" {
+		e.Subject = "unknown-runner"
+	}
+
+	return e
+}
+
+// recordStale writes the denial entry of a refusal to the installation scope,
+// for a fence that the namespace refused as stale. The entry names the
+// namespace, the stale version and the refusal.
+func (d *sweepDenials) recordStale(
+	ctx context.Context, fence namespace.Fence, sweep string, c durable.Claim, reason string,
+) {
+	ctx = context.WithoutCancel(ctx)
+
+	why := fmt.Sprintf("the fence of namespace %s is stale at version %d; the namespace refused: %s",
+		fence.Namespace, fence.FailoverVersion, namespace.ErrFenced)
+
+	if err := d.serverAppend(ctx, d.entry(fence, sweep, c, reason), why); err != nil {
 		d.log.WarnContext(ctx, "denial entry of a sweep refusal",
 			slog.String("reason", reason), slog.Any("error", err))
 	}
@@ -318,10 +345,10 @@ func sweepStateEntry(ns namespace.Name, sweep string, c durable.Claim) audit.Ent
 }
 
 // sweepClaimEntry is the audit entry of a sweep action of a claim owner. The
-// store sets the time.
+// store sets the time. TokenID holds the token of the claim, in decimal.
 func sweepClaimEntry(action string, ns namespace.Name, sweep string, c durable.Claim) audit.Entry {
 	return audit.Entry{
-		At: time.Time{}, Namespace: ns, Subject: c.Owner, IDPSubject: "", TokenID: "",
+		At: time.Time{}, Namespace: ns, Subject: c.Owner, IDPSubject: "", TokenID: strconv.FormatInt(c.Token, 10),
 		Action: action, Object: "sweep:" + sweep, Version: "", ValuePath: "",
 		ValueCount: nil, Changes: nil, SourceIP: "", UserAgent: "",
 		Channel: audit.ChannelAPI, Kind: audit.KindChange, Outcome: audit.OutcomeSuccess,

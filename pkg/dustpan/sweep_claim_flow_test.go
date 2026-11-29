@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -609,6 +610,11 @@ func TestSweepClaimFlowWithoutScanStore(t *testing.T) {
 	status, body := runnerClient.uploadReport(session, key, flowReport())
 	if status != http.StatusNotFound {
 		t.Fatalf("upload report = %d %s, want 404", status, body)
+	}
+
+	const want = "the server has no scan store; start it with --database set to a SQLite or PostgreSQL database"
+	if !strings.Contains(string(body), `"not-found"`) || !strings.Contains(string(body), want) {
+		t.Fatalf("upload report body = %s, want code not-found and the message %q", body, want)
 	}
 
 	reportKey, err := s.store.UnmanagedScans().ScanReportKey(t.Context(), "acme", scan.ID)

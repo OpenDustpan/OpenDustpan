@@ -465,6 +465,34 @@ func refuseReportWithNoSweeps(t *testing.T, b backend) {
 	requireSweepRefusal(t, s, log.sweepRefusals())
 }
 
+// TestSweepReportNoScanStore proves that a handler with no sweep claimer
+// answers 404 with the code not-found and the text that names the flag, and
+// that it does not read the body.
+func TestSweepReportNoScanStore(t *testing.T) {
+	t.Parallel()
+
+	const want = "the server has no scan store; start it with --database set to a SQLite or PostgreSQL database"
+
+	for _, b := range wiringBackends() {
+		t.Run(b.name, func(t *testing.T) {
+			t.Parallel()
+
+			s := newSweepEnv(t, b)
+			l := s.launchSweep()
+			url := s.replica(func(cfg *runnerapi.Config) { cfg.Sweeps = nil })
+
+			status, body := l.do(via(l.upload(protocol.PathSessionSweepReport, []byte(reportLine)), url))
+			if status != http.StatusNotFound || errorCode(t, body) != protocol.ErrorNotFound {
+				t.Fatalf("report with no scan store = %d %s, want 404 %s", status, body, protocol.ErrorNotFound)
+			}
+
+			if got := errorMessage(t, body); got != want {
+				t.Fatalf("message = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 // refuseReportOfLostClaimAtHandler calls the handler alone after a takeover, as
 // a race between checkSession and the read of the claim: the refusal reaches the
 // server, so it writes an audit entry.

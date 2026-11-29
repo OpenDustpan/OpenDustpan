@@ -98,8 +98,17 @@ func (s *sweepReportStore) StoreSweepReport(
 		return err
 	}
 
+	// The data key of the report is the scope of the stored sweep and its
+	// operation, never a value of the request.
+	scope, err := sweepReportScope(sweep, op)
+	if err != nil {
+		s.failSweep(ctx, fence, op.Key, c, refusalReason(err))
+
+		return err
+	}
+
 	scopes, err := s.write(ctx, reportInput{
-		key: key, fence: fence, claim: c, reader: r, target: target,
+		key: key, scope: scope, reader: r, target: target,
 	})
 	if errors.Is(err, unmanaged.ErrInvalidReport) && !errors.Is(err, runner.ErrInvalid) {
 		// The runner protocol answers runner.ErrInvalid with 400.
@@ -127,20 +136,68 @@ func (s *sweepReportStore) StoreSweepReport(
 		return fmt.Errorf("store the sweep report: %w", ctx.Err())
 	}
 
-	_, err = s.scans.CompleteScan(ctx, unmanaged.ScanCompletion{
+	return s.complete(ctx, reportDone{sweep: sweep.ID, claim: c, fence: fence, key: key, scopes: scopes})
+}
+
+// reportDone is the end of an accepted report: the sweep, the claim under
+// which it ran, the fence, the stored key and the scopes of the header.
+type reportDone struct {
+	sweep  string
+	claim  durable.Claim
+	fence  namespace.Fence
+	key    string
+	scopes []unmanaged.ReportScope
+}
+
+// OpenSweepReport opens the stored report of the sweep of the operation in the
+// namespace. The data key scope comes from the stored rows of the sweep and
+// its operation, so a report sealed for one operation does not open as another.
+// The caller closes the reader.
+func (s *sweepReportStore) OpenSweepReport(
+	ctx context.Context, ns namespace.Name, operation durable.ID,
+) (io.ReadCloser, error) {
+	op, err := s.operations.Get(ctx, operation)
+	if err != nil {
+		return nil, fmt.Errorf("read the operation of the report: %w", err)
+	}
+
+	sweep, err := s.scans.Scan(ctx, ns, op.Key)
+	if err != nil {
+		return nil, fmt.Errorf("read the sweep of the report: %w", err)
+	}
+
+	scope, err := sweepReportScope(sweep, op)
+	if err != nil {
+		return nil, err
+	}
+
+	key, err := s.scans.ScanReportKey(ctx, sweep.Namespace, sweep.ID)
+	if err != nil {
+		return nil, fmt.Errorf("read the report key: %w", err)
+	}
+
+	return s.openReport(ctx, scope, key)
+}
+
+// complete ends the claim and the sweep with the event uploaded. It drops the
+// staged blob and writes a denial entry when the completion fails.
+func (s *sweepReportStore) complete(ctx context.Context, done reportDone) error {
+	fence, c := done.fence, done.claim
+
+	_, err := s.scans.CompleteScan(ctx, unmanaged.ScanCompletion{
 		Namespace: fence.Namespace,
-		ID:        sweep.ID,
+		ID:        done.sweep,
 		Claim:     c,
 		Event:     unmanaged.ScanEventUploaded,
-		ReportKey: key,
-		Update:    unmanaged.ScanUpdate{Scopes: scopes, Counts: nil, Reason: ""},
-	}, fence, sweepReportEntry(fence.Namespace, sweep.ID, c))
+		ReportKey: done.key,
+		Update:    unmanaged.ScanUpdate{Scopes: done.scopes, Counts: nil, Reason: ""},
+	}, fence, sweepReportEntry(fence.Namespace, done.sweep, c))
 	if err != nil {
-		s.drop(ctx, key)
+		s.drop(ctx, done.key)
 
 		// CompleteScan rolled back its own entry, so the denial goes in a write
 		// of its own.
-		s.denials.record(ctx, fence, sweep.ID, c, "the completion of the report failed")
+		s.denials.record(ctx, fence, done.sweep, c, "the completion of the report failed")
 
 		return fmt.Errorf("complete the sweep of the report: %w", err)
 	}
@@ -160,14 +217,86 @@ func checkLiveClaim(op durable.Operation, c durable.Claim) error {
 	return nil
 }
 
-// reportInput is one report write: the staged key, the fence and the claim,
-// the stream and the target whose scopes bound it.
+// reportInput is one report write: the staged key, the data key scope, the
+// stream and the target whose scopes bound it.
 type reportInput struct {
 	key    string
-	fence  namespace.Fence
-	claim  durable.Claim
+	scope  secret.Scope
 	reader io.Reader
 	target unmanaged.Target
+}
+
+// sweepReportScope returns the data key scope of the report of a sweep: the
+// namespace of the stored sweep and its operation. Both come from stored rows.
+// A request never names them.
+func sweepReportScope(sweep unmanaged.Scan, op durable.Operation) (secret.Scope, error) {
+	// Defense in depth: the callers read the operation of the sweep by its
+	// claim; this check stays so that a new caller cannot seal or open a report
+	// of one sweep under the operation of another.
+	if op.Key != sweep.ID {
+		return secret.Scope{}, fmt.Errorf("%w: the operation is not the operation of the sweep", runner.ErrInvalid)
+	}
+
+	scope, err := secret.NewScope(sweep.Namespace, string(op.ID))
+	if err != nil {
+		return secret.Scope{}, fmt.Errorf("%w: %w", runner.ErrInvalid, err)
+	}
+
+	return scope, nil
+}
+
+// openReport reads the blob of key and opens it under scope. A blob sealed
+// under another scope fails closed with secret.ErrDecrypt.
+func (s *sweepReportStore) openReport(ctx context.Context, scope secret.Scope, key string) (io.ReadCloser, error) {
+	blobKey, err := blob.ParseKey(key)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", unmanaged.ErrNotFound, err)
+	}
+
+	stored, err := s.blobs.Get(ctx, blobKey)
+	if err != nil {
+		return nil, fmt.Errorf("read the sweep report blob: %w", err)
+	}
+
+	opened, err := s.secrets.OpenStream(ctx, scope, []byte(key), stored)
+	if err != nil {
+		if closeErr := stored.Close(); closeErr != nil {
+			err = errors.Join(err, closeErr)
+		}
+
+		return nil, fmt.Errorf("open the sweep report: %w", err)
+	}
+
+	return &closingReader{opened: opened, source: stored}, nil
+}
+
+// closingReader reads the opened report and closes the blob reader with it.
+type closingReader struct {
+	opened io.ReadCloser
+	source io.Closer
+}
+
+// Read reads the plaintext of the report.
+func (c *closingReader) Read(p []byte) (int, error) {
+	n, err := c.opened.Read(p)
+	switch {
+	case err == nil:
+		return n, nil
+	case errors.Is(err, io.EOF):
+		return n, io.EOF
+	default:
+		return n, fmt.Errorf("read the sweep report: %w", err)
+	}
+}
+
+// Close closes both readers and returns the first error.
+func (c *closingReader) Close() error {
+	err := c.opened.Close()
+	if sourceErr := c.source.Close(); err == nil {
+		err = sourceErr
+	}
+
+	return err
 }
 
 // write reads the report from the input stream under the bounds and the scope
@@ -182,17 +311,12 @@ func (s *sweepReportStore) write(ctx context.Context, in reportInput) ([]unmanag
 		return nil, fmt.Errorf("%w: %w", runner.ErrInvalid, err)
 	}
 
-	scoper, err := secret.NewScope(in.fence.Namespace, string(in.claim.Operation))
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", runner.ErrInvalid, err)
-	}
-
 	// The checker reads the stream once while the blob store reads the sealed
 	// stream, so the server holds at most one line of the report in memory. A
 	// failed check fails the read, so the write fails and the blob is dropped.
 	checked := newReportReader(in.reader, in.target, unmanaged.MaxReportBytes, unmanaged.MaxReportRecords)
 
-	sealed, err := s.secrets.SealStream(ctx, scoper, []byte(in.key), checked)
+	sealed, err := s.secrets.SealStream(ctx, in.scope, []byte(in.key), checked)
 	if err != nil {
 		return nil, fmt.Errorf("seal the sweep report: %w", err)
 	}
@@ -525,6 +649,12 @@ func (s *sweepReportStore) failSweep(
 	if err != nil {
 		s.log.WarnContext(ctx, "fail of the sweep after a refused report",
 			slog.String("sweep", sweep), slog.String("reason", reason), slog.Any("error", err))
+
+		// A stale own fence cannot take the fail entry in the namespace, so the
+		// denial goes to the installation scope.
+		if errors.Is(err, namespace.ErrFenced) {
+			s.denials.recordStale(ctx, fence, sweep, c, "the fail of the sweep was refused: "+reason)
+		}
 	}
 }
 

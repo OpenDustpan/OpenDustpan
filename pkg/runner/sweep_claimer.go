@@ -199,7 +199,8 @@ func (c *sweepClaimer) Claim(ctx context.Context, req durable.ClaimRequest) (Swe
 			err = errors.Join(err, fmt.Errorf("release the sweep claim: %w", relErr))
 		}
 
-		return none, fmt.Errorf("%w: %w", ErrSweepClaimRefused, err)
+		// The error also wraps durable.ErrNoWork, so the poll answers 204.
+		return none, fmt.Errorf("%w: %w: %w", ErrSweepClaimRefused, durable.ErrNoWork, err)
 	}
 
 	// The sweep ID is the key of the claimed operation. Move the sweep to

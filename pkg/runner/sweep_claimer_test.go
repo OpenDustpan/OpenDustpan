@@ -288,6 +288,12 @@ func checkClaimResult(t *testing.T, got runner.SweepClaim, err error, tc *claimC
 		t.Fatalf("Claim error = %v, ErrSweepClaimRefused = %t, want %t", err, got, wasReleased)
 	}
 
+	// A claim that the claimer released also wraps durable.ErrNoWork, so the
+	// poll answers 204. Any other refusal here keeps its own answer.
+	if wasReleased && !errors.Is(err, durable.ErrNoWork) {
+		t.Fatalf("Claim error = %v, want it to wrap durable.ErrNoWork after a release", err)
+	}
+
 	if got := errors.Is(err, runner.ErrSweepClaimDenied); got != tc.denied {
 		t.Fatalf("Claim error = %v, ErrSweepClaimDenied = %t, want %t", err, got, tc.denied)
 	}

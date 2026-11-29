@@ -62,7 +62,7 @@ func (h *Handler) storeSweepReport(r *http.Request, c *call, sp *sessionPhase) e
 	}
 
 	if h.sweeps == nil {
-		return fmt.Errorf("%w: this server claims no sweeps", runner.ErrNotFound)
+		return errSweepStoreOff
 	}
 
 	// Defense in depth: the report store counts the stream too; this check

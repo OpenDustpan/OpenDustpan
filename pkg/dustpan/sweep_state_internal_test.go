@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -255,6 +256,51 @@ func runQueuedClaimed(t *testing.T, f sweepFixture, store *sweepStateStore) {
 	// MarkClaimed applies dispatch then claim, so we expect two state move entries.
 	requireStateMove(t, f, ns, sweepStateMove{subject: claim.Owner, reason: string(unmanaged.ScanEventDispatch)}, 1)
 	requireStateMove(t, f, ns, sweepStateMove{subject: claim.Owner, reason: string(unmanaged.ScanEventClaim)}, 1)
+}
+
+// runStateEntryNamesToken proves that the runner.sweep.state entry of a move
+// holds the token of the claim.
+func runStateEntryNamesToken(t *testing.T, f sweepFixture, store *sweepStateStore) {
+	t.Helper()
+
+	ns, scan, pool := seedSweepTarget(t, f)
+	fence := namespaceFence(t, f, ns)
+	claim := claimOf(t, f, scan.ID, pool)
+
+	if claim.Token <= 0 {
+		t.Fatalf("claim token = %d, want a live token", claim.Token)
+	}
+
+	if err := store.MarkClaimed(t.Context(), scan.ID, claim, fence); err != nil {
+		t.Fatalf("MarkClaimed: %v", err)
+	}
+
+	listing, err := f.store.List(t.Context(), ns, audit.Page{Size: 100, Before: 0})
+	if err != nil {
+		t.Fatalf("audit entries: %v", err)
+	}
+
+	want := strconv.FormatInt(claim.Token, 10)
+	found := 0
+
+	for i := range listing.Entries {
+		e := &listing.Entries[i]
+		// The seed entries of the target and the sweep use the same action, and
+		// they carry no claim: only the moves of the claim name its token.
+		if e.Action != "runner.sweep.state" || e.Subject != claim.Owner || e.Reason == "" {
+			continue
+		}
+
+		found++
+
+		if e.TokenID != want {
+			t.Fatalf("state entry token = %q, want %q in %+v", e.TokenID, want, *e)
+		}
+	}
+
+	if found == 0 {
+		t.Fatalf("no runner.sweep.state entry in %+v", listing.Entries)
+	}
 }
 
 // runDispatchedClaimed proves that MarkClaimed on a dispatched sweep applies
@@ -782,6 +828,7 @@ func TestSweepState(t *testing.T) {
 		{"an expired sweep takes no claim event", runStatusTakesNoClaim(unmanaged.ScanExpired, expire)},
 		{"a queued sweep is dispatched then claimed", runQueuedClaimed},
 		{"a dispatched sweep is claimed", runDispatchedClaimed},
+		{"the state entry names the token of the claim", runStateEntryNamesToken},
 		{"a running sweep is released to dispatched", runRunningReleased},
 		{"an empty ID is refused", runEmptyID},
 		{"an ID with CR and LF is refused", runCRLFID},

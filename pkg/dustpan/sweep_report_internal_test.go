@@ -17,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/runner"
+	"opendustpan.org/opendustpan/pkg/secret"
 )
 
 // reportHeader is a valid report header for the aws target: the account scope.
@@ -319,6 +320,203 @@ func runStaleFence(t *testing.T, f sweepFixture) {
 	}
 }
 
+// TestSweepFailStaleFenceInstallationScope proves that a fail of the sweep that
+// the namespace refuses as stale writes its denial entry to the installation
+// scope, with the namespace and the stale version. It fails when failSweep
+// writes no entry for ErrFenced.
+func TestSweepFailStaleFenceInstallationScope(t *testing.T) {
+	t.Parallel()
+
+	f := newSweepFixture(t)
+	seed := seedReportSweep(t, f)
+	stale := seed.fence
+	stale.FailoverVersion += 100
+
+	seed.store.failSweep(t.Context(), stale, seed.sweep, seed.claim, "the report is not valid")
+
+	listing, err := f.store.List(t.Context(), audit.ServerScope, audit.Page{Size: 100, Before: 0})
+	if err != nil {
+		t.Fatalf("installation entries: %v", err)
+	}
+
+	want := fmt.Sprintf("namespace %s is stale at version %d", seed.name, stale.FailoverVersion)
+	found := 0
+
+	for i := range listing.Entries {
+		e := &listing.Entries[i]
+		if e.Action != "runner.sweep.denied" || e.Object != "sweep:"+seed.sweep {
+			continue
+		}
+
+		found++
+
+		if e.Outcome != audit.OutcomeFailure || e.Subject != seed.claim.Owner || !strings.Contains(e.Reason, want) {
+			t.Fatalf("installation denial = %+v, want the failure outcome, subject %q and %q in the reason",
+				*e, seed.claim.Owner, want)
+		}
+	}
+
+	if found != 1 {
+		t.Fatalf("installation denial entries for the sweep = %d, want 1", found)
+	}
+}
+
+// storedReport seals the report of a fresh sweep and returns its seed and the
+// stored report key.
+func storedReport(t *testing.T, f sweepFixture) (reportSeed, string) {
+	t.Helper()
+
+	seed := seedReportSweep(t, f)
+
+	err := seed.store.StoreSweepReport(t.Context(), seed.claim, seed.fence, strings.NewReader(reportBody()))
+	if err != nil {
+		t.Fatalf("StoreSweepReport: %v", err)
+	}
+
+	key, err := f.store.UnmanagedScans().ScanReportKey(t.Context(), seed.name, seed.sweep)
+	if err != nil || key == "" {
+		t.Fatalf("report key = %q, %v, want a stored key", key, err)
+	}
+
+	return seed, key
+}
+
+// TestSweepReportScope is the hostile table of the data key scope of a report.
+// The scope is the stored namespace and the operation of the sweep. A report
+// sealed for one operation does not open as another, and a request that names
+// another namespace or operation changes nothing.
+func TestSweepReportScope(t *testing.T) {
+	t.Parallel()
+
+	f := newSweepFixture(t)
+
+	cases := []scopeCase{
+		{"the stored row opens its own report", runScopeOwnRow},
+		{"a report sealed for operation A fails closed as operation B", runScopeOperationB},
+		{"a request that names the namespace of B opens nothing of A", runScopeRequestNamespace},
+		{"a request that names the operation of B opens nothing of A", runScopeRequestOperation},
+		{"an operation that is not the operation of the sweep gives no scope", runScopeForeignOperation},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			a, keyA := storedReport(t, f)
+			b := seedReportSweep(t, f)
+
+			tc.run(t, a, b, keyA)
+		})
+	}
+}
+
+// scopeCase is one subtest of TestSweepReportScope: a sweep A with a stored
+// report under keyA, and a sweep B in another namespace.
+type scopeCase struct {
+	name string
+	run  func(t *testing.T, a, b reportSeed, keyA string)
+}
+
+// closeReport closes r and fails the test when the close fails.
+func closeReport(t *testing.T, r io.Closer) {
+	t.Helper()
+
+	if err := r.Close(); err != nil {
+		t.Fatalf("close the report: %v", err)
+	}
+}
+
+func runScopeOwnRow(t *testing.T, a, _ reportSeed, _ string) {
+	t.Helper()
+
+	r, err := a.store.OpenSweepReport(t.Context(), a.name, a.claim.Operation)
+	if err != nil {
+		t.Fatalf("OpenSweepReport: %v", err)
+	}
+
+	body, err := io.ReadAll(r)
+	closeReport(t, r)
+
+	if err != nil || string(body) != reportBody() {
+		t.Fatalf("report = %q, %v, want the sealed report", body, err)
+	}
+}
+
+// runScopeOperationB opens the blob of A under the scope that the stored rows
+// of B give. It fails closed.
+func runScopeOperationB(t *testing.T, a, b reportSeed, keyA string) {
+	t.Helper()
+
+	op, err := b.store.operations.Get(t.Context(), b.claim.Operation)
+	if err != nil {
+		t.Fatalf("operation of B: %v", err)
+	}
+
+	sweepB, err := b.store.scans.Scan(t.Context(), b.name, b.sweep)
+	if err != nil {
+		t.Fatalf("sweep of B: %v", err)
+	}
+
+	scopeB, err := sweepReportScope(sweepB, op)
+	if err != nil {
+		t.Fatalf("scope of B: %v", err)
+	}
+
+	r, err := a.store.openReport(t.Context(), scopeB, keyA)
+	if err == nil {
+		body, readErr := io.ReadAll(r)
+		closeReport(t, r)
+
+		if readErr == nil {
+			t.Fatalf("report of A opened as B: %q", body)
+		}
+
+		err = readErr
+	}
+
+	if !errors.Is(err, secret.ErrDecrypt) {
+		t.Fatalf("report of A as B = %v, want secret.ErrDecrypt", err)
+	}
+}
+
+func runScopeRequestNamespace(t *testing.T, a, b reportSeed, _ string) {
+	t.Helper()
+
+	r, err := a.store.OpenSweepReport(t.Context(), b.name, a.claim.Operation)
+	if err == nil {
+		closeReport(t, r)
+		t.Fatal("OpenSweepReport with the namespace of B opened a report")
+	}
+}
+
+func runScopeRequestOperation(t *testing.T, a, b reportSeed, _ string) {
+	t.Helper()
+
+	r, err := a.store.OpenSweepReport(t.Context(), a.name, b.claim.Operation)
+	if err == nil {
+		closeReport(t, r)
+		t.Fatal("OpenSweepReport with the operation of B opened a report")
+	}
+}
+
+func runScopeForeignOperation(t *testing.T, a, b reportSeed, _ string) {
+	t.Helper()
+
+	op, err := b.store.operations.Get(t.Context(), b.claim.Operation)
+	if err != nil {
+		t.Fatalf("operation of B: %v", err)
+	}
+
+	sweepA, err := a.store.scans.Scan(t.Context(), a.name, a.sweep)
+	if err != nil {
+		t.Fatalf("sweep of A: %v", err)
+	}
+
+	if _, err = sweepReportScope(sweepA, op); !errors.Is(err, runner.ErrInvalid) {
+		t.Fatalf("sweepReportScope(A, op of B) = %v, want runner.ErrInvalid", err)
+	}
+}
+
 // goneTargetScans is a sweep store whose target list is empty, as after the
 // target of the sweep was deleted.
 type goneTargetScans struct {
@@ -416,9 +614,14 @@ func runWriteBadKey(t *testing.T, f sweepFixture) {
 
 	seed := seedReportSweep(t, f)
 
+	scope, err := secret.NewScope(seed.name, string(seed.claim.Operation))
+	if err != nil {
+		t.Fatalf("scope: %v", err)
+	}
+
 	// The body fails the test when write reads it: a bad key stores no byte.
-	_, err := seed.store.write(t.Context(), reportInput{
-		key: "../escape", fence: seed.fence, claim: seed.claim,
+	_, err = seed.store.write(t.Context(), reportInput{
+		key: "../escape", scope: scope,
 		reader: unreadReport{t: t}, target: reportTarget(),
 	})
 	if !errors.Is(err, runner.ErrInvalid) {
