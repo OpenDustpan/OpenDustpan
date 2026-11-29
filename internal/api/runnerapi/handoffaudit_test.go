@@ -361,6 +361,34 @@ func TestHandoffRefusalFailedAppendKeepsTheWrite(t *testing.T) {
 	}
 }
 
+// TestUnverifiedEndRefusalFailedAppendKeepsTheWrite proves that a failed append
+// of the entry of an exit report refusal gives the limiter slot back, so a
+// later refusal with the same key is not denied. With the release removed, the
+// second refusal counts as dropped.
+func TestUnverifiedEndRefusalFailedAppendKeepsTheWrite(t *testing.T) {
+	t.Parallel()
+
+	failing, clock := new(failingAudit), newFakeClock()
+	h := runnerapi.NewHandoffAuditHandler(
+		failing, slog.New(slog.DiscardHandler), clock.Now, func() {},
+	)
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/runner/v1/session", http.NoBody)
+	dropped := new(atomic.Int32)
+
+	defaults := denylimit.New(denylimit.Config{
+		Window: 0, MaxKeys: 0, MaxFlush: 0, MaxKeysPerPrincipal: 0, Now: clock.Now,
+	})
+
+	runnerapi.LimitHandoffRefusals(h, defaults, func() { dropped.Add(1) })
+
+	runnerapi.RecordUnverifiedEndRefusal(t.Context(), h, r, "10.0.0.1", "release")
+	runnerapi.RecordUnverifiedEndRefusal(t.Context(), h, r, "10.0.0.1", "release")
+
+	if dropped.Load() != 0 {
+		t.Errorf("dropped = %d after two failed appends, want 0: a failed write hid the next one", dropped.Load())
+	}
+}
+
 // failingAudit refuses every append and puts a token in the error text.
 type failingAudit struct{ testAudit }
 

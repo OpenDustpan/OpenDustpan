@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"io"
@@ -812,6 +813,16 @@ func runInvalidEndRefusals(t *testing.T, b backend, end func(l *launcher, code i
 				return l.post(stepPath(protocol.PathSessionStepEnd, "Not_Valid"), protocol.StepEnd{
 					ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
 				})
+			},
+			step: "(invalid)",
+		},
+		// The body is refused before the phase is read, so the label comes from
+		// the fallback of recordUnphasedEndRefusal. With the fallback removed, the
+		// entry holds the unchecked name.
+		{
+			name: "body and step name not valid",
+			call: func(l *launcher) lcall {
+				return l.post(stepPath(protocol.PathSessionStepEnd, "Not_Valid"), map[string]any{"unknown": 1})
 			},
 			step: "(invalid)",
 		},
@@ -1829,6 +1840,176 @@ func TestStepEndRefusalStandsWhenAuditFails(t *testing.T) {
 
 			if n := failures.Load(); n != 1 {
 				t.Fatalf("failures counted = %d, want 1", n)
+			}
+		})
+	}
+}
+
+// TestOtherRoutesWriteNoStepEndRefusal proves that a request that the session
+// layer refuses before the proof check, or at it, on a route that is not the
+// step-end route writes no entry of the action runner.step.end-refused. With
+// the check of the route in recordPreProofEndRefusal removed, each case writes
+// a false entry.
+func TestOtherRoutesWriteNoStepEndRefusal(t *testing.T) {
+	t.Parallel()
+
+	otherKey := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, ed25519.SeedSize))
+
+	cases := []struct {
+		name   string
+		change func(c *lcall)
+		status int
+		code   string
+	}{
+		{"no release header", func(c *lcall) { c.release = "-" }, http.StatusBadRequest, protocol.ErrorInvalid},
+		{
+			"signature of another key", func(c *lcall) { c.key = otherKey },
+			http.StatusUnauthorized, protocol.ErrorBadProof,
+		},
+		{
+			"unknown session", func(c *lcall) { c.subject = runner.SessionIDPrefix + "unknown" },
+			http.StatusUnauthorized, protocol.ErrorBadProof,
+		},
+	}
+
+	for _, b := range wiringBackends() {
+		for _, tc := range cases {
+			t.Run(b.name+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				s, log := newAuditedSessionEnv(t, b, nil)
+				l := s.launch()
+
+				c := l.post(stepPath(protocol.PathSessionStepBegin, "init"), nil)
+				tc.change(&c)
+
+				status, body := l.do(c)
+				if status != tc.status || errorCode(t, body) != tc.code {
+					t.Fatalf("answer = %d %s, want %d %s", status, body, tc.status, tc.code)
+				}
+
+				if entries := log.endRefusals(); len(entries) != 0 {
+					t.Fatalf("end refusal entries = %+v, want none for a refusal on the step begin route", entries)
+				}
+			})
+		}
+	}
+}
+
+// cancelAfterLookup is a session store that, once armed, cancels the request
+// after the lookup of the session, then waits until the server sees the
+// cancellation. The proof then passes and the handler runs with a context that
+// is done.
+type cancelAfterLookup struct {
+	runner.SessionStore
+
+	armed    *atomic.Bool
+	canceled *atomic.Bool
+	cancel   context.CancelFunc
+}
+
+func (c cancelAfterLookup) Session(ctx context.Context, id string) (runner.Session, error) {
+	sess, err := c.SessionStore.Session(ctx, id)
+	if err != nil || !c.armed.Load() {
+		return sess, err
+	}
+
+	c.cancel()
+
+	select {
+	case <-ctx.Done():
+		c.canceled.Store(true)
+	case <-time.After(5 * time.Second):
+	}
+
+	return sess, nil
+}
+
+// sendCancelable sends the signed step-end request of l with a body that is not
+// valid, with the context ctx. The request ends in an error when ctx is done.
+func sendCancelable(ctx context.Context, s *sessionEnv, l *launcher) {
+	s.t.Helper()
+
+	path := stepPath(protocol.PathSessionStepEnd, "init")
+	raw := encodeBody(s.t, map[string]any{"unknown": 1})
+	at := s.clock.now()
+	nonce := newNonce(s.t)
+
+	proof := runner.Proof{Subject: l.id, At: at, Nonce: nonce, Signature: nil}
+	proof.Signature = ed25519.Sign(l.priv, runner.ProofInput(proof, runner.Signed{
+		Method: http.MethodPost, PathQuery: path, BodySHA256: sum(raw),
+	}))
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.server.URL+path, bytes.NewReader(raw))
+	if err != nil {
+		s.t.Fatalf("request: %v", err)
+	}
+
+	req.Header.Set(protocol.HeaderRelease, "0.4.0")
+	req.Header.Set(protocol.HeaderProof, fmt.Sprintf("v1 sub=%s t=%d n=%s sig=%s", l.id, at.UnixMilli(), nonce,
+		base64.RawURLEncoding.EncodeToString(proof.Signature)))
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return
+	}
+
+	if err = resp.Body.Close(); err != nil {
+		s.t.Logf("close answer body: %v", err)
+	}
+}
+
+// waitEndRefusal returns when log holds an end refusal entry, or fails the test
+// when the test context ends first.
+func waitEndRefusal(t *testing.T, log *testAudit) {
+	t.Helper()
+
+	for len(log.endRefusals()) == 0 {
+		select {
+		case <-t.Context().Done():
+			t.Fatal("no end refusal entry after the canceled request")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
+// TestStepEndRefusalSurvivesACanceledRequest proves that the entry of an exit
+// report with a body that is not valid keeps its job and its namespace when the
+// client cancels the request before the handler reads the runner and the
+// claim. With the context of those reads not cut from the request, the reads
+// fail and the entry has no job and no namespace.
+func TestStepEndRefusalSurvivesACanceledRequest(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range wiringBackends() {
+		t.Run(b.name, func(t *testing.T) {
+			t.Parallel()
+
+			reqCtx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			armed, canceled := new(atomic.Bool), new(atomic.Bool)
+
+			s, log := newAuditedSessionEnvWith(t, b, func(cfg *runnerapi.Config) {
+				cfg.Handoffs = cancelAfterLookup{
+					SessionStore: cfg.Handoffs, armed: armed, canceled: canceled, cancel: cancel,
+				}
+			})
+			l := s.launch()
+
+			armed.Store(true)
+			sendCancelable(reqCtx, s, l)
+
+			waitEndRefusal(t, log)
+
+			if !canceled.Load() {
+				t.Fatal("the server did not see the cancellation: the test does not prove the entry")
+			}
+
+			checkEndRefusalOf(t, s, log, "invalid", "init")
+
+			if e := log.endRefusals()[0]; e.Namespace == "" || e.Namespace == audit.ServerScope {
+				t.Fatalf("entry = %+v, want the namespace of the runner", e)
 			}
 		})
 	}

@@ -2,6 +2,7 @@ package runnerapi
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
@@ -743,7 +744,12 @@ const invalidStepLabel = "(invalid)"
 // read leaves the namespace empty, so the entry lands in the installation
 // scope. The entry is written in each case.
 func (h *Handler) recordUnphasedEndRefusal(r *http.Request, c *call, why string) {
-	ctx := r.Context()
+	// Defense in depth: the audit recorder writes the entry with a context that
+	// the client cannot cancel, but the reads of the runner and of the claim run
+	// before it. This context stays so that a client that closes the request
+	// cannot make the entry lose its job and its namespace. It does not rely on
+	// the context of the recorder or on the store of the sessions.
+	ctx := context.WithoutCancel(r.Context())
 	sess := &c.session
 
 	var ns namespace.Name
