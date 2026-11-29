@@ -30,7 +30,7 @@ When a launcher reports the exit of a step that already has an exit code, the se
 
 ### Requirement: audit refused reports
 
-When the server refuses a log chunk or an exit report after the proof check, the server SHALL write one audit entry with the claim, the job, the step and the reason. When the server refuses an exit report before the proof check because the claim is not live, the server SHALL write one audit entry in the installation scope with the hash of the session ID, the reason and a mark that the subject is not verified, and no claim, no job, no runner ID, no token and no proof. A denial limiter keyed by client IP, action, reason and scope SHALL bound these entries, and a report over the limit SHALL still be refused.
+When the server refuses a log chunk or an exit report after the proof check, the server SHALL write one audit entry with the claim, the job, the step and the reason. When the server refuses an exit report because the session lookup fails, with the reason `unknown-session`, `claim-lost`, `retired` or `unavailable`, the server SHALL write one audit entry in the installation scope with the hash of the session ID, the reason and a mark that the subject is not verified, and no claim, no job, no runner ID, no token and no proof. A denial limiter keyed by client IP, action, reason and scope SHALL bound these entries, and a report over the limit SHALL still be refused.
 
 #### Scenario: refused exit report audited
 - **WHEN** the server refuses an exit report for another exit code, after the proof check
@@ -40,6 +40,21 @@ When the server refuses a log chunk or an exit report after the proof check, the
 - **WHEN** a launcher sends an exit report with a handoff token whose claim is not live (a takeover or an expired lease)
 - **THEN** the server answers 409 `claim-lost` and the audit log holds one entry with the action `runner.step.end-refused`, the reason `claim-lost`, the hash of the session ID of the proof subject and a mark that the subject is not verified.
 - **AND** the entry has no claim, no job, no runner ID and no token text, and the entry is in the installation scope.
+
+#### Scenario: every refusal of the session lookup audited as unverified
+- **WHEN** a launcher sends an exit report and the session lookup returns one of the errors in the table
+- **THEN** the audit log holds one entry with the action `runner.step.end-refused`, the reason of the table, the hash of the session ID and the unverified mark, in the installation scope, and the answer to the client does not change
+
+| Lookup error | Reason |
+| --- | --- |
+| runner.ErrNotFound | `unknown-session` |
+| runner.ErrClaimLost | `claim-lost` |
+| runner.ErrRetired | `retired` |
+| any other error | `unavailable` |
+
+#### Scenario: client address is cleaned in the entry
+- **WHEN** the client address of a refused exit report holds CR or LF, or is longer than the bound
+- **THEN** the entry holds the address with no CR and no LF and cut to the bound
 
 #### Scenario: flood of lost-claim reports
 - **WHEN** one client sends more reports under a lost claim than the limiter allows in one window
