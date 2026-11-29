@@ -250,7 +250,8 @@ func testAbsentPerson(t T, s Store) {
 	wantErr(t, "a replace for a person that does not exist", err, mfa.ErrInvalid)
 
 	wantLeft(t, s, absent, 0)
-	wantEntries(t, s, codesObject(absent), 0)
+	// The refused replace commits its denial entry.
+	wantEntries(t, s, codesObject(absent), 1)
 }
 
 // notPersonIDs makes a principal of the kind agent and one of the kind service
@@ -277,6 +278,9 @@ func testRecoveryNotPerson(t T, s Store) {
 		wantErr(t, "a use for "+id, err, principal.ErrNotFound)
 
 		wantLeft(t, s, id, 0)
+
+		// Each refusal commits its denial entry: one for the replace, one for the use.
+		wantEntries(t, s, codesObject(id), 2)
 	}
 }
 

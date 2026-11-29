@@ -28,6 +28,8 @@ func (s *Store) CreatePending(ctx context.Context, p mfa.Pending, d mfa.Digest) 
 	defer s.mu.RUnlock()
 
 	return s.inTx(ctx, func(q *db.Queries) error {
+		// CreatePending has no entry parameter, so its refusal of a principal
+		// that is not a person writes no entry, and the transaction rolls back.
 		if err := requirePerson(ctx, q, p.PersonID, mfa.ErrInvalid); err != nil {
 			return err
 		}

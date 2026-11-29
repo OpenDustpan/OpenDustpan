@@ -152,6 +152,8 @@ func (s *fakeStore) ReplaceRecoveryCodes(_ context.Context, personID string, ds 
 	}
 
 	if !s.hasPerson(personID) {
+		s.appendLog(e)
+
 		return errNotPerson
 	}
 
@@ -190,6 +192,8 @@ func (s *fakeStore) UseRecoveryCode(ctx context.Context, personID string, d mfa.
 	}
 
 	if !s.hasPerson(personID) {
+		s.appendLog(e)
+
 		return 0, errNotPerson
 	}
 
@@ -416,6 +420,14 @@ func (s *fakeStore) GetSessionByDigest(_ context.Context, d session.Digest) (ses
 	m.Digest = d
 
 	return m, nil
+}
+
+// appendLog appends e to the log, as the record of a denial.
+func (s *fakeStore) appendLog(e audit.Entry) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.log = append(s.log, e)
 }
 
 // hasPerson reports whether the person was created.

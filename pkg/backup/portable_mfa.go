@@ -148,8 +148,10 @@ func mfaIntegerHighest(column string, now time.Time) (int64, bool) {
 	case portColLastStep:
 		// The schema has no CHECK clause on the last step. A TOTP step counts
 		// from the Unix epoch, so it is never negative. lastStepCap depends on
-		// the time of the restore, so a fixed CHECK clause cannot hold it, and
-		// this check is the only layer that refuses a step above it.
+		// the time of the restore, so a fixed CHECK clause cannot hold it. No
+		// second layer refuses a step above the cap: this gap is reported for a
+		// decision. A step above the cap makes the store refuse each code of
+		// the factor until a reset, so it does not let a code through.
 		return lastStepCap(now), true
 	case portColSignInFailures:
 		// Defense in depth: the CHECK clause of the table refuses a count below
@@ -163,16 +165,18 @@ func mfaIntegerHighest(column string, now time.Time) (int64, bool) {
 		// lock end too. This check stays so that a restored backup is refused
 		// before any write, and it does not rely on the schema. lockEndCapMs
 		// depends on the time of the restore, so a fixed CHECK clause cannot
-		// hold it, and this check is the only layer that refuses a lock end
-		// above it.
+		// hold it. No second layer refuses a lock end above the cap: this gap
+		// is reported for a decision. A lock end above the cap makes the store
+		// refuse the factor for longer, so it does not let a code through.
 		return lockEndCapMs(now), true
 	case portColPendingUntil:
 		// Defense in depth: the CHECK clause of the table refuses a negative
 		// pending end too. This check stays so that a restored backup is
 		// refused before any write, and it does not rely on the schema.
 		// pendingEndCapMs depends on the time of the restore, so a fixed CHECK
-		// clause cannot hold it, and this check is the only layer that refuses
-		// a pending end above it.
+		// clause cannot hold it. No second layer refuses a pending end above
+		// the cap: this gap is reported for a decision. A pending end above the
+		// cap lets a confirm with a valid code occur later than the enroll set.
 		return pendingEndCapMs(now), true
 	default:
 		return 0, false

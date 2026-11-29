@@ -142,7 +142,7 @@ func mfaRestoreCases() []mfaRestoreCase {
 		},
 		{
 			name: "a restore that replaces access and loses the disable of a factor writes one audit entry " +
-				"with the count",
+				"for the factor",
 			test: testRestoreRecordsLostDisable,
 		},
 		{
@@ -701,6 +701,10 @@ func testRestoreWithoutAttemptsWritesNoEntry(t *testing.T, s MFARestoreStore) {
 	if entries := c.entriesOf(backup.ActionDroppedTOTPAttempts); len(entries) != 0 {
 		t.Fatalf("entries of the dropped attempts = %+v, want none", entries)
 	}
+
+	// A person who has a factor in the restored data keeps the reservation,
+	// also when the live factor has another ID than the restored one.
+	c.wantKeepsAttemptsOfPersonWithFactor(older)
 }
 
 func testRestoreDropsAttempts(t *testing.T, s MFARestoreStore) {
@@ -743,6 +747,33 @@ func testRestoreDropsAttempts(t *testing.T, s MFARestoreStore) {
 	// The factor was not locked, so no lock ended.
 	if entries := c.entriesOf(backup.ActionEndedTOTPLocks); len(entries) != 0 {
 		t.Fatalf("entries of the ended locks = %+v, want none for a factor with no lock", entries)
+	}
+}
+
+// wantKeepsAttemptsOfPersonWithFactor replaces the factor of the person by
+// another one, makes a reservation of it, and restores older, which holds the
+// first factor. The restored data holds a factor of the person, so the restore
+// drops no attempt and writes no entry, and the reservation still fails for
+// the factor ID that its holder knows.
+func (c *mfaCase) wantKeepsAttemptsOfPersonWithFactor(older *olderBackup) {
+	c.t.Helper()
+
+	c.factorID = mfaLaterFactor
+	c.factor()
+
+	reserved := c.attempt()
+
+	c.restore(older)
+
+	if entries := c.entriesOf(backup.ActionDroppedTOTPAttempts); len(entries) != 0 {
+		c.t.Fatalf("entries of the dropped attempts = %+v, want none for a person who has a factor", entries)
+	}
+
+	refusal := mfaEntry(reserved.At, "person:totp-step-refused", "totp:"+reserved.TOTPID)
+
+	err := c.s.AcceptStep(c.t.Context(), reserved, mfaUsedStep, reserved.At, refusal)
+	if !errors.Is(err, stepup.ErrNotFound) {
+		c.t.Errorf("the reservation after the restore: err = %v, want ErrNotFound", err)
 	}
 }
 
@@ -838,9 +869,15 @@ func testRestoreRecordsLostDisable(t *testing.T, s MFARestoreStore) {
 		t.Fatalf("the factor after the restore: err = %v, want ErrNotFound", err)
 	}
 
-	entries := c.entriesOf(backup.ActionEndedTOTPLocks)
-	if len(entries) != 1 || !strings.Contains(entries[0].Object, "1 locked TOTP factor") {
-		t.Fatalf("entries of the ended locks = %+v, want one that names the disabled factor", entries)
+	// The loss of the disable has its own entry, which names the factor.
+	entries := c.entriesOf(backup.ActionEndedTOTPDisable)
+	if len(entries) != 1 || !strings.Contains(entries[0].Object, c.factorID) {
+		t.Fatalf("entries of the ended disable = %+v, want one that names factor %s", entries, c.factorID)
+	}
+
+	// The disable left no live lock, so no lock ended.
+	if entries := c.entriesOf(backup.ActionEndedTOTPLocks); len(entries) != 0 {
+		t.Fatalf("entries of the ended locks = %+v, want none for a disabled factor with no live lock", entries)
 	}
 }
 
@@ -875,6 +912,10 @@ func testRestoreKeepsDisableOfFactorInBackup(t *testing.T, s MFARestoreStore) {
 
 	if entries := c.entriesOf(backup.ActionEndedTOTPLocks); len(entries) != 0 {
 		t.Fatalf("entries of the ended locks = %+v, want none for a factor that the restored data holds", entries)
+	}
+
+	if entries := c.entriesOf(backup.ActionEndedTOTPDisable); len(entries) != 0 {
+		t.Fatalf("entries of the ended disable = %+v, want none for a factor that the restored data holds", entries)
 	}
 
 	// The carry changed the restored factor from enabled to disabled: it is an

@@ -1675,9 +1675,10 @@ const mfaAttemptControlTrips = 1
 const carriedTOTPDisableReadTrips = 1
 
 // endedTOTPLockCountTrips is the number of round trips of endedTOTPLocks in
-// the swap that replaces the access tables: one count of the live locks that
-// the restored factors do not hold, with the database clock read inside the
-// query. It is one statement for each restore and does not grow with the units
+// the swap that replaces the access tables: one read of the live locks and
+// the live disables that the restored factors do not hold, with the database
+// clock read inside the query. The restores of this file end no lock and no
+// disable, so the read appends no entry. It is one statement for each restore and does not grow with the units
 // or the tables.
 const endedTOTPLockCountTrips = 1
 

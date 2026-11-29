@@ -157,6 +157,11 @@ func TestTOTPCasesHaveTeeth(t *testing.T) {
 			acceptIgnoresDisable,
 		},
 		{
+			"an accept of a stale reservation of a disabled factor with no entry",
+			"disabled factor with a stale reservation",
+			acceptRefusesSilently,
+		},
+		{
 			"a good code that keeps the failure count",
 			"a good code sets the failure count to 0",
 			acceptKeepsFailures,

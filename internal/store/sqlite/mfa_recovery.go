@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"opendustpan.org/opendustpan/internal/ident"
@@ -24,8 +25,18 @@ func (s *Store) ReplaceRecoveryCodes(
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	return s.inAuditedTx(ctx, e, func(q *db.Queries) error {
+	var refused error
+
+	err := s.inAuditedTx(ctx, e, func(q *db.Queries) error {
+		// A refusal wrote nothing. The transaction commits, so that e is the
+		// audit record of the denial.
 		if err := requirePerson(ctx, q, personID, mfa.ErrInvalid); err != nil {
+			if errors.Is(err, mfa.ErrInvalid) {
+				refused = err
+
+				return nil
+			}
+
 			return err
 		}
 
@@ -43,6 +54,11 @@ func (s *Store) ReplaceRecoveryCodes(
 
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+
+	return refused
 }
 
 // checkRecoveryCodeSet returns mfa.ErrInvalid unless ds holds
@@ -86,8 +102,18 @@ func (s *Store) UseRecoveryCode(ctx context.Context, personID string, d mfa.Dige
 
 	left := 0
 
+	var refused error
+
 	err := s.inAuditedTx(ctx, e, func(q *db.Queries) error {
+		// A refusal wrote nothing. The transaction commits, so that e is the
+		// audit record of the denial.
 		if err := requirePerson(ctx, q, personID, mfa.ErrInvalid); err != nil {
+			if errors.Is(err, mfa.ErrInvalid) {
+				refused = err
+
+				return nil
+			}
+
 			return err
 		}
 
@@ -111,6 +137,10 @@ func (s *Store) UseRecoveryCode(ctx context.Context, personID string, d mfa.Dige
 	})
 	if err != nil {
 		return 0, err
+	}
+
+	if refused != nil {
+		return 0, refused
 	}
 
 	return left, nil

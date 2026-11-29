@@ -27,12 +27,13 @@ import (
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
-// Store is every persistence port the suite of Run exercises: the recovery
-// code port and the pending sign-in port, the port that makes the persons of
-// the cases, the session port that reads back the session of a complete, and
-// the audit log. The new tables reference the principals, so a case creates
-// each person first.
+// Store is every persistence port the suite of Run exercises: the passkey
+// port, the recovery code port and the pending sign-in port, the port that
+// makes the persons of the cases, the session port that reads back the session
+// of a complete, and the audit log. The new tables reference the principals,
+// so a case creates each person first.
 type Store interface {
+	mfa.PasskeyStore
 	mfa.RecoveryCodeStore
 	mfa.PendingStore
 	principal.RecordStore

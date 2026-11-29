@@ -849,12 +849,14 @@ var keepControlStatements = []string{
 	`INSERT INTO main.sign_in_failures (` + signInFailureColumns + `) ` +
 		`SELECT ` + signInFailureColumns + ` FROM live.sign_in_failures`,
 	// A reservation names a factor, and the factor names a person. The copy
-	// keeps a reservation only while the staged file holds its factor of the
-	// same person: a reservation of a factor that the restored data does not
-	// hold is dropped, and copyControlTablesReplacingAccess records the count.
+	// keeps a reservation while the staged file holds a factor of its person,
+	// and names that factor, so that the foreign key holds: the reservation
+	// still fails for the factor ID that its holder knows. A reservation of a
+	// person with no factor in the restored data is dropped, and
+	// copyControlTablesReplacingAccess records the count.
 	`INSERT INTO main.mfa_totp_attempts (` + totpAttemptColumns + `) ` +
-		`SELECT ` + totpAttemptColumns + ` FROM live.mfa_totp_attempts t ` +
-		`WHERE ` + stagedTOTPFactorOf,
+		`SELECT id, person_id, ` + stagedTOTPFactorID + `, count, at_ms, expires_at_ms, consumed_at_ms ` +
+		`FROM live.mfa_totp_attempts t WHERE ` + stagedTOTPFactorOf,
 	`INSERT INTO main.audit_chain_check (` + auditChainCheckColumns + `) ` +
 		`SELECT ` + auditChainCheckColumns + ` FROM live.audit_chain_check`,
 	`INSERT INTO main.audit_chain_mark (` + auditChainMarkColumns + `) ` +
@@ -924,10 +926,15 @@ const signInFailureColumns = `source, window_end_ms, count`
 // the control tables.
 const totpAttemptColumns = `id, person_id, totp_id, count, at_ms, expires_at_ms, consumed_at_ms`
 
-// stagedTOTPFactorOf is the condition that a live row t of mfa_totp_attempts
-// has its factor of the same person in the staged file.
-const stagedTOTPFactorOf = `EXISTS (SELECT 1 FROM main.mfa_totp_factors f ` +
-	`WHERE f.id = t.totp_id AND f.person_id = t.person_id)`
+// stagedTOTPFactorOf is the condition that the person of a live row t of
+// mfa_totp_attempts has a factor in the staged file.
+const stagedTOTPFactorOf = `EXISTS (SELECT 1 FROM main.mfa_totp_factors f WHERE f.person_id = t.person_id)`
+
+// stagedTOTPFactorID is the ID of the staged factor of the person of a live row
+// t of mfa_totp_attempts: the active factor, or else the pending one. The copy
+// writes it as totp_id, so that the foreign key holds.
+const stagedTOTPFactorID = `(SELECT f.id FROM main.mfa_totp_factors f WHERE f.person_id = t.person_id ` +
+	`ORDER BY f.pending, f.id LIMIT 1)`
 
 // auditChainCheckColumns lists every column of audit_chain_check, for the
 // copy of the control tables.
@@ -957,9 +964,9 @@ func copyControlTables(ctx context.Context, tx *sql.Tx) error {
 }
 
 // copyControlTablesReplacingAccess is copyControlTables for a swap that
-// replaces the access tables. Before the copy, it counts the live TOTP
-// attempts that the copy drops: the copy removes them, and this read is the
-// only record of them. After the copy, it carries the live TOTP locks into the
+// replaces the access tables. Before the copy, it reads the live TOTP
+// attempts, locks and disables that the copy drops: the copy removes them,
+// and this read is the only record of them. After the copy, it carries the live TOTP locks into the
 // staged factors and writes the entry of the dropped attempts. A swap that
 // keeps the access tables keeps the live factors and runs copyControlTables
 // only, so it never counts or writes these.
@@ -969,7 +976,7 @@ func copyControlTablesReplacingAccess(ctx context.Context, tx *sql.Tx) error {
 		return err
 	}
 
-	locks, err := endedTOTPLocks(ctx, tx)
+	locks, disables, err := endedTOTPLocks(ctx, tx)
 	if err != nil {
 		return err
 	}
@@ -994,6 +1001,10 @@ func copyControlTablesReplacingAccess(ctx context.Context, tx *sql.Tx) error {
 	}
 
 	if err := appendCarriedTOTPDisables(ctx, tx, carried); err != nil {
+		return err
+	}
+
+	if err := appendEndedTOTPDisables(ctx, tx, disables); err != nil {
 		return err
 	}
 
@@ -1079,28 +1090,108 @@ func appendCarriedTOTPDisables(ctx context.Context, tx *sql.Tx, carried []backup
 	return nil
 }
 
-// endedTOTPLocks counts the live active TOTP factors with a lock that still
-// holds (the step-up lock or the sign-in lock) whose person has no factor in
-// the staged file, in tx, which holds the live database attached as live. The
-// carry step finds no factor row to take such a lock, so the lock ends with
-// the factor. It is the only lock that a restore ends.
-func endedTOTPLocks(ctx context.Context, tx *sql.Tx) (backup.EndedTOTPLocks, error) {
+// endedTOTPLocks reads the live active TOTP factors whose person has no factor
+// in the staged file, in tx, which holds the live database attached as live.
+// The carry step finds no factor row to take their lock or their disable, so
+// these end with the factor. It returns the count of the factors with a lock
+// that still holds (the step-up lock or the sign-in lock), and the disabled
+// factors in the order of their IDs. A factor that is locked and disabled is in
+// both. The copy removes the live factors, so this read is the only record of
+// them.
+func endedTOTPLocks(ctx context.Context, tx *sql.Tx) (backup.EndedTOTPLocks, []backup.EndedTOTPDisable, error) {
 	nowMs, err := storeNow(ctx, db.New(tx))
 	if err != nil {
-		return backup.EndedTOTPLocks{}, err
+		return backup.EndedTOTPLocks{}, nil, err
 	}
 
-	const locks = `SELECT COUNT(*) FROM live.mfa_totp_factors l
+	const ended = `SELECT l.id, l.disabled = 1, (l.locked_until_ms > ?1 OR l.sign_in_locked_until_ms > ?1)
+FROM live.mfa_totp_factors l
 WHERE l.pending = 0 AND (l.disabled = 1 OR l.locked_until_ms > ?1 OR l.sign_in_locked_until_ms > ?1)
-AND NOT EXISTS (SELECT 1 FROM main.mfa_totp_factors m WHERE m.person_id = l.person_id)`
+AND NOT EXISTS (SELECT 1 FROM main.mfa_totp_factors m WHERE m.person_id = l.person_id)
+ORDER BY l.id`
 
-	var ended backup.EndedTOTPLocks
-
-	if err := tx.QueryRowContext(ctx, locks, nowMs).Scan(&ended.Count); err != nil {
-		return backup.EndedTOTPLocks{}, fmt.Errorf("count ended TOTP locks: %w", err)
+	rows, err := tx.QueryContext(ctx, ended, nowMs)
+	if err != nil {
+		return backup.EndedTOTPLocks{}, nil, fmt.Errorf("read ended TOTP locks: %w", err)
 	}
 
-	return ended, nil
+	return scanEndedTOTPLocks(rows)
+}
+
+// scanEndedTOTPLocks reads the ended locks and disables of rows and closes
+// rows.
+func scanEndedTOTPLocks(rows *sql.Rows) (backup.EndedTOTPLocks, []backup.EndedTOTPDisable, error) {
+	locks, disables, err := readEndedTOTPLocks(rows)
+	closeErr := rows.Close()
+
+	if err != nil {
+		return backup.EndedTOTPLocks{}, nil, err
+	}
+
+	if closeErr != nil {
+		return backup.EndedTOTPLocks{}, nil, fmt.Errorf("close ended TOTP locks: %w", closeErr)
+	}
+
+	return locks, disables, nil
+}
+
+// readEndedTOTPLocks reads the ended locks and disables of rows. Each row holds
+// the factor ID, the disable and the live lock.
+func readEndedTOTPLocks(rows *sql.Rows) (backup.EndedTOTPLocks, []backup.EndedTOTPDisable, error) {
+	var (
+		locks    backup.EndedTOTPLocks
+		disables []backup.EndedTOTPDisable
+	)
+
+	for rows.Next() {
+		var (
+			id               string
+			disabled, locked bool
+		)
+
+		if err := rows.Scan(&id, &disabled, &locked); err != nil {
+			return backup.EndedTOTPLocks{}, nil, fmt.Errorf("scan ended TOTP lock: %w", err)
+		}
+
+		if locked {
+			locks.Count++
+		}
+
+		if disabled {
+			disables = append(disables, backup.EndedTOTPDisable{FactorID: id})
+		}
+	}
+
+	if err := rows.Err(); err != nil {
+		return backup.EndedTOTPLocks{}, nil, fmt.Errorf("read ended TOTP locks: %w", err)
+	}
+
+	return locks, disables, nil
+}
+
+// appendEndedTOTPDisables appends one audit entry for each live disabled
+// factor that the swap removed, in tx, which holds the staged file. It writes
+// no entry when the swap removed no disabled factor. Only the replace-access
+// path calls it.
+func appendEndedTOTPDisables(ctx context.Context, tx *sql.Tx, ended []backup.EndedTOTPDisable) error {
+	if len(ended) == 0 {
+		return nil
+	}
+
+	q := db.New(tx)
+
+	nowMs, err := storeNow(ctx, q)
+	if err != nil {
+		return err
+	}
+
+	for _, e := range ended {
+		if _, err := appendAuditEntry(ctx, q, e.Entry(codec.FromMillis(nowMs))); err != nil {
+			return fmt.Errorf("append ended TOTP disable entry: %w", err)
+		}
+	}
+
+	return nil
 }
 
 // appendEndedTOTPLocks appends the audit entry of the TOTP locks that the swap
@@ -1125,8 +1216,8 @@ func appendEndedTOTPLocks(ctx context.Context, tx *sql.Tx, ended backup.EndedTOT
 	return nil
 }
 
-// droppedTOTPAttempts counts the live TOTP attempts of a factor that the
-// staged file does not hold, in tx, which holds the live database attached as
+// droppedTOTPAttempts counts the live TOTP attempts of a person who has no
+// factor in the staged file, in tx, which holds the live database attached as
 // live. It reads them before the copy: the copy drops them, so this read is
 // the only record of them.
 func droppedTOTPAttempts(ctx context.Context, tx *sql.Tx) (backup.DroppedTOTPAttempts, error) {

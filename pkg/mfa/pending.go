@@ -20,8 +20,8 @@ const (
 	MaxPendingUserAgentBytes = 512
 )
 
-// ValidFirstMethod reports whether m is a first method of the allowlist.
-func ValidFirstMethod(m FirstMethod) bool {
+// validFirstMethod reports whether m is a first method of the allowlist.
+func validFirstMethod(m FirstMethod) bool {
 	return m == FirstPassword || m == FirstLDAP
 }
 
@@ -48,7 +48,7 @@ func (p Pending) Validate() error {
 		return err
 	}
 
-	if !ValidFirstMethod(p.Method) {
+	if !validFirstMethod(p.Method) {
 		return fmt.Errorf("%w: first method %s is not on the allowlist", ErrInvalid, ident.Echo(string(p.Method)))
 	}
 

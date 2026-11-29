@@ -312,8 +312,8 @@ func (s *fakeStore) AcceptStep(
 
 	err := s.acceptReserved(ctx, a, step, at)
 
-	// ErrDisabled appends no entry.
-	refused := errors.Is(err, stepup.ErrNotFound) || errors.Is(err, stepup.ErrExpired) || errors.Is(err, stepup.ErrUsed)
+	refused := errors.Is(err, stepup.ErrNotFound) || errors.Is(err, stepup.ErrExpired) ||
+		errors.Is(err, stepup.ErrUsed) || errors.Is(err, stepup.ErrDisabled)
 	if refused && !s.faults[acceptRefusesSilently] {
 		s.mu.Lock()
 		s.log = append(s.log, refusal)

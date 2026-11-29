@@ -509,9 +509,10 @@ func keepControlTables(ctx context.Context, tx pgx.Tx, srv serverAuditTx, live, 
 // keepControlTablesReplacingAccess is keepControlTables for a swap that
 // replaces the access tables. Under the lock of the control tables and before
 // the copy, it counts the live TOTP attempts whose factor the restored schema
-// does not hold: the copy drops them, and this read is the only record of
-// them. After the copy, it carries the live TOTP locks into the restored
-// factors and writes the entry of the dropped attempts. Only this path runs
+// does not hold, the live locks and the live disables that end: the copy drops
+// them, and this read is the only record of them. After the copy, it carries
+// the live TOTP locks into the restored factors and writes the entry of the
+// dropped attempts. Only this path runs
 // these steps, so a swap that keeps the access tables never counts or writes
 // them.
 func keepControlTablesReplacingAccess(
@@ -526,7 +527,7 @@ func keepControlTablesReplacingAccess(
 		return err
 	}
 
-	locks, err := endedTOTPLocks(ctx, tx, live, previous)
+	locks, disables, err := endedTOTPLocks(ctx, tx, live, previous)
 	if err != nil {
 		return err
 	}
@@ -551,6 +552,10 @@ func keepControlTablesReplacingAccess(
 	}
 
 	if err := appendCarriedTOTPDisables(ctx, srv, carried); err != nil {
+		return err
+	}
+
+	if err := appendEndedTOTPDisables(ctx, srv, disables); err != nil {
 		return err
 	}
 
@@ -705,12 +710,19 @@ func keepRecoveryCodes(ctx context.Context, tx pgx.Tx, live, staging string) err
 	return nil
 }
 
-// stagedTOTPFactorOf returns the condition that a row t of mfa_totp_attempts
-// of the schema previous has its factor of the same person in the restored
-// schema live.
+// stagedTOTPFactorOf returns the condition that the person of a row t of
+// mfa_totp_attempts of the schema previous has a factor in the restored schema
+// live.
 func stagedTOTPFactorOf(live string) string {
-	return "EXISTS (SELECT 1 FROM " + pgIdent(live) + ".mfa_totp_factors f " +
-		"WHERE f.id = t.totp_id AND f.person_id = t.person_id)"
+	return "EXISTS (SELECT 1 FROM " + pgIdent(live) + ".mfa_totp_factors f WHERE f.person_id = t.person_id)"
+}
+
+// stagedTOTPFactorID returns the ID of the factor in the restored schema live
+// of the person of a row t of mfa_totp_attempts: the active factor, or else the
+// pending one. The copy writes it as totp_id, so that the foreign key holds.
+func stagedTOTPFactorID(live string) string {
+	return "(SELECT f.id FROM " + pgIdent(live) + ".mfa_totp_factors f WHERE f.person_id = t.person_id " +
+		"ORDER BY f.pending, f.id LIMIT 1)"
 }
 
 // droppedTOTPAttempts counts the live TOTP attempts that the copy of the
@@ -730,27 +742,86 @@ func droppedTOTPAttempts(ctx context.Context, tx pgx.Tx, live, previous string) 
 	return dropped, nil
 }
 
-// endedTOTPLocks counts the live active TOTP factors of the schema previous
-// with a lock that still holds (the step-up lock or the sign-in lock) whose
-// person has no factor in the restored schema live, in tx, after the lock of
-// the control tables and before the copy. The carry step finds no factor row
-// to take such a lock, so the lock ends with the factor. It is the only lock
-// that a restore ends.
-func endedTOTPLocks(ctx context.Context, tx pgx.Tx, live, previous string) (backup.EndedTOTPLocks, error) {
+// endedTOTPLocks reads the live active TOTP factors of the schema previous
+// whose person has no factor in the restored schema live, in tx, after the
+// lock of the control tables and before the copy. The carry step finds no
+// factor row to take their lock or their disable, so these end with the
+// factor. It returns the count of the factors with a lock that still holds
+// (the step-up lock or the sign-in lock), and the disabled factors in the
+// order of their IDs. A factor that is locked and disabled is in both. The
+// copy removes the live factors, so this read is the only record of them.
+func endedTOTPLocks(
+	ctx context.Context, tx pgx.Tx, live, previous string,
+) (backup.EndedTOTPLocks, []backup.EndedTOTPDisable, error) {
 	// The query reads the database clock itself, the same clock as DatabaseNowMs,
-	// so that the count costs one round trip and not two.
-	locks := "WITH c AS (SELECT FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint AS now_ms) " +
-		"SELECT count(*) FROM " + pgIdent(previous) + ".mfa_totp_factors l, c " +
+	// and it returns the locks and the disables together, so that the read costs
+	// one round trip and not three.
+	ended := "WITH c AS (SELECT FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint AS now_ms) " +
+		"SELECT l.id, l.disabled, (l.locked_until_ms > c.now_ms OR l.sign_in_locked_until_ms > c.now_ms) " +
+		"FROM " + pgIdent(previous) + ".mfa_totp_factors l, c " +
 		"WHERE NOT l.pending AND (l.disabled OR l.locked_until_ms > c.now_ms OR l.sign_in_locked_until_ms > c.now_ms) " +
-		"AND NOT EXISTS (SELECT 1 FROM " + pgIdent(live) + ".mfa_totp_factors m WHERE m.person_id = l.person_id)"
+		"AND NOT EXISTS (SELECT 1 FROM " + pgIdent(live) + ".mfa_totp_factors m WHERE m.person_id = l.person_id) " +
+		"ORDER BY l.id"
 
-	var ended backup.EndedTOTPLocks
-
-	if err := tx.QueryRow(ctx, locks).Scan(&ended.Count); err != nil {
-		return backup.EndedTOTPLocks{}, fmt.Errorf("count ended TOTP locks: %w", err)
+	rows, err := tx.Query(ctx, ended)
+	if err != nil {
+		return backup.EndedTOTPLocks{}, nil, fmt.Errorf("read ended TOTP locks: %w", err)
 	}
 
-	return ended, nil
+	defer rows.Close()
+
+	var (
+		locks    backup.EndedTOTPLocks
+		disables []backup.EndedTOTPDisable
+	)
+
+	for rows.Next() {
+		var (
+			id               string
+			disabled, locked bool
+		)
+
+		if err := rows.Scan(&id, &disabled, &locked); err != nil {
+			return backup.EndedTOTPLocks{}, nil, fmt.Errorf("scan ended TOTP lock: %w", err)
+		}
+
+		if locked {
+			locks.Count++
+		}
+
+		if disabled {
+			disables = append(disables, backup.EndedTOTPDisable{FactorID: id})
+		}
+	}
+
+	if err := rows.Err(); err != nil {
+		return backup.EndedTOTPLocks{}, nil, fmt.Errorf("read ended TOTP locks: %w", err)
+	}
+
+	return locks, disables, nil
+}
+
+// appendEndedTOTPDisables appends one audit entry for each live disabled
+// factor that the swap removed, in srv, the locked server audit transaction of
+// the swap. It writes no entry when the swap removed no disabled factor. Only
+// the replace-access path calls it.
+func appendEndedTOTPDisables(ctx context.Context, srv serverAuditTx, ended []backup.EndedTOTPDisable) error {
+	if len(ended) == 0 {
+		return nil
+	}
+
+	nowMs, err := storeNow(ctx, srv.q)
+	if err != nil {
+		return err
+	}
+
+	for _, e := range ended {
+		if _, err := appendServerEntry(ctx, srv, e.Entry(codec.FromMillis(nowMs))); err != nil {
+			return fmt.Errorf("append ended TOTP disable entry: %w", err)
+		}
+	}
+
+	return nil
 }
 
 // appendEndedTOTPLocks appends the audit entry of the TOTP locks that the swap
@@ -964,10 +1035,12 @@ func keepFrom(live, previous string, spec pgCopyTable) string {
 		return from + " t WHERE EXISTS (SELECT 1 FROM " + pgIdent(live) + ".runners r WHERE r.id = t.runner_id)"
 	}
 
-	// A reservation of a factor that the restored schema does not hold is
-	// dropped: its factor is gone, and the foreign key refuses the row.
+	// A reservation of a person with no factor in the restored schema is
+	// dropped. Another reservation names the factor of its person in the
+	// restored schema, so that the foreign key holds.
 	if spec.table == backup.TableMFATOTPAttempts {
-		return from + " t WHERE " + stagedTOTPFactorOf(live)
+		return "(SELECT t.id, t.person_id, " + stagedTOTPFactorID(live) + " AS totp_id, t.count, t.at_ms, " +
+			"t.expires_at_ms, t.consumed_at_ms FROM " + from + " t WHERE " + stagedTOTPFactorOf(live) + ") kept"
 	}
 
 	return from

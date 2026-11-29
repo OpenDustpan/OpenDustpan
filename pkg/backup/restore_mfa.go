@@ -23,7 +23,33 @@ const (
 	// factor that the restore changes from enabled to disabled, because the
 	// live factor of the same person is disabled.
 	ActionCarriedTOTPDisable = "restore:carry-totp-disable"
+	// ActionEndedTOTPDisable is the action of the entry for a live disabled
+	// TOTP factor whose person has no factor in the restored data, so that the
+	// disable ends with the factor.
+	ActionEndedTOTPDisable = "restore:end-totp-disable"
 )
+
+// EndedTOTPDisable is one live disabled TOTP factor that the swap removed: the
+// restored data holds no factor of the same person, so the disable ends with
+// the factor.
+type EndedTOTPDisable struct {
+	// FactorID is the ID of the live factor.
+	FactorID string
+}
+
+// Object returns the object text of the entry of e. It names the factor by its
+// ID, and no person and no secret.
+func (e EndedTOTPDisable) Object() string {
+	return "restore ended the disable of TOTP factor " + e.FactorID
+}
+
+// Entry returns the audit entry of the swap that ended e, at the time at, in
+// the scope @server. Its reason says why: the restored data holds no factor of
+// the person, so the disable ends with the factor.
+func (e EndedTOTPDisable) Entry(at time.Time) audit.Entry {
+	return restoreEntry(at, ActionEndedTOTPDisable, e.Object(),
+		"the restored data holds no factor of this person, so the disable ends with the factor")
+}
 
 // CarriedTOTPDisable is one restored TOTP factor that the swap changed from
 // enabled to disabled: the live factor of the same person is disabled, and the
@@ -49,9 +75,10 @@ func (c CarriedTOTPDisable) Entry(at time.Time) audit.Entry {
 }
 
 // EndedTOTPLocks is what a swap ended: the live TOTP factors with a lock that
-// still holds (the step-up lock, the sign-in lock or the disable) whose person
-// has no factor in the restored data. The lock ends with the factor, and this
-// is the only case where a restore ends a lock.
+// still holds (the step-up lock or the sign-in lock) whose person has no factor
+// in the restored data. The lock ends with the factor, and this is the only
+// case where a restore ends a lock. A disable that ends this way has its own
+// entry for each factor: see EndedTOTPDisable.
 type EndedTOTPLocks struct {
 	// Count is the count of the locked factors.
 	Count int64

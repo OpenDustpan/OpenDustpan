@@ -502,9 +502,8 @@ func setAttemptLock(ctx context.Context, tx serverAuditTx, f stepup.TOTP, o *loc
 
 // AcceptStep implements stepup.TOTPStore. A step that is not higher consumes
 // the reservation and commits that, and then returns stepup.ErrUsed. Each
-// refusal of stepup.ErrNotFound, stepup.ErrExpired and stepup.ErrUsed commits
-// the refusal entry, and then returns the refusal. stepup.ErrDisabled appends
-// no entry.
+// refusal of stepup.ErrNotFound, stepup.ErrExpired, stepup.ErrUsed and
+// stepup.ErrDisabled commits the refusal entry, and then returns the refusal.
 func (s *Store) AcceptStep(ctx context.Context, a stepup.Attempt, step int64, at time.Time, refusal audit.Entry) error {
 	// Defense in depth: the refusal entry is appended inside the transaction,
 	// so it is checked here, before any write, and it does not rely on the
@@ -537,11 +536,10 @@ func (s *Store) AcceptStep(ctx context.Context, a stepup.Attempt, step int64, at
 }
 
 // refusedStep reports whether err is a refusal of AcceptStep that the store
-// records with a refusal entry. stepup.ErrDisabled is not one of them. Each
-// other error rolls the transaction back.
+// records with a refusal entry. Each other error rolls the transaction back.
 func refusedStep(err error) bool {
 	return errors.Is(err, stepup.ErrNotFound) || errors.Is(err, stepup.ErrExpired) ||
-		errors.Is(err, stepup.ErrUsed)
+		errors.Is(err, stepup.ErrUsed) || errors.Is(err, stepup.ErrDisabled)
 }
 
 // acceptStepInTx checks and consumes the reservation a and accepts the step.

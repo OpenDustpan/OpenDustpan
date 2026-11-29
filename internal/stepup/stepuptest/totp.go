@@ -995,8 +995,8 @@ func checkDisabledStaleReservation(e *totpEnv) {
 	e.want("an accept of the stale reservation", e.accept(first, totpFirst), stepup.ErrDisabled)
 	e.wantFactor("the factor after the stale accept", 0, stepup.TOTPDisableLimit, true)
 
-	// ErrDisabled appends no refusal entry.
-	e.wantCount(actionStepRefusal, 0)
+	// ErrDisabled appends one refusal entry.
+	e.wantCount(actionStepRefusal, 1)
 }
 
 func checkReservationsEnd(e *totpEnv) {

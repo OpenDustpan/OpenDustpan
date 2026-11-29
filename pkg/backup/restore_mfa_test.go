@@ -77,6 +77,60 @@ func TestRestoreMFAEntries(t *testing.T) {
 	}
 }
 
+// TestCarriedTOTPDisableEntry checks the entry of a restored factor that the
+// restore changes from enabled to disabled: it is valid in the scope @server,
+// its object names the factor ID and no person, and its reason says why.
+func TestCarriedTOTPDisableEntry(t *testing.T) {
+	t.Parallel()
+
+	const factorID = "tot-carried"
+
+	e := backup.CarriedTOTPDisable{FactorID: factorID}.Entry(droppedAt())
+
+	if err := e.Validate(); err != nil {
+		t.Fatalf("the entry is not valid: %v", err)
+	}
+
+	if e.Namespace != audit.ServerScope || e.Action != backup.ActionCarriedTOTPDisable {
+		t.Fatalf("entry = %+v, want the scope @server and the action %q", e, backup.ActionCarriedTOTPDisable)
+	}
+
+	if !strings.Contains(e.Object, factorID) || strings.Contains(e.Object, "prn-") {
+		t.Fatalf("the object is %q, want the factor ID %q and no person", e.Object, factorID)
+	}
+
+	if !strings.Contains(e.Reason, "the live factor of this person is disabled") {
+		t.Fatalf("the reason is %q, want the reason", e.Reason)
+	}
+}
+
+// TestEndedTOTPDisableEntry checks the entry of a live disabled factor whose
+// person has no factor in the restored data: it is valid in the scope @server,
+// its object names the factor ID and no person, and its reason says why.
+func TestEndedTOTPDisableEntry(t *testing.T) {
+	t.Parallel()
+
+	const factorID = "tot-ended"
+
+	e := backup.EndedTOTPDisable{FactorID: factorID}.Entry(droppedAt())
+
+	if err := e.Validate(); err != nil {
+		t.Fatalf("the entry is not valid: %v", err)
+	}
+
+	if e.Namespace != audit.ServerScope || e.Action != backup.ActionEndedTOTPDisable {
+		t.Fatalf("entry = %+v, want the scope @server and the action %q", e, backup.ActionEndedTOTPDisable)
+	}
+
+	if !strings.Contains(e.Object, factorID) || strings.Contains(e.Object, "prn-") {
+		t.Fatalf("the object is %q, want the factor ID %q and no person", e.Object, factorID)
+	}
+
+	if !strings.Contains(e.Reason, "holds no factor of this person") {
+		t.Fatalf("the reason is %q, want the reason", e.Reason)
+	}
+}
+
 // TestEndedTOTPLocksRecord checks the empty rule and the reason of the entry
 // of the locks that a restore ends.
 func TestEndedTOTPLocksRecord(t *testing.T) {
