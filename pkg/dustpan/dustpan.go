@@ -73,6 +73,7 @@ import (
 	"opendustpan.org/opendustpan/internal/scopeaudit"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/storecheck"
+	"opendustpan.org/opendustpan/internal/unmanaged"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -186,6 +187,11 @@ type settings struct {
 	stateStore      workspace.StateStore
 	blobStore       blob.Store
 	blobCacheBytes  int64
+	// scanStore is the sweep store: the targets and the sweeps. The server
+	// wires the sweep claimer only when it, the blob store, the durable store
+	// and the secret key store are set. It is nil otherwise, and a sweep pool
+	// gets no work.
+	scanStore unmanaged.ScanStore
 	// workspaceBlobs is the blob store of the workspace service: the blob
 	// store behind the in-process cache when WithBlobCache sets a size, else
 	// blobStore. Every other user reads blobStore.
@@ -394,6 +400,13 @@ func WithStateStore(s workspace.StateStore) Option {
 // WithBlobStore sets the state content persistence port. Required.
 func WithBlobStore(s blob.Store) Option {
 	return func(o *settings) { o.blobStore = s }
+}
+
+// WithScanStore sets the sweep store: the targets and the sweeps. The server
+// wires the sweep claimer only when it, the blob store, the durable store and
+// the secret key store are set. Without it, a sweep pool gets no work.
+func WithScanStore(s unmanaged.ScanStore) Option {
+	return func(o *settings) { o.scanStore = s }
 }
 
 // WithBlobCache keeps up to maxBytes of OpenTofu state blobs in memory, so a
@@ -744,6 +757,7 @@ func defaultSettings() *settings {
 		stateStore:              nil,
 		blobStore:               nil,
 		blobCacheBytes:          0,
+		scanStore:               nil,
 		workspaceBlobs:          nil,
 		inventoryReader:         nil,
 		profiles:                defaultProfileSettings(),

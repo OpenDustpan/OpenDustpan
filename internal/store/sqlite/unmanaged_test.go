@@ -231,13 +231,245 @@ func newUnmanagedHarness(t *testing.T) unmanagedtest.Harness {
 		SetPool:         unmanagedDomain{s: s}.SetPool,
 		RenameNamespace: unmanagedDomain{s: s}.RenameNamespace,
 		FailAudit:       unmanagedDomain{s: s}.FailAudit,
+		ClaimScan: func(t *testing.T, _ namespace.Name, id string) durable.Claim {
+			t.Helper()
+
+			return claimSweep(t, s, id)
+		},
+		// FailAudit proves that each write appends its entry in its own
+		// transaction, so the suite needs no audit reader here.
+		Audited: nil,
 	}
+}
+
+// claimSweep claims the durable operation of the sweep id, which StartScan
+// already started, and returns the live claim. The suite uses it for
+// CompleteScan. The kind of a sweep is SweepKind of the pool ID, which the
+// harness reads from the started operation.
+func claimSweep(t *testing.T, s *sqlite.Store, id string) durable.Claim {
+	t.Helper()
+
+	ops := s.DurableOperations()
+	req := durable.ClaimRequest{
+		Owner: id, Kinds: []durable.Kind{sweepKind(t, ops, id)}, MaxVersions: nil,
+		Lease: time.Minute, TakeCanceled: false,
+	}
+
+	var claim durable.Claim
+
+	for range 100 {
+		var ok bool
+		if claim, ok = claimOnce(t, ops, req, id); ok {
+			return claim
+		}
+	}
+
+	t.Fatalf("could not claim the operation of sweep %s", id)
+
+	return claim
+}
+
+// sweepKind returns the kind of the durable operation of the sweep id.
+func sweepKind(t *testing.T, ops *sqlite.DurableOperations, id string) durable.Kind {
+	t.Helper()
+
+	all, err := ops.List(t.Context(), durable.Filter{Kind: "", States: nil, Limit: 0})
+	if err != nil {
+		t.Fatalf("list operations: %v", err)
+	}
+
+	for i := range all {
+		if all[i].Key == id {
+			return all[i].Kind
+		}
+	}
+
+	t.Fatalf("no operation of sweep %s", id)
+
+	return ""
+}
+
+// claimOnce claims one operation of req. It returns the claim and true when
+// the operation is the one of the sweep id. It puts back the operation of
+// another sweep.
+func claimOnce(
+	t *testing.T, ops *sqlite.DurableOperations, req durable.ClaimRequest, id string,
+) (durable.Claim, bool) {
+	t.Helper()
+
+	var none durable.Claim
+
+	op, err := ops.Claim(t.Context(), req)
+	if errors.Is(err, durable.ErrNoWork) {
+		return none, false
+	}
+
+	if err != nil {
+		t.Fatalf("claim the operation of sweep %s: %v", id, err)
+	}
+
+	if op.Key != id {
+		// Another subtest's operation was the oldest; put it back.
+		if relErr := ops.Release(t.Context(), op.Claim); relErr != nil {
+			t.Fatalf("release the operation of another sweep: %v", relErr)
+		}
+
+		return none, false
+	}
+
+	return op.Claim, true
 }
 
 func TestUnmanagedScanStoreConformance(t *testing.T) {
 	t.Parallel()
 
 	unmanagedtest.RunScanStore(t, newUnmanagedHarness)
+}
+
+// TestUnmanagedCompleteScanEndsTheClaim proves that CompleteScan ends the
+// durable claim of the sweep and stores the report key in one transaction.
+func TestUnmanagedCompleteScanEndsTheClaim(t *testing.T) {
+	t.Parallel()
+
+	s := openTemplated(t)
+	fence := ensureNamespace(t, s, "acme")
+	ensurePool(t, s, fence, unmanagedtest.Pool, runner.PurposeSweeps)
+
+	running := startClaimedSweep(t, s, fence)
+	scan, claim := running.scan, running.claim
+	key := unmanaged.SweepReportPrefix("acme", scan.ID) + "attempt-1"
+
+	// The claim is live: a completion with the wrong token is refused.
+	bad := claim
+	bad.Token++
+
+	_, err := completeSweep(t, s, fence, unmanaged.ScanCompletion{
+		Namespace: "acme", ID: scan.ID, Claim: bad, Event: unmanaged.ScanEventUploaded, ReportKey: key,
+		Update: unmanaged.ScanUpdate{Scopes: nil, Counts: nil, Reason: ""},
+	})
+	if !errors.Is(err, durable.ErrClaimLost) {
+		t.Fatalf("complete with a stale token = %v, want ErrClaimLost", err)
+	}
+
+	// The right claim ends the claim and stores the key.
+	done, err := completeSweep(t, s, fence, unmanaged.ScanCompletion{
+		Namespace: "acme", ID: scan.ID, Claim: claim, Event: unmanaged.ScanEventUploaded, ReportKey: key,
+		Update: unmanaged.ScanUpdate{Scopes: nil, Counts: nil, Reason: ""},
+	})
+	if err != nil {
+		t.Fatalf("complete: %v", err)
+	}
+
+	if done.Status != unmanaged.ScanMatching {
+		t.Fatalf("status after the upload = %q, want %q", done.Status, unmanaged.ScanMatching)
+	}
+
+	stored, err := s.UnmanagedScans().ScanReportKey(t.Context(), "acme", scan.ID)
+	if err != nil || stored != key {
+		t.Fatalf("report key = %q, %v, want %q", stored, err, key)
+	}
+
+	// The claim is ended and the sweep is matching: a second completion is
+	// refused, and the key stays. The state check fires first with
+	// ErrTransition; a caller that replays the claim gets ErrClaimLost.
+	_, err = completeSweep(t, s, fence, unmanaged.ScanCompletion{
+		Namespace: "acme", ID: scan.ID, Claim: claim, Event: unmanaged.ScanEventUploaded,
+		ReportKey: unmanaged.SweepReportPrefix("acme", scan.ID) + "attempt-2",
+		Update:    unmanaged.ScanUpdate{Scopes: nil, Counts: nil, Reason: ""},
+	})
+	if !errors.Is(err, unmanaged.ErrTransition) {
+		t.Fatalf("second complete = %v, want ErrTransition", err)
+	}
+
+	stored, err = s.UnmanagedScans().ScanReportKey(t.Context(), "acme", scan.ID)
+	if err != nil || stored != key {
+		t.Fatalf("report key after the second complete = %q, %v, want %q", stored, err, key)
+	}
+}
+
+// TestUnmanagedCompleteScanRollsBack proves that a failed step of CompleteScan
+// rolls back the key, the claim and the state.
+func TestUnmanagedCompleteScanRollsBack(t *testing.T) {
+	t.Parallel()
+
+	s := openTemplated(t)
+	fence := ensureNamespace(t, s, "acme")
+	ensurePool(t, s, fence, unmanagedtest.Pool, runner.PurposeSweeps)
+
+	fresh := startClaimedSweep(t, s, fence)
+
+	unmanagedDomain{s: s}.FailAudit(t)
+
+	_, err := completeSweep(t, s, fence, unmanaged.ScanCompletion{
+		Namespace: "acme", ID: fresh.scan.ID, Claim: fresh.claim, Event: unmanaged.ScanEventFail, ReportKey: "",
+		Update: unmanaged.ScanUpdate{Scopes: nil, Counts: nil, Reason: ""},
+	})
+	if err == nil {
+		t.Fatal("complete with a forced error after the write: nil error, want an error")
+	}
+
+	rolledBack, err := s.UnmanagedScans().Scan(t.Context(), "acme", fresh.scan.ID)
+	if err != nil {
+		t.Fatalf("scan after the forced error: %v", err)
+	}
+
+	if rolledBack.Status != unmanaged.ScanRunning {
+		t.Errorf("status after the forced error = %q, want %q", rolledBack.Status, unmanaged.ScanRunning)
+	}
+
+	empty, err := s.UnmanagedScans().ScanReportKey(t.Context(), "acme", fresh.scan.ID)
+	if err != nil || empty != "" {
+		t.Errorf("report key after the forced error = %q, %v, want empty", empty, err)
+	}
+}
+
+// completeSweep completes the sweep of c with the entry of a completion.
+func completeSweep(
+	t *testing.T, s *sqlite.Store, fence namespace.Fence, c unmanaged.ScanCompletion,
+) (unmanaged.Scan, error) {
+	t.Helper()
+
+	return s.UnmanagedScans().CompleteScan(
+		t.Context(), c, fence, sweepEntry("acme", "namespace:complete-sweep", unmanagedAt()),
+	)
+}
+
+// claimedSweep is a running sweep and its live durable claim.
+type claimedSweep struct {
+	scan  unmanaged.Scan
+	claim durable.Claim
+}
+
+// startClaimedSweep starts a cloud sweep of a fresh target, moves it to
+// running and claims its operation.
+func startClaimedSweep(t *testing.T, s *sqlite.Store, fence namespace.Fence) claimedSweep {
+	t.Helper()
+
+	ctx := t.Context()
+	e := sweepEntry("acme", "namespace:start-sweep", unmanagedAt())
+	name := "fresh-" + ident.NewID("t")
+
+	if err := s.UnmanagedScans().CreateTarget(t.Context(), unmanagedTargetOf("acme", name), fence, e); err != nil {
+		t.Fatalf("create target: %v", err)
+	}
+
+	scan, err := s.UnmanagedScans().StartScan(t.Context(), unmanagedScanOf(unmanaged.ScanCloud, name), fence, e)
+	if err != nil {
+		t.Fatalf("start scan: %v", err)
+	}
+
+	for _, ev := range []unmanaged.ScanEvent{unmanaged.ScanEventDispatch, unmanaged.ScanEventClaim} {
+		adv := unmanaged.ScanAdvance{
+			Namespace: "acme", ID: scan.ID, Event: ev,
+			Update: unmanaged.ScanUpdate{Scopes: nil, Counts: nil, Reason: ""},
+		}
+
+		if _, err := s.UnmanagedScans().AdvanceScan(ctx, adv, fence, e); err != nil {
+			t.Fatalf("advance to running: %v", err)
+		}
+	}
+
+	return claimedSweep{scan: scan, claim: claimSweep(t, s, scan.ID)}
 }
 
 // unmanagedAt returns the time of the fixtures of a sweep.

@@ -247,10 +247,42 @@ func claimRefused(err error) (int, protocol.Error, bool) {
 	return 0, protocol.Error{Code: "", Message: "", Supported: ""}, false
 }
 
+// sweepFinishRefused maps the refusal of a finish for a sweep session: 400
+// invalid with the message that a sweep has no finish.
+func sweepFinishRefused(
+	err error, mk func(status int, code string, sentinels ...error) (int, protocol.Error),
+) (int, protocol.Error, bool) {
+	if errors.Is(err, errSweepNoFinish) {
+		status, body := mk(http.StatusBadRequest, protocol.ErrorInvalid, errSweepNoFinish)
+
+		return status, body, true
+	}
+
+	return 0, protocol.Error{Code: "", Message: "", Supported: ""}, false
+}
+
 // classifyProtocolOther maps the errors of claims and requests.
 func classifyProtocolOther(
 	err error, mk func(status int, code string, sentinels ...error) (int, protocol.Error),
 ) (int, protocol.Error) {
+	// A report above its bound wraps ErrInvalid, so
+	// this check stays before the claim checks and the ErrInvalid case of
+	// classifyProtocolRest: the answer is 413 with the protocol error
+	// shape, not 400.
+	if errors.Is(err, runner.ErrReportTooLarge) {
+		return mk(http.StatusRequestEntityTooLarge, protocol.ErrorInvalid, runner.ErrReportTooLarge)
+	}
+
+	// The text of the sentinel names the flag that fixes it, so this check stays
+	// before the generic not-found case of classifyProtocolRest.
+	if errors.Is(err, errSweepStoreOff) {
+		return mk(http.StatusNotFound, protocol.ErrorNotFound, errSweepStoreOff)
+	}
+
+	if status, body, ok := sweepFinishRefused(err, mk); ok {
+		return status, body
+	}
+
 	if status, body, ok := claimRefused(err); ok {
 		return status, body
 	}
@@ -314,6 +346,16 @@ func classifyProtocolRest(
 		}
 	}
 }
+
+// errSweepNoFinish reports a finish request for a sweep session. A sweep has
+// no finish: the upload of its report ends it.
+var errSweepNoFinish = errors.New("a sweep has no finish")
+
+// errSweepStoreOff reports a sweep report sent to a server that has no scan
+// store. The route answers 404 with this text.
+var errSweepStoreOff = errors.New(
+	"the server has no scan store; start it with --database set to a SQLite or PostgreSQL database",
+)
 
 // errBadBody reports a body that is not the JSON object of its path.
 var errBadBody = errors.New("the body is not the JSON object of this path")

@@ -644,13 +644,15 @@ type lcall struct {
 	signedBody []byte
 	// server, when set, is the URL of the server that gets the call.
 	server string
+	// noProof sends the call with no proof header.
+	noProof bool
 }
 
 // post returns a POST call of the path with a JSON body.
 func (l *launcher) post(path string, body any) lcall {
 	return lcall{
 		method: http.MethodPost, path: path, body: encodeBody(l.e.t, body), content: nil, key: l.priv, subject: l.id,
-		at: l.e.clock.now(), release: "0.4.0", signedBody: nil, server: "",
+		at: l.e.clock.now(), release: "0.4.0", signedBody: nil, server: "", noProof: false,
 	}
 }
 
@@ -658,7 +660,7 @@ func (l *launcher) post(path string, body any) lcall {
 func (l *launcher) upload(path string, chunk []byte) lcall {
 	return lcall{
 		method: http.MethodPut, path: path, body: chunk, content: chunk, key: l.priv, subject: l.id,
-		at: l.e.clock.now(), release: "0.4.0", signedBody: nil, server: "",
+		at: l.e.clock.now(), release: "0.4.0", signedBody: nil, server: "", noProof: false,
 	}
 }
 
@@ -669,6 +671,10 @@ func (l *launcher) do(c lcall) (int, []byte) {
 	release := c.release
 	if release == "-" {
 		release = ""
+	}
+
+	if c.noProof {
+		return l.sendNoProof(c, release)
 	}
 
 	signed := sum(c.body)

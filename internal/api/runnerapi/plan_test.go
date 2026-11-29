@@ -293,7 +293,7 @@ func planPartPath(name string) string {
 func (l *launcher) get(path string) lcall {
 	return lcall{
 		method: http.MethodGet, path: path, body: nil, content: nil, key: l.priv, subject: l.id,
-		at: l.e.clock.now(), release: "0.4.0", signedBody: nil, server: "",
+		at: l.e.clock.now(), release: "0.4.0", signedBody: nil, server: "", noProof: false,
 	}
 }
 
