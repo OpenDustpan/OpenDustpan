@@ -66,7 +66,8 @@ grant in two requests. Each needs a recent sign-in.
    add when no working account exists, and it does not lower any count.
 
 2. Give the account the role `site-administrator` on the installation with
-   `POST /api/server/grants`. A break-glass account with a passkey but no
+   `POST /api/server/grants` and the body
+   `{"subject":"principal:<id>","role":"site-administrator"}`. A break-glass account with a passkey but no
    administration grant signs in, but it cannot change anything. The working
    count includes only an account with a grant.
 
@@ -196,9 +197,10 @@ The enable of a disabled account is not a revocation. It stays refused with
 
 ## Other paths
 
-The inactivity disable never disables a break-glass account. Each run of the
-sweep that skips one writes an audit entry in the scope `@server` with the
-reason `break-glass account is exempt`. The entry names the account, so the
+The inactivity disable never disables a break-glass account. The sweep writes
+one audit entry for each break-glass account that it skips in a run. A run
+that skips none writes no entry. Each entry is in the scope `@server`, with
+the reason `break-glass account is exempt`. The entry names the account, so the
 audit log shows why the account stayed enabled. The expiry of a
 temporary administrator ends a temporary administrator only, and a temporary
 administrator is never a break-glass account.

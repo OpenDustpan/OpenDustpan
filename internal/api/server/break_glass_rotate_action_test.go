@@ -11,6 +11,7 @@ import (
 	"time"
 
 	apiserver "opendustpan.org/opendustpan/internal/api/server"
+	"opendustpan.org/opendustpan/internal/mfasvc"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -206,7 +207,8 @@ func TestBreakGlassAddHandlerRefusesWithoutAction(t *testing.T) {
 // TestBreakGlassRotateHandlerRefusesWithoutAccessService rotates a readable
 // account with a handler that has no access service. The caller holds the
 // action, so only the reach check can refuse: it fails closed. The answer is
-// 403, one denied entry is on the account, and the passkey stays.
+// 403, one denied entry passkey.rotate-refused is on the old passkey, and the
+// passkey stays.
 func TestBreakGlassRotateHandlerRefusesWithoutAccessService(t *testing.T) {
 	t.Parallel()
 
@@ -233,10 +235,11 @@ func TestBreakGlassRotateHandlerRefusesWithoutAccessService(t *testing.T) {
 		t.Fatalf("status = %d, want 403: %s", w.Code, w.Body.String())
 	}
 
-	denied := floorEntries(t, f.store, identity.ActionServerManagePrincipals, audit.OutcomeDenied,
-		principal.Ref(account.ID))
+	old := mfasvc.Object(account.Passkeys[0].ID)
+
+	denied := floorEntries(t, f.store, mfasvc.ActionRotateRefused, audit.OutcomeDenied, old)
 	if len(denied) != 1 {
-		t.Fatalf("denied entries on %s = %+v, want one", principal.Ref(account.ID), denied)
+		t.Fatalf("denied entries %s on %s = %+v, want one", mfasvc.ActionRotateRefused, old, denied)
 	}
 
 	accounts := breakGlassAccounts(t, f)

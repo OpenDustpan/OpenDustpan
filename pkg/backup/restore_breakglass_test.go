@@ -34,11 +34,14 @@ import (
 // succeeds. The race case disables
 // the two live accounts in parallel: exactly one disable is refused and one
 // account stays enabled. The HTTP status of the code is checked in
-// internal/api/server, because this package has no HTTP layer.
+// internal/api/server, because this package has no HTTP layer. A swap that
+// fails after the floor check is checked in internal/store/sqlite
+// (TestBreakGlassSwapFailsAfterFloorCheck), because the fault goes into the
+// staged file, which only the store can reach.
 func TestBreakGlassRestoreAndRace(t *testing.T) {
 	t.Parallel()
 
-	t.Run("restore of a backup with one working account", func(t *testing.T) {
+	t.Run("old backup with one account", func(t *testing.T) {
 		t.Parallel()
 		runBreakGlassRestoreRefusal(t)
 	})
@@ -48,14 +51,19 @@ func TestBreakGlassRestoreAndRace(t *testing.T) {
 		runBreakGlassNamespaceRestoreRefusal(t)
 	})
 
-	t.Run("restore of a backup with two working accounts", func(t *testing.T) {
+	t.Run("backup with two accounts", func(t *testing.T) {
 		t.Parallel()
 		runBreakGlassRestoreSwap(t, []string{"prn-bg-a", "prn-bg-b"}, []string{"prn-bg-1", "prn-bg-2"})
 	})
 
-	t.Run("restore that raises the count below the floor", func(t *testing.T) {
+	t.Run("restore that does not lower the count from zero accounts", func(t *testing.T) {
 		t.Parallel()
 		runBreakGlassRestoreSwap(t, []string{"prn-bg-a"}, nil)
+	})
+
+	t.Run("restore that does not lower the count from one account", func(t *testing.T) {
+		t.Parallel()
+		runBreakGlassRestoreSwap(t, []string{"prn-bg-a"}, []string{"prn-bg-1"})
 	})
 
 	t.Run("parallel disable of the last two working accounts", func(t *testing.T) {

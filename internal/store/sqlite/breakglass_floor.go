@@ -42,12 +42,23 @@ func (s *Store) CountWorkingBreakGlassInNamespace(ctx context.Context, ns namesp
 
 // checkWorkingBreakGlassFloor refuses a change that lowers the working
 // break-glass count and leaves it below the floor.
-func checkWorkingBreakGlassFloor(before, after int64) error {
+func checkWorkingBreakGlassFloor(before, after principal.ScopeCount) error {
 	if err := principal.CheckBreakGlassFloor(before, after); err != nil {
 		return fmt.Errorf("restore leaves too few working break-glass accounts: %w", err)
 	}
 
 	return nil
+}
+
+// readFloorCount reads the working break-glass count of the scope ns in the
+// schema through q, the transaction of the swap. An empty ns is the
+// installation.
+func readFloorCount(
+	ctx context.Context, q sqlQueryer, schema breakGlassSchema, ns namespace.Name, at time.Time,
+) (principal.ScopeCount, error) {
+	return principal.ReadScopeCount(ctx, func(ctx context.Context) (int64, error) {
+		return countWorkingBreakGlassInNamespace(ctx, q, schema, ns, at)
+	})
 }
 
 // replayStagedRevocations applies the journaled revocations to the staged
@@ -62,7 +73,7 @@ func replayStagedRevocations(ctx context.Context, tx *sql.Tx) error {
 
 	at := codec.FromMillis(nowMs)
 
-	before, beforeErr := countWorkingBreakGlass(ctx, tx, breakGlassSchemaLive, at)
+	before, beforeErr := readFloorCount(ctx, tx, breakGlassSchemaLive, "", at)
 	if beforeErr != nil {
 		return beforeErr
 	}
@@ -71,7 +82,7 @@ func replayStagedRevocations(ctx context.Context, tx *sql.Tx) error {
 		return err
 	}
 
-	after, afterErr := countWorkingBreakGlass(ctx, tx, breakGlassSchemaMain, at)
+	after, afterErr := readFloorCount(ctx, tx, breakGlassSchemaMain, "", at)
 	if afterErr != nil {
 		return afterErr
 	}
@@ -100,12 +111,12 @@ func checkNamespaceFloors(ctx context.Context, tx *sql.Tx, at time.Time) error {
 	}
 
 	for _, ns := range scopes {
-		before, beforeErr := countWorkingBreakGlassInNamespace(ctx, tx, breakGlassSchemaLive, ns, at)
+		before, beforeErr := readFloorCount(ctx, tx, breakGlassSchemaLive, ns, at)
 		if beforeErr != nil {
 			return beforeErr
 		}
 
-		after, afterErr := countWorkingBreakGlassInNamespace(ctx, tx, breakGlassSchemaMain, ns, at)
+		after, afterErr := readFloorCount(ctx, tx, breakGlassSchemaMain, ns, at)
 		if afterErr != nil {
 			return afterErr
 		}

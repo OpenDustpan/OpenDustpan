@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/mfasvc"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -64,29 +65,29 @@ func seedRotateOnlyCaller(t *testing.T, f accessFixture) passkeyClient {
 }
 
 // wantOutsideReachRefusal fails the test unless the rotation of the account
-// by the client answers 403, a denial entry for the manage action exists,
-// and the old passkey is the only passkey left.
+// by the client answers 403 with local-user.outside-reach, exactly one denial
+// entry passkey.rotate-refused exists on the old passkey, and the old passkey
+// is the only passkey left. It returns that denial entry.
 func wantOutsideReachRefusal(
 	t *testing.T, f accessFixture, client passkeyClient, account breakGlassAccountDoc, oldPasskey string,
-) {
+) audit.Entry {
 	t.Helper()
 
 	body := []byte(`{"oldPasskey":"` + oldPasskey + `","name":"next-key",` +
 		`"credential":"AgUE","publicKey":"AgUE","transports":["usb"]}`)
 	rec := client.do(http.MethodPost, breakGlassPath+"/"+account.ID+"/rotate", body)
 
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("rotation outside the reach = %d %s, want 403", rec.Code, rec.Body.String())
+	got := decodeErrorBody(t, rec)
+	if rec.Code != http.StatusForbidden || got.ErrorCode != errcode.LocalUserOutsideReach {
+		t.Fatalf("rotation outside the reach = %d %s, want 403 with errorCode %s", rec.Code, rec.Body.String(),
+			errcode.LocalUserOutsideReach)
 	}
 
-	tokenDenied := len(floorEntries(t, f.store, mfasvc.ActionRotateRefused, audit.OutcomeDenied,
-		mfasvc.Object(oldPasskey)))
-	accountDenied := len(floorEntries(t, f.store, identity.ActionServerManagePrincipals, audit.OutcomeDenied,
-		principal.Ref(account.ID)))
-
-	if tokenDenied+accountDenied < 1 {
-		t.Fatalf("denied entries = 0, want the denial of the rotation: token object %d, account object %d",
-			tokenDenied, accountDenied)
+	denied := floorEntries(t, f.store, mfasvc.ActionRotateRefused, audit.OutcomeDenied,
+		mfasvc.Object(oldPasskey))
+	if len(denied) != 1 {
+		t.Fatalf("denied entries %s on %s = %d, want 1", mfasvc.ActionRotateRefused,
+			mfasvc.Object(oldPasskey), len(denied))
 	}
 
 	// The refusal kept the passkey of the account.
@@ -95,6 +96,8 @@ func wantOutsideReachRefusal(
 		accounts[0].Passkeys[0].ID != oldPasskey {
 		t.Fatalf("accounts = %+v, want the old passkey %s only", accounts, oldPasskey)
 	}
+
+	return denied[0]
 }
 
 // breakGlassReachCase is one hostile caller of the rotation.
@@ -174,10 +177,10 @@ func TestBreakGlassRotateRouteRefusesOutsideReach(t *testing.T) {
 
 // TestBreakGlassRotateHandlerRefusesOutsideReach proves the
 // defense-in-depth check of the handler itself. The refusal of the handler
-// writes one denied entry on the account object before the passkey service
-// runs, so the entry is missing when the check is removed: the service then
-// answers its own denial on the passkey object, and this test fails on the
-// count of the entries on the account object.
+// writes the one passkey.rotate-refused entry on the old passkey before the
+// passkey service runs. The entry of the service has a "cause" change, and
+// the entry of the handler has none. When the check of the handler is
+// removed, the service writes the entry, and this test fails on that change.
 func TestBreakGlassRotateHandlerRefusesOutsideReach(t *testing.T) {
 	t.Parallel()
 
@@ -191,13 +194,19 @@ func TestBreakGlassRotateHandlerRefusesOutsideReach(t *testing.T) {
 			grantSiteAdminByPrincipalID(t, f, account.ID, "grt-bg-site")
 			client := c.caller(t, f)
 
-			wantOutsideReachRefusal(t, f, client, account, account.Passkeys[0].ID)
+			denied := wantOutsideReachRefusal(t, f, client, account, account.Passkeys[0].ID)
+			for _, ch := range denied.Changes {
+				if ch.Key == "cause" {
+					t.Fatalf("denial entry changes %+v, want the entry of the handler with no cause",
+						denied.Changes)
+				}
+			}
 
-			denied := floorEntries(t, f.store, identity.ActionServerManagePrincipals, audit.OutcomeDenied,
+			onAccount := floorEntries(t, f.store, identity.ActionServerManagePrincipals, audit.OutcomeDenied,
 				principal.Ref(account.ID))
-			if len(denied) != 1 {
-				t.Fatalf("denied entries on the account = %d, want the one entry of the handler",
-					len(denied))
+			if len(onAccount) != 0 {
+				t.Fatalf("denied entries %s on the account = %d, want 0",
+					identity.ActionServerManagePrincipals, len(onAccount))
 			}
 		})
 	}

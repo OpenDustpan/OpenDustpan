@@ -243,6 +243,98 @@ func TestRotateChecksTheDeleteCount(t *testing.T) {
 	}
 }
 
+// rotateTx is a Tx of a person prn-1 who owns the passkey pky-1. The person
+// is a break-glass account unless notBreakGlass is set, and the passkey is
+// suspended when suspendedAtMs is not zero. Each delete removes one row and
+// each insert stores one row, and the Tx counts both.
+type rotateTx struct {
+	*looseTx
+
+	created       *int
+	suspendedAtMs int64
+	notBreakGlass bool
+}
+
+func (t rotateTx) LockPrincipal(context.Context, string) (passkeystore.Principal, error) {
+	return passkeystore.Principal{Kind: string(principal.KindPerson), BreakGlass: !t.notBreakGlass}, nil
+}
+
+func (t rotateTx) PasskeyByID(context.Context, string) (passkeystore.Row, error) {
+	r := row()
+	r.SuspendedAtMs = t.suspendedAtMs
+
+	return r, nil
+}
+
+func (t rotateTx) DeletePasskey(context.Context, string, string) (int64, error) {
+	*t.deleted++
+
+	return 1, nil
+}
+
+func (t rotateTx) CreatePasskey(context.Context, passkeystore.Row) (int64, error) {
+	*t.created++
+
+	return 1, nil
+}
+
+// TestRotatePasskeyChecksItself sends hostile inputs to the rotation helper
+// alone. The Tx accepts each delete and each insert, so only the check of the
+// helper stops the rotation. The first row checks that the fake rotates a
+// good passkey, so that each hostile row fails for its own check only.
+func TestRotatePasskeyChecksItself(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		wantErr       error
+		next          func(k *mfa.Passkey)
+		name          string
+		suspendedAtMs int64
+		wantWrites    int
+		notBreakGlass bool
+	}{
+		{
+			wantErr: nil, next: func(*mfa.Passkey) {}, name: "a good rotation",
+			suspendedAtMs: 0, wantWrites: 1, notBreakGlass: false,
+		},
+		{
+			wantErr: mfa.ErrInvalid, next: func(k *mfa.Passkey) { k.PersonID = "prn-2" },
+			name: "a new passkey of another person", suspendedAtMs: 0, wantWrites: 0, notBreakGlass: false,
+		},
+		{
+			wantErr: mfa.ErrNotFound, next: func(*mfa.Passkey) {}, name: "a person that is not a break-glass account",
+			suspendedAtMs: 0, wantWrites: 0, notBreakGlass: true,
+		},
+		{
+			wantErr: mfa.ErrSuspended, next: func(*mfa.Passkey) {}, name: "a suspended old passkey",
+			suspendedAtMs: 5_000, wantWrites: 0, notBreakGlass: false,
+		},
+	}
+
+	for _, c := range cases {
+		deleted, created := 0, 0
+		tx := rotateTx{
+			looseTx: &looseTx{deleted: &deleted}, created: &created, suspendedAtMs: c.suspendedAtMs,
+			notBreakGlass: c.notBreakGlass,
+		}
+
+		next := firstPasskey()
+		next.ID = "pky-2"
+		next.CredentialID = []byte("credential-2")
+		c.next(&next)
+
+		err := passkeystore.RotatePasskey(t.Context(), tx, "prn-1", "pky-1", next)
+		if !errors.Is(err, c.wantErr) {
+			t.Errorf("%s: err = %v, want %v", c.name, err, c.wantErr)
+		}
+
+		if deleted != c.wantWrites || created != c.wantWrites {
+			t.Errorf("%s: deletes = %d, inserts = %d; want %d and %d", c.name, deleted, created, c.wantWrites,
+				c.wantWrites)
+		}
+	}
+}
+
 // errInsert is the error of a principal insert that fails.
 var errInsert = errors.New("insert failed")
 
@@ -324,6 +416,38 @@ func TestAddBreakGlassPersonChecksItself(t *testing.T) {
 			name:           "an invalid first passkey",
 			person:         func(*principal.Principal) {},
 			first:          func(k *mfa.Passkey) { k.CredentialID = nil },
+			fail:           nil,
+			wantErr:        mfa.ErrInvalid,
+			wantPrincipals: 0,
+		},
+		{
+			name:           "a person that is not a break-glass account",
+			person:         func(p *principal.Principal) { p.BreakGlass = false },
+			first:          func(*mfa.Passkey) {},
+			fail:           nil,
+			wantErr:        mfa.ErrInvalid,
+			wantPrincipals: 0,
+		},
+		{
+			name:           "a service principal",
+			person:         func(p *principal.Principal) { p.Kind = principal.KindService },
+			first:          func(*mfa.Passkey) {},
+			fail:           nil,
+			wantErr:        mfa.ErrInvalid,
+			wantPrincipals: 0,
+		},
+		{
+			name:           "a person of a namespace",
+			person:         func(p *principal.Principal) { p.Namespace = "team-a" },
+			first:          func(*mfa.Passkey) {},
+			fail:           nil,
+			wantErr:        mfa.ErrInvalid,
+			wantPrincipals: 0,
+		},
+		{
+			name:           "a first passkey of another person",
+			person:         func(*principal.Principal) {},
+			first:          func(k *mfa.Passkey) { k.PersonID = "prn-2" },
 			fail:           nil,
 			wantErr:        mfa.ErrInvalid,
 			wantPrincipals: 0,

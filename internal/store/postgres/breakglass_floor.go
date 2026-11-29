@@ -36,12 +36,20 @@ func (s *Store) CountWorkingBreakGlassInNamespace(ctx context.Context, ns namesp
 
 // checkWorkingBreakGlassFloor refuses a change that lowers the working
 // break-glass count and leaves it below the floor.
-func checkWorkingBreakGlassFloor(before, after int64) error {
+func checkWorkingBreakGlassFloor(before, after principal.ScopeCount) error {
 	if err := principal.CheckBreakGlassFloor(before, after); err != nil {
 		return fmt.Errorf("restore leaves too few working break-glass accounts: %w", err)
 	}
 
 	return nil
+}
+
+// readFloorCount reads the working break-glass count of the scope ns through
+// q, the queries of the swap transaction. An empty ns is the installation.
+func readFloorCount(ctx context.Context, q *db.Queries, ns namespace.Name, at time.Time) (principal.ScopeCount, error) {
+	return principal.ReadScopeCount(ctx, func(ctx context.Context) (int64, error) {
+		return countWorkingBreakGlassInNamespace(ctx, q, ns, at)
+	})
 }
 
 // checkBreakGlassPasswords refuses data that holds a break-glass account with
@@ -98,7 +106,7 @@ func countWorkingBreakGlassInNamespace(
 // break-glass person in one side of a swap.
 type breakGlassScopes struct {
 	names  []namespace.Name
-	counts map[namespace.Name]int64
+	counts map[namespace.Name]principal.ScopeCount
 }
 
 // breakGlassScopeCounts counts the working break-glass accounts of every
@@ -113,13 +121,13 @@ func breakGlassScopeCounts(ctx context.Context, q *db.Queries, at time.Time) (br
 
 	out := breakGlassScopes{
 		names:  make([]namespace.Name, 0, len(names)),
-		counts: make(map[namespace.Name]int64, len(names)),
+		counts: make(map[namespace.Name]principal.ScopeCount, len(names)),
 	}
 
 	for _, name := range names {
 		ns := namespace.Name(name)
 
-		n, err := countWorkingBreakGlassInNamespace(ctx, q, ns, at)
+		n, err := readFloorCount(ctx, q, ns, at)
 		if err != nil {
 			return breakGlassScopes{}, err
 		}

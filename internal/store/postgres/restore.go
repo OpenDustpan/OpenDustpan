@@ -256,7 +256,7 @@ func (s *Store) swapInWithBreakGlassFloor(
 
 	q := s.queries.WithTx(tx)
 
-	before, beforeErr := countWorkingBreakGlass(ctx, q, at)
+	before, beforeErr := readFloorCount(ctx, q, "", at)
 	if beforeErr != nil {
 		return beforeErr
 	}
@@ -270,7 +270,7 @@ func (s *Store) swapInWithBreakGlassFloor(
 		return err
 	}
 
-	after, afterErr := countWorkingBreakGlass(ctx, q, at)
+	after, afterErr := readFloorCount(ctx, q, "", at)
 	if afterErr != nil {
 		return afterErr
 	}

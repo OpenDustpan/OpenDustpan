@@ -442,7 +442,7 @@ func (h *Handler) rotateBreakGlass(w http.ResponseWriter, r *http.Request, p ide
 	// Defense in depth: the passkey service runs the same reach check and does
 	// not rely on this one. This check stays so that a new caller of the route
 	// cannot skip the reach check of the account.
-	if h.refuseRotateOutsideReach(ctx, w, r, p, account) {
+	if h.refuseRotateOutsideReach(w, r, p, account, req.OldPasskey) {
 		return
 	}
 
@@ -559,16 +559,19 @@ func (h *Handler) refuseWithoutAction(
 
 // refuseRotateOutsideReach refuses a rotation by a caller that does not hold
 // every action that the grants of the account give: the same check that the
-// disable of a principal runs. It writes the denial entry on the account and
-// the answer, and it returns true when it refused. With no access service it
-// fails closed.
+// disable of a principal runs. It writes the denial entry passkey.rotate-refused
+// on the old passkey oldPasskey, the same entry that the passkey service writes
+// for this refusal, and the answer 403 with local-user.outside-reach. It
+// returns true when it refused. With no access service it fails closed.
 func (h *Handler) refuseRotateOutsideReach(
-	ctx context.Context, w http.ResponseWriter, r *http.Request, p identity.Principal, account principal.Principal,
+	w http.ResponseWriter, r *http.Request, p identity.Principal, account principal.Principal, oldPasskey string,
 ) bool {
+	ctx := r.Context()
+
 	if h.access == nil {
 		err := fmt.Errorf("%w: the server cannot check the rights of the caller", identity.ErrDenied)
 		h.appendServerChangeReason(r, p, serverChange{
-			at: h.now(), action: identity.ActionServerManagePrincipals, object: principal.Ref(account.ID),
+			at: h.now(), action: mfasvc.ActionRotateRefused, object: mfasvc.Object(oldPasskey),
 			outcome: audit.OutcomeDenied,
 		}, refusalReason(err))
 		h.writeError(ctx, w, err)
@@ -578,10 +581,10 @@ func (h *Handler) refuseRotateOutsideReach(
 
 	if reachErr := h.access.CheckPrincipalGrants(ctx, p, account.ID); reachErr != nil {
 		h.appendServerChangeReason(r, p, serverChange{
-			at: h.now(), action: identity.ActionServerManagePrincipals, object: principal.Ref(account.ID),
+			at: h.now(), action: mfasvc.ActionRotateRefused, object: mfasvc.Object(oldPasskey),
 			outcome: audit.OutcomeDenied,
 		}, refusalReason(reachErr))
-		h.writeError(ctx, w, reachErr)
+		h.writeError(ctx, w, errBreakGlassOutsideReach)
 
 		return true
 	}

@@ -65,6 +65,47 @@ func TestRestoreRefusesANamespaceBelowTheFloor(t *testing.T) {
 	}
 }
 
+// TestWorkingBreakGlassCountInNamespace proves that the namespace count of
+// PostgreSQL gives only the working accounts of the given namespace, while
+// another namespace holds more, and that an empty namespace is refused.
+func TestWorkingBreakGlassCountInNamespace(t *testing.T) {
+	t.Parallel()
+
+	s := openAt(t, membershipURL(t), "")
+	ctx := t.Context()
+	at := time.UnixMilli(1_700_000_000_000).UTC()
+
+	var small, large namespace.Namespace
+
+	for name, target := range map[namespace.Name]*namespace.Namespace{"count-small": &small, "count-large": &large} {
+		*target = namespace.Namespace{
+			ID: namespace.NewID(), CreatedAt: at, Name: name, PrimaryInstallation: "eu-west",
+			FailoverVersion: 1, Overrides: namespace.Overrides{Forced: false, Unlocked: false},
+		}
+		if err := s.CreateNamespace(ctx, *target); err != nil {
+			t.Fatalf("create namespace %q: %v", name, err)
+		}
+	}
+
+	seedNamespaceWorkingBreakGlass(t, s, small, "prn-count-small-1")
+	seedNamespaceWorkingBreakGlass(t, s, large, "prn-count-large-1")
+	seedNamespaceWorkingBreakGlass(t, s, large, "prn-count-large-2")
+	seedNamespaceWorkingBreakGlass(t, s, large, "prn-count-large-3")
+
+	now := at.Add(time.Hour)
+
+	for ns, want := range map[namespace.Name]int64{small.Name: 1, large.Name: 3} {
+		got, err := s.CountWorkingBreakGlassInNamespace(ctx, ns, now)
+		if err != nil || got != want {
+			t.Fatalf("working count of %q = %d, %v; want %d", ns, got, err, want)
+		}
+	}
+
+	if _, err := s.CountWorkingBreakGlassInNamespace(ctx, "", now); !errors.Is(err, principal.ErrInvalid) {
+		t.Fatalf("working count of an empty namespace = %v, want %v", err, principal.ErrInvalid)
+	}
+}
+
 // seedNamespaceWorkingBreakGlass stores a working break-glass account of ns:
 // an enabled local person of ns with a passkey and an administrator grant on
 // the object of ns.

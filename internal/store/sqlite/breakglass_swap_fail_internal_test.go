@@ -132,6 +132,10 @@ func runSwapFloorBeforeFault(t *testing.T) {
 	addSwapFailTrigger(t, dest)
 
 	err := dest.ApplyStaging(t.Context())
+	if err == nil {
+		t.Fatalf("apply staging = nil, want %v", principal.ErrNoWorkingBreakGlass)
+	}
+
 	if !errors.Is(err, principal.ErrNoWorkingBreakGlass) {
 		t.Fatalf("apply staging = %v, want %v", err, principal.ErrNoWorkingBreakGlass)
 	}

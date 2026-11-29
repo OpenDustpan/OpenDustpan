@@ -96,11 +96,48 @@ func (s breakGlassSet) requireFloor() error {
 	return nil
 }
 
+// ScopeCounter reads, in the swap transaction of a restore, the count of the
+// working break-glass accounts of one scope on one side of the swap. Each SQL
+// adapter builds it from the queries of that transaction.
+type ScopeCounter func(ctx context.Context) (int64, error)
+
+// ScopeCount is the count of the working break-glass accounts of one scope on
+// one side of a restore swap. Only ReadScopeCount makes a count, so a caller
+// cannot give the floor check a number that no read returned. The zero value
+// is a scope that holds no break-glass account on that side.
+type ScopeCount struct {
+	n int64
+}
+
+// ReadScopeCount reads the count of one scope through c. It returns
+// ErrBreakGlassUnavailable when c is nil, when the read fails or when the
+// read returns a negative count, so that the floor check fails closed.
+func ReadScopeCount(ctx context.Context, c ScopeCounter) (ScopeCount, error) {
+	if c == nil {
+		return ScopeCount{}, fmt.Errorf("read the working break-glass count: no counter: %w", ErrBreakGlassUnavailable)
+	}
+
+	n, err := c(ctx)
+	if err != nil {
+		return ScopeCount{}, fmt.Errorf("read the working break-glass count: %w", err)
+	}
+
+	// Defense in depth: the SQL count never returns a negative number. This
+	// check stays so that a broken counter cannot pass the floor check. It
+	// does not rely on the query.
+	if n < 0 {
+		return ScopeCount{}, fmt.Errorf("read the working break-glass count: count %d is negative: %w",
+			n, ErrBreakGlassUnavailable)
+	}
+
+	return ScopeCount{n: n}, nil
+}
+
 // CheckBreakGlassFloor returns ErrNoWorkingBreakGlass when a restore lowers the
 // count of working break-glass accounts of one scope from before to after
 // below FloorWorkingPaths. It stays exported because the restore of each SQL
-// adapter lives in another package and reads the two counts from the live and
-// the staged data of its own connection; the restore is the only caller.
-func CheckBreakGlassFloor(before, after int64) error {
-	return newBreakGlassSet(before, after).requireFloor()
+// adapter lives in another package. It takes the counts that ReadScopeCount
+// read in the swap transaction, not numbers.
+func CheckBreakGlassFloor(before, after ScopeCount) error {
+	return newBreakGlassSet(before.n, after.n).requireFloor()
 }
