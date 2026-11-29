@@ -52,6 +52,18 @@ The pending sign-in is `mfa.Pending`, kept in `mfa.PendingStore`. This change ad
 
 - `CompletePending(ctx, d, at, c)`: pre: `c` comes from `mfa.NewCompletion`, which returns `mfa.ErrInvalid` for a zero session ID, a zero digest or an entry with no action. Post: as before, with the session, its digest and the entry taken from `c`.
 
+## Files of the change (internal tests and helpers)
+
+Each internal test file below has package name of the package under test. Each sends a hostile value straight to an unexported guard that the public API cannot reach, because the other layer refuses first. A black-box test cannot show that the guard alone stops the value, so no task moves these files.
+
+- internal/store/postgres/totp_accept_internal_test.go and internal/store/sqlite/totp_accept_internal_test.go: the check of the refusal entry at the start of `AcceptStep` (before the first write) and `checkReservation` / `sameReservation`. With a valid call only the first check can refuse the entry, and the public API takes the reservation from the caller, so a changed copy of a stored reservation needs the helper that seeds the stored row.
+- internal/store/postgres/totp_enroll_internal_test.go and internal/store/sqlite/totp_enroll_internal_test.go: `insertTOTPFactor` alone and `enrollTOTP` with `errFactorIDTaken`. `EnrollTOTP` checks the ID first, so the public call cannot reach the insert with an ID that another writer added.
+- internal/store/postgres/totp_queries_internal_test.go and internal/store/sqlite/totp_queries_internal_test.go: the guards in the SQL of the TOTP queries. The test puts a hostile stored row in place and runs the generated query on it, as if the Go checks failed; the port never sends such a row.
+- internal/store/sqlite/mfa_pending_internal_test.go: `validStoredPending`, the read-path check of a stored pending sign-in, as if the CHECK clause of the table had failed. The table refuses a negative count, so no raw row reaches it through the store.
+- pkg/backup/portable_mfa_internal_test.go: `checkMFAFactorValue` and its helpers, with hostile values straight to the check of the table of TOTP factors, as if the schema did not refuse them; and a pin of the unexported failure limit to the step-up limit.
+
+Other files of the change, with no new behavior: pkg/mfa/mfatest/check.go (NEW: `CheckCase` runs one suite case against a store, so that a test proves that a case fails against a broken store), pkg/mfa/mfatest/passkeys.go (helper signatures only), pkg/mfa/mfatest/fake_test.go, pkg/mfa/mfatest/suite_test.go, internal/stepup/stepuptest/fake_test.go (the fake stores of the new suites), internal/store/sqlite/backup_mfa_refusal_test.go (the SQLite test of a refused restore of a hostile factor row), pkg/store/storetest/devdata.go and devdata_rows.go (the TOTP dev strip case, and the split of an existing function for the length limit of the linter, a refactor of existing rows), and the sqlc output in internal/store/sqlite/internal/db and internal/store/postgres/internal/db (generated, task 4.2).
+
 ## Failure modes
 
 | Step | Failure | Retry | State after |
@@ -60,4 +72,4 @@ The pending sign-in is `mfa.Pending`, kept in `mfa.PendingStore`. This change ad
 | Sign in with a factor | 5 failed checks across pending sign-ins | Wait for `stepup.TOTPLockDuration`. | The sign-in of the factor is locked; the step-up is not. |
 | Restore | Older backup | None. | Locks and used codes stay. |
 
-**Touches added for the restore and the boundary check.** pkg/store/storetest/restore_mfa_refusal_cases.go (NEW) and pkg/store/storetest/restore_worker_cases.go hold the shared restore case of a TOTP factor with a last step above the cap (task 3.6). `Pending.Validate` in NEW file pkg/mfa/pending.go is the boundary check of a pending sign-in, with its hostile test in pkg/mfa/pending_test.go (task 1.2). `pkg/backup/portable_mfa.go` (NEW) holds the portable check of the factor row, and the restore-level table test of its refusals is task 3.6b. The audit question of `ErrDisabled` is not part of this change.
+**Touches added for the restore and the boundary check.** pkg/store/storetest/restore_mfa_refusal_cases.go (NEW) and pkg/store/storetest/restore_worker_cases.go hold the shared restore case of a TOTP factor with a last step above the cap (task 3.6). `Pending.Validate` in NEW file pkg/mfa/pending.go is the boundary check of a pending sign-in, with its hostile test in pkg/mfa/pending_test.go (task 1.2). `pkg/backup/portable_mfa.go` (NEW) holds the portable check of the factor row, and the restore-level table test of its refusals is task 3.6b. The audit question of `ErrDisabled` is not part of this change. Open item: `AcceptStep` returns `ErrDisabled` with no audit entry. This waits for the owner's decision and the current behavior is kept in this change.
