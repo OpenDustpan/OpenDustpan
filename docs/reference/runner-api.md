@@ -244,8 +244,13 @@ checks the proof of the session, it writes an audit entry with the action
 `runner.step.end-refused` in the namespace of the pool. The entry names the
 reason (`conflict`, `claim-lost`, `canceled` or `invalid`), the claim, the job
 and the step, and never holds the exit code. A session whose claim is no
-longer live gets `claim-lost` before the server checks the proof, and that
-refusal has no such entry. A
+longer live gets `claim-lost` before the server checks the proof. That refusal
+also writes an entry with the action `runner.step.end-refused` and the reason
+`claim-lost`, in the installation scope. No proof authenticated the request, so
+the entry is marked as not verified. It holds the session ID only as a hash of
+16 hex digits, and no runner, claim, job or token text. The server limits these
+entries for each client address in one window, and writes one count entry for
+the rest. The refusal stands when the limit or a failed write stops an entry. A
 finish ends the phase once. A second finish gets `claim-lost`, because the
 phase has no live claim.
 

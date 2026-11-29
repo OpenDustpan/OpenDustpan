@@ -739,6 +739,27 @@ func TestStepEndRefusalsAreAudited(t *testing.T) {
 			checkEndRefusal(t, s, log, "claim-lost")
 		})
 
+		runInvalidEndRefusals(t, b, end)
+
+		// The session layer refuses this report before the proof check. The
+		// entry is unverified, in the installation scope.
+		t.Run(b.name+"/lost claim before the proof", func(t *testing.T) {
+			t.Parallel()
+
+			s, log := newAuditedSessionEnv(t, b, nil)
+			l := s.launch()
+
+			s.takeOver()
+			l.expect(t, "end after the takeover", end(l, 0), http.StatusConflict, protocol.ErrorClaimLost)
+
+			entries := log.endRefusals()
+			if len(entries) != 1 {
+				t.Fatalf("end refusal entries = %+v, want 1", entries)
+			}
+
+			checkUnverifiedEndRefusal(t, s, l, &entries[0])
+		})
+
 		// A failure of the server is not a refusal of the report, so it gets
 		// no denial entry.
 		t.Run(b.name+"/failure of the server", func(t *testing.T) {
@@ -753,6 +774,64 @@ func TestStepEndRefusalsAreAudited(t *testing.T) {
 
 			if entries := log.endRefusals(); len(entries) != 0 {
 				t.Fatalf("end refusal entries = %+v, want none", entries)
+			}
+		})
+	}
+}
+
+// runInvalidEndRefusals runs the cases of TestStepEndRefusalsAreAudited that
+// the handler refuses after the proof check and before it reads the phase or
+// the step. Each case answers 400 invalid and writes one entry. With the call
+// of recordUnphasedEndRefusal or recordEndRefusal removed, the case finds no
+// entry.
+func runInvalidEndRefusals(t *testing.T, b backend, end func(l *launcher, code int) lcall) {
+	t.Helper()
+
+	invalid := []struct {
+		name string
+		call func(l *launcher) lcall
+		step string
+	}{
+		{
+			name: "body with an unknown field",
+			call: func(l *launcher) lcall {
+				return l.post(stepPath(protocol.PathSessionStepEnd, "init"), map[string]any{"unknown": 1})
+			},
+			step: "init",
+		},
+		{
+			name: "exit code out of range",
+			call: func(l *launcher) lcall { return end(l, job.MaxExitCode+1) },
+			step: "init",
+		},
+		{
+			name: "step name not valid",
+			call: func(l *launcher) lcall {
+				return l.post(stepPath(protocol.PathSessionStepEnd, "Not_Valid"), protocol.StepEnd{
+					ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
+				})
+			},
+			step: "(invalid)",
+		},
+	}
+
+	for _, tc := range invalid {
+		t.Run(b.name+"/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			s, log := newAuditedSessionEnv(t, b, nil)
+			l := s.launch()
+
+			l.expect(t, tc.name, tc.call(l), http.StatusBadRequest, protocol.ErrorInvalid)
+
+			if got := s.jobs.called(); len(got) != 0 {
+				t.Fatalf("recorder calls = %v, want none", got)
+			}
+
+			checkEndRefusalOf(t, s, log, "invalid", tc.step)
+
+			if e := log.endRefusals()[0]; strings.Contains(e.Reason, "Not_Valid") {
+				t.Fatalf("entry = %+v, want no unchecked step name", e)
 			}
 		})
 	}
@@ -785,6 +864,13 @@ func (o nextClaimOperations) Get(ctx context.Context, id durable.ID) (durable.Op
 func checkEndRefusal(t *testing.T, s *sessionEnv, log *testAudit, reason string) {
 	t.Helper()
 
+	checkEndRefusalOf(t, s, log, reason, "init")
+}
+
+// checkEndRefusalOf is checkEndRefusal for the step label step.
+func checkEndRefusalOf(t *testing.T, s *sessionEnv, log *testAudit, reason, step string) {
+	t.Helper()
+
 	entries := log.endRefusals()
 	if len(entries) != 1 {
 		t.Fatalf("end refusal entries = %+v, want 1", entries)
@@ -794,7 +880,7 @@ func checkEndRefusal(t *testing.T, s *sessionEnv, log *testAudit, reason string)
 	if e.Outcome != audit.OutcomeDenied || e.Subject != s.runner.id || e.JobID == "" ||
 		!strings.Contains(e.Reason, "reason "+reason+";") ||
 		!strings.Contains(e.Reason, "claim "+s.work.Operation+" ") ||
-		!strings.Contains(e.Reason, "step init") {
+		!strings.Contains(e.Reason, "step "+step) {
 		t.Fatalf("entry = %+v, want a denial of the runner with the reason %s, the claim, the job and the step",
 			e, reason)
 	}

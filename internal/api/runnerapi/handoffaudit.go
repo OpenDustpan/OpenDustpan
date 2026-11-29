@@ -201,6 +201,81 @@ func (h *Handler) recordHandoffClaimRefusal(ctx context.Context, r *http.Request
 	}
 }
 
+// endRefusalKeyKind starts the Kind of the limiter key of an unverified exit
+// report refusal.
+const endRefusalKeyKind = "runner:step-end:"
+
+// recordUnverifiedEndRefusal writes the entry of an exit report that the
+// session layer refused before the proof check, because the claim of the
+// session is not live. No proof authenticated the request, so the entry holds
+// the session ID only as a short hash, an unverified mark, no runner, no
+// claim, no job and no token text, and lands in the installation scope. It
+// returns nothing: the refusal stays when the limiter denies the entry or the
+// append fails (fail closed), and a failure is logged and counted.
+func (h *Handler) recordUnverifiedEndRefusal(ctx context.Context, r *http.Request, sessionID string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), handoffAuditTimeout)
+	defer cancel()
+
+	// Any caller can send an unknown or lost session ID, so the entries need a
+	// bound. The key holds the client address, the action, the reason and the
+	// scope.
+	key := denylimit.Key{
+		Principal: refusal.Clean(clientip.String(r), maxSessionID),
+		Action:    string(actionStepEndRefused),
+		Kind:      endRefusalKeyKind + endRefusedClaimLost,
+		Scope:     handoffScope(""),
+	}
+
+	decision := h.limiter.Allow(key)
+
+	defer h.flushHandoffPending(ctx, r, decision.Flush)
+
+	if !decision.Write {
+		if h.onHandoffSuppressed != nil {
+			h.onHandoffSuppressed()
+		}
+
+		return
+	}
+
+	if decision.Overflow {
+		if appendErr := h.appendServerEntry(ctx, handoffOverflowEntry(h.now(), decision.Suppressed)); appendErr != nil {
+			h.limiter.Release(key, decision)
+			h.handoffAppendFailed(ctx, appendErr)
+		}
+
+		return
+	}
+
+	e := h.unverifiedEndRefusalEntry(r, sessionID, decision.Suppressed)
+	if appendErr := h.appendServerEntry(ctx, e); appendErr != nil {
+		h.limiter.Release(key, decision)
+		h.handoffAppendFailed(ctx, appendErr)
+	}
+}
+
+// unverifiedEndRefusalEntry returns the entry of an exit report refused for a
+// lost claim before the proof check.
+func (h *Handler) unverifiedEndRefusalEntry(r *http.Request, sessionID string, suppressed int) audit.Entry {
+	e := h.entry(r, audit.ServerScope, unverifiedSubject, runner.AuditRules()[runner.EventHandoffRefused], h.now())
+	e.Action = string(actionStepEndRefused)
+	e.Object = audit.ServerScope.String()
+	e.Outcome = audit.OutcomeDenied
+	e.Reason = endRefusedClaimLost
+	e.Changes = []audit.Change{
+		{Key: changeReason, Old: nil, New: endRefusedClaimLost, Layer: "", TakesEffect: ""},
+		{Key: "session", Old: nil, New: sha256Hex(sessionID)[:sessionLogHash], Layer: "", TakesEffect: ""},
+		{Key: "sessionVerified", Old: nil, New: "false", Layer: "", TakesEffect: ""},
+	}
+
+	if suppressed > 0 {
+		e.Changes = append(e.Changes,
+			audit.Change{Key: "suppressed", Old: nil, New: strconv.Itoa(suppressed), Layer: "", TakesEffect: ""})
+	}
+
+	return e
+}
+
 // appendHandoffRefusal appends the entry of ref in the namespace ns, or in the
 // installation scope when ns is empty or does not exist.
 func (h *Handler) appendHandoffRefusal(

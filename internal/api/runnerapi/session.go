@@ -144,9 +144,7 @@ func (h *Handler) checkSession(r *http.Request, rt Route, c *call) error {
 	}
 
 	if err != nil {
-		if rt.Path == protocol.PathSessionCredentials {
-			h.logCredentialsSessionRefusal(r.Context(), proof.Subject, err)
-		}
+		h.recordSessionRefusal(r, rt, proof.Subject, err)
 
 		return fmt.Errorf("select job session: %w", err)
 	}
@@ -169,6 +167,22 @@ func (h *Handler) checkSession(r *http.Request, rt Route, c *call) error {
 	c.session, c.proof, c.contentSHA256 = sess, proof, sum
 
 	return nil
+}
+
+// recordSessionRefusal records a refusal of the session layer before the proof
+// check. No proof authenticated the request, so a credentials request writes a
+// log record, and an exit report writes an unverified entry that the denial
+// limiter bounds. The refusal stands in each case.
+func (h *Handler) recordSessionRefusal(r *http.Request, rt Route, sessionID string, err error) {
+	if rt.Path == protocol.PathSessionCredentials {
+		h.logCredentialsSessionRefusal(r.Context(), sessionID, err)
+
+		return
+	}
+
+	if rt.Path == protocol.PathSessionStepEnd && errors.Is(err, runner.ErrClaimLost) {
+		h.recordUnverifiedEndRefusal(r.Context(), r, sessionID)
+	}
 }
 
 // signedHash checks the release and returns the hash that the proof of a
@@ -509,13 +523,18 @@ func (h *Handler) stepEnd(w http.ResponseWriter, r *http.Request, c *call) {
 	req := protocol.StepEnd{
 		ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
 	}
+	// The proof of the session verified before this handler runs, so each
+	// refusal below gets an audit entry. A body or a field that is not valid is
+	// refused before the phase is read.
 	if err := decodeBody(c.body, &req); err != nil {
+		h.recordUnphasedEndRefusal(r, c, endRefusedInvalid)
 		h.writeError(ctx, w, err)
 
 		return
 	}
 
 	if err := checkStepEnd(&req); err != nil {
+		h.recordUnphasedEndRefusal(r, c, endRefusedInvalid)
 		h.writeError(ctx, w, err)
 
 		return
@@ -523,10 +542,10 @@ func (h *Handler) stepEnd(w http.ResponseWriter, r *http.Request, c *call) {
 
 	sp, err := h.jobPhaseOf(r, c)
 	if err != nil {
-		// The proof of the session verified, so a report under a claim that is
-		// no longer the running claim is a refusal with an audit entry.
+		// A report under a claim that is no longer the running claim is a
+		// refusal. Another error is a failure of the server and gets no entry.
 		if errors.Is(err, runner.ErrClaimLost) {
-			h.recordLostEndRefusal(r, c)
+			h.recordUnphasedEndRefusal(r, c, endRefusedClaimLost)
 		}
 
 		h.writeError(ctx, w, err)
@@ -536,6 +555,9 @@ func (h *Handler) stepEnd(w http.ResponseWriter, r *http.Request, c *call) {
 
 	name, err := stepOf(r)
 	if err != nil {
+		h.recordEndRefusal(r, c, endRefusal{
+			job: string(sp.claim.Job), namespace: sp.pool.Namespace, step: invalidStepLabel, why: endRefusedInvalid,
+		})
 		h.writeError(ctx, w, err)
 
 		return
@@ -630,13 +652,20 @@ type endRefusal struct {
 	why       string
 }
 
-// recordLostEndRefusal writes the audit entry of an exit report that phaseOf
-// refused because the claim of the session is not the running claim, for
-// example after another runner took the phase. The phase is not known then,
-// so the entry takes the namespace from the runner and the job from the
-// stored record of the claim of the session. A value that the server cannot
-// read stands as a fixed placeholder, and the entry is still written.
-func (h *Handler) recordLostEndRefusal(r *http.Request, c *call) {
+// invalidStepLabel stands in the audit entry in place of a step name that is
+// not valid, so that an unchecked name never reaches the entry.
+const invalidStepLabel = "(invalid)"
+
+// recordUnphasedEndRefusal writes the audit entry of an exit report that the
+// server refused after the proof check and before it knows the phase: a body
+// or a field that is not valid, or a claim of the session that is not the
+// running claim, for example after another runner took the phase. The entry
+// takes the namespace from the runner and the job from the stored record of
+// the claim of the session. A job or a step that the server
+// cannot read stands as a fixed placeholder. A runner that the server cannot
+// read leaves the namespace empty, so the entry lands in the installation
+// scope. The entry is written in each case.
+func (h *Handler) recordUnphasedEndRefusal(r *http.Request, c *call, why string) {
 	ctx := r.Context()
 	sess := &c.session
 
@@ -662,10 +691,10 @@ func (h *Handler) recordLostEndRefusal(r *http.Request, c *call) {
 
 	step, err := stepOf(r)
 	if err != nil {
-		step = "(invalid)"
+		step = invalidStepLabel
 	}
 
-	h.recordEndRefusal(r, c, endRefusal{job: jobID, namespace: ns, step: step, why: endRefusedClaimLost})
+	h.recordEndRefusal(r, c, endRefusal{job: jobID, namespace: ns, step: step, why: why})
 }
 
 // checkStepEnd checks the fields of the end of a step that the server does not
