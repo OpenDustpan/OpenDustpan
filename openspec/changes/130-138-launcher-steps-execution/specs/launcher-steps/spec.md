@@ -42,7 +42,7 @@ When a step ends, the launcher SHALL report one exit code with ReportExit under 
 
 #### Scenario: ReportExit wrong claim denied
 - **WHEN** an exit report carries a handoff token from another claim
-- **THEN** the server denies the report with code `runner.retired`.
+- **THEN** the server denies the report with code `claim-lost` and status 409.
 
 #### Scenario: ReportExit signal kill mapped
 - **WHEN** a step process ends by signal termination
@@ -70,7 +70,7 @@ When the server gets a stream chunk or an exit report, the server SHALL check th
 
 #### Scenario: deny stream on lost claim
 - **WHEN** a stream chunk carries a handoff token with no claim
-- **THEN** the server denies the chunk with code `runner.retired` and stops the session.
+- **THEN** the server denies the chunk with code `claim-lost` and status 409 and stops the session.
 
 #### Scenario: audit denial
 - **WHEN** the server denies a stream chunk or an exit report
