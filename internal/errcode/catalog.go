@@ -115,6 +115,7 @@ func areas() []func() []Spec {
 		runSpecs,
 		selfServiceSpecs,
 		runnerSpecs,
+		launcherSpecs,
 		schemaSpecs,
 		secretSpecs,
 		serverSpecs,

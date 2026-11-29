@@ -84,6 +84,12 @@ type fakeServer struct {
 	// without the lock, so that a renewal is answered while it waits. A
 	// non-nil answer replaces the default answer.
 	begin func(name string) *session.Response
+	// beginErr replaces the begin answer when not nil.
+	beginErr *session.Response
+	// endErr replaces the end answer when not nil.
+	endErr *session.Response
+	// logErr answers a log chunk seq with the response once.
+	logErr map[int]*session.Response
 	// finishAnswer replaces the answer to the finish when it is not nil.
 	finishAnswer *session.Response
 	renewals     int
@@ -102,8 +108,9 @@ func newFake(steps ...protocol.Step) *fakeServer {
 			ServerURL: server, Source: nil, Steps: steps, Plan: nil, GitCredentials: "none", GitHelper: "",
 			Profile: "",
 		},
-		openAnswer: nil, renew: nil, begin: nil, finishAnswer: nil, renewals: 0, begun: nil,
-		logs: map[string][][]byte{}, ends: map[string]protocol.StepEnd{}, finish: nil, finishes: 0,
+		openAnswer: nil, renew: nil, begin: nil, beginErr: nil, endErr: nil, logErr: map[int]*session.Response{},
+		finishAnswer: nil, renewals: 0, begun: nil,
+		logs:         map[string][][]byte{}, ends: map[string]protocol.StepEnd{}, finish: nil, finishes: 0,
 	}
 }
 
@@ -223,8 +230,14 @@ func (f *fakeServer) step(req *session.Request) (*session.Response, error) {
 
 	switch {
 	case action == "begin":
+		if f.beginErr != nil {
+			return f.beginErr, nil
+		}
 		f.begun = append(f.begun, name)
 	case action == "end":
+		if f.endErr != nil {
+			return f.endErr, nil
+		}
 		var end protocol.StepEnd
 		if !decode(req.Body, &end) {
 			return refusal(400, protocol.ErrorInvalid), nil
@@ -233,7 +246,14 @@ func (f *fakeServer) step(req *session.Request) (*session.Response, error) {
 		f.ends[name] = end
 	case strings.HasPrefix(action, "logs/"):
 		seq, ok := chunkNumber(action)
-		if !ok || seq != len(f.logs[name]) {
+		if !ok {
+			return refusal(400, protocol.ErrorInvalid), nil
+		}
+		if resp, ok := f.logErr[seq]; ok {
+			delete(f.logErr, seq)
+			return resp, nil
+		}
+		if seq != len(f.logs[name]) {
 			return refusal(400, protocol.ErrorInvalid), nil
 		}
 

@@ -1,14 +1,34 @@
 package run_test
 
 import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/launcher"
+	"opendustpan.org/opendustpan/pkg/launcher/run"
 	"opendustpan.org/opendustpan/pkg/launcher/session"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
+
+type claimStepAuditEntry struct {
+	claim string
+	step  string
+	reason string
+}
+
+type claimStepAudit struct {
+	entries []claimStepAuditEntry
+}
+
+func (a *claimStepAudit) RecordStepRefusal(_ context.Context, claim, step, reason string) error {
+	a.entries = append(a.entries, claimStepAuditEntry{claim: claim, step: step, reason: reason})
+	return nil
+}
 
 func TestRunsTheStepsAndFinishes(t *testing.T) {
 	t.Parallel()
@@ -176,6 +196,210 @@ func TestALostClaimKillsTheStep(t *testing.T) {
 
 	if f.finishes != 0 || len(f.ends) != 0 {
 		t.Fatalf("finishes = %d, ends = %v; want no report after a lost claim", f.finishes, f.ends)
+	}
+}
+
+func TestLauncherRefusesShellArgs(t *testing.T) {
+	t.Parallel()
+
+	marker := filepath.Join(t.TempDir(), "started")
+	bigArg := strings.Repeat("a", 131072+1)
+	tooMany := make([]string, 256+1)
+	for i := range tooMany {
+		tooMany[i] = "a"
+	}
+
+	cases := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"empty list", nil, "no program"},
+		{"too many args", tooMany, "above 256"},
+		{"too many bytes", []string{bigArg}, "more than 131072 bytes"},
+		{"nul byte", []string{"touch", "a\x00b"}, "NUL byte"},
+		{"relative program", []string{"./touch", marker}, "not a bare name or an absolute path"},
+		{"unclean absolute program", []string{"/usr/../usr/bin/touch", marker}, "not a clean absolute path"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFake(step("bad", tc.args...))
+			wantExit(t, config(t, f), launcher.ExitOK)
+
+			if f.finish == nil || f.finish.Succeeded {
+				t.Fatalf("finish = %+v, want a failed phase", f.finish)
+			}
+
+			if !strings.Contains(f.finish.Message, run.StepInvalidCode) || !strings.Contains(f.finish.Message, tc.want) {
+				t.Fatalf("finish = %+v, want code %q and %q", f.finish, run.StepInvalidCode, tc.want)
+			}
+
+			if _, err := os.Stat(marker); err == nil {
+				t.Fatal("the program of a refused step started")
+			}
+		})
+	}
+}
+
+func TestLauncherReportExitAfterRestart(t *testing.T) {
+	t.Parallel()
+
+	t.Run("duplicate report refused", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFake(step("ok", "true"))
+		f.endErr = refusal(409, protocol.ErrorConflict)
+		wantExit(t, config(t, f), launcher.ExitOK)
+		if f.finishes != 1 {
+			t.Fatalf("finishes = %d, want 1", f.finishes)
+		}
+	})
+
+	t.Run("wrong claim denied", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFake(step("ok", "true"))
+		f.endErr = refusal(409, protocol.ErrorClaimLost)
+		wantExit(t, config(t, f), launcher.ExitClaimLost)
+	})
+
+	t.Run("signal kill mapped", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFake(step("sig", "sh", "-c", "kill -TERM $$"))
+		wantExit(t, config(t, f), launcher.ExitOK)
+		if end := f.ends["sig"]; end.ExitCode != 143 {
+			t.Fatalf("end = %+v, want exit code 143", end)
+		}
+	})
+
+	t.Run("stream resume from next sequence", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFake(step("log", "echo", "hello"))
+		f.logErr[0] = refusal(503, protocol.ErrorUnavailable)
+		cfg := config(t, f)
+		cfg.Retry = time.Millisecond
+		wantExit(t, cfg, launcher.ExitOK)
+		if got := f.log("log"); got != "hello\n" {
+			t.Fatalf("log = %q", got)
+		}
+		if len(f.logs["log"]) < 1 {
+			t.Fatalf("chunks = %v", f.logs["log"])
+		}
+	})
+
+	t.Run("restart reports stored exit once", func(t *testing.T) {
+		t.Parallel()
+
+		stateDir := t.TempDir()
+		state := run.NewStepState(stateDir)
+		step := step("ok", "true")
+		if err := state.Save(run.StepState{
+			Name: "ok", State: run.StepDone, ExitCode: 0,
+			StartedAt: time.Now().UTC(), FinishedAt: time.Now().UTC(),
+			LogChunks: 0, LogSHA256: "", NextLogSeq: 0,
+		}); err != nil {
+			t.Fatalf("save: %v", err)
+		}
+
+		f := newFake(step)
+		cfg := config(t, f)
+		cfg.StepState = state
+		wantExit(t, cfg, launcher.ExitOK)
+		if len(f.begun) != 0 {
+			t.Fatalf("begun = %v, want no second start", f.begun)
+		}
+		if end, ok := f.ends["ok"]; !ok || end.ExitCode != 0 {
+			t.Fatalf("ends = %+v, want stored exit once", f.ends)
+		}
+		if f.finishes != 1 {
+			t.Fatalf("finishes = %d, want 1", f.finishes)
+		}
+	})
+}
+
+func TestLauncherDeniesTokenFromOtherClaim(t *testing.T) {
+	t.Parallel()
+
+	wantClaimLost := func(t *testing.T, err error) {
+		t.Helper()
+
+		var se *session.Error
+		if !errors.As(err, &se) {
+			t.Fatalf("error = %v, want session.Error", err)
+		}
+		if se.Status != 409 || se.Body.Code != protocol.ErrorClaimLost {
+			t.Fatalf("error = %+v, want status 409 code %q", se, protocol.ErrorClaimLost)
+		}
+	}
+
+	t.Run("open", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFake(step("ok", "true"))
+		f.openAnswer = refusal(409, protocol.ErrorClaimLost)
+		_, err := session.Open(t.Context(), &session.Client{Server: "https://dustpan.example.com", Transport: f, Release: "0.0.1", Now: nil}, "handoff-token")
+		wantClaimLost(t, err)
+		wantExit(t, config(t, f), launcher.ExitClaimLost)
+	})
+
+	t.Run("stream", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFake(step("log", "echo", "hello"))
+		f.logErr[0] = refusal(409, protocol.ErrorClaimLost)
+		c := &session.Client{Server: "https://dustpan.example.com", Transport: f, Release: "0.0.1", Now: nil}
+		sess, err := session.Open(t.Context(), c, "handoff-token")
+		if err != nil {
+			t.Fatalf("open: %v", err)
+		}
+		err = sess.PutLog(t.Context(), "log", 0, []byte("x"))
+		wantClaimLost(t, err)
+	})
+
+	t.Run("exit", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFake(step("ok", "true"))
+		f.endErr = refusal(409, protocol.ErrorClaimLost)
+		c := &session.Client{Server: "https://dustpan.example.com", Transport: f, Release: "0.0.1", Now: nil}
+		sess, err := session.Open(t.Context(), c, "handoff-token")
+		if err != nil {
+			t.Fatalf("open: %v", err)
+		}
+		err = sess.EndStep(t.Context(), "ok", protocol.StepEnd{ExitCode: 0, StartedAt: time.Now().UTC(), FinishedAt: time.Now().UTC(), LogChunks: 0, LogSHA256: ""})
+		wantClaimLost(t, err)
+	})
+}
+
+func TestLauncherFailsClosedOnBadProgram(t *testing.T) {
+	t.Parallel()
+
+	marker := filepath.Join(t.TempDir(), "started")
+	f := newFake(step("bad", "../touch", marker))
+	var audit claimStepAudit
+	cfg := config(t, f)
+	cfg.Audit = &audit
+	wantExit(t, cfg, launcher.ExitOK)
+	if f.finish == nil || f.finish.Succeeded {
+		t.Fatalf("finish = %+v, want refusal", f.finish)
+	}
+	if !strings.Contains(f.finish.Message, run.StepInvalidCode) {
+		t.Fatalf("finish = %+v, want %q", f.finish, run.StepInvalidCode)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("refused step started")
+	}
+	if len(audit.entries) == 0 {
+		t.Fatal("want audit entry with claim and step")
+	}
+	e := audit.entries[0]
+	if e.claim == "" || e.step != "bad" {
+		t.Fatalf("audit entry = %+v, want claim and step=bad", e)
 	}
 }
 

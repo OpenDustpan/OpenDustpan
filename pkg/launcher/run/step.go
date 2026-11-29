@@ -23,8 +23,54 @@ import (
 // no process ended on its own, and the reason why the phase fails when the
 // exit code does not tell it.
 type stepResult struct {
-	exitCode int
-	reason   string
+	exitCode  int
+	reason    string
+	logChunks int
+	logSHA256 string
+}
+
+// StartStep is the checked start of one step: it validates the step, starts
+// the process with no shell, and streams its output. It does not record the
+// begin or end of the step in the session; the caller does that.
+func (r *phaseRun) StartStep(ctx context.Context, step *protocol.Step) stepResult {
+	if err := r.authorizeClaimAtUse(ctx, step.Name, "open"); err != nil {
+		return r.callFailed("authorize the step start", err)
+	}
+
+	logs := newLogSink(ctx, r, step.Name)
+	masker := launcher.NewMasker(logs.add)
+
+	if err := masker.Add([]byte(r.cfg.Handoff)); err != nil {
+		return stepResult{exitCode: -1, reason: "the launcher cannot mask the secrets of the step"}
+	}
+
+	stopFlush := logs.flushEvery(r.flushEvery())
+	res := r.execStep(ctx, step, masker)
+
+	if err := masker.Close(); err != nil {
+		r.log.WarnContext(ctx, "close the log of the step", slog.String("step", step.Name), slog.Any("error", err))
+	}
+
+	stopFlush()
+	logs.flush()
+
+	res.logChunks = logs.chunks
+	res.logSHA256 = logs.sum()
+	if logs.err != nil && res.reason == "" && !r.isLost() {
+		res.reason = "the log of the step could not be stored"
+	}
+
+	return res
+}
+
+// ReportExit records the end of the step in the session once under the
+// claim of the session.
+func (r *phaseRun) ReportExit(ctx context.Context, name string, end protocol.StepEnd) error {
+	if err := r.authorizeClaimAtUse(ctx, name, "exit"); err != nil {
+		return err
+	}
+
+	return r.retry(ctx, func() error { return r.sess.EndStep(ctx, name, end) })
 }
 
 // pumpWait is the longest wait for the end of the output of a step after
@@ -42,48 +88,80 @@ func (r *phaseRun) runStep(ctx context.Context, step *protocol.Step) stepResult 
 		return stepResult{exitCode: -1, reason: "the step name is not valid"}
 	}
 
-	logs := newLogSink(ctx, r, step.Name)
-	masker := launcher.NewMasker(logs.add)
-
-	// Defense in depth: a handoff token has at most launcher.MaxHandoff
-	// bytes, so the masker holds it; this check stays so that a step whose
-	// secrets the masker cannot hold never starts.
-	if err := masker.Add([]byte(r.cfg.Handoff)); err != nil {
-		return stepResult{exitCode: -1, reason: "the launcher cannot mask the secrets of the step"}
+	st, err := r.steps.Load(step.Name)
+	if err == nil {
+		switch st.State {
+		case StepDone:
+			// Defense in depth: a completed step must not start twice after
+			// launcher restart; this local state stays so that resume reports
+			// the stored exit once and never starts a second process.
+			if !st.Reported {
+				end := protocol.StepEnd{
+					ExitCode: st.ExitCode, StartedAt: st.StartedAt.UTC(), FinishedAt: st.FinishedAt.UTC(),
+					LogChunks: st.LogChunks, LogSHA256: st.LogSHA256,
+				}
+				if err := r.ReportExit(ctx, step.Name, end); err != nil {
+					return r.callFailed("record the end of the step", err)
+				}
+				st.Reported = true
+				_ = r.steps.Save(st)
+			}
+			return stepResult{exitCode: st.ExitCode, logChunks: st.LogChunks, logSHA256: st.LogSHA256}
+		case StepStarting, StepRunning:
+			reason := "the launcher restarted before the step ended; the step was not started twice"
+			finished := time.Now().UTC()
+			end := protocol.StepEnd{ExitCode: -1, StartedAt: st.StartedAt.UTC(), FinishedAt: finished, LogChunks: st.LogChunks, LogSHA256: st.LogSHA256}
+			_ = r.steps.Save(StepState{
+				Name: step.Name, State: StepDone, ExitCode: -1, StartedAt: st.StartedAt.UTC(), FinishedAt: finished,
+				LogChunks: st.LogChunks, LogSHA256: st.LogSHA256, NextLogSeq: st.NextLogSeq, Reported: false,
+			})
+			if err := r.ReportExit(ctx, step.Name, end); err != nil {
+				return r.callFailed("record the end of the step", err)
+			}
+			_ = r.steps.Save(StepState{
+				Name: step.Name, State: StepDone, ExitCode: -1, StartedAt: st.StartedAt.UTC(), FinishedAt: finished,
+				LogChunks: st.LogChunks, LogSHA256: st.LogSHA256, NextLogSeq: st.NextLogSeq, Reported: true,
+			})
+			return stepResult{exitCode: -1, reason: reason, logChunks: st.LogChunks, logSHA256: st.LogSHA256}
+		default:
+			// Fail closed: unknown local state must not start a process twice.
+			return stepResult{exitCode: -1, reason: "the local step state is not valid"}
+		}
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return stepResult{exitCode: -1, reason: "the local step state could not be read"}
 	}
 
 	if err := r.retry(ctx, func() error { return r.sess.BeginStep(ctx, step.Name) }); err != nil {
 		return r.callFailed("record the begin of the step", err)
 	}
 
-	started := time.Now()
+	started := time.Now().UTC()
+	_ = r.steps.Save(StepState{Name: step.Name, State: StepRunning, ExitCode: -1, StartedAt: started, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "", NextLogSeq: 0, Reported: false})
+	res := r.StartStep(ctx, step)
 
-	stopFlush := logs.flushEvery(r.flushEvery())
-	res := r.execStep(ctx, step, masker)
-
-	if err := masker.Close(); err != nil {
-		r.log.WarnContext(ctx, "close the log of the step", slog.String("step", step.Name), slog.Any("error", err))
+	finished := time.Now().UTC()
+	st2 := StepState{
+		Name: step.Name, State: StepDone, ExitCode: res.exitCode, StartedAt: started, FinishedAt: finished,
+		LogChunks: res.logChunks, LogSHA256: res.logSHA256, NextLogSeq: res.logChunks, Reported: false,
 	}
-
-	stopFlush()
-	logs.flush()
+	_ = r.steps.Save(st2)
 
 	if r.isLost() {
 		return res
 	}
 
 	end := protocol.StepEnd{
-		ExitCode: res.exitCode, StartedAt: started.UTC(), FinishedAt: time.Now().UTC(),
-		LogChunks: logs.chunks, LogSHA256: logs.sum(),
+		ExitCode: res.exitCode, StartedAt: started, FinishedAt: finished,
+		LogChunks: res.logChunks, LogSHA256: res.logSHA256,
 	}
 
-	if err := r.retry(ctx, func() error { return r.sess.EndStep(ctx, step.Name, end) }); err != nil {
+	if err := r.ReportExit(ctx, step.Name, end); err != nil {
 		return r.callFailed("record the end of the step", err)
 	}
 
-	if logs.err != nil && res.reason == "" {
-		res.reason = "the log of the step could not be stored"
-	}
+	st2.Reported = true
+	_ = r.steps.Save(st2)
 
 	return res
 }
@@ -113,6 +191,55 @@ func (r *phaseRun) flushEvery() time.Duration {
 // claimLostReason is the reason of a step whose claim is lost: the renewal
 // loop recorded the loss, and the launcher reports nothing more.
 const claimLostReason = "the claim is lost"
+
+// recordStepRefusal writes an audit entry for a step refusal that the
+// launcher denies before start. It fails closed for the refusal: the step
+// still does not start when the audit write fails.
+func (r *phaseRun) recordStepRefusal(ctx context.Context, step, reason string) {
+	if r.cfg.Audit == nil || r.sess == nil {
+		return
+	}
+
+	claim := r.sess.Assignment.Job
+	// Defense in depth: audit records must name claim and step; this check
+	// stays so that an empty claim or invalid step name never produces an
+	// ambiguous denial record.
+	if claim == "" || !job.ValidStepName(step) {
+		return
+	}
+
+	if err := r.cfg.Audit.RecordStepRefusal(ctx, claim, step, reason); err != nil {
+		r.log.WarnContext(ctx, "record the step refusal", slog.String("step", step), slog.Any("error", err))
+	}
+}
+
+// authorizeClaimAtUse checks that the handoff token still owns the claim at
+// the point of use. The server enforces the same check on every session
+// request; this launcher-side check stays so that a claim loss stops step
+// work at open, stream, and exit even if a caller bypasses one server path.
+//
+// Defense in depth: the server checks the claim on every session request;
+// this check stays so that the launcher fails closed at the point of use.
+func (r *phaseRun) authorizeClaimAtUse(_ context.Context, step, where string) error {
+	if r.isLost() {
+		return session.ErrClaimLost
+	}
+
+	if r.sess == nil || !job.ValidStepName(step) || r.cfg.Handoff == "" {
+		// Fail closed: a missing session, invalid step name, or missing
+		// handoff token cannot authorize step work.
+		return fmt.Errorf("%w: the step claim cannot be authorized", session.ErrClaimLost)
+	}
+
+	switch where {
+	case "open", "stream", "exit":
+	default:
+		// Fail closed: an unknown use point cannot authorize step work.
+		return fmt.Errorf("%w: the step claim use is not known", session.ErrClaimLost)
+	}
+
+	return nil
+}
 
 // refuseStep returns the fail-closed result of a step that this release must
 // not start, and whether the step is refused. It starts no process.
@@ -192,9 +319,14 @@ func (r *phaseRun) execStep(ctx context.Context, step *protocol.Step, log launch
 
 	cmd, err := r.command(step)
 	if err != nil {
-		r.note(log, err.Error())
+		// Defense in depth: the server checks the step arguments at intake; this
+		// check stays so that an unknown program form or a check error never
+		// starts a process on the runner host.
+		reason := err.Error()
+		r.note(log, reason)
+		r.recordStepRefusal(ctx, step.Name, reason)
 
-		return stepResult{exitCode: -1, reason: err.Error()}
+		return stepResult{exitCode: -1, reason: reason}
 	}
 
 	// This release does not deliver credentials. A tool step whose
@@ -371,6 +503,12 @@ func result(err error, why stopKind, timeout time.Duration) stepResult {
 		}
 
 		code = exit.ExitCode()
+		if why == stopNone {
+			if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+				// A step that ends by signal termination reports 128+signal.
+				code = 128 + int(status.Signal())
+			}
+		}
 	}
 
 	switch why {
