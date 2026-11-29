@@ -82,11 +82,11 @@ When a runner operator runs the NEW command `opendustpan job steps validate` on 
 
 ### Requirement: Contain the step state files
 
-The launcher SHALL keep each step state file inside the `steps` directory of its work directory and SHALL refuse a step ID that is not on the allowlist.
+The launcher SHALL keep each step state file inside the `steps` directory of its work directory and SHALL refuse a step name for which `job.ValidStepName` returns false.
 
 #### Scenario: Hostile step ID is refused
-- **WHEN** the step store gets a step ID of `../x`, `a/b`, an absolute path or an empty string
-- **THEN** the store refuses the ID with an error and touches no file
+- **WHEN** the step store gets a step name of `../x`, `a/b`, an absolute path, an empty string, `Foo` or `foo_bar`
+- **THEN** the store refuses the name with an error and touches no file
 
 #### Scenario: Root refuses an escape without the ID check
 - **WHEN** a file name that leaves the `steps` directory reaches the store file function with the ID check bypassed
