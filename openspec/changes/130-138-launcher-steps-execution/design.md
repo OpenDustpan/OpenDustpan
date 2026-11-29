@@ -100,7 +100,7 @@ B-->C
 | --- | --- | --- | --- | --- | --- |
 | Runner host boundary | E | Evil step text runs a shell command on the runner host. | boundary check | Allowlist check: 1 to 256 args, 131072 bytes max, no NUL, bare name or clean absolute path. | Send a step with zero args and expect refusal with launcher.step-invalid. |
 | Runner host boundary | E | Evil step text runs a shell command on the runner host. | encode or contain | Start with argument list and no shell; bare name sh is allowed and `a; rm` stays one argument. | Send semicolon text as one argument and see one argument with no shell run. |
-| Runner host boundary | E | Evil step text runs a shell command on the runner host. | limit | Cap each chunk at 65536 bytes and each step at 100 chunks per second. | Send a 65537 byte chunk and see refusal with runner.limit. |
+| Runner host boundary | E | Evil step text runs a shell command on the runner host. | limit | Cap each chunk at 65536 bytes and each step at 100 chunks per second. | Write 65537 bytes of step output at once and see two chunks, the first of 65536 bytes. The server refusal of a larger chunk is in the change runner-session-report-limits. |
 | Runner host boundary | E | Evil step text runs a shell command on the runner host. | authorize at point of use | Check handoff token owns the claim at open, stream, and exit. | Use a token from another claim and see denial with claim-lost and status 409. |
 | Runner host boundary | E | Evil step text runs a shell command on the runner host. | fail closed | Deny on unknown program form or check error and write audit entry with claim and step. | Send a program that is neither bare nor clean absolute path and see denial plus audit entry. |
 
