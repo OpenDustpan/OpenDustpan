@@ -68,9 +68,9 @@ the exit code 2:
 
 | Message | Cause |
 | --- | --- |
-| `the steps file cannot be read` | The file cannot be opened. |
-| `the steps file cannot be read or closed` | The file cannot be opened, and the directory cannot be closed. |
-| `the steps file cannot be read or is too large` | The read or the close failed, or the file is larger than 4194304 bytes. |
+| `the steps file cannot be read` | The directory of the file cannot be opened, or the file cannot be opened. |
+| `the steps file cannot be read or closed` | The file cannot be opened, and the close of its directory also failed. |
+| `the steps file cannot be read or is too large` | The file opened, and then a read or a close failed, or the file is larger than 4194304 bytes. A directory gives this text. |
 | `the steps file is not valid JSON` | The file is not JSON of the form above, or a JSON list of steps. |
 | `the steps file has no steps` | The file has no step. |
 
@@ -84,6 +84,63 @@ to the standard error and exits with 1:
 opendustpan: job steps validate needs the path of a steps file: run opendustpan job steps validate <file>
 ```
 
+## Put the steps on a unit
+
+The server stores the steps of a unit in the settings of the unit. Send the
+request with the method PUT to this route:
+
+```text
+/api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/settings
+```
+
+The field `steps` of the request body is a list of step objects. Each step has
+these fields: `name`, `role` (`hook` or `tool`), `phase` (`plan` or `apply`),
+`args` (a list of text), `env`, `dir`, `timeoutSeconds`, `allowFailure` and
+`outputs`. The body has no field for `changesResources`: the server sets it. A
+field that the body type does not have fails the request.
+
+A step in the settings needs `role` and `phase`. The file of the command
+`opendustpan job steps validate` has neither. Add them to each step:
+
+```sh
+curl -X PUT \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "If-Match: \"0\"" \
+  -H "Content-Type: application/json" \
+  -d '{"steps": [{"name": "say", "role": "tool", "phase": "plan", "args": ["echo", "hello; world"]}]}' \
+  "https://dustpan.example.com/api/dustpan/v1/namespaces/NAMESPACE/units/UNIT_ID/settings"
+```
+
+Replace `$TOKEN`, `dustpan.example.com`, `NAMESPACE` and `UNIT_ID` with your
+values. The header `If-Match` holds, in quotes, the version of the settings that
+you read. Use `"0"` for a unit that has no settings record. A request with no
+`If-Match` header gets 428. A version that is not current gets 412.
+
+The call needs the actions `unit:manage` and `unit:define-steps` on the unit. A
+caller that lacks an action gets 403.
+
+On success, the server answers 200. The body holds `unitID`, `namespace`,
+`version`, `updatedAt`, `settings` and `effective`, and the header `ETag` holds
+the new version. The field `settings.steps` is the stored list. The field
+`effective.steps` holds the `value` and its `origin`.
+
+A step that breaks a rule gets 400 with the error code
+`unit-settings.invalid`. The message names the first step that fails. For
+example, for a step with the program `./run`:
+
+```text
+unit settings: unit settings are not valid: step 0 "say": job request is not valid: program "./run" must be a bare name or a clean absolute path
+```
+
+A `timeoutSeconds` that is below 0 or above 86400 also gets 400 with the code
+`unit-settings.invalid`. The message is `unit settings are not valid: step N:
+the timeout is 0 to 86400 seconds`, where N is the number of the step, from 0.
+
+The server and `opendustpan job steps validate` use the same rule for the name
+of a step. The other rules of the server for the program and the arguments are
+in the same form as the rules of the command, but the code has them in two
+places, and their texts are different.
+
 ## Who starts the launcher
 
 A runner starts the launcher for each claimed phase. In this role, the runner is
@@ -94,6 +151,15 @@ default, `--work-dir`. The default work directory is `/dustpan/work`. The
 command line has no phase flag. For the handoff `pipe`, which the isolation
 `process` uses, the coordinator writes the handoff token to a pipe that the
 launcher inherits as file descriptor 3.
+
+These words have a fixed meaning:
+
+- Claimed phase: a phase is the work that one executor does with one claim. A
+  claimed phase is a phase that a runner has claimed.
+- Handoff: the delivery of a handoff token from the runner to its launcher. The
+  flag `--handoff` names the form: `kubernetes`, `stdin`, `vsock` or `pipe`.
+- Coordinator: the role of a runner. It claims work and starts one launcher for
+  each claim. It never runs a step itself.
 
 The code gives an operator no step that starts the launcher by hand. The
 operator sees these things:
@@ -106,7 +172,9 @@ operator sees these things:
 At start, the launcher sets `PR_SET_NO_NEW_PRIVS` on each thread. Each step
 inherits it. If the kernel or the sandbox refuses the call, for example with
 "operation not supported", the launcher writes "protect the launcher process"
-to its log and exits with the code 67. It runs no step. Run the runner on a
+to its log and exits with the code 67. It runs no step. The launcher makes this call before it reads its command line,
+so on such a host it prints this error before anything else, also for
+`--help`. Run the runner on a
 host and in a sandbox that allow the call.
 
 ## Restart of the launcher
