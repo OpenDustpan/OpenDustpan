@@ -20,6 +20,7 @@ import (
 // Every other command is a client of the REST API.
 func commandTable() cli.Table {
 	return cli.Table{
+		jobStepsValidateCommand(),
 		cli.NamespaceCreateCommand(client.CreateNamespace),
 		cli.CollectionCreateCommand(cli.CollectionCreate),
 		cli.CollectionListCommand(cli.CollectionList),

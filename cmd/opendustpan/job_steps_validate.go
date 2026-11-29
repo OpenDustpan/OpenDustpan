@@ -15,6 +15,18 @@ import (
 	launcherrun "opendustpan.org/opendustpan/pkg/launcher/run"
 )
 
+// jobStepsInvalidExit is the exit code of a steps file that is not valid.
+const jobStepsInvalidExit = 2
+
+// maxStepsFileBytes is the largest steps file that the command reads.
+const maxStepsFileBytes = 4 << 20
+
+// errJobStepsUsage is the usage error of the command.
+var errJobStepsUsage = errors.New(
+	"job steps validate needs the path of a steps file: run opendustpan job steps validate <file>",
+)
+
+// jobStepsValidateError is one machine-readable refusal of a step.
 type jobStepsValidateError struct {
 	Step    string `json:"step"`
 	Code    string `json:"code"`
@@ -39,69 +51,98 @@ func jobStepsValidateCommand() cli.Command {
 	}
 }
 
-func runJobStepsValidate(_ context.Context, args []string, stdout, stderr io.Writer) error {
-	if len(args) != 1 {
-		return fmt.Errorf("job steps validate needs the path of a steps file: run opendustpan job steps validate <file>")
+// jobStepsInvalid returns the refusal of a file as a whole.
+func jobStepsInvalid(message string) []jobStepsValidateError {
+	return []jobStepsValidateError{{Step: "", Code: launcherrun.StepInvalidCode, Message: message}}
+}
+
+// readStepsFile reads and decodes the steps file at path. It makes no call to
+// a server.
+func readStepsFile(path string) ([]jobStepInput, []jobStepsValidateError) {
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return nil, jobStepsInvalid("the steps file cannot be read")
 	}
 
-	path := args[0]
-	data, err := os.ReadFile(filepath.Clean(path))
+	f, err := root.Open(filepath.Base(path))
 	if err != nil {
-		return writeJobStepsValidateErrors(stdout, []jobStepsValidateError{{
-			Step:    "",
-			Code:    run.StepInvalidCode,
-			Message: err.Error(),
-		}})
+		// The read already failed; a failed close adds no information.
+		if closeErr := root.Close(); closeErr != nil {
+			return nil, jobStepsInvalid("the steps file cannot be read or closed")
+		}
+
+		return nil, jobStepsInvalid("the steps file cannot be read")
+	}
+
+	data, err := io.ReadAll(io.LimitReader(f, maxStepsFileBytes+1))
+	closeErr := errors.Join(f.Close(), root.Close())
+
+	if err != nil || closeErr != nil || len(data) > maxStepsFileBytes {
+		return nil, jobStepsInvalid("the steps file cannot be read or is too large")
 	}
 
 	var file jobStepsValidateFile
 	if err := json.Unmarshal(data, &file); err != nil {
 		var list []jobStepInput
-		if err2 := json.Unmarshal(data, &list); err2 != nil {
-			return writeJobStepsValidateErrors(stdout, []jobStepsValidateError{{
-				Step:    "",
-				Code:    run.StepInvalidCode,
-				Message: "the steps file is not valid JSON",
-			}})
+		if err := json.Unmarshal(data, &list); err != nil {
+			return nil, jobStepsInvalid("the steps file is not valid JSON")
 		}
+
 		file.Steps = list
 	}
 
 	if len(file.Steps) == 0 {
-		return writeJobStepsValidateErrors(stdout, []jobStepsValidateError{{
-			Step:    "",
-			Code:    run.StepInvalidCode,
-			Message: "the steps file has no steps",
-		}})
+		return nil, jobStepsInvalid("the steps file has no steps")
 	}
 
+	return file.Steps, nil
+}
+
+// checkSteps checks the name and the argument list of each step.
+func checkSteps(steps []jobStepInput) []jobStepsValidateError {
 	var errs []jobStepsValidateError
-	for i, st := range file.Steps {
+
+	for i, st := range steps {
 		name := strings.TrimSpace(st.Name)
 		if name == "" {
 			name = fmt.Sprintf("step-%d", i+1)
 		}
-		if err := run.CheckStepArgs(st.Args); err != nil {
-			msg := err.Error()
-			msg = strings.TrimPrefix(msg, "the launcher does not start the step: ")
-			msg = strings.TrimPrefix(msg, run.StepInvalidCode+": ")
-			errs = append(errs, jobStepsValidateError{Step: name, Code: run.StepInvalidCode, Message: msg})
+
+		if err := launcherrun.CheckStepArgs(st.Args); err != nil {
+			msg := strings.TrimPrefix(err.Error(), launcherrun.ErrStepRefused.Error()+": ")
+			errs = append(errs, jobStepsValidateError{Step: name, Code: launcherrun.StepInvalidCode, Message: msg})
+
 			continue
 		}
+
 		if !job.ValidStepName(name) {
-			errs = append(errs, jobStepsValidateError{Step: name, Code: run.StepInvalidCode, Message: "the step name is not valid"})
+			errs = append(errs, jobStepsValidateError{
+				Step: name, Code: launcherrun.StepInvalidCode, Message: "the step name is not valid",
+			})
 		}
+	}
+
+	return errs
+}
+
+func runJobStepsValidate(_ context.Context, args []string, stdout, _ io.Writer) error {
+	if len(args) != 1 {
+		return errJobStepsUsage
+	}
+
+	steps, errs := readStepsFile(filepath.Clean(args[0]))
+	if errs == nil {
+		errs = checkSteps(steps)
 	}
 
 	if len(errs) > 0 {
 		return writeJobStepsValidateErrors(stdout, errs)
 	}
 
-	if _, err := fmt.Fprintf(stdout, "%d steps are valid\n", len(file.Steps)); err != nil {
+	if _, err := fmt.Fprintf(stdout, "%d steps are valid\n", len(steps)); err != nil {
 		return fmt.Errorf("write result: %w", err)
 	}
 
-	_ = stderr
 	return nil
 }
 
@@ -113,12 +154,12 @@ func (e jobStepsValidateExitError) Error() string { return "invalid steps" }
 
 func writeJobStepsValidateErrors(w io.Writer, errs []jobStepsValidateError) error {
 	enc := json.NewEncoder(w)
+
 	for _, e := range errs {
 		if err := enc.Encode(e); err != nil {
-			return err
+			return fmt.Errorf("write result: %w", err)
 		}
 	}
-	return jobStepsValidateExitError{code: 2}
-}
 
-var errJobStepsValidate = errors.New("job steps validate failed")
+	return jobStepsValidateExitError{code: jobStepsInvalidExit}
+}

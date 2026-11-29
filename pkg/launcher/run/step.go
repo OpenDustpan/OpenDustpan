@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -23,25 +24,104 @@ import (
 // no process ended on its own, and the reason why the phase fails when the
 // exit code does not tell it.
 type stepResult struct {
-	exitCode  int
-	reason    string
-	logChunks int
-	logSHA256 string
+	exitCode int
+	reason   string
+}
+
+// stepLog is the log that a step sent: the number of chunks and the SHA-256
+// of the masked output.
+type stepLog struct {
+	chunks int
+	sha256 string
+}
+
+// signalExitBase is added to a signal number: a step that a signal ends
+// reports 128 plus the signal number.
+const signalExitBase = 128
+
+// signalCode returns 128 plus the signal number when the signal ended the
+// process, and code when it did not.
+func signalCode(exit *exec.ExitError, code int) int {
+	if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+		return signalExitBase + int(status.Signal())
+	}
+
+	return code
+}
+
+// StepInvalidCode is the error code of a step argument list that the
+// launcher refuses before start.
+const StepInvalidCode = "launcher.step-invalid"
+
+// The limits of the argument list of one step.
+const (
+	maxStepArgs      = 256
+	maxStepArgsBytes = 131072
+)
+
+// CheckStepArgs checks the argument list of a step before start: 1 to 256
+// arguments, at most 131072 bytes in total, no NUL byte, and a program that
+// is a bare name or a clean absolute path. It starts nothing and reads no
+// file. The error wraps ErrStepRefused.
+func CheckStepArgs(args []string) error {
+	if len(args) == 0 || args[0] == "" {
+		return fmt.Errorf("%w: the step has no program", ErrStepRefused)
+	}
+
+	if len(args) > maxStepArgs {
+		return fmt.Errorf("%w: the step has %d arguments, above 256", ErrStepRefused, len(args))
+	}
+
+	size := 0
+
+	for _, a := range args {
+		if strings.ContainsRune(a, 0) {
+			return fmt.Errorf("%w: an argument of the step holds a NUL byte", ErrStepRefused)
+		}
+
+		size += len(a)
+	}
+
+	if size > maxStepArgsBytes {
+		return fmt.Errorf("%w: the arguments of the step hold more than 131072 bytes", ErrStepRefused)
+	}
+
+	prog := args[0]
+
+	if filepath.IsAbs(prog) {
+		if filepath.Clean(prog) != prog {
+			return fmt.Errorf("%w: the program of the step is not a clean absolute path", ErrStepRefused)
+		}
+
+		return nil
+	}
+
+	if strings.ContainsRune(prog, '/') {
+		return fmt.Errorf("%w: the program of the step is not a bare name or an absolute path", ErrStepRefused)
+	}
+
+	return nil
 }
 
 // StartStep is the checked start of one step: it validates the step, starts
 // the process with no shell, and streams its output. It does not record the
 // begin or end of the step in the session; the caller does that.
-func (r *phaseRun) StartStep(ctx context.Context, step *protocol.Step) stepResult {
+func (r *phaseRun) StartStep(ctx context.Context, step *protocol.Step) (stepResult, stepLog) {
 	if err := r.authorizeClaimAtUse(ctx, step.Name, "open"); err != nil {
-		return r.callFailed("authorize the step start", err)
+		return r.callFailed("authorize the step start", err), stepLog{chunks: 0, sha256: ""}
 	}
 
 	logs := newLogSink(ctx, r, step.Name)
 	masker := launcher.NewMasker(logs.add)
 
 	if err := masker.Add([]byte(r.cfg.Handoff)); err != nil {
-		return stepResult{exitCode: -1, reason: "the launcher cannot mask the secrets of the step"}
+		return stepResult{
+			exitCode: -1,
+			reason:   "the launcher cannot mask the secrets of the step",
+		}, stepLog{
+			chunks: 0,
+			sha256: "",
+		}
 	}
 
 	stopFlush := logs.flushEvery(r.flushEvery())
@@ -54,13 +134,11 @@ func (r *phaseRun) StartStep(ctx context.Context, step *protocol.Step) stepResul
 	stopFlush()
 	logs.flush()
 
-	res.logChunks = logs.chunks
-	res.logSHA256 = logs.sum()
 	if logs.err != nil && res.reason == "" && !r.isLost() {
 		res.reason = "the log of the step could not be stored"
 	}
 
-	return res
+	return res, stepLog{chunks: logs.chunks, sha256: logs.sum()}
 }
 
 // ReportExit records the end of the step in the session once under the
@@ -89,79 +167,126 @@ func (r *phaseRun) runStep(ctx context.Context, step *protocol.Step) stepResult 
 	}
 
 	st, err := r.steps.Load(step.Name)
-	if err == nil {
-		switch st.State {
-		case StepDone:
-			// Defense in depth: a completed step must not start twice after
-			// launcher restart; this local state stays so that resume reports
-			// the stored exit once and never starts a second process.
-			if !st.Reported {
-				end := protocol.StepEnd{
-					ExitCode: st.ExitCode, StartedAt: st.StartedAt.UTC(), FinishedAt: st.FinishedAt.UTC(),
-					LogChunks: st.LogChunks, LogSHA256: st.LogSHA256,
-				}
-				if err := r.ReportExit(ctx, step.Name, end); err != nil {
-					return r.callFailed("record the end of the step", err)
-				}
-				st.Reported = true
-				_ = r.steps.Save(st)
-			}
-			return stepResult{exitCode: st.ExitCode, logChunks: st.LogChunks, logSHA256: st.LogSHA256}
-		case StepStarting, StepRunning:
-			reason := "the launcher restarted before the step ended; the step was not started twice"
-			finished := time.Now().UTC()
-			end := protocol.StepEnd{ExitCode: -1, StartedAt: st.StartedAt.UTC(), FinishedAt: finished, LogChunks: st.LogChunks, LogSHA256: st.LogSHA256}
-			_ = r.steps.Save(StepState{
-				Name: step.Name, State: StepDone, ExitCode: -1, StartedAt: st.StartedAt.UTC(), FinishedAt: finished,
-				LogChunks: st.LogChunks, LogSHA256: st.LogSHA256, NextLogSeq: st.NextLogSeq, Reported: false,
-			})
-			if err := r.ReportExit(ctx, step.Name, end); err != nil {
-				return r.callFailed("record the end of the step", err)
-			}
-			_ = r.steps.Save(StepState{
-				Name: step.Name, State: StepDone, ExitCode: -1, StartedAt: st.StartedAt.UTC(), FinishedAt: finished,
-				LogChunks: st.LogChunks, LogSHA256: st.LogSHA256, NextLogSeq: st.NextLogSeq, Reported: true,
-			})
-			return stepResult{exitCode: -1, reason: reason, logChunks: st.LogChunks, logSHA256: st.LogSHA256}
-		default:
-			// Fail closed: unknown local state must not start a process twice.
-			return stepResult{exitCode: -1, reason: "the local step state is not valid"}
+
+	switch {
+	case err == nil:
+		return r.resumeStep(ctx, st)
+	case errors.Is(err, os.ErrNotExist):
+		return r.freshStep(ctx, step)
+	default:
+		// Fail closed: a state file that the launcher cannot read must not
+		// lead to a second start of the step.
+		r.log.WarnContext(ctx, "read the step state", slog.String("step", step.Name), slog.Any("error", err))
+
+		return stepResult{exitCode: -1, reason: "the local step state could not be read"}
+	}
+}
+
+// storeFailed is the fail-closed result of a local step state that the
+// launcher cannot write. The launcher starts no step that it cannot record.
+func (r *phaseRun) storeFailed(ctx context.Context, step string, err error) stepResult {
+	r.log.WarnContext(ctx, "write the step state", slog.String("step", step), slog.Any("error", err))
+
+	return stepResult{exitCode: -1, reason: "the local step state could not be stored"}
+}
+
+// resumeStep finishes a step that has a state file after a restart. It starts
+// no process: a done step reports its stored exit once, and a step that was
+// starting or running ended with no exit code, so it reports the exit code -1.
+func (r *phaseRun) resumeStep(ctx context.Context, st StepState) stepResult {
+	reason := ""
+
+	switch st.State {
+	case StepDone:
+		// Defense in depth: the server stores one exit for each step; this
+		// local state stays so that a restart never starts a second process
+		// and reports the stored exit once.
+	case StepStarting, StepRunning:
+		reason = "the launcher restarted before the step ended; the step was not started twice"
+		st.State = StepDone
+		st.ExitCode = -1
+		st.FinishedAt = time.Now().UTC()
+
+		if err := r.steps.Save(st); err != nil {
+			return r.storeFailed(ctx, st.Name, err)
+		}
+	default:
+		// Fail closed: an unknown state must not start a process.
+		return stepResult{exitCode: -1, reason: "the local step state is not valid"}
+	}
+
+	if !st.Reported {
+		if res, failed := r.reportStored(ctx, st); failed {
+			return res
 		}
 	}
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return stepResult{exitCode: -1, reason: "the local step state could not be read"}
+
+	return stepResult{exitCode: st.ExitCode, reason: reason}
+}
+
+// reportStored reports the exit of the done state st and stores that the
+// server has it. It returns the failed result and true when it fails.
+func (r *phaseRun) reportStored(ctx context.Context, st StepState) (stepResult, bool) {
+	end := protocol.StepEnd{
+		ExitCode: st.ExitCode, StartedAt: st.StartedAt.UTC(), FinishedAt: st.FinishedAt.UTC(),
+		LogChunks: st.LogChunks, LogSHA256: st.LogSHA256,
+	}
+
+	if err := r.ReportExit(ctx, st.Name, end); err != nil {
+		return r.callFailed("record the end of the step", err), true
+	}
+
+	st.Reported = true
+
+	if err := r.steps.Save(st); err != nil {
+		return r.storeFailed(ctx, st.Name, err), true
+	}
+
+	return stepResult{exitCode: 0, reason: ""}, false
+}
+
+// freshStep records the begin of a step that has no state file, runs it,
+// stores its end and reports it.
+func (r *phaseRun) freshStep(ctx context.Context, step *protocol.Step) stepResult {
+	st := StepState{
+		Name: step.Name, State: StepStarting, ExitCode: -1, StartedAt: time.Now().UTC(), FinishedAt: time.Time{},
+		LogChunks: 0, LogSHA256: "", NextLogSeq: 0, Reported: false,
+	}
+
+	if err := r.steps.Save(st); err != nil {
+		return r.storeFailed(ctx, step.Name, err)
 	}
 
 	if err := r.retry(ctx, func() error { return r.sess.BeginStep(ctx, step.Name) }); err != nil {
 		return r.callFailed("record the begin of the step", err)
 	}
 
-	started := time.Now().UTC()
-	_ = r.steps.Save(StepState{Name: step.Name, State: StepRunning, ExitCode: -1, StartedAt: started, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "", NextLogSeq: 0, Reported: false})
-	res := r.StartStep(ctx, step)
+	st.State = StepRunning
 
-	finished := time.Now().UTC()
-	st2 := StepState{
-		Name: step.Name, State: StepDone, ExitCode: res.exitCode, StartedAt: started, FinishedAt: finished,
-		LogChunks: res.logChunks, LogSHA256: res.logSHA256, NextLogSeq: res.logChunks, Reported: false,
+	if err := r.steps.Save(st); err != nil {
+		return r.storeFailed(ctx, step.Name, err)
 	}
-	_ = r.steps.Save(st2)
+
+	res, logInfo := r.StartStep(ctx, step)
+
+	st.State = StepDone
+	st.ExitCode = res.exitCode
+	st.FinishedAt = time.Now().UTC()
+	st.LogChunks = logInfo.chunks
+	st.LogSHA256 = logInfo.sha256
+	st.NextLogSeq = logInfo.chunks
+
+	if err := r.steps.Save(st); err != nil {
+		return r.storeFailed(ctx, step.Name, err)
+	}
 
 	if r.isLost() {
 		return res
 	}
 
-	end := protocol.StepEnd{
-		ExitCode: res.exitCode, StartedAt: started, FinishedAt: finished,
-		LogChunks: res.logChunks, LogSHA256: res.logSHA256,
+	if failed, isFailed := r.reportStored(ctx, st); isFailed {
+		return failed
 	}
-
-	if err := r.ReportExit(ctx, step.Name, end); err != nil {
-		return r.callFailed("record the end of the step", err)
-	}
-
-	st2.Reported = true
-	_ = r.steps.Save(st2)
 
 	return res
 }
@@ -317,16 +442,9 @@ func (r *phaseRun) execStep(ctx context.Context, step *protocol.Step, log launch
 		r.note(log, "this launcher release does not upload declared outputs")
 	}
 
-	cmd, err := r.command(step)
-	if err != nil {
-		// Defense in depth: the server checks the step arguments at intake; this
-		// check stays so that an unknown program form or a check error never
-		// starts a process on the runner host.
-		reason := err.Error()
-		r.note(log, reason)
-		r.recordStepRefusal(ctx, step.Name, reason)
-
-		return stepResult{exitCode: -1, reason: reason}
+	cmd, res, refused := r.checkedCommand(ctx, step, log)
+	if refused {
+		return res
 	}
 
 	// This release does not deliver credentials. A tool step whose
@@ -370,7 +488,7 @@ func (r *phaseRun) execStep(ctx context.Context, step *protocol.Step, log launch
 		}
 	}()
 
-	res := r.wait(ctx, cmd, step)
+	res = r.wait(ctx, cmd, step)
 
 	// The process group ends with the step, also the processes that the
 	// step left running.
@@ -388,6 +506,36 @@ func (r *phaseRun) execStep(ctx context.Context, step *protocol.Step, log launch
 	<-pumped
 
 	return res
+}
+
+// checkedCommand checks the argument list of the step and returns its
+// process. On a refusal it writes the reason to the log and to the audit, and
+// returns the failed result and true. It starts nothing.
+func (r *phaseRun) checkedCommand(
+	ctx context.Context, step *protocol.Step, log launcher.Masker,
+) (*exec.Cmd, stepResult, bool) {
+	refuse := func(reason string) (*exec.Cmd, stepResult, bool) {
+		r.note(log, reason)
+		r.recordStepRefusal(ctx, step.Name, reason)
+
+		return nil, stepResult{exitCode: -1, reason: reason}, true
+	}
+
+	// Fail closed: an argument list outside the bounds or an unknown program
+	// form never starts a process on the runner host.
+	if err := CheckStepArgs(step.Args); err != nil {
+		return refuse(StepInvalidCode + ": " + err.Error())
+	}
+
+	cmd, err := r.command(step)
+	if err != nil {
+		// Defense in depth: the server checks the step arguments at intake; this
+		// check stays so that an unknown program form or a check error never
+		// starts a process on the runner host.
+		return refuse(err.Error())
+	}
+
+	return cmd, stepResult{exitCode: 0, reason: ""}, false
 }
 
 // closeFile closes f, and writes a message when the close fails.
@@ -504,10 +652,7 @@ func result(err error, why stopKind, timeout time.Duration) stepResult {
 
 		code = exit.ExitCode()
 		if why == stopNone {
-			if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
-				// A step that ends by signal termination reports 128+signal.
-				code = 128 + int(status.Signal())
-			}
+			code = signalCode(exit, code)
 		}
 	}
 

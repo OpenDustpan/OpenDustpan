@@ -201,6 +201,12 @@ func main() {
 	stop()
 
 	if err != nil {
+		// The validate command wrote each refusal to stdout as machine-readable
+		// lines; the exit code 2 tells a caller that the file is not valid.
+		if invalid, ok := errors.AsType[jobStepsValidateExitError](err); ok {
+			os.Exit(invalid.code)
+		}
+
 		writeErrorLine(os.Stderr, "opendustpan", err)
 		os.Exit(1)
 	}

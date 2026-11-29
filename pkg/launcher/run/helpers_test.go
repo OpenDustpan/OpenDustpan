@@ -110,7 +110,7 @@ func newFake(steps ...protocol.Step) *fakeServer {
 		},
 		openAnswer: nil, renew: nil, begin: nil, beginErr: nil, endErr: nil, logErr: map[int]*session.Response{},
 		finishAnswer: nil, renewals: 0, begun: nil,
-		logs:         map[string][][]byte{}, ends: map[string]protocol.StepEnd{}, finish: nil, finishes: 0,
+		logs: map[string][][]byte{}, ends: map[string]protocol.StepEnd{}, finish: nil, finishes: 0,
 	}
 }
 
@@ -317,7 +317,7 @@ func config(t *testing.T, f *fakeServer) runConfig {
 		Logger:     slog.New(slog.NewTextHandler(messages, nil)),
 		Grace:      func(bool) time.Duration { return 2 * time.Second },
 		RenewEvery: 50 * time.Millisecond, ChunkSize: 0, FlushEvery: 50 * time.Millisecond, Retry: time.Millisecond,
-		Sleep: nil,
+		Sleep: nil, StepState: nil, Audit: nil,
 	}}
 }
 

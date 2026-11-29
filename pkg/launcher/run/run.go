@@ -57,6 +57,18 @@ type Config struct {
 	// Sleep waits before a retry of a call and reports false when the
 	// wait ended before the duration. Nil waits on the clock.
 	Sleep func(ctx context.Context, d time.Duration) bool
+	// StepState keeps the local state file of each step. Nil takes a store
+	// in the directory "steps" of WorkDir. Run opens it before the first step.
+	StepState *StepStore
+	// Audit gets the record of each step that the launcher refuses before
+	// start. Nil writes no record.
+	Audit StepAudit
+}
+
+// StepAudit records the refusal of a step under a claim.
+type StepAudit interface {
+	// RecordStepRefusal writes who refused which step of which claim, and why.
+	RecordStepRefusal(ctx context.Context, claim, step, reason string) error
 }
 
 // Defaults of Config.
@@ -93,12 +105,17 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 		checkout: "",
 		home:     "",
 		tmp:      "",
+		steps:    cfg.StepState,
 	}
 
 	if err := r.prepareDirs(); err != nil {
 		r.log.WarnContext(ctx, "prepare the work directory", slog.Any("error", err))
 
 		return launcher.ExitSandbox
+	}
+
+	if r.steps == nil {
+		r.steps = NewStepState(filepath.Join(cfg.WorkDir, "steps"))
 	}
 
 	sess, code := r.open(ctx)
@@ -139,6 +156,8 @@ type phaseRun struct {
 	checkout string
 	home     string
 	tmp      string
+	// steps keeps the local state of each step across a restart.
+	steps *StepStore
 }
 
 // prepareDirs creates the checkout, the home and the temporary directory of
@@ -197,6 +216,12 @@ func (r *phaseRun) open(ctx context.Context) (*session.Session, launcher.ExitCod
 			if !sleep(ctx, r.cfg.Stop, versionAheadWait) {
 				return nil, launcher.ExitHandoff
 			}
+		case errors.Is(err, session.ErrClaimLost):
+			// A handoff token with no claim, or a token of another claim, is
+			// a lost claim: the launcher reports nothing more.
+			r.log.WarnContext(ctx, "open the job session: the claim is lost")
+
+			return nil, launcher.ExitClaimLost
 		case errors.Is(err, session.ErrVersionUnsupported):
 			r.log.WarnContext(ctx, "the server refused the release of the launcher", slog.Any("error", err))
 

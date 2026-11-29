@@ -16,8 +16,8 @@ import (
 )
 
 type claimStepAuditEntry struct {
-	claim string
-	step  string
+	claim  string
+	step   string
 	reason string
 }
 
@@ -233,7 +233,8 @@ func TestLauncherRefusesShellArgs(t *testing.T) {
 				t.Fatalf("finish = %+v, want a failed phase", f.finish)
 			}
 
-			if !strings.Contains(f.finish.Message, run.StepInvalidCode) || !strings.Contains(f.finish.Message, tc.want) {
+			if !strings.Contains(f.finish.Message, run.StepInvalidCode) ||
+				!strings.Contains(f.finish.Message, tc.want) {
 				t.Fatalf("finish = %+v, want code %q and %q", f.finish, run.StepInvalidCode, tc.want)
 			}
 
@@ -291,35 +292,72 @@ func TestLauncherReportExitAfterRestart(t *testing.T) {
 			t.Fatalf("chunks = %v", f.logs["log"])
 		}
 	})
+}
 
-	t.Run("restart reports stored exit once", func(t *testing.T) {
-		t.Parallel()
+// TestLauncherRestartReportsStoredExitOnce proves that a launcher that
+// restarts reads the step state file, starts no step twice, and reports the
+// stored exit once.
+func TestLauncherRestartReportsStoredExitOnce(t *testing.T) {
+	t.Parallel()
 
-		stateDir := t.TempDir()
-		state := run.NewStepState(stateDir)
-		step := step("ok", "true")
-		if err := state.Save(run.StepState{
-			Name: "ok", State: run.StepDone, ExitCode: 0,
-			StartedAt: time.Now().UTC(), FinishedAt: time.Now().UTC(),
-			LogChunks: 0, LogSHA256: "", NextLogSeq: 0,
-		}); err != nil {
-			t.Fatalf("save: %v", err)
-		}
+	cases := []struct {
+		name     string
+		state    string
+		wantExit int
+		wantMsg  string
+	}{
+		{"done step", run.StepDone, 7, ""},
+		{"running step", run.StepRunning, -1, "the launcher restarted before the step ended"},
+		{"starting step", run.StepStarting, -1, "the launcher restarted before the step ended"},
+	}
 
-		f := newFake(step)
-		cfg := config(t, f)
-		cfg.StepState = state
-		wantExit(t, cfg, launcher.ExitOK)
-		if len(f.begun) != 0 {
-			t.Fatalf("begun = %v, want no second start", f.begun)
-		}
-		if end, ok := f.ends["ok"]; !ok || end.ExitCode != 0 {
-			t.Fatalf("ends = %+v, want stored exit once", f.ends)
-		}
-		if f.finishes != 1 {
-			t.Fatalf("finishes = %d, want 1", f.finishes)
-		}
-	})
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			checkRestart(t, tc.state, tc.wantExit, tc.wantMsg)
+		})
+	}
+}
+
+// checkRestart stores a step state, runs the launcher, and checks that the
+// step did not start again and that the server got the stored exit once.
+func checkRestart(t *testing.T, stateName string, wantCode int, wantMsg string) {
+	t.Helper()
+
+	marker := filepath.Join(t.TempDir(), "started")
+	state := run.NewStepState(t.TempDir())
+
+	stored := run.StepState{
+		Name: "ok", State: stateName, ExitCode: 7,
+		StartedAt: time.Now().UTC(), FinishedAt: time.Now().UTC(),
+		LogChunks: 0, LogSHA256: "", NextLogSeq: 0, Reported: false,
+	}
+	if err := state.Save(stored); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+
+	f := newFake(step("ok", "touch", marker))
+	cfg := config(t, f)
+	cfg.StepState = state
+	wantExit(t, cfg, launcher.ExitOK)
+
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("the step started a second time")
+	}
+
+	if end, ok := f.ends["ok"]; !ok || end.ExitCode != wantCode {
+		t.Fatalf("ends = %+v, want one exit code %d", f.ends, wantCode)
+	}
+
+	if wantMsg != "" && (f.finish == nil || !strings.Contains(f.finish.Message, wantMsg)) {
+		t.Fatalf("finish = %+v, want %q", f.finish, wantMsg)
+	}
+
+	got, err := state.Load("ok")
+	if err != nil || !got.Reported || got.State != run.StepDone {
+		t.Fatalf("state = %+v, %v; want done and reported", got, err)
+	}
 }
 
 func TestLauncherDeniesTokenFromOtherClaim(t *testing.T) {
@@ -342,7 +380,11 @@ func TestLauncherDeniesTokenFromOtherClaim(t *testing.T) {
 
 		f := newFake(step("ok", "true"))
 		f.openAnswer = refusal(409, protocol.ErrorClaimLost)
-		_, err := session.Open(t.Context(), &session.Client{Server: "https://dustpan.example.com", Transport: f, Release: "0.0.1", Now: nil}, "handoff-token")
+		_, err := session.Open(
+			t.Context(),
+			&session.Client{Server: "https://dustpan.example.com", Transport: f, Release: "0.0.1", Now: nil},
+			"handoff-token",
+		)
 		wantClaimLost(t, err)
 		wantExit(t, config(t, f), launcher.ExitClaimLost)
 	})
@@ -359,6 +401,10 @@ func TestLauncherDeniesTokenFromOtherClaim(t *testing.T) {
 		}
 		err = sess.PutLog(t.Context(), "log", 0, []byte("x"))
 		wantClaimLost(t, err)
+
+		g := newFake(step("log", "echo", "hello"))
+		g.logErr[0] = refusal(409, protocol.ErrorClaimLost)
+		wantExit(t, config(t, g), launcher.ExitClaimLost)
 	})
 
 	t.Run("exit", func(t *testing.T) {
@@ -371,8 +417,22 @@ func TestLauncherDeniesTokenFromOtherClaim(t *testing.T) {
 		if err != nil {
 			t.Fatalf("open: %v", err)
 		}
-		err = sess.EndStep(t.Context(), "ok", protocol.StepEnd{ExitCode: 0, StartedAt: time.Now().UTC(), FinishedAt: time.Now().UTC(), LogChunks: 0, LogSHA256: ""})
+		err = sess.EndStep(
+			t.Context(),
+			"ok",
+			protocol.StepEnd{
+				ExitCode:   0,
+				StartedAt:  time.Now().UTC(),
+				FinishedAt: time.Now().UTC(),
+				LogChunks:  0,
+				LogSHA256:  "",
+			},
+		)
 		wantClaimLost(t, err)
+
+		g := newFake(step("ok", "true"))
+		g.endErr = refusal(409, protocol.ErrorClaimLost)
+		wantExit(t, config(t, g), launcher.ExitClaimLost)
 	})
 }
 

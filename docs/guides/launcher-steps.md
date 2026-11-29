@@ -1,0 +1,56 @@
+# Check the steps of a launcher job
+
+The launcher starts each step of a job as an argument list. It starts no shell.
+Text such as `a; rm -rf x` stays one argument of the program. The launcher
+checks each step before it starts the process. `opendustpan job steps validate`
+runs the same check on a local file, and it makes no call to a server.
+
+## The rules of a step
+
+| Rule | Limit |
+| --- | --- |
+| Number of arguments | 1 to 256 |
+| Size of all arguments together | 131072 bytes at most |
+| NUL byte in an argument | Not allowed |
+| Program (the first argument) | A bare name such as `sh`, or a clean absolute path such as `/usr/bin/sh` |
+
+A relative path such as `./run` or `bin/run` is not a bare name. A path such as
+`/usr/../usr/bin/sh` is not clean. A step that breaks a rule does not start.
+The launcher writes the refusal to the job log, ends the phase failed, and
+writes an audit entry with the claim and the step. The error code is
+`launcher.step-invalid`.
+
+## Check a steps file
+
+Write the steps in a JSON file:
+
+```json
+{"steps": [{"name": "say", "args": ["echo", "hello; world"]}]}
+```
+
+Check the file:
+
+```sh
+opendustpan job steps validate steps.json
+```
+
+A good file prints one line and the command exits with 0:
+
+```text
+1 steps are valid
+```
+
+A bad file prints one JSON line for each refused step on the standard output,
+and the command exits with 2:
+
+```json
+{"step":"bad","code":"launcher.step-invalid","message":"the program of the step is not a bare name or an absolute path"}
+```
+
+## Restart of the launcher
+
+The launcher keeps one state file for each step in the directory `steps` of its
+work directory. The state is `starting`, `running` or `done`. After a restart
+the launcher reads the file. It starts no step a second time. A step that
+was `done` and not reported gets its stored exit code reported once. A step that
+was `starting` or `running` ends with the exit code -1, and the phase fails.
