@@ -36,10 +36,6 @@ When a step ends, the launcher SHALL report one exit code with ReportExit under 
 - **WHEN** the launcher restarts before it reports the exit
 - **THEN** the launcher reads the local step state file and reports the stored exit once with no second start.
 
-#### Scenario: ReportExit duplicate refused
-- **WHEN** a launcher reports an exit twice for one step
-- **THEN** the server keeps the first exit code and refuses the second report.
-
 #### Scenario: ReportExit wrong claim denied
 - **WHEN** an exit report carries a handoff token from another claim
 - **THEN** the server denies the report with code `claim-lost` and status 409.
@@ -60,9 +56,9 @@ While a step runs, the launcher SHALL stream output as ordered chunks of at most
 - **WHEN** the log stream breaks mid-step
 - **THEN** the launcher resumes from the stored next sequence number with no repeat.
 
-#### Scenario: refuse oversize chunk
-- **WHEN** a log chunk holds more than 65536 bytes
-- **THEN** the server refuses the chunk with code `runner.limit`.
+#### Scenario: cut output at the chunk bound
+- **WHEN** a step writes more than 65536 bytes at once
+- **THEN** the launcher sends the output as chunks of at most 65536 bytes.
 
 ### Requirement: claim check at use
 
@@ -71,10 +67,6 @@ When the server gets a stream chunk or an exit report, the server SHALL check th
 #### Scenario: deny stream on lost claim
 - **WHEN** a stream chunk carries a handoff token with no claim
 - **THEN** the server denies the chunk with code `claim-lost` and status 409 and stops the session.
-
-#### Scenario: audit denial
-- **WHEN** the server denies a stream chunk or an exit report
-- **THEN** the server writes an audit entry with the claim, the step, and the denial reason.
 
 ### Requirement: validate local file
 
