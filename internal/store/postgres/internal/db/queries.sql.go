@@ -2641,6 +2641,32 @@ func (q *Queries) CreateAccessToken(ctx context.Context, arg CreateAccessTokenPa
 	return result.RowsAffected(), nil
 }
 
+const createAgentRecord = `-- name: CreateAgentRecord :execrows
+INSERT INTO agent_record (principal_id, fallback_group_id, creator_id, created_at_ms)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT DO NOTHING
+`
+
+type CreateAgentRecordParams struct {
+	PrincipalID     string
+	FallbackGroupID string
+	CreatorID       string
+	CreatedAtMs     int64
+}
+
+func (q *Queries) CreateAgentRecord(ctx context.Context, arg CreateAgentRecordParams) (int64, error) {
+	result, err := q.db.Exec(ctx, createAgentRecord,
+		arg.PrincipalID,
+		arg.FallbackGroupID,
+		arg.CreatorID,
+		arg.CreatedAtMs,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const createAgentSecretItem = `-- name: CreateAgentSecretItem :execrows
 INSERT INTO agent_secret_items (ref, name, ciphertext, created_at_ms, changed_at_ms, last_used_at_ms)
 VALUES ($1, $2, $3, $4, $5, 0)
@@ -2661,6 +2687,32 @@ func (q *Queries) CreateAgentSecretItem(ctx context.Context, arg CreateAgentSecr
 		arg.Ciphertext,
 		arg.CreatedAtMs,
 		arg.ChangedAtMs,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const createAgentSponsor = `-- name: CreateAgentSponsor :execrows
+INSERT INTO agent_sponsor (principal_id, sponsor_id, added_by, added_at_ms)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT DO NOTHING
+`
+
+type CreateAgentSponsorParams struct {
+	PrincipalID string
+	SponsorID   string
+	AddedBy     string
+	AddedAtMs   int64
+}
+
+func (q *Queries) CreateAgentSponsor(ctx context.Context, arg CreateAgentSponsorParams) (int64, error) {
+	result, err := q.db.Exec(ctx, createAgentSponsor,
+		arg.PrincipalID,
+		arg.SponsorID,
+		arg.AddedBy,
+		arg.AddedAtMs,
 	)
 	if err != nil {
 		return 0, err
@@ -6559,6 +6611,23 @@ func (q *Queries) GetAgentConnectionPending(ctx context.Context, probeID string)
 	return i, err
 }
 
+const getAgentRecord = `-- name: GetAgentRecord :one
+SELECT principal_id, fallback_group_id, creator_id, created_at_ms FROM agent_record
+WHERE principal_id = $1
+`
+
+func (q *Queries) GetAgentRecord(ctx context.Context, principalID string) (AgentRecord, error) {
+	row := q.db.QueryRow(ctx, getAgentRecord, principalID)
+	var i AgentRecord
+	err := row.Scan(
+		&i.PrincipalID,
+		&i.FallbackGroupID,
+		&i.CreatorID,
+		&i.CreatedAtMs,
+	)
+	return i, err
+}
+
 const getAgentSecretItem = `-- name: GetAgentSecretItem :one
 SELECT ref, name, created_at_ms, changed_at_ms, last_used_at_ms
 FROM agent_secret_items
@@ -6597,6 +6666,24 @@ func (q *Queries) GetAgentSecretItemCiphertext(ctx context.Context, ref string) 
 	var ciphertext []byte
 	err := row.Scan(&ciphertext)
 	return ciphertext, err
+}
+
+const getAgentSponsorCheck = `-- name: GetAgentSponsorCheck :one
+SELECT id, kind, disabled_at_ms FROM principals
+WHERE id = $1 AND deleted_at_ms IS NULL
+`
+
+type GetAgentSponsorCheckRow struct {
+	ID           string
+	Kind         string
+	DisabledAtMs pgtype.Int8
+}
+
+func (q *Queries) GetAgentSponsorCheck(ctx context.Context, id string) (GetAgentSponsorCheckRow, error) {
+	row := q.db.QueryRow(ctx, getAgentSponsorCheck, id)
+	var i GetAgentSponsorCheckRow
+	err := row.Scan(&i.ID, &i.Kind, &i.DisabledAtMs)
+	return i, err
 }
 
 const getAuditChainCheck = `-- name: GetAuditChainCheck :one
@@ -15534,6 +15621,37 @@ func (q *Queries) ListAgentSecretItems(ctx context.Context) ([]ListAgentSecretIt
 			&i.CreatedAtMs,
 			&i.ChangedAtMs,
 			&i.LastUsedAtMs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAgentSponsors = `-- name: ListAgentSponsors :many
+SELECT principal_id, sponsor_id, added_by, added_at_ms FROM agent_sponsor
+WHERE principal_id = $1
+ORDER BY sponsor_id
+`
+
+func (q *Queries) ListAgentSponsors(ctx context.Context, principalID string) ([]AgentSponsor, error) {
+	rows, err := q.db.Query(ctx, listAgentSponsors, principalID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AgentSponsor
+	for rows.Next() {
+		var i AgentSponsor
+		if err := rows.Scan(
+			&i.PrincipalID,
+			&i.SponsorID,
+			&i.AddedBy,
+			&i.AddedAtMs,
 		); err != nil {
 			return nil, err
 		}

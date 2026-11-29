@@ -1015,6 +1015,42 @@ func TestCreatePrincipalRefusesAgentAndUnknownKinds(t *testing.T) {
 	}
 }
 
+// TestCreatePrincipalRefusesTheAgentSubject proves that the create route
+// refuses the subject of the agent record for each kind that the route makes,
+// with 400 agent.subject-reserved, and stores no row.
+func TestCreatePrincipalRefusesTheAgentSubject(t *testing.T) {
+	t.Parallel()
+
+	for _, kind := range []string{"person", "service", "workload"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+
+			principals := newTestPrincipals(t)
+			handler := newPrincipalHandler(t, principals)
+
+			status, body := createPrincipalAsSession(t, handler,
+				`{"subject":"`+principal.AgentSubject+`","kind":"`+kind+`"}`)
+			if status != http.StatusBadRequest || !strings.Contains(body, `"errorCode":"agent.subject-reserved"`) {
+				t.Fatalf("create of a %s with the agent subject = %d %s, want 400 agent.subject-reserved",
+					kind, status, body)
+			}
+
+			// The refusal stores no row. The only row is the person "tester",
+			// made by the sign-in.
+			page, err := principals.ListPrincipals(
+				t.Context(), principal.PageRequest{Prefix: "", Cursor: "", Limit: 0}, "",
+			)
+			if err != nil {
+				t.Fatalf("list principals: %v", err)
+			}
+
+			if page.Total != 1 {
+				t.Fatalf("the store holds %d principals, want only the person tester", page.Total)
+			}
+		})
+	}
+}
+
 // TestCreatePrincipalRefusesAgentKindNamesTheListingRoute proves that the
 // refusal of an agent names the route that helps: the route that lists the
 // principals of one kind, which a caller can read for the agent records that
@@ -1040,30 +1076,26 @@ func TestCreatePrincipalRefusesAgentKindNamesTheListingRoute(t *testing.T) {
 func TestListPrincipalsFiltersByKind(t *testing.T) {
 	t.Parallel()
 
-	svc, st := newTestPrincipalStore(t)
+	svc, _ := newTestPrincipalStore(t)
 	handler := newPrincipalHandler(t, svc)
 
 	// The create route makes no agent, so the test seeds the record that the
-	// server makes from the model connect request.
-	at := time.Date(2026, time.November, 15, 12, 0, 0, 0, time.UTC)
-	agent := principal.Principal{
-		CreatedAt: at, UpdatedAt: at, DisabledAt: time.Time{},
-		ID: "prn-agent", Subject: "agent-bot", DisplayName: "", Kind: principal.KindAgent,
-		Source: principal.SourceLocal, Namespace: "", GroupCount: 0, BreakGlass: false,
-	}
-	if err := st.CreatePrincipal(t.Context(), agent, storetest.ServerChange(at, "principal:prn-agent")); err != nil {
-		t.Fatalf("seed the agent record: %v", err)
-	}
+	// server makes from the model connect request. The list of the kind agent
+	// reads the grants of each record, so it needs the store of the grants.
+	backed, st := newServiceBackedHandlerOf(
+		t, tokenAuthenticator{}, selectiveAuthorizer{deny: map[identity.Action]bool{}},
+	)
+	seedAgentRecord(t, st)
 
 	var agents struct {
 		Principals []principalDoc `json:"principals"`
 		Total      int64          `json:"total"`
 	}
-	mustCall(t, handler, apiCall{http.MethodGet, "/api/server/principals?kind=agent", "", http.StatusOK}, &agents)
+	mustCall(t, backed, apiCall{http.MethodGet, "/api/server/principals?kind=agent", "", http.StatusOK}, &agents)
 
-	if agents.Total != 1 || len(agents.Principals) != 1 || agents.Principals[0].Subject != "agent-bot" ||
+	if agents.Total != 1 || len(agents.Principals) != 1 || agents.Principals[0].Subject != "dusty" ||
 		agents.Principals[0].Kind != "agent" {
-		t.Fatalf("the list of the kind agent = %+v, want only agent-bot of the kind agent", agents)
+		t.Fatalf("the list of the kind agent = %+v, want only dusty of the kind agent", agents)
 	}
 
 	status, body := call(t, handler, apiCall{
@@ -1755,5 +1787,109 @@ func TestLastSiteAdministratorErrorIsConflict(t *testing.T) {
 	status, message := apiserver.ClassifyForTest(err)
 	if status != http.StatusConflict || !strings.Contains(message, "last site administrator") {
 		t.Fatalf("classified as %d %q, want 409 and the last site administrator error", status, message)
+	}
+}
+
+// agentDoc decodes one agent record of the principal list.
+type agentDoc struct {
+	principalDoc
+
+	Sponsors      []string   `json:"sponsors"`
+	Creator       string     `json:"creator"`
+	CeilingGrants []grantDoc `json:"ceilingGrants"`
+}
+
+// TestListAgentPrincipalsNeedsTheAction proves that the principal list of
+// the kind agent answers the sponsors, the creator and the ceiling grants,
+// and that a caller without the read action gets no row.
+func TestListAgentPrincipalsNeedsTheAction(t *testing.T) {
+	t.Parallel()
+
+	allow, st := newServiceBackedHandlerOf(
+		t, tokenAuthenticator{}, selectiveAuthorizer{deny: map[identity.Action]bool{}},
+	)
+
+	seedAgentRecord(t, st)
+
+	var agents struct {
+		Principals []agentDoc `json:"principals"`
+		Total      int64      `json:"total"`
+	}
+
+	mustCall(t, allow, apiCall{http.MethodGet, "/api/server/principals?kind=agent", "", http.StatusOK}, &agents)
+
+	if agents.Total != 1 || len(agents.Principals) != 1 {
+		t.Fatalf("the list of the kind agent = %+v, want one record", agents)
+	}
+
+	got := agents.Principals[0]
+	if got.Subject != "dusty" || len(got.Sponsors) != 1 || got.Creator == "" || len(got.CeilingGrants) == 0 {
+		t.Fatalf("the agent record = %+v, want dusty with one sponsor, a creator and its grants", got)
+	}
+
+	deny, _ := newServiceBackedHandlerOf(
+		t, tokenAuthenticator{}, selectiveAuthorizer{
+			deny: map[identity.Action]bool{identity.ActionServerReadPrincipals: true},
+		},
+	)
+
+	status, _ := call(t, deny, apiCall{http.MethodGet, "/api/server/principals?kind=agent", "", http.StatusForbidden})
+	if status != http.StatusForbidden {
+		t.Fatalf("the list without the read action answers %d, want 403", status)
+	}
+}
+
+// seedAgentRecord stores the Dusty record that the model connect request
+// makes: the principal, its sponsor and its ceiling grant on the
+// installation.
+func seedAgentRecord(t *testing.T, st *sqlite.Store) {
+	t.Helper()
+
+	ctx := t.Context()
+	at := time.Date(2026, time.November, 20, 12, 0, 0, 0, time.UTC)
+
+	sponsors, err := principal.NewService(principal.Config{
+		TempAdmins: nil,
+		Store:      st,
+		Guard:      principal.AdminOnlyGuard{},
+		GroupReach: nil,
+		Namespaces: nil,
+		Tokens:     nil,
+		Now:        nil,
+		NewID:      nil,
+	})
+	if err != nil {
+		t.Fatalf("principal service: %v", err)
+	}
+
+	sponsor, err := sponsors.CreatePrincipal(ctx, storetest.ServerChange(at, "principal:test"), principal.Input{
+		Subject: "sponsor@example.com", DisplayName: "", Kind: principal.KindPerson,
+	})
+	if err != nil {
+		t.Fatalf("create the sponsor: %v", err)
+	}
+
+	dusty, err := sponsors.CreateAgent(ctx, storetest.ServerChange(at, principal.Ref(sponsor.ID)), principal.AgentInput{
+		Subject: "dusty", Sponsors: []string{sponsor.ID}, FallbackGroup: "", Creator: sponsor.ID,
+	})
+	if err != nil {
+		t.Fatalf("create the agent: %v", err)
+	}
+
+	grant := access.Grant{
+		CreatedAt: at, Condition: nil, Object: identity.ServerObject(), ID: "grt-agent-test-0001",
+		Role: access.RoleAgentToolsRead, CreatedBy: sponsor.Subject,
+		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: dusty.ID},
+	}
+
+	grantErr := st.CreateGrant(
+		ctx,
+		grant,
+		namespace.Fence{Namespace: "", FailoverVersion: 0},
+		storetest.ServerChange(at, access.GrantIDRef(grant.ID)),
+		nil,
+	)
+	if grantErr != nil {
+		t.Fatalf("create the ceiling grant: %v", grantErr)
 	}
 }

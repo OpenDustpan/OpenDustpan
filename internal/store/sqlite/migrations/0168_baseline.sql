@@ -177,6 +177,21 @@ CREATE TABLE "update_journal" (
     FOREIGN KEY (stack_id, update_id) REFERENCES updates (stack_id, id) ON DELETE CASCADE
 ) STRICT;
 
+CREATE TABLE agent_record (
+    principal_id      TEXT    NOT NULL PRIMARY KEY REFERENCES principals (id),
+    fallback_group_id TEXT    NOT NULL DEFAULT '',
+    creator_id        TEXT    NOT NULL REFERENCES principals (id),
+    created_at_ms     INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE agent_sponsor (
+    principal_id TEXT    NOT NULL REFERENCES agent_record (principal_id),
+    sponsor_id   TEXT    NOT NULL REFERENCES principals (id),
+    added_by     TEXT    NOT NULL REFERENCES principals (id),
+    added_at_ms  INTEGER NOT NULL,
+    PRIMARY KEY (principal_id, sponsor_id)
+) STRICT;
+
 CREATE TABLE principals (
     id            TEXT    NOT NULL PRIMARY KEY,
     subject       TEXT    NOT NULL,
@@ -1860,6 +1875,8 @@ CREATE INDEX inventory_unit_id ON inventory (unit_id);
 CREATE INDEX state_versions_workspace_id ON state_versions (workspace_id);
 
 CREATE INDEX state_versions_workspace_finalized ON state_versions (workspace_id, finalized_at_ms DESC);
+
+CREATE INDEX agent_sponsor_sponsor ON agent_sponsor (sponsor_id);
 
 CREATE UNIQUE INDEX principals_subject ON principals (subject) WHERE deleted_at_ms IS NULL;
 

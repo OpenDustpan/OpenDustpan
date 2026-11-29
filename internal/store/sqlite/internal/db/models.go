@@ -66,6 +66,13 @@ type AgentEgressAllowlistRule struct {
 	Http int64
 }
 
+type AgentRecord struct {
+	PrincipalID     string
+	FallbackGroupID string
+	CreatorID       string
+	CreatedAtMs     int64
+}
+
 type AgentSecretItem struct {
 	Ref          string
 	Name         string
@@ -78,6 +85,13 @@ type AgentSecretItem struct {
 type AgentSecretRef struct {
 	Ref    string
 	Secret string
+}
+
+type AgentSponsor struct {
+	PrincipalID string
+	SponsorID   string
+	AddedBy     string
+	AddedAtMs   int64
 }
 
 type AuditChainCheck struct {

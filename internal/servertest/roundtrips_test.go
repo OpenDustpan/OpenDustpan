@@ -1617,6 +1617,10 @@ const attemptClaimTrips = 23
 // The fixed part also holds agentConnectionTablesTrips, the measured change
 // for the seven tables of the agent connection together.
 //
+// The fixed part also holds stagedAgentRecordCheckTrips: the staged check of
+// the agent records and their sponsors makes 4 count statements, once for each
+// restore.
+//
 // The fixed part also holds attemptClaimTrips, and perTable holds the
 // claimReadTrips of the claim read for the table file of each table: the
 // backup that the restore holds reads the claim before each put under
@@ -1629,13 +1633,20 @@ func restoreModel() costModel {
 			breakGlassFloorTrips + breakGlassPasswordTrips + serverAuditLockTrips + checkpointSupersedesTrips +
 			droppedRunnerCredentialTrips + proxyRuleSetTrips + poolProxySettingsTrips + sharingRuleTrips + trustBundleTrips +
 			updateLeaseExpireTrips + swappedSettingTrips + settingChangeEntryTrips - eventReceiptTrips - profileOpenSessionTrips +
-			firstAdministratorTrips + claimTableTrips + agentConnectionTablesTrips,
+			firstAdministratorTrips + claimTableTrips + agentConnectionTablesTrips + stagedAgentRecordCheckTrips,
 		perTable:     7 + claimReadTrips,
 		perOther:     2,
 		perMigration: 2,
 		perUnit:      maintenanceScans + stateVersionReads,
 	}
 }
+
+// stagedAgentRecordCheckTrips is the number of round trips of the staged check
+// of the agent records (checkStagedAgentRecords): a record without its
+// principal, a sponsor without its record, a record with a wrong number of
+// sponsors, and a principal of the kind agent without a record. It does not
+// grow with the units or the tables.
+const stagedAgentRecordCheckTrips = 4
 
 // swappedSettingTrips is the number of round trips of the read of the restore
 // access setting row in the swap transaction: one SELECT after the swap and

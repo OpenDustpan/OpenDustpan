@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -137,16 +138,11 @@ func keepAccessTables(ctx context.Context, tx pgx.Tx, live, staging string) erro
 		return err
 	}
 
-	for _, table := range keepCopyTables() {
+	for _, table := range keepClearTables() {
 		clearQuery := "DELETE FROM " + pgIdent(staging) + "." + pgIdent(table)
 		if _, err := tx.Exec(ctx, clearQuery); err != nil {
 			return fmt.Errorf("clear staged access table %q: %w", table, backup.ErrExportRead)
 		}
-	}
-
-	clearGroups := "DELETE FROM " + pgIdent(staging) + "." + pgIdent(backup.TablePrincipalGroups)
-	if _, err := tx.Exec(ctx, clearGroups); err != nil {
-		return fmt.Errorf("clear staged access table %q: %w", backup.TablePrincipalGroups, backup.ErrExportRead)
 	}
 
 	if err := copyAccessTable(ctx, tx, live, staging, backup.TablePrincipalGroups); err != nil {
@@ -186,6 +182,38 @@ func keepCopyTables() []string {
 	}
 
 	return out
+}
+
+// keepClearTables lists the access tables that a keep clears from the
+// staged schema before it reloads them, children before parents so no
+// delete breaks a foreign key. agent_sponsor names agent_record, and
+// trust_bundle_versions names trust_bundles, so the reverse order of
+// backup.AccessTables deletes each child before the table that it names,
+// and the members and the mappings of a group before the group. trust_rules
+// also names trust_bundles, and there the reverse order holds the parent
+// first, so the list moves trust_rules in front of trust_bundles; the list
+// of the SQLite adapter holds the reverse order without this move, and
+// PostgreSQL checks the foreign key of the rules at the delete, so this
+// list cannot drop the bundles while the staged rules still name them.
+// Principals merge by ID in mergePrincipals instead, so the list skips
+// them, like keepCopyTables: dropping a table from backup.AccessTables
+// drops it from the keep on both dialects.
+func keepClearTables() []string {
+	out := make([]string, 0, len(backup.AccessTables))
+
+	for _, table := range slices.Backward(backup.AccessTables) {
+		if table == backup.TablePrincipals || table == backup.TableTrustRules {
+			continue
+		}
+
+		out = append(out, table)
+	}
+
+	// Insert the rules at the place of the bundles, so the rules are cleared
+	// immediately before the bundles that they name.
+	bundles := slices.Index(out, backup.TableTrustBundles)
+
+	return slices.Insert(out, bundles, backup.TableTrustRules)
 }
 
 // copyAccessTable copies every row of table from the live schema into the

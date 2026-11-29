@@ -43,6 +43,20 @@ CREATE TABLE access_tokens (
     disabled_at_ms bigint
 );
 
+CREATE TABLE agent_record (
+    principal_id text NOT NULL,
+    fallback_group_id text DEFAULT ''::text NOT NULL,
+    creator_id text NOT NULL,
+    created_at_ms bigint NOT NULL
+);
+
+CREATE TABLE agent_sponsor (
+    principal_id text NOT NULL,
+    sponsor_id text NOT NULL,
+    added_by text NOT NULL,
+    added_at_ms bigint NOT NULL
+);
+
 CREATE TABLE audit_chain_check (
     id smallint NOT NULL,
     checked_at_ms bigint NOT NULL,
@@ -1848,6 +1862,12 @@ ALTER TABLE ONLY access_token_policy
 ALTER TABLE ONLY access_tokens
     ADD CONSTRAINT access_tokens_pkey PRIMARY KEY (id);
 
+ALTER TABLE ONLY agent_record
+    ADD CONSTRAINT agent_record_pkey PRIMARY KEY (principal_id);
+
+ALTER TABLE ONLY agent_sponsor
+    ADD CONSTRAINT agent_sponsor_pkey PRIMARY KEY (principal_id, sponsor_id);
+
 ALTER TABLE ONLY audit_chain_check
     ADD CONSTRAINT audit_chain_check_pkey PRIMARY KEY (id);
 
@@ -2340,6 +2360,8 @@ CREATE UNIQUE INDEX access_tokens_digest ON access_tokens USING btree (digest);
 
 CREATE INDEX access_tokens_principal ON access_tokens USING btree (principal_id, created_at_ms DESC, id COLLATE "C" DESC);
 
+CREATE INDEX agent_sponsor_sponsor ON agent_sponsor USING btree (sponsor_id);
+
 CREATE INDEX audit_entries_ns_time ON audit_entries USING btree (namespace, at_ms DESC, sequence DESC);
 
 CREATE INDEX blob_purges_age ON blob_purges USING btree (purged_at_ms, tool COLLATE "C", unit_id COLLATE "C");
@@ -2573,6 +2595,21 @@ CREATE INDEX workspaces_live_name ON workspaces USING btree (namespace, name) WH
 
 ALTER TABLE ONLY access_tokens
     ADD CONSTRAINT access_tokens_principal_id_fkey FOREIGN KEY (principal_id) REFERENCES principals(id);
+
+ALTER TABLE ONLY agent_record
+    ADD CONSTRAINT agent_record_creator_id_fkey FOREIGN KEY (creator_id) REFERENCES principals(id);
+
+ALTER TABLE ONLY agent_record
+    ADD CONSTRAINT agent_record_principal_id_fkey FOREIGN KEY (principal_id) REFERENCES principals(id);
+
+ALTER TABLE ONLY agent_sponsor
+    ADD CONSTRAINT agent_sponsor_added_by_fkey FOREIGN KEY (added_by) REFERENCES principals(id);
+
+ALTER TABLE ONLY agent_sponsor
+    ADD CONSTRAINT agent_sponsor_principal_id_fkey FOREIGN KEY (principal_id) REFERENCES agent_record(principal_id);
+
+ALTER TABLE ONLY agent_sponsor
+    ADD CONSTRAINT agent_sponsor_sponsor_id_fkey FOREIGN KEY (sponsor_id) REFERENCES principals(id);
 
 ALTER TABLE ONLY checkpoints
     ADD CONSTRAINT checkpoints_stack_id_fkey FOREIGN KEY (stack_id) REFERENCES stacks(id) ON DELETE CASCADE;
