@@ -6,6 +6,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -152,10 +154,71 @@ func runMode(args *launcher.Args, log *slog.Logger) launcher.ExitCode {
 
 	client := &session.Client{Server: args.Server, Transport: transport, Release: release(), Now: nil}
 
+	// Fail closed: no step runs without a step state that the launcher made.
+	steps, err := newStepState(args.WorkDir)
+	if err != nil {
+		log.Error("prepare the step state directory", slog.Any("error", err))
+
+		return launcher.ExitSandbox
+	}
+
 	return run.Run(context.Background(), &run.Config{
 		Client: client, Handoff: handoff, WorkDir: args.WorkDir, Path: os.Getenv("PATH"), Logger: log, Stop: stop,
 		Grace: nil, RenewEvery: 0, ChunkSize: 0, FlushEvery: 0, Retry: 0, Sleep: nil,
+		StepState: steps, Audit: logAudit{log: log},
 	})
+}
+
+// stepsDir is the name of the step state directory in the work directory.
+const stepsDir = "steps"
+
+// errWorkDirRelative is the error for a work directory that is not absolute.
+var errWorkDirRelative = errors.New("the work directory is not an absolute path")
+
+// newStepState makes the step state directory in the work directory and
+// returns the store of it. A directory that it cannot make is an error.
+func newStepState(workDir string) (*run.StepStore, error) {
+	// Defense in depth: run.Run refuses a relative work directory too; this
+	// check stays so that a new caller cannot make the directory relative to
+	// the current directory, and the root on "/" below needs an absolute path.
+	if !filepath.IsAbs(workDir) {
+		return nil, fmt.Errorf("%w: %q", errWorkDirRelative, workDir)
+	}
+
+	dir := filepath.Join(filepath.Clean(workDir), stepsDir)
+
+	// The directory is made through a root on "/", so that no ".." in the
+	// path can leave the file system tree of the path.
+	fsRoot, err := os.OpenRoot(string(filepath.Separator))
+	if err != nil {
+		return nil, fmt.Errorf("open the file system root: %w", err)
+	}
+
+	mkErr := fsRoot.MkdirAll(dir[1:], launcher.ModeDir)
+
+	if err = fsRoot.Close(); err != nil && mkErr == nil {
+		mkErr = err
+	}
+
+	if mkErr != nil {
+		return nil, fmt.Errorf("make the step state directory: %w", mkErr)
+	}
+
+	return run.NewStepState(dir), nil
+}
+
+// logAudit implements run.StepAudit: it writes each refusal of a step to the
+// launcher logger.
+type logAudit struct {
+	log *slog.Logger
+}
+
+// RecordStepRefusal writes the claim, the step and the reason to the logger.
+func (a logAudit) RecordStepRefusal(ctx context.Context, claim, step, reason string) error {
+	a.log.LogAttrs(ctx, slog.LevelWarn, "step refused",
+		slog.String("claim", claim), slog.String("step", step), slog.String("reason", reason))
+
+	return nil
 }
 
 // readHandoff reads the handoff token through the handoff h. It reads a

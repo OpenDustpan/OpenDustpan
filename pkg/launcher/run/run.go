@@ -46,7 +46,8 @@ type Config struct {
 	// RenewEvery is the time between two renewals. Zero takes a third of
 	// the lease.
 	RenewEvery time.Duration
-	// ChunkSize is the largest log chunk. Zero takes DefaultChunkSize.
+	// ChunkSize is the largest log chunk, at most MaxChunkSize. Zero takes
+	// DefaultChunkSize.
 	ChunkSize int
 	// FlushEvery is the longest time that the output of a step waits
 	// before it is sent. Zero takes DefaultFlushEvery.
@@ -57,11 +58,11 @@ type Config struct {
 	// Sleep waits before a retry of a call and reports false when the
 	// wait ended before the duration. Nil waits on the clock.
 	Sleep func(ctx context.Context, d time.Duration) bool
-	// StepState keeps the local state file of each step. Nil takes a store
-	// in the directory "steps" of WorkDir. Run opens it before the first step.
+	// StepState keeps the local state file of each step. Run refuses a nil
+	// StepState and opens the store before the first step.
 	StepState *StepStore
-	// Audit gets the record of each step that the launcher refuses before
-	// start. Nil writes no record.
+	// Audit gets the record of each step that the launcher refuses. Run
+	// refuses a nil Audit.
 	Audit StepAudit
 }
 
@@ -73,7 +74,7 @@ type StepAudit interface {
 
 // Defaults of Config.
 const (
-	DefaultChunkSize  = 256 << 10
+	DefaultChunkSize  = MaxChunkSize
 	DefaultFlushEvery = 2 * time.Second
 	DefaultRetry      = time.Second
 	// retries is the number of retries of a call that got no answer.
@@ -108,14 +109,16 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 		steps:    cfg.StepState,
 	}
 
+	if err := checkConfig(cfg); err != nil {
+		r.log.ErrorContext(ctx, "check the launcher configuration", slog.Any("error", err))
+
+		return launcher.ExitUsage
+	}
+
 	if err := r.prepareDirs(); err != nil {
 		r.log.WarnContext(ctx, "prepare the work directory", slog.Any("error", err))
 
 		return launcher.ExitSandbox
-	}
-
-	if r.steps == nil {
-		r.steps = NewStepState(filepath.Join(cfg.WorkDir, "steps"))
 	}
 
 	sess, code := r.open(ctx)
@@ -127,6 +130,24 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 	r.profile = sess.Assignment.Profile
 
 	return r.runPhase(ctx)
+}
+
+// checkConfig refuses a Config that would run a step with no step state, no
+// audit of a refusal, or a log chunk above MaxChunkSize. It fails closed:
+// no field takes a default that the caller did not choose.
+func checkConfig(cfg *Config) error {
+	switch {
+	case cfg.StepState == nil:
+		return fmt.Errorf("%w: the configuration has no step state", launcher.ErrUsage)
+	case cfg.Audit == nil:
+		return fmt.Errorf("%w: the configuration has no audit of step refusals", launcher.ErrUsage)
+	case cfg.ChunkSize < 0 || cfg.ChunkSize > MaxChunkSize:
+		return fmt.Errorf(
+			"%w: the log chunk size %d is not 0 to %d bytes", launcher.ErrUsage, cfg.ChunkSize, MaxChunkSize,
+		)
+	default:
+		return nil
+	}
 }
 
 // logger returns the logger of cfg, or a logger that writes nothing.

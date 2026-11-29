@@ -103,29 +103,53 @@ func CheckStepArgs(args []string) error {
 	return nil
 }
 
+// The limits of the log stream of one step.
+const (
+	// MaxChunkSize is the largest log chunk that the launcher sends.
+	MaxChunkSize = 64 << 10
+	// MaxChunksPerSecond is the largest number of log chunks that the
+	// launcher sends for one step in one second.
+	MaxChunksPerSecond = 100
+)
+
 // StartStep is the checked start of one step: it validates the step, starts
-// the process with no shell, and streams its output. It does not record the
-// begin or end of the step in the session; the caller does that.
-func (r *phaseRun) StartStep(ctx context.Context, step *protocol.Step) (stepResult, stepLog) {
+// the process with no shell, and streams its output. It calls onStart with
+// the process ID once the process runs; when onStart fails, it ends the
+// process and the step fails. It does not record the begin or end of the
+// step in the session; the caller does that.
+func (r *phaseRun) StartStep(
+	ctx context.Context, step *protocol.Step, onStart func(pid int) error,
+) (stepResult, stepLog) {
 	if err := r.authorizeClaimAtUse(ctx, step.Name, "open"); err != nil {
+		r.recordStepRefusal(ctx, step.Name, "the claim of the step cannot be authorized at open")
+
 		return r.callFailed("authorize the step start", err), stepLog{chunks: 0, sha256: ""}
 	}
 
 	logs := newLogSink(ctx, r, step.Name)
+	logs.put = r.streamChunk(ctx, step.Name)
+
+	// Defense in depth: Run refuses a chunk size above MaxChunkSize; this
+	// check stays so that a new caller of StartStep that skips Run never
+	// sends a larger chunk.
+	if logs.size > MaxChunkSize {
+		reason := fmt.Sprintf("the log chunk size %d is above %d bytes", logs.size, MaxChunkSize)
+		r.recordStepRefusal(ctx, step.Name, reason)
+
+		return stepResult{exitCode: -1, reason: reason}, stepLog{chunks: 0, sha256: ""}
+	}
+
 	masker := launcher.NewMasker(logs.add)
 
 	if err := masker.Add([]byte(r.cfg.Handoff)); err != nil {
-		return stepResult{
-			exitCode: -1,
-			reason:   "the launcher cannot mask the secrets of the step",
-		}, stepLog{
-			chunks: 0,
-			sha256: "",
-		}
+		reason := "the launcher cannot mask the secrets of the step"
+		r.recordStepRefusal(ctx, step.Name, reason)
+
+		return stepResult{exitCode: -1, reason: reason}, stepLog{chunks: 0, sha256: ""}
 	}
 
 	stopFlush := logs.flushEvery(r.flushEvery())
-	res := r.execStep(ctx, step, masker)
+	res := r.execStep(ctx, step, masker, onStart)
 
 	if err := masker.Close(); err != nil {
 		r.log.WarnContext(ctx, "close the log of the step", slog.String("step", step.Name), slog.Any("error", err))
@@ -145,10 +169,62 @@ func (r *phaseRun) StartStep(ctx context.Context, step *protocol.Step) (stepResu
 // claim of the session.
 func (r *phaseRun) ReportExit(ctx context.Context, name string, end protocol.StepEnd) error {
 	if err := r.authorizeClaimAtUse(ctx, name, "exit"); err != nil {
+		r.recordStepRefusal(ctx, name, "the claim of the step cannot be authorized at exit")
+
 		return err
 	}
 
 	return r.retry(ctx, func() error { return r.sess.EndStep(ctx, name, end) })
+}
+
+// minChunkGap is the shortest time between two log chunks of one step.
+const minChunkGap = time.Second / MaxChunksPerSecond
+
+// streamChunk returns the upload of the log chunks of the step name, with
+// its retries. Each chunk checks the claim first, holds at most
+// MaxChunkSize bytes, and waits so that the step sends at most
+// MaxChunksPerSecond chunks in one second. The log sink calls it under its
+// lock, one chunk at a time.
+func (r *phaseRun) streamChunk(ctx context.Context, name string) func(seq int, chunk []byte) error {
+	var last time.Time
+
+	return func(seq int, chunk []byte) error {
+		if err := r.authorizeClaimAtUse(ctx, name, "stream"); err != nil {
+			r.recordStepRefusal(ctx, name, "the claim of the step cannot be authorized at stream")
+
+			return err
+		}
+
+		// Defense in depth: StartStep refuses a chunk size above MaxChunkSize,
+		// and the server refuses a large chunk; this check stays so that no
+		// caller of the upload sends a larger chunk.
+		if len(chunk) > MaxChunkSize {
+			return fmt.Errorf("%w: the log chunk has %d bytes, above %d", ErrStepRefused, len(chunk), MaxChunkSize)
+		}
+
+		if !last.IsZero() {
+			if wait := minChunkGap - time.Since(last); wait > 0 && !waitCtx(ctx, wait) {
+				return fmt.Errorf("wait before the log chunk: %w", ctx.Err())
+			}
+		}
+
+		last = time.Now()
+
+		return r.retry(ctx, func() error { return r.sess.PutLog(ctx, name, seq, chunk) })
+	}
+}
+
+// waitCtx waits for d and reports false when ctx ended first.
+func waitCtx(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+
+	select {
+	case <-t.C:
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }
 
 // pumpWait is the longest wait for the end of the output of a step after
@@ -166,19 +242,32 @@ func (r *phaseRun) runStep(ctx context.Context, step *protocol.Step) stepResult 
 		return stepResult{exitCode: -1, reason: "the step name is not valid"}
 	}
 
-	st, err := r.steps.Load(step.Name)
+	claim, err := ClaimKey(r.sess.Assignment.Job, r.sess.Assignment.Phase)
+	if err != nil {
+		// Fail closed: a step state that names no valid claim could mix the
+		// steps of two claims, so the step does not start.
+		reason := "the claim of the step has no valid job ID and phase"
+		r.recordStepRefusal(ctx, step.Name, reason)
+
+		return stepResult{exitCode: -1, reason: reason}
+	}
+
+	st, err := r.steps.Load(claim, step.Name)
 
 	switch {
 	case err == nil:
 		return r.resumeStep(ctx, st)
 	case errors.Is(err, os.ErrNotExist):
-		return r.freshStep(ctx, step)
+		return r.freshStep(ctx, claim, step)
 	default:
 		// Fail closed: a state file that the launcher cannot read must not
 		// lead to a second start of the step.
 		r.log.WarnContext(ctx, "read the step state", slog.String("step", step.Name), slog.Any("error", err))
 
-		return stepResult{exitCode: -1, reason: "the local step state could not be read"}
+		reason := "the local step state could not be read"
+		r.recordStepRefusal(ctx, step.Name, reason)
+
+		return stepResult{exitCode: -1, reason: reason}
 	}
 }
 
@@ -193,6 +282,8 @@ func (r *phaseRun) storeFailed(ctx context.Context, step string, err error) step
 // resumeStep finishes a step that has a state file after a restart. It starts
 // no process: a done step reports its stored exit once, and a step that was
 // starting or running ended with no exit code, so it reports the exit code -1.
+// It ends the process group of a step that was running, once: the state
+// that it stores holds no process ID after that.
 func (r *phaseRun) resumeStep(ctx context.Context, st StepState) stepResult {
 	reason := ""
 
@@ -203,8 +294,15 @@ func (r *phaseRun) resumeStep(ctx context.Context, st StepState) stepResult {
 		// and reports the stored exit once.
 	case StepStarting, StepRunning:
 		reason = "the launcher restarted before the step ended; the step was not started twice"
+
+		// The process group of the step can still run after a restart of
+		// the launcher: end it, so that no orphan of the step changes
+		// anything after its exit is reported.
+		r.killGroup(st.Pid, syscall.SIGKILL)
+
 		st.State = StepDone
 		st.ExitCode = -1
+		st.Pid = 0
 		st.FinishedAt = time.Now().UTC()
 
 		if err := r.steps.Save(st); err != nil {
@@ -212,7 +310,10 @@ func (r *phaseRun) resumeStep(ctx context.Context, st StepState) stepResult {
 		}
 	default:
 		// Fail closed: an unknown state must not start a process.
-		return stepResult{exitCode: -1, reason: "the local step state is not valid"}
+		reason = "the local step state is not valid"
+		r.recordStepRefusal(ctx, st.Name, reason)
+
+		return stepResult{exitCode: -1, reason: reason}
 	}
 
 	if !st.Reported {
@@ -247,10 +348,10 @@ func (r *phaseRun) reportStored(ctx context.Context, st StepState) (stepResult, 
 
 // freshStep records the begin of a step that has no state file, runs it,
 // stores its end and reports it.
-func (r *phaseRun) freshStep(ctx context.Context, step *protocol.Step) stepResult {
+func (r *phaseRun) freshStep(ctx context.Context, claim string, step *protocol.Step) stepResult {
 	st := StepState{
-		Name: step.Name, State: StepStarting, ExitCode: -1, StartedAt: time.Now().UTC(), FinishedAt: time.Time{},
-		LogChunks: 0, LogSHA256: "", NextLogSeq: 0, Reported: false,
+		Claim: claim, Name: step.Name, State: StepStarting, ExitCode: -1, StartedAt: time.Now().UTC(),
+		FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "", NextLogSeq: 0, Pid: 0, Reported: false,
 	}
 
 	if err := r.steps.Save(st); err != nil {
@@ -267,8 +368,15 @@ func (r *phaseRun) freshStep(ctx context.Context, step *protocol.Step) stepResul
 		return r.storeFailed(ctx, step.Name, err)
 	}
 
-	res, logInfo := r.StartStep(ctx, step)
+	// The state holds the process ID while the step runs, so that a restart
+	// can end the process group of the step.
+	res, logInfo := r.StartStep(ctx, step, func(pid int) error {
+		st.Pid = pid
 
+		return r.steps.Save(st)
+	})
+
+	st.Pid = 0
 	st.State = StepDone
 	st.ExitCode = res.exitCode
 	st.FinishedAt = time.Now().UTC()
@@ -321,15 +429,23 @@ const claimLostReason = "the claim is lost"
 // launcher denies before start. It fails closed for the refusal: the step
 // still does not start when the audit write fails.
 func (r *phaseRun) recordStepRefusal(ctx context.Context, step, reason string) {
+	// Defense in depth: Run refuses a Config with no Audit, and a refusal
+	// needs an open session; this check stays so that a new caller of a
+	// step never panics here. The refusal still goes to the launcher log.
 	if r.cfg.Audit == nil || r.sess == nil {
+		r.log.WarnContext(ctx, "the step refusal has no audit to record it",
+			slog.Bool("session", r.sess != nil), slog.String("reason", reason))
+
 		return
 	}
 
 	claim := r.sess.Assignment.Job
 	// Defense in depth: audit records must name claim and step; this check
 	// stays so that an empty claim or invalid step name never produces an
-	// ambiguous denial record.
+	// ambiguous denial record. The refusal still goes to the launcher log.
 	if claim == "" || !job.ValidStepName(step) {
+		r.log.WarnContext(ctx, "the step refusal names no valid claim and step", slog.String("reason", reason))
+
 		return
 	}
 
@@ -430,7 +546,9 @@ func (r *phaseRun) refuseStep(step *protocol.Step, log launcher.Masker) (stepRes
 
 // execStep starts the process of the step and waits for its end, its
 // timeout, a cancel, a lost claim or a stop. The output goes to log.
-func (r *phaseRun) execStep(ctx context.Context, step *protocol.Step, log launcher.Masker) stepResult {
+func (r *phaseRun) execStep(
+	ctx context.Context, step *protocol.Step, log launcher.Masker, onStart func(pid int) error,
+) stepResult {
 	if res, refused := r.refuseStep(step, log); refused {
 		return res
 	}
@@ -488,7 +606,7 @@ func (r *phaseRun) execStep(ctx context.Context, step *protocol.Step, log launch
 		}
 	}()
 
-	res = r.wait(ctx, cmd, step)
+	res = r.waitStarted(ctx, cmd, step, onStart)
 
 	// The process group ends with the step, also the processes that the
 	// step left running.
@@ -504,6 +622,29 @@ func (r *phaseRun) execStep(ctx context.Context, step *protocol.Step, log launch
 	t.Stop()
 	r.closeFile(pr)
 	<-pumped
+
+	return res
+}
+
+// waitStarted gives the process ID of the started step to onStart, and waits
+// for the end of the step.
+func (r *phaseRun) waitStarted(
+	ctx context.Context, cmd *exec.Cmd, step *protocol.Step, onStart func(pid int) error,
+) stepResult {
+	// Fail closed: a step whose process ID the launcher cannot store could
+	// leave an orphan after a restart, so its process group ends at once.
+	startErr := onStart(cmd.Process.Pid)
+	if startErr != nil {
+		r.killGroup(cmd.Process.Pid, syscall.SIGKILL)
+	}
+
+	res := r.wait(ctx, cmd, step)
+
+	if startErr != nil {
+		r.log.WarnContext(ctx, "write the step state", slog.String("step", step.Name), slog.Any("error", startErr))
+
+		return stepResult{exitCode: -1, reason: "the local step state could not be stored"}
+	}
 
 	return res
 }

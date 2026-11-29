@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
@@ -98,6 +99,10 @@ type fakeServer struct {
 	ends         map[string]protocol.StepEnd
 	finish       *protocol.Finish
 	finishes     int
+	// endCalls counts the stored exit reports, and logAt holds the time of
+	// each stored log chunk.
+	endCalls int
+	logAt    []time.Time
 }
 
 func newFake(steps ...protocol.Step) *fakeServer {
@@ -111,6 +116,7 @@ func newFake(steps ...protocol.Step) *fakeServer {
 		openAnswer: nil, renew: nil, begin: nil, beginErr: nil, endErr: nil, logErr: map[int]*session.Response{},
 		finishAnswer: nil, renewals: 0, begun: nil,
 		logs: map[string][][]byte{}, ends: map[string]protocol.StepEnd{}, finish: nil, finishes: 0,
+		endCalls: 0, logAt: nil,
 	}
 }
 
@@ -244,6 +250,7 @@ func (f *fakeServer) step(req *session.Request) (*session.Response, error) {
 		}
 
 		f.ends[name] = end
+		f.endCalls++
 	case strings.HasPrefix(action, "logs/"):
 		seq, ok := chunkNumber(action)
 		if !ok {
@@ -258,6 +265,7 @@ func (f *fakeServer) step(req *session.Request) (*session.Response, error) {
 		}
 
 		f.logs[name] = append(f.logs[name], bytes.Clone(req.Body))
+		f.logAt = append(f.logAt, time.Now())
 	default:
 		return refusal(404, protocol.ErrorNotFound), nil
 	}
@@ -317,7 +325,9 @@ func config(t *testing.T, f *fakeServer) runConfig {
 		Logger:     slog.New(slog.NewTextHandler(messages, nil)),
 		Grace:      func(bool) time.Duration { return 2 * time.Second },
 		RenewEvery: 50 * time.Millisecond, ChunkSize: 0, FlushEvery: 50 * time.Millisecond, Retry: time.Millisecond,
-		Sleep: nil, StepState: nil, Audit: nil,
+		Sleep:     nil,
+		StepState: run.NewStepState(filepath.Join(t.TempDir(), "steps")),
+		Audit:     &claimStepAudit{mu: sync.Mutex{}, entries: nil},
 	}}
 }
 

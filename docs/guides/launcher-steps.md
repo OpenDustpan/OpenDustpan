@@ -50,7 +50,20 @@ and the command exits with 2:
 ## Restart of the launcher
 
 The launcher keeps one state file for each step in the directory `steps` of its
-work directory. The state is `starting`, `running` or `done`. After a restart
-the launcher reads the file. It starts no step a second time. A step that
-was `done` and not reported gets its stored exit code reported once. A step that
-was `starting` or `running` ends with the exit code -1, and the phase fails.
+work directory, as `steps/<job>.<phase>/<step>.json`. A state file of another
+job or phase is never used. The state is `starting`, `running` or `done`. After
+a restart the launcher reads the file. It starts no step a second time. A step
+that was `done` and not reported gets its stored exit code reported once. A step
+that was `starting` or `running` ends with the exit code -1, and the phase
+fails. For a step that was `running`, the launcher first stops the process
+group of the step with SIGKILL, one time.
+
+If a state file is not valid, for example an unknown state or a file that is
+not JSON, the launcher does not start the step. The phase fails, and the
+launcher log has a `step refused` record with the claim, the step and the
+reason.
+
+## Log stream
+
+The launcher sends the output of a step in chunks of at most 65536 bytes, and
+at most 100 chunks in one second for each step.

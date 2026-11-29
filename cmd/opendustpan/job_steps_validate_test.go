@@ -14,6 +14,11 @@ import (
 func TestJobStepsValidate(t *testing.T) {
 	t.Parallel()
 
+	// tooLarge is a good steps file with trailing white space, one byte
+	// above the size limit: only the size check refuses it.
+	good := `{"steps":[{"name":"say","args":["echo"]}]}`
+	tooLarge := good + strings.Repeat(" ", maxStepsFileBytes+1-len(good))
+
 	cases := []struct {
 		name    string
 		body    string
@@ -28,6 +33,7 @@ func TestJobStepsValidate(t *testing.T) {
 		{"not JSON", `{`, "not valid JSON", true},
 		{"no steps", `{"steps":[]}`, "no steps", true},
 		{"bad name", `{"steps":[{"name":"../x","args":["sh"]}]}`, "the step name is not valid", true},
+		{"too large", tooLarge, "too large", true},
 	}
 
 	for _, tc := range cases {

@@ -4,8 +4,12 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -21,13 +25,27 @@ type claimStepAuditEntry struct {
 	reason string
 }
 
+// claimStepAudit is the test double of run.StepAudit: it records its calls.
 type claimStepAudit struct {
+	mu      sync.Mutex
 	entries []claimStepAuditEntry
 }
 
 func (a *claimStepAudit) RecordStepRefusal(_ context.Context, claim, step, reason string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
 	a.entries = append(a.entries, claimStepAuditEntry{claim: claim, step: step, reason: reason})
+
 	return nil
+}
+
+// recorded returns a copy of the recorded calls.
+func (a *claimStepAudit) recorded() []claimStepAuditEntry {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	return slices.Clone(a.entries)
 }
 
 func TestRunsTheStepsAndFinishes(t *testing.T) {
@@ -245,8 +263,166 @@ func TestLauncherRefusesShellArgs(t *testing.T) {
 	}
 }
 
+// TestLauncherKeepsShellTextAsOneArgument checks that the launcher starts the
+// program with the argument list and no shell: shell text stays one
+// argument.
+func TestLauncherKeepsShellTextAsOneArgument(t *testing.T) {
+	t.Parallel()
+
+	f := newFake(step("argv", "printf", "[%s]", "a; rm -rf x", "b c"))
+	wantExit(t, config(t, f), launcher.ExitOK)
+
+	if got := f.log("argv"); got != "[a; rm -rf x][b c]" {
+		t.Fatalf("log = %q, want each argument whole and no shell", got)
+	}
+}
+
+// TestLauncherLimitsTheLogStream checks the limits of the log stream of a
+// step: at most run.MaxChunkSize bytes in a chunk and at most
+// run.MaxChunksPerSecond chunks in one second.
+func TestLauncherLimitsTheLogStream(t *testing.T) {
+	t.Parallel()
+
+	t.Run("chunk size cap", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFake(step("big", "head", "-c", "70000", "/dev/zero"))
+		wantExit(t, config(t, f), launcher.ExitOK)
+
+		total := 0
+
+		for i, c := range f.logs["big"] {
+			if len(c) > run.MaxChunkSize {
+				t.Errorf("chunk %d has %d bytes, above %d", i, len(c), run.MaxChunkSize)
+			}
+
+			total += len(c)
+		}
+
+		if total != 70000 {
+			t.Fatalf("log has %d bytes, want 70000", total)
+		}
+	})
+
+	t.Run("chunk rate cap", func(t *testing.T) {
+		t.Parallel()
+
+		const n = 40
+
+		f := newFake(step("fast", "printf", "%s", strings.Repeat("x", n)))
+		cfg := config(t, f)
+		cfg.ChunkSize = 1
+		wantExit(t, cfg, launcher.ExitOK)
+
+		if len(f.logAt) != n {
+			t.Fatalf("chunks = %d, want %d", len(f.logAt), n)
+		}
+
+		// The first chunk can wait on the call; the next ones each wait at
+		// least the gap of the rate.
+		minSpan := (n - 5) * time.Second / run.MaxChunksPerSecond
+		if span := f.logAt[n-1].Sub(f.logAt[0]); span < minSpan {
+			t.Fatalf("%d chunks took %v, want at least %v", n, span, minSpan)
+		}
+	})
+
+	t.Run("chunk size above the cap refused", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFake(step("ok", "true"))
+		cfg := config(t, f)
+		cfg.ChunkSize = run.MaxChunkSize + 1
+		wantExit(t, cfg, launcher.ExitUsage)
+
+		if len(f.begun) != 0 {
+			t.Fatalf("begun = %v, want no step", f.begun)
+		}
+	})
+}
+
+// TestRunRefusesAConfigWithNoStepStateOrAudit checks that Run fails closed
+// when the caller gives no step state or no audit: no field takes a default.
+func TestRunRefusesAConfigWithNoStepStateOrAudit(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		set  func(cfg runConfig)
+	}{
+		{"no step state", func(cfg runConfig) { cfg.StepState = nil }},
+		{"no audit", func(cfg runConfig) { cfg.Audit = nil }},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			marker := filepath.Join(t.TempDir(), "started")
+			f := newFake(step("ok", "touch", marker))
+			cfg := config(t, f)
+			tc.set(cfg)
+			wantExit(t, cfg, launcher.ExitUsage)
+
+			if _, err := os.Stat(marker); err == nil || len(f.begun) != 0 {
+				t.Fatalf("begun = %v, marker %v; want no step", f.begun, err)
+			}
+		})
+	}
+}
+
 func TestLauncherReportExitAfterRestart(t *testing.T) {
 	t.Parallel()
+
+	restarts := []struct {
+		name     string
+		state    string
+		wantExit int
+		wantMsg  string
+	}{
+		{"restart after done reports the stored exit once", run.StepDone, 7, ""},
+		{"restart while running", run.StepRunning, -1, "the launcher restarted before the step ended"},
+		{"restart while starting", run.StepStarting, -1, "the launcher restarted before the step ended"},
+	}
+
+	for _, tc := range restarts {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			checkRestart(t, tc.state, tc.wantExit, tc.wantMsg)
+		})
+	}
+
+	t.Run("restart ends the orphan of a running step", func(t *testing.T) {
+		t.Parallel()
+
+		checkOrphanEnded(t)
+	})
+
+	t.Run("state of another claim is not used", func(t *testing.T) {
+		t.Parallel()
+
+		checkOtherClaimIgnored(t)
+	})
+
+	hostile := []struct {
+		name string
+		data string
+		want string
+	}{
+		{
+			"unknown state starts no process", `{"claim":"job-1.plan","name":"ok","state":"paused"}`,
+			"the local step state is not valid",
+		},
+		{"unreadable state starts no process", `{`, "the local step state could not be read"},
+	}
+
+	for _, tc := range hostile {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			checkHostileState(t, tc.data, tc.want)
+		})
+	}
 
 	t.Run("duplicate report refused", func(t *testing.T) {
 		t.Parallel()
@@ -294,29 +470,124 @@ func TestLauncherReportExitAfterRestart(t *testing.T) {
 	})
 }
 
-// TestLauncherRestartReportsStoredExitOnce proves that a launcher that
-// restarts reads the step state file, starts no step twice, and reports the
-// stored exit once.
-func TestLauncherRestartReportsStoredExitOnce(t *testing.T) {
-	t.Parallel()
+// checkOtherClaimIgnored stores the done state of a step of another claim
+// with the same step name, and checks that the step of this claim starts and
+// reports its own exit.
+func checkOtherClaimIgnored(t *testing.T) {
+	t.Helper()
 
-	cases := []struct {
-		name     string
-		state    string
-		wantExit int
-		wantMsg  string
-	}{
-		{"done step", run.StepDone, 7, ""},
-		{"running step", run.StepRunning, -1, "the launcher restarted before the step ended"},
-		{"starting step", run.StepStarting, -1, "the launcher restarted before the step ended"},
+	marker := filepath.Join(t.TempDir(), "started")
+	state := run.NewStepState(t.TempDir())
+
+	other := goodState("ok")
+	other.Claim, other.ExitCode, other.Reported = "job-0.plan", 7, true
+
+	if err := state.Save(other); err != nil {
+		t.Fatalf("save: %v", err)
 	}
 
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
+	f := newFake(step("ok", "touch", marker))
+	cfg := config(t, f)
+	cfg.StepState = state
+	wantExit(t, cfg, launcher.ExitOK)
 
-			checkRestart(t, tc.state, tc.wantExit, tc.wantMsg)
-		})
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("the step of this claim did not start: %v", err)
+	}
+
+	if end, ok := f.ends["ok"]; !ok || end.ExitCode != 0 {
+		t.Fatalf("ends = %+v, want the exit code 0 of this claim", f.ends)
+	}
+}
+
+// checkOrphanEnded stores the state of a running step whose process group
+// still runs, as after a restart of the launcher, and checks that the
+// launcher ends that group once and starts no step.
+func checkOrphanEnded(t *testing.T) {
+	t.Helper()
+
+	orphan := exec.CommandContext(t.Context(), "sleep", "30")
+	attr := new(syscall.SysProcAttr)
+	attr.Setpgid = true
+	orphan.SysProcAttr = attr
+
+	if err := orphan.Start(); err != nil {
+		t.Fatalf("start the orphan: %v", err)
+	}
+
+	waited := make(chan error, 1)
+
+	go func() { waited <- orphan.Wait() }()
+
+	state := run.NewStepState(t.TempDir())
+	running := goodState("ok")
+	running.State, running.Pid = run.StepRunning, orphan.Process.Pid
+
+	if err := state.Save(running); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+
+	f := newFake(step("ok", "true"))
+	cfg := config(t, f)
+	cfg.StepState = state
+	wantExit(t, cfg, launcher.ExitOK)
+
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+
+	select {
+	case err := <-waited:
+		if err == nil {
+			t.Fatal("the orphan ended on its own, want the launcher to end it")
+		}
+	case <-timer.C:
+		if err := orphan.Process.Kill(); err != nil {
+			t.Errorf("kill the orphan: %v", err)
+		}
+
+		t.Fatalf("the orphan of the step still runs after the restart (%v)", <-waited)
+	}
+
+	got, err := state.Load(testClaim, "ok")
+	if err != nil || got.Pid != 0 || got.State != run.StepDone {
+		t.Fatalf("state = %+v, %v; want done with no process ID", got, err)
+	}
+
+	if len(f.begun) != 0 || f.endCalls != 1 {
+		t.Fatalf("begun = %v, ends = %d; want no begin and one exit report", f.begun, f.endCalls)
+	}
+}
+
+// checkHostileState writes data as the state file of the step "ok", as a
+// hostile process on the host could, runs the launcher, and checks that no
+// process starts, that the phase fails with want, and that the refusal has
+// an audit entry with the claim and the step.
+func checkHostileState(t *testing.T, data, want string) {
+	t.Helper()
+
+	marker := filepath.Join(t.TempDir(), "started")
+	dir := t.TempDir()
+	writeStateFile(t, dir, testClaim+"/ok.json", []byte(data))
+
+	audit := &claimStepAudit{mu: sync.Mutex{}, entries: nil}
+	f := newFake(step("ok", "touch", marker))
+	cfg := config(t, f)
+	cfg.StepState = run.NewStepState(dir)
+	cfg.Audit = audit
+	wantExit(t, cfg, launcher.ExitOK)
+
+	if _, err := os.Stat(marker); err == nil || len(f.begun) != 0 {
+		t.Fatalf("begun = %v; want no process", f.begun)
+	}
+
+	if f.finish == nil || f.finish.Succeeded || !strings.Contains(f.finish.Message, want) {
+		t.Fatalf("finish = %+v, want a failed phase with %q", f.finish, want)
+	}
+
+	entries := audit.recorded()
+	if len(entries) != 1 || entries[0].claim != "job-1" || entries[0].step != "ok" ||
+		!strings.Contains(entries[0].reason, want) {
+		t.Fatalf("audit = %+v, want one entry for claim job-1 and step ok", entries)
 	}
 }
 
@@ -328,11 +599,9 @@ func checkRestart(t *testing.T, stateName string, wantCode int, wantMsg string) 
 	marker := filepath.Join(t.TempDir(), "started")
 	state := run.NewStepState(t.TempDir())
 
-	stored := run.StepState{
-		Name: "ok", State: stateName, ExitCode: 7,
-		StartedAt: time.Now().UTC(), FinishedAt: time.Now().UTC(),
-		LogChunks: 0, LogSHA256: "", NextLogSeq: 0, Reported: false,
-	}
+	stored := goodState("ok")
+	stored.State, stored.ExitCode = stateName, 7
+
 	if err := state.Save(stored); err != nil {
 		t.Fatalf("save: %v", err)
 	}
@@ -342,19 +611,26 @@ func checkRestart(t *testing.T, stateName string, wantCode int, wantMsg string) 
 	cfg.StepState = state
 	wantExit(t, cfg, launcher.ExitOK)
 
-	if _, err := os.Stat(marker); err == nil {
-		t.Fatal("the step started a second time")
+	if _, err := os.Stat(marker); err == nil || len(f.begun) != 0 {
+		t.Fatalf("begun = %v; the step started a second time", f.begun)
 	}
 
-	if end, ok := f.ends["ok"]; !ok || end.ExitCode != wantCode {
-		t.Fatalf("ends = %+v, want one exit code %d", f.ends, wantCode)
+	if end, ok := f.ends["ok"]; !ok || end.ExitCode != wantCode || f.endCalls != 1 {
+		t.Fatalf("ends = %+v (%d reports), want one exit code %d", f.ends, f.endCalls, wantCode)
 	}
 
 	if wantMsg != "" && (f.finish == nil || !strings.Contains(f.finish.Message, wantMsg)) {
 		t.Fatalf("finish = %+v, want %q", f.finish, wantMsg)
 	}
 
-	got, err := state.Load("ok")
+	wantReported(t, state)
+}
+
+// wantReported checks that the state of the step "ok" is done and reported.
+func wantReported(t *testing.T, state *run.StepStore) {
+	t.Helper()
+
+	got, err := state.Load(testClaim, "ok")
 	if err != nil || !got.Reported || got.State != run.StepDone {
 		t.Fatalf("state = %+v, %v; want done and reported", got, err)
 	}
@@ -454,10 +730,11 @@ func TestLauncherFailsClosedOnBadProgram(t *testing.T) {
 	if _, err := os.Stat(marker); err == nil {
 		t.Fatal("refused step started")
 	}
-	if len(audit.entries) == 0 {
+	entries := audit.recorded()
+	if len(entries) == 0 {
 		t.Fatal("want audit entry with claim and step")
 	}
-	e := audit.entries[0]
+	e := entries[0]
 	if e.claim == "" || e.step != "bad" {
 		t.Fatalf("audit entry = %+v, want claim and step=bad", e)
 	}

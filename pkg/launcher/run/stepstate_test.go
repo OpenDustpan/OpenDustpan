@@ -3,11 +3,15 @@ package run_test
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/launcher/run"
 )
+
+// testClaim is the claim key of the job "job-1" and the phase "plan".
+const testClaim = "job-1.plan"
 
 // goodState returns a valid step state with the name name.
 func goodState(name string) run.StepState {
@@ -15,8 +19,8 @@ func goodState(name string) run.StepState {
 	stateTime := time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC)
 
 	return run.StepState{
-		Name: name, State: run.StepDone, ExitCode: 0, StartedAt: stateTime, FinishedAt: stateTime,
-		LogChunks: 0, LogSHA256: "", NextLogSeq: 0, Reported: false,
+		Claim: testClaim, Name: name, State: run.StepDone, ExitCode: 0, StartedAt: stateTime, FinishedAt: stateTime,
+		LogChunks: 0, LogSHA256: "", NextLogSeq: 0, Pid: 0, Reported: false,
 	}
 }
 
@@ -35,6 +39,10 @@ func writeStateFile(t *testing.T, dir, name string, data []byte) {
 			t.Errorf("close root: %v", err)
 		}
 	}()
+
+	if err := root.MkdirAll(filepath.Dir(name), 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
 
 	if err := root.WriteFile(name, data, 0o600); err != nil {
 		t.Fatalf("write: %v", err)
@@ -55,13 +63,68 @@ func TestStepStateRefusesHostileName(t *testing.T) {
 			t.Errorf("Save(%q) = %v, want ErrStepStateName", name, err)
 		}
 
-		if _, err := store.Load(name); !errors.Is(err, run.ErrStepStateName) {
+		if _, err := store.Load(testClaim, name); !errors.Is(err, run.ErrStepStateName) {
 			t.Errorf("Load(%q) = %v, want ErrStepStateName", name, err)
 		}
 	}
 
 	if _, err := os.Stat(parent + "/escape.json"); err == nil {
 		t.Fatal("a hostile name wrote a file outside the directory")
+	}
+}
+
+// TestStepStateRefusesHostileClaim sends claim keys with a path straight to
+// the store and to ClaimKey, as if the check of the caller failed.
+func TestStepStateRefusesHostileClaim(t *testing.T) {
+	t.Parallel()
+
+	parent := t.TempDir()
+	store := run.NewStepState(parent + "/state")
+
+	for _, claim := range []string{"../escape", "a/b.plan", "", "..", ".plan", "job-1", "job-1.", "job.1.plan"} {
+		st := goodState("ok")
+		st.Claim = claim
+
+		if err := store.Save(st); !errors.Is(err, run.ErrStepStateClaim) {
+			t.Errorf("Save(%q) = %v, want ErrStepStateClaim", claim, err)
+		}
+
+		if _, err := store.Load(claim, "ok"); !errors.Is(err, run.ErrStepStateClaim) {
+			t.Errorf("Load(%q) = %v, want ErrStepStateClaim", claim, err)
+		}
+	}
+
+	if _, err := os.Stat(parent + "/escape"); err == nil {
+		t.Fatal("a hostile claim made a directory outside the store")
+	}
+
+	parts := []struct{ job, phase string }{
+		{"../x", "plan"}, {"job-1", "../x"}, {"", "plan"}, {"job-1", ""}, {"job.1", "plan"}, {"job-1", "pl an"},
+	}
+	for _, p := range parts {
+		if key, err := run.ClaimKey(p.job, p.phase); !errors.Is(err, run.ErrStepStateClaim) || key != "" {
+			t.Errorf("ClaimKey(%q, %q) = %q, %v; want ErrStepStateClaim", p.job, p.phase, key, err)
+		}
+	}
+
+	if key, err := run.ClaimKey("job-1", "plan"); err != nil || key != testClaim {
+		t.Errorf("ClaimKey = %q, %v; want %q", key, err, testClaim)
+	}
+}
+
+// TestStepStateKeepsClaimsApart checks that the state of a step of one claim
+// is not the state of the step with the same name in another claim.
+func TestStepStateKeepsClaimsApart(t *testing.T) {
+	t.Parallel()
+
+	store := run.NewStepState(t.TempDir())
+
+	if err := store.Save(goodState("ok")); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	if _, err := store.Load("job-2.plan", "ok"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Load of another claim = %v, want os.ErrNotExist", err)
 	}
 }
 
@@ -76,10 +139,18 @@ func TestStepStateRefusesUnknownState(t *testing.T) {
 	if err := run.NewStepState(t.TempDir()).Save(bad); !errors.Is(err, run.ErrStepStateInvalid) {
 		t.Fatalf("Save = %v, want ErrStepStateInvalid", err)
 	}
+
+	bad = goodState("ok")
+	bad.Pid = -1
+
+	if err := run.NewStepState(t.TempDir()).Save(bad); !errors.Is(err, run.ErrStepStateInvalid) {
+		t.Fatalf("Save of a negative process ID = %v, want ErrStepStateInvalid", err)
+	}
 }
 
 // TestStepStateRefusesHostileFile checks that the store fails closed on a
-// state file that another step owns, that is not JSON, or that is too large.
+// state file that another step or claim owns, that is not one JSON object of
+// the known fields, or that is too large.
 func TestStepStateRefusesHostileFile(t *testing.T) {
 	t.Parallel()
 
@@ -93,15 +164,19 @@ func TestStepStateRefusesHostileFile(t *testing.T) {
 	cases := map[string][]byte{
 		"not JSON":        []byte("{"),
 		"too large":       make([]byte, 64<<10+1),
-		"another step":    []byte(`{"name":"other","state":"done"}`),
-		"unknown fields":  []byte(`[]`),
+		"another step":    []byte(`{"claim":"job-1.plan","name":"other","state":"done"}`),
+		"another claim":   []byte(`{"claim":"job-2.plan","name":"ok","state":"done"}`),
+		"not an object":   []byte(`[]`),
+		"unknown field":   []byte(`{"claim":"job-1.plan","name":"ok","state":"done","shell":"sh"}`),
+		"two objects":     []byte(`{"claim":"job-1.plan","name":"ok","state":"done"} {}`),
+		"negative pid":    []byte(`{"claim":"job-1.plan","name":"ok","state":"running","pid":-1}`),
 		"empty file body": nil,
 	}
 
 	for name, data := range cases {
-		writeStateFile(t, dir, "ok.json", data)
+		writeStateFile(t, dir, testClaim+"/ok.json", data)
 
-		if _, err := store.Load("ok"); !errors.Is(err, run.ErrStepStateInvalid) {
+		if _, err := store.Load(testClaim, "ok"); !errors.Is(err, run.ErrStepStateInvalid) {
 			t.Errorf("Load of %s = %v, want ErrStepStateInvalid", name, err)
 		}
 	}
@@ -112,7 +187,7 @@ func TestStepStateRefusesHostileFile(t *testing.T) {
 func TestStepStateMissingFile(t *testing.T) {
 	t.Parallel()
 
-	if _, err := run.NewStepState(t.TempDir()).Load("ok"); !errors.Is(err, os.ErrNotExist) {
+	if _, err := run.NewStepState(t.TempDir()).Load(testClaim, "ok"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("Load = %v, want os.ErrNotExist", err)
 	}
 }
