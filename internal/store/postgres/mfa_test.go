@@ -903,6 +903,9 @@ func TestMFAAdapterRefusesHostileStoredPending(t *testing.T) {
 			name: "a failure count above the limit", id: "psi-1", userAgent: "agent",
 			failures: mfa.PendingMaxFailures + 1, expiresMs: expires,
 		},
+		{
+			name: "a negative failure count", id: "psi-1", userAgent: "agent", failures: -1, expiresMs: expires,
+		},
 	}
 
 	for _, c := range cases {

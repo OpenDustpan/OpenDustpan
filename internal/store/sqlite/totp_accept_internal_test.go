@@ -114,6 +114,68 @@ func TestAcceptStepRefusesAReservationOfAFactorThatIsNotActive(t *testing.T) {
 	}
 }
 
+// TestAcceptStepRefusesAChangedCopyOfAReservation sends a copy of a live
+// reservation with one changed field: the count, the time or the expiry. The
+// stored row stays as BeginTOTPAttempt wrote it, so only the comparison of the
+// copy with the stored row can refuse it. The call must fail with
+// stepup.ErrNotFound, the reservation must stay not consumed, and the step must
+// stay unchanged. The test fails when that comparison is removed, because the
+// call then accepts the step.
+func TestAcceptStepRefusesAChangedCopyOfAReservation(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name   string
+		change func(a *stepup.Attempt)
+	}{
+		{name: "a changed count", change: func(a *stepup.Attempt) { a.Count++ }},
+		{name: "a changed time", change: func(a *stepup.Attempt) { a.At = a.At.Add(time.Second) }},
+		{name: "a changed expiry", change: func(a *stepup.Attempt) { a.ExpiresAt = a.ExpiresAt.Add(time.Minute) }},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			s := openInternalTemplated(t)
+			a := seedTOTPReservation(t, s)
+
+			forged := a
+			tc.change(&forged)
+
+			err := s.AcceptStep(t.Context(), forged, 5, a.At, totpQueryEntry("person:totp-step-refusal", "totp:tot-1"))
+			if !errors.Is(err, stepup.ErrNotFound) {
+				t.Fatalf("AcceptStep with %s: err = %v, want ErrNotFound", tc.name, err)
+			}
+
+			wantReservationKept(t, s, a.ID)
+		})
+	}
+}
+
+// wantReservationKept fails the test unless the last step of the factor tot-1
+// is 0 and the reservation attemptID is not consumed.
+func wantReservationKept(t *testing.T, s *Store, attemptID string) {
+	t.Helper()
+
+	var step, consumed int64
+
+	err := s.conn.QueryRowContext(t.Context(), "SELECT last_step FROM mfa_totp_factors WHERE id = 'tot-1'").Scan(&step)
+	if err != nil {
+		t.Fatalf("read the step: %v", err)
+	}
+
+	err = s.conn.QueryRowContext(t.Context(),
+		"SELECT COUNT(consumed_at_ms) FROM mfa_totp_attempts WHERE id = ?", attemptID).Scan(&consumed)
+	if err != nil {
+		t.Fatalf("read the reservation: %v", err)
+	}
+
+	if step != 0 || consumed != 0 {
+		t.Fatalf("after the refused call: last_step = %d, consumed = %d; want 0 and 0", step, consumed)
+	}
+}
+
 // TestAcceptTOTPStepQueryKeepsTheDisable sends a stale reservation of a
 // disabled factor straight to the query of the accept, as if the check of the
 // reservation in the adapter had failed. The query alone must keep the

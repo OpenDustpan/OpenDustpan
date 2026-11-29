@@ -37,6 +37,11 @@ func NewCompletion(s session.Session, d session.Digest, e audit.Entry) (Completi
 // Validate returns ErrInvalid for a completion with no session ID, a zero
 // digest, or an entry with no action. NewCompletion and each store call it,
 // so that a store refuses the zero Completion.
+//
+// Defense in depth: NewCompletion already refuses these values, and the
+// unexported fields keep a caller from changing them. The call in each store
+// stays so that the zero Completion, which no constructor makes, is refused
+// before any write, and it does not rely on NewCompletion.
 func (c Completion) Validate() error {
 	switch {
 	case c.Session().ID == "":

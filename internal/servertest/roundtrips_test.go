@@ -1664,8 +1664,7 @@ const mfaEmptiedTableTrips = 2
 // of perOther, as for blob_delete_leases. With replaceAccessSwapTrips,
 // mfaEmptiedTableTrips, endedTOTPLockCountTrips and
 // carriedTOTPDisableReadTrips the net of the second factor is
-// 3 - 2 + 1 + 1 + 1 = +4. The measured restore takes 1743 round trips for 3
-// stacks and 3 workspaces, and 1878 for 30 of each, as the model gives.
+// 3 - 2 + 1 + 1 + 1 = +4.
 const mfaAttemptControlTrips = 1
 
 // carriedTOTPDisableReadTrips is the number of round trips of

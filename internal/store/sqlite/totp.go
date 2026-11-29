@@ -74,6 +74,10 @@ func enrollTOTP(ctx context.Context, q *db.Queries, f stepup.TOTP) error {
 		return fmt.Errorf("%w: the person of the factor does not exist", stepup.ErrInvalid)
 	}
 
+	// Defense in depth: the insert uses ON CONFLICT (id) DO NOTHING and
+	// refuses a used ID too; this check stays so that the refusal is
+	// stepup.ErrInvalid before the first write, and it does not rely on that
+	// insert.
 	used, err := q.TOTPFactorIDInUse(ctx, f.ID)
 	if err != nil {
 		return fmt.Errorf("select the factor ID: %w", err)
@@ -628,6 +632,12 @@ func checkReservation(ctx context.Context, q *db.Queries, a stepup.Attempt, at t
 }
 
 // sameReservation reports whether a holds the values of the stored row.
+//
+// Defense in depth: the accept queries match the reservation by its ID, and
+// the service passes the value that BeginTOTPAttempt returned. This check
+// stays so that a copy of a live reservation with a changed count, time,
+// expiry or factor ID is refused, and it does not rely on the queries or on
+// the service.
 func sameReservation(row db.MfaTotpAttempt, a stepup.Attempt) bool {
 	return row.PersonID == a.PersonID && row.TotpID == a.TOTPID && row.Count == int64(a.Count) &&
 		row.AtMs == codec.Millis(a.At) && row.ExpiresAtMs == codec.Millis(a.ExpiresAt)

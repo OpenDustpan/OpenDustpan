@@ -301,6 +301,12 @@ func TestTOTPCasesHaveTeeth(t *testing.T) {
 			"ResetTOTP: a person ID that is not valid fails with ErrInvalid and appends one entry",
 			resetAcceptsBadID,
 		},
+		{
+			"an accept that does not compare a copy with the record",
+			"AcceptStep: a copy of a live reservation with a changed count, time, expiry or factor ID fails " +
+				"with ErrNotFound and does not consume the reservation",
+			acceptSkipsRecord,
+		},
 	}
 
 	for _, b := range broken {

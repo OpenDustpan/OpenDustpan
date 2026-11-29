@@ -90,6 +90,8 @@ const (
 	nameAcceptOtherScope = "AcceptStep: a refusal entry of another scope fails with ErrInvalidEntry, does not consume " +
 		"the reservation and appends no entry"
 	nameResetBadID = "ResetTOTP: a person ID that is not valid fails with ErrInvalid and appends one entry"
+	nameAcceptCopy = "AcceptStep: a copy of a live reservation with a changed count, time, expiry or factor ID fails " +
+		"with ErrNotFound and does not consume the reservation"
 )
 
 const (
@@ -243,6 +245,7 @@ func totpAttemptCases() []totpCase {
 		{name: nameSignInFailBadID, check: checkSignInFailBadID},
 		{name: nameAcceptOtherScope, check: checkAcceptOtherScope},
 		{name: nameResetBadID, check: checkResetBadID},
+		{name: nameAcceptCopy, check: checkAcceptCopy},
 	}
 }
 
@@ -1439,6 +1442,38 @@ func checkAcceptOtherScope(e *totpEnv) {
 	e.wantNoErr("an accept of the same reservation", e.accept(a, totpFirst))
 	e.wantFactor("the factor after the accept", totpFirst, 0, false)
 	e.wantCount(actionStepRefusal, 0)
+}
+
+// checkAcceptCopy sends a copy of a live reservation with one changed field at
+// a time: the count, the time, the expiry and the factor ID. Each call fails
+// with ErrNotFound and the last step stays as it was. The real reservation
+// still passes at the end, so no copy consumed it.
+func checkAcceptCopy(e *totpEnv) {
+	e.active(totpPerson, totpFactor)
+
+	a := e.mustBegin(totpNow())
+
+	copies := []struct {
+		what   string
+		change func(a *stepup.Attempt)
+	}{
+		{"a changed count", func(a *stepup.Attempt) { a.Count++ }},
+		{"a changed time", func(a *stepup.Attempt) { a.At = a.At.Add(time.Second) }},
+		{"a changed expiry", func(a *stepup.Attempt) { a.ExpiresAt = a.ExpiresAt.Add(time.Hour) }},
+		{"a changed factor ID", func(a *stepup.Attempt) { a.TOTPID = totpNext }},
+	}
+
+	for i, c := range copies {
+		f := a
+		c.change(&f)
+
+		e.want("an accept of a copy with "+c.what, e.accept(f, totpFirst), stepup.ErrNotFound)
+		e.checkLastStep(0)
+		e.wantCount(actionStepRefusal, i+1)
+	}
+
+	e.wantNoErr("an accept of the real reservation", e.accept(a, totpFirst))
+	e.checkLastStep(totpFirst)
 }
 
 // checkResetBadID sends a person ID that is not an identifier. The refusal

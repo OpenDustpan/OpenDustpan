@@ -31,7 +31,9 @@ const swapRetryTrips = 47 + forgeStripClassTrips + totpStripClassTrips + serverA
 
 // totpStripClassTrips is the number of round trips of the count of the TOTP
 // factors of dev persons in a failed attempt of the swap step: the dev strip
-// counts the rows of that class in one statement.
+// counts the rows of that class in one statement. The delete of the dangling
+// TOTP factors is not in the count: the strip runs the deletes of the dangling
+// rows only when it finds dev data, and the restores of this test hold none.
 const totpStripClassTrips = 1
 
 // breakGlassFloorRetryTrips is the number of round trips of the check of the
