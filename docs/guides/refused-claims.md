@@ -75,7 +75,7 @@ claim clm-a1b2c3d4e5f6g7h8i9j0 overlaps aws_instance.a
 Read the claim list of the workspace to see the refused claim itself:
 
 ```sh
-curl -s -H "Authorization: Bearer $TOKEN" \
+curl -s -H "Authorization: token $TOKEN" \
   -H "Dustpan-Release: $RELEASE" \
   https://dustpan.example.com/runner/v1/workspaces/$WS/claims
 ```
