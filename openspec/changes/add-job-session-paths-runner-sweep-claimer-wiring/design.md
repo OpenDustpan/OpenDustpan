@@ -80,7 +80,7 @@ var ErrSweepState = errors.New("sweep takes no such event")
 - A stream cut by a crash, or a crash between the blob write and `CompleteScan`, leaves an unnamed blob. The report store deletes its own blob on every failure that it sees. No existing cleanup covers the sweep report prefix: the cleanup of ADR 151 decision 22 covers only the blobs of history items. This change adds no reaper. The loss is bounded to one encrypted blob of at most 1 GiB for each such crash, and the sweep ends failed when its claim lapses.
 
 - The claim lapses between the durable claim and the state move. The next claim applies the events again, and no event is lost.
-- `AdvanceScan` appends an audit entry only at an end status, so the events dispatch, claim and release append none. The claim is recorded by the durable claim (owner, token, attempt) and by the handoff record of the poll. The sweep API shows the status. A change that wants an entry for each move needs a change of `AdvanceScan`, and this change does not make one.
+- `AdvanceScan` writes an audit record for each sweep move, in the same transaction as the move, so the events dispatch, claim and release each have a record. The claim is also recorded by the durable claim (owner, token, attempt) and by the handoff record of the poll. The sweep API shows the status. No move exists without its record.
 
 ## Layers (defense in depth)
 
