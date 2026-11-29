@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
@@ -326,9 +325,30 @@ func config(t *testing.T, f *fakeServer) runConfig {
 		Grace:      func(bool) time.Duration { return 2 * time.Second },
 		RenewEvery: 50 * time.Millisecond, ChunkSize: 0, FlushEvery: 50 * time.Millisecond, Retry: time.Millisecond,
 		Sleep:     nil,
-		StepState: run.NewStepState(filepath.Join(t.TempDir(), "steps")),
+		StepState: newStore(t, t.TempDir()),
 		Audit:     &claimStepAudit{mu: sync.Mutex{}, entries: nil},
 	}}
+}
+
+// newStore returns a step store on the directory dir, which exists. The test
+// closes its root when it ends.
+func newStore(t *testing.T, dir string) *run.StepStore {
+	t.Helper()
+
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatalf("open the step state root: %v", err)
+	}
+
+	store := run.NewStepState(root)
+
+	t.Cleanup(func() {
+		if err := store.Close(); err != nil {
+			t.Errorf("close the step state root: %v", err)
+		}
+	})
+
+	return store
 }
 
 // step returns a step of the role hook with args.

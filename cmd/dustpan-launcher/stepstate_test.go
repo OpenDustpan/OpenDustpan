@@ -31,10 +31,11 @@ func TestNewStepStateFailsClosed(t *testing.T) {
 			check: checkStepsFileStays,
 		},
 		{
-			name:  "a work directory that does not exist is made with the directory mode",
+			name:  "a work directory that does not exist returns an error and makes none",
 			work:  absentWork,
-			check: checkMadeWithMode,
+			check: checkMadeNone,
 		},
+		{name: "the root of the file system returns an error", work: rootWork, check: checkRootRefused},
 		{name: "a good directory returns a store", work: goodWork, check: checkGoodStore},
 		{name: "a relative work directory returns an error", work: relativeWork, check: checkRelativeRefused},
 	}
@@ -80,18 +81,29 @@ func absentWork(t *testing.T) string {
 	return filepath.Join(t.TempDir(), "absent", "work")
 }
 
-func checkMadeWithMode(t *testing.T, work string, store *run.StepStore, err error) {
+func checkMadeNone(t *testing.T, work string, store *run.StepStore, err error) {
 	t.Helper()
 
-	if err != nil || store == nil {
-		t.Fatalf("newStepState = %v, %v; want a store", store, err)
+	if err == nil || store != nil {
+		t.Errorf("newStepState = %v, %v; want an error and no store", store, err)
 	}
 
-	for _, dir := range []string{work, filepath.Join(work, stepsDir)} {
-		info, statErr := os.Lstat(dir)
-		if statErr != nil || !info.IsDir() || info.Mode().Perm() != launcher.ModeDir {
-			t.Errorf("%s = %v, %v; want a directory with mode %o", dir, info, statErr, launcher.ModeDir)
-		}
+	if _, statErr := os.Lstat(work); statErr == nil {
+		t.Errorf("%s exists; want no directory made", work)
+	}
+}
+
+func rootWork(t *testing.T) string {
+	t.Helper()
+
+	return "/"
+}
+
+func checkRootRefused(t *testing.T, _ string, store *run.StepStore, err error) {
+	t.Helper()
+
+	if !errors.Is(err, errWorkDirRoot) || store != nil {
+		t.Errorf("newStepState = %v, %v; want errWorkDirRoot and no store", store, err)
 	}
 }
 
@@ -109,8 +121,30 @@ func checkGoodStore(t *testing.T, work string, store *run.StepStore, err error) 
 	}
 
 	info, statErr := os.Lstat(filepath.Join(work, stepsDir))
-	if statErr != nil || !info.IsDir() {
-		t.Errorf("steps = %v, %v; want a directory", info, statErr)
+	if statErr != nil || !info.IsDir() || info.Mode().Perm() != launcher.ModeDir {
+		t.Errorf("steps = %v, %v; want a directory with mode %o", info, statErr, launcher.ModeDir)
+	}
+
+	if err := store.Close(); err != nil {
+		t.Errorf("Close = %v", err)
+	}
+}
+
+func TestNewStepStateAcceptsAnExistingStepsDirectory(t *testing.T) {
+	t.Parallel()
+
+	work := t.TempDir()
+	if err := os.Mkdir(filepath.Join(work, stepsDir), launcher.ModeDir); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := newStepState(work)
+	if err != nil || store == nil {
+		t.Fatalf("newStepState = %v, %v; want a store", store, err)
+	}
+
+	if err := store.Close(); err != nil {
+		t.Errorf("Close = %v", err)
 	}
 }
 

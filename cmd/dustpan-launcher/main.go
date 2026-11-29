@@ -162,11 +162,17 @@ func runMode(args *launcher.Args, log *slog.Logger) launcher.ExitCode {
 		return launcher.ExitSandbox
 	}
 
-	return run.Run(context.Background(), &run.Config{
+	exit := run.Run(context.Background(), &run.Config{
 		Client: client, Handoff: handoff, WorkDir: args.WorkDir, Path: os.Getenv("PATH"), Logger: log, Stop: stop,
 		Grace: nil, RenewEvery: 0, ChunkSize: 0, FlushEvery: 0, Retry: 0, Sleep: nil,
 		StepState: steps, Audit: logAudit{log: log},
 	})
+
+	if err := steps.Close(); err != nil {
+		log.Error("close the step state directory", slog.Any("error", err))
+	}
+
+	return exit
 }
 
 // stepsDir is the name of the step state directory in the work directory.
@@ -175,8 +181,14 @@ const stepsDir = "steps"
 // errWorkDirRelative is the error for a work directory that is not absolute.
 var errWorkDirRelative = errors.New("the work directory is not an absolute path")
 
+// errWorkDirRoot is the error for a work directory that is the file system
+// root.
+var errWorkDirRoot = errors.New("the work directory is the file system root")
+
 // newStepState makes the step state directory in the work directory and
-// returns the store of it. A directory that it cannot make is an error.
+// returns the store of it. The work directory must exist. The value of
+// workDir reaches no path function except os.OpenRoot: every other step is a
+// call on an os.Root. A directory that it cannot make is an error.
 func newStepState(workDir string) (*run.StepStore, error) {
 	// Defense in depth: run.Run refuses a relative work directory too; this
 	// check stays so that a new caller cannot make the directory relative to
@@ -185,16 +197,47 @@ func newStepState(workDir string) (*run.StepStore, error) {
 		return nil, fmt.Errorf("%w: %q", errWorkDirRelative, workDir)
 	}
 
-	store := run.NewStepState(filepath.Join(workDir, stepsDir))
+	// The root of the file system is never a work directory: the store would
+	// hold the state of a claim next to the files of the host.
+	if filepath.Clean(workDir) == string(filepath.Separator) {
+		return nil, errWorkDirRoot
+	}
 
-	// Prepare makes the directory with os.MkdirAll and launcher.ModeDir. It
-	// lives in the run package because gosec reports a path traversal for
-	// os.MkdirAll on the --work-dir value in this file.
-	if err := store.Prepare(); err != nil {
+	work, err := os.OpenRoot(workDir)
+	if err != nil {
+		return nil, fmt.Errorf("open the work directory: %w", err)
+	}
+
+	steps, err := openSteps(work)
+	if closeErr := work.Close(); closeErr != nil && err == nil {
+		err = fmt.Errorf("close the work directory: %w", closeErr)
+		if steps != nil {
+			err = errors.Join(err, steps.Close())
+		}
+
+		steps = nil
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	return run.NewStepState(steps), nil
+}
+
+// openSteps makes the directory stepsDir in the root work and opens it as a
+// root. A directory that exists is not an error.
+func openSteps(work *os.Root) (*os.Root, error) {
+	if err := work.Mkdir(stepsDir, launcher.ModeDir); err != nil && !errors.Is(err, os.ErrExist) {
 		return nil, fmt.Errorf("make the step state directory: %w", err)
 	}
 
-	return store, nil
+	steps, err := work.OpenRoot(stepsDir)
+	if err != nil {
+		return nil, fmt.Errorf("open the step state directory: %w", err)
+	}
+
+	return steps, nil
 }
 
 // logAudit implements run.StepAudit: it writes each refusal of a step to the

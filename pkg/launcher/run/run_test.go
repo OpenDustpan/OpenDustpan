@@ -247,7 +247,8 @@ func TestLauncherRefusesShellArgs(t *testing.T) {
 			t.Parallel()
 
 			f := newFake(step("bad", tc.args...))
-			wantExit(t, config(t, f), launcher.ExitOK)
+			cfg := config(t, f)
+			wantExit(t, cfg, launcher.ExitOK)
 
 			if f.finish == nil || f.finish.Succeeded {
 				t.Fatalf("finish = %+v, want a failed phase", f.finish)
@@ -261,6 +262,8 @@ func TestLauncherRefusesShellArgs(t *testing.T) {
 			if _, err := os.Stat(marker); err == nil {
 				t.Fatal("the program of a refused step started")
 			}
+
+			wantOneRefusal(t, cfg, "bad", tc.want)
 		})
 	}
 }
@@ -367,10 +370,11 @@ func TestLauncherStartsNoStepItCannotRecord(t *testing.T) {
 		marker := filepath.Join(t.TempDir(), "started")
 		f := newFake(step("ok", "touch", marker))
 		cfg := config(t, f)
-		cfg.StepState = run.NewStepState(dir)
+		cfg.StepState = newStore(t, dir)
 		wantExit(t, cfg, launcher.ExitOK)
 
 		wantNotStarted(t, f, marker)
+		wantOneRefusal(t, cfg, "ok", "the local step state could not be stored")
 
 		if len(f.begun) != 0 {
 			t.Fatalf("begun = %v, want no begin before the state is stored", f.begun)
@@ -400,10 +404,11 @@ func TestLauncherStartsNoStepItCannotRecord(t *testing.T) {
 		}
 
 		cfg := config(t, f)
-		cfg.StepState = run.NewStepState(dir)
+		cfg.StepState = newStore(t, dir)
 		wantExit(t, cfg, launcher.ExitOK)
 
 		wantNotStarted(t, f, marker)
+		wantOneRefusal(t, cfg, "ok", "the local step state could not be stored")
 	})
 }
 
@@ -423,6 +428,23 @@ func wantNotStarted(t *testing.T, f *fakeServer, marker string) {
 	if f.finish == nil || f.finish.Succeeded ||
 		!strings.Contains(f.finish.Message, "the local step state could not be stored") {
 		t.Fatalf("finish = %+v, want a failure because the state could not be stored", f.finish)
+	}
+}
+
+// wantOneRefusal checks that the audit of cfg holds one refusal of the claim
+// job-1 and the step step, with a reason that contains want.
+func wantOneRefusal(t *testing.T, cfg runConfig, step, want string) {
+	t.Helper()
+
+	audit, ok := cfg.Audit.(*claimStepAudit)
+	if !ok {
+		t.Fatalf("audit = %T, want *claimStepAudit", cfg.Audit)
+	}
+
+	entries := audit.recorded()
+	if len(entries) != 1 || entries[0].claim != "job-1" || entries[0].step != step ||
+		!strings.Contains(entries[0].reason, want) {
+		t.Fatalf("audit = %+v, want one entry for claim job-1, step %s and %q", entries, step, want)
 	}
 }
 
@@ -557,7 +579,7 @@ func TestLauncherResumesTheLogFromTheNextSequence(t *testing.T) {
 	f := newFake(step("log", "sh", "-c", "printf aaaa; sleep 0.3; printf bbbb; sleep 0.3; printf cccc"))
 	f.logErr[1] = refusal(400, protocol.ErrorInvalid)
 
-	state := run.NewStepState(t.TempDir())
+	state := newStore(t, t.TempDir())
 	cfg := config(t, f)
 	cfg.StepState = state
 	cfg.ChunkSize = 4
@@ -585,7 +607,7 @@ func checkOtherClaimIgnored(t *testing.T) {
 	t.Helper()
 
 	marker := filepath.Join(t.TempDir(), "started")
-	state := run.NewStepState(t.TempDir())
+	state := newStore(t, t.TempDir())
 
 	other := goodState("ok")
 	other.Claim, other.ExitCode, other.Reported = "job-0.plan", 7, true
@@ -762,7 +784,7 @@ func checkOrphan(t *testing.T, pidStart func(p procStart) string, wait time.Dura
 	orphan, waited := startOrphan(t)
 	start := hostStart(t, orphan.Process.Pid)
 
-	state := run.NewStepState(t.TempDir())
+	state := newStore(t, t.TempDir())
 	running := goodState("ok")
 	running.State, running.Pid = run.StepRunning, orphan.Process.Pid
 	running.PidStart = pidStart(start)
@@ -804,7 +826,7 @@ func checkHostileState(t *testing.T, data, want string) {
 	audit := &claimStepAudit{mu: sync.Mutex{}, entries: nil}
 	f := newFake(step("ok", "touch", marker))
 	cfg := config(t, f)
-	cfg.StepState = run.NewStepState(dir)
+	cfg.StepState = newStore(t, dir)
 	cfg.Audit = audit
 	wantExit(t, cfg, launcher.ExitOK)
 
@@ -829,7 +851,7 @@ func checkRestart(t *testing.T, stateName string, wantCode int, wantMsg string) 
 	t.Helper()
 
 	marker := filepath.Join(t.TempDir(), "started")
-	state := run.NewStepState(t.TempDir())
+	state := newStore(t, t.TempDir())
 
 	stored := goodState("ok")
 	stored.State, stored.ExitCode = stateName, 7
@@ -970,6 +992,33 @@ func TestLauncherFailsClosedOnBadProgram(t *testing.T) {
 	if e.claim == "" || e.step != "bad" {
 		t.Fatalf("audit entry = %+v, want claim and step=bad", e)
 	}
+}
+
+// TestLauncherFailsClosedOnAnUnknownRole sends a step whose argument list is
+// in the bounds but whose role is not tool or hook. CheckStepArgs accepts it,
+// so the refusal comes from the command builder. No process starts and the
+// refusal has an audit entry.
+func TestLauncherFailsClosedOnAnUnknownRole(t *testing.T) {
+	t.Parallel()
+
+	marker := filepath.Join(t.TempDir(), "started")
+	bad := step("bad", "touch", marker)
+	bad.Role = "admin"
+
+	f := newFake(bad)
+	cfg := config(t, f)
+	wantExit(t, cfg, launcher.ExitOK)
+
+	const want = "the role of the step is not tool or hook"
+	if f.finish == nil || f.finish.Succeeded || !strings.Contains(f.finish.Message, want) {
+		t.Fatalf("finish = %+v, want a failed phase with %q", f.finish, want)
+	}
+
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("the step of an unknown role started")
+	}
+
+	wantOneRefusal(t, cfg, "bad", want)
 }
 
 func TestTheLauncherStopsAStep(t *testing.T) {

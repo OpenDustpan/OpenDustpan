@@ -36,8 +36,9 @@ const maxClaimPart = 128
 // Errors of the step state store. Each one fails closed: the launcher starts
 // no step on one of them.
 var (
-	// ErrStepStateName reports a step name that is not valid.
-	ErrStepStateName = errors.New("the step name is not valid")
+	// ErrStepID reports a step name for which job.ValidStepName returns
+	// false.
+	ErrStepID = errors.New("the step name is not valid")
 	// ErrStepStateClaim reports a claim key that is not valid.
 	ErrStepStateClaim = errors.New("the claim of the step state is not valid")
 	// ErrStepStateInvalid reports a state or a state file that is not valid.
@@ -109,24 +110,24 @@ type StepState struct {
 
 // StepStore keeps one state file for each step of each claim in one
 // directory, as <claim>/<step>.json. Only this type reads or writes the state
-// files.
+// files, and it does so through the os.Root of the directory only.
 type StepStore struct {
-	dir string
+	root *os.Root
 	// mu makes each Save and each Update one write at a time: the log stream
 	// and the step run both change a state.
 	mu sync.Mutex
 }
 
-// NewStepState returns the store of the directory dir. It creates no file.
-func NewStepState(dir string) *StepStore {
-	return &StepStore{dir: dir, mu: sync.Mutex{}}
+// NewStepState returns the store of the directory that root holds. It creates
+// no file. The store owns root: Close closes it.
+func NewStepState(root *os.Root) *StepStore {
+	return &StepStore{root: root, mu: sync.Mutex{}}
 }
 
-// Prepare makes the directory of the store with mode launcher.ModeDir. It
-// returns an error when the path is a file or the directory cannot be made.
-func (s *StepStore) Prepare() error {
-	if err := os.MkdirAll(s.dir, launcher.ModeDir); err != nil {
-		return fmt.Errorf("create the step state directory: %w", err)
+// Close closes the root of the store.
+func (s *StepStore) Close() error {
+	if err := s.root.Close(); err != nil {
+		return fmt.Errorf("close the step state directory: %w", err)
 	}
 
 	return nil
@@ -164,24 +165,19 @@ func (s *StepStore) Load(claim, name string) (StepState, error) {
 	}
 
 	// Defense in depth: the caller checks the step name; this check stays so
-	// that a hostile name never reaches a path.
+	// that a hostile name never reaches a path. It does not rely on the
+	// os.Root, which contains the path too.
 	if !job.ValidStepName(name) {
-		return StepState{}, ErrStepStateName
+		return StepState{}, ErrStepID
 	}
 
-	root, err := s.open(claim)
-	if err != nil {
+	if err := s.makeClaimDir(claim); err != nil {
 		return StepState{}, err
 	}
 
-	data, readErr := readLimited(root, stepFileName(claim, name))
-
-	if closeErr := root.Close(); closeErr != nil && readErr == nil {
-		return StepState{}, fmt.Errorf("close the step state directory: %w", closeErr)
-	}
-
-	if readErr != nil {
-		return StepState{}, readErr
+	data, err := readLimited(s.root, stepFileName(claim, name))
+	if err != nil {
+		return StepState{}, err
 	}
 
 	st, err := decodeStepState(data)
@@ -267,8 +263,11 @@ func (s *StepStore) writeLocked(st StepState) error {
 		return ErrStepStateClaim
 	}
 
+	// Defense in depth: the caller checks the step name; this check stays so
+	// that a hostile name never reaches a path. It does not rely on the
+	// os.Root, which contains the path too.
 	if !job.ValidStepName(st.Name) {
-		return ErrStepStateName
+		return ErrStepID
 	}
 
 	switch st.State {
@@ -290,41 +289,21 @@ func (s *StepStore) writeLocked(st StepState) error {
 		return fmt.Errorf("encode the step state: %w", err)
 	}
 
-	root, err := s.open(st.Claim)
-	if err != nil {
+	if err := s.makeClaimDir(st.Claim); err != nil {
 		return err
 	}
 
-	writeErr := writeAtomic(root, stepFileName(st.Claim, st.Name), data)
-
-	if err := root.Close(); err != nil && writeErr == nil {
-		return fmt.Errorf("close the step state directory: %w", err)
-	}
-
-	return writeErr
+	return writeAtomic(s.root, stepFileName(st.Claim, st.Name), data)
 }
 
-// open opens the directory of the store as a root, and creates it and the
-// directory of the claim key claim in it first.
-func (s *StepStore) open(claim string) (*os.Root, error) {
-	if err := os.MkdirAll(s.dir, launcher.ModeDir); err != nil {
-		return nil, fmt.Errorf("create the step state directory: %w", err)
+// makeClaimDir makes the directory of the claim key claim in the root of the
+// store. A directory that exists is not an error.
+func (s *StepStore) makeClaimDir(claim string) error {
+	if err := s.root.Mkdir(claim, launcher.ModeDir); err != nil && !errors.Is(err, os.ErrExist) {
+		return fmt.Errorf("create the claim directory of the step state: %w", err)
 	}
 
-	root, err := os.OpenRoot(s.dir)
-	if err != nil {
-		return nil, fmt.Errorf("open the step state directory: %w", err)
-	}
-
-	if err := root.Mkdir(claim, launcher.ModeDir); err != nil && !errors.Is(err, os.ErrExist) {
-		if closeErr := root.Close(); closeErr != nil {
-			err = errors.Join(err, closeErr)
-		}
-
-		return nil, fmt.Errorf("create the claim directory of the step state: %w", err)
-	}
-
-	return root, nil
+	return nil
 }
 
 // writeAtomic writes data to the file name in root through a temporary file

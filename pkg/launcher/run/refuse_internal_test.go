@@ -5,10 +5,12 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -269,6 +271,115 @@ func TestStartStepRefusesALargeChunkSize(t *testing.T) {
 	wantAudit(t, audit)
 }
 
+// TestRunStepRefusesAHostileName sends a step with a hostile name straight to
+// runStep, as if the server and the session client did not check it. No
+// process starts and no state file is written. An audit entry must name a
+// valid step, so the refusal writes no audit entry.
+func TestRunStepRefusesAHostileName(t *testing.T) {
+	t.Parallel()
+
+	for _, name := range []string{"../build", "a/b", "", "Build"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			marker := filepath.Join(t.TempDir(), "started")
+			dir := t.TempDir()
+			r, audit := guardRun("token")
+			r.steps = internalStore(t, dir)
+
+			var step protocol.Step
+
+			step.Name, step.Role, step.Args = name, string(job.RoleHook), []string{"touch", marker}
+
+			res := r.runStep(t.Context(), &step)
+			if res.exitCode != -1 || res.reason != "the step name is not valid" {
+				t.Fatalf("runStep = %+v, want a refusal of the step name", res)
+			}
+
+			if _, err := os.Stat(marker); err == nil {
+				t.Fatal("the step with a hostile name started")
+			}
+
+			if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+				t.Fatalf("step state directory = %v, %v; want no file", entries, err)
+			}
+
+			if len(audit.steps) != 0 {
+				t.Fatalf("audit = %v, want no entry that names a hostile step", audit.steps)
+			}
+		})
+	}
+}
+
+// TestRunStepRefusesAHostileClaim sends a step of a session whose job ID or
+// phase is hostile straight to runStep, as if the server did not check the
+// assignment. No process starts, no state file is written, and the refusal
+// has an audit entry.
+func TestRunStepRefusesAHostileClaim(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct{ name, job, phase string }{
+		{"hostile job ID", "../x", "plan"},
+		{"hostile phase", "job-1", "../x"},
+		{"empty phase", "job-1", ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			marker := filepath.Join(t.TempDir(), "started")
+			dir := t.TempDir()
+			r, audit := guardRun("token")
+			r.steps = internalStore(t, dir)
+			r.sess.Assignment.Job, r.sess.Assignment.Phase = tt.job, tt.phase
+
+			var step protocol.Step
+
+			step.Name, step.Role, step.Args = "build", string(job.RoleHook), []string{"touch", marker}
+
+			res := r.runStep(t.Context(), &step)
+			if res.exitCode != -1 || res.reason != "the claim of the step has no valid job ID and phase" {
+				t.Fatalf("runStep = %+v, want a refusal of the claim", res)
+			}
+
+			if _, err := os.Stat(marker); err == nil {
+				t.Fatal("the step of a hostile claim started")
+			}
+
+			if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+				t.Fatalf("step state directory = %v, %v; want no file", entries, err)
+			}
+
+			wantAudit(t, audit)
+		})
+	}
+}
+
+// TestKillGroupRefusesAProcessIDThatIsNotPositive sends the process IDs 0 and
+// the negative ID of this process straight to killGroup, as if endOrphan and
+// the step state did not check them. The kill of the ID 0 would signal the
+// process group of this test, and the kill of a negative ID would signal
+// this process. The test uses SIGWINCH, whose default action is to ignore
+// it, so that a removed check fails the test and ends no other process.
+func TestKillGroupRefusesAProcessIDThatIsNotPositive(t *testing.T) {
+	t.Parallel()
+
+	got := make(chan os.Signal, 1)
+	signal.Notify(got, syscall.SIGWINCH)
+	t.Cleanup(func() { signal.Stop(got) })
+
+	r, _ := guardRun("token")
+	r.killGroup(0, syscall.SIGWINCH)
+	r.killGroup(-os.Getpid(), syscall.SIGWINCH)
+
+	select {
+	case sig := <-got:
+		t.Fatalf("killGroup sent %v, want no signal for a process ID that is not positive", sig)
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
 // errRead is the error of a read of the host that fails in a test.
 var errRead = errors.New("read failed")
 
@@ -348,7 +459,7 @@ func TestLogSinkContinuesFromTheStoredSequence(t *testing.T) {
 
 	r, _ := guardRun("token")
 	r.cfg.ChunkSize = 4
-	r.steps = NewStepState(t.TempDir())
+	r.steps = internalStore(t, t.TempDir())
 
 	st := StepState{
 		Claim: guardClaim, Name: "build", State: StepRunning, ExitCode: -1, StartedAt: time.Time{},

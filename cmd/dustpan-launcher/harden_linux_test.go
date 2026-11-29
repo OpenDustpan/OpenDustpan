@@ -174,6 +174,11 @@ func runAgainst(t *testing.T, ts *httptest.Server, bin string, extra ...*os.File
 		t.Fatalf("write the certificate: %v", err)
 	}
 
+	// The launcher needs a work directory that exists.
+	if err := os.Mkdir(filepath.Join(dir, "work"), 0o700); err != nil {
+		t.Fatalf("make the work directory: %v", err)
+	}
+
 	r, w, err := os.Pipe()
 	if err != nil {
 		t.Fatalf("pipe: %v", err)

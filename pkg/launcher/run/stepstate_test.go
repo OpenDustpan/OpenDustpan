@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -49,27 +50,42 @@ func writeStateFile(t *testing.T, dir, name string, data []byte) {
 	}
 }
 
-// TestStepStateRefusesHostileName sends names with a path straight to the
-// store, as if the check of the caller failed.
-func TestStepStateRefusesHostileName(t *testing.T) {
+// TestStepStateRefusesHostileStepID sends step names that job.ValidStepName
+// refuses straight to the store: the ID check alone must refuse each one with
+// ErrStepID, and no file is touched.
+func TestStepStateRefusesHostileStepID(t *testing.T) {
 	t.Parallel()
 
 	parent := t.TempDir()
-	dir := parent + "/state"
-	store := run.NewStepState(dir)
+	dir := filepath.Join(parent, "state")
 
-	for _, name := range []string{"../escape", "a/b", "", ".."} {
-		if err := store.Save(goodState(name)); !errors.Is(err, run.ErrStepStateName) {
-			t.Errorf("Save(%q) = %v, want ErrStepStateName", name, err)
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	store := newStore(t, dir)
+
+	names := []string{
+		"../x", "a/b", "/etc/passwd", "", "..", "Foo", "foo_bar", "-a", "a-", strings.Repeat("a", 64),
+	}
+
+	for _, name := range names {
+		if err := store.Save(goodState(name)); !errors.Is(err, run.ErrStepID) {
+			t.Errorf("Save(%q) = %v, want ErrStepID", name, err)
 		}
 
-		if _, err := store.Load(testClaim, name); !errors.Is(err, run.ErrStepStateName) {
-			t.Errorf("Load(%q) = %v, want ErrStepStateName", name, err)
+		if _, err := store.Load(testClaim, name); !errors.Is(err, run.ErrStepID) {
+			t.Errorf("Load(%q) = %v, want ErrStepID", name, err)
 		}
 	}
 
-	if _, err := os.Stat(parent + "/escape.json"); err == nil {
-		t.Fatal("a hostile name wrote a file outside the directory")
+	entries, err := os.ReadDir(parent)
+	if err != nil || len(entries) != 1 {
+		t.Errorf("parent = %v, %v; want only the state directory", entries, err)
+	}
+
+	if _, err := os.Stat(filepath.Join(dir, testClaim)); err == nil {
+		t.Error("a refused name made the claim directory")
 	}
 }
 
@@ -79,7 +95,13 @@ func TestStepStateRefusesHostileClaim(t *testing.T) {
 	t.Parallel()
 
 	parent := t.TempDir()
-	store := run.NewStepState(parent + "/state")
+	state := filepath.Join(parent, "state")
+
+	if err := os.Mkdir(state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	store := newStore(t, state)
 
 	for _, claim := range []string{"../escape", "a/b.plan", "", "..", ".plan", "job-1", "job-1.", "job.1.plan"} {
 		st := goodState("ok")
@@ -117,7 +139,7 @@ func TestStepStateRefusesHostileClaim(t *testing.T) {
 func TestStepStateKeepsClaimsApart(t *testing.T) {
 	t.Parallel()
 
-	store := run.NewStepState(t.TempDir())
+	store := newStore(t, t.TempDir())
 
 	if err := store.Save(goodState("ok")); err != nil {
 		t.Fatalf("Save: %v", err)
@@ -136,21 +158,21 @@ func TestStepStateRefusesUnknownState(t *testing.T) {
 	bad := goodState("ok")
 	bad.State = "paused"
 
-	if err := run.NewStepState(t.TempDir()).Save(bad); !errors.Is(err, run.ErrStepStateInvalid) {
+	if err := newStore(t, t.TempDir()).Save(bad); !errors.Is(err, run.ErrStepStateInvalid) {
 		t.Fatalf("Save = %v, want ErrStepStateInvalid", err)
 	}
 
 	bad = goodState("ok")
 	bad.Pid = -1
 
-	if err := run.NewStepState(t.TempDir()).Save(bad); !errors.Is(err, run.ErrStepStateInvalid) {
+	if err := newStore(t, t.TempDir()).Save(bad); !errors.Is(err, run.ErrStepStateInvalid) {
 		t.Fatalf("Save of a negative process ID = %v, want ErrStepStateInvalid", err)
 	}
 
 	bad = goodState("ok")
 	bad.PidStart = "../x/1"
 
-	if err := run.NewStepState(t.TempDir()).Save(bad); !errors.Is(err, run.ErrStepStateInvalid) {
+	if err := newStore(t, t.TempDir()).Save(bad); !errors.Is(err, run.ErrStepStateInvalid) {
 		t.Fatalf("Save of a hostile start identity = %v, want ErrStepStateInvalid", err)
 	}
 }
@@ -162,7 +184,7 @@ func TestStepStateRefusesHostileFile(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	store := run.NewStepState(dir)
+	store := newStore(t, dir)
 
 	if err := store.Save(goodState("other")); err != nil {
 		t.Fatalf("Save: %v", err)
@@ -197,7 +219,7 @@ func TestStepStateRefusesHostileFile(t *testing.T) {
 func TestStepStateMissingFile(t *testing.T) {
 	t.Parallel()
 
-	if _, err := run.NewStepState(t.TempDir()).Load(testClaim, "ok"); !errors.Is(err, os.ErrNotExist) {
+	if _, err := newStore(t, t.TempDir()).Load(testClaim, "ok"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("Load = %v, want os.ErrNotExist", err)
 	}
 }

@@ -240,7 +240,12 @@ func (r *phaseRun) runStep(ctx context.Context, step *protocol.Step) stepResult 
 	// stores, and the session client checks the name of each path; this
 	// check stays so that a hostile name never reaches a path or a message.
 	if !job.ValidStepName(step.Name) {
-		return stepResult{exitCode: -1, reason: "the step name is not valid"}
+		reason := "the step name is not valid"
+		// An audit entry must name a valid step, so this refusal goes to the
+		// launcher log only.
+		r.recordStepRefusal(ctx, step.Name, reason)
+
+		return stepResult{exitCode: -1, reason: reason}
 	}
 
 	claim, err := ClaimKey(r.sess.Assignment.Job, r.sess.Assignment.Phase)
@@ -274,10 +279,14 @@ func (r *phaseRun) runStep(ctx context.Context, step *protocol.Step) stepResult 
 
 // storeFailed is the fail-closed result of a local step state that the
 // launcher cannot write. The launcher starts no step that it cannot record.
+// It writes the refusal to the log and to the audit.
 func (r *phaseRun) storeFailed(ctx context.Context, step string, err error) stepResult {
 	r.log.WarnContext(ctx, "write the step state", slog.String("step", step), slog.Any("error", err))
 
-	return stepResult{exitCode: -1, reason: "the local step state could not be stored"}
+	reason := "the local step state could not be stored"
+	r.recordStepRefusal(ctx, step, reason)
+
+	return stepResult{exitCode: -1, reason: reason}
 }
 
 // resumeStep finishes a step that has a state file after a restart. It starts
