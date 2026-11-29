@@ -345,8 +345,8 @@ The server serves the route and gives sweep work to a sweep pool when it has a
 sweep store, a blob store, a durable store and a secret key store. The built-in
 SQLite and PostgreSQL stores have all four. A server that does not have all
 four gives no sweep work, and a report to the route gets 404 `not-found` with
-the message "the server has no scan store; start it with --database set to a
-SQLite or PostgreSQL database". A
+this message:
+`the server has no scan store; start it with --database set to a SQLite or PostgreSQL database`. A
 poll that claims a sweep moves it
 to `running`. A release moves it back to `dispatched`. A report that the server
 accepts moves the sweep to `matching` and ends the claim.

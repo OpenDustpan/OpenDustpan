@@ -62,6 +62,10 @@ func (s *sweepReportStore) StoreSweepReport(
 	// operation.
 	op, err := s.operations.Get(ctx, c.Operation)
 	if err != nil {
+		// The sweep ID is not known yet. The denial writer finds the namespace
+		// of the sweep from the claim, or writes to the installation scope.
+		s.denials.record(ctx, fence, "", c, "the operation of the report is not readable")
+
 		return fmt.Errorf("read the sweep of the report: %w", err)
 	}
 
@@ -79,6 +83,8 @@ func (s *sweepReportStore) StoreSweepReport(
 
 	sweep, err := s.scans.Scan(ctx, fence.Namespace, op.Key)
 	if err != nil {
+		s.denials.record(ctx, fence, op.Key, c, "the sweep of the report is not readable")
+
 		return fmt.Errorf("read the sweep of the report: %w", err)
 	}
 
@@ -630,8 +636,8 @@ func refusalReason(err error) string {
 
 // failSweep ends the sweep with the event fail under the live claim after a
 // refused report, so the claim does not stay open until its lease ends and
-// the sweep does not stay running. A completion that fails is only logged:
-// the claim then ends at its lease, and the sweep stays running for an
+// the sweep does not stay running. A completion that fails writes a denial
+// entry: the claim then ends at its lease, and the sweep stays running for an
 // operator.
 func (s *sweepReportStore) failSweep(
 	ctx context.Context, fence namespace.Fence, sweep string, c durable.Claim, reason string,
@@ -651,9 +657,14 @@ func (s *sweepReportStore) failSweep(
 			slog.String("sweep", sweep), slog.String("reason", reason), slog.Any("error", err))
 
 		// A stale own fence cannot take the fail entry in the namespace, so the
-		// denial goes to the installation scope.
+		// denial goes to the installation scope. Any other refusal of the fail
+		// (a lost claim, a move that is not valid, a sweep that is gone) writes
+		// its denial through the denial writer, so that no refusal is dropped.
+		why := "the fail of the sweep was refused: " + reason
 		if errors.Is(err, namespace.ErrFenced) {
-			s.denials.recordStale(ctx, fence, sweep, c, "the fail of the sweep was refused: "+reason)
+			s.denials.recordStale(ctx, fence, sweep, c, why)
+		} else {
+			s.denials.record(ctx, fence, sweep, c, why)
 		}
 	}
 }

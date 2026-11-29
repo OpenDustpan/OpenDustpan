@@ -545,6 +545,71 @@ func runTargetGone(t *testing.T, f sweepFixture) {
 	requireDenial(t, f, seed.name, seed.claim.Owner, 1)
 }
 
+// errReadRefused is the error of a test store whose read fails.
+var errReadRefused = errors.New("the read was refused")
+
+// failingOps is an operation reader whose read fails.
+type failingOps struct{}
+
+func (failingOps) Get(context.Context, durable.ID) (durable.Operation, error) {
+	return durable.Operation{}, errReadRefused
+}
+
+// runOperationNotReadable proves that a report whose operation the store cannot
+// read reads no byte of the report and writes one denial entry.
+func runOperationNotReadable(t *testing.T, f sweepFixture) {
+	t.Helper()
+
+	seed := seedReportSweep(t, f)
+	seed.store.operations = failingOps{}
+
+	err := seed.store.StoreSweepReport(t.Context(), seed.claim, seed.fence, unreadReport{t: t})
+	if !errors.Is(err, errReadRefused) {
+		t.Fatalf("StoreSweepReport with an operation that is not readable = %v, want the read error", err)
+	}
+
+	requireDenial(t, f, seed.name, seed.claim.Owner, 1)
+}
+
+// failingScanRead is a sweep store whose read of a sweep fails.
+type failingScanRead struct {
+	unmanaged.ScanStore
+}
+
+func (failingScanRead) Scan(context.Context, namespace.Name, string) (unmanaged.Scan, error) {
+	return unmanaged.Scan{}, errReadRefused
+}
+
+// runSweepNotReadable proves that a report whose sweep the store cannot read
+// reads no byte of the report and writes one denial entry.
+func runSweepNotReadable(t *testing.T, f sweepFixture) {
+	t.Helper()
+
+	seed := seedReportSweep(t, f)
+	seed.store.scans = failingScanRead{ScanStore: f.store.UnmanagedScans()}
+
+	err := seed.store.StoreSweepReport(t.Context(), seed.claim, seed.fence, unreadReport{t: t})
+	if !errors.Is(err, errReadRefused) {
+		t.Fatalf("StoreSweepReport with a sweep that is not readable = %v, want the read error", err)
+	}
+
+	requireDenial(t, f, seed.name, seed.claim.Owner, 1)
+}
+
+// runFailAfterLostClaim proves that a fail of the sweep that CompleteScan
+// refuses because the claim is lost writes one denial entry.
+func runFailAfterLostClaim(t *testing.T, f sweepFixture) {
+	t.Helper()
+
+	seed := seedReportSweep(t, f)
+	lost := seed.claim
+	lost.Token++
+
+	seed.store.failSweep(t.Context(), seed.fence, seed.sweep, lost, "the report is not valid")
+
+	requireDenial(t, f, seed.name, seed.claim.Owner, 1)
+}
+
 // TestStagedKeyIsUniquePerCall proves that two calls with one claim build two
 // keys under the sweep prefix.
 func TestStagedKeyIsUniquePerCall(t *testing.T) {
@@ -1258,6 +1323,9 @@ func TestSweepReport(t *testing.T) {
 		{"a second upload under one claim keeps the first blob", runSecondUpload},
 		{"a report under a stale fence leaves no blob", runStaleFence},
 		{"a report whose target is gone fails the sweep", runTargetGone},
+		{"a report whose operation is not readable writes a denial", runOperationNotReadable},
+		{"a report whose sweep is not readable writes a denial", runSweepNotReadable},
+		{"a fail of the sweep after a lost claim writes a denial", runFailAfterLostClaim},
 		{"a write with a key that is not a blob key is refused", runWriteBadKey},
 		{"a report with no header is refused", runNoHeader},
 		{"a report with a blank first line is refused", runBlankFirstLine},

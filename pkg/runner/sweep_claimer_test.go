@@ -284,8 +284,8 @@ func checkClaimResult(t *testing.T, got runner.SweepClaim, err error, tc *claimC
 	// handler writes the record of the release. A refusal before any claim
 	// names the denial sentinel instead, and a defect of the server names
 	// neither.
-	if got := errors.Is(err, runner.ErrSweepClaimRefused); got != wasReleased {
-		t.Fatalf("Claim error = %v, ErrSweepClaimRefused = %t, want %t", err, got, wasReleased)
+	if isRefused := errors.Is(err, runner.ErrSweepClaimRefused); isRefused != wasReleased {
+		t.Fatalf("Claim error = %v, ErrSweepClaimRefused = %t, want %t", err, isRefused, wasReleased)
 	}
 
 	// A claim that the claimer released also wraps durable.ErrNoWork, so the
@@ -294,8 +294,8 @@ func checkClaimResult(t *testing.T, got runner.SweepClaim, err error, tc *claimC
 		t.Fatalf("Claim error = %v, want it to wrap durable.ErrNoWork after a release", err)
 	}
 
-	if got := errors.Is(err, runner.ErrSweepClaimDenied); got != tc.denied {
-		t.Fatalf("Claim error = %v, ErrSweepClaimDenied = %t, want %t", err, got, tc.denied)
+	if isDenied := errors.Is(err, runner.ErrSweepClaimDenied); isDenied != tc.denied {
+		t.Fatalf("Claim error = %v, ErrSweepClaimDenied = %t, want %t", err, isDenied, tc.denied)
 	}
 
 	if got.Claim.Token != 0 {

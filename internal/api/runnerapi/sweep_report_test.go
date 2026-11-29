@@ -707,21 +707,25 @@ func (r refusingSweeps) Claim(context.Context, durable.ClaimRequest) (runner.Swe
 }
 
 // TestSweepClaimReleaseIsRecorded proves that a sweep claim that the claimer
-// took, refused and released writes an audit entry, and that another claim
-// error writes none.
+// took, refused and released writes an audit entry and answers no work, and
+// that another claim error writes none and returns the error.
 func TestSweepClaimReleaseIsRecorded(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct {
-		name string
-		err  error
-		want int
+		name    string
+		err     error
+		wantErr error
+		want    int
 	}{
 		{
 			name: "claim released after a change of the pool",
-			err:  fmt.Errorf("%w: %w", runner.ErrSweepClaimRefused, runner.ErrInvalid), want: 1,
+			err: fmt.Errorf(
+				"%w: %w: %w", runner.ErrSweepClaimRefused, durable.ErrNoWork, runner.ErrInvalid,
+			),
+			wantErr: nil, want: 1,
 		},
-		{name: "claim that fails with another error", err: errUnused, want: 0},
+		{name: "claim that fails with another error", err: errUnused, wantErr: errUnused, want: 0},
 	}
 
 	for _, b := range wiringBackends() {
@@ -729,15 +733,16 @@ func TestSweepClaimReleaseIsRecorded(t *testing.T) {
 			t.Run(b.name+"/"+tc.name, func(t *testing.T) {
 				t.Parallel()
 
-				requireReleaseRecords(t, b, tc.err, tc.want)
+				requireReleaseRecords(t, b, tc.err, tc.wantErr, tc.want)
 			})
 		}
 	}
 }
 
-// requireReleaseRecords polls with a sweep claimer whose claim returns claimErr
-// and checks the number of audit entries of a released claim.
-func requireReleaseRecords(t *testing.T, b backend, claimErr error, want int) {
+// requireReleaseRecords polls with a sweep claimer whose claim returns claimErr,
+// checks that the poll returns wantErr (nil for no work) and checks the number
+// of audit entries of a released claim.
+func requireReleaseRecords(t *testing.T, b backend, claimErr, wantErr error, want int) {
 	t.Helper()
 
 	s, log := newSweepEnvWith(t, b, nil)
@@ -746,8 +751,12 @@ func requireReleaseRecords(t *testing.T, b backend, claimErr error, want int) {
 
 	err := runnerapi.ClaimSweepWith(t.Context(), s.handler, sweeps,
 		runnerapi.SweepPoll{Runner: s.runner.id, Pool: s.pool, Namespace: "acme"})
-	if !errors.Is(err, claimErr) {
-		t.Fatalf("claim error = %v, want %v", err, claimErr)
+	if wantErr == nil && err != nil {
+		t.Fatalf("claim error = %v, want nil for no work", err)
+	}
+
+	if wantErr != nil && !errors.Is(err, wantErr) {
+		t.Fatalf("claim error = %v, want %v", err, wantErr)
 	}
 
 	entries := log.entriesOf("runner.sweep.claim.released")
