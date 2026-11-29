@@ -688,11 +688,21 @@ const (
 // an entry.
 func endRefusalReason(err error) string {
 	switch {
-	case errors.Is(err, runner.ErrClaimLost), errors.Is(err, durable.ErrClaimLost), errors.Is(err, job.ErrClaimLost):
+	case
+		// Defense in depth: runner.ErrClaimLost wraps durable.ErrClaimLost today;
+		// this term keeps the mapping if the wrap changes.
+		errors.Is(err, runner.ErrClaimLost),
+		errors.Is(err, durable.ErrClaimLost),
+		errors.Is(err, job.ErrClaimLost):
 		return endRefusedClaimLost
 	case errors.Is(err, job.ErrCanceled), errors.Is(err, durable.ErrCanceled):
 		return endRefusedCanceled
-	case errors.Is(err, job.ErrConflict), errors.Is(err, job.ErrLogDiffers), errors.Is(err, durable.ErrStepDone):
+	case
+		errors.Is(err, job.ErrConflict),
+		// Defense in depth: ErrLogDiffers is an ErrConflict today; this term
+		// keeps the mapping if that Is relation changes.
+		errors.Is(err, job.ErrLogDiffers),
+		errors.Is(err, durable.ErrStepDone):
 		return endRefusedConflict
 	case errors.Is(err, job.ErrInvalid), errors.Is(err, runner.ErrInvalid):
 		return endRefusedInvalid
