@@ -296,13 +296,12 @@ func (c *DurableClaimer) Finish(ctx context.Context, pc PhaseClaim, o Outcome) e
 		return fmt.Errorf("read job %s: %w", pc.Job, err)
 	}
 
-	var kind PhaseKind
-
-	if pc.Phase >= 0 && pc.Phase < len(j.Phases) {
-		kind = j.Phases[pc.Phase].Kind
+	kind, err := phaseKindOf(&j, pc)
+	if err != nil {
+		return err
 	}
 
-	if err := requireApplyClaim(ctx, c.applyGate, pc, kind); err != nil {
+	if err := c.requireApplyClaim(ctx, pc, kind); err != nil {
 		return err
 	}
 
@@ -424,6 +423,12 @@ func (c *DurableClaimer) Block(
 	}
 
 	return fmt.Errorf("block job %s: %w", id, lastErr)
+}
+
+// requireApplyClaim denies the end of an apply phase without an accepted
+// claim. See checkApplyClaim.
+func (c *DurableClaimer) requireApplyClaim(ctx context.Context, pc PhaseClaim, kind PhaseKind) error {
+	return checkApplyClaim(ctx, c.applyGate, pc, kind)
 }
 
 // blockEntry returns the audit entry of the refusal that blocks j. The server

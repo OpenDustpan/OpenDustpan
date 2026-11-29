@@ -79,17 +79,16 @@ type DurableRecorder struct {
 	log        *slog.Logger
 }
 
-// requireApplyClaim denies an apply write without an accepted claim. It
-// returns nil for any other phase kind. The gate decides by tool: a Pulumi
+// checkApplyClaim denies an apply write without an accepted claim. It is the
+// check behind the requireApplyClaim methods of the recorder and the claimer.
+// It returns nil for any other phase kind. The gate decides by tool: a Pulumi
 // job needs no workspace claim. A nil gate denies the apply: the code fails
 // closed when a recorder or a claimer has no gate.
 //
 // Defense in depth: the session layer in internal/api/runnerapi denies the
 // apply start without an accepted claim too. This guard does not rely on it:
 // it denies the record of the apply even when the session layer is removed.
-func requireApplyClaim(
-	ctx context.Context, gate ApplyClaimGate, pc PhaseClaim, kind PhaseKind,
-) error {
+func checkApplyClaim(ctx context.Context, gate ApplyClaimGate, pc PhaseClaim, kind PhaseKind) error {
 	if kind != PhaseApply {
 		return nil
 	}
@@ -157,7 +156,7 @@ func (r *DurableRecorder) BeginStep(ctx context.Context, c PhaseClaim, name stri
 		return err
 	}
 
-	if gateErr := requireApplyClaim(ctx, r.applyGate, c, kind); gateErr != nil {
+	if gateErr := r.requireApplyClaim(ctx, c, kind); gateErr != nil {
 		return gateErr
 	}
 
@@ -452,6 +451,12 @@ type chunkAppend struct {
 	caps  *LogCaps
 }
 
+// requireApplyClaim denies an apply write of the recorder without an accepted
+// claim. See checkApplyClaim.
+func (r *DurableRecorder) requireApplyClaim(ctx context.Context, pc PhaseClaim, kind PhaseKind) error {
+	return checkApplyClaim(ctx, r.applyGate, pc, kind)
+}
+
 // storeLogChunk stores the chunk a. The reserve checks a.caps in its
 // transaction. It serves AppendLog and AppendLogCapped: the apply claim check
 // of both lives here, so that neither can skip it. The check runs after the
@@ -476,13 +481,12 @@ func (r *DurableRecorder) storeLogChunk(ctx context.Context, c PhaseClaim, a *ch
 		return err
 	}
 
-	var kind PhaseKind
-
-	if c.Phase >= 0 && c.Phase < len(j.Phases) {
-		kind = j.Phases[c.Phase].Kind
+	kind, err := phaseKindOf(&j, c)
+	if err != nil {
+		return err
 	}
 
-	if gateErr := requireApplyClaim(ctx, r.applyGate, c, kind); gateErr != nil {
+	if gateErr := r.requireApplyClaim(ctx, c, kind); gateErr != nil {
 		return gateErr
 	}
 
@@ -587,7 +591,7 @@ func (r *DurableRecorder) finishStep(ctx context.Context, c PhaseClaim, rec Step
 		return err
 	}
 
-	if gateErr := requireApplyClaim(ctx, r.applyGate, c, kind); gateErr != nil {
+	if gateErr := r.requireApplyClaim(ctx, c, kind); gateErr != nil {
 		return gateErr
 	}
 
@@ -726,6 +730,13 @@ func (r *DurableRecorder) kindOf(ctx context.Context, pc PhaseClaim) (PhaseKind,
 		return "", fmt.Errorf("read job %s: %w", pc.Job, err)
 	}
 
+	return phaseKindOf(&j, pc)
+}
+
+// phaseKindOf returns the kind of the phase that pc names in j, or ErrNotFound
+// for a phase that does not exist. The apply gate never runs with a kind that
+// this function did not return.
+func phaseKindOf(j *Job, pc PhaseClaim) (PhaseKind, error) {
 	if pc.Phase < 0 || pc.Phase >= len(j.Phases) {
 		return "", fmt.Errorf("%w: job %s has no phase %d", ErrNotFound, j.ID, pc.Phase)
 	}

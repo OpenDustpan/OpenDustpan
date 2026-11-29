@@ -12,7 +12,7 @@ The examples use the host `dustpan.example.com` and these variables:
 
 | Variable | Value |
 | --- | --- |
-| `$TOKEN` | An access token of the person who reads the refusal. It needs `namespace:read` and `job:read` on the workspace. |
+| `$TOKEN` | An access token of the person who reads the refusal. It needs `unit:read` on the workspace to read the claim list, and `job:read` on the workspace to read the refused claim and the blocked job. |
 | `$NS` | The name of the namespace. |
 | `$RELEASE` | The release of the caller, for example `0.4.0`. The server refuses a release that is newer than its own with the status 426. |
 | `$WS` | The stable ID of the workspace: `data.id` in the answer of `GET /api/v2/organizations/{namespace}/workspaces/{name}`. |

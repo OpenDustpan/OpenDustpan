@@ -248,6 +248,36 @@ func TestApplyPhaseDeniedWithoutAcceptedClaim(t *testing.T) {
 			}
 		})
 	}
+
+	runOutOfRangePhases(t, tofu, denied)
+}
+
+// runOutOfRangePhases runs the hostile phases: the job has one phase (index
+// 0). A phase below zero or above the last phase names no kind, so the write
+// returns ErrNotFound with no store write: the gate never runs with an empty
+// kind.
+func runOutOfRangePhases(t *testing.T, tool string, denied error) {
+	t.Helper()
+
+	for _, phase := range []int{-1, 1, 1 << 20} {
+		for _, op := range []string{"log", "finish"} {
+			t.Run(fmt.Sprintf("%s with out-of-range phase %d", op, phase), func(t *testing.T) {
+				t.Parallel()
+
+				rig := newGateRig(t, tool, job.PhaseApply, denied)
+				rig.claim.Phase = phase
+
+				got := rig.write(t, op)
+				if !errors.Is(got, job.ErrNotFound) {
+					t.Fatalf("%s = %v, want %v", op, got, job.ErrNotFound)
+				}
+
+				if writes := rig.store.count(); writes != 0 {
+					t.Fatalf("store writes = %d, want 0", writes)
+				}
+			})
+		}
+	}
 }
 
 // TestClaimerWithoutApplyGateDeniesApplyFinish proves that a claimer built
