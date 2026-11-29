@@ -10,7 +10,6 @@ The launcher cuts step output at 65536 bytes. The server adapter reads a chunk a
 - pkg/job/artifact.go (existing): not changed. The job model keeps 1 MiB.
 - internal/errcode: not changed.
 - docs/reference/runner-api.md (existing): the chunk bound and the table of refusals.
-- docs/adr/0131-the-runner-protocol.md and docs/adr/INDEX.md (existing): the wording refinement with its Changelog entry; regenerate the index with `make adr-index`.
 
 ## Decisions
 

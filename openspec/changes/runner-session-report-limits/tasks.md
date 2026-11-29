@@ -12,7 +12,6 @@
 - [ ] 2.1 Add the constant `MaxSessionLogChunk` (64 KiB) to pkg/runner/protocol/protocol.go. In `readLogChunk` in internal/api/runnerapi/session.go, read and compare against it, and change the tests in internal/api/runnerapi/session_test.go that use the job model bound for the adapter bound. Leave pkg/job/artifact.go as it is. Check: `go test ./internal/api/runnerapi/ -run 'TestSessionHostile|TestPutLog' -count=1` passes.
 - [ ] 2.2 Add the helper `recordEndRefusal` and the constant for the action `runner.step.end-refused` in internal/api/runnerapi/session.go, and call it for each refused exit report in `stepEnd`. Add no error code in internal/errcode. Check: `go test ./internal/api/runnerapi/ -run TestStepEndRefusalsAreAudited -count=1` passes.
 - [ ] 2.3 Update docs/reference/runner-api.md: the chunk bound in the route table and in the table of refusals. Check: `make docs-lint` passes.
-- [ ] 2.4 Refine the chunk sentence in docs/adr/0131-the-runner-protocol.md with a Changelog entry and a Changed-by item, then run `make adr-index`. Check: `make docs-lint` passes.
 
 ## 3. Definition of done
 
