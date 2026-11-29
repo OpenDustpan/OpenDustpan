@@ -1,7 +1,7 @@
 package postgres
 
 // This file tests the unexported sweep helpers of the store directly:
-// sweepInactive and breakGlassScopeCounts have no exported equivalent that
+// sweepInactive and swapReader have no exported equivalent that
 // isolates each failing read, so this file stays in package postgres. The
 // black-box suite in package postgres_test covers the exported paths.
 
@@ -63,14 +63,12 @@ func TestBreakGlassScopeCountsFailsClosed(t *testing.T) {
 
 			tx := &scriptTx{fail: tt.fail, rows: []string{"acme", "globex"}, count: 2, ran: nil}
 
-			got, err := breakGlassScopeCounts(t.Context(), db.New(tx), time.UnixMilli(1_700_000_000_000))
-			if !errors.Is(err, principal.ErrBreakGlassUnavailable) {
-				t.Fatalf("breakGlassScopeCounts = %v, want an error that matches %v",
-					err, principal.ErrBreakGlassUnavailable)
-			}
+			floor := principal.SwapOf(swapReader{q: db.New(tx), at: time.UnixMilli(1_700_000_000_000)})
 
-			if len(got.names) != 0 || len(got.counts) != 0 {
-				t.Fatalf("scopes after the failure = %+v, want none", got)
+			err := principal.Enforce(t.Context(), floor)
+			if !errors.Is(err, principal.ErrBreakGlassUnavailable) {
+				t.Fatalf("Enforce = %v, want an error that matches %v",
+					err, principal.ErrBreakGlassUnavailable)
 			}
 
 			if !slices.Equal(tx.ran, tt.wantRan) {

@@ -239,23 +239,8 @@ func endInstallationPrincipal(ctx context.Context, q *db.Queries, id string, at 
 	}
 
 	if n == 0 {
-		// The write changed no row. When the principal is an enabled
-		// break-glass account of the installation, the conditional update
-		// kept it as the last one. This read must stay: the update returns
-		// only its row count, and it runs only on this refusal path. The
-		// read counts only the row of id. It only separates a refusal from
-		// a principal that is already ended or disabled; the conditional
-		// update decides the refusal.
-		//
-		// When the read finds an enabled account, the conditional update kept
-		// it: no other enabled break-glass account of the installation exists
-		// in this transaction. The refused account stays enabled. The store
-		// writes no entry for this refusal: the transaction rolls back, and the
-		// HTTP handler writes the denied entry (appendBreakGlassRefusal).
-		if err := principal.RequireNotLast(ctx, q, id); err != nil {
-			return 0, err
-		}
-
+		// endPrincipal refused the end of the last enabled break-glass account
+		// of the installation, or found no principal to end.
 		return 0, nil
 	}
 
@@ -329,16 +314,15 @@ func (s *Store) DisablePrincipal(ctx context.Context, id string, e audit.Entry) 
 		// would answer "already disabled" and the handler would write no
 		// denied entry with the break-glass code. The read runs only on the
 		// refusal path, so a disable that changes a row reads nothing more.
-		// The read counts only the row of id. It only separates a refusal
-		// from "already disabled"; the conditional update decides the
-		// refusal.
+		// The read counts the rows of the scope of id in this transaction:
+		// the other enabled break-glass persons of its namespace.
 		//
-		// When the read finds an enabled account, the conditional update kept
-		// it: no other enabled break-glass account of the installation exists
-		// in this transaction. The refused account stays enabled. The store
-		// writes no entry for this refusal: the transaction rolls back, and the
-		// HTTP handler writes the denied entry (appendBreakGlassRefusal).
-		if err := principal.RequireNotLast(ctx, q, id); err != nil {
+		// When the scope holds no other enabled account, the conditional
+		// update kept the account. The refused account stays enabled. The
+		// store writes no entry for this refusal: the transaction rolls back,
+		// and the HTTP handler writes the denied entry
+		// (appendBreakGlassRefusal).
+		if err := principal.Enforce(ctx, principal.EndOf(q, id)); err != nil {
 			return err
 		}
 
@@ -352,6 +336,31 @@ type ending struct {
 	members func(q *db.Queries, at int64) error
 }
 
+// refuseLastBreakGlass runs after a write that changed no row of the principal
+// id of the namespace ns. It returns ErrNoWorkingBreakGlass when id is an
+// enabled break-glass account and its scope holds no other enabled one: the
+// conditional update kept it. It returns nil for a principal that does not
+// exist in ns, so the caller reports it as not found. The read counts the rows
+// of the scope of id in this transaction. The refused account stays enabled.
+// The store writes no entry for the refusal: the transaction rolls back, and
+// the HTTP handler writes the denied entry (appendBreakGlassRefusal).
+func refuseLastBreakGlass(ctx context.Context, q *db.Queries, id string, ns namespace.Name) error {
+	scope, err := q.GetPrincipalNamespace(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("select principal namespace: %w", err)
+	}
+
+	if scope != ns.String() {
+		return nil
+	}
+
+	return principal.Enforce(ctx, principal.EndOf(q, id))
+}
+
 // endPrincipal ends the principal id of the namespace ns ("" for the
 // installation) at the time at.
 func endPrincipal(ctx context.Context, q *db.Queries, id string, ns namespace.Name, at int64) (int64, error) {
@@ -359,8 +368,12 @@ func endPrincipal(ctx context.Context, q *db.Queries, id string, ns namespace.Na
 		ctx,
 		db.DeletePrincipalParams{DeletedAtMs: nullMillis(at), ID: id, Namespace: ns.String()},
 	)
-	if err != nil || n == 0 {
+	if err != nil {
 		return n, err
+	}
+
+	if n == 0 {
+		return 0, refuseLastBreakGlass(ctx, q, id, ns)
 	}
 
 	// The preferences of a person go away with the person, in the same

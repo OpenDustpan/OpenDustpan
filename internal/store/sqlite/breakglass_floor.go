@@ -40,25 +40,47 @@ func (s *Store) CountWorkingBreakGlassInNamespace(ctx context.Context, ns namesp
 	return countWorkingBreakGlassInNamespace(ctx, s.conn, breakGlassSchemaMain, ns, at)
 }
 
-// checkWorkingBreakGlassFloor refuses a change that lowers the working
-// break-glass count and leaves it below the floor.
-func checkWorkingBreakGlassFloor(before, after principal.ScopeCount) error {
-	if err := principal.CheckBreakGlassFloor(before, after); err != nil {
-		return fmt.Errorf("restore leaves too few working break-glass accounts: %w", err)
-	}
-
-	return nil
+// swapReader reads the working break-glass accounts in the swap transaction.
+// In the restore connection, the live schema is the data before the swap and
+// main is the staged file, which the swap leaves live.
+type swapReader struct {
+	tx *sql.Tx
+	at time.Time
 }
 
-// readFloorCount reads the working break-glass count of the scope ns in the
-// schema through q, the transaction of the swap. An empty ns is the
-// installation.
-func readFloorCount(
-	ctx context.Context, q sqlQueryer, schema breakGlassSchema, ns namespace.Name, at time.Time,
-) (principal.ScopeCount, error) {
-	return principal.ReadScopeCount(ctx, func(ctx context.Context) (int64, error) {
-		return countWorkingBreakGlassInNamespace(ctx, q, schema, ns, at)
-	})
+var _ principal.SwapReader = swapReader{tx: nil, at: time.Time{}}
+
+// schemaOf returns the schema that holds the data of the side.
+func schemaOf(side principal.Side) (breakGlassSchema, error) {
+	switch side {
+	case principal.SideBefore:
+		return breakGlassSchemaLive, nil
+	case principal.SideAfter:
+		return breakGlassSchemaMain, nil
+	default:
+		return "", fmt.Errorf("read the break-glass accounts: unknown side %d: %w",
+			side, principal.ErrBreakGlassUnavailable)
+	}
+}
+
+// BreakGlassScopes implements principal.SwapReader.
+func (r swapReader) BreakGlassScopes(ctx context.Context, side principal.Side) ([]namespace.Name, error) {
+	schema, err := schemaOf(side)
+	if err != nil {
+		return nil, err
+	}
+
+	return breakGlassNamespaceScopes(ctx, r.tx, schema)
+}
+
+// WorkingInScope implements principal.SwapReader.
+func (r swapReader) WorkingInScope(ctx context.Context, side principal.Side, ns namespace.Name) (int64, error) {
+	schema, err := schemaOf(side)
+	if err != nil {
+		return 0, err
+	}
+
+	return countWorkingBreakGlassInNamespace(ctx, r.tx, schema, ns, r.at)
 }
 
 // replayStagedRevocations applies the journaled revocations to the staged
@@ -71,89 +93,21 @@ func replayStagedRevocations(ctx context.Context, tx *sql.Tx) error {
 		return nowErr
 	}
 
-	at := codec.FromMillis(nowMs)
+	floor := principal.SwapOf(swapReader{tx: tx, at: codec.FromMillis(nowMs)})
 
-	before, beforeErr := readFloorCount(ctx, tx, breakGlassSchemaLive, "", at)
-	if beforeErr != nil {
-		return beforeErr
+	if err := principal.Enforce(ctx, floor); err != nil {
+		return err
 	}
 
 	if err := replayRevocations(ctx, tx); err != nil {
 		return err
 	}
 
-	after, afterErr := readFloorCount(ctx, tx, breakGlassSchemaMain, "", at)
-	if afterErr != nil {
-		return afterErr
-	}
-
 	if err := checkBreakGlassPasswords(ctx, db.New(tx)); err != nil {
 		return err
 	}
 
-	if err := checkNamespaceFloors(ctx, tx, at); err != nil {
-		return err
-	}
-
-	return checkWorkingBreakGlassFloor(before, after)
-}
-
-// checkNamespaceFloors refuses a swap that lowers the working break-glass
-// count of a namespace below the floor. The scopes are the namespaces that
-// hold a break-glass person in the live or the staged data. The count of one
-// namespace never counts the accounts of another namespace or of the
-// installation, so a restore that drops the accounts of one namespace is
-// refused even when the other scopes hold enough of them.
-func checkNamespaceFloors(ctx context.Context, tx *sql.Tx, at time.Time) error {
-	scopes, scopesErr := breakGlassRestoreScopes(ctx, tx)
-	if scopesErr != nil {
-		return scopesErr
-	}
-
-	for _, ns := range scopes {
-		before, beforeErr := readFloorCount(ctx, tx, breakGlassSchemaLive, ns, at)
-		if beforeErr != nil {
-			return beforeErr
-		}
-
-		after, afterErr := readFloorCount(ctx, tx, breakGlassSchemaMain, ns, at)
-		if afterErr != nil {
-			return afterErr
-		}
-
-		if err := checkWorkingBreakGlassFloor(before, after); err != nil {
-			return fmt.Errorf("namespace %q: %w", ns, err)
-		}
-	}
-
-	return nil
-}
-
-// breakGlassRestoreScopes returns the namespaces that hold a break-glass
-// person in the live or the staged schema, each once, in the order of the
-// live scopes first.
-func breakGlassRestoreScopes(ctx context.Context, tx *sql.Tx) ([]namespace.Name, error) {
-	live, liveErr := breakGlassNamespaceScopes(ctx, tx, breakGlassSchemaLive)
-	if liveErr != nil {
-		return nil, liveErr
-	}
-
-	staged, stagedErr := breakGlassNamespaceScopes(ctx, tx, breakGlassSchemaMain)
-	if stagedErr != nil {
-		return nil, stagedErr
-	}
-
-	seen := make(map[namespace.Name]bool, len(live)+len(staged))
-	out := make([]namespace.Name, 0, len(live)+len(staged))
-
-	for _, ns := range append(live, staged...) {
-		if !seen[ns] {
-			seen[ns] = true
-			out = append(out, ns)
-		}
-	}
-
-	return out, nil
+	return principal.Enforce(ctx, floor)
 }
 
 // checkBreakGlassPasswords refuses data that holds a break-glass account with

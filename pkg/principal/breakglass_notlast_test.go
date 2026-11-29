@@ -8,41 +8,37 @@ import (
 	"opendustpan.org/opendustpan/pkg/principal"
 )
 
-// errReadFails is the failure of the reads of fakeEnabledReader.
+// errReadFails is the failure of the reads of the fake readers.
 var errReadFails = errors.New("read failed")
 
-// fakeEnabledReader answers the reads of the break-glass accounts of the
-// installation that the write of an adapter makes in its transaction.
-type fakeEnabledReader struct {
+// fakeEndReader answers the reads of the break-glass accounts of the scope
+// that the write of an adapter makes in its transaction.
+type fakeEndReader struct {
 	targetErr  error
 	othersErr  error
 	target     int64
 	others     int64
-	targetRead int
 	othersRead int
 }
 
-// CountEnabledBreakGlassPrincipal implements principal.EnabledBreakGlassReader.
-func (f *fakeEnabledReader) CountEnabledBreakGlassPrincipal(context.Context, string) (int64, error) {
-	f.targetRead++
-
+// CountEnabledBreakGlassTarget implements principal.EndReader.
+func (f *fakeEndReader) CountEnabledBreakGlassTarget(context.Context, string) (int64, error) {
 	return f.target, f.targetErr
 }
 
-// CountOtherEnabledBreakGlassPrincipals implements
-// principal.EnabledBreakGlassReader.
-func (f *fakeEnabledReader) CountOtherEnabledBreakGlassPrincipals(context.Context, string) (int64, error) {
+// CountOtherEnabledBreakGlassInScope implements principal.EndReader.
+func (f *fakeEndReader) CountOtherEnabledBreakGlassInScope(context.Context, string) (int64, error) {
 	f.othersRead++
 
 	return f.others, f.othersErr
 }
 
-// TestRequireNotLast sends each answer of the transaction reads to the rule
-// of a disable and a delete. The set comes from the reads of the scope: the
-// target and the other enabled accounts. A target that is the last enabled
-// account is refused, a target with another enabled account passes, also when
-// the call comes before the write, and a failed read fails closed.
-func TestRequireNotLast(t *testing.T) {
+// TestEnforceEnd sends each answer of the transaction reads to the rule of a
+// disable and a delete. The set comes from the reads of the scope: the target
+// and the other enabled accounts. A target that is the last enabled account
+// is refused, a target with another enabled account passes, and a failed read
+// fails closed.
+func TestEnforceEnd(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct {
@@ -77,14 +73,14 @@ func TestRequireNotLast(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			r := &fakeEnabledReader{
+			r := &fakeEndReader{
 				targetErr: tc.targetErr, othersErr: tc.othersErr, target: tc.target, others: tc.others,
-				targetRead: 0, othersRead: 0,
+				othersRead: 0,
 			}
-			got := principal.RequireNotLast(t.Context(), r, "prn-bg1")
+			got := principal.Enforce(t.Context(), principal.EndOf(r, "prn-bg1"))
 
 			if !errors.Is(got, tc.want) || (tc.want == nil && got != nil) {
-				t.Fatalf("RequireNotLast = %v, want %v", got, tc.want)
+				t.Fatalf("Enforce = %v, want %v", got, tc.want)
 			}
 
 			if (tc.targetErr != nil || tc.othersErr != nil) && errors.Is(got, principal.ErrNoWorkingBreakGlass) {
@@ -95,5 +91,20 @@ func TestRequireNotLast(t *testing.T) {
 				t.Fatalf("reads of the other accounts = %d, want 1: the set counts the scope", r.othersRead)
 			}
 		})
+	}
+}
+
+// TestEnforceNilChange proves that a nil change and a change without a reader
+// fail closed.
+func TestEnforceNilChange(t *testing.T) {
+	t.Parallel()
+
+	if err := principal.Enforce(t.Context(), nil); !errors.Is(err, principal.ErrBreakGlassUnavailable) {
+		t.Fatalf("Enforce(nil) = %v, want %v", err, principal.ErrBreakGlassUnavailable)
+	}
+
+	err := principal.Enforce(t.Context(), principal.SwapOf(nil))
+	if !errors.Is(err, principal.ErrBreakGlassUnavailable) {
+		t.Fatalf("Enforce(SwapOf(nil)) = %v, want %v", err, principal.ErrBreakGlassUnavailable)
 	}
 }

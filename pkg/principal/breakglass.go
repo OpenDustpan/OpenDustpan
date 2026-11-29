@@ -3,6 +3,8 @@ package principal
 import (
 	"context"
 	"fmt"
+
+	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 // breakGlassSet holds two counts of working break-glass accounts, as one
@@ -10,9 +12,9 @@ import (
 // leaves. The meaning of the counts depends on the write:
 //   - A restore passes the two counts of the scope, which it reads from the
 //     live and the staged data.
-//   - A disable or a delete reads the scope in its transaction (see
-//     loadBreakGlassSet). "before" is the enabled flag of its target (0 or 1),
-//     and "after" is the count of the other enabled accounts of the scope.
+//   - A disable or a delete reads the scope in its transaction. "before" is
+//     the enabled flag of its target (0 or 1), and "after" is the count of the
+//     other enabled accounts of the scope of the target.
 type breakGlassSet struct {
 	before int64
 	after  int64
@@ -24,64 +26,15 @@ func newBreakGlassSet(before, after int64) breakGlassSet {
 	return breakGlassSet{before: before, after: after}
 }
 
-// EnabledBreakGlassReader reads, in the transaction of a write, the enabled
-// break-glass accounts of the installation. The generated queries of the SQL
-// adapters implement it.
-type EnabledBreakGlassReader interface {
-	// CountEnabledBreakGlassPrincipal returns 1 when id is an enabled
-	// break-glass account of the installation, and 0 otherwise.
-	CountEnabledBreakGlassPrincipal(ctx context.Context, id string) (int64, error)
-	// CountOtherEnabledBreakGlassPrincipals returns the number of the enabled
-	// break-glass accounts of the installation other than id.
-	CountOtherEnabledBreakGlassPrincipals(ctx context.Context, id string) (int64, error)
-}
-
-// loadBreakGlassSet builds the set of a disable or a delete of the principal
-// id from the rows of the scope in the transaction of the write. The "before"
-// count is the read of id, and the "after" count is the read of the other
-// enabled accounts of the scope, which the change of id does not end. The set
-// does not depend on the order of the reads and the conditional write.
-func loadBreakGlassSet(ctx context.Context, r EnabledBreakGlassReader, id string) (breakGlassSet, error) {
-	enabled, err := r.CountEnabledBreakGlassPrincipal(ctx, id)
-	if err != nil {
-		return breakGlassSet{}, fmt.Errorf("select break-glass principal: %w", err)
-	}
-
-	others, err := r.CountOtherEnabledBreakGlassPrincipals(ctx, id)
-	if err != nil {
-		return breakGlassSet{}, fmt.Errorf("count the other enabled break-glass principals: %w", err)
-	}
-
-	return newBreakGlassSet(enabled, others), nil
-}
-
 // requireNotLast returns ErrNoWorkingBreakGlass when a disable or a delete
-// would end the last enabled account: the set held an account, and the change
-// leaves none. It is the only check of a disable or a delete.
+// would end the last enabled account of its scope: the set held an account,
+// and the change leaves none.
 func (s breakGlassSet) requireNotLast() error {
 	if s.before > 0 && s.after < 1 {
 		return ErrNoWorkingBreakGlass
 	}
 
 	return nil
-}
-
-// RequireNotLast reads the scope through r, in the transaction of a disable
-// or a delete of id, and returns ErrNoWorkingBreakGlass when id is an enabled
-// break-glass account and no other enabled account of the scope remains. It
-// returns nil for a principal that is not one. It takes no count: the set
-// comes from the reads.
-//
-// Defense in depth: the conditional write of the adapter refuses the same
-// change in its own statement. This check counts the scope again, so it does
-// not rely on that write or on the order of the call.
-func RequireNotLast(ctx context.Context, r EnabledBreakGlassReader, id string) error {
-	set, err := loadBreakGlassSet(ctx, r, id)
-	if err != nil {
-		return err
-	}
-
-	return set.requireNotLast()
 }
 
 // requireFloor returns ErrNoWorkingBreakGlass when a restore lowers the count
@@ -96,48 +49,208 @@ func (s breakGlassSet) requireFloor() error {
 	return nil
 }
 
-// ScopeCounter reads, in the swap transaction of a restore, the count of the
-// working break-glass accounts of one scope on one side of the swap. Each SQL
-// adapter builds it from the queries of that transaction.
-type ScopeCounter func(ctx context.Context) (int64, error)
-
-// ScopeCount is the count of the working break-glass accounts of one scope on
-// one side of a restore swap. Only ReadScopeCount makes a count, so a caller
-// cannot give the floor check a number that no read returned. The zero value
-// is a scope that holds no break-glass account on that side.
-type ScopeCount struct {
-	n int64
+// EndReader reads, in the transaction of a disable or a delete, the enabled
+// break-glass persons of the scope of its target. The generated queries of the
+// SQL adapters implement it. A scope is the namespace of the target: the
+// installation (an empty namespace) or one namespace.
+type EndReader interface {
+	// CountEnabledBreakGlassTarget returns 1 when id is an enabled break-glass
+	// person, in any scope, and 0 otherwise.
+	CountEnabledBreakGlassTarget(ctx context.Context, id string) (int64, error)
+	// CountOtherEnabledBreakGlassInScope returns the number of the enabled
+	// break-glass persons of the same namespace as id, other than id.
+	CountOtherEnabledBreakGlassInScope(ctx context.Context, id string) (int64, error)
 }
 
-// ReadScopeCount reads the count of one scope through c. It returns
-// ErrBreakGlassUnavailable when c is nil, when the read fails or when the
-// read returns a negative count, so that the floor check fails closed.
-func ReadScopeCount(ctx context.Context, c ScopeCounter) (ScopeCount, error) {
-	if c == nil {
-		return ScopeCount{}, fmt.Errorf("read the working break-glass count: no counter: %w", ErrBreakGlassUnavailable)
-	}
+// Side names the data that a SwapReader reads in a restore swap.
+type Side int
 
-	n, err := c(ctx)
+const (
+	// SideBefore is the data that is live before the swap.
+	SideBefore Side = iota + 1
+	// SideAfter is the data that the swap leaves live.
+	SideAfter
+)
+
+// SwapReader reads, in the swap transaction of a restore, the break-glass
+// accounts of one side of the swap. Each SQL adapter builds it from the
+// queries of that transaction.
+type SwapReader interface {
+	// BreakGlassScopes returns the namespaces that hold a break-glass person on
+	// the side. The installation is no row: its scope is the empty namespace.
+	BreakGlassScopes(ctx context.Context, side Side) ([]namespace.Name, error)
+	// WorkingInScope returns the count of the working break-glass accounts of
+	// the scope ns on the side. An empty ns is the installation.
+	WorkingInScope(ctx context.Context, side Side, ns namespace.Name) (int64, error)
+}
+
+// BreakGlassChange is one write that the break-glass rules check: the disable or the
+// delete of an account (EndOf), or the swap of a restore (SwapOf). It holds a
+// reader and no count, so a caller cannot make a count: each count comes from
+// a read in the transaction of the write.
+type BreakGlassChange struct {
+	end  EndReader
+	id   string
+	swap SwapReader
+
+	// before holds the counts that the first Enforce of a swap read, and
+	// scopes holds their order. phase is the number of calls of Enforce.
+	before map[namespace.Name]int64
+	scopes []namespace.Name
+	phase  int
+}
+
+// EndOf returns the change that disables or deletes the account id, which r
+// reads in the transaction of the write.
+func EndOf(r EndReader, id string) *BreakGlassChange {
+	return &BreakGlassChange{end: r, id: id, swap: nil, before: nil, scopes: nil, phase: 0}
+}
+
+// SwapOf returns the change of a restore swap, which r reads in the swap
+// transaction.
+func SwapOf(r SwapReader) *BreakGlassChange {
+	return &BreakGlassChange{end: nil, id: "", swap: r, before: nil, scopes: nil, phase: 0}
+}
+
+// Enforce counts the scope rows in the transaction of the write and refuses the
+// change that the rules do not allow. It is the one entry point of the
+// adapters. It takes no count.
+//
+//   - For EndOf, Enforce returns ErrNoWorkingBreakGlass when the target is an
+//     enabled break-glass person and no other enabled one of its namespace
+//     remains. It returns nil for an account that is not one. The call may come
+//     after the conditional write of the adapter, which refuses the same change
+//     in its own statement.
+//   - For SwapOf, call Enforce two times in the swap transaction: before the
+//     swap, to read the counts of SideBefore, and after it, to read the counts
+//     of SideAfter. The second call returns ErrNoWorkingBreakGlass when the swap
+//     lowers the working count of a scope below FloorWorkingPaths. A third call
+//     is an error.
+//
+// Enforce fails closed: a failed read, a negative count and a nil change return
+// an error, and never a pass.
+//
+// Defense in depth: the conditional write of the adapter refuses the same
+// disable or delete in its own statement. Enforce counts the scope again, so
+// it does not rely on that write or on the order of the call.
+func Enforce(ctx context.Context, c *BreakGlassChange) error {
+	switch {
+	case c == nil:
+		return fmt.Errorf("check the break-glass rules: no change: %w", ErrBreakGlassUnavailable)
+	case c.end != nil:
+		return c.enforceEnd(ctx)
+	case c.swap != nil:
+		return c.enforceSwap(ctx)
+	default:
+		return fmt.Errorf("check the break-glass rules: no reader: %w", ErrBreakGlassUnavailable)
+	}
+}
+
+// enforceEnd builds the set of a disable or a delete from the rows of the scope
+// of its target and applies the rule of the last account.
+func (c *BreakGlassChange) enforceEnd(ctx context.Context) error {
+	enabled, err := c.end.CountEnabledBreakGlassTarget(ctx, c.id)
 	if err != nil {
-		return ScopeCount{}, fmt.Errorf("read the working break-glass count: %w", err)
+		return fmt.Errorf("select break-glass principal: %w", err)
 	}
 
-	// Defense in depth: the SQL count never returns a negative number. This
-	// check stays so that a broken counter cannot pass the floor check. It
-	// does not rely on the query.
-	if n < 0 {
-		return ScopeCount{}, fmt.Errorf("read the working break-glass count: count %d is negative: %w",
-			n, ErrBreakGlassUnavailable)
+	others, err := c.end.CountOtherEnabledBreakGlassInScope(ctx, c.id)
+	if err != nil {
+		return fmt.Errorf("count the other enabled break-glass principals of the scope: %w", err)
 	}
 
-	return ScopeCount{n: n}, nil
+	return newBreakGlassSet(enabled, others).requireNotLast()
 }
 
-// CheckBreakGlassFloor returns ErrNoWorkingBreakGlass when a restore lowers the
-// count of working break-glass accounts of one scope from before to after
-// below FloorWorkingPaths. It stays exported because the restore of each SQL
-// adapter lives in another package. It takes the counts that ReadScopeCount
-// read in the swap transaction, not numbers.
-func CheckBreakGlassFloor(before, after ScopeCount) error {
-	return newBreakGlassSet(before.n, after.n).requireFloor()
+// The calls of Enforce on a swap: the first reads the data before the swap and
+// the second reads the data after it.
+const (
+	phaseBefore = 1
+	phaseAfter  = 2
+)
+
+// enforceSwap reads the counts of every scope for the side of the call.
+func (c *BreakGlassChange) enforceSwap(ctx context.Context) error {
+	c.phase++
+
+	switch c.phase {
+	case phaseBefore:
+		counts, scopes, err := c.readSwap(ctx, SideBefore, nil)
+		if err != nil {
+			return err
+		}
+
+		c.before, c.scopes = counts, scopes
+
+		return nil
+	case phaseAfter:
+		after, scopes, err := c.readSwap(ctx, SideAfter, c.scopes)
+		if err != nil {
+			return err
+		}
+
+		for _, ns := range scopes {
+			if err := newBreakGlassSet(c.before[ns], after[ns]).requireFloor(); err != nil {
+				return scopeFloorError(ns, err)
+			}
+		}
+
+		return nil
+	default:
+		return fmt.Errorf("check the break-glass rules: the swap is checked %d times: %w",
+			c.phase, ErrBreakGlassUnavailable)
+	}
+}
+
+// scopeFloorError names the scope of a refused restore. The installation is the
+// empty namespace.
+func scopeFloorError(ns namespace.Name, err error) error {
+	if ns == "" {
+		return fmt.Errorf("restore leaves too few working break-glass accounts: %w", err)
+	}
+
+	return fmt.Errorf("restore leaves too few working break-glass accounts: namespace %q: %w", ns, err)
+}
+
+// readSwap reads the working count of the installation and of each namespace
+// that holds a break-glass person on the side, and of each namespace in known.
+// The installation comes first. It returns the counts and the scopes in order.
+func (c *BreakGlassChange) readSwap(
+	ctx context.Context, side Side, known []namespace.Name,
+) (map[namespace.Name]int64, []namespace.Name, error) {
+	names, err := c.swap.BreakGlassScopes(ctx, side)
+	if err != nil {
+		return nil, nil, fmt.Errorf("list the namespaces of the break-glass accounts: %w", err)
+	}
+
+	scopes := make([]namespace.Name, 0, 1+len(known)+len(names))
+	seen := make(map[namespace.Name]bool, 1+len(known)+len(names))
+
+	for _, ns := range append(append([]namespace.Name{""}, known...), names...) {
+		if !seen[ns] {
+			seen[ns] = true
+			scopes = append(scopes, ns)
+		}
+	}
+
+	counts := make(map[namespace.Name]int64, len(scopes))
+
+	for _, ns := range scopes {
+		n, err := c.swap.WorkingInScope(ctx, side, ns)
+		if err != nil {
+			return nil, nil, fmt.Errorf("read the working break-glass count: %w", err)
+		}
+
+		// Defense in depth: the SQL count never returns a negative number.
+		// This check stays so that a broken reader cannot pass the floor
+		// check. It does not rely on the query.
+		if n < 0 {
+			return nil, nil, fmt.Errorf("read the working break-glass count: count %d is negative: %w",
+				n, ErrBreakGlassUnavailable)
+		}
+
+		counts[ns] = n
+	}
+
+	return counts, scopes, nil
 }

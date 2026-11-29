@@ -1845,7 +1845,7 @@ UPDATE principals SET deleted_at_ms = $1
 WHERE principals.id = $2 AND principals.namespace = $3 AND num_nulls(principals.deleted_at_ms) = 1
   AND (NOT principals.break_glass OR principals.disabled_at_ms IS NOT NULL OR EXISTS (
     SELECT 1 FROM principals o
-    WHERE o.id <> principals.id AND o.break_glass AND o.kind = 'person' AND o.namespace = ''
+    WHERE o.id <> principals.id AND o.break_glass AND o.kind = 'person' AND o.namespace = principals.namespace
       AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL
   ));
 
@@ -1863,6 +1863,22 @@ WHERE p.break_glass AND u.password_hash <> '';
 -- last one.
 SELECT COUNT(*) FROM principals
 WHERE id = $1 AND namespace = '' AND break_glass AND deleted_at_ms IS NULL AND disabled_at_ms IS NULL;
+
+-- name: CountEnabledBreakGlassTarget :one
+-- 1 when the principal is an enabled break-glass account, in any scope: the
+-- installation or one namespace.
+SELECT COUNT(*) FROM principals
+WHERE id = $1 AND break_glass AND deleted_at_ms IS NULL AND disabled_at_ms IS NULL;
+
+-- name: CountOtherEnabledBreakGlassInScope :one
+-- The scope rows of a disable or a delete: the enabled break-glass persons of
+-- the same namespace as the principal, other than the principal. The
+-- installation scope is the empty namespace. A person of another namespace
+-- never counts.
+SELECT COUNT(*) FROM principals o
+JOIN principals t ON t.id = $1
+WHERE o.id <> t.id AND o.namespace = t.namespace AND o.break_glass AND o.kind = 'person'
+  AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL;
 
 -- name: EndMembershipsOfPrincipal :exec
 UPDATE group_members SET removed_at_ms = $1
@@ -3126,7 +3142,7 @@ UPDATE principals SET disabled_at_ms = sqlc.arg('disabled_at_ms')::bigint,
 WHERE principals.id = sqlc.arg('id') AND principals.deleted_at_ms IS NULL AND principals.disabled_at_ms IS NULL
   AND (NOT principals.break_glass OR EXISTS (
     SELECT 1 FROM principals o
-    WHERE o.id <> principals.id AND o.break_glass AND o.kind = 'person' AND o.namespace = ''
+    WHERE o.id <> principals.id AND o.break_glass AND o.kind = 'person' AND o.namespace = principals.namespace
       AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL
   ));
 

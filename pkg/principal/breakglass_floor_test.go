@@ -5,83 +5,160 @@ import (
 	"errors"
 	"testing"
 
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
 
 var errCountRead = errors.New("count read failed")
 
-// fixedCounter returns a ScopeCounter that answers n.
-func fixedCounter(n int64) principal.ScopeCounter {
-	return func(context.Context) (int64, error) { return n, nil }
+// fakeSwapReader answers the reads of a restore swap: the counts of each scope
+// on each side, and the failures to return.
+type fakeSwapReader struct {
+	before    map[namespace.Name]int64
+	after     map[namespace.Name]int64
+	listErr   error
+	countErr  error
+	negatives bool
 }
 
-// TestReadScopeCountFailsClosed proves that the floor check gets no count
-// when the read of the scope cannot give one.
-func TestReadScopeCountFailsClosed(t *testing.T) {
+// newFakeSwapReader returns a reader of the counts before and after a swap
+// that fails no read.
+func newFakeSwapReader(before, after map[namespace.Name]int64) *fakeSwapReader {
+	return &fakeSwapReader{before: before, after: after, listErr: nil, countErr: nil, negatives: false}
+}
+
+// BreakGlassScopes implements principal.SwapReader. The installation is no row.
+func (f *fakeSwapReader) BreakGlassScopes(_ context.Context, side principal.Side) ([]namespace.Name, error) {
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+
+	var out []namespace.Name
+
+	for ns := range f.side(side) {
+		if ns != "" {
+			out = append(out, ns)
+		}
+	}
+
+	return out, nil
+}
+
+// WorkingInScope implements principal.SwapReader.
+func (f *fakeSwapReader) WorkingInScope(_ context.Context, side principal.Side, ns namespace.Name) (int64, error) {
+	if f.countErr != nil {
+		return 3, f.countErr
+	}
+
+	if f.negatives {
+		return -1, nil
+	}
+
+	return f.side(side)[ns], nil
+}
+
+// side returns the counts of one side.
+func (f *fakeSwapReader) side(side principal.Side) map[namespace.Name]int64 {
+	if side == principal.SideBefore {
+		return f.before
+	}
+
+	return f.after
+}
+
+// enforceSwap runs the two calls of a swap on r and returns the error of the
+// first call that fails.
+func enforceSwap(ctx context.Context, r principal.SwapReader) error {
+	c := principal.SwapOf(r)
+
+	if err := principal.Enforce(ctx, c); err != nil {
+		return err
+	}
+
+	return principal.Enforce(ctx, c)
+}
+
+// TestEnforceSwapFailsClosed proves that the floor check gets no count when
+// the read of a scope cannot give one.
+func TestEnforceSwapFailsClosed(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name    string
-		counter principal.ScopeCounter
-		want    error
+		name string
+		fail func(r *fakeSwapReader)
+		want error
 	}{
-		{name: "no counter", counter: nil, want: principal.ErrBreakGlassUnavailable},
+		{name: "the list fails", fail: func(r *fakeSwapReader) { r.listErr = errCountRead }, want: errCountRead},
+		{name: "the read fails", fail: func(r *fakeSwapReader) { r.countErr = errCountRead }, want: errCountRead},
 		{
-			name:    "the read fails",
-			counter: func(context.Context) (int64, error) { return 3, errCountRead },
-			want:    errCountRead,
+			name: "a negative count", fail: func(r *fakeSwapReader) { r.negatives = true },
+			want: principal.ErrBreakGlassUnavailable,
 		},
-		{name: "a negative count", counter: fixedCounter(-1), want: principal.ErrBreakGlassUnavailable},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			_, err := principal.ReadScopeCount(t.Context(), tt.counter)
-			if !errors.Is(err, tt.want) {
-				t.Fatalf("ReadScopeCount = %v, want %v", err, tt.want)
+			r := newFakeSwapReader(nil, nil)
+			tt.fail(r)
+
+			err := enforceSwap(t.Context(), r)
+			if !errors.Is(err, tt.want) || errors.Is(err, principal.ErrNoWorkingBreakGlass) {
+				t.Fatalf("Enforce = %v, want %v", err, tt.want)
 			}
 		})
 	}
 }
 
-// TestCheckBreakGlassFloor proves the floor of a restore on the counts that
-// ReadScopeCount read.
-func TestCheckBreakGlassFloor(t *testing.T) {
+// TestEnforceSwapFloor proves the floor of a restore on the counts that the
+// reader returns, for the installation and for a namespace, and that a third
+// call is an error.
+func TestEnforceSwapFloor(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
 		name          string
 		before, after int64
+		ns            namespace.Name
 		want          error
 	}{
-		{name: "two live, one staged", before: 2, after: 1, want: principal.ErrNoWorkingBreakGlass},
-		{name: "one live, none staged", before: 1, after: 0, want: principal.ErrNoWorkingBreakGlass},
-		{name: "two live, two staged", before: 2, after: 2, want: nil},
-		{name: "three live, two staged", before: 3, after: 2, want: nil},
-		{name: "one live, one staged", before: 1, after: 1, want: nil},
-		{name: "none live, one staged", before: 0, after: 1, want: nil},
+		{name: "two live, one staged", ns: "", before: 2, after: 1, want: principal.ErrNoWorkingBreakGlass},
+		{name: "one live, none staged", ns: "", before: 1, after: 0, want: principal.ErrNoWorkingBreakGlass},
+		{name: "two live, two staged", ns: "", before: 2, after: 2, want: nil},
+		{name: "three live, two staged", ns: "", before: 3, after: 2, want: nil},
+		{name: "one live, one staged", ns: "", before: 1, after: 1, want: nil},
+		{name: "none live, one staged", ns: "", before: 0, after: 1, want: nil},
+		{name: "a namespace: two live, one", ns: "acme", before: 2, after: 1, want: principal.ErrNoWorkingBreakGlass},
+		{name: "a namespace: one live, none", ns: "acme", before: 1, after: 0, want: principal.ErrNoWorkingBreakGlass},
+		{name: "a namespace: three live, two", ns: "acme", before: 3, after: 2, want: nil},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			before, err := principal.ReadScopeCount(t.Context(), fixedCounter(tt.before))
-			if err != nil {
-				t.Fatalf("ReadScopeCount(before) = %v", err)
-			}
+			r := newFakeSwapReader(
+				map[namespace.Name]int64{tt.ns: tt.before},
+				map[namespace.Name]int64{tt.ns: tt.after},
+			)
 
-			after, err := principal.ReadScopeCount(t.Context(), fixedCounter(tt.after))
-			if err != nil {
-				t.Fatalf("ReadScopeCount(after) = %v", err)
-			}
-
-			got := principal.CheckBreakGlassFloor(before, after)
+			got := enforceSwap(t.Context(), r)
 			if !errors.Is(got, tt.want) {
-				t.Fatalf("CheckBreakGlassFloor(%d, %d) = %v, want %v", tt.before, tt.after, got, tt.want)
+				t.Fatalf("Enforce(%d, %d) = %v, want %v", tt.before, tt.after, got, tt.want)
 			}
 		})
+	}
+
+	c := principal.SwapOf(newFakeSwapReader(nil, nil))
+
+	for range 2 {
+		if err := principal.Enforce(t.Context(), c); err != nil {
+			t.Fatalf("Enforce = %v, want nil", err)
+		}
+	}
+
+	if err := principal.Enforce(t.Context(), c); !errors.Is(err, principal.ErrBreakGlassUnavailable) {
+		t.Fatalf("third Enforce = %v, want %v", err, principal.ErrBreakGlassUnavailable)
 	}
 }
