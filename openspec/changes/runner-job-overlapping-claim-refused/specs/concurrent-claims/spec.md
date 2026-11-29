@@ -103,3 +103,31 @@ When the server refuses a claim, the server SHALL write an audit entry that name
 #### Scenario: Refusal audit
 - **WHEN** the server refuses claim C because of claim A
 - **THEN** the audit log holds one entry with both claim IDs and the overlap reason
+
+### Requirement: Refuse hostile claim address
+
+When a runner job registers a claim with an address that is not a valid resource address, the server SHALL answer 422 and store no claim.
+
+#### Scenario: Address too long
+- **WHEN** a runner job registers a claim with an address longer than 256 characters
+- **THEN** the server answers 422 and stores no claim
+
+#### Scenario: Address with a hidden character
+- **WHEN** a runner job registers a claim with an address that holds a control, format or bidirectional character
+- **THEN** the server answers 422 and stores no claim
+
+#### Scenario: Refusal never loops
+- **WHEN** the server refuses a claim for any stored address
+- **THEN** the job ends as blocked, its job token is not live, and the answer is the documented 409 and never a 500
+
+### Requirement: Record denial of apply and of refusal read
+
+When the server denies an apply without an accepted claim, or denies the read of a refused claim, the server SHALL write an audit entry with the outcome denied.
+
+#### Scenario: Apply denied
+- **WHEN** a runner with no accepted claim starts or records an apply phase
+- **THEN** the server denies it with 409 and the audit log holds one entry with the job ID, the phase and the claim state
+
+#### Scenario: Refusal read denied
+- **WHEN** a caller without the job read action reads a refused claim
+- **THEN** the audit log holds one entry with outcome denied, the caller, the workspace and the action job:read
