@@ -24,6 +24,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
 
@@ -409,9 +410,15 @@ func runRefusedFactorRow(t *testing.T, newStore RestoreFactory, tc refusalRow) {
 
 	// The live data holds no factor after this call, so a factor that the
 	// restore applied would show.
-	st, ok := r.st.(refusalTOTPStore)
+	st, ok := r.st.(refusalMFAStore)
 	if !ok {
-		t.Fatal("the store does not implement the TOTP port and the principal port")
+		t.Fatal("the store does not implement the TOTP, portable, recovery code and pending sign-in ports")
+	}
+
+	// The export counts the live factor, so its count of 0 after the restore
+	// shows that no factor is there.
+	if n := portableSummaryOf(t, st).RowCounts[backup.TableMFATOTPFactors]; n != 1 {
+		t.Fatalf("rows of %s before the reset = %d, want 1", backup.TableMFATOTPFactors, n)
 	}
 
 	if err := st.ResetTOTP(t.Context(), refusalPerson, ServerChange(now(), "totp:"+refusalFactor)); err != nil {
@@ -425,12 +432,11 @@ func runRefusedFactorRow(t *testing.T, newStore RestoreFactory, tc refusalRow) {
 	id := r.start(t, a, false, false)
 	row := r.driveToEnd(t, a, id)
 
-	if row.State != backup.RestoreFailed || !strings.Contains(row.Error, backup.ErrCorrupt.Error()) {
-		t.Fatalf("restore with %s = %q %q, want failed as corrupt", tc.name, row.State, row.Error)
-	}
-
-	if tc.leak != "" && strings.Contains(row.Error, tc.leak) {
-		t.Fatalf("error of restore %s holds the value of %s", id, tc.column)
+	// The restore row keeps only the stable text of the sentinel: a cause or a
+	// value added to it fails the case.
+	if row.State != backup.RestoreFailed || row.Error != backup.ErrCorrupt.Error() {
+		t.Fatalf("restore with %s = %q %q, want failed with exactly %q",
+			tc.name, row.State, row.Error, backup.ErrCorrupt.Error())
 	}
 
 	failures := r.failureEntries(t, id)
@@ -438,15 +444,72 @@ func runRefusedFactorRow(t *testing.T, newStore RestoreFactory, tc refusalRow) {
 		t.Fatalf("failure entries of restore %s = %d, want 1", id, len(failures))
 	}
 
-	if tc.leak != "" && strings.Contains(failures[0].Reason, tc.leak) {
-		t.Fatalf("reason of the failure entry of restore %s holds the value of %s", id, tc.column)
+	assertRefusalEntry(t, failures[0], tc)
+	r.assertNoMFARowApplied(t)
+	assertRefusalLog(t, logs.text(), tc)
+}
+
+// assertRefusalEntry fails the test unless the failure entry of the refused
+// restore holds no text of the cause and no text of the value. The failure
+// entry of a restore has no reason, so a reason of any text fails the case.
+func assertRefusalEntry(t *testing.T, e audit.Entry, tc refusalRow) {
+	t.Helper()
+
+	if e.Reason != "" {
+		t.Fatalf("reason of the failure entry = %q, want no reason", e.Reason)
+	}
+
+	if tc.leak != "" && strings.Contains(e.Object, tc.leak) {
+		t.Fatalf("object of the failure entry holds the value of %s", tc.column)
+	}
+
+	if strings.Contains(e.Object, backup.TableMFATOTPFactors) {
+		t.Fatalf("object of the failure entry = %q, want no cause", e.Object)
+	}
+}
+
+// refusalMFAStore is the part of the store that reads the MFA tables of a
+// refused restore.
+type refusalMFAStore interface {
+	refusalTOTPStore
+	PortableStore
+	mfa.RecoveryCodeStore
+	mfa.PendingStore
+}
+
+// assertNoMFARowApplied fails the test unless the live data holds no row of
+// the MFA tables after a refused restore. The live data held none before the
+// restore, so a row that the restore applied would show. The portable export
+// counts the factors of every person, also of a person ID that a case put in
+// the row. The attempts end with their factor (the foreign key deletes them),
+// so no factor also means no attempt.
+func (r *workerRig) assertNoMFARowApplied(t *testing.T) {
+	t.Helper()
+
+	st, ok := r.st.(refusalMFAStore)
+	if !ok {
+		t.Fatal("the store does not implement the TOTP, portable, recovery code and pending sign-in ports")
 	}
 
 	if _, err := st.TOTP(t.Context(), refusalPerson); !errors.Is(err, stepup.ErrNotFound) {
 		t.Fatalf("factor of the person after the refused restore: err = %v, want ErrNotFound", err)
 	}
 
-	assertRefusalLog(t, logs.text(), tc)
+	if n := portableSummaryOf(t, st).RowCounts[backup.TableMFATOTPFactors]; n != 0 {
+		t.Fatalf("rows of %s after the refused restore = %d, want 0", backup.TableMFATOTPFactors, n)
+	}
+
+	left, err := st.RecoveryCodesLeft(t.Context(), refusalPerson)
+	if err != nil || left != 0 {
+		t.Fatalf("recovery codes after the refused restore = %d (%v), want 0", left, err)
+	}
+
+	// A time after the end of each pending sign-in makes the prune count every
+	// row of the table.
+	pruned, err := st.PrunePending(t.Context(), now().Add(1000*time.Hour))
+	if err != nil || pruned != 0 {
+		t.Fatalf("pending sign-ins after the refused restore = %d (%v), want 0", pruned, err)
+	}
 }
 
 // assertRefusalLog fails the test unless the log line of the failed restore

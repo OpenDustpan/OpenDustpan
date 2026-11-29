@@ -6,10 +6,10 @@ import (
 	"fmt"
 )
 
-// T is the part of testing.T that the cases of Run use. A *testing.T meets
+// caseT is the part of testing.T that the cases of Run use. A *testing.T meets
 // it. CheckCase passes a recorder, so that a test of the suite can tell that
 // a case fails against a store that breaks a rule, with no failed test.
-type T interface {
+type caseT interface {
 	Helper()
 	Context() context.Context
 	Fatal(args ...any)

@@ -518,6 +518,76 @@ func TestMFAAdapterRefusesHostileRecoveryCodes(t *testing.T) {
 	}
 }
 
+// auditCount returns the number of audit entries of the object. It reads with
+// a second handle, so it sees what the file holds.
+func (s *mfaStore) auditCount(t *testing.T, object string) int {
+	t.Helper()
+
+	conn, err := openRawDB(s.path)
+	if err != nil {
+		t.Fatalf("open the raw handle: %v", err)
+	}
+
+	defer func() {
+		if closeErr := conn.Close(); closeErr != nil {
+			t.Errorf("close the raw handle: %v", closeErr)
+		}
+	}()
+
+	var n int
+
+	err = conn.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM audit_entries WHERE object = ?", object).Scan(&n)
+	if err != nil {
+		t.Fatalf("count the entries of %s: %v", object, err)
+	}
+
+	return n
+}
+
+// TestRecoveryCodesRefuseAnAgentWithOneEntryForEachAction sends a replace and a
+// use for an agent principal. Each refusal must fail with ErrInvalid and must
+// write exactly one new denial entry, so a count of 0 or 2 fails the test.
+func TestRecoveryCodesRefuseAnAgentWithOneEntryForEachAction(t *testing.T) {
+	t.Parallel()
+
+	s := openMFA(t)
+	now := time.Date(2026, time.November, 25, 9, 0, 0, 0, time.UTC)
+	agent := principal.Principal{
+		CreatedAt: now, UpdatedAt: now, DisabledAt: time.Time{}, ID: "agt-1", Subject: "subject-agt-1",
+		DisplayName: "Name of agt-1", Kind: principal.KindAgent, Source: principal.SourceLocal, Namespace: "",
+		GroupCount: 0, BreakGlass: false,
+	}
+
+	if err := s.CreatePrincipal(t.Context(), agent, mfaEntry("agent:create", principal.Ref(agent.ID))); err != nil {
+		t.Fatalf("create agent: %v", err)
+	}
+
+	ds := make([]mfa.Digest, mfa.RecoveryCodeCount)
+	for i := range ds {
+		ds[i] = mfa.DigestOf([]byte(strconv.Itoa(i)))
+	}
+
+	object := "recovery-codes:agt-1"
+
+	err := s.ReplaceRecoveryCodes(t.Context(), agent.ID, ds, mfaEntry("person:codes", object))
+	if !errors.Is(err, mfa.ErrInvalid) {
+		t.Fatalf("a replace for an agent: err = %v, want ErrInvalid", err)
+	}
+
+	if n := s.auditCount(t, object); n != 1 {
+		t.Fatalf("entries after the refused replace = %d, want 1", n)
+	}
+
+	_, err = s.UseRecoveryCode(t.Context(), agent.ID, ds[0], mfaEntry("person:use-code", object))
+	if !errors.Is(err, mfa.ErrInvalid) {
+		t.Fatalf("a use for an agent: err = %v, want ErrInvalid", err)
+	}
+
+	if n := s.auditCount(t, object); n != 2 {
+		t.Fatalf("entries after the refused replace and use = %d, want 2", n)
+	}
+}
+
 // TestReplaceRecoveryCodesNamesTheBadPersonID sends a valid set of codes with a
 // hostile person ID straight to the adapter. The refusal must come from the
 // person ID guard, not from the lookup of the person: the error names the
@@ -1115,6 +1185,12 @@ func TestMFASchemaRefusesHostileRows(t *testing.T) {
 			name:  "a negative pending end",
 			query: "INSERT INTO mfa_totp_factors (id, person_id, sealed, pending, pending_until_ms) VALUES (?, ?, ?, 1, -1)",
 			args:  []any{"tot-pending", "prn-1", []byte("sealed")},
+			code:  checkViolation,
+		},
+		{
+			name:  "a negative last step",
+			query: "INSERT INTO mfa_totp_factors (id, person_id, sealed, last_step) VALUES (?, ?, ?, -1)",
+			args:  []any{"tot-step", "prn-1", []byte("sealed")},
 			code:  checkViolation,
 		},
 		{

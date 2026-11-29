@@ -338,11 +338,13 @@ func TestTOTPCasesHaveTeeth(t *testing.T) {
 	}
 }
 
-// TestCheckTOTPCaseUnknown checks that a name that is not a case is an error.
+// TestCheckTOTPCaseUnknown checks that a name that is not a case is
+// ErrNotTOTPCase. Any other error (a store that fails to start) fails the test.
 func TestCheckTOTPCaseUnknown(t *testing.T) {
 	t.Parallel()
 
-	if err := stepuptest.CheckTOTPCase(t.Context(), newFakeStore(), "no such case"); err == nil {
-		t.Fatal("an unknown case name passes")
+	err := stepuptest.CheckTOTPCase(t.Context(), newFakeStore(), "no such case")
+	if !errors.Is(err, stepuptest.ErrNotTOTPCase) {
+		t.Fatalf("an unknown case name: got %v, want %v", err, stepuptest.ErrNotTOTPCase)
 	}
 }

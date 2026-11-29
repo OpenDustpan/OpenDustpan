@@ -16,7 +16,7 @@ import (
 // storeCase is one case of the Store suite: the recovery codes and the
 // pending sign-ins.
 type storeCase struct {
-	test func(t T, s Store)
+	test func(t caseT, s Store)
 	name string
 }
 
@@ -76,7 +76,7 @@ func storePersonID(n int) string {
 }
 
 // mustStorePerson creates the person prn-<n>.
-func mustStorePerson(t T, s Store, n int) string {
+func mustStorePerson(t caseT, s Store, n int) string {
 	t.Helper()
 
 	id := storePersonID(n)
@@ -109,7 +109,7 @@ func codesObject(personID string) string {
 }
 
 // mustReplace stores the set that is named name for the person personID.
-func mustReplace(t T, s Store, personID, name string, sec int) {
+func mustReplace(t caseT, s Store, personID, name string, sec int) {
 	t.Helper()
 
 	e := entry(codesObject(personID), at(sec))
@@ -119,7 +119,7 @@ func mustReplace(t T, s Store, personID, name string, sec int) {
 }
 
 // useCode uses the code i of the set that is named name.
-func useCode(t T, s Store, personID, name string, i int) (int, error) {
+func useCode(t caseT, s Store, personID, name string, i int) (int, error) {
 	t.Helper()
 
 	e := entry(codesObject(personID), at(3))
@@ -128,7 +128,7 @@ func useCode(t T, s Store, personID, name string, i int) (int, error) {
 }
 
 // wantLeft fails the test when the count of codes of the person is not n.
-func wantLeft(t T, s Store, personID string, n int) {
+func wantLeft(t caseT, s Store, personID string, n int) {
 	t.Helper()
 
 	got, err := s.RecoveryCodesLeft(t.Context(), personID)
@@ -189,7 +189,7 @@ func tally(errs []error, want error) outcome {
 	return o
 }
 
-func testReplaceCodes(t T, s Store) {
+func testReplaceCodes(t caseT, s Store) {
 	p := mustStorePerson(t, s, 1)
 	mustReplace(t, s, p, "a", 1)
 	wantLeft(t, s, p, mfa.RecoveryCodeCount)
@@ -206,7 +206,7 @@ func testReplaceCodes(t T, s Store) {
 	wantEntries(t, s, codesObject(p), 3)
 }
 
-func testReplaceInvalid(t T, s Store) {
+func testReplaceInvalid(t caseT, s Store) {
 	p := mustStorePerson(t, s, 1)
 	mustReplace(t, s, p, "a", 1)
 
@@ -237,7 +237,7 @@ func testReplaceInvalid(t T, s Store) {
 	wantErr(t, "a code of the earlier set after the refused replaces", err, nil)
 }
 
-func testAbsentPerson(t T, s Store) {
+func testAbsentPerson(t caseT, s Store) {
 	absent := storePersonID(9)
 
 	err := s.CreatePending(t.Context(), pendingOf(1, absent, 1), pendingDigest(1))
@@ -256,7 +256,7 @@ func testAbsentPerson(t T, s Store) {
 
 // notPersonIDs makes a principal of the kind agent and one of the kind service
 // and returns their IDs and an ID that no principal has.
-func notPersonIDs(t T, s Store) []string {
+func notPersonIDs(t caseT, s Store) []string {
 	t.Helper()
 
 	agent, service, absent := "agt-1", "svc-1", storePersonID(9)
@@ -267,7 +267,7 @@ func notPersonIDs(t T, s Store) []string {
 	return []string{agent, service, absent}
 }
 
-func testRecoveryNotPerson(t T, s Store) {
+func testRecoveryNotPerson(t caseT, s Store) {
 	for _, id := range notPersonIDs(t, s) {
 		err := s.ReplaceRecoveryCodes(t.Context(), id, codeSet("a"), entry(codesObject(id), at(1)))
 		wantErr(t, "a replace for "+id, err, mfa.ErrInvalid)
@@ -284,7 +284,7 @@ func testRecoveryNotPerson(t T, s Store) {
 	}
 }
 
-func testPendingNotPerson(t T, s Store) {
+func testPendingNotPerson(t caseT, s Store) {
 	for i, id := range notPersonIDs(t, s) {
 		n := i + 1
 
@@ -297,7 +297,7 @@ func testPendingNotPerson(t T, s Store) {
 	}
 }
 
-func testCodeOnce(t T, s Store) {
+func testCodeOnce(t caseT, s Store) {
 	p := mustStorePerson(t, s, 1)
 	mustReplace(t, s, p, "a", 1)
 
@@ -316,7 +316,7 @@ func testCodeOnce(t T, s Store) {
 	wantEntries(t, s, codesObject(p), 2)
 }
 
-func testCodeOther(t T, s Store) {
+func testCodeOther(t caseT, s Store) {
 	p1 := mustStorePerson(t, s, 1)
 	p2 := mustStorePerson(t, s, 2)
 	mustReplace(t, s, p1, "a", 1)
@@ -329,7 +329,7 @@ func testCodeOther(t T, s Store) {
 	wantEntries(t, s, codesObject(p2), 0)
 }
 
-func testCodeRace(t T, s Store) {
+func testCodeRace(t caseT, s Store) {
 	p := mustStorePerson(t, s, 1)
 	mustReplace(t, s, p, "a", 1)
 
@@ -376,7 +376,7 @@ func pendingOf(n int, personID string, sec int) mfa.Pending {
 }
 
 // mustPending stores the pending sign-in n of the person personID.
-func mustPending(t T, s Store, n int, personID string, sec int) mfa.Pending {
+func mustPending(t caseT, s Store, n int, personID string, sec int) mfa.Pending {
 	t.Helper()
 
 	p := pendingOf(n, personID, sec)
@@ -388,21 +388,21 @@ func mustPending(t T, s Store, n int, personID string, sec int) mfa.Pending {
 }
 
 // readPending reads the pending sign-in n at the second sec.
-func readPending(t T, s Store, n, sec int) (mfa.Pending, error) {
+func readPending(t caseT, s Store, n, sec int) (mfa.Pending, error) {
 	t.Helper()
 
 	return s.PendingByDigest(t.Context(), pendingDigest(n), at(sec))
 }
 
 // failPending counts one failure on the pending sign-in n at the second sec.
-func failPending(t T, s Store, n, sec int) (int, error) {
+func failPending(t caseT, s Store, n, sec int) (int, error) {
 	t.Helper()
 
 	return s.FailPending(t.Context(), pendingDigest(n), at(sec))
 }
 
 // makeVoid counts failures on the pending sign-in n up to the limit.
-func makeVoid(t T, s Store, n int) {
+func makeVoid(t caseT, s Store, n int) {
 	t.Helper()
 
 	for range mfa.PendingMaxFailures {
@@ -458,7 +458,7 @@ func stdIn(n int, personID string, sec int) *completeIn {
 }
 
 // complete completes the pending sign-in pn at the second sec with in.
-func complete(t T, s Store, pn, sec int, in *completeIn) (mfa.Pending, error) {
+func complete(t caseT, s Store, pn, sec int, in *completeIn) (mfa.Pending, error) {
 	t.Helper()
 
 	c, err := mfa.NewCompletion(in.ses, in.sd, in.e)
@@ -470,7 +470,7 @@ func complete(t T, s Store, pn, sec int, in *completeIn) (mfa.Pending, error) {
 }
 
 // wantSamePending fails the test when got is not want.
-func wantSamePending(t T, what string, got, want mfa.Pending) {
+func wantSamePending(t caseT, what string, got, want mfa.Pending) {
 	t.Helper()
 
 	same := got.ID == want.ID && got.PersonID == want.PersonID && got.Method == want.Method &&
@@ -483,7 +483,7 @@ func wantSamePending(t T, what string, got, want mfa.Pending) {
 }
 
 // wantPending fails the test unless the pending sign-in n reads back as want.
-func wantPending(t T, s Store, n int, what string, want mfa.Pending) {
+func wantPending(t caseT, s Store, n int, what string, want mfa.Pending) {
 	t.Helper()
 
 	got, err := readPending(t, s, n, 6)
@@ -492,14 +492,14 @@ func wantPending(t T, s Store, n int, what string, want mfa.Pending) {
 }
 
 // wantNoSession fails the test when the session n exists.
-func wantNoSession(t T, s Store, n int) {
+func wantNoSession(t caseT, s Store, n int) {
 	t.Helper()
 
 	_, err := s.GetSession(t.Context(), "ses-"+strconv.Itoa(n))
 	wantErr(t, "session "+strconv.Itoa(n), err, session.ErrNotFound)
 }
 
-func testPendingReads(t T, s Store) {
+func testPendingReads(t caseT, s Store) {
 	person := mustStorePerson(t, s, 1)
 	want := mustPending(t, s, 1, person, 1)
 
@@ -521,7 +521,7 @@ func testPendingReads(t T, s Store) {
 	wantErr(t, "a refused pending sign-in", err, mfa.ErrNotFound)
 }
 
-func testPendingExpired(t T, s Store) {
+func testPendingExpired(t caseT, s Store) {
 	person := mustStorePerson(t, s, 1)
 	p := mustPending(t, s, 1, person, 1)
 	d := pendingDigest(1)
@@ -536,7 +536,7 @@ func testPendingExpired(t T, s Store) {
 	wantErr(t, "a failure at the expiry", err, mfa.ErrNotFound)
 }
 
-func testPendingFailures(t T, s Store) {
+func testPendingFailures(t caseT, s Store) {
 	person := mustStorePerson(t, s, 1)
 	mustPending(t, s, 1, person, 1)
 
@@ -553,7 +553,7 @@ func testPendingFailures(t T, s Store) {
 	wantErr(t, "a read after the failures at the limit", err, mfa.ErrVoid)
 }
 
-func testPendingVoid(t T, s Store) {
+func testPendingVoid(t caseT, s Store) {
 	person := mustStorePerson(t, s, 1)
 	mustPending(t, s, 1, person, 1)
 	makeVoid(t, s, 1)
@@ -575,7 +575,7 @@ func testPendingVoid(t T, s Store) {
 	wantErr(t, "a read of a void pending sign-in", err, mfa.ErrVoid)
 }
 
-func testPendingFailureRace(t T, s Store) {
+func testPendingFailureRace(t caseT, s Store) {
 	person := mustStorePerson(t, s, 1)
 	mustPending(t, s, 1, person, 1)
 
@@ -594,7 +594,7 @@ func testPendingFailureRace(t T, s Store) {
 	}
 }
 
-func testCompleteOnce(t T, s Store) {
+func testCompleteOnce(t caseT, s Store) {
 	person := mustStorePerson(t, s, 1)
 	want := mustPending(t, s, 1, person, 1)
 
@@ -611,7 +611,7 @@ func testCompleteOnce(t T, s Store) {
 	wantEntries(t, s, sessionObject(1), 1)
 }
 
-func testCompleteTwice(t T, s Store) {
+func testCompleteTwice(t caseT, s Store) {
 	person := mustStorePerson(t, s, 1)
 	mustPending(t, s, 1, person, 1)
 
@@ -625,7 +625,7 @@ func testCompleteTwice(t T, s Store) {
 	wantEntries(t, s, sessionObject(2), 0)
 }
 
-func testCompleteSessionFails(t T, s Store) {
+func testCompleteSessionFails(t caseT, s Store) {
 	person := mustStorePerson(t, s, 1)
 	want := mustPending(t, s, 1, person, 1)
 
@@ -644,7 +644,7 @@ func testCompleteSessionFails(t T, s Store) {
 	wantEntries(t, s, sessionObject(1), 0)
 }
 
-func testCompleteOtherPerson(t T, s Store) {
+func testCompleteOtherPerson(t caseT, s Store) {
 	p1 := mustStorePerson(t, s, 1)
 	p2 := mustStorePerson(t, s, 2)
 	want := mustPending(t, s, 1, p1, 1)
@@ -657,7 +657,7 @@ func testCompleteOtherPerson(t T, s Store) {
 	wantEntries(t, s, sessionObject(1), 0)
 }
 
-func testCompleteSessionChecks(t T, s Store) {
+func testCompleteSessionChecks(t caseT, s Store) {
 	person := mustStorePerson(t, s, 1)
 	want := mustPending(t, s, 1, person, 1)
 
@@ -686,7 +686,7 @@ func testCompleteSessionChecks(t T, s Store) {
 
 // wantSessionReads fails the test unless the session of in reads back by its
 // ID and by its digest.
-func wantSessionReads(t T, s Store, in *completeIn) {
+func wantSessionReads(t caseT, s Store, in *completeIn) {
 	t.Helper()
 
 	got, err := s.GetSession(t.Context(), in.ses.ID)
@@ -709,7 +709,7 @@ func wantSessionReads(t T, s Store, in *completeIn) {
 // wantSessionRefusals fails the test unless a complete is refused for a
 // session digest that is taken, and for a person who is disabled. The
 // session ses-1 and its digest exist already.
-func wantSessionRefusals(t T, s Store, person string) {
+func wantSessionRefusals(t caseT, s Store, person string) {
 	t.Helper()
 
 	mustPending(t, s, 2, person, 6)
@@ -729,7 +729,7 @@ func wantSessionRefusals(t T, s Store, person string) {
 	wantNoSession(t, s, 2)
 }
 
-func testCompleteVoid(t T, s Store) {
+func testCompleteVoid(t caseT, s Store) {
 	person := mustStorePerson(t, s, 1)
 	mustPending(t, s, 1, person, 1)
 	makeVoid(t, s, 1)
@@ -741,7 +741,7 @@ func testCompleteVoid(t T, s Store) {
 	wantEntries(t, s, sessionObject(1), 0)
 }
 
-func testCompleteRace(t T, s Store) {
+func testCompleteRace(t caseT, s Store) {
 	person := mustStorePerson(t, s, 1)
 	mustPending(t, s, 1, person, 1)
 
@@ -768,7 +768,7 @@ func testCompleteRace(t T, s Store) {
 	}
 }
 
-func testPrune(t T, s Store) {
+func testPrune(t caseT, s Store) {
 	person := mustStorePerson(t, s, 1)
 	mustPending(t, s, 1, person, 0)
 	late := mustPending(t, s, 2, person, 1000)
@@ -794,7 +794,7 @@ func testPrune(t T, s Store) {
 	wantPending(t, s, 2, "the live pending sign-in after the prune", late)
 }
 
-func testStoreOtherScope(t T, s Store) {
+func testStoreOtherScope(t caseT, s Store) {
 	person := mustStorePerson(t, s, 1)
 	mustReplace(t, s, person, "a", 1)
 	want := mustPending(t, s, 1, person, 1)
@@ -830,7 +830,7 @@ func testStoreOtherScope(t T, s Store) {
 // the secret itself, as the bytes of a key, finds nothing. The adapters also
 // read each row of their tables in their own tests, because the port gives
 // no read of a row.
-func testDigestOnly(t T, s Store) {
+func testDigestOnly(t caseT, s Store) {
 	person := mustStorePerson(t, s, 1)
 	mustReplace(t, s, person, "a", 1)
 	mustPending(t, s, 1, person, 1)

@@ -207,7 +207,7 @@ func principalOf(id, subject string, kind principal.Kind) principal.Principal {
 }
 
 // mustPrincipal creates the principal p.
-func mustPrincipal(t T, s principal.RecordStore, p principal.Principal) {
+func mustPrincipal(t caseT, s principal.RecordStore, p principal.Principal) {
 	t.Helper()
 
 	if err := s.CreatePrincipal(t.Context(), p, entry(principal.Ref(p.ID), at(0))); err != nil {
@@ -310,7 +310,7 @@ func mustAdd(t *testing.T, s PasskeyStore, n int, personID string) mfa.Passkey {
 }
 
 // entries returns the entries of @server whose object has the prefix.
-func entries(t T, s audit.Store, prefix string) []audit.Entry {
+func entries(t caseT, s audit.Store, prefix string) []audit.Entry {
 	t.Helper()
 
 	listing, err := s.List(t.Context(), audit.ServerScope, audit.Page{Size: audit.MaxPageSize, Before: 0})
@@ -330,7 +330,7 @@ func entries(t T, s audit.Store, prefix string) []audit.Entry {
 }
 
 // wantEntries fails the test when the count of entries about object is not n.
-func wantEntries(t T, s audit.Store, object string, n int) {
+func wantEntries(t caseT, s audit.Store, object string, n int) {
 	t.Helper()
 
 	if got := len(entries(t, s, object)); got != n {
@@ -339,7 +339,7 @@ func wantEntries(t T, s audit.Store, object string, n int) {
 }
 
 // wantErr fails the test when err does not match want.
-func wantErr(t T, what string, err, want error) {
+func wantErr(t caseT, what string, err, want error) {
 	t.Helper()
 
 	if !errors.Is(err, want) {

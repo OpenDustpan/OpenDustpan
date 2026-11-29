@@ -112,6 +112,26 @@ func TestAcceptStepRefusesAReservationOfAFactorThatIsNotActive(t *testing.T) {
 	if stored != 1 || consumed != 0 {
 		t.Fatalf("reservation rows after the refused call = %d, consumed = %d; want 1 and 0", stored, consumed)
 	}
+
+	wantRefusalEntries(t, s, 1)
+}
+
+// wantRefusalEntries fails the test unless the log holds exactly n entries of
+// the refusal action that these tests send.
+func wantRefusalEntries(t *testing.T, s *Store, n int) {
+	t.Helper()
+
+	var got int
+
+	err := s.pool.QueryRow(t.Context(),
+		"SELECT COUNT(*) FROM audit_entries WHERE action = 'person:totp-step-refusal'").Scan(&got)
+	if err != nil {
+		t.Fatalf("count the refusal entries: %v", err)
+	}
+
+	if got != n {
+		t.Fatalf("refusal entries after the refused call = %d, want %d", got, n)
+	}
 }
 
 // TestAcceptStepRefusesAChangedCopyOfAReservation sends a copy of a live
@@ -169,6 +189,7 @@ func TestAcceptStepRefusesAChangedCopyOfAReservation(t *testing.T) {
 			}
 
 			wantReservationKept(t, s, a.ID)
+			wantRefusalEntries(t, s, 1)
 		})
 	}
 }

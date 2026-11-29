@@ -146,10 +146,12 @@ func mfaIntegerHighest(column string, now time.Time) (int64, bool) {
 		// and it does not rely on the schema.
 		return maxTOTPFailures, true
 	case portColLastStep:
-		// The schema has no CHECK clause on the last step. A TOTP step counts
-		// from the Unix epoch, so it is never negative. lastStepCap depends on
-		// the time of the restore, so a fixed CHECK clause cannot hold it. No
-		// second layer refuses a step above the cap: this gap is reported for a
+		// Defense in depth: the CHECK clause of the table refuses a negative
+		// step too. This check stays so that a restored backup is refused
+		// before any write, and it does not rely on the schema. lastStepCap
+		// depends on the time of the restore, so a fixed CHECK clause cannot
+		// hold it. This check is the only layer that refuses a step above the
+		// cap; the pull request of the table reports this gap to the PM for a
 		// decision. A step above the cap makes the store refuse each code of
 		// the factor until a reset, so it does not let a code through.
 		return lastStepCap(now), true
@@ -165,8 +167,9 @@ func mfaIntegerHighest(column string, now time.Time) (int64, bool) {
 		// lock end too. This check stays so that a restored backup is refused
 		// before any write, and it does not rely on the schema. lockEndCapMs
 		// depends on the time of the restore, so a fixed CHECK clause cannot
-		// hold it. No second layer refuses a lock end above the cap: this gap
-		// is reported for a decision. A lock end above the cap makes the store
+		// hold it. This check is the only layer that refuses a lock end above
+		// the cap; the pull request of the table reports this gap to the PM
+		// for a decision. A lock end above the cap makes the store
 		// refuse the factor for longer, so it does not let a code through.
 		return lockEndCapMs(now), true
 	case portColPendingUntil:
@@ -174,9 +177,10 @@ func mfaIntegerHighest(column string, now time.Time) (int64, bool) {
 		// pending end too. This check stays so that a restored backup is
 		// refused before any write, and it does not rely on the schema.
 		// pendingEndCapMs depends on the time of the restore, so a fixed CHECK
-		// clause cannot hold it. No second layer refuses a pending end above
-		// the cap: this gap is reported for a decision. A pending end above the
-		// cap lets a confirm with a valid code occur later than the enroll set.
+		// clause cannot hold it. This check is the only layer that refuses a
+		// pending end above the cap; the pull request of the table reports
+		// this gap to the PM for a decision. A pending end above the cap lets a
+		// confirm with a valid code occur later than the enroll set.
 		return pendingEndCapMs(now), true
 	default:
 		return 0, false

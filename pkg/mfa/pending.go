@@ -35,6 +35,11 @@ func validFirstMethod(m FirstMethod) bool {
 // them. So they hold no control character, which includes CR and LF. The
 // store itself writes neither value to the audit log. On ErrInvalid the adapter rolls back its
 // transaction, and no denial audit entry is written for this refusal.
+//
+// Defense in depth: this check is one layer. It does not rely on the
+// adapters, which check a stored row again when they read it, or on the
+// service layer that calls the store. Each of those layers must refuse the
+// same input without this one.
 func (p Pending) Validate() error {
 	if !strings.HasPrefix(p.ID, PendingIDPrefix) {
 		return fmt.Errorf("%w: pending sign-in ID has no prefix %q", ErrInvalid, PendingIDPrefix)

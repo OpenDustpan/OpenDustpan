@@ -1680,7 +1680,7 @@ CREATE TABLE mfa_totp_factors (
     sealed           BLOB    NOT NULL CHECK (length(sealed) BETWEEN 1 AND 4096),
     pending          INTEGER NOT NULL DEFAULT 0 CHECK (pending IN (0, 1)),
     pending_until_ms INTEGER NOT NULL DEFAULT 0 CHECK (pending_until_ms >= 0),
-    last_step        INTEGER NOT NULL DEFAULT 0,
+    last_step        INTEGER NOT NULL DEFAULT 0 CHECK (last_step >= 0),
     failures         INTEGER NOT NULL DEFAULT 0 CHECK (failures BETWEEN 0 AND 100),
     locked_until_ms  INTEGER NOT NULL DEFAULT 0 CHECK (locked_until_ms >= 0),
     disabled         INTEGER NOT NULL DEFAULT 0 CHECK (disabled IN (0, 1)),

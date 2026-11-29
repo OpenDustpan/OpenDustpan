@@ -970,6 +970,15 @@ func TestMFAAdapterRefusesHostileStoredPending(t *testing.T) {
 		},
 	}
 
+	// The CHECK clause on the failure count refuses the two failure-count rows
+	// at the write, so this test drops it in its own database. The adapter must
+	// refuse those rows on its own. TestMFASchemaRefusesHostileRows tests the
+	// clause.
+	err := s.execRaw(t, "ALTER TABLE mfa_pending_sign_ins DROP CONSTRAINT mfa_pending_sign_ins_failures_check")
+	if err != nil {
+		t.Fatalf("drop the CHECK clause on the failure count: %v", err)
+	}
+
 	for _, c := range cases {
 		d := mfa.DigestOf([]byte(c.name))
 
@@ -996,19 +1005,78 @@ func TestMFASchemaRefusesHostileRows(t *testing.T) {
 	s := openMFA(t, mfaBase(t))
 	s.mustPerson(t)
 
+	// The attempt rows need a factor for their foreign key.
+	if err := s.execRaw(t, baseFactorInsert, []byte("sealed")); err != nil {
+		t.Fatalf("insert the factor of the attempt rows: %v", err)
+	}
+
+	// A valid row of each table, so that a refused row of a case is refused by
+	// its CHECK clause and not by a column that the case did not set.
+	valid := []struct {
+		query string
+		args  []any
+	}{
+		{query: hostilePendingRow, args: []any{strings.Repeat("b", 64), "psi-valid", "", "", int64(1)}},
+		{query: hostileAttemptRow, args: []any{"tra-valid", 0, int64(1), int64(2), nil}},
+	}
+	for _, v := range valid {
+		if err := s.execRaw(t, v.query, v.args...); err != nil {
+			t.Fatalf("a valid row: %v", err)
+		}
+	}
+
+	for _, c := range hostileSchemaRows() {
+		err := s.execRaw(t, c.query, c.args...)
+		if err == nil {
+			t.Errorf("the schema accepts %s", c.name)
+
+			continue
+		}
+
+		pgErr, ok := errors.AsType[*pgconn.PgError](err)
+		if !ok || pgErr == nil {
+			t.Errorf("%s: err = %v, want a PostgreSQL error with SQLSTATE %s", c.name, err, c.state)
+
+			continue
+		}
+
+		if pgErr.Code != c.state {
+			t.Errorf("%s: SQLSTATE = %s (%v), want %s", c.name, pgErr.Code, err, c.state)
+		}
+	}
+}
+
+// The rows of hostileSchemaRows that test one CHECK clause each. Each other
+// value of a row is valid, so that only the clause of the case can refuse it.
+const (
+	baseFactorInsert  = "INSERT INTO mfa_totp_factors (id, person_id, sealed) VALUES ('tot-base', 'prn-1', $1)"
+	hostilePendingRow = "INSERT INTO mfa_pending_sign_ins (digest, id, person_id, method, source_ip, user_agent, " +
+		"first_at_ms, created_at_ms, expires_at_ms) VALUES ($1, $2, 'prn-1', 'password', $3, $4, $5, 1, 2)"
+	hostileAttemptRow = "INSERT INTO mfa_totp_attempts (id, person_id, totp_id, count, at_ms, expires_at_ms, " +
+		"consumed_at_ms) VALUES ($1, 'prn-1', 'tot-base', $2, $3, $4, $5)"
+)
+
+// schemaRow is one hostile row of TestMFASchemaRefusesHostileRows and the
+// SQLSTATE that the schema gives for it.
+type schemaRow struct {
+	name  string
+	query string
+	args  []any
+	state string
+}
+
+// hostileSchemaRows returns the hostile rows of TestMFASchemaRefusesHostileRows.
+func hostileSchemaRows() []schemaRow {
 	// The wanted SQLSTATE is part of each case: a typo or a missing table
 	// gives another code and fails the test.
 	const (
 		checkViolation      = "23514"
 		foreignKeyViolation = "23503"
+		pendingRow          = hostilePendingRow
+		attemptRow          = hostileAttemptRow
 	)
 
-	cases := []struct {
-		name  string
-		query string
-		args  []any
-		state string
-	}{
+	return []schemaRow{
 		{
 			name:  "a recovery code digest that is not hex",
 			query: "INSERT INTO mfa_recovery_codes (person_id, digest) VALUES ($1, $2)",
@@ -1055,6 +1123,20 @@ func TestMFASchemaRefusesHostileRows(t *testing.T) {
 			state: checkViolation,
 		},
 		{
+			name: "a pending sign-in with a failure count above the limit",
+			query: "INSERT INTO mfa_pending_sign_ins (digest, id, person_id, method, first_at_ms, failures, " +
+				"created_at_ms, expires_at_ms) VALUES ($1, 'psi-1', 'prn-1', 'password', 1, $2, 1, 2)",
+			args:  []any{strings.Repeat("a", 64), mfa.PendingMaxFailures + 1},
+			state: checkViolation,
+		},
+		{
+			name: "a pending sign-in with a negative failure count",
+			query: "INSERT INTO mfa_pending_sign_ins (digest, id, person_id, method, first_at_ms, failures, " +
+				"created_at_ms, expires_at_ms) VALUES ($1, 'psi-1', 'prn-1', 'password', 1, -1, 1, 2)",
+			args:  []any{strings.Repeat("a", 64)},
+			state: checkViolation,
+		},
+		{
 			name: "a pending sign-in that expires before it is made",
 			query: "INSERT INTO mfa_pending_sign_ins (digest, id, person_id, method, first_at_ms, created_at_ms, " +
 				"expires_at_ms) VALUES ($1, 'psi-1', 'prn-1', 'password', 1, 5, 2)",
@@ -1068,26 +1150,129 @@ func TestMFASchemaRefusesHostileRows(t *testing.T) {
 			args:  []any{strings.Repeat("a", 64)},
 			state: foreignKeyViolation,
 		},
-	}
-
-	for _, c := range cases {
-		err := s.execRaw(t, c.query, c.args...)
-		if err == nil {
-			t.Errorf("the schema accepts %s", c.name)
-
-			continue
-		}
-
-		pgErr, ok := errors.AsType[*pgconn.PgError](err)
-		if !ok || pgErr == nil {
-			t.Errorf("%s: err = %v, want a PostgreSQL error with SQLSTATE %s", c.name, err, c.state)
-
-			continue
-		}
-
-		if pgErr.Code != c.state {
-			t.Errorf("%s: SQLSTATE = %s (%v), want %s", c.name, pgErr.Code, err, c.state)
-		}
+		{
+			name:  "a pending sign-in ID with no prefix",
+			query: pendingRow,
+			args:  []any{strings.Repeat("a", 64), "x-1", "", "", int64(1)},
+			state: checkViolation,
+		},
+		{
+			name:  "a pending sign-in ID that is too long",
+			query: pendingRow,
+			args:  []any{strings.Repeat("a", 64), "psi-" + strings.Repeat("a", 125), "", "", int64(1)},
+			state: checkViolation,
+		},
+		{
+			name:  "a pending sign-in source address that is too long",
+			query: pendingRow,
+			args:  []any{strings.Repeat("a", 64), "psi-1", strings.Repeat("1", 129), "", int64(1)},
+			state: checkViolation,
+		},
+		{
+			name:  "a pending sign-in user agent that is too long",
+			query: pendingRow,
+			args:  []any{strings.Repeat("a", 64), "psi-1", "", strings.Repeat("a", 513), int64(1)},
+			state: checkViolation,
+		},
+		{
+			name:  "a pending sign-in with a negative first time",
+			query: pendingRow,
+			args:  []any{strings.Repeat("a", 64), "psi-1", "", "", int64(-1)},
+			state: checkViolation,
+		},
+		{
+			name:  "a pending sign-in digest that is not hex",
+			query: pendingRow,
+			args:  []any{strings.Repeat("Z", 64), "psi-1", "", "", int64(1)},
+			state: checkViolation,
+		},
+		{
+			name: "a factor ID that is too long",
+			query: "INSERT INTO mfa_totp_factors (id, person_id, sealed, pending, pending_until_ms) " +
+				"VALUES ($1, $2, $3, TRUE, 1)",
+			args:  []any{"tot-" + strings.Repeat("a", 125), "prn-1", []byte("sealed")},
+			state: checkViolation,
+		},
+		{
+			name: "a sealed secret above 4096 bytes",
+			query: "INSERT INTO mfa_totp_factors (id, person_id, sealed, pending, pending_until_ms) " +
+				"VALUES ($1, $2, $3, TRUE, 1)",
+			args:  []any{"tot-large", "prn-1", make([]byte, 4097)},
+			state: checkViolation,
+		},
+		{
+			name:  "a negative pending end",
+			query: "INSERT INTO mfa_totp_factors (id, person_id, sealed, pending_until_ms) VALUES ($1, $2, $3, $4)",
+			args:  []any{"tot-pending", "prn-1", []byte("sealed"), int64(-1)},
+			state: checkViolation,
+		},
+		{
+			name:  "a negative last step",
+			query: "INSERT INTO mfa_totp_factors (id, person_id, sealed, last_step) VALUES ($1, $2, $3, $4)",
+			args:  []any{"tot-step", "prn-1", []byte("sealed"), int64(-1)},
+			state: checkViolation,
+		},
+		{
+			name:  "a negative failure count",
+			query: "INSERT INTO mfa_totp_factors (id, person_id, sealed, failures) VALUES ($1, $2, $3, $4)",
+			args:  []any{"tot-failures", "prn-1", []byte("sealed"), -1},
+			state: checkViolation,
+		},
+		{
+			name:  "a negative lock end",
+			query: "INSERT INTO mfa_totp_factors (id, person_id, sealed, locked_until_ms) VALUES ($1, $2, $3, $4)",
+			args:  []any{"tot-lock", "prn-1", []byte("sealed"), int64(-1)},
+			state: checkViolation,
+		},
+		{
+			name:  "a negative sign-in count",
+			query: "INSERT INTO mfa_totp_factors (id, person_id, sealed, sign_in_failures) VALUES ($1, $2, $3, $4)",
+			args:  []any{"tot-sign-in", "prn-1", []byte("sealed"), -1},
+			state: checkViolation,
+		},
+		{
+			name: "a negative sign-in lock end",
+			query: "INSERT INTO mfa_totp_factors (id, person_id, sealed, sign_in_locked_until_ms) " +
+				"VALUES ($1, $2, $3, $4)",
+			args:  []any{"tot-sign-in-lock", "prn-1", []byte("sealed"), int64(-1)},
+			state: checkViolation,
+		},
+		{
+			name:  "an attempt ID with no prefix",
+			query: attemptRow,
+			args:  []any{"x-1", 0, int64(1), int64(2), nil},
+			state: checkViolation,
+		},
+		{
+			name:  "an attempt ID that is too long",
+			query: attemptRow,
+			args:  []any{"tra-" + strings.Repeat("a", 125), 0, int64(1), int64(2), nil},
+			state: checkViolation,
+		},
+		{
+			name:  "an attempt with a negative count",
+			query: attemptRow,
+			args:  []any{"tra-1", -1, int64(1), int64(2), nil},
+			state: checkViolation,
+		},
+		{
+			name:  "an attempt with a negative time",
+			query: attemptRow,
+			args:  []any{"tra-1", 0, int64(-2), int64(1), nil},
+			state: checkViolation,
+		},
+		{
+			name:  "an attempt that expires before it is made",
+			query: attemptRow,
+			args:  []any{"tra-1", 0, int64(5), int64(2), nil},
+			state: checkViolation,
+		},
+		{
+			name:  "an attempt with a negative consume time",
+			query: attemptRow,
+			args:  []any{"tra-1", 0, int64(1), int64(2), int64(-1)},
+			state: checkViolation,
+		},
 	}
 }
 
