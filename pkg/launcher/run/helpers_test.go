@@ -93,6 +93,15 @@ type fakeServer struct {
 	// onLog runs when the server accepts the log chunk seq, before it stores
 	// the chunk. It runs under the lock of the server.
 	onLog func(seq int)
+	// onEnd runs when the server gets the end of a step, before it stores it.
+	// It runs under the lock of the server.
+	onEnd func()
+	// logSeqs holds the sequence of each log chunk that the server got, also
+	// a chunk that it refused.
+	logSeqs []int
+	// onLogTry runs when the server gets the log chunk seq, before it answers,
+	// also for a chunk that it refuses. It runs under the lock of the server.
+	onLogTry func(seq int)
 	// finishAnswer replaces the answer to the finish when it is not nil.
 	finishAnswer *session.Response
 	renewals     int
@@ -116,7 +125,7 @@ func newFake(steps ...protocol.Step) *fakeServer {
 			Profile: "",
 		},
 		openAnswer: nil, renew: nil, begin: nil, beginErr: nil, endErr: nil, logErr: map[int]*session.Response{},
-		onLog: nil, finishAnswer: nil, renewals: 0, begun: nil,
+		onLog: nil, onEnd: nil, logSeqs: nil, onLogTry: nil, finishAnswer: nil, renewals: 0, begun: nil,
 		logs: map[string][][]byte{}, ends: map[string]protocol.StepEnd{}, finish: nil, finishes: 0,
 		endCalls: 0, logAt: nil,
 	}
@@ -251,6 +260,8 @@ func (f *fakeServer) step(req *session.Request) (*session.Response, error) {
 			return refusal(400, protocol.ErrorInvalid), nil
 		}
 
+		f.notifyEnd()
+
 		f.ends[name] = end
 		f.endCalls++
 	case strings.HasPrefix(action, "logs/"):
@@ -258,6 +269,8 @@ func (f *fakeServer) step(req *session.Request) (*session.Response, error) {
 		if !ok {
 			return refusal(400, protocol.ErrorInvalid), nil
 		}
+		f.notifyLogTry(seq)
+
 		if resp, ok := f.logErr[seq]; ok {
 			delete(f.logErr, seq)
 			return resp, nil
@@ -275,6 +288,23 @@ func (f *fakeServer) step(req *session.Request) (*session.Response, error) {
 	}
 
 	return noBody(), nil
+}
+
+// notifyEnd calls the onEnd hook, when there is one.
+func (f *fakeServer) notifyEnd() {
+	if f.onEnd != nil {
+		f.onEnd()
+	}
+}
+
+// notifyLogTry records the log chunk seq in logSeqs and calls the onLogTry
+// hook, when there is one.
+func (f *fakeServer) notifyLogTry(seq int) {
+	f.logSeqs = append(f.logSeqs, seq)
+
+	if f.onLogTry != nil {
+		f.onLogTry(seq)
+	}
 }
 
 // notifyLog calls the onLog hook for the log chunk seq, when there is one.

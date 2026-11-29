@@ -259,6 +259,9 @@ func (s *StepStore) Save(st StepState) error {
 
 // writeLocked writes the state st. The caller holds mu.
 func (s *StepStore) writeLocked(st StepState) error {
+	// Defense in depth: the callers build the claim key with ClaimKey, which
+	// checks the job ID and the phase; this check stays so that a new caller
+	// cannot skip it. It does not rely on the callers or on the os.Root.
 	if !validClaimKey(st.Claim) {
 		return ErrStepStateClaim
 	}
@@ -486,17 +489,26 @@ func procBootID() (string, error) {
 		return "", err
 	}
 
-	data, readErr := root.ReadFile("sys/kernel/random/boot_id")
+	boot, readErr := bootIDIn(root)
 
 	if closeErr := root.Close(); closeErr != nil && readErr == nil {
-		readErr = closeErr
+		return "", fmt.Errorf("%w: close /proc: %w", errProcessStartUnknown, closeErr)
 	}
 
-	if readErr != nil {
-		return "", fmt.Errorf("%w: read the boot ID: %w", errProcessStartUnknown, readErr)
+	return boot, readErr
+}
+
+// bootIDIn returns the boot ID of the host from proc, the root of a /proc
+// file system. A boot ID that is not valid is an error.
+func bootIDIn(proc *os.Root) (string, error) {
+	data, err := proc.ReadFile("sys/kernel/random/boot_id")
+	if err != nil {
+		return "", fmt.Errorf("%w: read the boot ID: %w", errProcessStartUnknown, err)
 	}
 
 	boot := strings.TrimSpace(string(data))
+	// The boot ID goes into the step state and is compared after a restart:
+	// a value from the file that is not a boot ID is refused, not changed.
 	if !validBootID(boot) {
 		return "", fmt.Errorf("%w: the boot ID is not valid", errProcessStartUnknown)
 	}

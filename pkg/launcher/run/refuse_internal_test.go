@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/launcher/session"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
@@ -452,6 +453,10 @@ func TestWaitStartedEndsTheGroupWhenOnStartFails(t *testing.T) {
 
 	step.Name = "build"
 
+	var buf bytes.Buffer
+
+	r.log = slog.New(slog.NewTextHandler(&buf, nil))
+
 	res := r.waitStarted(t.Context(), cmd, &step, func(int) error { return errSaveFailed })
 	if res.exitCode != -1 || res.reason != "the local step state could not be stored" {
 		t.Fatalf("waitStarted = %+v, want the step failed on the step state", res)
@@ -461,7 +466,17 @@ func TestWaitStartedEndsTheGroupWhenOnStartFails(t *testing.T) {
 		t.Fatalf("signals = %v, want SIGKILL to the group %d first", calls, -cmd.Process.Pid)
 	}
 
-	wantAudit(t, audit)
+	// A local state file I/O failure is log-only: one log line, no audit.
+	if lines := strings.Count(buf.String(), "write the step state"); lines != 1 {
+		t.Fatalf("log = %q, want one line for the failed write", buf.String())
+	}
+
+	audit.mu.Lock()
+	defer audit.mu.Unlock()
+
+	if len(audit.steps) != 0 {
+		t.Fatalf("audit = %v, want no entry for a local state file failure", audit.steps)
+	}
 }
 
 // errRead is the error of a read of the host that fails in a test.
@@ -581,6 +596,77 @@ func TestEndOrphanSignalsOnlyTheGroupOfTheStep(t *testing.T) {
 			}
 
 			wantAudit(t, audit)
+		})
+	}
+}
+
+// TestEndOrphanSignalsTheGroupWithTheHostIdentity gives endOrphan the real
+// start identity of this test process, as the state of a step that still runs
+// after a restart. The signal function is a fake that records each call, so
+// that the test signals no process and waits for none. The group gets one
+// SIGKILL and the audit stays empty; with the start identity of another
+// process the group gets no signal.
+func TestEndOrphanSignalsTheGroupWithTheHostIdentity(t *testing.T) {
+	t.Parallel()
+
+	pid := os.Getpid()
+
+	identity, err := hostProcesses().identity(pid)
+	if errors.Is(err, errProcessStartUnknown) {
+		t.Skip("the host has no /proc file system")
+	}
+
+	if err != nil {
+		t.Fatalf("identity = %v", err)
+	}
+
+	tests := []struct {
+		name     string
+		pidStart string
+		wantKill bool
+	}{
+		{"identity of the process", identity, true},
+		{"identity of another start time", identity + "0", false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			r, audit := guardRun("token")
+
+			var signals []syscall.Signal
+
+			var groups []int
+
+			r.kill = func(group int, sig syscall.Signal) error {
+				groups, signals = append(groups, group), append(signals, sig)
+
+				return nil
+			}
+
+			st := StepState{
+				Claim: guardClaim, Name: "build", State: StepRunning, ExitCode: -1, StartedAt: time.Time{},
+				FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "", NextLogSeq: 0, Pid: pid,
+				PidStart: tt.pidStart, Reported: false,
+			}
+
+			r.endOrphan(t.Context(), st, hostProcesses())
+
+			if !tt.wantKill {
+				if len(groups) != 0 {
+					t.Fatalf("groups = %v, want no signal", groups)
+				}
+
+				wantAudit(t, audit)
+
+				return
+			}
+
+			if len(groups) != 1 || groups[0] != -pid || signals[0] != syscall.SIGKILL || len(audit.steps) != 0 {
+				t.Fatalf("groups = %v, signals = %v, audit = %v; want one SIGKILL to -%d and no audit",
+					groups, signals, audit.steps, pid)
+			}
 		})
 	}
 }
@@ -724,6 +810,38 @@ func wantAuditOf(t *testing.T, audit *recordingAudit, claim, step string) {
 	}
 }
 
+// TestStartStepRefusesAHandoffItCannotMask gives StartStep a handoff token
+// that is longer than the masker can hold, as if Run did not check it. The
+// step does not start, because its output could show the token, and the
+// refusal has one audit entry.
+func TestStartStepRefusesAHandoffItCannotMask(t *testing.T) {
+	t.Parallel()
+
+	marker := filepath.Join(t.TempDir(), "started")
+	r, audit := guardRun(strings.Repeat("a", launcher.MaxMaskLen+1))
+
+	var step protocol.Step
+
+	step.Name, step.Role, step.Args = "build", string(job.RoleHook), []string{"touch", marker}
+
+	started := false
+	res, _ := r.StartStep(t.Context(), guardClaim, &step, func(int) error {
+		started = true
+
+		return nil
+	})
+
+	if res.exitCode != -1 || res.reason != "the launcher cannot mask the secrets of the step" {
+		t.Fatalf("StartStep = %+v, want the step refused before start", res)
+	}
+
+	if _, err := os.Stat(marker); err == nil || started {
+		t.Fatal("the step started with a handoff token that the masker cannot hold")
+	}
+
+	wantAudit(t, audit)
+}
+
 // TestRecordStepRefusalNeedsAClaim sends a refusal with no claim or with a
 // hostile step name straight to recordStepRefusal, as if runStep did not
 // check them. Each refusal has one audit entry, which names a fixed label in
@@ -749,26 +867,26 @@ func TestRecordStepRefusalNeedsAClaim(t *testing.T) {
 	r3.recordStepRefusal(t.Context(), "build", "refused")
 	wantAudit(t, audit3)
 
-	// A run with no audit or no session does not panic: the refusal goes to
-	// the launcher log.
-	for _, noAudit := range []bool{true, false} {
-		r5, _ := guardRun("token")
+	// A run with no session has no claim: the refusal has one audit entry
+	// that names the fixed claim label.
+	r6, audit6 := guardRun("token")
+	r6.sess = nil
+	r6.recordStepRefusal(t.Context(), "build", "refused")
+	wantAuditOf(t, audit6, invalidClaimLabel, "build")
 
-		var buf bytes.Buffer
+	// A run with no audit does not panic: the refusal goes to the launcher
+	// log.
+	r5, _ := guardRun("token")
 
-		r5.log = slog.New(slog.NewTextHandler(&buf, nil))
-		if noAudit {
-			r5.cfg.Audit = nil
-		} else {
-			r5.sess = nil
-		}
+	var buf bytes.Buffer
 
-		r5.recordStepRefusal(t.Context(), "build", "refused")
+	r5.log = slog.New(slog.NewTextHandler(&buf, nil))
+	r5.cfg.Audit = nil
+	r5.recordStepRefusal(t.Context(), "build", "refused")
 
-		if out := buf.String(); !strings.Contains(out, "the step refusal has no audit to record it") ||
-			!strings.Contains(out, "refused") {
-			t.Fatalf("log with no audit %t = %q; want the refusal in the log", noAudit, out)
-		}
+	if out := buf.String(); !strings.Contains(out, "the step refusal has no audit to record it") ||
+		!strings.Contains(out, "refused") {
+		t.Fatalf("log with no audit = %q; want the refusal in the log", out)
 	}
 }
 

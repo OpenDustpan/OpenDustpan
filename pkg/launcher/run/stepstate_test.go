@@ -134,6 +134,35 @@ func TestStepStateRefusesHostileClaim(t *testing.T) {
 	}
 }
 
+// TestStepStateRefusesALongClaimPart sends a job ID and a phase of 129
+// bytes, one byte above the limit of a claim part, straight to the store and
+// to ClaimKey. Each character is valid, so only the length check refuses them.
+func TestStepStateRefusesALongClaimPart(t *testing.T) {
+	t.Parallel()
+
+	store := newStore(t, t.TempDir())
+	long := strings.Repeat("a", 129)
+
+	for _, claim := range []string{long + ".plan", "job-1." + long} {
+		st := goodState("ok")
+		st.Claim = claim
+
+		if err := store.Save(st); !errors.Is(err, run.ErrStepStateClaim) {
+			t.Errorf("Save of a claim part of 129 bytes = %v, want ErrStepStateClaim", err)
+		}
+
+		if _, err := store.Load(claim, "ok"); !errors.Is(err, run.ErrStepStateClaim) {
+			t.Errorf("Load of a claim part of 129 bytes = %v, want ErrStepStateClaim", err)
+		}
+	}
+
+	for _, p := range []struct{ job, phase string }{{long, "plan"}, {"job-1", long}} {
+		if key, err := run.ClaimKey(p.job, p.phase); !errors.Is(err, run.ErrStepStateClaim) || key != "" {
+			t.Errorf("ClaimKey of a part of 129 bytes = %q, %v; want ErrStepStateClaim", key, err)
+		}
+	}
+}
+
 // TestStepStateKeepsClaimsApart checks that the state of a step of one claim
 // is not the state of the step with the same name in another claim.
 func TestStepStateKeepsClaimsApart(t *testing.T) {
@@ -215,6 +244,10 @@ func TestStepStateRefusesHostileFile(t *testing.T) {
 		"pid start path":  []byte(`{"claim":"job-1.plan","name":"ok","state":"running","pid":1,"pidStart":"../x/1"}`),
 		"pid start text":  []byte(`{"claim":"job-1.plan","name":"ok","state":"running","pid":1,"pidStart":"abc/1 2"}`),
 		"pid start parts": []byte(`{"claim":"job-1.plan","name":"ok","state":"running","pid":1,"pidStart":"abc"}`),
+		// A boot ID of 37 characters is one above the limit; each character
+		// is valid.
+		"pid start long boot": []byte(`{"claim":"job-1.plan","name":"ok","state":"running","pid":1,"pidStart":"` +
+			strings.Repeat("a", 37) + `/1"}`),
 	}
 
 	for name, data := range cases {

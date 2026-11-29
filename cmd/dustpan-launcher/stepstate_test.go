@@ -191,6 +191,87 @@ func TestRunModeMissingWorkDirStopsLauncher(t *testing.T) {
 	}
 }
 
+// wantOneRefusalLine checks the result of prepareStepState for a work
+// directory that the launcher refuses before it runs a step: no store, the
+// sandbox exit code and one log line that holds each text of want. The
+// launcher has no audit sink before the server, so the log is the record.
+func wantOneRefusalLine(t *testing.T, work string, want ...string) {
+	t.Helper()
+
+	var buf bytes.Buffer
+
+	store, code := prepareStepState(work, newLogger(&buf))
+	if code != launcher.ExitSandbox || store != nil {
+		t.Fatalf("prepareStepState = %v, %d; want no store and exit code %d", store, code, launcher.ExitSandbox)
+	}
+
+	out := buf.String()
+
+	lines := 0
+	for range strings.Lines(out) {
+		lines++
+	}
+
+	if lines != 1 {
+		t.Errorf("log %q holds %d lines, want 1", out, lines)
+	}
+
+	for _, text := range want {
+		if !strings.Contains(out, text) {
+			t.Errorf("log %q does not hold %q", out, text)
+		}
+	}
+}
+
+// TestRunModeOpenWorkDirFails gives the step state of run mode a work
+// directory that the launcher cannot use: a path that is a file, a relative
+// path and the root of the file system. Each one stops the launcher with the
+// sandbox exit code and no store, so that no step runs, and writes one log
+// line with the value and the flag --work-dir.
+func TestRunModeOpenWorkDirFails(t *testing.T) {
+	t.Parallel()
+
+	file := filepath.Join(t.TempDir(), "work")
+	if err := os.WriteFile(file, []byte("x"), launcher.ModeFile); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name   string
+		work   string
+		reason string
+	}{
+		{"a work directory that cannot be opened", file, "open the work directory"},
+		{"a relative work directory", "work/../../x", errWorkDirRelative.Error()},
+		{"the root of the file system", "/", errWorkDirRoot.Error()},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			wantOneRefusalLine(t, tt.work, tt.work, "--work-dir", tt.reason)
+		})
+	}
+}
+
+// TestRunModeStepsMkdirFails gives the step state of run mode a work
+// directory that cannot hold the steps directory: a directory of the proc
+// file system, which refuses a new directory also to the root user. The
+// launcher stops with the sandbox exit code and no store, writes one log line
+// that names the directory and the flag --work-dir, and runs no step.
+func TestRunModeStepsMkdirFails(t *testing.T) {
+	t.Parallel()
+
+	const work = "/proc/self"
+
+	if _, err := os.Stat(work); err != nil {
+		t.Skip("the host has no /proc file system")
+	}
+
+	wantOneRefusalLine(t, work, work, "make the step state directory", "--work-dir")
+}
+
 func TestLogAuditWritesTheRefusal(t *testing.T) {
 	t.Parallel()
 
@@ -219,5 +300,29 @@ func TestLogAuditWritesTheRefusal(t *testing.T) {
 
 	if records != 1 {
 		t.Errorf("log %q holds %d step refused records, want 1", out, records)
+	}
+}
+
+// TestCloseRootClosesAnOpenRoot checks the close of newStepState on its
+// error path: a missing root is not an error, and an open root is closed, so
+// that no method of it works after the close.
+func TestCloseRootClosesAnOpenRoot(t *testing.T) {
+	t.Parallel()
+
+	if err := closeRoot(nil); err != nil {
+		t.Fatalf("closeRoot(nil) = %v, want nil", err)
+	}
+
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := closeRoot(root); err != nil {
+		t.Fatalf("closeRoot = %v, want nil", err)
+	}
+
+	if _, err := root.Stat("."); err == nil {
+		t.Fatal("the root works after closeRoot, want it closed")
 	}
 }

@@ -1,17 +1,13 @@
 package run_test
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -375,7 +371,7 @@ func TestLauncherStartsNoStepItCannotRecord(t *testing.T) {
 		wantExit(t, cfg, launcher.ExitOK)
 
 		wantNotStarted(t, f, marker)
-		wantOneRefusal(t, cfg, "ok", "the local step state could not be stored")
+		wantLogOnly(t, cfg, "write the step state")
 
 		if len(f.begun) != 0 {
 			t.Fatalf("begun = %v, want no begin before the state is stored", f.begun)
@@ -409,14 +405,15 @@ func TestLauncherStartsNoStepItCannotRecord(t *testing.T) {
 		wantExit(t, cfg, launcher.ExitOK)
 
 		wantNotStarted(t, f, marker)
-		wantOneRefusal(t, cfg, "ok", "the local step state could not be stored")
+		wantLogOnly(t, cfg, "write the step state")
 	})
 }
 
 // TestLauncherReportsNoRestartItCannotRecord stores the state of a running
 // step, as after a restart of the launcher. The temporary file of a save is a
 // directory, so the save of the done state fails: the launcher starts no
-// process, reports no exit, fails the phase and writes one audit entry.
+// process, reports no exit, fails the phase and writes one log line and no
+// audit record.
 func TestLauncherReportsNoRestartItCannotRecord(t *testing.T) {
 	t.Parallel()
 
@@ -441,7 +438,7 @@ func TestLauncherReportsNoRestartItCannotRecord(t *testing.T) {
 	wantExit(t, cfg, launcher.ExitOK)
 
 	wantNotStarted(t, f, marker)
-	wantOneRefusal(t, cfg, "ok", "the local step state could not be stored")
+	wantLogOnly(t, cfg, "write the step state")
 
 	if len(f.begun) != 0 {
 		t.Fatalf("begun = %v, want no begin after a restart", f.begun)
@@ -464,6 +461,25 @@ func wantNotStarted(t *testing.T, f *fakeServer, marker string) {
 	if f.finish == nil || f.finish.Succeeded ||
 		!strings.Contains(f.finish.Message, "the local step state could not be stored") {
 		t.Fatalf("finish = %+v, want a failure because the state could not be stored", f.finish)
+	}
+}
+
+// wantLogOnly checks that the launcher wrote the given log line once and no
+// audit record: a local state file I/O failure is log-only.
+func wantLogOnly(t *testing.T, cfg runConfig, line string) {
+	t.Helper()
+
+	audit, ok := cfg.Audit.(*claimStepAudit)
+	if !ok {
+		t.Fatalf("audit = %T, want *claimStepAudit", cfg.Audit)
+	}
+
+	if entries := audit.recorded(); len(entries) != 0 {
+		t.Fatalf("audit = %+v, want no entry for a local state file failure", entries)
+	}
+
+	if lines := strings.Count(cfg.messages.String(), line); lines != 1 {
+		t.Fatalf("messages = %q, want one line %q, got %d", cfg.messages.String(), line, lines)
 	}
 }
 
@@ -542,23 +558,27 @@ func TestLauncherReportExitAfterRestart(t *testing.T) {
 		checkOtherClaimIgnored(t)
 	})
 
+	// An unknown state is a refusal with an audit entry; a state file that
+	// cannot be read is a local I/O failure, so it writes the log line
+	// logLine and no audit record.
 	hostile := []struct {
-		name string
-		data string
-		want string
+		name    string
+		data    string
+		want    string
+		logLine string
 	}{
 		{
 			"unknown state starts no process", `{"claim":"job-1.plan","name":"ok","state":"paused"}`,
-			"the local step state is not valid",
+			"the local step state is not valid", "",
 		},
-		{"unreadable state starts no process", `{`, "the local step state could not be read"},
+		{"unreadable state starts no process", `{`, "the local step state could not be read", "read the step state"},
 	}
 
 	for _, tc := range hostile {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			checkHostileState(t, tc.data, tc.want)
+			checkHostileState(t, tc.data, tc.want, tc.logLine)
 		})
 	}
 
@@ -691,6 +711,150 @@ func TestLauncherRestartKeepsLogCountAndHash(t *testing.T) {
 	}
 }
 
+// blockStateWrites makes each write of the state of the step name fail, and
+// no read. The temporary file of the write is a directory from now on. A write
+// that is in progress holds the file name until its rename, so the call tries
+// again until the name is free.
+func blockStateWrites(t *testing.T, dir, name string) {
+	t.Helper()
+
+	tmp := filepath.Join(dir, testClaim, name+".json.tmp")
+
+	for {
+		err := os.Mkdir(tmp, 0o700)
+		if err == nil {
+			return
+		}
+
+		if !errors.Is(err, os.ErrExist) {
+			t.Errorf("block the state write: %v", err)
+
+			return
+		}
+
+		if info, statErr := os.Lstat(tmp); statErr == nil && info.IsDir() {
+			return
+		}
+	}
+}
+
+// TestDrainNextLogSeqReadFails makes the state file of the step unreadable
+// after the server refuses chunk 0. The log stream cannot read the next log
+// sequence, so it stops and sends no chunk after the refused one: a chunk with a guessed sequence could repeat
+// one that the server already holds. The step does not report an exit that
+// the launcher cannot store.
+func TestDrainNextLogSeqReadFails(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	f := newFake(step("log", "printf", "aaaabbbb"))
+	// The server refuses chunk 0 once and breaks the stream. The state file
+	// is not readable before the launcher sends chunk 0 again. A file in the
+	// place of the claim directory fails each read and each write from now on,
+	// also a write that was in progress.
+	f.logErr[0] = refusal(400, protocol.ErrorInvalid)
+	f.onLogTry = func(int) {
+		claimDir := filepath.Join(dir, testClaim)
+
+		if err := os.RemoveAll(claimDir); err != nil {
+			t.Errorf("remove the claim directory: %v", err)
+		}
+
+		if err := os.WriteFile(claimDir, []byte("x"), 0o600); err != nil {
+			t.Errorf("block the state read: %v", err)
+		}
+	}
+
+	cfg := config(t, f)
+	cfg.StepState = newStore(t, dir)
+	cfg.ChunkSize = 4
+	wantExit(t, cfg, launcher.ExitOK)
+
+	if !slices.Equal(f.logSeqs, []int{0}) {
+		t.Fatalf("log chunks sent = %v, want only the refused attempt of the sequence 0", f.logSeqs)
+	}
+
+	if !strings.Contains(cfg.messages.String(), "read the next log sequence") {
+		t.Fatalf("messages = %q, want the failed read of the next log sequence", cfg.messages.String())
+	}
+
+	if f.endCalls != 0 || f.finish == nil || f.finish.Succeeded {
+		t.Fatalf("exit reports = %d, finish = %+v; want no exit report and a failed step", f.endCalls, f.finish)
+	}
+}
+
+// TestDrainNextLogSeqStoreFails makes the store of the next log sequence fail
+// when the server accepts chunk 0. The log stream stops, and the launcher
+// never sends the sequence 0 again or a later chunk.
+func TestDrainNextLogSeqStoreFails(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	f := newFake(step("log", "printf", "aaaabbbb"))
+	// The server refuses chunk 0 once, so that chunks 0 and 1 wait together in
+	// the queue of the broken stream. The next drain sends chunk 0 and then
+	// has the chunk 1 to send.
+	f.logErr[0] = refusal(400, protocol.ErrorInvalid)
+	f.onLog = func(int) { blockStateWrites(t, dir, "log") }
+
+	cfg := config(t, f)
+	cfg.StepState = newStore(t, dir)
+	cfg.ChunkSize = 4
+	wantExit(t, cfg, launcher.ExitOK)
+
+	if !slices.Equal(f.logSeqs, []int{0, 0}) {
+		t.Fatalf("log chunks sent = %v, want the refused and the accepted sequence 0 and no other chunk; messages: %s",
+			f.logSeqs, cfg.messages.String())
+	}
+
+	if !strings.Contains(cfg.messages.String(), "store the next log sequence") {
+		t.Fatalf("messages = %q, want the failed store of the next log sequence", cfg.messages.String())
+	}
+
+	if f.endCalls != 0 || f.finish == nil || f.finish.Succeeded {
+		t.Fatalf("exit reports = %d, finish = %+v; want no exit report and a failed step", f.endCalls, f.finish)
+	}
+}
+
+// TestReportStoredSaveFails restarts the launcher with the done state of a
+// step that the server does not hold. The server stores the exit, then the
+// save of the reported state fails. The launcher writes one log line, fails
+// the phase with the reason, and sends no log chunk.
+func TestReportStoredSaveFails(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	state := newStore(t, dir)
+
+	done := goodState("ok")
+	done.ExitCode, done.NextLogSeq, done.LogChunks = 3, 1, 1
+
+	if err := state.Save(done); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+
+	f := newFake(step("ok", "true"))
+	f.onEnd = func() { blockStateWrites(t, dir, "ok") }
+
+	cfg := config(t, f)
+	cfg.StepState = state
+	wantExit(t, cfg, launcher.ExitOK)
+
+	if lines := strings.Count(cfg.messages.String(), "write the step state"); lines != 1 {
+		t.Fatalf("messages = %q, want one line for the failed save, got %d", cfg.messages.String(), lines)
+	}
+
+	if f.finish == nil || f.finish.Succeeded ||
+		!strings.Contains(f.finish.Message, "the local step state could not be stored") {
+		t.Fatalf("finish = %+v, want the phase failed because the state was not stored", f.finish)
+	}
+
+	if f.endCalls != 1 || len(f.logSeqs) != 0 || len(f.begun) != 0 {
+		t.Fatalf("exit reports = %d, log chunks = %v, begun = %v; want one exit report and nothing else",
+			f.endCalls, f.logSeqs, f.begun)
+	}
+}
+
 // checkOtherClaimIgnored stores the done state of a step of another claim
 // with the same step name, and checks that the step of this claim starts and
 // reports its own exit.
@@ -721,79 +885,6 @@ func checkOtherClaimIgnored(t *testing.T) {
 	}
 }
 
-// procStart is the boot ID of the host and the start time of a process.
-type procStart struct {
-	boot  string
-	ticks string
-}
-
-// hostStart returns the boot ID of the host and the start time of the
-// process pid from /proc. It skips the test on a host with no /proc.
-func hostStart(t *testing.T, pid int) procStart {
-	t.Helper()
-
-	bootData, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
-	if errors.Is(err, os.ErrNotExist) {
-		t.Skip("the host has no /proc file system")
-	}
-
-	if err != nil {
-		t.Fatalf("read the boot ID: %v", err)
-	}
-
-	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-	if err != nil {
-		t.Fatalf("read the process status: %v", err)
-	}
-
-	_, rest, _ := bytes.CutLast(stat, []byte(")"))
-
-	return procStart{boot: strings.TrimSpace(string(bootData)), ticks: strings.Fields(string(rest))[19]}
-}
-
-// TestLauncherEndsTheOrphanOfTheStep stores the state of a running step whose
-// process group still runs, as after a restart of the launcher, with the real
-// start identity of the process. The launcher ends the group, writes no
-// refusal, and reports the step once. TestEndOrphanSignalsOnlyTheGroupOfTheStep
-// checks with a fake host that the launcher ends no other group.
-func TestLauncherEndsTheOrphanOfTheStep(t *testing.T) {
-	t.Parallel()
-
-	orphan, waited := startOrphan(t)
-	start := hostStart(t, orphan.Process.Pid)
-
-	state := newStore(t, t.TempDir())
-	running := goodState("ok")
-	running.State, running.Pid = run.StepRunning, orphan.Process.Pid
-	running.PidStart = start.boot + "/" + start.ticks
-
-	if err := state.Save(running); err != nil {
-		t.Fatalf("save: %v", err)
-	}
-
-	f := newFake(step("ok", "true"))
-	cfg := config(t, f)
-	cfg.StepState = state
-	wantExit(t, cfg, launcher.ExitOK)
-
-	// The launcher sent SIGKILL before Run returned: the wait ends at once.
-	// The timer only stops a test whose launcher sent no signal.
-	if !orphanEnded(t, orphan, waited, 5*time.Second) {
-		t.Fatal("the orphan of the step still ran after the restart, want it ended")
-	}
-
-	wantOrphanAudit(t, cfg, 0)
-
-	got, err := state.Load(testClaim, "ok")
-	if err != nil || got.Pid != 0 || got.PidStart != "" || got.State != run.StepDone {
-		t.Fatalf("state = %+v, %v; want done with no process ID", got, err)
-	}
-
-	if len(f.begun) != 0 || f.endCalls != 1 {
-		t.Fatalf("begun = %v, ends = %d; want no begin and one exit report", f.begun, f.endCalls)
-	}
-}
-
 // checkDuplicateReport has the server refuse the exit report as a conflict:
 // the step fails, the server stores no exit, and the state is not stored as
 // reported.
@@ -820,90 +911,21 @@ func checkDuplicateReport(t *testing.T) {
 	}
 }
 
-// startOrphan starts a process in its own process group, as the process of a
-// step that the launcher left, and returns it with the channel of its wait.
-func startOrphan(t *testing.T) (*exec.Cmd, chan error) {
-	t.Helper()
-
-	orphan := exec.CommandContext(t.Context(), "sleep", "30")
-	attr := new(syscall.SysProcAttr)
-	attr.Setpgid = true
-	orphan.SysProcAttr = attr
-
-	if err := orphan.Start(); err != nil {
-		t.Fatalf("start the orphan: %v", err)
-	}
-
-	waited := make(chan error, 1)
-
-	go func() { waited <- orphan.Wait() }()
-
-	return orphan, waited
-}
-
-// orphanEnded reports whether the orphan ended within wait. It ends the
-// orphan when it still runs.
-func orphanEnded(t *testing.T, orphan *exec.Cmd, waited chan error, wait time.Duration) bool {
-	t.Helper()
-
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
-
-	select {
-	case err := <-waited:
-		t.Logf("the orphan ended: %v", err)
-
-		return true
-	case <-timer.C:
-		if err := orphan.Process.Kill(); err != nil {
-			t.Errorf("kill the orphan: %v", err)
-		}
-
-		t.Logf("the orphan ended after the kill of the test: %v", <-waited)
-
-		return false
-	}
-}
-
-// wantOrphanAudit checks the audit of the restart of an orphan: a group that
-// the launcher did not end is one refusal of the step, and a group that it
-// ended is no refusal.
-func wantOrphanAudit(t *testing.T, cfg runConfig, refusals int) {
-	t.Helper()
-
-	audit, ok := cfg.Audit.(*claimStepAudit)
-	if !ok {
-		t.Fatalf("audit = %T, want *claimStepAudit", cfg.Audit)
-	}
-
-	entries := audit.recorded()
-	if len(entries) != refusals {
-		t.Fatalf("audit = %+v, want %d refusals", entries, refusals)
-	}
-
-	for _, e := range entries {
-		if e.step != "ok" || !strings.Contains(e.reason, "not the group of the step") {
-			t.Fatalf("audit entry = %+v, want a refusal of step ok for the group", e)
-		}
-	}
-}
-
 // checkHostileState writes data as the state file of the step "ok", as a
 // hostile process on the host could, runs the launcher, and checks that no
-// process starts, that the phase fails with want, and that the refusal has
-// an audit entry with the claim and the step.
-func checkHostileState(t *testing.T, data, want string) {
+// process starts and that the phase fails with want. With an empty logLine
+// the refusal has one audit entry with the claim and the step; otherwise the
+// launcher writes logLine once and no audit record.
+func checkHostileState(t *testing.T, data, want, logLine string) {
 	t.Helper()
 
 	marker := filepath.Join(t.TempDir(), "started")
 	dir := t.TempDir()
 	writeStateFile(t, dir, testClaim+"/ok.json", []byte(data))
 
-	audit := &claimStepAudit{mu: sync.Mutex{}, entries: nil}
 	f := newFake(step("ok", "touch", marker))
 	cfg := config(t, f)
 	cfg.StepState = newStore(t, dir)
-	cfg.Audit = audit
 	wantExit(t, cfg, launcher.ExitOK)
 
 	if _, err := os.Stat(marker); err == nil || len(f.begun) != 0 {
@@ -914,11 +936,13 @@ func checkHostileState(t *testing.T, data, want string) {
 		t.Fatalf("finish = %+v, want a failed phase with %q", f.finish, want)
 	}
 
-	entries := audit.recorded()
-	if len(entries) != 1 || entries[0].claim != "job-1" || entries[0].step != "ok" ||
-		!strings.Contains(entries[0].reason, want) {
-		t.Fatalf("audit = %+v, want one entry for claim job-1 and step ok", entries)
+	if logLine != "" {
+		wantLogOnly(t, cfg, logLine)
+
+		return
 	}
+
+	wantOneRefusal(t, cfg, "ok", want)
 }
 
 // checkRestart stores a step state, runs the launcher, and checks that the

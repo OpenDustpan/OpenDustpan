@@ -93,6 +93,79 @@ func TestProcStartTicksRefusesAProcessIDThatIsNotPositive(t *testing.T) {
 	}
 }
 
+// TestBootIDInRefusesHostileContent gives the read of the boot ID a /proc
+// root in a test directory, as if the host gave a hostile boot ID file. Only
+// a boot ID of lowercase hex digits and '-' is read; any other content is an
+// error and gives no boot ID.
+func TestBootIDInRefusesHostileContent(t *testing.T) {
+	t.Parallel()
+
+	const good = "0123abcd-0000-0000-0000-000000000000"
+
+	tests := []struct {
+		name string
+		data string
+		want string
+	}{
+		{"good", good + "\n", good},
+		{"path", "../x\n", ""},
+		{"upper case", "0123ABCD-0000-0000-0000-000000000000\n", ""},
+		{"too long", good + "0\n", ""},
+		{"empty", "", ""},
+		{"space inside", "0123abcd 0000\n", ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := bootIDIn(procWithBootID(t, tt.data))
+			if tt.want != "" {
+				if err != nil || got != tt.want {
+					t.Fatalf("bootIDIn = %q, %v; want %q", got, err, tt.want)
+				}
+
+				return
+			}
+
+			if !errors.Is(err, errProcessStartUnknown) || got != "" {
+				t.Fatalf("bootIDIn = %q, %v; want errProcessStartUnknown", got, err)
+			}
+		})
+	}
+}
+
+// procWithBootID returns the root of a test directory that has the layout of
+// /proc, with data as the boot ID file. The test closes the root when it
+// ends.
+func procWithBootID(t *testing.T, data string) *os.Root {
+	t.Helper()
+
+	dir := t.TempDir()
+	random := filepath.Join(dir, "sys", "kernel", "random")
+
+	if err := os.MkdirAll(random, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(filepath.Join(random, "boot_id"), []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	proc, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		if closeErr := proc.Close(); closeErr != nil {
+			t.Errorf("close: %v", closeErr)
+		}
+	})
+
+	return proc
+}
+
 // TestStatStartTicksRefusesHostileContent sends each content of a
 // /proc/<pid>/stat file straight to the parse, as if the host gave a short or
 // malformed file. Only content with a name and a decimal start time at field

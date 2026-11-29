@@ -209,13 +209,13 @@ func newStepState(workDir string) (*run.StepStore, error) {
 	// check stays so that a new caller cannot make the directory relative to
 	// the current directory.
 	if !filepath.IsAbs(workDir) {
-		return nil, fmt.Errorf("%w: %q", errWorkDirRelative, workDir)
+		return nil, fmt.Errorf("%w: %q; set --work-dir to an absolute path", errWorkDirRelative, workDir)
 	}
 
 	// The root of the file system is never a work directory: the store would
 	// hold the state of a claim next to the files of the host.
 	if filepath.Clean(workDir) == string(filepath.Separator) {
-		return nil, errWorkDirRoot
+		return nil, fmt.Errorf("%w: %q; set --work-dir to another directory", errWorkDirRoot, workDir)
 	}
 
 	work, err := os.OpenRoot(workDir)
@@ -227,36 +227,39 @@ func newStepState(workDir string) (*run.StepStore, error) {
 	}
 
 	if err != nil {
-		return nil, fmt.Errorf("open the work directory: %w", err)
+		return nil, fmt.Errorf("open the work directory %q; check --work-dir: %w", workDir, err)
 	}
 
-	steps, err := openSteps(work)
-	if closeErr := work.Close(); closeErr != nil && err == nil {
-		err = fmt.Errorf("close the work directory: %w", closeErr)
-		if steps != nil {
-			err = errors.Join(err, steps.Close())
-		}
-
-		steps = nil
-	}
-
-	if err != nil {
-		return nil, err
+	// A failure to close the work root takes the same path as a failure to
+	// open the steps root: the launcher returns the error and keeps no root.
+	steps, err := openSteps(work, workDir)
+	if err = errors.Join(err, closeRoot(work)); err != nil {
+		return nil, errors.Join(err, closeRoot(steps))
 	}
 
 	return run.NewStepState(steps), nil
 }
 
+// closeRoot closes the root root, when there is one.
+func closeRoot(root *os.Root) error {
+	if root == nil {
+		return nil
+	}
+
+	return errors.Join(root.Close())
+}
+
 // openSteps makes the directory stepsDir in the root work and opens it as a
-// root. A directory that exists is not an error.
-func openSteps(work *os.Root) (*os.Root, error) {
+// root. A directory that exists is not an error. The path workDir only names
+// the directory in an error text.
+func openSteps(work *os.Root, workDir string) (*os.Root, error) {
 	if err := work.Mkdir(stepsDir, launcher.ModeDir); err != nil && !errors.Is(err, os.ErrExist) {
-		return nil, fmt.Errorf("make the step state directory: %w", err)
+		return nil, fmt.Errorf("make the step state directory in %q; check --work-dir: %w", workDir, err)
 	}
 
 	steps, err := work.OpenRoot(stepsDir)
 	if err != nil {
-		return nil, fmt.Errorf("open the step state directory: %w", err)
+		return nil, fmt.Errorf("open the step state directory in %q; check --work-dir: %w", workDir, err)
 	}
 
 	return steps, nil

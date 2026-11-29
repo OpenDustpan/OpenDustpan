@@ -269,26 +269,22 @@ func (r *phaseRun) runStep(ctx context.Context, step *protocol.Step) stepResult 
 		return r.freshStep(ctx, claim, step)
 	default:
 		// Fail closed: a state file that the launcher cannot read must not
-		// lead to a second start of the step.
+		// lead to a second start of the step. The failure is log-only: the
+		// launcher has no local audit sink.
 		r.log.WarnContext(ctx, "read the step state", slog.String("step", step.Name), slog.Any("error", err))
 
-		reason := "the local step state could not be read"
-		r.recordStepRefusal(ctx, step.Name, reason)
-
-		return stepResult{exitCode: -1, reason: reason}
+		return stepResult{exitCode: -1, reason: "the local step state could not be read"}
 	}
 }
 
 // storeFailed is the fail-closed result of a local step state that the
 // launcher cannot write. The launcher starts no step that it cannot record.
-// It writes the refusal to the log and to the audit.
+// It writes one log line and no audit record: a local state file I/O failure
+// is log-only, because the launcher has no local audit sink.
 func (r *phaseRun) storeFailed(ctx context.Context, step string, err error) stepResult {
 	r.log.WarnContext(ctx, "write the step state", slog.String("step", step), slog.Any("error", err))
 
-	reason := "the local step state could not be stored"
-	r.recordStepRefusal(ctx, step, reason)
-
-	return stepResult{exitCode: -1, reason: reason}
+	return stepResult{exitCode: -1, reason: "the local step state could not be stored"}
 }
 
 // resumeStep finishes a step that has a state file after a restart. It starts
@@ -461,17 +457,22 @@ const (
 // A job ID that is not valid is recorded as invalidClaimLabel, and a step
 // name that is not valid as invalidStepLabel.
 func (r *phaseRun) recordStepRefusal(ctx context.Context, step, reason string) {
-	// Defense in depth: Run refuses a Config with no Audit, and a refusal
-	// needs an open session; this check stays so that a new caller of a
-	// step never panics here. The refusal still goes to the launcher log.
-	if r.cfg.Audit == nil || r.sess == nil {
-		r.log.WarnContext(ctx, "the step refusal has no audit to record it",
-			slog.Bool("session", r.sess != nil), slog.String("reason", reason))
+	// Defense in depth: Run refuses a Config with no Audit; this check stays
+	// so that a new caller of a step never panics here. The refusal still
+	// goes to the launcher log.
+	if r.cfg.Audit == nil {
+		r.log.WarnContext(ctx, "the step refusal has no audit to record it", slog.String("reason", reason))
 
 		return
 	}
 
-	claim := r.sess.Assignment.Job
+	// A refusal with no open session has no claim: the record names
+	// invalidClaimLabel, so that the refusal still has one audit entry.
+	claim := invalidClaimLabel
+	if r.sess != nil {
+		claim = r.sess.Assignment.Job
+	}
+
 	// Defense in depth: runStep and ClaimKey check the step name and the
 	// claim too; this check stays so that a hostile name never reaches the
 	// audit record. The record then names a fixed label, so that each
@@ -683,12 +684,11 @@ func (r *phaseRun) waitStarted(
 	res := r.wait(ctx, cmd, step)
 
 	if startErr != nil {
+		// A local state file I/O failure is log-only: the launcher has no
+		// local audit sink, and the server audits what it refuses.
 		r.log.WarnContext(ctx, "write the step state", slog.String("step", step.Name), slog.Any("error", startErr))
 
-		reason := "the local step state could not be stored"
-		r.recordStepRefusal(ctx, step.Name, reason)
-
-		return stepResult{exitCode: -1, reason: reason}
+		return stepResult{exitCode: -1, reason: "the local step state could not be stored"}
 	}
 
 	return res
