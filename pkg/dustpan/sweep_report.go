@@ -89,9 +89,11 @@ func (s *sweepReportStore) StoreSweepReport(
 
 	key, err := stagedKey(fence.Namespace, sweep.ID, c)
 	if err != nil {
-		// A bad staged key fails the sweep under the live claim and writes a
-		// denial entry, as the write refusal path does.
-		s.failSweep(ctx, fence, sweep.ID, c, refusalReason(err))
+		// A bad staged key fails the sweep under the live claim and writes its
+		// fail entry, as the write refusal path does. The fail names the key of
+		// the operation, the ID that the sweep store was asked for, and not the
+		// ID of the row that made the key not valid.
+		s.failSweep(ctx, fence, op.Key, c, refusalReason(err))
 
 		return err
 	}
@@ -115,14 +117,14 @@ func (s *sweepReportStore) StoreSweepReport(
 		return err
 	}
 
-	// If the context was cancelled during the write, fail the sweep and drop
+	// If the context was canceled during the write, fail the sweep and drop
 	// the staged blob. The failSweep uses context.WithoutCancel so it can
-	// complete even when the original context is cancelled.
+	// complete even when the original context is canceled.
 	if ctx.Err() != nil {
 		s.failSweep(ctx, fence, sweep.ID, c, refusalReason(ctx.Err()))
 		s.drop(ctx, key)
 
-		return ctx.Err()
+		return fmt.Errorf("store the sweep report: %w", ctx.Err())
 	}
 
 	_, err = s.scans.CompleteScan(ctx, unmanaged.ScanCompletion{

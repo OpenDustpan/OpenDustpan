@@ -28,9 +28,9 @@ import (
 	"opendustpan.org/opendustpan/pkg/secret"
 )
 
-// flowNow returns the current time for the server and runner proofs.
+// flowNow returns the fixed time of the server and of the runner proofs.
 func flowNow() time.Time {
-	return time.Now()
+	return time.Date(2026, time.November, 1, 12, 0, 0, 0, time.UTC)
 }
 
 // sweepFlowServer is a built-in server over SQLite with the runner stores and
@@ -107,14 +107,24 @@ func buildSweepFlowServer(t *testing.T, extra func(st *sqlite.Store) []dustpan.O
 	}}
 
 	opts := append([]dustpan.Option{
-		dustpan.WithInstallation(installationName), dustpan.WithNamespaceStore(st), dustpan.WithStackStore(st),
-		dustpan.WithUpdateStore(st), dustpan.WithCheckpointStore(st), dustpan.WithEventStore(st),
-		dustpan.WithSecretKeyStore(st), dustpan.WithSecretWrapper(wrapper), dustpan.WithWorkspaceStore(st),
-		dustpan.WithStateStore(st), dustpan.WithBlobStore(blobs), dustpan.WithInventoryReader(st),
-		dustpan.WithAuthenticator(authn), dustpan.WithDurableStore(st.DurableOperations()),
-		dustpan.WithJobStore(st), dustpan.WithPublicURL("https://dustpan.test/"), dustpan.WithRunners(st.Runners()),
-		// Use real time clock to match database time
-		dustpan.WithClock(time.Now),
+		dustpan.WithInstallation(installationName),
+		dustpan.WithNamespaceStore(st),
+		dustpan.WithStackStore(st),
+		dustpan.WithUpdateStore(st),
+		dustpan.WithCheckpointStore(st),
+		dustpan.WithEventStore(st),
+		dustpan.WithSecretKeyStore(st),
+		dustpan.WithSecretWrapper(wrapper),
+		dustpan.WithWorkspaceStore(st),
+		dustpan.WithStateStore(st),
+		dustpan.WithBlobStore(blobs),
+		dustpan.WithInventoryReader(st),
+		dustpan.WithAuthenticator(authn),
+		dustpan.WithDurableStore(st.DurableOperations()),
+		dustpan.WithJobStore(st.Jobs()),
+		dustpan.WithPublicURL("https://dustpan.test/"),
+		dustpan.WithRunners(st.Runners()),
+		dustpan.WithClock(flowNow),
 	}, extra(st)...)
 
 	srv, err := dustpan.NewServer(opts...)
@@ -256,14 +266,9 @@ func (f *flowRunner) openSession(handoff string) (string, ed25519.PrivateKey) {
 
 	// Create the session challenge and sign it with the new session key.
 	// The server trims the trailing slash from the public URL, so use it without.
-	// Use time.Now() to match the server's clock (changed from flowNow for database compatibility).
-	sessionKey := runner.Key{Public: pub, CreatedAt: time.Now()}
+	sessionKey := runner.Key{Public: pub, CreatedAt: flowNow()}
 	challenge := runner.SessionChallenge("https://dustpan.test", handoff, sessionKey)
 	bodyProof := ed25519.Sign(priv, challenge)
-
-	// Debug: verify the challenge computation
-	f.tb.Logf("Session challenge (client): %x", challenge)
-	f.tb.Logf("Session key public: %x", pub)
 
 	// The proof header subject is the SHA-256 of the handoff token.
 	sum := sha256.Sum256([]byte(handoff))
@@ -281,21 +286,11 @@ func (f *flowRunner) openSession(handoff string) (string, ed25519.PrivateKey) {
 		f.tb.Fatalf("marshal session request: %v", err)
 	}
 	bodySum := sha256.Sum256(raw)
-	f.tb.Logf("Client body hash: %x", bodySum)
-	f.tb.Logf("Client raw body: %s", string(raw))
-	f.tb.Logf("Client subject: %s", subject)
-	f.tb.Logf("Client path: %s", protocol.PathSession)
 
 	st := f.stamp()
-	proofHeader := f.proofWith(http.MethodPost, protocol.PathSession, flowSigner{subject: subject, key: priv}, bodySum[:], st)
-	f.tb.Logf("Client proof header: %s", proofHeader)
-
-	// Debug: compute what the server would compute for signed data
-	f.tb.Logf("Server would compute PathQuery: %s", protocol.PathSession)
-	f.tb.Logf("Server would compute BodySHA256: %x", bodySum)
-	f.tb.Logf("Server would compute Method: POST")
-	f.tb.Logf("Server would compute At: %d", st.at.UnixMilli())
-	f.tb.Logf("Server would compute Nonce: %s", st.nonce)
+	proofHeader := f.proofWith(
+		http.MethodPost, protocol.PathSession, flowSigner{subject: subject, key: priv}, bodySum[:], st,
+	)
 
 	// Send the raw JSON bytes directly, like the existing test does.
 	status, body := f.send(http.MethodPost, protocol.PathSession, raw, proofHeader, f.rel)
@@ -359,7 +354,7 @@ func (f *flowRunner) stamp() flowStamp {
 		f.tb.Fatalf("nonce: %v", err)
 	}
 
-	return flowStamp{nonce: hex.EncodeToString(b), at: time.Now()}
+	return flowStamp{nonce: hex.EncodeToString(b), at: flowNow()}
 }
 
 // proof returns the proof header for the runner key.
@@ -521,7 +516,7 @@ func seedSweep(t *testing.T, st *sqlite.Store) unmanaged.Scan {
 // stack: a runner joins a sweep pool, polls and gets the sweep, releases it,
 // then a launcher opens a session and uploads the report, which ends the sweep.
 func TestSweepClaimFlow(t *testing.T) {
-	// t.Parallel() - disabled for debugging
+	t.Parallel()
 
 	s := newSweepFlowServer(t)
 	pool := seedSweepPool(t, s.store)
@@ -543,23 +538,17 @@ func TestSweepClaimFlow(t *testing.T) {
 	requireSweepStatus(t, s, scan.ID, unmanaged.ScanRunning)
 
 	// A release moves the sweep back to dispatched.
-	// runnerClient.release(work.Operation)
-	// requireSweepStatus(t, s, scan.ID, unmanaged.ScanDispatched)
+	runnerClient.release(work.Operation)
+	requireSweepStatus(t, s, scan.ID, unmanaged.ScanDispatched)
 
-	// The runner claims again (without release), then a launcher opens a session and uploads the
+	// The runner claims again, then a launcher opens a session and uploads the
 	// report, which ends the sweep.
-	// work = runnerClient.poll(2000)
-	// Use the first poll's work for handoff
+	work = runnerClient.poll(2000)
 	if work == nil {
 		t.Fatal("second poll got no work, want the sweep")
 	}
 
-	t.Logf("First poll work: Operation=%s Token=%d ExpiresAt=%v Lease=%v Sweep=%s",
-		work.Operation, work.Token, work.ExpiresAt, work.Lease, work.Sweep)
-	t.Logf("  ExpiresAt Unix: %d, Lease ms: %d", work.ExpiresAt.UnixMilli(), work.Lease.Std().Milliseconds())
-
 	handoff := runnerClient.handoff(work.Operation)
-	t.Logf("Handoff token: %s", handoff)
 
 	session, key := runnerClient.openSession(handoff)
 

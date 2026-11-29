@@ -331,7 +331,9 @@ type ScanAdvance struct {
 }
 
 // ScanTargetStore is the target part of the sweep store. Every write checks the
-// fence of the namespace in the same transaction.
+// fence of the namespace in the same transaction. It is a part of its own
+// because the linter limits the number of methods of one interface, and
+// ScanStore needs CompleteScan and ScanReportKey as well.
 type ScanTargetStore interface {
 	// CreateTarget creates t and appends e. It returns ErrInvalidTarget,
 	// also for a pool of another namespace or a pool whose purpose is jobs,
@@ -375,8 +377,8 @@ type ScanStore interface {
 	// end, ErrNotFound for an unknown target, and namespace.ErrFenced.
 	StartScan(ctx context.Context, s Scan, fence namespace.Fence, e audit.Entry) (Scan, error)
 	// AdvanceScan applies a.Event with a.Update to the sweep a.ID of
-	// a.Namespace, by NextScan. At an end status, it appends e with the
-	// counts of the sweep. It returns the new sweep, ErrInvalidScan for an
+	// a.Namespace, by NextScan. For dispatch, claim, release and each
+	// move to an end status, it appends e in the same transaction. It returns the new sweep, ErrInvalidScan for an
 	// advance that fails CheckAdvance, ErrNotFound, ErrTransition and
 	// namespace.ErrFenced.
 	AdvanceScan(ctx context.Context, a ScanAdvance, fence namespace.Fence, e audit.Entry) (Scan, error)

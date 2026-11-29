@@ -616,18 +616,7 @@ func advanceScan(
 	}
 
 	s.Status = to
-
-	if a.upd.Scopes != nil {
-		s.Scopes = slices.Clone(a.upd.Scopes)
-	}
-
-	if a.upd.Counts != nil {
-		s.Counts = *a.upd.Counts
-	}
-
-	if a.upd.Reason != "" {
-		s.Reason = a.upd.Reason
-	}
+	applyScanUpdate(&s, a.upd)
 
 	if to.Terminal() {
 		s.EndedAt = a.e.At
@@ -649,6 +638,22 @@ func advanceScan(
 	}
 
 	return s, nil
+}
+
+// applyScanUpdate writes the fields that upd names to s. An empty field of upd
+// keeps the value of s.
+func applyScanUpdate(s *unmanaged.Scan, upd unmanaged.ScanUpdate) {
+	if upd.Scopes != nil {
+		s.Scopes = slices.Clone(upd.Scopes)
+	}
+
+	if upd.Counts != nil {
+		s.Counts = *upd.Counts
+	}
+
+	if upd.Reason != "" {
+		s.Reason = upd.Reason
+	}
 }
 
 // storedScan returns the sweep id of ns and the report key that it names. It

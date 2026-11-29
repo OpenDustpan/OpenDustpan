@@ -3,6 +3,7 @@ package runnerapi_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -361,9 +362,9 @@ func TestSweepSessionHasNoSteps(t *testing.T) {
 	}
 }
 
-// TestSweepExchangeIsRefused proves that the exchange of a sweep claim does
-// not answer an assignment.
-func TestSweepExchangeIsRefused(t *testing.T) {
+// TestSweepExchangeSucceeds proves that the exchange of a sweep claim
+// answers a session with the sweep assignment.
+func TestSweepExchangeSucceeds(t *testing.T) {
 	t.Parallel()
 
 	for _, b := range wiringBackends() {
@@ -374,27 +375,39 @@ func TestSweepExchangeIsRefused(t *testing.T) {
 			x := s.newExchange(s.runner.handoff(s.work.Operation))
 
 			status, body := s.sendExchange(x)
-			if status != http.StatusBadRequest || errorCode(t, body) != protocol.ErrorInvalid {
-				t.Fatalf("exchange of a sweep = %d %s, want 400 invalid", status, body)
+			if status != http.StatusOK {
+				t.Fatalf("exchange of a sweep = %d %s, want 200", status, body)
+			}
+
+			var resp protocol.SessionResponse
+			if err := json.Unmarshal(body, &resp); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+
+			if resp.Session == "" || resp.Assignment.Sweep == "" {
+				t.Fatalf("sweep session missing session or sweep: %+v", resp)
 			}
 		})
 	}
 }
 
-// launchSweep opens the session of the claim in the store, as the exchange
-// does, because the exchange of a sweep is refused.
+// launchSweep opens the session of the claim via the exchange route.
 func (s *sessionEnv) launchSweep() *launcher {
 	s.t.Helper()
 
 	x := s.newExchange(s.runner.handoff(s.work.Operation))
 
-	sess, err := s.store.runners.OpenSession(s.t.Context(), sha256Hex(x.token),
-		runner.SessionKindLauncher, runner.Key{Public: x.pub, CreatedAt: time.Time{}}, time.Now())
-	if err != nil {
-		s.t.Fatalf("open session: %v", err)
+	status, body := s.sendExchange(x)
+	if status != http.StatusOK {
+		s.t.Fatalf("exchange = %d %s", status, body)
 	}
 
-	return &launcher{e: s, id: sess.ID, pub: x.pub, priv: x.priv}
+	var resp protocol.SessionResponse
+	if err := json.Unmarshal(body, &resp); err != nil {
+		s.t.Fatalf("decode: %v", err)
+	}
+
+	return &launcher{e: s, id: resp.Session, pub: x.pub, priv: x.priv}
 }
 
 // TestNewHandlerRefusesARecorderWithoutAJobReader proves that a server with a

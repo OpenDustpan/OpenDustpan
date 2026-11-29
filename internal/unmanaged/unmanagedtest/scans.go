@@ -1770,6 +1770,10 @@ func testCompleteScanInvalid(t *testing.T, h Harness) {
 			c.ReportKey = "k"
 		}},
 		{"key not a blob key", func(c *unmanaged.ScanCompletion) { c.ReportKey = "../escape" }},
+		{"key with no attempt segment", func(c *unmanaged.ScanCompletion) {
+			p := unmanaged.SweepReportPrefix(c.Namespace.String(), c.ID)
+			c.ReportKey = p[:len(p)-1]
+		}},
 		{"key of another sweep", func(c *unmanaged.ScanCompletion) {
 			c.ReportKey = unmanaged.SweepReportPrefix(c.Namespace.String(), "other") + "attempt-1"
 		}},

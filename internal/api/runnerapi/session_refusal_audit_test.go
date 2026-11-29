@@ -505,7 +505,7 @@ func jobSessionRoutes() []sessionRoute {
 		{
 			name: "step end", status: http.StatusNoContent, call: "end:init",
 			build: func(l *launcher) lcall {
-				now := time.Now().UTC()
+				now := time.Date(2026, time.November, 1, 12, 0, 0, 0, time.UTC)
 
 				return l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 					ExitCode: 0, StartedAt: now, FinishedAt: now, LogChunks: 0, LogSHA256: "",
@@ -549,10 +549,52 @@ func runJobRouteRefusal(t *testing.T, b backend, rt sessionRoute) {
 	url, replicaLog := failingReplica(t, s, runner.ErrRetired)
 	l.expect(t, rt.name+" retired runner", via(rt.build(l), url), http.StatusForbidden, protocol.ErrorRetired)
 
+	// A release that the server refuses is refused before the body is read.
+	rel := rt.build(l)
+	rel.release = "-"
+	l.expect(t, rt.name+" no release", rel, http.StatusBadRequest, protocol.ErrorInvalid)
+
 	n := len(log.entriesOf(sessionRefusedAction)) + len(replicaLog.entriesOf(sessionRefusedAction))
-	// Two refusals (proof of another key + retired runner) each write one entry.
-	if n != 2 {
-		t.Fatalf("session refusal entries = %d, want 2 on %s", n, rt.name)
+	// Three refusals (proof of another key, retired runner, no release) each
+	// write one entry.
+	if n != 3 {
+		t.Fatalf("session refusal entries = %d, want 3 on %s", n, rt.name)
+	}
+}
+
+// TestSessionBodyRefusalOnAJobRouteWritesEntry proves that a job route whose
+// JSON body is above the bound gets 400 invalid and one denial entry of the
+// shared session check with the reason body. Each case uses its own server, so
+// that the limit of repeated denials does not join this entry with the entry
+// of another refusal of the unverified subject.
+func TestSessionBodyRefusalOnAJobRouteWritesEntry(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range wiringBackends() {
+		for _, rt := range jobSessionRoutes() {
+			t.Run(b.name+"/"+rt.name, func(t *testing.T) {
+				t.Parallel()
+
+				var log *testAudit
+
+				s := newSessionEnvWith(t, b, func(cfg *runnerapi.Config) {
+					if a, ok := cfg.Audit.(*testAudit); ok {
+						log = a
+					}
+				})
+				if log == nil {
+					t.Fatal("the handler has no test audit log")
+				}
+
+				l := s.launch()
+
+				c := rt.build(l)
+				c.body = bytes.Repeat([]byte("a"), protocol.MaxBody+1)
+				l.expect(t, rt.name+" body above the bound", c, http.StatusBadRequest, protocol.ErrorInvalid)
+
+				requireSessionRefusal(t, s, log, "body")
+			})
+		}
 	}
 }
 

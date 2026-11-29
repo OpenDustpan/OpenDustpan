@@ -161,10 +161,14 @@ func (c *sweepClaimer) Claim(ctx context.Context, req durable.ClaimRequest) (Swe
 	if req.Owner == "" {
 		return none, fmt.Errorf("%w: the claim names no owner", ErrInvalid)
 	}
+	// Defense in depth: the handler validates the owner too; this check stays so
+	// that a new caller cannot skip it.
 
 	if req.Lease <= 0 {
 		return none, fmt.Errorf("%w: the lease is not positive", ErrInvalid)
 	}
+	// Defense in depth: the handler validates the lease too; this check stays so
+	// that a new caller cannot skip it.
 
 	// Defense in depth: ClaimSweep checks the purpose and the fence in its
 	// claim transaction too. This check stays so that a kind of a pool that

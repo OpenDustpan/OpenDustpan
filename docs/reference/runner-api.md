@@ -328,9 +328,10 @@ credentials, so those paths are not used by a sweep.
 does not have the signed hash gets 401 `bad-proof`. A request of a session that
 is not a sweep session gets 400 `invalid`, and a request of a session that lost
 its claim gets 409 `claim-lost`. The server checks the proof and the session
-claim before the handler runs. Each refusal of that check on an upload route,
-for example a proof of another key or a missing hash header, writes a denial
-entry with the action `runner.session.refused` and the reason of the refusal.
+claim before the handler runs. Each refusal of that check on a session route,
+for example an upload, a step or a finish, writes a denial entry. Examples of
+such a refusal are a proof of another key and a missing hash header. The denial
+entry has the action `runner.session.refused` and the reason of the refusal.
 Each refusal of the handler writes an audit entry with the action
 `runner.sweep.report.refused`. When a poll takes a sweep claim and then
 refuses it because the pool or its fence changed, the server releases the claim
@@ -356,9 +357,10 @@ encrypted under a key for each attempt, and deletes it when the report is
 refused or the sweep does not end. The upload ends the claim, so a second
 upload gets 409 `claim-lost`.
 
-This server refuses the exchange of the handoff token of a sweep claim at
-`POST /session` with 400 `invalid`, so a launcher cannot open the session of a
-sweep yet.
+The exchange of the handoff token of a sweep claim at `POST /session` answers
+the session and the assignment of the sweep, with no steps. A sweep session
+cannot call the step routes, the log route or the finish route. Each of these
+calls gets 400 `invalid`.
 
 ## The job proxy session
 

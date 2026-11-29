@@ -494,7 +494,8 @@ func checkCompletionReportKey(c ScanCompletion) error {
 	}
 
 	want := SweepReportPrefix(c.Namespace.String(), c.ID)
-	if !strings.HasPrefix(key.String()+"/", want) {
+	// The key needs an attempt segment after the prefix.
+	if !strings.HasPrefix(key.String(), want) || len(key.String()) == len(want) {
 		return fmt.Errorf("%w: the report key is not of the sweep", ErrInvalidScan)
 	}
 

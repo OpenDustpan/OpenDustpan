@@ -400,6 +400,7 @@ func TestSweepReportNeedsASweepSession(t *testing.T) {
 		"server with no sweeps":     refuseReportWithNoSweeps,
 		"lost claim at the handler": refuseReportOfLostClaimAtHandler,
 		"lost claim":                refuseReportOfLostClaim,
+		"runner that is gone":       refuseReportOfGoneRunner,
 	}
 
 	for _, b := range wiringBackends() {
@@ -492,6 +493,47 @@ func refuseReportOfLostClaimAtHandler(t *testing.T, b backend) {
 	}
 
 	requireSweepRefusal(t, s, log.sweepRefusals())
+}
+
+// refuseReportOfGoneRunner calls the handler alone with a session of a runner
+// that the store does not know, as a race in which the runner is removed
+// between checkSession and the handler. The phase check refuses the claim, and
+// the lookup of the runner fails, so the refusal has no namespace. It must
+// write one entry in the installation scope.
+func refuseReportOfGoneRunner(t *testing.T, b backend) {
+	t.Helper()
+
+	probe := &reportProbe{mu: sync.Mutex{}, calls: 0, body: nil}
+	s, log := newSweepEnvWith(t, b, probe.drain)
+
+	sess := sweepSessionOf(s)
+	sess.Runner = "runner-that-is-gone"
+
+	signed := sha256.Sum256([]byte(reportLine))
+
+	status, body := runnerapi.SweepReportPut(t.Context(), s.handler, sess,
+		runnerapi.SweepReportCall{
+			Signed: signed[:], Body: strings.NewReader(reportLine), Length: int64(len(reportLine)),
+		})
+
+	if status != http.StatusConflict || errorCode(t, body) != protocol.ErrorClaimLost {
+		t.Fatalf("report of a runner that is gone = %d %s, want 409 claim-lost", status, body)
+	}
+
+	if calls, _ := probe.seen(); calls != 0 {
+		t.Fatalf("report store calls for a runner that is gone = %d, want 0", calls)
+	}
+
+	entries := log.sweepRefusals()
+	if len(entries) != 1 {
+		t.Fatalf("sweep report refusal entries = %+v, want 1", entries)
+	}
+
+	e := &entries[0]
+	if e.Outcome != audit.OutcomeDenied || e.Subject != sess.Runner || e.Namespace != audit.ServerScope ||
+		!strings.Contains(e.Reason, "claim "+s.work.Operation+" ") {
+		t.Fatalf("entry = %+v, want a denial of the runner in the installation scope that names the claim", *e)
+	}
 }
 
 // refuseReportOfLostClaim sends a report after a takeover. The session store
@@ -787,6 +829,78 @@ func requireRefusalRecord(t *testing.T, b backend, claimErr error) {
 	if released := log.entriesOf("runner.sweep.claim.released"); len(released) != 0 {
 		t.Fatalf("release entries = %+v, want none", released)
 	}
+}
+
+// TestSweepClaimServerFailureWritesNoEntry proves that a poll whose sweep
+// claimer fails with an error that no sentinel matches answers 500 and writes
+// no refusal entry and no release entry: a failure of the server is not a
+// refusal.
+func TestSweepClaimServerFailureWritesNoEntry(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range wiringBackends() {
+		t.Run(b.name, func(t *testing.T) {
+			t.Parallel()
+
+			r, log := failingSweepRunner(t, b)
+
+			status, body := r.call(protocol.PathPoll, protocol.PollRequest{
+				Wait: protocol.FromStd(time.Second), AssignmentVersion: runner.AssignmentVersion,
+			})
+			if status != http.StatusInternalServerError {
+				t.Fatalf("poll with a failing sweep claimer = %d %s, want 500", status, body)
+			}
+
+			if entries := log.entriesOf("runner.sweep.claim.refused"); len(entries) != 0 {
+				t.Fatalf("claim refusal entries = %+v, want none for a server failure", entries)
+			}
+
+			if entries := log.entriesOf("runner.sweep.claim.released"); len(entries) != 0 {
+				t.Fatalf("release entries = %+v, want none for a server failure", entries)
+			}
+		})
+	}
+}
+
+// failingSweepRunner serves a handler whose sweep claimer fails with
+// errDiskFailed, and joins a runner to a pool for sweeps. It returns the
+// runner and the audit log of the handler.
+func failingSweepRunner(t *testing.T, b backend) (*fakeRunner, *testAudit) {
+	t.Helper()
+
+	var log *testAudit
+
+	e := newEnvServing(t, b.open, func(_ stores, o *serveOptions) {
+		o.mutate = func(cfg *runnerapi.Config) {
+			cfg.Sweeps = newRefusingSweeps(errDiskFailed)
+
+			if a, ok := cfg.Audit.(*testAudit); ok {
+				log = a
+			}
+		}
+	})
+	if log == nil {
+		t.Fatal("the handler has no test audit log")
+	}
+
+	status, body := e.admin("/api/dustpan/v1/namespaces/acme/runner-pools",
+		map[string]any{"name": "scan", "purpose": "sweeps"})
+	if status != http.StatusCreated {
+		t.Fatalf("create pool = %d %s, want 201", status, body)
+	}
+
+	var pool struct {
+		ID string `json:"id"`
+	}
+
+	decode(t, body, &pool)
+
+	r := e.newRunner("scanner-1")
+	if status, body = r.join(pool.ID, e.joinToken(pool.ID)); status != http.StatusOK {
+		t.Fatalf("join = %d %s, want 200", status, body)
+	}
+
+	return r, log
 }
 
 // TestSweepNoWorkWritesNoRelease proves that a claim that finds no work and

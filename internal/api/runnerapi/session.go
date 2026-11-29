@@ -130,16 +130,16 @@ func (h *Handler) checkSession(r *http.Request, rt Route, c *call) error {
 
 	proof, err := parseProof(r.Header.Get(protocol.HeaderProof))
 	if err != nil {
-		return h.refuseSession(r, rt, nil, sessionRefusedProofHeader, err)
+		return h.refuseSession(r, nil, sessionRefusedProofHeader, err)
 	}
 
 	if proof.Subject == "" || len(proof.Subject) > maxSessionID {
-		return h.refuseSession(r, rt, nil, sessionRefusedProofHeader, errProofRefused)
+		return h.refuseSession(r, nil, sessionRefusedProofHeader, errProofRefused)
 	}
 
 	sess, err := h.handoffs.Session(r.Context(), proof.Subject)
 	if errors.Is(err, runner.ErrNotFound) {
-		return h.refuseSession(r, rt, nil, sessionRefusedUnknown, errProofRefused)
+		return h.refuseSession(r, nil, sessionRefusedUnknown, errProofRefused)
 	}
 
 	if err != nil {
@@ -147,12 +147,12 @@ func (h *Handler) checkSession(r *http.Request, rt Route, c *call) error {
 			h.logCredentialsSessionRefusal(r.Context(), proof.Subject, err)
 		}
 
-		return h.refuseSession(r, rt, nil, sessionStoreReason(err), fmt.Errorf("select job session: %w", err))
+		return h.refuseSession(r, nil, sessionStoreReason(err), fmt.Errorf("select job session: %w", err))
 	}
 
 	signed := runner.Signed{Method: r.Method, PathQuery: r.URL.RequestURI(), BodySHA256: sum}
 	if err = runner.CheckProof(sess.Key, proof, signed, h.now()); err != nil {
-		return h.refuseSession(r, rt, &sess, sessionRefusedProofKey, errProofRefused)
+		return h.refuseSession(r, &sess, sessionRefusedProofKey, errProofRefused)
 	}
 
 	// The proof came first, so a caller without the key learns nothing about
@@ -176,20 +176,27 @@ func (h *Handler) checkSession(r *http.Request, rt Route, c *call) error {
 func (h *Handler) signedHash(r *http.Request, rt Route, c *call) ([]byte, error) {
 	if isUpload(rt.Path) {
 		if err := h.checkRelease(r); err != nil {
-			return nil, h.refuseSession(r, rt, nil, sessionRefusedRelease, err)
+			return nil, h.refuseSession(r, nil, sessionRefusedRelease, err)
 		}
 
 		sum, err := contentHash(r)
 		if err != nil {
-			return nil, h.refuseSession(r, rt, nil, sessionRefusedHashHeader, err)
+			return nil, h.refuseSession(r, nil, sessionRefusedHashHeader, err)
 		}
 
 		return sum, nil
 	}
 
-	if err := h.checkProtocol(r, c); err != nil {
-		return nil, err
+	if err := h.checkRelease(r); err != nil {
+		return nil, h.refuseSession(r, nil, sessionRefusedRelease, err)
 	}
+
+	body, err := readBody(r, maxProtocolBody)
+	if err != nil {
+		return nil, h.refuseSession(r, nil, sessionRefusedBody, err)
+	}
+
+	c.body = body
 
 	digest := sha256.Sum256(c.body)
 
@@ -224,6 +231,7 @@ const actionSessionRefused identity.Action = "runner.session.refused"
 // upload.
 const (
 	sessionRefusedRelease     = "release"
+	sessionRefusedBody        = "body"
 	sessionRefusedHashHeader  = "hash-header"
 	sessionRefusedProofHeader = "proof-header"
 	sessionRefusedProofKey    = "proof-key"
@@ -254,7 +262,7 @@ func sessionStoreReason(err error) string {
 //
 // Defense in depth: the handler answers the same refusal; this entry stays so
 // that each refusal of the check is audited, whichever layer makes it.
-func (h *Handler) refuseSession(r *http.Request, rt Route, sess *runner.Session, reason string, err error) error {
+func (h *Handler) refuseSession(r *http.Request, sess *runner.Session, reason string, err error) error {
 	p := identity.Principal{
 		Subject: unverifiedSubject, DisplayName: "", Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
 		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Kind: "", Credential: "", JobID: "",
@@ -374,10 +382,8 @@ func (h *Handler) jobPhaseOf(r *http.Request, c *call) (sessionPhase, error) {
 func (h *Handler) openSession(w http.ResponseWriter, r *http.Request, c *call) {
 	ctx := r.Context()
 
-	fmt.Printf("DEBUG handler openSession: called\n")
 	// Nothing is used until the server can answer the assignment.
 	if h.operations == nil || h.jobs == nil {
-		fmt.Printf("DEBUG handler openSession: no operations or jobs\n")
 		h.writeError(ctx, w, fmt.Errorf("%w: this server runs no job phases", runner.ErrNotFound))
 
 		return
@@ -386,11 +392,8 @@ func (h *Handler) openSession(w http.ResponseWriter, r *http.Request, c *call) {
 	now := h.now()
 	key := runner.Key{Public: c.handoff.PublicKey, CreatedAt: now}
 	sum := sha256Hex(c.handoff.HandoffToken)
-	fmt.Printf("DEBUG handler openSession: calling OpenSession with sum=%s\n", sum)
 	sess, err := h.handoffs.OpenSession(ctx, sum, runner.SessionKindLauncher, key, now)
-	fmt.Printf("DEBUG handler openSession: OpenSession returned err=%v\n", err)
 	if err != nil {
-		fmt.Printf("DEBUG handler openSession: error from OpenSession: %v\n", err)
 		// The request names no runner before the session opens, so the entry
 		// holds no claimed runner ID and the installation scope.
 		h.recordUnverifiedHandoffRefusal(ctx, r, err)
@@ -398,7 +401,6 @@ func (h *Handler) openSession(w http.ResponseWriter, r *http.Request, c *call) {
 
 		return
 	}
-	fmt.Printf("DEBUG handler openSession: success, session=%s\n", sess.ID)
 
 	resp, err := h.sessionResponse(r, &sess)
 	if err != nil {
@@ -425,7 +427,29 @@ func (h *Handler) sessionResponse(r *http.Request, sess *runner.Session) (protoc
 	}
 
 	if sp.sweep {
-		return none, fmt.Errorf("%w: this server serves no session for a sweep", runner.ErrInvalid)
+		// For a sweep session, the assignment has the sweep ID but no job,
+		// phase, unit or tool.
+		return protocol.SessionResponse{
+			Session:           sess.ID,
+			ExpiresAt:         sp.claim.Claim.ExpiresAt.UTC(),
+			Lease:             protocol.FromStd(sp.pool.EffectiveLease()),
+			AssignmentVersion: runner.AssignmentVersion,
+			Assignment: protocol.Assignment{
+				Namespace:      sp.pool.Namespace.String(),
+				Unit:           "",
+				Tool:           "",
+				Job:            "",
+				Phase:          "",
+				Sweep:          sp.op.Key, // The operation key is the sweep ID
+				ServerURL:      h.serverURL,
+				Source:         nil,
+				Steps:          nil,
+				Plan:           nil,
+				GitCredentials: gitModeOf(sp.pool.GitCredentials),
+				GitHelper:      sp.pool.GitCredentials.Helper,
+				Profile:        "",
+			},
+		}, nil
 	}
 
 	j, err := h.jobs.Get(ctx, sp.claim.Job)
@@ -961,7 +985,7 @@ func (h *Handler) finish(w http.ResponseWriter, r *http.Request, c *call) {
 
 	if sp.sweep {
 		err = fmt.Errorf("finish of a sweep session: %w", errSweepNoFinish)
-		h.recordSweepRefusal(r, c, sp.pool.Namespace, err)
+		h.recordSweepRefusal(r, c, identity.NamespaceObject(sp.pool.Namespace), err)
 		h.writeError(ctx, w, err)
 
 		return

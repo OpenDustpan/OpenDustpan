@@ -28,20 +28,24 @@ func (h *Handler) sweepReport(w http.ResponseWriter, r *http.Request, c *call) {
 	// The session store refuses a session whose claim is lost in
 	// checkSession, before this handler. A phase error here is a race between
 	// that check and this read. It reaches the server, so it writes an audit
-	// entry under the namespace of the runner.
+	// entry under the namespace of the runner. A runner that the lookup does
+	// not find, for example a runner removed after the session check, keeps the
+	// installation scope, so that the refusal is audited all the same.
 	sp, err := h.phaseOf(r, &c.session)
 	if err != nil {
+		obj := identity.ServerObject()
 		if rn, rnErr := h.members.Runner(ctx, c.session.Runner); rnErr == nil {
-			h.recordSweepRefusal(r, c, rn.Namespace, err)
+			obj = identity.NamespaceObject(rn.Namespace)
 		}
 
+		h.recordSweepRefusal(r, c, obj, err)
 		h.writeError(ctx, w, err)
 
 		return
 	}
 
 	if err = h.storeSweepReport(r, c, &sp); err != nil {
-		h.recordSweepRefusal(r, c, sp.pool.Namespace, err)
+		h.recordSweepRefusal(r, c, identity.NamespaceObject(sp.pool.Namespace), err)
 		h.writeError(ctx, w, err)
 
 		return
@@ -112,8 +116,8 @@ const actionSweepReportRefused identity.Action = "runner.sweep.report.refused"
 // recordSweepRefusal writes the audit entry of a refused sweep report: a
 // request that the server refuses, with a client status or a server status.
 // The entry names the claim and the status, and never holds the bytes of the
-// body.
-func (h *Handler) recordSweepRefusal(r *http.Request, c *call, ns namespace.Name, err error) {
+// body. It lands in the scope of obj.
+func (h *Handler) recordSweepRefusal(r *http.Request, c *call, obj identity.Object, err error) {
 	_, body := classifyProtocol(err)
 
 	p := identity.Principal{
@@ -124,7 +128,7 @@ func (h *Handler) recordSweepRefusal(r *http.Request, c *call, ns namespace.Name
 		c.session.Token)
 
 	h.refusals.Record(r.Context(), r, p, refusal.Denial{
-		Action: actionSweepReportRefused, Object: identity.NamespaceObject(ns), Reason: reason,
+		Action: actionSweepReportRefused, Object: obj, Reason: reason,
 		ReasonWithin: nil, Window: 0,
 	})
 }

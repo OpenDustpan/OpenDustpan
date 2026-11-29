@@ -81,10 +81,17 @@ func requireDenial(t *testing.T, f sweepFixture, ns namespace.Name, subject stri
 	}
 }
 
+// sweepStateMove names the subject and the reason of a state move in the audit
+// log.
+type sweepStateMove struct {
+	subject string
+	reason  string
+}
+
 // requireStateMove fails the test when the audit log of ns does not hold
-// exactly want entries with action "runner.sweep.state" and the given subject
-// and reason.
-func requireStateMove(t *testing.T, f sweepFixture, ns namespace.Name, subject, reason string, want int) {
+// exactly want entries with action "runner.sweep.state" and the subject and
+// reason of move.
+func requireStateMove(t *testing.T, f sweepFixture, ns namespace.Name, move sweepStateMove, want int) {
 	t.Helper()
 
 	listing, err := f.store.List(t.Context(), ns, audit.Page{Size: 100, Before: 0})
@@ -100,7 +107,7 @@ func requireStateMove(t *testing.T, f sweepFixture, ns namespace.Name, subject, 
 			continue
 		}
 
-		if e.Subject != subject || e.Reason != reason {
+		if e.Subject != move.subject || e.Reason != move.reason {
 			continue
 		}
 
@@ -108,7 +115,8 @@ func requireStateMove(t *testing.T, f sweepFixture, ns namespace.Name, subject, 
 	}
 
 	if found != want {
-		t.Fatalf("state move entries for %s %s = %d, want %d in %+v", subject, reason, found, want, listing.Entries)
+		t.Fatalf("state move entries for %s %s = %d, want %d in %+v",
+			move.subject, move.reason, found, want, listing.Entries)
 	}
 }
 
@@ -238,8 +246,8 @@ func runQueuedClaimed(t *testing.T, f sweepFixture, store *sweepStateStore) {
 	}
 
 	// MarkClaimed applies dispatch then claim, so we expect two state move entries.
-	requireStateMove(t, f, ns, claim.Owner, string(unmanaged.ScanEventDispatch), 1)
-	requireStateMove(t, f, ns, claim.Owner, string(unmanaged.ScanEventClaim), 1)
+	requireStateMove(t, f, ns, sweepStateMove{subject: claim.Owner, reason: string(unmanaged.ScanEventDispatch)}, 1)
+	requireStateMove(t, f, ns, sweepStateMove{subject: claim.Owner, reason: string(unmanaged.ScanEventClaim)}, 1)
 }
 
 func runRunningReleased(t *testing.T, f sweepFixture, store *sweepStateStore) {
@@ -262,7 +270,7 @@ func runRunningReleased(t *testing.T, f sweepFixture, store *sweepStateStore) {
 	}
 
 	// MarkReleased applies release, so we expect one state move entry.
-	requireStateMove(t, f, ns, claim.Owner, string(unmanaged.ScanEventRelease), 1)
+	requireStateMove(t, f, ns, sweepStateMove{subject: claim.Owner, reason: string(unmanaged.ScanEventRelease)}, 1)
 }
 
 func runEmptyID(t *testing.T, f sweepFixture, store *sweepStateStore) {
@@ -288,11 +296,53 @@ func runCRLFID(t *testing.T, f sweepFixture, store *sweepStateStore) {
 	ns, _, _ := seedSweepTarget(t, f)
 	fence := namespaceFence(t, f, ns)
 
-	if err := store.MarkClaimed(t.Context(), "scn\r\nx", noClaim(), fence); err == nil {
-		t.Fatal("MarkClaimed with CR and LF: nil error, want an error")
+	if err := store.MarkClaimed(t.Context(), "scn\r\nx", noClaim(), fence); !errors.Is(err, runner.ErrSweepState) {
+		t.Fatalf("MarkClaimed with CR and LF = %v, want runner.ErrSweepState", err)
 	}
 
 	requireDenial(t, f, ns, "unknown-runner", 1)
+	requireDenialReasons(t, f, ns, denialSweepID, 1)
+}
+
+// runReleaseCRLFID proves that MarkReleased refuses an ID with CR and LF in its
+// own ID check. The reason of the denial names the ID check, so the case fails
+// when only the sweep store refuses the ID.
+func runReleaseCRLFID(t *testing.T, f sweepFixture, store *sweepStateStore) {
+	t.Helper()
+
+	ns, _, _ := seedSweepTarget(t, f)
+	fence := namespaceFence(t, f, ns)
+
+	if err := store.MarkReleased(t.Context(), "scn\r\nx", noClaim(), fence); !errors.Is(err, runner.ErrSweepState) {
+		t.Fatalf("MarkReleased with CR and LF = %v, want runner.ErrSweepState", err)
+	}
+
+	requireDenial(t, f, ns, "unknown-runner", 1)
+	requireDenialReasons(t, f, ns, denialSweepID, 1)
+}
+
+// requireDenialReasons fails the test when the audit log of ns does not hold
+// exactly want denial entries with the reason, on the object "sweep:invalid".
+func requireDenialReasons(t *testing.T, f sweepFixture, ns namespace.Name, reason string, want int) {
+	t.Helper()
+
+	listing, err := f.store.List(t.Context(), ns, audit.Page{Size: 100, Before: 0})
+	if err != nil {
+		t.Fatalf("audit entries: %v", err)
+	}
+
+	found := 0
+
+	for i := range listing.Entries {
+		e := &listing.Entries[i]
+		if e.Action == "runner.sweep.denied" && e.Reason == reason && e.Object == "sweep:invalid" {
+			found++
+		}
+	}
+
+	if found != want {
+		t.Fatalf("denial entries with reason %q = %d, want %d in %+v", reason, found, want, listing.Entries)
+	}
 }
 
 func runForeignFence(t *testing.T, f sweepFixture, store *sweepStateStore) {
@@ -300,11 +350,16 @@ func runForeignFence(t *testing.T, f sweepFixture, store *sweepStateStore) {
 
 	_, scan, pool := seedSweepTarget(t, f)
 	claim := claimOf(t, f, scan.ID, pool)
-	foreign := namespace.Fence{Namespace: "other", FailoverVersion: 1}
+	foreignNs := namespace.Name("other")
+	if _, err := f.svc.namespaces.Create(t.Context(), foreignNs); err != nil {
+		t.Fatalf("create foreign namespace: %v", err)
+	}
+	foreign := namespace.Fence{Namespace: foreignNs, FailoverVersion: 1}
 
 	if err := store.MarkClaimed(t.Context(), scan.ID, claim, foreign); err == nil {
 		t.Fatal("MarkClaimed under a foreign fence: nil error, want an error")
 	}
+	requireDenial(t, f, foreignNs, "runner-1", 1)
 }
 
 func runCanceled(t *testing.T, f sweepFixture, store *sweepStateStore) {
@@ -445,6 +500,7 @@ func TestSweepState(t *testing.T) {
 		{"a running sweep is released to dispatched", runRunningReleased},
 		{"an empty ID is refused", runEmptyID},
 		{"an ID with CR and LF is refused", runCRLFID},
+		{"an ID with CR and LF is refused on release", runReleaseCRLFID},
 		{"a fence of another namespace is refused", runForeignFence},
 		{"a canceled sweep takes no claim event", runCanceled},
 		{"an unknown sweep is refused", runUnknown},
