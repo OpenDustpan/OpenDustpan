@@ -204,6 +204,10 @@ func totpAttemptCases() []totpCase {
 		{name: "a good code sets the failure count to 0", check: checkGoodCodeResets},
 		{name: "an accept after a reset or a new active factor fails with ErrNotFound", check: checkAcceptAfterReplace},
 		{name: nameReset, check: checkReset},
+		{
+			name:  "a reset with a person ID that is not valid fails with ErrInvalid and appends its denial entry",
+			check: checkResetInvalid,
+		},
 		{name: nameSignInHigher, check: checkSignInHigher},
 		{name: nameSignInEqual, check: checkSignInEqual},
 		{name: nameSignInInactive, check: checkSignInInactive},
@@ -600,7 +604,8 @@ func checkEnrollInvalid(e *totpEnv) {
 		e.want("an enroll with "+c.name, err, stepup.ErrInvalid)
 	}
 
-	e.wantCount(actionEnroll, 0)
+	// Each refusal commits its denial entry, and nothing else.
+	e.wantCount(actionEnroll, len(cases))
 
 	_, err := e.s.TOTP(e.ctx(), totpPerson)
 	e.want("a read after the refused enrolls", err, stepup.ErrNotFound)
@@ -627,7 +632,8 @@ func checkEnrollUsedID(e *totpEnv) {
 		e.want("an enroll of a used ID for "+personID, err, stepup.ErrInvalid)
 	}
 
-	e.wantCount(actionEnroll, totpPair)
+	// The two enrolls above and the two refused enrolls each have an entry.
+	e.wantCount(actionEnroll, totpPair+totpPair)
 
 	f := e.factor()
 	sealed := "sealed-" + totpFactor + "\x00\xff"
@@ -706,7 +712,9 @@ func checkConfirmExpired(e *totpEnv) {
 
 	_, err = e.s.TOTP(e.ctx(), totpPerson)
 	e.want("a read after the refused confirm", err, stepup.ErrNotFound)
-	e.wantCount(actionConfirm, 0)
+
+	// The refusal commits its denial entry.
+	e.wantCount(actionConfirm, 1)
 }
 
 func checkConfirmMissing(e *totpEnv) {
@@ -717,7 +725,9 @@ func checkConfirmMissing(e *totpEnv) {
 
 	e.active(totpPerson, totpFactor)
 	e.confirmErr(totpFactor, stepup.ErrNotFound)
-	e.wantCount(actionConfirm, 1)
+
+	// The one confirm and the three refused confirms each have an entry.
+	e.wantCount(actionConfirm, totpPair+totpPair)
 }
 
 func checkNoActive(e *totpEnv) {
@@ -1192,6 +1202,18 @@ func (e *totpEnv) mustBeginFor(id string) stepup.Attempt {
 	}
 
 	return a
+}
+
+func checkResetInvalid(e *totpEnv) {
+	e.active(totpPerson, totpFactor)
+
+	at := totpNow()
+	err := e.s.ResetTOTP(e.ctx(), "", e.entry(at, actionReset, totpFactor))
+	e.want("a reset of an empty person ID", err, stepup.ErrInvalid)
+
+	// The refusal commits its denial entry, and changes no factor.
+	e.wantCount(actionReset, 1)
+	e.factor()
 }
 
 func checkReset(e *totpEnv) {

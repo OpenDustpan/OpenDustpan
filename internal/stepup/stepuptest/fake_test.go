@@ -83,6 +83,9 @@ const (
 	// enrollOverwritesID replaces a stored factor that has the ID of the new
 	// factor.
 	enrollOverwritesID
+	// refusalWritesNoEntry appends no entry for an enroll, a confirm or a reset
+	// that it refuses.
+	refusalWritesNoEntry
 	// resetKeepsPending keeps the pending factor at a reset.
 	resetKeepsPending
 	// resetKeepsReservations keeps the reservations of a factor that a reset
@@ -150,17 +153,17 @@ func (s *fakeStore) List(_ context.Context, _ namespace.Name, _ audit.Page) (aud
 }
 
 func (s *fakeStore) EnrollTOTP(_ context.Context, f stepup.TOTP, e audit.Entry) error {
-	if !s.faults[enrollAcceptsAnything] &&
-		(!f.Pending || !strings.HasPrefix(f.ID, "tot-") || f.PersonID == "" || len(f.Sealed) == 0) {
-		return stepup.ErrInvalid
-	}
-
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if !s.faults[enrollAcceptsAnything] &&
+		(!f.Pending || !strings.HasPrefix(f.ID, "tot-") || f.PersonID == "" || len(f.Sealed) == 0) {
+		return s.refuse(e, stepup.ErrInvalid)
+	}
+
 	// A refused enroll changes nothing, so the check comes before the delete.
 	if _, used := s.factors[f.ID]; used && !s.faults[enrollOverwritesID] {
-		return stepup.ErrInvalid
+		return s.refuse(e, stepup.ErrInvalid)
 	}
 
 	for id, old := range s.factors {
@@ -182,11 +185,11 @@ func (s *fakeStore) ConfirmTOTP(_ context.Context, personID, id string, at time.
 
 	f := s.factors[id]
 	if f == nil || f.PersonID != personID || !f.Pending {
-		return stepup.ErrNotFound
+		return s.refuse(e, stepup.ErrNotFound)
 	}
 
 	if !s.faults[confirmIgnoresExpiry] && !at.Before(f.PendingUntil) {
-		return stepup.ErrExpired
+		return s.refuse(e, stepup.ErrExpired)
 	}
 
 	if !s.faults[confirmKeepsEarlier] {
@@ -358,6 +361,10 @@ func (s *fakeStore) ResetTOTP(_ context.Context, personID string, e audit.Entry)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if personID == "" {
+		return s.refuse(e, stepup.ErrInvalid)
+	}
+
 	for id, f := range s.factors {
 		if f.PersonID != personID || (f.Pending && s.faults[resetKeepsPending]) {
 			continue
@@ -369,6 +376,16 @@ func (s *fakeStore) ResetTOTP(_ context.Context, personID string, e audit.Entry)
 	s.log = append(s.log, e)
 
 	return nil
+}
+
+// refuse appends e, the entry of the denial, and returns refusal. The caller
+// holds the lock.
+func (s *fakeStore) refuse(e audit.Entry, refusal error) error {
+	if !s.faults[refusalWritesNoEntry] {
+		s.log = append(s.log, e)
+	}
+
+	return refusal
 }
 
 // countSignInFailure counts one failed sign-in check of f at the time at, and

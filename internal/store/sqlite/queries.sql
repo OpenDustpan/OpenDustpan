@@ -6415,6 +6415,12 @@ WHERE id = sqlc.arg('id') AND person_id = sqlc.arg('person_id') AND pending = 0;
 SELECT id, person_id, totp_id, count, at_ms, expires_at_ms, consumed_at_ms
 FROM mfa_totp_attempts WHERE id = ?;
 
+-- name: TOTPFactorIDInUse :one
+-- Counts the factors with the ID, other than a pending factor of the person.
+-- An enroll replaces that pending factor, so it does not use the ID.
+SELECT COUNT(*) FROM mfa_totp_factors
+WHERE id = sqlc.arg('id') AND NOT (person_id = sqlc.arg('person_id') AND pending = 1);
+
 -- name: TOTPFactorOfPerson :one
 SELECT id, person_id, sealed, pending, pending_until_ms, last_step, failures, locked_until_ms, disabled,
        sign_in_failures, sign_in_locked_until_ms

@@ -222,6 +222,31 @@ func TestTOTPCasesHaveTeeth(t *testing.T) {
 			enrollOverwritesID,
 		},
 		{
+			"an enroll that refuses with no entry",
+			"an enroll with an empty field or a factor that is not pending fails with ErrInvalid",
+			refusalWritesNoEntry,
+		},
+		{
+			"an enroll of a used ID that refuses with no entry",
+			"an enroll with a factor ID that is in use fails with ErrInvalid and changes nothing",
+			refusalWritesNoEntry,
+		},
+		{
+			"a confirm after the wait that refuses with no entry",
+			"a confirm after the pending expiry fails with ErrExpired",
+			refusalWritesNoEntry,
+		},
+		{
+			"a confirm with no pending factor that refuses with no entry",
+			"a confirm with no pending factor fails with ErrNotFound",
+			refusalWritesNoEntry,
+		},
+		{
+			"a reset that refuses with no entry",
+			"a reset with a person ID that is not valid fails with ErrInvalid and appends its denial entry",
+			refusalWritesNoEntry,
+		},
+		{
 			"a reset that keeps the pending factor",
 			"a reset deletes the active and the pending factor and appends one entry",
 			resetKeepsPending,

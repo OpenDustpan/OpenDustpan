@@ -1001,7 +1001,7 @@ func endedTOTPLocks(ctx context.Context, tx *sql.Tx) (backup.EndedTOTPLocks, err
 	}
 
 	const locks = `SELECT COUNT(*) FROM live.mfa_totp_factors l
-WHERE l.pending = 0 AND (l.locked_until_ms > ?1 OR l.sign_in_locked_until_ms > ?1)
+WHERE l.pending = 0 AND (l.disabled = 1 OR l.locked_until_ms > ?1 OR l.sign_in_locked_until_ms > ?1)
 AND NOT EXISTS (SELECT 1 FROM main.mfa_totp_factors m WHERE m.person_id = l.person_id)`
 
 	var ended backup.EndedTOTPLocks

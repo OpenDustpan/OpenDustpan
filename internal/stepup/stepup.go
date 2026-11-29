@@ -719,13 +719,17 @@ type TOTPStore interface {
 	// EnrollTOTP stores f as the pending factor of the person and appends
 	// e, in one transaction. It never changes the active factor. A pending
 	// factor that came before is replaced. It returns ErrInvalid for a
-	// factor that is not pending or has an empty field.
+	// factor that is not pending or has an empty field, and for a person that
+	// does not exist or a factor ID in use. For each refusal it still appends
+	// e, in a committed transaction, as the record of the denial, and changes
+	// nothing else.
 	EnrollTOTP(ctx context.Context, f TOTP, e audit.Entry) error
 	// ConfirmTOTP makes the pending factor id active at the time at:
 	// it deletes the earlier active factor and appends e, in one
 	// transaction. The store keeps no step-up credential yet, so it revokes
 	// none. It returns ErrNotFound for no pending factor with that id, and
-	// ErrExpired after its PendingUntil.
+	// ErrExpired after its PendingUntil. For each of these refusals it still
+	// appends e, in a committed transaction, as the record of the denial.
 	ConfirmTOTP(ctx context.Context, personID, id string, at time.Time, e audit.Entry) error
 	// TOTP returns the active factor of the person personID, or
 	// ErrNotFound.
@@ -802,7 +806,9 @@ type TOTPStore interface {
 	FailSignInStep(ctx context.Context, f SignInFailure, lockout, refusal audit.Entry) error
 	// ResetTOTP deletes the active and the pending factor and appends e, in
 	// one transaction. The store keeps no step-up credential yet, so it
-	// revokes none.
+	// revokes none. For a person ID that is not valid it returns ErrInvalid,
+	// and still appends e, in a committed transaction, as the record of the
+	// denial.
 	ResetTOTP(ctx context.Context, personID string, e audit.Entry) error
 }
 

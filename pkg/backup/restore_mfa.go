@@ -22,9 +22,9 @@ const (
 )
 
 // EndedTOTPLocks is what a swap ended: the live TOTP factors with a lock that
-// still holds (the step-up lock or the sign-in lock) whose person has no factor
-// in the restored data. The lock ends with the factor, and this is the only
-// case where a restore ends a lock.
+// still holds (the step-up lock, the sign-in lock or the disable) whose person
+// has no factor in the restored data. The lock ends with the factor, and this
+// is the only case where a restore ends a lock.
 type EndedTOTPLocks struct {
 	// Count is the count of the locked factors.
 	Count int64
