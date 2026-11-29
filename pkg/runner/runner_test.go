@@ -497,7 +497,7 @@ func (s *refusingServer) Do(ctx context.Context, req *session.Request) (*client.
 
 		if s.polls == 1 {
 			work, err := json.Marshal(protocol.Work{
-				Operation: "op-1", Token: 1, ExpiresAt: time.Now().Add(time.Hour),
+				Operation: "op-1", Token: 1, ExpiresAt: time.Unix(4_102_444_800, 0),
 				Lease: protocol.FromStd(runner.DefaultLease), Job: "job-c", Phase: 1,
 				Image: "", ServiceAccount: "", Sweep: "", Deadline: 0, Grace: 0,
 			})

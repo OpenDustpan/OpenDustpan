@@ -114,6 +114,7 @@ type gateNamespaces struct{ job.NamespaceReader }
 type gateRig struct {
 	recorder *job.DurableRecorder
 	claimer  *job.DurableClaimer
+	jobs     *gateJobs
 	gate     *recordingGate
 	store    *gateWrites
 	claim    job.PhaseClaim
@@ -162,7 +163,7 @@ func newGateRig(t *testing.T, tool string, kind job.PhaseKind, gateErr error) *g
 	claimer := job.NewClaimer(jobs, nil, gateNamespaces{NamespaceReader: nil}, jobtest.NoGates{},
 		job.WithApplyClaimGate(gate))
 
-	return &gateRig{recorder: recorder, claimer: claimer, gate: gate, store: store, claim: pc}
+	return &gateRig{recorder: recorder, claimer: claimer, jobs: jobs, gate: gate, store: store, claim: pc}
 }
 
 // write runs the write that op names.
@@ -246,5 +247,22 @@ func TestApplyPhaseDeniedWithoutAcceptedClaim(t *testing.T) {
 				t.Fatalf("store writes = %d, want a write: %v", writes, tt.wantWrite)
 			}
 		})
+	}
+}
+
+// TestClaimerWithoutApplyGateDeniesApplyFinish proves that a claimer built
+// without WithApplyClaimGate fails closed: the finish of an apply phase returns
+// ErrApplyClaimRequired. The job store panics on each write, so a write fails
+// the test.
+func TestClaimerWithoutApplyGateDeniesApplyFinish(t *testing.T) {
+	t.Parallel()
+
+	rig := newGateRig(t, "opentofu", job.PhaseApply, nil)
+
+	claimer := job.NewClaimer(rig.jobs, nil, gateNamespaces{NamespaceReader: nil}, jobtest.NoGates{})
+
+	err := claimer.Finish(t.Context(), rig.claim, job.Outcome{Succeeded: true, Message: ""})
+	if !errors.Is(err, job.ErrApplyClaimRequired) {
+		t.Fatalf("Finish = %v, want %v", err, job.ErrApplyClaimRequired)
 	}
 }

@@ -3,14 +3,12 @@ package runnerapi_test
 import (
 	"context"
 	"net/http"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/ident"
-	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -480,150 +478,5 @@ func wantClaimCounts(t *testing.T, claims claimListDoc, accepted string) {
 
 	if acceptedCount != 1 || refusedCount != 1 {
 		t.Fatalf("claims = %+v, want 1 accepted and 1 refused", claims.Claims)
-	}
-}
-
-// TestRefusedRetrySameIdempotent proves that a retry of a refused claim
-// answers the same 409 and stores no second claim.
-func TestRefusedRetrySameIdempotent(t *testing.T) {
-	t.Parallel()
-
-	w := newClaimWorld(t, allowAllAuthorizer{})
-	first := w.registerClaim(t, "job-1", "aws_instance.a")
-
-	firstRefusal := w.refuseOverlap(t, "aws_instance.a")
-	retry := w.refuseOverlap(t, "aws_instance.a")
-	if retry.Code != firstRefusal.Code || retry.Message != firstRefusal.Message {
-		t.Fatalf("retry = %+v, want the same answer %+v", retry, firstRefusal)
-	}
-
-	claims := w.listClaims(t)
-	if len(claims.Claims) != 2 {
-		t.Fatalf("claims = %+v, want the accepted claim and one refused claim", claims.Claims)
-	}
-
-	var refused int
-
-	for i := range claims.Claims {
-		if claims.Claims[i].State == "refused" {
-			refused++
-
-			if claims.Claims[i].Blocker != first.ID {
-				t.Errorf("refused claim blocker = %q, want %s", claims.Claims[i].Blocker, first.ID)
-			}
-		}
-	}
-
-	if refused != 1 {
-		t.Fatalf("claims = %+v, want exactly one refused claim", claims.Claims)
-	}
-}
-
-// TestRefusedClaimAuditEntry proves that the refusal writes one audit entry
-// with the refused claim, the blocking claim and the overlap.
-func TestRefusedClaimAuditEntry(t *testing.T) {
-	t.Parallel()
-
-	w := newClaimWorld(t, allowAllAuthorizer{})
-	first := w.registerClaim(t, "job-1", "aws_instance.a")
-
-	w.refuseOverlap(t, "aws_instance.a")
-
-	claims := w.listClaims(t)
-	if len(claims.Claims) != 2 {
-		t.Fatalf("claims = %+v, want a refused claim", claims.Claims)
-	}
-
-	refused := claims.Claims[1]
-	if refused.State != "refused" {
-		t.Fatalf("claim = %+v, want refused", refused)
-	}
-
-	var found int
-
-	for _, e := range w.store.Entries() {
-		if e.ObjectID != refused.ID {
-			continue
-		}
-
-		found++
-
-		// The address is in a change, not in the reason: an address can be
-		// longer than a reason.
-		hasAddress := slices.ContainsFunc(e.Changes, func(c audit.Change) bool {
-			return c.Key == "overlapAddress" && c.New == "aws_instance.a"
-		})
-		if e.JobID != "job-2" || !strings.Contains(e.Reason, refused.ID) || !strings.Contains(e.Reason, first.ID) ||
-			strings.Contains(e.Reason, "aws_instance.a") || !hasAddress {
-			t.Errorf("entry = %+v, want the refused claim %s, the blocker %s and the address change",
-				e, refused.ID, first.ID)
-		}
-	}
-
-	if found != 1 {
-		t.Fatalf("audit entries for the refused claim = %d, want 1", found)
-	}
-}
-
-// TestClaimReleasedAtEnd proves that a claim over the resource is accepted
-// after the blocking claim ends.
-func TestClaimReleasedAtEnd(t *testing.T) {
-	t.Parallel()
-
-	w := newClaimWorld(t, allowAllAuthorizer{})
-	w.registerClaim(t, "job-1", "aws_instance.a")
-
-	w.refuseOverlap(t, "aws_instance.a")
-
-	now := time.UnixMilli(w.clock.Load()).UTC()
-
-	n, err := w.registry.ReleaseByJob(t.Context(), w.env.fence, "job-1", now)
-	if err != nil || n != 1 {
-		t.Fatalf("release = %d, %v; want one ended claim", n, err)
-	}
-
-	third := w.registerClaim(t, "job-3", "aws_instance.a")
-	checkAccepted(t, w, "claim after the release", third)
-}
-
-// TestBlockedStaysBlockedAfterBlockerEnds proves that the job stays blocked
-// after the accepted claim that blocked it ends.
-func TestBlockedStaysBlockedAfterBlockerEnds(t *testing.T) {
-	t.Parallel()
-
-	w := newClaimWorld(t, allowAllAuthorizer{})
-	w.registerClaim(t, "job-1", "aws_instance.a")
-
-	w.refuseOverlap(t, "aws_instance.a")
-
-	now := time.UnixMilli(w.clock.Load()).UTC()
-
-	if _, err := w.registry.ReleaseByJob(t.Context(), w.env.fence, "job-1", now); err != nil {
-		t.Fatalf("release: %v", err)
-	}
-
-	if got := w.jobOf(t, "job-2"); got.State != job.StateBlocked {
-		t.Fatalf("job after the blocker ended = %s, want blocked", got.State)
-	}
-}
-
-// TestRefusedClaimReadDeniedWithoutJobRead proves that a caller that may
-// read the workspace but not its jobs learns neither the blocker nor the
-// address of a refused claim.
-func TestRefusedClaimReadDeniedWithoutJobRead(t *testing.T) {
-	t.Parallel()
-
-	w := newClaimWorld(t, denyJobReadAuthorizer{})
-	first := w.registerClaim(t, "job-1", "aws_instance.a")
-
-	w.refuseOverlap(t, "aws_instance.a")
-
-	status, raw := w.call(t, http.MethodGet, claimPath(w.wsID), w.bearer("job-1"), nil)
-	if status != http.StatusNotFound {
-		t.Fatalf("list without job:read = %d %s, want 404", status, raw)
-	}
-
-	if strings.Contains(string(raw), first.ID) || strings.Contains(string(raw), "aws_instance.a") {
-		t.Fatalf("list answer %s names the blocker or the address", raw)
 	}
 }

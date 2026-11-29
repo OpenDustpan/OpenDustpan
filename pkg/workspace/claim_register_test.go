@@ -9,6 +9,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/token"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
@@ -801,6 +802,82 @@ func TestClaimRefusedNotInAcceptedSet(t *testing.T) {
 
 	if err := r.ApplyClaim(t.Context(), f.ws, "job-3"); err != nil {
 		t.Fatalf("apply claim of the later job = %v, want nil", err)
+	}
+}
+
+// wantRefusalEntry fails the test unless entry is the audit entry of the
+// refusal of the claim refused: the server is the actor, the entry names the
+// job, the blocking claim and the overlapping address.
+func wantRefusalEntry(t *testing.T, entry *audit.Entry, refused *workspace.Claim, blocker string) {
+	t.Helper()
+
+	if entry.Subject != history.ServerSubject || entry.PrincipalKind != audit.PrincipalKindService {
+		t.Fatalf("actor = %q (%q), want the server", entry.Subject, entry.PrincipalKind)
+	}
+
+	if entry.JobID != "job-2" || entry.ObjectID != refused.ID {
+		t.Fatalf("entry job = %q, object = %q, want job-2 and %q", entry.JobID, entry.ObjectID, refused.ID)
+	}
+
+	changes := map[string]string{}
+
+	for _, c := range entry.Changes {
+		changes[c.Key] = c.New
+	}
+
+	if changes["blockerId"] != blocker || changes["overlapAddress"] != "aws_instance.a" ||
+		changes["state"] != string(workspace.ClaimRefused) {
+		t.Fatalf("entry changes = %v, want blocker %s at aws_instance.a, state refused", changes, blocker)
+	}
+}
+
+// TestClaimRefusedAudit proves that a refusal writes one audit entry with the
+// refused claim, the blocking claim, the job, the overlapping address and the
+// server as the actor, and that a retry of the same job writes no second entry.
+func TestClaimRefusedAudit(t *testing.T) {
+	t.Parallel()
+
+	f := newClaimFixture()
+	r := f.registry()
+
+	first := f.register(t, r, "job-1", "aws_instance.a")
+	refused := f.refuse(t, r, "job-2", "aws_instance.a", "aws_instance.b").Refused
+
+	refusals := func() []audit.Entry {
+		var out []audit.Entry
+
+		for _, e := range f.store.Entries() {
+			if e.ObjectID == refused.ID {
+				out = append(out, e)
+			}
+		}
+
+		return out
+	}
+
+	got := refusals()
+	if len(got) != 1 {
+		t.Fatalf("audit holds %d entries of the refused claim, want 1", len(got))
+	}
+
+	wantRefusalEntry(t, &got[0], &refused, first.ID)
+
+	retry := f.refuse(t, r, "job-2", "aws_instance.a", "aws_instance.b")
+	if retry.Refused.ID != refused.ID {
+		t.Fatalf("retry claim ID = %q, want %q", retry.Refused.ID, refused.ID)
+	}
+
+	if after := refusals(); len(after) != 1 {
+		t.Fatalf("audit holds %d entries of the refused claim after the retry, want 1", len(after))
+	}
+
+	other := f.refuse(t, r, "job-3", "aws_instance.a")
+	if other.Refused.ID == refused.ID {
+		t.Fatalf("refusal of job-3 reuses claim ID %q", other.Refused.ID)
+	}
+
+	if total := len(f.store.Entries()); total != 3 {
+		t.Fatalf("audit holds %d entries, want 3: one accept and one refusal for each of two jobs", total)
 	}
 }
 
