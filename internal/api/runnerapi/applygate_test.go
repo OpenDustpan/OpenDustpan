@@ -218,7 +218,7 @@ func livePhaseClaim(jobID job.ID) job.PhaseClaim {
 	pc.Job = jobID
 	pc.Claim = durable.Claim{
 		Operation: durable.ID("op-" + string(jobID)), Owner: "builder-1", Token: 3,
-		ExpiresAt: time.Now().Add(time.Hour),
+		ExpiresAt: time.Date(2100, time.January, 1, 0, 0, 0, 0, time.UTC),
 	}
 
 	return pc
@@ -236,7 +236,7 @@ func TestApplyClaimGateDeniesLostLease(t *testing.T) {
 
 	live := livePhaseClaim("job-1")
 	expired := live
-	expired.Claim.ExpiresAt = time.Now().Add(-time.Second)
+	expired.Claim.ExpiresAt = time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC)
 
 	taken := liveOps(live)
 	taken.op.Claim.Token = live.Claim.Token + 1
@@ -246,7 +246,7 @@ func TestApplyClaimGateDeniesLostLease(t *testing.T) {
 	ended.op.Claim = durable.Claim{Operation: "", Owner: "", Token: 0, ExpiresAt: time.Time{}}
 
 	expiredInStore := liveOps(live)
-	expiredInStore.op.Claim.ExpiresAt = time.Now().Add(-time.Second)
+	expiredInStore.op.Claim.ExpiresAt = time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC)
 
 	var noOp durable.Operation
 
