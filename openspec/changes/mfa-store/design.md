@@ -12,7 +12,8 @@ The storage half of built-in MFA: the adapters of the pending sign-in, the recov
 5. **The TOTP cases run in their own runner.** `stepuptest.Run` needs one store with each step-up port. The NEW runner `stepuptest.RunTOTP` runs the TOTPStore cases and the `AcceptSignInStep` cases against a harness of the TOTP store, `audit.Store` and `principal.RecordStore`. `stepuptest.Run` stays unwired until the adapters of `KeyStore`, `ChallengeStore` and `ResetStore` exist. Each case creates its persons first.
 6. **One value for the completion.** `CompletePending` has six parameters and the linter allows 5, with no linter suppression comment and no change of the lint configuration. The value `mfa.Completion` holds the session, the digest of its secret and the audit entry with unexported fields, and `mfa.NewCompletion` is the only way to build it, so a zero session ID, a zero digest or an entry with no action never reaches an adapter. The adapter still checks its input (the layers below).
 
-Non-goal: the same rule for the refusals of `mfa.RecoveryCodeStore` (`ReplaceRecoveryCodes`, `UseRecoveryCode`) and `mfa.PendingStore` (`CreatePending`, `CompletePending`) is not in this change. Issue #4374 tracks it.
+Non-goal: the denial entry for the other refusals of `mfa.RecoveryCodeStore` and `mfa.PendingStore` (`CompletePending` included) is not in this change. Issue #4374 tracks it. The person-only refusal of decision 7 is in this change.
+7. **Only a person holds a second factor.** Each write that takes a principal ID refuses a principal that is not a person, in the transaction that locks the principal row, as the passkey store does. The foreign key `person_id` to `principals (id)` takes any kind, so the adapter is the place of the check. The service layer of the person-only rule belongs to the change `mfa`: no service of these ports exists on main (task 3.11).
 
 ## Structure
 
