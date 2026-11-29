@@ -72,6 +72,60 @@ func TestAcceptStepChecksTheRefusalEntryBeforeAnyWrite(t *testing.T) {
 	}
 }
 
+// TestAcceptStepRefusesAReservationOfAFactorThatIsNotActive stores a
+// reservation whose factor is the pending factor tot-2 of the person, and not
+// the active factor tot-1. The value that AcceptStep gets agrees with that
+// row, so only the check of the active factor in the adapter can refuse it.
+// The call must fail with stepup.ErrNotFound, and the reservation must stay
+// not consumed. The test fails when that check is removed, because the call
+// then consumes the reservation and returns stepup.ErrUsed.
+func TestAcceptStepRefusesAReservationOfAFactorThatIsNotActive(t *testing.T) {
+	t.Parallel()
+
+	s, err := Open(t.Context(), membershipURL(t))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+
+	t.Cleanup(s.Close)
+
+	a := seedTOTPReservation(t, s)
+
+	pending := stepup.TOTP{
+		ID: "tot-2", PersonID: "prn-1", Sealed: []byte("sealed"), Pending: true,
+		PendingUntil: a.At.Add(time.Hour), LastStep: 0, Failures: 0, LockedUntil: time.Time{}, Disabled: false,
+		SignInFailures: 0, SignInLockedUntil: time.Time{},
+	}
+
+	err = s.EnrollTOTP(t.Context(), pending, totpQueryEntry("person:enroll-totp", "totp:tot-2"))
+	if err != nil {
+		t.Fatalf("enroll the pending factor: %v", err)
+	}
+
+	execTOTPQuery(t, s, "UPDATE mfa_totp_attempts SET totp_id = 'tot-2' WHERE id = $1", a.ID)
+
+	forged := a
+	forged.TOTPID = "tot-2"
+
+	err = s.AcceptStep(t.Context(), forged, 5, a.At, totpQueryEntry("person:totp-step-refusal", "totp:tot-2"))
+	if !errors.Is(err, stepup.ErrNotFound) {
+		t.Fatalf("AcceptStep with a reservation of a pending factor: err = %v, want ErrNotFound", err)
+	}
+
+	var stored, consumed int64
+
+	err = s.pool.QueryRow(t.Context(),
+		"SELECT COUNT(*), COUNT(consumed_at_ms) FROM mfa_totp_attempts WHERE id = $1 AND totp_id = 'tot-2'", a.ID).
+		Scan(&stored, &consumed)
+	if err != nil {
+		t.Fatalf("read the reservation: %v", err)
+	}
+
+	if stored != 1 || consumed != 0 {
+		t.Fatalf("reservation rows after the refused call = %d, consumed = %d; want 1 and 0", stored, consumed)
+	}
+}
+
 // TestAcceptTOTPStepQueryKeepsTheDisable sends a stale reservation of a
 // disabled factor straight to the query of the accept, as if the check of the
 // reservation in the adapter had failed. The query alone must keep the

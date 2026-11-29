@@ -591,6 +591,9 @@ func checkReservation(ctx context.Context, q *db.Queries, a stepup.Attempt, at t
 		return fmt.Errorf("select the reservation: %w", err)
 	}
 
+	// Defense in depth: the service passes the value that BeginTOTPAttempt
+	// returned; this check stays so that a forged count or time never
+	// consumes a stored reservation, without help from the service.
 	if !sameReservation(row, a) {
 		return stepup.ErrNotFound
 	}
@@ -600,6 +603,9 @@ func checkReservation(ctx context.Context, q *db.Queries, a stepup.Attempt, at t
 		return err
 	}
 
+	// Defense in depth: a replace or a reset deletes the reservations of the
+	// earlier factor; this check stays so that a stored reservation of a
+	// factor that is not active is refused even when that delete is missed.
 	if f.ID != a.TOTPID {
 		return stepup.ErrNotFound
 	}

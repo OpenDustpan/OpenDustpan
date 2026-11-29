@@ -106,6 +106,12 @@ const (
 	// signInFailAcceptsBadID does not refuse a person ID or a factor ID that is
 	// not valid at a failed sign-in check.
 	signInFailAcceptsBadID
+	// acceptTakesOtherScope accepts a step with a refusal entry of another
+	// scope and consumes the reservation.
+	acceptTakesOtherScope
+	// resetAcceptsBadID does not refuse a person ID that is not valid at a
+	// reset.
+	resetAcceptsBadID
 )
 
 // maxFakeIDLength is the longest ID that the fake store accepts.
@@ -291,7 +297,7 @@ func (s *fakeStore) BeginTOTPAttempt(
 func (s *fakeStore) AcceptStep(
 	ctx context.Context, a stepup.Attempt, step int64, at time.Time, refusal audit.Entry,
 ) error {
-	if refusal.Namespace != audit.ServerScope {
+	if refusal.Namespace != audit.ServerScope && !s.faults[acceptTakesOtherScope] {
 		return audit.ErrInvalidEntry
 	}
 
@@ -365,7 +371,7 @@ func (s *fakeStore) ResetTOTP(_ context.Context, personID string, e audit.Entry)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if personID == "" {
+	if !validPersonID(personID) && !s.faults[resetAcceptsBadID] {
 		return s.refuse(e, stepup.ErrInvalid)
 	}
 

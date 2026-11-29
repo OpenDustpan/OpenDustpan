@@ -87,28 +87,32 @@ const (
 		"appends one refusal entry"
 	nameSignInFailBadID = "FailSignInStep: a person ID or a factor ID that is not valid fails with ErrInvalid and " +
 		"appends one refusal entry"
+	nameAcceptOtherScope = "AcceptStep: a refusal entry of another scope fails with ErrInvalidEntry, does not consume " +
+		"the reservation and appends no entry"
+	nameResetBadID = "ResetTOTP: a person ID that is not valid fails with ErrInvalid and appends one entry"
 )
 
 const (
-	totpBadPerson = "prn bad"
-	totpBadFactor = "x-1"
-	totpMissing   = "prn-totp-none"
-	totpPerson    = "prn-totp-1"
-	totpOther     = "prn-totp-2"
-	totpFactor    = "tot-1"
-	totpNext      = "tot-2"
-	totpThird     = "tot-3"
-	totpRacers    = 30
-	totpFew       = 3
-	totpPair      = 2
-	totpLongAfter = 24 * time.Hour
-	totpYear      = 2026
-	totpDay       = 25
-	totpHour      = 12
-	totpFirst     = int64(5)
-	totpSecond    = int64(6)
-	totpThirdStep = int64(7)
-	totpEarlier   = int64(4)
+	totpOtherScope = "other-scope"
+	totpBadPerson  = "prn bad"
+	totpBadFactor  = "x-1"
+	totpMissing    = "prn-totp-none"
+	totpPerson     = "prn-totp-1"
+	totpOther      = "prn-totp-2"
+	totpFactor     = "tot-1"
+	totpNext       = "tot-2"
+	totpThird      = "tot-3"
+	totpRacers     = 30
+	totpFew        = 3
+	totpPair       = 2
+	totpLongAfter  = 24 * time.Hour
+	totpYear       = 2026
+	totpDay        = 25
+	totpHour       = 12
+	totpFirst      = int64(5)
+	totpSecond     = int64(6)
+	totpThirdStep  = int64(7)
+	totpEarlier    = int64(4)
 )
 
 // failer reports a failure of a case and ends the case: it never returns.
@@ -237,6 +241,8 @@ func totpAttemptCases() []totpCase {
 		{name: nameBeginBadID, check: checkBeginBadID},
 		{name: nameSignInBadID, check: checkSignInBadID},
 		{name: nameSignInFailBadID, check: checkSignInFailBadID},
+		{name: nameAcceptOtherScope, check: checkAcceptOtherScope},
+		{name: nameResetBadID, check: checkResetBadID},
 	}
 }
 
@@ -1103,7 +1109,7 @@ func checkAttemptOtherScopeLockout(e *totpEnv) {
 
 	at := totpNow()
 	other := e.entry(at, actionLockout, totpFactor)
-	other.Namespace = "other-scope"
+	other.Namespace = totpOtherScope
 
 	_, err := e.s.BeginTOTPAttempt(e.ctx(), totpPerson, at, e.entry(at, actionAttempt, totpFactor), other)
 	e.want("an attempt with a lockout entry of another scope", err, audit.ErrInvalidEntry)
@@ -1415,6 +1421,37 @@ func checkBeginBadID(e *totpEnv) {
 	e.wantCount(actionLockout, 0)
 }
 
+// checkAcceptOtherScope sends a refusal entry of another scope. The call fails
+// with ErrInvalidEntry, the reservation stays and no entry is written.
+func checkAcceptOtherScope(e *totpEnv) {
+	e.active(totpPerson, totpFactor)
+
+	a := e.mustBegin(totpNow())
+	other := e.entry(a.At, actionStepRefusal, a.TOTPID)
+	other.Namespace = totpOtherScope
+
+	err := e.s.AcceptStep(e.ctx(), a, totpFirst, a.At, other)
+	e.want("an accept with a refusal entry of another scope", err, audit.ErrInvalidEntry)
+	e.wantCount(actionStepRefusal, 0)
+	e.wantFactor("the factor after the refused accept", 0, 1, false)
+
+	// The reservation is not consumed: the same attempt still passes.
+	e.wantNoErr("an accept of the same reservation", e.accept(a, totpFirst))
+	e.wantFactor("the factor after the accept", totpFirst, 0, false)
+	e.wantCount(actionStepRefusal, 0)
+}
+
+// checkResetBadID sends a person ID that is not an identifier. The refusal
+// commits one entry and changes no factor.
+func checkResetBadID(e *totpEnv) {
+	e.active(totpPerson, totpFactor)
+
+	err := e.s.ResetTOTP(e.ctx(), totpBadPerson, e.entry(totpNow(), actionReset, totpFactor))
+	e.want("a reset with a person ID that is not valid", err, stepup.ErrInvalid)
+	e.wantCount(actionReset, 1)
+	e.factor()
+}
+
 // checkSignInBadID sends a person ID or a factor ID that is not valid. Each
 // refusal commits one entry and changes nothing.
 func checkSignInBadID(e *totpEnv) {
@@ -1664,7 +1701,7 @@ func checkSignInEntries(e *totpEnv) {
 
 	at := totpNow()
 	other := e.entry(at, actionSignInLockout, totpFactor)
-	other.Namespace = "other-scope"
+	other.Namespace = totpOtherScope
 
 	refusal := e.entry(at, actionSignInRefusal, totpFactor)
 

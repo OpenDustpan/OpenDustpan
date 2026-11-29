@@ -290,6 +290,17 @@ func TestTOTPCasesHaveTeeth(t *testing.T) {
 				"refusal entry",
 			signInFailAcceptsBadID,
 		},
+		{
+			"an accept that takes a refusal entry of another scope",
+			"AcceptStep: a refusal entry of another scope fails with ErrInvalidEntry, does not consume the " +
+				"reservation and appends no entry",
+			acceptTakesOtherScope,
+		},
+		{
+			"a reset with a person ID that is not valid",
+			"ResetTOTP: a person ID that is not valid fails with ErrInvalid and appends one entry",
+			resetAcceptsBadID,
+		},
 	}
 
 	for _, b := range broken {
