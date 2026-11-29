@@ -123,7 +123,7 @@ flowchart LR
 | Client to server | R | A refused or accepted guarded change leaves no record of who did it. | encode or contain | The audit writer removes CR and LF from each text field. | Send a reason with line breaks. The entry holds one line. |
 | Client to server | R | A refused or accepted guarded change leaves no record of who did it. | limit | The audit entry is written in the same transaction as the change, with a size limit on its fields. | Send a very long reason. The entry is cut or refused and the change is consistent. |
 | Client to server | R | A refused or accepted guarded change leaves no record of who did it. | authorize at point of use | Only the guard path writes the refusal entry, with the action of the route. | Read the entry of a refusal. It names the action and the object. |
-| Client to server | R | A refused or accepted guarded change leaves no record of who did it. | fail closed | Each refusal, disable and skipped sweep account writes an audit entry in the same transaction, and a failed write fails the change. | Fail the audit write. The change is not stored. |
+| Client to server | R | A refused or accepted guarded change leaves no record of who did it. | fail closed | Each disable and each skipped sweep account writes an audit entry in the same transaction, and a failed write fails the change. The entry of a refusal is a separate write after the transaction rolls back, and a failed write of it still leaves the change refused. | Fail the audit write. The change is not stored. |
 
 ## Failure modes
 
