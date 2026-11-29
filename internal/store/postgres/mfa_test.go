@@ -40,6 +40,39 @@ func openMFA(t *testing.T, base string) *mfaStore {
 	return &mfaStore{Store: openURL(t, schemaURL), url: schemaURL}
 }
 
+// FailAuditAppends implements backuptest.MFARestoreStore: a trigger aborts
+// each later insert of an audit entry with the action, inside the transaction
+// of the insert.
+func (s *mfaStore) FailAuditAppends(t *testing.T, action string) {
+	t.Helper()
+
+	// The action goes into the text of the trigger, so it must be plain.
+	if !plainAction(action) {
+		t.Fatalf("the action %q of the audit fault is not plain", action)
+	}
+
+	execRawSQL(t, s.url, `CREATE FUNCTION fail_case_audit_appends() RETURNS trigger LANGUAGE plpgsql AS
+		$$ BEGIN RAISE EXCEPTION 'injected audit fault'; END $$`)
+	execRawSQL(t, s.url, `CREATE TRIGGER fail_case_audit_appends BEFORE INSERT ON audit_entries
+		FOR EACH ROW WHEN (NEW.action = '`+action+`') EXECUTE FUNCTION fail_case_audit_appends()`)
+}
+
+// plainAction reports whether action has only lowercase letters, digits, ':'
+// and '-'.
+func plainAction(action string) bool {
+	if action == "" {
+		return false
+	}
+
+	for _, r := range action {
+		if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != ':' && r != '-' {
+			return false
+		}
+	}
+
+	return true
+}
+
 // mfaBase returns the URL of the test database, or skips the test.
 func mfaBase(t *testing.T) string {
 	t.Helper()
@@ -315,13 +348,20 @@ func TestMFAAdapterRefusesHostileInput(t *testing.T) {
 		"a preset sign-in lock":   func(f *stepup.TOTP) { f.SignInLockedUntil = now.Add(time.Hour) },
 	}
 
+	// Each refusal commits exactly one entry as the record of the denial.
 	for name, change := range hostile {
 		f := good
 		change(&f)
 
-		err := s.EnrollTOTP(t.Context(), f, mfaEntry("person:enroll-totp", "totp:tot-1"))
+		entries := s.entriesOf(t, enrollAction)
+
+		err := s.EnrollTOTP(t.Context(), f, mfaEntry(enrollAction, "totp:tot-1"))
 		if !errors.Is(err, stepup.ErrInvalid) {
 			t.Errorf("an enroll with %s: err = %v, want ErrInvalid", name, err)
+		}
+
+		if got := s.entriesOf(t, enrollAction) - entries; got != 1 {
+			t.Errorf("an enroll with %s: new entries of %s = %d, want 1", name, enrollAction, got)
 		}
 	}
 

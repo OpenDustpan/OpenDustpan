@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -35,6 +36,15 @@ type MFARestoreStore interface {
 	backup.AccessKeepingApplier
 }
 
+// AuditFaulter is the fault that the cases of the denial entries of
+// RunMFARestore need. Each store of RunMFARestore must implement it, or those
+// cases fail.
+type AuditFaulter interface {
+	// FailAuditAppends makes each later append of an audit entry with the
+	// action fail inside its transaction, so that the transaction rolls back.
+	FailAuditAppends(t *testing.T, action string)
+}
+
 // MFARestoreFactory returns a fresh, empty store for one subtest of
 // RunMFARestore.
 type MFARestoreFactory func(t *testing.T) MFARestoreStore
@@ -56,7 +66,11 @@ type MFARestoreFactory func(t *testing.T) MFARestoreStore
 //     a factor that the restored data holds keeps its lock and no entry;
 //   - a restore that keeps access keeps the live recovery codes, so a used
 //     code stays refused and the other codes stay valid, and writes no entry
-//     of removed codes.
+//     of removed codes;
+//   - the refusals of ConfirmTOTP, EnrollTOTP and ResetTOTP write their denial
+//     entry in the transaction of the call: each refusal commits exactly one
+//     entry and changes no factor, and a rollback of the transaction leaves
+//     neither the entry nor the change of the call.
 func RunMFARestore(t *testing.T, newStore MFARestoreFactory) {
 	t.Helper()
 
@@ -134,6 +148,18 @@ func mfaRestoreCases() []mfaRestoreCase {
 		{
 			name: "a restore that replaces access keeps the disable of a factor that the restored data holds",
 			test: testRestoreKeepsDisableOfFactorInBackup,
+		},
+		{
+			name: "a refused ConfirmTOTP writes its denial entry in its transaction, and a rollback removes both",
+			test: testConfirmRefusalEntryInTransaction,
+		},
+		{
+			name: "a refused EnrollTOTP writes its denial entry in its transaction, and a rollback removes both",
+			test: testEnrollRefusalEntryInTransaction,
+		},
+		{
+			name: "a refused ResetTOTP writes its denial entry in its transaction, and a rollback removes both",
+			test: testResetRefusalEntryInTransaction,
 		},
 	}
 }
@@ -263,8 +289,18 @@ func (c *mfaCase) factor() {
 func (c *mfaCase) enroll() {
 	c.t.Helper()
 
-	f := stepup.TOTP{
-		ID:           c.factorID,
+	f := c.pendingFactor(c.factorID)
+
+	if err := c.s.EnrollTOTP(c.t.Context(), f, mfaEntry(c.now, "person:enroll-totp", "totp:"+c.factorID)); err != nil {
+		c.t.Fatalf("enroll the factor: %v", err)
+	}
+}
+
+// pendingFactor returns a new pending factor id of the person, whose wait
+// ends one hour after the time of the case.
+func (c *mfaCase) pendingFactor(id string) stepup.TOTP {
+	return stepup.TOTP{
+		ID:           id,
 		PersonID:     mfaPerson,
 		Sealed:       []byte("sealed-mfa-restore"),
 		Pending:      true,
@@ -276,10 +312,6 @@ func (c *mfaCase) enroll() {
 
 		SignInFailures:    0,
 		SignInLockedUntil: time.Time{},
-	}
-
-	if err := c.s.EnrollTOTP(c.t.Context(), f, mfaEntry(c.now, "person:enroll-totp", "totp:"+c.factorID)); err != nil {
-		c.t.Fatalf("enroll the factor: %v", err)
 	}
 }
 
@@ -920,4 +952,232 @@ func testRestoreKeepsLockOfLaterFactor(t *testing.T, s MFARestoreStore) {
 		t.Fatalf("entries of the ended locks = %+v, want none for a person whose restored data holds a factor",
 			entries)
 	}
+}
+
+const (
+	// mfaAbsentPerson is a person ID that no person has.
+	mfaAbsentPerson = "prn-mfa-absent"
+	// mfaAfterWait is a time after the end of the wait of a pending factor,
+	// from the time of the case.
+	mfaAfterWait = 2 * time.Hour
+)
+
+// mfaCall is one call of a case of the denial entries, with the entry e of
+// the call. want is the error of the call, or nil for a call that passes.
+type mfaCall struct {
+	call func(e audit.Entry) error
+	want error
+	name string
+}
+
+// wantDenialEntries sends each refused call with an entry of the action. Each
+// call must return its error and commit exactly one entry of the action.
+func (c *mfaCase) wantDenialEntries(action string, calls []mfaCall) {
+	c.t.Helper()
+
+	for _, mc := range calls {
+		before := len(c.entriesOf(action))
+
+		if err := mc.call(mfaEntry(c.now, action, "totp:"+c.factorID)); !errors.Is(err, mc.want) {
+			c.t.Fatalf("%s: err = %v, want %v", mc.name, err, mc.want)
+		}
+
+		if got := len(c.entriesOf(action)); got != before+1 {
+			c.t.Fatalf("%s: entries of %s = %d, want %d", mc.name, action, got, before+1)
+		}
+	}
+}
+
+// wantRolledBack makes each append of an entry of the action fail inside its
+// transaction, and sends each refused call and then the call pass again. Each
+// call must fail and leave no entry of the action. The caller checks that the
+// change of pass is gone too.
+func (c *mfaCase) wantRolledBack(action string, refusals []mfaCall, pass mfaCall) {
+	c.t.Helper()
+
+	faulter, ok := c.s.(AuditFaulter)
+	if !ok {
+		c.t.Fatalf("the store %T has no audit fault: implement backuptest.AuditFaulter", c.s)
+	}
+
+	faulter.FailAuditAppends(c.t, action)
+
+	for _, mc := range refusals {
+		c.wantFailedAppend(action, mc)
+	}
+
+	c.wantFailedAppend(action, pass)
+}
+
+// wantFailedAppend sends the call mc while the append of its entry fails. The
+// call must fail and leave no entry of the action.
+func (c *mfaCase) wantFailedAppend(action string, mc mfaCall) {
+	c.t.Helper()
+
+	before := len(c.entriesOf(action))
+
+	if err := mc.call(mfaEntry(c.now, action, "totp:"+c.factorID)); err == nil {
+		c.t.Fatalf("%s with a failed append of its entry: err = nil, want an error", mc.name)
+	}
+
+	if got := len(c.entriesOf(action)); got != before {
+		c.t.Fatalf("%s with a failed append of its entry: entries of %s = %d, want %d", mc.name, action, got, before)
+	}
+}
+
+// activeFactor returns the active factor of the person.
+func (c *mfaCase) activeFactor() stepup.TOTP {
+	c.t.Helper()
+
+	f, err := c.s.TOTP(c.t.Context(), mfaPerson)
+	if err != nil {
+		c.t.Fatalf("read the active factor: %v", err)
+	}
+
+	return f
+}
+
+// wantActive fails the case unless the active factor of the person is want.
+func (c *mfaCase) wantActive(want stepup.TOTP) {
+	c.t.Helper()
+
+	if got := c.activeFactor(); !reflect.DeepEqual(got, want) {
+		c.t.Fatalf("the active factor = %+v, want %+v", got, want)
+	}
+}
+
+// wantNoActiveFactor fails the case unless the person has no active factor.
+func (c *mfaCase) wantNoActiveFactor() {
+	c.t.Helper()
+
+	if f, err := c.s.TOTP(c.t.Context(), mfaPerson); !errors.Is(err, stepup.ErrNotFound) {
+		c.t.Fatalf("the active factor = %+v, err = %v; want ErrNotFound", f, err)
+	}
+}
+
+func testConfirmRefusalEntryInTransaction(t *testing.T, s MFARestoreStore) {
+	t.Helper()
+
+	c := newMFACase(t, s)
+	c.person()
+	c.enroll()
+
+	const action = "person:confirm-totp-case"
+
+	refusals := []mfaCall{
+		{
+			name: "a confirm of a factor that does not exist", want: stepup.ErrNotFound,
+			call: func(e audit.Entry) error {
+				return c.s.ConfirmTOTP(t.Context(), mfaPerson, "tot-mfa-none", c.now, e)
+			},
+		},
+		{
+			name: "a confirm after the end of the wait", want: stepup.ErrExpired,
+			call: func(e audit.Entry) error {
+				return c.s.ConfirmTOTP(t.Context(), mfaPerson, c.factorID, c.now.Add(mfaAfterWait), e)
+			},
+		},
+	}
+
+	c.wantDenialEntries(action, refusals)
+	c.wantNoActiveFactor()
+
+	pass := mfaCall{
+		name: "a confirm that passes", want: nil,
+		call: func(e audit.Entry) error { return c.s.ConfirmTOTP(t.Context(), mfaPerson, c.factorID, c.now, e) },
+	}
+
+	c.wantRolledBack(action, refusals, pass)
+
+	// The rollback removed the change of the confirm with its entry: the factor
+	// stays pending, and a later confirm makes it active.
+	c.wantNoActiveFactor()
+	c.confirm()
+}
+
+func testEnrollRefusalEntryInTransaction(t *testing.T, s MFARestoreStore) {
+	t.Helper()
+
+	c := newMFACase(t, s)
+	c.person()
+	c.factor()
+
+	active := c.activeFactor()
+
+	const action = "person:enroll-totp-case"
+
+	refusals := []mfaCall{
+		{
+			name: "an enroll with a factor ID in use", want: stepup.ErrInvalid,
+			call: func(e audit.Entry) error {
+				f := c.pendingFactor(c.factorID)
+				f.Sealed = []byte("sealed-mfa-restore-other")
+
+				return c.s.EnrollTOTP(t.Context(), f, e)
+			},
+		},
+		{
+			name: "an enroll of a person that does not exist", want: stepup.ErrInvalid,
+			call: func(e audit.Entry) error {
+				f := c.pendingFactor(mfaLaterFactor)
+				f.PersonID = mfaAbsentPerson
+
+				return c.s.EnrollTOTP(t.Context(), f, e)
+			},
+		},
+	}
+
+	c.wantDenialEntries(action, refusals)
+	c.wantActive(active)
+
+	pass := mfaCall{
+		name: "an enroll that passes", want: nil,
+		call: func(e audit.Entry) error { return c.s.EnrollTOTP(t.Context(), c.pendingFactor(mfaLaterFactor), e) },
+	}
+
+	c.wantRolledBack(action, refusals, pass)
+
+	// The rollback removed the pending factor with its entry: a confirm finds
+	// no pending factor, and the active factor did not change.
+	c.wantActive(active)
+
+	confirm := mfaEntry(c.now, "person:confirm-totp", "totp:"+mfaLaterFactor)
+
+	err := c.s.ConfirmTOTP(t.Context(), mfaPerson, mfaLaterFactor, c.now, confirm)
+	if !errors.Is(err, stepup.ErrNotFound) {
+		t.Fatalf("a confirm of the rolled-back factor: err = %v, want ErrNotFound", err)
+	}
+}
+
+func testResetRefusalEntryInTransaction(t *testing.T, s MFARestoreStore) {
+	t.Helper()
+
+	c := newMFACase(t, s)
+	c.person()
+	c.factor()
+
+	active := c.activeFactor()
+
+	const action = "person:reset-totp-case"
+
+	refusals := []mfaCall{
+		{
+			name: "a reset of a person ID that is not valid", want: stepup.ErrInvalid,
+			call: func(e audit.Entry) error { return c.s.ResetTOTP(t.Context(), mfaPerson+"' OR '1'='1", e) },
+		},
+	}
+
+	c.wantDenialEntries(action, refusals)
+	c.wantActive(active)
+
+	pass := mfaCall{
+		name: "a reset that passes", want: nil,
+		call: func(e audit.Entry) error { return c.s.ResetTOTP(t.Context(), mfaPerson, e) },
+	}
+
+	c.wantRolledBack(action, refusals, pass)
+
+	// The rollback removed the delete of the factors with its entry: the active
+	// factor stays.
+	c.wantActive(active)
 }

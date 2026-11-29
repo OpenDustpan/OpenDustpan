@@ -83,11 +83,20 @@ func enrollTOTP(ctx context.Context, q *db.Queries, f stepup.TOTP) error {
 		return fmt.Errorf("%w: the factor ID is in use", stepup.ErrInvalid)
 	}
 
-	if _, err = q.DeletePendingTOTPFactorsOfPerson(ctx, f.PersonID); err != nil {
-		return fmt.Errorf("delete the pending factor: %w", err)
-	}
+	return insertTOTPFactor(ctx, q, f)
+}
 
-	_, err = q.EnrollTOTPFactor(ctx, db.EnrollTOTPFactorParams{
+// insertTOTPFactor inserts the pending factor f and then deletes the other
+// pending factors of the person, in the transaction of q. For a factor ID in
+// use it returns stepup.ErrInvalid before its first write, and the statement
+// that found the ID does not fail, so the transaction stays usable.
+//
+// Defense in depth: enrollTOTP checks the ID before this step, and the store
+// lock serializes the writers. This check stays so that a row that another
+// writer adds after the check cannot make the insert fail, and it does not
+// rely on the first check or on the lock.
+func insertTOTPFactor(ctx context.Context, q *db.Queries, f stepup.TOTP) error {
+	inserted, err := q.EnrollTOTPFactor(ctx, db.EnrollTOTPFactorParams{
 		ID:             f.ID,
 		PersonID:       f.PersonID,
 		Sealed:         f.Sealed,
@@ -95,6 +104,16 @@ func enrollTOTP(ctx context.Context, q *db.Queries, f stepup.TOTP) error {
 	})
 	if err != nil {
 		return fmt.Errorf("insert the factor: %w", err)
+	}
+
+	if inserted == 0 {
+		return fmt.Errorf("%w: the factor ID is in use", stepup.ErrInvalid)
+	}
+
+	others := db.DeletePendingTOTPFactorsOfPersonParams{PersonID: f.PersonID, KeepID: f.ID}
+
+	if _, err = q.DeletePendingTOTPFactorsOfPerson(ctx, others); err != nil {
+		return fmt.Errorf("delete the pending factor: %w", err)
 	}
 
 	return nil
@@ -474,9 +493,10 @@ func setAttemptLock(ctx context.Context, q *db.Queries, f stepup.TOTP, o *lockOr
 // the refusal entry, and then returns the refusal. stepup.ErrDisabled appends
 // no entry.
 func (s *Store) AcceptStep(ctx context.Context, a stepup.Attempt, step int64, at time.Time, refusal audit.Entry) error {
-	// Defense in depth: the refusal entry is appended inside the transaction,
-	// so it is checked here, before any write, and it does not rely on the
-	// append to refuse it.
+	// Defense in depth: the append of the refusal entry checks it too, but only
+	// on a refusal, after the reservation is consumed. This check stays so
+	// that a bad entry fails before the first write on every path, and it does
+	// not rely on the append check.
 	if err := validServerEntry(refusal); err != nil {
 		return err
 	}

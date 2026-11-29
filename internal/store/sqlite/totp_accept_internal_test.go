@@ -1,6 +1,7 @@
 package sqlite
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -18,6 +19,50 @@ func totpQueryEntry(action, object string) audit.Entry {
 		ValuePath: "", ValueCount: nil, Changes: nil, SourceIP: "", UserAgent: "", Channel: audit.ChannelAPI,
 		Kind: audit.KindChange, Outcome: audit.OutcomeSuccess, RequestID: "", ObjectID: "", PrevHash: "",
 		Hash: "", Sequence: 0, FenceVersion: 0, PrincipalKind: "", JobID: "", Reason: "", Origin: nil,
+	}
+}
+
+// TestAcceptStepChecksTheRefusalEntryBeforeAnyWrite sends a refusal entry with
+// no action to a call that would succeed: a live reservation and a higher step.
+// Only the refusal path appends the entry, so the append check cannot refuse
+// it here. The check at the start of AcceptStep alone must refuse it with
+// audit.ErrInvalidEntry before the first write: the reservation stays not
+// consumed and the step stays unchanged. The test fails when that check is
+// removed, because the call then accepts the step.
+func TestAcceptStepChecksTheRefusalEntryBeforeAnyWrite(t *testing.T) {
+	t.Parallel()
+
+	s := openInternalTemplated(t)
+	a := seedTOTPReservation(t, s)
+
+	bad := totpQueryEntry("", "totp:tot-1")
+
+	err := s.AcceptStep(t.Context(), a, 5, a.At, bad)
+	if !errors.Is(err, audit.ErrInvalidEntry) {
+		t.Fatalf("AcceptStep with a refusal entry with no action: err = %v, want ErrInvalidEntry", err)
+	}
+
+	var step int64
+
+	err = s.conn.QueryRowContext(t.Context(), "SELECT last_step FROM mfa_totp_factors WHERE id = 'tot-1'").Scan(&step)
+	if err != nil {
+		t.Fatalf("read the step: %v", err)
+	}
+
+	if step != 0 {
+		t.Fatalf("last_step after the refused call = %d, want 0", step)
+	}
+
+	var consumed int64
+
+	err = s.conn.QueryRowContext(t.Context(),
+		"SELECT COUNT(*) FROM mfa_totp_attempts WHERE id = ? AND consumed_at_ms IS NOT NULL", a.ID).Scan(&consumed)
+	if err != nil {
+		t.Fatalf("read the reservation: %v", err)
+	}
+
+	if consumed != 0 {
+		t.Fatalf("consumed reservations after the refused call = %d, want 0", consumed)
 	}
 }
 

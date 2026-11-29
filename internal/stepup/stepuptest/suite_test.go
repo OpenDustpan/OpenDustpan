@@ -268,6 +268,28 @@ func TestTOTPCasesHaveTeeth(t *testing.T) {
 			"a reset or a new active factor ends the reservations of the earlier factor",
 			resetKeepsReservations,
 		},
+		{
+			"an enroll for a person that does not exist",
+			"EnrollTOTP: a person that does not exist fails with ErrInvalid and appends one entry",
+			enrollAcceptsUnknownPerson,
+		},
+		{
+			"an attempt with a person ID that is not valid",
+			"BeginTOTPAttempt: a person ID that is not valid fails with ErrInvalid and appends one entry",
+			beginAcceptsBadID,
+		},
+		{
+			"a sign-in step with an ID that is not valid",
+			"AcceptSignInStep: a person ID or a factor ID that is not valid fails with ErrInvalid and appends one " +
+				"refusal entry",
+			signInAcceptsBadID,
+		},
+		{
+			"a failed check with an ID that is not valid",
+			"FailSignInStep: a person ID or a factor ID that is not valid fails with ErrInvalid and appends one " +
+				"refusal entry",
+			signInFailAcceptsBadID,
+		},
 	}
 
 	for _, b := range broken {

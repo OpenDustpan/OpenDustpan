@@ -80,9 +80,19 @@ const (
 		"ErrExpired and appends one refusal entry"
 	nameAcceptUsed = "AcceptStep: a consumed reservation or a step that is not higher fails with ErrUsed and " +
 		"appends one refusal entry"
+
+	nameEnrollNoPerson = "EnrollTOTP: a person that does not exist fails with ErrInvalid and appends one entry"
+	nameBeginBadID     = "BeginTOTPAttempt: a person ID that is not valid fails with ErrInvalid and appends one entry"
+	nameSignInBadID    = "AcceptSignInStep: a person ID or a factor ID that is not valid fails with ErrInvalid and " +
+		"appends one refusal entry"
+	nameSignInFailBadID = "FailSignInStep: a person ID or a factor ID that is not valid fails with ErrInvalid and " +
+		"appends one refusal entry"
 )
 
 const (
+	totpBadPerson = "prn bad"
+	totpBadFactor = "x-1"
+	totpMissing   = "prn-totp-none"
 	totpPerson    = "prn-totp-1"
 	totpOther     = "prn-totp-2"
 	totpFactor    = "tot-1"
@@ -223,6 +233,10 @@ func totpAttemptCases() []totpCase {
 		{name: nameSignInEntries, check: checkSignInEntries},
 		{name: nameAcceptMissing, check: checkAcceptMissingEntries},
 		{name: nameAcceptUsed, check: checkAcceptUsedEntries},
+		{name: nameEnrollNoPerson, check: checkEnrollNoPerson},
+		{name: nameBeginBadID, check: checkBeginBadID},
+		{name: nameSignInBadID, check: checkSignInBadID},
+		{name: nameSignInFailBadID, check: checkSignInFailBadID},
 	}
 }
 
@@ -1365,6 +1379,84 @@ func checkSignInInactive(e *totpEnv) {
 	e.wantCount(actionSignInRefusal, totpFew)
 
 	e.checkLastStep(0)
+}
+
+// checkEnrollNoPerson enrolls a factor for a person that no store holds. The
+// refusal commits one entry and stores no factor.
+func checkEnrollNoPerson(e *totpEnv) {
+	at := totpNow()
+	f := factorOf(totpMissing, totpFactor, at.Add(time.Hour))
+
+	err := e.s.EnrollTOTP(e.ctx(), f, e.entry(at, actionEnroll, totpFactor))
+	e.want("an enroll for a person that does not exist", err, stepup.ErrInvalid)
+	e.wantCount(actionEnroll, 1)
+
+	// The ID of the refused factor is free: an enroll of the same ID for a
+	// person that exists passes.
+	e.enroll(totpPerson, totpFactor)
+	e.wantCount(actionEnroll, totpPair)
+}
+
+// checkBeginBadID sends a person ID that is not an identifier. The refusal
+// commits one entry and counts nothing.
+func checkBeginBadID(e *totpEnv) {
+	e.active(totpPerson, totpFactor)
+
+	at := totpNow()
+
+	for i, id := range []string{totpBadPerson, ""} {
+		_, err := e.s.BeginTOTPAttempt(e.ctx(), id, at, e.entry(at, actionAttempt, totpFactor),
+			e.entry(at, actionLockout, totpFactor))
+		e.want("an attempt with the person ID "+fmt.Sprintf("%q", id), err, stepup.ErrInvalid)
+		e.wantCount(actionAttempt, i+1)
+	}
+
+	e.wantFactor("after the refused attempts", 0, 0, false)
+	e.wantCount(actionLockout, 0)
+}
+
+// checkSignInBadID sends a person ID or a factor ID that is not valid. Each
+// refusal commits one entry and changes nothing.
+func checkSignInBadID(e *totpEnv) {
+	e.active(totpPerson, totpFactor)
+
+	at := totpNow()
+	steps := []stepup.SignInStep{
+		{At: at, PersonID: totpBadPerson, TOTPID: totpFactor, Step: totpFirst},
+		{At: at, PersonID: totpPerson, TOTPID: totpBadFactor, Step: totpFirst},
+		{At: at, PersonID: totpPerson, TOTPID: "", Step: totpFirst},
+	}
+
+	for i, st := range steps {
+		err := e.s.AcceptSignInStep(e.ctx(), st, e.entry(at, actionSignInRefusal, totpFactor))
+		e.want(fmt.Sprintf("a sign-in step with %q and %q", st.PersonID, st.TOTPID), err, stepup.ErrInvalid)
+		e.wantCount(actionSignInRefusal, i+1)
+	}
+
+	e.checkLastStep(0)
+}
+
+// checkSignInFailBadID sends a person ID or a factor ID that is not valid.
+// Each refusal commits one entry and counts nothing.
+func checkSignInFailBadID(e *totpEnv) {
+	e.active(totpPerson, totpFactor)
+
+	at := totpNow()
+	failures := []stepup.SignInFailure{
+		{At: at, PersonID: totpBadPerson, TOTPID: totpFactor},
+		{At: at, PersonID: totpPerson, TOTPID: totpBadFactor},
+		{At: at, PersonID: totpPerson, TOTPID: ""},
+	}
+
+	for i, f := range failures {
+		err := e.s.FailSignInStep(e.ctx(), f, e.entry(at, actionSignInLockout, totpFactor),
+			e.entry(at, actionSignInRefusal, totpFactor))
+		e.want(fmt.Sprintf("a failed check with %q and %q", f.PersonID, f.TOTPID), err, stepup.ErrInvalid)
+		e.wantCount(actionSignInRefusal, i+1)
+	}
+
+	e.wantSignIn("after the refused checks", 0, time.Time{})
+	e.wantCount(actionSignInLockout, 0)
 }
 
 func checkSignInFailInactive(e *totpEnv) {

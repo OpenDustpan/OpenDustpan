@@ -6363,8 +6363,10 @@ DELETE FROM mfa_totp_factors WHERE person_id = sqlc.arg('person_id') AND id <> s
 DELETE FROM mfa_pending_sign_ins WHERE digest = ?;
 
 -- name: DeletePendingTOTPFactorsOfPerson :execrows
--- Deletes the pending factors of the person. The active factor stays.
-DELETE FROM mfa_totp_factors WHERE person_id = ? AND pending = 1;
+-- Deletes the pending factors of the person other than the factor keep_id.
+-- The active factor stays.
+DELETE FROM mfa_totp_factors
+WHERE person_id = sqlc.arg('person_id') AND pending = 1 AND id <> sqlc.arg('keep_id');
 
 -- name: DeleteRecoveryCode :execrows
 DELETE FROM mfa_recovery_codes WHERE person_id = sqlc.arg('person_id') AND digest = sqlc.arg('digest');
@@ -6377,8 +6379,12 @@ DELETE FROM mfa_recovery_codes WHERE person_id = ?;
 DELETE FROM mfa_totp_factors WHERE person_id = ?;
 
 -- name: EnrollTOTPFactor :execrows
+-- Inserts a pending factor. A factor ID in use inserts no row, and the
+-- statement does not fail, so the transaction stays usable for the audit entry
+-- of the denial.
 INSERT INTO mfa_totp_factors (id, person_id, sealed, pending, pending_until_ms)
-VALUES (?, ?, ?, 1, ?);
+VALUES (?, ?, ?, 1, ?)
+ON CONFLICT (id) DO NOTHING;
 
 -- name: InsertRecoveryCode :exec
 INSERT INTO mfa_recovery_codes (person_id, digest) VALUES (?, ?);

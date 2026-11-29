@@ -4615,12 +4615,19 @@ func (q *Queries) DeletePendingSignIn(ctx context.Context, digest string) (int64
 }
 
 const deletePendingTOTPFactorsOfPerson = `-- name: DeletePendingTOTPFactorsOfPerson :execrows
-DELETE FROM mfa_totp_factors WHERE person_id = ? AND pending = 1
+DELETE FROM mfa_totp_factors
+WHERE person_id = ?1 AND pending = 1 AND id <> ?2
 `
 
-// Deletes the pending factors of the person. The active factor stays.
-func (q *Queries) DeletePendingTOTPFactorsOfPerson(ctx context.Context, personID string) (int64, error) {
-	result, err := q.db.ExecContext(ctx, deletePendingTOTPFactorsOfPerson, personID)
+type DeletePendingTOTPFactorsOfPersonParams struct {
+	PersonID string
+	KeepID   string
+}
+
+// Deletes the pending factors of the person other than the factor keep_id.
+// The active factor stays.
+func (q *Queries) DeletePendingTOTPFactorsOfPerson(ctx context.Context, arg DeletePendingTOTPFactorsOfPersonParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deletePendingTOTPFactorsOfPerson, arg.PersonID, arg.KeepID)
 	if err != nil {
 		return 0, err
 	}
@@ -5699,6 +5706,7 @@ func (q *Queries) EndWorkspaceClaim(ctx context.Context, arg EndWorkspaceClaimPa
 const enrollTOTPFactor = `-- name: EnrollTOTPFactor :execrows
 INSERT INTO mfa_totp_factors (id, person_id, sealed, pending, pending_until_ms)
 VALUES (?, ?, ?, 1, ?)
+ON CONFLICT (id) DO NOTHING
 `
 
 type EnrollTOTPFactorParams struct {
@@ -5708,6 +5716,9 @@ type EnrollTOTPFactorParams struct {
 	PendingUntilMs int64
 }
 
+// Inserts a pending factor. A factor ID in use inserts no row, and the
+// statement does not fail, so the transaction stays usable for the audit entry
+// of the denial.
 func (q *Queries) EnrollTOTPFactor(ctx context.Context, arg EnrollTOTPFactorParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, enrollTOTPFactor,
 		arg.ID,

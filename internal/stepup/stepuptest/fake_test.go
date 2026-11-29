@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/stepup"
 	"opendustpan.org/opendustpan/internal/stepup/stepuptest"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -94,7 +95,29 @@ const (
 	// resetKeepsReservations keeps the reservations of a factor that a reset
 	// or a confirm deleted.
 	resetKeepsReservations
+	// enrollAcceptsUnknownPerson enrolls a factor for a person that does not
+	// exist.
+	enrollAcceptsUnknownPerson
+	// beginAcceptsBadID does not refuse a person ID that is not valid.
+	beginAcceptsBadID
+	// signInAcceptsBadID does not refuse a person ID or a factor ID that is not
+	// valid at a sign-in step.
+	signInAcceptsBadID
+	// signInFailAcceptsBadID does not refuse a person ID or a factor ID that is
+	// not valid at a failed sign-in check.
+	signInFailAcceptsBadID
 )
+
+// maxFakeIDLength is the longest ID that the fake store accepts.
+const maxFakeIDLength = 64
+
+// validPersonID reports whether id is a person ID that a store accepts.
+func validPersonID(id string) bool { return ident.Valid(id, maxFakeIDLength) }
+
+// validFactorID reports whether id is a factor ID that a store accepts.
+func validFactorID(id string) bool {
+	return strings.HasPrefix(id, "tot-") && ident.Valid(id, maxFakeIDLength)
+}
 
 // attemptRow is the record of one reservation.
 type attemptRow struct {
@@ -107,6 +130,7 @@ type fakeStore struct {
 	stepuptest.TOTPStore
 
 	factors  map[string]*stepup.TOTP
+	persons  map[string]bool
 	attempts map[string]*attemptRow
 	faults   map[fault]bool
 	log      []audit.Entry
@@ -126,6 +150,7 @@ func newFakeStore(faults ...fault) *fakeStore {
 	return &fakeStore{
 		TOTPStore: nil,
 		factors:   map[string]*stepup.TOTP{},
+		persons:   map[string]bool{},
 		attempts:  map[string]*attemptRow{},
 		faults:    broken,
 		log:       nil,
@@ -136,7 +161,12 @@ func newFakeStore(faults ...fault) *fakeStore {
 	}
 }
 
-func (s *fakeStore) CreatePrincipal(_ context.Context, _ principal.Principal, _ audit.Entry) error {
+func (s *fakeStore) CreatePrincipal(_ context.Context, p principal.Principal, _ audit.Entry) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.persons[p.ID] = true
+
 	return nil
 }
 
@@ -163,13 +193,7 @@ func (s *fakeStore) EnrollTOTP(_ context.Context, f stepup.TOTP, e audit.Entry) 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if !s.faults[enrollAcceptsAnything] &&
-		(!f.Pending || !strings.HasPrefix(f.ID, "tot-") || f.PersonID == "" || len(f.Sealed) == 0) {
-		return s.refuse(e, stepup.ErrInvalid)
-	}
-
-	// A refused enroll changes nothing, so the check comes before the delete.
-	if _, used := s.factors[f.ID]; used && !s.faults[enrollOverwritesID] {
+	if s.enrollRefused(f) {
 		return s.refuse(e, stepup.ErrInvalid)
 	}
 
@@ -229,6 +253,10 @@ func (s *fakeStore) BeginTOTPAttempt(
 		return stepup.Attempt{}, audit.ErrInvalidEntry
 	}
 
+	if !validPersonID(personID) && !s.faults[beginAcceptsBadID] {
+		return stepup.Attempt{}, s.refuseInvalid(e)
+	}
+
 	if s.faults[beginRacy] {
 		return s.beginApart(ctx, personID, at, e, lockout)
 	}
@@ -285,6 +313,10 @@ func (s *fakeStore) AcceptSignInStep(ctx context.Context, st stepup.SignInStep, 
 		return audit.ErrInvalidEntry
 	}
 
+	if s.badRef(signInAcceptsBadID, st.PersonID, st.TOTPID) {
+		return s.refuseInvalid(refusal)
+	}
+
 	if s.faults[signInRacy] {
 		done, err := s.acceptSignInStepRacy(ctx, st)
 		if done {
@@ -292,41 +324,7 @@ func (s *fakeStore) AcceptSignInStep(ctx context.Context, st stepup.SignInStep, 
 		}
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	f, ok := s.active(st.PersonID)
-	if !ok || f.ID != st.TOTPID {
-		if !s.faults[signInNotFoundSilently] {
-			s.log = append(s.log, refusal)
-		}
-
-		return stepup.ErrNotFound
-	}
-
-	if err := s.signInRefusal(f, st.At, refusal); err != nil {
-		return err
-	}
-
-	if st.Step <= f.LastStep {
-		if s.faults[signInCountsFailure] {
-			f.Failures++
-		}
-
-		if !s.faults[signInUsedSilently] {
-			s.log = append(s.log, refusal)
-		}
-
-		return stepup.ErrUsed
-	}
-
-	f.LastStep = st.Step
-
-	if !s.faults[signInKeepsCount] {
-		f.SignInFailures = 0
-	}
-
-	return nil
+	return s.acceptSignInLocked(st, refusal)
 }
 
 func (s *fakeStore) FailSignInStep(_ context.Context, sf stepup.SignInFailure, lockout, refusal audit.Entry) error {
@@ -336,6 +334,10 @@ func (s *fakeStore) FailSignInStep(_ context.Context, sf stepup.SignInFailure, l
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if s.badRef(signInFailAcceptsBadID, sf.PersonID, sf.TOTPID) {
+		return s.refuse(refusal, stepup.ErrInvalid)
+	}
 
 	f, ok := s.active(sf.PersonID)
 	if !ok || f.ID != sf.TOTPID {
@@ -404,6 +406,77 @@ func (s *fakeStore) acceptReserved(ctx context.Context, a stepup.Attempt, step i
 	}
 
 	return s.setStep(f, step)
+}
+
+// enrollRefused reports whether the enroll of f is a refusal. A refused enroll
+// changes nothing, so the check comes before the delete. The caller holds the
+// lock.
+func (s *fakeStore) enrollRefused(f stepup.TOTP) bool {
+	if !s.faults[enrollAcceptsAnything] &&
+		(!f.Pending || !strings.HasPrefix(f.ID, "tot-") || f.PersonID == "" || len(f.Sealed) == 0) {
+		return true
+	}
+
+	if !s.persons[f.PersonID] && !s.faults[enrollAcceptsUnknownPerson] {
+		return true
+	}
+
+	_, used := s.factors[f.ID]
+
+	return used && !s.faults[enrollOverwritesID]
+}
+
+// badRef reports whether a call with the IDs is a refusal: a person ID or a
+// factor ID that is not valid, unless the fault breaks that rule.
+func (s *fakeStore) badRef(skip fault, personID, factorID string) bool {
+	return !s.faults[skip] && (!validPersonID(personID) || !validFactorID(factorID))
+}
+
+// acceptSignInLocked is AcceptSignInStep after the checks of the arguments.
+func (s *fakeStore) acceptSignInLocked(st stepup.SignInStep, refusal audit.Entry) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	f, ok := s.active(st.PersonID)
+	if !ok || f.ID != st.TOTPID {
+		if !s.faults[signInNotFoundSilently] {
+			s.log = append(s.log, refusal)
+		}
+
+		return stepup.ErrNotFound
+	}
+
+	if err := s.signInRefusal(f, st.At, refusal); err != nil {
+		return err
+	}
+
+	if st.Step <= f.LastStep {
+		if s.faults[signInCountsFailure] {
+			f.Failures++
+		}
+
+		if !s.faults[signInUsedSilently] {
+			s.log = append(s.log, refusal)
+		}
+
+		return stepup.ErrUsed
+	}
+
+	f.LastStep = st.Step
+
+	if !s.faults[signInKeepsCount] {
+		f.SignInFailures = 0
+	}
+
+	return nil
+}
+
+// refuseInvalid takes the lock, appends e and returns stepup.ErrInvalid.
+func (s *fakeStore) refuseInvalid(e audit.Entry) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.refuse(e, stepup.ErrInvalid)
 }
 
 // refuse appends e, the entry of the denial, and returns refusal. The caller
