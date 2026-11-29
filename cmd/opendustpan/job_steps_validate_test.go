@@ -2,11 +2,14 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"opendustpan.org/opendustpan/pkg/job"
 )
 
 // TestJobStepsValidate checks the command on a good file and on hostile
@@ -32,13 +35,13 @@ func TestJobStepsValidate(t *testing.T) {
 		},
 		{"zero args", `{"steps":[{"name":"bad","args":[]}]}`, `"code":"launcher.step-invalid"`, true},
 		{"relative program", `{"steps":[{"name":"bad","args":["./run"]}]}`, `"step":"bad"`, true},
-		{"unclean program", `{"steps":[{"name":"bad","args":["/usr/../bin/sh"]}]}`, "not a clean absolute path", true},
+		{"unclean program", `{"steps":[{"name":"bad","args":["/usr/../bin/sh"]}]}`, "a clean absolute path", true},
 		{"nul byte", `{"steps":[{"name":"bad","args":["sh","a\u0000b"]}]}`, "NUL byte", true},
 		{"not JSON", `{`, "not valid JSON", true},
 		{"no steps", `{"steps":[]}`, "no steps", true},
-		{"bad name", `{"steps":[{"name":"../x","args":["sh"]}]}`, "the step name is not valid", true},
+		{"bad name", `{"steps":[{"name":"../x","args":["sh"]}]}`, "name must be 1 to 63", true},
 		{"too large", tooLarge, "too large", true},
-		{"padded name", `{"steps":[{"name":" build","args":["sh"]}]}`, "the step name is not valid", true},
+		{"padded name", `{"steps":[{"name":" build","args":["sh"]}]}`, "name must be 1 to 63", true},
 		{"empty name", `{"steps":[{"name":"","args":["sh"]}]}`, `"step":"","code":"launcher.step-invalid"`, true},
 		{"missing file", "", `"code":"launcher.step-invalid"`, true},
 	}
@@ -63,6 +66,92 @@ func TestJobStepsValidate(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestJobStepsValidateMatchesServerRules sends the same hostile step list to
+// the command and to job.ValidateSteps, the check that the settings write and
+// the job intake run. Each row must give the same accept or refuse result and
+// the same text. A row fails when the command stops using the shared
+// functions of package job.
+func TestJobStepsValidateMatchesServerRules(t *testing.T) {
+	t.Parallel()
+
+	sh := []string{"sh"}
+	many := append([]string{"sh"}, make([]string, 256)...)
+	big := []string{"sh", strings.Repeat("a", job.MaxArgsBytes)}
+
+	cases := []struct {
+		name  string
+		steps []jobStepInput
+	}{
+		{"good file", []jobStepInput{{"say", []string{"echo", "a; rm -rf x"}}}},
+		{"empty name", []jobStepInput{{"", sh}}},
+		{"name of 64 characters", []jobStepInput{{strings.Repeat("a", 64), sh}}},
+		{"name with a capital letter", []jobStepInput{{"Build", sh}}},
+		{"duplicate name", []jobStepInput{{"a", sh}, {"a", sh}}},
+		{"no argument", []jobStepInput{{"a", nil}}},
+		{"257 arguments", []jobStepInput{{"a", many}}},
+		{"NUL byte", []jobStepInput{{"a", []string{"sh", "a\x00b"}}}},
+		{"relative program", []jobStepInput{{"a", []string{"./run"}}}},
+		{"program with a parent part", []jobStepInput{{"a", []string{"/usr/../bin/sh"}}}},
+		{"arguments above the total", []jobStepInput{{"a", big}}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			body, err := json.Marshal(jobStepsValidateFile{Steps: tc.steps})
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+
+			want := job.ValidateSteps(serverSteps(tc.steps))
+
+			var stdout, stderr bytes.Buffer
+
+			err = runJobStepsValidate(t.Context(), []string{stepsFile(t, string(body))}, &stdout, &stderr)
+
+			if _, refused := errors.AsType[jobStepsValidateExitError](err); refused != (want != nil) {
+				t.Fatalf("command err = %v, server err = %v: results differ", err, want)
+			}
+
+			if want != nil {
+				if got := firstRefusalText(t, &stdout); got != want.Error() {
+					t.Fatalf("command text = %q, server text = %q", got, want.Error())
+				}
+			}
+		})
+	}
+}
+
+// serverSteps returns the steps that the settings write gets for in: the file
+// has no role and no phase, so each step is a tool step of the apply phase.
+func serverSteps(in []jobStepInput) []job.Step {
+	out := make([]job.Step, len(in))
+	for i, st := range in {
+		out[i] = job.Step{
+			Name: st.Name, Role: job.RoleTool, Phase: job.PhaseApply, Args: st.Args, Env: nil, Dir: "",
+			Timeout: 0, AllowFailure: false, ChangesResources: false, Outputs: nil,
+		}
+	}
+
+	return out
+}
+
+// firstRefusalText returns the message of the first JSON line that the command
+// wrote to stdout.
+func firstRefusalText(t *testing.T, stdout *bytes.Buffer) string {
+	t.Helper()
+
+	text := stdout.String()
+
+	var line jobStepsValidateError
+	if err := json.NewDecoder(stdout).Decode(&line); err != nil {
+		t.Fatalf("decode first line of %q: %v", text, err)
+	}
+
+	return line.Message
 }
 
 // TestExitCodeOfJobStepsValidate checks the exit code that main takes from the

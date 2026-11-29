@@ -143,6 +143,115 @@ func TestValidateSteps(t *testing.T) {
 	}
 }
 
+func TestValidateStepName(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		in   string
+		ok   bool
+	}{
+		{"valid", "plan-1", true},
+		{"empty", "", false},
+		{"upper case", "Plan", false},
+		{"starts with dash", "-plan", false},
+		{"ends with dash", "plan-", false},
+		{"slash", "a/b", false},
+		{"longest", strings.Repeat("a", job.MaxStepName), true},
+		{"too long", strings.Repeat("a", job.MaxStepName+1), false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := job.ValidateStepName(tt.in)
+			if tt.ok && err != nil {
+				t.Fatalf("ValidateStepName(%q) = %v, want nil", tt.in, err)
+			}
+
+			if !tt.ok && !errors.Is(err, job.ErrInvalid) {
+				t.Fatalf("ValidateStepName(%q) = %v, want ErrInvalid", tt.in, err)
+			}
+		})
+	}
+}
+
+func TestValidateStepArgs(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		args []string
+		ok   bool
+	}{
+		{"bare program", []string{"tofu", "plan"}, true},
+		{"absolute program", []string{"/usr/bin/tofu"}, true},
+		{"no argument", nil, false},
+		{"empty program", []string{""}, false},
+		{"too many arguments", append([]string{"tofu"}, make([]string, job.MaxArgs)...), false},
+		{"NUL in argument", []string{"tofu", "pl\x00an"}, false},
+		{"relative program", []string{"bin/tofu"}, false},
+		{"program with a parent part", []string{"/usr/../bin/tofu"}, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := job.ValidateStepArgs(tt.args)
+			if tt.ok && err != nil {
+				t.Fatalf("ValidateStepArgs() = %v, want nil", err)
+			}
+
+			if !tt.ok && !errors.Is(err, job.ErrInvalid) {
+				t.Fatalf("ValidateStepArgs() = %v, want ErrInvalid", err)
+			}
+		})
+	}
+}
+
+func TestValidateStepSet(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		change func(s []job.Step) []job.Step
+		ok     bool
+	}{
+		{"valid", func(s []job.Step) []job.Step { return s }, true},
+		{"no step", func([]job.Step) []job.Step { return nil }, false},
+		{"too many steps", func([]job.Step) []job.Step {
+			out := make([]job.Step, job.MaxSteps+1)
+			for i := range out {
+				out[i] = planStep("s" + itoa(i))
+			}
+
+			return out
+		}, false},
+		{"duplicate name", func(s []job.Step) []job.Step { return append(s, planStep("plan")) }, false},
+		{"arguments too large", func(s []job.Step) []job.Step {
+			s[0].Args = []string{"tofu", strings.Repeat("a", job.MaxArgsBytes)}
+			return s
+		}, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := job.ValidateStepSet(tt.change([]job.Step{planStep("plan")}))
+			if tt.ok && err != nil {
+				t.Fatalf("ValidateStepSet() = %v, want nil", err)
+			}
+
+			if !tt.ok && !errors.Is(err, job.ErrInvalid) {
+				t.Fatalf("ValidateStepSet() = %v, want ErrInvalid", err)
+			}
+		})
+	}
+}
+
 func TestIsCredentialEnv(t *testing.T) {
 	t.Parallel()
 

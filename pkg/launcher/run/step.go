@@ -63,6 +63,12 @@ const (
 // arguments, at most 131072 bytes in total, no NUL byte, and a program that
 // is a bare name or a clean absolute path. It starts nothing and reads no
 // file. The error wraps ErrStepRefused.
+//
+// Defense in depth: the settings write and the job intake refuse the same
+// steps with job.ValidateSteps, and the command `opendustpan job steps
+// validate` runs the same rule on a file. This check stays at run time so that
+// a step list that reaches the launcher by another way never starts a process,
+// and it relies on none of those layers.
 func CheckStepArgs(args []string) error {
 	if len(args) == 0 || args[0] == "" {
 		return fmt.Errorf("%w: the step has no program", ErrStepRefused)

@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"opendustpan.org/opendustpan/internal/cli"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -98,28 +97,45 @@ func readStepsFile(path string) ([]jobStepInput, []jobStepsValidateError) {
 	return file.Steps, nil
 }
 
-// checkSteps checks the name and the argument list of each step. It checks
-// the name as the file gives it, with no trim and no default, because the
-// launcher refuses each name that job.ValidStepName refuses.
+// checkSteps checks the name and the argument list of each step, and then the
+// rules across steps. It calls the functions that the server calls
+// (job.ValidateSteps), so the refusal text of a step is the text of the
+// server: `step <index> "<name>": <text>`. It checks the name as the file
+// gives it, with no trim and no default. The file has no role and no phase, so
+// the command does not check them.
 func checkSteps(steps []jobStepInput) []jobStepsValidateError {
 	var errs []jobStepsValidateError
 
-	for _, st := range steps {
-		if !job.ValidStepName(st.Name) {
-			errs = append(errs, jobStepsValidateError{
-				Step: st.Name, Code: launcherrun.StepInvalidCode, Message: "the step name is not valid",
-			})
+	set := make([]job.Step, len(steps))
 
-			continue
+	for i, st := range steps {
+		set[i] = job.Step{
+			Name: st.Name, Role: job.RoleTool, Phase: job.PhaseApply, Args: st.Args, Env: nil, Dir: "",
+			Timeout: 0, AllowFailure: false, ChangesResources: false, Outputs: nil,
 		}
 
-		if err := launcherrun.CheckStepArgs(st.Args); err != nil {
-			msg := strings.TrimPrefix(err.Error(), launcherrun.ErrStepRefused.Error()+": ")
-			errs = append(errs, jobStepsValidateError{Step: st.Name, Code: launcherrun.StepInvalidCode, Message: msg})
+		err := job.ValidateStepName(st.Name)
+		if err == nil {
+			err = job.ValidateStepArgs(st.Args)
+		}
+
+		if err != nil {
+			errs = append(errs, jobStepsValidateError{
+				Step: st.Name, Code: launcherrun.StepInvalidCode,
+				Message: fmt.Sprintf("step %d %q: %s", i, st.Name, err.Error()),
+			})
 		}
 	}
 
-	return errs
+	if len(errs) > 0 {
+		return errs
+	}
+
+	if err := job.ValidateStepSet(set); err != nil {
+		return jobStepsInvalid(err.Error())
+	}
+
+	return nil
 }
 
 func runJobStepsValidate(_ context.Context, args []string, stdout, _ io.Writer) error {

@@ -138,8 +138,47 @@ var (
 //   - a step that changes resources in the plan phase,
 //   - an output of an unknown kind.
 func ValidateSteps(steps []Step) error {
-	if len(steps) == 0 || len(steps) > MaxSteps {
-		return fmt.Errorf("%w: a runner job needs 1 to %d steps, got %d", ErrInvalid, MaxSteps, len(steps))
+	if err := checkStepCount(len(steps)); err != nil {
+		return err
+	}
+
+	for i := range steps {
+		s := &steps[i]
+		if err := s.validate(); err != nil {
+			return fmt.Errorf("step %d %q: %w", i, s.Name, err)
+		}
+	}
+
+	return ValidateStepSet(steps)
+}
+
+// checkStepCount refuses no step and more than MaxSteps steps.
+func checkStepCount(n int) error {
+	if n == 0 || n > MaxSteps {
+		return fmt.Errorf("%w: a runner job needs 1 to %d steps, got %d", ErrInvalid, MaxSteps, n)
+	}
+
+	return nil
+}
+
+// ValidateStepName checks the name of a step: 1 to MaxStepName lowercase
+// letters, digits and '-', with a letter or a digit at each end. The error
+// wraps ErrInvalid. The settings write, the job intake and the command
+// `opendustpan job steps validate` all call it.
+func ValidateStepName(name string) error {
+	if !ValidStepName(name) {
+		return fmt.Errorf("%w: name must be 1 to %d lowercase letters, digits and '-'", ErrInvalid, MaxStepName)
+	}
+
+	return nil
+}
+
+// ValidateStepSet checks the rules across steps: 1 to MaxSteps steps, a
+// unique name for each step, and at most MaxArgsBytes of arguments in total.
+// The error wraps ErrInvalid. It checks no rule of one step alone.
+func ValidateStepSet(steps []Step) error {
+	if err := checkStepCount(len(steps)); err != nil {
+		return err
 	}
 
 	names := make(map[string]bool, len(steps))
@@ -147,9 +186,6 @@ func ValidateSteps(steps []Step) error {
 
 	for i := range steps {
 		s := &steps[i]
-		if err := s.validate(); err != nil {
-			return fmt.Errorf("step %d %q: %w", i, s.Name, err)
-		}
 
 		if names[s.Name] {
 			return fmt.Errorf("%w: step %d: name %q is not unique", ErrInvalid, i, s.Name)
@@ -179,7 +215,7 @@ func (s *Step) validate() error {
 		return fmt.Errorf("%w: timeout must be 0 to %v", ErrInvalid, MaxStepTimeout)
 	}
 
-	if err := validateArgs(s.Args); err != nil {
+	if err := ValidateStepArgs(s.Args); err != nil {
 		return err
 	}
 
@@ -192,9 +228,11 @@ func (s *Step) validate() error {
 
 // validateFields checks the name, role, phase and directory of one step.
 func (s *Step) validateFields() error {
+	if err := ValidateStepName(s.Name); err != nil {
+		return err
+	}
+
 	switch {
-	case len(s.Name) > MaxStepName || !stepNamePattern.MatchString(s.Name):
-		return fmt.Errorf("%w: name must be 1 to %d lowercase letters, digits and '-'", ErrInvalid, MaxStepName)
 	case s.Role != RoleHook && s.Role != RoleTool:
 		return fmt.Errorf("%w: unknown role %q", ErrInvalid, s.Role)
 	case s.Phase != PhasePlan && s.Phase != PhaseApply:
@@ -208,8 +246,11 @@ func (s *Step) validateFields() error {
 	}
 }
 
-// validateArgs checks the argument list of one step.
-func validateArgs(args []string) error {
+// ValidateStepArgs checks the argument list of one step: 1 to MaxArgs
+// arguments, no NUL byte, and a program that is a bare name or a clean
+// absolute path. The error wraps ErrInvalid. The total size of the arguments of
+// all steps is a rule of ValidateStepSet.
+func ValidateStepArgs(args []string) error {
 	if len(args) == 0 || len(args) > MaxArgs {
 		return fmt.Errorf("%w: a step needs 1 to %d arguments, got %d", ErrInvalid, MaxArgs, len(args))
 	}

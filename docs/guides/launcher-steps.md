@@ -2,15 +2,20 @@
 
 The launcher starts each step of a job as an argument list. It starts no shell.
 Text such as `a; rm -rf x` stays one argument of the program. The launcher
-checks each step before it starts the process. `opendustpan job steps validate`
-runs the same check on a local file, and it makes no call to a server.
+checks each step before it starts the process. The server runs the same rules
+when you save the steps of a unit and when it makes a job. The command
+`opendustpan job steps validate` runs the rules of the server on a local file,
+and it makes no call to a server.
 
 ## The rules of a step
 
 | Rule | Limit |
 | --- | --- |
+| Name of a step | 1 to 63 lowercase letters, digits and `-`, with a letter or a digit at each end |
+| Names of all steps | Each name is unique |
+| Number of steps | 1 to 64 |
 | Number of arguments | 1 to 256 |
-| Size of all arguments together | 131072 bytes at most |
+| Size of the arguments of all steps together | 131072 bytes at most |
 | NUL byte in an argument | Not allowed |
 | Program (the first argument) | A bare name such as `sh`, or a clean absolute path such as `/usr/bin/sh` |
 
@@ -23,7 +28,9 @@ and the reason. The launcher has no audit sink. The error code is
 
 ## Check a steps file
 
-Write the steps in a JSON file:
+Write the steps in a JSON file. The file holds `name` and `args` for each step
+only. The command does not check `role` and `phase`: the settings body of the
+server adds them (see "Put the steps on a unit").
 
 ```json
 {"steps": [{"name": "say", "args": ["echo", "hello; world"]}]}
@@ -45,23 +52,32 @@ A bad file prints one JSON line for each refused step on the standard output,
 and the command exits with 2:
 
 ```json
-{"step":"bad","code":"launcher.step-invalid","message":"the program of the step is not a bare name or an absolute path"}
+{"step":"bad","code":"launcher.step-invalid","message":"step 0 \"bad\": job request is not valid: program \"./run\" must be a bare name or a clean absolute path"}
 ```
 
 ### Refusal texts
 
-Each refusal has the code `launcher.step-invalid`. The message is one of these
-texts. A refused step gives the exit code 2.
+Each refusal has the code `launcher.step-invalid`. A refused step gives the
+exit code 2. The message of a rule of one step is `step I "NAME": ` followed by
+one of these texts. I is the number of the step in the file, from 0. These are
+the texts that the server gives for the same step.
 
-| Message | Cause |
+| Text | Cause |
 | --- | --- |
-| `the step name is not valid` | The step name is not valid. |
-| `the step has no program` | The argument list is empty, or the first argument is empty. |
-| `the step has N arguments, above 256` | The step has more than 256 arguments. N is the number. |
-| `an argument of the step holds a NUL byte` | An argument holds a NUL byte. |
-| `the arguments of the step hold more than 131072 bytes` | The arguments together are larger than 131072 bytes. |
-| `the program of the step is not a clean absolute path` | The program is an absolute path that is not clean. |
-| `the program of the step is not a bare name or an absolute path` | The program is a relative path, such as `./run`. |
+| `job request is not valid: name must be 1 to 63 lowercase letters, digits and '-'` | The step name breaks the name rule. |
+| `job request is not valid: a step needs 1 to 256 arguments, got N` | The argument list is empty, or has more than 256 arguments. N is the number. |
+| `job request is not valid: an argument holds a NUL byte` | An argument holds a NUL byte. |
+| `job request is not valid: program "P" must be a bare name or a clean absolute path` | The program is empty, a relative path such as `./run`, or an absolute path that is not clean. P is the program. |
+
+A rule across steps gives a message with no `step I "NAME": ` start, and an
+empty `step` field. The command checks these rules only when each step passes
+its own rules:
+
+| Text | Cause |
+| --- | --- |
+| `job request is not valid: a runner job needs 1 to 64 steps, got N` | The file has more than 64 steps. N is the number. |
+| `job request is not valid: step I: name "NAME" is not unique` | Two steps have the same name. I is the number of the second step. |
+| `job request is not valid: the arguments of all steps have N bytes, above 131072` | The arguments of all steps together are larger than 131072 bytes. |
 
 The command also refuses the file as a whole, with an empty `step` field and
 the exit code 2:
@@ -136,10 +152,10 @@ A `timeoutSeconds` that is below 0 or above 86400 also gets 400 with the code
 `unit-settings.invalid`. The message is `unit settings are not valid: step N:
 the timeout is 0 to 86400 seconds`, where N is the number of the step, from 0.
 
-The server and `opendustpan job steps validate` use the same rule for the name
-of a step. The other rules of the server for the program and the arguments are
-in the same form as the rules of the command, but the code has them in two
-places, and their texts are different.
+The server and `opendustpan job steps validate` call the same functions for the
+name, the arguments and the rules across steps. A file that the command accepts
+has a name and arguments that the server accepts, and the texts are the same.
+The command does not check `role`, `phase`, `env`, `dir` or `outputs`.
 
 ## Who starts the launcher
 
