@@ -37,6 +37,7 @@ Out of scope:
 - Source filter checks and sweep claim rules, in part 4.
 - Runner pool and join token management, in part 1.
 - Runner poll and heartbeat claims, in part 2.
+- The server bound for a log chunk, the audit entry for a refused exit report and the refusal of a second exit code: they are in the change `runner-session-report-limits`.
 
 Depends on:
 
@@ -54,6 +55,7 @@ Each fact names its file, line and function on main. The change specifies only t
 
 - Main tests that the launcher stops a step. (`pkg/launcher/run/run_test.go:182 (func TestTheLauncherStopsAStep)`)
 - Main tests a runner operation started with its claim. (`pkg/durable/runner_claimed_test.go:16 (func TestRunnerRunsAnOperationStartedWithItsClaim)`)
+- The server keeps the first exit code of a step: a second report with another code gets 409 `conflict`, and the same code changes nothing. This change adds no server work for it. (`pkg/job/record.go:279 (func EndStepRecord)`, `internal/api/runnerapi/errors.go:273 (func writeError mapping of job.ErrConflict)`)
 - Main tests shell words in the dev banner. (`cmd/opendustpan/devbanner_test.go:124 (func TestShellWord)`)
 
 ## ADR check
