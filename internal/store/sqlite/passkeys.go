@@ -121,8 +121,9 @@ func (s *Store) AddBreakGlassPerson(
 ) error {
 	// Defense in depth: the service builds the entry in the server scope with
 	// the principal reference and the passkey ID. This check does not rely on
-	// it, so that a new caller cannot write the entry to another scope or with
-	// an invalid entry.
+	// it. It does not rely on the append of the entry either, which does not
+	// refuse an entry of another scope. A new caller therefore cannot write
+	// the entry to another scope or with an invalid entry.
 	if err := validServerEntry(e); err != nil {
 		return err
 	}

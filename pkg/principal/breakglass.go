@@ -5,12 +5,14 @@ import (
 	"fmt"
 )
 
-// breakGlassSet is the set of working break-glass accounts of one scope, as
-// one write knows it: the count of the accounts before the change, and the
-// count that the change leaves. A restore reads both counts. A disable or a
-// delete reads the row of its target, and its conditional write gives the
-// count that it leaves (see loadBreakGlassSet). Only the constructors make
-// one, so no rule sees a count that no read or write of the scope made.
+// breakGlassSet holds two counts of working break-glass accounts, as one
+// write knows them: a count before the change, and the count that the change
+// leaves. The meaning of the counts depends on the write:
+//   - A restore passes the two counts of the scope, which it reads from the
+//     live and the staged data.
+//   - A disable or a delete does not count the scope. "before" is the enabled
+//     flag of its target (0 or 1), and "after" is 0. The 0 is correct only
+//     because the conditional write matched no row (see loadBreakGlassSet).
 type breakGlassSet struct {
 	before int64
 	after  int64

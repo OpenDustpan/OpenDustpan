@@ -29,7 +29,9 @@ import (
 // floor over a real SQLite store. The restore case restores a backup with one
 // working account over two live ones: the restore ends failed with the code
 // principal.no-working-break-glass, the live accounts stay unchanged, and the
-// audit log holds the failure entry of the restore. The race case disables
+// audit log holds the failure entry of the restore. The two swap cases restore
+// a backup that does not lower the count below the floor: the restore
+// succeeds. The race case disables
 // the two live accounts in parallel: exactly one disable is refused and one
 // account stays enabled. The HTTP status of the code is checked in
 // internal/api/server, because this package has no HTTP layer.
@@ -44,6 +46,16 @@ func TestBreakGlassRestoreAndRace(t *testing.T) {
 	t.Run("restore of a namespace below the floor", func(t *testing.T) {
 		t.Parallel()
 		runBreakGlassNamespaceRestoreRefusal(t)
+	})
+
+	t.Run("restore of a backup with two working accounts", func(t *testing.T) {
+		t.Parallel()
+		runBreakGlassRestoreSwap(t, []string{"prn-bg-a", "prn-bg-b"}, []string{"prn-bg-1", "prn-bg-2"})
+	})
+
+	t.Run("restore that raises the count below the floor", func(t *testing.T) {
+		t.Parallel()
+		runBreakGlassRestoreSwap(t, []string{"prn-bg-a"}, nil)
 	})
 
 	t.Run("parallel disable of the last two working accounts", func(t *testing.T) {
@@ -255,6 +267,65 @@ func runBreakGlassRestoreRefusal(t *testing.T) {
 	}
 
 	checkRestoreFailureEntry(t, dest.store, restoreID)
+}
+
+// runBreakGlassRestoreSwap restores a backup whose working accounts are
+// backupIDs over live data whose working accounts are liveIDs. The restore
+// does not lower the count below the floor, so the server runs the swap: the
+// restore succeeds, and the accounts of the backup replace the live ones. A
+// backup with one account over live data with none raises the count, so the
+// restore runs also when the count stays below the floor.
+func runBreakGlassRestoreSwap(t *testing.T, backupIDs, liveIDs []string) {
+	t.Helper()
+
+	target := openBreakGlassBlobs(t)
+
+	source := newBreakGlassRestoreRig(t, target)
+	for _, id := range backupIDs {
+		seedWorkingBreakGlass(t, source.store, id)
+	}
+
+	backupID := backup.ID(ident.NewID("bkp-"))
+	if _, err := source.backups.Run(t.Context(), backupID); err != nil {
+		t.Fatalf("run backup: %v", err)
+	}
+
+	dest := newBreakGlassRestoreRig(t, target)
+	for _, id := range liveIDs {
+		seedWorkingBreakGlass(t, dest.store, id)
+	}
+
+	restoreID := backup.RestoreID(ident.NewID("rst-"))
+	req := backup.RestoreRequest{
+		BackupID: backupID, PreBackupID: "", CheckOnly: false, Force: false, RequestedBy: "tester",
+		KeepAccessTables: false,
+	}
+
+	if err := dest.restores.Start(t.Context(), restoreID, req); err != nil {
+		t.Fatalf("start restore: %v", err)
+	}
+
+	row := runBreakGlassRestore(t, dest.restores, restoreID)
+	if row.State != backup.RestoreSucceeded {
+		t.Fatalf("restore state = %q, want %q (error %q)", row.State, backup.RestoreSucceeded, row.Error)
+	}
+
+	for _, id := range backupIDs {
+		if _, err := dest.store.GetPrincipal(t.Context(), id); err != nil {
+			t.Fatalf("account %q of the backup after the restore: %v", id, err)
+		}
+	}
+
+	for _, id := range liveIDs {
+		if _, err := dest.store.GetPrincipal(t.Context(), id); !errors.Is(err, principal.ErrNotFound) {
+			t.Fatalf("live account %q after the restore = %v, want principal.ErrNotFound", id, err)
+		}
+	}
+
+	working, err := dest.store.CountWorkingBreakGlass(t.Context(), breakGlassNow().Add(time.Hour))
+	if err != nil || working != int64(len(backupIDs)) {
+		t.Fatalf("working break-glass accounts after the restore = %d, %v; want %d", working, err, len(backupIDs))
+	}
 }
 
 // runBreakGlassDisableRace disables the last two working accounts in

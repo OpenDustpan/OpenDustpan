@@ -24,8 +24,9 @@ func breakGlassTestTime() time.Time {
 }
 
 // TestBreakGlassAddAndReport proves that the service adds a break-glass
-// account at zero working accounts, that it refuses a kind that is not a
-// person, and that the report reads the live count and the floor.
+// account at zero working accounts, that the count of a namespace holds only
+// its own principals, and that the report reads the live count, the floor and
+// the missing accounts, without a disabled account.
 func TestBreakGlassAddAndReport(t *testing.T) {
 	t.Parallel()
 

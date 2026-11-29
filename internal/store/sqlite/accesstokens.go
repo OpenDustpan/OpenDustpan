@@ -571,9 +571,10 @@ func (s *Store) appendSweepEntries(
 		e.Reason = sweepExemptReason
 
 		// Defense in depth: the entry function of the service builds a server
-		// entry. This check does not rely on it, so that a new caller cannot
-		// write the exemption record to a namespace scope or write an entry
-		// that is not valid.
+		// entry. This check does not rely on it. It does not rely on the
+		// append of the entry either, which does not refuse an entry of
+		// another scope. A new caller therefore cannot write the exemption
+		// record to a namespace scope or write an entry that is not valid.
 		if err := validServerEntry(e); err != nil {
 			return err
 		}

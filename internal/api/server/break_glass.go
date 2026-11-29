@@ -312,6 +312,13 @@ func (h *Handler) listBreakGlass(w http.ResponseWriter, r *http.Request, p ident
 func (h *Handler) addBreakGlass(w http.ResponseWriter, r *http.Request, p identity.Principal, _ identity.Object) {
 	ctx := r.Context()
 
+	// Defense in depth: the route checks the action too; this check stays so
+	// that a caller with no grant never reaches the body read or the service,
+	// and it does not rely on the route.
+	if h.refuseWithoutAction(ctx, w, r, p, tagBreakGlass) {
+		return
+	}
+
 	var req addBreakGlassRequest
 	if err := readBreakGlassBody(w, r, &req); err != nil {
 		h.appendServerChangeReason(r, p, serverChange{
@@ -506,6 +513,16 @@ func (h *Handler) rotatePasskeyOf(
 func (h *Handler) refuseRotateWithoutAction(
 	ctx context.Context, w http.ResponseWriter, r *http.Request, p identity.Principal, id string,
 ) bool {
+	return h.refuseWithoutAction(ctx, w, r, p, principal.Ref(id))
+}
+
+// refuseWithoutAction refuses a write by a caller that does not hold
+// server:manage-principals on the installation. It writes the denial entry on
+// object and the answer, and it returns true when it refused. With no
+// authorizer it fails closed.
+func (h *Handler) refuseWithoutAction(
+	ctx context.Context, w http.ResponseWriter, r *http.Request, p identity.Principal, object string,
+) bool {
 	var err error
 
 	if h.authz == nil {
@@ -521,7 +538,7 @@ func (h *Handler) refuseRotateWithoutAction(
 	}
 
 	h.appendServerChangeReason(r, p, serverChange{
-		at: h.now(), action: identity.ActionServerManagePrincipals, object: principal.Ref(id),
+		at: h.now(), action: identity.ActionServerManagePrincipals, object: object,
 		outcome: audit.OutcomeDenied,
 	}, refusalReason(err))
 	h.writeError(ctx, w, err)
@@ -588,9 +605,10 @@ func rotateIDRefusal(id, oldPasskey string) string {
 // session of the caller, the caller itself, the sign-in time of the
 // session, and the audit entry of the request. The fresh check has refused
 // a request with no session before the handler runs. A request that reaches
-// this function without a session keeps an empty principal and no sign-in
-// time, so the checks of the passkey service refuse it and write a denial
-// entry. This branch is fail closed and never passes.
+// this function without a session keeps the caller, but it has an empty
+// principal ID, an empty session ID and no sign-in time. The passkey service
+// refuses an actor with an empty principal ID ("no caller") and writes a
+// denial entry. This branch is fail closed and never passes.
 func breakGlassActor(r *http.Request, e audit.Entry, p identity.Principal) *mfasvc.Actor {
 	caller, ok := sessionFromRequest(r)
 	if !ok {

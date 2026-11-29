@@ -394,6 +394,18 @@ func rotateWithNoAuthorizer(t *testing.T) {
 		t.Fatalf("rotate with no authorizer = %v, want identity.ErrDenied", err)
 	}
 
+	// The cause pins the guard: with the nil-Authorizer branch removed, the
+	// service would reach the Authorizer and fail with another cause or a panic.
+	refusal := oneRefusal(t, f)
+
+	if refusal.Outcome != audit.OutcomeDenied {
+		t.Fatalf("refusal outcome = %s, want %s", refusal.Outcome, audit.OutcomeDenied)
+	}
+
+	if changes := refusal.Changes; len(changes) != 1 || changes[0].New != "the caller does not hold the action" {
+		t.Fatalf("refusal changes = %+v, want the cause of the action check", changes)
+	}
+
 	wantGlassUnchanged(t, f, old, mfasvc.ActionPasskeyRotated)
 }
 
@@ -416,6 +428,19 @@ func rotateWithNoGuard(t *testing.T) {
 		newPasskey("new"))
 	if !errors.Is(err, identity.ErrDenied) {
 		t.Fatalf("rotate with no guard = %v, want identity.ErrDenied", err)
+	}
+
+	// The cause pins the fallback: with the AdminOnlyGuard fallback removed, the
+	// service would fail on a nil Guard instead of the reach refusal.
+	refusal := oneRefusal(t, f)
+
+	if refusal.Outcome != audit.OutcomeDenied {
+		t.Fatalf("refusal outcome = %s, want %s", refusal.Outcome, audit.OutcomeDenied)
+	}
+
+	if changes := refusal.Changes; len(changes) != 1 ||
+		changes[0].New != "the caller does not hold the rights of the account" {
+		t.Fatalf("refusal changes = %+v, want the cause of the reach check", changes)
 	}
 
 	wantGlassUnchanged(t, f, old, mfasvc.ActionPasskeyRotated)

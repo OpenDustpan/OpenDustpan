@@ -50,6 +50,20 @@ func ServeBreakGlassRotateForTest(h *Handler, w http.ResponseWriter, r *http.Req
 	h.rotateBreakGlass(w, r, p, identity.ServerObject())
 }
 
+// ServeBreakGlassAddForTest calls the add handler of h with p as the caller,
+// without the route and its checks.
+func ServeBreakGlassAddForTest(h *Handler, w http.ResponseWriter, r *http.Request, p identity.Principal) {
+	h.addBreakGlass(w, r, p, identity.ServerObject())
+}
+
+// ServeBreakGlassStaleRefusalForTest answers r with the refusal of a
+// break-glass write whose fresh check returned a stale sign-in, with p as the
+// caller. The request of the test decides whether a console session is
+// present.
+func ServeBreakGlassStaleRefusalForTest(h *Handler, w http.ResponseWriter, r *http.Request, p identity.Principal) {
+	h.breakGlassRefusal(r.Context(), w, r, p, reauthenticateError{url: localSignInPath, window: time.Hour})
+}
+
 // WithPrincipalForTest returns ctx carrying p, as enforce stores the caller
 // before it runs a resolver, so a test can call a resolver directly.
 func WithPrincipalForTest(ctx context.Context, p identity.Principal) context.Context {

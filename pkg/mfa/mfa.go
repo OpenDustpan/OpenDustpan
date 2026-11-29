@@ -234,8 +234,9 @@ type PasskeyStore interface {
 	// Validate refuses or that belongs to another person, ErrAlreadyExists
 	// for a passkey ID or a credential ID that any person holds, ErrNotFound
 	// for oldID that is not a passkey of personID and for a person that is
-	// not a break-glass account, and localuser.ErrDemoFixed for the demo
-	// person. A failed insert changes nothing.
+	// not a break-glass account, ErrSuspended for a suspended oldID, which
+	// keeps its suspension, and localuser.ErrDemoFixed for the demo person.
+	// A failed insert changes nothing.
 	RotatePasskey(ctx context.Context, personID, oldID string, next Passkey, e audit.Entry) error
 	// AddBreakGlassPerson stores the break-glass person p and its first
 	// passkey, and appends e, in one transaction. The person and the passkey

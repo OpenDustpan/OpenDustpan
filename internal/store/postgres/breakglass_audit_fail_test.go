@@ -221,3 +221,65 @@ func TestBreakGlassRotateAuditAppendFailsClosed(t *testing.T) {
 			keys, keysErr, old.ID)
 	}
 }
+
+// TestBreakGlassRotateRefusesInvalidNextPasskey sends a new passkey that is
+// not valid straight to the store: its ID has no passkey prefix, which the
+// database accepts. The store refuses it with mfa.ErrInvalid before the
+// transaction. The fault on the delete of the old passkey shows that no
+// statement of the rotation runs, and the old passkey stays.
+func TestBreakGlassRotateRefusesInvalidNextPasskey(t *testing.T) {
+	t.Parallel()
+
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL break-glass rotation check test", envURL)
+	}
+
+	s := open(t, base)
+	at := postgresAuditFailTime()
+
+	p := principal.Principal{
+		CreatedAt: at, UpdatedAt: at, DisabledAt: time.Time{}, ID: "prn-bg-rotate-invalid",
+		Subject: "bg-rotate-invalid@example.com", DisplayName: "", Kind: principal.KindPerson,
+		Source: principal.SourceLocal, Namespace: "", GroupCount: 0, BreakGlass: true,
+	}
+	if err := s.CreatePrincipal(t.Context(), p, storetest.ServerChange(at, principal.Ref(p.ID))); err != nil {
+		t.Fatalf("create the break-glass account: %v", err)
+	}
+
+	old := mfa.Passkey{
+		CreatedAt: at, LastUsedAt: time.Time{}, SuspendedAt: time.Time{},
+		ID: "pky-old-invalid", PersonID: p.ID, Name: "old-key",
+		CredentialID: []byte("credential-old-invalid"), PublicKey: []byte("cose-key"),
+		Transports: nil, AAGUID: [16]byte{}, SignCount: 0, BackupEligible: false,
+	}
+	if err := s.AddPasskey(t.Context(), old, storetest.ServerChange(at, "passkey:"+old.ID)); err != nil {
+		t.Fatalf("add the old passkey: %v", err)
+	}
+
+	next := mfa.Passkey{
+		CreatedAt: at, LastUsedAt: time.Time{}, SuspendedAt: time.Time{},
+		ID: "key-next-invalid", PersonID: p.ID, Name: "next-key",
+		CredentialID: []byte("credential-next-invalid"), PublicKey: []byte("cose-key"),
+		Transports: nil, AAGUID: [16]byte{}, SignCount: 0, BackupEligible: false,
+	}
+
+	fault := postgres.FailStatementForTest(s, "DeletePasskey")
+
+	err := s.RotatePasskey(t.Context(), p.ID, old.ID, next, storetest.ServerChange(at, "passkey:"+next.ID))
+	if !errors.Is(err, mfa.ErrInvalid) {
+		t.Fatalf("rotation to a passkey that is not valid = %v, want mfa.ErrInvalid", err)
+	}
+
+	if fired := fault.Fired(); fired != 0 {
+		t.Fatalf("delete of the old passkey ran %d times before the refusal, want 0", fired)
+	}
+
+	fault.Restore()
+
+	keys, keysErr := s.Passkeys(t.Context(), p.ID)
+	if keysErr != nil || len(keys) != 1 || keys[0].ID != old.ID {
+		t.Fatalf("passkeys after the refused rotation = %+v, %v; want the old passkey %s only",
+			keys, keysErr, old.ID)
+	}
+}

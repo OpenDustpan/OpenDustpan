@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/mfa"
@@ -114,8 +115,10 @@ func TestSweepExemptionAppendFailsClosed(t *testing.T) {
 // TestSweepExemptionRefusesEntryOutsideServerScope proves that the sweep
 // checks the exemption record that the entry function returns: an entry of a
 // namespace scope is refused before the append, the transaction rolls back,
-// and no scope gets an entry. The entry function is the only input, so the
-// check of the store is the layer that the test reaches.
+// and no scope gets an entry. The append of an entry does not refuse a scope
+// (TestAppendAuditEntryAcceptsEntryOfAnotherScope), so the pre-check in the
+// sweep is the only layer that refuses the record. The test fails when that
+// pre-check is removed.
 func TestSweepExemptionRefusesEntryOutsideServerScope(t *testing.T) {
 	t.Parallel()
 
@@ -207,16 +210,48 @@ func TestAddBreakGlassPersonAuditAppendFailsClosed(t *testing.T) {
 	}
 }
 
+// TestAppendAuditEntryAcceptsEntryOfAnotherScope proves that the append of an
+// entry does not refuse an entry of a namespace scope. The refusals of the
+// two tests below therefore come from the pre-checks of the sweep and of
+// AddBreakGlassPerson, not from the append.
+func TestAppendAuditEntryAcceptsEntryOfAnotherScope(t *testing.T) {
+	t.Parallel()
+
+	s := openBreakGlassStore(t)
+
+	entry := storetest.ServerChange(breakGlassTestTime(), principal.Ref("prn-other-scope"))
+	entry.Namespace = "team-a"
+
+	err := s.inTx(t.Context(), func(q *db.Queries) error {
+		_, appendErr := appendAuditEntry(t.Context(), q, entry)
+
+		return appendErr
+	})
+	if err != nil {
+		t.Fatalf("append of an entry of a namespace = %v, want nil", err)
+	}
+}
+
 // TestAddBreakGlassPersonRefusesEntryOutsideServerScope proves that the store
 // checks the entry of an add of a break-glass person: an entry of a namespace
 // scope is refused with audit.ErrInvalidEntry before the transaction, and no
-// person, passkey or entry is stored. The entry is the only hostile input, so
-// the check of the store is the layer that the test reaches.
+// person, passkey or entry is stored. A trigger aborts each insert of a
+// principal with a distinct error, so a refusal that comes after the insert
+// of the person gives that error and not audit.ErrInvalidEntry. The append of
+// an entry does not refuse a scope (TestAppendAuditEntryAcceptsEntryOfAnotherScope),
+// so the pre-check in AddBreakGlassPerson is the only layer that refuses the
+// entry. The test fails when that pre-check is removed.
 func TestAddBreakGlassPersonRefusesEntryOutsideServerScope(t *testing.T) {
 	t.Parallel()
 
 	s := openBreakGlassStore(t)
 	at := breakGlassTestTime()
+
+	err := s.ExecForTest(t.Context(), `CREATE TRIGGER break_glass_principal_insert BEFORE INSERT ON principals
+BEGIN SELECT RAISE(ABORT, 'principal insert reached'); END`)
+	if err != nil {
+		t.Fatalf("create the principal insert trigger: %v", err)
+	}
 
 	p := principal.Principal{
 		CreatedAt: at, UpdatedAt: at, DisabledAt: time.Time{}, ID: "prn-bg-scope-add",
@@ -236,7 +271,7 @@ func TestAddBreakGlassPersonRefusesEntryOutsideServerScope(t *testing.T) {
 	entry.Namespace = "team-a"
 	entry.Changes = []audit.Change{{Key: "passkey", Old: nil, New: first.ID, Layer: "", TakesEffect: ""}}
 
-	err := s.AddBreakGlassPerson(t.Context(), p, first, entry)
+	err = s.AddBreakGlassPerson(t.Context(), p, first, entry)
 	if !errors.Is(err, audit.ErrInvalidEntry) {
 		t.Fatalf("add with an entry of a namespace = %v, want audit.ErrInvalidEntry", err)
 	}

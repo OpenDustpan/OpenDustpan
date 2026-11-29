@@ -3,6 +3,7 @@ package server_test
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -91,6 +92,112 @@ func TestBreakGlassRotateHandlerRefusesWithoutAction(t *testing.T) {
 				got.Action != string(identity.ActionServerManagePrincipals) {
 				t.Fatalf("entry = outcome %q object %q action %q, want a denied rotation of %q",
 					got.Outcome, got.Object, got.Action, principal.Ref(accountID))
+			}
+		})
+	}
+}
+
+// TestBreakGlassStaleRefusalWithoutSession sends a stale sign-in error with no
+// console session to the refusal of a break-glass write. The answer is the
+// plain fresh-step refusal with no enrollment path. The handler has no passkey
+// service, so a removed session check reads the passkeys of a caller that has
+// no session and fails, and the test does not pass by accident.
+func TestBreakGlassStaleRefusalWithoutSession(t *testing.T) {
+	t.Parallel()
+
+	const enrollPath = "/api/dustpan/v1/me/passkeys/register/begin"
+
+	rec := &rotateAuditRecorder{ServerStore: nil, entries: nil}
+	h := apiserver.NewBreakGlassRotateRefusalHandlerForTest(rotateDenyAuthz{Authorizer: nil}, rec,
+		time.Date(2026, 11, 26, 9, 0, 0, 0, time.UTC))
+
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, breakGlassPath, http.NoBody)
+	w := httptest.NewRecorder()
+
+	var caller identity.Principal
+
+	apiserver.ServeBreakGlassStaleRefusalForTest(h, w, r, caller)
+
+	got := decodeErrorBody(t, w)
+	if w.Code != http.StatusForbidden || got.ErrorCode != freshErrorCode {
+		t.Fatalf("stale refusal with no session = %d %s, want 403 with errorCode %s",
+			w.Code, w.Body.String(), freshErrorCode)
+	}
+
+	if strings.Contains(got.Message, enrollPath) {
+		t.Fatalf("message = %q, want no enrollment path for a caller with no session", got.Message)
+	}
+}
+
+// readCountBody is a request body that counts its reads.
+type readCountBody struct {
+	rest  string
+	reads int
+}
+
+func (b *readCountBody) Read(p []byte) (int, error) {
+	b.reads++
+
+	if b.rest == "" {
+		return 0, io.EOF
+	}
+
+	n := copy(p, b.rest)
+	b.rest = b.rest[n:]
+
+	return n, nil
+}
+
+// TestBreakGlassAddHandlerRefusesWithoutAction calls the add handler without
+// the route in front of it, so the handler check is the only layer that this
+// test reaches. Each row answers 403, writes one denied entry on the
+// break-glass object, and reads no body. The passkey service is nil here: a
+// removed handler check reaches the service and fails on the nil service, so
+// the test does not pass by accident.
+func TestBreakGlassAddHandlerRefusesWithoutAction(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		authz identity.Authorizer
+	}{
+		{name: "the authorizer refuses the action", authz: rotateDenyAuthz{Authorizer: nil}},
+		{name: "no authorizer is wired", authz: nil},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			rec := &rotateAuditRecorder{ServerStore: nil, entries: nil}
+			h := apiserver.NewBreakGlassRotateRefusalHandlerForTest(tc.authz, rec,
+				time.Date(2026, 11, 26, 9, 0, 0, 0, time.UTC))
+
+			body := &readCountBody{rest: breakGlassAddBody, reads: 0}
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, breakGlassPath, body)
+			w := httptest.NewRecorder()
+
+			var caller identity.Principal
+
+			apiserver.ServeBreakGlassAddForTest(h, w, r, caller)
+
+			if w.Code != http.StatusForbidden {
+				t.Fatalf("status = %d, want %d: %s", w.Code, http.StatusForbidden, w.Body.String())
+			}
+
+			if body.reads != 0 {
+				t.Fatalf("body reads = %d, want none", body.reads)
+			}
+
+			if len(rec.entries) != 1 {
+				t.Fatalf("entries = %d, want one denied entry", len(rec.entries))
+			}
+
+			got := rec.entries[0]
+			if got.Outcome != audit.OutcomeDenied || got.Object != "break-glass" ||
+				got.Action != string(identity.ActionServerManagePrincipals) {
+				t.Fatalf("entry = outcome %q object %q action %q, want a denied add on %q",
+					got.Outcome, got.Object, got.Action, "break-glass")
 			}
 		})
 	}
