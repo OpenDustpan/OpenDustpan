@@ -10,7 +10,7 @@ The user path this change must make work:
 1. **API.** Developer starts runner job C on the same workspace while job A applies. Job C registers its claim on the register route of the dependency item.
 2. **API.** Server refuses claim C with 409 that names blocking claim A, and moves job C to blocked. Developer reads the refusal with a job read.
 3. **Docs page.** Developer reads the guide for refused claims and blocked jobs.
-4. **E2e.** BLOCKED by the register route and the claim record of two-disjoint-claims: the e2e step cannot name its route and credential kind until that item ships. It then runs two runner jobs with real OpenTofu and a fake provider, with the job token of each runner phase, and checks that the provider log has no call from job C.
+4. **E2e.** BLOCKED by the register route and the claim record of two-disjoint-claims: the e2e step cannot name its route and credential kind until that item ships. It then runs a step that uses `e2e.NoCLI()` and registers the claims of two runner jobs through the register route with the job token of each job, and checks that job C gets no accepted claim. The runner protocol makes this call. The OpenTofu CLI never calls this route.
 
 Errors the person may hit, and the one command that helps:
 
