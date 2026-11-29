@@ -145,6 +145,10 @@ func TestApplyJobLayerDenialAuditedThroughWiring(t *testing.T) {
 		t.Fatal("the server did not build the claimer")
 	}
 
+	if store == nil {
+		t.Fatal("the server did not build the store")
+	}
+
 	stored := storeWiringJob(t, store)
 
 	var pc job.PhaseClaim
