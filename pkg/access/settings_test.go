@@ -229,13 +229,9 @@ func TestInstallationGrantsReachNamespacesDeclaration(t *testing.T) {
 
 	d := reachSettingDeclaration(t)
 	if d.Level != setting.LevelInstallation || d.Kind != setting.KindBool ||
-		d.Default != access.DefaultInstallationGrantsReachNamespaces || !d.Database || d.Secret ||
+		d.Default != "true" || !d.Database || d.Secret ||
 		d.Apply != setting.ApplyLive || d.Doc == "" {
 		t.Fatalf("declaration = %+v, want the installation setting of the reach of an installation grant", d)
-	}
-
-	if access.DefaultInstallationGrantsReachNamespaces != "true" {
-		t.Fatalf("default = %q, want \"true\"", access.DefaultInstallationGrantsReachNamespaces)
 	}
 
 	tests := []struct {
@@ -245,7 +241,7 @@ func TestInstallationGrantsReachNamespacesDeclaration(t *testing.T) {
 	}{
 		{name: "true is allowed", value: "true", want: true},
 		{name: "false is allowed", value: "false", want: true},
-		{name: "the default is allowed", value: access.DefaultInstallationGrantsReachNamespaces, want: true},
+		{name: "the default is allowed", value: "true", want: true},
 		{name: "a word is refused", value: "many", want: false},
 		{name: "an empty value is refused", value: "", want: false},
 		{name: "a number is refused", value: "1", want: false},

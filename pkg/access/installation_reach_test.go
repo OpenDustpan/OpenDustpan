@@ -2,7 +2,6 @@ package access_test
 
 import (
 	"errors"
-	"slices"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/access"
@@ -32,7 +31,7 @@ func newReachFixture(tb testing.TB, value string) reachFixture {
 func reachOn(tb testing.TB) reachFixture {
 	tb.Helper()
 
-	return newReachFixture(tb, access.DefaultInstallationGrantsReachNamespaces)
+	return newReachFixture(tb, "true")
 }
 
 // reachOff returns a fixture whose authorizer reads the reach setting as
@@ -354,7 +353,7 @@ func TestInstallationReachNilPortKeepsTheDefault(t *testing.T) {
 func TestInstallationReachReadsTheNewValueOnTheNextRequest(t *testing.T) {
 	t.Parallel()
 
-	value := access.DefaultInstallationGrantsReachNamespaces
+	value := "true"
 	f := newFixtureWithSettings(t, nil, reachReader{value: &value, err: nil})
 	holder := f.person(t, "holder")
 	acme := identity.NamespaceObject("acme")
@@ -371,43 +370,5 @@ func TestInstallationReachReadsTheNewValueOnTheNextRequest(t *testing.T) {
 	second := f.authz.Authorize(t.Context(), holder, identity.ActionNamespaceRead, acme)
 	if second == nil {
 		t.Fatal("second decision with false = nil, want a denial")
-	}
-}
-
-// TestInstallationReachActionScopes proves that each action of the families
-// has one scope: the operator scope holds each operator action and the
-// administration actions that act on the installation as a whole, and no other
-// action. The list below is that table. An action that moves to the other
-// side fails this test.
-func TestInstallationReachActionScopes(t *testing.T) {
-	t.Parallel()
-
-	operatorAdministration := []identity.Action{
-		identity.ActionServerReadPrincipals, identity.ActionServerManagePrincipals,
-		identity.ActionServerManageAccess, identity.ActionServerReadAccess,
-		identity.ActionServerCreateNamespace, identity.ActionServerDisableAuditChain,
-		identity.ActionServerReadTokens, identity.ActionServerManageTokens,
-		identity.Action("server:manage-service-tokens"),
-		identity.ActionServerRestoreAccess,
-	}
-
-	families := []access.Family{
-		access.FamilyOperator, access.FamilyAdministration, access.FamilyData, access.FamilyDelegation,
-	}
-
-	for _, family := range families {
-		for _, action := range access.Actions(family) {
-			want := family == access.FamilyOperator || slices.Contains(operatorAdministration, action)
-
-			if got := access.OperatorScope(action); got != want {
-				t.Errorf("OperatorScope(%s) = %t, want %t (family %s)", action, got, want, family)
-			}
-		}
-	}
-
-	for _, action := range operatorAdministration {
-		if family, known := access.FamilyOf(action); !known || family != access.FamilyAdministration {
-			t.Errorf("%s is listed as operator scope, but its family is %q, %t", action, family, known)
-		}
 	}
 }

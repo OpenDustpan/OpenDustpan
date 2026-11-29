@@ -121,12 +121,12 @@ func (a *Authorizer) GrantsReachNamespaces(ctx context.Context) (bool, error) {
 	return InstallationGrantsReachNamespaces(ctx, a.settings)
 }
 
-// OperatorScope reports whether action has operator scope: each action of the operator family, and the administration
-// actions that act
-// on the installation as a whole. A grant on the installation gives an action
-// inside a namespace only when the setting of the reach allows it, and it always
-// gives an action of the operator scope.
-func OperatorScope(action identity.Action) bool {
+// operatorScope reports whether action has operator scope: each action of the
+// operator family, and the administration actions that act on the installation
+// as a whole. A grant on the installation gives an action inside a namespace
+// only when the setting of the reach allows it, and it always gives an action
+// of the operator scope.
+func operatorScope(action identity.Action) bool {
 	if family, known := FamilyOf(action); known && family == FamilyOperator {
 		return true
 	}
@@ -382,7 +382,7 @@ func (a *Authorizer) reachGrants(ctx context.Context, subjects []Subject, action
 	// is false, unless its action has operator scope: such a grant gives no
 	// action inside a namespace. The lists read grants without the chain, so
 	// this check decides here.
-	if !reaches && !OperatorScope(action) {
+	if !reaches && !operatorScope(action) {
 		grants = withoutServerGrants(grants)
 	}
 

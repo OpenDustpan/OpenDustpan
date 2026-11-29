@@ -984,9 +984,10 @@ func (e *installationReachError) Unwrap() error { return &e.denied }
 func (h *Handler) refuseInstallationReach(
 	ctx context.Context, caller identity.Principal, action identity.Action, p principal.Principal,
 ) error {
-	// Defense in depth: the authorizer and the route gate decide the access of
-	// the administrator token too; this check stays so that the refusal never
-	// limits that token, whatever the other layers do.
+	// The bootstrap administrator token bypasses the reach setting because it
+	// must always be able to recover installation access, including principal
+	// operations on namespace-scoped principals, even when the setting is false
+	// or unreadable. The route gate and authorizer still evaluate the token.
 	if caller.Admin || p.Namespace == "" {
 		return nil
 	}

@@ -25,6 +25,29 @@ import (
 // errReachSettingRead is the failure of a read of the reach setting.
 var errReachSettingRead = errors.New("reach setting read failed")
 
+// reachSettingFirstOKThenFail answers the reach setting as true for the first
+// read and fails on each later read. It exercises the handler guard that runs
+// after an earlier reach-setting read in the same request.
+type reachSettingFirstOKThenFail struct {
+	reads int
+}
+
+func (r *reachSettingFirstOKThenFail) Effective(_ context.Context, _ setting.Scope, key string) (setting.Item, error) {
+	if key != access.SettingInstallationGrantsReachNamespaces {
+		return setting.Item{}, fmt.Errorf("%w: setting %s", errReachSettingRead, key)
+	}
+
+	r.reads++
+	if r.reads > 1 {
+		return setting.Item{}, errReachSettingRead
+	}
+
+	decl := reachSettingDeclaration()
+	value := decl.Default
+
+	return setting.Effective(decl, &value, nil), nil
+}
+
 // reachSettingFixed is a settings port that answers the reach setting with
 // the value that the test sets. A test that sets fail answers a failed read,
 // so a wrong key fails closed. A test that sets unavailable answers a
@@ -510,6 +533,78 @@ func checkDeniedNamespaceAction(t *testing.T, f accessFixture, body string) {
 
 	if !slices.Contains(rows, "principal:prn-nia auditor @server") {
 		t.Fatalf("export of the installation = %q, want the grant of nia on @server", rows)
+	}
+}
+
+// TestInstallationReachPrincipalReadFailsAfterFirstRead proves the handler
+// guard refuseInstallationReach denies when the reach setting read fails after
+// an earlier successful read in the same request. For GET /api/server/principals/{id}
+// and GET /api/server/principals/{id}/groups this handler check is the only
+// layer that applies the reach setting.
+func TestInstallationReachPrincipalReadFailsAfterFirstRead(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		path string
+	}{
+		{name: "get principal", path: "/api/server/principals/prn-ns-bot"},
+		{name: "list groups of principal", path: "/api/server/principals/prn-ns-bot/groups"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			reader := &reachSettingFirstOKThenFail{reads: 0}
+			f := newAccessFixturePorts(t, accessPorts{
+				collections:   nil,
+				settings:      nil,
+				authzSettings: reader,
+			})
+			seedReachBot(t, f.store)
+
+			status, body := callAs(t, f, "ann", apiCall{http.MethodGet, tc.path, "", 0})
+			if status != http.StatusForbidden && status != http.StatusInternalServerError &&
+				status != http.StatusServiceUnavailable {
+				t.Fatalf("status = %d %s, want 403, 500 or 503", status, body)
+			}
+			if strings.Contains(body, "prn-ns-bot") || strings.Contains(body, `"subject":"ns-bot"`) {
+				t.Fatalf("body holds principal data: %s", body)
+			}
+
+			checkReachReadFailureAudit(t, f, reader)
+		})
+	}
+}
+
+func checkReachReadFailureAudit(t *testing.T, f accessFixture, reader *reachSettingFirstOKThenFail) {
+	t.Helper()
+
+	listing, err := f.store.List(t.Context(), audit.ServerScope, audit.Page{Size: audit.MaxPageSize, Before: 0})
+	if err != nil {
+		t.Fatalf("list @server entries: %v", err)
+	}
+
+	denied := 0
+	for i := range listing.Entries {
+		e := listing.Entries[i]
+		if e.Subject != "ann" || e.Outcome != audit.OutcomeDenied {
+			continue
+		}
+		denied++
+		if e.Reason != refusalapi.ReasonFailed {
+			t.Fatalf("denied reason = %q, want %q", e.Reason, refusalapi.ReasonFailed)
+		}
+	}
+	if denied != 1 {
+		t.Fatalf("denied entries = %d, want 1", denied)
+	}
+	if reader.reads < 2 {
+		t.Fatalf("reach setting reads = %d, want at least 2", reader.reads)
+	}
+	if got, err := f.store.GetPrincipal(t.Context(), "prn-ns-bot"); err != nil || got.ID != "prn-ns-bot" {
+		t.Fatalf("principal after denied read = %+v, %v", got, err)
 	}
 }
 

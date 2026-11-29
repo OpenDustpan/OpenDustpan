@@ -19,10 +19,10 @@ const SettingCollectionUnitCap = "accessReview.collectionUnitCap"
 // value and its source.
 const SettingInstallationGrantsReachNamespaces = "access.installationGrantsReachNamespaces"
 
-// DefaultInstallationGrantsReachNamespaces is the value of
+// defaultInstallationGrantsReachNamespaces is the value of
 // SettingInstallationGrantsReachNamespaces when no administrator set another
 // one. A grant on the installation then reaches each namespace.
-const DefaultInstallationGrantsReachNamespaces = "true"
+const defaultInstallationGrantsReachNamespaces = "true"
 
 // Bounds of the cap of the export of a collection.
 const (
@@ -95,7 +95,7 @@ func accessReviewDeclarations() []setting.Declaration {
 func installationReachDeclaration() setting.Declaration {
 	return setting.Declaration{
 		Key: SettingInstallationGrantsReachNamespaces, Level: setting.LevelInstallation, Kind: setting.KindBool,
-		Default: DefaultInstallationGrantsReachNamespaces, Secret: false, Database: true,
+		Default: defaultInstallationGrantsReachNamespaces, Secret: false, Database: true,
 		StaticCredentialHost: false,
 		Apply:                setting.ApplyLive,
 		Check:                nil,

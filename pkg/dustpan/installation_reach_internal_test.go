@@ -132,10 +132,11 @@ func TestPrincipalServiceWithoutReachSourceFailsClosed(t *testing.T) {
 }
 
 // TestInstallationReachWiring proves the wiring of the installation reach
-// setting through a server that NewServer builds: the value false, stored in
-// the settings store of that server, makes the authorizer of the server deny a
-// namespace action to a person whose only grants are on the installation. The
-// manual lock service of the server checks each call with that authorizer.
+// setting through a server that NewServer builds. The same manual lock read of
+// a person whose only grants are on the installation succeeds with the value
+// true, and is denied with the value false, stored in the settings store of
+// that server. The manual lock service of the server checks each call with the
+// authorizer of the server.
 func TestInstallationReachWiring(t *testing.T) {
 	t.Parallel()
 
@@ -154,9 +155,6 @@ func TestInstallationReachWiring(t *testing.T) {
 		t.Fatal("newSettingService with a store = nil, want a service")
 	}
 
-	// Store false in the store that the server reads.
-	storeReachValue(t, settings, "false")
-
 	// A person with grants on the installation only: the viewer role holds
 	// namespace:read.
 	createReachFixture(t, w.store, time.Date(2026, time.November, 3, 12, 0, 0, 0, time.UTC))
@@ -170,6 +168,19 @@ func TestInstallationReachWiring(t *testing.T) {
 		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Subject: "holder", DisplayName: "",
 		Admin: false, TokenID: "", TokenExpiresAt: time.Time{}, Kind: "", Credential: "", JobID: "",
 	}
+
+	// Control arm: with true, the same read passes the authorizer. The store then
+	// reports that no lock exists, which is not a denial. This shows that the
+	// grant resolves for the holder, so a denial below comes from the setting.
+	storeReachValue(t, settings, "true")
+
+	_, controlErr := locks.Get(t.Context(), holder, manuallock.NamespaceTarget("acme"))
+	if !errors.Is(controlErr, manuallock.ErrNotLocked) {
+		t.Fatalf("manual lock read in a namespace with the reach true = %v, want manuallock.ErrNotLocked", controlErr)
+	}
+
+	// Store false in the store that the server reads.
+	storeReachValue(t, settings, "false")
 
 	_, err := locks.Get(t.Context(), holder, manuallock.NamespaceTarget("acme"))
 	if !errors.Is(err, identity.ErrDenied) {
@@ -190,8 +201,14 @@ func storeReachValue(t *testing.T, settings *setting.Service, value string) {
 		FenceVersion: 0, Reason: "", PrincipalKind: "", JobID: "", Origin: nil,
 	}
 
+	// The write names the revision that it read, so a second store reads it again.
+	current, readErr := settings.Get(t.Context(), setting.InstallationScope())
+	if readErr != nil {
+		t.Fatalf("read the settings revision: %v", readErr)
+	}
+
 	patch := setting.Patch{{Key: access.SettingInstallationGrantsReachNamespaces, Value: value, Delete: false}}
-	req := setting.PatchRequest{Entry: entry, IfMatch: 0, Fresh: true}
+	req := setting.PatchRequest{Entry: entry, IfMatch: current.Revision, Fresh: true}
 
 	if _, err := settings.Patch(t.Context(), setting.InstallationScope(), patch, req); err != nil {
 		t.Fatalf("store the reach setting: %v", err)
