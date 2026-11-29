@@ -74,11 +74,15 @@ When the server gets a stream chunk or an exit report, the server SHALL check th
 
 ### Requirement: validate local file
 
-When a runner operator runs the NEW command `opendustpan job steps validate` on a steps file, the command SHALL check the file locally with no server call.
+When a runner operator runs the NEW command `opendustpan job steps validate` on a steps file, the command SHALL check the file locally with no server call. The file holds `name` and `args` for each step. The command SHALL accept a file only when the server accepts the name and the arguments of each step, and SHALL print the refusal text that the server gives for the same step.
 
 #### Scenario: validate good file passes
 - **WHEN** the file holds a valid steps list
 - **THEN** the command prints the step count and exits 0.
+
+#### Scenario: validate gives the server result
+- **WHEN** a steps file with only `name` and `args` holds a hostile step, for example a duplicate name, a relative program or arguments above the byte bound
+- **THEN** the command accepts or refuses it as `job.ValidateSteps` does for the same step with a role and a phase, and the refusal text is the same.
 
 #### Scenario: validate bad file fails
 - **WHEN** the file holds a bad bound or a bad program form or malformed JSON or a missing file
