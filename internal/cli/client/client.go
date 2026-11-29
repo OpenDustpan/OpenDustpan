@@ -41,6 +41,7 @@ var ErrUsage = errors.New(
 		"  opendustpan audit-chain status\n" +
 		"  opendustpan audit-chain approve\n" +
 		"  opendustpan store check\n" +
+		"  opendustpan job steps validate <file>\n" +
 		"\n" +
 		"Back up:\n" +
 		"  opendustpan backup\n" +
