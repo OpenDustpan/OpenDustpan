@@ -232,8 +232,8 @@ func TestKillProcessRefusesAProcessIDThatIsNotPositive(t *testing.T) {
 		return nil
 	}
 
-	r.killProcess(0, syscall.SIGKILL)
-	r.killProcess(-1, syscall.SIGKILL)
+	r.killProcess(0)
+	r.killProcess(-1)
 
 	if len(calls) != 0 {
 		t.Fatalf("killProcess signaled %v, want no call", calls)

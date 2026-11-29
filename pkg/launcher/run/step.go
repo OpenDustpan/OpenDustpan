@@ -603,8 +603,8 @@ func (r *phaseRun) execStep(
 		r.note(log, "this launcher release does not upload declared outputs")
 	}
 
-	cmd, res, refused := r.checkedCommand(ctx, step, log)
-	if refused {
+	cmd, res, err := r.checkedCommand(ctx, step, log)
+	if err != nil {
 		return res
 	}
 
@@ -615,8 +615,8 @@ func (r *phaseRun) execStep(
 		r.note(log, "this launcher release gives no credentials to a tool step")
 	}
 
-	pr, pw, err := os.Pipe()
-	if err != nil {
+	pr, pw, pipeErr := os.Pipe()
+	if pipeErr != nil {
 		return stepResult{exitCode: -1, reason: "the launcher could not make the pipe of the output"}
 	}
 
@@ -649,11 +649,9 @@ func (r *phaseRun) execStep(
 		}
 	}()
 
-	res = r.waitStarted(ctx, cmd, step, onStart)
-
 	// The process group ends with the step, also the processes that the
-	// step left running.
-	r.killGroup(cmd.Process.Pid, syscall.SIGKILL)
+	// step left running: waitStarted ends it after the wait.
+	res = r.waitStarted(ctx, cmd, step, onStart)
 
 	t := time.NewTimer(pumpWait)
 
@@ -669,19 +667,39 @@ func (r *phaseRun) execStep(
 	return res
 }
 
+// startedPID returns the process ID of cmd, and false when cmd is nil or has
+// no process.
+func startedPID(cmd *exec.Cmd) (int, bool) {
+	if cmd == nil || cmd.Process == nil {
+		return 0, false
+	}
+
+	return cmd.Process.Pid, true
+}
+
 // waitStarted gives the process ID of the started step to onStart, and waits
 // for the end of the step.
 func (r *phaseRun) waitStarted(
 	ctx context.Context, cmd *exec.Cmd, step *protocol.Step, onStart func(pid int) error,
 ) stepResult {
+	// Defense in depth: execStep starts the process before it calls this
+	// function; this check stays so that a new caller never reads the process
+	// ID of a process that did not start. It does not rely on execStep.
+	pid, started := startedPID(cmd)
+	if !started {
+		return stepResult{exitCode: -1, reason: "the process of the step did not start"}
+	}
+
 	// Fail closed: a step whose process ID the launcher cannot store could
 	// leave an orphan after a restart, so its process group ends at once.
-	startErr := onStart(cmd.Process.Pid)
+	startErr := onStart(pid)
 	if startErr != nil {
-		r.killGroup(cmd.Process.Pid, syscall.SIGKILL)
+		r.killGroup(pid, syscall.SIGKILL)
 	}
 
 	res := r.wait(ctx, cmd, step)
+
+	r.killGroup(pid, syscall.SIGKILL)
 
 	if startErr != nil {
 		// A local state file I/O failure is log-only: the launcher has no
@@ -696,15 +714,16 @@ func (r *phaseRun) waitStarted(
 
 // checkedCommand checks the argument list of the step and returns its
 // process. On a refusal it writes the reason to the log and to the audit, and
-// returns the failed result and true. It starts nothing.
+// returns the failed result and ErrStepRefused, with no process. The process
+// is never nil when the error is nil. It starts nothing.
 func (r *phaseRun) checkedCommand(
 	ctx context.Context, step *protocol.Step, log launcher.Masker,
-) (*exec.Cmd, stepResult, bool) {
-	refuse := func(reason string) (*exec.Cmd, stepResult, bool) {
+) (*exec.Cmd, stepResult, error) {
+	refuse := func(reason string) (*exec.Cmd, stepResult, error) {
 		r.note(log, reason)
 		r.recordStepRefusal(ctx, step.Name, reason)
 
-		return nil, stepResult{exitCode: -1, reason: reason}, true
+		return nil, stepResult{exitCode: -1, reason: reason}, ErrStepRefused
 	}
 
 	// Fail closed: an argument list outside the bounds or an unknown program
@@ -722,7 +741,7 @@ func (r *phaseRun) checkedCommand(
 		return refuse(err.Error())
 	}
 
-	return cmd, stepResult{exitCode: 0, reason: ""}, false
+	return cmd, stepResult{exitCode: 0, reason: ""}, nil
 }
 
 // closeFile closes f, and writes a message when the close fails.
@@ -739,6 +758,9 @@ func (r *phaseRun) note(log launcher.Masker, text string) {
 	}
 }
 
+// orphanKillMessage is the log message before the kill of an orphan process.
+const orphanKillMessage = "end the orphan process of the step after a restart"
+
 // endOrphan ends the process group of the step of the state st after a
 // restart of the launcher, once. It fails closed: it signals the group only
 // when procs shows that the group is still the group of the step, so that a
@@ -752,6 +774,9 @@ func (r *phaseRun) endOrphan(ctx context.Context, st StepState, procs processIde
 
 	owns, why := procs.ownsGroup(st.Pid, st.PidStart)
 	if owns {
+		// The launcher has no audit sink: this line is the record of the kill.
+		r.log.InfoContext(ctx, orphanKillMessage, slog.String("step", st.Name), slog.Int("pid", st.Pid),
+			slog.String("reason", "the first process of the step still runs after a restart"))
 		r.killGroup(st.Pid, syscall.SIGKILL)
 
 		return
@@ -763,7 +788,10 @@ func (r *phaseRun) endOrphan(ctx context.Context, st StepState, procs processIde
 	// first process. Only those members get the signal, one by one, and each
 	// only when its start time just before the signal is still the start time
 	// of the list.
-	if members, _ := procs.survivors(st.Pid, st.PidStart); len(members) > 0 {
+	members, survivorsWhy := procs.survivors(st.Pid, st.PidStart)
+	if len(members) == 0 {
+		why += "; " + survivorsWhy
+	} else {
 		killed := 0
 
 		for _, m := range members {
@@ -771,7 +799,10 @@ func (r *phaseRun) endOrphan(ctx context.Context, st StepState, procs processIde
 				continue
 			}
 
-			r.killProcess(m.pid, syscall.SIGKILL)
+			// The launcher has no audit sink: this line is the record of the kill.
+			r.log.InfoContext(ctx, orphanKillMessage, slog.String("step", st.Name), slog.Int("pid", m.pid),
+				slog.String("reason", "a process of the group of the step runs after a restart"))
+			r.killProcess(m.pid)
 			killed++
 		}
 
@@ -787,9 +818,9 @@ func (r *phaseRun) endOrphan(ctx context.Context, st StepState, procs processIde
 	r.recordStepRefusal(ctx, st.Name, "the process group is not the group of the step: "+why)
 }
 
-// killProcess sends sig to the one process pid. A process that ended is not an
+// killProcess sends SIGKILL to the one process pid. A process that ended is not an
 // error.
-func (r *phaseRun) killProcess(pid int, sig syscall.Signal) {
+func (r *phaseRun) killProcess(pid int) {
 	// Defense in depth: survivors returns only positive process IDs; this check
 	// stays so that a new caller never signals the group of the caller (ID 0)
 	// or a group (negative ID).
@@ -797,7 +828,7 @@ func (r *phaseRun) killProcess(pid int, sig syscall.Signal) {
 		return
 	}
 
-	if err := r.kill(pid, sig); err != nil && !errors.Is(err, syscall.ESRCH) {
+	if err := r.kill(pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
 		r.log.Warn("signal a process of a step", slog.Int("pid", pid), slog.Any("error", err))
 	}
 }
@@ -826,8 +857,9 @@ const (
 
 // waiter is the state of the wait for one step.
 type waiter struct {
-	r    *phaseRun
-	cmd  *exec.Cmd
+	r *phaseRun
+	// pid is the ID of the first process of the step, which leads its group.
+	pid  int
 	step *protocol.Step
 	why  stopKind
 	kill <-chan time.Time
@@ -841,7 +873,7 @@ func (w *waiter) interrupt(k stopKind) {
 	}
 
 	w.why = k
-	w.r.killGroup(w.cmd.Process.Pid, syscall.SIGINT)
+	w.r.killGroup(w.pid, syscall.SIGINT)
 	w.kill = time.After(w.r.grace(w.step))
 }
 
@@ -849,6 +881,14 @@ func (w *waiter) interrupt(k stopKind) {
 // cancel or a stop, it sends SIGINT to the process group, and SIGKILL after
 // the grace period. On a lost claim it sends SIGKILL at once.
 func (r *phaseRun) wait(ctx context.Context, cmd *exec.Cmd, step *protocol.Step) stepResult {
+	// Defense in depth: waitStarted checks the process too; this check stays so
+	// that a new caller never waits for a process that did not start. It does
+	// not rely on waitStarted.
+	pid, started := startedPID(cmd)
+	if !started {
+		return stepResult{exitCode: -1, reason: "the process of the step did not start"}
+	}
+
 	waited := make(chan error, 1)
 
 	go func() { waited <- cmd.Wait() }()
@@ -861,7 +901,7 @@ func (r *phaseRun) wait(ctx context.Context, cmd *exec.Cmd, step *protocol.Step)
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()
 
-	w := &waiter{r: r, cmd: cmd, step: step, why: stopNone, kill: nil}
+	w := &waiter{r: r, pid: pid, step: step, why: stopNone, kill: nil}
 	stop, done := r.cfg.Stop, ctx.Done()
 
 	for {
@@ -871,7 +911,7 @@ func (r *phaseRun) wait(ctx context.Context, cmd *exec.Cmd, step *protocol.Step)
 		case <-deadline.C:
 			w.interrupt(stopTimeout)
 		case <-w.kill:
-			r.killGroup(cmd.Process.Pid, syscall.SIGKILL)
+			r.killGroup(pid, syscall.SIGKILL)
 		case <-stop:
 			stop = nil
 
@@ -879,10 +919,10 @@ func (r *phaseRun) wait(ctx context.Context, cmd *exec.Cmd, step *protocol.Step)
 		case <-done:
 			done = nil
 
-			r.killGroup(cmd.Process.Pid, syscall.SIGKILL)
+			r.killGroup(pid, syscall.SIGKILL)
 		case <-r.events:
 			if r.isLost() {
-				r.killGroup(cmd.Process.Pid, syscall.SIGKILL)
+				r.killGroup(pid, syscall.SIGKILL)
 			} else if r.isCanceled() {
 				w.interrupt(stopCanceled)
 			}

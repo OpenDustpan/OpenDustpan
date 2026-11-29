@@ -43,6 +43,8 @@ var (
 	ErrStepStateClaim = errors.New("the claim of the step state is not valid")
 	// ErrStepStateInvalid reports a state or a state file that is not valid.
 	ErrStepStateInvalid = errors.New("the step state is not valid")
+	// ErrStepStateClosed reports a store that has no directory to close.
+	ErrStepStateClosed = errors.New("the step state store has no directory")
 )
 
 // ClaimKey returns the key of the step states of one phase claim: the job ID
@@ -126,6 +128,13 @@ func NewStepState(root *os.Root) *StepStore {
 
 // Close closes the root of the store.
 func (s *StepStore) Close() error {
+	// Defense in depth: the caller keeps a store only after a successful
+	// NewStepState; this check stays so that a nil store, or a store with no
+	// root, is an error and never a panic. It does not rely on the caller.
+	if s == nil || s.root == nil {
+		return ErrStepStateClosed
+	}
+
 	if err := s.root.Close(); err != nil {
 		return fmt.Errorf("close the step state directory: %w", err)
 	}

@@ -312,6 +312,9 @@ func TestLauncherLimitsTheLogStream(t *testing.T) {
 		const n = 40
 
 		f := newFake(step("fast", "printf", "%s", strings.Repeat("x", n)))
+		// The launcher waits on the real clock to keep its rate cap, so this
+		// test reads the time of each chunk from the real clock too.
+		f.now = time.Now
 		cfg := config(t, f)
 		cfg.ChunkSize = 1
 		wantExit(t, cfg, launcher.ExitOK)
@@ -671,14 +674,14 @@ func TestLauncherResumesTheLogFromTheNextSequence(t *testing.T) {
 }
 
 // TestLauncherRestartKeepsLogCountAndHash takes the step state at the moment
-// that the server gets chunk 1: chunk 0 is acknowledged and the step still
-// runs. The state must hold the chunk count and the SHA-256 of the
-// acknowledged chunk. A launcher that restarts with this state reports that
-// count and that hash, not 0 and an empty hash.
+// that the server gets chunk 3: chunks 0, 1 and 2 are acknowledged and the
+// step still runs. The state must hold the chunk count and the SHA-256 of the
+// three acknowledged chunks. A launcher that restarts with this state reports
+// that count and that hash, not 0 and an empty hash.
 func TestLauncherRestartKeepsLogCountAndHash(t *testing.T) {
 	t.Parallel()
 
-	f := newFake(step("log", "printf", "aaaabbbb"))
+	f := newFake(step("log", "printf", "aaaabbbbccccdddd"))
 	state := newStore(t, t.TempDir())
 
 	var (
@@ -687,7 +690,7 @@ func TestLauncherRestartKeepsLogCountAndHash(t *testing.T) {
 	)
 
 	f.onLog = func(seq int) {
-		if seq == 1 {
+		if seq == 3 {
 			midRun, midRunErr = state.Load(testClaim, "log")
 		}
 	}
@@ -697,31 +700,46 @@ func TestLauncherRestartKeepsLogCountAndHash(t *testing.T) {
 	cfg.ChunkSize = 4
 	wantExit(t, cfg, launcher.ExitOK)
 
-	if midRunErr != nil || midRun.LogChunks != 1 || midRun.LogSHA256 != sum("aaaa") || midRun.NextLogSeq != 1 {
-		t.Fatalf("state at chunk 1 = %+v, %v; want 1 chunk, the SHA-256 of aaaa, next sequence 1",
+	if midRunErr != nil || midRun.LogChunks != 3 || midRun.LogSHA256 != sum("aaaabbbbcccc") ||
+		midRun.NextLogSeq != 3 {
+		t.Fatalf("state at chunk 3 = %+v, %v; want 3 chunks, the SHA-256 of aaaabbbbcccc, next sequence 3",
 			midRun, midRunErr)
 	}
 
 	midRun.State = run.StepRunning
 	midRun.Reported = false
 
+	wantRestartReport(t, midRun)
+}
+
+// wantRestartReport starts a launcher with the state st of the running step
+// "log". The launcher must report 3 chunks and the SHA-256 of aaaabbbbcccc,
+// keep the next sequence 3 and start no step again.
+func wantRestartReport(t *testing.T, st run.StepState) {
+	t.Helper()
+
 	restarted := newStore(t, t.TempDir())
-	if err := restarted.Save(midRun); err != nil {
+	if err := restarted.Save(st); err != nil {
 		t.Fatalf("save: %v", err)
 	}
 
-	f2 := newFake(step("log", "printf", "aaaabbbb"))
-	cfg2 := config(t, f2)
-	cfg2.StepState = restarted
-	wantExit(t, cfg2, launcher.ExitOK)
+	f := newFake(step("log", "printf", "aaaabbbbccccdddd"))
+	cfg := config(t, f)
+	cfg.StepState = restarted
+	wantExit(t, cfg, launcher.ExitOK)
 
-	end := f2.ends["log"]
-	if end.ExitCode != -1 || end.LogChunks != 1 || end.LogSHA256 != sum("aaaa") {
-		t.Fatalf("end after the restart = %+v, want exit -1, 1 chunk and the SHA-256 of aaaa", end)
+	end := f.ends["log"]
+	if end.ExitCode != -1 || end.LogChunks != 3 || end.LogSHA256 != sum("aaaabbbbcccc") {
+		t.Fatalf("end after the restart = %+v, want exit -1, 3 chunks and the SHA-256 of aaaabbbbcccc", end)
 	}
 
-	if len(f2.begun) != 0 {
-		t.Fatalf("begun = %v, want no second start", f2.begun)
+	after, err := restarted.Load(testClaim, "log")
+	if err != nil || after.NextLogSeq != 3 {
+		t.Fatalf("state after the restart = %+v, %v; want the next sequence 3", after, err)
+	}
+
+	if len(f.begun) != 0 {
+		t.Fatalf("begun = %v, want no second start", f.begun)
 	}
 }
 

@@ -114,9 +114,8 @@ type fakeServer struct {
 	// each stored log chunk.
 	endCalls int
 	logAt    []time.Time
-	// now gives the time of a stored log chunk. The launcher waits on the real
-	// clock to keep its rate cap, so the rate test needs a clock that moves
-	// with it.
+	// now gives the time of a stored log chunk and of a session answer. It is
+	// a fixed clock by default. The rate test sets the real clock.
 	now func() time.Time
 }
 
@@ -131,8 +130,14 @@ func newFake(steps ...protocol.Step) *fakeServer {
 		openAnswer: nil, renew: nil, begin: nil, beginErr: nil, endErr: nil, logErr: map[int]*session.Response{},
 		onLog: nil, onEnd: nil, logSeqs: nil, onLogTry: nil, finishAnswer: nil, renewals: 0, begun: nil,
 		logs: map[string][][]byte{}, ends: map[string]protocol.StepEnd{}, finish: nil, finishes: 0,
-		endCalls: 0, logAt: nil, now: time.Now,
+		endCalls: 0, logAt: nil, now: fixedNow,
 	}
+}
+
+// fixedNow is the default clock of the fake server: it gives the same time on
+// each call.
+func fixedNow() time.Time {
+	return time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC)
 }
 
 // answer returns an answer with the status and the JSON of v, or no body
