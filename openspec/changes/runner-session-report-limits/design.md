@@ -1,0 +1,35 @@
+## Context
+
+The launcher cuts step output at 65536 bytes. The server adapter reads a chunk against the job model bound of 1 MiB. A client that skips the launcher can send 16 times more. A refused exit report leaves no record. This change closes both gaps in the server adapter.
+
+## Files
+
+- pkg/runner/protocol/protocol.go (existing): add the constant `MaxSessionLogChunk = 64 << 10` beside `MaxLogChunksPerStep`.
+- internal/api/runnerapi/session.go (existing): `readLogChunk` reads and compares against `protocol.MaxSessionLogChunk`. `stepEnd` calls the refusal recorder for each refused report, through a NEW helper `recordEndRefusal`.
+- internal/api/runnerapi/session_hostile_test.go and internal/api/runnerapi/session_test.go (existing): the tests that use the job model bound use the protocol constant, and add the 65537-byte row and the exit report rows.
+- pkg/job/artifact.go (existing): not changed. The job model keeps 1 MiB.
+- internal/errcode: not changed.
+- docs/reference/runner-api.md (existing): the chunk bound and the table of refusals.
+
+## Decisions
+
+1. **Keep 400 `invalid` for an oversize chunk.** `runner.limit` is the pool limit (409) and keeps that one meaning. The wire code `invalid` with the reason `chunk-too-large` is what the docs table and the audit entry already say. A new catalog code needs a client that reads it, and none does. Benchmark: AWS and Google APIs answer an oversize body with the one generic invalid-argument code and put the field and the limit in the message.
+2. **The cap is 64 KiB at the adapter, and 1 MiB stays in the model.** No tag shipped, so no launcher in the field sends more (`git tag` lists nothing). The adapter bound is the protocol rule. The model bound is a second layer that does not rely on the adapter. Each layer stops an oversize chunk alone.
+3. **One audit entry for each refused exit report.** The entry goes through the refusal recorder that the log refusal uses, with the action `runner.step.end-refused` (NEW constant beside `runner.log.refused`), the claim, the job, the step and the reason. The shared denial limiter applies, as for the chunk. An entry that the limiter drops is counted, as for the chunk.
+4. **The first exit code stays.** The model already refuses another code with `job.ErrConflict`. The adapter keeps the 409 `conflict` answer and adds the entry only.
+
+## Threat model
+
+| Boundary | STRIDE | Threat | Layer | Guard | Hostile test |
+| --- | --- | --- | --- | --- | --- |
+| Runner session route | D | A client sends a huge log chunk to fill memory and the blob store. | boundary check | The adapter reads at most `protocol.MaxSessionLogChunk + 1` bytes and refuses a longer chunk. | Send 65537 bytes and see 400 `invalid` with the reason `chunk-too-large`. |
+| Runner session route | D | The same. | limit | The reader stops at the bound plus one byte, so memory stays bounded. | Send a body of 8 MiB and see that the handler reads at most 65537 bytes. |
+| Runner session route | D | The same. | model check | the job model bound in the recorder stays at 1 MiB, and does not rely on the adapter. | Call the recorder with a reserve of 1 MiB plus 1 byte and see `job.ErrInvalid`. |
+| Runner session route | R | A refused exit report leaves no record. | audit | `recordEndRefusal` writes one entry for each refusal. | Report a second exit with another code and find one entry with the claim, the step and the reason. |
+| Runner session route | T | A second exit report changes the stored code. | model check | `EndStepRecord` returns `job.ErrConflict`. | Report exit 0 then exit 1 and see 409 `conflict` and the code 0 stored. |
+| Runner session route | E | An exit report under a lost claim. | authorize at point of use | The session check answers 409 `claim-lost`. | Use a token from another claim and see 409 and one entry. |
+
+## Failure modes
+
+- The audit write fails or the limiter drops the entry: the refusal answer is the same, and the existing counter of dropped denials goes up.
+- A client that sent 1 MiB chunks gets 400 after the change. No tag shipped, so no installed client does.
