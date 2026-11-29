@@ -113,7 +113,7 @@ steps above, then continue with the next section.
 curl -s -X POST -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   https://dustpan.example.com/api/dustpan/v1/namespaces/$NS/jobs \
-  -d '{"unit":{"tool":"opentofu","name":"network"},"operation":"plan"}'
+  -d '{"unit":{"tool":"opentofu","name":"network"},"operation":"plan","location":{"repository":"acme/infra","ref":"main"}}'
 ```
 
 The start answers 201 with the new job. This version starts plan jobs only.
