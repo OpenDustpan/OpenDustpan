@@ -1626,6 +1626,23 @@ func (q *Queries) CountOpenUnmanagedScansOfTarget(ctx context.Context, arg Count
 	return count, err
 }
 
+const countOtherEnabledBreakGlassPrincipals = `-- name: CountOtherEnabledBreakGlassPrincipals :one
+SELECT COUNT(*) FROM principals
+WHERE id <> ? AND namespace = '' AND break_glass = 1 AND kind = 'person'
+  AND deleted_at_ms IS NULL AND disabled_at_ms IS NULL
+`
+
+// The enabled break-glass persons of the installation other than the
+// principal, with the condition of the conditional disable and delete. The
+// disable and the delete read it in their transaction to build the set of the
+// scope.
+func (q *Queries) CountOtherEnabledBreakGlassPrincipals(ctx context.Context, id string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countOtherEnabledBreakGlassPrincipals, id)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countOutputSharingRulesOfProducer = `-- name: CountOutputSharingRulesOfProducer :one
 SELECT COUNT(*)
 FROM output_sharing_rules

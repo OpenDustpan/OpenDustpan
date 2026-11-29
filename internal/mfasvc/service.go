@@ -26,6 +26,7 @@ import (
 	"opendustpan.org/opendustpan/internal/authgate"
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/sessionauth"
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -62,7 +63,7 @@ type Auditor interface {
 	AppendServer(ctx context.Context, e audit.Entry) (audit.Entry, error)
 }
 
-// Config holds the dependencies of a Service. Every field but Now, Guard,
+// Config holds the dependencies of a Service. Every field but Now, Reach,
 // Authorizer, FreshWindow and Log is required. A nil FreshWindow is
 // accepted and fails closed.
 type Config struct {
@@ -77,11 +78,10 @@ type Config struct {
 	// means that only an administrator of the identity layer passes the
 	// check of the action: the service fails closed.
 	Authorizer identity.Authorizer
-	// Guard checks that the caller holds the actions that the grants of the
-	// target account give, as the disable of a principal does. Nil means the
-	// AdminOnlyGuard: only an administrator passes the check. This fails
-	// closed.
-	Guard principal.Guard
+	// Reach reads the reach of the caller and of the person of a rotation.
+	// Nil means that no reach can be read: every rotation is refused. This
+	// fails closed.
+	Reach *access.ReachConfig
 	// FreshWindow returns the token freshness window of the session policy: the
 	// oldest console sign-in that a change of a break-glass account accepts.
 	// Nil, or a window of 0, means that no sign-in is fresh: the service fails
@@ -112,9 +112,8 @@ type Service struct {
 	// authz decides the action of the route on the installation. Nil means
 	// that only an administrator passes the check of the action.
 	authz identity.Authorizer
-	// guard checks that the caller holds the actions that the grants of the
-	// target account give. Nil means the AdminOnlyGuard.
-	guard principal.Guard
+	// reach reads the reaches that checkTargetReach compares. Nil refuses.
+	reach *access.ReachConfig
 	// freshWindow returns the freshness window. Nil means a window of 0.
 	freshWindow func(ctx context.Context) time.Duration
 	// watch counts the failed assertions for break-glass accounts. Nil
@@ -146,7 +145,7 @@ func New(cfg Config) (*Service, error) {
 
 	return &Service{
 		store: cfg.Store, rp: cfg.RP, audit: cfg.Audit, now: now, log: log,
-		authz: cfg.Authorizer, guard: cfg.Guard, freshWindow: cfg.FreshWindow, watch: nil,
+		authz: cfg.Authorizer, reach: cfg.Reach, freshWindow: cfg.FreshWindow, watch: nil,
 	}, nil
 }
 
@@ -754,9 +753,10 @@ func (s *Service) AddBreakGlassPerson(
 // action of the route, the fresh sign-in of the session of the caller, that
 // the person is a break-glass account, and that the caller holds the actions
 // that the grants of the account give. It returns mfa.ErrNotFound for a
-// person that is not a break-glass account, and an error that wraps
-// identity.ErrDenied for a caller that fails the action, the fresh sign-in
-// or the reach check. Each refusal writes one denial entry.
+// person that is not a break-glass account, an error that wraps
+// identity.ErrDenied for a caller that fails the action or the fresh sign-in,
+// and mfa.ErrOutsideReach for a caller whose reach does not cover the reach
+// of the person. Each refusal writes one denial entry.
 func (s *Service) RotatePasskey(ctx context.Context, a *Actor, personID, oldID string, next mfa.Passkey) error {
 	if a == nil {
 		return s.refuseNilActor(ctx, ActionRotateRefused)
@@ -777,9 +777,9 @@ func (s *Service) RotatePasskey(ctx context.Context, a *Actor, personID, oldID s
 	// The action, the fresh sign-in and the reach of the account: the route
 	// checks the action, and the HTTP adapter checks the fresh sign-in; each
 	// check here does not rely on them, so that a new caller of the service
-	// cannot skip one. The reach check is the check that the disable of a
-	// principal runs: a caller must hold every action that the grants of the
-	// account give, or the rotation would hand the caller the account.
+	// cannot skip one. The reach check follows below: the reach of the caller
+	// must cover the reach of the person, or the rotation would hand the caller
+	// the account.
 	if err := s.checkManagePrincipals(ctx, a, ActionRotateRefused, object); err != nil {
 		return err
 	}
@@ -914,26 +914,56 @@ func (s *Service) checkFreshSignIn(ctx context.Context, a *Actor, refused, objec
 			identity.ErrDenied, window))
 }
 
-// checkTargetReach refuses a caller that does not hold every action that the
-// grants of the account personID give: the same check that the disable of a
-// principal runs. A rotation hands the caller the account at its next
-// sign-in, so the caller must already hold what the account holds. With no
-// Guard wired, only an administrator passes. This fails closed.
+// checkTargetReach returns nil only when the reach of the caller covers the
+// reach of the person personID, as Service.checkReach of the local user
+// service does for a reset. A rotation hands the caller the account at its
+// next sign-in, so the caller must already hold what the person holds. An
+// empty ID, a caller with no principal, no reach config and a reach that
+// cannot be read refuse with mfa.ErrOutsideReach. Each refusal writes one
+// denial entry through refuse. If that write fails, the error still holds
+// mfa.ErrOutsideReach, so the rotation is refused.
 func (s *Service) checkTargetReach(ctx context.Context, a *Actor, object, personID string) error {
-	guard := s.guard
+	const cause = "the reach of the caller does not cover the reach of the person"
 
-	// Defense in depth: New accepts a Config without a Guard. This check
-	// stays so that such a Service lets only an administrator rotate a
-	// break-glass passkey.
-	if guard == nil {
-		guard = principal.AdminOnlyGuard{}
+	err := s.coverReach(ctx, a.PrincipalID, personID)
+	if err == nil {
+		return nil
 	}
 
-	if err := guard.CheckPrincipalGrants(ctx, a.Caller, personID); err != nil {
-		return s.refuse(ctx, a.Entry, on(ActionRotateRefused, object),
-			"the caller does not hold the rights of the account",
-			fmt.Errorf("%w: %s does not hold the actions that the grants of %s give: %w",
-				identity.ErrDenied, a.Caller.Subject, principal.Ref(personID), err))
+	return s.refuse(ctx, a.Entry, on(ActionRotateRefused, object), cause, err)
+}
+
+// coverReach compares the reach of the principal holder with the reach of the
+// principal target. It wraps each failure in mfa.ErrOutsideReach.
+func (s *Service) coverReach(ctx context.Context, holder, target string) error {
+	// Defense in depth: RotatePasskey and the HTTP adapter refuse an empty ID
+	// and a caller with no principal. These checks stay so that a new caller
+	// cannot reach a reach read with an empty ID, and they do not rely on them.
+	if holder == "" || target == "" {
+		return fmt.Errorf("%w: the caller or the person has no principal ID", mfa.ErrOutsideReach)
+	}
+
+	if s.reach == nil {
+		return fmt.Errorf("%w: the service has no reach config", mfa.ErrOutsideReach)
+	}
+
+	callerReach, err := access.ReachOf(ctx, *s.reach, holder)
+	if err != nil {
+		return fmt.Errorf("%w: read the reach of the caller: %w", mfa.ErrOutsideReach, err)
+	}
+
+	personReach, err := access.ReachOf(ctx, *s.reach, target)
+	if err != nil {
+		return fmt.Errorf("%w: read the reach of the person: %w", mfa.ErrOutsideReach, err)
+	}
+
+	covers, err := callerReach.Covers(ctx, personReach)
+	if err != nil {
+		return fmt.Errorf("%w: compare the reaches: %w", mfa.ErrOutsideReach, err)
+	}
+
+	if !covers {
+		return mfa.ErrOutsideReach
 	}
 
 	return nil

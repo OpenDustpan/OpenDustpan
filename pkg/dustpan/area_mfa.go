@@ -9,11 +9,11 @@ import (
 
 	"opendustpan.org/opendustpan/internal/authgate"
 	"opendustpan.org/opendustpan/internal/mfasvc"
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/mfa/gowebauthn"
 	"opendustpan.org/opendustpan/pkg/namespace"
-	"opendustpan.org/opendustpan/pkg/principal"
 )
 
 // passkeyWiring holds the service of the passkeys. The service is nil when
@@ -26,12 +26,12 @@ type passkeyWiring struct {
 
 // passkeyAccess holds the audit sink of the passkey service and the checks
 // that it makes for the rotation of a break-glass passkey: the action on the
-// installation and the reach of the caller over the grants of the target
-// account.
+// installation and the reach of the caller against the reach of the person.
+// A nil reach refuses every rotation.
 type passkeyAccess struct {
 	entries mfasvc.Auditor
 	authz   identity.Authorizer
-	guard   principal.Guard
+	reach   *access.ReachConfig
 	// window returns the token freshness window of the session policy. Nil
 	// means that no sign-in is fresh.
 	window func(ctx context.Context) time.Duration
@@ -65,7 +65,7 @@ func watchBreakGlass(svc *mfasvc.Service, store namespace.Store, log *slog.Logge
 // reason. A browser runs a passkey ceremony only in a secure context, so the
 // URL is https, or http on localhost.
 func newPasskeyService(
-	store namespace.Store, publicURL string, now func() time.Time, log *slog.Logger, access passkeyAccess,
+	store namespace.Store, publicURL string, now func() time.Time, log *slog.Logger, checks passkeyAccess,
 ) (passkeyWiring, error) {
 	none := passkeyWiring{service: nil}
 
@@ -91,8 +91,8 @@ func newPasskeyService(
 	}
 
 	svc, err := mfasvc.New(mfasvc.Config{
-		Store: passkeys, RP: rp, Audit: access.entries, Now: now, Log: log,
-		Authorizer: access.authz, Guard: access.guard, FreshWindow: access.window,
+		Store: passkeys, RP: rp, Audit: checks.entries, Now: now, Log: log,
+		Authorizer: checks.authz, Reach: checks.reach, FreshWindow: checks.window,
 	})
 	if err != nil {
 		return none, fmt.Errorf("passkeys: %w", err)

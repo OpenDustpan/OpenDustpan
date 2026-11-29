@@ -150,6 +150,12 @@ func TestBreakGlassAddPersonRefusesEntryOutsideServerScope(t *testing.T) {
 		t.Fatalf("insert of the person ran %d times before the refusal, want 0", fired)
 	}
 
+	// The spy on the start of a transaction: validServerEntry alone refused,
+	// before any transaction began.
+	if begins := fault.Begins(); begins != 0 {
+		t.Fatalf("transactions started before the refusal = %d, want 0", begins)
+	}
+
 	fault.Restore()
 
 	if _, getErr := s.GetPrincipal(t.Context(), p.ID); !errors.Is(getErr, principal.ErrNotFound) {
@@ -273,6 +279,12 @@ func TestBreakGlassRotateRefusesInvalidNextPasskey(t *testing.T) {
 
 	if fired := fault.Fired(); fired != 0 {
 		t.Fatalf("delete of the old passkey ran %d times before the refusal, want 0", fired)
+	}
+
+	// The spy on the start of a transaction: next.Validate alone refused,
+	// before any transaction began.
+	if begins := fault.Begins(); begins != 0 {
+		t.Fatalf("transactions started before the refusal = %d, want 0", begins)
 	}
 
 	fault.Restore()

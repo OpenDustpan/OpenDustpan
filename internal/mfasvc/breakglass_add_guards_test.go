@@ -22,7 +22,7 @@ func windowedService(
 
 	svc, err := mfasvc.New(mfasvc.Config{
 		Store: f.store, RP: relyingPartyOf(t), Audit: f.store, Now: f.clock.now, Log: nil,
-		Authorizer: authz, Guard: nil, FreshWindow: window,
+		Authorizer: authz, Reach: nil, FreshWindow: window,
 	})
 	if err != nil {
 		t.Fatalf("service: %v", err)

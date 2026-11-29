@@ -95,6 +95,10 @@ var (
 	// than the stored counter, when either one is not 0. The store then
 	// suspends the passkey.
 	ErrCounterRegressed = errors.New("passkey signature counter went back")
+	// ErrOutsideReach reports a rotation by a caller whose reach does not cover
+	// the reach of the person, a reach that cannot be read, a caller with no
+	// principal or an empty person ID. The store wrote no row.
+	ErrOutsideReach = errors.New("the reach of the caller does not cover the reach of the person")
 	// ErrSuspended reports a passkey that a counter regression suspended.
 	ErrSuspended = errors.New("passkey is suspended")
 	// ErrVoid reports a pending sign-in after PendingMaxFailures wrong

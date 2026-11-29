@@ -78,7 +78,7 @@ func TestSignInChallengeSource(t *testing.T) {
 			rp := counting(t, false)
 
 			svc, err := mfasvc.New(mfasvc.Config{
-				Store: rec, RP: rp, Audit: f.store, Now: f.clock.now, Log: nil, Authorizer: nil, Guard: nil,
+				Store: rec, RP: rp, Audit: f.store, Now: f.clock.now, Log: nil, Authorizer: nil, Reach: nil,
 				FreshWindow: nil,
 			})
 			if err != nil {

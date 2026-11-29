@@ -1588,6 +1588,15 @@ WHERE p.break_glass = 1 AND u.password_hash <> '';
 SELECT COUNT(*) FROM principals
 WHERE id = ? AND namespace = '' AND break_glass = 1 AND deleted_at_ms IS NULL AND disabled_at_ms IS NULL;
 
+-- name: CountOtherEnabledBreakGlassPrincipals :one
+-- The enabled break-glass persons of the installation other than the
+-- principal, with the condition of the conditional disable and delete. The
+-- disable and the delete read it in their transaction to build the set of the
+-- scope.
+SELECT COUNT(*) FROM principals
+WHERE id <> ? AND namespace = '' AND break_glass = 1 AND kind = 'person'
+  AND deleted_at_ms IS NULL AND disabled_at_ms IS NULL;
+
 -- name: EndMembershipsOfPrincipal :exec
 UPDATE group_members SET removed_at_ms = ?
 WHERE principal_id = ? AND removed_at_ms IS NULL;

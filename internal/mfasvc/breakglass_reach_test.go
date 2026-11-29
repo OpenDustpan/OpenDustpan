@@ -54,28 +54,35 @@ func reachCaller(f *fixture, principalID, subject string) *mfasvc.Actor {
 }
 
 // guardedService returns a service of the fixture that checks the action
-// with authz and the reach of the account with guard. A nil port keeps the
-// port out, so the service fails closed for a caller that is not an
-// administrator.
-func guardedService(t *testing.T, f *fixture, authz identity.Authorizer, guard principal.Guard) *mfasvc.Service {
+// with authz and the reach of the rotation with reach. A nil port keeps the
+// port out, so the service fails closed.
+func guardedService(t *testing.T, f *fixture, authz identity.Authorizer, reach *access.ReachConfig) *mfasvc.Service {
 	t.Helper()
 
-	return guardedServiceOn(t, f, f.store, authz, guard)
+	return guardedServiceOn(t, f, f.store, authz, reach)
 }
 
 // guardedServiceOn is guardedService with the store of the service given, so
 // a test can wrap the store of the fixture.
 func guardedServiceOn(
-	t *testing.T, f *fixture, store mfa.PasskeyStore, authz identity.Authorizer, guard principal.Guard,
+	t *testing.T, f *fixture, store mfa.PasskeyStore, authz identity.Authorizer, reach *access.ReachConfig,
 ) *mfasvc.Service {
 	t.Helper()
 
-	rp := relyingPartyOf(t)
-
-	svc, err := mfasvc.New(mfasvc.Config{
-		Store: store, RP: rp, Audit: f.store, Now: f.clock.now, Log: nil,
-		Authorizer: authz, Guard: guard, FreshWindow: testFreshWindow,
+	return guardedServiceWith(t, mfasvc.Config{
+		Store: store, RP: nil, Audit: f.store, Now: f.clock.now, Log: nil,
+		Authorizer: authz, Reach: reach, FreshWindow: testFreshWindow,
 	})
+}
+
+// guardedServiceWith builds the service of cfg with the relying party of the
+// tests.
+func guardedServiceWith(t *testing.T, cfg mfasvc.Config) *mfasvc.Service {
+	t.Helper()
+
+	cfg.RP = relyingPartyOf(t)
+
+	svc, err := mfasvc.New(cfg)
 	if err != nil {
 		t.Fatalf("service: %v", err)
 	}
@@ -109,6 +116,13 @@ func accessPortsOf(t *testing.T, f *fixture) (*access.Authorizer, *access.Servic
 	}
 
 	return authz, grants
+}
+
+// reachOf returns the reach config that reads the grants of the store of f.
+func reachOf(f *fixture) *access.ReachConfig {
+	return &access.ReachConfig{
+		Grants: f.store, Roles: f.store, Callers: f.store, Principals: f.store, Collections: nil, Units: nil,
+	}
 }
 
 // seedCaller stores the person principal with the subject.
@@ -180,7 +194,7 @@ func reachRows() []reachRow {
 
 				return reachCaller(f, "prn-ann", "corp:ann")
 			},
-			cause: "the caller does not hold the rights of the account",
+			cause: "the reach of the caller does not cover the reach of the person",
 		},
 		{
 			name: "a custom role with only server:manage-principals rotates a site administrator",
@@ -207,7 +221,7 @@ func reachRows() []reachRow {
 
 				return reachCaller(f, "prn-rot", "corp:rot")
 			},
-			cause: "the caller does not hold the rights of the account",
+			cause: "the reach of the caller does not cover the reach of the person",
 		},
 	}
 }
@@ -275,8 +289,8 @@ func rotateRefusedByReach(t *testing.T, row reachRow) {
 	t.Helper()
 
 	f := newBreakGlassFixture(t)
-	authz, grants := accessPortsOf(t, f)
-	svc := guardedService(t, f, authz, grants)
+	authz, _ := accessPortsOf(t, f)
+	svc := guardedService(t, f, authz, reachOf(f))
 
 	// The target account holds the site-administrator role, so its grants give
 	// actions that neither caller holds.
@@ -289,8 +303,8 @@ func rotateRefusedByReach(t *testing.T, row reachRow) {
 	a := row.caller(t, f)
 
 	err := svc.RotatePasskey(t.Context(), a, glass, old.ID, newPasskey("new"))
-	if !errors.Is(err, identity.ErrDenied) {
-		t.Fatalf("rotate = %v, want an error that matches identity.ErrDenied", err)
+	if !errors.Is(err, mfa.ErrOutsideReach) {
+		t.Fatalf("rotate = %v, want an error that matches mfa.ErrOutsideReach", err)
 	}
 
 	refusal := oneRefusal(t, f)
@@ -312,8 +326,8 @@ func rotateWithNoAction(t *testing.T) {
 	t.Helper()
 
 	f := newBreakGlassFixture(t)
-	authz, grants := accessPortsOf(t, f)
-	svc := guardedService(t, f, authz, grants)
+	authz, _ := accessPortsOf(t, f)
+	svc := guardedService(t, f, authz, reachOf(f))
 	grantInstallationTo(t, f, glass, access.RoleSiteAdministrator, "grt-glass")
 
 	old := storedPasskey(t, f, storedPasskeyInput{
@@ -345,8 +359,8 @@ func rotateWithStaleSignIn(t *testing.T) {
 	t.Helper()
 
 	f := newBreakGlassFixture(t)
-	authz, grants := accessPortsOf(t, f)
-	svc := guardedService(t, f, authz, grants)
+	authz, _ := accessPortsOf(t, f)
+	svc := guardedService(t, f, authz, reachOf(f))
 	grantInstallationTo(t, f, glass, access.RoleSiteAdministrator, "grt-glass")
 	seedCaller(t, f, "prn-site", "corp:site")
 	grantInstallationTo(t, f, "prn-site", access.RoleSiteAdministrator, "grt-site")
@@ -426,12 +440,12 @@ func rotateWithNoGuard(t *testing.T) {
 
 	err := svc.RotatePasskey(t.Context(), reachCaller(f, "prn-ann", "corp:ann"), glass, old.ID,
 		newPasskey("new"))
-	if !errors.Is(err, identity.ErrDenied) {
-		t.Fatalf("rotate with no guard = %v, want identity.ErrDenied", err)
+	if !errors.Is(err, mfa.ErrOutsideReach) {
+		t.Fatalf("rotate with no reach config = %v, want mfa.ErrOutsideReach", err)
 	}
 
-	// The cause pins the fallback: with the AdminOnlyGuard fallback removed, the
-	// service would fail on a nil Guard instead of the reach refusal.
+	// The cause pins the fail-closed branch: with the nil check removed, the
+	// service would read a nil config instead of the reach refusal.
 	refusal := oneRefusal(t, f)
 
 	if refusal.Outcome != audit.OutcomeDenied {
@@ -439,7 +453,7 @@ func rotateWithNoGuard(t *testing.T) {
 	}
 
 	if changes := refusal.Changes; len(changes) != 1 ||
-		changes[0].New != "the caller does not hold the rights of the account" {
+		changes[0].New != "the reach of the caller does not cover the reach of the person" {
 		t.Fatalf("refusal changes = %+v, want the cause of the reach check", changes)
 	}
 
@@ -453,8 +467,8 @@ func rotateBySiteAdministrator(t *testing.T) {
 	t.Helper()
 
 	f := newBreakGlassFixture(t)
-	authz, grants := accessPortsOf(t, f)
-	svc := guardedService(t, f, authz, grants)
+	authz, _ := accessPortsOf(t, f)
+	svc := guardedService(t, f, authz, reachOf(f))
 	grantInstallationTo(t, f, glass, access.RoleSiteAdministrator, "grt-glass")
 	seedCaller(t, f, "prn-site", "corp:site")
 	grantInstallationTo(t, f, "prn-site", access.RoleSiteAdministrator, "grt-site")
@@ -482,8 +496,8 @@ func rotateWithUnreadableAccount(t *testing.T) {
 	t.Helper()
 
 	f := newBreakGlassFixture(t)
-	authz, grants := accessPortsOf(t, f)
-	svc := guardedServiceOn(t, f, failingTargetStore{PasskeyStore: f.store}, authz, grants)
+	authz, _ := accessPortsOf(t, f)
+	svc := guardedServiceOn(t, f, failingTargetStore{PasskeyStore: f.store}, authz, reachOf(f))
 	grantInstallationTo(t, f, glass, access.RoleSiteAdministrator, "grt-glass")
 	seedCaller(t, f, "prn-site", "corp:site")
 	grantInstallationTo(t, f, "prn-site", access.RoleSiteAdministrator, "grt-site")

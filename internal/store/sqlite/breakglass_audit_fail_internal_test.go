@@ -1,6 +1,7 @@
 package sqlite
 
 import (
+	"database/sql"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -47,6 +48,37 @@ func openBreakGlassStore(t *testing.T) *Store {
 // breakGlassTestTime is the time of the records of the tests below.
 func breakGlassTestTime() time.Time {
 	return time.Date(2026, time.November, 1, 9, 0, 0, 0, time.UTC)
+}
+
+// refusedBeforeTransaction runs call while the store holds a closed database
+// connection. A call that starts a transaction gets the error of the closed
+// connection, not the refusal that the caller expects, so a call that returns
+// the expected refusal refused before the transaction began. The test puts the
+// live connection back before it returns.
+func refusedBeforeTransaction(t *testing.T, s *Store, call func() error) error {
+	t.Helper()
+
+	closed, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "closed.db"))
+	if err != nil {
+		t.Fatalf("open the closed connection: %v", err)
+	}
+
+	if closeErr := closed.Close(); closeErr != nil {
+		t.Fatalf("close the closed connection: %v", closeErr)
+	}
+
+	s.mu.Lock()
+	live := s.conn
+	s.conn = closed
+	s.mu.Unlock()
+
+	callErr := call()
+
+	s.mu.Lock()
+	s.conn = live
+	s.mu.Unlock()
+
+	return callErr
 }
 
 // serverEntries counts the entries of the server audit scope.
@@ -271,7 +303,13 @@ BEGIN SELECT RAISE(ABORT, 'principal insert reached'); END`)
 	entry.Namespace = "team-a"
 	entry.Changes = []audit.Change{{Key: "passkey", Old: nil, New: first.ID, Layer: "", TakesEffect: ""}}
 
-	err = s.AddBreakGlassPerson(t.Context(), p, first, entry)
+	// The spy on the start of the transaction: the store holds a closed
+	// connection while the call runs. A refusal that comes after the start of
+	// the transaction gets the error of the closed connection from BeginTx,
+	// not audit.ErrInvalidEntry.
+	err = refusedBeforeTransaction(t, s, func() error {
+		return s.AddBreakGlassPerson(t.Context(), p, first, entry)
+	})
 	if !errors.Is(err, audit.ErrInvalidEntry) {
 		t.Fatalf("add with an entry of a namespace = %v, want audit.ErrInvalidEntry", err)
 	}

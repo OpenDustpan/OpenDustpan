@@ -336,7 +336,7 @@ type StatementFaultForTest struct {
 // and its commit run as in production.
 func FailStatementForTest(s *Store, name string) StatementFaultForTest {
 	inner := s.txs.pool
-	fault := &statementFault{name: name, fired: atomic.Int64{}}
+	fault := &statementFault{name: name, fired: atomic.Int64{}, begins: atomic.Int64{}}
 	s.txs.pool = statementFaultPool{inner: inner, fault: fault}
 
 	return StatementFaultForTest{s: s, inner: inner, fault: fault}
@@ -345,14 +345,21 @@ func FailStatementForTest(s *Store, name string) StatementFaultForTest {
 // Fired reports how many times the fault fired.
 func (f StatementFaultForTest) Fired() int64 { return f.fault.fired.Load() }
 
+// Begins reports how many transactions the store started since the call of
+// FailStatementForTest. It is the spy on the start of a transaction: a check
+// that must refuse before the transaction leaves it at 0.
+func (f StatementFaultForTest) Begins() int64 { return f.fault.begins.Load() }
+
 // Restore removes the fault: the transactions that s opens after the call
 // run every statement.
 func (f StatementFaultForTest) Restore() { f.s.txs.pool = f.inner }
 
-// statementFault names the statement to fail and counts the failures.
+// statementFault names the statement to fail and counts the failures and the
+// starts of a transaction.
 type statementFault struct {
-	name  string
-	fired atomic.Int64
+	name   string
+	fired  atomic.Int64
+	begins atomic.Int64
 }
 
 // match reports whether sql is the statement to fail, and counts it.
@@ -375,6 +382,8 @@ type statementFaultPool struct {
 
 // Begin opens a real transaction with the fault.
 func (p statementFaultPool) Begin(ctx context.Context) (pgx.Tx, error) {
+	p.fault.begins.Add(1)
+
 	tx, err := p.inner.Begin(ctx)
 	if err != nil {
 		return nil, err
@@ -385,6 +394,8 @@ func (p statementFaultPool) Begin(ctx context.Context) (pgx.Tx, error) {
 
 // BeginTx opens a real transaction of opts with the fault.
 func (p statementFaultPool) BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error) {
+	p.fault.begins.Add(1)
+
 	tx, err := p.inner.BeginTx(ctx, opts)
 	if err != nil {
 		return nil, err

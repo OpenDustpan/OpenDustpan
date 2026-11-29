@@ -16,36 +16,10 @@ import (
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
-// TestPasskeyGuardWithoutGrantsRefusesEveryCaller checks that, without an
-// access service, the rotation guard refuses an administrator too: the
-// rotation fails closed and does not fall back to a rule that no grant shows.
-func TestPasskeyGuardWithoutGrantsRefusesEveryCaller(t *testing.T) {
-	t.Parallel()
-
-	guard := noGrantsGuard{}
-
-	admin := identity.Principal{
-		Subject: "admin", DisplayName: "admin", Admin: true, TokenID: "",
-		TokenExpiresAt: time.Time{}, TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{},
-		Kind: identity.KindPerson, Credential: identity.CredentialSession, JobID: "",
-	}
-
-	err := guard.CheckPrincipalGrants(t.Context(), admin, "prn-bg-1")
-	if !errors.Is(err, identity.ErrDenied) {
-		t.Fatalf("principal check of an administrator without grants = %v, want identity.ErrDenied", err)
-	}
-
-	err = guard.CheckGroupGrants(t.Context(), admin, "grp-1", "", principal.GroupChangeAddMember)
-	if !errors.Is(err, identity.ErrDenied) {
-		t.Fatalf("group check of an administrator without grants = %v, want identity.ErrDenied", err)
-	}
-}
-
 // TestNewServerExtrasWithoutAccessRefusesRotation proves that newServerExtras
 // with no access service wires the rotation to refuse even an administrator:
-// removing the nil-access fallback would wire AdminOnlyGuard and let the
-// administrator pass the reach check, so this test calls newServerExtras and
-// rotates through its passkey service.
+// no reach config is wired, so the reach check refuses. The test calls
+// newServerExtras and rotates through its passkey service.
 func TestNewServerExtrasWithoutAccessRefusesRotation(t *testing.T) {
 	t.Parallel()
 
@@ -72,7 +46,8 @@ func TestNewServerExtrasWithoutAccessRefusesRotation(t *testing.T) {
 	cfg.namespaceStore = st
 	cfg.publicURL = "https://dustpan.example.com"
 	cfg.logger = slog.New(slog.DiscardHandler)
-	cfg.now = time.Now
+	at := time.Date(2026, time.November, 28, 22, 0, 0, 0, time.UTC)
+	cfg.now = func() time.Time { return at }
 
 	// The test wires only the rotation guard; every service stays nil.
 	var noServices services
@@ -90,7 +65,6 @@ func TestNewServerExtrasWithoutAccessRefusesRotation(t *testing.T) {
 		t.Fatal("passkey service without access = nil, want a service that refuses")
 	}
 
-	at := time.Date(2026, time.November, 28, 22, 0, 0, 0, time.UTC)
 	p := principal.Principal{
 		CreatedAt: at, UpdatedAt: at, DisabledAt: time.Time{}, ID: "prn-bg-1",
 		Subject: "break-glass:recovery", DisplayName: "Recovery", Kind: principal.KindPerson,
@@ -118,7 +92,7 @@ func TestNewServerExtrasWithoutAccessRefusesRotation(t *testing.T) {
 		PrincipalID: "prn-admin",
 		SessionID:   "ses-admin",
 		Caller:      admin,
-		SignedInAt:  at,
+		SignedInAt:  at, // The service reads cfg.now, the same fixed time: the rotation reaches the reach check.
 		Fresh:       true,
 	}
 
@@ -130,8 +104,8 @@ func TestNewServerExtrasWithoutAccessRefusesRotation(t *testing.T) {
 	}
 
 	if err := extras.passkeys.RotatePasskey(t.Context(), actor, p.ID, "pky-old", next); !errors.Is(
-		err, identity.ErrDenied,
+		err, mfa.ErrOutsideReach,
 	) {
-		t.Fatalf("rotate through newServerExtras without access = %v, want identity.ErrDenied", err)
+		t.Fatalf("rotate through newServerExtras without access = %v, want mfa.ErrOutsideReach", err)
 	}
 }

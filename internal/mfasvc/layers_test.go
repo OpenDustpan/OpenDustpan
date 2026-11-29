@@ -48,7 +48,7 @@ func (f *fixture) withRP(t *testing.T, rp mfa.RelyingParty) *mfasvc.Service {
 	t.Helper()
 
 	svc, err := mfasvc.New(mfasvc.Config{
-		Store: f.store, RP: rp, Audit: f.store, Now: f.clock.now, Log: nil, Authorizer: nil, Guard: nil,
+		Store: f.store, RP: rp, Audit: f.store, Now: f.clock.now, Log: nil, Authorizer: nil, Reach: nil,
 		FreshWindow: testFreshWindow,
 	})
 	if err != nil {
@@ -135,7 +135,7 @@ func TestRegistrationRefusesEmptyIDs(t *testing.T) {
 	rp := counting(t, false)
 
 	svc, err := mfasvc.New(mfasvc.Config{
-		Store: emptyStore{f.store}, RP: rp, Audit: f.store, Now: nil, Log: nil, Authorizer: nil, Guard: nil,
+		Store: emptyStore{f.store}, RP: rp, Audit: f.store, Now: nil, Log: nil, Authorizer: nil, Reach: nil,
 		FreshWindow: nil,
 	})
 	if err != nil {

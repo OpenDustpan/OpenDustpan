@@ -305,7 +305,9 @@ func newAccessFixtureAll(t *testing.T, parts accessFixtureParts) accessFixture {
 
 	passkeys := parts.passkeys
 	if passkeys == nil {
-		passkeys = newRoutePasskeysGuarded(t, st, authz, grants)
+		passkeys = newRoutePasskeysGuarded(t, st, authz, &access.ReachConfig{
+			Grants: st, Roles: st, Callers: st, Principals: st, Collections: stubCollections{}, Units: st,
+		})
 	}
 
 	tokens, err := accesstoken.NewService(accesstoken.Config{

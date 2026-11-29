@@ -954,6 +954,38 @@ func checkBreakGlassRotateMalformed(t *testing.T, tc breakGlassMalformedCase) {
 	checkBreakGlassKeptPasskey(t, f, account)
 }
 
+// TestBreakGlassRotateMapsOutsideReach proves the answer of the route when the
+// passkey service refuses a rotation with mfa.ErrOutsideReach: 403 with the
+// code local-user.outside-reach. The caller passes the checks of the handler,
+// so only the service refuses.
+func TestBreakGlassRotateMapsOutsideReach(t *testing.T) {
+	t.Parallel()
+
+	const id = "prn-bg-reach"
+
+	fake := newFakePasskeys(mfa.ErrOutsideReach)
+	f := newFakePasskeyFixture(t, fake)
+	f.seedSessionAdmin(t, "admin")
+	plantBreakGlassRecord(t, f, id, string(principal.KindPerson), "")
+
+	body := breakGlassBody(t, map[string]any{"oldPasskey": "pky-old", "name": "next-key"})
+	rec := f.freshPasskeyClient(t, "admin").do(http.MethodPost, breakGlassPath+"/"+id+"/rotate", body)
+
+	got := decodeErrorBody(t, rec)
+	if rec.Code != http.StatusForbidden || got.ErrorCode != errcode.LocalUserOutsideReach {
+		t.Fatalf("rotate = %d %s, want 403 with errorCode %s", rec.Code, rec.Body.String(),
+			errcode.LocalUserOutsideReach)
+	}
+
+	if !strings.Contains(got.Message, "GET /api/dustpan/v1/me/grants") {
+		t.Fatalf("rotate message = %q, want the route that lists the grants of the caller", got.Message)
+	}
+
+	if fake.calls != 1 {
+		t.Fatalf("service calls = %d, want 1: the handler checks passed", fake.calls)
+	}
+}
+
 // readFailPrincipals is the SQLite store with a read of one ID that fails with
 // a store error that is not principal.ErrNotFound. With an empty failID it
 // fails no read. It embeds the concrete store, so each optional method of the

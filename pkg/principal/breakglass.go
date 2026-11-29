@@ -10,9 +10,9 @@ import (
 // leaves. The meaning of the counts depends on the write:
 //   - A restore passes the two counts of the scope, which it reads from the
 //     live and the staged data.
-//   - A disable or a delete does not count the scope. "before" is the enabled
-//     flag of its target (0 or 1), and "after" is 0. The 0 is correct only
-//     because the conditional write matched no row (see loadBreakGlassSet).
+//   - A disable or a delete reads the scope in its transaction (see
+//     loadBreakGlassSet). "before" is the enabled flag of its target (0 or 1),
+//     and "after" is the count of the other enabled accounts of the scope.
 type breakGlassSet struct {
 	before int64
 	after  int64
@@ -24,32 +24,35 @@ func newBreakGlassSet(before, after int64) breakGlassSet {
 	return breakGlassSet{before: before, after: after}
 }
 
-// EnabledBreakGlassReader reads, in the transaction of a write, whether a
-// principal is an enabled break-glass account of the installation. The
-// generated queries of the SQL adapters implement it.
+// EnabledBreakGlassReader reads, in the transaction of a write, the enabled
+// break-glass accounts of the installation. The generated queries of the SQL
+// adapters implement it.
 type EnabledBreakGlassReader interface {
 	// CountEnabledBreakGlassPrincipal returns 1 when id is an enabled
 	// break-glass account of the installation, and 0 otherwise.
 	CountEnabledBreakGlassPrincipal(ctx context.Context, id string) (int64, error)
+	// CountOtherEnabledBreakGlassPrincipals returns the number of the enabled
+	// break-glass accounts of the installation other than id.
+	CountOtherEnabledBreakGlassPrincipals(ctx context.Context, id string) (int64, error)
 }
 
 // loadBreakGlassSet builds the set of a disable or a delete of the principal
-// id after the conditional write changed no row. The set does not count the
-// other accounts of the scope. The "after" count is 0 because of the
-// precondition: the conditional write keeps an enabled account only when no
-// other enabled account exists in the transaction, so a kept account is the
-// last one. The "before" count is the count that the read of id returns.
-//
-// Precondition: call it only after the conditional write matched no row. A
-// call before that write, or after a write that changed a row, refuses each
-// enabled account, also when another enabled account remains.
+// id from the rows of the scope in the transaction of the write. The "before"
+// count is the read of id, and the "after" count is the read of the other
+// enabled accounts of the scope, which the change of id does not end. The set
+// does not depend on the order of the reads and the conditional write.
 func loadBreakGlassSet(ctx context.Context, r EnabledBreakGlassReader, id string) (breakGlassSet, error) {
 	enabled, err := r.CountEnabledBreakGlassPrincipal(ctx, id)
 	if err != nil {
 		return breakGlassSet{}, fmt.Errorf("select break-glass principal: %w", err)
 	}
 
-	return newBreakGlassSet(enabled, 0), nil
+	others, err := r.CountOtherEnabledBreakGlassPrincipals(ctx, id)
+	if err != nil {
+		return breakGlassSet{}, fmt.Errorf("count the other enabled break-glass principals: %w", err)
+	}
+
+	return newBreakGlassSet(enabled, others), nil
 }
 
 // requireNotLast returns ErrNoWorkingBreakGlass when a disable or a delete
@@ -63,16 +66,15 @@ func (s breakGlassSet) requireNotLast() error {
 	return nil
 }
 
-// RequireNotLast reads id through r, in the transaction of a write that
-// changed no row, and returns ErrNoWorkingBreakGlass when id is an enabled
-// break-glass account that the write kept as the last one. It returns nil for
-// a principal that is not one. It takes no count: the set comes from the read.
+// RequireNotLast reads the scope through r, in the transaction of a disable
+// or a delete of id, and returns ErrNoWorkingBreakGlass when id is an enabled
+// break-glass account and no other enabled account of the scope remains. It
+// returns nil for a principal that is not one. It takes no count: the set
+// comes from the reads.
 //
-// Precondition: the caller calls it only after its conditional disable or
-// delete matched no row. The conditional write decides whether another
-// enabled account remains; this function does not count the scope. The
-// conformance case with two enabled accounts in principaltest proves this
-// order for each adapter.
+// Defense in depth: the conditional write of the adapter refuses the same
+// change in its own statement. This check counts the scope again, so it does
+// not rely on that write or on the order of the call.
 func RequireNotLast(ctx context.Context, r EnabledBreakGlassReader, id string) error {
 	set, err := loadBreakGlassSet(ctx, r, id)
 	if err != nil {

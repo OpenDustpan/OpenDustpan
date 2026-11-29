@@ -13,6 +13,7 @@ import (
 	"opendustpan.org/opendustpan/internal/mfasvc"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/internal/webauthntest"
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/mfa"
@@ -101,7 +102,10 @@ func newFixture(t *testing.T) *fixture {
 	c := &clock{at: clockStart(), mu: sync.Mutex{}}
 
 	svc, err := mfasvc.New(mfasvc.Config{
-		Store: st, RP: rp, Audit: st, Now: c.now, Log: nil, Authorizer: nil, Guard: nil,
+		Store: st, RP: rp, Audit: st, Now: c.now, Log: nil, Authorizer: nil,
+		Reach: &access.ReachConfig{
+			Grants: st, Roles: st, Callers: st, Principals: st, Collections: nil, Units: nil,
+		},
 		FreshWindow: testFreshWindow,
 	})
 	if err != nil {
@@ -317,9 +321,9 @@ func TestNewNeedsEachDependency(t *testing.T) {
 	}
 
 	cases := []mfasvc.Config{
-		{Store: nil, RP: rp, Audit: f.store, Now: nil, Log: nil, Authorizer: nil, Guard: nil, FreshWindow: nil},
-		{Store: f.store, RP: nil, Audit: f.store, Now: nil, Log: nil, Authorizer: nil, Guard: nil, FreshWindow: nil},
-		{Store: f.store, RP: rp, Audit: nil, Now: nil, Log: nil, Authorizer: nil, Guard: nil, FreshWindow: nil},
+		{Store: nil, RP: rp, Audit: f.store, Now: nil, Log: nil, Authorizer: nil, Reach: nil, FreshWindow: nil},
+		{Store: f.store, RP: nil, Audit: f.store, Now: nil, Log: nil, Authorizer: nil, Reach: nil, FreshWindow: nil},
+		{Store: f.store, RP: rp, Audit: nil, Now: nil, Log: nil, Authorizer: nil, Reach: nil, FreshWindow: nil},
 	}
 
 	for i, c := range cases {
@@ -766,7 +770,7 @@ func TestFailsClosed(t *testing.T) {
 	}
 
 	svc, err := mfasvc.New(mfasvc.Config{
-		Store: failingStore{f.store}, RP: rp, Audit: f.store, Now: nil, Log: nil, Authorizer: nil, Guard: nil,
+		Store: failingStore{f.store}, RP: rp, Audit: f.store, Now: nil, Log: nil, Authorizer: nil, Reach: nil,
 		FreshWindow: nil,
 	})
 	if err != nil {
@@ -793,7 +797,7 @@ func TestFailsClosed(t *testing.T) {
 	f.wantRefusal(t, "finish with no store", err, mfa.ErrUnavailable, mfasvc.ActionCeremonyRefused)
 
 	quiet, err := mfasvc.New(mfasvc.Config{
-		Store: f.store, RP: rp, Audit: failingAuditor{}, Now: nil, Log: nil, Authorizer: nil, Guard: nil,
+		Store: f.store, RP: rp, Audit: failingAuditor{}, Now: nil, Log: nil, Authorizer: nil, Reach: nil,
 		FreshWindow: nil,
 	})
 	if err != nil {

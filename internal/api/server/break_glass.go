@@ -73,6 +73,14 @@ var errBreakGlassNotFound = &codedError{
 		"List the accounts and their passkeys with GET /api/dustpan/v1/break-glass/accounts.",
 }
 
+// errBreakGlassOutsideReach is the answer of a rotation by a caller whose
+// reach does not cover the reach of the person.
+var errBreakGlassOutsideReach = &codedError{
+	status: http.StatusForbidden, code: errcode.LocalUserOutsideReach, args: nil,
+	message: "The rotation needs a reach that covers each grant of the person. " +
+		"List your grants with GET /api/dustpan/v1/me/grants.",
+}
+
 // breakGlassAccountResponse is one break-glass account on the wire. Enabled
 // is false after a disable, and a null disabledAt means that the account is
 // enabled. The working count of the installation is on the list response,
@@ -492,9 +500,12 @@ func (h *Handler) rotatePasskeyOf(
 
 	err = h.passkeys.RotatePasskey(ctx, breakGlassActor(r, entry, p), accountID, req.OldPasskey, key)
 	if err != nil {
-		if errors.Is(err, mfa.ErrNotFound) {
+		switch {
+		case errors.Is(err, mfa.ErrNotFound):
 			err = errBreakGlassNotFound
-		} else {
+		case errors.Is(err, mfa.ErrOutsideReach):
+			err = errBreakGlassOutsideReach
+		default:
 			err = passkeyError(err)
 		}
 

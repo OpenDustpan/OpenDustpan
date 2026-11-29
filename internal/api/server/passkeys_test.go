@@ -17,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/internal/mfasvc"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/internal/webauthntest"
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/localuser"
@@ -54,7 +55,7 @@ func newRoutePasskeys(t *testing.T, st *sqlite.Store) *mfasvc.Service {
 
 	svc, err := mfasvc.New(mfasvc.Config{
 		Store: st, RP: rp, Audit: st, Now: nil, Log: slog.New(slog.DiscardHandler),
-		Authorizer: nil, Guard: nil, FreshWindow: testFreshWindow,
+		Authorizer: nil, Reach: nil, FreshWindow: testFreshWindow,
 	})
 	if err != nil {
 		t.Fatalf("passkey service: %v", err)
@@ -64,9 +65,9 @@ func newRoutePasskeys(t *testing.T, st *sqlite.Store) *mfasvc.Service {
 }
 
 // newRoutePasskeysGuarded is newRoutePasskeys with the authorizer and the
-// guard of the fixture, like the server wires the passkey service.
+// reach config of the fixture, like the server wires the passkey service.
 func newRoutePasskeysGuarded(
-	t *testing.T, st *sqlite.Store, authz identity.Authorizer, guard principal.Guard,
+	t *testing.T, st *sqlite.Store, authz identity.Authorizer, reach *access.ReachConfig,
 ) *mfasvc.Service {
 	t.Helper()
 
@@ -77,7 +78,7 @@ func newRoutePasskeysGuarded(
 
 	svc, err := mfasvc.New(mfasvc.Config{
 		Store: st, RP: rp, Audit: st, Now: nil, Log: slog.New(slog.DiscardHandler),
-		Authorizer: authz, Guard: guard, FreshWindow: testFreshWindow,
+		Authorizer: authz, Reach: reach, FreshWindow: testFreshWindow,
 	})
 	if err != nil {
 		t.Fatalf("passkey service: %v", err)
