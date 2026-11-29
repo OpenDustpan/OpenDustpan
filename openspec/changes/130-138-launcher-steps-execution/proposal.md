@@ -16,7 +16,7 @@ Errors the person may hit, and the one command that helps:
 
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
-| Step argument list breaks a bound. | The NEW command `opendustpan job steps validate` exits 2 and prints code `launcher.step-invalid` with the bound. At server intake the server answers 422 with code `runner.invalid` and the same bound. | `opendustpan job steps validate steps.json` |
+| Step argument list breaks a bound. | The NEW command `opendustpan job steps validate` exits 2 and prints code `launcher.step-invalid` with the bound. The server applies the same rules when a job is made and refuses a step list that breaks a bound with `job.ErrInvalid` (code `job.invalid`). | `opendustpan job steps validate steps.json` |
 | Handoff token has no claim. | The server answers 409 with code `claim-lost` (existing server behavior). The launcher stops the step and reports no exit. | `opendustpan status` |
 
 Evidence for the claims above:
