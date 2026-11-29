@@ -29,7 +29,8 @@ Evidence for the claims above:
 
 - Launcher step start with no shell and strict argument bounds.
 - Step output streaming under the claim with ordered chunks.
-- One exit report per step with resume after launcher restart.
+- One exit report per step with resume after launcher restart. After each acknowledged chunk the state file holds `NextLogSeq`, the chunk count and the running SHA-256, so a restart during a running step reports the stored count and hash.
+- A missing work directory stops the launcher with `launcher.ExitSandbox` and an error that names the directory and the flag `--work-dir`. The reference page `docs/reference/launcher.md` states the rule next to the default of `--work-dir`.
 - The NEW command `opendustpan job steps validate` for local step files.
 
 Out of scope:
