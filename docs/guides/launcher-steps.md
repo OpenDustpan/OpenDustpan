@@ -86,8 +86,9 @@ job steps validate needs the path of a steps file: run opendustpan job steps val
 
 ## Who starts the launcher
 
-The launcher is a program for a coordinator, not for an operator. A coordinator
-starts the launcher for each claimed phase. The command line of the launcher
+A runner starts the launcher for each claimed phase. In this role, the runner is
+the coordinator. This version ships no runner that starts the launcher. You
+cannot start a launcher by hand for a real job. The command line of the launcher
 holds the mode `run`, `--server`, `--handoff` and, when the value is not the
 default, `--work-dir`. The default work directory is `/dustpan/work`. The
 command line has no phase flag. For the handoff `pipe`, which the isolation
@@ -99,7 +100,6 @@ operator sees these things:
 
 - The launcher log on its standard error, with the lines that this guide names.
 - The state file of each step in `<work-dir>/steps/`.
-- The runner. The runner is the program that starts the launcher.
 
 ## Host requirement
 
