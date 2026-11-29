@@ -46,7 +46,7 @@ When a step ends, the launcher SHALL report one exit code with ReportExit under 
 
 #### Scenario: ReportExit signal kill mapped
 - **WHEN** a step process ends by signal termination
-- **THEN** the launcher reports exit code 143 for the killed step.
+- **THEN** the launcher reports exit code 128 plus the signal number: 143 for SIGTERM, 137 for SIGKILL.
 
 ### Requirement: stream ordered chunks
 
