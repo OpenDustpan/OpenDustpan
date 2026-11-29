@@ -64,10 +64,23 @@ func RunMFARestore(t *testing.T, newStore MFARestoreFactory) {
 		t.Fatal("backuptest.RunMFARestore needs a store factory")
 	}
 
-	cases := []struct {
-		test func(t *testing.T, s MFARestoreStore)
-		name string
-	}{
+	for _, c := range mfaRestoreCases() {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			c.test(t, newStore(t))
+		})
+	}
+}
+
+// mfaRestoreCase is one hostile test of RunMFARestore.
+type mfaRestoreCase struct {
+	test func(t *testing.T, s MFARestoreStore)
+	name string
+}
+
+// mfaRestoreCases returns the hostile tests of RunMFARestore.
+func mfaRestoreCases() []mfaRestoreCase {
+	return []mfaRestoreCase{
 		{
 			name: "a restore of an older backup does not make a used recovery code valid again",
 			test: testRestoreKeepsUsedRecoveryCode,
@@ -118,13 +131,10 @@ func RunMFARestore(t *testing.T, newStore MFARestoreFactory) {
 				"with the count",
 			test: testRestoreRecordsLostDisable,
 		},
-	}
-
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-			c.test(t, newStore(t))
-		})
+		{
+			name: "a restore that replaces access keeps the disable of a factor that the restored data holds",
+			test: testRestoreKeepsDisableOfFactorInBackup,
+		},
 	}
 }
 
@@ -794,6 +804,40 @@ func testRestoreRecordsLostDisable(t *testing.T, s MFARestoreStore) {
 	entries := c.entriesOf(backup.ActionEndedTOTPLocks)
 	if len(entries) != 1 || !strings.Contains(entries[0].Object, "1 locked TOTP factor") {
 		t.Fatalf("entries of the ended locks = %+v, want one that names the disabled factor", entries)
+	}
+}
+
+func testRestoreKeepsDisableOfFactorInBackup(t *testing.T, s MFARestoreStore) {
+	t.Helper()
+
+	c := newMFACase(t, s)
+	c.person()
+	c.factor()
+
+	// The older backup holds the factor enabled. The live factor is disabled
+	// after the backup, with no lock that still holds, so only the carry of the
+	// disable keeps it.
+	older := c.export()
+
+	c.disableLive()
+
+	c.restore(older)
+
+	got, err := s.TOTP(t.Context(), mfaPerson)
+	if err != nil || !got.Disabled {
+		t.Fatalf("the factor after the restore: %+v, err %v, want a disabled factor", got, err)
+	}
+
+	attempt := mfaEntry(c.now, "person:totp-attempt", "totp:"+c.factorID)
+	lockout := mfaEntry(c.now, "person:totp-lockout", "totp:"+c.factorID)
+
+	_, err = s.BeginTOTPAttempt(t.Context(), mfaPerson, c.now, attempt, lockout)
+	if !errors.Is(err, stepup.ErrDisabled) {
+		t.Fatalf("an attempt after the restore: err = %v, want ErrDisabled", err)
+	}
+
+	if entries := c.entriesOf(backup.ActionEndedTOTPLocks); len(entries) != 0 {
+		t.Fatalf("entries of the ended locks = %+v, want none for a factor that the restored data holds", entries)
 	}
 }
 

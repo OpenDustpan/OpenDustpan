@@ -108,6 +108,8 @@ type fakeStore struct {
 	faults   map[fault]bool
 	log      []audit.Entry
 	seq      int
+	arrived  int
+	met      chan struct{}
 	mu       sync.Mutex
 }
 
@@ -125,6 +127,8 @@ func newFakeStore(faults ...fault) *fakeStore {
 		faults:    broken,
 		log:       nil,
 		seq:       0,
+		arrived:   0,
+		met:       make(chan struct{}),
 		mu:        sync.Mutex{},
 	}
 }
@@ -654,7 +658,7 @@ func (s *fakeStore) acceptSignInStepRacy(ctx context.Context, st stepup.SignInSt
 	stale := ok && f != nil && f.ID == id && step > f.LastStep
 	s.mu.Unlock()
 
-	pause(ctx)
+	s.meet(ctx)
 
 	if !stale {
 		return false, nil
@@ -677,6 +681,31 @@ func (s *fakeStore) acceptSignInStepRacy(ctx context.Context, st stepup.SignInSt
 func sameAttempt(a, b stepup.Attempt) bool {
 	return a.ID == b.ID && a.PersonID == b.PersonID && a.TOTPID == b.TOTPID && a.Count == b.Count &&
 		a.At.Equal(b.At) && a.ExpiresAt.Equal(b.ExpiresAt)
+}
+
+// racers is the number of calls that meet waits for.
+const racers = 2
+
+// meet waits until racers calls have passed their check, so that the race
+// does not depend on the schedule of the goroutines. A single call stops
+// waiting after one second.
+func (s *fakeStore) meet(ctx context.Context) {
+	s.mu.Lock()
+	s.arrived++
+
+	if s.arrived == racers {
+		close(s.met)
+	}
+	s.mu.Unlock()
+
+	timer := time.NewTimer(time.Second)
+	defer timer.Stop()
+
+	select {
+	case <-s.met:
+	case <-timer.C:
+	case <-ctx.Done():
+	}
 }
 
 // pause waits one millisecond, so that a second call can pass a check that
