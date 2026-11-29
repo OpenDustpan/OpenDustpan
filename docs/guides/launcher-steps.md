@@ -48,7 +48,72 @@ and the command exits with 2:
 {"step":"bad","code":"launcher.step-invalid","message":"the program of the step is not a bare name or an absolute path"}
 ```
 
+### Refusal texts
+
+Each refusal has the code `launcher.step-invalid`. The message is one of these
+texts. A refused step gives the exit code 2.
+
+| Message | Cause |
+| --- | --- |
+| `the step name is not valid` | The step name is not valid. |
+| `the step has no program` | The argument list is empty, or the first argument is empty. |
+| `the step has N arguments, above 256` | The step has more than 256 arguments. N is the number. |
+| `an argument of the step holds a NUL byte` | An argument holds a NUL byte. |
+| `the arguments of the step hold more than 131072 bytes` | The arguments together are larger than 131072 bytes. |
+| `the program of the step is not a clean absolute path` | The program is an absolute path that is not clean. |
+| `the program of the step is not a bare name or an absolute path` | The program is a relative path, such as `./run`. |
+
+The command also refuses the file as a whole, with an empty `step` field and
+the exit code 2:
+
+| Message | Cause |
+| --- | --- |
+| `the steps file cannot be read` | The file cannot be opened. |
+| `the steps file cannot be read or closed` | The file cannot be opened, and the directory cannot be closed. |
+| `the steps file cannot be read or is too large` | The read or the close failed, or the file is larger than 4194304 bytes. |
+| `the steps file is not valid JSON` | The file is not JSON of the form above, or a JSON list of steps. |
+| `the steps file has no steps` | The file has no step. |
+
+A file with more than one valid step prints `N steps are valid`, where N is
+the number of steps. The exit code is 0.
+
+If you give no file argument, or more than one, the command writes this text
+to the standard error and exits with 1:
+
+```text
+job steps validate needs the path of a steps file: run opendustpan job steps validate <file>
+```
+
+## Who starts the launcher
+
+The launcher is a program for a coordinator, not for an operator. A coordinator
+starts the launcher for each claimed phase. The command line of the launcher
+holds the mode `run`, `--server`, `--handoff` and, when the value is not the
+default, `--work-dir`. The default work directory is `/dustpan/work`. The
+command line has no phase flag. For the handoff `pipe`, which the isolation
+`process` uses, the coordinator writes the handoff token to a pipe that the
+launcher inherits as file descriptor 3.
+
+The code gives an operator no step that starts the launcher by hand. The
+operator sees these things:
+
+- The launcher log on its standard error, with the lines that this guide names.
+- The state file of each step in `<work-dir>/steps/`.
+- The runner. The runner is the program that starts the launcher.
+
+## Host requirement
+
+At start, the launcher sets `PR_SET_NO_NEW_PRIVS` on each thread. Each step
+inherits it. If the kernel or the sandbox refuses the call, for example with
+"operation not supported", the launcher writes "protect the launcher process"
+to its log and exits with the code 67. It runs no step. Run the runner on a
+host and in a sandbox that allow the call.
+
 ## Restart of the launcher
+
+This section tells what the launcher does when it finds a state file that an
+earlier start left. The operator sees the result in the launcher log and in
+the state files. The operator does not start the launcher.
 
 The launcher keeps one state file for each step in the directory `steps` of its
 work directory, as `steps/<job>.<phase>/<step>.json`. The work directory
