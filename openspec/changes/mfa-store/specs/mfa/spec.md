@@ -101,3 +101,31 @@ A backup SHALL carry no recovery code, and a restore that replaces access SHALL 
 - **WHEN** ConfirmTOTP, EnrollTOTP or ResetTOTP refuses a call
 - **THEN** the denial entry is written in the same transaction as the refusal
 - **AND** no refusal exists without its entry
+
+#### Scenario: Restore of a damaged second-factor row
+- **WHEN** a restore reads a TOTP factor row with a sealed value, a flag, a number, a text or a failure count that the check of the row refuses
+- **THEN** the restore fails as `ErrCorrupt` and writes exactly one failure entry
+- **AND** the restore row and the failure entry hold only the stable text of the sentinel, and no value from the backup
+- **AND** the server log line names the table and the column of the check, and does not hold the bad value
+- **AND** no second-factor row of the backup is applied
+
+### Requirement: second-factor-writes-refuse-non-person
+
+Each write of an adapter of `stepup.TOTPStore`, `mfa.RecoveryCodeStore` and `mfa.PendingStore` that takes a principal ID SHALL refuse a principal that is not a person, in the same transaction that locks the principal row, with the refusal that the passkey store gives: the sentinel of the port (`stepup.ErrInvalid` for the TOTP port, `mfa.ErrInvalid` for the other two) wrapped with `principal.ErrNotFound`. The writes are `EnrollTOTP`, `ReplaceRecoveryCodes`, `UseRecoveryCode` and `CreatePending`. A refused write SHALL leave no row, as the passkey store does. A principal that does not exist SHALL get the same refusal. No principal of another kind can hold a second factor.
+
+#### Scenario: Agent ID on a TOTP enroll
+- **WHEN** `EnrollTOTP` gets the ID of a principal of the kind `agent`
+- **THEN** the call returns `stepup.ErrInvalid` wrapped with `principal.ErrNotFound` and the store holds no factor of that ID
+
+#### Scenario: Agent ID on a recovery code write
+- **WHEN** `ReplaceRecoveryCodes` or `UseRecoveryCode` gets the ID of a principal of the kind `agent`
+- **THEN** the call returns `mfa.ErrInvalid` wrapped with `principal.ErrNotFound` and the store holds no code of that ID
+
+#### Scenario: Agent ID on a pending sign-in
+- **WHEN** `CreatePending` gets a pending sign-in whose person ID is the ID of a principal of the kind `agent`
+- **THEN** the call returns `mfa.ErrInvalid` wrapped with `principal.ErrNotFound` and the store holds no pending sign-in for that ID
+
+#### Scenario: Missing principal
+- **WHEN** one of the four writes gets an ID that no principal has
+- **THEN** the call returns the same refusal and the store holds no row
+
