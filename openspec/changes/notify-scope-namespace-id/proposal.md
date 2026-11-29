@@ -13,8 +13,8 @@ separate bug; this change covers only the namespace-ID half.
 ## Evidence
 
 - `pkg/notify/notify.go:254` — `Scope      namespace.Name` — a notification scope is a namespace name.
-- `pkg/notify/route.go:89` — `Scope      namespace.Name` (sink); `route.go:671` — `Scope     namespace.Name` (subscription); `pkg/notify/ports.go:71` — `Scope    namespace.Name` (cursor move); `ports.go:253` — `Scope        namespace.Name` (delivery); `ports.go:434` — `Scope namespace.Name` (claim request).
-- `pkg/notify/route.go:532` — `type Filter struct {`; `route.go:534` — `Objects     []string`; `route.go:561` — `return matchList(f.Types, string(n.Type), ".*") && matchList(f.Objects, n.Object, "/*")` — the filter matches the object name text. This is the half that stays out.
+- `pkg/notify/route.go:89` — `Scope      namespace.Name` (sink); `pkg/notify/route.go:671` — `Scope     namespace.Name` (subscription); `pkg/notify/ports.go:71` — `Scope    namespace.Name` (cursor move); `pkg/notify/ports.go:253` — `Scope        namespace.Name` (delivery); `pkg/notify/ports.go:434` — `Scope namespace.Name` (claim request).
+- `pkg/notify/route.go:532` — `type Filter struct {`; `pkg/notify/route.go:534` — `Objects     []string`; `pkg/notify/route.go:561` — `return matchList(f.Types, string(n.Type), ".*") && matchList(f.Objects, n.Object, "/*")` — the filter matches the object name text. This is the half that stays out.
 - `internal/store/sqlite/migrations/0168_baseline.sql:1183-1192` — `CREATE TABLE notification_sinks (` with `scope      TEXT    NOT NULL,` and no foreign key. The same `scope` column is at lines 1195, 1204, 1210, 1230, 1235, 1243 and 1256.
 - `pkg/namespace/namespace.go:97` — `// namespace gets a new ID, so rows that hold the old ID never reach the new` — the notification rows do not follow this rule.
 - `pkg/notify/route.go:749` — `CanRead(ctx context.Context, id string, n Notification) (bool, error)` — the port's only input about the scope is `n.Scope`, a `namespace.Name`.
@@ -28,17 +28,17 @@ separate bug; this change covers only the namespace-ID half.
 
 **IN**
 
-- `pkg/notify/notify.go`, `route.go`, `ports.go`: add `notify.Scope` (NEW), a namespace ID and a display name, or the installation scope `@server`. Use it for the NEW field type of `Notification.Scope` (pkg/notify/notify.go:254), `Sink.Scope` (pkg/notify/route.go:89), `Subscription.Scope` (pkg/notify/route.go:671), `Delivery.Scope` (pkg/notify/ports.go:253), `CursorMove.Scope` (pkg/notify/ports.go:71) and `ClaimRequest.Scope` (pkg/notify/ports.go:434). The ID is the key; the name is a label.
+- `pkg/notify/notify.go`, `pkg/notify/route.go` and `pkg/notify/ports.go`: add `notify.Scope` (NEW), a namespace ID and a display name, or the installation scope `@server`. Use it for the NEW field type of `Notification.Scope` (pkg/notify/notify.go:254), `Sink.Scope` (pkg/notify/route.go:89), `Subscription.Scope` (pkg/notify/route.go:671), `Delivery.Scope` (pkg/notify/ports.go:253), `CursorMove.Scope` (pkg/notify/ports.go:71) and `ClaimRequest.Scope` (pkg/notify/ports.go:434). The ID is the key; the name is a label.
 - `pkg/notify/route.go`: `ScopeActions`, `Route`, `SendsFor` and `BeforeAttempt` compare the scope ID.
 - `pkg/notify/webhook/encode.go` and `pkg/notify/chat/sender.go`: the payload and the chat message use the display name.
-- `internal/api/notifications/handlers.go` and `subscriptions.go`: the `namespace` field of the answers stays the display name.
+- `internal/api/notifications/handlers.go` and `internal/api/notifications/subscriptions.go`: the `namespace` field of the answers stays the display name.
 - `pkg/notify/ports.go`: the `Outbox`, `Subscriptions` and `Deliveries` methods that name a scope take the ID.
 - `internal/subscriptionsvc/subscriptionsvc.go`: `Create`, `List`, `Get`, `History`, `Redeliver` and `Caller` resolve the namespace ID through `Namespaces.Get` or `WritableHere` and pass it.
 - `internal/store/sqlite/notifications.go` and `internal/store/postgres/notifications.go`: `inScopedTx`, `checkNotifyFence`, `commonScope`, `Append`, `After`, `Scopes`, `MoveCursor` read, write and compare the ID.
 - `internal/store/sqlite/sinks.go` and `internal/store/postgres/sinks.go`: sink reads and writes. The sink row scope is the namespace ID; the sink secret item keeps the namespace name for its secret scope.
 - `pkg/notify/seal.go`: `SinkSealer.sealValue` and `openValue` use the namespace name of the sink, not the row scope ID, for the secret item.
 - `internal/store/sqlite/queries.sql` and `internal/store/postgres/queries.sql`: the notification queries read the display name from the namespace row; regenerate the generated query code with `make generate`.
-- `internal/store/sqlite/backup_notifications.go`, `backup_notification_sinks.go` and the PostgreSQL counterparts: the backup rows carry the ID.
+- `internal/store/sqlite/backup_notifications.go`, `internal/store/sqlite/backup_notification_sinks.go` and the PostgreSQL counterparts in `internal/store/postgres`: the backup rows carry the ID.
 - `pkg/notify/notifytest/notifytest.go`: the conformance suite.
 
 **OUT**
@@ -84,5 +84,4 @@ none
 
 Decided by the PM on 2026-11-09 from ADR 363 decision 1 (owner): the work of
 ADR 220 decisions 1, 2 and 3 starts after RFC 103 step 8. This change is part
-of that work, so it waits for the store move (`openspec/changes/store-move/`,
-PR B). It is not implemented before PR B merges.
+of that work, so it waits for the store move (the change `store-move` of PR B, not yet on main). It is not implemented before PR B merges.
