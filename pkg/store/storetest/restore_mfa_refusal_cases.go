@@ -175,12 +175,6 @@ func testRestoreHostileLastStep(t *testing.T, newStore RestoreFactory) {
 	if len(failures) != 1 {
 		t.Fatalf("failure entries of restore %s = %d, want 1", id, len(failures))
 	}
-
-	// The entry names the cause of the refusal: the error text that the
-	// restore record keeps.
-	if reason := failures[0].Reason; reason != row.Error || !strings.Contains(reason, backup.ErrCorrupt.Error()) {
-		t.Fatalf("reason of the failure entry of restore %s = %q, want %q", id, reason, row.Error)
-	}
 }
 
 func testRestoreOrdinaryLastStep(t *testing.T, newStore RestoreFactory) {
@@ -433,6 +427,10 @@ func runRefusedFactorRow(t *testing.T, newStore RestoreFactory, tc refusalRow) {
 
 	if row.State != backup.RestoreFailed || !strings.Contains(row.Error, backup.ErrCorrupt.Error()) {
 		t.Fatalf("restore with %s = %q %q, want failed as corrupt", tc.name, row.State, row.Error)
+	}
+
+	if tc.leak != "" && strings.Contains(row.Error, tc.leak) {
+		t.Fatalf("error of restore %s holds the value of %s", id, tc.column)
 	}
 
 	failures := r.failureEntries(t, id)

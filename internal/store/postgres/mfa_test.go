@@ -467,6 +467,15 @@ func TestMFAAdapterRefusesHostileRecoveryCodes(t *testing.T) {
 		t.Fatalf("the refused replace left rows: %v", rows)
 	}
 
+	// A use of a code with a hostile person. The text "person ID" comes only
+	// from the identifier guard of UseRecoveryCode, not from the lookup of
+	// the person.
+	useEntry := mfaEntry("person:use-code", "recovery-codes:x")
+	_, useErr := s.UseRecoveryCode(t.Context(), "prn-1' OR '1'='1", ds[0], useEntry)
+	if !errors.Is(useErr, mfa.ErrInvalid) || !strings.Contains(useErr.Error(), "person ID") {
+		t.Fatalf("a use with a quoted person ID: err = %v, want ErrInvalid with the text %q", useErr, "person ID")
+	}
+
 	// A short set and a set with a repeated digest.
 	repeated := append([]mfa.Digest(nil), ds...)
 	repeated[1] = repeated[0]

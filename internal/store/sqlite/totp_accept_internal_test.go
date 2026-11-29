@@ -78,24 +78,12 @@ func TestAcceptStepRefusesAReservationOfAFactorThatIsNotActive(t *testing.T) {
 
 	s := openInternalTemplated(t)
 	a := seedTOTPReservation(t, s)
-
-	pending := stepup.TOTP{
-		ID: "tot-2", PersonID: "prn-1", Sealed: []byte("sealed"), Pending: true,
-		PendingUntil: a.At.Add(time.Hour), LastStep: 0, Failures: 0, LockedUntil: time.Time{}, Disabled: false,
-		SignInFailures: 0, SignInLockedUntil: time.Time{},
-	}
-
-	err := s.EnrollTOTP(t.Context(), pending, totpQueryEntry("person:enroll-totp", "totp:tot-2"))
-	if err != nil {
-		t.Fatalf("enroll the pending factor: %v", err)
-	}
-
-	execTOTPQuery(t, s, "UPDATE mfa_totp_attempts SET totp_id = 'tot-2' WHERE id = ?", a.ID)
+	moveReservationToPendingFactor(t, s, a)
 
 	forged := a
 	forged.TOTPID = "tot-2"
 
-	err = s.AcceptStep(t.Context(), forged, 5, a.At, totpQueryEntry("person:totp-step-refusal", "totp:tot-2"))
+	err := s.AcceptStep(t.Context(), forged, 5, a.At, totpQueryEntry("person:totp-step-refusal", "totp:tot-2"))
 	if !errors.Is(err, stepup.ErrNotFound) {
 		t.Fatalf("AcceptStep with a reservation of a pending factor: err = %v, want ErrNotFound", err)
 	}
@@ -115,22 +103,32 @@ func TestAcceptStepRefusesAReservationOfAFactorThatIsNotActive(t *testing.T) {
 }
 
 // TestAcceptStepRefusesAChangedCopyOfAReservation sends a copy of a live
-// reservation with one changed field: the count, the time or the expiry. The
-// stored row stays as BeginTOTPAttempt wrote it, so only the comparison of the
-// copy with the stored row can refuse it. The call must fail with
-// stepup.ErrNotFound, the reservation must stay not consumed, and the step must
-// stay unchanged. The test fails when that comparison is removed, because the
-// call then accepts the step.
+// reservation with one changed field: the count, the time, the expiry or the
+// factor ID. For the factor ID, the stored row names the pending factor tot-2
+// and the copy names the active factor tot-1, so the check of the active factor
+// passes. Each other field of the stored row stays as BeginTOTPAttempt wrote
+// it, so only the comparison of the copy with the stored row can refuse it. The
+// call must fail with stepup.ErrNotFound, the reservation must stay not
+// consumed, and the step must stay unchanged. The test fails when that
+// comparison is removed, because the call then accepts the step.
 func TestAcceptStepRefusesAChangedCopyOfAReservation(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct {
 		name   string
+		stored func(t *testing.T, s *Store, a stepup.Attempt)
 		change func(a *stepup.Attempt)
 	}{
-		{name: "a changed count", change: func(a *stepup.Attempt) { a.Count++ }},
-		{name: "a changed time", change: func(a *stepup.Attempt) { a.At = a.At.Add(time.Second) }},
-		{name: "a changed expiry", change: func(a *stepup.Attempt) { a.ExpiresAt = a.ExpiresAt.Add(time.Minute) }},
+		{name: "a changed count", stored: nil, change: func(a *stepup.Attempt) { a.Count++ }},
+		{name: "a changed time", stored: nil, change: func(a *stepup.Attempt) { a.At = a.At.Add(time.Second) }},
+		{
+			name: "a changed expiry", stored: nil,
+			change: func(a *stepup.Attempt) { a.ExpiresAt = a.ExpiresAt.Add(time.Minute) },
+		},
+		{
+			name: "a changed factor ID", stored: moveReservationToPendingFactor,
+			change: func(a *stepup.Attempt) { a.TOTPID = "tot-1" },
+		},
 	}
 
 	for _, tc := range cases {
@@ -139,6 +137,10 @@ func TestAcceptStepRefusesAChangedCopyOfAReservation(t *testing.T) {
 
 			s := openInternalTemplated(t)
 			a := seedTOTPReservation(t, s)
+
+			if tc.stored != nil {
+				tc.stored(t, s, a)
+			}
 
 			forged := a
 			tc.change(&forged)
@@ -282,6 +284,25 @@ func seedTOTPReservation(t *testing.T, s *Store) stepup.Attempt {
 	}
 
 	return a
+}
+
+// moveReservationToPendingFactor enrolls the pending factor tot-2 of the person
+// prn-1 and changes the stored reservation a so that it names tot-2.
+func moveReservationToPendingFactor(t *testing.T, s *Store, a stepup.Attempt) {
+	t.Helper()
+
+	pending := stepup.TOTP{
+		ID: "tot-2", PersonID: "prn-1", Sealed: []byte("sealed"), Pending: true,
+		PendingUntil: a.At.Add(time.Hour), LastStep: 0, Failures: 0, LockedUntil: time.Time{}, Disabled: false,
+		SignInFailures: 0, SignInLockedUntil: time.Time{},
+	}
+
+	err := s.EnrollTOTP(t.Context(), pending, totpQueryEntry("person:enroll-totp", "totp:tot-2"))
+	if err != nil {
+		t.Fatalf("enroll the pending factor: %v", err)
+	}
+
+	execTOTPQuery(t, s, "UPDATE mfa_totp_attempts SET totp_id = 'tot-2' WHERE id = ?", a.ID)
 }
 
 // execTOTPQuery runs a raw write, as if the adapter had not checked it.

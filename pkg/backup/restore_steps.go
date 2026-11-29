@@ -271,7 +271,7 @@ func (s *RestoreService) failRestore(ctx context.Context, sc durable.StepContext
 	switch {
 	case finishErr == nil, errors.Is(finishErr, durable.ErrStepDone), errors.Is(finishErr, ErrRestoreNotRunning):
 		if !swapped && finishErr == nil {
-			s.appendEvents(ctx, in, restoreEndFailed, text)
+			s.appendEvents(ctx, in, restoreEndFailed)
 		}
 
 		s.logRestore(ctx, restoreOutcome{
@@ -368,12 +368,9 @@ const (
 // into the audit log of the installation, for a restore that ended before
 // its swap: the audit log is still the one from before the restore. Then it
 // writes the entry of the end, with the outcome failure, which says how the
-// restore ended and that the live data did not change. The reason of that
-// entry is cause, the error text of the restore record, so that the entry
-// names why the restore failed; cause is empty for a restore that stopped
-// with no error. A lost entry does not change the end: the log line keeps
-// the record.
-func (s *RestoreService) appendEvents(ctx context.Context, in restoreInput, end, cause string) {
+// restore ended and that the live data did not change. A lost
+// entry does not change the end: the log line keeps the record.
+func (s *RestoreService) appendEvents(ctx context.Context, in restoreInput, end string) {
 	store, ok := s.live.(serverAuditAppender)
 	if !ok {
 		return
@@ -394,23 +391,10 @@ func (s *RestoreService) appendEvents(ctx context.Context, in restoreInput, end,
 
 	last := s.restoreAuditEntry(in, endBeforeSwapAuditObject(in, end))
 	last.Outcome = audit.OutcomeFailure
-	last.Reason = failureReason(in.ID, cause)
 
 	if _, err := store.AppendServer(ctx, last); err != nil {
 		s.logger.ErrorContext(ctx, "audit append failed", slog.String("restore_id", in.ID.String()))
 	}
-}
-
-// failureReason returns cause as the reason of the failure entry of restore
-// id. A cause that is not a valid reason, for example a text longer than
-// audit.MaxReasonLen, gives a fixed text that names the restore record, which
-// keeps the full text. The entry is not lost for a long cause.
-func failureReason(id RestoreID, cause string) string {
-	if audit.ValidateReason(cause) == nil {
-		return cause
-	}
-
-	return "The error text is too long or not valid for the audit log. Read restore " + id.String() + "."
 }
 
 // cleanAfterFailure deletes the temporary blob keys of the claim token of sc
