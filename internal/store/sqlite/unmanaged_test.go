@@ -231,6 +231,23 @@ func newUnmanagedHarness(t *testing.T) unmanagedtest.Harness {
 		SetPool:         unmanagedDomain{s: s}.SetPool,
 		RenameNamespace: unmanagedDomain{s: s}.RenameNamespace,
 		FailAudit:       unmanagedDomain{s: s}.FailAudit,
+		OperationState: func(t *testing.T, id durable.ID) durable.State {
+			t.Helper()
+
+			op, err := s.DurableOperations().Get(t.Context(), id)
+			if err != nil {
+				t.Fatalf("read the durable operation: %v", err)
+			}
+
+			return op.State
+		},
+		ExtendClaim: func(t *testing.T, c durable.Claim) error {
+			t.Helper()
+
+			_, err := s.DurableOperations().Extend(t.Context(), c, time.Minute)
+
+			return err
+		},
 		ClaimScan: func(t *testing.T, _ namespace.Name, id string) durable.Claim {
 			t.Helper()
 
@@ -385,6 +402,50 @@ func TestUnmanagedCompleteScanEndsTheClaim(t *testing.T) {
 	if err != nil || stored != key {
 		t.Fatalf("report key after the second complete = %q, %v, want %q", stored, err, key)
 	}
+
+	wantDurableClaim(t, s, claim, durable.StateSucceeded, durable.ErrClaimLost)
+}
+
+// TestUnmanagedCompleteScanFailEndsTheClaim proves that the fail of a sweep ends
+// its durable claim and the operation fails.
+func TestUnmanagedCompleteScanFailEndsTheClaim(t *testing.T) {
+	t.Parallel()
+
+	s := openTemplated(t)
+	fence := ensureNamespace(t, s, "acme")
+	ensurePool(t, s, fence, unmanagedtest.Pool, runner.PurposeSweeps)
+
+	running := startClaimedSweep(t, s, fence)
+
+	_, err := completeSweep(t, s, fence, unmanaged.ScanCompletion{
+		Namespace: "acme", ID: running.scan.ID, Claim: running.claim, Event: unmanaged.ScanEventFail, ReportKey: "",
+		Update: unmanaged.ScanUpdate{Scopes: nil, Counts: nil, Reason: "the report is not valid"},
+	})
+	if err != nil {
+		t.Fatalf("fail: %v", err)
+	}
+
+	wantDurableClaim(t, s, running.claim, durable.StateFailed, durable.ErrClaimLost)
+}
+
+// wantDurableClaim reads the durable operation of claim: it has the state
+// want, and an extend of the claim returns wantExtend (nil for a live claim).
+func wantDurableClaim(t *testing.T, s *sqlite.Store, claim durable.Claim, want durable.State, wantExtend error) {
+	t.Helper()
+
+	op, err := s.DurableOperations().Get(t.Context(), claim.Operation)
+	if err != nil {
+		t.Fatalf("read the durable operation: %v", err)
+	}
+
+	if op.State != want {
+		t.Errorf("state of the durable operation = %q, want %q", op.State, want)
+	}
+
+	_, err = s.DurableOperations().Extend(t.Context(), claim, time.Minute)
+	if !errors.Is(err, wantExtend) {
+		t.Errorf("extend the claim = %v, want %v", err, wantExtend)
+	}
 }
 
 // TestUnmanagedCompleteScanRollsBack proves that a failed step of CompleteScan
@@ -421,6 +482,8 @@ func TestUnmanagedCompleteScanRollsBack(t *testing.T) {
 	if err != nil || empty != "" {
 		t.Errorf("report key after the forced error = %q, %v, want empty", empty, err)
 	}
+
+	wantDurableClaim(t, s, fresh.claim, durable.StateRunning, nil)
 }
 
 // completeSweep completes the sweep of c with the entry of a completion.

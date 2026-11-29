@@ -116,22 +116,48 @@ func (h *Handler) storeSweepReport(r *http.Request, c *call, sp *sessionPhase) e
 // report.
 const actionSweepReportRefused identity.Action = "runner.sweep.report.refused"
 
+// actionSweepFinishRefused is the action of the audit entry of a refused
+// finish of a sweep session. A sweep has no finish.
+const actionSweepFinishRefused identity.Action = "runner.sweep.finish.refused"
+
 // recordSweepRefusal writes the audit entry of a refused sweep report: a
 // request that the server refuses, with a client status or a server status.
 // The entry names the claim and the status, and never holds the bytes of the
 // body. It lands in the scope of obj.
 func (h *Handler) recordSweepRefusal(r *http.Request, c *call, obj identity.Object, err error) {
+	h.recordSweepRequestRefusal(r, c, sweepRequest{action: actionSweepReportRefused, what: "sweep report"}, obj, err)
+}
+
+// recordSweepFinishRefusal writes the audit entry of a refused finish of a
+// sweep session, with the same fields as the entry of a refused report.
+func (h *Handler) recordSweepFinishRefusal(r *http.Request, c *call, obj identity.Object, err error) {
+	h.recordSweepRequestRefusal(r, c, sweepRequest{action: actionSweepFinishRefused, what: "sweep finish"}, obj, err)
+}
+
+// sweepRequest names a request of a sweep session in its refusal entry: the
+// action of the entry and the words that start its reason.
+type sweepRequest struct {
+	action identity.Action
+	what   string
+}
+
+// recordSweepRequestRefusal writes the audit entry of a refused request of a
+// sweep session under the action of req. The reason starts with the words of
+// req, then names the code, the claim and the token.
+func (h *Handler) recordSweepRequestRefusal(
+	r *http.Request, c *call, req sweepRequest, obj identity.Object, err error,
+) {
 	_, body := classifyProtocol(err)
 
 	p := identity.Principal{
 		Subject: c.session.Runner, DisplayName: "", Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
 		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Kind: "", Credential: "", JobID: "",
 	}
-	reason := fmt.Sprintf("sweep report refused: code %s; claim %s token %d", body.Code, c.session.Operation,
+	reason := fmt.Sprintf("%s refused: code %s; claim %s token %d", req.what, body.Code, c.session.Operation,
 		c.session.Token)
 
 	h.refusals.Record(r.Context(), r, p, refusal.Denial{
-		Action: actionSweepReportRefused, Object: obj, Reason: reason,
+		Action: req.action, Object: obj, Reason: reason,
 		ReasonWithin: nil, Window: 0,
 	})
 }

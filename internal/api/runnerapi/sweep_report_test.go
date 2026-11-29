@@ -23,7 +23,10 @@ import (
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
 
-const sweepReportAction = "runner.sweep.report.refused"
+const (
+	sweepReportAction = "runner.sweep.report.refused"
+	sweepFinishAction = "runner.sweep.finish.refused"
+)
 
 // reportProbe is the report store of a test: it counts its calls and keeps the
 // body that it read.
@@ -680,9 +683,17 @@ func TestSweepReportFinishRefused(t *testing.T) {
 				t.Fatalf("finish of a sweep = %d %s, want 400 invalid with a sweep has no finish", status, body)
 			}
 
-			entries := log.entriesOf(sweepReportAction)
+			entries := log.entriesOf(sweepFinishAction)
 			if len(entries) != 1 {
-				t.Fatalf("sweep report refusal entries = %+v, want 1", entries)
+				t.Fatalf("sweep finish refusal entries = %+v, want 1", entries)
+			}
+
+			if !strings.HasPrefix(entries[0].Reason, "sweep finish refused: ") {
+				t.Fatalf("sweep finish refusal reason = %q, want the finish named", entries[0].Reason)
+			}
+
+			if reports := log.entriesOf(sweepReportAction); len(reports) != 0 {
+				t.Fatalf("sweep report refusal entries = %+v, want none for a finish", reports)
 			}
 		})
 	}

@@ -985,7 +985,7 @@ func (h *Handler) finish(w http.ResponseWriter, r *http.Request, c *call) {
 
 	if sp.sweep {
 		err = fmt.Errorf("finish of a sweep session: %w", errSweepNoFinish)
-		h.recordSweepRefusal(r, c, identity.NamespaceObject(sp.pool.Namespace), err)
+		h.recordSweepFinishRefusal(r, c, identity.NamespaceObject(sp.pool.Namespace), err)
 		h.writeError(ctx, w, err)
 
 		return

@@ -396,6 +396,8 @@ func TestSweepReportScope(t *testing.T) {
 		{"a request that names the namespace of B opens nothing of A", runScopeRequestNamespace},
 		{"a request that names the operation of B opens nothing of A", runScopeRequestOperation},
 		{"an operation that is not the operation of the sweep gives no scope", runScopeForeignOperation},
+		{"a key that escapes the namespace opens nothing", runScopeEscapeOpen},
+		{"a key that escapes the namespace deletes no blob", runScopeEscapeDrop},
 	}
 
 	for _, tc := range cases {
@@ -515,6 +517,73 @@ func runScopeForeignOperation(t *testing.T, a, b reportSeed, _ string) {
 	if _, err = sweepReportScope(sweepA, op); !errors.Is(err, runner.ErrInvalid) {
 		t.Fatalf("sweepReportScope(A, op of B) = %v, want runner.ErrInvalid", err)
 	}
+}
+
+// runScopeEscapeOpen sends a key that is not a blob key to openReport, as if
+// every other layer failed. It is not found, and the blob store reads nothing.
+func runScopeEscapeOpen(t *testing.T, a, _ reportSeed, _ string) {
+	t.Helper()
+
+	op, err := a.store.operations.Get(t.Context(), a.claim.Operation)
+	if err != nil {
+		t.Fatalf("operation of A: %v", err)
+	}
+
+	sweepA, err := a.store.scans.Scan(t.Context(), a.name, a.sweep)
+	if err != nil {
+		t.Fatalf("sweep of A: %v", err)
+	}
+
+	scope, err := sweepReportScope(sweepA, op)
+	if err != nil {
+		t.Fatalf("scope of A: %v", err)
+	}
+
+	r, err := a.store.openReport(t.Context(), scope, "../escape")
+	if err == nil {
+		closeReport(t, r)
+		t.Fatal("openReport with a key that escapes opened a report")
+	}
+
+	if !errors.Is(err, unmanaged.ErrNotFound) {
+		t.Fatalf("openReport(../escape) = %v, want unmanaged.ErrNotFound", err)
+	}
+}
+
+// deleteRecorder is a blob store that counts the deletes that reach it.
+type deleteRecorder struct {
+	blob.Store
+
+	deletes []blob.Key
+}
+
+func (d *deleteRecorder) Delete(_ context.Context, key blob.Key) error {
+	d.deletes = append(d.deletes, key)
+
+	return nil
+}
+
+// runScopeEscapeDrop sends a key that is not a blob key to drop. No delete
+// reaches the blob store.
+func runScopeEscapeDrop(t *testing.T, a, _ reportSeed, _ string) {
+	t.Helper()
+
+	recorder := &deleteRecorder{Store: a.store.blobs, deletes: nil}
+	a.store.blobs = recorder
+
+	a.store.drop(t.Context(), "../escape")
+
+	if len(recorder.deletes) != 0 {
+		t.Fatalf("drop(../escape) deleted %v, want no delete", recorder.deletes)
+	}
+
+	// The stored report of A stays.
+	r, err := a.store.OpenSweepReport(t.Context(), a.name, a.claim.Operation)
+	if err != nil {
+		t.Fatalf("OpenSweepReport after drop: %v", err)
+	}
+
+	closeReport(t, r)
 }
 
 // goneTargetScans is a sweep store whose target list is empty, as after the

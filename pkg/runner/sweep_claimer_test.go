@@ -919,7 +919,7 @@ func requirePreClaimRefusal(
 		t.Fatalf("Claim = %v, want ErrSweepClaimDenied and ErrNoWork", err)
 	}
 
-	if !errors.Is(err, runner.ErrSweepClaimRefused) && !strings.Contains(buf.String(), "runner-1") {
+	if !strings.Contains(buf.String(), "runner-1") {
 		t.Fatalf("log = %q, want the runner of the refused claim", buf.String())
 	}
 

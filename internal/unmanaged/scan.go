@@ -380,6 +380,9 @@ type ScanCompletion struct {
 // maxSubjectLength bounds the principal subject that starts a sweep.
 const maxSubjectLength = 255
 
+// maxReasonLength bounds the reason of a completion.
+const maxReasonLength = 255
+
 // Valid reports whether k is a kind of sweep: ScanCloud or ScanState.
 func (k ScanKind) Valid() bool {
 	return k == ScanCloud || k == ScanState
@@ -446,7 +449,8 @@ func CheckAdvance(a ScanAdvance) error {
 
 // CheckCompletion reports whether c is a valid report completion: uploaded or
 // fail, with a claim token and a valid key of the report of the sweep for
-// uploaded, and with no key for fail. It returns ErrInvalidScan.
+// uploaded, and with no key for fail. The reason is at most 255 bytes. It
+// returns ErrInvalidScan.
 func CheckCompletion(c ScanCompletion) error {
 	if _, err := namespace.ParseName(c.Namespace.String()); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidScan, err)
@@ -462,6 +466,15 @@ func CheckCompletion(c ScanCompletion) error {
 
 	if c.Claim.Operation == "" {
 		return fmt.Errorf("%w: the claim of the completion names no operation", ErrInvalidScan)
+	}
+
+	// Defense in depth: the report store writes only the fixed sentences of
+	// refusalReason, so its reasons are far below this bound. This check stays so
+	// that a new caller cannot store a long reason in the sweep or in the failure
+	// of the durable operation. It does not rely on refusalReason in the report
+	// path, on the audit log or on the column of the store.
+	if len(c.Update.Reason) > maxReasonLength {
+		return fmt.Errorf("%w: the reason is longer than %d bytes", ErrInvalidScan, maxReasonLength)
 	}
 
 	switch c.Event {

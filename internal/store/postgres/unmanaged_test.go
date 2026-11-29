@@ -222,6 +222,8 @@ func unmanagedBackend(base string) unmanagedtest.Factory {
 			SetPool:         unmanagedDomain{s: s}.SetPool,
 			RenameNamespace: unmanagedDomain{s: s}.RenameNamespace,
 			FailAudit:       unmanagedDomain{s: s}.FailAudit,
+			OperationState:  nil,
+			ExtendClaim:     nil,
 			ClaimScan: func(t *testing.T, _ namespace.Name, id string) durable.Claim {
 				t.Helper()
 

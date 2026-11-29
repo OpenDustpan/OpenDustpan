@@ -1605,10 +1605,51 @@ func testCompleteScanUploaded(t *testing.T, h Harness) {
 		t.Errorf("report key = %q, want %q", key, c.ReportKey)
 	}
 
+	wantClaimEnded(t, h, c.Claim, durable.StateSucceeded)
+
 	// An adapter with no audit reader proves the append with FailAudit in
 	// testCompleteScanUploadedRecorded.
 	if h.Audited != nil {
 		wantAppended(t, h.Audited(t, f.Namespace), before, e)
+	}
+}
+
+// wantClaimEnded reads the durable claim c after CompleteScan: the operation
+// has the state want and the lease of the claim cannot be extended. An adapter
+// that cannot read the claim passes the check.
+func wantClaimEnded(t *testing.T, h Harness, c durable.Claim, want durable.State) {
+	t.Helper()
+
+	if h.OperationState == nil || h.ExtendClaim == nil {
+		return
+	}
+
+	if got := h.OperationState(t, c.Operation); got != want {
+		t.Errorf("state of the durable operation after the completion = %q, want %q", got, want)
+	}
+
+	if err := h.ExtendClaim(t, c); !errors.Is(err, durable.ErrClaimLost) {
+		t.Errorf("extend the ended claim = %v, want ErrClaimLost", err)
+	}
+}
+
+// wantClaimLive reads the durable claim c after a completion that rolled back:
+// the operation is running and the lease of the claim can be extended. An
+// adapter that cannot read the claim passes the check.
+func wantClaimLive(t *testing.T, h Harness, c durable.Claim) {
+	t.Helper()
+
+	if h.OperationState == nil || h.ExtendClaim == nil {
+		return
+	}
+
+	if got := h.OperationState(t, c.Operation); got != durable.StateRunning {
+		t.Errorf("state of the durable operation after a rolled back completion = %q, want %q",
+			got, durable.StateRunning)
+	}
+
+	if err := h.ExtendClaim(t, c); err != nil {
+		t.Errorf("extend the claim after a rolled back completion = %v, want nil", err)
 	}
 }
 
@@ -1657,6 +1698,8 @@ func testCompleteScanFail(t *testing.T, h Harness) {
 	if key != "" {
 		t.Errorf("report key after the fail = %q, want empty", key)
 	}
+
+	wantClaimEnded(t, h, c.Claim, durable.StateFailed)
 }
 
 // testCompleteScanLostClaim proves that a stale or foreign claim token is
@@ -1774,6 +1817,11 @@ func testCompleteScanInvalid(t *testing.T, h Harness) {
 			p := unmanaged.SweepReportPrefix(c.Namespace.String(), c.ID)
 			c.ReportKey = p[:len(p)-1]
 		}},
+		{"reason above its bound", func(c *unmanaged.ScanCompletion) {
+			c.Event = unmanaged.ScanEventFail
+			c.ReportKey = ""
+			c.Update.Reason = strings.Repeat("r", 256)
+		}},
 		{"key of another sweep", func(c *unmanaged.ScanCompletion) {
 			c.ReportKey = unmanaged.SweepReportPrefix(c.Namespace.String(), "other") + "attempt-1"
 		}},
@@ -1787,7 +1835,8 @@ func testCompleteScanInvalid(t *testing.T, h Harness) {
 }
 
 // testCompleteScanFenced proves that a fence of another namespace is refused
-// with namespace.ErrFenced and writes nothing.
+// with namespace.ErrFenced, that an audit entry of another namespace than the
+// fence is refused with audit.ErrInvalidEntry, and that each writes nothing.
 func testCompleteScanFenced(t *testing.T, h Harness) {
 	t.Helper()
 	if h.Scans == nil {
@@ -1811,6 +1860,20 @@ func testCompleteScanFenced(t *testing.T, h Harness) {
 
 	if key != "" {
 		t.Errorf("report key after a fenced completion = %q, want empty", key)
+	}
+
+	// The sweep and the fence name acme, so only the check of the entry
+	// namespace can refuse an entry of another namespace.
+	_, err = h.Scans.CompleteScan(t.Context(), c, f, auditOf("other", "namespace:complete-sweep"))
+	wantErr(t, "entry of another namespace", err, audit.ErrInvalidEntry)
+
+	wantScanStatus(t, h, "entry of another namespace", s.ID, unmanaged.ScanRunning)
+
+	key, keyErr = h.Scans.ScanReportKey(t.Context(), f.Namespace, s.ID)
+	must(t, "report key", keyErr)
+
+	if key != "" {
+		t.Errorf("report key after an entry of another namespace = %q, want empty", key)
 	}
 }
 
@@ -1851,6 +1914,8 @@ func testCompleteScanAtomic(t *testing.T, h Harness) {
 	if key != "" {
 		t.Errorf("report key after a rolled back completion = %q, want empty", key)
 	}
+
+	wantClaimLive(t, h, c.Claim)
 }
 
 // testCompleteScanUploadedRecorded proves that an uploaded completion appends

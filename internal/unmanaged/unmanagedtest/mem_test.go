@@ -963,6 +963,11 @@ func (m *mem) CompleteScan(
 			namespace.ErrFenced, c.Namespace, fence.Namespace)
 	}
 
+	// Defense in depth: the report store builds the entry with the namespace of
+	// the fence, and the SQL adapters check the entry again in their own
+	// transaction. This check stays so that the reference adapter refuses an
+	// entry of another namespace as they do. It does not rely on the report
+	// store, on the SQL adapters or on the check of the sweep namespace above.
 	if e.Namespace != fence.Namespace {
 		return unmanaged.Scan{}, fmt.Errorf("%w: entry names %q, fence names %q",
 			audit.ErrInvalidEntry, e.Namespace, fence.Namespace)
@@ -1265,6 +1270,7 @@ func TestMem(t *testing.T) {
 
 		return unmanagedtest.Harness{
 			Index: m, Links: m, Findings: m, Scans: m,
+			OperationState: nil, ExtendClaim: nil,
 			Namespace: func(_ *testing.T, name string) namespace.Fence {
 				m.mu.Lock()
 				defer m.mu.Unlock()

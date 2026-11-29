@@ -333,7 +333,9 @@ for example an upload, a step or a finish, writes a denial entry. Examples of
 such a refusal are a proof of another key and a missing hash header. The denial
 entry has the action `runner.session.refused` and the reason of the refusal.
 Each refusal of the handler writes an audit entry with the action
-`runner.sweep.report.refused`. When a poll takes a sweep claim and then
+`runner.sweep.report.refused`. A sweep has no finish. A finish of a sweep
+session gets 400 `invalid` and writes an audit entry with the action
+`runner.sweep.finish.refused`. When a poll takes a sweep claim and then
 refuses it because the pool or its fence changed, the server releases the claim
 and writes an audit entry with the action `runner.sweep.claim.released`. When
 a poll asks for a sweep claim that the server refuses before it takes a claim,

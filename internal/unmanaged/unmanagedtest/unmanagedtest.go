@@ -50,8 +50,10 @@ const (
 // write transaction, after the fence check and after the write of the rows.
 // ClaimScan makes a live durable claim for the sweep id of ns and returns it;
 // the suite uses it for CompleteScan. Audited returns the audit entries that
-// the adapter appended for ns, oldest first. Each is nil for an adapter that
-// cannot do it.
+// the adapter appended for ns, oldest first. OperationState returns the state
+// of the durable operation id, and ExtendClaim extends the lease of the claim c
+// and returns its error; the suite reads the claim of a sweep after
+// CompleteScan with them. Each is nil for an adapter that cannot do it.
 type Harness struct {
 	Index           unmanaged.Index
 	Links           unmanaged.Links
@@ -66,6 +68,8 @@ type Harness struct {
 	FailAudit       func(t *testing.T)
 	ClaimScan       func(t *testing.T, ns namespace.Name, id string) durable.Claim
 	Audited         func(t *testing.T, ns namespace.Name) []audit.Entry
+	OperationState  func(t *testing.T, id durable.ID) durable.State
+	ExtendClaim     func(t *testing.T, c durable.Claim) error
 }
 
 // Factory returns a fresh harness for one subtest.
