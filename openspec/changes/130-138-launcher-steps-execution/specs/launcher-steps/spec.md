@@ -79,3 +79,19 @@ When a runner operator runs the NEW command `opendustpan job steps validate` on 
 #### Scenario: validate bad file fails
 - **WHEN** the file holds a bad bound or a bad program form or malformed JSON or a missing file
 - **THEN** the command prints one machine-readable error per bad step with code `launcher.step-invalid` and exits 2.
+
+### Requirement: Contain the step state files
+
+The launcher SHALL keep each step state file inside the `steps` directory of its work directory and SHALL refuse a step name for which `job.ValidStepName` returns false.
+
+#### Scenario: Hostile step ID is refused
+- **WHEN** the step store gets a step name of `../x`, `a/b`, an absolute path, an empty string, `Foo` or `foo_bar`
+- **THEN** the store refuses the name with an error and touches no file
+
+#### Scenario: Root refuses an escape without the ID check
+- **WHEN** a file name that leaves the `steps` directory reaches the store file function with the ID check bypassed
+- **THEN** the `os.Root` of the `steps` directory refuses it and no file outside the directory changes
+
+#### Scenario: Step directory failure stops the launcher
+- **WHEN** the launcher cannot make or open the `steps` directory in its work directory
+- **THEN** the launcher logs the error, returns the sandbox exit code and runs no step
