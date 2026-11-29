@@ -36,6 +36,12 @@ server adds them (see "Put the steps on a unit").
 {"steps": [{"name": "say", "args": ["echo", "hello; world"]}]}
 ```
 
+The command also accepts a bare JSON list of steps, with no `steps` key:
+
+```json
+[{"name": "say", "args": ["echo", "hello; world"]}]
+```
+
 Check the file:
 
 ```sh
@@ -70,8 +76,10 @@ the texts that the server gives for the same step.
 | `job request is not valid: program "P" must be a bare name or a clean absolute path` | The program is empty, a relative path such as `./run`, or an absolute path that is not clean. P is the program. |
 
 A rule across steps gives a message with no `step I "NAME": ` start, and an
-empty `step` field. The command checks these rules only when each step passes
-its own rules:
+empty `step` field. The command checks these rules, the limit of 64 steps, the
+limit of 131072 bytes and the rule of unique names, only after each step passes
+its own rules. A file with a bad step and a duplicate name shows the bad step
+first:
 
 | Text | Cause |
 | --- | --- |
@@ -87,7 +95,7 @@ the exit code 2:
 | `the steps file cannot be read` | The directory of the file cannot be opened, or the file cannot be opened. |
 | `the steps file cannot be read or closed` | The file cannot be opened, and the close of its directory also failed. |
 | `the steps file cannot be read or is too large` | The file opened, and then a read or a close failed, or the file is larger than 4194304 bytes. A directory gives this text. |
-| `the steps file is not valid JSON` | The file is not JSON of the form above, or a JSON list of steps. |
+| `the steps file is not valid JSON` | The file is neither a JSON object with a `steps` list nor a bare JSON list of steps. |
 | `the steps file has no steps` | The file has no step. |
 
 A file with more than one valid step prints `N steps are valid`, where N is
@@ -99,6 +107,60 @@ to the standard error and exits with 1:
 ```text
 opendustpan: job steps validate needs the path of a steps file: run opendustpan job steps validate <file>
 ```
+
+## Before you start
+
+You need a server, a token, a namespace and a unit with its ID. A tool CLI
+makes the unit against the server: `pulumi stack init` makes a Pulumi stack,
+and `tofu init` makes an OpenTofu workspace. The
+[quickstart](quickstart.md) shows both commands. The
+[dev server guide](dev-server.md) shows them for a local server.
+
+To start a local server for a trial, run:
+
+```sh
+opendustpan dev --ephemeral --listen 127.0.0.1:8080
+```
+
+The server listens on `http://127.0.0.1:8080` with plain HTTP. Use another
+port in `--listen` if port 8080 is in use. The command makes the namespace
+`dev`. The data directory is temporary, and a clean stop deletes it. The
+banner names it in the line `Data`. It prints the path of the token file in
+the line `Token`, and the line `Settings` names the file `dev.env`. The command
+made that file in the data directory. Load it in your shell. It sets `DUSTPAN_ADMIN_TOKEN` to the
+administrator token and `DUSTPAN_SERVER` to the address of the server:
+
+```sh
+. <data directory>/dev.env
+TOKEN="$DUSTPAN_ADMIN_TOKEN"
+```
+
+Then make a unit with the command of its tool. For example, for a Pulumi stack
+in the namespace `dev`:
+
+```sh
+pulumi login
+pulumi stack init dev/demo/dev
+```
+
+For a server that is not a local `dev` server, use the namespace, the server
+address and an access token that you have. The [access tokens
+guide](access-tokens.md) shows how to make a token. Send it in the header
+`Authorization: Bearer <token>`.
+
+To list the units of a namespace with their IDs, send this request:
+
+```sh
+curl -H "Authorization: Bearer $TOKEN" \
+  "http://127.0.0.1:8080/api/dustpan/v1/namespaces/dev/units"
+```
+
+The answer is `{"units": [...]}`. The field `unitID` of each entry holds the
+ID of the unit. The fields `tool`, `reference` and `name` tell which unit it
+is. A rename keeps the ID. The [inventory API
+reference](../reference/inventory-api.md) lists the other fields. In the next
+section, `NAMESPACE` is the namespace of the unit (`dev` here), and `UNIT_ID`
+is the field `unitID`.
 
 ## Put the steps on a unit
 
@@ -124,11 +186,13 @@ curl -X PUT \
   -H "If-Match: \"0\"" \
   -H "Content-Type: application/json" \
   -d '{"steps": [{"name": "say", "role": "tool", "phase": "plan", "args": ["echo", "hello; world"]}]}' \
-  "https://dustpan.example.com/api/dustpan/v1/namespaces/NAMESPACE/units/UNIT_ID/settings"
+  "http://127.0.0.1:8080/api/dustpan/v1/namespaces/NAMESPACE/units/UNIT_ID/settings"
 ```
 
-Replace `$TOKEN`, `dustpan.example.com`, `NAMESPACE` and `UNIT_ID` with your
-values. The header `If-Match` holds, in quotes, the version of the settings that
+This example uses the local server from "Before you start". Set `$TOKEN` as
+shown there, and replace `NAMESPACE` and `UNIT_ID` with your values. For a
+remote server, replace `http://127.0.0.1:8080` with its address, for example
+`https://dustpan.example.com`, and use a token for that server. The header `If-Match` holds, in quotes, the version of the settings that
 you read. Use `"0"` for a unit that has no settings record. A request with no
 `If-Match` header gets 428. A version that is not current gets 412.
 
@@ -159,9 +223,10 @@ The command does not check `role`, `phase`, `env`, `dir` or `outputs`.
 
 ## Who starts the launcher
 
-A runner starts the launcher for each claimed phase. In this role, the runner is
-the coordinator. This version ships no runner that starts the launcher. You
-cannot start a launcher by hand for a real job. The command line of the launcher
+A coordinator starts the launcher for each claimed phase. The coordinator is
+the role of a runner: it claims work, starts one launcher for each claim, and
+never runs a step itself. This version ships no runner that starts the
+launcher. You cannot start a launcher by hand for a real job. The command line of the launcher
 holds the mode `run`, `--server`, `--handoff` and, when the value is not the
 default, `--work-dir`. The default work directory is `/dustpan/work`. The
 command line has no phase flag. For the handoff `pipe`, which the isolation
@@ -174,8 +239,7 @@ These words have a fixed meaning:
   claimed phase is a phase that a runner has claimed.
 - Handoff: the delivery of a handoff token from the runner to its launcher. The
   flag `--handoff` names the form: `kubernetes`, `stdin`, `vsock` or `pipe`.
-- Coordinator: the role of a runner. It claims work and starts one launcher for
-  each claim. It never runs a step itself.
+- Coordinator: see the start of this section.
 
 The code gives an operator no step that starts the launcher by hand. The
 operator sees these things:
@@ -190,8 +254,7 @@ inherits it. If the kernel or the sandbox refuses the call, for example with
 "operation not supported", the launcher writes "protect the launcher process"
 to its log and exits with the code 67. It runs no step. The launcher makes this call before it reads its command line,
 so on such a host it prints this error before anything else, also for
-`--help`. Run the runner on a
-host and in a sandbox that allow the call.
+`--help`. A host or a sandbox that refuses the call cannot run the launcher.
 
 ## Restart of the launcher
 
