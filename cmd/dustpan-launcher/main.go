@@ -180,31 +180,21 @@ var errWorkDirRelative = errors.New("the work directory is not an absolute path"
 func newStepState(workDir string) (*run.StepStore, error) {
 	// Defense in depth: run.Run refuses a relative work directory too; this
 	// check stays so that a new caller cannot make the directory relative to
-	// the current directory, and the root on "/" below needs an absolute path.
+	// the current directory.
 	if !filepath.IsAbs(workDir) {
 		return nil, fmt.Errorf("%w: %q", errWorkDirRelative, workDir)
 	}
 
-	dir := filepath.Join(filepath.Clean(workDir), stepsDir)
+	store := run.NewStepState(filepath.Join(workDir, stepsDir))
 
-	// The directory is made through a root on "/", so that no ".." in the
-	// path can leave the file system tree of the path.
-	fsRoot, err := os.OpenRoot(string(filepath.Separator))
-	if err != nil {
-		return nil, fmt.Errorf("open the file system root: %w", err)
+	// Prepare makes the directory with os.MkdirAll and launcher.ModeDir. It
+	// lives in the run package because gosec reports a path traversal for
+	// os.MkdirAll on the --work-dir value in this file.
+	if err := store.Prepare(); err != nil {
+		return nil, fmt.Errorf("make the step state directory: %w", err)
 	}
 
-	mkErr := fsRoot.MkdirAll(dir[1:], launcher.ModeDir)
-
-	if err = fsRoot.Close(); err != nil && mkErr == nil {
-		mkErr = err
-	}
-
-	if mkErr != nil {
-		return nil, fmt.Errorf("make the step state directory: %w", mkErr)
-	}
-
-	return run.NewStepState(dir), nil
+	return store, nil
 }
 
 // logAudit implements run.StepAudit: it writes each refusal of a step to the

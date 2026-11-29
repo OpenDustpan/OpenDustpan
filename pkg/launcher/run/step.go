@@ -118,16 +118,16 @@ const (
 // process and the step fails. It does not record the begin or end of the
 // step in the session; the caller does that.
 func (r *phaseRun) StartStep(
-	ctx context.Context, step *protocol.Step, onStart func(pid int) error,
+	ctx context.Context, claim string, step *protocol.Step, onStart func(pid int) error,
 ) (stepResult, stepLog) {
-	if err := r.authorizeClaimAtUse(ctx, step.Name, "open"); err != nil {
+	if err := r.authorizeClaimAtUse(ctx, claim, step.Name, "open"); err != nil {
 		r.recordStepRefusal(ctx, step.Name, "the claim of the step cannot be authorized at open")
 
 		return r.callFailed("authorize the step start", err), stepLog{chunks: 0, sha256: ""}
 	}
 
-	logs := newLogSink(ctx, r, step.Name)
-	logs.put = r.streamChunk(ctx, step.Name)
+	logs := newLogSink(ctx, r, claim, step.Name)
+	logs.put = r.streamChunk(ctx, claim, step.Name)
 
 	// Defense in depth: Run refuses a chunk size above MaxChunkSize; this
 	// check stays so that a new caller of StartStep that skips Run never
@@ -156,9 +156,9 @@ func (r *phaseRun) StartStep(
 	}
 
 	stopFlush()
-	logs.flush()
+	logs.finish()
 
-	if logs.err != nil && res.reason == "" && !r.isLost() {
+	if logs.failure() != nil && res.reason == "" && !r.isLost() {
 		res.reason = "the log of the step could not be stored"
 	}
 
@@ -167,8 +167,8 @@ func (r *phaseRun) StartStep(
 
 // ReportExit records the end of the step in the session once under the
 // claim of the session.
-func (r *phaseRun) ReportExit(ctx context.Context, name string, end protocol.StepEnd) error {
-	if err := r.authorizeClaimAtUse(ctx, name, "exit"); err != nil {
+func (r *phaseRun) ReportExit(ctx context.Context, claim, name string, end protocol.StepEnd) error {
+	if err := r.authorizeClaimAtUse(ctx, claim, name, "exit"); err != nil {
 		r.recordStepRefusal(ctx, name, "the claim of the step cannot be authorized at exit")
 
 		return err
@@ -185,19 +185,20 @@ const minChunkGap = time.Second / MaxChunksPerSecond
 // MaxChunkSize bytes, and waits so that the step sends at most
 // MaxChunksPerSecond chunks in one second. The log sink calls it under its
 // lock, one chunk at a time.
-func (r *phaseRun) streamChunk(ctx context.Context, name string) func(seq int, chunk []byte) error {
+func (r *phaseRun) streamChunk(ctx context.Context, claim, name string) func(seq int, chunk []byte) error {
 	var last time.Time
 
 	return func(seq int, chunk []byte) error {
-		if err := r.authorizeClaimAtUse(ctx, name, "stream"); err != nil {
+		if err := r.authorizeClaimAtUse(ctx, claim, name, "stream"); err != nil {
 			r.recordStepRefusal(ctx, name, "the claim of the step cannot be authorized at stream")
 
 			return err
 		}
 
-		// Defense in depth: StartStep refuses a chunk size above MaxChunkSize,
-		// and the server refuses a large chunk; this check stays so that no
-		// caller of the upload sends a larger chunk.
+		// Defense in depth: StartStep and Run refuse a chunk size above
+		// MaxChunkSize; this check stays so that no caller of the upload sends
+		// a larger chunk. It does not rely on the server: the server has its
+		// own, separate bound of 1 MiB for a log chunk (job.MaxLogChunk).
 		if len(chunk) > MaxChunkSize {
 			return fmt.Errorf("%w: the log chunk has %d bytes, above %d", ErrStepRefused, len(chunk), MaxChunkSize)
 		}
@@ -298,11 +299,12 @@ func (r *phaseRun) resumeStep(ctx context.Context, st StepState) stepResult {
 		// The process group of the step can still run after a restart of
 		// the launcher: end it, so that no orphan of the step changes
 		// anything after its exit is reported.
-		r.killGroup(st.Pid, syscall.SIGKILL)
+		r.endOrphan(ctx, st, hostProcesses())
 
 		st.State = StepDone
 		st.ExitCode = -1
 		st.Pid = 0
+		st.PidStart = ""
 		st.FinishedAt = time.Now().UTC()
 
 		if err := r.steps.Save(st); err != nil {
@@ -333,7 +335,7 @@ func (r *phaseRun) reportStored(ctx context.Context, st StepState) (stepResult, 
 		LogChunks: st.LogChunks, LogSHA256: st.LogSHA256,
 	}
 
-	if err := r.ReportExit(ctx, st.Name, end); err != nil {
+	if err := r.ReportExit(ctx, st.Claim, st.Name, end); err != nil {
 		return r.callFailed("record the end of the step", err), true
 	}
 
@@ -351,7 +353,7 @@ func (r *phaseRun) reportStored(ctx context.Context, st StepState) (stepResult, 
 func (r *phaseRun) freshStep(ctx context.Context, claim string, step *protocol.Step) stepResult {
 	st := StepState{
 		Claim: claim, Name: step.Name, State: StepStarting, ExitCode: -1, StartedAt: time.Now().UTC(),
-		FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "", NextLogSeq: 0, Pid: 0, Reported: false,
+		FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "", NextLogSeq: 0, Pid: 0, PidStart: "", Reported: false,
 	}
 
 	if err := r.steps.Save(st); err != nil {
@@ -368,23 +370,32 @@ func (r *phaseRun) freshStep(ctx context.Context, claim string, step *protocol.S
 		return r.storeFailed(ctx, step.Name, err)
 	}
 
-	// The state holds the process ID while the step runs, so that a restart
-	// can end the process group of the step.
-	res, logInfo := r.StartStep(ctx, step, func(pid int) error {
-		st.Pid = pid
+	// The state holds the process ID and its start identity while the step
+	// runs, so that a restart can end the process group of the step, and only
+	// that group. A host with no start identity stores none: a restart then
+	// ends no process.
+	res, logInfo := r.StartStep(ctx, claim, step, func(pid int) error {
+		start, err := hostProcesses().identity(pid)
+		if err != nil && !errors.Is(err, errProcessStartUnknown) {
+			return err
+		}
 
-		return r.steps.Save(st)
+		return r.steps.Update(claim, step.Name, func(cur *StepState) { cur.Pid, cur.PidStart = pid, start })
 	})
 
-	st.Pid = 0
-	st.State = StepDone
-	st.ExitCode = res.exitCode
-	st.FinishedAt = time.Now().UTC()
-	st.LogChunks = logInfo.chunks
-	st.LogSHA256 = logInfo.sha256
-	st.NextLogSeq = logInfo.chunks
-
-	if err := r.steps.Save(st); err != nil {
+	// The log sink saved NextLogSeq after each acknowledged chunk; Update
+	// keeps it.
+	err := r.steps.Update(claim, step.Name, func(cur *StepState) {
+		cur.Pid = 0
+		cur.PidStart = ""
+		cur.State = StepDone
+		cur.ExitCode = res.exitCode
+		cur.FinishedAt = time.Now().UTC()
+		cur.LogChunks = logInfo.chunks
+		cur.LogSHA256 = logInfo.sha256
+		st = *cur
+	})
+	if err != nil {
 		return r.storeFailed(ctx, step.Name, err)
 	}
 
@@ -454,14 +465,14 @@ func (r *phaseRun) recordStepRefusal(ctx context.Context, step, reason string) {
 	}
 }
 
-// authorizeClaimAtUse checks that the handoff token still owns the claim at
-// the point of use. The server enforces the same check on every session
-// request; this launcher-side check stays so that a claim loss stops step
-// work at open, stream, and exit even if a caller bypasses one server path.
+// authorizeClaimAtUse checks at the point of use that the session still holds
+// its claim, and that the claim key of the step is the claim key of the
+// session. A step of another claim is refused.
 //
-// Defense in depth: the server checks the claim on every session request;
-// this check stays so that the launcher fails closed at the point of use.
-func (r *phaseRun) authorizeClaimAtUse(_ context.Context, step, where string) error {
+// Defense in depth: the server answers 409 claim-lost to a token of another
+// claim; this check does not rely on that answer. It stays so that the
+// launcher fails closed at open, stream and exit before it sends a request.
+func (r *phaseRun) authorizeClaimAtUse(_ context.Context, claim, step, where string) error {
 	if r.isLost() {
 		return session.ErrClaimLost
 	}
@@ -477,6 +488,13 @@ func (r *phaseRun) authorizeClaimAtUse(_ context.Context, step, where string) er
 	default:
 		// Fail closed: an unknown use point cannot authorize step work.
 		return fmt.Errorf("%w: the step claim use is not known", session.ErrClaimLost)
+	}
+
+	sessionClaim, err := ClaimKey(r.sess.Assignment.Job, r.sess.Assignment.Phase)
+	if err != nil || claim != sessionClaim {
+		// Fail closed: a session with no valid claim key, or a step of
+		// another claim, is a lost claim.
+		return fmt.Errorf("%w: the claim of the step is not the claim of the session", session.ErrClaimLost)
 	}
 
 	return nil
@@ -670,9 +688,10 @@ func (r *phaseRun) checkedCommand(
 
 	cmd, err := r.command(step)
 	if err != nil {
-		// Defense in depth: the server checks the step arguments at intake; this
-		// check stays so that an unknown program form or a check error never
-		// starts a process on the runner host.
+		// Fail closed: CheckStepArgs does not know the program form of the
+		// command builder; this check stays so that an unknown program form or
+		// a check error never starts a process on the runner host. It does not
+		// rely on any check of the server.
 		return refuse(err.Error())
 	}
 
@@ -691,6 +710,25 @@ func (r *phaseRun) note(log launcher.Masker, text string) {
 	if err := log.Mask([]byte(notePrefix + text + "\n")); err != nil {
 		r.log.Warn("write to the log of a step", slog.Any("error", err))
 	}
+}
+
+// endOrphan ends the process group of the step of the state st after a
+// restart of the launcher, once. It fails closed: it signals the group only
+// when procs shows that the group is still the group of the step, so that a
+// process ID that the host gave to another process is never signaled.
+func (r *phaseRun) endOrphan(ctx context.Context, st StepState, procs processIdent) {
+	if st.Pid <= 0 {
+		return
+	}
+
+	if owns, why := procs.ownsGroup(st.Pid, st.PidStart); !owns {
+		r.log.WarnContext(ctx, "no process of the step was ended after the restart",
+			slog.String("step", st.Name), slog.Int("pid", st.Pid), slog.String("reason", why))
+
+		return
+	}
+
+	r.killGroup(st.Pid, syscall.SIGKILL)
 }
 
 // killGroup sends sig to the process group of the step whose first process

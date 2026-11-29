@@ -55,8 +55,15 @@ job or phase is never used. The state is `starting`, `running` or `done`. After
 a restart the launcher reads the file. It starts no step a second time. A step
 that was `done` and not reported gets its stored exit code reported once. A step
 that was `starting` or `running` ends with the exit code -1, and the phase
-fails. For a step that was `running`, the launcher first stops the process
-group of the step with SIGKILL, one time.
+fails. If the state holds the process ID of the step, the launcher first stops
+the process group of the step with SIGKILL, one time. Before it sends the
+signal, it compares the boot ID of the host and the start time of the process
+with the values in the state file. If the host restarted, the process ID now
+belongs to another process, or the state has no start identity, the launcher
+stops no process and writes "no process of the step was ended after the
+restart" to its log. The start identity comes from `/proc`. On a host with no
+`/proc`, such as macOS, the launcher stores no start identity and stops no
+process after a restart.
 
 If a state file is not valid, for example an unknown state or a file that is
 not JSON, the launcher does not start the step. The phase fails, and the

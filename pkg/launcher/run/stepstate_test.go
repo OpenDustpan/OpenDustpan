@@ -20,7 +20,7 @@ func goodState(name string) run.StepState {
 
 	return run.StepState{
 		Claim: testClaim, Name: name, State: run.StepDone, ExitCode: 0, StartedAt: stateTime, FinishedAt: stateTime,
-		LogChunks: 0, LogSHA256: "", NextLogSeq: 0, Pid: 0, Reported: false,
+		LogChunks: 0, LogSHA256: "", NextLogSeq: 0, Pid: 0, PidStart: "", Reported: false,
 	}
 }
 
@@ -146,6 +146,13 @@ func TestStepStateRefusesUnknownState(t *testing.T) {
 	if err := run.NewStepState(t.TempDir()).Save(bad); !errors.Is(err, run.ErrStepStateInvalid) {
 		t.Fatalf("Save of a negative process ID = %v, want ErrStepStateInvalid", err)
 	}
+
+	bad = goodState("ok")
+	bad.PidStart = "../x/1"
+
+	if err := run.NewStepState(t.TempDir()).Save(bad); !errors.Is(err, run.ErrStepStateInvalid) {
+		t.Fatalf("Save of a hostile start identity = %v, want ErrStepStateInvalid", err)
+	}
 }
 
 // TestStepStateRefusesHostileFile checks that the store fails closed on a
@@ -171,6 +178,9 @@ func TestStepStateRefusesHostileFile(t *testing.T) {
 		"two objects":     []byte(`{"claim":"job-1.plan","name":"ok","state":"done"} {}`),
 		"negative pid":    []byte(`{"claim":"job-1.plan","name":"ok","state":"running","pid":-1}`),
 		"empty file body": nil,
+		"pid start path":  []byte(`{"claim":"job-1.plan","name":"ok","state":"running","pid":1,"pidStart":"../x/1"}`),
+		"pid start text":  []byte(`{"claim":"job-1.plan","name":"ok","state":"running","pid":1,"pidStart":"abc/1 2"}`),
+		"pid start parts": []byte(`{"claim":"job-1.plan","name":"ok","state":"running","pid":1,"pidStart":"abc"}`),
 	}
 
 	for name, data := range cases {

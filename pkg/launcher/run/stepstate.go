@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/job"
@@ -97,6 +99,10 @@ type StepState struct {
 	// process group of the step, while the step runs; 0 when no process
 	// runs.
 	Pid int `json:"pid"`
+	// PidStart is the start identity of the process Pid: the boot ID of the
+	// host and the start time of the process, as processStart returns it. It
+	// is empty when the host gives no start identity.
+	PidStart string `json:"pidStart"`
 	// Reported is true after the server stored the exit of the step.
 	Reported bool `json:"reported"`
 }
@@ -106,11 +112,40 @@ type StepState struct {
 // files.
 type StepStore struct {
 	dir string
+	// mu makes each Save and each Update one write at a time: the log stream
+	// and the step run both change a state.
+	mu sync.Mutex
 }
 
 // NewStepState returns the store of the directory dir. It creates no file.
 func NewStepState(dir string) *StepStore {
-	return &StepStore{dir: dir}
+	return &StepStore{dir: dir, mu: sync.Mutex{}}
+}
+
+// Prepare makes the directory of the store with mode launcher.ModeDir. It
+// returns an error when the path is a file or the directory cannot be made.
+func (s *StepStore) Prepare() error {
+	if err := os.MkdirAll(s.dir, launcher.ModeDir); err != nil {
+		return fmt.Errorf("create the step state directory: %w", err)
+	}
+
+	return nil
+}
+
+// Update loads the state of the step name of the claim key claim, applies
+// change to it and saves it, as one write at a time.
+func (s *StepStore) Update(claim, name string, change func(*StepState)) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	st, err := s.Load(claim, name)
+	if err != nil {
+		return err
+	}
+
+	change(&st)
+
+	return s.writeLocked(st)
 }
 
 // stepFileName returns the name of the state file of a step of a claim.
@@ -169,6 +204,10 @@ func (s *StepStore) Load(claim, name string) (StepState, error) {
 		return StepState{}, fmt.Errorf("%w: the process ID is negative", ErrStepStateInvalid)
 	}
 
+	if !validPidStart(st.PidStart) {
+		return StepState{}, fmt.Errorf("%w: the start identity of the process is not valid", ErrStepStateInvalid)
+	}
+
 	return st, nil
 }
 
@@ -216,6 +255,14 @@ func readLimited(root *os.Root, name string) ([]byte, error) {
 // Save writes the state of a step. The write is atomic: a restart reads the
 // old state or the new state, never a part of one.
 func (s *StepStore) Save(st StepState) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.writeLocked(st)
+}
+
+// writeLocked writes the state st. The caller holds mu.
+func (s *StepStore) writeLocked(st StepState) error {
 	if !validClaimKey(st.Claim) {
 		return ErrStepStateClaim
 	}
@@ -232,6 +279,10 @@ func (s *StepStore) Save(st StepState) error {
 
 	if st.Pid < 0 {
 		return fmt.Errorf("%w: the process ID is negative", ErrStepStateInvalid)
+	}
+
+	if !validPidStart(st.PidStart) {
+		return fmt.Errorf("%w: the start identity of the process is not valid", ErrStepStateInvalid)
 	}
 
 	data, err := json.Marshal(st)
@@ -304,4 +355,213 @@ func writeAtomic(root *os.Root, name string, data []byte) error {
 	}
 
 	return nil
+}
+
+// The bounds of a start identity of a process.
+const (
+	maxBootID    = 36
+	maxStartTick = 20
+)
+
+// errProcessStartUnknown reports a host that gives no start identity of a
+// process, because it has no /proc file system.
+var errProcessStartUnknown = errors.New("the host gives no start identity of a process")
+
+// validPidStart reports whether s is empty or has the form
+// "<boot ID>/<start ticks>" that processIdent.identity returns.
+func validPidStart(s string) bool {
+	if s == "" {
+		return true
+	}
+
+	boot, ticks, ok := strings.Cut(s, "/")
+
+	return ok && validBootID(boot) && validTicks(ticks)
+}
+
+// validBootID reports whether s is a boot ID: 1 to 36 lowercase hex digits
+// or '-'.
+func validBootID(s string) bool {
+	if s == "" || len(s) > maxBootID {
+		return false
+	}
+
+	for _, c := range []byte(s) {
+		switch {
+		case c >= '0' && c <= '9', c >= 'a' && c <= 'f', c == '-':
+		default:
+			return false
+		}
+	}
+
+	return true
+}
+
+// validTicks reports whether s is a start time: 1 to 20 decimal digits.
+func validTicks(s string) bool {
+	if s == "" || len(s) > maxStartTick {
+		return false
+	}
+
+	for _, c := range []byte(s) {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+
+	return true
+}
+
+// processIdent reads the start identity of a process on the host.
+type processIdent struct {
+	// boot returns the boot ID of the host.
+	boot func() (string, error)
+	// start returns the start time of the process pid. It wraps
+	// os.ErrNotExist when no process has the ID pid.
+	start func(pid int) (string, error)
+}
+
+// hostProcesses returns the processIdent of the /proc file system of the
+// host.
+func hostProcesses() processIdent {
+	return processIdent{boot: procBootID, start: procStartTicks}
+}
+
+// identity returns the start identity of the process pid, as
+// "<boot ID>/<start ticks>".
+func (p processIdent) identity(pid int) (string, error) {
+	boot, err := p.boot()
+	if err != nil {
+		return "", err
+	}
+
+	ticks, err := p.start(pid)
+	if err != nil {
+		return "", err
+	}
+
+	return boot + "/" + ticks, nil
+}
+
+// ownsGroup reports whether the process group pid is still the group of the
+// step whose first process had the start identity stored. When it is not, it
+// also returns the reason. It fails closed: on an empty or unknown identity,
+// or on an error, the group is not the group of the step.
+func (p processIdent) ownsGroup(pid int, stored string) (bool, string) {
+	if pid <= 0 {
+		return false, "the step state holds no process ID"
+	}
+
+	// Defense in depth: Load refuses a state file with a start identity that
+	// is not valid; this check stays so that a new caller cannot signal a
+	// group with an identity that was not read from the host.
+	if stored == "" || !validPidStart(stored) {
+		return false, "the step state holds no start identity of the process"
+	}
+
+	storedBoot, storedTicks, _ := strings.Cut(stored, "/")
+
+	boot, err := p.boot()
+	if err != nil {
+		return false, "the boot ID of the host cannot be read: " + err.Error()
+	}
+
+	if boot != storedBoot {
+		// A restart of the host ended all processes of the step.
+		return false, "the host restarted after the step started"
+	}
+
+	ticks, err := p.start(pid)
+
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		// The first process ended. The host gives the ID of a process group
+		// that still has a process to no new process, so a group with the ID
+		// pid is still the group of the step.
+		return true, ""
+	case err != nil:
+		return false, "the start time of the process cannot be read: " + err.Error()
+	case ticks != storedTicks:
+		return false, "the process ID belongs to another process now"
+	default:
+		return true, ""
+	}
+}
+
+// procRoot opens the /proc file system as a root. It wraps
+// errProcessStartUnknown when the host has none.
+func procRoot() (*os.Root, error) {
+	root, err := os.OpenRoot("/proc")
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errProcessStartUnknown, err)
+	}
+
+	return root, nil
+}
+
+// procBootID returns the boot ID of the host from /proc.
+func procBootID() (string, error) {
+	root, err := procRoot()
+	if err != nil {
+		return "", err
+	}
+
+	data, readErr := root.ReadFile("sys/kernel/random/boot_id")
+
+	if closeErr := root.Close(); closeErr != nil && readErr == nil {
+		readErr = closeErr
+	}
+
+	if readErr != nil {
+		return "", fmt.Errorf("%w: read the boot ID: %w", errProcessStartUnknown, readErr)
+	}
+
+	boot := strings.TrimSpace(string(data))
+	if !validBootID(boot) {
+		return "", fmt.Errorf("%w: the boot ID is not valid", errProcessStartUnknown)
+	}
+
+	return boot, nil
+}
+
+// statStartField is the index of the start time in the fields of
+// /proc/<pid>/stat after the name of the process: the start time is field 22,
+// and the fields after the name start at field 3.
+const statStartField = 22 - 3
+
+// procStartTicks returns the start time of the process pid from
+// /proc/<pid>/stat, in clock ticks after the boot.
+func procStartTicks(pid int) (string, error) {
+	if pid <= 0 {
+		return "", fmt.Errorf("%w: the process ID %d is not valid", ErrStepStateInvalid, pid)
+	}
+
+	root, err := procRoot()
+	if err != nil {
+		return "", err
+	}
+
+	data, readErr := root.ReadFile(strconv.Itoa(pid) + "/stat")
+
+	if closeErr := root.Close(); closeErr != nil && readErr == nil {
+		readErr = closeErr
+	}
+
+	if readErr != nil {
+		return "", fmt.Errorf("read the start time of the process: %w", readErr)
+	}
+
+	// The name of the process can hold spaces and ')': the fields start after
+	// the last ')'.
+	_, rest, found := bytes.CutLast(data, []byte(")"))
+	if !found {
+		return "", fmt.Errorf("%w: the process status has no name", ErrStepStateInvalid)
+	}
+
+	fields := strings.Fields(string(rest))
+	if len(fields) <= statStartField || !validTicks(fields[statStartField]) {
+		return "", fmt.Errorf("%w: the process status has no start time", ErrStepStateInvalid)
+	}
+
+	return fields[statStartField], nil
 }

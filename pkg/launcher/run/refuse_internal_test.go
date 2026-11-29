@@ -6,8 +6,11 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/launcher/session"
@@ -28,6 +31,9 @@ func (a *recordingAudit) RecordStepRefusal(_ context.Context, _, step, _ string)
 
 	return nil
 }
+
+// guardClaim is the claim key of the session that guardRun returns.
+const guardClaim = "job-1.plan"
 
 // guardRun returns a run with an open session of the claim job-1 and the
 // handoff token handoff, and its audit.
@@ -80,7 +86,8 @@ func TestAuthorizeClaimAtUseDenies(t *testing.T) {
 				r.markLost()
 			}
 
-			if err := r.authorizeClaimAtUse(t.Context(), tt.step, tt.where); !errors.Is(err, session.ErrClaimLost) {
+			err := r.authorizeClaimAtUse(t.Context(), guardClaim, tt.step, tt.where)
+			if !errors.Is(err, session.ErrClaimLost) {
 				t.Fatalf("authorizeClaimAtUse = %v, want ErrClaimLost", err)
 			}
 		})
@@ -88,7 +95,7 @@ func TestAuthorizeClaimAtUseDenies(t *testing.T) {
 
 	r, _ := guardRun("token")
 	for _, where := range []string{"open", "stream", "exit"} {
-		if err := r.authorizeClaimAtUse(t.Context(), "build", where); err != nil {
+		if err := r.authorizeClaimAtUse(t.Context(), guardClaim, "build", where); err != nil {
 			t.Errorf("authorizeClaimAtUse(%s) of a held claim = %v, want nil", where, err)
 		}
 	}
@@ -113,7 +120,7 @@ func TestStepUsePointsCheckTheClaim(t *testing.T) {
 		step.Name, step.Role, step.Args = "build", string(job.RoleHook), []string{"touch", marker}
 
 		started := false
-		res, _ := r.StartStep(t.Context(), &step, func(int) error {
+		res, _ := r.StartStep(t.Context(), guardClaim, &step, func(int) error {
 			started = true
 
 			return nil
@@ -134,7 +141,8 @@ func TestStepUsePointsCheckTheClaim(t *testing.T) {
 		t.Parallel()
 
 		r, audit := guardRun("")
-		if err := r.streamChunk(t.Context(), "build")(0, []byte("x")); !errors.Is(err, session.ErrClaimLost) {
+		put := r.streamChunk(t.Context(), guardClaim, "build")
+		if err := put(0, []byte("x")); !errors.Is(err, session.ErrClaimLost) {
 			t.Fatalf("stream = %v, want ErrClaimLost", err)
 		}
 
@@ -148,12 +156,231 @@ func TestStepUsePointsCheckTheClaim(t *testing.T) {
 
 		var end protocol.StepEnd
 
-		if err := r.ReportExit(t.Context(), "build", end); !errors.Is(err, session.ErrClaimLost) {
+		if err := r.ReportExit(t.Context(), guardClaim, "build", end); !errors.Is(err, session.ErrClaimLost) {
 			t.Fatalf("ReportExit = %v, want ErrClaimLost", err)
 		}
 
 		wantAudit(t, audit)
 	})
+}
+
+// TestStepUsePointsRefuseAnotherClaim sends a step of another claim than the
+// claim of the session to open, stream and exit. The session has no client,
+// so a call that skips the claim comparison would start a process or send a
+// request. Each refusal has an audit entry.
+func TestStepUsePointsRefuseAnotherClaim(t *testing.T) {
+	t.Parallel()
+
+	const other = "job-2.plan"
+
+	t.Run("open", func(t *testing.T) {
+		t.Parallel()
+
+		marker := filepath.Join(t.TempDir(), "started")
+		r, audit := guardRun("token")
+
+		var step protocol.Step
+
+		step.Name, step.Role, step.Args = "build", string(job.RoleHook), []string{"touch", marker}
+
+		res, _ := r.StartStep(t.Context(), other, &step, func(int) error { return nil })
+		if res.reason != claimLostReason || res.exitCode != -1 {
+			t.Fatalf("StartStep = %+v, want the claim lost and no exit code", res)
+		}
+
+		if _, err := os.Stat(marker); err == nil {
+			t.Fatal("the step of another claim started")
+		}
+
+		wantAudit(t, audit)
+	})
+
+	t.Run("stream", func(t *testing.T) {
+		t.Parallel()
+
+		r, audit := guardRun("token")
+		put := r.streamChunk(t.Context(), other, "build")
+		if err := put(0, []byte("x")); !errors.Is(err, session.ErrClaimLost) {
+			t.Fatalf("stream = %v, want ErrClaimLost", err)
+		}
+
+		wantAudit(t, audit)
+	})
+
+	t.Run("exit", func(t *testing.T) {
+		t.Parallel()
+
+		r, audit := guardRun("token")
+
+		var end protocol.StepEnd
+
+		if err := r.ReportExit(t.Context(), other, "build", end); !errors.Is(err, session.ErrClaimLost) {
+			t.Fatalf("ReportExit = %v, want ErrClaimLost", err)
+		}
+
+		wantAudit(t, audit)
+	})
+}
+
+// TestStreamChunkRefusesALargeChunk sends a chunk of MaxChunkSize+1 bytes
+// straight to the upload, as if StartStep and Run did not check the size. The
+// session has no client, so a send would fail the test with another error.
+func TestStreamChunkRefusesALargeChunk(t *testing.T) {
+	t.Parallel()
+
+	r, _ := guardRun("token")
+	put := r.streamChunk(t.Context(), guardClaim, "build")
+
+	err := put(0, make([]byte, MaxChunkSize+1))
+	if !errors.Is(err, ErrStepRefused) {
+		t.Fatalf("put of %d bytes = %v, want ErrStepRefused", MaxChunkSize+1, err)
+	}
+}
+
+// TestStartStepRefusesALargeChunkSize calls StartStep with a chunk size of
+// MaxChunkSize+1, as if Run did not check the configuration. No process
+// starts and the refusal has an audit entry.
+func TestStartStepRefusesALargeChunkSize(t *testing.T) {
+	t.Parallel()
+
+	marker := filepath.Join(t.TempDir(), "started")
+	r, audit := guardRun("token")
+	r.cfg.ChunkSize = MaxChunkSize + 1
+
+	var step protocol.Step
+
+	step.Name, step.Role, step.Args = "build", string(job.RoleHook), []string{"touch", marker}
+
+	started := false
+	res, _ := r.StartStep(t.Context(), guardClaim, &step, func(int) error {
+		started = true
+
+		return nil
+	})
+
+	if res.exitCode != -1 || !strings.Contains(res.reason, "above") {
+		t.Fatalf("StartStep = %+v, want a refusal of the chunk size", res)
+	}
+
+	if _, err := os.Stat(marker); err == nil || started {
+		t.Fatal("the step started with a chunk size above the cap")
+	}
+
+	wantAudit(t, audit)
+}
+
+// errRead is the error of a read of the host that fails in a test.
+var errRead = errors.New("read failed")
+
+// TestOwnsGroupFailsClosed sends each start identity straight to the check
+// before a restart kill, as if Load did not check the state file.
+func TestOwnsGroupFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	const boot = "0123abcd-0000-0000-0000-000000000000"
+
+	procs := func(bootErr, startErr error, ticks string) processIdent {
+		return processIdent{
+			boot:  func() (string, error) { return boot, bootErr },
+			start: func(int) (string, error) { return ticks, startErr },
+		}
+	}
+
+	tests := []struct {
+		name   string
+		pid    int
+		stored string
+		procs  processIdent
+		want   bool
+	}{
+		{"same process", 42, boot + "/100", procs(nil, nil, "100"), true},
+		{"first process ended, same boot", 42, boot + "/100", procs(nil, os.ErrNotExist, ""), true},
+		{"another process has the ID", 42, boot + "/100", procs(nil, nil, "200"), false},
+		{"host restarted", 42, "ffff/100", procs(nil, nil, "100"), false},
+		{"no start identity", 42, "", procs(nil, nil, "100"), false},
+		{"hostile start identity", 42, "../x/100", procs(nil, nil, "100"), false},
+		{"no process ID", 0, boot + "/100", procs(nil, nil, "100"), false},
+		{"negative process ID", -1, boot + "/100", procs(nil, nil, "100"), false},
+		{"boot ID read fails", 42, boot + "/100", procs(errRead, nil, "100"), false},
+		{"start time read fails", 42, boot + "/100", procs(nil, errRead, ""), false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got, why := tt.procs.ownsGroup(tt.pid, tt.stored); got != tt.want || got == (why != "") {
+				t.Fatalf("ownsGroup = %t, %q; want %t", got, why, tt.want)
+			}
+		})
+	}
+}
+
+// TestHostProcessesReadsThisProcess checks that the start identity of the
+// test process has the form that the step state accepts and does not change.
+func TestHostProcessesReadsThisProcess(t *testing.T) {
+	t.Parallel()
+
+	first, err := hostProcesses().identity(os.Getpid())
+	if errors.Is(err, errProcessStartUnknown) {
+		t.Skip("the host has no /proc file system")
+	}
+
+	if err != nil || !validPidStart(first) || first == "" {
+		t.Fatalf("identity = %q, %v; want a valid start identity", first, err)
+	}
+
+	if again, err := hostProcesses().identity(os.Getpid()); err != nil || again != first {
+		t.Fatalf("identity again = %q, %v; want %q", again, err, first)
+	}
+
+	if owns, why := hostProcesses().ownsGroup(os.Getpid(), first); !owns {
+		t.Fatalf("ownsGroup of this process = false, %q", why)
+	}
+}
+
+// TestLogSinkContinuesFromTheStoredSequence stores a state whose next log
+// sequence is 5, as after a broken stream, and sends two chunks through a new
+// sink, whose own count starts at 0. The chunks go to the sequences 5 and 6
+// that the state names, and the state moves on after each one.
+func TestLogSinkContinuesFromTheStoredSequence(t *testing.T) {
+	t.Parallel()
+
+	r, _ := guardRun("token")
+	r.cfg.ChunkSize = 4
+	r.steps = NewStepState(t.TempDir())
+
+	st := StepState{
+		Claim: guardClaim, Name: "build", State: StepRunning, ExitCode: -1, StartedAt: time.Time{},
+		FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "", NextLogSeq: 5, Pid: 0, PidStart: "", Reported: false,
+	}
+	if err := r.steps.Save(st); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+
+	var seqs []int
+
+	logs := newLogSink(t.Context(), r, guardClaim, "build")
+	logs.put = func(seq int, _ []byte) error {
+		seqs = append(seqs, seq)
+
+		return nil
+	}
+
+	if err := logs.add([]byte("aaaabbbb")); err != nil {
+		t.Fatalf("add: %v", err)
+	}
+
+	logs.finish()
+
+	if !slices.Equal(seqs, []int{5, 6}) || logs.failure() != nil {
+		t.Fatalf("sequences = %v, failure %v; want [5 6] and no failure", seqs, logs.failure())
+	}
+
+	got, err := r.steps.Load(guardClaim, "build")
+	if err != nil || got.NextLogSeq != 7 {
+		t.Fatalf("state = %+v, %v; want the next sequence 7", got, err)
+	}
 }
 
 // wantAudit checks that audit holds one refusal of the step build.
