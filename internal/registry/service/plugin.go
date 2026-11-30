@@ -22,16 +22,15 @@ import (
 // Reasons of the audit entries of a plugin download. They are fixed texts: an
 // entry never holds a text of the request, of the blob store or of the client.
 const (
-	reasonInvalidRequest  = "invalid-request"
-	reasonNotFound        = "not-found"
-	reasonCorrupt         = "stored archive fails its checksum"
-	reasonBlobMissing     = "blob-missing"
-	reasonBlobRead        = "blob-read-failed"
-	reasonStoreRead       = "store-read-failed"
-	reasonSendFailed      = "send-failed"
-	reasonReadDenied      = "read-denied"
-	reasonAuthorizeError  = "authorize-failed"
-	reasonUnauthenticated = "unauthenticated"
+	reasonInvalidRequest = "invalid-request"
+	reasonNotFound       = "not-found"
+	reasonCorrupt        = "stored archive fails its checksum"
+	reasonBlobMissing    = "blob-missing"
+	reasonBlobRead       = "blob-read-failed"
+	reasonStoreRead      = "store-read-failed"
+	reasonSendFailed     = "send-failed"
+	reasonReadDenied     = "read-denied"
+	reasonAuthorizeError = "authorize-failed"
 )
 
 // spoolChunkBytes is the size of one read of the copy of a blob to its spool.

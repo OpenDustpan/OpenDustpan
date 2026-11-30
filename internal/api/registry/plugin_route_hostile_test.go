@@ -264,26 +264,71 @@ func wantNoArchiveNoEcho(t *testing.T, got response, archive []byte, file string
 	}
 }
 
+// checkInvalidRequestEntry checks that the refused download wrote exactly one
+// denied entry for the read action in the namespace acme, with the subject
+// reader and the fixed reason "invalid-request", and that the entry holds no
+// hostile text, as sent or as decoded.
+func checkInvalidRequestEntry(t *testing.T, f fixture, file string) {
+	t.Helper()
+
+	page, err := f.store.List(t.Context(), "acme", audit.Page{Size: 100, Before: 0})
+	if err != nil {
+		t.Fatalf("list audit: %v", err)
+	}
+
+	var matched []audit.Entry
+
+	for i := range page.Entries {
+		e := page.Entries[i]
+		if e.Outcome == audit.OutcomeDenied && e.Action == string(read) {
+			matched = append(matched, e)
+		}
+	}
+
+	if len(matched) != 1 {
+		t.Fatalf("got %d denied read entries, want 1: %+v", len(matched), matched)
+	}
+
+	e := matched[0]
+	if e.Reason != "invalid-request" || e.Subject != "reader" {
+		t.Errorf("reason, subject = %q, %q, want invalid-request, reader", e.Reason, e.Subject)
+	}
+
+	decoded, err := url.PathUnescape(file)
+	if err != nil {
+		t.Fatalf("unescape %q: %v", file, err)
+	}
+
+	text := entryText(e)
+	for _, hostile := range []string{file, decoded} {
+		if strings.Contains(text, hostile) {
+			t.Errorf("the audit entry holds the hostile text %q: %s", hostile, text)
+		}
+	}
+}
+
 // TestPluginRoutes_DownloadRefusesHostileFileName proves that the download
 // route refuses a file name that is not a plugin archive name: 404, no archive
-// byte, no read of the release store, and an answer that does not hold the
-// hostile text.
+// byte, no read of the release store, an answer that does not hold the hostile
+// text, and one denied audit entry with the fixed reason and no hostile text.
+// Each case has its own fixture, so its audit log holds only its own entries.
 func TestPluginRoutes_DownloadRefusesHostileFileName(t *testing.T) {
 	t.Parallel()
 
-	p := newPublishedPlugin(t)
-	counter := countReleaseCalls(p.f)
-
 	// Control: a valid download reads the release store, so the counter is in
 	// the path of the route.
-	wantCode(t, "valid download", p.f.call(t, "reader", http.MethodGet, p.target, nil), http.StatusOK)
+	t.Run("control: a valid download reads the release store", func(t *testing.T) {
+		t.Parallel()
 
-	if n := counter.gets.Load(); n == 0 {
-		t.Fatal("a valid download made no Get call: the counter is not in the path of the route")
-	}
+		p := newPublishedPlugin(t)
+		counter := countReleaseCalls(p.f)
 
-	counter.gets.Store(0)
-	counter.lists.Store(0)
+		wantCode(t, "valid download", p.f.call(t, "reader", http.MethodGet, p.target, nil), http.StatusOK)
+
+		if n := counter.gets.Load(); n == 0 {
+			t.Fatal("a valid download made no Get call: the counter is not in the path of the route")
+		}
+	})
 
 	tests := []struct {
 		name, file string
@@ -307,16 +352,18 @@ func TestPluginRoutes_DownloadRefusesHostileFileName(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
+			p := newPublishedPlugin(t)
+			counter := countReleaseCalls(p.f)
+
 			got := p.f.call(t, "reader", http.MethodGet, base+"/plugins/"+tt.file, nil)
 			wantCode(t, tt.name, got, http.StatusNotFound)
 			wantNoArchiveNoEcho(t, got, p.archive, tt.file)
+
+			if n := counter.gets.Load() + counter.lists.Load(); n != 0 {
+				t.Errorf("the release store got %d reads, want 0", n)
+			}
+
+			checkInvalidRequestEntry(t, p.f, tt.file)
 		})
 	}
-
-	// The subtests above run in parallel, so they end before this cleanup runs.
-	t.Cleanup(func() {
-		if n := counter.gets.Load() + counter.lists.Load(); n != 0 {
-			t.Errorf("the release store got %d reads, want 0", n)
-		}
-	})
 }

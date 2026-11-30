@@ -188,11 +188,26 @@ var platformPartRE = regexp.MustCompile(`^[a-z0-9]+$`)
 // by address only. This boundary check stays so that no text outside the
 // allowlist reaches the service. It does not rely on those layers.
 func pluginRequestOf(ns namespace.Name, file string) service.PluginRequest {
-	none := service.PluginRequest{Namespace: ns, Name: "", Version: "", OS: "", Arch: ""}
+	return boundedPluginRequest(ns, file, splitPluginFile)
+}
 
+// boundedPluginRequest runs parse on the file name only when the name is within
+// the length bound. A name over the bound gives a request with no name, and
+// parse does not run.
+func boundedPluginRequest(
+	ns namespace.Name, file string, parse func(namespace.Name, string) service.PluginRequest,
+) service.PluginRequest {
 	if !pluginFileInBound(file) {
-		return none
+		return service.PluginRequest{Namespace: ns, Name: "", Version: "", OS: "", Arch: ""}
 	}
+
+	return parse(ns, file)
+}
+
+// splitPluginFile reads the parts of an archive name with the allowlists of
+// pluginRequestOf. It does not check the length bound.
+func splitPluginFile(ns namespace.Name, file string) service.PluginRequest {
+	none := service.PluginRequest{Namespace: ns, Name: "", Version: "", OS: "", Arch: ""}
 
 	body, ok := strings.CutPrefix(file, pluginFilePrefix)
 	if !ok {

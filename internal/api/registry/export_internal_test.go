@@ -47,6 +47,15 @@ func PluginFileLengthAllowed(file string) bool {
 	return pluginFileInBound(file)
 }
 
+// ParsePluginFileBounded runs the length bound of the download route in front of
+// parse, as pluginRequestOf does, for the external test that proves the call of
+// the bound alone.
+func ParsePluginFileBounded(
+	ns namespace.Name, file string, parse func(namespace.Name, string) service.PluginRequest,
+) service.PluginRequest {
+	return boundedPluginRequest(ns, file, parse)
+}
+
 // ParsePluginFile parses the file name of the plugin download route as the
 // route does, for the external test that proves its allowlists alone.
 func ParsePluginFile(ns namespace.Name, file string) service.PluginRequest {

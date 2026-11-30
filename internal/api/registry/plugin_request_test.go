@@ -84,11 +84,32 @@ func TestPluginFileInBound(t *testing.T) {
 		}
 	})
 
-	// The longest valid archive name is 219 bytes (a name and a version are at
-	// most 64 bytes each), so the allowlists refuse each name over the bound too.
-	// No answer of the parser changes when the call of the bound is removed; this
-	// row proves that the parser refuses a long text, and the row above proves the
-	// bound alone.
+	// The longest valid archive name is 219 bytes, so the allowlists refuse each
+	// name over the bound too. This row calls the bound in front of a parser that
+	// accepts every text, so only the call of the bound can refuse the long name.
+	// It fails when the call of the bound is removed.
+	t.Run("guard: the call of the bound refuses a file over the bound before the parse", func(t *testing.T) {
+		t.Parallel()
+
+		accept := service.PluginRequest{Namespace: ns, Name: "aws-extra", Version: "1.2.3", OS: "linux", Arch: "amd64"}
+		calls := 0
+		parse := func(namespace.Name, string) service.PluginRequest {
+			calls++
+
+			return accept
+		}
+
+		if got := apiregistry.ParsePluginFileBounded(ns, strings.Repeat("a", 256), parse); got != none || calls != 0 {
+			t.Errorf("bounded parse of 256 bytes = %+v with %d parse calls, want a request with no name and 0 calls",
+				got, calls)
+		}
+
+		if got := apiregistry.ParsePluginFileBounded(ns, strings.Repeat("a", 255), parse); got != accept || calls != 1 {
+			t.Errorf("bounded parse of 255 bytes = %+v with %d parse calls, want the parsed request and 1 call",
+				got, calls)
+		}
+	})
+
 	t.Run("the parser refuses a file over the bound", func(t *testing.T) {
 		t.Parallel()
 

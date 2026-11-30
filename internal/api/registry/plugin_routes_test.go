@@ -2,15 +2,23 @@ package registry_test
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
+	"os"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/registry/pgpfixture"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/registry"
 )
 
@@ -231,6 +239,29 @@ func TestPluginRoutes_PublishNeedsPublishAction(t *testing.T) {
 	got := f.call(t, "reader", http.MethodPut, pluginVersionTarget, body)
 	wantCode(t, "publish by a reader", got, http.StatusForbidden)
 
+	// The refusal reaches the server, so it writes one denied entry for the
+	// publish action with the subject reader, in the namespace or in the
+	// installation scope.
+	var matched []audit.Entry
+
+	for _, scope := range []namespace.Name{"acme", audit.ServerScope} {
+		page, err := f.store.List(t.Context(), scope, audit.Page{Size: 100, Before: 0})
+		if err != nil {
+			t.Fatalf("list audit of %s: %v", scope, err)
+		}
+
+		for i := range page.Entries {
+			e := page.Entries[i]
+			if e.Outcome == audit.OutcomeDenied && e.Action == string(pub) && e.Subject == "reader" {
+				matched = append(matched, e)
+			}
+		}
+	}
+
+	if len(matched) != 1 {
+		t.Fatalf("got %d denied publish entries of reader, want 1: %+v", len(matched), matched)
+	}
+
 	file := registry.PluginArchiveName(pluginName, providerVersion, "linux_amd64")
 	wantCode(t, "download", f.call(t, "reader", http.MethodGet, base+"/plugins/"+file, nil), http.StatusNotFound)
 }
@@ -263,5 +294,161 @@ func TestPluginRoutes_CorruptBlob(t *testing.T) {
 
 	if n := p.denied(t, func(e audit.Entry) bool { return e.Reason == pluginCorruptText }); n == 0 {
 		t.Errorf("no denied audit entry with the reason %q", pluginCorruptText)
+	}
+}
+
+// stalledConn is the server side of a connection to a client that reads no
+// byte: each write blocks as on a full socket buffer. A write fails with
+// os.ErrDeadlineExceeded when the server has set a write deadline, as the
+// kernel does when that deadline passes; with no deadline it blocks until the
+// connection closes.
+type stalledConn struct {
+	net.Conn
+
+	mu       sync.Mutex
+	deadline time.Time
+	// hit gets the write deadline when a write ends at it. closed ends when the
+	// server closes the connection.
+	hit       chan time.Time
+	closed    chan struct{}
+	closeOnce sync.Once
+}
+
+// SetWriteDeadline records the deadline that the server sets.
+func (c *stalledConn) SetWriteDeadline(d time.Time) error {
+	c.mu.Lock()
+	c.deadline = d
+	c.mu.Unlock()
+
+	return nil
+}
+
+// Write blocks until the deadline or the close, and never sends a byte.
+func (c *stalledConn) Write([]byte) (int, error) {
+	c.mu.Lock()
+	d := c.deadline
+	c.mu.Unlock()
+
+	if d.IsZero() {
+		<-c.closed
+
+		return 0, net.ErrClosed
+	}
+
+	select {
+	case c.hit <- d:
+	default:
+	}
+
+	return 0, os.ErrDeadlineExceeded
+}
+
+// Close ends a blocked write and closes the connection.
+func (c *stalledConn) Close() error {
+	c.closeOnce.Do(func() { close(c.closed) })
+
+	if err := c.Conn.Close(); err != nil {
+		return fmt.Errorf("close the stalled connection: %w", err)
+	}
+
+	return nil
+}
+
+// stalledListener gives the server a stalledConn for each connection.
+type stalledListener struct {
+	net.Listener
+
+	conns chan *stalledConn
+}
+
+// Accept wraps the accepted connection.
+func (l *stalledListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, fmt.Errorf("accept: %w", err)
+	}
+
+	c := &stalledConn{
+		Conn: conn, mu: sync.Mutex{}, deadline: time.Time{},
+		hit: make(chan time.Time, 1), closed: make(chan struct{}), closeOnce: sync.Once{},
+	}
+
+	select {
+	case l.conns <- c:
+	default:
+	}
+
+	return c, nil
+}
+
+// TestPluginRoutes_DownloadSendHasWriteDeadline proves the write deadline of
+// the download send on a real server: a client that reads no byte cannot hold
+// the connection. The server sets a write deadline, the send ends at that
+// deadline with no archive byte sent, and the server closes the connection.
+// Each wait has a bound. It fails when the call that sets the write deadline is
+// removed: the send then blocks until the bound.
+func TestPluginRoutes_DownloadSendHasWriteDeadline(t *testing.T) {
+	t.Parallel()
+
+	const bound = 10 * time.Second
+
+	p := newPublishedPlugin(t)
+
+	srv := httptest.NewUnstartedServer(p.f.handler)
+	listener := &stalledListener{Listener: srv.Listener, conns: make(chan *stalledConn, 1)}
+	srv.Listener = listener
+	srv.Start()
+
+	// The close of the client connections ends a write that is still blocked, so
+	// the close of the server does not wait without a limit.
+	t.Cleanup(func() {
+		srv.CloseClientConnections()
+		srv.Close()
+	})
+
+	var dialer net.Dialer
+
+	client, err := dialer.DialContext(t.Context(), "tcp", srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if closeErr := client.Close(); closeErr != nil && !errors.Is(closeErr, net.ErrClosed) {
+			t.Errorf("close the client: %v", closeErr)
+		}
+	})
+
+	head := "GET " + p.target + " HTTP/1.1\r\nHost: registry.test\r\nAuthorization: token reader\r\nConnection: close\r\n\r\n"
+
+	if _, err = io.WriteString(client, head); err != nil {
+		t.Fatalf("send the request: %v", err)
+	}
+
+	conn := receiveWithin(t, listener.conns, bound, "the server accepted no connection")
+
+	// The test reads no wall clock, so it checks that a deadline is set and that
+	// the send ends at it, not the length of the limit.
+	receiveWithin(t, conn.hit, bound, "the send did not end at a write deadline: no deadline is set")
+	receiveWithin(t, conn.closed, bound, "the server did not close the connection after the deadline")
+}
+
+// receiveWithin returns the next value of ch, or fails the test with what when
+// no value comes within bound.
+func receiveWithin[T any](t *testing.T, ch <-chan T, bound time.Duration, what string) T {
+	t.Helper()
+
+	timer := time.NewTimer(bound)
+	defer timer.Stop()
+
+	select {
+	case v := <-ch:
+		return v
+	case <-timer.C:
+		t.Fatalf("%s within %v", what, bound)
+
+		var zero T
+
+		return zero
 	}
 }

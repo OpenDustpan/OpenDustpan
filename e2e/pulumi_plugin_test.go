@@ -18,7 +18,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -303,13 +302,11 @@ var (
 // written. It changes only the variables: the token, the example host, the
 // files and the upload tokens of earlier answers. The test uses no Pulumi CLI
 // binary. A command, a shell construct or a curl option that the test does not
-// know fails the test.
+// know fails the test. The test runs no plugin binary: the server stores and
+// sends the archives of the page as bytes, so the test runs the same on each
+// host operating system and architecture.
 func TestPulumiPluginDocsCommands(t *testing.T) {
 	t.Parallel()
-
-	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
-		t.Skipf("the docs page names linux-amd64, not %s/%s", runtime.GOOS, runtime.GOARCH)
-	}
 
 	raw, err := os.ReadFile("../" + pluginDocsPage)
 	if err != nil {

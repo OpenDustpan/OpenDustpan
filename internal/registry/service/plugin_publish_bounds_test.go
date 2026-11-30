@@ -31,7 +31,8 @@ func TestCheckPluginArchive_RefusesBadGzipTrailer(t *testing.T) {
 	damaged[len(damaged)-gzipTrailerBytes] ^= 0xff
 
 	err := service.PluginArchiveCheck(name, damaged)
-	if !errors.Is(err, registry.ErrBadArchive) || !strings.Contains(err.Error(), "not a complete gzip stream") {
+	if err == nil || !errors.Is(err, registry.ErrBadArchive) ||
+		!strings.Contains(err.Error(), "not a complete gzip stream") {
 		t.Fatalf("an archive with a bad trailer = %v, want ErrBadArchive for a gzip stream that is not complete", err)
 	}
 }
@@ -49,7 +50,7 @@ func TestCheckPluginArchive_RefusesFileOverBound(t *testing.T) {
 	})
 
 	err := service.PluginArchiveCheck(name, data)
-	if !errors.Is(err, registry.ErrBadArchive) || !strings.Contains(err.Error(), "is over") {
+	if err == nil || !errors.Is(err, registry.ErrBadArchive) || !strings.Contains(err.Error(), "is over") {
 		t.Fatalf("an entry over the bound = %v, want ErrBadArchive for the bound of one file", err)
 	}
 }
