@@ -6,7 +6,7 @@ Person-steps sat inside 173 implementation changes, where any step that an agent
 
 1. **Agent steps return to the changes as flat tasks.** Pure execution, stronger-model reviews (run by the cloud agent as a task step), cloud-agent PM records, and owner pre-approved steps with the approval note. Agents run them, tick them with evidence, and archive their changes without getting blocked.
 2. **Usability walks pair up.** The change holds the agent pre-run with the transcript as evidence; the backlog holds the human run-through, done only if the transcript leaves doubt. No buckets, no labels: the pairing is the structure.
-3. **Workflows the agent cannot push stage in `.github-workflows-staging/`.** The agent writes the full file there; the backlog holds the human move into `.github/workflows/`. No workflow diffs in pull request bodies.
+3. **Workflows the agent cannot push stage in `.github-workflows-staging/`.** The agent writes the full file there; the backlog holds the human move into the workflow folder of the repository. No workflow diffs in pull request bodies.
 4. **Strictly-human steps stay here.** Owner-gated checks, cross-PR actions, maintainer publishing, and steps from archived changes (ticked here with evidence).
 5. **Archive the 12 completed changes in the same pull request.** They hold no open task after the move, and the project rules ask for the archive in the same pull request.
 
