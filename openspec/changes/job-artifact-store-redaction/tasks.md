@@ -16,7 +16,7 @@
 
 ## 3. The job record and the store port
 
-- [ ] 3.1 Add the NEW field `StepRecord.Earlier` and the NEW field `LogRef.Replaces` in `pkg/job/step.go` (next to `Log *LogRef`, `pkg/job/step.go:108`), and the NEW function `LogVersionOf` in `pkg/job/step.go`. Make `logOfRow` (`internal/store/jobstore/record.go:747`) and `pkg/job/service_redact.go` call `LogVersionOf`.
+- [ ] 3.1 Add the NEW field `StepRecord.Earlier` and the NEW field `LogRef.Replaces` in `pkg/job/step.go` (next to `Log *LogRef`, `pkg/job/step.go:108`), and the NEW function `LogVersionOf` in `pkg/job/step.go`. Make `logOfRow` (`internal/store/jobstore/record.go:747`) and `pkg/job/service_redact.go` call `LogVersionOf`. The linter `exhaustruct` needs the new fields in each non-empty literal of `job.StepRecord` and `job.LogRef`: add them in `internal/api/runnerapi/session.go`, `internal/api/runnerapi/session_helpers_test.go`, `internal/api/jobs/routes_test.go`, `internal/api/jobs/confirm_redact_test.go`, `internal/store/jobstore/body.go`, `internal/store/jobstore/body_test.go`, `internal/store/jobstore/updatetime_paths_test.go`, `pkg/job/record_test.go`, `pkg/job/jobtest/recorder.go`, `pkg/job/jobtest/recorder_keytx.go` and `pkg/job/jobtest/redactor_mem_test.go`.
   - Check: table test `TestLogVersionOf` (fails on main: no such function), and the unit test that a retry finds the older version
   - Confirmed by: CI
   - OpenDustpan: `pkg/job/step.go`, `pkg/job/service_redact.go`, `internal/store/jobstore/record.go`
