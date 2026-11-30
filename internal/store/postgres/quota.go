@@ -180,36 +180,6 @@ func (t *quotaTx) Record(ctx context.Context, at time.Time, checks []quota.Check
 		return err
 	}
 
-	// Code rule Quotas: Prune old requests in docs/reference/code-rules.md.
-	// Prune once for each key, with the largest window among the checks that
-	// share the key, before the count: a smaller window must not delete a row
-	// that a larger window still counts. The prune writes no audit entry.
-	var keys []quota.Key
-
-	windows := make(map[quota.Key]time.Duration, len(checks))
-	for _, c := range checks {
-		if _, ok := windows[c.Key]; !ok {
-			keys = append(keys, c.Key)
-		}
-
-		if c.Window > windows[c.Key] {
-			windows[c.Key] = c.Window
-		}
-	}
-
-	for _, k := range keys {
-		err := t.q.DeleteQuotaRequestsBefore(ctx, db.DeleteQuotaRequestsBeforeParams{
-			Namespace: k.Namespace.String(),
-			Blueprint: k.Blueprint,
-			Kind:      string(k.Kind),
-			Scope:     k.Scope,
-			BeforeMs:  codec.Millis(at.Add(-windows[k])),
-		})
-		if err != nil {
-			return fmt.Errorf("prune quota requests of key %s: %w", k, err)
-		}
-	}
-
 	us, err := quotaUsage(ctx, t.q, checks, at)
 	if err != nil {
 		return err

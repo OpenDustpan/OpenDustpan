@@ -52,14 +52,6 @@ func (m *memCounter) BumpFence(_ context.Context, fence namespace.Fence) (namesp
 	return namespace.Fence{Namespace: fence.Namespace, FailoverVersion: m.fences[fence.Namespace]}, nil
 }
 
-// CountRequestRows implements quotatest.Domain.
-func (m *memCounter) CountRequestRows(_ context.Context, k quota.Key) (int, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	return len(m.requests[k]), nil
-}
-
 // InTx runs fn under the mutex, on a copy of the state that replaces the
 // state only when fn returns nil: the rollback of a SQL transaction.
 func (m *memCounter) InTx(_ context.Context, fence namespace.Fence, fn func(tx quota.Tx) error) error {
@@ -237,29 +229,6 @@ func (tx *memTx) Record(_ context.Context, at time.Time, checks []quota.Check) e
 		if c.Key.Kind != quota.KindRequests {
 			return fmt.Errorf("%w: record of %s", quota.ErrInvalid, c.Key)
 		}
-	}
-
-	// Prune once for each key, with the largest window among the checks that
-	// share the key: a smaller window must not delete a row that a larger
-	// window still counts.
-	var keys []quota.Key
-
-	windows := make(map[quota.Key]time.Duration, len(checks))
-	for _, c := range checks {
-		if _, ok := windows[c.Key]; !ok {
-			keys = append(keys, c.Key)
-		}
-
-		if c.Window > windows[c.Key] {
-			windows[c.Key] = c.Window
-		}
-	}
-
-	for _, k := range keys {
-		window := windows[k]
-		tx.requests[k] = slices.DeleteFunc(tx.requests[k], func(t time.Time) bool {
-			return !t.After(at.Add(-window))
-		})
 	}
 
 	if x := quota.Evaluate(checks, usages(tx.settled, tx.reservations, tx.requests, checks, at), 1); x != nil {

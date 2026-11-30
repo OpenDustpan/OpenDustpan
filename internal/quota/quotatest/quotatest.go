@@ -36,9 +36,6 @@ type Domain interface {
 	// BumpFence increments the failover version of the namespace of fence,
 	// as a failover does, and returns the new fence.
 	BumpFence(ctx context.Context, fence namespace.Fence) (namespace.Fence, error)
-	// CountRequestRows returns the stored requests of the key, so a case can
-	// see the rows that Record prunes.
-	CountRequestRows(ctx context.Context, key quota.Key) (int, error)
 }
 
 // Factory returns a fresh harness for one case.
@@ -75,8 +72,6 @@ func Run(t *testing.T, newHarness Factory) {
 		{"an unknown reservation is ErrNotFound", testUnknown},
 		{"a reservation after its end time counts no more", testExpired},
 		{"requests count in their window only", testRecord},
-		{"a record prunes the requests older than its window", testRecordPrunesOldRequests},
-		{"a record prunes with the largest window of the checks that share a key", testRecordPruneKeepsLargerWindow},
 		{"a record of a key that is not a requests key is ErrInvalid", testRecordInvalidKind},
 		{"a transaction that fails keeps no reservation and no request", testRollback},
 		{"a refused reservation records no request", testRefusedReserveRecordsNothing},
@@ -530,97 +525,6 @@ func testRecord(t *testing.T, h Harness, fence namespace.Fence) {
 
 	if u := usage(t, h, t0().Add(2*time.Hour), g)[0]; u.Requests != 1 {
 		t.Fatalf("Usage(group) = %+v, want 1 request", u)
-	}
-}
-
-// testRecordPrunesOldRequests proves that a record deletes the requests of
-// its key that are older than its window, so the rows do not grow without
-// limit.
-func testRecordPrunesOldRequests(t *testing.T, h Harness, fence namespace.Fence) {
-	t.Helper()
-
-	k := requestKey()
-	c := quota.Check{Key: k, Window: time.Hour, Max: 5}
-
-	if err := record(t, h, fence, t0(), c); err != nil {
-		t.Fatalf("Record(first) = %v", err)
-	}
-
-	if err := record(t, h, fence, t0().Add(2*time.Hour), c); err != nil {
-		t.Fatalf("Record(after the window) = %v", err)
-	}
-
-	got, err := h.Domain.CountRequestRows(t.Context(), k)
-	if err != nil {
-		t.Fatalf("CountRequestRows() = %v", err)
-	}
-
-	if got != 1 {
-		t.Fatalf("CountRequestRows() = %d, want 1 row after the record that prunes the first", got)
-	}
-}
-
-// testRecordPruneKeepsLargerWindow proves that Record prunes once for each key
-// with the largest window among the checks that share the key, so a smaller
-// window does not delete a row that a larger window still counts. It runs the
-// checks in both orders, so a prune that takes the window of the first or of
-// the last check fails one of them.
-func testRecordPruneKeepsLargerWindow(t *testing.T, h Harness, fence namespace.Fence) {
-	t.Helper()
-
-	// Rule A has a window of 1 hour and a max of 100, rule B a window of 24
-	// hours and a max of 5. Each order uses a key of its own.
-	k := requestKey()
-	recordPruneKeepsLargerWindow(t, h, fence, []quota.Check{
-		{Key: k, Window: time.Hour, Max: 100}, {Key: k, Window: 24 * time.Hour, Max: 5},
-	})
-
-	k.Scope = "requester:bob"
-	recordPruneKeepsLargerWindow(t, h, fence, []quota.Check{
-		{Key: k, Window: 24 * time.Hour, Max: 5}, {Key: k, Window: time.Hour, Max: 100},
-	})
-}
-
-// recordPruneKeepsLargerWindow records with checks, rule A and rule B on one
-// key in either order, and expects rule B to refuse when its 24-hour window
-// is full.
-func recordPruneKeepsLargerWindow(t *testing.T, h Harness, fence namespace.Fence, checks []quota.Check) {
-	t.Helper()
-
-	k := checks[0].Key
-	name := checks[0].Window.String() + " window first"
-
-	// Each record stores one row for each check, so each submit adds 2 rows
-	// to k. The submits are 2 hours apart: at each record, the earlier
-	// submits are outside the 1-hour window and inside the 24-hour window.
-	// After 3 submits, rule B counts 6 rows, so the 4th submit is refused. A
-	// prune with the 1-hour window would delete the earlier rows, and rule B
-	// would admit past its max.
-	for i := range 3 {
-		if err := record(t, h, fence, t0().Add(time.Duration(2*i)*time.Hour), checks...); err != nil {
-			t.Fatalf("%s: Record(%d) = %v", name, i, err)
-		}
-	}
-
-	rows, err := h.Domain.CountRequestRows(t.Context(), k)
-	if err != nil {
-		t.Fatalf("%s: CountRequestRows() = %v", name, err)
-	}
-
-	if rows != 6 {
-		t.Fatalf("%s: CountRequestRows() = %d after 3 records, want 6: "+
-			"the requests older than 1 hour stay for the 24-hour window", name, rows)
-	}
-
-	err = record(t, h, fence, t0().Add(6*time.Hour), checks...)
-
-	var ee *quota.ExceededError
-	if !errors.Is(err, quota.ErrExceeded) || !errors.As(err, &ee) {
-		t.Fatalf("%s: Record(4th in the 24-hour window) = %v, want an *ExceededError", name, err)
-	}
-
-	if want := []quota.Exceeded{{Key: k, Used: 6, Max: 5}}; !reflect.DeepEqual(ee.Exceeded, want) {
-		t.Fatalf("%s: Exceeded = %+v, want %+v for the rule with the 24-hour window", name, ee.Exceeded, want)
 	}
 }
 

@@ -379,16 +379,6 @@ suffix" for each reason that gets this text.
   must always end with the job blocked. The reason of a blocked job holds only
   printable ASCII of the address, cut at 64 characters.
 
-## Quotas
-
-- Prune old requests. In each Record, in its transaction and before the
-  count, the server deletes the submit rows of a requests key that no
-  requests rule of the Record call still counts. The window is the largest
-  window among the requests rules that share the key, so a rule with a wider
-  window still counts a row that a rule with a narrower window ignores. The
-  prune is housekeeping of counter rows that are outside every window of the
-  call, so it writes no audit entry.
-
 ## IP allowlists
 
 - For each list request of a principal whose scope covers every object, the
