@@ -1,7 +1,7 @@
 # gate-decision-records Specification
 
 ## Purpose
-TBD - created by archiving change read-route-decision-records-change. Update Purpose after archive.
+This capability covers the read of a stored gate decision record, of a namespace or of the installation, through the API, and the refusal text that names the record, so that a person whose write a gate refused can see which gate refused it and why.
 
 ## Requirements
 
