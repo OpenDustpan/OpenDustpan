@@ -91,6 +91,7 @@ func newLogFor(t *testing.T, h RecorderHarness, a *job.Assignment, mk job.NewIte
 			ID: id, ItemKey: "", Version: 1, Chunks: 0, SHA256: "", Size: 0, CreatedAt: now,
 			ClosedAt: time.Time{}, ExpiresAt: history.ExpiresAt(now, h.Retention.JobLog), RedactedAt: time.Time{},
 			ReplacedBy: "", Matches: 0,
+			Replaces: "",
 		},
 		Ref:    itemKeyOf(t, &j, secret.ItemKindJobLog, id),
 		NewKey: mk,
