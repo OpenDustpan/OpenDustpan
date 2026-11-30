@@ -21,6 +21,16 @@ ADR 368 decision 6 replaces "a replacement is never disjoint" with a closure tes
 4. **A strict decoder of the plan JSON.** The NEW function `Decode(r io.Reader, limit int64) (reviewrequest.PlanGraph, error)` in the NEW package `internal/tofuplan` (NEW file `internal/tofuplan/decode.go`) reads the `plan-display` part. It reads at most 64 MiB, refuses a `format_version` that it does not know, and reads only `resource_changes`, `configuration` (references and `depends_on`), `prior_state` (`dependencies`) and `relevant_attributes`. An expression that the decoder cannot resolve to resource addresses (a module output that the plan does not resolve, a function call over a data source) goes into `unresolved`. It never runs a binary.
 5. **The register route uses the checker.** The apply claim register route of two-disjoint-claims calls the checker for a claim with a replacement, in place of its fixed 409 `claim.closure-unproven`. A checker error is a conflict.
 
+## Contract
+
+- NEW type `reviewrequest.PlanGraph` in the NEW file `pkg/reviewrequest/plangraph.go`. Unexported fields. The zero value is not provable.
+- NEW `reviewrequest.NewPlanGraph(ops []Operation, reads []string, edges []Edge, unresolved []string) (PlanGraph, error)`. Sentinel errors (NEW): `ErrPlanEmpty`, `ErrPlanAddress`, `ErrPlanDuplicate`, `ErrPlanEdge`.
+- NEW `reviewrequest.ProveReplaceDisjoint(a, b PlanGraph) ConflictResult`. `Reason` is one of `closure-reaches-other-plan`, `closure-not-in-write-set`, `closure-unproven`.
+- NEW `internal/tofuplan` `Decode(r io.Reader, limit int64) (reviewrequest.PlanGraph, error)`. Sentinels (NEW): `ErrPlanTooLarge`, `ErrPlanFormat`.
+- NEW type `Checker` in `internal/conflictcheck/checker.go`. It implements `reviewrequest.ConflictChecker`.
+- Apply claim register route: 409 `claim.overlap` (NEW code), 409 `claim.closure-unproven` (NEW code), 422 `claim.plan-invalid` (NEW code). The codes are in `internal/errcode/testdata/catalog/claim.txt`.
+- No new table and no schema change.
+
 ## Structure
 
 - `PlanGraph` with unexported fields and the constructor of decision 1: the structure that makes a hand-written, incomplete closure impossible.

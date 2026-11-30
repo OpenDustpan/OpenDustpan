@@ -1,5 +1,7 @@
 Decision: ADR 369 decisions 3 to 5. Milestone 8 follow-up.
 
+Issue: #4453.
+
 ## Why
 
 **Persona: site administrator.** An organization runs its CI with non-human accounts of its own identity system: service accounts of GitLab, or system accounts in LDAP. Today OpenDustpan can only make a service principal through its own API, so the administrator copies each account by hand, and a token of such an account can look like a person. The administrator needs each such account to be a service principal of OpenDustpan, keyed by its stable external ID, with grants and an owner, that never gets a console session. The organization may have no LDAP group or OU to key on, so a name pattern such as `system-*` must also work, without granting anything.
@@ -22,13 +24,13 @@ Errors the person may hit, and the one command that helps:
 | The set changed after the preview. | 409 `principal.reclassify-stale`, with the new count. Nothing changes. Preview again. | `POST /api/dustpan/v1/service-classification-rules/preview` |
 | A glob of `*` alone, or a glob that is not valid. | 400 `principal.classification-invalid` (NEW: no catalog code names an invalid classification rule), with the field. | `dustpan service-classification-rule create --help` |
 | An unknown value of `existingPrincipals`. | 400 `principal.classification-invalid`, with the four values. | `dustpan service-classification-rule create --help` |
-| A service principal tries to sign in to the console. | 403 `access.denied` (the catalog code of a refusal of authorization). | `GET /api/dustpan/v1/principals/{principal}` |
-| The account is no longer active in its source at an exchange. | 401 `auth.unauthenticated` (the catalog code of a refused credential). The exchange issues no token. | `GET /api/dustpan/v1/principals/{principal}` |
+| A service principal tries to sign in to the console. | 403 `access.denied` (the catalog code of a refusal of authorization). | `GET /api/server/principals/{id}` |
+| The account is no longer active in its source at an exchange. | 401 `auth.unauthenticated` (the catalog code of a refused credential). The exchange issues no token. | `GET /api/server/principals/{id}` |
 
 Evidence for the claims above:
 
 - Only the API makes a principal of kind service, with the source `local`. Proof: `pkg/principal/namespace.go:47` sets `Kind: KindService, Source: SourceLocal`; `rg -n 'KindService' pkg/principal --type go` gives no other place that sets the kind from a source.
-- No external ID apart from the subject, and no owner, on a principal record. Proof: the fields of `pkg/principal/principal.go:158` (`Principal`).
+- No external ID apart from the subject, and no owner, on a principal record. Proof: the fields of `pkg/principal/principal.go:180` (`Principal`).
 - No classification rule exists. Proof: `rg -n -i 'classif' pkg internal --type go` gives no type of a rule.
 
 ## What Changes
@@ -67,14 +69,14 @@ Where the path still costs the person time or surprises them:
 
 Each fact names its file, line and function on main. The change specifies only the difference.
 
-- The kinds of a principal record, with `service`. (`pkg/principal/principal.go:89 (KindService)`)
-- The sources of a principal record: `local`, `ldap`, `scim`, `oidc`, `oauth`. (`pkg/principal/principal.go:106 (ParseKind)`)
-- The principal record, with no external ID and no owner. (`pkg/principal/principal.go:158 (ParseKind)`)
+- The kinds of a principal record, with `service`. (`pkg/principal/principal.go:108 (KindService)`)
+- The sources of a principal record: `local`, `ldap`, `scim`, `oidc`, `oauth`. (`pkg/principal/principal.go:134 (const SourceLocal)`)
+- The principal record, with no external ID and no owner. (`pkg/principal/principal.go:180 (type Principal)`)
 - The API makes a service principal of a namespace with the source `local`. (`pkg/principal/namespace.go:47`)
-- A trust rule names one principal. (`pkg/trustrule/trustrule.go:155 (Ref)`)
+- A trust rule names one principal. (`pkg/trustrule/trustrule.go:167 (Ref)`)
 - A trust rule matches string claims exactly. (`pkg/trustrule/jwt.go:508 (Rule.Matches)`)
-- The exchange of a token. (`internal/trustrulesvc/exchange.go:174 (Exchanger.Exchange)`)
-- The request checks the kind of the principal and the credential. (`pkg/identity/identity.go:134 (Principal.ActsAsPerson)`)
+- The exchange of a token. (`internal/trustrulesvc/exchange.go:176 (Exchanger.Exchange)`)
+- The request checks the kind of the principal and the credential. (`pkg/identity/identity.go:136 (Principal.ActsAsPerson)`)
 - LDAP gives `entryUUID` and `objectGUID` as text. (`internal/ldapauth/subject.go:24 (GUIDText)`)
 
 ## ADR check

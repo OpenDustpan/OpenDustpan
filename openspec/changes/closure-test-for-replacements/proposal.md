@@ -1,3 +1,5 @@
+Issue: #4455.
+
 Roadmap: `docs/roadmap.md` milestone 8, work item C3 (the claim model and the strict disjointness rules). Decision: ADR 368 decision 6.
 
 ## Why
