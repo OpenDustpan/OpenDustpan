@@ -133,8 +133,10 @@ func (s *Service) Create(ctx context.Context, c *Caller, ns namespace.Name, in N
 	}
 
 	// Defense in depth: the store validates the subscription again, and the
-	// handler checks the body. This check stays so that a refused write costs no
-	// read of the namespace and no read of the sinks.
+	// handler checks the body. This check stays so that a refused write costs
+	// no read of the sinks. The scope read above has to come first: the
+	// subscription cannot carry a valid scope before the service resolves the
+	// namespace ID.
 	if err = sub.Validate(); err != nil {
 		return notify.Subscription{}, fmt.Errorf("create subscription: %w", err)
 	}
@@ -372,14 +374,21 @@ func (s *Service) checkSink(ctx context.Context, scope notify.Scope, sink string
 }
 
 // scope reads the namespace ns and returns its scope: the stable ID is the
-// key of each row, and the name is the label that a person reads.
+// key of each row, and the name is the label that a person reads. A
+// namespace whose row carries no ID refuses here: no port method sees a
+// scope without an ID, so no row of another namespace can take its place.
 func (s *Service) scope(ctx context.Context, ns namespace.Name) (notify.Scope, error) {
 	n, err := s.namespaces.Get(ctx, ns)
 	if err != nil {
 		return notify.Scope{}, fmt.Errorf("read namespace %s: %w", ns, err)
 	}
 
-	return notify.NewNamespaceScope(n.ID, n.Name), nil
+	scope := notify.NewNamespaceScope(n.ID, n.Name)
+	if err := scope.Validate(); err != nil {
+		return notify.Scope{}, fmt.Errorf("read namespace %s: %w", ns, err)
+	}
+
+	return scope, nil
 }
 
 func (s *Service) fence(ctx context.Context, ns namespace.Name) (namespace.Fence, error) {

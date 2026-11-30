@@ -67,9 +67,11 @@ type cursorKey struct {
 	scope namespace.ID
 }
 
-// secretKey names a secret item of a sink: its scope and its ref.
+// secretKey names a secret item of a sink: the namespace ID of its scope and
+// its ref. A name is a label; a deleted namespace's ref is never held by a
+// namespace made again under that name.
 type secretKey struct {
-	scope namespace.Name
+	scope namespace.ID
 	ref   string
 }
 
@@ -278,7 +280,7 @@ func (m *memStore) SinkSecrets(_ context.Context, scope notify.Scope, id string)
 
 		for _, ref := range s.SecretRefs {
 			out = append(out, notify.StoredSecret(scope.Name(), id, ref,
-				m.secrets[secretKey{scope.Name(), ref}].ciphertext))
+				m.secrets[secretKey{scope.ID(), ref}].ciphertext))
 		}
 	})
 
@@ -299,7 +301,7 @@ func (m *memStore) DeleteSink(_ context.Context, id string, fence namespace.Fenc
 
 		scope := m.sinks[id].Scope
 		maps.DeleteFunc(m.secrets, func(k secretKey, v storedSecret) bool {
-			return k.scope == scope.Name() && v.sink == id
+			return k.scope == scope.ID() && v.sink == id
 		})
 		delete(m.sinks, id)
 
@@ -701,7 +703,7 @@ func (m *memStore) commitAppend(add []notify.Notification) {
 // stored item of the sink s.ID. The caller holds the mutex of the domain.
 func (m *memStore) checkSecrets(s notify.Sink, secrets []notify.SealedSecret) error {
 	for _, sec := range secrets {
-		if m.usedRefs[secretKey{s.Scope.Name(), sec.Ref()}] {
+		if m.usedRefs[secretKey{s.Scope.ID(), sec.Ref()}] {
 			return fmt.Errorf("put sink %s: %w: the ref %s exists; store a new value under a new ref",
 				s.ID, notify.ErrInvalid, sec.Ref())
 		}
@@ -709,7 +711,7 @@ func (m *memStore) checkSecrets(s notify.Sink, secrets []notify.SealedSecret) er
 
 	for _, ref := range s.SecretRefs {
 		isNew := slices.ContainsFunc(secrets, func(sec notify.SealedSecret) bool { return sec.Ref() == ref })
-		if stored, ok := m.secrets[secretKey{s.Scope.Name(), ref}]; !isNew && (!ok || stored.sink != s.ID) {
+		if stored, ok := m.secrets[secretKey{s.Scope.ID(), ref}]; !isNew && (!ok || stored.sink != s.ID) {
 			return fmt.Errorf("put sink %s: %w: the ref %s names no secret of the sink", s.ID, notify.ErrInvalid, ref)
 		}
 	}
@@ -722,11 +724,11 @@ func (m *memStore) checkSecrets(s notify.Sink, secrets []notify.SealedSecret) er
 // of the domain.
 func (m *memStore) storeSecrets(s notify.Sink, secrets []notify.SealedSecret) {
 	maps.DeleteFunc(m.secrets, func(k secretKey, v storedSecret) bool {
-		return k.scope == s.Scope.Name() && v.sink == s.ID && !slices.Contains(s.SecretRefs, k.ref)
+		return k.scope == s.Scope.ID() && v.sink == s.ID && !slices.Contains(s.SecretRefs, k.ref)
 	})
 
 	for _, sec := range secrets {
-		k := secretKey{s.Scope.Name(), sec.Ref()}
+		k := secretKey{s.Scope.ID(), sec.Ref()}
 		m.secrets[k] = storedSecret{sink: s.ID, ciphertext: sec.Ciphertext()}
 		m.usedRefs[k] = true
 	}

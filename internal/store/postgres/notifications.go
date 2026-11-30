@@ -250,15 +250,17 @@ func checkNotifyFence(
 // the denied write records the attempted ID with that name.
 func checkFenceID(w scopedWrite, rowID string, fence namespace.Fence, scope notify.Scope) error {
 	if rowID == scope.ID().String() {
+		// Defense in depth: the IDs already match here. This check stays so
+		// that a fence of another namespace never passes on the ID alone. It
+		// does not rely on the scope builder or on the namespace join.
 		if scope.Name() != "" && fence.Namespace != scope.Name() {
-			return fenceMismatch(w)
+			return &fenceIDMismatchError{
+				scope: notify.StoredScope(scope.ID().String(), fence.Namespace.String()),
+				err:   fenceMismatch(w),
+			}
 		}
 
 		return nil
-	}
-
-	if scope.Name() != "" && scope.Name() != fence.Namespace {
-		return fenceMismatch(w)
 	}
 
 	return &fenceIDMismatchError{
@@ -612,7 +614,7 @@ func sinkDestinationChanged(ctx context.Context, q *db.Queries, s notify.Sink) (
 	}
 
 	rows, err := q.ListNotificationSinkSecrets(ctx, db.ListNotificationSinkSecretsParams{
-		Namespace: s.Scope.Name().String(), SinkID: s.ID,
+		Namespace: s.Scope.ID().String(), SinkID: s.ID,
 	})
 	if err != nil {
 		return false, fmt.Errorf("select sink secrets: %w", err)
@@ -737,7 +739,7 @@ func (k NotificationStore) DeleteSink(ctx context.Context, id string, fence name
 		}
 
 		delErr := q.DeleteNotificationSinkSecrets(ctx, db.DeleteNotificationSinkSecretsParams{
-			SinkID: id, Namespace: scope.Name().String(),
+			SinkID: id, Namespace: scope.ID().String(),
 		})
 		if delErr != nil {
 			return fmt.Errorf("delete sink secrets: %w", delErr)

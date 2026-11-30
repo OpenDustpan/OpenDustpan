@@ -579,6 +579,36 @@ func TestCreateInUnknownNamespace(t *testing.T) {
 	}
 }
 
+// noIDNamespaces returns the namespace shop with an empty ID.
+type noIDNamespaces struct {
+	fakeNamespaces
+}
+
+func (n noIDNamespaces) Get(ctx context.Context, name namespace.Name) (namespace.Namespace, error) {
+	ns, err := n.fakeNamespaces.Get(ctx, name)
+	ns.ID = ""
+
+	return ns, err
+}
+
+// TestListRefusesAnEmptyNamespaceID proves that a namespace row without an ID
+// is refused before any store call.
+func TestListRefusesAnEmptyNamespaceID(t *testing.T) {
+	t.Parallel()
+
+	store := newFakeStore()
+
+	svc, err := sinks.NewService(config(store, noIDNamespaces{fakeNamespaces{notHome: false}}))
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	_, listErr := svc.List(t.Context(), shop)
+	if !errors.Is(listErr, notify.ErrInvalid) {
+		t.Fatalf("List of a namespace without an ID = %v, want notify.ErrInvalid", listErr)
+	}
+}
+
 func TestSigningKeysDiffer(t *testing.T) {
 	t.Parallel()
 

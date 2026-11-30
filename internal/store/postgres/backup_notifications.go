@@ -72,7 +72,7 @@ func stagedNotificationChecks(staging string) []stagedCheck {
 		"SELECT scope FROM " + t("notification_sink_secrets") +
 		" UNION SELECT scope FROM " + t("notification_sink_refs") +
 		") AS x WHERE x.scope <> '@server' AND NOT EXISTS (SELECT 1 FROM " + t("namespaces") +
-		" AS n WHERE n.name = x.scope) LIMIT 1"
+		" AS n WHERE n.id = x.scope) LIMIT 1"
 
 	sequenceQuery := "SELECT n.scope FROM " + t("notifications") + " AS n LEFT JOIN " + t("notification_sequences") +
 		" AS s ON s.scope = n.scope WHERE s.last_sequence IS NULL OR n.sequence > s.last_sequence LIMIT 1"
@@ -87,8 +87,7 @@ func stagedNotificationChecks(staging string) []stagedCheck {
 		},
 		{
 			"SELECT s.ref FROM " + t("notification_sink_secrets") + " AS s LEFT JOIN " + t("notification_sinks") +
-				" AS k ON k.id = s.sink_id LEFT JOIN " + t("namespaces") + " AS n ON n.id = k.scope" +
-				" WHERE k.id IS NULL OR (k.scope <> s.scope AND (n.name IS NULL OR n.name <> s.scope)) LIMIT 1",
+				" AS k ON k.id = s.sink_id WHERE k.id IS NULL OR k.scope <> s.scope LIMIT 1",
 			"a sink secret whose sink is missing or in another scope",
 		},
 		{

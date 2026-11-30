@@ -112,6 +112,7 @@ func Run(t *testing.T, newHarness Factory) {
 		{"a new subscription with a version above 0 is ErrConflict", testSubscriptionNewVersion},
 		{"a put over a subscription of another scope is ErrNotFound", testSubscriptionOtherScope},
 		{"a namespace made again gets no notification rows", testNamespaceMadeAgain},
+		{"a namespace made again gets no sink refs and no sink secrets", testRemadeNamespaceHasNoSinkRefs},
 	}
 
 	for _, tc := range cases {
@@ -2150,5 +2151,52 @@ func checkOldRowsKeepTheID(t *testing.T, h Harness) {
 
 	if subs, err := h.Subscriptions.Subscriptions(t.Context(), scopeOfShop()); err != nil || len(subs) != 1 {
 		t.Fatalf("Subscriptions of the old ID = %+v (%v), want the old subscription", subs, err)
+	}
+}
+
+// testRemadeNamespaceHasNoSinkRefs is the removal test of the scope ID of
+// the sink ref and secret rows. A store that writes the namespace name in
+// their scope leaves the old rows where a namespace made again under that
+// name finds them. Remove the ID in the scope of the ref and secret writes
+// and this case fails: "SinkSecrets with the old ID and another name = 0
+// items, want 2".
+func testRemadeNamespaceHasNoSinkRefs(t *testing.T, h Harness) {
+	t.Helper()
+
+	fence := setup(t, h)
+	old := sink("snk-1", shop)
+
+	if err := h.Subscriptions.PutSink(t.Context(), old, fresh(t.Context(), old), fence, manage()); err != nil {
+		t.Fatalf("PutSink %s: %v", old.ID, err)
+	}
+
+	remade, err := h.Domain.RemakeNamespace(t.Context(), shop)
+	if err != nil {
+		t.Fatalf("RemakeNamespace: %v", err)
+	}
+
+	// The rows of the old namespace are found by its ID, whatever name the
+	// caller holds. A store that keys them by the name finds none.
+	oldIDWithOtherName := notify.NewNamespaceScope(scopeOfShop().ID(), other)
+	got, err := h.Subscriptions.SinkSecrets(t.Context(), oldIDWithOtherName, old.ID)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("SinkSecrets with the old ID and another name = %d items (%v), want 2", len(got), err)
+	}
+
+	listed, err := h.Subscriptions.Sinks(t.Context(), oldIDWithOtherName)
+	if err != nil || len(listed) != 1 || len(listed[0].SecretRefs) != 2 {
+		t.Fatalf("Sinks with the old ID and another name = %+v (%v), want the sink and both refs", listed, err)
+	}
+
+	// The refs of the old values must be free for the namespace made again.
+	// A ref row keyed by the name makes this put fail with ErrInvalid.
+	freshSink := withRefs(sink("snk-2", shop), old.SecretRefs[0], old.SecretRefs[1])
+	freshSink.Scope = notify.NewNamespaceScope(remade.ID, remade.Name)
+
+	putErr := h.Subscriptions.PutSink(
+		t.Context(), freshSink, fresh(t.Context(), freshSink), remade.Fence(), manage(),
+	)
+	if putErr != nil {
+		t.Fatalf("PutSink %s in the namespace made again: %v", freshSink.ID, putErr)
 	}
 }

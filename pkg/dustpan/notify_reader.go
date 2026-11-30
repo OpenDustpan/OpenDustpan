@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
@@ -17,24 +18,36 @@ type principalGetter interface {
 	GetPrincipal(ctx context.Context, id string) (principal.Principal, error)
 }
 
+// namespaceGetter reads the namespace that a notification names.
+// *namespace.Service implements it.
+type namespaceGetter interface {
+	Get(ctx context.Context, name namespace.Name) (namespace.Namespace, error)
+}
+
+// denialWriter writes the audit entry of one refusal of the reader. The
+// wiring of the reader adapts the shared denial limiter to this interface.
+type denialWriter interface {
+	Deny(ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object, reason string) error
+}
+
 // notifyReader is the production notify.Reader. It decides by the stable ID
-// of the principal and by the object of the scope of the notification. The
-// display name of the scope is never an authorization object: a namespace
-// that was deleted and made again under the same name has a new ID, and its
-// principal reaches none of the notifications of the old one.
+// of the principal and by the live namespace of the scope of the notification.
+// The display name is a label for people and the object of a grant, never the
+// stored key of a notification.
 type notifyReader struct {
 	principals principalGetter
+	namespaces namespaceGetter
 	authz      identity.Authorizer
-	// denial records a refusal. A nil writer records nothing; the wiring
-	// sets it to the audit store.
-	denial notify.DenialWriter
+	denials    denialWriter
 }
 
 // The reasons of a refusal of the reader.
 const (
 	reasonUnknownPrincipal  = "the principal of the notification is unknown"
 	reasonDisabledPrincipal = "the principal of the notification is disabled"
-	reasonScopeNameGone     = "the notification names a namespace that is gone"
+	reasonNamespacePort     = "the namespace service cannot decide"
+	reasonNamespaceGone     = "the notification names a namespace that is gone"
+	reasonScopeIDMismatch   = "the scope ID is not the ID of the live namespace"
 	reasonNoGrant           = "the principal holds no grant for the action"
 	reasonUnitScope         = "the unit of the notification is not in its namespace"
 	reasonAuthorizer        = "the authorizer cannot decide"
@@ -46,62 +59,73 @@ var (
 	// errNilPrincipalService reports the nil service that newNotifyReader
 	// refuses.
 	errNilPrincipalService = errors.New("notify reader: the principal service is nil")
+	// errNilNamespaceGetter reports the nil namespace getter that
+	// newNotifyReader refuses.
+	errNilNamespaceGetter = errors.New("notify reader: the namespace getter is nil")
 	// errNilAuthorizer reports the nil authorizer that newNotifyReader
 	// refuses.
 	errNilAuthorizer = errors.New("notify reader: the authorizer is nil")
+	// errNilDenialWriter reports the nil denial writer that newNotifyReader
+	// refuses.
+	errNilDenialWriter = errors.New("notify reader: the denial writer is nil")
 )
 
-// newNotifyReader returns the reader over principals and authz. It returns
-// an error when either argument is nil.
-func newNotifyReader(principals *principal.Service, authz identity.Authorizer) (*notifyReader, error) {
+// newNotifyReader returns the reader over its four required ports. It returns
+// an error when any argument is nil: a reader without a denial writer would
+// record no refusal, and one without a namespace getter could authorize a
+// scope whose ID is no longer live.
+func newNotifyReader(
+	principals *principal.Service, namespaces namespaceGetter, authz identity.Authorizer, denials denialWriter,
+) (*notifyReader, error) {
 	if principals == nil {
 		return nil, errNilPrincipalService
+	}
+
+	if namespaces == nil {
+		return nil, errNilNamespaceGetter
 	}
 
 	if authz == nil {
 		return nil, errNilAuthorizer
 	}
 
-	return &notifyReader{principals: principals, authz: authz, denial: nil}, nil
+	if denials == nil {
+		return nil, errNilDenialWriter
+	}
+
+	return &notifyReader{
+		principals: principals, namespaces: namespaces, authz: authz, denials: denials,
+	}, nil
 }
 
 // CanRead implements notify.Reader. It reads the principal by its stable ID.
-// An unknown or a disabled principal gives false and no error. For each
-// action of notify.ScopeActions(n) it checks the object of the scope, and for
-// a unit notification the read action of the unit. An authorizer answer that
-// wraps identity.ErrDenied gives false and no error; any other error gives
-// false and the error, so the caller sends nothing. Each refusal writes one
-// denial entry.
+// An unknown or a disabled principal gives false and no error. A namespace
+// scope is read by its name before any authorizer call, and a scope whose ID
+// differs from the live ID is refused. For each action of notify.ScopeActions
+// it checks the object of the scope, and for a unit notification the read
+// action of the unit. An authorizer answer that wraps identity.ErrDenied gives
+// false and no error; any other error, and any error of the namespace getter
+// or of the denial writer, gives false and the error, so the caller sends
+// nothing. Each refusal writes one denial entry.
 func (r *notifyReader) CanRead(ctx context.Context, id string, n notify.Notification) (bool, error) {
-	p, refused, err := r.readerPrincipal(ctx, id, n)
+	who, refused, err := r.readerPrincipal(ctx, id, n)
 	if err != nil || refused {
 		return false, err
 	}
 
-	who := identity.Principal{
-		Subject: p.Subject, DisplayName: p.DisplayName, Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
-		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Kind: identity.Kind(p.Kind),
-		Credential: identity.CredentialAccessToken, JobID: "",
+	live, refused, err := r.liveNamespace(ctx, who, n)
+	if err != nil || refused {
+		return false, err
 	}
 
-	object := scopeObject(n)
-
-	// Defense in depth: the store keys the row by the scope ID and the
-	// conformance case refuses a row of a namespace that is gone. This check
-	// stays so that the display name, which String falls back to the ID, is
-	// never an authorization object for a namespace row.
-	if object.String() == "" {
-		return false, r.deny(ctx, n, denial{
-			actor: p.Subject, action: notify.ActionRead, object: n.Object, reason: reasonScopeNameGone,
-		})
-	}
+	object := scopeObject(n, live)
 
 	refused, err = r.checkScope(ctx, n, who, object)
 	if err != nil || refused {
 		return false, err
 	}
 
-	refused, err = r.checkUnit(ctx, n, who)
+	refused, err = r.checkUnit(ctx, n, who, live.Name)
 	if err != nil || refused {
 		return false, err
 	}
@@ -113,22 +137,66 @@ func (r *notifyReader) CanRead(ctx context.Context, id string, n notify.Notifica
 // one denial entry for an unknown or a disabled principal.
 func (r *notifyReader) readerPrincipal(
 	ctx context.Context, id string, n notify.Notification,
-) (principal.Principal, bool, error) {
+) (identity.Principal, bool, error) {
 	p, err := r.principals.GetPrincipal(ctx, id)
+	who := principalIdentity(p)
+	who.Subject = id
 
 	switch {
 	case errors.Is(err, principal.ErrNotFound):
-		return principal.Principal{}, true, r.deny(ctx, n, denial{
-			actor: id, action: notify.ActionRead, object: n.Object, reason: reasonUnknownPrincipal,
-		})
+		return identity.Principal{}, true, r.deny(ctx, who, n, notify.ActionRead, reasonUnknownPrincipal)
 	case err != nil:
-		return principal.Principal{}, false, fmt.Errorf("read the principal %s: %w", id, err)
+		return identity.Principal{}, false, fmt.Errorf("read the principal %s: %w", id, err)
 	case !p.DisabledAt.IsZero():
-		return principal.Principal{}, true, r.deny(ctx, n, denial{
-			actor: p.Subject, action: notify.ActionRead, object: n.Object, reason: reasonDisabledPrincipal,
-		})
+		who = principalIdentity(p)
+		return identity.Principal{}, true, r.deny(ctx, who, n, notify.ActionRead, reasonDisabledPrincipal)
 	default:
-		return p, false, nil
+		return principalIdentity(p), false, nil
+	}
+}
+
+// principalIdentity builds the authorization principal of p as the sign-in
+// path does. Grants hold no right of an administrator from the principal
+// record, so Admin and the temporary flags stay false.
+func principalIdentity(p principal.Principal) identity.Principal {
+	return identity.Principal{
+		Subject: p.Subject, DisplayName: p.DisplayName, Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
+		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Kind: identity.Kind(p.Kind),
+		Credential: identity.CredentialAccessToken, JobID: "",
+	}
+}
+
+// liveNamespace reads the namespace that the name of the scope names and
+// compares its ID with the ID that the notification carries. A namespace
+// deleted and made again under the same name has a new ID, so a principal of
+// the new namespace reaches none of the notifications of the old one.
+//
+// Defense in depth: the store keys every notification row by the ID and the
+// route compares the ID again. This check stays so that a scope built by
+// another caller cannot take the grants of a live namespace with the same
+// name; it does not rely on the store or on the service that built the scope.
+func (r *notifyReader) liveNamespace(
+	ctx context.Context, who identity.Principal, n notify.Notification,
+) (namespace.Namespace, bool, error) {
+	if n.Scope.IsServer() {
+		return noNamespace(), false, nil
+	}
+
+	ns, err := r.namespaces.Get(ctx, n.Scope.Name())
+
+	switch {
+	case errors.Is(err, namespace.ErrNotFound):
+		return noNamespace(), true, r.deny(ctx, who, n, notify.ActionRead, reasonNamespaceGone)
+	case err != nil:
+		if denyErr := r.deny(ctx, who, n, notify.ActionRead, reasonNamespacePort); denyErr != nil {
+			return noNamespace(), false, fmt.Errorf("get namespace %q: %w: %w", n.Scope.Name(), err, denyErr)
+		}
+
+		return noNamespace(), false, fmt.Errorf("get namespace %q: %w", n.Scope.Name(), err)
+	case ns.ID != n.Scope.ID():
+		return noNamespace(), true, r.deny(ctx, who, n, notify.ActionRead, reasonScopeIDMismatch)
+	default:
+		return ns, false, nil
 	}
 }
 
@@ -137,7 +205,7 @@ func (r *notifyReader) checkScope(
 	ctx context.Context, n notify.Notification, who identity.Principal, object identity.Object,
 ) (bool, error) {
 	for _, action := range notify.ScopeActions(n) {
-		err := r.check(ctx, n, who, identity.Action(action), object)
+		err := r.check(ctx, who, n, identity.Action(action), object)
 
 		switch {
 		case errors.Is(err, errRefused):
@@ -154,17 +222,15 @@ func (r *notifyReader) checkScope(
 
 // checkUnit authorizes the read action of a unit notification.
 func (r *notifyReader) checkUnit(
-	ctx context.Context, n notify.Notification, who identity.Principal,
+	ctx context.Context, n notify.Notification, who identity.Principal, ns namespace.Name,
 ) (bool, error) {
 	unit, isUnit := parseUnit(n.Object)
 	if !isUnit {
 		return false, nil
 	}
 
-	if unit.Namespace() != n.Scope.Name() {
-		denyErr := r.deny(ctx, n, denial{
-			actor: who.Subject, action: string(identity.ActionUnitRead), object: n.Object, reason: reasonUnitScope,
-		})
+	if unit.Namespace() != ns {
+		denyErr := r.deny(ctx, who, n, identity.ActionUnitRead, reasonUnitScope)
 		if denyErr != nil {
 			return false, denyErr
 		}
@@ -172,7 +238,7 @@ func (r *notifyReader) checkUnit(
 		return true, nil
 	}
 
-	checkErr := r.check(ctx, n, who, identity.ActionUnitRead, unit)
+	checkErr := r.check(ctx, who, n, identity.ActionUnitRead, unit)
 	if errors.Is(checkErr, errRefused) {
 		return true, nil
 	}
@@ -195,7 +261,7 @@ func parseUnit(object string) (identity.Object, bool) {
 // entry, and an error after one denial entry when the authorizer cannot
 // decide.
 func (r *notifyReader) check(
-	ctx context.Context, n notify.Notification, who identity.Principal, action identity.Action, object identity.Object,
+	ctx context.Context, who identity.Principal, n notify.Notification, action identity.Action, object identity.Object,
 ) error {
 	err := r.authz.Authorize(ctx, who, action, object)
 
@@ -203,19 +269,15 @@ func (r *notifyReader) check(
 	case err == nil:
 		return nil
 	case errors.Is(err, identity.ErrDenied):
-		denyErr := r.deny(ctx, n, denial{
-			actor: who.Subject, action: string(action), object: object.String(), reason: reasonNoGrant,
-		})
-		if denyErr != nil {
+		d := denial{action: action, object: object, reason: reasonNoGrant}
+		if denyErr := r.writeDenial(ctx, who, n, d); denyErr != nil {
 			return denyErr
 		}
 
 		return errRefused
 	default:
-		denyErr := r.deny(ctx, n, denial{
-			actor: who.Subject, action: string(action), object: object.String(), reason: reasonAuthorizer,
-		})
-		if denyErr != nil {
+		d := denial{action: action, object: object, reason: reasonAuthorizer}
+		if denyErr := r.writeDenial(ctx, who, n, d); denyErr != nil {
 			return fmt.Errorf("%w: %w", err, denyErr)
 		}
 
@@ -223,51 +285,69 @@ func (r *notifyReader) check(
 	}
 }
 
-// denial names one refused notification operation for its audit entry.
+// deny writes one denial entry whose object is the notification itself. The
+// reader uses it before it has resolved the object of an action.
+func (r *notifyReader) deny(
+	ctx context.Context, who identity.Principal, n notify.Notification, action identity.Action, reason string,
+) error {
+	object, err := identity.ParseObject(n.Object)
+	if err != nil {
+		object = notificationObject(n)
+	}
+
+	return r.writeDenial(ctx, who, n, denial{action: action, object: object, reason: reason})
+}
+
+// denial names one refused operation of the reader.
 type denial struct {
-	actor  string
-	action string
-	object string
+	action identity.Action
+	object identity.Object
 	reason string
 }
 
-// deny writes the denial entry of a refused notification operation and
-// returns its error, which the caller returns as its own.
-func (r *notifyReader) deny(ctx context.Context, n notify.Notification, d denial) error {
-	if r.denial == nil {
-		return nil
-	}
-
+// writeDenial writes one denial entry through the denial writer and returns
+// its error, which the caller returns as its own.
+func (r *notifyReader) writeDenial(
+	ctx context.Context, who identity.Principal, n notify.Notification, d denial,
+) error {
 	object := d.object
-	if object == "" {
-		object = n.Scope.ID().String()
+	if object.String() == "" {
+		object = notificationObject(n)
 	}
 
-	entry := notify.Denial{
-		At:       time.Now().UTC(),
-		Scope:    n.Scope,
-		Actor:    d.actor,
-		Action:   d.action,
-		Object:   object,
-		ObjectID: n.ObjectID,
-		Reason:   d.reason,
-	}.Entry()
-
-	if err := r.denial(ctx, entry); err != nil {
+	if err := r.denials.Deny(ctx, who, d.action, object, d.reason); err != nil {
 		return fmt.Errorf("write denial entry: %w", err)
 	}
 
 	return nil
 }
 
-// scopeObject returns the authorization object of the scope of n: the
-// installation for the server scope, and the namespace for a namespace
-// scope. A namespace row whose namespace is gone has no name, and its object
-// is empty.
-func scopeObject(n notify.Notification) identity.Object {
+// notificationObject returns the object of n when no action object was
+// resolved. The server scope has its own object; a namespace scope uses the
+// name that the notification carries as a label.
+func notificationObject(n notify.Notification) identity.Object {
 	if n.Scope.IsServer() {
 		return identity.ServerObject()
 	}
 
 	return identity.NamespaceObject(n.Scope.Name())
+}
+
+// noNamespace is the empty result of a scope that needs no namespace.
+func noNamespace() namespace.Namespace {
+	return namespace.Namespace{
+		CreatedAt: time.Time{}, ID: "", Name: "", PrimaryInstallation: "", FailoverVersion: 0,
+		Overrides: namespace.Overrides{Forced: false, Unlocked: false},
+	}
+}
+
+// scopeObject returns the authorization object of the scope of n: the
+// installation for the server scope, and the live name of the namespace for
+// a namespace scope. The ID of the scope is never an authorization object.
+func scopeObject(n notify.Notification, live namespace.Namespace) identity.Object {
+	if n.Scope.IsServer() {
+		return identity.ServerObject()
+	}
+
+	return identity.NamespaceObject(live.Name)
 }

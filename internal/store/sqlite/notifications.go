@@ -577,7 +577,7 @@ func sinkDestinationChanged(ctx context.Context, q *db.Queries, s notify.Sink) (
 	}
 
 	rows, err := q.ListNotificationSinkSecrets(ctx, db.ListNotificationSinkSecretsParams{
-		Namespace: s.Scope.Name().String(), SinkID: s.ID,
+		Namespace: s.Scope.ID().String(), SinkID: s.ID,
 	})
 	if err != nil {
 		return false, fmt.Errorf("select sink secrets: %w", err)
@@ -705,7 +705,7 @@ func (k NotificationStore) DeleteSink(ctx context.Context, id string, fence name
 		}
 
 		delErr := q.DeleteNotificationSinkSecrets(ctx, db.DeleteNotificationSinkSecretsParams{
-			SinkID: id, Namespace: scope.Name().String(),
+			SinkID: id, Namespace: scope.ID().String(),
 		})
 		if delErr != nil {
 			return fmt.Errorf("delete sink secrets: %w", delErr)

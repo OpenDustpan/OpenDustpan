@@ -28,6 +28,20 @@ func (s stubPrincipals) GetPrincipal(_ context.Context, _ string) (principal.Pri
 	return s.p, nil
 }
 
+// stubNamespaces is the namespace getter of the reader tests.
+type stubNamespaces struct {
+	ns  namespace.Namespace
+	err error
+}
+
+func (s stubNamespaces) Get(_ context.Context, _ namespace.Name) (namespace.Namespace, error) {
+	if s.err != nil {
+		return namespace.Namespace{}, s.err
+	}
+
+	return s.ns, nil
+}
+
 // stubAuthz is the authorizer of the reader tests. allow holds the triples
 // "subject|action|object" that it permits.
 type stubAuthz struct {
@@ -35,7 +49,11 @@ type stubAuthz struct {
 	err   error
 }
 
-var errAuthzPort = errors.New("the authorization store is down")
+var (
+	errAuthzPort     = errors.New("the authorization store is down")
+	errNamespacePort = errors.New("the namespace store is down")
+	errDenialWriter  = errors.New("the audit store is down")
+)
 
 func (a stubAuthz) Authorize(
 	_ context.Context, p identity.Principal, action identity.Action, obj identity.Object,
@@ -53,6 +71,40 @@ func (a stubAuthz) Authorize(
 
 func (a stubAuthz) ListObjects(_ context.Context, p identity.Principal, _ identity.Action) (identity.Scope, error) {
 	return identity.AdminScope(p), nil
+}
+
+// stubDenials is the denial writer of the reader tests. It writes the entry
+// that the wiring of the reader would write through the shared limiter.
+type stubDenials struct {
+	entries []audit.Entry
+	err     error
+}
+
+func (s *stubDenials) Deny(
+	_ context.Context, p identity.Principal, action identity.Action, obj identity.Object, reason string,
+) error {
+	if s.err != nil {
+		return s.err
+	}
+
+	s.entries = append(s.entries, audit.Entry{
+		At: time.Time{}, Namespace: "", Subject: p.Subject, IDPSubject: "", TokenID: "",
+		Action: string(action), Object: obj.String(), Version: "", ValuePath: "", ValueCount: nil, Changes: nil,
+		SourceIP: "", UserAgent: "", Channel: "", Kind: audit.KindSecurity, Outcome: audit.OutcomeDenied,
+		RequestID: "", ObjectID: "", PrevHash: "", Hash: "", Sequence: 0, FenceVersion: 0, PrincipalKind: "",
+		JobID: "", Reason: reason, Origin: nil,
+	})
+
+	return nil
+}
+
+// liveShop is the namespace that holds the name shop today. The old rows
+// carry another ID with the same name.
+func liveShop() namespace.Namespace {
+	return namespace.Namespace{
+		ID: "ns-shop-2", Name: "shop", CreatedAt: time.Time{}, PrimaryInstallation: "", FailoverVersion: 0,
+		Overrides: namespace.Overrides{Forced: false, Unlocked: false},
+	}
 }
 
 func readerNotification(scope notify.Scope, object string) notify.Notification {
@@ -75,21 +127,14 @@ func readerNotification(scope notify.Scope, object string) notify.Notification {
 	}
 }
 
-// denialCapture returns a deny writer that keeps its entries.
-func denialCapture(entries *[]audit.Entry) notify.DenialWriter {
-	return func(_ context.Context, e audit.Entry) error {
-		*entries = append(*entries, e)
-
-		return nil
-	}
-}
-
 // readerCase is one row of the hostile table of the reader.
 type readerCase struct {
 	name       string
 	id         string
 	principals stubPrincipals
+	namespaces stubNamespaces
 	authz      stubAuthz
+	denials    stubDenials
 	n          notify.Notification
 	want       bool
 	wantErr    error
@@ -108,8 +153,9 @@ func testPrincipal() principal.Principal {
 }
 
 func readerCases() []readerCase {
-	shop := notify.NewNamespaceScope("ns-shop", "shop")
+	shop := notify.NewNamespaceScope("ns-shop-2", "shop")
 	now := time.Date(2026, 10, 20, 10, 0, 0, 0, time.UTC)
+	ns := liveShop()
 
 	alice := testPrincipal()
 	alice.ID, alice.Subject, alice.DisplayName, alice.Kind, alice.Namespace =
@@ -123,7 +169,9 @@ func readerCases() []readerCase {
 			name:       "an unknown principal",
 			id:         "prn-gone",
 			principals: stubPrincipals{p: testPrincipal(), err: principal.ErrNotFound},
+			namespaces: stubNamespaces{ns: ns, err: nil},
 			authz:      stubAuthz{allow: nil, err: nil},
+			denials:    stubDenials{entries: nil, err: nil},
 			n:          readerNotification(shop, "opentofu:shop/network"),
 			want:       false, wantErr: nil, wantActor: "prn-gone", wantReason: reasonUnknownPrincipal,
 		},
@@ -131,7 +179,9 @@ func readerCases() []readerCase {
 			name:       "a disabled principal",
 			id:         "",
 			principals: stubPrincipals{p: disabled, err: nil},
+			namespaces: stubNamespaces{ns: ns, err: nil},
 			authz:      stubAuthz{allow: nil, err: nil},
+			denials:    stubDenials{entries: nil, err: nil},
 			n:          readerNotification(shop, "opentofu:shop/network"),
 			want:       false, wantErr: nil, wantActor: "alice", wantReason: reasonDisabledPrincipal,
 		},
@@ -139,15 +189,59 @@ func readerCases() []readerCase {
 			name:       "an authorizer error",
 			id:         "",
 			principals: stubPrincipals{p: alice, err: nil},
+			namespaces: stubNamespaces{ns: ns, err: nil},
 			authz:      stubAuthz{allow: nil, err: errAuthzPort},
+			denials:    stubDenials{entries: nil, err: nil},
 			n:          readerNotification(shop, "opentofu:shop/network"),
 			want:       false, wantErr: errAuthzPort, wantActor: "alice", wantReason: reasonAuthorizer,
+		},
+		{
+			name:       "a namespace getter error",
+			id:         "",
+			principals: stubPrincipals{p: alice, err: nil},
+			namespaces: stubNamespaces{ns: noNamespace(), err: errNamespacePort},
+			authz:      stubAuthz{allow: map[string]bool{"alice|namespace:read|shop": true}, err: nil},
+			denials:    stubDenials{entries: nil, err: nil},
+			n:          readerNotification(shop, "opentofu:shop/network"),
+			want:       false, wantErr: errNamespacePort, wantActor: "alice", wantReason: reasonNamespacePort,
+		},
+		{
+			name:       "a denial writer error",
+			id:         "",
+			principals: stubPrincipals{p: alice, err: nil},
+			namespaces: stubNamespaces{ns: ns, err: nil},
+			authz:      stubAuthz{allow: nil, err: nil},
+			denials:    stubDenials{entries: nil, err: errDenialWriter},
+			n:          readerNotification(shop, "opentofu:shop/network"),
+			want:       false, wantErr: errDenialWriter, wantActor: "", wantReason: "",
+		},
+		{
+			name:       "a namespace that is gone",
+			id:         "",
+			principals: stubPrincipals{p: alice, err: nil},
+			namespaces: stubNamespaces{ns: noNamespace(), err: namespace.ErrNotFound},
+			authz:      stubAuthz{allow: map[string]bool{"alice|namespace:read|shop": true}, err: nil},
+			denials:    stubDenials{entries: nil, err: nil},
+			n:          readerNotification(shop, "opentofu:shop/network"),
+			want:       false, wantErr: nil, wantActor: "alice", wantReason: reasonNamespaceGone,
+		},
+		{
+			name:       "a scope ID of an old namespace",
+			id:         "",
+			principals: stubPrincipals{p: alice, err: nil},
+			namespaces: stubNamespaces{ns: ns, err: nil},
+			authz:      stubAuthz{allow: map[string]bool{"alice|namespace:read|shop": true}, err: nil},
+			denials:    stubDenials{entries: nil, err: nil},
+			n:          readerNotification(notify.NewNamespaceScope("ns-shop-1", "shop"), "notifications:shop"),
+			want:       false, wantErr: nil, wantActor: "alice", wantReason: reasonScopeIDMismatch,
 		},
 		{
 			name:       "the server scope without server:observe",
 			id:         "",
 			principals: stubPrincipals{p: alice, err: nil},
+			namespaces: stubNamespaces{ns: ns, err: nil},
 			authz:      stubAuthz{allow: nil, err: nil},
+			denials:    stubDenials{entries: nil, err: nil},
 			n:          readerNotification(notify.ServerScope(), "notifications:@server"),
 			want:       false, wantErr: nil, wantActor: "alice", wantReason: reasonNoGrant,
 		},
@@ -155,25 +249,20 @@ func readerCases() []readerCase {
 			name:       "a unit of another collection",
 			id:         "",
 			principals: stubPrincipals{p: alice, err: nil},
+			namespaces: stubNamespaces{ns: ns, err: nil},
 			authz: stubAuthz{
 				allow: map[string]bool{"alice|namespace:read|shop": true},
 				err:   nil,
 			},
-			n:    readerNotification(shop, "opentofu:other/network"),
-			want: false, wantErr: nil, wantActor: "alice", wantReason: reasonUnitScope,
-		},
-		{
-			name:       "a notification of a namespace that is gone",
-			id:         "",
-			principals: stubPrincipals{p: alice, err: nil},
-			authz:      stubAuthz{allow: map[string]bool{"alice|namespace:read|shop": true}, err: nil},
-			n:          readerNotification(notify.StoredScope("ns-shop-1", ""), "notifications:shop"),
-			want:       false, wantErr: nil, wantActor: "alice", wantReason: reasonScopeNameGone,
+			denials: stubDenials{entries: nil, err: nil},
+			n:       readerNotification(shop, "opentofu:other/network"),
+			want:    false, wantErr: nil, wantActor: "alice", wantReason: reasonUnitScope,
 		},
 		{
 			name:       "a unit notification that the principal can read",
 			id:         "",
 			principals: stubPrincipals{p: alice, err: nil},
+			namespaces: stubNamespaces{ns: ns, err: nil},
 			authz: stubAuthz{
 				allow: map[string]bool{
 					"alice|namespace:read|shop":             true,
@@ -181,27 +270,90 @@ func readerCases() []readerCase {
 				},
 				err: nil,
 			},
-			n:    readerNotification(shop, "opentofu:shop/network"),
-			want: true, wantErr: nil, wantActor: "", wantReason: "",
+			denials: stubDenials{entries: nil, err: nil},
+			n:       readerNotification(shop, "opentofu:shop/network"),
+			want:    true, wantErr: nil, wantActor: "", wantReason: "",
 		},
 	}
 }
 
-// TestNewNotifyReader checks the constructor: either argument nil is an
-// error, and both set answer a reader.
-func TestNewNotifyReader(t *testing.T) {
+// canReadID returns the principal ID that a case passes to CanRead.
+func canReadID(tc *readerCase) string {
+	if tc.id == "" {
+		return "prn-alice"
+	}
+
+	return tc.id
+}
+
+// newCaseReader builds the reader of one case with its own denial writer.
+func newCaseReader(tc *readerCase, denials *stubDenials) *notifyReader {
+	denials.err = tc.denials.err
+
+	return &notifyReader{
+		principals: tc.principals, namespaces: tc.namespaces, authz: tc.authz, denials: denials,
+	}
+}
+
+// wantEntriesOf returns the number of denial entries of a case. A writer
+// error stops the entry before it is written.
+func wantEntriesOf(tc *readerCase) int {
+	if tc.want || tc.denials.err != nil {
+		return 0
+	}
+
+	return 1
+}
+
+// TestNewNotifyReaderRefusesNil is the removal test of the required ports of
+// the constructor: each nil argument gives an error. Remove the nil check of
+// the denial writer, and this test fails: "newNotifyReader(..., nil) = <a
+// reader> (<nil>), want nil and an error". A reader that records nothing
+// would let a refusal pass unseen.
+func TestNewNotifyReaderRefusesNil(t *testing.T) {
 	t.Parallel()
 
-	if r, err := newNotifyReader(nil, stubAuthz{allow: nil, err: nil}); err == nil || r != nil {
-		t.Fatalf("newNotifyReader(nil, authz) = %v (%v), want nil and an error", r, err)
+	svc := &principal.Service{}
+	namespaces := stubNamespaces{ns: liveShop(), err: nil}
+	authz := stubAuthz{allow: nil, err: nil}
+	var denials stubDenials
+
+	tests := []struct {
+		name  string
+		build func() (*notifyReader, error)
+	}{
+		{
+			"a nil principal service",
+			func() (*notifyReader, error) { return newNotifyReader(nil, namespaces, authz, &denials) },
+		},
+		{
+			"a nil namespace getter",
+			func() (*notifyReader, error) { return newNotifyReader(svc, nil, authz, &denials) },
+		},
+		{
+			"a nil authorizer",
+			func() (*notifyReader, error) { return newNotifyReader(svc, namespaces, nil, &denials) },
+		},
+		{
+			"a nil denial writer",
+			func() (*notifyReader, error) { return newNotifyReader(svc, namespaces, authz, nil) },
+		},
 	}
 
-	if r, err := newNotifyReader(&principal.Service{}, nil); err == nil || r != nil {
-		t.Fatalf("newNotifyReader(principals, nil) = %v (%v), want nil and an error", r, err)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			r, err := tc.build()
+			if err == nil || r != nil {
+				t.Fatalf("newNotifyReader = %v (%v), want nil and an error", r, err)
+			}
+		})
 	}
 
-	if r, err := newNotifyReader(&principal.Service{}, stubAuthz{allow: nil, err: nil}); err != nil || r == nil {
-		t.Fatalf("newNotifyReader(principals, authz) = %v (%v), want a reader", r, err)
+	r, err := newNotifyReader(svc, namespaces, authz, &denials)
+	if err != nil || r == nil {
+		t.Fatalf("newNotifyReader with four ports = %v (%v), want a reader", r, err)
 	}
 }
 
@@ -220,42 +372,27 @@ func TestCanReadHostile(t *testing.T) {
 	}
 }
 
-// canReadID returns the principal ID that a case passes to CanRead.
-func canReadID(tc *readerCase) string {
-	if tc.id == "" {
-		return "prn-alice"
-	}
-
-	return tc.id
-}
-
 // runHostileCase runs one row of the hostile table.
 func runHostileCase(t *testing.T, tc *readerCase) {
 	t.Helper()
 
-	var entries []audit.Entry
-
-	r := &notifyReader{principals: tc.principals, authz: tc.authz, denial: denialCapture(&entries)}
+	var denials stubDenials
+	r := newCaseReader(tc, &denials)
 
 	got, err := r.CanRead(t.Context(), canReadID(tc), tc.n)
 	if got != tc.want || !errors.Is(err, tc.wantErr) {
 		t.Fatalf("CanRead = %t (%v), want %t (%v)", got, err, tc.want, tc.wantErr)
 	}
 
-	wantDenials := 1
-	if tc.want {
-		wantDenials = 0
+	if len(denials.entries) != wantEntriesOf(tc) {
+		t.Fatalf("denial entries = %d, want %d", len(denials.entries), wantEntriesOf(tc))
 	}
 
-	if len(entries) != wantDenials {
-		t.Fatalf("denial entries = %d, want %d", len(entries), wantDenials)
-	}
-
-	if tc.want {
+	if tc.want || tc.denials.err != nil {
 		return
 	}
 
-	e := entries[0]
+	e := denials.entries[0]
 	if e.Subject != tc.wantActor || e.Reason != tc.wantReason ||
 		e.Kind != audit.KindSecurity || e.Outcome != audit.OutcomeDenied {
 		t.Fatalf("denial entry = %+v, want actor %q and reason %q", e, tc.wantActor, tc.wantReason)
@@ -263,83 +400,86 @@ func runHostileCase(t *testing.T, tc *readerCase) {
 }
 
 // TestCanReadDenialEntry is the denial-entry test of the reader: each row of
-// the hostile table writes exactly one audit entry, with the actor and the
-// reason. Remove the deny call of a row and this test fails on that row.
+// the hostile table that refuses writes one audit entry, with the actor and
+// the reason. Remove a deny call and this test fails on that row.
 func TestCanReadDenialEntry(t *testing.T) {
 	t.Parallel()
 
 	cases := readerCases()
 	for i := range cases {
-		if cases[i].want {
+		if cases[i].want || cases[i].denials.err != nil {
 			continue
 		}
 
 		t.Run(cases[i].name, func(t *testing.T) {
 			t.Parallel()
-			runDenialCase(t, &cases[i])
+
+			var denials stubDenials
+			r := newCaseReader(&cases[i], &denials)
+
+			if _, err := r.CanRead(t.Context(), canReadID(&cases[i]), cases[i].n); !errors.Is(err, cases[i].wantErr) {
+				t.Fatalf("CanRead = %v, want %v", err, cases[i].wantErr)
+			}
+
+			if len(denials.entries) != 1 {
+				t.Fatalf("denial entries = %d, want 1", len(denials.entries))
+			}
+
+			e := denials.entries[0]
+			if e.Subject != cases[i].wantActor || e.Reason != cases[i].wantReason ||
+				e.Action == "" || e.Object == "" {
+				t.Fatalf("denial entry = %+v, want the actor, the reason, the action and the object", e)
+			}
 		})
 	}
 }
 
-// runDenialCase runs one refusal of the hostile table and checks its one
-// denial entry.
-func runDenialCase(t *testing.T, tc *readerCase) {
-	t.Helper()
-
-	var entries []audit.Entry
-
-	r := &notifyReader{principals: tc.principals, authz: tc.authz, denial: denialCapture(&entries)}
-
-	if _, err := r.CanRead(t.Context(), canReadID(tc), tc.n); err != nil && tc.wantErr == nil {
-		t.Fatalf("CanRead = %v, want no error", err)
-	}
-
-	if len(entries) != 1 {
-		t.Fatalf("denial entries = %d, want 1", len(entries))
-	}
-
-	if entries[0].Subject != tc.wantActor || entries[0].Reason != tc.wantReason ||
-		entries[0].Action == "" || entries[0].Object == "" {
-		t.Fatalf("denial entry = %+v, want the actor, the reason, the action and the object", entries[0])
-	}
-}
-
-// TestCanReadUsesTheScopeID is the removal test of the reader: a principal of
-// the namespace made again with the name of the old ID cannot read the
-// notification of the old ID, whose namespace is gone. The reader must use
-// the display name of the scope, which is empty for the old row, and never
-// the ID as a fallback. Change the reader to build the object with
-// `n.Scope.String()` and this test fails: "CanRead = true (nil), want false
-// (nil)".
+// TestCanReadUsesTheScopeID is the removal test of the guard that compares
+// the ID of a notification scope with the ID of the live namespace. A
+// principal of the namespace made again with the name of the old ID cannot
+// read a notification with the old ID and the live name. Remove the ID
+// comparison in liveNamespace, and this test fails: "CanRead = true (nil),
+// want false (nil)".
 func TestCanReadUsesTheScopeID(t *testing.T) {
 	t.Parallel()
 
-	oldID := namespace.ID("ns-shop-1")
+	old := notify.NewNamespaceScope("ns-shop-1", "shop")
+	ns := liveShop()
+	n := readerNotification(old, "notifications:shop")
 
-	// The namespace made again is named after the old ID. Its service
-	// principal holds the read action on an object of that name, so a reader
-	// that falls back to the ID string allows the old notification.
-	svc := testPrincipal()
-	svc.ID, svc.Subject, svc.DisplayName, svc.Kind, svc.Namespace =
-		"prn-svc", "system:namespace-service:"+oldID.String(), "service", principal.KindService,
-		namespace.Name(oldID.String())
-	authz := stubAuthz{
-		allow: map[string]bool{svc.Subject + "|namespace:read|" + oldID.String(): true},
-		err:   nil,
+	alice := testPrincipal()
+	alice.ID, alice.Subject, alice.DisplayName, alice.Kind, alice.Namespace =
+		"prn-alice", "alice", "Alice", principal.KindPerson, "shop"
+
+	tc := readerCase{
+		name:       "a scope ID of an old namespace",
+		id:         "",
+		principals: stubPrincipals{p: alice, err: nil},
+		namespaces: stubNamespaces{ns: ns, err: nil},
+		authz: stubAuthz{
+			allow: map[string]bool{
+				"alice|namespace:read|shop":                 true,
+				"alice|namespace:manage-notifications|shop": true,
+			},
+			err: nil,
+		},
+		denials:    stubDenials{entries: nil, err: nil},
+		n:          n,
+		want:       false,
+		wantErr:    nil,
+		wantActor:  "alice",
+		wantReason: reasonScopeIDMismatch,
 	}
 
-	n := readerNotification(notify.StoredScope(oldID.String(), ""), "shop")
+	var denials stubDenials
+	r := newCaseReader(&tc, &denials)
 
-	var entries []audit.Entry
-
-	r := &notifyReader{principals: stubPrincipals{p: svc, err: nil}, authz: authz, denial: denialCapture(&entries)}
-
-	got, err := r.CanRead(t.Context(), svc.ID, n)
+	got, err := r.CanRead(t.Context(), alice.ID, n)
 	if err != nil || got {
 		t.Fatalf("CanRead = %t (%v), want false (nil)", got, err)
 	}
 
-	if len(entries) != 1 || entries[0].Reason != reasonScopeNameGone {
-		t.Fatalf("denial entries = %+v, want one entry with the reason %q", entries, reasonScopeNameGone)
+	if len(denials.entries) != 1 || denials.entries[0].Reason != reasonScopeIDMismatch {
+		t.Fatalf("denial entries = %+v, want one entry with the reason %q", denials.entries, reasonScopeIDMismatch)
 	}
 }

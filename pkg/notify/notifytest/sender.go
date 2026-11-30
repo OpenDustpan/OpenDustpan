@@ -66,7 +66,9 @@ func RunSender(t *testing.T, newHarness SenderFactory) {
 
 	cases := []struct {
 		name string
-		run  func(t *testing.T, h *SenderHarness)
+		// run takes the pointer: SenderHarness carries a Message and is over
+		// the hugeParam size threshold, so a copy of the value is too heavy.
+		run func(t *testing.T, h *SenderHarness)
 	}{
 		{"the kind is the kind of the message", testSenderKind},
 		{"a receiver that accepts gets one attempt and no error", testSenderAccepts},

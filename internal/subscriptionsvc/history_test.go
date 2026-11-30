@@ -402,6 +402,45 @@ func TestHistoryOfUnknownSubscription(t *testing.T) {
 	}
 }
 
+// noIDNamespaces answers a namespace whose row carries no ID: a corrupt row
+// that a restore of another version could write.
+type noIDNamespaces struct{}
+
+func (noIDNamespaces) Get(context.Context, namespace.Name) (namespace.Namespace, error) {
+	ns := emptyNamespace()
+	ns.ID = ""
+
+	return ns, nil
+}
+
+func (noIDNamespaces) WritableHere(context.Context, namespace.Name) (namespace.Namespace, error) {
+	ns := emptyNamespace()
+	ns.ID = ""
+
+	return ns, nil
+}
+
+// TestListRefusesAnEmptyNamespaceID proves that a namespace whose row
+// carries no ID refuses before any port call: the service fails closed, and
+// no store query sees a scope without an ID.
+func TestListRefusesAnEmptyNamespaceID(t *testing.T) {
+	t.Parallel()
+
+	svc, err := subscriptionsvc.NewService(subscriptionsvc.Config{
+		Subscriptions: fakeSubs{nil},
+		Deliveries:    fakeDeliveries{Deliveries: nil, rows: nil, countErr: nil},
+		Namespaces:    noIDNamespaces{}, Now: at,
+	})
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+
+	_, listErr := svc.List(t.Context(), "acme")
+	if !errors.Is(listErr, notify.ErrInvalid) {
+		t.Fatalf("List of a namespace without an ID = %v, want notify.ErrInvalid", listErr)
+	}
+}
+
 func TestNewServiceNeedsItsPorts(t *testing.T) {
 	t.Parallel()
 

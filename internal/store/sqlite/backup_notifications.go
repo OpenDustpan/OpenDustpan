@@ -26,7 +26,7 @@ SELECT DISTINCT t.scope FROM (
     SELECT scope FROM notification_sink_secrets
     UNION SELECT scope FROM notification_sink_refs
 ) AS t
-WHERE t.scope <> '@server' AND NOT EXISTS (SELECT 1 FROM namespaces AS n WHERE n.name = t.scope)
+WHERE t.scope <> '@server' AND NOT EXISTS (SELECT 1 FROM namespaces AS n WHERE n.id = t.scope)
 LIMIT 1`
 
 // stagedSequenceQuery finds a notification of a staged backup above the last
@@ -50,8 +50,7 @@ LIMIT 1`
 const (
 	stagedItemSinkQuery = `SELECT s.ref FROM notification_sink_secrets AS s
 LEFT JOIN notification_sinks AS k ON k.id = s.sink_id
-LEFT JOIN namespaces AS n ON n.id = k.scope
-WHERE k.id IS NULL OR (k.scope <> s.scope AND COALESCE(n.name, '') <> s.scope)
+WHERE k.id IS NULL OR k.scope <> s.scope
 LIMIT 1`
 	stagedSubscriptionSinkQuery = `SELECT s.id FROM notification_subscriptions AS s
 LEFT JOIN notification_sinks AS k ON k.id = s.sink_id

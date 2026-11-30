@@ -129,7 +129,7 @@ func CheckStaged(sinks []Row, secrets []Secret, held map[string]bool) error {
 
 	for _, sec := range secrets {
 		owner, ok := byID[sec.SinkID]
-		if !ok || owner.ScopeName != sec.Namespace {
+		if !ok || owner.Scope != sec.Namespace {
 			return fmt.Errorf("%w: secret %q names no sink of its namespace", ErrCorrupt, sec.Ref)
 		}
 

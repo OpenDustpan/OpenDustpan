@@ -179,9 +179,9 @@ func legacyHostSinks() []sinkTampering {
 		{
 			"webhook host with an underscore",
 			`UPDATE notification_sinks SET kind = 'webhook', platform = '', target = 'hk_1.example.com';
-				INSERT INTO notification_sink_refs (scope, ref) VALUES ('acme', 'itm-bbbbbbbb');
+				INSERT INTO notification_sink_refs (scope, ref) SELECT scope, 'itm-bbbbbbbb' FROM notification_sinks;
 				INSERT INTO notification_sink_secrets (scope, ref, sink_id, position, ciphertext)
-					SELECT 'acme', 'itm-bbbbbbbb', id, 1, x'00' FROM notification_sinks`,
+					SELECT scope, 'itm-bbbbbbbb', id, 1, x'00' FROM notification_sinks`,
 			true,
 		},
 	}

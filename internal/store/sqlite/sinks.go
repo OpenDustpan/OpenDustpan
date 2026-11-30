@@ -96,7 +96,7 @@ func insertSinkRow(ctx context.Context, q *db.Queries, s notify.Sink) error {
 func putSinkSecrets(ctx context.Context, q *db.Queries, s notify.Sink, secrets []notify.SealedSecret) error {
 	rows, err := q.ListNotificationSinkSecrets(
 		ctx,
-		db.ListNotificationSinkSecretsParams{Namespace: s.Scope.Name().String(), SinkID: s.ID},
+		db.ListNotificationSinkSecretsParams{Namespace: s.Scope.ID().String(), SinkID: s.ID},
 	)
 	if err != nil {
 		return fmt.Errorf("select sink secrets: %w", err)
@@ -128,7 +128,7 @@ func putSinkSecrets(ctx context.Context, q *db.Queries, s notify.Sink, secrets [
 // records each new ref as held. A ref names one value for good, so a ref that
 // the namespace held before is notify.ErrInvalid.
 func applySecretChange(ctx context.Context, q *db.Queries, s notify.Sink, change sinkstore.Change) error {
-	scope := s.Scope.Name().String()
+	scope := s.Scope.ID().String()
 
 	for _, ref := range change.Drop {
 		err := q.DeleteNotificationSinkSecret(ctx, db.DeleteNotificationSinkSecretParams{
@@ -189,7 +189,7 @@ type secretPlace struct {
 // writeSinkSecret stores the new item of the place, or moves the stored item
 // to the position of the place.
 func writeSinkSecret(ctx context.Context, q *db.Queries, p secretPlace) error {
-	scope := p.sink.Scope.Name().String()
+	scope := p.sink.Scope.ID().String()
 
 	if p.fresh == nil {
 		err := q.MoveNotificationSinkSecret(ctx, db.MoveNotificationSinkSecretParams{
@@ -231,7 +231,7 @@ func (k NotificationStore) SinkSecrets(
 	}
 
 	rows, err := k.s.queries.ListNotificationSinkSecrets(ctx, db.ListNotificationSinkSecretsParams{
-		Namespace: scope.Name().String(), SinkID: id,
+		Namespace: scope.ID().String(), SinkID: id,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("select sink secrets: %w", err)
@@ -255,7 +255,7 @@ func (k NotificationStore) Sinks(ctx context.Context, scope notify.Scope) ([]not
 		return nil, fmt.Errorf("select sinks: %w", err)
 	}
 
-	refRows, err := k.s.queries.ListNotificationSinkRefs(ctx, scope.Name().String())
+	refRows, err := k.s.queries.ListNotificationSinkRefs(ctx, scope.ID().String())
 	if err != nil {
 		return nil, fmt.Errorf("select sink refs: %w", err)
 	}

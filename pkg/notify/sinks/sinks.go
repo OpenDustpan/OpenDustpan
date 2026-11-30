@@ -663,7 +663,15 @@ func (s *Service) namespaceScope(ctx context.Context, ns namespace.Name) (notify
 		return notify.Scope{}, fmt.Errorf("read namespace %s: %w", ns, err)
 	}
 
-	return notify.NewNamespaceScope(n.ID, n.Name), nil
+	scope := notify.NewNamespaceScope(n.ID, n.Name)
+	// Defense in depth: the namespace store and the sink store refuse an
+	// empty or corrupt ID too. This check stays so that no row of a bad
+	// namespace reaches a port.
+	if err := scope.Validate(); err != nil {
+		return notify.Scope{}, fmt.Errorf("namespace %s: %w", ns, err)
+	}
+
+	return scope, nil
 }
 
 // fence returns the fence of ns. It returns namespace.ErrNotHome when the

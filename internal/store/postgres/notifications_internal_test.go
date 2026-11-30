@@ -437,6 +437,100 @@ func TestNotificationFenceDenialEntry(t *testing.T) {
 	checkPGDenialEntry(t, s, old.Name, e)
 }
 
+// TestNotificationFenceDenialEntryOfAnotherName is the denial-entry test of a
+// fence that names another live namespace: the write of a row of acme with the
+// fence of the namespace other is refused and writes one denial entry, in the
+// scope that the fence names. Remove the fenceIDMismatchError wrap of the
+// name check in checkFenceID and this test fails: "denial entries = 0, want 1".
+func TestNotificationFenceDenialEntryOfAnotherName(t *testing.T) {
+	t.Parallel()
+
+	s, openErr := Open(t.Context(), pgtest.MigratedURL(t, testPostgresURL(t)))
+	if openErr != nil {
+		t.Fatalf("open store: %v", openErr)
+	}
+
+	t.Cleanup(s.Close)
+
+	acme := pgDenialNamespace(namespace.NewID(), "acme")
+	if err := s.CreateNamespace(t.Context(), acme); err != nil {
+		t.Fatalf("create acme: %v", err)
+	}
+
+	other := pgDenialNamespace(namespace.NewID(), "other")
+	if err := s.CreateNamespace(t.Context(), other); err != nil {
+		t.Fatalf("create other: %v", err)
+	}
+
+	e := pgDenialEntry(acme.Name)
+	sink := pgDenialSink(acme)
+
+	if err := s.Notifications().PutSink(t.Context(), sink, nil, acme.Fence(), e); err != nil {
+		t.Fatalf("PutSink: %v", err)
+	}
+
+	err := s.Notifications().DeleteSink(t.Context(), sink.ID, other.Fence(), e)
+	if !errors.Is(err, notify.ErrNotFound) {
+		t.Fatalf("DeleteSink = %v, want not found", err)
+	}
+
+	checkPGDenialEntry(t, s, other.Name, e)
+}
+
+// TestSinkRefFenceDenialEntry is the denial-entry test of the ref and secret
+// writes of a sink: a put that names the old namespace ID with the fence of
+// the namespace made again under the same name is refused before any ref or
+// secret row is written, and writes one denial entry that names alice and the
+// fence mismatch reason. Remove the ID
+// comparison in checkFenceID, or the recordFenceDenial call in inScopedTx,
+// and this test fails: "PutSink = <nil>, want ErrInvalid" or "denial entries
+// = 0, want 1".
+func TestSinkRefFenceDenialEntry(t *testing.T) {
+	t.Parallel()
+
+	s, openErr := Open(t.Context(), pgtest.MigratedURL(t, testPostgresURL(t)))
+	if openErr != nil {
+		t.Fatalf("open store: %v", openErr)
+	}
+
+	t.Cleanup(s.Close)
+
+	old := pgDenialNamespace(namespace.NewID(), "acme")
+	if err := s.CreateNamespace(t.Context(), old); err != nil {
+		t.Fatalf("create the old namespace: %v", err)
+	}
+
+	e := pgDenialEntry(old.Name)
+	sink := pgDenialSink(old)
+	sink.Kind = notify.SinkChat
+	sink.Platform = "slack"
+	sink.Target = "hooks.slack.com"
+	sink.SecretRefs = []string{"itm-snk-1-url"}
+	secrets := []notify.SealedSecret{
+		notify.StoredSecret(old.Name, sink.ID, sink.SecretRefs[0], []byte("a sealed URL")),
+	}
+
+	if err := s.Notifications().PutSink(t.Context(), sink, secrets, old.Fence(), e); err != nil {
+		t.Fatalf("PutSink: %v", err)
+	}
+
+	if err := s.PurgeNamespace(t.Context(), old.Name); err != nil {
+		t.Fatalf("delete the old namespace: %v", err)
+	}
+
+	remade := pgDenialNamespace(namespace.NewID(), old.Name)
+	if err := s.CreateNamespace(t.Context(), remade); err != nil {
+		t.Fatalf("create the namespace again: %v", err)
+	}
+
+	err := s.Notifications().PutSink(t.Context(), sink, secrets, remade.Fence(), e)
+	if !errors.Is(err, notify.ErrInvalid) {
+		t.Fatalf("PutSink = %v, want ErrInvalid", err)
+	}
+
+	checkPGDenialEntry(t, s, old.Name, e)
+}
+
 // TestNotificationFenceDenialEntryOfAServerWrite is the denial-entry test of
 // a write with no audit entry of its own: an append to the outbox of the old
 // namespace with the fence of the namespace made again under the same name is

@@ -431,6 +431,55 @@ func TestNotificationFenceDenialEntry(t *testing.T) {
 	checkDenialEntry(t, s, old.Name, e)
 }
 
+// TestSinkRefFenceDenialEntry is the denial-entry test of the ref and secret
+// writes of a sink: a put that names the old namespace ID with the fence of
+// the namespace made again under the same name is refused before any ref or
+// secret row is written, and writes one denial entry that names alice and the
+// fence mismatch reason. Remove the ID
+// comparison in checkFenceID, or the recordFenceDenial call in inScopedTx,
+// and this test fails: "PutSink = <nil>, want ErrInvalid" or "denial entries
+// = 0, want 1".
+func TestSinkRefFenceDenialEntry(t *testing.T) {
+	t.Parallel()
+
+	s := openInternalTemplated(t)
+	old := denialNamespace(namespace.NewID(), "acme")
+
+	if err := s.CreateNamespace(t.Context(), old); err != nil {
+		t.Fatalf("create the old namespace: %v", err)
+	}
+
+	e := denialEntry(old.Name)
+	sink := denialSink(old)
+	sink.Kind = notify.SinkChat
+	sink.Platform = "slack"
+	sink.Target = "hooks.slack.com"
+	sink.SecretRefs = []string{"itm-snk-1-url"}
+	secrets := []notify.SealedSecret{
+		notify.StoredSecret(old.Name, sink.ID, sink.SecretRefs[0], []byte("a sealed URL")),
+	}
+
+	if err := s.Notifications().PutSink(t.Context(), sink, secrets, old.Fence(), e); err != nil {
+		t.Fatalf("PutSink: %v", err)
+	}
+
+	if err := s.PurgeNamespace(t.Context(), old.Name); err != nil {
+		t.Fatalf("delete the old namespace: %v", err)
+	}
+
+	remade := denialNamespace(namespace.NewID(), old.Name)
+	if err := s.CreateNamespace(t.Context(), remade); err != nil {
+		t.Fatalf("create the namespace again: %v", err)
+	}
+
+	err := s.Notifications().PutSink(t.Context(), sink, secrets, remade.Fence(), e)
+	if !errors.Is(err, notify.ErrInvalid) {
+		t.Fatalf("PutSink = %v, want ErrInvalid", err)
+	}
+
+	checkDenialEntry(t, s, old.Name, e)
+}
+
 // TestNotificationFenceDenialEntryOfAServerWrite is the denial-entry test of
 // a write with no audit entry of its own: an append to the outbox of the old
 // namespace with the fence of the namespace made again under the same name is
