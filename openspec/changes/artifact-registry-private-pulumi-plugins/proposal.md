@@ -6,21 +6,21 @@ Roadmap: `docs/roadmap.md:379` (Serve private Pulumi plugins for download.).
 
 ## Why
 
-**Persona: developer.** A Developer runs the Pulumi CLI against the server and needs a private resource plugin from the team registry, with a clear refusal when the archive is bad.
+**Persona: developer.** A Developer publishes a private Pulumi resource plugin to the team registry and downloads it from the plugin download URL with a personal access token, with a clear refusal when the archive is bad.
 
 The user path this change must make work:
 
 1. **API.** Publish the private plugin archive set through the registry publish API with a personal access token.
-2. **CLI.** Run the Pulumi CLI plugin install command against the server; the CLI fetches the plugin from the plugin download URL.
+2. **Download.** Request the plugin download URL with the personal access token; the server streams the archive. The Pulumi CLI install command is not part of this change: the CLI sends no token to a custom server, so a private route has no credential for it (follow-up RFC).
 3. **Docs page.** Read the publish and install page when a download is refused.
-4. **E2e.** Run the e2e install of a private Pulumi plugin over TLS with the real binary.
+4. **E2e.** Run the e2e publish and download of a private Pulumi plugin over TLS with a personal access token.
 
 Errors the person may hit, and the one command that helps:
 
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
-| Plugin archive in the blob store fails its checksum at download. | 403 that says "stored archive fails its checksum", names the plugin and version and names the publish API call that fixes it; no archive bytes are sent, and an audit entry records the refusal. | `pulumi plugin install resource <name> <version> --server <host>` |
-| Unknown plugin name, version, OS, or arch is requested. | 404 that names the plugin, version, OS, and arch and names the registry read API call that lists published versions. | `pulumi plugin install resource <name> <version> --server <host>` |
+| Plugin archive in the blob store fails its checksum at download. | 403 that says "stored archive fails its checksum", names the plugin and version and names the publish API call that fixes it; no archive bytes are sent, and an audit entry records the refusal. | `curl --fail --header "Authorization: token $OPENDUSTPAN_TOKEN" --output <file> <plugin-download-url>` |
+| Unknown plugin name, version, OS, or arch is requested. | 404 that names the plugin, version, OS, and arch and names the registry read API call that lists published versions. | `curl --fail --header "Authorization: token $OPENDUSTPAN_TOKEN" --output <file> <plugin-download-url>` |
 | Download request has no valid token or no read access. | 401 for a missing or invalid token and 404 for a token without read access or for another namespace, to avoid leaking existence; check the token and grants. | `opendustpan status` |
 
 Evidence for the claims above:
@@ -47,6 +47,7 @@ Out of scope:
 - Curated upstreams of public artifacts
 - OCI endpoint
 - New opendustpan registry CLI commands
+- Install of a private plugin with the Pulumi CLI `plugin install` command (the CLI sends HTTP basic credentials only from the URL user info, never a token; a follow-up change after RFC 137)
 
 Depends on:
 
@@ -57,8 +58,8 @@ Depends on:
 
 Where the path still costs the person time or surprises them:
 
-- The Pulumi CLI error for a refused plugin must name the plugin, version, and the publish API call that fixes it.
-- The docs page must show the exact server setting and install command so the first install works without guesswork.
+- The error for a refused plugin download must name the plugin, version, and the publish API call that fixes it.
+- The docs page must show the exact publish and download requests so the first download works without guesswork, and must say that the Pulumi CLI install command does not work with a private route yet.
 
 ## What main already does
 
@@ -112,12 +113,12 @@ none
 
 Questions considered and answered:
 
-- How does the Pulumi CLI fetch a private plugin? Through the plugin download URL named in ADR 257 decision 1; no OCI endpoint per ADR 257 decision 2.
+- How is a private plugin fetched? Through the plugin download URL named in ADR 257 decision 1, with an access token; no OCI endpoint per ADR 257 decision 2. The CLI install command waits for an RFC.
 - Does download re-check the signature? No. Publish checks the signature and the checksums (ADR 269 decision 2), and the server stores no verdict. At download, the server checks the blob SHA-256 against the stored archive SHA-256 before it sends any byte.
 - Is a Pulumi plugin a provider release or a release of its own kind? Decision (project lead, 2026-11-30): its own kind, `plugin`. Reason: each tool keeps its own model (ADR 12, ADR 13). An OpenTofu provider release and a Pulumi plugin release do not share an archive format, so the address check, the publish check and the read paths refuse the wrong format for each kind with an allowlist.
 - Does the server store a verdict for a plugin release? Decision (project lead, 2026-11-30): no. Publish refuses a bad signature or a bad checksum, so no bad release is stored. A stored archive that later fails its checksum is refused at download with 403.
 - Can one namespace download the plugin of another namespace? No; ADR 269 decision 6 forbids cross-namespace reads.
 - Does this part handle yanked or revoked states? No; they ship in the last registry part.
-- Is the URL template an open question that blocks the build? No. The route is new and owned by this change, so the change defines its template and the real CLI e2e proves it.
+- Is the URL template an open question that blocks the build? No. The route is new and owned by this change, so the change defines its template and the e2e proves it with an HTTP request.
 
 Drafted by the spec factory of the spec compiler from the roadmap, the issues and the ADRs. Every quote, path and ADR citation was checked by code.
