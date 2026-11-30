@@ -3,6 +3,7 @@ package webhook_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -109,8 +110,9 @@ func TestEncode(t *testing.T) {
 	full := notification()
 
 	empty := notify.Notification{
-		ID: "ntf-2", Type: notify.SubscriptionSuspended, Scope: "@server", Object: "", ObjectID: "", Subject: "",
-		Agent: "", Severity: notify.SeverityCritical, Summary: "Suspended.", Links: nil, Attributes: nil,
+		ID: "ntf-2", Type: notify.SubscriptionSuspended, Scope: notify.ServerScope(), Object: "", ObjectID: "",
+		Subject: "",
+		Agent:   "", Severity: notify.SeverityCritical, Summary: "Suspended.", Links: nil, Attributes: nil,
 		Recipients: nil, DedupeKey: "ntf-2", At: time.UnixMilli(1_700_000_000_001).UTC(), Sequence: 0,
 	}
 
@@ -172,6 +174,33 @@ func TestEncode(t *testing.T) {
 				t.Fatalf("Encode =\n%s\nwant\n%s", got, tt.want)
 			}
 		})
+	}
+}
+
+// TestWebhookUsesTheNamespaceName is the removal test of the display name of
+// the webhook body: the scope field holds the name, not the stable ID. Change
+// `Scope: n.Scope.String()` in Encode to `n.Scope.ID().String()` and this
+// test fails: "scope = \"ns-shop\", want \"shop\"".
+func TestWebhookUsesTheNamespaceName(t *testing.T) {
+	t.Parallel()
+
+	n := notification()
+	n.Scope = notify.NewNamespaceScope("ns-shop", "shop")
+
+	b, err := webhook.Encode(n)
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+
+	var got struct {
+		Scope string `json:"scope"`
+	}
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatalf("decode Encode output: %v", err)
+	}
+
+	if got.Scope != "shop" {
+		t.Fatalf("scope = %q, want %q", got.Scope, "shop")
 	}
 }
 

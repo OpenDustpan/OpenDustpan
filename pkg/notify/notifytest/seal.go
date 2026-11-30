@@ -161,7 +161,7 @@ func testSinkSecretsSealed(t *testing.T, h Harness) {
 		t.Fatalf("PutSink: %v", err)
 	}
 
-	got, err := h.Subscriptions.SinkSecrets(t.Context(), shop, "snk-1")
+	got, err := h.Subscriptions.SinkSecrets(t.Context(), scopeFor(shop), "snk-1")
 	if err != nil || len(got) != len(put) {
 		t.Fatalf("SinkSecrets = %d items (%v), want %d", len(got), err, len(put))
 	}
@@ -206,7 +206,8 @@ func refuseForeignSeals(t *testing.T, h Harness, fence namespace.Fence) {
 		}
 	}
 
-	if _, err := h.Subscriptions.SinkSecrets(t.Context(), shop, "snk-2"); !errors.Is(err, notify.ErrNotFound) {
+	_, err := h.Subscriptions.SinkSecrets(t.Context(), scopeFor(shop), "snk-2")
+	if !errors.Is(err, notify.ErrNotFound) {
 		t.Fatalf("SinkSecrets after the refused puts: err = %v, want ErrNotFound", err)
 	}
 }
@@ -225,7 +226,7 @@ func checkMoved(t *testing.T, got []notify.SealedSecret) {
 		to := &targets[i]
 		moved := make([]notify.SealedSecret, 0, len(got))
 		for _, g := range got {
-			moved = append(moved, notify.StoredSecret(to.Scope, to.ID, g.Ref(), g.Ciphertext()))
+			moved = append(moved, notify.StoredSecret(to.Scope.Name(), to.ID, g.Ref(), g.Ciphertext()))
 		}
 
 		if v, err := suiteSealer().Open(t.Context(), *to, moved); !errors.Is(err, secretpkg.ErrDecrypt) {

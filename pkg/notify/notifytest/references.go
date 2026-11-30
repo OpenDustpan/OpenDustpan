@@ -91,7 +91,7 @@ func testSubscriptionNewVersion(t *testing.T, h Harness) {
 		t.Fatalf("PutSubscription of a new subscription at version 3: err = %v, want ErrConflict", err)
 	}
 
-	if subs, err := h.Subscriptions.Subscriptions(t.Context(), shop); err != nil || len(subs) != 0 {
+	if subs, err := h.Subscriptions.Subscriptions(t.Context(), scopeFor(shop)); err != nil || len(subs) != 0 {
 		t.Fatalf("Subscriptions = %v (%v), want none", subs, err)
 	}
 }
