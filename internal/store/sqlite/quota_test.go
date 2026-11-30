@@ -2,6 +2,7 @@ package sqlite_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"testing"
@@ -16,8 +17,9 @@ import (
 // quotaDomain is quotatest.Domain over a Store: it makes the namespaces and
 // the fences that the counter needs, and that other ports own.
 type quotaDomain struct {
-	t *testing.T
-	s *sqlite.Store
+	t    *testing.T
+	s    *sqlite.Store
+	path string
 }
 
 // CreateNamespace implements quotatest.Domain.
@@ -55,6 +57,35 @@ func (d quotaDomain) BumpFence(ctx context.Context, fence namespace.Fence) (name
 	return ns.Fence(), nil
 }
 
+// CountRequestRows implements quotatest.Domain. It reads the stored rows with
+// a handle of its own after the counter committed.
+func (d quotaDomain) CountRequestRows(ctx context.Context, k quota.Key) (int, error) {
+	conn, err := openRawDB(d.path)
+	if err != nil {
+		return 0, fmt.Errorf("open raw database: %w", err)
+	}
+
+	var count int
+
+	scanErr := conn.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM quota_requests AS q
+		JOIN namespaces AS n ON n.id = q.namespace_id
+		WHERE n.name = ? AND q.blueprint = ? AND q.kind = ? AND q.scope = ?`,
+		k.Namespace.String(), k.Blueprint, string(k.Kind), k.Scope,
+	).Scan(&count)
+	closeErr := conn.Close()
+
+	if scanErr != nil {
+		return 0, errors.Join(fmt.Errorf("count request rows of key %s: %w", k, scanErr), closeErr)
+	}
+
+	if closeErr != nil {
+		return 0, fmt.Errorf("close raw database: %w", closeErr)
+	}
+
+	return count, nil
+}
+
 // newQuotaHarness returns one fresh store for one case of the suite.
 func newQuotaHarness(t *testing.T) quotatest.Harness {
 	t.Helper()
@@ -65,7 +96,7 @@ func newQuotaHarness(t *testing.T) quotatest.Harness {
 
 	s := openPath(t, path)
 
-	return quotatest.Harness{Counter: s.QuotaCounter(), Domain: quotaDomain{t: t, s: s}}
+	return quotatest.Harness{Counter: s.QuotaCounter(), Domain: quotaDomain{t: t, s: s, path: path}}
 }
 
 func TestQuotaCounterConformance(t *testing.T) {
@@ -83,7 +114,7 @@ func quotaTime() time.Time {
 func quotaFence(t *testing.T, s *sqlite.Store, name namespace.Name) namespace.Fence {
 	t.Helper()
 
-	fence, err := (quotaDomain{t: t, s: s}).CreateNamespace(t.Context(), name)
+	fence, err := (quotaDomain{t: t, s: s, path: ""}).CreateNamespace(t.Context(), name)
 	if err != nil {
 		t.Fatalf("create namespace %s: %v", name, err)
 	}

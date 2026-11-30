@@ -4457,6 +4457,34 @@ func (q *Queries) DeleteProxyRuleSet(ctx context.Context, arg DeleteProxyRuleSet
 	return result.RowsAffected()
 }
 
+const deleteQuotaRequestsBefore = `-- name: DeleteQuotaRequestsBefore :exec
+DELETE FROM quota_requests
+WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = ?1)
+  AND blueprint = ?2 AND kind = ?3 AND scope = ?4
+  AND at_ms <= ?5
+`
+
+type DeleteQuotaRequestsBeforeParams struct {
+	Namespace string
+	Blueprint string
+	Kind      string
+	Scope     string
+	BeforeMs  int64
+}
+
+// Deletes the requests of the key at or before before_ms, which a later
+// record does not count.
+func (q *Queries) DeleteQuotaRequestsBefore(ctx context.Context, arg DeleteQuotaRequestsBeforeParams) error {
+	_, err := q.db.ExecContext(ctx, deleteQuotaRequestsBefore,
+		arg.Namespace,
+		arg.Blueprint,
+		arg.Kind,
+		arg.Scope,
+		arg.BeforeMs,
+	)
+	return err
+}
+
 const deleteRegistryKey = `-- name: DeleteRegistryKey :execrows
 DELETE FROM registry_keys
 WHERE registry_keys.fingerprint = ?1

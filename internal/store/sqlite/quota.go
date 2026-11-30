@@ -241,6 +241,19 @@ func (t *quotaTx) Record(ctx context.Context, at time.Time, checks []quota.Check
 		return err
 	}
 
+	for _, c := range checks {
+		err := t.q.DeleteQuotaRequestsBefore(ctx, db.DeleteQuotaRequestsBeforeParams{
+			Namespace: c.Key.Namespace.String(),
+			Blueprint: c.Key.Blueprint,
+			Kind:      string(c.Key.Kind),
+			Scope:     c.Key.Scope,
+			BeforeMs:  codec.Millis(at.Add(-c.Window)),
+		})
+		if err != nil {
+			return fmt.Errorf("prune quota requests of key %s: %w", c.Key, err)
+		}
+	}
+
 	us, err := quotaUsage(ctx, t.q, checks, at)
 	if err != nil {
 		return err

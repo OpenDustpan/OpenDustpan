@@ -6379,6 +6379,14 @@ WHERE k.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg
   AND k.blueprint = sqlc.arg(blueprint) AND k.kind = sqlc.arg(kind) AND k.scope = sqlc.arg(scope)
   AND r.state = 'open' AND r.ends_at_ms > sqlc.arg(at_ms);
 
+-- name: DeleteQuotaRequestsBefore :exec
+-- Deletes the requests of the key at or before before_ms, which a later
+-- record does not count.
+DELETE FROM quota_requests
+WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace))
+  AND blueprint = sqlc.arg(blueprint) AND kind = sqlc.arg(kind) AND scope = sqlc.arg(scope)
+  AND at_ms <= sqlc.arg(before_ms);
+
 -- name: EnsureQuotaKey :exec
 -- Makes the row of a key, so that the counter can lock it. The row holds no
 -- unit yet.

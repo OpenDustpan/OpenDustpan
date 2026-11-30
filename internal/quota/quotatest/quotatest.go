@@ -36,6 +36,9 @@ type Domain interface {
 	// BumpFence increments the failover version of the namespace of fence,
 	// as a failover does, and returns the new fence.
 	BumpFence(ctx context.Context, fence namespace.Fence) (namespace.Fence, error)
+	// CountRequestRows returns the stored requests of the key, so a case can
+	// see the rows that Record prunes.
+	CountRequestRows(ctx context.Context, key quota.Key) (int, error)
 }
 
 // Factory returns a fresh harness for one case.
@@ -72,6 +75,7 @@ func Run(t *testing.T, newHarness Factory) {
 		{"an unknown reservation is ErrNotFound", testUnknown},
 		{"a reservation after its end time counts no more", testExpired},
 		{"requests count in their window only", testRecord},
+		{"a record prunes the requests older than its window", testRecordPrunesOldRequests},
 		{"a record of a key that is not a requests key is ErrInvalid", testRecordInvalidKind},
 		{"a transaction that fails keeps no reservation and no request", testRollback},
 		{"a refused reservation records no request", testRefusedReserveRecordsNothing},
@@ -525,6 +529,33 @@ func testRecord(t *testing.T, h Harness, fence namespace.Fence) {
 
 	if u := usage(t, h, t0().Add(2*time.Hour), g)[0]; u.Requests != 1 {
 		t.Fatalf("Usage(group) = %+v, want 1 request", u)
+	}
+}
+
+// testRecordPrunesOldRequests proves that a record deletes the requests of
+// its key that are older than its window, so the rows do not grow without
+// limit.
+func testRecordPrunesOldRequests(t *testing.T, h Harness, fence namespace.Fence) {
+	t.Helper()
+
+	k := requestKey()
+	c := quota.Check{Key: k, Window: time.Hour, Max: 5}
+
+	if err := record(t, h, fence, t0(), c); err != nil {
+		t.Fatalf("Record(first) = %v", err)
+	}
+
+	if err := record(t, h, fence, t0().Add(2*time.Hour), c); err != nil {
+		t.Fatalf("Record(after the window) = %v", err)
+	}
+
+	got, err := h.Domain.CountRequestRows(t.Context(), k)
+	if err != nil {
+		t.Fatalf("CountRequestRows() = %v", err)
+	}
+
+	if got != 1 {
+		t.Fatalf("CountRequestRows() = %d, want 1 row after the record that prunes the first", got)
 	}
 }
 
