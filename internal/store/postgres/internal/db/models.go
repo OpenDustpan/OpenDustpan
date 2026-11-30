@@ -1112,6 +1112,36 @@ type QuotaReservationKey struct {
 	Scope         string
 }
 
+type Redaction struct {
+	ID           string
+	NamespaceID  string
+	Tool         string
+	UnitID       string
+	Kind         string
+	ItemID       string
+	Cause        string
+	Reason       string
+	ActorSubject string
+	ActorTokenID string
+	ActorJobID   string
+	ItemKeyID    string
+	AuditHash    string
+	BlobKeys     string
+	RedactedAtMs int64
+}
+
+type RedactionTarget struct {
+	RedactionID string
+	Ordinal     int64
+	Kind        string
+	Ref         string
+	State       string
+	DoneAtMs    int64
+	Attempts    int64
+	LastTryAtMs int64
+	LastError   string
+}
+
 type RegistryKey struct {
 	NamespaceID string
 	Fingerprint string

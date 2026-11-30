@@ -5386,6 +5386,108 @@ FROM item_keys
 WHERE shredded_at_ms = 0
 ORDER BY wrapper_id;
 
+-- name: FinishRedactionTarget :execrows
+-- The caller checks the fence in the same transaction. Only a pending target
+-- changes, so a second finish keeps the first time.
+UPDATE redaction_targets SET state = 'done', done_at_ms = sqlc.arg(done_at_ms)
+WHERE redaction_targets.redaction_id = sqlc.arg(redaction_id) AND redaction_targets.ref = sqlc.arg(ref)
+  AND redaction_targets.state = 'pending';
+
+-- name: GetRedaction :one
+SELECT r.id, n.name AS namespace, r.tool, r.unit_id, r.kind, r.item_id, r.cause, r.reason, r.actor_subject,
+       r.actor_token_id, r.actor_job_id, r.item_key_id, r.audit_hash, r.blob_keys, r.redacted_at_ms
+FROM redactions AS r
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE r.id = sqlc.arg(id) AND n.name = sqlc.arg(namespace);
+
+-- name: GetRedactionOfItem :one
+SELECT r.id, n.name AS namespace, r.tool, r.unit_id, r.kind, r.item_id, r.cause, r.reason, r.actor_subject,
+       r.actor_token_id, r.actor_job_id, r.item_key_id, r.audit_hash, r.blob_keys, r.redacted_at_ms
+FROM redactions AS r
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE n.name = sqlc.arg(namespace) AND r.tool = sqlc.arg(tool) AND r.unit_id = sqlc.arg(unit_id)
+  AND r.kind = sqlc.arg(kind) AND r.item_id = sqlc.arg(item_id);
+
+-- name: GetRedactionInNamespace :one
+SELECT r.id
+FROM redactions AS r
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE r.id = sqlc.arg(id) AND n.name = sqlc.arg(namespace);
+
+-- name: GetRedactionTargetState :one
+SELECT t.state
+FROM redaction_targets AS t
+WHERE t.redaction_id = sqlc.arg(redaction_id) AND t.ref = sqlc.arg(ref);
+
+-- name: InsertRedaction :execrows
+-- The caller checks the fence in the same transaction. A record of the same
+-- item is not written: the caller reads the stored record.
+INSERT INTO redactions (
+    id, namespace_id, tool, unit_id, kind, item_id, cause, reason, actor_subject, actor_token_id, actor_job_id,
+    item_key_id, audit_hash, blob_keys, redacted_at_ms
+)
+VALUES (
+    sqlc.arg(id), (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace)), sqlc.arg(tool),
+    sqlc.arg(unit_id), sqlc.arg(kind), sqlc.arg(item_id), sqlc.arg(cause), sqlc.arg(reason),
+    sqlc.arg(actor_subject), sqlc.arg(actor_token_id), sqlc.arg(actor_job_id), sqlc.arg(item_key_id),
+    sqlc.arg(audit_hash), sqlc.arg(blob_keys), sqlc.arg(redacted_at_ms)
+)
+ON CONFLICT DO NOTHING;
+
+-- name: InsertRedactionTarget :exec
+-- The caller checks the fence in the same transaction.
+INSERT INTO redaction_targets (redaction_id, ordinal, kind, ref, state, done_at_ms, attempts, last_try_at_ms, last_error)
+VALUES (sqlc.arg(redaction_id), sqlc.arg(ordinal), sqlc.arg(kind), sqlc.arg(ref), 'pending', 0, 0, 0, '');
+
+-- name: ListPendingRedactions :many
+SELECT r.id, n.name AS namespace, r.tool, r.unit_id, r.kind, r.item_id, r.cause, r.reason, r.actor_subject,
+       r.actor_token_id, r.actor_job_id, r.item_key_id, r.audit_hash, r.blob_keys, r.redacted_at_ms
+FROM redactions AS r
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE r.id > sqlc.arg(after)
+  AND EXISTS (SELECT 1 FROM redaction_targets AS t WHERE t.redaction_id = r.id AND t.state = 'pending')
+ORDER BY r.id
+LIMIT sqlc.arg(max_rows);
+
+-- name: ListRedactionTargets :many
+SELECT t.ordinal, t.ref, t.state, t.done_at_ms, t.attempts, t.last_try_at_ms, t.last_error
+FROM redaction_targets AS t
+WHERE t.redaction_id = sqlc.arg(redaction_id)
+ORDER BY t.ordinal;
+
+-- name: ListRedactionsOfUnit :many
+SELECT r.id, n.name AS namespace, r.tool, r.unit_id, r.kind, r.item_id, r.cause, r.reason, r.actor_subject,
+       r.actor_token_id, r.actor_job_id, r.item_key_id, r.audit_hash, r.blob_keys, r.redacted_at_ms
+FROM redactions AS r
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE n.name = sqlc.arg(namespace) AND r.tool = sqlc.arg(tool) AND r.unit_id = sqlc.arg(unit_id)
+ORDER BY r.redacted_at_ms DESC, r.id DESC
+LIMIT sqlc.arg(max_rows);
+
+-- name: ListRedactionsOfUnitAfter :many
+SELECT r.id, n.name AS namespace, r.tool, r.unit_id, r.kind, r.item_id, r.cause, r.reason, r.actor_subject,
+       r.actor_token_id, r.actor_job_id, r.item_key_id, r.audit_hash, r.blob_keys, r.redacted_at_ms
+FROM redactions AS r
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE n.name = sqlc.arg(namespace) AND r.tool = sqlc.arg(tool) AND r.unit_id = sqlc.arg(unit_id)
+  AND (r.redacted_at_ms < sqlc.arg(after_ms) OR (r.redacted_at_ms = sqlc.arg(after_ms) AND r.id < sqlc.arg(after_id)))
+ORDER BY r.redacted_at_ms DESC, r.id DESC
+LIMIT sqlc.arg(max_rows);
+
+-- name: NoteRedactionTargetFailure :execrows
+-- The caller checks the fence in the same transaction. Only a pending target
+-- counts the try, so a done target keeps its count and its text.
+UPDATE redaction_targets SET attempts = attempts + 1, last_error = sqlc.arg(last_error),
+    last_try_at_ms = sqlc.arg(last_try_at_ms)
+WHERE redaction_targets.redaction_id = sqlc.arg(redaction_id) AND redaction_targets.ref = sqlc.arg(ref)
+  AND redaction_targets.state = 'pending';
+
+-- name: RequeueRedactionTarget :execrows
+-- A restore calls it with the names of the live target and the source target
+-- only. It keeps the count of tries.
+UPDATE redaction_targets SET state = 'pending', done_at_ms = 0
+WHERE redaction_targets.ref = sqlc.arg(ref) AND redaction_targets.state = 'done';
+
 -- name: InsertJobPlan :exec
 -- The caller checks the fence and the claim in the same transaction.
 INSERT INTO job_plans (id, namespace_id, job_id, body, created_at_ms)

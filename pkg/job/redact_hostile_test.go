@@ -1,0 +1,111 @@
+package job_test
+
+import (
+	"errors"
+	"slices"
+	"testing"
+	"time"
+
+	"opendustpan.org/opendustpan/pkg/history"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/job"
+)
+
+// hostileOtherJob stores the job id with one step, whose log version is the
+// version of ref. Its unit is in the namespace of unit. It copies the phases of
+// the job approveID, so the copy does not share a step with it.
+func hostileOtherJob(r *rig, id job.ID, unit identity.Object, ref job.LogRef) {
+	base := r.store.jobs[approveID]
+
+	other := base
+	other.ID = id
+	other.Spec.Unit = unit
+	other.Phases = slices.Clone(base.Phases)
+	other.Phases[0].Steps = []job.StepRecord{{
+		Name: "plan", Token: 1, ExitCode: 0, StartedAt: ref.CreatedAt, FinishedAt: ref.ClosedAt, Log: &ref,
+		Earlier: nil,
+	}}
+
+	r.store.jobs[id] = other
+}
+
+// TestRedactHostileServiceRefusesBeforeAnyBlobRead sends each hostile version
+// to the service alone, with the boundary and the store not in the path. The
+// service must refuse it before it opens a blob, writes a version, or redacts.
+func TestRedactHostileServiceRefusesBeforeAnyBlobRead(t *testing.T) {
+	t.Parallel()
+
+	foreign, err := identity.UnitObject("opentofu", "other-ns", "unt-foreign")
+	if err != nil {
+		t.Fatalf("UnitObject: %v", err)
+	}
+
+	closed := time.Date(2026, time.October, 1, 9, 0, 0, 0, time.UTC)
+	versionOf := func(id string) job.LogRef {
+		return job.LogRef{
+			ID: id, ItemKey: "itk-x", Version: 1, Chunks: 1, SHA256: "", Size: 20, CreatedAt: closed,
+			ClosedAt: closed, ExpiresAt: time.Time{}, RedactedAt: time.Time{}, ReplacedBy: "", Matches: 0,
+			Replaces: "",
+		}
+	}
+
+	tests := []struct {
+		seed    func(r *rig)
+		mod     func(*job.LogRef)
+		name    string
+		version string
+		want    error
+	}{
+		{
+			name:    "a version of another job of the namespace",
+			version: "jlv-9",
+			seed: func(r *rig) {
+				hostileOtherJob(r, "job-other", r.unit, versionOf("jlv-9"))
+			},
+			mod:  nil,
+			want: job.ErrNotFound,
+		},
+		{
+			name:    "a version of a job in another namespace",
+			version: "jlv-8",
+			seed: func(r *rig) {
+				hostileOtherJob(r, "job-foreign", foreign, versionOf("jlv-8"))
+			},
+			mod:  nil,
+			want: job.ErrNotFound,
+		},
+		{
+			name:    "a version of a step that still runs",
+			version: redactLogID,
+			seed:    nil,
+			mod:     func(l *job.LogRef) { l.ClosedAt = time.Time{} },
+			want:    history.ErrInProgress,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			arts := newSvcArtifacts("token=hunter2")
+			r := redactRig(t, arts)
+			r.seedLog(tc.mod)
+
+			if tc.seed != nil {
+				tc.seed(r)
+			}
+
+			_, err := r.svc.RedactLog(t.Context(), actorOf("carol"), approveID, job.RedactRequest{
+				Version: tc.version, Substitutions: subsOf("hunter2"), Reason: "a token in the log",
+			})
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("RedactLog = %v, want %v", err, tc.want)
+			}
+
+			// A refused redaction opens no blob, writes no version and redacts nothing.
+			if len(arts.calls) != 0 {
+				t.Errorf("a refused redaction made the calls %v, want none", arts.calls)
+			}
+		})
+	}
+}

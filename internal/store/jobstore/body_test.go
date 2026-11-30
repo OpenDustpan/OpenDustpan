@@ -58,9 +58,13 @@ func fullJob(t *testing.T) job.Job {
 				Log: &job.LogRef{
 					ID: "jlv-1", ItemKey: "ik-1", Version: 2, Chunks: 3, SHA256: "cc", Size: 99, CreatedAt: at,
 					ClosedAt: at, ExpiresAt: at, RedactedAt: at, ReplacedBy: "bo", Matches: 4,
-					Replaces: "",
+					Replaces: "jlv-0",
 				},
-				Earlier: nil,
+				Earlier: []job.LogRef{{
+					ID: "jlv-0", ItemKey: "ik-0", Version: 1, Chunks: 1, SHA256: "aa", Size: 9, CreatedAt: at,
+					ClosedAt: at.Add(time.Second), ExpiresAt: at, RedactedAt: at, ReplacedBy: "bo", Matches: 1,
+					Replaces: "",
+				}},
 			}},
 			StateVersion: "sv-1",
 			Plan: &job.PlanRef{
@@ -157,6 +161,36 @@ func TestBodyRoundTrip(t *testing.T) {
 
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("decoded job differs from the job:\n got %+v\nwant %+v", got, want)
+	}
+}
+
+// TestLogOfRowFindsEarlierVersion proves that the store finds the version of a
+// step record after a redaction moved it to the earlier versions, so a retry
+// does not report the version as missing.
+func TestLogOfRowFindsEarlierVersion(t *testing.T) {
+	t.Parallel()
+
+	// The literals name no field on purpose: exhaustruct requires every field
+	// of a struct literal, and this test needs only the ID and the version.
+	var old, cur job.LogRef
+	old.ID, old.Version = "jlv-old", 1
+	cur.ID, cur.Version = "jlv-cur", 2
+	var step job.StepRecord
+	step.Name, step.Token, step.Log, step.Earlier = "plan", 3, &cur, []job.LogRef{old}
+	var phase job.Phase
+	phase.Steps = []job.StepRecord{step}
+	var j job.Job
+	j.Phases = []job.Phase{phase}
+
+	row := jobstore.LogRow{ID: "jlv-old", Job: "job-1", Phase: 0, Step: "plan", Token: 3, CreatedMs: 0}
+	got := jobstore.FindLogOfRow(&j, &row)
+	if got == nil || got.ID != "jlv-old" {
+		t.Fatalf("FindLogOfRow = %v, want version jlv-old", got)
+	}
+
+	row.ID = "jlv-missing"
+	if got := jobstore.FindLogOfRow(&j, &row); got != nil {
+		t.Fatalf("FindLogOfRow = %v, want nil for a version that the job does not hold", got)
 	}
 }
 

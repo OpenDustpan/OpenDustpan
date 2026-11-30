@@ -541,7 +541,6 @@ func unclassifiedActions() []identity.Action {
 		identity.ActionCollectionSetContext,
 		identity.ActionBlueprintRead,
 		identity.ActionBlueprintSetContext,
-		identity.ActionUnitRedact,
 		// The offer of the first administrator has a route and still no
 		// family, on purpose: only a principal with Admin passes the
 		// authorizer, and the route also needs the static bootstrap
@@ -769,6 +768,67 @@ func TestRestoreAndPurgeGrants(t *testing.T) {
 			t.Errorf("%s has unit:purge = %v, want %v", tc.role, got, tc.wantPurge)
 		}
 	}
+}
+
+// TestUnitRedactRoles proves which built-in roles hold unit:redact. A
+// redaction destroys content and cannot be undone, so only the role that
+// administers the unit holds it.
+func TestUnitRedactRoles(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		role string
+		want bool
+	}{
+		{role: access.RoleViewer, want: false},
+		{role: access.RolePlanner, want: false},
+		{role: access.RoleWriter, want: false},
+		{role: access.RoleMaintainer, want: false},
+		{role: access.RoleAdmin, want: true},
+	}
+
+	for _, tc := range cases {
+		r, ok := access.BuiltInRole(tc.role)
+		if !ok {
+			t.Fatalf("no built-in role %q", tc.role)
+		}
+
+		if got := r.Has(identity.ActionUnitRedact); got != tc.want {
+			t.Errorf("%s has unit:redact = %v, want %v", tc.role, got, tc.want)
+		}
+	}
+}
+
+// TestRedactAuthorizationDenied sends a principal that may read the job log
+// but may not redact it. The authorizer refuses unit:redact on the unit. The
+// job service refuses the call again with its own check, so a new caller
+// cannot skip the route check.
+func TestRedactAuthorizationDenied(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	logReader := f.person(t, "logreader")
+	role, err := f.svc.CreateRole(t.Context(), testEntry(), admin(), access.RoleInput{
+		Name: "logreader", Description: "Reads job logs", Actions: []identity.Action{identity.ActionJobReadLogs},
+	})
+	if err != nil {
+		t.Fatalf("create role: %v", err)
+	}
+
+	f.grant(t, prn("logreader"), role.ID, identity.NamespaceObject("acme"))
+
+	for _, role := range []string{access.RoleViewer, access.RolePlanner, access.RoleWriter, access.RoleMaintainer} {
+		holder := f.person(t, "holder-"+role)
+		f.grant(t, prn("holder-"+role), role, identity.NamespaceObject("acme"))
+
+		assertChecks(t, f.authz, holder, []check{
+			{unitObject(t, "acme", "web/prod"), identity.ActionUnitRedact, false},
+		})
+	}
+
+	assertChecks(t, f.authz, logReader, []check{
+		{unitObject(t, "acme", "web/prod"), identity.ActionUnitRedact, false},
+	})
 }
 
 func TestEscalation(t *testing.T) {

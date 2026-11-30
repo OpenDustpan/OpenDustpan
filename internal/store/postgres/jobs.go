@@ -32,6 +32,7 @@ type JobStore interface {
 	job.RecordStore
 	job.ArtifactKeyStore
 	job.FinalVersionReader
+	job.RedactionStore
 }
 
 // Jobs returns the stores of jobs and change freezes. Each write checks the

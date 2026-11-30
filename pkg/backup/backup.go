@@ -247,6 +247,8 @@ var Tables = []string{
 	"notification_deliveries",
 	"triggers",
 	"item_keys",
+	"redactions",
+	"redaction_targets",
 	"settings",
 	"settings_state",
 	"self_service_blueprints",

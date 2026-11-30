@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/apidesc"
@@ -118,6 +119,28 @@ func (h *Handler) recordRedactRefusal(r *http.Request, p identity.Principal, t *
 	})
 }
 
+// validLogVersionID reports whether v is the prefix of a log version ID followed
+// by lowercase letters and digits. The ID becomes part of a blob key, so the
+// check is an allowlist.
+//
+// Defense in depth: the job service and the blob key check refuse a bad ID too;
+// this check stays so that the handler does not rely on them.
+func validLogVersionID(v string) bool {
+	rest, ok := strings.CutPrefix(v, job.LogVersionIDPrefix)
+	if !ok || rest == "" || len(v) > maxVersionID {
+		return false
+	}
+
+	for i := range len(rest) {
+		c := rest[i]
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') {
+			return false
+		}
+	}
+
+	return true
+}
+
 // checkRedactBody is the check of the body at the boundary: an allowlist for
 // the sizes, and the rules of history.ValidateReason for the reason. It refuses
 // a value and never changes it. An empty match is a refusal.
@@ -129,8 +152,8 @@ func checkRedactBody(b *redactBody) ([]job.Substitution, error) {
 		return nil, fmt.Errorf("%w: reason: %w", job.ErrInvalid, err)
 	}
 
-	if b.Version == "" || len(b.Version) > maxVersionID {
-		return nil, fmt.Errorf("%w: version must hold 1 to %d bytes", job.ErrInvalid, maxVersionID)
+	if !validLogVersionID(b.Version) {
+		return nil, fmt.Errorf("%w: version must be a log version ID of at most %d bytes", job.ErrInvalid, maxVersionID)
 	}
 
 	if len(b.Substitutions) == 0 || len(b.Substitutions) > job.MaxSubstitutions {
