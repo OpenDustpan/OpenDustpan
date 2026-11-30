@@ -120,7 +120,7 @@ var errSvcUnitRead = errors.New("unit read failed")
 // f, as a store does.
 func checkSvcUnit(readErr error, liveUnits map[string]namespace.Name, j *job.Job, f namespace.Fence) error {
 	if readErr != nil {
-		return fmt.Errorf("job %s: read the unit: %w: %w: %w", j.ID, job.ErrInvalid, job.ErrUnitOutsideFence, readErr)
+		return fmt.Errorf("read the unit: %w: %w: %w", job.ErrInvalid, job.ErrUnitOutsideFence, readErr)
 	}
 
 	if liveUnits == nil {

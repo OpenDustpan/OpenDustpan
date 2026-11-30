@@ -86,7 +86,9 @@ func testUnitIDOfOtherNamespace(t *testing.T, h Harness) {
 	for _, row := range rows {
 		before := auditCounts(t, h, f.fence.Namespace, other.Namespace)
 
-		_, created, err := h.Jobs.Create(t.Context(), *newJob(row.unit, job.OperationPlan, ""), nil, f.fence,
+		refused := newJob(row.unit, job.OperationPlan, "")
+
+		_, created, err := h.Jobs.Create(t.Context(), *refused, nil, f.fence,
 			[]audit.Entry{entry(f.unit, job.ActionUnitRunPlan)})
 		wantError(t, "Create with "+row.name, err, job.ErrInvalid)
 
@@ -95,7 +97,7 @@ func testUnitIDOfOtherNamespace(t *testing.T, h Harness) {
 		}
 
 		if row.checkText {
-			assertTextHolds(t, row.name, err, other.Namespace.String(), otherUnit.UnitID())
+			assertTextHolds(t, row.name, err, other.Namespace.String(), otherUnit.UnitID(), string(refused.ID))
 		}
 
 		assertNothingStored(t, h, row.name, f.fence.Namespace, other.Namespace)
@@ -108,7 +110,7 @@ func testUnitIDOfOtherNamespace(t *testing.T, h Harness) {
 
 // assertTextHolds fails the test unless the text of err holds none of the
 // strings in leaks. The refusal text is fixed: it holds no name of the
-// namespace that owns the unit and no unit ID of another namespace.
+// namespace that owns the unit, no unit ID of another namespace and no job ID.
 func assertTextHolds(t *testing.T, name string, err error, leaks ...string) {
 	t.Helper()
 

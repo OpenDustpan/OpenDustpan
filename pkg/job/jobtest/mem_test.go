@@ -855,8 +855,8 @@ func (m *memDB) admit(j *job.Job, d *durable.StartRequest, fence namespace.Fence
 	// when each of those checks is skipped.
 	ref, live := m.units[j.Spec.Unit.UnitID()]
 	if !live || ref.Namespace != fence.Namespace {
-		return fmt.Errorf("job %s: the unit of the job is not a live unit of the namespace of the fence: %w: %w",
-			j.ID, job.ErrInvalid, job.ErrUnitOutsideFence)
+		return fmt.Errorf("the unit of the job is not a live unit of the namespace of the fence: %w: %w",
+			job.ErrInvalid, job.ErrUnitOutsideFence)
 	}
 
 	queued := j.State == job.StateQueued
