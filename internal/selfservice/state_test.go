@@ -60,6 +60,7 @@ func TestStateOf(t *testing.T) {
 		{state: job.StateRejected, delivery: nil, want: selfservice.StateRejected},
 		{state: job.StateCanceled, delivery: nil, want: selfservice.StateCanceled},
 		{state: job.StateExpired, delivery: nil, want: selfservice.StateExpired},
+		{state: job.StateBlocked, delivery: nil, want: selfservice.StateFailed},
 	}
 
 	for _, tc := range cases {

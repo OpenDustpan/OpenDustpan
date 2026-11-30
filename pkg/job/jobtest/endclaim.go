@@ -72,9 +72,20 @@ func (s *hookJobs) Get(ctx context.Context, id job.ID) (job.Job, error) {
 }
 
 // hooked returns a claimer over the stores of h whose job store runs hook
-// after its first Get.
+// after its first Get. The claimer has no apply gate, so it denies each Finish
+// of an apply phase: a case that ends an apply phase uses hookedApply.
 func hooked(h Harness, hook func()) *job.DurableClaimer {
 	return job.NewClaimer(&hookJobs{Store: h.Jobs, once: sync.Once{}, hook: hook}, h.Durable, h.Namespaces, NoGates{})
+}
+
+// hookedApply returns the claimer of hooked with a gate that allows each apply.
+func hookedApply(tb testing.TB, h Harness, hook func()) *job.DurableClaimer {
+	tb.Helper()
+
+	return allowApplyClaimer(tb, job.ApplyClaimerConfig{
+		Jobs: &hookJobs{Store: h.Jobs, once: sync.Once{}, hook: hook}, Operations: h.Durable, Namespaces: h.Namespaces,
+		Gates: NoGates{}, Gate: nil, Denials: nil,
+	})
 }
 
 // endCall is a call that ends a claim, with the states that it leaves when it
@@ -135,7 +146,7 @@ func endAfterTakeover(t *testing.T, h Harness, f fixture, tc *endCall, unit stri
 	// The runner B takes the phase over after the claim of A expired, between the
 	// read of A and its end. A takeover finds no record of a step that changes
 	// resources, so it runs the phase.
-	holder := hooked(h, func() {
+	holder := hookedApply(t, h, func() {
 		lapse(t, h, &a)
 
 		var err error
@@ -199,7 +210,7 @@ func testEndFenceChanges(t *testing.T, h Harness) {
 
 		// A failover between the read and the write: the end is refused, and
 		// neither the operation nor the job changes.
-		holder := hooked(h, func() {
+		holder := hookedApply(t, h, func() {
 			var err error
 
 			if fence, err = h.Domain.BumpFence(t.Context(), fence); err != nil {
@@ -253,7 +264,7 @@ func testEndCancelBetween(t *testing.T, h Harness) {
 
 		// A cancel changes the job between the read and the end: the claimer reads
 		// the job again, and ends the operation and the job in one write.
-		holder := hooked(h, func() { cancelJob(t, h, f, j.ID) })
+		holder := hookedApply(t, h, func() { cancelJob(t, h, f, j.ID) })
 
 		if err := tc.call(t.Context(), holder, a.Claim); err != nil {
 			t.Fatalf("%s across a cancel = %v", tc.name, err)

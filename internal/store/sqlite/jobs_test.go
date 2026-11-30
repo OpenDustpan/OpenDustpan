@@ -17,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/blob"
 	blobfs "opendustpan.org/opendustpan/pkg/blob/fs"
 	"opendustpan.org/opendustpan/pkg/collection"
+	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/inventory"
@@ -458,6 +459,31 @@ func (d *jobDomain) releaseStateWrite(ctx context.Context, fence namespace.Fence
 	return nil
 }
 
+// dropDenials keeps no entry: allowApplyGate denies nothing.
+type dropDenials struct{}
+
+func (dropDenials) Append(_ context.Context, _ namespace.Fence, e audit.Entry) (audit.Entry, error) {
+	return e, nil
+}
+
+// allowApplyClaimer returns a claimer over the stores with allowApplyGate: the
+// cases of the suite do not check the claim gate.
+func allowApplyClaimer(
+	t *testing.T, jobs job.Store, operations durable.Store, namespaces job.NamespaceReader,
+) *job.DurableClaimer {
+	t.Helper()
+
+	c, err := job.NewApplyClaimer(job.ApplyClaimerConfig{
+		Jobs: jobs, Operations: operations, Namespaces: namespaces, Gates: jobtest.NoGates{},
+		Gate: allowApplyGate{}, Denials: dropDenials{},
+	})
+	if err != nil {
+		t.Fatalf("claimer with the apply gate: %v", err)
+	}
+
+	return c
+}
+
 func TestJobConformance(t *testing.T) {
 	t.Parallel()
 
@@ -472,8 +498,9 @@ func TestJobConformance(t *testing.T) {
 		d := &jobDomain{s: s}
 
 		return jobtest.Harness{
-			Jobs: j, Durable: ops, Freezes: j, Claimer: job.NewClaimer(j, ops, s, jobtest.NoGates{}), Namespaces: s,
-			Domain: d, WriteState: d.WriteState(), Claims: s,
+			Jobs: j, Durable: ops, Freezes: j, Namespaces: s,
+			Claimer: allowApplyClaimer(t, j, ops, s),
+			Domain:  d, WriteState: d.WriteState(), Claims: s,
 			FailAudit: func(t *testing.T) {
 				t.Helper()
 
@@ -578,8 +605,9 @@ func newRecorderHarnessOf(
 
 	h := build(t, jobtest.RecorderParts{
 		Harness: jobtest.Harness{
-			Jobs: j, Durable: ops, Freezes: j, Claimer: job.NewClaimer(j, ops, s, jobtest.NoGates{}), Namespaces: s,
-			Domain: d, WriteState: d.WriteState(),
+			Jobs: j, Durable: ops, Freezes: j, Namespaces: s,
+			Claimer: allowApplyClaimer(t, j, ops, s),
+			Domain:  d, WriteState: d.WriteState(),
 			FailAudit: nil, Claims: nil, AgeJob: nil,
 		},
 		Records:  j,
