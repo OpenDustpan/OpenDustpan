@@ -10,6 +10,7 @@ import (
 	"opendustpan.org/opendustpan/internal/registry/pgpfixture"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/registry"
 )
 
@@ -28,7 +29,13 @@ type publishedPlugin struct {
 func newPublishedPlugin(t *testing.T) publishedPlugin {
 	t.Helper()
 
-	f := newFixture(t)
+	return publishPluginIn(t, newFixture(t))
+}
+
+// publishPluginIn publishes one plugin release in f as the admin.
+func publishPluginIn(t *testing.T, f fixture) publishedPlugin {
+	t.Helper()
+
 	sg := pgpfixture.NewSigner(t)
 	f.trust(t, "acme", sg)
 
@@ -166,6 +173,28 @@ func TestPluginRoutes_ReadAccess(t *testing.T) {
 				t.Error("the refusal holds archive bytes")
 			}
 		})
+	}
+}
+
+// TestPluginRoutes_RouteReadCheckAlone proves the read check of the download
+// route alone: the service allows the registry read, the route refuses it. The
+// route answers 404, sends no archive byte and does not read the release store.
+func TestPluginRoutes_RouteReadCheckAlone(t *testing.T) {
+	t.Parallel()
+
+	route := testAuthz{deny: map[identity.Action]bool{read: true}}
+	p := publishPluginIn(t, newFixtureWithRouteAuthorizer(t, route))
+	counter := countReleaseCalls(p.f)
+
+	got := p.f.call(t, "reader", http.MethodGet, p.target, nil)
+	wantCode(t, "download with a route that refuses the read", got, http.StatusNotFound)
+
+	if strings.Contains(got.body, string(p.archive)) {
+		t.Error("the refusal holds archive bytes")
+	}
+
+	if n := counter.gets.Load() + counter.lists.Load(); n != 0 {
+		t.Errorf("the release store got %d reads, want 0", n)
 	}
 }
 

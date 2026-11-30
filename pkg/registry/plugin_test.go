@@ -249,4 +249,23 @@ func testPluginReleaseRules(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("refused archive name names the expected name", func(t *testing.T) {
+		t.Parallel()
+
+		rel := pluginRelease()
+		rel.Archives = append([]registry.Archive(nil), rel.Archives...)
+		rel.Archives[0].FileName = "pulumi-resource-aws-extra-v1.2.4-linux-amd64.tar.gz"
+
+		want := registry.PluginArchiveName(pluginName, pluginVersion, rel.Archives[0].Platform)
+
+		err := rel.Validate()
+		if !errors.Is(err, registry.ErrInvalid) {
+			t.Fatalf("Validate() = %v, want ErrInvalid", err)
+		}
+
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("Validate() = %q, want the expected archive name %q", err, want)
+		}
+	})
 }

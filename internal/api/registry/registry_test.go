@@ -180,6 +180,52 @@ func newFixture(t *testing.T, deny ...identity.Action) fixture {
 func newFixtureWithAuthorizer(t *testing.T, override identity.Authorizer, deny ...identity.Action) fixture {
 	t.Helper()
 
+	return newFixtureWithAuthorizers(t, override, nil, deny...)
+}
+
+// newFixtureWithRouteAuthorizer is newFixture with handlerAuthz in place of the
+// test authorizer of the handler only. The service keeps the test authorizer, so
+// a test can prove a check of the route when the service allows the action.
+func newFixtureWithRouteAuthorizer(t *testing.T, handlerAuthz identity.Authorizer) fixture {
+	t.Helper()
+
+	return newFixtureWithAuthorizers(t, nil, handlerAuthz)
+}
+
+// fixtureAuthz holds the authorizer of the service and the authorizer of the
+// handler of a fixture.
+type fixtureAuthz struct {
+	service, handler identity.Authorizer
+}
+
+// fixtureAuthorizers returns the authorizers of a fixture. A nil override keeps
+// the test authorizer, minus the denied actions. A nil handlerAuthz gives the
+// handler the authorizer of the service.
+func fixtureAuthorizers(override, handlerAuthz identity.Authorizer, deny []identity.Action) fixtureAuthz {
+	denied := map[identity.Action]bool{}
+	for _, a := range deny {
+		denied[a] = true
+	}
+
+	var authz identity.Authorizer = testAuthz{deny: denied}
+	if override != nil {
+		authz = override
+	}
+
+	if handlerAuthz == nil {
+		return fixtureAuthz{service: authz, handler: authz}
+	}
+
+	return fixtureAuthz{service: authz, handler: handlerAuthz}
+}
+
+// newFixtureWithAuthorizers builds the fixture with the authorizers that
+// fixtureAuthorizers returns.
+func newFixtureWithAuthorizers(
+	t *testing.T, override, handlerAuthz identity.Authorizer, deny ...identity.Action,
+) fixture {
+	t.Helper()
+
 	store, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
@@ -216,15 +262,7 @@ func newFixtureWithAuthorizer(t *testing.T, override identity.Authorizer, deny .
 
 	keys := &failingKeys{KeyStore: store.RegistryKeys(), fail: atomic.Bool{}}
 
-	denied := map[identity.Action]bool{}
-	for _, a := range deny {
-		denied[a] = true
-	}
-
-	var authz identity.Authorizer = testAuthz{deny: denied}
-	if override != nil {
-		authz = override
-	}
+	authz := fixtureAuthorizers(override, handlerAuthz, deny)
 
 	svc, err := service.New(service.Config{
 		Store:                 registryStore,
@@ -233,7 +271,7 @@ func newFixtureWithAuthorizer(t *testing.T, override identity.Authorizer, deny .
 		Inspector:             verifier,
 		Blobs:                 blobs,
 		Namespaces:            store,
-		Authorizer:            authz,
+		Authorizer:            authz.service,
 		Audit:                 store,
 		Logger:                slog.New(slog.DiscardHandler),
 		OnAuditFailure:        func() {},
@@ -255,7 +293,7 @@ func newFixtureWithAuthorizer(t *testing.T, override identity.Authorizer, deny .
 	}
 
 	handler, err := apiregistry.NewHandler(apiregistry.Config{
-		Service: svc, Authenticator: testAuthn{}, Authorizer: authz, MaxUploadBytes: maxUpload, Audit: store,
+		Service: svc, Authenticator: testAuthn{}, Authorizer: authz.handler, MaxUploadBytes: maxUpload, Audit: store,
 		Namespaces: namespaces, OnAuditFailure: nil, DenialLimiter: nil, Sessions: nil, Idempotency: idem,
 		Logger: slog.New(slog.DiscardHandler),
 	})

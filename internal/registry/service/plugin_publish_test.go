@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"slices"
@@ -231,6 +232,12 @@ type pubRefusalCase struct {
 // pubRefusalCases returns the table of the refused publishes. A row stays
 // valid in every point but the one that its guard checks.
 func pubRefusalCases() []pubRefusalCase {
+	return slices.Concat(pubSetRefusalCases(), pubArchiveRefusalCases())
+}
+
+// pubSetRefusalCases returns the rows of pubRefusalCases whose signature, key,
+// checksums file or archive names are wrong.
+func pubSetRefusalCases() []pubRefusalCase {
 	return []pubRefusalCase{
 		{
 			name: "signature that does not cover the checksums file", guard: "signature check",
@@ -337,6 +344,13 @@ func pubRefusalCases() []pubRefusalCase {
 				return s
 			},
 		},
+	}
+}
+
+// pubArchiveRefusalCases returns the rows of pubRefusalCases whose archive
+// content is not a safe gzip stream of a tar archive.
+func pubArchiveRefusalCases() []pubRefusalCase {
+	return []pubRefusalCase{
 		{
 			name: "archive that is a zip file", guard: "gzip tar check",
 			err: registry.ErrBadArchive, reason: "archive",
@@ -462,7 +476,81 @@ func pubRefusalCases() []pubRefusalCase {
 				}))
 			},
 		},
+		{
+			name: "two regular entries of one name", guard: "tar duplicate entry check",
+			err: registry.ErrBadArchive, reason: "archive",
+			build: func(t *testing.T, sg pgpfixture.Signer) *pubSet {
+				t.Helper()
+
+				return pubSetWithArchive(t, sg, pubTarGz(t,
+					pubTarEntry{name: "pulumi-resource-" + pubName, body: "first", typ: tar.TypeReg, link: ""},
+					pubTarEntry{name: "pulumi-resource-" + pubName, body: "second", typ: tar.TypeReg, link: ""},
+				))
+			},
+		},
+		{
+			name: "archive with one entry more than the bound", guard: "tar entry count bound",
+			err: registry.ErrBadArchive, reason: "archive",
+			build: func(t *testing.T, sg pgpfixture.Signer) *pubSet {
+				t.Helper()
+
+				entries := make([]pubTarEntry, 0, pubMaxEntries+1)
+				for i := range pubMaxEntries + 1 {
+					entries = append(entries, pubTarEntry{
+						name: fmt.Sprintf("file-%04d", i), body: "x", typ: tar.TypeReg, link: "",
+					})
+				}
+
+				return pubSetWithArchive(t, sg, pubTarGz(t, entries...))
+			},
+		},
+		{
+			name: "entry over the bound of one file", guard: "tar per-file bound",
+			err: registry.ErrBadArchive, reason: "archive",
+			build: func(t *testing.T, sg pgpfixture.Signer) *pubSet {
+				t.Helper()
+
+				return pubSetWithArchive(t, sg, pubTarGz(t, pubTarEntry{
+					name: "pulumi-resource-" + pubName, body: pubOverFileBound(), typ: tar.TypeReg, link: "",
+				}))
+			},
+		},
 	}
+}
+
+const (
+	// pubMaxEntries is the most entries of one plugin archive.
+	pubMaxEntries = 1024
+	// pubMaxFileBytes is the most unpacked bytes of one entry of a plugin
+	// archive.
+	pubMaxFileBytes = 16 << 20
+	// pubNoiseBytes is the count of incompressible bytes at the start of the
+	// body of pubOverFileBound.
+	pubNoiseBytes = 400 << 10
+)
+
+// pubOverFileBound returns the body of one entry of 17 MiB, one MiB more than
+// the bound of one file. The upload limit of the test service is 1 MiB, so a
+// body of 17 MiB of incompressible bytes cannot be staged. The body starts
+// with 400 KiB of incompressible bytes, from a SHA-256 stream, and continues
+// with zero bytes. The archive is then about 420 KiB: below the upload limit,
+// and with a ratio bound of about 41 MB, which is more than the tar stream of
+// about 17 MiB and less than the total bound of 64 MiB. So only the bound of
+// one file refuses the archive. The body is the same in each run.
+func pubOverFileBound() string {
+	var body strings.Builder
+
+	body.Grow(pubMaxFileBytes + 1<<20)
+
+	block := sha256.Sum256([]byte("plugin archive noise"))
+	for body.Len() < pubNoiseBytes {
+		body.Write(block[:])
+		block = sha256.Sum256(block[:])
+	}
+
+	body.WriteString(strings.Repeat("\x00", pubMaxFileBytes+1<<20-body.Len()))
+
+	return body.String()
 }
 
 // pubSetWithArchive returns a set with one linux archive that holds data, and

@@ -124,7 +124,8 @@ func checkPluginRequest(req PluginPublishRequest) (registry.Address, error) {
 // its checks, and returns err. The entry keeps the version only when the
 // version is valid, so it never holds the hostile text of a request. When the
 // namespace of the request is not valid or not found, no entry is written:
-// there is no audit log to write to.
+// there is no audit log to write to. A namespace that does not exist has no
+// audit scope of its own, so this refusal has no entry in the service.
 func (s *Service) refuseRequest(ctx context.Context, c *Caller, req PluginPublishRequest, err error) error {
 	reason, ok := pluginRefusalReason(err)
 	if !ok {

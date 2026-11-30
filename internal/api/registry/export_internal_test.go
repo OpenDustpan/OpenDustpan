@@ -38,6 +38,13 @@ func ParseModulePageToken(raw string, ns namespace.Name) (string, error) {
 	return parseModuleToken(raw, ns)
 }
 
+// PluginFileLengthAllowed reports whether a file name of the plugin download
+// route is within the length bound, for the external test that proves the bound
+// alone.
+func PluginFileLengthAllowed(file string) bool {
+	return pluginFileInBound(file)
+}
+
 // The causes of the guards of the page token parsers, for the external tests
 // that prove each guard alone.
 var (

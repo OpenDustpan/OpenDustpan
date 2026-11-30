@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -46,6 +47,29 @@ func (a internalAudit) Append(_ context.Context, _ namespace.Fence, e audit.Entr
 	}
 
 	return e, nil
+}
+
+// recordingAudit is an audit store that keeps each appended entry.
+type recordingAudit struct {
+	mu      sync.Mutex
+	entries []audit.Entry
+}
+
+func (a *recordingAudit) Append(_ context.Context, _ namespace.Fence, e audit.Entry) (audit.Entry, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	a.entries = append(a.entries, e)
+
+	return e, nil
+}
+
+// all returns a copy of the appended entries.
+func (a *recordingAudit) all() []audit.Entry {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	return append([]audit.Entry(nil), a.entries...)
 }
 
 // allowAll is an authorizer that allows each action.
@@ -175,6 +199,72 @@ func TestStreamPluginArchive_SuccessAuditFails(t *testing.T) {
 
 	if n := gets.Load(); n != 1 {
 		t.Fatalf("blob reads = %d, want 1: the check ran before the audit write", n)
+	}
+}
+
+// TestStreamPluginArchive_StoredSizeOutOfLimit checks the stored-size guard of
+// the stream: a download whose stored archive size is 0, or above the limit of
+// an archive, reads no blob, returns ErrIntegrity and writes one denied entry.
+// It fails when the guard is removed.
+func TestStreamPluginArchive_StoredSizeOutOfLimit(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		size func(maxFile int64) int64
+	}{
+		{"guard: a stored size of 0", func(int64) int64 { return 0 }},
+		{"guard: a stored size above the limit", func(maxFile int64) int64 { return maxFile + 1 }},
+	}
+
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			testStoredSizeOutOfLimit(t, tt.size)
+		})
+	}
+}
+
+// testStoredSizeOutOfLimit streams a download whose stored archive size is
+// size(maxFile) and checks the refusal.
+func testStoredSizeOutOfLimit(t *testing.T, size func(maxFile int64) int64) {
+	t.Helper()
+
+	data := []byte("archive bytes of acme")
+	gets := &atomic.Int32{}
+	aud := &recordingAudit{mu: sync.Mutex{}, entries: nil}
+	s := internalService(t, internalBlobs{Store: nil, data: data, gets: gets}, aud)
+
+	req := internalRequest("acme")
+
+	dl, err := newPluginDownload(internalNamespace("acme"), internalRelease(req, data), req)
+	if err != nil {
+		t.Fatalf("new download: %v", err)
+	}
+
+	dl.archive.Size = size(s.maxFile)
+
+	got, err := s.StreamPluginArchive(t.Context(), internalCaller(), PluginRef{req: req, dl: dl})
+	if got != nil {
+		t.Fatalf("a download with a stored size out of the limit returned an archive: %+v", got)
+	}
+
+	if !errors.Is(err, ErrIntegrity) {
+		t.Fatalf("stream = %v, want ErrIntegrity", err)
+	}
+
+	if n := gets.Load(); n != 0 {
+		t.Fatalf("blob reads = %d, want 0", n)
+	}
+
+	entries := aud.all()
+	if len(entries) != 1 {
+		t.Fatalf("audit entries = %d, want 1: %+v", len(entries), entries)
+	}
+
+	if en := entries[0]; en.Outcome != audit.OutcomeDenied || en.Reason != "stored archive fails its checksum" {
+		t.Fatalf("entry = %+v", en)
 	}
 }
 

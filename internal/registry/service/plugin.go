@@ -200,6 +200,10 @@ func (s *Service) authorizePluginRead(ctx context.Context, c *Caller, rec namesp
 // validPluginRequest reports whether the fields of req are in their
 // allowlists. The check runs before any read of the release store.
 func validPluginRequest(addr registry.Address, req PluginRequest) bool {
+	// Defense in depth: the route applies the same allowlist to the file name
+	// before it calls the service, and newPluginDownload checks the release
+	// too. This check stays so that a new caller of the service cannot skip it.
+	// It does not rely on the route.
 	return addr.Validate() == nil && registry.ValidateVersion(req.Version) == nil &&
 		platformPartRE.MatchString(req.OS) && platformPartRE.MatchString(req.Arch)
 }
@@ -306,6 +310,11 @@ func readFailed(err error) *pluginRefusal {
 func (s *Service) openPluginBlob(ctx context.Context, dl *pluginDownload) (io.ReadCloser, *pluginRefusal) {
 	// The stored size bounds the read. A size outside the limit of an archive
 	// is not a size that a publish stored, so the blob is not read.
+	//
+	// Defense in depth: the publish refuses a file over the limit, and the
+	// release store refuses an archive with a size that is not positive. This
+	// check stays so that a stored row with another size opens no blob. It does
+	// not rely on the publish or on the store.
 	if dl.archive.Size <= 0 || dl.archive.Size > s.maxFile {
 		return nil, corrupt()
 	}

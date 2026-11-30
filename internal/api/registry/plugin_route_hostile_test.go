@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	apiregistry "opendustpan.org/opendustpan/internal/api/registry"
 	"opendustpan.org/opendustpan/internal/registry/pgpfixture"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -215,6 +216,33 @@ func wantNoArchiveNoEcho(t *testing.T, got response, archive []byte, file string
 	}
 }
 
+// TestPluginFileInBound proves the length bound of the download file name
+// alone: a name of 255 bytes passes the bound and a name of 256 bytes does not.
+func TestPluginFileInBound(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		size int
+		want bool
+	}{
+		{"guard: 256 bytes is refused", 256, false},
+		{"guard: 10000 bytes is refused", 10000, false},
+		{"255 bytes is accepted", 255, true},
+		{"the longest valid name is accepted", 219, true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := apiregistry.PluginFileLengthAllowed(strings.Repeat("a", tt.size)); got != tt.want {
+				t.Errorf("PluginFileLengthAllowed(%d bytes) = %t, want %t", tt.size, got, tt.want)
+			}
+		})
+	}
+}
+
 // TestPluginRoutes_DownloadRefusesHostileFileName proves that the download
 // route refuses a file name that is not a plugin archive name: 404, no archive
 // byte, no read of the release store, and an answer that does not hold the
@@ -247,6 +275,7 @@ func TestPluginRoutes_DownloadRefusesHostileFileName(t *testing.T) {
 		{"wrong suffix", "pulumi-resource-payments-v1.0.0-linux-amd64.tar"},
 		{"zip suffix", "pulumi-resource-payments-v1.0.0-linux-amd64.zip"},
 		{"over-length name", "pulumi-resource-" + strings.Repeat("a", 250) + "-v1.0.0-linux-amd64.tar.gz"},
+		{"name of 256 bytes", "pulumi-resource-" + strings.Repeat("a", 214) + "-v1.0.0-linux-amd64.tar.gz"},
 		{"empty os", "pulumi-resource-payments-v1.0.0--amd64.tar.gz"},
 		{"empty arch", "pulumi-resource-payments-v1.0.0-linux-.tar.gz"},
 		{"null byte", "pulumi-resource-payments%00-v1.0.0-linux-amd64.tar.gz"},

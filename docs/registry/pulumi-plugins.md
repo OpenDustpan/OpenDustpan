@@ -49,14 +49,29 @@ curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
 
 ## Step 2: publish a version
 
-Upload each file of the set. The answer holds a token for each file:
+Upload each file of the set: each archive, the checksums file and the
+signature file. Send one command for each file. The answer to each command
+holds an upload token for that file:
 
 ```sh
 curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
   -H "Content-Type: application/octet-stream" \
   --data-binary @pulumi-resource-payments-v1.0.0-linux-amd64.tar.gz \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/uploads
+
+curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
+  -H "Content-Type: application/octet-stream" \
+  --data-binary @pulumi-resource-payments-v1.0.0_SHA256SUMS \
+  https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/uploads
+
+curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
+  -H "Content-Type: application/octet-stream" \
+  --data-binary @pulumi-resource-payments-v1.0.0_SHA256SUMS.sig \
+  https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/uploads
 ```
+
+For a plugin with archives for more than one platform, send the same command
+for each archive.
 
 Name the files in one request. Send an `Idempotency-Key` header, so that a
 retry after a timeout is safe:

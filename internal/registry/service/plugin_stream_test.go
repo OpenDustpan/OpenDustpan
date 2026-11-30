@@ -140,7 +140,8 @@ func testStreamCutRead(t *testing.T) {
 	}
 
 	en := dlOnlyEntry(t, e)
-	if en.Outcome != audit.OutcomeFailure || en.Reason != "blob-read-failed" {
+	if en.Outcome != audit.OutcomeFailure || en.Reason != "blob-read-failed" || en.Version != dlVersion ||
+		dlChange(en, "registry.plugin") != dlName || dlChange(en, "registry.platform") != dlPlatform {
 		t.Fatalf("entry = %+v", en)
 	}
 

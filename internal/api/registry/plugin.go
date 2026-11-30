@@ -170,10 +170,14 @@ var platformPartRE = regexp.MustCompile(`^[a-z0-9]+$`)
 // A text that fails gives a request with no name. The service refuses that
 // request, writes its audit entry and answers as for an unknown plugin, so the
 // text never reaches a store or an answer.
+//
+// Defense in depth: the service checks the request again and the store reads
+// by address only. This boundary check stays so that no text outside the
+// allowlist reaches the service. It does not rely on those layers.
 func pluginRequestOf(ns namespace.Name, file string) service.PluginRequest {
 	none := service.PluginRequest{Namespace: ns, Name: "", Version: "", OS: "", Arch: ""}
 
-	if len(file) > maxPluginFileBytes {
+	if !pluginFileInBound(file) {
 		return none
 	}
 
@@ -215,6 +219,18 @@ func pluginRequestOf(ns namespace.Name, file string) service.PluginRequest {
 	}
 
 	return none
+}
+
+// pluginFileInBound reports whether the file name is at most maxPluginFileBytes
+// long. The longest valid archive name is shorter, so the bound does not change
+// which names pluginRequestOf accepts. It stops the parse of a long text before
+// the split and the loop.
+//
+// Defense in depth: the allowlist checks after this bound refuse a long text
+// too; this bound stays so that the parse cost has a limit that does not rely
+// on those checks.
+func pluginFileInBound(file string) bool {
+	return len(file) <= maxPluginFileBytes
 }
 
 func validPlatformPart(s string) bool {

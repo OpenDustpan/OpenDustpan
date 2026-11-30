@@ -340,7 +340,9 @@ type docsRun struct {
 }
 
 // runPluginDocs runs the commands of the docs page in their order, and fails
-// the test unless each of the four commands ran.
+// the test unless each route got the expected number of commands: one key
+// command, one upload command for each file of the release, one publish
+// command and one download command.
 func runPluginDocs(t *testing.T, env *e2e.Env, blocks []string) {
 	t.Helper()
 
@@ -381,13 +383,22 @@ func runPluginDocs(t *testing.T, env *e2e.Env, blocks []string) {
 		}
 	}
 
-	if len(ran) != 4 {
+	// The page uploads each file of the set with its own command: the
+	// archive, the checksums file and the signature file.
+	want := map[string]int{
+		"/keys":    1,
+		"/uploads": len(run.set.files()),
+		"/plugins/" + pluginName + "/versions/1.0.0": 1,
+		"/plugins/" + run.set.archiveName:            1,
+	}
+
+	if len(ran) != len(want) {
 		t.Fatalf("the docs commands reached %v, want the key, upload, publish and download routes", ran)
 	}
 
-	for path, n := range ran {
-		if n != 1 {
-			t.Fatalf("the docs page has %d commands for %s, want 1", n, path)
+	for path, n := range want {
+		if ran[path] != n {
+			t.Fatalf("the docs page has %d commands for %s, want %d", ran[path], path, n)
 		}
 	}
 }
@@ -396,38 +407,41 @@ func runPluginDocs(t *testing.T, env *e2e.Env, blocks []string) {
 func (r *docsRun) addKey(t *testing.T, req curlRequest) {
 	t.Helper()
 
-	status, body := r.send(t, req, r.dir, nil)
+	status, body := r.send(t, req, r.dir)
 	if status != http.StatusCreated || !strings.Contains(string(body), r.signer.Key.Fingerprint) {
 		t.Fatalf("the key command = %d %s, want 201 and the fingerprint", status, body)
 	}
 }
 
-// upload sends the upload command one time for each file of the release: the
-// page names the archive, and the test puts the name of each file in its
-// place. It keeps the upload token of each answer.
+// upload sends one upload command of the page as it is written, and keeps
+// the upload token of the answer. The command must send a file of the
+// release that no earlier command sent.
 func (r *docsRun) upload(t *testing.T, req curlRequest) {
 	t.Helper()
 
-	if req.dataFile != r.set.archiveName {
-		t.Fatalf("the upload command sends %q, want the file %s", req.dataFile, r.set.archiveName)
+	name := req.dataFile
+	if _, ok := r.set.files()[name]; !ok {
+		t.Fatalf("the upload command sends %q, which is not a file of the release", name)
 	}
 
-	for name := range r.set.files() {
-		status, body := r.send(t, req, r.dir, map[string]string{r.set.archiveName: name})
-		if status != http.StatusCreated {
-			t.Fatalf("the upload command for %s = %d %s, want 201", name, status, body)
-		}
-
-		var doc struct {
-			Upload string `json:"upload"`
-		}
-
-		if err := json.Unmarshal(body, &doc); err != nil || doc.Upload == "" {
-			t.Fatalf("the upload answer for %s %q: %v", name, body, err)
-		}
-
-		r.uploads[name] = doc.Upload
+	if _, ok := r.uploads[name]; ok {
+		t.Fatalf("the docs page uploads %s more than one time", name)
 	}
+
+	status, body := r.send(t, req, r.dir)
+	if status != http.StatusCreated {
+		t.Fatalf("the upload command for %s = %d %s, want 201", name, status, body)
+	}
+
+	var doc struct {
+		Upload string `json:"upload"`
+	}
+
+	if err := json.Unmarshal(body, &doc); err != nil || doc.Upload == "" {
+		t.Fatalf("the upload answer for %s %q: %v", name, body, err)
+	}
+
+	r.uploads[name] = doc.Upload
 }
 
 // docsPublishFile is one file of the body of the publish command.
@@ -472,7 +486,7 @@ func (r *docsRun) publish(t *testing.T, req curlRequest) {
 
 	req.data = []byte(text)
 
-	status, body := r.send(t, req, r.dir, nil)
+	status, body := r.send(t, req, r.dir)
 	if status != http.StatusOK || !strings.Contains(string(body), r.signer.Key.Fingerprint) {
 		t.Fatalf("the publish command = %d %s, want 200 and the fingerprint", status, body)
 	}
@@ -489,7 +503,7 @@ func (r *docsRun) download(t *testing.T, req curlRequest) {
 
 	out := t.TempDir()
 
-	status, body := r.send(t, req, out, nil)
+	status, body := r.send(t, req, out)
 	if status != http.StatusOK {
 		t.Fatalf("the download command = %d %s, want 200", status, body)
 	}
@@ -501,20 +515,15 @@ func (r *docsRun) download(t *testing.T, req curlRequest) {
 }
 
 // send sends req to the test server with the TLS client of the env. It reads
-// the body file in r.dir, with the names in rename changed, and writes the
-// answer to the output file in out. It returns the status and the answer.
-func (r *docsRun) send(t *testing.T, req curlRequest, out string, rename map[string]string) (int, []byte) {
+// the body file in r.dir and writes the answer to the output file in out. It
+// returns the status and the answer.
+func (r *docsRun) send(t *testing.T, req curlRequest, out string) (int, []byte) {
 	t.Helper()
 
 	data := req.data
 
 	if req.dataFile != "" {
-		name := req.dataFile
-		if to, ok := rename[name]; ok {
-			name = to
-		}
-
-		data = readDocsFile(t, r.dir, name)
+		data = readDocsFile(t, r.dir, req.dataFile)
 		if req.stripNewlines {
 			data = bytes.ReplaceAll(bytes.ReplaceAll(data, []byte("\r"), nil), []byte("\n"), nil)
 		}
