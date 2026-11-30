@@ -26,6 +26,11 @@ type createTx struct {
 // CountOpen implements jobstore.Tx: no job is open.
 func (createTx) CountOpen(context.Context, namespace.Name, string) (int, error) { return 0, nil }
 
+// UnitNamespace implements jobstore.Tx: every unit is live in the test namespace.
+func (createTx) UnitNamespace(context.Context, string) (namespace.Name, bool, error) {
+	return testNamespace, true, nil
+}
+
 // InsertJob implements jobstore.Tx.
 func (createTx) InsertJob(context.Context, jobstore.Row) error { return nil }
 

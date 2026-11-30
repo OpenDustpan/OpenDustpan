@@ -544,11 +544,41 @@ func (s *Store) ListFreezes(ctx context.Context, ns namespace.Name, since time.T
 	return out, err
 }
 
-// createIn stores j in the transaction tx, or returns the job that its
-// idempotency key already names.
-func (s *Store) createIn(ctx context.Context, tx Tx, j *job.Job, d *durable.StartRequest,
-	e []audit.Entry,
-) (job.Job, bool, error) {
+// createRequest is what one create stores: the job, its dispatch, the fence of
+// its namespace and its audit entries.
+type createRequest struct {
+	job      *job.Job
+	dispatch *durable.StartRequest
+	fence    namespace.Fence
+	entries  []audit.Entry
+}
+
+// checkUnitNamespace returns job.ErrInvalid unless the unit ID of j names a
+// live unit of the namespace ns. An unknown unit ID and a failed read refuse
+// the job (fail closed).
+//
+// Defense in depth: checkNewJob checks the namespace of the reference, and the
+// service and the handler resolve the unit. This read stays so that a caller
+// with a forged reference cannot reach a unit of another namespace.
+func checkUnitNamespace(ctx context.Context, tx Tx, j *job.Job, ns namespace.Name) error {
+	unitNS, found, err := tx.UnitNamespace(ctx, j.Spec.Unit.UnitID())
+	if err != nil {
+		return fmt.Errorf("job %s: read the unit: %w", j.ID, err)
+	}
+
+	if !found || unitNS != ns {
+		return fmt.Errorf("job %s: unit ID %q is not a live unit of namespace %q (unit namespace %q): %w",
+			j.ID, j.Spec.Unit.UnitID(), ns, unitNS, job.ErrInvalid)
+	}
+
+	return nil
+}
+
+// createIn stores the job of req in the transaction tx, or returns the job that
+// its idempotency key already names.
+func (s *Store) createIn(ctx context.Context, tx Tx, req *createRequest) (job.Job, bool, error) {
+	j, d, e := req.job, req.dispatch, req.entries
+
 	now, err := tx.Now(ctx)
 	if err != nil {
 		return job.Job{}, false, err
@@ -557,6 +587,10 @@ func (s *Store) createIn(ctx context.Context, tx Tx, j *job.Job, d *durable.Star
 	first, ok, err := s.sameKey(ctx, tx, j, now, e)
 	if err != nil || ok {
 		return first, false, err
+	}
+
+	if unitErr := checkUnitNamespace(ctx, tx, j, req.fence.Namespace); unitErr != nil {
+		return job.Job{}, false, unitErr
 	}
 
 	if limitErr := checkLimits(ctx, tx, j.Spec.Unit.Namespace(), j.Spec.Unit.UnitID()); limitErr != nil {
@@ -607,7 +641,7 @@ func (s *Store) createOnce(ctx context.Context, j *job.Job, d *durable.StartRequ
 	err := s.run.Write(ctx, fence, func(tx Tx) error {
 		var err error
 
-		out, created, err = s.createIn(ctx, tx, j, d, e)
+		out, created, err = s.createIn(ctx, tx, &createRequest{job: j, dispatch: d, fence: fence, entries: e})
 
 		return err
 	})

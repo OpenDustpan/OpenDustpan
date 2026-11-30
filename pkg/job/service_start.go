@@ -25,7 +25,7 @@ import (
 // missingPort reports whether cfg lacks a required port.
 func (c *ServiceConfig) missingPort() bool {
 	return c.Store == nil || c.Units == nil || c.Planner == nil || c.Decider == nil || c.Authorizer == nil ||
-		c.Gates == nil || c.Fences == nil || c.Log == nil || len(c.Executors) == 0
+		c.Gates == nil || c.Fences == nil || c.Denials == nil || c.Log == nil || len(c.Executors) == 0
 }
 
 // indexExecutors returns the executors by kind. It returns ErrInvalid for a
@@ -797,10 +797,40 @@ func (s *service) persist(ctx context.Context, j *Job, fence namespace.Fence, e 
 	}
 
 	if err != nil {
+		// Fail closed: the store refused the job request, so no job starts. The
+		// refusal gets a record of its own, because the failed transaction
+		// wrote none.
+		if errors.Is(err, ErrInvalid) {
+			s.recordRefusal(ctx, fence, e)
+		}
+
 		return Job{}, false, fmt.Errorf("create job: %w", err)
 	}
 
 	return stored, isNew, nil
+}
+
+// refusedStartReason is the reason of the audit entry of a start that the job
+// store refused as not valid.
+const refusedStartReason = "start refused: the job store did not accept the unit of the job"
+
+// recordRefusal appends the denial entry of a start that the store refused as
+// not valid, in the namespace of the fence and in its own transaction. e is the
+// entry of the start. A failure to append is logged and does not change the
+// refusal: the job stays refused.
+func (s *service) recordRefusal(ctx context.Context, fence namespace.Fence, e audit.Entry) {
+	ctx, cancel := endContext(ctx)
+	defer cancel()
+
+	denial := e
+	denial.Namespace = fence.Namespace
+	denial.Outcome = audit.OutcomeDenied
+	denial.Reason = refusedStartReason
+
+	if _, err := s.denials.Append(ctx, fence, denial); err != nil {
+		s.log.WarnContext(ctx, "append the audit entry of a refused start",
+			slog.String("object", e.Object), slog.String("error", err.Error()))
+	}
 }
 
 // waitOf returns the wait reason for a create with a dispatch that failed

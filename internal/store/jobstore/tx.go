@@ -145,6 +145,10 @@ type Tx interface {
 	// returned as it is, so a rule that allows only a known kind refuses it.
 	PrincipalKind(ctx context.Context, subject string) (kind identity.Kind, found bool, err error)
 
+	// UnitNamespace returns the namespace of the live unit with the stable ID
+	// unitID, and false when no live unit has the ID.
+	UnitNamespace(ctx context.Context, unitID string) (namespace.Name, bool, error)
+
 	// Job returns the job id, and false when none exists.
 	Job(ctx context.Context, id job.ID) (Row, bool, error)
 	// JobByKey returns the job of the namespace with the key, and false

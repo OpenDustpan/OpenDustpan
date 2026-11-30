@@ -292,6 +292,61 @@ func checkStartRequest(t *testing.T, req job.StartRequest) {
 	}
 }
 
+// TestCreateJobNeverTakesAUnitID proves that a body with the stable ID of a
+// unit of another namespace starts no job on that unit: the handler refuses the
+// field, or the unit of the request is the unit that the namespace of the path
+// and the tool and the name of the body name, with no unit ID.
+func TestCreateJobNeverTakesAUnitID(t *testing.T) {
+	t.Parallel()
+
+	const foreignID = "unt-of-another-namespace"
+
+	tests := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "a unit ID in the unit",
+			body: `{"unit":{"tool":"opentofu","name":"net","id":"` + foreignID + `","unitId":"` + foreignID +
+				`"},"operation":"plan","pool":"ci"}`,
+		},
+		{
+			name: "a unit ID beside the unit",
+			body: `{"unit":{"tool":"opentofu","name":"net"},"unitId":"` + foreignID + `","unit_id":"` + foreignID +
+				`","operation":"plan","pool":"ci"}`,
+		},
+		{
+			name: "a namespace beside the unit",
+			body: `{"unit":{"tool":"opentofu","name":"net","namespace":"beta"},"namespace":"beta",` +
+				`"operation":"plan","pool":"ci"}`,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			starter := newFakeStarter(t)
+			h := newStartHandler(t, newAuthorizer(readsNamespace()...), newFakeJobs(), starter, nil)
+
+			rec := post(t, h, testToken, tc.body)
+			if rec.Code >= http.StatusInternalServerError {
+				t.Fatalf("status = %d %s, want a refusal or a start", rec.Code, rec.Body.String())
+			}
+
+			starter.mu.Lock()
+			defer starter.mu.Unlock()
+
+			for _, req := range starter.requests {
+				if req.Unit.UnitID() != "" || req.Unit.String() != "opentofu:acme/net" {
+					t.Fatalf("start of %s with unit ID %q, want opentofu:acme/net with no unit ID",
+						req.Unit, req.Unit.UnitID())
+				}
+			}
+		})
+	}
+}
+
 func TestStartJobReplay(t *testing.T) {
 	t.Parallel()
 

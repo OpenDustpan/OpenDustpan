@@ -74,6 +74,7 @@ func (w *jobTokenWorld) harness() jobtokentest.Harness {
 		ReleaseClaim:        w.releaseClaim,
 		EndJob:              w.endJob,
 		MoveJob:             w.moveJob,
+		SetJobUnitID:        w.setJobUnitID,
 		WriteRaw:            w.writeRaw,
 		WriteRawInNamespace: w.writeRawInNamespace,
 		Audit:               w.entries,
@@ -119,6 +120,10 @@ func (w *jobTokenWorld) makeUnit(t *testing.T, ns, tool, name string) identity.O
 			VALUES (?, ?, ?, 1, 0, 0)`, ns, name, unit.UnitID())
 	}
 
+	// The job store creates a job only on a unit that is live in the inventory.
+	w.exec(t, `INSERT INTO inventory (namespace, tool, name, unit_id, display_name, last_changed_ms)
+		VALUES (?, ?, ?, ?, ?, 0)`, ns, tool, name, unit.UnitID(), name)
+
 	return unit
 }
 
@@ -131,6 +136,8 @@ func (w *jobTokenWorld) deleteUnit(t *testing.T, unit identity.Object) {
 	} else {
 		w.exec(t, `UPDATE workspaces SET deleted_at_ms = ? WHERE id = ?`, jobTokenMs, unit.UnitID())
 	}
+
+	w.exec(t, `DELETE FROM inventory WHERE unit_id = ?`, unit.UnitID())
 }
 
 // purgeUnit removes the unit row without a service or handler check.
@@ -142,6 +149,8 @@ func (w *jobTokenWorld) purgeUnit(t *testing.T, unit identity.Object) {
 	} else {
 		w.exec(t, `DELETE FROM workspaces WHERE id = ?`, unit.UnitID())
 	}
+
+	w.exec(t, `DELETE FROM inventory WHERE unit_id = ?`, unit.UnitID())
 }
 
 // makePrincipal makes the principal with the subject subject.
@@ -219,6 +228,7 @@ func (w *jobTokenWorld) renameNamespace(t *testing.T, ns namespace.Name, newName
 
 	w.exec(t, `UPDATE stacks SET namespace = ? WHERE namespace = ?`, newName, ns.String())
 	w.exec(t, `UPDATE workspaces SET namespace = ? WHERE namespace = ?`, newName, ns.String())
+	w.exec(t, `UPDATE inventory SET namespace = ? WHERE namespace = ?`, newName, ns.String())
 }
 
 // rename returns the reference of unit under newName. The stable unit ID stays.
@@ -236,6 +246,8 @@ func (w *jobTokenWorld) rename(t *testing.T, unit identity.Object, newName strin
 	} else {
 		w.exec(t, `UPDATE workspaces SET name = ? WHERE id = ?`, newName, unit.UnitID())
 	}
+
+	w.exec(t, `UPDATE inventory SET name = ?1, display_name = ?1 WHERE unit_id = ?2`, newName, unit.UnitID())
 
 	return ref.WithUnitID(unit.UnitID())
 }
@@ -387,6 +399,13 @@ func (w *jobTokenWorld) endJob(t *testing.T, id job.ID) {
 	t.Helper()
 
 	w.exec(t, "UPDATE jobs SET state = ? WHERE id = ?", string(job.StateSucceeded), string(id))
+}
+
+// setJobUnitID sets the unit ID of the job id with no check.
+func (w *jobTokenWorld) setJobUnitID(t *testing.T, id job.ID, unitID string) {
+	t.Helper()
+
+	w.exec(t, "UPDATE jobs SET unit_id = ? WHERE id = ?", unitID, string(id))
 }
 
 // moveJob makes op the current operation of the job id.

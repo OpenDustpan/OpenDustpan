@@ -47,6 +47,28 @@ type svcStore struct {
 	damagedCancels []damagedCancel
 	// getDamagedErr fails GetDamaged. cancelDamagedErr fails CancelDamaged.
 	getDamagedErr, cancelDamagedErr error
+	// liveUnits maps the ID of each live unit to its namespace. When it is
+	// not nil, Create refuses a job with job.ErrInvalid unless its unit ID
+	// names a live unit of the namespace of the fence, as a store does.
+	liveUnits map[string]namespace.Name
+}
+
+// svcDenials is a job.DenialAuditor that keeps what it gets, with the
+// namespace of the fence of each append.
+type svcDenials struct {
+	mu      sync.Mutex
+	entries []audit.Entry
+	fences  []namespace.Fence
+}
+
+func (d *svcDenials) Append(_ context.Context, f namespace.Fence, e audit.Entry) (audit.Entry, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	d.entries = append(d.entries, e)
+	d.fences = append(d.fences, f)
+
+	return e, nil
 }
 
 // damagedCreatedAt and damagedChangedAt are the times that the fake store
@@ -75,7 +97,7 @@ type createCall struct {
 
 func newSvcStore() *svcStore {
 	return &svcStore{
-		damaged: nil, damagedCancels: nil, getDamagedErr: nil, cancelDamagedErr: nil,
+		damaged: nil, damagedCancels: nil, getDamagedErr: nil, cancelDamagedErr: nil, liveUnits: nil,
 		mu:           sync.Mutex{},
 		creates:      nil,
 		applies:      nil,
@@ -93,6 +115,14 @@ func (s *svcStore) Create(
 ) (job.Job, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if s.liveUnits != nil {
+		ns, live := s.liveUnits[j.Spec.Unit.UnitID()]
+		if !live || ns != f.Namespace {
+			return job.Job{}, false, fmt.Errorf("unit ID %q is not a live unit of namespace %q: %w",
+				j.Spec.Unit.UnitID(), f.Namespace, job.ErrInvalid)
+		}
+	}
 
 	s.creates = append(s.creates, createCall{job: j, dispatch: d, fence: f, entries: e})
 
@@ -396,6 +426,7 @@ type rig struct {
 	decider *svcDecider
 	authz   *svcAuthorizer
 	gates   *svcGates
+	denials *svcDenials
 	unit    identity.Object
 	now     time.Time
 }
@@ -473,9 +504,10 @@ func newRig(t *testing.T, opts ...rigOption) *rig {
 			},
 			fail: map[string]error{}, asked: nil, denied: "bob",
 		},
-		gates: &svcGates{mu: sync.Mutex{}, enforced: nil, err: nil, asked: nil},
-		unit:  unit,
-		now:   time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC),
+		gates:   &svcGates{mu: sync.Mutex{}, enforced: nil, err: nil, asked: nil},
+		denials: &svcDenials{mu: sync.Mutex{}, entries: nil, fences: nil},
+		unit:    unit,
+		now:     time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC),
 	}
 
 	cfg := job.ServiceConfig{
@@ -485,6 +517,7 @@ func newRig(t *testing.T, opts ...rigOption) *rig {
 		Authorizer: r.authz,
 		Gates:      r.gates,
 		Fences:     svcFences{err: nil},
+		Denials:    r.denials,
 		Freezes:    nil, Switches: nil,
 		Now:       func() time.Time { return r.now },
 		NewID:     func() job.ID { return job.ID("job-fixed") },
@@ -907,6 +940,99 @@ func TestUnknownUnitLooksLikeDenied(t *testing.T) {
 
 	if strings.Contains(errMissing.Error(), "other") {
 		t.Fatalf("error %q names the unit that the caller asked for", errMissing)
+	}
+}
+
+// TestStartRefusesUnitIDOfOtherNamespace proves that a start whose unit has the
+// ID of a unit of another namespace, or the ID of no live unit, starts no job,
+// answers job.ErrInvalid, and writes one denial entry in the namespace of the
+// fence and none in the namespace of the unit.
+func TestStartRefusesUnitIDOfOtherNamespace(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		unitID string
+	}{
+		{name: "a unit ID of a unit of another namespace", unitID: "unt-beta"},
+		{name: "a unit ID that names no live unit", unitID: "unt-nowhere"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newRig(t)
+			r.store.liveUnits = map[string]namespace.Name{"unt-web": "acme", "unt-beta": "beta"}
+
+			hostile := r.unit.WithUnitID(tc.unitID)
+			r.rebuild(t, func(c *job.ServiceConfig) {
+				c.Units = svcUnits{unit: r.unit, err: nil, other: &hostile, byID: nil}
+			})
+
+			_, err := r.svc.Start(t.Context(), actorOf("ada"), r.plan(""))
+			if !errors.Is(err, job.ErrInvalid) {
+				t.Fatalf("Start = %v, want job.ErrInvalid", err)
+			}
+
+			checkRefusedStart(t, r)
+		})
+	}
+}
+
+// rebuild builds the service of r again with the config changed by change.
+func (r *rig) rebuild(t *testing.T, change func(*job.ServiceConfig)) {
+	t.Helper()
+
+	cfg := job.ServiceConfig{
+		Store: r.store, Units: svcUnits{unit: r.unit, err: nil, other: nil, byID: nil}, Planner: r.planner,
+		Executors:  []job.Executor{svcExecutor{kind: job.ExecutorRunner, err: nil}},
+		Decider:    r.decider,
+		Authorizer: r.authz,
+		Gates:      r.gates,
+		Fences:     svcFences{err: nil},
+		Denials:    r.denials,
+		Freezes:    nil, Switches: nil,
+		Now:       func() time.Time { return r.now },
+		NewID:     func() job.ID { return job.ID("job-fixed") },
+		Log:       slog.New(slog.DiscardHandler),
+		Approvers: nil, MaxPlanAge: 0, Groups: nil, Artifacts: nil, FreshGuard: freshstep.Guard{},
+	}
+
+	change(&cfg)
+
+	svc, err := job.NewService(cfg)
+	if err != nil {
+		t.Fatalf("NewService = %v", err)
+	}
+
+	r.svc = svc
+}
+
+// checkRefusedStart fails t unless r holds one denial entry of acme for the
+// start of its unit and the store holds no job.
+func checkRefusedStart(t *testing.T, r *rig) {
+	t.Helper()
+
+	if len(r.store.jobs) != 0 {
+		t.Fatalf("the store holds %d jobs, want none", len(r.store.jobs))
+	}
+
+	r.denials.mu.Lock()
+	defer r.denials.mu.Unlock()
+
+	if len(r.denials.entries) != 1 {
+		t.Fatalf("denial entries = %d, want 1", len(r.denials.entries))
+	}
+
+	e, f := r.denials.entries[0], r.denials.fences[0]
+	if f.Namespace != "acme" || e.Namespace != "acme" || e.Outcome != audit.OutcomeDenied ||
+		e.Object != r.unit.String() || e.Reason == "" {
+		t.Fatalf("denial entry = %+v with fence %+v, want a denied entry of acme for %s", e, f, r.unit)
+	}
+
+	if err := e.Validate(); err != nil {
+		t.Fatalf("the denial entry is not valid: %v", err)
 	}
 }
 
@@ -1499,6 +1625,7 @@ func TestNewServiceRefusesAPartialConfig(t *testing.T) {
 			Authorizer: r.authz,
 			Gates:      r.gates,
 			Fences:     svcFences{err: nil},
+			Denials:    r.denials,
 			Freezes:    nil,
 			Switches:   nil,
 			Now:        nil,
@@ -1523,6 +1650,7 @@ func TestNewServiceRefusesAPartialConfig(t *testing.T) {
 		{name: "no authorizer", mutate: func(c *job.ServiceConfig) { c.Authorizer = nil }},
 		{name: "no gates", mutate: func(c *job.ServiceConfig) { c.Gates = nil }},
 		{name: "no fences", mutate: func(c *job.ServiceConfig) { c.Fences = nil }},
+		{name: "no denial auditor", mutate: func(c *job.ServiceConfig) { c.Denials = nil }},
 		{name: "no logger", mutate: func(c *job.ServiceConfig) { c.Log = nil }},
 		{name: "no executor", mutate: func(c *job.ServiceConfig) { c.Executors = nil }},
 		{name: "a nil executor", mutate: func(c *job.ServiceConfig) { c.Executors = []job.Executor{nil} }},

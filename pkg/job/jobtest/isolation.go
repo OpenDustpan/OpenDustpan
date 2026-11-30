@@ -7,7 +7,9 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 // testForeignNamespace gives a caller the fence of another namespace and
@@ -45,6 +47,77 @@ func testForeignNamespace(t *testing.T, h Harness) {
 	wantError(t, "Apply with an audit entry of another namespace", err, audit.ErrInvalidEntry)
 
 	assertState(t, h, stored.ID, job.StateQueued)
+}
+
+// testUnitIDOfOtherNamespace proves that a job whose unit reference names the
+// fence namespace, but carries a unit ID that belongs to another namespace or
+// to no live unit, is refused: no job, and no audit entry in either namespace.
+func testUnitIDOfOtherNamespace(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+
+	other, err := h.Domain.CreateNamespace(t.Context(), "beta")
+	if err != nil {
+		t.Fatalf("CreateNamespace = %v", err)
+	}
+
+	otherUnit, err := h.Domain.CreateUnit(t.Context(), other, "opentofu", "network")
+	if err != nil {
+		t.Fatalf("CreateUnit = %v", err)
+	}
+
+	rows := []*struct {
+		name string
+		unit identity.Object
+	}{
+		{"a unit ID of a unit of another namespace", f.unit.WithUnitID(otherUnit.UnitID())},
+		{"a unit ID that names no live unit", f.unit.WithUnitID("unit-no-such-unit")},
+	}
+
+	for _, row := range rows {
+		before := auditCounts(t, h, f.fence.Namespace, other.Namespace)
+
+		_, created, err := h.Jobs.Create(t.Context(), *newJob(row.unit, job.OperationPlan, ""), nil, f.fence,
+			[]audit.Entry{entry(f.unit, job.ActionUnitRunPlan)})
+		wantError(t, "Create with "+row.name, err, job.ErrInvalid)
+
+		if created {
+			t.Fatalf("Create with %s stored a job", row.name)
+		}
+
+		for _, ns := range []namespace.Name{f.fence.Namespace, other.Namespace} {
+			all, err := h.Jobs.List(t.Context(), job.Filter{
+				Namespace: ns, UnitID: "", States: nil, Limit: 0, After: "",
+				StateChangedBefore: time.Time{}, StateChangedAfter: time.Time{},
+			})
+			if err != nil || len(all.Jobs) != 0 {
+				t.Fatalf("List of %s after %s = %d jobs, %v; want none", ns, row.name, len(all.Jobs), err)
+			}
+		}
+
+		if after := auditCounts(t, h, f.fence.Namespace, other.Namespace); after != before {
+			t.Fatalf("audit entries after %s = %v, want %v", row.name, after, before)
+		}
+	}
+}
+
+// auditCounts returns the number of audit entries of the namespaces a and b.
+func auditCounts(t *testing.T, h Harness, a, b namespace.Name) [2]int {
+	t.Helper()
+
+	var out [2]int
+
+	for i, ns := range []namespace.Name{a, b} {
+		entries, err := h.Domain.AuditEntries(t.Context(), ns)
+		if err != nil {
+			t.Fatalf("AuditEntries(%s) = %v", ns, err)
+		}
+
+		out[i] = len(entries)
+	}
+
+	return out
 }
 
 // wantError fails t unless err wraps want.

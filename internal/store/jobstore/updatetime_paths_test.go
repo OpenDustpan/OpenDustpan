@@ -387,6 +387,11 @@ func (f *fakeTx) InsertJob(_ context.Context, r jobstore.Row) error {
 	return nil
 }
 
+// UnitNamespace implements jobstore.Tx: every unit is live in the test namespace.
+func (f *fakeTx) UnitNamespace(context.Context, string) (namespace.Name, bool, error) {
+	return testNamespace, true, nil
+}
+
 // CountOpen implements jobstore.Tx.
 func (f *fakeTx) CountOpen(_ context.Context, ns namespace.Name, unitID string) (int, error) {
 	n := 0

@@ -309,6 +309,9 @@ func TestConformance(t *testing.T) {
 			},
 			Jobs: drifttest.Jobs{
 				DriftCheck: func(_ *testing.T, u graph.Unit) job.ID { return m.mintJob(u, kindDriftCheck) },
+				Forged: func(_ *testing.T, u graph.Unit, unitID string) job.ID {
+					return m.mintJob(graph.Unit{Namespace: u.Namespace, Tool: u.Tool, ID: unitID}, kindDriftCheck)
+				},
 				Running:    func(_ *testing.T, u graph.Unit) job.ID { return m.mintJob(u, kindRunning) },
 				Failed:     func(_ *testing.T, u graph.Unit) job.ID { return m.mintJob(u, kindFailed) },
 				Canceled:   func(_ *testing.T, u graph.Unit) job.ID { return m.mintJob(u, kindCanceled) },
