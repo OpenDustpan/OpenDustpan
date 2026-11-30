@@ -1,0 +1,787 @@
+package runnerproxysvc_test
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+
+	"opendustpan.org/opendustpan/internal/runnerproxysvc"
+	"opendustpan.org/opendustpan/pkg/runner"
+	"opendustpan.org/opendustpan/pkg/runner/protocol"
+)
+
+var errSandboxDown = errors.New("the sandbox host is down ZQ9-lib-text")
+
+// fakeSandbox is a runner.Sandbox that starts no process and sets no route. It
+// records each spec, and it runs a fake launcher for each start.
+type fakeSandboxOf[H runner.SandboxHandle] struct {
+	iso      runner.Isolation
+	startErr error
+	// onStart runs inside Start, before the handle returns: the job proxy of
+	// the claim must run at that time.
+	onStart func(spec runner.SandboxSpec)
+	// launcher is the fake launcher of the handle. It runs in Wait. A nil
+	// launcher waits for Destroy or for the end that the test sends.
+	launcher func(ctx context.Context, spec runner.SandboxSpec) int
+
+	starts atomic.Int32
+
+	mu    sync.Mutex
+	specs []runner.SandboxSpec
+	last  *fakeHandle
+}
+
+// fakeSandbox is the fake with the handle type of the port. The type
+// parameter lets Start return the handle type with no named interface result
+// in the source of the method.
+type fakeSandbox = fakeSandboxOf[runner.SandboxHandle]
+
+var errBadEnv = errors.New("the sandbox spec breaks the port contract")
+
+var errBadHandle = errors.New("the fake handle is not the handle type")
+
+func newFakeSandbox(iso runner.Isolation) *fakeSandbox {
+	return &fakeSandbox{
+		iso: iso, startErr: nil, onStart: nil, launcher: nil, starts: atomic.Int32{}, mu: sync.Mutex{},
+		specs: nil, last: nil,
+	}
+}
+
+func (f *fakeSandboxOf[H]) Isolation() runner.Isolation { return f.iso }
+
+func (f *fakeSandboxOf[H]) Check(context.Context) error { return nil }
+
+func (f *fakeSandboxOf[H]) Start(_ context.Context, spec runner.SandboxSpec, _ io.Reader) (H, error) {
+	var none H
+
+	f.starts.Add(1)
+
+	// The port contract of the spec: the credential is never in Args, and the
+	// coordinator puts no variable in Env except the four proxy variables.
+	if err := checkSpecEnv(spec); err != nil {
+		return none, err
+	}
+
+	f.mu.Lock()
+	f.specs = append(f.specs, spec)
+	f.mu.Unlock()
+
+	if f.onStart != nil {
+		f.onStart(spec)
+	}
+
+	if f.startErr != nil {
+		return none, f.startErr
+	}
+
+	h := &fakeHandle{
+		spec: spec, launcher: f.launcher, ended: make(chan struct{}), destroyed: atomic.Bool{},
+		destroyErr: nil, endOnce: sync.Once{}, code: 0,
+	}
+
+	f.mu.Lock()
+	f.last = h
+	f.mu.Unlock()
+
+	out, ok := any(h).(H)
+	if !ok {
+		return none, errBadHandle
+	}
+
+	return out, nil
+}
+
+// checkSpecEnv refuses a spec with the session credential in Args or with a
+// variable in Env that is not one of the four proxy variables.
+func checkSpecEnv(spec runner.SandboxSpec) error {
+	allowed := map[string]bool{
+		"HTTP_PROXY": true, "HTTPS_PROXY": true, "http_proxy": true, "https_proxy": true,
+	}
+
+	credential := ""
+
+	for _, kv := range spec.Env {
+		name, value, _ := strings.Cut(kv, "=")
+		if !allowed[name] {
+			return fmt.Errorf("%w: %s", errBadEnv, name)
+		}
+
+		if u, err := url.Parse(value); err == nil && u.User != nil {
+			credential, _ = u.User.Password()
+		}
+	}
+
+	if credential != "" && strings.Contains(strings.Join(spec.Args, "\x00"), credential) {
+		return fmt.Errorf("%w: the credential is in Args", errBadEnv)
+	}
+
+	return nil
+}
+
+// TestFakeSandboxChecksSpec checks that the fake sandbox refuses a spec that
+// breaks the port contract, so that a coordinator that breaks it fails the
+// tests that use the fake.
+func TestFakeSandboxChecksSpec(t *testing.T) {
+	t.Parallel()
+
+	u := url.URL{Scheme: "http", User: url.UserPassword("job", "s3cr3t-cred"), Host: "10.0.0.1:3128"}
+	proxyURL := u.String()
+	good := []string{
+		"HTTP_PROXY=" + proxyURL, "HTTPS_PROXY=" + proxyURL, "http_proxy=" + proxyURL, "https_proxy=" + proxyURL,
+	}
+
+	cases := []struct {
+		name string
+		env  []string
+		args []string
+		ok   bool
+	}{
+		{name: "four proxy variables", env: good, args: []string{"run"}, ok: true},
+		{name: "no variable", env: nil, args: []string{"run"}, ok: true},
+		{name: "another variable", env: append(slices.Clone(good), "TEAM=acme"), args: []string{"run"}, ok: false},
+		{name: "only another variable", env: []string{"TEAM=acme"}, args: []string{"run"}, ok: false},
+		{name: "credential in Args", env: good, args: []string{"run", "--token=s3cr3t-cred"}, ok: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			spec := runner.SandboxSpec{
+				Name: "claim-a", Image: "img", Args: tc.args, Env: tc.env,
+				Deadline: 0, Grace: 0, MemoryVolumeSize: 0, CPU: 0, Memory: 0,
+			}
+
+			err := checkSpecEnv(spec)
+			if tc.ok && err != nil {
+				t.Errorf("checkSpecEnv = %v; want nil", err)
+			}
+
+			if !tc.ok && !errors.Is(err, errBadEnv) {
+				t.Errorf("checkSpecEnv = %v; want errBadEnv", err)
+			}
+		})
+	}
+}
+
+func (f *fakeSandboxOf[H]) spec(t *testing.T) runner.SandboxSpec {
+	t.Helper()
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if len(f.specs) == 0 {
+		t.Fatal("the sandbox did not start")
+	}
+
+	return f.specs[len(f.specs)-1]
+}
+
+func (f *fakeSandboxOf[H]) handle(t *testing.T) *fakeHandle {
+	t.Helper()
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.last == nil {
+		t.Fatal("the sandbox has no handle")
+	}
+
+	return f.last
+}
+
+// fakeHandle is one fake sandbox.
+type fakeHandle struct {
+	spec      runner.SandboxSpec
+	launcher  func(ctx context.Context, spec runner.SandboxSpec) int
+	ended     chan struct{}
+	destroyed atomic.Bool
+	// destroyErr is the error that Destroy returns.
+	destroyErr error
+	endOnce    sync.Once
+	code       int
+}
+
+// End ends the fake launcher with code.
+func (h *fakeHandle) End(code int) {
+	h.endOnce.Do(func() {
+		h.code = code
+		close(h.ended)
+	})
+}
+
+func (h *fakeHandle) Wait(ctx context.Context) (int, error) {
+	if h.launcher != nil {
+		h.End(h.launcher(ctx, h.spec))
+	}
+
+	select {
+	case <-h.ended:
+		return h.code, nil
+	case <-ctx.Done():
+		return -1, fmt.Errorf("wait: %w", ctx.Err())
+	}
+}
+
+func (h *fakeHandle) Interrupt(context.Context) error { return nil }
+
+func (h *fakeHandle) Destroy(context.Context) error {
+	h.destroyed.Store(true)
+	h.End(-1)
+
+	return h.destroyErr
+}
+
+// fakeOpener is the proxy session open of the tests.
+type fakeOpener struct {
+	opened runnerproxysvc.Opened
+	err    error
+	calls  atomic.Int32
+}
+
+func (f *fakeOpener) Open(context.Context, string) (runnerproxysvc.Opened, error) {
+	f.calls.Add(1)
+
+	return f.opened, f.err
+}
+
+func openerFor(rules ...protocol.ProxyRule) *fakeOpener {
+	opened := runnerproxysvc.Opened{Assignment: assignment(rules...), Upstream: nil}
+
+	return &fakeOpener{opened: opened, err: nil, calls: atomic.Int32{}}
+}
+
+// coordinatorFor builds a coordinator for sb and op. The host address is a
+// valid one for the isolation kinds that need it.
+func coordinatorFor(sb *fakeSandbox, op *fakeOpener) *runnerproxysvc.Coordinator {
+	res := answering([]string{"10.0.0.1"}, testHost, serverName)
+
+	return runnerproxysvc.NewCoordinator(sb, op, netip.MustParseAddr("10.200.0.1"), res)
+}
+
+// claimWith returns a claim with a spec that holds data of its own.
+func claimWith(log io.Writer) *runnerproxysvc.Claim {
+	return &runnerproxysvc.Claim{
+		Operation: "plan",
+		Spec: runner.SandboxSpec{
+			Name: "claim-a", Image: "img", Args: []string{"run"}, Env: nil,
+			Deadline: 0, Grace: 0, MemoryVolumeSize: 0, CPU: 0, Memory: 0,
+		},
+		Handoff: strings.NewReader("handoff"),
+		Log:     log,
+	}
+}
+
+// proxyAt is the address of a job proxy and the Proxy-Authorization header
+// line of its claim.
+type proxyAt struct {
+	addr string
+	auth string
+}
+
+// proxyOf reads the address and the Proxy-Authorization line of the job proxy
+// from the environment of a spec.
+func proxyOf(t *testing.T, spec runner.SandboxSpec) proxyAt {
+	t.Helper()
+
+	for _, kv := range spec.Env {
+		name, value, _ := strings.Cut(kv, "=")
+		if name != "HTTPS_PROXY" {
+			continue
+		}
+
+		u, err := url.Parse(value)
+		if err != nil {
+			t.Fatalf("HTTPS_PROXY: %v", err)
+		}
+
+		pw, _ := u.User.Password()
+
+		return proxyAt{addr: u.Host, auth: basicOf(pw)}
+	}
+
+	t.Fatal("the environment has no HTTPS_PROXY")
+
+	return proxyAt{addr: "", auth: ""}
+}
+
+// connectVia sends a CONNECT for target to the job proxy p and returns the
+// status, or an error when the connection fails.
+func connectVia(ctx context.Context, p proxyAt, target string) (int, error) {
+	var d net.Dialer
+
+	c, err := d.DialContext(ctx, "tcp", p.addr)
+	if err != nil {
+		return 0, fmt.Errorf("dial the job proxy: %w", err)
+	}
+
+	defer closeQuiet(c)
+
+	if _, err = io.WriteString(c, "CONNECT "+target+" HTTP/1.1\r\nHost: "+target+"\r\n"+p.auth+"\r\n"); err != nil {
+		return 0, fmt.Errorf("write: %w", err)
+	}
+
+	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+	if err != nil {
+		return 0, fmt.Errorf("read: %w", err)
+	}
+
+	if err = resp.Body.Close(); err != nil {
+		return 0, fmt.Errorf("close: %w", err)
+	}
+
+	return resp.StatusCode, nil
+}
+
+// TestCoordinatorStartsProxy checks the start of a proxied claim: the job
+// proxy runs before the sandbox starts, the address and the session credential
+// of the proxy are in the environment of the steps only, and the proxy stops
+// when the sandbox ends.
+//
+// Guard under test: the order in Coordinator.Start (the proxy listens before
+// Sandbox.Start). When the order changes, the CONNECT in onStart fails.
+func TestCoordinatorStartsProxy(t *testing.T) {
+	t.Parallel()
+
+	sb := newFakeSandbox(runner.IsolationProcess)
+
+	var inStart int
+
+	sb.onStart = func(spec runner.SandboxSpec) {
+		// The proxy is live at the start of the sandbox, and it refuses a host
+		// that no proxy rule names.
+		got, err := connectVia(t.Context(), proxyOf(t, spec), "other.example:443")
+		if err != nil || got != http.StatusForbidden {
+			t.Errorf("CONNECT at start: %d, %v; want 403", got, err)
+		}
+
+		inStart = got
+	}
+
+	claim := claimWith(newLogBuf())
+
+	ph, err := coordinatorFor(sb, openerFor(inspectRule(testHost, 443))).Start(t.Context(), claim)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	if !ph.Proxied() || inStart != http.StatusForbidden {
+		t.Fatalf("proxied %v, status at start %d", ph.Proxied(), inStart)
+	}
+
+	spec := sb.spec(t)
+	p := proxyOf(t, spec)
+
+	checkOnlyEnvChanged(t, &claim.Spec, &spec, p.addr)
+
+	sb.handle(t).End(0)
+
+	out, err := ph.Wait(t.Context())
+	if err != nil || out.Failed || out.ExitCode != 0 {
+		t.Errorf("Wait = %+v, %v; want a phase that ended with 0", out, err)
+	}
+
+	if _, cerr := connectVia(t.Context(), p, "other.example:443"); cerr == nil {
+		t.Error("the job proxy still serves after the phase ended")
+	}
+}
+
+// checkOnlyEnvChanged checks that the step environment gets the four proxy
+// variables and no other variable, and that nothing else in the spec changes.
+// The proxy address is not in the arguments of the launcher.
+func checkOnlyEnvChanged(t *testing.T, before, after *runner.SandboxSpec, addr string) {
+	t.Helper()
+
+	if len(after.Env) != 4 {
+		t.Errorf("env %v", after.Env)
+	}
+
+	want := *before
+	want.Env = after.Env
+
+	if !reflect.DeepEqual(*after, want) {
+		t.Errorf("spec %+v, want only Env changed", *after)
+	}
+
+	if strings.Contains(strings.Join(after.Args, " "), addr) {
+		t.Error("the proxy address is in the arguments of the launcher")
+	}
+}
+
+// TestCoordinatorClaimsAreSeparate checks that two claims get two job proxies
+// with two addresses and two session credentials, and that the proxy of one
+// claim refuses the credential of the other.
+//
+// Guard under test: newCredential in Coordinator.startProxy gives a new
+// credential for each claim. When both claims get the same credential, the
+// check of the status 407 fails.
+func TestCoordinatorClaimsAreSeparate(t *testing.T) {
+	t.Parallel()
+
+	starts := make([]*fakeSandbox, 0, 2)
+	phases := make([]*runnerproxysvc.Phase, 0, 2)
+
+	for range 2 {
+		sb := newFakeSandbox(runner.IsolationProcess)
+
+		ph, err := coordinatorFor(sb, openerFor(inspectRule(testHost, 443))).Start(t.Context(), claimWith(newLogBuf()))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		starts = append(starts, sb)
+		phases = append(phases, ph)
+	}
+
+	a, b := proxyOf(t, starts[0].spec(t)), proxyOf(t, starts[1].spec(t))
+
+	if a.addr == b.addr || a.auth == b.auth {
+		t.Error("two claims share an address or a session credential")
+	}
+
+	got, err := connectVia(t.Context(), proxyAt{addr: a.addr, auth: b.auth}, "other.example:443")
+	if err != nil || got != http.StatusProxyAuthRequired {
+		t.Errorf("credential of another claim: %d, %v; want 407", got, err)
+	}
+
+	for i, sb := range starts {
+		sb.handle(t).End(0)
+
+		if _, err = phases[i].Wait(t.Context()); err != nil {
+			t.Errorf("Wait: %v", err)
+		}
+	}
+}
+
+// openRefused is the refusal of the proxy session open with the code.
+func openRefused(code string) error {
+	return &runnerproxysvc.OpenError{Code: code}
+}
+
+// TestCoordinatorRefusedOpenFailsClaim checks the refusal of the proxy session
+// open: the claim ends failed before any step starts, the proxy gets no rules,
+// and the job log has one blocked line with the fixed reason and no text from
+// the refusal.
+//
+// Guard under test: the error check after Opener.Open in Coordinator.Start.
+// When it is removed, the sandbox starts with no proxy and the check
+// "sandbox starts" fails.
+func TestCoordinatorRefusedOpenFailsClaim(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]struct {
+		err  error
+		line string
+	}{
+		"rules-not-renderable": {openRefused(protocol.ErrorRulesNotRenderable), "rules-not-renderable"},
+		"claim-lost":           {openRefused(protocol.ErrorClaimLost), "claim-lost"},
+		"bad proof":            {openRefused(protocol.ErrorBadProof), "bad-proof"},
+		"hostile code":         {openRefused("x\r\nforged " + probeText), "unavailable"},
+		"transport error":      {errSandboxDown, "unavailable"},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			sb := newFakeSandbox(runner.IsolationProcess)
+			op := openerFor(inspectRule(testHost, 443))
+			op.err = tt.err
+			log := newLogBuf()
+
+			ph, err := coordinatorFor(sb, op).Start(t.Context(), claimWith(log))
+			if !errors.Is(err, runnerproxysvc.ErrClaimFailed) || ph != nil {
+				t.Fatalf("Start = %v, %v; want ErrClaimFailed", ph, err)
+			}
+
+			if got := sb.starts.Load(); got != 0 {
+				t.Errorf("sandbox starts %d, want 0", got)
+			}
+
+			if got := log.text(); got != blockedPrefix+"- -: "+tt.line+"\n" {
+				t.Errorf("job log %q, want the fixed line for %q", got, tt.line)
+			}
+		})
+	}
+}
+
+// TestCoordinatorRefusesBadPlan checks that a start plan that PlanStart
+// refuses fails the claim before any step starts: an isolation kind that the
+// plan does not know, and a host address that the proxy must not listen on.
+//
+// Guard under test: the error check after PlanStart in Coordinator.Start.
+func TestCoordinatorRefusesBadPlan(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]struct {
+		iso  runner.Isolation
+		host netip.Addr
+	}{
+		"unknown kind":       {runner.Isolation("docker"), netip.MustParseAddr("10.200.0.1")},
+		"unspecified host":   {runner.IsolationGVisor, netip.MustParseAddr("0.0.0.0")},
+		"no host for a host": {runner.IsolationFirecracker, netip.Addr{}},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			sb := newFakeSandbox(tt.iso)
+			log := newLogBuf()
+			co := runnerproxysvc.NewCoordinator(sb, openerFor(inspectRule(testHost, 443)), tt.host, nil)
+
+			if _, err := co.Start(t.Context(), claimWith(log)); !errors.Is(err, runnerproxysvc.ErrClaimFailed) {
+				t.Fatalf("Start = %v, want ErrClaimFailed", err)
+			}
+
+			if sb.starts.Load() != 0 {
+				t.Error("the sandbox started")
+			}
+
+			if got := log.text(); got != blockedPrefix+"- -: start-failed\n" {
+				t.Errorf("job log %q", got)
+			}
+		})
+	}
+}
+
+// TestCoordinatorNoProxyWithoutRules checks the requirement "No proxy without
+// rules": a unit with no proxy rules starts no proxy and leaves the sandbox
+// spec as it is.
+//
+// Guard under test: the Plan.Proxy check in Coordinator.Start (Needed). When
+// it is removed, the coordinator starts a proxy and changes the Env.
+func TestCoordinatorNoProxyWithoutRules(t *testing.T) {
+	t.Parallel()
+
+	sb := newFakeSandbox(runner.IsolationProcess)
+	log := newLogBuf()
+	claim := claimWith(log)
+	want := claim.Spec
+
+	ph, err := coordinatorFor(sb, openerFor()).Start(t.Context(), claim)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	if ph.Proxied() {
+		t.Error("the phase has a job proxy")
+	}
+
+	if got := sb.spec(t); !reflect.DeepEqual(got, want) {
+		t.Errorf("spec %+v, want the spec of the claim %+v", got, want)
+	}
+
+	if log.text() != "" {
+		t.Errorf("job log %q, want empty", log.text())
+	}
+
+	sb.handle(t).End(0)
+
+	if out, werr := ph.Wait(t.Context()); werr != nil || out.Failed {
+		t.Errorf("Wait = %+v, %v", out, werr)
+	}
+}
+
+// TestProxyStartFailure checks the requirement "Proxy start failure": a proxy
+// that fails to start (an assignment that it cannot apply) ends the claim
+// failed before any step starts, with the fixed reason in the job log.
+//
+// Guard under test: the error check after startProxy in Coordinator.Start.
+// When it is removed, the sandbox starts with no proxy.
+func TestProxyStartFailure(t *testing.T) {
+	t.Parallel()
+
+	bad := inspectRule(testHost, 443)
+	bad.Mode = "bogus"
+
+	sb := newFakeSandbox(runner.IsolationProcess)
+	log := newLogBuf()
+
+	_, err := coordinatorFor(sb, openerFor(bad)).Start(t.Context(), claimWith(log))
+	if !errors.Is(err, runnerproxysvc.ErrClaimFailed) || !errors.Is(err, runnerproxysvc.ErrAssignment) {
+		t.Fatalf("Start = %v, want ErrClaimFailed and ErrAssignment", err)
+	}
+
+	if sb.starts.Load() != 0 {
+		t.Error("the sandbox started with no proxy")
+	}
+
+	if got := log.text(); got != blockedPrefix+"- -: start-failed\n" {
+		t.Errorf("job log %q", got)
+	}
+}
+
+// TestProxyStartFailureSandbox checks that a sandbox that fails to start after
+// the proxy ends the claim failed, and that no proxy is left: the address
+// serves nothing, and nothing falls back to a direct route.
+//
+// Guard under test: the stop of the proxy after a failed Sandbox.Start. When it
+// is removed, the address still serves and the connection check fails.
+func TestProxyStartFailureSandbox(t *testing.T) {
+	t.Parallel()
+
+	sb := newFakeSandbox(runner.IsolationProcess)
+	sb.startErr = errSandboxDown
+
+	var p proxyAt
+
+	sb.onStart = func(spec runner.SandboxSpec) { p = proxyOf(t, spec) }
+
+	log := newLogBuf()
+
+	_, err := coordinatorFor(sb, openerFor(inspectRule(testHost, 443))).Start(t.Context(), claimWith(log))
+	if !errors.Is(err, runnerproxysvc.ErrClaimFailed) {
+		t.Fatalf("Start = %v, want ErrClaimFailed", err)
+	}
+
+	if _, err = connectVia(t.Context(), p, "other.example:443"); err == nil {
+		t.Error("the job proxy of the failed claim still serves")
+	}
+
+	if got := log.text(); got != blockedPrefix+"- -: start-failed\n" || strings.Contains(got, "ZQ9") {
+		t.Errorf("job log %q", got)
+	}
+}
+
+// TestProxyStartFailureNoLog checks that a claim with no job log fails closed
+// before the proxy and the sandbox start.
+func TestProxyStartFailureNoLog(t *testing.T) {
+	t.Parallel()
+
+	sb := newFakeSandbox(runner.IsolationProcess)
+
+	_, err := coordinatorFor(sb, openerFor(inspectRule(testHost, 443))).Start(t.Context(), claimWith(nil))
+	if !errors.Is(err, runnerproxysvc.ErrNoLog) || sb.starts.Load() != 0 {
+		t.Errorf("Start = %v, starts %d; want ErrNoLog and no start", err, sb.starts.Load())
+	}
+}
+
+// TestProxyLossMidPhase checks the requirement "Proxy loss mid-phase": when
+// the job proxy stops during the phase, the sandbox is destroyed, the phase
+// ends failed with the reason proxy-lost, the job log has one blocked line,
+// and the address of the proxy serves nothing.
+//
+// Guard under test: the lost channel in Phase.Wait. When it is removed, Wait
+// blocks until the sandbox ends on its own, and the test times out.
+func TestProxyLossMidPhase(t *testing.T) {
+	t.Parallel()
+
+	sb := newFakeSandbox(runner.IsolationProcess)
+	log := newLogBuf()
+
+	ph, err := coordinatorFor(sb, openerFor(inspectRule(testHost, 443))).Start(t.Context(), claimWith(log))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	p := proxyOf(t, sb.spec(t))
+
+	if err = ph.ProxyForTest().Close(); err != nil {
+		t.Fatalf("stop the proxy: %v", err)
+	}
+
+	out, err := ph.Wait(t.Context())
+	if err != nil {
+		t.Fatalf("Wait: %v", err)
+	}
+
+	if !out.Failed || out.Reason != runnerproxysvc.ReasonProxyLost {
+		t.Errorf("outcome %+v, want failed with proxy-lost", out)
+	}
+
+	if !sb.handle(t).destroyed.Load() {
+		t.Error("the sandbox was not destroyed")
+	}
+
+	if got := log.text(); got != blockedPrefix+"- -: proxy-lost\n" {
+		t.Errorf("job log %q", got)
+	}
+
+	if _, cerr := connectVia(t.Context(), p, "other.example:443"); cerr == nil {
+		t.Error("the address of the lost proxy still serves")
+	}
+}
+
+// TestLauncherTunnelLoss checks the requirement "Launcher tunnel loss": the
+// fake launcher polls the server host through the proxy, the proxy stops, the
+// poll fails closed, and the phase ends failed. The launcher has no other
+// address than the proxy, so it has no direct way to the server.
+//
+// Guard under test: the exit code of the launcher counts in Phase.Wait
+// (Failed is true for a code that is not zero).
+func TestLauncherTunnelLoss(t *testing.T) {
+	t.Parallel()
+
+	sb := newFakeSandbox(runner.IsolationProcess)
+	polled := make(chan struct{})
+	lost := make(chan struct{})
+
+	var polls, failedPolls atomic.Int32
+
+	sb.launcher = func(ctx context.Context, spec runner.SandboxSpec) int {
+		p := proxyOf(t, spec)
+
+		for {
+			_, err := connectVia(ctx, p, serverName+":9443")
+			if err != nil {
+				failedPolls.Add(1)
+
+				return 1
+			}
+
+			if polls.Add(1) == 1 {
+				close(polled)
+				<-lost
+			}
+		}
+	}
+
+	log := newLogBuf()
+
+	ph, err := coordinatorFor(sb, openerFor(inspectRule(testHost, 443))).Start(t.Context(), claimWith(log))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	type end struct {
+		out runnerproxysvc.Outcome
+		err error
+	}
+
+	done := make(chan end, 1)
+
+	go func() {
+		out, werr := ph.Wait(t.Context())
+		done <- end{out, werr}
+	}()
+
+	<-polled
+
+	if err = ph.ProxyForTest().Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	close(lost)
+
+	e := <-done
+	if e.err != nil || !e.out.Failed {
+		t.Errorf("Wait = %+v, %v; want a failed phase", e.out, e.err)
+	}
+
+	if polls.Load() < 1 {
+		t.Error("the launcher never polled through the proxy")
+	}
+}
