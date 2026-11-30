@@ -23,8 +23,8 @@ type UnitReadFailure struct {
 	// Denials appends the audit entry of a refused start, as the server wires it.
 	Denials job.DenialAuditor
 	// FailUnitRead makes each later read of the namespace of a unit fail in
-	// the store, until the test ends. It returns text that the error of the
-	// read keeps, as the driver gives it.
+	// the store, until the test ends. It returns text that the driver gives
+	// for the failed read. The refusal must not hold this text.
 	FailUnitRead func(t *testing.T) string
 	// IsDriverError reports whether err holds an error of the database driver
 	// in its chain, as errors.Is or errors.As find it.
@@ -33,7 +33,7 @@ type UnitReadFailure struct {
 
 // RunUnitReadFailure proves that a start whose store cannot read the unit of
 // the job fails closed: the job service answers job.ErrInvalid, the store holds
-// no job, the error keeps the cause of the read, and the namespace of the fence
+// no job, the error holds no text of the cause of the read, and the namespace of the fence
 // holds one denial entry for the start.
 func RunUnitReadFailure(t *testing.T, newFixture func(t *testing.T) UnitReadFailure) {
 	t.Helper()
@@ -65,8 +65,8 @@ func RunUnitReadFailure(t *testing.T, newFixture func(t *testing.T) UnitReadFail
 		t.Fatalf("Start returned job %s, want no job", started.ID)
 	}
 
-	if cause == "" || !strings.Contains(err.Error(), cause) {
-		t.Fatalf("Start error = %q, want the cause %q in its text", err, cause)
+	if cause == "" || strings.Contains(err.Error(), cause) {
+		t.Fatalf("Start error = %q, want a cause %q that is not in its text", err, cause)
 	}
 
 	if fx.IsDriverError(err) {

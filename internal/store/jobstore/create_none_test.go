@@ -88,6 +88,12 @@ func TestCreateRefusesUnitOutsideFence(t *testing.T) {
 		{name: "unit of another namespace refused", ns: "beta", found: true, err: nil, wantErr: job.ErrInvalid},
 		{name: "unknown unit ID refused", ns: "", found: false, err: nil, wantErr: job.ErrInvalid},
 		{name: "failed unit read refused", ns: "", found: false, err: errUnitRead, wantErr: job.ErrInvalid},
+		// The read answers the fence namespace and found, so only the check of
+		// the read error can refuse the job.
+		{
+			name: "failed unit read with a found unit refused",
+			ns:   testNamespace, found: true, err: errUnitRead, wantErr: job.ErrInvalid,
+		},
 	}
 
 	for _, tc := range tests {
@@ -115,9 +121,9 @@ func TestCreateRefusesUnitOutsideFence(t *testing.T) {
 }
 
 // checkUnitRefusal fails t unless err is wantErr. A refusal must also be
-// job.ErrUnitOutsideFence, so that the denial names the unit, and must keep
-// the text of the cause of a failed read, but never the cause itself: a caller
-// must not reach the driver error with errors.Is or errors.As.
+// job.ErrUnitOutsideFence, so that the denial names the unit, and must hold
+// neither the cause of a failed read nor its text: a caller must not reach the
+// driver error with errors.Is or errors.As, and must not read its text.
 func checkUnitRefusal(t *testing.T, err, wantErr, cause error) {
 	t.Helper()
 
@@ -133,8 +139,8 @@ func checkUnitRefusal(t *testing.T, err, wantErr, cause error) {
 		return
 	}
 
-	if !strings.Contains(err.Error(), cause.Error()) {
-		t.Errorf("create = %v, want the text of the cause %v", err, cause)
+	if strings.Contains(err.Error(), cause.Error()) {
+		t.Errorf("create = %v, want no text of the cause %v", err, cause)
 	}
 
 	if errors.Is(err, cause) {
@@ -152,7 +158,7 @@ type driverError struct{ msg string }
 func (e *driverError) Error() string { return e.msg }
 
 // TestCreateUnitReadFailureHidesDriverError proves that the refusal of a failed
-// unit read is job.ErrInvalid and job.ErrUnitOutsideFence, keeps the text of
+// unit read is job.ErrInvalid and job.ErrUnitOutsideFence, holds no text of
 // the driver error, and is not errors.Is or errors.As that error.
 func TestCreateUnitReadFailureHidesDriverError(t *testing.T) {
 	t.Parallel()

@@ -592,6 +592,56 @@ func TestJobStartFailsClosedOnUnitReadFailure(t *testing.T) {
 	})
 }
 
+// TestUnitNamespaceReturnsTheReadError proves that UnitNamespace returns an
+// error and no found unit when the read of the unit fails, and that the error
+// is job.ErrInvalid and job.ErrUnitOutsideFence with no driver error in its
+// chain.
+func TestUnitNamespaceReturnsTheReadError(t *testing.T) {
+	t.Parallel()
+
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL job tests", envURL)
+	}
+
+	s := open(t, base)
+
+	// The query of the unit reads the column namespace of the inventory.
+	const q = `ALTER TABLE inventory RENAME COLUMN namespace TO namespace_gone`
+	if _, err := postgres.Pool(s).Exec(t.Context(), q); err != nil {
+		t.Fatalf("make the unit read fail: %v", err)
+	}
+
+	var (
+		ns      namespace.Name
+		found   bool
+		readErr error
+	)
+
+	// The failed statement aborts the transaction, so the commit of the read
+	// can fail too. The case checks the answer of UnitNamespace only.
+	err := postgres.JobRead(t.Context(), s, func(tx jobstore.Tx) error {
+		ns, found, readErr = tx.UnitNamespace(t.Context(), "unit-1")
+
+		return nil
+	})
+	if err != nil {
+		t.Logf("JobRead after the failed read = %v", err)
+	}
+
+	if readErr == nil || found || ns != "" {
+		t.Fatalf("UnitNamespace = %q, %t, %v; want an error and no unit", ns, found, readErr)
+	}
+
+	if !errors.Is(readErr, job.ErrInvalid) || !errors.Is(readErr, job.ErrUnitOutsideFence) {
+		t.Errorf("UnitNamespace error = %v, want job.ErrInvalid and job.ErrUnitOutsideFence", readErr)
+	}
+
+	if _, ok := errors.AsType[*pgconn.PgError](readErr); ok {
+		t.Errorf("UnitNamespace error = %v, want no driver error in the error chain", readErr)
+	}
+}
+
 // setFreshSettingOff makes the job store read the setting freshAuthEnabled as
 // off, which is its default. The store fails closed with no resolver, so the
 // suite sets one that answers that no fresh step is required.

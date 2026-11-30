@@ -564,15 +564,17 @@ func checkUnitNamespace(ctx context.Context, tx Tx, j *job.Job, ns namespace.Nam
 	unitNS, found, err := tx.UnitNamespace(ctx, j.Spec.Unit.UnitID())
 	if err != nil {
 		// Fail closed: a failed read is a refusal, so that the service writes
-		// its denial entry. The cause stays in the text only, so that no caller
-		// can reach the driver error with errors.Is or errors.As.
-		return fmt.Errorf("job %s: read the unit: %w: %w: %s",
-			j.ID, job.ErrInvalid, job.ErrUnitOutsideFence, err.Error())
+		// its denial entry. The text is fixed: it holds no driver text, so that
+		// no caller can read the cause of the failure from the error.
+		return fmt.Errorf("job %s: the unit of the job could not be checked: %w: %w",
+			j.ID, job.ErrInvalid, job.ErrUnitOutsideFence)
 	}
 
 	if !found || unitNS != ns {
-		return fmt.Errorf("job %s: unit ID %q is not a live unit of namespace %q (unit namespace %q): %w: %w",
-			j.ID, j.Spec.Unit.UnitID(), ns, unitNS, job.ErrInvalid, job.ErrUnitOutsideFence)
+		// The text is fixed: it names no namespace that owns the unit and no
+		// unit ID of another namespace.
+		return fmt.Errorf("job %s: the unit of the job is not a live unit of the namespace of the fence: %w: %w",
+			j.ID, job.ErrInvalid, job.ErrUnitOutsideFence)
 	}
 
 	return nil

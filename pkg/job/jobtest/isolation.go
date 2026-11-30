@@ -3,6 +3,7 @@ package jobtest
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -68,12 +69,18 @@ func testUnitIDOfOtherNamespace(t *testing.T, h Harness) {
 		t.Fatalf("CreateUnit = %v", err)
 	}
 
+	// The last row names the namespace beta with the unit ID of a unit of acme,
+	// and the fence of acme. The unit check passes for it, so only the
+	// namespace check of the store refuses it. Its error text names beta, as
+	// the caller wrote it, so the text check skips it.
 	rows := []*struct {
-		name string
-		unit identity.Object
+		name      string
+		unit      identity.Object
+		checkText bool
 	}{
-		{"a unit ID of a unit of another namespace", f.unit.WithUnitID(otherUnit.UnitID())},
-		{"a unit ID that names no live unit", f.unit.WithUnitID("unit-no-such-unit")},
+		{"a unit ID of a unit of another namespace", f.unit.WithUnitID(otherUnit.UnitID()), true},
+		{"a unit ID that names no live unit", f.unit.WithUnitID("unit-no-such-unit"), true},
+		{"a reference of another namespace", otherUnit.WithUnitID(f.unit.UnitID()), false},
 	}
 
 	for _, row := range rows {
@@ -87,10 +94,27 @@ func testUnitIDOfOtherNamespace(t *testing.T, h Harness) {
 			t.Fatalf("Create with %s stored a job", row.name)
 		}
 
+		if row.checkText {
+			assertTextHolds(t, row.name, err, other.Namespace.String(), otherUnit.UnitID())
+		}
+
 		assertNothingStored(t, h, row.name, f.fence.Namespace, other.Namespace)
 
 		if after := auditCounts(t, h, f.fence.Namespace, other.Namespace); after != before {
 			t.Fatalf("audit entries after %s = %v, want %v", row.name, after, before)
+		}
+	}
+}
+
+// assertTextHolds fails the test unless the text of err holds none of the
+// strings in leaks. The refusal text is fixed: it holds no name of the
+// namespace that owns the unit and no unit ID of another namespace.
+func assertTextHolds(t *testing.T, name string, err error, leaks ...string) {
+	t.Helper()
+
+	for _, leak := range leaks {
+		if strings.Contains(err.Error(), leak) {
+			t.Fatalf("Create with %s = %q, want no %q in the text", name, err, leak)
 		}
 	}
 }
