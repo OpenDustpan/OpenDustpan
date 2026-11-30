@@ -564,8 +564,9 @@ func checkUnitNamespace(ctx context.Context, tx Tx, j *job.Job, ns namespace.Nam
 	unitNS, found, err := tx.UnitNamespace(ctx, j.Spec.Unit.UnitID())
 	if err != nil {
 		// Fail closed: a failed read is a refusal, so that the service writes
-		// its denial entry. The cause stays in the error.
-		return fmt.Errorf("job %s: read the unit: %w: %w: %w", j.ID, job.ErrInvalid, job.ErrUnitOutsideFence, err)
+		// its denial entry. The cause stays in the text only, so that no caller
+		// can reach the driver error with errors.Is or errors.As.
+		return fmt.Errorf("job %s: read the unit: %w: %w: %v", j.ID, job.ErrInvalid, job.ErrUnitOutsideFence, err)
 	}
 
 	if !found || unitNS != ns {

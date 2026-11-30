@@ -3,6 +3,7 @@ package jobstore_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -115,7 +116,8 @@ func TestCreateRefusesUnitOutsideFence(t *testing.T) {
 
 // checkUnitRefusal fails t unless err is wantErr. A refusal must also be
 // job.ErrUnitOutsideFence, so that the denial names the unit, and must keep
-// the cause of a failed read.
+// the text of the cause of a failed read, but never the cause itself: a caller
+// must not reach the driver error with errors.Is or errors.As.
 func checkUnitRefusal(t *testing.T, err, wantErr, cause error) {
 	t.Helper()
 
@@ -127,8 +129,50 @@ func checkUnitRefusal(t *testing.T, err, wantErr, cause error) {
 		t.Errorf("create = %v, want job.ErrUnitOutsideFence too", err)
 	}
 
-	if cause != nil && !errors.Is(err, cause) {
-		t.Errorf("create = %v, want the cause %v in the error", err, cause)
+	if cause == nil {
+		return
+	}
+
+	if !strings.Contains(err.Error(), cause.Error()) {
+		t.Errorf("create = %v, want the text of the cause %v", err, cause)
+	}
+
+	if errors.Is(err, cause) {
+		t.Errorf("create = %v, want the cause %v out of the error chain", err, cause)
+	}
+
+	if _, ok := errors.AsType[*driverError](err); ok {
+		t.Errorf("create = %v, want no driver error in the error chain", err)
+	}
+}
+
+// driverError stands for the error type of a database driver.
+type driverError struct{ msg string }
+
+func (e *driverError) Error() string { return e.msg }
+
+// TestCreateUnitReadFailureHidesDriverError proves that the refusal of a failed
+// unit read is job.ErrInvalid and job.ErrUnitOutsideFence, keeps the text of
+// the driver error, and is not errors.Is or errors.As that error.
+func TestCreateUnitReadFailureHidesDriverError(t *testing.T) {
+	t.Parallel()
+
+	now := time.UnixMilli(testClockMs).UTC()
+	base := settingTx{fakeTx: newFakeTx(now), settings: map[string]string{}, err: nil}
+	cause := &driverError{msg: "driver: no such column: namespace_gone"}
+	inserted := 0
+	tx := unitTx{
+		createTx: createTx{kindTx{settingTx: base, principals: map[string]identity.Kind{}}},
+		ns:       "", found: false, err: cause, inserted: &inserted,
+	}
+
+	s := jobstore.New(changingRunner{tx: tx, beforeWrite: func() {}}, idempotency.JobStartRetention())
+
+	_, _, err := s.Create(t.Context(), testJob(testUnit(t), now), nil, testFence(), nil)
+	checkUnitRefusal(t, err, job.ErrInvalid, cause)
+
+	if inserted != 0 {
+		t.Errorf("inserted rows = %d, want 0", inserted)
 	}
 }
 

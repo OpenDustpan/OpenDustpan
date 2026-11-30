@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/store/jobstore"
 	"opendustpan.org/opendustpan/internal/store/postgres"
@@ -580,6 +582,11 @@ func TestJobStartFailsClosedOnUnitReadFailure(t *testing.T) {
 				}
 
 				return "select namespace of unit"
+			},
+			IsDriverError: func(err error) bool {
+				_, ok := errors.AsType[*pgconn.PgError](err)
+
+				return ok
 			},
 		}
 	})

@@ -26,6 +26,9 @@ type UnitReadFailure struct {
 	// the store, until the test ends. It returns text that the error of the
 	// read keeps, as the driver gives it.
 	FailUnitRead func(t *testing.T) string
+	// IsDriverError reports whether err holds an error of the database driver
+	// in its chain, as errors.Is or errors.As find it.
+	IsDriverError func(err error) bool
 }
 
 // RunUnitReadFailure proves that a start whose store cannot read the unit of
@@ -64,6 +67,10 @@ func RunUnitReadFailure(t *testing.T, newFixture func(t *testing.T) UnitReadFail
 
 	if cause == "" || !strings.Contains(err.Error(), cause) {
 		t.Fatalf("Start error = %q, want the cause %q in its text", err, cause)
+	}
+
+	if fx.IsDriverError(err) {
+		t.Fatalf("Start error = %v, want no driver error in the error chain", err)
 	}
 
 	checkNoJobOneDenial(t, h, fence.Namespace, unit)

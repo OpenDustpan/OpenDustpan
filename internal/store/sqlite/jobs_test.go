@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	msqlite "modernc.org/sqlite"
+
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/store/jobstore"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
@@ -559,6 +561,11 @@ func TestJobStartFailsClosedOnUnitReadFailure(t *testing.T) {
 				}
 
 				return "select namespace of unit"
+			},
+			IsDriverError: func(err error) bool {
+				_, ok := errors.AsType[*msqlite.Error](err)
+
+				return ok
 			},
 		}
 	})

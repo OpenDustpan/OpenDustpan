@@ -300,6 +300,12 @@ func classifyStart(err error) (problem.Problem, bool) {
 // that no case knows is answered by package problem.
 func classifyJobRefusal(err error) (problem.Problem, bool) {
 	switch {
+	case errors.Is(err, job.ErrUnitOutsideFence):
+		// The text of this refusal can hold the text of a driver error. Send a
+		// fixed text. Defense in depth: the store keeps the driver error out of
+		// the error chain, and this case stays so that its text cannot reach a caller.
+		return problem.RefusedText("the unit is not a live unit of this namespace",
+			http.StatusBadRequest, errcode.JobInvalid), true
 	case errors.Is(err, job.ErrInvalid):
 		return problem.Refused(err, http.StatusBadRequest, errcode.JobInvalid), true
 	case errors.Is(err, job.ErrUnsupported):

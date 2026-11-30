@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -94,6 +95,13 @@ func testUnitIDOfOtherNamespace(t *testing.T, h Harness) {
 			if err != nil || len(all.Jobs) != 0 {
 				t.Fatalf("List of %s after %s = %d jobs, %v; want none", ns, row.name, len(all.Jobs), err)
 			}
+		}
+
+		// The durable store has no namespace filter: a zero filter lists the
+		// operations of both namespaces.
+		ops, err := h.Durable.List(t.Context(), durable.Filter{Kind: "", States: nil, Limit: 0})
+		if err != nil || len(ops) != 0 {
+			t.Fatalf("operations after %s = %d, %v; want none in either namespace", row.name, len(ops), err)
 		}
 
 		if after := auditCounts(t, h, f.fence.Namespace, other.Namespace); after != before {
