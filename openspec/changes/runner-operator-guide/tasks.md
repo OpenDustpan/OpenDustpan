@@ -8,8 +8,8 @@
 
 ## 2. Guide content
 
-- [ ] 2.1 Write the NEW file `docs/runner-operator-guide.md` as the runner operator docs page with pool create, join token, runner start, namespace scope, claims and logs, drain and retire. Check: TestDocsRunnerGuideCommands passes and the page uses only the routes GET /api/dustpan/v1/namespaces/{namespace}/runner-pools, ANY /runner/v1, POST /api/dustpan/v1/namespaces/{namespace}/runners/{runner}/drain, POST /api/dustpan/v1/namespaces/{namespace}/runners/{runner}/retire, and POST /api/dustpan/v1/namespaces/{namespace}/runner-pools/{pool}/join-tokens/{id}/revoke.
-- [ ] 2.2 Document common errors including expired token and wrong scope in the NEW file `docs/runner-operator-guide.md`. Check: TestDocsRunnerGuideCommands passes and each error section names one code from runner.token-used, runner.not-found, runner.retired, runner.invalid, or runner.limit and one API call in backticks.
+- [ ] 2.1 Write the NEW file `docs/guides/runner-operator-guide.md` as the runner operator docs page with pool create, join token, runner start, namespace scope, claims and logs, drain and retire. Check: TestDocsRunnerGuideCommands passes and the page uses only the routes GET /api/dustpan/v1/namespaces/{namespace}/runner-pools, ANY /runner/v1, POST /api/dustpan/v1/namespaces/{namespace}/runners/{runner}/drain, POST /api/dustpan/v1/namespaces/{namespace}/runners/{runner}/retire, POST /api/dustpan/v1/namespaces/{namespace}/runner-pools/{pool}/join-tokens, and POST /api/dustpan/v1/namespaces/{namespace}/runner-pools/{pool}/join-tokens/{id}/revoke.
+- [ ] 2.2 Document common errors including expired token and wrong scope in the NEW file `docs/guides/runner-operator-guide.md`. Check: TestDocsRunnerGuideCommands passes and each error section names one code from runner.token-used, runner.not-found, runner.retired, runner.invalid, or runner.limit and one API call in backticks.
 
 ## 3. Side effects (computed from main)
 

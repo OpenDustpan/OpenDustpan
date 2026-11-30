@@ -16,10 +16,10 @@ Errors the person may hit, and the one command that helps:
 
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
-| Join fails because the join token was already used | Server returns `runner.token-used`. Make a new single-use token and join again. | `POST /api/dustpan/v1/namespaces/{namespace}/runner-pools/{pool}/join-tokens/{id}/revoke` |
+| Join fails because the join token was already used | Server returns `runner.token-used`. Make a new single-use token and join again. | `POST /api/dustpan/v1/namespaces/{namespace}/runner-pools/{pool}/join-tokens` |
 | Pool or runner lookup fails | Server returns `runner.not-found`. List pools and check the pool id. | `GET /api/dustpan/v1/namespaces/{namespace}/runner-pools` |
 | Claim fails because the runner is retired | Server returns `runner.retired`. The retire is final, so join a new runner to the pool. | `POST /api/dustpan/v1/namespaces/{namespace}/runners/{runner}/retire` |
-| Join fails because the join token expired or was revoked | Server returns `runner.invalid`. Make a new join token and join again. | `POST /api/dustpan/v1/namespaces/{namespace}/runner-pools/{pool}/join-tokens/{id}/revoke` |
+| Join fails because the join token expired or was revoked | Server returns `runner.invalid`. Make a new join token and join again. | `POST /api/dustpan/v1/namespaces/{namespace}/runner-pools/{pool}/join-tokens` |
 | Pool gets no claims because it is scoped to the wrong namespace | No claims reach the pool. List pools and check the scope ids before more work. | `GET /api/dustpan/v1/namespaces/{namespace}/runner-pools` |
 
 Evidence for the claims above:
