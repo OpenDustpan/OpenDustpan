@@ -847,10 +847,12 @@ func (m *memDB) admit(j *job.Job, d *durable.StartRequest, fence namespace.Fence
 	}
 
 	// The unit ID must name a live unit of the namespace of the fence.
-	// Defense in depth: checkNamespace above compares only the namespace
-	// name of the reference, and the service checks the unit when it plans
-	// the job; this check stays so that a create with a unit ID of another
-	// namespace fails in the store even when those checks are skipped.
+	// Defense in depth: this check is independent of the store layer (the
+	// unit read of createIn in the SQL stores), of checkNamespace above,
+	// which compares only the namespace name of the reference, and of the
+	// service, which checks the unit when it plans the job. It stays so that
+	// a create with a unit ID of another namespace fails in this double even
+	// when each of those checks is skipped.
 	ref, live := m.units[j.Spec.Unit.UnitID()]
 	if !live || ref.Namespace != fence.Namespace {
 		return fmt.Errorf("job %s: the unit of the job is not a live unit of the namespace of the fence: %w: %w",
