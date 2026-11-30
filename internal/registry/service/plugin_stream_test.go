@@ -13,6 +13,7 @@ import (
 	"opendustpan.org/opendustpan/internal/registry/service"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/registry"
 )
 
@@ -369,8 +370,9 @@ func checkSendFailedEntry(t *testing.T, en audit.Entry, data []byte) {
 func testStreamSuccessFirst(t *testing.T) {
 	t.Parallel()
 
+	data := streamData()
 	e := dlNew(t, nil)
-	dlSeed(t, e, registry.KindPlugin, streamData())
+	dlSeed(t, e, registry.KindPlugin, data)
 
 	got, err := dlOpen(t, e, dlRequest(acme))
 	if err != nil {
@@ -379,8 +381,14 @@ func testStreamSuccessFirst(t *testing.T) {
 
 	defer closeQuietly(got)
 
-	if en := dlOnlyEntry(t, e); en.Outcome != audit.OutcomeSuccess {
-		t.Fatalf("entry = %+v", en)
+	// The success entry names the principal, the namespace, the plugin, the
+	// version, the platform and the SHA-256 of the archive.
+	en := dlOnlyEntry(t, e)
+	if en.Outcome != audit.OutcomeSuccess || en.Subject != subject || en.Namespace != acme ||
+		en.Action != string(identity.ActionRegistryRead) || en.Version != dlVersion ||
+		dlChange(en, "registry.plugin") != dlName || dlChange(en, "registry.platform") != dlPlatform ||
+		dlChange(en, "registry.archiveSha256") != hashOf(data) {
+		t.Fatalf("success entry = %+v", en)
 	}
 }
 

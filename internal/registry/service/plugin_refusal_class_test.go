@@ -91,8 +91,16 @@ func (f faultStore) Publish(ctx context.Context, r registry.Release, fence names
 	return f.err
 }
 
-// refusalEnv returns an environment whose release store fails Publish with err.
-func refusalEnv(t *testing.T, err error) *env {
+// failingVerifier is a signature verifier that fails every call with err.
+type failingVerifier struct{ err error }
+
+func (v failingVerifier) Verify(context.Context, []byte, []byte, []registry.TrustedKey) (string, error) {
+	return "", v.err
+}
+
+// refusalEnv returns an environment whose release store fails Publish with err,
+// and whose signature verifier fails with verifyErr when it is not nil.
+func refusalEnv(t *testing.T, err, verifyErr error) *env {
 	t.Helper()
 
 	e := newEnv(t, false)
@@ -106,6 +114,10 @@ func refusalEnv(t *testing.T, err error) *env {
 		aud: e.aud, logger: slog.New(slog.NewTextHandler(e.logs, nil)), onFail: func() { *e.failures++ },
 	})
 	cfg.Store = faultStore{memStore: e.store, err: err}
+
+	if verifyErr != nil {
+		cfg.Verifier = failingVerifier{err: verifyErr}
+	}
 
 	svc, newErr := service.New(cfg)
 	if newErr != nil {
@@ -122,6 +134,8 @@ type classCase struct {
 	name string
 	// storeErr is the error of Publish in the release store.
 	storeErr error
+	// verifyErr, when it is not nil, is the error of the signature verifier.
+	verifyErr error
 	// repeat publishes the set a second time: the first publish removes the
 	// staged files, so the second names files that do not exist.
 	repeat bool
@@ -131,20 +145,25 @@ type classCase struct {
 
 func classCases() []classCase {
 	return []classCase{
-		{"a file that is not staged", nil, true, service.ErrNotStaged, "not-staged"},
+		{"a file that is not staged", nil, nil, true, service.ErrNotStaged, "not-staged"},
 		{
-			"a fenced write", fmt.Errorf("publish release: %w", namespace.ErrFenced), false,
+			"a fenced write", fmt.Errorf("publish release: %w", namespace.ErrFenced), nil, false,
 			namespace.ErrFenced, "fenced",
 		},
-		{"a store error", errStoreHost, false, service.ErrPublishFailed, "store-error"},
+		{"a store error", errStoreHost, nil, false, service.ErrPublishFailed, "store-error"},
+		{"an unclassified error of the verifier", nil, errVerifierHost, false, service.ErrPublishFailed, "internal"},
 	}
 }
 
+// errVerifierHost is an error that no class names, whose text names a host.
+var errVerifierHost = errors.New("pg-7.internal: the verifier stopped")
+
 // TestPluginPublish_EveryRefusalWritesAnEntry sends each refusal that comes
 // after the authorization through PublishPlugin: a file that is not staged, a
-// fenced write and a store error. Each writes one denied entry in the audit
-// log of the namespace with its reason class, and none in the installation
-// scope. A store error returns ErrPublishFailed, and its text is in the log
+// fenced write, a store error and an error of the signature verifier that no
+// class names. Each writes one denied entry in the audit log of the namespace
+// with its reason class, and none in the installation scope. A store error and
+// an unclassified error return ErrPublishFailed, and their text is in the log
 // and in no entry and no returned error. It fails when the entry of a class is
 // removed.
 func TestPluginPublish_EveryRefusalWritesAnEntry(t *testing.T) {
@@ -154,7 +173,7 @@ func TestPluginPublish_EveryRefusalWritesAnEntry(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			e := refusalEnv(t, tt.storeErr)
+			e := refusalEnv(t, tt.storeErr, tt.verifyErr)
 			sg := newSigner(t)
 			e.trust(t, acme, sg)
 
@@ -197,7 +216,7 @@ func checkClassEntry(t *testing.T, e *env, reason string) {
 		t.Fatalf("entry = %+v, want a denied publish with the reason %q", en, reason)
 	}
 
-	if reason == "store-error" && !strings.Contains(e.logs.String(), "pg-7") {
+	if (reason == "store-error" || reason == "internal") && !strings.Contains(e.logs.String(), "pg-7") {
 		t.Fatalf("the log of the service lacks the cause: %s", e.logs.String())
 	}
 }

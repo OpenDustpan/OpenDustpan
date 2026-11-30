@@ -2,6 +2,7 @@ package registry
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
 
@@ -85,6 +86,48 @@ func (h *Handler) ServePluginPublish(w http.ResponseWriter, r *http.Request, p i
 // test.
 func (h *Handler) ServePluginDownload(w http.ResponseWriter, r *http.Request, p identity.Principal, ns namespace.Name) {
 	h.downloadPlugin(w, r, p, identity.NamespaceObject(ns))
+}
+
+// PluginSendable is the archive that the send step of the download takes.
+type PluginSendable = pluginArchive
+
+// SendWrappedPluginArchive resolves and opens the archive of file for p with
+// the service of h, in the namespace of the path of r, passes it through wrap,
+// and sends it with the send step of the download route, for the external
+// tests that prove the guards of the send alone. It returns the error of the
+// resolve or of the open.
+func (h *Handler) SendWrappedPluginArchive(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, file string,
+	wrap func(*service.PluginArchive) PluginSendable,
+) error {
+	ctx := r.Context()
+	caller := callerOf(r, p)
+
+	ns, err := namespace.ParseName(r.PathValue("namespace"))
+	if err != nil {
+		return fmt.Errorf("parse the namespace: %w", err)
+	}
+
+	ref, err := h.service.ResolvePluginArchive(ctx, caller, pluginRequestOf(ns, file))
+	if err != nil {
+		return err
+	}
+
+	archive, err := h.service.StreamPluginArchive(ctx, caller, ref)
+	if err != nil {
+		return err
+	}
+
+	defer func() {
+		if closeErr := archive.Close(); closeErr != nil {
+			h.logger.WarnContext(ctx, "close the plugin archive after the test send",
+				slog.String("cause", "close failed"))
+		}
+	}()
+
+	h.sendPluginArchive(ctx, w, wrap(archive))
+
+	return nil
 }
 
 // ErrNoPluginName and ErrResult are the causes of the two guards above.

@@ -233,10 +233,21 @@ const limiterSubject = "denial-limiter"
 // nothing, and the next entry of the key carries their count. The counts of
 // keys whose window ended go out as entries of their own.
 func (s *Service) denyServerLimited(ctx context.Context, c *Caller, action identity.Action, reason string) {
-	e := s.serverEntry(c, serverDenial{action: action, outcome: audit.OutcomeDenied, reason: reason, changes: nil})
+	s.denyServerLimitedWith(ctx, c, serverDenial{
+		action: action, outcome: audit.OutcomeDenied, reason: reason, changes: nil,
+	})
+}
+
+// denyServerLimitedWith is denyServerLimited with the outcome and the changes
+// of the entry, for example the namespace name as text. The key of the limiter
+// holds the subject, the action and the reason, and not the changes, so a
+// caller that varies the text of a request still writes one entry in a window.
+func (s *Service) denyServerLimitedWith(ctx context.Context, c *Caller, d serverDenial) {
+	e := s.serverEntry(c, d)
+	reason := d.reason
 	key := denylimit.Key{
 		Principal: e.Subject,
-		Action:    string(action),
+		Action:    string(d.action),
 		Kind:      limiterKind + reason,
 		Scope:     audit.ServerScope.String(),
 	}

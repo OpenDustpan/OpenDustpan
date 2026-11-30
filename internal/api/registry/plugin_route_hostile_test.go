@@ -24,6 +24,10 @@ const pluginNameRule = "use lowercase letters, digits and single dashes, with no
 // valid access token.
 const unauthenticatedReason = "plugin download without a valid access token"
 
+// unauthenticatedPublishReason is the reason of the audit entry of a publish
+// with no valid access token.
+const unauthenticatedPublishReason = "plugin publish without a valid access token"
+
 // readCounter wraps the registry store of a fixture and counts the calls that
 // read or write a release, so a test can prove that a refused request never
 // reaches the release store.
@@ -205,6 +209,14 @@ func wantNoArchiveBody(t *testing.T, got response, archive []byte) {
 func unauthenticatedEntries(t *testing.T, f fixture) []audit.Entry {
 	t.Helper()
 
+	return unauthenticatedEntriesFor(t, f, unauthenticatedReason)
+}
+
+// unauthenticatedEntriesFor returns the denied audit entries of the namespace
+// acme whose reason starts with reason.
+func unauthenticatedEntriesFor(t *testing.T, f fixture, reason string) []audit.Entry {
+	t.Helper()
+
 	page, err := f.store.List(t.Context(), "acme", audit.Page{Size: 100, Before: 0})
 	if err != nil {
 		t.Fatalf("list audit: %v", err)
@@ -215,7 +227,7 @@ func unauthenticatedEntries(t *testing.T, f fixture) []audit.Entry {
 	for i := range page.Entries {
 		// The recorder appends the route to the reason.
 		e := page.Entries[i]
-		if e.Outcome == audit.OutcomeDenied && strings.HasPrefix(e.Reason, unauthenticatedReason) {
+		if e.Outcome == audit.OutcomeDenied && strings.HasPrefix(e.Reason, reason) {
 			matched = append(matched, e)
 		}
 	}

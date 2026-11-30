@@ -17,6 +17,8 @@ type unauthCase struct {
 	req  func(t *testing.T) *http.Request
 	// wantText is a text that the 401 body must hold.
 	wantText string
+	// wantReason is the reason of the one audit entry that the 401 writes.
+	wantReason string
 }
 
 // unauthCases returns the two plugin handlers. The service refuses a caller
@@ -38,12 +40,14 @@ func unauthCases() []unauthCase {
 
 				r := httptest.NewRequestWithContext(t.Context(), http.MethodPut,
 					base+"/plugins/aws-extra/versions/1.0.0", strings.NewReader(`{ not json`))
+				r.SetPathValue("namespace", "acme")
 				r.SetPathValue("name", "aws-extra")
 				r.SetPathValue("version", "1.0.0")
 
 				return r
 			},
-			wantText: "",
+			wantText:   "",
+			wantReason: unauthenticatedPublishReason,
 		},
 		{
 			name: "download",
@@ -55,11 +59,13 @@ func unauthCases() []unauthCase {
 
 				file := "pulumi-resource-aws-extra-v1.0.0-linux-amd64.tar.gz"
 				r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, base+"/plugins/"+file, nil)
+				r.SetPathValue("namespace", "acme")
 				r.SetPathValue("file", file)
 
 				return r
 			},
-			wantText: "opendustpan status",
+			wantText:   "opendustpan status",
+			wantReason: unauthenticatedReason,
 		},
 	}
 }
@@ -68,8 +74,10 @@ func unauthCases() []unauthCase {
 // handler and the plugin download handler direct with a principal that has no
 // subject, as a route that lost its authentication step would. Each answers 401,
 // calls no function of the service (the release store gets no call) and writes
-// no entry in the audit log of the registry. It fails when the subject check is
-// removed from a handler.
+// one entry, the refusal of the handler, and no entry of the registry service.
+// The handler gets no route context here, so the entry proves that the 401 of
+// the handler always records the refusal. It fails when the subject check is
+// removed from a handler, and when the handler answers 401 without the entry.
 func TestPluginRoutes_RejectUnauthenticatedBeforeService(t *testing.T) {
 	t.Parallel()
 
@@ -96,8 +104,56 @@ func TestPluginRoutes_RejectUnauthenticatedBeforeService(t *testing.T) {
 				t.Fatalf("list audit: %v", err)
 			}
 
-			if len(page.Entries) != 0 {
-				t.Errorf("audit entries = %+v, want none", page.Entries)
+			// The only entry is the refusal of the handler. The registry service
+			// writes none: the handler did not call it.
+			if len(page.Entries) != 1 || len(unauthenticatedEntriesFor(t, f, tt.wantReason)) != 1 ||
+				page.Entries[0].Subject != "anonymous" {
+				t.Errorf("audit entries = %+v, want one denied entry of anonymous with the reason %q",
+					page.Entries, tt.wantReason)
+			}
+		})
+	}
+}
+
+// TestPluginRoutes_UnauthenticatedRefusalAlwaysRecorded sends a plugin publish
+// and a plugin download with no Authorization header through the routes. Each
+// answers 401 and writes one denied entry of anonymous with its fixed reason,
+// in the namespace of the request. The entry of the publish route is written by
+// the error writer of the route, which takes the request as an argument; it
+// fails when the route writes the 401 without the entry.
+func TestPluginRoutes_UnauthenticatedRefusalAlwaysRecorded(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name, method, reason string
+		body                 func(f fixture) []byte
+		target               func(p publishedPlugin) string
+	}{
+		{
+			name: "publish", method: http.MethodPut, reason: unauthenticatedPublishReason,
+			body:   func(fixture) []byte { return []byte(`{"files":[]}`) },
+			target: func(publishedPlugin) string { return pluginVersionTarget },
+		},
+		{
+			name: "download", method: http.MethodGet, reason: unauthenticatedReason,
+			body:   func(fixture) []byte { return nil },
+			target: func(p publishedPlugin) string { return p.target },
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			p := newPublishedPlugin(t)
+
+			got := p.f.call(t, "", tt.method, tt.target(p), tt.body(p.f))
+			wantCode(t, tt.name, got, http.StatusUnauthorized)
+
+			matched := unauthenticatedEntriesFor(t, p.f, tt.reason)
+			if len(matched) != 1 || matched[0].Subject != "anonymous" {
+				t.Fatalf("got %d denied entries with the reason %q, want 1 of anonymous: %+v",
+					len(matched), tt.reason, matched)
 			}
 		})
 	}

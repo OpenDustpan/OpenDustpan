@@ -118,7 +118,7 @@ func (h *Handler) publishPlugin(w http.ResponseWriter, r *http.Request, p identi
 	// runs. This check stays so that a route that lost its check cannot call the
 	// service with no subject. It does not rely on the route or on the service.
 	if p.Subject == "" {
-		h.writeError(ctx, w, identity.ErrUnauthenticated)
+		h.writePluginError(ctx, w, r, identity.ActionRegistryPublish, identity.ErrUnauthenticated)
 
 		return
 	}
@@ -322,11 +322,6 @@ var errPluginUnauthenticated = problem.Fixed(
 	"send a valid access token to download a plugin: run opendustpan status to check your token",
 )
 
-// pluginRequestKey is the context key of the request that the plugin download
-// route is serving. The error writer of the route needs it to write the audit
-// entry of a request that has no principal.
-type pluginRequestKey struct{}
-
 // enforcePluginDownload wraps the download route. It runs the same steps as
 // enforce, with two differences that the route table marks with
 // NotFoundOnDeniedRead: a caller that the authorizer refuses for the read
@@ -339,10 +334,19 @@ func (h *Handler) enforcePluginDownload(rt Route) http.HandlerFunc {
 		return h.authorizePluginRead(r, p, obj, rt.Actions)
 	}
 
-	inner := route.Enforce(h.kit(), h.writePluginError, steps)
+	return h.enforcePluginRoute(steps, identity.ActionRegistryRead)
+}
 
+// enforcePluginRoute returns the handler of a plugin route with the steps of
+// the route. The error writer of each request holds that request, so the 401 of
+// a request with no valid token always writes its audit entry for action.
+func (h *Handler) enforcePluginRoute(steps route.Steps[identity.Object], action identity.Action) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		inner(w, r.WithContext(context.WithValue(r.Context(), pluginRequestKey{}, r)))
+		write := func(ctx context.Context, w http.ResponseWriter, err error) {
+			h.writePluginError(ctx, w, r, action, err)
+		}
+
+		route.Enforce(h.kit(), write, steps)(w, r)
 	}
 }
 
@@ -366,15 +370,24 @@ func (h *Handler) authorizePluginRead(
 	}
 }
 
-// writePluginError answers an error of the plugin download route. A request
-// with no valid token gets its audit entry and a 401 that names the command
-// that helps. Every other error goes to the writer of the API.
-func (h *Handler) writePluginError(ctx context.Context, w http.ResponseWriter, err error) {
-	if errors.Is(err, identity.ErrUnauthenticated) {
-		if r, ok := ctx.Value(pluginRequestKey{}).(*http.Request); ok && r != nil {
-			h.recordUnauthenticatedDownload(ctx, r)
-		}
+// writePluginError answers an error of a plugin route for action (the registry
+// read action of the download, the registry publish action of the publish). A
+// request with no valid token gets its audit entry and a 401; the 401 of a
+// download names the command that helps. The request is an argument, so no
+// path can answer 401 without the entry. Every other error goes to the writer
+// of the API.
+func (h *Handler) writePluginError(
+	ctx context.Context, w http.ResponseWriter, r *http.Request, action identity.Action, err error,
+) {
+	if !errors.Is(err, identity.ErrUnauthenticated) {
+		h.writeError(ctx, w, err)
 
+		return
+	}
+
+	h.recordUnauthenticatedPlugin(ctx, r, action)
+
+	if action == identity.ActionRegistryRead {
 		h.writeError(ctx, w, errPluginUnauthenticated)
 
 		return
@@ -383,16 +396,21 @@ func (h *Handler) writePluginError(ctx context.Context, w http.ResponseWriter, e
 	h.writeError(ctx, w, err)
 }
 
-// recordUnauthenticatedDownload writes the audit entry of a download request
-// that has no valid token. The recorder cleans and cuts the text of the
+// recordUnauthenticatedPlugin writes the audit entry of a plugin request for
+// action that has no valid token. The recorder cleans and cuts the text of the
 // request, applies its limiter, and writes in the namespace of the request, or
 // in the installation scope for a namespace that does not exist. The entry
 // holds the reason and the route, never the credential.
-func (h *Handler) recordUnauthenticatedDownload(ctx context.Context, r *http.Request) {
+func (h *Handler) recordUnauthenticatedPlugin(ctx context.Context, r *http.Request, action identity.Action) {
 	obj := identity.ServerObject()
 
 	if ns, err := namespace.ParseName(r.PathValue("namespace")); err == nil {
 		obj = identity.NamespaceObject(ns)
+	}
+
+	reason := unauthenticatedDownloadReason
+	if action != identity.ActionRegistryRead {
+		reason = unauthenticatedPublishReason
 	}
 
 	var guest identity.Principal
@@ -400,10 +418,15 @@ func (h *Handler) recordUnauthenticatedDownload(ctx context.Context, r *http.Req
 	guest.Subject = anonymousSubject
 
 	h.guard.Record(ctx, r, guest, refusal.Denial{
-		Action: identity.ActionRegistryRead, Object: obj,
-		Reason: "plugin download without a valid access token", ReasonWithin: nil, Window: 0,
+		Action: action, Object: obj, Reason: reason, ReasonWithin: nil, Window: 0,
 	})
 }
+
+// The fixed reasons of the audit entry of a plugin request with no valid token.
+const (
+	unauthenticatedDownloadReason = "plugin download without a valid access token"
+	unauthenticatedPublishReason  = "plugin publish without a valid access token"
+)
 
 // downloadPlugin serves GET .../registry/plugins/{file}: the stored archive of
 // one plugin version for one platform. The service checks the blob against the
@@ -416,7 +439,7 @@ func (h *Handler) downloadPlugin(w http.ResponseWriter, r *http.Request, p ident
 	// runs. This check stays so that a route that lost its check cannot call the
 	// service with no subject. It does not rely on the route or on the service.
 	if p.Subject == "" {
-		h.writePluginError(ctx, w, identity.ErrUnauthenticated)
+		h.writePluginError(ctx, w, r, identity.ActionRegistryRead, identity.ErrUnauthenticated)
 
 		return
 	}
@@ -446,17 +469,37 @@ func (h *Handler) downloadPlugin(w http.ResponseWriter, r *http.Request, p ident
 		}
 	}()
 
+	h.sendPluginArchive(ctx, w, archive)
+}
+
+// pluginArchive is the checked archive that sendPluginArchive sends.
+// *service.PluginArchive satisfies it.
+type pluginArchive interface {
+	io.Reader
+	SHA256() string
+	Size() int64
+	Finish(ctx context.Context, sendErr error)
+}
+
+// sendPluginArchive sends the checked archive. Each failure records the failed
+// send through Finish, so the audit log shows that the archive did not arrive
+// whole. A failure after the status line aborts the connection.
+func (h *Handler) sendPluginArchive(ctx context.Context, w http.ResponseWriter, archive pluginArchive) {
 	// A client that reads no byte holds the connection for at most this long.
 	// A writer that cannot set a deadline, as a test recorder, sends without one.
-	if err = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(pluginSendLimit)); err != nil &&
+	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(pluginSendLimit)); err != nil &&
 		!errors.Is(err, http.ErrNotSupported) {
+		archive.Finish(ctx, err)
 		h.writeError(ctx, w, fmt.Errorf("set the write deadline: %w", err))
 
 		return
 	}
 
+	// Fail closed: the service gives the digest that it computed, so it is hex.
+	// A digest that does not decode sends no byte and records the failed send.
 	sum, decodeErr := hex.DecodeString(archive.SHA256())
 	if decodeErr != nil {
+		archive.Finish(ctx, decodeErr)
 		h.writeError(ctx, w, fmt.Errorf("decode the archive SHA-256: %w", decodeErr))
 
 		return
@@ -469,6 +512,8 @@ func (h *Handler) downloadPlugin(w http.ResponseWriter, r *http.Request, p ident
 	header.Set("Digest", "sha-256="+base64.StdEncoding.EncodeToString(sum))
 	w.WriteHeader(http.StatusOK)
 
+	// Fail closed: a read that ends before the stored size is a send that is not
+	// whole, also when the reader reports no error.
 	written, copyErr := io.Copy(w, archive)
 	if copyErr == nil && written != archive.Size() {
 		copyErr = io.ErrShortWrite

@@ -145,14 +145,16 @@ var errPublishRefused = fmt.Errorf("%w: no plugin publish in this namespace", id
 // denied entry in the installation scope with a fixed reason: no namespace
 // audit log is known, and the caller is not yet authorized for any namespace.
 // The entry of a namespace that does not exist holds the parsed name as text;
-// the other two hold no text of the request. A namespace that does not exist
+// the other two hold no text of the request. A caller can repeat the first two,
+// so they go through the shared denial limiter: one entry for each key in a
+// window, and the next entry carries the count. A namespace that does not exist
 // returns errPublishRefused, the error of a caller without the publish action.
 func (s *Service) publishNamespace(ctx context.Context, c *Caller, name namespace.Name) (namespace.Namespace, error) {
 	var none namespace.Namespace
 
 	ns, err := namespace.ParseName(name.String())
 	if err != nil {
-		s.denyServer(ctx, c, identity.ActionRegistryPublish, audit.OutcomeDenied, reasonInvalidRequest)
+		s.denyServerLimited(ctx, c, identity.ActionRegistryPublish, reasonInvalidRequest)
 
 		return none, fmt.Errorf("%w: the namespace name is not valid", registry.ErrInvalid)
 	}
@@ -160,7 +162,7 @@ func (s *Service) publishNamespace(ctx context.Context, c *Caller, name namespac
 	rec, err := s.namespaces.GetNamespace(ctx, ns)
 	if errors.Is(err, namespace.ErrNotFound) {
 		// The name parsed, so the entry can hold it as text.
-		s.denyServerWith(ctx, c, serverDenial{
+		s.denyServerLimitedWith(ctx, c, serverDenial{
 			action: identity.ActionRegistryPublish, outcome: audit.OutcomeDenied, reason: reasonNotFound,
 			changes: []audit.Change{
 				{Key: "registry.namespace", Old: nil, New: ns.String(), Layer: "", TakesEffect: ""},
@@ -187,7 +189,8 @@ func (s *Service) publishNamespace(ctx context.Context, c *Caller, name namespac
 // the log only. Each refusal writes one entry in the installation scope, and
 // none in the audit log of the namespace, because a caller that lacks the
 // action must not write there. The entry names the subject, the action and the
-// namespace as text, and the plugin when its name is valid.
+// namespace as text, and the plugin when its name is valid. A caller can repeat
+// the refusal, so the entry goes through the shared denial limiter.
 func (s *Service) authorizePluginPublish(
 	ctx context.Context, c *Caller, rec namespace.Namespace, plugin string,
 ) error {
@@ -221,12 +224,12 @@ func (s *Service) authorizePluginPublish(
 		s.logger.ErrorContext(ctx, "authorizer failed for a plugin publish", slog.Any("cause", err))
 
 		d.outcome, d.reason = audit.OutcomeFailure, reasonAuthorizeError
-		s.denyServerWith(ctx, c, d)
+		s.denyServerLimitedWith(ctx, c, d)
 
 		return registry.ErrAuthorizeFailed
 	}
 
-	s.denyServerWith(ctx, c, d)
+	s.denyServerLimitedWith(ctx, c, d)
 
 	return errPublishRefused
 }

@@ -31,8 +31,7 @@ type Route struct {
 	IdempotencyKey bool
 	// NotFoundOnDeniedRead says that a caller whom the authorizer refuses for
 	// the declared read action gets the answer of an unknown object (404), so
-	// the answer does not tell whether the object exists, and that a request with
-	// no valid token writes an audit entry before it gets 401. Only the plugin
+	// the answer does not tell whether the object exists. Only the plugin
 	// download route sets it.
 	NotFoundOnDeniedRead bool
 	// Answer makes the answer of a route that takes the key from the result
@@ -177,6 +176,12 @@ func (h *Handler) enforce(rt Route) http.HandlerFunc {
 		}
 
 		rt.Serve(w, r, p, obj)
+	}
+
+	// The plugin publish route writes the audit entry of a request with no valid
+	// token, as the plugin download route does.
+	if rt.Path == pluginVersionPath {
+		return h.enforcePluginRoute(steps, identity.ActionRegistryPublish)
 	}
 
 	return route.Enforce(h.kit(), h.writeError, steps)

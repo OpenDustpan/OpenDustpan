@@ -1,0 +1,155 @@
+package registry_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	apiregistry "opendustpan.org/opendustpan/internal/api/registry"
+	"opendustpan.org/opendustpan/internal/registry/service"
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
+)
+
+// shortArchive is a checked archive whose reader ends before the stored size
+// with no error, as a spool that lost bytes would.
+type shortArchive struct {
+	io.Reader
+
+	a *service.PluginArchive
+}
+
+func (s shortArchive) SHA256() string { return s.a.SHA256() }
+
+func (s shortArchive) Size() int64 { return s.a.Size() }
+
+func (s shortArchive) Finish(ctx context.Context, sendErr error) { s.a.Finish(ctx, sendErr) }
+
+// badDigestArchive is a checked archive whose SHA-256 does not decode.
+type badDigestArchive struct{ *service.PluginArchive }
+
+func (badDigestArchive) SHA256() string { return "not-hex-zz" }
+
+// readerPrincipal returns the principal of the subject reader, which holds the
+// registry read action in the fixture.
+func readerPrincipal() identity.Principal {
+	var p identity.Principal
+
+	p.Subject, p.Kind = "reader", identity.KindPerson
+
+	return p
+}
+
+// sendWith sends the archive of p through the send step of the download route,
+// with the archive passed through wrap. It reports whether the send aborted the
+// connection (panic with http.ErrAbortHandler).
+func sendWith(
+	t *testing.T, p publishedPlugin, w *httptest.ResponseRecorder,
+	wrap func(*service.PluginArchive) apiregistry.PluginSendable,
+) bool {
+	t.Helper()
+
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, p.target, nil)
+	r.SetPathValue("namespace", "acme")
+
+	aborted := false
+
+	func() {
+		defer func() {
+			v := recover()
+			if v == nil {
+				return
+			}
+
+			if err, ok := v.(error); !ok || !errors.Is(err, http.ErrAbortHandler) {
+				panic(v)
+			}
+
+			aborted = true
+		}()
+
+		if err := p.f.handler.SendWrappedPluginArchive(w, r, readerPrincipal(), p.file, wrap); err != nil {
+			t.Fatalf("open the archive: %v", err)
+		}
+	}()
+
+	return aborted
+}
+
+// sendFailedEntries counts the failure entries of a plugin download of reader
+// with the reason send-failed in the namespace acme.
+func sendFailedEntries(t *testing.T, p publishedPlugin) int {
+	t.Helper()
+
+	page, err := p.f.store.List(t.Context(), "acme", audit.Page{Size: 100, Before: 0})
+	if err != nil {
+		t.Fatalf("list audit: %v", err)
+	}
+
+	n := 0
+
+	for i := range page.Entries {
+		e := &page.Entries[i]
+		if e.Outcome == audit.OutcomeFailure && e.Reason == "send-failed" && e.Subject == "reader" &&
+			e.Action == string(identity.ActionRegistryRead) {
+			n++
+		}
+	}
+
+	return n
+}
+
+// TestPluginRoutes_ShortSendAborts sends an archive whose reader returns fewer
+// bytes than the stored size and no error. The send step aborts the connection
+// and writes the failure entry of the send. It fails when the short-write guard
+// (the compare of the bytes sent with the stored size) is removed: the send then
+// ends as a whole answer with no entry.
+func TestPluginRoutes_ShortSendAborts(t *testing.T) {
+	t.Parallel()
+
+	p := newPublishedPlugin(t)
+	w := httptest.NewRecorder()
+
+	aborted := sendWith(t, p, w, func(a *service.PluginArchive) apiregistry.PluginSendable {
+		return shortArchive{Reader: bytes.NewReader(p.archive[:len(p.archive)/2]), a: a}
+	})
+
+	if !aborted {
+		t.Fatalf("the short send ended as a whole answer (%d, %d bytes), want an abort", w.Code, w.Body.Len())
+	}
+
+	if n := sendFailedEntries(t, p); n != 1 {
+		t.Fatalf("send-failed entries = %d, want 1", n)
+	}
+}
+
+// TestPluginRoutes_UndecodableDigestRefused sends an archive whose SHA-256 does
+// not decode as hex, as hostile input at the send step. The step answers 500,
+// sends no archive byte and writes the failure entry of the send. It fails when
+// the decode check is removed, and when its entry is removed.
+func TestPluginRoutes_UndecodableDigestRefused(t *testing.T) {
+	t.Parallel()
+
+	p := newPublishedPlugin(t)
+	w := httptest.NewRecorder()
+
+	aborted := sendWith(t, p, w, func(a *service.PluginArchive) apiregistry.PluginSendable {
+		return badDigestArchive{PluginArchive: a}
+	})
+
+	if aborted || w.Code != http.StatusInternalServerError {
+		t.Fatalf("answer = %d (aborted %t), want 500", w.Code, aborted)
+	}
+
+	if bytes.Contains(w.Body.Bytes(), p.archive) || w.Header().Get("Digest") != "" {
+		t.Fatal("the refusal holds archive bytes or a digest header")
+	}
+
+	if n := sendFailedEntries(t, p); n != 1 {
+		t.Fatalf("send-failed entries = %d, want 1", n)
+	}
+}
