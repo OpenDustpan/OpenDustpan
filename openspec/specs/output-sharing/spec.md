@@ -1,7 +1,7 @@
 # output-sharing Specification
 
 ## Purpose
-TBD - created by archiving change add-output-sharing-setting-new. Update Purpose after archive.
+This capability covers the namespace setting that gives each new stack or workspace its output sharing rule, and the removal of the rules that name a unit or a collection when the server purges or deletes it.
 
 ## Requirements
 
