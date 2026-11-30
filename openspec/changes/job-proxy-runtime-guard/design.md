@@ -4,7 +4,7 @@ Untrusted job code runs on runners. The sandbox must have no path around the job
 
 ## Decisions
 
-1. **Proxy per claim as only exit.** One proxy process per claim, started by the coordinator before any step starts. Steps get proxy address by environment only, with no direct route. Loss of proxy or failed start fails the phase closed.
+1. **Proxy per claim.** One proxy per claim, started by the coordinator before any step starts. Steps get the proxy address by environment only: the coordinator in `pkg/runner/coordinator.go` sets the four proxy variables in the NEW field `Env` of `runner.SandboxSpec`, never in `Args`, and never puts the session credential in `Args`; no adapter reads the NEW field `Env` in this change. Loss of proxy or failed start fails the phase closed. The sandbox route that makes the proxy the only exit is not in this change: it needs an adapter of the `runner.Sandbox` port that sets a route and drops other packets, and it is in the change `job-proxy-sandbox-isolation`.
 2. **Bound dial with outbound guard.** All dials use a bound dialer that resolves, checks each address with pkg/egress, refuses the whole host when one address fails the check (fail closed, as `guardDialer.resolve` in `pkg/launcher/proxy/dial.go` does today), and connects only to a checked address. The check repeats after upstream proxy selection. Tunnel to server host is built in.
 
 ## Structure
@@ -22,7 +22,7 @@ Unexported proxyServer built only by newProxyServer with bound dialer, egress ch
 
 | Layer | Guard | Hostile test |
 | --- | --- | --- |
-| placement and network | Coordinator starts proxy as own user outside step sandbox, sets sandbox route to proxy address only, drops other packets including DNS. Start failure stops claim before steps start. | Remove route drop and run job that opens direct TCP to outside host; test fails when connection succeeds. |
+| placement | Coordinator starts the proxy over the `runner.Sandbox` port before any step starts. Start failure stops claim before steps start. The route drop is in the change `job-proxy-sandbox-isolation`. | Use a fake sandbox whose proxy start fails; test fails when a step starts. |
 | request check | Proxy checks CONNECT host against proxy rules before TLS, refuses non-canonical path, checks SNI and Host header match, resolves tunnel host and checks each address with pkg/egress, refuses the whole host when one address is denied, dials only checked address. | Send CONNECT to unnamed host, mismatched SNI, non-canonical path, and DNS that resolves to denied address; each gets refusal without outbound connection. |
 | fail closed | Proxy loss, upstream failure, or guard denial fails the request closed, writes blocked line to job log, and marks phase failed. No fallback to direct dial exists in step environment. | Kill proxy mid-phase and attempt direct fetch from step; fetch fails and phase ends failed with blocked line present. |
 
@@ -70,7 +70,7 @@ A-->|"assignment with rule sets"|P
 | --- | --- | --- | --- | --- | --- |
 | Job sandbox to job proxy | S | Step spoofs another host with mismatched SNI or Host header to bypass a proxy rule. | boundary check | CONNECT host must match a proxy rule; SNI and Host must match CONNECT host; path must be canonical. | Send unnamed host, mismatched SNI, and dot-segment path; each gets refusal with no upstream dial. |
 | Job sandbox to job proxy | S | Step spoofs another host with mismatched SNI or Host header to bypass a proxy rule. | encode or contain | Refusals use canonical path form only and strip line breaks before logging. | Send path with CRLF and dot segments; log holds one safe line. |
-| Job sandbox to job proxy | S | Step spoofs another host with mismatched SNI or Host header to bypass a proxy rule. | limit | Sandbox route allows only proxy address; other packets including DNS drop. | Attempt direct TCP from step; connection fails. |
+| Job sandbox to job proxy | S | Step spoofs another host with mismatched SNI or Host header to bypass a proxy rule. | limit | Proxy accepts the session of its own claim only; the route drop is in the change `job-proxy-sandbox-isolation`. | Attempt direct TCP from step; connection fails. |
 | Job sandbox to job proxy | S | Step spoofs another host with mismatched SNI or Host header to bypass a proxy rule. | authorize at point of use | Proxy checks rule allow for request operation before dial. | Send allowed host with refused operation; proxy answers 403. |
 | Job sandbox to job proxy | S | Step spoofs another host with mismatched SNI or Host header to bypass a proxy rule. | fail closed | Unknown host, mismatch, or bad path fails closed with 403 and blocked line. | Send hostile CONNECT after removing earlier checks; proxy still refuses. |
 | Job proxy to network | T | Attacker tampers DNS to redirect a named host to a denied private address. | boundary check | Proxy resolves tunnel host and rejects non-canonical or empty host before dial. | Request tunnel to empty host; proxy refuses before DNS. |

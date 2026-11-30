@@ -61,8 +61,15 @@ func RunSinks(t *testing.T, newHarness SinkFactory) {
 // chatSink returns a valid chat sink of the platform Slack.
 func chatSink(id string) notify.Sink {
 	return notify.Sink{
-		ID: id, Scope: shop, Kind: notify.SinkChat, Name: "Ops chat", Platform: "slack", Target: "hooks.slack.com",
-		SecretRefs: []string{"itm-" + id}, CreatedBy: "alice", Version: 0,
+		ID:         id,
+		Scope:      scopeFor(shop),
+		Kind:       notify.SinkChat,
+		Name:       "Ops chat",
+		Platform:   "slack",
+		Target:     "hooks.slack.com",
+		SecretRefs: []string{"itm-" + id},
+		CreatedBy:  "alice",
+		Version:    0,
 	}
 }
 
@@ -85,7 +92,7 @@ func putNew(t *testing.T, h SinkHarness, fence namespace.Fence, s notify.Sink) {
 	}
 }
 
-func sinksOf(t *testing.T, h SinkHarness, scope namespace.Name) []notify.Sink {
+func sinksOf(t *testing.T, h SinkHarness, scope notify.Scope) []notify.Sink {
 	t.Helper()
 
 	got, err := h.Sinks.Sinks(t.Context(), scope)
@@ -101,14 +108,14 @@ func testSinksList(t *testing.T, h SinkHarness) {
 
 	fence := sinkSetup(t, h)
 
-	if got := sinksOf(t, h, shop); len(got) != 0 {
+	if got := sinksOf(t, h, scopeFor(shop)); len(got) != 0 {
 		t.Fatalf("Sinks of an empty scope = %+v, want none", got)
 	}
 
 	putNew(t, h, fence, chatSink("snk-2"))
 	putNew(t, h, fence, sink("snk-1", shop))
 
-	got := sinksOf(t, h, shop)
+	got := sinksOf(t, h, scopeFor(shop))
 	if len(got) != 2 || got[0].ID != "snk-1" || got[1].ID != "snk-2" {
 		t.Fatalf("Sinks = %+v, want snk-1 and snk-2 in the order of their IDs", got)
 	}
@@ -150,7 +157,7 @@ func testSinksVersion(t *testing.T, h SinkHarness) {
 		t.Fatalf("replace at the stored version: %v", err)
 	}
 
-	if got := sinksOf(t, h, shop); len(got) != 1 || got[0].Version != 2 || got[0].Name != "Ops team" {
+	if got := sinksOf(t, h, scopeFor(shop)); len(got) != 1 || got[0].Version != 2 || got[0].Name != "Ops team" {
 		t.Fatalf("Sinks after the replace = %+v, want version 2 and the new name", got)
 	}
 
@@ -189,7 +196,8 @@ func testSinksPlatformFixed(t *testing.T, h SinkHarness) {
 		}
 	}
 
-	if got := sinksOf(t, h, shop); len(got) != 1 || got[0].Platform != "slack" || got[0].Kind != notify.SinkChat ||
+	if got := sinksOf(t, h, scopeFor(shop)); len(got) != 1 ||
+		got[0].Platform != "slack" || got[0].Kind != notify.SinkChat ||
 		got[0].Version != 1 {
 		t.Fatalf("Sinks after the refused replaces = %+v, want the first chat sink at version 1", got)
 	}
@@ -227,7 +235,7 @@ func testSinksValidate(t *testing.T, h SinkHarness) {
 		}
 	}
 
-	if got := sinksOf(t, h, shop); len(got) != 0 {
+	if got := sinksOf(t, h, scopeFor(shop)); len(got) != 0 {
 		t.Fatalf("Sinks after the refused puts = %+v, want none", got)
 	}
 
@@ -247,7 +255,7 @@ func testSinksSecrets(t *testing.T, h SinkHarness) {
 		t.Fatalf("PutSink: %v", err)
 	}
 
-	got, err := h.Sinks.SinkSecrets(t.Context(), shop, "snk-1")
+	got, err := h.Sinks.SinkSecrets(t.Context(), scopeFor(shop), "snk-1")
 	if err != nil || len(got) != len(put) {
 		t.Fatalf("SinkSecrets = %d items (%v), want %d", len(got), err, len(put))
 	}
@@ -264,7 +272,7 @@ func testSinksSecrets(t *testing.T, h SinkHarness) {
 		}
 	}
 
-	if _, err = h.Sinks.SinkSecrets(t.Context(), shop, "snk-9"); !errors.Is(err, notify.ErrNotFound) {
+	if _, err = h.Sinks.SinkSecrets(t.Context(), scopeFor(shop), "snk-9"); !errors.Is(err, notify.ErrNotFound) {
 		t.Fatalf("SinkSecrets of an unknown sink: err = %v, want ErrNotFound", err)
 	}
 
@@ -309,7 +317,7 @@ func checkRefRules(t *testing.T, h SinkHarness, fence namespace.Fence) {
 		t.Fatalf("PutSink with a new ref: %v", err)
 	}
 
-	got, err := h.Sinks.SinkSecrets(t.Context(), shop, "snk-1")
+	got, err := h.Sinks.SinkSecrets(t.Context(), scopeFor(shop), "snk-1")
 	if err != nil || len(got) != 2 || got[1].Ref() != "itm-snk-1-c" {
 		t.Fatalf("SinkSecrets after the rotation = %d items (%v), want itm-snk-1 and itm-snk-1-c", len(got), err)
 	}
@@ -350,7 +358,7 @@ func testSinksForeignSeals(t *testing.T, h SinkHarness) {
 		}
 	}
 
-	if got := sinksOf(t, h, shop); len(got) != 0 {
+	if got := sinksOf(t, h, scopeFor(shop)); len(got) != 0 {
 		t.Fatalf("Sinks after the refused puts = %+v, want none", got)
 	}
 }
@@ -365,11 +373,11 @@ func testSinksDelete(t *testing.T, h SinkHarness) {
 		t.Fatalf("DeleteSink: %v", err)
 	}
 
-	if got := sinksOf(t, h, shop); len(got) != 0 {
+	if got := sinksOf(t, h, scopeFor(shop)); len(got) != 0 {
 		t.Fatalf("Sinks after the delete = %+v, want none", got)
 	}
 
-	if _, err := h.Sinks.SinkSecrets(t.Context(), shop, "snk-1"); !errors.Is(err, notify.ErrNotFound) {
+	if _, err := h.Sinks.SinkSecrets(t.Context(), scopeFor(shop), "snk-1"); !errors.Is(err, notify.ErrNotFound) {
 		t.Fatalf("SinkSecrets after the delete: err = %v, want ErrNotFound", err)
 	}
 
@@ -404,11 +412,11 @@ func testSinksScopes(t *testing.T, h SinkHarness) {
 
 	putNew(t, h, fence, sink("snk-1", shop))
 
-	if got := sinksOf(t, h, other); len(got) != 0 {
+	if got := sinksOf(t, h, scopeFor(other)); len(got) != 0 {
 		t.Fatalf("Sinks of other = %+v, want none", got)
 	}
 
-	if _, err = h.Sinks.SinkSecrets(t.Context(), other, "snk-1"); !errors.Is(err, notify.ErrNotFound) {
+	if _, err = h.Sinks.SinkSecrets(t.Context(), scopeFor(other), "snk-1"); !errors.Is(err, notify.ErrNotFound) {
 		t.Fatalf("SinkSecrets of another scope: err = %v, want ErrNotFound", err)
 	}
 
@@ -424,7 +432,7 @@ func testSinksScopes(t *testing.T, h SinkHarness) {
 		t.Fatalf("delete of the sink of another scope: err = %v, want ErrNotFound", err)
 	}
 
-	if got := sinksOf(t, h, shop); len(got) != 1 || got[0].Version != 1 {
+	if got := sinksOf(t, h, scopeFor(shop)); len(got) != 1 || got[0].Version != 1 {
 		t.Fatalf("Sinks of shop = %+v, want the first sink unchanged", got)
 	}
 }
@@ -476,7 +484,7 @@ func refuseForeignEntry(t *testing.T, h SinkHarness, fence namespace.Fence, s no
 		t.Fatal("PutSink with an audit entry of another scope: err = nil, want an error")
 	}
 
-	if got := sinksOf(t, h, shop); len(got) != 0 {
+	if got := sinksOf(t, h, scopeFor(shop)); len(got) != 0 {
 		t.Fatalf("Sinks after the refused put = %+v, want none", got)
 	}
 
@@ -588,7 +596,7 @@ func testSinkFence(t *testing.T, h SinkHarness, f sinkFenceCase) {
 		t.Fatalf("audit entries = %d (%v), want %d", len(after), err, len(before))
 	}
 
-	if got := sinksOf(t, h, shop); len(got) != 1 || got[0].Version != 1 || got[0].Name != "Ops" {
+	if got := sinksOf(t, h, scopeFor(shop)); len(got) != 1 || got[0].Version != 1 || got[0].Name != "Ops" {
 		t.Fatalf("Sinks after the refused writes = %+v, want the first sink unchanged", got)
 	}
 }
@@ -619,7 +627,7 @@ func testSinksRecordTest(t *testing.T, h SinkHarness) {
 		t.Fatalf("audit entries = %d (%v), want one more, of bob", len(after), err)
 	}
 
-	if got := sinksOf(t, h, shop); len(got) != 1 || got[0].Version != 1 {
+	if got := sinksOf(t, h, scopeFor(shop)); len(got) != 1 || got[0].Version != 1 {
 		t.Fatalf("Sinks after the test record = %+v, want the sink unchanged", got)
 	}
 

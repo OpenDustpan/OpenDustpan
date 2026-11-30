@@ -989,12 +989,17 @@ CREATE TABLE workspace_claims (
     principal     TEXT    NOT NULL CHECK (principal <> ''),
     job_id        TEXT    NOT NULL DEFAULT '',
     trigger_name  TEXT    NOT NULL DEFAULT '',
-    state         TEXT    NOT NULL CHECK (state IN ('accepted', 'ended')),
+    state         TEXT    NOT NULL CHECK (state IN ('accepted', 'ended', 'refused')),
     started_at_ms INTEGER NOT NULL,
     ended_at_ms   INTEGER NOT NULL DEFAULT 0,
     lease_ends_at_ms INTEGER NOT NULL DEFAULT 0 CHECK (lease_ends_at_ms >= 0),
     renewed_at_ms INTEGER NOT NULL DEFAULT 0 CHECK (renewed_at_ms >= 0),
+    blocker_id    TEXT    NOT NULL DEFAULT '',
+    overlap_address TEXT  NOT NULL DEFAULT '',
     CHECK ((job_id = '') = (lease_ends_at_ms > 0)),
+    CHECK ((state = 'refused') = (blocker_id <> '')),
+    CHECK ((blocker_id = '') = (overlap_address = '')),
+    CHECK (state <> 'refused' OR job_id <> ''),
     UNIQUE (workspace_id, seq)
 ) STRICT;
 

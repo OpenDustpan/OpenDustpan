@@ -274,7 +274,7 @@ type ChangeID string
 type ChangeState string
 
 // The states of a change, the same as the states of a job. Succeeded,
-// failed, canceled, rejected and expired are terminal.
+// failed, canceled, rejected, expired and blocked are terminal.
 const (
 	ChangeQueued           ChangeState = "queued"
 	ChangeAwaitingApproval ChangeState = "awaiting-approval"
@@ -287,6 +287,7 @@ const (
 	ChangeCanceled         ChangeState = "canceled"
 	ChangeRejected         ChangeState = "rejected"
 	ChangeExpired          ChangeState = "expired"
+	ChangeBlocked          ChangeState = "blocked"
 )
 
 // ChangeStates lists every state of a change, in the order of the job
@@ -295,13 +296,14 @@ func ChangeStates() []ChangeState {
 	return []ChangeState{
 		ChangeQueued, ChangeAwaitingApproval, ChangeDispatched, ChangeRunning, ChangeCanceling,
 		ChangeAwaitingState, ChangeSucceeded, ChangeFailed, ChangeCanceled, ChangeRejected, ChangeExpired,
+		ChangeBlocked,
 	}
 }
 
 // Terminal reports whether s is an end state.
 func (s ChangeState) Terminal() bool {
 	return slices.Contains(
-		[]ChangeState{ChangeSucceeded, ChangeFailed, ChangeCanceled, ChangeRejected, ChangeExpired},
+		[]ChangeState{ChangeSucceeded, ChangeFailed, ChangeCanceled, ChangeRejected, ChangeExpired, ChangeBlocked},
 		s,
 	)
 }

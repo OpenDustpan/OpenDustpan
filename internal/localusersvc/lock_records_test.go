@@ -20,7 +20,7 @@ import (
 func (f *fixture) alerts(t *testing.T) []notify.Notification {
 	t.Helper()
 
-	got, err := f.store.Notifications().After(t.Context(), audit.ServerScope, 0, 1000)
+	got, err := f.store.Notifications().After(t.Context(), notify.ServerScope(), 0, 1000)
 	if err != nil {
 		t.Fatalf("list alerts: %v", err)
 	}
@@ -96,8 +96,8 @@ func TestLockWritesItsRecords(t *testing.T) {
 func checkAlert(t *testing.T, a *notify.Notification, cases []lockCase) {
 	t.Helper()
 
-	if a.Severity != notify.SeverityWarning || a.Scope != audit.ServerScope ||
-		a.Object != notify.NotificationsObject(audit.ServerScope) || len(a.Recipients) != 1 ||
+	if a.Severity != notify.SeverityWarning || !a.Scope.SameID(notify.ServerScope()) ||
+		a.Object != notify.NotificationsObject(notify.ServerScope()) || len(a.Recipients) != 1 ||
 		!a.Recipients[0].Admins || a.Attributes["scope"] != authgate.ScopePassword {
 		t.Fatalf("alert = %+v", *a)
 	}

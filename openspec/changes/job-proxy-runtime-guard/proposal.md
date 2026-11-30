@@ -32,7 +32,7 @@ Evidence for the claims above:
 ## What Changes
 
 - One job proxy process next to each job of a unit with proxy rules as the only sandbox exit
-- Coordinator start per isolation kind with proxy-only route, drop of other packets, and fail-closed start and loss
+- Coordinator start of one proxy per claim over the `runner.Sandbox` port, and fail-closed start and loss, tested with a fake sandbox. The proxy-only route, the drop of other packets, the launcher proxy mode and the real-runner end-to-end step are in the change `job-proxy-sandbox-isolation`
 - Tunnel rule for server host with launcher TLS check kept
 - Bound dial that resolves each rule host, checks each address with pkg/egress, and connects only to a checked address
 - Pool private ranges and pool upstream proxy applied in dial path
@@ -64,7 +64,7 @@ Where the path still costs the person time or surprises them:
 
 Each fact names its file, line and function on main. The change specifies only the difference.
 
-- Outbound guard tunnel path has a test at guard_test.go. (`pkg/launcher/proxy/guard_test.go:31 (TestOutboundGuardTunnel)`)
+- Outbound guard tunnel path has a test at pkg/launcher/proxy/guard_test.go. (`pkg/launcher/proxy/guard_test.go:31 (TestOutboundGuardTunnel)`)
 - Proxy-only export check for job proxy consumer has a test. (`pkg/profile/exports_internal_test.go:13 (TestProxyOnlyForJobProxy)`)
 
 ## ADR check
@@ -92,7 +92,7 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Quote: "One exit. The job proxy is the only exit of the sandbox. The launcher and the tool reach the OpenDustpan server through it too, with a built-in tunnel rule for the host of the server only."
 - Quote: "The outbound guard and the upstream proxy. The job proxy dials with the rules of `pkg/egress`."
 - Quote: "For `tunnel`, it resolves the host, checks each address with the outbound guard, and connects to the address that it checked."
-- Effect: Change runs proxy mode of dustpan-launcher as own process and user outside step sandbox, starts one proxy per claim by isolation kind, enforces one exit with tunnel rule to server host, bound dial with egress rules, allowed private ranges, and pool upstream proxy.
+- Effect: Change starts one proxy per claim over the sandbox port, keeps the tunnel rule to server host, bound dial with egress rules, allowed private ranges, and pool upstream proxy.
 - Conflict: none.
 
 **ADR 353: Gates at every step of a plan that runs untrusted code: every control is an opt-in setting** (owner-tagged (all decisions)).
@@ -113,10 +113,10 @@ none
 Questions considered and answered:
 
 - Does the runtime need a new proxy product or dependency? ADR 327 decision 1 and ADR 330 decision 1 answer it: own Go code with net/http and crypto/tls, mode proxy of dustpan-launcher, no new dependency.
-- Where does the job proxy run for each isolation kind? ADR 330 decision 2 answers it: firecracker and gvisor start one proxy on host per claim with one route to proxy address and drop of other packets; kubernetes and process use one proxy per claim with the same only-exit rule.
+- Where does the job proxy run for each isolation kind? ADR 330 decision 2 answers it, and the route and placement per isolation kind are in the change `job-proxy-sandbox-isolation`; this change starts one proxy per claim over the sandbox port.
 - How do bound dial, private ranges, and upstream proxy combine? ADR 327 decision 8 and ADR 330 decision 8 answer it: dial with pkg/egress rules, never always-denied addresses, private range only when pool allows it, pool upstream proxy only.
 - Does this change add per-request records or phase audit entries? ADR 327 decision 10 answers it: this change writes only the job log line with host and path and a fixed reason. Full records and phase audit stay in the later part.
 - Is the proxy on by default for every job? ADR 353 decisions 1 and 2 answer it: proxy runs only where the team set proxy rules.
-- Where is the upstream proxy credential stored? ADR 330 decision 8 answers it: the pool seals it. Pool storage is built in add-job-proxy-runner-contract, which this change depends on.
+- Where is the upstream proxy credential stored? ADR 330 decision 8 answers it: the pool seals it. Pool storage is built in add-job-proxy-runner-contract, which is archived and on main.
 
 Drafted by the spec factory of the spec compiler from the roadmap, the issues and the ADRs. Every quote, path and ADR citation was checked by code.

@@ -12,4 +12,4 @@
 ## 3. Definition of done
 
 - [x] 3.1 Note in `CONTRIBUTING.md`, section "Use of AI tools", that an AI-authored pull request names its OpenSpec change with the line `Change: openspec/changes/<id>`. Check: make docs-lint passes
-- [ ] 3.2 Run the local checks (`Makefile`). Check: `make check` reports zero findings.
+- [ ] 3.2 Run the local checks (`Makefile`). Check: `make check` reports zero findings. Confirmed by: CI (the agent runs the fast checks only).
