@@ -4,12 +4,12 @@ Private Pulumi plugin download reuses the publish path, per-namespace trusted ke
 
 ## Decisions
 
-1. **Reuse publish record for plugin download.** Reuse the same release record and blob reference used for providers: publish stores archives and verdicts once, download resolves namespace, name, version, OS and arch to one stored archive and streams its bytes after the stored verdict check. The server sends 200 only after the verdict check, then streams bytes and aborts the connection on a mid-stream SHA-256 mismatch.
+1. **Reuse publish record for plugin download.** Reuse the same `registry.Release` and blob keys (`registry.BlobKey`) that providers use: publish stores archives and verdicts once, download resolves namespace, name, version, OS and arch to one stored archive and streams its bytes after the stored verdict check. The server sends 200 only after the verdict check, then streams bytes and aborts the connection on a mid-stream SHA-256 mismatch.
 2. **New plugin download route.** Define new plugin download routes under the namespace registry path, separate from provider routes, with registry read actions and audit entries on success and on each refusal.
 
 ## Structure
 
-Unexported type pluginDownload with unexported fields for namespace ID, release ID, and verified digest; only its constructor builds a value from a verified release row and the constructor refuses a row with a failed verdict.
+Unexported type pluginDownload with unexported fields for namespace ID, release ID, and verified digest; only its constructor builds a value from a `registry.Release` (`pkg/registry/registry.go:298`) and the constructor refuses a release whose stored files fail the check of decision 1. The type goes in the NEW file `internal/registry/service/plugin.go`.
 
 ## Risks
 
@@ -75,12 +75,15 @@ HDL-->AUD
 
 ## Contracts
 
-**RegistryRelease**
+**registry.Release** (`pkg/registry/registry.go:298`, on main)
 
 - Invariant: Release belongs to one namespace and never moves across namespaces.
 - Invariant: Stored SHA-256 and signature verdict never change after publish.
-- `ResolvePluginArchive`: pre: Caller holds registry read access on the namespace.. Post: Returns one stored archive for namespace, name, version, OS, arch or refuses..
-- `StreamPluginArchive`: pre: Resolved release has a passed checksum and signature verdict.. Post: Streams stored bytes only after stored verdict check and SHA-256 match..
+
+**Service** (`internal/registry/service/service.go:112`, on main) gains two NEW methods in the NEW file `internal/registry/service/plugin.go`. On main, `Service.Release`, `Service.Open` and `Service.OpenFile` serve the files of a provider release by SHA-256.
+
+- `ResolvePluginArchive` (NEW): pre: Caller holds registry read access on the namespace.. Post: Returns one stored archive for namespace, name, version, OS, arch or refuses..
+- `StreamPluginArchive` (NEW): pre: Resolved release has a passed checksum and signature verdict.. Post: Streams stored bytes only after stored verdict check and SHA-256 match..
 
 ## Failure modes
 
