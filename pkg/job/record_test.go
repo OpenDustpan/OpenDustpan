@@ -90,7 +90,15 @@ func recordJob() *job.Job {
 // openRec returns the record of the step plan under the claim token, with no
 // end.
 func openRec(tok int64, log *job.LogRef) job.StepRecord {
-	return job.StepRecord{Name: stepRun, Token: tok, ExitCode: 0, StartedAt: epoch(), FinishedAt: time.Time{}, Log: log}
+	return job.StepRecord{
+		Name:       stepRun,
+		Token:      tok,
+		ExitCode:   0,
+		StartedAt:  epoch(),
+		FinishedAt: time.Time{},
+		Log:        log,
+		Earlier:    nil,
+	}
 }
 
 // endedRec returns the record of the step plan under the claim token, ended at
@@ -107,6 +115,7 @@ func openLog(chunks int) *job.LogRef {
 	return &job.LogRef{
 		ID: logID, ItemKey: "", Version: 1, Chunks: chunks, SHA256: "", Size: int64(chunks), CreatedAt: time.Time{},
 		ClosedAt: time.Time{}, ExpiresAt: time.Time{}, RedactedAt: time.Time{}, ReplacedBy: "", Matches: 0,
+		Replaces: "",
 	}
 }
 

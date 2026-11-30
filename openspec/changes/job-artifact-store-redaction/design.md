@@ -52,7 +52,7 @@ type RedactionStore interface {
 
 // pkg/job
 type StepRecord struct { /* existing */ Earlier []LogRef }
-type LogRef struct { /* existing */ Replaces ID }
+type LogRef struct { /* existing */ Replaces string }
 func LogVersionOf(s StepRecord, id ID) (LogRef, bool)
 ```
 
