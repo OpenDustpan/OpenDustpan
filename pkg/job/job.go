@@ -86,6 +86,11 @@ var (
 	// inventory: no manual lock of the unit can be read, so the dispatch
 	// fails closed. The job stays queued.
 	ErrUnitGone = errors.New("the unit of the job is not in the inventory")
+	// ErrUnitOutsideFence reports a start whose unit ID names no live unit of
+	// the namespace of the fence, or whose unit the store could not read.
+	// Store.Create wraps it together with ErrInvalid, so that the service
+	// records the unit as the reason of the denial.
+	ErrUnitOutsideFence = errors.New("the unit ID names no live unit of the namespace of the fence")
 	// ErrPolicyDenied reports a start that the policy decision denied.
 	ErrPolicyDenied = errors.New("policy denied the job")
 	// ErrGateEnforced reports a start on a unit that an enforced gate at

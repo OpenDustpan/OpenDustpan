@@ -848,8 +848,8 @@ func (m *memDB) admit(j *job.Job, d *durable.StartRequest, fence namespace.Fence
 	// The unit ID must name a live unit of the namespace of the fence.
 	ref, live := m.units[j.Spec.Unit.UnitID()]
 	if !live || ref.Namespace != fence.Namespace {
-		return fmt.Errorf("unit ID %q is not a live unit of namespace %q: %w",
-			j.Spec.Unit.UnitID(), fence.Namespace, job.ErrInvalid)
+		return fmt.Errorf("unit ID %q is not a live unit of namespace %q: %w: %w",
+			j.Spec.Unit.UnitID(), fence.Namespace, job.ErrInvalid, job.ErrUnitOutsideFence)
 	}
 
 	queued := j.State == job.StateQueued

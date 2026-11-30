@@ -120,7 +120,7 @@ var errSvcUnitRead = errors.New("unit read failed")
 // f, as a store does.
 func checkSvcUnit(readErr error, liveUnits map[string]namespace.Name, j *job.Job, f namespace.Fence) error {
 	if readErr != nil {
-		return fmt.Errorf("job %s: read the unit: %w: %w", j.ID, job.ErrInvalid, readErr)
+		return fmt.Errorf("job %s: read the unit: %w: %w: %w", j.ID, job.ErrInvalid, job.ErrUnitOutsideFence, readErr)
 	}
 
 	if liveUnits == nil {
@@ -128,8 +128,8 @@ func checkSvcUnit(readErr error, liveUnits map[string]namespace.Name, j *job.Job
 	}
 
 	if ns, live := liveUnits[j.Spec.Unit.UnitID()]; !live || ns != f.Namespace {
-		return fmt.Errorf("unit ID %q is not a live unit of namespace %q: %w",
-			j.Spec.Unit.UnitID(), f.Namespace, job.ErrInvalid)
+		return fmt.Errorf("unit ID %q is not a live unit of namespace %q: %w: %w",
+			j.Spec.Unit.UnitID(), f.Namespace, job.ErrInvalid, job.ErrUnitOutsideFence)
 	}
 
 	return nil
@@ -1001,9 +1001,33 @@ func TestStartRefusesUnitIDOfOtherNamespace(t *testing.T) {
 				t.Fatalf("Start = %v, want job.ErrInvalid", err)
 			}
 
-			checkRefusedStart(t, r)
+			checkRefusedStart(t, r, unitRefusedReason)
 		})
 	}
+}
+
+// unitRefusedReason and requestRefusedReason are the reasons of the denial
+// entry of a start that the store refused for its unit and for another cause.
+const (
+	unitRefusedReason    = "start refused: the job store did not accept the unit of the job"
+	requestRefusedReason = "start refused: the job store did not accept the job request"
+)
+
+// TestStartRefusalReasonNamesTheCause proves that the denial entry of a start
+// that the store refused as not valid for a cause other than the unit does not
+// say that the store refused the unit.
+func TestStartRefusalReasonNamesTheCause(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	r.store.createErrs = []error{fmt.Errorf("%w: phase 0 has no gate", job.ErrInvalid)}
+
+	_, err := r.svc.Start(t.Context(), actorOf("ada"), r.plan(""))
+	if !errors.Is(err, job.ErrInvalid) || errors.Is(err, job.ErrUnitOutsideFence) {
+		t.Fatalf("Start = %v, want job.ErrInvalid and not job.ErrUnitOutsideFence", err)
+	}
+
+	checkRefusedStart(t, r, requestRefusedReason)
 }
 
 // rebuild builds the service of r again with the config changed by change.
@@ -1036,8 +1060,8 @@ func (r *rig) rebuild(t *testing.T, change func(*job.ServiceConfig)) {
 }
 
 // checkRefusedStart fails t unless r holds one denial entry of acme for the
-// start of its unit and the store holds no job.
-func checkRefusedStart(t *testing.T, r *rig) {
+// start of its unit with the reason reason, and the store holds no job.
+func checkRefusedStart(t *testing.T, r *rig, reason string) {
 	t.Helper()
 
 	if len(r.store.jobs) != 0 {
@@ -1053,8 +1077,9 @@ func checkRefusedStart(t *testing.T, r *rig) {
 
 	e, f := r.denials.entries[0], r.denials.fences[0]
 	if f.Namespace != "acme" || e.Namespace != "acme" || e.Outcome != audit.OutcomeDenied ||
-		e.Object != r.unit.String() || e.Reason == "" {
-		t.Fatalf("denial entry = %+v with fence %+v, want a denied entry of acme for %s", e, f, r.unit)
+		e.Object != r.unit.String() || e.Reason != reason {
+		t.Fatalf("denial entry = %+v with fence %+v, want a denied entry of acme for %s with reason %q",
+			e, f, r.unit, reason)
 	}
 
 	if err := e.Validate(); err != nil {

@@ -801,7 +801,7 @@ func (s *service) persist(ctx context.Context, j *Job, fence namespace.Fence, e 
 		// refusal gets a record of its own, because the failed transaction
 		// wrote none.
 		if errors.Is(err, ErrInvalid) {
-			s.recordRefusal(ctx, fence, e)
+			s.recordRefusal(ctx, fence, e, refusedStartReason(err))
 		}
 
 		return Job{}, false, fmt.Errorf("create job: %w", err)
@@ -810,22 +810,29 @@ func (s *service) persist(ctx context.Context, j *Job, fence namespace.Fence, e 
 	return stored, isNew, nil
 }
 
-// refusedStartReason is the reason of the audit entry of a start that the job
-// store refused as not valid.
-const refusedStartReason = "start refused: the job store did not accept the unit of the job"
+// refusedStartReason returns the reason of the audit entry of a start that the
+// job store refused as not valid with err. Only a refusal of the unit names
+// the unit; every other refusal names the job request.
+func refusedStartReason(err error) string {
+	if errors.Is(err, ErrUnitOutsideFence) {
+		return "start refused: the job store did not accept the unit of the job"
+	}
+
+	return "start refused: the job store did not accept the job request"
+}
 
 // recordRefusal appends the denial entry of a start that the store refused as
-// not valid, in the namespace of the fence and in its own transaction. e is the
-// entry of the start. A failure to append is logged and does not change the
-// refusal: the job stays refused.
-func (s *service) recordRefusal(ctx context.Context, fence namespace.Fence, e audit.Entry) {
+// not valid, with the reason reason, in the namespace of the fence and in its
+// own transaction. e is the entry of the start. A failure to append is logged
+// and does not change the refusal: the job stays refused.
+func (s *service) recordRefusal(ctx context.Context, fence namespace.Fence, e audit.Entry, reason string) {
 	ctx, cancel := endContext(ctx)
 	defer cancel()
 
 	denial := e
 	denial.Namespace = fence.Namespace
 	denial.Outcome = audit.OutcomeDenied
-	denial.Reason = refusedStartReason
+	denial.Reason = reason
 
 	if _, err := s.denials.Append(ctx, fence, denial); err != nil {
 		s.log.WarnContext(ctx, "append the audit entry of a refused start",

@@ -71,7 +71,7 @@ func (u unitTx) InsertJob(context.Context, jobstore.Row) error {
 }
 
 // TestCreateRefusesUnitOutsideFence proves that Create refuses, with
-// job.ErrInvalid and no row, a job whose unit ID names a unit of another
+// job.ErrInvalid, job.ErrUnitOutsideFence and no row, a job whose unit ID names a unit of another
 // namespace or no live unit, and a job whose unit read fails (fail closed).
 func TestCreateRefusesUnitOutsideFence(t *testing.T) {
 	t.Parallel()
@@ -104,18 +104,31 @@ func TestCreateRefusesUnitOutsideFence(t *testing.T) {
 			s := jobstore.New(changingRunner{tx: tx, beforeWrite: func() {}}, idempotency.JobStartRetention())
 
 			_, _, err := s.Create(t.Context(), testJob(testUnit(t), now), nil, testFence(), nil)
-			if !errors.Is(err, tc.wantErr) || (tc.wantErr == nil) != (err == nil) {
-				t.Fatalf("create = %v, want %v", err, tc.wantErr)
-			}
-
-			if tc.err != nil && !errors.Is(err, tc.err) {
-				t.Errorf("create = %v, want the cause %v in the error", err, tc.err)
-			}
+			checkUnitRefusal(t, err, tc.wantErr, tc.err)
 
 			if wantRows := map[bool]int{true: 1, false: 0}[tc.wantErr == nil]; inserted != wantRows {
 				t.Errorf("inserted rows = %d, want %d", inserted, wantRows)
 			}
 		})
+	}
+}
+
+// checkUnitRefusal fails t unless err is wantErr. A refusal must also be
+// job.ErrUnitOutsideFence, so that the denial names the unit, and must keep
+// the cause of a failed read.
+func checkUnitRefusal(t *testing.T, err, wantErr, cause error) {
+	t.Helper()
+
+	if !errors.Is(err, wantErr) || (wantErr == nil) != (err == nil) {
+		t.Fatalf("create = %v, want %v", err, wantErr)
+	}
+
+	if wantErr != nil && !errors.Is(err, job.ErrUnitOutsideFence) {
+		t.Errorf("create = %v, want job.ErrUnitOutsideFence too", err)
+	}
+
+	if cause != nil && !errors.Is(err, cause) {
+		t.Errorf("create = %v, want the cause %v in the error", err, cause)
 	}
 }
 

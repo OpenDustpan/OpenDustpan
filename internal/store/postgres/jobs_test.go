@@ -542,6 +542,49 @@ FOR EACH ROW EXECUTE FUNCTION fail_audit()`,
 	})
 }
 
+// TestJobStartFailsClosedOnUnitReadFailure proves that a start fails closed when
+// the read of the namespace of the unit fails in the PostgreSQL store.
+func TestJobStartFailsClosedOnUnitReadFailure(t *testing.T) {
+	t.Parallel()
+
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL job tests", envURL)
+	}
+
+	jobtest.RunUnitReadFailure(t, func(t *testing.T) jobtest.UnitReadFailure {
+		t.Helper()
+
+		s := open(t, base)
+		j := s.Jobs()
+		setFreshSettingOff(t, j)
+
+		ops := s.DurableOperationsPort()
+		d := &jobDomain{s: s}
+
+		return jobtest.UnitReadFailure{
+			Harness: jobtest.Harness{
+				Jobs: j, Durable: ops, Freezes: j, Namespaces: s,
+				Claimer: allowApplyClaimer(t, j, ops, s),
+				Domain:  d, WriteState: d.WriteState(),
+				FailAudit: nil, Claims: nil, AgeJob: nil,
+			},
+			Denials: s,
+			FailUnitRead: func(t *testing.T) string {
+				t.Helper()
+
+				// The query of the unit reads the column namespace of the inventory.
+				const q = `ALTER TABLE inventory RENAME COLUMN namespace TO namespace_gone`
+				if _, err := postgres.Pool(s).Exec(t.Context(), q); err != nil {
+					t.Fatalf("make the unit read fail: %v", err)
+				}
+
+				return "select namespace of unit"
+			},
+		}
+	})
+}
+
 // setFreshSettingOff makes the job store read the setting freshAuthEnabled as
 // off, which is its default. The store fails closed with no resolver, so the
 // suite sets one that answers that no fresh step is required.

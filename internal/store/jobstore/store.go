@@ -553,7 +553,7 @@ type createRequest struct {
 	entries  []audit.Entry
 }
 
-// checkUnitNamespace returns job.ErrInvalid unless the unit ID of j names a
+// checkUnitNamespace returns job.ErrInvalid and job.ErrUnitOutsideFence unless the unit ID of j names a
 // live unit of the namespace ns. An unknown unit ID and a failed read refuse
 // the job (fail closed).
 //
@@ -565,12 +565,12 @@ func checkUnitNamespace(ctx context.Context, tx Tx, j *job.Job, ns namespace.Nam
 	if err != nil {
 		// Fail closed: a failed read is a refusal, so that the service writes
 		// its denial entry. The cause stays in the error.
-		return fmt.Errorf("job %s: read the unit: %w: %w", j.ID, job.ErrInvalid, err)
+		return fmt.Errorf("job %s: read the unit: %w: %w: %w", j.ID, job.ErrInvalid, job.ErrUnitOutsideFence, err)
 	}
 
 	if !found || unitNS != ns {
-		return fmt.Errorf("job %s: unit ID %q is not a live unit of namespace %q (unit namespace %q): %w",
-			j.ID, j.Spec.Unit.UnitID(), ns, unitNS, job.ErrInvalid)
+		return fmt.Errorf("job %s: unit ID %q is not a live unit of namespace %q (unit namespace %q): %w: %w",
+			j.ID, j.Spec.Unit.UnitID(), ns, unitNS, job.ErrInvalid, job.ErrUnitOutsideFence)
 	}
 
 	return nil
