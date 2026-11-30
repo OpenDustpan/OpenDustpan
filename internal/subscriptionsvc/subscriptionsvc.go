@@ -122,20 +122,28 @@ type Change struct {
 // Create makes a subscription in ns. It returns notify.ErrInvalid,
 // ErrSinkNotInNamespace, namespace.ErrNotFound or namespace.ErrFenced.
 func (s *Service) Create(ctx context.Context, c *Caller, ns namespace.Name, in New) (notify.Subscription, error) {
+	scope, err := s.scope(ctx, ns)
+	if err != nil {
+		return notify.Subscription{}, err
+	}
+
 	sub := notify.Subscription{
-		ID: ident.NewID(notify.SubscriptionIDPrefix), Scope: ns, Sink: in.Sink, Filter: in.Filter,
+		ID: ident.NewID(notify.SubscriptionIDPrefix), Scope: scope, Sink: in.Sink, Filter: in.Filter,
 		State: notify.SubscriptionStateActive, Reason: "", CreatedBy: c.Principal.Subject, Version: 0,
 	}
 
 	// Defense in depth: the store validates the subscription again, and the
-	// handler checks the body. This check stays so that a refused write costs no
-	// read of the namespace and no read of the sinks.
-	if err := sub.Validate(); err != nil {
+	// handler checks the body. This check stays so that a refused write costs
+	// no read of the sinks. The scope read above has to come first: the
+	// subscription cannot carry a valid scope before the service resolves the
+	// namespace ID.
+	if err = sub.Validate(); err != nil {
 		return notify.Subscription{}, fmt.Errorf("create subscription: %w", err)
 	}
 
-	if err := s.checkSink(ctx, ns, in.Sink); err != nil {
-		return notify.Subscription{}, err
+	checkErr := s.checkSink(ctx, scope, in.Sink)
+	if checkErr != nil {
+		return notify.Subscription{}, checkErr
 	}
 
 	fence, err := s.fence(ctx, ns)
@@ -194,7 +202,7 @@ func (s *Service) Replace(
 		return notify.Subscription{}, fmt.Errorf("replace subscription: %w", err)
 	}
 
-	if sinkErr := s.checkSink(ctx, ns, next.Sink); sinkErr != nil {
+	if sinkErr := s.checkSink(ctx, old.Scope, next.Sink); sinkErr != nil {
 		return notify.Subscription{}, sinkErr
 	}
 
@@ -229,11 +237,12 @@ func (s *Service) Delete(ctx context.Context, c *Caller, ns namespace.Name, id s
 
 // List returns the subscriptions of ns, ordered by ID.
 func (s *Service) List(ctx context.Context, ns namespace.Name) ([]notify.Subscription, error) {
-	if _, err := s.namespaces.Get(ctx, ns); err != nil {
-		return nil, fmt.Errorf("read namespace %s: %w", ns, err)
+	scope, err := s.scope(ctx, ns)
+	if err != nil {
+		return nil, err
 	}
 
-	subs, err := s.subs.Subscriptions(ctx, ns)
+	subs, err := s.subs.Subscriptions(ctx, scope)
 	if err != nil {
 		return nil, fmt.Errorf("list subscriptions: %w", err)
 	}
@@ -281,7 +290,8 @@ type HistoryRequest struct {
 func (s *Service) History(
 	ctx context.Context, ns namespace.Name, id string, req HistoryRequest,
 ) (Page, error) {
-	if _, err := s.Get(ctx, ns, id); err != nil {
+	sub, err := s.Get(ctx, ns, id)
+	if err != nil {
 		return Page{}, err
 	}
 
@@ -292,9 +302,9 @@ func (s *Service) History(
 	read := 0
 
 	if req.After != nil {
-		count, err := s.deliveries.CountBefore(ctx, ns, id, req.After, MaxHistory)
-		if err != nil {
-			return Page{}, fmt.Errorf("history of %s: %w", id, err)
+		count, countErr := s.deliveries.CountBefore(ctx, sub.Scope, id, req.After, MaxHistory)
+		if countErr != nil {
+			return Page{}, fmt.Errorf("history of %s: %w", id, countErr)
 		}
 
 		if count >= MaxHistory {
@@ -307,7 +317,7 @@ func (s *Service) History(
 	size := min(req.Size, MaxHistory-read)
 
 	// One more row than the page says whether a next page exists.
-	all, err := s.deliveries.History(ctx, ns, id, req.After, size+1)
+	all, err := s.deliveries.History(ctx, sub.Scope, id, req.After, size+1)
 	if err != nil {
 		return Page{}, fmt.Errorf("history of %s: %w", id, err)
 	}
@@ -348,8 +358,8 @@ func (s *Service) Redeliver(ctx context.Context, c *Caller, ns namespace.Name, i
 // of the write. This check stays so that the refusal has its own error, and so
 // that a store that skips its check cannot take a sink of another namespace
 // from this service.
-func (s *Service) checkSink(ctx context.Context, ns namespace.Name, sink string) error {
-	all, err := s.subs.Sinks(ctx, ns)
+func (s *Service) checkSink(ctx context.Context, scope notify.Scope, sink string) error {
+	all, err := s.subs.Sinks(ctx, scope)
 	if err != nil {
 		return fmt.Errorf("list sinks: %w", err)
 	}
@@ -361,6 +371,24 @@ func (s *Service) checkSink(ctx context.Context, ns namespace.Name, sink string)
 	}
 
 	return fmt.Errorf("subscription sink %s: %w", sink, ErrSinkNotInNamespace)
+}
+
+// scope reads the namespace ns and returns its scope: the stable ID is the
+// key of each row, and the name is the label that a person reads. A
+// namespace whose row carries no ID refuses here: no port method sees a
+// scope without an ID, so no row of another namespace can take its place.
+func (s *Service) scope(ctx context.Context, ns namespace.Name) (notify.Scope, error) {
+	n, err := s.namespaces.Get(ctx, ns)
+	if err != nil {
+		return notify.Scope{}, fmt.Errorf("read namespace %s: %w", ns, err)
+	}
+
+	scope := notify.NewNamespaceScope(n.ID, n.Name)
+	if err := scope.Validate(); err != nil {
+		return notify.Scope{}, fmt.Errorf("read namespace %s: %w", ns, err)
+	}
+
+	return scope, nil
 }
 
 func (s *Service) fence(ctx context.Context, ns namespace.Name) (namespace.Fence, error) {

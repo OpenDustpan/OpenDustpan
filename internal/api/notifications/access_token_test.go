@@ -132,7 +132,7 @@ func (f fixture) storedTexts(t *testing.T, id string) []string {
 		shown = append(shown, fmt.Sprintf("%+v", entries[i]))
 	}
 
-	sealed, err := f.store.NotificationSinks().SinkSecrets(t.Context(), "acme", id)
+	sealed, err := f.store.NotificationSinks().SinkSecrets(t.Context(), f.scope(t), id)
 	if err != nil || len(sealed) != 2 {
 		t.Fatalf("stored secrets = %d (%v), want 2: the URL and the access token", len(sealed), err)
 	}

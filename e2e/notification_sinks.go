@@ -79,7 +79,7 @@ func (e *Env) storeDelivery(
 	d := notify.Delivery{
 		ID:           ident.NewID(notify.DeliveryIDPrefix),
 		Notification: ident.NewID(notify.IDPrefix),
-		Scope:        ns,
+		Scope:        notify.NewNamespaceScope(n.ID, ns),
 		Subscription: seed.Subscription,
 		Sink:         seed.Sink,
 		Contact:      "",
@@ -102,7 +102,11 @@ func (e *Env) storeDelivery(
 
 	if seed.State != notify.DeliveryPending {
 		stopDelivery(ctx, tb, store, deliveryStop{
-			fence: n.Fence(), id: d.ID, state: seed.State, stoppedBefore: seed.StoppedBefore,
+			fence:         n.Fence(),
+			id:            d.ID,
+			state:         seed.State,
+			scope:         notify.NewNamespaceScope(n.ID, ns),
+			stoppedBefore: seed.StoppedBefore,
 		})
 	}
 
@@ -115,6 +119,7 @@ type deliveryStop struct {
 	fence         namespace.Fence
 	id            string
 	state         notify.DeliveryState
+	scope         notify.Scope
 	stoppedBefore time.Duration
 }
 
@@ -129,7 +134,7 @@ func stopDelivery(ctx context.Context, tb testing.TB, store notificationDeliveri
 	at := now.Add(-stop.stoppedBefore)
 
 	claimed, err := store.Claim(ctx, fence, notify.ClaimRequest{
-		Scope: namespace.Name(Namespace), Owner: "e2e", Now: at, Lease: time.Minute, Limit: seedBatch,
+		Scope: stop.scope, Owner: "e2e", Now: at, Lease: time.Minute, Limit: seedBatch,
 	})
 	if err != nil {
 		tb.Fatalf("claim the delivery: %v", err)
