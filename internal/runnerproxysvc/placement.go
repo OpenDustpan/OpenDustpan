@@ -53,11 +53,13 @@ type Plan struct {
 	// bound address. It is never an unspecified address.
 	Listen netip.AddrPort
 	// RouteOnly is the one address that the route of the sandbox allows. It is
-	// the address of the job proxy, without a port.
+	// the address of the job proxy, without a port. The coordinator does not
+	// set a route: a sandbox adapter that sets the route reads this field.
 	RouteOnly netip.Addr
-	// DropOther is true when each other packet of the sandbox drops, DNS
-	// packets included. The coordinator keeps the drop in place while the
-	// proxy stops or restarts.
+	// DropOther is true when each other packet of the sandbox must drop, DNS
+	// packets included. The coordinator does not drop a packet: a sandbox
+	// adapter that sets the route reads this field and keeps the drop in
+	// place while the proxy stops or restarts. No adapter reads it yet.
 	DropOther bool
 }
 

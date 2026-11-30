@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -47,6 +48,8 @@ type fakeSandboxOf[H runner.SandboxHandle] struct {
 // in the source of the method.
 type fakeSandbox = fakeSandboxOf[runner.SandboxHandle]
 
+var errBadEnv = errors.New("the sandbox spec breaks the port contract")
+
 var errBadHandle = errors.New("the fake handle is not the handle type")
 
 func newFakeSandbox(iso runner.Isolation) *fakeSandbox {
@@ -64,6 +67,12 @@ func (f *fakeSandboxOf[H]) Start(_ context.Context, spec runner.SandboxSpec, _ i
 	var none H
 
 	f.starts.Add(1)
+
+	// The port contract of the spec: the credential is never in Args, and the
+	// coordinator puts no variable in Env except the four proxy variables.
+	if err := checkSpecEnv(spec); err != nil {
+		return none, err
+	}
 
 	f.mu.Lock()
 	f.specs = append(f.specs, spec)
@@ -92,6 +101,79 @@ func (f *fakeSandboxOf[H]) Start(_ context.Context, spec runner.SandboxSpec, _ i
 	}
 
 	return out, nil
+}
+
+// checkSpecEnv refuses a spec with the session credential in Args or with a
+// variable in Env that is not one of the four proxy variables.
+func checkSpecEnv(spec runner.SandboxSpec) error {
+	allowed := map[string]bool{
+		"HTTP_PROXY": true, "HTTPS_PROXY": true, "http_proxy": true, "https_proxy": true,
+	}
+
+	credential := ""
+
+	for _, kv := range spec.Env {
+		name, value, _ := strings.Cut(kv, "=")
+		if !allowed[name] {
+			return fmt.Errorf("%w: %s", errBadEnv, name)
+		}
+
+		if u, err := url.Parse(value); err == nil && u.User != nil {
+			credential, _ = u.User.Password()
+		}
+	}
+
+	if credential != "" && strings.Contains(strings.Join(spec.Args, "\x00"), credential) {
+		return fmt.Errorf("%w: the credential is in Args", errBadEnv)
+	}
+
+	return nil
+}
+
+// TestFakeSandboxChecksSpec checks that the fake sandbox refuses a spec that
+// breaks the port contract, so that a coordinator that breaks it fails the
+// tests that use the fake.
+func TestFakeSandboxChecksSpec(t *testing.T) {
+	t.Parallel()
+
+	u := url.URL{Scheme: "http", User: url.UserPassword("job", "s3cr3t-cred"), Host: "10.0.0.1:3128"}
+	proxyURL := u.String()
+	good := []string{
+		"HTTP_PROXY=" + proxyURL, "HTTPS_PROXY=" + proxyURL, "http_proxy=" + proxyURL, "https_proxy=" + proxyURL,
+	}
+
+	cases := []struct {
+		name string
+		env  []string
+		args []string
+		ok   bool
+	}{
+		{name: "four proxy variables", env: good, args: []string{"run"}, ok: true},
+		{name: "no variable", env: nil, args: []string{"run"}, ok: true},
+		{name: "another variable", env: append(slices.Clone(good), "TEAM=acme"), args: []string{"run"}, ok: false},
+		{name: "only another variable", env: []string{"TEAM=acme"}, args: []string{"run"}, ok: false},
+		{name: "credential in Args", env: good, args: []string{"run", "--token=s3cr3t-cred"}, ok: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			spec := runner.SandboxSpec{
+				Name: "claim-a", Image: "img", Args: tc.args, Env: tc.env,
+				Deadline: 0, Grace: 0, MemoryVolumeSize: 0, CPU: 0, Memory: 0,
+			}
+
+			err := checkSpecEnv(spec)
+			if tc.ok && err != nil {
+				t.Errorf("checkSpecEnv = %v; want nil", err)
+			}
+
+			if !tc.ok && !errors.Is(err, errBadEnv) {
+				t.Errorf("checkSpecEnv = %v; want errBadEnv", err)
+			}
+		})
+	}
 }
 
 func (f *fakeSandboxOf[H]) spec(t *testing.T) runner.SandboxSpec {
@@ -194,7 +276,7 @@ func claimWith(log io.Writer) *runnerproxysvc.Claim {
 	return &runnerproxysvc.Claim{
 		Operation: "plan",
 		Spec: runner.SandboxSpec{
-			Name: "claim-a", Image: "img", Args: []string{"run"}, Env: []string{"TEAM=acme"},
+			Name: "claim-a", Image: "img", Args: []string{"run"}, Env: nil,
 			Deadline: 0, Grace: 0, MemoryVolumeSize: 0, CPU: 0, Memory: 0,
 		},
 		Handoff: strings.NewReader("handoff"),
@@ -316,13 +398,13 @@ func TestCoordinatorStartsProxy(t *testing.T) {
 	}
 }
 
-// checkOnlyEnvChanged checks that the step environment keeps the variables of
-// the claim and gets the proxy variables, and that nothing else in the spec
-// changes. The proxy address is not in the arguments of the launcher.
+// checkOnlyEnvChanged checks that the step environment gets the four proxy
+// variables and no other variable, and that nothing else in the spec changes.
+// The proxy address is not in the arguments of the launcher.
 func checkOnlyEnvChanged(t *testing.T, before, after *runner.SandboxSpec, addr string) {
 	t.Helper()
 
-	if after.Env[0] != "TEAM=acme" || len(after.Env) != 5 {
+	if len(after.Env) != 4 {
 		t.Errorf("env %v", after.Env)
 	}
 

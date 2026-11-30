@@ -19,10 +19,15 @@ proxy rules when the joined set of its namespace and of the unit has at least
 one rule. For a unit with no proxy rules, no job proxy starts and the routing
 of the sandbox does not change.
 
-Each claim gets one job proxy. The proxy starts before the first step. While
-the job runs, the proxy is the only way out of the sandbox of the claim. A
-connection that does not go through the address of the proxy fails. A step of
-one claim cannot use the proxy of another claim.
+Each claim gets one job proxy. The proxy starts before the first step. The
+steps get the address of the proxy in the variables `HTTP_PROXY`,
+`HTTPS_PROXY`, `http_proxy` and `https_proxy`. A step of one claim cannot use
+the proxy of another claim.
+
+This version does not set a route for the sandbox, and it does not drop other
+packets. A step that does not use the address of the proxy can still connect
+to the network directly. The proxy checks only the connections that go
+through it.
 
 To see if a unit has proxy rules, read its joined set:
 
@@ -144,8 +149,6 @@ The proxy fails closed. It never opens a direct connection for a step.
 - If the proxy stops during a phase, the requests in progress fail, and the
   launcher poll fails. The phase ends failed. The phase does not resume. Start
   a new job after the proxy works again.
-- The route of the sandbox stays in place when the proxy stops or restarts. A
-  step has no direct path to the network, so a new connection fails.
 - If the upstream proxy does not answer, the request fails. The proxy does not
   connect to the host directly. Fix the upstream proxy of the pool and run the
   job again.

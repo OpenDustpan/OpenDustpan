@@ -21,6 +21,13 @@ func NewBlockedLogWithLimit(w io.Writer, limit int) (*BlockedLog, error) {
 	return blockedLogWithLimit(w, limit)
 }
 
+// SafePathWithBrokenCanon returns the logged form of path when the canonical
+// check accepts each path as it is, so that a test reaches the byte check of
+// the path alone.
+func SafePathWithBrokenCanon(path string) string {
+	return safePathWith(path, func(p string) (string, bool) { return p, true })
+}
+
 // NewProxyServerForTest calls the constructor of the Server, to test its
 // checks of the guard and of the job log.
 func NewProxyServerForTest(g Guard, b *BlockedLog) (*Server, error) {

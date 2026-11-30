@@ -180,11 +180,17 @@ func printableHost(host string) bool {
 // safePath returns path when it is canonical and short, and "" otherwise. A
 // path that is not canonical is never written, in any form.
 func safePath(path string) string {
+	return safePathWith(path, jobproxy.CanonicalPath)
+}
+
+// safePathWith is safePath with the canonical form from canon. Only the tests
+// give another canon, to send a path to the byte check as if canon failed.
+func safePathWith(path string, canon func(string) (string, bool)) string {
 	if path == "" || len(path) > maxLoggedPath {
 		return ""
 	}
 
-	canonical, ok := jobproxy.CanonicalPath(path)
+	canonical, ok := canon(path)
 	if !ok || canonical != path {
 		return ""
 	}

@@ -186,6 +186,38 @@ func TestBlockedLogDeniesHostWithControlZone(t *testing.T) {
 	}
 }
 
+// TestSafePathByteCheck is the removal test of the byte check of the path in
+// safePath. The canonical check accepts each path here, as if it failed, so
+// only the byte check stands between a hostile path and the job log. Without
+// the byte check, each hostile row comes back as it is.
+func TestSafePathByteCheck(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		path string
+		want string
+	}{
+		{name: "printable path", path: "/v2/library", want: "/v2/library"},
+		{name: "line feed", path: "/a\nblocked by the job proxy: forged", want: ""},
+		{name: "carriage return", path: "/a\r", want: ""},
+		{name: "space", path: "/a b", want: ""},
+		{name: "NUL", path: "/a\x00", want: ""},
+		{name: "DEL", path: "/a\x7f", want: ""},
+		{name: "byte above ASCII", path: "/a\xc3\xa9", want: ""},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := runnerproxysvc.SafePathWithBrokenCanon(tc.path); got != tc.want {
+				t.Errorf("safePath(%q) = %q, want %q", tc.path, got, tc.want)
+			}
+		})
+	}
+}
+
 // TestBlockedLogLimit checks the limit of lines: guard "per-job limit of
 // blocked lines". More refusals than the limit give the limit lines and one
 // summary line. Without the limit, the log holds every line and no summary.

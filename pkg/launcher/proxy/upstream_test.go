@@ -157,6 +157,13 @@ func TestUpstreamAsksForCheckedAddress(t *testing.T) {
 // target address in guardDialer.upstreamDial. It calls upstreamDial directly,
 // so the check of DialContext does not run first. When the check is removed,
 // the connect goes to the fake upstream proxy and both checks below fail.
+//
+// The probe has no job proxy and no record sink, so this test cannot check a
+// record. Through a job proxy, the check of DialContext refuses the same
+// target first, so no request can reach this check alone. The check returns
+// ErrGuardRefused, the same error as that check, and the job proxy writes it
+// as the record guard-refused with status 403. TestUpstreamNotDialedForDeniedHost
+// checks that record.
 func TestUpstreamConnectChecksTarget(t *testing.T) {
 	t.Parallel()
 
@@ -251,9 +258,13 @@ func checkGuardRefused(t *testing.T, e *env) {
 }
 
 // TestUpstreamAddressIsChecked is the guard of the address of the upstream
-// proxy, after the job proxy selected it. Guard under test: the resolve call
-// for the upstream host in guardDialer.upstreamDial. When it is removed, the
-// dial connects to the private address of the upstream proxy.
+// proxy, after the job proxy selected it. Guards under test: the resolve call
+// for the upstream host in guardDialer.upstreamDial, and the Control check of
+// the connect (guardControl). Each one refuses the private address alone: when
+// only the resolve call is removed, guardControl refuses at connect time and
+// the test still passes. The test fails only when both are removed. No
+// address can pass guardControl and fail the resolve check, because both use
+// the same rules.
 func TestUpstreamAddressIsChecked(t *testing.T) {
 	t.Parallel()
 
@@ -278,7 +289,8 @@ func TestUpstreamAddressIsChecked(t *testing.T) {
 
 // TestUpstreamBadAnswerFailsClosed checks that an upstream proxy that refuses,
 // or that sends a byte after its answer, ends in a failed dial and not in a
-// direct connection.
+// direct connection. The denial entry of the same failure through a job proxy
+// is the 502 and the record dial-failed.
 func TestUpstreamBadAnswerFailsClosed(t *testing.T) {
 	t.Parallel()
 
@@ -304,6 +316,19 @@ func TestUpstreamBadAnswerFailsClosed(t *testing.T) {
 				}
 
 				t.Errorf("dial error %v, want ErrDialFailed", err)
+			}
+
+			// The denial entry: a CONNECT through a job proxy with the same
+			// upstream proxy gets 502 and writes the record dial-failed.
+			e := newEnv(t, withRules(tunnelRules), withUpstreamProxy(upstreamAt(f.port)))
+
+			_, _, status := e.connectRaw(t, testHost+":"+portOf(e))
+			if status != http.StatusBadGateway {
+				t.Fatalf("status %d, want 502", status)
+			}
+
+			if rec := e.sink.waitFor(t, 1)[0]; rec.Reason != proxy.ReasonDialFailed || rec.Host != testHost {
+				t.Errorf("record %+v, want dial-failed for %s", rec, testHost)
 			}
 		})
 	}
