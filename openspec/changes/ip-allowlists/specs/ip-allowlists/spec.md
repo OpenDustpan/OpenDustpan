@@ -50,7 +50,9 @@ The server SHALL apply the allowlist check to the refresh of a console session. 
 
 #### Scenario: Refresh from an allowed address
 - **WHEN** the same request comes from an address inside each opted-in list
-- **THEN** the server renews the session
+- **THEN** the list check admits the request, and the answer is not 403 with error code access.ip-not-allowed
+
+The renewal of the session belongs to the change that adds the refresh handler. This requirement tests only the list check on the refresh path.
 
 ### Requirement: Recorded address
 
