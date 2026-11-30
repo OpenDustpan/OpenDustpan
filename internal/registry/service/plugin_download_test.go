@@ -50,8 +50,22 @@ func (d *dlStore) Get(ctx context.Context, a registry.Address, v string) (regist
 type dlEnv struct {
 	*env
 
-	store *dlStore
-	raw   blob.Store
+	store   *dlStore
+	raw     blob.Store
+	nsReads *atomic.Int32
+}
+
+// dlNamespaces is a namespace store that counts its reads.
+type dlNamespaces struct {
+	nsStub
+
+	reads *atomic.Int32
+}
+
+func (n dlNamespaces) GetNamespace(ctx context.Context, name namespace.Name) (namespace.Namespace, error) {
+	n.reads.Add(1)
+
+	return n.nsStub.GetNamespace(ctx, name)
 }
 
 // dlNew returns a download test environment. wrap, when it is not nil, wraps
@@ -94,9 +108,12 @@ func dlNewAuthz(t *testing.T, wrap func(blob.Store) blob.Store, authz service.Au
 	logs := &bytes.Buffer{}
 	failures := new(int)
 
+	nsReads := new(atomic.Int32)
+
 	cfg := configAudit(mem, served, ns, now, auditSinks{
 		aud: aud, logger: slog.New(slog.NewTextHandler(logs, nil)), onFail: func() { *failures++ },
 	})
+	cfg.Namespaces = dlNamespaces{nsStub: ns, reads: nsReads}
 	cfg.Store = store
 	cfg.Authorizer = authz
 
@@ -110,8 +127,9 @@ func dlNewAuthz(t *testing.T, wrap func(blob.Store) blob.Store, authz service.Au
 			svc: svc, store: mem, blobs: served, ids: ids, caller: callerOf(subject), now: now, aud: aud,
 			logs: logs, failures: failures,
 		},
-		store: store,
-		raw:   dir,
+		store:   store,
+		raw:     dir,
+		nsReads: nsReads,
 	}
 }
 

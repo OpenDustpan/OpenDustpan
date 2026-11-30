@@ -309,8 +309,9 @@ func testPluginHostileRequest(t *testing.T) {
 }
 
 // checkHostileRequest sends the request of tt and checks that the service
-// refuses it before any store read, with a denied entry that holds no field of
-// the request.
+// refuses it before any store read (the namespace store and the release store),
+// with one denied entry in the installation scope that holds no field of the
+// request, and no entry in the namespace.
 func checkHostileRequest(t *testing.T, tt hostileRequest) {
 	t.Helper()
 
@@ -329,55 +330,33 @@ func checkHostileRequest(t *testing.T, tt hostileRequest) {
 		t.Fatalf("resolve gave a reference: %+v", ref)
 	}
 
+	if n := e.nsReads.Load(); n != 0 {
+		t.Fatalf("namespace store reads = %d, want 0", n)
+	}
+
 	if n := e.store.gets.Load(); n != 0 {
 		t.Fatalf("store reads = %d, want 0", n)
 	}
 
+	if got := dlEntries(e); len(got) != 0 {
+		t.Fatalf("entries in the namespace = %d (%+v), want 0", len(got), got)
+	}
+
 	// The entry names the fixed reason and holds none of the hostile text.
-	en := dlOnlyEntry(t, e)
+	got := e.aud.serverEntries()
+	if len(got) != 1 {
+		t.Fatalf("entries in the installation scope = %d (%+v), want 1", len(got), got)
+	}
+
+	en := got[0]
 	dlCheckDenied(t, en, "invalid-request", tt.text)
 
-	checkRecordableFields(t, en, req)
+	if en.Namespace != audit.ServerScope || en.Version != "" || len(en.Changes) != 0 {
+		t.Fatalf("entry = %+v, want an installation-scope entry with no field of the request", en)
+	}
 
 	if strings.Contains(err.Error(), tt.text) && tt.text != "" {
 		t.Fatalf("the error reflects the hostile text: %v", err)
-	}
-}
-
-// checkRecordableFields checks that the entry of a refused request holds the
-// fields of req that are the valid fields of dlRequest, and none of the fields
-// that the test made hostile. One field of req is hostile; the others are valid.
-func checkRecordableFields(t *testing.T, en audit.Entry, req service.PluginRequest) {
-	t.Helper()
-
-	base := dlRequest(acme)
-
-	wantVersion := ""
-	if req.Version == base.Version {
-		wantVersion = base.Version
-	}
-
-	if en.Version != wantVersion {
-		t.Fatalf("entry version = %q, want %q: %+v", en.Version, wantVersion, en)
-	}
-
-	got := map[string]string{}
-	for _, c := range en.Changes {
-		got[c.Key] = c.New
-	}
-
-	wantPlugin := ""
-	if req.Name == base.Name {
-		wantPlugin = base.Name
-	}
-
-	wantPlatform := ""
-	if req.OS == base.OS && req.Arch == base.Arch {
-		wantPlatform = base.OS + "_" + base.Arch
-	}
-
-	if got["registry.plugin"] != wantPlugin || got["registry.platform"] != wantPlatform || len(got) != len(en.Changes) {
-		t.Fatalf("entry changes = %+v, want plugin %q and platform %q only", en.Changes, wantPlugin, wantPlatform)
 	}
 }
 

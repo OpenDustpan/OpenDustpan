@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	apiregistry "opendustpan.org/opendustpan/internal/api/registry"
 	"opendustpan.org/opendustpan/internal/registry/service"
@@ -34,6 +35,16 @@ type badDigestArchive struct{ *service.PluginArchive }
 
 func (badDigestArchive) SHA256() string { return "not-hex-zz" }
 
+// errDeadlineRefused is the failure of a writer that cannot set a write
+// deadline for a reason other than http.ErrNotSupported.
+var errDeadlineRefused = errors.New("the connection refused the write deadline")
+
+// deadlineFailWriter is a response writer whose SetWriteDeadline fails with a
+// plain error, as a connection that is closed or broken would.
+type deadlineFailWriter struct{ *httptest.ResponseRecorder }
+
+func (deadlineFailWriter) SetWriteDeadline(time.Time) error { return errDeadlineRefused }
+
 // readerPrincipal returns the principal of the subject reader, which holds the
 // registry read action in the fixture.
 func readerPrincipal() identity.Principal {
@@ -48,7 +59,7 @@ func readerPrincipal() identity.Principal {
 // with the archive passed through wrap. It reports whether the send aborted the
 // connection (panic with http.ErrAbortHandler).
 func sendWith(
-	t *testing.T, p publishedPlugin, w *httptest.ResponseRecorder,
+	t *testing.T, p publishedPlugin, w http.ResponseWriter,
 	wrap func(*service.PluginArchive) apiregistry.PluginSendable,
 ) bool {
 	t.Helper()
@@ -120,6 +131,37 @@ func TestPluginRoutes_ShortSendAborts(t *testing.T) {
 
 	if !aborted {
 		t.Fatalf("the short send ended as a whole answer (%d, %d bytes), want an abort", w.Code, w.Body.Len())
+	}
+
+	if n := sendFailedEntries(t, p); n != 1 {
+		t.Fatalf("send-failed entries = %d, want 1", n)
+	}
+}
+
+// TestPluginRoutes_WriteDeadlineErrorRefused sends an archive through a writer
+// whose SetWriteDeadline fails with a plain error (not http.ErrNotSupported).
+// The send step answers 500, sends no archive byte and writes the failure entry
+// of the send. It fails when the error branch of the write deadline is removed:
+// the send then gives 200 and the archive with no deadline.
+func TestPluginRoutes_WriteDeadlineErrorRefused(t *testing.T) {
+	t.Parallel()
+
+	p := newPublishedPlugin(t)
+	rec := httptest.NewRecorder()
+
+	aborted := sendWith(t, p, deadlineFailWriter{ResponseRecorder: rec},
+		func(a *service.PluginArchive) apiregistry.PluginSendable { return a })
+
+	if aborted || rec.Code != http.StatusInternalServerError {
+		t.Fatalf("answer = %d (aborted %t), want 500", rec.Code, aborted)
+	}
+
+	if bytes.Contains(rec.Body.Bytes(), p.archive) || rec.Header().Get("Digest") != "" {
+		t.Fatal("the refusal holds archive bytes or a digest header")
+	}
+
+	if bytes.Contains(rec.Body.Bytes(), []byte(errDeadlineRefused.Error())) {
+		t.Fatalf("the answer holds the text of the cause: %s", rec.Body.String())
 	}
 
 	if n := sendFailedEntries(t, p); n != 1 {

@@ -143,6 +143,18 @@ func (s *Service) ResolvePluginArchive(ctx context.Context, c *Caller, req Plugi
 		return none, fmt.Errorf("%w: %w", registry.ErrNotFound, errPluginRequest)
 	}
 
+	// The name, the version and the platform are checked before any read of a
+	// store. A request that fails names no namespace record yet, so the refusal
+	// is recorded in the installation scope with the fixed reason, and the entry
+	// holds no text of the request. A caller can repeat this refusal, so it goes
+	// through the denial limiter.
+	raw := registry.Address{Namespace: req.Namespace, Kind: registry.KindPlugin, Name: req.Name, System: ""}
+	if !validPluginRequest(raw, req) {
+		s.denyServerLimited(ctx, c, identity.ActionRegistryRead, reasonInvalidRequest)
+
+		return none, fmt.Errorf("%w: %w", registry.ErrNotFound, errPluginRequest)
+	}
+
 	rec, err := s.namespaces.GetNamespace(ctx, req.Namespace)
 	if err != nil {
 		// A namespace that does not exist has no audit scope of its own, so the
@@ -169,6 +181,12 @@ func (s *Service) ResolvePluginArchive(ctx context.Context, c *Caller, req Plugi
 
 	addr := registry.Address{Namespace: rec.Name, Kind: registry.KindPlugin, Name: req.Name, System: ""}
 
+	// Defense in depth: the allowlist check above refuses the same request before
+	// any store read, and the route applies the allowlist to the file name too.
+	// This check stays, on the address with the name of the namespace record, so
+	// that a change of the earlier check or a new caller cannot reach the release
+	// store with a request that is not valid. It does not rely on the route or on
+	// the earlier check.
 	if !validPluginRequest(addr, req) {
 		// The entry holds only the fields of the request that are in their
 		// allowlists (see recordable).
@@ -281,7 +299,8 @@ func requestChanges(r PluginRequest) []audit.Change {
 }
 
 // validPluginRequest reports whether the fields of req are in their
-// allowlists. The check runs before any read of the release store.
+// allowlists. The check runs before any read of the namespace store or the
+// release store.
 func validPluginRequest(addr registry.Address, req PluginRequest) bool {
 	// Defense in depth: the route applies the same allowlist to the file name
 	// before it calls the service, and newPluginDownload checks the release

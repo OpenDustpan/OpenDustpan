@@ -329,28 +329,20 @@ func wantNoArchiveNoEcho(t *testing.T, got response, archive []byte, file string
 }
 
 // checkInvalidRequestEntry checks that the refused download wrote exactly one
-// denied entry for the read action in the namespace acme, with the subject
-// reader and the fixed reason "invalid-request", and that the entry holds no
-// hostile text, as sent or as decoded.
+// denied entry for the read action in the installation scope, with the subject
+// reader and the fixed reason "invalid-request", and none in the namespace
+// acme. The request is refused before any store read, so no namespace record
+// names a scope for it. The entry holds no hostile text, as sent or as decoded.
 func checkInvalidRequestEntry(t *testing.T, f fixture, file string) {
 	t.Helper()
 
-	page, err := f.store.List(t.Context(), "acme", audit.Page{Size: 100, Before: 0})
-	if err != nil {
-		t.Fatalf("list audit: %v", err)
+	if got := deniedReadEntries(t, f, "acme"); len(got) != 0 {
+		t.Fatalf("got %d denied read entries in the namespace, want 0: %+v", len(got), got)
 	}
 
-	var matched []audit.Entry
-
-	for i := range page.Entries {
-		e := page.Entries[i]
-		if e.Outcome == audit.OutcomeDenied && e.Action == string(read) {
-			matched = append(matched, e)
-		}
-	}
-
+	matched := deniedReadEntries(t, f, audit.ServerScope)
 	if len(matched) != 1 {
-		t.Fatalf("got %d denied read entries, want 1: %+v", len(matched), matched)
+		t.Fatalf("got %d denied read entries in the installation scope, want 1: %+v", len(matched), matched)
 	}
 
 	e := matched[0]
@@ -369,6 +361,27 @@ func checkInvalidRequestEntry(t *testing.T, f fixture, file string) {
 			t.Errorf("the audit entry holds the hostile text %q: %s", hostile, text)
 		}
 	}
+}
+
+// deniedReadEntries returns the denied entries of the read action in scope.
+func deniedReadEntries(t *testing.T, f fixture, scope namespace.Name) []audit.Entry {
+	t.Helper()
+
+	page, err := f.store.List(t.Context(), scope, audit.Page{Size: 100, Before: 0})
+	if err != nil {
+		t.Fatalf("list audit of %s: %v", scope, err)
+	}
+
+	var matched []audit.Entry
+
+	for i := range page.Entries {
+		e := page.Entries[i]
+		if e.Outcome == audit.OutcomeDenied && e.Action == string(read) {
+			matched = append(matched, e)
+		}
+	}
+
+	return matched
 }
 
 // TestPluginRoutes_DownloadRefusesHostileFileName proves that the download
