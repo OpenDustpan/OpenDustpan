@@ -1,7 +1,7 @@
 # runner-claims Specification
 
 ## Purpose
-TBD - created by archiving change 130-138-runner-protocol-claims. Update Purpose after archive.
+This capability covers the runner loop of the runner protocol. The loop polls for work, renews its claim after a third of the lease, sends heartbeats, and stops the work when the server answers claim-lost, retired or bad-proof. It does not cover the runner command or how the server picks work.
 
 ## Requirements
 
