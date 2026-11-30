@@ -106,6 +106,8 @@ type StepRecord struct {
 	FinishedAt time.Time
 	// Log is the log version of the step.
 	Log *LogRef
+	// Earlier holds the older log versions of the step, oldest first.
+	Earlier []LogRef
 }
 
 // ValidStepName reports whether name is a valid name of a step: 1 to
