@@ -886,11 +886,18 @@ func (s *Service) releaseEntry(c *Caller, rel registry.Release) audit.Entry {
 		return e
 	}
 
+	// A provider release keeps the shipped text; only a plugin release uses the
+	// label of its kind.
+	release := "provider/" + rel.Address.Name + "@" + rel.Version
+	if rel.Address.Kind == registry.KindPlugin {
+		release = rel.Address.Label() + "@" + rel.Version
+	}
+
 	e.Changes = []audit.Change{
 		{
 			Key:         "registry.release",
 			Old:         nil,
-			New:         rel.Address.Label() + "@" + rel.Version,
+			New:         release,
 			Layer:       "",
 			TakesEffect: "",
 		},

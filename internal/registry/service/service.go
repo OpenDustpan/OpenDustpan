@@ -23,6 +23,7 @@ import (
 	"hash"
 	"io"
 	"log/slog"
+	"os"
 	"strings"
 	"time"
 
@@ -144,6 +145,10 @@ type Service struct {
 	maxFile    int64
 	maxRelease int64
 	maxModule  int64
+	// spoolBlob copies and checks the blob of a plugin download. New sets it to
+	// checkedSpool; a test of the package replaces it to reach the spool guard
+	// of StreamPluginArchive.
+	spoolBlob func(ctx context.Context, c *Caller, req PluginRequest, dl *pluginDownload) (*os.File, string, error)
 }
 
 // checkConfig returns ErrMissingDependency for the first port of cfg that is nil.
@@ -196,7 +201,10 @@ func New(cfg Config) (*Service, error) {
 		maxFile:    cfg.MaxArchiveBytes,
 		maxRelease: cfg.MaxReleaseBytes,
 		maxModule:  cfg.MaxModuleArchiveBytes,
+		spoolBlob:  nil,
 	}
+
+	s.spoolBlob = s.checkedSpool
 
 	if s.now == nil {
 		s.now = time.Now

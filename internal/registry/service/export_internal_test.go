@@ -1,7 +1,9 @@
 package service
 
 import (
+	"context"
 	"io"
+	"os"
 
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/registry"
@@ -44,6 +46,15 @@ func StoreFailureOf(err error) error {
 // RequireNilSpool runs the spool check of StreamPluginArchive on a nil spool.
 func RequireNilSpool() error {
 	return requireSpool(nil)
+}
+
+// WithNilSpool makes the spool step of s return no file and no error, as a
+// faulty change of checkedSpool would, so that an external test reaches the
+// spool guard of StreamPluginArchive through StreamPluginArchive.
+func WithNilSpool(s *Service) {
+	s.spoolBlob = func(context.Context, *Caller, PluginRequest, *pluginDownload) (*os.File, string, error) {
+		return nil, "", nil
+	}
 }
 
 // PluginArchiveCheck runs the content check of one plugin archive alone.

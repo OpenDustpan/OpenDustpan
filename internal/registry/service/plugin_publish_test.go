@@ -643,9 +643,9 @@ func testPluginPublishNoNamespace(t *testing.T) {
 	}
 
 	for ns, rf := range map[namespace.Name]refusal{
-		"nowhere": {"not-found", namespace.ErrNotFound},
+		"nowhere": {"not-found", identity.ErrDenied},
 		"../acme": {"invalid-request", registry.ErrInvalid},
-		"ACME":    {"not-found", namespace.ErrNotFound},
+		"ACME":    {"not-found", identity.ErrDenied},
 	} {
 		reason := rf.reason
 
@@ -670,19 +670,31 @@ func testPluginPublishNoNamespace(t *testing.T) {
 				t.Fatalf("entries in a namespace after the refusal = %d, want 0", n)
 			}
 
-			got := e.aud.serverEntries()
-			if len(got) != 1 {
-				t.Fatalf("entries in the installation scope = %d, want 1", len(got))
-			}
-
-			if en := got[0]; en.Outcome != audit.OutcomeDenied || en.Reason != reason ||
-				en.Action != string(identity.ActionRegistryPublish) || en.Namespace != audit.ServerScope ||
-				strings.Contains(fmt.Sprintf("%+v", en), string(ns)) {
-				t.Fatalf("entry = %+v, want a denied publish with the reason %q and no request text", en, reason)
-			}
-
+			checkNoNamespaceEntry(t, e, ns, reason)
 			pubAssertNothingStored(t, e, pubName)
 		})
+	}
+}
+
+// checkNoNamespaceEntry checks the one installation entry of a publish to ns
+// that has no namespace record. A namespace that does not exist parsed, so its
+// entry names it as text; a name that does not parse is in no entry. No entry
+// holds the refused plugin name.
+func checkNoNamespaceEntry(t *testing.T, e *env, ns namespace.Name, reason string) {
+	t.Helper()
+
+	got := e.aud.serverEntries()
+	if len(got) != 1 {
+		t.Fatalf("entries in the installation scope = %d, want 1", len(got))
+	}
+
+	en := got[0]
+	text := fmt.Sprintf("%+v", en)
+
+	if en.Outcome != audit.OutcomeDenied || en.Reason != reason ||
+		en.Action != string(identity.ActionRegistryPublish) || en.Namespace != audit.ServerScope ||
+		(reason == "invalid-request" && strings.Contains(text, string(ns))) || strings.Contains(text, "Aws-Extra") {
+		t.Fatalf("entry = %+v, want a denied publish with the reason %q and no hostile request text", en, reason)
 	}
 }
 

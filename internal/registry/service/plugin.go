@@ -149,11 +149,17 @@ func (s *Service) ResolvePluginArchive(ctx context.Context, c *Caller, req Plugi
 		// refusal is recorded in the installation scope.
 		if errors.Is(err, namespace.ErrNotFound) {
 			s.denyServer(ctx, c, identity.ActionRegistryRead, audit.OutcomeDenied, reasonNotFound)
-		} else {
-			s.denyServer(ctx, c, identity.ActionRegistryRead, audit.OutcomeFailure, reasonStoreRead)
+
+			return none, registry.ErrNotFound
 		}
 
-		return none, notFound(err)
+		s.denyServer(ctx, c, identity.ActionRegistryRead, audit.OutcomeFailure, reasonStoreRead)
+
+		// The cause goes to the log only: the error of the store can hold a host, a
+		// user or a statement.
+		s.logger.ErrorContext(ctx, "read of a namespace failed for a plugin read", slog.Any("cause", err))
+
+		return none, errReleaseRead
 	}
 
 	if authErr := s.authorizePluginRead(ctx, c, rec, &req); authErr != nil {
@@ -283,12 +289,18 @@ func (s *Service) StreamPluginArchive(ctx context.Context, c *Caller, ref Plugin
 		return nil, err
 	}
 
-	spool, digest, err := s.checkedSpool(ctx, c, ref.req, dl)
+	spool, digest, err := s.spoolBlob(ctx, c, ref.req, dl)
 	if err != nil {
 		return nil, err
 	}
 
+	// Defense in depth: checkedSpool returns a spool with a nil error only. This
+	// check stays so that a change of checkedSpool cannot send a nil file to the
+	// reader. It does not rely on checkedSpool. The refusal writes its entry,
+	// as every other refusal of the download does.
 	if spoolErr := requireSpool(spool); spoolErr != nil {
+		s.recordPlugin(ctx, c, dl.event(&ref.req), audit.OutcomeDenied, reasonBlobRead)
+
 		return nil, spoolErr
 	}
 
@@ -304,11 +316,8 @@ func (s *Service) StreamPluginArchive(ctx context.Context, c *Caller, ref Plugin
 	}, nil
 }
 
-// requireSpool returns errArchiveRead for a nil spool.
-//
-// Defense in depth: checkedSpool returns a spool with a nil error only. This
-// check stays so that a change of checkedSpool cannot send a nil file to the
-// reader. It does not rely on checkedSpool.
+// requireSpool returns errArchiveRead for a nil spool. StreamPluginArchive
+// calls it after the spool step; the call carries the defense-in-depth comment.
 func requireSpool(spool *os.File) error {
 	if spool == nil {
 		return errArchiveRead

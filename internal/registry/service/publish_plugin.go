@@ -52,7 +52,9 @@ type PluginPublishRequest struct {
 // the publish action write one denied entry in the installation scope
 // (audit.ServerScope), and none in the audit log of a namespace: no namespace
 // audit log is known for the first two, and the caller is not authorized for the
-// third. Each refusal after the authorization writes one denied entry in the
+// third. A namespace that does not exist and a caller that lacks the publish
+// action get the same error, so the answer does not tell whether the namespace
+// exists. Each refusal after the authorization writes one denied entry in the
 // audit log of the namespace, with a reason class of pluginRefusalReason (also
 // "not-staged", "fenced", "store-error" and "internal"). A refusal of the class
 // "store-error" or "internal" returns ErrPublishFailed and logs the cause. The
@@ -132,11 +134,19 @@ func recordableVersion(version string) string {
 	return version
 }
 
+// errPublishRefused is the one refusal of a plugin publish for a namespace
+// that does not exist and for a namespace where the caller lacks the publish
+// action. The two give the same error, so the answer does not tell whether a
+// namespace exists; only the audit entry tells them apart.
+var errPublishRefused = fmt.Errorf("%w: no plugin publish in this namespace", identity.ErrDenied)
+
 // publishNamespace finds the namespace record of a plugin publish. A name that
 // does not parse, a namespace that does not exist and a failed read write a
-// denied entry in the installation scope with a fixed reason and no text of the
-// request: no namespace audit log is known, and the caller is not yet
-// authorized for any namespace.
+// denied entry in the installation scope with a fixed reason: no namespace
+// audit log is known, and the caller is not yet authorized for any namespace.
+// The entry of a namespace that does not exist holds the parsed name as text;
+// the other two hold no text of the request. A namespace that does not exist
+// returns errPublishRefused, the error of a caller without the publish action.
 func (s *Service) publishNamespace(ctx context.Context, c *Caller, name namespace.Name) (namespace.Namespace, error) {
 	var none namespace.Namespace
 
@@ -149,9 +159,15 @@ func (s *Service) publishNamespace(ctx context.Context, c *Caller, name namespac
 
 	rec, err := s.namespaces.GetNamespace(ctx, ns)
 	if errors.Is(err, namespace.ErrNotFound) {
-		s.denyServer(ctx, c, identity.ActionRegistryPublish, audit.OutcomeDenied, reasonNotFound)
+		// The name parsed, so the entry can hold it as text.
+		s.denyServerWith(ctx, c, serverDenial{
+			action: identity.ActionRegistryPublish, outcome: audit.OutcomeDenied, reason: reasonNotFound,
+			changes: []audit.Change{
+				{Key: "registry.namespace", Old: nil, New: ns.String(), Layer: "", TakesEffect: ""},
+			},
+		})
 
-		return none, fmt.Errorf("find namespace: %w", err)
+		return none, errPublishRefused
 	}
 
 	if err != nil {
@@ -165,7 +181,8 @@ func (s *Service) publishNamespace(ctx context.Context, c *Caller, name namespac
 }
 
 // authorizePluginPublish checks the registry publish action of c on the
-// namespace rec. A denial returns an error that wraps identity.ErrDenied, and
+// namespace rec. A denial returns errPublishRefused (it wraps
+// identity.ErrDenied), the error of a namespace that does not exist, and
 // an authorizer failure returns registry.ErrAuthorizeFailed: the cause goes to
 // the log only. Each refusal writes one entry in the installation scope, and
 // none in the audit log of the namespace, because a caller that lacks the
@@ -211,7 +228,7 @@ func (s *Service) authorizePluginPublish(
 
 	s.denyServerWith(ctx, c, d)
 
-	return err
+	return errPublishRefused
 }
 
 // checkPluginRequest checks a plugin request before any read of the store or
