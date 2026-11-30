@@ -562,42 +562,65 @@ func testRecordPrunesOldRequests(t *testing.T, h Harness, fence namespace.Fence)
 
 // testRecordPruneKeepsLargerWindow proves that Record prunes once for each key
 // with the largest window among the checks that share the key, so a smaller
-// window does not delete a row that a larger window still counts.
+// window does not delete a row that a larger window still counts. It runs the
+// checks in both orders, so a prune that takes the window of the first or of
+// the last check fails one of them.
 func testRecordPruneKeepsLargerWindow(t *testing.T, h Harness, fence namespace.Fence) {
 	t.Helper()
 
+	// Rule A has a window of 1 hour and a max of 100, rule B a window of 24
+	// hours and a max of 5. Each order uses a key of its own.
 	k := requestKey()
-	narrow := quota.Check{Key: k, Window: time.Hour, Max: 100}
-	wide := quota.Check{Key: k, Window: 24 * time.Hour, Max: 5}
+	recordPruneKeepsLargerWindow(t, h, fence, []quota.Check{
+		{Key: k, Window: time.Hour, Max: 100}, {Key: k, Window: 24 * time.Hour, Max: 5},
+	})
 
-	if err := record(t, h, fence, t0(), narrow, wide); err != nil {
-		t.Fatalf("Record(first) = %v", err)
+	k.Scope = "requester:bob"
+	recordPruneKeepsLargerWindow(t, h, fence, []quota.Check{
+		{Key: k, Window: 24 * time.Hour, Max: 5}, {Key: k, Window: time.Hour, Max: 100},
+	})
+}
+
+// recordPruneKeepsLargerWindow records with checks, rule A and rule B on one
+// key in either order, and expects rule B to refuse when its 24-hour window
+// is full.
+func recordPruneKeepsLargerWindow(t *testing.T, h Harness, fence namespace.Fence, checks []quota.Check) {
+	t.Helper()
+
+	k := checks[0].Key
+	name := checks[0].Window.String() + " window first"
+
+	// Each record stores one row for each check, so each submit adds 2 rows
+	// to k. The submits are 2 hours apart: at each record, the earlier
+	// submits are outside the 1-hour window and inside the 24-hour window.
+	// After 3 submits, rule B counts 6 rows, so the 4th submit is refused. A
+	// prune with the 1-hour window would delete the earlier rows, and rule B
+	// would admit past its max.
+	for i := range 3 {
+		if err := record(t, h, fence, t0().Add(time.Duration(2*i)*time.Hour), checks...); err != nil {
+			t.Fatalf("%s: Record(%d) = %v", name, i, err)
+		}
 	}
 
-	before, err := h.Domain.CountRequestRows(t.Context(), k)
+	rows, err := h.Domain.CountRequestRows(t.Context(), k)
 	if err != nil {
-		t.Fatalf("CountRequestRows() = %v", err)
+		t.Fatalf("%s: CountRequestRows() = %v", name, err)
 	}
 
-	// The request of the first record is 2 hours old at the second record:
-	// outside the 1-hour window and inside the 24-hour window.
-	err = record(t, h, fence, t0().Add(2*time.Hour), narrow, wide)
-	if err != nil {
-		t.Fatalf("Record(2 hours later) = %v", err)
+	if rows != 6 {
+		t.Fatalf("%s: CountRequestRows() = %d after 3 records, want 6: "+
+			"the requests older than 1 hour stay for the 24-hour window", name, rows)
 	}
 
-	after, err := h.Domain.CountRequestRows(t.Context(), k)
-	if err != nil {
-		t.Fatalf("CountRequestRows() = %v", err)
+	err = record(t, h, fence, t0().Add(6*time.Hour), checks...)
+
+	var ee *quota.ExceededError
+	if !errors.Is(err, quota.ErrExceeded) || !errors.As(err, &ee) {
+		t.Fatalf("%s: Record(4th in the 24-hour window) = %v, want an *ExceededError", name, err)
 	}
 
-	// Each record stores one row for each check, so the rows of the first
-	// record double after the second. A prune with the 1-hour window would
-	// delete the rows of the first record and keep only the rows of the
-	// second.
-	if after != 2*before {
-		t.Fatalf("CountRequestRows() = %d after the second record, want %d: "+
-			"the request older than 1 hour stays for the 24-hour window", after, 2*before)
+	if want := []quota.Exceeded{{Key: k, Used: 6, Max: 5}}; !reflect.DeepEqual(ee.Exceeded, want) {
+		t.Fatalf("%s: Exceeded = %+v, want %+v for the rule with the 24-hour window", name, ee.Exceeded, want)
 	}
 }
 
