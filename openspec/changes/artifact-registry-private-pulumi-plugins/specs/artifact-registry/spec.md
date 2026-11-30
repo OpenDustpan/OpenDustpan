@@ -48,6 +48,14 @@ When a caller requests a plugin download URL, the server SHALL require registry 
 - **WHEN** the download request has no valid access token
 - **THEN** the server answers 401 that names opendustpan status and writes a refused-download audit entry.
 
+#### Scenario: Basic credential accepted on the plugin download route only
+- **WHEN** the download request carries HTTP Basic credentials whose password is a personal access token with registry read access on the namespace, and any user name
+- **THEN** the server streams the archive, and the same header on any other route stays refused.
+
+#### Scenario: Bad Basic credential refused
+- **WHEN** the Basic value is malformed, has an empty password, holds a token that is not a personal access token, holds a token of another namespace, has a CR or LF, or is over the header size limit
+- **THEN** the server answers 401 with `WWW-Authenticate: Basic realm="OpenDustpan"` and writes a refused-download audit entry that holds no credential.
+
 #### Scenario: No read access refused
 - **WHEN** the token lacks registry read access on the namespace
 - **THEN** the server answers 404 to avoid leaking existence and writes a refused-download audit entry.
