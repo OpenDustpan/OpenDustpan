@@ -7,6 +7,8 @@ notifications, the sequences, the cursors, the subscriptions and the
 deliveries. A row of the installation SHALL keep the scope `@server`. The server
 SHALL NOT key a notification row by a namespace name. The namespace name SHALL
 stay a label in the API answers, the webhook payload and the chat message.
+The only stored value that keeps the namespace name is the secret scope of a
+sealed sink value in the secret store; it is not a row key.
 
 #### Scenario: A namespace is made again under the same name
 - **GIVEN** namespace `shop` with a sink and a subscription
@@ -27,3 +29,24 @@ stay a label in the API answers, the webhook payload and the chat message.
 - **GIVEN** namespace `shop` with a sink and a subscription
 - **WHEN** a client reads the sink or the subscription, and a webhook sink sends a notification
 - **THEN** the `namespace` field and the webhook `scope` text are `shop`, not the namespace ID
+
+### Requirement: A reader refuses a scope that is not the live namespace
+The server SHALL decide the read of a notification only for a scope whose
+namespace ID is the ID of the live namespace of that name. When the namespace
+does not exist, or its ID differs from the ID of the scope, the reader SHALL
+deny the read and SHALL write one denial entry to the audit log. The reader
+SHALL NOT be built without a denial writer.
+
+#### Scenario: A scope holds the ID of an old namespace
+- **GIVEN** namespace `shop` was deleted and made again, and a principal holds a grant on the new `shop`
+- **WHEN** the principal reads a notification whose scope has the old ID and the name `shop`
+- **THEN** the read is denied and one denial entry is written
+
+#### Scenario: The namespace does not exist
+- **GIVEN** no namespace named `shop`
+- **WHEN** a principal reads a notification whose scope names `shop`
+- **THEN** the read is denied and one denial entry is written
+
+#### Scenario: The reader has no denial writer
+- **WHEN** the server builds the reader with no denial writer
+- **THEN** the build fails with an error
