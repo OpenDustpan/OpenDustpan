@@ -125,6 +125,12 @@ func (h *Handler) publishPlugin(w http.ResponseWriter, r *http.Request, p identi
 
 	var body publishPluginBody
 	if err := readBody(w, r, &body); err != nil {
+		// The refusal of the body writes its denied entry before the answer. The
+		// entry has a fixed reason and no text of the body.
+		h.guard.Record(ctx, r, p, refusal.Denial{
+			Action: identity.ActionRegistryPublish, Object: obj, Reason: malformedPublishReason,
+			ReasonWithin: nil, Window: 0,
+		})
 		h.writeError(ctx, w, err)
 
 		return
@@ -426,6 +432,9 @@ func (h *Handler) recordUnauthenticatedPlugin(ctx context.Context, r *http.Reque
 const (
 	unauthenticatedDownloadReason = "plugin download without a valid access token"
 	unauthenticatedPublishReason  = "plugin publish without a valid access token"
+	// malformedPublishReason is the fixed reason of a plugin publish whose
+	// body cannot be read or decoded.
+	malformedPublishReason = "plugin publish with a body that is not valid"
 )
 
 // downloadPlugin serves GET .../registry/plugins/{file}: the stored archive of

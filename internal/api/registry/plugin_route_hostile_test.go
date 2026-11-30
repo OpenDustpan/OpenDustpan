@@ -109,6 +109,58 @@ func TestPluginRoutes_PublishRefusesBadName(t *testing.T) {
 	}
 }
 
+// malformedPublishReason is the reason of the audit entry of a plugin publish
+// whose body cannot be read or decoded.
+const malformedPublishReason = "plugin publish with a body that is not valid"
+
+// TestPluginRoutes_MalformedPublishBodyWritesEntry proves that a plugin publish
+// from a caller with the publish action, with a body that is not valid JSON,
+// answers 400, stores no release and writes exactly one denied publish entry of
+// the caller with the fixed reason, and that the entry holds no text of the body.
+func TestPluginRoutes_MalformedPublishBodyWritesEntry(t *testing.T) {
+	t.Parallel()
+
+	const bodyText = "files-marker-7f3a"
+
+	for _, tt := range []struct {
+		name string
+		body string
+	}{
+		{"not JSON", "{" + bodyText},
+		{"JSON of the wrong type", `["` + bodyText + `"]`},
+		{"an unknown field", `{"` + bodyText + `": 1}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFixture(t)
+			counter := countReleaseCalls(f)
+
+			got := f.call(t, "admin", http.MethodPut, pluginVersionTarget, []byte(tt.body))
+			wantCode(t, "publish with a malformed body", got, http.StatusBadRequest)
+
+			if n := counter.publishes.Load(); n != 0 {
+				t.Errorf("the release store got %d publish calls, want 0", n)
+			}
+
+			matched := unauthenticatedEntriesFor(t, f, malformedPublishReason)
+			if len(matched) != 1 {
+				t.Fatalf("got %d denied entries with the reason %q, want 1: %+v",
+					len(matched), malformedPublishReason, matched)
+			}
+
+			e := matched[0]
+			if e.Subject != "admin" || e.Action != string(pub) {
+				t.Errorf("subject, action = %q, %q, want admin, %q", e.Subject, e.Action, pub)
+			}
+
+			if text := entryText(e); strings.Contains(text, bodyText) {
+				t.Errorf("the audit entry holds text of the body: %s", text)
+			}
+		})
+	}
+}
+
 // checkBadNameEntry checks that the refused publish wrote exactly one denied
 // entry for the publish action in the namespace acme, with the reason class
 // "request", and that the entry holds neither the refused name nor a secret of

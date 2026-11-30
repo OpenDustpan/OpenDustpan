@@ -671,6 +671,87 @@ func TestPluginPublish_ChecksSignatureAndName(t *testing.T) {
 	t.Run("a refused request with no namespace writes an installation entry", testPluginPublishNoNamespace)
 }
 
+// TestPluginPublish_ArchiveBoundsRefused calls PublishPlugin with an archive
+// that breaks one bound of the archive check: the size of one file, the bound
+// of the whole tar stream, the count of entries and a repeated entry name. Each
+// row is refused with registry.ErrBadArchive, stores no release and no content
+// key, and writes one denied entry with the reason "archive". Each row fails
+// when its bound alone is removed.
+func TestPluginPublish_ArchiveBoundsRefused(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		archive func(t *testing.T) []byte
+	}{
+		{
+			name: "per-file bound: one entry of 17 MiB",
+			archive: func(t *testing.T) []byte {
+				t.Helper()
+
+				return pubTarGz(t, pubTarEntry{
+					name: "pulumi-resource-" + pubName, body: pubOverFileBound(), typ: tar.TypeReg, link: "",
+				})
+			},
+		},
+		{
+			// The tar walk ends cleanly before the padding, so only the bound of
+			// the stream reads past the ratio bound.
+			name: "stream bound: a tar stream padded past the ratio bound",
+			archive: func(t *testing.T) []byte {
+				t.Helper()
+
+				return pubTarPadded(t, 8<<20)
+			},
+		},
+		{
+			name: "entry count bound: one entry more than the bound",
+			archive: func(t *testing.T) []byte {
+				t.Helper()
+
+				entries := make([]pubTarEntry, 0, pubMaxEntries+1)
+				for i := range pubMaxEntries + 1 {
+					entries = append(entries, pubTarEntry{
+						name: fmt.Sprintf("file-%04d", i), body: "x", typ: tar.TypeReg, link: "",
+					})
+				}
+
+				return pubTarGz(t, entries...)
+			},
+		},
+		{
+			name: "repeated name: two regular entries of one name",
+			archive: func(t *testing.T) []byte {
+				t.Helper()
+
+				return pubTarGz(t,
+					pubTarEntry{name: "pulumi-resource-" + pubName, body: "first", typ: tar.TypeReg, link: ""},
+					pubTarEntry{name: "pulumi-resource-" + pubName, body: "second", typ: tar.TypeReg, link: ""},
+				)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			e := newEnv(t, false)
+			sg := newSigner(t)
+			e.trust(t, acme, sg)
+
+			s := pubSetWithArchive(t, sg, tc.archive(t))
+			_, err := pubPublish(t, e, s)
+
+			// pubAssertDenied checks the error, one denied entry with the
+			// reason "archive" and no secret, and that no release is stored.
+			pubAssertDenied(t, e, err, pubDenial{want: registry.ErrBadArchive, reason: "archive", set: s, signer: sg})
+
+			if n := len(e.aud.serverEntries()); n != 0 {
+				t.Errorf("entries in the installation scope = %d, want 0", n)
+			}
+		})
+	}
+}
+
 // testPluginPublishNoNamespace checks the refusal of a request whose namespace
 // is not valid or does not exist: the publish is refused with the error of the
 // request, and one denied entry goes to the installation scope with a fixed
