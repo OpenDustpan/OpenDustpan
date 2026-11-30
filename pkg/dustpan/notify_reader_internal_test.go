@@ -140,6 +140,7 @@ type readerCase struct {
 	wantErr    error
 	wantActor  string
 	wantReason string
+	wantAction string
 }
 
 // testPrincipal returns a principal record with every field set, so a case
@@ -244,6 +245,22 @@ func readerCases() []readerCase {
 			denials:    stubDenials{entries: nil, err: nil},
 			n:          readerNotification(notify.ServerScope(), "notifications:@server"),
 			want:       false, wantErr: nil, wantActor: "alice", wantReason: reasonNoGrant,
+		},
+		{
+			// The principal reads the namespace but holds no grant for the
+			// read of the unit: only the unit check refuses it.
+			name:       "a unit with namespace read and no unit read",
+			id:         "",
+			principals: stubPrincipals{p: alice, err: nil},
+			namespaces: stubNamespaces{ns: ns, err: nil},
+			authz: stubAuthz{
+				allow: map[string]bool{"alice|namespace:read|shop": true},
+				err:   nil,
+			},
+			denials: stubDenials{entries: nil, err: nil},
+			n:       readerNotification(shop, "opentofu:shop/network"),
+			want:    false, wantErr: nil, wantActor: "alice", wantReason: reasonNoGrant,
+			wantAction: string(identity.ActionUnitRead),
 		},
 		{
 			name:       "a unit of another collection",
@@ -396,6 +413,10 @@ func runHostileCase(t *testing.T, tc *readerCase) {
 	if e.Subject != tc.wantActor || e.Reason != tc.wantReason ||
 		e.Kind != audit.KindSecurity || e.Outcome != audit.OutcomeDenied {
 		t.Fatalf("denial entry = %+v, want actor %q and reason %q", e, tc.wantActor, tc.wantReason)
+	}
+
+	if tc.wantAction != "" && e.Action != tc.wantAction {
+		t.Fatalf("denial entry action = %q, want %q", e.Action, tc.wantAction)
 	}
 }
 

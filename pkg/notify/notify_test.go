@@ -416,6 +416,22 @@ func TestRouteNilDenialWriterFailsClosed(t *testing.T) {
 // discardDenial is a denial writer that keeps no entry.
 func discardDenial(context.Context, audit.Entry) error { return nil }
 
+// TestScopeValidateRefusesTheServerIDWithAName checks that the server scope
+// has only its own name: a scope with the server ID and the name of a
+// namespace is refused, so a namespace name can never stand for the server.
+func TestScopeValidateRefusesTheServerIDWithAName(t *testing.T) {
+	t.Parallel()
+
+	err := notify.NewNamespaceScope("@server", "shop").Validate()
+	if !errors.Is(err, notify.ErrInvalid) {
+		t.Fatalf("Validate of the server ID with the name shop = %v, want ErrInvalid", err)
+	}
+
+	if err := notify.ServerScope().Validate(); err != nil {
+		t.Fatalf("Validate of the server scope = %v, want nil", err)
+	}
+}
+
 // TestRouteScopeMismatchDenialEntry is the denial-entry test of the scope-ID
 // check of Route: the refusal of a subscription of the same name and another
 // ID writes one denial entry, with the creator as the actor and the reason.
@@ -1140,6 +1156,14 @@ func TestBeforeAttempt(t *testing.T) {
 			"another subscription", d("alice", ""),
 			sub("alice", func(s *notify.Subscription) { s.ID = "sub-2" }), notify.ErrNoAccess,
 		},
+		{
+			// The subscription has the ID, the sink and the creator of the
+			// delivery, and the name of the scope, but another scope ID: the
+			// namespace was made again with the same name.
+			"a subscription of the same name with another scope ID", d("alice", ""),
+			sub("alice", func(s *notify.Subscription) { s.Scope = notify.NewNamespaceScope("ns-shop-2", "shop") }),
+			notify.ErrNoAccess,
+		},
 		{"a notice with no subscription", notice, gone, nil},
 	}
 
@@ -1150,6 +1174,61 @@ func TestBeforeAttempt(t *testing.T) {
 			err := notify.BeforeAttempt(t.Context(), tc.d, tc.sub, sample(), access)
 			if !errors.Is(err, tc.want) || (tc.want == nil && err != nil) {
 				t.Fatalf("BeforeAttempt = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+// TestSendsForComparesTheScopeID checks the scope ID compare of SendsFor on
+// its own: a subscription with the ID, the sink and the creator of the
+// delivery, and the same name, but another scope ID, does not send it.
+func TestSendsForComparesTheScopeID(t *testing.T) {
+	t.Parallel()
+
+	d := notify.Delivery{
+		ID:           "dlv-1",
+		Notification: "ntf-1",
+		Scope:        notify.NewNamespaceScope("ns-shop", "shop"),
+		Subscription: "sub-1",
+		Sink:         "snk-1",
+		Contact:      "",
+		Principal:    "alice",
+		State:        notify.DeliveryPending,
+		Attempts:     1,
+		CreatedAt:    time.Time{},
+		Redeliveries: 0,
+		NextAt:       time.Time{},
+		LastError:    "",
+		DeliveredAt:  time.Time{},
+		Owner:        "i-1",
+		LeaseUntil:   time.Time{},
+		Version:      2,
+	}
+
+	sub := func(scope notify.Scope) notify.Subscription {
+		return notify.Subscription{
+			ID: "sub-1", Scope: scope, Sink: "snk-1",
+			Filter: notify.Filter{Types: nil, Objects: nil, MinSeverity: 0},
+			State:  notify.SubscriptionStateActive, Reason: "", CreatedBy: "alice", Version: 3,
+		}
+	}
+
+	tests := []struct {
+		name  string
+		scope notify.Scope
+		want  bool
+	}{
+		{"the same scope ID", notify.NewNamespaceScope("ns-shop", "shop"), true},
+		{"the same scope ID with another name", notify.NewNamespaceScope("ns-shop", "shop-renamed"), true},
+		{"another scope ID with the same name", notify.NewNamespaceScope("ns-shop-2", "shop"), false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := notify.SendsFor(sub(tc.scope), d); got != tc.want {
+				t.Fatalf("SendsFor = %v, want %v", got, tc.want)
 			}
 		})
 	}
