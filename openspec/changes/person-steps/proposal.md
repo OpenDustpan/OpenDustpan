@@ -55,6 +55,7 @@ Where the path still costs the person time or surprises them:
 Each fact names its file, line and function on main. The change specifies only the difference.
 
 - The project rules say a pull request that completes the last task of a change archives it in the same pull request (`openspec/project.md`, Tick and archive). This pull request archives the 12 changes it completes.
+- The TFE adapter already serves workspace reads that the usability walks use. (`internal/api/tfe/workspaces.go:231 (func readWorkspace)`)
 
 ## ADR check
 

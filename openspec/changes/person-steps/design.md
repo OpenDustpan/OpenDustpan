@@ -21,3 +21,7 @@ No custom analyzer and no new tool.
 - A step names a route or a page that moves before the human reaches it. The source reference leads back to the change, and the human updates the step.
 - A new person-step lands in a source change later. The same marker ("A person's step") makes the next sweep find it.
 - A staged workflow rots before the human moves it. The move tasks name the writing change, and the agent re-runs the checks after the move.
+
+## Contract
+
+No port, type, endpoint, table or CLI output is added. The one artifact is the backlog file `openspec/changes/person-steps/tasks.md`: one checkbox line per person step, in four sections (run-throughs, strictly human, archived origin, workflow moves). Each line names its source change and its original check. No sentinel errors apply.
