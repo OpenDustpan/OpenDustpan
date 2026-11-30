@@ -15,6 +15,8 @@
 - [ ] 2.3 Add a make variable `E2E_FOCUS` to Makefile (the e2e target at lines 353-354) that passes `-run` to the e2e suite. No route: the test runs the e2e suite filter only. Check: `make e2e E2E_FOCUS=job-proxy-sandbox-route` runs one scenario.
 - [ ] 2.4 Add e2e step in NEW e2e/job_proxy_sandbox_route_test.go that runs a job on a unit with proxy rules with the real runner and the real launcher binary: an allowed host passes and a direct connection to the server fails. The test uses the existing runner protocol routes under /runner/v1 (the proxy session open path) with the runner key credential. Check: `make e2e E2E_FOCUS=job-proxy-sandbox-route` passes.
 
+- [ ] 2.5 Read the NEW field `Env` of `runner.SandboxSpec` (added by `job-proxy-runtime-guard`) in each adapter of the `runner.Sandbox` port that this change builds, so the four proxy variables reach the step environment; the credential never comes from `Args`. Add the test in NEW internal/runnerroute/adapter_test.go. Check: `go test -race ./internal/runnerroute/ -run TestAdapterReadsSpecEnv -count=1` passes.
+
 ## 3. Side effects (computed from main)
 
 - [ ] 3.1 Confirm that the change adds no route and no API shape, so no generated file changes. Check: `make clients-check` passes and `git diff --stat origin/main -- internal/api/apidesc/openapi.json clients/` lists no file. Confirmed by: the driver's gates.
