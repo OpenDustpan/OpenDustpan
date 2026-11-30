@@ -19,7 +19,7 @@ ADR 368 decision 6 replaces "a replacement is never disjoint" with a closure tes
    The checker runs the test in both directions. One failure is a conflict. `Resources` names the colliding addresses. `Reason` is one of a fixed set: `closure-reaches-other-plan`, `closure-not-in-write-set`, `closure-unproven`.
 3. **The first adapter answers "conflict" for each case that it does not prove.** The NEW type `Checker` in the NEW package `internal/conflictcheck` implements `reviewrequest.ConflictChecker`. It proves disjoint only (a) two plans with create and update operations on separate addresses and no shared read, and (b) a replacement that passes decision 2. A delete, a provider change, a `moved` block or alias, a data source, a change of a parent resource, an unseen reader (ADR 299 decision 41) and an error each give a conflict. The switch on the operation kind has no default branch that answers disjoint: an unknown kind is a conflict, and `exhaustive` in golangci-lint checks the switch.
 4. **A strict decoder of the plan JSON.** The NEW function `Decode(r io.Reader, limit int64) (reviewrequest.PlanGraph, error)` in the NEW package `internal/tofuplan` (NEW file `internal/tofuplan/decode.go`) reads the `plan-display` part. It reads at most 64 MiB, refuses a `format_version` that it does not know, and reads only `resource_changes`, `configuration` (references and `depends_on`), `prior_state` (`dependencies`) and `relevant_attributes`. An expression that the decoder cannot resolve to resource addresses (a module output that the plan does not resolve, a function call over a data source) goes into `unresolved`. It never runs a binary.
-5. **The register route uses the checker.** The apply claim register route of two-disjoint-claims calls the checker for a claim with a replacement, in place of its fixed 409 `claim.closure-unproven`. A checker error is a conflict.
+5. **The route is not in this change.** The register route of the apply claim refuses each replacement on main (`ErrClaimReplace`). The NEW change `claim-register-uses-closure-check` wires the checker into it.
 
 ## Contract
 
@@ -28,7 +28,6 @@ ADR 368 decision 6 replaces "a replacement is never disjoint" with a closure tes
 - NEW `reviewrequest.ProveReplaceDisjoint(a, b PlanGraph) ConflictResult`. `Reason` is one of `closure-reaches-other-plan`, `closure-not-in-write-set`, `closure-unproven`.
 - NEW `internal/tofuplan` `Decode(r io.Reader, limit int64) (reviewrequest.PlanGraph, error)`. Sentinels (NEW): `ErrPlanTooLarge`, `ErrPlanFormat`.
 - NEW type `Checker` in `internal/conflictcheck/checker.go`. It implements `reviewrequest.ConflictChecker`.
-- Apply claim register route: 409 `claim.overlap` (NEW code), 409 `claim.closure-unproven` (NEW code), 422 `claim.plan-invalid` (NEW code). The codes are in `internal/errcode/testdata/catalog/claim.txt`.
 - No new table and no schema change.
 
 ## Structure
@@ -44,7 +43,6 @@ ADR 368 decision 6 replaces "a replacement is never disjoint" with a closure tes
 | Decoder (`internal/tofuplan`) | Size limit, known `format_version`, address allowlist, unresolved expressions marked, no binary run. | `TestDecodeHostilePlans`: a 65 MiB plan, an unknown format version, an address with a newline and a `../`, a reference cycle, an edge to an unknown address, a module output with no resolution, duplicate operations. Each gives an error or a not-provable graph, never a provable one. |
 | Domain (`reviewrequest.NewPlanGraph`, `ProveReplaceDisjoint`) | Constructor checks, own closure walk with limits, zero value not provable, both directions. | `TestProveReplaceDisjointHostile`: a graph that hides a reader behind 60,000 nodes, a closure that reaches the other plan through three hops, a provider configured from the replaced address, a data source in the closure, the zero value, `Check(a, b)` against `Check(b, a)`. Each is a conflict. Each guard has a mutation test: remove the guard and the test fails. |
 | Adapter (`internal/conflictcheck`) | Only two proofs; each other case and each error is a conflict. | `reviewrequesttest.RunConflicts` with each never-disjoint case as a real test, plus `TestCheckerUnknownKindIsConflict`. |
-| HTTP handler (register route) | Body size limit, a checker error is a conflict, the answer names addresses and a fixed reason, never a plan value. | `TestRegisterClaimHostileReplace`: a checker that returns an error, a checker that panics (recovered as a conflict), a claim whose plan part is missing. Each gives 409 or 422 and stores no claim. |
 
 A second layer outside this change: the merge of concurrent-applies-merge-core refuses a write-write and a stale read at the upload. It does not rely on this check.
 
