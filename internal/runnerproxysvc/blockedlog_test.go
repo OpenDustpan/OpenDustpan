@@ -64,6 +64,16 @@ func TestBlockedLineHasHostAndPath(t *testing.T) {
 			blockedPrefix + "- " + testHost + ": guard-refused\n",
 		},
 		{
+			"lone carriage return in the host",
+			recordOf("GET", "evil.example\rforged", "", proxy.ReasonGuardRefused),
+			blockedPrefix + "GET -: guard-refused\n",
+		},
+		{
+			"lone carriage return in the method",
+			recordOf("GET\rX", testHost, "", proxy.ReasonGuardRefused),
+			blockedPrefix + "- " + testHost + ": guard-refused\n",
+		},
+		{
 			// Guard: safeHost refuses a control byte in an IPv6 zone. Without
 			// the check, ParseAddr accepts the zone and the line breaks.
 			"line break in the IPv6 zone",

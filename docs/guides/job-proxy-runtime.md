@@ -4,6 +4,14 @@ This guide shows when the job proxy runs, how it reaches the server, which
 settings of a runner pool change where it can connect, what the blocked line in
 the job log means, and what happens when the proxy stops.
 
+**Status of this version.** This version builds the job proxy, but no runner
+starts it yet. Until the runner wiring lands, the proxy rules do not limit the
+connections of a job, and a job runs with no job proxy. You can save proxy
+rules and the proxy settings of a pool now, and the API keeps them. The
+sections "When the proxy runs", "How the proxy reaches the server", "Read the
+blocked line", "When the proxy stops" and "A proxy that does not start" tell
+what happens after that wiring. They do not describe what a job does now.
+
 The proxy rules say which connections a job can make. See
 [Set the proxy rules of a job](job-proxy-rules.md). The proxy settings of a
 runner pool limit where the proxy can connect. See
@@ -35,6 +43,9 @@ The examples use these values:
 
 ## When the proxy runs
 
+This version starts no job proxy for any job. The text of this section is the
+behavior after the runner wiring lands.
+
 The job proxy runs only for a job of a unit that has proxy rules. A unit has
 proxy rules when the joined set of its namespace and of the unit has at least
 one rule. For a unit with no proxy rules, no job proxy starts and the routing
@@ -60,6 +71,8 @@ curl -H "Authorization: Bearer $TOKEN" \
 An empty `joined` list means that no proxy starts for the jobs of the unit.
 
 ## How the proxy reaches the server
+
+This is the behavior after the runner wiring lands.
 
 The launcher and the tools of a job must reach the server host. The proxy has
 one built-in tunnel for this. The tunnel allows the server host only, and no
@@ -115,6 +128,9 @@ Note these points:
 
 ## Read the blocked line
 
+This is the behavior after the runner wiring lands. This version writes no
+blocked line to a job log.
+
 When the proxy refuses a request, it writes one line to the job log:
 
 ```
@@ -169,6 +185,8 @@ the phase goes on.
 
 ## When the proxy stops
 
+This is the behavior after the runner wiring lands.
+
 The proxy fails closed. It never opens a direct connection for a step.
 
 - If the proxy cannot start, the claim ends failed before the first step. The
@@ -182,6 +200,8 @@ The proxy fails closed. It never opens a direct connection for a step.
   job again.
 
 ## A proxy that does not start
+
+This is the behavior after the runner wiring lands.
 
 When the proxy does not start, the job log has one blocked line with a fixed
 reason and no step output.
