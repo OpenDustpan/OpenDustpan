@@ -1,6 +1,6 @@
 ## Context
 
-Private Pulumi plugin download reuses the staging upload, the per-namespace trusted keys, the grants and the audit of earlier registry parts. A plugin is a release of its own kind. The route is new, so this change defines its URL template: a namespaced path with name, version, OS and arch segments. The Pulumi CLI reaches it through its plugin server setting, and the e2e pins the template.
+Private Pulumi plugin download reuses the staging upload, the per-namespace trusted keys, the grants and the audit of earlier registry parts. A plugin is a release of its own kind. The route is new, so this change defines its URL template: a namespaced path with name, version, OS and arch segments. A client reaches it with an access token, and the e2e pins the template.
 
 ## Decisions
 
@@ -10,7 +10,6 @@ Private Pulumi plugin download reuses the staging upload, the per-namespace trus
 4. **Publish refuses a bad set; the server stores no verdict.** The plugin publish route stages through the existing upload, then checks that each archive is a gzip stream of a tar archive by content, checks the signature against the trusted keys of the namespace before it parses the checksums file, and checks each archive SHA-256 against the checksums file. A bad signature, an untrusted key or a bad checksum is refused as for a provider, so no bad release is stored. The release has no verdict field.
 5. **Download checks the blob before the first byte.** The service opens the blob of the stored archive, reads it through a SHA-256 hash and compares the digest with the stored `Archive.SHA256` before it sends any byte. On a mismatch, the handler sends 403 with the text "stored archive fails its checksum" that names the plugin and the version and the publish call that fixes it, sends no archive bytes and writes an audit entry. A missing blob and a store error also send no bytes and write an audit entry. The check holds the archive in a file or a bounded buffer that the size limit of the archive bounds, so the server sends the bytes it checked.
 6. **New plugin routes.** Add a plugin publish route and a plugin download route under the namespace registry path, separate from the provider routes, with the registry publish and read actions and audit entries on success and on each refusal.
-7. **Basic credential on the plugin download route only.** The Pulumi CLI sends HTTP Basic credentials only from the user info of the server URL, so a private plugin install needs them. The handler in `internal/api/registry/plugin.go` parses them for the plugin download route. The token is the password, the user name is ignored (the rule of the OpenTofu HTTP backend), and the token goes through the same authentication and the same registry read check as the existing schemes. The existing guard `route.Guard` does not change, so every other route refuses Basic. A bad or missing credential gets 401 with `WWW-Authenticate: Basic realm="OpenDustpan"` and an audit entry. The exposure of a token in a URL is named in the docs page, which recommends a read-only token (decision of the project lead, 2026-11-30).
 
 ## Structure
 
@@ -28,7 +27,7 @@ After this change:
 
 ```mermaid
 flowchart LR
-  CLI["Pulumi CLI install"] --> HDL["plugin download handler"]
+  CLI["Plugin download request"] --> HDL["plugin download handler"]
   HDL --> AUTH["token and grant check"]
   AUTH --> SVC["registry service resolve"]
   SVC --> STORE["release rows and blobs"]
@@ -47,8 +46,8 @@ Data flow and trust boundaries:
 
 ```mermaid
 flowchart TB
-subgraph Client["Pulumi CLI - untrusted"]
-CLI["install command"]
+subgraph Client["Client - untrusted"]
+CLI["download request"]
 end
 subgraph Boundary1["TLS plus auth boundary"]
 HDL["download handler"]
@@ -73,11 +72,6 @@ HDL-->AUD
 | TLS plus auth boundary | S | Spoofed caller guesses a plugin URL of another namespace to fetch private archives. | limit | Limit archive size at publish and connection time at the handler. | Request oversized and slow reads and show refusal or timeout with bounded memory. |
 | TLS plus auth boundary | S | Spoofed caller guesses a plugin URL of another namespace to fetch private archives. | authorize at point of use | Require valid access token and registry read grant on the namespace; otherwise answer 401 or 404 with no bytes. | Replay a missing, expired, and cross-namespace token direct at the download route and show 401 or 404 with no bytes. |
 | TLS plus auth boundary | S | Spoofed caller guesses a plugin URL of another namespace to fetch private archives. | fail closed | Check the blob SHA-256 against the stored archive SHA-256 before the first byte; refuse a mismatch with 403 and no bytes. | Corrupt the stored blob with blobfault and request bytes direct; show 403 with no bytes and an audit entry. |
-| TLS plus auth boundary | S | A forged or malformed Basic credential gets a plugin archive, or its secret reaches a log. | boundary check | Allow only the form `Basic <base64 of user:password>` on the plugin download route; refuse a malformed value, an empty password, a CR or LF and a header over the size limit. | Send a malformed value, an empty password, a CR and an LF, and an oversize header direct at the handler and show 401 with `WWW-Authenticate: Basic` and no store read. |
-| TLS plus auth boundary | S | A forged or malformed Basic credential gets a plugin archive, or its secret reaches a log. | encode or contain | Strip CR and LF from any header text written to a log or an audit entry and write no credential to either. | Send a Basic value with a CR or LF and a known token and show that no log line and no audit entry holds the token. |
-| TLS plus auth boundary | S | A forged or malformed Basic credential gets a plugin archive, or its secret reaches a log. | limit | Cap the header size before the base64 decode, with no retry loop. | Send a header over the limit direct and show refusal before the decode. |
-| TLS plus auth boundary | S | A forged or malformed Basic credential gets a plugin archive, or its secret reaches a log. | authorize at point of use | Give the password to the same token authentication and the same registry read check as an `Authorization: token` header; the existing guard `route.Guard` stays unchanged. | Send a non-PAT token and a personal access token of another namespace direct at the service read and show 401 or 404 with no bytes. |
-| TLS plus auth boundary | S | A forged or malformed Basic credential gets a plugin archive, or its secret reaches a log. | fail closed | Answer 401 with `WWW-Authenticate: Basic realm="OpenDustpan"` and a refused-download audit entry for a bad or missing credential, and refuse Basic on every other route. | Send the same Basic header to a provider route and show 401 with no bytes. |
 | Server trust zone | T | Tampered archive bytes or verdict row reach the Pulumi CLI as a trusted plugin. | boundary check | Validate namespace, name, version, OS, and arch against stored values before blob read. | Send hostile version and arch strings with null bytes and separators and show 404 with no blob read. |
 | Server trust zone | T | Tampered archive bytes or verdict row reach the Pulumi CLI as a trusted plugin. | encode or contain | Match the blob bytes against the stored SHA-256 before the first byte and refuse on mismatch; record success and refusal in the audit log. | Corrupt one stored byte and show a 403 with no bytes plus a failed-download audit entry. |
 | Server trust zone | T | Tampered archive bytes or verdict row reach the Pulumi CLI as a trusted plugin. | limit | Bound blob read size and stream time and stop the stream on store errors. | Inject a slow and failing blob read and show an aborted stream with bounded server memory. |
@@ -101,5 +95,5 @@ HDL-->AUD
 
 | Step | Failure | Retry | State after |
 | --- | --- | --- | --- |
-| Stream plugin archive bytes | Blob store read fails after the check and before the end. | Retry the Pulumi CLI install command; server aborts the connection and records a failed download audit entry. | No complete archive on the client; release record unchanged. |
+| Stream plugin archive bytes | Blob store read fails after the check and before the end. | Retry the download request; server aborts the connection and records a failed download audit entry. | No complete archive on the client; release record unchanged. |
 | Blob check before the first byte | Stored bytes do not match the stored SHA-256. | Publish the archive set again; server sends 403 with no bytes and writes a failed download audit entry. | Download refused and audit entry written. |

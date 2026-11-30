@@ -26,14 +26,14 @@ When a namespace administrator publishes a Pulumi plugin archive set, the server
 
 ### Requirement: Resolve plugin archive
 
-When the Pulumi CLI requests the plugin download URL of a published release, the server SHALL stream the stored archive of that namespace, name, version, OS, and arch.
+When a client with an access token requests the plugin download URL of a published release, the server SHALL stream the stored archive of that namespace, name, version, OS, and arch.
 
-#### Scenario: Valid plugin install
-- **WHEN** the Pulumi CLI requests the plugin download URL of a published plugin version for its OS and arch
+#### Scenario: Valid plugin download
+- **WHEN** a client with an access token requests the plugin download URL of a published plugin version for its OS and arch
 - **THEN** the server streams the stored archive bytes with the stored SHA-256.
 
 #### Scenario: Unknown OS or arch refused
-- **WHEN** the Pulumi CLI requests an OS or arch with no stored archive
+- **WHEN** a client requests an OS or arch with no stored archive
 - **THEN** the server answers 404 that names the plugin, version, OS, and arch.
 
 #### Scenario: Other namespace refused
@@ -47,14 +47,6 @@ When a caller requests a plugin download URL, the server SHALL require registry 
 #### Scenario: Missing token refused
 - **WHEN** the download request has no valid access token
 - **THEN** the server answers 401 that names opendustpan status and writes a refused-download audit entry.
-
-#### Scenario: Basic credential accepted on the plugin download route only
-- **WHEN** the download request carries HTTP Basic credentials whose password is a personal access token with registry read access on the namespace, and any user name
-- **THEN** the server streams the archive, and the same header on any other route stays refused.
-
-#### Scenario: Bad Basic credential refused
-- **WHEN** the Basic value is malformed, has an empty password, holds a token that is not a personal access token, holds a token of another namespace, has a CR or LF, or is over the header size limit
-- **THEN** the server answers 401 with `WWW-Authenticate: Basic realm="OpenDustpan"` and writes a refused-download audit entry that holds no credential.
 
 #### Scenario: No read access refused
 - **WHEN** the token lacks registry read access on the namespace
@@ -73,7 +65,7 @@ When a caller requests a plugin download URL, the server SHALL require registry 
 Before the server sends any byte of a plugin archive, the server SHALL read the stored blob and check its SHA-256 against the stored SHA-256 of the archive.
 
 #### Scenario: Stored archive fails its checksum
-- **WHEN** the Pulumi CLI requests a plugin version whose stored blob does not match the stored SHA-256
+- **WHEN** a client requests a plugin version whose stored blob does not match the stored SHA-256
 - **THEN** the server answers 403 that says "stored archive fails its checksum", names the plugin and version and the publish API call that fixes it, sends no archive bytes, and writes an audit entry.
 
 ### Requirement: Stream plugin archive
