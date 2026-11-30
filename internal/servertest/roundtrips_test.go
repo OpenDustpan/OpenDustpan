@@ -1,8 +1,12 @@
 package servertest_test
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -20,6 +24,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"opendustpan.org/opendustpan/internal/registry/pgpfixture"
 	"opendustpan.org/opendustpan/internal/servertest"
 	"opendustpan.org/opendustpan/internal/store/postgres"
 	"opendustpan.org/opendustpan/pkg/backup"
@@ -499,6 +504,9 @@ type rtHarness struct {
 	// profileSeq numbers the profiles of the profile flows: each run of a
 	// flow opens a new profile, so warm-up never conflicts.
 	profileSeq int
+	// releaseSeq numbers the provider releases of the registry flow: each run
+	// publishes a new version, so warm-up never conflicts.
+	releaseSeq int
 	// jobPool is true after the runner pool of the job flows exists.
 	jobPool bool
 	// runnerKey and runnerID are the key and the ID of the runner of the job
@@ -529,6 +537,7 @@ func newRoundTripHarness(t *testing.T, mode traceMode, opts ...dustpan.Option) *
 		serial:     0,
 		workspace:  "",
 		profileSeq: 0,
+		releaseSeq: 0,
 		jobID:      "",
 		stack:      "",
 		nextStack:  0,
@@ -899,6 +908,116 @@ func (h *rtHarness) measureStackCall(method, suffix, body string, want int) {
 	h.measure(func() { h.call(method, path, body, want) })
 }
 
+// stageFile stages one file of a registry publish and returns its upload token.
+func (h *rtHarness) stageFile(data []byte) string {
+	h.t.Helper()
+
+	req, err := http.NewRequestWithContext(h.t.Context(), http.MethodPost,
+		h.cluster.URL(0)+"/api/dustpan/v1/namespaces/acme/registry/uploads", bytes.NewReader(data))
+	if err != nil {
+		h.t.Fatalf("new request: %v", err)
+	}
+
+	req.Header.Set("Authorization", "Bearer "+servertest.Token)
+	req.Header.Set("Content-Type", "application/octet-stream")
+
+	resp, err := h.client.Do(req)
+	if err != nil {
+		h.t.Fatalf("stage file: %v", err)
+	}
+
+	answer, readErr := io.ReadAll(resp.Body)
+	if closeErr := resp.Body.Close(); closeErr != nil || readErr != nil {
+		h.t.Fatalf("read answer of the stage: %v %v", readErr, closeErr)
+	}
+
+	if resp.StatusCode != http.StatusCreated {
+		h.t.Fatalf("stage file = %d %s, want %d", resp.StatusCode, answer, http.StatusCreated)
+	}
+
+	var doc struct {
+		Upload string `json:"upload"`
+	}
+
+	h.decode(string(answer), &doc)
+
+	if doc.Upload == "" {
+		h.t.Fatalf("stage answer %s has no upload token", answer)
+	}
+
+	return doc.Upload
+}
+
+// publishRequest is the path and the body of a publish request.
+type publishRequest struct {
+	path, body string
+}
+
+// stageRelease registers a new signing key, stages the four files of a new
+// provider release and returns the path and the body of its publish request.
+// The key and the staging do not count: the flow measures the publish only.
+func (h *rtHarness) stageRelease() publishRequest {
+	h.t.Helper()
+
+	h.releaseSeq++
+
+	signer := pgpfixture.NewSigner(h.t)
+
+	key, err := json.Marshal(map[string]string{"armoredPublicKey": string(signer.Key.Armored)})
+	if err != nil {
+		h.t.Fatalf("marshal key: %v", err)
+	}
+
+	h.call(http.MethodPost, "/api/dustpan/v1/namespaces/acme/registry/keys", string(key), http.StatusCreated)
+
+	version := "1.0." + strconv.Itoa(h.releaseSeq)
+	archiveName := "terraform-provider-payments_" + version + "_linux_amd64.zip"
+	manifestName := "terraform-provider-payments_" + version + "_manifest.json"
+	sumsName := "terraform-provider-payments_" + version + "_SHA256SUMS"
+
+	var zipped bytes.Buffer
+
+	zw := zip.NewWriter(&zipped)
+
+	entry, err := zw.Create("terraform-provider-payments_v" + version)
+	if err != nil {
+		h.t.Fatalf("make the archive: %v", err)
+	}
+
+	if _, err = entry.Write([]byte("#!/bin/sh\nexit 0\n")); err != nil {
+		h.t.Fatalf("write the archive: %v", err)
+	}
+
+	if err = zw.Close(); err != nil {
+		h.t.Fatalf("close the archive: %v", err)
+	}
+
+	manifest := []byte(`{"version":1,"metadata":{"protocol_versions":["5.0"]}}`)
+	archiveSum := sha256.Sum256(zipped.Bytes())
+	manifestSum := sha256.Sum256(manifest)
+	sums := []byte(hex.EncodeToString(archiveSum[:]) + "  " + archiveName + "\n" +
+		hex.EncodeToString(manifestSum[:]) + "  " + manifestName + "\n")
+	signature := signer.Detach(h.t, sums)
+
+	request, err := json.Marshal(map[string]any{
+		"protocols": []string{"5.0"},
+		"files": []map[string]string{
+			{"role": "sums", "name": sumsName, "upload": h.stageFile(sums)},
+			{"role": "signature", "name": sumsName + ".sig", "upload": h.stageFile(signature)},
+			{"role": "archive", "name": archiveName, "upload": h.stageFile(zipped.Bytes())},
+			{"role": "manifest", "name": manifestName, "upload": h.stageFile(manifest)},
+		},
+	})
+	if err != nil {
+		h.t.Fatalf("marshal publish: %v", err)
+	}
+
+	return publishRequest{
+		path: "/api/dustpan/v1/namespaces/acme/registry/providers/payments/versions/" + version,
+		body: string(request),
+	}
+}
+
 // requestFlow is one request flow and its budget. The run measures its body
 // only: the setup and the cleanup of a flow do not count.
 type requestFlow struct {
@@ -1068,6 +1187,12 @@ func requestFlows() []requestFlow {
 			h.newStack()
 			body := `{"newName":"` + h.stack + `-renamed"}`
 			h.measureStackCall(http.MethodPost, "/rename", body, http.StatusOK)
+		}},
+		// The budget is 14. The publish reads the staged files from the blob
+		// store, unpacks the archive and writes the release with its audit entry.
+		{"registry publish", 14, func(h *rtHarness) {
+			req := h.stageRelease()
+			h.measure(func() { h.call(http.MethodPut, req.path, req.body, http.StatusOK) })
 		}},
 		{"pulumi cancel", 36, func(h *rtHarness) {
 			h.newStack()
