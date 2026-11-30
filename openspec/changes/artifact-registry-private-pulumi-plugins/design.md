@@ -13,7 +13,7 @@ Private Pulumi plugin download reuses the staging upload, the per-namespace trus
 
 ## Structure
 
-Unexported type pluginDownload with unexported fields for the namespace record, the version and the archive; the constructor `newPluginDownload` is the only way to build one from a `registry.Release` (`pkg/registry/registry.go:298`). It refuses a release of another kind, namespace, name or version, and a release with no archive for the platform. The blob check of decision 5 runs in `StreamPluginArchive` before the first byte, and the verified digest is in `PluginArchive`. A release has no ID of its own. The type goes in the NEW file `internal/registry/service/plugin.go`.
+Unexported type pluginDownload with unexported fields for the namespace record, the version and the archive; the constructor `newPluginDownload` is the only way to build one from a `registry.Release` (`pkg/registry/registry.go:298`). It refuses a release of another kind, namespace, name or version, and a release with no archive for the platform. The blob check of decision 5 runs in the NEW method `StreamPluginArchive` before the first byte, and the verified digest is in the NEW type `PluginArchive`. A release has no ID of its own. The type goes in the NEW file `internal/registry/service/plugin.go`.
 
 ## Risks
 
