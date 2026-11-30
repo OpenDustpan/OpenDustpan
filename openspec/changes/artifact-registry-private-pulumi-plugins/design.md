@@ -96,4 +96,4 @@ HDL-->AUD
 | Step | Failure | Retry | State after |
 | --- | --- | --- | --- |
 | Stream plugin archive bytes | Blob store read fails after the check and before the end. | Retry the download request; server aborts the connection and records a failed download audit entry. | No complete archive on the client; release record unchanged. |
-| Blob check before the first byte | Stored bytes do not match the stored SHA-256. | Publish the archive set again; server sends 403 with no bytes and writes a failed download audit entry. | Download refused and audit entry written. |
+| Blob check before the first byte | Stored bytes do not match the stored SHA-256. | Publish a new version of the plugin (a repeat publish of the same version keeps the stored blob); server sends 403 with no bytes and writes a failed download audit entry. | Download refused and audit entry written. |
