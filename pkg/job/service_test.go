@@ -51,6 +51,9 @@ type svcStore struct {
 	// not nil, Create refuses a job with job.ErrInvalid unless its unit ID
 	// names a live unit of the namespace of the fence, as a store does.
 	liveUnits map[string]namespace.Name
+	// unitReadErr fails the unit read of Create: Create refuses the job with
+	// job.ErrInvalid and the cause, as a store does when the read fails.
+	unitReadErr error
 }
 
 // svcDenials is a job.DenialAuditor that keeps what it gets, with the
@@ -97,7 +100,7 @@ type createCall struct {
 
 func newSvcStore() *svcStore {
 	return &svcStore{
-		damaged: nil, damagedCancels: nil, getDamagedErr: nil, cancelDamagedErr: nil, liveUnits: nil,
+		damaged: nil, damagedCancels: nil, getDamagedErr: nil, cancelDamagedErr: nil, liveUnits: nil, unitReadErr: nil,
 		mu:           sync.Mutex{},
 		creates:      nil,
 		applies:      nil,
@@ -109,6 +112,29 @@ func newSvcStore() *svcStore {
 	}
 }
 
+// errSvcUnitRead is the unit read error of svcStore.
+var errSvcUnitRead = errors.New("unit read failed")
+
+// checkSvcUnit refuses j with job.ErrInvalid when readErr is set, or when
+// liveUnits is set and the unit ID of j names no live unit of the namespace of
+// f, as a store does.
+func checkSvcUnit(readErr error, liveUnits map[string]namespace.Name, j *job.Job, f namespace.Fence) error {
+	if readErr != nil {
+		return fmt.Errorf("job %s: read the unit: %w: %w", j.ID, job.ErrInvalid, readErr)
+	}
+
+	if liveUnits == nil {
+		return nil
+	}
+
+	if ns, live := liveUnits[j.Spec.Unit.UnitID()]; !live || ns != f.Namespace {
+		return fmt.Errorf("unit ID %q is not a live unit of namespace %q: %w",
+			j.Spec.Unit.UnitID(), f.Namespace, job.ErrInvalid)
+	}
+
+	return nil
+}
+
 //nolint:gocritic // The signature is fixed by job.Store.
 func (s *svcStore) Create(
 	_ context.Context, j job.Job, d *durable.StartRequest, f namespace.Fence, e []audit.Entry,
@@ -116,12 +142,8 @@ func (s *svcStore) Create(
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.liveUnits != nil {
-		ns, live := s.liveUnits[j.Spec.Unit.UnitID()]
-		if !live || ns != f.Namespace {
-			return job.Job{}, false, fmt.Errorf("unit ID %q is not a live unit of namespace %q: %w",
-				j.Spec.Unit.UnitID(), f.Namespace, job.ErrInvalid)
-		}
+	if err := checkSvcUnit(s.unitReadErr, s.liveUnits, &j, f); err != nil {
+		return job.Job{}, false, err
 	}
 
 	s.creates = append(s.creates, createCall{job: j, dispatch: d, fence: f, entries: e})
@@ -944,18 +966,21 @@ func TestUnknownUnitLooksLikeDenied(t *testing.T) {
 }
 
 // TestStartRefusesUnitIDOfOtherNamespace proves that a start whose unit has the
-// ID of a unit of another namespace, or the ID of no live unit, starts no job,
+// ID of a unit of another namespace, the ID of no live unit, or a unit that the
+// store fails to read, starts no job,
 // answers job.ErrInvalid, and writes one denial entry in the namespace of the
 // fence and none in the namespace of the unit.
 func TestStartRefusesUnitIDOfOtherNamespace(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name   string
-		unitID string
+		name    string
+		unitID  string
+		readErr error
 	}{
-		{name: "a unit ID of a unit of another namespace", unitID: "unt-beta"},
-		{name: "a unit ID that names no live unit", unitID: "unt-nowhere"},
+		{name: "a unit ID of a unit of another namespace", unitID: "unt-beta", readErr: nil},
+		{name: "a unit ID that names no live unit", unitID: "unt-nowhere", readErr: nil},
+		{name: "a failed read of the unit", unitID: "unt-web", readErr: errSvcUnitRead},
 	}
 
 	for _, tc := range tests {
@@ -964,6 +989,7 @@ func TestStartRefusesUnitIDOfOtherNamespace(t *testing.T) {
 
 			r := newRig(t)
 			r.store.liveUnits = map[string]namespace.Name{"unt-web": "acme", "unt-beta": "beta"}
+			r.store.unitReadErr = tc.readErr
 
 			hostile := r.unit.WithUnitID(tc.unitID)
 			r.rebuild(t, func(c *job.ServiceConfig) {

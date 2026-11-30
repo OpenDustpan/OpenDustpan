@@ -563,7 +563,9 @@ type createRequest struct {
 func checkUnitNamespace(ctx context.Context, tx Tx, j *job.Job, ns namespace.Name) error {
 	unitNS, found, err := tx.UnitNamespace(ctx, j.Spec.Unit.UnitID())
 	if err != nil {
-		return fmt.Errorf("job %s: read the unit: %w", j.ID, err)
+		// Fail closed: a failed read is a refusal, so that the service writes
+		// its denial entry. The cause stays in the error.
+		return fmt.Errorf("job %s: read the unit: %w: %w", j.ID, job.ErrInvalid, err)
 	}
 
 	if !found || unitNS != ns {

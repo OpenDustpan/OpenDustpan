@@ -401,11 +401,14 @@ func (w *jobTokenWorld) endJob(t *testing.T, id job.ID) {
 	w.exec(t, "UPDATE jobs SET state = ? WHERE id = ?", string(job.StateSucceeded), string(id))
 }
 
-// setJobUnitID sets the unit ID of the job id with no check.
+// setJobUnitID sets the unit ID of the job id with no check, in the row and in
+// the body, so that the job store reads the job and is not refused as damaged.
 func (w *jobTokenWorld) setJobUnitID(t *testing.T, id job.ID, unitID string) {
 	t.Helper()
 
-	w.exec(t, "UPDATE jobs SET unit_id = ? WHERE id = ?", unitID, string(id))
+	w.exec(t, `UPDATE jobs
+		SET body = replace(body, '"unitID":"' || unit_id || '"', '"unitID":"' || ?1 || '"'), unit_id = ?1
+		WHERE id = ?2`, unitID, string(id))
 }
 
 // moveJob makes op the current operation of the job id.

@@ -26,9 +26,9 @@ type DriftBackend struct {
 	// its current fence.
 	Namespace func(t *testing.T, name string) namespace.Fence
 	// Unit makes the unit u live in the inventory when it is not, so that a
-	// job on it passes the check of the job store. It may run again for a
-	// unit that is live already.
-	Unit func(t *testing.T, u graph.Unit)
+	// job on it passes the check of the job store, and returns its stable
+	// unit ID. It may run again for a unit that is live already.
+	Unit func(t *testing.T, u graph.Unit) string
 	// SetJobUnitID sets the stable unit ID of the job id to unitID with direct
 	// SQL and no check.
 	SetJobUnitID func(t *testing.T, id job.ID, unitID string)
@@ -123,7 +123,7 @@ func storeDriftJob(t *testing.T, b DriftBackend, u graph.Unit, purpose job.Purpo
 	t.Helper()
 
 	fence := b.Namespace(t, u.Namespace.String())
-	b.Unit(t, u)
+	unitID := b.Unit(t, u)
 
 	obj, err := identity.UnitObject(u.Tool, u.Namespace, u.ID)
 	if err != nil {
@@ -139,7 +139,7 @@ func storeDriftJob(t *testing.T, b DriftBackend, u graph.Unit, purpose job.Purpo
 		ID:          job.ID(ident.NewID(job.IDPrefix)),
 		NamespaceID: "",
 		Spec: job.Spec{
-			Unit: obj.WithUnitID(u.ID), Operation: op, Purpose: purpose, Executor: job.ExecutorRunner,
+			Unit: obj.WithUnitID(unitID), Operation: op, Purpose: purpose, Executor: job.ExecutorRunner,
 			Location: job.Location{
 				Connection: "github", Repository: "acme/infra", Ref: "main", Directory: "network", Revision: "abc123",
 			},

@@ -44,6 +44,81 @@ func (lookupErrTx) PrincipalKind(context.Context, string) (identity.Kind, bool, 
 	return "", false, errPrincipalLookup
 }
 
+// errUnitRead is the read error of unitTx.
+var errUnitRead = errors.New("unit read failed")
+
+// unitTx is a jobstore.Tx whose unit read answers ns, found and err, and that
+// counts the inserted job rows.
+type unitTx struct {
+	createTx
+
+	ns       namespace.Name
+	found    bool
+	err      error
+	inserted *int
+}
+
+// UnitNamespace implements jobstore.Tx with the answer of the test.
+func (u unitTx) UnitNamespace(context.Context, string) (namespace.Name, bool, error) {
+	return u.ns, u.found, u.err
+}
+
+// InsertJob implements jobstore.Tx: it counts the row.
+func (u unitTx) InsertJob(context.Context, jobstore.Row) error {
+	*u.inserted++
+
+	return nil
+}
+
+// TestCreateRefusesUnitOutsideFence proves that Create refuses, with
+// job.ErrInvalid and no row, a job whose unit ID names a unit of another
+// namespace or no live unit, and a job whose unit read fails (fail closed).
+func TestCreateRefusesUnitOutsideFence(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		ns      namespace.Name
+		found   bool
+		err     error
+		wantErr error
+	}{
+		{name: "live unit of the fence namespace accepted", ns: testNamespace, found: true, err: nil, wantErr: nil},
+		{name: "unit of another namespace refused", ns: "beta", found: true, err: nil, wantErr: job.ErrInvalid},
+		{name: "unknown unit ID refused", ns: "", found: false, err: nil, wantErr: job.ErrInvalid},
+		{name: "failed unit read refused", ns: "", found: false, err: errUnitRead, wantErr: job.ErrInvalid},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			now := time.UnixMilli(testClockMs).UTC()
+			base := settingTx{fakeTx: newFakeTx(now), settings: map[string]string{}, err: nil}
+			inserted := 0
+			tx := unitTx{
+				createTx: createTx{kindTx{settingTx: base, principals: map[string]identity.Kind{}}},
+				ns:       tc.ns, found: tc.found, err: tc.err, inserted: &inserted,
+			}
+
+			s := jobstore.New(changingRunner{tx: tx, beforeWrite: func() {}}, idempotency.JobStartRetention())
+
+			_, _, err := s.Create(t.Context(), testJob(testUnit(t), now), nil, testFence(), nil)
+			if !errors.Is(err, tc.wantErr) || (tc.wantErr == nil) != (err == nil) {
+				t.Fatalf("create = %v, want %v", err, tc.wantErr)
+			}
+
+			if tc.err != nil && !errors.Is(err, tc.err) {
+				t.Errorf("create = %v, want the cause %v in the error", err, tc.err)
+			}
+
+			if wantRows := map[bool]int{true: 1, false: 0}[tc.wantErr == nil]; inserted != wantRows {
+				t.Errorf("inserted rows = %d, want %d", inserted, wantRows)
+			}
+		})
+	}
+}
+
 // TestCreateNoneAuthKinds proves that Create refuses an approval of a destroy
 // with the authentication none unless the approver is a person. The setting is
 // off, so the kind is the only rule that can refuse. Create accepts the none

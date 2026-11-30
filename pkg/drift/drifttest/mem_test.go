@@ -312,10 +312,10 @@ func TestConformance(t *testing.T) {
 				Forged: func(_ *testing.T, u graph.Unit, unitID string) job.ID {
 					return m.mintJob(graph.Unit{Namespace: u.Namespace, Tool: u.Tool, ID: unitID}, kindDriftCheck)
 				},
-				Running:    func(_ *testing.T, u graph.Unit) job.ID { return m.mintJob(u, kindRunning) },
-				Failed:     func(_ *testing.T, u graph.Unit) job.ID { return m.mintJob(u, kindFailed) },
-				Canceled:   func(_ *testing.T, u graph.Unit) job.ID { return m.mintJob(u, kindCanceled) },
-				Plain:      func(_ *testing.T, u graph.Unit) job.ID { return m.mintJob(u, kindPlain) },
+				Running:  func(_ *testing.T, u graph.Unit) job.ID { return m.mintJob(u, kindRunning) },
+				Failed:   func(_ *testing.T, u graph.Unit) job.ID { return m.mintJob(u, kindFailed) },
+				Canceled: func(_ *testing.T, u graph.Unit) job.ID { return m.mintJob(u, kindCanceled) },
+				Plain:    func(_ *testing.T, u graph.Unit) job.ID { return m.mintJob(u, kindPlain) },
 			},
 			Projection: func(_ *testing.T, u graph.Unit) drift.Status {
 				m.mu.Lock()
