@@ -4100,13 +4100,14 @@ UPDATE workspace_claims SET state = 'ended', ended_at_ms = $1 WHERE id = $2 AND 
 -- claim lock of the workspace, and the unique key refuses a repeat.
 INSERT INTO workspace_claims (
     id, workspace_id, seq, base, addresses, principal, job_id, trigger_name, state, started_at_ms, ended_at_ms,
-    lease_ends_at_ms
+    lease_ends_at_ms, blocker_id, overlap_address
 )
 VALUES (
     sqlc.arg(id), sqlc.arg(workspace_id),
     (SELECT COALESCE(MAX(c.seq), 0) + 1 FROM workspace_claims AS c WHERE c.workspace_id = sqlc.arg(workspace_id)),
     sqlc.arg(base), sqlc.arg(addresses), sqlc.arg(principal), sqlc.arg(job_id), sqlc.arg(trigger_name),
-    'accepted', sqlc.arg(started_at_ms), 0, sqlc.arg(lease_ends_at_ms)
+    sqlc.arg(state), sqlc.arg(started_at_ms), 0, sqlc.arg(lease_ends_at_ms), sqlc.arg(blocker_id),
+    sqlc.arg(overlap_address)
 );
 
 -- name: InsertWorkspaceClaimTouch :exec
@@ -4147,7 +4148,7 @@ SELECT version_id, addresses FROM workspace_claim_touches WHERE workspace_id = $
 
 -- name: ListWorkspaceClaims :many
 SELECT id, workspace_id, base, addresses, principal, job_id, trigger_name, state, started_at_ms, ended_at_ms,
-       lease_ends_at_ms, renewed_at_ms
+       lease_ends_at_ms, renewed_at_ms, blocker_id, overlap_address
 FROM workspace_claims WHERE workspace_id = $1 ORDER BY seq;
 
 -- name: LockWorkspaceForClaims :one
@@ -4163,7 +4164,7 @@ UPDATE workspace_claims SET lease_ends_at_ms = sqlc.arg(lease_ends_at_ms), renew
 WHERE id = sqlc.arg(id) AND workspace_id = sqlc.arg(workspace_id) AND principal = sqlc.arg(principal)
   AND state = 'accepted' AND lease_ends_at_ms > sqlc.arg(now_ms)
 RETURNING id, workspace_id, base, addresses, principal, job_id, trigger_name, state, started_at_ms, ended_at_ms,
-          lease_ends_at_ms, renewed_at_ms;
+          lease_ends_at_ms, renewed_at_ms, blocker_id, overlap_address;
 
 -- name: AdvanceWorkspaceBlameCursor :execrows
 -- Moves the blame cursor of a workspace up to an ordinal. It changes nothing,

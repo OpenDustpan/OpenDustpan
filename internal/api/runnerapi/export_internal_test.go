@@ -20,6 +20,14 @@ func WriteError(ctx context.Context, w http.ResponseWriter, logger *slog.Logger,
 	h.writeError(ctx, w, err)
 }
 
+// CheckRegisterBody calls the decode and the bounds of a register body, with no
+// registry behind it, and returns its error.
+func CheckRegisterBody(raw []byte) error {
+	var req claimRegisterRequest
+
+	return decodeRegisterBody(raw, &req)
+}
+
 // JobPhaseOf calls the check that every step route makes first, on the
 // handler h and the session sess. It returns the error of the check.
 func JobPhaseOf(ctx context.Context, h *Handler, sess runner.Session) error {

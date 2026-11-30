@@ -89,13 +89,18 @@ exist. After a 409, register a new claim.
 ## List claims
 
 ```sh
-curl -s -H "Authorization: Bearer $TOKEN" \
+curl -s -H "Authorization: token $TOKEN" \
   -H "Dustpan-Release: $RELEASE" \
   https://dustpan.example.com/runner/v1/workspaces/$WS/claims
 ```
 
 The answer holds each claim with its state, base, address set, principal,
-job ID, start time, end time, lease end and renewal time, oldest first:
+job ID, start time, end time, lease end and renewal time, oldest first. The
+state is `accepted`, `ended` or `refused`. A refused claim also holds the
+fields `blockerID`, the ID of the accepted claim that blocks it, and
+`overlapAddress`, the first address that both claims name. A caller who lacks
+`job:read` on the workspace gets 404 from this list while the workspace has a
+refused claim. See [Refused claims](refused-claims.md).
 
 ```json
 {
@@ -119,15 +124,15 @@ job ID, start time, end time, lease end and renewal time, oldest first:
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
 | Claim base is touched by a later version on an address of the claim. | Server answers 422 with the touching version and names the current state version. Plan again from the current state version, then register a new claim. | `tofu plan` |
-| Claim overlaps an accepted claim. | Server answers 409 with the blocking claim ID and stores no claim. Wait for the blocking claim to end, plan again, then register a new claim. | `GET /runner/v1/workspaces/{id}/claims` |
+| Claim overlaps an accepted claim. | Server answers 409 with the code `claim-overlap` and the blocking claim ID in the message. For a runner job, the server stores a refused claim with the fields `blockerID` and `overlapAddress`, and moves the job to `blocked`. A blocked job does not register again: start a new job after the blocking claim ends. For a claim of the local wrapper, the server stores no claim. Wait for the blocking claim to end, plan again, then register a new claim. See [Refused claims](refused-claims.md). | `GET /runner/v1/workspaces/{id}/claims` |
 | Claim holds a replace action. | Server answers 409 with the code `claim.closure-unproven` and stores no claim. The closure test is not built yet, and a closure that the server cannot prove is a conflict. Wait for the accepted claims to end, then register again. | `GET /runner/v1/workspaces/{id}/claims` |
 | Principal lacks unit:claim-register on the workspace, or unit:read for the list. | Server answers 404, as for a workspace that does not exist: a 403 would tell a caller that the workspace exists. Check the workspace ID, ask a namespace administrator for the grant, then register again. | `GET /api/server/principals/{}/grants` |
 | Claim holds an empty resource set. | Server answers 422 and changes nothing. Plan with at least one non-replace resource change, then register again. | `tofu plan` |
-| Claim holds more than 10,000 addresses or an address longer than 1,024 bytes. | Server answers 422 with the bound and stores no claim. Send a smaller address set, then register again. | `tofu plan` |
+| Claim holds more than 10,000 addresses, an address longer than 256 characters, or an address with a control, format or bidirectional character. | Server answers 422 and stores no claim. Send a smaller address set of plain addresses, then register again. | `tofu plan` |
 | Claim names a missing, deleted or locked workspace or an unknown base. | Server answers 404 for a missing workspace, 410 for a deleted workspace and 422 for a locked workspace or an unknown base version. A caller without the right on the workspace gets 404 for a deleted workspace too. Use the current workspace and base, then register again. | `GET /runner/v1/workspaces/{id}/claims` |
 
-Each accepted claim writes one audit entry, in the same transaction that
-stores the claim. The server keeps the claims in its database, so a restart
+Each accepted claim and each refused claim writes one audit entry, in the same
+transaction that stores the claim. The server keeps the claims in its database, so a restart
 does not lose them. A claim of a runner job ends, with an end time, in the
 same transaction that moves its job to a terminal state, whichever path ends
 the job, and each end writes an audit entry by the server with the job ID. A

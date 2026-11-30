@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -36,6 +37,28 @@ func (allowAllAuthorizer) Authorize(
 func (allowAllAuthorizer) ScopeExact() bool { return false }
 
 func (allowAllAuthorizer) ListObjects(
+	_ context.Context, _ identity.Principal, _ identity.Action,
+) (identity.Scope, error) {
+	return identity.Scope{Namespaces: nil, Collections: nil, Units: nil, Principals: nil}, nil
+}
+
+// denyJobReadAuthorizer allows every action but job:read, for the refusal
+// read test: the caller may read the workspace and may not read its jobs.
+type denyJobReadAuthorizer struct{}
+
+func (denyJobReadAuthorizer) Authorize(
+	_ context.Context, p identity.Principal, action identity.Action, obj identity.Object,
+) error {
+	if action == identity.ActionJobRead {
+		return &identity.DeniedError{Subject: p.Subject, Action: action, Object: obj}
+	}
+
+	return nil
+}
+
+func (denyJobReadAuthorizer) ScopeExact() bool { return false }
+
+func (denyJobReadAuthorizer) ListObjects(
 	_ context.Context, _ identity.Principal, _ identity.Action,
 ) (identity.Scope, error) {
 	return identity.Scope{Namespaces: nil, Collections: nil, Units: nil, Principals: nil}, nil
@@ -175,6 +198,8 @@ type claimDoc struct {
 	JobID       string   `json:"jobID"`
 	Trigger     string   `json:"trigger"`
 	State       string   `json:"state"`
+	Blocker     string   `json:"blockerID"`
+	Overlap     string   `json:"overlapAddress"`
 	StartedAt   string   `json:"startedAt"`
 	EndedAt     string   `json:"endedAt"`
 	LeaseEndsAt string   `json:"leaseEndsAt"`
@@ -205,6 +230,10 @@ type claimWorld struct {
 	spaces  *testClaimWorkspaces
 	// clock is the clock of the claim registry, in Unix milliseconds.
 	clock *atomic.Int64
+	// registry is the claim registry of the world.
+	registry *workspace.ClaimRegistry
+	// store keeps the claims and their audit entries.
+	store *workspace.MemoryClaimStore
 }
 
 // liveTokenMatch returns a live job token match for job jobID on unit.
@@ -257,6 +286,27 @@ func liveTokenMatch(now time.Time, secret jobtoken.Secret, jobID string, unit id
 func newClaimWorld(t *testing.T, authz identity.Authorizer) *claimWorld {
 	t.Helper()
 
+	return newClaimWorldBlocking(t, authz, func(b runnerapi.JobBlocker) runnerapi.JobBlocker { return b })
+}
+
+// newClaimWorldBlocking opens the world of newClaimWorld with the job blocker
+// that wrap returns for the real claimer.
+func newClaimWorldBlocking(
+	t *testing.T, authz identity.Authorizer, wrap func(runnerapi.JobBlocker) runnerapi.JobBlocker,
+) *claimWorld {
+	t.Helper()
+
+	return newClaimWorldWith(t, authz, wrap, func(*runnerapi.Config) {})
+}
+
+// newClaimWorldWith opens the world of newClaimWorldBlocking and then lets
+// tweak change the config of the handler.
+func newClaimWorldWith(
+	t *testing.T, authz identity.Authorizer, wrap func(runnerapi.JobBlocker) runnerapi.JobBlocker,
+	tweak func(*runnerapi.Config),
+) *claimWorld {
+	t.Helper()
+
 	now := time.UnixMilli(1_700_000_000_000).UTC()
 	nsName := namespace.Name("acme")
 	wsID := workspace.ID("ws-claims-1")
@@ -292,7 +342,9 @@ func newClaimWorld(t *testing.T, authz identity.Authorizer) *claimWorld {
 	tokens := &fakeJobTokenStore{matches: make(map[jobtoken.Digest]jobtoken.Match)}
 	secrets := make(map[string]string)
 
-	for _, jobID := range []string{"job-1", "job-2"} {
+	// The job store holds no job-4: its live token is that of a job that the
+	// server cannot read.
+	for _, jobID := range []string{"job-1", "job-2", "job-3", "job-4"} {
 		secret, secretErr := jobtoken.NewSecret()
 		if secretErr != nil {
 			t.Fatalf("new secret: %v", secretErr)
@@ -305,12 +357,14 @@ func newClaimWorld(t *testing.T, authz identity.Authorizer) *claimWorld {
 	clock := new(atomic.Int64)
 	clock.Store(now.UnixMilli())
 
+	store := workspace.NewMemoryClaimStore(spaces)
+
 	registry, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
 		Workspaces: spaces,
 		Versions:   versions,
 		Deleted:    deleted,
 		Manual:     nil,
-		Store:      workspace.NewMemoryClaimStore(spaces),
+		Store:      store,
 		Now:        func() time.Time { return time.UnixMilli(clock.Load()).UTC() },
 		Lease:      0,
 	})
@@ -326,6 +380,7 @@ func newClaimWorld(t *testing.T, authz identity.Authorizer) *claimWorld {
 			cfg.Claims = registry
 			cfg.JobTokens = tokenService
 			cfg.Jobs = s.jobs
+			cfg.JobBlocker = wrap(job.NewClaimer(s.jobs, s.operations, s.namespaces, nil))
 
 			records, ok := s.namespaces.(runnerapi.StarterRecords)
 			if !ok {
@@ -333,12 +388,22 @@ func newClaimWorld(t *testing.T, authz identity.Authorizer) *claimWorld {
 			}
 
 			cfg.Starters = records
+
+			tweak(cfg)
 		}
 	})
 
+	if err = e.store.units.CreateWorkspace(t.Context(), spaces.spaces[wsID], e.fence); err != nil {
+		t.Fatalf("create the workspace of the jobs: %v", err)
+	}
+
+	for _, id := range []string{"job-1", "job-2", "job-3"} {
+		dispatchJob(t, e, job.ID(id), "ci", unit)
+	}
+
 	return &claimWorld{
 		env: e, wsID: string(wsID), base: string(base), unit: unit, secret: secrets, tokens: tokens,
-		deleted: deleted, spaces: spaces, clock: clock,
+		deleted: deleted, spaces: spaces, clock: clock, registry: registry, store: store,
 	}
 }
 
@@ -372,6 +437,38 @@ func (w *claimWorld) call(t *testing.T, method, path, auth string, body any) (in
 	status, raw := w.env.send(req)
 
 	return status, raw
+}
+
+// tryCall sends a claims route request as call does, and returns an error
+// instead of a failure of the test, so that a goroutine other than the test
+// goroutine can send it. It does not record the answer headers.
+func (w *claimWorld) tryCall(ctx context.Context, method, path, auth string, body any) (int, []byte, error) {
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return 0, nil, fmt.Errorf("encode body: %w", err)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, method, w.env.server.URL+path, bytes.NewReader(raw))
+	if err != nil {
+		return 0, nil, fmt.Errorf("request: %w", err)
+	}
+
+	req.Header.Set("Dustpan-Release", "0.4.0")
+	req.Header.Set("Authorization", auth)
+
+	resp, err := w.env.server.Client().Do(req)
+	if err != nil {
+		return 0, nil, fmt.Errorf("send %s %s: %w", method, path, err)
+	}
+
+	out, readErr := io.ReadAll(resp.Body)
+	closeErr := resp.Body.Close()
+
+	if err = errors.Join(readErr, closeErr); err != nil {
+		return 0, nil, fmt.Errorf("read body: %w", err)
+	}
+
+	return resp.StatusCode, out, nil
 }
 
 // decodeClaim decodes a register answer.

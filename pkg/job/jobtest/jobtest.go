@@ -252,7 +252,7 @@ func Run(t *testing.T, newHarness Factory) {
 		{"freezes list, end once, and validate", testFreezes},
 	}, createRuleCases(), keyRetentionCases(), reconcileCases(), approveCases(), damagedCases(), claimerCases(),
 		missingNamespaceCases(),
-		endClaimCases(), claimBoundCases(), claimGateCases(), claimCases())
+		endClaimCases(), claimBoundCases(), claimGateCases(), claimCases(), blockedCases())
 
 	runCases(t, newHarness, cases)
 
@@ -270,6 +270,48 @@ func Run(t *testing.T, newHarness Factory) {
 	}
 
 	runCases(t, newHarness, stateVersionCases())
+}
+
+// blockedCases returns the cases of a job that a refused claim blocked.
+func blockedCases() []suiteCase {
+	return []suiteCase{
+		{"a blocked job is terminal: cancel and approve are refused, the reconcile skips it", testBlockedTerminal},
+	}
+}
+
+// testBlockedTerminal proves that the blocked state ends the job: a cancel and
+// an approval are refused with ErrFinished, and the reconcile leaves the job
+// as it is.
+func testBlockedTerminal(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	j := runApplyPhase(t, h, f)
+	blocked := apply(t, h, f, change(&j, job.EventBlocked))
+
+	if blocked.State != job.StateBlocked || !blocked.State.Terminal() {
+		t.Fatalf("job after the event blocked is %s, want the terminal state blocked", blocked.State)
+	}
+
+	for _, ev := range []job.Event{job.EventCancel, job.EventApproved} {
+		_, err := h.Jobs.Apply(t.Context(), change(&blocked, ev), f.fence,
+			[]audit.Entry{entry(f.unit, job.ActionJobRead)})
+		if !errors.Is(err, job.ErrFinished) {
+			t.Fatalf("Apply(%s) of a blocked job = %v, want ErrFinished", ev, err)
+		}
+	}
+
+	runReconcile(t, h, 0)
+
+	after, err := h.Jobs.Get(t.Context(), j.ID)
+	if err != nil {
+		t.Fatalf("Get after the reconcile = %v", err)
+	}
+
+	if after.State != job.StateBlocked || after.Version != blocked.Version {
+		t.Fatalf("job after the reconcile = %s at version %d, want blocked at version %d",
+			after.State, after.Version, blocked.Version)
+	}
 }
 
 // stateVersionCases returns the cases that need a state version of a unit.
