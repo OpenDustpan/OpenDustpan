@@ -1,0 +1,108 @@
+# Publish and install a private Pulumi plugin
+
+This page shows how a platform team publishes a private Pulumi resource plugin
+to OpenDustpan, and how the Pulumi CLI installs it. The registry holds the
+plugins that a team builds itself. It does not copy them from a public source.
+
+Each version of a plugin is signed. The server checks the signature and the
+SHA-256 of each archive when you publish. The server checks the SHA-256 of the
+stored archive again when the CLI downloads it, before it sends one byte.
+
+The paths of the API are under `/api/dustpan/v1`.
+
+## What you need
+
+- A namespace, for example `acme`.
+- A personal access token with the actions `registry:manage-keys` and
+  `registry:publish` for the publisher, and a token with `registry:read` for
+  each person or job that installs the plugin. The role `admin` holds all three
+  actions.
+- A plugin that your build tool packed as an archive set: one `.tar.gz` archive
+  for each platform, the checksums file and the detached signature of the
+  checksums file. The names are:
+
+  ```text
+  pulumi-resource-<name>-v<version>-<os>-<arch>.tar.gz
+  pulumi-resource-<name>-v<version>_SHA256SUMS
+  pulumi-resource-<name>-v<version>_SHA256SUMS.sig
+  ```
+
+The name of the plugin uses lowercase letters, digits and single dashes. It
+does not start or end with a dash, and it has at most 64 characters. A plugin
+release has no protocol versions and no manifest file.
+
+## Step 1: register the public signing key
+
+The namespace trusts only the keys that you register. A namespace uses one set
+of keys for providers and plugins. Export the public key in ASCII armor, and
+send it:
+
+```sh
+curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
+  -d "{\"armoredPublicKey\": $(jq -Rs . < release-key.asc)}" \
+  https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/keys
+```
+
+## Step 2: publish a version
+
+Upload each file of the set. The answer holds a token for each file:
+
+```sh
+curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
+  -H "Content-Type: application/octet-stream" \
+  --data-binary @pulumi-resource-payments-v1.0.0-linux-amd64.tar.gz \
+  https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/uploads
+```
+
+Name the files in one request. Send an `Idempotency-Key` header, so that a
+retry after a timeout is safe:
+
+```sh
+curl -X PUT -H "Authorization: token $DUSTPAN_TOKEN" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -d '{
+    "files": [
+      {"role": "sums", "name": "pulumi-resource-payments-v1.0.0_SHA256SUMS", "upload": "<token>"},
+      {"role": "signature", "name": "pulumi-resource-payments-v1.0.0_SHA256SUMS.sig", "upload": "<token>"},
+      {"role": "archive", "name": "pulumi-resource-payments-v1.0.0-linux-amd64.tar.gz", "upload": "<token>"}
+    ]
+  }' \
+  https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/plugins/payments/versions/1.0.0
+```
+
+The server refuses the publish at the first check that fails:
+
+1. Each archive is a gzip stream of a tar archive.
+2. The signature is valid for the exact bytes of the checksums file, and a key
+   of the namespace made it. The server checks the signature before it reads
+   one line of the checksums file.
+3. The SHA-256 that the server computed for each archive is the SHA-256 in the
+   checksums file.
+4. The name of each archive gives the plugin name, the version and a platform.
+   They must match the request.
+
+A refused publish stores no release and writes an audit entry with the reason.
+A published version never changes. Publish other files for the same version and
+the server answers 409. Fix a mistake with a new version.
+
+## Step 3: install the plugin
+
+Download the archive of your platform from the plugin route of the namespace:
+
+```sh
+curl -H "Authorization: token $DUSTPAN_TOKEN" \
+  -o pulumi-resource-payments-v1.0.0-linux-amd64.tar.gz \
+  https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/plugins/pulumi-resource-payments-v1.0.0-linux-amd64.tar.gz
+```
+
+The file name in the path is the file name that the Pulumi CLI asks for. The server sends the archive only when the caller holds `registry:read` in the
+namespace. A caller with no token gets 401. A caller with no read access, or a
+URL of another namespace, gets 404.
+
+## What the registry refuses at download
+
+- A stored archive that fails its SHA-256 check: 403 with the text "stored
+  archive fails its checksum". The text names the plugin and the version. The
+  server sends no archive byte and writes an audit entry. Publish a new
+  version to fix it.
+- An unknown plugin, version, OS or architecture: 404 that names them.

@@ -3,6 +3,8 @@
 package e2e
 
 import (
+	"bytes"
+	"context"
 	"net"
 	"net/http/httptest"
 	"os"
@@ -10,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/dustpan"
 )
 
@@ -77,6 +80,39 @@ func (e *Env) WriteRegistryProject(tb testing.TB, name, mainTF string) string {
 	e.write(tb, filepath.Join(dir, "main.tf"), mainTF)
 
 	return dir
+}
+
+// CorruptRegistryBlob replaces the stored registry blob of the archive with
+// SHA-256 digest sha by data, so that the stored archive fails its checksum. It
+// fails the test when the store holds no such blob. The test uses it to prove
+// that a download refuses a damaged blob.
+func (e *Env) CorruptRegistryBlob(ctx context.Context, tb testing.TB, sha string, data []byte) {
+	tb.Helper()
+
+	var found []blob.Key
+
+	walkErr := blob.Walk(ctx, e.blobs, "namespaces", func(o blob.Object) error {
+		if strings.HasSuffix(string(o.Key), "/registry/sha256/"+sha) {
+			found = append(found, o.Key)
+		}
+
+		return nil
+	})
+	if walkErr != nil {
+		tb.Fatalf("list the registry blobs: %v", walkErr)
+	}
+
+	if len(found) != 1 {
+		tb.Fatalf("the blob store holds %d registry blobs of digest %s, want 1", len(found), sha)
+	}
+
+	if err := e.blobs.Delete(ctx, found[0]); err != nil {
+		tb.Fatalf("remove the registry blob: %v", err)
+	}
+
+	if err := e.blobs.Put(ctx, found[0], bytes.NewReader(data)); err != nil {
+		tb.Fatalf("write the damaged registry blob: %v", err)
+	}
 }
 
 // RegistryAddress returns the address of a provider of the registry of the

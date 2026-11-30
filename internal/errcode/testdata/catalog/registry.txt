@@ -1,2 +1,3 @@
 registry.bad-archive
 registry.module-archive-refused
+registry.archive-corrupt

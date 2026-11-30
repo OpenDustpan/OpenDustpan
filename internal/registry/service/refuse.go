@@ -64,6 +64,34 @@ func (s *Service) refusal(ctx context.Context, c *Caller, rec namespace.Namespac
 		return err
 	}
 
+	s.deny(ctx, c, rec, version, reason)
+
+	return err
+}
+
+// pluginRefusalReason returns the reason class of a refused plugin publish. It
+// adds the classes of a plugin to those of refusalReason: an archive that is
+// not a gzip tar stream gives "archive", and a request that fails its checks
+// gives "request".
+func pluginRefusalReason(err error) (string, bool) {
+	if reason, ok := refusalReason(err); ok {
+		return reason, true
+	}
+
+	switch {
+	case errors.Is(err, registry.ErrBadArchive):
+		return "archive", true
+	case errors.Is(err, ErrBadRequest), errors.Is(err, registry.ErrInvalid):
+		return "request", true
+	}
+
+	return "", false
+}
+
+// deny writes the denied audit entry of a refused publish. It is the only
+// writer of this entry, for a provider and for a plugin. The entry holds the
+// fixed reason class and no text of the request.
+func (s *Service) deny(ctx context.Context, c *Caller, rec namespace.Namespace, version, reason string) {
 	e := s.entry(c, rec.Name, identity.ActionRegistryPublish, rec.Name.String())
 	e.Version = version
 	e.Outcome = audit.OutcomeDenied
@@ -78,6 +106,4 @@ func (s *Service) refusal(ctx context.Context, c *Caller, rec namespace.Namespac
 			slog.String("cause", "audit store append failed"))
 		s.onAudit()
 	}
-
-	return err
 }

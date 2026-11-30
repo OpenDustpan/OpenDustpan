@@ -164,6 +164,9 @@ type fixture struct {
 	registry *countingRegistryStore
 	// keys fails the read of the trusted keys on demand.
 	keys *failingKeys
+	// blobs is the blob store of the service, for a test that damages a stored
+	// archive.
+	blobs *blobfs.Store
 }
 
 func newFixture(t *testing.T, deny ...identity.Action) fixture {
@@ -266,6 +269,7 @@ func newFixtureWithAuthorizer(t *testing.T, override identity.Authorizer, deny .
 		service:  svc,
 		registry: registryStore,
 		keys:     keys,
+		blobs:    blobs,
 	}
 }
 
