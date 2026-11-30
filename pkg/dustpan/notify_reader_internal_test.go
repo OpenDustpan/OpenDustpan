@@ -140,7 +140,6 @@ type readerCase struct {
 	wantErr    error
 	wantActor  string
 	wantReason string
-	wantAction string
 }
 
 // testPrincipal returns a principal record with every field set, so a case
@@ -260,7 +259,6 @@ func readerCases() []readerCase {
 			denials: stubDenials{entries: nil, err: nil},
 			n:       readerNotification(shop, "opentofu:shop/network"),
 			want:    false, wantErr: nil, wantActor: "alice", wantReason: reasonNoGrant,
-			wantAction: string(identity.ActionUnitRead),
 		},
 		{
 			name:       "a unit of another collection",
@@ -414,10 +412,39 @@ func runHostileCase(t *testing.T, tc *readerCase) {
 		e.Kind != audit.KindSecurity || e.Outcome != audit.OutcomeDenied {
 		t.Fatalf("denial entry = %+v, want actor %q and reason %q", e, tc.wantActor, tc.wantReason)
 	}
+}
 
-	if tc.wantAction != "" && e.Action != tc.wantAction {
-		t.Fatalf("denial entry action = %q, want %q", e.Action, tc.wantAction)
+// TestCanReadUnitReadDenialAction checks that the refusal of a principal that
+// reads the namespace but holds no grant for the unit writes exactly one
+// denial entry, and that the action of the entry is unit:read. Replace the
+// unit read check with error(nil) and this test fails: no entry is written.
+func TestCanReadUnitReadDenialAction(t *testing.T) {
+	t.Parallel()
+
+	cases := readerCases()
+
+	for i := range cases {
+		if cases[i].name != "a unit with namespace read and no unit read" {
+			continue
+		}
+
+		var denials stubDenials
+		r := newCaseReader(&cases[i], &denials)
+
+		got, err := r.CanRead(t.Context(), canReadID(&cases[i]), cases[i].n)
+		if got || err != nil {
+			t.Fatalf("CanRead = %t (%v), want false and no error", got, err)
+		}
+
+		if len(denials.entries) != 1 || denials.entries[0].Action != string(identity.ActionUnitRead) {
+			t.Fatalf("denial entries = %+v, want one entry with the action %s",
+				denials.entries, identity.ActionUnitRead)
+		}
+
+		return
 	}
+
+	t.Fatal("the row of the unit read check is missing from the table")
 }
 
 // TestCanReadDenialEntry is the denial-entry test of the reader: each row of
