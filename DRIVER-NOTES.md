@@ -1,4 +1,8 @@
 ## Confirmed by the driver
+- 4.1: confirmed by the driver: make docs-lint
+- 0.1: confirmed by the driver: the notes hold the section for the pull request body
+- 4.2: confirmed by the driver: the notes hold the section for the pull request body
+- Operator instruction 2 (before implement): If a reviewer asks for a change outside these items, record it in DRIVER-NOTES.md as a follow-up and do not implement it. Never leave a removal mutation in the code. Round 1 of this change is committed on the branch (docs page, docs e2e test, e2e refusal cases of task 2.3). Task 3.1 now names internal/servertest/servertest.go: do task 3.1 as it now reads in tasks.md, then the open tasks of 4.x that an agent can do. Do not use rtk. If a reviewer asks for a change outside these items, record it in DRIVER-NOTES.md as a follow-up and do not implement it. Never leave a removal mutation in the code. Round 1 of this change is committed on the branch (docs page, docs e2e test, e2e refusal cases of task 2.3). Task 3.1 now names internal/servertest/servertest.go: do task 3.1 as it now reads in tasks.md, then the open tasks of 4.x that an agent can do. Do not use rtk.
 - Ladder round 2: step 4, implementer claude opus, reviewer claude haiku (gates: gates failed (scope: the change edits only files that its tasks or design name, unit tests (short, no database)))
 - Operator instruction 1 (before implement): If a reviewer asks for a change outside these items, record it in DRIVER-NOTES.md as a follow-up and do not implement it. Never leave a removal mutation in the code.
 
@@ -16,7 +20,7 @@
 
 ## For the pull request description
 - Task 2.3: two e2e refusal cases added to `refuseHostileReleases` (via `refuseUnsafeReleases`) in e2e/registry_test.go: protocols 6.0 against manifest 5.0 gives 400 registry.invalid, and a zip with a `../` entry gives 400 registry.bad-archive. The version list stays at 1.0.0. `go test -tags e2e -run '^TestRegistryTofuInit$' ./e2e` passed on SQLite and PostgreSQL (OpenTofu 1.10.10, 1.11.14, 1.12.12).
-- Task 3.1: not done. The "registry publish" flow (measured 14 round trips on PostgreSQL) needs `WithRegistry` in internal/servertest/servertest.go, which the change does not name. The flow is removed from internal/servertest/roundtrips_test.go. SPEC-FINDING.md asks for the file.
+- Task 3.1: `explicitStoreOptions` in internal/servertest/servertest.go now gives `dustpan.WithRegistry(store.Registry(), store.RegistryKeys())`, as pkg/dustpan/builtin_stores.go:404 does. The flow "registry publish" is in internal/servertest/roundtrips_test.go with budget 14 (measured 14 on PostgreSQL; `go test -run TestRoundTripsOfRequests ./internal/servertest` passes). Not ticked: the check says that all three named files change, and roundtrips_conflict_test.go and roundtrips_model_test.go have no flow that this change adds or changes. A person decides if the check stands as written.
 - Task 4.1: docs/guides/registry-publish.md and e2e/h1_hash_provider_archive_registry_docs_test.go (`TestRegistryPublishGuideCommands`, passed on SQLite and PostgreSQL). The test found that a refused publish removes the uploaded files, so the guide tells the reader to upload the files again before the second publish. `make docs-lint` reports nothing for the new page.
 - Not done here: 4.2 (usability run-through by a person), 4.3 (`make check` runs in CI), 3.1 (see above).
 
