@@ -379,7 +379,7 @@ func TestRouteComparesTheScopeID(t *testing.T) {
 		Filter: notify.Filter{Types: []string{"job.*"}, Objects: nil, MinSeverity: 0},
 	}
 
-	got, err := notify.Route(t.Context(), n, []notify.Subscription{sub}, reader{"alice": true})
+	got, err := notify.Route(t.Context(), n, []notify.Subscription{sub}, reader{"alice": true}, discardDenial)
 	if err != nil {
 		t.Fatalf("Route = %v, want nil", err)
 	}
@@ -388,6 +388,33 @@ func TestRouteComparesTheScopeID(t *testing.T) {
 		t.Fatalf("Route = %v, want no subscription of the other ID", got)
 	}
 }
+
+// TestRouteNilDenialWriterFailsClosed shows that Route with no denial writer
+// refuses a subscription of another scope ID with an error and does not drop
+// it with no record. Remove the nil check in denyRoute and this test panics.
+func TestRouteNilDenialWriterFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	n := sample()
+	n.Scope = notify.NewNamespaceScope("ns-shop-1", "shop")
+	sub := notify.Subscription{
+		ID: "sub-1", Scope: notify.NewNamespaceScope("ns-shop-2", "shop"), Sink: "snk-1",
+		State: notify.SubscriptionStateActive, Reason: "", CreatedBy: "alice", Version: 1,
+		Filter: notify.Filter{Types: []string{"job.*"}, Objects: nil, MinSeverity: 0},
+	}
+
+	got, err := notify.Route(t.Context(), n, []notify.Subscription{sub}, reader{"alice": true}, nil)
+	if !errors.Is(err, notify.ErrInvalid) {
+		t.Fatalf("Route = %v, %v, want ErrInvalid", got, err)
+	}
+
+	if len(got) != 0 {
+		t.Fatalf("Route = %v, want no subscription", got)
+	}
+}
+
+// discardDenial is a denial writer that keeps no entry.
+func discardDenial(context.Context, audit.Entry) error { return nil }
 
 // TestRouteScopeMismatchDenialEntry is the denial-entry test of the scope-ID
 // check of Route: the refusal of a subscription of the same name and another
@@ -473,7 +500,7 @@ func TestRoute(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			got, err := notify.Route(t.Context(), sample(), tc.subs, tc.readers)
+			got, err := notify.Route(t.Context(), sample(), tc.subs, tc.readers, discardDenial)
 			if !errors.Is(err, tc.err) {
 				t.Fatalf("Route err = %v, want %v", err, tc.err)
 			}

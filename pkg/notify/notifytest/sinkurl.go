@@ -188,7 +188,7 @@ func testSinksWebhookURL(t *testing.T, h SinkHarness) {
 func readBackWebhook(t *testing.T, h SinkHarness, s notify.Sink, url string) []notify.Sink {
 	t.Helper()
 
-	got := sinksOf(t, h, shop)
+	got := sinksOf(t, h, scopeFor(shop))
 	if len(got) != 1 || got[0].Target != s.Target || strings.Contains(got[0].Target, "/") {
 		t.Fatalf("Sinks = %+v, want the host as the target", got)
 	}

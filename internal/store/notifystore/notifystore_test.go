@@ -6,12 +6,14 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/store/notifystore"
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/notify"
 )
 
 func goodNotification() notifystore.NotificationRow {
 	return notifystore.NotificationRow{
-		Scope: "shop", ScopeName: "shop", Sequence: 1, ID: "ntf-1", Type: string(notify.JobFailed),
+		Scope: "ns-shop", ScopeName: "shop", Sequence: 1, ID: "ntf-1", Type: string(notify.JobFailed),
 		Object:   "opentofu:shop/network",
 		ObjectID: "u-1", Subject: "alice", Agent: "", Severity: int64(notify.SeverityWarning), Summary: "Failed.",
 		Links:      `[{"title":"Run","url":"https://console.example.com/run","kind":"console"}]`,
@@ -73,16 +75,16 @@ func TestStoredRowsAreUntrusted(t *testing.T) {
 
 	subs := []notifystore.SubscriptionRow{
 		{
-			ID: "sub-1", Scope: "shop", ScopeName: "shop", SinkID: "snk-1", Types: `["nope.*"]`, Objects: `[]`,
+			ID: "sub-1", Scope: "ns-shop", ScopeName: "shop", SinkID: "snk-1", Types: `["nope.*"]`, Objects: `[]`,
 			MinSeverity: 0,
 			State:       "active", Reason: "", CreatedBy: "alice", Version: 1,
 		},
 		{
-			ID: "sub-1", Scope: "shop", ScopeName: "shop", SinkID: "snk-1", Types: `[]`, Objects: `[]`,
+			ID: "sub-1", Scope: "ns-shop", ScopeName: "shop", SinkID: "snk-1", Types: `[]`, Objects: `[]`,
 			MinSeverity: 0, State: "active", Reason: "", CreatedBy: "alice", Version: 0,
 		},
 		{
-			ID: "sub-1", Scope: "shop", ScopeName: "shop", SinkID: "snk-1", Types: `[]`, Objects: `[]`,
+			ID: "sub-1", Scope: "ns-shop", ScopeName: "shop", SinkID: "snk-1", Types: `[]`, Objects: `[]`,
 			MinSeverity: 0, State: "weird", Reason: "", CreatedBy: "alice", Version: 1,
 		},
 	}
@@ -95,7 +97,7 @@ func TestStoredRowsAreUntrusted(t *testing.T) {
 
 	d := notifystore.DeliveryRow{
 		ID:             "dlv-1",
-		Scope:          "shop",
+		Scope:          "ns-shop",
 		ScopeName:      "shop",
 		NotificationID: "ntf-1",
 		SubscriptionID: "sub-1",
@@ -135,7 +137,7 @@ func TestDeliveryStoppedWithNoTimeIsCorrupt(t *testing.T) {
 			t.Parallel()
 
 			d := notifystore.DeliveryRow{
-				ID: "dlv-1", Scope: "shop", ScopeName: "shop", NotificationID: "ntf-1", SubscriptionID: "sub-1",
+				ID: "dlv-1", Scope: "ns-shop", ScopeName: "shop", NotificationID: "ntf-1", SubscriptionID: "sub-1",
 				SinkID:  "snk-1",
 				Contact: "", Principal: "alice", State: string(state), Attempts: 1, CreatedAtMs: 1, Redeliveries: 0,
 				NextAtMs: 1, LastError: "", DeliveredAtMs: 0, Owner: "", LeaseUntilMs: 0, Version: 1,
@@ -149,6 +151,42 @@ func TestDeliveryStoppedWithNoTimeIsCorrupt(t *testing.T) {
 
 			if _, err := notifystore.Delivery(d); err != nil {
 				t.Fatalf("Delivery %s with a time = %v, want nil", state, err)
+			}
+		})
+	}
+}
+
+// TestFenceDenial checks the denial entry of a refused write with and
+// without an audit entry: with one, it names the actor and the action of the
+// write; with none, it names the server and the store write. Remove the
+// fallback to the server and the write with no entry has no actor.
+func TestFenceDenial(t *testing.T) {
+	t.Parallel()
+
+	scope := notify.NewNamespaceScope("ns-shop", "shop")
+	at := time.UnixMilli(1)
+	e := notifystore.FenceDenial(at, scope, nil)
+	e.Subject, e.Action, e.Object, e.ObjectID = "alice", "sink:delete", "sink", "snk-1"
+	notifications := notify.NotificationsObject(scope)
+
+	cases := []struct {
+		name                        string
+		entry                       *audit.Entry
+		subject, action, obj, objID string
+	}{
+		{"the write has an entry", &e, "alice", "sink:delete", "sink", "snk-1"},
+		{"a write of the server", nil, history.ServerSubject, notify.ActionStoreWrite, notifications, ""},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			got := notifystore.FenceDenial(at, scope, tc.entry)
+			if got.Subject != tc.subject || got.Action != tc.action || got.Object != tc.obj ||
+				got.ObjectID != tc.objID || got.Namespace != "shop" || got.Reason != notify.ReasonFenceMismatch ||
+				got.Outcome != audit.OutcomeDenied {
+				t.Fatalf("FenceDenial = %+v, want %s %s %s", got, tc.subject, tc.action, tc.obj)
 			}
 		})
 	}

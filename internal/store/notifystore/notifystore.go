@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/notify"
 )
 
@@ -247,6 +249,30 @@ type DeliveryRow struct {
 	Owner          string
 	LeaseUntilMs   int64
 	Version        int64
+}
+
+// FenceDenial returns the denial entry of a write in scope that the store
+// refused because the fence names another ID than the scope of the row. The
+// entry names the actor, the action and the object of e, the audit entry of
+// the write. A write with no audit entry (e is nil) is a write of the
+// server, so the entry names the server as the actor and ActionStoreWrite on
+// the notifications of the scope.
+func FenceDenial(at time.Time, scope notify.Scope, e *audit.Entry) audit.Entry {
+	d := notify.Denial{
+		At:       at.UTC(),
+		Scope:    scope,
+		Actor:    history.ServerSubject,
+		Action:   notify.ActionStoreWrite,
+		Object:   notify.NotificationsObject(scope),
+		ObjectID: "",
+		Reason:   notify.ReasonFenceMismatch,
+	}
+
+	if e != nil {
+		d.Actor, d.Action, d.Object, d.ObjectID = e.Subject, e.Action, e.Object, e.ObjectID
+	}
+
+	return d.Entry()
 }
 
 // Time returns the time of ms, or the zero time for 0.

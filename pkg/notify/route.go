@@ -760,13 +760,15 @@ type Access interface {
 // object of n. A subscription whose creator cannot read the object skips
 // n: a grant on a unit or a collection that hides a unit also hides its
 // notifications. The dispatcher calls Route when it routes n, and calls
-// Reader again before each attempt of a delivery.
+// Reader again before each attempt of a delivery. deny writes the denial
+// entry of each active, matching subscription of another scope ID. A nil
+// deny makes such a subscription ErrInvalid.
 func Route(
 	ctx context.Context,
 	n Notification,
 	subs []Subscription,
 	r Reader,
-	denials ...DenialWriter,
+	deny DenialWriter,
 ) ([]Subscription, error) {
 	var out []Subscription
 
@@ -781,7 +783,7 @@ func Route(
 		// that a subscription of another ID never receives the notification,
 		// also when a caller builds the subscription itself.
 		if !s.Scope.SameID(n.Scope) {
-			if err := denyRoute(ctx, denials, n, s); err != nil {
+			if err := denyRoute(ctx, deny, n, s); err != nil {
 				return nil, fmt.Errorf("route %s to %s: %w", n.ID, s.ID, err)
 			}
 
@@ -805,11 +807,15 @@ func Route(
 // in another scope than the notification.
 const ReasonScopeMismatch = "the subscription is in another scope"
 
-// denyRoute writes one denial entry for each writer. The actor is the
-// creator of the subscription, whose access the refusal concerns. A writer
-// that cannot record the entry stops the route: a refusal without its
-// record is not allowed.
-func denyRoute(ctx context.Context, writers []DenialWriter, n Notification, s Subscription) error {
+// denyRoute writes the denial entry of the refusal with write. The actor is
+// the creator of the subscription, whose access the refusal concerns. A nil
+// writer, or a writer that cannot record the entry, stops the route: a
+// refusal without its record is not allowed.
+func denyRoute(ctx context.Context, write DenialWriter, n Notification, s Subscription) error {
+	if write == nil {
+		return fmt.Errorf("%w: no denial writer to record the refusal", ErrInvalid)
+	}
+
 	object := n.Object
 	if object == "" {
 		object = NotificationsObject(n.Scope)
@@ -825,10 +831,8 @@ func denyRoute(ctx context.Context, writers []DenialWriter, n Notification, s Su
 		Reason:   ReasonScopeMismatch,
 	}.Entry()
 
-	for _, write := range writers {
-		if err := write(ctx, entry); err != nil {
-			return fmt.Errorf("write denial entry: %w", err)
-		}
+	if err := write(ctx, entry); err != nil {
+		return fmt.Errorf("write denial entry: %w", err)
 	}
 
 	return nil

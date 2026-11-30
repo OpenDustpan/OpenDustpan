@@ -399,7 +399,7 @@ type Deliveries interface {
 	// caller nothing. A refused call changes nothing.
 	Enqueue(ctx context.Context, fence namespace.Fence, ds []Delivery) error
 	// DueScopes returns the scopes that hold a delivery that Claim can
-	// take at now, ordered by name.
+	// take at now, ordered by ID.
 	DueScopes(ctx context.Context, now time.Time) ([]Scope, error)
 	// Claim takes, in one transaction, at most req.Limit pending
 	// deliveries of req.Scope whose NextAt is at or before req.Now and

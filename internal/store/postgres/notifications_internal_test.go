@@ -11,6 +11,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
+	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 )
@@ -253,9 +254,9 @@ func TestCheckStagedNotificationsAcceptsGoodRows(t *testing.T) {
 		`INSERT INTO notification_subscriptions ` + subscriptionColumns + `
 			VALUES ('sub-1', 'ns-acme', 'snk-aaaaaaaa', '[]', '[]', 0, 'active', '', 'alice', 1)`,
 		`INSERT INTO notification_deliveries ` + deliveryColumns + `
-			VALUES ('dlv-1', 'acme', 'ntf-1', 'sub-1', 'snk-aaaaaaaa', '', 'alice', 'pending', 0, 1, 0, 1, '', 0, '', 0, 1)`,
+			VALUES ('dlv-1', 'ns-acme', 'ntf-1', 'sub-1', 'snk-aaaaaaaa', '', 'alice', 'pending', 0, 1, 0, 1, '', 0, '', 0, 1)`,
 		`INSERT INTO notification_deliveries ` + deliveryColumns + `
-			VALUES ('dlv-2', 'acme', 'ntf-gone', 'sub-gone', 'snk-gone', '', 'alice', 'delivered', 1, 1, 0, 1, '', 1, '', 0, 2)`,
+			VALUES ('dlv-2', 'ns-acme', 'ntf-gone', 'sub-gone', 'snk-gone', '', 'alice', 'delivered', 1, 1, 0, 1, '', 1, '', 0, 2)`,
 	} {
 		if _, err := s.pool.Exec(t.Context(), stmt); err != nil {
 			t.Fatalf("plant the row: %v", err)
@@ -434,6 +435,66 @@ func TestNotificationFenceDenialEntry(t *testing.T) {
 	}
 
 	checkPGDenialEntry(t, s, old.Name, e)
+}
+
+// TestNotificationFenceDenialEntryOfAServerWrite is the denial-entry test of
+// a write with no audit entry of its own: an append to the outbox of the old
+// namespace with the fence of the namespace made again under the same name is
+// refused and writes one denial entry that names the server. Remove the
+// fallback to the server in notifystore.FenceDenial, or the recordFenceDenial
+// call in inScopedTx, and this test fails: "denial entries = 0, want 1".
+func TestNotificationFenceDenialEntryOfAServerWrite(t *testing.T) {
+	t.Parallel()
+
+	s, openErr := Open(t.Context(), pgtest.MigratedURL(t, testPostgresURL(t)))
+	if openErr != nil {
+		t.Fatalf("open store: %v", openErr)
+	}
+
+	t.Cleanup(s.Close)
+
+	remade := pgDenialNamespace(namespace.NewID(), "acme")
+	if err := s.CreateNamespace(t.Context(), remade); err != nil {
+		t.Fatalf("create the namespace: %v", err)
+	}
+
+	oldScope := notify.NewNamespaceScope(namespace.NewID(), remade.Name)
+	n := notify.Notification{
+		ID: "ntf-1", Type: notify.JobFailed, Scope: oldScope, Object: "o", ObjectID: "", Subject: "", Agent: "",
+		Severity: notify.SeverityWarning, Summary: "x", Links: nil, Attributes: nil, Recipients: nil,
+		DedupeKey: "k", At: time.UnixMilli(1).UTC(), Sequence: 0,
+	}
+	fence := namespace.Fence{Namespace: remade.Name, FailoverVersion: 1}
+
+	appendErr := s.Notifications().Append(t.Context(), fence, []notify.Notification{n})
+	if !errors.Is(appendErr, notify.ErrInvalid) {
+		t.Fatalf("Append = %v, want ErrInvalid", appendErr)
+	}
+
+	listing, err := s.List(t.Context(), remade.Name, audit.Page{Size: 0, Before: 0})
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+
+	denials := 0
+
+	for i := range listing.Entries {
+		entry := &listing.Entries[i]
+		if entry.Kind != audit.KindSecurity || entry.Outcome != audit.OutcomeDenied {
+			continue
+		}
+
+		denials++
+
+		if entry.Subject != history.ServerSubject || entry.Action != notify.ActionStoreWrite ||
+			entry.Reason != notify.ReasonFenceMismatch {
+			t.Fatalf("denial entry = %+v, want the server, the store write and the reason", entry)
+		}
+	}
+
+	if denials != 1 {
+		t.Fatalf("denial entries = %d, want 1", denials)
+	}
 }
 
 // pgDenialNamespace returns a namespace with every field set.

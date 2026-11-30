@@ -153,12 +153,18 @@ func (d Denial) Entry() audit.Entry {
 }
 
 // DenialWriter writes the audit entry of a refused notification operation.
-// A nil writer records nothing; the caller of a function that takes one
-// writes the entry. The caller must stop the operation when the write
-// fails: a refusal without its record is not allowed.
+// A nil writer is not allowed: a function that takes one returns ErrInvalid
+// for a refusal when the writer is nil. The caller must stop the operation
+// when the write fails: a refusal without its record is not allowed.
 type DenialWriter func(ctx context.Context, e audit.Entry) error
 
 // ReasonFenceMismatch is the reason of a store refusal: the fence names
 // another ID than the namespace of the row, so the row belongs to a namespace
 // that was deleted and made again under the same name.
 const ReasonFenceMismatch = "the fence names another ID than the scope of the row"
+
+// ActionStoreWrite is the action of the denial entry of a refused store
+// write that carries no audit entry of its own: an append to the outbox, a
+// cursor move, an enqueue, a claim or the record of an attempt. The server
+// makes these writes, so the actor of that entry is the server.
+const ActionStoreWrite = "notification:write"

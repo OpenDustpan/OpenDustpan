@@ -10,16 +10,11 @@ import (
 	"opendustpan.org/opendustpan/internal/authgate"
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
-	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 )
 
 // otherScope is a scope that the audit log of the server refuses.
 const otherScope = "acme"
-
-// otherNotifications is a notification scope that the outbox of the suite
-// refuses: the ID is not the one of the installation.
-var otherNotifications = notify.NewNamespaceScope(namespace.ID("ns-"+otherScope), namespace.Name(otherScope))
 
 // serverSubject is the subject of the records of the suite.
 const serverSubject = "server"
@@ -411,8 +406,10 @@ func testAlertAppendFails(t *testing.T, h NameLockHarness) {
 	}{
 		{name: "the alert fails its validation", mutate: func(ev *authgate.LockEvents) { ev.Alert.ID = "bad" }},
 		{
-			name:   "the outbox refuses the alert",
-			mutate: func(ev *authgate.LockEvents) { ev.Alert.Scope = otherNotifications },
+			name: "the outbox refuses the alert",
+			mutate: func(ev *authgate.LockEvents) {
+				ev.Alert.Scope = notify.NewNamespaceScope("ns-"+otherScope, otherScope)
+			},
 		},
 	}
 

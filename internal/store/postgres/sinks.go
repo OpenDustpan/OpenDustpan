@@ -287,9 +287,10 @@ func (k NotificationStore) Sinks(ctx context.Context, scope notify.Scope) ([]not
 
 	out := make([]notify.Sink, 0, len(rows))
 
-	for _, row := range rows {
+	for i := range rows {
+		row := &rows[i]
 		s, sinkErr := sinkstore.Sink(sinkstore.Row{
-			ID: row.ID, Scope: row.Namespace, ScopeName: scope.Name().String(), Kind: row.Kind, Name: row.Name,
+			ID: row.ID, Scope: row.Namespace, ScopeName: row.ScopeName, Kind: row.Kind, Name: row.Name,
 			Platform: row.Platform, Target: row.Target, CreatedBy: row.CreatedBy, Version: row.Version,
 		}, refs[row.ID])
 		// A row that fails its checks is not served. The warning names the row by

@@ -655,10 +655,6 @@ func (s *Service) checkPort(sink *notify.Sink, secrets []notify.SinkSecret) erro
 	return nil
 }
 
-// fence returns the fence of ns. It returns namespace.ErrNotHome when the
-// primary installation of the namespace is another installation, so that no
-// write and no test of a sink runs on an installation that is not the primary
-// installation of the namespace.
 // namespaceScope reads the namespace ns and returns its scope: the stable ID
 // is the key of each row, and the name is the label that a person reads.
 func (s *Service) namespaceScope(ctx context.Context, ns namespace.Name) (notify.Scope, error) {
@@ -670,6 +666,10 @@ func (s *Service) namespaceScope(ctx context.Context, ns namespace.Name) (notify
 	return notify.NewNamespaceScope(n.ID, n.Name), nil
 }
 
+// fence returns the fence of ns. It returns namespace.ErrNotHome when the
+// primary installation of the namespace is another installation, so that no
+// write and no test of a sink runs on an installation that is not the primary
+// installation of the namespace.
 func (s *Service) fence(ctx context.Context, ns namespace.Name) (namespace.Fence, error) {
 	n, err := s.namespaces.WritableHere(ctx, ns)
 	if err != nil {
