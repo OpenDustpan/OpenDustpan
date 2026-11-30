@@ -274,6 +274,7 @@ func newFixtureWithAuthorizers(
 		Authorizer:            authz.service,
 		Audit:                 store,
 		ServerAudit:           store,
+		DenialLimiter:         nil,
 		Logger:                slog.New(slog.DiscardHandler),
 		OnAuditFailure:        func() {},
 		Now:                   nil,

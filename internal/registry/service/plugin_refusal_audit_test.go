@@ -4,11 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
+	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/registry/service"
 	"opendustpan.org/opendustpan/pkg/audit"
+	blobfs "opendustpan.org/opendustpan/pkg/blob/fs"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/registry"
@@ -148,6 +152,158 @@ func TestPluginRead_AnonymousCallerWritesNoEntry(t *testing.T) {
 
 			if n := e.store.gets.Load(); n != 0 {
 				t.Fatalf("store reads = %d, want 0", n)
+			}
+		})
+	}
+}
+
+// limitedRefusal is one refusal of the plugin read path that a caller can
+// repeat in the installation scope.
+type limitedRefusal struct {
+	name   string
+	run    func(svc *service.Service) error
+	reason string
+}
+
+func limitedRefusals() []limitedRefusal {
+	resolve := func(ns namespace.Name) func(*service.Service) error {
+		return func(svc *service.Service) error {
+			_, err := svc.ResolvePluginArchive(context.Background(), callerOf(subject), dlRequest(ns))
+
+			return err
+		}
+	}
+
+	return []limitedRefusal{
+		{name: "a name that ParseName refuses", run: resolve("../Be ta"), reason: "invalid-request"},
+		{name: "an unknown namespace", run: resolve("nowhere"), reason: "not-found"},
+		{name: "a nil download record", run: func(svc *service.Service) error {
+			_, err := svc.StreamPluginArchive(context.Background(), callerOf(subject), service.PluginRef{})
+
+			return err
+		}, reason: "not-found"},
+	}
+}
+
+// limitedEnv returns a service whose denial limiter reads *clock, and the
+// audit store of its entries. A nil clock gives a service with no limiter in
+// its config, so that the service takes its default limiter.
+func limitedEnv(t *testing.T, clock *time.Time) (*service.Service, *memAudit) {
+	t.Helper()
+
+	dir, err := blobfs.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open blobs: %v", err)
+	}
+
+	t.Cleanup(func() { closeQuietly(dir) })
+
+	at := fixtureNow()
+	aud := newMemAudit()
+	ns := nsStub{acme: namespaceOf(acme, namespace.NewID(), at)}
+	cfg := configAudit(newMemStore(), dir, ns, at, auditSinks{
+		aud: aud, logger: slog.New(slog.DiscardHandler), onFail: func() {},
+	})
+
+	if clock != nil {
+		cfg.DenialLimiter = denylimit.New(denylimit.Config{
+			Window: time.Minute, MaxKeys: 0, MaxFlush: 0, MaxKeysPerPrincipal: 0,
+			Now: func() time.Time { return *clock },
+		})
+	}
+
+	svc, err := service.New(cfg)
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+
+	return svc, aud
+}
+
+// repeatRefusal sends the refusal run to svc n times. Each must give
+// registry.ErrNotFound.
+func repeatRefusal(t *testing.T, svc *service.Service, run func(*service.Service) error, n int) {
+	t.Helper()
+
+	for range n {
+		if err := run(svc); !errors.Is(err, registry.ErrNotFound) {
+			t.Fatalf("refusal = %v, want ErrNotFound", err)
+		}
+	}
+}
+
+// TestPluginRead_RepeatedRefusalWritesOneEntry repeats each refusal of the
+// plugin read path that a caller can repeat in the installation scope, three
+// times in one window. The first refusal writes the entry and the next two
+// write nothing, with the limiter of the config and with the default limiter.
+// It fails when the denial limiter is removed (three entries).
+func TestPluginRead_RepeatedRefusalWritesOneEntry(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range limitedRefusals() {
+		for _, shared := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s (limiter of the config: %t)", tc.name, shared), func(t *testing.T) {
+				t.Parallel()
+
+				clock := fixtureNow()
+
+				var limiterClock *time.Time
+				if shared {
+					limiterClock = &clock
+				}
+
+				checkOneEntryInWindow(t, tc, limiterClock)
+			})
+		}
+	}
+}
+
+// checkOneEntryInWindow sends the refusal of tc three times in one window and
+// checks that it wrote one entry. A nil clock leaves the default limiter of the
+// service; see limitedEnv.
+func checkOneEntryInWindow(t *testing.T, tc limitedRefusal, clock *time.Time) {
+	t.Helper()
+
+	svc, aud := limitedEnv(t, clock)
+	repeatRefusal(t, svc, tc.run, 3)
+
+	got := aud.serverEntries()
+	if len(got) != 1 {
+		t.Fatalf("entries after 3 refusals in one window = %d, want 1", len(got))
+	}
+
+	if got[0].Reason != tc.reason || got[0].Outcome != audit.OutcomeDenied || got[0].Subject != subject {
+		t.Fatalf("entry = %+v, want a denied entry of %s with the reason %q", got[0], subject, tc.reason)
+	}
+}
+
+// TestPluginRead_NextEntryCarriesCount repeats each refusal three times in one
+// window and once in the next window. The entry of the next window carries the
+// count of the two refusals that wrote nothing. It fails when the denial limiter
+// is removed, and when the count is not written.
+func TestPluginRead_NextEntryCarriesCount(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range limitedRefusals() {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			clock := fixtureNow()
+			svc, aud := limitedEnv(t, &clock)
+			repeatRefusal(t, svc, tc.run, 3)
+
+			clock = clock.Add(2 * time.Minute)
+
+			repeatRefusal(t, svc, tc.run, 1)
+
+			got := aud.serverEntries()
+			if len(got) != 2 {
+				t.Fatalf("entries = %d, want 2 (one for each window)", len(got))
+			}
+
+			want := tc.reason + "; 2 further refusals since the last entry"
+			if got[1].Reason != want || got[1].Outcome != audit.OutcomeDenied || got[1].Subject != subject {
+				t.Fatalf("entry of the next window = %+v, want a denied entry with the reason %q", got[1], want)
 			}
 		})
 	}

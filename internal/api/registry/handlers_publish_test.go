@@ -75,6 +75,7 @@ func newGuardFixture(t *testing.T, deny ...identity.Action) guardFixture {
 		Inspector: pgpverify.Verifier{Now: nil}, Blobs: blobs, Namespaces: store,
 		Authorizer: testAuthz{deny: denied}, Audit: store,
 		ServerAudit:           store,
+		DenialLimiter:         nil,
 		Logger:                slog.New(slog.DiscardHandler),
 		OnAuditFailure:        func() {},
 		Now:                   nil,

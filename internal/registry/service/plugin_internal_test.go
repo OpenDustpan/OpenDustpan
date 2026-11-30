@@ -104,7 +104,8 @@ func internalService(t *testing.T, blobs blob.Store, aud Auditor) *Service {
 		Store: struct{ registry.Store }{nil}, Keys: struct{ registry.KeyStore }{nil},
 		Verifier: struct{ registry.SignatureVerifier }{nil}, Inspector: struct{ registry.KeyInspector }{nil},
 		Blobs: blobs, Namespaces: struct{ Namespaces }{nil}, Authorizer: allowAll{}, Audit: aud,
-		ServerAudit: internalServer{}, Logger: slog.New(slog.DiscardHandler), OnAuditFailure: func() {}, Now: nil,
+		ServerAudit: internalServer{}, DenialLimiter: nil,
+		Logger: slog.New(slog.DiscardHandler), OnAuditFailure: func() {}, Now: nil,
 		MaxArchiveBytes: 0, MaxReleaseBytes: 0, MaxModuleArchiveBytes: 0,
 	})
 	if err != nil {

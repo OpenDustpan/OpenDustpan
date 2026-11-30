@@ -140,13 +140,13 @@ with the command of step 3.
 
 ## What the registry refuses at download
 
-- A stored archive that fails its SHA-256 check: 403 with the text "stored
-  archive fails its checksum". The text names the plugin and the version. The
-  server sends no archive byte and writes an audit entry. The text ends
-  "publish a new version of the plugin with PUT
-  /api/dustpan/v1/namespaces/acme/registry/plugins/{name}/versions/{version}":
-  publish a new version of the plugin with PUT
-  `/api/dustpan/v1/namespaces/acme/registry/plugins/{name}/versions/{version}`,
+- A stored archive that fails its SHA-256 check: 403. The server sends no
+  archive byte and writes an audit entry. The text is "stored archive fails its
+  checksum: plugin {name} version {version} for {os}-{arch}: publish a new
+  version of the plugin with PUT
+  `/api/dustpan/v1/namespaces/acme/registry/plugins/{name}/versions/<new version>`",
+  with the plugin, the version, the OS and the architecture of the request in
+  place of `{name}`, `{version}`, `{os}` and `{arch}`. Publish the new version
   as in step 2. A repeat publish of the same version does not replace the
   stored archive.
 - An unknown plugin, version, OS or architecture: 404 that names them.

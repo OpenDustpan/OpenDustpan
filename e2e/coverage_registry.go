@@ -78,6 +78,7 @@ func coverageRegistryRoutes(tb testing.TB) []RouteRef {
 		Authorizer:            coverageAuthorizer{},
 		Audit:                 coverageAuditStore{},
 		ServerAudit:           coverageAuditStore{},
+		DenialLimiter:         nil,
 		Logger:                slog.New(slog.DiscardHandler),
 		OnAuditFailure:        func() {},
 		Now:                   nil,

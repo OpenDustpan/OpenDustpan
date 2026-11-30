@@ -27,6 +27,7 @@ import (
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -79,8 +80,8 @@ type Namespaces interface {
 	GetNamespace(ctx context.Context, name namespace.Name) (namespace.Namespace, error)
 }
 
-// Config holds the dependencies of a Service. Every field except Now and
-// Limits is required.
+// Config holds the dependencies of a Service. Every field except Now,
+// DenialLimiter and the limits is required.
 type Config struct {
 	Store      registry.Store
 	Keys       registry.KeyStore
@@ -97,6 +98,10 @@ type Config struct {
 	// ServerAudit is required: it records the refusals that name no namespace
 	// record, in the installation scope.
 	ServerAudit audit.ServerStore
+	// DenialLimiter bounds the installation-scope entries of the refusals that
+	// a caller can repeat. The server passes the limiter that its HTTP adapters
+	// share. Nil means a limiter with the default bounds of package denylimit.
+	DenialLimiter *denylimit.Limiter
 	// Logger is required: it logs a refused publish whose audit entry could not be written.
 	Logger *slog.Logger
 	// OnAuditFailure is required: it runs once for each refused publish whose audit entry
@@ -138,7 +143,10 @@ type Service struct {
 	authorizer Authorizer
 	auditor    Auditor
 	// server writes the entries of the installation scope.
-	server     audit.ServerStore
+	server audit.ServerStore
+	// limiter bounds the entries of the refusals that a caller can repeat in
+	// the installation scope.
+	limiter    *denylimit.Limiter
 	logger     *slog.Logger
 	onAudit    func()
 	now        func() time.Time
@@ -195,6 +203,7 @@ func New(cfg Config) (*Service, error) {
 		authorizer: cfg.Authorizer,
 		auditor:    cfg.Audit,
 		server:     cfg.ServerAudit,
+		limiter:    cfg.DenialLimiter,
 		logger:     cfg.Logger,
 		onAudit:    cfg.OnAuditFailure,
 		now:        cfg.Now,
@@ -208,6 +217,12 @@ func New(cfg Config) (*Service, error) {
 
 	if s.now == nil {
 		s.now = time.Now
+	}
+
+	if s.limiter == nil {
+		s.limiter = denylimit.New(denylimit.Config{
+			Window: 0, MaxKeys: 0, MaxFlush: 0, MaxKeysPerPrincipal: 0, Now: s.now,
+		})
 	}
 
 	if s.maxFile <= 0 {

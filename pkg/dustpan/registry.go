@@ -88,6 +88,7 @@ func newRegistryService(cfg *settings, onFailure func()) (*service.Service, erro
 		Authorizer:            cfg.authorizer,
 		Audit:                 entries,
 		ServerAudit:           serverEntries,
+		DenialLimiter:         cfg.denialLimiter,
 		Logger:                cfg.logger,
 		OnAuditFailure:        onFailure,
 		Now:                   cfg.now,

@@ -136,8 +136,9 @@ func (s *Service) ResolvePluginArchive(ctx context.Context, c *Caller, req Plugi
 
 	// A name that is not a namespace names no audit scope, so the refusal is
 	// recorded in the installation scope. The entry holds no text of the name.
+	// A caller can repeat this refusal, so it goes through the denial limiter.
 	if _, err := namespace.ParseName(req.Namespace.String()); err != nil {
-		s.denyServer(ctx, c, identity.ActionRegistryRead, audit.OutcomeDenied, reasonInvalidRequest)
+		s.denyServerLimited(ctx, c, identity.ActionRegistryRead, reasonInvalidRequest)
 
 		return none, fmt.Errorf("%w: %w", registry.ErrNotFound, errPluginRequest)
 	}
@@ -145,9 +146,10 @@ func (s *Service) ResolvePluginArchive(ctx context.Context, c *Caller, req Plugi
 	rec, err := s.namespaces.GetNamespace(ctx, req.Namespace)
 	if err != nil {
 		// A namespace that does not exist has no audit scope of its own, so the
-		// refusal is recorded in the installation scope.
+		// refusal is recorded in the installation scope, through the denial
+		// limiter, because a caller can repeat it.
 		if errors.Is(err, namespace.ErrNotFound) {
-			s.denyServer(ctx, c, identity.ActionRegistryRead, audit.OutcomeDenied, reasonNotFound)
+			s.denyServerLimited(ctx, c, identity.ActionRegistryRead, reasonNotFound)
 
 			return none, registry.ErrNotFound
 		}
@@ -263,10 +265,10 @@ func (s *Service) StreamPluginArchive(ctx context.Context, c *Caller, ref Plugin
 	// download. This check stays so that a zero reference opens no blob. It does
 	// not rely on the route, which passes only the reference that Resolve gave.
 	// The reference names no namespace record, so the entry is in the
-	// installation scope.
+	// installation scope, through the denial limiter.
 	dl := ref.dl
 	if dl == nil {
-		s.denyServer(ctx, c, identity.ActionRegistryRead, audit.OutcomeDenied, reasonNotFound)
+		s.denyServerLimited(ctx, c, identity.ActionRegistryRead, reasonNotFound)
 
 		return nil, registry.ErrNotFound
 	}

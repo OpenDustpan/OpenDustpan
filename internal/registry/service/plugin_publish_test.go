@@ -75,6 +75,36 @@ func pubTarGz(t *testing.T, entries ...pubTarEntry) []byte {
 	return buf.Bytes()
 }
 
+// pubTarPadded returns the gzip stream of a valid tar archive with one regular
+// file, followed by pad zero bytes after the end of the archive. The tar walk
+// stops at the end of the archive, so only the bound of the whole stream reads
+// the padding.
+func pubTarPadded(t *testing.T, pad int) []byte {
+	t.Helper()
+
+	var buf bytes.Buffer
+
+	tw := tar.NewWriter(&buf)
+	body := []byte("x")
+
+	hdr := tar.Header{Name: "pulumi-resource-" + pubName, Mode: 0o755, Typeflag: tar.TypeReg, Size: int64(len(body))}
+	if err := tw.WriteHeader(&hdr); err != nil {
+		t.Fatalf("write the tar header: %v", err)
+	}
+
+	if _, err := tw.Write(body); err != nil {
+		t.Fatalf("write the tar entry: %v", err)
+	}
+
+	if err := tw.Close(); err != nil {
+		t.Fatalf("close the tar writer: %v", err)
+	}
+
+	buf.Write(make([]byte, pad))
+
+	return pubGzip(t, buf.Bytes())
+}
+
 // pubPlugin returns a valid plugin archive that holds the body.
 func pubPlugin(t *testing.T, body string) []byte {
 	t.Helper()
@@ -474,6 +504,18 @@ func pubArchiveRefusalCases() []pubRefusalCase {
 				return pubSetWithArchive(t, sg, pubTarGz(t, pubTarEntry{
 					name: "pulumi-resource-" + pubName, body: strings.Repeat("\x00", 8<<20), typ: tar.TypeReg, link: "",
 				}))
+			},
+		},
+		{
+			// The tar walk ends cleanly before the padding, so only the stream
+			// bound in streamWithinBound refuses this archive. The row "gzip bomb"
+			// is refused by the walk on the cut stream too.
+			name: "tar stream padded past the ratio bound", guard: "unpacked stream bound",
+			err: registry.ErrBadArchive, reason: "archive",
+			build: func(t *testing.T, sg pgpfixture.Signer) *pubSet {
+				t.Helper()
+
+				return pubSetWithArchive(t, sg, pubTarPadded(t, 8<<20))
 			},
 		},
 		{

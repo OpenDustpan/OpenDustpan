@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 
+	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/registry/modulecheck"
 	"opendustpan.org/opendustpan/internal/registry/releasecheck"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -165,8 +166,12 @@ type serverDenial struct {
 
 // denyServerWith is denyServer with the changes of the entry.
 func (s *Service) denyServerWith(ctx context.Context, c *Caller, d serverDenial) {
-	reason := d.reason
+	s.appendServer(ctx, s.serverEntry(c, d))
+}
 
+// serverEntry returns the entry of the installation scope for the refusal d of
+// c. The subject is the fixed anonymousSubject when c names nobody.
+func (s *Service) serverEntry(c *Caller, d serverDenial) audit.Entry {
 	var e audit.Entry
 
 	if c != nil {
@@ -189,19 +194,142 @@ func (s *Service) denyServerWith(ctx context.Context, c *Caller, d serverDenial)
 	e.Object = audit.ServerScope.String()
 	e.Kind = audit.KindToolOperation
 	e.Outcome = d.outcome
-	e.Reason = reason
+	e.Reason = d.reason
 	e.Version = ""
 	e.Changes = d.changes
 
+	return e
+}
+
+// appendServer writes e in the installation scope, and reports whether the
+// append succeeded. A failed append is logged with a fixed text and counted.
+func (s *Service) appendServer(ctx context.Context, e audit.Entry) bool {
 	if _, err := s.server.AppendServer(context.WithoutCancel(ctx), e); err == nil {
-		return
+		return true
 	}
 
 	// The cause is a fixed text: the error of the audit store can hold a host,
 	// a user or a statement, and the log must not carry it.
 	s.logger.ErrorContext(ctx, "audit append failed for a refusal in the installation scope",
-		slog.String("reason", reason), slog.String("cause", "audit store append failed"))
+		slog.String("reason", e.Reason), slog.String("cause", "audit store append failed"))
 	s.onAudit()
+
+	return false
+}
+
+// limiterKind starts the Kind of each denial limiter key of this service, so
+// that its keys and the keys of the HTTP adapters stay separate. The reason
+// follows it, and the set of reasons is fixed in code, so the keys stay bounded.
+const limiterKind = "registry-service:"
+
+// limiterSubject is the subject of the entry that stands for the refusals of
+// principals that the denial limiter had no room to track.
+const limiterSubject = "denial-limiter"
+
+// denyServerLimited writes the denied entry of a refusal that a caller can
+// repeat in the installation scope (a request that is not valid, a namespace
+// that does not exist), through the shared denial limiter. The first refusal of
+// a key in a window writes the entry. The later refusals of the window write
+// nothing, and the next entry of the key carries their count. The counts of
+// keys whose window ended go out as entries of their own.
+func (s *Service) denyServerLimited(ctx context.Context, c *Caller, action identity.Action, reason string) {
+	e := s.serverEntry(c, serverDenial{action: action, outcome: audit.OutcomeDenied, reason: reason, changes: nil})
+	key := denylimit.Key{
+		Principal: e.Subject,
+		Action:    string(action),
+		Kind:      limiterKind + reason,
+		Scope:     audit.ServerScope.String(),
+	}
+
+	decision := s.limiter.Allow(key)
+
+	// The counts of earlier windows go out after the entry of this refusal.
+	defer s.flushDenials(ctx, decision.Flush)
+
+	if !decision.Write {
+		return
+	}
+
+	if decision.Overflow {
+		s.appendServer(ctx, s.overflowEntry(decision.Suppressed))
+
+		return
+	}
+
+	if decision.Suppressed > 0 {
+		e.Reason = fmt.Sprintf("%s; %d further refusals since the last entry", reason, decision.Suppressed)
+	}
+
+	if !s.appendServer(ctx, e) {
+		// The count stays in the limiter, so the next refusal of the key writes it.
+		s.limiter.Release(key, decision)
+	}
+}
+
+// flushDenials writes one entry for each count of pending. The limiter is
+// shared, so a count can belong to a key of another adapter: its entry goes in
+// the namespace of the key when that namespace exists, and in the installation
+// scope otherwise.
+func (s *Service) flushDenials(ctx context.Context, pending []denylimit.Pending) {
+	for _, p := range pending {
+		if p.Overflow {
+			s.appendServer(ctx, s.overflowEntry(p.Suppressed))
+
+			continue
+		}
+
+		e := s.serverEntry(nil, serverDenial{
+			action:  identity.Action(p.Key.Action),
+			outcome: audit.OutcomeDenied,
+			reason:  fmt.Sprintf("%d further refusals in the last window were not recorded one by one", p.Suppressed),
+			changes: nil,
+		})
+		e.Subject = p.Key.Principal
+		e.Object = p.Key.Kind
+
+		s.appendFlush(ctx, p.Key.Scope, e)
+	}
+}
+
+// appendFlush writes the flush entry e in the namespace scope when it names a
+// namespace that exists, and in the installation scope otherwise.
+func (s *Service) appendFlush(ctx context.Context, scope string, e audit.Entry) {
+	name, err := namespace.ParseName(scope)
+	if err != nil || name == audit.ServerScope {
+		s.appendServer(ctx, e)
+
+		return
+	}
+
+	rec, err := s.namespaces.GetNamespace(ctx, name)
+	if err != nil {
+		s.appendServer(ctx, e)
+
+		return
+	}
+
+	e.Namespace = rec.Name
+
+	if _, err := s.auditor.Append(context.WithoutCancel(ctx), rec.Fence(), e); err != nil {
+		s.logger.ErrorContext(ctx, "audit append failed for a count of refusals",
+			slog.String("namespace", rec.Name.String()), slog.String("cause", "audit store append failed"))
+		s.onAudit()
+	}
+}
+
+// overflowEntry returns the entry that stands for the refusals of principals
+// that the denial limiter had no room to track.
+func (s *Service) overflowEntry(suppressed int) audit.Entry {
+	e := s.serverEntry(nil, serverDenial{
+		action:  identity.Action("denials:suppressed"),
+		outcome: audit.OutcomeDenied,
+		reason:  fmt.Sprintf("%d refusals were not recorded one by one: too many principals in one window", suppressed),
+		changes: nil,
+	})
+	e.Subject = limiterSubject
+	e.Object = "denials of untracked principals"
+
+	return e
 }
 
 // deny writes the denied audit entry of a refused publish. It is the only

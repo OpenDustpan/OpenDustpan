@@ -441,6 +441,7 @@ func configAudit(store *memStore, blobs blob.Store, ns nsStub, at time.Time, sin
 		Authorizer:            testAuthz{deny: nil},
 		Audit:                 sinks.aud,
 		ServerAudit:           sinks.aud,
+		DenialLimiter:         nil,
 		Logger:                sinks.logger,
 		OnAuditFailure:        sinks.onFail,
 		Now:                   func() time.Time { return at },
