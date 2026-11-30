@@ -1,13 +1,102 @@
 package service
 
 import (
+	"bytes"
+	"context"
 	"errors"
+	"io"
+	"log/slog"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/blob"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/registry"
 )
+
+// errAuditDown is the failure of the audit store of these tests.
+var errAuditDown = errors.New("audit store is down")
+
+// internalBlobs is a blob store that answers every Get with data and counts
+// the calls.
+type internalBlobs struct {
+	blob.Store
+
+	data []byte
+	gets *atomic.Int32
+}
+
+func (b internalBlobs) Get(context.Context, blob.Key) (io.ReadCloser, error) {
+	b.gets.Add(1)
+
+	return io.NopCloser(bytes.NewReader(b.data)), nil
+}
+
+// internalAudit is an audit store that fails each append when fail is set.
+type internalAudit struct{ fail bool }
+
+func (a internalAudit) Append(_ context.Context, _ namespace.Fence, e audit.Entry) (audit.Entry, error) {
+	if a.fail {
+		return audit.Entry{}, errAuditDown
+	}
+
+	return e, nil
+}
+
+// allowAll is an authorizer that allows each action.
+type allowAll struct{}
+
+func (allowAll) Authorize(context.Context, identity.Principal, identity.Action, identity.Object) error {
+	return nil
+}
+
+// internalNamespace returns the namespace record of name.
+func internalNamespace(name namespace.Name) namespace.Namespace {
+	return namespace.Namespace{
+		CreatedAt: time.Date(2026, 10, 21, 9, 0, 0, 0, time.UTC), ID: namespace.NewID(), Name: name,
+		PrimaryInstallation: "eu-west", FailoverVersion: 1,
+		Overrides: namespace.Overrides{Forced: false, Unlocked: false},
+	}
+}
+
+// internalServer is an installation-scope audit store that keeps nothing.
+type internalServer struct{}
+
+func (internalServer) AppendServer(_ context.Context, e audit.Entry) (audit.Entry, error) {
+	return e, nil
+}
+
+// internalService returns a service over blobs and aud. The other ports are
+// never called by the tests of this file.
+func internalService(t *testing.T, blobs blob.Store, aud Auditor) *Service {
+	t.Helper()
+
+	s, err := New(Config{
+		Store: struct{ registry.Store }{nil}, Keys: struct{ registry.KeyStore }{nil},
+		Verifier: struct{ registry.SignatureVerifier }{nil}, Inspector: struct{ registry.KeyInspector }{nil},
+		Blobs: blobs, Namespaces: struct{ Namespaces }{nil}, Authorizer: allowAll{}, Audit: aud,
+		ServerAudit: internalServer{}, DenialLimiter: nil,
+		Logger: slog.New(slog.DiscardHandler), OnAuditFailure: func() {}, Now: nil,
+		MaxArchiveBytes: 0, MaxReleaseBytes: 0, MaxModuleArchiveBytes: 0,
+	})
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+
+	return s
+}
+
+// internalCaller returns a caller with a subject.
+func internalCaller() *Caller {
+	var c Caller
+
+	c.Principal.Subject = "user:ada"
+
+	return &c
+}
 
 // verifyPluginInput returns a service and a plugin publish of files with the
 // given roles. Each staged file holds data. The request check does not run,

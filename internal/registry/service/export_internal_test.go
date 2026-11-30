@@ -32,6 +32,18 @@ func MisroutedPluginRef(
 	return PluginRef{req: req, dl: dl}, nil
 }
 
+// NewPluginRef returns a reference whose download is the archive of rel in rec
+// for req, built by newPluginDownload, so that the external tests reach the
+// checks of that constructor and send a reference with a stored archive of
+// their choice to StreamPluginArchive.
+func NewPluginRef(rec namespace.Namespace, rel registry.Release, req PluginRequest) (PluginRef, error) {
+	return MisroutedPluginRef(rec, rel, req, req)
+}
+
+// ErrDownloadAudit is the error of a download whose success entry cannot be
+// written.
+var ErrDownloadAudit = errDownloadAudit
+
 // ReasonOfPluginRefusal returns the reason class of a refused plugin publish.
 func ReasonOfPluginRefusal(err error) string {
 	return pluginRefusalReason(err)

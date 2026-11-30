@@ -177,6 +177,7 @@ func limitedRefusals() []limitedRefusal {
 	return []limitedRefusal{
 		{name: "a name that ParseName refuses", run: resolve("../Be ta"), reason: "invalid-request"},
 		{name: "an unknown namespace", run: resolve("nowhere"), reason: "not-found"},
+		{name: "a caller without the read action", run: resolve(acme), reason: "read-denied"},
 		{name: "a nil download record", run: func(svc *service.Service) error {
 			_, err := svc.StreamPluginArchive(context.Background(), callerOf(subject), service.PluginRef{})
 
@@ -204,6 +205,9 @@ func limitedEnv(t *testing.T, clock *time.Time) (*service.Service, *memAudit) {
 	cfg := configAudit(newMemStore(), dir, ns, at, auditSinks{
 		aud: aud, logger: slog.New(slog.DiscardHandler), onFail: func() {},
 	})
+	// The caller has no read action in acme, so a read of acme is a denial that
+	// the caller can repeat. The other refusals stop before the authorizer.
+	cfg.Authorizer = testAuthz{deny: map[string]bool{subject: true}}
 
 	if clock != nil {
 		cfg.DenialLimiter = denylimit.New(denylimit.Config{

@@ -73,6 +73,11 @@ func newRegistryService(cfg *settings, onFailure func()) (*service.Service, erro
 		return nil, fmt.Errorf("namespace store keeps no audit entries: %w", ErrMissingOption)
 	}
 
+	// Defense in depth: service.New refuses a config with no installation audit
+	// store, and NewServer checks the store at the start. This check stays so
+	// that the registry is never built over a store that cannot keep the entries
+	// of the installation scope, with an error that names the option. It does
+	// not rely on service.New or on the start check.
 	serverEntries, ok := cfg.namespaceStore.(audit.ServerStore)
 	if !ok {
 		return nil, fmt.Errorf("namespace store keeps no installation audit entries: %w", ErrMissingOption)

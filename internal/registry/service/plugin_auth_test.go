@@ -140,16 +140,43 @@ func testPluginResolveDenied(t *testing.T) {
 		t.Fatalf("blob reads = %d, want 0", n)
 	}
 
-	en := dlOnlyEntry(t, e)
+	en := readDeniedServerEntry(t, e, subject)
 	dlCheckDenied(t, en, "read-denied", rel.Archives[0].SHA256)
-
-	// The entry names the plugin, the version, the OS and the arch of the
-	// request, which are valid, and no digest of the release.
-	checkRecordableFields(t, en, dlRequest(acme))
 
 	if strings.Contains(fmt.Sprintf("%+v", en), rel.Archives[0].SHA256) {
 		t.Fatalf("the entry of a denied read names the stored digest: %+v", en)
 	}
+}
+
+// readDeniedServerEntry checks that a denied read wrote no entry in the audit
+// log of the namespace and one entry in the installation scope, and returns
+// that entry. The entry names the subject, the read action, the namespace as
+// text, and the plugin and the platform of dlRequest.
+func readDeniedServerEntry(t *testing.T, e *dlEnv, subj string) audit.Entry {
+	t.Helper()
+
+	if got := dlEntries(e); len(got) != 0 {
+		t.Fatalf("entries in the namespace = %d (%+v), want 0", len(got), got)
+	}
+
+	got := e.aud.serverEntries()
+	if len(got) != 1 {
+		t.Fatalf("entries in the installation scope = %d (%+v), want 1", len(got), got)
+	}
+
+	en := got[0]
+	if en.Namespace != audit.ServerScope || en.Outcome != audit.OutcomeDenied || en.Reason != "read-denied" ||
+		en.Subject != subj || en.Action != string(identity.ActionRegistryRead) {
+		t.Fatalf("entry = %+v, want a denied read of %s in the installation scope", en, subj)
+	}
+
+	req := dlRequest(acme)
+	if dlChange(en, "registry.namespace") != acme.String() || dlChange(en, "registry.plugin") != req.Name ||
+		dlChange(en, "registry.platform") != req.OS+"_"+req.Arch || len(en.Changes) != 3 {
+		t.Fatalf("entry changes = %+v, want the namespace, the plugin and the platform only", en.Changes)
+	}
+
+	return en
 }
 
 func testPluginStreamDenied(t *testing.T) {
@@ -175,11 +202,7 @@ func testPluginStreamDenied(t *testing.T) {
 		t.Fatalf("blob reads = %d, want 0", n)
 	}
 
-	en := dlOnlyEntry(t, e)
-	if en.Outcome != audit.OutcomeDenied || en.Reason != "read-denied" || en.Subject != intruder ||
-		en.Action != string(identity.ActionRegistryRead) {
-		t.Fatalf("entry = %+v", en)
-	}
+	readDeniedServerEntry(t, e, intruder)
 }
 
 func testPluginAuthorizerFails(t *testing.T) {

@@ -209,7 +209,9 @@ func (s *Service) ResolvePluginArchive(ctx context.Context, c *Caller, req Plugi
 // answer does not tell whether the plugin exists. Every other error of the
 // authorizer refuses too, with registry.ErrAuthorizeFailed: the text of the
 // cause goes to the log only. Each refusal writes its audit entry, with the
-// fields of req that are in their allowlists.
+// fields of req that are in their allowlists. A denial writes its entry in the
+// installation scope through the shared denial limiter, and none in the
+// namespace.
 func (s *Service) authorizePluginRead(
 	ctx context.Context, c *Caller, rec namespace.Namespace, req *PluginRequest,
 ) error {
@@ -223,7 +225,14 @@ func (s *Service) authorizePluginRead(
 	}
 
 	if errors.Is(err, identity.ErrDenied) {
-		s.recordPlugin(ctx, c, pluginEvent{rec: rec, req: req, arch: nil}, audit.OutcomeDenied, reasonReadDenied)
+		// A caller without the read action must not write into the audit log of
+		// the namespace, and the caller can repeat the request. So the entry is in
+		// the installation scope, through the shared denial limiter. The answer is
+		// the answer of an unknown plugin.
+		s.denyServerLimitedWith(ctx, c, serverDenial{
+			action: identity.ActionRegistryRead, outcome: audit.OutcomeDenied, reason: reasonReadDenied,
+			changes: readDenialChanges(rec, req),
+		})
 
 		return registry.ErrNotFound
 	}
@@ -234,6 +243,41 @@ func (s *Service) authorizePluginRead(
 	s.recordPlugin(ctx, c, pluginEvent{rec: rec, req: req, arch: nil}, audit.OutcomeFailure, reasonAuthorizeError)
 
 	return registry.ErrAuthorizeFailed
+}
+
+// readDenialChanges returns the changes of the installation-scope entry of a
+// denied read: the namespace name as text, and the plugin and the platform of
+// req when they are in their allowlists (see recordable).
+func readDenialChanges(rec namespace.Namespace, req *PluginRequest) []audit.Change {
+	if req == nil {
+		return []audit.Change{namespaceChange(rec.Name)}
+	}
+
+	return append([]audit.Change{namespaceChange(rec.Name)}, requestChanges(recordable(rec, *req))...)
+}
+
+// namespaceChange returns the change that names the namespace name as text.
+func namespaceChange(name namespace.Name) audit.Change {
+	return audit.Change{Key: "registry.namespace", Old: nil, New: name.String(), Layer: "", TakesEffect: ""}
+}
+
+// requestChanges returns the changes that name the plugin and the platform of
+// r. A field that is empty gives no change. The caller passes the result of
+// recordable, so each field is in its allowlist.
+func requestChanges(r PluginRequest) []audit.Change {
+	var changes []audit.Change
+
+	if r.Name != "" {
+		changes = append(changes,
+			audit.Change{Key: "registry.plugin", Old: nil, New: r.Name, Layer: "", TakesEffect: ""})
+	}
+
+	if r.OS != "" && r.Arch != "" {
+		changes = append(changes,
+			audit.Change{Key: "registry.platform", Old: nil, New: r.platform(), Layer: "", TakesEffect: ""})
+	}
+
+	return changes
 }
 
 // validPluginRequest reports whether the fields of req are in their
@@ -564,16 +608,7 @@ func (s *Service) recordPlugin(
 		// the route or on validPluginRequest.
 		r := recordable(rec, *req)
 		e.Version = r.Version
-
-		if r.Name != "" {
-			e.Changes = append(e.Changes,
-				audit.Change{Key: "registry.plugin", Old: nil, New: r.Name, Layer: "", TakesEffect: ""})
-		}
-
-		if r.OS != "" && r.Arch != "" {
-			e.Changes = append(e.Changes,
-				audit.Change{Key: "registry.platform", Old: nil, New: r.platform(), Layer: "", TakesEffect: ""})
-		}
+		e.Changes = append(e.Changes, requestChanges(r)...)
 	}
 
 	if arch != nil {

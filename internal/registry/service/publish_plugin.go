@@ -164,9 +164,7 @@ func (s *Service) publishNamespace(ctx context.Context, c *Caller, name namespac
 		// The name parsed, so the entry can hold it as text.
 		s.denyServerLimitedWith(ctx, c, serverDenial{
 			action: identity.ActionRegistryPublish, outcome: audit.OutcomeDenied, reason: reasonNotFound,
-			changes: []audit.Change{
-				{Key: "registry.namespace", Old: nil, New: ns.String(), Layer: "", TakesEffect: ""},
-			},
+			changes: []audit.Change{namespaceChange(ns)},
 		})
 
 		return none, errPublishRefused
@@ -203,9 +201,7 @@ func (s *Service) authorizePluginPublish(
 		return nil
 	}
 
-	changes := []audit.Change{
-		{Key: "registry.namespace", Old: nil, New: rec.Name.String(), Layer: "", TakesEffect: ""},
-	}
+	changes := []audit.Change{namespaceChange(rec.Name)}
 
 	addr := registry.Address{Namespace: rec.Name, Kind: registry.KindPlugin, Name: plugin, System: ""}
 	if addr.Validate() == nil {
