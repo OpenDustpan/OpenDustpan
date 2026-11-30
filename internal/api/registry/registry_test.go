@@ -1024,6 +1024,8 @@ func routeTarget(rt apiregistry.Route) string {
 		"aws",
 		"{version}",
 		"1.0.0",
+		"{file}",
+		"pulumi-resource-payments-v1.0.0-linux-amd64.tar.gz",
 		"{fingerprint}",
 		strings.Repeat("A", 40),
 	).Replace(rt.Path)
@@ -1083,8 +1085,16 @@ func TestRoutesEnforceDeclaredActions(t *testing.T) {
 
 			f := newFixture(t, rt.Actions...)
 
+			// A caller that the authorizer refuses for the read of a plugin archive
+			// gets the answer of an unknown plugin, so the answer does not tell whether
+			// the plugin exists.
+			want := http.StatusForbidden
+			if rt.NotFoundOnDeniedRead {
+				want = http.StatusNotFound
+			}
+
 			got := f.call(t, "admin", rt.Method, routeTarget(rt), []byte("{}"))
-			wantCode(t, fmt.Sprintf("with %v denied", rt.Actions), got, http.StatusForbidden)
+			wantCode(t, fmt.Sprintf("with %v denied", rt.Actions), got, want)
 		})
 	}
 }

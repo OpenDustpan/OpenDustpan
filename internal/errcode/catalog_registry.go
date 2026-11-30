@@ -5,6 +5,8 @@ package errcode
 const (
 	// RegistryBadArchive means that the provider archive fails the unpack check.
 	RegistryBadArchive = "registry.bad-archive"
+	// RegistryArchiveCorrupt means that a stored plugin archive fails its checksum.
+	RegistryArchiveCorrupt = "registry.archive-corrupt"
 	// RegistryArchiveSetRefused means that the release check refused the set of archives of the release.
 	RegistryArchiveSetRefused = "registry.archive-set-refused"
 	// RegistryInvalid means that the registry request is not valid.
@@ -37,6 +39,7 @@ const (
 func registrySpecs() []Spec {
 	return []Spec{
 		{Code: RegistryBadArchive, Meaning: "the provider archive fails the unpack check", Args: nil},
+		{Code: RegistryArchiveCorrupt, Meaning: "a stored plugin archive fails its checksum", Args: nil},
 		{
 			Code:    RegistryArchiveSetRefused,
 			Meaning: "the release check refused the set of archives of the release",

@@ -9,9 +9,10 @@
 // port. The package knows no wire format of a tool. The adapter of each tool
 // builds its own JSON from a release.
 //
-// The ports and the blob keys are shared by every tool. The Release shape is
-// not: it fits the providers and the modules of OpenTofu. A mirror of Pulumi
-// plugins needs its own release shape later.
+// The ports and the blob keys are shared by every tool. The kinds are not: a
+// provider and a module are for OpenTofu, and a plugin is for the Pulumi CLI.
+// Each kind has its own address and release rules, so a release of one kind is
+// never read as a release of another.
 package registry
 
 import (
@@ -81,6 +82,9 @@ type Kind string
 const (
 	KindProvider Kind = "provider"
 	KindModule   Kind = "module"
+	// KindPlugin is a Pulumi resource plugin: one .tar.gz archive for each
+	// platform, a checksums file and its detached signature.
+	KindPlugin Kind = "plugin"
 )
 
 var (
@@ -142,6 +146,10 @@ func (a Address) Validate() error {
 		if a.System != "" {
 			return fmt.Errorf("%w: a provider has no system", ErrInvalid)
 		}
+	case KindPlugin:
+		if a.System != "" {
+			return fmt.Errorf("%w: a plugin has no system", ErrInvalid)
+		}
 	case KindModule:
 		if !systemRE.MatchString(a.System) {
 			return fmt.Errorf("%w: system: use 1 to 64 lowercase letters and digits", ErrInvalid)
@@ -158,10 +166,15 @@ func (a Address) Validate() error {
 }
 
 // Label returns the label of an address for a record or a message:
-// "module/<name>/<system>". For a provider it returns "provider/<name>".
+// "module/<name>/<system>". For a provider it returns "provider/<name>", and
+// for a plugin "plugin/<name>".
 func (a Address) Label() string {
 	if a.Kind == KindModule {
 		return "module/" + a.Name + "/" + a.System
+	}
+
+	if a.Kind == KindPlugin {
+		return "plugin/" + a.Name
 	}
 
 	return "provider/" + a.Name
@@ -389,10 +402,18 @@ func (r Release) Validate() error {
 
 	var err error
 
-	if r.Address.Kind == KindModule {
+	switch r.Address.Kind {
+	case KindModule:
 		err = r.validateModule()
-	} else {
+	case KindPlugin:
+		err = r.validatePlugin()
+	case KindProvider:
 		err = r.validateProvider()
+	default:
+		// Defense in depth: Address.Validate refuses another kind above. This
+		// branch stays so that a new kind never passes as a provider. It does not
+		// rely on the address check.
+		err = fmt.Errorf("%w: kind", ErrInvalid)
 	}
 
 	if err != nil {
@@ -504,6 +525,97 @@ func (r Release) validateProvider() error {
 
 		seenName[a.FileName] = true
 		seenPlatform[a.Platform] = true
+	}
+
+	return nil
+}
+
+// PluginSumsName returns the name of the checksums file of a plugin release:
+// "pulumi-resource-<name>-v<version>_SHA256SUMS".
+func PluginSumsName(name, version string) string {
+	return "pulumi-resource-" + name + "-v" + version + "_SHA256SUMS"
+}
+
+// PluginSignatureName returns the name of the signature file of a plugin
+// release: the name of the checksums file and ".sig".
+func PluginSignatureName(name, version string) string {
+	return PluginSumsName(name, version) + ".sig"
+}
+
+// PluginArchiveName returns the name of the archive of a plugin release for
+// platform ("<os>_<arch>"):
+// "pulumi-resource-<name>-v<version>-<os>-<arch>.tar.gz". The Pulumi CLI asks
+// for this name.
+func PluginArchiveName(name, version, platform string) string {
+	return "pulumi-resource-" + name + "-v" + version + "-" + strings.Replace(platform, "_", "-", 1) + ".tar.gz"
+}
+
+// validatePlugin checks the fields of a plugin release. A plugin has the
+// checksums file, the signature file, the fingerprint of the signing key and
+// one archive for each platform, all required as on a provider. It has no
+// protocol versions, and its archives have no H1 digest.
+func (r Release) validatePlugin() error {
+	name, version := r.Address.Name, r.Version
+
+	// A plugin has the file names that the release tools of the Pulumi CLI write.
+	// A name of a provider, of another plugin or of another version never passes.
+	if r.SumsFile != PluginSumsName(name, version) || !sha256RE.MatchString(r.SumsSHA256) {
+		return fmt.Errorf("%w: checksums file: use the name %s", ErrInvalid, PluginSumsName(name, version))
+	}
+
+	if r.SignatureFile != PluginSignatureName(name, version) || !sha256RE.MatchString(r.SignatureSHA256) ||
+		!fingerprintRE.MatchString(r.KeyFingerprint) {
+		return fmt.Errorf(
+			"%w: a plugin needs the signature file %s, its hash and a key fingerprint",
+			ErrInvalid, PluginSignatureName(name, version),
+		)
+	}
+
+	if len(r.Protocols) != 0 {
+		return fmt.Errorf("%w: a plugin has no protocol versions", ErrInvalid)
+	}
+
+	seenName := map[string]bool{r.SumsFile: true, r.SignatureFile: true}
+
+	seenPlatform := map[string]bool{}
+
+	for _, a := range r.Archives {
+		if err := validatePluginArchive(name, version, a); err != nil {
+			return err
+		}
+
+		// Defense in depth: the name follows from the platform, so a repeat of a
+		// platform is also a repeat of a name. Both checks stay so that a change
+		// of the name rule cannot let two archives share a platform. They do not
+		// rely on the name check above.
+		if seenName[a.FileName] || seenPlatform[a.Platform] {
+			return fmt.Errorf("%w: duplicate or reserved archive name %q", ErrInvalid, a.FileName)
+		}
+
+		seenName[a.FileName] = true
+		seenPlatform[a.Platform] = true
+	}
+
+	return nil
+}
+
+// validatePluginArchive checks one archive of version of the plugin name: its
+// hash and size, its platform, its file name and its empty H1 digest.
+func validatePluginArchive(name, version string, a Archive) error {
+	if err := validateArchive(a); err != nil {
+		return err
+	}
+
+	if !platformRE.MatchString(a.Platform) {
+		return fmt.Errorf("%w: archive %q: platform", ErrInvalid, a.FileName)
+	}
+
+	if want := PluginArchiveName(name, version, a.Platform); a.FileName != want {
+		return fmt.Errorf("%w: archive %q: use the name %s", ErrInvalid, a.FileName, want)
+	}
+
+	if a.H1 != "" {
+		return fmt.Errorf("%w: archive %q: a plugin archive has no H1 digest", ErrInvalid, a.FileName)
 	}
 
 	return nil
