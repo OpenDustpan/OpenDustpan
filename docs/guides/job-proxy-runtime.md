@@ -12,6 +12,27 @@ runner pool limit where the proxy can connect. See
 The paths in this guide are under `/api/dustpan/v1/namespaces/{namespace}`.
 Use the token of a person.
 
+The examples use these values:
+
+- `$TOKEN` is a personal access token. A person makes it with the steps in
+  [Access tokens](access-tokens.md).
+- `$SERVER` is the address of your OpenDustpan server, for example
+  `https://dustpan.example.com`.
+- `<unit_id>` is the ID of the unit. `GET /api/dustpan/v1/namespaces/{namespace}/units`
+  lists the unit IDs of a namespace.
+
+## Words in this guide
+
+- **Proxy rule set**: the proxy rules of a unit. The **joined set** is the
+  proxy rules of the namespace and the proxy rules of the unit, together.
+- **Claim**: one phase of a job (plan, apply, destroy or refresh) that a runner
+  takes to run. Each claim has its own job proxy.
+- **Session credential**: a secret that the coordinator makes for one claim.
+  The job proxy of the claim accepts only connections that send it. It is not
+  in the log and not in the arguments of the launcher.
+- **Canonical path**: the path of a request in its one standard form. The proxy
+  refuses a path that is not in this form.
+
 ## When the proxy runs
 
 The job proxy runs only for a job of a unit that has proxy rules. A unit has
@@ -84,6 +105,13 @@ Note these points:
   user name or the password.
 - A pool that has no settings shows the default, with `source` set to
   `default`.
+- A `PUT` replaces the stored settings, so send all of them. To clear the
+  upstream proxy, send `"upstreamProxy": ""`. To clear the allowed ranges, send
+  `"allowedRanges": []`. To remove only the credential, send
+  `"upstreamCredential": null`. A body with no `upstreamCredential` field keeps
+  the credential if the upstream proxy keeps the same endpoint. See
+  [Set the proxy settings of a runner pool](job-proxy-pool-settings.md) for
+  the three states of the credential.
 
 ## Read the blocked line
 
@@ -144,7 +172,7 @@ the phase goes on.
 The proxy fails closed. It never opens a direct connection for a step.
 
 - If the proxy cannot start, the claim ends failed before the first step. The
-  job log has no step output. Fix the pool or the rules, and start a new job.
+  job log has no step output. Do the steps in "A proxy that does not start".
   The claim does not retry.
 - If the proxy stops during a phase, the requests in progress fail, and the
   launcher poll fails. The phase ends failed. The phase does not resume. Start
@@ -152,3 +180,27 @@ The proxy fails closed. It never opens a direct connection for a step.
 - If the upstream proxy does not answer, the request fails. The proxy does not
   connect to the host directly. Fix the upstream proxy of the pool and run the
   job again.
+
+## A proxy that does not start
+
+When the proxy does not start, the job log has one blocked line with a fixed
+reason and no step output.
+
+1. Read the reason in the blocked line. The reason `rules-not-renderable`
+   says that the server cannot make the proxy rules of the job. The reasons
+   `claim-lost`, `bad-proof` and `wrong-session-kind` say that the server
+   refused the proxy session of the claim. The reason `start-failed` says that
+   the proxy or the sandbox did not start. The reason `unavailable` says that
+   the open of the proxy session failed for another cause.
+2. Read the rules that the job got. This is the one command that helps. Use the
+   operation of the job: `plan`, `apply`, `destroy` or `refresh`.
+
+```
+curl -H "Authorization: Bearer $TOKEN" \
+  "$SERVER/api/dustpan/v1/namespaces/acme/units/<unit_id>/proxy-rules/rendered?operation=plan"
+```
+
+3. If the answer is an error, fix the proxy rules with the steps in
+   [Set the proxy rules of a job](job-proxy-rules.md). For `start-failed` and
+   `unavailable`, read the settings of the pool and the log of the runner.
+4. Start a new job.
