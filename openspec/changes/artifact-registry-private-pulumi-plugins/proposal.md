@@ -20,7 +20,7 @@ Errors the person may hit, and the one command that helps:
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
 | Plugin archive in the blob store fails its checksum at download. | 403 that says "stored archive fails its checksum", names the plugin and version and names the publish API call that fixes it; no archive bytes are sent, and an audit entry records the refusal. | `curl --fail --header "Authorization: token $OPENDUSTPAN_TOKEN" --output <file> <plugin-download-url>` |
-| Unknown plugin name, version, OS, or arch is requested. | 404 that names the plugin, version, OS, and arch and names the registry read API call that lists published versions. | `curl --fail --header "Authorization: token $OPENDUSTPAN_TOKEN" --output <file> <plugin-download-url>` |
+| Unknown plugin name, version, OS, or arch is requested. | 404 that names the plugin, version, OS, and arch and names the publish call `PUT .../registry/plugins/{name}/versions/{version}`. No list route exists. | `curl --fail --header "Authorization: token $OPENDUSTPAN_TOKEN" --output <file> <plugin-download-url>` |
 | Download request has no valid token or no read access. | 401 for a missing or invalid token and 404 for a token without read access or for another namespace, to avoid leaking existence; check the token and grants. | `opendustpan status` |
 
 Evidence for the claims above:

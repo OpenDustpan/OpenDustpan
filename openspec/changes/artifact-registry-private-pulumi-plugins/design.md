@@ -13,7 +13,7 @@ Private Pulumi plugin download reuses the staging upload, the per-namespace trus
 
 ## Structure
 
-Unexported type pluginDownload with unexported fields for namespace ID, release ID, and verified digest; only its constructor builds a value from a `registry.Release` (`pkg/registry/registry.go:298`) and the constructor refuses a release of another kind and an archive whose blob fails the check of decision 5. The type goes in the NEW file `internal/registry/service/plugin.go`.
+Unexported type pluginDownload with unexported fields for the namespace record, the version and the archive; the constructor `newPluginDownload` is the only way to build one from a `registry.Release` (`pkg/registry/registry.go:298`). It refuses a release of another kind, namespace, name or version, and a release with no archive for the platform. The blob check of decision 5 runs in the NEW method `StreamPluginArchive` before the first byte, and the verified digest is in the NEW type `PluginArchive`. A release has no ID of its own. The type goes in the NEW file `internal/registry/service/plugin.go`.
 
 ## Risks
 
@@ -83,7 +83,7 @@ HDL-->AUD
 **registry.Release** (`pkg/registry/registry.go:298`, on main)
 
 - Invariant: Release belongs to one namespace and never moves across namespaces.
-- Invariant: Stored SHA-256 and signature verdict never change after publish.
+- Invariant: Stored SHA-256 never changes after publish.
 
 **Service** (`internal/registry/service/service.go:112`, on main) gains two NEW methods in the NEW file `internal/registry/service/plugin.go`. On main, `Service.Release`, `Service.Open` and `Service.OpenFile` serve the files of a provider release by SHA-256.
 
@@ -96,4 +96,4 @@ HDL-->AUD
 | Step | Failure | Retry | State after |
 | --- | --- | --- | --- |
 | Stream plugin archive bytes | Blob store read fails after the check and before the end. | Retry the download request; server aborts the connection and records a failed download audit entry. | No complete archive on the client; release record unchanged. |
-| Blob check before the first byte | Stored bytes do not match the stored SHA-256. | Publish the archive set again; server sends 403 with no bytes and writes a failed download audit entry. | Download refused and audit entry written. |
+| Blob check before the first byte | Stored bytes do not match the stored SHA-256. | Publish a new version of the plugin (a repeat publish of the same version keeps the stored blob); server sends 403 with no bytes and writes a failed download audit entry. | Download refused and audit entry written. |
