@@ -272,7 +272,7 @@ func (t *jobTx) UnitNamespace(ctx context.Context, unitID string) (namespace.Nam
 
 	if err != nil {
 		// The cause stays in the text only, so that no caller can reach the driver error.
-		return "", false, fmt.Errorf("select namespace of unit: %w: %v", job.ErrInvalid, err)
+		return "", false, fmt.Errorf("select namespace of unit: %w: %s", job.ErrInvalid, err.Error())
 	}
 
 	return namespace.Name(ns), true, nil

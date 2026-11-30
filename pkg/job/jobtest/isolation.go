@@ -87,26 +87,34 @@ func testUnitIDOfOtherNamespace(t *testing.T, h Harness) {
 			t.Fatalf("Create with %s stored a job", row.name)
 		}
 
-		for _, ns := range []namespace.Name{f.fence.Namespace, other.Namespace} {
-			all, err := h.Jobs.List(t.Context(), job.Filter{
-				Namespace: ns, UnitID: "", States: nil, Limit: 0, After: "",
-				StateChangedBefore: time.Time{}, StateChangedAfter: time.Time{},
-			})
-			if err != nil || len(all.Jobs) != 0 {
-				t.Fatalf("List of %s after %s = %d jobs, %v; want none", ns, row.name, len(all.Jobs), err)
-			}
-		}
-
-		// The durable store has no namespace filter: a zero filter lists the
-		// operations of both namespaces.
-		ops, err := h.Durable.List(t.Context(), durable.Filter{Kind: "", States: nil, Limit: 0})
-		if err != nil || len(ops) != 0 {
-			t.Fatalf("operations after %s = %d, %v; want none in either namespace", row.name, len(ops), err)
-		}
+		assertNothingStored(t, h, row.name, f.fence.Namespace, other.Namespace)
 
 		if after := auditCounts(t, h, f.fence.Namespace, other.Namespace); after != before {
 			t.Fatalf("audit entries after %s = %v, want %v", row.name, after, before)
 		}
+	}
+}
+
+// assertNothingStored fails the test when the namespaces a and b hold a job, or
+// when the durable store holds an operation, after the refused case name.
+func assertNothingStored(t *testing.T, h Harness, name string, a, b namespace.Name) {
+	t.Helper()
+
+	for _, ns := range []namespace.Name{a, b} {
+		all, err := h.Jobs.List(t.Context(), job.Filter{
+			Namespace: ns, UnitID: "", States: nil, Limit: 0, After: "",
+			StateChangedBefore: time.Time{}, StateChangedAfter: time.Time{},
+		})
+		if err != nil || len(all.Jobs) != 0 {
+			t.Fatalf("List of %s after %s = %d jobs, %v; want none", ns, name, len(all.Jobs), err)
+		}
+	}
+
+	// The durable store has no namespace filter: a zero filter lists the
+	// operations of both namespaces.
+	ops, err := h.Durable.List(t.Context(), durable.Filter{Kind: "", States: nil, Limit: 0})
+	if err != nil || len(ops) != 0 {
+		t.Fatalf("operations after %s = %d, %v; want none in either namespace", name, len(ops), err)
 	}
 }
 

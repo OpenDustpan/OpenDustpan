@@ -581,7 +581,8 @@ func TestStartRefusalOfAFailedUnitReadHidesTheDriver(t *testing.T) {
 	t.Parallel()
 
 	starter := newFakeStarter(t)
-	starter.err = fmt.Errorf("job job-1: read the unit: %w: %w: %v", job.ErrInvalid, job.ErrUnitOutsideFence, errDriver)
+	starter.err = fmt.Errorf("job job-1: read the unit: %w: %w: %s",
+		job.ErrInvalid, job.ErrUnitOutsideFence, errDriver.Error())
 	h := newStartHandler(t, newAuthorizer(readsNamespace()...), newFakeJobs(), starter, nil)
 
 	rec := post(t, h, testToken, goodBody)
