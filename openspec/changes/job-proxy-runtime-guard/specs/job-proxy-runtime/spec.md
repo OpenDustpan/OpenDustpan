@@ -8,45 +8,13 @@ When a unit has no proxy rules, the job proxy SHALL not start for its jobs.
 - **WHEN** a job runs on a unit with no proxy rules
 - **THEN** no job proxy starts and sandbox routing stays unchanged.
 
-### Requirement: One proxy as only exit
-
-While a job of a unit with proxy rules runs, the job proxy SHALL serve as the only egress of its sandbox.
-
-#### Scenario: Direct egress blocked
-- **WHEN** a step attempts a TCP connection that does not go through the job proxy address
-- **THEN** the connection fails with no direct path around the proxy.
-
-### Requirement: Host proxy placement
-
-While a firecracker or gvisor claim with proxy rules runs, the coordinator SHALL start one job proxy on the host with one sandbox route to the job proxy address.
-
-#### Scenario: Sandbox with dropped packets
-- **WHEN** a claim with proxy rules runs with firecracker or gvisor isolation
-- **THEN** only packets to the job proxy address pass and other packets including DNS drop.
-
-### Requirement: Kubernetes and process placement
-
-While a kubernetes or process claim with proxy rules runs, the coordinator SHALL run one job proxy per claim as the only exit of its steps.
-
-#### Scenario: Pod or process egress
-- **WHEN** a claim with proxy rules runs with kubernetes or process isolation
-- **THEN** all step egress passes the job proxy of the claim and direct egress fails.
-
-### Requirement: Route stays on restart
-
-While a proxied phase runs, the coordinator SHALL keep the sandbox route drop in place across proxy stop and restart.
-
-#### Scenario: Proxy restarts or stops
-- **WHEN** the job proxy of a claim stops or restarts mid-phase
-- **THEN** steps keep no direct route and new connections fail closed.
-
 ### Requirement: Cross-claim isolation
 
-While two proxied claims share a host, the job proxy SHALL refuse a connection from outside its own claim sandbox.
+While two proxied claims run, the job proxy of a claim SHALL accept the session of its own claim only.
 
-#### Scenario: Neighbor claim probe
-- **WHEN** a step of one claim attempts the proxy address of another claim on a shared host
-- **THEN** the connection fails.
+#### Scenario: Credential of another claim
+- **WHEN** the job proxy of claim B receives a request that carries the session credential of claim A
+- **THEN** the proxy refuses the request, opens no upstream connection and writes the blocked line with a fixed reason.
 
 ### Requirement: Proxy rule load
 
