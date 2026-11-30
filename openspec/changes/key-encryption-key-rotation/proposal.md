@@ -28,7 +28,7 @@ Errors the person may hit, and the one command that helps:
 | Start of a rotation from a process that holds no old key. | 409 with the code `key-rotation.old-key-missing`; the text names `DUSTPAN_KEY_ENCRYPTION_KEY_OLD`. | `opendustpan serve` with the old key staged |
 | Start or finish while a running instance does not hold both wrapper IDs. | 409 with the code `key-rotation.instance-lacks-key`; the text names the instance ID. | Restart that instance with both keys, or `DELETE /api/server/instances/{id}` for a row of a process that is gone |
 | Start while a backup runs. | 409 with the code `key-rotation.backup-running`. | Wait for the backup, then repeat the start |
-| Backup or restore while a rotation is active. | 409 with the code `backup.key-rotation-active` or `restore.key-rotation-active`. | `opendustpan key-rotation status` |
+| Backup or restore while a rotation is active. | 409 with the NEW code `backup.key-rotation-active` or the NEW code `restore.key-rotation-active`. | `opendustpan key-rotation status` |
 | Start or finish with an access token. | 403 with the code `mfa.fresh-step-required`. | Sign in over the API as the docs page shows, and repeat the call |
 | Finish while a record still holds the old key, or a blob delete is pending. | 409 with the code `key-rotation.incomplete` and the count for each family. | `opendustpan key-rotation resume` |
 | Resume while another instance holds the claim. | 409 with the code `key-rotation.claimed`. | Repeat after the lease ends |
@@ -220,8 +220,8 @@ Open questions: none.
 Facts on main (re-read at `74db479f9`):
 - "A password sign-in next to an identity provider needs a second factor. The server cannot ask for a second factor yet. So when you set the switch to `"true"` on an installation with an identity provider, each password sign-in answers `403` with the error code `local-user.second-factor-required`." (`docs/guides/local-users.md:45-48`).
 - "The server does not ask for a passkey as a second factor yet." (`docs/guides/passkeys.md:9-10`). A passkey is a sign-in of its own for a local user (`pkg/mfa/mfa.go:5`).
-- The fresh code is `requireFresh` (`internal/api/server/freshness.go:112-121`): a request with no console session, such as an access token, returns `errFreshStepRequired` (403 `mfa.fresh-step-required`). `Handler.fresh` passes a session only when `sessionauth.Fresh(..., caller.Match.Session.AuthTime, window.duration())` holds (`internal/api/server/freshness.go:205`).
-- The password sign-in sets `AuthTime` (`internal/localusersvc/signin.go:203`) and the passkey sign-in sets it (`internal/api/server/passkeysignin.go:288`). The step-up port is not a sign-in: "No adapter and no service implements them yet" (`internal/stepup/stepup.go:1-7`).
+- The fresh code is `requireFresh` (`internal/api/server/freshness.go:112-121`): a request with no console session, such as an access token, returns `errFreshStepRequired` (403 `mfa.fresh-step-required`). `Handler.fresh` passes a session only when the check of `sessionauth.Fresh` with the auth time of the session and the window holds (`internal/api/server/freshness.go:205`).
+- The password sign-in sets the auth time of the session (`internal/localusersvc/signin.go:203`) and the passkey sign-in sets it too (`internal/api/server/passkeysignin.go:288`). The step-up port is not a sign-in: "No adapter and no service implements them yet" (`internal/stepup/stepup.go:1-7`).
 - The owner-tagged freshness decision is ADR 227 (decision 2 "One window everywhere (owner)"); ADR 56 is not owner-tagged, and ADR 227 supersedes its decisions 2 and 3.
 - Decision 12 of round 4 said a TOTP second step works from `curl`. That fact was wrong. Decision 12 is withdrawn in the record as "wrong fact, returned to the owner" and is not deleted from the history of this change. The owner answer to Q-3 replaces its text.
 

@@ -157,7 +157,7 @@ Precedent search: `rg -n -i 'saml' docs/adr docs/rfc` and `docs/adr/INDEX.md`. T
 | 332 d5 | "A sign-in that starts at the identity provider never counts as a fresh authentication." | Changed by 376 (d9 only). | Follows. |
 | 320 d4 | "the pending request (a pointer, nil when the browser holds none)" and "It holds the state, the nonce, the PKCE verifier, the SAML request ID" | Changed by 332 (d12), 372 (wording). | Follows. The port doc of `Pending` gets the IdP-started case. |
 | 297 owner (b) | "The sign-in request cookie is `__Host-dustpan_signin` with `SameSite=Lax`." | Changed by 301, 333; neither changes this line. | Keeps `Lax`. The ACS page posts again from the origin of the server, so the `Lax` cookie goes with the second POST. |
-| 250 | "Never use only one layer." (CLAUDE.md, from ADR 250) | Changed by 382, 396 (audit of repeated refusals, CLI refusals). | One hostile table for each layer and a test for each guard. |
+| 250 | "Never use only one layer." (the project instructions, from ADR 250) | Changed by 382, 396 (audit of repeated refusals, CLI refusals). | One hostile table for each layer and a test for each guard. |
 | 74 | Phone-home is not allowed. | none | The validators run in CI only and send nothing out. |
 
 No requirement of this change contradicts an owner-tagged ADR.

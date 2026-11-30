@@ -64,7 +64,7 @@ Where the path still costs the person time or surprises them:
 
 Each fact names its file, line and function on main. The change specifies only the difference.
 
-- Outbound guard tunnel path has a test at guard_test.go. (`pkg/launcher/proxy/guard_test.go:31 (TestOutboundGuardTunnel)`)
+- Outbound guard tunnel path has a test at pkg/launcher/proxy/guard_test.go. (`pkg/launcher/proxy/guard_test.go:31 (TestOutboundGuardTunnel)`)
 - Proxy-only export check for job proxy consumer has a test. (`pkg/profile/exports_internal_test.go:13 (TestProxyOnlyForJobProxy)`)
 
 ## ADR check

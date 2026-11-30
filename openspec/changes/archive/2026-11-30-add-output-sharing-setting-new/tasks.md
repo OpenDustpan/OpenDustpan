@@ -16,4 +16,4 @@
 
 ## 3. Definition of done
 
-- [ ] 3.1 Run the fast checks of the Makefile. No route: the test runs the local Makefile targets only. Check: `make test-changed` reports no finding. Confirmed by: CI (the agent runs the fast checks only; CI runs `make check` and the e2e job).
+- [x] 3.1 Run the fast checks of the Makefile. No route: the test runs the local Makefile targets only. Check: `make test-changed` reports no finding. Confirmed by: CI (the agent runs the fast checks only; CI runs `make check` and the e2e job).
