@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -152,10 +153,51 @@ func TestUpstreamAsksForCheckedAddress(t *testing.T) {
 	}
 }
 
+// TestUpstreamConnectChecksTarget is the removal test of the check of the
+// target address in guardDialer.upstreamDial. It calls upstreamDial directly,
+// so the check of DialContext does not run first. When the check is removed,
+// the connect goes to the fake upstream proxy and both checks below fail.
+func TestUpstreamConnectChecksTarget(t *testing.T) {
+	t.Parallel()
+
+	targets := []string{
+		"10.0.0.1:443", "169.254.169.254:443", "192.168.1.1:443", "[::ffff:10.0.0.1]:443", "[fe80::1]:443",
+	}
+
+	for _, target := range targets {
+		t.Run(target, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFakeUpstream(t, connectOK)
+
+			c, err := proxy.ProbeUpstreamConnect(
+				t.Context(), loopbackOpen(), answering("127.0.0.1"),
+				upstreamAt(f.port), netip.MustParseAddrPort(target),
+			)
+			if c != nil {
+				closeNow(t, c)
+			}
+
+			if !errors.Is(err, proxy.ErrGuardRefused) {
+				t.Errorf("connect error %v, want ErrGuardRefused", err)
+			}
+
+			if got := f.conns.Load(); got != 0 {
+				t.Errorf("the job proxy opened %d connections to the upstream proxy, want 0", got)
+			}
+
+			if got := f.seenTarget(); got != "" {
+				t.Errorf("the upstream proxy got the target %q", got)
+			}
+		})
+	}
+}
+
 // TestUpstreamNotDialedForDeniedHost is the guard of the rule host before the
 // upstream connection. Guard under test: the check in guardDialer.resolve and
-// the check in guardDialer.dialUpstream. When both are removed, the dial opens
-// a connection to the fake upstream proxy and the count check below fails.
+// the check in guardDialer.upstreamDial. When both are removed, the dial opens
+// a connection to the fake upstream proxy and the count check below fails. The
+// denial entry of the same refusal is the 403 and the record guard-refused.
 func TestUpstreamNotDialedForDeniedHost(t *testing.T) {
 	t.Parallel()
 
@@ -210,7 +252,7 @@ func checkGuardRefused(t *testing.T, e *env) {
 
 // TestUpstreamAddressIsChecked is the guard of the address of the upstream
 // proxy, after the job proxy selected it. Guard under test: the resolve call
-// for the upstream host in guardDialer.dialUpstream. When it is removed, the
+// for the upstream host in guardDialer.upstreamDial. When it is removed, the
 // dial connects to the private address of the upstream proxy.
 func TestUpstreamAddressIsChecked(t *testing.T) {
 	t.Parallel()

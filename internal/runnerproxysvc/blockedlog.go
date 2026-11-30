@@ -32,19 +32,36 @@ const (
 // a query value or a credential, because the record of the job proxy holds
 // none of them, and it checks each part again before it writes.
 type BlockedLog struct {
-	mu sync.Mutex
-	w  io.Writer
+	mu         sync.Mutex
+	w          io.Writer
+	limit      int
+	written    int
+	summarized bool
 }
+
+// MaxBlockedLines is the number of blocked lines that one job proxy writes to
+// the job log. The next refusals write the one line LimitLine.
+const MaxBlockedLines = 1000
+
+// LimitLine is the one summary line that the job proxy writes when it reaches
+// MaxBlockedLines. It is a fixed text.
+const LimitLine = blockedPrefix + "limit reached\n"
 
 // NewBlockedLog returns a BlockedLog that writes to w. It returns ErrNoLog
 // for a nil w: a refusal that nobody can read is not a refusal that the
 // operator can explain.
 func NewBlockedLog(w io.Writer) (*BlockedLog, error) {
+	return blockedLogWithLimit(w, MaxBlockedLines)
+}
+
+// blockedLogWithLimit is NewBlockedLog with the limit of lines as a parameter,
+// so that a test needs few refusals to reach it.
+func blockedLogWithLimit(w io.Writer, limit int) (*BlockedLog, error) {
 	if w == nil {
 		return nil, ErrNoLog
 	}
 
-	return &BlockedLog{mu: sync.Mutex{}, w: w}, nil
+	return &BlockedLog{mu: sync.Mutex{}, w: w, limit: limit, written: 0, summarized: false}, nil
 }
 
 // Write writes the blocked line of rec. A record of a request that passed
@@ -59,9 +76,28 @@ func (b *BlockedLog) Write(rec proxy.Record) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
+	// Limit of the effect: a job that makes many refused requests cannot fill
+	// the job log. After the limit, one fixed summary line is written and the
+	// next lines are dropped.
+	if b.written >= b.limit {
+		if b.summarized {
+			return nil
+		}
+
+		if _, err := io.WriteString(b.w, LimitLine); err != nil {
+			return fmt.Errorf("write the blocked line: %w", err)
+		}
+
+		b.summarized = true
+
+		return nil
+	}
+
 	if _, err := io.WriteString(b.w, line); err != nil {
 		return fmt.Errorf("write the blocked line: %w", err)
 	}
+
+	b.written++
 
 	return nil
 }
@@ -108,6 +144,14 @@ func safeHost(host string) string {
 	}
 
 	if _, err := netip.ParseAddr(host); err == nil {
+		// netip.ParseAddr accepts any text as an IPv6 zone, with CR, LF and
+		// other control bytes. A host with such a byte is refused, not cleaned.
+		// Defense in depth: this check does not rely on the target parser of
+		// the core, which fills the record, or on the writer of the job log.
+		if !printableHost(host) {
+			return unknownPart
+		}
+
 		return host
 	}
 
@@ -119,6 +163,17 @@ func safeHost(host string) string {
 	}
 
 	return host
+}
+
+// printableHost reports whether host holds only printable ASCII with no space.
+func printableHost(host string) bool {
+	for i := range len(host) {
+		if host[i] <= ' ' || host[i] >= 0x7f {
+			return false
+		}
+	}
+
+	return true
 }
 
 // safePath returns path when it is canonical and short, and "" otherwise. A

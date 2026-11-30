@@ -1,6 +1,7 @@
 package runnerproxysvc_test
 
 import (
+	"bytes"
 	"errors"
 	"net/http"
 	"strings"
@@ -61,6 +62,23 @@ func TestBlockedLineHasHostAndPath(t *testing.T) {
 			"line break in the method",
 			recordOf("GET\nX", testHost, "", proxy.ReasonGuardRefused),
 			blockedPrefix + "- " + testHost + ": guard-refused\n",
+		},
+		{
+			// Guard: safeHost refuses a control byte in an IPv6 zone. Without
+			// the check, ParseAddr accepts the zone and the line breaks.
+			"line break in the IPv6 zone",
+			recordOf("CONNECT", "fe80::1%a"+forged, "", proxy.ReasonGuardRefused),
+			blockedPrefix + "CONNECT -: guard-refused\n",
+		},
+		{
+			"control byte in the IPv6 zone",
+			recordOf("CONNECT", "fe80::1%a\x00b", "", proxy.ReasonGuardRefused),
+			blockedPrefix + "CONNECT -: guard-refused\n",
+		},
+		{
+			"plain IPv6 zone",
+			recordOf("CONNECT", "fe80::1%eth0", "", proxy.ReasonGuardRefused),
+			blockedPrefix + "CONNECT fe80::1%eth0: guard-refused\n",
 		},
 		{
 			"reason with library text",
@@ -141,6 +159,63 @@ func TestBlockedLineHoldsNoSecret(t *testing.T) {
 
 	if strings.Count(text, "\n") != 1 {
 		t.Errorf("the job log holds more than one line: %q", text)
+	}
+}
+
+// TestBlockedLogDeniesHostWithControlZone is the denial-entry test of the zone
+// check: a refusal with a hostile zone writes one line with the fixed unknown
+// host, and the hostile text is not in the job log.
+func TestBlockedLogDeniesHostWithControlZone(t *testing.T) {
+	t.Parallel()
+
+	var buf bytes.Buffer
+
+	l, err := runnerproxysvc.NewBlockedLog(&buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rec := recordOf("CONNECT", "fe80::1%a\r\nblocked by the job proxy: forged", "", proxy.ReasonGuardRefused)
+	if err := l.Write(rec); err != nil {
+		t.Fatal(err)
+	}
+
+	want := blockedPrefix + "CONNECT -: guard-refused\n"
+	if buf.String() != want {
+		t.Errorf("job log %q, want %q", buf.String(), want)
+	}
+}
+
+// TestBlockedLogLimit checks the limit of lines: guard "per-job limit of
+// blocked lines". More refusals than the limit give the limit lines and one
+// summary line. Without the limit, the log holds every line and no summary.
+func TestBlockedLogLimit(t *testing.T) {
+	t.Parallel()
+
+	const limit = 3
+
+	var buf bytes.Buffer
+
+	l, err := runnerproxysvc.NewBlockedLogWithLimit(&buf, limit)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for range limit + 5 {
+		if err := l.Write(recordOf("GET", testHost, "/v1/x", proxy.ReasonGuardRefused)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	line := blockedPrefix + "GET " + testHost + "/v1/x: guard-refused\n"
+	want := strings.Repeat(line, limit) + blockedPrefix + "limit reached\n"
+
+	if buf.String() != want {
+		t.Errorf("job log %q, want %q", buf.String(), want)
+	}
+
+	if runnerproxysvc.LimitLine != blockedPrefix+"limit reached\n" {
+		t.Errorf("LimitLine = %q", runnerproxysvc.LimitLine)
 	}
 }
 

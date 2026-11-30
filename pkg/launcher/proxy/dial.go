@@ -253,7 +253,9 @@ func (g *guardDialer) upstreamDial(up UpstreamProxy) dialFunc {
 		// Defense in depth: DialContext checked the address already, and the
 		// upstream proxy cannot run the Control check of the socket; this
 		// check stays so that a new caller cannot send a denied address to the
-		// upstream proxy.
+		// upstream proxy. It does not rely on the check in DialContext, on the
+		// resolve step, on the Control check of the socket, on the rules of
+		// the pool or on the upstream proxy itself.
 		if g.rules.CheckAddr(target.Addr()) != nil {
 			return nil, ErrGuardRefused
 		}

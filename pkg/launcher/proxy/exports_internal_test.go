@@ -72,6 +72,17 @@ func ProbeUpstreamDial(
 	return g.DialContext
 }
 
+// ProbeUpstreamConnect calls the connect function of the upstream proxy
+// directly with target, with no check of DialContext before it. It tests the
+// check of this layer alone.
+func ProbeUpstreamConnect(
+	ctx context.Context, rules egress.Rules, res Resolver, up *UpstreamProxy, target netip.AddrPort,
+) (net.Conn, error) {
+	g := &guardDialer{rules: rules, resolver: res, timeout: time.Second, dial: plainDial}
+
+	return g.upstreamDial(*up)(ctx, new(net.Dialer), target)
+}
+
 // WithReboundDial returns cfg with a connect function whose socket goes to
 // the address to, and not to the address that the guard checked: it acts as a
 // rebind between the check and the connect. The Control check of the dial
