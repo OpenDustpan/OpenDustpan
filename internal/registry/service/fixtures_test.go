@@ -421,7 +421,7 @@ func config(store *memStore, blobs blob.Store, ns nsStub, at time.Time) service.
 // auditSinks are the audit dependencies of a service config: the audit store,
 // the logger and the audit failure hook.
 type auditSinks struct {
-	aud    service.Auditor
+	aud    *memAudit
 	logger *slog.Logger
 	onFail func()
 }
@@ -440,6 +440,7 @@ func configAudit(store *memStore, blobs blob.Store, ns nsStub, at time.Time, sin
 		Namespaces:            ns,
 		Authorizer:            testAuthz{deny: nil},
 		Audit:                 sinks.aud,
+		ServerAudit:           sinks.aud,
 		Logger:                sinks.logger,
 		OnAuditFailure:        sinks.onFail,
 		Now:                   func() time.Time { return at },

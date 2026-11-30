@@ -1,6 +1,7 @@
 package registry_test
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -97,4 +98,58 @@ func TestPluginFileInBound(t *testing.T) {
 			t.Errorf("PluginRequestOf(%d bytes) = %+v, want a request with no name", len(file), got)
 		}
 	})
+}
+
+// emptyPluginRequest is a plugin request with no field set.
+func emptyPluginRequest() service.PluginRequest {
+	return service.PluginRequest{Namespace: "", Name: "", Version: "", OS: "", Arch: ""}
+}
+
+// TestPluginReleaseAnswer_RefusesOtherResult sends a result that is not a
+// registry.Release straight to the answer of a plugin publish, as if the
+// service and the route did not exist. The answer fails closed with errResult
+// and no body. It fails when the type guard is removed.
+func TestPluginReleaseAnswer_RefusesOtherResult(t *testing.T) {
+	t.Parallel()
+
+	answer := apiregistry.AnswerOfPluginPublish()
+
+	for name, result := range map[string]any{
+		"nil": nil, "a string": "release", "a pointer to a number": new(int), "a service request": emptyPluginRequest(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := answer(result)
+			if !errors.Is(err, apiregistry.ErrResult) {
+				t.Fatalf("answer(%T) error = %v, want errResult", result, err)
+			}
+
+			if got.Body != nil || got.Status != 0 {
+				t.Fatalf("answer(%T) = %+v, want no answer", result, got)
+			}
+		})
+	}
+}
+
+// TestPluginNotFound_RefusesEmptyName sends a request with no name straight to
+// the 404 of a plugin. The answer is errNoPluginName, which holds no plugin,
+// version or platform text. It fails when the empty name guard is removed.
+func TestPluginNotFound_RefusesEmptyName(t *testing.T) {
+	t.Parallel()
+
+	err := apiregistry.NotFoundOfPlugin(emptyPluginRequest())
+	if !errors.Is(err, apiregistry.ErrNoPluginName) {
+		t.Fatalf("NotFoundOfPlugin(empty) = %v, want errNoPluginName", err)
+	}
+
+	if !strings.Contains(err.Error(), "no plugin archive has this name") ||
+		strings.Contains(err.Error(), "is not published") {
+		t.Fatalf("404 text = %q, want the fixed text for a name that is not valid", err.Error())
+	}
+
+	named := service.PluginRequest{Namespace: "acme", Name: "aws-extra", Version: "1.2.3", OS: "linux", Arch: "amd64"}
+	if got := apiregistry.NotFoundOfPlugin(named); errors.Is(got, apiregistry.ErrNoPluginName) {
+		t.Fatalf("NotFoundOfPlugin(named) = %v, want the not-published text", got)
+	}
 }

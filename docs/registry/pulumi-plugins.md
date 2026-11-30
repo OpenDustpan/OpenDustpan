@@ -42,7 +42,7 @@ of keys for providers and plugins. Export the public key in ASCII armor, and
 send it:
 
 ```sh
-curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
+curl -X POST -H "Authorization: token $TOKEN" \
   -d "{\"armoredPublicKey\": $(jq -Rs . < release-key.asc)}" \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/keys
 ```
@@ -54,36 +54,46 @@ signature file. Send one command for each file. The answer to each command
 holds an upload token for that file:
 
 ```sh
-curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
+curl -X POST -H "Authorization: token $TOKEN" \
   -H "Content-Type: application/octet-stream" \
   --data-binary @pulumi-resource-payments-v1.0.0-linux-amd64.tar.gz \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/uploads
 
-curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
+curl -X POST -H "Authorization: token $TOKEN" \
+  -H "Content-Type: application/octet-stream" \
+  --data-binary @pulumi-resource-payments-v1.0.0-darwin-arm64.tar.gz \
+  https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/uploads
+
+curl -X POST -H "Authorization: token $TOKEN" \
   -H "Content-Type: application/octet-stream" \
   --data-binary @pulumi-resource-payments-v1.0.0_SHA256SUMS \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/uploads
 
-curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
+curl -X POST -H "Authorization: token $TOKEN" \
   -H "Content-Type: application/octet-stream" \
   --data-binary @pulumi-resource-payments-v1.0.0_SHA256SUMS.sig \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/uploads
 ```
 
-For a plugin with archives for more than one platform, send the same command
-for each archive.
+The example has two platforms. For a plugin with one platform, send only the
+first archive command, and remove the second archive entry from the publish
+request below. For more platforms, send the same command for each
+archive.
 
-Name the files in one request. Send an `Idempotency-Key` header, so that a
-retry after a timeout is safe:
+Name the files in one request. Put every archive of the release in the `files`
+array, one entry for each platform. The checksums file has one line for each
+archive, and the server refuses a line that has no archive. Send an `Idempotency-Key` header, so that a retry after a
+timeout is safe:
 
 ```sh
-curl -X PUT -H "Authorization: token $DUSTPAN_TOKEN" \
+curl -X PUT -H "Authorization: token $TOKEN" \
   -H "Idempotency-Key: $(uuidgen)" \
   -d '{
     "files": [
       {"role": "sums", "name": "pulumi-resource-payments-v1.0.0_SHA256SUMS", "upload": "<token>"},
       {"role": "signature", "name": "pulumi-resource-payments-v1.0.0_SHA256SUMS.sig", "upload": "<token>"},
-      {"role": "archive", "name": "pulumi-resource-payments-v1.0.0-linux-amd64.tar.gz", "upload": "<token>"}
+      {"role": "archive", "name": "pulumi-resource-payments-v1.0.0-linux-amd64.tar.gz", "upload": "<token>"},
+      {"role": "archive", "name": "pulumi-resource-payments-v1.0.0-darwin-arm64.tar.gz", "upload": "<token>"}
     ]
   }' \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/plugins/payments/versions/1.0.0
@@ -109,7 +119,7 @@ the server answers 409. Fix a mistake with a new version.
 Download the archive of your platform from the plugin route of the namespace:
 
 ```sh
-curl -H "Authorization: token $DUSTPAN_TOKEN" \
+curl -H "Authorization: token $TOKEN" \
   -o pulumi-resource-payments-v1.0.0-linux-amd64.tar.gz \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/plugins/pulumi-resource-payments-v1.0.0-linux-amd64.tar.gz
 ```
@@ -133,5 +143,6 @@ with the command of step 3.
 - A stored archive that fails its SHA-256 check: 403 with the text "stored
   archive fails its checksum". The text names the plugin and the version. The
   server sends no archive byte and writes an audit entry. Publish a new
-  version to fix it.
+  version of the plugin with the publish call of step 2. A repeat publish of
+  the same version does not replace the stored archive.
 - An unknown plugin, version, OS or architecture: 404 that names them.

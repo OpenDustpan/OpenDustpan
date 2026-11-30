@@ -73,6 +73,11 @@ func newRegistryService(cfg *settings, onFailure func()) (*service.Service, erro
 		return nil, fmt.Errorf("namespace store keeps no audit entries: %w", ErrMissingOption)
 	}
 
+	serverEntries, ok := cfg.namespaceStore.(audit.ServerStore)
+	if !ok {
+		return nil, fmt.Errorf("namespace store keeps no installation audit entries: %w", ErrMissingOption)
+	}
+
 	svc, err := service.New(service.Config{
 		Store:                 cfg.registry.releases,
 		Keys:                  cfg.registry.keys,
@@ -82,6 +87,7 @@ func newRegistryService(cfg *settings, onFailure func()) (*service.Service, erro
 		Namespaces:            cfg.namespaceStore,
 		Authorizer:            cfg.authorizer,
 		Audit:                 entries,
+		ServerAudit:           serverEntries,
 		Logger:                cfg.logger,
 		OnAuditFailure:        onFailure,
 		Now:                   cfg.now,

@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -41,6 +42,9 @@ type pluginSet struct {
 	archiveName       string
 	archive           []byte
 	sums, signature   []byte
+	// others holds the archives of the other platforms of a multi-platform
+	// release, by file name.
+	others map[string][]byte
 }
 
 // pluginTarGz returns a gzip stream of a tar archive with one binary.
@@ -75,16 +79,26 @@ func pluginTarGz(t *testing.T, content string) []byte {
 
 // buildPlugin makes the release of version for platform ("linux_amd64"),
 // signed by sg. The test never runs the binary.
-func buildPlugin(t *testing.T, sg pgpfixture.Signer, version, platform string) pluginSet {
+func buildPlugin(t *testing.T, sg pgpfixture.Signer, version, platform string, others ...string) pluginSet {
 	t.Helper()
 
 	p := pluginSet{
 		version: version, platform: platform, archiveName: registry.PluginArchiveName(pluginName, version, platform),
-		archive: pluginTarGz(t, "#!/bin/sh\nexit 0\n"), sums: nil, signature: nil,
+		archive: pluginTarGz(t, "#!/bin/sh\nexit 0\n"), sums: nil, signature: nil, others: map[string][]byte{},
 	}
 
 	sum := sha256.Sum256(p.archive)
 	p.sums = []byte(hex.EncodeToString(sum[:]) + "  " + p.archiveName + "\n")
+
+	for _, other := range others {
+		name := registry.PluginArchiveName(pluginName, version, other)
+		data := pluginTarGz(t, "#!/bin/sh\nexit 0 # "+other+"\n")
+		otherSum := sha256.Sum256(data)
+
+		p.others[name] = data
+		p.sums = append(p.sums, []byte(hex.EncodeToString(otherSum[:])+"  "+name+"\n")...)
+	}
+
 	p.signature = sg.Detach(t, p.sums)
 
 	return p
@@ -98,11 +112,15 @@ func (p pluginSet) archiveSHA() string {
 
 // files returns the bytes of each file of the set by file name.
 func (p pluginSet) files() map[string][]byte {
-	return map[string][]byte{
+	out := map[string][]byte{
 		registry.PluginSumsName(pluginName, p.version):      p.sums,
 		registry.PluginSignatureName(pluginName, p.version): p.signature,
 		p.archiveName: p.archive,
 	}
+
+	maps.Copy(out, p.others)
+
+	return out
 }
 
 // publishPlugin stages the files of p and publishes them. up holds the bytes
@@ -263,7 +281,7 @@ const (
 	docsHost = "https://dustpan.example.com"
 	// docsShellVariable is the one shell variable of the docs page. It holds
 	// the access token, and the test puts its own token in its place.
-	docsShellVariable = "DUSTPAN_TOKEN"
+	docsShellVariable = "TOKEN"
 	// docsKeyFile is the file of the public key that the key command reads.
 	docsKeyFile = "release-key.asc"
 	// docsUploadPlaceholder is the upload token on the docs page that the
@@ -348,8 +366,12 @@ func runPluginDocs(t *testing.T, env *e2e.Env, blocks []string) {
 
 	signer := pgpfixture.NewSigner(t)
 	run := &docsRun{
-		env: env, client: env.BrowserClient(t), signer: signer, set: buildPlugin(t, signer, "1.0.0", "linux_amd64"),
-		dir: t.TempDir(), uploads: map[string]string{},
+		env:     env,
+		client:  env.BrowserClient(t),
+		signer:  signer,
+		set:     buildPlugin(t, signer, "1.0.0", "linux_amd64", "darwin_arm64"),
+		dir:     t.TempDir(),
+		uploads: map[string]string{},
 	}
 
 	writeDocsFile(t, run.dir, docsKeyFile, run.signer.Key.Armored)

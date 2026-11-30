@@ -1,5 +1,16 @@
 package registry
 
+// ValidateKindForTest runs the kind dispatch of Release.Validate for a release of
+// kind, for the external test that proves the default branch alone.
+// Address.Validate refuses an unknown kind first, so Validate never reaches it.
+func ValidateKindForTest(kind Kind) error {
+	var r Release
+
+	r.Address.Kind = kind
+
+	return r.validateKind()
+}
+
 // ClaimArchiveForTest runs claimArchive, for the external tests that prove the
 // name check and the platform check of a release each alone. The name rule of a
 // plugin archive follows from its platform, so a release that Validate accepts

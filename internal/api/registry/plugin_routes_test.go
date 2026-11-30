@@ -247,7 +247,11 @@ func TestPluginRoutes_CorruptBlob(t *testing.T) {
 	got := p.f.call(t, "reader", http.MethodGet, p.target, nil)
 	wantCode(t, "download of a damaged blob", got, http.StatusForbidden)
 
-	for _, want := range []string{pluginCorruptText, pluginName, providerVersion} {
+	// A repeat publish of the same version keeps a damaged blob, so the text names a
+	// new version as the fix.
+	for _, want := range []string{
+		pluginCorruptText, pluginName, providerVersion, "publish a new version of the plugin with PUT",
+	} {
 		if !strings.Contains(got.body, want) {
 			t.Errorf("body %q lacks %q", got.body, want)
 		}

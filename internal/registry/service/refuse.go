@@ -102,14 +102,15 @@ func pluginRefusalReason(err error) (string, bool) {
 const anonymousSubject = "anonymous"
 
 // denyServer writes the audit entry of a refusal that names no namespace
-// record, in the installation scope (audit.ServerScope), for the registry read
-// action. The entry holds the caller (the fixed subject anonymousSubject when it
-// has none), the action and the fixed reason, and no text of the request.
-// outcome is audit.OutcomeDenied for a refusal and audit.OutcomeFailure for a
-// store failure. A failed append, and a store that cannot write the
-// installation scope, are logged with a fixed text and counted; the refusal
-// stays the answer.
-func (s *Service) denyServer(ctx context.Context, c *Caller, outcome audit.Outcome, reason string) {
+// record, in the installation scope (audit.ServerScope), for the action
+// (the registry read or the registry publish action). The entry holds the
+// caller (the fixed subject anonymousSubject when it has none), the action and
+// the fixed reason, and no text of the request. outcome is audit.OutcomeDenied
+// for a refusal and audit.OutcomeFailure for a store failure. A failed append
+// is logged with a fixed text and counted; the refusal stays the answer.
+func (s *Service) denyServer(
+	ctx context.Context, c *Caller, action identity.Action, outcome audit.Outcome, reason string,
+) {
 	var e audit.Entry
 
 	if c != nil {
@@ -128,7 +129,7 @@ func (s *Service) denyServer(ctx context.Context, c *Caller, outcome audit.Outco
 
 	e.At = s.now().UTC()
 	e.Namespace = audit.ServerScope
-	e.Action = string(identity.ActionRegistryRead)
+	e.Action = string(action)
 	e.Object = audit.ServerScope.String()
 	e.Kind = audit.KindToolOperation
 	e.Outcome = outcome
@@ -136,10 +137,8 @@ func (s *Service) denyServer(ctx context.Context, c *Caller, outcome audit.Outco
 	e.Version = ""
 	e.Changes = nil
 
-	if s.server != nil {
-		if _, err := s.server.AppendServer(context.WithoutCancel(ctx), e); err == nil {
-			return
-		}
+	if _, err := s.server.AppendServer(context.WithoutCancel(ctx), e); err == nil {
+		return
 	}
 
 	// The cause is a fixed text: the error of the audit store can hold a host,

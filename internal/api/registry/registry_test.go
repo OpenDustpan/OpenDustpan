@@ -273,6 +273,7 @@ func newFixtureWithAuthorizers(
 		Namespaces:            store,
 		Authorizer:            authz.service,
 		Audit:                 store,
+		ServerAudit:           store,
 		Logger:                slog.New(slog.DiscardHandler),
 		OnAuditFailure:        func() {},
 		Now:                   nil,

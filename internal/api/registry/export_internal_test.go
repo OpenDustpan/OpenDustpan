@@ -7,6 +7,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/registry/service"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -51,6 +52,24 @@ func PluginFileLengthAllowed(file string) bool {
 func ParsePluginFile(ns namespace.Name, file string) service.PluginRequest {
 	return pluginRequestOf(ns, file)
 }
+
+// AnswerOfPluginPublish returns the answer function of a plugin publish, for the
+// external test that proves its result type guard alone.
+func AnswerOfPluginPublish() func(result any) (idempotency.Answer, error) {
+	return pluginReleaseAnswer(identity.Object{})
+}
+
+// NotFoundOfPlugin returns the 404 of a plugin that is not published, for the
+// external test that proves its empty name guard alone.
+func NotFoundOfPlugin(req service.PluginRequest) error {
+	return pluginNotFound(req)
+}
+
+// ErrNoPluginName and ErrResult are the causes of the two guards above.
+var (
+	ErrNoPluginName = errNoPluginName
+	ErrResult       = errResult
+)
 
 // The causes of the guards of the page token parsers, for the external tests
 // that prove each guard alone.

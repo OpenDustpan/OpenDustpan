@@ -626,17 +626,20 @@ func TestPluginPublish_ChecksSignatureAndName(t *testing.T) {
 
 	t.Run("a role manifest is refused", testPluginPublishRoles)
 	t.Run("hostile names and versions are refused at the boundary", testPluginPublishHostile)
-	t.Run("a refused request with no namespace to record in writes no entry", testPluginPublishNoNamespace)
+	t.Run("a refused request with no namespace writes an installation entry", testPluginPublishNoNamespace)
 }
 
 // testPluginPublishNoNamespace checks the refusal of a request whose namespace
 // is not valid or does not exist: the publish is refused with the error of the
-// request, and no entry is written, because no namespace audit log exists to
-// write it to. No other namespace gets the entry.
+// request, and one denied entry goes to the installation scope with a fixed
+// reason and no text of the request, because no namespace audit log exists.
+// No namespace gets an entry.
 func testPluginPublishNoNamespace(t *testing.T) {
 	t.Parallel()
 
-	for _, ns := range []namespace.Name{"nowhere", "../acme", "ACME"} {
+	for ns, reason := range map[namespace.Name]string{
+		"nowhere": "not-found", "../acme": "invalid-request", "ACME": "not-found",
+	} {
 		t.Run(string(ns), func(t *testing.T) {
 			t.Parallel()
 
@@ -655,7 +658,18 @@ func testPluginPublishNoNamespace(t *testing.T) {
 			}
 
 			if n := len(auditEntries(e)) - before; n != 0 {
-				t.Fatalf("entries after the refusal = %d, want 0", n)
+				t.Fatalf("entries in a namespace after the refusal = %d, want 0", n)
+			}
+
+			got := e.aud.serverEntries()
+			if len(got) != 1 {
+				t.Fatalf("entries in the installation scope = %d, want 1", len(got))
+			}
+
+			if en := got[0]; en.Outcome != audit.OutcomeDenied || en.Reason != reason ||
+				en.Action != string(identity.ActionRegistryPublish) || en.Namespace != audit.ServerScope ||
+				strings.Contains(fmt.Sprintf("%+v", en), string(ns)) {
+				t.Fatalf("entry = %+v, want a denied publish with the reason %q and no request text", en, reason)
 			}
 
 			pubAssertNothingStored(t, e, pubName)

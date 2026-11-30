@@ -88,6 +88,13 @@ func internalNamespace(name namespace.Name) namespace.Namespace {
 	}
 }
 
+// internalServer is an installation-scope audit store that keeps nothing.
+type internalServer struct{}
+
+func (internalServer) AppendServer(_ context.Context, e audit.Entry) (audit.Entry, error) {
+	return e, nil
+}
+
 // internalService returns a service over blobs and aud. The other ports are
 // never called by the tests of this file.
 func internalService(t *testing.T, blobs blob.Store, aud Auditor) *Service {
@@ -97,7 +104,7 @@ func internalService(t *testing.T, blobs blob.Store, aud Auditor) *Service {
 		Store: struct{ registry.Store }{nil}, Keys: struct{ registry.KeyStore }{nil},
 		Verifier: struct{ registry.SignatureVerifier }{nil}, Inspector: struct{ registry.KeyInspector }{nil},
 		Blobs: blobs, Namespaces: struct{ Namespaces }{nil}, Authorizer: allowAll{}, Audit: aud,
-		Logger: slog.New(slog.DiscardHandler), OnAuditFailure: func() {}, Now: nil,
+		ServerAudit: internalServer{}, Logger: slog.New(slog.DiscardHandler), OnAuditFailure: func() {}, Now: nil,
 		MaxArchiveBytes: 0, MaxReleaseBytes: 0, MaxModuleArchiveBytes: 0,
 	})
 	if err != nil {

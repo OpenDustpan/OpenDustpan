@@ -125,7 +125,7 @@ func (s *Service) ResolvePluginArchive(ctx context.Context, c *Caller, req Plugi
 	var none PluginRef
 
 	if err := c.check(); err != nil {
-		s.denyServer(ctx, c, audit.OutcomeDenied, reasonUnauthenticated)
+		s.denyServer(ctx, c, identity.ActionRegistryRead, audit.OutcomeDenied, reasonUnauthenticated)
 
 		return none, err
 	}
@@ -133,7 +133,7 @@ func (s *Service) ResolvePluginArchive(ctx context.Context, c *Caller, req Plugi
 	// A name that is not a namespace names no audit scope, so the refusal is
 	// recorded in the installation scope. The entry holds no text of the name.
 	if _, err := namespace.ParseName(req.Namespace.String()); err != nil {
-		s.denyServer(ctx, c, audit.OutcomeDenied, reasonInvalidRequest)
+		s.denyServer(ctx, c, identity.ActionRegistryRead, audit.OutcomeDenied, reasonInvalidRequest)
 
 		return none, fmt.Errorf("%w: %w", registry.ErrNotFound, errPluginRequest)
 	}
@@ -143,9 +143,9 @@ func (s *Service) ResolvePluginArchive(ctx context.Context, c *Caller, req Plugi
 		// A namespace that does not exist has no audit scope of its own, so the
 		// refusal is recorded in the installation scope.
 		if errors.Is(err, namespace.ErrNotFound) {
-			s.denyServer(ctx, c, audit.OutcomeDenied, reasonNotFound)
+			s.denyServer(ctx, c, identity.ActionRegistryRead, audit.OutcomeDenied, reasonNotFound)
 		} else {
-			s.denyServer(ctx, c, audit.OutcomeFailure, reasonStoreRead)
+			s.denyServer(ctx, c, identity.ActionRegistryRead, audit.OutcomeFailure, reasonStoreRead)
 		}
 
 		return none, notFound(err)
@@ -232,7 +232,7 @@ func validPluginRequest(addr registry.Address, req PluginRequest) bool {
 // action in the namespace. The caller closes the archive.
 func (s *Service) StreamPluginArchive(ctx context.Context, c *Caller, ref PluginRef) (*PluginArchive, error) {
 	if err := c.check(); err != nil {
-		s.denyServer(ctx, c, audit.OutcomeDenied, reasonUnauthenticated)
+		s.denyServer(ctx, c, identity.ActionRegistryRead, audit.OutcomeDenied, reasonUnauthenticated)
 
 		return nil, err
 	}
@@ -244,7 +244,7 @@ func (s *Service) StreamPluginArchive(ctx context.Context, c *Caller, ref Plugin
 	// installation scope.
 	dl := ref.dl
 	if dl == nil {
-		s.denyServer(ctx, c, audit.OutcomeDenied, reasonNotFound)
+		s.denyServer(ctx, c, identity.ActionRegistryRead, audit.OutcomeDenied, reasonNotFound)
 
 		return nil, registry.ErrNotFound
 	}

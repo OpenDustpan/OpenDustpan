@@ -48,12 +48,16 @@ type PluginPublishRequest struct {
 // signature or key refusal, an archive or archive set refusal, a version that
 // exists, an integrity failure and a namespace with no trusted key) writes a
 // denied audit entry in the namespace. A refusal with no reason class (a file
-// that is not staged, a store error and a fenced write) writes no entry, and a
-// request whose namespace is not valid or does not exist writes no entry,
-// because no namespace audit log exists to write it to. The staged files of a
-// request that passes the request check are removed whatever the result.
+// that is not staged, a store error and a fenced write) writes no entry. A
+// caller with no subject, a namespace that does not parse and a namespace that
+// does not exist write a denied entry in the installation scope
+// (audit.ServerScope), because no namespace audit log exists for them. The
+// staged files are removed after the caller passes the publish check, whatever
+// the result. A caller that the check refuses leaves the staged files.
 func (s *Service) PublishPlugin(ctx context.Context, c *Caller, req PluginPublishRequest) (registry.Release, error) {
 	if err := c.check(); err != nil {
+		s.denyServer(ctx, c, identity.ActionRegistryPublish, audit.OutcomeDenied, reasonUnauthenticated)
+
 		return registry.Release{}, err
 	}
 
@@ -75,8 +79,8 @@ func (s *Service) PublishPlugin(ctx context.Context, c *Caller, req PluginPublis
 		return registry.Release{}, authErr
 	}
 
-	// The staged files go away whatever happens. A caller who retries uploads
-	// them again.
+	// From here on the staged files go away whatever happens. A caller who
+	// retries uploads them again.
 	defer func() {
 		for i := range p.files {
 			s.dropStaged(ctx, p.view, p.files[i].key)
@@ -166,22 +170,35 @@ func checkPluginRequest(req PluginPublishRequest) (registry.Address, error) {
 // refuseRequest writes the denied audit entry of a plugin request that fails
 // its checks, and returns err. The entry keeps the version only when the
 // version is valid, so it never holds the hostile text of a request. When the
-// namespace of the request is not valid or not found, no entry is written:
-// there is no audit log to write to. A namespace that does not exist has no
-// audit scope of its own, so this refusal has no entry in the service.
+// namespace of the request does not parse or does not exist, no namespace audit
+// log exists, so the entry goes to the installation scope with a fixed reason
+// and no text of the request.
 func (s *Service) refuseRequest(ctx context.Context, c *Caller, req PluginPublishRequest, err error) error {
 	reason, ok := pluginRefusalReason(err)
-	if !ok {
-		return err
-	}
 
 	ns, parseErr := namespace.ParseName(req.Namespace.String())
 	if parseErr != nil {
+		s.denyServer(ctx, c, identity.ActionRegistryPublish, audit.OutcomeDenied, reasonInvalidRequest)
+
+		return err
+	}
+
+	if !ok && !errors.Is(err, namespace.ErrNotFound) {
 		return err
 	}
 
 	rec, getErr := s.namespaces.GetNamespace(ctx, ns)
 	if getErr != nil {
+		if errors.Is(getErr, namespace.ErrNotFound) {
+			s.denyServer(ctx, c, identity.ActionRegistryPublish, audit.OutcomeDenied, reasonNotFound)
+		} else {
+			s.denyServer(ctx, c, identity.ActionRegistryPublish, audit.OutcomeFailure, reasonStoreRead)
+		}
+
+		return err
+	}
+
+	if !ok {
 		return err
 	}
 

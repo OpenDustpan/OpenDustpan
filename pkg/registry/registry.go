@@ -400,23 +400,7 @@ func (r Release) Validate() error {
 		return fmt.Errorf("%w: archive count", ErrInvalid)
 	}
 
-	var err error
-
-	switch r.Address.Kind {
-	case KindModule:
-		err = r.validateModule()
-	case KindPlugin:
-		err = r.validatePlugin()
-	case KindProvider:
-		err = r.validateProvider()
-	default:
-		// Defense in depth: Address.Validate refuses another kind above. This
-		// branch stays so that a new kind never passes as a provider. It does not
-		// rely on the address check.
-		err = fmt.Errorf("%w: kind", ErrInvalid)
-	}
-
-	if err != nil {
+	if err := r.validateKind(); err != nil {
 		return err
 	}
 
@@ -453,6 +437,24 @@ func (r Release) SameContent(other Release) bool {
 	}
 
 	return slices.Equal(sorted(r.Archives), sorted(other.Archives))
+}
+
+// validateKind applies the release rules of the kind of r. It returns
+// ErrInvalid for a kind that has no rules.
+func (r Release) validateKind() error {
+	switch r.Address.Kind {
+	case KindModule:
+		return r.validateModule()
+	case KindPlugin:
+		return r.validatePlugin()
+	case KindProvider:
+		return r.validateProvider()
+	default:
+		// Defense in depth: Address.Validate refuses another kind in Validate. This
+		// branch stays so that a new kind never passes as a provider. It does not
+		// rely on the address check.
+		return fmt.Errorf("%w: kind", ErrInvalid)
+	}
 }
 
 // validateFiles checks the digests of r. Each digest names one file of the

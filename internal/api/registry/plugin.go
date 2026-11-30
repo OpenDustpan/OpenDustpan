@@ -99,6 +99,10 @@ func pluginReleaseAnswer(identity.Object) answerFunc {
 	return func(result any) (idempotency.Answer, error) {
 		rel, ok := result.(registry.Release)
 		if !ok {
+			// Defense in depth: the service returns a registry.Release, and the route
+			// checks the publish action before it calls the service. This branch stays
+			// so that a result of another type fails closed and never reaches the
+			// document. It does not rely on the service or on the route.
 			return idempotency.Answer{}, errResult
 		}
 
@@ -251,6 +255,10 @@ var errNoPluginName = problem.Fixed(
 // namespace.
 func pluginNotFound(req service.PluginRequest) error {
 	if req.Name == "" {
+		// Defense in depth: pluginRequestOf and the service check refuse a request
+		// with no name before any not-found answer. This branch stays so that an
+		// empty name never reaches the text below. It does not rely on the parser or
+		// on the service check.
 		return errNoPluginName
 	}
 
@@ -263,15 +271,25 @@ func pluginNotFound(req service.PluginRequest) error {
 // pluginCorrupt returns the 403 for a stored archive that fails its checksum.
 func pluginCorrupt(req service.PluginRequest) error {
 	return problem.Fixed(http.StatusForbidden, errcode.RegistryArchiveCorrupt, fmt.Sprintf(
-		"stored archive fails its checksum: plugin %s version %s for %s-%s: publish it again with PUT %s",
-		req.Name, req.Version, req.OS, req.Arch, pluginPublishTarget(req),
+		"stored archive fails its checksum: plugin %s version %s for %s-%s: publish a new version of the plugin with PUT %s",
+		req.Name,
+		req.Version,
+		req.OS,
+		req.Arch,
+		pluginPublishTargetFor(req, "<new version>"),
 	))
 }
 
 // pluginPublishTarget returns the path of the publish call of a plugin version.
 func pluginPublishTarget(req service.PluginRequest) string {
+	return pluginPublishTargetFor(req, req.Version)
+}
+
+// pluginPublishTargetFor returns the path of the publish call of a version of
+// the plugin of req.
+func pluginPublishTargetFor(req service.PluginRequest, version string) string {
 	return v1Prefix + "/namespaces/" + req.Namespace.String() + "/registry/plugins/" + req.Name + "/versions/" +
-		req.Version
+		version
 }
 
 // errPluginUnauthenticated is the 401 of a download with no valid access token.

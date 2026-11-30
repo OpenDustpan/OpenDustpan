@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/registry/service"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 )
 
@@ -39,6 +40,13 @@ func TestPluginPublish_RefusesAnonymousCaller(t *testing.T) {
 			}
 
 			pubAssertNothingStored(t, e, pubName)
+
+			got := e.aud.serverEntries()
+			if len(got) != 1 || got[0].Outcome != audit.OutcomeDenied || got[0].Reason != "unauthenticated" ||
+				got[0].Action != string(identity.ActionRegistryPublish) || got[0].Namespace != audit.ServerScope ||
+				got[0].Subject != "anonymous" {
+				t.Fatalf("installation entries = %+v, want one denied publish entry of the anonymous caller", got)
+			}
 
 			if n := len(e.listing(t, e.ids[acme], "staging")); n != staged {
 				t.Fatalf("staged files = %d, want %d: the refusal came before any staged file was touched", n, staged)
