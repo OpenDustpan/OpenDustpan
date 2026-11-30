@@ -57,16 +57,22 @@ type svcStore struct {
 }
 
 // svcDenials is a job.DenialAuditor that keeps what it gets, with the
-// namespace of the fence of each append.
+// namespace of the fence of each append. With appendErr set, Append keeps
+// nothing and returns appendErr.
 type svcDenials struct {
-	mu      sync.Mutex
-	entries []audit.Entry
-	fences  []namespace.Fence
+	mu        sync.Mutex
+	entries   []audit.Entry
+	fences    []namespace.Fence
+	appendErr error
 }
 
 func (d *svcDenials) Append(_ context.Context, f namespace.Fence, e audit.Entry) (audit.Entry, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+
+	if d.appendErr != nil {
+		return audit.Entry{}, d.appendErr
+	}
 
 	d.entries = append(d.entries, e)
 	d.fences = append(d.fences, f)
@@ -527,7 +533,7 @@ func newRig(t *testing.T, opts ...rigOption) *rig {
 			fail: map[string]error{}, asked: nil, denied: "bob",
 		},
 		gates:   &svcGates{mu: sync.Mutex{}, enforced: nil, err: nil, asked: nil},
-		denials: &svcDenials{mu: sync.Mutex{}, entries: nil, fences: nil},
+		denials: &svcDenials{mu: sync.Mutex{}, entries: nil, fences: nil, appendErr: nil},
 		unit:    unit,
 		now:     time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC),
 	}
@@ -1003,6 +1009,77 @@ func TestStartRefusesUnitIDOfOtherNamespace(t *testing.T) {
 
 			checkRefusedStart(t, r, unitRefusedReason)
 		})
+	}
+}
+
+// errSvcDenialAppend is the append error of svcDenials. Its text stands for
+// driver text that the refusal must not show.
+var errSvcDenialAppend = errors.New("denial store connection reset")
+
+// TestStartFailsClosedWhenTheDenialIsNotWritten proves that a start that the
+// store refused, and whose denial entry the auditor fails to append, starts no
+// job, still answers the refusal, and says in fixed text that the denial entry
+// was not written, with no driver text, no namespace name and no job ID.
+func TestStartFailsClosedWhenTheDenialIsNotWritten(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		readErr     error
+		createErr   error
+		wantOutside bool
+	}{
+		{name: "a failed read of the unit", readErr: errSvcUnitRead, createErr: nil, wantOutside: true},
+		{
+			name: "a refusal of the job request", readErr: nil,
+			createErr: fmt.Errorf("%w: phase 0 has no gate", job.ErrInvalid), wantOutside: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newRig(t)
+			r.store.unitReadErr = tc.readErr
+			if tc.createErr != nil {
+				r.store.createErrs = []error{tc.createErr}
+			}
+			r.denials.appendErr = errSvcDenialAppend
+
+			_, err := r.svc.Start(t.Context(), actorOf("ada"), r.plan(""))
+			if !errors.Is(err, job.ErrInvalid) {
+				t.Fatalf("Start = %v, want job.ErrInvalid", err)
+			}
+
+			if errors.Is(err, job.ErrUnitOutsideFence) != tc.wantOutside {
+				t.Fatalf("Start = %v, want job.ErrUnitOutsideFence %t", err, tc.wantOutside)
+			}
+
+			if len(r.store.jobs) != 0 {
+				t.Fatalf("the store holds %d jobs, want none", len(r.store.jobs))
+			}
+
+			checkUnrecordedRefusalText(t, err.Error())
+		})
+	}
+}
+
+// checkUnrecordedRefusalText fails t unless text says that the denial entry
+// was not written and holds no driver text, no namespace name and no job ID.
+func checkUnrecordedRefusalText(t *testing.T, text string) {
+	t.Helper()
+
+	if !strings.Contains(text, "the denial entry of the refused start was not written") {
+		t.Fatalf("Start = %q, want the text that the denial entry was not written", text)
+	}
+
+	for _, leak := range []string{
+		errSvcUnitRead.Error(), errSvcDenialAppend.Error(), "phase 0 has no gate", "acme", "job-fixed",
+	} {
+		if strings.Contains(text, leak) {
+			t.Fatalf("Start = %q, holds %q", text, leak)
+		}
 	}
 }
 

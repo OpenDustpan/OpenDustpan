@@ -799,9 +799,12 @@ func (s *service) persist(ctx context.Context, j *Job, fence namespace.Fence, e 
 	if err != nil {
 		// Fail closed: the store refused the job request, so no job starts. The
 		// refusal gets a record of its own, because the failed transaction
-		// wrote none.
+		// wrote none. If that record fails too, the start stays refused and the
+		// error says that the refusal has no record.
 		if errors.Is(err, ErrInvalid) {
-			s.recordRefusal(ctx, fence, e, refusedStartReason(err))
+			if appendErr := s.recordRefusal(ctx, fence, e, refusedStartReason(err)); appendErr != nil {
+				return Job{}, false, unrecordedRefusal(err)
+			}
 		}
 
 		return Job{}, false, fmt.Errorf("create job: %w", err)
@@ -823,9 +826,10 @@ func refusedStartReason(err error) string {
 
 // recordRefusal appends the denial entry of a start that the store refused as
 // not valid, with the reason reason, in the namespace of the fence and in its
-// own transaction. e is the entry of the start. A failure to append is logged
-// and does not change the refusal: the job stays refused.
-func (s *service) recordRefusal(ctx context.Context, fence namespace.Fence, e audit.Entry, reason string) {
+// own transaction. e is the entry of the start. It logs a failure to append
+// and returns the error of the append, so that the caller fails closed: the job
+// stays refused, and the caller says that the refusal has no record.
+func (s *service) recordRefusal(ctx context.Context, fence namespace.Fence, e audit.Entry, reason string) error {
 	ctx, cancel := endContext(ctx)
 	defer cancel()
 
@@ -837,7 +841,25 @@ func (s *service) recordRefusal(ctx context.Context, fence namespace.Fence, e au
 	if _, err := s.denials.Append(ctx, fence, denial); err != nil {
 		s.log.WarnContext(ctx, "append the audit entry of a refused start",
 			slog.String("object", e.Object), slog.String("error", err.Error()))
+
+		return fmt.Errorf("append the denial entry of a refused start: %w", err)
 	}
+
+	return nil
+}
+
+// unrecordedRefusal returns the error of a start that the store refused as not
+// valid with refusal, when the denial entry of the refusal was not written. The
+// error wraps the sentinels of refusal, so that the caller refuses the start as
+// before, and has a fixed text: it holds no text of refusal or of the append,
+// because those can hold driver text.
+func unrecordedRefusal(refusal error) error {
+	if errors.Is(refusal, ErrUnitOutsideFence) {
+		return fmt.Errorf("create job: %w: %w: the denial entry of the refused start was not written",
+			ErrInvalid, ErrUnitOutsideFence)
+	}
+
+	return fmt.Errorf("create job: %w: the denial entry of the refused start was not written", ErrInvalid)
 }
 
 // waitOf returns the wait reason for a create with a dispatch that failed
