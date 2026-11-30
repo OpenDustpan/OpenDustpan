@@ -18,7 +18,7 @@ When a namespace administrator publishes a Pulumi plugin archive set, the server
 
 #### Scenario: Valid plugin publish
 - **WHEN** a namespace administrator publishes a Pulumi plugin archive set with a registry-safe name
-- **THEN** the server stores the archives with their SHA-256 values and signature verdict.
+- **THEN** the server stores the archives with their SHA-256 values.
 
 #### Scenario: Bad plugin name refused
 - **WHEN** a publish uses uppercase letters or a leading dash in the plugin name
