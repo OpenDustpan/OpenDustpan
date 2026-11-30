@@ -56,6 +56,10 @@ When Record runs, the server SHALL count only submits inside the last window of 
 - **WHEN** Record runs while in-window submits already reach max
 - **THEN** the server returns quota.ErrExceeded and stores no submit
 
+#### Scenario: two windows on one key
+- **WHEN** two requests rules share one kind and scope, with windows of 1 hour and 24 hours, and Record runs with both checks
+- **THEN** the prune uses the 24-hour window, and the rule with the 24-hour window still counts submits older than 1 hour
+
 #### Scenario: expired reservations do not count and their rows stay
 - **WHEN** Reserve runs while expired reservations exist for the key
 - **THEN** usage excludes them, and each expired row stays until a release or the reconcile
