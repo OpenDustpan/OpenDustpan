@@ -109,6 +109,10 @@ func dlCounted(t *testing.T, authz service.Authorizer) (*dlEnv, *blobfault.Store
 		return s
 	}, authz)
 
+	if counted == nil {
+		t.Fatal("the blob store wrapper was not called")
+	}
+
 	return e, counted
 }
 

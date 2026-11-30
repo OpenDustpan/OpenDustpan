@@ -240,6 +240,11 @@ func (s *Service) StreamPluginArchive(ctx context.Context, c *Caller, ref Plugin
 		return nil, err
 	}
 
+	// Defense in depth: this check does not rely on checkedSpool returning a spool.
+	if spool == nil {
+		return nil, errArchiveRead
+	}
+
 	if !s.recordPlugin(ctx, c, dl.event(&ref.req), audit.OutcomeSuccess, "") {
 		s.closeQuietly(ctx, spool, "spool")
 

@@ -78,6 +78,10 @@ func dlWithFaults(t *testing.T, faults ...blobfault.Fault) (*dlEnv, *blobfault.S
 		return s
 	})
 
+	if fault == nil {
+		t.Fatal("the blob store wrapper was not called")
+	}
+
 	return e, fault
 }
 
