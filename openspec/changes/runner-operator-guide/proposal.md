@@ -16,19 +16,19 @@ Errors the person may hit, and the one command that helps:
 
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
-| Join fails because the join token was already used | Server returns `runner.token-used`. Make a new single-use token and join again. | `ANY /api/runners/{}/pools/{}/join-tokens/{}/revoke` |
-| Pool or runner lookup fails | Server returns `runner.not-found`. List pools and check the pool id. | `ANY /api/runners/{}/pools` |
-| Claim fails because the runner is retired | Server returns `runner.retired`. The retire is final, so join a new runner to the pool. | `ANY /api/runners/{}/runners/{}/retire` |
-| Join fails because the join token expired or was revoked | Server returns `runner.invalid`. Make a new join token and join again. | `ANY /api/runners/{}/pools/{}/join-tokens/{}/revoke` |
-| Pool gets no claims because it is scoped to the wrong namespace | No claims reach the pool. List pools and check the scope ids before more work. | `ANY /api/runners/{}/pools` |
+| Join fails because the join token was already used | Server returns `runner.token-used`. Make a new single-use token and join again. | `POST /api/dustpan/v1/namespaces/{namespace}/runner-pools/{pool}/join-tokens/{id}/revoke` |
+| Pool or runner lookup fails | Server returns `runner.not-found`. List pools and check the pool id. | `GET /api/dustpan/v1/namespaces/{namespace}/runner-pools` |
+| Claim fails because the runner is retired | Server returns `runner.retired`. The retire is final, so join a new runner to the pool. | `POST /api/dustpan/v1/namespaces/{namespace}/runners/{runner}/retire` |
+| Join fails because the join token expired or was revoked | Server returns `runner.invalid`. Make a new join token and join again. | `POST /api/dustpan/v1/namespaces/{namespace}/runner-pools/{pool}/join-tokens/{id}/revoke` |
+| Pool gets no claims because it is scoped to the wrong namespace | No claims reach the pool. List pools and check the scope ids before more work. | `GET /api/dustpan/v1/namespaces/{namespace}/runner-pools` |
 
 Evidence for the claims above:
 
 - Main has runner test helpers for join tokens. Proof: joinToken in pkg/runner/runnertest/runnertest.go:195 (func joinToken)
 - Main has a store method for join tokens. Proof: JoinTokens in internal/store/postgres/runner.go:419 (func Runners.JoinTokens)
-- Main has the runner pool route. Proof: ANY /api/runners/{}/pools in route table or API description
-- Main has the runner drain and retire routes. Proof: ANY /api/runners/{}/runners/{}/drain and ANY /api/runners/{}/runners/{}/retire in route table or API description
-- Main has the join-token revoke route. Proof: ANY /api/runners/{}/pools/{}/join-tokens/{}/revoke in route table or API description
+- Main has the runner pool route. Proof: GET /api/dustpan/v1/namespaces/{namespace}/runner-pools in route table or API description
+- Main has the runner drain and retire routes. Proof: POST /api/dustpan/v1/namespaces/{namespace}/runners/{runner}/drain and POST /api/dustpan/v1/namespaces/{namespace}/runners/{runner}/retire in route table or API description
+- Main has the join-token revoke route. Proof: POST /api/dustpan/v1/namespaces/{namespace}/runner-pools/{pool}/join-tokens/{id}/revoke in route table or API description
 - Main has the runner protocol route. Proof: ANY /runner/v1 in route table or API description
 - Main has runner error codes for used token, retired runner, unknown object, bad value, and limit. Proof: runner.token-used in internal/errcode/catalog_runner.go:27, runner.retired in internal/errcode/catalog_runner.go:24, runner.not-found in internal/errcode/catalog_runner.go:16, runner.invalid in internal/errcode/catalog_runner.go:10, runner.limit in internal/errcode/catalog_runner.go:13
 
