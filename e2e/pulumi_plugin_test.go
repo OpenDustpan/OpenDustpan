@@ -7,11 +7,15 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
@@ -70,7 +74,7 @@ func pluginTarGz(t *testing.T, content string) []byte {
 }
 
 // buildPlugin makes the release of version for platform ("linux_amd64"),
-// signed by sg. The pulumi CLI does not run the binary during an install.
+// signed by sg. The test never runs the binary.
 func buildPlugin(t *testing.T, sg pgpfixture.Signer, version, platform string) pluginSet {
 	t.Helper()
 
@@ -127,46 +131,24 @@ func (r registryAPI) publishPlugin(
 	return r.call(ctx, t, http.MethodPut, "/plugins/"+pluginName+"/versions/"+p.version, string(body))
 }
 
-// TestPulumiPlugin proves the private plugin registry on each store, with the
-// environment of the real Pulumi CLI: a platform team registers its signing key
-// and publishes one signed plugin version, and a download with a personal access
-// token gets the archive. The Pulumi CLI install step is not here: see
-// SPEC-FINDING.md. A bad signature stores no release. A stored archive whose
-// blob fails its checksum gives 403 and no archive byte.
+// TestPulumiPlugin proves the private plugin registry on each store, with HTTP
+// requests and a personal access token and no Pulumi CLI binary: a platform
+// team registers its signing key and publishes one signed plugin version, and a
+// download gets the archive. The Pulumi CLI plugin install command does not work
+// with a private route yet. A bad signature stores no release. A stored archive
+// whose blob fails its checksum gives 403 and no archive byte.
 func TestPulumiPlugin(t *testing.T) {
 	t.Parallel()
-
-	tool := e2e.Pulumi()
-
-	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
-		t.Skipf("the plugin suite needs Linux or macOS, not %s", runtime.GOOS)
-	}
-
-	fetcher := sharedFetcher(t)
 
 	databases, err := e2e.Databases()
 	if err != nil {
 		t.Fatalf("stores: %v", err)
 	}
 
-	for _, label := range tool.Versions() {
-		t.Run(label, func(t *testing.T) {
+	for _, db := range databases {
+		t.Run(string(db), func(t *testing.T) {
 			t.Parallel()
-
-			installCtx, cancel := context.WithTimeout(t.Context(), installLimit)
-			defer cancel()
-
-			cli, installErr := fetcher.Install(installCtx, tool, label)
-			if installErr != nil {
-				t.Fatalf("install %s %s: %v", tool.Name, label, installErr)
-			}
-
-			for _, db := range databases {
-				t.Run(string(db), func(t *testing.T) {
-					t.Parallel()
-					runPulumiPluginOnStore(t, cli, db)
-				})
-			}
+			runPulumiPluginOnStore(t, db)
 		})
 	}
 }
@@ -175,7 +157,20 @@ func pluginAPI(env *e2e.Env) registryAPI {
 	return registryAPI{env: env, base: "/api/dustpan/v1/namespaces/" + e2e.Namespace + "/registry"}
 }
 
-func runPulumiPluginOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
+// newPluginEnv starts a server that serves TLS and runs no CLI, and fails the
+// test when the server URL is not https.
+func newPluginEnv(t *testing.T, store e2e.Store) *e2e.Env {
+	t.Helper()
+
+	env := e2e.NewEnvOverTLS(t.Context(), t, e2e.NoCLI(), store)
+	if !strings.HasPrefix(env.URL, "https://") {
+		t.Fatalf("the test server URL %q is not https", env.URL)
+	}
+
+	return env
+}
+
+func runPulumiPluginOnStore(t *testing.T, store e2e.Store) {
 	t.Helper()
 
 	if store == e2e.StorePostgres && e2e.PostgresURL() == "" {
@@ -183,10 +178,11 @@ func runPulumiPluginOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
 	}
 
 	ctx := t.Context()
-	env := e2e.NewEnv(ctx, t, cli, store)
+	env := newPluginEnv(t, store)
+
 	api := pluginAPI(env)
 	signer := pgpfixture.NewSigner(t)
-	platform := runtime.GOOS + "_" + runtime.GOARCH
+	platform := "linux_amd64"
 
 	api.addKey(ctx, t, signer)
 
@@ -261,13 +257,35 @@ func corruptPluginDownload(ctx context.Context, t *testing.T, env *e2e.Env, api 
 	}
 }
 
-// pluginDocsBlock matches one sh code block of the docs page.
-var pluginDocsBlock = regexp.MustCompile("(?s)```sh\n(.*?)```")
+const (
+	// docsHost is the example server of the docs page. The test sends each
+	// request to the test server in its place.
+	docsHost = "https://dustpan.example.com"
+	// docsShellVariable is the one shell variable of the docs page. It holds
+	// the access token, and the test puts its own token in its place.
+	docsShellVariable = "DUSTPAN_TOKEN"
+	// docsKeyFile is the file of the public key that the key command reads.
+	docsKeyFile = "release-key.asc"
+	// docsUploadPlaceholder is the upload token on the docs page that the
+	// test replaces with the token of an earlier upload answer.
+	docsUploadPlaceholder = `"<token>"`
+	// docsAnswerLimit is the most bytes the test reads from one answer.
+	docsAnswerLimit = 64 << 20
+)
+
+var (
+	// pluginDocsBlock matches one sh code block of the docs page.
+	pluginDocsBlock = regexp.MustCompile("(?s)```sh\n(.*?)```")
+	// docsVariableName matches the name of a shell variable.
+	docsVariableName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*`)
+)
 
 // TestPulumiPluginDocsCommands runs each command of the docs page against the
-// test server: the four curl commands with the token and the upload tokens
-// changed. The test server runs with the environment of the real CLI. A
-// command that the test does not know fails the test.
+// test server. The test parses each curl command and sends its request as
+// written. It changes only the variables: the token, the example host, the
+// files and the upload tokens of earlier answers. The test uses no Pulumi CLI
+// binary. A command, a shell construct or a curl option that the test does not
+// know fails the test.
 func TestPulumiPluginDocsCommands(t *testing.T) {
 	t.Parallel()
 
@@ -280,25 +298,14 @@ func TestPulumiPluginDocsCommands(t *testing.T) {
 		t.Fatalf("read %s: %v", pluginDocsPage, err)
 	}
 
-	commands := make([]string, 0, 4)
+	blocks := make([]string, 0, 4)
 
 	for _, m := range pluginDocsBlock.FindAllStringSubmatch(string(raw), -1) {
-		commands = append(commands, strings.Join(strings.Fields(strings.ReplaceAll(m[1], "\\\n", " ")), " "))
+		blocks = append(blocks, m[1])
 	}
 
-	if len(commands) != 4 {
-		t.Fatalf("%s holds %d sh commands, want 4", pluginDocsPage, len(commands))
-	}
-
-	fetcher := sharedFetcher(t)
-	tool := e2e.Pulumi()
-
-	installCtx, cancel := context.WithTimeout(t.Context(), installLimit)
-	t.Cleanup(cancel)
-
-	cli, err := fetcher.Install(installCtx, tool, tool.Single())
-	if err != nil {
-		t.Fatalf("install %s: %v", tool.Name, err)
+	if len(blocks) != 4 {
+		t.Fatalf("%s holds %d sh blocks, want 4", pluginDocsPage, len(blocks))
 	}
 
 	databases, err := e2e.Databases()
@@ -314,78 +321,679 @@ func TestPulumiPluginDocsCommands(t *testing.T) {
 				t.Skip("set DUSTPAN_TEST_POSTGRES_URL to run the PostgreSQL suite")
 			}
 
-			runPluginDocs(t, e2e.NewEnv(t.Context(), t, cli, db), commands)
+			runPluginDocs(t, newPluginEnv(t, db), blocks)
 		})
 	}
 }
 
-// runPluginDocs sends the commands of the docs page in their order.
-func runPluginDocs(t *testing.T, env *e2e.Env, commands []string) {
+// docsRun holds what the commands of the docs page share: the test server,
+// the values of the variables and the upload tokens of the earlier answers.
+type docsRun struct {
+	env    *e2e.Env
+	client *http.Client
+	signer pgpfixture.Signer
+	set    pluginSet
+	// dir holds the files that a command reads: the key and the release.
+	dir string
+	// uploads holds the upload token of each file name.
+	uploads map[string]string
+}
+
+// runPluginDocs runs the commands of the docs page in their order, and fails
+// the test unless each of the four commands ran.
+func runPluginDocs(t *testing.T, env *e2e.Env, blocks []string) {
 	t.Helper()
 
-	ctx := t.Context()
-	api := pluginAPI(env)
 	signer := pgpfixture.NewSigner(t)
-	set := buildPlugin(t, signer, "1.0.0", "linux_amd64")
-	files := set.files()
+	run := &docsRun{
+		env: env, client: env.BrowserClient(t), signer: signer, set: buildPlugin(t, signer, "1.0.0", "linux_amd64"),
+		dir: t.TempDir(), uploads: map[string]string{},
+	}
 
-	for _, cmd := range commands {
-		switch {
-		case strings.Contains(cmd, "/registry/plugins/"+set.archiveName):
-			downloadPlugin(ctx, t, api, set)
-		case strings.Contains(cmd, "/registry/keys"):
-			api.addKey(ctx, t, signer)
-		case strings.Contains(cmd, "/registry/uploads"):
-			if !strings.Contains(cmd, "--data-binary @"+set.archiveName) {
-				t.Fatalf("the upload command %q does not name %s", cmd, set.archiveName)
+	writeDocsFile(t, run.dir, docsKeyFile, run.signer.Key.Armored)
+
+	for name, data := range run.set.files() {
+		writeDocsFile(t, run.dir, name, data)
+	}
+
+	base := docsHost + pluginAPI(env).base
+	ran := map[string]int{}
+
+	for _, block := range blocks {
+		for _, words := range shellCommands(t, block, docsVars{token: env.TokenA(), dir: run.dir}) {
+			req := parseCurl(t, words)
+			path := strings.TrimPrefix(req.url, base)
+
+			switch path {
+			case "/keys":
+				run.addKey(t, req)
+			case "/uploads":
+				run.upload(t, req)
+			case "/plugins/" + pluginName + "/versions/1.0.0":
+				run.publish(t, req)
+			case "/plugins/" + run.set.archiveName:
+				run.download(t, req)
+			default:
+				t.Fatalf("the docs command %q sends to %s, which the test does not know", words, req.url)
 			}
-		case strings.Contains(cmd, "/registry/plugins/"+pluginName+"/versions/1.0.0"):
-			publishDocsCommand(ctx, t, api, cmd, files)
-		default:
-			t.Fatalf("the docs command %q is not known to the test", cmd)
+
+			ran[path]++
+		}
+	}
+
+	if len(ran) != 4 {
+		t.Fatalf("the docs commands reached %v, want the key, upload, publish and download routes", ran)
+	}
+
+	for path, n := range ran {
+		if n != 1 {
+			t.Fatalf("the docs page has %d commands for %s, want 1", n, path)
 		}
 	}
 }
 
-// publishDocsCommand checks that the file names of the publish command of the
-// docs page are the names of files, stages each file, and sends the request.
-func publishDocsCommand(ctx context.Context, t *testing.T, api registryAPI, cmd string, files map[string][]byte) {
+// addKey sends the key command and asserts 201.
+func (r *docsRun) addKey(t *testing.T, req curlRequest) {
 	t.Helper()
 
-	_, rest, ok := strings.Cut(cmd, "-d '")
-	if !ok {
-		t.Fatalf("the publish command %q has no body", cmd)
+	status, body := r.send(t, req, r.dir, nil)
+	if status != http.StatusCreated || !strings.Contains(string(body), r.signer.Key.Fingerprint) {
+		t.Fatalf("the key command = %d %s, want 201 and the fingerprint", status, body)
+	}
+}
+
+// upload sends the upload command one time for each file of the release: the
+// page names the archive, and the test puts the name of each file in its
+// place. It keeps the upload token of each answer.
+func (r *docsRun) upload(t *testing.T, req curlRequest) {
+	t.Helper()
+
+	if req.dataFile != r.set.archiveName {
+		t.Fatalf("the upload command sends %q, want the file %s", req.dataFile, r.set.archiveName)
 	}
 
-	text, _, ok := strings.Cut(rest, "' https://")
-	if !ok {
-		t.Fatalf("the publish command %q has no address", cmd)
+	for name := range r.set.files() {
+		status, body := r.send(t, req, r.dir, map[string]string{r.set.archiveName: name})
+		if status != http.StatusCreated {
+			t.Fatalf("the upload command for %s = %d %s, want 201", name, status, body)
+		}
+
+		var doc struct {
+			Upload string `json:"upload"`
+		}
+
+		if err := json.Unmarshal(body, &doc); err != nil || doc.Upload == "" {
+			t.Fatalf("the upload answer for %s %q: %v", name, body, err)
+		}
+
+		r.uploads[name] = doc.Upload
 	}
+}
+
+// docsPublishFile is one file of the body of the publish command.
+type docsPublishFile struct {
+	Name   string `json:"name"`
+	Upload string `json:"upload"`
+}
+
+// publish puts the upload token of each named file in the place of each
+// "<token>" of the body, in the order of the files, sends the publish command
+// and asserts 200.
+func (r *docsRun) publish(t *testing.T, req curlRequest) {
+	t.Helper()
 
 	var doc struct {
-		Files []map[string]string `json:"files"`
+		Files []docsPublishFile `json:"files"`
 	}
 
-	if err := json.Unmarshal([]byte(text), &doc); err != nil || len(doc.Files) != len(files) {
-		t.Fatalf("the body of the publish command %q: %v", text, err)
+	if err := json.Unmarshal(req.data, &doc); err != nil {
+		t.Fatalf("the body of the publish command %q: %v", req.data, err)
+	}
+
+	text := string(req.data)
+	if len(doc.Files) != len(r.set.files()) || strings.Count(text, docsUploadPlaceholder) != len(doc.Files) {
+		t.Fatalf("the publish command names %d files and %d upload tokens, want %d of each",
+			len(doc.Files), strings.Count(text, docsUploadPlaceholder), len(r.set.files()))
 	}
 
 	for _, f := range doc.Files {
-		data, known := files[f["name"]]
-		if !known {
-			t.Fatalf("the publish command names %q, which is not a file of the release", f["name"])
+		token, ok := r.uploads[f.Name]
+		if !ok || f.Upload != "<token>" {
+			t.Fatalf("the publish command names %q with upload %q; no earlier command uploaded it", f.Name, f.Upload)
 		}
 
-		f["upload"] = api.stage(ctx, t, data)
+		quoted, err := json.Marshal(token)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+
+		text = strings.Replace(text, docsUploadPlaceholder, string(quoted), 1)
 	}
 
-	body, err := json.Marshal(doc)
+	req.data = []byte(text)
+
+	status, body := r.send(t, req, r.dir, nil)
+	if status != http.StatusOK || !strings.Contains(string(body), r.signer.Key.Fingerprint) {
+		t.Fatalf("the publish command = %d %s, want 200 and the fingerprint", status, body)
+	}
+}
+
+// download sends the download command in a new, empty directory, asserts 200
+// and compares the file that the command wrote with the published archive.
+func (r *docsRun) download(t *testing.T, req curlRequest) {
+	t.Helper()
+
+	if req.output != r.set.archiveName {
+		t.Fatalf("the download command writes %q, want %s", req.output, r.set.archiveName)
+	}
+
+	out := t.TempDir()
+
+	status, body := r.send(t, req, out, nil)
+	if status != http.StatusOK {
+		t.Fatalf("the download command = %d %s, want 200", status, body)
+	}
+
+	got := readDocsFile(t, out, req.output)
+	if !bytes.Equal(got, r.set.archive) {
+		t.Fatalf("the download command wrote %d bytes, want the %d bytes of the archive", len(got), len(r.set.archive))
+	}
+}
+
+// send sends req to the test server with the TLS client of the env. It reads
+// the body file in r.dir, with the names in rename changed, and writes the
+// answer to the output file in out. It returns the status and the answer.
+func (r *docsRun) send(t *testing.T, req curlRequest, out string, rename map[string]string) (int, []byte) {
+	t.Helper()
+
+	data := req.data
+
+	if req.dataFile != "" {
+		name := req.dataFile
+		if to, ok := rename[name]; ok {
+			name = to
+		}
+
+		data = readDocsFile(t, r.dir, name)
+		if req.stripNewlines {
+			data = bytes.ReplaceAll(bytes.ReplaceAll(data, []byte("\r"), nil), []byte("\n"), nil)
+		}
+	}
+
+	var body io.Reader
+	if data != nil {
+		body = bytes.NewReader(data)
+	}
+
+	target := r.env.URL + strings.TrimPrefix(req.url, docsHost)
+
+	hr, err := http.NewRequestWithContext(t.Context(), req.method, target, body)
 	if err != nil {
-		t.Fatalf("marshal: %v", err)
+		t.Fatalf("the request of %s %s: %v", req.method, req.url, err)
 	}
 
-	resp := api.call(ctx, t, http.MethodPut, "/plugins/"+pluginName+"/versions/1.0.0", string(body))
-	if resp.Status != http.StatusOK {
-		t.Fatalf("publish of the docs command = %d %s", resp.Status, resp.Body)
+	hr.Header = req.header.Clone()
+	// curl sends these two headers when the command does not set them.
+	if hr.Header.Get("User-Agent") == "" {
+		hr.Header.Set("User-Agent", "curl")
 	}
+
+	if hr.Header.Get("Accept") == "" {
+		hr.Header.Set("Accept", "*/*")
+	}
+
+	resp, err := r.client.Do(hr)
+	if err != nil {
+		t.Fatalf("%s %s: %v", req.method, req.url, err)
+	}
+
+	defer func() {
+		if closeErr := resp.Body.Close(); closeErr != nil {
+			t.Errorf("close the answer of %s %s: %v", req.method, req.url, closeErr)
+		}
+	}()
+
+	answer, err := io.ReadAll(io.LimitReader(resp.Body, docsAnswerLimit))
+	if err != nil {
+		t.Fatalf("read the answer of %s %s: %v", req.method, req.url, err)
+	}
+
+	if req.output != "" {
+		writeDocsFile(t, out, req.output, answer)
+	}
+
+	return resp.StatusCode, answer
+}
+
+// docsVars are the values of the variables of the docs page: the token for
+// the token variable, and the directory of the files that a command reads.
+type docsVars struct {
+	token string
+	dir   string
+}
+
+// curlRequest is the request of one curl command of the docs page.
+type curlRequest struct {
+	method string
+	url    string
+	header http.Header
+	// data is the body that the command gives in the text, or nil.
+	data []byte
+	// dataFile is the file whose bytes are the body, or "".
+	dataFile string
+	// stripNewlines removes CR and LF from the bytes of dataFile, as curl
+	// does for --data @file.
+	stripNewlines bool
+	// upload is true for --upload-file, which sends a PUT by default.
+	upload bool
+	// output is the file that the command writes the answer to, or "".
+	output string
+}
+
+// parseCurl parses the words of one curl command. An option that the parser
+// does not know, a second body or a second URL fails the test.
+func parseCurl(t *testing.T, words []string) curlRequest {
+	t.Helper()
+
+	if len(words) == 0 || words[0] != "curl" {
+		t.Fatalf("the docs command %q is not a curl command", words)
+	}
+
+	req := curlRequest{
+		method: "", url: "", header: http.Header{}, data: nil, dataFile: "",
+		stripNewlines: false, upload: false, output: "",
+	}
+
+	for i := 1; i < len(words); {
+		i = req.parseWord(t, words, i)
+	}
+
+	if req.url == "" {
+		t.Fatalf("the curl command %q names no URL", words)
+	}
+
+	req.setDefaults()
+
+	return req
+}
+
+// parseWord parses the word at i of words, with its value for an option, and
+// returns the index of the next word. Each option that the parser knows takes
+// one value.
+func (req *curlRequest) parseWord(t *testing.T, words []string, i int) int {
+	t.Helper()
+
+	word := words[i]
+
+	if !strings.HasPrefix(word, "-") {
+		req.setURL(t, word)
+
+		return i + 1
+	}
+
+	if i+1 >= len(words) {
+		t.Fatalf("the curl option %s of %q has no value", word, words)
+	}
+
+	value := words[i+1]
+
+	switch word {
+	case "-X", "--request":
+		req.method = value
+	case "-H", "--header":
+		name, v, ok := strings.Cut(value, ":")
+		if !ok || strings.TrimSpace(name) == "" {
+			t.Fatalf("the curl header %q of %q has no name", value, words)
+		}
+
+		req.header.Add(strings.TrimSpace(name), strings.TrimSpace(v))
+	case "-d", "--data", "--data-binary", "--data-raw", "-T", "--upload-file":
+		req.setBody(t, word, value)
+	case "-o", "--output":
+		req.output = value
+	default:
+		t.Fatalf("the curl option %s of %q is not known to the test", word, words)
+	}
+
+	return i + 2
+}
+
+// setURL sets the URL of the command. A second URL, or a URL that is not on
+// the example host, fails the test.
+func (req *curlRequest) setURL(t *testing.T, word string) {
+	t.Helper()
+
+	if req.url != "" {
+		t.Fatalf("the curl command names two URLs: %s and %s", req.url, word)
+	}
+
+	if !strings.HasPrefix(word, docsHost+"/") {
+		t.Fatalf("the curl URL %q is not on the example host %s", word, docsHost)
+	}
+
+	req.url = word
+}
+
+// setBody sets the body of the option opt with the value v as curl reads it.
+func (req *curlRequest) setBody(t *testing.T, opt, v string) {
+	t.Helper()
+
+	if req.data != nil || req.dataFile != "" {
+		t.Fatalf("the curl command gives a second body with %s", opt)
+	}
+
+	switch {
+	case opt == "-T" || opt == "--upload-file":
+		req.dataFile, req.upload = v, true
+	case opt == "--data-raw":
+		req.data = []byte(v)
+	case strings.HasPrefix(v, "@"):
+		req.dataFile, req.stripNewlines = strings.TrimPrefix(v, "@"), opt != "--data-binary"
+	default:
+		req.data = []byte(v)
+	}
+}
+
+// setDefaults sets the method and the content type that curl sends when the
+// command does not set them.
+func (req *curlRequest) setDefaults() {
+	hasBody := req.data != nil || req.dataFile != ""
+
+	if req.method == "" {
+		switch {
+		case req.upload:
+			req.method = http.MethodPut
+		case hasBody:
+			req.method = http.MethodPost
+		default:
+			req.method = http.MethodGet
+		}
+	}
+
+	if hasBody && !req.upload && req.header.Get("Content-Type") == "" {
+		req.header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+}
+
+// shellCommands splits the text of one sh block into commands and each
+// command into words, as a POSIX shell does for the constructs of the docs
+// page: quotes, a backslash, a line continuation, the token variable and the
+// command substitutions $(uuidgen) and $(jq -Rs . < file). Any other
+// variable, substitution or shell operator fails the test.
+func shellCommands(t *testing.T, text string, v docsVars) [][]string {
+	t.Helper()
+
+	lx := &shellLexer{t: t, text: text, vars: v, commands: nil, words: nil, cur: strings.Builder{}, inWord: false}
+
+	for i := 0; i < len(text); {
+		i = lx.step(i)
+	}
+
+	lx.endCommand()
+
+	return lx.commands
+}
+
+// shellLexer holds the state of shellCommands.
+type shellLexer struct {
+	t        *testing.T
+	text     string
+	vars     docsVars
+	commands [][]string
+	words    []string
+	cur      strings.Builder
+	inWord   bool
+}
+
+// step reads the text at i and returns the index of the next byte to read.
+func (lx *shellLexer) step(i int) int {
+	lx.t.Helper()
+
+	c := lx.text[i]
+
+	switch {
+	case c == '\n':
+		lx.endCommand()
+
+		return i + 1
+	case c == ' ' || c == '\t':
+		lx.endWord()
+
+		return i + 1
+	case c == '\\':
+		return lx.escaped(i)
+	case c == '\'':
+		return lx.singleQuoted(i)
+	case c == '"':
+		lx.inWord = true
+
+		return doubleQuoted(lx.t, lx.text, i+1, lx.vars, &lx.cur)
+	case strings.IndexByte("$|&;<>()`*?[~", c) >= 0 || (c == '#' && !lx.inWord):
+		lx.t.Fatalf("the docs block %q has the shell construct %q outside quotes, which the test does not run",
+			lx.text, string(c))
+
+		return len(lx.text)
+	default:
+		lx.cur.WriteByte(c)
+		lx.inWord = true
+
+		return i + 1
+	}
+}
+
+// escaped reads the backslash at i: a line continuation, or the next byte as
+// it is.
+func (lx *shellLexer) escaped(i int) int {
+	lx.t.Helper()
+
+	if i+1 >= len(lx.text) {
+		lx.t.Fatalf("the docs block %q ends with a backslash", lx.text)
+	}
+
+	if lx.text[i+1] != '\n' {
+		lx.cur.WriteByte(lx.text[i+1])
+		lx.inWord = true
+	}
+
+	return i + 2
+}
+
+// singleQuoted reads the single-quoted string at i as it is.
+func (lx *shellLexer) singleQuoted(i int) int {
+	lx.t.Helper()
+
+	end := strings.IndexByte(lx.text[i+1:], '\'')
+	if end < 0 {
+		lx.t.Fatalf("the docs block %q has an open single quote", lx.text)
+	}
+
+	lx.cur.WriteString(lx.text[i+1 : i+1+end])
+	lx.inWord = true
+
+	return i + end + 2
+}
+
+// endWord ends the current word, if there is one.
+func (lx *shellLexer) endWord() {
+	if lx.inWord {
+		lx.words = append(lx.words, lx.cur.String())
+		lx.cur.Reset()
+		lx.inWord = false
+	}
+}
+
+// endCommand ends the current word and the current command, if there is one.
+func (lx *shellLexer) endCommand() {
+	lx.endWord()
+
+	if len(lx.words) > 0 {
+		lx.commands = append(lx.commands, lx.words)
+		lx.words = nil
+	}
+}
+
+// doubleQuoted reads the text of a double-quoted string from i to cur and
+// returns the index after the closing quote.
+func doubleQuoted(t *testing.T, text string, i int, v docsVars, cur *strings.Builder) int {
+	t.Helper()
+
+	for i < len(text) {
+		c := text[i]
+
+		switch c {
+		case '"':
+			return i + 1
+		case '\\':
+			if i+1 < len(text) && strings.IndexByte("\"\\$`\n", text[i+1]) >= 0 {
+				if text[i+1] != '\n' {
+					cur.WriteByte(text[i+1])
+				}
+
+				i += 2
+
+				continue
+			}
+
+			cur.WriteByte(c)
+			i++
+		case '`':
+			t.Fatalf("the docs block %q has a backquote, which the test does not run", text)
+		case '$':
+			i = expandDocs(t, text, i, v, cur)
+		default:
+			cur.WriteByte(c)
+			i++
+		}
+	}
+
+	t.Fatalf("the docs block %q has an open double quote", text)
+
+	return i
+}
+
+// expandDocs writes the value of the expansion at i to cur and returns the
+// index after it. It knows the token variable and the two command
+// substitutions of the docs page.
+func expandDocs(t *testing.T, text string, i int, v docsVars, cur *strings.Builder) int {
+	t.Helper()
+
+	rest := text[i+1:]
+
+	if strings.HasPrefix(rest, "(") {
+		end := strings.IndexByte(rest, ')')
+		if end < 0 {
+			t.Fatalf("the docs block %q has an open command substitution", text)
+		}
+
+		inner := rest[1:end]
+		if strings.ContainsAny(inner, "($`\"'") {
+			t.Fatalf("the command substitution %q is not known to the test", inner)
+		}
+
+		cur.WriteString(substituteDocs(t, inner, v))
+
+		return i + 1 + end + 1
+	}
+
+	name := docsVariableName.FindString(rest)
+	if name != docsShellVariable {
+		t.Fatalf("the docs block %q uses a variable at %q that is not known to the test", text, rest)
+	}
+
+	cur.WriteString(v.token)
+
+	return i + 1 + len(name)
+}
+
+// substituteDocs returns the output of the command substitution inner: a new
+// UUID for uuidgen, and for jq -Rs . the JSON string of the file in v.dir,
+// without the last newline, as the shell gives it.
+func substituteDocs(t *testing.T, inner string, v docsVars) string {
+	t.Helper()
+
+	f := strings.Fields(inner)
+
+	switch {
+	case len(f) == 1 && f[0] == "uuidgen":
+		return newDocsUUID(t)
+	case len(f) == 5 && f[0] == "jq" && f[1] == "-Rs" && f[2] == "." && f[3] == "<":
+		var buf bytes.Buffer
+
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(false)
+
+		if err := enc.Encode(string(readDocsFile(t, v.dir, f[4]))); err != nil {
+			t.Fatalf("encode %s: %v", f[4], err)
+		}
+
+		return strings.TrimRight(buf.String(), "\n")
+	default:
+		t.Fatalf("the command substitution %q is not known to the test", inner)
+	}
+
+	return ""
+}
+
+// newDocsUUID returns a random UUID, as uuidgen writes it.
+func newDocsUUID(t *testing.T) string {
+	t.Helper()
+
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		t.Fatalf("random UUID: %v", err)
+	}
+
+	b[6] = b[6]&0x0f | 0x40
+	b[8] = b[8]&0x3f | 0x80
+
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+// writeDocsFile writes data to the file name in dir. The name must be a
+// local file name.
+func writeDocsFile(t *testing.T, dir, name string, data []byte) {
+	t.Helper()
+
+	root := openDocsRoot(t, dir, name)
+
+	if err := root.WriteFile(name, data, 0o600); err != nil {
+		t.Fatalf("write %s: %v", name, err)
+	}
+}
+
+// readDocsFile reads the file name in dir. The name must be a local file name.
+func readDocsFile(t *testing.T, dir, name string) []byte {
+	t.Helper()
+
+	root := openDocsRoot(t, dir, name)
+
+	data, err := root.ReadFile(name)
+	if err != nil {
+		t.Fatalf("read %s: %v", name, err)
+	}
+
+	return data
+}
+
+// openDocsRoot opens dir for a file of a docs command, and refuses a name
+// that is not a local file name of dir.
+func openDocsRoot(t *testing.T, dir, name string) *os.Root {
+	t.Helper()
+
+	if !filepath.IsLocal(name) || filepath.Base(name) != name {
+		t.Fatalf("the docs command names the file %q, which is not a file name", name)
+	}
+
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatalf("open %s: %v", dir, err)
+	}
+
+	t.Cleanup(func() {
+		if err := root.Close(); err != nil {
+			t.Errorf("close %s: %v", dir, err)
+		}
+	})
+
+	return root
 }

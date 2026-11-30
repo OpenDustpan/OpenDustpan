@@ -323,6 +323,20 @@ func (m *memAudit) Append(_ context.Context, _ namespace.Fence, e audit.Entry) (
 	return e, nil
 }
 
+// testAuthz is the authorizer of the service in these tests. It allows each
+// action, except each action on the subjects in deny.
+type testAuthz struct{ deny map[string]bool }
+
+func (a testAuthz) Authorize(
+	_ context.Context, p identity.Principal, action identity.Action, obj identity.Object,
+) error {
+	if a.deny[p.Subject] {
+		return fmt.Errorf("%w: %s may not %s on %s", identity.ErrDenied, p.Subject, action, obj.String())
+	}
+
+	return nil
+}
+
 // principalOf returns a person with the given subject.
 func principalOf(subject string) identity.Principal {
 	var p identity.Principal
@@ -390,6 +404,7 @@ func configAudit(store *memStore, blobs blob.Store, ns nsStub, at time.Time, sin
 		Inspector:             v,
 		Blobs:                 blobs,
 		Namespaces:            ns,
+		Authorizer:            testAuthz{deny: nil},
 		Audit:                 sinks.aud,
 		Logger:                sinks.logger,
 		OnAuditFailure:        sinks.onFail,

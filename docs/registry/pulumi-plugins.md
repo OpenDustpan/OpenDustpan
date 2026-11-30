@@ -1,12 +1,16 @@
-# Publish and install a private Pulumi plugin
+# Publish and download a private Pulumi plugin
 
 This page shows how a platform team publishes a private Pulumi resource plugin
-to OpenDustpan, and how the Pulumi CLI installs it. The registry holds the
-plugins that a team builds itself. It does not copy them from a public source.
+to OpenDustpan, and how a person or a job downloads the archive with an HTTP
+request. The registry holds the plugins that a team builds itself. It does not
+copy them from a public source.
+
+The Pulumi CLI `plugin install` command does not work with a private route yet.
+See [The Pulumi CLI](#the-pulumi-cli).
 
 Each version of a plugin is signed. The server checks the signature and the
 SHA-256 of each archive when you publish. The server checks the SHA-256 of the
-stored archive again when the CLI downloads it, before it sends one byte.
+stored archive again when you download it, before it sends one byte.
 
 The paths of the API are under `/api/dustpan/v1`.
 
@@ -85,7 +89,7 @@ A refused publish stores no release and writes an audit entry with the reason.
 A published version never changes. Publish other files for the same version and
 the server answers 409. Fix a mistake with a new version.
 
-## Step 3: install the plugin
+## Step 3: download the plugin
 
 Download the archive of your platform from the plugin route of the namespace:
 
@@ -95,9 +99,19 @@ curl -H "Authorization: token $DUSTPAN_TOKEN" \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/plugins/pulumi-resource-payments-v1.0.0-linux-amd64.tar.gz
 ```
 
-The file name in the path is the file name that the Pulumi CLI asks for. The server sends the archive only when the caller holds `registry:read` in the
+The server sends the archive only when the caller holds `registry:read` in the
 namespace. A caller with no token gets 401. A caller with no read access, or a
 URL of another namespace, gets 404.
+
+## The Pulumi CLI
+
+The `pulumi plugin install` command does not work with a private route yet. For
+a server that is not a public plugin server, the CLI sends a credential only
+when the address of the server holds a user name and a password before the host
+name. It never sends an access token. The plugin route reads the access token
+in the `Authorization` header only, so the CLI gets 401. A later change will
+add a way to install from a private route. Until then, download the archive
+with the command of step 3.
 
 ## What the registry refuses at download
 

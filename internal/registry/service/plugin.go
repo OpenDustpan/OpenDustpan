@@ -29,6 +29,8 @@ const (
 	reasonBlobRead       = "blob-read-failed"
 	reasonStoreRead      = "store-read-failed"
 	reasonSendFailed     = "send-failed"
+	reasonReadDenied     = "read-denied"
+	reasonAuthorizeError = "authorize-failed"
 )
 
 // spoolChunkBytes is the size of one read of the copy of a blob to its spool.
@@ -66,12 +68,39 @@ type PluginRequest struct {
 func (r PluginRequest) platform() string { return r.OS + "_" + r.Arch }
 
 // pluginDownload is a stored archive of a release of kind plugin, in the
-// namespace of the request. Only resolvePlugin builds one, and only from a
-// release of kind plugin at the address of the request.
+// namespace of the request. Only newPluginDownload builds one, and only from a
+// release of kind plugin at the address of the request. A release has no ID of
+// its own: the namespace record (with its ID), the address and the version name
+// it. The digest of the blob is checked when the archive is opened, in
+// StreamPluginArchive, and PluginArchive holds the verified digest.
 type pluginDownload struct {
 	rec     namespace.Namespace
 	version string
 	archive registry.Archive
+}
+
+// newPluginDownload returns the download of the archive of rel for req in the
+// namespace rec. It returns registry.ErrNotFound for a namespace record that
+// is not the namespace of req, a release of another kind, namespace, name or
+// version, and a release with no archive for the platform of req.
+func newPluginDownload(rec namespace.Namespace, rel registry.Release, req PluginRequest) (*pluginDownload, error) {
+	addr := registry.Address{Namespace: req.Namespace, Kind: registry.KindPlugin, Name: req.Name, System: ""}
+
+	// Defense in depth: the store reads the release at the address of the
+	// request. This check stays so that a store that ignores the kind, the
+	// namespace or the version cannot serve a provider release or a release of
+	// another namespace as a plugin.
+	if rec.Name != req.Namespace || rel.Address != addr || rel.Version != req.Version {
+		return nil, registry.ErrNotFound
+	}
+
+	for _, a := range rel.Archives {
+		if a.Platform == req.platform() {
+			return &pluginDownload{rec: rec, version: rel.Version, archive: a}, nil
+		}
+	}
+
+	return nil, registry.ErrNotFound
 }
 
 // PluginRef is a plugin archive that ResolvePluginArchive found. The zero
@@ -86,9 +115,10 @@ func (r PluginRef) Request() PluginRequest { return r.req }
 
 // ResolvePluginArchive finds the stored archive of req. It returns
 // identity.ErrUnauthenticated for a caller with no subject, and
-// registry.ErrNotFound for a request that is not valid, a namespace, a plugin,
-// a version or a platform that does not exist, and a release of another kind.
-// Each refusal in an existing namespace writes a denied audit entry.
+// registry.ErrNotFound for a caller without the registry read action in the
+// namespace, a request that is not valid, a namespace, a plugin, a version or a
+// platform that does not exist, and a release of another kind. Each refusal in
+// an existing namespace writes an audit entry.
 func (s *Service) ResolvePluginArchive(ctx context.Context, c *Caller, req PluginRequest) (PluginRef, error) {
 	var none PluginRef
 
@@ -105,6 +135,10 @@ func (s *Service) ResolvePluginArchive(ctx context.Context, c *Caller, req Plugi
 	rec, err := s.namespaces.GetNamespace(ctx, req.Namespace)
 	if err != nil {
 		return none, notFound(err)
+	}
+
+	if authErr := s.authorizePluginRead(ctx, c, rec); authErr != nil {
+		return none, authErr
 	}
 
 	addr := registry.Address{Namespace: rec.Name, Kind: registry.KindPlugin, Name: req.Name, System: ""}
@@ -128,25 +162,39 @@ func (s *Service) ResolvePluginArchive(ctx context.Context, c *Caller, req Plugi
 		return none, fmt.Errorf("get release: %w", err)
 	}
 
-	// Defense in depth: the store reads the release at the address of the
-	// request. This check stays so that a store that ignores the kind, the
-	// namespace or the version cannot serve a provider release or a release
-	// of another namespace as a plugin.
-	if rel.Address != addr || rel.Version != req.Version {
+	dl, err := newPluginDownload(rec, rel, req)
+	if err != nil {
 		s.recordPlugin(ctx, c, pluginEvent{rec: rec, req: &req, arch: nil}, audit.OutcomeDenied, reasonNotFound)
 
-		return none, registry.ErrNotFound
+		return none, err
 	}
 
-	for _, a := range rel.Archives {
-		if a.Platform == req.platform() {
-			return PluginRef{req: req, dl: &pluginDownload{rec: rec, version: rel.Version, archive: a}}, nil
-		}
+	return PluginRef{req: req, dl: dl}, nil
+}
+
+// authorizePluginRead checks the registry read action of c in the namespace
+// rec. A denial gives registry.ErrNotFound, as an unknown plugin does, so the
+// answer does not tell whether the plugin exists. Every other error of the
+// authorizer refuses too. Each refusal writes its audit entry.
+func (s *Service) authorizePluginRead(ctx context.Context, c *Caller, rec namespace.Namespace) error {
+	// Defense in depth: the route authorizes the read action before it calls
+	// the service. This check stays so that a new caller of the service, or a
+	// route that lost its check, cannot read an archive without the action. It
+	// does not rely on the route.
+	err := s.authorizer.Authorize(ctx, c.Principal, identity.ActionRegistryRead, identity.NamespaceObject(rec.Name))
+	if err == nil {
+		return nil
 	}
 
-	s.recordPlugin(ctx, c, pluginEvent{rec: rec, req: &req, arch: nil}, audit.OutcomeDenied, reasonNotFound)
+	if errors.Is(err, identity.ErrDenied) {
+		s.recordPlugin(ctx, c, pluginEvent{rec: rec, req: nil, arch: nil}, audit.OutcomeDenied, reasonReadDenied)
 
-	return none, registry.ErrNotFound
+		return registry.ErrNotFound
+	}
+
+	s.recordPlugin(ctx, c, pluginEvent{rec: rec, req: nil, arch: nil}, audit.OutcomeFailure, reasonAuthorizeError)
+
+	return fmt.Errorf("authorize the plugin read: %w", err)
 }
 
 // validPluginRequest reports whether the fields of req are in their
@@ -162,7 +210,8 @@ func validPluginRequest(addr registry.Address, req PluginRequest) bool {
 // the check. It writes the success entry before it returns the archive. It
 // returns ErrIntegrity for a blob that fails the check, ErrArchiveMissing for a
 // missing blob, and registry.ErrNotFound for a reference that
-// ResolvePluginArchive did not make. The caller closes the archive.
+// ResolvePluginArchive did not make and for a caller without the registry read
+// action in the namespace. The caller closes the archive.
 func (s *Service) StreamPluginArchive(ctx context.Context, c *Caller, ref PluginRef) (*PluginArchive, error) {
 	if err := c.check(); err != nil {
 		return nil, err
@@ -180,7 +229,13 @@ func (s *Service) StreamPluginArchive(ctx context.Context, c *Caller, ref Plugin
 		return nil, registry.ErrNotFound
 	}
 
-	spool, err := s.checkedSpool(ctx, c, ref.req, dl)
+	// The caller of the stream can be another caller than the caller of the
+	// resolve, so the read action is checked again before the blob is read.
+	if err := s.authorizePluginRead(ctx, c, dl.rec); err != nil {
+		return nil, err
+	}
+
+	spool, digest, err := s.checkedSpool(ctx, c, ref.req, dl)
 	if err != nil {
 		return nil, err
 	}
@@ -192,35 +247,38 @@ func (s *Service) StreamPluginArchive(ctx context.Context, c *Caller, ref Plugin
 	}
 
 	return &PluginArchive{
-		checkedReader: spool, svc: s, caller: c, req: ref.req, dl: *dl, file: spool,
+		checkedReader: spool, svc: s, caller: c, req: ref.req, dl: *dl, digest: digest, file: spool,
 		closeOnce: sync.Once{}, closeErr: nil, finishOnce: sync.Once{},
 	}, nil
 }
 
 // checkedSpool copies the blob of dl into a spool file and checks its size and
-// its SHA-256 against the stored values. It returns the spool at its start.
-// Each refusal writes its audit entry.
+// its SHA-256 against the stored values. It returns the spool at its start and
+// the verified digest. Each refusal writes its audit entry.
 func (s *Service) checkedSpool(
 	ctx context.Context,
 	c *Caller,
 	req PluginRequest,
 	dl *pluginDownload,
-) (*os.File, error) {
+) (*os.File, string, error) {
 	r, refused := s.openPluginBlob(ctx, dl)
 	if refused == nil {
 		defer s.closeQuietly(ctx, r, "blob")
 
-		var spool *os.File
+		var (
+			spool  *os.File
+			digest string
+		)
 
-		spool, refused = s.spoolChecked(ctx, r, dl.archive)
+		spool, digest, refused = s.spoolChecked(ctx, r, dl.archive)
 		if refused == nil {
-			return spool, nil
+			return spool, digest, nil
 		}
 	}
 
 	s.recordPlugin(ctx, c, dl.event(&req), refused.outcome, refused.reason)
 
-	return nil, refused.err
+	return nil, "", refused.err
 }
 
 // pluginRefusal is a refused download: the outcome and the reason of its audit
@@ -270,12 +328,14 @@ func (s *Service) openPluginBlob(ctx context.Context, dl *pluginDownload) (io.Re
 }
 
 // spoolChecked copies r into a new spool file through a SHA-256 hash, and
-// returns the spool at its start only when the size and the digest are the
-// ones of archive.
-func (s *Service) spoolChecked(ctx context.Context, r io.Reader, archive registry.Archive) (*os.File, *pluginRefusal) {
+// returns the spool at its start and the verified digest only when the size
+// and the digest are the ones of archive.
+func (s *Service) spoolChecked(
+	ctx context.Context, r io.Reader, archive registry.Archive,
+) (*os.File, string, *pluginRefusal) {
 	spool, err := os.CreateTemp("", "dustpan-plugin-*")
 	if err != nil {
-		return nil, readFailed(errArchiveRead)
+		return nil, "", readFailed(errArchiveRead)
 	}
 
 	// The name goes away at once: the open file stays readable, and nothing is
@@ -283,7 +343,7 @@ func (s *Service) spoolChecked(ctx context.Context, r io.Reader, archive registr
 	if err = os.Remove(spool.Name()); err != nil {
 		s.closeQuietly(ctx, spool, "spool")
 
-		return nil, readFailed(errArchiveRead)
+		return nil, "", readFailed(errArchiveRead)
 	}
 
 	h := sha256.New()
@@ -292,22 +352,23 @@ func (s *Service) spoolChecked(ctx context.Context, r io.Reader, archive registr
 	if err != nil {
 		s.closeQuietly(ctx, spool, "spool")
 
-		return nil, readFailed(readFailure(ctx))
+		return nil, "", readFailed(readFailure(ctx))
 	}
 
-	if n != archive.Size || hex.EncodeToString(h.Sum(nil)) != archive.SHA256 {
+	digest := hex.EncodeToString(h.Sum(nil))
+	if n != archive.Size || digest != archive.SHA256 {
 		s.closeQuietly(ctx, spool, "spool")
 
-		return nil, corrupt()
+		return nil, "", corrupt()
 	}
 
 	if _, err = spool.Seek(0, io.SeekStart); err != nil {
 		s.closeQuietly(ctx, spool, "spool")
 
-		return nil, readFailed(errArchiveRead)
+		return nil, "", readFailed(errArchiveRead)
 	}
 
-	return spool, nil
+	return spool, digest, nil
 }
 
 // readFailure returns the error of a failed blob read: the error of the
@@ -431,6 +492,7 @@ type PluginArchive struct {
 	caller     *Caller
 	req        PluginRequest
 	dl         pluginDownload
+	digest     string
 	file       *os.File
 	closeOnce  sync.Once
 	closeErr   error
@@ -440,8 +502,9 @@ type PluginArchive struct {
 // Name returns the file name of the archive.
 func (a *PluginArchive) Name() string { return a.dl.archive.FileName }
 
-// SHA256 returns the stored SHA-256 of the archive.
-func (a *PluginArchive) SHA256() string { return a.dl.archive.SHA256 }
+// SHA256 returns the SHA-256 of the bytes that passed the check. It is the
+// stored SHA-256 of the archive.
+func (a *PluginArchive) SHA256() string { return a.digest }
 
 // Size returns the stored size of the archive in bytes.
 func (a *PluginArchive) Size() int64 { return a.dl.archive.Size }

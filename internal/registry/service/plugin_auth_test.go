@@ -3,10 +3,14 @@ package service_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/blob/blobfault"
 	"opendustpan.org/opendustpan/internal/registry/service"
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/registry"
@@ -20,14 +24,18 @@ func noRequest() service.PluginRequest {
 }
 
 // TestPluginDownload_AuthAndIsolation checks the guards of the service in front
-// of the download: the caller check, the boundary check of the request, and the
-// scope of every read to the namespace of the request. The grant of a caller is
-// checked by the adapter before the service runs; these tests send the hostile
-// input straight to the service, as if that check had failed.
+// of the download: the caller check, the read check of the service, the
+// boundary check of the request, and the scope of every read to the namespace
+// of the request. The route checks the read action too; these tests send the
+// hostile input straight to the service, as if that check had failed.
 func TestPluginDownload_AuthAndIsolation(t *testing.T) {
 	t.Parallel()
 
 	t.Run("guard: the caller check refuses a caller with no subject", testPluginCallerCheck)
+	t.Run("guard: the read check of resolve refuses a caller without the read action", testPluginResolveDenied)
+	t.Run("guard: the read check of the stream refuses a caller without the read action", testPluginStreamDenied)
+	t.Run("guard: an authorizer failure refuses the read", testPluginAuthorizerFails)
+	t.Run("the service needs an authorizer", testPluginNeedsAuthorizer)
 	t.Run("guard: the stream refuses a reference that Resolve did not make", testPluginForeignRef)
 	t.Run("guard: the boundary check refuses a hostile request before any store read", testPluginHostileRequest)
 	t.Run("guard: the boundary check refuses a hostile namespace name", testPluginHostileNamespace)
@@ -66,6 +74,143 @@ func testPluginCallerCheck(t *testing.T) {
 
 	if n := len(dlEntries(e)); n != 0 {
 		t.Fatalf("entries = %d, want 0", n)
+	}
+}
+
+// intruder is the subject that the authorizer of the read tests denies.
+const intruder = "user:eve"
+
+// errPolicyStoreDown is the failure of an authorizer in these tests. Its text
+// must never reach an audit entry.
+var errPolicyStoreDown = errors.New("policy store is down at host pg-7")
+
+// failingAuthz is an authorizer that fails with an error that is not a denial.
+type failingAuthz struct{}
+
+func (failingAuthz) Authorize(context.Context, identity.Principal, identity.Action, identity.Object) error {
+	return errPolicyStoreDown
+}
+
+// dlCounted returns an environment whose service asks authz and reads the
+// blob store through a wrapper that counts the calls.
+func dlCounted(t *testing.T, authz service.Authorizer) (*dlEnv, *blobfault.Store) {
+	t.Helper()
+
+	var counted *blobfault.Store
+
+	e := dlNewAuthz(t, func(inner blob.Store) blob.Store {
+		s, err := blobfault.New(inner)
+		if err != nil {
+			t.Fatalf("blobfault: %v", err)
+		}
+
+		counted = s
+
+		return s
+	}, authz)
+
+	return e, counted
+}
+
+func testPluginResolveDenied(t *testing.T) {
+	t.Parallel()
+
+	e, counted := dlCounted(t, testAuthz{deny: map[string]bool{subject: true}})
+	rel := dlSeed(t, e, registry.KindPlugin, []byte("bytes"))
+
+	ref, err := e.svc.ResolvePluginArchive(context.Background(), e.caller, dlRequest(acme))
+	if !errors.Is(err, registry.ErrNotFound) {
+		t.Fatalf("resolve = %v, want ErrNotFound", err)
+	}
+
+	if ref.Request() != noRequest() {
+		t.Fatalf("resolve gave a reference: %+v", ref)
+	}
+
+	if n := e.store.gets.Load(); n != 0 {
+		t.Fatalf("store reads = %d, want 0", n)
+	}
+
+	if n := counted.Calls("Get"); n != 0 {
+		t.Fatalf("blob reads = %d, want 0", n)
+	}
+
+	en := dlOnlyEntry(t, e)
+	dlCheckDenied(t, en, "read-denied", rel.Archives[0].SHA256)
+
+	if len(en.Changes) != 0 || en.Version != "" {
+		t.Fatalf("the entry of a denied read names the release: %+v", en)
+	}
+}
+
+func testPluginStreamDenied(t *testing.T) {
+	t.Parallel()
+
+	e, counted := dlCounted(t, testAuthz{deny: map[string]bool{intruder: true}})
+	dlSeed(t, e, registry.KindPlugin, []byte("bytes"))
+
+	ref, err := e.svc.ResolvePluginArchive(context.Background(), e.caller, dlRequest(acme))
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+
+	// Another caller, without the read action, uses the reference.
+	got, err := e.svc.StreamPluginArchive(context.Background(), callerOf(intruder), ref)
+	dlNoBytes(t, got)
+
+	if !errors.Is(err, registry.ErrNotFound) {
+		t.Fatalf("stream = %v, want ErrNotFound", err)
+	}
+
+	if n := counted.Calls("Get"); n != 0 {
+		t.Fatalf("blob reads = %d, want 0", n)
+	}
+
+	en := dlOnlyEntry(t, e)
+	if en.Outcome != audit.OutcomeDenied || en.Reason != "read-denied" || en.Subject != intruder ||
+		en.Action != string(identity.ActionRegistryRead) {
+		t.Fatalf("entry = %+v", en)
+	}
+}
+
+func testPluginAuthorizerFails(t *testing.T) {
+	t.Parallel()
+
+	e, counted := dlCounted(t, failingAuthz{})
+	dlSeed(t, e, registry.KindPlugin, []byte("bytes"))
+
+	ref, err := e.svc.ResolvePluginArchive(context.Background(), e.caller, dlRequest(acme))
+	if err == nil || !errors.Is(err, errPolicyStoreDown) {
+		t.Fatalf("resolve = %v, want the authorizer failure", err)
+	}
+
+	if ref.Request() != noRequest() {
+		t.Fatalf("resolve gave a reference: %+v", ref)
+	}
+
+	if n := e.store.gets.Load(); n != 0 {
+		t.Fatalf("store reads = %d, want 0", n)
+	}
+
+	if n := counted.Calls("Get"); n != 0 {
+		t.Fatalf("blob reads = %d, want 0", n)
+	}
+
+	en := dlOnlyEntry(t, e)
+	if en.Outcome != audit.OutcomeFailure || en.Reason != "authorize-failed" ||
+		strings.Contains(fmt.Sprintf("%+v", en), "pg-7") {
+		t.Fatalf("entry = %+v", en)
+	}
+}
+
+func testPluginNeedsAuthorizer(t *testing.T) {
+	t.Parallel()
+
+	cfg := config(newMemStore(), struct{ blob.Store }{nil}, nsStub{}, fixtureNow())
+	cfg.Authorizer = nil
+
+	if _, err := service.New(cfg); !errors.Is(err, service.ErrMissingDependency) {
+		t.Fatalf("new without an authorizer = %v, want ErrMissingDependency", err)
 	}
 }
 

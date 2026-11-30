@@ -87,6 +87,9 @@ type Config struct {
 	Inspector  registry.KeyInspector
 	Blobs      blob.Store
 	Namespaces Namespaces
+	// Authorizer is required: it checks the registry read action of each plugin
+	// download at the point of use.
+	Authorizer Authorizer
 	// Audit is required: it records the refused publishes.
 	Audit Auditor
 	// Logger is required: it logs a refused publish whose audit entry could not be written.
@@ -108,6 +111,16 @@ type Auditor interface {
 	Append(ctx context.Context, fence namespace.Fence, e audit.Entry) (audit.Entry, error)
 }
 
+// Authorizer decides whether a principal may act on an object.
+// identity.Authorizer satisfies it. The service asks it before each read of a
+// plugin archive, so a caller that skips the check of its own route still
+// cannot read an archive without the action.
+type Authorizer interface {
+	// Authorize returns nil if allowed and an error wrapping identity.ErrDenied
+	// otherwise.
+	Authorize(ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object) error
+}
+
 // Service implements the use cases of the registry.
 type Service struct {
 	store      registry.Store
@@ -116,6 +129,7 @@ type Service struct {
 	inspector  registry.KeyInspector
 	blobs      blob.Store
 	namespaces Namespaces
+	authorizer Authorizer
 	auditor    Auditor
 	logger     *slog.Logger
 	onAudit    func()
@@ -127,33 +141,26 @@ type Service struct {
 
 // checkConfig returns ErrMissingDependency for the first port of cfg that is nil.
 func checkConfig(cfg Config) error {
-	missing := ""
-
-	switch {
-	case cfg.Store == nil:
-		missing = "store"
-	case cfg.Keys == nil:
-		missing = "key store"
-	case cfg.Verifier == nil:
-		missing = "signature verifier"
-	case cfg.Inspector == nil:
-		missing = "key inspector"
-	case cfg.Blobs == nil:
-		missing = "blob store"
-	case cfg.Namespaces == nil:
-		missing = "namespaces"
-	case cfg.Audit == nil:
-		missing = "audit"
-	case cfg.Logger == nil:
-		missing = "logger"
-	case cfg.OnAuditFailure == nil:
-		missing = "audit failure hook"
-	default:
-		// Every port is set: missing stays empty.
+	ports := []struct {
+		name string
+		set  bool
+	}{
+		{"store", cfg.Store != nil},
+		{"key store", cfg.Keys != nil},
+		{"signature verifier", cfg.Verifier != nil},
+		{"key inspector", cfg.Inspector != nil},
+		{"blob store", cfg.Blobs != nil},
+		{"namespaces", cfg.Namespaces != nil},
+		{"authorizer", cfg.Authorizer != nil},
+		{"audit", cfg.Audit != nil},
+		{"logger", cfg.Logger != nil},
+		{"audit failure hook", cfg.OnAuditFailure != nil},
 	}
 
-	if missing != "" {
-		return fmt.Errorf("%w: %s", ErrMissingDependency, missing)
+	for _, p := range ports {
+		if !p.set {
+			return fmt.Errorf("%w: %s", ErrMissingDependency, p.name)
+		}
 	}
 
 	return nil
@@ -167,8 +174,8 @@ func New(cfg Config) (*Service, error) {
 
 	s := &Service{
 		store: cfg.Store, keys: cfg.Keys, verifier: cfg.Verifier, inspector: cfg.Inspector, blobs: cfg.Blobs,
-		namespaces: cfg.Namespaces, auditor: cfg.Audit, logger: cfg.Logger, onAudit: cfg.OnAuditFailure,
-		now: cfg.Now, maxFile: cfg.MaxArchiveBytes,
+		namespaces: cfg.Namespaces, authorizer: cfg.Authorizer, auditor: cfg.Audit, logger: cfg.Logger,
+		onAudit: cfg.OnAuditFailure, now: cfg.Now, maxFile: cfg.MaxArchiveBytes,
 		maxRelease: cfg.MaxReleaseBytes, maxModule: cfg.MaxModuleArchiveBytes,
 	}
 

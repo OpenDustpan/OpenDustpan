@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/internal/registry/service"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/registry"
 )
 
@@ -537,6 +538,41 @@ func TestPluginPublish_ChecksSignatureAndName(t *testing.T) {
 
 	t.Run("a role manifest is refused", testPluginPublishRoles)
 	t.Run("hostile names and versions are refused at the boundary", testPluginPublishHostile)
+	t.Run("a refused request with no namespace to record in writes no entry", testPluginPublishNoNamespace)
+}
+
+// testPluginPublishNoNamespace checks the refusal of a request whose namespace
+// is not valid or does not exist: the publish is refused with the error of the
+// request, and no entry is written, because no namespace audit log exists to
+// write it to. No other namespace gets the entry.
+func testPluginPublishNoNamespace(t *testing.T) {
+	t.Parallel()
+
+	for _, ns := range []namespace.Name{"nowhere", "../acme", "ACME"} {
+		t.Run(string(ns), func(t *testing.T) {
+			t.Parallel()
+
+			e := newEnv(t, false)
+			sg := newSigner(t)
+			e.trust(t, acme, sg)
+
+			req := pubStage(t, e, pubBuildSet(t, sg, pubLinux))
+			req.Namespace, req.Name = ns, "Aws-Extra"
+
+			before := len(auditEntries(e))
+
+			_, err := e.svc.PublishPlugin(context.Background(), e.caller, req)
+			if !errors.Is(err, registry.ErrInvalid) {
+				t.Fatalf("PublishPlugin = %v, want ErrInvalid", err)
+			}
+
+			if n := len(auditEntries(e)) - before; n != 0 {
+				t.Fatalf("entries after the refusal = %d, want 0", n)
+			}
+
+			pubAssertNothingStored(t, e, pubName)
+		})
+	}
 }
 
 // pubDenial is the denial that a refused publish must give: the error, the

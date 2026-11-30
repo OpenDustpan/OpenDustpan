@@ -216,6 +216,16 @@ func newFixtureWithAuthorizer(t *testing.T, override identity.Authorizer, deny .
 
 	keys := &failingKeys{KeyStore: store.RegistryKeys(), fail: atomic.Bool{}}
 
+	denied := map[identity.Action]bool{}
+	for _, a := range deny {
+		denied[a] = true
+	}
+
+	var authz identity.Authorizer = testAuthz{deny: denied}
+	if override != nil {
+		authz = override
+	}
+
 	svc, err := service.New(service.Config{
 		Store:                 registryStore,
 		Keys:                  keys,
@@ -223,6 +233,7 @@ func newFixtureWithAuthorizer(t *testing.T, override identity.Authorizer, deny .
 		Inspector:             verifier,
 		Blobs:                 blobs,
 		Namespaces:            store,
+		Authorizer:            authz,
 		Audit:                 store,
 		Logger:                slog.New(slog.DiscardHandler),
 		OnAuditFailure:        func() {},
@@ -233,16 +244,6 @@ func newFixtureWithAuthorizer(t *testing.T, override identity.Authorizer, deny .
 	})
 	if err != nil {
 		t.Fatalf("registry service: %v", err)
-	}
-
-	denied := map[identity.Action]bool{}
-	for _, a := range deny {
-		denied[a] = true
-	}
-
-	var authz identity.Authorizer = testAuthz{deny: denied}
-	if override != nil {
-		authz = override
 	}
 
 	idem, err := idempotent.New(idempotent.Config{

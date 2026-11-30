@@ -80,6 +80,7 @@ func newRegistryService(cfg *settings, onFailure func()) (*service.Service, erro
 		Inspector:             verifier,
 		Blobs:                 cfg.blobStore,
 		Namespaces:            cfg.namespaceStore,
+		Authorizer:            cfg.authorizer,
 		Audit:                 entries,
 		Logger:                cfg.logger,
 		OnAuditFailure:        onFailure,

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -181,7 +182,7 @@ func testStreamFailingGet(t *testing.T) {
 func testStreamStalledRead(t *testing.T) {
 	t.Parallel()
 
-	e, _ := dlWithFaults(t, blobfault.Fault{Method: "Get", Call: 1, Kind: blobfault.KindStall, Err: nil, Delay: 0})
+	e, fault := dlWithFaults(t, blobfault.Fault{Method: "Get", Call: 1, Kind: blobfault.KindStall, Err: nil, Delay: 0})
 	dlSeed(t, e, registry.KindPlugin, streamData())
 
 	ref, err := e.svc.ResolvePluginArchive(context.Background(), e.caller, dlRequest(acme))
@@ -189,17 +190,49 @@ func testStreamStalledRead(t *testing.T) {
 		t.Fatalf("resolve: %v", err)
 	}
 
-	// The stall ends only with the context: a stream that ignores the context
-	// never returns, and the test times out.
+	// The stream starts with a live context, so the Get of the blob store
+	// stalls. The stall ends only with the context: a stream that ignores the
+	// context never returns, and the test times out.
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	type result struct {
+		got *service.PluginArchive
+		err error
+	}
+
+	done := make(chan result, 1)
+
+	go func() {
+		got, streamErr := e.svc.StreamPluginArchive(ctx, e.caller, ref)
+		done <- result{got: got, err: streamErr}
+	}()
+
+	// The fault counts the Get before it stalls, so after this loop the stream
+	// is inside the stalled read or on its way into it, and it cannot return
+	// before the cancel.
+	for fault.Calls("Get") == 0 {
+		runtime.Gosched()
+	}
+
+	select {
+	case r := <-done:
+		t.Fatalf("the stream returned during a stalled read: %v", r.err)
+	default:
+	}
+
+	if n := len(dlEntries(e)); n != 0 {
+		t.Fatalf("entries during the stall = %d, want 0", n)
+	}
+
 	cancel()
 
-	got, err := e.svc.StreamPluginArchive(ctx, e.caller, ref)
+	r := <-done
 
-	dlNoBytes(t, got)
+	dlNoBytes(t, r.got)
 
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("stream = %v, want context.Canceled", err)
+	if !errors.Is(r.err, context.Canceled) {
+		t.Fatalf("stream = %v, want context.Canceled", r.err)
 	}
 
 	if en := dlOnlyEntry(t, e); en.Outcome != audit.OutcomeFailure || en.Reason != "blob-read-failed" {

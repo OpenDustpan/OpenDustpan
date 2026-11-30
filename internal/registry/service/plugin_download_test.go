@@ -59,6 +59,13 @@ type dlEnv struct {
 func dlNew(t *testing.T, wrap func(blob.Store) blob.Store) *dlEnv {
 	t.Helper()
 
+	return dlNewAuthz(t, wrap, testAuthz{deny: nil})
+}
+
+// dlNewAuthz returns a download test environment whose service asks authz.
+func dlNewAuthz(t *testing.T, wrap func(blob.Store) blob.Store, authz service.Authorizer) *dlEnv {
+	t.Helper()
+
 	dir, err := blobfs.Open(t.TempDir())
 	if err != nil {
 		t.Fatalf("open blobs: %v", err)
@@ -91,6 +98,7 @@ func dlNew(t *testing.T, wrap func(blob.Store) blob.Store) *dlEnv {
 		aud: aud, logger: slog.New(slog.NewTextHandler(logs, nil)), onFail: func() { *failures++ },
 	})
 	cfg.Store = store
+	cfg.Authorizer = authz
 
 	svc, err := service.New(cfg)
 	if err != nil {

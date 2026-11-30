@@ -39,9 +39,15 @@ type PluginPublishRequest struct {
 // registry.ErrBadSignature, registry.ErrUntrustedKey,
 // registry.ErrBadArchive, releasecheck.ErrRefused, registry.ErrVersionExists,
 // namespace.ErrNotFound or namespace.ErrFenced. A refused publish stores no
-// release and no content key, and writes a denied audit entry. The staged
-// files of a request that passes the request check are removed whatever the
-// result.
+// release and no content key. A refusal with a reason class of
+// pluginRefusalReason (a request that fails its checks, a file too large, a
+// signature or key refusal, an archive or archive set refusal, a version that
+// exists, an integrity failure and a namespace with no trusted key) writes a
+// denied audit entry in the namespace. A refusal with no reason class (a file
+// that is not staged, a store error and a fenced write) writes no entry, and a
+// request whose namespace is not valid or does not exist writes no entry,
+// because no namespace audit log exists to write it to. The staged files of a
+// request that passes the request check are removed whatever the result.
 func (s *Service) PublishPlugin(ctx context.Context, c *Caller, req PluginPublishRequest) (registry.Release, error) {
 	if err := c.check(); err != nil {
 		return registry.Release{}, err
