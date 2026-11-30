@@ -58,7 +58,9 @@ func fullJob(t *testing.T) job.Job {
 				Log: &job.LogRef{
 					ID: "jlv-1", ItemKey: "ik-1", Version: 2, Chunks: 3, SHA256: "cc", Size: 99, CreatedAt: at,
 					ClosedAt: at, ExpiresAt: at, RedactedAt: at, ReplacedBy: "bo", Matches: 4,
+					Replaces: "",
 				},
+				Earlier: nil,
 			}},
 			StateVersion: "sv-1",
 			Plan: &job.PlanRef{
