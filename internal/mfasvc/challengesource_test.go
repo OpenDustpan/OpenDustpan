@@ -89,8 +89,8 @@ func TestSignInChallengeSource(t *testing.T) {
 			entry.SourceIP = tc.address
 
 			_, err = svc.BeginAssertion(
-				t.Context(), &mfasvc.Actor{
-					Entry: entry, PrincipalID: "", SessionID: "", Caller: noPrincipal(),
+				t.Context(), mfasvc.Actor{
+					Entry: entry, PrincipalID: "", SessionID: "", Caller: nil,
 					SignedInAt: time.Time{}, Fresh: true,
 				}, mfa.CeremonySignIn,
 				mfasvc.Binding{PersonID: "", PendingID: ""},
@@ -124,8 +124,8 @@ func TestSignInChallengeSourceRefusal(t *testing.T) {
 		entry.SourceIP = address
 
 		_, err := f.svc.BeginAssertion(
-			t.Context(), &mfasvc.Actor{
-				Entry: entry, PrincipalID: "", SessionID: "", Caller: noPrincipal(),
+			t.Context(), mfasvc.Actor{
+				Entry: entry, PrincipalID: "", SessionID: "", Caller: nil,
 				SignedInAt: time.Time{}, Fresh: true,
 			}, mfa.CeremonySignIn,
 			mfasvc.Binding{PersonID: "", PendingID: ""},

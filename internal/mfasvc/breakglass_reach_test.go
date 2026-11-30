@@ -36,7 +36,7 @@ func reachCaller(f *fixture, principalID, subject string) *mfasvc.Actor {
 		Entry:       base(f.clock.now(), "x"),
 		PrincipalID: principalID,
 		SessionID:   "ses-" + principalID,
-		Caller: identity.Principal{
+		Caller: &identity.Principal{
 			TemporaryAdministrator: false,
 			TemporaryExpiresAt:     time.Time{},
 			Subject:                subject,

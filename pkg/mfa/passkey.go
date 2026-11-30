@@ -106,6 +106,11 @@ func ValidatePublicKey(key []byte) error {
 	}
 
 	id := webauthncose.COSEAlgorithmIdentifier(alg)
+
+	// Defense in depth: the list of each key type below holds only accepted
+	// algorithms today. This check stays so that a key type or an algorithm
+	// that is added to the switch cannot accept a key that the sign-in refuses.
+	// It does not rely on the lists of the key types.
 	if !slices.Contains(AcceptedAlgorithms(), id) {
 		return fmt.Errorf("%w: the passkey sign-in does not accept the public key algorithm %d", ErrInvalid, alg)
 	}

@@ -84,7 +84,8 @@ type Config struct {
 	Reach *access.ReachConfig
 	// FreshWindow returns the freshness window that the server configuration
 	// sets: the oldest console sign-in that a change of a break-glass account
-	// accepts.
+	// accepts. The service itself reads no setting and no policy: it calls
+	// FreshWindow.
 	// Nil, or a window of 0, means that no sign-in is fresh: the service fails
 	// closed.
 	FreshWindow func(ctx context.Context) time.Duration
@@ -165,8 +166,8 @@ type Actor struct {
 	// Caller is the principal record of the caller. The service gives the
 	// full record to the authorizer and to the grant guard. The service
 	// itself reads only its subject and its administrator flag, never its
-	// ID. Zero for a caller with no principal.
-	Caller identity.Principal
+	// ID. Nil for a caller with no principal.
+	Caller *identity.Principal
 	// SignedInAt is the time of the last sign-in of the console session of
 	// the caller. Zero for an access token, which never gives a fresh
 	// sign-in.
@@ -187,10 +188,7 @@ type Binding struct {
 // BeginRegistration starts a register ceremony of the caller, who adds a
 // passkey to its own account in its session, and returns the JSON of the
 // creation options. p is the person of the caller.
-func (s *Service) BeginRegistration(ctx context.Context, a *Actor, p mfa.Person) ([]byte, error) {
-	if a == nil {
-		return nil, s.refuseNilActor(ctx, ActionAddRefused)
-	}
+func (s *Service) BeginRegistration(ctx context.Context, a Actor, p mfa.Person) ([]byte, error) {
 	object := principal.Ref(p.ID)
 
 	if a.PrincipalID == "" || a.SessionID == "" || p.ID != a.PrincipalID {
@@ -232,15 +230,20 @@ func (s *Service) BeginRegistration(ctx context.Context, a *Actor, p mfa.Person)
 	return options, nil
 }
 
+// registerOfCaller reports whether the challenge c is a register ceremony of
+// the caller a, for the person p and the session of the caller. A caller with
+// no person or no session never matches.
+func registerOfCaller(c mfa.Challenge, a Actor, p mfa.Person) bool {
+	return c.Kind == mfa.CeremonyRegister && a.PrincipalID != "" && a.SessionID != "" &&
+		c.PersonID == a.PrincipalID && c.SessionID == a.SessionID && p.ID == a.PrincipalID
+}
+
 // FinishRegistration ends the register ceremony of the response, checks
 // it, and stores the passkey for the caller under the given name. p is the
 // person of the caller.
 func (s *Service) FinishRegistration(
-	ctx context.Context, a *Actor, p mfa.Person, name string, response []byte,
+	ctx context.Context, a Actor, p mfa.Person, name string, response []byte,
 ) (mfa.Passkey, error) {
-	if a == nil {
-		return mfa.Passkey{}, s.refuseNilActor(ctx, ActionAddRefused)
-	}
 	var none mfa.Passkey
 
 	object := principal.Ref(p.ID)
@@ -269,7 +272,7 @@ func (s *Service) FinishRegistration(
 	// data. This check stays so that a challenge of another kind, or a caller
 	// with no person or no session, never reaches the check of a
 	// registration.
-	if !registerBoundToCaller(c, a, p) {
+	if !registerOfCaller(c, a, p) {
 		return none, s.refuse(ctx, a.Entry, on(ActionAddRefused, object), "ceremony of another person or session",
 			mfa.ErrWrongPerson)
 	}
@@ -315,22 +318,11 @@ func (s *Service) FinishRegistration(
 	return key, nil
 }
 
-// registerBoundToCaller reports whether the challenge c is a register ceremony
-// of the caller a, in its session, for the person p. A caller with no person
-// or no session is never bound.
-func registerBoundToCaller(c mfa.Challenge, a *Actor, p mfa.Person) bool {
-	return c.Kind == mfa.CeremonyRegister && a.PrincipalID != "" && a.SessionID != "" &&
-		c.PersonID == a.PrincipalID && c.SessionID == a.SessionID && p.ID == a.PrincipalID
-}
-
 // BeginAssertion starts an assertion ceremony of the kind k and returns the
 // JSON of the request options. A sign-in names no person. A second factor
 // names the person and the pending sign-in in b. A fresh step is of the
 // person and the session of the caller.
-func (s *Service) BeginAssertion(ctx context.Context, a *Actor, k mfa.Ceremony, b Binding) ([]byte, error) {
-	if a == nil {
-		return nil, s.refuseNilActor(ctx, ActionCeremonyRefused)
-	}
+func (s *Service) BeginAssertion(ctx context.Context, a Actor, k mfa.Ceremony, b Binding) ([]byte, error) {
 	var (
 		personID, pendingID, sessionID string
 		allow                          []mfa.Passkey
@@ -386,7 +378,7 @@ func (s *Service) BeginAssertion(ctx context.Context, a *Actor, k mfa.Ceremony, 
 // bound reports whether the challenge c of a ceremony of the kind k belongs
 // to the caller a and the binding b: the stored person, pending sign-in and
 // session of c are the ones that the kind asks for.
-func bound(k mfa.Ceremony, c mfa.Challenge, a *Actor, b Binding) bool {
+func bound(k mfa.Ceremony, c mfa.Challenge, a Actor, b Binding) bool {
 	binds := map[mfa.Ceremony]mfa.Challenge{
 		mfa.CeremonySignIn: {
 			CreatedAt: time.Time{},
@@ -435,11 +427,8 @@ func bound(k mfa.Ceremony, c mfa.Challenge, a *Actor, b Binding) bool {
 // session or gives a fresh step, the caller checks that the principal exists
 // and is not disabled.
 func (s *Service) FinishAssertion(
-	ctx context.Context, a *Actor, k mfa.Ceremony, b Binding, response []byte,
+	ctx context.Context, a Actor, k mfa.Ceremony, b Binding, response []byte,
 ) (mfa.Passkey, error) {
-	if a == nil {
-		return mfa.Passkey{}, s.refuseNilActor(ctx, ActionCeremonyRefused)
-	}
 	key, _, err := finishCeremony(ctx, s, &finishInput{response: response, bind: b, actor: a, kind: k})
 
 	return key, err
@@ -459,11 +448,8 @@ type SignedIn struct {
 // check it again. The person of the passkey is the person of the user handle
 // of the response. Before it makes a session, the caller checks that the
 // principal exists and is not disabled.
-func (s *Service) FinishSignIn(ctx context.Context, a *Actor, response []byte) (SignedIn, error) {
+func (s *Service) FinishSignIn(ctx context.Context, a Actor, response []byte) (SignedIn, error) {
 	var none SignedIn
-	if a == nil {
-		return none, s.refuseNilActor(ctx, ActionCeremonyRefused)
-	}
 
 	key, got, err := finishCeremony(ctx, s, &finishInput{
 		response: response, bind: Binding{PersonID: "", PendingID: ""}, actor: a, kind: mfa.CeremonySignIn,
@@ -480,7 +466,7 @@ func (s *Service) FinishSignIn(ctx context.Context, a *Actor, response []byte) (
 type finishInput struct {
 	response []byte
 	bind     Binding
-	actor    *Actor
+	actor    Actor
 	kind     mfa.Ceremony
 }
 
@@ -625,10 +611,7 @@ func owns(k mfa.Ceremony, c mfa.Challenge, h mfa.ResponseHead, key mfa.Passkey) 
 }
 
 // Passkeys returns the passkeys of the caller.
-func (s *Service) Passkeys(ctx context.Context, a *Actor) ([]mfa.Passkey, error) {
-	if a == nil {
-		return nil, s.refuseNilActor(ctx, ActionListRefused)
-	}
+func (s *Service) Passkeys(ctx context.Context, a Actor) ([]mfa.Passkey, error) {
 	if a.PrincipalID == "" {
 		return nil, s.refuse(ctx, a.Entry, on(ActionListRefused, unknownObject), "no caller", mfa.ErrWrongPerson)
 	}
@@ -644,10 +627,7 @@ func (s *Service) Passkeys(ctx context.Context, a *Actor) ([]mfa.Passkey, error)
 // RemovePasskey deletes the passkey id of the caller. The store refuses the
 // last passkey of a local user with no password, and of a break-glass
 // person.
-func (s *Service) RemovePasskey(ctx context.Context, a *Actor, id string) error {
-	if a == nil {
-		return s.refuseNilActor(ctx, ActionRemoveRefused)
-	}
+func (s *Service) RemovePasskey(ctx context.Context, a Actor, id string) error {
 	object := Object(id)
 
 	if a.PrincipalID == "" {
@@ -910,8 +890,17 @@ func (s *Service) checkAddCaller(ctx context.Context, a *Actor, kind principal.K
 // checkManagePrincipals refuses a caller that does not hold
 // server:manage-principals on the installation. The refusal entry has the
 // action refused. With no Authorizer wired, only an administrator of the
-// identity layer passes. This fails closed.
+// identity layer passes. A caller with no principal record refuses. This
+// fails closed.
 func (s *Service) checkManagePrincipals(ctx context.Context, a *Actor, refused, object string) error {
+	// Defense in depth: the HTTP handler always sets the caller of a change of
+	// a break-glass account. This check stays so that a new caller with no
+	// principal record is refused and never reaches the authorizer.
+	if a.Caller == nil {
+		return s.refuse(ctx, a.Entry, on(refused, object), "the caller does not hold the action",
+			fmt.Errorf("%w: the caller has no principal record", identity.ErrDenied))
+	}
+
 	if s.authz == nil {
 		// Defense in depth: the Config keeps the Authorizer optional, so a
 		// Service can be built without one. This check stays so that such a
@@ -925,7 +914,7 @@ func (s *Service) checkManagePrincipals(ctx context.Context, a *Actor, refused, 
 				"when the service cannot check the action", identity.ErrDenied))
 	}
 
-	err := s.authz.Authorize(ctx, a.Caller, identity.ActionServerManagePrincipals, identity.ServerObject())
+	err := s.authz.Authorize(ctx, *a.Caller, identity.ActionServerManagePrincipals, identity.ServerObject())
 	if err != nil {
 		return s.refuse(ctx, a.Entry, on(refused, object), "the caller does not hold the action",
 			fmt.Errorf("%w: %s does not hold %s on the installation: %w",
@@ -981,6 +970,8 @@ func (s *Service) coverReach(ctx context.Context, holder, target string) error {
 	// Defense in depth: RotatePasskey and the HTTP adapter refuse an empty ID
 	// and a caller with no principal. These checks stay so that a new caller
 	// cannot reach a reach read with an empty ID, and they do not rely on them.
+	// No exported method reaches this check alone, because RotatePasskey
+	// refuses both empty IDs first, so its test calls coverReach directly.
 	if holder == "" || target == "" {
 		return fmt.Errorf("%w: the caller or the person has no principal ID", mfa.ErrOutsideReach)
 	}

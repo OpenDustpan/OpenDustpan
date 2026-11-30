@@ -228,11 +228,11 @@ func (h *Handler) breakGlassRefusal(
 		return
 	}
 
-	keys, keyErr := h.passkeys.Passkeys(ctx, &mfasvc.Actor{
+	keys, keyErr := h.passkeys.Passkeys(ctx, mfasvc.Actor{
 		Entry:       callerEntry(r, p, identity.ActionServerManagePrincipals),
 		PrincipalID: caller.Match.Owner.ID,
 		SessionID:   "",
-		Caller:      zeroPrincipal(),
+		Caller:      nil,
 		SignedInAt:  time.Time{},
 		Fresh:       false,
 	})
@@ -297,9 +297,9 @@ func (h *Handler) listBreakGlass(w http.ResponseWriter, r *http.Request, p ident
 
 	for i := range accounts {
 		account := &accounts[i]
-		keys, keyErr := h.passkeys.Passkeys(ctx, &mfasvc.Actor{
+		keys, keyErr := h.passkeys.Passkeys(ctx, mfasvc.Actor{
 			Entry: entry, PrincipalID: account.ID, SessionID: "",
-			Caller: zeroPrincipal(), SignedInAt: time.Time{}, Fresh: false,
+			Caller: nil, SignedInAt: time.Time{}, Fresh: false,
 		})
 		if keyErr != nil {
 			h.writeError(ctx, w, keyErr)
@@ -627,7 +627,7 @@ func breakGlassActor(r *http.Request, e audit.Entry, p identity.Principal) *mfas
 	caller, ok := sessionFromRequest(r)
 	if !ok {
 		return &mfasvc.Actor{
-			Entry: e, PrincipalID: "", SessionID: "", Caller: p, SignedInAt: time.Time{}, Fresh: false,
+			Entry: e, PrincipalID: "", SessionID: "", Caller: &p, SignedInAt: time.Time{}, Fresh: false,
 		}
 	}
 
@@ -635,7 +635,7 @@ func breakGlassActor(r *http.Request, e audit.Entry, p identity.Principal) *mfas
 		Entry:       e,
 		PrincipalID: caller.Match.Owner.ID,
 		SessionID:   caller.Match.Session.ID,
-		Caller:      p,
+		Caller:      &p,
 		SignedInAt:  caller.Match.Session.AuthTime,
 		Fresh:       false,
 	}

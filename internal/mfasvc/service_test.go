@@ -127,40 +127,37 @@ func base(at time.Time, object string) audit.Entry {
 	}
 }
 
-// actor returns the caller id in the session session, signed in at the start
-// of the clock of the fixture. The caller is an administrator, so the checks
-// of the action and of the reach of a rotation pass; the fresh check reads
-// the sign-in time. The helper stands for a caller who completed a fresh
-// step, so Fresh is true.
-func actor(id, session string) *mfasvc.Actor {
-	return &mfasvc.Actor{
-		Entry:       base(time.Now(), "x"),
-		PrincipalID: id,
-		SessionID:   session,
-		Caller: identity.Principal{
-			TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{},
-			Subject: id, DisplayName: id, Admin: true, TokenID: "", TokenExpiresAt: time.Time{},
-			Kind: identity.KindPerson, Credential: identity.CredentialSession, JobID: "",
-		},
-		SignedInAt: clockStart(),
-		Fresh:      true,
+// actor returns the caller id in the session session. The helper stands for
+// a caller who completed a fresh step, so Fresh is true. It has no principal
+// record and no sign-in time: the steps of the own passkeys read neither.
+func actor(id, session string) mfasvc.Actor {
+	return mfasvc.Actor{
+		Entry: base(time.Now(), "x"), PrincipalID: id, SessionID: session, Caller: nil,
+		SignedInAt: time.Time{}, Fresh: true,
 	}
+}
+
+// adminActor returns the actor of a change of a break-glass account: the
+// caller id in the session session, signed in at the start of the clock of
+// the fixture. The caller is an administrator, so the checks of the action
+// and of the reach of a rotation pass; the fresh check reads the sign-in time.
+func adminActor(id, session string) *mfasvc.Actor {
+	a := actor(id, session)
+	a.Caller = &identity.Principal{
+		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{},
+		Subject: id, DisplayName: id, Admin: true, TokenID: "", TokenExpiresAt: time.Time{},
+		Kind: identity.KindPerson, Credential: identity.CredentialSession, JobID: "",
+	}
+	a.SignedInAt = clockStart()
+
+	return &a
 }
 
 // anonymous returns the caller of a passkey sign-in.
-func anonymous() *mfasvc.Actor {
-	return &mfasvc.Actor{
-		Entry: base(time.Now(), "x"), PrincipalID: "", SessionID: "",
-		Caller: noPrincipal(), SignedInAt: time.Time{}, Fresh: true,
-	}
-}
-
-// noPrincipal returns the principal record of a caller with no principal: every
-// field is zero.
-func noPrincipal() identity.Principal {
-	return identity.Principal{
-		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Subject: "", DisplayName: "",
-		Admin: false, TokenID: "", TokenExpiresAt: time.Time{}, Kind: "", Credential: "", JobID: "",
+func anonymous() mfasvc.Actor {
+	return mfasvc.Actor{
+		Entry: base(time.Now(), "x"), PrincipalID: "", SessionID: "", Caller: nil, SignedInAt: time.Time{},
+		Fresh: true,
 	}
 }
 
@@ -206,28 +203,28 @@ func (f *fixture) register(t *testing.T, id, name string) (*webauthntest.Credent
 
 // step is the caller, the kind and the binding of an assertion ceremony.
 type step struct {
-	a    *mfasvc.Actor
+	a    mfasvc.Actor
 	b    mfasvc.Binding
 	kind mfa.Ceremony
 }
 
 // signIn is the step of a passkey sign-in.
-func signIn() step {
-	return step{a: anonymous(), b: mfasvc.Binding{PersonID: "", PendingID: ""}, kind: mfa.CeremonySignIn}
+func signIn() *step {
+	return &step{a: anonymous(), b: mfasvc.Binding{PersonID: "", PendingID: ""}, kind: mfa.CeremonySignIn}
 }
 
 // fresh is the step of a fresh authentication of alice in her session.
-func fresh() step {
-	return step{a: actor(alice, "ses-alice"), b: mfasvc.Binding{PersonID: "", PendingID: ""}, kind: mfa.CeremonyFresh}
+func fresh() *step {
+	return &step{a: actor(alice, "ses-alice"), b: mfasvc.Binding{PersonID: "", PendingID: ""}, kind: mfa.CeremonyFresh}
 }
 
 // second is the step of a second factor of alice in the pending sign-in.
-func second(pending string) step {
-	return step{a: anonymous(), b: mfasvc.Binding{PersonID: alice, PendingID: pending}, kind: mfa.CeremonySecondFactor}
+func second(pending string) *step {
+	return &step{a: anonymous(), b: mfasvc.Binding{PersonID: alice, PendingID: pending}, kind: mfa.CeremonySecondFactor}
 }
 
 // finish ends the ceremony of st with the response.
-func (f *fixture) finish(t *testing.T, st step, response []byte) (mfa.Passkey, error) {
+func (f *fixture) finish(t *testing.T, st *step, response []byte) (mfa.Passkey, error) {
 	t.Helper()
 
 	return f.svc.FinishAssertion(t.Context(), st.a, st.kind, st.b, response)
@@ -244,7 +241,7 @@ func counter(n uint32) func(webauthntest.Ceremony) webauthntest.Ceremony {
 // assertion starts the ceremony of st, and returns the response of cred with
 // the challenge of the ceremony and the change of the values.
 func (f *fixture) assertion(
-	t *testing.T, st step, cred *webauthntest.Credential, change func(webauthntest.Ceremony) webauthntest.Ceremony,
+	t *testing.T, st *step, cred *webauthntest.Credential, change func(webauthntest.Ceremony) webauthntest.Ceremony,
 ) []byte {
 	t.Helper()
 
@@ -349,7 +346,7 @@ func TestRegisterAndUseEachKind(t *testing.T) {
 		t.Fatalf("added entries = %+v, want one about %s", added, key.ID)
 	}
 
-	steps := []step{signIn(), second("psi-1"), fresh()}
+	steps := []*step{signIn(), second("psi-1"), fresh()}
 
 	for i := range steps {
 		response := f.assertion(t, steps[i], cred, same)
@@ -722,11 +719,9 @@ func TestRemovePasskey(t *testing.T) {
 		t.Fatalf("removed entries = %d, want 1", len(removed))
 	}
 
-	noCaller := &mfasvc.Actor{
-		Entry: a.Entry, PrincipalID: "", SessionID: "", Caller: noPrincipal(), SignedInAt: time.Time{},
-		Fresh: false,
+	noCaller := mfasvc.Actor{
+		Entry: a.Entry, PrincipalID: "", SessionID: "", Caller: nil, SignedInAt: time.Time{}, Fresh: false,
 	}
-
 	err := f.svc.RemovePasskey(t.Context(), noCaller, key.ID)
 	f.wantRefusal(t, "remove with no caller", err, mfa.ErrWrongPerson, mfasvc.ActionRemoveRefused)
 }

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/mfasvc"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/mfa/gowebauthn"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -108,7 +109,7 @@ func TestBreakGlassRotateGuards(t *testing.T) {
 			next := newPasskey("new")
 			tc.mutate(&next)
 
-			err := f.svc.RotatePasskey(t.Context(), actor(glass, "ses-glass"), glass, old.ID, next)
+			err := f.svc.RotatePasskey(t.Context(), adminActor(glass, "ses-glass"), glass, old.ID, next)
 			f.wantRefusal(t, "rotate with "+tc.name, err, mfa.ErrInvalid, mfasvc.ActionRotateRefused)
 			wantCauses(t, f, mfasvc.ActionRotateRefused, "the new passkey is not valid")
 
@@ -127,7 +128,7 @@ func TestBreakGlassRotateGuards(t *testing.T) {
 		next := newPasskey("new")
 		next.PersonID = bob
 
-		if err := f.svc.RotatePasskey(t.Context(), actor(glass, "ses-glass"), glass, old.ID, next); err != nil {
+		if err := f.svc.RotatePasskey(t.Context(), adminActor(glass, "ses-glass"), glass, old.ID, next); err != nil {
 			t.Fatalf("rotate: %v", err)
 		}
 
@@ -149,8 +150,30 @@ func TestBreakGlassRotateGuards(t *testing.T) {
 			personID: glass, id: "pky-old", body: "old-material", name: "old-key",
 		})
 
-		err := f.svc.RotatePasskey(t.Context(), actor("", ""), glass, old.ID, newPasskey("new"))
+		err := f.svc.RotatePasskey(t.Context(), adminActor("", ""), glass, old.ID, newPasskey("new"))
 		f.wantRefusal(t, "rotate without a caller", err, mfa.ErrWrongPerson, mfasvc.ActionRotateRefused)
+		wantGlassUnchanged(t, f, old, mfasvc.ActionPasskeyRotated)
+	})
+
+	// The HTTP handler always sets the principal record of the caller. This
+	// case sends an actor with no record directly to the service.
+	t.Run("no principal record of the caller", func(t *testing.T) {
+		t.Parallel()
+
+		f := newBreakGlassFixture(t)
+		old := storedPasskey(t, f, storedPasskeyInput{
+			personID: glass, id: "pky-old", body: "old-material", name: "old-key",
+		})
+
+		a := adminActor(glass, "ses-glass")
+		a.Caller = nil
+
+		err := f.svc.RotatePasskey(t.Context(), a, glass, old.ID, newPasskey("new"))
+		if !errors.Is(err, identity.ErrDenied) {
+			t.Fatalf("rotate with no principal record = %v, want identity.ErrDenied", err)
+		}
+
+		wantCauses(t, f, mfasvc.ActionRotateRefused, "the caller does not hold the action")
 		wantGlassUnchanged(t, f, old, mfasvc.ActionPasskeyRotated)
 	})
 }
@@ -226,7 +249,7 @@ func TestBreakGlassRotateRefusesRecordsOutsideTheSet(t *testing.T) {
 			}, err: nil}
 			svc := serviceOverStore(t, f, store)
 
-			err := svc.RotatePasskey(t.Context(), actor(glass, "ses-glass"), glass, old.ID, newPasskey("new"))
+			err := svc.RotatePasskey(t.Context(), adminActor(glass, "ses-glass"), glass, old.ID, newPasskey("new"))
 			f.wantRefusal(t, "rotate the passkey of "+row.name, err, mfa.ErrNotFound, mfasvc.ActionRotateRefused)
 			wantCauses(t, f, mfasvc.ActionRotateRefused, notBreakGlassCause)
 
@@ -273,7 +296,7 @@ func TestBreakGlassFailClosed(t *testing.T) {
 		})
 		svc := serviceOverStore(t, f, passkeyOnlyStore{PasskeyStore: f.store})
 
-		err := svc.RotatePasskey(t.Context(), actor(glass, "ses-glass"), glass, old.ID, newPasskey("new"))
+		err := svc.RotatePasskey(t.Context(), adminActor(glass, "ses-glass"), glass, old.ID, newPasskey("new"))
 		f.wantRefusal(t, "rotate with a store that cannot read principals", err, mfa.ErrUnavailable,
 			mfasvc.ActionRotateRefused)
 		wantCauses(t, f, mfasvc.ActionRotateRefused, "the store cannot read the principal")
@@ -291,7 +314,7 @@ func TestBreakGlassFailClosed(t *testing.T) {
 		store := failingPrincipalStore{PasskeyStore: f.store, err: errPrincipalReadFailed}
 		svc := serviceOverStore(t, f, store)
 
-		err := svc.RotatePasskey(t.Context(), actor(glass, "ses-glass"), glass, old.ID, newPasskey("new"))
+		err := svc.RotatePasskey(t.Context(), adminActor(glass, "ses-glass"), glass, old.ID, newPasskey("new"))
 		f.wantRefusal(t, "rotate with a failing principal read", err, mfa.ErrUnavailable,
 			mfasvc.ActionRotateRefused)
 		wantCauses(t, f, mfasvc.ActionRotateRefused, "the principal cannot be read")
@@ -320,7 +343,7 @@ func TestBreakGlassAddPersonRefusesKind(t *testing.T) {
 	for _, kind := range []principal.Kind{principal.KindService, principal.KindWorkload} {
 		in := principal.Input{Subject: "break-glass-two", DisplayName: "Break glass two", Kind: kind}
 
-		_, _, addErr := f.svc.AddBreakGlassPerson(t.Context(), actor(glass, "ses-glass"), in, newPasskey("new"))
+		_, _, addErr := f.svc.AddBreakGlassPerson(t.Context(), adminActor(glass, "ses-glass"), in, newPasskey("new"))
 		f.wantRefusal(t, "add of a "+string(kind), addErr, principal.ErrBreakGlassKind, mfasvc.ActionAddRefused)
 
 		causes = append(causes, "a break-glass account is a person")
@@ -401,9 +424,29 @@ func TestBreakGlassAddPersonGuards(t *testing.T) {
 		before := len(listPersons(t, f))
 		in := newPersonInput("break-glass-two")
 
-		_, _, err := f.svc.AddBreakGlassPerson(t.Context(), actor("", ""), in, newPasskey("new"))
+		_, _, err := f.svc.AddBreakGlassPerson(t.Context(), adminActor("", ""), in, newPasskey("new"))
 		f.wantRefusal(t, "add a person with no caller", err, mfa.ErrWrongPerson, mfasvc.ActionAddRefused)
 		wantOneAddRefusal(t, f, before, "no caller")
+	})
+
+	// The HTTP handler always sets the principal record of the caller. This
+	// case sends an actor with no record directly to the service.
+	t.Run("no principal record of the caller", func(t *testing.T) {
+		t.Parallel()
+
+		f := newBreakGlassFixture(t)
+		before := len(listPersons(t, f))
+		in := newPersonInput("break-glass-two")
+
+		a := adminActor(glass, "ses-glass")
+		a.Caller = nil
+
+		_, _, err := f.svc.AddBreakGlassPerson(t.Context(), a, in, newPasskey("new"))
+		if !errors.Is(err, identity.ErrDenied) {
+			t.Fatalf("add a person with no principal record = %v, want identity.ErrDenied", err)
+		}
+
+		wantOneAddRefusal(t, f, before, "the caller does not hold the action")
 	})
 
 	t.Run("person not valid", func(t *testing.T) {
@@ -414,7 +457,7 @@ func TestBreakGlassAddPersonGuards(t *testing.T) {
 			before := len(listPersons(t, f))
 			in := principal.Input{Subject: subject, DisplayName: "Break glass two", Kind: principal.KindPerson}
 
-			_, _, err := f.svc.AddBreakGlassPerson(t.Context(), actor(glass, "ses-glass"), in, newPasskey("new"))
+			_, _, err := f.svc.AddBreakGlassPerson(t.Context(), adminActor(glass, "ses-glass"), in, newPasskey("new"))
 			f.wantRefusal(t, "add a person with subject "+subject, err, principal.ErrInvalid, mfasvc.ActionAddRefused)
 			wantOneAddRefusal(t, f, before, "the person is not valid")
 		}
@@ -431,7 +474,7 @@ func TestBreakGlassAddPersonGuards(t *testing.T) {
 			next := newPasskey("new")
 			tc.mutate(&next)
 
-			_, _, err := f.svc.AddBreakGlassPerson(t.Context(), actor(glass, "ses-glass"), in, next)
+			_, _, err := f.svc.AddBreakGlassPerson(t.Context(), adminActor(glass, "ses-glass"), in, next)
 			f.wantRefusal(t, "add a person with "+tc.name, err, mfa.ErrInvalid, mfasvc.ActionAddRefused)
 			wantOneAddRefusal(t, f, before, "the passkey is not valid")
 		}

@@ -40,6 +40,18 @@ func (s *Store) CountWorkingBreakGlassInNamespace(ctx context.Context, ns namesp
 	return countWorkingBreakGlassInNamespace(ctx, s.conn, breakGlassSchemaMain, ns, at)
 }
 
+// enforceBeforeEnd runs principal.Enforce for the disable or the delete of the
+// principal id, before the conditional write and in the same transaction. It
+// returns ErrNoWorkingBreakGlass when id is the last enabled break-glass
+// account of its scope, and nil for a principal that is not one.
+//
+// Defense in depth: the conditional write keeps the last account in its own
+// statement, and the read after a refused write stays. This call stops the
+// change alone, so it does not rely on either of them.
+func enforceBeforeEnd(ctx context.Context, q *db.Queries, id string) error {
+	return principal.Enforce(ctx, principal.NewBreakGlassChange(q, id, nil))
+}
+
 // swapReader reads the working break-glass accounts in the swap transaction.
 // In the restore connection, the live schema is the data before the swap and
 // main is the staged file, which the swap leaves live.

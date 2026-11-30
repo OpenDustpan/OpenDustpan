@@ -92,7 +92,7 @@ func TestNewServerExtrasWithoutAccessRefusesRotation(t *testing.T) {
 		},
 		PrincipalID: "prn-admin",
 		SessionID:   "ses-admin",
-		Caller:      admin,
+		Caller:      &admin,
 		SignedInAt:  at, // The service reads cfg.now, the same fixed time: the rotation reaches the reach check.
 		Fresh:       true,
 	}

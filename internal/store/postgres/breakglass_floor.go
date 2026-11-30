@@ -2,8 +2,11 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
@@ -12,6 +15,39 @@ import (
 )
 
 var _ principal.WorkingBreakGlassCounter = (*Store)(nil)
+
+// enforceBeforeEnd runs principal.Enforce for the disable or the delete of the
+// principal id, before the conditional write and in the same transaction, under
+// the same lock. It returns ErrNoWorkingBreakGlass when id is the last enabled
+// break-glass account of its scope, and nil for a principal that is not one.
+//
+// Defense in depth: the conditional write keeps the last account in its own
+// statement, and the read after a refused write stays. This call stops the
+// change alone, so it does not rely on either of them.
+func enforceBeforeEnd(ctx context.Context, q *db.Queries, id string) error {
+	return principal.Enforce(ctx, principal.NewBreakGlassChange(q, id, nil))
+}
+
+// enforceBeforeEndIn runs enforceBeforeEnd for the principal id when it belongs
+// to the namespace ns ("" for the installation). A principal that does not
+// exist in ns passes: the write finds no row and the caller reports it as not
+// found.
+func enforceBeforeEndIn(ctx context.Context, q *db.Queries, id string, ns namespace.Name) error {
+	scope, err := q.GetPrincipalNamespace(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("select principal namespace: %w", err)
+	}
+
+	if scope != ns.String() {
+		return nil
+	}
+
+	return enforceBeforeEnd(ctx, q, id)
+}
 
 // CountWorkingBreakGlass implements principal.WorkingBreakGlassCounter. The
 // count reads the rows of the account at the time at.

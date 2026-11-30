@@ -152,9 +152,9 @@ func TestRegistrationRefusesEmptyIDs(t *testing.T) {
 		t.Fatalf("register: %v", err)
 	}
 
-	nobody := &mfasvc.Actor{
+	nobody := mfasvc.Actor{
 		Entry: base(time.Now(), "x"), PrincipalID: "", SessionID: "",
-		Caller:     noPrincipal(),
+		Caller:     nil,
 		SignedInAt: time.Time{},
 		Fresh:      true,
 	}
@@ -211,7 +211,7 @@ func TestUserVerificationIsCheckedAfterTheRelyingParty(t *testing.T) {
 	cred, key := f.register(t, alice, "laptop")
 	svc := f.withRP(t, counting(t, true))
 
-	for _, st := range []step{signIn(), fresh()} {
+	for _, st := range []*step{signIn(), fresh()} {
 		response := f.assertion(t, st, cred, same)
 
 		_, err := svc.FinishAssertion(t.Context(), st.a, st.kind, st.b, response)

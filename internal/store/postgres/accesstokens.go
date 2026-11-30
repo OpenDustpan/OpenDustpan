@@ -546,6 +546,15 @@ func appendSweepEntries(
 		e := entry(res.At, principal.Ref(id))
 		e.Reason = sweepExemptReason
 
+		// Defense in depth: the entry function of the service builds a server
+		// entry, and appendServerEntry checks the entry again. This check does
+		// not rely on either of them. A new caller or a change of the append
+		// therefore cannot write the exemption record to a namespace scope or
+		// write an entry that is not valid.
+		if err := validServerEntry(e); err != nil {
+			return err
+		}
+
 		if _, err := appendServerEntry(ctx, tx, e); err != nil {
 			return fmt.Errorf("append audit entry: %w", err)
 		}

@@ -127,7 +127,7 @@ func badKeyCalls() []badKeyCall {
 			call: func(t *testing.T, svc *mfasvc.Service, _ string, next mfa.Passkey) error {
 				t.Helper()
 
-				_, _, err := svc.AddBreakGlassPerson(t.Context(), actor(glass, "ses-glass"),
+				_, _, err := svc.AddBreakGlassPerson(t.Context(), adminActor(glass, "ses-glass"),
 					newPersonInput("break-glass-two"), next)
 
 				return err
@@ -138,7 +138,7 @@ func badKeyCalls() []badKeyCall {
 			call: func(t *testing.T, svc *mfasvc.Service, oldID string, next mfa.Passkey) error {
 				t.Helper()
 
-				return svc.RotatePasskey(t.Context(), actor(glass, "ses-glass"), glass, oldID, next)
+				return svc.RotatePasskey(t.Context(), adminActor(glass, "ses-glass"), glass, oldID, next)
 			},
 		},
 	}
@@ -414,7 +414,7 @@ func checkRotateNotBreakGlass(t *testing.T) {
 		personID: alice, id: "pky-old", body: "old-material", name: "old-key",
 	})
 
-	err := f.svc.RotatePasskey(t.Context(), actor(glass, "ses-glass"), alice, old.ID, newPasskey("new"))
+	err := f.svc.RotatePasskey(t.Context(), adminActor(glass, "ses-glass"), alice, old.ID, newPasskey("new"))
 	f.wantRefusal(t, "rotate a passkey of a person that is not a break-glass account", err, mfa.ErrNotFound,
 		mfasvc.ActionRotateRefused)
 
@@ -459,7 +459,9 @@ func checkRotateInvalidID(t *testing.T) {
 	}
 
 	for i, tc := range cases {
-		err := f.svc.RotatePasskey(t.Context(), actor(glass, "ses-glass"), tc.personID, tc.oldID, newPasskey("new"))
+		err := f.svc.RotatePasskey(
+			t.Context(), adminActor(glass, "ses-glass"), tc.personID, tc.oldID, newPasskey("new"),
+		)
 		f.wantRefusal(t, "rotate with "+tc.name, err, mfa.ErrNotFound, mfasvc.ActionRotateRefused)
 
 		// One entry for each case so far: the newest one must be this case.
@@ -496,7 +498,7 @@ func checkRotateByService(t *testing.T) {
 	next.Transports = []string{mfa.TransportUSB}
 	next.BackupEligible = true
 
-	if err := f.svc.RotatePasskey(t.Context(), actor(glass, "ses-glass"), glass, old.ID, next); err != nil {
+	if err := f.svc.RotatePasskey(t.Context(), adminActor(glass, "ses-glass"), glass, old.ID, next); err != nil {
 		t.Fatalf("rotate: %v", err)
 	}
 
@@ -531,7 +533,7 @@ func checkRotateUnknown(t *testing.T) {
 	})
 
 	for _, id := range []string{"pky-missing", other.ID} {
-		err := f.svc.RotatePasskey(t.Context(), actor(glass, "ses-glass"), glass, id, newPasskey(id))
+		err := f.svc.RotatePasskey(t.Context(), adminActor(glass, "ses-glass"), glass, id, newPasskey(id))
 		if !errors.Is(err, mfa.ErrNotFound) {
 			t.Fatalf("rotate %q = %v, want ErrNotFound", id, err)
 		}
@@ -569,7 +571,7 @@ func checkRotateAudit(t *testing.T) {
 		personID: glass, id: "pky-old", body: "old-material", name: "old-key",
 	})
 
-	err := f.svc.RotatePasskey(t.Context(), actor(glass, "ses-glass"), glass, old.ID, newPasskey("new"))
+	err := f.svc.RotatePasskey(t.Context(), adminActor(glass, "ses-glass"), glass, old.ID, newPasskey("new"))
 	if err != nil {
 		t.Fatalf("rotate: %v", err)
 	}

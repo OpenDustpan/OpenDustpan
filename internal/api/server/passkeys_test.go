@@ -513,17 +513,17 @@ type fakePasskeys struct {
 	mu      sync.Mutex
 	err     error
 	calls   int
-	actors  []*mfasvc.Actor
+	actors  []mfasvc.Actor
 	people  []mfa.Person
 	removed []string
 }
 
-func (p *fakePasskeys) BeginRegistration(_ context.Context, a *mfasvc.Actor, person mfa.Person) ([]byte, error) {
+func (p *fakePasskeys) BeginRegistration(_ context.Context, a mfasvc.Actor, person mfa.Person) ([]byte, error) {
 	return []byte(`{"publicKey":{}}`), p.record(a, person)
 }
 
 func (p *fakePasskeys) FinishRegistration(
-	_ context.Context, a *mfasvc.Actor, person mfa.Person, name string, _ []byte,
+	_ context.Context, a mfasvc.Actor, person mfa.Person, name string, _ []byte,
 ) (mfa.Passkey, error) {
 	var key mfa.Passkey
 
@@ -532,13 +532,13 @@ func (p *fakePasskeys) FinishRegistration(
 	return key, p.record(a, person)
 }
 
-func (p *fakePasskeys) Passkeys(_ context.Context, a *mfasvc.Actor) ([]mfa.Passkey, error) {
+func (p *fakePasskeys) Passkeys(_ context.Context, a mfasvc.Actor) ([]mfa.Passkey, error) {
 	var nobody mfa.Person
 
 	return nil, p.record(a, nobody)
 }
 
-func (p *fakePasskeys) RemovePasskey(_ context.Context, a *mfasvc.Actor, id string) error {
+func (p *fakePasskeys) RemovePasskey(_ context.Context, a mfasvc.Actor, id string) error {
 	p.mu.Lock()
 	p.removed = append(p.removed, id)
 	p.mu.Unlock()
@@ -563,17 +563,28 @@ func (p *fakePasskeys) AddBreakGlassPerson(
 		GroupCount: 0, BreakGlass: true,
 	}
 
-	return account, first, p.record(a, mfa.Person{ID: "prn-fake", Name: "", DisplayName: ""})
+	return account, first, p.record(actorOf(a), mfa.Person{ID: "prn-fake", Name: "", DisplayName: ""})
 }
 
 func (p *fakePasskeys) RotatePasskey(
 	_ context.Context, a *mfasvc.Actor, personID, _ string, _ mfa.Passkey,
 ) error {
-	return p.record(a, mfa.Person{ID: personID, Name: "", DisplayName: ""})
+	return p.record(actorOf(a), mfa.Person{ID: personID, Name: "", DisplayName: ""})
+}
+
+// actorOf returns the actor that a points to, or the zero actor for nil.
+func actorOf(a *mfasvc.Actor) mfasvc.Actor {
+	if a == nil {
+		var none mfasvc.Actor
+
+		return none
+	}
+
+	return *a
 }
 
 // record counts one call and keeps its actor and person.
-func (p *fakePasskeys) record(a *mfasvc.Actor, person mfa.Person) error {
+func (p *fakePasskeys) record(a mfasvc.Actor, person mfa.Person) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 

@@ -21,7 +21,6 @@ import (
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/internal/webauthntest"
 	"opendustpan.org/opendustpan/pkg/audit"
-	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/mfa/gowebauthn"
 	"opendustpan.org/opendustpan/pkg/notify"
@@ -120,14 +119,8 @@ func (e *passkeySignInEnv) register(t *testing.T, id string) *webauthntest.Crede
 		Origin: nil,
 	}
 	// The helper stands for the person who completed a fresh step, so Fresh is true.
-	actor := &mfasvc.Actor{
-		Entry: entry, PrincipalID: id, SessionID: "ses-" + id,
-		Caller: identity.Principal{
-			TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Subject: "", DisplayName: "",
-			Admin: false, TokenID: "", TokenExpiresAt: time.Time{}, Kind: "", Credential: "", JobID: "",
-		},
-		SignedInAt: time.Time{},
-		Fresh:      true,
+	actor := mfasvc.Actor{
+		Entry: entry, PrincipalID: id, SessionID: "ses-" + id, Caller: nil, SignedInAt: time.Time{}, Fresh: true,
 	}
 	person := mfa.Person{ID: id, Name: id, DisplayName: id}
 
