@@ -2,7 +2,6 @@
 
 - [ ] 1.1 Edit `openspec/changes/job-artifact-store-redaction/specs/job-actions/spec.md` as written: `job:cancel`, `job:approve`, the start action for a confirmation, `unit:redact`, `job.not-found`. Spec text only.
   - Check: `npx @fission-ai/openspec@1.15.0 validate job-artifact-store-redaction`
-  -md`
 
 ## 2. The SQL redaction log (can land first as its own pull request)
 
@@ -10,10 +9,10 @@
   - Check: `go test -race ./pkg/backup/... ./pkg/store/...` and `sqlc diff`
   - Confirmed by: CI
   - OpenDustpan: `internal/store/sqlite/migrations/`, `internal/store/postgres/migrations/`, `internal/store/sqlite/queries.sql`, `internal/store/postgres/queries.sql`, `pkg/backup/backup.go`, `pkg/backup/portable_tables.go`
-- [ ] 2.2 SECURITY. Implement `history.RedactionLog` (`pkg/history/redaction.go:195`) in both store adapters (`internal/store/sqlite/`, `internal/store/postgres/`) and run `historytest.RunRedactions` (`internal/history/historytest/redactions.go:25`) against SQLite and PostgreSQL.
-  - Check: `go test -race ./pkg/store/... -run Redactions -timeout 60m`
+- [ ] 2.2 SECURITY. Implement `history.RedactionLog` (`pkg/history/redaction.go:195`) in both store adapters (`internal/store/sqlite/`, `internal/store/postgres/`) and run `historytest.RunRedactions` (`internal/history/historytest/redactions.go:25`) against SQLite and PostgreSQL in the NEW test files `internal/store/sqlite/redactions_test.go` and `internal/store/postgres/redactions_test.go`, as `internal/store/postgres/jobs_test.go` does for the job stores.
+  - Check: `go test -race ./internal/store/sqlite/ ./internal/store/postgres/ -run Redact -timeout 60m`
   - Confirmed by: CI
-  - OpenDustpan: `internal/store/jobstore/`, `internal/store/sqlite/`, `internal/store/postgres/`
+  - OpenDustpan: `internal/store/jobstore/`, `internal/store/sqlite/`, `internal/store/postgres/`, `internal/store/sqlite/redactions_test.go`, `internal/store/postgres/redactions_test.go`
 
 ## 3. The job record and the store port
 
@@ -21,17 +20,17 @@
   - Check: table test `TestLogVersionOf` (fails on main: no such function), and the unit test that a retry finds the older version
   - Confirmed by: CI
   - OpenDustpan: `pkg/job/step.go`, `pkg/job/service_redact.go`, `internal/store/jobstore/record.go`
-- [ ] 3.2 SECURITY. Add the NEW port `RedactionStore` with the NEW methods `PutLogVersion` and `RedactItem` in the NEW file `pkg/job/redactionstore.go`, with the conformance cases in `pkg/job/jobtest` first, then both SQL adapters.
-  - Check: `go test -race ./pkg/job/... ./pkg/store/... -timeout 60m`
+- [ ] 3.2 SECURITY. Add the NEW port `RedactionStore` with the NEW methods `PutLogVersion` and `RedactItem` in the NEW file `pkg/job/redactionstore.go`, with the conformance cases in `pkg/job/jobtest` first, then both SQL adapters. Run the `RedactionStore` conformance in the NEW test files `internal/store/sqlite/redactionstore_test.go` and `internal/store/postgres/redactionstore_test.go`.
+  - Check: `go test -race ./pkg/job/... -timeout 60m` and `go test -race ./internal/store/sqlite/ ./internal/store/postgres/ -run Redact -timeout 60m`
   - Confirmed by: CI
-  - OpenDustpan: `pkg/job/redactionstore.go`, `pkg/job/jobtest/`, `internal/store/jobstore/tx.go`
+  - OpenDustpan: `pkg/job/redactionstore.go`, `pkg/job/jobtest/`, `internal/store/jobstore/tx.go`, `internal/store/sqlite/redactionstore_test.go`, `internal/store/postgres/redactionstore_test.go`
 
 ## 4. The adapter
 
-- [ ] 4.1 SECURITY. Write the NEW constructor `job.NewArtifactStore` and `ReplaceLog` in the NEW file `pkg/job/artifactstore.go`, in the recorder order. Run `historytest.RunRedactor` with `JobArtifactSituations` and `JobLogSituations` against the real SQL adapters. `ReplaceLog` must also finish a retry: when the older version already has a next version, the retry skips the `From` check that answers `ErrConflict` and only redacts the older version. Test: the `Redact` step fails once after the new version exists; the retry redacts the older version, and the older version no longer holds the secret.
-  - Check: `go test -race ./pkg/job/... ./internal/history/... -timeout 60m`
+- [ ] 4.1 SECURITY. Write the NEW constructor `job.NewArtifactStore` and `ReplaceLog` in the NEW file `pkg/job/artifactstore.go`, in the recorder order. Run `historytest.RunRedactor` with `JobArtifactSituations` and `JobLogSituations` against the real SQL adapters in the NEW test files `internal/store/sqlite/redactor_test.go` and `internal/store/postgres/redactor_test.go` (the package `pkg/job` cannot import `internal/store`). `ReplaceLog` must also finish a retry: when the older version already has a next version, the retry skips the `From` check that answers `ErrConflict` and only redacts the older version. Test: the `Redact` step fails once after the new version exists; the retry redacts the older version, and the older version no longer holds the secret.
+  - Check: `go test -race ./pkg/job/... -timeout 60m` and `go test -race ./internal/store/sqlite/ ./internal/store/postgres/ -run Redact -timeout 60m`
   - Confirmed by: CI
-  - OpenDustpan: `pkg/job/artifactstore.go`, `internal/history/historytest/`
+  - OpenDustpan: `pkg/job/artifactstore.go`, `internal/history/historytest/`, `internal/store/sqlite/redactor_test.go`, `internal/store/postgres/redactor_test.go`
 - [ ] 4.2 SECURITY. Add the hostile table for each layer of the design, in the NEW file `pkg/job/artifactstore_test.go`, each case with a test that fails when its guard is removed. A check that looks redundant keeps a comment that says it is a defense-in-depth layer and names the other layers it does not rely on.
   - Check: `go test -race ./pkg/job/...`
   - Confirmed by: CI
