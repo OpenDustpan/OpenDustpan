@@ -201,7 +201,7 @@ type LogRef struct {
 	Matches    int
 	// Replaces is the ID of the version that this version replaced, or
 	// empty for the first version.
-	Replaces ID
+	Replaces string
 }
 
 // PlanItem returns the history item of the plan with the ID plan of unit.
