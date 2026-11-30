@@ -11,6 +11,10 @@ import (
 // the local host. No other code can set it.
 func WithLoopbackForTests(cfg *Config) { cfg.loopbackForTests = true }
 
+// ProxyForTest returns the job proxy of the phase, so that a test can stop it
+// as a crash does.
+func (p *Phase) ProxyForTest() *Server { return p.proxy }
+
 // NewBlockedLogWithLimit returns a BlockedLog with a small limit of lines, so
 // that a test needs few refusals to reach it.
 func NewBlockedLogWithLimit(w io.Writer, limit int) (*BlockedLog, error) {

@@ -60,7 +60,7 @@ func TestBoundDialChecksEachAddress(t *testing.T) {
 			closeQuiet(c)
 
 			if tt.allowed {
-				if status != http.StatusOK || !tg.waitConns(t, 1) {
+				if status != http.StatusOK || !tg.waitConn(t) {
 					t.Fatalf("status %d, connections %d; want 200 and one connection", status, tg.conns.Load())
 				}
 
@@ -135,7 +135,7 @@ func TestBoundDialUsesCheckedAddress(t *testing.T) {
 	c, _, status := r.connect(t, testHost+":"+strconv.Itoa(tg.port))
 	closeQuiet(c)
 
-	if status != http.StatusOK || !tg.waitConns(t, 1) || res.calls.Load() != 1 {
+	if status != http.StatusOK || !tg.waitConn(t) || res.calls.Load() != 1 {
 		t.Errorf("status %d, connections %d, resolves %d; want 200, 1 and 1",
 			status, tg.conns.Load(), res.calls.Load())
 	}

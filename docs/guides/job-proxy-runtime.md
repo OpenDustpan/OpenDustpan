@@ -107,6 +107,18 @@ The reason `no-rule-host` says that no proxy rule has this host. The reason
 method and path. The line does not name a rule, because a job log can be
 read by people who cannot read the rules.
 
+The reason `session-refused` says that a connection did not send the session
+credential of its own claim. The reason `proxy-lost` says that the proxy
+stopped during the phase. The reason `start-failed` says that the proxy or the
+sandbox did not start.
+
+One job log holds at most 1000 blocked lines. After the 1000th line, the proxy
+writes this one line and no more blocked lines:
+
+```
+blocked by the job proxy: limit reached
+```
+
 The one command that helps is the read of the rules that this job got. Use the
 operation of the job:
 

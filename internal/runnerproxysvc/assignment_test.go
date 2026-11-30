@@ -30,7 +30,7 @@ func TestServerTunnelIsBuiltIn(t *testing.T) {
 	c, _, status := r.connect(t, serverName+":"+strconv.Itoa(tg.port))
 	closeQuiet(c)
 
-	if status != http.StatusOK || !tg.waitConns(t, 1) {
+	if status != http.StatusOK || !tg.waitConn(t) {
 		t.Fatalf("server tunnel: status %d, connections %d; want 200 and 1", status, tg.conns.Load())
 	}
 

@@ -10,6 +10,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/jobproxy"
 	"opendustpan.org/opendustpan/pkg/launcher/proxy"
+	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
 
 // ErrNoLog is the error for a job proxy that has no job log to write to.
@@ -208,7 +209,10 @@ func knownReasons() []proxy.Reason {
 		proxy.ReasonModeNotAllowed, proxy.ReasonGuardRefused, proxy.ReasonResolveFailed,
 		proxy.ReasonDialFailed, proxy.ReasonUpstreamFailed, proxy.ReasonAuthUnavailable,
 		proxy.ReasonAuthInResponse, proxy.ReasonEncodedResponse, proxy.ReasonBodyTooLarge,
-		proxy.ReasonTooBusy, proxy.ReasonTimeout,
+		proxy.ReasonTooBusy, proxy.ReasonTimeout, ReasonSessionRefused,
+		ReasonStartFailed, ReasonProxyLost, ReasonUnavailable, proxy.Reason(protocol.ErrorRulesNotRenderable),
+		proxy.Reason(protocol.ErrorClaimLost), proxy.Reason(protocol.ErrorBadProof),
+		proxy.Reason(protocol.ErrorWrongSessionKind),
 	}
 }
 

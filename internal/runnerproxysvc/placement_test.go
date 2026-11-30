@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/runnerproxysvc"
+	"opendustpan.org/opendustpan/pkg/runner"
 )
 
 // checkOnlyExit checks one plan of a claim with proxy rules.
@@ -30,14 +31,74 @@ func checkOnlyExit(t *testing.T, plan runnerproxysvc.Plan, route netip.Addr) {
 	}
 }
 
-// TestProxyIsOnlyExit checks that a claim with proxy rules has one job proxy
-// and no direct route, for each isolation kind.
+// TestProxyStartedPerClaimEnvironment checks that a claim whose unit has proxy
+// rules gets one job proxy before any step starts, and that the address of the
+// proxy is in the step environment only: not in the arguments of the launcher
+// and not in another field of the spec. Two claims get two proxies.
+//
+// Guard under test: Coordinator.Start sets the address in Spec.Env and nowhere
+// else; the proxy serves before Sandbox.Start (the CONNECT in onStart).
+func TestProxyStartedPerClaimEnvironment(t *testing.T) {
+	t.Parallel()
+
+	first, second := startOneClaim(t), startOneClaim(t)
+
+	if first == second {
+		t.Errorf("two claims share the proxy address %s", first)
+	}
+}
+
+// startOneClaim starts one proxied claim, checks that the proxy serves at the
+// start of the sandbox and that only Env of the spec changed, ends the claim,
+// and returns the address of its proxy.
+func startOneClaim(t *testing.T) string {
+	t.Helper()
+
+	sb := newFakeSandbox(runner.IsolationProcess)
+
+	var live int
+
+	sb.onStart = func(spec runner.SandboxSpec) {
+		if got, err := connectVia(t.Context(), proxyOf(t, spec), "other.example:443"); err != nil || got != 403 {
+			t.Errorf("the proxy is not ready at the start of the sandbox: %d, %v", got, err)
+		}
+
+		live++
+	}
+
+	claim := claimWith(newLogBuf())
+
+	ph, err := coordinatorFor(sb, openerFor(inspectRule(testHost, 443))).Start(t.Context(), claim)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	spec := sb.spec(t)
+	addr := proxyOf(t, spec).addr
+
+	if live != 1 || sb.starts.Load() != 1 {
+		t.Errorf("proxies live at start %d, sandbox starts %d; want 1 and 1", live, sb.starts.Load())
+	}
+
+	checkOnlyEnvChanged(t, &claim.Spec, &spec, addr)
+
+	sb.handle(t).End(0)
+
+	if _, err = ph.Wait(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	return addr
+}
+
+// TestProxyStartedPerClaim checks that a claim with proxy rules has one job
+// proxy and no direct route, for each isolation kind.
 //
 // Guard under test: PlanStart sets ProxiesPerClaim to one and DropOther to
 // true, and the route of the sandbox allows RouteOnly alone. When the line
 // "DropOther: true" in hostPlan is removed, the check "DropOther" below fails.
 // When RouteOnly is left zero, the check of RouteOnly fails.
-func TestProxyIsOnlyExit(t *testing.T) {
+func TestProxyStartedPerClaim(t *testing.T) {
 	t.Parallel()
 
 	host := netip.MustParseAddr("10.200.0.1")

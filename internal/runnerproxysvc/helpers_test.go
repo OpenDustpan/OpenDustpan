@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"net"
@@ -32,6 +33,8 @@ const (
 	probeText = "ZQ9-probe-value-ZQ9"
 	// ioWait is the longest wait of a test for something to happen.
 	ioWait = 5 * time.Second
+	// testCredential is the session credential of the job proxy in the tests.
+	testCredential = "session-of-claim-a"
 	// blockedPrefix starts each blocked line.
 	blockedPrefix = "blocked by the job proxy: "
 )
@@ -168,6 +171,13 @@ func startLoopbackWith(t *testing.T, cfg *runnerproxysvc.Config) *running {
 func startWith(t *testing.T, cfg *runnerproxysvc.Config) *running {
 	t.Helper()
 
+	return startAs(t, cfg, testCredential)
+}
+
+// startAs is startWith for the claim with the session credential cred.
+func startAs(t *testing.T, cfg *runnerproxysvc.Config, cred string) *running {
+	t.Helper()
+
 	r := &running{srv: nil, addr: "", log: newLogBuf()}
 	cfg.Log = r.log
 
@@ -189,7 +199,7 @@ func startWith(t *testing.T, cfg *runnerproxysvc.Config) *running {
 	go func() {
 		defer close(done)
 
-		if serr := srv.Serve(l); serr != nil {
+		if serr := srv.Serve(l, cred); serr != nil {
 			t.Errorf("Serve: %v", serr)
 		}
 	}()
@@ -250,9 +260,28 @@ func closeQuiet(c io.Closer) {
 func (r *running) connect(t *testing.T, target string) (net.Conn, *bufio.Reader, int) {
 	t.Helper()
 
+	return r.connectWith(t, target, basicOf(testCredential))
+}
+
+// basicOf returns the Proxy-Authorization header line for a session
+// credential. An empty text gives no header line.
+func basicOf(credential string) string {
+	if credential == "" {
+		return ""
+	}
+
+	value := base64.StdEncoding.EncodeToString([]byte(runnerproxysvc.SessionUser + ":" + credential))
+
+	return "Proxy-Authorization: Basic " + value + "\r\n"
+}
+
+// connectWith is connect with the header line auth.
+func (r *running) connectWith(t *testing.T, target, auth string) (net.Conn, *bufio.Reader, int) {
+	t.Helper()
+
 	c := dial(t, r.addr)
 
-	if _, err := io.WriteString(c, "CONNECT "+target+" HTTP/1.1\r\nHost: "+target+"\r\n\r\n"); err != nil {
+	if _, err := io.WriteString(c, "CONNECT "+target+" HTTP/1.1\r\nHost: "+target+"\r\n"+auth+"\r\n"); err != nil {
 		t.Fatalf("write: %v", err)
 	}
 
@@ -415,9 +444,9 @@ func (tg *target) serve(c net.Conn, reply string) {
 	}
 }
 
-// waitConns waits until the target has accepted n connections, and reports
+// waitConn waits until the target has accepted one connection, and reports
 // whether it has. The accept loop runs after the dial of the job proxy ends.
-func (tg *target) waitConns(t *testing.T, n int32) bool {
+func (tg *target) waitConn(t *testing.T) bool {
 	t.Helper()
 
 	ctx, cancel := context.WithTimeout(t.Context(), ioWait)
@@ -426,10 +455,10 @@ func (tg *target) waitConns(t *testing.T, n int32) bool {
 	tick := time.NewTicker(5 * time.Millisecond)
 	defer tick.Stop()
 
-	for tg.conns.Load() != n {
+	for tg.conns.Load() != 1 {
 		select {
 		case <-ctx.Done():
-			return tg.conns.Load() == n
+			return tg.conns.Load() == 1
 		case <-tick.C:
 		}
 	}
