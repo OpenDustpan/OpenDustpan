@@ -814,6 +814,7 @@ func (r *DurableRecorder) newLogVersion(j *Job, c PhaseClaim, step string, seq i
 			ID: version, ItemKey: "", Version: 1, Chunks: 0, SHA256: "", Size: 0, CreatedAt: now,
 			ClosedAt: time.Time{}, ExpiresAt: history.ExpiresAt(now, r.retention.JobLog), RedactedAt: time.Time{},
 			ReplacedBy: "", Matches: 0,
+			Replaces: "",
 		},
 		Ref:    ref,
 		NewKey: r.sealer.NewItemKey,
