@@ -32,6 +32,7 @@ Evidence for the claims above:
 - One exit report per step with resume after launcher restart. After each acknowledged chunk the state file holds `NextLogSeq`, the chunk count and the running SHA-256, so a restart during a running step reports the stored count and hash.
 - A missing work directory stops the launcher with `launcher.ExitSandbox` and an error that names the directory and the flag `--work-dir`. The reference page `docs/reference/launcher.md` states the rule next to the default of `--work-dir`.
 - The NEW command `opendustpan job steps validate` for local step files.
+- Ten tests for guards that survived a guard-removal run (tasks 5.1 to 5.10 of `tasks.md`). They add tests and one small refactor, and no new behavior. The file `specs/launcher-steps/spec.md` of this change was applied to `openspec/specs/launcher-steps/spec.md` when the change was archived, so the change no longer holds a delta.
 
 Out of scope:
 
