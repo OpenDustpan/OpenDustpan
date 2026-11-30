@@ -100,6 +100,18 @@ The setting `ipAllowlist.enabled` alone SHALL turn the namespace lists on. The s
 - **WHEN** the server starts with the switch locked off
 - **THEN** the server writes a WARN log line that names the switch and an audit entry in the `@server` scope
 
+#### Scenario: Lock off, namespace entry
+- **WHEN** the server starts with the switch locked off and a namespace has no earlier lock entry
+- **THEN** the audit scope of the namespace gets one entry `ip-allowlist.lock-applied` with the state `off`, and the settings of the namespace show the switch as locked
+
+#### Scenario: Lock off, second start
+- **WHEN** the server starts again with the same lock
+- **THEN** the audit scope of each namespace gets no second entry
+
+#### Scenario: Namespace made under the lock
+- **WHEN** a person makes a namespace while the switch is locked off
+- **THEN** the audit scope of the namespace gets the entry in the same transaction as the creation
+
 #### Scenario: Lock on
 - **WHEN** the option `--ip-allowlists=true` locks the switch on
 - **THEN** the lists apply, a change of the setting does not turn them off, and the settings resource answers the switch with `locked: true` and `source: static`
