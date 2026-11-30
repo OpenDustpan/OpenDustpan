@@ -421,6 +421,11 @@ type SandboxSpec struct {
 	Image string
 	// Args is the command line of the launcher (launcher.Args).
 	Args []string
+	// Env holds the environment variables of the steps. The coordinator
+	// sets only the four proxy variables there (HTTP_PROXY, HTTPS_PROXY,
+	// http_proxy, https_proxy). No adapter reads it yet: the sandbox
+	// adapters must read it.
+	Env []string
 	// Deadline ends the sandbox: SIGINT to the launcher, then SIGKILL
 	// after Grace.
 	Deadline time.Duration
