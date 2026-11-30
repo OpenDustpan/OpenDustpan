@@ -131,6 +131,10 @@ type Service struct {
 	namespaces Namespaces
 	authorizer Authorizer
 	auditor    Auditor
+	// server writes the entries of the installation scope. It is nil when the
+	// audit store of the config cannot write that scope; a refusal then counts
+	// as a lost entry (see denyServer).
+	server     audit.ServerStore
 	logger     *slog.Logger
 	onAudit    func()
 	now        func() time.Time
@@ -174,9 +178,16 @@ func New(cfg Config) (*Service, error) {
 
 	s := &Service{
 		store: cfg.Store, keys: cfg.Keys, verifier: cfg.Verifier, inspector: cfg.Inspector, blobs: cfg.Blobs,
-		namespaces: cfg.Namespaces, authorizer: cfg.Authorizer, auditor: cfg.Audit, logger: cfg.Logger,
+		namespaces: cfg.Namespaces, authorizer: cfg.Authorizer, auditor: cfg.Audit, server: nil, logger: cfg.Logger,
 		onAudit: cfg.OnAuditFailure, now: cfg.Now, maxFile: cfg.MaxArchiveBytes,
 		maxRelease: cfg.MaxReleaseBytes, maxModule: cfg.MaxModuleArchiveBytes,
+	}
+
+	// audit.Store of the SQL adapters also writes the installation scope. A
+	// store that does not is allowed here: denyServer logs and counts each entry
+	// that it cannot write.
+	if server, ok := cfg.Audit.(audit.ServerStore); ok {
+		s.server = server
 	}
 
 	if s.now == nil {

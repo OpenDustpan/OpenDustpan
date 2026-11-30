@@ -11,7 +11,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	apiregistry "opendustpan.org/opendustpan/internal/api/registry"
 	"opendustpan.org/opendustpan/internal/registry/pgpfixture"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -213,33 +212,6 @@ func wantNoArchiveNoEcho(t *testing.T, got response, archive []byte, file string
 		if strings.Contains(got.body, hostile) {
 			t.Errorf("body %q reflects the hostile text %q", got.body, hostile)
 		}
-	}
-}
-
-// TestPluginFileInBound proves the length bound of the download file name
-// alone: a name of 255 bytes passes the bound and a name of 256 bytes does not.
-func TestPluginFileInBound(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name string
-		size int
-		want bool
-	}{
-		{"guard: 256 bytes is refused", 256, false},
-		{"guard: 10000 bytes is refused", 10000, false},
-		{"255 bytes is accepted", 255, true},
-		{"the longest valid name is accepted", 219, true},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			if got := apiregistry.PluginFileLengthAllowed(strings.Repeat("a", tt.size)); got != tt.want {
-				t.Errorf("PluginFileLengthAllowed(%d bytes) = %t, want %t", tt.size, got, tt.want)
-			}
-		})
 	}
 }
 

@@ -1,0 +1,100 @@
+package registry_test
+
+import (
+	"strings"
+	"testing"
+
+	apiregistry "opendustpan.org/opendustpan/internal/api/registry"
+	"opendustpan.org/opendustpan/internal/registry/service"
+	"opendustpan.org/opendustpan/pkg/namespace"
+)
+
+// pluginFile returns the file name of a plugin archive from its parts.
+func pluginFile(name, version, osName, arch string) string {
+	return "pulumi-resource-" + name + "-v" + version + "-" + osName + "-" + arch + ".tar.gz"
+}
+
+// TestPluginRequestOf_Allowlists sends hostile file names straight to the
+// parser of the download route, as if the service check (validPluginRequest)
+// and the store did not exist. The parser gives a request with no name for each
+// name that is outside an allowlist. It fails when an allowlist of the parser is
+// removed, also when the service refuses the same input.
+func TestPluginRequestOf_Allowlists(t *testing.T) {
+	t.Parallel()
+
+	ns := namespace.Name("acme")
+
+	valid := pluginFile("aws-extra", "1.2.3", "linux", "amd64")
+	want := service.PluginRequest{Namespace: ns, Name: "aws-extra", Version: "1.2.3", OS: "linux", Arch: "amd64"}
+
+	if got := apiregistry.ParsePluginFile(ns, valid); got != want {
+		t.Fatalf("PluginRequestOf(%q) = %+v, want %+v", valid, got, want)
+	}
+
+	none := service.PluginRequest{Namespace: ns, Name: "", Version: "", OS: "", Arch: ""}
+	long := strings.Repeat("a", 33)
+
+	tests := []struct{ name, file string }{
+		{"guard: name allowlist, upper case name", pluginFile("AwsExtra", "1.2.3", "linux", "amd64")},
+		{"guard: name allowlist, separator in name", pluginFile("aws/extra", "1.2.3", "linux", "amd64")},
+		{"guard: name allowlist, path in name", pluginFile("../aws", "1.2.3", "linux", "amd64")},
+		{"guard: name allowlist, NUL byte in name", pluginFile("aws\x00extra", "1.2.3", "linux", "amd64")},
+		{"guard: name allowlist, empty name", pluginFile("", "1.2.3", "linux", "amd64")},
+		{"guard: version allowlist, build metadata", pluginFile("aws-extra", "1.2.3+evil", "linux", "amd64")},
+		{"guard: version allowlist, not a version", pluginFile("aws-extra", "latest", "linux", "amd64")},
+		{"guard: platform allowlist, OS of 33 bytes", pluginFile("aws-extra", "1.2.3", long, "amd64")},
+		{"guard: platform allowlist, arch of 33 bytes", pluginFile("aws-extra", "1.2.3", "linux", long)},
+		{"guard: platform allowlist, upper case OS", pluginFile("aws-extra", "1.2.3", "Linux", "amd64")},
+		{"guard: platform allowlist, separator in OS", pluginFile("aws-extra", "1.2.3", "li/nux", "amd64")},
+		{"guard: platform allowlist, NUL byte in arch", pluginFile("aws-extra", "1.2.3", "linux", "amd\x0064")},
+		{"guard: platform allowlist, empty arch", pluginFile("aws-extra", "1.2.3", "linux", "")},
+		{"guard: platform allowlist, empty OS", pluginFile("aws-extra", "1.2.3", "", "amd64")},
+		{"guard: file shape, no prefix", "aws-extra-v1.2.3-linux-amd64.tar.gz"},
+		{"guard: file shape, no suffix", "pulumi-resource-aws-extra-v1.2.3-linux-amd64.zip"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := apiregistry.ParsePluginFile(ns, tt.file); got != none {
+				t.Errorf("PluginRequestOf(%q) = %+v, want a request with no name", tt.file, got)
+			}
+		})
+	}
+}
+
+// TestPluginFileInBound proves the length bound of the download file name
+// alone: 255 bytes pass and 256 bytes do not. It fails when the bound is removed
+// from pluginFileInBound.
+func TestPluginFileInBound(t *testing.T) {
+	t.Parallel()
+
+	ns := namespace.Name("acme")
+	none := service.PluginRequest{Namespace: ns, Name: "", Version: "", OS: "", Arch: ""}
+
+	t.Run("the bound function accepts 255 bytes and refuses 256", func(t *testing.T) {
+		t.Parallel()
+
+		for size, want := range map[int]bool{219: true, 255: true, 256: false, 10000: false} {
+			if got := apiregistry.PluginFileLengthAllowed(strings.Repeat("a", size)); got != want {
+				t.Errorf("PluginFileLengthAllowed(%d bytes) = %t, want %t", size, got, want)
+			}
+		}
+	})
+
+	// The longest valid archive name is 219 bytes (a name and a version are at
+	// most 64 bytes each), so the allowlists refuse each name over the bound too.
+	// No answer of the parser changes when the call of the bound is removed; this
+	// row proves that the parser refuses a long text, and the row above proves the
+	// bound alone.
+	t.Run("the parser refuses a file over the bound", func(t *testing.T) {
+		t.Parallel()
+
+		file := pluginFile("aws-extra", "1.2.3", "linux", "amd64") + strings.Repeat("a", 300)
+
+		if got := apiregistry.ParsePluginFile(ns, file); got != none {
+			t.Errorf("PluginRequestOf(%d bytes) = %+v, want a request with no name", len(file), got)
+		}
+	})
+}

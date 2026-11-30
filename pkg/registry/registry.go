@@ -519,13 +519,30 @@ func (r Release) validateProvider() error {
 
 		// An archive never has the name of the checksums file or of the
 		// signature file, and two archives never share a name or a platform.
-		if seenName[a.FileName] || seenPlatform[a.Platform] {
-			return fmt.Errorf("%w: duplicate or reserved archive name %q", ErrInvalid, a.FileName)
+		if err := claimArchive(seenName, seenPlatform, a); err != nil {
+			return err
 		}
-
-		seenName[a.FileName] = true
-		seenPlatform[a.Platform] = true
 	}
+
+	return nil
+}
+
+// claimArchive records the file name and the platform of a in seenName and
+// seenPlatform. It returns ErrInvalid when either one is taken already: the name
+// of the checksums file and of the signature file are taken from the start. The
+// two checks are separate, so a repeat of a name with a new platform and a
+// repeat of a platform with a new name are each refused.
+func claimArchive(seenName, seenPlatform map[string]bool, a Archive) error {
+	if seenName[a.FileName] {
+		return fmt.Errorf("%w: duplicate or reserved archive name %q", ErrInvalid, a.FileName)
+	}
+
+	if seenPlatform[a.Platform] {
+		return fmt.Errorf("%w: duplicate archive platform %q", ErrInvalid, a.Platform)
+	}
+
+	seenName[a.FileName] = true
+	seenPlatform[a.Platform] = true
 
 	return nil
 }
@@ -588,12 +605,9 @@ func (r Release) validatePlugin() error {
 		// platform is also a repeat of a name. Both checks stay so that a change
 		// of the name rule cannot let two archives share a platform. They do not
 		// rely on the name check above.
-		if seenName[a.FileName] || seenPlatform[a.Platform] {
-			return fmt.Errorf("%w: duplicate or reserved archive name %q", ErrInvalid, a.FileName)
+		if err := claimArchive(seenName, seenPlatform, a); err != nil {
+			return err
 		}
-
-		seenName[a.FileName] = true
-		seenPlatform[a.Platform] = true
 	}
 
 	return nil

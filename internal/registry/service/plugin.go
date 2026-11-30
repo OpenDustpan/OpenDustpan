@@ -22,15 +22,16 @@ import (
 // Reasons of the audit entries of a plugin download. They are fixed texts: an
 // entry never holds a text of the request, of the blob store or of the client.
 const (
-	reasonInvalidRequest = "invalid-request"
-	reasonNotFound       = "not-found"
-	reasonCorrupt        = "stored archive fails its checksum"
-	reasonBlobMissing    = "blob-missing"
-	reasonBlobRead       = "blob-read-failed"
-	reasonStoreRead      = "store-read-failed"
-	reasonSendFailed     = "send-failed"
-	reasonReadDenied     = "read-denied"
-	reasonAuthorizeError = "authorize-failed"
+	reasonInvalidRequest  = "invalid-request"
+	reasonNotFound        = "not-found"
+	reasonCorrupt         = "stored archive fails its checksum"
+	reasonBlobMissing     = "blob-missing"
+	reasonBlobRead        = "blob-read-failed"
+	reasonStoreRead       = "store-read-failed"
+	reasonSendFailed      = "send-failed"
+	reasonReadDenied      = "read-denied"
+	reasonAuthorizeError  = "authorize-failed"
+	reasonUnauthenticated = "unauthenticated"
 )
 
 // spoolChunkBytes is the size of one read of the copy of a blob to its spool.
@@ -117,23 +118,36 @@ func (r PluginRef) Request() PluginRequest { return r.req }
 // identity.ErrUnauthenticated for a caller with no subject, and
 // registry.ErrNotFound for a caller without the registry read action in the
 // namespace, a request that is not valid, a namespace, a plugin, a version or a
-// platform that does not exist, and a release of another kind. Each refusal in
-// an existing namespace writes an audit entry.
+// platform that does not exist, and a release of another kind. Each refusal
+// writes an audit entry: in the namespace, or in the installation scope when
+// the request names no namespace record.
 func (s *Service) ResolvePluginArchive(ctx context.Context, c *Caller, req PluginRequest) (PluginRef, error) {
 	var none PluginRef
 
 	if err := c.check(); err != nil {
+		s.denyServer(ctx, c, audit.OutcomeDenied, reasonUnauthenticated)
+
 		return none, err
 	}
 
-	// A name that is not a namespace names no audit scope, so the refusal has
-	// no entry.
+	// A name that is not a namespace names no audit scope, so the refusal is
+	// recorded in the installation scope. The entry holds no text of the name.
 	if _, err := namespace.ParseName(req.Namespace.String()); err != nil {
+		s.denyServer(ctx, c, audit.OutcomeDenied, reasonInvalidRequest)
+
 		return none, fmt.Errorf("%w: %w", registry.ErrNotFound, errPluginRequest)
 	}
 
 	rec, err := s.namespaces.GetNamespace(ctx, req.Namespace)
 	if err != nil {
+		// A namespace that does not exist has no audit scope of its own, so the
+		// refusal is recorded in the installation scope.
+		if errors.Is(err, namespace.ErrNotFound) {
+			s.denyServer(ctx, c, audit.OutcomeDenied, reasonNotFound)
+		} else {
+			s.denyServer(ctx, c, audit.OutcomeFailure, reasonStoreRead)
+		}
+
 		return none, notFound(err)
 	}
 
@@ -218,18 +232,31 @@ func validPluginRequest(addr registry.Address, req PluginRequest) bool {
 // action in the namespace. The caller closes the archive.
 func (s *Service) StreamPluginArchive(ctx context.Context, c *Caller, ref PluginRef) (*PluginArchive, error) {
 	if err := c.check(); err != nil {
+		s.denyServer(ctx, c, audit.OutcomeDenied, reasonUnauthenticated)
+
 		return nil, err
 	}
 
+	// Defense in depth: only ResolvePluginArchive makes a reference with a
+	// download. This check stays so that a zero reference opens no blob. It does
+	// not rely on the route, which passes only the reference that Resolve gave.
+	// The reference names no namespace record, so the entry is in the
+	// installation scope.
 	dl := ref.dl
 	if dl == nil {
+		s.denyServer(ctx, c, audit.OutcomeDenied, reasonNotFound)
+
 		return nil, registry.ErrNotFound
 	}
 
 	// Defense in depth: ResolvePluginArchive reads the release in the namespace
 	// of the request only. This check stays so that a reference that names
-	// another namespace opens no blob.
+	// another namespace opens no blob. It does not rely on Resolve or on the
+	// route. The entry is in the namespace of the download, the one whose blob
+	// the reference would open.
 	if dl.rec.Name != ref.req.Namespace {
+		s.recordPlugin(ctx, c, dl.event(&ref.req), audit.OutcomeDenied, reasonNotFound)
+
 		return nil, registry.ErrNotFound
 	}
 

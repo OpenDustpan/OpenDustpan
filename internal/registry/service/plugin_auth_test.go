@@ -67,7 +67,8 @@ func testPluginCallerCheck(t *testing.T) {
 		dlNoBytes(t, got)
 	}
 
-	// No store read, and no entry: an entry needs a subject.
+	// No store read, and no entry in a namespace. The entries of the refusal are
+	// in the installation scope (TestPluginRead_EarlyRefusalsWriteAuditEntry).
 	if n := e.store.gets.Load(); n != 0 {
 		t.Fatalf("store reads = %d, want 0", n)
 	}
@@ -337,7 +338,8 @@ func testPluginHostileNamespace(t *testing.T) {
 		t.Fatalf("store reads = %d, want 0", n)
 	}
 
-	// A name that is not a namespace names no audit scope, so no entry exists.
+	// A name that is not a namespace names no audit scope, so no entry is in a
+	// namespace. The refusal is in the installation scope.
 	if n := len(dlEntries(e)); n != 0 {
 		t.Fatalf("entries = %d, want 0", n)
 	}

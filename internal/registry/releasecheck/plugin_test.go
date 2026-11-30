@@ -238,7 +238,9 @@ func TestCheckPluginRefusesOtherKinds(t *testing.T) {
 		a := pluginAddr()
 		a.Kind = kind
 
-		if kind == registry.KindModule {
+		// A module and a provider address with a system pass the address check, so
+		// only the kind check refuses them.
+		if kind == registry.KindModule || kind == registry.KindProvider {
 			a.System = "aws"
 		}
 

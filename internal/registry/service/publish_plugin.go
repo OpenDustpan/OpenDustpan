@@ -12,6 +12,8 @@ import (
 	"strings"
 
 	"opendustpan.org/opendustpan/internal/registry/releasecheck"
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/registry"
 )
@@ -36,6 +38,8 @@ type PluginPublishRequest struct {
 //
 // It returns registry.ErrInvalid or ErrBadRequest for a request that fails its
 // checks (a manifest file included), ErrNotStaged, ErrTooLarge, ErrNoKeys,
+// identity.ErrDenied for a caller without the registry publish action on the
+// namespace (the check runs before any staged file is read or removed),
 // registry.ErrBadSignature, registry.ErrUntrustedKey,
 // registry.ErrBadArchive, releasecheck.ErrRefused, registry.ErrVersionExists,
 // namespace.ErrNotFound or namespace.ErrFenced. A refused publish stores no
@@ -63,6 +67,12 @@ func (s *Service) PublishPlugin(ctx context.Context, c *Caller, req PluginPublis
 	})
 	if err != nil {
 		return registry.Release{}, s.refuseRequest(ctx, c, req, err)
+	}
+
+	// The check comes before any staged file is read or removed, so a caller
+	// without the action touches no file of the namespace.
+	if authErr := s.authorizePluginPublish(ctx, c, p.rec, req.Name); authErr != nil {
+		return registry.Release{}, authErr
 	}
 
 	// The staged files go away whatever happens. A caller who retries uploads
@@ -94,6 +104,36 @@ func (s *Service) PublishPlugin(ctx context.Context, c *Caller, req PluginPublis
 	return rel, nil
 }
 
+// authorizePluginPublish checks the registry publish action of c on the
+// namespace rec. A denial returns an error that wraps identity.ErrDenied, and
+// an authorizer failure returns an error that wraps errAuthorizeFailed. Each
+// refusal writes a denied entry with the caller, the namespace, the action and
+// the plugin name (checked by checkPluginRequest before this call).
+func (s *Service) authorizePluginPublish(
+	ctx context.Context, c *Caller, rec namespace.Namespace, plugin string,
+) error {
+	// Defense in depth: the route authorizes the publish action before it calls
+	// the service. This check stays so that a new caller of the service, or a
+	// route that lost its check, cannot publish without the action. It does not
+	// rely on the route, on the request check or on the signature check.
+	err := s.authorizer.Authorize(ctx, c.Principal, identity.ActionRegistryPublish, identity.NamespaceObject(rec.Name))
+	if err == nil {
+		return nil
+	}
+
+	if !errors.Is(err, identity.ErrDenied) {
+		err = fmt.Errorf("authorize the plugin publish: %w", errAuthorizeFailed)
+	}
+
+	reason, _ := pluginRefusalReason(err)
+
+	s.denyWith(ctx, c, rec, denial{version: "", reason: reason, changes: []audit.Change{
+		{Key: "registry.plugin", Old: nil, New: plugin, Layer: "", TakesEffect: ""},
+	}})
+
+	return err
+}
+
 // checkPluginRequest checks a plugin request before any read of the store or
 // of the blob store. Every field comes from outside the process. A plugin has
 // no manifest file, so a request with one is refused.
@@ -111,6 +151,9 @@ func checkPluginRequest(req PluginPublishRequest) (registry.Address, error) {
 		return addr, err
 	}
 
+	// Defense in depth: verifyPlugin refuses a manifest file too. This check
+	// stays so that the request is refused before any store or blob read. It
+	// does not rely on verifyPlugin.
 	for _, f := range req.Files {
 		if f.Role == RoleManifest {
 			return addr, fmt.Errorf("%w: a plugin release has no manifest file: remove %s", ErrBadRequest, f.Name)

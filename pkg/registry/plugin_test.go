@@ -269,3 +269,76 @@ func testPluginReleaseRules(t *testing.T) {
 		}
 	})
 }
+
+// claimSecond claims the first archive of pluginRelease, as validatePlugin does,
+// and returns the result of the claim of the second archive after mutate
+// changed it.
+func claimSecond(t *testing.T, mutate func(rel *registry.Release, second *registry.Archive)) error {
+	t.Helper()
+
+	rel := pluginRelease()
+	names := map[string]bool{rel.SumsFile: true, rel.SignatureFile: true}
+	platforms := map[string]bool{}
+
+	if err := registry.ClaimArchiveForTest(names, platforms, rel.Archives[0]); err != nil {
+		t.Fatalf("ClaimArchive(first archive) = %v, want nil", err)
+	}
+
+	second := rel.Archives[1]
+	mutate(&rel, &second)
+
+	return registry.ClaimArchiveForTest(names, platforms, second)
+}
+
+// TestPluginRelease_RepeatedNameRefused proves the name check of a release alone:
+// an archive that repeats a name with a platform that is new, and an archive
+// with the name of the checksums file, are refused. It fails when the name check
+// is removed.
+func TestPluginRelease_RepeatedNameRefused(t *testing.T) {
+	t.Parallel()
+
+	t.Run("guard: a repeated name with a new platform", func(t *testing.T) {
+		t.Parallel()
+
+		err := claimSecond(t, func(rel *registry.Release, second *registry.Archive) {
+			second.FileName = rel.Archives[0].FileName
+		})
+		if !errors.Is(err, registry.ErrInvalid) {
+			t.Fatalf("ClaimArchive = %v, want ErrInvalid", err)
+		}
+	})
+
+	t.Run("guard: the name of the checksums file", func(t *testing.T) {
+		t.Parallel()
+
+		err := claimSecond(t, func(rel *registry.Release, second *registry.Archive) {
+			second.FileName = rel.SumsFile
+		})
+		if !errors.Is(err, registry.ErrInvalid) {
+			t.Fatalf("ClaimArchive = %v, want ErrInvalid", err)
+		}
+	})
+
+	t.Run("a new name and a new platform is accepted", func(t *testing.T) {
+		t.Parallel()
+
+		err := claimSecond(t, func(*registry.Release, *registry.Archive) {})
+		if err != nil {
+			t.Fatalf("ClaimArchive = %v, want nil", err)
+		}
+	})
+}
+
+// TestPluginRelease_RepeatedPlatformRefused proves the platform check of a
+// release alone: an archive that repeats a platform with a name that is new is
+// refused. It fails when the platform check is removed.
+func TestPluginRelease_RepeatedPlatformRefused(t *testing.T) {
+	t.Parallel()
+
+	err := claimSecond(t, func(rel *registry.Release, second *registry.Archive) {
+		second.Platform = rel.Archives[0].Platform
+	})
+	if !errors.Is(err, registry.ErrInvalid) {
+		t.Fatalf("ClaimArchive = %v, want ErrInvalid", err)
+	}
+}

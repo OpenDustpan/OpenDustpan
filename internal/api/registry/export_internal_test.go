@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 
+	"opendustpan.org/opendustpan/internal/registry/service"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -43,6 +44,12 @@ func ParseModulePageToken(raw string, ns namespace.Name) (string, error) {
 // alone.
 func PluginFileLengthAllowed(file string) bool {
 	return pluginFileInBound(file)
+}
+
+// ParsePluginFile parses the file name of the plugin download route as the
+// route does, for the external test that proves its allowlists alone.
+func ParsePluginFile(ns namespace.Name, file string) service.PluginRequest {
+	return pluginRequestOf(ns, file)
 }
 
 // The causes of the guards of the page token parsers, for the external tests

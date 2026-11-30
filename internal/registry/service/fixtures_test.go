@@ -302,11 +302,37 @@ type env struct {
 type memAudit struct {
 	mu      sync.Mutex
 	entries []audit.Entry
-	err     error
+	// server holds the entries of the installation scope.
+	server []audit.Entry
+	err    error
 }
 
 func newMemAudit() *memAudit {
-	return &memAudit{mu: sync.Mutex{}, entries: nil, err: nil}
+	return &memAudit{mu: sync.Mutex{}, entries: nil, server: nil, err: nil}
+}
+
+// AppendServer records e as an entry of the installation scope, or returns the
+// error of the audit store. It refuses an entry of another scope, as the real
+// store does.
+func (m *memAudit) AppendServer(_ context.Context, e audit.Entry) (audit.Entry, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.err != nil {
+		return audit.Entry{}, m.err
+	}
+
+	if e.Namespace != audit.ServerScope {
+		return audit.Entry{}, audit.ErrInvalidEntry
+	}
+
+	if err := e.Validate(); err != nil {
+		return audit.Entry{}, fmt.Errorf("validate: %w", err)
+	}
+
+	m.server = append(m.server, e)
+
+	return e, nil
 }
 
 // Append records e, or returns the error of the audit store.
@@ -321,6 +347,14 @@ func (m *memAudit) Append(_ context.Context, _ namespace.Fence, e audit.Entry) (
 	m.entries = append(m.entries, e)
 
 	return e, nil
+}
+
+// serverEntries returns a copy of the entries of the installation scope.
+func (m *memAudit) serverEntries() []audit.Entry {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	return append([]audit.Entry(nil), m.server...)
 }
 
 // testAuthz is the authorizer of the service in these tests. It allows each
