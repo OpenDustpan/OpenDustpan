@@ -1,0 +1,139 @@
+# Know what the job proxy does while a job runs
+
+This guide shows when the job proxy runs, how it reaches the server, which
+settings of a runner pool change where it can connect, what the blocked line in
+the job log means, and what happens when the proxy stops.
+
+The proxy rules say which connections a job can make. See
+[Set the proxy rules of a job](job-proxy-rules.md). The proxy settings of a
+runner pool limit where the proxy can connect. See
+[Set the proxy settings of a runner pool](job-proxy-pool-settings.md).
+
+The paths in this guide are under `/api/dustpan/v1/namespaces/{namespace}`.
+Use the token of a person.
+
+## When the proxy runs
+
+The job proxy runs only for a job of a unit that has proxy rules. A unit has
+proxy rules when the joined set of its namespace and of the unit has at least
+one rule. For a unit with no proxy rules, no job proxy starts and the routing
+of the sandbox does not change.
+
+Each claim gets one job proxy. The proxy starts before the first step. While
+the job runs, the proxy is the only way out of the sandbox of the claim. A
+connection that does not go through the address of the proxy fails. A step of
+one claim cannot use the proxy of another claim.
+
+To see if a unit has proxy rules, read its joined set:
+
+```
+curl -H "Authorization: Bearer $TOKEN" \
+  "$SERVER/api/dustpan/v1/namespaces/acme/units/<unit_id>/proxy-rules"
+```
+
+An empty `joined` list means that no proxy starts for the jobs of the unit.
+
+## How the proxy reaches the server
+
+The launcher and the tools of a job must reach the server host. The proxy has
+one built-in tunnel for this. The tunnel allows the server host only, and no
+other host. You do not write a proxy rule for the server.
+
+The tunnel passes the TLS data without a change. The launcher keeps its own
+TLS check of the server certificate. The proxy cannot read the data and cannot
+accept a certificate for the launcher. A launcher that gets a wrong
+certificate stops the poll.
+
+## Set the private ranges and the upstream proxy of a pool
+
+By default a pool allows no private range and has no upstream proxy. The proxy
+of that pool refuses a rule host that resolves to a private address.
+
+To let the proxy open a private network, save the range in CIDR form in
+`allowedRanges`. To send the connections through a proxy of your network, save
+its URL in `upstreamProxy`. Add `upstreamCredential` if that proxy needs a
+sign-in.
+
+```
+curl -X PUT -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"allowedRanges":["10.20.0.0/16"],"upstreamProxy":"http://proxy.example.com:3128","upstreamCredential":{"username":"runner","password":"<password>"}}' \
+  "$SERVER/api/dustpan/v1/namespaces/acme/runner-pools/builders/proxy-settings"
+```
+
+Read the effective settings:
+
+```
+curl -H "Authorization: Bearer $TOKEN" \
+  "$SERVER/api/dustpan/v1/namespaces/acme/runner-pools/builders/proxy-settings"
+```
+
+Note these points:
+
+- The proxy resolves the name of each rule host and checks each address. If
+  one address of the host is not allowed, the proxy refuses the whole host. It
+  connects only to an address that it checked.
+- An upstream proxy carries the connection only. The proxy checks the resolved
+  rule host first, and opens the connection to the upstream proxy only if the
+  check allows it. An upstream proxy does not widen what a job can reach.
+- The credential is write-only. The answer shows `credentialSet`, never the
+  user name or the password.
+- A pool that has no settings shows the default, with `source` set to
+  `default`.
+
+## Read the blocked line
+
+When the proxy refuses a request, it writes one line to the job log:
+
+```
+blocked by the job proxy: <METHOD> <host><path>: <reason>
+```
+
+The line holds the method, the host, the canonical path and one fixed reason.
+It never holds a header, a body, a query value or a credential. The proxy refuses a
+path that is not canonical, and the line does not show the raw path. Each part
+of the line has its own allowlist. A method or a host that fails its allowlist
+shows as `-`. A path that is not canonical, or that holds a byte outside
+printable ASCII, is not in the line. A reason that is not a fixed reason
+shows as `unknown`. So one refusal is one line.
+
+For example:
+
+```
+blocked by the job proxy: GET registry.example.com/admin: no-rule-matched
+```
+
+The reason `no-rule-host` says that no proxy rule has this host. The reason
+`no-rule-matched` says that a rule has the host, but no rule allows this
+method and path. The line does not name a rule, because a job log can be
+read by people who cannot read the rules.
+
+The one command that helps is the read of the rules that this job got. Use the
+operation of the job:
+
+```
+curl -H "Authorization: Bearer $TOKEN" \
+  "$SERVER/api/dustpan/v1/namespaces/acme/units/<unit_id>/proxy-rules/rendered?operation=plan"
+```
+
+If the host or the path is missing, add a rule with the steps in
+[Set the proxy rules of a job](job-proxy-rules.md). If the rule exists and the
+proxy still refuses the host, check the allowed ranges of the pool.
+
+A refusal does not stop the job. The proxy answers 403, and the tool decides if
+the phase goes on.
+
+## When the proxy stops
+
+The proxy fails closed. It never opens a direct connection for a step.
+
+- If the proxy cannot start, the claim ends failed before the first step. The
+  job log has no step output. Fix the pool or the rules, and start a new job.
+  The claim does not retry.
+- If the proxy stops during a phase, the requests in progress fail, and the
+  launcher poll fails. The phase ends failed. The phase does not resume. Start
+  a new job after the proxy works again.
+- The route of the sandbox stays in place when the proxy stops or restarts. A
+  step has no direct path to the network, so a new connection fails.
+- If the upstream proxy does not answer, the request fails. The proxy does not
+  connect to the host directly. Fix the upstream proxy of the pool and run the
+  job again.

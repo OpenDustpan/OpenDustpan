@@ -1,11 +1,17 @@
 package proxy
 
 import (
+	"bufio"
 	"context"
+	"encoding/base64"
 	"errors"
+	"fmt"
 	"net"
+	"net/http"
 	"net/netip"
+	"net/url"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -65,12 +71,23 @@ func plainDial(ctx context.Context, d *net.Dialer, addr netip.AddrPort) (net.Con
 // Layer 2: the dial uses the IP address that layer 1 checked, so a second DNS
 // answer cannot change the target. Layer 3: net.Dialer.Control checks the
 // address of the socket again, at the moment of the connect.
+//
+// With an upstream proxy, dial is the function of upstreamDial, so the checks
+// of the rule host still come first: the job proxy opens no connection to the
+// upstream proxy for a host that the guard refuses.
 func (g *guardDialer) DialContext(ctx context.Context, host string, port int) (net.Conn, error) {
 	addrs, err := g.resolve(ctx, host)
 	if err != nil {
 		return nil, err
 	}
 
+	return g.connect(ctx, addrs, port)
+}
+
+// connect opens a connection to port of the first address of addrs that
+// accepts it. Each address was checked already; the Control function of the
+// dial checks it again at the moment of the connect.
+func (g *guardDialer) connect(ctx context.Context, addrs []netip.Addr, port int) (net.Conn, error) {
 	last := ErrDialFailed
 
 	for _, a := range addrs {
@@ -153,6 +170,166 @@ func guardControl(rules egress.Rules, expected netip.Addr) func(network, address
 
 		return nil
 	}
+}
+
+// UpstreamProxy is the plain HTTP proxy of a pool. The job proxy opens each
+// outbound connection through it with a CONNECT to the address that the
+// outbound guard checked. Its format verbs never print the password.
+type UpstreamProxy struct {
+	// Host is a lowercase DNS name or an IP address.
+	Host string
+	// Port is the port, from 1 to 65535.
+	Port int
+	// Username and Password are the credential of the pool. Both are empty
+	// when the upstream proxy needs none.
+	Username, Password string
+}
+
+// String returns the host and the port, never the credential.
+func (u UpstreamProxy) String() string { return "upstream proxy " + hostPort(u.Host, u.Port) }
+
+// GoString returns the host and the port, never the credential.
+func (u UpstreamProxy) GoString() string { return u.String() }
+
+// valid reports whether u can be dialed: a host name or an IP address, a
+// port, and a credential of printable ASCII with no colon in the username.
+func (u UpstreamProxy) valid() bool {
+	if u.Port < 1 || u.Port > maxPort {
+		return false
+	}
+
+	if _, err := netip.ParseAddr(u.Host); err != nil && !validHostName(u.Host) {
+		return false
+	}
+
+	return printable(u.Username) && !strings.Contains(u.Username, ":") && printable(u.Password)
+}
+
+// printable reports whether s holds only printable ASCII with no space.
+func printable(s string) bool {
+	for i := range len(s) {
+		if s[i] <= ' ' || s[i] > '~' {
+			return false
+		}
+	}
+
+	return true
+}
+
+// NewWithUpstream builds a job proxy that opens each outbound connection
+// through the upstream proxy up. It refuses an upstream proxy that cannot be
+// dialed with an error that wraps ErrConfig.
+func NewWithUpstream(cfg Config, up UpstreamProxy) (*Proxy, error) {
+	if !up.valid() {
+		return nil, fmt.Errorf("%w: the upstream proxy", ErrConfig)
+	}
+
+	p, err := New(cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	p.guard.useUpstream(up)
+
+	return p, nil
+}
+
+// useUpstream makes g open each connection through the upstream proxy up.
+// The checks of the rule host in DialContext stay as they are; only the last
+// step, the connect to a checked address, goes through up.
+func (g *guardDialer) useUpstream(up UpstreamProxy) {
+	direct := &guardDialer{rules: g.rules, resolver: g.resolver, timeout: g.timeout, dial: g.dial}
+	g.dial = direct.upstreamDial(up)
+}
+
+// upstreamDial returns the dialFunc that connects to a checked address
+// through the upstream proxy up. The address of the upstream proxy goes
+// through the same guard as a rule host: the guard refuses an upstream proxy
+// on a denied address. The job proxy asks up for the checked address, never
+// for a name. Each failure gives ErrGuardRefused or ErrDialFailed, never a
+// direct connection.
+func (g *guardDialer) upstreamDial(up UpstreamProxy) dialFunc {
+	return func(ctx context.Context, _ *net.Dialer, target netip.AddrPort) (net.Conn, error) {
+		// Defense in depth: DialContext checked the address already, and the
+		// upstream proxy cannot run the Control check of the socket; this
+		// check stays so that a new caller cannot send a denied address to the
+		// upstream proxy.
+		if g.rules.CheckAddr(target.Addr()) != nil {
+			return nil, ErrGuardRefused
+		}
+
+		upAddrs, err := g.resolve(ctx, up.Host)
+		if err != nil {
+			return nil, err
+		}
+
+		c, err := g.connect(ctx, upAddrs, up.Port)
+		if err != nil {
+			return nil, err
+		}
+
+		return g.tunnel(c, &up, target.String())
+	}
+}
+
+// tunnel runs the handshake for target on the connection c to the upstream
+// proxy. It closes c when the handshake fails.
+func (g *guardDialer) tunnel(c net.Conn, up *UpstreamProxy, target string) (net.Conn, error) {
+	if herr := g.handshake(c, up, target); herr != nil {
+		// The text of a close error holds an address, so only the fixed error
+		// of the dial is kept: the dial failed in each case.
+		return nil, errors.Join(herr, closeFailed(c))
+	}
+
+	return c, nil
+}
+
+// closeFailed closes c. It returns ErrDialFailed when the close fails, and
+// nil when it works.
+func closeFailed(c net.Conn) error {
+	if err := c.Close(); err != nil {
+		return ErrDialFailed
+	}
+
+	return nil
+}
+
+// handshake sends the CONNECT for target on c and reads the answer. Only a
+// 200 answer with no byte after it opens the tunnel.
+func (g *guardDialer) handshake(c net.Conn, up *UpstreamProxy, target string) error {
+	if err := c.SetDeadline(time.Now().Add(g.timeout)); err != nil {
+		return ErrDialFailed
+	}
+
+	req := &http.Request{
+		Method: http.MethodConnect, URL: &url.URL{Opaque: target}, Host: target, Header: http.Header{},
+	}
+
+	if up.Username != "" || up.Password != "" {
+		cred := base64.StdEncoding.EncodeToString([]byte(up.Username + ":" + up.Password))
+		req.Header.Set("Proxy-Authorization", "Basic "+cred)
+	}
+
+	if err := req.Write(c); err != nil {
+		return ErrDialFailed
+	}
+
+	br := bufio.NewReader(c)
+
+	resp, err := http.ReadResponse(br, req)
+	if err != nil {
+		return ErrDialFailed
+	}
+
+	if cerr := resp.Body.Close(); cerr != nil || resp.StatusCode != http.StatusOK || br.Buffered() != 0 {
+		return ErrDialFailed
+	}
+
+	if err := c.SetDeadline(time.Time{}); err != nil {
+		return ErrDialFailed
+	}
+
+	return nil
 }
 
 // hostPort joins a host and a port.

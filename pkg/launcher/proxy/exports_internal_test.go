@@ -61,6 +61,29 @@ func probeBuild(p *Proxy, k kind, credential, clientCertificate string) (int, Re
 	return ref.status, ref.reason
 }
 
+// ProbeUpstreamDial builds the guarded dial with an upstream proxy and the
+// real connect function.
+func ProbeUpstreamDial(
+	rules egress.Rules, res Resolver, timeout time.Duration, up *UpstreamProxy,
+) func(ctx context.Context, host string, port int) (net.Conn, error) {
+	g := &guardDialer{rules: rules, resolver: res, timeout: timeout, dial: plainDial}
+	g.useUpstream(*up)
+
+	return g.DialContext
+}
+
+// WithReboundDial returns cfg with a connect function whose socket goes to
+// the address to, and not to the address that the guard checked: it acts as a
+// rebind between the check and the connect. The Control check of the dial
+// runs on the address of the socket, as it does for a real connect.
+func WithReboundDial(cfg Config, to netip.Addr) Config {
+	cfg.dial = func(ctx context.Context, d *net.Dialer, addr netip.AddrPort) (net.Conn, error) {
+		return plainDial(ctx, d, netip.AddrPortFrom(to, addr.Port()))
+	}
+
+	return cfg
+}
+
 // Dialed is one connect that the guarded dial tried.
 type Dialed struct {
 	Addr    netip.AddrPort
