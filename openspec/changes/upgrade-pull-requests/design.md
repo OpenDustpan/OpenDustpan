@@ -33,15 +33,15 @@ Writer->Jobs: start plan
 Jobs->Forge: post plan status
 ```
 
-Modules that the change touches, and their imports on main:
+Packages that the change reads and reuses, and their imports on main (the change does not edit them):
 
 ```mermaid
 flowchart LR
-P1[pkg/forge]
-P2[pkg/forge/forgetest]
-P3[pkg/forgelink]
-P4[pkg/forgelink/forgelinktest]
-P5[internal/forgelinksvc]
+P1[forge port package]
+P2[forge conformance suite]
+P3[forge link package]
+P4[forge link conformance suite]
+P5[forge link service]
 P2 --> P1
 P3 --> P1
 P4 --> P1

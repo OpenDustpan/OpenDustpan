@@ -24,5 +24,5 @@
 
 ## 4. Definition of done
 
-- [ ] 4.1 Run make check with PostgreSQL cases against DUSTPAN_TEST_POSTGRES_URL with zero findings. Check: `make check` reports zero findings.
-- [ ] 4.2 Prove the backup holds the quota tables: the coverage check `pkg/backup/coverage.go:104` (func CheckColumns) passes with the four tables of task 2.1. Check: `go test -timeout 60m -race ./pkg/backup/... ./pkg/store/...` passes
+- [ ] 4.1 Run make check with PostgreSQL cases against DUSTPAN_TEST_POSTGRES_URL with zero findings. Check: `make check` reports zero findings. Confirmed by: CI (the agent runs the fast checks only).
+- [ ] 4.2 Prove the backup holds the quota tables: the coverage check `pkg/backup/coverage.go:104` (func CheckColumns) passes with the four tables of task 2.1, and the store conformance suite in `pkg/store` stays green. Check: `go test -timeout 60m -race ./pkg/backup/... ./pkg/store/...` passes

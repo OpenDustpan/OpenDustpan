@@ -12,7 +12,7 @@ This change adds a script, a Makefile target, a CI step, and a table test. It ch
 
 ## Structure
 
-No new server structure. The bug class is an unchecked pull request process, which no code structure can express, so a script and a CI step carry the check. The table test `TestCheckAIPRSpec` in `scripts/checkaiprspec` runs the script on fixture bodies, commit files, and change folders in a temporary directory.
+No new server structure. The bug class is an unchecked pull request process, which no code structure can express, so a script and a CI step carry the check. The NEW table test `TestCheckAIPRSpec` in `scripts/checkaiprspec` runs the script on fixture bodies, commit files, and change folders in a temporary directory.
 
 No custom analyzer and no new tool for the Go code. The script is bash with `set -euo pipefail` and no network.
 
