@@ -92,9 +92,21 @@ The setting `ipAllowlist.enabled` alone SHALL turn the namespace lists on. The s
 - **WHEN** the setting `ipAllowlist.enabled` is `true` and the option `--ip-allowlists` does not lock the switch
 - **THEN** the lists of the namespaces apply
 
-#### Scenario: Lock
-- **WHEN** the option `--ip-allowlists` locks the switch off
-- **THEN** no namespace list applies and a change of the setting does not turn it on
+#### Scenario: Lock off
+- **WHEN** the option `--ip-allowlists=false` locks the switch off
+- **THEN** no namespace list applies, a change of the setting does not turn it on, and the settings resource answers the switch with `locked: true` and `source: static`
+
+#### Scenario: Lock off is reported
+- **WHEN** the server starts with the switch locked off
+- **THEN** the server writes a WARN log line that names the switch and an audit entry in the `@server` scope
+
+#### Scenario: Lock on
+- **WHEN** the option `--ip-allowlists=true` locks the switch on
+- **THEN** the lists apply, a change of the setting does not turn them off, and the settings resource answers the switch with `locked: true` and `source: static`
+
+#### Scenario: Switch unreadable
+- **WHEN** the gate cannot read the switch
+- **THEN** the gate denies the request and writes the denial to the audit log
 
 ### Requirement: List of a namespace
 
