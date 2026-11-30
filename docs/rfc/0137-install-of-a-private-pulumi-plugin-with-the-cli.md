@@ -11,7 +11,7 @@ Status: draft. This RFC holds an open question and gives a recommendation only. 
 
 ## Problem
 
-The change `artifact-registry-private-pulumi-plugins` lets a team publish a private Pulumi plugin and download it with a personal access token over HTTP. The command `pulumi plugin install resource <name> <version> --server <host>` does not work with a private route. The Pulumi CLI 3.262.0 sends HTTP basic credentials only when the server URL has user info (`https://user:token@host/...`). It does not send `PULUMI_ACCESS_TOKEN` to a custom plugin server. The route guard accepts only the `token ` and `Bearer ` schemes (`internal/api/route/route.go`, `Guard.Authenticate`). So the CLI reaches the route with no credential and gets 401.
+The change `artifact-registry-private-pulumi-plugins` lets a team publish a private Pulumi plugin and download it with a personal access token over HTTP. The command `pulumi plugin install resource <name> <version> --server <host>` does not work with a private route. The Pulumi CLI 3.262.0 sends HTTP basic credentials only when the server URL has user info (a user name and a token before the host name). It does not send `PULUMI_ACCESS_TOKEN` to a custom plugin server. The route guard accepts only the `token ` and `Bearer ` schemes (`internal/api/route/route.go`, `Guard.Authenticate`). So the CLI reaches the route with no credential and gets 401.
 
 The question: how can the CLI install a private plugin, and what does each way expose?
 
