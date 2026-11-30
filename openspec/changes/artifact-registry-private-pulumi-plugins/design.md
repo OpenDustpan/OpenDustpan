@@ -1,6 +1,6 @@
 ## Context
 
-Private Pulumi plugin download reuses the staging upload, the per-namespace trusted keys, the grants and the audit of earlier registry parts. A plugin is a release of its own kind. The route is new, so this change defines its URL template: a namespaced path with name, version, OS and arch segments. A client reaches it with an access token, and the e2e pins the template.
+Private Pulumi plugin download reuses the staging upload, the per-namespace trusted keys, the grants and the audit of earlier registry parts. A plugin is a release of its own kind. The route is new, so this change defines its URL template: a namespaced path with name, version, OS and arch segments. The Pulumi CLI reaches it through its plugin server setting, and the e2e pins the template.
 
 ## Decisions
 
@@ -27,7 +27,7 @@ After this change:
 
 ```mermaid
 flowchart LR
-  CLI["Plugin download request"] --> HDL["plugin download handler"]
+  CLI["Pulumi CLI install"] --> HDL["plugin download handler"]
   HDL --> AUTH["token and grant check"]
   AUTH --> SVC["registry service resolve"]
   SVC --> STORE["release rows and blobs"]
@@ -46,8 +46,8 @@ Data flow and trust boundaries:
 
 ```mermaid
 flowchart TB
-subgraph Client["Client - untrusted"]
-CLI["download request"]
+subgraph Client["Pulumi CLI - untrusted"]
+CLI["install command"]
 end
 subgraph Boundary1["TLS plus auth boundary"]
 HDL["download handler"]
@@ -95,5 +95,5 @@ HDL-->AUD
 
 | Step | Failure | Retry | State after |
 | --- | --- | --- | --- |
-| Stream plugin archive bytes | Blob store read fails after the check and before the end. | Retry the download request; server aborts the connection and records a failed download audit entry. | No complete archive on the client; release record unchanged. |
+| Stream plugin archive bytes | Blob store read fails after the check and before the end. | Retry the Pulumi CLI install command; server aborts the connection and records a failed download audit entry. | No complete archive on the client; release record unchanged. |
 | Blob check before the first byte | Stored bytes do not match the stored SHA-256. | Publish the archive set again; server sends 403 with no bytes and writes a failed download audit entry. | Download refused and audit entry written. |

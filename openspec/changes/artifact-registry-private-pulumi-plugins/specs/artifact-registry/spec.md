@@ -26,14 +26,14 @@ When a namespace administrator publishes a Pulumi plugin archive set, the server
 
 ### Requirement: Resolve plugin archive
 
-When a client with an access token requests the plugin download URL of a published release, the server SHALL stream the stored archive of that namespace, name, version, OS, and arch.
+When the Pulumi CLI requests the plugin download URL of a published release, the server SHALL stream the stored archive of that namespace, name, version, OS, and arch.
 
-#### Scenario: Valid plugin download
-- **WHEN** a client with an access token requests the plugin download URL of a published plugin version for its OS and arch
+#### Scenario: Valid plugin install
+- **WHEN** the Pulumi CLI requests the plugin download URL of a published plugin version for its OS and arch
 - **THEN** the server streams the stored archive bytes with the stored SHA-256.
 
 #### Scenario: Unknown OS or arch refused
-- **WHEN** a client requests an OS or arch with no stored archive
+- **WHEN** the Pulumi CLI requests an OS or arch with no stored archive
 - **THEN** the server answers 404 that names the plugin, version, OS, and arch.
 
 #### Scenario: Other namespace refused
@@ -65,7 +65,7 @@ When a caller requests a plugin download URL, the server SHALL require registry 
 Before the server sends any byte of a plugin archive, the server SHALL read the stored blob and check its SHA-256 against the stored SHA-256 of the archive.
 
 #### Scenario: Stored archive fails its checksum
-- **WHEN** a client requests a plugin version whose stored blob does not match the stored SHA-256
+- **WHEN** the Pulumi CLI requests a plugin version whose stored blob does not match the stored SHA-256
 - **THEN** the server answers 403 that says "stored archive fails its checksum", names the plugin and version and the publish API call that fixes it, sends no archive bytes, and writes an audit entry.
 
 ### Requirement: Stream plugin archive
