@@ -39,6 +39,10 @@ var (
 	// ErrClaimLost reports the code claim-lost, or a claim that the server
 	// does not know any more: the work stops.
 	ErrClaimLost = errors.New("the claim of the runner is lost")
+	// ErrClaimRefused reports the code claim-overlap: the server refused the
+	// claim of the job because it shares an address with an accepted claim, and
+	// blocked the job. The job stops, calls no provider step and is not retried.
+	ErrClaimRefused = errors.New("the server refused the claim of the job")
 	// ErrRetired reports the code retired: the server retired the runner.
 	ErrRetired = errors.New("the runner is retired")
 	// ErrBadProof reports the code bad-proof: the server does not accept the
@@ -116,6 +120,8 @@ func sentinelForCode(code string) error {
 	switch code {
 	case protocol.ErrorClaimLost:
 		return ErrClaimLost
+	case protocol.ErrorClaimOverlap:
+		return ErrClaimRefused
 	case protocol.ErrorRetired:
 		return ErrRetired
 	case protocol.ErrorBadProof:
@@ -133,7 +139,7 @@ func sentinelForCode(code string) error {
 
 func isMappedSentinelCode(code string) bool {
 	switch code {
-	case protocol.ErrorClaimLost, protocol.ErrorRetired, protocol.ErrorBadProof,
+	case protocol.ErrorClaimLost, protocol.ErrorClaimOverlap, protocol.ErrorRetired, protocol.ErrorBadProof,
 		protocol.ErrorNotFound, protocol.ErrorRateLimited, protocol.ErrorUnavailable:
 		return true
 	default:
@@ -371,7 +377,9 @@ func CryptoRandom(r io.Reader, log *slog.Logger) func(n int64) int64 {
 // runner drains. It returns nil when the caller cancels ctx or the runner
 // drains. When the deadline of ctx passes, it returns an error that wraps
 // context.DeadlineExceeded. It returns the error that ends the loop
-// otherwise. A claim that is lost stops its work and the loop goes on.
+// otherwise. A claim that is lost stops its work and the loop goes on. A claim
+// that the server refuses (ErrClaimRefused) ends that job as blocked, and the
+// loop goes on and polls for the next job.
 //
 // Each wait of the loop is at most runner.MinLease (30 s), so that one wait
 // never outlasts the shortest claim lease. A Retry-After above that cap
@@ -801,6 +809,14 @@ func (l *Loop) runWork(ctx context.Context, stop context.CancelCauseFunc, w prot
 		l.log.WarnContext(ctx, "the work failed", slog.String("operation", w.Operation), errorAttr("error", err))
 	default:
 	}
+
+	// A refused claim ends this job only: the server blocked the job, so the
+	// runner calls no provider step for it and does not register again. The
+	// loop goes on and polls for the next job.
+	if errors.Is(err, ErrClaimRefused) {
+		l.log.WarnContext(ctx, "the server refused the claim: the job ends as blocked",
+			slog.String("operation", w.Operation), errorAttr("error", err))
+	}
 }
 
 // renewals renews the claim of w every third of its lease, until wctx ends.
@@ -975,7 +991,7 @@ func isProtocolCode(code string) bool {
 		protocol.ErrorGrantLost, protocol.ErrorTokenUsed, protocol.ErrorTokenExpired, protocol.ErrorNotFound,
 		protocol.ErrorClaimLost, protocol.ErrorCanceled, protocol.ErrorConflict, protocol.ErrorSourceNotReady,
 		protocol.ErrorPlanStale, protocol.ErrorVersionUnsupported, protocol.ErrorVersionAhead,
-		protocol.ErrorRateLimited, protocol.ErrorUnavailable:
+		protocol.ErrorRateLimited, protocol.ErrorUnavailable, protocol.ErrorClaimOverlap:
 		return true
 	default:
 		return false

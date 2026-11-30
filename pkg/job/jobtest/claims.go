@@ -1,10 +1,12 @@
 package jobtest
 
 import (
+	"errors"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/workspace"
@@ -17,7 +19,158 @@ func claimCases() []suiteCase {
 		{"a cancel of a queued job ends its claims in the same transaction", testClaimsEndOnCancel},
 		{"the cancel of a damaged job ends its claims", testClaimsEndOnDamagedCancel},
 		{"a job that rejects ends its claims, and a job that goes on keeps them", testClaimsEndOnFail},
+		{"block: a dispatched job ends blocked with an audit entry and no operation", testBlockDispatched},
+		{"block: a running job ends blocked with an audit entry and a stopped operation", testBlockRunning},
+		{"block: a blocked job stays as it is and no error", testBlockIdempotent},
+		{"block: a queued job is refused and stays queued", testBlockQueuedRefused},
 	}
+}
+
+// The blocking claim and the address of the cases of Block.
+const (
+	blockedBy = "clm-1"
+	blockedAt = "aws_instance.a"
+)
+
+// blockJob calls Block of the claimer of the harness for the job id with the
+// blocking claim by and the address blockedAt. It fails the case when the
+// claimer of the harness has no Block: a skip would hide the missing method.
+func blockJob(t *testing.T, h Harness, f fixture, id job.ID, by string) error {
+	t.Helper()
+
+	b, ok := h.Claimer.(job.Blocker)
+	if !ok {
+		t.Fatalf("the claimer of the harness (%T) does not implement job.Blocker: add Block to it", h.Claimer)
+	}
+
+	return b.Block(t.Context(), id, by, blockedAt, f.fence)
+}
+
+// wantBlocked fails t unless the job id is blocked with the reason of the
+// block, and the audit log holds one denied runner:claim entry of the server
+// for the job with that reason.
+func wantBlocked(t *testing.T, h Harness, f fixture, id job.ID) job.Job {
+	t.Helper()
+
+	got := jobOf(t, h, id)
+	if got.State != job.StateBlocked || got.Reason != job.BlockReason(blockedBy, blockedAt) {
+		t.Fatalf("job %s = %s with reason %q, want blocked with reason %q",
+			id, got.State, got.Reason, job.BlockReason(blockedBy, blockedAt))
+	}
+
+	entries, err := h.Domain.AuditEntries(t.Context(), f.fence.Namespace)
+	if err != nil {
+		t.Fatalf("AuditEntries: %v", err)
+	}
+
+	n := 0
+
+	for i := range entries {
+		e := &entries[i]
+		if e.Action == string(job.ActionRunnerClaim) && e.Outcome == audit.OutcomeDenied && e.JobID == string(id) {
+			n++
+
+			if e.Subject != "@server" || e.Reason != got.Reason {
+				t.Fatalf("audit entry of the block = %+v, want the subject @server and the reason %q", *e, got.Reason)
+			}
+		}
+	}
+
+	if n != 1 {
+		t.Fatalf("job %s has %d denied claim entries, want 1", id, n)
+	}
+
+	return got
+}
+
+func testBlockDispatched(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	j := newJob(f.unit, job.OperationRefresh, "")
+	stored := create(t, h, f, j, dispatchOf(j))
+
+	if err := blockJob(t, h, f, stored.ID, blockedBy); err != nil {
+		t.Fatalf("Block of a dispatched job = %v", err)
+	}
+
+	wantBlocked(t, h, f, stored.ID)
+
+	// The operation of the phase ended. No runner can claim it.
+	op, err := h.Durable.Get(t.Context(), durable.ID(stored.Phases[stored.Current].Operation))
+	if err != nil || op.State != durable.StateCanceled {
+		t.Fatalf("operation after the block = %s, %v; want canceled", op.State, err)
+	}
+
+	_, err = h.Claimer.Claim(t.Context(), request("runner-1", time.Minute, runnerKind(&stored)))
+	if !errors.Is(err, durable.ErrNoWork) {
+		t.Fatalf("Claim after the block = %v, want ErrNoWork", err)
+	}
+}
+
+func testBlockRunning(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	j := newJob(f.unit, job.OperationRefresh, "")
+	stored := create(t, h, f, j, dispatchOf(j))
+	a := claim(t, h, "runner-1", time.Minute, runnerKind(&stored))
+	assertState(t, h, stored.ID, job.StateRunning)
+
+	if err := blockJob(t, h, f, stored.ID, blockedBy); err != nil {
+		t.Fatalf("Block of a running job = %v", err)
+	}
+
+	wantBlocked(t, h, f, stored.ID)
+
+	// The cancel of the operation stops the holder at its next write.
+	op, err := h.Durable.Get(t.Context(), a.Claim.Claim.Operation)
+	if err != nil || (!op.State.Terminal() && !op.CancelRequested) {
+		t.Fatalf("operation after the block = %+v, %v; want a stopped operation", op, err)
+	}
+
+	// The job is terminal, so the holder cannot end the phase.
+	if err := h.Claimer.Release(t.Context(), a.Claim); err == nil {
+		t.Fatal("Release of the phase of a blocked job succeeded, want an error")
+	}
+
+	assertState(t, h, stored.ID, job.StateBlocked)
+}
+
+func testBlockIdempotent(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	j := newJob(f.unit, job.OperationRefresh, "")
+	stored := create(t, h, f, j, dispatchOf(j))
+
+	if err := blockJob(t, h, f, stored.ID, blockedBy); err != nil {
+		t.Fatalf("first Block = %v", err)
+	}
+
+	first := jobOf(t, h, stored.ID)
+
+	if err := blockJob(t, h, f, stored.ID, "clm-2"); err != nil {
+		t.Fatalf("second Block = %v, want nil", err)
+	}
+
+	again := wantBlocked(t, h, f, stored.ID)
+	if again.Version != first.Version {
+		t.Fatalf("version after the second Block = %d, want %d", again.Version, first.Version)
+	}
+}
+
+func testBlockQueuedRefused(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	stored := create(t, h, f, newJob(f.unit, job.OperationRefresh, ""), nil)
+
+	if err := blockJob(t, h, f, stored.ID, blockedBy); !errors.Is(err, job.ErrTransition) {
+		t.Fatalf("Block of a queued job = %v, want ErrTransition", err)
+	}
+
+	assertState(t, h, stored.ID, job.StateQueued)
 }
 
 // registerJobClaim stores one accepted claim of jobID on the workspace of
@@ -30,7 +183,7 @@ func registerJobClaim(t *testing.T, h Harness, f fixture, jobID job.ID, address 
 	claim := workspace.Claim{
 		ID: id, WorkspaceID: wsID, Base: "sv-1", Addresses: []string{address}, Principal: "al", JobID: string(jobID),
 		Trigger: "", State: workspace.ClaimAccepted, StartedAt: time.Now().UTC().Truncate(time.Millisecond),
-		EndedAt: time.Time{}, LeaseEndsAt: time.Time{}, RenewedAt: time.Time{},
+		EndedAt: time.Time{}, LeaseEndsAt: time.Time{}, RenewedAt: time.Time{}, BlockerID: "", OverlapAddress: "",
 	}
 	e := entry(f.unit, identity.ActionUnitClaimRegister)
 	e.ObjectID = id
