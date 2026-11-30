@@ -1,6 +1,8 @@
 package service
 
 import (
+	"io"
+
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/registry"
 )
@@ -26,6 +28,33 @@ func MisroutedPluginRef(
 	}
 
 	return PluginRef{req: req, dl: dl}, nil
+}
+
+// ReasonOfPluginRefusal returns the reason class of a refused plugin publish.
+func ReasonOfPluginRefusal(err error) string {
+	return pluginRefusalReason(err)
+}
+
+// StoreFailureOf marks err as a store error, as PublishPlugin does at its
+// store calls.
+func StoreFailureOf(err error) error {
+	return markStoreFailure(err)
+}
+
+// RequireNilSpool runs the spool check of StreamPluginArchive on a nil spool.
+func RequireNilSpool() error {
+	return requireSpool(nil)
+}
+
+// PluginArchiveCheck runs the content check of one plugin archive alone.
+func PluginArchiveCheck(name string, data []byte) error {
+	return checkPluginArchive(name, data)
+}
+
+// StreamBoundCheck runs the bound check of the tar stream on a reader with n
+// bytes left.
+func StreamBoundCheck(name string, n int64) error {
+	return streamWithinBound(name, &io.LimitedReader{R: nil, N: n})
 }
 
 // CheckPluginPublishRequest runs the request check of PublishPlugin alone, for

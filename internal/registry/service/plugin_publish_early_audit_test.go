@@ -31,14 +31,6 @@ func earlyPublishCases() []earlyPublishCase {
 
 	return []earlyPublishCase{
 		{
-			name: "nil caller", caller: nil, ns: acme, wantErr: identity.ErrUnauthenticated,
-			reason: "unauthenticated", subject: "anonymous", hostile: "",
-		},
-		{
-			name: "caller with no subject", caller: callerOf(""), ns: acme, wantErr: identity.ErrUnauthenticated,
-			reason: "unauthenticated", subject: "anonymous", hostile: "",
-		},
-		{
 			name: "namespace that does not parse", caller: callerOf(subject), ns: "../" + hostile,
 			wantErr: registry.ErrInvalid, reason: "invalid-request", subject: subject, hostile: hostile,
 		},
@@ -50,11 +42,11 @@ func earlyPublishCases() []earlyPublishCase {
 }
 
 // TestPluginPublish_EarlyRefusalsWriteAuditEntry sends each early refusal of
-// PublishPlugin straight to the service: a nil caller, a caller with no
-// subject, a namespace that does not parse and a namespace that does not
-// exist. Each writes one denied entry for the publish action in the
-// installation scope, with a fixed reason and no text of the request, and
-// none in the namespace. It fails when the entry of a branch is removed.
+// PublishPlugin straight to the service: a namespace that does not parse and a
+// namespace that does not exist. (A nil caller and a caller with no subject
+// write no entry: see TestPluginPublish_RefusesAnonymousCaller.) Each writes
+// one denied entry for the publish action in the installation scope, with a
+// fixed reason and no text of the request, and none in the namespace. It fails when the entry of a branch is removed.
 func TestPluginPublish_EarlyRefusalsWriteAuditEntry(t *testing.T) {
 	t.Parallel()
 

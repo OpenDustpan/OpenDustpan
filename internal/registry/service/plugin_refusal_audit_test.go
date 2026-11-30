@@ -69,19 +69,6 @@ func streamMisroutedRef(t *testing.T, e *dlEnv) error {
 func refusalCases() []refusalCase {
 	return []refusalCase{
 		{
-			name: "resolve: nil caller", run: resolveBy(nil, acme), wantErr: identity.ErrUnauthenticated,
-			scope: audit.ServerScope, reason: "unauthenticated", subject: "anonymous", hostile: "",
-		},
-		{
-			name: "resolve: caller with no subject", run: resolveBy(callerOf(""), acme),
-			wantErr: identity.ErrUnauthenticated, scope: audit.ServerScope, reason: "unauthenticated",
-			subject: "anonymous", hostile: "",
-		},
-		{
-			name: "stream: nil caller", run: streamZeroRef(nil), wantErr: identity.ErrUnauthenticated,
-			scope: audit.ServerScope, reason: "unauthenticated", subject: "anonymous", hostile: "",
-		},
-		{
 			name: "resolve: a name that ParseName refuses", run: resolveBy(callerOf(subject), "../Be ta"),
 			wantErr: registry.ErrNotFound, scope: audit.ServerScope, reason: "invalid-request",
 			subject: subject, hostile: "Be ta",
@@ -123,6 +110,45 @@ func TestPluginRead_EarlyRefusalsWriteAuditEntry(t *testing.T) {
 			}
 
 			checkRefusalEntry(t, e, &tc)
+		})
+	}
+}
+
+// TestPluginRead_AnonymousCallerWritesNoEntry sends a nil caller and a caller
+// with no subject straight to the plugin read path. Each gets the denial
+// identity.ErrUnauthenticated and writes no entry in any scope: the route
+// refuses such a request with 401 first, so an entry from the service would let
+// an unauthenticated caller grow the audit log. It fails when c.check() is
+// removed (the nil caller panics, the caller with no subject reaches the
+// store).
+func TestPluginRead_AnonymousCallerWritesNoEntry(t *testing.T) {
+	t.Parallel()
+
+	runs := map[string]func(*testing.T, *dlEnv) error{
+		"resolve: nil caller":             resolveBy(nil, acme),
+		"resolve: caller with no subject": resolveBy(callerOf(""), acme),
+		"stream: nil caller":              streamZeroRef(nil),
+		"stream: caller with no subject":  streamZeroRef(callerOf("")),
+	}
+
+	for name, run := range runs {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			e := dlNew(t, nil)
+			dlSeed(t, e, registry.KindPlugin, []byte("bytes"))
+
+			if got := run(t, e); !errors.Is(got, identity.ErrUnauthenticated) {
+				t.Fatalf("refusal = %v, want ErrUnauthenticated", got)
+			}
+
+			if n, m := len(dlEntries(e)), len(e.aud.serverEntries()); n != 0 || m != 0 {
+				t.Fatalf("entries in the namespace = %d, in the installation scope = %d, want 0 and 0", n, m)
+			}
+
+			if n := e.store.gets.Load(); n != 0 {
+				t.Fatalf("store reads = %d, want 0", n)
+			}
 		})
 	}
 }

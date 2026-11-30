@@ -143,8 +143,12 @@ func testPluginResolveDenied(t *testing.T) {
 	en := dlOnlyEntry(t, e)
 	dlCheckDenied(t, en, "read-denied", rel.Archives[0].SHA256)
 
-	if len(en.Changes) != 0 || en.Version != "" {
-		t.Fatalf("the entry of a denied read names the release: %+v", en)
+	// The entry names the plugin, the version, the OS and the arch of the
+	// request, which are valid, and no digest of the release.
+	checkRecordableFields(t, en, dlRequest(acme))
+
+	if strings.Contains(fmt.Sprintf("%+v", en), rel.Archives[0].SHA256) {
+		t.Fatalf("the entry of a denied read names the stored digest: %+v", en)
 	}
 }
 
@@ -185,8 +189,9 @@ func testPluginAuthorizerFails(t *testing.T) {
 	dlSeed(t, e, registry.KindPlugin, []byte("bytes"))
 
 	ref, err := e.svc.ResolvePluginArchive(context.Background(), e.caller, dlRequest(acme))
-	if err == nil || !errors.Is(err, errPolicyStoreDown) {
-		t.Fatalf("resolve = %v, want the authorizer failure", err)
+	if !errors.Is(err, registry.ErrAuthorizeFailed) || errors.Is(err, errPolicyStoreDown) ||
+		strings.Contains(err.Error(), "pg-7") {
+		t.Fatalf("resolve = %v, want registry.ErrAuthorizeFailed with no text of the cause", err)
 	}
 
 	if ref.Request() != noRequest() {
@@ -309,12 +314,47 @@ func checkHostileRequest(t *testing.T, tt hostileRequest) {
 	en := dlOnlyEntry(t, e)
 	dlCheckDenied(t, en, "invalid-request", tt.text)
 
-	if len(en.Changes) != 0 || en.Version != "" {
-		t.Fatalf("entry of a hostile request holds request fields: %+v", en)
-	}
+	checkRecordableFields(t, en, req)
 
 	if strings.Contains(err.Error(), tt.text) && tt.text != "" {
 		t.Fatalf("the error reflects the hostile text: %v", err)
+	}
+}
+
+// checkRecordableFields checks that the entry of a refused request holds the
+// fields of req that are the valid fields of dlRequest, and none of the fields
+// that the test made hostile. One field of req is hostile; the others are valid.
+func checkRecordableFields(t *testing.T, en audit.Entry, req service.PluginRequest) {
+	t.Helper()
+
+	base := dlRequest(acme)
+
+	wantVersion := ""
+	if req.Version == base.Version {
+		wantVersion = base.Version
+	}
+
+	if en.Version != wantVersion {
+		t.Fatalf("entry version = %q, want %q: %+v", en.Version, wantVersion, en)
+	}
+
+	got := map[string]string{}
+	for _, c := range en.Changes {
+		got[c.Key] = c.New
+	}
+
+	wantPlugin := ""
+	if req.Name == base.Name {
+		wantPlugin = base.Name
+	}
+
+	wantPlatform := ""
+	if req.OS == base.OS && req.Arch == base.Arch {
+		wantPlatform = base.OS + "_" + base.Arch
+	}
+
+	if got["registry.plugin"] != wantPlugin || got["registry.platform"] != wantPlatform || len(got) != len(en.Changes) {
+		t.Fatalf("entry changes = %+v, want plugin %q and platform %q only", en.Changes, wantPlugin, wantPlatform)
 	}
 }
 

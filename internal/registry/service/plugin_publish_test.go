@@ -637,9 +637,18 @@ func TestPluginPublish_ChecksSignatureAndName(t *testing.T) {
 func testPluginPublishNoNamespace(t *testing.T) {
 	t.Parallel()
 
-	for ns, reason := range map[namespace.Name]string{
-		"nowhere": "not-found", "../acme": "invalid-request", "ACME": "not-found",
+	type refusal struct {
+		reason string
+		want   error
+	}
+
+	for ns, rf := range map[namespace.Name]refusal{
+		"nowhere": {"not-found", namespace.ErrNotFound},
+		"../acme": {"invalid-request", registry.ErrInvalid},
+		"ACME":    {"not-found", namespace.ErrNotFound},
 	} {
+		reason := rf.reason
+
 		t.Run(string(ns), func(t *testing.T) {
 			t.Parallel()
 
@@ -653,8 +662,8 @@ func testPluginPublishNoNamespace(t *testing.T) {
 			before := len(auditEntries(e))
 
 			_, err := e.svc.PublishPlugin(context.Background(), e.caller, req)
-			if !errors.Is(err, registry.ErrInvalid) {
-				t.Fatalf("PublishPlugin = %v, want ErrInvalid", err)
+			if !errors.Is(err, rf.want) {
+				t.Fatalf("PublishPlugin = %v, want %v", err, rf.want)
 			}
 
 			if n := len(auditEntries(e)) - before; n != 0 {

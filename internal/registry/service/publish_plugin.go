@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"path"
 	"strings"
 
@@ -43,40 +44,53 @@ type PluginPublishRequest struct {
 // registry.ErrBadSignature, registry.ErrUntrustedKey,
 // registry.ErrBadArchive, releasecheck.ErrRefused, registry.ErrVersionExists,
 // namespace.ErrNotFound or namespace.ErrFenced. A refused publish stores no
-// release and no content key. A refusal with a reason class of
-// pluginRefusalReason (a request that fails its checks, a file too large, a
-// signature or key refusal, an archive or archive set refusal, a version that
-// exists, an integrity failure and a namespace with no trusted key) writes a
-// denied audit entry in the namespace. A refusal with no reason class (a file
-// that is not staged, a store error and a fenced write) writes no entry. A
-// caller with no subject, a namespace that does not parse and a namespace that
-// does not exist write a denied entry in the installation scope
-// (audit.ServerScope), because no namespace audit log exists for them. The
+// release and no content key.
+//
+// A caller with no subject is refused with identity.ErrUnauthenticated and
+// writes no entry: the route refuses such a request with 401 first. A namespace
+// that does not parse, a namespace that does not exist and a caller that lacks
+// the publish action write one denied entry in the installation scope
+// (audit.ServerScope), and none in the audit log of a namespace: no namespace
+// audit log is known for the first two, and the caller is not authorized for the
+// third. Each refusal after the authorization writes one denied entry in the
+// audit log of the namespace, with a reason class of pluginRefusalReason (also
+// "not-staged", "fenced", "store-error" and "internal"). A refusal of the class
+// "store-error" or "internal" returns ErrPublishFailed and logs the cause. The
 // staged files are removed after the caller passes the publish check, whatever
 // the result. A caller that the check refuses leaves the staged files.
 func (s *Service) PublishPlugin(ctx context.Context, c *Caller, req PluginPublishRequest) (registry.Release, error) {
+	// A caller with no subject writes no entry here: the route refuses such a
+	// request with 401 before this call, and the sign-in failure window of the
+	// route records it. An entry from the service would let an unauthenticated
+	// caller grow the audit log with each request.
 	if err := c.check(); err != nil {
-		s.denyServer(ctx, c, identity.ActionRegistryPublish, audit.OutcomeDenied, reasonUnauthenticated)
-
 		return registry.Release{}, err
 	}
 
+	rec, err := s.publishNamespace(ctx, c, req.Namespace)
+	if err != nil {
+		return registry.Release{}, err
+	}
+
+	// The check comes before any staged file is read or removed, and before any
+	// entry in the audit log of the namespace, so a caller without the action
+	// touches no file and writes no entry of the namespace.
+	if authErr := s.authorizePluginPublish(ctx, c, rec, req.Name); authErr != nil {
+		return registry.Release{}, authErr
+	}
+
+	version := recordableVersion(req.Version)
+
 	addr, err := checkPluginRequest(req)
 	if err != nil {
-		return registry.Release{}, s.refuseRequest(ctx, c, req, err)
+		return registry.Release{}, s.pluginRefusal(ctx, c, rec, version, err)
 	}
 
 	p, err := s.prepare(ctx, addr, PublishRequest{
 		Namespace: req.Namespace, Name: req.Name, Version: req.Version, Protocols: nil, Files: req.Files,
 	})
 	if err != nil {
-		return registry.Release{}, s.refuseRequest(ctx, c, req, err)
-	}
-
-	// The check comes before any staged file is read or removed, so a caller
-	// without the action touches no file of the namespace.
-	if authErr := s.authorizePluginPublish(ctx, c, p.rec, req.Name); authErr != nil {
-		return registry.Release{}, authErr
+		return registry.Release{}, s.pluginRefusal(ctx, c, rec, version, err)
 	}
 
 	// From here on the staged files go away whatever happens. A caller who
@@ -89,30 +103,74 @@ func (s *Service) PublishPlugin(ctx context.Context, c *Caller, req PluginPublis
 
 	rel, err := s.verifyPlugin(ctx, c, p)
 	if err != nil {
-		return registry.Release{}, s.pluginRefusal(ctx, c, p.rec, req.Version, err)
+		return registry.Release{}, s.pluginRefusal(ctx, c, p.rec, version, err)
 	}
 
 	if refuseErr := s.refuseOtherContent(ctx, p, rel); refuseErr != nil {
-		return registry.Release{}, s.pluginRefusal(ctx, c, p.rec, req.Version, refuseErr)
+		return registry.Release{}, s.pluginRefusal(ctx, c, p.rec, version, markStoreFailure(refuseErr))
 	}
 
 	if moveErr := s.move(ctx, p.view, p.rec.ID, p.files); moveErr != nil {
-		return registry.Release{}, s.pluginRefusal(ctx, c, p.rec, req.Version, moveErr)
+		return registry.Release{}, s.pluginRefusal(ctx, c, p.rec, version, markStoreFailure(moveErr))
 	}
 
 	rel, err = s.record(ctx, c, p, rel)
 	if err != nil {
-		return registry.Release{}, s.pluginRefusal(ctx, c, p.rec, req.Version, err)
+		return registry.Release{}, s.pluginRefusal(ctx, c, p.rec, version, markStoreFailure(err))
 	}
 
 	return rel, nil
 }
 
+// recordableVersion returns version when it is a valid version, and an empty
+// text otherwise, so an audit entry never holds the hostile text of a request.
+func recordableVersion(version string) string {
+	if registry.ValidateVersion(version) != nil {
+		return ""
+	}
+
+	return version
+}
+
+// publishNamespace finds the namespace record of a plugin publish. A name that
+// does not parse, a namespace that does not exist and a failed read write a
+// denied entry in the installation scope with a fixed reason and no text of the
+// request: no namespace audit log is known, and the caller is not yet
+// authorized for any namespace.
+func (s *Service) publishNamespace(ctx context.Context, c *Caller, name namespace.Name) (namespace.Namespace, error) {
+	var none namespace.Namespace
+
+	ns, err := namespace.ParseName(name.String())
+	if err != nil {
+		s.denyServer(ctx, c, identity.ActionRegistryPublish, audit.OutcomeDenied, reasonInvalidRequest)
+
+		return none, fmt.Errorf("%w: the namespace name is not valid", registry.ErrInvalid)
+	}
+
+	rec, err := s.namespaces.GetNamespace(ctx, ns)
+	if errors.Is(err, namespace.ErrNotFound) {
+		s.denyServer(ctx, c, identity.ActionRegistryPublish, audit.OutcomeDenied, reasonNotFound)
+
+		return none, fmt.Errorf("find namespace: %w", err)
+	}
+
+	if err != nil {
+		s.denyServer(ctx, c, identity.ActionRegistryPublish, audit.OutcomeFailure, reasonStoreRead)
+		s.logger.ErrorContext(ctx, "read of a namespace failed for a plugin publish", slog.Any("cause", err))
+
+		return none, ErrPublishFailed
+	}
+
+	return rec, nil
+}
+
 // authorizePluginPublish checks the registry publish action of c on the
 // namespace rec. A denial returns an error that wraps identity.ErrDenied, and
-// an authorizer failure returns an error that wraps errAuthorizeFailed. Each
-// refusal writes a denied entry with the caller, the namespace, the action and
-// the plugin name (checked by checkPluginRequest before this call).
+// an authorizer failure returns registry.ErrAuthorizeFailed: the cause goes to
+// the log only. Each refusal writes one entry in the installation scope, and
+// none in the audit log of the namespace, because a caller that lacks the
+// action must not write there. The entry names the subject, the action and the
+// namespace as text, and the plugin when its name is valid.
 func (s *Service) authorizePluginPublish(
 	ctx context.Context, c *Caller, rec namespace.Namespace, plugin string,
 ) error {
@@ -125,15 +183,33 @@ func (s *Service) authorizePluginPublish(
 		return nil
 	}
 
-	if !errors.Is(err, identity.ErrDenied) {
-		err = fmt.Errorf("authorize the plugin publish: %w", errAuthorizeFailed)
+	changes := []audit.Change{
+		{Key: "registry.namespace", Old: nil, New: rec.Name.String(), Layer: "", TakesEffect: ""},
 	}
 
-	reason, _ := pluginRefusalReason(err)
+	addr := registry.Address{Namespace: rec.Name, Kind: registry.KindPlugin, Name: plugin, System: ""}
+	if addr.Validate() == nil {
+		changes = append(changes,
+			audit.Change{Key: "registry.plugin", Old: nil, New: plugin, Layer: "", TakesEffect: ""})
+	}
 
-	s.denyWith(ctx, c, rec, denial{version: "", reason: reason, changes: []audit.Change{
-		{Key: "registry.plugin", Old: nil, New: plugin, Layer: "", TakesEffect: ""},
-	}})
+	d := serverDenial{
+		action:  identity.ActionRegistryPublish,
+		outcome: audit.OutcomeDenied,
+		reason:  reasonPublishDeny,
+		changes: changes,
+	}
+
+	if !errors.Is(err, identity.ErrDenied) {
+		s.logger.ErrorContext(ctx, "authorizer failed for a plugin publish", slog.Any("cause", err))
+
+		d.outcome, d.reason = audit.OutcomeFailure, reasonAuthorizeError
+		s.denyServerWith(ctx, c, d)
+
+		return registry.ErrAuthorizeFailed
+	}
+
+	s.denyServerWith(ctx, c, d)
 
 	return err
 }
@@ -167,53 +243,12 @@ func checkPluginRequest(req PluginPublishRequest) (registry.Address, error) {
 	return addr, nil
 }
 
-// refuseRequest writes the denied audit entry of a plugin request that fails
-// its checks, and returns err. The entry keeps the version only when the
-// version is valid, so it never holds the hostile text of a request. When the
-// namespace of the request does not parse or does not exist, no namespace audit
-// log exists, so the entry goes to the installation scope with a fixed reason
-// and no text of the request.
-func (s *Service) refuseRequest(ctx context.Context, c *Caller, req PluginPublishRequest, err error) error {
-	reason, ok := pluginRefusalReason(err)
-
-	ns, parseErr := namespace.ParseName(req.Namespace.String())
-	if parseErr != nil {
-		s.denyServer(ctx, c, identity.ActionRegistryPublish, audit.OutcomeDenied, reasonInvalidRequest)
-
-		return err
-	}
-
-	if !ok && !errors.Is(err, namespace.ErrNotFound) {
-		return err
-	}
-
-	rec, getErr := s.namespaces.GetNamespace(ctx, ns)
-	if getErr != nil {
-		if errors.Is(getErr, namespace.ErrNotFound) {
-			s.denyServer(ctx, c, identity.ActionRegistryPublish, audit.OutcomeDenied, reasonNotFound)
-		} else {
-			s.denyServer(ctx, c, identity.ActionRegistryPublish, audit.OutcomeFailure, reasonStoreRead)
-		}
-
-		return err
-	}
-
-	if !ok {
-		return err
-	}
-
-	version := ""
-	if registry.ValidateVersion(req.Version) == nil {
-		version = req.Version
-	}
-
-	s.deny(ctx, c, rec, version, reason)
-
-	return err
-}
-
-// pluginRefusal records a refused plugin publish as refusal does, with the
-// reason classes of a plugin publish.
+// pluginRefusal records a refused plugin publish after the caller passed the
+// authorization. Every refusal writes one denied entry in the audit log of the
+// namespace, with the reason class of pluginRefusalReason, and none returns
+// with no entry (fail closed). A refusal of the class "store-error" or
+// "internal" returns ErrPublishFailed and logs the cause: the error of a store
+// can hold a host, a user or a statement, and the caller must not see it.
 func (s *Service) pluginRefusal(
 	ctx context.Context, c *Caller, rec namespace.Namespace, version string, err error,
 ) error {
@@ -221,12 +256,16 @@ func (s *Service) pluginRefusal(
 		return nil
 	}
 
-	reason, ok := pluginRefusalReason(err)
-	if !ok {
-		return err
-	}
+	reason := pluginRefusalReason(err)
 
 	s.deny(ctx, c, rec, version, reason)
+
+	if reason == reasonStoreError || reason == reasonInternal {
+		s.logger.ErrorContext(ctx, "plugin publish failed",
+			slog.String("reason", reason), slog.Any("cause", err))
+
+		return ErrPublishFailed
+	}
 
 	return err
 }
@@ -342,13 +381,8 @@ func checkPluginArchive(name string, data []byte) error {
 
 	closeErr := gz.Close()
 
-	// The bound is checked on the real bytes of the stream, never on a header
-	// size, so a lying header cannot pass it.
-	if stream.N <= 0 {
-		return fmt.Errorf(
-			"%w: %s unpacks to more than %d bytes or more than %d times its size",
-			registry.ErrBadArchive, name, maxUnpackedBytes, maxUnpackRatio,
-		)
+	if boundErr := streamWithinBound(name, stream); boundErr != nil {
+		return boundErr
 	}
 
 	if walkErr != nil {
@@ -357,6 +391,24 @@ func checkPluginArchive(name string, data []byte) error {
 
 	if closeErr != nil {
 		return fmt.Errorf("%w: %s is not a complete gzip stream", registry.ErrBadArchive, name)
+	}
+
+	return nil
+}
+
+// streamWithinBound returns registry.ErrBadArchive when the walk used the whole
+// bound of the tar stream. The reader holds one byte more than the bound, so a
+// stream that is cut at the bound leaves no byte to read.
+//
+// The bound is checked on the real bytes of the stream, never on a header size,
+// so a lying header cannot pass it. This check stays when the tar walk fails on
+// the cut stream too: it does not rely on the walk.
+func streamWithinBound(name string, stream *io.LimitedReader) error {
+	if stream.N <= 0 {
+		return fmt.Errorf(
+			"%w: %s unpacks to more than %d bytes or more than %d times its size",
+			registry.ErrBadArchive, name, maxUnpackedBytes, maxUnpackRatio,
+		)
 	}
 
 	return nil

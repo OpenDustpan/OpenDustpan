@@ -57,30 +57,46 @@ func TestPluginPublish_AuthorizesAtService(t *testing.T) {
 		}
 	})
 
-	t.Run("guard: an authorizer failure refuses the publish", func(t *testing.T) {
-		t.Parallel()
+	t.Run("guard: an authorizer failure refuses the publish", testPluginPublishAuthorizerFails)
+}
 
-		e, req, _ := pubAuthSetup(t, failingAuthz{})
+// testPluginPublishAuthorizerFails checks that an authorizer failure refuses
+// the publish with registry.ErrAuthorizeFailed and no text of the cause, writes
+// one failure entry in the installation scope and none in the namespace, and
+// logs the cause.
+func testPluginPublishAuthorizerFails(t *testing.T) {
+	t.Parallel()
 
-		_, err := e.svc.PublishPlugin(context.Background(), e.caller, req)
-		if err == nil || errors.Is(err, errPolicyStoreDown) {
-			t.Fatalf("PublishPlugin = %v, want a refusal that hides the authorizer text", err)
-		}
+	e, req, _ := pubAuthSetup(t, failingAuthz{})
 
-		pubAssertNothingStored(t, e.env, pubName)
+	_, err := e.svc.PublishPlugin(context.Background(), e.caller, req)
+	if !errors.Is(err, registry.ErrAuthorizeFailed) || errors.Is(err, errPolicyStoreDown) ||
+		strings.Contains(err.Error(), "pg-7") {
+		t.Fatalf("PublishPlugin = %v, want registry.ErrAuthorizeFailed with no text of the cause", err)
+	}
 
-		en := auditEntries(e.env)
-		if len(en) != 1 || en[0].Reason != "authorize-failed" || en[0].Outcome != audit.OutcomeDenied ||
-			strings.Contains(fmt.Sprintf("%+v", en[0]), "pg-7") {
-			t.Fatalf("entries = %+v", en)
-		}
-	})
+	pubAssertNothingStored(t, e.env, pubName)
+
+	if n := len(auditEntries(e.env)); n != 0 {
+		t.Fatalf("entries in the namespace = %d, want 0", n)
+	}
+
+	en := e.aud.serverEntries()
+	if len(en) != 1 || en[0].Reason != "authorize-failed" || en[0].Outcome != audit.OutcomeFailure ||
+		strings.Contains(fmt.Sprintf("%+v", en[0]), "pg-7") {
+		t.Fatalf("installation entries = %+v", en)
+	}
+
+	if !strings.Contains(e.logs.String(), "pg-7") {
+		t.Fatalf("the log of the service lacks the cause: %s", e.logs.String())
+	}
 }
 
 // TestPluginPublish_DeniedWritesAuditEntry checks that the refusal of
 // PublishPlugin for a caller without the publish action writes one denied entry
-// with the principal, the namespace, the action and the plugin, and no byte of
-// a staged file.
+// in the installation scope with the principal, the namespace, the action and
+// the plugin, and no byte of a staged file. The audit log of the namespace gets
+// no entry (see TestPluginPublish_DeniedCallerWritesNoNamespaceEntry).
 func TestPluginPublish_DeniedWritesAuditEntry(t *testing.T) {
 	t.Parallel()
 
@@ -91,9 +107,9 @@ func TestPluginPublish_DeniedWritesAuditEntry(t *testing.T) {
 		t.Fatalf("PublishPlugin = %v, want ErrDenied", err)
 	}
 
-	en := auditEntries(e.env)
+	en := e.aud.serverEntries()
 	if len(en) != 1 {
-		t.Fatalf("audit entries = %d (%+v), want 1", len(en), en)
+		t.Fatalf("installation entries = %d (%+v), want 1", len(en), en)
 	}
 
 	checkPublishDeniedEntry(t, en[0], s)
@@ -111,12 +127,20 @@ func checkPublishDeniedEntry(t *testing.T, got audit.Entry, s *pubSet) {
 	t.Helper()
 
 	if got.Outcome != audit.OutcomeDenied || got.Reason != "publish-denied" ||
-		got.Action != string(identity.ActionRegistryPublish) || got.Subject != intruder || got.Namespace != acme {
-		t.Fatalf("entry = %+v, want a denied publish by %s in acme with the reason publish-denied", got, intruder)
+		got.Action != string(identity.ActionRegistryPublish) || got.Subject != intruder ||
+		got.Namespace != audit.ServerScope {
+		t.Fatalf("entry = %+v, want a denied publish by %s in the installation scope with the reason publish-denied",
+			got, intruder)
 	}
 
-	if len(got.Changes) != 1 || got.Changes[0].Key != "registry.plugin" || got.Changes[0].New != pubName {
-		t.Fatalf("entry changes = %+v, want the plugin %s", got.Changes, pubName)
+	// The namespace and the plugin are text of the entry, not its scope.
+	changes := map[string]string{}
+	for _, c := range got.Changes {
+		changes[c.Key] = c.New
+	}
+
+	if len(got.Changes) != 2 || changes["registry.namespace"] != string(acme) || changes["registry.plugin"] != pubName {
+		t.Fatalf("entry changes = %+v, want the namespace %s and the plugin %s", got.Changes, acme, pubName)
 	}
 
 	text := fmt.Sprintf("%+v", got)

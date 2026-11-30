@@ -99,7 +99,44 @@ func TestPluginRoutes_PublishRefusesBadName(t *testing.T) {
 			if len(addrs) != 0 {
 				t.Errorf("stored plugin addresses = %v, want none", addrs)
 			}
+
+			checkBadNameEntry(t, f, name)
 		})
+	}
+}
+
+// checkBadNameEntry checks that the refused publish wrote exactly one denied
+// entry for the publish action in the namespace acme, with the reason class
+// "request", and that the entry holds neither the refused name nor a secret of
+// the request body.
+func checkBadNameEntry(t *testing.T, f fixture, name string) {
+	t.Helper()
+
+	page, err := f.store.List(t.Context(), "acme", audit.Page{Size: 100, Before: 0})
+	if err != nil {
+		t.Fatalf("list audit: %v", err)
+	}
+
+	var matched []audit.Entry
+
+	for i := range page.Entries {
+		e := page.Entries[i]
+		if e.Outcome == audit.OutcomeDenied && e.Action == string(pub) {
+			matched = append(matched, e)
+		}
+	}
+
+	if len(matched) != 1 {
+		t.Fatalf("got %d denied publish entries, want 1: %+v", len(matched), matched)
+	}
+
+	e := matched[0]
+	if e.Reason != "request" || e.Subject != "admin" {
+		t.Errorf("reason, subject = %q, %q, want request, admin", e.Reason, e.Subject)
+	}
+
+	if text := entryText(e); strings.Contains(text, name) {
+		t.Errorf("the audit entry holds the refused name %q: %s", name, text)
 	}
 }
 
@@ -129,9 +166,7 @@ func TestPluginRoutes_UnauthenticatedDownloadEntry(t *testing.T) {
 			got := p.f.call(t, tt.token, http.MethodGet, p.target, nil)
 			wantCode(t, tt.name, got, http.StatusUnauthorized)
 
-			if strings.Contains(got.body, string(p.archive)) {
-				t.Error("the refusal holds archive bytes")
-			}
+			wantNoArchiveBody(t, got, p.archive)
 
 			matched := unauthenticatedEntries(t, p.f)
 			if len(matched) != 1 {
@@ -148,6 +183,20 @@ func TestPluginRoutes_UnauthenticatedDownloadEntry(t *testing.T) {
 				t.Errorf("the audit entry holds the token: %s", text)
 			}
 		})
+	}
+}
+
+// wantNoArchiveBody fails the test when the 401 answer holds archive bytes, or
+// when it does not name the command that helps (opendustpan status).
+func wantNoArchiveBody(t *testing.T, got response, archive []byte) {
+	t.Helper()
+
+	if strings.Contains(got.body, string(archive)) {
+		t.Error("the refusal holds archive bytes")
+	}
+
+	if !strings.Contains(got.body, "opendustpan status") {
+		t.Errorf("the 401 body %q does not name the command %q", got.body, "opendustpan status")
 	}
 }
 

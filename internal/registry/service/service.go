@@ -88,7 +88,8 @@ type Config struct {
 	Blobs      blob.Store
 	Namespaces Namespaces
 	// Authorizer is required: it checks the registry read action of each plugin
-	// download at the point of use.
+	// download and the registry publish action of each plugin publish at the
+	// point of use.
 	Authorizer Authorizer
 	// Audit is required: it records the refused publishes.
 	Audit Auditor
@@ -115,9 +116,10 @@ type Auditor interface {
 }
 
 // Authorizer decides whether a principal may act on an object.
-// identity.Authorizer satisfies it. The service asks it before each read of a
-// plugin archive, so a caller that skips the check of its own route still
-// cannot read an archive without the action.
+// identity.Authorizer satisfies it. The service asks it for the registry read
+// action before each read of a plugin archive, and for the registry publish
+// action before each plugin publish, so a caller that skips the check of its
+// own route still cannot read or publish without the action.
 type Authorizer interface {
 	// Authorize returns nil if allowed and an error wrapping identity.ErrDenied
 	// otherwise.

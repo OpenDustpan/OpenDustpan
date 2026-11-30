@@ -65,6 +65,19 @@ func NotFoundOfPlugin(req service.PluginRequest) error {
 	return pluginNotFound(req)
 }
 
+// ServePluginPublish calls the plugin publish handler direct with the
+// principal p and the namespace ns, as a route that lost its authentication
+// step would, for the external test that proves the subject check alone.
+func (h *Handler) ServePluginPublish(w http.ResponseWriter, r *http.Request, p identity.Principal, ns namespace.Name) {
+	h.publishPlugin(w, r, p, identity.NamespaceObject(ns))
+}
+
+// ServePluginDownload calls the plugin download handler direct, for the same
+// test.
+func (h *Handler) ServePluginDownload(w http.ResponseWriter, r *http.Request, p identity.Principal, ns namespace.Name) {
+	h.downloadPlugin(w, r, p, identity.NamespaceObject(ns))
+}
+
 // ErrNoPluginName and ErrResult are the causes of the two guards above.
 var (
 	ErrNoPluginName = errNoPluginName

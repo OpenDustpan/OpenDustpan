@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/registry/service"
-	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 )
 
@@ -41,11 +40,11 @@ func TestPluginPublish_RefusesAnonymousCaller(t *testing.T) {
 
 			pubAssertNothingStored(t, e, pubName)
 
-			got := e.aud.serverEntries()
-			if len(got) != 1 || got[0].Outcome != audit.OutcomeDenied || got[0].Reason != "unauthenticated" ||
-				got[0].Action != string(identity.ActionRegistryPublish) || got[0].Namespace != audit.ServerScope ||
-				got[0].Subject != "anonymous" {
-				t.Fatalf("installation entries = %+v, want one denied publish entry of the anonymous caller", got)
+			// The refusal writes no entry in any scope: the route refuses such a
+			// request with 401 first, so an entry from the service would let an
+			// unauthenticated caller grow the audit log.
+			if n, m := len(auditEntries(e)), len(e.aud.serverEntries()); n != 0 || m != 0 {
+				t.Fatalf("entries in a namespace = %d, in the installation scope = %d, want 0 and 0", n, m)
 			}
 
 			if n := len(e.listing(t, e.ids[acme], "staging")); n != staged {

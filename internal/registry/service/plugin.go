@@ -47,6 +47,9 @@ var (
 	// errDownloadAudit reports a download that the service refused because its
 	// audit entry could not be written.
 	errDownloadAudit = errors.New("the download cannot be recorded in the audit log")
+	// errReleaseRead reports a release read that failed. The text is fixed, so the
+	// text of the release store never reaches the caller.
+	errReleaseRead = errors.New("the release cannot be read: see the server log")
 	// errPluginRequest is the text of a refused plugin request. It never holds
 	// a field of the request.
 	errPluginRequest = errors.New("the plugin request is not valid")
@@ -124,9 +127,11 @@ func (r PluginRef) Request() PluginRequest { return r.req }
 func (s *Service) ResolvePluginArchive(ctx context.Context, c *Caller, req PluginRequest) (PluginRef, error) {
 	var none PluginRef
 
+	// A caller with no subject writes no entry here: the route refuses such a
+	// request with 401 before this call, and the sign-in failure window of the
+	// route records it. An entry from the service would let an unauthenticated
+	// caller grow the audit log with each request.
 	if err := c.check(); err != nil {
-		s.denyServer(ctx, c, identity.ActionRegistryRead, audit.OutcomeDenied, reasonUnauthenticated)
-
 		return none, err
 	}
 
@@ -151,14 +156,16 @@ func (s *Service) ResolvePluginArchive(ctx context.Context, c *Caller, req Plugi
 		return none, notFound(err)
 	}
 
-	if authErr := s.authorizePluginRead(ctx, c, rec); authErr != nil {
+	if authErr := s.authorizePluginRead(ctx, c, rec, &req); authErr != nil {
 		return none, authErr
 	}
 
 	addr := registry.Address{Namespace: rec.Name, Kind: registry.KindPlugin, Name: req.Name, System: ""}
 
 	if !validPluginRequest(addr, req) {
-		s.recordPlugin(ctx, c, pluginEvent{rec: rec, req: nil, arch: nil}, audit.OutcomeDenied, reasonInvalidRequest)
+		// The entry holds only the fields of the request that are in their
+		// allowlists (see recordable).
+		s.recordPlugin(ctx, c, pluginEvent{rec: rec, req: &req, arch: nil}, audit.OutcomeDenied, reasonInvalidRequest)
 
 		return none, fmt.Errorf("%w: %w", registry.ErrNotFound, errPluginRequest)
 	}
@@ -173,7 +180,11 @@ func (s *Service) ResolvePluginArchive(ctx context.Context, c *Caller, req Plugi
 	if err != nil {
 		s.recordPlugin(ctx, c, pluginEvent{rec: rec, req: &req, arch: nil}, audit.OutcomeFailure, reasonStoreRead)
 
-		return none, fmt.Errorf("get release: %w", err)
+		// The cause goes to the log only: the error of the store can hold a host, a
+		// user or a statement.
+		s.logger.ErrorContext(ctx, "read of a plugin release failed", slog.Any("cause", err))
+
+		return none, errReleaseRead
 	}
 
 	dl, err := newPluginDownload(rec, rel, req)
@@ -189,8 +200,12 @@ func (s *Service) ResolvePluginArchive(ctx context.Context, c *Caller, req Plugi
 // authorizePluginRead checks the registry read action of c in the namespace
 // rec. A denial gives registry.ErrNotFound, as an unknown plugin does, so the
 // answer does not tell whether the plugin exists. Every other error of the
-// authorizer refuses too. Each refusal writes its audit entry.
-func (s *Service) authorizePluginRead(ctx context.Context, c *Caller, rec namespace.Namespace) error {
+// authorizer refuses too, with registry.ErrAuthorizeFailed: the text of the
+// cause goes to the log only. Each refusal writes its audit entry, with the
+// fields of req that are in their allowlists.
+func (s *Service) authorizePluginRead(
+	ctx context.Context, c *Caller, rec namespace.Namespace, req *PluginRequest,
+) error {
 	// Defense in depth: the route authorizes the read action before it calls
 	// the service. This check stays so that a new caller of the service, or a
 	// route that lost its check, cannot read an archive without the action. It
@@ -201,14 +216,17 @@ func (s *Service) authorizePluginRead(ctx context.Context, c *Caller, rec namesp
 	}
 
 	if errors.Is(err, identity.ErrDenied) {
-		s.recordPlugin(ctx, c, pluginEvent{rec: rec, req: nil, arch: nil}, audit.OutcomeDenied, reasonReadDenied)
+		s.recordPlugin(ctx, c, pluginEvent{rec: rec, req: req, arch: nil}, audit.OutcomeDenied, reasonReadDenied)
 
 		return registry.ErrNotFound
 	}
 
-	s.recordPlugin(ctx, c, pluginEvent{rec: rec, req: nil, arch: nil}, audit.OutcomeFailure, reasonAuthorizeError)
+	// The cause goes to the log only: the error of the authorizer can hold the
+	// name of a store or a host.
+	s.logger.ErrorContext(ctx, "authorizer failed for a plugin read", slog.Any("cause", err))
+	s.recordPlugin(ctx, c, pluginEvent{rec: rec, req: req, arch: nil}, audit.OutcomeFailure, reasonAuthorizeError)
 
-	return fmt.Errorf("authorize the plugin read: %w", err)
+	return registry.ErrAuthorizeFailed
 }
 
 // validPluginRequest reports whether the fields of req are in their
@@ -231,9 +249,8 @@ func validPluginRequest(addr registry.Address, req PluginRequest) bool {
 // ResolvePluginArchive did not make and for a caller without the registry read
 // action in the namespace. The caller closes the archive.
 func (s *Service) StreamPluginArchive(ctx context.Context, c *Caller, ref PluginRef) (*PluginArchive, error) {
+	// No entry for a caller with no subject: see ResolvePluginArchive.
 	if err := c.check(); err != nil {
-		s.denyServer(ctx, c, identity.ActionRegistryRead, audit.OutcomeDenied, reasonUnauthenticated)
-
 		return nil, err
 	}
 
@@ -262,7 +279,7 @@ func (s *Service) StreamPluginArchive(ctx context.Context, c *Caller, ref Plugin
 
 	// The caller of the stream can be another caller than the caller of the
 	// resolve, so the read action is checked again before the blob is read.
-	if err := s.authorizePluginRead(ctx, c, dl.rec); err != nil {
+	if err := s.authorizePluginRead(ctx, c, dl.rec, &ref.req); err != nil {
 		return nil, err
 	}
 
@@ -271,9 +288,8 @@ func (s *Service) StreamPluginArchive(ctx context.Context, c *Caller, ref Plugin
 		return nil, err
 	}
 
-	// Defense in depth: this check does not rely on checkedSpool returning a spool.
-	if spool == nil {
-		return nil, errArchiveRead
+	if spoolErr := requireSpool(spool); spoolErr != nil {
+		return nil, spoolErr
 	}
 
 	if !s.recordPlugin(ctx, c, dl.event(&ref.req), audit.OutcomeSuccess, "") {
@@ -286,6 +302,19 @@ func (s *Service) StreamPluginArchive(ctx context.Context, c *Caller, ref Plugin
 		checkedReader: spool, svc: s, caller: c, req: ref.req, dl: *dl, digest: digest, file: spool,
 		closeOnce: sync.Once{}, closeErr: nil, finishOnce: sync.Once{},
 	}, nil
+}
+
+// requireSpool returns errArchiveRead for a nil spool.
+//
+// Defense in depth: checkedSpool returns a spool with a nil error only. This
+// check stays so that a change of checkedSpool cannot send a nil file to the
+// reader. It does not rely on checkedSpool.
+func requireSpool(spool *os.File) error {
+	if spool == nil {
+		return errArchiveRead
+	}
+
+	return nil
 }
 
 // checkedSpool copies the blob of dl into a spool file and checks its size and
@@ -472,6 +501,32 @@ type pluginEvent struct {
 	arch *registry.Archive
 }
 
+// recordable returns the fields of req that an audit entry may hold: each field
+// that is in its allowlist, and an empty text for each other field. The text of
+// a hostile request never reaches an entry.
+func recordable(rec namespace.Namespace, req PluginRequest) PluginRequest {
+	out := PluginRequest{Namespace: rec.Name, Name: "", Version: "", OS: "", Arch: ""}
+
+	addr := registry.Address{Namespace: rec.Name, Kind: registry.KindPlugin, Name: req.Name, System: ""}
+	if addr.Validate() == nil {
+		out.Name = req.Name
+	}
+
+	if registry.ValidateVersion(req.Version) == nil {
+		out.Version = req.Version
+	}
+
+	if platformPartRE.MatchString(req.OS) {
+		out.OS = req.OS
+	}
+
+	if platformPartRE.MatchString(req.Arch) {
+		out.Arch = req.Arch
+	}
+
+	return out
+}
+
 // event returns the audit event of a download of dl for req.
 func (dl *pluginDownload) event(req *PluginRequest) pluginEvent {
 	return pluginEvent{rec: dl.rec, req: req, arch: &dl.archive}
@@ -494,10 +549,20 @@ func (s *Service) recordPlugin(
 	e.Changes = nil
 
 	if req != nil {
-		e.Version = req.Version
-		e.Changes = []audit.Change{
-			{Key: "registry.plugin", Old: nil, New: req.Name, Layer: "", TakesEffect: ""},
-			{Key: "registry.platform", Old: nil, New: req.platform(), Layer: "", TakesEffect: ""},
+		// Defense in depth: the entry holds a field of the request only when it is
+		// in its allowlist, whatever the caller checked before. It does not rely on
+		// the route or on validPluginRequest.
+		r := recordable(rec, *req)
+		e.Version = r.Version
+
+		if r.Name != "" {
+			e.Changes = append(e.Changes,
+				audit.Change{Key: "registry.plugin", Old: nil, New: r.Name, Layer: "", TakesEffect: ""})
+		}
+
+		if r.OS != "" && r.Arch != "" {
+			e.Changes = append(e.Changes,
+				audit.Change{Key: "registry.platform", Old: nil, New: r.platform(), Layer: "", TakesEffect: ""})
 		}
 	}
 

@@ -114,6 +114,15 @@ func pluginReleaseAnswer(identity.Object) answerFunc {
 func (h *Handler) publishPlugin(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
 	ctx := r.Context()
 
+	// Defense in depth: the route authenticates the request before the handler
+	// runs. This check stays so that a route that lost its check cannot call the
+	// service with no subject. It does not rely on the route or on the service.
+	if p.Subject == "" {
+		h.writeError(ctx, w, identity.ErrUnauthenticated)
+
+		return
+	}
+
 	var body publishPluginBody
 	if err := readBody(w, r, &body); err != nil {
 		h.writeError(ctx, w, err)
@@ -387,6 +396,16 @@ func (h *Handler) recordUnauthenticatedDownload(ctx context.Context, r *http.Req
 // check.
 func (h *Handler) downloadPlugin(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
 	ctx := r.Context()
+
+	// Defense in depth: the route authenticates the request before the handler
+	// runs. This check stays so that a route that lost its check cannot call the
+	// service with no subject. It does not rely on the route or on the service.
+	if p.Subject == "" {
+		h.writePluginError(ctx, w, identity.ErrUnauthenticated)
+
+		return
+	}
+
 	caller := callerOf(r, p)
 	req := pluginRequestOf(obj.Namespace(), r.PathValue("file"))
 

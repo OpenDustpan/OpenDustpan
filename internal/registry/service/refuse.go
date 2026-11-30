@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 
 	"opendustpan.org/opendustpan/internal/registry/modulecheck"
@@ -16,9 +17,16 @@ import (
 // errReleaseRefused marks a release that the checks refuse.
 var errReleaseRefused = errors.New("release refused")
 
-// errAuthorizeFailed marks an authorizer that failed with an error that is not
-// a denial. The publish is refused (fail closed).
-var errAuthorizeFailed = errors.New("the authorizer failed")
+var (
+	// errStoreFailed marks an error of a store (the release store or the blob
+	// store) that no domain sentinel names. PublishPlugin adds it with
+	// markStoreFailure, so the reason class of the refusal is "store-error".
+	errStoreFailed = errors.New("a store failed")
+	// ErrPublishFailed is the error that a plugin publish returns for a refusal of
+	// the class "store-error" or "internal". The text is fixed: the cause goes to
+	// the log only, because it can hold a host, a user or a statement.
+	ErrPublishFailed = errors.New("the publish failed: see the server log")
+)
 
 // refusalReason returns the reason class of a refused publish, and reports
 // whether the error is a refusal.
@@ -73,27 +81,58 @@ func (s *Service) refusal(ctx context.Context, c *Caller, rec namespace.Namespac
 	return err
 }
 
+// Reason classes of a plugin publish refusal that refusalReason does not name.
+const (
+	reasonNotStaged   = "not-staged"
+	reasonFenced      = "fenced"
+	reasonStoreError  = "store-error"
+	reasonInternal    = "internal"
+	reasonArchive     = "archive"
+	reasonRequest     = "request"
+	reasonPublishDeny = "publish-denied"
+)
+
 // pluginRefusalReason returns the reason class of a refused plugin publish. It
 // adds the classes of a plugin to those of refusalReason: an archive that is
-// not a gzip tar stream gives "archive", and a request that fails its checks
-// gives "request".
-func pluginRefusalReason(err error) (string, bool) {
+// not a gzip tar stream gives "archive", a request that fails its checks gives
+// "request", a staged file that is missing gives "not-staged", a fenced write
+// gives "fenced", a store error gives "store-error", and every other error
+// gives "internal". It never returns an empty class, so no refusal of a
+// plugin publish writes no entry (fail closed).
+func pluginRefusalReason(err error) string {
 	if reason, ok := refusalReason(err); ok {
-		return reason, true
+		return reason
 	}
 
 	switch {
 	case errors.Is(err, registry.ErrBadArchive):
-		return "archive", true
+		return reasonArchive
 	case errors.Is(err, ErrBadRequest), errors.Is(err, registry.ErrInvalid):
-		return "request", true
+		return reasonRequest
 	case errors.Is(err, identity.ErrDenied):
-		return "publish-denied", true
-	case errors.Is(err, errAuthorizeFailed):
-		return "authorize-failed", true
+		return reasonPublishDeny
+	case errors.Is(err, registry.ErrAuthorizeFailed):
+		return reasonAuthorizeError
+	case errors.Is(err, ErrNotStaged):
+		return reasonNotStaged
+	case errors.Is(err, namespace.ErrFenced):
+		return reasonFenced
+	case errors.Is(err, errStoreFailed):
+		return reasonStoreError
 	}
 
-	return "", false
+	return reasonInternal
+}
+
+// markStoreFailure marks err as a store error when no other class names it, so
+// that pluginRefusalReason gives the class "store-error". A refusal that has its
+// own class keeps its text.
+func markStoreFailure(err error) error {
+	if err == nil || pluginRefusalReason(err) != reasonInternal {
+		return err
+	}
+
+	return fmt.Errorf("%w: %w", errStoreFailed, err)
 }
 
 // anonymousSubject is the subject of the installation entry of a refusal whose
@@ -111,6 +150,23 @@ const anonymousSubject = "anonymous"
 func (s *Service) denyServer(
 	ctx context.Context, c *Caller, action identity.Action, outcome audit.Outcome, reason string,
 ) {
+	s.denyServerWith(ctx, c, serverDenial{action: action, outcome: outcome, reason: reason, changes: nil})
+}
+
+// serverDenial is the content of a denied entry of the installation scope: the
+// action, the outcome, the fixed reason and the changes. A caller passes only
+// fields that it checked before, as text, never as a scope.
+type serverDenial struct {
+	action  identity.Action
+	outcome audit.Outcome
+	reason  string
+	changes []audit.Change
+}
+
+// denyServerWith is denyServer with the changes of the entry.
+func (s *Service) denyServerWith(ctx context.Context, c *Caller, d serverDenial) {
+	reason := d.reason
+
 	var e audit.Entry
 
 	if c != nil {
@@ -129,13 +185,13 @@ func (s *Service) denyServer(
 
 	e.At = s.now().UTC()
 	e.Namespace = audit.ServerScope
-	e.Action = string(action)
+	e.Action = string(d.action)
 	e.Object = audit.ServerScope.String()
 	e.Kind = audit.KindToolOperation
-	e.Outcome = outcome
+	e.Outcome = d.outcome
 	e.Reason = reason
 	e.Version = ""
-	e.Changes = nil
+	e.Changes = d.changes
 
 	if _, err := s.server.AppendServer(context.WithoutCancel(ctx), e); err == nil {
 		return

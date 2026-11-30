@@ -54,6 +54,10 @@ var (
 	// a path that leaves the staging directory, a symlink, a duplicate name
 	// or a size, count or ratio above the limit. The text names the rule.
 	ErrBadArchive = errors.New("provider archive fails the unpack check")
+	// ErrAuthorizeFailed reports an authorizer that failed with an error that is
+	// not a denial. The request is refused (fail closed). The text is fixed: the
+	// cause of the failure never reaches the caller.
+	ErrAuthorizeFailed = errors.New("the authorizer failed: try again later")
 )
 
 // Bounds of a release. The limits of the upload are a setting of the
