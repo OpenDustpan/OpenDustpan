@@ -105,7 +105,7 @@ func serverEntries(t *testing.T, s *sqlite.Store) []audit.Entry {
 func serverNotices(t *testing.T, n notify.Outbox) []notify.Notification {
 	t.Helper()
 
-	got, err := n.After(t.Context(), audit.ServerScope, 0, notify.MaxRecipients*1000)
+	got, err := n.After(t.Context(), notify.ServerScope(), 0, notify.MaxRecipients*1000)
 	if err != nil {
 		t.Fatalf("list notifications: %v", err)
 	}

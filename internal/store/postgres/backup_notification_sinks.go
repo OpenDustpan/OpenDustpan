@@ -134,8 +134,9 @@ func checkStagedSinks(ctx context.Context, pool pgQuerier, staging string) error
 }
 
 func stagedSinkRows(ctx context.Context, pool pgQuerier, staging string) ([]sinkstore.Row, error) {
-	query := "SELECT id, scope, kind, name, platform, target, created_by, version FROM " +
-		stagingTable(staging, "notification_sinks") + ` ORDER BY id COLLATE "C"`
+	query := "SELECT s.id, s.scope, COALESCE(n.name, ''), s.kind, s.name, s.platform, s.target, s.created_by," +
+		" s.version FROM " + stagingTable(staging, "notification_sinks") + " AS s LEFT JOIN " +
+		stagingTable(staging, "namespaces") + ` AS n ON n.id = s.scope ORDER BY s.id COLLATE "C"`
 
 	rows, err := pool.Query(ctx, query)
 	if err != nil {
@@ -149,7 +150,7 @@ func stagedSinkRows(ctx context.Context, pool pgQuerier, staging string) ([]sink
 	for rows.Next() {
 		var row sinkstore.Row
 
-		scanErr := rows.Scan(&row.ID, &row.Namespace, &row.Kind, &row.Name, &row.Platform, &row.Target,
+		scanErr := rows.Scan(&row.ID, &row.Scope, &row.ScopeName, &row.Kind, &row.Name, &row.Platform, &row.Target,
 			&row.CreatedBy, &row.Version)
 		if scanErr != nil {
 			return nil, fmt.Errorf("read staged sinks: %w", backup.ErrExportRead)

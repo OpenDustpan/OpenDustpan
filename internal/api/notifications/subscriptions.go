@@ -196,7 +196,9 @@ func subscriptionCreatedAnswer(*requestState) answerFunc {
 
 		doc := toSubscriptionDocument(&s)
 
-		return jsonAnswer(http.StatusCreated, doc, map[string]string{"Location": subscriptionLocation(s.Scope, s.ID)})
+		return jsonAnswer(
+			http.StatusCreated, doc, map[string]string{"Location": subscriptionLocation(s.Scope.Name(), s.ID)},
+		)
 	}
 }
 

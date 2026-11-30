@@ -178,9 +178,12 @@ type fixture struct {
 	handler *apinotifications.Handler
 	// served is the handler that the tests call: it fails a test when a
 	// handler answers a success status that the description does not give.
-	served  http.Handler
-	config  apinotifications.Config
-	store   *sqlite.Store
+	served http.Handler
+	config apinotifications.Config
+	store  *sqlite.Store
+	// path is the file of the SQLite store, so a test can delete a namespace
+	// as a delete does.
+	path    string
 	secrets *secret.Service
 	// namespaces makes the fence of a seeded delivery.
 	namespaces *namespace.Service
@@ -254,12 +257,12 @@ func keyMiddleware(t *testing.T, store *sqlite.Store, clock *testClock) *idempot
 // noMiddleware returns no middleware: the handler refuses the header.
 func noMiddleware(*testing.T, *sqlite.Store, *testClock) *idempotent.Middleware { return nil }
 
-// openStore returns a SQLite store with the namespaces acme and other, and the
-// secret service over it.
-func openStore(t *testing.T) (*sqlite.Store, *secret.Service, *namespace.Service) {
+// openStore returns a SQLite store at path with the namespaces acme and
+// other, and the secret service over it.
+func openStore(t *testing.T, path string) (*sqlite.Store, *secret.Service, *namespace.Service) {
 	t.Helper()
 
-	store, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	store, err := sqlite.Open(t.Context(), path)
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -294,6 +297,18 @@ func openStore(t *testing.T) (*sqlite.Store, *secret.Service, *namespace.Service
 	}
 
 	return store, secrets, namespaces
+}
+
+// scope returns the scope of the namespace acme, with its stable ID.
+func (f fixture) scope(t *testing.T) notify.Scope {
+	t.Helper()
+
+	ns, err := f.namespaces.Get(t.Context(), "acme")
+	if err != nil {
+		t.Fatalf("namespace acme: %v", err)
+	}
+
+	return notify.NewNamespaceScope(ns.ID, ns.Name)
 }
 
 func buildFixture(
@@ -374,7 +389,8 @@ func buildFixtureFull(
 func buildFixtureParts(t *testing.T, parts fixtureParts, deny ...identity.Action) fixture {
 	t.Helper()
 
-	store, secrets, namespaces := openStore(t)
+	path := filepath.Join(t.TempDir(), "dustpan.db")
+	store, secrets, namespaces := openStore(t, path)
 	hook := &recordingSender{kind: notify.SinkWebhook, mu: sync.Mutex{}, err: nil, sent: nil}
 
 	sinkStore := store.NotificationSinks()
@@ -449,6 +465,7 @@ func buildFixtureParts(t *testing.T, parts fixtureParts, deny ...identity.Action
 		served:     apidesctest.CheckStatus(t, handler),
 		config:     cfg,
 		store:      store,
+		path:       path,
 		secrets:    secrets,
 		namespaces: namespaces,
 		hook:       hook,

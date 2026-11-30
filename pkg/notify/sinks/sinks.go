@@ -177,8 +177,13 @@ type Created struct {
 // Create makes a sink in ns. It returns notify.ErrInvalid, namespace.ErrNotFound
 // or namespace.ErrFenced.
 func (s *Service) Create(ctx context.Context, c *Caller, ns namespace.Name, in New) (Created, error) {
+	scope, err := s.namespaceScope(ctx, ns)
+	if err != nil {
+		return Created{}, err
+	}
+
 	sink := notify.Sink{
-		ID: ident.NewID(notify.SinkIDPrefix), Scope: ns, Kind: in.Kind, Name: in.Name, Platform: in.Platform,
+		ID: ident.NewID(notify.SinkIDPrefix), Scope: scope, Kind: in.Kind, Name: in.Name, Platform: in.Platform,
 		Target: in.Target, SecretRefs: nil, CreatedBy: c.Principal.Subject, Version: 0,
 	}
 
@@ -315,11 +320,12 @@ func (s *Service) Delete(ctx context.Context, c *Caller, ns namespace.Name, id s
 
 // List returns the sinks of ns, ordered by ID. A sink holds no secret.
 func (s *Service) List(ctx context.Context, ns namespace.Name) ([]notify.Sink, error) {
-	if _, err := s.namespaces.Get(ctx, ns); err != nil {
-		return nil, fmt.Errorf("read namespace %s: %w", ns, err)
+	scope, err := s.namespaceScope(ctx, ns)
+	if err != nil {
+		return nil, err
 	}
 
-	sinks, err := s.store.Sinks(ctx, ns)
+	sinks, err := s.store.Sinks(ctx, scope)
 	if err != nil {
 		return nil, fmt.Errorf("list sinks: %w", err)
 	}
@@ -647,6 +653,25 @@ func (s *Service) checkPort(sink *notify.Sink, secrets []notify.SinkSecret) erro
 	}
 
 	return nil
+}
+
+// namespaceScope reads the namespace ns and returns its scope: the stable ID
+// is the key of each row, and the name is the label that a person reads.
+func (s *Service) namespaceScope(ctx context.Context, ns namespace.Name) (notify.Scope, error) {
+	n, err := s.namespaces.Get(ctx, ns)
+	if err != nil {
+		return notify.Scope{}, fmt.Errorf("read namespace %s: %w", ns, err)
+	}
+
+	scope := notify.NewNamespaceScope(n.ID, n.Name)
+	// Defense in depth: the namespace store and the sink store refuse an
+	// empty or corrupt ID too. This check stays so that no row of a bad
+	// namespace reaches a port.
+	if err := scope.Validate(); err != nil {
+		return notify.Scope{}, fmt.Errorf("namespace %s: %w", ns, err)
+	}
+
+	return scope, nil
 }
 
 // fence returns the fence of ns. It returns namespace.ErrNotHome when the

@@ -4,7 +4,7 @@ Untrusted job code runs on runners. The sandbox must have no path around the job
 
 ## Decisions
 
-1. **Proxy per claim.** One proxy per claim, started by the coordinator before any step starts. Steps get the proxy address by environment only. Loss of proxy or failed start fails the phase closed. The sandbox route that makes the proxy the only exit is not in this change: it needs an adapter of the `runner.Sandbox` port that sets a route and drops other packets, and it is in the change `job-proxy-sandbox-isolation`.
+1. **Proxy per claim.** One proxy per claim, started by the coordinator before any step starts. Steps get the proxy address by environment only: the coordinator in `pkg/runner/coordinator.go` sets the four proxy variables in the NEW field `Env` of `runner.SandboxSpec`, never in `Args`, and never puts the session credential in `Args`; no adapter reads the NEW field `Env` in this change. Loss of proxy or failed start fails the phase closed. The sandbox route that makes the proxy the only exit is not in this change: it needs an adapter of the `runner.Sandbox` port that sets a route and drops other packets, and it is in the change `job-proxy-sandbox-isolation`.
 2. **Bound dial with outbound guard.** All dials use a bound dialer that resolves, checks each address with pkg/egress, refuses the whole host when one address fails the check (fail closed, as `guardDialer.resolve` in `pkg/launcher/proxy/dial.go` does today), and connects only to a checked address. The check repeats after upstream proxy selection. Tunnel to server host is built in.
 
 ## Structure
