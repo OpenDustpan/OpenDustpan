@@ -82,10 +82,11 @@ type Config struct {
 	// Nil means that no reach can be read: every rotation is refused. This
 	// fails closed.
 	Reach *access.ReachConfig
-	// FreshWindow returns the freshness window that the server configuration
-	// sets: the oldest console sign-in that a change of a break-glass account
-	// accepts. The service itself reads no setting and no policy: it calls
-	// FreshWindow.
+	// FreshWindow returns the token freshness window of the session policy:
+	// the oldest console sign-in that a change of a break-glass account
+	// accepts. It is the one window of the installation, which the HTTP
+	// adapter reads too; no second window exists. The service reads no
+	// setting that turns the step off: it calls FreshWindow.
 	// Nil, or a window of 0, means that no sign-in is fresh: the service fails
 	// closed.
 	FreshWindow func(ctx context.Context) time.Duration
@@ -927,9 +928,10 @@ func (s *Service) checkManagePrincipals(ctx context.Context, a *Actor, refused, 
 // checkFreshSignIn refuses a caller whose console session has no sign-in in
 // the window: a zero time, a sign-in older than the window, and a sign-in
 // after now all refuse. The HTTP adapter checks the same session; this check
-// does not rely on it. The window comes from the server configuration through
-// Config.FreshWindow. With no window wired, or a window of 0, no
-// sign-in is fresh: this fails closed. The refusal entry has the action refused.
+// does not rely on it. The window is the token freshness window of the session
+// policy, passed through Config.FreshWindow; no second window exists. With no
+// window wired, or a window of 0, no sign-in is fresh: this fails closed. The
+// refusal entry has the action refused.
 func (s *Service) checkFreshSignIn(ctx context.Context, a *Actor, refused, object string) error {
 	var window time.Duration
 	if s.freshWindow != nil {
