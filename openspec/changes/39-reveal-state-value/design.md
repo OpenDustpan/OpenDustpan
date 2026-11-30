@@ -11,7 +11,7 @@ Single-path reveal over the separate stack and workspace models. Main serves the
 
 The existing reveal path in `pkg/stack/reveal.go` and `pkg/workspace/reveal.go` stays the one reveal path. The NEW files `reveal_path.go` in each package bind the unit and the version and call it for exactly one path.
 
-The error mapping lives in `internal/api/state/errors.go`: `secret.ErrShredded` maps to 410, and the Pulumi other-provider error and its OpenTofu workspace equivalent map to 422. The new error codes (`state.value-shredded` and the code of an invalid body) are added to `internal/errcode/catalog_state.go` and to the golden file `internal/errcode/testdata/catalog/state.txt`. The new guide `docs/guides/revealing-state-values.md` is listed in `docs/commands-pending-pages.txt`.
+The error mapping lives in `internal/api/state/errors.go`: `secret.ErrShredded` maps to 410, and the Pulumi other-provider error and its OpenTofu workspace equivalent map to 422. The NEW error codes (`state.value-shredded` and the code of an invalid body) are added to `internal/errcode/catalog_state.go` and to the golden file `internal/errcode/testdata/catalog/state.txt`. The new guide `docs/guides/revealing-state-values.md` is listed in `docs/commands-pending-pages.txt`.
 
 ## Risks
 

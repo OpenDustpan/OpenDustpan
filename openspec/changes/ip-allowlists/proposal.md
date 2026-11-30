@@ -82,7 +82,7 @@ Tasks 1.1 to 4.2 of version 7 are on main. The builder lane that checked them re
 | 3.1 generated files | `internal/api/apidesc/openapi.json` and the clients on main |
 | 4.2 e2e with the real CLIs | `TestIPAllowlists` (`e2e/ipallow_test.go:26`) |
 
-The three open tasks of version 7 (4.1, 4.3 and 4.4) are tasks 5.1, 5.2 and 5.3 in `tasks.md`. That file keeps only open tasks.
+The three open tasks of version 7 (4.1, 4.3 and 4.4) are tasks 5.1, 5.2 and 5.3 in the task list of this change. That list keeps only open tasks.
 
 ## What main already does
 
