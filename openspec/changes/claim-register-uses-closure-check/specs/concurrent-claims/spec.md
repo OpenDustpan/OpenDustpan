@@ -20,6 +20,6 @@ When a caller registers a claim that holds a replace action, the server SHALL re
 - **WHEN** the only live claim has no runner job
 - **THEN** the server answers 409 with the unproven-closure code and stores no claim
 
-#### Scenario: Replacement without a runner job
+#### Scenario: Replace refused
 - **WHEN** the local wrapper registers a claim with a replace action
 - **THEN** the server answers 409 with the unproven-closure code and stores no claim
