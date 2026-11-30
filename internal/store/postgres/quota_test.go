@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -104,4 +105,102 @@ func TestQuotaCounterConformance(t *testing.T) {
 
 		return quotatest.Harness{Counter: s.QuotaCounter(), Domain: quotaDomain{t: t, s: s, url: schemaURL}}
 	})
+}
+
+// TestQuotaRecordPruneFailure proves that a failing prune returns the wrapped
+// error with the key and commits no request.
+func TestQuotaRecordPruneFailure(t *testing.T) {
+	t.Parallel()
+
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL quota tests", envURL)
+	}
+
+	schemaURL := isolatedURL(t, base)
+	s := openURL(t, schemaURL)
+	domain := quotaDomain{t: t, s: s, url: schemaURL}
+
+	fence, err := domain.CreateNamespace(t.Context(), "quota-prune")
+	if err != nil {
+		t.Fatalf("create namespace: %v", err)
+	}
+
+	k := quota.Key{
+		Namespace: fence.Namespace,
+		Blueprint: "postgres",
+		Kind:      quota.KindRequests,
+		Scope:     "requester:alice",
+	}
+	c := quota.Check{Key: k, Window: time.Hour, Max: 5}
+	at := time.Unix(1_790_000_000, 0).UTC()
+
+	err = s.QuotaCounter().InTx(t.Context(), fence, func(tx quota.Tx) error {
+		return tx.Record(t.Context(), at, []quota.Check{c})
+	})
+	if err != nil {
+		t.Fatalf("Record(first) = %v", err)
+	}
+
+	refuseQuotaRequestPrune(t, s)
+
+	err = s.QuotaCounter().InTx(t.Context(), fence, func(tx quota.Tx) error {
+		return tx.Record(t.Context(), at.Add(2*time.Hour), []quota.Check{c})
+	})
+	if err == nil {
+		t.Fatal("Record(with a failing prune) = nil, want an error")
+	}
+
+	if want := "prune quota requests of key " + k.String(); !strings.Contains(err.Error(), want) {
+		t.Fatalf("Record() = %v, want text %q", err, want)
+	}
+
+	if !strings.Contains(err.Error(), "prune refused") {
+		t.Fatalf("Record() = %v, want the prune failure", err)
+	}
+
+	got, err := domain.CountRequestRows(t.Context(), k)
+	if err != nil {
+		t.Fatalf("CountRequestRows() = %v", err)
+	}
+
+	if got != 1 {
+		t.Fatalf("CountRequestRows() = %d, want the row of the first record and no committed insert", got)
+	}
+
+	requireNoRequestsInWindow(t, s, c, at.Add(2*time.Hour))
+}
+
+// refuseQuotaRequestPrune installs a trigger that makes every delete of
+// quota_requests fail.
+func refuseQuotaRequestPrune(t *testing.T, s *postgres.Store) {
+	t.Helper()
+
+	pool := postgres.Pool(s)
+
+	for _, q := range []string{
+		`CREATE FUNCTION refuse_quota_request_prune() RETURNS trigger LANGUAGE plpgsql AS
+$$ BEGIN RAISE EXCEPTION 'prune refused'; END $$`,
+		`CREATE TRIGGER refuse_quota_request_prune BEFORE DELETE ON quota_requests
+FOR EACH ROW EXECUTE FUNCTION refuse_quota_request_prune()`,
+	} {
+		if _, err := pool.Exec(t.Context(), q); err != nil {
+			t.Fatalf("create prune trigger: %v", err)
+		}
+	}
+}
+
+// requireNoRequestsInWindow fails the test when the check has a request in its
+// window at the given time.
+func requireNoRequestsInWindow(t *testing.T, s *postgres.Store, c quota.Check, at time.Time) {
+	t.Helper()
+
+	us, err := s.QuotaCounter().Usage(t.Context(), []quota.Check{c}, at)
+	if err != nil {
+		t.Fatalf("Usage() = %v", err)
+	}
+
+	if len(us) != 1 || us[0].Requests != 0 {
+		t.Fatalf("Usage() = %+v, want no request in the window", us)
+	}
 }

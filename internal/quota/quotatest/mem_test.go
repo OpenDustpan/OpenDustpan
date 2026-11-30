@@ -239,9 +239,26 @@ func (tx *memTx) Record(_ context.Context, at time.Time, checks []quota.Check) e
 		}
 	}
 
+	// Prune once for each key, with the largest window among the checks that
+	// share the key: a smaller window must not delete a row that a larger
+	// window still counts.
+	var keys []quota.Key
+
+	windows := make(map[quota.Key]time.Duration, len(checks))
 	for _, c := range checks {
-		tx.requests[c.Key] = slices.DeleteFunc(tx.requests[c.Key], func(t time.Time) bool {
-			return !t.After(at.Add(-c.Window))
+		if _, ok := windows[c.Key]; !ok {
+			keys = append(keys, c.Key)
+		}
+
+		if c.Window > windows[c.Key] {
+			windows[c.Key] = c.Window
+		}
+	}
+
+	for _, k := range keys {
+		window := windows[k]
+		tx.requests[k] = slices.DeleteFunc(tx.requests[k], func(t time.Time) bool {
+			return !t.After(at.Add(-window))
 		})
 	}
 

@@ -76,6 +76,7 @@ func Run(t *testing.T, newHarness Factory) {
 		{"a reservation after its end time counts no more", testExpired},
 		{"requests count in their window only", testRecord},
 		{"a record prunes the requests older than its window", testRecordPrunesOldRequests},
+		{"a record prunes with the largest window of the checks that share a key", testRecordPruneKeepsLargerWindow},
 		{"a record of a key that is not a requests key is ErrInvalid", testRecordInvalidKind},
 		{"a transaction that fails keeps no reservation and no request", testRollback},
 		{"a refused reservation records no request", testRefusedReserveRecordsNothing},
@@ -556,6 +557,47 @@ func testRecordPrunesOldRequests(t *testing.T, h Harness, fence namespace.Fence)
 
 	if got != 1 {
 		t.Fatalf("CountRequestRows() = %d, want 1 row after the record that prunes the first", got)
+	}
+}
+
+// testRecordPruneKeepsLargerWindow proves that Record prunes once for each key
+// with the largest window among the checks that share the key, so a smaller
+// window does not delete a row that a larger window still counts.
+func testRecordPruneKeepsLargerWindow(t *testing.T, h Harness, fence namespace.Fence) {
+	t.Helper()
+
+	k := requestKey()
+	narrow := quota.Check{Key: k, Window: time.Hour, Max: 100}
+	wide := quota.Check{Key: k, Window: 24 * time.Hour, Max: 5}
+
+	if err := record(t, h, fence, t0(), narrow, wide); err != nil {
+		t.Fatalf("Record(first) = %v", err)
+	}
+
+	before, err := h.Domain.CountRequestRows(t.Context(), k)
+	if err != nil {
+		t.Fatalf("CountRequestRows() = %v", err)
+	}
+
+	// The request of the first record is 2 hours old at the second record:
+	// outside the 1-hour window and inside the 24-hour window.
+	err = record(t, h, fence, t0().Add(2*time.Hour), narrow, wide)
+	if err != nil {
+		t.Fatalf("Record(2 hours later) = %v", err)
+	}
+
+	after, err := h.Domain.CountRequestRows(t.Context(), k)
+	if err != nil {
+		t.Fatalf("CountRequestRows() = %v", err)
+	}
+
+	// Each record stores one row for each check, so the rows of the first
+	// record double after the second. A prune with the 1-hour window would
+	// delete the rows of the first record and keep only the rows of the
+	// second.
+	if after != 2*before {
+		t.Fatalf("CountRequestRows() = %d after the second record, want %d: "+
+			"the request older than 1 hour stays for the 24-hour window", after, 2*before)
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -137,4 +138,87 @@ func quotaUsages(t *testing.T, s *sqlite.Store, checks []quota.Check, at time.Ti
 	}
 
 	return got
+}
+
+// refuseQuotaRequestPrune installs a trigger that makes every delete of
+// quota_requests fail, through a handle of its own.
+func refuseQuotaRequestPrune(t *testing.T, path string) {
+	t.Helper()
+
+	conn, err := openRawDB(path)
+	if err != nil {
+		t.Fatalf("open raw database: %v", err)
+	}
+
+	_, execErr := conn.ExecContext(t.Context(), `CREATE TRIGGER refuse_quota_request_prune
+BEFORE DELETE ON quota_requests
+BEGIN
+	SELECT RAISE(ABORT, 'prune refused');
+END`)
+	closeErr := conn.Close()
+
+	if execErr != nil {
+		t.Fatalf("create trigger: %v", errors.Join(execErr, closeErr))
+	}
+
+	if closeErr != nil {
+		t.Fatalf("close raw database: %v", closeErr)
+	}
+}
+
+// TestQuotaRecordPruneFailure proves that a failing prune returns the wrapped
+// error with the key and commits no request.
+func TestQuotaRecordPruneFailure(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "dustpan.db")
+
+	copyTemplate(t, path)
+
+	s := openPath(t, path)
+	fence := quotaFence(t, s, "quota-prune")
+	k := quota.Key{
+		Namespace: fence.Namespace,
+		Blueprint: "postgres",
+		Kind:      quota.KindRequests,
+		Scope:     "requester:alice",
+	}
+	c := quota.Check{Key: k, Window: time.Hour, Max: 5}
+
+	err := s.QuotaCounter().InTx(t.Context(), fence, func(tx quota.Tx) error {
+		return tx.Record(t.Context(), quotaTime(), []quota.Check{c})
+	})
+	if err != nil {
+		t.Fatalf("Record(first) = %v", err)
+	}
+
+	refuseQuotaRequestPrune(t, path)
+
+	err = s.QuotaCounter().InTx(t.Context(), fence, func(tx quota.Tx) error {
+		return tx.Record(t.Context(), quotaTime().Add(2*time.Hour), []quota.Check{c})
+	})
+	if err == nil {
+		t.Fatal("Record(with a failing prune) = nil, want an error")
+	}
+
+	if want := "prune quota requests of key " + k.String(); !strings.Contains(err.Error(), want) {
+		t.Fatalf("Record() = %v, want text %q", err, want)
+	}
+
+	if !strings.Contains(err.Error(), "prune refused") {
+		t.Fatalf("Record() = %v, want the prune failure", err)
+	}
+
+	got, err := (quotaDomain{t: t, s: s, path: path}).CountRequestRows(t.Context(), k)
+	if err != nil {
+		t.Fatalf("CountRequestRows() = %v", err)
+	}
+
+	if got != 1 {
+		t.Fatalf("CountRequestRows() = %d, want the row of the first record and no committed insert", got)
+	}
+
+	if u := quotaUsages(t, s, []quota.Check{c}, quotaTime().Add(2*time.Hour))[0]; u.Requests != 0 {
+		t.Fatalf("Usage() = %+v, want no request in the window", u)
+	}
 }
