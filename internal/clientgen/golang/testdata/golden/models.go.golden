@@ -103,6 +103,8 @@ const (
 	ErrorCodeAgentConnectionSecretInUse            ErrorCode = "agent-connection.secret-in-use"
 	ErrorCodeAgentConnectionSecretInvalid          ErrorCode = "agent-connection.secret-invalid"
 	ErrorCodeAgentConnectionSecretNotFound         ErrorCode = "agent-connection.secret-not-found"
+	ErrorCodeAgentSponsorInvalid                   ErrorCode = "agent.sponsor-invalid"
+	ErrorCodeAgentSubjectReserved                  ErrorCode = "agent.subject-reserved"
 	ErrorCodeAuditEntryNotFound                    ErrorCode = "audit.entry-not-found"
 	ErrorCodeAuditEntryReadUnavailable             ErrorCode = "audit.entry-read-unavailable"
 	ErrorCodeAuditExportNotRecorded                ErrorCode = "audit.export-not-recorded"
