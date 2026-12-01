@@ -77,16 +77,28 @@ func gzipWithExtra(t *testing.T, data []byte, n int) []byte {
 func paddedArchive(t *testing.T) []byte {
 	t.Helper()
 
+	return paddedArchiveOfSize(t, paddedArchiveBytes)
+}
+
+// paddedArchiveOfSize is paddedArchive for an archive of exactly size bytes.
+// The first member is the shortest member of the file, size is at least its
+// length. The rest of the division of the missing bytes by the length of an
+// empty member (20) is made up with the extra field of the first member: the
+// field adds its content and two bytes of length. A rest of 2 is made up with a
+// field of 20 bytes (22 bytes, which is 2 modulo 20).
+func paddedArchiveOfSize(t *testing.T, size int) []byte {
+	t.Helper()
+
 	tarData := tarOf(t, paddedFileBody)
 	empty := emptyGzipMember(t)
 
-	rest := (paddedArchiveBytes - len(gzipWithExtra(t, tarData, -1))) % len(empty)
+	rest := (size - len(gzipWithExtra(t, tarData, -1))) % len(empty)
 
 	extra := -1
 
 	switch {
 	case rest == 0:
-	case rest >= gzipHeaderExtraLen:
+	case rest > gzipHeaderExtraLen:
 		extra = rest - gzipHeaderExtraLen
 	default:
 		extra = rest + len(empty) - gzipHeaderExtraLen
@@ -96,18 +108,35 @@ func paddedArchive(t *testing.T) []byte {
 
 	var buf bytes.Buffer
 
-	buf.Grow(paddedArchiveBytes)
+	buf.Grow(size)
 	buf.Write(first)
 
-	for buf.Len() < paddedArchiveBytes {
+	for buf.Len() < size {
 		buf.Write(empty)
 	}
 
-	if buf.Len() != paddedArchiveBytes {
-		t.Fatalf("padded archive = %d bytes, want %d", buf.Len(), paddedArchiveBytes)
+	if buf.Len() != size {
+		t.Fatalf("padded archive = %d bytes, want %d", buf.Len(), size)
 	}
 
 	return buf.Bytes()
+}
+
+// TestPaddedArchive_SizeForEachRest proves the builder of the padded archive for
+// each rest of the missing bytes modulo the length of an empty member, among
+// them the rest of 2.
+func TestPaddedArchive_SizeForEachRest(t *testing.T) {
+	t.Parallel()
+
+	base := len(gzipWithExtra(t, tarOf(t, paddedFileBody), -1))
+	member := len(emptyGzipMember(t))
+
+	for rest := range member {
+		size := base + 3*member + rest
+		if got := len(paddedArchiveOfSize(t, size)); got != size {
+			t.Fatalf("rest %d: padded archive = %d bytes, want %d", rest, got, size)
+		}
+	}
 }
 
 // TestCheckPluginArchive_RefusesTrailingGzipData checks the check of

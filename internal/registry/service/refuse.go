@@ -360,8 +360,10 @@ const ReasonPluginAnswerFailed = "plugin publish answer failed"
 // the release and wrote its success entry, but the answer cannot be made, so
 // the audit log shows that the caller got an error. The outcome is a failure
 // and not a denial: the publish was not refused. The entry holds no text of
-// the result. A caller with no subject writes no entry. When the namespace
-// cannot be read, the entry goes to the installation scope. A failed append is
+// the result. A caller with no subject writes no entry. A caller without the
+// publish action writes no entry in the namespace: the refusal goes to the
+// installation scope. When the namespace cannot be read, the entry goes to the
+// installation scope. A failed append is
 // logged with a fixed text and counted.
 func (s *Service) RecordPluginAnswerFailure(ctx context.Context, c *Caller, ns namespace.Name) {
 	if c.check() != nil {
@@ -371,6 +373,22 @@ func (s *Service) RecordPluginAnswerFailure(ctx context.Context, c *Caller, ns n
 	rec, err := s.namespaces.GetNamespace(ctx, ns)
 	if err != nil {
 		s.denyServer(ctx, c, identity.ActionRegistryPublish, audit.OutcomeFailure, ReasonPluginAnswerFailed)
+
+		return
+	}
+
+	// Defense in depth: the HTTP adapter calls this method only after the
+	// publish route authorized the action and PublishPlugin stored the release.
+	// This check stays so that a new caller cannot write a failure entry into the
+	// audit log of a namespace for a principal without the publish action. It does
+	// not rely on the adapter or on the order of its calls. A refusal writes no
+	// entry in the namespace: it goes to the installation scope through the
+	// denial limiter, with no text of the record.
+	object := identity.NamespaceObject(rec.Name)
+
+	authErr := s.authorizer.Authorize(ctx, c.Principal, identity.ActionRegistryPublish, object)
+	if authErr != nil {
+		s.refuseAnswerFailure(ctx, c, authErr)
 
 		return
 	}
@@ -387,6 +405,24 @@ func (s *Service) RecordPluginAnswerFailure(ctx context.Context, c *Caller, ns n
 			slog.String("namespace", rec.Name.String()), slog.String("cause", "audit store append failed"))
 		s.onAudit()
 	}
+}
+
+// refuseAnswerFailure writes the installation-scope entry of a failure entry
+// that RecordPluginAnswerFailure did not write because the authorizer refused
+// the publish action or failed. A failure of the authorizer goes to the log
+// only, with the fixed reason of the failure.
+func (s *Service) refuseAnswerFailure(ctx context.Context, c *Caller, authErr error) {
+	d := serverDenial{
+		action: identity.ActionRegistryPublish, outcome: audit.OutcomeDenied, reason: reasonPublishDeny, changes: nil,
+	}
+
+	if !errors.Is(authErr, identity.ErrDenied) {
+		s.logger.ErrorContext(ctx, "authorizer failed for a plugin publish answer failure", slog.Any("cause", authErr))
+
+		d.outcome, d.reason = audit.OutcomeFailure, reasonAuthorizeError
+	}
+
+	s.denyServerLimitedWith(ctx, c, d)
 }
 
 // denial is the content of a denied entry: the version, the fixed reason class
