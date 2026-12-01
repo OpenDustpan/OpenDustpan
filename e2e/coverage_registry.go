@@ -85,6 +85,7 @@ func coverageRegistryRoutes(tb testing.TB) []RouteRef {
 		MaxArchiveBytes:       0,
 		MaxReleaseBytes:       0,
 		MaxModuleArchiveBytes: 0,
+		MaxPluginSpools:       0,
 	})
 	if err != nil {
 		tb.Fatalf("registry service: %v", err)

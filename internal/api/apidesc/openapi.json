@@ -2587,6 +2587,7 @@
             "password.too-short": "#/components/schemas/PasswordTooShortError",
             "preferences.field-invalid": "#/components/schemas/PreferencesFieldInvalidError",
             "preferences.field-read-only": "#/components/schemas/PreferencesFieldReadOnlyError",
+            "registry.spools-busy": "#/components/schemas/RegistrySpoolsBusyError",
             "request.body-too-large": "#/components/schemas/RequestBodyTooLargeError",
             "request.idempotency-key-replayed-secret": "#/components/schemas/RequestIdempotencyKeyReplayedSecretError",
             "restore.ended": "#/components/schemas/RestoreEndedError",
@@ -2642,6 +2643,9 @@
           },
           {
             "$ref": "#/components/schemas/PreferencesFieldReadOnlyError"
+          },
+          {
+            "$ref": "#/components/schemas/RegistrySpoolsBusyError"
           },
           {
             "$ref": "#/components/schemas/RequestBodyTooLargeError"
@@ -2932,6 +2936,7 @@
           "registry.not-staged",
           "registry.signature-invalid",
           "registry.signature-untrusted-key",
+          "registry.spools-busy",
           "registry.too-large",
           "registry.version-exists",
           "request.body-invalid",
@@ -7296,6 +7301,47 @@
         "required": [
           "name",
           "namespace"
+        ],
+        "type": "object"
+      },
+      "RegistrySpoolsBusyError": {
+        "description": "The error answer with the code registry.spools-busy.",
+        "properties": {
+          "code": {
+            "description": "The HTTP status.",
+            "type": "integer"
+          },
+          "errorArgs": {
+            "$ref": "#/components/schemas/RegistrySpoolsBusyErrorArgs"
+          },
+          "errorCode": {
+            "enum": [
+              "registry.spools-busy"
+            ],
+            "type": "string"
+          },
+          "message": {
+            "description": "A text for a person.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "errorCode",
+          "errorArgs"
+        ],
+        "type": "object"
+      },
+      "RegistrySpoolsBusyErrorArgs": {
+        "description": "The arguments of the text of the error with the code registry.spools-busy.",
+        "properties": {
+          "retryAfterSeconds": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "retryAfterSeconds"
         ],
         "type": "object"
       },

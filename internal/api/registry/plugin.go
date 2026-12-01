@@ -338,6 +338,22 @@ func pluginCorrupt(req service.PluginRequest) error {
 	))
 }
 
+// pluginSpoolsRetryAfter is the wait of the 503 of a download over the spool
+// bound: the wait of the 503 of a full body budget (bodygate.RetryAfterSeconds).
+const pluginSpoolsRetryAfter = time.Second
+
+// pluginSpoolsBusy returns the 503 for a download that the service refused
+// because all download spools of the server are in use. The status is 503 and
+// not 429: the bound is the capacity of the server, not a rate of one caller.
+// The answer names the setting and the wait in Retry-After.
+func pluginSpoolsBusy() error {
+	p := problem.New(http.StatusServiceUnavailable, errcode.RegistrySpoolsBusy, registry.ErrSpoolsBusy.Error(),
+		errcode.Quantity("retryAfterSeconds", problem.RetryAfterSeconds(pluginSpoolsRetryAfter)))
+	p.RetryAfter = pluginSpoolsRetryAfter
+
+	return &problem.Error{Problem: p}
+}
+
 // pluginPublishTarget returns the path of the publish call of a plugin version.
 func pluginPublishTarget(req service.PluginRequest) string {
 	return pluginPublishTargetFor(req, req.Version)
@@ -585,6 +601,8 @@ func (h *Handler) writePluginRefusal(ctx context.Context, w http.ResponseWriter,
 		h.writeError(ctx, w, pluginCorrupt(req))
 	case errors.Is(err, registry.ErrNotFound):
 		h.writeError(ctx, w, pluginNotFound(req))
+	case errors.Is(err, registry.ErrSpoolsBusy):
+		h.writeError(ctx, w, pluginSpoolsBusy())
 	default:
 		h.writeError(ctx, w, err)
 	}

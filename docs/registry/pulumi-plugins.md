@@ -101,7 +101,9 @@ curl -X PUT -H "Authorization: token $TOKEN" \
 
 The server refuses the publish at the first check that fails:
 
-1. Each archive is a gzip stream of a tar archive.
+1. Each archive is one gzip stream of a tar archive, with no byte after the
+   end of that stream. The archive is in the unpack limits of
+   [Limits](#limits).
 2. The signature is valid for the exact bytes of the checksums file, and a key
    of the namespace made it. The server checks the signature before it reads
    one line of the checksums file.
@@ -150,3 +152,25 @@ with the command of step 3.
   as in step 2. A repeat publish of the same version does not replace the
   stored archive.
 - An unknown plugin, version, OS or architecture: 404 that names them.
+- A download when the server already sends the largest number of plugin
+  downloads at the same time: 503 with the code `registry.spools-busy` and a
+  `Retry-After` header. The server reads no archive byte and writes an audit
+  entry. Send the download again after the `Retry-After` time. The operator
+  sets the number with `--max-plugin-spools`.
+
+## Limits
+
+| Limit | Value |
+| --- | --- |
+| One archive | 512 MiB |
+| One file in an archive when unpacked | 16 MiB |
+| One archive when unpacked | 64 MiB |
+| Entries in one archive | 1,024 |
+| Unpacked size of an archive, as a multiple of its compressed size | 100 |
+| Gzip streams in one archive | 1 |
+| Plugin downloads at the same time, for the server | 8, set by `--max-plugin-spools` (`DUSTPAN_MAX_PLUGIN_SPOOLS`) |
+
+The server keeps each download in a temporary file of up to 512 MiB until the
+send ends. The bound of plugin downloads at the same time limits the disk space
+of these files. `0` gives the default of 8. The server does not start with a
+negative value.

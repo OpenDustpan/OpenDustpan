@@ -23,7 +23,6 @@ import (
 	"hash"
 	"io"
 	"log/slog"
-	"os"
 	"strings"
 	"time"
 
@@ -114,7 +113,20 @@ type Config struct {
 	MaxReleaseBytes int64
 	// MaxModuleArchiveBytes overrides DefaultMaxModuleArchiveBytes when above zero.
 	MaxModuleArchiveBytes int64
+	// MaxPluginSpools bounds the plugin downloads that hold a spool file at the
+	// same time, server-wide. Zero means DefaultMaxPluginSpools. New refuses a
+	// negative value.
+	MaxPluginSpools int
 }
+
+// DefaultMaxPluginSpools is the default bound of the plugin downloads that hold
+// a spool file at the same time. A spool holds up to DefaultMaxArchiveBytes.
+const DefaultMaxPluginSpools = 8
+
+// errNegativeSpools reports a config with a negative MaxPluginSpools.
+var errNegativeSpools = errors.New(
+	"the plugin spool bound must not be negative: set --max-plugin-spools (DUSTPAN_MAX_PLUGIN_SPOOLS) to 0 or more",
+)
 
 // Auditor appends the entries of refused publishes. audit.Store satisfies it.
 type Auditor interface {
@@ -156,7 +168,10 @@ type Service struct {
 	// spoolBlob copies and checks the blob of a plugin download. New sets it to
 	// checkedSpool; a test of the package replaces it to reach the spool guard
 	// of StreamPluginArchive.
-	spoolBlob func(ctx context.Context, c *Caller, req PluginRequest, dl *pluginDownload) (*os.File, string, error)
+	spoolBlob func(ctx context.Context, c *Caller, req PluginRequest, dl *pluginDownload) (*spoolFile, string, error)
+	// spools bounds the plugin downloads that hold a spool file at the same
+	// time, server-wide.
+	spools *spoolGate
 }
 
 // checkConfig returns ErrMissingDependency for the first port of cfg that is nil.
@@ -182,6 +197,13 @@ func checkConfig(cfg Config) error {
 		if !p.set {
 			return fmt.Errorf("%w: %s", ErrMissingDependency, p.name)
 		}
+	}
+
+	// Defense in depth: the start check of the server refuses a negative
+	// --max-plugin-spools too. This check stays so that a new caller of New
+	// cannot make a gate with no slot. It does not rely on the start check.
+	if cfg.MaxPluginSpools < 0 {
+		return errNegativeSpools
 	}
 
 	return nil
@@ -211,6 +233,7 @@ func New(cfg Config) (*Service, error) {
 		maxRelease: cfg.MaxReleaseBytes,
 		maxModule:  cfg.MaxModuleArchiveBytes,
 		spoolBlob:  nil,
+		spools:     newSpoolGate(cfg.MaxPluginSpools),
 	}
 
 	s.spoolBlob = s.checkedSpool

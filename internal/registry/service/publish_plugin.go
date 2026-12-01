@@ -379,10 +379,16 @@ func (f *measured) readPlugin(r io.Reader, limit int64) error {
 // regular file and a directory, an entry name that leaves the directory, a
 // repeated name, and a gzip stream with a bad trailer.
 func checkPluginArchive(name string, data []byte) error {
-	gz, err := gzip.NewReader(bytes.NewReader(data))
+	raw := bytes.NewReader(data)
+
+	gz, err := gzip.NewReader(raw)
 	if err != nil {
 		return fmt.Errorf("%w: %s is not a gzip stream", registry.ErrBadArchive, name)
 	}
+
+	// The archive is one gzip member. The reader stops at the end of the first
+	// member, so the bytes after it stay in raw and the check below sees them.
+	gz.Multistream(false)
 
 	bound := min(int64(maxUnpackedBytes), maxUnpackRatio*int64(len(data)))
 	stream := &io.LimitedReader{R: gz, N: bound + 1}
@@ -409,6 +415,14 @@ func checkPluginArchive(name string, data []byte) error {
 
 	if closeErr != nil {
 		return fmt.Errorf("%w: %s is not a complete gzip stream", registry.ErrBadArchive, name)
+	}
+
+	// Defense in depth: the size bound of the upload and the ratio bound limit
+	// what the archive can unpack to. This check stays so that an archive padded
+	// with empty gzip members, a second member or other bytes after the first
+	// member is refused whatever its size. It does not rely on either bound.
+	if raw.Len() > 0 {
+		return fmt.Errorf("%w: %s has bytes after its first gzip member", registry.ErrBadArchive, name)
 	}
 
 	return nil

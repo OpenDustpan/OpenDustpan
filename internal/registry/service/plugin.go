@@ -31,6 +31,8 @@ const (
 	reasonSendFailed     = "send-failed"
 	reasonReadDenied     = "read-denied"
 	reasonAuthorizeError = "authorize-failed"
+	// reasonSpoolsBusy names the setting that bounds the open spools.
+	reasonSpoolsBusy = "plugin download capacity is in use (max-plugin-spools)"
 )
 
 // spoolChunkBytes is the size of one read of the copy of a blob to its spool.
@@ -388,7 +390,7 @@ func (s *Service) StreamPluginArchive(ctx context.Context, c *Caller, ref Plugin
 
 // requireSpool returns errArchiveRead for a nil spool. StreamPluginArchive
 // calls it after the spool step; the call carries the defense-in-depth comment.
-func requireSpool(spool *os.File) error {
+func requireSpool(spool *spoolFile) error {
 	if spool == nil {
 		return errArchiveRead
 	}
@@ -398,26 +400,27 @@ func requireSpool(spool *os.File) error {
 
 // checkedSpool copies the blob of dl into a spool file and checks its size and
 // its SHA-256 against the stored values. It returns the spool at its start and
-// the verified digest. Each refusal writes its audit entry.
+// the verified digest. Each refusal writes its audit entry. A refusal because
+// all spools are in use writes its entry in the installation scope through the
+// shared denial limiter, because a caller can repeat it.
 func (s *Service) checkedSpool(
 	ctx context.Context,
 	c *Caller,
 	req PluginRequest,
 	dl *pluginDownload,
-) (*os.File, string, error) {
-	r, refused := s.openPluginBlob(ctx, dl)
+) (*spoolFile, string, error) {
+	spool, digest, refused := s.spoolChecked(ctx, dl)
 	if refused == nil {
-		defer s.closeQuietly(ctx, r, "blob")
+		return spool, digest, nil
+	}
 
-		var (
-			spool  *os.File
-			digest string
-		)
+	if refused.limited {
+		s.denyServerLimitedWith(ctx, c, serverDenial{
+			action: identity.ActionRegistryRead, outcome: refused.outcome, reason: refused.reason,
+			changes: readDenialChanges(dl.rec, &req),
+		})
 
-		spool, digest, refused = s.spoolChecked(ctx, r, dl.archive)
-		if refused == nil {
-			return spool, digest, nil
-		}
+		return nil, "", refused.err
 	}
 
 	s.recordPlugin(ctx, c, dl.event(&req), refused.outcome, refused.reason)
@@ -426,19 +429,90 @@ func (s *Service) checkedSpool(
 }
 
 // pluginRefusal is a refused download: the outcome and the reason of its audit
-// entry, and the error for the caller.
+// entry, and the error for the caller. limited marks a refusal whose entry goes
+// through the denial limiter.
 type pluginRefusal struct {
 	outcome audit.Outcome
 	reason  string
 	err     error
+	limited bool
 }
 
 func corrupt() *pluginRefusal {
-	return &pluginRefusal{outcome: audit.OutcomeDenied, reason: reasonCorrupt, err: ErrIntegrity}
+	return &pluginRefusal{outcome: audit.OutcomeDenied, reason: reasonCorrupt, err: ErrIntegrity, limited: false}
 }
 
 func readFailed(err error) *pluginRefusal {
-	return &pluginRefusal{outcome: audit.OutcomeFailure, reason: reasonBlobRead, err: err}
+	return &pluginRefusal{outcome: audit.OutcomeFailure, reason: reasonBlobRead, err: err, limited: false}
+}
+
+func spoolsBusy() *pluginRefusal {
+	return &pluginRefusal{
+		outcome: audit.OutcomeDenied, reason: reasonSpoolsBusy, err: registry.ErrSpoolsBusy, limited: true,
+	}
+}
+
+// spoolGate bounds the plugin downloads that hold a spool file at the same
+// time, server-wide. A spool is a temp file of up to the archive limit that
+// lives until the send ends, so the bound limits the disk that downloads hold.
+type spoolGate struct {
+	mu   sync.Mutex
+	open int
+	max  int
+}
+
+// newSpoolGate returns a gate with n slots. Zero or less means
+// DefaultMaxPluginSpools.
+func newSpoolGate(n int) *spoolGate {
+	if n <= 0 {
+		n = DefaultMaxPluginSpools
+	}
+
+	return &spoolGate{mu: sync.Mutex{}, open: 0, max: n}
+}
+
+// acquire takes one slot. It never blocks: it reports false when all slots are
+// in use. The returned func frees the slot; a second call does nothing.
+func (g *spoolGate) acquire() (func(), bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	if g.open >= g.max {
+		return nil, false
+	}
+
+	g.open++
+
+	var once sync.Once
+
+	return func() {
+		once.Do(func() {
+			g.mu.Lock()
+			defer g.mu.Unlock()
+
+			g.open--
+		})
+	}, true
+}
+
+// spoolFile is a checked spool file that holds one slot of the spool gate. Its
+// Close closes the file and frees the slot.
+type spoolFile struct {
+	*os.File
+
+	release func()
+}
+
+// Close closes the file and frees the slot of the spool. The slot is freed
+// also when the close of the file fails.
+func (f *spoolFile) Close() error {
+	defer f.release()
+
+	if err := f.File.Close(); err != nil {
+		return fmt.Errorf("close the spool: %w", err)
+	}
+
+	return nil
 }
 
 // openPluginBlob opens the blob of dl in the view of its namespace.
@@ -466,7 +540,9 @@ func (s *Service) openPluginBlob(ctx context.Context, dl *pluginDownload) (io.Re
 
 	r, err := view.Get(ctx, key)
 	if errors.Is(err, blob.ErrNotFound) {
-		return nil, &pluginRefusal{outcome: audit.OutcomeFailure, reason: reasonBlobMissing, err: ErrArchiveMissing}
+		return nil, &pluginRefusal{
+			outcome: audit.OutcomeFailure, reason: reasonBlobMissing, err: ErrArchiveMissing, limited: false,
+		}
 	}
 
 	if err != nil {
@@ -476,12 +552,44 @@ func (s *Service) openPluginBlob(ctx context.Context, dl *pluginDownload) (io.Re
 	return r, nil
 }
 
-// spoolChecked copies r into a new spool file through a SHA-256 hash, and
-// returns the spool at its start and the verified digest only when the size
-// and the digest are the ones of archive.
-func (s *Service) spoolChecked(
-	ctx context.Context, r io.Reader, archive registry.Archive,
-) (*os.File, string, *pluginRefusal) {
+// spoolChecked takes a slot of the spool gate, opens the blob of dl, copies it
+// into a new spool file through a SHA-256 hash, and returns the spool at its
+// start and the verified digest only when the size and the digest are the
+// ones of the stored archive. It refuses with registry.ErrSpoolsBusy, before
+// the blob is opened, when all slots are in use. The returned spool holds the
+// slot until its Close; every refusal frees the slot before it returns, also
+// the refusal of a canceled request.
+func (s *Service) spoolChecked(ctx context.Context, dl *pluginDownload) (*spoolFile, string, *pluginRefusal) {
+	// The slot is taken before the blob store is called, so a download over the
+	// bound reads no byte and makes no temp file.
+	release, ok := s.spools.acquire()
+	if !ok {
+		return nil, "", spoolsBusy()
+	}
+
+	spool, digest, refused := s.fillSpool(ctx, dl)
+	if refused != nil {
+		release()
+
+		return nil, "", refused
+	}
+
+	return &spoolFile{File: spool, release: release}, digest, nil
+}
+
+// fillSpool opens the blob of dl and copies it into a new spool file through a
+// SHA-256 hash. It returns the spool at its start and the verified digest only
+// when the size and the digest are the ones of the stored archive.
+func (s *Service) fillSpool(ctx context.Context, dl *pluginDownload) (*os.File, string, *pluginRefusal) {
+	r, refused := s.openPluginBlob(ctx, dl)
+	if refused != nil {
+		return nil, "", refused
+	}
+
+	defer s.closeQuietly(ctx, r, "blob")
+
+	archive := dl.archive
+
 	spool, err := os.CreateTemp("", "dustpan-plugin-*")
 	if err != nil {
 		return nil, "", readFailed(errArchiveRead)
@@ -669,7 +777,7 @@ type PluginArchive struct {
 	req        PluginRequest
 	dl         pluginDownload
 	digest     string
-	file       *os.File
+	file       *spoolFile
 	closeOnce  sync.Once
 	closeErr   error
 	finishOnce sync.Once
@@ -685,12 +793,11 @@ func (a *PluginArchive) SHA256() string { return a.digest }
 // Size returns the stored size of the archive in bytes.
 func (a *PluginArchive) Size() int64 { return a.dl.archive.Size }
 
-// Close releases the archive. A second call returns the result of the first.
+// Close releases the archive: it closes the spool and frees its slot of the
+// spool bound. A second call returns the result of the first.
 func (a *PluginArchive) Close() error {
 	a.closeOnce.Do(func() {
-		if err := a.file.Close(); err != nil {
-			a.closeErr = fmt.Errorf("close the spool: %w", err)
-		}
+		a.closeErr = a.file.Close()
 	})
 
 	return a.closeErr

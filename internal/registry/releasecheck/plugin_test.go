@@ -192,6 +192,15 @@ func TestCheckPluginRefuses(t *testing.T) {
 			text: pluginNameForm,
 		},
 		{
+			// Only the prefix check refuses this name: the rest of the name is a
+			// valid platform tail.
+			name: "name with no plugin prefix", guard: "archive name prefix",
+			mutate: func(s *releasecheck.Set, m map[string]string, _ *registry.Address, _ *string) {
+				renameArchive(s, m, "linux-amd64.tar.gz")
+			},
+			text: pluginNameForm,
+		},
+		{
 			name: "text after the extension", guard: "archive name",
 			mutate: func(s *releasecheck.Set, m map[string]string, _ *registry.Address, _ *string) {
 				renameArchive(s, m, "pulumi-resource-aws-extra-v1.2.3-linux-amd64.tar.gz.bak")

@@ -58,6 +58,13 @@ func WithRegistryURLKey(key []byte) Option {
 // registry store is set. onFailure counts a refused publish whose audit entry
 // could not be written.
 func newRegistryService(cfg *settings, onFailure func()) (*service.Service, error) {
+	// Defense in depth: the start check of the binary and service.New refuse a
+	// negative bound too. This check stays so that a program that embeds the
+	// server gets an error that names the option, also with no registry store.
+	if cfg.maxPluginSpools < 0 {
+		return nil, fmt.Errorf("%w: WithMaxPluginSpools needs 0 or more, got %d", ErrInvalidOption, cfg.maxPluginSpools)
+	}
+
 	if cfg.registry == nil || cfg.registry.releases == nil || cfg.registry.keys == nil {
 		return nil, nil //nolint:nilnil // No registry: no registry store is set.
 	}
@@ -100,6 +107,7 @@ func newRegistryService(cfg *settings, onFailure func()) (*service.Service, erro
 		MaxArchiveBytes:       0,
 		MaxReleaseBytes:       0,
 		MaxModuleArchiveBytes: 0,
+		MaxPluginSpools:       cfg.maxPluginSpools,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("registry service: %w", err)

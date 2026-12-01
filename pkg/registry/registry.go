@@ -58,6 +58,12 @@ var (
 	// not a denial. The request is refused (fail closed). The text is fixed: the
 	// cause of the failure never reaches the caller.
 	ErrAuthorizeFailed = errors.New("the authorizer failed; check the grants with opendustpan status and try again")
+	// ErrSpoolsBusy reports a plugin download that the server refused because
+	// all download spools of the installation are in use. The bound is the
+	// setting max-plugin-spools. The download can try again later.
+	ErrSpoolsBusy = errors.New(
+		"plugin download capacity is in use: try again later, or raise --max-plugin-spools (DUSTPAN_MAX_PLUGIN_SPOOLS)",
+	)
 )
 
 // Bounds of a release. The limits of the upload are a setting of the

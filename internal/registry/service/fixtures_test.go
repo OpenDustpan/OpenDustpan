@@ -448,6 +448,7 @@ func configAudit(store *memStore, blobs blob.Store, ns nsStub, at time.Time, sin
 		MaxArchiveBytes:       1 << 20,
 		MaxReleaseBytes:       3 << 20,
 		MaxModuleArchiveBytes: 0,
+		MaxPluginSpools:       0,
 	}
 }
 

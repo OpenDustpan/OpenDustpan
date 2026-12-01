@@ -29,6 +29,8 @@ const (
 	RegistrySignatureInvalid = "registry.signature-invalid"
 	// RegistrySignatureUntrustedKey means that a key that the namespace does not trust signed the release.
 	RegistrySignatureUntrustedKey = "registry.signature-untrusted-key"
+	// RegistrySpoolsBusy means that all plugin download spools of the server are in use.
+	RegistrySpoolsBusy = "registry.spools-busy"
 	// RegistryTooLarge means that the upload is over the size limit.
 	RegistryTooLarge = "registry.too-large"
 	// RegistryVersionExists means that the version of the release exists.
@@ -58,6 +60,11 @@ func registrySpecs() []Spec {
 			Code:    RegistrySignatureUntrustedKey,
 			Meaning: "a key that the namespace does not trust signed the release",
 			Args:    nil,
+		},
+		{
+			Code:    RegistrySpoolsBusy,
+			Meaning: "all plugin download spools of the server are in use",
+			Args:    []Arg{{Name: "retryAfterSeconds", Kind: KindQuantity}},
 		},
 		{Code: RegistryTooLarge, Meaning: "the upload is over the size limit", Args: nil},
 		{Code: RegistryVersionExists, Meaning: "the version of the release exists", Args: nil},

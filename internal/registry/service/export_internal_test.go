@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"io"
-	"os"
 
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/registry"
@@ -64,7 +63,7 @@ func RequireNilSpool() error {
 // faulty change of checkedSpool would, so that an external test reaches the
 // spool guard of StreamPluginArchive through StreamPluginArchive.
 func WithNilSpool(s *Service) {
-	s.spoolBlob = func(context.Context, *Caller, PluginRequest, *pluginDownload) (*os.File, string, error) {
+	s.spoolBlob = func(context.Context, *Caller, PluginRequest, *pluginDownload) (*spoolFile, string, error) {
 		return nil, "", nil
 	}
 }

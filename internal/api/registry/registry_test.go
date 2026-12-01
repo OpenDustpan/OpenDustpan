@@ -281,6 +281,7 @@ func newFixtureWithAuthorizers(
 		MaxArchiveBytes:       maxUpload,
 		MaxReleaseBytes:       8 * maxUpload,
 		MaxModuleArchiveBytes: 0,
+		MaxPluginSpools:       0,
 	})
 	if err != nil {
 		t.Fatalf("registry service: %v", err)
