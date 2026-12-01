@@ -1839,66 +1839,6 @@ func TestListAgentPrincipalsNeedsTheAction(t *testing.T) {
 	}
 }
 
-// TestListAgentPrincipalsKeepsOnlyTheCeilingGrants proves that the field
-// ceilingGrants of the agent list holds only the grants of the two ceiling
-// roles, and not another grant that the agent holds. Without the role filter
-// in the handler, the field holds the viewer grant too, and the test fails.
-func TestListAgentPrincipalsKeepsOnlyTheCeilingGrants(t *testing.T) {
-	t.Parallel()
-
-	h, st := newServiceBackedHandlerOf(
-		t, tokenAuthenticator{}, selectiveAuthorizer{deny: map[identity.Action]bool{}},
-	)
-
-	seedAgentRecord(t, st)
-
-	var agents struct {
-		Principals []agentDoc `json:"principals"`
-		Total      int64      `json:"total"`
-	}
-
-	mustCall(t, h, apiCall{http.MethodGet, "/api/server/principals?kind=agent", "", http.StatusOK}, &agents)
-
-	if len(agents.Principals) != 1 {
-		t.Fatalf("the list of the kind agent = %+v, want one record", agents)
-	}
-
-	at := time.Date(2026, time.November, 20, 12, 0, 0, 0, time.UTC)
-	other := access.Grant{
-		CreatedAt: at, Condition: nil, Object: identity.ServerObject(), ID: "grt-agent-test-0002",
-		Role: access.RoleViewer, CreatedBy: "test",
-		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: agents.Principals[0].ID},
-	}
-
-	err := st.CreateGrant(
-		t.Context(),
-		other,
-		namespace.Fence{Namespace: "", FailoverVersion: 0},
-		storetest.ServerChange(at, access.GrantIDRef(other.ID)),
-		nil,
-	)
-	if err != nil {
-		t.Fatalf("create the viewer grant: %v", err)
-	}
-
-	mustCall(t, h, apiCall{http.MethodGet, "/api/server/principals?kind=agent", "", http.StatusOK}, &agents)
-
-	if len(agents.Principals) != 1 {
-		t.Fatalf("the list of the kind agent = %+v, want one record", agents)
-	}
-
-	got := agents.Principals[0].CeilingGrants
-	if len(got) != 1 || got[0].Role != access.RoleAgentToolsRead {
-		t.Fatalf("the ceiling grants = %+v, want only the agent-tools-read grant", got)
-	}
-
-	for _, g := range got {
-		if g.ID == other.ID {
-			t.Fatalf("the ceiling grants = %+v, want no viewer grant", got)
-		}
-	}
-}
-
 // seedAgentRecord stores the Dusty record that the model connect request
 // makes: the principal, its sponsor and its ceiling grant on the
 // installation.

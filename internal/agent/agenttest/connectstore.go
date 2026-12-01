@@ -1731,53 +1731,6 @@ func (f *FakeConnectStore) ConnectModel(ctx context.Context, w agent.ConnectWrit
 	return nil
 }
 
-// failAt returns an injected error when the fake fails at the named step.
-func (f *FakeConnectStore) failAt(step string) error {
-	if f.failStep == step {
-		return fmt.Errorf("%w at %s", errInjectedFailure, step)
-	}
-
-	return nil
-}
-
-// checkFreshLocked returns agent.ErrConnectSubjectTaken when the ID or the
-// subject of p, or the agent record of p, is stored.
-func (f *FakeConnectStore) checkFreshLocked(p principal.Principal) error {
-	if _, ok := f.principals[p.ID]; ok {
-		return agent.ErrConnectSubjectTaken
-	}
-
-	if _, ok := f.bySubject[p.Subject]; ok {
-		return agent.ErrConnectSubjectTaken
-	}
-
-	// Defense in depth: the checks above refuse a stored principal with this
-	// ID or this subject. This check stays so that a record without its
-	// principal row refuses the write too; it does not rely on those checks,
-	// on NewConnectWrite, or on the primary key of the record table.
-	if _, ok := f.records[p.ID]; ok {
-		return agent.ErrConnectSubjectTaken
-	}
-
-	return nil
-}
-
-// commitLocked stores the principal, its agent record, its grants and its
-// entries. The caller checked every write before it calls this method.
-func (f *FakeConnectStore) commitLocked(
-	p principal.Principal, record fakeAgentRecord, grants []agent.GrantWrite, entries []audit.Entry,
-) {
-	f.principals[p.ID] = p
-	f.bySubject[p.Subject] = p.ID
-	f.records[p.ID] = record
-
-	for i := range grants {
-		f.grants[grants[i].Grant.ID] = grants[i].Grant
-	}
-
-	f.entries = append(f.entries, entries...)
-}
-
 // stageAgentRecord returns the agent record of the principal id with its
 // sponsors, as the connect writes them. The sponsor entries start at index 2
 // of entries, after the entries of the principal and of the record.
@@ -1842,6 +1795,53 @@ func (f *FakeConnectStore) CheckSponsors(sponsorIDs []string) error {
 	defer f.mu.Unlock()
 
 	return f.checkSponsorsLocked(sponsorIDs)
+}
+
+// failAt returns an injected error when the fake fails at the named step.
+func (f *FakeConnectStore) failAt(step string) error {
+	if f.failStep == step {
+		return fmt.Errorf("%w at %s", errInjectedFailure, step)
+	}
+
+	return nil
+}
+
+// checkFreshLocked returns agent.ErrConnectSubjectTaken when the ID or the
+// subject of p, or the agent record of p, is stored.
+func (f *FakeConnectStore) checkFreshLocked(p principal.Principal) error {
+	if _, ok := f.principals[p.ID]; ok {
+		return agent.ErrConnectSubjectTaken
+	}
+
+	if _, ok := f.bySubject[p.Subject]; ok {
+		return agent.ErrConnectSubjectTaken
+	}
+
+	// Defense in depth: the checks above refuse a stored principal with this
+	// ID or this subject. This check stays so that a record without its
+	// principal row refuses the write too; it does not rely on those checks,
+	// on NewConnectWrite, or on the primary key of the record table.
+	if _, ok := f.records[p.ID]; ok {
+		return agent.ErrConnectSubjectTaken
+	}
+
+	return nil
+}
+
+// commitLocked stores the principal, its agent record, its grants and its
+// entries. The caller checked every write before it calls this method.
+func (f *FakeConnectStore) commitLocked(
+	p principal.Principal, record fakeAgentRecord, grants []agent.GrantWrite, entries []audit.Entry,
+) {
+	f.principals[p.ID] = p
+	f.bySubject[p.Subject] = p.ID
+	f.records[p.ID] = record
+
+	for i := range grants {
+		f.grants[grants[i].Grant.ID] = grants[i].Grant
+	}
+
+	f.entries = append(f.entries, entries...)
 }
 
 // checkSponsorsLocked returns agent.ErrConnectSponsorInvalid when a sponsor
