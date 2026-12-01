@@ -1,7 +1,6 @@
 package service_test
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -39,7 +38,7 @@ func TestPluginPublish_AuthorizesAtService(t *testing.T) {
 
 		e, req, _ := pubAuthSetup(t, testAuthz{deny: map[string]bool{intruder: true}})
 
-		rel, err := e.svc.PublishPlugin(context.Background(), callerOf(intruder), req)
+		rel, err := e.svc.PublishPlugin(t.Context(), callerOf(intruder), req)
 		if !errors.Is(err, identity.ErrDenied) {
 			t.Fatalf("PublishPlugin = %v, want ErrDenied", err)
 		}
@@ -52,7 +51,7 @@ func TestPluginPublish_AuthorizesAtService(t *testing.T) {
 
 		// The refused caller touched no staged file: the allowed caller can still
 		// publish the same staged set.
-		if _, err = e.svc.PublishPlugin(context.Background(), e.caller, req); err != nil {
+		if _, err = e.svc.PublishPlugin(t.Context(), e.caller, req); err != nil {
 			t.Fatalf("PublishPlugin by the allowed caller: %v", err)
 		}
 	})
@@ -69,7 +68,7 @@ func testPluginPublishAuthorizerFails(t *testing.T) {
 
 	e, req, _ := pubAuthSetup(t, failingAuthz{})
 
-	_, err := e.svc.PublishPlugin(context.Background(), e.caller, req)
+	_, err := e.svc.PublishPlugin(t.Context(), e.caller, req)
 	if !errors.Is(err, registry.ErrAuthorizeFailed) || errors.Is(err, errPolicyStoreDown) ||
 		strings.Contains(err.Error(), "pg-7") {
 		t.Fatalf("PublishPlugin = %v, want registry.ErrAuthorizeFailed with no text of the cause", err)
@@ -102,7 +101,7 @@ func TestPluginPublish_DeniedWritesAuditEntry(t *testing.T) {
 
 	e, req, s := pubAuthSetup(t, testAuthz{deny: map[string]bool{intruder: true}})
 
-	_, err := e.svc.PublishPlugin(context.Background(), callerOf(intruder), req)
+	_, err := e.svc.PublishPlugin(t.Context(), callerOf(intruder), req)
 	if !errors.Is(err, identity.ErrDenied) {
 		t.Fatalf("PublishPlugin = %v, want ErrDenied", err)
 	}
@@ -114,7 +113,7 @@ func TestPluginPublish_DeniedWritesAuditEntry(t *testing.T) {
 
 	checkPublishDeniedEntry(t, en[0], s)
 
-	_, getErr := e.store.Get(context.Background(), pubAddress(pubName), pubVersion)
+	_, getErr := e.store.Get(t.Context(), pubAddress(pubName), pubVersion)
 	if !errors.Is(getErr, registry.ErrNotFound) {
 		t.Fatalf("Get after a refused publish = %v, want ErrNotFound", getErr)
 	}

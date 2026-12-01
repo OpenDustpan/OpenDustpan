@@ -93,7 +93,7 @@ func TestPluginDownload_StreamIntegrityAndAudit(t *testing.T) {
 	t.Parallel()
 
 	t.Run("guard: a missing blob sends no byte and writes a failure entry", testStreamMissingBlob)
-	t.Run("guard: a blob read that fails in the copy sends no byte and writes a failure entry", testStreamCutRead)
+	t.Run("guard: a failed blob read in the verification pass sends no byte and writes an entry", testStreamCutRead)
 	t.Run("guard: a failing Get of the blob store sends no byte and writes a failure entry", testStreamFailingGet)
 	t.Run("guard: a stalled blob read ends with the context and sends no byte", testStreamStalledRead)
 	t.Run("guard: a canceled context stops the copy and sends no byte", testStreamCanceled)
@@ -191,7 +191,7 @@ func testStreamStalledRead(t *testing.T) {
 	e, fault := dlWithFaults(t, blobfault.Fault{Method: "Get", Call: 1, Kind: blobfault.KindStall, Err: nil, Delay: 0})
 	dlSeed(t, e, registry.KindPlugin, streamData())
 
-	ref, err := e.svc.ResolvePluginArchive(context.Background(), e.caller, dlRequest(acme))
+	ref, err := e.svc.ResolvePluginArchive(t.Context(), e.caller, dlRequest(acme))
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
 	}
@@ -199,7 +199,7 @@ func testStreamStalledRead(t *testing.T) {
 	// The stream starts with a live context, so the Get of the blob store
 	// stalls. The stall ends only with the context: a stream that ignores the
 	// context never returns, and the test times out.
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
 	type result struct {
@@ -252,12 +252,12 @@ func testStreamCanceled(t *testing.T) {
 	e := dlNew(t, nil)
 	dlSeed(t, e, registry.KindPlugin, streamData())
 
-	ref, err := e.svc.ResolvePluginArchive(context.Background(), e.caller, dlRequest(acme))
+	ref, err := e.svc.ResolvePluginArchive(t.Context(), e.caller, dlRequest(acme))
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
 	got, err := e.svc.StreamPluginArchive(ctx, e.caller, ref)
@@ -302,7 +302,7 @@ func testStreamRefusalAuditDown(t *testing.T) {
 	req := dlRequest(acme)
 	req.Version = "../1"
 
-	_, err := e.svc.ResolvePluginArchive(context.Background(), e.caller, req)
+	_, err := e.svc.ResolvePluginArchive(t.Context(), e.caller, req)
 	if !errors.Is(err, registry.ErrNotFound) {
 		t.Fatalf("resolve = %v, want ErrNotFound", err)
 	}
@@ -325,7 +325,7 @@ func testStreamFailedSend(t *testing.T) {
 	}
 
 	// A send that works adds no entry.
-	got.Finish(context.Background(), nil)
+	got.Finish(t.Context(), nil)
 
 	if n := len(dlEntries(e)); n != 1 {
 		t.Fatalf("entries after a good send = %d, want 1", n)
@@ -340,8 +340,8 @@ func testStreamFailedSend(t *testing.T) {
 		t.Fatal("a read of a closed archive worked")
 	}
 
-	got.Finish(context.Background(), errBrokenPipe)
-	got.Finish(context.Background(), errBrokenPipe)
+	got.Finish(t.Context(), errBrokenPipe)
+	got.Finish(t.Context(), errBrokenPipe)
 
 	all := dlEntries(e)
 	if len(all) != 2 {

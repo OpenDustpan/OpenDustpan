@@ -2,7 +2,6 @@ package service_test
 
 import (
 	"bytes"
-	"context"
 	"io"
 	"testing"
 
@@ -41,11 +40,11 @@ func TestPluginPublish_RepeatDoesNotRepairDamagedBlob(t *testing.T) {
 	}
 
 	damaged := []byte("damaged bytes")
-	if err = view.Delete(context.Background(), key); err != nil {
+	if err = view.Delete(t.Context(), key); err != nil {
 		t.Fatalf("delete the blob: %v", err)
 	}
 
-	if err = view.Put(context.Background(), key, bytes.NewReader(damaged)); err != nil {
+	if err = view.Put(t.Context(), key, bytes.NewReader(damaged)); err != nil {
 		t.Fatalf("put the damaged blob: %v", err)
 	}
 
@@ -53,7 +52,7 @@ func TestPluginPublish_RepeatDoesNotRepairDamagedBlob(t *testing.T) {
 		t.Fatalf("repeat publish = %v, want the first release", err)
 	}
 
-	r, err := view.Get(context.Background(), key)
+	r, err := view.Get(t.Context(), key)
 	if err != nil {
 		t.Fatalf("open the blob: %v", err)
 	}

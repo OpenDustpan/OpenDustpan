@@ -103,7 +103,7 @@ func TestPluginRead_StoreReadFailureWritesEntry(t *testing.T) {
 			dlSeed(t, e, registry.KindPlugin, []byte("bytes"))
 			dlRebuild(t, e, tc.change(e))
 
-			_, err := e.svc.ResolvePluginArchive(context.Background(), e.caller, dlRequest(acme))
+			_, err := e.svc.ResolvePluginArchive(t.Context(), e.caller, dlRequest(acme))
 			if err == nil || errors.Is(err, errStoreHost) || strings.Contains(err.Error(), "pg-7") ||
 				errors.Is(err, registry.ErrNotFound) {
 				t.Fatalf("ResolvePluginArchive = %v, want a fixed error with no text of the cause", err)
@@ -152,14 +152,14 @@ func TestStreamPluginArchive_NilSpoolRefusedAtCallSite(t *testing.T) {
 	e := dlNew(t, nil)
 	dlSeed(t, e, registry.KindPlugin, []byte("bytes"))
 
-	ref, err := e.svc.ResolvePluginArchive(context.Background(), e.caller, dlRequest(acme))
+	ref, err := e.svc.ResolvePluginArchive(t.Context(), e.caller, dlRequest(acme))
 	if err != nil {
 		t.Fatalf("ResolvePluginArchive: %v", err)
 	}
 
 	service.WithNilSpool(e.svc)
 
-	archive, err := e.svc.StreamPluginArchive(context.Background(), e.caller, ref)
+	archive, err := e.svc.StreamPluginArchive(t.Context(), e.caller, ref)
 	if err == nil || archive != nil {
 		t.Fatalf("StreamPluginArchive = %v, %v, want a refusal and no archive", archive, err)
 	}

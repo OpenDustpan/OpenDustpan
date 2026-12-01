@@ -1,7 +1,6 @@
 package service_test
 
 import (
-	"context"
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/registry/service"
@@ -77,7 +76,7 @@ func TestRecordPluginAnswerFailure(t *testing.T) {
 
 			e := dlNewAuthz(t, nil, authz)
 
-			e.svc.RecordPluginAnswerFailure(context.Background(), tt.caller, tt.ns)
+			e.svc.RecordPluginAnswerFailure(t.Context(), tt.caller, tt.ns)
 
 			inNs, inSrv := dlEntries(e), e.aud.serverEntries()
 			if len(inNs) != tt.want.inNs || len(inSrv) != tt.want.inSrv {

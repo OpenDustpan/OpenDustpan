@@ -605,12 +605,12 @@ func (r Release) validatePlugin() error {
 
 	// Defense in depth: validatePluginArchive refuses an archive that has the name
 	// of the checksums file or of the signature file, because its exact-name rule
-	// accepts no other name. This seed stays so that claimArchive alone refuses a
+	// accepts no other name. The seed stays so that claimArchive alone refuses a
 	// repeat of those names if that rule changes. It does not rely on the
-	// exact-name rule. No test through Release.Validate can fail on the removal of
-	// the seed alone, because the exact-name rule refuses first; the claim tests
-	// of claimArchive build their own seeded map.
-	seenName := map[string]bool{r.SumsFile: true, r.SignatureFile: true}
+	// exact-name rule. A test through Release.Validate cannot fail on the removal
+	// of the seed alone, because the exact-name rule refuses first, so the seed is
+	// built by pluginClaimSeed, which a test reads directly.
+	seenName := pluginClaimSeed(r)
 
 	seenPlatform := map[string]bool{}
 
@@ -629,6 +629,12 @@ func (r Release) validatePlugin() error {
 	}
 
 	return nil
+}
+
+// pluginClaimSeed returns the names that no archive of the plugin release r may
+// take: the name of the checksums file and of the signature file.
+func pluginClaimSeed(r Release) map[string]bool {
+	return map[string]bool{r.SumsFile: true, r.SignatureFile: true}
 }
 
 // validatePluginArchive checks one archive of version of the plugin name: its

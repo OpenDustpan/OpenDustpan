@@ -36,8 +36,10 @@ type refusalCase struct {
 
 // resolveBy returns a refusal run that resolves the request for ns as c.
 func resolveBy(c *service.Caller, ns namespace.Name) func(*testing.T, *dlEnv) error {
-	return func(_ *testing.T, e *dlEnv) error {
-		_, err := e.svc.ResolvePluginArchive(context.Background(), c, dlRequest(ns))
+	return func(t *testing.T, e *dlEnv) error {
+		t.Helper()
+
+		_, err := e.svc.ResolvePluginArchive(t.Context(), c, dlRequest(ns))
 
 		return err
 	}
@@ -45,8 +47,10 @@ func resolveBy(c *service.Caller, ns namespace.Name) func(*testing.T, *dlEnv) er
 
 // streamZeroRef returns a refusal run that streams the zero reference as c.
 func streamZeroRef(c *service.Caller) func(*testing.T, *dlEnv) error {
-	return func(_ *testing.T, e *dlEnv) error {
-		_, err := e.svc.StreamPluginArchive(context.Background(), c, service.PluginRef{})
+	return func(t *testing.T, e *dlEnv) error {
+		t.Helper()
+
+		_, err := e.svc.StreamPluginArchive(t.Context(), c, service.PluginRef{})
 
 		return err
 	}
@@ -65,7 +69,7 @@ func streamMisroutedRef(t *testing.T, e *dlEnv) error {
 		return fmt.Errorf("build the reference: %w", err)
 	}
 
-	_, err = e.svc.StreamPluginArchive(context.Background(), e.caller, ref)
+	_, err = e.svc.StreamPluginArchive(t.Context(), e.caller, ref)
 
 	return err
 }
@@ -162,14 +166,14 @@ func TestPluginRead_AnonymousCallerWritesNoEntry(t *testing.T) {
 // repeat in the installation scope.
 type limitedRefusal struct {
 	name   string
-	run    func(svc *service.Service) error
+	run    func(ctx context.Context, svc *service.Service) error
 	reason string
 }
 
 func limitedRefusals() []limitedRefusal {
-	resolve := func(ns namespace.Name) func(*service.Service) error {
-		return func(svc *service.Service) error {
-			_, err := svc.ResolvePluginArchive(context.Background(), callerOf(subject), dlRequest(ns))
+	resolve := func(ns namespace.Name) func(context.Context, *service.Service) error {
+		return func(ctx context.Context, svc *service.Service) error {
+			_, err := svc.ResolvePluginArchive(ctx, callerOf(subject), dlRequest(ns))
 
 			return err
 		}
@@ -179,8 +183,8 @@ func limitedRefusals() []limitedRefusal {
 		{name: "a name that ParseName refuses", run: resolve("../Be ta"), reason: "invalid-request"},
 		{name: "an unknown namespace", run: resolve("nowhere"), reason: "not-found"},
 		{name: "a caller without the read action", run: resolve(acme), reason: "read-denied"},
-		{name: "a nil download record", run: func(svc *service.Service) error {
-			_, err := svc.StreamPluginArchive(context.Background(), callerOf(subject), service.PluginRef{})
+		{name: "a nil download record", run: func(ctx context.Context, svc *service.Service) error {
+			_, err := svc.StreamPluginArchive(ctx, callerOf(subject), service.PluginRef{})
 
 			return err
 		}, reason: "not-found"},
@@ -227,11 +231,11 @@ func limitedEnv(t *testing.T, clock *time.Time) (*service.Service, *memAudit) {
 
 // repeatRefusal sends the refusal run to svc n times. Each must give
 // registry.ErrNotFound.
-func repeatRefusal(t *testing.T, svc *service.Service, run func(*service.Service) error, n int) {
+func repeatRefusal(t *testing.T, svc *service.Service, run func(context.Context, *service.Service) error, n int) {
 	t.Helper()
 
 	for range n {
-		if err := run(svc); !errors.Is(err, registry.ErrNotFound) {
+		if err := run(t.Context(), svc); !errors.Is(err, registry.ErrNotFound) {
 			t.Fatalf("refusal = %v, want ErrNotFound", err)
 		}
 	}

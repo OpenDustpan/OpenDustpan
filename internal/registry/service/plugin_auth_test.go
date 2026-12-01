@@ -62,7 +62,7 @@ func testPluginStoredNameInvalid(t *testing.T) {
 	e := dlNewNamespaces(t, nil, testAuthz{deny: nil}, badNameNamespaces{name: "ACME"})
 	dlSeed(t, e, registry.KindPlugin, []byte("bytes"))
 
-	_, err := e.svc.ResolvePluginArchive(context.Background(), e.caller, dlRequest(acme))
+	_, err := e.svc.ResolvePluginArchive(t.Context(), e.caller, dlRequest(acme))
 	if !errors.Is(err, registry.ErrNotFound) {
 		t.Fatalf("resolve = %v, want ErrNotFound", err)
 	}
@@ -90,7 +90,7 @@ func testPluginCallerCheck(t *testing.T) {
 	dlSeed(t, e, registry.KindPlugin, []byte("bytes"))
 
 	for _, c := range []*service.Caller{nil, callerOf("")} {
-		ref, err := e.svc.ResolvePluginArchive(context.Background(), c, dlRequest(acme))
+		ref, err := e.svc.ResolvePluginArchive(t.Context(), c, dlRequest(acme))
 		if !errors.Is(err, identity.ErrUnauthenticated) {
 			t.Fatalf("resolve = %v, want ErrUnauthenticated", err)
 		}
@@ -99,7 +99,7 @@ func testPluginCallerCheck(t *testing.T) {
 			t.Fatalf("resolve gave a reference: %+v", ref)
 		}
 
-		got, err := e.svc.StreamPluginArchive(context.Background(), c, ref)
+		got, err := e.svc.StreamPluginArchive(t.Context(), c, ref)
 		if !errors.Is(err, identity.ErrUnauthenticated) {
 			t.Fatalf("stream = %v, want ErrUnauthenticated", err)
 		}
@@ -163,7 +163,7 @@ func testPluginResolveDenied(t *testing.T) {
 	e, counted := dlCounted(t, testAuthz{deny: map[string]bool{subject: true}})
 	rel := dlSeed(t, e, registry.KindPlugin, []byte("bytes"))
 
-	ref, err := e.svc.ResolvePluginArchive(context.Background(), e.caller, dlRequest(acme))
+	ref, err := e.svc.ResolvePluginArchive(t.Context(), e.caller, dlRequest(acme))
 	if !errors.Is(err, registry.ErrNotFound) {
 		t.Fatalf("resolve = %v, want ErrNotFound", err)
 	}
@@ -225,13 +225,13 @@ func testPluginStreamDenied(t *testing.T) {
 	e, counted := dlCounted(t, testAuthz{deny: map[string]bool{intruder: true}})
 	dlSeed(t, e, registry.KindPlugin, []byte("bytes"))
 
-	ref, err := e.svc.ResolvePluginArchive(context.Background(), e.caller, dlRequest(acme))
+	ref, err := e.svc.ResolvePluginArchive(t.Context(), e.caller, dlRequest(acme))
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
 	}
 
 	// Another caller, without the read action, uses the reference.
-	got, err := e.svc.StreamPluginArchive(context.Background(), callerOf(intruder), ref)
+	got, err := e.svc.StreamPluginArchive(t.Context(), callerOf(intruder), ref)
 	dlNoBytes(t, got)
 
 	if !errors.Is(err, registry.ErrNotFound) {
@@ -251,7 +251,7 @@ func testPluginAuthorizerFails(t *testing.T) {
 	e, counted := dlCounted(t, failingAuthz{})
 	dlSeed(t, e, registry.KindPlugin, []byte("bytes"))
 
-	ref, err := e.svc.ResolvePluginArchive(context.Background(), e.caller, dlRequest(acme))
+	ref, err := e.svc.ResolvePluginArchive(t.Context(), e.caller, dlRequest(acme))
 	if !errors.Is(err, registry.ErrAuthorizeFailed) || errors.Is(err, errPolicyStoreDown) ||
 		strings.Contains(err.Error(), "pg-7") {
 		t.Fatalf("resolve = %v, want registry.ErrAuthorizeFailed with no text of the cause", err)
@@ -293,7 +293,7 @@ func testPluginForeignRef(t *testing.T) {
 	e := dlNew(t, nil)
 	dlSeed(t, e, registry.KindPlugin, []byte("bytes"))
 
-	got, err := e.svc.StreamPluginArchive(context.Background(), e.caller, service.PluginRef{})
+	got, err := e.svc.StreamPluginArchive(t.Context(), e.caller, service.PluginRef{})
 	dlNoBytes(t, got)
 
 	if !errors.Is(err, registry.ErrNotFound) {
@@ -361,7 +361,7 @@ func checkHostileRequest(t *testing.T, tt hostileRequest) {
 	req := dlRequest(acme)
 	tt.mutate(&req)
 
-	ref, err := e.svc.ResolvePluginArchive(context.Background(), e.caller, req)
+	ref, err := e.svc.ResolvePluginArchive(t.Context(), e.caller, req)
 	if !errors.Is(err, registry.ErrNotFound) {
 		t.Fatalf("resolve = %v, want ErrNotFound", err)
 	}
@@ -410,7 +410,7 @@ func testPluginHostileNamespace(t *testing.T) {
 		req := dlRequest(acme)
 		req.Namespace = ns
 
-		_, err := e.svc.ResolvePluginArchive(context.Background(), e.caller, req)
+		_, err := e.svc.ResolvePluginArchive(t.Context(), e.caller, req)
 		if !errors.Is(err, registry.ErrNotFound) {
 			t.Fatalf("resolve in %q = %v, want ErrNotFound", ns, err)
 		}
@@ -460,7 +460,7 @@ func testPluginUnknownNamespace(t *testing.T) {
 	e := dlNew(t, nil)
 	req := dlRequest("nowhere")
 
-	_, err := e.svc.ResolvePluginArchive(context.Background(), e.caller, req)
+	_, err := e.svc.ResolvePluginArchive(t.Context(), e.caller, req)
 	if !errors.Is(err, registry.ErrNotFound) {
 		t.Fatalf("resolve = %v, want ErrNotFound", err)
 	}
@@ -491,7 +491,7 @@ func testPluginDeniedStoredName(t *testing.T) {
 		store := badNameNamespaces{name: namespace.Name(row.name)}
 		e := dlNewNamespaces(t, nil, testAuthz{deny: map[string]bool{subject: true}}, store)
 
-		_, err := e.svc.ResolvePluginArchive(context.Background(), e.caller, dlRequest(acme))
+		_, err := e.svc.ResolvePluginArchive(t.Context(), e.caller, dlRequest(acme))
 		if !errors.Is(err, registry.ErrNotFound) {
 			t.Fatalf("resolve with the stored name %q = %v, want ErrNotFound", row.name, err)
 		}

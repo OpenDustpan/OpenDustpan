@@ -1,7 +1,6 @@
 package service_test
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -95,7 +94,7 @@ func repeatPublish(t *testing.T, svc *service.Service, tc *limitedPublish, n int
 	req := service.PluginPublishRequest{Namespace: tc.ns, Name: "aws-extra", Version: "1.0.0", Files: nil}
 
 	for range n {
-		if _, err := svc.PublishPlugin(context.Background(), callerOf(subject), req); !errors.Is(err, tc.wantErr) {
+		if _, err := svc.PublishPlugin(t.Context(), callerOf(subject), req); !errors.Is(err, tc.wantErr) {
 			t.Fatalf("PublishPlugin = %v, want %v", err, tc.wantErr)
 		}
 	}

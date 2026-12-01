@@ -4,7 +4,6 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
-	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -185,7 +184,7 @@ func pubStage(t *testing.T, e *env, s *pubSet) service.PluginPublishRequest {
 	put := func(data []byte) string {
 		t.Helper()
 
-		st, err := e.svc.Stage(context.Background(), e.caller, acme, bytes.NewReader(data))
+		st, err := e.svc.Stage(t.Context(), e.caller, acme, bytes.NewReader(data))
 		if err != nil {
 			t.Fatalf("Stage: %v", err)
 		}
@@ -210,7 +209,7 @@ func pubStage(t *testing.T, e *env, s *pubSet) service.PluginPublishRequest {
 func pubPublish(t *testing.T, e *env, s *pubSet) (registry.Release, error) {
 	t.Helper()
 
-	return e.svc.PublishPlugin(context.Background(), e.caller, pubStage(t, e, s))
+	return e.svc.PublishPlugin(t.Context(), e.caller, pubStage(t, e, s))
 }
 
 func pubAddress(name string) registry.Address {
@@ -239,7 +238,7 @@ func pubPublishEntries(e *env) []audit.Entry {
 func pubAssertNothingStored(t *testing.T, e *env, name string) {
 	t.Helper()
 
-	_, err := e.store.Get(context.Background(), pubAddress(name), pubVersion)
+	_, err := e.store.Get(t.Context(), pubAddress(name), pubVersion)
 	if !errors.Is(err, registry.ErrNotFound) {
 		t.Errorf("Get after a refused publish = %v, want ErrNotFound", err)
 	}
@@ -801,7 +800,7 @@ func testPluginPublishNoNamespace(t *testing.T) {
 
 			before := len(auditEntries(e))
 
-			_, err := e.svc.PublishPlugin(context.Background(), e.caller, req)
+			_, err := e.svc.PublishPlugin(t.Context(), e.caller, req)
 			if !errors.Is(err, rf.want) {
 				t.Fatalf("PublishPlugin = %v, want %v", err, rf.want)
 			}
@@ -966,7 +965,7 @@ func pubAssertArchives(t *testing.T, s *pubSet, rel registry.Release) {
 func pubAssertStored(t *testing.T, e *env, rel registry.Release) {
 	t.Helper()
 
-	got, err := e.store.Get(context.Background(), pubAddress(pubName), pubVersion)
+	got, err := e.store.Get(t.Context(), pubAddress(pubName), pubVersion)
 	if err != nil || got.Address.Kind != registry.KindPlugin {
 		t.Fatalf("stored release = %+v, %v", got, err)
 	}
@@ -1080,13 +1079,13 @@ func testPluginPublishNotAProvider(t *testing.T) {
 		t.Fatalf("plugin publish: %v", err)
 	}
 
-	plug, err := e.store.Get(context.Background(), pubAddress(pubName), pubVersion)
+	plug, err := e.store.Get(t.Context(), pubAddress(pubName), pubVersion)
 	if err != nil || plug.Address.Kind != registry.KindPlugin ||
 		plug.SumsFile != registry.PluginSumsName(pubName, pubVersion) {
 		t.Fatalf("plugin = %+v, %v", plug, err)
 	}
 
-	prov, err := e.svc.Release(context.Background(), acme, pubName, pubVersion)
+	prov, err := e.svc.Release(t.Context(), acme, pubName, pubVersion)
 	if err != nil || prov.Address.Kind != registry.KindProvider ||
 		prov.SumsFile != releasecheck.SumsName(pubName, pubVersion) {
 		t.Fatalf("provider = %+v, %v", prov, err)
@@ -1097,7 +1096,7 @@ func testPluginPublishNotAProvider(t *testing.T) {
 	e2 := newEnv(t, false)
 	e2.trust(t, acme, sg)
 
-	_, err = e2.svc.Publish(context.Background(), e2.caller, service.PublishRequest{
+	_, err = e2.svc.Publish(t.Context(), e2.caller, service.PublishRequest{
 		Namespace: acme, Name: pubName, Version: pubVersion, Protocols: []string{"5.0"},
 		Files: pubStage(t, e2, pubBuildSet(t, sg, pubLinux)).Files,
 	})
@@ -1116,7 +1115,7 @@ func testPluginPublishRoles(t *testing.T) {
 	s := pubBuildSet(t, sg, pubLinux)
 	req := pubStage(t, e, s)
 
-	st, err := e.svc.Stage(context.Background(), e.caller, acme, strings.NewReader(`{"supported_protocols":["5.0"]}`))
+	st, err := e.svc.Stage(t.Context(), e.caller, acme, strings.NewReader(`{"supported_protocols":["5.0"]}`))
 	if err != nil {
 		t.Fatalf("Stage: %v", err)
 	}
@@ -1126,7 +1125,7 @@ func testPluginPublishRoles(t *testing.T) {
 		service.StagedFile{Role: service.RoleManifest, Name: "manifest.json", Token: st.Token},
 	)
 
-	if _, err = e.svc.PublishPlugin(context.Background(), e.caller, req); !errors.Is(err, service.ErrBadRequest) {
+	if _, err = e.svc.PublishPlugin(t.Context(), e.caller, req); !errors.Is(err, service.ErrBadRequest) {
 		t.Fatalf("PublishPlugin with a manifest = %v, want ErrBadRequest", err)
 	}
 
@@ -1140,7 +1139,7 @@ func testPluginPublishRoles(t *testing.T) {
 	req.Files = req.Files[:len(req.Files)-1]
 	req.Files[2].Role = "binary"
 
-	if _, err = e.svc.PublishPlugin(context.Background(), e.caller, req); !errors.Is(err, service.ErrBadRequest) {
+	if _, err = e.svc.PublishPlugin(t.Context(), e.caller, req); !errors.Is(err, service.ErrBadRequest) {
 		t.Fatalf("PublishPlugin with an unknown role = %v, want ErrBadRequest", err)
 	}
 }
@@ -1181,7 +1180,7 @@ func testPluginPublishHostile(t *testing.T) {
 			req := pubStage(t, e, pubBuildSet(t, sg, pubLinux))
 			req.Name, req.Version = tc.plugin, tc.version
 
-			_, err := e.svc.PublishPlugin(context.Background(), e.caller, req)
+			_, err := e.svc.PublishPlugin(t.Context(), e.caller, req)
 			if !errors.Is(err, registry.ErrInvalid) {
 				t.Fatalf("PublishPlugin = %v, want ErrInvalid", err)
 			}

@@ -45,8 +45,8 @@ func limiterEnv(t *testing.T, clock *time.Time, maxKeys int) (*service.Service, 
 func refuseRequest(t *testing.T, svc *service.Service) {
 	t.Helper()
 
-	repeatRefusal(t, svc, func(svc *service.Service) error {
-		_, err := svc.ResolvePluginArchive(context.Background(), callerOf(subject), dlRequest("../Be ta"))
+	repeatRefusal(t, svc, func(ctx context.Context, svc *service.Service) error {
+		_, err := svc.ResolvePluginArchive(ctx, callerOf(subject), dlRequest("../Be ta"))
 
 		return err
 	}, 1)
@@ -57,8 +57,8 @@ func refuseRequest(t *testing.T, svc *service.Service) {
 func refuseUnknownNamespace(t *testing.T, svc *service.Service) {
 	t.Helper()
 
-	repeatRefusal(t, svc, func(svc *service.Service) error {
-		_, err := svc.ResolvePluginArchive(context.Background(), callerOf(subject), dlRequest("nowhere"))
+	repeatRefusal(t, svc, func(ctx context.Context, svc *service.Service) error {
+		_, err := svc.ResolvePluginArchive(ctx, callerOf(subject), dlRequest("nowhere"))
 
 		return err
 	}, 1)

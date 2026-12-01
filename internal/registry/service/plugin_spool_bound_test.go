@@ -257,12 +257,12 @@ func testSpoolCancelFrees(t *testing.T) {
 	clock := fixtureNow()
 	e, _ := spoolEnv(t, 1, &clock)
 
-	ref, err := e.svc.ResolvePluginArchive(context.Background(), e.caller, dlRequest(acme))
+	ref, err := e.svc.ResolvePluginArchive(t.Context(), e.caller, dlRequest(acme))
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
 	got, err := e.svc.StreamPluginArchive(ctx, e.caller, ref)

@@ -1,7 +1,6 @@
 package service_test
 
 import (
-	"context"
 	"errors"
 	"testing"
 
@@ -29,7 +28,7 @@ func TestPluginPublish_RefusesAnonymousCaller(t *testing.T) {
 			req := pubStage(t, e, pubBuildSet(t, sg, pubLinux))
 			staged := len(e.listing(t, e.ids[acme], "staging"))
 
-			rel, err := e.svc.PublishPlugin(context.Background(), c, req)
+			rel, err := e.svc.PublishPlugin(t.Context(), c, req)
 			if !errors.Is(err, identity.ErrUnauthenticated) {
 				t.Fatalf("PublishPlugin = %v, want ErrUnauthenticated", err)
 			}

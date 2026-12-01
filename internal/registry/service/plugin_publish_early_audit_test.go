@@ -1,7 +1,6 @@
 package service_test
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -80,7 +79,7 @@ func TestPluginPublish_EarlyRefusalsWriteAuditEntry(t *testing.T) {
 				dlRebuild(t, e, func(cfg *service.Config) { cfg.Namespaces = failingNamespaces{err: tc.nsErr} })
 			}
 
-			_, err := e.svc.PublishPlugin(context.Background(), tc.caller, req)
+			_, err := e.svc.PublishPlugin(t.Context(), tc.caller, req)
 			if !errors.Is(err, tc.wantErr) || strings.Contains(fmt.Sprint(err), "pg-7") {
 				t.Fatalf("PublishPlugin = %v, want %v with no text of the cause", err, tc.wantErr)
 			}
@@ -146,11 +145,11 @@ func TestPluginPublish_SameRefusalForUnknownAndDeniedNamespace(t *testing.T) {
 
 	e, req, _ := pubAuthSetup(t, testAuthz{deny: map[string]bool{intruder: true}})
 
-	_, denied := e.svc.PublishPlugin(context.Background(), callerOf(intruder), req)
+	_, denied := e.svc.PublishPlugin(t.Context(), callerOf(intruder), req)
 
 	req.Namespace = "nowhere"
 
-	_, unknown := e.svc.PublishPlugin(context.Background(), callerOf(intruder), req)
+	_, unknown := e.svc.PublishPlugin(t.Context(), callerOf(intruder), req)
 
 	if denied == nil || unknown == nil || denied.Error() != unknown.Error() ||
 		!errors.Is(denied, identity.ErrDenied) || !errors.Is(unknown, identity.ErrDenied) {

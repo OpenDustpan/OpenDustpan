@@ -93,18 +93,18 @@ func checkAuthorizerError(t *testing.T, cause error, text, stage string) {
 func refusedRead(t *testing.T, e *dlEnv, stage string) error {
 	t.Helper()
 
-	ref, err := e.svc.ResolvePluginArchive(context.Background(), e.caller, dlRequest(acme))
+	ref, err := e.svc.ResolvePluginArchive(t.Context(), e.caller, dlRequest(acme))
 	if err != nil {
 		t.Fatalf("resolve by the allowed caller: %v", err)
 	}
 
 	if stage == "resolve" {
-		_, err = e.svc.ResolvePluginArchive(context.Background(), callerOf(intruder), dlRequest(acme))
+		_, err = e.svc.ResolvePluginArchive(t.Context(), callerOf(intruder), dlRequest(acme))
 
 		return err
 	}
 
-	arch, err := e.svc.StreamPluginArchive(context.Background(), callerOf(intruder), ref)
+	arch, err := e.svc.StreamPluginArchive(t.Context(), callerOf(intruder), ref)
 	dlNoBytes(t, arch)
 
 	return err

@@ -199,7 +199,7 @@ func dlPutBlob(t *testing.T, e *dlEnv, ns namespace.Name, sum string, data []byt
 
 	view, key := dlView(t, e, ns, sum)
 
-	if err := view.Put(context.Background(), key, bytes.NewReader(data)); err != nil {
+	if err := view.Put(t.Context(), key, bytes.NewReader(data)); err != nil {
 		t.Fatalf("put the blob: %v", err)
 	}
 }
@@ -210,7 +210,7 @@ func dlDropBlob(t *testing.T, e *dlEnv, ns namespace.Name, sum string) {
 
 	view, key := dlView(t, e, ns, sum)
 
-	if err := view.Delete(context.Background(), key); err != nil {
+	if err := view.Delete(t.Context(), key); err != nil {
 		t.Fatalf("delete the blob: %v", err)
 	}
 }
@@ -300,12 +300,12 @@ func dlNoBytes(t *testing.T, got *service.PluginArchive) {
 func dlOpen(t *testing.T, e *dlEnv, req service.PluginRequest) (*service.PluginArchive, error) {
 	t.Helper()
 
-	ref, err := e.svc.ResolvePluginArchive(context.Background(), e.caller, req)
+	ref, err := e.svc.ResolvePluginArchive(t.Context(), e.caller, req)
 	if err != nil {
 		return nil, fmt.Errorf("resolve: %w", err)
 	}
 
-	got, err := e.svc.StreamPluginArchive(context.Background(), e.caller, ref)
+	got, err := e.svc.StreamPluginArchive(t.Context(), e.caller, ref)
 	if err != nil {
 		return nil, fmt.Errorf("stream: %w", err)
 	}

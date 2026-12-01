@@ -1,7 +1,6 @@
 package service_test
 
 import (
-	"context"
 	"errors"
 	"testing"
 
@@ -97,7 +96,7 @@ func TestPluginPublish_DeniedCallerWritesNoNamespaceEntry(t *testing.T) {
 				c = callerOf(intruder)
 			}
 
-			_, err := e.svc.PublishPlugin(context.Background(), c, req)
+			_, err := e.svc.PublishPlugin(t.Context(), c, req)
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("PublishPlugin = %v, want %v", err, tc.want)
 			}

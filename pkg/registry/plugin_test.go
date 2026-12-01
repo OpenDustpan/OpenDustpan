@@ -372,3 +372,29 @@ func TestRelease_UnknownKindRefused(t *testing.T) {
 		}
 	}
 }
+
+// TestPluginRelease_ClaimSeedRefusesReservedNames proves the seed of the claim
+// alone: with the seed that validatePlugin builds, an archive that has the name
+// of the checksums file or of the signature file is refused by claimArchive, and
+// an archive with another name is accepted. It fails when the seed does not hold
+// those two names.
+func TestPluginRelease_ClaimSeedRefusesReservedNames(t *testing.T) {
+	t.Parallel()
+
+	rel := pluginRelease()
+
+	for _, name := range []string{rel.SumsFile, rel.SignatureFile} {
+		second := rel.Archives[1]
+		second.FileName = name
+
+		seed := registry.PluginClaimSeedForTest(rel)
+		if err := registry.ClaimArchiveForTest(seed, map[string]bool{}, second); !errors.Is(err, registry.ErrInvalid) {
+			t.Fatalf("claim of the name %q = %v, want ErrInvalid", name, err)
+		}
+	}
+
+	seed := registry.PluginClaimSeedForTest(rel)
+	if err := registry.ClaimArchiveForTest(seed, map[string]bool{}, rel.Archives[1]); err != nil {
+		t.Fatalf("claim of an archive name = %v, want nil", err)
+	}
+}

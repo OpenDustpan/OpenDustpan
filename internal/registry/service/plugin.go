@@ -41,7 +41,9 @@ const spoolChunkBytes = 32 << 10
 var (
 	// ErrArchiveMissing reports a published plugin archive whose blob does not
 	// exist. The download sends no byte.
-	ErrArchiveMissing = errors.New("the stored archive is missing: publish the release again")
+	ErrArchiveMissing = errors.New(
+		"the stored archive is missing: publish a new version of the plugin with PUT /registry/plugins/{name}/versions/{version}",
+	)
 	// errArchiveRead reports a blob read that failed. The text is fixed, so the
 	// text of the blob store never reaches the caller.
 	errArchiveRead = errors.New("the stored archive cannot be read")

@@ -1,7 +1,6 @@
 package service_test
 
 import (
-	"context"
 	"errors"
 	"log/slog"
 	"sync/atomic"
@@ -47,7 +46,7 @@ func TestPluginResolve_InvalidRecordNameRefused(t *testing.T) {
 		t.Fatalf("new service: %v", err)
 	}
 
-	ref, err := svc.ResolvePluginArchive(context.Background(), e.caller, dlRequest(acme))
+	ref, err := svc.ResolvePluginArchive(t.Context(), e.caller, dlRequest(acme))
 	if !errors.Is(err, registry.ErrNotFound) {
 		t.Fatalf("resolve = %v, want ErrNotFound", err)
 	}

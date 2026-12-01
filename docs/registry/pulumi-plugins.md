@@ -151,6 +151,12 @@ with the command of step 3.
   place of `{name}`, `{version}`, `{os}` and `{arch}`. Publish the new version
   as in step 2. A repeat publish of the same version does not replace the
   stored archive.
+- A stored archive whose file is missing: 500 with the code `server.internal`.
+  The server sends no archive byte and writes an audit entry. The log of the
+  server holds the text "the stored archive is missing: publish a new version
+  of the plugin with PUT `/registry/plugins/{name}/versions/{version}`". Publish
+  the new version as in step 2. A repeat publish of the same version does not
+  restore the file.
 - An unknown plugin, version, OS or architecture: 404 that names them.
 - A download when the server already sends the largest number of plugin
   downloads at the same time: 503 with the code `registry.spools-busy` and a

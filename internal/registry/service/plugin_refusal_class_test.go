@@ -180,7 +180,7 @@ func TestPluginPublish_EveryRefusalWritesAnEntry(t *testing.T) {
 			req := pubStage(t, e, pubBuildSet(t, sg, pubLinux))
 
 			if tt.repeat {
-				if _, err := e.svc.PublishPlugin(context.Background(), e.caller, req); err != nil {
+				if _, err := e.svc.PublishPlugin(t.Context(), e.caller, req); err != nil {
 					t.Fatalf("first PublishPlugin = %v, want nil", err)
 				}
 
@@ -189,7 +189,7 @@ func TestPluginPublish_EveryRefusalWritesAnEntry(t *testing.T) {
 				e.aud.mu.Unlock()
 			}
 
-			_, err := e.svc.PublishPlugin(context.Background(), e.caller, req)
+			_, err := e.svc.PublishPlugin(t.Context(), e.caller, req)
 			if !errors.Is(err, tt.want) || strings.Contains(fmt.Sprint(err), "pg-7") {
 				t.Fatalf("PublishPlugin = %v, want %v with no text of the cause", err, tt.want)
 			}

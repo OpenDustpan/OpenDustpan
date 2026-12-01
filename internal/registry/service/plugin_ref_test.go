@@ -107,7 +107,7 @@ func TestStreamPluginArchive_ForeignNamespaceRef(t *testing.T) {
 		t.Fatalf("new reference: %v", err)
 	}
 
-	got, err := e.svc.StreamPluginArchive(context.Background(), callerOf(subject), ref)
+	got, err := e.svc.StreamPluginArchive(t.Context(), callerOf(subject), ref)
 	if got != nil {
 		t.Fatalf("a foreign reference returned an archive: %+v", got)
 	}
@@ -136,7 +136,7 @@ func TestStreamPluginArchive_SuccessAuditFails(t *testing.T) {
 		t.Fatalf("new reference: %v", err)
 	}
 
-	got, err := e.svc.StreamPluginArchive(context.Background(), callerOf(subject), ref)
+	got, err := e.svc.StreamPluginArchive(t.Context(), callerOf(subject), ref)
 	if got != nil {
 		t.Fatalf("a download with no success entry returned an archive: %+v", got)
 	}
