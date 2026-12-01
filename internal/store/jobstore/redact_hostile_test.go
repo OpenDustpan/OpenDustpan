@@ -480,6 +480,10 @@ func TestHostileRedactItemInvalidAuditEntry(t *testing.T) {
 	e.Action = ""
 
 	_, err := h.s.RedactItem(t.Context(), h.record(t, hostileOld), nil, e, h.fence())
+	if err == nil {
+		t.Fatal("RedactItem with an invalid audit entry = nil, want audit.ErrInvalidEntry")
+	}
+
 	if !errors.Is(err, audit.ErrInvalidEntry) {
 		t.Fatalf("RedactItem with an invalid audit entry = %v, want audit.ErrInvalidEntry", err)
 	}
