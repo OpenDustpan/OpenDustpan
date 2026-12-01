@@ -143,7 +143,7 @@ func TestPluginRoutes_MalformedPublishBodyWritesEntry(t *testing.T) {
 				t.Errorf("the release store got %d publish calls, want 0", n)
 			}
 
-			matched := unauthenticatedEntriesFor(t, f, malformedPublishReason)
+			matched := deniedEntriesIn(t, f, "acme", malformedPublishReason)
 			if len(matched) != 1 {
 				t.Fatalf("got %d denied entries with the reason %q, want 1: %+v",
 					len(matched), malformedPublishReason, matched)
@@ -256,20 +256,29 @@ func wantNoArchiveBody(t *testing.T, got response, archive []byte) {
 	}
 }
 
-// unauthenticatedEntries returns the denied audit entries of the namespace
-// acme for a download with no valid access token.
+// unauthenticatedEntries returns the denied audit entries of the installation
+// scope for a download with no valid access token.
 func unauthenticatedEntries(t *testing.T, f fixture) []audit.Entry {
 	t.Helper()
 
 	return unauthenticatedEntriesFor(t, f, unauthenticatedReason)
 }
 
-// unauthenticatedEntriesFor returns the denied audit entries of the namespace
-// acme whose reason starts with reason.
+// unauthenticatedEntriesFor returns the denied audit entries of the
+// installation scope whose reason starts with reason. An anonymous caller lacks
+// every action, so its entry never goes to the audit log of a namespace.
 func unauthenticatedEntriesFor(t *testing.T, f fixture, reason string) []audit.Entry {
 	t.Helper()
 
-	page, err := f.store.List(t.Context(), "acme", audit.Page{Size: 100, Before: 0})
+	return deniedEntriesIn(t, f, audit.ServerScope, reason)
+}
+
+// deniedEntriesIn returns the denied audit entries of scope whose reason
+// starts with reason.
+func deniedEntriesIn(t *testing.T, f fixture, scope namespace.Name, reason string) []audit.Entry {
+	t.Helper()
+
+	page, err := f.store.List(t.Context(), scope, audit.Page{Size: 100, Before: 0})
 	if err != nil {
 		t.Fatalf("list audit: %v", err)
 	}

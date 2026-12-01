@@ -212,6 +212,15 @@ func pluginReleaseCases() []pluginReleaseCase {
 			func(r *registry.Release) { r.Archives[0].Platform = "linux" },
 		},
 		{
+			// The file name matches the platform, so only the platform allowlist
+			// refuses this archive.
+			"uppercase platform with a matching name", "platform allowlist",
+			func(r *registry.Release) {
+				r.Archives[0].Platform = "Linux_amd64"
+				r.Archives[0].FileName = registry.PluginArchiveName(r.Address.Name, r.Version, "Linux_amd64")
+			},
+		},
+		{
 			"repeated archive", "archive name and platform unique",
 			func(r *registry.Release) { r.Archives[1] = r.Archives[0] },
 		},

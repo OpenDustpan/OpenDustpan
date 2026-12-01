@@ -8,6 +8,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 // unauthCase is one plugin handler that a principal with no subject reaches.
@@ -99,13 +100,13 @@ func TestPluginRoutes_RejectUnauthenticatedBeforeService(t *testing.T) {
 				t.Errorf("the release store got %d calls, want 0: the handler called the service", n)
 			}
 
-			page, err := f.store.List(t.Context(), "acme", audit.Page{Size: 100, Before: 0})
+			page, err := f.store.List(t.Context(), audit.ServerScope, audit.Page{Size: 100, Before: 0})
 			if err != nil {
 				t.Fatalf("list audit: %v", err)
 			}
 
-			// The only entry is the refusal of the handler. The registry service
-			// writes none: the handler did not call it.
+			// The only entry is the refusal of the handler, in the installation
+			// scope. The registry service writes none: the handler did not call it.
 			if len(page.Entries) != 1 || len(unauthenticatedEntriesFor(t, f, tt.wantReason)) != 1 ||
 				page.Entries[0].Subject != "anonymous" {
 				t.Errorf("audit entries = %+v, want one denied entry of anonymous with the reason %q",
@@ -118,7 +119,8 @@ func TestPluginRoutes_RejectUnauthenticatedBeforeService(t *testing.T) {
 // TestPluginRoutes_UnauthenticatedRefusalAlwaysRecorded sends a plugin publish
 // and a plugin download with no Authorization header through the routes. Each
 // answers 401 and writes one denied entry of anonymous with its fixed reason,
-// in the namespace of the request. The entry of the publish route is written by
+// in the installation scope, and no entry in the audit log of the namespace
+// acme, which exists. The entry of the publish route is written by
 // the error writer of the route, which takes the request as an argument; it
 // fails when the route writes the 401 without the entry.
 func TestPluginRoutes_UnauthenticatedRefusalAlwaysRecorded(t *testing.T) {
@@ -155,6 +157,27 @@ func TestPluginRoutes_UnauthenticatedRefusalAlwaysRecorded(t *testing.T) {
 				t.Fatalf("got %d denied entries with the reason %q, want 1 of anonymous: %+v",
 					len(matched), tt.reason, matched)
 			}
+
+			// The namespace acme exists: the publish of the fixture wrote into it.
+			wantNoAnonymousEntryIn(t, p.f, "acme", tt.reason)
 		})
+	}
+}
+
+// wantNoAnonymousEntryIn fails the test when the audit log of ns holds an entry
+// of anonymous or an entry with reason. An anonymous caller lacks every action,
+// so it never writes into the audit log of a namespace.
+func wantNoAnonymousEntryIn(t *testing.T, f fixture, ns namespace.Name, reason string) {
+	t.Helper()
+
+	page, err := f.store.List(t.Context(), ns, audit.Page{Size: 100, Before: 0})
+	if err != nil {
+		t.Fatalf("list audit: %v", err)
+	}
+
+	for i := range page.Entries {
+		if e := page.Entries[i]; e.Subject == "anonymous" || strings.HasPrefix(e.Reason, reason) {
+			t.Errorf("the audit log of %s holds the entry of an anonymous caller: %+v", ns, e)
+		}
 	}
 }

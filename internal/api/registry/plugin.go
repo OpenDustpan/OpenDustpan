@@ -432,15 +432,12 @@ func (h *Handler) writePluginError(
 
 // recordUnauthenticatedPlugin writes the audit entry of a plugin request for
 // action that has no valid token. The recorder cleans and cuts the text of the
-// request, applies its limiter, and writes in the namespace of the request, or
-// in the installation scope for a namespace that does not exist. The entry
-// holds the reason and the route, never the credential.
+// request, applies its limiter, and writes in the installation scope. An
+// anonymous caller lacks every action, so it never writes into the audit log
+// of a namespace, and the entry is the same for an existing and a missing
+// namespace. The entry holds the reason and the route, never the credential.
 func (h *Handler) recordUnauthenticatedPlugin(ctx context.Context, r *http.Request, action identity.Action) {
 	obj := identity.ServerObject()
-
-	if ns, err := namespace.ParseName(r.PathValue("namespace")); err == nil {
-		obj = identity.NamespaceObject(ns)
-	}
 
 	reason := unauthenticatedDownloadReason
 	if action != identity.ActionRegistryRead {

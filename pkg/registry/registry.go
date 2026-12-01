@@ -404,6 +404,7 @@ func (r Release) Validate() error {
 		return fmt.Errorf("%w: archive count", ErrInvalid)
 	}
 
+	// Defense in depth: the release check of a publish checks the kind too; this check does not rely on it.
 	if err := r.validateKind(); err != nil {
 		return err
 	}
@@ -626,6 +627,7 @@ func validatePluginArchive(name, version string, a Archive) error {
 		return err
 	}
 
+	// Defense in depth: the file name check below refuses some of these platforms too; this check does not rely on it.
 	if !platformRE.MatchString(a.Platform) {
 		return fmt.Errorf("%w: archive %q: platform", ErrInvalid, a.FileName)
 	}

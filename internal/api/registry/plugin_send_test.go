@@ -96,22 +96,52 @@ func sendWith(
 func sendFailedEntries(t *testing.T, p publishedPlugin) int {
 	t.Helper()
 
+	return len(sendFailedEntryList(t, p))
+}
+
+// sendFailedEntryList returns the failure entries of a plugin download of
+// reader with the reason send-failed in the namespace acme.
+func sendFailedEntryList(t *testing.T, p publishedPlugin) []audit.Entry {
+	t.Helper()
+
 	page, err := p.f.store.List(t.Context(), "acme", audit.Page{Size: 100, Before: 0})
 	if err != nil {
 		t.Fatalf("list audit: %v", err)
 	}
 
-	n := 0
+	var matched []audit.Entry
 
 	for i := range page.Entries {
-		e := &page.Entries[i]
+		e := page.Entries[i]
 		if e.Outcome == audit.OutcomeFailure && e.Reason == "send-failed" && e.Subject == "reader" &&
 			e.Action == string(identity.ActionRegistryRead) {
-			n++
+			matched = append(matched, e)
 		}
 	}
 
-	return n
+	return matched
+}
+
+// wantPluginNamed fails the test when e does not name the plugin, the version,
+// the OS and the arch of the published archive (linux_amd64).
+func wantPluginNamed(t *testing.T, e audit.Entry) {
+	t.Helper()
+
+	if e.Version != providerVersion {
+		t.Errorf("entry version = %q, want %q", e.Version, providerVersion)
+	}
+
+	want := map[string]string{"registry.plugin": pluginName, "registry.platform": "linux_amd64"}
+
+	for _, c := range e.Changes {
+		if v, ok := want[c.Key]; ok && c.New == v {
+			delete(want, c.Key)
+		}
+	}
+
+	if len(want) != 0 {
+		t.Errorf("entry changes = %+v, missing %v", e.Changes, want)
+	}
 }
 
 // TestPluginRoutes_ShortSendAborts sends an archive whose reader returns fewer
@@ -133,9 +163,14 @@ func TestPluginRoutes_ShortSendAborts(t *testing.T) {
 		t.Fatalf("the short send ended as a whole answer (%d, %d bytes), want an abort", w.Code, w.Body.Len())
 	}
 
-	if n := sendFailedEntries(t, p); n != 1 {
-		t.Fatalf("send-failed entries = %d, want 1", n)
+	matched := sendFailedEntryList(t, p)
+	if len(matched) != 1 {
+		t.Fatalf("send-failed entries = %d, want 1", len(matched))
 	}
+
+	// The scenario "Blob read failure stopped": the entry names the plugin, the
+	// version, the OS and the arch.
+	wantPluginNamed(t, matched[0])
 }
 
 // TestPluginRoutes_WriteDeadlineErrorRefused sends an archive through a writer
