@@ -603,6 +603,13 @@ func (r Release) validatePlugin() error {
 		return fmt.Errorf("%w: a plugin has no protocol versions", ErrInvalid)
 	}
 
+	// Defense in depth: validatePluginArchive refuses an archive that has the name
+	// of the checksums file or of the signature file, because its exact-name rule
+	// accepts no other name. This seed stays so that claimArchive alone refuses a
+	// repeat of those names if that rule changes. It does not rely on the
+	// exact-name rule. No test through Release.Validate can fail on the removal of
+	// the seed alone, because the exact-name rule refuses first; the claim tests
+	// of claimArchive build their own seeded map.
 	seenName := map[string]bool{r.SumsFile: true, r.SignatureFile: true}
 
 	seenPlatform := map[string]bool{}

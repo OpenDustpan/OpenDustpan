@@ -170,6 +170,14 @@ func pluginReleaseCases() []pluginReleaseCase {
 			func(r *registry.Release) { r.SumsFile = "pulumi-resource-aws-extra-v9.9.9_SHA256SUMS" },
 		},
 		{
+			"archive named as the checksums file", "archive file name",
+			func(r *registry.Release) { r.Archives[1].FileName = r.SumsFile },
+		},
+		{
+			"archive named as the signature file", "archive file name",
+			func(r *registry.Release) { r.Archives[1].FileName = r.SignatureFile },
+		},
+		{
 			"zip archive", "archive file name",
 			func(r *registry.Release) {
 				r.Archives[0].FileName = "pulumi-resource-aws-extra-v1.2.3-linux-amd64.zip"

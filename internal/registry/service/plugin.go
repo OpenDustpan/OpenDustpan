@@ -50,7 +50,7 @@ var (
 	errDownloadAudit = errors.New("the download cannot be recorded in the audit log")
 	// errReleaseRead reports a release read that failed. The text is fixed, so the
 	// text of the release store never reaches the caller.
-	errReleaseRead = errors.New("the release cannot be read: see the server log")
+	errReleaseRead = errors.New("the release cannot be read: read the server log and run opendustpan doctor --server")
 	// errPluginRequest is the text of a refused plugin request. It never holds
 	// a field of the request.
 	errPluginRequest = errors.New("the plugin request is not valid")
@@ -360,10 +360,12 @@ func (s *Service) StreamPluginArchive(ctx context.Context, c *Caller, ref Plugin
 	// Defense in depth: ResolvePluginArchive reads the release in the namespace
 	// of the request only. This check stays so that a reference that names
 	// another namespace opens no blob. It does not rely on Resolve or on the
-	// route. The entry is in the namespace of the download, the one whose blob
-	// the reference would open.
+	// route. The refusal comes before the read check, so it writes no entry in the
+	// namespace of the download, whose log a caller without the read action must
+	// not reach: the entry is in the installation scope, through the denial
+	// limiter, with no text of the reference.
 	if dl.rec.Name != ref.req.Namespace {
-		s.recordPlugin(ctx, c, dl.event(&ref.req), audit.OutcomeDenied, reasonNotFound)
+		s.denyServerLimited(ctx, c, identity.ActionRegistryRead, reasonNotFound)
 
 		return nil, registry.ErrNotFound
 	}

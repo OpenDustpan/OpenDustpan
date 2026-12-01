@@ -26,7 +26,7 @@ var (
 	// ErrPublishFailed is the error that a plugin publish returns for a refusal of
 	// the class "store-error" or "internal". The text is fixed: the cause goes to
 	// the log only, because it can hold a host, a user or a statement.
-	ErrPublishFailed = errors.New("the publish failed: see the server log")
+	ErrPublishFailed = errors.New("the publish failed: read the server log and run opendustpan doctor --server")
 )
 
 // refusalReason returns the reason class of a refused publish, and reports

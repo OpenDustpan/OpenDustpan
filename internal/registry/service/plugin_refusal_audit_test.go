@@ -89,7 +89,8 @@ func refusalCases() []refusalCase {
 		},
 		{
 			name: "stream: a download record of another namespace", run: streamMisroutedRef,
-			wantErr: registry.ErrNotFound, scope: acme, reason: "not-found", subject: subject, hostile: "",
+			wantErr: registry.ErrNotFound, scope: audit.ServerScope, reason: "not-found", subject: subject,
+			hostile: beta.String(),
 		},
 	}
 }
