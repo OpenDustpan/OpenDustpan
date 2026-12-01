@@ -256,8 +256,13 @@ type pubRefusalCase struct {
 	guard  string
 	err    error
 	reason string
+	text   string
 	build  func(t *testing.T, sg pgpfixture.Signer) *pubSet
 }
+
+// pubArchiveForm is the form of an archive name that the refusal names, with
+// the literal <os>-<arch> placeholders.
+const pubArchiveForm = "pulumi-resource-" + pubName + "-v" + pubVersion + "-<os>-<arch>.tar.gz"
 
 // pubRefusalCases returns the table of the refused publishes. A row stays
 // valid in every point but the one that its guard checks.
@@ -329,7 +334,7 @@ func pubSetRefusalCases() []pubRefusalCase {
 		},
 		{
 			name: "archive with the name of another platform form", guard: "archive name check",
-			err: releasecheck.ErrRefused, reason: "archive-set",
+			err: releasecheck.ErrRefused, reason: "archive-set", text: pubArchiveForm,
 			build: func(t *testing.T, sg pgpfixture.Signer) *pubSet {
 				t.Helper()
 
@@ -346,7 +351,7 @@ func pubSetRefusalCases() []pubRefusalCase {
 		},
 		{
 			name: "archive of another plugin", guard: "archive name check",
-			err: releasecheck.ErrRefused, reason: "archive-set",
+			err: releasecheck.ErrRefused, reason: "archive-set", text: pubArchiveForm,
 			build: func(t *testing.T, sg pgpfixture.Signer) *pubSet {
 				t.Helper()
 
@@ -645,7 +650,7 @@ func TestPluginPublish_ChecksSignatureAndName(t *testing.T) {
 			s := tc.build(t, sg)
 			_, err := pubPublish(t, e, s)
 
-			pubAssertDenied(t, e, err, pubDenial{want: tc.err, reason: tc.reason, set: s, signer: sg})
+			pubAssertDenied(t, e, err, pubDenial{want: tc.err, reason: tc.reason, text: tc.text, set: s, signer: sg})
 
 			if keys := e.listing(t, e.ids[acme], "staging"); len(keys) != 0 {
 				t.Errorf("staged files after a refused publish: %v", keys)
@@ -826,6 +831,7 @@ func checkNoNamespaceEntry(t *testing.T, e *env, ns namespace.Name, reason strin
 type pubDenial struct {
 	want   error
 	reason string
+	text   string
 	set    *pubSet
 	signer pgpfixture.Signer
 }
@@ -837,6 +843,10 @@ func pubAssertDenied(t *testing.T, e *env, err error, d pubDenial) {
 
 	if !errors.Is(err, d.want) {
 		t.Fatalf("PublishPlugin = %v, want %v", err, d.want)
+	}
+
+	if d.text != "" && !strings.Contains(err.Error(), d.text) {
+		t.Fatalf("PublishPlugin = %q, want text %q", err.Error(), d.text)
 	}
 
 	entries := auditEntries(e)
