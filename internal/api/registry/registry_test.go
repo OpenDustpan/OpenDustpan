@@ -352,7 +352,7 @@ func (f fixture) do(t *testing.T, r request) response {
 		req.Header.Set(k, v)
 	}
 
-	rec := httptest.NewRecorder()
+	rec := newDeadlineWriter()
 	f.served.ServeHTTP(rec, req)
 
 	return response{code: rec.Code, body: rec.Body.String(), header: rec.Header()}

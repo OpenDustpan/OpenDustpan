@@ -552,9 +552,13 @@ func (h *Handler) sendAndClosePluginArchive(ctx context.Context, w http.Response
 // whole. A failure after the status line aborts the connection.
 func (h *Handler) sendPluginArchive(ctx context.Context, w http.ResponseWriter, archive pluginArchive) {
 	// A client that reads no byte holds the connection for at most this long.
-	// A writer that cannot set a deadline, as a test recorder, sends without one.
-	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(pluginSendLimit)); err != nil &&
-		!errors.Is(err, http.ErrNotSupported) {
+	// Fail closed: a writer that cannot set the deadline gets no byte, because a
+	// send with no deadline lets a slow client hold the spool and the connection
+	// with no time limit. The failed send is recorded through Finish.
+	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(pluginSendLimit)); err != nil {
+		// The cause is a fixed text: the error of the connection can hold an address.
+		h.logger.WarnContext(ctx, "plugin send refused: the write deadline cannot be set",
+			slog.String("cause", "set write deadline failed"))
 		archive.Finish(ctx, err)
 		h.writeError(ctx, w, fmt.Errorf("set the write deadline: %w", err))
 

@@ -81,7 +81,7 @@ func TestPluginRoutes_DownloadClosesArchive(t *testing.T) {
 		t.Parallel()
 
 		p := newPublishedPlugin(t)
-		w := httptest.NewRecorder()
+		w := newDeadlineWriter()
 
 		closes, aborted := sendClosed(t, p, w, func(a *service.PluginArchive) apiregistry.PluginSendable { return a })
 
@@ -89,16 +89,14 @@ func TestPluginRoutes_DownloadClosesArchive(t *testing.T) {
 			t.Fatalf("answer = %d (aborted %t, %d bytes), want 200 and the archive", w.Code, aborted, w.Body.Len())
 		}
 
-		if closes != 1 {
-			t.Fatalf("close calls = %d, want 1", closes)
-		}
+		wantOneClose(t, closes)
 	})
 
 	t.Run("a refused send", func(t *testing.T) {
 		t.Parallel()
 
 		p := newPublishedPlugin(t)
-		w := httptest.NewRecorder()
+		w := newDeadlineWriter()
 
 		closes, aborted := sendClosed(t, p, w, func(a *service.PluginArchive) apiregistry.PluginSendable {
 			return badDigestArchive{PluginArchive: a}
@@ -108,16 +106,20 @@ func TestPluginRoutes_DownloadClosesArchive(t *testing.T) {
 			t.Fatalf("answer = %d (aborted %t), want 500", w.Code, aborted)
 		}
 
-		if closes != 1 {
-			t.Fatalf("close calls = %d, want 1", closes)
+		wantOneClose(t, closes)
+
+		if bytes.Contains(w.Body.Bytes(), p.archive) {
+			t.Fatal("the refusal holds archive bytes")
 		}
+
+		wantOneFailedSend(t, p)
 	})
 
 	t.Run("a short send", func(t *testing.T) {
 		t.Parallel()
 
 		p := newPublishedPlugin(t)
-		w := httptest.NewRecorder()
+		w := newDeadlineWriter()
 
 		closes, aborted := sendClosed(t, p, w, func(a *service.PluginArchive) apiregistry.PluginSendable {
 			return shortArchive{Reader: bytes.NewReader(p.archive[:len(p.archive)/2]), a: a}
@@ -127,8 +129,31 @@ func TestPluginRoutes_DownloadClosesArchive(t *testing.T) {
 			t.Fatalf("the short send ended as a whole answer (%d), want an abort", w.Code)
 		}
 
-		if closes != 1 {
-			t.Fatalf("close calls = %d, want 1", closes)
-		}
+		wantOneClose(t, closes)
+
+		wantOneFailedSend(t, p)
 	})
+}
+
+// wantOneFailedSend fails the test unless the audit log of the namespace holds
+// exactly one failed-download entry for the plugin, the version, the OS and the
+// arch of p.
+func wantOneFailedSend(t *testing.T, p publishedPlugin) {
+	t.Helper()
+
+	matched := sendFailedEntryList(t, p)
+	if len(matched) != 1 {
+		t.Fatalf("send-failed entries = %d, want 1", len(matched))
+	}
+
+	wantPluginNamed(t, matched[0])
+}
+
+// wantOneClose fails the test unless the archive was closed exactly once.
+func wantOneClose(t *testing.T, closes int32) {
+	t.Helper()
+
+	if closes != 1 {
+		t.Fatalf("close calls = %d, want 1", closes)
+	}
 }

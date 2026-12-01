@@ -45,6 +45,18 @@ type deadlineFailWriter struct{ *httptest.ResponseRecorder }
 
 func (deadlineFailWriter) SetWriteDeadline(time.Time) error { return errDeadlineRefused }
 
+// deadlineWriter is a response recorder that accepts a write deadline, as the
+// writer of the production server does. A plain httptest.ResponseRecorder
+// returns http.ErrNotSupported, and the send step refuses such a writer.
+type deadlineWriter struct{ *httptest.ResponseRecorder }
+
+func (deadlineWriter) SetWriteDeadline(time.Time) error { return nil }
+
+// newDeadlineWriter returns a response recorder that accepts a write deadline.
+func newDeadlineWriter() deadlineWriter {
+	return deadlineWriter{ResponseRecorder: httptest.NewRecorder()}
+}
+
 // readerPrincipal returns the principal of the subject reader, which holds the
 // registry read action in the fixture.
 func readerPrincipal() identity.Principal {
@@ -153,7 +165,7 @@ func TestPluginRoutes_ShortSendAborts(t *testing.T) {
 	t.Parallel()
 
 	p := newPublishedPlugin(t)
-	w := httptest.NewRecorder()
+	w := newDeadlineWriter()
 
 	aborted := sendWith(t, p, w, func(a *service.PluginArchive) apiregistry.PluginSendable {
 		return shortArchive{Reader: bytes.NewReader(p.archive[:len(p.archive)/2]), a: a}
@@ -204,6 +216,35 @@ func TestPluginRoutes_WriteDeadlineErrorRefused(t *testing.T) {
 	}
 }
 
+// TestPluginRoutes_WriteDeadlineNotSupportedRefused sends an archive through a
+// writer that returns http.ErrNotSupported for the write deadline. The send step
+// fails closed: it answers 500, sends no archive byte and writes the failure
+// entry of the send, so a slow client never holds a send with no time limit. It
+// fails when the send continues after http.ErrNotSupported.
+func TestPluginRoutes_WriteDeadlineNotSupportedRefused(t *testing.T) {
+	t.Parallel()
+
+	p := newPublishedPlugin(t)
+	rec := httptest.NewRecorder()
+
+	aborted := sendWith(t, p, rec, func(a *service.PluginArchive) apiregistry.PluginSendable { return a })
+
+	if aborted || rec.Code != http.StatusInternalServerError {
+		t.Fatalf("answer = %d (aborted %t), want 500", rec.Code, aborted)
+	}
+
+	if bytes.Contains(rec.Body.Bytes(), p.archive) || rec.Header().Get("Digest") != "" {
+		t.Fatal("the refusal holds archive bytes or a digest header")
+	}
+
+	matched := sendFailedEntryList(t, p)
+	if len(matched) != 1 {
+		t.Fatalf("send-failed entries = %d, want 1", len(matched))
+	}
+
+	wantPluginNamed(t, matched[0])
+}
+
 // TestPluginRoutes_UndecodableDigestRefused sends an archive whose SHA-256 does
 // not decode as hex, as hostile input at the send step. The step answers 500,
 // sends no archive byte and writes the failure entry of the send. It fails when
@@ -212,7 +253,7 @@ func TestPluginRoutes_UndecodableDigestRefused(t *testing.T) {
 	t.Parallel()
 
 	p := newPublishedPlugin(t)
-	w := httptest.NewRecorder()
+	w := newDeadlineWriter()
 
 	aborted := sendWith(t, p, w, func(a *service.PluginArchive) apiregistry.PluginSendable {
 		return badDigestArchive{PluginArchive: a}

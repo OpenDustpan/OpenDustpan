@@ -3,6 +3,7 @@ package service_test
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"sync/atomic"
 	"testing"
 
@@ -33,7 +34,9 @@ func TestPluginResolve_InvalidRecordNameRefused(t *testing.T) {
 	reads := new(atomic.Int32)
 	ns := nsStub{acme: namespaceOf(badName, namespace.NewID(), e.now)}
 
-	cfg := config(e.store.memStore, e.blobs, ns, e.now)
+	cfg := configAudit(e.store.memStore, e.blobs, ns, e.now, auditSinks{
+		aud: e.aud, logger: slog.New(slog.DiscardHandler), onFail: func() {},
+	})
 	cfg.Namespaces = dlNamespaces{nsStub: ns, reads: reads}
 	cfg.Store = e.store
 
@@ -58,4 +61,14 @@ func TestPluginResolve_InvalidRecordNameRefused(t *testing.T) {
 	if n := e.store.gets.Load(); n != 0 {
 		t.Fatalf("release store reads = %d, want 0", n)
 	}
+
+	// The refusal writes one denied read entry with the fixed reason. The entry
+	// is in the audit log of the record, so its namespace field is the name of
+	// the record (see the notes: the text of that name is not kept out).
+	entries := dlEntries(e)
+	if len(entries) != 1 {
+		t.Fatalf("entries = %d (%+v), want 1", len(entries), entries)
+	}
+
+	dlCheckDenied(t, entries[0], "invalid-request")
 }

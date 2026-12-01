@@ -117,7 +117,7 @@ func (f guardFixture) stage(
 		req.ContentLength = -1
 	}
 
-	rec := httptest.NewRecorder()
+	rec := newDeadlineWriter()
 	f.served.ServeHTTP(rec, req)
 
 	answer, err := io.ReadAll(rec.Result().Body)

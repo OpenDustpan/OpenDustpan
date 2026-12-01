@@ -52,6 +52,8 @@ func TestPluginRequestOf_Allowlists(t *testing.T) {
 		{"guard: platform allowlist, empty OS", pluginFile("aws-extra", "1.2.3", "", "amd64")},
 		{"guard: file shape, no prefix", "aws-extra-v1.2.3-linux-amd64.tar.gz"},
 		{"guard: file shape, no suffix", "pulumi-resource-aws-extra-v1.2.3-linux-amd64.zip"},
+		{"guard: dash parts, one part only", "pulumi-resource-x.tar.gz"},
+		{"guard: dash parts, empty body", "pulumi-resource-.tar.gz"},
 	}
 
 	for _, tt := range tests {
