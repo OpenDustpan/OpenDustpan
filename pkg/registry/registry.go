@@ -546,12 +546,10 @@ func (r Release) validateProvider() error {
 // two checks are separate, so a repeat of a name with a new platform and a
 // repeat of a platform with a new name are each refused.
 func claimArchive(seenName, seenPlatform map[string]bool, a Archive) error {
-	if seenName[a.FileName] {
+	// Both refusals keep the one text of a provider release, so that a provider
+	// publish gives the same error text as before.
+	if seenName[a.FileName] || seenPlatform[a.Platform] {
 		return fmt.Errorf("%w: duplicate or reserved archive name %q", ErrInvalid, a.FileName)
-	}
-
-	if seenPlatform[a.Platform] {
-		return fmt.Errorf("%w: duplicate archive platform %q", ErrInvalid, a.Platform)
 	}
 
 	seenName[a.FileName] = true

@@ -42,6 +42,7 @@ func TestPluginDownload_AuthAndIsolation(t *testing.T) {
 	t.Run("guard: every read is scoped to the namespace of the request", testPluginNamespaceScope)
 	t.Run("a namespace that does not exist is not found", testPluginUnknownNamespace)
 	t.Run("guard: the stored namespace name check refuses an invalid name", testPluginStoredNameInvalid)
+	t.Run("guard: a denied read writes no text of the stored namespace name", testPluginDeniedStoredName)
 }
 
 // badNameNamespaces is a namespace store that returns a record whose name is
@@ -466,5 +467,51 @@ func testPluginUnknownNamespace(t *testing.T) {
 
 	if n := e.store.gets.Load(); n != 0 {
 		t.Fatalf("store reads = %d, want 0", n)
+	}
+}
+
+// testPluginDeniedStoredName sends a valid request from a caller without the
+// read action to a store that answers with another name. The refusal of an
+// invalid stored name comes before the authorizer. A valid name of another
+// namespace reaches the authorizer, and the entry of the denied read names the
+// namespace of the request. No entry holds the stored name.
+func testPluginDeniedStoredName(t *testing.T) {
+	t.Parallel()
+
+	// The stored names that a namespace store returns for the request namespace
+	// acme: two names that are not valid, and a valid name that is not the name
+	// of the request. The reason is the reason of the entry that each row writes.
+	rows := []struct{ name, reason string }{
+		{"ACME", "invalid-request"},
+		{"Not A Namespace", "invalid-request"},
+		{"beta", "read-denied"},
+	}
+
+	for _, row := range rows {
+		store := badNameNamespaces{name: namespace.Name(row.name)}
+		e := dlNewNamespaces(t, nil, testAuthz{deny: map[string]bool{subject: true}}, store)
+
+		_, err := e.svc.ResolvePluginArchive(context.Background(), e.caller, dlRequest(acme))
+		if !errors.Is(err, registry.ErrNotFound) {
+			t.Fatalf("resolve with the stored name %q = %v, want ErrNotFound", row.name, err)
+		}
+
+		if n := len(dlEntries(e)); n != 0 {
+			t.Fatalf("stored name %q: entries in a namespace = %d, want 0", row.name, n)
+		}
+
+		entries := e.aud.serverEntries()
+		if len(entries) != 1 {
+			t.Fatalf("stored name %q: installation-scope entries = %d (%+v), want 1", row.name, len(entries), entries)
+		}
+
+		en := entries[0]
+		if en.Outcome != audit.OutcomeDenied || en.Reason != row.reason {
+			t.Fatalf("stored name %q: entry = %q %q, want denied %q", row.name, en.Outcome, en.Reason, row.reason)
+		}
+
+		if strings.Contains(fmt.Sprintf("%+v", en), row.name) {
+			t.Fatalf("stored name %q: the entry holds the stored name: %+v", row.name, en)
+		}
 	}
 }

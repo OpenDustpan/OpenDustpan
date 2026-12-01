@@ -73,7 +73,11 @@ func CheckPlugin(addr registry.Address, version string, set Set, sums map[string
 // returns its platform. The expected prefix comes from the address and the
 // version, and the rest of the name must be "<os>-<arch>.tar.gz".
 func checkPluginArchive(addr registry.Address, version string, a File, sums map[string]string) (string, error) {
-	if a.SHA256 != sums[a.Name] {
+	// Defense in depth: checkLines refuses an archive with no line in the
+	// checksums file. This check stays so that an archive with an empty SHA-256
+	// and no line cannot pass if checkLines changes. It does not rely on
+	// checkLines.
+	if want, ok := sums[a.Name]; !ok || want != a.SHA256 {
 		return "", refuse(a.Name, "the SHA-256 of the file is not the SHA-256 in the checksums file")
 	}
 

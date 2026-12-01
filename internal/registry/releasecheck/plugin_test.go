@@ -259,3 +259,27 @@ func TestCheckPluginRefusesOtherKinds(t *testing.T) {
 		}
 	}
 }
+
+// TestCheckPluginArchive_RefusesEmptyHashWithNoLine proves the hash check of one
+// archive alone: an archive with an empty SHA-256 and no line in the checksums
+// file is refused, and the same archive with its line and its hash is accepted.
+// It fails when the check treats a missing line as the empty hash.
+func TestCheckPluginArchive_RefusesEmptyHashWithNoLine(t *testing.T) {
+	t.Parallel()
+
+	noHash := releasecheck.File{Name: pluginLinux, SHA256: "", Size: 5}
+
+	_, err := releasecheck.CheckPluginArchiveForTest(pluginAddr(), pluginVersion, noHash, map[string]string{})
+	const hashText = "is not the SHA-256 in the checksums file"
+
+	if !errors.Is(err, releasecheck.ErrRefused) || !strings.Contains(err.Error(), hashText) {
+		t.Fatalf("archive with an empty hash and no line = %v, want a refusal of the hash", err)
+	}
+
+	good := releasecheck.File{Name: pluginLinux, SHA256: hashA, Size: 5}
+
+	platform, err := releasecheck.CheckPluginArchiveForTest(pluginAddr(), pluginVersion, good, pluginSumsMap())
+	if err != nil || platform != "linux_amd64" {
+		t.Fatalf("archive with its line = %q, %v, want linux_amd64 and no error", platform, err)
+	}
+}

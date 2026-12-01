@@ -94,10 +94,15 @@ func TestMaxPluginSpools_InSettingsAPI(t *testing.T) {
 			p := newPorts(t)
 			opts := append(fullServerOptions(t, p.st, p.blobs, p.authn),
 				dustpan.WithRegistry(p.st.Registry(), p.st.RegistryKeys()),
-				dustpan.WithMaxPluginSpools(int(tc.value)),
 				dustpan.WithSettings(p.st.SettingStore(), cli.SettingDeclarations(), tc.static),
 				dustpan.WithIdempotencyStore(p.st.Idempotency(testWrapper(t))),
 			)
+
+			// The default row sets no option, so the value comes from the
+			// declaration. The other row sets the option as the binary does.
+			if tc.static != nil {
+				opts = append(opts, dustpan.WithMaxPluginSpools(int(tc.value)))
+			}
 
 			srv, err := dustpan.NewServer(opts...)
 			if err != nil {

@@ -183,18 +183,16 @@ func (s *Service) ResolvePluginArchive(ctx context.Context, c *Caller, req Plugi
 		return none, errReleaseRead
 	}
 
-	if authErr := s.authorizePluginRead(ctx, c, rec, &req); authErr != nil {
-		return none, authErr
-	}
-
 	addr := registry.Address{Namespace: rec.Name, Kind: registry.KindPlugin, Name: req.Name, System: ""}
 
 	// Defense in depth: the allowlist check above refuses the same request before
 	// any store read, and the route applies the allowlist to the file name too.
 	// This check stays, on the address with the name of the namespace record, so
 	// that a change of the earlier check or a new caller cannot reach the release
-	// store with a request that is not valid. It does not rely on the route or on
-	// the earlier check.
+	// store with a request that is not valid. It runs before the authorizer, so a
+	// stored name that is not valid never reaches the authorizer or an entry of a
+	// denied read. It does not rely on the route, on the earlier check or on
+	// readDenialChanges.
 	if !validPluginRequest(addr, req) {
 		// The name of the record comes from the namespace store. A damaged row or a
 		// row of another version is untrusted input, so the entry goes to the
@@ -202,6 +200,10 @@ func (s *Service) ResolvePluginArchive(ctx context.Context, c *Caller, req Plugi
 		s.denyServerLimited(ctx, c, identity.ActionRegistryRead, reasonInvalidRequest)
 
 		return none, fmt.Errorf("%w: %w", registry.ErrNotFound, errPluginRequest)
+	}
+
+	if authErr := s.authorizePluginRead(ctx, c, rec, &req); authErr != nil {
+		return none, authErr
 	}
 
 	rel, err := s.store.Get(ctx, addr, req.Version)
@@ -273,14 +275,24 @@ func (s *Service) authorizePluginRead(
 }
 
 // readDenialChanges returns the changes of the installation-scope entry of a
-// denied read: the namespace name as text, and the plugin and the platform of
-// req when they are in their allowlists (see recordable).
+// denied read: the namespace name of the request as text, and the plugin and the
+// platform of req when they are in their allowlists (see recordable). The
+// namespace text is the validated name of the request and never the name of the
+// stored record. Defense in depth: ResolvePluginArchive refuses a record with an
+// invalid name before the authorizer, and this function keeps that name out of
+// the entry too. It does not rely on that check.
 func readDenialChanges(rec namespace.Namespace, req *PluginRequest) []audit.Change {
 	if req == nil {
-		return []audit.Change{namespaceChange(rec.Name)}
+		return nil
 	}
 
-	return append([]audit.Change{namespaceChange(rec.Name)}, requestChanges(recordable(rec, *req))...)
+	changes := requestChanges(recordable(rec, *req))
+
+	if _, err := namespace.ParseName(req.Namespace.String()); err != nil {
+		return changes
+	}
+
+	return append([]audit.Change{namespaceChange(req.Namespace)}, changes...)
 }
 
 // namespaceChange returns the change that names the namespace name as text.

@@ -381,8 +381,9 @@ func runPluginDocs(t *testing.T, env *e2e.Env, blocks []string) {
 	ran := map[string]int{}
 
 	for _, block := range blocks {
-		for _, words := range shellCommands(t, block, docsVars{token: env.TokenA(), dir: run.dir}) {
+		for _, words := range shellCommands(t, block, docsVars{token: docsTokenPlaceholder, dir: run.dir}) {
 			req := parseCurl(t, words)
+			req.withToken(env.TokenA())
 			path := strings.TrimPrefix(req.url, base)
 
 			switch path {
@@ -593,8 +594,14 @@ func (r *docsRun) send(t *testing.T, req curlRequest, out string) (int, []byte) 
 	return resp.StatusCode, answer
 }
 
-// docsVars are the values of the variables of the docs page: the token for
-// the token variable, and the directory of the files that a command reads.
+// docsTokenPlaceholder stands for the access token in the words of a docs
+// command. The failure messages print the words, so the words never hold the
+// token: withToken puts the token into the request when the test sends it.
+const docsTokenPlaceholder = "<access-token>"
+
+// docsVars are the values of the variables of the docs page: the text for the
+// token variable (the placeholder), and the directory of the files that a
+// command reads.
 type docsVars struct {
 	token string
 	dir   string
@@ -616,6 +623,16 @@ type curlRequest struct {
 	upload bool
 	// output is the file that the command writes the answer to, or "".
 	output string
+}
+
+// withToken replaces the token placeholder of the header values with token, at
+// send time. A failure message never prints the result.
+func (req *curlRequest) withToken(token string) {
+	for _, values := range req.header {
+		for i, v := range values {
+			values[i] = strings.ReplaceAll(v, docsTokenPlaceholder, token)
+		}
+	}
 }
 
 // parseCurl parses the words of one curl command. An option that the parser
