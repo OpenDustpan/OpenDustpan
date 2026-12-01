@@ -111,6 +111,8 @@ func TestHostileRedactVersionThatIsNotAnIDIsRefused(t *testing.T) {
 	const bad = http.StatusBadRequest
 
 	versions := []string{
+		"",             // no ID at all
+		"abc123",       // an ID without the prefix of a log version
 		"../jlv-1",     // a path part that leaves the key of the job
 		"jlv-1/2",      // a separator in the ID
 		"pln-1",        // the prefix of another kind of ID

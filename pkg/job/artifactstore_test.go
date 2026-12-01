@@ -50,6 +50,9 @@ type artStore struct {
 	foreign bool
 	// jobID is the job ID that a read of a log version answers.
 	jobID job.ID
+	// planAnswer, when set, is the plan that a read answers whatever the ID of
+	// the read. It proves that the adapter checks the ID of the answer itself.
+	planAnswer *job.PlanRef
 	// failRedact is the number of calls of RedactItem that fail.
 	failRedact int
 	calls      []string
@@ -99,6 +102,14 @@ func (r artRecords) Log(_ context.Context, _ namespace.Name, version string) (jo
 // Plan implements job.RecordStore.
 func (r artRecords) Plan(_ context.Context, _ namespace.Name, id string) (job.ArtifactRecord, error) {
 	r.s.reads++
+
+	if r.s.planAnswer != nil {
+		plan := *r.s.planAnswer
+
+		return job.ArtifactRecord{
+			Job: r.s.jobID, Unit: r.s.unitOf(), Step: "", Plan: &plan, Log: nil, ChunkKeys: nil,
+		}, nil
+	}
 
 	if r.s.plan == nil || r.s.plan.ID != id {
 		return job.ArtifactRecord{}, job.ErrNotFound
@@ -898,6 +909,25 @@ func TestArtifactStoreHostileRedactOfJobOfAnotherUnit(t *testing.T) {
 	err = r.redact(t.Context(), rec, r.fence())
 	if !errors.Is(err, history.ErrItemNotFound) || len(r.store.calls) != 0 {
 		t.Errorf("Redact with the job of another unit = %v with the calls %v, want ErrItemNotFound and no call",
+			err, r.store.calls)
+	}
+}
+
+// TestArtifactStoreHostilePlanRecordOfAnotherID sends a redaction of one plan
+// whose record read answers another plan. The fake of RedactItem accepts any
+// record, so the refusal and the absence of a call come from the plan ID check
+// of the adapter alone.
+func TestArtifactStoreHostilePlanRecordOfAnotherID(t *testing.T) {
+	t.Parallel()
+
+	r := newArtRig(t)
+	r.store.plan = &job.PlanRef{ID: "pln-1"}
+	r.store.planAnswer = &job.PlanRef{ID: "pln-other"}
+	rec := r.redaction(job.PlanItem(r.unit, "pln-1"), history.CauseRequest)
+
+	err := r.redact(t.Context(), rec, r.fence())
+	if !errors.Is(err, history.ErrItemNotFound) || len(r.store.calls) != 0 {
+		t.Errorf("Redact of a plan whose record names another ID = %v with the calls %v, want ErrItemNotFound and no call",
 			err, r.store.calls)
 	}
 }
