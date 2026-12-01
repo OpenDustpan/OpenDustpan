@@ -107,14 +107,21 @@ func (h *Handler) logFailure(ctx context.Context, status int, err error) {
 // switch knows.
 const internalMessage = "internal error"
 
+// protocolMaker returns the function that builds the status and the body of
+// the protocol for err: the message is the sentence of the sentinel that
+// matched.
+func protocolMaker(err error) func(status int, code string, sentinels ...error) (int, protocol.Error) {
+	return func(status int, code string, sentinels ...error) (int, protocol.Error) {
+		return status, protocol.Error{Code: code, Message: sentenceOf(err, sentinels), Supported: ""}
+	}
+}
+
 // classifyProtocol maps an error to the status and the body of the protocol.
 // Each code and status is in protocol.Error. The message is the sentence of
 // the sentinel that matched, never err.Error(): a wrap adds the name of the
 // operation, which the log holds.
 func classifyProtocol(err error) (int, protocol.Error) {
-	mk := func(status int, code string, sentinels ...error) (int, protocol.Error) {
-		return status, protocol.Error{Code: code, Message: sentenceOf(err, sentinels), Supported: ""}
-	}
+	mk := protocolMaker(err)
 
 	// A database that does not answer comes first: the runner tries again
 	// after the Retry-After time, whatever else the error wraps.
@@ -257,17 +264,37 @@ func claimRefused(err error) (int, protocol.Error, bool) {
 // sweepFinishRefused maps the refusal of a finish for a sweep session: 400
 // invalid with the message that a sweep has no finish. It also returns the
 // code of the catalog for the refusal. The wire code stays "invalid", the code
-// that the runner protocol and its clients know.
+// that the runner protocol and its clients know; the audit entry of the
+// refusal names the code of the catalog (see catalogCodeOf).
 func sweepFinishRefused(
 	err error, mk func(status int, code string, sentinels ...error) (int, protocol.Error),
-) (int, protocol.Error, string, bool) {
+) (sweepRefusal, bool) {
 	if errors.Is(err, errSweepNoFinish) {
 		status, body := mk(http.StatusBadRequest, protocol.ErrorInvalid, errSweepNoFinish)
 
-		return status, body, errcode.RunnerSweepNoFinish, true
+		return sweepRefusal{status: status, body: body, code: errcode.RunnerSweepNoFinish}, true
 	}
 
-	return 0, protocol.Error{Code: "", Message: "", Supported: ""}, "", false
+	return sweepRefusal{status: 0, body: protocol.Error{Code: "", Message: "", Supported: ""}, code: ""}, false
+}
+
+// sweepRefusal is the answer to a refused request of a sweep session: the
+// status, the protocol error body and the code of the catalog.
+type sweepRefusal struct {
+	status int
+	body   protocol.Error
+	code   string
+}
+
+// catalogCodeOf returns the code that the audit entry of a refused request
+// names for err: the code of the catalog when the refusal has one, else the
+// wire code of the protocol body.
+func catalogCodeOf(err error, body protocol.Error) string {
+	if refusal, ok := sweepFinishRefused(err, protocolMaker(err)); ok {
+		return refusal.code
+	}
+
+	return body.Code
 }
 
 // classifyProtocolOther maps the errors of claims and requests.
@@ -288,8 +315,8 @@ func classifyProtocolOther(
 		return mk(http.StatusNotFound, protocol.ErrorNotFound, errSweepStoreOff)
 	}
 
-	if status, body, _, ok := sweepFinishRefused(err, mk); ok {
-		return status, body
+	if refusal, ok := sweepFinishRefused(err, mk); ok {
+		return refusal.status, refusal.body
 	}
 
 	if status, body, ok := claimRefused(err); ok {

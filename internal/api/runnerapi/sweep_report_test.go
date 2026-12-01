@@ -688,8 +688,11 @@ func TestSweepReportFinishRefused(t *testing.T) {
 				t.Fatalf("sweep finish refusal entries = %+v, want 1", entries)
 			}
 
-			if !strings.HasPrefix(entries[0].Reason, "sweep finish refused: ") {
-				t.Fatalf("sweep finish refusal reason = %q, want the finish named", entries[0].Reason)
+			// The wire code stays invalid; the entry names the code of the
+			// catalog.
+			if !strings.HasPrefix(entries[0].Reason, "sweep finish refused: code runner.sweep-no-finish; ") {
+				t.Fatalf("sweep finish refusal reason = %q, want the finish and its catalog code named",
+					entries[0].Reason)
 			}
 
 			if reports := log.entriesOf(sweepReportAction); len(reports) != 0 {

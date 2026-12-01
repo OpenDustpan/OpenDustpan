@@ -214,18 +214,20 @@ func (s *sweepReportStore) complete(ctx context.Context, done reportDone) error 
 
 // checkLiveClaim returns durable.ErrClaimLost when c is not the claim that op
 // holds now: a claim that ended, a takeover under another token, or a claim of
-// another owner or operation. It also refuses a claim whose expiry is not after
-// now, and a claim with no expiry. A stale claim then writes no blob.
+// another owner or operation. It also refuses a claim whose stored lease is not
+// after now, and a stored claim with no expiry. A stale claim then writes no
+// blob.
 func checkLiveClaim(op durable.Operation, c durable.Claim, now time.Time) error {
 	held := op.Claim
 	if held.Token == 0 || held.Token != c.Token || held.Owner != c.Owner || held.Operation != c.Operation {
 		return fmt.Errorf("%w: the claim of the report is not the live claim of the sweep", durable.ErrClaimLost)
 	}
 
-	// Fail closed: a claim that expired, or that carries no expiry, is lost.
+	// Fail closed: a lease that expired, or that carries no expiry, is lost. The
+	// check reads the stored lease: the caller's copy of the claim is untrusted.
 	// CompleteScan checks the expiry again on the clock of the store; this check
 	// stays so that no byte of the report is written under an expired claim.
-	if !c.ExpiresAt.After(now) {
+	if !held.ExpiresAt.After(now) {
 		return fmt.Errorf("%w: the claim of the report expired", durable.ErrClaimLost)
 	}
 

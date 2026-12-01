@@ -173,6 +173,32 @@ func runLostClaimOwner(t *testing.T, f sweepFixture) {
 	requireLostClaim(t, f, seed)
 }
 
+// runExpiredClaim proves that a claim with the live token, owner and operation
+// whose stored lease is not after the clock is refused before the store reads
+// the report, and that the refusal writes its denial entry. The caller's copy
+// of the claim keeps its later expiry: the check reads the stored lease, not
+// the copy that the caller sends.
+func runExpiredClaim(t *testing.T, f sweepFixture) {
+	t.Helper()
+
+	for _, expiresAt := range []time.Time{
+		f.clock.Now().Add(-time.Minute), f.clock.Now(), {},
+	} {
+		seed := seedReportSweep(t, f)
+
+		op, err := f.store.DurableOperations().Get(t.Context(), seed.claim.Operation)
+		if err != nil {
+			t.Fatalf("get operation: %v", err)
+		}
+
+		op.Claim.ExpiresAt = expiresAt
+		seed.store.operations = liveClaimOps{op: op}
+		seed.claim.ExpiresAt = f.clock.Now().Add(time.Hour)
+
+		requireLostClaim(t, f, seed)
+	}
+}
+
 // runLostClaimOperation proves that a claim with the live token and owner but
 // another operation is refused before the store reads the report. The
 // operation reader answers the live operation for each ID, so that only the
@@ -1388,6 +1414,7 @@ func TestSweepReport(t *testing.T) {
 		{"an oversized report is refused", runOversizedReport},
 		{"a report of a lost claim is refused and writes no blob", runLostClaim},
 		{"a report of another owner is refused and writes no blob", runLostClaimOwner},
+		{"a report of an expired claim is refused, writes no blob and a denial", runExpiredClaim},
 		{"a report of another operation is refused and writes no blob", runLostClaimOperation},
 		{"a second upload under one claim keeps the first blob", runSecondUpload},
 		{"a report under a stale fence leaves no blob", runStaleFence},

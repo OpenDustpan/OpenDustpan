@@ -153,8 +153,8 @@ func (h *Handler) recordSweepRequestRefusal(
 		Subject: c.session.Runner, DisplayName: "", Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
 		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Kind: "", Credential: "", JobID: "",
 	}
-	reason := fmt.Sprintf("%s refused: code %s; claim %s token %d", req.what, body.Code, c.session.Operation,
-		c.session.Token)
+	reason := fmt.Sprintf("%s refused: code %s; claim %s token %d", req.what, catalogCodeOf(err, body),
+		c.session.Operation, c.session.Token)
 
 	h.refusals.Record(r.Context(), r, p, refusal.Denial{
 		Action: req.action, Object: obj, Reason: reason,

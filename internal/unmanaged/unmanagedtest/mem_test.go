@@ -43,6 +43,10 @@ type mem struct {
 	audited    []audit.Entry
 	next       int
 	mu         sync.Mutex
+	// clock gives the time of a claim check. The suite sets the expiry of a
+	// claim against the clock of the process, so the reference adapter reads
+	// the same clock through this field.
+	clock func() time.Time
 }
 
 func newMem() *mem {
@@ -63,6 +67,7 @@ func newMem() *mem {
 		audited:    nil,
 		next:       0,
 		mu:         sync.Mutex{},
+		clock:      time.Now,
 	}
 }
 
@@ -991,7 +996,7 @@ func (m *mem) CompleteScan(
 	}
 
 	// A claim that expired, or that has no expiry, is lost.
-	if !c.Claim.ExpiresAt.After(time.Now()) {
+	if !c.Claim.ExpiresAt.After(m.clock()) {
 		return unmanaged.Scan{}, durable.ErrClaimLost
 	}
 
@@ -1299,7 +1304,7 @@ func TestMem(t *testing.T) {
 				defer m.mu.Unlock()
 				c := durable.Claim{
 					Operation: durable.ID(id), Owner: "runner-1", Token: int64(m.next + 1),
-					ExpiresAt: time.Now().Add(time.Hour),
+					ExpiresAt: m.clock().Add(time.Hour),
 				}
 				m.next++
 				m.scanClaims[scanClaimKey(ns, id)] = c
