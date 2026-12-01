@@ -59,8 +59,9 @@ type PluginPublishRequest struct {
 // audit log of the namespace, with a reason class of pluginRefusalReason (also
 // "not-staged", "fenced", "store-error" and "internal"). A refusal of the class
 // "store-error" or "internal" returns ErrPublishFailed and logs the cause. The
-// staged files are removed after the caller passes the publish check, whatever
-// the result. A caller that the check refuses leaves the staged files.
+// staged files are removed once prepare succeeds, whatever the result after
+// that. A refusal before that point (the caller check, the publish check, the
+// request check or prepare) leaves the staged files.
 func (s *Service) PublishPlugin(ctx context.Context, c *Caller, req PluginPublishRequest) (registry.Release, error) {
 	// A caller with no subject writes no entry here: the route refuses such a
 	// request with 401 before this call, and the sign-in failure window of the
