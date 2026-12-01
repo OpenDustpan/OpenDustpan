@@ -240,26 +240,29 @@ func TestPluginRoutes_PublishNeedsPublishAction(t *testing.T) {
 	wantCode(t, "publish by a reader", got, http.StatusForbidden)
 
 	// The refusal reaches the server, so it writes one denied entry for the
-	// publish action with the subject reader, in the namespace or in the
-	// installation scope.
-	var matched []audit.Entry
-
-	for _, scope := range []namespace.Name{"acme", audit.ServerScope} {
+	// publish action with the subject reader. The route policy layer writes it
+	// in the namespace of the request, as for every registry route, and none goes
+	// to the installation scope. The service rule for a caller without the
+	// publish action is tested in internal/registry/service
+	// (plugin_publish_scope_test.go), which calls PublishPlugin direct.
+	for scope, want := range map[namespace.Name]int{"acme": 1, audit.ServerScope: 0} {
 		page, err := f.store.List(t.Context(), scope, audit.Page{Size: 100, Before: 0})
 		if err != nil {
 			t.Fatalf("list audit of %s: %v", scope, err)
 		}
 
+		got := 0
+
 		for i := range page.Entries {
 			e := page.Entries[i]
 			if e.Outcome == audit.OutcomeDenied && e.Action == string(pub) && e.Subject == "reader" {
-				matched = append(matched, e)
+				got++
 			}
 		}
-	}
 
-	if len(matched) != 1 {
-		t.Fatalf("got %d denied publish entries of reader, want 1: %+v", len(matched), matched)
+		if got != want {
+			t.Fatalf("denied publish entries of reader in %s = %d, want %d: %+v", scope, got, want, page.Entries)
+		}
 	}
 
 	file := registry.PluginArchiveName(pluginName, providerVersion, "linux_amd64")
