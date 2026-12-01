@@ -165,19 +165,18 @@ func (h *Handler) publishPlugin(w http.ResponseWriter, r *http.Request, p identi
 }
 
 // pluginReleaseRecorded makes the answer of a plugin publish for result. When
-// the answer cannot be made, it records a denied publish entry with the fixed
-// reason failedAnswerReason before the caller answers the error, so the audit
-// log does not show only the success entry of the service for a request that
-// got an error. The entry holds no text of the result.
+// the answer cannot be made, it records a failure entry of the publish with the
+// fixed reason failedAnswerReason before the caller answers the error, so the
+// audit log does not show only the success entry of the service for a request
+// that got an error. The outcome is a failure and not a denial: the service
+// stored the release and wrote its success entry before this step. The entry
+// holds no text of the result.
 func (h *Handler) pluginReleaseRecorded(
 	r *http.Request, p identity.Principal, obj identity.Object, result any,
 ) (idempotency.Answer, error) {
 	a, err := pluginReleaseAnswer(obj)(result)
 	if err != nil {
-		h.guard.Record(r.Context(), r, p, refusal.Denial{
-			Action: identity.ActionRegistryPublish, Object: obj, Reason: failedAnswerReason,
-			ReasonWithin: nil, Window: 0,
-		})
+		h.service.RecordPluginAnswerFailure(r.Context(), callerOf(r, p), obj.Namespace())
 
 		return idempotency.Answer{}, err
 	}
@@ -466,7 +465,7 @@ const (
 	malformedPublishReason = "plugin publish with a body that is not valid"
 	// failedAnswerReason is the fixed reason of a plugin publish whose answer
 	// cannot be made from the result of the service.
-	failedAnswerReason = "plugin publish answer failed"
+	failedAnswerReason = service.ReasonPluginAnswerFailed
 )
 
 // downloadPlugin serves GET .../registry/plugins/{file}: the stored archive of

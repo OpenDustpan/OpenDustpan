@@ -350,6 +350,45 @@ func (s *Service) deny(ctx context.Context, c *Caller, rec namespace.Namespace, 
 	s.denyWith(ctx, c, rec, denial{version: version, reason: reason, changes: nil})
 }
 
+// ReasonPluginAnswerFailed is the fixed reason of the failure entry of a plugin
+// publish whose answer the HTTP adapter cannot make from the stored release.
+const ReasonPluginAnswerFailed = "plugin publish answer failed"
+
+// RecordPluginAnswerFailure writes a failure entry for the registry publish
+// action of c in the namespace ns, with the fixed reason
+// ReasonPluginAnswerFailed. The HTTP adapter calls it when PublishPlugin stored
+// the release and wrote its success entry, but the answer cannot be made, so
+// the audit log shows that the caller got an error. The outcome is a failure
+// and not a denial: the publish was not refused. The entry holds no text of
+// the result. A caller with no subject writes no entry. When the namespace
+// cannot be read, the entry goes to the installation scope. A failed append is
+// logged with a fixed text and counted.
+func (s *Service) RecordPluginAnswerFailure(ctx context.Context, c *Caller, ns namespace.Name) {
+	if c.check() != nil {
+		return
+	}
+
+	rec, err := s.namespaces.GetNamespace(ctx, ns)
+	if err != nil {
+		s.denyServer(ctx, c, identity.ActionRegistryPublish, audit.OutcomeFailure, ReasonPluginAnswerFailed)
+
+		return
+	}
+
+	e := s.entry(c, rec.Name, identity.ActionRegistryPublish, rec.Name.String())
+	e.Outcome = audit.OutcomeFailure
+	e.Reason = ReasonPluginAnswerFailed
+	e.Changes = nil
+
+	if _, appendErr := s.auditor.Append(context.WithoutCancel(ctx), rec.Fence(), e); appendErr != nil {
+		// The cause is a fixed text: the error of the audit store can hold a host,
+		// a user or a statement, and the log must not carry it.
+		s.logger.ErrorContext(ctx, "audit append failed for a failed publish answer",
+			slog.String("namespace", rec.Name.String()), slog.String("cause", "audit store append failed"))
+		s.onAudit()
+	}
+}
+
 // denial is the content of a denied entry: the version, the fixed reason class
 // and the changes. A caller passes only fields that it checked before.
 type denial struct {

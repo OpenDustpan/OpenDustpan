@@ -178,8 +178,10 @@ func (h *Handler) enforce(rt Route) http.HandlerFunc {
 		rt.Serve(w, r, p, obj)
 	}
 
-	// The plugin publish route writes the audit entry of a request with no valid
-	// token, as the plugin download route does.
+	// enforcePluginRoute answers 401 to a publish request with no subject before
+	// the service runs, as it does for the plugin download route, so the registry
+	// service writes no audit entry for that request. The refusal recorder of the
+	// route, with its limiter, records the 401.
 	if rt.Path == pluginVersionPath {
 		return h.enforcePluginRoute(steps, identity.ActionRegistryPublish)
 	}

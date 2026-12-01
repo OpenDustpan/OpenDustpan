@@ -120,9 +120,11 @@ func (r PluginRef) Request() PluginRequest { return r.req }
 // identity.ErrUnauthenticated for a caller with no subject, and
 // registry.ErrNotFound for a caller without the registry read action in the
 // namespace, a request that is not valid, a namespace, a plugin, a version or a
-// platform that does not exist, and a release of another kind. Each refusal
-// writes an audit entry: in the namespace, or in the installation scope when
-// the request names no namespace record.
+// platform that does not exist, and a release of another kind. A refusal of a
+// caller with no subject writes no audit entry: the sign-in failure window of
+// the route records that refusal. Each other refusal writes an audit entry: in
+// the namespace, or in the installation scope when the request names no
+// namespace record.
 func (s *Service) ResolvePluginArchive(ctx context.Context, c *Caller, req PluginRequest) (PluginRef, error) {
 	var none PluginRef
 

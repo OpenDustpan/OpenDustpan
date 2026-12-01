@@ -7,15 +7,16 @@ import (
 	"testing"
 
 	apiregistry "opendustpan.org/opendustpan/internal/api/registry"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 )
 
 // TestPluginReleaseAnswer_FailedAnswerWritesEntry sends a result that is not a
 // registry.Release to the send step of the plugin publish, as if the service
 // returned another type. The answer is 500 with no release document, and the
-// send writes exactly one denied publish entry of the caller with the fixed
-// reason and no text of the result. It fails when the entry of the failed
-// answer is removed.
+// send writes exactly one publish entry of the caller with the outcome failure,
+// the fixed reason and no text of the result. It fails when the entry of the
+// failed answer is removed, and when its outcome is denied.
 func TestPluginReleaseAnswer_FailedAnswerWritesEntry(t *testing.T) {
 	t.Parallel()
 
@@ -43,15 +44,33 @@ func TestPluginReleaseAnswer_FailedAnswerWritesEntry(t *testing.T) {
 		t.Fatalf("the answer holds the result or a release document: %s", body)
 	}
 
-	matched := unauthenticatedEntriesFor(t, f, apiregistry.FailedAnswerReason)
+	page, err := f.store.List(t.Context(), "acme", audit.Page{Size: 100, Before: 0})
+	if err != nil {
+		t.Fatalf("list audit: %v", err)
+	}
+
+	var matched []audit.Entry
+
+	for i := range page.Entries {
+		if page.Entries[i].Reason == apiregistry.FailedAnswerReason {
+			matched = append(matched, page.Entries[i])
+		}
+	}
+
 	if len(matched) != 1 {
-		t.Fatalf("got %d denied entries with the reason %q, want 1: %+v",
+		t.Fatalf("got %d entries with the reason %q, want 1: %+v",
 			len(matched), apiregistry.FailedAnswerReason, matched)
 	}
 
 	e := matched[0]
 	if e.Subject != "admin" || e.Action != string(identity.ActionRegistryPublish) {
 		t.Errorf("subject, action = %q, %q, want admin, %q", e.Subject, e.Action, identity.ActionRegistryPublish)
+	}
+
+	// The service stored the release and wrote its success entry before the
+	// answer failed, so the entry is a failure and not a denial.
+	if e.Outcome != audit.OutcomeFailure {
+		t.Errorf("outcome = %q, want %q", e.Outcome, audit.OutcomeFailure)
 	}
 
 	if text := entryText(e); strings.Contains(text, marker) {

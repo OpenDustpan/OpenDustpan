@@ -313,6 +313,52 @@ func TestPluginRead_NextEntryCarriesCount(t *testing.T) {
 	}
 }
 
+// TestPluginRead_FailedAppendKeepsCount sends each refusal twice in one window.
+// The audit append of the first refusal fails, so the limiter keeps that
+// refusal, and the second refusal of the same key writes the entry with the
+// count of the first. It fails when the limiter does not get back the write of
+// a failed append (no entry in the window).
+func TestPluginRead_FailedAppendKeepsCount(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range limitedRefusals() {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			clock := fixtureNow()
+			svc, aud := limitedEnv(t, &clock)
+
+			setAuditErr(aud, errAuditDown)
+			repeatRefusal(t, svc, tc.run, 1)
+			setAuditErr(aud, nil)
+
+			if got := aud.serverEntries(); len(got) != 0 {
+				t.Fatalf("entries after the failed append = %d, want 0", len(got))
+			}
+
+			repeatRefusal(t, svc, tc.run, 1)
+
+			got := aud.serverEntries()
+			if len(got) != 1 {
+				t.Fatalf("entries after the second refusal in the window = %d, want 1", len(got))
+			}
+
+			want := tc.reason + "; 1 further refusals since the last entry"
+			if got[0].Reason != want || got[0].Outcome != audit.OutcomeDenied || got[0].Subject != subject {
+				t.Fatalf("entry = %+v, want a denied entry of %s with the reason %q", got[0], subject, want)
+			}
+		})
+	}
+}
+
+// setAuditErr makes each later append of aud fail with err; nil ends that.
+func setAuditErr(aud *memAudit, err error) {
+	aud.mu.Lock()
+	defer aud.mu.Unlock()
+
+	aud.err = err
+}
+
 // checkRefusalEntry checks that the refusal wrote exactly one entry, in the
 // scope of tc, and none in the other scope.
 func checkRefusalEntry(t *testing.T, e *dlEnv, tc *refusalCase) {
