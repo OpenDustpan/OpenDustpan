@@ -671,6 +671,7 @@ func pgCopyClaimTables() []pgCopyTable {
 			columns: []string{
 				"id", pgColWorkspaceID, pgColSeq, "base", "addresses", sinkColPrincipal, "job_id", "trigger_name",
 				pgColState, "started_at_ms", pgColEndedAtMs, "lease_ends_at_ms", "renewed_at_ms",
+				"blocker_id", "overlap_address",
 			},
 			orderBy: []string{"id"},
 		},

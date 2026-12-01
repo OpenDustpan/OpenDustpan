@@ -40,6 +40,8 @@ docs/guides/private-registry.md
 docs/guides/publish-a-blueprint.md
 docs/guides/quickstart.md
 docs/guides/reading-state-contents.md
+docs/guides/refused-claims.md
+docs/guides/registry-publish.md
 docs/guides/restore-access-setting.md
 docs/guides/roles-and-grants.md
 docs/guides/runner-pools.md

@@ -2,11 +2,17 @@ package runnerapi_test
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/runnerapi"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/jobtoken"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
@@ -83,6 +89,188 @@ func (w *claimWorld) otherWorkspaceToken(t *testing.T) string {
 	)
 
 	return "Bearer " + secret.Reveal()
+}
+
+// hostileAddresses are addresses that the register route refuses: a long
+// address and addresses with a character that is hidden or that breaks a line.
+func hostileAddresses() map[string]string {
+	return map[string]string{
+		"1024 bytes":         strings.Repeat("a", 1024),
+		"460 characters":     strings.Repeat("é", 460),
+		"257 characters":     strings.Repeat("a", 257),
+		"bidirectional mark": "aws_instance.a" + string(rune(0x202e)) + "b",
+		"NUL":                "aws_instance.a\x00b",
+		"CR and LF":          "aws_instance.a\r\nb",
+		"format character":   "aws_instance.a" + string(rune(0x200b)) + "b",
+	}
+}
+
+// TestRegisterRefusesHostileAddress sends a long address and addresses with a
+// hidden character straight to the HTTP handler: each is refused with 422 and
+// stores no claim, and the job is not blocked.
+func TestRegisterRefusesHostileAddress(t *testing.T) {
+	t.Parallel()
+
+	for name, address := range hostileAddresses() {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			w := newClaimWorld(t, allowAllAuthorizer{})
+
+			status, raw := w.call(t, http.MethodPost, claimPath(w.wsID), w.bearer("job-1"),
+				registerBody(w, "job-1", address))
+			if status != http.StatusUnprocessableEntity {
+				t.Fatalf("register = %d %s, want 422", status, raw)
+			}
+
+			if n := w.claimCount(t); n != 0 {
+				t.Fatalf("the list holds %d claims, want none", n)
+			}
+		})
+	}
+}
+
+// TestDecodeRegisterBodyRefusesHostileAddress sends the hostile addresses to
+// the decode of the register body alone, with no registry behind it: each is
+// refused, and the answer is a client error that holds no address.
+func TestDecodeRegisterBodyRefusesHostileAddress(t *testing.T) {
+	t.Parallel()
+
+	for name, address := range hostileAddresses() {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			raw, err := json.Marshal(map[string]any{"base": "sv-1", "addresses": []string{address}})
+			if err != nil {
+				t.Fatalf("encode: %v", err)
+			}
+
+			got := runnerapi.CheckRegisterBody(raw)
+			if got == nil {
+				t.Fatal("decode of a hostile address = nil, want an error")
+			}
+
+			if strings.Contains(got.Error(), "aws_instance") {
+				t.Fatalf("error %q holds the address", got)
+			}
+		})
+	}
+
+	raw, err := json.Marshal(map[string]any{"base": "sv-1", "addresses": []string{strings.Repeat("a", 256)}})
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+
+	if got := runnerapi.CheckRegisterBody(raw); got != nil {
+		t.Fatalf("decode of an address of 256 characters = %v, want nil", got)
+	}
+}
+
+// registerDirect registers a claim of jobID at address with the registry of the
+// world, as a job token does, and returns the registry error.
+func (w *claimWorld) registerDirect(t *testing.T, jobID, address string) error {
+	t.Helper()
+
+	_, err := w.registry.Register(t.Context(), &workspace.RegisterClaimRequest{
+		WorkspaceID: workspace.ID(w.wsID),
+		Base:        workspace.StateVersionID(w.base),
+		Addresses:   []string{address},
+		Principal:   "ada",
+		JobID:       jobID,
+		ViaJobToken: true,
+		Audit: audit.Entry{
+			At: time.UnixMilli(w.clock.Load()).UTC(), Namespace: w.unit.Namespace(), Subject: "ada", IDPSubject: "",
+			TokenID: "", Action: string(identity.ActionUnitClaimRegister), Object: w.unit.String(), Version: "",
+			ValuePath: "", ValueCount: nil, Changes: nil, SourceIP: "", UserAgent: "", Channel: audit.ChannelAPI,
+			Kind: audit.KindChange, Outcome: audit.OutcomeSuccess, RequestID: "", ObjectID: "", PrevHash: "",
+			Hash: "", Sequence: 0, FenceVersion: 0, PrincipalKind: "", JobID: "", Reason: "", Origin: nil,
+		},
+		Replace: false,
+		Trigger: "",
+	}, w.env.fence)
+
+	return err
+}
+
+// TestRegisterWithoutJobBlockerFailsClosed proves that a handler that keeps
+// claims and has no job blocker answers an error for an overlap, never the
+// 409, and does not block the job.
+func TestRegisterWithoutJobBlockerFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	w := newClaimWorldBlocking(t, allowAllAuthorizer{}, func(runnerapi.JobBlocker) runnerapi.JobBlocker { return nil })
+	w.registerClaim(t, "job-1", "aws_instance.a")
+
+	status, raw := w.call(t, http.MethodPost, claimPath(w.wsID), w.bearer("job-2"),
+		registerBody(w, "job-2", "aws_instance.a"))
+	if status == http.StatusConflict || status < http.StatusInternalServerError {
+		t.Fatalf("overlap with no job blocker = %d %s, want a server error", status, raw)
+	}
+
+	if got := w.jobOf(t, "job-2").State; got == job.StateBlocked {
+		t.Fatalf("job after the refusal = %s, want not blocked", got)
+	}
+}
+
+// otherUnitJobs reads each job as a job of another unit.
+type otherUnitJobs struct {
+	runnerapi.JobReader
+}
+
+// Get implements runnerapi.JobReader.
+func (o otherUnitJobs) Get(ctx context.Context, id job.ID) (job.Job, error) {
+	j, err := o.JobReader.Get(ctx, id)
+	if err != nil {
+		return job.Job{}, err
+	}
+
+	j.Spec.Unit = j.Spec.Unit.WithUnitID("ws-another")
+
+	return j, nil
+}
+
+// TestRefusedClaimOfAnotherUnitDenied proves that the list does not show a
+// refused claim whose job is on another unit than the workspace, also to a
+// caller that holds every action. The registry stores the claim of a job only
+// on the unit of its job token, so the check of the unit is a layer of its own.
+func TestRefusedClaimOfAnotherUnitDenied(t *testing.T) {
+	t.Parallel()
+
+	w := newClaimWorldWith(t, allowAllAuthorizer{}, func(b runnerapi.JobBlocker) runnerapi.JobBlocker { return b },
+		func(cfg *runnerapi.Config) { cfg.Jobs = otherUnitJobs{JobReader: cfg.Jobs} })
+	w.registerClaim(t, "job-1", "aws_instance.a")
+	w.refuseOverlap(t, "aws_instance.a")
+
+	status, raw := w.call(t, http.MethodGet, claimPath(w.wsID), "token "+adminToken, nil)
+	if status != http.StatusNotFound {
+		t.Fatalf("list with a refused claim of another unit = %d %s, want 404", status, raw)
+	}
+}
+
+// TestRefusedClaimReadWithoutJobReaderDenied proves that a handler with no job
+// reader denies the read of a list that holds a refused claim of a job.
+func TestRefusedClaimReadWithoutJobReaderDenied(t *testing.T) {
+	t.Parallel()
+
+	w := newClaimWorldWith(t, allowAllAuthorizer{}, func(b runnerapi.JobBlocker) runnerapi.JobBlocker { return b },
+		func(cfg *runnerapi.Config) {
+			cfg.Jobs = nil
+			cfg.JobTokens = nil
+			cfg.Starters = nil
+		})
+
+	if err := w.registerDirect(t, "job-1", "aws_instance.a"); err != nil {
+		t.Fatalf("register job-1: %v", err)
+	}
+
+	if err := w.registerDirect(t, "job-2", "aws_instance.a"); !errors.Is(err, workspace.ErrClaimOverlap) {
+		t.Fatalf("register job-2 = %v, want an overlap", err)
+	}
+
+	status, raw := w.call(t, http.MethodGet, claimPath(w.wsID), "token "+adminToken, nil)
+	if status != http.StatusNotFound {
+		t.Fatalf("list with no job reader = %d %s, want 404", status, raw)
+	}
 }
 
 // TestClaimHostileTokens sends hostile job tokens straight to the HTTP

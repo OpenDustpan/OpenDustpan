@@ -149,7 +149,7 @@ func newSinkSealer(t *testing.T) notify.SinkSealer {
 	return notify.SinkSealer{Namespaces: newScopeSealer(t), Installation: inst}
 }
 
-func sealSink(id string, scope namespace.Name, refs ...string) notify.Sink {
+func sealSink(id string, scope notify.Scope, refs ...string) notify.Sink {
 	return notify.Sink{
 		ID:         id,
 		Scope:      scope,
@@ -173,7 +173,7 @@ func plain(ref, v string) notify.SinkSecret {
 func TestSinkSealerRoundTrip(t *testing.T) {
 	t.Parallel()
 
-	for _, scope := range []namespace.Name{"shop", "@server"} {
+	for _, scope := range []notify.Scope{notify.NewNamespaceScope("ns-shop", "shop"), notify.ServerScope()} {
 		t.Run(scope.String(), func(t *testing.T) {
 			t.Parallel()
 
@@ -207,9 +207,10 @@ func checkSealed(t *testing.T, s notify.Sink, sealed []notify.SealedSecret) {
 	t.Helper()
 
 	for _, sec := range sealed {
-		if bytes.Contains(sec.Ciphertext(), []byte("plaintext")) || sec.Scope() != s.Scope || sec.Sink() != s.ID {
+		if bytes.Contains(sec.Ciphertext(), []byte("plaintext")) || sec.Scope() != s.Scope.Name() ||
+			sec.Sink() != s.ID {
 			t.Fatalf("sealed %s = %q for %s/%s, want no plaintext, for %s/%s", sec.Ref(), sec.Ciphertext(),
-				sec.Scope(), sec.Sink(), s.Scope, s.ID)
+				sec.Scope(), sec.Sink(), s.Scope.Name(), s.ID)
 		}
 	}
 
@@ -225,7 +226,7 @@ func TestSinkSealerRefuses(t *testing.T) {
 	t.Parallel()
 
 	b := newSinkSealer(t)
-	s := sealSink("snk-1", "shop", "itm-1", "itm-2")
+	s := sealSink("snk-1", notify.NewNamespaceScope("ns-shop", "shop"), "itm-1", "itm-2")
 
 	sealed, err := b.Seal(t.Context(), s, []notify.SinkSecret{plain("itm-1", "one"), plain("itm-2", "two")})
 	if err != nil {
@@ -233,10 +234,10 @@ func TestSinkSealerRefuses(t *testing.T) {
 	}
 
 	one, two := sealed[0].Ciphertext(), sealed[1].Ciphertext()
-	moved := sealSink("snk-2", "shop", "itm-1", "itm-2")
-	elsewhere := sealSink("snk-1", "other", "itm-1", "itm-2")
-	server := sealSink("snk-1", "@server", "itm-1", "itm-2")
-	noPrefix := sealSink("fzs-1", "@server", "itm-1", "itm-2")
+	moved := sealSink("snk-2", notify.NewNamespaceScope("ns-shop", "shop"), "itm-1", "itm-2")
+	elsewhere := sealSink("snk-1", notify.NewNamespaceScope("ns-other", "other"), "itm-1", "itm-2")
+	server := sealSink("snk-1", notify.ServerScope(), "itm-1", "itm-2")
+	noPrefix := sealSink("fzs-1", notify.ServerScope(), "itm-1", "itm-2")
 
 	cases := []struct {
 		name   string
@@ -307,7 +308,7 @@ func TestSinkSealerRefuses(t *testing.T) {
 func TestSinkSealerSeal(t *testing.T) {
 	t.Parallel()
 
-	s := sealSink("snk-1", "shop", "itm-1")
+	s := sealSink("snk-1", notify.NewNamespaceScope("ns-shop", "shop"), "itm-1")
 
 	_, err := newSinkSealer(t).Seal(t.Context(), s, []notify.SinkSecret{plain("itm-2", "v")})
 	if !errors.Is(err, notify.ErrInvalid) {
@@ -316,14 +317,14 @@ func TestSinkSealerSeal(t *testing.T) {
 
 	_, err = newSinkSealer(
 		t,
-	).Seal(t.Context(), sealSink("fzs-1", "@server", "itm-1"), []notify.SinkSecret{plain("itm-1", "v")})
+	).Seal(t.Context(), sealSink("fzs-1", notify.ServerScope(), "itm-1"), []notify.SinkSecret{plain("itm-1", "v")})
 	if !errors.Is(err, notify.ErrInvalid) {
 		t.Fatalf("Seal for a sink ID with no sink prefix: err = %v, want ErrInvalid", err)
 	}
 
 	empty := notify.SinkSealer{Namespaces: nil, Installation: nil}
 
-	for _, scope := range []namespace.Name{"shop", "@server"} {
+	for _, scope := range []notify.Scope{notify.NewNamespaceScope("ns-shop", "shop"), notify.ServerScope()} {
 		secrets := []notify.SinkSecret{plain("itm-1", "v")}
 		if _, err := empty.Seal(t.Context(), sealSink("snk-1", scope, "itm-1"), secrets); err == nil {
 			t.Fatalf("Seal in %s with no sealer: err = nil, want an error", scope)
@@ -334,7 +335,7 @@ func TestSinkSealerSeal(t *testing.T) {
 func TestValidateSealed(t *testing.T) {
 	t.Parallel()
 
-	s := sealSink("snk-1", "shop", "itm-1", "itm-2")
+	s := sealSink("snk-1", notify.NewNamespaceScope("ns-shop", "shop"), "itm-1", "itm-2")
 	stored := func(scope namespace.Name, sink, ref string, n int) notify.SealedSecret {
 		return notify.StoredSecret(scope, sink, ref, []byte(strings.Repeat("c", n)))
 	}
@@ -375,7 +376,7 @@ func TestValidateSealed(t *testing.T) {
 
 // chatSink returns a chat sink with the refs.
 func chatSink(refs ...string) notify.Sink {
-	s := sealSink("snk-1", "shop", refs...)
+	s := sealSink("snk-1", notify.NewNamespaceScope("ns-shop", "shop"), refs...)
 	s.Kind, s.Platform, s.Target = notify.SinkChat, "matrix", "chat.example.com"
 
 	return s

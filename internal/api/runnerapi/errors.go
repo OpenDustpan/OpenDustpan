@@ -201,6 +201,12 @@ func claimRefused(err error) (int, protocol.Error, bool) {
 		}, true
 	}
 
+	if errors.Is(err, workspace.ErrClaimRequired) {
+		return http.StatusConflict, protocol.Error{
+			Code: protocol.ErrorClaimRequired, Message: err.Error(), Supported: "",
+		}, true
+	}
+
 	if touched, _ := errors.AsType[*workspace.TouchedBaseError](err); touched != nil {
 		return http.StatusUnprocessableEntity, protocol.Error{
 			Code: protocol.ErrorClaimStaleBase, Message: touched.Error(), Supported: "",

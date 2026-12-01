@@ -360,8 +360,8 @@ func (s *Service) lockEvents(req *PasswordRequest) *authgate.LockEvents {
 		Locked: locked,
 		Ended:  ended,
 		Alert: notify.Notification{
-			ID: ident.NewID(notify.IDPrefix), Type: notify.SignInLocked, Scope: audit.ServerScope,
-			Object: notify.NotificationsObject(audit.ServerScope), ObjectID: "", Subject: history.ServerSubject,
+			ID: ident.NewID(notify.IDPrefix), Type: notify.SignInLocked, Scope: notify.ServerScope(),
+			Object: notify.NotificationsObject(notify.ServerScope()), ObjectID: "", Subject: history.ServerSubject,
 			Agent: "", Severity: notify.SeverityWarning, Summary: "", Links: nil, Attributes: nil,
 			Recipients: []notify.Recipient{{Principal: "", Group: "", Admins: true}},
 			DedupeKey:  "", At: at, Sequence: 0,

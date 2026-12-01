@@ -217,7 +217,7 @@ func testSinkChangeNotices(t *testing.T, h Harness) {
 		t.Fatalf("PutSink with a new name: %v", err)
 	}
 
-	if got, err := h.Outbox.After(t.Context(), shop, 0, 10); err != nil || len(got) != 0 {
+	if got, err := h.Outbox.After(t.Context(), scopeOfShop(), 0, 10); err != nil || len(got) != 0 {
 		t.Fatalf("notifications after a new name = %d (%v), want none", len(got), err)
 	}
 
@@ -228,7 +228,7 @@ func testSinkChangeNotices(t *testing.T, h Harness) {
 		t.Fatalf("PutSink with a new target: %v", err)
 	}
 
-	got, err := h.Outbox.After(t.Context(), shop, 0, 10)
+	got, err := h.Outbox.After(t.Context(), scopeOfShop(), 0, 10)
 	if err != nil || len(got) != 2 {
 		t.Fatalf("notifications after a new target = %d (%v), want one for sub-1 and one for sub-3", len(got), err)
 	}
@@ -251,12 +251,12 @@ func checkNotice(t *testing.T, n notify.Notification, creators map[string]string
 	t.Helper()
 
 	creator, ok := creators[n.ObjectID]
-	if !ok || n.Type != notify.SubscriptionSuspended || n.Scope != shop || n.Subject != "dave" ||
+	if !ok || n.Type != notify.SubscriptionSuspended || !n.Scope.SameID(scopeOfShop()) || n.Subject != "dave" ||
 		n.Attributes["sink"] != "snk-1" || n.Attributes["subscription"] != n.ObjectID {
 		t.Fatalf("notice = %+v, want subscription.suspended of sub-1 or sub-3 by dave", n)
 	}
 
-	if n.Object != notify.NotificationsObject(shop) || n.DedupeKey != n.ObjectID+"/sink-changed/3" {
+	if n.Object != notify.NotificationsObject(scopeOfShop()) || n.DedupeKey != n.ObjectID+"/sink-changed/3" {
 		t.Fatalf("notice of %s has object %s and dedupe key %s, want the notifications of shop and %s/sink-changed/3",
 			n.ObjectID, n.Object, n.DedupeKey, n.ObjectID)
 	}
@@ -366,8 +366,9 @@ func testSinkSecretRefs(t *testing.T, h Harness) {
 	}
 
 	for _, scope := range []namespace.Name{shop, other} {
-		if _, err := h.Subscriptions.SinkSecrets(t.Context(), scope, "snk-1"); !errors.Is(err, notify.ErrNotFound) {
-			t.Fatalf("SinkSecrets of a deleted sink in %s: err = %v, want ErrNotFound", scope, err)
+		_, secretsErr := h.Subscriptions.SinkSecrets(t.Context(), scopeFor(scope), "snk-1")
+		if !errors.Is(secretsErr, notify.ErrNotFound) {
+			t.Fatalf("SinkSecrets of a deleted sink in %s: err = %v, want ErrNotFound", scope, secretsErr)
 		}
 	}
 }
@@ -385,7 +386,7 @@ func withRefs(s notify.Sink, refs ...string) notify.Sink {
 func checkSecrets(t *testing.T, h Harness, want string) {
 	t.Helper()
 
-	got, err := h.Subscriptions.SinkSecrets(t.Context(), shop, "snk-1")
+	got, err := h.Subscriptions.SinkSecrets(t.Context(), scopeFor(shop), "snk-1")
 	if err != nil {
 		t.Fatalf("SinkSecrets: %v", err)
 	}
@@ -404,7 +405,8 @@ func checkSecrets(t *testing.T, h Harness, want string) {
 		t.Fatalf("SinkSecrets = %s, want %s", values, want)
 	}
 
-	if _, err := h.Subscriptions.SinkSecrets(t.Context(), other, "snk-1"); !errors.Is(err, notify.ErrNotFound) {
-		t.Fatalf("SinkSecrets of another scope: err = %v, want ErrNotFound", err)
+	_, otherErr := h.Subscriptions.SinkSecrets(t.Context(), scopeFor(other), "snk-1")
+	if !errors.Is(otherErr, notify.ErrNotFound) {
+		t.Fatalf("SinkSecrets of another scope: err = %v, want ErrNotFound", otherErr)
 	}
 }

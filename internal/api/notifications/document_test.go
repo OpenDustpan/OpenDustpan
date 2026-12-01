@@ -54,7 +54,8 @@ func checkTargetLog(t *testing.T, what string, logs *bytes.Buffer, s *notify.Sin
 // has the platform mattermost, and only an email sink has no secret item.
 func storedSink(kind notify.SinkKind, target string) notify.Sink {
 	s := notify.Sink{
-		ID: "snk-1", Scope: "acme", Kind: kind, Name: "Ops", Platform: "", Target: target,
+		ID: "snk-1", Scope: notify.NewNamespaceScope("ns-acme", "acme"), Kind: kind, Name: "Ops", Platform: "",
+		Target:     target,
 		SecretRefs: []string{"itm-1", "itm-2"}, CreatedBy: "ana", Version: 1,
 	}
 
@@ -67,6 +68,31 @@ func storedSink(kind notify.SinkKind, target string) notify.Sink {
 	}
 
 	return s
+}
+
+// TestSinkDocumentKeepsTheNamespaceName is the removal test of the display
+// name of the sink answer: the namespace field holds the name, not the stable
+// ID. Change `Namespace: s.Scope.String()` in Handler.toDocument to
+// `s.Scope.ID().String()` and this test fails: "namespace = \"ns-acme\", want
+// \"acme\"".
+func TestSinkDocumentKeepsTheNamespaceName(t *testing.T) {
+	t.Parallel()
+
+	s := storedSink(notify.SinkWebhook, "hooks.example.com")
+	s.Scope = notify.NewNamespaceScope("ns-acme", "acme")
+
+	body, _ := documentWithLog(t, &s)
+
+	var got struct {
+		Namespace string `json:"namespace"`
+	}
+	if err := json.Unmarshal(body, &got); err != nil {
+		t.Fatalf("decode document: %v", err)
+	}
+
+	if got.Namespace != "acme" {
+		t.Fatalf("namespace = %q, want %q", got.Namespace, "acme")
+	}
 }
 
 // TestDocumentFlagsAStoredHostThatNeedsAnUpdate pins the answer of a stored
@@ -132,7 +158,8 @@ func TestDeliveryWithNoStopTimeShowsNoRedeliverableAt(t *testing.T) {
 	t.Parallel()
 
 	d := notify.Delivery{
-		ID: "dlv-1", Notification: "ntf-1", Scope: "acme", Subscription: "sub-1", Sink: "snk-1", Contact: "",
+		ID: "dlv-1", Notification: "ntf-1", Scope: notify.NewNamespaceScope("ns-acme", "acme"),
+		Subscription: "sub-1", Sink: "snk-1", Contact: "",
 		Principal: "alice", State: notify.DeliveryAbandoned, Attempts: 1, CreatedAt: time.UnixMilli(1), Redeliveries: 0,
 		NextAt: time.Time{}, LastError: "", DeliveredAt: time.Time{}, Owner: "", LeaseUntil: time.Time{}, Version: 1,
 	}

@@ -25,7 +25,7 @@ Errors the person may hit, and the one command that helps:
 Evidence for the claims above:
 
 - The group code lives in pkg/principal and internal/api/server. Proof: The pack paths pkg/principal/principal.go, pkg/principal/principaltest and internal/api/server exist.
-- A Freshness type exists in the access token package. Proof: The pack main list gives type Freshness at pkg/accesstoken/service.go:50.
+- A fresh step guard type exists in the fresh step package. Proof: The pack main list gives type Guard at pkg/freshstep/freshstep.go:71.
 - Membership columns for suspension exist in the stored data. Proof: The pack rg of suspended_at gives pkg/backup/portable_tables.go:554 and internal/store/sqlite/internal/db/queries.sql.go:100. This change adds only the trust rule to the membership function.
 - Group routes exist under /api/server, and no trust route exists. Proof: The pack main list gives ANY /api/server/groups and ANY /api/server/groups/{}/members, and no trust route.
 - A settings registry exists in the CLI package. The pack shows no REST settings route for full sync, so the dependency add-one-generic-settings-api provides it. Proof: The pack path internal/cli/settings.go exists, and its rg output lists soft-delete-retention at internal/cli/settings.go:345.
@@ -65,8 +65,8 @@ Where the path still costs the person time or surprises them:
 
 Each fact names its file, line and function on main. The change specifies only the difference.
 
-- A Freshness type exists in the access token package. (`pkg/accesstoken/service.go:50 (type Freshness)`)
-- A test covers the freshness hook of access tokens. (`pkg/accesstoken/accesstoken_test.go:780 (func TestFreshnessHook)`)
+- A fresh step guard type exists in the fresh step package. (`pkg/freshstep/freshstep.go:71 (type Guard)`)
+- A test covers the freshness hook of access tokens. (`pkg/accesstoken/accesstoken_test.go:850 (func TestFreshnessHook)`)
 - Membership column suspended_at_ms exists in the backup table list. (`pkg/backup/portable_tables.go:554 (func portable table list)`)
 - The settings registry holds soft-delete-retention in the CLI package. (`internal/cli/settings.go:345 (func settings registry)`)
 - A test covers group grants. (`pkg/access/access_test.go:394 (func TestGroupGrants)`)

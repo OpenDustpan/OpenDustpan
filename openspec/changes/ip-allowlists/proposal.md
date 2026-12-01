@@ -82,7 +82,7 @@ Tasks 1.1 to 4.2 of version 7 are on main. The builder lane that checked them re
 | 3.1 generated files | `internal/api/apidesc/openapi.json` and the clients on main |
 | 4.2 e2e with the real CLIs | `TestIPAllowlists` (`e2e/ipallow_test.go:26`) |
 
-The three open tasks of version 7 (4.1, 4.3 and 4.4) are tasks 5.1, 5.2 and 5.3 in `tasks.md`. That file keeps only open tasks.
+The three open tasks of version 7 (4.1, 4.3 and 4.4) are tasks 5.1, 5.2 and 5.3 in the task list of this change. That list keeps only open tasks.
 
 ## What main already does
 
@@ -103,12 +103,12 @@ Each fact names its file, line and function on main. The change specifies only t
 Each claim has its proof.
 
 - No setting key for a namespace list. Proof: `rg -n 'ipAllowlist\.' pkg internal --glob '*.go' --glob '!*_test.go'` prints only `pkg/ipallow/settings.go:13` and `pkg/ipallow/settings.go:16`.
-- The namespace list lives in the column `namespaces.ip_allowlist` (`internal/store/sqlite/migrations/0168_baseline.sql:23`, `internal/store/postgres/migrations/0168_baseline.sql:844`), not in the settings table (`internal/store/sqlite/migrations/0168_baseline.sql:1432`).
+- The namespace list lives in the column `namespaces.ip_allowlist` (`internal/store/sqlite/migrations/0168_baseline.sql:23`, `internal/store/postgres/migrations/0168_baseline.sql:900`), not in the settings table (`internal/store/sqlite/migrations/0168_baseline.sql:1565`).
 - No view of the settings resource. Proof: `rg -n 'settings/(session-policy|token-policy|ip-allowlist)' pkg internal --glob '*.go' --glob '!*_test.go'` prints nothing (exit 1). Only a test table names the planned paths of the other two policies (`pkg/dustpan/apidesc_test.go:605`).
 - The checker holds a namespace slot, but no production call fills it. Proof: the four calls of `newAllowChecker` outside tests pass `nil` for the namespace list (`pkg/dustpan/ipallow.go:178,200,221,224`). So "deny when any list denies" holds today across the checker (installation) and the authorizer decorator (namespace), not inside one checker.
 - Two switches. The installation list follows the setting `ipAllowlist.enabled` (`pkg/dustpan/ipallow.go:169`). The namespace list follows the option `--ip-allowlists` (`pkg/dustpan/area_ipallow.go:31`). ADR 55 decision 8 names one feature switch. Owner decision 9 makes the setting that switch (task 2.1).
 - No test sends a request with the refresh cookie only. Proof: `rg -n 'RefreshCookie' pkg/dustpan --glob '*_test.go'` prints nothing.
-- The settings value limit is below the list limit. A string value holds at most 1024 bytes (`pkg/setting/setting.go:85`, `internal/store/sqlite/migrations/0168_baseline.sql:1435`). A list of 64 IPv6 entries in the longest form is 64 x 43 bytes plus 63 commas, about 2800 bytes. Computed, not run. Owner decision 11 sets 4096 bytes (task 2.3).
+- The settings value limit is below the list limit. A string value holds at most 1024 bytes (`pkg/setting/setting.go:85`, `internal/store/sqlite/migrations/0168_baseline.sql:1565`). A list of 64 IPv6 entries in the longest form is 64 x 43 bytes plus 63 commas, about 2800 bytes. Computed, not run. Owner decision 11 sets 4096 bytes (task 2.3).
 
 ## ADR check
 
@@ -137,8 +137,8 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Quote (decision 7): "The actions are `installation:read-settings` and `installation:manage-settings` on `@server`, and `namespace:read-settings` and `namespace:manage-settings` on the namespace." Main names the installation actions `server:read-settings` and `server:manage-settings` (`pkg/identity/identity.go:257,271`).
 - Quote (decision 3): "A change of an installation setting or of a namespace setting through the API needs a fresh MFA step when it makes the installation or the namespace less secure. When one key of a `PATCH` reduces security, the whole `PATCH` needs the step."
 - Quote (decision 3 list): "IP allowlists from on to off,".
-- Quote (ADR 385 decision 3): "An access token never gives one. The refusal is `403` with `mfa.fresh-step-required`." Quote (ADR 385 decision 2): "When the setting is off, the server asks a person for no fresh authentication." Main has no `freshAuthEnabled` yet (`rg -l 'freshAuthEnabled' --glob '*.go'` finds only `internal/api/server/firstadmin_test.go`), so the fresh step on main is always on.
-- Effect: The namespace list becomes a key of the namespace settings resource, and the view only groups it. The key declares `ReducesSecurity` (like `pkg/ipallow/settings.go:47 (listReducesSecurity)`), so only a change that widens or clears the list needs a fresh step. Main today needs a step for every `PUT` and `DELETE`. The ADR settles this for settings, so it is not an open question.
+- Quote (ADR 385 decision 3): "An access token never gives one. The refusal is `403` with `mfa.fresh-step-required`." Quote (ADR 385 decision 2): "When the setting is off, the server asks a person for no fresh authentication." Main has the setting `freshAuthEnabled` (`pkg/setting/setting.go:371`, default off, read at `internal/api/server/settings.go:570`), so the fresh step on main is on only when an administrator sets the setting to on.
+- Effect: The namespace list becomes a key of the namespace settings resource, and the view only groups it. The key declares `ReducesSecurity` (like `pkg/ipallow/settings.go:47 (listReducesSecurity)`), so only a change that widens or clears the list needs a fresh step. Main today needs a step for every `PUT` and `DELETE` only while `freshAuthEnabled` is on. The ADR settles this for settings, so it is not an open question.
 - Conflict: none. Owner-tagged decision 7 is followed by its words.
 
 **ADR 210: The tool-neutral API: one prefix, resource paths, action names, versions and a style guide** (not owner-tagged).
@@ -162,7 +162,7 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 - Changed by: ADR 301 extends decision 1; ADR 333 extends decision 4. Current rule: this ADR, with ADR 301, 333.
 - Quote (`docs/adr/0297*.md:13`): "The server checks them from sealed cookies at each request and at each refresh, not from a stored session."
-- Effect: The refresh route is a request with a cookie. The list check runs on it (`pkg/dustpan/ipallow.go:249`).
+- Effect: The list check runs on each request to the refresh path before the router (`pkg/dustpan/ipallow.go:249`), so it also covers the handler when it is added.
 - Conflict: none.
 
 **ADR 320: One sign-in path for every sign-in method** (not owner-tagged).

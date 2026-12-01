@@ -2,6 +2,7 @@ package runnerapi
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
@@ -22,6 +23,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 // maxFinishMessage bounds the reason that a launcher gives for a failed
@@ -373,7 +375,96 @@ func (h *Handler) jobPhaseOf(r *http.Request, c *call) (sessionPhase, error) {
 		return sessionPhase{}, fmt.Errorf("%w: the claim of a sweep has no steps, logs or finish", runner.ErrInvalid)
 	}
 
+	if applyErr := h.checkApplyPhase(r, &sp, c.session.Runner); applyErr != nil {
+		return sessionPhase{}, applyErr
+	}
+
 	return sp, nil
+}
+
+// checkApplyPhase checks the phase of sp for a step, a log or a finish: its
+// index must name a phase of the job, and an apply phase needs the accepted
+// claim of its job, so that a stale runner that lost its claim accepts no
+// state. The check reads the job of the phase, as the assignment does.
+//
+// Defense in depth: the job layer in pkg/job denies the record and the end of
+// an apply phase without an accepted claim too. This check does not rely on it.
+func (h *Handler) checkApplyPhase(r *http.Request, sp *sessionPhase, runnerID string) error {
+	j, err := h.jobs.Get(r.Context(), sp.claim.Job)
+	if err != nil {
+		return fmt.Errorf("get job: %w", err)
+	}
+
+	if sp.claim.Phase < 0 || sp.claim.Phase >= len(j.Phases) {
+		return fmt.Errorf("%w: job %s has no phase %d", runner.ErrInvalid, j.ID, sp.claim.Phase)
+	}
+
+	if j.Phases[sp.claim.Phase].Kind == job.PhaseApply {
+		return h.applyClaimAudited(r, &j, sp.claim.Phase, runnerID)
+	}
+
+	return nil
+}
+
+// applyClaimAudited runs applyClaim and writes the audit entry of a denial,
+// with the outcome denied, in the same call. An append that fails is logged and
+// counted by the recorder of refusals, and the denial stays a denial. An error
+// that is not a denial (a store that does not answer) writes no entry.
+func (h *Handler) applyClaimAudited(r *http.Request, j *job.Job, phase int, runnerID string) error {
+	err := h.applyClaim(r.Context(), j)
+	if err == nil {
+		return nil
+	}
+
+	code, state, blocker := protocol.ErrorClaimRequired, claimStateNone, claimStateNone
+
+	if overlap, ok := errors.AsType[*workspace.OverlapError](err); ok {
+		code, state, blocker = protocol.ErrorClaimOverlap, string(workspace.ClaimRefused), overlap.Blocker
+	} else if !errors.Is(err, workspace.ErrClaimRequired) {
+		return err
+	}
+
+	reason := fmt.Sprintf("apply denied: code %s; job %s; phase %d; claim state %s; blocker claim %s",
+		code, j.ID, phase, state, blocker)
+
+	p := identity.Principal{
+		Subject: runnerID, DisplayName: "", Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
+		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Kind: "", Credential: "",
+		JobID: string(j.ID),
+	}
+
+	h.refusals.Record(r.Context(), r, p, refusal.Denial{
+		Action: job.ActionRunnerClaim, Object: j.Spec.Unit, Reason: reason, ReasonWithin: nil, Window: 0,
+	})
+
+	return err
+}
+
+// applyClaim checks the accepted claim of an apply phase. The rule is by
+// tool, and it fails closed:
+//   - OpenTofu: the job needs an accepted claim on its workspace. A server
+//     with no claim registry cannot check it, so it denies the apply.
+//   - Pulumi: a stack has no workspace claim, so the apply needs none. This
+//     is a code rule.
+//   - Any other tool: the apply is denied.
+//
+// Defense in depth: the job layer in pkg/job (requireApplyClaim through the
+// ApplyClaimGate port) denies the record and the end of an apply phase
+// without an accepted claim too. This session denial does not rely on it:
+// it denies the apply start even when the job guard is removed.
+func (h *Handler) applyClaim(ctx context.Context, j *job.Job) error {
+	switch tool := j.Spec.Unit.Tool(); tool {
+	case "opentofu":
+		if h.claims == nil {
+			return fmt.Errorf("%w: this server has no claim registry", workspace.ErrClaimRequired)
+		}
+
+		return h.claims.ApplyClaim(ctx, workspace.ID(j.Spec.Unit.UnitID()), string(j.ID))
+	case "pulumi":
+		return nil
+	default:
+		return fmt.Errorf("%w: the tool %q has no apply claim rule", workspace.ErrClaimRequired, tool)
+	}
 }
 
 // openSession exchanges the handoff token for a job session and answers the
@@ -463,6 +554,12 @@ func (h *Handler) sessionResponse(r *http.Request, sess *runner.Session) (protoc
 
 	kind := j.Phases[sp.claim.Phase].Kind
 	unit := j.Spec.Unit
+
+	if kind == job.PhaseApply {
+		if claimErr := h.applyClaimAudited(r, &j, sp.claim.Phase, sess.Runner); claimErr != nil {
+			return none, claimErr
+		}
+	}
 
 	return protocol.SessionResponse{
 		Session: sess.ID, ExpiresAt: sp.claim.Claim.ExpiresAt.UTC(), Lease: protocol.FromStd(sp.pool.EffectiveLease()),
@@ -649,6 +746,7 @@ func (h *Handler) stepEnd(w http.ResponseWriter, r *http.Request, c *call) {
 		StartedAt:  time.Time{},
 		FinishedAt: time.Time{},
 		Log:        nil,
+		Earlier:    nil,
 	}
 	// The recorder compares the log with the count and the hash before it
 	// writes, so a launcher that sends a wrong end changes nothing.
@@ -993,6 +1091,24 @@ func (h *Handler) finish(w http.ResponseWriter, r *http.Request, c *call) {
 
 	if h.claimer == nil {
 		h.writeError(ctx, w, fmt.Errorf("%w: this server cannot finish a phase", runner.ErrNotFound))
+
+		return
+	}
+
+	// The finish of an apply phase needs the accepted claim of its job. A
+	// handler with no job reader cannot read the phase kind, so it denies every
+	// finish: phaseOf does not read the job and does not refuse this case.
+	//
+	// Defense in depth: the apply gate of the claimer denies the finish of an
+	// apply phase too; this check stays so that the session layer denies alone.
+	if h.jobs == nil {
+		h.writeError(ctx, w, fmt.Errorf("%w: this server cannot read the job of a phase", runner.ErrNotFound))
+
+		return
+	}
+
+	if applyErr := h.checkApplyPhase(r, &sp, c.session.Runner); applyErr != nil {
+		h.writeError(ctx, w, applyErr)
 
 		return
 	}

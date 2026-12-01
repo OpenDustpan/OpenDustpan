@@ -4100,13 +4100,14 @@ UPDATE workspace_claims SET state = 'ended', ended_at_ms = $1 WHERE id = $2 AND 
 -- claim lock of the workspace, and the unique key refuses a repeat.
 INSERT INTO workspace_claims (
     id, workspace_id, seq, base, addresses, principal, job_id, trigger_name, state, started_at_ms, ended_at_ms,
-    lease_ends_at_ms
+    lease_ends_at_ms, blocker_id, overlap_address
 )
 VALUES (
     sqlc.arg(id), sqlc.arg(workspace_id),
     (SELECT COALESCE(MAX(c.seq), 0) + 1 FROM workspace_claims AS c WHERE c.workspace_id = sqlc.arg(workspace_id)),
     sqlc.arg(base), sqlc.arg(addresses), sqlc.arg(principal), sqlc.arg(job_id), sqlc.arg(trigger_name),
-    'accepted', sqlc.arg(started_at_ms), 0, sqlc.arg(lease_ends_at_ms)
+    sqlc.arg(state), sqlc.arg(started_at_ms), 0, sqlc.arg(lease_ends_at_ms), sqlc.arg(blocker_id),
+    sqlc.arg(overlap_address)
 );
 
 -- name: InsertWorkspaceClaimTouch :exec
@@ -4147,7 +4148,7 @@ SELECT version_id, addresses FROM workspace_claim_touches WHERE workspace_id = $
 
 -- name: ListWorkspaceClaims :many
 SELECT id, workspace_id, base, addresses, principal, job_id, trigger_name, state, started_at_ms, ended_at_ms,
-       lease_ends_at_ms, renewed_at_ms
+       lease_ends_at_ms, renewed_at_ms, blocker_id, overlap_address
 FROM workspace_claims WHERE workspace_id = $1 ORDER BY seq;
 
 -- name: LockWorkspaceForClaims :one
@@ -4163,7 +4164,7 @@ UPDATE workspace_claims SET lease_ends_at_ms = sqlc.arg(lease_ends_at_ms), renew
 WHERE id = sqlc.arg(id) AND workspace_id = sqlc.arg(workspace_id) AND principal = sqlc.arg(principal)
   AND state = 'accepted' AND lease_ends_at_ms > sqlc.arg(now_ms)
 RETURNING id, workspace_id, base, addresses, principal, job_id, trigger_name, state, started_at_ms, ended_at_ms,
-          lease_ends_at_ms, renewed_at_ms;
+          lease_ends_at_ms, renewed_at_ms, blocker_id, overlap_address;
 
 -- name: AdvanceWorkspaceBlameCursor :execrows
 -- Moves the blame cursor of a workspace up to an ordinal. It changes nothing,
@@ -5428,15 +5429,19 @@ WHERE forge_link_requests.token_sha256 = sqlc.arg(token_sha256) AND forge_link_r
 
 -- name: GetNotificationSink :one
 -- The caller compares the scope of the row with the scope of the request.
-SELECT id, scope AS namespace, kind, name, platform, target, created_by, version
-FROM notification_sinks
-WHERE id = sqlc.arg(id);
+SELECT k.id, k.scope AS namespace, COALESCE(n.name, '') AS scope_name, k.kind, k.name, k.platform, k.target,
+       k.created_by, k.version
+FROM notification_sinks AS k
+LEFT JOIN namespaces AS n ON n.id = k.scope
+WHERE k.id = sqlc.arg(id);
 
 -- name: ListNotificationSinks :many
-SELECT id, scope AS namespace, kind, name, platform, target, created_by, version
-FROM notification_sinks
-WHERE scope = sqlc.arg(namespace)
-ORDER BY id COLLATE "C";
+SELECT k.id, k.scope AS namespace, COALESCE(n.name, '') AS scope_name, k.kind, k.name, k.platform, k.target,
+       k.created_by, k.version
+FROM notification_sinks AS k
+LEFT JOIN namespaces AS n ON n.id = k.scope
+WHERE k.scope = sqlc.arg(namespace)
+ORDER BY k.id COLLATE "C";
 
 -- name: ListNotificationSinkRefs :many
 -- The secret refs of every sink of a scope, in the order of each sink.
@@ -5534,17 +5539,19 @@ INSERT INTO notifications (
 );
 
 -- name: ListNotificationsAfter :many
-SELECT scope, sequence, id, type, object, object_id, subject, agent, severity, summary, links, attributes,
-       recipients, dedupe_key, at_ms
-FROM notifications
-WHERE scope = sqlc.arg(scope) AND sequence > sqlc.arg(after)
-ORDER BY sequence
+SELECT n.scope, COALESCE(ns.name, '') AS scope_name, n.sequence, n.id, n.type, n.object, n.object_id, n.subject,
+       n.agent, n.severity, n.summary, n.links, n.attributes, n.recipients, n.dedupe_key, n.at_ms
+FROM notifications AS n
+LEFT JOIN namespaces AS ns ON ns.id = n.scope
+WHERE n.scope = sqlc.arg(scope) AND n.sequence > sqlc.arg(after)
+ORDER BY n.sequence
 LIMIT sqlc.arg(max_rows);
 
 -- name: ListNotificationScopesAbove :many
 -- The scopes that hold a notification above the cursor of the dispatcher.
-SELECT s.scope
+SELECT s.scope, COALESCE(ns.name, '') AS scope_name
 FROM notification_sequences AS s
+LEFT JOIN namespaces AS ns ON ns.id = s.scope
 LEFT JOIN notification_cursors AS c ON c.scope = s.scope AND c.name = sqlc.arg(name)
 WHERE EXISTS (
     SELECT 1 FROM notifications AS n WHERE n.scope = s.scope AND n.sequence > COALESCE(c.sequence, 0)
@@ -5565,21 +5572,27 @@ SET sequence = sqlc.arg(to_sequence)
 WHERE name = sqlc.arg(name) AND scope = sqlc.arg(scope) AND sequence = sqlc.arg(from_sequence);
 
 -- name: GetNotificationSubscription :one
-SELECT id, scope, sink_id, types, objects, min_severity, state, reason, created_by, version
-FROM notification_subscriptions
-WHERE id = sqlc.arg(id);
+SELECT s.id, s.scope, COALESCE(n.name, '') AS scope_name, s.sink_id, s.types, s.objects, s.min_severity, s.state,
+       s.reason, s.created_by, s.version
+FROM notification_subscriptions AS s
+LEFT JOIN namespaces AS n ON n.id = s.scope
+WHERE s.id = sqlc.arg(id);
 
 -- name: ListNotificationSubscriptions :many
-SELECT id, scope, sink_id, types, objects, min_severity, state, reason, created_by, version
-FROM notification_subscriptions
-WHERE scope = sqlc.arg(scope)
-ORDER BY id COLLATE "C";
+SELECT s.id, s.scope, COALESCE(n.name, '') AS scope_name, s.sink_id, s.types, s.objects, s.min_severity, s.state,
+       s.reason, s.created_by, s.version
+FROM notification_subscriptions AS s
+LEFT JOIN namespaces AS n ON n.id = s.scope
+WHERE s.scope = sqlc.arg(scope)
+ORDER BY s.id COLLATE "C";
 
 -- name: ListNotificationSubscriptionsOfSink :many
-SELECT id, scope, sink_id, types, objects, min_severity, state, reason, created_by, version
-FROM notification_subscriptions
-WHERE scope = sqlc.arg(scope) AND sink_id = sqlc.arg(sink_id)
-ORDER BY id COLLATE "C";
+SELECT s.id, s.scope, COALESCE(n.name, '') AS scope_name, s.sink_id, s.types, s.objects, s.min_severity, s.state,
+       s.reason, s.created_by, s.version
+FROM notification_subscriptions AS s
+LEFT JOIN namespaces AS n ON n.id = s.scope
+WHERE s.scope = sqlc.arg(scope) AND s.sink_id = sqlc.arg(sink_id)
+ORDER BY s.id COLLATE "C";
 
 -- name: InsertNotificationSubscription :execrows
 -- A subscription with the same ID is not written.
@@ -5621,10 +5634,12 @@ SET state = 'skipped', delivered_at_ms = sqlc.arg(delivered_at_ms), owner = '', 
 WHERE scope = sqlc.arg(scope) AND subscription_id = sqlc.arg(subscription_id) AND state = 'pending';
 
 -- name: GetNotificationDelivery :one
-SELECT id, scope, notification_id, subscription_id, sink_id, contact, principal, state, attempts, created_at_ms, redeliveries,
-       next_at_ms, last_error, delivered_at_ms, owner, lease_until_ms, version
-FROM notification_deliveries
-WHERE id = sqlc.arg(id);
+SELECT d.id, d.scope, COALESCE(n.name, '') AS scope_name, d.notification_id, d.subscription_id, d.sink_id, d.contact,
+       d.principal, d.state, d.attempts, d.created_at_ms, d.redeliveries, d.next_at_ms, d.last_error,
+       d.delivered_at_ms, d.owner, d.lease_until_ms, d.version
+FROM notification_deliveries AS d
+LEFT JOIN namespaces AS n ON n.id = d.scope
+WHERE d.id = sqlc.arg(id);
 
 -- name: CountNotificationDeliveryRoute :one
 SELECT COUNT(*) FROM notification_deliveries
@@ -5642,15 +5657,18 @@ INSERT INTO notification_deliveries (
 );
 
 -- name: ListDueNotificationDeliveryScopes :many
-SELECT scope
-FROM notification_deliveries
-WHERE state = 'pending' AND next_at_ms <= sqlc.arg(now_ms) AND lease_until_ms <= sqlc.arg(now_ms)
-GROUP BY scope
-ORDER BY scope COLLATE "C";
+SELECT d.scope, COALESCE(n.name, '') AS scope_name
+FROM notification_deliveries AS d
+LEFT JOIN namespaces AS n ON n.id = d.scope
+WHERE d.state = 'pending' AND d.next_at_ms <= sqlc.arg(now_ms) AND d.lease_until_ms <= sqlc.arg(now_ms)
+GROUP BY d.scope, n.name
+ORDER BY d.scope COLLATE "C";
 
 -- name: ClaimNotificationDeliveries :many
 -- Takes at most max_rows pending deliveries of the scope that are due and that
 -- no live claim holds, oldest first. The caller runs it in a write transaction.
+-- The caller knows the scope of the claim, so the query returns the rows
+-- without the display name; the adapter uses the scope of the request.
 UPDATE notification_deliveries
 SET owner = sqlc.arg(owner), lease_until_ms = sqlc.arg(lease_until_ms), version = notification_deliveries.version + 1
 WHERE notification_deliveries.id IN (
@@ -5695,11 +5713,13 @@ SELECT COUNT(*) FROM (
 ) AS within_bound;
 
 -- name: ListNotificationDeliveriesOfSubscription :many
-SELECT id, scope, notification_id, subscription_id, sink_id, contact, principal, state, attempts, created_at_ms, redeliveries,
-       next_at_ms, last_error, delivered_at_ms, owner, lease_until_ms, version
-FROM notification_deliveries
-WHERE scope = sqlc.arg(scope) AND subscription_id = sqlc.arg(subscription_id)
-ORDER BY created_at_ms DESC, id COLLATE "C" DESC
+SELECT d.id, d.scope, COALESCE(n.name, '') AS scope_name, d.notification_id, d.subscription_id, d.sink_id, d.contact,
+       d.principal, d.state, d.attempts, d.created_at_ms, d.redeliveries, d.next_at_ms, d.last_error,
+       d.delivered_at_ms, d.owner, d.lease_until_ms, d.version
+FROM notification_deliveries AS d
+LEFT JOIN namespaces AS n ON n.id = d.scope
+WHERE d.scope = sqlc.arg(scope) AND d.subscription_id = sqlc.arg(subscription_id)
+ORDER BY d.created_at_ms DESC, d.id COLLATE "C" DESC
 LIMIT sqlc.arg(max_rows);
 
 -- name: ListNotificationDeliveriesOfSubscriptionAfter :many
@@ -5708,12 +5728,14 @@ LIMIT sqlc.arg(max_rows);
 -- the same creation time and a smaller ID, in byte order (COLLATE "C"), as
 -- the order of the query. The row comparison is a bound of the
 -- index of the history, so the scan starts at the cursor.
-SELECT id, scope, notification_id, subscription_id, sink_id, contact, principal, state, attempts, created_at_ms, redeliveries,
-       next_at_ms, last_error, delivered_at_ms, owner, lease_until_ms, version
-FROM notification_deliveries
-WHERE scope = sqlc.arg(scope) AND subscription_id = sqlc.arg(subscription_id)
-  AND (created_at_ms, id COLLATE "C") < (sqlc.arg(after_ms)::bigint, sqlc.arg(after_id)::text)
-ORDER BY created_at_ms DESC, id COLLATE "C" DESC
+SELECT d.id, d.scope, COALESCE(n.name, '') AS scope_name, d.notification_id, d.subscription_id, d.sink_id, d.contact,
+       d.principal, d.state, d.attempts, d.created_at_ms, d.redeliveries, d.next_at_ms, d.last_error,
+       d.delivered_at_ms, d.owner, d.lease_until_ms, d.version
+FROM notification_deliveries AS d
+LEFT JOIN namespaces AS n ON n.id = d.scope
+WHERE d.scope = sqlc.arg(scope) AND d.subscription_id = sqlc.arg(subscription_id)
+  AND (d.created_at_ms, d.id COLLATE "C") < (sqlc.arg(after_ms)::bigint, sqlc.arg(after_id)::text)
+ORDER BY d.created_at_ms DESC, d.id COLLATE "C" DESC
 LIMIT sqlc.arg(max_rows);
 
 -- name: RedeliverNotificationDelivery :execrows

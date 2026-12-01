@@ -68,6 +68,7 @@ func Run(t *testing.T, newHarness Factory) {
 		{"settle moves a unit from reserved to settled", testSettle},
 		{"two settles of one reservation at the same time add one settled unit", testSettleRace},
 		{"release ends a reservation with no unit", testRelease},
+		{"a release of an expired reservation changes no usage", testReleaseExpired},
 		{"an unknown reservation is ErrNotFound", testUnknown},
 		{"a reservation after its end time counts no more", testExpired},
 		{"requests count in their window only", testRecord},
@@ -424,6 +425,41 @@ func testRelease(t *testing.T, h Harness, fence namespace.Fence) {
 
 	// The slot is free again.
 	mustReserve(t, h, fence, reservation("req-2/1", k), check(k, 1))
+}
+
+// testReleaseExpired proves that an expired reservation counts no unit, so
+// the key is free again, and that a release of the expired reservation
+// succeeds and changes no usage.
+func testReleaseExpired(t *testing.T, h Harness, fence namespace.Fence) {
+	t.Helper()
+
+	k := key("namespace")
+	expired := reservation("req-1/1", k)
+	mustReserve(t, h, fence, expired, check(k, 1))
+
+	// The first reservation passes its end time, so it counts no more and
+	// the last unit is free again.
+	next := reservation("req-2/1", k)
+	next.At = expired.EndsAt.Add(time.Hour)
+	next.EndsAt = next.At.Add(24 * time.Hour)
+	mustReserve(t, h, fence, next, check(k, 1))
+
+	before := usage(t, h, next.At, check(k, 1))[0]
+
+	for range 2 {
+		if err := h.Counter.Release(t.Context(), expired.ID, fence); err != nil {
+			t.Fatalf("Release(expired) = %v", err)
+		}
+	}
+
+	after := usage(t, h, next.At, check(k, 1))[0]
+	if after != before {
+		t.Fatalf("Usage() = %+v after two releases of the expired reservation, want %+v", after, before)
+	}
+
+	if after.Settled != 0 || after.Reserved != 1 {
+		t.Fatalf("Usage() = %+v, want 0 settled and 1 reserved", after)
+	}
 }
 
 func testUnknown(t *testing.T, h Harness, fence namespace.Fence) {

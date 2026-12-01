@@ -61,15 +61,18 @@ func stagedNotificationChecks(staging string) []stagedCheck {
 
 	scopeQuery := "SELECT DISTINCT x.scope FROM (" +
 		"SELECT scope FROM " + t("notification_sinks") +
-		" UNION SELECT scope FROM " + t("notification_sink_secrets") +
-		" UNION SELECT scope FROM " + t("notification_sink_refs") +
 		" UNION SELECT scope FROM " + t("notifications") +
 		" UNION SELECT scope FROM " + t("notification_sequences") +
 		" UNION SELECT scope FROM " + t("notification_cursors") +
 		" UNION SELECT scope FROM " + t("notification_subscriptions") +
 		" UNION SELECT scope FROM " + t("notification_deliveries") +
 		") AS x WHERE x.scope <> '@server' AND NOT EXISTS (SELECT 1 FROM " + t("namespaces") +
-		" AS n WHERE n.name = x.scope) LIMIT 1"
+		" AS n WHERE n.id = x.scope)" +
+		" UNION ALL SELECT DISTINCT x.scope FROM (" +
+		"SELECT scope FROM " + t("notification_sink_secrets") +
+		" UNION SELECT scope FROM " + t("notification_sink_refs") +
+		") AS x WHERE x.scope <> '@server' AND NOT EXISTS (SELECT 1 FROM " + t("namespaces") +
+		" AS n WHERE n.id = x.scope) LIMIT 1"
 
 	sequenceQuery := "SELECT n.scope FROM " + t("notifications") + " AS n LEFT JOIN " + t("notification_sequences") +
 		" AS s ON s.scope = n.scope WHERE s.last_sequence IS NULL OR n.sequence > s.last_sequence LIMIT 1"
@@ -115,10 +118,10 @@ func checkStagedNotificationRows(ctx context.Context, pool pgQuerier, staging st
 		ctx,
 		pool,
 		"notification",
-		"SELECT scope, sequence, id, type, object, object_id, subject, agent, severity, summary, links, attributes, recipients, dedupe_key, at_ms FROM "+stagingTable(
-			staging,
-			"notifications",
-		),
+		"SELECT n.scope, COALESCE(ns.name, ''), n.sequence, n.id, n.type, n.object, n.object_id, n.subject,"+
+			" n.agent, n.severity, n.summary, n.links, n.attributes, n.recipients, n.dedupe_key, n.at_ms FROM "+
+			stagingTable(staging, "notifications")+" AS n LEFT JOIN "+stagingTable(staging, "namespaces")+
+			" AS ns ON ns.id = n.scope",
 	)
 }
 
@@ -127,10 +130,9 @@ func checkStagedSubscriptionRows(ctx context.Context, pool pgQuerier, staging st
 		ctx,
 		pool,
 		"subscription",
-		"SELECT id, scope, sink_id, types, objects, min_severity, state, reason, created_by, version FROM "+stagingTable(
-			staging,
-			"notification_subscriptions",
-		),
+		"SELECT s.id, s.scope, COALESCE(n.name, ''), s.sink_id, s.types, s.objects, s.min_severity, s.state,"+
+			" s.reason, s.created_by, s.version FROM "+stagingTable(staging, "notification_subscriptions")+
+			" AS s LEFT JOIN "+stagingTable(staging, "namespaces")+" AS n ON n.id = s.scope",
 	)
 }
 
@@ -139,10 +141,11 @@ func checkStagedDeliveryRows(ctx context.Context, pool pgQuerier, staging string
 		ctx,
 		pool,
 		"delivery",
-		"SELECT id, scope, notification_id, subscription_id, sink_id, contact, principal, state, attempts, created_at_ms, redeliveries, next_at_ms, last_error, delivered_at_ms, owner, lease_until_ms, version FROM "+stagingTable(
-			staging,
-			"notification_deliveries",
-		),
+		"SELECT d.id, d.scope, COALESCE(n.name, ''), d.notification_id, d.subscription_id, d.sink_id, d.contact,"+
+			" d.principal, d.state, d.attempts, d.created_at_ms, d.redeliveries, d.next_at_ms, d.last_error,"+
+			" d.delivered_at_ms, d.owner, d.lease_until_ms, d.version FROM "+
+			stagingTable(staging, "notification_deliveries")+" AS d LEFT JOIN "+
+			stagingTable(staging, "namespaces")+" AS n ON n.id = d.scope",
 	)
 }
 

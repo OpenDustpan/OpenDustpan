@@ -197,8 +197,8 @@ func (s *Service) lockEvents(base audit.Entry, object string) *authgate.LockEven
 		Locked: s.entry(base, authgate.ActionNameLocked, object, audit.OutcomeSuccess, ""),
 		Ended:  s.entry(base, authgate.ActionNameLockEnded, object, audit.OutcomeSuccess, ""),
 		Alert: notify.Notification{
-			ID: ident.NewID(notify.IDPrefix), Type: notify.SignInLocked, Scope: audit.ServerScope,
-			Object: notify.NotificationsObject(audit.ServerScope), ObjectID: "", Subject: history.ServerSubject,
+			ID: ident.NewID(notify.IDPrefix), Type: notify.SignInLocked, Scope: notify.ServerScope(),
+			Object: notify.NotificationsObject(notify.ServerScope()), ObjectID: "", Subject: history.ServerSubject,
 			Agent: "", Severity: notify.SeverityWarning, Summary: "", Links: nil, Attributes: nil,
 			Recipients: []notify.Recipient{{Principal: "", Group: "", Admins: true}},
 			DedupeKey:  "", At: at, Sequence: 0,

@@ -8,13 +8,16 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/notifystore"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
+	"opendustpan.org/opendustpan/pkg/history"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 )
 
 const (
 	insertServerCounter = `INSERT INTO notification_sequences (scope, last_sequence) VALUES ('@server', 1)`
-	insertAcmeCounter   = `INSERT INTO notification_sequences (scope, last_sequence) VALUES ('acme', 1)`
+	insertAcmeCounter   = `INSERT INTO notification_sequences (scope, last_sequence) VALUES ('ns-acme', 1)`
 	notificationColumns = `(scope, sequence, id, type, object, object_id, subject, agent, severity, summary, links,
 		attributes, recipients, dedupe_key, at_ms)`
 	subscriptionColumns = `(id, scope, sink_id, types, objects, min_severity, state, reason, created_by, version)`
@@ -116,7 +119,7 @@ func TestCheckStagedNotificationsRefusesBadRows(t *testing.T) {
 			"a delivery that names a subscription of another scope", true,
 			[]string{
 				`INSERT INTO notification_subscriptions ` + subscriptionColumns + `
-					VALUES ('sub-1', 'acme', 'snk-aaaaaaaa', '[]', '[]', 0, 'active', '', 'alice', 1)`,
+					VALUES ('sub-1', 'ns-acme', 'snk-aaaaaaaa', '[]', '[]', 0, 'active', '', 'alice', 1)`,
 				`INSERT INTO notification_deliveries ` + deliveryColumns + `
 					VALUES ('dlv-1', '@server', 'ntf-1', 'sub-1', '', '', 'alice', 'pending', 0, 1, 0, 1, '', 0, '', 0, 1)`,
 			},
@@ -127,7 +130,7 @@ func TestCheckStagedNotificationsRefusesBadRows(t *testing.T) {
 			[]string{
 				insertAcmeCounter,
 				`INSERT INTO notifications ` + notificationColumns + `
-					VALUES ('acme', 1, 'ntf-1', 'job.failed', 'o', '', '', '', 2, 'x', '[]', '{}', '[]', 'k', 1)`,
+					VALUES ('ns-acme', 1, 'ntf-1', 'job.failed', 'o', '', '', '', 2, 'x', '[]', '{}', '[]', 'k', 1)`,
 				`INSERT INTO notification_deliveries ` + deliveryColumns + `
 					VALUES ('dlv-1', '@server', 'ntf-1', '', '', 'a@example.com', 'alice', 'pending', 0, 1, 0, 1, '', 0, '', 0, 1)`,
 			},
@@ -222,7 +225,7 @@ func TestNotificationDeliveryRedeliverPredicates(t *testing.T) {
 
 			// The helper of the adapter holds the limit argument, so a change of
 			// that argument to MaxAttempts+1 fails the "at the limit" case.
-			n, err := redeliverRow(t.Context(), s.queries, "dlv-1", "@server")
+			n, err := redeliverRow(t.Context(), s.queries, "dlv-1", notify.ServerScope())
 			if err != nil {
 				t.Fatalf("redeliver the delivery: %v", err)
 			}
@@ -245,14 +248,14 @@ func TestCheckStagedNotificationsAcceptsGoodRows(t *testing.T) {
 	for _, stmt := range []string{
 		insertAcmeCounter,
 		`INSERT INTO notifications ` + notificationColumns + `
-			VALUES ('acme', 1, 'ntf-1', 'job.failed', 'o', '', '', '', 2, 'x', '[]', '{}', '[]', 'k', 1)`,
-		`INSERT INTO notification_cursors (name, scope, sequence) VALUES ('dispatch', 'acme', 1)`,
+			VALUES ('ns-acme', 1, 'ntf-1', 'job.failed', 'o', '', '', '', 2, 'x', '[]', '{}', '[]', 'k', 1)`,
+		`INSERT INTO notification_cursors (name, scope, sequence) VALUES ('dispatch', 'ns-acme', 1)`,
 		`INSERT INTO notification_subscriptions ` + subscriptionColumns + `
-			VALUES ('sub-1', 'acme', 'snk-aaaaaaaa', '[]', '[]', 0, 'active', '', 'alice', 1)`,
+			VALUES ('sub-1', 'ns-acme', 'snk-aaaaaaaa', '[]', '[]', 0, 'active', '', 'alice', 1)`,
 		`INSERT INTO notification_deliveries ` + deliveryColumns + `
-			VALUES ('dlv-1', 'acme', 'ntf-1', 'sub-1', 'snk-aaaaaaaa', '', 'alice', 'pending', 0, 1, 0, 1, '', 0, '', 0, 1)`,
+			VALUES ('dlv-1', 'ns-acme', 'ntf-1', 'sub-1', 'snk-aaaaaaaa', '', 'alice', 'pending', 0, 1, 0, 1, '', 0, '', 0, 1)`,
 		`INSERT INTO notification_deliveries ` + deliveryColumns + `
-			VALUES ('dlv-2', 'acme', 'ntf-gone', 'sub-gone', 'snk-gone', '', 'alice', 'delivered', 1, 1, 0, 1, '', 1, '', 0, 2)`,
+			VALUES ('dlv-2', 'ns-acme', 'ntf-gone', 'sub-gone', 'snk-gone', '', 'alice', 'delivered', 1, 1, 0, 1, '', 1, '', 0, 2)`,
 	} {
 		if _, err := s.conn.ExecContext(t.Context(), stmt); err != nil {
 			t.Fatalf("plant the row: %v", err)
@@ -275,25 +278,27 @@ func TestAppendNotificationsRefusesAnotherScope(t *testing.T) {
 	seedSink(t, s)
 
 	n := notify.Notification{
-		ID: "ntf-1", Type: notify.JobFailed, Scope: "@server", Object: "o", ObjectID: "", Subject: "", Agent: "",
+		ID: "ntf-1", Type: notify.JobFailed, Scope: notify.ServerScope(), Object: "o", ObjectID: "", Subject: "",
+		Agent:    "",
 		Severity: notify.SeverityWarning, Summary: "x", Links: nil, Attributes: nil, Recipients: nil,
 		DedupeKey: "k", At: time.UnixMilli(1).UTC(), Sequence: 0,
 	}
 
 	err := s.inTx(t.Context(), func(q *db.Queries) error {
-		return appendNotifications(t.Context(), q, "acme", []notify.Notification{n})
+		return appendNotifications(t.Context(), q, notify.NewNamespaceScope("ns-acme", "acme"),
+			[]notify.Notification{n})
 	})
 
 	if !errors.Is(err, notify.ErrInvalid) {
 		t.Fatalf("append of a notification of another scope: err = %v, want ErrInvalid", err)
 	}
 
-	got, afterErr := s.Notifications().After(t.Context(), "@server", 0, 10)
+	got, afterErr := s.Notifications().After(t.Context(), notify.ServerScope(), 0, 10)
 	if afterErr != nil || len(got) != 0 {
 		t.Fatalf("After = %v (%v), want none", got, afterErr)
 	}
 
-	got, afterErr = s.Notifications().After(t.Context(), "acme", 0, 10)
+	got, afterErr = s.Notifications().After(t.Context(), notify.NewNamespaceScope("ns-acme", "acme"), 0, 10)
 	if afterErr != nil || len(got) != 0 {
 		t.Fatalf("After in acme = %v (%v), want none", got, afterErr)
 	}
@@ -313,7 +318,7 @@ func TestCheckRedeliverRefusesNoStopTime(t *testing.T) {
 			d := notify.Delivery{
 				ID:           "dlv-1",
 				Notification: "ntf-1",
-				Scope:        "acme",
+				Scope:        notify.NewNamespaceScope("ns-acme", "acme"),
 				Subscription: "sub-1",
 				Sink:         "snk-1",
 				Contact:      "",
@@ -381,5 +386,209 @@ func TestRecordNotificationAttemptNeedsStopTime(t *testing.T) {
 				t.Fatalf("rows of the record = %d, want %d", n, tc.want)
 			}
 		})
+	}
+}
+
+// TestNotificationFenceDenialEntry is the denial-entry test of the fence check
+// of the store: a write of a row of the old namespace with the fence of the
+// namespace made again under the same name is refused and writes one denial
+// entry. Remove the ID comparison in checkFenceID, or the recordFenceDenial
+// call in inScopedTx, and this test fails: "DeleteSink = <nil>, want not
+// found" or "denial entries = 0, want 1".
+func TestNotificationFenceDenialEntry(t *testing.T) {
+	t.Parallel()
+
+	s := openInternalTemplated(t)
+	old := denialNamespace(namespace.NewID(), "acme")
+
+	if err := s.CreateNamespace(t.Context(), old); err != nil {
+		t.Fatalf("create the old namespace: %v", err)
+	}
+
+	fence := namespace.Fence{Namespace: old.Name, FailoverVersion: 1}
+	e := denialEntry(old.Name)
+	sink := denialSink(old)
+
+	if err := s.Notifications().PutSink(t.Context(), sink, nil, fence, e); err != nil {
+		t.Fatalf("PutSink: %v", err)
+	}
+
+	if err := s.PurgeNamespace(t.Context(), old.Name); err != nil {
+		t.Fatalf("delete the old namespace: %v", err)
+	}
+
+	remade := denialNamespace(namespace.NewID(), old.Name)
+	if err := s.CreateNamespace(t.Context(), remade); err != nil {
+		t.Fatalf("create the namespace again: %v", err)
+	}
+
+	newFence := namespace.Fence{Namespace: remade.Name, FailoverVersion: 1}
+
+	if err := s.Notifications().DeleteSink(t.Context(), sink.ID, newFence, e); !errors.Is(err, notify.ErrNotFound) {
+		t.Fatalf("DeleteSink = %v, want not found", err)
+	}
+
+	checkDenialEntry(t, s, old.Name, e)
+}
+
+// TestSinkRefFenceDenialEntry is the denial-entry test of the ref and secret
+// writes of a sink: a put that names the old namespace ID with the fence of
+// the namespace made again under the same name is refused before any ref or
+// secret row is written, and writes one denial entry that names alice and the
+// fence mismatch reason. Remove the ID
+// comparison in checkFenceID, or the recordFenceDenial call in inScopedTx,
+// and this test fails: "PutSink = <nil>, want ErrInvalid" or "denial entries
+// = 0, want 1".
+func TestSinkRefFenceDenialEntry(t *testing.T) {
+	t.Parallel()
+
+	s := openInternalTemplated(t)
+	old := denialNamespace(namespace.NewID(), "acme")
+
+	if err := s.CreateNamespace(t.Context(), old); err != nil {
+		t.Fatalf("create the old namespace: %v", err)
+	}
+
+	e := denialEntry(old.Name)
+	sink := denialSink(old)
+	sink.Kind = notify.SinkChat
+	sink.Platform = "slack"
+	sink.Target = "hooks.slack.com"
+	sink.SecretRefs = []string{"itm-snk-1-url"}
+	secrets := []notify.SealedSecret{
+		notify.StoredSecret(old.Name, sink.ID, sink.SecretRefs[0], []byte("a sealed URL")),
+	}
+
+	if err := s.Notifications().PutSink(t.Context(), sink, secrets, old.Fence(), e); err != nil {
+		t.Fatalf("PutSink: %v", err)
+	}
+
+	if err := s.PurgeNamespace(t.Context(), old.Name); err != nil {
+		t.Fatalf("delete the old namespace: %v", err)
+	}
+
+	remade := denialNamespace(namespace.NewID(), old.Name)
+	if err := s.CreateNamespace(t.Context(), remade); err != nil {
+		t.Fatalf("create the namespace again: %v", err)
+	}
+
+	err := s.Notifications().PutSink(t.Context(), sink, secrets, remade.Fence(), e)
+	if !errors.Is(err, notify.ErrInvalid) {
+		t.Fatalf("PutSink = %v, want ErrInvalid", err)
+	}
+
+	checkDenialEntry(t, s, old.Name, e)
+}
+
+// TestNotificationFenceDenialEntryOfAServerWrite is the denial-entry test of
+// a write with no audit entry of its own: an append to the outbox of the old
+// namespace with the fence of the namespace made again under the same name is
+// refused and writes one denial entry that names the server. Remove the
+// fallback to the server in notifystore.FenceDenial, or the recordFenceDenial
+// call in inScopedTx, and this test fails: "denial entries = 0, want 1".
+func TestNotificationFenceDenialEntryOfAServerWrite(t *testing.T) {
+	t.Parallel()
+
+	s := openInternalTemplated(t)
+	remade := denialNamespace(namespace.NewID(), "acme")
+
+	if err := s.CreateNamespace(t.Context(), remade); err != nil {
+		t.Fatalf("create the namespace: %v", err)
+	}
+
+	oldScope := notify.NewNamespaceScope(namespace.NewID(), remade.Name)
+	n := notify.Notification{
+		ID: "ntf-1", Type: notify.JobFailed, Scope: oldScope, Object: "o", ObjectID: "", Subject: "", Agent: "",
+		Severity: notify.SeverityWarning, Summary: "x", Links: nil, Attributes: nil, Recipients: nil,
+		DedupeKey: "k", At: time.UnixMilli(1).UTC(), Sequence: 0,
+	}
+	fence := namespace.Fence{Namespace: remade.Name, FailoverVersion: 1}
+
+	appendErr := s.Notifications().Append(t.Context(), fence, []notify.Notification{n})
+	if !errors.Is(appendErr, notify.ErrInvalid) {
+		t.Fatalf("Append = %v, want ErrInvalid", appendErr)
+	}
+
+	listing, err := s.List(t.Context(), remade.Name, audit.Page{Size: 0, Before: 0})
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+
+	denials := 0
+
+	for i := range listing.Entries {
+		entry := &listing.Entries[i]
+		if entry.Kind != audit.KindSecurity || entry.Outcome != audit.OutcomeDenied {
+			continue
+		}
+
+		denials++
+
+		if entry.Subject != history.ServerSubject || entry.Action != notify.ActionStoreWrite ||
+			entry.Reason != notify.ReasonFenceMismatch {
+			t.Fatalf("denial entry = %+v, want the server, the store write and the reason", entry)
+		}
+	}
+
+	if denials != 1 {
+		t.Fatalf("denial entries = %d, want 1", denials)
+	}
+}
+
+// denialNamespace returns a namespace with every field set.
+func denialNamespace(id namespace.ID, name namespace.Name) namespace.Namespace {
+	return namespace.Namespace{
+		ID: id, CreatedAt: time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC), Name: name,
+		PrimaryInstallation: "eu-west",
+		FailoverVersion:     1, Overrides: namespace.Overrides{Forced: false, Unlocked: false},
+	}
+}
+
+// denialEntry returns a valid audit entry with every field set.
+func denialEntry(scope namespace.Name) audit.Entry {
+	return audit.Entry{
+		At: time.Date(2026, 11, 1, 12, 0, 1, 0, time.UTC), Namespace: scope, Subject: "alice",
+		IDPSubject: "", TokenID: "",
+		Action: "namespace:manage-notifications", Object: scope.String(), Version: "", ValuePath: "",
+		ValueCount: nil, Changes: nil, SourceIP: "192.0.2.1", UserAgent: "test", Channel: audit.ChannelAPI,
+		Kind: audit.KindChange, Outcome: audit.OutcomeSuccess, RequestID: "req-1", ObjectID: "", PrevHash: "",
+		Hash: "", Sequence: 0, FenceVersion: 0, PrincipalKind: "", JobID: "", Reason: "", Origin: nil,
+	}
+}
+
+// denialSink returns a valid sink with every field set.
+func denialSink(ns namespace.Namespace) notify.Sink {
+	return notify.Sink{
+		ID: "snk-1", Scope: notify.NewNamespaceScope(ns.ID, ns.Name), Kind: notify.SinkEmail, Name: "Ops",
+		Platform: "", Target: "ops@example.com", SecretRefs: nil, CreatedBy: "alice", Version: 0,
+	}
+}
+
+// checkDenialEntry checks that the audit log of scope holds one denial entry
+// of the attempted write.
+func checkDenialEntry(t *testing.T, s *Store, scope namespace.Name, e audit.Entry) {
+	t.Helper()
+
+	listing, err := s.List(t.Context(), scope, audit.Page{Size: 0, Before: 0})
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+
+	denials := 0
+
+	for i := range listing.Entries {
+		entry := &listing.Entries[i]
+		if entry.Kind == audit.KindSecurity && entry.Outcome == audit.OutcomeDenied {
+			denials++
+
+			if entry.Subject != "alice" || entry.Reason != notify.ReasonFenceMismatch ||
+				entry.Action != e.Action || entry.Object != e.Object {
+				t.Fatalf("denial entry = %+v, want alice, the reason and the attempted action", entry)
+			}
+		}
+	}
+
+	if denials != 1 {
+		t.Fatalf("denial entries = %d, want 1", denials)
 	}
 }

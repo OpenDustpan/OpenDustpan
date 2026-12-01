@@ -39,7 +39,8 @@ func goodEvents() *authgate.LockEvents {
 	return &authgate.LockEvents{
 		Locked: entryOf(authgate.ActionNameLocked), Ended: entryOf(authgate.ActionNameLockEnded),
 		Alert: notify.Notification{
-			ID: "", Type: notify.SignInLocked, Scope: "", Object: "", ObjectID: "", Subject: "", Agent: "",
+			ID: "", Type: notify.SignInLocked, Scope: notify.ServerScope(), Object: "", ObjectID: "", Subject: "",
+			Agent:    "",
 			Severity: 0, Summary: "", Links: nil, Attributes: nil, Recipients: nil, DedupeKey: "",
 			At: time.Time{}, Sequence: 0,
 		},

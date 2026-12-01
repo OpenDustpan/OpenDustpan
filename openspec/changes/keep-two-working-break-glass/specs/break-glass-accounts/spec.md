@@ -20,6 +20,22 @@ If a disable or a delete leaves no enabled break-glass account, then the server 
 - **WHEN** a site administrator disables one of two accounts in maintenance mode
 - **THEN** the server accepts the change
 
+### Requirement: refuse-bad-key
+
+When an administrator adds or rotates the passkey of a break-glass account, the server SHALL refuse a public key that is not a COSE key of an algorithm that the passkey sign-in accepts, in the handler, in the port validation and in the service, and SHALL NOT count a refused key in the working count.
+
+#### Scenario: Key that is not a COSE key
+- **WHEN** an administrator adds a passkey whose public key is random bytes
+- **THEN** the server answers 400, stores no account and no passkey, and writes an audit entry with outcome denied
+
+#### Scenario: Key of an algorithm that the sign-in does not accept
+- **WHEN** an administrator rotates a passkey with a COSE key of an algorithm that the sign-in does not accept
+- **THEN** the server refuses the rotation, the old passkey stays working and the working count does not change
+
+#### Scenario: Truncated key
+- **WHEN** a request carries a truncated COSE key
+- **THEN** the server refuses it in each layer, also when the other layers do not check the key
+
 ### Requirement: sweep-exempt
 
 The inactivity sweep SHALL NOT disable a break-glass account, and SHALL write one audit record for each break-glass account that it skips.

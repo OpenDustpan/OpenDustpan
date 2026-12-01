@@ -10,11 +10,11 @@
 The workflows have no test harness on main (`rg -l auto-regen --glob '!*.yml' .` finds only `scripts/auto-regen.sh`). Each case below runs once on a test pull request after the merge, and the pull request body of the fix records the run IDs.
 
 - [ ] 2.1 (`scripts/auto-regen.sh`, `cmd_dispatch`) A dispatch for a pull request head that already has a running resolve run logs the skip line of task 1.4 and starts no run. Check: the run list shows one resolve run for that head.
-- [ ] 2.2 (`.github/workflows/auto-regen-resolve.yml`) A push to main while a resolve run works does not cancel that run. Check: the run ends `success`, not `cancelled`, after the staged auto-regen-resolve.yml is moved into place.
+- [ ] 2.2 (`.github/workflows/auto-regen-resolve.yml`) A push to main while a resolve run works does not cancel that run. Check: the run ends `success`, not `cancelled`, after the staged `.github-workflows-staging/auto-regen-resolve.yml` is moved into place.
 - [ ] 2.3 (`.github/workflows/auto-regen-push.yml`, `cmd_match_run` in `scripts/auto-regen.sh`) A new head of the pull request during a resolve run: the push workflow refuses the older result (the head moved) and pushes nothing. Check: the log of the push run says that the head does not match, after the staged files are moved into place.
 - [ ] 2.4 (`scripts/auto-regen.sh`, `check-patch`) A patch that changes a file outside the generated paths is still refused by `check-patch`. Check: the push run logs the refusal and pushes nothing.
 
 ## 3. Definition of done
 
 - [ ] 3.1 (`.github/workflows/auto-regen-push.yml`) A pull request with a stale generated file gets its regenerated files pushed by `auto-regen-push`. Check: the run list of `.github/workflows/auto-regen-push.yml` shows a `success` run with the push, after the staged files are moved into place. Confirmed by: the driver's gates.
-- [ ] 3.2 Run the full check (`Makefile`). Check: `make check` reports zero findings.
+- [ ] 3.2 Run the full check (`Makefile`). Check: `make check` reports zero findings. Confirmed by: CI (the agent runs the fast checks only).

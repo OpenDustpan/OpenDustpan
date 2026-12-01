@@ -218,7 +218,7 @@ func requireSealed(t *testing.T, items []notify.SealedSecret, plains ...string) 
 func checkKeyNotStored(t *testing.T, f fixture, s sinkWire) {
 	t.Helper()
 
-	sealed, err := f.store.NotificationSinks().SinkSecrets(t.Context(), "acme", s.ID)
+	sealed, err := f.store.NotificationSinks().SinkSecrets(t.Context(), f.scope(t), s.ID)
 	if err != nil || len(sealed) != 2 {
 		t.Fatalf("stored secrets = %d (%v), want 2: the URL and the signing key", len(sealed), err)
 	}
@@ -277,7 +277,7 @@ func shownTexts(t *testing.T, f fixture, created response, s sinkWire) []string 
 		shown = append(shown, fmt.Sprintf("%+v", entries[i]))
 	}
 
-	sealed, err := f.store.NotificationSinks().SinkSecrets(t.Context(), "acme", s.ID)
+	sealed, err := f.store.NotificationSinks().SinkSecrets(t.Context(), f.scope(t), s.ID)
 	if err != nil || len(sealed) != 1 {
 		t.Fatalf("stored secrets = %d (%v), want 1", len(sealed), err)
 	}
@@ -471,7 +471,7 @@ func TestReplaceChatURLIsANewSecret(t *testing.T) {
 	s := f.makeChat(t, "Chat")
 	path := base + "/" + s.ID
 
-	before, err := f.store.NotificationSinks().Sinks(t.Context(), "acme")
+	before, err := f.store.NotificationSinks().Sinks(t.Context(), f.scope(t))
 	if err != nil || len(before) != 1 {
 		t.Fatalf("Sinks = %d (%v), want 1", len(before), err)
 	}
@@ -483,7 +483,7 @@ func TestReplaceChatURLIsANewSecret(t *testing.T) {
 	got := f.do(t, send("admin", http.MethodPut, path, body))
 	wantCode(t, "new URL", got, http.StatusOK)
 
-	after, err := f.store.NotificationSinks().Sinks(t.Context(), "acme")
+	after, err := f.store.NotificationSinks().Sinks(t.Context(), f.scope(t))
 	if err != nil || len(after) != 1 || len(after[0].SecretRefs) != 1 ||
 		after[0].SecretRefs[0] == before[0].SecretRefs[0] {
 		t.Fatalf("Sinks after the change = %+v (%v), want a new secret ref", after, err)
@@ -514,7 +514,7 @@ func TestReplaceChatRefusals(t *testing.T) {
 		t.Error("the refusal echoes the URL")
 	}
 
-	again, err := f.store.NotificationSinks().Sinks(t.Context(), "acme")
+	again, err := f.store.NotificationSinks().Sinks(t.Context(), f.scope(t))
 	if err != nil || len(again) != 1 || again[0].Version != 1 {
 		t.Errorf("sink after the refusals = %+v, %v, want version 1", again, err)
 	}
@@ -923,7 +923,7 @@ func TestTestFailsClosedWithoutAUsableURL(t *testing.T) {
 func (f fixture) replaceURLItem(t *testing.T, id, url string) {
 	t.Helper()
 
-	stored0, err := f.store.NotificationSinks().Sinks(t.Context(), "acme")
+	stored0, err := f.store.NotificationSinks().Sinks(t.Context(), f.scope(t))
 	if err != nil || len(stored0) != 1 {
 		t.Fatalf("Sinks = %d (%v), want 1", len(stored0), err)
 	}
@@ -969,7 +969,8 @@ func TestAnswerHoldsOnlyTheHostOfAWholeURLTarget(t *testing.T) {
 
 			for _, kind := range []notify.SinkKind{notify.SinkWebhook, notify.SinkChat} {
 				s := notify.Sink{
-					ID: "snk-1", Scope: "acme", Kind: kind, Name: "Ops", Platform: "", Target: tc.target,
+					ID: "snk-1", Scope: notify.NewNamespaceScope("ns-acme", "acme"), Kind: kind, Name: "Ops",
+					Platform: "", Target: tc.target,
 					SecretRefs: []string{"itm-1", "itm-2"}, CreatedBy: "ana", Version: 1,
 				}
 
@@ -1004,7 +1005,8 @@ func TestURLSetIsFalseForThePlaceholder(t *testing.T) {
 			t.Parallel()
 
 			s := notify.Sink{
-				ID: "snk-1", Scope: "acme", Kind: notify.SinkWebhook, Name: "Ops", Platform: "",
+				ID: "snk-1", Scope: notify.NewNamespaceScope("ns-acme", "acme"), Kind: notify.SinkWebhook,
+				Name: "Ops", Platform: "",
 				Target: "hooks.example.com", SecretRefs: tc.refs, CreatedBy: "ana", Version: 1,
 			}
 

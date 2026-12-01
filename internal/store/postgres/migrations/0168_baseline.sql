@@ -1785,14 +1785,19 @@ CREATE TABLE workspace_claims (
     ended_at_ms bigint DEFAULT 0 NOT NULL,
     lease_ends_at_ms bigint DEFAULT 0 NOT NULL,
     renewed_at_ms bigint DEFAULT 0 NOT NULL,
+    blocker_id text DEFAULT ''::text NOT NULL,
+    overlap_address text DEFAULT ''::text NOT NULL,
     CONSTRAINT workspace_claims_base_check CHECK ((base <> ''::text)),
+    CONSTRAINT workspace_claims_blocker_check CHECK (((state = 'refused'::text) = (blocker_id <> ''::text))),
     CONSTRAINT workspace_claims_id_check CHECK ((id <> ''::text)),
     CONSTRAINT workspace_claims_lease_ends_at_ms_check CHECK ((lease_ends_at_ms >= 0)),
     CONSTRAINT workspace_claims_lease_job_check CHECK (((job_id = ''::text) = (lease_ends_at_ms > 0))),
+    CONSTRAINT workspace_claims_overlap_check CHECK (((blocker_id = ''::text) = (overlap_address = ''::text))),
     CONSTRAINT workspace_claims_principal_check CHECK ((principal <> ''::text)),
+    CONSTRAINT workspace_claims_refused_job_check CHECK (((state <> 'refused'::text) OR (job_id <> ''::text))),
     CONSTRAINT workspace_claims_renewed_at_ms_check CHECK ((renewed_at_ms >= 0)),
     CONSTRAINT workspace_claims_seq_check CHECK ((seq >= 1)),
-    CONSTRAINT workspace_claims_state_check CHECK ((state = ANY (ARRAY['accepted'::text, 'ended'::text])))
+    CONSTRAINT workspace_claims_state_check CHECK ((state = ANY (ARRAY['accepted'::text, 'ended'::text, 'refused'::text])))
 );
 
 CREATE TABLE workspace_resource_changes (

@@ -4,7 +4,7 @@ The registry refuses a publish at a request limit and at the unpack limits. The 
 
 ## Decisions
 
-1. **One source for each limit.** Add one value type, `registry.Limits`, in `pkg/registry` with the six limits. The handler, the unpack and the new route read the same value. The route cannot show a value that a check does not use.
+1. **One source for each limit.** Add one NEW value type, `registry.Limits`, in NEW file `pkg/registry/limits.go` with the six limits. The handler, the unpack and the new route read the same value. The route cannot show a value that a check does not use.
 2. **A read route on the namespace.** Add GET .../registry/limits to the route table with the action registry:read, like the other read routes. The answer holds numbers and a unit name for each limit.
 
 ## Structure
@@ -68,6 +68,21 @@ end
 | read boundary | I | A caller without a grant reads the registry limits of a namespace and learns its setup. | limit | The answer has a fixed size of six values. | Read the answer; expect six values. |
 | read boundary | I | A caller without a grant reads the registry limits of a namespace and learns its setup. | authorize at point of use | The route checks registry:read on the namespace object. | Ask with an access token without the grant; expect 403. |
 | read boundary | I | A caller without a grant reads the registry limits of a namespace and learns its setup. | fail closed | An unknown namespace gets 404 and a failed read of the grant gets a refusal. | Ask for an unknown namespace; expect 404. |
+
+## Contract
+
+NEW in `pkg/registry/limits.go`:
+
+```go
+// Limits holds the six limits of the registry. Its fields are unexported.
+type Limits struct{ /* six int64 values */ }
+
+// NewLimits returns the limits. It returns an error that wraps ErrInvalid
+// (the sentinel of pkg/registry on main) when a value is zero or less.
+func NewLimits(request, unpacked, files, file, expansion, manifest int64) (Limits, error)
+```
+
+Endpoint: `GET /api/dustpan/v1/namespaces/{namespace}/registry/limits`, action `registry:read`, no body and no query value. The answer is `{"request":{"value":<n>,"unit":"bytes"},"unpacked":{...,"unit":"bytes"},"files":{...,"unit":"files"},"file":{...,"unit":"bytes"},"expansion":{...,"unit":"ratio"},"manifest":{...,"unit":"bytes"}}`. Errors: 400 (body or query value), 403 (no read grant, names `registry:read` on the namespace), 404 (unknown namespace).
 
 ## Contracts
 

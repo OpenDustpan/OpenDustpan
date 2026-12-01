@@ -165,6 +165,15 @@ func TestSessionFailsClosedWithoutADependency(t *testing.T) {
 			mutate:  func(cfg *runnerapi.Config) { cfg.Operations = nil },
 			refused: []string{"renew", "step begin", "step end", "log", "finish"},
 		},
+		{
+			// The finish cannot read the phase kind without the job reader, so it
+			// cannot check the claim of an apply phase and must deny.
+			name: "no job reader",
+			mutate: func(cfg *runnerapi.Config) {
+				cfg.Jobs, cfg.Recorder, cfg.Plans, cfg.Artifacts, cfg.JobTokens = nil, nil, nil, nil, nil
+			},
+			refused: []string{"step begin", "step end", "log", "finish"},
+		},
 	}
 
 	for _, b := range wiringBackends() {
@@ -509,5 +518,108 @@ func TestJobPhaseRefusesWithoutAJobReader(t *testing.T) {
 				t.Fatalf("jobPhaseOf without the job reader = %v, want not-found with \"records no steps\"", err)
 			}
 		})
+	}
+}
+
+// phaseLookup is the session store with a claim lookup that names the phase
+// index phase of the job of the tests, whatever the stored claim says.
+type phaseLookup struct {
+	runner.SessionStore
+
+	phase int
+}
+
+func (p phaseLookup) LookupClaim(context.Context, durable.Claim) (runner.ClaimRecord, error) {
+	return runner.ClaimRecord{Job: phaseKey, Phase: p.phase, ClaimedAt: time.Time{}, HasSession: true}, nil
+}
+
+// TestJobPhaseBoundsRefused proves the bounds check of jobPhaseOf: a phase
+// index below zero or above the last phase of the job is refused with a client
+// error on the step, log and finish routes, and nothing reaches the recorder.
+// The job has one phase, so the index 1 is above the last.
+func TestJobPhaseBoundsRefused(t *testing.T) {
+	t.Parallel()
+
+	for _, phase := range []int{-1, 1, 1 << 20} {
+		for _, rt := range sessionRoutes() {
+			if rt.name == "renew" {
+				continue
+			}
+
+			t.Run(fmt.Sprintf("%s with phase %d", rt.name, phase), func(t *testing.T) {
+				t.Parallel()
+
+				s := newSessionEnv(t, wiringBackends()[0])
+				l := s.launch()
+
+				url := s.replica(func(cfg *runnerapi.Config) {
+					cfg.Handoffs = phaseLookup{SessionStore: cfg.Handoffs, phase: phase}
+				})
+
+				status, body := l.do(via(rt.build(l), url))
+				if status < http.StatusBadRequest || status >= http.StatusInternalServerError {
+					t.Fatalf("%s with phase %d = %d %s, want a client error", rt.name, phase, status, body)
+				}
+
+				s.checkUntouched(t)
+			})
+		}
+	}
+}
+
+// TestApplyPhaseCallsDeniedWithoutAcceptedClaim proves the session-layer check
+// of the apply phase on the step, log and finish routes. The job layer is off
+// (the recorder of the test has no gate), so only the session layer denies. A
+// job whose accepted claim ended gets 409 claim-required, and a job whose claim
+// the server refused gets 409 claim-overlap. Nothing reaches the recorder.
+func TestApplyPhaseCallsDeniedWithoutAcceptedClaim(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, code string
+		setup      func(t *testing.T, w *claimWorld) string
+	}{
+		{"an ended claim", protocol.ErrorClaimRequired, func(t *testing.T, w *claimWorld) string {
+			t.Helper()
+			w.registerClaim(t, "job-1", "aws_instance.a")
+
+			return "job-1"
+		}},
+		{"a refused claim", protocol.ErrorClaimOverlap, func(t *testing.T, w *claimWorld) string {
+			t.Helper()
+			w.registerClaim(t, "job-1", "aws_instance.a")
+			w.registerClaim(t, "job-2", "aws_instance.z")
+
+			return "job-2"
+		}},
+	} {
+		for _, rt := range sessionRoutes() {
+			if rt.name == "renew" {
+				continue
+			}
+
+			t.Run(tc.name+"/"+rt.name, func(t *testing.T) {
+				t.Parallel()
+
+				w := newClaimWorld(t, allowAllAuthorizer{})
+				jobID := tc.setup(t, w)
+				s := newApplyEnv(t, w, jobID)
+				l := s.launch()
+
+				// The session opened with the accepted claim. It ends, as the claim of
+				// a runner that the server no longer serves does.
+				now := time.UnixMilli(w.clock.Load()).UTC()
+				if _, err := w.registry.ReleaseByJob(t.Context(), w.env.fence, jobID, now); err != nil {
+					t.Fatalf("release: %v", err)
+				}
+
+				if tc.code == protocol.ErrorClaimOverlap {
+					w.refuseOverlap(t, "aws_instance.a")
+				}
+
+				l.expect(t, rt.name, rt.build(l), http.StatusConflict, tc.code)
+				s.checkUntouched(t)
+			})
+		}
 	}
 }
