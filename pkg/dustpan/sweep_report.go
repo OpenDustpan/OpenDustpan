@@ -220,7 +220,8 @@ func (s *sweepReportStore) OpenSweepReport(
 // rules.
 func (s *sweepReportStore) openFence(ctx context.Context, ns namespace.Name, operation durable.ID) namespace.Fence {
 	if s.denials.home != nil {
-		if own, ok := s.denials.home.of(ctx, durable.Claim{Owner: "", Operation: operation, Token: 0, ExpiresAt: time.Time{}}); ok {
+		claim := durable.Claim{Owner: "", Operation: operation, Token: 0, ExpiresAt: time.Time{}}
+		if own, ok := s.denials.home.of(ctx, claim); ok {
 			return own
 		}
 	}

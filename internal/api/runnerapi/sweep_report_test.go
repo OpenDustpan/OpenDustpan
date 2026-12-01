@@ -680,7 +680,10 @@ func TestSweepReportFinishRefused(t *testing.T) {
 			status, body := l.do(l.post(protocol.PathSessionFinish, protocol.Finish{Succeeded: true, Message: ""}))
 			if status != http.StatusBadRequest || errorCode(t, body) != "runner.sweep-no-finish" ||
 				errorMessage(t, body) != "a sweep has no finish" {
-				t.Fatalf("finish of a sweep = %d %s, want 400 runner.sweep-no-finish with a sweep has no finish", status, body)
+				t.Fatalf(
+					"finish of a sweep = %d %s, want 400 runner.sweep-no-finish with a sweep has no finish",
+					status, body,
+				)
 			}
 
 			entries := log.entriesOf(sweepFinishAction)

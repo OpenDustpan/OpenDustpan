@@ -1527,20 +1527,12 @@ func runOpenReportBadBlobKey(t *testing.T, f sweepFixture) {
 
 type fixedScanStore struct {
 	unmanaged.ScanStore
+
 	scan unmanaged.Scan
 }
 
 func (s fixedScanStore) Scan(context.Context, namespace.Name, string) (unmanaged.Scan, error) {
 	return s.scan, nil
-}
-
-type reportKeyScans struct {
-	unmanaged.ScanStore
-	key string
-}
-
-func (s reportKeyScans) ScanReportKey(context.Context, namespace.Name, string) (string, error) {
-	return s.key, nil
 }
 
 func runOpenReportScopeError(t *testing.T, f sweepFixture) {
@@ -1587,12 +1579,25 @@ func runOpenReportDecryptFailure(t *testing.T, f sweepFixture) {
 	}
 
 	key := unmanaged.SweepReportPrefix(seed.name.String(), seed.sweep) + "bad"
-	if err := f.blobs.Put(t.Context(), blob.Key(key), strings.NewReader(string(ct[0]))); err != nil {
+	err = f.blobs.Put(t.Context(), blob.Key(key), strings.NewReader(string(ct[0])))
+	if err != nil {
 		t.Fatalf("put: %v", err)
 	}
-	if _, err := f.store.UnmanagedScans().CompleteScan(t.Context(), unmanaged.ScanCompletion{
+
+	_, err = f.store.UnmanagedScans().CompleteScan(t.Context(), unmanaged.ScanCompletion{
 		Namespace: seed.name, ID: seed.sweep, Claim: seed.claim, Event: unmanaged.ScanEventUploaded,
-		ReportKey: key, Update: unmanaged.ScanUpdate{Scopes: []unmanaged.ReportScope{{Provider: "aws", Scope: "111111111111"}}, Counts: nil, Reason: ""},
+		ReportKey: key,
+		Update: unmanaged.ScanUpdate{
+			Scopes: []unmanaged.ReportScope{{
+				Provider: "aws",
+				Scope:    "111111111111",
+				Error:    "",
+				Regions:  nil,
+				Complete: false,
+			}},
+			Counts: nil,
+			Reason: "",
+		},
 	}, seed.fence, audit.Entry{
 		At: f.clock.Now(), Namespace: seed.name, Subject: seed.claim.Owner, IDPSubject: "", TokenID: "",
 		Action: "namespace:complete-sweep", Object: seed.name.String(), Version: "", ValuePath: "",
@@ -1600,7 +1605,8 @@ func runOpenReportDecryptFailure(t *testing.T, f sweepFixture) {
 		Channel: audit.ChannelAPI, Kind: audit.KindChange, Outcome: audit.OutcomeSuccess,
 		RequestID: "", ObjectID: "", PrevHash: "", Hash: "", Sequence: 0,
 		FenceVersion: seed.fence.FailoverVersion, Reason: "", PrincipalKind: "", JobID: "", Origin: nil,
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("complete with other key: %v", err)
 	}
 

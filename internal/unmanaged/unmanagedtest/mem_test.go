@@ -801,6 +801,14 @@ func (m *mem) AdvanceScan(
 
 	s.Status = to
 
+	if applyAdvanceScanUpdate(s, a, e.At) {
+		m.audited = append(m.audited, e)
+	}
+
+	return *s, nil
+}
+
+func applyAdvanceScanUpdate(s *unmanaged.Scan, a unmanaged.ScanAdvance, at time.Time) bool {
 	if a.Update.Scopes != nil {
 		s.Scopes = slices.Clone(a.Update.Scopes)
 	}
@@ -813,16 +821,12 @@ func (m *mem) AdvanceScan(
 		s.Reason = a.Update.Reason
 	}
 
-	if to.Terminal() {
-		s.EndedAt = e.At
+	if s.Status.Terminal() {
+		s.EndedAt = at
 	}
 
-	if a.Event == unmanaged.ScanEventDispatch || a.Event == unmanaged.ScanEventClaim ||
-		a.Event == unmanaged.ScanEventRelease || to.Terminal() {
-		m.audited = append(m.audited, e)
-	}
-
-	return *s, nil
+	return a.Event == unmanaged.ScanEventDispatch || a.Event == unmanaged.ScanEventClaim ||
+		a.Event == unmanaged.ScanEventRelease || s.Status.Terminal()
 }
 
 func (m *mem) Scan(_ context.Context, ns namespace.Name, id string) (unmanaged.Scan, error) {

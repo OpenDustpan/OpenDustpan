@@ -1971,9 +1971,12 @@ func testAdvanceScanAppendsAudit(t *testing.T, h Harness) {
 	}
 
 	f := h.Namespace(t, "acme")
-	must(t, "create target", h.Scans.CreateTarget(t.Context(), targetOf("acme", "aws"), f, auditOf("acme", "namespace:manage-targets")))
+	must(t, "create target",
+		h.Scans.CreateTarget(t.Context(), targetOf("acme", "aws"), f, auditOf("acme", "namespace:manage-targets")))
 
-	s, err := h.Scans.StartScan(t.Context(), scanOf(f.Namespace, unmanaged.ScanCloud, "aws"), f, auditOf("acme", "namespace:start-sweep"))
+	s, err := h.Scans.StartScan(
+		t.Context(), scanOf(f.Namespace, unmanaged.ScanCloud, "aws"), f, auditOf("acme", "namespace:start-sweep"),
+	)
 	must(t, "start", err)
 
 	for _, ev := range []unmanaged.ScanEvent{

@@ -344,6 +344,24 @@ func newSweepEnvWith(t *testing.T, b backend, report func(r io.Reader) error) (*
 	return &sessionEnv{env: e, jobs: jobs, claimer: claimer, logs: logs, pool: pool.ID, runner: r, work: work}, written
 }
 
+// checkSweepFinish proves the answer of a finish of a sweep session: 400 with
+// the code runner.sweep-no-finish and the message that a sweep has no finish,
+// and no write reaches the recorder or the claimer.
+func checkSweepFinish(t *testing.T, s *sessionEnv, l *launcher, rt sessionRoute) {
+	t.Helper()
+
+	status, body := l.do(rt.build(l))
+	if status != http.StatusBadRequest || errorCode(t, body) != "runner.sweep-no-finish" ||
+		errorMessage(t, body) != "a sweep has no finish" {
+		t.Fatalf(
+			"finish of a sweep = %d %s, want 400 runner.sweep-no-finish with a sweep has no finish",
+			status, body,
+		)
+	}
+
+	s.checkUntouched(t)
+}
+
 // TestSweepSessionHasNoSteps proves the check of the sweep claim: a session of
 // a sweep renews its claim, and every route that writes the record of a job
 // phase refuses it before the recorder or the claimer.
@@ -360,6 +378,12 @@ func TestSweepSessionHasNoSteps(t *testing.T) {
 
 				if rt.name == "renew" {
 					l.expect(t, "renew", rt.build(l), http.StatusOK, "")
+
+					return
+				}
+
+				if rt.name == "finish" {
+					checkSweepFinish(t, s, l, rt)
 
 					return
 				}

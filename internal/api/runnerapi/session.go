@@ -152,7 +152,9 @@ func (h *Handler) checkSession(r *http.Request, rt Route, c *call) error {
 		return h.refuseSession(r, nil, sessionStoreReason(err), fmt.Errorf("select job session: %w", err))
 	}
 
-		signed := runner.Signed{Method: r.Method, PathQuery: r.URL.RequestURI(), BodySHA256: sum}
+	signed := runner.Signed{
+		Method: r.Method, PathQuery: r.URL.RequestURI(), BodySHA256: sum,
+	}
 	if err = runner.CheckProof(sess.Key, proof, signed, h.now()); err != nil {
 		// The proof did not verify, so the subject is not authenticated. The
 		// entry names no runner and lands in the installation scope.
