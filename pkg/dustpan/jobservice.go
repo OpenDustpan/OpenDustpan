@@ -79,6 +79,20 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 		return nil, fmt.Errorf("job service: %w", err)
 	}
 
+	// A nil store must stay a nil interface: a typed nil would pass the nil check
+	// of the service, which answers job.unsupported for a server with no store of
+	// job logs.
+	var artifacts job.ArtifactStore
+
+	logStore, canRedact, err := newJobArtifactStore(svc, cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	if canRedact {
+		artifacts = logStore
+	}
+
 	starter, svcErr := job.NewService(job.ServiceConfig{
 		Store: cfg.jobStore, Units: jobUnits{facts: facts}, Planner: newJobPlanner(cfg),
 		Executors: []job.Executor{executor}, Decider: decider,
@@ -89,9 +103,9 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 		Gates:      jobGates{snapshots: gates, members: facts},
 		Fences:     jobFences{namespaces: svc.namespaces}, Freezes: freezes, Switches: nil, Now: cfg.now, NewID: nil,
 		Log: log, Approvers: &approvers, MaxPlanAge: 0, Groups: jobGroups{principals: principalStoreOf(cfg)},
-		// No adapter of job.ArtifactStore exists yet, so the service refuses a
-		// redaction of a log.
-		Artifacts: nil,
+		// The store of job logs, or nil when the server lacks a port that it needs:
+		// the service then refuses a redaction of a log.
+		Artifacts: artifacts,
 		// The same setting decides in the handler, the service and the store.
 		FreshGuard: freshGuard,
 	})

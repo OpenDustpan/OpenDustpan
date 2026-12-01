@@ -2,6 +2,7 @@ package postgres_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"slices"
@@ -109,6 +110,117 @@ func (f *redactionStoreFixture) SeedJob(t *testing.T, ns namespace.Name, id job.
 			t.Fatalf("insert log row of %s: %v", versions[i].ID, insertErr)
 		}
 	}
+}
+
+// planRowBody is the JSON body of a plan row, with the field names that the job
+// store reads.
+type planRowBody struct {
+	ID               string         `json:"id"`
+	ItemKey          string         `json:"itemKey"`
+	StateVersion     string         `json:"stateVersion"`
+	Parts            []planRowParts `json:"parts"`
+	CreatedAt        time.Time      `json:"createdAt"`
+	ExpiresAt        time.Time      `json:"expiresAt"`
+	RedactedAt       time.Time      `json:"redactedAt"`
+	ReservePhase     int            `json:"reservePhase"`
+	ReserveOperation string         `json:"reserveOperation"`
+	ReserveToken     int64          `json:"reserveToken"`
+}
+
+// planRowParts is one part in the body of a plan row.
+type planRowParts struct {
+	Kind       string `json:"kind"`
+	SHA256     string `json:"sha256"`
+	StoredMD5  string `json:"storedMd5"`
+	Size       int64  `json:"size"`
+	StoredSize int64  `json:"storedSize"`
+	Secret     bool   `json:"secret"`
+}
+
+// SeedPlan implements jobtest.RedactionStoreFixture. It stores the job id with
+// one plan phase that holds plan, the plan row, and the item key record of the
+// plan.
+func (f *redactionStoreFixture) SeedPlan(
+	t *testing.T, ns namespace.Name, id job.ID, state job.State, plan job.PlanRef,
+) {
+	t.Helper()
+
+	ctx := t.Context()
+
+	stored, err := f.GetNamespace(ctx, ns)
+	if err != nil {
+		t.Fatalf("get namespace %s: %v", ns, err)
+	}
+
+	fence := stored.Fence()
+	unit := history.Unit{Namespace: ns, Tool: "opentofu", ID: "unt-store"}
+
+	ref, err := job.PlanItem(unit, plan.ID).KeyRef()
+	if err != nil {
+		t.Fatalf("key ref of %s: %v", plan.ID, err)
+	}
+
+	k := secret.ItemKey{
+		CreatedAt: plan.CreatedAt, ShreddedAt: time.Time{}, Ref: ref, ID: plan.ItemKey, WrapperID: "builtin-1",
+		Blob: secret.ItemKeyBlobInfo{MD5: [16]byte{1}, Size: 1, Version: 1, Attempt: "abcdefghij0123456789"},
+	}
+	if _, keyErr := f.CreateItemKey(ctx, k, fence); keyErr != nil {
+		t.Fatalf("create item key of %s: %v", plan.ID, keyErr)
+	}
+
+	var noLog job.LogRef
+
+	j := seedJob(t, ns, id, []job.LogRef{noLog})
+	j.Phases[0].Steps = nil
+	j.Phases[0].Plan = &plan
+
+	if _, created, createErr := f.jobs.Create(ctx, j, nil, fence, nil); createErr != nil || !created {
+		t.Fatalf("create job %s: created %v, error %v", id, created, createErr)
+	}
+
+	body := planRowBody{
+		ID: plan.ID, ItemKey: string(plan.ItemKey), StateVersion: plan.StateVersion, Parts: nil,
+		CreatedAt: plan.CreatedAt, ExpiresAt: plan.ExpiresAt, RedactedAt: plan.RedactedAt,
+		ReservePhase: 0, ReserveOperation: "", ReserveToken: 0,
+	}
+
+	for _, p := range plan.Parts {
+		body.Parts = append(body.Parts, planRowParts{
+			Kind: string(p.Kind), SHA256: p.SHA256, StoredMD5: p.StoredMD5, Size: p.Size, StoredSize: p.StoredSize,
+			Secret: p.Secret,
+		})
+	}
+
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatalf("encode plan row %s: %v", plan.ID, err)
+	}
+
+	insertErr := f.ExecForTest(ctx,
+		`INSERT INTO job_plans (id, namespace_id, job_id, body, created_at_ms)
+		 SELECT $1, n.id, $2, $3, $4 FROM namespaces AS n WHERE n.name = $5`,
+		plan.ID, string(id), string(raw), plan.CreatedAt.UnixMilli(), ns.String())
+	if insertErr != nil {
+		t.Fatalf("insert plan row of %s: %v", plan.ID, insertErr)
+	}
+
+	// The job starts queued. The row takes the state that the case asks for.
+	stateErr := f.ExecForTest(ctx, `UPDATE jobs SET state = $1 WHERE id = $2`, string(state), string(id))
+	if stateErr != nil {
+		t.Fatalf("set the state of job %s: %v", id, stateErr)
+	}
+}
+
+// PlanRecord implements jobtest.RedactionStoreFixture.
+func (f *redactionStoreFixture) PlanRecord(t *testing.T, ns namespace.Name, id string) job.PlanRef {
+	t.Helper()
+
+	rec, err := f.jobs.Plan(t.Context(), ns, id)
+	if err != nil || rec.Plan == nil {
+		t.Fatalf("read plan %s: %+v, %v", id, rec, err)
+	}
+
+	return *rec.Plan
 }
 
 // seedJob returns a queued job with one step whose current log version is the

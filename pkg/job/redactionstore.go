@@ -107,24 +107,29 @@ type RedactionStore interface {
 	//     reserve,
 	//   - history.ErrRedacted when c.From is redacted.
 	CommitLogVersion(ctx context.Context, c LogVersionCommit) (LogRef, error)
-	// RedactItem redacts one log version of the job model, with the contract of
-	// history.Redactor.Redact: it checks the rule of CheckLogRedaction in the
-	// transaction, marks the version redacted with r.ID, shreds its item key,
-	// appends r with a pending shred row for history.LiveTarget and for each
-	// name in targets, and writes the audit entry e. The current version is the
-	// version that no later version of its step replaces. The store finds the
-	// version by its ID in the namespace, since r.Item names no job. A reserved
-	// version that is not committed is not a version of the job: it is
-	// history.ErrItemNotFound. Plans are not in this port yet.
+	// RedactItem redacts one log version or one plan of the job model, with the
+	// contract of history.Redactor.Redact. The kind of r.Item decides which one:
+	// secret.ItemKindJobLog or secret.ItemKindPlan. It checks the rule of
+	// CheckLogRedaction or CheckPlanRedaction in the transaction, marks the item
+	// redacted with the time r.At, shreds its item key, appends r with a pending
+	// shred row for history.LiveTarget and for each name in targets, and writes
+	// the audit entry e. The current version is the version that no later
+	// version of its step replaces. The store finds the item by its ID in the
+	// namespace, since r.Item names no job. A reserved version that is not
+	// committed is not a version of the job, and a reserved plan that has no
+	// part is not a plan: both are history.ErrItemNotFound. The mark of a plan
+	// is in the plan row and in the plan of the job. The state of the job of the
+	// plan decides the rule, and the unit of that job must be the unit of r.Item.
 	//
 	// It returns the stored record, with AuditHash set, and:
 	//   - namespace.ErrFenced when f is stale, and nothing is written,
-	//   - history.ErrItemNotFound when no version of the namespace has the ID
-	//     of r.Item,
-	//   - history.ErrInProgress for a version that is open,
+	//   - history.ErrItemNotFound when no version or plan of the namespace has
+	//     the ID of r.Item, or when the job of the plan is of another unit,
+	//   - history.ErrInProgress for a version that is open, and for a plan whose
+	//     job has not ended,
 	//   - history.ErrLatest for the current version when r.Cause is
 	//     history.CauseRequest,
-	//   - history.ErrRedacted with the stored record for a version that is
+	//   - history.ErrRedacted with the stored record for an item that is
 	//     redacted already,
 	//   - audit.ErrInvalidEntry for an audit entry that does not validate.
 	RedactItem(

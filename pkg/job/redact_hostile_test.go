@@ -81,6 +81,36 @@ func TestRedactHostileServiceRefusesBeforeAnyBlobRead(t *testing.T) {
 			mod:     func(l *job.LogRef) { l.ClosedAt = time.Time{} },
 			want:    history.ErrInProgress,
 		},
+		{
+			name:    "a version that is redacted already",
+			version: redactLogID,
+			seed:    nil,
+			mod:     func(l *job.LogRef) { l.RedactedAt = closed },
+			want:    history.ErrRedacted,
+		},
+		{
+			// A version that a newer version replaced and that is not redacted yet is
+			// the retry of a redaction: the service redacts it. A replaced version
+			// that is redacted already is refused.
+			name:    "a replaced version that is redacted already",
+			version: redactLogID,
+			seed: func(r *rig) {
+				older := versionOf(redactLogID)
+				older.RedactedAt = closed
+
+				current := versionOf("jlv-2")
+				current.Replaces = redactLogID
+
+				r.seed(func(j *job.Job) {
+					j.Phases[0].Steps = []job.StepRecord{{
+						Name: "plan", Token: 1, ExitCode: 0, StartedAt: closed, FinishedAt: closed, Log: &current,
+						Earlier: []job.LogRef{older},
+					}}
+				})
+			},
+			mod:  nil,
+			want: history.ErrRedacted,
+		},
 	}
 
 	for _, tc := range tests {

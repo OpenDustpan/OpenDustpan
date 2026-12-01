@@ -2,6 +2,7 @@ package jobstore_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -47,7 +48,8 @@ type hostileTx struct {
 	*fakeTx
 	keyProvider[secret.ItemKeyTx]
 
-	logs      map[string]jobstore.LogRow
+	logs       map[string]jobstore.LogRow
+	plans      map[string]jobstore.PlanRow
 	keys       map[secret.ItemRef]secret.ItemKey
 	redactions map[history.ItemRef]history.Redaction
 	entries    []audit.Entry
@@ -59,6 +61,7 @@ type hostileTx struct {
 type hostileSnapshot struct {
 	rows       map[job.ID]jobstore.Row
 	logs       map[string]jobstore.LogRow
+	plans      map[string]jobstore.PlanRow
 	keys       map[secret.ItemRef]secret.ItemKey
 	redactions map[history.ItemRef]history.Redaction
 	entries    []audit.Entry
@@ -67,14 +70,32 @@ type hostileSnapshot struct {
 // snapshotOf returns a copy of the state of h.
 func snapshotOf(h *hostileTx) hostileSnapshot {
 	return hostileSnapshot{
-		rows: maps.Clone(h.rows), logs: maps.Clone(h.logs), keys: maps.Clone(h.keys),
+		rows: maps.Clone(h.rows), logs: maps.Clone(h.logs), plans: maps.Clone(h.plans), keys: maps.Clone(h.keys),
 		redactions: maps.Clone(h.redactions), entries: slices.Clone(h.entries),
 	}
 }
 
 // restoreSnapshot sets the state of h to s, as a rollback does.
 func restoreSnapshot(h *hostileTx, s hostileSnapshot) {
-	h.rows, h.logs, h.keys, h.redactions, h.entries = s.rows, s.logs, s.keys, s.redactions, s.entries
+	h.rows, h.logs, h.plans, h.keys, h.redactions, h.entries = s.rows, s.logs, s.plans, s.keys, s.redactions, s.entries
+}
+
+// Plan implements jobstore.Tx.
+func (h *hostileTx) Plan(_ context.Context, _ namespace.Name, id string) (jobstore.PlanRow, bool, error) {
+	row, ok := h.plans[id]
+
+	return row, ok, nil
+}
+
+// UpdatePlan implements jobstore.Tx.
+func (h *hostileTx) UpdatePlan(_ context.Context, _ namespace.Name, r jobstore.PlanRow) error {
+	if _, ok := h.plans[r.ID]; !ok {
+		return job.ErrNotFound
+	}
+
+	h.plans[r.ID] = r
+
+	return nil
 }
 
 // Log implements jobstore.Tx.
@@ -221,7 +242,8 @@ func newHostileStore(t *testing.T) *hostileStore {
 	clock := time.UnixMilli(testClockMs).UTC()
 	tx := &hostileTx{
 		fakeTx: newFakeTx(clock), keyProvider: keyProvider[secret.ItemKeyTx]{keys: nil},
-		logs: map[string]jobstore.LogRow{}, keys: map[secret.ItemRef]secret.ItemKey{},
+		logs: map[string]jobstore.LogRow{}, plans: map[string]jobstore.PlanRow{},
+		keys:       map[secret.ItemRef]secret.ItemKey{},
 		redactions: map[history.ItemRef]history.Redaction{}, entries: nil, entryErr: nil,
 	}
 	tx.keyProvider.keys = hostileKeys{h: tx}
@@ -317,6 +339,10 @@ func (h *hostileStore) checkUnchanged(t *testing.T, before hostileSnapshot) {
 
 	if !maps.EqualFunc(h.tx.rows, before.rows, func(a, b jobstore.Row) bool { return a == b }) {
 		t.Error("a job row changed, want the rows as they were")
+	}
+
+	if !maps.Equal(h.tx.plans, before.plans) {
+		t.Error("a plan row changed, want the rows as they were")
 	}
 
 	if len(h.tx.redactions) != 0 {
@@ -514,4 +540,350 @@ func (h *hostileStore) storedTexts() []string {
 	}
 
 	return texts
+}
+
+// hostilePlan is the ID of the plan of the plan tests. The free text fields of
+// the plan hold hostileMatch.
+const hostilePlan = "pln-hostile"
+
+// hostilePlanParts returns the parts of a plan row whose free text fields hold
+// hostileMatch.
+func hostilePlanParts() string {
+	return fmt.Sprintf(`[{"kind":"plan-display","size":1,"sha256":%q,"secret":false,"storedSize":1,`+
+		`"storedMd5":%q}]`, hostileMatch, hostileMatch)
+}
+
+// hostilePlanBody returns the body of the plan row of the plan id. The body
+// names the item key with the ID key and holds the JSON text parts. A body whose
+// parts are "[]" is the body of a reserve.
+func hostilePlanBody(id string, key secret.ItemKeyID, parts string) string {
+	return fmt.Sprintf(`{"id":%q,"itemKey":%q,"stateVersion":%q,"parts":%s,"createdAt":"2026-01-01T00:00:00Z",`+
+		`"expiresAt":"2027-01-01T00:00:00Z","redactedAt":"0001-01-01T00:00:00Z","reservePhase":0,`+
+		`"reserveOperation":"","reserveToken":0}`, id, key, hostileMatch, parts)
+}
+
+// newHostilePlanStore returns the store of newHostileStore with one plan: the
+// plan phase of the job holds it, the plan row stores it, and its item key
+// record is not shredded. The job is in the state state.
+func newHostilePlanStore(t *testing.T, state job.State) *hostileStore {
+	t.Helper()
+
+	h := newHostileStore(t)
+
+	row := h.tx.rows["job-1"]
+
+	j, err := jobstore.RowToJob(&row)
+	if err != nil {
+		t.Fatalf("decode the job: %v", err)
+	}
+
+	at := time.UnixMilli(testClockMs).UTC().Add(-time.Hour)
+	plan := job.PlanRef{
+		ID: hostilePlan, ItemKey: secret.NewItemKeyID(), StateVersion: hostileMatch,
+		Parts: []job.PlanPart{{
+			Kind: job.OutputPlanDisplay, Size: 1, SHA256: hostileMatch, Secret: false, StoredSize: 1,
+			StoredMD5: hostileMatch,
+		}},
+		CreatedAt: at, ExpiresAt: history.ExpiresAt(at, history.DefaultRetention), RedactedAt: time.Time{},
+	}
+
+	j.Phases[0].Plan = &plan
+	j.State = state
+
+	h.tx.put(t, &j)
+
+	ref, err := job.PlanItem(hostileUnit(), hostilePlan).KeyRef()
+	if err != nil {
+		t.Fatalf("key ref of %s: %v", hostilePlan, err)
+	}
+
+	h.tx.keys[ref] = secret.ItemKey{
+		CreatedAt: at, ShreddedAt: time.Time{}, Ref: ref, ID: plan.ItemKey, WrapperID: "builtin-1",
+		Blob: secret.ItemKeyBlobInfo{MD5: [16]byte{1}, Size: 1, Version: 1, Attempt: "abcdefghij0123456789"},
+	}
+	h.tx.plans[hostilePlan] = jobstore.PlanRow{
+		ID: hostilePlan, Job: j.ID, Body: hostilePlanBody(hostilePlan, plan.ItemKey, hostilePlanParts()),
+		CreatedMs: at.UnixMilli(),
+	}
+
+	return h
+}
+
+// planRecord returns a valid redaction of the plan, which names its item key.
+func (h *hostileStore) planRecord(t *testing.T) history.Redaction {
+	t.Helper()
+
+	item := job.PlanItem(hostileUnit(), hostilePlan)
+
+	ref, err := item.KeyRef()
+	if err != nil {
+		t.Fatalf("key ref of %s: %v", hostilePlan, err)
+	}
+
+	return history.Redaction{
+		At: time.UnixMilli(testClockMs).UTC(), Item: item, ID: history.NewRedactionID(),
+		By: history.Actor{Subject: "ana", TokenID: "tok-1", JobID: ""}, Reason: "a secret in the plan",
+		Cause: history.CauseRequest, ItemKey: h.tx.keys[ref].ID, AuditHash: "", Blobs: nil, Targets: nil,
+	}
+}
+
+// planRowMark returns the redaction time of the plan in the plan row.
+func (h *hostileStore) planRowMark(t *testing.T) time.Time {
+	t.Helper()
+
+	var body struct {
+		RedactedAt time.Time `json:"redactedAt"`
+	}
+
+	if err := json.Unmarshal([]byte(h.tx.plans[hostilePlan].Body), &body); err != nil {
+		t.Fatalf("decode the plan row: %v", err)
+	}
+
+	return body.RedactedAt
+}
+
+// planJobMark returns the redaction time of the plan in the plan of the job.
+func (h *hostileStore) planJobMark(t *testing.T) time.Time {
+	t.Helper()
+
+	row := h.tx.rows["job-1"]
+
+	j, err := jobstore.RowToJob(&row)
+	if err != nil {
+		t.Fatalf("decode the job: %v", err)
+	}
+
+	return j.Phases[0].Plan.RedactedAt
+}
+
+// TestHostileRedactPlanControl is the control of the plan tests: with a valid
+// fence, a working audit chain and a job that has ended, the plan is redacted,
+// and both of its marks are set, so the checks of "nothing changed" are not
+// true by accident.
+func TestHostileRedactPlanControl(t *testing.T) {
+	t.Parallel()
+
+	h := newHostilePlanStore(t, job.StateSucceeded)
+	r := h.planRecord(t)
+
+	if _, err := h.s.RedactItem(t.Context(), r, nil, h.entry(hostilePlan), h.fence()); err != nil {
+		t.Fatalf("RedactItem of the plan = %v", err)
+	}
+
+	rowAt, jobAt := h.planRowMark(t), h.planJobMark(t)
+	if !rowAt.Equal(r.At) || !jobAt.Equal(r.At) {
+		t.Errorf("marks of the plan row and the plan of the job = %v, %v, want %v", rowAt, jobAt, r.At)
+	}
+
+	shredded := 0
+
+	for ref := range h.tx.keys {
+		if k := h.tx.keys[ref]; k.Shredded() {
+			shredded++
+		}
+	}
+
+	if shredded != 1 || len(h.tx.redactions) != 1 || len(h.tx.entries) != 1 {
+		t.Errorf("shredded keys = %d, redactions = %d, entries = %d, want 1 of each", shredded,
+			len(h.tx.redactions), len(h.tx.entries))
+	}
+}
+
+// TestHostileRedactPlanAuditInsertFails proves that a failed audit append in the
+// middle of RedactItem leaves no row changed: the plan row, the job row and the
+// key are written before the audit append, and the error rolls them back.
+func TestHostileRedactPlanAuditInsertFails(t *testing.T) {
+	t.Parallel()
+
+	h := newHostilePlanStore(t, job.StateSucceeded)
+	before := snapshotOf(h.tx)
+	h.tx.entryErr = errHostileAudit
+
+	_, err := h.s.RedactItem(t.Context(), h.planRecord(t), nil, h.entry(hostilePlan), h.fence())
+	if !errors.Is(err, errHostileAudit) {
+		t.Fatalf("RedactItem of a plan with a failed audit append = %v, want %v", err, errHostileAudit)
+	}
+
+	h.checkUnchanged(t, before)
+}
+
+// TestHostileRedactPlanOldHolderFence proves that the fence of an old holder
+// answers namespace.ErrFenced and writes nothing, for a plan.
+func TestHostileRedactPlanOldHolderFence(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		fence namespace.Fence
+		name  string
+	}{
+		{name: "an old failover version", fence: namespace.Fence{Namespace: testNamespace, FailoverVersion: hostileFence - 1}},
+		{name: "a newer failover version", fence: namespace.Fence{Namespace: testNamespace, FailoverVersion: hostileFence + 1}},
+		{name: "another namespace", fence: namespace.Fence{Namespace: "other", FailoverVersion: hostileFence}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newHostilePlanStore(t, job.StateSucceeded)
+			before := snapshotOf(h.tx)
+
+			_, err := h.s.RedactItem(t.Context(), h.planRecord(t), nil, h.entry(hostilePlan), tc.fence)
+			if !errors.Is(err, namespace.ErrFenced) {
+				t.Fatalf("RedactItem of a plan with the fence of %s = %v, want ErrFenced", tc.name, err)
+			}
+
+			h.checkUnchanged(t, before)
+		})
+	}
+}
+
+// TestHostileRedactPlanJobNotEnded proves that the plan of a job that has not
+// ended is refused with history.ErrInProgress, and nothing is written.
+func TestHostileRedactPlanJobNotEnded(t *testing.T) {
+	t.Parallel()
+
+	h := newHostilePlanStore(t, job.StateRunning)
+	before := snapshotOf(h.tx)
+
+	_, err := h.s.RedactItem(t.Context(), h.planRecord(t), nil, h.entry(hostilePlan), h.fence())
+	if !errors.Is(err, history.ErrInProgress) {
+		t.Fatalf("RedactItem of the plan of a job that has not ended = %v, want history.ErrInProgress", err)
+	}
+
+	h.checkUnchanged(t, before)
+}
+
+// TestHostileRedactPlanOfAnotherOwner proves that a plan is never redacted under
+// the name of a unit or a namespace that does not own it: the answer is
+// history.ErrItemNotFound, and nothing is written.
+func TestHostileRedactPlanOfAnotherOwner(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		unit history.Unit
+	}{
+		{name: "another unit of the namespace", unit: history.Unit{Namespace: testNamespace, Tool: "opentofu", ID: "unt-other"}},
+		{name: "another tool", unit: history.Unit{Namespace: testNamespace, Tool: "pulumi", ID: testUnitID}},
+		{name: "another namespace", unit: history.Unit{Namespace: "other", Tool: "opentofu", ID: testUnitID}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newHostilePlanStore(t, job.StateSucceeded)
+			before := snapshotOf(h.tx)
+
+			r := h.planRecord(t)
+			r.Item = job.PlanItem(tc.unit, hostilePlan)
+
+			e := h.entry(hostilePlan)
+			e.Namespace = tc.unit.Namespace
+
+			fence := namespace.Fence{Namespace: tc.unit.Namespace, FailoverVersion: hostileFence}
+
+			_, err := h.s.RedactItem(t.Context(), r, nil, e, fence)
+			if !errors.Is(err, history.ErrItemNotFound) {
+				t.Fatalf("RedactItem of a plan under %s = %v, want history.ErrItemNotFound", tc.name, err)
+			}
+
+			h.checkUnchanged(t, before)
+		})
+	}
+}
+
+// TestHostileRedactPlanReserve proves that the row of a reserve, which has no
+// part, is not a plan: the answer is history.ErrItemNotFound, and nothing is
+// written.
+func TestHostileRedactPlanReserve(t *testing.T) {
+	t.Parallel()
+
+	h := newHostilePlanStore(t, job.StateSucceeded)
+
+	row := h.tx.plans[hostilePlan]
+	row.Body = hostilePlanBody(hostilePlan, h.planRecord(t).ItemKey, "[]")
+	h.tx.plans[hostilePlan] = row
+
+	before := snapshotOf(h.tx)
+
+	_, err := h.s.RedactItem(t.Context(), h.planRecord(t), nil, h.entry(hostilePlan), h.fence())
+	if !errors.Is(err, history.ErrItemNotFound) {
+		t.Fatalf("RedactItem of a reserved plan = %v, want history.ErrItemNotFound", err)
+	}
+
+	h.checkUnchanged(t, before)
+}
+
+// TestHostileRedactPlanHoldsNoMatchText proves that no audit field, no record
+// and no error text holds the text that a plan holds in its free fields.
+func TestHostileRedactPlanHoldsNoMatchText(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		prepare func(t *testing.T, h *hostileStore) (history.Redaction, audit.Entry)
+		name    string
+		state   job.State
+	}{
+		{name: "a redaction", state: job.StateSucceeded, prepare: func(t *testing.T, h *hostileStore) (history.Redaction, audit.Entry) {
+			t.Helper()
+
+			return h.planRecord(t), h.entry(hostilePlan)
+		}},
+		{name: "a job that has not ended", state: job.StateRunning, prepare: func(t *testing.T, h *hostileStore) (history.Redaction, audit.Entry) {
+			t.Helper()
+
+			return h.planRecord(t), h.entry(hostilePlan)
+		}},
+		{name: "a plan of another unit", state: job.StateSucceeded, prepare: func(t *testing.T, h *hostileStore) (history.Redaction, audit.Entry) {
+			t.Helper()
+
+			r := h.planRecord(t)
+			r.Item = job.PlanItem(history.Unit{Namespace: testNamespace, Tool: "opentofu", ID: "unt-other"}, hostilePlan)
+
+			return r, h.entry(hostilePlan)
+		}},
+		{name: "a record of another item key", state: job.StateSucceeded, prepare: func(t *testing.T, h *hostileStore) (history.Redaction, audit.Entry) {
+			t.Helper()
+
+			r := h.planRecord(t)
+			r.ItemKey = secret.NewItemKeyID()
+
+			return r, h.entry(hostilePlan)
+		}},
+		{name: "an invalid audit entry", state: job.StateSucceeded, prepare: func(t *testing.T, h *hostileStore) (history.Redaction, audit.Entry) {
+			t.Helper()
+
+			e := h.entry(hostilePlan)
+			e.Action = ""
+
+			return h.planRecord(t), e
+		}},
+		{name: "a failed audit append", state: job.StateSucceeded, prepare: func(t *testing.T, h *hostileStore) (history.Redaction, audit.Entry) {
+			t.Helper()
+
+			h.tx.entryErr = errHostileAudit
+
+			return h.planRecord(t), h.entry(hostilePlan)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newHostilePlanStore(t, tc.state)
+			r, e := tc.prepare(t, h)
+
+			stored, err := h.s.RedactItem(t.Context(), r, []string{"dir:/backups"}, e, h.fence())
+
+			// The second call finds the plan redacted: its error and its stored
+			// record are read too.
+			again, againErr := h.s.RedactItem(t.Context(), r, nil, e, h.fence())
+
+			texts := h.storedTexts()
+			texts = append(texts, fmt.Sprint(err), fmt.Sprint(againErr), recordText(&stored), recordText(&again))
+
+			for _, text := range texts {
+				if strings.Contains(text, hostileMatch) {
+					t.Errorf("%s: %q holds the match text", tc.name, text)
+				}
+			}
+		})
+	}
 }

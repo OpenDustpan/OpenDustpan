@@ -25,6 +25,15 @@ type RedactionStoreFixture interface {
 	// version. Each version gets an item key record, not shredded, with the ID
 	// that the version names.
 	SeedJob(t *testing.T, ns namespace.Name, id job.ID, versions []job.LogRef)
+	// SeedPlan stores the job id of the namespace ns in the state state, with one
+	// plan phase that holds the plan, the plan row, and an item key record of the
+	// plan, not shredded, with the ID that plan.ItemKey names. The suite uses
+	// job.StateSucceeded for a job that has ended and job.StateRunning for a job
+	// that has not. The unit of the job is the unit of redactionStoreUnit.
+	SeedPlan(t *testing.T, ns namespace.Name, id job.ID, state job.State, plan job.PlanRef)
+	// PlanRecord returns the plan id as its row holds it. It fails the test when
+	// the row is missing.
+	PlanRecord(t *testing.T, ns namespace.Name, id string) job.PlanRef
 	// Job returns the stored job id. It fails the test when the job is missing.
 	Job(t *testing.T, id job.ID) job.Job
 	// AuditEntries returns the stored audit entries of ns, oldest first.
@@ -52,6 +61,8 @@ const (
 	// The person and the token of the audit entries and the records of the cases.
 	redactionStoreSubject = "ana"
 	redactionStoreToken   = "tok-1"
+	// redactionStoreAction is the action of the audit entries of the cases.
+	redactionStoreAction = "unit:redact"
 )
 
 // redactionStoreUnit returns the unit of the items of the cases.
@@ -106,6 +117,13 @@ func RunRedactionStore(t *testing.T, newFixture RedactionStoreFactory) {
 		{name: "a version that the job does not hold is ErrItemNotFound", test: testRedactMissing},
 		{name: "a stale fence changes nothing when redacting", test: testRedactFenced},
 		{name: "a failed audit write changes nothing when redacting", test: testRedactAuditFails},
+		{name: "a plan of an ended job is redacted", test: testRedactPlan},
+		{name: "a second redaction of a plan is ErrRedacted with the stored record", test: testRedactPlanTwice},
+		{name: "a plan of a job that has not ended is ErrInProgress", test: testRedactPlanRunning},
+		{name: "a plan that the namespace does not hold is ErrItemNotFound", test: testRedactPlanMissing},
+		{name: "a plan named under another unit is ErrItemNotFound", test: testRedactPlanOtherUnit},
+		{name: "a stale fence changes nothing when redacting a plan", test: testRedactPlanFenced},
+		{name: "a failed audit write changes nothing when redacting a plan", test: testRedactPlanAuditFails},
 	}
 
 	for _, tc := range cases {
@@ -722,7 +740,7 @@ func redactionStoreEntry(item history.ItemRef) audit.Entry {
 	return audit.Entry{
 		At: time.Time{}, Namespace: item.Unit.Namespace, Subject: redactionStoreSubject, IDPSubject: "",
 		TokenID: redactionStoreToken,
-		Action:  "unit:redact", Object: item.Unit.Tool + ":" + item.Unit.Namespace.String() + "/" + item.Unit.ID,
+		Action:  redactionStoreAction, Object: item.Unit.Tool + ":" + item.Unit.Namespace.String() + "/" + item.Unit.ID,
 		Version: item.Item, ValuePath: "", ValueCount: nil, Changes: nil, SourceIP: "192.0.2.1",
 		UserAgent: "jobtest", Channel: audit.ChannelAPI, Kind: audit.KindChange, Outcome: audit.OutcomeSuccess,
 		RequestID: "req-1", ObjectID: item.Unit.ID, PrevHash: "", Hash: "", Sequence: 0, FenceVersion: 0,
@@ -737,15 +755,23 @@ func redactionStoreRecord(t *testing.T, f RedactionStoreFixture) (history.ItemRe
 
 	item := job.LogItem(redactionStoreUnit(), versionOne)
 
+	return item, redactionOfItem(t, f, item, "a token in the log")
+}
+
+// redactionOfItem returns a valid redaction of item with the reason, which names
+// the item key that the store holds for item.
+func redactionOfItem(t *testing.T, f RedactionStoreFixture, item history.ItemRef, reason string) history.Redaction {
+	t.Helper()
+
 	k, err := itemKeyOfItem(t, f, item)
 	if err != nil {
-		t.Fatalf("item key of %s: %v", versionOne, err)
+		t.Fatalf("item key of %s: %v", item.Item, err)
 	}
 
-	return item, history.Redaction{
+	return history.Redaction{
 		At: time.Date(2026, time.October, 17, 9, 0, 0, 0, time.UTC), Item: item, ID: history.NewRedactionID(),
 		By:     history.Actor{Subject: redactionStoreSubject, TokenID: redactionStoreToken, JobID: ""},
-		Reason: "a token in the log",
+		Reason: reason,
 		Cause:  history.CauseRequest, ItemKey: k.ID, AuditHash: "", Blobs: nil, Targets: nil,
 	}
 }
@@ -978,4 +1004,254 @@ func testRedactAuditFails(t *testing.T, f RedactionStoreFixture) {
 		len(entries) != 0 {
 		t.Errorf("audit entries after a failed audit = %d, %v, want none", len(entries), auditErr)
 	}
+}
+
+// planOne is the ID of the plan of the plan cases.
+const planOne = "pln-1"
+
+// planPartStoredSize is the size of the sealed bytes of each part of the plan of
+// the cases.
+const planPartStoredSize = 2
+
+// storedPlan returns the plan planOne with both of its parts, not redacted. Its
+// item key ID is new.
+func storedPlan() job.PlanRef {
+	at := time.Date(2026, time.October, 16, 9, 0, 0, 0, time.UTC)
+
+	return job.PlanRef{
+		ID: planOne, ItemKey: secret.NewItemKeyID(), StateVersion: "sv-1",
+		Parts: []job.PlanPart{
+			{
+				Kind: job.OutputPlanDisplay, Size: 1, SHA256: "a1", Secret: false, StoredSize: planPartStoredSize,
+				StoredMD5: "00000000000000000000000000000000",
+			},
+			{
+				Kind: job.OutputPlanApply, Size: 1, SHA256: "b2", Secret: true, StoredSize: planPartStoredSize,
+				StoredMD5: "00000000000000000000000000000000",
+			},
+		},
+		CreatedAt: at, ExpiresAt: history.ExpiresAt(at, history.DefaultRetention), RedactedAt: time.Time{},
+	}
+}
+
+// planRedactionRecord returns the item of the plan planOne and a valid
+// redaction of it, which names its item key.
+func planRedactionRecord(t *testing.T, f RedactionStoreFixture) (history.ItemRef, history.Redaction) {
+	t.Helper()
+
+	item := job.PlanItem(redactionStoreUnit(), planOne)
+
+	return item, redactionOfItem(t, f, item, "a secret in the plan")
+}
+
+// assertPlanKept checks that the plan planOne is as the seed made it: its key is
+// not shredded, and neither the plan of the job nor the plan row has a
+// redaction time.
+func assertPlanKept(t *testing.T, f RedactionStoreFixture) {
+	t.Helper()
+
+	item := job.PlanItem(redactionStoreUnit(), planOne)
+
+	if _, keyErr := itemKeyOfItem(t, f, item); keyErr != nil {
+		t.Errorf("item key of %s = %v, want the key kept", planOne, keyErr)
+	}
+
+	j := f.Job(t, redactionStoreJob)
+	if p := j.Phases[0].Plan; p == nil || !p.RedactedAt.IsZero() {
+		t.Errorf("plan of the job = %+v, want the plan %s that is not redacted", p, planOne)
+	}
+
+	if row := f.PlanRecord(t, redactionStoreNamespace, planOne); !row.RedactedAt.IsZero() {
+		t.Errorf("plan row = %+v, want a plan that is not redacted", row)
+	}
+}
+
+// assertPlanRedacted checks that the plan planOne is redacted with the record
+// r: its key is shredded, and the plan of the job and the plan row hold the
+// time of r.
+func assertPlanRedacted(t *testing.T, f RedactionStoreFixture, r *history.Redaction) {
+	t.Helper()
+
+	if _, keyErr := itemKeyOfItem(t, f, r.Item); !errors.Is(keyErr, secret.ErrShredded) {
+		t.Errorf("item key after the redaction = %v, want ErrShredded", keyErr)
+	}
+
+	j := f.Job(t, redactionStoreJob)
+	if p := j.Phases[0].Plan; p == nil || !p.RedactedAt.Equal(r.At) {
+		t.Errorf("plan of the job = %+v, want the redaction time %v", p, r.At)
+	}
+
+	if row := f.PlanRecord(t, redactionStoreNamespace, planOne); !row.RedactedAt.Equal(r.At) {
+		t.Errorf("plan row = %+v, want the redaction time %v", row, r.At)
+	}
+}
+
+// assertNoAuditEntries checks that the audit log of the namespace is empty.
+func assertNoAuditEntries(t *testing.T, f RedactionStoreFixture) {
+	t.Helper()
+
+	if entries, err := f.AuditEntries(t.Context(), redactionStoreNamespace); err != nil || len(entries) != 0 {
+		t.Errorf("audit entries = %d, %v, want none", len(entries), err)
+	}
+}
+
+// testRedactPlan checks that the plan of an ended job is redacted once: its key
+// is shredded, the plan of the job and the plan row hold the redaction time, the
+// record is stored, and one audit entry is written.
+func testRedactPlan(t *testing.T, f RedactionStoreFixture) {
+	t.Helper()
+
+	fence := redactionStoreFence(t, f)
+	f.SeedPlan(t, redactionStoreNamespace, redactionStoreJob, job.StateSucceeded, storedPlan())
+
+	item, r := planRedactionRecord(t, f)
+
+	stored, err := f.RedactItem(t.Context(), r, []string{"dir:/backups"}, redactionStoreEntry(item), fence)
+	if err != nil {
+		t.Fatalf("RedactItem of a plan = %v", err)
+	}
+
+	if stored.ID != r.ID || stored.AuditHash == "" || len(stored.Targets) != 2 {
+		t.Errorf("stored record = %+v, want ID %s, an audit hash and two targets", stored, r.ID)
+	}
+
+	assertPlanRedacted(t, f, &r)
+
+	entries, err := f.AuditEntries(t.Context(), redactionStoreNamespace)
+	if err != nil || len(entries) != 1 || entries[0].Action != redactionStoreAction ||
+		entries[0].Hash != stored.AuditHash {
+		t.Errorf("audit entries = %+v, %v, want one %s entry with the hash %q", entries, err, redactionStoreAction,
+			stored.AuditHash)
+	}
+}
+
+// testRedactPlanTwice checks that a second redaction of the same plan answers
+// ErrRedacted with the stored record, and writes no second entry.
+func testRedactPlanTwice(t *testing.T, f RedactionStoreFixture) {
+	t.Helper()
+
+	fence := redactionStoreFence(t, f)
+	f.SeedPlan(t, redactionStoreNamespace, redactionStoreJob, job.StateSucceeded, storedPlan())
+
+	item, r := planRedactionRecord(t, f)
+
+	first, err := f.RedactItem(t.Context(), r, nil, redactionStoreEntry(item), fence)
+	if err != nil {
+		t.Fatalf("first RedactItem of a plan = %v", err)
+	}
+
+	again := r
+	again.ID = history.NewRedactionID()
+
+	got, err := f.RedactItem(t.Context(), again, nil, redactionStoreEntry(item), fence)
+	if !errors.Is(err, history.ErrRedacted) || got.ID != first.ID {
+		t.Errorf("second RedactItem of a plan = %+v, %v, want ErrRedacted with %s", got, err, first.ID)
+	}
+
+	entries, err := f.AuditEntries(t.Context(), redactionStoreNamespace)
+	if err != nil || len(entries) != 1 {
+		t.Errorf("audit entries after the second redaction = %d, %v, want 1", len(entries), err)
+	}
+}
+
+// testRedactPlanRunning checks that the plan of a job that has not ended is
+// refused, with nothing changed.
+func testRedactPlanRunning(t *testing.T, f RedactionStoreFixture) {
+	t.Helper()
+
+	fence := redactionStoreFence(t, f)
+	f.SeedPlan(t, redactionStoreNamespace, redactionStoreJob, job.StateRunning, storedPlan())
+
+	item, r := planRedactionRecord(t, f)
+
+	_, err := f.RedactItem(t.Context(), r, nil, redactionStoreEntry(item), fence)
+	if !errors.Is(err, history.ErrInProgress) {
+		t.Errorf("RedactItem of the plan of a running job = %v, want history.ErrInProgress", err)
+	}
+
+	assertPlanKept(t, f)
+	assertNoAuditEntries(t, f)
+}
+
+// testRedactPlanMissing checks that a plan that the namespace does not hold is
+// history.ErrItemNotFound, and the plan that it holds is not changed.
+func testRedactPlanMissing(t *testing.T, f RedactionStoreFixture) {
+	t.Helper()
+
+	fence := redactionStoreFence(t, f)
+	f.SeedPlan(t, redactionStoreNamespace, redactionStoreJob, job.StateSucceeded, storedPlan())
+
+	_, r := planRedactionRecord(t, f)
+	missing := job.PlanItem(redactionStoreUnit(), "pln-9")
+	r.Item = missing
+
+	if _, err := f.RedactItem(t.Context(), r, nil, redactionStoreEntry(missing), fence); !errors.Is(err,
+		history.ErrItemNotFound) {
+		t.Errorf("RedactItem of a missing plan = %v, want history.ErrItemNotFound", err)
+	}
+
+	assertPlanKept(t, f)
+	assertNoAuditEntries(t, f)
+}
+
+// testRedactPlanOtherUnit checks that the ID of a plan that the namespace holds
+// is history.ErrItemNotFound when the item names another unit than the unit of
+// the job of the plan, and the plan is not changed.
+func testRedactPlanOtherUnit(t *testing.T, f RedactionStoreFixture) {
+	t.Helper()
+
+	fence := redactionStoreFence(t, f)
+	f.SeedPlan(t, redactionStoreNamespace, redactionStoreJob, job.StateSucceeded, storedPlan())
+
+	_, r := planRedactionRecord(t, f)
+
+	other := redactionStoreUnit()
+	other.ID = "unt-other"
+	r.Item = job.PlanItem(other, planOne)
+
+	if _, err := f.RedactItem(t.Context(), r, nil, redactionStoreEntry(r.Item), fence); !errors.Is(err,
+		history.ErrItemNotFound) {
+		t.Errorf("RedactItem of a plan under another unit = %v, want history.ErrItemNotFound", err)
+	}
+
+	assertPlanKept(t, f)
+	assertNoAuditEntries(t, f)
+}
+
+// testRedactPlanFenced checks that a stale fence writes nothing.
+func testRedactPlanFenced(t *testing.T, f RedactionStoreFixture) {
+	t.Helper()
+
+	fence := redactionStoreFence(t, f)
+	f.SeedPlan(t, redactionStoreNamespace, redactionStoreJob, job.StateSucceeded, storedPlan())
+
+	item, r := planRedactionRecord(t, f)
+
+	_, err := f.RedactItem(t.Context(), r, nil, redactionStoreEntry(item), staleRedactionFence(fence))
+	if !errors.Is(err, namespace.ErrFenced) {
+		t.Errorf("RedactItem of a plan with a stale fence = %v, want ErrFenced", err)
+	}
+
+	assertPlanKept(t, f)
+	assertNoAuditEntries(t, f)
+}
+
+// testRedactPlanAuditFails checks that an invalid audit entry changes nothing.
+func testRedactPlanAuditFails(t *testing.T, f RedactionStoreFixture) {
+	t.Helper()
+
+	fence := redactionStoreFence(t, f)
+	f.SeedPlan(t, redactionStoreNamespace, redactionStoreJob, job.StateSucceeded, storedPlan())
+
+	item, r := planRedactionRecord(t, f)
+
+	e := redactionStoreEntry(item)
+	e.Action = ""
+
+	if _, err := f.RedactItem(t.Context(), r, nil, e, fence); !errors.Is(err, audit.ErrInvalidEntry) {
+		t.Errorf("RedactItem of a plan with an invalid entry = %v, want audit.ErrInvalidEntry", err)
+	}
+
+	assertPlanKept(t, f)
+	assertNoAuditEntries(t, f)
 }

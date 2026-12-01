@@ -36,6 +36,15 @@ type memRedactionStore struct {
 	// reserved holds the job of each reserved version that no commit made
 	// current. The job read does not show these versions.
 	reserved map[string]job.ID
+	// planRows holds the plan row of each plan, with the job of the plan. The row
+	// is a copy of the plan of the job, as the plan row of an adapter is.
+	planRows map[string]memPlanRow
+}
+
+// memPlanRow is the plan row of the reference adapter: the plan and its job.
+type memPlanRow struct {
+	plan job.PlanRef
+	job  job.ID
 }
 
 func newMemRedactionStore() *memRedactionStore {
@@ -44,7 +53,62 @@ func newMemRedactionStore() *memRedactionStore {
 		jobs:         map[job.ID]job.Job{},
 		jobNS:        map[job.ID]namespace.Name{},
 		reserved:     map[string]job.ID{},
+		planRows:     map[string]memPlanRow{},
 	}
+}
+
+// SeedPlan implements jobtest.RedactionStoreFixture. It stores the job id with
+// one plan phase that holds a copy of plan, the plan row, and the item key
+// record of the plan.
+func (m *memRedactionStore) SeedPlan(
+	t *testing.T, ns namespace.Name, id job.ID, state job.State, plan job.PlanRef,
+) {
+	t.Helper()
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	unit := history.Unit{Namespace: ns, Tool: "opentofu", ID: "unt-store"}
+
+	ref, err := job.PlanItem(unit, plan.ID).KeyRef()
+	if err != nil {
+		t.Fatalf("key ref: %v", err)
+	}
+
+	m.keys[ref] = secret.ItemKey{
+		CreatedAt: plan.CreatedAt, ShreddedAt: time.Time{}, Ref: ref, ID: plan.ItemKey, WrapperID: "builtin-1",
+		Blob: secret.ItemKeyBlobInfo{MD5: [16]byte{1}, Size: 1, Version: 1, Attempt: "abcdefghij0123456789"},
+	}
+
+	inJob := plan
+
+	var phase job.Phase
+	phase.Kind = job.PhasePlan
+	phase.Plan = &inJob
+
+	var j job.Job
+	j.ID = id
+	j.State = state
+	j.Phases = []job.Phase{phase}
+
+	m.jobs[id] = j
+	m.jobNS[id] = ns
+	m.planRows[plan.ID] = memPlanRow{plan: plan, job: id}
+}
+
+// PlanRecord implements jobtest.RedactionStoreFixture.
+func (m *memRedactionStore) PlanRecord(t *testing.T, _ namespace.Name, id string) job.PlanRef {
+	t.Helper()
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	row, ok := m.planRows[id]
+	if !ok {
+		t.Fatalf("plan row %s is not stored", id)
+	}
+
+	return row.plan
 }
 
 // redactKeyTx is the item key transaction of the reference adapter. The caller
@@ -296,8 +360,8 @@ func (m *memRedactionStore) CommitLogVersion(_ context.Context, c job.LogVersion
 	return next, nil
 }
 
-// RedactItem implements job.RedactionStore for a log version. It follows the
-// rules of history.Redactor.Redact.
+// RedactItem implements job.RedactionStore for a log version and for a plan. It
+// follows the rules of history.Redactor.Redact.
 func (m *memRedactionStore) RedactItem(
 	_ context.Context, r history.Redaction, targets []string, e audit.Entry, f namespace.Fence,
 ) (history.Redaction, error) {
@@ -306,6 +370,10 @@ func (m *memRedactionStore) RedactItem(
 
 	if err := m.fenced(f); err != nil {
 		return history.Redaction{}, err
+	}
+
+	if r.Item.Kind == secret.ItemKindPlan {
+		return m.redactPlanLocked(r, targets, e, f)
 	}
 
 	hit, found := m.versionLocked(r.Item.Item)
@@ -351,6 +419,74 @@ func (m *memRedactionStore) RedactItem(
 	m.redactions[r.ID] = r
 
 	return r, nil
+}
+
+// redactPlanLocked redacts the plan of r.Item with the rule of
+// job.CheckPlanRedaction. The caller holds the lock and has checked the fence.
+func (m *memRedactionStore) redactPlanLocked(
+	r history.Redaction, targets []string, e audit.Entry, f namespace.Fence,
+) (history.Redaction, error) {
+	row, found := m.planRows[r.Item.Item]
+	if !found || m.jobNS[row.job] != f.Namespace || r.Item.Unit.ID != "unt-store" {
+		return history.Redaction{}, history.ErrItemNotFound
+	}
+
+	if stored, findErr := m.redactionOfLocked(r.Item); findErr == nil {
+		return stored, history.ErrRedacted
+	}
+
+	j := m.jobs[row.job]
+	if err := job.CheckPlanRedaction(j.State); err != nil {
+		return history.Redaction{}, err
+	}
+
+	if err := r.Validate(); err != nil {
+		return history.Redaction{}, err
+	}
+
+	e.At = r.At
+	if err := e.Validate(); err != nil {
+		return history.Redaction{}, fmt.Errorf("audit entry: %w", err)
+	}
+
+	if err := m.shredLocked(r.Item, r.At); err != nil {
+		return history.Redaction{}, err
+	}
+
+	row.plan.RedactedAt = r.At
+	m.planRows[r.Item.Item] = row
+
+	if inJob := j.Phases[0].Plan; inJob != nil && inJob.ID == row.plan.ID {
+		inJob.RedactedAt = r.At
+	}
+
+	e.Hash = m.appendEntryLocked(e, f)
+	r.AuditHash = e.Hash
+	r.Targets = newShredTargets(targets)
+	m.redactions[r.ID] = r
+
+	return r, nil
+}
+
+// shredLocked marks the item key of item shredded at at. A key that is shredded
+// already keeps its first time. The caller holds the lock.
+func (m *memRedactionStore) shredLocked(item history.ItemRef, at time.Time) error {
+	ref, err := item.KeyRef()
+	if err != nil {
+		return fmt.Errorf("key ref: %w", err)
+	}
+
+	k, ok := m.keys[ref]
+	if !ok {
+		return secret.ErrKeyNotFound
+	}
+
+	if !k.Shredded() {
+		k.ShreddedAt = at
+		m.keys[ref] = k
+	}
+
+	return nil
 }
 
 // versionHit is a log version that versionLocked found, and whether it is the
