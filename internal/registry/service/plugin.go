@@ -137,6 +137,10 @@ func (s *Service) ResolvePluginArchive(ctx context.Context, c *Caller, req Plugi
 	// A name that is not a namespace names no audit scope, so the refusal is
 	// recorded in the installation scope. The entry holds no text of the name.
 	// A caller can repeat this refusal, so it goes through the denial limiter.
+	// Defense in depth: validPluginRequest below and Address.Validate parse the
+	// namespace name too; this check stays so that a change of either cannot let
+	// a name that is not a namespace reach the store reads. It does not rely on
+	// validPluginRequest or Address.Validate.
 	if _, err := namespace.ParseName(req.Namespace.String()); err != nil {
 		s.denyServerLimited(ctx, c, identity.ActionRegistryRead, reasonInvalidRequest)
 

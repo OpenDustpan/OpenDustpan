@@ -57,7 +57,7 @@ var (
 	// ErrAuthorizeFailed reports an authorizer that failed with an error that is
 	// not a denial. The request is refused (fail closed). The text is fixed: the
 	// cause of the failure never reaches the caller.
-	ErrAuthorizeFailed = errors.New("the authorizer failed: try again later")
+	ErrAuthorizeFailed = errors.New("the authorizer failed; check the grants with opendustpan status and try again")
 )
 
 // Bounds of a release. The limits of the upload are a setting of the

@@ -42,9 +42,10 @@ type PluginPublishRequest struct {
 // identity.ErrDenied for a caller without the registry publish action on the
 // namespace (the check runs before any staged file is read or removed),
 // registry.ErrBadSignature, registry.ErrUntrustedKey,
-// registry.ErrBadArchive, releasecheck.ErrRefused, registry.ErrVersionExists,
-// namespace.ErrNotFound or namespace.ErrFenced. A refused publish stores no
-// release and no content key.
+// registry.ErrBadArchive, releasecheck.ErrRefused, registry.ErrVersionExists
+// or namespace.ErrFenced. A refused publish stores no release. A refusal after
+// the archives are copied to their content keys (a fence or store error when
+// the release is recorded) may leave those content keys in the blob store.
 //
 // A caller with no subject is refused with identity.ErrUnauthenticated and
 // writes no entry: the route refuses such a request with 401 first. A namespace

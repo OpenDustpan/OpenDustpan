@@ -80,6 +80,40 @@ func StreamBoundCheck(name string, n int64) error {
 	return streamWithinBound(name, &io.LimitedReader{R: nil, N: n})
 }
 
+// VerifyPluginRoles runs verifyPlugin of s alone on a plugin publish of
+// aws-extra 1.0.0 in rec, with one staged file for each role. The request check
+// does not run, so the input reaches verifyPlugin as if that check failed to
+// refuse it.
+func VerifyPluginRoles(ctx context.Context, s *Service, c *Caller, rec namespace.Namespace, roles ...FileRole) error {
+	staged := make([]StagedFile, 0, len(roles))
+
+	for _, role := range roles {
+		token, err := newToken()
+		if err != nil {
+			return err
+		}
+
+		staged = append(staged, StagedFile{Role: role, Name: "file-" + string(role), Token: token})
+	}
+
+	files, err := stagedKeys(rec.ID, staged)
+	if err != nil {
+		return err
+	}
+
+	view, err := s.scope(rec)
+	if err != nil {
+		return err
+	}
+
+	addr := registry.Address{Namespace: rec.Name, Kind: registry.KindPlugin, Name: "aws-extra", System: ""}
+	req := PublishRequest{Namespace: rec.Name, Name: "aws-extra", Version: "1.0.0", Protocols: nil, Files: staged}
+
+	_, err = s.verifyPlugin(ctx, c, publishing{view: view, req: req, addr: addr, files: files, rec: rec})
+
+	return err
+}
+
 // CheckPluginPublishRequest runs the request check of PublishPlugin alone, for
 // the external tests that prove each of its refusals with no other layer.
 func CheckPluginPublishRequest(req PluginPublishRequest) error {

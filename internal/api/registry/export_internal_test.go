@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 
+	"opendustpan.org/opendustpan/internal/api/idempotent"
 	"opendustpan.org/opendustpan/internal/registry/service"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/idempotency"
@@ -69,6 +70,25 @@ func AnswerOfPluginPublish() func(result any) (idempotency.Answer, error) {
 	return pluginReleaseAnswer(identity.Object{})
 }
 
+// SendPluginRelease sends the answer of a plugin publish for result, as the
+// publish handler does, for the external test that proves the entry of a failed
+// answer alone.
+func (h *Handler) SendPluginRelease(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, ns namespace.Name, result any,
+) {
+	a, err := h.pluginReleaseRecorded(r, p, identity.NamespaceObject(ns), result)
+	if err != nil {
+		h.writeError(r.Context(), w, err)
+
+		return
+	}
+
+	idempotent.Write(w, a)
+}
+
+// FailedAnswerReason is the fixed reason of the entry of a failed answer.
+const FailedAnswerReason = failedAnswerReason
+
 // NotFoundOfPlugin returns the 404 of a plugin that is not published, for the
 // external test that proves its empty name guard alone.
 func NotFoundOfPlugin(req service.PluginRequest) error {
@@ -126,6 +146,43 @@ func (h *Handler) SendWrappedPluginArchive(
 	}()
 
 	h.sendPluginArchive(ctx, w, wrap(archive))
+
+	return nil
+}
+
+// ClosablePluginSendable is the archive that the send-and-close step of the
+// download takes.
+type ClosablePluginSendable = closablePluginArchive
+
+// SendClosedPluginArchive resolves and opens the archive of file for p with the
+// service of h, in the namespace of the path of r, passes it through wrap, and
+// sends it with the send-and-close step of the download route, for the external
+// tests that prove the close of the archive. The step closes the wrapped
+// archive; wrap must close the archive it gets. It returns the error of the
+// resolve or of the open.
+func (h *Handler) SendClosedPluginArchive(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, file string,
+	wrap func(*service.PluginArchive) ClosablePluginSendable,
+) error {
+	ctx := r.Context()
+	caller := callerOf(r, p)
+
+	ns, err := namespace.ParseName(r.PathValue("namespace"))
+	if err != nil {
+		return fmt.Errorf("parse the namespace: %w", err)
+	}
+
+	ref, err := h.service.ResolvePluginArchive(ctx, caller, pluginRequestOf(ns, file))
+	if err != nil {
+		return err
+	}
+
+	archive, err := h.service.StreamPluginArchive(ctx, caller, ref)
+	if err != nil {
+		return err
+	}
+
+	h.sendAndClosePluginArchive(ctx, w, wrap(archive))
 
 	return nil
 }

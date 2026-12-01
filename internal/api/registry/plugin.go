@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/idempotent"
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/route"
@@ -153,7 +154,35 @@ func (h *Handler) publishPlugin(w http.ResponseWriter, r *http.Request, p identi
 		return
 	}
 
-	h.send(ctx, w, pluginReleaseAnswer(obj), rel)
+	a, err := h.pluginReleaseRecorded(r, p, obj, rel)
+	if err != nil {
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
+	idempotent.Write(w, a)
+}
+
+// pluginReleaseRecorded makes the answer of a plugin publish for result. When
+// the answer cannot be made, it records a denied publish entry with the fixed
+// reason failedAnswerReason before the caller answers the error, so the audit
+// log does not show only the success entry of the service for a request that
+// got an error. The entry holds no text of the result.
+func (h *Handler) pluginReleaseRecorded(
+	r *http.Request, p identity.Principal, obj identity.Object, result any,
+) (idempotency.Answer, error) {
+	a, err := pluginReleaseAnswer(obj)(result)
+	if err != nil {
+		h.guard.Record(r.Context(), r, p, refusal.Denial{
+			Action: identity.ActionRegistryPublish, Object: obj, Reason: failedAnswerReason,
+			ReasonWithin: nil, Window: 0,
+		})
+
+		return idempotency.Answer{}, err
+	}
+
+	return a, nil
 }
 
 const (
@@ -435,6 +464,9 @@ const (
 	// malformedPublishReason is the fixed reason of a plugin publish whose
 	// body cannot be read or decoded.
 	malformedPublishReason = "plugin publish with a body that is not valid"
+	// failedAnswerReason is the fixed reason of a plugin publish whose answer
+	// cannot be made from the result of the service.
+	failedAnswerReason = "plugin publish answer failed"
 )
 
 // downloadPlugin serves GET .../registry/plugins/{file}: the stored archive of
@@ -470,15 +502,7 @@ func (h *Handler) downloadPlugin(w http.ResponseWriter, r *http.Request, p ident
 		return
 	}
 
-	defer func() {
-		// The spool file goes away whatever the result. A failed close leaves
-		// nothing to answer: the bytes are sent or the connection is aborted.
-		if closeErr := archive.Close(); closeErr != nil {
-			h.logger.WarnContext(ctx, "close the plugin archive after the send", slog.String("cause", "close failed"))
-		}
-	}()
-
-	h.sendPluginArchive(ctx, w, archive)
+	h.sendAndClosePluginArchive(ctx, w, archive)
 }
 
 // pluginArchive is the checked archive that sendPluginArchive sends.
@@ -488,6 +512,27 @@ type pluginArchive interface {
 	SHA256() string
 	Size() int64
 	Finish(ctx context.Context, sendErr error)
+}
+
+// closablePluginArchive is a checked archive whose Close removes its spool
+// file. *service.PluginArchive satisfies it.
+type closablePluginArchive interface {
+	pluginArchive
+	io.Closer
+}
+
+// sendAndClosePluginArchive sends the checked archive and closes it whatever
+// the result: a whole send, a refused send or an aborted send.
+func (h *Handler) sendAndClosePluginArchive(ctx context.Context, w http.ResponseWriter, archive closablePluginArchive) {
+	defer func() {
+		// The spool file goes away whatever the result. A failed close leaves
+		// nothing to answer: the bytes are sent or the connection is aborted.
+		if closeErr := archive.Close(); closeErr != nil {
+			h.logger.WarnContext(ctx, "close the plugin archive after the send", slog.String("cause", "close failed"))
+		}
+	}()
+
+	h.sendPluginArchive(ctx, w, archive)
 }
 
 // sendPluginArchive sends the checked archive. Each failure records the failed
