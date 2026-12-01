@@ -24,7 +24,7 @@ Errors the person may hit, and the one command that helps:
 | The version is not a log version of this job. | 404 with code `job.not-found`. | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}` |
 | The step still runs, or the version is redacted already. | 409 with code `job.wrong-state`. The text of the answer names the cause. | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}` |
 | The caller holds `job:read` but not `unit:redact`. | 403 with code `access.denied` names `unit:redact`. | `GET /api/server/namespaces/{namespace}/grants` (`internal/api/server/access.go:283`, the grant list of the namespace; a namespace administrator adds the grant) |
-| The server has no job artifact store. | 501 with code `job.unsupported`. After this change, only a server with no blob store answers this. | `opendustpan doctor` |
+| The server has no job artifact store. | 422 with code `job.unsupported`. After this change, only a server with no blob store answers this. | `opendustpan doctor` |
 
 The two scenarios "Redact a secret" and "Unknown version" of #3251 cannot pass on a real server today. Evidence, each with the command that proves it:
 
