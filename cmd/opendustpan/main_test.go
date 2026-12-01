@@ -730,6 +730,18 @@ func TestServeRefusesNegativePluginSpools(t *testing.T) {
 		}
 	}
 
+	// The negative delta cutoff check is in the same function (checkCountFlags),
+	// so a separate row proves that this check refuses on its own.
+	var cutoff serveFlags
+
+	if err := newTestFlagSet(&cutoff).Parse([]string{"--checkpoint-delta-cutoff=-1"}); err != nil {
+		t.Fatalf("parse the delta cutoff: %v", err)
+	}
+
+	if err := cutoff.check(); !errors.Is(err, errDeltaCutoff) {
+		t.Fatalf("serve check with --checkpoint-delta-cutoff=-1 = %v, want errDeltaCutoff", err)
+	}
+
 	for _, value := range []string{"0", "8", "64"} {
 		var f serveFlags
 

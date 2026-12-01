@@ -70,8 +70,8 @@ func TestMaxPluginSpools_NegativeRefused(t *testing.T) {
 }
 
 // TestMaxPluginSpools_InSettingsAPI proves that the settings resource shows the
-// spool bound with its value and its source: the default 0 with the source
-// default, and a value of the static layer with its source.
+// spool bound with its value and its source: the effective default 8 with the
+// source default, and a value of the static layer with its source.
 func TestMaxPluginSpools_InSettingsAPI(t *testing.T) {
 	t.Parallel()
 
@@ -81,7 +81,7 @@ func TestMaxPluginSpools_InSettingsAPI(t *testing.T) {
 		value  float64
 		source string
 	}{
-		{"the default", nil, 0, "default"},
+		{"the default", nil, 8, "default"},
 		{"a value from the environment", settingtest.StaticMap{
 			pluginSpoolsKey: {Source: setting.SourceEnv, Value: "3", By: "DUSTPAN_MAX_PLUGIN_SPOOLS"},
 		}, 3, "env"},

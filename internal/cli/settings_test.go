@@ -420,7 +420,7 @@ func TestFileKeysAreUnique(t *testing.T) {
 
 // TestMaxPluginSpoolsDeclaration proves the bound of the plugin download
 // spools has one declaration with the flag, the variable, the file key and the
-// default 0, that dev takes it, and that the api component reads it. The start
+// default 8 (the effective value), that dev takes it, and that the api component reads it. The start
 // check of the binary refuses a negative value; TestServeRefusesNegativePluginSpools
 // in cmd/opendustpan proves that refusal, because this package holds no value check.
 func TestMaxPluginSpoolsDeclaration(t *testing.T) {
@@ -428,11 +428,11 @@ func TestMaxPluginSpoolsDeclaration(t *testing.T) {
 
 	s := cli.ByFlag("max-plugin-spools")
 	if s == nil || s.Kind != cli.KindInt || s.Env != "DUSTPAN_MAX_PLUGIN_SPOOLS" || s.File != "max-plugin-spools" ||
-		s.Default != "0" {
-		t.Fatalf("declaration = %+v, want the spool bound with the default 0", s)
+		s.Default != "8" {
+		t.Fatalf("declaration = %+v, want the spool bound with the effective default 8", s)
 	}
 
-	if !strings.Contains(s.Reference, "`0`: 8 plugin downloads") || !strings.Contains(s.Reference, "503") {
+	if !strings.Contains(s.Reference, "`8` plugin downloads") || !strings.Contains(s.Reference, "503") {
 		t.Fatalf("reference = %q, want the effective default and the 503 of a download over the bound", s.Reference)
 	}
 
@@ -446,7 +446,7 @@ func TestMaxPluginSpoolsDeclaration(t *testing.T) {
 }
 
 // TestMaxPluginSpoolsInTheSettingsAPI proves that the settings resource
-// declares the spool bound with the default 0, the kind int, and a text that
+// declares the spool bound with the effective default 8, the kind int, and a text that
 // names the effective value 8 and the refusal of a negative value.
 func TestMaxPluginSpoolsInTheSettingsAPI(t *testing.T) {
 	t.Parallel()
@@ -460,9 +460,9 @@ func TestMaxPluginSpoolsInTheSettingsAPI(t *testing.T) {
 
 		found = true
 
-		if d.Default != "0" || d.Kind != setting.KindInt || !strings.Contains(d.Doc, "8 plugin downloads") ||
+		if d.Default != "8" || d.Kind != setting.KindInt || !strings.Contains(d.Doc, "8 plugin downloads") ||
 			!strings.Contains(d.Doc, "negative value stops the start") {
-			t.Fatalf("settings resource declaration = %+v, want the default 0 and the effective value 8", d)
+			t.Fatalf("settings resource declaration = %+v, want the effective default 8", d)
 		}
 	}
 

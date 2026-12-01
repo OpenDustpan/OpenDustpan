@@ -383,11 +383,11 @@ var Settings = []*Setting{
 			"that can never fit answers 413.",
 	).WithFile("max-body-bytes-in-flight"),
 	intSetting(
-		"max-plugin-spools", "DUSTPAN_MAX_PLUGIN_SPOOLS", "0",
+		"max-plugin-spools", "DUSTPAN_MAX_PLUGIN_SPOOLS", "8",
 		"concurrent plugin downloads that hold a spool file, 0 means the default of 8 plugin downloads, "+
 			"a negative value stops the start (DUSTPAN_MAX_PLUGIN_SPOOLS)",
-		"`0`: 8 plugin downloads at the same time. Each download holds a temporary file of up to 512 MiB "+
-			"until the send ends. A download over the bound answers 503 with `Retry-After`.",
+		"`8` plugin downloads at the same time. `0` means the same as `8`. Each download holds a temporary "+
+			"file of up to 512 MiB until the send ends. A download over the bound answers 503 with `Retry-After`.",
 	).WithFile("max-plugin-spools"),
 	stringSetting(
 		"soft-delete-retention", "DUSTPAN_SOFT_DELETE_RETENTION", "720h",
