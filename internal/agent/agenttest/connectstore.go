@@ -1834,6 +1834,16 @@ func validEntries(entries []audit.Entry, grants []agent.GrantWrite) ([]audit.Ent
 	return out, nil
 }
 
+// CheckSponsors runs the sponsor checks of ConnectModel on sponsorIDs, so that
+// a test can reach the checks that agent.NewConnectWrite would refuse first.
+// It returns the error of checkSponsorsLocked.
+func (f *FakeConnectStore) CheckSponsors(sponsorIDs []string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.checkSponsorsLocked(sponsorIDs)
+}
+
 // checkSponsorsLocked returns agent.ErrConnectSponsorInvalid when a sponsor
 // is repeated, is not stored, or is a service principal or a disabled
 // person.
@@ -1842,29 +1852,27 @@ func (f *FakeConnectStore) checkSponsorsLocked(sponsorIDs []string) error {
 	// refuse this count too; this check stays so that a zero-value write
 	// cannot reach the staging of the record, which reads the first sponsor.
 	if len(sponsorIDs) < 1 || len(sponsorIDs) > 5 {
-		return agent.ErrConnectSponsorInvalid
+		return fmt.Errorf("%w: %d sponsors, want 1 to 5", agent.ErrConnectSponsorInvalid, len(sponsorIDs))
 	}
 
 	seen := map[string]bool{}
 
 	for _, id := range sponsorIDs {
-		// Defense in depth: agent.NewConnectWrite refuses a repeated sponsor,
-		// and only the zero write skips it, so no suite case reaches this
-		// check. It stays so that a change of the constructor cannot store
-		// one sponsor twice; it does not rely on the constructor.
+		// Defense in depth: agent.NewConnectWrite refuses a repeated sponsor
+		// too; this check stays so that a change of the constructor cannot
+		// store one sponsor twice. It does not rely on the constructor.
 		if seen[id] {
-			return agent.ErrConnectSponsorInvalid
+			return fmt.Errorf("%w: sponsor %q is repeated", agent.ErrConnectSponsorInvalid, id)
 		}
 
 		seen[id] = true
 
 		// Defense in depth: the kind check below refuses the zero principal
-		// of a missing sponsor too, so no case fails when only this check is
-		// removed. It stays so that a change of the kind check cannot accept
-		// a sponsor that the store does not hold.
+		// of a missing sponsor too; this check stays so that a change of the
+		// kind check cannot accept a sponsor that the store does not hold.
 		sp, ok := f.findPrincipalLocked(id)
 		if !ok {
-			return agent.ErrConnectSponsorInvalid
+			return fmt.Errorf("%w: sponsor %q is not stored", agent.ErrConnectSponsorInvalid, id)
 		}
 
 		// Defense in depth: the service validates the sponsors too; this

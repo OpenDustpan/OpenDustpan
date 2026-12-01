@@ -250,6 +250,69 @@ func TestGrantRefusesAProtectedRoleWhenTheGranteeCannotBeRead(t *testing.T) {
 	assertOneGrantDenial(t, f, "the grantee of a protected role cannot be read")
 }
 
+// errAppendFailed is the error of failingAppendStore.
+var errAppendFailed = errors.New("append failed")
+
+// failingAppendStore fails each append of a server entry and answers each
+// other call from the store.
+type failingAppendStore struct {
+	access.Store
+}
+
+func (failingAppendStore) AppendServer(context.Context, audit.Entry) (audit.Entry, error) {
+	return audit.Entry{}, errAppendFailed
+}
+
+// TestGrantRefusalKeepsTheAppendError proves that a refused grant of a
+// protected role to an agent stays refused when the append of its denied
+// entry fails: the error holds the refusal and the append error, and no grant
+// is stored.
+func TestGrantRefusalKeepsTheAppendError(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	ctx := t.Context()
+	dusty := makeAgent(t, f)
+
+	svc, err := access.NewService(access.ServiceConfig{
+		Store:      failingAppendStore{Store: f.store},
+		Directory:  f.store,
+		Namespaces: f.store,
+		Authorizer: f.authz,
+		Reach: access.ReachConfig{
+			Grants: f.store, Roles: f.store, Callers: f.store, Principals: f.store,
+			Collections: f.units, Units: f.store,
+		},
+		Now: nil, NewID: nil,
+		BootstrapAdmins: []string{"admin"}, Settings: nil, LimitGroups: nil,
+	})
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+
+	subject := access.Subject{Kind: access.SubjectPrincipal, ID: dusty.ID}
+
+	_, err = svc.Grant(ctx, grantEntry(), agentGranter(), access.GrantInput{
+		Object: identity.ServerObject(), Role: access.RoleSiteAdministrator, Subject: subject,
+	})
+	if !errors.Is(err, access.ErrInvalid) {
+		t.Fatalf("grant with a failed append = %v, want ErrInvalid", err)
+	}
+
+	if !errors.Is(err, errAppendFailed) {
+		t.Fatalf("grant with a failed append = %v, want the append error too", err)
+	}
+
+	grants, err := f.store.GrantsOf(ctx, subject)
+	if err != nil {
+		t.Fatalf("grants of the agent: %v", err)
+	}
+
+	if len(grants) != 0 {
+		t.Fatalf("grants of the agent = %+v, want none", grants)
+	}
+}
+
 // TestConnectGrantCheckRefusesAProtectedRoleForAnAgent runs the check of the
 // connect write in the transaction of a real grant write: a protected role
 // for an agent is refused and stores no grant, and a ceiling role passes.
