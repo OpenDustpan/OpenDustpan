@@ -4,6 +4,8 @@ version: 3
 
 Roadmap: `docs/roadmap.md:379` (Serve private Pulumi plugins for download.).
 
+Issue: #4110
+
 ## Why
 
 **Persona: developer.** A Developer publishes a private Pulumi resource plugin to the team registry and downloads it from the plugin download URL with a personal access token, with a clear refusal when the archive is bad.
