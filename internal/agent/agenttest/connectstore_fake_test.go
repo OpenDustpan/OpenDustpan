@@ -211,7 +211,7 @@ func newSponsorStore(t *testing.T, n int) (*agenttest.FakeConnectStore, []string
 func assertSponsorRefusal(t *testing.T, err error, want string) {
 	t.Helper()
 
-	if !errors.Is(err, agentpkg.ErrConnectSponsorInvalid) || !strings.Contains(err.Error(), want) {
+	if err == nil || !errors.Is(err, agentpkg.ErrConnectSponsorInvalid) || !strings.Contains(err.Error(), want) {
 		t.Fatalf("CheckSponsors = %v, want ErrConnectSponsorInvalid with %q", err, want)
 	}
 }
