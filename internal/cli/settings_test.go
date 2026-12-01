@@ -421,7 +421,8 @@ func TestFileKeysAreUnique(t *testing.T) {
 // TestMaxPluginSpoolsDeclaration proves the bound of the plugin download
 // spools has one declaration with the flag, the variable, the file key and the
 // default 0, that dev takes it, and that the api component reads it. The start
-// check of the binary refuses a negative value (cmd/opendustpan).
+// check of the binary refuses a negative value; TestServeRefusesNegativePluginSpools
+// in cmd/opendustpan proves that refusal, because this package holds no value check.
 func TestMaxPluginSpoolsDeclaration(t *testing.T) {
 	t.Parallel()
 

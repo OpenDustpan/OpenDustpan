@@ -13,8 +13,8 @@ import (
 )
 
 const (
-	// paddedArchiveBytes is the size of the padded archive of the review: it
-	// unpacks to one file of paddedFileBody.
+	// paddedArchiveBytes is the size of a padded archive that unpacks to one
+	// 17-byte file, the body paddedFileBody.
 	paddedArchiveBytes = 8_388_620
 	// paddedFileBody is the 17-byte file of the padded archive.
 	paddedFileBody = "seventeen bytes!!"
@@ -70,10 +70,10 @@ func gzipWithExtra(t *testing.T, data []byte, n int) []byte {
 	return buf.Bytes()
 }
 
-// paddedArchive returns the archive of the review: one gzip member with a tar
-// archive of one 17-byte file, then empty gzip members up to exactly
-// paddedArchiveBytes. The extra header field of the first member makes the
-// size exact.
+// paddedArchive returns an archive that unpacks to one 17-byte file, padded
+// with empty gzip members: one gzip member with a tar archive of the file,
+// then empty gzip members up to exactly paddedArchiveBytes. The extra header
+// field of the first member makes the size exact.
 func paddedArchive(t *testing.T) []byte {
 	t.Helper()
 
