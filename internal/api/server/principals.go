@@ -856,9 +856,9 @@ func (h *Handler) listPrincipals(
 }
 
 // agentPrincipalsOf answers the agent records of page with their sponsors,
-// their creator and their ceiling grants. A missing record or grant read
-// answers an error, never a row without its sponsors: a reader sees the
-// whole record or nothing.
+// their creator and their ceiling grants, the grants of the two ceiling roles
+// only. A missing record or grant read answers an error, never a row without
+// its sponsors: a reader sees the whole record or nothing.
 func (h *Handler) agentPrincipalsOf(
 	ctx context.Context, svc *principal.Service, page principal.Page[principal.Principal],
 ) (principalResult, error) {
@@ -890,6 +890,10 @@ func (h *Handler) agentPrincipalsOf(
 
 		ceiling := make([]grantResponse, 0, len(grants))
 		for i := range grants {
+			if grants[i].Role != access.RoleAgentToolsRead && grants[i].Role != access.RoleAgentTools {
+				continue
+			}
+
 			ceiling = append(ceiling, grantOf(grants[i]))
 		}
 

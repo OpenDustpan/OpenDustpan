@@ -2,9 +2,14 @@ package agenttest_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
+	agentpkg "opendustpan.org/opendustpan/internal/agent"
 	"opendustpan.org/opendustpan/internal/agent/agenttest"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -120,3 +125,93 @@ var (
 	_ agenttest.EntryLister    = (*fakeConnectReads)(nil)
 	_ agenttest.NamespaceMaker = (*fakeConnectReads)(nil)
 )
+
+// TestCheckSponsorCountGuard reaches the sponsor count guard of the fake
+// directly, past NewConnectWrite, which refuses the same counts first.
+func TestCheckSponsorCountGuard(t *testing.T) {
+	t.Parallel()
+
+	t.Run("no sponsor", func(t *testing.T) {
+		t.Parallel()
+
+		f, _ := newSponsorStore(t, 0)
+
+		assertSponsorRefusal(t, f.CheckSponsors(nil), "want 1 to 5")
+	})
+
+	t.Run("one to five sponsors", func(t *testing.T) {
+		t.Parallel()
+
+		f, ids := newSponsorStore(t, 5)
+
+		for n := 1; n <= 5; n++ {
+			if err := f.CheckSponsors(ids[:n]); err != nil {
+				t.Fatalf("CheckSponsors of %d sponsors = %v, want nil", n, err)
+			}
+		}
+	})
+
+	t.Run("six sponsors", func(t *testing.T) {
+		t.Parallel()
+
+		f, ids := newSponsorStore(t, 6)
+
+		assertSponsorRefusal(t, f.CheckSponsors(ids), "want 1 to 5")
+	})
+}
+
+// TestCheckSponsorRepeatGuard reaches the repeated-sponsor guard of the fake
+// directly, past NewConnectWrite, which refuses the same write first.
+func TestCheckSponsorRepeatGuard(t *testing.T) {
+	t.Parallel()
+
+	f, ids := newSponsorStore(t, 1)
+
+	assertSponsorRefusal(t, f.CheckSponsors([]string{ids[0], ids[0]}), "is repeated")
+}
+
+// TestCheckSponsorStoredGuard reaches the not-stored sponsor guard of the
+// fake directly, past NewConnectWrite.
+func TestCheckSponsorStoredGuard(t *testing.T) {
+	t.Parallel()
+
+	f, ids := newSponsorStore(t, 1)
+
+	assertSponsorRefusal(t, f.CheckSponsors([]string{ids[0], "prn-sponsor-missing"}), "is not stored")
+}
+
+// newSponsorStore returns a fake with n stored persons and their IDs.
+func newSponsorStore(t *testing.T, n int) (*agenttest.FakeConnectStore, []string) {
+	t.Helper()
+
+	f := agenttest.NewFakeConnectStore()
+
+	ids := make([]string, 0, n)
+	for i := range n {
+		id := fmt.Sprintf("prn-sponsor-%d", i)
+		p := principalpkg.Principal{
+			CreatedAt: time.Time{}, UpdatedAt: time.Time{}, DisabledAt: time.Time{},
+			ID: id, Subject: fmt.Sprintf("sponsor-%d@example.com", i), DisplayName: "",
+			Kind: principalpkg.KindPerson, Source: principalpkg.SourceLocal,
+			Namespace: "", GroupCount: 0, BreakGlass: false,
+		}
+
+		if err := f.StorePrincipal(p); err != nil {
+			t.Fatalf("store sponsor %s: %v", id, err)
+		}
+
+		ids = append(ids, id)
+	}
+
+	return f, ids
+}
+
+// assertSponsorRefusal fails unless err names ErrConnectSponsorInvalid with
+// want.
+func assertSponsorRefusal(t *testing.T, err error, want string) {
+	t.Helper()
+
+	if !errors.Is(err, agentpkg.ErrConnectSponsorInvalid) || !strings.Contains(err.Error(), want) {
+		t.Fatalf("CheckSponsors = %v, want ErrConnectSponsorInvalid with %q", err, want)
+	}
+}
