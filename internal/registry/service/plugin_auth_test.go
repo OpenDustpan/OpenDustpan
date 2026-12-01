@@ -70,12 +70,16 @@ func testPluginStoredNameInvalid(t *testing.T) {
 		t.Fatalf("store reads = %d, want 0", n)
 	}
 
-	entries := dlEntries(e)
-	if len(entries) != 1 {
-		t.Fatalf("entries = %d (%+v), want 1", len(entries), entries)
+	if n := len(dlEntries(e)); n != 0 {
+		t.Fatalf("entries in a namespace = %d, want 0", n)
 	}
 
-	dlCheckDenied(t, entries[0], "invalid-request")
+	entries := e.aud.serverEntries()
+	if len(entries) != 1 {
+		t.Fatalf("entries in the installation scope = %d (%+v), want 1", len(entries), entries)
+	}
+
+	dlCheckDenied(t, entries[0], "invalid-request", "ACME")
 }
 
 func testPluginCallerCheck(t *testing.T) {

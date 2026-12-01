@@ -196,9 +196,10 @@ func (s *Service) ResolvePluginArchive(ctx context.Context, c *Caller, req Plugi
 	// store with a request that is not valid. It does not rely on the route or on
 	// the earlier check.
 	if !validPluginRequest(addr, req) {
-		// The entry holds only the fields of the request that are in their
-		// allowlists (see recordable).
-		s.recordPlugin(ctx, c, pluginEvent{rec: rec, req: &req, arch: nil}, audit.OutcomeDenied, reasonInvalidRequest)
+		// The name of the record comes from the namespace store. A damaged row or a
+		// row of another version is untrusted input, so the entry goes to the
+		// installation scope with no text of the record and none of the request.
+		s.denyServerLimited(ctx, c, identity.ActionRegistryRead, reasonInvalidRequest)
 
 		return none, fmt.Errorf("%w: %w", registry.ErrNotFound, errPluginRequest)
 	}

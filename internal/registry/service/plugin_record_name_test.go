@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/registry/service"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/registry"
 )
@@ -19,7 +20,8 @@ import (
 // request, not of the record. The second check, on the address with the name
 // of the record, refuses the resolve with ErrNotFound before any read of the
 // release store. It fails when that second check is removed: the release store
-// is then read.
+// is then read. The refusal writes one denied entry in the installation scope
+// that holds no text of the record name.
 func TestPluginResolve_InvalidRecordNameRefused(t *testing.T) {
 	t.Parallel()
 
@@ -62,13 +64,20 @@ func TestPluginResolve_InvalidRecordNameRefused(t *testing.T) {
 		t.Fatalf("release store reads = %d, want 0", n)
 	}
 
-	// The refusal writes one denied read entry with the fixed reason. The entry
-	// is in the audit log of the record, so its namespace field is the name of
-	// the record (see the notes: the text of that name is not kept out).
-	entries := dlEntries(e)
-	if len(entries) != 1 {
-		t.Fatalf("entries = %d (%+v), want 1", len(entries), entries)
+	// The refusal writes one denied read entry in the installation scope. The
+	// record is untrusted input, so no field of the entry holds its name.
+	if n := len(dlEntries(e)); n != 0 {
+		t.Fatalf("entries in a namespace = %d, want 0", n)
 	}
 
-	dlCheckDenied(t, entries[0], "invalid-request")
+	entries := e.aud.serverEntries()
+	if len(entries) != 1 {
+		t.Fatalf("entries in the installation scope = %d (%+v), want 1", len(entries), entries)
+	}
+
+	dlCheckDenied(t, entries[0], "invalid-request", badName.String())
+
+	if entries[0].Namespace != audit.ServerScope || entries[0].Object != audit.ServerScope.String() {
+		t.Fatalf("entry = %+v, want an installation-scope entry", entries[0])
+	}
 }
