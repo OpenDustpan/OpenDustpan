@@ -1742,6 +1742,9 @@ const attemptClaimTrips = 23
 // The fixed part also holds agentConnectionTablesTrips, the measured change
 // for the seven tables of the agent connection together.
 //
+// The fixed part also holds redactionTablesTrips, the measured change for the
+// tables redactions and redaction_targets together.
+//
 // The fixed part also holds attemptClaimTrips, and perTable holds the
 // claimReadTrips of the claim read for the table file of each table: the
 // backup that the restore holds reads the claim before each put under
@@ -1754,7 +1757,7 @@ func restoreModel() costModel {
 			breakGlassFloorTrips + breakGlassPasswordTrips + serverAuditLockTrips + checkpointSupersedesTrips +
 			droppedRunnerCredentialTrips + proxyRuleSetTrips + poolProxySettingsTrips + sharingRuleTrips + trustBundleTrips +
 			updateLeaseExpireTrips + swappedSettingTrips + settingChangeEntryTrips - eventReceiptTrips - profileOpenSessionTrips +
-			firstAdministratorTrips + claimTableTrips + agentConnectionTablesTrips,
+			firstAdministratorTrips + claimTableTrips + agentConnectionTablesTrips + redactionTablesTrips,
 		perTable:     7 + claimReadTrips,
 		perOther:     2,
 		perMigration: 2,
@@ -1940,6 +1943,16 @@ const poolProxySettingsTrips = -2
 // the model gave 1870. A backup matched the model at 932 round trips. No run
 // measured one table alone, so the constant holds only the sum.
 const agentConnectionTablesTrips = -13
+
+// redactionTablesTrips is the change in the fixed part for the tables
+// redactions and redaction_targets, which are in Tables. The model gave 1744
+// round trips for the restore at 3 stacks and 3 workspaces and 1879 at 30
+// stacks and 30 workspaces. The runs made 1740 and 1875, so the count is 4
+// fewer at both sizes and does not grow with the units. The runs save no
+// redaction, so the tables are empty. This is 2 fewer for each table, as for
+// the tables that the dev strip does not count. No run measured one table
+// alone, so the constant holds only the sum. A backup matched the model.
+const redactionTablesTrips = -4
 
 // removalAlertTrips is the change in the fixed part for the table
 // member_removal_alerts. Like member_removals, it costs 2 round trips fewer

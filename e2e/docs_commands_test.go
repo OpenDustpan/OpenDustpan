@@ -320,7 +320,7 @@ func TestDocsCommandsPageListsRejects(t *testing.T) {
 func TestDocsJobsRedactSectionNamesRealRoutes(t *testing.T) {
 	t.Parallel()
 
-	data, err := os.ReadFile(filepath.Join(repoRoot(t), "docs/guides/jobs.md"))
+	data, err := os.ReadFile(filepath.Join(repoRoot(t), "docs", "guides", "jobs.md"))
 	if err != nil {
 		t.Fatal(err)
 	}

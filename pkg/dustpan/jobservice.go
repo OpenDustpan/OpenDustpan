@@ -79,21 +79,7 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 		return nil, fmt.Errorf("job service: %w", err)
 	}
 
-	// A nil store must stay a nil interface: a typed nil would pass the nil check
-	// of the service, which answers job.unsupported for a server with no store of
-	// job logs.
-	var artifacts job.ArtifactStore
-
-	logStore, canRedact, err := newJobArtifactStore(svc, cfg)
-	if err != nil {
-		return nil, err
-	}
-
-	if canRedact {
-		artifacts = logStore
-	}
-
-	starter, svcErr := job.NewService(job.ServiceConfig{
+	svcCfg := job.ServiceConfig{
 		Store: cfg.jobStore, Units: jobUnits{facts: facts}, Planner: newJobPlanner(cfg),
 		Executors: []job.Executor{executor}, Decider: decider,
 		// The access limits of the starter hold for the start action, as for a
@@ -103,17 +89,40 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 		Gates:      jobGates{snapshots: gates, members: facts},
 		Fences:     jobFences{namespaces: svc.namespaces}, Freezes: freezes, Switches: nil, Now: cfg.now, NewID: nil,
 		Log: log, Approvers: &approvers, MaxPlanAge: 0, Groups: jobGroups{principals: principalStoreOf(cfg)},
-		// The store of job logs, or nil when the server lacks a port that it needs:
-		// the service then refuses a redaction of a log.
-		Artifacts: artifacts,
+		// The store of job logs: setJobArtifacts sets it.
+		Artifacts: nil,
 		// The same setting decides in the handler, the service and the store.
 		FreshGuard: freshGuard,
-	})
+	}
+
+	if err := setJobArtifacts(&svcCfg, svc, cfg); err != nil {
+		return nil, err
+	}
+
+	starter, svcErr := job.NewService(svcCfg)
 	if svcErr != nil {
 		return nil, fmt.Errorf("job service: %w", svcErr)
 	}
 
 	return starter, nil
+}
+
+// setJobArtifacts sets the store of job logs of the service configuration.
+// When the server lacks a port that the store needs, Artifacts stays nil and
+// the service refuses a redaction of a log with job.ErrUnsupported. A nil
+// store must stay a nil interface: a typed nil would pass the nil check of the
+// service.
+func setJobArtifacts(c *job.ServiceConfig, svc services, cfg *settings) error {
+	logStore, canRedact, err := newJobArtifactStore(svc, cfg)
+	if err != nil {
+		return err
+	}
+
+	if canRedact {
+		c.Artifacts = logStore
+	}
+
+	return nil
 }
 
 // freshResolverSetter is a job store that reads the fresh authentication

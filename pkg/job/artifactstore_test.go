@@ -91,7 +91,9 @@ func (r artRecords) Log(_ context.Context, _ namespace.Name, version string) (jo
 		keys = append(keys, row.BlobKey)
 	}
 
-	return job.ArtifactRecord{Job: r.s.jobID, Unit: r.s.unitOf(), Step: "plan", Plan: nil, Log: &log, ChunkKeys: keys}, nil
+	return job.ArtifactRecord{
+		Job: r.s.jobID, Unit: r.s.unitOf(), Step: "plan", Plan: nil, Log: &log, ChunkKeys: keys,
+	}, nil
 }
 
 // Plan implements job.RecordStore.
@@ -278,7 +280,7 @@ func (a artSealer) OpenContent(
 
 	if len(data) == 0 {
 		// The record of the key answers: a shredded key is ErrShredded.
-		if _, sealErr := a.MemorySealer.SealContent(ctx, ref, binding, strings.NewReader("")); sealErr != nil {
+		if _, sealErr := a.SealContent(ctx, ref, binding, strings.NewReader("")); sealErr != nil {
 			return nil, fmt.Errorf("probe item key: %w", sealErr)
 		}
 
@@ -330,10 +332,19 @@ func (r *artRig) fence() namespace.Fence {
 	return r.ns.Fence()
 }
 
+// newArtNamespace returns the namespace of the tests, with a new ID.
+func newArtNamespace() namespace.Namespace {
+	return namespace.Namespace{
+		CreatedAt: time.Date(2026, time.October, 1, 9, 0, 0, 0, time.UTC), ID: namespace.NewID(),
+		Name: artNamespace, PrimaryInstallation: "local", FailoverVersion: 2,
+		Overrides: namespace.Overrides{Forced: false, Unlocked: false},
+	}
+}
+
 // newArtRig builds the adapter over a job whose step holds the closed log
-// version artOld with the content text. faults apply to the blob store after
-// the seed has written its blob (the first write counts as call 1).
-func newArtRig(t *testing.T, text string, faults ...blobfault.Fault) *artRig {
+// version artOld with the content artSecret. faults apply to the blob store
+// after the seed has written its blob (the first write counts as call 1).
+func newArtRig(t *testing.T, faults ...blobfault.Fault) *artRig {
 	t.Helper()
 
 	inner, err := blobfs.Open(t.TempDir())
@@ -364,25 +375,27 @@ func newArtRig(t *testing.T, text string, faults ...blobfault.Fault) *artRig {
 
 	object = object.WithUnitID("unt-art")
 
+	sealer := artSealer{MemorySealer: secrettest.NewMemorySealer()}
+
+	var empty job.Job
+
+	store := &artStore{
+		jobs: empty, plan: nil, rows: map[string][]job.ChunkRow{}, reserved: map[string]secret.ItemKey{},
+		sealer: sealer.MemorySealer, unit: object, foreign: false, jobID: artJob, failRedact: 0, calls: nil, reads: 0,
+	}
+
 	r := &artRig{
-		ns: namespace.Namespace{
-			CreatedAt: time.Date(2026, time.October, 1, 9, 0, 0, 0, time.UTC), ID: namespace.NewID(),
-			Name: artNamespace, PrimaryInstallation: "local", Overrides: namespace.Overrides{Forced: false, Unlocked: false},
-			FailoverVersion: 2,
-		},
+		ns:     newArtNamespace(),
+		store:  store,
 		blobs:  counted,
 		ab:     ab,
-		sealer: artSealer{MemorySealer: secrettest.NewMemorySealer()},
-		unit:  history.Unit{Namespace: artNamespace, Tool: "opentofu", ID: "unt-art"},
+		sealer: sealer,
+		art:    nil,
+		unit:   history.Unit{Namespace: artNamespace, Tool: "opentofu", ID: "unt-art"},
 		seeded: 0,
 	}
 
-	r.store = &artStore{
-		jobs: job.Job{}, plan: nil, rows: map[string][]job.ChunkRow{}, reserved: map[string]secret.ItemKey{},
-		sealer: r.sealer.MemorySealer, unit: object, foreign: false, jobID: artJob, failRedact: 0, calls: nil, reads: 0,
-	}
-
-	r.seedLog(t, text, object)
+	r.seedLog(t, artSecret, object)
 
 	art, err := job.NewArtifactStore(r.cfg())
 	if err != nil {
@@ -459,15 +472,33 @@ func (r *artRig) replacement(from, body string) job.LogReplacement {
 	}
 }
 
-// redaction returns the record and the audit entry of a redaction of item.
-func (r *artRig) redaction(item history.ItemRef, cause history.Cause) (history.Redaction, audit.Entry) {
-	var e audit.Entry
-
+// redaction returns the record of a redaction of item.
+func (r *artRig) redaction(item history.ItemRef, cause history.Cause) history.Redaction {
 	return history.Redaction{
 		At: time.Date(2026, time.October, 21, 9, 0, 0, 0, time.UTC), Item: item, ID: history.NewRedactionID(),
 		By:     history.Actor{Subject: "carol", TokenID: "", JobID: ""},
 		Reason: "a token in the log", Cause: cause, ItemKey: "itk-x", AuditHash: "", Blobs: nil, Targets: nil,
-	}, e
+	}
+}
+
+// redact sends rec to the adapter with the fence f and an empty audit entry.
+func (r *artRig) redact(ctx context.Context, rec history.Redaction, f namespace.Fence) error {
+	var entry audit.Entry
+
+	_, err := r.art.Redact(ctx, rec, nil, entry, f)
+
+	return err
+}
+
+// staleFence is the fence of an owner that is not the current owner.
+func (r *artRig) staleFence() namespace.Fence {
+	return namespace.Fence{Namespace: artNamespace, FailoverVersion: r.ns.FailoverVersion - 1}
+}
+
+// noCalls reports whether the fake store saw no call that changes something
+// and no read of a record.
+func (r *artRig) noCalls() bool {
+	return len(r.store.calls) == 0 && r.store.reads == 0
 }
 
 // readAll reads and closes rc.
@@ -490,7 +521,7 @@ func TestArtifactStoreReplaceLogSealsEachChunk(t *testing.T) {
 	t.Parallel()
 
 	body := strings.Repeat("0123456789abcdef", (2*job.MaxLogChunk+5)/16+1)[:2*job.MaxLogChunk+5]
-	r := newArtRig(t, artSecret)
+	r := newArtRig(t)
 
 	got, err := r.art.ReplaceLog(t.Context(), r.replacement(artOld, body))
 	if err != nil {
@@ -502,21 +533,7 @@ func TestArtifactStoreReplaceLogSealsEachChunk(t *testing.T) {
 		t.Errorf("version = %+v, want 3 chunks, version 2, replaces %s, closed, replaced by carol", got, artOld)
 	}
 
-	if want := []string{"reserve " + artOld, "commit " + got.ID}; !slices.Equal(r.store.calls, want) {
-		t.Errorf("calls = %v, want %v", r.store.calls, want)
-	}
-
-	for i, row := range r.store.rows[got.ID] {
-		if row.Size > job.MaxLogChunk || !row.Confirmed {
-			t.Errorf("chunk %d = %+v, want a confirmed chunk of at most %d bytes", i, row, job.MaxLogChunk)
-		}
-	}
-
-	// The blobs are under the namespace ID that the namespace reader gave.
-	objects, err := blobtest.ListAll(t.Context(), r.blobs, "namespaces/"+r.ns.ID.String()+"/job/")
-	if err != nil || len(objects) != 4 || r.puts() != 3 {
-		t.Errorf("objects = %d, puts = %d, %v, want 4 objects (one seed, three chunks) and 3 puts", len(objects), r.puts(), err)
-	}
+	assertSealedChunks(t, r, got.ID)
 
 	rc, err := r.art.OpenLog(t.Context(), artNamespace, got.ID)
 	if err != nil {
@@ -528,11 +545,34 @@ func TestArtifactStoreReplaceLogSealsEachChunk(t *testing.T) {
 	}
 }
 
+// assertSealedChunks checks the calls, the chunk rows and the blobs that
+// ReplaceLog made for the version id.
+func assertSealedChunks(t *testing.T, r *artRig, id string) {
+	t.Helper()
+
+	if want := []string{"reserve " + artOld, "commit " + id}; !slices.Equal(r.store.calls, want) {
+		t.Errorf("calls = %v, want %v", r.store.calls, want)
+	}
+
+	for i, row := range r.store.rows[id] {
+		if row.Size > job.MaxLogChunk || !row.Confirmed {
+			t.Errorf("chunk %d = %+v, want a confirmed chunk of at most %d bytes", i, row, job.MaxLogChunk)
+		}
+	}
+
+	// The blobs are under the namespace ID that the namespace reader gave.
+	objects, err := blobtest.ListAll(t.Context(), r.blobs, "namespaces/"+r.ns.ID.String()+"/job/")
+	if err != nil || len(objects) != 4 || r.puts() != 3 {
+		t.Errorf("objects = %d, puts = %d, %v, want 4 objects (one seed, three chunks) and 3 puts",
+			len(objects), r.puts(), err)
+	}
+}
+
 func TestArtifactStoreCrashAfterReserveLeavesNoCurrentVersion(t *testing.T) {
 	t.Parallel()
 
 	// The first write is the seed. The second write is the first new chunk.
-	r := newArtRig(t, artSecret, blobfault.Fault{Method: "Put", Call: 2, Kind: blobfault.KindFail, Err: nil, Delay: 0})
+	r := newArtRig(t, blobfault.Fault{Method: "Put", Call: 2, Kind: blobfault.KindFail, Err: nil, Delay: 0})
 
 	_, err := r.art.ReplaceLog(t.Context(), r.replacement(artOld, "token=[redacted]"))
 	if err == nil {
@@ -559,7 +599,7 @@ func TestArtifactStoreCrashAfterReserveLeavesNoCurrentVersion(t *testing.T) {
 func TestArtifactStoreRetryRedactsTheOlderVersion(t *testing.T) {
 	t.Parallel()
 
-	r := newArtRig(t, artSecret)
+	r := newArtRig(t)
 	r.store.failRedact = 1
 	item := job.LogItem(r.unit, artOld)
 	redacted := "token=[redacted]"
@@ -569,9 +609,9 @@ func TestArtifactStoreRetryRedactsTheOlderVersion(t *testing.T) {
 		t.Fatalf("first ReplaceLog = %v", err)
 	}
 
-	rec, entry := r.redaction(item, history.CauseRequest)
+	rec := r.redaction(item, history.CauseRequest)
 
-	if _, err = r.art.Redact(t.Context(), rec, nil, entry, r.fence()); !errors.Is(err, errArtInjected) {
+	if err = r.redact(t.Context(), rec, r.fence()); !errors.Is(err, errArtInjected) {
 		t.Fatalf("first Redact = %v, want the injected failure", err)
 	}
 
@@ -592,25 +632,57 @@ func TestArtifactStoreRetryRedactsTheOlderVersion(t *testing.T) {
 		t.Fatalf("retry of ReplaceLog = %v, want the version that exists", err)
 	}
 
-	if again.ID != first.ID || r.puts() != puts || r.store.count("commit") != 1 || r.store.count("reserve") != 2 {
-		t.Errorf("retry = %+v, puts %d (was %d), calls %v, want version %s, no blob write and no second commit",
-			again, r.puts(), puts, r.store.calls, first.ID)
-	}
+	assertRetryReusesVersion(t, r, again, first.ID, puts)
 
-	rec, entry = r.redaction(item, history.CauseRequest)
+	rec = r.redaction(item, history.CauseRequest)
 
-	if _, err = r.art.Redact(t.Context(), rec, nil, entry, r.fence()); err != nil {
+	if err = r.redact(t.Context(), rec, r.fence()); err != nil {
 		t.Fatalf("retry of Redact = %v", err)
 	}
 
-	_, err = r.art.OpenLog(t.Context(), artNamespace, artOld)
+	assertOlderShredded(t, r, item)
+
+	next, err := r.art.OpenLog(t.Context(), artNamespace, first.ID)
+	if err != nil {
+		t.Fatalf("OpenLog of the new version = %v", err)
+	}
+
+	if text := readAll(t, next); text != redacted || strings.Contains(text, "hunter2") {
+		t.Errorf("new version = %q, want the text with no secret", text)
+	}
+}
+
+// assertRetryReusesVersion checks that the retry of ReplaceLog returned the
+// version id that exists, and wrote no blob and no second version.
+func assertRetryReusesVersion(t *testing.T, r *artRig, again job.LogRef, id string, puts int) {
+	t.Helper()
+
+	if again.ID != id || r.puts() != puts || r.store.count("commit") != 1 || r.store.count("reserve") != 2 {
+		t.Errorf("retry = %+v, puts %d (was %d), calls %v, want version %s, no blob write and no second commit",
+			again, r.puts(), puts, r.store.calls, id)
+	}
+}
+
+// assertOlderShredded checks that neither the reader nor the sealer opens the
+// older version of item after its redaction.
+func assertOlderShredded(t *testing.T, r *artRig, item history.ItemRef) {
+	t.Helper()
+
+	_, err := r.art.OpenLog(t.Context(), artNamespace, artOld)
 	if !errors.Is(err, secret.ErrShredded) {
 		t.Errorf("OpenLog of the older version after the redaction = %v, want ErrShredded", err)
 	}
 
 	// The sealed blob of the older version does not open any more.
+	rows := r.store.rows[artOld]
+	if rows == nil {
+		t.Fatalf("no chunk rows of %s", artOld)
+	}
+
+	blobKey := rows[0].BlobKey
+
 	raw, err := r.ab.OpenLogChunk(t.Context(), job.LogChunkRef{
-		Namespace: r.ns.ID, Job: artJob, Version: artOld, Seq: 0, BlobKey: r.store.rows[artOld][0].BlobKey,
+		Namespace: r.ns.ID, Job: artJob, Version: artOld, Seq: 0, BlobKey: blobKey,
 	})
 	if err != nil {
 		t.Fatalf("open the raw chunk: %v", err)
@@ -621,22 +693,13 @@ func TestArtifactStoreRetryRedactsTheOlderVersion(t *testing.T) {
 		t.Fatalf("key ref: %v", err)
 	}
 
-	_, err = r.sealer.OpenContent(t.Context(), ref, []byte(r.store.rows[artOld][0].BlobKey), raw)
+	_, err = r.sealer.OpenContent(t.Context(), ref, []byte(blobKey), raw)
 	if !errors.Is(err, secret.ErrShredded) {
 		t.Errorf("OpenContent of the older chunk = %v, want ErrShredded", err)
 	}
 
 	if closeErr := raw.Close(); closeErr != nil {
 		t.Errorf("close the raw chunk: %v", closeErr)
-	}
-
-	next, err := r.art.OpenLog(t.Context(), artNamespace, first.ID)
-	if err != nil {
-		t.Fatalf("OpenLog of the new version = %v", err)
-	}
-
-	if text := readAll(t, next); text != redacted || strings.Contains(text, "hunter2") {
-		t.Errorf("new version = %q, want the text with no secret", text)
 	}
 }
 
@@ -659,7 +722,7 @@ func TestArtifactStoreNeedsItsPorts(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			cfg := newArtRig(t, artSecret).cfg()
+			cfg := newArtRig(t).cfg()
 			tc.mod(&cfg)
 
 			store, err := job.NewArtifactStore(cfg)
@@ -676,62 +739,52 @@ func TestArtifactStoreNeedsItsPorts(t *testing.T) {
 func TestArtifactStoreHostileAdapterRefusesBeforeAnyWrite(t *testing.T) {
 	t.Parallel()
 
-	stale := func(r *artRig) namespace.Fence {
-		return namespace.Fence{Namespace: artNamespace, FailoverVersion: r.ns.FailoverVersion - 1}
-	}
-
 	tests := []struct {
 		replace func(r *artRig) job.LogReplacement
-		redact  func(r *artRig) (history.Redaction, namespace.Fence)
-		prepare func(r *artRig)
-		want    error
-		wantRed error
-		name    string
+		// redactFence is the fence of the redaction of the current log item. A nil
+		// function means that the case sends no redaction.
+		redactFence func(r *artRig) namespace.Fence
+		prepare     func(r *artRig)
+		want        error
+		wantRed     error
+		name        string
 	}{
 		{
 			name: "a fence of an old owner",
 			replace: func(r *artRig) job.LogReplacement {
 				req := r.replacement(artOld, "x")
-				req.Fence = stale(r)
+				req.Fence = r.staleFence()
 
 				return req
 			},
-			redact: func(r *artRig) (history.Redaction, namespace.Fence) {
-				rec, _ := r.redaction(job.LogItem(r.unit, artOld), history.CauseRequest)
-
-				return rec, stale(r)
-			},
-			prepare: nil,
-			want:    namespace.ErrFenced,
-			wantRed: namespace.ErrFenced,
+			redactFence: (*artRig).staleFence,
+			prepare:     nil,
+			want:        namespace.ErrFenced,
+			wantRed:     namespace.ErrFenced,
 		},
 		{
-			name:    "a version row of another namespace",
-			replace: func(r *artRig) job.LogReplacement { return r.replacement(artOld, "x") },
-			redact: func(r *artRig) (history.Redaction, namespace.Fence) {
-				rec, _ := r.redaction(job.LogItem(r.unit, artOld), history.CauseRequest)
-
-				return rec, r.fence()
-			},
-			prepare: func(r *artRig) { r.store.foreign = true },
-			want:    job.ErrNotFound,
-			wantRed: history.ErrItemNotFound,
+			name:        "a version row of another namespace",
+			replace:     func(r *artRig) job.LogReplacement { return r.replacement(artOld, "x") },
+			redactFence: (*artRig).fence,
+			prepare:     func(r *artRig) { r.store.foreign = true },
+			want:        job.ErrNotFound,
+			wantRed:     history.ErrItemNotFound,
 		},
 		{
-			name:    "a job ID with a dot dot in the blob key",
-			replace: func(r *artRig) job.LogReplacement { return r.replacement(artOld, "x") },
-			redact:  nil,
-			prepare: func(r *artRig) { r.store.jobID = "job-../other" },
-			want:    job.ErrInvalid,
-			wantRed: nil,
+			name:        "a job ID with a parent directory segment in the blob key",
+			replace:     func(r *artRig) job.LogReplacement { return r.replacement(artOld, "x") },
+			redactFence: nil,
+			prepare:     func(r *artRig) { r.store.jobID = "job-../other" },
+			want:        job.ErrInvalid,
+			wantRed:     nil,
 		},
 		{
-			name:    "a version ID with a dot dot",
-			replace: func(r *artRig) job.LogReplacement { return r.replacement("jlv-../x", "x") },
-			redact:  nil,
-			prepare: nil,
-			want:    job.ErrInvalid,
-			wantRed: nil,
+			name:        "a version ID with a parent directory segment",
+			replace:     func(r *artRig) job.LogReplacement { return r.replacement("jlv-../x", "x") },
+			redactFence: nil,
+			prepare:     nil,
+			want:        job.ErrInvalid,
+			wantRed:     nil,
 		},
 		{
 			name: "no body",
@@ -741,10 +794,10 @@ func TestArtifactStoreHostileAdapterRefusesBeforeAnyWrite(t *testing.T) {
 
 				return req
 			},
-			redact:  nil,
-			prepare: nil,
-			want:    job.ErrInvalid,
-			wantRed: nil,
+			redactFence: nil,
+			prepare:     nil,
+			want:        job.ErrInvalid,
+			wantRed:     nil,
 		},
 	}
 
@@ -752,7 +805,7 @@ func TestArtifactStoreHostileAdapterRefusesBeforeAnyWrite(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			r := newArtRig(t, artSecret)
+			r := newArtRig(t)
 			if tc.prepare != nil {
 				tc.prepare(r)
 			}
@@ -767,26 +820,92 @@ func TestArtifactStoreHostileAdapterRefusesBeforeAnyWrite(t *testing.T) {
 					r.store.calls, r.puts(), r.gets())
 			}
 
-			if tc.redact == nil {
-				return
-			}
-
-			rec, fence := tc.redact(r)
-
-			var entry audit.Entry
-
-			_, err = r.art.Redact(t.Context(), rec, nil, entry, fence)
-			if !errors.Is(err, tc.wantRed) || len(r.store.calls) != 0 {
-				t.Errorf("Redact = %v with the calls %v, want %v and no call", err, r.store.calls, tc.wantRed)
+			if tc.redactFence != nil {
+				assertRedactRefused(t, r, tc.redactFence(r), tc.wantRed)
 			}
 		})
+	}
+}
+
+// assertRedactRefused sends a redaction of the log item to the adapter with the
+// fence f and checks that the adapter refuses it with want before any change.
+func assertRedactRefused(t *testing.T, r *artRig, f namespace.Fence, want error) {
+	t.Helper()
+
+	rec := r.redaction(job.LogItem(r.unit, artOld), history.CauseRequest)
+
+	err := r.redact(t.Context(), rec, f)
+	if !errors.Is(err, want) || len(r.store.calls) != 0 {
+		t.Errorf("Redact = %v with the calls %v, want %v and no call", err, r.store.calls, want)
+	}
+}
+
+// TestArtifactStoreHostileRedactOfAnotherNamespace sends a redaction whose item
+// is in another namespace than its fence to the adapter. The fake store checks
+// nothing, so the refusal and the absence of any read come from the namespace
+// check of Redact alone: without it, the adapter reads the record and answers
+// with ErrItemNotFound.
+func TestArtifactStoreHostileRedactOfAnotherNamespace(t *testing.T) {
+	t.Parallel()
+
+	r := newArtRig(t)
+	item := job.LogItem(history.Unit{Namespace: "other-ns", Tool: "opentofu", ID: "unt-art"}, artOld)
+	rec := r.redaction(item, history.CauseRetention)
+
+	err := r.redact(t.Context(), rec, r.fence())
+	if !errors.Is(err, namespace.ErrFenced) || !r.noCalls() {
+		t.Errorf("Redact of another namespace = %v with the calls %v and %d reads, want ErrFenced and no read",
+			err, r.store.calls, r.store.reads)
+	}
+}
+
+// TestArtifactStoreHostileRedactOfStateItem sends a redaction of a state item to
+// the adapter. The fake of RedactItem accepts any kind, so the refusal and the
+// absence of a call come from the kind check of Redact alone.
+func TestArtifactStoreHostileRedactOfStateItem(t *testing.T) {
+	t.Parallel()
+
+	r := newArtRig(t)
+	item := job.LogItem(r.unit, artOld)
+	item.Kind = secret.ItemKindState
+	rec := r.redaction(item, history.CauseRetention)
+
+	err := r.redact(t.Context(), rec, r.fence())
+	if !errors.Is(err, history.ErrInvalidRedaction) || !r.noCalls() {
+		t.Errorf("Redact of a state item = %v with the calls %v and %d reads, want ErrInvalidRedaction and no call",
+			err, r.store.calls, r.store.reads)
+	}
+}
+
+// TestArtifactStoreHostileRedactOfJobOfAnotherUnit sends a redaction of a log
+// version whose record names the unit of the item, but whose job belongs to
+// another unit in the same namespace. The fake of RedactItem checks nothing, so
+// the refusal and the absence of a call come from the unit check of the job
+// read alone.
+func TestArtifactStoreHostileRedactOfJobOfAnotherUnit(t *testing.T) {
+	t.Parallel()
+
+	r := newArtRig(t)
+
+	other, err := identity.UnitObject("opentofu", artNamespace, "other")
+	if err != nil {
+		t.Fatalf("unit object: %v", err)
+	}
+
+	r.store.jobs.Spec.Unit = other.WithUnitID("unt-other")
+	rec := r.redaction(job.LogItem(r.unit, artOld), history.CauseRetention)
+
+	err = r.redact(t.Context(), rec, r.fence())
+	if !errors.Is(err, history.ErrItemNotFound) || len(r.store.calls) != 0 {
+		t.Errorf("Redact with the job of another unit = %v with the calls %v, want ErrItemNotFound and no call",
+			err, r.store.calls)
 	}
 }
 
 func TestArtifactStoreHostileVersionIDRefusedBeforeAnyRead(t *testing.T) {
 	t.Parallel()
 
-	r := newArtRig(t, artSecret)
+	r := newArtRig(t)
 
 	_, err := r.art.ReplaceLog(t.Context(), r.replacement("jlv-../x", "x"))
 	if !errors.Is(err, job.ErrInvalid) || r.store.reads != 0 {
@@ -802,20 +921,21 @@ func TestArtifactStoreHostileVersionIDRefusedBeforeAnyRead(t *testing.T) {
 func TestArtifactStoreHostileCurrentVersionIsErrLatest(t *testing.T) {
 	t.Parallel()
 
-	r := newArtRig(t, artSecret)
+	r := newArtRig(t)
 	item := job.LogItem(r.unit, artOld)
 
-	rec, entry := r.redaction(item, history.CauseRequest)
+	rec := r.redaction(item, history.CauseRequest)
 
-	_, err := r.art.Redact(t.Context(), rec, nil, entry, r.fence())
+	err := r.redact(t.Context(), rec, r.fence())
 	if !errors.Is(err, history.ErrLatest) || len(r.store.calls) != 0 {
 		t.Errorf("Redact of the current version = %v with the calls %v, want ErrLatest and no call", err, r.store.calls)
 	}
 
-	rec, entry = r.redaction(item, history.CauseRetention)
+	rec = r.redaction(item, history.CauseRetention)
 
-	if _, err = r.art.Redact(t.Context(), rec, nil, entry, r.fence()); err != nil || r.store.count("redact") != 1 {
-		t.Errorf("Redact at the end of retention = %v with the calls %v, want one call of RedactItem", err, r.store.calls)
+	if err = r.redact(t.Context(), rec, r.fence()); err != nil || r.store.count("redact") != 1 {
+		t.Errorf("Redact at the end of retention = %v with the calls %v, want one call of RedactItem",
+			err, r.store.calls)
 	}
 }
 
@@ -824,16 +944,16 @@ func TestArtifactStoreHostileCurrentVersionIsErrLatest(t *testing.T) {
 func TestArtifactStoreHostilePlanOfRunningJob(t *testing.T) {
 	t.Parallel()
 
-	r := newArtRig(t, artSecret)
+	r := newArtRig(t)
 	r.store.plan = &job.PlanRef{
 		ID: "pln-1", ItemKey: "itk-p", StateVersion: "sv-1", Parts: nil, CreatedAt: time.Time{}, ExpiresAt: time.Time{},
 		RedactedAt: time.Time{},
 	}
 	r.store.jobs.State = job.StateRunning
 
-	rec, entry := r.redaction(job.PlanItem(r.unit, "pln-1"), history.CauseRequest)
+	rec := r.redaction(job.PlanItem(r.unit, "pln-1"), history.CauseRequest)
 
-	_, err := r.art.Redact(t.Context(), rec, nil, entry, r.fence())
+	err := r.redact(t.Context(), rec, r.fence())
 	if !errors.Is(err, history.ErrInProgress) || len(r.store.calls) != 0 {
 		t.Errorf("Redact of a plan of a running job = %v with the calls %v, want ErrInProgress and no call", err,
 			r.store.calls)
@@ -841,7 +961,7 @@ func TestArtifactStoreHostilePlanOfRunningJob(t *testing.T) {
 
 	r.store.jobs.State = job.StateSucceeded
 
-	if _, err = r.art.Redact(t.Context(), rec, nil, entry, r.fence()); err != nil || r.store.count("redact") != 1 {
+	if err = r.redact(t.Context(), rec, r.fence()); err != nil || r.store.count("redact") != 1 {
 		t.Errorf("Redact of a plan of an ended job = %v with the calls %v, want one call of RedactItem", err,
 			r.store.calls)
 	}

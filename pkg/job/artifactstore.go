@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"time"
 
@@ -91,14 +92,147 @@ func NewArtifactStore(c ArtifactStoreConfig) (*ArtifactStores, error) {
 	}, nil
 }
 
+// ReplaceLog implements ArtifactStore. The order is the order of the recorder:
+// reserve the version, write its sealed chunks, commit it. A failure after the
+// reserve leaves a version that is not current, and the current log does not
+// change.
+//
+// A retry finishes without a new version. When the current version of the step
+// replaces r.From already, the earlier call committed, so the call writes no
+// blob, skips the conflict of From, and returns that version. The caller then
+// redacts r.From only.
+func (a *ArtifactStores) ReplaceLog(ctx context.Context, r LogReplacement) (LogRef, error) {
+	err := ctx.Err()
+	if err != nil {
+		return LogRef{}, fmt.Errorf("replace log: %w", err)
+	}
+
+	if r.Body == nil || !validIDSegment(r.From, LogVersionIDPrefix) {
+		return LogRef{}, fmt.Errorf("%w: a log replacement needs a log version and a body", ErrInvalid)
+	}
+
+	n, err := a.resolve(ctx, r.Namespace, r.Fence)
+	if err != nil {
+		return LogRef{}, err
+	}
+
+	rec, err := a.logRecord(ctx, r.Namespace, r.From)
+	if err != nil {
+		return LogRef{}, err
+	}
+
+	next := ident.NewID(LogVersionIDPrefix)
+
+	ref, err := itemRef(&rec, secret.ItemKindJobLog, next)
+	if err != nil {
+		return LogRef{}, err
+	}
+
+	reserved, err := a.redactions.ReserveLogVersion(ctx, LogVersionReserve{
+		Namespace: r.Namespace, Fence: r.Fence, Job: rec.Job, From: r.From, ID: next, Ref: ref,
+		NewKey: a.sealer.NewItemKey,
+	})
+	if err != nil {
+		return LogRef{}, fmt.Errorf("reserve log version after %s: %w", r.From, err)
+	}
+
+	if reserved.ID != next {
+		// The retry rule of the port: the version that replaces r.From exists.
+		return reserved, nil
+	}
+
+	// The namespace ID comes from the namespace that the fence named, never from
+	// a field of the request.
+	w := &logWrite{ns: n.ID, rec: &rec, version: next, item: ref}
+
+	return a.writeAndCommit(ctx, r, w, reserved)
+}
+
+// Redact implements history.Redactor for plans and log versions. It finds the
+// item and its job, applies CheckPlanRedaction or CheckLogRedaction, and then
+// asks the store to redact the item in one transaction. The store applies the
+// same rule again in that transaction.
+func (a *ArtifactStores) Redact(
+	ctx context.Context, r history.Redaction, targets []string, e audit.Entry, f namespace.Fence,
+) (history.Redaction, error) {
+	err := ctx.Err()
+	if err != nil {
+		return history.Redaction{}, fmt.Errorf("redact: %w", err)
+	}
+
+	// Defense in depth: the store checks the same in its transaction. This check
+	// stays so that a record of another namespace never reaches a read of a row.
+	if r.Item.Unit.Namespace != f.Namespace {
+		return history.Redaction{}, fmt.Errorf("redact %s: %w", r.Item.Item, namespace.ErrFenced)
+	}
+
+	_, err = a.resolve(ctx, f.Namespace, f)
+	if err != nil {
+		return history.Redaction{}, err
+	}
+
+	// Defense in depth: the store refuses any other kind in its transaction. This
+	// check stays so that a state item or an unknown kind never reaches a read of
+	// a row or a write.
+	switch r.Item.Kind {
+	case secret.ItemKindJobLog:
+		err = a.checkLogItem(ctx, &r)
+	case secret.ItemKindPlan:
+		err = a.checkPlanItem(ctx, &r)
+	case secret.ItemKindState:
+		err = errRedactKind()
+	default:
+		err = fmt.Errorf("%w: unknown item kind %q", history.ErrInvalidRedaction, r.Item.Kind)
+	}
+
+	if err != nil {
+		return history.Redaction{}, err
+	}
+
+	stored, err := a.redactions.RedactItem(ctx, r, targets, e, f)
+	if err != nil {
+		return stored, fmt.Errorf("redact %s %s: %w", r.Item.Kind, r.Item.Item, err)
+	}
+
+	return stored, nil
+}
+
+// errRedactKind is the refusal of an item kind that the store does not redact.
+func errRedactKind() error {
+	return fmt.Errorf("%w: the store redacts plans and log versions only", history.ErrInvalidRedaction)
+}
+
+// logWrite is the version that ReplaceLog writes: where it goes and the item
+// key that seals it.
+type logWrite struct {
+	ns      namespace.ID
+	rec     *ArtifactRecord
+	version string
+	item    secret.ItemRef
+}
+
+// chunkSet is what writeChunks wrote: the chunk rows, the references of the
+// blobs, the SHA-256 of the plaintext and its size. whole is the running hash.
+type chunkSet struct {
+	rows  []ChunkRow
+	refs  []LogChunkRef
+	whole hash.Hash
+	sum   string
+	size  int64
+}
+
 // resolve reads the namespace ns and checks that fence is its current fence.
 //
 // Defense in depth: the store checks the fence in each transaction. This check
 // stays so that a caller with the fence of an old owner reserves no version and
 // writes no blob. It does not rely on the store or on the service.
-func (a *ArtifactStores) resolve(ctx context.Context, ns namespace.Name, fence namespace.Fence) (namespace.Namespace, error) {
+func (a *ArtifactStores) resolve(
+	ctx context.Context, ns namespace.Name, fence namespace.Fence,
+) (namespace.Namespace, error) {
 	if fence.Namespace != ns {
-		return namespace.Namespace{}, fmt.Errorf("fence of %s for namespace %s: %w", fence.Namespace, ns, namespace.ErrFenced)
+		return namespace.Namespace{}, fmt.Errorf(
+			"fence of %s for namespace %s: %w", fence.Namespace, ns, namespace.ErrFenced,
+		)
 	}
 
 	n, err := a.namespaces.GetNamespace(ctx, ns)
@@ -139,74 +273,12 @@ func (a *ArtifactStores) logRecord(ctx context.Context, ns namespace.Name, versi
 	return rec, nil
 }
 
-// ReplaceLog implements ArtifactStore. The order is the order of the recorder:
-// reserve the version, write its sealed chunks, commit it. A failure after the
-// reserve leaves a version that is not current, and the current log does not
-// change.
-//
-// A retry finishes without a new version. When the current version of the step
-// replaces r.From already, the earlier call committed, so the call writes no
-// blob, skips the conflict of From, and returns that version. The caller then
-// redacts r.From only.
-func (a *ArtifactStores) ReplaceLog(ctx context.Context, r LogReplacement) (LogRef, error) {
-	err := ctx.Err()
-	if err != nil {
-		return LogRef{}, fmt.Errorf("replace log: %w", err)
-	}
-
-	if r.Body == nil || !validIDSegment(r.From, LogVersionIDPrefix) {
-		return LogRef{}, fmt.Errorf("%w: a log replacement needs a log version and a body", ErrInvalid)
-	}
-
-	n, err := a.resolve(ctx, r.Namespace, r.Fence)
-	if err != nil {
-		return LogRef{}, err
-	}
-
-	rec, err := a.logRecord(ctx, r.Namespace, r.From)
-	if err != nil {
-		return LogRef{}, err
-	}
-
-	next := ident.NewID(LogVersionIDPrefix)
-
-	ref, err := itemRef(&rec, secret.ItemKindJobLog, next)
-	if err != nil {
-		return LogRef{}, err
-	}
-
-	reserved, err := a.redactions.ReserveLogVersion(ctx, LogVersionReserve{
-		Namespace: r.Namespace, Fence: r.Fence, Job: rec.Job, From: r.From, ID: next, Ref: ref, NewKey: a.sealer.NewItemKey,
-	})
-	if err != nil {
-		return LogRef{}, fmt.Errorf("reserve log version after %s: %w", r.From, err)
-	}
-
-	if reserved.ID != next {
-		// The retry rule of the port: the version that replaces r.From exists.
-		return reserved, nil
-	}
-
-	// The namespace ID comes from the namespace that the fence named, never from
-	// a field of the request.
-	w := &logWrite{ns: n.ID, rec: &rec, version: next, item: ref}
-
-	return a.writeAndCommit(ctx, r, w, reserved)
-}
-
-// logWrite is the version that ReplaceLog writes: where it goes and the item
-// key that seals it.
-type logWrite struct {
-	ns      namespace.ID
-	rec     *ArtifactRecord
-	version string
-	item    secret.ItemRef
-}
-
 // writeAndCommit seals and writes the chunks of the reserved version, and
 // commits it.
-func (a *ArtifactStores) writeAndCommit(ctx context.Context, r LogReplacement, w *logWrite, reserved LogRef) (LogRef, error) {
-	rows, refs, sum, size, err := a.writeChunks(ctx, w, r.Body)
+func (a *ArtifactStores) writeAndCommit(
+	ctx context.Context, r LogReplacement, w *logWrite, reserved LogRef,
+) (LogRef, error) {
+	set, err := a.writeChunks(ctx, w, r.Body)
 	if err != nil {
 		return LogRef{}, err
 	}
@@ -216,17 +288,17 @@ func (a *ArtifactStores) writeAndCommit(ctx context.Context, r LogReplacement, w
 	committed, err := a.redactions.CommitLogVersion(ctx, LogVersionCommit{
 		Namespace: r.Namespace, Fence: r.Fence, Job: w.rec.Job, From: r.From,
 		Next: LogRef{
-			ID: w.version, ItemKey: reserved.ItemKey, Version: w.rec.Log.Version + 1, Chunks: len(rows), SHA256: sum,
-			Size: size, CreatedAt: now, ClosedAt: now, ExpiresAt: w.rec.Log.ExpiresAt, RedactedAt: time.Time{},
-			ReplacedBy: r.By, Matches: 0, Replaces: r.From,
+			ID: w.version, ItemKey: reserved.ItemKey, Version: w.rec.Log.Version + 1, Chunks: len(set.rows),
+			SHA256: set.sum, Size: set.size, CreatedAt: now, ClosedAt: now, ExpiresAt: w.rec.Log.ExpiresAt,
+			RedactedAt: time.Time{}, ReplacedBy: r.By, Matches: 0, Replaces: r.From,
 		},
-		Chunks: rows,
+		Chunks: set.rows,
 	})
 	if err != nil {
 		// An error that does not prove a rollback can follow a commit: the rows may
 		// name the blobs, so the blobs stay. Else the artifact sweep deletes them.
 		if provesRollback(err) || errors.Is(err, ErrTransition) {
-			err = errors.Join(err, a.deleteChunks(ctx, refs))
+			err = errors.Join(err, a.deleteChunks(ctx, set.refs))
 		}
 
 		return LogRef{}, fmt.Errorf("commit log version %s: %w", w.version, err)
@@ -237,52 +309,61 @@ func (a *ArtifactStores) writeAndCommit(ctx context.Context, r LogReplacement, w
 
 // writeChunks reads body in chunks of at most MaxLogChunk bytes, seals each
 // chunk with the item key of the version and writes its blob under a key of its
-// own. It returns the chunk rows, the references of the blobs, the SHA-256 of
-// the plaintext and its size. It holds one chunk. On an error it deletes the
-// blobs that it wrote.
-func (a *ArtifactStores) writeChunks(
-	ctx context.Context, w *logWrite, body io.Reader,
-) ([]ChunkRow, []LogChunkRef, string, int64, error) {
-	var (
-		rows []ChunkRow
-		refs []LogChunkRef
-		size int64
-	)
+// own. It holds one chunk. On an error it deletes the blobs that it wrote.
+func (a *ArtifactStores) writeChunks(ctx context.Context, w *logWrite, body io.Reader) (chunkSet, error) {
+	var set chunkSet
 
-	whole := sha256.New()
+	set.whole = sha256.New()
 	buf := make([]byte, MaxLogChunk)
 
 	for seq := 0; ; seq++ {
 		n, readErr := io.ReadFull(body, buf)
 		if n > 0 {
-			if seq >= MaxLogChunks {
-				readErr = fmt.Errorf("%w: a log has at most %d chunks", ErrInvalid, MaxLogChunks)
-			} else {
-				row, ref, putErr := a.putChunk(ctx, w, seq, buf[:n])
-				if putErr != nil {
-					return nil, nil, "", 0, errors.Join(putErr, a.deleteChunks(ctx, refs))
-				}
-
-				_, _ = whole.Write(buf[:n])
-
-				size += int64(n)
-				rows, refs = append(rows, row), append(refs, ref)
+			err := a.appendChunk(ctx, w, &set, seq, buf[:n])
+			if err != nil {
+				return chunkSet{}, errors.Join(err, a.deleteChunks(ctx, set.refs))
 			}
 		}
 
 		if errors.Is(readErr, io.EOF) || errors.Is(readErr, io.ErrUnexpectedEOF) {
-			return rows, refs, hex.EncodeToString(whole.Sum(nil)), size, nil
+			set.sum = hex.EncodeToString(set.whole.Sum(nil))
+
+			return set, nil
 		}
 
 		if readErr != nil {
-			return nil, nil, "", 0, errors.Join(fmt.Errorf("read the new log: %w", readErr), a.deleteChunks(ctx, refs))
+			return chunkSet{}, errors.Join(fmt.Errorf("read the new log: %w", readErr), a.deleteChunks(ctx, set.refs))
 		}
 	}
 }
 
+// appendChunk writes the chunk seq and adds it to set and to its hash of the
+// whole log. The count of chunks has a limit.
+func (a *ArtifactStores) appendChunk(
+	ctx context.Context, w *logWrite, set *chunkSet, seq int, data []byte,
+) error {
+	if seq >= MaxLogChunks {
+		return fmt.Errorf("%w: a log has at most %d chunks", ErrInvalid, MaxLogChunks)
+	}
+
+	row, ref, err := a.putChunk(ctx, w, seq, data)
+	if err != nil {
+		return err
+	}
+
+	_, _ = set.whole.Write(data)
+
+	set.size += int64(len(data))
+	set.rows, set.refs = append(set.rows, row), append(set.refs, ref)
+
+	return nil
+}
+
 // putChunk seals the chunk seq with the item key of the version and writes its
 // blob. The key of the blob belongs to this attempt alone.
-func (a *ArtifactStores) putChunk(ctx context.Context, w *logWrite, seq int, data []byte) (ChunkRow, LogChunkRef, error) {
+func (a *ArtifactStores) putChunk(
+	ctx context.Context, w *logWrite, seq int, data []byte,
+) (ChunkRow, LogChunkRef, error) {
 	key, err := LogChunkAttemptKey(w.rec.Job, w.version, seq, ident.NewID(LogAttemptIDPrefix))
 	if err != nil {
 		return ChunkRow{}, LogChunkRef{}, err
@@ -310,7 +391,9 @@ func (a *ArtifactStores) putChunk(ctx context.Context, w *logWrite, seq int, dat
 
 	sum := sha256.Sum256(data)
 
-	return ChunkRow{SHA256: hex.EncodeToString(sum[:]), Size: int64(len(data)), Confirmed: true, BlobKey: ref.BlobKey}, ref, nil
+	row := ChunkRow{SHA256: hex.EncodeToString(sum[:]), Size: int64(len(data)), Confirmed: true, BlobKey: ref.BlobKey}
+
+	return row, ref, nil
 }
 
 // deleteChunks deletes the blobs of refs, which no row names. It does not stop
@@ -327,50 +410,6 @@ func (a *ArtifactStores) deleteChunks(ctx context.Context, refs []LogChunkRef) e
 	}
 
 	return errors.Join(errs...)
-}
-
-// Redact implements history.Redactor for plans and log versions. It finds the
-// item and its job, applies CheckPlanRedaction or CheckLogRedaction, and then
-// asks the store to redact the item in one transaction. The store applies the
-// same rule again in that transaction.
-func (a *ArtifactStores) Redact(
-	ctx context.Context, r history.Redaction, targets []string, e audit.Entry, f namespace.Fence,
-) (history.Redaction, error) {
-	err := ctx.Err()
-	if err != nil {
-		return history.Redaction{}, fmt.Errorf("redact: %w", err)
-	}
-
-	// Defense in depth: the store checks the same in its transaction. This check
-	// stays so that a record of another namespace never reaches a read of a row.
-	if r.Item.Unit.Namespace != f.Namespace {
-		return history.Redaction{}, fmt.Errorf("redact %s: %w", r.Item.Item, namespace.ErrFenced)
-	}
-
-	_, err = a.resolve(ctx, f.Namespace, f)
-	if err != nil {
-		return history.Redaction{}, err
-	}
-
-	switch r.Item.Kind {
-	case secret.ItemKindJobLog:
-		err = a.checkLogItem(ctx, &r)
-	case secret.ItemKindPlan:
-		err = a.checkPlanItem(ctx, &r)
-	default:
-		err = fmt.Errorf("%w: the store redacts plans and log versions only", history.ErrInvalidRedaction)
-	}
-
-	if err != nil {
-		return history.Redaction{}, err
-	}
-
-	stored, err := a.redactions.RedactItem(ctx, r, targets, e, f)
-	if err != nil {
-		return stored, fmt.Errorf("redact %s %s: %w", r.Item.Kind, r.Item.Item, err)
-	}
-
-	return stored, nil
 }
 
 // checkLogItem applies CheckLogRedaction to the log version that r names. A
@@ -422,11 +461,6 @@ func (a *ArtifactStores) checkPlanItem(ctx context.Context, r *history.Redaction
 	return CheckPlanRedaction(j.State)
 }
 
-// recordUnit returns the history reference of the unit of rec.
-func recordUnit(rec *ArtifactRecord) history.Unit {
-	return history.Unit{Namespace: rec.Unit.Namespace(), Tool: rec.Unit.Tool(), ID: rec.Unit.UnitID()}
-}
-
 // jobOfItem reads the job id of an item and checks that the job and the item
 // are in the namespace and the unit that r names.
 //
@@ -450,6 +484,11 @@ func (a *ArtifactStores) jobOfItem(
 	}
 
 	return j, nil
+}
+
+// recordUnit returns the history reference of the unit of rec.
+func recordUnit(rec *ArtifactRecord) history.Unit {
+	return history.Unit{Namespace: rec.Unit.Namespace(), Tool: rec.Unit.Tool(), ID: rec.Unit.UnitID()}
 }
 
 // itemError turns ErrNotFound of a read into history.ErrItemNotFound. Any other

@@ -79,6 +79,29 @@ func TestHostileRedactMatchOverTheSizeLimitIsRefused(t *testing.T) {
 	}
 }
 
+// TestHostileRedactVersionOverTheSizeLimitIsRefused sends a version of
+// lowercase letters and digits that is longer than 64 bytes to the handler
+// alone. The handler answers 400 and changes no state.
+func TestHostileRedactVersionOverTheSizeLimitIsRefused(t *testing.T) {
+	t.Parallel()
+
+	const maxVersionBytes = 64
+
+	over := job.LogVersionIDPrefix + strings.Repeat("a1", maxVersionBytes)[:maxVersionBytes-len(job.LogVersionIDPrefix)+1]
+
+	if len(over) != maxVersionBytes+1 {
+		t.Fatalf("test version has %d bytes, want %d", len(over), maxVersionBytes+1)
+	}
+
+	r := newActionsRig(t, holdsRedact()...)
+
+	body := `{"version":"` + over + `","substitutions":[{"match":"hunter2"}],"reason":"r"}`
+	tc := refusedBody("version over the limit", body, http.StatusBadRequest, errcode.JobInvalid)
+
+	checkRefusedBody(t, r, redactURL(), tc, 1<<20)
+	checkNoRedaction(t, r)
+}
+
 // TestHostileRedactVersionThatIsNotAnIDIsRefused sends a version that is no ID
 // of a log version to the handler alone. The handler answers 400 and changes no
 // state. The version becomes part of a blob key, so a path part must be refused.

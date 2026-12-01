@@ -55,6 +55,9 @@ type hostileTx struct {
 	entries    []audit.Entry
 	// entryErr, when set, fails every append of an audit entry.
 	entryErr error
+	// acceptRepeat, when set, makes InsertRedaction accept a second record of
+	// one item, so that only the check of the store can refuse a repeat.
+	acceptRepeat bool
 }
 
 // hostileSnapshot is the state of a hostileTx at the start of a write.
@@ -114,7 +117,7 @@ func (h *hostileTx) RedactionOfItem(_ context.Context, item history.ItemRef) (hi
 
 // InsertRedaction implements jobstore.Tx.
 func (h *hostileTx) InsertRedaction(_ context.Context, r history.Redaction) error {
-	if _, ok := h.redactions[r.Item]; ok {
+	if _, ok := h.redactions[r.Item]; ok && !h.acceptRepeat {
 		return history.ErrRedacted
 	}
 
@@ -245,6 +248,7 @@ func newHostileStore(t *testing.T) *hostileStore {
 		logs: map[string]jobstore.LogRow{}, plans: map[string]jobstore.PlanRow{},
 		keys:       map[secret.ItemRef]secret.ItemKey{},
 		redactions: map[history.ItemRef]history.Redaction{}, entries: nil, entryErr: nil,
+		acceptRepeat: false,
 	}
 	tx.keyProvider.keys = hostileKeys{h: tx}
 
@@ -438,6 +442,165 @@ func TestHostileRedactItemCurrentVersion(t *testing.T) {
 	_, err := h.s.RedactItem(t.Context(), h.record(t, hostileNew), nil, h.entry(hostileNew), h.fence())
 	if !errors.Is(err, history.ErrLatest) {
 		t.Fatalf("RedactItem of the current version = %v, want history.ErrLatest", err)
+	}
+
+	h.checkUnchanged(t, before)
+}
+
+// TestHostileRedactItemOfAnotherKind proves that the store refuses an item that
+// is no plan and no log version with history.ErrInvalidRedaction, and writes
+// nothing.
+func TestHostileRedactItemOfAnotherKind(t *testing.T) {
+	t.Parallel()
+
+	h := newHostileStore(t)
+	before := snapshotOf(h.tx)
+
+	r := h.record(t, hostileOld)
+	r.Item = history.ItemRef{Unit: hostileUnit(), Kind: secret.ItemKindState, Item: hostileOld}
+
+	_, err := h.s.RedactItem(t.Context(), r, nil, h.entry(hostileOld), h.fence())
+	if !errors.Is(err, history.ErrInvalidRedaction) {
+		t.Fatalf("RedactItem of a state item = %v, want history.ErrInvalidRedaction", err)
+	}
+
+	h.checkUnchanged(t, before)
+}
+
+// TestHostileRedactItemInvalidAuditEntry proves that the store refuses an audit
+// entry that is not valid with audit.ErrInvalidEntry, writes nothing, and holds
+// no match text in the error.
+func TestHostileRedactItemInvalidAuditEntry(t *testing.T) {
+	t.Parallel()
+
+	h := newHostileStore(t)
+	before := snapshotOf(h.tx)
+
+	e := h.entry(hostileOld)
+	e.Action = ""
+
+	_, err := h.s.RedactItem(t.Context(), h.record(t, hostileOld), nil, e, h.fence())
+	if !errors.Is(err, audit.ErrInvalidEntry) {
+		t.Fatalf("RedactItem with an invalid audit entry = %v, want audit.ErrInvalidEntry", err)
+	}
+
+	if strings.Contains(err.Error(), hostileMatch) {
+		t.Errorf("error %q holds the match text", err)
+	}
+
+	h.checkUnchanged(t, before)
+}
+
+// TestHostileRedactItemRepeatAnswersRedacted proves that the store itself refuses
+// a second redaction of one item with history.ErrRedacted and the stored
+// record, and writes nothing. The transaction accepts a repeat here, so no
+// other layer can refuse it.
+func TestHostileRedactItemRepeatAnswersRedacted(t *testing.T) {
+	t.Parallel()
+
+	h := newHostileStore(t)
+	h.tx.acceptRepeat = true
+
+	first, err := h.s.RedactItem(t.Context(), h.record(t, hostileOld), nil, h.entry(hostileOld), h.fence())
+	if err != nil {
+		t.Fatalf("first RedactItem = %v", err)
+	}
+
+	before := snapshotOf(h.tx)
+
+	got, err := h.s.RedactItem(t.Context(), h.record(t, hostileOld), nil, h.entry(hostileOld), h.fence())
+	if !errors.Is(err, history.ErrRedacted) {
+		t.Fatalf("second RedactItem = %v, want history.ErrRedacted", err)
+	}
+
+	if got.ID != first.ID {
+		t.Errorf("record of the second call = %q, want the stored record %q", got.ID, first.ID)
+	}
+
+	if len(h.tx.redactions) != len(before.redactions) || len(h.tx.entries) != len(before.entries) {
+		t.Errorf("redactions = %d, entries = %d, want %d and %d", len(h.tx.redactions), len(h.tx.entries),
+			len(before.redactions), len(before.entries))
+	}
+
+	if h.tx.redactions[first.Item].ID != first.ID {
+		t.Error("the stored record changed, want the first record")
+	}
+}
+
+// TestHostileRedactItemKeyMismatch proves that a record and a key record that
+// do not name the item key of the version are refused with
+// history.ErrInvalidRedaction, and that nothing is written. Each row breaks one
+// of the two comparisons alone.
+func TestHostileRedactItemKeyMismatch(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		mutate func(t *testing.T, h *hostileStore, r *history.Redaction)
+		name   string
+	}{
+		{name: "the record names another key", mutate: func(_ *testing.T, _ *hostileStore, r *history.Redaction) {
+			r.ItemKey = secret.NewItemKeyID()
+		}},
+		{name: "the key record has another ID", mutate: func(t *testing.T, h *hostileStore, _ *history.Redaction) {
+			t.Helper()
+
+			h.setKeyID(t, hostileOld, secret.NewItemKeyID())
+		}},
+		{name: "the version names another key", mutate: func(t *testing.T, h *hostileStore, r *history.Redaction) {
+			t.Helper()
+
+			r.ItemKey = secret.NewItemKeyID()
+			h.setKeyID(t, hostileOld, r.ItemKey)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newHostileStore(t)
+			r := h.record(t, hostileOld)
+			tc.mutate(t, h, &r)
+
+			before := snapshotOf(h.tx)
+
+			_, err := h.s.RedactItem(t.Context(), r, nil, h.entry(hostileOld), h.fence())
+			if !errors.Is(err, history.ErrInvalidRedaction) {
+				t.Fatalf("RedactItem with %s = %v, want history.ErrInvalidRedaction", tc.name, err)
+			}
+
+			h.checkUnchanged(t, before)
+		})
+	}
+}
+
+// setKeyID sets the ID of the stored item key record of the log version id.
+func (h *hostileStore) setKeyID(t *testing.T, id string, keyID secret.ItemKeyID) {
+	t.Helper()
+
+	ref, err := job.LogItem(hostileUnit(), id).KeyRef()
+	if err != nil {
+		t.Fatalf("key ref of %s: %v", id, err)
+	}
+
+	k := h.tx.keys[ref]
+	k.ID = keyID
+	h.tx.keys[ref] = k
+}
+
+// TestHostileRedactItemLogOfAnotherUnit proves that a log version is never
+// redacted under the name of another unit of the same namespace: the answer is
+// history.ErrItemNotFound, and nothing is written.
+func TestHostileRedactItemLogOfAnotherUnit(t *testing.T) {
+	t.Parallel()
+
+	h := newHostileStore(t)
+	before := snapshotOf(h.tx)
+
+	r := h.record(t, hostileOld)
+	r.Item = job.LogItem(history.Unit{Namespace: testNamespace, Tool: "opentofu", ID: "unt-other"}, hostileOld)
+
+	_, err := h.s.RedactItem(t.Context(), r, nil, h.entry(hostileOld), h.fence())
+	if !errors.Is(err, history.ErrItemNotFound) {
+		t.Fatalf("RedactItem of a log version under another unit = %v, want history.ErrItemNotFound", err)
 	}
 
 	h.checkUnchanged(t, before)

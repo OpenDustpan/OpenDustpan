@@ -36,7 +36,11 @@ func TestJobServiceWiresTheArtifactStore(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			cfg, svc := artifactWiring(t, tc.blobs)
+			cfg, svc := artifactWiring(t)
+
+			if tc.blobs {
+				setArtifactBlobStore(t, cfg)
+			}
 
 			store, ok, err := newJobArtifactStore(svc, cfg)
 			if err != nil || ok != tc.wantStore || (store != nil) != tc.wantStore {
@@ -57,9 +61,9 @@ func TestJobServiceWiresTheArtifactStore(t *testing.T) {
 }
 
 // artifactWiring returns the settings and the services of a server with one
-// SQLite store, the namespace acme and the job service ports. withBlobs sets
-// the blob store.
-func artifactWiring(t *testing.T, withBlobs bool) (*settings, services) {
+// SQLite store, the namespace acme and the job service ports, with no blob
+// store.
+func artifactWiring(t *testing.T) (*settings, services) {
 	t.Helper()
 
 	st := openCollectionStore(t)
@@ -80,21 +84,6 @@ func artifactWiring(t *testing.T, withBlobs bool) (*settings, services) {
 	cfg.secretWrapper = wrapper
 	cfg.authorizer = identity.AdminOnly{}
 	cfg.now = func() time.Time { return created }
-
-	if withBlobs {
-		blobs, openErr := blobfs.Open(t.TempDir())
-		if openErr != nil {
-			t.Fatalf("open blob store: %v", openErr)
-		}
-
-		t.Cleanup(func() {
-			if closeErr := blobs.Close(); closeErr != nil {
-				t.Errorf("close blob store: %v", closeErr)
-			}
-		})
-
-		cfg.blobStore = blobs
-	}
 
 	namespaces, err := namespace.NewService(namespace.Config{Store: st, Now: cfg.now, Installation: "eu-west"})
 	if err != nil {
@@ -124,4 +113,23 @@ func artifactWiring(t *testing.T, withBlobs bool) (*settings, services) {
 		tempAdmins:   nil,
 		issuer:       nil,
 	}
+}
+
+// setArtifactBlobStore gives the settings a file blob store in a temporary
+// directory. The test closes the store at its end.
+func setArtifactBlobStore(t *testing.T, cfg *settings) {
+	t.Helper()
+
+	blobs, err := blobfs.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open blob store: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if closeErr := blobs.Close(); closeErr != nil {
+			t.Errorf("close blob store: %v", closeErr)
+		}
+	})
+
+	cfg.blobStore = blobs
 }
