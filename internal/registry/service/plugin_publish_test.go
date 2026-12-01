@@ -256,13 +256,22 @@ type pubRefusalCase struct {
 	guard  string
 	err    error
 	reason string
-	text   string
 	build  func(t *testing.T, sg pgpfixture.Signer) *pubSet
 }
 
 // pubArchiveForm is the form of an archive name that the refusal names, with
 // the literal <os>-<arch> placeholders.
 const pubArchiveForm = "pulumi-resource-" + pubName + "-v" + pubVersion + "-<os>-<arch>.tar.gz"
+
+// pubRefusalText returns the text that the refusal of tc must hold: the form of
+// an archive name, for a row of the archive name check. Other rows need none.
+func pubRefusalText(tc pubRefusalCase) string {
+	if tc.guard == "archive name check" {
+		return pubArchiveForm
+	}
+
+	return ""
+}
 
 // pubRefusalCases returns the table of the refused publishes. A row stays
 // valid in every point but the one that its guard checks.
@@ -334,7 +343,7 @@ func pubSetRefusalCases() []pubRefusalCase {
 		},
 		{
 			name: "archive with the name of another platform form", guard: "archive name check",
-			err: releasecheck.ErrRefused, reason: "archive-set", text: pubArchiveForm,
+			err: releasecheck.ErrRefused, reason: "archive-set",
 			build: func(t *testing.T, sg pgpfixture.Signer) *pubSet {
 				t.Helper()
 
@@ -351,7 +360,7 @@ func pubSetRefusalCases() []pubRefusalCase {
 		},
 		{
 			name: "archive of another plugin", guard: "archive name check",
-			err: releasecheck.ErrRefused, reason: "archive-set", text: pubArchiveForm,
+			err: releasecheck.ErrRefused, reason: "archive-set",
 			build: func(t *testing.T, sg pgpfixture.Signer) *pubSet {
 				t.Helper()
 
@@ -650,7 +659,8 @@ func TestPluginPublish_ChecksSignatureAndName(t *testing.T) {
 			s := tc.build(t, sg)
 			_, err := pubPublish(t, e, s)
 
-			pubAssertDenied(t, e, err, pubDenial{want: tc.err, reason: tc.reason, text: tc.text, set: s, signer: sg})
+			d := pubDenial{want: tc.err, reason: tc.reason, text: pubRefusalText(tc), set: s, signer: sg}
+			pubAssertDenied(t, e, err, d)
 
 			if keys := e.listing(t, e.ids[acme], "staging"); len(keys) != 0 {
 				t.Errorf("staged files after a refused publish: %v", keys)
@@ -667,7 +677,8 @@ func TestPluginPublish_ChecksSignatureAndName(t *testing.T) {
 		s := pubBuildSet(t, sg, pubLinux)
 		_, err := pubPublish(t, e, s)
 
-		pubAssertDenied(t, e, err, pubDenial{want: service.ErrNoKeys, reason: "no-signing-key", set: s, signer: sg})
+		d := pubDenial{want: service.ErrNoKeys, reason: "no-signing-key", text: "", set: s, signer: sg}
+		pubAssertDenied(t, e, err, d)
 		pubAssertNothingStored(t, e, pubName)
 	})
 
@@ -748,7 +759,8 @@ func TestPluginPublish_ArchiveBoundsRefused(t *testing.T) {
 
 			// pubAssertDenied checks the error, one denied entry with the
 			// reason "archive" and no secret, and that no release is stored.
-			pubAssertDenied(t, e, err, pubDenial{want: registry.ErrBadArchive, reason: "archive", set: s, signer: sg})
+			d := pubDenial{want: registry.ErrBadArchive, reason: "archive", text: "", set: s, signer: sg}
+			pubAssertDenied(t, e, err, d)
 
 			if n := len(e.aud.serverEntries()); n != 0 {
 				t.Errorf("entries in the installation scope = %d, want 0", n)
