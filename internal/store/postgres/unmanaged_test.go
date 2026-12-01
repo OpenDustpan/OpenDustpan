@@ -420,6 +420,28 @@ func TestUnmanagedCompleteScanRollsBack(t *testing.T) {
 	if err != nil || empty != "" {
 		t.Errorf("report key after the forced error = %q, %v, want empty", empty, err)
 	}
+
+	wantDurableClaim(t, s, fresh.claim, durable.StateRunning, nil)
+}
+
+// wantDurableClaim reads the durable operation of claim: it has the state
+// want, and an extend of the claim returns wantExtend (nil for a live claim).
+func wantDurableClaim(t *testing.T, s *postgres.Store, claim durable.Claim, want durable.State, wantExtend error) {
+	t.Helper()
+
+	op, err := s.DurableOperations().Get(t.Context(), claim.Operation)
+	if err != nil {
+		t.Fatalf("read the durable operation: %v", err)
+	}
+
+	if op.State != want {
+		t.Errorf("state of the durable operation = %q, want %q", op.State, want)
+	}
+
+	_, err = s.DurableOperations().Extend(t.Context(), claim, time.Minute)
+	if !errors.Is(err, wantExtend) {
+		t.Errorf("extend the claim = %v, want %v", err, wantExtend)
+	}
 }
 
 // completeSweep completes the sweep of c with the entry of a completion.

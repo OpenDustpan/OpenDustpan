@@ -139,9 +139,9 @@ func openRoute(t *testing.T, b backend, route uploadRoute) (*sessionEnv, *launch
 }
 
 // requireSessionRefusal checks that log holds one denial of the shared session
-// check, with the reason. The entry of a proof of another key names the runner
-// of the session and its claim. Every other refusal names no runner and lands
-// in the installation scope, under the unverified subject.
+// check, with the reason. A proof of another key does not verify the subject,
+// so that refusal names no runner and lands in the installation scope, under the
+// unverified subject, as every other refusal before a verified proof.
 func requireSessionRefusal(t *testing.T, s *sessionEnv, log *testAudit, reason string) {
 	t.Helper()
 
@@ -153,15 +153,6 @@ func requireSessionRefusal(t *testing.T, s *sessionEnv, log *testAudit, reason s
 	e := &entries[0]
 	if e.Outcome != audit.OutcomeDenied || !strings.Contains(e.Reason, "reason "+reason) {
 		t.Fatalf("entry = %+v, want a denial with the reason %s", *e, reason)
-	}
-
-	if reason == "proof-key" {
-		if e.Subject != s.runner.id || e.Namespace == audit.ServerScope ||
-			!strings.Contains(e.Reason, "claim "+s.work.Operation+" ") {
-			t.Fatalf("entry = %+v, want the runner of the session, its namespace and its claim", *e)
-		}
-
-		return
 	}
 
 	if e.Subject != "unverified-launcher" || e.Namespace != audit.ServerScope || strings.Contains(e.Reason, "claim ") {
@@ -554,11 +545,14 @@ func runJobRouteRefusal(t *testing.T, b backend, rt sessionRoute) {
 	rel.release = "-"
 	l.expect(t, rt.name+" no release", rel, http.StatusBadRequest, protocol.ErrorInvalid)
 
-	n := len(log.entriesOf(sessionRefusedAction)) + len(replicaLog.entriesOf(sessionRefusedAction))
-	// Three refusals (proof of another key, retired runner, no release) each
-	// write one entry.
-	if n != 3 {
-		t.Fatalf("session refusal entries = %d, want 3 on %s", n, rt.name)
+	sEntries := log.entriesOf(sessionRefusedAction)
+	rEntries := replicaLog.entriesOf(sessionRefusedAction)
+	// The proof-key and the release refusals are both pre-verified refusals
+	// of the same unverified subject on the same server, so the denial limiter
+	// holds the second one back in the same window. The retired refusal goes to
+	// the replica, which has its own limiter.
+	if len(sEntries) != 1 || len(rEntries) != 1 {
+		t.Fatalf("session refusal entries on %s: server=%+v replica=%+v, want 1 and 1", rt.name, sEntries, rEntries)
 	}
 }
 

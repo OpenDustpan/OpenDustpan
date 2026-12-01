@@ -162,6 +162,33 @@ func hasSweepStores(cfg *settings, svc services) bool {
 	return cfg.scanStore != nil && cfg.blobStore != nil && cfg.durableStore != nil && svc.secrets != nil
 }
 
+// logMissingSweepStores logs one startup warning that names each store that a
+// sweep claimer needs but the server did not get.
+func logMissingSweepStores(cfg *settings, svc services) {
+	missing := make([]string, 0, 4)
+	if cfg.scanStore == nil {
+		missing = append(missing, "scan")
+	}
+
+	if cfg.blobStore == nil {
+		missing = append(missing, "blob")
+	}
+
+	if cfg.durableStore == nil {
+		missing = append(missing, "durable")
+	}
+
+	if svc.secrets == nil {
+		missing = append(missing, "secret")
+	}
+
+	if len(missing) == 0 {
+		return
+	}
+
+	cfg.logger.Warn("sweep claimer not built: missing stores", slog.String("missing", strings.Join(missing, ", ")))
+}
+
 // sweepClaimerSlot holds the sweep claimer of the server. Its claimer is nil
 // when the server lacks a store that a sweep needs.
 type sweepClaimerSlot struct {
@@ -172,6 +199,7 @@ type sweepClaimerSlot struct {
 // or returns an empty slot when the server lacks one of them.
 func newSweepClaimerSlot(cfg *settings, svc services) (sweepClaimerSlot, error) {
 	if !hasSweepStores(cfg, svc) {
+		logMissingSweepStores(cfg, svc)
 		return sweepClaimerSlot{claimer: nil}, nil
 	}
 

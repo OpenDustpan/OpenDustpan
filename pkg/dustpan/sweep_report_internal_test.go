@@ -11,6 +11,7 @@ import (
 	"testing/iotest"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/unmanaged"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
@@ -384,6 +385,42 @@ func TestSweepFailStaleFenceInstallationScope(t *testing.T) {
 
 	if found != 1 {
 		t.Fatalf("installation denial entries for the sweep = %d, want 1", found)
+	}
+}
+
+// TestSweepFailForeignFenceWritesToSweepNamespace proves that a fail of the
+// sweep refused by a stale fence of another namespace writes its denial entry
+// in the namespace of the sweep, not in the foreign namespace and not in the
+// installation scope.
+func TestSweepFailForeignFenceWritesToSweepNamespace(t *testing.T) {
+	t.Parallel()
+
+	f := newSweepFixture(t)
+	seed := seedReportSweep(t, f)
+
+	foreignNs := namespace.Name("other-" + ident.NewID("ns"))
+	if _, err := f.svc.namespaces.Create(t.Context(), foreignNs); err != nil {
+		t.Fatalf("create foreign namespace: %v", err)
+	}
+
+	foreign := namespaceFence(t, f, foreignNs)
+	foreign.FailoverVersion += 100
+
+	seed.store.failSweep(t.Context(), foreign, seed.sweep, seed.claim, "the report is not valid")
+
+	requireDenial(t, f, seed.name, seed.claim.Owner, 1)
+	requireDenial(t, f, foreignNs, seed.claim.Owner, 0)
+
+	listing, err := f.store.List(t.Context(), audit.ServerScope, audit.Page{Size: 100, Before: 0})
+	if err != nil {
+		t.Fatalf("installation entries: %v", err)
+	}
+
+	for i := range listing.Entries {
+		e := &listing.Entries[i]
+		if e.Action == "runner.sweep.denied" && e.Object == "sweep:"+seed.sweep {
+			t.Fatalf("installation denial = %+v, want none for a foreign fence", *e)
+		}
 	}
 }
 
@@ -1395,6 +1432,188 @@ func runStoredReportEncrypted(t *testing.T, f sweepFixture) {
 	if strings.Contains(string(stored), plainTagValue) {
 		t.Fatalf("stored blob holds plain tag text %q", plainTagValue)
 	}
+}
+
+func TestOpenSweepReportRefusalWritesDenial(t *testing.T) {
+	t.Parallel()
+
+	f := newSweepFixture(t)
+
+	cases := []struct {
+		name string
+		run  func(t *testing.T, f sweepFixture)
+	}{
+		{"unreadable operation", runOpenReportOperationNotReadable},
+		{"unreadable sweep", runOpenReportSweepNotReadable},
+		{"scope error", runOpenReportScopeError},
+		{"bad blob key", runOpenReportBadBlobKey},
+		{"decrypt failure", runOpenReportDecryptFailure},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			tc.run(t, f)
+		})
+	}
+}
+
+func runOpenReportOperationNotReadable(t *testing.T, f sweepFixture) {
+	t.Helper()
+
+	seed := seedReportSweep(t, f)
+	store := newSweepReportStore(
+		f.blobs, f.svc.secrets, f.store.UnmanagedScans(), failingOps{}, fixtureDenials(f),
+	)
+
+	_, err := store.OpenSweepReport(t.Context(), seed.name, seed.claim.Operation)
+	if !errors.Is(err, errReadRefused) {
+		t.Fatalf("OpenSweepReport with an unreadable operation = %v, want the read error", err)
+	}
+
+	requireDenial(t, f, seed.name, "unknown-runner", 1)
+}
+
+func runOpenReportSweepNotReadable(t *testing.T, f sweepFixture) {
+	t.Helper()
+
+	seed := seedReportSweep(t, f)
+	store := newSweepReportStore(
+		f.blobs, f.svc.secrets, failingScanRead{ScanStore: f.store.UnmanagedScans()},
+		f.store.DurableOperations(), fixtureDenials(f),
+	)
+
+	_, err := store.OpenSweepReport(t.Context(), seed.name, seed.claim.Operation)
+	if !errors.Is(err, errReadRefused) {
+		t.Fatalf("OpenSweepReport with an unreadable sweep = %v, want the read error", err)
+	}
+
+	requireDenial(t, f, seed.name, seed.claim.Owner, 1)
+}
+
+type foreignOpReader struct {
+	op durable.Operation
+}
+
+func (r foreignOpReader) Get(context.Context, durable.ID) (durable.Operation, error) {
+	return r.op, nil
+}
+
+type badReportKeyScans struct {
+	unmanaged.ScanStore
+}
+
+func (badReportKeyScans) ScanReportKey(context.Context, namespace.Name, string) (string, error) {
+	return "../escape", nil
+}
+
+func runOpenReportBadBlobKey(t *testing.T, f sweepFixture) {
+	t.Helper()
+
+	seed := seedReportSweep(t, f)
+	store := newSweepReportStore(
+		f.blobs, f.svc.secrets, badReportKeyScans{ScanStore: f.store.UnmanagedScans()},
+		f.store.DurableOperations(), fixtureDenials(f),
+	)
+
+	_, err := store.OpenSweepReport(t.Context(), seed.name, seed.claim.Operation)
+	if !errors.Is(err, unmanaged.ErrInvalidReport) {
+		t.Fatalf("OpenSweepReport with a bad blob key = %v, want ErrInvalidReport", err)
+	}
+
+	requireDenial(t, f, seed.name, seed.claim.Owner, 1)
+}
+
+type fixedScanStore struct {
+	unmanaged.ScanStore
+	scan unmanaged.Scan
+}
+
+func (s fixedScanStore) Scan(context.Context, namespace.Name, string) (unmanaged.Scan, error) {
+	return s.scan, nil
+}
+
+type reportKeyScans struct {
+	unmanaged.ScanStore
+	key string
+}
+
+func (s reportKeyScans) ScanReportKey(context.Context, namespace.Name, string) (string, error) {
+	return s.key, nil
+}
+
+func runOpenReportScopeError(t *testing.T, f sweepFixture) {
+	t.Helper()
+
+	seed := seedReportSweep(t, f)
+	op, err := f.store.DurableOperations().Get(t.Context(), seed.claim.Operation)
+	if err != nil {
+		t.Fatalf("get operation: %v", err)
+	}
+
+	scan, err := f.store.UnmanagedScans().Scan(t.Context(), seed.name, seed.sweep)
+	if err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+
+	badOp := op
+	badOp.Key = "other-sweep"
+	store := newSweepReportStore(
+		f.blobs, f.svc.secrets, fixedScanStore{ScanStore: f.store.UnmanagedScans(), scan: scan},
+		foreignOpReader{op: badOp}, fixtureDenials(f),
+	)
+
+	_, err = store.OpenSweepReport(t.Context(), seed.name, seed.claim.Operation)
+	if !errors.Is(err, runner.ErrInvalid) {
+		t.Fatalf("OpenSweepReport with a scope error = %v, want runner.ErrInvalid", err)
+	}
+
+	requireDenial(t, f, seed.name, seed.claim.Owner, 1)
+}
+
+func runOpenReportDecryptFailure(t *testing.T, f sweepFixture) {
+	t.Helper()
+
+	seed := seedReportSweep(t, f)
+	scope, err := secret.NewScope(seed.name, "op-other")
+	if err != nil {
+		t.Fatalf("scope: %v", err)
+	}
+
+	ct, err := f.svc.secrets.Encrypt(t.Context(), scope, [][]byte{[]byte(reportBody())})
+	if err != nil {
+		t.Fatalf("encrypt: %v", err)
+	}
+
+	key := unmanaged.SweepReportPrefix(seed.name.String(), seed.sweep) + "bad"
+	if err := f.blobs.Put(t.Context(), blob.Key(key), strings.NewReader(string(ct[0]))); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	if _, err := f.store.UnmanagedScans().CompleteScan(t.Context(), unmanaged.ScanCompletion{
+		Namespace: seed.name, ID: seed.sweep, Claim: seed.claim, Event: unmanaged.ScanEventUploaded,
+		ReportKey: key, Update: unmanaged.ScanUpdate{Scopes: []unmanaged.ReportScope{{Provider: "aws", Scope: "111111111111"}}, Counts: nil, Reason: ""},
+	}, seed.fence, audit.Entry{
+		At: f.clock.Now(), Namespace: seed.name, Subject: seed.claim.Owner, IDPSubject: "", TokenID: "",
+		Action: "namespace:complete-sweep", Object: seed.name.String(), Version: "", ValuePath: "",
+		ValueCount: nil, Changes: nil, SourceIP: "192.0.2.1", UserAgent: "test",
+		Channel: audit.ChannelAPI, Kind: audit.KindChange, Outcome: audit.OutcomeSuccess,
+		RequestID: "", ObjectID: "", PrevHash: "", Hash: "", Sequence: 0,
+		FenceVersion: seed.fence.FailoverVersion, Reason: "", PrincipalKind: "", JobID: "", Origin: nil,
+	}); err != nil {
+		t.Fatalf("complete with other key: %v", err)
+	}
+
+	store := newSweepReportStore(
+		f.blobs, f.svc.secrets, f.store.UnmanagedScans(), f.store.DurableOperations(), fixtureDenials(f),
+	)
+
+	_, err = store.OpenSweepReport(t.Context(), seed.name, seed.claim.Operation)
+	if !errors.Is(err, secret.ErrDecrypt) {
+		t.Fatalf("OpenSweepReport with a decrypt failure = %v, want secret.ErrDecrypt", err)
+	}
+
+	requireDenial(t, f, seed.name, "unknown-runner", 1)
 }
 
 // TestSweepReport is the hostile table of the sweep report store: a valid

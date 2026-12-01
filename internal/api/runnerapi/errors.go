@@ -262,15 +262,14 @@ func claimRefused(err error) (int, protocol.Error, bool) {
 }
 
 // sweepFinishRefused maps the refusal of a finish for a sweep session: 400
-// invalid with the message that a sweep has no finish. It also returns the
-// code of the catalog for the refusal. The wire code stays "invalid", the code
-// that the runner protocol and its clients know; the audit entry of the
-// refusal names the code of the catalog (see catalogCodeOf).
+// with the catalog code runner.sweep-no-finish and the message that a sweep has
+// no finish. The audit entry of the refusal names the same code (see
+// catalogCodeOf).
 func sweepFinishRefused(
 	err error, mk func(status int, code string, sentinels ...error) (int, protocol.Error),
 ) (sweepRefusal, bool) {
 	if errors.Is(err, errSweepNoFinish) {
-		status, body := mk(http.StatusBadRequest, protocol.ErrorInvalid, errSweepNoFinish)
+		status, body := mk(http.StatusBadRequest, errcode.RunnerSweepNoFinish, errSweepNoFinish)
 
 		return sweepRefusal{status: status, body: body, code: errcode.RunnerSweepNoFinish}, true
 	}

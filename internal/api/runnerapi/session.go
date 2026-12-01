@@ -152,9 +152,11 @@ func (h *Handler) checkSession(r *http.Request, rt Route, c *call) error {
 		return h.refuseSession(r, nil, sessionStoreReason(err), fmt.Errorf("select job session: %w", err))
 	}
 
-	signed := runner.Signed{Method: r.Method, PathQuery: r.URL.RequestURI(), BodySHA256: sum}
+		signed := runner.Signed{Method: r.Method, PathQuery: r.URL.RequestURI(), BodySHA256: sum}
 	if err = runner.CheckProof(sess.Key, proof, signed, h.now()); err != nil {
-		return h.refuseSession(r, &sess, sessionRefusedProofKey, errProofRefused)
+		// The proof did not verify, so the subject is not authenticated. The
+		// entry names no runner and lands in the installation scope.
+		return h.refuseSession(r, nil, sessionRefusedProofKey, errProofRefused)
 	}
 
 	// The proof came first, so a caller without the key learns nothing about
@@ -258,8 +260,9 @@ func sessionStoreReason(err error) string {
 
 // refuseSession writes the denial entry of a refusal of the shared session check
 // of a session route, and returns err unchanged. A refusal with a server status
-// writes an entry too. A session whose proof verified names its runner and its
-// claim, in the namespace of the runner. Any other refusal names no runner and
+// writes an entry too. A refusal after a proof that the server verified against
+// the session key names the runner and its claim, in the namespace of the runner.
+// Any other refusal, and a refusal before a verified proof, names no runner and
 // lands in the installation scope.
 //
 // Defense in depth: the handler answers the same refusal; this entry stays so

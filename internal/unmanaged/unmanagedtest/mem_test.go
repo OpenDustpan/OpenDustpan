@@ -815,6 +815,10 @@ func (m *mem) AdvanceScan(
 
 	if to.Terminal() {
 		s.EndedAt = e.At
+	}
+
+	if a.Event == unmanaged.ScanEventDispatch || a.Event == unmanaged.ScanEventClaim ||
+		a.Event == unmanaged.ScanEventRelease || to.Terminal() {
 		m.audited = append(m.audited, e)
 	}
 

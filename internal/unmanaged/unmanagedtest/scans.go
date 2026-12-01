@@ -39,6 +39,7 @@ func sweepStoreCases() []suiteCase {
 		{"sweep store: CompleteScan rolls back when a step fails", testCompleteScanAtomic},
 		{"sweep store: ScanReportKey reads the stored key", testScanReportKeyRead},
 		{"sweep store: CompleteScan appends the entry of an uploaded report", testCompleteScanUploadedRecorded},
+		{"sweep store: AdvanceScan appends audit entries for dispatch, claim and release", testAdvanceScanAppendsAudit},
 	}
 }
 
@@ -1954,6 +1955,40 @@ func testCompleteScanUploadedRecorded(t *testing.T, h Harness) {
 
 	if key != "" {
 		t.Errorf("report key after a rolled back upload = %q, want empty", key)
+	}
+}
+
+// testAdvanceScanAppendsAudit proves that each AdvanceScan move appends its
+// audit entry: dispatch, claim and release. The entry names the action and the
+// namespace of the sweep.
+func testAdvanceScanAppendsAudit(t *testing.T, h Harness) {
+	t.Helper()
+	if h.Scans == nil {
+		t.Skip("sweep store not wired")
+	}
+	if h.Audited == nil {
+		t.Skip("adapter cannot read audit entries")
+	}
+
+	f := h.Namespace(t, "acme")
+	must(t, "create target", h.Scans.CreateTarget(t.Context(), targetOf("acme", "aws"), f, auditOf("acme", "namespace:manage-targets")))
+
+	s, err := h.Scans.StartScan(t.Context(), scanOf(f.Namespace, unmanaged.ScanCloud, "aws"), f, auditOf("acme", "namespace:start-sweep"))
+	must(t, "start", err)
+
+	for _, ev := range []unmanaged.ScanEvent{
+		unmanaged.ScanEventDispatch,
+		unmanaged.ScanEventClaim,
+		unmanaged.ScanEventRelease,
+	} {
+		before := len(h.Audited(t, f.Namespace))
+		e := auditOf("acme", "namespace:advance-sweep")
+		_, err := h.Scans.AdvanceScan(t.Context(), unmanaged.ScanAdvance{
+			Namespace: f.Namespace, ID: s.ID, Event: ev,
+			Update: unmanaged.ScanUpdate{Scopes: nil, Counts: nil, Reason: ""},
+		}, f, e)
+		must(t, "advance "+string(ev), err)
+		wantAppended(t, h.Audited(t, f.Namespace), before, e)
 	}
 }
 

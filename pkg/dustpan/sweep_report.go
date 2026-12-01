@@ -163,27 +163,79 @@ type reportDone struct {
 func (s *sweepReportStore) OpenSweepReport(
 	ctx context.Context, ns namespace.Name, operation durable.ID,
 ) (io.ReadCloser, error) {
+	fence := s.openFence(ctx, ns, operation)
+	claim := durable.Claim{Owner: "", Operation: operation, Token: 0, ExpiresAt: time.Time{}}
+
 	op, err := s.operations.Get(ctx, operation)
 	if err != nil {
+		s.denials.record(ctx, fence, "", claim, "the operation of the report is not readable")
+
 		return nil, fmt.Errorf("read the operation of the report: %w", err)
+	}
+
+	claim = durable.Claim{
+		Owner: op.Claim.Owner, Operation: operation, Token: op.Claim.Token, ExpiresAt: time.Time{},
 	}
 
 	sweep, err := s.scans.Scan(ctx, ns, op.Key)
 	if err != nil {
+		s.denials.record(ctx, fence, op.Key, claim, "the sweep of the report is not readable")
+
 		return nil, fmt.Errorf("read the sweep of the report: %w", err)
 	}
 
 	scope, err := sweepReportScope(sweep, op)
 	if err != nil {
+		s.denials.record(ctx, fence, sweep.ID, claim, refusalReason(err))
+
 		return nil, err
 	}
 
 	key, err := s.scans.ScanReportKey(ctx, sweep.Namespace, sweep.ID)
 	if err != nil {
+		s.denials.record(ctx, fence, sweep.ID, claim, "the report key is not readable")
+
 		return nil, fmt.Errorf("read the report key: %w", err)
 	}
 
-	return s.openReport(ctx, scope, key)
+	if err = openReportKeyCheck(key); err != nil {
+		s.denials.record(ctx, fence, sweep.ID, claim, refusalReason(err))
+
+		return nil, err
+	}
+
+	r, err := s.openReport(ctx, scope, key)
+	if err != nil {
+		s.denials.record(ctx, fence, sweep.ID, claim, "the report cannot be opened")
+
+		return nil, err
+	}
+
+	return r, nil
+}
+
+// openFence returns the current fence of the namespace of the sweep for the
+// open path. When the home is not known, it returns the namespace of the
+// request with no version, and the denial writer routes the entry by its own
+// rules.
+func (s *sweepReportStore) openFence(ctx context.Context, ns namespace.Name, operation durable.ID) namespace.Fence {
+	if s.denials.home != nil {
+		if own, ok := s.denials.home.of(ctx, durable.Claim{Owner: "", Operation: operation, Token: 0, ExpiresAt: time.Time{}}); ok {
+			return own
+		}
+	}
+
+	return namespace.Fence{Namespace: ns, FailoverVersion: 0}
+}
+
+// openReportKeyCheck refuses a report key that is not a blob key. The key comes
+// from the stored sweep row.
+func openReportKeyCheck(key string) error {
+	if _, err := blob.ParseKey(key); err != nil {
+		return fmt.Errorf("%w: %w", unmanaged.ErrInvalidReport, err)
+	}
+
+	return nil
 }
 
 // complete ends the claim and the sweep with the event uploaded. It drops the
@@ -667,16 +719,13 @@ func (s *sweepReportStore) failSweep(
 		s.log.WarnContext(ctx, "fail of the sweep after a refused report",
 			slog.String("sweep", sweep), slog.String("reason", reason), slog.Any("error", err))
 
-		// A stale own fence cannot take the fail entry in the namespace, so the
-		// denial goes to the installation scope. Any other refusal of the fail
-		// (a lost claim, a move that is not valid, a sweep that is gone) writes
-		// its denial through the denial writer, so that no refusal is dropped.
+		// The denial writer sends a stale own fence to the installation scope and
+		// a foreign fence to the namespace of the sweep. Any other refusal of the
+		// fail (a lost claim, a move that is not valid, a sweep that is gone)
+		// writes its denial through the denial writer, so that no refusal is
+		// dropped.
 		why := "the fail of the sweep was refused: " + reason
-		if errors.Is(err, namespace.ErrFenced) {
-			s.denials.recordStale(ctx, fence, sweep, c, why)
-		} else {
-			s.denials.record(ctx, fence, sweep, c, why)
-		}
+		s.denials.record(ctx, fence, sweep, c, why)
 	}
 }
 
