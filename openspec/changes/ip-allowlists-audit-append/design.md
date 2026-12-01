@@ -1,0 +1,34 @@
+## Context
+
+The audit log is append-only per scope. A caller that writes "the first entry for a fact" must read and append in one transaction, or two servers that start together write two entries. The port method does both under the audit lock of the scope.
+
+## Decisions
+
+1. **A new port, not a change of `audit.Store`.** `audit.Store` does not change, so no fake of it needs a new method (structure over check).
+2. **The `differs` function decides.** The adapter reads the newest entry of the action of `e` in the scope, calls `differs(newest, found)`, and appends only on true. The adapter owns the lock and the transaction. The caller owns the rule.
+3. **The cases come before the adapters** (ADR 60 decision 1).
+
+## Contract
+
+| Item | Value |
+| --- | --- |
+| `audit.ConditionalAppender` | NEW port in `pkg/audit/audit.go`; one method. |
+| `AppendIfNewestDiffers` | `(ctx, fence namespace.Fence, e Entry, differs func(newest Entry, found bool) bool) (Entry, bool, error)`. The bool result is true when it appended. |
+| Errors | As Append: `audit.ErrInvalidEntry`, `namespace.ErrNotFound`, `namespace.ErrFenced`. |
+| Queries | NEW in both `queries.sql`: the newest entry of one action in one scope. |
+
+## Layers (defense in depth)
+
+| Layer | Guard | Hostile test |
+| --- | --- | --- |
+| port adapter | One transaction holds the audit lock of the scope. | Case 3: two concurrent calls append once. |
+| port adapter | The read filters on the action of the entry. | Case 4: an entry of another action is not the newest. |
+| port adapter | A stale fence is refused. | Case 5: nothing is appended. |
+| service | The caller passes `differs`; a nil `differs` is refused. | A nil `differs` returns `audit.ErrInvalidEntry`. |
+
+## Failure modes
+
+| Step | Failure | Retry | State after |
+| --- | --- | --- | --- |
+| append | The fence is stale. | Read the fence again and call again. | Nothing is appended. |
+| append | The transaction fails. | Call again. | Nothing is appended. |
