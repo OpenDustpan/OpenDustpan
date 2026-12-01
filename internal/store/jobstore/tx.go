@@ -397,21 +397,23 @@ func jobHistoryUnit(j *job.Job) history.Unit {
 	return history.Unit{Namespace: j.Spec.Unit.Namespace(), Tool: j.Spec.Unit.Tool(), ID: j.Spec.Unit.UnitID()}
 }
 
-// PutLogVersion implements job.RedactionStore. One fenced transaction stores
-// the new version, its item key, its chunk rows and the job.
-func (s *Store) PutLogVersion(ctx context.Context, p job.LogVersionPut) (job.LogRef, error) {
-	if err := checkLogVersionPut(&p); err != nil {
+// ReserveLogVersion implements job.RedactionStore. One fenced transaction
+// stores the version row of the next log and its item key record. The job body
+// does not change, so the version is not current and the job read does not show
+// it.
+func (s *Store) ReserveLogVersion(ctx context.Context, p job.LogVersionReserve) (job.LogRef, error) {
+	if err := checkLogVersionReserve(&p); err != nil {
 		return job.LogRef{}, err
 	}
 
 	var out job.LogRef
 
 	err := s.run.Write(ctx, p.Fence, func(tx Tx) error {
-		var putErr error
+		var reserveErr error
 
-		out, putErr = putLogVersion(ctx, tx, &p)
+		out, reserveErr = reserveLogVersion(ctx, tx, &p)
 
-		return putErr
+		return reserveErr
 	})
 	if err != nil {
 		return job.LogRef{}, err
@@ -420,38 +422,89 @@ func (s *Store) PutLogVersion(ctx context.Context, p job.LogVersionPut) (job.Log
 	return out, nil
 }
 
-// checkLogVersionPut is the boundary check of PutLogVersion. It refuses a
-// request and never changes it.
+// CommitLogVersion implements job.RedactionStore. One fenced transaction
+// stores the confirmed chunk rows of the reserved version, moves the current
+// log of the step to the earlier versions and makes the reserved version
+// current.
+func (s *Store) CommitLogVersion(ctx context.Context, c job.LogVersionCommit) (job.LogRef, error) {
+	if err := checkLogVersionCommit(&c); err != nil {
+		return job.LogRef{}, err
+	}
+
+	var out job.LogRef
+
+	err := s.run.Write(ctx, c.Fence, func(tx Tx) error {
+		var commitErr error
+
+		out, commitErr = commitLogVersion(ctx, tx, &c)
+
+		return commitErr
+	})
+	if err != nil {
+		return job.LogRef{}, err
+	}
+
+	return out, nil
+}
+
+// checkLogVersionReserve is the boundary check of ReserveLogVersion. It refuses
+// a request and never changes it.
 //
 // Defense in depth: the service builds the request from the same parts, and the
 // transaction checks the job and the item key. This check stays so that a new
-// caller of the port cannot store a version that the other layers do not
+// caller of the port cannot reserve a version that the other layers do not
 // expect.
-func checkLogVersionPut(p *job.LogVersionPut) error {
+func checkLogVersionReserve(p *job.LogVersionReserve) error {
 	switch {
 	case p.Fence.Namespace != p.Namespace:
-		return fmt.Errorf("put log version: %w", namespace.ErrFenced)
-	case p.From == "" || p.Next.Replaces != p.From:
-		return fmt.Errorf("%w: the next version must replace the version %q", job.ErrInvalid, p.From)
-	case !strings.HasPrefix(p.Next.ID, job.LogVersionIDPrefix) || p.Next.ID == p.From:
+		return fmt.Errorf("reserve log version: %w", namespace.ErrFenced)
+	case p.From == "":
+		return fmt.Errorf("%w: the next version must replace a version", job.ErrInvalid)
+	case !strings.HasPrefix(p.ID, job.LogVersionIDPrefix) || p.ID == p.From:
 		return fmt.Errorf("%w: the next version has no ID of a log version", job.ErrInvalid)
 	case p.NewKey == nil:
 		return fmt.Errorf("%w: no item key function", job.ErrInvalid)
-	case p.Next.ClosedAt.IsZero() || !p.Next.RedactedAt.IsZero():
-		return fmt.Errorf("%w: the next version must be closed and not redacted", job.ErrInvalid)
-	case len(p.Chunks) != p.Next.Chunks:
-		return fmt.Errorf("%w: the next version holds %d chunks and the request has %d rows", job.ErrInvalid,
-			p.Next.Chunks, len(p.Chunks))
 	}
 
-	for i := range p.Chunks {
-		c := &p.Chunks[i]
+	return nil
+}
 
-		if !c.Confirmed || c.Size < 0 {
+// checkLogVersionCommit is the boundary check of CommitLogVersion. It refuses a
+// request and never changes it.
+//
+// Defense in depth: the service builds the request from the same parts, and the
+// transaction checks the job, the reserved row and the item key. This check
+// stays so that a new caller of the port cannot commit a version that the other
+// layers do not expect.
+func checkLogVersionCommit(c *job.LogVersionCommit) error {
+	switch {
+	case c.Fence.Namespace != c.Namespace:
+		return fmt.Errorf("commit log version: %w", namespace.ErrFenced)
+	case c.From == "" || c.Next.Replaces != c.From:
+		return fmt.Errorf("%w: the next version must replace the version %q", job.ErrInvalid, c.From)
+	case !strings.HasPrefix(c.Next.ID, job.LogVersionIDPrefix) || c.Next.ID == c.From:
+		return fmt.Errorf("%w: the next version has no ID of a log version", job.ErrInvalid)
+	case c.Next.ClosedAt.IsZero() || !c.Next.RedactedAt.IsZero():
+		return fmt.Errorf("%w: the next version must be closed and not redacted", job.ErrInvalid)
+	case len(c.Chunks) != c.Next.Chunks:
+		return fmt.Errorf("%w: the next version holds %d chunks and the request has %d rows", job.ErrInvalid,
+			c.Next.Chunks, len(c.Chunks))
+	}
+
+	return checkCommitChunks(c.Chunks)
+}
+
+// checkCommitChunks refuses a chunk row that is not confirmed, has a negative
+// size or does not hold a blob key.
+func checkCommitChunks(chunks []job.ChunkRow) error {
+	for i := range chunks {
+		row := &chunks[i]
+
+		if !row.Confirmed || row.Size < 0 {
 			return fmt.Errorf("%w: chunk %d is not a confirmed chunk", job.ErrInvalid, i)
 		}
 
-		if _, err := blob.ParseKey(c.BlobKey); err != nil {
+		if _, err := blob.ParseKey(row.BlobKey); err != nil {
 			return fmt.Errorf("%w: the blob key of chunk %d is not a blob key", job.ErrInvalid, i)
 		}
 	}
@@ -474,8 +527,9 @@ func checkChunkBlobKeys(id job.ID, chunks []job.ChunkRow) error {
 	return nil
 }
 
-// putLogVersion writes the new log version of p in the transaction tx.
-func putLogVersion(ctx context.Context, tx Tx, p *job.LogVersionPut) (job.LogRef, error) {
+// reserveLogVersion writes the version row and the item key of p in the
+// transaction tx. It does not save the job.
+func reserveLogVersion(ctx context.Context, tx Tx, p *job.LogVersionReserve) (job.LogRef, error) {
 	j, err := loadJob(ctx, tx, p.Job, p.Namespace)
 	if err != nil {
 		return job.LogRef{}, err
@@ -486,13 +540,10 @@ func putLogVersion(ctx context.Context, tx Tx, p *job.LogVersionPut) (job.LogRef
 		return job.LogRef{}, fmt.Errorf("%w: job %s has no log version %s", job.ErrNotFound, j.ID, p.From)
 	}
 
-	if err = checkChunkBlobKeys(j.ID, p.Chunks); err != nil {
-		return job.LogRef{}, err
-	}
-
 	if !spot.current {
-		// A retry: the current version replaces From already, so nothing is
-		// written. Any other later version of From is a conflict.
+		// The retry rule: the current version replaces From already, so the
+		// commit ran before. Nothing is written, and the caller redacts From
+		// only. Any other later version of From is a conflict.
 		if spot.step.Log != nil && spot.step.Log.Replaces == p.From {
 			return *spot.step.Log, nil
 		}
@@ -500,29 +551,45 @@ func putLogVersion(ctx context.Context, tx Tx, p *job.LogVersionPut) (job.LogRef
 		return job.LogRef{}, fmt.Errorf("%w: log version %s is not the current version", job.ErrConflict, p.From)
 	}
 
-	if err = checkReplaceable(spot.ref); err != nil {
-		return job.LogRef{}, err
+	if replaceErr := checkReplaceable(spot.ref); replaceErr != nil {
+		return job.LogRef{}, replaceErr
 	}
 
+	return storeReservation(ctx, tx, p, &j, &spot)
+}
+
+// storeReservation writes the version row and the item key of p, for the step of
+// spot of the job j.
+func storeReservation(
+	ctx context.Context, tx Tx, p *job.LogVersionReserve, j *job.Job, spot *logSpot,
+) (job.LogRef, error) {
 	// Defense in depth: the service builds the reference from the same item, and
 	// the sealer checks the namespace against the fence. This check stays so that
 	// the key of the new version is always the key of an item of the unit of this
 	// job.
-	want, err := job.LogItem(jobHistoryUnit(&j), p.Next.ID).KeyRef()
+	want, err := job.LogItem(jobHistoryUnit(j), p.ID).KeyRef()
 	if err != nil || want != p.Ref {
 		return job.LogRef{}, fmt.Errorf("%w: the item key reference does not name the new log version %s",
-			job.ErrInvalid, p.Next.ID)
+			job.ErrInvalid, p.ID)
 	}
 
-	key, err := newItemKey(ctx, tx, p.Fence, &newItem{
-		ref: p.Ref, mk: p.NewKey, kind: secret.ItemKindJobLog, id: p.Next.ID,
-	})
+	// The key function does not fail for a key that exists, so the row of the ID
+	// is the check that a version is reserved or stored only once.
+	_, taken, err := tx.Log(ctx, p.Namespace, p.ID)
 	if err != nil {
 		return job.LogRef{}, err
 	}
 
-	next := p.Next
-	next.ItemKey = key
+	if taken {
+		return job.LogRef{}, fmt.Errorf("%w: log version %s exists already", job.ErrConflict, p.ID)
+	}
+
+	key, err := newItemKey(ctx, tx, p.Fence, &newItem{
+		ref: p.Ref, mk: p.NewKey, kind: secret.ItemKindJobLog, id: p.ID,
+	})
+	if err != nil {
+		return job.LogRef{}, err
+	}
 
 	now, err := tx.Now(ctx)
 	if err != nil {
@@ -530,25 +597,101 @@ func putLogVersion(ctx context.Context, tx Tx, p *job.LogVersionPut) (job.LogRef
 	}
 
 	row := LogRow{
-		ID: next.ID, Job: j.ID, Phase: spot.phase, Step: spot.step.Name, Token: spot.step.Token,
+		ID: p.ID, Job: j.ID, Phase: spot.phase, Step: spot.step.Name, Token: spot.step.Token,
 		CreatedMs: now.UnixMilli(),
 	}
-	if err = tx.InsertLog(ctx, p.Namespace, row); err != nil {
+	if insertErr := tx.InsertLog(ctx, p.Namespace, row); insertErr != nil {
+		return job.LogRef{}, insertErr
+	}
+
+	return job.LogRef{
+		ID: p.ID, ItemKey: key, Version: 0, Chunks: 0, SHA256: "", Size: 0, CreatedAt: time.Time{},
+		ClosedAt: time.Time{}, ExpiresAt: time.Time{}, RedactedAt: time.Time{}, ReplacedBy: "", Matches: 0,
+		Replaces: p.From,
+	}, nil
+}
+
+// commitLogVersion confirms the chunk rows of the reserved version of c and
+// makes it the current log of its step, in the transaction tx.
+func commitLogVersion(ctx context.Context, tx Tx, c *job.LogVersionCommit) (job.LogRef, error) {
+	j, err := loadJob(ctx, tx, c.Job, c.Namespace)
+	if err != nil {
 		return job.LogRef{}, err
 	}
 
-	if err = insertConfirmedChunks(ctx, tx, p.Namespace, &next, p.Chunks); err != nil {
-		return job.LogRef{}, err
+	spot, found := findLogSpot(&j, c.From)
+	if !found {
+		return job.LogRef{}, fmt.Errorf("%w: job %s has no log version %s", job.ErrNotFound, j.ID, c.From)
+	}
+
+	// A second commit of the version that is current: nothing is written.
+	if cur := spot.step.Log; cur != nil && cur.ID == c.Next.ID {
+		return *cur, nil
+	}
+
+	if keyErr := checkChunkBlobKeys(j.ID, c.Chunks); keyErr != nil {
+		return job.LogRef{}, keyErr
+	}
+
+	if reservedErr := checkReservedVersion(ctx, tx, &j, &spot, c); reservedErr != nil {
+		return job.LogRef{}, reservedErr
+	}
+
+	if replaceErr := checkReplaceable(spot.ref); replaceErr != nil {
+		return job.LogRef{}, replaceErr
+	}
+
+	next := c.Next
+	if chunkErr := insertConfirmedChunks(ctx, tx, c.Namespace, &next, c.Chunks); chunkErr != nil {
+		return job.LogRef{}, chunkErr
 	}
 
 	spot.step.Earlier = append(spot.step.Earlier, *spot.step.Log)
 	spot.step.Log = &next
 
-	if err = save(ctx, tx, &j); err != nil {
-		return job.LogRef{}, err
+	if saveErr := save(ctx, tx, &j); saveErr != nil {
+		return job.LogRef{}, saveErr
 	}
 
 	return next, nil
+}
+
+// checkReservedVersion returns job.ErrTransition unless the version c.Next is
+// reserved for the step of spot, names the reserved item key, and replaces the
+// current log of the step.
+func checkReservedVersion(ctx context.Context, tx Tx, j *job.Job, spot *logSpot, c *job.LogVersionCommit) error {
+	row, reserved, err := tx.Log(ctx, c.Namespace, c.Next.ID)
+	if err != nil {
+		return err
+	}
+
+	if !reserved || row.Job != j.ID || row.Phase != spot.phase || row.Step != spot.step.Name {
+		return fmt.Errorf("%w: log version %s is not reserved for this step", job.ErrTransition, c.Next.ID)
+	}
+
+	if _, named := findLogSpot(j, c.Next.ID); named || !spot.current {
+		return fmt.Errorf("%w: the current log of the step is not log version %s", job.ErrTransition, c.From)
+	}
+
+	keyRef, err := job.LogItem(jobHistoryUnit(j), c.Next.ID).KeyRef()
+	if err != nil {
+		return fmt.Errorf("item key reference of log version %s: %w", c.Next.ID, err)
+	}
+
+	// Defense in depth: the boundary check and the row of the reserve name the
+	// version, and the sealer wrote its chunks with the reserved key. This check
+	// stays so that a commit never names another key than the one of the reserve.
+	key, err := tx.ItemKeys(c.Fence).GetItemKey(ctx, keyRef)
+	if err != nil {
+		return fmt.Errorf("item key of log version %s: %w", c.Next.ID, err)
+	}
+
+	if key.ID != c.Next.ItemKey {
+		return fmt.Errorf("%w: log version %s names another item key than its reserve", job.ErrTransition,
+			c.Next.ID)
+	}
+
+	return nil
 }
 
 // checkReplaceable returns the error of a log version that cannot be replaced:
@@ -654,12 +797,11 @@ func checkRedactItem(in *redactInput) error {
 	return nil
 }
 
-// redactItem redacts the log version of in in the transaction tx. The error
-// texts name IDs only: the store never holds the text of a log, and it never
-// copies a field of a log version into an error.
+// redactItem redacts the log version that in names, in the transaction tx. The
+// error texts name IDs only: the store never holds the text of a log, and it
+// never copies a field of a log version into an error.
 func redactItem(ctx context.Context, tx Tx, in *redactInput) (history.Redaction, error) {
 	r := in.r
-	ns := in.f.Namespace
 
 	spot, j, err := logVersionOfItem(ctx, tx, &r)
 	if err != nil {
@@ -675,44 +817,23 @@ func redactItem(ctx context.Context, tx Tx, in *redactInput) (history.Redaction,
 		return existing, fmt.Errorf("log version %s: %w", r.Item.Item, history.ErrRedacted)
 	}
 
-	if err = job.CheckLogRedaction(spot.ref, spot.current, r.Cause); err != nil {
-		return history.Redaction{}, err
+	if ruleErr := job.CheckLogRedaction(spot.ref, spot.current, r.Cause); ruleErr != nil {
+		return history.Redaction{}, ruleErr
 	}
 
-	keyRef, err := r.Item.KeyRef()
+	keyRef, err := redactedKeyRef(ctx, tx, in, spot.ref)
 	if err != nil {
-		return history.Redaction{}, fmt.Errorf("item key reference of log version %s: %w", r.Item.Item, err)
-	}
-
-	// Defense in depth: the record and the fence name one namespace (the
-	// boundary check), and the item key of a version of another namespace is
-	// never shredded. This check stays so that the shred is scoped to the fence
-	// by itself.
-	if keyRef.Scope.Namespace != ns {
-		return history.Redaction{}, fmt.Errorf("shred item key of log version %s: %w", r.Item.Item,
-			namespace.ErrFenced)
-	}
-
-	key, err := tx.ItemKeys(in.f).GetItemKey(ctx, keyRef)
-	if err != nil && !errors.Is(err, secret.ErrShredded) {
-		return history.Redaction{}, fmt.Errorf("item key of log version %s: %w", r.Item.Item, err)
-	}
-
-	// The record names the key that it shreds, and the version names the same
-	// key.
-	if key.ID != r.ItemKey || spot.ref.ItemKey != r.ItemKey {
-		return history.Redaction{}, fmt.Errorf("%w: the record names another item key than log version %s",
-			history.ErrInvalidRedaction, r.Item.Item)
+		return history.Redaction{}, err
 	}
 
 	spot.ref.RedactedAt = r.At
 
-	if err = save(ctx, tx, &j); err != nil {
-		return history.Redaction{}, err
+	if saveErr := save(ctx, tx, &j); saveErr != nil {
+		return history.Redaction{}, saveErr
 	}
 
-	if err = tx.ShredItemKey(ctx, keyRef, r.At); err != nil {
-		return history.Redaction{}, err
+	if shredErr := tx.ShredItemKey(ctx, keyRef, r.At); shredErr != nil {
+		return history.Redaction{}, shredErr
 	}
 
 	written, err := tx.AppendAuditEntry(ctx, in.e)
@@ -723,11 +844,46 @@ func redactItem(ctx context.Context, tx Tx, in *redactInput) (history.Redaction,
 	r.AuditHash = written.Hash
 	r.Targets = PendingTargets(in.targets)
 
-	if err = tx.InsertRedaction(ctx, r); err != nil {
-		return history.Redaction{}, err
+	if insertErr := tx.InsertRedaction(ctx, r); insertErr != nil {
+		return history.Redaction{}, insertErr
 	}
 
 	return r, nil
+}
+
+// redactedKeyRef returns the reference of the item key that the redaction in
+// shreds, after it checks that the key is in the namespace of the fence and
+// that the record and the version v name the same key.
+func redactedKeyRef(ctx context.Context, tx Tx, in *redactInput, v *job.LogRef) (secret.ItemRef, error) {
+	r := &in.r
+
+	keyRef, err := r.Item.KeyRef()
+	if err != nil {
+		return secret.ItemRef{}, fmt.Errorf("item key reference of log version %s: %w", r.Item.Item, err)
+	}
+
+	// Defense in depth: the record and the fence name one namespace (the
+	// boundary check), and the item key of a version of another namespace is
+	// never shredded. This check stays so that the shred is scoped to the fence
+	// by itself.
+	if keyRef.Scope.Namespace != in.f.Namespace {
+		return secret.ItemRef{}, fmt.Errorf("shred item key of log version %s: %w", r.Item.Item,
+			namespace.ErrFenced)
+	}
+
+	key, err := tx.ItemKeys(in.f).GetItemKey(ctx, keyRef)
+	if err != nil && !errors.Is(err, secret.ErrShredded) {
+		return secret.ItemRef{}, fmt.Errorf("item key of log version %s: %w", r.Item.Item, err)
+	}
+
+	// The record names the key that it shreds, and the version names the same
+	// key.
+	if key.ID != r.ItemKey || v.ItemKey != r.ItemKey {
+		return secret.ItemRef{}, fmt.Errorf("%w: the record names another item key than log version %s",
+			history.ErrInvalidRedaction, r.Item.Item)
+	}
+
+	return keyRef, nil
 }
 
 // logVersionOfItem loads the job that holds the log version of r.Item and

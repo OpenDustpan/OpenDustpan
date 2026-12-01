@@ -9,9 +9,28 @@ import (
 	"opendustpan.org/opendustpan/pkg/secret"
 )
 
-// LogVersionPut is the request of RedactionStore.PutLogVersion: the next
-// version of the log of a step, and the version that it replaces.
-type LogVersionPut struct {
+// LogVersionReserve is the request of RedactionStore.ReserveLogVersion: the ID
+// of the next version of the log of a step, and the version that it replaces.
+type LogVersionReserve struct {
+	// Namespace is the namespace of the job, and Fence is its fence.
+	Namespace namespace.Name
+	Fence     namespace.Fence
+	// Job is the job of the step whose log it is.
+	Job ID
+	// From is the ID of the version that the new version replaces.
+	From string
+	// ID is the ID of the new version. It has the prefix LogVersionIDPrefix.
+	ID string
+	// Ref is the item key reference of the new version. NewKey makes its item
+	// key in the write transaction, so the key record commits with the version
+	// row.
+	Ref    secret.ItemRef
+	NewKey NewItemKeyFunc
+}
+
+// LogVersionCommit is the request of RedactionStore.CommitLogVersion: the
+// reserved version with its final fields, and the chunk rows of its blobs.
+type LogVersionCommit struct {
 	// Namespace is the namespace of the job, and Fence is its fence.
 	Namespace namespace.Name
 	Fence     namespace.Fence
@@ -19,55 +38,84 @@ type LogVersionPut struct {
 	Job ID
 	// From is the ID of the version that Next replaces. Next.Replaces is From.
 	From string
-	// Next is the new version. The store sets Next.ItemKey from the key that
-	// NewKey makes.
+	// Next is the reserved version, closed and not redacted. Next.ItemKey is the
+	// key that ReserveLogVersion returned.
 	Next LogRef
-	// Ref is the item key reference of Next. NewKey makes its item key in the
-	// write transaction, so the key record commits with the version row.
-	Ref    secret.ItemRef
-	NewKey NewItemKeyFunc
 	// Chunks holds one row for each chunk of Next, in order. Each row is
-	// confirmed and names the blob key of its winning attempt.
+	// confirmed and names the blob key of its winning attempt. Each blob key
+	// must name a log blob of Job.
 	Chunks []ChunkRow
 }
 
 // RedactionStore is the transactional side of the job store for the artifacts
-// of a redaction: the write of a new log version and the redaction of one
-// item. Each method runs in one fenced transaction. An error changes nothing.
+// of a redaction: the write of a new log version, in a reserve and a commit,
+// and the redaction of one item. Each method runs in one fenced transaction. An
+// error changes nothing.
 //
 // The reads are on RecordStore. A SQL adapter implements this port in its own
-// SQL and runs the conformance suite historytest or jobtest.RunRedactionStore.
+// SQL and runs the conformance suite jobtest.RunRedactionStore.
 type RedactionStore interface {
-	// PutLogVersion stores p.Next as the current version of the step that holds
-	// p.From, and moves p.From to the earlier versions of the step. The store
-	// records p.Next and its chunk rows, and makes its item key in the same
-	// transaction. It returns the stored version.
+	// ReserveLogVersion writes the version row of the next log of the step that
+	// holds p.From (open, not current) and its item key record, in one fenced
+	// transaction. NewKey makes the item key in that transaction. The call does
+	// not change the current log of the step. The job read does not show the
+	// reserved version: it is not in StepRecord.Log and not in StepRecord.Earlier.
+	// A reserved version that no commit follows stays unnamed, and the current
+	// log stays as it is. It returns the reserved version: its ID, its item key
+	// and Replaces, with the other fields zero.
 	//
-	// A retry: when the current version of the step already replaces p.From,
-	// the call writes nothing and returns that current version with a nil
-	// error. The earlier redaction of p.From then ran its first step and failed
-	// before its second step, so the caller redacts p.From only.
+	// The retry rule: when the current version of the step already replaces
+	// p.From, the commit of an earlier call ran. Then the call writes nothing,
+	// returns that current version with a nil error, and the returned ID is not
+	// p.ID. The caller then does not write blobs and does not commit, and it
+	// redacts p.From only. When the returned ID is p.ID, the version is reserved
+	// and the caller seals its chunks.
 	//
 	// It returns:
 	//   - namespace.ErrFenced when p.Fence is stale, and nothing is written,
 	//   - ErrNotFound for an unknown job, a job of another namespace, or p.From
 	//     that is not a version of the job,
-	//   - ErrInvalid when p.Next.Replaces is not p.From, or p.Next has no ID
-	//     with the prefix of a log version,
-	//   - ErrConflict when p.From is neither the current version of the step
-	//     nor the version that the current version replaces,
+	//   - ErrInvalid when p.ID has no prefix of a log version, p.ID is p.From, or
+	//     p.Ref does not name the version p.ID of the unit of the job,
+	//   - ErrConflict when p.From is neither the current version of the step nor
+	//     the version that the current version replaces, or when p.ID is
+	//     reserved or stored already (the store does not make its key again),
 	//   - history.ErrInProgress when p.From is open,
 	//   - history.ErrRedacted when p.From is redacted,
 	//   - secret.ErrShredded when the item key that NewKey makes is shredded.
-	PutLogVersion(ctx context.Context, p LogVersionPut) (LogRef, error)
+	ReserveLogVersion(ctx context.Context, p LogVersionReserve) (LogRef, error)
+	// CommitLogVersion confirms the chunk rows of the reserved version c.Next
+	// and moves the current log of the step to the earlier versions of the step.
+	// The reserved version becomes the current log. All of it is one fenced
+	// transaction. The item key of c.Next must be the key that the reserve
+	// made. It returns the stored version.
+	//
+	// A second commit of the version that is current already writes nothing and
+	// returns that version with a nil error.
+	//
+	// It returns:
+	//   - namespace.ErrFenced when c.Fence is stale, and nothing is written,
+	//   - ErrNotFound for an unknown job, a job of another namespace, or c.From
+	//     that is not a version of the job,
+	//   - ErrInvalid when c.Next.Replaces is not c.From, c.Next has no ID with
+	//     the prefix of a log version, c.Next is open or redacted, the chunk
+	//     rows do not match c.Next.Chunks or are not confirmed, or a blob key
+	//     is not a log blob of the job,
+	//   - ErrTransition (the wrong state) when c.Next is not reserved for this
+	//     job, when its item key is not the reserved key, or when the current
+	//     version of the step is not c.From because the log changed after the
+	//     reserve,
+	//   - history.ErrRedacted when c.From is redacted.
+	CommitLogVersion(ctx context.Context, c LogVersionCommit) (LogRef, error)
 	// RedactItem redacts one log version of the job model, with the contract of
 	// history.Redactor.Redact: it checks the rule of CheckLogRedaction in the
 	// transaction, marks the version redacted with r.ID, shreds its item key,
 	// appends r with a pending shred row for history.LiveTarget and for each
 	// name in targets, and writes the audit entry e. The current version is the
 	// version that no later version of its step replaces. The store finds the
-	// version by its ID in the namespace, since r.Item names no job. Plans are
-	// not in this port yet.
+	// version by its ID in the namespace, since r.Item names no job. A reserved
+	// version that is not committed is not a version of the job: it is
+	// history.ErrItemNotFound. Plans are not in this port yet.
 	//
 	// It returns the stored record, with AuditHash set, and:
 	//   - namespace.ErrFenced when f is stale, and nothing is written,

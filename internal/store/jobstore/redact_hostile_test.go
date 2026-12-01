@@ -1,0 +1,517 @@
+package jobstore_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"opendustpan.org/opendustpan/internal/store/jobstore"
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/history"
+	"opendustpan.org/opendustpan/pkg/idempotency"
+	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/secret"
+)
+
+// The hostile tests of the store layer of a redaction. Each test sends its
+// input to jobstore.Store.RedactItem alone, on a transaction in memory that
+// rolls back like an adapter does, and then reads every row that the write
+// could have changed.
+
+const (
+	// hostileMatch stands for the text that a person asks the server to redact
+	// from a log. The store must never hold it, copy it or print it.
+	hostileMatch = "hunter2-the-match-text"
+	// hostileOld and hostileNew are the two versions of the log of the step. The
+	// new version is the current version.
+	hostileOld = "jlv-old"
+	hostileNew = "jlv-new"
+	// hostileFence is the failover version of the namespace in the tests.
+	hostileFence = 5
+)
+
+// errHostileAudit is the error that the transaction gives when its audit append
+// fails.
+var errHostileAudit = errors.New("audit chain is down")
+
+// hostileTx is the transaction of the tests: the job rows of fakeTx and the
+// rows that a redaction reads and writes.
+type hostileTx struct {
+	*fakeTx
+	keyProvider[secret.ItemKeyTx]
+
+	logs      map[string]jobstore.LogRow
+	keys       map[secret.ItemRef]secret.ItemKey
+	redactions map[history.ItemRef]history.Redaction
+	entries    []audit.Entry
+	// entryErr, when set, fails every append of an audit entry.
+	entryErr error
+}
+
+// hostileSnapshot is the state of a hostileTx at the start of a write.
+type hostileSnapshot struct {
+	rows       map[job.ID]jobstore.Row
+	logs       map[string]jobstore.LogRow
+	keys       map[secret.ItemRef]secret.ItemKey
+	redactions map[history.ItemRef]history.Redaction
+	entries    []audit.Entry
+}
+
+// snapshotOf returns a copy of the state of h.
+func snapshotOf(h *hostileTx) hostileSnapshot {
+	return hostileSnapshot{
+		rows: maps.Clone(h.rows), logs: maps.Clone(h.logs), keys: maps.Clone(h.keys),
+		redactions: maps.Clone(h.redactions), entries: slices.Clone(h.entries),
+	}
+}
+
+// restoreSnapshot sets the state of h to s, as a rollback does.
+func restoreSnapshot(h *hostileTx, s hostileSnapshot) {
+	h.rows, h.logs, h.keys, h.redactions, h.entries = s.rows, s.logs, s.keys, s.redactions, s.entries
+}
+
+// Log implements jobstore.Tx.
+func (h *hostileTx) Log(_ context.Context, _ namespace.Name, id string) (jobstore.LogRow, bool, error) {
+	row, ok := h.logs[id]
+
+	return row, ok, nil
+}
+
+// RedactionOfItem implements jobstore.Tx.
+func (h *hostileTx) RedactionOfItem(_ context.Context, item history.ItemRef) (history.Redaction, bool, error) {
+	r, ok := h.redactions[item]
+
+	return r, ok, nil
+}
+
+// InsertRedaction implements jobstore.Tx.
+func (h *hostileTx) InsertRedaction(_ context.Context, r history.Redaction) error {
+	if _, ok := h.redactions[r.Item]; ok {
+		return history.ErrRedacted
+	}
+
+	h.redactions[r.Item] = r
+
+	return nil
+}
+
+// ShredItemKey implements jobstore.Tx.
+func (h *hostileTx) ShredItemKey(_ context.Context, ref secret.ItemRef, at time.Time) error {
+	k, ok := h.keys[ref]
+	if !ok {
+		return secret.ErrKeyNotFound
+	}
+
+	if !k.Shredded() {
+		k.ShreddedAt = at
+		h.keys[ref] = k
+	}
+
+	return nil
+}
+
+// AppendAuditEntry implements jobstore.Tx.
+func (h *hostileTx) AppendAuditEntry(_ context.Context, e audit.Entry) (audit.Entry, error) {
+	if h.entryErr != nil {
+		return audit.Entry{}, h.entryErr
+	}
+
+	e.Hash = fmt.Sprintf("hash-%d", len(h.entries)+1)
+	h.entries = append(h.entries, e)
+
+	return e, nil
+}
+
+// keyProvider implements the ItemKeys method of jobstore.Tx. It is generic so
+// that its result type is the interface of the port without a lint marker.
+type keyProvider[K any] struct {
+	keys K
+}
+
+// ItemKeys implements jobstore.Tx.
+func (p keyProvider[K]) ItemKeys(namespace.Fence) K { return p.keys }
+
+// hostileKeys is the item key part of a hostileTx.
+type hostileKeys struct {
+	h *hostileTx
+}
+
+// CreateItemKey implements secret.ItemKeyTx.
+func (v hostileKeys) CreateItemKey(_ context.Context, k secret.ItemKey) (secret.ItemKey, error) {
+	v.h.keys[k.Ref] = k
+
+	return k, nil
+}
+
+// GetItemKey implements secret.ItemKeyTx.
+func (v hostileKeys) GetItemKey(_ context.Context, ref secret.ItemRef) (secret.ItemKey, error) {
+	k, ok := v.h.keys[ref]
+
+	switch {
+	case !ok:
+		return secret.ItemKey{}, secret.ErrKeyNotFound
+	case k.Shredded():
+		return k, secret.ErrShredded
+	default:
+		return k, nil
+	}
+}
+
+// GetNamespace implements secret.ItemKeyTx.
+func (v hostileKeys) GetNamespace(context.Context, namespace.Name) (namespace.Namespace, error) {
+	return namespace.Namespace{}, namespace.ErrNotFound
+}
+
+// hostileRunner runs a write on one hostileTx. Like the runner of an adapter, it
+// refuses a fence with a failover version that is not current before it runs
+// the write, and it rolls the transaction back when the write fails.
+type hostileRunner struct {
+	tx *hostileTx
+}
+
+// Write implements jobstore.Runner.
+func (r hostileRunner) Write(_ context.Context, fence namespace.Fence, fn func(jobstore.Tx) error) error {
+	if fence.FailoverVersion != hostileFence {
+		return fmt.Errorf("check fence: %w", namespace.ErrFenced)
+	}
+
+	snap := snapshotOf(r.tx)
+
+	if err := fn(r.tx); err != nil {
+		restoreSnapshot(r.tx, snap)
+
+		return err
+	}
+
+	return nil
+}
+
+// Read implements jobstore.Runner.
+func (r hostileRunner) Read(_ context.Context, fn func(jobstore.Tx) error) error { return fn(r.tx) }
+
+// Logger implements jobstore.Runner.
+func (hostileRunner) Logger() *slog.Logger { return nil }
+
+// hostileUnit returns the history unit of the jobs of the tests.
+func hostileUnit() history.Unit {
+	return history.Unit{Namespace: testNamespace, Tool: "opentofu", ID: testUnitID}
+}
+
+// hostileStore is a store over a transaction that holds one job with one step
+// and two log versions.
+type hostileStore struct {
+	s  *jobstore.Store
+	tx *hostileTx
+}
+
+// newHostileStore returns the store of a job whose step holds the closed log
+// version hostileOld, replaced by the current version hostileNew. Every free text
+// field of the two versions holds hostileMatch, so that an error that copies a
+// field of a version shows it.
+func newHostileStore(t *testing.T) *hostileStore {
+	t.Helper()
+
+	clock := time.UnixMilli(testClockMs).UTC()
+	tx := &hostileTx{
+		fakeTx: newFakeTx(clock), keyProvider: keyProvider[secret.ItemKeyTx]{keys: nil},
+		logs: map[string]jobstore.LogRow{}, keys: map[secret.ItemRef]secret.ItemKey{},
+		redactions: map[history.ItemRef]history.Redaction{}, entries: nil, entryErr: nil,
+	}
+	tx.keyProvider.keys = hostileKeys{h: tx}
+
+	old := hostileVersion(hostileOld, "")
+	cur := hostileVersion(hostileNew, hostileOld)
+
+	var step job.StepRecord
+	step.Name = "plan"
+	step.Token = 1
+	step.StartedAt = clock
+	step.FinishedAt = clock
+	step.Log = &cur
+	step.Earlier = []job.LogRef{old}
+
+	j := testJob(testUnit(t), clock)
+	j.Phases[0].Steps = []job.StepRecord{step}
+	tx.put(t, &j)
+
+	for _, v := range []*job.LogRef{&old, &cur} {
+		ref, err := job.LogItem(hostileUnit(), v.ID).KeyRef()
+		if err != nil {
+			t.Fatalf("key ref of %s: %v", v.ID, err)
+		}
+
+		tx.keys[ref] = secret.ItemKey{
+			CreatedAt: clock, ShreddedAt: time.Time{}, Ref: ref, ID: v.ItemKey, WrapperID: "builtin-1",
+			Blob: secret.ItemKeyBlobInfo{MD5: [16]byte{1}, Size: 1, Version: 1, Attempt: "abcdefghij0123456789"},
+		}
+		tx.logs[v.ID] = jobstore.LogRow{ID: v.ID, Job: j.ID, Phase: 0, Step: step.Name, Token: 1, CreatedMs: 0}
+	}
+
+	return &hostileStore{s: jobstore.New(hostileRunner{tx: tx}, idempotency.JobStartRetention()), tx: tx}
+}
+
+// hostileVersion returns a closed log version whose free text fields hold
+// hostileMatch.
+func hostileVersion(id, replaces string) job.LogRef {
+	at := time.UnixMilli(testClockMs).UTC().Add(-time.Hour)
+
+	return job.LogRef{
+		ID: id, ItemKey: secret.NewItemKeyID(), Version: 1, Chunks: 1, SHA256: hostileMatch, Size: 1, CreatedAt: at,
+		ClosedAt: at, ExpiresAt: history.ExpiresAt(at, history.DefaultRetention), RedactedAt: time.Time{},
+		ReplacedBy: "", Matches: 0, Replaces: replaces,
+	}
+}
+
+// fence returns the fence of the namespace with its current failover version.
+func (h *hostileStore) fence() namespace.Fence {
+	return namespace.Fence{Namespace: testNamespace, FailoverVersion: hostileFence}
+}
+
+// record returns a valid redaction of the version id, which names its item key.
+func (h *hostileStore) record(t *testing.T, id string) history.Redaction {
+	t.Helper()
+
+	item := job.LogItem(hostileUnit(), id)
+
+	ref, err := item.KeyRef()
+	if err != nil {
+		t.Fatalf("key ref of %s: %v", id, err)
+	}
+
+	return history.Redaction{
+		At: time.UnixMilli(testClockMs).UTC(), Item: item, ID: history.NewRedactionID(),
+		By: history.Actor{Subject: "ana", TokenID: "tok-1", JobID: ""}, Reason: "a token in the log",
+		Cause: history.CauseRequest, ItemKey: h.tx.keys[ref].ID, AuditHash: "", Blobs: nil, Targets: nil,
+	}
+}
+
+// entry returns the audit entry of a redaction of the version id.
+func (h *hostileStore) entry(id string) audit.Entry {
+	return audit.Entry{
+		At: time.Time{}, Namespace: testNamespace, Subject: "ana", IDPSubject: "", TokenID: "tok-1",
+		Action: "unit:redact", Object: "opentofu:acme/" + testUnitID, Version: id, ValuePath: "", ValueCount: nil,
+		Changes: nil, SourceIP: "192.0.2.1", UserAgent: "hostile", Channel: audit.ChannelAPI, Kind: audit.KindChange,
+		Outcome: audit.OutcomeSuccess, RequestID: "req-1", ObjectID: testUnitID, PrevHash: "", Hash: "", Sequence: 0,
+		FenceVersion: 0, Reason: "", PrincipalKind: "", JobID: "", Origin: nil,
+	}
+}
+
+// checkUnchanged fails unless the rows are as newHostileStore made them: no key
+// is shredded, no version is redacted, and the job, the redactions and the audit
+// log did not change.
+func (h *hostileStore) checkUnchanged(t *testing.T, before hostileSnapshot) {
+	t.Helper()
+
+	for ref := range h.tx.keys {
+		if k := h.tx.keys[ref]; k.Shredded() {
+			t.Errorf("item key of %s is shredded, want it kept", ref.Item)
+		}
+	}
+
+	if !maps.EqualFunc(h.tx.rows, before.rows, func(a, b jobstore.Row) bool { return a == b }) {
+		t.Error("a job row changed, want the rows as they were")
+	}
+
+	if len(h.tx.redactions) != 0 {
+		t.Errorf("redactions = %d, want none", len(h.tx.redactions))
+	}
+
+	if len(h.tx.entries) != 0 {
+		t.Errorf("audit entries = %d, want none", len(h.tx.entries))
+	}
+}
+
+// TestHostileRedactItemControl is the control of the other tests: with a valid
+// fence and a working audit chain, the old version is redacted, so the checks
+// of "nothing changed" are not true by accident.
+func TestHostileRedactItemControl(t *testing.T) {
+	t.Parallel()
+
+	h := newHostileStore(t)
+
+	if _, err := h.s.RedactItem(t.Context(), h.record(t, hostileOld), nil, h.entry(hostileOld), h.fence()); err != nil {
+		t.Fatalf("RedactItem of the old version = %v", err)
+	}
+
+	shredded := 0
+
+	for ref := range h.tx.keys {
+		if k := h.tx.keys[ref]; k.Shredded() {
+			shredded++
+		}
+	}
+
+	if shredded != 1 || len(h.tx.redactions) != 1 || len(h.tx.entries) != 1 {
+		t.Errorf("shredded keys = %d, redactions = %d, entries = %d, want 1 of each", shredded,
+			len(h.tx.redactions), len(h.tx.entries))
+	}
+}
+
+// TestHostileRedactItemAuditInsertFails proves that a failed audit append in the
+// middle of RedactItem leaves no row changed: the job row and the key are
+// written before the audit append, and the error rolls them back.
+func TestHostileRedactItemAuditInsertFails(t *testing.T) {
+	t.Parallel()
+
+	h := newHostileStore(t)
+	before := snapshotOf(h.tx)
+	h.tx.entryErr = errHostileAudit
+
+	_, err := h.s.RedactItem(t.Context(), h.record(t, hostileOld), nil, h.entry(hostileOld), h.fence())
+	if !errors.Is(err, errHostileAudit) {
+		t.Fatalf("RedactItem with a failed audit append = %v, want %v", err, errHostileAudit)
+	}
+
+	h.checkUnchanged(t, before)
+}
+
+// TestHostileRedactItemOldHolderFence proves that the fence of an old holder
+// answers namespace.ErrFenced and writes nothing.
+func TestHostileRedactItemOldHolderFence(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		fence namespace.Fence
+		name  string
+	}{
+		{name: "an old failover version", fence: namespace.Fence{Namespace: testNamespace, FailoverVersion: hostileFence - 1}},
+		{name: "a newer failover version", fence: namespace.Fence{Namespace: testNamespace, FailoverVersion: hostileFence + 1}},
+		{name: "another namespace", fence: namespace.Fence{Namespace: "other", FailoverVersion: hostileFence}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newHostileStore(t)
+			before := snapshotOf(h.tx)
+
+			_, err := h.s.RedactItem(t.Context(), h.record(t, hostileOld), nil, h.entry(hostileOld), tc.fence)
+			if !errors.Is(err, namespace.ErrFenced) {
+				t.Fatalf("RedactItem with the fence of %s = %v, want ErrFenced", tc.name, err)
+			}
+
+			h.checkUnchanged(t, before)
+		})
+	}
+}
+
+// TestHostileRedactItemCurrentVersion proves that the current version of a log
+// is refused with history.ErrLatest for a request, and nothing is written.
+func TestHostileRedactItemCurrentVersion(t *testing.T) {
+	t.Parallel()
+
+	h := newHostileStore(t)
+	before := snapshotOf(h.tx)
+
+	_, err := h.s.RedactItem(t.Context(), h.record(t, hostileNew), nil, h.entry(hostileNew), h.fence())
+	if !errors.Is(err, history.ErrLatest) {
+		t.Fatalf("RedactItem of the current version = %v, want history.ErrLatest", err)
+	}
+
+	h.checkUnchanged(t, before)
+}
+
+// TestHostileRedactItemHoldsNoMatchText proves that no audit field, no record
+// and no error text holds the text that a person asks to redact. Each version
+// of the job holds the text in its free fields, so a store that copies a field
+// of a version into an error or an entry shows it.
+func TestHostileRedactItemHoldsNoMatchText(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		prepare func(t *testing.T, h *hostileStore) (history.Redaction, audit.Entry)
+		name    string
+	}{
+		{name: "a redaction", prepare: func(t *testing.T, h *hostileStore) (history.Redaction, audit.Entry) {
+			t.Helper()
+
+			return h.record(t, hostileOld), h.entry(hostileOld)
+		}},
+		{name: "the current version", prepare: func(t *testing.T, h *hostileStore) (history.Redaction, audit.Entry) {
+			t.Helper()
+
+			return h.record(t, hostileNew), h.entry(hostileNew)
+		}},
+		{name: "a record of another item key", prepare: func(t *testing.T, h *hostileStore) (history.Redaction, audit.Entry) {
+			t.Helper()
+
+			r := h.record(t, hostileOld)
+			r.ItemKey = secret.NewItemKeyID()
+
+			return r, h.entry(hostileOld)
+		}},
+		{name: "an unknown version", prepare: func(t *testing.T, h *hostileStore) (history.Redaction, audit.Entry) {
+			t.Helper()
+
+			r := h.record(t, hostileOld)
+			r.Item = job.LogItem(hostileUnit(), "jlv-unknown")
+
+			return r, h.entry("jlv-unknown")
+		}},
+		{name: "an invalid audit entry", prepare: func(t *testing.T, h *hostileStore) (history.Redaction, audit.Entry) {
+			t.Helper()
+
+			e := h.entry(hostileOld)
+			e.Action = ""
+
+			return h.record(t, hostileOld), e
+		}},
+		{name: "a failed audit append", prepare: func(t *testing.T, h *hostileStore) (history.Redaction, audit.Entry) {
+			t.Helper()
+
+			h.tx.entryErr = errHostileAudit
+
+			return h.record(t, hostileOld), h.entry(hostileOld)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newHostileStore(t)
+			r, e := tc.prepare(t, h)
+
+			stored, err := h.s.RedactItem(t.Context(), r, []string{"dir:/backups"}, e, h.fence())
+
+			// The second call finds the version redacted: its error and its stored
+			// record are read too.
+			again, againErr := h.s.RedactItem(t.Context(), r, nil, e, h.fence())
+
+			texts := h.storedTexts()
+			texts = append(texts, fmt.Sprint(err), fmt.Sprint(againErr), recordText(&stored), recordText(&again))
+
+			for _, text := range texts {
+				if strings.Contains(text, hostileMatch) {
+					t.Errorf("%s: %q holds the match text", tc.name, text)
+				}
+			}
+		})
+	}
+}
+
+// recordText returns every field of the record r, with its name, as text.
+func recordText(r *history.Redaction) string {
+	return fmt.Sprintf("%+v", *r)
+}
+
+// storedTexts returns every field of each stored redaction record and of each
+// stored audit entry, with its name, as text.
+func (h *hostileStore) storedTexts() []string {
+	texts := make([]string, 0, len(h.tx.redactions)+len(h.tx.entries))
+
+	for item := range h.tx.redactions {
+		rec := h.tx.redactions[item]
+		texts = append(texts, recordText(&rec))
+	}
+
+	for i := range h.tx.entries {
+		texts = append(texts, fmt.Sprintf("%+v", h.tx.entries[i]))
+	}
+
+	return texts
+}

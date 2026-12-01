@@ -40,9 +40,14 @@ func TestRedactionStoreConformance(t *testing.T) {
 	})
 }
 
-// PutLogVersion implements job.RedactionStore.
-func (f *redactionStoreFixture) PutLogVersion(ctx context.Context, p job.LogVersionPut) (job.LogRef, error) {
-	return f.jobs.PutLogVersion(ctx, p)
+// ReserveLogVersion implements job.RedactionStore.
+func (f *redactionStoreFixture) ReserveLogVersion(ctx context.Context, p job.LogVersionReserve) (job.LogRef, error) {
+	return f.jobs.ReserveLogVersion(ctx, p)
+}
+
+// CommitLogVersion implements job.RedactionStore.
+func (f *redactionStoreFixture) CommitLogVersion(ctx context.Context, c job.LogVersionCommit) (job.LogRef, error) {
+	return f.jobs.CommitLogVersion(ctx, c)
 }
 
 // RedactItem implements job.RedactionStore.

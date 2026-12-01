@@ -101,11 +101,11 @@ var _ jobstore.RedactionTx = (*jobTx)(nil)
 func (t *jobTx) RedactionOfItem(ctx context.Context, item history.ItemRef) (history.Redaction, bool, error) {
 	r, err := redactionOfItem(ctx, t.q, item)
 	if errors.Is(err, history.ErrRedactionNotFound) {
-		return history.Redaction{}, false, nil
+		return r, false, nil
 	}
 
 	if err != nil {
-		return history.Redaction{}, false, err
+		return r, false, err
 	}
 
 	return r, true, nil
