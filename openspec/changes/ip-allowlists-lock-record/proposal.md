@@ -17,19 +17,19 @@ The user path this part must make work:
 1. **CLI.** Start the server with `--ip-allowlists=false`.
 2. **API.** Read `GET /api/dustpan/v1/namespaces/{namespace}/audit` and find one entry `ip-allowlist.lock-applied` with the state `off`.
 3. **API.** Read `GET /api/dustpan/v1/namespaces/{namespace}/settings` and see `ipAllowlist.enabled` with `locked: true` and `source: static`.
-4. **API.** Make a namespace while the lock is off, and find its entry right after the creation.
+4. **API.** Make a namespace while the lock is off, and find its entry in the audit scope of the namespace. The entry is in the same transaction as the creation.
 
 Errors the person may hit, and the one command that helps:
 
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
 | Start with a lock that the namespace has no entry for. | One audit entry for the lock in each namespace. | `GET /api/dustpan/v1/namespaces/{namespace}/audit` |
-| The recorder fails after a namespace is made. | The create succeeds. The error is logged and audited. The next start writes the entry. | `GET /api/dustpan/v1/namespaces/{namespace}/audit` |
+| The append of the entry fails during the creation of a namespace. | The creation fails and stores nothing. The caller sees the error of the create. | `GET /api/dustpan/v1/namespaces/{namespace}/audit` |
 
 ## What Changes
 
-- Open in this part: the NEW audit action `ip-allowlist.lock-applied` with the detail `state`, the NEW function `ipallow.RecordLock`, the NEW port `LockRecorder` on `server.Config`, and the call from `storeNamespace` on both create paths and from the start.
-- Done in `ip-allowlists-audit-append`: the port method that reads and appends in one transaction.
+- Open in this part: the NEW audit action `ip-allowlist.lock-applied` with the detail `state`, the NEW function `ipallow.RecordLock`, the NEW port `LockRecorder` on `server.Config`, and the value that `storeNamespace` passes on both create paths. The start writes the entry for the namespaces that exist.
+- Done in `ip-allowlists-audit-append`: the port method that reads and appends in one transaction, and the creation ports that append in the transaction of a namespace creation.
 - The `@server` entry at each start stays in `ip-allowlists`.
 
 Out of scope: the namespace key, the view, the docs page, the admin access report (issue #4571 "Build the admin access report (ADR 70 decision 29)").
@@ -42,12 +42,12 @@ Depends on:
 
 ## Usability
 
-- The entry is not in the transaction of the create. A short gap between the create and the entry changes no access decision, because the gate reads the static lock, and the next start writes a missing entry.
+- The entry of a new namespace is in the transaction of the create (ADR 364, ADR 338 consequence 1). The start-time record is separate: the installation-level WARN and the `@server` entry have no write to join, so the start writes them again at each start, and writes the entry of an existing namespace that has none.
 
 ## What main lacks
 
 - No code writes a lock entry for a namespace. Proof: `rg -n 'lock-applied|RecordLock|LockRecorder' pkg internal --glob '*.go'` prints nothing.
-- No handler call follows a namespace create. Both create paths meet in `storeNamespace` (`internal/api/server/namespaces.go:148`): it calls `h.namespaces.Create` when there is no access service and `h.access.CreateNamespace` when there is one.
+- No creation call carries an entry. Both create paths meet in `storeNamespace` (`internal/api/server/namespaces.go:148`): it calls `h.namespaces.Create` when there is no access service and `h.access.CreateNamespace` when there is one.
 
 ## ADR check
 
@@ -78,6 +78,6 @@ Each quote is copied from the file in `docs/adr/`. The "Changed by" chains and t
 
 ## Open questions
 
-Open questions: none. The question that this part considered, whether the entry is in the transaction of the create, is answered: it is not. `pkg/ipallow` imports the namespace package, so the namespace service cannot call it (an import cycle), and the namespace and access services do not change. A missing entry is written at the next start, and no access decision depends on it.
+Open questions: none. The question that this part considered, whether the entry is in the transaction of the create, is answered: it is. ADR 364 (owner, "Agreed"): "Each event is written in the same transaction as its write." ADR 338 consequence 1 (owner, 2026-11-07): the namespace grant is made in the same transaction that makes the namespace. The start-time record has no write to join, so it stays separate and runs at each start.
 
 Drafted by the spec factory of the spec compiler, revised against main by the PM, and split by the PM on 2026-12-01.

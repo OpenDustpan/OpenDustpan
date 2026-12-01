@@ -23,3 +23,19 @@ The audit port SHALL offer one call that appends an entry only when the newest e
 #### Scenario: Stale fence
 - **WHEN** the fence of the call is stale
 - **THEN** the call is refused and nothing is appended
+
+### Requirement: Conditional append in the creation of a namespace
+
+The namespace creation ports SHALL accept a conditional entry and SHALL append it in the audit scope of the new namespace in the same transaction as the creation.
+
+#### Scenario: Creation and entry commit together
+- **WHEN** a namespace is created with a conditional entry and the decision function answers true
+- **THEN** the namespace and the entry are stored in one transaction
+
+#### Scenario: Append fails
+- **WHEN** the append of the conditional entry fails
+- **THEN** the namespace, its grant and its entries are not stored
+
+#### Scenario: Name taken
+- **WHEN** the name is taken
+- **THEN** the call returns `namespace.ErrAlreadyExists` and nothing is appended

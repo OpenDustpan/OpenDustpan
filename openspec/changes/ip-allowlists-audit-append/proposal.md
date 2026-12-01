@@ -14,7 +14,7 @@ This change is one part of the split of the first version of `ip-allowlists` (a 
 
 The user path this part must make work:
 
-1. **API.** An administrator lists the audit entries of a namespace with `GET /api/dustpan/v1/namespaces/{namespace}/audit` and finds one entry for one fact, even when two servers started together. The first user of the port is the change `ip-allowlists-lock-record`.
+1. **API.** An administrator lists the audit entries of a namespace with `GET /api/dustpan/v1/namespaces/{namespace}/audit` and finds one entry for one fact, even when two servers started together. The first user of the ports is the change `ip-allowlists-lock-record`, which writes its entry in the transaction of the namespace creation.
 
 Errors the person may hit, and the one command that helps:
 
@@ -24,8 +24,8 @@ Errors the person may hit, and the one command that helps:
 
 ## What Changes
 
-- Open in this part: the NEW port `audit.ConditionalAppender`, its conformance cases, and the SQL adapters of both dialects.
-- The port is tool-neutral and has no caller in this change. The caller is `ip-allowlists-lock-record`.
+- Open in this part: the NEW port `audit.ConditionalAppender`, the NEW type `audit.Conditional`, the NEW ports `access.RecordingCreator` and `namespace.RecordingStore` (the append in the transaction of a namespace creation), their conformance cases, and the SQL adapters of both dialects.
+- The ports are tool-neutral and have no caller in this change. The caller is `ip-allowlists-lock-record`.
 
 Out of scope: the lock entry, the action `ip-allowlist.lock-applied`, the switch, the settings, the view, the docs page.
 
@@ -63,6 +63,6 @@ Each quote is copied from the file in `docs/adr/`. The "Changed by" chains and t
 
 ## Open questions
 
-Open questions: none. The question that this part considered, how to write one entry for one fact when two servers start together, is answered by one method that holds the audit lock of the scope in one transaction (ADR 60 decision 1: a new port method gets conformance tests before any adapter implements it).
+Open questions: none. The questions that this part considered are answered. Two servers that start together write one entry through one method that holds the audit lock of the scope in one transaction. An entry that records a write goes in the transaction of that write (ADR 364: "Each event is written in the same transaction as its write."; ADR 338 consequence 1 for the namespace grant), through the NEW creation ports. A new port method gets conformance tests before any adapter implements it (ADR 60 decision 1).
 
 Drafted by the spec factory of the spec compiler, revised against main by the PM, and split by the PM on 2026-12-01.

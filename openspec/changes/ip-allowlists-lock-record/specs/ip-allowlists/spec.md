@@ -22,8 +22,12 @@ When the switch is locked, the server SHALL write one audit entry `ip-allowlist.
 
 #### Scenario: Namespace made under the lock
 - **WHEN** a person makes a namespace while the switch is locked off
-- **THEN** the audit scope of the namespace gets the entry right after the creation, and the next start writes it if that write failed
+- **THEN** the audit scope of the namespace gets the entry in the same transaction as the creation
 
-#### Scenario: Entry write fails after the create
-- **WHEN** the write of the entry fails after a successful create
-- **THEN** the create stays, the server logs and audits the error, and the access decision does not change
+#### Scenario: Entry write fails during the create
+- **WHEN** the write of the entry fails during the creation of a namespace
+- **THEN** the creation fails and the namespace is not stored
+
+#### Scenario: Start-time record
+- **WHEN** the server starts with the switch locked off
+- **THEN** the server writes the installation-level WARN and the `@server` entry at each start, and writes the entry of an existing namespace that has none
