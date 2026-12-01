@@ -64,9 +64,9 @@ When Record runs, the server SHALL count only submits inside the last window of 
 - **WHEN** release runs for a reservation past its endsAt, and runs again
 - **THEN** both calls return no error, and usage does not change
 
-#### Scenario: old submits are pruned inline
+#### Scenario: Record deletes no submit row
 - **WHEN** Record runs while submits older than the window exist for the key
-- **THEN** no submit older than the window remains for the counted keys
+- **THEN** those rows stay, and they do not count
 
 ### Requirement: concurrent-reserve
 

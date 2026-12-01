@@ -357,7 +357,8 @@ func stepsOf(t *testing.T, h RecorderHarness, a *job.Assignment) []job.StepRecor
 func endRecord(a *job.Assignment, name string, exit int) job.StepRecord {
 	return job.StepRecord{
 		Name: name, Token: a.Claim.Claim.Token, ExitCode: exit, StartedAt: time.Time{}, FinishedAt: time.Time{},
-		Log: nil,
+		Log:     nil,
+		Earlier: nil,
 	}
 }
 

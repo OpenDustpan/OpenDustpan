@@ -180,11 +180,13 @@ func (f *sessionJobs) Get(_ context.Context, id job.ID) (job.Job, error) {
 				ID: "", ItemKey: "", Version: 0, Chunks: len(chunks), SHA256: hex.EncodeToString(all.Sum(nil)),
 				Size: 0, CreatedAt: time.Time{}, ClosedAt: time.Time{}, ExpiresAt: time.Time{},
 				RedactedAt: time.Time{}, ReplacedBy: "", Matches: 0,
+				Replaces: "",
 			}
 		}
 
 		records = append(records, job.StepRecord{
 			Name: name, Token: 1, ExitCode: code, StartedAt: time.Time{}, FinishedAt: time.Time{}, Log: ref,
+			Earlier: nil,
 		})
 	}
 
@@ -297,7 +299,8 @@ func (f *sessionJobs) logJob(c job.PhaseClaim) job.Job {
 	for _, name := range names {
 		steps = append(steps, job.StepRecord{
 			Name: name, Token: c.Claim.Token, ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{},
-			Log: f.logRef(name),
+			Log:     f.logRef(name),
+			Earlier: nil,
 		})
 	}
 
@@ -373,6 +376,7 @@ func testLogRef(id string, chunks int, size int64) *job.LogRef {
 	return &job.LogRef{
 		ID: id, ItemKey: "", Version: 1, Chunks: chunks, SHA256: "", Size: size, CreatedAt: time.Time{},
 		ClosedAt: time.Time{}, ExpiresAt: time.Time{}, RedactedAt: time.Time{}, ReplacedBy: "", Matches: 0,
+		Replaces: "",
 	}
 }
 

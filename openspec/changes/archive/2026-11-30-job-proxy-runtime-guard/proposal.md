@@ -32,7 +32,7 @@ Evidence for the claims above:
 ## What Changes
 
 - One job proxy process next to each job of a unit with proxy rules as the only sandbox exit
-- Coordinator start of one proxy per claim over the `runner.Sandbox` port, and fail-closed start and loss, tested with a fake sandbox. The proxy-only route, the drop of other packets, the launcher proxy mode and the real-runner end-to-end step are in the change `job-proxy-sandbox-isolation`
+- Coordinator start of one proxy per claim over the `runner.Sandbox` port and the `Opener` port of the proxy session open, and fail-closed start and loss, tested with a fake sandbox and a fake `Opener`. The client of the runner protocol routes that implements `Opener`, the proxy-only route, the drop of other packets, the launcher proxy mode and the real-runner end-to-end step are in the change `job-proxy-sandbox-isolation`
 - Tunnel rule for server host with launcher TLS check kept
 - Bound dial that resolves each rule host, checks each address with pkg/egress, and connects only to a checked address
 - Pool private ranges and pool upstream proxy applied in dial path

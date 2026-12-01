@@ -103,6 +103,7 @@ func newActionsRig(t *testing.T, holds ...string) *actionsRig {
 		log: job.LogRef{
 			ID: "jlv-2", ItemKey: "", Version: 2, Chunks: 1, SHA256: "", Size: 42, CreatedAt: closed, ClosedAt: closed,
 			ExpiresAt: time.Time{}, RedactedAt: time.Time{}, ReplacedBy: "ada", Matches: 3,
+			Replaces: "",
 		},
 	}
 	entries := &recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil}

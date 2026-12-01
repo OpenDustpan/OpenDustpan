@@ -33,6 +33,7 @@ Evidence for the claims above:
 
 - Route and drop for the claim of a unit with proxy rules on `firecracker` and `gvisor` isolation: one route to the proxy address, and a drop of each other packet, DNS included
 - Proxy mode of `dustpan-launcher`, as a user of its own, outside the step sandbox
+- The client of the runner protocol routes for the proxy session (handoff token, session open), which implements the `Opener` port of `job-proxy-runtime-guard`
 - Isolation probe before the first step, with the reason `network-not-isolated` and exit code 72
 - Refusal of a unit with proxy rules on `process` isolation, with `runner.ErrIsolation`
 - An e2e step that drives the real runner and the real launcher binary, with a make variable `E2E_FOCUS` to run one scenario

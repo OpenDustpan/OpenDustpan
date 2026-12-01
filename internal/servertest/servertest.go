@@ -833,5 +833,6 @@ func explicitStoreOptions(store *postgres.Store, logger *slog.Logger) []dustpan.
 		dustpan.WithIssuerStore(store.Issuer()),
 		dustpan.WithInstallationKindStore(store),
 		dustpan.WithInstanceStore(store),
+		dustpan.WithRegistry(store.Registry(), store.RegistryKeys()),
 	}
 }

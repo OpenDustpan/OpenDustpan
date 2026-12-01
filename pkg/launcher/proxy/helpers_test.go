@@ -434,6 +434,10 @@ type options struct {
 	limits  proxy.Limits
 	buffer  int
 	handler http.HandlerFunc
+	// upstream, when set, makes newEnv build the proxy with NewWithUpstream.
+	upstream *proxy.UpstreamProxy
+	// edit, when set, changes the Config before newEnv builds the proxy.
+	edit func(proxy.Config) proxy.Config
 }
 
 // option changes options.
@@ -446,6 +450,10 @@ func withResolver(r *resolver) option          { return func(o *options) { o.res
 func withLimits(l proxy.Limits) option         { return func(o *options) { o.limits = l } }
 func withBuffer(n int) option                  { return func(o *options) { o.buffer = n } }
 func withHandler(h http.HandlerFunc) option    { return func(o *options) { o.handler = h } }
+
+func withUpstreamProxy(u *proxy.UpstreamProxy) option { return func(o *options) { o.upstream = u } }
+
+func withConfig(f func(proxy.Config) proxy.Config) option { return func(o *options) { o.edit = f } }
 
 // noLimits is the Limits value with every field at its default.
 func noLimits() proxy.Limits {
@@ -511,7 +519,7 @@ func newEnv(t *testing.T, opts ...option) *env {
 
 	o := options{
 		rules: defaultRules, creds: nil, egress: egress.Rules{Allow: nil, LoopbackForTests: true},
-		res: loopbackResolver(), limits: noLimits(), buffer: 0, handler: nil,
+		res: loopbackResolver(), limits: noLimits(), buffer: 0, handler: nil, upstream: nil, edit: nil,
 	}
 	for _, f := range opts {
 		f(&o)
@@ -529,7 +537,21 @@ func newEnv(t *testing.T, opts ...option) *env {
 	cfg.Egress, cfg.Credentials, cfg.SystemRoots = o.egress, o.creds, up.pool
 	cfg.RecordBuffer, cfg.Resolver, cfg.Limits = o.buffer, o.res, o.limits
 
-	p, err := proxy.New(cfg)
+	if o.edit != nil {
+		cfg = o.edit(cfg)
+	}
+
+	var (
+		p   *proxy.Proxy
+		err error
+	)
+
+	if o.upstream != nil {
+		p, err = proxy.NewWithUpstream(cfg, *o.upstream)
+	} else {
+		p, err = proxy.New(cfg)
+	}
+
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
