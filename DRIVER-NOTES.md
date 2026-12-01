@@ -103,3 +103,48 @@ Final: git status --short -> "?? DRIVER-NOTES.md" only; git diff --stat -> empty
   - nilaway: 1 finding, pkg/job/artifactstore_test.go:613:70.
   - go test: TestRoundTripsOfBackup (restore of 3 stacks and 3 workspaces: 1740 round trips, want 1744: the new tables change the restore round trips; internal/servertest/roundtrips_test.go is no file of any task), TestRoundTripsOfRestoreWithSwapConflict; TestServeKeyFileStartsOnEmptyStore/postgres ("server did not start in time"), TestBulkLockLatency/postgres (p95 5.4 s above 3 s): both load-sensitive.
 - make docs-lint rc 2 with the ignored clients/typescript/src present (adr-decisions: .repowise/decisions.yaml is not the output of the ADRs); rc 0 without that directory (0 hard violations). It is an artifact of make generate, not of the change.
+
+## Round 4 work list (operator, from c7c9f52f5; read this section first; no work that no task names)
+Only these items, by task. Do not tick a task except by the Check of its own text.
+1. Lint (the 31 lines below, from make test-changed; fix the code, never the lint config; no //nolint). Small functions: split the long test functions and the cyclop/gocognit functions (pkg/job/artifactstore.go writeChunks, pkg/dustpan/jobservice.go newJobService); order the methods of ArtifactStores (exported first) for funcorder; run gofumpt/golines/gci on the files.
+2. Nilaway: pkg/job/artifactstore_test.go:613:70 (a possible nil dereference of a value that the test also checks); fix the code so nilaway sees the check.
+3. Gap list: the section "Removal runs" above lists each guard whose removal passes (GAP). For each GAP guard in artifactstore.go :346 :361 :448, internal/api/jobs/redact.go:130, jobstore tx.go :784 :790 :833 :884 :895 :1056: add a case that fails when the guard is removed, send to that layer alone; run the removal, quote the failure here, put the guard back. Guards that a second layer covers (artifactstore.go :64 :70-:74, :100, tx.go:794) keep their comments; add no case.
+4. Task 4.1: the retry case (the Redact step fails once after the new version exists; the retry redacts the older version) on the real SQL adapters, in internal/store/sqlite/redactor_test.go and internal/store/postgres/redactor_test.go. pkg/job/artifactstore_test.go:559 runs it on a fake store only.
+5. Task 5.2: one test that takes a writer, a viewer and a principal with job:read-logs only through the route AND the service and is denied unit:redact in both. Check that it fails when the ActionUnitRedact line of families is removed (today TestUnitRedactRoles does, TestRedactAuthorizationDenied does not).
+6. Task 6.2: the new file e2e/job_log_redaction_test.go (the e2e step of the task text).
+7. Task 2.1: the spec adds internal/servertest/roundtrips_test.go to the files of task 2.1: set the budgets of the restore flows to the measured numbers (restore of 3 stacks and 3 workspaces: 1740 round trips, want 1744 at c7c9f52f5; run TestRoundTripsOfBackup and TestRoundTripsOfRestoreWithSwapConflict with PostgreSQL and use the numbers that the test prints).
+8. Task 6.3: run TestDocsJobsRedactSectionNamesRealRoutes (e2e/docs_commands_test.go) and make docs-lint.
+If TestServeKeyFileStartsOnEmptyStore or TestBulkLockLatency fail in a gate, run each alone once and record the result; do not change them.
+
+### Lint and nilaway findings of c7c9f52f5
+- e2e/docs_commands_test.go:323:54: filepathJoin: "docs/guides/jobs.md" contains a path separator (gocritic)
+- internal/store/postgres/redactor_test.go:192:2: missing cases in expression switch: historytest.SituationLatest, historytest.SituationReplayBase, historytest.SituationUpdateActive, historytest.SituationBlamePending, historytest.Si
+- internal/store/sqlite/redactor_test.go:186:2: missing cases in expression switch: historytest.SituationLatest, historytest.SituationReplayBase, historytest.SituationUpdateActive, historytest.SituationBlamePending, historytest.Situ
+- pkg/dustpan/jobservice.go:37:1: calculated cyclomatic complexity for function newJobService is 13, max is 12 (cyclop)
+- pkg/dustpan/jobservice_artifacts_internal_test.go:62:20: flag-parameter: parameter 'withBlobs' seems to be a control flag, avoid control coupling (revive)
+- pkg/job/artifactstore.go:121:1: unexported method "logRecord" for struct "ArtifactStores" should be placed after the exported method "Redact" (funcorder)
+- pkg/job/artifactstore.go:208:1: unexported method "writeAndCommit" for struct "ArtifactStores" should be placed after the exported method "Redact" (funcorder)
+- pkg/job/artifactstore.go:243:1: cognitive complexity 16 of func `(*ArtifactStores).writeChunks` is high (> 15) (gocognit)
+- pkg/job/artifactstore.go:243:1: function-result-limit: maximum number of return results per function exceeded; max 3 but got 5 (revive)
+- pkg/job/artifactstore.go:243:1: unexported method "writeChunks" for struct "ArtifactStores" should be placed after the exported method "Redact" (funcorder)
+- pkg/job/artifactstore.go:257:1: `if n > 0` has complex nested blocks (complexity: 4) (nestif)
+- pkg/job/artifactstore.go:285:1: unexported method "putChunk" for struct "ArtifactStores" should be placed after the exported method "Redact" (funcorder)
+- pkg/job/artifactstore.go:318:1: unexported method "deleteChunks" for struct "ArtifactStores" should be placed after the exported method "Redact" (funcorder)
+- pkg/job/artifactstore.go:355:2: missing cases in expression switch: secret.ItemKindState (exhaustive)
+- pkg/job/artifactstore.go:99:1: File is not properly formatted (golines)
+- pkg/job/artifactstore.go:99:1: unexported method "resolve" for struct "ArtifactStores" should be placed after the exported method "Redact" (funcorder)
+- pkg/job/artifactstore_test.go:281:22: QF1008: could remove embedded field "MemorySealer" from selector (staticcheck)
+- pkg/job/artifactstore_test.go:336:30: newArtRig - text always receives artSecret ("token=hunter2") (unparam)
+- pkg/job/artifactstore_test.go:367:8: job_test.artRig is missing fields store, art (exhaustruct_v5)
+- pkg/job/artifactstore_test.go:376:1: File is not properly formatted (gci)
+- pkg/job/artifactstore_test.go:376:1: File is not properly formatted (gofumpt)
+- pkg/job/artifactstore_test.go:381:9: job.Job is missing fields ID, NamespaceID, Spec, State, Wait, Reason, Phases, Current, StartedBy, Source, Agent, AgentMode, BreakGlass, Trigger, Delivery, Closed, Verification, IdempotencyKey, 
+- pkg/job/artifactstore_test.go:463:91: (*artRig).redaction - result 1 (opendustpan.org/opendustpan/pkg/audit.Entry) is always nil (unparam)
+- pkg/job/artifactstore_test.go:489:1: calculated cyclomatic complexity for function TestArtifactStoreReplaceLogSealsEachChunk is 17, max is 12 (cyclop)
+- pkg/job/artifactstore_test.go:559:1: calculated cyclomatic complexity for function TestArtifactStoreRetryRedactsTheOlderVersion is 19, max is 12 (cyclop)
+- pkg/job/artifactstore_test.go:559:1: cognitive complexity 16 of func `TestArtifactStoreRetryRedactsTheOlderVersion` is high (> 15) (gocognit)
+- pkg/job/artifactstore_test.go:613:70: [31merror: [0mPotential nil panic detected. Observed nil flow from source to dereference point: 
+- pkg/job/artifactstore_test.go:676:1: cognitive complexity 18 of func `TestArtifactStoreHostileAdapterRefusesBeforeAnyWrite` is high (> 15) (gocognit)
+- pkg/job/artifactstore_test.go:721:13: Duplicate words (dot) found (dupword)
+- pkg/job/artifactstore_test.go:729:13: Duplicate words (dot) found (dupword)
+- pkg/job/artifactstore_test.go:94:1: File is not properly formatted (golines)
