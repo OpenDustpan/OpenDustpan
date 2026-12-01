@@ -215,8 +215,8 @@ var platformPartRE = regexp.MustCompile(`^[a-z0-9]+$`)
 // name has no dot and a version always has two, so only one split is valid.
 //
 // A text that fails gives a request with no name. The service refuses that
-// request, writes its audit entry and answers as for an unknown plugin, so the
-// text never reaches a store or an answer.
+// request and writes its audit entry, and the route answers with errNoPluginName,
+// so the text never reaches a store or an answer.
 //
 // Defense in depth: the service checks the request again and the store reads
 // by address only. This boundary check stays so that no text outside the

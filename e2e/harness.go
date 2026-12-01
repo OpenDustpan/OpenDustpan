@@ -272,7 +272,7 @@ func NewEnv(ctx context.Context, tb testing.TB, cli Install, store Store) *Env {
 
 // NewEnvOverTLS starts a server as NewEnv does, and the in-process server
 // serves HTTPS for any cli, also for NoCLI. It is for a test that drives the
-// API over TLS with no CLI. The server binary always serves HTTPS.
+// API over TLS with no CLI. The server binary serves HTTPS when --tls-cert and --tls-key are set.
 func NewEnvOverTLS(ctx context.Context, tb testing.TB, cli Install, store Store) *Env {
 	tb.Helper()
 

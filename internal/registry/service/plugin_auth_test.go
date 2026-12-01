@@ -269,7 +269,7 @@ func testPluginAuthorizerFails(t *testing.T) {
 		t.Fatalf("blob reads = %d, want 0", n)
 	}
 
-	en := dlOnlyEntry(t, e)
+	en := serverOnlyEntry(t, e)
 	if en.Outcome != audit.OutcomeFailure || en.Reason != "authorize-failed" ||
 		strings.Contains(fmt.Sprintf("%+v", en), "pg-7") {
 		t.Fatalf("entry = %+v", en)

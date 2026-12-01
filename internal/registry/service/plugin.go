@@ -269,7 +269,13 @@ func (s *Service) authorizePluginRead(
 	// The cause goes to the log only: the error of the authorizer can hold the
 	// name of a store or a host.
 	s.logger.ErrorContext(ctx, "authorizer failed for a plugin read", slog.Any("cause", err))
-	s.recordPlugin(ctx, c, pluginEvent{rec: rec, req: req, arch: nil}, audit.OutcomeFailure, reasonAuthorizeError)
+
+	// The read action of the caller is not proven, so the entry is in the
+	// installation scope, through the denial limiter, and none in the namespace.
+	s.denyServerLimitedWith(ctx, c, serverDenial{
+		action: identity.ActionRegistryRead, outcome: audit.OutcomeFailure, reason: reasonAuthorizeError,
+		changes: readDenialChanges(rec, req),
+	})
 
 	return registry.ErrAuthorizeFailed
 }

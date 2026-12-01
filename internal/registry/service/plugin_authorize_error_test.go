@@ -79,7 +79,7 @@ func checkAuthorizerError(t *testing.T, cause error, text, stage string) {
 		t.Fatalf("the log of the service lacks the cause %q: %s", text, e.logs.String())
 	}
 
-	en := dlOnlyEntry(t, e)
+	en := serverOnlyEntry(t, e)
 	if en.Outcome != audit.OutcomeFailure || en.Reason != "authorize-failed" ||
 		en.Subject != intruder || en.Action != string(identity.ActionRegistryRead) ||
 		strings.Contains(entryText(en), text) {
@@ -121,4 +121,22 @@ func entryText(e audit.Entry) string {
 	}
 
 	return b.String()
+}
+
+// serverOnlyEntry returns the one entry of the installation scope, and fails
+// when the audit log of a namespace holds an entry: a caller whose read action
+// is not proven writes nothing there.
+func serverOnlyEntry(t *testing.T, e *dlEnv) audit.Entry {
+	t.Helper()
+
+	if got := dlEntries(e); len(got) != 0 {
+		t.Fatalf("entries in the namespace = %d (%+v), want 0", len(got), got)
+	}
+
+	got := e.aud.serverEntries()
+	if len(got) != 1 {
+		t.Fatalf("entries in the installation scope = %d (%+v), want 1", len(got), got)
+	}
+
+	return got[0]
 }
