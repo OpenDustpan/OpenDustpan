@@ -5,10 +5,10 @@
 
 ## 2. The SQL redaction log (can land first as its own pull request)
 
-- [ ] 2.1 Add the tables `redactions` and `redaction_targets` to the baseline of both dialects, in name order, and the queries in `internal/store/sqlite/queries.sql` and `internal/store/postgres/queries.sql`, then run `make generate`. NEW tables, so this task names the registry files `pkg/backup/backup.go` and `pkg/backup/portable_tables.go` and puts both tables on the portable list.
-  - Check: `go test -race ./pkg/backup/... ./pkg/store/...` and `sqlc diff`
+- [ ] 2.1 Add the tables `redactions` and `redaction_targets` to the baseline of both dialects, in name order, and the queries in `internal/store/sqlite/queries.sql` and `internal/store/postgres/queries.sql`, then run `make generate`. NEW tables, so this task names the registry files `pkg/backup/backup.go` and `pkg/backup/portable_tables.go` and puts both tables on the portable list. The new tables add restore round trips, so raise the round-trip budgets of the backup and restore flows in `internal/servertest/roundtrips_test.go` by the count that the tables add. The test gives the count. No route: the test counts the database round trips of the backup and the restore flows only.
+  - Check: `go test -race ./pkg/backup/... ./pkg/store/...`, `go test -race ./internal/servertest/ -run "TestRoundTripsOfBackup|TestRoundTripsOfRestoreWithSwapConflict"` and `sqlc diff`
   - Confirmed by: CI
-  - OpenDustpan: `internal/store/sqlite/migrations/`, `internal/store/postgres/migrations/`, `internal/store/sqlite/queries.sql`, `internal/store/postgres/queries.sql`, `pkg/backup/backup.go`, `pkg/backup/portable_tables.go`
+  - OpenDustpan: `internal/store/sqlite/migrations/`, `internal/store/postgres/migrations/`, `internal/store/sqlite/queries.sql`, `internal/store/postgres/queries.sql`, `pkg/backup/backup.go`, `pkg/backup/portable_tables.go`, `internal/servertest/roundtrips_test.go`
 - [ ] 2.2 SECURITY. Implement `history.RedactionLog` (`pkg/history/redaction.go:195`) in both store adapters (`internal/store/sqlite/`, `internal/store/postgres/`) and run `historytest.RunRedactions` (`internal/history/historytest/redactions.go:25`) against SQLite and PostgreSQL in the NEW test files `internal/store/sqlite/redactions_test.go` and `internal/store/postgres/redactions_test.go`, as `internal/store/postgres/jobs_test.go` does for the job stores.
   - Check: `go test -race ./internal/store/sqlite/ ./internal/store/postgres/ -run Redact -timeout 60m`
   - Confirmed by: CI
