@@ -41,6 +41,41 @@ func TestPluginDownload_AuthAndIsolation(t *testing.T) {
 	t.Run("guard: the boundary check refuses a hostile namespace name", testPluginHostileNamespace)
 	t.Run("guard: every read is scoped to the namespace of the request", testPluginNamespaceScope)
 	t.Run("a namespace that does not exist is not found", testPluginUnknownNamespace)
+	t.Run("guard: the stored namespace name check refuses an invalid name", testPluginStoredNameInvalid)
+}
+
+// badNameNamespaces is a namespace store that returns a record whose name is
+// not a valid namespace name, as a damaged row might.
+type badNameNamespaces struct{ name namespace.Name }
+
+func (b badNameNamespaces) GetNamespace(_ context.Context, _ namespace.Name) (namespace.Namespace, error) {
+	return namespaceOf(b.name, namespace.NewID(), fixtureNow()), nil
+}
+
+// testPluginStoredNameInvalid sends a valid request to a store that answers
+// with an invalid name. The first boundary check passes. Only the check of
+// the stored name stops the read.
+func testPluginStoredNameInvalid(t *testing.T) {
+	t.Parallel()
+
+	e := dlNewNamespaces(t, nil, testAuthz{deny: nil}, badNameNamespaces{name: "ACME"})
+	dlSeed(t, e, registry.KindPlugin, []byte("bytes"))
+
+	_, err := e.svc.ResolvePluginArchive(context.Background(), e.caller, dlRequest(acme))
+	if !errors.Is(err, registry.ErrNotFound) {
+		t.Fatalf("resolve = %v, want ErrNotFound", err)
+	}
+
+	if n := e.store.gets.Load(); n != 0 {
+		t.Fatalf("store reads = %d, want 0", n)
+	}
+
+	entries := dlEntries(e)
+	if len(entries) != 1 {
+		t.Fatalf("entries = %d (%+v), want 1", len(entries), entries)
+	}
+
+	dlCheckDenied(t, entries[0], "invalid-request")
 }
 
 func testPluginCallerCheck(t *testing.T) {

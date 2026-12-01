@@ -80,6 +80,16 @@ func dlNew(t *testing.T, wrap func(blob.Store) blob.Store) *dlEnv {
 func dlNewAuthz(t *testing.T, wrap func(blob.Store) blob.Store, authz service.Authorizer) *dlEnv {
 	t.Helper()
 
+	return dlNewNamespaces(t, wrap, authz, nil)
+}
+
+// dlNewNamespaces is dlNewAuthz with a namespace store of the test. When
+// namespaces is not nil, it replaces the store that counts reads.
+func dlNewNamespaces(
+	t *testing.T, wrap func(blob.Store) blob.Store, authz service.Authorizer, namespaces service.Namespaces,
+) *dlEnv {
+	t.Helper()
+
 	dir, err := blobfs.Open(t.TempDir())
 	if err != nil {
 		t.Fatalf("open blobs: %v", err)
@@ -114,6 +124,9 @@ func dlNewAuthz(t *testing.T, wrap func(blob.Store) blob.Store, authz service.Au
 		aud: aud, logger: slog.New(slog.NewTextHandler(logs, nil)), onFail: func() { *failures++ },
 	})
 	cfg.Namespaces = dlNamespaces{nsStub: ns, reads: nsReads}
+	if namespaces != nil {
+		cfg.Namespaces = namespaces
+	}
 	cfg.Store = store
 	cfg.Authorizer = authz
 
