@@ -1,2 +1,4 @@
 registry.bad-archive
 registry.module-archive-refused
+registry.archive-corrupt
+registry.spools-busy retryAfterSeconds:quantity

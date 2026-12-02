@@ -406,7 +406,7 @@ func ruleBody(groups, users string, owners bool) string {
 }
 
 //nolint:exhaustruct_v5 // Each case names only the fields that it tests.
-func devStripCases() []devStripCase {
+func devStripBaseCases() []devStripCase {
 	return []devStripCase{
 		{
 			name: "a dev principal with a grant, a session, a token, preferences, a group member, a local user, a session generation",
@@ -635,6 +635,163 @@ func devStripCases() []devStripCase {
 	}
 }
 
+// devStripCases lists the base cases, then the cases of the agent record and
+// its sponsors.
+func devStripCases() []devStripCase {
+	return append(devStripBaseCases(), devStripAgentCases()...)
+}
+
+// devStripAgentCases lists the cases of the agent record and its sponsors: a
+// record that a dev person made, an agent whose only sponsor is a dev person,
+// and an agent with a dev sponsor next to a keeper sponsor.
+func devStripAgentCases() []devStripCase {
+	return []devStripCase{
+		{
+			name: "an agent record that a dev person made goes with its agent and sponsors",
+			add: func(t *testing.T, e *devExport) *devExport {
+				t.Helper()
+
+				out := e.withKeeper(t).with(t, "principals",
+					DevPrincipalRow("prn-dev", "dev:admin"), DevAgentPrincipalRow("prn-agent"))
+				out = out.with(t, "agent_record", DevAgentRecordRow("prn-agent", "prn-dev"))
+
+				return out.with(t, "agent_sponsor", DevAgentSponsorRow("prn-agent", "prn-keeper", "prn-keeper"))
+			},
+			classes: map[backup.DevRemovalClass]int64{
+				backup.RemovedPrincipals: 1, backup.RemovedAgentRecords: 2, backup.RemovedDangling: 1,
+			},
+			principals: nil,
+			approvers:  nil,
+			noDev:      false,
+			bodies:     nil,
+			after: func(t *testing.T, dst DevDataStore) {
+				t.Helper()
+
+				assertAgentRowsGone(t, dst, "prn-agent")
+			},
+		},
+		{
+			name: "an agent whose only sponsor is a dev person goes with its record and sponsors",
+			add: func(t *testing.T, e *devExport) *devExport {
+				t.Helper()
+
+				out := e.withKeeper(t).with(t, "principals",
+					DevPrincipalRow("prn-dev", "dev:admin"), DevAgentPrincipalRow("prn-agent"))
+				out = out.with(t, "agent_record", DevAgentRecordRow("prn-agent", "prn-keeper"))
+
+				return out.with(t, "agent_sponsor", DevAgentSponsorRow("prn-agent", "prn-dev", "prn-keeper"))
+			},
+			classes: map[backup.DevRemovalClass]int64{
+				backup.RemovedPrincipals: 1, backup.RemovedAgentRecords: 1, backup.RemovedDangling: 2,
+			},
+			principals: nil,
+			approvers:  nil,
+			noDev:      false,
+			bodies:     nil,
+			after: func(t *testing.T, dst DevDataStore) {
+				t.Helper()
+
+				assertAgentRowsGone(t, dst, "prn-agent")
+			},
+		},
+		{
+			name: "an agent with a grant, a session and a token goes with them",
+			add: func(t *testing.T, e *devExport) *devExport {
+				t.Helper()
+
+				out := e.withKeeper(t).with(t, "principals",
+					DevPrincipalRow("prn-dev", "dev:admin"), DevAgentPrincipalRow("prn-agent"))
+				out = out.with(t, "agent_record", DevAgentRecordRow("prn-agent", "prn-dev"))
+				out = out.with(t, "agent_sponsor", DevAgentSponsorRow("prn-agent", "prn-keeper", "prn-keeper"))
+				out = out.with(t, "grants", DevGrantRow("grt-agent", "prn-agent"))
+				out = out.with(t, "sessions", DevSessionRow("ses-agent", "prn-agent", "google"))
+
+				return out.with(t, "access_tokens", DevTokenRow("tok-agent", "prn-agent"))
+			},
+			classes: map[backup.DevRemovalClass]int64{
+				backup.RemovedPrincipals: 1, backup.RemovedAgentRecords: 2, backup.RemovedDangling: 4,
+			},
+			principals: nil,
+			approvers:  nil,
+			noDev:      false,
+			bodies:     nil,
+			after: func(t *testing.T, dst DevDataStore) {
+				t.Helper()
+
+				assertAgentRowsGone(t, dst, "prn-agent")
+			},
+		},
+		{
+			// The two classes of the agent tables share one name, so the
+			// count of the dev principal adds the sponsor row and the record.
+			name: "a dev agent principal counts its record and its sponsor rows together",
+			add: func(t *testing.T, e *devExport) *devExport {
+				t.Helper()
+
+				devAgent := DevPrincipalRow("prn-devagent", "dev:agent")
+				devAgent["kind"] = "agent"
+
+				out := e.withKeeper(t).with(t, "principals", devAgent)
+				out = out.with(t, "agent_record", DevAgentRecordRow("prn-devagent", "prn-keeper"))
+
+				return out.with(t, "agent_sponsor", DevAgentSponsorRow("prn-devagent", "prn-keeper", "prn-keeper"))
+			},
+			classes: map[backup.DevRemovalClass]int64{
+				backup.RemovedPrincipals: 1, backup.RemovedAgentRecords: 2,
+			},
+			principals: map[string]map[backup.DevRemovalClass]int64{
+				"dev:agent": {backup.RemovedAgentRecords: 2},
+			},
+			approvers: nil,
+			noDev:     false,
+			bodies:    nil,
+			after: func(t *testing.T, dst DevDataStore) {
+				t.Helper()
+
+				assertAgentRowsGone(t, dst, "prn-devagent")
+			},
+		},
+		{
+			name: "an agent with a dev sponsor next to a keeper sponsor stays with one sponsor",
+			add: func(t *testing.T, e *devExport) *devExport {
+				t.Helper()
+
+				out := e.withKeeper(t).with(t, "principals",
+					DevPrincipalRow("prn-dev", "dev:admin"), DevAgentPrincipalRow("prn-agent"))
+				out = out.with(t, "agent_record", DevAgentRecordRow("prn-agent", "prn-keeper"))
+
+				return out.with(t, "agent_sponsor",
+					DevAgentSponsorRow("prn-agent", "prn-dev", "prn-keeper"),
+					DevAgentSponsorRow("prn-agent", "prn-keeper", "prn-keeper"))
+			},
+			classes: map[backup.DevRemovalClass]int64{
+				backup.RemovedPrincipals: 1, backup.RemovedAgentRecords: 1,
+			},
+			principals: nil,
+			approvers:  nil,
+			noDev:      false,
+			bodies:     nil,
+			after: func(t *testing.T, dst DevDataStore) {
+				t.Helper()
+
+				rowsOf := tablesOf(t, dst)
+
+				if !slices.Contains(column(rowsOf("principals"), "id"), "prn-agent") {
+					t.Fatal("the agent is gone after the strip, want it with its keeper sponsor")
+				}
+
+				if got := column(rowsOf("agent_record"), "principal_id"); !slices.Equal(got, []string{"prn-agent"}) {
+					t.Fatalf("agent records after the strip = %q, want only prn-agent", got)
+				}
+
+				if got := column(rowsOf("agent_sponsor"), "sponsor_id"); !slices.Equal(got, []string{"prn-keeper"}) {
+					t.Fatalf("agent sponsors after the strip = %q, want only prn-keeper", got)
+				}
+			},
+		},
+	}
+}
+
 func testDevStrip(t *testing.T, env *devEnv) {
 	t.Helper()
 
@@ -691,6 +848,14 @@ func checkDevStrip(t *testing.T, env *devEnv, base *devExport, tc devStripCase) 
 	}
 
 	assertAfterStrip(t, tc, dst)
+
+	// The stripped data passes the restore check: its export stages into a
+	// fresh production store. An agent that the strip left without its
+	// principal, its record or a sponsor fails this stage.
+	files, sum, descs := PortableFiles(t, dst)
+	stripped := &devExport{files: files, descs: descs, sum: sum}
+
+	stripped.mustStage(t, env.newStore(t, installation.KindProduction))
 }
 
 // assertDevReport compares a report with the want of the case.
@@ -778,6 +943,27 @@ func assertAfterStrip(t *testing.T, tc devStripCase, dst DevDataStore) {
 
 	if tc.after != nil {
 		tc.after(t, dst)
+	}
+}
+
+// assertAgentRowsGone checks that the strip removed the agent, its record and
+// its sponsor rows.
+func assertAgentRowsGone(t *testing.T, dst DevDataStore, agentID string) {
+	t.Helper()
+
+	rowsOf := tablesOf(t, dst)
+
+	for _, table := range []struct{ name, column string }{
+		{name: "principals", column: "id"},
+		{name: "agent_record", column: "principal_id"},
+		{name: "agent_sponsor", column: "principal_id"},
+		{name: "grants", column: "subject_id"},
+		{name: "sessions", column: "principal_id"},
+		{name: "access_tokens", column: "principal_id"},
+	} {
+		if slices.Contains(column(rowsOf(table.name), table.column), agentID) {
+			t.Fatalf("row of %s for %q is live after the strip, want it gone", table.name, agentID)
+		}
 	}
 }
 

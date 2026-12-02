@@ -95,6 +95,8 @@ func Run(t *testing.T, newStore Factory) {
 		},
 		{name: "only an active membership counts for IsActiveMemberOfAny", test: testActiveMemberOfAny},
 		{name: "IsActiveMemberOfAny refuses too many group IDs", test: testActiveMemberOfAnyBound},
+		{name: "TestAgentRecordStoreRoundTrip", test: testAgentRecordStoreRoundTrip},
+		{name: "TestAgentRecordStoreRefusesHostileSponsors", test: testAgentRecordStoreRefusesHostileSponsors},
 	}
 
 	for _, tc := range cases {

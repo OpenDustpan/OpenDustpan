@@ -199,6 +199,8 @@ func storeCases() []storeCase {
 		{"conflict with other hashes", testPublishConflict},
 		{"namespaces do not share an address", testIsolation},
 		{"a provider and a module of one name are two addresses", testKinds},
+		{"a plugin is a kind of its own", testPlugin},
+		{"a plugin release with a provider archive name is refused", testPluginInvalid},
 		{"concurrent publishes of one version, other content", testPublishConcurrent},
 		{"concurrent publishes of one version, other H1", testPublishConcurrentH1},
 		{"concurrent publishes of one version, same content", testPublishConcurrentSame},
@@ -431,6 +433,102 @@ func testKinds(t *testing.T, h Harness) {
 	if err != nil || got.Archives[0].SHA256 != sumB {
 		t.Fatalf("Get module = %+v, %v", got, err)
 	}
+}
+
+// plugin returns a valid plugin release of the namespace acme.
+func plugin(name, version string) registry.Release {
+	return registry.Release{
+		Address:         address(acme, registry.KindPlugin, name, ""),
+		Version:         version,
+		SumsFile:        registry.PluginSumsName(name, version),
+		SumsSHA256:      sumA,
+		SignatureFile:   registry.PluginSignatureName(name, version),
+		SignatureSHA256: sumB,
+		KeyFingerprint:  fingerprint,
+		Protocols:       nil,
+		PublishedBy:     publisher,
+		PublishedAt:     time.UnixMilli(fixtureT).UTC(),
+		Archives: []registry.Archive{{
+			Platform: "linux_amd64",
+			FileName: registry.PluginArchiveName(name, version, "linux_amd64"),
+			SHA256:   sumC,
+			Size:     archiveSize,
+			H1:       "",
+		}},
+		Files: nil,
+	}
+}
+
+// testPlugin checks that a plugin is a kind of its own: it is stored, read,
+// listed and paged under its own address, and a provider of the same name is
+// another address that never answers for it.
+func testPlugin(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := homed(t, h, acme)
+	rel := plugin("aws-extra", v100)
+	mustPublish(t, h, rel, f)
+	mustPublish(t, h, provider("aws-extra", v100), f)
+
+	got, err := h.Store.Get(t.Context(), rel.Address, v100)
+	if err != nil || !got.SameContent(rel) || got.Address.Kind != registry.KindPlugin {
+		t.Fatalf("Get plugin = %+v, %v", got, err)
+	}
+
+	if got.Archives[0].SHA256 != sumC || got.Archives[0].H1 != "" || len(got.Protocols) != 0 {
+		t.Fatalf("Get plugin archive = %+v, protocols %v", got.Archives, got.Protocols)
+	}
+
+	prov, err := h.Store.Get(t.Context(), address(acme, registry.KindProvider, "aws-extra", ""), v100)
+	if err != nil || prov.Address.Kind != registry.KindProvider || prov.Archives[0].SHA256 != sumA {
+		t.Fatalf("Get provider of the same name = %+v, %v", prov, err)
+	}
+
+	checkPluginLists(t, h, rel.Address)
+}
+
+// checkPluginLists checks that List and Addresses of the plugin at addr give
+// the plugin only, and that another namespace does not hold it.
+func checkPluginLists(t *testing.T, h Harness, addr registry.Address) {
+	t.Helper()
+
+	list, err := h.Store.List(t.Context(), addr)
+	if err != nil || len(list) != 1 || list[0].Address.Kind != registry.KindPlugin {
+		t.Fatalf("List plugin = %+v, %v", list, err)
+	}
+
+	page, _, err := h.Store.Addresses(t.Context(), acme, registry.KindPlugin, "", registry.MaxAddressPage)
+	if err != nil || len(page) != 1 || page[0] != addr {
+		t.Fatalf("Addresses plugin = %+v, %v", page, err)
+	}
+
+	_, err = h.Store.Get(t.Context(), address(beta, registry.KindPlugin, "aws-extra", ""), v100)
+	if !errors.Is(err, registry.ErrNotFound) {
+		t.Fatalf("Get plugin in another namespace = %v, want ErrNotFound", err)
+	}
+}
+
+// testPluginInvalid checks that a plugin release with an archive name or
+// protocols that the kind refuses is refused and stored nowhere.
+func testPluginInvalid(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := homed(t, h, acme)
+
+	bad := plugin("aws-extra", v100)
+	bad.Archives[0].FileName = "terraform-provider-aws-extra_1.0.0_linux_amd64.zip"
+
+	withProtocols := plugin("aws-extra", v100)
+	withProtocols.Protocols = []string{protocolV5}
+
+	refused := []registry.Release{bad, withProtocols}
+	for i := range refused {
+		if err := h.Store.Publish(t.Context(), refused[i], f, entry(acme)); !errors.Is(err, registry.ErrInvalid) {
+			t.Fatalf("Publish = %v, want ErrInvalid", err)
+		}
+	}
+
+	expectNoReleases(t, h, address(acme, registry.KindPlugin, "aws-extra", ""))
 }
 
 func testListOrder(t *testing.T, h Harness) {
@@ -1014,7 +1112,7 @@ func testAddressesBadKind(t *testing.T, h Harness) {
 
 	homed(t, h, acme)
 
-	_, _, err := h.Store.Addresses(t.Context(), acme, "plugin", "", registry.MaxAddressPage)
+	_, _, err := h.Store.Addresses(t.Context(), acme, "pulumi", "", registry.MaxAddressPage)
 	if !errors.Is(err, registry.ErrInvalid) {
 		t.Fatalf("Addresses = %v, want ErrInvalid", err)
 	}

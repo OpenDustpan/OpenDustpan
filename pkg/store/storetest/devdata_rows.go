@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/backup"
+	"opendustpan.org/opendustpan/pkg/principal"
 )
 
 // AddPortableRows returns a copy of a portable export whose file of table has
@@ -249,5 +250,31 @@ func DevGateObjectRow(kind, id, body string) map[string]any {
 	return map[string]any{
 		"namespace_id": "", "scope_key": "installation", "kind": kind, "id": id, "level": "installation",
 		"unit_id": "", "version": 1, "body": body, "updated_at_ms": 1,
+	}
+}
+
+// DevAgentPrincipalRow returns a principals row of the kind agent, with the
+// subject that the model connect request makes.
+func DevAgentPrincipalRow(id string) map[string]any {
+	row := DevPrincipalRow(id, principal.AgentSubject)
+	row["display_name"] = principal.AgentSubject
+	row["kind"] = string(principal.KindAgent)
+
+	return row
+}
+
+// DevAgentRecordRow returns an agent_record row of the agent with the ID, made
+// by the creator. The record holds no fallback group.
+func DevAgentRecordRow(principalID, creatorID string) map[string]any {
+	return map[string]any{
+		"principal_id": principalID, "fallback_group_id": "", "creator_id": creatorID, "created_at_ms": 1,
+	}
+}
+
+// DevAgentSponsorRow returns an agent_sponsor row: the sponsor answers for the
+// agent, and addedBy is the person who added the sponsor.
+func DevAgentSponsorRow(principalID, sponsorID, addedBy string) map[string]any {
+	return map[string]any{
+		"principal_id": principalID, "sponsor_id": sponsorID, "added_by": addedBy, "added_at_ms": 1,
 	}
 }

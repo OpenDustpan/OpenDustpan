@@ -123,6 +123,11 @@ type envInput struct {
 	// test can drive version 1 with a CLI that offers version 2. Nil answers
 	// the negotiated version.
 	journalCap *JournalVersionCap
+	// overTLS makes the in-process server serve HTTPS. It is a property of
+	// the environment: the constructors set it for OpenTofu, whose service
+	// discovery refuses plain HTTP, and NewEnvOverTLS sets it for a test that
+	// runs no CLI. The server binary serves HTTPS when --tls-cert and --tls-key are set.
+	overTLS bool
 	// sinkSenders replace the built-in notification sink senders of the
 	// in-process server. The server binary has no such seam.
 	sinkSenders []notify.Sender

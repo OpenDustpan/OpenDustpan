@@ -92,6 +92,12 @@ func (e *env) checkAuditOfPublish(t *testing.T) {
 	if last.Action != "registry:publish" || last.Namespace != acme || last.Subject != subject {
 		t.Fatalf("audit entry = %+v", last)
 	}
+
+	// The text of a provider release is a shipped shape: it must not change.
+	if len(last.Changes) == 0 || last.Changes[0].Key != "registry.release" ||
+		last.Changes[0].New != "provider/payments@1.0.0" {
+		t.Fatalf("release change = %+v, want registry.release provider/payments@1.0.0", last.Changes)
+	}
 }
 
 func TestPublishRepeat(t *testing.T) {

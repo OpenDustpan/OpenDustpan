@@ -50,6 +50,7 @@ func ServeFlags() []*Setting {
 		"max-secret-batch-bytes",
 		"max-state-bytes",
 		"max-body-bytes-in-flight",
+		"max-plugin-spools",
 		"audit-chain",
 		"audit-checkpoints",
 		"audit-signing-key-file",
