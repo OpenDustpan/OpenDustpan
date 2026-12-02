@@ -14,13 +14,13 @@ This change is one part of the split of the first version of `ip-allowlists` (a 
 
 The user path this part must make work:
 
-1. **API.** An administrator lists the audit entries of a namespace with `GET /api/dustpan/v1/namespaces/{namespace}/audit` and finds one entry for one fact, even when two servers started together. The first user of the ports is the change `ip-allowlists-lock-record`, which writes its entry in the transaction of the namespace creation.
+1. **API.** An administrator lists the audit entries of a namespace with `GET /api/audit/entries?organization={namespace}` and finds one entry for one fact, even when two servers started together. The first user of the ports is the change `ip-allowlists-lock-record`, which writes its entry in the transaction of the namespace creation.
 
 Errors the person may hit, and the one command that helps:
 
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
-| A request with a stale namespace fence. | The fence error that Append returns (`namespace.ErrFenced`), and nothing is appended. | `GET /api/dustpan/v1/namespaces/{namespace}/audit` |
+| A request with a stale namespace fence. | The fence error that Append returns (`namespace.ErrFenced`), and nothing is appended. | `GET /api/audit/entries?organization={namespace}` |
 
 ## What Changes
 
