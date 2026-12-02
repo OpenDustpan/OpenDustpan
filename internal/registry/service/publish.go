@@ -443,10 +443,20 @@ func stagedKeys(id namespace.ID, files []StagedFile) ([]measured, error) {
 // dropped before the next file is read, so the memory holds at most one
 // archive.
 func (s *Service) measureAll(ctx context.Context, view *blob.Scoped, files []measured) error {
+	return s.measureAllWith(ctx, view, files, (*measured).read)
+}
+
+// readFunc reads the bytes of one staged file from r, at most limit bytes, and
+// checks them for the kind of the release.
+type readFunc func(f *measured, r io.Reader, limit int64) error
+
+// measureAllWith does the work of measureAll with the read function of the
+// kind of the release.
+func (s *Service) measureAllWith(ctx context.Context, view *blob.Scoped, files []measured, read readFunc) error {
 	var total int64
 
 	for i := range files {
-		if err := s.measureOne(ctx, view, &files[i]); err != nil {
+		if err := s.measureOne(ctx, view, &files[i], read); err != nil {
 			return err
 		}
 
@@ -478,7 +488,7 @@ func (s *Service) limitOf(role FileRole) int64 {
 
 // measureOne reads one staged file and computes its SHA-256, its MD5 and its
 // size while it streams the bytes, bounded by the limit of its role.
-func (s *Service) measureOne(ctx context.Context, view *blob.Scoped, f *measured) error {
+func (s *Service) measureOne(ctx context.Context, view *blob.Scoped, f *measured, read readFunc) error {
 	r, err := view.Get(ctx, f.key)
 	if errors.Is(err, blob.ErrNotFound) {
 		return fmt.Errorf("%w: %s", ErrNotStaged, f.Name)
@@ -489,7 +499,7 @@ func (s *Service) measureOne(ctx context.Context, view *blob.Scoped, f *measured
 	}
 
 	digest := blob.NewDigestReader(r)
-	readErr := f.read(digest, s.limitOf(f.Role))
+	readErr := read(f, digest, s.limitOf(f.Role))
 	closeErr := r.Close()
 
 	if readErr != nil {
@@ -514,25 +524,13 @@ func (s *Service) measureOne(ctx context.Context, view *blob.Scoped, f *measured
 // registry.ErrInvalid for a manifest file past the limit, and
 // registry.ErrBadArchive for an archive that is not a zip file.
 func (f *measured) read(r io.Reader, limit int64) error {
-	m := newMeasure(r, limit)
-
-	var held bytes.Buffer
-
-	_, err := io.Copy(&held, m)
-	if errors.Is(err, ErrTooLarge) && f.Role == RoleManifest {
-		return fmt.Errorf("%w: the manifest file %s is larger than %d bytes", registry.ErrInvalid, f.Name, limit)
-	}
-
-	if errors.Is(err, ErrTooLarge) {
-		return fmt.Errorf("%w: %s", ErrTooLarge, f.Name)
-	}
-
+	held, m, err := f.readHeld(r, limit)
 	if err != nil {
-		return fmt.Errorf("read the staged file %s: %w", f.Name, err)
+		return err
 	}
 
 	if f.Role != RoleArchive {
-		f.bytes = held.Bytes()
+		f.bytes = held
 		f.sum, f.size = m.sum(), m.n
 
 		return nil
@@ -541,15 +539,42 @@ func (f *measured) read(r io.Reader, limit int64) error {
 	// The content of an archive decides if it is a zip file, not the media
 	// type of the upload. The check runs before the hash is kept, so a body
 	// that is not a zip file reaches no hash check and no signature check.
-	if zipErr := requireZip(f.Name, held.Bytes()); zipErr != nil {
+	if zipErr := requireZip(f.Name, held); zipErr != nil {
 		return zipErr
 	}
 
 	// The unpack error waits for the check of the release, which reports it
 	// after the signature check, as for the other checks of the archive set.
-	f.facts, f.unpackErr = unpackProviderArchive(held.Bytes())
+	f.facts, f.unpackErr = unpackProviderArchive(held)
 	f.sum, f.size = m.sum(), m.n
 	return nil
+}
+
+// readHeld reads the bytes of f from r, at most limit bytes, and hashes them
+// while it reads. It returns the bytes and the measure that hashed them. It
+// returns ErrTooLarge past the limit, and registry.ErrInvalid for a manifest
+// file past the limit.
+func (f *measured) readHeld(r io.Reader, limit int64) ([]byte, *measure, error) {
+	m := newMeasure(r, limit)
+
+	var held bytes.Buffer
+
+	_, err := io.Copy(&held, m)
+	if errors.Is(err, ErrTooLarge) && f.Role == RoleManifest {
+		return nil, nil, fmt.Errorf(
+			"%w: the manifest file %s is larger than %d bytes", registry.ErrInvalid, f.Name, limit,
+		)
+	}
+
+	if errors.Is(err, ErrTooLarge) {
+		return nil, nil, fmt.Errorf("%w: %s", ErrTooLarge, f.Name)
+	}
+
+	if err != nil {
+		return nil, nil, fmt.Errorf("read the staged file %s: %w", f.Name, err)
+	}
+
+	return held.Bytes(), m, nil
 }
 
 // byRole is the measured files of a request, sorted by role. A nil file is a
@@ -602,25 +627,11 @@ func (s *Service) check(
 		return registry.Release{}, fmt.Errorf("%w: the release needs a checksums file and a signature", ErrBadRequest)
 	}
 
-	records, err := s.keys.Keys(ctx, rec.Name)
-	if err != nil {
-		return registry.Release{}, fmt.Errorf("read the trusted keys: %w", err)
-	}
-
-	if len(records) == 0 {
-		return registry.Release{}, ErrNoKeys
-	}
-
-	trusted := make([]registry.TrustedKey, 0, len(records))
-	for _, k := range records {
-		trusted = append(trusted, k.Key)
-	}
-
 	// The signature is checked before the checksums file is parsed, so no parser
 	// reads bytes that nobody signed.
-	fingerprint, err := s.verifier.Verify(ctx, sums.bytes, sig.bytes, trusted)
+	fingerprint, err := s.verifySums(ctx, rec, sums, sig)
 	if err != nil {
-		return registry.Release{}, fmt.Errorf("%w: %s", err, sig.Name)
+		return registry.Release{}, err
 	}
 
 	parsed, err := releasecheck.ParseSums(sums.Name, sums.bytes)
@@ -652,6 +663,34 @@ func (s *Service) check(
 	rel.Files = storedFiles(files)
 
 	return rel, nil
+}
+
+// verifySums checks the signature over the raw bytes of the checksums file
+// against the trusted keys of the namespace, and returns the fingerprint of
+// the key that signed it. It returns ErrNoKeys when the namespace trusts no
+// key, and registry.ErrBadSignature or registry.ErrUntrustedKey when the
+// signature does not pass.
+func (s *Service) verifySums(ctx context.Context, rec namespace.Namespace, sums, sig *measured) (string, error) {
+	records, err := s.keys.Keys(ctx, rec.Name)
+	if err != nil {
+		return "", fmt.Errorf("read the trusted keys: %w", err)
+	}
+
+	if len(records) == 0 {
+		return "", ErrNoKeys
+	}
+
+	trusted := make([]registry.TrustedKey, 0, len(records))
+	for _, k := range records {
+		trusted = append(trusted, k.Key)
+	}
+
+	fingerprint, err := s.verifier.Verify(ctx, sums.bytes, sig.bytes, trusted)
+	if err != nil {
+		return "", fmt.Errorf("%w: %s", err, sig.Name)
+	}
+
+	return fingerprint, nil
 }
 
 // checkManifestSum checks the manifest file against the checksums file and
@@ -847,11 +886,18 @@ func (s *Service) releaseEntry(c *Caller, rel registry.Release) audit.Entry {
 		return e
 	}
 
+	// A provider release keeps the shipped text; only a plugin release uses the
+	// label of its kind.
+	release := "provider/" + rel.Address.Name + "@" + rel.Version
+	if rel.Address.Kind == registry.KindPlugin {
+		release = rel.Address.Label() + "@" + rel.Version
+	}
+
 	e.Changes = []audit.Change{
 		{
 			Key:         "registry.release",
 			Old:         nil,
-			New:         "provider/" + rel.Address.Name + "@" + rel.Version,
+			New:         release,
 			Layer:       "",
 			TakesEffect: "",
 		},

@@ -447,6 +447,7 @@ A request has at most one manifest file. To find the cause, run
 | Archives for one version | 64 |
 | Trusted keys for one namespace | 16 |
 | Validity of a signed file address | 15 minutes |
+| Pulumi plugin downloads at the same time, for the server | 8, set by `--max-plugin-spools` (`DUSTPAN_MAX_PLUGIN_SPOOLS`). A download over the limit gets 503 with `Retry-After` |
 
 ## Known limits of this release
 

@@ -5,6 +5,8 @@ package errcode
 const (
 	// RegistryBadArchive means that the provider archive fails the unpack check.
 	RegistryBadArchive = "registry.bad-archive"
+	// RegistryArchiveCorrupt means that a stored plugin archive fails its checksum.
+	RegistryArchiveCorrupt = "registry.archive-corrupt"
 	// RegistryArchiveSetRefused means that the release check refused the set of archives of the release.
 	RegistryArchiveSetRefused = "registry.archive-set-refused"
 	// RegistryInvalid means that the registry request is not valid.
@@ -27,6 +29,8 @@ const (
 	RegistrySignatureInvalid = "registry.signature-invalid"
 	// RegistrySignatureUntrustedKey means that a key that the namespace does not trust signed the release.
 	RegistrySignatureUntrustedKey = "registry.signature-untrusted-key"
+	// RegistrySpoolsBusy means that all plugin download spools of the server are in use.
+	RegistrySpoolsBusy = "registry.spools-busy"
 	// RegistryTooLarge means that the upload is over the size limit.
 	RegistryTooLarge = "registry.too-large"
 	// RegistryVersionExists means that the version of the release exists.
@@ -37,6 +41,7 @@ const (
 func registrySpecs() []Spec {
 	return []Spec{
 		{Code: RegistryBadArchive, Meaning: "the provider archive fails the unpack check", Args: nil},
+		{Code: RegistryArchiveCorrupt, Meaning: "a stored plugin archive fails its checksum", Args: nil},
 		{
 			Code:    RegistryArchiveSetRefused,
 			Meaning: "the release check refused the set of archives of the release",
@@ -55,6 +60,11 @@ func registrySpecs() []Spec {
 			Code:    RegistrySignatureUntrustedKey,
 			Meaning: "a key that the namespace does not trust signed the release",
 			Args:    nil,
+		},
+		{
+			Code:    RegistrySpoolsBusy,
+			Meaning: "all plugin download spools of the server are in use",
+			Args:    []Arg{{Name: "retryAfterSeconds", Kind: KindQuantity}},
 		},
 		{Code: RegistryTooLarge, Meaning: "the upload is over the size limit", Args: nil},
 		{Code: RegistryVersionExists, Meaning: "the version of the release exists", Args: nil},
