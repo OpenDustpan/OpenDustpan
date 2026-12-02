@@ -235,6 +235,9 @@ type settings struct {
 	softDeleteRetention  time.Duration
 	jobRetention         jobRetention
 	maxBodyBytesInFlight int64
+	// maxPluginSpools bounds the plugin downloads that hold a spool file at
+	// the same time. Zero means the default of the registry service.
+	maxPluginSpools int
 	// checkpointDeltaCutoff is the checkpoint size in bytes from which the
 	// CLI sends delta uploads. Zero hides the delta capability.
 	checkpointDeltaCutoff int
@@ -546,6 +549,13 @@ func WithMaxBodyBytesInFlight(n int64) Option {
 	return func(o *settings) { o.maxBodyBytesInFlight = n }
 }
 
+// WithMaxPluginSpools bounds the plugin downloads that hold a spool file at
+// the same time. Zero means the default of the registry service. A negative
+// value makes NewServer fail.
+func WithMaxPluginSpools(n int) Option {
+	return func(o *settings) { o.maxPluginSpools = n }
+}
+
 // WithDisablePulumiJournaling turns Pulumi journaling off when disabled is
 // true. The server then answers journalVersion 0 at the start of a Pulumi
 // update, so the Pulumi CLI saves checkpoints. Journaling is on by default.
@@ -787,6 +797,7 @@ func defaultSettings() *settings {
 		softDeleteRetention:     0,
 		jobRetention:            defaultJobRetention(),
 		maxBodyBytesInFlight:    0,
+		maxPluginSpools:         0,
 		backup:                  defaultBackupSettings(),
 		beforeServe:             nil,
 		installationKind:        "",

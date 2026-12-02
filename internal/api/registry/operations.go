@@ -65,6 +65,17 @@ var operationLabels = map[string]apidesc.Label{
 	apidesc.Pattern(http.MethodGet, moduleVersionPath): apidesc.Name("getModuleRelease", tagRegistry).
 		On(apidesc.KindNamespace).
 		WithBodies(apidesc.NoBody, moduleReleaseBody),
+	apidesc.Pattern(http.MethodPut, pluginVersionPath): apidesc.Name("publishPluginRelease", tagRegistry).
+		On(apidesc.KindNamespace).
+		WithBodies(apidesc.Typed[publishPluginBody]("PublishPluginReleaseRequest", apidesc.Named[publishFile]("PublishFile")),
+			pluginReleaseBody),
+	// The answer is the raw bytes of the archive, with the media type
+	// application/octet-stream. The description holds JSON bodies only, so it
+	// does not show this body.
+	apidesc.Pattern(http.MethodGet, pluginFilePath): apidesc.Name("downloadPluginArchive", tagRegistry).
+		WithStatus(http.StatusOK).
+		On(apidesc.KindNamespace).
+		WithBodies(apidesc.NoBody, apidesc.NoBody),
 	apidesc.Pattern(http.MethodPost, keysPath): apidesc.Name("addRegistryKey", tagRegistry).
 		WithStatus(http.StatusCreated).
 		On(apidesc.KindNamespace).
@@ -85,6 +96,10 @@ var (
 	releaseNames = []apidesc.Declaration{apidesc.Named[releaseFile]("ProviderReleaseFile")}
 	releaseBody  = apidesc.Typed[releaseDocument]("ProviderRelease", releaseNames...)
 	keyResponse  = apidesc.Typed[keyDocument]("RegistryKey")
+
+	pluginReleaseBody = apidesc.Typed[pluginReleaseDocument](
+		"PluginRelease", apidesc.Named[pluginReleaseFile]("PluginReleaseFile"),
+	)
 
 	moduleReleaseNames = []apidesc.Declaration{apidesc.Named[moduleArchiveDocument]("ModuleReleaseArchive")}
 	moduleReleaseBody  = apidesc.Typed[moduleReleaseDocument]("ModuleRelease", moduleReleaseNames...)

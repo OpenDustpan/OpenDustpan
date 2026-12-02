@@ -61,6 +61,7 @@ type devFlags struct {
 	maxSecretBatch int64
 	maxState       int64
 	maxBodyFlight  int64
+	pluginSpools   int64
 	blobCache      int64
 	demo           bool
 	ephemeral      bool
@@ -85,6 +86,7 @@ func (f *devFlags) register(fs *flag.FlagSet) {
 	cli.DevByFlag("max-secret-batch-bytes").Int64(fs, &f.maxSecretBatch)
 	cli.DevByFlag("max-state-bytes").Int64(fs, &f.maxState)
 	cli.DevByFlag("max-body-bytes-in-flight").Int64(fs, &f.maxBodyFlight)
+	cli.DevByFlag("max-plugin-spools").Int64(fs, &f.pluginSpools)
 	cli.DevByFlag("blob-cache-bytes").Int64(fs, &f.blobCache)
 }
 
@@ -101,6 +103,10 @@ func (f *devFlags) check() error {
 	limits := []int64{f.maxCheckpoint, f.maxSecretBatch, f.maxState, f.maxBodyFlight, f.blobCache}
 	if err := checkSizeFlags(limits); err != nil {
 		return err
+	}
+
+	if f.pluginSpools < 0 {
+		return errPluginSpools
 	}
 
 	if _, _, err := net.SplitHostPort(f.listen); err != nil {
@@ -951,6 +957,7 @@ func (r *devRun) serveFlags(serverURL string, cert devCert, instanceID string) (
 	f.maxStateBytes = r.flags.maxState
 	f.blobCacheBytes = r.flags.blobCache
 	f.maxBodyBytesInFlight = r.flags.maxBodyFlight
+	f.maxPluginSpools = r.flags.pluginSpools
 	f.checkpointDeltaCutoff = cutoff
 	f.disablePulumiJournaling = r.flags.noJournaling
 	f.auditChain = cli.ByFlag("audit-chain").Default
