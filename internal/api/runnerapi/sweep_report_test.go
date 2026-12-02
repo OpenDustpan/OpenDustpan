@@ -215,7 +215,7 @@ func (tc *reportCase) run(t *testing.T, b backend) {
 	entries := log.sweepRefusals()
 
 	if reason, checked := checkRefusalReasons()[tc.name]; checked {
-		requireSessionRefusal(t, s, log, reason)
+		requireSessionRefusal(t, log, reason)
 
 		if len(entries) != 0 {
 			t.Fatalf("sweep refusal entries = %+v, want none: the session check refused the report", entries)
@@ -588,7 +588,7 @@ func refuseReportOfLostClaim(t *testing.T, b backend) {
 		t.Fatalf("report store calls after a lost claim = %d, want 0", calls)
 	}
 
-	requireSessionRefusal(t, s, log, "session-expired")
+	requireSessionRefusal(t, log, "session-expired")
 }
 
 // sweepSessionOf returns the session of the sweep claim of s for a direct

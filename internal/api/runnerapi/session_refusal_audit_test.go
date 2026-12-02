@@ -142,7 +142,7 @@ func openRoute(t *testing.T, b backend, route uploadRoute) (*sessionEnv, *launch
 // check, with the reason. A proof of another key does not verify the subject,
 // so that refusal names no runner and lands in the installation scope, under the
 // unverified subject, as every other refusal before a verified proof.
-func requireSessionRefusal(t *testing.T, s *sessionEnv, log *testAudit, reason string) {
+func requireSessionRefusal(t *testing.T, log *testAudit, reason string) {
 	t.Helper()
 
 	entries := log.entriesOf(sessionRefusedAction)
@@ -192,7 +192,7 @@ func runSessionCheckCase(t *testing.T, b backend, route uploadRoute, tc sessionC
 	c := tc.change(l, l.upload(route.path, []byte(reportLine)))
 	l.expect(t, route.name+" "+tc.name, c, tc.status, tc.code)
 
-	requireSessionRefusal(t, s, log, tc.reason)
+	requireSessionRefusal(t, log, tc.reason)
 
 	if n := len(log.entriesOf(sweepReportAction)) + len(log.entriesOf(logRefusedAction)); n != 0 {
 		t.Fatalf("sweep and log refusal entries = %d, want none for the session check", n)
@@ -260,7 +260,7 @@ func TestUploadNoProofReadsNoBody(t *testing.T) {
 					t.Fatalf("upload with no proof header = %d %s, want 401 bad-proof", rec.Code, rec.Body.Bytes())
 				}
 
-				requireSessionRefusal(t, s, log, "proof-header")
+				requireSessionRefusal(t, log, "proof-header")
 			})
 		}
 	}
@@ -297,14 +297,14 @@ func TestSessionEmptyProofSubjectIsRecorded(t *testing.T) {
 			t.Run(b.name+"/"+route.name, func(t *testing.T) {
 				t.Parallel()
 
-				s, l, log := openRoute(t, b, route)
+				_, l, log := openRoute(t, b, route)
 
 				status, body := l.sendNoSubject(l.upload(route.path, []byte(reportLine)))
 				if status != http.StatusUnauthorized || errorCode(t, body) != protocol.ErrorBadProof {
 					t.Fatalf("upload with an empty proof subject = %d %s, want 401 bad-proof", status, body)
 				}
 
-				requireSessionRefusal(t, s, log, "proof-header")
+				requireSessionRefusal(t, log, "proof-header")
 			})
 		}
 	}
@@ -333,13 +333,13 @@ func TestSessionReleaseRefusalIsRecorded(t *testing.T) {
 				t.Run(b.name+"/"+route.name+"/"+tc.name, func(t *testing.T) {
 					t.Parallel()
 
-					s, l, log := openRoute(t, b, route)
+					_, l, log := openRoute(t, b, route)
 
 					c := l.upload(route.path, []byte(reportLine))
 					c.release = tc.release
 					l.expect(t, route.name+" "+tc.name, c, tc.status, tc.code)
 
-					requireSessionRefusal(t, s, log, "release")
+					requireSessionRefusal(t, log, "release")
 				})
 			}
 		}
@@ -452,7 +452,7 @@ func runStoreRefusalCase(t *testing.T, b backend, route uploadRoute, tc storeRef
 		return
 	}
 
-	requireSessionRefusal(t, s, log, tc.reason)
+	requireSessionRefusal(t, log, tc.reason)
 }
 
 // TestSessionRefusalOnAJobRouteWritesEntry proves that the shared session
@@ -586,7 +586,7 @@ func TestSessionBodyRefusalOnAJobRouteWritesEntry(t *testing.T) {
 				c.body = bytes.Repeat([]byte("a"), protocol.MaxBody+1)
 				l.expect(t, rt.name+" body above the bound", c, http.StatusBadRequest, protocol.ErrorInvalid)
 
-				requireSessionRefusal(t, s, log, "body")
+				requireSessionRefusal(t, log, "body")
 			})
 		}
 	}

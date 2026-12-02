@@ -162,10 +162,14 @@ func hasSweepStores(cfg *settings, svc services) bool {
 	return cfg.scanStore != nil && cfg.blobStore != nil && cfg.durableStore != nil && svc.secrets != nil
 }
 
+// sweepStoreCount is the number of stores that a sweep claimer needs: the scan
+// store, the blob store, the durable store and the secret key store.
+const sweepStoreCount = 4
+
 // logMissingSweepStores logs one startup warning that names each store that a
 // sweep claimer needs but the server did not get.
 func logMissingSweepStores(cfg *settings, svc services) {
-	missing := make([]string, 0, 4)
+	missing := make([]string, 0, sweepStoreCount)
 	if cfg.scanStore == nil {
 		missing = append(missing, "scan")
 	}

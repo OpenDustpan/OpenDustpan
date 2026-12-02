@@ -132,16 +132,16 @@ func (h *Handler) checkSession(r *http.Request, rt Route, c *call) error {
 
 	proof, err := parseProof(r.Header.Get(protocol.HeaderProof))
 	if err != nil {
-		return h.refuseSession(r, nil, sessionRefusedProofHeader, err)
+		return h.refuseSession(r, sessionRefusedProofHeader, err)
 	}
 
 	if proof.Subject == "" || len(proof.Subject) > maxSessionID {
-		return h.refuseSession(r, nil, sessionRefusedProofHeader, errProofRefused)
+		return h.refuseSession(r, sessionRefusedProofHeader, errProofRefused)
 	}
 
 	sess, err := h.handoffs.Session(r.Context(), proof.Subject)
 	if errors.Is(err, runner.ErrNotFound) {
-		return h.refuseSession(r, nil, sessionRefusedUnknown, errProofRefused)
+		return h.refuseSession(r, sessionRefusedUnknown, errProofRefused)
 	}
 
 	if err != nil {
@@ -149,7 +149,7 @@ func (h *Handler) checkSession(r *http.Request, rt Route, c *call) error {
 			h.logCredentialsSessionRefusal(r.Context(), proof.Subject, err)
 		}
 
-		return h.refuseSession(r, nil, sessionStoreReason(err), fmt.Errorf("select job session: %w", err))
+		return h.refuseSession(r, sessionStoreReason(err), fmt.Errorf("select job session: %w", err))
 	}
 
 	signed := runner.Signed{
@@ -158,7 +158,7 @@ func (h *Handler) checkSession(r *http.Request, rt Route, c *call) error {
 	if err = runner.CheckProof(sess.Key, proof, signed, h.now()); err != nil {
 		// The proof did not verify, so the subject is not authenticated. The
 		// entry names no runner and lands in the installation scope.
-		return h.refuseSession(r, nil, sessionRefusedProofKey, errProofRefused)
+		return h.refuseSession(r, sessionRefusedProofKey, errProofRefused)
 	}
 
 	// The proof came first, so a caller without the key learns nothing about
@@ -182,24 +182,24 @@ func (h *Handler) checkSession(r *http.Request, rt Route, c *call) error {
 func (h *Handler) signedHash(r *http.Request, rt Route, c *call) ([]byte, error) {
 	if isUpload(rt.Path) {
 		if err := h.checkRelease(r); err != nil {
-			return nil, h.refuseSession(r, nil, sessionRefusedRelease, err)
+			return nil, h.refuseSession(r, sessionRefusedRelease, err)
 		}
 
 		sum, err := contentHash(r)
 		if err != nil {
-			return nil, h.refuseSession(r, nil, sessionRefusedHashHeader, err)
+			return nil, h.refuseSession(r, sessionRefusedHashHeader, err)
 		}
 
 		return sum, nil
 	}
 
 	if err := h.checkRelease(r); err != nil {
-		return nil, h.refuseSession(r, nil, sessionRefusedRelease, err)
+		return nil, h.refuseSession(r, sessionRefusedRelease, err)
 	}
 
 	body, err := readBody(r, maxProtocolBody)
 	if err != nil {
-		return nil, h.refuseSession(r, nil, sessionRefusedBody, err)
+		return nil, h.refuseSession(r, sessionRefusedBody, err)
 	}
 
 	c.body = body
@@ -262,33 +262,21 @@ func sessionStoreReason(err error) string {
 
 // refuseSession writes the denial entry of a refusal of the shared session check
 // of a session route, and returns err unchanged. A refusal with a server status
-// writes an entry too. A refusal after a proof that the server verified against
-// the session key names the runner and its claim, in the namespace of the runner.
-// Any other refusal, and a refusal before a verified proof, names no runner and
-// lands in the installation scope.
+// writes an entry too. The check names no runner and no claim: the proof is not
+// verified when it refuses, so the entry lands in the installation scope with
+// the unverified subject.
 //
 // Defense in depth: the handler answers the same refusal; this entry stays so
 // that each refusal of the check is audited, whichever layer makes it.
-func (h *Handler) refuseSession(r *http.Request, sess *runner.Session, reason string, err error) error {
+func (h *Handler) refuseSession(r *http.Request, reason string, err error) error {
 	p := identity.Principal{
 		Subject: unverifiedSubject, DisplayName: "", Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
 		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Kind: "", Credential: "", JobID: "",
 	}
-	obj := identity.ServerObject()
-	claim := ""
-
-	if sess != nil {
-		p.Subject = sess.Runner
-		claim = fmt.Sprintf("; claim %s token %d", sess.Operation, sess.Token)
-
-		// A runner that the lookup does not find keeps the installation scope.
-		if rn, rnErr := h.members.Runner(r.Context(), sess.Runner); rnErr == nil {
-			obj = identity.NamespaceObject(rn.Namespace)
-		}
-	}
 
 	h.refusals.Record(r.Context(), r, p, refusal.Denial{
-		Action: actionSessionRefused, Object: obj, Reason: "session check refused: reason " + reason + claim,
+		Action: actionSessionRefused, Object: identity.ServerObject(),
+		Reason:       "session check refused: reason " + reason,
 		ReasonWithin: nil, Window: 0,
 	})
 

@@ -255,23 +255,6 @@ func (d *sweepDenials) entry(
 	return e
 }
 
-// recordStale writes the denial entry of a refusal to the installation scope,
-// for a fence that the namespace refused as stale. The entry names the
-// namespace, the stale version and the refusal.
-func (d *sweepDenials) recordStale(
-	ctx context.Context, fence namespace.Fence, sweep string, c durable.Claim, reason string,
-) {
-	ctx = context.WithoutCancel(ctx)
-
-	why := fmt.Sprintf("the fence of namespace %s is stale at version %d; the namespace refused: %s",
-		fence.Namespace, fence.FailoverVersion, namespace.ErrFenced)
-
-	if err := d.serverAppend(ctx, d.entry(fence, sweep, c, reason), why); err != nil {
-		d.log.WarnContext(ctx, "denial entry of a sweep refusal",
-			slog.String("reason", reason), slog.Any("error", err))
-	}
-}
-
 // entriesAppend appends e under fence. A stale fence (namespace.ErrFenced)
 // cannot take the entry, so it goes to the installation scope with the
 // namespace, the stale version and the refusal. It returns the error of the
