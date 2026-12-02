@@ -23,7 +23,7 @@ type devDecision struct {
 // ID, by subject or as text. The coverage test fails for a column that
 // matches and has no decision, so a new column forces its author to decide.
 var principalColumn = regexp.MustCompile(
-	`(?i)(principal|subject|owner|author|actor|user|holder|approver|_by$|^by_|granted|requested|member|identity|email|display_name)`,
+	`(?i)(principal|subject|owner|author|actor|user|holder|approver|_by$|^by_|granted|requested|member|identity|email|display_name|creator|sponsor)`,
 )
 
 // devColumnDecisions lists every column that names a principal, with the
@@ -51,6 +51,11 @@ var devColumnDecisions = map[string]devDecision{
 	"forge_account_links.principal_id": {strip: true, reason: "Git host account link of a removed principal"},
 	"forge_link_requests.principal_id": {strip: true, reason: "link request of a removed principal"},
 	"trust_rules.principal_id":         {strip: true, reason: "trust rule that acts as a removed principal"},
+	"agent_record.principal_id":        {strip: true, reason: "agent record of a removed agent"},
+	"agent_sponsor.principal_id":       {strip: true, reason: "sponsor row of a removed agent"},
+	"agent_record.creator_id":          {strip: true, reason: "agent record that a removed person made"},
+	"agent_sponsor.sponsor_id":         {strip: true, reason: "sponsor row of a removed person"},
+	"agent_sponsor.added_by":           {strip: true, reason: "agent sponsor row that a removed person added"},
 	"first_administrator.principal_id": {
 		strip: false,
 		reason: "ID of a person that was never a dev person: the redeem refuses a dev: subject; the marker is " +

@@ -102,6 +102,16 @@ const (
 	// TableTrustBundleVersions holds the stored versions of each trust
 	// bundle, with the PEM text. It moves with TableTrustBundles.
 	TableTrustBundleVersions = "trust_bundle_versions"
+	// TableAgentRecord holds the record of each principal of the kind agent:
+	// its fallback group, its creator and its time. A row names a principal
+	// by a foreign key and says who answers for the agent, so the table moves
+	// with the principals table: a restore without server:restore-access
+	// never brings in a record that another person sponsors.
+	TableAgentRecord = "agent_record"
+	// TableAgentSponsor holds the sponsors of each agent record. A row names
+	// the record and the person that answers for the agent by foreign keys,
+	// so the table moves with TableAgentRecord.
+	TableAgentSponsor = "agent_sponsor"
 )
 
 // AccessTables lists the tables that a restore replaces only when the
@@ -135,6 +145,8 @@ var AccessTables = []string{ //nolint:gochecknoglobals // Shared frozen list, li
 	TableTrustRules,
 	TableTrustBundles,
 	TableTrustBundleVersions,
+	TableAgentRecord,
+	TableAgentSponsor,
 }
 
 // ErrRestoreAccessMismatch reports that the backup names access data that

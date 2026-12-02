@@ -656,8 +656,11 @@ type Units interface {
 	UnitObjects(ctx context.Context, ids []string) (map[string]identity.Object, error)
 }
 
-// Store is the persistence port of roles and grants.
+// Store is the persistence port of roles and grants. It embeds
+// audit.ServerStore so that the service writes the denied entry of a refusal
+// that changes no record.
 type Store interface {
+	audit.ServerStore
 	GrantStore
 	GrantLookups
 	RoleStore

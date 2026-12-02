@@ -149,6 +149,7 @@ func pgCopyTables() []pgCopyTable {
 	tables = append(tables, pgCopySelfServiceTables()...)
 	tables = append(tables, pgCopyQuotaTables()...)
 	tables = append(tables, pgCopyTrustRuleTables()...)
+	tables = append(tables, pgCopyAgentRecordTables()...)
 	tables = append(tables, pgCopyBreakGlassReviewTables()...)
 	tables = append(tables, pgCopyUnmanagedTables()...)
 	tables = append(tables, pgCopyProxyRuleTables()...)
@@ -2421,7 +2422,7 @@ func checkStagedFeatureRows(ctx context.Context, pool db.DBTX, staging string, r
 		return err
 	}
 
-	if err := checkStagedTrustRules(ctx, pool, staging, restoreAt); err != nil {
+	if err := checkStagedTrustAndAgentRecords(ctx, pool, staging, restoreAt); err != nil {
 		return err
 	}
 
@@ -2430,6 +2431,18 @@ func checkStagedFeatureRows(ctx context.Context, pool db.DBTX, staging string, r
 	}
 
 	return checkStagedForgeLinks(ctx, pool, staging)
+}
+
+// checkStagedTrustAndAgentRecords checks the rows of the staged trust rules
+// and of the agent records and their sponsors.
+func checkStagedTrustAndAgentRecords(
+	ctx context.Context, pool pgQuerier, staging string, restoreAt time.Time,
+) error {
+	if err := checkStagedTrustRules(ctx, pool, staging, restoreAt); err != nil {
+		return err
+	}
+
+	return checkStagedAgentRecords(ctx, pool, staging)
 }
 
 // checkStagedBreakGlassAndUnmanaged checks the rows of the staged break-glass

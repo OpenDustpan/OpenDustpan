@@ -17,6 +17,7 @@ docs/guides/decision-records.md
 docs/guides/deleted-units.md
 docs/guides/dev-server.md
 docs/guides/doctor.md
+docs/guides/dusty-principal.md
 docs/guides/faults.md
 docs/guides/first-administrator.md
 docs/guides/host-recovery.md

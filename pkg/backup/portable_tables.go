@@ -846,6 +846,7 @@ func portableSpec() []PortableTable {
 		portableSelfServiceTables(),
 		portableQuotaTables(),
 		portableTrustRuleTables(),
+		portableAgentRecordTables(),
 		portableUnmanagedTables(),
 		portableBreakGlassReviewTables(),
 		portableProxyRuleTables(),

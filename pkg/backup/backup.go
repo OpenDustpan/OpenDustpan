@@ -260,6 +260,8 @@ var Tables = []string{
 	TableTrustRules,
 	TableTrustBundles,
 	TableTrustBundleVersions,
+	TableAgentRecord,
+	TableAgentSponsor,
 	"unmanaged_targets",
 	"unmanaged_scans",
 	"break_glass_reviews",

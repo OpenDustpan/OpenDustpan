@@ -24,8 +24,15 @@ import (
 // forgeStripClassTrips more. Each attempt takes the advisory lock of the
 // server audit scope first, so it adds serverAuditLockTrips more. The check of
 // the working break-glass accounts reads the clock and counts the live data
-// before the swap fails, which adds breakGlassFloorRetryTrips.
-const swapRetryTrips = 47 + forgeStripClassTrips + serverAuditLockTrips + breakGlassFloorRetryTrips
+// before the swap fails, which adds breakGlassFloorRetryTrips. The dev strip
+// counts the rows of the two tables of the agent records, one statement for
+// each, which adds agentStripClassTrips.
+const swapRetryTrips = 47 + forgeStripClassTrips + serverAuditLockTrips + breakGlassFloorRetryTrips + agentStripClassTrips
+
+// agentStripClassTrips is the number of dev strip classes of the agent records
+// (agent_record and agent_sponsor). The attempt of the swap counts the rows of
+// each class once.
+const agentStripClassTrips = 2
 
 // breakGlassFloorRetryTrips is the number of round trips of the check of the
 // working break-glass accounts in a failed attempt of the swap step: the read

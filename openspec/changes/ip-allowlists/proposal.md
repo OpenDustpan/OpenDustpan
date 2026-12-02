@@ -1,57 +1,53 @@
 ---
-version: 9
+version: 10
 ---
 
 Issue: #3373.
 
 Roadmap: `docs/roadmap.md:183` (IP allowlists).
 
+This change is one part of the split of the first version of `ip-allowlists` (a task list that was too large for one run). The parts, in dependency order: `ip-allowlists` (switch and tests of main), `ip-allowlists-list-limit`, `ip-allowlists-audit-append`, `ip-allowlists-lock-record`, `ip-allowlists-namespace-key`, `ip-allowlists-namespace-view`, `ip-allowlists-docs-e2e`. Each part lists its own tasks and its own requirements. The sibling change `ip-allowlists-token-lists` depends on the last part.
+
 ## Why
 
-**Persona: site administrator.** A site administrator shares one installation between people and CI pipelines. The administrator needs to limit console sign-in and CLI access by network address. The installation and each namespace opt in on their own. The own list of an access token is the change `ip-allowlists-token-lists`.
+**Persona: site administrator.** A site administrator shares one installation between people and CI pipelines and limits console sign-in and CLI access by network address. This part of the change gives the administrator one switch for the lists, and it adds the tests that show the deny rules of main.
 
-The user path this change must make work:
+The user path this part must make work:
 
-1. **API.** Turn the feature on and set the installation list with `PATCH /api/dustpan/v1/settings`.
-2. **API.** Opt in a namespace with `PATCH /api/dustpan/v1/namespaces/{namespace}/settings` (view: `GET`, `PATCH` on `/api/dustpan/v1/namespaces/{namespace}/settings/ip-allowlist`).
-3. **Console.** Sign in from an allowed address and from a denied address. Read the 403 reason.
-4. **CLI.** Run the Pulumi CLI and OpenTofu with an access token from an allowed address and from a denied address.
-5. **Docs page.** Follow docs/guides/ip-allowlists.md to enable, opt in, deny and allow.
-6. **E2e.** Run the allowlist e2e suite over TLS against the real binary.
+1. **API.** Turn the feature on with `PATCH /api/dustpan/v1/settings` (the setting `ipAllowlist.enabled`). The setting alone turns the lists on.
+2. **CLI.** Start the server with `--ip-allowlists=false` to lock the switch off, or `--ip-allowlists=true` to lock it on. Read the lock from `GET /api/dustpan/v1/settings`.
+3. **Console.** Sign in from a denied address and read the 403 reason.
 
 Errors the person may hit, and the one command that helps:
 
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
 | Console sign-in or token request from an address outside an opted-in list. | 403 with error code access.ip-not-allowed that names the scope that refused. | `GET /api/dustpan/v1/settings` |
-| Save of a list with an entry that is not a valid CIDR or address. | 400 with the NEW error code ip-allowlist.invalid-cidr that names the bad entry. | `GET /api/dustpan/v1/settings` |
-| Save of a list that is longer than the stored value can hold. | 400 that names the limit that failed: 64 entries or 4096 bytes. | `GET /api/dustpan/v1/settings` |
+| Change of the switch while the option locks it. | 409 that names the key and says the key is locked. | `GET /api/dustpan/v1/settings` |
 | Refresh of a console session from an address outside an opted-in list. | 403 with error code access.ip-not-allowed. The refresh cookie does not renew the session. | `GET /api/dustpan/v1/settings` |
 
 Evidence for the claims above:
 
 - An e2e file for IP allowlists exists. Proof: e2e/ipallow_test.go
-- An e2e file for principals names IP allowlists. Proof: e2e/principals_test.go
 - A guide for IP allowlists exists. Proof: docs/guides/ip-allowlists.md
 
 ## What Changes
 
-- Done on main (see "Done on main"): the installation flag and list keys in the generic settings API with CIDR checks, the error code, the installation check before the credential, the denial audit entry, the docs page and the e2e step.
-- Open in this change: the namespace list as a key of the namespace settings resource, with its NEW view `/api/dustpan/v1/namespaces/{namespace}/settings/ip-allowlist` (a new route). ADR 55 decision 8 says each namespace opts in on its own, and main has no such key (see "What main lacks").
-- Open in this change: one switch. The setting `ipAllowlist.enabled` alone turns the namespace and token lists on. The option `--ip-allowlists` stays as a static lock (owner decision 9).
-- Open in this change: the actions of the namespace list. The settings actions plus `namespace:manage-ip-allowlist` govern it (owner decision 10).
-- Open in this change: a byte limit of 4096 for the list keys (owner decision 11).
-- Open in this change: a scenario and a test that a refresh of a console session passes the list check.
-- Enforcement on console sign-in and on requests with an access token gives 403 and an audit entry. A denial names the scope (installation or namespace) and never the name of a namespace.
-- The health probe paths `/health/live`, `/health/ready` and `/health/ready/<component>` stay outside the installation list and do not authenticate a credential.
-- The docs page covers enable, opt in, deny and allow.
+- Open in this part: one switch. The setting `ipAllowlist.enabled` alone turns the namespace and token lists on. The option `--ip-allowlists` stays as a static lock (owner decision 9, ADR 219 decisions 1 and 3). The gate is always built and reads one function. A lock to off writes a WARN log line and an audit entry in the `@server` scope at each start (ADR 219 decision 4). The admin access report lists the lock when the change that builds the report lands (see the ADR check).
+- Open in this part: a test that a refresh of a console session passes the list check, and a table through the HTTP handler for "deny when any list denies".
+- Done on main: the installation flag and list keys, the CIDR checks, the error code, the installation check before the credential, the denial audit entry, the docs page and the e2e step.
 
-Out of scope:
+Out of scope (own changes, in dependency order):
 
-- New sign-in methods
-- The own list of an access token: who sets it, its route, its store and its enforcement. The change `ip-allowlists-token-lists` holds them. It depends on this change.
-- Token lifetime and expiry email
-- mTLS client certificate handling
+- `ip-allowlists-list-limit`: the byte limit of 4096.
+- `ip-allowlists-audit-append`: the audit port that writes an entry only when the newest entry differs.
+- `ip-allowlists-lock-record`: the lock entry of each namespace.
+- `ip-allowlists-namespace-key`: the namespace list as a key of the settings resource.
+- `ip-allowlists-namespace-view`: the view of the namespace list.
+- `ip-allowlists-docs-e2e`: the docs page and the e2e step for the whole feature.
+- The own list of an access token: `ip-allowlists-token-lists`.
+- The admin access report (ADR 70 decision 29): a separate change, issue #4571 "Build the admin access report (ADR 70 decision 29)".
+- New sign-in methods, token lifetime and expiry email, mTLS client certificate handling.
 
 Depends on:
 
@@ -59,11 +55,8 @@ Depends on:
 
 ## Usability
 
-Where the path still costs the person time or surprises them:
-
 - An administrator finds the refusing scope from the 403 body without reading logs.
-- The docs page tells an administrator to set a namespace list in the console, and says that a token never gives a fresh sign-in. The page says that the setting alone turns the lists on.
-
+- An administrator sees `locked: true` and `source: static` on the switch and does not need the server command line to learn why the setting does not change.
 
 ## Done on main
 
@@ -100,19 +93,14 @@ Each fact names its file, line and function on main. The change specifies only t
 
 ## What main lacks
 
-Each claim has its proof.
-
-- No setting key for a namespace list. Proof: `rg -n 'ipAllowlist\.' pkg internal --glob '*.go' --glob '!*_test.go'` prints only `pkg/ipallow/settings.go:13` and `pkg/ipallow/settings.go:16`.
-- The namespace list lives in the column `namespaces.ip_allowlist` (`internal/store/sqlite/migrations/0168_baseline.sql:23`, `internal/store/postgres/migrations/0168_baseline.sql:900`), not in the settings table (`internal/store/sqlite/migrations/0168_baseline.sql:1565`).
-- No view of the settings resource. Proof: `rg -n 'settings/(session-policy|token-policy|ip-allowlist)' pkg internal --glob '*.go' --glob '!*_test.go'` prints nothing (exit 1). Only a test table names the planned paths of the other two policies (`pkg/dustpan/apidesc_test.go:605`).
 - The checker holds a namespace slot, but no production call fills it. Proof: the four calls of `newAllowChecker` outside tests pass `nil` for the namespace list (`pkg/dustpan/ipallow.go:178,200,221,224`). So "deny when any list denies" holds today across the checker (installation) and the authorizer decorator (namespace), not inside one checker.
 - Two switches. The installation list follows the setting `ipAllowlist.enabled` (`pkg/dustpan/ipallow.go:169`). The namespace list follows the option `--ip-allowlists` (`pkg/dustpan/area_ipallow.go:31`). ADR 55 decision 8 names one feature switch. Owner decision 9 makes the setting that switch (task 2.1).
 - No test sends a request with the refresh cookie only. Proof: `rg -n 'RefreshCookie' pkg/dustpan --glob '*_test.go'` prints nothing.
-- The settings value limit is below the list limit. A string value holds at most 1024 bytes (`pkg/setting/setting.go:85`, `internal/store/sqlite/migrations/0168_baseline.sql:1565`). A list of 64 IPv6 entries in the longest form is 64 x 43 bytes plus 63 commas, about 2800 bytes. Computed, not run. Owner decision 11 sets 4096 bytes (task 2.3).
+- No code writes the admin access report. Proof: `rg -n 'access report|AccessReport' pkg internal --glob '*.go'` prints nothing; `GLOSSARY.md:735` and ADR 70 decision 29 define the report and nothing implements it.
 
 ## ADR check
 
-Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the "Changed by" chain and the "Current rule" from `docs/adr/INDEX.md`. A decision is owner-tagged when its text carries "(owner)" or "(owner, ADR N)", or when the ADR records decisions of the project owner.
+Each quote is copied from the file in `docs/adr/`. The "Changed by" chains and the "Current rule" are from `docs/adr/INDEX.md`.
 
 **ADR 55: Sign-in and provisioning methods in milestone 4** (not owner-tagged).
 
@@ -128,50 +116,11 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Effect: The change follows decision 8 for off-by-default opt-in lists and decision 11 for an audit entry on each change. Decision 8 puts a list on each namespace and each token. Main has the namespace list on a legacy route. The new tasks of this change move it into the settings resource. The token list is in `ip-allowlists-token-lists`. Together the two changes do not narrow the spec.
 - Conflict: none.
 
-**ADR 212: The planner role, SMTP settings, fresh MFA for weaker settings and approvals, trusted proxies, restore audit entries, the branding preset and one settings API** (not owner-tagged as a whole). Decision 7 carries "(owner decision 2026-10-18)".
-
-- Decisions that apply: 3 (changed), 7 (current, owner), 8 (current).
-- Changed by: ADR 227 changes decision 3; ADR 232 changes decision 6; ADR 235 changes decision 6; ADR 301 extends decision 2; ADR 365 changes decision 5; ADR 373 extends decision 1; ADR 385 changes decision 3. Chain to the end: ADR 227, ADR 232, ADR 235, ADR 301, ADR 365, ADR 373, ADR 385. ADR 385 is owner-tagged (owner, 2026-11-15).
-- Current rule: this ADR, with ADR 227, 232, 235, 301, 365, 373, 385.
-- Quote (decision 7, `docs/adr/0212-planner-role-smtp-settings-fresh-mfa-proxies-restore-audit-and-branding.md:256`): "`/api/dustpan/v1/namespaces/{namespace}/settings/ip-allowlist`. A view answers the keys of its group, with the same revision, `ETag`, `PATCH` and lock rules. A view adds no setting and no rule of its own. A change through a view is a change of the resource."
-- Quote (decision 7): "The actions are `installation:read-settings` and `installation:manage-settings` on `@server`, and `namespace:read-settings` and `namespace:manage-settings` on the namespace." Main names the installation actions `server:read-settings` and `server:manage-settings` (`pkg/identity/identity.go:257,271`).
-- Quote (decision 3): "A change of an installation setting or of a namespace setting through the API needs a fresh MFA step when it makes the installation or the namespace less secure. When one key of a `PATCH` reduces security, the whole `PATCH` needs the step."
-- Quote (decision 3 list): "IP allowlists from on to off,".
-- Quote (ADR 385 decision 3): "An access token never gives one. The refusal is `403` with `mfa.fresh-step-required`." Quote (ADR 385 decision 2): "When the setting is off, the server asks a person for no fresh authentication." Main has the setting `freshAuthEnabled` (`pkg/setting/setting.go:371`, default off, read at `internal/api/server/settings.go:570`), so the fresh step on main is on only when an administrator sets the setting to on.
-- Effect: The namespace list becomes a key of the namespace settings resource, and the view only groups it. The key declares `ReducesSecurity` (like `pkg/ipallow/settings.go:47 (listReducesSecurity)`), so only a change that widens or clears the list needs a fresh step. Main today needs a step for every `PUT` and `DELETE` only while `freshAuthEnabled` is on. The ADR settles this for settings, so it is not an open question.
-- Conflict: none. Owner-tagged decision 7 is followed by its words.
-
-**ADR 210: The tool-neutral API: one prefix, resource paths, action names, versions and a style guide** (not owner-tagged).
-
-- Decisions that apply: the path table at `docs/adr/0210-the-tool-neutral-api-prefix-paths-actions-versions-and-style.md:292`.
-- Changed by and current rule: the row of ADR 210 in `docs/adr/INDEX.md`.
-- Quote: "`/api/server/session-policy`, `/api/server/token-policy`, `/api/server/namespaces/{namespace}/ip-allowlist` | views of the settings resource (ADR 212 decision 7)".
-- Effect: The legacy route `/api/server/namespaces/{namespace}/ip-allowlist` is replaced by the view. Task 4.3 removes it and names the console follow-up.
-- Conflict: none.
-
-**ADR 216: Namespace administration and operator scope: where each installation action goes (owner)** (owner-tagged (all decisions)).
-
-- Decisions that apply: 3 (current).
-- Changed by: ADR 273 changes decision 8. Chain to the end: ADR 273, ADR 286.
-- Current rule: this ADR, with ADR 273.
-- Quote: "Operator actions keep the area `installation:`."
-- Effect: The action names follow the map of decision 3. Main names the operator settings actions with the area `server:` (`pkg/identity/identity.go:257,271`). This change adds no operator action name.
-- Conflict: none.
-
 **ADR 297: Console sessions are sealed cookies, not stored sessions** (the owner set the direction on 31 October 2026).
 
 - Changed by: ADR 301 extends decision 1; ADR 333 extends decision 4. Current rule: this ADR, with ADR 301, 333.
 - Quote (`docs/adr/0297*.md:13`): "The server checks them from sealed cookies at each request and at each refresh, not from a stored session."
 - Effect: The list check runs on each request to the refresh path before the router (`pkg/dustpan/ipallow.go:249`), so it also covers the handler when it is added.
-- Conflict: none.
-
-**ADR 320: One sign-in path for every sign-in method** (not owner-tagged).
-
-- Decisions that apply: 11 (current).
-- Changed by: ADR 332 changes decision 12. Chain to the end: ADR 332.
-- Current rule: this ADR, with ADR 332.
-- Quote: "One answer, and the reason in the audit log (PM)."
-- Effect: An allowlist denial is a network check, not a refused sign-in of a method. It has its own 403.
 - Conflict: none.
 
 **ADR 219: A lock in the static layer can turn a feature off** (owner-tagged).
@@ -182,32 +131,22 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Effect: The IP allowlist feature is one switch. Owner decision 9: the setting `ipAllowlist.enabled` alone turns the namespace and token lists on, and the option `--ip-allowlists` stays as a static lock.
 - Conflict: none.
 
+**ADR 70 decision 29 and GLOSSARY.md "admin access report"** (ADR 219 decision 4 names the report).
+
+- Quote (ADR 219 decision 4): "the admin access report (ADR 70 decision 29) lists it."
+- Effect: The admin access report does not exist on main. Proof: `rg -n 'access report|AccessReport' pkg internal --glob '*.go'` finds no handler, route, port or type; only `GLOSSARY.md:735` and ADR 70 decision 29 define it. This change builds no report. The issue #4571 "Build the admin access report (ADR 70 decision 29)" holds it. That change must list the IP allowlist lock (ADR 219 decision 4), and `ip-allowlists` is the first entry it must list. ADR 219 decision 4 does not change.
+- Conflict: none. The task text of this change drops the clause "the admin access report lists it" and says when the report lists the lock.
+
 ## Owner decisions that apply
 
-- **Decision 9 (owner)**: "The setting alone turns the namespace and token lists on; the static option stays as a lock." This answers the question about the switch. Task 2.1.
-- **Decision 10 (owner)**: "The settings actions plus namespace:manage-ip-allowlist govern the namespace list." This answers the question about the actions. Task 3.2.
-- **Decision 11 (owner)**: "These keys have a 4096-byte limit." This answers the question about the stored value. Task 2.3.
+- **Decision 9 (owner)**: "The setting alone turns the namespace and token lists on; the static option stays as a lock." Task 2.1.
 
 ## Open questions
 
-Open questions: none. The four questions of version 8 are answered or moved:
+Open questions: none. The questions that this part considered:
 
-- Which switch turns the namespace and token lists on? Answered by owner decision 9.
-- Which action reads and changes the namespace list through the view? Answered by owner decision 10.
-- How does the list fit the stored value? Answered by owner decision 11.
-- Who sets the list of an access token, and does a change need a fresh step? Moved with the whole token list to the change `ip-allowlists-token-lists`, which answers it with owner decision 8 (20 Nov 2026) and says "Open questions: none". Nothing in this change sets, stores or reads the own list of an access token.
+- Which switch turns the lists on? Answered by owner decision 9.
+- Does the admin access report list the lock now? The report does not exist (see "What main lacks"). The report lists the lock when the change that builds the report lands. The issue for that change names `ip-allowlists` as the first entry it must list. Ruling of the lead of the swarm, option A, 2026-12-01. ADR 219 decision 4 stays as it is.
+- Does the server re-check an existing sealed-cookie console session on each request and on refresh? Main does (`pkg/dustpan/ipallow.go:247-253`). Task 1.1 tests it. Provisional (PM record under rule 88, not an owner decision): reason Google Cloud evaluates access levels on every request; escape hatch: turn the feature off in settings.
 
-Provisional, kept from version 7. It now describes main. It is a PM record under rule 88, not an owner decision:
-
-- Does the server re-check an existing sealed-cookie console session on each request and on refresh? Main does (`pkg/dustpan/ipallow.go:247-253`). The spec locks it with a scenario, and task 1.3 tests it. Reason: Google Cloud evaluates access levels on every request. Persona impact: an allowed person sees no change. Escape hatch: turn the feature off in settings. The owner may reverse it.
-
-Questions considered and answered:
-
-- Which scopes hold a list? ADR 55 decision 8: the installation, each namespace and each access token. This change covers the installation and the namespace.
-- What audit entries are written? ADR 55 decision 11: each change writes an entry. A denial also writes one.
-- Which actions guard the installation flag and list? ADR 212 decision 7 (owner): the installation settings actions (`server:read-settings` and `server:manage-settings` in code). Version 7 named `installation:manage-sign-in`. That is not a settings action, so it is removed.
-- Does the namespace list move to the settings resource? ADR 212 decision 7 and the path table of ADR 210: yes, as a view. The legacy route goes.
-- Does narrowing a namespace list need a fresh step? No. ADR 212 decision 3 asks for a step only when a change reduces security.
-- May the namespace scope hold an empty list? No, on main. `PUT` with an empty list gives 400 (`internal/api/server/ip_allowlist.go:179`, `pkg/ipallow/ipallow.go:188`). An empty value of a key means "no list". Only the installation scope can deny every address with an empty list.
-
-Drafted by the spec factory of the spec compiler from the roadmap, the issues and the ADRs. Revised against main by the PM. Each file and line was read on main at the head of the branch `pm/ip-allowlists-revision`.
+Drafted by the spec factory of the spec compiler, revised against main by the PM, and split by the PM on 2026-12-01.
