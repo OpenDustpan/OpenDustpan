@@ -22,7 +22,7 @@ When the client address sits outside any opted-in installation or namespace list
 
 ### Requirement: Invalid entry
 
-When a write of a list holds an invalid CIDR or address, more than 64 entries, or an empty list for a namespace, the server SHALL answer 400 with error code ip-allowlist.invalid-cidr and store no change. A write that is longer than 4096 bytes SHALL answer 400 and name the limit.
+When a write of a list holds an invalid CIDR or address, more than 64 entries, or an empty list for a namespace, the server SHALL answer 400 with error code ip-allowlist.invalid-cidr and store no change.
 
 #### Scenario: Bad CIDR
 - **WHEN** a write holds 999.999.0.0/16
@@ -102,18 +102,6 @@ The setting `ipAllowlist.enabled` alone SHALL turn the namespace lists on. The s
 - **WHEN** the server starts with the switch locked off
 - **THEN** the server writes a WARN log line that names the switch and an audit entry in the `@server` scope
 
-#### Scenario: Lock off, namespace entry
-- **WHEN** the server starts with the switch locked off and a namespace has no earlier lock entry
-- **THEN** the audit scope of the namespace gets one entry `ip-allowlist.lock-applied` with the state `off`, and the settings of the namespace show the switch as locked
-
-#### Scenario: Lock off, second start
-- **WHEN** the server starts again with the same lock
-- **THEN** the audit scope of each namespace gets no second entry
-
-#### Scenario: Namespace made under the lock
-- **WHEN** a person makes a namespace while the switch is locked off
-- **THEN** the audit scope of the namespace gets the entry in the same transaction as the creation
-
 #### Scenario: Lock on
 - **WHEN** the option `--ip-allowlists=true` locks the switch on
 - **THEN** the lists apply, a change of the setting does not turn them off, and the settings resource answers the switch with `locked: true` and `source: static`
@@ -121,27 +109,3 @@ The setting `ipAllowlist.enabled` alone SHALL turn the namespace lists on. The s
 #### Scenario: Switch unreadable
 - **WHEN** the gate cannot read the switch
 - **THEN** the gate denies the request and writes the denial to the audit log
-
-### Requirement: List of a namespace
-
-The server SHALL hold the list of a namespace as the setting `ipAllowlist.namespace` of the namespace settings resource, and SHALL show it with the view `/api/dustpan/v1/namespaces/{namespace}/settings/ip-allowlist`. The view SHALL add no rule. A change that widens or clears the list SHALL need a fresh step when the installation requires it. A change that narrows the list SHALL need none.
-
-#### Scenario: Same change, two paths
-- **WHEN** a person sets the key through the view and another person sets it through the namespace settings
-- **THEN** both changes give the same revision, `ETag` and audit entry
-
-#### Scenario: Widen
-- **WHEN** a session without a fresh step widens the list
-- **THEN** the server answers 403 with error code mfa.fresh-step-required and stores no change
-
-### Requirement: Actions and limit of the namespace list
-
-The settings actions and the action `namespace:manage-ip-allowlist` SHALL govern a read and a change of the namespace list. The list SHALL hold at most 4096 bytes.
-
-#### Scenario: Action of the list
-- **WHEN** a caller has `namespace:read-settings` but not `namespace:manage-ip-allowlist`
-- **THEN** the server answers 403 for the read of the list
-
-#### Scenario: List over the limit
-- **WHEN** a write holds a list of more than 4096 bytes
-- **THEN** the server answers 400, names the limit and stores no change
