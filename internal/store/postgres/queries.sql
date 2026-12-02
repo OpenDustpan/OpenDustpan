@@ -1720,6 +1720,29 @@ WHERE stack_id = $1 AND id = $2;
 UPDATE updates SET journal_closed = TRUE
 WHERE stack_id = $1 AND id = $2;
 
+-- name: CreateAgentRecord :execrows
+INSERT INTO agent_record (principal_id, fallback_group_id, creator_id, created_at_ms)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT DO NOTHING;
+
+-- name: CreateAgentSponsor :execrows
+INSERT INTO agent_sponsor (principal_id, sponsor_id, added_by, added_at_ms)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT DO NOTHING;
+
+-- name: GetAgentRecord :one
+SELECT principal_id, fallback_group_id, creator_id, created_at_ms FROM agent_record
+WHERE principal_id = $1;
+
+-- name: GetAgentSponsorCheck :one
+SELECT id, kind, disabled_at_ms FROM principals
+WHERE id = $1 AND deleted_at_ms IS NULL;
+
+-- name: ListAgentSponsors :many
+SELECT principal_id, sponsor_id, added_by, added_at_ms FROM agent_sponsor
+WHERE principal_id = $1
+ORDER BY sponsor_id;
+
 -- name: CreatePrincipal :execrows
 INSERT INTO principals (id, subject, display_name, kind, source, created_at_ms, updated_at_ms, namespace, break_glass)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)

@@ -39,6 +39,7 @@ type Store interface {
 	NamespaceRecordStore
 	GroupStore
 	MemberStore
+	AgentStore
 }
 
 // RecordStore keeps the records of the principals.
