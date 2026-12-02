@@ -40,9 +40,12 @@ type mem struct {
 	scans      map[namespace.Name][]*unmanaged.Scan
 	reportKeys map[string]string
 	scanClaims map[string]durable.Claim
-	audited    []audit.Entry
-	next       int
-	mu         sync.Mutex
+	// opStates is the state of the durable operation of each claimed sweep:
+	// running after the claim, succeeded after an upload, failed after a fail.
+	opStates map[durable.ID]durable.State
+	audited  []audit.Entry
+	next     int
+	mu       sync.Mutex
 	// clock gives the time of a claim check. The suite sets the expiry of a
 	// claim against the clock of the process, so the reference adapter reads
 	// the same clock through this field.
@@ -64,6 +67,7 @@ func newMem() *mem {
 		scans:      map[namespace.Name][]*unmanaged.Scan{},
 		reportKeys: map[string]string{},
 		scanClaims: map[string]durable.Claim{},
+		opStates:   map[durable.ID]durable.State{},
 		audited:    nil,
 		next:       0,
 		mu:         sync.Mutex{},
@@ -1025,6 +1029,12 @@ func (m *mem) CompleteScan(
 
 	m.audited = append(m.audited, e)
 	delete(m.scanClaims, ck)
+
+	m.opStates[c.Claim.Operation] = durable.StateSucceeded
+	if c.Event == unmanaged.ScanEventFail {
+		m.opStates[c.Claim.Operation] = durable.StateFailed
+	}
+
 	return *s, nil
 }
 
@@ -1280,6 +1290,30 @@ func countKind(counts *unmanaged.ScanCounts, k unmanaged.Kind) {
 	}
 }
 
+// operationState is the OperationState hook of the harness: the state of the
+// durable operation of a claimed sweep.
+func (m *mem) operationState(_ *testing.T, id durable.ID) durable.State {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	return m.opStates[id]
+}
+
+// extendClaim is the ExtendClaim hook of the harness: it extends a live claim
+// and returns durable.ErrClaimLost for a claim that ended.
+func (m *mem) extendClaim(_ *testing.T, c durable.Claim) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	for _, live := range m.scanClaims {
+		if live.Operation == c.Operation && live.Token == c.Token {
+			return nil
+		}
+	}
+
+	return durable.ErrClaimLost
+}
+
 func TestMem(t *testing.T) {
 	t.Parallel()
 
@@ -1288,7 +1322,7 @@ func TestMem(t *testing.T) {
 
 		return unmanagedtest.Harness{
 			Index: m, Links: m, Findings: m, Scans: m,
-			OperationState: nil, ExtendClaim: nil,
+			OperationState: m.operationState, ExtendClaim: m.extendClaim,
 			Namespace: func(_ *testing.T, name string) namespace.Fence {
 				m.mu.Lock()
 				defer m.mu.Unlock()
@@ -1316,6 +1350,8 @@ func TestMem(t *testing.T) {
 				}
 				m.next++
 				m.scanClaims[scanClaimKey(ns, id)] = c
+				m.opStates[c.Operation] = durable.StateRunning
+
 				return c
 			},
 			PurgeNamespace: func(_ *testing.T, name string) {

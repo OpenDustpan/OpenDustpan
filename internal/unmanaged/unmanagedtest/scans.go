@@ -1622,7 +1622,7 @@ func wantClaimEnded(t *testing.T, h Harness, c durable.Claim, want durable.State
 	t.Helper()
 
 	if h.OperationState == nil || h.ExtendClaim == nil {
-		return
+		t.Fatal("the harness has no OperationState and no ExtendClaim: the claim checks would not run")
 	}
 
 	if got := h.OperationState(t, c.Operation); got != want {
@@ -1641,7 +1641,7 @@ func wantClaimLive(t *testing.T, h Harness, c durable.Claim) {
 	t.Helper()
 
 	if h.OperationState == nil || h.ExtendClaim == nil {
-		return
+		t.Fatal("the harness has no OperationState and no ExtendClaim: the claim checks would not run")
 	}
 
 	if got := h.OperationState(t, c.Operation); got != durable.StateRunning {
