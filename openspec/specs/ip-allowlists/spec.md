@@ -1,7 +1,7 @@
 # ip-allowlists Specification
 
 ## Purpose
-TBD - created by archiving change ip-allowlists-list-limit. Update Purpose after archive.
+This capability covers the lists of network addresses that limit console sign-in and CLI access. A site administrator turns the lists on with one switch, and the server denies a request from an address outside an opted-in list. It also sets the limit on the size of a list.
 
 ## Requirements
 
