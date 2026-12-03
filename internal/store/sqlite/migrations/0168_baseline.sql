@@ -1615,7 +1615,7 @@ CREATE TABLE notification_deliveries (
 CREATE TABLE settings (
     scope_id      TEXT    NOT NULL,
     key           TEXT    NOT NULL CHECK (length(key) BETWEEN 1 AND 64),
-    value         TEXT    NOT NULL CHECK (CASE WHEN key = 'ipAllowlist.installation' THEN length(value) <= 4096 ELSE length(value) <= 1024 END),
+    value         TEXT    NOT NULL CHECK (CASE WHEN key = 'ipAllowlist.installation' THEN length(CAST(value AS BLOB)) <= 4096 ELSE length(CAST(value AS BLOB)) <= 1024 END),
     updated_at_ms INTEGER NOT NULL,
     PRIMARY KEY (scope_id, key)
 ) STRICT;

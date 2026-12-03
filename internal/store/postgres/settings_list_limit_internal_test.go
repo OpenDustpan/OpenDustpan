@@ -49,6 +49,22 @@ func TestSettingsTableCheckOfTheLimit(t *testing.T) {
 	if err == nil {
 		t.Fatal("a row of another key of 1025 bytes: no error, want the table check to refuse it")
 	}
+
+	// The limit counts bytes, not characters: "é" is 2 bytes in UTF-8, so each
+	// of these rows holds fewer characters than the limit and more bytes.
+	_, err = s.pool.Exec(ctx, upsert, serverScopeID, ipallow.SettingInstallation, strings.Repeat("é", 2049), 0)
+	if err == nil {
+		t.Error(
+			"a row of 2049 two-byte characters (4098 bytes) of the list key: no error, want the table check to refuse it",
+		)
+	}
+
+	_, err = s.pool.Exec(ctx, upsert, serverScopeID, otherKey, strings.Repeat("é", 513), 0)
+	if err == nil {
+		t.Error(
+			"a row of 513 two-byte characters (1026 bytes) of another key: no error, want the table check to refuse it",
+		)
+	}
 }
 
 // otherKey is a key that is not the installation list, so the table check

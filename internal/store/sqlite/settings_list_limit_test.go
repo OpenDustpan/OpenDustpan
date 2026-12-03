@@ -44,6 +44,20 @@ func TestSettingsTableCheckOfTheLimit(t *testing.T) {
 	if err := sqlite.SetSettingRow(ctx, s, otherKey, strings.Repeat("a", 1025)); err == nil {
 		t.Fatal("a row of another key of 1025 bytes: no error, want the table check to refuse it")
 	}
+
+	// The limit counts bytes, not characters: "é" is 2 bytes in UTF-8, so each
+	// of these rows holds fewer characters than the limit and more bytes.
+	if err := sqlite.SetSettingRow(ctx, s, ipallow.SettingInstallation, strings.Repeat("é", 2049)); err == nil {
+		t.Error(
+			"a row of 2049 two-byte characters (4098 bytes) of the list key: no error, want the table check to refuse it",
+		)
+	}
+
+	if err := sqlite.SetSettingRow(ctx, s, otherKey, strings.Repeat("é", 513)); err == nil {
+		t.Error(
+			"a row of 513 two-byte characters (1026 bytes) of another key: no error, want the table check to refuse it",
+		)
+	}
 }
 
 // otherKey is a key that is not the installation list, so the table check
