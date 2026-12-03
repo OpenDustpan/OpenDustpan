@@ -18,6 +18,8 @@ ADR 219 decision 4 asks for a stored record of a lock that turns a security swit
 | `ipallow.RecordLock` | NEW; the start calls it for each existing namespace; takes `audit.ConditionalAppender` and a fence source; a nil port is refused. |
 | `ipallow.LockEntry` | NEW; builds the `audit.Conditional` for a new namespace; no audit port. |
 | `server.Config.LockRecorder` | NEW field; the port `LockRecorder` of `internal/api/server`. |
+| `server.Config.NamespaceRecorder` | NEW field of type `audit.NamespaceRecorder`; `pkg/dustpan` sets it from the namespace store. A nil value with a lock and no access service fails the create at use. |
+| `access.Service.CreateNamespaceRecording` | NEW method; calls `access.RecordingCreator`; the old `CreateNamespace` stays. |
 | `docs/reference/code-rules.md` | NEW row for the step. |
 
 ## Layers (defense in depth)
