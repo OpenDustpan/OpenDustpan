@@ -37,9 +37,11 @@ func plainReaderError(err error) plainReader {
 // plainDeclaration returns the declaration of the setting of the tests. The
 // declarations always hold it, so the panic fails fast.
 func plainDeclaration() setting.Declaration {
-	for _, d := range plainconn.SettingDeclarations() {
+	declarations := plainconn.SettingDeclarations()
+	for i := range declarations {
+		d := &declarations[i]
 		if d.Key == plainconn.SettingAllowPlainConnections {
-			return d
+			return *d
 		}
 	}
 

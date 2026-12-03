@@ -136,6 +136,7 @@ func RemovalAlertSettingDeclarations() []setting.Declaration {
 			},
 			Doc: fmt.Sprintf("The number of members that one source may remove in the removal window before the "+
 				"server alerts the administrators: %d to %d.", MinRemovalAlertCount, MaxRemovalAlertCount),
+			Limit: 0,
 		},
 		{
 			Key: SettingRemovalAlertPercent, Level: setting.LevelInstallation, Kind: setting.KindInt,
@@ -156,6 +157,7 @@ func RemovalAlertSettingDeclarations() []setting.Declaration {
 			Doc: fmt.Sprintf("The percent of the members of one group that one source may remove in the removal "+
 				"window before the server alerts the administrators: %d to %d.",
 				MinRemovalAlertPercent, MaxRemovalAlertPercent),
+			Limit: 0,
 		},
 		{
 			Key: SettingRemovalAlertWindow, Level: setting.LevelInstallation, Kind: setting.KindString,
@@ -175,6 +177,7 @@ func RemovalAlertSettingDeclarations() []setting.Declaration {
 			},
 			Doc: fmt.Sprintf("The rolling window of the removal alert, as a duration: %s to %s. The server "+
 				"counts the members that one source removed in this window.", MinRemovalAlertWindow, MaxRemovalAlertWindow),
+			Limit: 0,
 		},
 	}
 }

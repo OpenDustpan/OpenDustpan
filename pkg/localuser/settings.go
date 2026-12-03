@@ -51,6 +51,7 @@ func SettingDeclarations() []setting.Declaration {
 			ReducesSecurity: func(old, next string) bool { return old != next && next != textFalse },
 			Doc: `Password sign-in of local users: "true", "false", or empty. Empty means on when the ` +
 				"installation has no identity provider, and off when it has one.",
+			Limit: 0,
 		},
 		{
 			Key: SettingMinLength, Level: setting.LevelInstallation, Kind: setting.KindInt,
@@ -59,6 +60,7 @@ func SettingDeclarations() []setting.Declaration {
 			Check: checkMinLength, ReducesSecurity: func(old, next string) bool { return atoi(next) < atoi(old) },
 			Doc: fmt.Sprintf("The minimum length of a new password, in characters: %d to %d.",
 				MinLengthFloor, MinLengthCeiling),
+			Limit: 0,
 		},
 		{
 			Key: SettingRequireLettersAndDigits, Level: setting.LevelInstallation, Kind: setting.KindBool,
@@ -66,6 +68,7 @@ func SettingDeclarations() []setting.Declaration {
 			Apply: setting.ApplyLive, Check: nil,
 			ReducesSecurity: func(old, next string) bool { return old == textTrue && next != textTrue },
 			Doc:             "Each new password holds at least one letter and one digit.",
+			Limit:           0,
 		},
 		{
 			Key: SettingResetLifetime, Level: setting.LevelInstallation, Kind: setting.KindString,
@@ -79,6 +82,7 @@ func SettingDeclarations() []setting.Declaration {
 			},
 			Doc: fmt.Sprintf("The lifetime of a reset code or a set-up code, as a duration: %s to %s.",
 				MinResetLifetime, MaxResetLifetime),
+			Limit: 0,
 		},
 	}
 }

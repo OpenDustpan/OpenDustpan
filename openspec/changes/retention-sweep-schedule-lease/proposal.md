@@ -2,16 +2,18 @@
 version: 5
 ---
 
-No issue: spec rewrite of an existing change. The earlier version (v3) named internal/cron as the schedule home, said that main has no retention setting and named a lease primitive that does not exist. This version is checked against main at 344dec65.
+Issue: #4154.
+
+This is a spec rewrite of an existing change. The earlier version (v3) named internal/cron as the schedule home, said that main has no retention setting and named a lease primitive that does not exist. This version is checked against main at 344dec65.
 
 ## Why
 
-**Persona: operator.** An operator runs an installation with several server processes. Each OpenTofu lock request writes one `state.write` decision record. The setting `decisionRecords.retentionHours` is on main, and so is the method that deletes expired records, `gate.Records.PruneExpired`. Nothing calls the method. The records grow without a limit, whatever the setting says. The operator needs one prune at a time, on a known period, with an audit entry for each prune that names the count.
+**Persona: operator.** An operator runs an installation with several server processes. Each OpenTofu lock request writes one state.write decision record. The setting `decisionRecords.retentionHours` is on main, and so is the method that deletes expired records, `gate.Records.PruneExpired`. Nothing calls the method. The records grow without a limit, whatever the setting says. The operator needs one prune at a time, on a known period, with an audit entry for each prune that names the count.
 
 The user path this change must make work:
 
 1. **Setting.** The operator sets `decisionRecords.retentionHours` through `PATCH /api/dustpan/v1/settings`, for example `8760`. The default `0` keeps records forever.
-2. **Prune.** About once an hour, one server process prunes the `state.write` records that are older than the period, in each namespace, in batches. The operator does nothing else. A server without a durable store runs no prune.
+2. **Prune.** About once an hour, one server process prunes the state.write records that are older than the period, in each namespace, in batches. The operator does nothing else. A server without a durable store runs no prune.
 3. **Audit.** The operator reads the audit log and finds one entry for each namespace and each batch that the prune ran. The entry names the namespace, the reason and the count of the deleted records.
 4. **Docs page.** The operator reads `docs/guides/decision-record-retention.md`. It says when the prune runs, what it does with `0`, and how to read the entries.
 5. **E2e.** A step starts the real binary with two server processes on one database, ages records past the 24-hour minimum, and checks that the records are gone, that the entries name the count, and that no second prune ran at the same tick.
@@ -28,7 +30,7 @@ Evidence for the claims above (commands run on main 344dec65):
 
 - The prune method exists and nothing calls it. Proof: `rg -n "PruneExpired" pkg internal cmd --type go` finds the interface (`pkg/gate/store.go:212`), the shared store code (`internal/store/gatestore/records.go`) and tests only.
 - The setting exists. Proof: `pkg/gate/retention_setting.go:12` (`RetentionKey`), `:41` (`RetentionPeriod`) and `pkg/dustpan/settings_resource.go:53` (`decisionRecordRetentionDeclaration`).
-- `internal/cron` holds a parser only. The pattern for a scheduled sweep is the constant `deletedSweepEvery` in `pkg/dustpan/sweep.go:22` and the durable schedule list in `pkg/dustpan/schedules.go:78`. Proof: `rg -n "durable|Lease" internal/cron` finds nothing.
+- `internal/cron` holds a parser only. The pattern for a scheduled sweep is the constant deletedSweepEvery in `pkg/dustpan/sweep.go:22` and the durable schedule list in `pkg/dustpan/schedules.go:78`. Proof: `rg -n "durable|Lease" internal/cron` finds nothing.
 - `pkg/dustpan/area_retention.go` holds job retention only (`history.RetentionSettings`). Proof: it has no reference to `gate` or to decision records.
 - The lease is the durable schedule claim. `ScheduleStore.ClaimTick` (`pkg/durable/schedule.go`) lets one process claim each tick in one conditional update, and the `Runner` holds the started operation under a lease and takes over an expired lease (`pkg/durable/runner.go`). Proof: `internal/store/sqlite/durable_schedules.go` and `internal/store/postgres/durable_schedules.go:99`.
 - Without a durable store each other sweep runs as a ticker on each instance, with no lease (`pkg/dustpan/schedules.go:468-481`). A prune of evidence must not run twice at once, so this change does not add that fallback.
@@ -36,7 +38,7 @@ Evidence for the claims above (commands run on main 344dec65):
 
 ## What Changes
 
-- Add `pkg/dustpan/recordprune.go` (NEW). An unexported `recordPruner` holds the gate store, the namespace store, the setting reader and the clock. Its constructor returns nil when the namespace store is not a `gate.Store` or the server keeps no settings. The file defines NEW `decisionRecordPruneEvery = time.Hour` (a fixed period like `deletedSweepEvery`), the schedule name `decision-record-prune` and the Kind `kindDecisionRecordPrune`.
+- Add `pkg/dustpan/recordprune.go` (NEW). An unexported `recordPruner` holds the gate store, the namespace store, the setting reader and the clock. Its constructor returns nil when the namespace store is not a `gate.Store` or the server keeps no settings. The file defines NEW `decisionRecordPruneEvery = time.Hour` (a fixed period like deletedSweepEvery), the schedule name `decision-record-prune` and the Kind `kindDecisionRecordPrune`.
 - Register the schedule in `Server.jobSchedules` and the Kind in `Server.jobKinds` (`pkg/dustpan/schedules.go:78`, `:149`), beside `nameLockPruneKind` (`:302`). The durable `Scheduler` and `Runner` already take their lists from these two functions. A duplicate Kind is refused at start (`pkg/durable/runner.go:223-234`).
 - The run reads the retention with `setting.Service.Effective(ctx, setting.InstallationScope(), gate.RetentionKey)` and `gate.RetentionPeriod`. A parse error fails the run and deletes nothing. `0` makes no call and writes no entry.
 - The run lists the namespaces with `namespace.Store.ListNamespaces`. For each namespace it asks `Records.Query` for one record of the decision point state.write before the cutoff. If there is none, it makes no call. Else it calls `Records.PruneExpired` with the namespace name, the request, the fence of the namespace and the entry in batches of `gate.MaxPruneBatch` until a short batch, a cap of batches for the run or the deadline. A fenced namespace is skipped. The server scope is never given to a call.
@@ -107,7 +109,7 @@ Questions considered and answered:
 - Who is the actor of the entry? `@server` now (owner decision 6). The move to the housekeeping principal is a follow-up.
 - Does the lease need a new primitive? No. The durable schedule claim and the runner lease are the primitive.
 - What happens without a durable store? No prune. A ticker on each instance has no lease and would run the delete twice. Provisional PM decision (rule 88, not security semantics).
-- Which period? Fixed hourly, like `deletedSweepEvery`. A setting for it is out of scope. Provisional PM decision.
+- Which period? Fixed hourly, like the constant deletedSweepEvery. A setting for it is out of scope. Provisional PM decision.
 - Which lease? One durable-operation schedule with a new Kind `decision-record-prune`. Provisional PM decision.
 - How many entries? One for each `PruneExpired` call, which is one for each batch. The run calls the method only for a namespace where `Records.Query` finds an expired record, so an idle namespace writes no entry each hour. Provisional PM decision.
 - Does the sweep read the server scope? No. `state.write` records always have a namespace. `PruneExpired` refuses `audit.ServerScope` and the run never gives it.
