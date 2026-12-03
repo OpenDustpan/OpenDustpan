@@ -1056,21 +1056,26 @@ func TestCreatePrincipalRefusesTheAgentSubject(t *testing.T) {
 				t.Fatalf("list principals: %v", err)
 			}
 
-			// The install makes the built-in housekeeping principals: they are not
-			// rows of this refusal.
-			others := 0
-
-			for i := range page.Items {
-				if page.Items[i].Source != principal.SourceBuiltin {
-					others++
-				}
-			}
-
-			if others != 1 {
+			if others := countNotBuiltin(page.Items); others != 1 {
 				t.Fatalf("the store holds %d principals besides the built-in ones, want only the person tester", others)
 			}
 		})
 	}
+}
+
+// countNotBuiltin returns the number of principals that the install did not
+// make. The install makes the built-in housekeeping principals: they are not
+// rows of a refused create.
+func countNotBuiltin(items []principal.Principal) int {
+	n := 0
+
+	for i := range items {
+		if items[i].Source != principal.SourceBuiltin {
+			n++
+		}
+	}
+
+	return n
 }
 
 // TestCreatePrincipalRefusesAgentKindNamesTheListingRoute proves that the

@@ -195,16 +195,18 @@ func checkUnitRedactHolders(t *testing.T, owner map[identity.Action]string) {
 			owner[identity.ActionUnitRedact], access.RoleHousekeepingHistoryRetention)
 	}
 
-	for _, r := range access.BuiltInRoles() {
+	roles := access.BuiltInRoles()
+
+	for i := range roles {
+		r := &roles[i]
 		housekeeping := strings.HasPrefix(r.ID, "housekeeping-")
 		holds := r.Has(identity.ActionUnitRedact)
 
-		switch {
-		case housekeeping && r.ID != access.RoleHousekeepingHistoryRetention && holds:
+		if housekeeping && r.ID != access.RoleHousekeepingHistoryRetention && holds {
 			t.Errorf("housekeeping role %q holds unit:redact, which only the history retention role holds", r.ID)
-		case r.ID == access.RoleHousekeepingHistoryRetention && !holds:
-			t.Errorf("role %q lacks unit:redact", r.ID)
-		case r.ID == access.RoleAdmin && !holds:
+		}
+
+		if (r.ID == access.RoleHousekeepingHistoryRetention || r.ID == access.RoleAdmin) && !holds {
 			t.Errorf("role %q lacks unit:redact", r.ID)
 		}
 	}
