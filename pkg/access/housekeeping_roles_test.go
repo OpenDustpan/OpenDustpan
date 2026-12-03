@@ -160,7 +160,6 @@ func TestHousekeepingActionsInNoOtherRole(t *testing.T) {
 		identity.ActionServerSweepArtifacts,
 		identity.ActionServerSweepBlobs,
 		identity.ActionServerSweepCheckpoints,
-		identity.ActionUnitRedact,
 		identity.ActionJobReconcile,
 		identity.ActionServerPruneNameLocks,
 		identity.ActionServerExpireTemporaryAdministrators,
@@ -178,6 +177,35 @@ func TestHousekeepingActionsInNoOtherRole(t *testing.T) {
 			if isExclusive && r.ID != want {
 				t.Errorf("role %q holds %s, which only role %q holds", r.ID, a, want)
 			}
+		}
+	}
+
+	checkUnitRedactHolders(t, owner)
+}
+
+// checkUnitRedactHolders checks the holders of unit:redact. It is not exclusive
+// to a housekeeping role: the built-in admin role holds it through the data
+// family, and so do the roles that include the data family. Of the
+// housekeeping roles, only the history retention role holds it.
+func checkUnitRedactHolders(t *testing.T, owner map[identity.Action]string) {
+	t.Helper()
+
+	if owner[identity.ActionUnitRedact] != access.RoleHousekeepingHistoryRetention {
+		t.Errorf("unit:redact is held by the housekeeping role %q, want %q",
+			owner[identity.ActionUnitRedact], access.RoleHousekeepingHistoryRetention)
+	}
+
+	for _, r := range access.BuiltInRoles() {
+		housekeeping := strings.HasPrefix(r.ID, "housekeeping-")
+		holds := r.Has(identity.ActionUnitRedact)
+
+		switch {
+		case housekeeping && r.ID != access.RoleHousekeepingHistoryRetention && holds:
+			t.Errorf("housekeeping role %q holds unit:redact, which only the history retention role holds", r.ID)
+		case r.ID == access.RoleHousekeepingHistoryRetention && !holds:
+			t.Errorf("role %q lacks unit:redact", r.ID)
+		case r.ID == access.RoleAdmin && !holds:
+			t.Errorf("role %q lacks unit:redact", r.ID)
 		}
 	}
 }

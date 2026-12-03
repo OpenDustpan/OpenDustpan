@@ -737,10 +737,11 @@ func checkSiteAdministratorActions(t *testing.T) {
 		identity.ActionServerExpireTemporaryAdministrators,
 		identity.ActionServerSweepAgentReveals,
 		identity.ActionJobReconcile,
-		identity.ActionUnitRedact,
 		identity.ActionNamespaceManageAgentRuns,
 	}
 
+	// unit:redact is not in the list: the data family holds it, so the site
+	// administrator holds it too, and the loop below fails when it does not.
 	site, _ := access.BuiltInRole(access.RoleSiteAdministrator)
 	families := []access.Family{
 		access.FamilyOperator, access.FamilyAdministration, access.FamilyData, access.FamilyDelegation,

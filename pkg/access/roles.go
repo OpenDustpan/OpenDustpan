@@ -264,7 +264,6 @@ func housekeepingOnlyActions() []identity.Action {
 		identity.ActionServerExpireTemporaryAdministrators,
 		identity.ActionServerSweepAgentReveals,
 		identity.ActionJobReconcile,
-		identity.ActionUnitRedact,
 		identity.ActionNamespaceManageAgentRuns,
 	}
 }
