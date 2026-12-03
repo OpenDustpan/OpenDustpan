@@ -1,6 +1,7 @@
 package jobtest_test
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -716,7 +717,10 @@ func (m *memDB) Orphans(ctx context.Context, limit int) ([]job.Orphan, []job.Dam
 	return out, damaged, nil
 }
 
-// CreateFreeze implements job.FreezeStore.
+// CreateFreeze implements job.FreezeStore. The mutex is the namespace row
+// lock of the SQL adapters: the active check and the insert run under one
+// lock, as they run in the transaction of a create, so a dispatch and a
+// create have one serial order.
 func (m *memDB) CreateFreeze(_ context.Context, f job.Freeze, fence namespace.Fence, e audit.Entry) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -729,8 +733,38 @@ func (m *memDB) CreateFreeze(_ context.Context, f job.Freeze, fence namespace.Fe
 		return err
 	}
 
+	if id, active := m.activeFreeze(f.Namespace, time.Now()); active {
+		return fmt.Errorf("%w: freeze %s is active", job.ErrFreezeActive, id)
+	}
+
 	m.freezes[f.ID] = &f
 	m.audit[f.Namespace] = append(m.audit[f.Namespace], e)
+
+	return nil
+}
+
+// DenyStart implements job.StartDenier.
+func (m *memDB) DenyStart(_ context.Context, fence namespace.Fence, e audit.Entry) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if err := m.checkFence(fence); err != nil {
+		return err
+	}
+
+	if e.Outcome != audit.OutcomeDenied {
+		return fmt.Errorf("%w: the entry of a denied start has the outcome denied", job.ErrInvalid)
+	}
+
+	if err := e.Validate(); err != nil {
+		return fmt.Errorf("%w: %w", job.ErrInvalid, err)
+	}
+
+	if e.Namespace != fence.Namespace {
+		return fmt.Errorf("%w: the entry names another namespace than the fence", job.ErrInvalid)
+	}
+
+	m.audit[fence.Namespace] = append(m.audit[fence.Namespace], e)
 
 	return nil
 }
@@ -761,7 +795,13 @@ func (m *memDB) EndFreeze(_ context.Context, id, by string, fence namespace.Fenc
 }
 
 // ListFreezes implements job.FreezeStore.
-func (m *memDB) ListFreezes(_ context.Context, ns namespace.Name, since time.Time) ([]job.Freeze, error) {
+func (m *memDB) ListFreezes(
+	_ context.Context, ns namespace.Name, since time.Time, page job.FreezePage,
+) ([]job.Freeze, error) {
+	if err := page.Validate(); err != nil {
+		return nil, err
+	}
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -773,9 +813,19 @@ func (m *memDB) ListFreezes(_ context.Context, ns namespace.Name, since time.Tim
 		}
 	}
 
-	slices.SortFunc(out, func(a, b job.Freeze) int { return a.StartsAt.Compare(b.StartsAt) })
+	slices.SortFunc(out, func(a, b job.Freeze) int {
+		return cmp.Or(cmp.Compare(a.StartsAt.UnixMilli(), b.StartsAt.UnixMilli()), cmp.Compare(a.ID, b.ID))
+	})
 
-	return out, nil
+	if page.After.ID != "" {
+		after := page.After
+		out = slices.DeleteFunc(out, func(f job.Freeze) bool {
+			return cmp.Or(cmp.Compare(f.StartsAt.UnixMilli(), after.StartsAt.UnixMilli()),
+				cmp.Compare(f.ID, after.ID)) <= 0
+		})
+	}
+
+	return out[:min(len(out), page.Limit)], nil
 }
 
 // operationEnd is what Orphans reads of the durable operation of the current
@@ -784,6 +834,18 @@ func (m *memDB) ListFreezes(_ context.Context, ns namespace.Name, since time.Tim
 type operationEnd struct {
 	ended   bool
 	missing bool
+}
+
+// activeFreeze returns the ID of the freeze of ns that is active at now, and
+// false when no freeze of ns is active. The caller holds m.mu.
+func (m *memDB) activeFreeze(ns namespace.Name, now time.Time) (string, bool) {
+	for _, f := range m.freezes {
+		if f.Namespace == ns && f.ActiveAt(now) {
+			return f.ID, true
+		}
+	}
+
+	return "", false
 }
 
 // endedOperation returns the end of the durable operation of the current phase
@@ -976,7 +1038,7 @@ func (m *memDB) checkFreeze(j *job.Job, now time.Time) error {
 
 	for _, f := range m.freezes {
 		if f.Namespace == j.Spec.Unit.Namespace() && f.ActiveAt(now) {
-			return fmt.Errorf("%w: %s", job.ErrFrozen, f.ID)
+			return &job.FrozenError{Freeze: f.ID}
 		}
 	}
 

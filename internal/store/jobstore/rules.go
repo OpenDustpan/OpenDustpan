@@ -157,7 +157,7 @@ func checkFreeze(ctx context.Context, tx Tx, j *job.Job, now time.Time) error {
 	}
 
 	if frozen {
-		return fmt.Errorf("%w: %s", job.ErrFrozen, id)
+		return &job.FrozenError{Freeze: id}
 	}
 
 	return nil

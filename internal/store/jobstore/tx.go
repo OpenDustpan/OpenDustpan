@@ -92,6 +92,15 @@ type FreezeRow struct {
 	EndedBy   string
 }
 
+// FreezeAfter is the position after one freeze in the order of Tx.Freezes: a
+// row is after it when its start is later, or when its start is equal and its
+// ID is greater. The position before the first row is math.MinInt64 and an
+// empty ID. No freeze has such a start, so no row sorts before it.
+type FreezeAfter struct {
+	StartsMs int64
+	ID       string
+}
+
 // FinalVersion is the last final state version of one unit.
 type FinalVersion struct {
 	UnitID    string
@@ -196,8 +205,10 @@ type Tx interface {
 	// SetFreezeEnd sets the end and the ender of the freeze id.
 	SetFreezeEnd(ctx context.Context, id string, endsMs int64, by string) error
 	// Freezes returns the freezes of ns that end after sinceMs or never end,
-	// ordered by start and ID.
-	Freezes(ctx context.Context, ns namespace.Name, sinceMs int64) ([]FreezeRow, error)
+	// ordered by start and ID. It skips the freezes up to the cursor after, and
+	// returns at most limit rows. The caller checks the page first, so limit is
+	// from 1 to job.MaxFreezePage.
+	Freezes(ctx context.Context, ns namespace.Name, sinceMs int64, after FreezeAfter, limit int) ([]FreezeRow, error)
 
 	// StartOperation starts the durable operation of req with the rules of
 	// durable.Store.Start, and returns its ID.
