@@ -6438,7 +6438,7 @@ DELETE FROM unmanaged_targets WHERE namespace_id = sqlc.arg(namespace_id) AND na
 
 -- name: GetUnmanagedScan :one
 SELECT s.id, n.name AS namespace, s.seq, s.target, s.kind, s.status, s.started_by, s.reason, s.scopes_json,
-       s.counts_json, s.created_at_ms, s.ended_at_ms
+       s.counts_json, s.report_key, s.created_at_ms, s.ended_at_ms
 FROM unmanaged_scans AS s
 JOIN namespaces AS n ON n.id = s.namespace_id
 WHERE n.name = sqlc.arg(namespace) AND s.id = sqlc.arg(id);
@@ -6455,11 +6455,11 @@ WHERE t.namespace_id = sqlc.arg(namespace_id) AND t.name = sqlc.arg(name)
 
 -- name: InsertUnmanagedScan :exec
 INSERT INTO unmanaged_scans (
-    id, namespace_id, seq, target, kind, status, started_by, reason, scopes_json, counts_json,
+    id, namespace_id, seq, target, kind, status, started_by, reason, scopes_json, counts_json, report_key,
     created_at_ms, ended_at_ms
 ) VALUES (
     sqlc.arg(id), sqlc.arg(namespace_id), sqlc.arg(seq), sqlc.arg(target), sqlc.arg(kind), sqlc.arg(status),
-    sqlc.arg(started_by), sqlc.arg(reason), sqlc.arg(scopes_json), sqlc.arg(counts_json),
+    sqlc.arg(started_by), sqlc.arg(reason), sqlc.arg(scopes_json), sqlc.arg(counts_json), sqlc.arg(report_key),
     sqlc.arg(created_at_ms), sqlc.arg(ended_at_ms)
 );
 
@@ -6479,7 +6479,7 @@ ON CONFLICT (namespace_id, name) DO NOTHING;
 -- target is empty. It starts after the sweep whose ID is after, and an unknown
 -- after gives no row.
 SELECT s.id, n.name AS namespace, s.seq, s.target, s.kind, s.status, s.started_by, s.reason, s.scopes_json,
-       s.counts_json, s.created_at_ms, s.ended_at_ms
+       s.counts_json, s.report_key, s.created_at_ms, s.ended_at_ms
 FROM unmanaged_scans AS s
 JOIN namespaces AS n ON n.id = s.namespace_id
 WHERE n.name = sqlc.arg(namespace)
@@ -6510,10 +6510,11 @@ FROM unmanaged_scans AS s
 WHERE s.namespace_id = sqlc.arg(namespace_id);
 
 -- name: UpdateUnmanagedScan :exec
--- It replaces the status, the reason, the scopes, the counts and the end of the
--- sweep. The caller read the sweep in the same transaction.
+-- It replaces the status, the reason, the scopes, the counts, the report key
+-- and the end of the sweep. The caller read the sweep in the same transaction.
 UPDATE unmanaged_scans SET status = sqlc.arg(status), reason = sqlc.arg(reason),
-    scopes_json = sqlc.arg(scopes_json), counts_json = sqlc.arg(counts_json), ended_at_ms = sqlc.arg(ended_at_ms)
+    scopes_json = sqlc.arg(scopes_json), counts_json = sqlc.arg(counts_json), report_key = sqlc.arg(report_key),
+    ended_at_ms = sqlc.arg(ended_at_ms)
 WHERE namespace_id = sqlc.arg(namespace_id) AND id = sqlc.arg(id);
 
 -- name: UpdateUnmanagedTarget :execrows

@@ -364,6 +364,7 @@ const (
 	ErrorCodeRunnerPoolExists                      ErrorCode = "runner.pool-exists"
 	ErrorCodeRunnerPoolInUse                       ErrorCode = "runner.pool-in-use"
 	ErrorCodeRunnerRetired                         ErrorCode = "runner.retired"
+	ErrorCodeRunnerSweepNoFinish                   ErrorCode = "runner.sweep-no-finish"
 	ErrorCodeRunnerTokenUsed                       ErrorCode = "runner.token-used"
 	ErrorCodeSchemaBinaryBelowMinimum              ErrorCode = "schema.binary-below-minimum"
 	ErrorCodeSecretConsoleSession                  ErrorCode = "secret.console-session"

@@ -1858,6 +1858,7 @@ CREATE TABLE unmanaged_scans (
     reason        TEXT    NOT NULL,
     scopes_json   TEXT    NOT NULL,
     counts_json   TEXT    NOT NULL,
+    report_key    TEXT    NOT NULL DEFAULT '',
     created_at_ms INTEGER NOT NULL,
     ended_at_ms   INTEGER NOT NULL,
     UNIQUE (namespace_id, seq)
