@@ -19,7 +19,7 @@ The stored value of a setting holds 1024 bytes. A list of 64 entries needs more.
 
 | Layer | Guard | Hostile test |
 | --- | --- | --- |
-| port adapter | The table check refuses a row over the limit. | A row of 4097 bytes written straight to the table. |
+| port adapter | The table check refuses a row over the limit. | A row of 4097 bytes written straight to the table, one test in each dialect package (`internal/store/sqlite`, `internal/store/postgres`). The port suite cannot write a row: it has no `database/sql`, and the service check runs first. |
 | service | The settings service refuses a value over its limit. | A value of 4097 bytes gives the 400 answer. |
 | HTTP handler | The handler answers 400 and names the limit. | `PATCH` of 4097 bytes. |
 

@@ -9,13 +9,17 @@ package jobstore
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/manuallock"
@@ -233,6 +237,7 @@ type Tx interface {
 	AppendAudit(ctx context.Context, e []audit.Entry) error
 
 	ArtifactTx
+	RedactionTx
 
 	// ItemKeys returns the item key part of this transaction, under fence, so
 	// that the record of the item key of a new plan or log version commits
@@ -314,6 +319,23 @@ type ArtifactTx interface {
 	ChunkTx
 }
 
+// RedactionTx reads and writes the rows of a redaction in one transaction. The
+// Tx of every adapter implements it.
+type RedactionTx interface {
+	// RedactionOfItem returns the redaction record of item, and false when the
+	// item has none.
+	RedactionOfItem(ctx context.Context, item history.ItemRef) (history.Redaction, bool, error)
+	// InsertRedaction stores r and one shred row for each of r.Targets. It
+	// returns history.ErrRedacted when the item of r has a record.
+	InsertRedaction(ctx context.Context, r history.Redaction) error
+	// ShredItemKey marks the item key record ref as shredded at at. A record
+	// that is shredded already keeps its first shred time.
+	ShredItemKey(ctx context.Context, ref secret.ItemRef, at time.Time) error
+	// AppendAuditEntry appends e to the audit chain of its namespace and returns
+	// the stored entry, with its hash.
+	AppendAuditEntry(ctx context.Context, e audit.Entry) (audit.Entry, error)
+}
+
 // ChunkKey is the blob key that the row of the confirmed chunk Seq holds.
 type ChunkKey struct {
 	Seq     int
@@ -347,4 +369,704 @@ type ChunkTx interface {
 type StoredChunk struct {
 	Digest  blob.Digest
 	BlobKey string
+}
+
+var _ job.RedactionStore = (*Store)(nil)
+
+// logSpot is the place of one log version in a job: the phase and the step
+// record that hold it, the version, and whether it is the current version of
+// the step.
+type logSpot struct {
+	step    *job.StepRecord
+	ref     *job.LogRef
+	phase   int
+	current bool
+}
+
+// findLogSpot returns the place of the log version id in j, and false when no
+// step record of j holds it.
+func findLogSpot(j *job.Job, id string) (logSpot, bool) {
+	for i := range j.Phases {
+		for k := range j.Phases[i].Steps {
+			s := &j.Phases[i].Steps[k]
+			if s.Log != nil && s.Log.ID == id {
+				return logSpot{step: s, ref: s.Log, phase: i, current: true}, true
+			}
+
+			for e := range s.Earlier {
+				if s.Earlier[e].ID == id {
+					return logSpot{step: s, ref: &s.Earlier[e], phase: i, current: false}, true
+				}
+			}
+		}
+	}
+
+	return logSpot{step: nil, ref: nil, phase: 0, current: false}, false
+}
+
+// jobHistoryUnit returns the history reference of the unit of j.
+func jobHistoryUnit(j *job.Job) history.Unit {
+	return history.Unit{Namespace: j.Spec.Unit.Namespace(), Tool: j.Spec.Unit.Tool(), ID: j.Spec.Unit.UnitID()}
+}
+
+// ReserveLogVersion implements job.RedactionStore. One fenced transaction
+// stores the version row of the next log and its item key record. The job body
+// does not change, so the version is not current and the job read does not show
+// it.
+func (s *Store) ReserveLogVersion(ctx context.Context, p job.LogVersionReserve) (job.LogRef, error) {
+	if err := checkLogVersionReserve(&p); err != nil {
+		return job.LogRef{}, err
+	}
+
+	var out job.LogRef
+
+	err := s.run.Write(ctx, p.Fence, func(tx Tx) error {
+		var reserveErr error
+
+		out, reserveErr = reserveLogVersion(ctx, tx, &p)
+
+		return reserveErr
+	})
+	if err != nil {
+		return job.LogRef{}, err
+	}
+
+	return out, nil
+}
+
+// CommitLogVersion implements job.RedactionStore. One fenced transaction
+// stores the confirmed chunk rows of the reserved version, moves the current
+// log of the step to the earlier versions and makes the reserved version
+// current.
+func (s *Store) CommitLogVersion(ctx context.Context, c job.LogVersionCommit) (job.LogRef, error) {
+	if err := checkLogVersionCommit(&c); err != nil {
+		return job.LogRef{}, err
+	}
+
+	var out job.LogRef
+
+	err := s.run.Write(ctx, c.Fence, func(tx Tx) error {
+		var commitErr error
+
+		out, commitErr = commitLogVersion(ctx, tx, &c)
+
+		return commitErr
+	})
+	if err != nil {
+		return job.LogRef{}, err
+	}
+
+	return out, nil
+}
+
+// checkLogVersionReserve is the boundary check of ReserveLogVersion. It refuses
+// a request and never changes it.
+//
+// Defense in depth: the service builds the request from the same parts, and the
+// transaction checks the job and the item key. This check stays so that a new
+// caller of the port cannot reserve a version that the other layers do not
+// expect.
+func checkLogVersionReserve(p *job.LogVersionReserve) error {
+	switch {
+	case p.Fence.Namespace != p.Namespace:
+		return fmt.Errorf("reserve log version: %w", namespace.ErrFenced)
+	case p.From == "":
+		return fmt.Errorf("%w: the next version must replace a version", job.ErrInvalid)
+	case !strings.HasPrefix(p.ID, job.LogVersionIDPrefix) || p.ID == p.From:
+		return fmt.Errorf("%w: the next version has no ID of a log version", job.ErrInvalid)
+	case p.NewKey == nil:
+		return fmt.Errorf("%w: no item key function", job.ErrInvalid)
+	}
+
+	return nil
+}
+
+// checkLogVersionCommit is the boundary check of CommitLogVersion. It refuses a
+// request and never changes it.
+//
+// Defense in depth: the service builds the request from the same parts, and the
+// transaction checks the job, the reserved row and the item key. This check
+// stays so that a new caller of the port cannot commit a version that the other
+// layers do not expect.
+func checkLogVersionCommit(c *job.LogVersionCommit) error {
+	switch {
+	case c.Fence.Namespace != c.Namespace:
+		return fmt.Errorf("commit log version: %w", namespace.ErrFenced)
+	case c.From == "" || c.Next.Replaces != c.From:
+		return fmt.Errorf("%w: the next version must replace the version %q", job.ErrInvalid, c.From)
+	case !strings.HasPrefix(c.Next.ID, job.LogVersionIDPrefix) || c.Next.ID == c.From:
+		return fmt.Errorf("%w: the next version has no ID of a log version", job.ErrInvalid)
+	case c.Next.ClosedAt.IsZero() || !c.Next.RedactedAt.IsZero():
+		return fmt.Errorf("%w: the next version must be closed and not redacted", job.ErrInvalid)
+	case len(c.Chunks) != c.Next.Chunks:
+		return fmt.Errorf("%w: the next version holds %d chunks and the request has %d rows", job.ErrInvalid,
+			c.Next.Chunks, len(c.Chunks))
+	}
+
+	return checkCommitChunks(c.Chunks)
+}
+
+// checkCommitChunks refuses a chunk row that is not confirmed, has a negative
+// size or does not hold a blob key.
+func checkCommitChunks(chunks []job.ChunkRow) error {
+	for i := range chunks {
+		row := &chunks[i]
+
+		if !row.Confirmed || row.Size < 0 {
+			return fmt.Errorf("%w: chunk %d is not a confirmed chunk", job.ErrInvalid, i)
+		}
+
+		if _, err := blob.ParseKey(row.BlobKey); err != nil {
+			return fmt.Errorf("%w: the blob key of chunk %d is not a blob key", job.ErrInvalid, i)
+		}
+	}
+
+	return nil
+}
+
+// checkChunkBlobKeys refuses a chunk row whose blob is not a log blob of job id.
+// The transaction runs it after it found the job, so an unknown job stays
+// job.ErrNotFound.
+func checkChunkBlobKeys(id job.ID, chunks []job.ChunkRow) error {
+	prefix := "job/" + string(id) + "/log/"
+
+	for i := range chunks {
+		if !strings.HasPrefix(chunks[i].BlobKey, prefix) {
+			return fmt.Errorf("%w: the blob key of chunk %d is not a log blob of job %s", job.ErrInvalid, i, id)
+		}
+	}
+
+	return nil
+}
+
+// reserveLogVersion writes the version row and the item key of p in the
+// transaction tx. It does not save the job.
+func reserveLogVersion(ctx context.Context, tx Tx, p *job.LogVersionReserve) (job.LogRef, error) {
+	j, err := loadJob(ctx, tx, p.Job, p.Namespace)
+	if err != nil {
+		return job.LogRef{}, err
+	}
+
+	spot, found := findLogSpot(&j, p.From)
+	if !found {
+		return job.LogRef{}, fmt.Errorf("%w: job %s has no log version %s", job.ErrNotFound, j.ID, p.From)
+	}
+
+	if !spot.current {
+		// The retry rule: the current version replaces From already, so the
+		// commit ran before. Nothing is written, and the caller redacts From
+		// only. Any other later version of From is a conflict.
+		if spot.step.Log != nil && spot.step.Log.Replaces == p.From {
+			return *spot.step.Log, nil
+		}
+
+		return job.LogRef{}, fmt.Errorf("%w: log version %s is not the current version", job.ErrConflict, p.From)
+	}
+
+	if replaceErr := checkReplaceable(spot.ref); replaceErr != nil {
+		return job.LogRef{}, replaceErr
+	}
+
+	return storeReservation(ctx, tx, p, &j, &spot)
+}
+
+// storeReservation writes the version row and the item key of p, for the step of
+// spot of the job j.
+func storeReservation(
+	ctx context.Context, tx Tx, p *job.LogVersionReserve, j *job.Job, spot *logSpot,
+) (job.LogRef, error) {
+	// Defense in depth: the service builds the reference from the same item, and
+	// the sealer checks the namespace against the fence. This check stays so that
+	// the key of the new version is always the key of an item of the unit of this
+	// job.
+	want, err := job.LogItem(jobHistoryUnit(j), p.ID).KeyRef()
+	if err != nil || want != p.Ref {
+		return job.LogRef{}, fmt.Errorf("%w: the item key reference does not name the new log version %s",
+			job.ErrInvalid, p.ID)
+	}
+
+	// The key function does not fail for a key that exists, so the row of the ID
+	// is the check that a version is reserved or stored only once.
+	_, taken, err := tx.Log(ctx, p.Namespace, p.ID)
+	if err != nil {
+		return job.LogRef{}, err
+	}
+
+	if taken {
+		return job.LogRef{}, fmt.Errorf("%w: log version %s exists already", job.ErrConflict, p.ID)
+	}
+
+	key, err := newItemKey(ctx, tx, p.Fence, &newItem{
+		ref: p.Ref, mk: p.NewKey, kind: secret.ItemKindJobLog, id: p.ID,
+	})
+	if err != nil {
+		return job.LogRef{}, err
+	}
+
+	now, err := tx.Now(ctx)
+	if err != nil {
+		return job.LogRef{}, err
+	}
+
+	row := LogRow{
+		ID: p.ID, Job: j.ID, Phase: spot.phase, Step: spot.step.Name, Token: spot.step.Token,
+		CreatedMs: now.UnixMilli(),
+	}
+	if insertErr := tx.InsertLog(ctx, p.Namespace, row); insertErr != nil {
+		return job.LogRef{}, insertErr
+	}
+
+	return job.LogRef{
+		ID: p.ID, ItemKey: key, Version: 0, Chunks: 0, SHA256: "", Size: 0, CreatedAt: time.Time{},
+		ClosedAt: time.Time{}, ExpiresAt: time.Time{}, RedactedAt: time.Time{}, ReplacedBy: "", Matches: 0,
+		Replaces: p.From,
+	}, nil
+}
+
+// commitLogVersion confirms the chunk rows of the reserved version of c and
+// makes it the current log of its step, in the transaction tx.
+func commitLogVersion(ctx context.Context, tx Tx, c *job.LogVersionCommit) (job.LogRef, error) {
+	j, err := loadJob(ctx, tx, c.Job, c.Namespace)
+	if err != nil {
+		return job.LogRef{}, err
+	}
+
+	spot, found := findLogSpot(&j, c.From)
+	if !found {
+		return job.LogRef{}, fmt.Errorf("%w: job %s has no log version %s", job.ErrNotFound, j.ID, c.From)
+	}
+
+	// A second commit of the version that is current: nothing is written.
+	if cur := spot.step.Log; cur != nil && cur.ID == c.Next.ID {
+		return *cur, nil
+	}
+
+	if keyErr := checkChunkBlobKeys(j.ID, c.Chunks); keyErr != nil {
+		return job.LogRef{}, keyErr
+	}
+
+	if reservedErr := checkReservedVersion(ctx, tx, &j, &spot, c); reservedErr != nil {
+		return job.LogRef{}, reservedErr
+	}
+
+	if replaceErr := checkReplaceable(spot.ref); replaceErr != nil {
+		return job.LogRef{}, replaceErr
+	}
+
+	next := c.Next
+	if chunkErr := insertConfirmedChunks(ctx, tx, c.Namespace, &next, c.Chunks); chunkErr != nil {
+		return job.LogRef{}, chunkErr
+	}
+
+	spot.step.Earlier = append(spot.step.Earlier, *spot.step.Log)
+	spot.step.Log = &next
+
+	if saveErr := save(ctx, tx, &j); saveErr != nil {
+		return job.LogRef{}, saveErr
+	}
+
+	return next, nil
+}
+
+// checkReservedVersion returns job.ErrTransition unless the version c.Next is
+// reserved for the step of spot, names the reserved item key, and replaces the
+// current log of the step.
+func checkReservedVersion(ctx context.Context, tx Tx, j *job.Job, spot *logSpot, c *job.LogVersionCommit) error {
+	row, reserved, err := tx.Log(ctx, c.Namespace, c.Next.ID)
+	if err != nil {
+		return err
+	}
+
+	if !reserved || row.Job != j.ID || row.Phase != spot.phase || row.Step != spot.step.Name {
+		return fmt.Errorf("%w: log version %s is not reserved for this step", job.ErrTransition, c.Next.ID)
+	}
+
+	if _, named := findLogSpot(j, c.Next.ID); named || !spot.current {
+		return fmt.Errorf("%w: the current log of the step is not log version %s", job.ErrTransition, c.From)
+	}
+
+	keyRef, err := job.LogItem(jobHistoryUnit(j), c.Next.ID).KeyRef()
+	if err != nil {
+		return fmt.Errorf("item key reference of log version %s: %w", c.Next.ID, err)
+	}
+
+	// Defense in depth: the boundary check and the row of the reserve name the
+	// version, and the sealer wrote its chunks with the reserved key. This check
+	// stays so that a commit never names another key than the one of the reserve.
+	key, err := tx.ItemKeys(c.Fence).GetItemKey(ctx, keyRef)
+	if err != nil {
+		return fmt.Errorf("item key of log version %s: %w", c.Next.ID, err)
+	}
+
+	if key.ID != c.Next.ItemKey {
+		return fmt.Errorf("%w: log version %s names another item key than its reserve", job.ErrTransition,
+			c.Next.ID)
+	}
+
+	return nil
+}
+
+// checkReplaceable returns the error of a log version that cannot be replaced:
+// history.ErrInProgress for an open version, and history.ErrRedacted for a
+// version that is redacted.
+func checkReplaceable(v *job.LogRef) error {
+	switch {
+	case v.ClosedAt.IsZero():
+		return fmt.Errorf("%w: log version %s is open", history.ErrInProgress, v.ID)
+	case !v.RedactedAt.IsZero():
+		return fmt.Errorf("%w: log version %s", history.ErrRedacted, v.ID)
+	default:
+		return nil
+	}
+}
+
+// insertConfirmedChunks stores one confirmed chunk row of the log version next
+// for each row of chunks.
+func insertConfirmedChunks(
+	ctx context.Context, tx Tx, ns namespace.Name, next *job.LogRef, chunks []job.ChunkRow,
+) error {
+	for i, c := range chunks {
+		if err := tx.InsertChunk(ctx, ns, next.ID, i, c); err != nil {
+			return err
+		}
+
+		stored := StoredChunk{Digest: blob.Digest{Size: c.Size, MD5: [16]byte{}}, BlobKey: c.BlobKey}
+		if err := tx.ConfirmChunk(ctx, ns, next.ID, i, stored); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// redactInput is the request of RedactItem after its boundary check.
+type redactInput struct {
+	r       history.Redaction
+	e       audit.Entry
+	f       namespace.Fence
+	targets []string
+}
+
+// RedactItem implements job.RedactionStore. One fenced transaction marks the
+// log version redacted, shreds its item key, appends the record with its
+// pending shred rows, and writes the audit entry. An error changes nothing.
+func (s *Store) RedactItem(
+	ctx context.Context, r history.Redaction, targets []string, e audit.Entry, f namespace.Fence,
+) (history.Redaction, error) {
+	in := redactInput{r: r, e: e, f: f, targets: targets}
+
+	if err := checkRedactItem(&in); err != nil {
+		return history.Redaction{}, err
+	}
+
+	var stored history.Redaction
+
+	err := s.run.Write(ctx, f, func(tx Tx) error {
+		var redactErr error
+
+		stored, redactErr = redactItem(ctx, tx, &in)
+
+		return redactErr
+	})
+	if errors.Is(err, history.ErrRedacted) {
+		return stored, err
+	}
+
+	if err != nil {
+		return history.Redaction{}, err
+	}
+
+	return stored, nil
+}
+
+// checkRedactItem is the boundary check of RedactItem: the record, the names of
+// its targets, the fence, the kind of the item and the audit entry. It sets the
+// time of the entry to the time of the record.
+//
+// Defense in depth: the service and the HTTP handler check the same input, and
+// the transaction checks the fence version. This check stays so that a new
+// caller of the port cannot reach the transaction with a record or an entry of
+// another namespace.
+func checkRedactItem(in *redactInput) error {
+	if err := CheckNewRedaction(in.r, in.targets, in.f); err != nil {
+		return err
+	}
+
+	if in.r.Item.Kind != secret.ItemKindJobLog && in.r.Item.Kind != secret.ItemKindPlan {
+		return fmt.Errorf("%w: the store redacts plans and log versions only", history.ErrInvalidRedaction)
+	}
+
+	in.e.At = in.r.At
+
+	if err := in.e.Validate(); err != nil {
+		return fmt.Errorf("audit entry: %w", err)
+	}
+
+	if in.e.Namespace != in.f.Namespace {
+		return fmt.Errorf("%w: the audit entry names another namespace than the fence", audit.ErrInvalidEntry)
+	}
+
+	return nil
+}
+
+// redactTarget is the item that a redaction names, found in the transaction:
+// what it is, the item key that it names, the rule of the job model for it, and
+// the write that marks it redacted. The two kinds of item share the rest of the
+// redaction.
+type redactTarget struct {
+	// rule returns the error of the rule of the job model (job.CheckPlanRedaction
+	// or job.CheckLogRedaction) for the item.
+	rule func() error
+	// mark writes the redaction time of the item, in the rows that hold it.
+	mark func() error
+	// what names the kind of the item in an error: "plan" or "log version".
+	what string
+	// itemKey is the ID of the item key that the item names.
+	itemKey secret.ItemKeyID
+}
+
+// redactItem redacts the plan or the log version that in names, in the
+// transaction tx. The error texts name IDs only: the store never holds the text
+// of a plan or a log, and it never copies a field of one into an error.
+func redactItem(ctx context.Context, tx Tx, in *redactInput) (history.Redaction, error) {
+	r := in.r
+
+	target, err := redactTargetOf(ctx, tx, in)
+	if err != nil {
+		return history.Redaction{}, err
+	}
+
+	existing, found, err := tx.RedactionOfItem(ctx, r.Item)
+	if err != nil {
+		return history.Redaction{}, err
+	}
+
+	if found {
+		return existing, fmt.Errorf("%s %s: %w", target.what, r.Item.Item, history.ErrRedacted)
+	}
+
+	if ruleErr := target.rule(); ruleErr != nil {
+		return history.Redaction{}, ruleErr
+	}
+
+	keyRef, err := redactedKeyRef(ctx, tx, in, &target)
+	if err != nil {
+		return history.Redaction{}, err
+	}
+
+	if markErr := target.mark(); markErr != nil {
+		return history.Redaction{}, markErr
+	}
+
+	if shredErr := tx.ShredItemKey(ctx, keyRef, r.At); shredErr != nil {
+		return history.Redaction{}, shredErr
+	}
+
+	written, err := tx.AppendAuditEntry(ctx, in.e)
+	if err != nil {
+		return history.Redaction{}, fmt.Errorf("append audit entry: %w", err)
+	}
+
+	r.AuditHash = written.Hash
+	r.Targets = PendingTargets(in.targets)
+
+	if insertErr := tx.InsertRedaction(ctx, r); insertErr != nil {
+		return history.Redaction{}, insertErr
+	}
+
+	return r, nil
+}
+
+// redactedKeyRef returns the reference of the item key that the redaction in
+// shreds, after it checks that the key is in the namespace of the fence and
+// that the record and the item t name the same key.
+func redactedKeyRef(ctx context.Context, tx Tx, in *redactInput, t *redactTarget) (secret.ItemRef, error) {
+	r := &in.r
+
+	keyRef, err := r.Item.KeyRef()
+	if err != nil {
+		return secret.ItemRef{}, fmt.Errorf("item key reference of %s %s: %w", t.what, r.Item.Item, err)
+	}
+
+	// Defense in depth: the record and the fence name one namespace (the
+	// boundary check), and the item key of an item of another namespace is
+	// never shredded. This check stays so that the shred is scoped to the fence
+	// by itself.
+	if keyRef.Scope.Namespace != in.f.Namespace {
+		return secret.ItemRef{}, fmt.Errorf("shred item key of %s %s: %w", t.what, r.Item.Item,
+			namespace.ErrFenced)
+	}
+
+	key, err := tx.ItemKeys(in.f).GetItemKey(ctx, keyRef)
+	if err != nil && !errors.Is(err, secret.ErrShredded) {
+		return secret.ItemRef{}, fmt.Errorf("item key of %s %s: %w", t.what, r.Item.Item, err)
+	}
+
+	// The record names the key that it shreds, and the item names the same key.
+	if key.ID != r.ItemKey || t.itemKey != r.ItemKey {
+		return secret.ItemRef{}, fmt.Errorf("%w: the record names another item key than %s %s",
+			history.ErrInvalidRedaction, t.what, r.Item.Item)
+	}
+
+	return keyRef, nil
+}
+
+// redactTargetOf finds the item that in names, by its ID in the namespace of the
+// fence, and returns it with its rule and its mark. It returns
+// history.ErrItemNotFound when the namespace has no such item.
+func redactTargetOf(ctx context.Context, tx Tx, in *redactInput) (redactTarget, error) {
+	if in.r.Item.Kind == secret.ItemKindPlan {
+		return planTargetOf(ctx, tx, in)
+	}
+
+	return logTargetOf(ctx, tx, in)
+}
+
+// logTargetOf returns the target of a log version. The mark sets the redaction
+// time in the job body.
+func logTargetOf(ctx context.Context, tx Tx, in *redactInput) (redactTarget, error) {
+	r := in.r
+
+	spot, j, err := logVersionOfItem(ctx, tx, &r)
+	if err != nil {
+		return redactTarget{}, err
+	}
+
+	return redactTarget{
+		what: "log version", itemKey: spot.ref.ItemKey,
+		rule: func() error { return job.CheckLogRedaction(spot.ref, spot.current, r.Cause) },
+		mark: func() error {
+			spot.ref.RedactedAt = r.At
+
+			return save(ctx, tx, &j)
+		},
+	}, nil
+}
+
+// planTargetOf returns the target of a plan. The plan row and the job that the
+// row names decide the namespace and the unit of the plan: the namespace is the
+// one of the fence, and the job must be of the unit that the item names. The
+// rule is job.CheckPlanRedaction for the state of that job. The mark sets the
+// redaction time in the body of the plan row, and in the plan of the job when
+// the job still holds the plan.
+func planTargetOf(ctx context.Context, tx Tx, in *redactInput) (redactTarget, error) {
+	r := in.r
+
+	notFound := func() (redactTarget, error) {
+		return redactTarget{}, fmt.Errorf("%w: plan %s", history.ErrItemNotFound, r.Item.Item)
+	}
+
+	row, found, err := tx.Plan(ctx, in.f.Namespace, r.Item.Item)
+	if err != nil {
+		return redactTarget{}, err
+	}
+
+	if !found {
+		return notFound()
+	}
+
+	j, err := loadJob(ctx, tx, row.Job, in.f.Namespace)
+	if errors.Is(err, job.ErrNotFound) {
+		return notFound()
+	}
+
+	if err != nil {
+		return redactTarget{}, err
+	}
+
+	// Defense in depth: the lookup is scoped to the namespace of the fence, and
+	// the record names a unit. This check stays so that a plan of another unit
+	// is never redacted under the name of a unit that does not own it.
+	if jobHistoryUnit(&j) != r.Item.Unit {
+		return notFound()
+	}
+
+	var body planBody
+	if err = json.Unmarshal([]byte(row.Body), &body); err != nil {
+		return redactTarget{}, fmt.Errorf("%w: plan %s: %w", ErrDamaged, row.ID, err)
+	}
+
+	// A plan with no part is a reserve. No plan is stored yet.
+	if body.ID != row.ID || len(body.Parts) == 0 {
+		return notFound()
+	}
+
+	return redactTarget{
+		what: "plan", itemKey: secret.ItemKeyID(body.ItemKey),
+		rule: func() error { return job.CheckPlanRedaction(j.State) },
+		mark: func() error {
+			return markPlanRedacted(ctx, tx, &planMark{ns: in.f.Namespace, row: row, body: body, j: &j, at: r.At})
+		},
+	}, nil
+}
+
+// planMark is what markPlanRedacted writes: the plan row and its decoded body,
+// the job that names the plan, the namespace of the fence, and the time.
+type planMark struct {
+	j    *job.Job
+	body planBody
+	row  PlanRow
+	ns   namespace.Name
+	at   time.Time
+}
+
+// markPlanRedacted sets the redaction time in the body of the plan row, and in
+// the plan of the job when the job still names the plan.
+func markPlanRedacted(ctx context.Context, tx Tx, m *planMark) error {
+	m.body.RedactedAt = m.at
+
+	raw, err := json.Marshal(&m.body)
+	if err != nil {
+		return fmt.Errorf("encode plan %s: %w", m.row.ID, err)
+	}
+
+	updated := PlanRow{ID: m.row.ID, Job: m.row.Job, Body: string(raw), CreatedMs: m.row.CreatedMs}
+	if updateErr := tx.UpdatePlan(ctx, m.ns, updated); updateErr != nil {
+		return updateErr
+	}
+
+	for i := range m.j.Phases {
+		if p := m.j.Phases[i].Plan; p != nil && p.ID == m.row.ID {
+			p.RedactedAt = m.at
+
+			return save(ctx, tx, m.j)
+		}
+	}
+
+	return nil
+}
+
+// logVersionOfItem loads the job that holds the log version of r.Item and
+// returns the job and the place of the version in it. It returns
+// history.ErrItemNotFound when the namespace has no such version, or when the
+// unit of the job is not the unit of the item.
+func logVersionOfItem(ctx context.Context, tx Tx, r *history.Redaction) (logSpot, job.Job, error) {
+	notFound := func() (logSpot, job.Job, error) {
+		return logSpot{}, job.Job{}, fmt.Errorf("%w: log version %s", history.ErrItemNotFound, r.Item.Item)
+	}
+
+	row, found, err := tx.Log(ctx, r.Item.Unit.Namespace, r.Item.Item)
+	if err != nil {
+		return logSpot{}, job.Job{}, err
+	}
+
+	if !found {
+		return notFound()
+	}
+
+	j, err := loadJob(ctx, tx, row.Job, r.Item.Unit.Namespace)
+	if errors.Is(err, job.ErrNotFound) {
+		return notFound()
+	}
+
+	if err != nil {
+		return logSpot{}, job.Job{}, err
+	}
+
+	spot, ok := findLogSpot(&j, r.Item.Item)
+	if !ok || jobHistoryUnit(&j) != r.Item.Unit {
+		return notFound()
+	}
+
+	return spot, j, nil
 }
