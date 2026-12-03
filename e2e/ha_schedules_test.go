@@ -352,7 +352,8 @@ func haRecordIDs(ctx context.Context, t *testing.T, conn *pgx.Conn) map[string]b
 	t.Helper()
 
 	rows := haQuery[haIDRow](ctx, t, conn,
-		`SELECT id FROM gate_records WHERE namespace_id = $1 AND point = $2`, e2e.Namespace, haPrunePoint)
+		`SELECT r.id FROM gate_records r JOIN namespaces n ON n.id = r.namespace_id `+
+			`WHERE n.name = $1 AND r.point = $2`, e2e.Namespace, haPrunePoint)
 
 	ids := make(map[string]bool, len(rows))
 	for _, row := range rows {
@@ -677,6 +678,12 @@ func haRecordPrune(t *testing.T, env *e2e.Env, pair backupPair) {
 	// the database, so a small skew between the clocks cannot lose the tick.
 	since := haDatabaseNow(ctx, t, conn) - int64(haPruneTickSkew/time.Millisecond)
 
+	// Wait for the run: every schedule, the prune schedule among them, must
+	// claim a tick after since.
+	haWaitForSchedules(ctx, t, conn, since)
+
+	// The ticks of the prune in the window, final, for the check that two
+	// processes wrote one run for each tick.
 	ops := haPruneOps(ctx, t, conn, since)
 
 	haCheckPruneTicks(t, cluster, ops)
