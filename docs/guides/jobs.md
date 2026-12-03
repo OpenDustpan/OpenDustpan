@@ -190,7 +190,7 @@ holds the caller, the reason, the job, the old and the new log version, and
 `namespace:read-audit` on the namespace:
 
 ```
-curl -H "Authorization: token $TOKEN" "$SERVER/api/audit/entries?organization={namespace}&pageSize=10"
+curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/audit/entries?organization={namespace}&pageSize=10"
 ```
 
 ### What stays

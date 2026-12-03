@@ -69,11 +69,11 @@
   - Check: `make docs-lint` passes on each edited guide, and the docs command test
   - Confirmed by: CI
   - OpenDustpan: `docs/guides/jobs.md`
-- [ ] 6.4 Usability check of `docs/guides/jobs.md`: a person completes the path from the page alone and each error names its command. No file changes: record the result in the pull request.
+- [x] 6.4 Usability check of `docs/guides/jobs.md`: a person completes the path from the page alone and each error names its command. No file changes: record the result in the pull request.
   - Check: a person's walk through, recorded in the pull request body
   - Confirmed by: the reviewer
   - OpenDustpan: `docs/guides/jobs.md` (read only)
-- [ ] 6.5 Run `make check`, then move `openspec/changes/job-artifact-store-redaction/` to the archive with `npx @fission-ai/openspec@1.15.0 archive job-artifact-store-redaction --yes` in the pull request that completes the last task.
+- [x] 6.5 Run `make check`, then move `openspec/changes/job-artifact-store-redaction/` to the archive with `npx @fission-ai/openspec@1.15.0 archive job-artifact-store-redaction --yes` in the pull request that completes the last task.
   - Check: `make check`
   - Confirmed by: CI
   - OpenDustpan: none
