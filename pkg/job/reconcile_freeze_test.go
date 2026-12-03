@@ -91,6 +91,10 @@ func (acmeNamespaces) GetNamespace(_ context.Context, name namespace.Name) (name
 // errFreezeRead is the error of a freeze read that fails.
 var errFreezeRead = errors.New("freeze read failed")
 
+// errFreezeReadBroken is a freeze read error that holds a line break, as the
+// wrapped error of a driver can.
+var errFreezeReadBroken = errors.New("freeze read failed\non the second line")
+
 // listedFreezes is a job.FreezeStore that lists its freezes.
 type listedFreezes struct {
 	job.FreezeStore
@@ -159,7 +163,7 @@ func TestReconcileDispatchWritesDenialEachPass(t *testing.T) {
 		{
 			"a failed freeze read fails closed",
 			&listedFreezes{FreezeStore: nil, freezes: nil, err: errFreezeRead}, nil, reconcileResult(0, 1), 0, 1,
-			"freeze read failed",
+			"could not be read",
 		},
 		{
 			"no freeze dispatches", &listedFreezes{FreezeStore: nil, freezes: nil, err: nil}, nil,
@@ -305,5 +309,163 @@ func TestReconcileFrozenDispatchWritesOneDenial(t *testing.T) {
 
 	if err := e.Validate(); err != nil {
 		t.Fatalf("denial entry does not validate: %v", err)
+	}
+}
+
+// TestReconcileReadFailureWithALineBreakWritesAValidDenial checks that a read
+// error with a line break still writes its denial entry: the reason of a
+// refusal that is not ErrFrozen is fixed text, so the entry stays a valid
+// audit reason and the store accepts it. Remove the fixed reason of denyFrozen
+// and this test fails: the raw error holds a line break, the reason is not
+// valid, and DenyStart refuses the entry.
+func TestReconcileReadFailureWithALineBreakWritesAValidDenial(t *testing.T) {
+	t.Parallel()
+
+	unit, err := identity.UnitObject("opentofu", "acme", "network")
+	if err != nil {
+		t.Fatalf("unit object: %v", err)
+	}
+
+	readErr := errFreezeReadBroken
+	store := &queuedStore{Store: nil, queued: *newFreezeJob(unit), applied: atomic.Int32{}, denied: nil, denyErr: nil}
+
+	r, err := job.NewReconciler(job.ReconcilerConfig{
+		Store: freezingStore{queuedStore: store, listedFreezes: listedFreezes{
+			FreezeStore: nil, freezes: nil, err: readErr,
+		}}, Namespaces: acmeNamespaces{},
+		QueueTimeout: 0, DispatchTimeout: 0, StateTimeout: 0, MaxPlanAge: 0,
+		Approvers: gate.ApproverPolicy{Production: false, IsDev: nil}, Batch: 0, Now: nil,
+		FreshGuard: freshstep.Guard{}, Log: nil,
+	})
+	if err != nil {
+		t.Fatalf("NewReconciler = %v", err)
+	}
+
+	res, err := r.Reconcile(t.Context())
+	if err != nil || res != reconcileResult(0, 1) {
+		t.Fatalf("Reconcile = %+v, %v; want %+v", res, err, reconcileResult(0, 1))
+	}
+
+	checkDeniedCount(t, store, 1)
+
+	e := store.denied[0]
+	if strings.ContainsAny(e.Reason, "\n\r") || strings.Contains(e.Reason, readErr.Error()) {
+		t.Fatalf("denial reason = %q, want the fixed reason without the raw error", e.Reason)
+	}
+
+	if err := e.Validate(); err != nil {
+		t.Fatalf("denial entry does not validate: %v", err)
+	}
+}
+
+// freezingStoreNoDenier is a job.Store and a job.FreezeStore that records no
+// denied start: it is no job.StartDenier, as a store written before the port.
+type freezingStoreNoDenier struct {
+	job.Store
+	listedFreezes
+}
+
+// TestReconcileFrozenDispatchWhenTheStoreIsNoDenier checks the branch for a
+// store that records no denied start: the dispatch stays refused, the run
+// counts the job as waiting and as failed, and no denial entry is written.
+func TestReconcileFrozenDispatchWhenTheStoreIsNoDenier(t *testing.T) {
+	t.Parallel()
+
+	unit, err := identity.UnitObject("opentofu", "acme", "network")
+	if err != nil {
+		t.Fatalf("unit object: %v", err)
+	}
+
+	store := &queuedStore{Store: nil, queued: *newFreezeJob(unit), applied: atomic.Int32{}, denied: nil, denyErr: nil}
+	freezes := listedFreezes{FreezeStore: nil, freezes: []job.Freeze{{
+		ID: "frz-1", Namespace: "acme", Reason: "release week", StartsAt: freezeTestNow().Add(-time.Hour),
+		EndsAt: time.Time{}, CreatedBy: "bo", EndedBy: "",
+	}}, err: nil}
+
+	r, err := job.NewReconciler(job.ReconcilerConfig{
+		Store: freezingStoreNoDenier{Store: store, listedFreezes: freezes}, Namespaces: acmeNamespaces{},
+		QueueTimeout: 0, DispatchTimeout: 0, StateTimeout: 0, MaxPlanAge: 0,
+		Approvers: gate.ApproverPolicy{Production: false, IsDev: nil}, Batch: 0, Now: nil,
+		FreshGuard: freshstep.Guard{}, Log: nil,
+	})
+	if err != nil {
+		t.Fatalf("NewReconciler = %v", err)
+	}
+
+	res, err := r.Reconcile(t.Context())
+	if err != nil {
+		t.Fatalf("Reconcile = %v", err)
+	}
+
+	want := job.ReconcileResult{
+		Ended: 0, Expired: 0, Dispatched: 0, Gated: 0, Replanned: 0, Waiting: 1, Skipped: 0, Failed: 1,
+	}
+
+	if res != want {
+		t.Fatalf("Reconcile = %+v, want %+v", res, want)
+	}
+
+	if store.applied.Load() != 0 || len(store.denied) != 0 {
+		t.Fatalf("Apply calls = %d, denial entries = %d, want none", store.applied.Load(), len(store.denied))
+	}
+}
+
+// errFenceRead is the error of a namespace read that fails, so the fence of
+// the denial entry cannot be read.
+var errFenceRead = errors.New("the namespace is down")
+
+// brokenNamespaces is a job.NamespaceReader whose read fails.
+type brokenNamespaces struct{}
+
+// GetNamespace implements job.NamespaceReader.
+func (brokenNamespaces) GetNamespace(_ context.Context, _ namespace.Name) (namespace.Namespace, error) {
+	return namespace.Namespace{
+		CreatedAt: time.Time{}, ID: "", Name: "", PrimaryInstallation: "",
+		Overrides: namespace.Overrides{Forced: false, Unlocked: false}, FailoverVersion: 0,
+	}, errFenceRead
+}
+
+// TestReconcileFrozenDispatchWhenTheFenceFails checks the branch for a fence
+// that the run cannot read: the denial is not written, the run skips the job,
+// and the dispatch stays refused.
+func TestReconcileFrozenDispatchWhenTheFenceFails(t *testing.T) {
+	t.Parallel()
+
+	unit, err := identity.UnitObject("opentofu", "acme", "network")
+	if err != nil {
+		t.Fatalf("unit object: %v", err)
+	}
+
+	store := &queuedStore{Store: nil, queued: *newFreezeJob(unit), applied: atomic.Int32{}, denied: nil, denyErr: nil}
+	freezes := listedFreezes{FreezeStore: nil, freezes: []job.Freeze{{
+		ID: "frz-1", Namespace: "acme", Reason: "release week", StartsAt: freezeTestNow().Add(-time.Hour),
+		EndsAt: time.Time{}, CreatedBy: "bo", EndedBy: "",
+	}}, err: nil}
+
+	r, err := job.NewReconciler(job.ReconcilerConfig{
+		Store: freezingStore{queuedStore: store, listedFreezes: freezes}, Namespaces: brokenNamespaces{},
+		QueueTimeout: 0, DispatchTimeout: 0, StateTimeout: 0, MaxPlanAge: 0,
+		Approvers: gate.ApproverPolicy{Production: false, IsDev: nil}, Batch: 0, Now: nil,
+		FreshGuard: freshstep.Guard{}, Log: nil,
+	})
+	if err != nil {
+		t.Fatalf("NewReconciler = %v", err)
+	}
+
+	res, err := r.Reconcile(t.Context())
+	if err != nil {
+		t.Fatalf("Reconcile = %v", err)
+	}
+
+	want := job.ReconcileResult{
+		Ended: 0, Expired: 0, Dispatched: 0, Gated: 0, Replanned: 0, Waiting: 1, Skipped: 1, Failed: 0,
+	}
+
+	if res != want {
+		t.Fatalf("Reconcile = %+v, want %+v", res, want)
+	}
+
+	if store.applied.Load() != 0 || len(store.denied) != 0 {
+		t.Fatalf("Apply calls = %d, denial entries = %d, want none", store.applied.Load(), len(store.denied))
 	}
 }

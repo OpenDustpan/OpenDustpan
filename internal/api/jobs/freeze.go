@@ -234,6 +234,8 @@ func (h *Handler) endFreeze(w http.ResponseWriter, r *http.Request, p identity.P
 			reason = reasonFreezeUnlisted
 		case errors.Is(err, job.ErrFreezeDamaged):
 			reason = reasonFreezeDamaged
+		default:
+			// reason stays reasonFreezeRead for any other store read failure.
 		}
 
 		h.recordFreezeRefusal(ctx, r, p, t.ns.Name, reason)

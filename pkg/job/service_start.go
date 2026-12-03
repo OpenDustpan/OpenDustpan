@@ -903,18 +903,27 @@ func (s *service) persist(ctx context.Context, j *Job, fence namespace.Fence, e 
 // write fails, it fails closed: the start stays refused, the error wraps both
 // the refusal and the write error, and it is no *DenialRecordedError, so the
 // caller knows that no entry exists. A store that is no StartDenier fails the
-// same way. Any other err is returned as it is.
+// same way. When err is ErrFreezeDamaged, a stored freeze that this version
+// cannot read, it writes the entry with the reason of the damage the same way.
+// Any other err is returned as it is.
 //
 // Defense in depth: the store refuses a change dispatch in a freeze too, and
 // the freeze gate of persist refuses it before the store. This write does not
 // rely on either of them: it runs for the refusal of each of them, and for
 // the refusal of a break-glass start without the break-freeze action.
 func (s *service) recordFrozen(ctx context.Context, fence namespace.Fence, start audit.Entry, err error) error {
-	if !errors.Is(err, ErrFrozen) {
+	if !errors.Is(err, ErrFrozen) && !errors.Is(err, ErrFreezeDamaged) {
 		return err
 	}
 
-	return s.writeDenial(ctx, fence, start, frozenReason(err), err)
+	reason := frozenReason(err)
+	if errors.Is(err, ErrFreezeDamaged) {
+		// A damaged freeze has no ID to name: the store read a freeze that
+		// this version cannot read, so the refusal never names one.
+		reason = "a stored change freeze is damaged, so the start is refused"
+	}
+
+	return s.writeDenial(ctx, fence, start, reason, err)
 }
 
 // recordGateRefusal returns err for a start that the freeze gate refused. A

@@ -108,6 +108,29 @@ func TestStartFrozenByTheStoreWithNoIDWritesOneDenial(t *testing.T) {
 	checkDenial(t, r, "freeze is active")
 }
 
+// Layer: the service, for a store that refuses the dispatch with a damaged
+// freeze: the store read an active freeze that this version cannot read, as
+// the SQL store does for a row with an empty ID. The refusal writes its
+// denial entry like a frozen refusal. Remove the ErrFreezeDamaged case of
+// recordFrozen and this test fails: the start stays refused, and no entry is
+// written.
+func TestStartFrozenDamagedByTheStoreWritesOneDenial(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t, allowApply, storeFails(job.ErrFreezeDamaged))
+
+	_, err := r.svc.Start(t.Context(), actorOf("ada"), refreshRequest(r))
+	if !errors.Is(err, job.ErrFreezeDamaged) {
+		t.Fatalf("Start = %v, want ErrFreezeDamaged", err)
+	}
+
+	if _, ok := errors.AsType[*job.DenialRecordedError](err); !ok {
+		t.Fatalf("Start = %v, want a DenialRecordedError", err)
+	}
+
+	checkDenial(t, r, "damaged")
+}
+
 // Fail closed: when the denial write fails, the start stays refused with
 // ErrFrozen, and the error says that no denial entry exists.
 func TestStartFrozenWhenTheDenialWriteFails(t *testing.T) {

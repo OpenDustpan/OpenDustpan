@@ -64,6 +64,10 @@ type fakeFreezes struct {
 	// listErr, when set, is the error of each ListFreezes call. Only a test
 	// sets it.
 	listErr error
+	// listErrAfter, when above 0, makes listErr fail the calls after it only,
+	// so a test fails one read of the handler and not the reads before it.
+	// Only a test sets it.
+	listErrAfter int
 }
 
 var errEndlessList = errors.New("ListFreezes called too often: the loop of the handler does not end")
@@ -129,12 +133,8 @@ func (f *fakeFreezes) ListFreezes(
 	defer f.mu.Unlock()
 
 	f.listCalls++
-	if f.maxListCalls > 0 && f.listCalls > f.maxListCalls {
-		return nil, errEndlessList
-	}
-
-	if f.listErr != nil {
-		return nil, f.listErr
+	if err := f.listError(f.listCalls); err != nil {
+		return nil, err
 	}
 
 	var out []job.Freeze
@@ -163,6 +163,21 @@ func (f *fakeFreezes) ListFreezes(
 	}
 
 	return out[:min(len(out), page.Limit)], nil
+}
+
+// listError returns the error of the call number n, or nil. maxListCalls
+// stops a loop that never ends, so that the test fails instead of hanging.
+// listErrAfter, when above 0, makes listErr fail the calls after it only.
+func (f *fakeFreezes) listError(n int) error {
+	if f.maxListCalls > 0 && n > f.maxListCalls {
+		return errEndlessList
+	}
+
+	if f.listErr != nil && (f.listErrAfter == 0 || n > f.listErrAfter) {
+		return f.listErr
+	}
+
+	return nil
 }
 
 // openIn reports whether a freeze of ns has no end. The caller holds mu.
@@ -268,7 +283,7 @@ func newFreezeFixture(t *testing.T, holds ...string) freezeFixture {
 	authz := newAuthorizer(kept...)
 	freezes := &fakeFreezes{
 		mu: sync.Mutex{}, freezes: nil, entries: nil, hideEnded: false, beforeEnd: nil, listCalls: 0, maxListCalls: 0,
-		listErr: nil,
+		listErr: nil, listErrAfter: 0,
 	}
 	starter := newFakeStarter(t)
 	entries := newTestAudit()
@@ -850,6 +865,30 @@ func checkPageTokenDenial(t *testing.T, f freezeFixture) {
 	}
 }
 
+// TestFreezeListBadPageTokenAudited checks the refusal of a bad page token of
+// the freeze list: the answer is 400, its text names the list route as the
+// command that helps, and the denial entry names namespace:read. Remove the
+// refusal, its text or its entry, and this test fails.
+func TestFreezeListBadPageTokenAudited(t *testing.T) {
+	t.Parallel()
+
+	// The seeding opens and ends freezes, so the caller holds the manage
+	// action too. The refusal itself needs the read action only.
+	f := newFreezeFixture(t, string(identity.ActionNamespaceRead)+" acme",
+		string(identity.ActionNamespaceManageFreezes)+" acme")
+	seedEndedFreezes(t, f)
+
+	rec := freezeRequest(t, f.h, http.MethodGet, freezesURL+"?pageSize=1&pageToken=not-a-token", "")
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("list with a bad page token = %d %s, want 400", rec.Code, rec.Body.String())
+	}
+
+	checkErrorBody(t, rec.Body.String(), "request.page-token-invalid",
+		"GET /api/dustpan/v1/namespaces/{namespace}/freezes")
+
+	checkPageTokenDenial(t, f)
+}
+
 // checkFreezePage reads the page of token with a page size of 1, checks that
 // it holds one freeze, and appends the reason of that freeze to reasons.
 func checkFreezePage(t *testing.T, f freezeFixture, token string, reasons *[]string) listWire {
@@ -952,6 +991,10 @@ func TestFreezeEndAnswers500WhenTheStoreOmitsTheEndedFreeze(t *testing.T) {
 	if len(f.freezes.freezes) != 1 || f.freezes.freezes[0].EndsAt.IsZero() {
 		t.Fatalf("store after the end = %+v, want the one freeze, ended", f.freezes.freezes)
 	}
+
+	// The refusal of the answer has its entry, with the reason of the store
+	// that does not list the freeze it just ended.
+	checkDenialOf(t, f, identity.ActionNamespaceManageFreezes, "does not list")
 }
 
 // damagedFreeze returns an ended freeze of acme with an empty ID, which starts
@@ -1032,6 +1075,33 @@ func TestFreezeEndWhenTheReadFailsWritesOneDenial(t *testing.T) {
 	checkDenialOf(t, f, identity.ActionNamespaceManageFreezes, "could not be read")
 }
 
+// Fail closed: when the read for the answer fails after the end committed,
+// the end answers 500, keeps the end, and the refusal of the answer has its
+// own denial entry. Only the second ListFreezes call fails, so the test
+// reaches the read of freezeByID and not the read of the active freeze, which
+// TestFreezeEndWhenTheReadFailsWritesOneDenial fails at first. Remove the
+// denial of that read and this test fails.
+func TestFreezeEndWhenTheReadAfterTheEndFailsWritesOneDenial(t *testing.T) {
+	t.Parallel()
+
+	f := newFreezeFixture(t, string(identity.ActionNamespaceRead)+" acme",
+		string(identity.ActionNamespaceManageFreezes)+" acme")
+	f.openFreeze(t)
+	f.freezes.listErr = errListDown
+	f.freezes.listErrAfter = 1
+
+	rec := freezeRequest(t, f.h, http.MethodPost, freezeEndURL, "")
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("end with a failed read after the end = %d %s, want 500", rec.Code, rec.Body.String())
+	}
+
+	if len(f.freezes.freezes) != 1 || f.freezes.freezes[0].EndsAt.IsZero() {
+		t.Fatalf("store after the failed read = %+v, want the one freeze, ended", f.freezes.freezes)
+	}
+
+	checkDenialOf(t, f, identity.ActionNamespaceManageFreezes, "could not be read")
+}
+
 // Layer: the end route. The page read after the end is full, and its last
 // freeze has an empty ID. An empty cursor reads the first page again, so the
 // loop would never end. The route must fail at once with a damaged freeze.
@@ -1065,6 +1135,10 @@ func TestFreezeEndWithAnEmptyIDInTheMiddleOfAPageEndsTheLoop(t *testing.T) {
 		t.Fatalf("ListFreezes calls = %d, want at most 3: the loop must stop at the damaged freeze",
 			f.freezes.listCalls)
 	}
+
+	// The refusal of the damaged freeze has its entry, which names freeze
+	// management on the namespace.
+	checkDenialOf(t, f, identity.ActionNamespaceManageFreezes, "damaged")
 }
 
 // TestFreezeEndAfterAnotherCallerEndedTheFreeze checks the end of a freeze that
@@ -1352,6 +1426,24 @@ func TestBreakGlassRefusalWritesAuditEntry(t *testing.T) {
 }
 
 const reasonFrozenText = "a change freeze is active"
+
+// TestFrozenRefusalTextNamesListRoute checks the text of the 409 job.frozen
+// answer of a refused start: it names the freeze list route as the command
+// that helps. The text comes from job.ErrFrozen, so the test fails when that
+// text loses the route.
+func TestFrozenRefusalTextNamesListRoute(t *testing.T) {
+	t.Parallel()
+
+	f := newFreezeFixture(t, string(identity.ActionNamespaceRead)+" acme")
+	f.openFreeze(t)
+
+	rec := post(t, f.h, testToken, fmt.Sprintf(breakBodyFormat, "hotfix"))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("break-glass start without the action = %d %s, want 409", rec.Code, rec.Body.String())
+	}
+
+	checkErrorBody(t, rec.Body.String(), "job.frozen", "GET /api/dustpan/v1/namespaces/{namespace}/freezes")
+}
 
 func TestStartRequestBreakFreezeReasonIsOptional(t *testing.T) {
 	t.Parallel()

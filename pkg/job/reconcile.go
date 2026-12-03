@@ -414,8 +414,11 @@ func (run *reconcileRun) checkFreeze(ctx context.Context, j *Job) error {
 
 // denyFrozen writes the denial entry of a dispatch that a freeze refused, with
 // recordFrozen's text, in one fenced transaction. The job stays queued. A
-// store that cannot write the entry, or a failed write, is logged and counted
-// for the job: the dispatch stays refused.
+// refusal that is not ErrFrozen gets the fixed reason of gateFailureReason,
+// and its raw error goes to the log only: a raw error can hold a line break or
+// more text than the limit of an audit reason. A store that cannot write the
+// entry, or a failed write, is logged and counted for the job: the dispatch
+// stays refused.
 func (run *reconcileRun) denyFrozen(ctx context.Context, j *Job, refusal error) {
 	denier, ok := run.r.cfg.Store.(StartDenier)
 	if !ok {
@@ -443,7 +446,9 @@ func (run *reconcileRun) denyFrozen(ctx context.Context, j *Job, refusal error) 
 	if errors.Is(refusal, ErrFrozen) {
 		reason += frozenReason(refusal)
 	} else {
-		reason += refusal.Error()
+		reason += gateFailureReason(refusal)
+		run.r.cfg.Log.WarnContext(ctx, "job reconcile could not check the freezes of a job",
+			slog.String("job", string(j.ID)), slog.String("error", refusal.Error()))
 	}
 	denial := run.entry(j, action, reason)
 	denial.Outcome = audit.OutcomeDenied
