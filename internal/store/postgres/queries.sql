@@ -5936,6 +5936,12 @@ FROM redactions AS r
 JOIN namespaces AS n ON n.id = r.namespace_id
 WHERE r.id = sqlc.arg(id) AND n.name = sqlc.arg(namespace);
 
+-- name: GetRedactionInNamespace :one
+SELECT r.id
+FROM redactions AS r
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE r.id = sqlc.arg(id) AND n.name = sqlc.arg(namespace);
+
 -- name: GetRedactionOfItem :one
 SELECT r.id, n.name AS namespace, r.tool, r.unit_id, r.kind, r.item_id, r.cause, r.reason, r.actor_subject,
        r.actor_token_id, r.actor_job_id, r.item_key_id, r.audit_hash, r.blob_keys, r.redacted_at_ms
@@ -5943,12 +5949,6 @@ FROM redactions AS r
 JOIN namespaces AS n ON n.id = r.namespace_id
 WHERE n.name = sqlc.arg(namespace) AND r.tool = sqlc.arg(tool) AND r.unit_id = sqlc.arg(unit_id)
   AND r.kind = sqlc.arg(kind) AND r.item_id = sqlc.arg(item_id);
-
--- name: GetRedactionInNamespace :one
-SELECT r.id
-FROM redactions AS r
-JOIN namespaces AS n ON n.id = r.namespace_id
-WHERE r.id = sqlc.arg(id) AND n.name = sqlc.arg(namespace);
 
 -- name: GetRedactionTargetState :one
 SELECT t.state

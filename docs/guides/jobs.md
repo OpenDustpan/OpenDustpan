@@ -129,8 +129,9 @@ ended, answers 409 with the code `job.wrong-state`.
 
 ## Redact a log
 
-The `log-redactions` route needs `unit:redact` on the unit. No role holds that
-action now. Send a JSON body with these fields:
+The `log-redactions` route needs `unit:redact` on the unit. The built-in
+`admin` role holds that action. The `viewer`, `planner`, `writer` and
+`maintainer` roles do not. Send a JSON body with these fields:
 
 | Field | Meaning |
 | --- | --- |

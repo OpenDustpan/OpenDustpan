@@ -392,7 +392,8 @@ func newArtRig(t *testing.T, faults ...blobfault.Fault) *artRig {
 
 	store := &artStore{
 		jobs: empty, plan: nil, rows: map[string][]job.ChunkRow{}, reserved: map[string]secret.ItemKey{},
-		sealer: sealer.MemorySealer, unit: object, foreign: false, jobID: artJob, failRedact: 0, calls: nil, reads: 0,
+		sealer: sealer.MemorySealer, unit: object, foreign: false, jobID: artJob, planAnswer: nil, failRedact: 0,
+		calls: nil, reads: 0,
 	}
 
 	r := &artRig{
@@ -921,14 +922,23 @@ func TestArtifactStoreHostilePlanRecordOfAnotherID(t *testing.T) {
 	t.Parallel()
 
 	r := newArtRig(t)
-	r.store.plan = &job.PlanRef{ID: "pln-1"}
-	r.store.planAnswer = &job.PlanRef{ID: "pln-other"}
+	r.store.plan = &job.PlanRef{
+		ID: "pln-1", ItemKey: "itk-p", StateVersion: "sv-1", Parts: nil, CreatedAt: time.Time{},
+		ExpiresAt: time.Time{}, RedactedAt: time.Time{},
+	}
+	r.store.planAnswer = &job.PlanRef{
+		ID: "pln-other", ItemKey: "itk-q", StateVersion: "sv-1", Parts: nil, CreatedAt: time.Time{},
+		ExpiresAt: time.Time{}, RedactedAt: time.Time{},
+	}
 	rec := r.redaction(job.PlanItem(r.unit, "pln-1"), history.CauseRequest)
 
 	err := r.redact(t.Context(), rec, r.fence())
 	if !errors.Is(err, history.ErrItemNotFound) || len(r.store.calls) != 0 {
-		t.Errorf("Redact of a plan whose record names another ID = %v with the calls %v, want ErrItemNotFound and no call",
-			err, r.store.calls)
+		t.Errorf(
+			"Redact of a plan whose record names another ID = %v with the calls %v, want ErrItemNotFound and no call",
+			err,
+			r.store.calls,
+		)
 	}
 }
 

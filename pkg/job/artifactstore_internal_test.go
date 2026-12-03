@@ -4,6 +4,9 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/secret"
 )
 
 // TestArtifactStoresAppendChunkRefusesTheChunkAfterTheLimit calls the writer of
@@ -13,9 +16,20 @@ import (
 func TestArtifactStoresAppendChunkRefusesTheChunkAfterTheLimit(t *testing.T) {
 	t.Parallel()
 
-	w := &logWrite{rec: &ArtifactRecord{Job: "job-art-1"}, version: ""}
+	w := &logWrite{
+		ns: "", rec: &ArtifactRecord{
+			Job: "job-art-1", Unit: identity.Object{}, Step: "", Plan: nil, Log: nil, ChunkKeys: nil,
+		},
+		version: "",
+		item: secret.ItemRef{
+			Scope: secret.Scope{Namespace: "acme", ID: "unt-1"}, Kind: secret.ItemKindJobLog, Item: "jlv-old",
+		},
+	}
 
-	err := (&ArtifactStores{}).appendChunk(t.Context(), w, &chunkSet{}, MaxLogChunks, []byte("x"))
+	err := (&ArtifactStores{
+		ArtifactReads: nil, records: nil, redactions: nil, jobs: nil, blobs: nil, sealer: nil, namespaces: nil,
+		now: nil,
+	}).appendChunk(t.Context(), w, &chunkSet{rows: nil, refs: nil, whole: nil, sum: "", size: 0}, MaxLogChunks, []byte("x"))
 	if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "a log has at most") {
 		t.Fatalf("appendChunk at the limit = %v, want ErrInvalid and the limit text", err)
 	}
