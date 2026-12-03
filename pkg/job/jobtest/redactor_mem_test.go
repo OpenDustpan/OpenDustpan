@@ -172,6 +172,7 @@ func (m *memArtifacts) Seed(
 				ID: item.Item, ItemKey: keyID, Version: 1, Chunks: 1, SHA256: "s1", Size: 1, CreatedAt: at,
 				ClosedAt: closed, ExpiresAt: history.ExpiresAt(at, history.DefaultRetention),
 				RedactedAt: time.Time{}, ReplacedBy: "", Matches: 0,
+				Replaces: "",
 			},
 			current: s == historytest.SituationCurrentLog,
 			mark:    "",
@@ -524,12 +525,24 @@ func (m *memArtifacts) NoteShredFailure(_ context.Context, sf history.ShredFailu
 
 // RequeueShreds implements history.RedactionLog: each target named in
 // names is pending again, with its count of tries.
-func (m *memArtifacts) RequeueShreds(_ context.Context, names []string) error {
+func (m *memArtifacts) RequeueShreds(_ context.Context, names []string, f namespace.Fence) error {
+	if slices.Contains(names, "") {
+		return fmt.Errorf("%w: a requeued shred target has no name", history.ErrInvalidRedaction)
+	}
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	if err := m.fenced(f); err != nil {
+		return err
+	}
+
 	for id := range m.redactions {
 		r := m.redactions[id]
+		if r.Item.Unit.Namespace != f.Namespace {
+			continue
+		}
+
 		r.Targets = slices.Clone(r.Targets)
 
 		for i := range r.Targets {
@@ -692,6 +705,7 @@ func TestRedactionRules(t *testing.T) {
 		ID: "jlv-1", ItemKey: "ik-1", Version: 1, Chunks: 1, SHA256: "s1", Size: 1, CreatedAt: at,
 		ClosedAt: at, ExpiresAt: history.ExpiresAt(at, history.DefaultRetention), RedactedAt: time.Time{},
 		ReplacedBy: "", Matches: 0,
+		Replaces: "",
 	}
 	open := closed
 	open.ClosedAt = time.Time{}

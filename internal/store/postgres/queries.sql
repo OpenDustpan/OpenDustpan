@@ -1720,6 +1720,29 @@ WHERE stack_id = $1 AND id = $2;
 UPDATE updates SET journal_closed = TRUE
 WHERE stack_id = $1 AND id = $2;
 
+-- name: CreateAgentRecord :execrows
+INSERT INTO agent_record (principal_id, fallback_group_id, creator_id, created_at_ms)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT DO NOTHING;
+
+-- name: CreateAgentSponsor :execrows
+INSERT INTO agent_sponsor (principal_id, sponsor_id, added_by, added_at_ms)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT DO NOTHING;
+
+-- name: GetAgentRecord :one
+SELECT principal_id, fallback_group_id, creator_id, created_at_ms FROM agent_record
+WHERE principal_id = $1;
+
+-- name: GetAgentSponsorCheck :one
+SELECT id, kind, disabled_at_ms FROM principals
+WHERE id = $1 AND deleted_at_ms IS NULL;
+
+-- name: ListAgentSponsors :many
+SELECT principal_id, sponsor_id, added_by, added_at_ms FROM agent_sponsor
+WHERE principal_id = $1
+ORDER BY sponsor_id;
+
 -- name: CreatePrincipal :execrows
 INSERT INTO principals (id, subject, display_name, kind, source, created_at_ms, updated_at_ms, namespace, break_glass)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
@@ -3164,6 +3187,122 @@ ON CONFLICT (provider_id) DO NOTHING;
 -- name: GetOIDCProviderIssuer :one
 SELECT issuer FROM oidc_providers WHERE provider_id = $1;
 
+-- name: CreateAgentSecretItem :execrows
+INSERT INTO agent_secret_items (ref, name, ciphertext, created_at_ms, changed_at_ms, last_used_at_ms)
+VALUES ($1, $2, $3, $4, $5, 0);
+
+-- name: DeleteAgentConnectionCurrent :execrows
+DELETE FROM agent_connection_current
+WHERE ref = 'cur-1';
+
+-- name: DeleteAgentConnectionPending :execrows
+DELETE FROM agent_connection_pending
+WHERE probe_id = $1;
+
+-- name: DeleteAgentConnectionPendingAll :execrows
+DELETE FROM agent_connection_pending;
+
+-- name: DeleteAgentEgressAllowlistHosts :exec
+DELETE FROM agent_egress_allowlist_hosts;
+
+-- name: DeleteAgentEgressAllowlistRules :exec
+DELETE FROM agent_egress_allowlist_rules;
+
+-- name: DeleteAgentSecretItem :execrows
+DELETE FROM agent_secret_items
+WHERE ref = $1;
+
+-- name: DeleteAgentSecretRefs :exec
+DELETE FROM agent_secret_refs
+WHERE ref = $1;
+
+-- name: DeleteAgentSecretRefsAll :exec
+DELETE FROM agent_secret_refs;
+
+-- name: GetAgentConnectionCurrent :one
+SELECT document, version
+FROM agent_connection_current
+WHERE ref = 'cur-1';
+
+-- name: GetAgentConnectionPending :one
+SELECT document, version
+FROM agent_connection_pending
+WHERE probe_id = $1;
+
+-- name: GetAgentSecretItem :one
+SELECT ref, name, created_at_ms, changed_at_ms, last_used_at_ms
+FROM agent_secret_items
+WHERE ref = $1;
+
+-- name: GetAgentSecretItemCiphertext :one
+SELECT ciphertext
+FROM agent_secret_items
+WHERE ref = $1;
+
+-- name: InsertAgentEgressAllowlistHost :exec
+INSERT INTO agent_egress_allowlist_hosts (id, host)
+VALUES ($1, $2);
+
+-- name: InsertAgentEgressAllowlistRule :exec
+INSERT INTO agent_egress_allowlist_rules (id, cidr, port, http)
+VALUES ($1, $2, $3, $4);
+
+-- name: InsertAgentSecretRef :exec
+INSERT INTO agent_secret_refs (ref, secret)
+VALUES ($1, $2);
+
+-- name: ListAgentConnectionPending :many
+SELECT probe_id, document, version
+FROM agent_connection_pending
+ORDER BY created_at_ms, probe_id;
+
+-- name: ListAgentEgressAllowlistHosts :many
+SELECT host
+FROM agent_egress_allowlist_hosts
+ORDER BY id;
+
+-- name: ListAgentEgressAllowlistRules :many
+SELECT cidr, port, http
+FROM agent_egress_allowlist_rules
+ORDER BY id;
+
+-- name: ListAgentSecretItems :many
+SELECT ref, name, created_at_ms, changed_at_ms, last_used_at_ms
+FROM agent_secret_items
+ORDER BY created_at_ms DESC, ref;
+
+-- name: PutAgentConnectionCurrent :exec
+-- The current document keeps its creation time when it is replaced.
+INSERT INTO agent_connection_current (ref, document, version, created_at_ms, changed_at_ms)
+VALUES ('cur-1', $1, $2, $3, $4)
+ON CONFLICT (ref) DO UPDATE SET
+    document = excluded.document,
+    version = excluded.version,
+    changed_at_ms = excluded.changed_at_ms;
+
+-- name: PutAgentConnectionPending :exec
+INSERT INTO agent_connection_pending (probe_id, document, version, created_at_ms)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (probe_id) DO UPDATE SET
+    document = excluded.document,
+    version = excluded.version,
+    created_at_ms = excluded.created_at_ms;
+
+-- name: ReplaceAgentSecretItem :one
+-- The new change time is after the old one, also when two writes share one
+-- millisecond.
+UPDATE agent_secret_items
+SET ciphertext = sqlc.arg('ciphertext'),
+    changed_at_ms = GREATEST(sqlc.arg('changed_at_ms')::bigint, changed_at_ms + 1)
+WHERE ref = sqlc.arg('ref')
+RETURNING ref, name, created_at_ms, changed_at_ms, last_used_at_ms;
+
+-- name: SetAgentEgressAllowlist :exec
+INSERT INTO agent_egress_allowlist (id, updated_at_ms)
+VALUES (1, $1)
+ON CONFLICT (id) DO UPDATE SET
+    updated_at_ms = excluded.updated_at_ms;
+
 -- name: CreateInstallationSecretKey :execrows
 -- The first seal in an installation scope stores its key. A concurrent
 -- first seal keeps the stored key.
@@ -3986,13 +4125,14 @@ UPDATE workspace_claims SET state = 'ended', ended_at_ms = $1 WHERE id = $2 AND 
 -- claim lock of the workspace, and the unique key refuses a repeat.
 INSERT INTO workspace_claims (
     id, workspace_id, seq, base, addresses, principal, job_id, trigger_name, state, started_at_ms, ended_at_ms,
-    lease_ends_at_ms
+    lease_ends_at_ms, blocker_id, overlap_address
 )
 VALUES (
     sqlc.arg(id), sqlc.arg(workspace_id),
     (SELECT COALESCE(MAX(c.seq), 0) + 1 FROM workspace_claims AS c WHERE c.workspace_id = sqlc.arg(workspace_id)),
     sqlc.arg(base), sqlc.arg(addresses), sqlc.arg(principal), sqlc.arg(job_id), sqlc.arg(trigger_name),
-    'accepted', sqlc.arg(started_at_ms), 0, sqlc.arg(lease_ends_at_ms)
+    sqlc.arg(state), sqlc.arg(started_at_ms), 0, sqlc.arg(lease_ends_at_ms), sqlc.arg(blocker_id),
+    sqlc.arg(overlap_address)
 );
 
 -- name: InsertWorkspaceClaimTouch :exec
@@ -4033,7 +4173,7 @@ SELECT version_id, addresses FROM workspace_claim_touches WHERE workspace_id = $
 
 -- name: ListWorkspaceClaims :many
 SELECT id, workspace_id, base, addresses, principal, job_id, trigger_name, state, started_at_ms, ended_at_ms,
-       lease_ends_at_ms, renewed_at_ms
+       lease_ends_at_ms, renewed_at_ms, blocker_id, overlap_address
 FROM workspace_claims WHERE workspace_id = $1 ORDER BY seq;
 
 -- name: LockWorkspaceForClaims :one
@@ -4049,7 +4189,7 @@ UPDATE workspace_claims SET lease_ends_at_ms = sqlc.arg(lease_ends_at_ms), renew
 WHERE id = sqlc.arg(id) AND workspace_id = sqlc.arg(workspace_id) AND principal = sqlc.arg(principal)
   AND state = 'accepted' AND lease_ends_at_ms > sqlc.arg(now_ms)
 RETURNING id, workspace_id, base, addresses, principal, job_id, trigger_name, state, started_at_ms, ended_at_ms,
-          lease_ends_at_ms, renewed_at_ms;
+          lease_ends_at_ms, renewed_at_ms, blocker_id, overlap_address;
 
 -- name: AdvanceWorkspaceBlameCursor :execrows
 -- Moves the blame cursor of a workspace up to an ordinal. It changes nothing,
@@ -4757,12 +4897,14 @@ WHERE n.name = sqlc.arg(namespace) AND j.idempotency_key = sqlc.arg(idempotency_
 
 -- name: UpdateJob :execrows
 -- It changes no row when the stored version is not the one that the caller
--- read.
+-- read. The query never sets or changes a key: only an update that carries
+-- the clear signal clears the stored key.
 UPDATE jobs
 SET state = sqlc.arg(state), wait = sqlc.arg(wait), current_phase = sqlc.arg(current_phase),
     current_changes = sqlc.arg(current_changes), current_operation = sqlc.arg(current_operation),
     version = sqlc.arg(version), body = sqlc.arg(body), updated_at_ms = sqlc.arg(updated_at_ms),
-    state_changed_at_ms = sqlc.arg(state_changed_at_ms)
+    state_changed_at_ms = sqlc.arg(state_changed_at_ms),
+    idempotency_key = CASE WHEN sqlc.arg(clear_key)::boolean THEN '' ELSE idempotency_key END
 WHERE id = sqlc.arg(id) AND version = sqlc.arg(prev_version);
 
 -- name: CountOpenJobsOfUnit :one
@@ -4812,19 +4954,39 @@ ORDER BY j.seq
 LIMIT sqlc.arg(max_rows);
 
 -- name: GetActiveJobFreeze :one
-SELECT f.id FROM job_freezes AS f
-JOIN namespaces AS n ON n.id = f.namespace_id
-WHERE n.name = sqlc.arg(namespace) AND f.starts_at_ms <= sqlc.arg(now_ms)
+-- The read locks the namespace row FOR SHARE, so a freeze create that locks
+-- the same row FOR NO KEY UPDATE waits, and a freeze that the create commits
+-- first is seen here. The left join keeps the namespace row when no freeze is
+-- active, so the read locks the row either way. A lock on a freeze row alone
+-- locks an existing row only.
+-- Defense in depth: the fence check of a write transaction locks the same
+-- namespace row FOR UPDATE (GetFailoverVersionForUpdate); this lock stays so
+-- that a read outside a fenced write cannot pass a freeze create.
+SELECT f.id AS id
+FROM namespaces AS n
+LEFT JOIN job_freezes AS f
+  ON f.namespace_id = n.id AND f.starts_at_ms <= sqlc.arg(now_ms)
   AND (f.ends_at_ms = 0 OR sqlc.arg(now_ms) < f.ends_at_ms)
-ORDER BY f.starts_at_ms, f.id
-LIMIT 1;
+WHERE n.name = sqlc.arg(namespace)
+ORDER BY f.starts_at_ms NULLS LAST, f.id
+LIMIT 1
+FOR SHARE OF n;
 
 -- name: InsertJobFreeze :execrows
-INSERT INTO job_freezes (id, namespace_id, reason, starts_at_ms, ends_at_ms, created_by, ended_by)
-VALUES (
-    sqlc.arg(id), (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace)), sqlc.arg(reason),
-    sqlc.arg(starts_at_ms), sqlc.arg(ends_at_ms), sqlc.arg(created_by), sqlc.arg(ended_by)
+-- The insert locks the namespace row FOR NO KEY UPDATE before it inserts, so
+-- a dispatch that reads the active freeze with the same row FOR SHARE waits,
+-- and a freeze that this insert makes cannot pass a dispatch that read no
+-- freeze. A lock on the freeze row alone locks an existing row only.
+-- Defense in depth: the fence check of a write transaction locks the same
+-- namespace row FOR UPDATE (GetFailoverVersionForUpdate); this lock stays so
+-- that an insert without that fence lock cannot pass a dispatch.
+WITH locked AS (
+    SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace) FOR NO KEY UPDATE
 )
+INSERT INTO job_freezes (id, namespace_id, reason, starts_at_ms, ends_at_ms, created_by, ended_by)
+SELECT sqlc.arg(id), locked.id, sqlc.arg(reason), sqlc.arg(starts_at_ms), sqlc.arg(ends_at_ms),
+       sqlc.arg(created_by), sqlc.arg(ended_by)
+FROM locked
 ON CONFLICT (id) DO NOTHING;
 
 -- name: GetJobFreeze :one
@@ -4842,7 +5004,9 @@ SELECT f.id, n.name AS namespace, f.reason, f.starts_at_ms, f.ends_at_ms, f.crea
 FROM job_freezes AS f
 JOIN namespaces AS n ON n.id = f.namespace_id
 WHERE n.name = sqlc.arg(namespace) AND (f.ends_at_ms = 0 OR f.ends_at_ms > sqlc.arg(since_ms))
-ORDER BY f.starts_at_ms, f.id;
+  AND (f.starts_at_ms > sqlc.arg(after_starts_ms) OR (f.starts_at_ms = sqlc.arg(after_starts_ms) AND f.id > sqlc.arg(after_id)))
+ORDER BY f.starts_at_ms, f.id
+LIMIT sqlc.arg(max_rows);
 
 -- name: FinalizeReleasedUnitState :one
 -- Make the current state version of the unit final, with the origin of a
@@ -5312,15 +5476,19 @@ WHERE forge_link_requests.token_sha256 = sqlc.arg(token_sha256) AND forge_link_r
 
 -- name: GetNotificationSink :one
 -- The caller compares the scope of the row with the scope of the request.
-SELECT id, scope AS namespace, kind, name, platform, target, created_by, version
-FROM notification_sinks
-WHERE id = sqlc.arg(id);
+SELECT k.id, k.scope AS namespace, COALESCE(n.name, '') AS scope_name, k.kind, k.name, k.platform, k.target,
+       k.created_by, k.version
+FROM notification_sinks AS k
+LEFT JOIN namespaces AS n ON n.id = k.scope
+WHERE k.id = sqlc.arg(id);
 
 -- name: ListNotificationSinks :many
-SELECT id, scope AS namespace, kind, name, platform, target, created_by, version
-FROM notification_sinks
-WHERE scope = sqlc.arg(namespace)
-ORDER BY id COLLATE "C";
+SELECT k.id, k.scope AS namespace, COALESCE(n.name, '') AS scope_name, k.kind, k.name, k.platform, k.target,
+       k.created_by, k.version
+FROM notification_sinks AS k
+LEFT JOIN namespaces AS n ON n.id = k.scope
+WHERE k.scope = sqlc.arg(namespace)
+ORDER BY k.id COLLATE "C";
 
 -- name: ListNotificationSinkRefs :many
 -- The secret refs of every sink of a scope, in the order of each sink.
@@ -5418,17 +5586,19 @@ INSERT INTO notifications (
 );
 
 -- name: ListNotificationsAfter :many
-SELECT scope, sequence, id, type, object, object_id, subject, agent, severity, summary, links, attributes,
-       recipients, dedupe_key, at_ms
-FROM notifications
-WHERE scope = sqlc.arg(scope) AND sequence > sqlc.arg(after)
-ORDER BY sequence
+SELECT n.scope, COALESCE(ns.name, '') AS scope_name, n.sequence, n.id, n.type, n.object, n.object_id, n.subject,
+       n.agent, n.severity, n.summary, n.links, n.attributes, n.recipients, n.dedupe_key, n.at_ms
+FROM notifications AS n
+LEFT JOIN namespaces AS ns ON ns.id = n.scope
+WHERE n.scope = sqlc.arg(scope) AND n.sequence > sqlc.arg(after)
+ORDER BY n.sequence
 LIMIT sqlc.arg(max_rows);
 
 -- name: ListNotificationScopesAbove :many
 -- The scopes that hold a notification above the cursor of the dispatcher.
-SELECT s.scope
+SELECT s.scope, COALESCE(ns.name, '') AS scope_name
 FROM notification_sequences AS s
+LEFT JOIN namespaces AS ns ON ns.id = s.scope
 LEFT JOIN notification_cursors AS c ON c.scope = s.scope AND c.name = sqlc.arg(name)
 WHERE EXISTS (
     SELECT 1 FROM notifications AS n WHERE n.scope = s.scope AND n.sequence > COALESCE(c.sequence, 0)
@@ -5449,21 +5619,27 @@ SET sequence = sqlc.arg(to_sequence)
 WHERE name = sqlc.arg(name) AND scope = sqlc.arg(scope) AND sequence = sqlc.arg(from_sequence);
 
 -- name: GetNotificationSubscription :one
-SELECT id, scope, sink_id, types, objects, min_severity, state, reason, created_by, version
-FROM notification_subscriptions
-WHERE id = sqlc.arg(id);
+SELECT s.id, s.scope, COALESCE(n.name, '') AS scope_name, s.sink_id, s.types, s.objects, s.min_severity, s.state,
+       s.reason, s.created_by, s.version
+FROM notification_subscriptions AS s
+LEFT JOIN namespaces AS n ON n.id = s.scope
+WHERE s.id = sqlc.arg(id);
 
 -- name: ListNotificationSubscriptions :many
-SELECT id, scope, sink_id, types, objects, min_severity, state, reason, created_by, version
-FROM notification_subscriptions
-WHERE scope = sqlc.arg(scope)
-ORDER BY id COLLATE "C";
+SELECT s.id, s.scope, COALESCE(n.name, '') AS scope_name, s.sink_id, s.types, s.objects, s.min_severity, s.state,
+       s.reason, s.created_by, s.version
+FROM notification_subscriptions AS s
+LEFT JOIN namespaces AS n ON n.id = s.scope
+WHERE s.scope = sqlc.arg(scope)
+ORDER BY s.id COLLATE "C";
 
 -- name: ListNotificationSubscriptionsOfSink :many
-SELECT id, scope, sink_id, types, objects, min_severity, state, reason, created_by, version
-FROM notification_subscriptions
-WHERE scope = sqlc.arg(scope) AND sink_id = sqlc.arg(sink_id)
-ORDER BY id COLLATE "C";
+SELECT s.id, s.scope, COALESCE(n.name, '') AS scope_name, s.sink_id, s.types, s.objects, s.min_severity, s.state,
+       s.reason, s.created_by, s.version
+FROM notification_subscriptions AS s
+LEFT JOIN namespaces AS n ON n.id = s.scope
+WHERE s.scope = sqlc.arg(scope) AND s.sink_id = sqlc.arg(sink_id)
+ORDER BY s.id COLLATE "C";
 
 -- name: InsertNotificationSubscription :execrows
 -- A subscription with the same ID is not written.
@@ -5505,10 +5681,12 @@ SET state = 'skipped', delivered_at_ms = sqlc.arg(delivered_at_ms), owner = '', 
 WHERE scope = sqlc.arg(scope) AND subscription_id = sqlc.arg(subscription_id) AND state = 'pending';
 
 -- name: GetNotificationDelivery :one
-SELECT id, scope, notification_id, subscription_id, sink_id, contact, principal, state, attempts, created_at_ms, redeliveries,
-       next_at_ms, last_error, delivered_at_ms, owner, lease_until_ms, version
-FROM notification_deliveries
-WHERE id = sqlc.arg(id);
+SELECT d.id, d.scope, COALESCE(n.name, '') AS scope_name, d.notification_id, d.subscription_id, d.sink_id, d.contact,
+       d.principal, d.state, d.attempts, d.created_at_ms, d.redeliveries, d.next_at_ms, d.last_error,
+       d.delivered_at_ms, d.owner, d.lease_until_ms, d.version
+FROM notification_deliveries AS d
+LEFT JOIN namespaces AS n ON n.id = d.scope
+WHERE d.id = sqlc.arg(id);
 
 -- name: CountNotificationDeliveryRoute :one
 SELECT COUNT(*) FROM notification_deliveries
@@ -5526,15 +5704,18 @@ INSERT INTO notification_deliveries (
 );
 
 -- name: ListDueNotificationDeliveryScopes :many
-SELECT scope
-FROM notification_deliveries
-WHERE state = 'pending' AND next_at_ms <= sqlc.arg(now_ms) AND lease_until_ms <= sqlc.arg(now_ms)
-GROUP BY scope
-ORDER BY scope COLLATE "C";
+SELECT d.scope, COALESCE(n.name, '') AS scope_name
+FROM notification_deliveries AS d
+LEFT JOIN namespaces AS n ON n.id = d.scope
+WHERE d.state = 'pending' AND d.next_at_ms <= sqlc.arg(now_ms) AND d.lease_until_ms <= sqlc.arg(now_ms)
+GROUP BY d.scope, n.name
+ORDER BY d.scope COLLATE "C";
 
 -- name: ClaimNotificationDeliveries :many
 -- Takes at most max_rows pending deliveries of the scope that are due and that
 -- no live claim holds, oldest first. The caller runs it in a write transaction.
+-- The caller knows the scope of the claim, so the query returns the rows
+-- without the display name; the adapter uses the scope of the request.
 UPDATE notification_deliveries
 SET owner = sqlc.arg(owner), lease_until_ms = sqlc.arg(lease_until_ms), version = notification_deliveries.version + 1
 WHERE notification_deliveries.id IN (
@@ -5579,11 +5760,13 @@ SELECT COUNT(*) FROM (
 ) AS within_bound;
 
 -- name: ListNotificationDeliveriesOfSubscription :many
-SELECT id, scope, notification_id, subscription_id, sink_id, contact, principal, state, attempts, created_at_ms, redeliveries,
-       next_at_ms, last_error, delivered_at_ms, owner, lease_until_ms, version
-FROM notification_deliveries
-WHERE scope = sqlc.arg(scope) AND subscription_id = sqlc.arg(subscription_id)
-ORDER BY created_at_ms DESC, id COLLATE "C" DESC
+SELECT d.id, d.scope, COALESCE(n.name, '') AS scope_name, d.notification_id, d.subscription_id, d.sink_id, d.contact,
+       d.principal, d.state, d.attempts, d.created_at_ms, d.redeliveries, d.next_at_ms, d.last_error,
+       d.delivered_at_ms, d.owner, d.lease_until_ms, d.version
+FROM notification_deliveries AS d
+LEFT JOIN namespaces AS n ON n.id = d.scope
+WHERE d.scope = sqlc.arg(scope) AND d.subscription_id = sqlc.arg(subscription_id)
+ORDER BY d.created_at_ms DESC, d.id COLLATE "C" DESC
 LIMIT sqlc.arg(max_rows);
 
 -- name: ListNotificationDeliveriesOfSubscriptionAfter :many
@@ -5592,12 +5775,14 @@ LIMIT sqlc.arg(max_rows);
 -- the same creation time and a smaller ID, in byte order (COLLATE "C"), as
 -- the order of the query. The row comparison is a bound of the
 -- index of the history, so the scan starts at the cursor.
-SELECT id, scope, notification_id, subscription_id, sink_id, contact, principal, state, attempts, created_at_ms, redeliveries,
-       next_at_ms, last_error, delivered_at_ms, owner, lease_until_ms, version
-FROM notification_deliveries
-WHERE scope = sqlc.arg(scope) AND subscription_id = sqlc.arg(subscription_id)
-  AND (created_at_ms, id COLLATE "C") < (sqlc.arg(after_ms)::bigint, sqlc.arg(after_id)::text)
-ORDER BY created_at_ms DESC, id COLLATE "C" DESC
+SELECT d.id, d.scope, COALESCE(n.name, '') AS scope_name, d.notification_id, d.subscription_id, d.sink_id, d.contact,
+       d.principal, d.state, d.attempts, d.created_at_ms, d.redeliveries, d.next_at_ms, d.last_error,
+       d.delivered_at_ms, d.owner, d.lease_until_ms, d.version
+FROM notification_deliveries AS d
+LEFT JOIN namespaces AS n ON n.id = d.scope
+WHERE d.scope = sqlc.arg(scope) AND d.subscription_id = sqlc.arg(subscription_id)
+  AND (d.created_at_ms, d.id COLLATE "C") < (sqlc.arg(after_ms)::bigint, sqlc.arg(after_id)::text)
+ORDER BY d.created_at_ms DESC, d.id COLLATE "C" DESC
 LIMIT sqlc.arg(max_rows);
 
 -- name: RedeliverNotificationDelivery :execrows
@@ -5760,6 +5945,115 @@ SELECT DISTINCT wrapper_id
 FROM item_keys
 WHERE shredded_at_ms = 0
 ORDER BY wrapper_id;
+
+-- name: FinishRedactionTarget :execrows
+-- The caller checks the fence in the same transaction. Only a pending target
+-- changes, so a second finish keeps the first time.
+UPDATE redaction_targets SET state = 'done', done_at_ms = sqlc.arg(done_at_ms)
+WHERE redaction_targets.redaction_id = sqlc.arg(redaction_id) AND redaction_targets.ref = sqlc.arg(ref)
+  AND redaction_targets.state = 'pending';
+
+-- name: GetRedaction :one
+SELECT r.id, n.name AS namespace, r.tool, r.unit_id, r.kind, r.item_id, r.cause, r.reason, r.actor_subject,
+       r.actor_token_id, r.actor_job_id, r.item_key_id, r.audit_hash, r.blob_keys, r.redacted_at_ms
+FROM redactions AS r
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE r.id = sqlc.arg(id) AND n.name = sqlc.arg(namespace);
+
+-- name: GetRedactionInNamespace :one
+SELECT r.id
+FROM redactions AS r
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE r.id = sqlc.arg(id) AND n.name = sqlc.arg(namespace);
+
+-- name: GetRedactionOfItem :one
+SELECT r.id, n.name AS namespace, r.tool, r.unit_id, r.kind, r.item_id, r.cause, r.reason, r.actor_subject,
+       r.actor_token_id, r.actor_job_id, r.item_key_id, r.audit_hash, r.blob_keys, r.redacted_at_ms
+FROM redactions AS r
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE n.name = sqlc.arg(namespace) AND r.tool = sqlc.arg(tool) AND r.unit_id = sqlc.arg(unit_id)
+  AND r.kind = sqlc.arg(kind) AND r.item_id = sqlc.arg(item_id);
+
+-- name: GetRedactionTargetState :one
+SELECT t.state
+FROM redaction_targets AS t
+WHERE t.redaction_id = sqlc.arg(redaction_id) AND t.ref = sqlc.arg(ref);
+
+-- name: InsertRedaction :execrows
+-- The caller checks the fence in the same transaction. A record of the same
+-- item is not written: the caller reads the stored record.
+INSERT INTO redactions (
+    id, namespace_id, tool, unit_id, kind, item_id, cause, reason, actor_subject, actor_token_id, actor_job_id,
+    item_key_id, audit_hash, blob_keys, redacted_at_ms
+)
+VALUES (
+    sqlc.arg(id), (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace)), sqlc.arg(tool),
+    sqlc.arg(unit_id), sqlc.arg(kind), sqlc.arg(item_id), sqlc.arg(cause), sqlc.arg(reason),
+    sqlc.arg(actor_subject), sqlc.arg(actor_token_id), sqlc.arg(actor_job_id), sqlc.arg(item_key_id),
+    sqlc.arg(audit_hash), sqlc.arg(blob_keys), sqlc.arg(redacted_at_ms)
+)
+ON CONFLICT DO NOTHING;
+
+-- name: InsertRedactionTarget :exec
+-- The caller checks the fence in the same transaction.
+INSERT INTO redaction_targets (redaction_id, ordinal, kind, ref, state, done_at_ms, attempts, last_try_at_ms, last_error)
+VALUES (sqlc.arg(redaction_id), sqlc.arg(ordinal), sqlc.arg(kind), sqlc.arg(ref), 'pending', 0, 0, 0, '');
+
+-- name: ListPendingRedactions :many
+SELECT r.id, n.name AS namespace, r.tool, r.unit_id, r.kind, r.item_id, r.cause, r.reason, r.actor_subject,
+       r.actor_token_id, r.actor_job_id, r.item_key_id, r.audit_hash, r.blob_keys, r.redacted_at_ms
+FROM redactions AS r
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE r.id > sqlc.arg(after)
+  AND EXISTS (SELECT 1 FROM redaction_targets AS t WHERE t.redaction_id = r.id AND t.state = 'pending')
+ORDER BY r.id
+LIMIT sqlc.arg(max_rows)::bigint;
+
+-- name: ListRedactionTargets :many
+SELECT t.ordinal, t.ref, t.state, t.done_at_ms, t.attempts, t.last_try_at_ms, t.last_error
+FROM redaction_targets AS t
+WHERE t.redaction_id = sqlc.arg(redaction_id)
+ORDER BY t.ordinal;
+
+-- name: ListRedactionsOfUnit :many
+SELECT r.id, n.name AS namespace, r.tool, r.unit_id, r.kind, r.item_id, r.cause, r.reason, r.actor_subject,
+       r.actor_token_id, r.actor_job_id, r.item_key_id, r.audit_hash, r.blob_keys, r.redacted_at_ms
+FROM redactions AS r
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE n.name = sqlc.arg(namespace) AND r.tool = sqlc.arg(tool) AND r.unit_id = sqlc.arg(unit_id)
+ORDER BY r.redacted_at_ms DESC, r.id DESC
+LIMIT sqlc.arg(max_rows)::bigint;
+
+-- name: ListRedactionsOfUnitAfter :many
+SELECT r.id, n.name AS namespace, r.tool, r.unit_id, r.kind, r.item_id, r.cause, r.reason, r.actor_subject,
+       r.actor_token_id, r.actor_job_id, r.item_key_id, r.audit_hash, r.blob_keys, r.redacted_at_ms
+FROM redactions AS r
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE n.name = sqlc.arg(namespace) AND r.tool = sqlc.arg(tool) AND r.unit_id = sqlc.arg(unit_id)
+  AND (r.redacted_at_ms < sqlc.arg(after_ms) OR (r.redacted_at_ms = sqlc.arg(after_ms) AND r.id < sqlc.arg(after_id)))
+ORDER BY r.redacted_at_ms DESC, r.id DESC
+LIMIT sqlc.arg(max_rows)::bigint;
+
+-- name: NoteRedactionTargetFailure :execrows
+-- The caller checks the fence in the same transaction. Only a pending target
+-- counts the try, so a done target keeps its count and its text.
+UPDATE redaction_targets SET attempts = attempts + 1, last_error = sqlc.arg(last_error),
+    last_try_at_ms = sqlc.arg(last_try_at_ms)
+WHERE redaction_targets.redaction_id = sqlc.arg(redaction_id) AND redaction_targets.ref = sqlc.arg(ref)
+  AND redaction_targets.state = 'pending';
+
+-- name: RequeueRedactionTarget :execrows
+-- A restore calls it with the names of the live target and the source target
+-- only. It keeps the count of tries. It changes only the records of the
+-- namespace; the caller checks the fence in the same transaction.
+UPDATE redaction_targets SET state = 'pending', done_at_ms = 0
+WHERE redaction_targets.ref = sqlc.arg(ref) AND redaction_targets.state = 'done'
+  AND redaction_targets.redaction_id IN (
+      SELECT r.id
+      FROM redactions AS r
+      JOIN namespaces AS n ON n.id = r.namespace_id
+      WHERE n.name = sqlc.arg(namespace)
+  );
 
 -- name: SetTransactionTimeout :exec
 -- The attempt deadline of an item key transaction, on the clock of the
@@ -5936,6 +6230,12 @@ SELECT key, value
 FROM settings
 WHERE scope_id = sqlc.arg(scope_id)
 ORDER BY key;
+
+-- name: GetSettingValue :one
+-- The database value of one key of one scope. No row means no database value.
+SELECT value
+FROM settings
+WHERE scope_id = $1 AND key = $2;
 
 -- name: GetSettingsState :one
 -- The revision and the digest of the static layer of one scope. No row means
@@ -6435,6 +6735,17 @@ SELECT id, namespace, name, issuer, audience, key_source, static_keys, condition
 FROM trust_rules
 WHERE namespace = sqlc.arg(namespace) AND id = sqlc.arg(id);
 
+-- name: ListTrustRulesNamingSpiffeID :many
+-- The recheck of an mTLS exchange reads at most 2 rules: the rules of the
+-- bundle that name the same SPIFFE ID. Two rows already refuse the exchange,
+-- so the read stops at 2. No ORDER BY: no row order changes the answer.
+SELECT id, CAST(COALESCE(bundle_id, '') AS text) AS bundle_id, spiffe_id_pattern
+FROM trust_rules
+WHERE namespace = sqlc.arg(namespace)
+  AND bundle_id = CAST(sqlc.arg(bundle_id) AS text)
+  AND spiffe_id_pattern = sqlc.arg(spiffe_id_pattern)
+LIMIT 2;
+
 -- name: ListTrustRulesOfNamespace :many
 SELECT id, namespace, name, issuer, audience, key_source, static_keys, conditions_json, principal_id,
     created_by, created_at_ms, revision, spiffe_id_pattern, CAST(COALESCE(bundle_id, '') AS text) AS bundle_id
@@ -6827,7 +7138,7 @@ DELETE FROM unmanaged_targets WHERE namespace_id = sqlc.arg(namespace_id) AND na
 
 -- name: GetUnmanagedScan :one
 SELECT s.id, n.name AS namespace, s.seq, s.target, s.kind, s.status, s.started_by, s.reason, s.scopes_json,
-       s.counts_json, s.created_at_ms, s.ended_at_ms
+       s.counts_json, s.report_key, s.created_at_ms, s.ended_at_ms
 FROM unmanaged_scans AS s
 JOIN namespaces AS n ON n.id = s.namespace_id
 WHERE n.name = sqlc.arg(namespace) AND s.id = sqlc.arg(id);
@@ -6844,11 +7155,11 @@ WHERE t.namespace_id = sqlc.arg(namespace_id) AND t.name = sqlc.arg(name)
 
 -- name: InsertUnmanagedScan :exec
 INSERT INTO unmanaged_scans (
-    id, namespace_id, seq, target, kind, status, started_by, reason, scopes_json, counts_json,
+    id, namespace_id, seq, target, kind, status, started_by, reason, scopes_json, counts_json, report_key,
     created_at_ms, ended_at_ms
 ) VALUES (
     sqlc.arg(id), sqlc.arg(namespace_id), sqlc.arg(seq), sqlc.arg(target), sqlc.arg(kind), sqlc.arg(status),
-    sqlc.arg(started_by), sqlc.arg(reason), sqlc.arg(scopes_json), sqlc.arg(counts_json),
+    sqlc.arg(started_by), sqlc.arg(reason), sqlc.arg(scopes_json), sqlc.arg(counts_json), sqlc.arg(report_key),
     sqlc.arg(created_at_ms), sqlc.arg(ended_at_ms)
 );
 
@@ -6868,7 +7179,7 @@ ON CONFLICT (namespace_id, name) DO NOTHING;
 -- target is empty. It starts after the sweep whose ID is after, and an unknown
 -- after gives no row.
 SELECT s.id, n.name AS namespace, s.seq, s.target, s.kind, s.status, s.started_by, s.reason, s.scopes_json,
-       s.counts_json, s.created_at_ms, s.ended_at_ms
+       s.counts_json, s.report_key, s.created_at_ms, s.ended_at_ms
 FROM unmanaged_scans AS s
 JOIN namespaces AS n ON n.id = s.namespace_id
 WHERE n.name = sqlc.arg(namespace)
@@ -6899,10 +7210,11 @@ FROM unmanaged_scans AS s
 WHERE s.namespace_id = sqlc.arg(namespace_id);
 
 -- name: UpdateUnmanagedScan :exec
--- It replaces the status, the reason, the scopes, the counts and the end of the
--- sweep. The caller read the sweep in the same transaction.
+-- It replaces the status, the reason, the scopes, the counts, the report key
+-- and the end of the sweep. The caller read the sweep in the same transaction.
 UPDATE unmanaged_scans SET status = sqlc.arg(status), reason = sqlc.arg(reason),
-    scopes_json = sqlc.arg(scopes_json), counts_json = sqlc.arg(counts_json), ended_at_ms = sqlc.arg(ended_at_ms)
+    scopes_json = sqlc.arg(scopes_json), counts_json = sqlc.arg(counts_json), report_key = sqlc.arg(report_key),
+    ended_at_ms = sqlc.arg(ended_at_ms)
 WHERE namespace_id = sqlc.arg(namespace_id) AND id = sqlc.arg(id);
 
 -- name: UpdateUnmanagedTarget :execrows

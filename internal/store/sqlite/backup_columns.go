@@ -9,6 +9,7 @@ import (
 // Column names that more than one table of the list holds. goconst keeps
 // each one a constant.
 const (
+	backupColAddedAtMs   = "added_at_ms"
 	backupColArrival     = "arrival"
 	backupColCreatedAtMs = "created_at_ms"
 	backupColDisplayName = "display_name"
@@ -477,12 +478,14 @@ func sqliteLaterBackupTables() []sqliteBackupTable {
 		sqliteSinkBackupTables(),
 		sqliteTriggerBackupTables(),
 		sqliteItemKeyBackupTables(),
+		sqliteRedactionBackupTables(),
 		sqliteSettingBackupTables(),
 		sqlitePlacementBackupTables(),
 		sqliteOutputSharingBackupTables(),
 		sqliteSelfServiceBackupTables(),
 		sqliteQuotaBackupTables(),
 		sqliteTrustRuleBackupTables(),
+		sqliteAgentRecordBackupTables(),
 		sqliteUnmanagedBackupTables(),
 		sqliteBreakGlassReviewBackupTables(),
 		sqliteProxyRuleBackupTables(),
@@ -655,7 +658,7 @@ func sqliteBlobDeleteLeaseControlTables() []sqliteBackupTable {
 // sqliteEmptiedTables lists the column list of every table of
 // backup.EmptiedTables. CheckCoverage compares each list with the live schema.
 func sqliteEmptiedTables() []sqliteBackupTable {
-	return append(sqliteEmptiedBaseTables(), sqliteClaimBackupTables()...)
+	return slices.Concat(sqliteEmptiedBaseTables(), sqliteClaimBackupTables(), sqliteAgentEmptiedTables())
 }
 
 // sqliteEmptiedBaseTables lists the emptied tables that are not claim tables.
@@ -732,6 +735,17 @@ func sqliteEmptiedBaseTables() []sqliteBackupTable {
 	}
 }
 
+// sqliteAgentEmptiedTables lists the column list of the pending model
+// connection documents. A backup leaves them out.
+func sqliteAgentEmptiedTables() []sqliteBackupTable {
+	return []sqliteBackupTable{
+		{
+			table:   "agent_connection_pending",
+			columns: []string{"probe_id", sqliteProxyColDocument, backupColVersion, backupColCreatedAtMs},
+		},
+	}
+}
+
 // sqliteClaimBackupTables lists the column lists of the tables of the apply
 // claims. A backup leaves them out.
 func sqliteClaimBackupTables() []sqliteBackupTable {
@@ -745,6 +759,7 @@ func sqliteClaimBackupTables() []sqliteBackupTable {
 			columns: []string{
 				"id", backupColWorkspaceID, backupColSeq, "base", "addresses", "principal", "job_id", "trigger_name",
 				backupColState, "started_at_ms", backupColEndedAtMs, "lease_ends_at_ms", "renewed_at_ms",
+				"blocker_id", "overlap_address",
 			},
 		},
 	}
@@ -864,7 +879,7 @@ func sqliteIdentityBackupTables() []sqliteBackupTable {
 			columns: []string{
 				backupColGroupID,
 				backupColPrincipalID,
-				"added_at_ms",
+				backupColAddedAtMs,
 				"removed_at_ms",
 				backupColSource,
 				backupColSourceID,
@@ -999,6 +1014,39 @@ func sqliteIdentityBackupTables() []sqliteBackupTable {
 		{
 			table:   "session_policy",
 			columns: []string{"id", "idle_ms", "max_length_ms", backupColUpdatedAtMs, "token_freshness_ms"},
+		},
+		{
+			table: "agent_secret_items",
+			columns: []string{
+				sinkColRef,
+				backupColName,
+				sinkColCiphertext,
+				backupColCreatedAtMs,
+				"changed_at_ms",
+				agentColLastUsedAtMs,
+			},
+		},
+		{
+			table: "agent_connection_current",
+			columns: []string{
+				sinkColRef, sqliteProxyColDocument, backupColVersion, backupColCreatedAtMs, "changed_at_ms",
+			},
+		},
+		{
+			table:   "agent_secret_refs",
+			columns: []string{sinkColRef, "secret"},
+		},
+		{
+			table:   "agent_egress_allowlist",
+			columns: []string{"id", backupColUpdatedAtMs},
+		},
+		{
+			table:   "agent_egress_allowlist_hosts",
+			columns: []string{"id", "host"},
+		},
+		{
+			table:   "agent_egress_allowlist_rules",
+			columns: []string{"id", "cidr", "port", "http"},
 		},
 	}
 }

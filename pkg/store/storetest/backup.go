@@ -672,11 +672,13 @@ func seedBackupSinks(t *testing.T, s BackupStore, acme namespace.Namespace) {
 	}
 
 	chat := notify.Sink{
-		ID: "snk-seedchat", Scope: acme.Name, Kind: notify.SinkChat, Name: "Chat", Platform: "slack",
-		Target: "hooks.slack.com", SecretRefs: []string{"itm-seedchat1"}, CreatedBy: "alice", Version: 0,
+		ID: "snk-seedchat", Scope: notify.NewNamespaceScope(acme.ID, acme.Name), Kind: notify.SinkChat, Name: "Chat",
+		Platform: "slack",
+		Target:   "hooks.slack.com", SecretRefs: []string{"itm-seedchat1"}, CreatedBy: "alice", Version: 0,
 	}
 	hook := notify.Sink{
-		ID: "snk-seedhook", Scope: acme.Name, Kind: notify.SinkWebhook, Name: "Hook", Platform: "",
+		ID: "snk-seedhook", Scope: notify.NewNamespaceScope(acme.ID, acme.Name), Kind: notify.SinkWebhook,
+		Name: "Hook", Platform: "",
 		Target: seedWebhookHost, SecretRefs: []string{"itm-seedhook0", "itm-seedhook1", "itm-seedhook2"},
 		CreatedBy: "alice", Version: 0,
 	}
@@ -749,7 +751,7 @@ func seedBackupDelivery(t *testing.T, s BackupStore, acme namespace.Namespace, c
 	}
 
 	sub := notify.Subscription{
-		ID: seedSubscriptionID, Scope: acme.Name, Sink: "snk-seedhook",
+		ID: seedSubscriptionID, Scope: notify.NewNamespaceScope(acme.ID, acme.Name), Sink: "snk-seedhook",
 		Filter: notify.Filter{Types: []string{"job.*"}, Objects: nil, MinSeverity: 0},
 		State:  notify.SubscriptionStateActive, Reason: "", CreatedBy: "alice", Version: 0,
 	}
@@ -759,8 +761,9 @@ func seedBackupDelivery(t *testing.T, s BackupStore, acme namespace.Namespace, c
 	}
 
 	d := notify.Delivery{
-		ID: seedDeliveryID, Notification: "ntf-seed1", Scope: acme.Name, Subscription: seedSubscriptionID,
-		Sink: "snk-seedhook", Contact: "", Principal: "alice", State: notify.DeliveryPending,
+		ID: seedDeliveryID, Notification: "ntf-seed1", Scope: notify.NewNamespaceScope(acme.ID, acme.Name),
+		Subscription: seedSubscriptionID,
+		Sink:         "snk-seedhook", Contact: "", Principal: "alice", State: notify.DeliveryPending,
 		Attempts: 0, CreatedAt: now(), Redeliveries: 0, NextAt: now(), LastError: "", DeliveredAt: time.Time{},
 		Owner: "", LeaseUntil: time.Time{}, Version: 0,
 	}
@@ -773,7 +776,8 @@ func seedBackupDelivery(t *testing.T, s BackupStore, acme namespace.Namespace, c
 		t.Helper()
 
 		got, err := deliveries.Claim(ctx, acme.Fence(), notify.ClaimRequest{
-			Scope: acme.Name, Owner: "backup-seed", Now: at, Lease: time.Minute, Limit: 10,
+			Scope: notify.NewNamespaceScope(acme.ID, acme.Name), Owner: "backup-seed", Now: at, Lease: time.Minute,
+			Limit: 10,
 		})
 		if err != nil {
 			t.Fatalf("claim delivery %s: %v", d.ID, err)
@@ -822,7 +826,11 @@ func requireSeededDelivery(t *testing.T, s BackupStore, acme namespace.Name) {
 		return
 	}
 
-	got, err := deliveries.History(t.Context(), acme, seedSubscriptionID, nil, 10)
+	ns := mustGetNamespace(t, s, acme)
+
+	got, err := deliveries.History(
+		t.Context(), notify.NewNamespaceScope(ns.ID, ns.Name), seedSubscriptionID, nil, 10,
+	)
 	if err != nil {
 		t.Fatalf("history of the seeded delivery: %v", err)
 	}

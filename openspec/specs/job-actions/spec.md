@@ -7,10 +7,10 @@ A job action is a request that a principal makes to start, cancel, confirm or re
 
 ### Requirement: Cancel job
 
-When a principal with the run action cancels a job that has not reached a final state, the server SHALL move the job to canceled.
+When a principal with the action `job:cancel` cancels a job that has not reached a final state, the server SHALL move the job to canceled.
 
 #### Scenario: Cancel a queued job
-- **WHEN** a principal with the run action cancels a queued job
+- **WHEN** a principal with the action `job:cancel` cancels a queued job
 - **THEN** the job is canceled and an audit entry is written
 
 #### Scenario: Cancel a finished job
@@ -19,10 +19,10 @@ When a principal with the run action cancels a job that has not reached a final 
 
 ### Requirement: Approve job
 
-When a principal with the approve action approves a job that waits for approval, the server SHALL record the approval with actor, time and plan revision.
+When a principal with the action `job:approve` approves a job that waits for approval, the server SHALL record the approval with actor, time and plan revision.
 
 #### Scenario: Approve a waiting job
-- **WHEN** a principal with the approve action approves a waiting job
+- **WHEN** a principal with the action `job:approve` approves a waiting job
 - **THEN** the approval is recorded with an audit entry
 
 #### Scenario: Approve without the action
@@ -47,10 +47,10 @@ When a principal with the approve action rejects a job that waits for approval, 
 
 ### Requirement: Confirm job
 
-When a principal with the run action confirms a job that waits for confirmation, the server SHALL record the confirmation.
+When a principal with the start action of the job on its unit confirms a job that waits for confirmation, the server SHALL record the confirmation. The start action is `unit:run-plan`, `unit:run-apply`, `unit:run-destroy` or `unit:write-back`, as the kind of the job says.
 
 #### Scenario: Confirm a step
-- **WHEN** a principal confirms a waiting job
+- **WHEN** a principal with the start action of the job confirms a waiting job
 - **THEN** the confirmation is recorded
 
 #### Scenario: Confirm a job that does not wait
@@ -59,15 +59,15 @@ When a principal with the run action confirms a job that waits for confirmation,
 
 ### Requirement: Redact job log
 
-When a principal with the manage action posts a redact request, the server SHALL replace each literal match in the named log version with the marker.
+When a principal with the action `unit:redact` posts a redact request, the server SHALL replace each literal match in the named log version with the marker.
 
 #### Scenario: Redact a secret
-- **WHEN** a principal with the manage action redacts
+- **WHEN** a principal with the action `unit:redact` redacts
 - **THEN** each match is replaced and an audit entry is written
 
 #### Scenario: Unknown version
 - **WHEN** the log version has no row
-- **THEN** the server answers 404 job.version-not-found
+- **THEN** the server answers 404 job.not-found
 
 ### Requirement: Redact validation
 

@@ -342,6 +342,7 @@ func startSignInEnvWith(ctx context.Context, tb testing.TB, cli Install, store S
 		passkeys:               false,
 		journalRefuser:         nil,
 		journalCap:             nil,
+		overTLS:                tlsForTool(cli),
 		tb:                     tb,
 		cli:                    cli,
 		store:                  store,

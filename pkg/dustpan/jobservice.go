@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/internal/store/jobstore"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup/blobguard"
 	"opendustpan.org/opendustpan/pkg/blob"
@@ -22,6 +24,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/runner"
+	"opendustpan.org/opendustpan/pkg/setting"
 	"opendustpan.org/opendustpan/pkg/unitsettings"
 )
 
@@ -64,7 +67,19 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 
 	approvers := jobApprovers(cfg)
 
-	starter, svcErr := job.NewService(job.ServiceConfig{
+	// The store reads the same setting as the service and the handler, in the
+	// transaction of each approval. A store with no such setter keeps its
+	// default and requires the step.
+	if s, ok := cfg.jobStore.(freshResolverSetter); ok {
+		s.SetFreshResolver(freshResolverOf(cfg))
+	}
+
+	freshGuard, err := job.NewFreshGuard(freshPolicyOf(cfg))
+	if err != nil {
+		return nil, fmt.Errorf("job service: %w", err)
+	}
+
+	svcCfg := job.ServiceConfig{
 		Store: cfg.jobStore, Units: jobUnits{facts: facts}, Planner: newJobPlanner(cfg),
 		Executors: []job.Executor{executor}, Decider: decider,
 		// The access limits of the starter hold for the start action, as for a
@@ -74,15 +89,92 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 		Gates:      jobGates{snapshots: gates, members: facts},
 		Fences:     jobFences{namespaces: svc.namespaces}, Freezes: freezes, Switches: nil, Now: cfg.now, NewID: nil,
 		Log: log, Approvers: &approvers, MaxPlanAge: 0, Groups: jobGroups{principals: principalStoreOf(cfg)},
-		// No adapter of job.ArtifactStore exists yet, so the service refuses a
-		// redaction of a log.
+		// The store of job logs: setJobArtifacts sets it.
 		Artifacts: nil,
-	})
+		// The same setting decides in the handler, the service and the store.
+		FreshGuard: freshGuard,
+	}
+
+	if err := setJobArtifacts(&svcCfg, svc, cfg); err != nil {
+		return nil, err
+	}
+
+	starter, svcErr := job.NewService(svcCfg)
 	if svcErr != nil {
 		return nil, fmt.Errorf("job service: %w", svcErr)
 	}
 
 	return starter, nil
+}
+
+// setJobArtifacts sets the store of job logs of the service configuration.
+// When the server lacks a port that the store needs, Artifacts stays nil and
+// the service refuses a redaction of a log with job.ErrUnsupported. A nil
+// store must stay a nil interface: a typed nil would pass the nil check of the
+// service.
+func setJobArtifacts(c *job.ServiceConfig, svc services, cfg *settings) error {
+	logStore, canRedact, err := newJobArtifactStore(svc, cfg)
+	if err != nil {
+		return err
+	}
+
+	if canRedact {
+		c.Artifacts = logStore
+	}
+
+	return nil
+}
+
+// freshResolverSetter is a job store that reads the fresh authentication
+// setting in the transaction of an approval. The server sets the resolver
+// after it builds the store.
+type freshResolverSetter interface {
+	SetFreshResolver(r jobstore.FreshResolver)
+}
+
+// freshResolverOf returns the resolver that the job store runs in the write
+// transaction of an approval. It uses the same declaration and static layer of
+// freshAuthEnabled as freshPolicyOf, and the database value that the
+// transaction read. It returns nil when the server keeps no settings store, and
+// the store then requires the step.
+func freshResolverOf(cfg *settings) jobstore.FreshResolver {
+	if cfg.settingsConfig.store == nil {
+		return nil
+	}
+
+	registry, err := setting.NewRegistry(settingDeclarations(cfg))
+	if err != nil {
+		// Defense in depth: NewServer checks the declarations before it builds
+		// the store. A set of declarations that fails here gives no resolver, and
+		// the store requires the step.
+		return nil
+	}
+
+	d, ok := registry.Lookup(setting.InstallationScope().Level(), setting.SettingFreshAuthEnabled)
+	if !ok {
+		return nil
+	}
+
+	static := cfg.settingsConfig.static
+	if static == nil {
+		static = setting.NoStatic{}
+	}
+
+	return func(stored *string) (bool, error) {
+		var layer *setting.StaticValue
+		if v, set := static.Lookup(setting.SettingFreshAuthEnabled); set {
+			layer = &v
+		}
+
+		item := setting.Effective(d, stored, layer)
+
+		on, err := strconv.ParseBool(item.Value)
+		if err != nil {
+			return false, fmt.Errorf("read the fresh authentication setting: %w", err)
+		}
+
+		return on, nil
+	}
 }
 
 // jobApprovers returns the policy that counts the signatures of approvers: the
@@ -109,6 +201,13 @@ func newJobReconciler(svc services, cfg *settings) (*job.Reconciler, error) {
 		log = slog.Default()
 	}
 
+	// The same policy as the service and the handler decides whether a gate
+	// counts an approval that records auth none.
+	freshGuard, err := job.NewFreshGuard(freshPolicyOf(cfg))
+	if err != nil {
+		return nil, fmt.Errorf("job reconcile: %w", err)
+	}
+
 	r, err := job.NewReconciler(job.ReconcilerConfig{
 		Store:           cfg.jobStore,
 		Namespaces:      jobNamespaces{namespaces: svc.namespaces},
@@ -117,6 +216,7 @@ func newJobReconciler(svc services, cfg *settings) (*job.Reconciler, error) {
 		StateTimeout:    0,
 		MaxPlanAge:      0,
 		Approvers:       jobApprovers(cfg),
+		FreshGuard:      freshGuard,
 		Batch:           0,
 		Now:             cfg.now,
 		Log:             log,

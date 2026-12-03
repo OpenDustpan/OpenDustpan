@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 
-	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
 )
@@ -63,7 +62,7 @@ func (s Sink) ValidateSealed(secrets []SealedSecret) error {
 
 	for _, sec := range secrets {
 		switch {
-		case sec.scope != s.Scope || sec.sink != s.ID:
+		case sec.scope != s.Scope.Name() || sec.sink != s.ID:
 			return fmt.Errorf("%w: a secret of sink %s is sealed for another sink", ErrInvalid, s.ID)
 		case sec.ref == "" || !slices.Contains(s.SecretRefs, sec.ref) || slices.Contains(seen, sec.ref):
 			return fmt.Errorf("%w: each new secret of a sink has its own ref of the sink", ErrInvalid)
@@ -133,7 +132,7 @@ func (b SinkSealer) Seal(ctx context.Context, s Sink, secrets []SinkSecret) ([]S
 			return nil, fmt.Errorf("seal secret %s of sink %s: %w", sec.Ref, s.ID, err)
 		}
 
-		out = append(out, SealedSecret{scope: s.Scope, sink: s.ID, ref: sec.Ref, ciphertext: c})
+		out = append(out, SealedSecret{scope: s.Scope.Name(), sink: s.ID, ref: sec.Ref, ciphertext: c})
 	}
 
 	return out, nil
@@ -158,7 +157,7 @@ func (b SinkSealer) Open(ctx context.Context, s Sink, sealed []SealedSecret) ([]
 	out := make([][]byte, 0, len(sealed))
 
 	for i, sec := range sealed {
-		if sec.scope != s.Scope || sec.sink != s.ID || sec.ref != s.SecretRefs[i] {
+		if sec.scope != s.Scope.Name() || sec.sink != s.ID || sec.ref != s.SecretRefs[i] {
 			return nil, fmt.Errorf("%w: secret %d is not sealed for sink %s", ErrInvalid, i, s.ID)
 		}
 
@@ -305,7 +304,7 @@ var errNoSealer = errors.New("no sealer for the scope of the sink")
 func (b SinkSealer) sealValue(ctx context.Context, s Sink, p []byte) ([]byte, error) {
 	defer clear(p)
 
-	if s.Scope == audit.ServerScope {
+	if s.Scope.IsServer() {
 		if b.Installation == nil {
 			return nil, errNoSealer
 		}
@@ -322,7 +321,7 @@ func (b SinkSealer) sealValue(ctx context.Context, s Sink, p []byte) ([]byte, er
 		return nil, errNoSealer
 	}
 
-	scope, err := secret.NewScope(s.Scope, s.ID)
+	scope, err := secret.NewScope(s.Scope.Name(), s.ID)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
@@ -336,7 +335,7 @@ func (b SinkSealer) sealValue(ctx context.Context, s Sink, p []byte) ([]byte, er
 }
 
 func (b SinkSealer) openValue(ctx context.Context, s Sink, c []byte) ([]byte, error) {
-	if s.Scope == audit.ServerScope {
+	if s.Scope.IsServer() {
 		if b.Installation == nil {
 			return nil, errNoSealer
 		}
@@ -353,7 +352,7 @@ func (b SinkSealer) openValue(ctx context.Context, s Sink, c []byte) ([]byte, er
 		return nil, errNoSealer
 	}
 
-	scope, err := secret.NewScope(s.Scope, s.ID)
+	scope, err := secret.NewScope(s.Scope.Name(), s.ID)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalid, err)
 	}

@@ -5,7 +5,7 @@ Sweep work flows from durable operations through the runner protocol to the blob
 ## Decisions
 
 1. **Claim by stored purpose.** The claimer takes the pool ID and reads the purpose of the pool in the claim transaction. It claims only runner.SweepKind(pool) operations.
-2. **Bounded streamed report.** The upload streams to the blob store under a per-attempt key, built by the server, with the data key of the namespace. It checks line, record, tag, scope and byte caps, the header format and version, each record, and the header scope subset. A scope with complete false closes no finding. A cut stream, a cap breach or a second upload drops the staged blob.
+2. **Bounded streamed report.** The upload streams to the blob store under a per-attempt key, built by the server, sealed with the per-operation scope `secret.NewScope(namespace, operation)`, which is narrower than the data key of the namespace. The open path builds the same scope from the stored sweep row, never from the request. It checks line, record, tag, scope and byte caps, the header format and version, each record, and the header scope subset. A scope with complete false closes no finding. A cut stream, a cap breach or a second upload drops the staged blob.
 3. **Atomic guards.** The blob store, the durable claim and the sweep row are three stores, and no transaction spans the blob store. So the change follows the blob port rule: the report store writes the blob first, under a key that is unique for this attempt, and then calls the NEW port method `ScanStore.CompleteScan`. `CompleteScan` runs in ONE database transaction. It checks the fence and the claim token, applies the event uploaded (or fail) with `NextScan`, stores the key in the NEW column `unmanaged_scans.report_key`, ends the durable claim and appends the audit entry. The committed row names the winning key, so a second attempt cannot replace the report: its `CompleteScan` fails with a lost claim or a transition error, and its report store deletes its own blob. The upload is the end of the sweep (ADR 131: a sweep has no finish). Benchmark: AWS and Google practice is to commit a result and its state change in one transaction (the transactional outbox) and never to depend on the order of writes across stores.
    - Why not a fixed key: a second attempt could overwrite the blob of the winner before its transaction fails.
    - Why a read `ScanReportKey` and not a field of `unmanaged.Scan`: a new field forces every literal of `Scan` in the linted code to change. The key is read only by the report purge and the match, so a read by sweep ID is enough.
@@ -17,10 +17,14 @@ Sweep work flows from durable operations through the runner protocol to the blob
    The sweep API shows the status running after the claim and dispatched after a release. No state is hidden: a claim lapse leaves the sweep running until the next claim or the sweep timeout.
 5. **No finish route.** The handler keeps the refusal of a finish for a sweep session. A report upload with a lost claim answers 409.
 6. **Team pool with the sweep purpose.** The pool routes accept the sweep purpose on a namespace pool with the same rules as for the jobs purpose (Owner decision, 23 Nov 2026 (ADR 396, replaces the 13 Nov 2026 answer P14)). The server has no installation pool. The purpose of a pool never changes (ADR 130 decision 3), so no guard for a purpose change exists. The host identity of a sweep pool has no write access (ADR 164 decisions 1 and 5).
+7. **A sweep denial always has a record.** When the server refuses a sweep claim or a sweep report, it writes one denial entry to the audit scope of the namespace of the sweep, in the fence of that namespace. Two cases need a rule:
+   - The write of the denial fails with `namespace.ErrFenced` for the fence of the sweep's own namespace (a stale failover version). The entry then goes to the installation scope of the audit log. It names the namespace, the stale version and the refusal, the same as the entry for a gone runner. The denial is never dropped.
+   - The refusal is a fence refusal that came from the fence of another namespace (a foreign fence). The entry goes to the namespace of the sweep that detected the refusal, never to the foreign namespace. A caller cannot write an entry into a namespace that it does not own.
+   - Why not drop a denial that cannot be written: "Each automatic action writes a record" and a refusal that leaves no record cannot be explained later. Benchmark: AWS CloudTrail and Google Cloud audit logs record a denied call in the account of the caller or in the organization log, never in the account of the target.
 
 ## Structure
 
-Unexported sweepClaimer struct, built only by NewSweepClaimer with the store, pool, report store and sweep state store ports. The constructor rejects a nil port. The report store and the scope reader are two small ports with one implementation in pkg/dustpan/sweep_report.go. `pkg/runner` cannot import `internal/unmanaged`, so the implementation in pkg/dustpan is the only place that joins the two.
+Unexported sweepClaimer struct, built only by NewSweepClaimer with the store, pool, report store and sweep state store ports. The constructor rejects a nil port. The sweep store port is split to keep each interface under the size limit of the linter: `ScanTargetStore` holds the target methods and the NEW methods `CompleteScan` and `ScanReportKey`, and `ScanStore` embeds `ScanTargetStore` and keeps the sweep methods. The method set of `ScanStore` has all of them, so no caller changes. The report store and the scope reader are two small ports with one implementation in pkg/dustpan/sweep_report.go. `pkg/runner` cannot import `internal/unmanaged`, so the implementation in pkg/dustpan is the only place that joins the two.
 
 The state port, which the claimer consumes (NEW, in pkg/runner/sweep_claimer.go):
 
@@ -38,7 +42,7 @@ The schema change is one column, `report_key TEXT NOT NULL DEFAULT ''`, in the o
 
 ## Contract
 
-New in internal/unmanaged (the port of the sweep store):
+New in internal/unmanaged (the port of the sweep store). `CompleteScan` and `ScanReportKey` are methods of `ScanTargetStore`, and `ScanStore` embeds `ScanTargetStore`, so both are in the `ScanStore` method set:
 
 ```go
 type ScanCompletion struct {
@@ -72,7 +76,7 @@ var ErrSweepState = errors.New("sweep takes no such event")
 ```
 
 - Claim: the claimer answers `durable.ErrNoWork` after `MarkClaimed` fails, and it releases the durable claim first.
-- Endpoint: `PUT /runner/v1/session/sweep-report` answers 204, 400, 401, 409 and 413 with the protocol error shape. No finish route.
+- Endpoint: `PUT /runner/v1/session/sweep-report` answers 204, 400, 401, 404, 409 and 413 with the protocol error shape. The 404 is for a server with no scan store: the handler returns the NEW sentinel `errSweepStoreOff` of internal/api/runnerapi/errors.go, and the route answers code `not-found` with its own text "the server has no scan store; start it with --database set to a SQLite or PostgreSQL database". The text names the operator action: the built-in stores set the scan store, so the setting is `--database`. The runner protocol error shape is not in the error catalog of internal/errcode, so no catalog entry is added. No finish route.
 
 ## Risks
 
@@ -80,7 +84,7 @@ var ErrSweepState = errors.New("sweep takes no such event")
 - A stream cut by a crash, or a crash between the blob write and `CompleteScan`, leaves an unnamed blob. The report store deletes its own blob on every failure that it sees. No existing cleanup covers the sweep report prefix: the cleanup of ADR 151 decision 22 covers only the blobs of history items. This change adds no reaper. The loss is bounded to one encrypted blob of at most 1 GiB for each such crash, and the sweep ends failed when its claim lapses.
 
 - The claim lapses between the durable claim and the state move. The next claim applies the events again, and no event is lost.
-- `AdvanceScan` appends an audit entry only at an end status, so the events dispatch, claim and release append none. The claim is recorded by the durable claim (owner, token, attempt) and by the handoff record of the poll. The sweep API shows the status. A change that wants an entry for each move needs a change of `AdvanceScan`, and this change does not make one.
+- `AdvanceScan` writes an audit record for each sweep move, in the same transaction as the move, so the events dispatch, claim and release each have a record. The claim is also recorded by the durable claim (owner, token, attempt) and by the handoff record of the poll. The sweep API shows the status. No move exists without its record.
 
 ## Layers (defense in depth)
 
@@ -91,6 +95,7 @@ var ErrSweepState = errors.New("sweep takes no such event")
 | report bound | The stream counts bytes, records, tags, line length and scopes and refuses over a cap. | Upload a line above 64 KiB, and a scope outside the target; the server stops the stream and fails the sweep. |
 | claim state | `MarkClaimed` applies only the events dispatch and claim along `NextScan`, and the claimer gives no work when it fails. | Claim a sweep that is canceled, expired, ended or in matching; each answers 204, the claim is released and the status stays. |
 | completion | `CompleteScan` checks the fence, the claim token, the event and the key at the port, and it commits the key, the claim end and the sweep state together. | Call it with a stale token, a foreign namespace, an event that is not uploaded or fail, an empty or malformed key; each is refused and the claim and the sweep stay as they were. |
+| denial record | A sweep denial is written under the fence of the namespace of the sweep. When that fence is stale, the entry goes to the installation scope. A foreign fence never receives it. | Refuse a sweep claim with a stale fence of the own namespace, and with the fence of another namespace; the entry names the namespace, the stale version and the refusal, in the installation scope for the first case and in the own namespace for the second. | 
 | pool purpose | The pool routes accept only the purposes jobs and sweeps, and refuse any change of the purpose. | Create a pool with an unknown purpose and update a pool with another purpose; each is refused and changes nothing. |
 
 ## Diagrams
@@ -191,7 +196,7 @@ flowchart LR
 | Runner host to server | D | A huge or endless report fills the blob store. | fail closed | A stop over a cap drops the staged blob. | After a refused upload, the staged key does not exist. |
 | Runner host to server | D | A huge or endless report fills the blob store. | authorize at point of use | Each attempt writes its own key, and the sweep row names one key. | Upload twice; the second answers 409. |
 | Runner host to server | D | A huge or endless report fills the blob store. | encode or contain | The blob key is built by the server from the claim and a fresh attempt value, never from the request, and the stream uses a fixed buffer. | Send a key-like value in the path or body; the staged key does not change. |
-| Server to blob store | I | Tags in the report show names in plain text at rest. | encode or contain | The stream is encrypted with the data key of the namespace. | Read the stored blob; it holds no plain tag text. |
+| Server to blob store | I | Tags in the report show names in plain text at rest. | encode or contain | The stream is sealed with the per-operation scope, and the open path builds the scope from the stored sweep row. | Read the stored blob; it holds no plain tag text. |
 | Server to blob store | I | Tags in the report show names in plain text at rest. | limit | A tag count and size cap limit what one record can hold. | Send 51 tags; the server refuses. |
 | Server to blob store | I | Tags in the report show names in plain text at rest. | boundary check | The handler reads the namespace from the claim, not from the request. | Send a foreign namespace in the body; the server ignores it. |
 | Server to blob store | I | Tags in the report show names in plain text at rest. | fail closed | A key lookup error fails the upload. | Fail the data key read; the upload ends failed with no blob. |

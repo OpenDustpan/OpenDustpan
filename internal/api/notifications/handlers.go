@@ -183,7 +183,7 @@ func (h *Handler) createdAnswer(st *requestState) answerFunc {
 		return jsonAnswer(
 			http.StatusCreated,
 			createdDocument{sinkDocument: h.toDocument(&s), SigningKey: st.signingKey},
-			map[string]string{"Location": location(s.Scope, s.ID)},
+			map[string]string{"Location": location(s.Scope.Name(), s.ID)},
 		)
 	}
 }

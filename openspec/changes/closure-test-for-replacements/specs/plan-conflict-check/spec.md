@@ -54,20 +54,8 @@ The decoder SHALL refuse a plan JSON above 64 MiB, with an unknown `format_versi
 
 #### Scenario: Oversized plan
 - **WHEN** a plan JSON of 65 MiB is decoded
-- **THEN** the decoder returns an error and the register route answers 422 `claim.plan-invalid`
+- **THEN** the decoder returns an error
 
 #### Scenario: Address with control characters
 - **WHEN** an address holds a newline
 - **THEN** the decoder returns an error
-
-### Requirement: Register route uses the checker
-
-When a runner job or the local wrapper registers an apply claim with a replacement, the server SHALL accept it only when the checker answers disjoint against each live apply claim, and SHALL answer 409 with the reason and the addresses otherwise.
-
-#### Scenario: Disjoint replacement accepted
-- **WHEN** claim A replaces `aws_instance.web` with its closure, and live claim B is disjoint by the closure test
-- **THEN** the server stores claim A as accepted
-
-#### Scenario: Checker error
-- **WHEN** the checker returns an error
-- **THEN** the server answers 409 `claim.closure-unproven` and stores no claim

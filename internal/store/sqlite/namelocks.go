@@ -76,7 +76,7 @@ func (t nameLockTx) HasNotification(ctx context.Context, dedupeKey string) (bool
 }
 
 func (t nameLockTx) AppendNotification(ctx context.Context, n notify.Notification) error {
-	return appendNotifications(ctx, t.q, audit.ServerScope, []notify.Notification{n})
+	return appendNotifications(ctx, t.q, notify.ServerScope(), []notify.Notification{n})
 }
 
 func (t nameLockTx) Set(ctx context.Context, scope, name string, r namelockstore.Row) error {

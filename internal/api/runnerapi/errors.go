@@ -11,6 +11,7 @@ import (
 	"strconv"
 
 	"opendustpan.org/opendustpan/internal/api/faultlog"
+	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/proxysessionsvc"
 	"opendustpan.org/opendustpan/internal/store/schema"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -106,14 +107,21 @@ func (h *Handler) logFailure(ctx context.Context, status int, err error) {
 // switch knows.
 const internalMessage = "internal error"
 
+// protocolMaker returns the function that builds the status and the body of
+// the protocol for err: the message is the sentence of the sentinel that
+// matched.
+func protocolMaker(err error) func(status int, code string, sentinels ...error) (int, protocol.Error) {
+	return func(status int, code string, sentinels ...error) (int, protocol.Error) {
+		return status, protocol.Error{Code: code, Message: sentenceOf(err, sentinels), Supported: ""}
+	}
+}
+
 // classifyProtocol maps an error to the status and the body of the protocol.
 // Each code and status is in protocol.Error. The message is the sentence of
 // the sentinel that matched, never err.Error(): a wrap adds the name of the
 // operation, which the log holds.
 func classifyProtocol(err error) (int, protocol.Error) {
-	mk := func(status int, code string, sentinels ...error) (int, protocol.Error) {
-		return status, protocol.Error{Code: code, Message: sentenceOf(err, sentinels), Supported: ""}
-	}
+	mk := protocolMaker(err)
 
 	// A database that does not answer comes first: the runner tries again
 	// after the Retry-After time, whatever else the error wraps.
@@ -200,6 +208,12 @@ func claimRefused(err error) (int, protocol.Error, bool) {
 		}, true
 	}
 
+	if errors.Is(err, workspace.ErrClaimRequired) {
+		return http.StatusConflict, protocol.Error{
+			Code: protocol.ErrorClaimRequired, Message: err.Error(), Supported: "",
+		}, true
+	}
+
 	if touched, _ := errors.AsType[*workspace.TouchedBaseError](err); touched != nil {
 		return http.StatusUnprocessableEntity, protocol.Error{
 			Code: protocol.ErrorClaimStaleBase, Message: touched.Error(), Supported: "",
@@ -247,10 +261,63 @@ func claimRefused(err error) (int, protocol.Error, bool) {
 	return 0, protocol.Error{Code: "", Message: "", Supported: ""}, false
 }
 
+// sweepFinishRefused maps the refusal of a finish for a sweep session: 400
+// with the catalog code runner.sweep-no-finish and the message that a sweep has
+// no finish. The audit entry of the refusal names the same code (see
+// catalogCodeOf).
+func sweepFinishRefused(
+	err error, mk func(status int, code string, sentinels ...error) (int, protocol.Error),
+) (sweepRefusal, bool) {
+	if errors.Is(err, errSweepNoFinish) {
+		status, body := mk(http.StatusBadRequest, errcode.RunnerSweepNoFinish, errSweepNoFinish)
+
+		return sweepRefusal{status: status, body: body, code: errcode.RunnerSweepNoFinish}, true
+	}
+
+	return sweepRefusal{status: 0, body: protocol.Error{Code: "", Message: "", Supported: ""}, code: ""}, false
+}
+
+// sweepRefusal is the answer to a refused request of a sweep session: the
+// status, the protocol error body and the code of the catalog.
+type sweepRefusal struct {
+	status int
+	body   protocol.Error
+	code   string
+}
+
+// catalogCodeOf returns the code that the audit entry of a refused request
+// names for err: the code of the catalog when the refusal has one, else the
+// wire code of the protocol body.
+func catalogCodeOf(err error, body protocol.Error) string {
+	if refusal, ok := sweepFinishRefused(err, protocolMaker(err)); ok {
+		return refusal.code
+	}
+
+	return body.Code
+}
+
 // classifyProtocolOther maps the errors of claims and requests.
 func classifyProtocolOther(
 	err error, mk func(status int, code string, sentinels ...error) (int, protocol.Error),
 ) (int, protocol.Error) {
+	// A report above its bound wraps ErrInvalid, so
+	// this check stays before the claim checks and the ErrInvalid case of
+	// classifyProtocolRest: the answer is 413 with the protocol error
+	// shape, not 400.
+	if errors.Is(err, runner.ErrReportTooLarge) {
+		return mk(http.StatusRequestEntityTooLarge, protocol.ErrorInvalid, runner.ErrReportTooLarge)
+	}
+
+	// The text of the sentinel names the flag that fixes it, so this check stays
+	// before the generic not-found case of classifyProtocolRest.
+	if errors.Is(err, errSweepStoreOff) {
+		return mk(http.StatusNotFound, protocol.ErrorNotFound, errSweepStoreOff)
+	}
+
+	if refusal, ok := sweepFinishRefused(err, mk); ok {
+		return refusal.status, refusal.body
+	}
+
 	if status, body, ok := claimRefused(err); ok {
 		return status, body
 	}
@@ -314,6 +381,16 @@ func classifyProtocolRest(
 		}
 	}
 }
+
+// errSweepNoFinish reports a finish request for a sweep session. A sweep has
+// no finish: the upload of its report ends it.
+var errSweepNoFinish = errors.New("a sweep has no finish")
+
+// errSweepStoreOff reports a sweep report sent to a server that has no scan
+// store. The route answers 404 with this text.
+var errSweepStoreOff = errors.New(
+	"the server has no scan store; start it with --database set to a SQLite or PostgreSQL database",
+)
 
 // errBadBody reports a body that is not the JSON object of its path.
 var errBadBody = errors.New("the body is not the JSON object of this path")

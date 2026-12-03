@@ -33,6 +33,7 @@ the same list.
 | `--ip-allowlists-include-bootstrap` | `DUSTPAN_IP_ALLOWLISTS_INCLUDE_BOOTSTRAP` | `ip-allowlists-include-bootstrap` | (none: the bootstrap admin token is exempt, so an administrator cannot lock themselves out). Set `true` to apply the lists to it as well. See Recovery in docs/explanation/security-model.md for the recovery path. |
 | `--git-host-allowed-ranges` | `DUSTPAN_GIT_HOST_ALLOWED_RANGES` | `git-host-allowed-ranges` | (none: a connection reaches public addresses only). Set the range of a GitHub Enterprise Server on a private network, for example `10.20.0.0/16`. A range opens private-network addresses only. These are RFC 1918 and unique local addresses. An IPv4 range has at least 8 bits, and an IPv6 range has at least 32 bits. The server always refuses loopback, link-local, cloud metadata, unspecified and multicast addresses, also inside a range. It checks this when a person sets an address and at each call. |
 | `--allow-plain-connections` | `DUSTPAN_ALLOW_PLAIN_CONNECTIONS` | `egress.allowPlainConnections` | (none: off). Set `true` only in a trusted network. An LDAP bind or an SMTP login then sends its password with no encryption. The settings resource also holds it, and a value from a flag, a variable or this file locks it |
+| `--egress-public-only` | `DUSTPAN_EGRESS_PUBLIC_ONLY` | `egress-public-only` | (none: off). This version stores the flag. The flag has no effect yet. |
 | `--branding-preset` | `DUSTPAN_BRANDING_PRESET` | `branding.preset` | (none: the console shows its standard palette). A name of lower-case letters, digits and hyphens, at most 32 characters. The settings resource also holds it, and a value from a flag, a variable or this file locks it |
 | `--log-level` | `DUSTPAN_LOG_LEVEL` | `log-level` | `info` (or `debug`, `warn`, `error`) |
 | `--log-format` | `DUSTPAN_LOG_FORMAT` | `log-format` | `json` (or `text`) |
@@ -51,6 +52,7 @@ the same list.
 | `--max-secret-batch-bytes` | `DUSTPAN_MAX_SECRET_BATCH_BYTES` | `max-secret-batch-bytes` | `0`: 32 MiB, the largest batch of Pulumi secrets |
 | `--max-state-bytes` | `DUSTPAN_MAX_STATE_BYTES` | `max-state-bytes` | `0`: 32 MiB, the largest OpenTofu state |
 | `--max-body-bytes-in-flight` | `DUSTPAN_MAX_BODY_BYTES_IN_FLIGHT` | `max-body-bytes-in-flight` | `0`: 128 MiB of large request bodies of the Pulumi CLI and OpenTofu at the same time. The budget covers OpenTofu state uploads as well. An upload whose OpenTofu state has a large outputs document asks for more budget as the document grows. One encrypted state with 16 MiB of outputs takes about 72 MiB of the budget. Installations with large outputs should raise this value. An upload that can never fit answers 413. |
+| `--max-plugin-spools` | `DUSTPAN_MAX_PLUGIN_SPOOLS` | `max-plugin-spools` | `8` plugin downloads at the same time. `0` means the same as `8`. Each download holds a temporary file of up to 512 MiB until the send ends. A download over the bound answers 503 with `Retry-After`. |
 | `--audit-chain` | `DUSTPAN_AUDIT_CHAIN` | `audit-chain` | `on`. `off` turns the chain off. A change starts the server in maintenance mode until a person approves it in the console |
 | `--audit-checkpoints` | `DUSTPAN_AUDIT_CHECKPOINTS` | `audit-checkpoints` | (none: off). Set `true` to sign checkpoints. Needs `--audit-chain=on` and a signing key file |
 | `--audit-signing-key-file` | `DUSTPAN_AUDIT_SIGNING_KEY_FILE` | `audit-signing-key-file` | (none) |
@@ -339,6 +341,7 @@ The [dev server guide](../guides/dev-server.md) shows the steps.
 | `--max-secret-batch-bytes` | `0`: 32 MiB, the largest batch of Pulumi secrets |
 | `--max-state-bytes` | `0`: 32 MiB, the largest OpenTofu state |
 | `--max-body-bytes-in-flight` | `0`: 128 MiB of large request bodies of the Pulumi CLI and OpenTofu at the same time. The budget covers OpenTofu state uploads as well. An upload whose OpenTofu state has a large outputs document asks for more budget as the document grows. One encrypted state with 16 MiB of outputs takes about 72 MiB of the budget. Installations with large outputs should raise this value. An upload that can never fit answers 413. |
+| `--max-plugin-spools` | `8` plugin downloads at the same time. `0` means the same as `8`. Each download holds a temporary file of up to 512 MiB until the send ends. A download over the bound answers 503 with `Retry-After`. |
 | `--blob-cache-bytes` | `0`: no cache. The cache keeps only blobs that are written once: OpenTofu state versions. One blob takes at most one eighth of the cache |
 
 `dev` reads only these two variables:

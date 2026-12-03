@@ -1,3 +1,5 @@
+Issue: #4455.
+
 Roadmap: `docs/roadmap.md` milestone 8, work item C3 (the claim model and the strict disjointness rules). Decision: ADR 368 decision 6.
 
 ## Why
@@ -6,19 +8,13 @@ Roadmap: `docs/roadmap.md` milestone 8, work item C3 (the claim model and the st
 
 The user path this change must make work:
 
-1. **API.** Runner job A registers an apply claim with a plan that replaces `aws_instance.web`. Its plan also updates each instance that reads `aws_instance.web`.
-2. **API.** Runner job B registers an apply claim with a plan that updates `aws_s3_bucket.logs`, which reads nothing in the closure of A. The server accepts both apply claims.
-3. **API.** Runner job C registers an apply claim with a plan that reads `aws_instance.web.private_ip`. The server answers 409 with the code `claim.closure-unproven` or the overlap code, and names the colliding addresses.
-4. **Console.** A review request with the plan of A and a review request with the plan of B show no conflict. A review request with the plan of C shows "Conflicts with another change" (ADR 299 decision 19).
-5. **Docs page.** The developer reads `docs/explanation/plan-conflicts.md`: what the closure of a replacement is, why an unproven closure is a conflict, and the one command that shows the reason.
+1. **Library.** The checker receives the plan of job A, which replaces `aws_instance.web` and updates each instance that reads it, and the plan of job B, which updates `aws_s3_bucket.logs`. It answers disjoint in both directions.
+2. **Library.** The checker receives the plan of job C, which reads `aws_instance.web.private_ip`. It answers a conflict with the reason `closure-reaches-other-plan` and names the colliding addresses.
+3. **Docs page.** The developer reads `docs/explanation/plan-conflicts.md`: what the closure of a replacement is, why an unproven closure is a conflict, and the one command that shows the reason.
 
-Errors the person may hit, and the one command that helps:
+The route that registers an apply claim does not use the checker yet. On main it refuses each replacement (`ErrClaimReplace`). The NEW change `claim-register-uses-closure-check` wires the checker into that route.
 
-| Error | What the answer says | The command that helps |
-| --- | --- | --- |
-| The closure of a replacement reaches the other plan. | 409 `claim.overlap` (NEW code). The answer names the replaced address and the address of the other plan that reads it. Wait for the other apply claim to end, then plan again. | `GET /api/v2/workspaces/{id}/state-versions` |
-| The server cannot prove the closure (a reference through a data source, an unresolved module output, a provider that takes its settings from the replaced instance, a plan JSON that the server cannot read). | 409 `claim.closure-unproven` (NEW code). The answer names the address and the reason, never a value of the plan. | `GET /api/v2/workspaces/{id}/state-versions` |
-| The plan JSON is above the size limit or not valid. | 422 `claim.plan-invalid` (NEW code). Nothing is stored. Plan again with a supported OpenTofu version. | `tofu show -json plan.tfplan` |
+Errors the person may hit: none in this change. The checker returns a result with a fixed reason. The route answers in the NEW change `claim-register-uses-closure-check`.
 
 Evidence for the claims above:
 
@@ -33,19 +29,17 @@ Evidence for the claims above:
 - `reviewrequest.PlanClosure` gets the field `Graph PlanGraph`.
 - NEW first adapter of the `ConflictChecker` port. It proves "disjoint" in two cases only: two plans of create and update operations on separate addresses with no shared read, and a replacement that passes the closure test of ADR 368 decision 6. Each other case is a conflict.
 - The conformance case `AReplaceIsNeverDisjoint` (NEW name, it is not on main yet) is replaced by closure cases. The other never-disjoint cases become real tests of this adapter.
-- The apply claim register route of two-disjoint-claims calls this checker for a claim with a replacement, in place of the fixed 409 `claim.closure-unproven` (NEW code: no catalog code says that a closure is unproven; `update.conflict` does not name the reason).
 - A user docs page: add the new file `docs/explanation/plan-conflicts.md`.
 
 Out of scope:
 
 - The Pulumi CLI (ADR 302 decision 3: OpenTofu first).
+- The route that registers an apply claim and its error codes (the NEW change `claim-register-uses-closure-check`).
 - The merge of uploads (concurrent-applies-merge-core). The merge keeps its own refusal of a write-write and a stale read: a second layer that does not rely on this check.
 - A relaxation of any other never-disjoint case.
 - The approval floor of ADR 299 decision 10: a new replace still needs an approval.
 
-Depends on:
-
-- two-disjoint-claims (the register route and the apply claim record)
+Depends on: none. The apply claim record and the register route are on main.
 
 Builds on (not a change):
 
@@ -57,7 +51,7 @@ Builds on (not a change):
 Where the path still costs the person time or surprises them:
 
 - A refusal names the address and the reason, so the developer sees why the server could not prove the closure.
-- A module output that the plan does not resolve gives `claim.closure-unproven`, even when a person can see that it is safe. The docs page says so and says that the apply takes turns.
+- A module output that the plan does not resolve gives the reason `closure-unproven`, even when a person can see that it is safe. The docs page says so and says that the apply takes turns.
 
 ## What main already does
 
@@ -120,7 +114,7 @@ Each quote is copied from the file in `docs/adr/`. A decision is owner-tagged wh
 - Changed by: -. Chain to the end: none.
 - Current rule: this ADR.
 - Quote: "Each layer must stop the attack alone, without help from the others."
-- Effect: The decoder, the checker and the register handler each refuse hostile input alone, each with its own hostile test.
+- Effect: The decoder and the checker each refuse hostile input alone, each with its own hostile test.
 - Conflict: none.
 
 ## Open questions
@@ -136,7 +130,7 @@ Questions considered and answered:
 - Does a `create_before_destroy` replace differ from a delete-first replace? No, for the test. Both change the identity of the instance. The deposed object stays on the same address, so it is in the write set of the plan.
 - Does the check depend on the order of the two plans? No. The check runs both ways, and one failure is a conflict. A test calls `Check(a, b)` and `Check(b, a)` for each case.
 - Does this change the approval floor? No. ADR 299 decision 10 stays.
-- Who answers the refusal? The register route of two-disjoint-claims, with the codes in the table above.
+- Who answers the refusal? Nobody in this change. The register route keeps `claim-overlap` and its replace refusal on main; the NEW change `claim-register-uses-closure-check` wires the checker.
 - Which credential does the e2e step use? The job token of each apply phase, which names the apply claim (ADR 369 decision 1).
 - Does this need a new dependency? No. The decoder uses `encoding/json` with a size limit.
 

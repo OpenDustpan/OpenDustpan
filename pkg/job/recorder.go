@@ -21,6 +21,17 @@ import (
 	"opendustpan.org/opendustpan/pkg/secret"
 )
 
+// ErrApplyClaimRequired reports an apply write without an accepted claim of
+// its job. The server answers 409 with the claim-required code.
+var ErrApplyClaimRequired = errors.New("the job holds no accepted claim for the apply")
+
+// ApplyClaimGate checks that the job of a phase claim may run its apply
+// phase. It returns nil when the tool needs no claim or the job holds an
+// accepted claim with a live lease, and ErrApplyClaimRequired otherwise.
+type ApplyClaimGate interface {
+	ApplyClaimHeld(ctx context.Context, c PhaseClaim) error
+}
+
 // RecorderConfig holds the dependencies of a DurableRecorder. Every field is
 // required but Now.
 type RecorderConfig struct {
@@ -37,6 +48,12 @@ type RecorderConfig struct {
 	// Retention gives the end of the retention period of each new plan and log
 	// version.
 	Retention history.RetentionSettings
+	// ApplyGate checks that an apply phase holds an accepted claim. It is
+	// required.
+	ApplyGate ApplyClaimGate
+	// DenialAudit receives the audit entry of each denied apply, with the
+	// outcome denied. It is required.
+	DenialAudit DenialAuditor
 	// Now is the time source. The default is time.Now.
 	Now func() time.Time
 	// Log receives the warnings of the recorder. It is required.
@@ -60,8 +77,51 @@ type DurableRecorder struct {
 	sealer     secret.ItemSealer
 	namespaces NamespaceReader
 	retention  history.RetentionSettings
-	now        func() time.Time
-	log        *slog.Logger
+	applyGate  ApplyClaimGate
+	// denialAudit receives the audit entry of a denied apply.
+	denialAudit DenialAuditor
+	now         func() time.Time
+	log         *slog.Logger
+}
+
+// checkApplyClaim denies an apply write without an accepted claim. It is the
+// check behind the requireApplyClaim methods of the recorder and the claimer.
+// It returns nil for any other phase kind. The gate decides by tool: a Pulumi
+// job needs no workspace claim. A nil gate denies the apply: the code fails
+// closed when a recorder or a claimer has no gate.
+//
+// Defense in depth: the session layer in internal/api/runnerapi denies the
+// apply start without an accepted claim too. This guard does not rely on it:
+// it denies the record of the apply even when the session layer is removed.
+//
+// Each denial writes an audit entry with the outcome denied, with the job ID,
+// the phase and the claim state or the blocking claim, through the auditor of
+// the guard. A gate that fails for another reason, for example a store that
+// does not answer, denies the apply too, and its entry has the code
+// ApplyDenialCheckFailed. An append that fails is logged and does not turn the
+// denial into an allow. A guard with no auditor logs a warning and writes no
+// entry.
+func checkApplyClaim(ctx context.Context, g *applyGuard, pc PhaseClaim, kind PhaseKind) error {
+	if kind != PhaseApply {
+		return nil
+	}
+
+	// Defense in depth: NewRecorder refuses a nil gate too; this check stays
+	// so that a recorder or a claimer built without a gate cannot record an
+	// apply.
+	var err error
+
+	if g.gate == nil {
+		err = fmt.Errorf("%w: no apply claim gate", ErrApplyClaimRequired)
+	} else {
+		err = g.gate.ApplyClaimHeld(ctx, pc)
+	}
+
+	if err != nil {
+		g.recordDenial(ctx, pc, err)
+	}
+
+	return err
 }
 
 var _ Recorder = (*DurableRecorder)(nil)
@@ -79,6 +139,10 @@ func NewRecorder(cfg RecorderConfig) (*DurableRecorder, error) {
 		return nil, fmt.Errorf("%w: item sealer", ErrInvalid)
 	case cfg.Namespaces == nil:
 		return nil, fmt.Errorf("%w: namespace reader", ErrInvalid)
+	case cfg.ApplyGate == nil:
+		return nil, fmt.Errorf("%w: apply claim gate", ErrInvalid)
+	case cfg.DenialAudit == nil:
+		return nil, fmt.Errorf("%w: a recorder with an apply claim gate needs a denial auditor", ErrInvalid)
 	case cfg.Log == nil:
 		return nil, fmt.Errorf("%w: logger", ErrInvalid)
 	}
@@ -94,7 +158,7 @@ func NewRecorder(cfg RecorderConfig) (*DurableRecorder, error) {
 
 	return &DurableRecorder{
 		store: cfg.Store, jobs: cfg.Jobs, blobs: cfg.Blobs, sealer: cfg.Sealer, namespaces: cfg.Namespaces,
-		retention: cfg.Retention, now: now, log: cfg.Log,
+		retention: cfg.Retention, applyGate: cfg.ApplyGate, denialAudit: cfg.DenialAudit, now: now, log: cfg.Log,
 	}, nil
 }
 
@@ -108,6 +172,15 @@ func (r *DurableRecorder) Retention() history.RetentionSettings {
 func (r *DurableRecorder) BeginStep(ctx context.Context, c PhaseClaim, name string) error {
 	if err := checkStepName(name); err != nil {
 		return err
+	}
+
+	kind, err := r.kindOf(ctx, c)
+	if err != nil {
+		return err
+	}
+
+	if gateErr := r.requireApplyClaim(ctx, c, kind); gateErr != nil {
+		return gateErr
 	}
 
 	return r.store.BeginStep(ctx, c, name)
@@ -401,8 +474,19 @@ type chunkAppend struct {
 	caps  *LogCaps
 }
 
+// requireApplyClaim denies an apply write of the recorder without an accepted
+// claim. See checkApplyClaim.
+func (r *DurableRecorder) requireApplyClaim(ctx context.Context, pc PhaseClaim, kind PhaseKind) error {
+	return checkApplyClaim(ctx, &applyGuard{
+		gate: r.applyGate, jobs: r.jobs, audit: r.denialAudit, now: r.now, log: r.log,
+	}, pc, kind)
+}
+
 // storeLogChunk stores the chunk a. The reserve checks a.caps in its
-// transaction.
+// transaction. It serves AppendLog and AppendLogCapped: the apply claim check
+// of both lives here, so that neither can skip it. The check runs after the
+// job read, so a chunk that the recorder cannot read or a job that it cannot
+// find returns its own error with no extra read.
 func (r *DurableRecorder) storeLogChunk(ctx context.Context, c PhaseClaim, a *chunkAppend) error {
 	step, seq := a.step, a.seq
 
@@ -420,6 +504,15 @@ func (r *DurableRecorder) storeLogChunk(ctx context.Context, c PhaseClaim, a *ch
 	j, err := r.jobOf(ctx, c)
 	if err != nil {
 		return err
+	}
+
+	kind, err := phaseKindOf(&j, c)
+	if err != nil {
+		return err
+	}
+
+	if gateErr := r.requireApplyClaim(ctx, c, kind); gateErr != nil {
+		return gateErr
 	}
 
 	newLog, err := r.newLogVersion(&j, c, step, seq)
@@ -511,10 +604,20 @@ func deliveryEntry(j *Job, unit identity.Object, d *DeliveryResult, c PhaseClaim
 }
 
 // finishStep ends the step of rec. With want, it compares the log before the
-// write of the store.
+// write of the store. It serves EndStep and EndStepChecked: the apply claim
+// check of both lives here, so that neither can skip it.
 func (r *DurableRecorder) finishStep(ctx context.Context, c PhaseClaim, rec StepRecord, want *LogExpectation) error {
 	if err := checkStepName(rec.Name); err != nil {
 		return err
+	}
+
+	kind, err := r.kindOf(ctx, c)
+	if err != nil {
+		return err
+	}
+
+	if gateErr := r.requireApplyClaim(ctx, c, kind); gateErr != nil {
+		return gateErr
 	}
 
 	if rec.Token != c.Claim.Token {
@@ -644,6 +747,28 @@ func (r *DurableRecorder) closeLog(ctx context.Context, c PhaseClaim, name strin
 	}, nil
 }
 
+// kindOf returns the kind of the phase that pc names, or ErrNotFound for a
+// job or phase that does not exist.
+func (r *DurableRecorder) kindOf(ctx context.Context, pc PhaseClaim) (PhaseKind, error) {
+	j, err := r.jobs.Get(ctx, pc.Job)
+	if err != nil {
+		return "", fmt.Errorf("read job %s: %w", pc.Job, err)
+	}
+
+	return phaseKindOf(&j, pc)
+}
+
+// phaseKindOf returns the kind of the phase that pc names in j, or ErrNotFound
+// for a phase that does not exist. The apply gate never runs with a kind that
+// this function did not return.
+func phaseKindOf(j *Job, pc PhaseClaim) (PhaseKind, error) {
+	if pc.Phase < 0 || pc.Phase >= len(j.Phases) {
+		return "", fmt.Errorf("%w: job %s has no phase %d", ErrNotFound, j.ID, pc.Phase)
+	}
+
+	return j.Phases[pc.Phase].Kind, nil
+}
+
 // jobOf reads the job of c and checks that it is a job of the namespace of the
 // fence of c.
 //
@@ -689,6 +814,7 @@ func (r *DurableRecorder) newLogVersion(j *Job, c PhaseClaim, step string, seq i
 			ID: version, ItemKey: "", Version: 1, Chunks: 0, SHA256: "", Size: 0, CreatedAt: now,
 			ClosedAt: time.Time{}, ExpiresAt: history.ExpiresAt(now, r.retention.JobLog), RedactedAt: time.Time{},
 			ReplacedBy: "", Matches: 0,
+			Replaces: "",
 		},
 		Ref:    ref,
 		NewKey: r.sealer.NewItemKey,

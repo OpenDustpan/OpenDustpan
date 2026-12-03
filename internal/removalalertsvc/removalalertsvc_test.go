@@ -51,7 +51,7 @@ func TestRecordFiresOnceOnTheCount(t *testing.T) {
 func checkAlert(t *testing.T, n notify.Notification) {
 	t.Helper()
 
-	if n.Type != notify.MembershipMassRemoval || n.Scope != audit.ServerScope ||
+	if n.Type != notify.MembershipMassRemoval || !n.Scope.SameID(notify.ServerScope()) ||
 		n.Severity != notify.SeverityWarning || len(n.Recipients) != 1 || !n.Recipients[0].Admins {
 		t.Fatalf("alert = %+v, want a warning of the server scope for the administrators", n)
 	}

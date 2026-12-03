@@ -118,7 +118,8 @@ func (e *passkeySignInEnv) register(t *testing.T, id string) *webauthntest.Crede
 		PrevHash: "", Hash: "", Sequence: 0, FenceVersion: 0, Reason: "", PrincipalKind: "", JobID: "",
 		Origin: nil,
 	}
-	actor := mfasvc.Actor{Entry: entry, PrincipalID: id, SessionID: "ses-" + id}
+	// The helper stands for the person who completed a fresh step, so Fresh is true.
+	actor := mfasvc.Actor{Entry: entry, PrincipalID: id, SessionID: "ses-" + id, Fresh: true}
 	person := mfa.Person{ID: id, Name: id, DisplayName: id}
 
 	options, err := e.svc.BeginRegistration(t.Context(), actor, person)
@@ -904,7 +905,7 @@ func checkBreakGlassEntry(t *testing.T, entries []audit.Entry) {
 func (e *passkeySignInEnv) alerts(t *testing.T) []notify.Notification {
 	t.Helper()
 
-	got, err := e.f.store.Notifications().After(t.Context(), audit.ServerScope, 0, 100)
+	got, err := e.f.store.Notifications().After(t.Context(), notify.ServerScope(), 0, 100)
 	if err != nil {
 		t.Fatalf("read the outbox: %v", err)
 	}

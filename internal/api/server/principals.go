@@ -148,6 +148,26 @@ type principalListResponse struct {
 	Total      int64               `json:"total"`
 }
 
+// agentPrincipalResponse is one agent record on the wire: the principal with
+// the IDs of its sponsors, the ID of its creator and its ceiling grants.
+//
+// Contract: never remove or rename these fields.
+type agentPrincipalResponse struct {
+	principalResponse
+
+	Sponsors      []string        `json:"sponsors"`
+	Creator       string          `json:"creator"`
+	CeilingGrants []grantResponse `json:"ceilingGrants"`
+}
+
+// agentPrincipalListResponse wraps one page of agent records. Total is the
+// count of every agent, on every page. NextCursor is empty on the last page.
+type agentPrincipalListResponse struct {
+	Principals []agentPrincipalResponse `json:"principals"`
+	NextCursor string                   `json:"nextCursor"`
+	Total      int64                    `json:"total"`
+}
+
 type groupListResponse struct {
 	Groups     []groupResponse `json:"groups"`
 	NextCursor string          `json:"nextCursor"`
@@ -241,6 +261,8 @@ func (h *Handler) markTempAdmin(ctx context.Context, body any) (any, error) {
 		return mark(v), nil
 	case principalListResponse:
 		return markTempAdminPage(v, mark), nil
+	case agentPrincipalListResponse:
+		return markTempAdminAgents(v, mark), nil
 	case memberResponse:
 		v.Principal = mark(v.Principal)
 
@@ -256,7 +278,7 @@ func (h *Handler) markTempAdmin(ctx context.Context, body any) (any, error) {
 // that the read of the records is for a body that needs it.
 func holdsPrincipals(body any) bool {
 	switch body.(type) {
-	case principalResponse, principalListResponse, memberResponse, memberListResponse:
+	case principalResponse, principalListResponse, agentPrincipalListResponse, memberResponse, memberListResponse:
 		return true
 	default:
 		return false
@@ -302,6 +324,17 @@ func markTempAdminPage(
 ) principalListResponse {
 	for i := range v.Principals {
 		v.Principals[i] = mark(v.Principals[i])
+	}
+
+	return v
+}
+
+// markTempAdminAgents sets the banner flag on each agent record of one page.
+func markTempAdminAgents(
+	v agentPrincipalListResponse, mark func(principalResponse) principalResponse,
+) agentPrincipalListResponse {
+	for i := range v.Principals {
+		v.Principals[i].principalResponse = mark(v.Principals[i].principalResponse)
 	}
 
 	return v
@@ -556,6 +589,8 @@ func markAllTempAdmin(body any) any {
 		return mark(v)
 	case principalListResponse:
 		return markTempAdminPage(v, mark)
+	case agentPrincipalListResponse:
+		return markTempAdminAgents(v, mark)
 	case memberResponse:
 		v.Principal = mark(v.Principal)
 
@@ -586,7 +621,7 @@ func (h *Handler) principalRoutes() []Route {
 		authorizedRoute(http.MethodPost, principalsPath, manage, resolveServer,
 			h.servePrincipalChange(identity.ActionServerManagePrincipals, createPrincipal)),
 		authorizedRoute(http.MethodGet, principalsPath, read, resolveServer,
-			h.servePrincipalRead(listPrincipals)),
+			h.servePrincipalRead(h.listPrincipals)),
 		authorizedRoute(http.MethodGet, principalPath, read, resolveServer,
 			h.servePrincipalRead(getPrincipal)),
 		authorizedRoute(http.MethodPatch, principalPath, manage, resolveServer,
@@ -790,8 +825,9 @@ func createPrincipal(
 // listPrincipals serves GET /api/server/principals: one page, ordered by
 // subject. The query parameter kind keeps the principals of one kind and the
 // query parameter source keeps the principals of one source. An unknown kind
-// or source answers 400.
-func listPrincipals(
+// or source answers 400. The kind agent answers each agent record with its
+// sponsors, its creator and its ceiling grants.
+func (h *Handler) listPrincipals(
 	_ http.ResponseWriter, r *http.Request, svc *principal.Service, _ audit.Entry, _ identity.Principal,
 ) (principalResult, error) {
 	req, err := pageRequest(r)
@@ -800,14 +836,15 @@ func listPrincipals(
 	}
 
 	q := queryOf(r)
-	page, err := svc.ListPrincipals(
-		r.Context(),
-		req,
-		principal.Kind(q.Get("kind")),
-		principal.Source(q.Get("source")),
-	)
+	kind := principal.Kind(q.Get("kind"))
+
+	page, err := svc.ListPrincipals(r.Context(), req, kind, principal.Source(q.Get("source")))
 	if err != nil {
 		return failed(""), err
+	}
+
+	if kind == principal.KindAgent {
+		return h.agentPrincipalsOf(r.Context(), svc, page)
 	}
 
 	out := principalListResponse{
@@ -815,6 +852,59 @@ func listPrincipals(
 	}
 	for i := range page.Items {
 		out.Principals = append(out.Principals, principalOf(page.Items[i]))
+	}
+
+	return ok(http.StatusOK, out, ""), nil
+}
+
+// agentPrincipalsOf answers the agent records of page with their sponsors,
+// their creator and their ceiling grants, the grants of the two ceiling roles
+// only. A missing record or grant read answers an error, never a row without
+// its sponsors: a reader sees the whole record or nothing.
+func (h *Handler) agentPrincipalsOf(
+	ctx context.Context, svc *principal.Service, page principal.Page[principal.Principal],
+) (principalResult, error) {
+	if h.access == nil || svc == nil {
+		return failed(""), errNoAccessStore
+	}
+
+	out := agentPrincipalListResponse{
+		Principals: make([]agentPrincipalResponse, 0, len(page.Items)), NextCursor: page.NextCursor, Total: page.Total,
+	}
+
+	for i := range page.Items {
+		p := page.Items[i]
+
+		record, sponsors, err := svc.GetAgentRecord(ctx, p.ID)
+		if err != nil {
+			return failed(""), err
+		}
+
+		grants, err := h.access.GrantsOf(ctx, access.Subject{Kind: access.SubjectPrincipal, ID: p.ID})
+		if err != nil {
+			return failed(""), err
+		}
+
+		ids := make([]string, 0, len(sponsors))
+		for _, sp := range sponsors {
+			ids = append(ids, sp.SponsorID)
+		}
+
+		ceiling := make([]grantResponse, 0, len(grants))
+		for i := range grants {
+			if grants[i].Role != access.RoleAgentToolsRead && grants[i].Role != access.RoleAgentTools {
+				continue
+			}
+
+			ceiling = append(ceiling, grantOf(grants[i]))
+		}
+
+		out.Principals = append(out.Principals, agentPrincipalResponse{
+			principalResponse: principalOf(p),
+			Sponsors:          ids,
+			Creator:           record.CreatorID,
+			CeilingGrants:     ceiling,
+		})
 	}
 
 	return ok(http.StatusOK, out, ""), nil
@@ -1185,13 +1275,18 @@ func classifyBreakGlass(err error) (failure, bool) {
 }
 
 // classifyPrincipalRequest maps the errors of a bad body, subject, page or
-// size to 400 and 413.
+// size to 400 and 413. The agent errors map before ErrInvalid and
+// ErrReservedSubject, which they also wrap.
 func classifyPrincipalRequest(err error) (failure, bool) {
 	switch {
 	case errors.Is(err, errPrincipalBody), errors.Is(err, errPrincipalChangeBody),
 		errors.Is(err, errGroupBody), errors.Is(err, errGroupChangeBody), errors.Is(err, errMemberBody),
 		errors.Is(err, errNamespacePrincipalBody):
 		return failCoded(http.StatusBadRequest, err.Error(), errcode.RequestBodyInvalid), true
+	case errors.Is(err, principal.ErrAgentSponsorInvalid):
+		return failCoded(http.StatusBadRequest, err.Error(), errcode.AgentSponsorInvalid), true
+	case errors.Is(err, principal.ErrAgentSubjectReserved):
+		return failCoded(http.StatusBadRequest, err.Error(), errcode.AgentSubjectReserved), true
 	case errors.Is(err, principal.ErrInvalid):
 		return failCoded(http.StatusBadRequest, err.Error(), errcode.PrincipalInvalid), true
 	case errors.Is(err, principal.ErrReservedSubject):

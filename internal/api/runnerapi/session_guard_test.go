@@ -3,6 +3,7 @@ package runnerapi_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -164,6 +165,15 @@ func TestSessionFailsClosedWithoutADependency(t *testing.T) {
 			mutate:  func(cfg *runnerapi.Config) { cfg.Operations = nil },
 			refused: []string{"renew", "step begin", "step end", "log", "finish"},
 		},
+		{
+			// The finish cannot read the phase kind without the job reader, so it
+			// cannot check the claim of an apply phase and must deny.
+			name: "no job reader",
+			mutate: func(cfg *runnerapi.Config) {
+				cfg.Jobs, cfg.Recorder, cfg.Plans, cfg.Artifacts, cfg.JobTokens = nil, nil, nil, nil, nil
+			},
+			refused: []string{"step begin", "step end", "log", "finish"},
+		},
 	}
 
 	for _, b := range wiringBackends() {
@@ -231,9 +241,11 @@ func TestOpenSessionFailsClosedWithoutADependency(t *testing.T) {
 // fakeSweeps claims the sweeps of a pool through the durable store.
 type fakeSweeps struct {
 	ops durable.Store
+	// report, when set, is what Report does with the body.
+	report func(r io.Reader) error
 }
 
-var _ runner.SweepClaimer = fakeSweeps{ops: nil}
+var _ runner.SweepClaimer = fakeSweeps{ops: nil, report: nil}
 
 func (f fakeSweeps) Claim(ctx context.Context, req durable.ClaimRequest) (runner.SweepClaim, error) {
 	op, err := f.ops.Claim(ctx, req)
@@ -256,13 +268,29 @@ func (fakeSweeps) Renew(context.Context, durable.Claim, namespace.Fence, time.Du
 
 func (fakeSweeps) Release(context.Context, durable.Claim, namespace.Fence) error { return errUnused }
 
-func (fakeSweeps) Report(context.Context, durable.Claim, namespace.Fence, io.Reader) error {
-	return errUnused
+func (f fakeSweeps) Report(_ context.Context, _ durable.Claim, _ namespace.Fence, r io.Reader) error {
+	if f.report == nil {
+		return errUnused
+	}
+
+	return f.report(r)
 }
 
 // newSweepEnv joins a runner to a pool for sweeps and claims one sweep for it.
 func newSweepEnv(t *testing.T, b backend) *sessionEnv {
 	t.Helper()
+
+	s, _ := newSweepEnvWith(t, b, nil)
+
+	return s
+}
+
+// newSweepEnvWith is newSweepEnv with the report function of the sweep claimer.
+// It returns the audit log of the handler too.
+func newSweepEnvWith(t *testing.T, b backend, report func(r io.Reader) error) (*sessionEnv, *testAudit) {
+	t.Helper()
+
+	var written *testAudit
 
 	jobs := newSessionJobs()
 	logs := &syncBuffer{mu: sync.Mutex{}, buf: bytes.Buffer{}}
@@ -271,7 +299,13 @@ func newSweepEnv(t *testing.T, b backend) *sessionEnv {
 	e := newEnvServing(t, b.open, func(s stores, o *serveOptions) {
 		claimer.opsClaimer = &opsClaimer{ops: s.operations, released: atomic.Int64{}}
 		o.claimer, o.recorder, o.jobs = claimer, jobs, jobs
-		o.mutate = func(cfg *runnerapi.Config) { cfg.Sweeps = fakeSweeps{ops: s.operations} }
+		o.mutate = func(cfg *runnerapi.Config) {
+			cfg.Sweeps = fakeSweeps{ops: s.operations, report: report}
+
+			if a, ok := cfg.Audit.(*testAudit); ok {
+				written = a
+			}
+		}
 	})
 
 	status, body := e.admin("/api/dustpan/v1/namespaces/acme/runner-pools",
@@ -303,7 +337,29 @@ func newSweepEnv(t *testing.T, b backend) *sessionEnv {
 		t.Fatalf("poll = %+v, want the sweep", work)
 	}
 
-	return &sessionEnv{env: e, jobs: jobs, claimer: claimer, logs: logs, pool: pool.ID, runner: r, work: work}
+	if written == nil {
+		t.Fatal("the handler has no test audit log")
+	}
+
+	return &sessionEnv{env: e, jobs: jobs, claimer: claimer, logs: logs, pool: pool.ID, runner: r, work: work}, written
+}
+
+// checkSweepFinish proves the answer of a finish of a sweep session: 400 with
+// the code runner.sweep-no-finish and the message that a sweep has no finish,
+// and no write reaches the recorder or the claimer.
+func checkSweepFinish(t *testing.T, s *sessionEnv, l *launcher, rt sessionRoute) {
+	t.Helper()
+
+	status, body := l.do(rt.build(l))
+	if status != http.StatusBadRequest || errorCode(t, body) != "runner.sweep-no-finish" ||
+		errorMessage(t, body) != "a sweep has no finish" {
+		t.Fatalf(
+			"finish of a sweep = %d %s, want 400 runner.sweep-no-finish with a sweep has no finish",
+			status, body,
+		)
+	}
+
+	s.checkUntouched(t)
 }
 
 // TestSweepSessionHasNoSteps proves the check of the sweep claim: a session of
@@ -326,6 +382,12 @@ func TestSweepSessionHasNoSteps(t *testing.T) {
 					return
 				}
 
+				if rt.name == "finish" {
+					checkSweepFinish(t, s, l, rt)
+
+					return
+				}
+
 				l.expect(t, rt.name, rt.build(l), http.StatusBadRequest, protocol.ErrorInvalid)
 				s.checkUntouched(t)
 			})
@@ -333,9 +395,9 @@ func TestSweepSessionHasNoSteps(t *testing.T) {
 	}
 }
 
-// TestSweepExchangeIsRefused proves that the exchange of a sweep claim does
-// not answer an assignment.
-func TestSweepExchangeIsRefused(t *testing.T) {
+// TestSweepExchangeSucceeds proves that the exchange of a sweep claim
+// answers a session with the sweep assignment.
+func TestSweepExchangeSucceeds(t *testing.T) {
 	t.Parallel()
 
 	for _, b := range wiringBackends() {
@@ -346,27 +408,39 @@ func TestSweepExchangeIsRefused(t *testing.T) {
 			x := s.newExchange(s.runner.handoff(s.work.Operation))
 
 			status, body := s.sendExchange(x)
-			if status != http.StatusBadRequest || errorCode(t, body) != protocol.ErrorInvalid {
-				t.Fatalf("exchange of a sweep = %d %s, want 400 invalid", status, body)
+			if status != http.StatusOK {
+				t.Fatalf("exchange of a sweep = %d %s, want 200", status, body)
+			}
+
+			var resp protocol.SessionResponse
+			if err := json.Unmarshal(body, &resp); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+
+			if resp.Session == "" || resp.Assignment.Sweep == "" {
+				t.Fatalf("sweep session missing session or sweep: %+v", resp)
 			}
 		})
 	}
 }
 
-// launchSweep opens the session of the claim in the store, as the exchange
-// does, because the exchange of a sweep is refused.
+// launchSweep opens the session of the claim via the exchange route.
 func (s *sessionEnv) launchSweep() *launcher {
 	s.t.Helper()
 
 	x := s.newExchange(s.runner.handoff(s.work.Operation))
 
-	sess, err := s.store.runners.OpenSession(s.t.Context(), sha256Hex(x.token),
-		runner.SessionKindLauncher, runner.Key{Public: x.pub, CreatedAt: time.Time{}}, time.Now())
-	if err != nil {
-		s.t.Fatalf("open session: %v", err)
+	status, body := s.sendExchange(x)
+	if status != http.StatusOK {
+		s.t.Fatalf("exchange = %d %s", status, body)
 	}
 
-	return &launcher{e: s, id: sess.ID, pub: x.pub, priv: x.priv}
+	var resp protocol.SessionResponse
+	if err := json.Unmarshal(body, &resp); err != nil {
+		s.t.Fatalf("decode: %v", err)
+	}
+
+	return &launcher{e: s, id: resp.Session, pub: x.pub, priv: x.priv}
 }
 
 // TestNewHandlerRefusesARecorderWithoutAJobReader proves that a server with a
@@ -468,5 +542,108 @@ func TestJobPhaseRefusesWithoutAJobReader(t *testing.T) {
 				t.Fatalf("jobPhaseOf without the job reader = %v, want not-found with \"records no steps\"", err)
 			}
 		})
+	}
+}
+
+// phaseLookup is the session store with a claim lookup that names the phase
+// index phase of the job of the tests, whatever the stored claim says.
+type phaseLookup struct {
+	runner.SessionStore
+
+	phase int
+}
+
+func (p phaseLookup) LookupClaim(context.Context, durable.Claim) (runner.ClaimRecord, error) {
+	return runner.ClaimRecord{Job: phaseKey, Phase: p.phase, ClaimedAt: time.Time{}, HasSession: true}, nil
+}
+
+// TestJobPhaseBoundsRefused proves the bounds check of jobPhaseOf: a phase
+// index below zero or above the last phase of the job is refused with a client
+// error on the step, log and finish routes, and nothing reaches the recorder.
+// The job has one phase, so the index 1 is above the last.
+func TestJobPhaseBoundsRefused(t *testing.T) {
+	t.Parallel()
+
+	for _, phase := range []int{-1, 1, 1 << 20} {
+		for _, rt := range sessionRoutes() {
+			if rt.name == "renew" {
+				continue
+			}
+
+			t.Run(fmt.Sprintf("%s with phase %d", rt.name, phase), func(t *testing.T) {
+				t.Parallel()
+
+				s := newSessionEnv(t, wiringBackends()[0])
+				l := s.launch()
+
+				url := s.replica(func(cfg *runnerapi.Config) {
+					cfg.Handoffs = phaseLookup{SessionStore: cfg.Handoffs, phase: phase}
+				})
+
+				status, body := l.do(via(rt.build(l), url))
+				if status < http.StatusBadRequest || status >= http.StatusInternalServerError {
+					t.Fatalf("%s with phase %d = %d %s, want a client error", rt.name, phase, status, body)
+				}
+
+				s.checkUntouched(t)
+			})
+		}
+	}
+}
+
+// TestApplyPhaseCallsDeniedWithoutAcceptedClaim proves the session-layer check
+// of the apply phase on the step, log and finish routes. The job layer is off
+// (the recorder of the test has no gate), so only the session layer denies. A
+// job whose accepted claim ended gets 409 claim-required, and a job whose claim
+// the server refused gets 409 claim-overlap. Nothing reaches the recorder.
+func TestApplyPhaseCallsDeniedWithoutAcceptedClaim(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, code string
+		setup      func(t *testing.T, w *claimWorld) string
+	}{
+		{"an ended claim", protocol.ErrorClaimRequired, func(t *testing.T, w *claimWorld) string {
+			t.Helper()
+			w.registerClaim(t, "job-1", "aws_instance.a")
+
+			return "job-1"
+		}},
+		{"a refused claim", protocol.ErrorClaimOverlap, func(t *testing.T, w *claimWorld) string {
+			t.Helper()
+			w.registerClaim(t, "job-1", "aws_instance.a")
+			w.registerClaim(t, "job-2", "aws_instance.z")
+
+			return "job-2"
+		}},
+	} {
+		for _, rt := range sessionRoutes() {
+			if rt.name == "renew" {
+				continue
+			}
+
+			t.Run(tc.name+"/"+rt.name, func(t *testing.T) {
+				t.Parallel()
+
+				w := newClaimWorld(t, allowAllAuthorizer{})
+				jobID := tc.setup(t, w)
+				s := newApplyEnv(t, w, jobID)
+				l := s.launch()
+
+				// The session opened with the accepted claim. It ends, as the claim of
+				// a runner that the server no longer serves does.
+				now := time.UnixMilli(w.clock.Load()).UTC()
+				if _, err := w.registry.ReleaseByJob(t.Context(), w.env.fence, jobID, now); err != nil {
+					t.Fatalf("release: %v", err)
+				}
+
+				if tc.code == protocol.ErrorClaimOverlap {
+					w.refuseOverlap(t, "aws_instance.a")
+				}
+
+				l.expect(t, rt.name, rt.build(l), http.StatusConflict, tc.code)
+				s.checkUntouched(t)
+			})
+		}
 	}
 }

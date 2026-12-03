@@ -33,6 +33,7 @@ func renewRow() db.RenewWorkspaceClaimRow {
 		ID: "clm-1", WorkspaceID: "ws-1", Base: "sv-1", Addresses: `["a"]`, Principal: "ada", JobID: "",
 		TriggerName: "", State: "accepted", StartedAtMs: 1_700_000_000_000, EndedAtMs: 0,
 		LeaseEndsAtMs: 1_700_000_090_000, RenewedAtMs: 1_700_000_000_000,
+		BlockerID: "", OverlapAddress: "",
 	}
 }
 

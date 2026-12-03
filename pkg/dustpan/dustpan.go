@@ -73,6 +73,7 @@ import (
 	"opendustpan.org/opendustpan/internal/scopeaudit"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/storecheck"
+	"opendustpan.org/opendustpan/internal/unmanaged"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -84,7 +85,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/drift"
 	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/forgelink"
-	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/installation"
@@ -187,6 +187,11 @@ type settings struct {
 	stateStore      workspace.StateStore
 	blobStore       blob.Store
 	blobCacheBytes  int64
+	// scanStore is the sweep store: the targets and the sweeps. The server
+	// wires the sweep claimer only when it, the blob store, the durable store
+	// and the secret key store are set. It is nil otherwise, and a sweep pool
+	// gets no work.
+	scanStore unmanaged.ScanStore
 	// workspaceBlobs is the blob store of the workspace service: the blob
 	// store behind the in-process cache when WithBlobCache sets a size, else
 	// blobStore. Every other user reads blobStore.
@@ -236,6 +241,9 @@ type settings struct {
 	softDeleteRetention  time.Duration
 	jobRetention         jobRetention
 	maxBodyBytesInFlight int64
+	// maxPluginSpools bounds the plugin downloads that hold a spool file at
+	// the same time. Zero means the default of the registry service.
+	maxPluginSpools int
 	// checkpointDeltaCutoff is the checkpoint size in bytes from which the
 	// CLI sends delta uploads. Zero hides the delta capability.
 	checkpointDeltaCutoff int
@@ -397,6 +405,13 @@ func WithBlobStore(s blob.Store) Option {
 	return func(o *settings) { o.blobStore = s }
 }
 
+// WithScanStore sets the sweep store: the targets and the sweeps. The server
+// wires the sweep claimer only when it, the blob store, the durable store and
+// the secret key store are set. Without it, a sweep pool gets no work.
+func WithScanStore(s unmanaged.ScanStore) Option {
+	return func(o *settings) { o.scanStore = s }
+}
+
 // WithBlobCache keeps up to maxBytes of OpenTofu state blobs in memory, so a
 // repeat read of a state version does not reach the blob store. Zero, the
 // default, turns the cache off. A negative value makes NewServer fail with
@@ -545,6 +560,13 @@ func WithMaxStateBytes(n int64) Option {
 // held at once. Zero means the adapter default.
 func WithMaxBodyBytesInFlight(n int64) Option {
 	return func(o *settings) { o.maxBodyBytesInFlight = n }
+}
+
+// WithMaxPluginSpools bounds the plugin downloads that hold a spool file at
+// the same time. Zero means the default of the registry service. A negative
+// value makes NewServer fail.
+func WithMaxPluginSpools(n int) Option {
+	return func(o *settings) { o.maxPluginSpools = n }
 }
 
 // WithDisablePulumiJournaling turns Pulumi journaling off when disabled is
@@ -745,6 +767,7 @@ func defaultSettings() *settings {
 		stateStore:              nil,
 		blobStore:               nil,
 		blobCacheBytes:          0,
+		scanStore:               nil,
 		workspaceBlobs:          nil,
 		inventoryReader:         nil,
 		profiles:                defaultProfileSettings(),
@@ -788,6 +811,7 @@ func defaultSettings() *settings {
 		softDeleteRetention:     0,
 		jobRetention:            defaultJobRetention(),
 		maxBodyBytesInFlight:    0,
+		maxPluginSpools:         0,
 		backup:                  defaultBackupSettings(),
 		beforeServe:             nil,
 		installationKind:        "",
@@ -1566,6 +1590,7 @@ func newProfileAPIs(
 		authenticator: cfg.authenticator, authorizer: cfg.authorizer,
 		sessions: cfg.sessionCookies, policies: policies, idempotency: idem,
 		denialLimiter: cfg.denialLimiter, onFailure: onFailure, logger: cfg.logger, now: cfg.now,
+		fresh: freshPolicyOf(cfg),
 	})
 	if err != nil {
 		return profileAPIs{}, err
@@ -1831,6 +1856,8 @@ func newTFEHandler(
 	if err != nil {
 		return nil, fmt.Errorf("tfe api: %w", err)
 	}
+
+	handler.SetFreshPolicy(freshPolicyOf(cfg))
 
 	return handler, nil
 }
@@ -2826,6 +2853,8 @@ func newPulumiHandler(
 		return nil, fmt.Errorf("api: %w", err)
 	}
 
+	handler.SetFreshPolicy(freshPolicyOf(cfg))
+
 	return handler, nil
 }
 
@@ -3131,22 +3160,7 @@ func newInstallationAPI(cfg *settings, deps installationDeps) (installationParts
 		return none, err
 	}
 
-	gates, err := newGateConfigService(cfg, deps.services.namespaces, principals)
-	if err != nil {
-		return none, err
-	}
-
-	proxyRules, _, err := newProxyRuleService(cfg, deps.services.namespaces)
-	if err != nil {
-		return none, err
-	}
-
-	gitHost, err := newGitHostParts(cfg, deps)
-	if err != nil {
-		return none, err
-	}
-
-	extras, err := newServerExtras(cfg, deps, principals)
+	svc, err := newInstallationServices(cfg, deps, principals)
 	if err != nil {
 		return none, err
 	}
@@ -3161,11 +3175,12 @@ func newInstallationAPI(cfg *settings, deps installationDeps) (installationParts
 		store: cfg.namespaceStore, namespaces: deps.services.namespaces, access: deps.services.access,
 		reach:  reach,
 		tokens: deps.services.tokens, deleted: deps.services.deleted, stateWrite: deps.services.stateWrite.effective(),
-		cursors: cfg.secretWrapper,
+		cursors: cfg.secretWrapper, fresh: freshPolicyOf(cfg),
 		backups: deps.backups, restores: restores, checks: checks, maintenance: deps.maint,
 		observed: deps.observed, chain: deps.chain, policies: deps.policies, signIn: deps.signIn,
-		principals: principals, gates: gates, proxyRules: proxyRules, forgeService: gitHost.service,
-		idempotency: gitHost.idem, extras: extras,
+		principals: principals, gates: svc.gates, proxyRules: svc.proxyRules, forgeService: svc.gitHost.service,
+		agent:       svc.agent,
+		idempotency: svc.gitHost.idem, extras: svc.extras,
 		shipper: cfg.auditShipper, workers: cfg.watch, instances: cfg.instanceStore,
 		installationKind: cfg.installationKind, denialLimiter: cfg.denialLimiter,
 		version: cfg.version, logger: cfg.logger, now: cfg.now,
@@ -3174,7 +3189,9 @@ func newInstallationAPI(cfg *settings, deps installationDeps) (installationParts
 		return none, err
 	}
 
-	return installationParts{handler: serverAPI, restores: restores, storeChecks: checks, webhook: gitHost.webhook}, nil
+	return installationParts{
+		handler: serverAPI, restores: restores, storeChecks: checks, webhook: svc.gitHost.webhook,
+	}, nil
 }
 
 // installationParts holds what newInstallationAPI builds: the installation API
@@ -3549,6 +3566,13 @@ func newTokenService(cfg *settings, grants *access.Service) (*accesstoken.Servic
 		return nil, nil //nolint:nilnil // Tokens need principals; without them the routes answer 501.
 	}
 
+	// A refused token change is recorded in the server scope, so a store
+	// without that port cannot back the token service.
+	serverAudit, ok := cfg.namespaceStore.(audit.ServerStore)
+	if !ok {
+		return nil, errTokenAuditStore
+	}
+
 	var (
 		authz  identity.Authorizer
 		makers accesstoken.MakerChecker
@@ -3564,17 +3588,60 @@ func newTokenService(cfg *settings, grants *access.Service) (*accesstoken.Servic
 		return nil, fmt.Errorf("access token reach: %w", err)
 	}
 
+	freshness, err := tokenFreshGuardOf(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("access token freshness: %w", err)
+	}
+
 	svc, err := accesstoken.NewService(accesstoken.Config{
 		Makers: makers,
-		Store:  store, Principals: principals, Freshness: nil, Authorizer: authz, Reach: reach,
+		Store:  store, Principals: principals, Audit: serverAudit, Guard: freshness, Authorizer: authz, Reach: reach,
 		Logger: cfg.logger, Now: cfg.now, NewID: nil, TempAdmins: tempReaderOf(cfg.namespaceStore),
-		Guard: freshstep.Guard{},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("access token service: %w", err)
 	}
 
 	return svc, nil
+}
+
+// errTokenFreshStep is the refusal of the fresh step check of the access token
+// service: the request has no console session with a sign-in inside the token
+// freshness window.
+var errTokenFreshStep = fmt.Errorf("%w: %s", identity.ErrDenied, sessionauth.FreshStepRequiredMessage)
+
+// errTokenAuditStore is the refusal of a store that keeps no server audit
+// entries: a refused token change has nowhere to be recorded.
+var errTokenAuditStore = errors.New("access token audit: the store has no server audit entries")
+
+// tokenFreshCheck returns the check of the fresh step guard of the access
+// token service. It returns nil only when the context carries a console
+// session whose sign-in is inside the token freshness window of the session
+// policy. A request with no console session, for example one with an access
+// token, a sign-in after now, and a window of 0 are refused.
+//
+// Defense in depth: the token handler runs its own check of the request
+// session first. This check stays so that a new caller of the service cannot
+// skip the step, and it does not rely on the handler.
+func tokenFreshCheck(
+	policies *session.Policies, now func() time.Time, logger *slog.Logger,
+) func(ctx context.Context, subject string) error {
+	if now == nil {
+		now = time.Now
+	}
+
+	return func(ctx context.Context, _ string) error {
+		in, ok := sessionauth.SignInFrom(ctx)
+		if !ok || !sessionauth.FromSession(ctx) {
+			return errTokenFreshStep
+		}
+
+		if !sessionauth.Fresh(now(), in.At, freshnessWindowOf(ctx, policies, logger)) {
+			return errTokenFreshStep
+		}
+
+		return nil
+	}
 }
 
 // tempReaderOf returns the temporary administrator reader of the namespace
@@ -3962,6 +4029,21 @@ func mountV1(mux *rootMux, h http.Handler, wrap func(http.Handler) http.Handler)
 	}
 }
 
+// mountOpenTofuAPI mounts the TFE-compatible API and the OpenTofu http
+// backend. Both are refused in maintenance mode like the other tool adapters.
+func mountOpenTofuAPI(mux *rootMux, a adapters, cfg *settings) {
+	mux.Handle(
+		"/api/v2/", metrics.AdapterOpenTofu,
+		withCORS(withMaintenance(a.tfe, a.maintenance, shapeTFE, cfg.logger), cfg.allowedOrigins),
+	)
+	// The OpenTofu http backend answers tool calls under its own
+	// prefix.
+	mux.Handle(
+		"/tofu/state/", metrics.AdapterOpenTofu,
+		withMaintenance(a.tofuHTTP, a.maintenance, shapeHTTPBackend, cfg.logger),
+	)
+}
+
 // mountAPI mounts the handlers of the api component on mux: the tool APIs,
 // the installation API, the runner protocol, service discovery and the
 // console files.
@@ -4021,17 +4103,9 @@ func mountAPI(mux *rootMux, a adapters, cfg *settings) error {
 	// of the tool-neutral API. Without this row, the console files or the
 	// Pulumi adapter would answer for it.
 	mux.Handle(v1Prefix, metrics.AdapterServer, withCORS(http.HandlerFunc(v1NotFound), cfg.allowedOrigins))
-	mux.Handle(
-		"/api/v2/", metrics.AdapterOpenTofu,
-		withCORS(withMaintenance(a.tfe, a.maintenance, shapeTFE, cfg.logger), cfg.allowedOrigins),
-	)
-	// The OpenTofu http backend (ADR 49) answers tool calls under its own
-	// prefix. It is refused in maintenance mode like the other tool adapters.
-	mux.Handle(
-		"/tofu/state/", metrics.AdapterOpenTofu,
-		withMaintenance(a.tofuHTTP, a.maintenance, shapeHTTPBackend, cfg.logger),
-	)
+	mountOpenTofuAPI(mux, a, cfg)
 	mux.Handle("/api/server/", metrics.AdapterServer, withCORS(withJSONMethodNotAllowed(a.server), cfg.allowedOrigins))
+	mountAgentAPI(mux, a, cfg)
 	mux.Handle(
 		"/api/", metrics.AdapterPulumi,
 		withCORS(withMaintenance(a.pulumi, a.maintenance, shapePulumi, cfg.logger), cfg.allowedOrigins),
@@ -4080,6 +4154,13 @@ func mountAPI(mux *rootMux, a adapters, cfg *settings) error {
 	}
 
 	return nil
+}
+
+// mountAgentAPI mounts the routes of the model connection. They live on the
+// installation API, under their own prefix next to /api/server/, and they
+// stay available in maintenance mode like the rest of it.
+func mountAgentAPI(mux *rootMux, a adapters, cfg *settings) {
+	mux.Handle("/api/agent/", metrics.AdapterServer, withCORS(withJSONMethodNotAllowed(a.server), cfg.allowedOrigins))
 }
 
 // mountTofuRegistry mounts the OpenTofu registry protocol routes on mux.

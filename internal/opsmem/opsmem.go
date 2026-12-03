@@ -43,6 +43,26 @@ func (d *Domain) CreateNamespace(_ context.Context, name namespace.Name) (namesp
 	return namespace.Fence{Namespace: name, FailoverVersion: 1}, nil
 }
 
+// RemakeNamespace deletes the namespace name, keeps its rows, and creates a
+// new namespace with the same name and a new ID, as a delete and a create do.
+// It returns the new namespace.
+func (d *Domain) RemakeNamespace(_ context.Context, name namespace.Name) (namespace.Namespace, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	delete(d.fences, name)
+	d.fences[name] = 1
+
+	return namespace.Namespace{
+		ID:                  namespace.NewID(),
+		CreatedAt:           time.Now(),
+		Name:                name,
+		PrimaryInstallation: "",
+		FailoverVersion:     1,
+		Overrides:           namespace.Overrides{Forced: false, Unlocked: false},
+	}, nil
+}
+
 // BumpFence increments the failover version of the namespace of fence, as
 // a failover does, and returns the new fence.
 func (d *Domain) BumpFence(_ context.Context, fence namespace.Fence) (namespace.Fence, error) {

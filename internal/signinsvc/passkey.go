@@ -178,13 +178,23 @@ func (s *Service) breakGlassStart(
 	e.Changes = append(e.Changes, change("breakGlass", "true"))
 
 	start.Alert = &notify.Notification{
-		ID: ident.NewID(notify.IDPrefix), Type: notify.BreakGlassUsed, Scope: audit.ServerScope,
-		Object: notify.NotificationsObject(audit.ServerScope), ObjectID: "", Subject: history.ServerSubject, Agent: "",
-		Severity: notify.SeverityCritical,
-		Summary:  "A break-glass account signed in with a passkey: " + reason,
-		Links:    nil, Attributes: map[string]string{"method": string(session.MethodPasskey)},
+		ID:    ident.NewID(notify.IDPrefix),
+		Type:  notify.BreakGlassUsed,
+		Scope: notify.ServerScope(),
+		Object: notify.NotificationsObject(
+			notify.ServerScope(),
+		),
+		ObjectID:   "",
+		Subject:    history.ServerSubject,
+		Agent:      "",
+		Severity:   notify.SeverityCritical,
+		Summary:    "A break-glass account signed in with a passkey: " + reason,
+		Links:      nil,
+		Attributes: map[string]string{"method": string(session.MethodPasskey)},
 		Recipients: []notify.Recipient{{Principal: "", Group: "", Admins: true}},
-		DedupeKey:  "", At: at, Sequence: 0,
+		DedupeKey:  "",
+		At:         at,
+		Sequence:   0,
 	}
 
 	return nil

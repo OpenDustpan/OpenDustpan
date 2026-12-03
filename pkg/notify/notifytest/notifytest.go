@@ -40,8 +40,16 @@ type Harness struct {
 // Domain makes the rows that notifications need and that other ports own,
 // and reads the audit entries that the stores append.
 type Domain interface {
-	// CreateNamespace creates the namespace name and returns its fence.
+	// CreateNamespace creates the namespace name and returns its fence. The
+	// namespace ID is namespace.ID("ns-" + name), so the suite builds the
+	// scope of a name without a second read. An implementation with a
+	// random ID would hide the ID-keyed rows that this suite checks. An
+	// existing namespace keeps its row and its ID.
 	CreateNamespace(ctx context.Context, name namespace.Name) (namespace.Fence, error)
+	// RemakeNamespace deletes the namespace row name, keeps its rows, and
+	// creates a new namespace with the same name and a new ID, as a delete
+	// and a create do. It returns the new namespace.
+	RemakeNamespace(ctx context.Context, name namespace.Name) (namespace.Namespace, error)
 	// BumpFence increments the failover version of the namespace of fence.
 	BumpFence(ctx context.Context, fence namespace.Fence) (namespace.Fence, error)
 	// AuditEntries returns the audit entries of scope, in append order.
@@ -103,6 +111,8 @@ func Run(t *testing.T, newHarness Factory) {
 		{"a row of another scope answers like a row that does not exist", testNotFoundIsUniform},
 		{"a new subscription with a version above 0 is ErrConflict", testSubscriptionNewVersion},
 		{"a put over a subscription of another scope is ErrNotFound", testSubscriptionOtherScope},
+		{"a namespace made again gets no notification rows", testNamespaceMadeAgain},
+		{"a namespace made again gets no sink refs and no sink secrets", testRemadeNamespaceHasNoSinkRefs},
 	}
 
 	for _, tc := range cases {
@@ -121,6 +131,24 @@ const (
 	owner = "instance-1"
 	lease = time.Minute
 )
+
+// scopeFor returns the scope of the namespace name. The suite's Domain
+// creates each namespace with the ID namespace.ID("ns-" + name), so the
+// helper builds the scope without a read. The installation scope has its
+// own value.
+func scopeFor(name namespace.Name) notify.Scope {
+	if name == audit.ServerScope {
+		return notify.ServerScope()
+	}
+
+	return notify.NewNamespaceScope(namespace.ID("ns-"+name.String()), name)
+}
+
+// scopeOfShop and scopeOfOther return the scopes of the two namespaces of
+// the suite.
+func scopeOfShop() notify.Scope { return scopeFor(shop) }
+
+func scopeOfOther() notify.Scope { return scopeFor(other) }
 
 func now() time.Time { return time.Date(2026, 10, 20, 10, 0, 0, 0, time.UTC) }
 
@@ -186,7 +214,7 @@ func sample(id string, scope namespace.Name) notify.Notification {
 	return notify.Notification{
 		ID:         id,
 		Type:       notify.JobFailed,
-		Scope:      scope,
+		Scope:      scopeFor(scope),
 		Object:     "opentofu:" + scope.String() + "/network",
 		ObjectID:   "u-1",
 		Subject:    "alice",
@@ -205,7 +233,7 @@ func sample(id string, scope namespace.Name) notify.Notification {
 func sink(id string, scope namespace.Name) notify.Sink {
 	return notify.Sink{
 		ID:         id,
-		Scope:      scope,
+		Scope:      scopeFor(scope),
 		Kind:       notify.SinkWebhook,
 		Name:       "Ops",
 		Platform:   "",
@@ -220,7 +248,7 @@ func subscription(sinkID string) notify.Subscription { return subscriptionIn(sho
 
 func subscriptionIn(scope namespace.Name, sinkID string) notify.Subscription {
 	return notify.Subscription{
-		ID: "sub-1", Scope: scope, Sink: sinkID,
+		ID: "sub-1", Scope: scopeFor(scope), Sink: sinkID,
 		Filter: notify.Filter{Types: []string{"job.*"}, Objects: nil, MinSeverity: 0},
 		State:  notify.SubscriptionStateActive, Reason: "", CreatedBy: "alice", Version: 0,
 	}
@@ -234,7 +262,7 @@ func deliveryIn(scope namespace.Name, id, ntf string, next time.Time) notify.Del
 	return notify.Delivery{
 		ID:           id,
 		Notification: ntf,
-		Scope:        scope,
+		Scope:        scopeFor(scope),
 		Subscription: "sub-1",
 		Sink:         "snk-1",
 		Contact:      "",
@@ -293,13 +321,13 @@ func claim(t *testing.T, h Harness, fence namespace.Fence, at time.Time, limit i
 func move(from, to int64) notify.CursorMove { return moveIn(shop, from, to) }
 
 func moveIn(scope namespace.Name, from, to int64) notify.CursorMove {
-	return notify.CursorMove{Name: "dispatch", Scope: scope, From: from, To: to}
+	return notify.CursorMove{Name: "dispatch", Scope: scopeFor(scope), From: from, To: to}
 }
 
 func claimAt(at time.Time, limit int) notify.ClaimRequest { return claimIn(shop, at, limit) }
 
 func claimIn(scope namespace.Name, at time.Time, limit int) notify.ClaimRequest {
-	return notify.ClaimRequest{Scope: scope, Owner: owner, Now: at, Lease: lease, Limit: limit}
+	return notify.ClaimRequest{Scope: scopeFor(scope), Owner: owner, Now: at, Lease: lease, Limit: limit}
 }
 
 // attempt returns the result of an attempt of the claimed delivery d at
@@ -314,7 +342,7 @@ func attempt(d notify.Delivery, at time.Time) notify.Attempt {
 func history(t *testing.T, h Harness, scope namespace.Name) []notify.Delivery {
 	t.Helper()
 
-	got, err := h.Deliveries.History(t.Context(), scope, "sub-1", nil, 10)
+	got, err := h.Deliveries.History(t.Context(), scopeFor(scope), "sub-1", nil, 10)
 	if err != nil {
 		t.Fatalf("History: %v", err)
 	}
@@ -347,7 +375,7 @@ func testAppendAfter(t *testing.T, h Harness) {
 
 	appendOne(t, h, otherFence, sample("ntf-9", other))
 
-	all, err := h.Outbox.After(t.Context(), shop, 0, 10)
+	all, err := h.Outbox.After(t.Context(), scopeOfShop(), 0, 10)
 	if err != nil || len(all) != 3 || all[0].ID != "ntf-0" || all[2].ID != "ntf-2" {
 		t.Fatalf("After(shop, 0) = %d notifications (%v), want ntf-0 to ntf-2", len(all), err)
 	}
@@ -356,7 +384,7 @@ func testAppendAfter(t *testing.T, h Harness) {
 		t.Fatalf("sequences %d, %d, %d do not increase", all[0].Sequence, all[1].Sequence, all[2].Sequence)
 	}
 
-	rest, err := h.Outbox.After(t.Context(), shop, all[0].Sequence, 1)
+	rest, err := h.Outbox.After(t.Context(), scopeOfShop(), all[0].Sequence, 1)
 	if err != nil || len(rest) != 1 || rest[0].ID != "ntf-1" {
 		t.Fatalf("After(shop, first, 1) = %v (%v), want ntf-1", rest, err)
 	}
@@ -369,7 +397,7 @@ func testAppendAfter(t *testing.T, h Harness) {
 func checkOtherScope(t *testing.T, h Harness) {
 	t.Helper()
 
-	others, err := h.Outbox.After(t.Context(), other, 0, 10)
+	others, err := h.Outbox.After(t.Context(), scopeOfOther(), 0, 10)
 	if err != nil || len(others) != 1 || others[0].ID != "ntf-9" {
 		t.Fatalf("After(other, 0) = %v (%v), want ntf-9 only", others, err)
 	}
@@ -403,7 +431,7 @@ func testAppendDedupe(t *testing.T, h Harness) {
 		t.Fatalf("Append of a repeat: %v", err)
 	}
 
-	all, err := h.Outbox.After(t.Context(), shop, 0, 10)
+	all, err := h.Outbox.After(t.Context(), scopeOfShop(), 0, 10)
 	if err != nil || len(all) != 1 || all[0].ID != "ntf-1" {
 		t.Fatalf("After = %+v (%v), want ntf-1 only", all, err)
 	}
@@ -430,7 +458,7 @@ func testAppendInvalid(t *testing.T, h Harness) {
 		}
 	}
 
-	all, err := h.Outbox.After(t.Context(), shop, 0, 10)
+	all, err := h.Outbox.After(t.Context(), scopeOfShop(), 0, 10)
 	if err != nil || len(all) != 0 {
 		t.Fatalf("After = %d notifications (%v), want none", len(all), err)
 	}
@@ -442,7 +470,7 @@ func testCursor(t *testing.T, h Harness) {
 	fence := setup(t, h)
 	appendOne(t, h, fence, sample("ntf-1", shop))
 
-	all, err := h.Outbox.After(t.Context(), shop, 0, 10)
+	all, err := h.Outbox.After(t.Context(), scopeOfShop(), 0, 10)
 	if err != nil || len(all) != 1 {
 		t.Fatalf("After = %v (%v)", all, err)
 	}
@@ -472,7 +500,7 @@ func testCursor(t *testing.T, h Harness) {
 func checkCursor(t *testing.T, h Harness, want int64) {
 	t.Helper()
 
-	if c, err := h.Outbox.Cursor(t.Context(), "dispatch", shop); err != nil || c != want {
+	if c, err := h.Outbox.Cursor(t.Context(), "dispatch", scopeOfShop()); err != nil || c != want {
 		t.Fatalf("Cursor = %d (%v), want %d", c, err, want)
 	}
 }
@@ -556,7 +584,7 @@ func testSubscriptionConflict(t *testing.T, h Harness) {
 		t.Fatalf("second PutSubscription: err = %v, want ErrConflict", err)
 	}
 
-	subs, err := h.Subscriptions.Subscriptions(t.Context(), shop)
+	subs, err := h.Subscriptions.Subscriptions(t.Context(), scopeOfShop())
 	if err != nil || len(subs) != 1 || subs[0].Filter.MinSeverity != notify.SeverityCritical {
 		t.Fatalf("Subscriptions = %+v (%v), want the changed filter", subs, err)
 	}
@@ -589,7 +617,7 @@ func testServerScope(t *testing.T, h Harness) {
 		t.Fatalf("DeleteSink of a server sink with a namespace fence: err = %v, want ErrNotFound", err)
 	}
 
-	sinks, err := h.Subscriptions.Sinks(t.Context(), audit.ServerScope)
+	sinks, err := h.Subscriptions.Sinks(t.Context(), notify.ServerScope())
 	if err != nil || len(sinks) != 1 {
 		t.Fatalf("Sinks(@server) = %v (%v), want one", sinks, err)
 	}
@@ -607,7 +635,7 @@ func testEnqueueOnce(t *testing.T, h Harness) {
 	}
 
 	stray := delivery("dlv-3", "ntf-2", now())
-	stray.Scope = other
+	stray.Scope = scopeOfOther()
 
 	mixed := []notify.Delivery{delivery("dlv-4", "ntf-3", now()), stray}
 	if err := h.Deliveries.Enqueue(t.Context(), fence, mixed); !errors.Is(err, notify.ErrInvalid) {
@@ -1130,7 +1158,7 @@ func testAppendRepeatedID(t *testing.T, h Harness) {
 	}
 
 	for _, scope := range []namespace.Name{shop, other} {
-		all, err := h.Outbox.After(t.Context(), scope, 0, 10)
+		all, err := h.Outbox.After(t.Context(), scopeFor(scope), 0, 10)
 		if err != nil || (scope == shop) != (len(all) == 1) || (scope == other) != (len(all) == 0) {
 			t.Fatalf("After(%s) = %+v (%v), want ntf-1 in shop only", scope, all, err)
 		}
@@ -1168,11 +1196,11 @@ func testEnqueueID(t *testing.T, h Harness) {
 	}
 
 	hist := history(t, h, shop)
-	if len(hist) != 1 || hist[0].Notification != "ntf-1" || hist[0].Scope != shop {
+	if len(hist) != 1 || hist[0].Notification != "ntf-1" || !hist[0].Scope.SameID(scopeOfShop()) {
 		t.Fatalf("History = %+v, want dlv-1 of ntf-1 in shop only", hist)
 	}
 
-	if got, err := h.Deliveries.History(t.Context(), other, "sub-1", nil, 10); err != nil || len(got) != 0 {
+	if got, err := h.Deliveries.History(t.Context(), scopeOfOther(), "sub-1", nil, 10); err != nil || len(got) != 0 {
 		t.Fatalf("History(other) = %+v (%v), want none", got, err)
 	}
 }
@@ -1215,7 +1243,8 @@ func testHistoryScope(t *testing.T, h Harness) {
 	subscribe(t, h, fence)
 	enqueue(t, h, fence, delivery("dlv-1", "ntf-1", now()))
 
-	if got, err := h.Deliveries.History(t.Context(), other, "sub-1", nil, 10); !errors.Is(err, notify.ErrNotFound) {
+	got, err := h.Deliveries.History(t.Context(), scopeOfOther(), "sub-1", nil, 10)
+	if !errors.Is(err, notify.ErrNotFound) {
 		t.Fatalf("History of a subscription of another scope = %+v (%v), want ErrNotFound", got, err)
 	}
 
@@ -1255,7 +1284,7 @@ func testHistoryCursor(t *testing.T, h Harness) {
 			t.Fatalf("the history by cursor does not end: %s", seen)
 		}
 
-		got, err := h.Deliveries.History(t.Context(), shop, "sub-1", after, 2)
+		got, err := h.Deliveries.History(t.Context(), scopeOfShop(), "sub-1", after, 2)
 		if err != nil {
 			t.Fatalf("History: %v", err)
 		}
@@ -1321,7 +1350,7 @@ func testHistoryCountBefore(t *testing.T, h Harness) {
 	}
 
 	for i := range cases {
-		got, err := h.Deliveries.CountBefore(t.Context(), shop, "sub-1", cases[i].after, cases[i].max)
+		got, err := h.Deliveries.CountBefore(t.Context(), scopeOfShop(), "sub-1", cases[i].after, cases[i].max)
 		if err != nil {
 			t.Fatalf("CountBefore of %s: %v", cases[i].name, err)
 		}
@@ -1331,10 +1360,8 @@ func testHistoryCountBefore(t *testing.T, h Harness) {
 		}
 	}
 
-	if got, err := h.Deliveries.CountBefore(t.Context(), other, "sub-1", cursor("dlv-3", next), 10); !errors.Is(
-		err,
-		notify.ErrNotFound,
-	) {
+	got, err := h.Deliveries.CountBefore(t.Context(), scopeOfOther(), "sub-1", cursor("dlv-3", next), 10)
+	if !errors.Is(err, notify.ErrNotFound) {
 		t.Fatalf("CountBefore of a subscription of another scope = %d (%v), want ErrNotFound", got, err)
 	}
 }
@@ -1359,7 +1386,7 @@ func testHistoryRetryBetweenPages(t *testing.T, h Harness) {
 
 	enqueue(t, h, fence, rows...)
 
-	first, err := h.Deliveries.History(t.Context(), shop, "sub-1", nil, 2)
+	first, err := h.Deliveries.History(t.Context(), scopeOfShop(), "sub-1", nil, 2)
 	if err != nil {
 		t.Fatalf("History of the first page: %v", err)
 	}
@@ -1393,7 +1420,7 @@ func testHistoryRetryBetweenPages(t *testing.T, h Harness) {
 		last := seen[len(seen)-1]
 		after := &notify.DeliveryCursor{CreatedAt: last.CreatedAt, ID: last.ID}
 
-		got, histErr := h.Deliveries.History(t.Context(), shop, "sub-1", after, 2)
+		got, histErr := h.Deliveries.History(t.Context(), scopeOfShop(), "sub-1", after, 2)
 		if histErr != nil {
 			t.Fatalf("History: %v", histErr)
 		}
@@ -1509,7 +1536,7 @@ func testSubscriptionValidate(t *testing.T, h Harness) {
 		}
 	}
 
-	if subs, err := h.Subscriptions.Subscriptions(t.Context(), shop); err != nil || len(subs) != 0 {
+	if subs, err := h.Subscriptions.Subscriptions(t.Context(), scopeOfShop()); err != nil || len(subs) != 0 {
 		t.Fatalf("Subscriptions = %+v (%v), want none", subs, err)
 	}
 }
@@ -1546,7 +1573,8 @@ func testEntryScope(t *testing.T, h Harness) {
 		t.Fatalf("DeleteSink with an audit entry of another scope: err = %v, want ErrInvalid", err)
 	}
 
-	if sinks, err := h.Subscriptions.Sinks(t.Context(), shop); err != nil || len(sinks) != 1 || sinks[0].ID != "snk-1" {
+	sinks, err := h.Subscriptions.Sinks(t.Context(), scopeOfShop())
+	if err != nil || len(sinks) != 1 || sinks[0].ID != "snk-1" {
 		t.Fatalf("Sinks = %+v (%v), want snk-1 only", sinks, err)
 	}
 
@@ -1628,7 +1656,7 @@ func checkSinks(n int) func(*testing.T, Harness, namespace.Fence, namespace.Name
 	return func(t *testing.T, h Harness, _ namespace.Fence, scope namespace.Name) {
 		t.Helper()
 
-		if got, err := h.Subscriptions.Sinks(t.Context(), scope); err != nil || len(got) != n {
+		if got, err := h.Subscriptions.Sinks(t.Context(), scopeFor(scope)); err != nil || len(got) != n {
 			t.Fatalf("Sinks = %+v (%v), want %d", got, err, n)
 		}
 	}
@@ -1639,7 +1667,7 @@ func checkSubscriptions(n int) func(*testing.T, Harness, namespace.Fence, namesp
 	return func(t *testing.T, h Harness, _ namespace.Fence, scope namespace.Name) {
 		t.Helper()
 
-		if got, err := h.Subscriptions.Subscriptions(t.Context(), scope); err != nil || len(got) != n {
+		if got, err := h.Subscriptions.Subscriptions(t.Context(), scopeFor(scope)); err != nil || len(got) != n {
 			t.Fatalf("Subscriptions = %+v (%v), want %d", got, err, n)
 		}
 	}
@@ -1672,7 +1700,7 @@ func checkNoDelivery(t *testing.T, h Harness, _ namespace.Fence, scope namespace
 func checkCursorZero(t *testing.T, h Harness, _ namespace.Fence, scope namespace.Name) {
 	t.Helper()
 
-	if c, err := h.Outbox.Cursor(t.Context(), "dispatch", scope); err != nil || c != 0 {
+	if c, err := h.Outbox.Cursor(t.Context(), "dispatch", scopeFor(scope)); err != nil || c != 0 {
 		t.Fatalf("Cursor = %d (%v), want 0", c, err)
 	}
 }
@@ -1841,7 +1869,7 @@ func testFence(t *testing.T, h Harness, w write, f fenceCase) {
 		t.Fatalf("audit entries = %d (%v), want %d", len(after), err, len(before))
 	}
 
-	all, err := h.Outbox.After(t.Context(), scope, 0, 10)
+	all, err := h.Outbox.After(t.Context(), scopeFor(scope), 0, 10)
 	if err != nil || len(all) != 0 {
 		t.Fatalf("After = %d notifications (%v), want none", len(all), err)
 	}
@@ -1853,7 +1881,7 @@ func testFence(t *testing.T, h Harness, w write, f fenceCase) {
 func subscriptionOf(t *testing.T, h Harness, id string) notify.Subscription {
 	t.Helper()
 
-	subs, err := h.Subscriptions.Subscriptions(t.Context(), shop)
+	subs, err := h.Subscriptions.Subscriptions(t.Context(), scopeOfShop())
 	if err != nil {
 		t.Fatalf("Subscriptions: %v", err)
 	}
@@ -2051,5 +2079,124 @@ func raceSinkChange(t *testing.T, h Harness, fence namespace.Fence, round int) {
 
 	if got := subscriptionOf(t, h, read.ID); got.State != notify.SubscriptionStateSuspended {
 		t.Fatalf("%s after a sink change and an edit read before it = %+v, want suspended", read.ID, got)
+	}
+}
+
+// testNamespaceMadeAgain proves that the rows of a namespace are keyed by
+// its ID: a namespace that is deleted and made again under the same name
+// reaches none of the old sinks, subscriptions or notifications, and the
+// old rows keep the old ID. The guard under test is the scope ID of every
+// notification row: a store that keys a row by the namespace name finds the
+// old rows under the new namespace here.
+func testNamespaceMadeAgain(t *testing.T, h Harness) {
+	t.Helper()
+
+	fence := setup(t, h)
+	subscribe(t, h, fence)
+
+	appendOne(t, h, fence, sample("ntf-1", shop))
+
+	enqueueErr := h.Deliveries.Enqueue(t.Context(), fence, []notify.Delivery{delivery("dlv-1", "ntf-1", now())})
+	if enqueueErr != nil {
+		t.Fatalf("Enqueue: %v", enqueueErr)
+	}
+
+	remade, err := h.Domain.RemakeNamespace(t.Context(), shop)
+	if err != nil {
+		t.Fatalf("RemakeNamespace: %v", err)
+	}
+
+	if remade.ID == namespace.ID("ns-"+shop.String()) {
+		t.Fatalf("the namespace made again has the old ID %s", remade.ID)
+	}
+
+	newScope := notify.NewNamespaceScope(remade.ID, remade.Name)
+
+	checkNewNamespaceEmpty(t, h, newScope)
+	checkOldRowsKeepTheID(t, h)
+}
+
+// checkNewNamespaceEmpty checks that the namespace made again holds no row of
+// the old namespace.
+func checkNewNamespaceEmpty(t *testing.T, h Harness, newScope notify.Scope) {
+	t.Helper()
+
+	if sinks, err := h.Subscriptions.Sinks(t.Context(), newScope); err != nil || len(sinks) != 0 {
+		t.Fatalf("Sinks of the new namespace = %+v (%v), want none", sinks, err)
+	}
+
+	if subs, err := h.Subscriptions.Subscriptions(t.Context(), newScope); err != nil || len(subs) != 0 {
+		t.Fatalf("Subscriptions of the new namespace = %+v (%v), want none", subs, err)
+	}
+
+	if all, err := h.Outbox.After(t.Context(), newScope, 0, 10); err != nil || len(all) != 0 {
+		t.Fatalf("After of the new namespace = %+v (%v), want none", all, err)
+	}
+
+	if scopes, err := h.Deliveries.DueScopes(t.Context(), now()); err != nil ||
+		slices.ContainsFunc(scopes, func(s notify.Scope) bool { return s.SameID(newScope) }) {
+		t.Fatalf("DueScopes = %+v (%v), want no delivery of the new namespace", scopes, err)
+	}
+}
+
+// checkOldRowsKeepTheID checks that the old rows keep the old ID. They are
+// not readable by name, because the namespace row is gone, but their ID does
+// not change.
+func checkOldRowsKeepTheID(t *testing.T, h Harness) {
+	t.Helper()
+
+	if sinks, err := h.Subscriptions.Sinks(t.Context(), scopeOfShop()); err != nil || len(sinks) != 1 {
+		t.Fatalf("Sinks of the old ID = %+v (%v), want the old sink", sinks, err)
+	}
+
+	if subs, err := h.Subscriptions.Subscriptions(t.Context(), scopeOfShop()); err != nil || len(subs) != 1 {
+		t.Fatalf("Subscriptions of the old ID = %+v (%v), want the old subscription", subs, err)
+	}
+}
+
+// testRemadeNamespaceHasNoSinkRefs is the removal test of the scope ID of
+// the sink ref and secret rows. A store that writes the namespace name in
+// their scope leaves the old rows where a namespace made again under that
+// name finds them. Remove the ID in the scope of the ref and secret writes
+// and this case fails: "SinkSecrets with the old ID and another name = 0
+// items, want 2".
+func testRemadeNamespaceHasNoSinkRefs(t *testing.T, h Harness) {
+	t.Helper()
+
+	fence := setup(t, h)
+	old := sink("snk-1", shop)
+
+	if err := h.Subscriptions.PutSink(t.Context(), old, fresh(t.Context(), old), fence, manage()); err != nil {
+		t.Fatalf("PutSink %s: %v", old.ID, err)
+	}
+
+	remade, err := h.Domain.RemakeNamespace(t.Context(), shop)
+	if err != nil {
+		t.Fatalf("RemakeNamespace: %v", err)
+	}
+
+	// The rows of the old namespace are found by its ID, whatever name the
+	// caller holds. A store that keys them by the name finds none.
+	oldIDWithOtherName := notify.NewNamespaceScope(scopeOfShop().ID(), other)
+	got, err := h.Subscriptions.SinkSecrets(t.Context(), oldIDWithOtherName, old.ID)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("SinkSecrets with the old ID and another name = %d items (%v), want 2", len(got), err)
+	}
+
+	listed, err := h.Subscriptions.Sinks(t.Context(), oldIDWithOtherName)
+	if err != nil || len(listed) != 1 || len(listed[0].SecretRefs) != 2 {
+		t.Fatalf("Sinks with the old ID and another name = %+v (%v), want the sink and both refs", listed, err)
+	}
+
+	// The refs of the old values must be free for the namespace made again.
+	// A ref row keyed by the name makes this put fail with ErrInvalid.
+	freshSink := withRefs(sink("snk-2", shop), old.SecretRefs[0], old.SecretRefs[1])
+	freshSink.Scope = notify.NewNamespaceScope(remade.ID, remade.Name)
+
+	putErr := h.Subscriptions.PutSink(
+		t.Context(), freshSink, fresh(t.Context(), freshSink), remade.Fence(), manage(),
+	)
+	if putErr != nil {
+		t.Fatalf("PutSink %s in the namespace made again: %v", freshSink.ID, putErr)
 	}
 }

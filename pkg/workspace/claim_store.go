@@ -7,6 +7,8 @@ import (
 	"slices"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/manuallock"
@@ -543,6 +545,37 @@ func checkClaimBounds(addresses []string) error {
 		if len(a) > MaxClaimAddressLength {
 			return fmt.Errorf("%w: an address is longer than %d bytes", ErrClaimTooLarge, MaxClaimAddressLength)
 		}
+
+		if err := checkClaimAddress(a); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// checkClaimAddress returns ErrClaimTooLarge for an address of more than
+// MaxClaimAddressChars characters, and ErrClaimInvalid for an address that is
+// not valid UTF-8 or that holds a character that is not printable: a control,
+// format, bidirectional, separator or unassigned character. The error text
+// never holds the address.
+//
+// Defense in depth: the HTTP handler checks the same rule on the raw body. This
+// check stays so that a new caller of the registry, and each store, cannot
+// keep an address that the audit log or the reason of a job refuses.
+func checkClaimAddress(a string) error {
+	if !utf8.ValidString(a) {
+		return fmt.Errorf("%w: an address is not valid UTF-8", ErrClaimInvalid)
+	}
+
+	if utf8.RuneCountInString(a) > MaxClaimAddressChars {
+		return fmt.Errorf("%w: an address is longer than %d characters", ErrClaimTooLarge, MaxClaimAddressChars)
+	}
+
+	for _, r := range a {
+		if !unicode.IsPrint(r) {
+			return fmt.Errorf("%w: an address holds a character that is not printable", ErrClaimInvalid)
+		}
 	}
 
 	return nil
@@ -551,17 +584,16 @@ func checkClaimBounds(addresses []string) error {
 // ValidateNewClaim checks a claim that a store is about to insert. It
 // returns ErrClaimTooLarge for a set over the bounds, and ErrClaimInvalid
 // for an empty ID, workspace, base or principal, a state other than
-// accepted, or an address set that is empty or is not normalized (trimmed,
+// accepted or refused, a refused claim with no job, no blocker, no overlap
+// address of its set or a lease, or an address set that is empty or is not normalized (trimmed,
 // sorted and without duplicates). Each store calls it before the insert, as
 // the last layer under the registry.
 func ValidateNewClaim(c Claim) error {
 	switch {
 	case c.ID == "" || c.WorkspaceID == "" || c.Base == "" || c.Principal == "":
 		return fmt.Errorf("%w: ID, workspace, base and principal are required", ErrClaimInvalid)
-	case c.State != ClaimAccepted || !c.EndedAt.IsZero():
-		return fmt.Errorf("%w: a new claim is accepted and has no end time", ErrClaimInvalid)
-	case (c.JobID == "") == c.LeaseEndsAt.IsZero():
-		return fmt.Errorf("%w: a claim of a job has no lease, and a claim with no job has one", ErrClaimInvalid)
+	case (c.State != ClaimAccepted && c.State != ClaimRefused) || !c.EndedAt.IsZero():
+		return fmt.Errorf("%w: a new claim is accepted or refused and has no end time", ErrClaimInvalid)
 	case !c.RenewedAt.IsZero():
 		return fmt.Errorf("%w: a new claim has no renewal time", ErrClaimInvalid)
 	case len(c.Addresses) == 0:
@@ -576,5 +608,37 @@ func ValidateNewClaim(c Claim) error {
 		return fmt.Errorf("%w: the address set is not normalized", ErrClaimInvalid)
 	}
 
-	return nil
+	return validateNewClaimState(&c)
+}
+
+// validateNewClaimState checks the fields that depend on the state of a new
+// claim. An accepted claim has no blocker, and has a lease exactly when it has
+// no job. A refused claim has a job, a blocker and an address of its own set,
+// and no lease.
+func validateNewClaimState(c *Claim) error {
+	if c.State == ClaimRefused {
+		return validateNewRefusedClaim(c)
+	}
+
+	switch {
+	case c.BlockerID != "" || c.OverlapAddress != "":
+		return fmt.Errorf("%w: an accepted claim has no blocker", ErrClaimInvalid)
+	case (c.JobID == "") == c.LeaseEndsAt.IsZero():
+		return fmt.Errorf("%w: a claim of a job has no lease, and a claim with no job has one", ErrClaimInvalid)
+	default:
+		return nil
+	}
+}
+
+// validateNewRefusedClaim checks a new refused claim: it has a job, a blocker
+// and an address of its own set, and no lease.
+func validateNewRefusedClaim(c *Claim) error {
+	switch {
+	case c.JobID == "" || c.BlockerID == "" || !slices.Contains(c.Addresses, c.OverlapAddress):
+		return fmt.Errorf("%w: a refused claim has a job, a blocker and an address of its set", ErrClaimInvalid)
+	case !c.LeaseEndsAt.IsZero():
+		return fmt.Errorf("%w: a refused claim has no lease", ErrClaimInvalid)
+	default:
+		return nil
+	}
 }

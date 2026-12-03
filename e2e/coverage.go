@@ -247,6 +247,7 @@ func CoverageAllowlist() []AllowEntry {
 		savedViewAllowEntries(),
 		gitHostAllowEntries(),
 		registryAllowEntries(),
+		registryPluginAllowEntries(),
 		registryMirrorAllowEntries(),
 		sinkAllowEntries(),
 		sourceFilterAllowEntries(),

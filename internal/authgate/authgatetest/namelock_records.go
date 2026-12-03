@@ -36,7 +36,7 @@ func events() *authgate.LockEvents {
 		Ended:  ended,
 		Alert: notify.Notification{
 			ID: ident.NewID(notify.IDPrefix), Type: notify.SignInLocked,
-			Scope: audit.ServerScope, Object: notify.NotificationsObject(audit.ServerScope), ObjectID: "",
+			Scope: notify.ServerScope(), Object: notify.NotificationsObject(notify.ServerScope()), ObjectID: "",
 			Subject: serverSubject, Agent: "", Severity: notify.SeverityWarning, Summary: "", Links: nil,
 			Attributes: nil, Recipients: []notify.Recipient{{Principal: "", Group: "", Admins: true}},
 			DedupeKey: "", At: time.Date(2026, time.October, 13, 12, 0, 0, 0, time.UTC), Sequence: 0,
@@ -121,8 +121,8 @@ func checkLockAlert(t *testing.T, notices []notify.Notification) {
 	}
 
 	n := &notices[0]
-	if n.Type != notify.SignInLocked || n.Scope != audit.ServerScope ||
-		n.Object != notify.NotificationsObject(audit.ServerScope) ||
+	if n.Type != notify.SignInLocked || !n.Scope.SameID(notify.ServerScope()) ||
+		n.Object != notify.NotificationsObject(notify.ServerScope()) ||
 		!slices.Equal(n.Recipients, []notify.Recipient{{Principal: "", Group: "", Admins: true}}) ||
 		n.Attributes["scope"] != authgate.ScopePasswordName || n.Attributes["object"] != recordObject {
 		t.Fatalf("alert = %+v", *n)
@@ -405,7 +405,12 @@ func testAlertAppendFails(t *testing.T, h NameLockHarness) {
 		name   string
 	}{
 		{name: "the alert fails its validation", mutate: func(ev *authgate.LockEvents) { ev.Alert.ID = "bad" }},
-		{name: "the outbox refuses the alert", mutate: func(ev *authgate.LockEvents) { ev.Alert.Scope = otherScope }},
+		{
+			name: "the outbox refuses the alert",
+			mutate: func(ev *authgate.LockEvents) {
+				ev.Alert.Scope = notify.NewNamespaceScope("ns-"+otherScope, otherScope)
+			},
+		},
 	}
 
 	for _, tc := range cases {

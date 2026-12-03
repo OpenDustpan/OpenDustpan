@@ -155,7 +155,7 @@ func seedPasskey(ctx context.Context, st namespace.Store, in *passkeySeed) error
 	at := time.Now().UTC().Truncate(time.Millisecond)
 	actor := mfasvc.Actor{
 		Entry:       freshAdminEntry(at, mfasvc.Object("seed")),
-		PrincipalID: principalID, SessionID: "ses-e2e-seed",
+		PrincipalID: principalID, SessionID: "ses-e2e-seed", Fresh: true,
 	}
 	person := mfa.Person{ID: principalID, Name: principalID, DisplayName: principalID}
 
@@ -260,7 +260,7 @@ func readServerRecords(ctx context.Context, st namespace.Store) ([]audit.Entry, 
 		return nil, nil, fmt.Errorf("list the audit log: %w", err)
 	}
 
-	notes, err := outbox.After(ctx, audit.ServerScope, 0, outboxReadLimit)
+	notes, err := outbox.After(ctx, notify.ServerScope(), 0, outboxReadLimit)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the outbox: %w", err)
 	}

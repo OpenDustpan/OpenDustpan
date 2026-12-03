@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -15,8 +17,10 @@ import (
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/access/accesstest"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/identity/identitytest"
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/stack"
@@ -521,8 +525,6 @@ func unclassifiedActions() []identity.Action {
 		identity.ActionUnitRunApply,
 		identity.ActionUnitRunDestroy,
 		identity.ActionUnitWriteBack,
-		identity.ActionNamespaceManageFreezes,
-		identity.ActionNamespaceBreakFreeze,
 		identity.ActionRunnerClaim,
 		identity.ActionAgentUse,
 		identity.ActionAgentStartRun,
@@ -638,6 +640,32 @@ func TestOperatorHoldsNoAdministrationOrData(t *testing.T) {
 	if !errors.Is(err, access.ErrEscalation) {
 		t.Fatalf("operator grants viewer = %v, want ErrEscalation", err)
 	}
+}
+
+// TestBreakFreezeIsDeniedOnANamespaceRole proves that the break-freeze action is
+// an installation action: a role that holds it and is granted on a namespace
+// does not let its holder break a freeze, on the namespace or on the
+// installation.
+func TestBreakFreezeIsDeniedOnANamespaceRole(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+
+	r, err := f.svc.CreateRole(t.Context(), testEntry(), admin(), access.RoleInput{
+		Name: "ns-breaker", Description: "",
+		Actions: []identity.Action{identity.ActionNamespaceBreakFreeze},
+	})
+	if err != nil {
+		t.Fatalf("CreateRole() = %v", err)
+	}
+
+	holder := f.person(t, "holder")
+	f.grant(t, prn("holder"), r.ID, identity.NamespaceObject("acme"))
+
+	assertChecks(t, f.authz, holder, []check{
+		{identity.NamespaceObject("acme"), identity.ActionNamespaceBreakFreeze, false},
+		{identity.ServerObject(), identity.ActionNamespaceBreakFreeze, false},
+	})
 }
 
 // familiesOf returns the sorted families of the actions of r.
@@ -797,6 +825,270 @@ func TestRestoreAndPurgeGrants(t *testing.T) {
 		if got := r.Has(identity.ActionUnitPurge); got != tc.wantPurge {
 			t.Errorf("%s has unit:purge = %v, want %v", tc.role, got, tc.wantPurge)
 		}
+	}
+}
+
+// TestUnitRedactRoles proves which built-in roles hold unit:redact. A
+// redaction destroys content and cannot be undone, so only the role that
+// administers the unit holds it.
+func TestUnitRedactRoles(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		role string
+		want bool
+	}{
+		{role: access.RoleViewer, want: false},
+		{role: access.RolePlanner, want: false},
+		{role: access.RoleWriter, want: false},
+		{role: access.RoleMaintainer, want: false},
+		{role: access.RoleAdmin, want: true},
+	}
+
+	for _, tc := range cases {
+		r, ok := access.BuiltInRole(tc.role)
+		if !ok {
+			t.Fatalf("no built-in role %q", tc.role)
+		}
+
+		if got := r.Has(identity.ActionUnitRedact); got != tc.want {
+			t.Errorf("%s has unit:redact = %v, want %v", tc.role, got, tc.want)
+		}
+	}
+}
+
+// TestRedactAuthorizationDenied sends a principal that may read the job log
+// but may not redact it. The authorizer refuses unit:redact on the unit. The
+// job service refuses the call again with its own check, so a new caller
+// cannot skip the route check.
+func TestRedactAuthorizationDenied(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	logReader := f.person(t, "logreader")
+	role, err := f.svc.CreateRole(t.Context(), testEntry(), admin(), access.RoleInput{
+		Name: "logreader", Description: "Reads job logs", Actions: []identity.Action{identity.ActionJobReadLogs},
+	})
+	if err != nil {
+		t.Fatalf("create role: %v", err)
+	}
+
+	f.grant(t, prn("logreader"), role.ID, identity.NamespaceObject("acme"))
+
+	for _, role := range []string{access.RoleViewer, access.RolePlanner, access.RoleWriter, access.RoleMaintainer} {
+		holder := f.person(t, "holder-"+role)
+		f.grant(t, prn("holder-"+role), role, identity.NamespaceObject("acme"))
+
+		assertChecks(t, f.authz, holder, []check{
+			{unitObject(t, "acme", "web/prod"), identity.ActionUnitRedact, false},
+		})
+	}
+
+	assertChecks(t, f.authz, logReader, []check{
+		{unitObject(t, "acme", "web/prod"), identity.ActionUnitRedact, false},
+	})
+}
+
+// errLogOpened is what the log store of the redaction test answers to OpenLog.
+// A call that reaches OpenLog passed every check of authorization.
+var errLogOpened = errors.New("log store: opened")
+
+// redactLogStore is a job.ArtifactStore that counts the reads and the writes
+// of a redaction. Only OpenLog is used before the first write.
+type redactLogStore struct {
+	job.ArtifactStore
+
+	opens  atomic.Int32
+	writes atomic.Int32
+}
+
+func (s *redactLogStore) OpenLog(context.Context, namespace.Name, string) (io.ReadCloser, error) {
+	s.opens.Add(1)
+
+	return nil, errLogOpened
+}
+
+func (s *redactLogStore) ReplaceLog(context.Context, job.LogReplacement) (job.LogRef, error) {
+	s.writes.Add(1)
+
+	return job.LogRef{}, errLogOpened
+}
+
+// redactJobStore is a job.Store that holds one job.
+type redactJobStore struct {
+	job.Store
+
+	j job.Job
+}
+
+func (s *redactJobStore) Get(context.Context, job.ID) (job.Job, error) { return s.j, nil }
+
+// redactPorts fills the ports of the job service that RedactLog never calls.
+type redactPorts struct {
+	job.UnitResolver
+	job.Planner
+	job.Decider
+	job.GateGuard
+	job.FenceSource
+}
+
+// redactExecutor is the executor that the job service needs to start.
+type redactExecutor struct{ job.Executor }
+
+func (redactExecutor) Kind() job.ExecutorKind { return job.ExecutorRunner }
+
+// redactJobOn returns a job on unit with a closed plan log version.
+func redactJobOn(unit identity.Object) job.Job {
+	closed := time.Unix(1_000, 0)
+	log := job.LogRef{
+		ID: "jlv-1", ItemKey: "itk-1", Version: 1, Chunks: 1, SHA256: "", Size: 20,
+		CreatedAt: closed.Add(-time.Minute), ClosedAt: closed, ExpiresAt: time.Time{}, RedactedAt: time.Time{},
+		ReplacedBy: "", Matches: 0, Replaces: "",
+	}
+	step := job.StepRecord{
+		Name: "plan", Token: 1, ExitCode: 0, StartedAt: closed.Add(-time.Minute), FinishedAt: closed, Log: &log,
+		Earlier: nil,
+	}
+
+	return job.Job{
+		ID: job.ID(job.IDPrefix + "redact1"), NamespaceID: "",
+		Spec: job.Spec{
+			Unit: unit, Operation: job.OperationApply, Purpose: "", Executor: job.ExecutorRunner,
+			Location: job.Location{Connection: "", Repository: "", Ref: "", Directory: "", Revision: ""},
+			Steps:    nil, Pool: "", Profile: "", Edits: nil, Delivery: "", Defaulted: nil, LocationSource: "",
+		},
+		State: job.StateRunning, Wait: job.WaitNone, Reason: "",
+		Phases: []job.Phase{{
+			Kind: job.PhasePlan, Operation: "", Claims: 0, Executor: "", Steps: []job.StepRecord{step},
+			StateVersion: "", Plan: nil, Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
+		}},
+		Current: 0, StartedBy: "someone", Source: job.SourceAPI, Agent: "", AgentMode: "", BreakGlass: nil,
+		Trigger: nil, Delivery: nil, Closed: nil, Verification: job.VerificationNone, IdempotencyKey: "",
+		RequestHash: "", Version: 1, CreatedAt: time.Time{}, UpdatedAt: time.Time{}, StateChangedAt: time.Time{},
+	}
+}
+
+// newRedactService returns the real job service over the real authorizer of f,
+// one job on unit, and a log store that counts its calls.
+func newRedactService(t *testing.T, f *fixture, unit identity.Object) *redactService {
+	t.Helper()
+
+	j := redactJobOn(unit)
+	arts := &redactLogStore{ArtifactStore: nil, opens: atomic.Int32{}, writes: atomic.Int32{}}
+	ports := redactPorts{UnitResolver: nil, Planner: nil, Decider: nil, GateGuard: nil, FenceSource: nil}
+	executors := []job.Executor{redactExecutor{Executor: nil}}
+
+	svc, err := job.NewService(job.ServiceConfig{
+		Store: &redactJobStore{Store: nil, j: j}, Units: ports, Planner: ports, Executors: executors,
+		Decider: ports, Authorizer: f.authz, Gates: ports, Fences: ports, Freezes: nil, Switches: nil,
+		Now: nil, NewID: nil, Log: slog.New(slog.DiscardHandler), Approvers: nil, Groups: nil, MaxPlanAge: 0,
+		Artifacts: arts, FreshGuard: freshstep.Guard{},
+	})
+	if err != nil {
+		t.Fatalf("new job service: %v", err)
+	}
+
+	return &redactService{svc: svc, arts: arts, id: j.ID}
+}
+
+// redactService is the real job service of the test with its log store.
+type redactService struct {
+	svc  job.Starter
+	arts *redactLogStore
+	id   job.ID
+}
+
+// TestUnitRedactAuthorizationEndToEnd gives real stored grants to a viewer, a
+// writer, a principal whose custom role holds job:read-logs only, and an
+// admin. The real authorizer answers the check of the route (unit:redact on the
+// unit) and the check inside the real job service. Each denied principal gets a
+// denial from both layers, and the service never reads or writes a log. The
+// admin is allowed by both, so the test fails when the unit:redact line of the
+// action families is removed: a deny-only check cannot show that.
+func TestUnitRedactAuthorizationEndToEnd(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	unit := f.unit(t, unitObject(t, "acme", "web/prod"))
+
+	role, err := f.svc.CreateRole(t.Context(), testEntry(), admin(), access.RoleInput{
+		Name: "logreader", Description: "Reads job logs", Actions: []identity.Action{identity.ActionJobReadLogs},
+	})
+	if err != nil {
+		t.Fatalf("create role: %v", err)
+	}
+
+	// A principal that holds job:read only passes the read check of the service,
+	// so only the unit:redact check of the service can stop it.
+	jobReader, err := f.svc.CreateRole(t.Context(), testEntry(), admin(), access.RoleInput{
+		Name: "jobreader", Description: "Reads jobs", Actions: []identity.Action{identity.ActionJobRead},
+	})
+	if err != nil {
+		t.Fatalf("create role: %v", err)
+	}
+
+	roles := map[string]string{
+		"viewer": access.RoleViewer, "writer": access.RoleWriter, "logreader": role.ID, "jobreader": jobReader.ID,
+		"boss": access.RoleAdmin,
+	}
+
+	for subject, roleID := range roles {
+		f.person(t, subject)
+		f.grant(t, prn(subject), roleID, identity.NamespaceObject("acme"))
+	}
+
+	rs := newRedactService(t, f, unit)
+	svc, arts, id := rs.svc, rs.arts, rs.id
+	req := job.RedactRequest{
+		Version: "jlv-1", Substitutions: []job.Substitution{{Match: []byte("hunter2")}}, Reason: "a token in the log",
+	}
+
+	for _, subject := range []string{"viewer", "writer", "logreader", "jobreader", "boss"} {
+		p := identity.Principal{
+			TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Subject: subject, DisplayName: "",
+			Admin: false, TokenID: "", TokenExpiresAt: time.Time{}, Kind: identity.KindPerson, Credential: "",
+			JobID: "",
+		}
+		allowed := subject == "boss"
+
+		routeErr := f.authz.Authorize(t.Context(), p, identity.ActionUnitRedact, unit)
+		checkRedactLayer(t, subject+" at the route", routeErr, allowed, nil)
+
+		before := arts.opens.Load()
+		_, svcErr := svc.RedactLog(t.Context(), job.Actor{
+			Principal: p, Agent: "", Mode: "", ConfirmAuth: "", AuthAt: time.Time{},
+		}, id, req)
+
+		// A principal with no job:read gets the answer for an unknown job. The
+		// built-in viewer and writer roles hold no job:read.
+		var notFound error
+		if subject != "jobreader" {
+			notFound = job.ErrNotFound
+		}
+
+		checkRedactLayer(t, subject+" in the service", svcErr, allowed, notFound)
+
+		if got := arts.opens.Load() - before; (got == 1) != allowed || arts.writes.Load() != 0 {
+			t.Errorf("%s: %d log reads and %d writes, want a read only when allowed", subject, got, arts.writes.Load())
+		}
+	}
+}
+
+// checkRedactLayer checks the answer of one layer. An allowed call passes the
+// check: the route returns nil and the service reaches the log store, which
+// answers errLogOpened. A denied call returns identity.ErrDenied, or notFound
+// when that is set.
+func checkRedactLayer(t *testing.T, name string, err error, allowed bool, notFound error) {
+	t.Helper()
+
+	switch {
+	case allowed && (err == nil || errors.Is(err, errLogOpened)):
+	case allowed:
+		t.Errorf("%s = %v, want allowed", name, err)
+	case notFound != nil && errors.Is(err, notFound):
+	case notFound == nil && errors.Is(err, identity.ErrDenied):
+	default:
+		t.Errorf("%s = %v, want a denial", name, err)
 	}
 }
 

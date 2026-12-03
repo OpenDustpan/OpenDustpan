@@ -23,6 +23,12 @@ import (
 	"opendustpan.org/opendustpan/pkg/secret"
 )
 
+// allowApplyGate accepts every apply phase: the benchmarks do not check the
+// claim gate.
+type allowApplyGate struct{}
+
+func (allowApplyGate) ApplyClaimHeld(context.Context, job.PhaseClaim) error { return nil }
+
 // hotpathNoRefusals drops every out-of-scope refusal. The benchmarks never
 // refuse a key, so the recorder needs no real recorder of refusals.
 type hotpathNoRefusals struct{}
@@ -166,9 +172,16 @@ func BenchmarkRecorderPutPlan(b *testing.B) {
 	}
 
 	rec, err := job.NewRecorder(job.RecorderConfig{
-		Store: s.Jobs(), Jobs: s.Jobs(), Blobs: artifacts, Sealer: sealer, Namespaces: s,
-		Retention: history.DefaultRetentionSettings(), Now: time.Now,
-		Log: slog.New(slog.DiscardHandler),
+		Store:       s.Jobs(),
+		Jobs:        s.Jobs(),
+		Blobs:       artifacts,
+		Sealer:      sealer,
+		Namespaces:  s,
+		Retention:   history.DefaultRetentionSettings(),
+		ApplyGate:   allowApplyGate{},
+		DenialAudit: dropDenials{},
+		Now:         time.Now,
+		Log:         slog.New(slog.DiscardHandler),
 	})
 	if err != nil {
 		b.Fatalf("recorder: %v", err)

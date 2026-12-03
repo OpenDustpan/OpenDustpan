@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/agentsvc"
 	"opendustpan.org/opendustpan/internal/api/idempotent"
 	serverapi "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/api/stategate"
@@ -19,6 +20,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/forge"
+	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/installation"
@@ -48,6 +50,8 @@ type serverHandlerInputs struct {
 	stateWrite stategate.Effective
 	// cursors seals the cursor of each page of the namespace list.
 	cursors secret.Wrapper
+	// fresh decides whether a change asks for a fresh authentication.
+	fresh freshstep.Policy
 
 	// backups is the backup service and restores the restore service, both
 	// nil when no backup target is configured. checks is the store check
@@ -67,6 +71,7 @@ type serverHandlerInputs struct {
 	principals   *principal.Service
 	gates        *gate.ConfigService
 	proxyRules   *jobproxysvc.Service
+	agent        *agentsvc.Service
 	forgeService *forge.Service
 	idempotency  *idempotent.Middleware
 	extras       serverExtras
@@ -141,11 +146,14 @@ func newServerHandler(in *serverHandlerInputs) (http.Handler, error) {
 		Settings:           in.extras.settings,
 		InstallationKind:   in.installationKind, StateWriteGates: in.stateWrite,
 		Instances: in.instances, StoreChecks: in.checks, Cursors: in.cursors,
-		ProxyRules: in.proxyRules,
+		ProxyRules: in.proxyRules, Agent: in.agent,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("server api: %w", err)
 	}
+
+	// The handler asks the same policy as the services and the store.
+	handler.SetFreshPolicy(in.fresh)
 
 	return handler, nil
 }

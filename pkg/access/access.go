@@ -155,6 +155,9 @@ var families = map[identity.Action]Family{
 	// The marker of the first administrator and the open offer. The offer
 	// action has no family on purpose: only Admin passes the authorizer.
 	identity.ActionServerReadFirstAdministrator: FamilyOperator,
+	// The break-freeze action is held through a grant on the installation only
+	// (RoleFreezeBreaker). It is not a data action of a namespace.
+	identity.ActionNamespaceBreakFreeze: FamilyOperator,
 
 	identity.ActionServerReadPrincipals:    FamilyAdministration,
 	identity.ActionServerManagePrincipals:  FamilyAdministration,
@@ -223,6 +226,7 @@ var families = map[identity.Action]Family{
 	identity.ActionUnitRestore:                       FamilyData,
 	identity.ActionUnitLock:                          FamilyData,
 	identity.ActionUnitPurge:                         FamilyData,
+	identity.ActionUnitRedact:                        FamilyData,
 	identity.ActionUnitReadAccess:                    FamilyData,
 	identity.ActionUnitSetContext:                    FamilyData,
 	identity.ActionNamespaceSetContext:               FamilyData,
@@ -248,7 +252,7 @@ var families = map[identity.Action]Family{
 	identity.ActionRegistryPublish:                   FamilyData,
 	identity.ActionRegistryManageKeys:                FamilyData,
 	identity.ActionNamespaceManageIssuer:             FamilyData,
-	identity.ActionUnitRedact:                        FamilyData,
+	identity.ActionNamespaceManageFreezes:            FamilyData,
 
 	identity.ActionCallerRead:               FamilySelf,
 	identity.ActionRoleRead:                 FamilySelf,
@@ -676,8 +680,11 @@ type Units interface {
 	UnitObjects(ctx context.Context, ids []string) (map[string]identity.Object, error)
 }
 
-// Store is the persistence port of roles and grants.
+// Store is the persistence port of roles and grants. It embeds
+// audit.ServerStore so that the service writes the denied entry of a refusal
+// that changes no record.
 type Store interface {
+	audit.ServerStore
 	GrantStore
 	GrantLookups
 	RoleStore
