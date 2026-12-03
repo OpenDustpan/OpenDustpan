@@ -222,8 +222,14 @@ func (d Declaration) Validate() error {
 // CheckValue checks that value is a text form of the kind of d and passes
 // its check.
 func (d Declaration) CheckValue(value string) error {
-	if len(value) > MaxValueBytes || !utf8.ValidString(value) || strings.ContainsAny(value, "\r\n\x00") {
-		return keyError(ErrInvalidValue, d.Key, "the text is too long or holds a control character")
+	// The reason names the limit, so the 400 answer of the API tells the
+	// caller which number to shorten the value to.
+	if limit := d.limit(); len(value) > limit {
+		return keyError(ErrInvalidValue, d.Key, fmt.Sprintf("limit: %d bytes", limit))
+	}
+
+	if !utf8.ValidString(value) || strings.ContainsAny(value, "\r\n\x00") {
+		return keyError(ErrInvalidValue, d.Key, "the text is not UTF-8 or holds a control character")
 	}
 
 	if err := d.checkKind(value); err != nil {
@@ -239,6 +245,19 @@ func (d Declaration) CheckValue(value string) error {
 	return nil
 }
 
+// limit is the largest size of a stored value of d, in bytes. A declaration
+// with no limit keeps the default of MaxValueBytes. A negative limit refuses
+// every value: fail closed, so that a declaration with a bad limit cannot
+// store a value. Validate refuses a negative limit before a registry holds
+// the declaration; this stays for a declaration that a caller builds by hand.
+func (d Declaration) limit() int {
+	if d.Limit == 0 {
+		return MaxValueBytes
+	}
+
+	return d.Limit
+}
+
 // validateShape checks the parts of the declaration that need no value.
 func (d Declaration) validateShape() error {
 	if d.Key == "" || len(d.Key) > MaxKeyBytes || !keyPattern.MatchString(d.Key) {
@@ -251,6 +270,10 @@ func (d Declaration) validateShape() error {
 
 	if d.Apply != ApplyLive && d.Apply != ApplyRestart {
 		return fmt.Errorf("%w: %s has no apply", ErrInvalidDeclaration, d.Key)
+	}
+
+	if d.Limit < 0 {
+		return fmt.Errorf("%w: %s has a negative limit", ErrInvalidDeclaration, d.Key)
 	}
 
 	if d.Doc == "" {

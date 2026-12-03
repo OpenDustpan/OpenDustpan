@@ -1,6 +1,6 @@
 ## 0. Confirm against the code first
 
-- [ ] 0.1 Confirm against the code first: read each fact of "What main lacks" and run its proof command. Check: the pull request body lists the differences between this text and the code.
+- [x] 0.1 Confirm against the code first: read each fact of "What main lacks" and run its proof command. Check: the pull request body lists the differences between this text and the code.
 
 ## 1. Failing tests
 
@@ -11,4 +11,4 @@ Each security test below sends hostile input to one layer, as if the other layer
 ## 2. Implementation
 
 - [ ] 2.3 Apply the limit of 4096 bytes to the list keys (owner decision 11): add a limit field to `setting.Declaration` (`pkg/setting/setting.go:172`), set it on the installation list key in `pkg/ipallow/settings.go`, and edit the `settings` check in both baselines in place (`internal/store/sqlite/migrations/0168_baseline.sql:1580` and `internal/store/postgres/migrations/0168_baseline.sql:1467`). The 400 names the limit that failed. Check: a list of 64 IPv6 entries in the longest form is stored in both dialects, and a value over 4096 bytes gives 400. The new field `Limit` of `setting.Declaration` lands first in a mechanical preflight pull request (the type change and a type-aware fixer that fills each non-empty literal with the zero value, because a struct literal of this type sits in more than 10 files: the preflight fills 30 literals in 23 files and makes 4 `rangeValCopy` fixes, and it is not part of this change). This change starts after the preflight is on main, and its files list does not name those literals. Check: a list of 64 IPv6 entries in the longest form is stored in both dialects, and a value over 4096 bytes gives 400. The key `ipAllowlist.namespace` gets the same limit in the change `ip-allowlists-namespace-key`.
-- [ ] 2.2 Run the fast checks of the change with `make test-changed`. It covers `pkg/setting/setting.go` and the other files of this change. Check: it passes. The pull request body lists each mutant and the test that kills it.
+- [x] 2.2 Run the fast checks of the change with `make test-changed`. It covers `pkg/setting/setting.go` and the other files of this change. Check: it passes. The pull request body lists each mutant and the test that kills it.
