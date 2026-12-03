@@ -495,6 +495,32 @@ func TestHostileRedactItemInvalidAuditEntry(t *testing.T) {
 	h.checkUnchanged(t, before)
 }
 
+// TestHostileRedactItemAuditEntryOfAnotherNamespace proves that the store refuses
+// an audit entry that names another namespace than the fence with
+// audit.ErrInvalidEntry, and writes no record, no key change and no audit entry.
+// The entry is valid in every other field, so only the namespace check can
+// refuse it.
+func TestHostileRedactItemAuditEntryOfAnotherNamespace(t *testing.T) {
+	t.Parallel()
+
+	h := newHostileStore(t)
+	before := snapshotOf(h.tx)
+
+	e := h.entry(hostileOld)
+	e.Namespace = "other"
+
+	_, err := h.s.RedactItem(t.Context(), h.record(t, hostileOld), nil, e, h.fence())
+	if err == nil {
+		t.Fatal("RedactItem with an audit entry of another namespace = nil, want audit.ErrInvalidEntry")
+	}
+
+	if !errors.Is(err, audit.ErrInvalidEntry) {
+		t.Fatalf("RedactItem with an audit entry of another namespace = %v, want audit.ErrInvalidEntry", err)
+	}
+
+	h.checkUnchanged(t, before)
+}
+
 // TestHostileRedactItemRepeatAnswersRedacted proves that the store itself refuses
 // a second redaction of one item with history.ErrRedacted and the stored
 // record, and writes nothing. The transaction accepts a repeat here, so no

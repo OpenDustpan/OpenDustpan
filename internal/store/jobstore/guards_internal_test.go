@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -198,6 +199,60 @@ func TestCheckLogVersionReserveRefusesHostileRequests(t *testing.T) {
 			err := checkLogVersionReserve(&p)
 			if tt.want == nil && err != nil || tt.want != nil && !errors.Is(err, tt.want) {
 				t.Fatalf("checkLogVersionReserve = %v, want %v", err, tt.want)
+			}
+		})
+	}
+}
+
+// validCommit returns a commit that checkLogVersionCommit accepts.
+func validCommit() job.LogVersionCommit {
+	var c job.LogVersionCommit
+	c.Namespace, c.Fence, c.Job, c.From = "acme", fenceOf("acme"), "job-1", "jlv-old"
+	c.Next.ID, c.Next.Replaces, c.Next.ClosedAt, c.Next.Chunks = "jlv-new", "jlv-old", time.Unix(1, 0), 1
+
+	var row job.ChunkRow
+	row.Confirmed, row.Size, row.BlobKey = true, 1, "job/job-1/log/a"
+	c.Chunks = []job.ChunkRow{row}
+
+	return c
+}
+
+// TestCheckLogVersionCommitRefusesHostileRequests sends one request for each
+// guard, with all other fields valid. The row "fence of another namespace"
+// commits a log version of one namespace with the fence of another.
+func TestCheckLogVersionCommitRefusesHostileRequests(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		change func(c *job.LogVersionCommit)
+		want   error
+	}{
+		{"valid request", func(*job.LogVersionCommit) {}, nil},
+		{
+			"fence of another namespace",
+			func(c *job.LogVersionCommit) { c.Fence = fenceOf("other") },
+			namespace.ErrFenced,
+		},
+		{"no version to replace", func(c *job.LogVersionCommit) { c.From = "" }, job.ErrInvalid},
+		{"next replaces another version", func(c *job.LogVersionCommit) { c.Next.Replaces = "jlv-x" }, job.ErrInvalid},
+		{"ID without the prefix", func(c *job.LogVersionCommit) { c.Next.ID = "x-new" }, job.ErrInvalid},
+		{"ID of the replaced version", func(c *job.LogVersionCommit) { c.Next.ID = c.From }, job.ErrInvalid},
+		{"next is open", func(c *job.LogVersionCommit) { c.Next.ClosedAt = time.Time{} }, job.ErrInvalid},
+		{"next is redacted", func(c *job.LogVersionCommit) { c.Next.RedactedAt = time.Unix(2, 0) }, job.ErrInvalid},
+		{"fewer rows than chunks", func(c *job.LogVersionCommit) { c.Chunks = nil }, job.ErrInvalid},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			c := validCommit()
+			tt.change(&c)
+
+			err := checkLogVersionCommit(&c)
+			if tt.want == nil && err != nil || tt.want != nil && !errors.Is(err, tt.want) {
+				t.Fatalf("checkLogVersionCommit = %v, want %v", err, tt.want)
 			}
 		})
 	}
