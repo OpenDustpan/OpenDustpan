@@ -26,6 +26,7 @@ func drainPeriodDeclaration(period time.Duration) setting.Declaration {
 		Doc: "The time between the stop signal and the start of the shutdown. In it, GET /health/ready " +
 			"answers 503 and the server serves all other requests, so a load balancer takes the instance " +
 			"out of its pool.",
+		Limit: 0,
 	}
 }
 
@@ -61,6 +62,7 @@ func decisionRecordRetentionDeclaration() setting.Declaration {
 		Doc: fmt.Sprintf("The hours that the server keeps decision records, from %d to %d. 0 keeps decision "+
 			"records forever. The setting never deletes an audit entry. No job deletes decision records yet.",
 			gate.MinRetentionHours, gate.MaxRetentionHours),
+		Limit: 0,
 	}
 }
 

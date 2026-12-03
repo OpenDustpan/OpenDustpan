@@ -13,7 +13,8 @@ func validDecl() setting.Declaration {
 	return setting.Declaration{
 		Key: "a.b", Level: setting.LevelInstallation, Kind: setting.KindInt, Default: "1", Secret: false,
 		Database: true, StaticCredentialHost: false, Apply: setting.ApplyLive, Check: nil, ReducesSecurity: nil,
-		Doc: "A setting.",
+		Doc:   "A setting.",
+		Limit: 0,
 	}
 }
 

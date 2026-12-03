@@ -28,7 +28,7 @@ Errors the person may hit, and the one command that helps:
 
 ## What Changes
 
-- Open in this part: the NEW audit action `ip-allowlist.lock-applied` with the detail `state`, the NEW function `ipallow.RecordLock`, the NEW port `LockRecorder` on `server.Config`, and the value that `storeNamespace` passes on both create paths. The start writes the entry for the namespaces that exist.
+- Open in this part: the NEW audit action `ip-allowlist.lock-applied` with the detail `state`, the NEW function `ipallow.RecordLock`, the NEW port `LockRecorder` and the NEW field `NamespaceRecorder` (type `audit.NamespaceRecorder`) on `server.Config`, the NEW method `CreateNamespaceRecording` of the access service, and the value that `storeNamespace` passes on both create paths. The start writes the entry for the namespaces that exist.
 - Done in `ip-allowlists-audit-append`: the port method that reads and appends in one transaction, and the creation ports that append in the transaction of a namespace creation.
 - The `@server` entry at each start stays in `ip-allowlists`.
 
@@ -38,7 +38,8 @@ Depends on:
 
 - ip-allowlists
 - ip-allowlists-audit-append
-- the preflight pull request for the new field `LockRecorder` of `server.Config` (on main before this change starts)
+
+Before this change starts, the preflight pull request for the two NEW fields `LockRecorder` and `NamespaceRecorder` of `server.Config` must be on main. It is not a change of `openspec/changes`.
 
 ## Usability
 

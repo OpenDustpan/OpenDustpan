@@ -46,13 +46,15 @@ func SettingDeclarations() []setting.Declaration {
 			Key: SettingStatementTimeout, Level: setting.LevelInstallation, Kind: setting.KindString,
 			Default: serverStatementTimeout.String(), Secret: false, Database: false,
 			StaticCredentialHost: false, Apply: setting.ApplyRestart, Check: nil, ReducesSecurity: nil,
-			Doc: "The statement timeout of each connection of the PostgreSQL store.",
+			Doc:   "The statement timeout of each connection of the PostgreSQL store.",
+			Limit: 0,
 		},
 		{
 			Key: SettingIdleInTransactionTimeout, Level: setting.LevelInstallation, Kind: setting.KindString,
 			Default: serverIdleInTxTimeout.String(), Secret: false, Database: false,
 			StaticCredentialHost: false, Apply: setting.ApplyRestart, Check: nil, ReducesSecurity: nil,
-			Doc: "The idle-in-transaction timeout of each connection of the PostgreSQL store.",
+			Doc:   "The idle-in-transaction timeout of each connection of the PostgreSQL store.",
+			Limit: 0,
 		},
 		{
 			Key: SettingClientConnectionCheckInterval, Level: setting.LevelInstallation, Kind: setting.KindString,
@@ -60,6 +62,7 @@ func SettingDeclarations() []setting.Declaration {
 			StaticCredentialHost: false, Apply: setting.ApplyRestart, Check: nil, ReducesSecurity: nil,
 			Doc: "The interval at which the PostgreSQL server checks that a client of a connection of the store " +
 				"is still there.",
+			Limit: 0,
 		},
 		{
 			Key: SettingBackupStatementTimeout, Level: setting.LevelInstallation, Kind: setting.KindString,
@@ -67,6 +70,7 @@ func SettingDeclarations() []setting.Declaration {
 			StaticCredentialHost: false, Apply: setting.ApplyRestart, Check: nil, ReducesSecurity: nil,
 			Doc: "The statement timeout of a backup, a restore and the copy of the rows of a backup in the " +
 				"PostgreSQL store.",
+			Limit: 0,
 		},
 		{
 			Key: SettingBackupIdleInTransactionTimeout, Level: setting.LevelInstallation, Kind: setting.KindString,
@@ -74,12 +78,14 @@ func SettingDeclarations() []setting.Declaration {
 			StaticCredentialHost: false, Apply: setting.ApplyRestart, Check: nil, ReducesSecurity: nil,
 			Doc: "The idle-in-transaction timeout of a backup, a restore and the copy of the rows of a backup in " +
 				"the PostgreSQL store.",
+			Limit: 0,
 		},
 		{
 			Key: SettingSchemaChangeStatementTimeout, Level: setting.LevelInstallation, Kind: setting.KindString,
 			Default: schemaStatementTimeout.String(), Secret: false, Database: false,
 			StaticCredentialHost: false, Apply: setting.ApplyRestart, Check: nil, ReducesSecurity: nil,
-			Doc: "The statement timeout of the creation and the removal of a staging schema in the PostgreSQL store.",
+			Doc:   "The statement timeout of the creation and the removal of a staging schema in the PostgreSQL store.",
+			Limit: 0,
 		},
 		{
 			Key: SettingSchemaChangeIdleInTransactionTimeout, Level: setting.LevelInstallation,
@@ -88,6 +94,7 @@ func SettingDeclarations() []setting.Declaration {
 			StaticCredentialHost: false, Apply: setting.ApplyRestart, Check: nil, ReducesSecurity: nil,
 			Doc: "The idle-in-transaction timeout of the creation and the removal of a staging schema in the " +
 				"PostgreSQL store.",
+			Limit: 0,
 		},
 		{
 			Key: SettingMigrationTimeout, Level: setting.LevelInstallation, Kind: setting.KindString,
@@ -95,6 +102,7 @@ func SettingDeclarations() []setting.Declaration {
 			StaticCredentialHost: false, Apply: setting.ApplyRestart, Check: nil, ReducesSecurity: nil,
 			Doc: "The statement timeout and the idle-in-transaction timeout of the migration transaction of the " +
 				"PostgreSQL store.",
+			Limit: 0,
 		},
 	}
 }
