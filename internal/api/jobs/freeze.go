@@ -125,6 +125,10 @@ func freezePageFingerprint(ns namespace.Name) string {
 func (h *Handler) createFreeze(w http.ResponseWriter, r *http.Request, p identity.Principal, t *target) {
 	ctx := r.Context()
 
+	if !h.authorizeFreezeManage(w, r, p, t) {
+		return
+	}
+
 	if h.refuseFreezeKey(ctx, w, r, p, t.ns.Name) {
 		return
 	}
@@ -183,6 +187,10 @@ func (h *Handler) createFreeze(w http.ResponseWriter, r *http.Request, p identit
 // answers 404.
 func (h *Handler) endFreeze(w http.ResponseWriter, r *http.Request, p identity.Principal, t *target) {
 	ctx := r.Context()
+
+	if !h.authorizeFreezeManage(w, r, p, t) {
+		return
+	}
 
 	if h.refuseFreezeKey(ctx, w, r, p, t.ns.Name) {
 		return
@@ -364,6 +372,40 @@ func (h *Handler) freezeByID(ctx context.Context, ns namespace.Name, id string) 
 	}
 }
 
+// authorizeFreezeManage checks namespace:manage-freezes on the namespace of t at
+// the point of use. It writes the refusal and its denial entry, and reports
+// false, when the principal does not hold the action.
+//
+// Defense in depth: the route wrapper checks the same action from the Actions
+// of the route row. This check stays so that a route row that loses its action
+// does not open the freeze writes. It does not rely on the wrapper.
+func (h *Handler) authorizeFreezeManage(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, t *target,
+) bool {
+	ctx := r.Context()
+	action := identity.ActionNamespaceManageFreezes
+	obj := identity.NamespaceObject(t.ns.Name)
+
+	err := h.authz.Authorize(ctx, p, action, obj)
+	if err == nil {
+		return true
+	}
+
+	denied := &job.DeniedError{Action: action, Object: obj, Err: err}
+	reason := reasonFreezeDenied
+
+	if !errors.Is(err, identity.ErrDenied) {
+		// A failed authorizer is not a refusal of policy. The entry says so.
+		denied.Err = fmt.Errorf("%w: %w: %w", identity.ErrDenied, job.ErrAuthorizerFailed, err)
+		reason = reasonFreezeAuthzFailed
+	}
+
+	h.recordFreezeRefusal(ctx, r, p, t.ns.Name, reason)
+	h.writeError(ctx, w, denied)
+
+	return false
+}
+
 // refuseFreezeKey answers 400 when the request holds an Idempotency-Key header,
 // because the freeze routes take none, and reports true. The server never
 // ignores a key in silence.
@@ -387,6 +429,9 @@ const (
 	reasonPageToken      = "the page token of the freeze list is not valid"
 	reasonFreezeRead     = "the change freezes could not be read"
 	reasonFreezeDamaged  = "a stored change freeze is damaged"
+
+	reasonFreezeDenied      = "the principal does not hold namespace:manage-freezes"
+	reasonFreezeAuthzFailed = "the authorizer failed for namespace:manage-freezes"
 
 	reasonFreezeUnlisted = "the store does not list the ended change freeze"
 )

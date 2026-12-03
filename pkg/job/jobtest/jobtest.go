@@ -221,6 +221,7 @@ func Run(t *testing.T, newHarness Factory) {
 		{"a plan dispatch does not hold the unit", testPlanDoesNotHold},
 		{"a change dispatch in a freeze is ErrFrozen", testFrozen},
 		{"break-glass passes a freeze", testBreakGlass},
+		{"break-glass names the active freeze and no other", testBreakGlassNamesActiveFreeze},
 		{"a dispatch after the freeze ends", testFreezeEnds},
 		{"a cancel in a freeze succeeds", testCancelFrozen},
 		{"a dispatch of a unit with a manual lock is ErrLocked, plan phases too", testLocked},

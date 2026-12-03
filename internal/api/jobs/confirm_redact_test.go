@@ -509,12 +509,33 @@ func TestJobActionRoutesRedactMapsTheErrorsOfTheService(t *testing.T) {
 			errcodetest.CheckAnswer(t, errcodetest.ShapeCamelCase, rec.Code, rec.Body.Bytes(),
 				errcodetest.Want{Code: tc.code, Args: nil, RequestBody: nil})
 
-			// Only a denial writes an entry.
-			want := tc.status == http.StatusForbidden
-			if got := len(r.entries.entries); got != map[bool]int{true: 1, false: 0}[want] {
-				t.Fatalf("audit entries = %d, want one: %t", got, want)
+			// Each refusal writes one entry. A fault of the server writes none.
+			if tc.status == http.StatusInternalServerError {
+				if got := len(r.entries.entries); got != 0 {
+					t.Fatalf("audit entries = %d, want none for a fault of the server", got)
+				}
+
+				return
 			}
+
+			checkRedactRefusalEntry(t, r)
 		})
+	}
+}
+
+// checkRedactRefusalEntry checks that a redaction wrote one denial entry of
+// unit:redact with a fixed reason.
+func checkRedactRefusalEntry(t *testing.T, r *actionsRig) {
+	t.Helper()
+
+	if got := len(r.entries.entries); got != 1 {
+		t.Fatalf("audit entries = %d, want 1", got)
+	}
+
+	e := r.entries.entries[0]
+	if e.Action != string(identity.ActionUnitRedact) || e.Outcome != audit.OutcomeDenied ||
+		e.Reason == "" || strings.Contains(e.Reason, "hunter2") {
+		t.Errorf("entry = %+v, want a denial of unit:redact with a fixed reason", e)
 	}
 }
 

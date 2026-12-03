@@ -220,6 +220,7 @@ var families = map[identity.Action]Family{
 	identity.ActionUnitRestore:                       FamilyData,
 	identity.ActionUnitLock:                          FamilyData,
 	identity.ActionUnitPurge:                         FamilyData,
+	identity.ActionUnitRedact:                        FamilyData,
 	identity.ActionUnitReadAccess:                    FamilyData,
 	identity.ActionUnitSetContext:                    FamilyData,
 	identity.ActionNamespaceSetContext:               FamilyData,

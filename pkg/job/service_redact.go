@@ -58,7 +58,7 @@ func (s *service) RedactLog(ctx context.Context, a Actor, id ID, req RedactReque
 		return LogRef{}, err
 	}
 
-	old := logVersionOf(&j, req.Version)
+	old := LogVersionOf(&j, req.Version)
 	if old == nil {
 		return LogRef{}, fmt.Errorf("%w: job %s has no log version %s", ErrNotFound, j.ID, clip(req.Version))
 	}
@@ -109,21 +109,6 @@ func checkRedaction(req *RedactRequest) error {
 		if len(subs[i].Match) == 0 || len(subs[i].Match) > MaxSubstitutionBytes {
 			return fmt.Errorf("%w: the match of substitution %d must hold 1 to %d bytes", ErrInvalid, i,
 				MaxSubstitutionBytes)
-		}
-	}
-
-	return nil
-}
-
-// logVersionOf returns the log version of j with the ID version, from the step
-// records of its phases, or nil. Only a version that the job holds is found, so
-// a caller never redacts the log of another job.
-func logVersionOf(j *Job, version string) *LogRef {
-	for i := range j.Phases {
-		for k := range j.Phases[i].Steps {
-			if l := j.Phases[i].Steps[k].Log; l != nil && l.ID == version {
-				return l
-			}
 		}
 	}
 

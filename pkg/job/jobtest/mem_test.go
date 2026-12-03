@@ -1030,16 +1030,18 @@ func (m *memDB) checkUnit(j *job.Job) error {
 }
 
 // checkFreeze returns ErrFrozen when a freeze of the namespace of j is
-// active at now and j has no break-glass.
+// active at now and j has no break-glass that names that freeze.
 func (m *memDB) checkFreeze(j *job.Job, now time.Time) error {
-	if j.BreakGlass != nil {
-		return nil
-	}
-
 	for _, f := range m.freezes {
-		if f.Namespace == j.Spec.Unit.Namespace() && f.ActiveAt(now) {
-			return &job.FrozenError{Freeze: f.ID}
+		if f.Namespace != j.Spec.Unit.Namespace() || !f.ActiveAt(now) {
+			continue
 		}
+
+		if j.BreakGlass != nil && j.BreakGlass.Freeze == f.ID {
+			return nil
+		}
+
+		return &job.FrozenError{Freeze: f.ID}
 	}
 
 	return nil
