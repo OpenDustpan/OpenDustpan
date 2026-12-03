@@ -365,6 +365,7 @@ func newLoggedWorkerHandler(
 		Cursors:        deps.cursors,
 		Approvers:      gate.ApproverPolicy{Production: false, IsDev: nil},
 		Starter:        deps.starter,
+		Freezes:        nil,
 		Workers:        workers,
 		Pools:          nil,
 		Authenticator:  tokenAuthenticator{},
@@ -374,6 +375,7 @@ func newLoggedWorkerHandler(
 		DenialLimiter:  nil,
 		Sessions:       nil,
 		Logger:         logger,
+		Now:            nil,
 		FreshPolicy:    nil,
 	})
 	if err != nil {
@@ -914,6 +916,7 @@ func TestNewHandlerNeedsItsDependencies(t *testing.T) {
 		Cursors:        nil,
 		Approvers:      gate.ApproverPolicy{Production: false, IsDev: nil},
 		Starter:        nil,
+		Freezes:        nil,
 		Workers:        nil,
 		Pools:          nil,
 		Authenticator:  nil,
@@ -923,6 +926,7 @@ func TestNewHandlerNeedsItsDependencies(t *testing.T) {
 		DenialLimiter:  nil,
 		Sessions:       nil,
 		Logger:         nil,
+		Now:            nil,
 		FreshPolicy:    nil,
 	})
 	if !errors.Is(err, jobsapi.ErrMissingDependency) {

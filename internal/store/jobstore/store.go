@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"time"
 
@@ -468,7 +469,24 @@ func (s *Store) CreateFreeze(ctx context.Context, f job.Freeze, fence namespace.
 	}
 
 	return s.run.Write(ctx, fence, func(tx Tx) error {
-		err := tx.InsertFreeze(ctx, FreezeRow{
+		now, err := tx.Now(ctx)
+		if err != nil {
+			return err
+		}
+
+		// Defense in depth: the unique index of the open freezes refuses a
+		// second open freeze too. This check stays so that the refusal does not
+		// depend on the index, and so that it names the active freeze.
+		id, active, err := tx.ActiveFreeze(ctx, f.Namespace, now)
+		if err != nil {
+			return err
+		}
+
+		if active {
+			return fmt.Errorf("%w: freeze %s is active", job.ErrFreezeActive, id)
+		}
+
+		err = tx.InsertFreeze(ctx, FreezeRow{
 			ID: f.ID, Namespace: f.Namespace, Reason: f.Reason, StartsMs: f.StartsAt.UnixMilli(),
 			EndsMs: millisOrZero(f.EndsAt), CreatedBy: f.CreatedBy, EndedBy: "",
 		})
@@ -476,6 +494,23 @@ func (s *Store) CreateFreeze(ctx context.Context, f job.Freeze, fence namespace.
 			return err
 		}
 
+		return tx.AppendAudit(ctx, entries)
+	})
+}
+
+// DenyStart implements job.StartDenier. It appends the entry of a refused start in
+// one fenced transaction and changes nothing else.
+func (s *Store) DenyStart(ctx context.Context, fence namespace.Fence, e audit.Entry) error {
+	if e.Outcome != audit.OutcomeDenied {
+		return fmt.Errorf("%w: the entry of a refused start has the outcome %q", job.ErrInvalid, audit.OutcomeDenied)
+	}
+
+	entries := []audit.Entry{e}
+	if err := checkEntries(entries, fence); err != nil {
+		return fmt.Errorf("%w: %w", job.ErrInvalid, err)
+	}
+
+	return s.run.Write(ctx, fence, func(tx Tx) error {
 		return tx.AppendAudit(ctx, entries)
 	})
 }
@@ -517,16 +552,37 @@ func (s *Store) EndFreeze(ctx context.Context, id, by string, fence namespace.Fe
 }
 
 // ListFreezes implements job.FreezeStore.
-func (s *Store) ListFreezes(ctx context.Context, ns namespace.Name, since time.Time) ([]job.Freeze, error) {
+func (s *Store) ListFreezes(
+	ctx context.Context, ns namespace.Name, since time.Time, page job.FreezePage,
+) ([]job.Freeze, error) {
+	// Defense in depth: the adapters bind the limit as a placeholder and the
+	// service and the handler check the page size too; this check stays so that
+	// a new caller never reads an unbounded or a negative page.
+	if err := page.Validate(); err != nil {
+		return nil, err
+	}
+
+	after := FreezeAfter{StartsMs: math.MinInt64, ID: ""}
+	if page.After.ID != "" {
+		after = FreezeAfter{StartsMs: page.After.StartsAt.UnixMilli(), ID: page.After.ID}
+	}
+
 	var out []job.Freeze
 
 	err := s.run.Read(ctx, func(tx Tx) error {
-		rows, err := tx.Freezes(ctx, ns, since.UnixMilli())
+		rows, err := tx.Freezes(ctx, ns, since.UnixMilli(), after, page.Limit)
 		if err != nil {
 			return err
 		}
 
 		for _, r := range rows {
+			// Defense in depth: the route and the freeze gate refuse an empty ID
+			// too; this check stays so that a damaged row never reaches a caller
+			// as a freeze that no cursor can follow.
+			if r.ID == "" {
+				return fmt.Errorf("%w: a freeze of namespace %s has an empty ID", job.ErrFreezeDamaged, ns)
+			}
+
 			f := job.Freeze{
 				ID: r.ID, Namespace: r.Namespace, Reason: r.Reason, StartsAt: time.UnixMilli(r.StartsMs).UTC(),
 				EndsAt: time.Time{}, CreatedBy: r.CreatedBy, EndedBy: r.EndedBy,
@@ -540,8 +596,11 @@ func (s *Store) ListFreezes(ctx context.Context, ns namespace.Name, since time.T
 
 		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
 
-	return out, err
+	return out, nil
 }
 
 // createIn stores j in the transaction tx, or returns the job that its

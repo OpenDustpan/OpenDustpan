@@ -407,7 +407,9 @@ func jobRow(r db.GetJobRow) jobstore.Row {
 	}
 }
 
-// ActiveFreeze implements jobstore.Tx.
+// ActiveFreeze implements jobstore.Tx. The read locks the namespace row FOR
+// SHARE, so a freeze create that locks the same row FOR NO KEY UPDATE waits
+// for the dispatch that reads it.
 func (t *jobTx) ActiveFreeze(ctx context.Context, ns namespace.Name, at time.Time) (string, bool, error) {
 	id, err := t.q.GetActiveJobFreeze(ctx, db.GetActiveJobFreezeParams{Namespace: ns.String(), NowMs: at.UnixMilli()})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -418,7 +420,22 @@ func (t *jobTx) ActiveFreeze(ctx context.Context, ns namespace.Name, at time.Tim
 		return "", false, fmt.Errorf("select active freeze: %w", err)
 	}
 
-	return id, true, nil
+	// The query keeps the namespace row when no freeze is active, so it
+	// answers a NULL ID for no freeze rather than no row.
+	if !id.Valid {
+		return "", false, nil
+	}
+
+	// Defense in depth: the table has no check on the ID, and the handler that
+	// creates a freeze makes the ID, so an empty ID does not come from the
+	// write path. This check stays so that a row with an empty ID, from a
+	// restore or from another version, never counts as "no freeze": the
+	// dispatch fails closed.
+	if id.String == "" {
+		return "", false, fmt.Errorf("%w: an active freeze of namespace %s has an empty ID", job.ErrFreezeDamaged, ns)
+	}
+
+	return id.String, true, nil
 }
 
 // CoveringLocks implements jobstore.Tx.
@@ -473,10 +490,28 @@ func (t *jobTx) InsertFreeze(ctx context.Context, f jobstore.FreezeRow) error {
 		CreatedBy: f.CreatedBy, EndedBy: f.EndedBy,
 	})
 	if err != nil {
+		// The insert conflicts on the ID alone, so the conflict on the index of
+		// the open freezes is the only unique violation that reaches here.
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == uniqueViolation && pgErr.ConstraintName == "job_freezes_one_open" {
+			return fmt.Errorf("%w: freeze %s", job.ErrFreezeActive, f.ID)
+		}
+
 		return fmt.Errorf("insert freeze: %w", err)
 	}
 
 	if n == 0 {
+		// The insert writes no row for a duplicate ID and for a namespace that
+		// does not exist. Read the ID to tell the two apart.
+		_, err := t.q.GetJobFreeze(ctx, f.ID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("%w: namespace %s", job.ErrNotFound, f.Namespace)
+		}
+
+		if err != nil {
+			return fmt.Errorf("read freeze %s: %w", f.ID, err)
+		}
+
 		return fmt.Errorf("%w: freeze %s exists", job.ErrConflict, f.ID)
 	}
 
@@ -509,8 +544,13 @@ func (t *jobTx) SetFreezeEnd(ctx context.Context, id string, endsMs int64, by st
 }
 
 // Freezes implements jobstore.Tx.
-func (t *jobTx) Freezes(ctx context.Context, ns namespace.Name, sinceMs int64) ([]jobstore.FreezeRow, error) {
-	rows, err := t.q.ListJobFreezes(ctx, db.ListJobFreezesParams{Namespace: ns.String(), SinceMs: sinceMs})
+func (t *jobTx) Freezes(
+	ctx context.Context, ns namespace.Name, sinceMs int64, after jobstore.FreezeAfter, limit int,
+) ([]jobstore.FreezeRow, error) {
+	rows, err := t.q.ListJobFreezes(ctx, db.ListJobFreezesParams{
+		Namespace: ns.String(), SinceMs: sinceMs, AfterStartsMs: after.StartsMs, AfterID: after.ID,
+		MaxRows: clampInt32(min(limit, job.MaxFreezePage)),
+	})
 	if err != nil {
 		return nil, fmt.Errorf("select freezes: %w", err)
 	}

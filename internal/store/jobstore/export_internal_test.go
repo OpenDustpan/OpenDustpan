@@ -52,6 +52,12 @@ func ReadFreshRequired(ctx context.Context, s *Store, tx Tx) (bool, error) {
 	return freshRequired(ctx, s.fresh, tx)
 }
 
+// CheckJobFreeze exposes checkFreeze, the freeze rule of a dispatch, to the
+// black-box tests.
+func CheckJobFreeze(ctx context.Context, tx Tx, j *job.Job, now time.Time) error {
+	return checkFreeze(ctx, tx, j, now)
+}
+
 // NextJobUpdateAt exposes nextUpdateAt to the black-box tests.
 func NextJobUpdateAt(now, stored time.Time) time.Time { return nextUpdateAt(now, stored) }
 

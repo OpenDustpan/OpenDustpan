@@ -187,7 +187,9 @@ func checkPostRoute(t *testing.T, h testHandler) {
 	}
 
 	declares := found.Scope == jobsapi.ScopeAuthorized &&
-		slices.Equal(found.Writes, []identity.Action{identity.ActionUnitRunPlan}) && len(found.Reads) == 0
+		slices.Equal(found.Writes, []identity.Action{
+			identity.ActionUnitRunPlan, identity.ActionNamespaceBreakFreeze,
+		}) && len(found.Reads) == 0
 	serves := found.Resolve != nil && found.Serve != nil
 
 	if !declares || !serves || !found.IdempotencyKey || !found.ETag {
@@ -207,8 +209,12 @@ func checkStartOperation(t *testing.T, ops []apidesc.Operation) {
 
 		// The wrapper reads the namespace of the path first, then the job
 		// service checks the start action on the unit of the body.
-		wantActions := []string{"namespace:read", "unit:run-plan"}
-		wantObjects := map[string]string{"namespace:read": apidesc.KindNamespace, "unit:run-plan": apidesc.KindUnit}
+		wantActions := []string{"namespace:read", "unit:run-plan", "namespace:break-freeze"}
+		wantObjects := map[string]string{
+			"namespace:read":         apidesc.KindNamespace,
+			"unit:run-plan":          apidesc.KindUnit,
+			"namespace:break-freeze": apidesc.KindNamespace,
+		}
 
 		if !op.IdempotencyKey || !op.ETag || !slices.Equal(op.Actions, wantActions) ||
 			!maps.Equal(op.ActionObjects, wantObjects) {
@@ -664,6 +670,11 @@ func TestStartDeniedWritesTheAuditEntry(t *testing.T) {
 			"an agent cannot do this",
 		},
 		{"a freeze", job.ErrFrozen, http.StatusConflict, "a change freeze is active"},
+		{
+			"a start with no freeze store fails closed",
+			fmt.Errorf("check freeze gate: %w", job.ErrNoFreezeStore),
+			http.StatusInternalServerError, "the server cannot read the freezes",
+		},
 		{"the limit", job.ErrLimit, http.StatusTooManyRequests, "too many open jobs"},
 		{"an enforced gate", enforced, http.StatusForbidden, "an enforced gate covers the unit: no-plans"},
 		{
@@ -733,6 +744,28 @@ func TestStartWritesNoDenialForOtherErrors(t *testing.T) {
 		if len(entries.entries) != 0 {
 			t.Errorf("error %v wrote %d audit entries, want none", err, len(entries.entries))
 		}
+	}
+}
+
+// TestStartWritesNoSecondDenialForARecordedRefusal proves that a refusal whose
+// denial entry the service already wrote keeps its answer and gets no second
+// entry from the handler. Remove the denialRecorded check of the start
+// handler and this test fails.
+func TestStartWritesNoSecondDenialForARecordedRefusal(t *testing.T) {
+	t.Parallel()
+
+	starter := newFakeStarter(t)
+	starter.err = &job.DenialRecordedError{Err: &job.FrozenError{Freeze: "frz-1"}}
+	entries := &recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil}
+	h := newStartHandler(t, newAuthorizer(readsNamespace()...), newFakeJobs(), starter, entries)
+
+	rec := post(t, h, testToken, goodBody)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("status = %d %s, want 409", rec.Code, rec.Body.String())
+	}
+
+	if len(entries.entries) != 0 {
+		t.Fatalf("audit entries = %d, want none: the service wrote the denial", len(entries.entries))
 	}
 }
 

@@ -59,6 +59,10 @@ const (
 	// as that principal, with every grant that the principal has now or
 	// gets later.
 	RoleTokenManager = "token-manager"
+	// RoleFreezeBreaker holds the break-freeze action only. It is granted on
+	// the installation, and lets its holder start a job through an active
+	// freeze. It cannot create or end a freeze.
+	RoleFreezeBreaker = "freeze-breaker"
 	// RoleAgentToolsRead holds the read actions of the Dusty tool set. The
 	// model connect request grants it on the installation, so Dusty reads
 	// every namespace.
@@ -96,6 +100,10 @@ var builtInDescriptions = []struct {
 	{
 		RoleAccountAdministrator,
 		"Manages principals, groups, roles, grants and namespaces, makes the tokens of each service principal whose reach fits inside its own reach, and holds every data action.",
+	},
+	{
+		RoleFreezeBreaker,
+		"Starts jobs through an active freeze with a reason, on the installation. Holds no other action.",
 	},
 	{RoleSiteAdministrator, "Holds every action of the installation."},
 	{
@@ -178,8 +186,25 @@ func accountAdministratorActions() []identity.Action {
 	return append(out, Actions(FamilyDelegation)...)
 }
 
+// familyRoleActions returns the actions of the built-in roles whose action
+// set is exactly one action family, and reports whether id is such a role.
+func familyRoleActions(id string) ([]identity.Action, bool) {
+	switch id {
+	case RoleAdmin:
+		return Actions(FamilyData), true
+	case RoleTokenManager:
+		return Actions(FamilyDelegation), true
+	}
+
+	return nil, false
+}
+
 // builtInActions returns the actions of the built-in role id.
 func builtInActions(id string) []identity.Action {
+	if actions, ok := familyRoleActions(id); ok {
+		return actions
+	}
+
 	switch id {
 	case RoleViewer:
 		return viewerActions()
@@ -187,10 +212,14 @@ func builtInActions(id string) []identity.Action {
 		return writerActions()
 	case RoleMaintainer:
 		return maintainerActions()
-	case RoleAdmin:
-		return Actions(FamilyData)
 	case RoleInstallationOperator:
-		return Actions(FamilyOperator)
+		// The break-freeze action is an operator action that only RoleFreezeBreaker
+		// and RoleSiteAdministrator hold, so this role leaves it out.
+		return slices.DeleteFunc(Actions(FamilyOperator), func(a identity.Action) bool {
+			return a == identity.ActionNamespaceBreakFreeze
+		})
+	case RoleFreezeBreaker:
+		return []identity.Action{identity.ActionNamespaceBreakFreeze}
 	case RoleAccountAdministrator:
 		return accountAdministratorActions()
 	case RoleSiteAdministrator:
@@ -198,8 +227,6 @@ func builtInActions(id string) []identity.Action {
 		out = append(out, Actions(FamilyData)...)
 
 		return append(out, Actions(FamilyDelegation)...)
-	case RoleTokenManager:
-		return Actions(FamilyDelegation)
 	case RoleAgentToolsRead:
 		return agentToolsReadActions()
 	case RoleAgentTools:
