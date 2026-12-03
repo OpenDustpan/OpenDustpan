@@ -59,6 +59,18 @@ const (
 	// as that principal, with every grant that the principal has now or
 	// gets later.
 	RoleTokenManager = "token-manager"
+	// RoleFreezeBreaker holds the break-freeze action only. It is granted on
+	// the installation, and lets its holder start a job through an active
+	// freeze. It cannot create or end a freeze.
+	RoleFreezeBreaker = "freeze-breaker"
+	// RoleAgentToolsRead holds the read actions of the Dusty tool set. The
+	// model connect request grants it on the installation, so Dusty reads
+	// every namespace.
+	RoleAgentToolsRead = "agent-tools-read"
+	// RoleAgentTools holds the propose and operate actions of the Dusty
+	// tool set. The model connect request grants it on each namespace that
+	// the administrator lists.
+	RoleAgentTools = "agent-tools"
 )
 
 // builtInDescriptions describes each built-in role, in catalog order.
@@ -89,10 +101,22 @@ var builtInDescriptions = []struct {
 		RoleAccountAdministrator,
 		"Manages principals, groups, roles, grants and namespaces, makes the tokens of each service principal whose reach fits inside its own reach, and holds every data action.",
 	},
+	{
+		RoleFreezeBreaker,
+		"Starts jobs through an active freeze with a reason, on the installation. Holds no other action.",
+	},
 	{RoleSiteAdministrator, "Holds every action of the installation."},
 	{
 		RoleTokenManager,
 		"Makes, rotates and revokes the tokens of a service principal, and so acts as that principal.",
+	},
+	{
+		RoleAgentToolsRead,
+		"Reads like a viewer, with no write action: the ceiling of what Dusty, the agent principal of the model connect request, reads.",
+	},
+	{
+		RoleAgentTools,
+		"Starts plan runs and reads jobs, their plans and logs: the ceiling of what Dusty, the agent principal of the model connect request, does.",
 	},
 }
 
@@ -162,8 +186,25 @@ func accountAdministratorActions() []identity.Action {
 	return append(out, Actions(FamilyDelegation)...)
 }
 
+// familyRoleActions returns the actions of the built-in roles whose action
+// set is exactly one action family, and reports whether id is such a role.
+func familyRoleActions(id string) ([]identity.Action, bool) {
+	switch id {
+	case RoleAdmin:
+		return Actions(FamilyData), true
+	case RoleTokenManager:
+		return Actions(FamilyDelegation), true
+	}
+
+	return nil, false
+}
+
 // builtInActions returns the actions of the built-in role id.
 func builtInActions(id string) []identity.Action {
+	if actions, ok := familyRoleActions(id); ok {
+		return actions
+	}
+
 	switch id {
 	case RoleViewer:
 		return viewerActions()
@@ -171,10 +212,14 @@ func builtInActions(id string) []identity.Action {
 		return writerActions()
 	case RoleMaintainer:
 		return maintainerActions()
-	case RoleAdmin:
-		return Actions(FamilyData)
 	case RoleInstallationOperator:
-		return Actions(FamilyOperator)
+		// The break-freeze action is an operator action that only RoleFreezeBreaker
+		// and RoleSiteAdministrator hold, so this role leaves it out.
+		return slices.DeleteFunc(Actions(FamilyOperator), func(a identity.Action) bool {
+			return a == identity.ActionNamespaceBreakFreeze
+		})
+	case RoleFreezeBreaker:
+		return []identity.Action{identity.ActionNamespaceBreakFreeze}
 	case RoleAccountAdministrator:
 		return accountAdministratorActions()
 	case RoleSiteAdministrator:
@@ -182,10 +227,50 @@ func builtInActions(id string) []identity.Action {
 		out = append(out, Actions(FamilyData)...)
 
 		return append(out, Actions(FamilyDelegation)...)
-	case RoleTokenManager:
-		return Actions(FamilyDelegation)
+	case RoleAgentToolsRead:
+		return agentToolsReadActions()
+	case RoleAgentTools:
+		return agentToolsActions()
 	default:
 		return readerActions(id)
+	}
+}
+
+// IsProtectedRole reports whether role holds a sensitive action. A grant of
+// such a role to a principal of the kind agent is refused: an agent holds
+// its ceiling roles only, and they hold no sensitive action.
+func IsProtectedRole(role Role) bool {
+	return slices.ContainsFunc(role.Actions, IsSensitive)
+}
+
+// agentToolsReadActions are the actions of RoleAgentToolsRead: the read
+// actions of a viewer, on the installation, so Dusty reads every namespace.
+// It holds no write action: a viewer may also create and delete a saved
+// view, and this role may not. Every action is in the data family and in the
+// catalog.
+func agentToolsReadActions() []identity.Action {
+	return []identity.Action{
+		identity.ActionNamespaceRead,
+		identity.ActionCollectionRead,
+		identity.ActionUnitRead,
+		identity.ActionUnitReadOutputs,
+		identity.ActionProfileRead,
+		identity.ActionNamespaceReadGates,
+		identity.ActionNamespaceReadRunners,
+		identity.ActionViewRead,
+	}
+}
+
+// agentToolsActions are the actions of RoleAgentTools: the plan and job-read
+// actions on a namespace, so Dusty proposes a change and reads what its jobs
+// did. Every action is in the data family, so a grant of the role works on a
+// namespace, and in the catalog.
+func agentToolsActions() []identity.Action {
+	return []identity.Action{
+		identity.ActionUnitRunPlan,
+		identity.ActionJobRead,
+		identity.ActionJobReadPlans,
+		identity.ActionJobReadLogs,
 	}
 }
 

@@ -112,6 +112,10 @@ var (
 	errSizeLimit = errors.New(
 		"size limits must not be negative: set --max-checkpoint-bytes, --max-secret-batch-bytes, --max-state-bytes, --max-body-bytes-in-flight or --blob-cache-bytes to 0 or more",
 	)
+	// errPluginSpools reports a negative bound of the plugin download spools.
+	errPluginSpools = errors.New(
+		"the plugin spool bound must not be negative: set --max-plugin-spools (DUSTPAN_MAX_PLUGIN_SPOOLS) to 0 or more",
+	)
 	// errRetention reports a soft-delete retention that is not a duration of
 	// at least one hour.
 	errRetention = errors.New(
@@ -366,6 +370,7 @@ type serveFlags struct {
 	maxStateBytes           int64
 	blobCacheBytes          int64
 	maxBodyBytesInFlight    int64
+	maxPluginSpools         int64
 	checkpointDeltaCutoff   int64
 	disablePulumiJournaling bool
 
@@ -434,8 +439,8 @@ func (f *serveFlags) check() error {
 		return err
 	}
 
-	if f.checkpointDeltaCutoff < 0 {
-		return errDeltaCutoff
+	if err := checkCountFlags(f.checkpointDeltaCutoff, f.maxPluginSpools); err != nil {
+		return err
 	}
 
 	if _, err := audit.ParseChainSetting(f.auditChain); err != nil {
@@ -469,6 +474,20 @@ func (f *serveFlags) check() error {
 	f.auditSinkRanges = ranges
 
 	return f.checkFlagValues()
+}
+
+// checkCountFlags refuses a negative checkpoint delta cutoff and a negative
+// bound of the plugin download spools.
+func checkCountFlags(deltaCutoff, pluginSpools int64) error {
+	if deltaCutoff < 0 {
+		return errDeltaCutoff
+	}
+
+	if pluginSpools < 0 {
+		return errPluginSpools
+	}
+
+	return nil
 }
 
 // checkNames refuses an incomplete TLS pair, a --listen value that is not host:port and an
@@ -652,6 +671,7 @@ func (f *serveFlags) registerLimits(fs *flag.FlagSet) {
 	cli.ByFlag("max-secret-batch-bytes").Int64(fs, &f.maxSecretBatchBytes)
 	cli.ByFlag("max-state-bytes").Int64(fs, &f.maxStateBytes)
 	cli.ByFlag("max-body-bytes-in-flight").Int64(fs, &f.maxBodyBytesInFlight)
+	cli.ByFlag("max-plugin-spools").Int64(fs, &f.maxPluginSpools)
 	cli.ByFlag("checkpoint-delta-cutoff").Int64(fs, &f.checkpointDeltaCutoff)
 	cli.ByFlag("disable-pulumi-journaling").Bool(fs, &f.disablePulumiJournaling)
 	cli.ByFlag("soft-delete-retention").String(fs, &f.softDeleteRetention)
@@ -1264,6 +1284,7 @@ func (f *serveFlags) serverOptions(
 		dustpan.WithMaxSecretBatchBytes(int(f.maxSecretBatchBytes)),
 		dustpan.WithMaxStateBytes(f.maxStateBytes),
 		dustpan.WithMaxBodyBytesInFlight(f.maxBodyBytesInFlight),
+		dustpan.WithMaxPluginSpools(int(f.maxPluginSpools)),
 		dustpan.WithBlobCache(f.blobCacheBytes),
 		dustpan.WithCheckpointDeltaCutoff(int(f.checkpointDeltaCutoff)),
 		dustpan.WithDisablePulumiJournaling(f.disablePulumiJournaling),

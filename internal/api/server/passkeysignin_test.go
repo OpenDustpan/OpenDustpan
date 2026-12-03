@@ -964,7 +964,7 @@ func checkBreakGlassEntry(t *testing.T, entries []audit.Entry) {
 func (e *passkeySignInEnv) alerts(t *testing.T) []notify.Notification {
 	t.Helper()
 
-	got, err := e.f.store.Notifications().After(t.Context(), audit.ServerScope, 0, 100)
+	got, err := e.f.store.Notifications().After(t.Context(), notify.ServerScope(), 0, 100)
 	if err != nil {
 		t.Fatalf("read the outbox: %v", err)
 	}

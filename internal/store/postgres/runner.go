@@ -21,9 +21,10 @@ import (
 )
 
 var (
-	_ runner.PoolStore    = (*Runners)(nil)
-	_ runner.MemberStore  = (*Runners)(nil)
-	_ runner.SessionStore = (*Runners)(nil)
+	_ runner.PoolStore       = (*Runners)(nil)
+	_ runner.MemberStore     = (*Runners)(nil)
+	_ runner.SessionStore    = (*Runners)(nil)
+	_ runner.SweepClaimStore = (*Runners)(nil)
 )
 
 // Runners is the store of runner pools, join tokens, runners, handoff tokens
@@ -1293,6 +1294,74 @@ func (r *Runners) RunnerRenew(
 	}
 
 	return out, nil
+}
+
+// ClaimSweep implements runner.SweepClaimStore. It runs in one transaction that
+// refuses a binary below the minimum, as DurableOperations.Claim does: it
+// reads the pool, checks it, holds the namespace row of the fence FOR SHARE,
+// so a promotion waits until the claim commits, and then claims the oldest
+// sweep of the pool.
+func (r *Runners) ClaimSweep(
+	ctx context.Context, pool string, req durable.ClaimRequest, fence namespace.Fence,
+) (durable.Operation, error) {
+	if err := req.Validate(); err != nil {
+		return durable.Operation{}, fmt.Errorf("%w: %w", runner.ErrInvalid, err)
+	}
+
+	var (
+		claimed durable.Operation
+		found   bool
+	)
+
+	err := r.store.inMinimumTx(ctx, func(q *db.Queries) error {
+		p, _, loadErr := loadPool(ctx, q, pool)
+		if loadErr != nil {
+			return loadErr
+		}
+
+		if checkErr := runner.CheckSweepClaim(p, req, fence); checkErr != nil {
+			return checkErr
+		}
+
+		if fenceErr := checkFenceForShare(ctx, q, fence); fenceErr != nil {
+			return fenceErr
+		}
+
+		var claimErr error
+
+		claimed, found, claimErr = claimNext(ctx, q, req)
+
+		return claimErr
+	})
+	if err != nil {
+		return durable.Operation{}, err
+	}
+
+	if !found {
+		return durable.Operation{}, durable.ErrNoWork
+	}
+
+	return claimed, nil
+}
+
+// checkFenceForShare holds the namespace row of fence FOR SHARE and checks its
+// failover version. It returns namespace.ErrNotFound for a missing namespace
+// and namespace.ErrFenced for a stale version.
+func checkFenceForShare(ctx context.Context, q *db.Queries, fence namespace.Fence) error {
+	version, err := q.GetFailoverVersionForShare(ctx, fence.Namespace.String())
+	if errors.Is(err, pgx.ErrNoRows) {
+		return namespace.ErrNotFound
+	}
+
+	if err != nil {
+		return fmt.Errorf("read failover version: %w", err)
+	}
+
+	if version != fence.FailoverVersion {
+		return namespace.ErrFenced
+	}
+
+	return nil
 }
 
 // lockSessionClaim returns the claim of the job session id, locked for the

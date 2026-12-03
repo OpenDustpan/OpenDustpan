@@ -675,6 +675,12 @@ func testAddNotPerson(t *testing.T, s PasskeyStore) {
 	err := s.AddPasskey(t.Context(), passkeyOf(1, "prn-svc"), entry(passkeyObject(1), at(11)))
 	wantErr(t, "add for a service", err, mfa.ErrInvalid)
 
+	// An agent principal has no passkey: the store adds no passkey and no entry for it.
+	mustPrincipal(t, s, principalOf("prn-agent", principal.AgentSubject, principal.KindAgent))
+
+	err = s.AddPasskey(t.Context(), passkeyOf(3, "prn-agent"), entry(passkeyObject(3), at(13)))
+	wantErr(t, "add for an agent", err, mfa.ErrInvalid)
+
 	err = s.AddPasskey(t.Context(), passkeyOf(2, "prn-missing"), entry(passkeyObject(2), at(12)))
 	wantErr(t, "add for no principal", err, mfa.ErrInvalid)
 

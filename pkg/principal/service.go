@@ -148,10 +148,11 @@ func (s *Service) CreatePrincipal(ctx context.Context, e audit.Entry, in Input) 
 	// the route cannot make an agent without its sponsors through this
 	// method.
 	if in.Kind == KindAgent {
-		return Principal{}, fmt.Errorf(
-			"%w: the kind %q comes from the model connect request, with its sponsors",
-			ErrInvalid, in.Kind,
-		)
+		return Principal{}, s.refuse(ctx, e, "principals", "the kind agent comes from the model connect request",
+			fmt.Errorf(
+				"%w: the kind %q comes from the model connect request, with its sponsors",
+				ErrInvalid, in.Kind,
+			))
 	}
 
 	displayName := in.DisplayName
@@ -172,8 +173,11 @@ func (s *Service) CreatePrincipal(ctx context.Context, e audit.Entry, in Input) 
 		Namespace:   "", GroupCount: 0, BreakGlass: false,
 	}
 
+	// Validate refuses the reserved subject dusty, the sign-in methods of an
+	// agent and a source other than local. It is a pure function with no
+	// store, so this service writes the denied entry for it.
 	if err := p.Validate(); err != nil {
-		return Principal{}, err
+		return Principal{}, s.refuse(ctx, e, "principals", "the principal record is not valid", err)
 	}
 
 	if err := s.store.CreatePrincipal(ctx, p, change(e, at, Ref(p.ID))); err != nil {
@@ -191,6 +195,18 @@ func (s *Service) GetPrincipal(ctx context.Context, id string) (Principal, error
 	}
 
 	return p, nil
+}
+
+// GetAgentRecord returns the agent record of the principal principalID with
+// its sponsors, or ErrNotFound when the principal has no agent record. A
+// read takes no audit entry.
+func (s *Service) GetAgentRecord(ctx context.Context, principalID string) (AgentRecord, []AgentSponsor, error) {
+	record, sponsors, err := s.store.GetAgentRecord(ctx, principalID)
+	if err != nil {
+		return AgentRecord{}, nil, fmt.Errorf("get agent record %q: %w", principalID, err)
+	}
+
+	return record, sponsors, nil
 }
 
 // ListPrincipals returns one page of the principals, ordered by subject.
@@ -299,8 +315,12 @@ func (s *Service) UpdatePrincipal(ctx context.Context, e audit.Entry, id string,
 
 	p.UpdatedAt = s.Now()
 
+	// The stored row goes through Validate again: a row that another version
+	// or a restore wrote can hold an agent with another subject or a source
+	// other than local. Validate is a pure function with no store, so this
+	// service writes the denied entry for it.
 	if err := p.Validate(); err != nil {
-		return Principal{}, err
+		return Principal{}, s.refuse(ctx, e, Ref(p.ID), "the principal record is not valid", err)
 	}
 
 	if err := s.storeUpdate(ctx, e, p); err != nil {
@@ -575,6 +595,20 @@ func (s *Service) AddMember(
 	kind, kindErr := s.memberKind(ctx, principalID)
 	if kindErr != nil {
 		return Membership{}, fmt.Errorf("add principal %q to group %q: %w", principalID, groupID, kindErr)
+	}
+
+	// Defense in depth: the grant service refuses the kind agent too, and
+	// the audit log never names an agent membership. This check stays so
+	// that a caller that skips the route cannot give an agent the grants of
+	// a group: an agent acts for a person and holds no membership of its
+	// own. The service holds the store, so it writes the denied entry of
+	// this refusal with AppendServer.
+	if kind == KindAgent {
+		return Membership{}, s.refuse(ctx, e, MemberRef(groupID, principalID), "the kind agent holds no membership",
+			fmt.Errorf(
+				"add principal %q to group %q: %w: the kind %q holds no membership; the agent acts for a person",
+				principalID, groupID, ErrInvalid, kind,
+			))
 	}
 
 	m := Membership{

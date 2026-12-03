@@ -133,8 +133,11 @@ func checkStagedSinks(ctx context.Context, conn *sql.DB) error {
 }
 
 func stagedSinkRows(ctx context.Context, conn *sql.DB) ([]sinkstore.Row, error) {
-	const query = `SELECT id, scope, kind, name, platform, target, created_by, version
-FROM notification_sinks ORDER BY id`
+	const query = `SELECT s.id, s.scope, COALESCE(n.name, ''), s.kind, s.name, s.platform, s.target, s.created_by,
+       s.version
+FROM notification_sinks AS s
+LEFT JOIN namespaces AS n ON n.id = s.scope
+ORDER BY s.id`
 
 	rows, err := conn.QueryContext(ctx, query)
 	if err != nil {
@@ -150,7 +153,7 @@ FROM notification_sinks ORDER BY id`
 	for rows.Next() {
 		var row sinkstore.Row
 
-		scanErr := rows.Scan(&row.ID, &row.Namespace, &row.Kind, &row.Name, &row.Platform, &row.Target,
+		scanErr := rows.Scan(&row.ID, &row.Scope, &row.ScopeName, &row.Kind, &row.Name, &row.Platform, &row.Target,
 			&row.CreatedBy, &row.Version)
 		if scanErr != nil {
 			return nil, fmt.Errorf("read staged sinks: %w", backup.ErrExportRead)

@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 
+	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
@@ -40,6 +42,31 @@ func JobPhaseOf(ctx context.Context, h *Handler, sess runner.Session) error {
 	return err
 }
 
+// SweepPoll names the runner and the pool of a poll for a sweep.
+type SweepPoll struct {
+	Runner    string
+	Pool      string
+	Namespace namespace.Name
+}
+
+// ClaimSweepWith calls the sweep claim of the poll on h with sweeps in place of
+// the sweep claimer of h, for the runner and the pool of p. It returns the
+// error of the claim.
+func ClaimSweepWith(ctx context.Context, h *Handler, sweeps runner.SweepClaimer, p SweepPoll) error {
+	var (
+		rn   runner.Runner
+		pool runner.Pool
+	)
+
+	rn.ID, pool.ID, pool.Namespace = p.Runner, p.Pool, p.Namespace
+	h.sweeps = sweeps
+
+	_, _, err := h.claimSweep(httptest.NewRequestWithContext(ctx, http.MethodPost, "/", http.NoBody), &rn, &pool,
+		[]durable.Kind{runner.SweepKind(p.Pool)}, nil)
+
+	return err
+}
+
 // LogPut is a log chunk request: the path values Step and Seq, the hash that
 // the proof signed and the reader of the body.
 type LogPut struct {
@@ -62,6 +89,33 @@ func PutLog(ctx context.Context, h *Handler, sess runner.Session, p LogPut) (int
 
 	w := httptest.NewRecorder()
 	h.putLog(w, r, &c)
+
+	return w.Code, w.Body.Bytes()
+}
+
+// SweepReportCall is a sweep report upload: the hash that the proof signed,
+// the reader of the body and its declared size, or -1 for an unknown size.
+type SweepReportCall struct {
+	Signed []byte
+	Body   io.Reader
+	// Length is the declared size of the body, or -1 for an unknown size.
+	Length int64
+}
+
+// SweepReportPut calls the handler of a sweep report on h, for the session
+// sess, with the upload p. It skips the proof check, so that a test reaches
+// each check of the handler alone. It returns the status and the body of the
+// answer.
+func SweepReportPut(ctx context.Context, h *Handler, sess runner.Session, p SweepReportCall) (int, []byte) {
+	var c call
+
+	c.session, c.contentSHA256 = sess, p.Signed
+
+	r := httptest.NewRequestWithContext(ctx, http.MethodPut, "/", p.Body)
+	r.ContentLength = p.Length
+
+	w := httptest.NewRecorder()
+	h.sweepReport(w, r, &c)
 
 	return w.Code, w.Body.Bytes()
 }

@@ -303,7 +303,8 @@ func TestCompletePasskeyBreakGlassRaisesTheAlert(t *testing.T) {
 func checkBreakGlassStart(t *testing.T, n *notify.Notification, e *audit.Entry) {
 	t.Helper()
 
-	if n.Type != notify.BreakGlassUsed || n.Scope != audit.ServerScope || n.Severity != notify.SeverityCritical ||
+	if n.Type != notify.BreakGlassUsed || !n.Scope.SameID(notify.ServerScope()) ||
+		n.Severity != notify.SeverityCritical ||
 		len(n.Recipients) != 1 || !n.Recipients[0].Admins {
 		t.Errorf("alert = %+v, want critical break-glass.used for the administrators in the server scope", n)
 	}

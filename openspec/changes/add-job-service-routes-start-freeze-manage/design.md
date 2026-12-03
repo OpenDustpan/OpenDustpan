@@ -104,7 +104,7 @@ end
 
 ## Contract
 
-The port stays as on main (`pkg/job/gate.go`, `FreezeStore`). This change adds these members in NEW `pkg/job/freeze.go`:
+The port `FreezeStore` stays as on main (`pkg/job/gate.go`). This change adds these members in NEW `pkg/job/freeze.go`. `StartDenier` is a NEW one-method port: `job.Store` is at the interfacebloat limit of 8 methods, so the start check is a separate port, as `FinalVersionReader` is ((read only) `pkg/job/store.go`).
 
 ```go
 // ErrFreezeActive is returned by the guard when an active freeze of the
@@ -114,6 +114,15 @@ var ErrFreezeActive = errors.New("an active freeze exists")
 // ErrNoActiveFreeze is returned when an end names a namespace that has no
 // active freeze.
 var ErrNoActiveFreeze = errors.New("no active freeze")
+
+// StartDenier is the NEW port of the start check. It is separate from Store,
+// which has 8 methods.
+type StartDenier interface {
+	// DenyStart returns ErrFrozen when an active freeze of ns exists. It
+	// returns an error that wraps ErrInvalid for an empty ns. It changes
+	// nothing.
+	DenyStart(ctx context.Context, ns namespace.Name) error
+}
 
 // CheckReason returns ErrInvalid for a reason of fewer than 1 or more than
 // 500 characters.

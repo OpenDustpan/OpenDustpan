@@ -266,7 +266,7 @@ func readServerRecords(ctx context.Context, st namespace.Store) ([]audit.Entry, 
 		return nil, nil, fmt.Errorf("list the audit log: %w", err)
 	}
 
-	notes, err := outbox.After(ctx, audit.ServerScope, 0, outboxReadLimit)
+	notes, err := outbox.After(ctx, notify.ServerScope(), 0, outboxReadLimit)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the outbox: %w", err)
 	}

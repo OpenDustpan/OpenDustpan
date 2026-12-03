@@ -195,6 +195,19 @@ type Page struct {
 	After ID
 }
 
+// StartDenier records a start that the server refused. Each SQL store adapter
+// implements it beside Store and runs its cases in package jobtest. For a
+// Store that does not implement it, the service still refuses the start, and
+// its error says that no denial entry exists.
+type StartDenier interface {
+	// DenyStart appends e, the entry of a start that the server refused, in
+	// one fenced transaction. It changes nothing else. It returns
+	// namespace.ErrFenced for a stale fence, and ErrInvalid for an entry
+	// whose outcome is not denied, or that fails audit.Entry.Validate, or
+	// that names another namespace than the fence. An error stores nothing.
+	DenyStart(ctx context.Context, fence namespace.Fence, e audit.Entry) error
+}
+
 // Store is the persistence port for jobs. Each SQL store adapter implements
 // it in its own SQL and runs the conformance suite in package jobtest.
 //

@@ -180,11 +180,13 @@ func (f *sessionJobs) Get(_ context.Context, id job.ID) (job.Job, error) {
 				ID: "", ItemKey: "", Version: 0, Chunks: len(chunks), SHA256: hex.EncodeToString(all.Sum(nil)),
 				Size: 0, CreatedAt: time.Time{}, ClosedAt: time.Time{}, ExpiresAt: time.Time{},
 				RedactedAt: time.Time{}, ReplacedBy: "", Matches: 0,
+				Replaces: "",
 			}
 		}
 
 		records = append(records, job.StepRecord{
 			Name: name, Token: 1, ExitCode: code, StartedAt: time.Time{}, FinishedAt: time.Time{}, Log: ref,
+			Earlier: nil,
 		})
 	}
 
@@ -297,7 +299,8 @@ func (f *sessionJobs) logJob(c job.PhaseClaim) job.Job {
 	for _, name := range names {
 		steps = append(steps, job.StepRecord{
 			Name: name, Token: c.Claim.Token, ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{},
-			Log: f.logRef(name),
+			Log:     f.logRef(name),
+			Earlier: nil,
 		})
 	}
 
@@ -373,6 +376,7 @@ func testLogRef(id string, chunks int, size int64) *job.LogRef {
 	return &job.LogRef{
 		ID: id, ItemKey: "", Version: 1, Chunks: chunks, SHA256: "", Size: size, CreatedAt: time.Time{},
 		ClosedAt: time.Time{}, ExpiresAt: time.Time{}, RedactedAt: time.Time{}, ReplacedBy: "", Matches: 0,
+		Replaces: "",
 	}
 }
 
@@ -644,13 +648,15 @@ type lcall struct {
 	signedBody []byte
 	// server, when set, is the URL of the server that gets the call.
 	server string
+	// noProof sends the call with no proof header.
+	noProof bool
 }
 
 // post returns a POST call of the path with a JSON body.
 func (l *launcher) post(path string, body any) lcall {
 	return lcall{
 		method: http.MethodPost, path: path, body: encodeBody(l.e.t, body), content: nil, key: l.priv, subject: l.id,
-		at: l.e.clock.now(), release: "0.4.0", signedBody: nil, server: "",
+		at: l.e.clock.now(), release: "0.4.0", signedBody: nil, server: "", noProof: false,
 	}
 }
 
@@ -658,7 +664,7 @@ func (l *launcher) post(path string, body any) lcall {
 func (l *launcher) upload(path string, chunk []byte) lcall {
 	return lcall{
 		method: http.MethodPut, path: path, body: chunk, content: chunk, key: l.priv, subject: l.id,
-		at: l.e.clock.now(), release: "0.4.0", signedBody: nil, server: "",
+		at: l.e.clock.now(), release: "0.4.0", signedBody: nil, server: "", noProof: false,
 	}
 }
 
@@ -669,6 +675,10 @@ func (l *launcher) do(c lcall) (int, []byte) {
 	release := c.release
 	if release == "-" {
 		release = ""
+	}
+
+	if c.noProof {
+		return l.sendNoProof(c, release)
 	}
 
 	signed := sum(c.body)

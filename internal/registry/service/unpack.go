@@ -173,30 +173,8 @@ type checkedEntry struct {
 func checkEntry(f *zip.File, seen map[string]bool) (checkedEntry, bool, error) {
 	var none checkedEntry
 
-	if f.Name == "" {
-		return none, false, fmt.Errorf("%w: the archive holds an empty entry name", registry.ErrBadArchive)
-	}
-
-	if strings.HasPrefix(f.Name, "/") || strings.HasPrefix(f.Name, `\`) {
-		return none, false, fmt.Errorf("%w: entry %q is absolute", registry.ErrBadArchive, f.Name)
-	}
-
-	// The H1 digest writes one line of hash and name for each file. A name
-	// with a newline could forge the line of another file, and a backslash
-	// is a separator on some systems. Only the characters of the allowlist
-	// pass.
-	if !allowedEntryName(f.Name) {
-		return none, false, fmt.Errorf(
-			"%w: entry %q holds a character that is not allowed",
-			registry.ErrBadArchive,
-			f.Name,
-		)
-	}
-
-	for part := range strings.SplitSeq(f.Name, "/") {
-		if part == ".." {
-			return none, false, fmt.Errorf("%w: entry %q leaves the directory", registry.ErrBadArchive, f.Name)
-		}
+	if err := checkEntryName(f.Name); err != nil {
+		return none, false, err
 	}
 
 	if strings.HasSuffix(f.Name, "/") {
@@ -215,6 +193,35 @@ func checkEntry(f *zip.File, seen map[string]bool) (checkedEntry, bool, error) {
 	}
 
 	return checkedEntry{name: name, folded: folded}, false, nil
+}
+
+// checkEntryName refuses the name of an archive entry that is empty, absolute,
+// holds a character outside the allowlist, or has a dot-dot segment, so no
+// entry leaves the directory. The name comes from outside the process.
+func checkEntryName(name string) error {
+	if name == "" {
+		return fmt.Errorf("%w: the archive holds an empty entry name", registry.ErrBadArchive)
+	}
+
+	if strings.HasPrefix(name, "/") || strings.HasPrefix(name, `\`) {
+		return fmt.Errorf("%w: entry %q is absolute", registry.ErrBadArchive, name)
+	}
+
+	// The H1 digest writes one line of hash and name for each file. A name
+	// with a newline could forge the line of another file, and a backslash
+	// is a separator on some systems. Only the characters of the allowlist
+	// pass.
+	if !allowedEntryName(name) {
+		return fmt.Errorf("%w: entry %q holds a character that is not allowed", registry.ErrBadArchive, name)
+	}
+
+	for part := range strings.SplitSeq(name, "/") {
+		if part == ".." {
+			return fmt.Errorf("%w: entry %q leaves the directory", registry.ErrBadArchive, name)
+		}
+	}
+
+	return nil
 }
 
 // allowedEntryName reports whether every character of name is an ASCII letter,

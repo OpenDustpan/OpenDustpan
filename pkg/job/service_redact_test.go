@@ -86,6 +86,7 @@ func (a *svcArtifacts) ReplaceLog(_ context.Context, r job.LogReplacement) (job.
 		ID: "jlv-2", ItemKey: "", Version: 2, Chunks: 1, SHA256: "", Size: int64(len(text)),
 		CreatedAt: time.Time{}, ClosedAt: time.Time{}, ExpiresAt: time.Time{}, RedactedAt: time.Time{},
 		ReplacedBy: r.By, Matches: 0,
+		Replaces: "",
 	}, nil
 }
 
@@ -129,6 +130,7 @@ func (r *rig) seedLog(mod func(*job.LogRef)) {
 		ID: redactLogID, ItemKey: "itk-1", Version: 1, Chunks: 1, SHA256: "", Size: 20,
 		CreatedAt: closed.Add(-time.Minute), ClosedAt: closed, ExpiresAt: time.Time{}, RedactedAt: time.Time{},
 		ReplacedBy: "", Matches: 0,
+		Replaces: "",
 	}
 
 	if mod != nil {
@@ -138,6 +140,7 @@ func (r *rig) seedLog(mod func(*job.LogRef)) {
 	r.seed(func(j *job.Job) {
 		j.Phases[0].Steps = []job.StepRecord{{
 			Name: "plan", Token: 1, ExitCode: 0, StartedAt: closed.Add(-time.Minute), FinishedAt: closed, Log: &ref,
+			Earlier: nil,
 		}}
 	})
 }

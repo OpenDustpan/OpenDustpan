@@ -1500,6 +1500,14 @@ _Avoid_: Level, permission level, role
 A principal of the kind `agent` (ADR 354). Dusty is one. It holds the grants of its ceiling only and is never a member of a group. It never delegates and never has a fresh authentication. The model connect request makes Dusty, with the administrator as its creator and first sponsor (RFC 121 decision 7). A request of an agent principal is a delegated request: the person and the delegation come first.
 _Avoid_: Bot user, service account, agent identity
 
+**Agent record**:
+The stored record of an agent principal (RFC 121 decisions 1 and 4). It holds the fallback group, the creator, the time and 1 to 5 sponsors. It lives in the table `agent_record`. Its sponsors live in the table `agent_sponsor`. The model connect request makes the one record, with the subject `dusty`. No route makes one. The record, its sponsors and its principal always come from one backup. A restore puts all three back only when the caller holds `server:restore-access`. The restore refuses a backup that separates them.
+_Avoid_: Agent user, bot account, agent profile
+
+**Sponsor**:
+A person that answers for an agent principal (RFC 121 decision 4). Each agent record holds 1 to 5 sponsors. At the connect, each sponsor is a person that is not disabled. The platform does not yet refuse to disable a sponsor. The administrator that connects the model is the creator and the first sponsor. A sponsor is a stored row with the person that added it and the time, so a person can list it and audit it. A service principal cannot sponsor, and a list cannot repeat a sponsor.
+_Avoid_: Owner, approver, contact, agent owner
+
 **Act-as**:
 The right that lets one principal use the authority of another (ADR 70 decisions 1 and 13). The word "act-as right" replaces "delegation" for this right (ADR 354). A delegation of a person to an agent is another record and is not an act-as right (RFC 121 decision 18).
 _Avoid_: Impersonation, delegation, agent identity

@@ -118,7 +118,7 @@ Modules that the change touches:
 
 ```mermaid
 flowchart LR
-ACC[pkg/accesstoken] --> ID[pkg/identity]
+ACC[pkg/accesstoken] --> ID[identity package]
 DP[pkg/dustpan decorator] --> ACC
 DP --> AU[pkg/audit]
 SRV[internal/api/server] --> ACC
