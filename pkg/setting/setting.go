@@ -190,6 +190,9 @@ type Declaration struct {
 	// at another server while the credential stays.
 	StaticCredentialHost bool
 	Apply                Apply
+	// Limit is the largest size of a stored value, in bytes. Zero means 1024
+	// bytes.
+	Limit int
 	// Check refuses a value of the right kind, or is nil.
 	Check func(value string) error
 	// ReducesSecurity reports whether a change of the effective value from
@@ -387,5 +390,6 @@ func FreshAuthEnabledDeclaration() Declaration {
 		Doc: "Ask a person for a fresh authentication at each step of the fresh-authentication window. " +
 			"Off lets a person's access token with the grant approve a destroy, " +
 			"and lets an access token with the grant make a setting weaker.",
+		Limit: 0,
 	}
 }

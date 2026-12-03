@@ -39,7 +39,12 @@ const suiteFenceVersion = 2
 func makeNamespace(t *testing.T, s namespace.Store) namespace.Fence {
 	t.Helper()
 
-	const name namespace.Name = "acme"
+	return makeNamedNamespace(t, s, "acme")
+}
+
+// makeNamedNamespace creates the namespace name and returns its fence.
+func makeNamedNamespace(t *testing.T, s namespace.Store, name namespace.Name) namespace.Fence {
+	t.Helper()
 
 	ns := namespace.Namespace{
 		ID:                  namespace.NewID(),

@@ -1255,6 +1255,57 @@ CREATE TABLE quota_reservations (
     CONSTRAINT quota_reservations_state_check CHECK ((state = ANY (ARRAY['open'::text, 'settled'::text, 'released'::text])))
 );
 
+CREATE TABLE redactions (
+    id text NOT NULL PRIMARY KEY,
+    namespace_id text NOT NULL,
+    tool text NOT NULL,
+    unit_id text NOT NULL,
+    kind text NOT NULL,
+    item_id text NOT NULL,
+    cause text NOT NULL,
+    reason text NOT NULL,
+    actor_subject text NOT NULL,
+    actor_token_id text NOT NULL,
+    actor_job_id text NOT NULL,
+    item_key_id text NOT NULL,
+    audit_hash text NOT NULL,
+    blob_keys text DEFAULT '[]'::text NOT NULL,
+    redacted_at_ms bigint NOT NULL,
+    CONSTRAINT redactions_id_check CHECK ((substr(id, 1, 4) = 'rdx-'::text AND length(id) BETWEEN 5 AND 100)),
+    CONSTRAINT redactions_tool_check CHECK ((tool <> ''::text)),
+    CONSTRAINT redactions_unit_id_check CHECK ((unit_id <> ''::text)),
+    CONSTRAINT redactions_kind_check CHECK ((kind = ANY (ARRAY['state'::text, 'plan'::text, 'job-log'::text]))),
+    CONSTRAINT redactions_item_id_check CHECK ((item_id <> ''::text)),
+    CONSTRAINT redactions_cause_check CHECK ((cause = ANY (ARRAY['request'::text, 'retention'::text, 'restore'::text]))),
+    CONSTRAINT redactions_actor_subject_check CHECK ((actor_subject <> ''::text)),
+    CONSTRAINT redactions_item_key_id_check CHECK ((item_key_id <> ''::text)),
+    CONSTRAINT redactions_item_key UNIQUE (namespace_id, tool, unit_id, kind, item_id)
+);
+
+CREATE INDEX redactions_unit_time ON redactions USING btree (namespace_id, tool, unit_id, redacted_at_ms, id);
+
+CREATE TABLE redaction_targets (
+    redaction_id text NOT NULL,
+    ordinal bigint NOT NULL,
+    kind text NOT NULL,
+    ref text NOT NULL,
+    state text NOT NULL,
+    done_at_ms bigint DEFAULT 0 NOT NULL,
+    attempts bigint DEFAULT 0 NOT NULL,
+    last_try_at_ms bigint DEFAULT 0 NOT NULL,
+    last_error text DEFAULT ''::text NOT NULL,
+    CONSTRAINT redaction_targets_pkey PRIMARY KEY (redaction_id, ordinal),
+    CONSTRAINT redaction_targets_ref_key UNIQUE (redaction_id, ref),
+    CONSTRAINT redaction_targets_ordinal_check CHECK ((ordinal >= 0)),
+    CONSTRAINT redaction_targets_kind_check CHECK ((kind = ANY (ARRAY['live'::text, 'backup'::text]))),
+    CONSTRAINT redaction_targets_ref_check CHECK ((ref <> ''::text)),
+    CONSTRAINT redaction_targets_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'done'::text]))),
+    CONSTRAINT redaction_targets_done_at_ms_check CHECK ((done_at_ms >= 0)),
+    CONSTRAINT redaction_targets_attempts_check CHECK ((attempts >= 0)),
+    CONSTRAINT redaction_targets_last_try_at_ms_check CHECK ((last_try_at_ms >= 0)),
+    CONSTRAINT redaction_targets_live_check CHECK (((kind = 'live'::text) = (ref = '@live'::text)))
+);
+
 CREATE TABLE registry_keys (
     namespace_id text NOT NULL,
     fingerprint text NOT NULL,
@@ -1668,6 +1719,7 @@ CREATE TABLE unmanaged_scans (
     reason text NOT NULL,
     scopes_json text NOT NULL,
     counts_json text NOT NULL,
+    report_key text DEFAULT ''::text NOT NULL,
     created_at_ms bigint NOT NULL,
     ended_at_ms bigint NOT NULL,
     CONSTRAINT unmanaged_scans_kind_check CHECK ((kind = ANY (ARRAY['cloud'::text, 'state'::text]))),
@@ -2465,6 +2517,8 @@ CREATE INDEX item_keys_wrapper ON item_keys USING btree (wrapper_id) WHERE (shre
 
 CREATE INDEX job_freezes_namespace ON job_freezes USING btree (namespace_id, starts_at_ms);
 
+CREATE UNIQUE INDEX job_freezes_one_open ON job_freezes USING btree (namespace_id) WHERE (ends_at_ms = 0);
+
 CREATE INDEX job_logs_job ON job_logs USING btree (job_id);
 
 CREATE INDEX job_plans_job ON job_plans USING btree (job_id);
@@ -2756,6 +2810,12 @@ ALTER TABLE ONLY quota_reservation_keys
 
 ALTER TABLE ONLY quota_reservations
     ADD CONSTRAINT quota_reservations_namespace_id_fkey FOREIGN KEY (namespace_id) REFERENCES namespaces(id);
+
+ALTER TABLE ONLY redaction_targets
+    ADD CONSTRAINT redaction_targets_redaction_id_fkey FOREIGN KEY (redaction_id) REFERENCES redactions(id);
+
+ALTER TABLE ONLY redactions
+    ADD CONSTRAINT redactions_namespace_id_fkey FOREIGN KEY (namespace_id) REFERENCES namespaces(id);
 
 ALTER TABLE ONLY registry_keys
     ADD CONSTRAINT registry_keys_namespace_id_fkey FOREIGN KEY (namespace_id) REFERENCES namespaces(id);

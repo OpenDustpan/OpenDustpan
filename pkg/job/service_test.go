@@ -47,6 +47,23 @@ type svcStore struct {
 	damagedCancels []damagedCancel
 	// getDamagedErr fails GetDamaged. cancelDamagedErr fails CancelDamaged.
 	getDamagedErr, cancelDamagedErr error
+	// denials holds the entries of the calls of DenyStart. denyErr fails
+	// DenyStart.
+	denials []audit.Entry
+	denyErr error
+}
+
+func (s *svcStore) DenyStart(_ context.Context, _ namespace.Fence, e audit.Entry) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.denyErr != nil {
+		return s.denyErr
+	}
+
+	s.denials = append(s.denials, e)
+
+	return nil
 }
 
 // damagedCreatedAt and damagedChangedAt are the times that the fake store
@@ -75,7 +92,7 @@ type createCall struct {
 
 func newSvcStore() *svcStore {
 	return &svcStore{
-		damaged: nil, damagedCancels: nil, getDamagedErr: nil, cancelDamagedErr: nil,
+		damaged: nil, damagedCancels: nil, getDamagedErr: nil, cancelDamagedErr: nil, denials: nil, denyErr: nil,
 		mu:           sync.Mutex{},
 		creates:      nil,
 		applies:      nil,
@@ -384,7 +401,9 @@ func (f svcFreezes) EndFreeze(context.Context, string, string, namespace.Fence, 
 	return nil
 }
 
-func (f svcFreezes) ListFreezes(context.Context, namespace.Name, time.Time) ([]job.Freeze, error) {
+func (f svcFreezes) ListFreezes(
+	context.Context, namespace.Name, time.Time, job.FreezePage,
+) ([]job.Freeze, error) {
 	return f.list, f.err
 }
 
@@ -485,7 +504,7 @@ func newRig(t *testing.T, opts ...rigOption) *rig {
 		Authorizer: r.authz,
 		Gates:      r.gates,
 		Fences:     svcFences{err: nil},
-		Freezes:    nil, Switches: nil,
+		Freezes:    svcFreezes{list: nil, err: nil}, Switches: nil,
 		Now:       func() time.Time { return r.now },
 		NewID:     func() job.ID { return job.ID("job-fixed") },
 		Log:       slog.New(slog.DiscardHandler),
@@ -1346,8 +1365,73 @@ func TestStartBreakGlass(t *testing.T) {
 	}
 
 	e := r.store.creates[0].entries[0]
-	if e.Kind != audit.KindOverride || e.Reason != "outage" {
-		t.Fatalf("audit entry = kind %s, reason %q; want an override with the reason", e.Kind, e.Reason)
+	if e.Kind != audit.KindOverride || e.Reason != "outage" || e.Subject != "ada" {
+		t.Fatalf("audit entry = kind %s, reason %q, subject %q; want ada's override with the reason",
+			e.Kind, e.Reason, e.Subject)
+	}
+
+	foundFreeze := false
+	for _, change := range e.Changes {
+		if change.Key == "freeze" && change.New == "frz-1" {
+			foundFreeze = true
+		}
+	}
+	if !foundFreeze {
+		t.Fatalf("audit changes = %+v, want the freeze frz-1", e.Changes)
+	}
+}
+
+// allowApply grants the caller the apply action on the unit of the rig.
+func allowApply(_ *job.ServiceConfig, r *rig) {
+	r.authz.allow[string(job.ActionUnitRunApply)+" "+r.unit.String()] = true
+}
+
+// noFreezeStore removes the freeze store of the service, so that the service
+// has no freeze to read.
+func noFreezeStore(cfg *job.ServiceConfig, _ *rig) {
+	cfg.Freezes = nil
+}
+
+// Layer: the freeze gate of the service. The fake store has no freeze rule, so
+// only the gate of the service can refuse the start of a changing phase. Remove
+// the gate and the first case starts the job.
+func TestStartInFreezeIsRefusedByTheServiceGate(t *testing.T) {
+	t.Parallel()
+
+	r := freezeRig(t, svcFreezes{list: []job.Freeze{activeFreeze()}, err: nil}, allowApply)
+
+	req := r.plan("")
+	req.Operation = job.OperationRefresh
+
+	if _, err := r.svc.Start(t.Context(), actorOf("ada"), req); !errors.Is(err, job.ErrFrozen) {
+		t.Fatalf("Start of a refresh in a freeze = %v, want ErrFrozen", err)
+	}
+
+	if len(r.store.creates) != 0 {
+		t.Fatalf("Create calls = %d, want none", len(r.store.creates))
+	}
+
+	if _, err := r.svc.Start(t.Context(), actorOf("ada"), r.plan("")); err != nil {
+		t.Fatalf("Start of a plan in a freeze = %v, want nil", err)
+	}
+}
+
+// A service with no freeze store cannot read a freeze, so a start with a
+// dispatch is refused with ErrNoFreezeStore and nothing reaches the store.
+func TestStartWithoutFreezeStoreRefusesTheDispatch(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t, allowApply, noFreezeStore)
+
+	req := r.plan("")
+	req.Operation = job.OperationRefresh
+
+	if _, err := r.svc.Start(t.Context(), actorOf("ada"), req); !errors.Is(err, job.ErrNoFreezeStore) {
+		t.Fatalf("Start with no freeze store = %v, want ErrNoFreezeStore", err)
+	}
+
+	if len(r.store.creates) != 0 {
+		t.Fatalf("Create calls = %d, want none", len(r.store.creates))
 	}
 }
 
@@ -1377,7 +1461,24 @@ func TestStartBreakGlassRefused(t *testing.T) {
 		{"no reason", activeOnly, "", "", false, job.ErrInvalid},
 		{"reason with a line break", activeOnly, "", "a\nb", false, job.ErrInvalid},
 		{"agent", activeOnly, "dusty", "outage", false, job.ErrAgentDenied},
-		{"no break-freeze action", activeOnly, "", "outage", true, identity.ErrDenied},
+		{"no break-freeze action", activeOnly, "", "outage", true, job.ErrFrozen},
+		{
+			"no break-freeze action and no active freeze",
+			svcFreezes{list: []job.Freeze{futureFreeze()}, err: nil},
+			"",
+			"outage",
+			true,
+			identity.ErrDenied,
+		},
+		{"no break-freeze action and no freeze store", nil, "", "outage", true, identity.ErrDenied},
+		{
+			"no break-freeze action and a failed freeze read",
+			svcFreezes{list: nil, err: errDriver},
+			"",
+			"outage",
+			true,
+			identity.ErrDenied,
+		},
 	}
 
 	for _, tt := range tests {

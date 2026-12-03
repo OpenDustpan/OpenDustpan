@@ -73,3 +73,25 @@ func startRefusal(spec *Spec, err error) error {
 
 	return &StartRefusalError{Action: action, Object: spec.Unit, Err: err}
 }
+
+// DenialRecordedError marks a refusal of a start whose denial audit entry the
+// service already wrote. The REST adapter writes no second entry for it. Err
+// is the refusal, for example an error that wraps ErrFrozen.
+type DenialRecordedError struct {
+	// Err is the refusal.
+	Err error
+}
+
+// Error implements error. It is the text of the refusal.
+func (e *DenialRecordedError) Error() string {
+	if e.Err == nil {
+		return "start refused"
+	}
+
+	return e.Err.Error()
+}
+
+// Unwrap returns the refusal.
+func (e *DenialRecordedError) Unwrap() error {
+	return e.Err
+}

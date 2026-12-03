@@ -241,14 +241,18 @@ var errNoListing = errors.New("no route lists objects")
 // recordingAuthorizer allows the checks that holds names, as "<action> <object>",
 // returns fail[key] for checks in fail, and records every check in order.
 type recordingAuthorizer struct {
-	holds  map[string]bool
-	fail   map[string]error
+	holds map[string]bool
+	fail  map[string]error
+	// once holds the checks that pass one time without a hold, and then follow the holds.
+	once   map[string]bool
 	checks []string
 	mu     sync.Mutex
 }
 
 func newAuthorizer(holds ...string) *recordingAuthorizer {
-	a := &recordingAuthorizer{holds: map[string]bool{}, fail: map[string]error{}, checks: nil, mu: sync.Mutex{}}
+	a := &recordingAuthorizer{
+		holds: map[string]bool{}, fail: map[string]error{}, once: map[string]bool{}, checks: nil, mu: sync.Mutex{},
+	}
 	for _, h := range holds {
 		a.holds[h] = true
 	}
@@ -265,6 +269,12 @@ func (a *recordingAuthorizer) Authorize(
 	defer a.mu.Unlock()
 
 	a.checks = append(a.checks, key)
+
+	if a.once[key] {
+		delete(a.once, key)
+
+		return nil
+	}
 
 	if err := a.fail[key]; err != nil {
 		return err
@@ -365,6 +375,7 @@ func newLoggedWorkerHandler(
 		Cursors:        deps.cursors,
 		Approvers:      gate.ApproverPolicy{Production: false, IsDev: nil},
 		Starter:        deps.starter,
+		Freezes:        nil,
 		Workers:        workers,
 		Pools:          nil,
 		Authenticator:  tokenAuthenticator{},
@@ -374,6 +385,7 @@ func newLoggedWorkerHandler(
 		DenialLimiter:  nil,
 		Sessions:       nil,
 		Logger:         logger,
+		Now:            nil,
 		FreshPolicy:    nil,
 	})
 	if err != nil {
@@ -914,6 +926,7 @@ func TestNewHandlerNeedsItsDependencies(t *testing.T) {
 		Cursors:        nil,
 		Approvers:      gate.ApproverPolicy{Production: false, IsDev: nil},
 		Starter:        nil,
+		Freezes:        nil,
 		Workers:        nil,
 		Pools:          nil,
 		Authenticator:  nil,
@@ -923,6 +936,7 @@ func TestNewHandlerNeedsItsDependencies(t *testing.T) {
 		DenialLimiter:  nil,
 		Sessions:       nil,
 		Logger:         nil,
+		Now:            nil,
 		FreshPolicy:    nil,
 	})
 	if !errors.Is(err, jobsapi.ErrMissingDependency) {
