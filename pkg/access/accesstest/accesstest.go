@@ -78,6 +78,10 @@ func Run(t *testing.T, newStore Factory) {
 			test: testCreateNamespaceWithGrantRecordingNameTaken,
 		},
 		{
+			name: "recording create with grant entry of another namespace is refused",
+			test: testCreateNamespaceWithGrantRecordingEntryOfAnotherNamespace,
+		},
+		{
 			name: "recording create with grant concurrent same name creates one",
 			test: testCreateNamespaceWithGrantRecordingConcurrentSameName,
 		},

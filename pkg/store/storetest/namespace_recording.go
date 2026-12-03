@@ -251,3 +251,48 @@ func testCreateNamespaceRecordingConcurrentSameName(t *testing.T, s Store) {
 		t.Fatalf("conditional entries = %d, want 1", countLockEntries(listing.Entries))
 	}
 }
+
+// testCreateNamespaceRecordingEntryOfAnotherNamespace is the hostile case of
+// the namespace check: the conditional entry names the existing namespace
+// beta, not the namespace that the call creates. The call is refused with
+// audit.ErrInvalidEntry, and no namespace or entry is stored.
+func testCreateNamespaceRecordingEntryOfAnotherNamespace(t *testing.T, s Store) {
+	t.Helper()
+
+	recorder, ok := s.(audit.NamespaceRecorder)
+	if !ok {
+		t.Skip("store does not implement audit.NamespaceRecorder")
+	}
+	aud, ok := s.(audit.Store)
+	if !ok {
+		t.Skip("store does not implement audit.Store")
+	}
+
+	beta := recordingNamespace()
+	beta.ID = namespace.NewID()
+	beta.Name = "beta"
+
+	if err := s.CreateNamespace(context.Background(), beta); err != nil {
+		t.Fatalf("CreateNamespace beta: %v", err)
+	}
+
+	ns := recordingNamespace()
+	rec := lockConditional(beta.Name, func(_ audit.Entry, _ bool) bool { return true })
+
+	err := recorder.CreateNamespaceRecording(context.Background(), ns, rec)
+	if !errors.Is(err, audit.ErrInvalidEntry) {
+		t.Fatalf("err = %v, want audit.ErrInvalidEntry", err)
+	}
+	if _, getErr := s.GetNamespace(context.Background(), ns.Name); !errors.Is(getErr, namespace.ErrNotFound) {
+		t.Fatalf("GetNamespace err = %v, want namespace.ErrNotFound", getErr)
+	}
+	for _, name := range []namespace.Name{ns.Name, beta.Name} {
+		listing, listErr := aud.List(context.Background(), name, audit.Page{Size: audit.DefaultPageSize, Before: 0})
+		if listErr != nil {
+			t.Fatalf("List %s: %v", name, listErr)
+		}
+		if countLockEntries(listing.Entries) != 0 {
+			t.Fatalf("conditional entry stored in %s: %+v", name, listing.Entries)
+		}
+	}
+}

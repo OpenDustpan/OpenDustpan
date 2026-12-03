@@ -239,3 +239,53 @@ func testConditionalAppendNilDiffers(t *testing.T, ts TestStore) {
 		t.Fatalf("entries = %d, want 0", len(listing.Entries))
 	}
 }
+
+// testConditionalAppendEntryOfAnotherNamespace is the hostile case of the
+// namespace check: the fence names namespace A and the entry names the
+// existing namespace B. The append is refused with audit.ErrInvalidEntry and
+// neither scope holds an entry.
+func testConditionalAppendEntryOfAnotherNamespace(t *testing.T, ts TestStore) {
+	t.Helper()
+
+	ca, ok := ts.Store.(audit.ConditionalAppender)
+	if !ok {
+		t.Fatal("store does not implement audit.ConditionalAppender")
+	}
+
+	nsA := newNamespace(t, ts.Store)
+
+	nsB := nsA
+	nsB.ID = namespace.NewID()
+	nsB.Name = "beta"
+
+	if err := ts.Store.CreateNamespace(context.Background(), nsB); err != nil {
+		t.Fatalf("create namespace %q: %v", nsB.Name, err)
+	}
+
+	e := newEntry(nsB.Name, "admin", "req-1", now())
+	e.Action = "ip-allowlist.lock-applied"
+
+	_, appended, err := ca.AppendIfNewestDiffers(context.Background(), nsA.Fence(), e, differAlways)
+	if !errors.Is(err, audit.ErrInvalidEntry) {
+		t.Fatalf("AppendIfNewestDiffers with an entry of another namespace = %v, want audit.ErrInvalidEntry", err)
+	}
+
+	if appended {
+		t.Fatal("appended = true, want false")
+	}
+
+	for _, ns := range []namespace.Namespace{nsA, nsB} {
+		listing, listErr := ts.Store.List(
+			context.Background(),
+			ns.Name,
+			audit.Page{Size: audit.DefaultPageSize, Before: 0},
+		)
+		if listErr != nil {
+			t.Fatalf("List %s: %v", ns.Name, listErr)
+		}
+
+		if len(listing.Entries) != 0 {
+			t.Fatalf("entries of %s = %d, want 0", ns.Name, len(listing.Entries))
+		}
+	}
+}

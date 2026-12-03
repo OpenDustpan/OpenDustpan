@@ -81,6 +81,10 @@ func Run(t *testing.T, newStore Factory) {
 		},
 		{name: "conditional append: stale fence is refused", test: testConditionalAppendStaleFence},
 		{name: "conditional append: nil differs is refused", test: testConditionalAppendNilDiffers},
+		{
+			name: "conditional append: entry of another namespace is refused",
+			test: testConditionalAppendEntryOfAnotherNamespace,
+		},
 		{name: "check finds a changed field", test: testCheckChangedField},
 		{name: "check finds a deleted entry", test: testCheckDeletedEntry},
 		{name: "check pages a chain longer than one page", test: testCheckPagesLongChain},

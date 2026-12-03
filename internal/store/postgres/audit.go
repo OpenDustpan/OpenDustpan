@@ -68,6 +68,8 @@ func (s *Store) AppendIfNewestDiffers(
 	if err := checkFencedEntry(fence, e); err != nil {
 		return audit.Entry{}, false, err
 	}
+	// This is an early return before the transaction opens. The check in
+	// appendConditionalAuditEntry is the layer that refuses a nil differs.
 	if differs == nil {
 		return audit.Entry{}, false, fmt.Errorf("%w: differs is nil", audit.ErrInvalidEntry)
 	}
@@ -370,6 +372,9 @@ func appendEntry(ctx context.Context, q *db.Queries, e audit.Entry) (audit.Entry
 // caller holds the audit lock of the scope in a transaction.
 func appendConditionalAuditEntry(ctx context.Context, q *db.Queries, rec audit.Conditional) (audit.Entry, bool, error) {
 	var zero audit.Entry
+	// Defense in depth: AppendIfNewestDiffers returns early on a nil differs and
+	// does not rely on this check. This check stays because it is the only nil
+	// check on the two create paths. The rollback cases test it alone.
 	if rec.Differs == nil {
 		return zero, false, fmt.Errorf("%w: differs is nil", audit.ErrInvalidEntry)
 	}

@@ -64,6 +64,10 @@ func Run(t *testing.T, newStore Factory) {
 		},
 		{name: "namespace recording create name taken appends nothing", test: testCreateNamespaceRecordingNameTaken},
 		{
+			name: "namespace recording create entry of another namespace is refused",
+			test: testCreateNamespaceRecordingEntryOfAnotherNamespace,
+		},
+		{
 			name: "namespace recording create concurrent same name creates one",
 			test: testCreateNamespaceRecordingConcurrentSameName,
 		},
