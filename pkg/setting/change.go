@@ -110,8 +110,8 @@ func Read(reg *Registry, scope Scope, static Static, stored Stored) Resource {
 	decls := reg.Declarations(scope.Level())
 	items := make([]Item, 0, len(decls))
 
-	for _, d := range decls {
-		items = append(items, effectiveOf(d, scope, static, stored.Values))
+	for i := range decls {
+		items = append(items, effectiveOf(decls[i], scope, static, stored.Values))
 	}
 
 	return Resource{Items: items, Revision: stored.Revision}

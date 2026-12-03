@@ -22,7 +22,8 @@ func NewRegistry(decls []Declaration) (*Registry, error) {
 	byLevel := map[Level][]Declaration{LevelInstallation: nil, LevelNamespace: nil}
 	seen := map[string]bool{}
 
-	for _, d := range decls {
+	for i := range decls {
+		d := &decls[i]
 		if err := d.Validate(); err != nil {
 			return nil, err
 		}
@@ -33,7 +34,7 @@ func NewRegistry(decls []Declaration) (*Registry, error) {
 		}
 
 		seen[id] = true
-		byLevel[d.Level] = append(byLevel[d.Level], d)
+		byLevel[d.Level] = append(byLevel[d.Level], *d)
 	}
 
 	for level := range byLevel {
@@ -50,15 +51,18 @@ func (r *Registry) Declarations(level Level) []Declaration {
 
 // Lookup returns the declaration of key at level.
 func (r *Registry) Lookup(level Level, key string) (Declaration, bool) {
-	for _, d := range r.byLevel[level] {
+	declarations := r.byLevel[level]
+	for i := range declarations {
+		d := &declarations[i]
 		if d.Key == key {
-			return d, true
+			return *d, true
 		}
 	}
 
 	return Declaration{
 		Key: "", Level: "", Kind: "", Default: "", Secret: false, Database: false, StaticCredentialHost: false,
 		Apply: "", Check: nil, ReducesSecurity: nil, Doc: "",
+		Limit: 0,
 	}, false
 }
 
@@ -111,7 +115,9 @@ func Effective(d Declaration, stored *string, static *StaticValue) Item {
 func (r *Registry) Digest(static Static) string {
 	var text strings.Builder
 
-	for _, d := range r.byLevel[LevelInstallation] {
+	declarations := r.byLevel[LevelInstallation]
+	for i := range declarations {
+		d := &declarations[i]
 		value, ok := static.Lookup(d.Key)
 		if !ok {
 			text.WriteString(d.Key + "\x00-\n")

@@ -13,9 +13,11 @@ import (
 func removalAlertDeclaration(t *testing.T, key string) setting.Declaration {
 	t.Helper()
 
-	for _, d := range principal.RemovalAlertSettingDeclarations() {
+	declarations := principal.RemovalAlertSettingDeclarations()
+	for i := range declarations {
+		d := &declarations[i]
 		if d.Key == key {
-			return d
+			return *d
 		}
 	}
 
@@ -24,6 +26,7 @@ func removalAlertDeclaration(t *testing.T, key string) setting.Declaration {
 	return setting.Declaration{
 		Key: "", Level: "", Kind: "", Default: "", Secret: false, Database: false, Apply: "", Check: nil,
 		StaticCredentialHost: false, ReducesSecurity: nil, Doc: "",
+		Limit: 0,
 	}
 }
 
