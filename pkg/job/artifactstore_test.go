@@ -930,7 +930,12 @@ func TestArtifactStoreHostileRedactLogVersionOfTheRecordThatTheJobLacks(t *testi
 
 	const ghost = "jlv-ghost"
 
-	answer := *job.LogVersionOf(&r.store.jobs, artOld)
+	old := job.LogVersionOf(&r.store.jobs, artOld)
+	if old == nil {
+		t.Fatalf("the job holds no log version %s", artOld)
+	}
+
+	answer := *old
 	answer.ID = ghost
 	r.store.logAnswer = &answer
 
