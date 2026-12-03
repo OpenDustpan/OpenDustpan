@@ -1,16 +1,20 @@
 package jobs_test
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 )
 
 // checkNoRedaction checks that a refused request changed no state: the service
-// got no call and no audit entry was written.
+// got no call, and the refusal wrote one denial entry of unit:redact on the unit
+// with a fixed reason and no text of the request.
 func checkNoRedaction(t *testing.T, r *actionsRig) {
 	t.Helper()
 
@@ -18,8 +22,23 @@ func checkNoRedaction(t *testing.T, r *actionsRig) {
 		t.Errorf("service calls = %d, want none", n)
 	}
 
-	if n := len(r.entries.entries); n != 0 {
-		t.Errorf("audit entries = %d, want none", n)
+	if n := len(r.entries.entries); n != 1 {
+		t.Fatalf("audit entries = %d, want 1", n)
+	}
+
+	e := r.entries.entries[0]
+	if e.Action != string(identity.ActionUnitRedact) || e.Outcome != audit.OutcomeDenied ||
+		e.Object != "opentofu:acme/net" {
+		t.Errorf("entry = %+v, want a denial of unit:redact on the unit", e)
+	}
+
+	if !strings.Contains(e.Reason, "request is not valid") {
+		t.Errorf("reason = %q, want the fixed reason of a refused request", e.Reason)
+	}
+
+	// The entry never holds the text of a match.
+	if text := fmt.Sprintf("%+v", e); strings.Contains(text, "hunter2") || strings.Contains(text, "aaaa") {
+		t.Errorf("entry holds the text of a match: %s", text)
 	}
 }
 

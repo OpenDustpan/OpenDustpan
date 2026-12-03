@@ -744,22 +744,29 @@ func chunkKeysOf(ctx context.Context, tx Tx, ns namespace.Name, version string) 
 }
 
 // logOfRow returns the log version of row in the step record of j, or nil.
-// LogVersionOf finds the version among the current and the earlier versions,
-// so a version that a redaction moved to Earlier is still readable.
+// It searches the current and the earlier versions of that one step record, so a
+// version that a redaction moved to Earlier is still readable.
 func logOfRow(j *job.Job, row *LogRow) *job.LogRef {
 	if row.Phase < 0 || row.Phase >= len(j.Phases) {
 		return nil
 	}
 
-	log := job.LogVersionOf(j, row.ID)
-	if log == nil {
-		return nil
-	}
-
 	for i := range j.Phases[row.Phase].Steps {
 		r := &j.Phases[row.Phase].Steps[i]
-		if r.Name == row.Step && r.Token == row.Token {
-			return log
+		if r.Name != row.Step || r.Token != row.Token {
+			continue
+		}
+
+		// Only this step record may hold the version: a version of another step
+		// is not the log of this row.
+		if r.Log != nil && r.Log.ID == row.ID {
+			return r.Log
+		}
+
+		for e := range r.Earlier {
+			if r.Earlier[e].ID == row.ID {
+				return &r.Earlier[e]
+			}
 		}
 	}
 

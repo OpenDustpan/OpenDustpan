@@ -226,12 +226,14 @@ type RedactionLog interface {
 	// changes nothing and answers nil.
 	NoteShredFailure(ctx context.Context, f ShredFailure, fence namespace.Fence) error
 	// RequeueShreds sets each shred target named in names, of every record
-	// of every namespace, to pending again, and keeps its count of tries. A
-	// target of another name stays as it is. A restore calls it after the
-	// swap with LiveTarget and the source target only: those are the two
-	// places that a restore can bring a blob back to. The restore is a write
-	// of the installation, not of one namespace, so it carries no fence.
-	RequeueShreds(ctx context.Context, names []string) error
+	// of the namespace of the fence, to pending again, and keeps its count
+	// of tries. A target of another name, and every target of another
+	// namespace, stays as it is. A restore calls it after the swap, one time
+	// for each namespace with a fence of that namespace, with LiveTarget and
+	// the source target only: those are the two places that a restore can
+	// bring a blob back to. It returns ErrInvalidRedaction when a name is
+	// empty, and namespace.ErrFenced when the fence is stale.
+	RequeueShreds(ctx context.Context, names []string, fence namespace.Fence) error
 }
 
 // Redactor redacts one kind of history item. Each tool implements it for its

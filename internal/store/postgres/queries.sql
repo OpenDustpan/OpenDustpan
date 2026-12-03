@@ -6020,9 +6020,16 @@ WHERE redaction_targets.redaction_id = sqlc.arg(redaction_id) AND redaction_targ
 
 -- name: RequeueRedactionTarget :execrows
 -- A restore calls it with the names of the live target and the source target
--- only. It keeps the count of tries.
+-- only. It keeps the count of tries. It changes only the records of the
+-- namespace; the caller checks the fence in the same transaction.
 UPDATE redaction_targets SET state = 'pending', done_at_ms = 0
-WHERE redaction_targets.ref = sqlc.arg(ref) AND redaction_targets.state = 'done';
+WHERE redaction_targets.ref = sqlc.arg(ref) AND redaction_targets.state = 'done'
+  AND redaction_targets.redaction_id IN (
+      SELECT r.id
+      FROM redactions AS r
+      JOIN namespaces AS n ON n.id = r.namespace_id
+      WHERE n.name = sqlc.arg(namespace)
+  );
 
 -- name: SetTransactionTimeout :exec
 -- The attempt deadline of an item key transaction, on the clock of the

@@ -53,10 +53,19 @@ type artStore struct {
 	// planAnswer, when set, is the plan that a read answers whatever the ID of
 	// the read. It proves that the adapter checks the ID of the answer itself.
 	planAnswer *job.PlanRef
+	// logAnswer, when set, is the log version that a read answers whatever the
+	// job holds. It proves that the adapter checks the job read itself.
+	logAnswer *job.LogRef
+	// otherUnit makes a read answer a record of another unit of the namespace.
+	otherUnit bool
 	// failRedact is the number of calls of RedactItem that fail.
 	failRedact int
 	calls      []string
 	reads      int
+	// jobReads is the number of reads of the job.
+	jobReads int
+	// nsReads is the number of reads of a namespace.
+	nsReads int
 }
 
 func (s *artStore) count(prefix string) int {
@@ -83,6 +92,10 @@ func (r artRecords) Log(_ context.Context, _ namespace.Name, version string) (jo
 	r.s.reads++
 
 	v := job.LogVersionOf(&r.s.jobs, version)
+	if r.s.logAnswer != nil {
+		v = r.s.logAnswer
+	}
+
 	if v == nil {
 		return job.ArtifactRecord{}, job.ErrNotFound
 	}
@@ -124,6 +137,10 @@ func (r artRecords) Plan(_ context.Context, _ namespace.Name, id string) (job.Ar
 
 // unitOf returns the unit that a record answers.
 func (s *artStore) unitOf() identity.Object {
+	if s.otherUnit {
+		return s.unit.WithUnitID("unt-other")
+	}
+
 	if !s.foreign {
 		return s.unit
 	}
@@ -146,6 +163,8 @@ type artJobs struct {
 // Get implements job.Store. It returns a copy, so that a caller never changes
 // the job of the store.
 func (j artJobs) Get(_ context.Context, id job.ID) (job.Job, error) {
+	j.s.jobReads++
+
 	if id != j.s.jobID {
 		return job.Job{}, job.ErrNotFound
 	}
@@ -262,10 +281,13 @@ func (a artRedactions) RedactItem(
 // artNamespaces is the job.NamespaceReader of the tests.
 type artNamespaces struct {
 	ns namespace.Namespace
+	s  *artStore
 }
 
 // GetNamespace implements job.NamespaceReader.
 func (a artNamespaces) GetNamespace(_ context.Context, name namespace.Name) (namespace.Namespace, error) {
+	a.s.nsReads++
+
 	if name != a.ns.Name {
 		return namespace.Namespace{}, namespace.ErrNotFound
 	}
@@ -323,8 +345,11 @@ type artRig struct {
 func (r *artRig) cfg() job.ArtifactStoreConfig {
 	return job.ArtifactStoreConfig{
 		Records: artRecords{RecordStore: nil, s: r.store}, Redactions: artRedactions{s: r.store},
-		Jobs: artJobs{Store: nil, s: r.store}, Blobs: r.ab, Sealer: r.sealer, Namespaces: artNamespaces{ns: r.ns},
-		Now: func() time.Time { return time.Date(2026, time.October, 20, 9, 0, 0, 0, time.UTC) },
+		Jobs: artJobs{Store: nil, s: r.store}, Blobs: r.ab, Sealer: r.sealer,
+		Namespaces: artNamespaces{ns: r.ns, s: r.store},
+		Now: func() time.Time {
+			return time.Date(2026, time.October, 20, 9, 0, 0, 0, time.UTC)
+		},
 	}
 }
 
@@ -392,8 +417,8 @@ func newArtRig(t *testing.T, faults ...blobfault.Fault) *artRig {
 
 	store := &artStore{
 		jobs: empty, plan: nil, rows: map[string][]job.ChunkRow{}, reserved: map[string]secret.ItemKey{},
-		sealer: sealer.MemorySealer, unit: object, foreign: false, jobID: artJob, planAnswer: nil, failRedact: 0,
-		calls: nil, reads: 0,
+		sealer: sealer.MemorySealer, unit: object, foreign: false, jobID: artJob, planAnswer: nil, logAnswer: nil,
+		otherUnit: false, failRedact: 0, calls: nil, reads: 0, jobReads: 0, nsReads: 0,
 	}
 
 	r := &artRig{
@@ -775,6 +800,19 @@ func TestArtifactStoreHostileAdapterRefusesBeforeAnyWrite(t *testing.T) {
 			wantRed:     namespace.ErrFenced,
 		},
 		{
+			name: "a request fence that names another namespace",
+			replace: func(r *artRig) job.LogReplacement {
+				req := r.replacement(artOld, "x")
+				req.Fence = otherNamespaceFence(r)
+
+				return req
+			},
+			redactFence: otherNamespaceFence,
+			prepare:     nil,
+			want:        namespace.ErrFenced,
+			wantRed:     namespace.ErrFenced,
+		},
+		{
 			name:        "a version row of another namespace",
 			replace:     func(r *artRig) job.LogReplacement { return r.replacement(artOld, "x") },
 			redactFence: (*artRig).fence,
@@ -849,6 +887,111 @@ func assertRedactRefused(t *testing.T, r *artRig, f namespace.Fence, want error)
 	err := r.redact(t.Context(), rec, f)
 	if !errors.Is(err, want) || len(r.store.calls) != 0 {
 		t.Errorf("Redact = %v with the calls %v, want %v and no call", err, r.store.calls, want)
+	}
+}
+
+// otherNamespaceFence is a fence with the failover version of the namespace of
+// the rig and the name of another namespace.
+func otherNamespaceFence(r *artRig) namespace.Fence {
+	return namespace.Fence{Namespace: "other-ns", FailoverVersion: r.ns.FailoverVersion}
+}
+
+// TestArtifactStoreHostileFenceOfAnotherNamespaceReadsNothing sends a request
+// whose fence names another namespace than the request. The adapter must refuse
+// it before it reads the namespace, a record or a job: the comparison of the
+// namespace names alone refuses it, without the namespace reader.
+func TestArtifactStoreHostileFenceOfAnotherNamespaceReadsNothing(t *testing.T) {
+	t.Parallel()
+
+	r := newArtRig(t)
+	req := r.replacement(artOld, "x")
+	req.Fence = otherNamespaceFence(r)
+
+	_, err := r.art.ReplaceLog(t.Context(), req)
+	if !errors.Is(err, namespace.ErrFenced) {
+		t.Errorf("ReplaceLog = %v, want ErrFenced", err)
+	}
+
+	if !r.noCalls() || r.store.nsReads != 0 || r.store.jobReads != 0 || r.puts() != 0 || r.gets() != 0 {
+		t.Errorf("a refused fence made the calls %v, %d record reads, %d namespace reads, %d job reads, want none",
+			r.store.calls, r.store.reads, r.store.nsReads, r.store.jobReads)
+	}
+}
+
+// TestArtifactStoreHostileRedactLogVersionOfTheRecordThatTheJobLacks sends a
+// redaction of a log version that the record store answers and that the job
+// read does not hold. The adapter must answer ErrItemNotFound and call neither
+// the blob store nor a write of the store: without the check of the job read,
+// the rule of the redaction would get a nil version.
+func TestArtifactStoreHostileRedactLogVersionOfTheRecordThatTheJobLacks(t *testing.T) {
+	t.Parallel()
+
+	r := newArtRig(t)
+
+	const ghost = "jlv-ghost"
+
+	answer := *job.LogVersionOf(&r.store.jobs, artOld)
+	answer.ID = ghost
+	r.store.logAnswer = &answer
+
+	rec := r.redaction(job.LogItem(r.unit, ghost), history.CauseRequest)
+
+	err := r.redact(t.Context(), rec, r.fence())
+	if !errors.Is(err, history.ErrItemNotFound) {
+		t.Errorf("Redact = %v, want ErrItemNotFound", err)
+	}
+
+	if len(r.store.calls) != 0 || r.puts() != 0 || r.gets() != 0 || r.store.jobReads != 1 {
+		t.Errorf("Redact made the calls %v, %d blob writes, %d blob reads and %d job reads, want one job read only",
+			r.store.calls, r.puts(), r.gets(), r.store.jobReads)
+	}
+}
+
+// TestArtifactStoreHostileRedactUnknownKind sends an item kind that no store
+// redacts. The adapter must answer ErrInvalidRedaction before it reads a record.
+func TestArtifactStoreHostileRedactUnknownKind(t *testing.T) {
+	t.Parallel()
+
+	r := newArtRig(t)
+	item := job.LogItem(r.unit, artOld)
+	item.Kind = secret.ItemKind("bogus")
+
+	err := r.redact(t.Context(), r.redaction(item, history.CauseRequest), r.fence())
+	if !errors.Is(err, history.ErrInvalidRedaction) || !r.noCalls() || r.store.jobReads != 0 {
+		t.Errorf("Redact of an unknown kind = %v with the calls %v, %d reads and %d job reads, want "+
+			"ErrInvalidRedaction and none", err, r.store.calls, r.store.reads, r.store.jobReads)
+	}
+}
+
+// TestArtifactStoreHostileRedactRecordOfAnotherUnit sends a redaction whose
+// record names another unit of the same namespace than the item. The fake of
+// the job store holds the job under the unit of the item, so the refusal comes
+// from the unit check on the record alone: the adapter must not read the job.
+func TestArtifactStoreHostileRedactRecordOfAnotherUnit(t *testing.T) {
+	t.Parallel()
+
+	for _, kind := range []secret.ItemKind{secret.ItemKindJobLog, secret.ItemKindPlan} {
+		t.Run(string(kind), func(t *testing.T) {
+			t.Parallel()
+
+			r := newArtRig(t)
+			r.store.otherUnit = true
+			r.store.plan = &job.PlanRef{
+				ID: "pln-1", ItemKey: "", StateVersion: "", Parts: nil, CreatedAt: time.Time{}, ExpiresAt: time.Time{},
+				RedactedAt: time.Time{},
+			}
+
+			item := job.LogItem(r.unit, artOld)
+			if kind == secret.ItemKindPlan {
+				item = job.PlanItem(r.unit, "pln-1")
+			}
+
+			err := r.redact(t.Context(), r.redaction(item, history.CauseRequest), r.fence())
+			if !errors.Is(err, history.ErrItemNotFound) || len(r.store.calls) != 0 || r.store.jobReads != 0 {
+				t.Errorf("Redact = %v with the calls %v and %d job reads, want ErrItemNotFound and none",
+					err, r.store.calls, r.store.jobReads)
+			}
+		})
 	}
 }
 

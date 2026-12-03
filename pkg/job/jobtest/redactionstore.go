@@ -122,6 +122,15 @@ func RunRedactionStore(t *testing.T, newFixture RedactionStoreFactory) {
 		{name: "a plan of a job that has not ended is ErrInProgress", test: testRedactPlanRunning},
 		{name: "a plan that the namespace does not hold is ErrItemNotFound", test: testRedactPlanMissing},
 		{name: "a plan named under another unit is ErrItemNotFound", test: testRedactPlanOtherUnit},
+		{name: "a fence of another namespace cannot redact a log version", test: testRedactOtherNamespace},
+		{name: "reserving a version with another item key reference is ErrInvalid", test: testReserveBadRef},
+		{name: "reserving an ID that an earlier version of the job has is ErrConflict", test: testReserveStoredEarlier},
+		{name: "reserving an ID that a version of another job has is ErrConflict", test: testReserveStoredOtherJob},
+		{name: "reserving for a job with no step is ErrNotFound", test: testReservePlanOnlyJob},
+		{name: "committing for a job with no step is ErrNotFound", test: testCommitPlanOnlyJob},
+		{name: "committing a chunk count that Next.Chunks does not name is ErrInvalid", test: testCommitChunkCount},
+		{name: "committing an open version is ErrInvalid", test: testCommitOpenNext},
+		{name: "committing a redacted version is ErrInvalid", test: testCommitRedactedNext},
 		{name: "a stale fence changes nothing when redacting a plan", test: testRedactPlanFenced},
 		{name: "a failed audit write changes nothing when redacting a plan", test: testRedactPlanAuditFails},
 	}
@@ -528,6 +537,235 @@ func testReserveTwice(t *testing.T, f RedactionStoreFixture) {
 	}
 
 	assertCurrent(t, f, versionOne)
+}
+
+// testReserveBadRef checks that a Ref that does not name the version p.ID of the
+// unit of the job is ErrInvalid, and no key is written.
+func testReserveBadRef(t *testing.T, f RedactionStoreFixture) {
+	t.Helper()
+
+	fence := redactionStoreFence(t, f)
+	f.SeedJob(t, redactionStoreNamespace, redactionStoreJob, []job.LogRef{closedVersion(versionOne, "")})
+
+	next, _ := nextVersion(t, versionTwo, versionOne)
+	_, otherVersion := nextVersion(t, versionThree, versionOne)
+
+	otherUnit := redactionStoreUnit()
+	otherUnit.ID = "unt-other"
+
+	otherUnitRef, err := job.LogItem(otherUnit, versionTwo).KeyRef()
+	if err != nil {
+		t.Fatalf("key ref: %v", err)
+	}
+
+	for name, ref := range map[string]secret.ItemRef{"another version": otherVersion, "another unit": otherUnitRef} {
+		req := reserveRequest(fence, redactionStoreJob, versionOne, next, ref)
+
+		if _, reserveErr := f.ReserveLogVersion(t.Context(), req); !errors.Is(reserveErr, job.ErrInvalid) {
+			t.Errorf("ReserveLogVersion with the reference of %s = %v, want ErrInvalid", name, reserveErr)
+		}
+
+		if _, keyErr := f.GetItemKey(t.Context(), ref); !errors.Is(keyErr, secret.ErrKeyNotFound) {
+			t.Errorf("item key of the reference of %s: err = %v, want ErrKeyNotFound", name, keyErr)
+		}
+	}
+
+	assertCurrent(t, f, versionOne)
+	assertNoItemKey(t, f, versionTwo)
+}
+
+// testReserveStoredEarlier checks that the ID of an earlier version of the job is
+// ErrConflict, and its key stays.
+func testReserveStoredEarlier(t *testing.T, f RedactionStoreFixture) {
+	t.Helper()
+
+	fence := redactionStoreFence(t, f)
+	seedTwoVersions(t, f)
+
+	next, ref := nextVersion(t, versionOne, versionTwo)
+
+	_, err := f.ReserveLogVersion(t.Context(), reserveRequest(fence, redactionStoreJob, versionTwo, next, ref))
+	if !errors.Is(err, job.ErrConflict) {
+		t.Errorf("ReserveLogVersion with the ID of an earlier version = %v, want ErrConflict", err)
+	}
+
+	assertCurrent(t, f, versionTwo)
+
+	if k, keyErr := f.GetItemKey(t.Context(), ref); keyErr != nil || k.ID == next.ItemKey {
+		t.Errorf("item key of jlv-1 = %+v, %v, want the key of the seed", k, keyErr)
+	}
+}
+
+// testReserveStoredOtherJob checks that the ID of a version of another job is
+// ErrConflict, and the key of that version stays.
+func testReserveStoredOtherJob(t *testing.T, f RedactionStoreFixture) {
+	t.Helper()
+
+	fence := redactionStoreFence(t, f)
+	f.SeedJob(t, redactionStoreNamespace, redactionStoreJob, []job.LogRef{closedVersion(versionOne, "")})
+	f.SeedJob(t, redactionStoreNamespace, redactionStoreOther, []job.LogRef{closedVersion("jlv-9", "")})
+
+	next, ref := nextVersion(t, "jlv-9", versionOne)
+
+	_, err := f.ReserveLogVersion(t.Context(), reserveRequest(fence, redactionStoreJob, versionOne, next, ref))
+	if !errors.Is(err, job.ErrConflict) {
+		t.Errorf("ReserveLogVersion with the ID of a version of another job = %v, want ErrConflict", err)
+	}
+
+	assertCurrent(t, f, versionOne)
+
+	if k, keyErr := f.GetItemKey(t.Context(), ref); keyErr != nil || k.ID == next.ItemKey {
+		t.Errorf("item key of jlv-9 = %+v, %v, want the key of the seed", k, keyErr)
+	}
+}
+
+// testReservePlanOnlyJob checks that a job with no step, which holds no version
+// of a log, is ErrNotFound and writes no key.
+func testReservePlanOnlyJob(t *testing.T, f RedactionStoreFixture) {
+	t.Helper()
+
+	fence := redactionStoreFence(t, f)
+	f.SeedPlan(t, redactionStoreNamespace, redactionStoreJob, job.StateSucceeded, storedPlan())
+
+	next, ref := nextVersion(t, versionTwo, versionOne)
+
+	_, err := f.ReserveLogVersion(t.Context(), reserveRequest(fence, redactionStoreJob, versionOne, next, ref))
+	if !errors.Is(err, job.ErrNotFound) {
+		t.Errorf("ReserveLogVersion for a job with no step = %v, want ErrNotFound", err)
+	}
+
+	assertNoItemKey(t, f, versionTwo)
+	assertPlanKept(t, f)
+}
+
+// testCommitPlanOnlyJob checks that a commit for a job with no step is
+// ErrNotFound.
+func testCommitPlanOnlyJob(t *testing.T, f RedactionStoreFixture) {
+	t.Helper()
+
+	fence := redactionStoreFence(t, f)
+	f.SeedPlan(t, redactionStoreNamespace, redactionStoreJob, job.StateSucceeded, storedPlan())
+
+	next, _ := nextVersion(t, versionTwo, versionOne)
+
+	_, err := f.CommitLogVersion(t.Context(), commitRequest(fence, redactionStoreJob, versionOne, next))
+	if !errors.Is(err, job.ErrNotFound) {
+		t.Errorf("CommitLogVersion for a job with no step = %v, want ErrNotFound", err)
+	}
+
+	assertPlanKept(t, f)
+}
+
+// testCommitChunkCount checks that a chunk row count that is not Next.Chunks is
+// ErrInvalid, for fewer rows and for more rows, and nothing is committed.
+func testCommitChunkCount(t *testing.T, f RedactionStoreFixture) {
+	t.Helper()
+
+	fence := redactionStoreFence(t, f)
+	f.SeedJob(t, redactionStoreNamespace, redactionStoreJob, []job.LogRef{closedVersion(versionOne, "")})
+
+	next, _ := nextVersion(t, versionTwo, versionOne)
+	reserve(t, f, fence, versionOne, next)
+
+	fewer := commitRequest(fence, redactionStoreJob, versionOne, next)
+	fewer.Chunks = nil
+
+	more := commitRequest(fence, redactionStoreJob, versionOne, next)
+	more.Chunks = append(more.Chunks, more.Chunks[0])
+
+	if _, err := f.CommitLogVersion(t.Context(), fewer); !errors.Is(err, job.ErrInvalid) {
+		t.Errorf("CommitLogVersion with no rows for one chunk = %v, want ErrInvalid", err)
+	}
+
+	if _, err := f.CommitLogVersion(t.Context(), more); !errors.Is(err, job.ErrInvalid) {
+		t.Errorf("CommitLogVersion with two rows for one chunk = %v, want ErrInvalid", err)
+	}
+
+	assertCurrent(t, f, versionOne)
+	assertNotNamed(t, f, versionTwo)
+}
+
+// testCommitOpenNext checks that a version with no close time is ErrInvalid.
+func testCommitOpenNext(t *testing.T, f RedactionStoreFixture) {
+	t.Helper()
+
+	fence := redactionStoreFence(t, f)
+	f.SeedJob(t, redactionStoreNamespace, redactionStoreJob, []job.LogRef{closedVersion(versionOne, "")})
+
+	next, _ := nextVersion(t, versionTwo, versionOne)
+	reserve(t, f, fence, versionOne, next)
+
+	next.ClosedAt = time.Time{}
+
+	_, err := f.CommitLogVersion(t.Context(), commitRequest(fence, redactionStoreJob, versionOne, next))
+	if !errors.Is(err, job.ErrInvalid) {
+		t.Errorf("CommitLogVersion of an open version = %v, want ErrInvalid", err)
+	}
+
+	assertCurrent(t, f, versionOne)
+	assertNotNamed(t, f, versionTwo)
+}
+
+// testCommitRedactedNext checks that a version with a redaction time is
+// ErrInvalid.
+func testCommitRedactedNext(t *testing.T, f RedactionStoreFixture) {
+	t.Helper()
+
+	fence := redactionStoreFence(t, f)
+	f.SeedJob(t, redactionStoreNamespace, redactionStoreJob, []job.LogRef{closedVersion(versionOne, "")})
+
+	next, _ := nextVersion(t, versionTwo, versionOne)
+	reserve(t, f, fence, versionOne, next)
+
+	next.RedactedAt = time.Date(2026, time.October, 17, 9, 0, 0, 0, time.UTC)
+
+	_, err := f.CommitLogVersion(t.Context(), commitRequest(fence, redactionStoreJob, versionOne, next))
+	if !errors.Is(err, job.ErrInvalid) {
+		t.Errorf("CommitLogVersion of a redacted version = %v, want ErrInvalid", err)
+	}
+
+	assertCurrent(t, f, versionOne)
+	assertNotNamed(t, f, versionTwo)
+}
+
+// testRedactOtherNamespace checks that a fence of the namespace acme cannot
+// redact a log version of the namespace beta, also when the item names the unit
+// of acme: the result is history.ErrItemNotFound and the key of beta stays.
+func testRedactOtherNamespace(t *testing.T, f RedactionStoreFixture) {
+	t.Helper()
+
+	fence := redactionStoreFence(t, f)
+
+	beta := namespace.Namespace{
+		ID: namespace.NewID(), CreatedAt: time.Date(2026, time.October, 17, 9, 0, 0, 0, time.UTC), Name: "beta",
+		PrimaryInstallation: "local", FailoverVersion: redactionStoreFenceVersion,
+		Overrides: namespace.Overrides{Forced: false, Unlocked: false},
+	}
+
+	if err := f.CreateNamespace(t.Context(), beta); err != nil {
+		t.Fatalf("create namespace: %v", err)
+	}
+
+	f.SeedJob(t, "beta", redactionStoreOther,
+		[]job.LogRef{closedVersion(versionOne, ""), closedVersion(versionTwo, versionOne)})
+
+	betaUnit := redactionStoreUnit()
+	betaUnit.Namespace = "beta"
+
+	betaItem := job.LogItem(betaUnit, versionOne)
+	r := redactionOfItem(t, f, betaItem, "a token in the log")
+	r.Item = job.LogItem(redactionStoreUnit(), versionOne)
+
+	_, err := f.RedactItem(t.Context(), r, nil, redactionStoreEntry(r.Item), fence)
+	if !errors.Is(err, history.ErrItemNotFound) {
+		t.Errorf("RedactItem of a version of another namespace = %v, want history.ErrItemNotFound", err)
+	}
+
+	if _, keyErr := itemKeyOfItem(t, f, betaItem); keyErr != nil {
+		t.Errorf("item key of the other namespace = %v, want the key kept", keyErr)
+	}
+
+	assertNoAuditEntries(t, f)
 }
 
 // testCommitVersion checks the commit of a reserved version: it becomes current

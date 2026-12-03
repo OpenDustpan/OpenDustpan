@@ -152,8 +152,8 @@ that holds the text:
 curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}"
 ```
 
-An old log version shows `redacted` as `true`. Redact the newer version, not
-the old one.
+An old log version shows under `earlier` of the step, with `redacted` as
+`true`. Redact the newer version in `log`, not the old one in `earlier`.
 
 ### Redact
 
@@ -212,8 +212,8 @@ The server answers in this order:
 3. A version that the job does not hold answers 404 with the code
    `job.not-found`. Read the job again with the first command above and copy
    the `id` of the log.
-4. An old version with `redacted` set to `true` answers 409 with the code
-   `job.wrong-state`. Read the job again with the first command above and
-   redact the newer version.
+4. An old version under `earlier` with `redacted` set to `true` answers 409 with
+   the code `job.wrong-state`. Read the job again with the first command above
+   and redact the newer version in `log`.
 5. A server with no store for job logs answers 422 with the code
    `job.unsupported`. It writes nothing.

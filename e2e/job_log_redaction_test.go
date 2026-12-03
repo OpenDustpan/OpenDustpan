@@ -8,6 +8,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -237,4 +240,220 @@ func auditEntryHoldsNoText(ctx context.Context, t *testing.T, env *e2e.Env, jobI
 				len(list.Entries))
 		},
 	})
+}
+
+// TestJobLogRedactionGuideCommands runs each command of the "Redact a log"
+// section of docs/guides/jobs.md against a real server. It reads the commands
+// from the file so that a change to a command fails the test.
+func TestJobLogRedactionGuideCommands(t *testing.T) {
+	t.Parallel()
+
+	stores, err := e2e.Databases()
+	if err != nil {
+		t.Fatalf("stores: %v", err)
+	}
+
+	for _, store := range stores {
+		t.Run(string(store), func(t *testing.T) {
+			t.Parallel()
+
+			jobLogRedactionGuideScenario(t, e2e.NewEnvWithRealTimeSignIn(t.Context(), t, e2e.NoCLI(), store))
+		})
+	}
+}
+
+func jobLogRedactionGuideScenario(t *testing.T, env *e2e.Env) {
+	t.Helper()
+
+	ctx := t.Context()
+	run := openLaunchedSession(t, env)
+	step := run.launcher.Assignment.Steps[0].Name
+	run.writesTheStep(ctx, t, step, []byte("before "+redactSecret+" after\n"))
+	endsThePhase(ctx, t, run)
+
+	version := currentLogVersion(ctx, t, env, run.job)
+	commands := redactGuideCommands(t)
+	if len(commands) != 4 {
+		t.Fatalf("redact guide has %d commands, want 4", len(commands))
+	}
+
+	repls := redactGuideReplacer(env, run.job, version)
+	token := env.TokenA()
+	checkRedactGuideReadJob(t, env, token, repls(commands[0]), version)
+	checkRedactGuideRedact(t, env, token, repls(commands[1]), version)
+	checkRedactGuideReadLog(t, env, token, repls(commands[2]))
+	checkRedactGuideReadAudit(t, env, token, repls(commands[3]))
+}
+
+func checkRedactGuideReadJob(t *testing.T, env *e2e.Env, token, command, version string) {
+	t.Helper()
+
+	out, status := runGuideCurlCommand(t, env, token, command)
+	if status != http.StatusOK {
+		t.Fatalf("read job command: status %d, output %s", status, out)
+	}
+	if !strings.Contains(out, version) {
+		t.Fatalf("read job command: output lacks version %q: %s", version, out)
+	}
+}
+
+func checkRedactGuideRedact(t *testing.T, env *e2e.Env, token, command, version string) {
+	t.Helper()
+
+	out, status := runGuideCurlCommand(t, env, token, command)
+	if status != http.StatusOK {
+		t.Fatalf("redact command: status %d, output %s", status, out)
+	}
+	var answer redactAnswer
+	if err := json.Unmarshal([]byte(out), &answer); err != nil {
+		t.Fatalf("redact command: decode %s: %v", out, err)
+	}
+	if answer.RedactedVersion != version || answer.Matches < 1 || answer.Log.ID == "" || answer.Log.ID == version {
+		t.Fatalf("redact command: unexpected answer %s", out)
+	}
+}
+
+func checkRedactGuideReadLog(t *testing.T, env *e2e.Env, token, command string) {
+	t.Helper()
+
+	out, status := runGuideCurlCommand(t, env, token, command)
+	if status != http.StatusOK {
+		t.Fatalf("read log command: status %d, output %s", status, out)
+	}
+	if strings.Contains(out, redactSecret) || !strings.Contains(out, redactMarker) {
+		t.Fatalf("read log command: want marker and no secret: %s", out)
+	}
+}
+
+func checkRedactGuideReadAudit(t *testing.T, env *e2e.Env, token, command string) {
+	t.Helper()
+
+	out, status := runGuideCurlCommand(t, env, token, command)
+	if status != http.StatusOK {
+		t.Fatalf("read audit command: status %d, output %s", status, out)
+	}
+	if strings.Contains(out, redactSecret) {
+		t.Fatalf("read audit command: output holds the redacted text: %s", out)
+	}
+	if !strings.Contains(out, redactAction) {
+		t.Fatalf("read audit command: output lacks %q: %s", redactAction, out)
+	}
+}
+
+// redactGuideCommands reads the fenced command blocks from the "Redact a log"
+// section of docs/guides/jobs.md. It reads the file so a page change fails the
+// test.
+func redactGuideCommands(t *testing.T) []string {
+	t.Helper()
+
+	data, err := os.ReadFile(filepath.Join(repoRoot(t), "docs", "guides", "jobs.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, ok := strings.Cut(string(data), "## Redact a log")
+	if !ok {
+		t.Fatal("docs/guides/jobs.md has no section Redact a log")
+	}
+
+	fences := parseMarkdownFences(section)
+	out := make([]string, 0, len(fences))
+	for _, block := range fences {
+		block = strings.TrimSpace(block)
+		if block != "" {
+			out = append(out, block+"\n")
+		}
+	}
+	return out
+}
+
+func parseMarkdownFences(section string) []string {
+	var blocks []string
+	var current []string
+	inFence := false
+	for line := range strings.SplitSeq(section, "\n") {
+		if strings.HasPrefix(line, "```") {
+			if inFence {
+				blocks = append(blocks, strings.Join(current, "\n"))
+				current = nil
+				inFence = false
+			} else {
+				inFence = true
+			}
+			continue
+		}
+		if inFence {
+			current = append(current, line)
+		}
+	}
+	return blocks
+}
+
+// redactGuideReplacer returns a function that fills the placeholders of a
+// command from the redact guide with real test values. It leaves $TOKEN in
+// place: the runner passes the token through the TOKEN environment variable,
+// so the script text never holds it.
+func redactGuideReplacer(env *e2e.Env, jobID, version string) func(string) string {
+	old := []string{
+		"$SERVER",
+		"{namespace}",
+		"{job_id}",
+		"jlv-abc123",
+		"s3cr3t-value",
+	}
+	newVals := []string{
+		env.URL,
+		e2e.Namespace,
+		jobID,
+		version,
+		redactSecret,
+	}
+	replacer := strings.NewReplacer(interleave(old, newVals)...)
+	return replacer.Replace
+}
+
+func interleave(a, b []string) []string {
+	out := make([]string, 0, len(a)+len(b))
+	for i := range a {
+		out = append(out, a[i], b[i])
+	}
+	return out
+}
+
+// runGuideCurlCommand runs a curl command from the guide and returns the body
+// and HTTP status. It appends a status marker so the test can check the status
+// without changing the extracted command text. The command keeps the $TOKEN
+// placeholder and the token travels in the TOKEN environment variable, so a
+// failing run never prints it.
+func runGuideCurlCommand(t *testing.T, env *e2e.Env, token, command string) (string, int) {
+	t.Helper()
+
+	marker := "__HTTP_STATUS:"
+	script := strings.TrimRight(command, "\n") + " -sS -w '\\n" + marker + "%{http_code}'\n"
+	// The command text comes from docs/guides/jobs.md in this repository. The
+	// test runs it so a change to the guide command fails the test. The text
+	// holds $TOKEN, never the token itself.
+	dir := t.TempDir()
+	const scriptName = "guide-command.sh"
+	if err := os.WriteFile(filepath.Join(dir, scriptName), []byte(script), 0o600); err != nil {
+		t.Fatalf("write guide command: %v", err)
+	}
+	cmd := exec.CommandContext(t.Context(), "bash", scriptName)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "CURL_CA_BUNDLE="+env.CABundle(), "TOKEN="+token)
+	raw, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("guide command failed: %v\noutput: %s", err, raw)
+	}
+
+	text := string(raw)
+	idx := strings.LastIndex(text, marker)
+	if idx < 0 {
+		t.Fatalf("command output lacks status marker: %s", text)
+	}
+	body := strings.TrimRight(text[:idx], "\n")
+	var status int
+	if _, scanErr := fmt.Sscanf(text[idx+len(marker):], "%d", &status); scanErr != nil {
+		t.Fatalf("parse status from %q: %v", text[idx:], scanErr)
+	}
+	return body, status
 }

@@ -53,46 +53,65 @@ func TestRedactHostileServiceRefusesBeforeAnyBlobRead(t *testing.T) {
 		seed    func(r *rig)
 		mod     func(*job.LogRef)
 		name    string
+		id      job.ID
 		version string
 		want    error
+		// wantAsked, when it is not nil, is what the authorizer must have been
+		// asked, in order.
+		wantAsked func(r *rig) []string
 	}{
 		{
 			name:    "a version of another job of the namespace",
+			id:      approveID,
 			version: "jlv-9",
 			seed: func(r *rig) {
 				hostileOtherJob(r, "job-other", r.unit, versionOf("jlv-9"))
 			},
-			mod:  nil,
-			want: job.ErrNotFound,
+			mod:       nil,
+			want:      job.ErrNotFound,
+			wantAsked: nil,
 		},
 		{
+			// The request names the foreign job itself, and the foreign job holds the
+			// version. The caller holds rights on the unit of the request only, so the
+			// check of job:read on the unit of the foreign job is what refuses: the
+			// service asks it, and it never asks for unit:redact there.
 			name:    "a version of a job in another namespace",
+			id:      "job-foreign",
 			version: "jlv-8",
 			seed: func(r *rig) {
 				hostileOtherJob(r, "job-foreign", foreign, versionOf("jlv-8"))
 			},
 			mod:  nil,
 			want: job.ErrNotFound,
+			wantAsked: func(*rig) []string {
+				return []string{string(job.ActionJobRead) + " " + foreign.String()}
+			},
 		},
 		{
-			name:    "a version of a step that still runs",
-			version: redactLogID,
-			seed:    nil,
-			mod:     func(l *job.LogRef) { l.ClosedAt = time.Time{} },
-			want:    history.ErrInProgress,
+			name:      "a version of a step that still runs",
+			id:        approveID,
+			version:   redactLogID,
+			seed:      nil,
+			mod:       func(l *job.LogRef) { l.ClosedAt = time.Time{} },
+			want:      history.ErrInProgress,
+			wantAsked: nil,
 		},
 		{
-			name:    "a version that is redacted already",
-			version: redactLogID,
-			seed:    nil,
-			mod:     func(l *job.LogRef) { l.RedactedAt = closed },
-			want:    history.ErrRedacted,
+			name:      "a version that is redacted already",
+			id:        approveID,
+			version:   redactLogID,
+			seed:      nil,
+			mod:       func(l *job.LogRef) { l.RedactedAt = closed },
+			want:      history.ErrRedacted,
+			wantAsked: nil,
 		},
 		{
 			// A version that a newer version replaced and that is not redacted yet is
 			// the retry of a redaction: the service redacts it. A replaced version
 			// that is redacted already is refused.
 			name:    "a replaced version that is redacted already",
+			id:      approveID,
 			version: redactLogID,
 			seed: func(r *rig) {
 				older := versionOf(redactLogID)
@@ -108,8 +127,9 @@ func TestRedactHostileServiceRefusesBeforeAnyBlobRead(t *testing.T) {
 					}}
 				})
 			},
-			mod:  nil,
-			want: history.ErrRedacted,
+			mod:       nil,
+			want:      history.ErrRedacted,
+			wantAsked: nil,
 		},
 	}
 
@@ -125,11 +145,15 @@ func TestRedactHostileServiceRefusesBeforeAnyBlobRead(t *testing.T) {
 				tc.seed(r)
 			}
 
-			_, err := r.svc.RedactLog(t.Context(), actorOf("carol"), approveID, job.RedactRequest{
+			_, err := r.svc.RedactLog(t.Context(), actorOf("carol"), tc.id, job.RedactRequest{
 				Version: tc.version, Substitutions: subsOf("hunter2"), Reason: "a token in the log",
 			})
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("RedactLog = %v, want %v", err, tc.want)
+			}
+
+			if tc.wantAsked != nil && !slices.Equal(r.authz.asked, tc.wantAsked(r)) {
+				t.Errorf("the authorizer was asked %v, want %v", r.authz.asked, tc.wantAsked(r))
 			}
 
 			// A refused redaction opens no blob, writes no version and redacts nothing.

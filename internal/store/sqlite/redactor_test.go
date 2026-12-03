@@ -17,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/internal/history/historytest"
 	"opendustpan.org/opendustpan/internal/scopeaudit"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/blob"
 	blobfs "opendustpan.org/opendustpan/pkg/blob/fs"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -524,8 +525,14 @@ func (r *retryRig) assertOlderVersionShredded(t *testing.T) {
 	}
 
 	raw, err := r.f.blobs.OpenLogChunk(t.Context(), r.chunk)
-	if err != nil {
+	if errors.Is(err, blob.ErrNotFound) {
 		return // The blob is gone, so it holds no secret.
+	}
+
+	if err != nil {
+		t.Errorf("OpenLogChunk of the older chunk = %v, want a chunk or blob.ErrNotFound", err)
+
+		return
 	}
 
 	_, err = r.f.sealer.OpenContent(t.Context(), r.ref, []byte(r.chunk.BlobKey), raw)

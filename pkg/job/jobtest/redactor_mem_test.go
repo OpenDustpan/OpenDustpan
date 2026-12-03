@@ -525,12 +525,24 @@ func (m *memArtifacts) NoteShredFailure(_ context.Context, sf history.ShredFailu
 
 // RequeueShreds implements history.RedactionLog: each target named in
 // names is pending again, with its count of tries.
-func (m *memArtifacts) RequeueShreds(_ context.Context, names []string) error {
+func (m *memArtifacts) RequeueShreds(_ context.Context, names []string, f namespace.Fence) error {
+	if slices.Contains(names, "") {
+		return fmt.Errorf("%w: a requeued shred target has no name", history.ErrInvalidRedaction)
+	}
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	if err := m.fenced(f); err != nil {
+		return err
+	}
+
 	for id := range m.redactions {
 		r := m.redactions[id]
+		if r.Item.Unit.Namespace != f.Namespace {
+			continue
+		}
+
 		r.Targets = slices.Clone(r.Targets)
 
 		for i := range r.Targets {

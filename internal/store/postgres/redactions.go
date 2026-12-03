@@ -312,15 +312,17 @@ func (s *Store) NoteShredFailure(ctx context.Context, f history.ShredFailure, fe
 
 // RequeueShreds implements history.RedactionLog. It runs in the transaction of
 // the restore, which holds maintenance mode, so it has no installation state
-// check and no fence.
-func (s *Store) RequeueShreds(ctx context.Context, names []string) error {
+// check. It checks the fence in that transaction and changes only the targets
+// of the records of the namespace of the fence.
+func (s *Store) RequeueShreds(ctx context.Context, names []string, fence namespace.Fence) error {
 	if slices.Contains(names, "") {
 		return fmt.Errorf("%w: a requeued shred target has no name", history.ErrInvalidRedaction)
 	}
 
-	return s.inControlTx(ctx, func(q *db.Queries) error {
+	return s.inControlFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
 		for _, name := range names {
-			if _, err := q.RequeueRedactionTarget(ctx, name); err != nil {
+			params := db.RequeueRedactionTargetParams{Ref: name, Namespace: fence.Namespace.String()}
+			if _, err := q.RequeueRedactionTarget(ctx, params); err != nil {
 				return fmt.Errorf("requeue shred target: %w", err)
 			}
 		}

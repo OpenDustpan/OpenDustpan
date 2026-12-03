@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/history/historytest"
+	"opendustpan.org/opendustpan/internal/store/jobstore"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -112,6 +113,62 @@ func TestRedactionRefusesHostileInput(t *testing.T) {
 	got, err := s.GetRedaction(t.Context(), "acme", stored.ID)
 	if err != nil || !got.Pending() {
 		t.Fatalf("the target after a finish under another namespace = %+v, %v, want pending", got, err)
+	}
+}
+
+// TestRedactionRefusesBadPagesAndTimes sends a page size outside the limits and
+// a zero time directly to the adapter. A refused write leaves the target
+// pending with no try.
+func TestRedactionRefusesBadPagesAndTimes(t *testing.T) {
+	t.Parallel()
+
+	s := open(t)
+	acme := createRedactionNamespace(t, s, "acme")
+	at := time.Date(2026, time.October, 17, 9, 0, 0, 0, time.UTC)
+	unit := history.Unit{Namespace: "acme", Tool: "opentofu", ID: "ws-page"}
+
+	stored, err := s.AppendRedaction(t.Context(), history.Redaction{
+		At: at, Item: history.ItemRef{Unit: unit, Kind: secret.ItemKindState, Item: "sv-1"},
+		ID: history.NewRedactionID(), By: history.Actor{Subject: "ana", TokenID: "", JobID: ""},
+		Reason: "a password in a plain attribute", Cause: history.CauseRequest, ItemKey: secret.NewItemKeyID(),
+		AuditHash: "", Blobs: nil, Targets: nil,
+	}, nil, acme)
+	if err != nil {
+		t.Fatalf("append: %v", err)
+	}
+
+	for _, limit := range []int{0, -1, jobstore.MaxRedactionPage + 1} {
+		_, listErr := s.ListRedactions(t.Context(), unit, nil, limit)
+		if !errors.Is(listErr, history.ErrInvalidRedaction) {
+			t.Errorf("ListRedactions limit %d err = %v, want ErrInvalidRedaction", limit, listErr)
+		}
+
+		_, pendingErr := s.ListPendingShreds(t.Context(), "", limit)
+		if !errors.Is(pendingErr, history.ErrInvalidRedaction) {
+			t.Errorf("ListPendingShreds limit %d err = %v, want ErrInvalidRedaction", limit, pendingErr)
+		}
+	}
+
+	err = s.FinishShred(t.Context(), stored.ID, history.LiveTarget, time.Time{}, acme)
+	if !errors.Is(err, history.ErrInvalidRedaction) {
+		t.Errorf("FinishShred with a zero time err = %v, want ErrInvalidRedaction", err)
+	}
+
+	err = s.NoteShredFailure(t.Context(),
+		history.ShredFailure{At: time.Time{}, ID: stored.ID, Target: history.LiveTarget, Text: "x"}, acme)
+	if !errors.Is(err, history.ErrInvalidRedaction) {
+		t.Errorf("NoteShredFailure with a zero time err = %v, want ErrInvalidRedaction", err)
+	}
+
+	got, err := s.GetRedaction(t.Context(), "acme", stored.ID)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+
+	for _, target := range got.Targets {
+		if target.State != history.ShredPending || target.Attempts != 0 {
+			t.Errorf("target %s after refused writes = %+v, want pending with no try", target.Target, target)
+		}
 	}
 }
 

@@ -124,7 +124,7 @@ func (tx redactKeyTx) CreateItemKey(_ context.Context, k secret.ItemKey) (secret
 			return stored, secret.ErrShredded
 		}
 
-		return stored, nil
+		return stored, fmt.Errorf("%w: item key of %s exists", job.ErrConflict, k.Ref.Item)
 	}
 
 	tx.m.keys[k.Ref] = k
@@ -233,8 +233,8 @@ func (m *memRedactionStore) ReserveLogVersion(ctx context.Context, p job.LogVers
 		return job.LogRef{}, job.ErrNotFound
 	}
 
-	if p.ID == p.From || !strings.HasPrefix(p.ID, job.LogVersionIDPrefix) {
-		return job.LogRef{}, fmt.Errorf("%w: next version %q", job.ErrInvalid, p.ID)
+	if err := checkReserveRequest(&p); err != nil {
+		return job.LogRef{}, err
 	}
 
 	if cur, retry, err := replaceableCurrent(&j, p.From); err != nil || retry {
@@ -243,6 +243,10 @@ func (m *memRedactionStore) ReserveLogVersion(ctx context.Context, p job.LogVers
 
 	if _, taken := m.reserved[p.ID]; taken {
 		return job.LogRef{}, fmt.Errorf("%w: log version %s is reserved", job.ErrConflict, p.ID)
+	}
+
+	if _, stored := m.versionAnyLocked(p.ID); stored {
+		return job.LogRef{}, fmt.Errorf("%w: log version %s is stored", job.ErrConflict, p.ID)
 	}
 
 	k, err := p.NewKey(ctx, redactKeyTx{m: m.memArtifacts}, p.Ref, p.Fence)
@@ -259,14 +263,46 @@ func (m *memRedactionStore) ReserveLogVersion(ctx context.Context, p job.LogVers
 	}, nil
 }
 
+// checkReserveRequest returns ErrInvalid when the next ID of p is p.From or has
+// no prefix of a log version, or when p.Ref is not the reference of that ID.
+func checkReserveRequest(p *job.LogVersionReserve) error {
+	if p.ID == p.From || !strings.HasPrefix(p.ID, job.LogVersionIDPrefix) {
+		return fmt.Errorf("%w: next version %q", job.ErrInvalid, p.ID)
+	}
+
+	unit := history.Unit{Namespace: p.Namespace, Tool: "opentofu", ID: "unt-store"}
+
+	wantRef, err := job.LogItem(unit, p.ID).KeyRef()
+	if err != nil || p.Ref != wantRef {
+		return fmt.Errorf("%w: item key reference %+v is not the reference of %s", job.ErrInvalid, p.Ref, p.ID)
+	}
+
+	return nil
+}
+
+// stepOf returns the step of j that holds a current log version, and nil when j
+// has no such step.
+func stepOf(j *job.Job) *job.StepRecord {
+	if len(j.Phases) == 0 || len(j.Phases[0].Steps) == 0 || j.Phases[0].Steps[0].Log == nil {
+		return nil
+	}
+
+	return &j.Phases[0].Steps[0]
+}
+
 // replaceableCurrent checks the current version of the step of j against the
 // version from. It returns the current version and true for a retry (the
 // current version replaces from already), the error for a version that is not
 // replaceable, and false with no error when from is current and replaceable.
 func replaceableCurrent(j *job.Job, from string) (job.LogRef, bool, error) {
-	cur := j.Phases[0].Steps[0].Log
-
 	var none job.LogRef
+
+	step := stepOf(j)
+	if step == nil {
+		return none, false, job.ErrNotFound
+	}
+
+	cur := step.Log
 
 	switch {
 	case cur.ID != from && cur.Replaces == from:
@@ -284,14 +320,37 @@ func replaceableCurrent(j *job.Job, from string) (job.LogRef, bool, error) {
 	}
 }
 
-// checkCommitLocked checks a commit: the blobs, the reserve, the item key and
-// the current version cur of the step. The caller holds the lock.
-func checkCommitLocked(m *memRedactionStore, c *job.LogVersionCommit, cur *job.LogRef) error {
+// checkCommitShape returns ErrInvalid when c.Next is open or redacted, when the
+// chunk rows are not as many as c.Next.Chunks, or when a row is not confirmed
+// or names a blob that is not a log blob of the job.
+func checkCommitShape(c *job.LogVersionCommit) error {
+	if len(c.Chunks) != c.Next.Chunks {
+		return fmt.Errorf("%w: %d chunk rows for %d chunks", job.ErrInvalid, len(c.Chunks), c.Next.Chunks)
+	}
+
+	if c.Next.ClosedAt.IsZero() {
+		return fmt.Errorf("%w: log version %s is open", job.ErrInvalid, c.Next.ID)
+	}
+
+	if !c.Next.RedactedAt.IsZero() {
+		return fmt.Errorf("%w: log version %s is redacted", job.ErrInvalid, c.Next.ID)
+	}
+
 	prefix := "job/" + string(c.Job) + "/log/"
 	for i := range c.Chunks {
 		if !c.Chunks[i].Confirmed || !strings.HasPrefix(c.Chunks[i].BlobKey, prefix) {
 			return fmt.Errorf("%w: chunk %d", job.ErrInvalid, i)
 		}
+	}
+
+	return nil
+}
+
+// checkCommitLocked checks a commit: the blobs, the reserve, the item key and
+// the current version cur of the step. The caller holds the lock.
+func checkCommitLocked(m *memRedactionStore, c *job.LogVersionCommit, cur *job.LogRef) error {
+	if err := checkCommitShape(c); err != nil {
+		return err
 	}
 
 	if m.reserved[c.Next.ID] != c.Job {
@@ -339,7 +398,10 @@ func (m *memRedactionStore) CommitLogVersion(_ context.Context, c job.LogVersion
 			c.Next.Replaces, c.From)
 	}
 
-	step := &j.Phases[0].Steps[0]
+	step := stepOf(&j)
+	if step == nil {
+		return job.LogRef{}, job.ErrNotFound
+	}
 
 	if step.Log.ID == c.Next.ID {
 		return *step.Log, nil
@@ -376,7 +438,7 @@ func (m *memRedactionStore) RedactItem(
 		return m.redactPlanLocked(r, targets, e, f)
 	}
 
-	hit, found := m.versionLocked(r.Item.Item)
+	hit, found := m.versionLocked(f.Namespace, r.Item.Item)
 	if !found {
 		return history.Redaction{}, history.ErrItemNotFound
 	}
@@ -497,9 +559,13 @@ type versionHit struct {
 }
 
 // versionLocked returns the log version with the ID id, and false when no job
-// holds it. The caller holds the lock.
-func (m *memRedactionStore) versionLocked(id string) (versionHit, bool) {
+// of the namespace ns holds it. The caller holds the lock.
+func (m *memRedactionStore) versionLocked(ns namespace.Name, id string) (versionHit, bool) {
 	for jid := range m.jobs {
+		if m.jobNS[jid] != ns {
+			continue
+		}
+
 		j := m.jobs[jid]
 		for i := range j.Phases {
 			for k := range j.Phases[i].Steps {
@@ -507,6 +573,19 @@ func (m *memRedactionStore) versionLocked(id string) (versionHit, bool) {
 					return hit, true
 				}
 			}
+		}
+	}
+
+	return versionHit{ref: nil, current: false}, false
+}
+
+// versionAnyLocked returns the log version with the ID id of any job of any
+// namespace, and false when no job holds it. The caller holds the lock.
+func (m *memRedactionStore) versionAnyLocked(id string) (versionHit, bool) {
+	for jid := range m.jobs {
+		hit, ok := m.versionLocked(m.jobNS[jid], id)
+		if ok {
+			return hit, true
 		}
 	}
 
