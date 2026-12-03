@@ -719,6 +719,35 @@ func TestBuiltInRoleFamilies(t *testing.T) {
 	}
 
 	checkSiteAdministratorActions(t)
+	checkBreakFreezeHolders(t)
+}
+
+// checkBreakFreezeHolders checks the holders of the break-freeze action with
+// fixed answers, so that the check does not follow the code that it checks:
+// the installation operator does not hold it, and the freeze breaker and the
+// site administrator do.
+func checkBreakFreezeHolders(t *testing.T) {
+	t.Helper()
+
+	cases := []struct {
+		role string
+		want bool
+	}{
+		{role: access.RoleInstallationOperator, want: false},
+		{role: access.RoleFreezeBreaker, want: true},
+		{role: access.RoleSiteAdministrator, want: true},
+	}
+
+	for _, tc := range cases {
+		r, ok := access.BuiltInRole(tc.role)
+		if !ok {
+			t.Fatalf("no built-in role %q", tc.role)
+		}
+
+		if got := r.Has(identity.ActionNamespaceBreakFreeze); got != tc.want {
+			t.Errorf("%s has namespace:break-freeze = %v, want %v", tc.role, got, tc.want)
+		}
+	}
 }
 
 // checkSiteAdministratorActions checks that the site administrator holds each
