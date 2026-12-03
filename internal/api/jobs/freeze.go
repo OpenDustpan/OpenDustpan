@@ -345,7 +345,7 @@ func (h *Handler) freezeByID(ctx context.Context, ns namespace.Name, id string) 
 			return freezes[i], nil
 		}
 
-		if len(freezes) < page.Limit {
+		if len(freezes) == 0 || len(freezes) < page.Limit {
 			return none, fmt.Errorf("%w: freeze %s", errFreezeUnlisted, id)
 		}
 
