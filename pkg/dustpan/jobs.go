@@ -10,6 +10,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/jobtoken"
 	"opendustpan.org/opendustpan/pkg/runner"
+	"opendustpan.org/opendustpan/pkg/secret"
 )
 
 // WithJobStore sets the store of jobs. With it, the server serves the jobs
@@ -116,19 +117,44 @@ func newJobsHandler(svc services, cfg *settings, onFailure func(), starter job.S
 // the job store, the blob store and the item key sealer. It returns nil when
 // the server lacks one of them (false): the server then serves no log route.
 func newJobArtifactReader(svc services, cfg *settings) (*job.ArtifactReads, bool, error) {
+	p, ok, err := newJobArtifactParts(svc, cfg)
+	if err != nil || !ok {
+		return nil, false, err
+	}
+
+	reader, err := job.NewArtifactReader(p.records, p.blobs, p.sealer, jobNamespaces{namespaces: svc.namespaces})
+	if err != nil {
+		return nil, false, fmt.Errorf("job log reader: %w", err)
+	}
+
+	return reader, true, nil
+}
+
+// jobArtifactParts are the ports that the reader and the store of job logs
+// share.
+type jobArtifactParts struct {
+	records job.RecordStore
+	blobs   *job.ArtifactBlobs
+	sealer  *secret.ItemKeySealer
+}
+
+// newJobArtifactParts builds the ports of the reader and the store of job logs:
+// the record store of the job store, the artifact blobs and the item key
+// sealer. It returns false when the server lacks one of them.
+func newJobArtifactParts(svc services, cfg *settings) (jobArtifactParts, bool, error) {
 	records, ok := cfg.jobStore.(job.RecordStore)
 	if !ok || cfg.blobStore == nil || svc.namespaces == nil || cfg.updateStore == nil || cfg.namespaceStore == nil {
-		return nil, false, nil
+		return jobArtifactParts{records: nil, blobs: nil, sealer: nil}, false, nil
 	}
 
 	refusals, err := blobRefusalsOf(cfg.namespaceStore, job.ArtifactBlobFamily(), cfg.now)
 	if err != nil {
-		return nil, false, err
+		return jobArtifactParts{records: nil, blobs: nil, sealer: nil}, false, err
 	}
 
 	blobs, err := job.NewArtifactBlobs(cfg.blobStore, refusals)
 	if err != nil {
-		return nil, false, fmt.Errorf("job log blobs: %w", err)
+		return jobArtifactParts{records: nil, blobs: nil, sealer: nil}, false, fmt.Errorf("job log blobs: %w", err)
 	}
 
 	sealer, err := newItemSealerOf(&itemSealerInputs{
@@ -136,15 +162,36 @@ func newJobArtifactReader(svc services, cfg *settings) (*job.ArtifactReads, bool
 		wrapper: cfg.secretWrapper, now: cfg.now,
 	})
 	if err != nil {
-		return nil, false, fmt.Errorf("job log reader: %w", err)
+		return jobArtifactParts{records: nil, blobs: nil, sealer: nil}, false, fmt.Errorf("job log reader: %w", err)
 	}
 
-	reader, err := job.NewArtifactReader(records, blobs, sealer, jobNamespaces{namespaces: svc.namespaces})
+	return jobArtifactParts{records: records, blobs: blobs, sealer: sealer}, true, nil
+}
+
+// newJobArtifactStore builds the store of job logs that redacts a log, over the
+// ports of the reader and the redaction store of the job store. It returns nil
+// when the server lacks one of them (false): the service then answers that it
+// cannot redact a log, and the server keeps no half-built store.
+func newJobArtifactStore(svc services, cfg *settings) (*job.ArtifactStores, bool, error) {
+	redactions, ok := cfg.jobStore.(job.RedactionStore)
+	if !ok {
+		return nil, false, nil
+	}
+
+	p, ok, err := newJobArtifactParts(svc, cfg)
+	if err != nil || !ok {
+		return nil, false, err
+	}
+
+	store, err := job.NewArtifactStore(job.ArtifactStoreConfig{
+		Records: p.records, Redactions: redactions, Jobs: cfg.jobStore, Blobs: p.blobs, Sealer: p.sealer,
+		Namespaces: jobNamespaces{namespaces: svc.namespaces}, Now: cfg.now,
+	})
 	if err != nil {
-		return nil, false, fmt.Errorf("job log reader: %w", err)
+		return nil, false, fmt.Errorf("job log store: %w", err)
 	}
 
-	return reader, true, nil
+	return store, true, nil
 }
 
 // FlushError sends the data written so far to the client, so a stream, such as a

@@ -211,6 +211,18 @@ var devColumnDecisions = map[string]devDecision{
 		reason: "history text of who broke the glass; a review records a use that already happened and " +
 			"grants no authority",
 	},
+	"redactions.actor_subject": {
+		strip:  false,
+		reason: "history text of who redacted the item; a record grants no authority",
+	},
+	"redactions.actor_token_id": {
+		strip:  false,
+		reason: "ID of the token that redacted the item, as history; a record grants no authority",
+	},
+	"redactions.actor_job_id": {
+		strip:  false,
+		reason: "ID of the job that redacted the item, as history; a record grants no authority",
+	},
 	"unmanaged_scans.started_by": {
 		strip:  false,
 		reason: "history text of who started the sweep; a sweep grants no authority",

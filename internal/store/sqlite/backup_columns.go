@@ -478,6 +478,7 @@ func sqliteLaterBackupTables() []sqliteBackupTable {
 		sqliteSinkBackupTables(),
 		sqliteTriggerBackupTables(),
 		sqliteItemKeyBackupTables(),
+		sqliteRedactionBackupTables(),
 		sqliteSettingBackupTables(),
 		sqlitePlacementBackupTables(),
 		sqliteOutputSharingBackupTables(),

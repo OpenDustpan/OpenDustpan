@@ -88,6 +88,7 @@ type logBody struct {
 	RedactedAt time.Time `json:"redactedAt"`
 	ReplacedBy string    `json:"replacedBy"`
 	Matches    int       `json:"matches"`
+	Replaces   string    `json:"replaces,omitempty"`
 }
 
 type stepRecordBody struct {
@@ -97,6 +98,7 @@ type stepRecordBody struct {
 	StartedAt  time.Time `json:"startedAt"`
 	FinishedAt time.Time `json:"finishedAt"`
 	Log        *logBody  `json:"log"`
+	Earlier    []logBody `json:"earlier,omitempty"`
 }
 
 type planPartBody struct {
@@ -307,7 +309,7 @@ func encodeLog(l *job.LogRef) *logBody {
 	return &logBody{
 		ID: l.ID, ItemKey: string(l.ItemKey), Version: l.Version, Chunks: l.Chunks, SHA256: l.SHA256, Size: l.Size,
 		CreatedAt: l.CreatedAt, ClosedAt: l.ClosedAt, ExpiresAt: l.ExpiresAt, RedactedAt: l.RedactedAt,
-		ReplacedBy: l.ReplacedBy, Matches: l.Matches,
+		ReplacedBy: l.ReplacedBy, Matches: l.Matches, Replaces: l.Replaces,
 	}
 }
 
@@ -319,8 +321,7 @@ func decodeLog(b *logBody) *job.LogRef {
 	return &job.LogRef{
 		ID: b.ID, ItemKey: secret.ItemKeyID(b.ItemKey), Version: b.Version, Chunks: b.Chunks, SHA256: b.SHA256,
 		Size: b.Size, CreatedAt: b.CreatedAt, ClosedAt: b.ClosedAt, ExpiresAt: b.ExpiresAt,
-		RedactedAt: b.RedactedAt, ReplacedBy: b.ReplacedBy, Matches: b.Matches,
-		Replaces: "",
+		RedactedAt: b.RedactedAt, ReplacedBy: b.ReplacedBy, Matches: b.Matches, Replaces: b.Replaces,
 	}
 }
 
@@ -403,9 +404,18 @@ func encodePhase(p *job.Phase) phaseBody {
 
 	for i := range p.Steps {
 		s := &p.Steps[i]
+		// Keep a nil slice when there is no earlier version, so that the decoded job equals the original.
+		var earlier []logBody
+		if len(s.Earlier) > 0 {
+			earlier = make([]logBody, 0, len(s.Earlier))
+		}
+		for e := range s.Earlier {
+			earlier = append(earlier, *encodeLog(&s.Earlier[e]))
+		}
+
 		out.Steps = append(out.Steps, stepRecordBody{
 			Name: s.Name, Token: s.Token, ExitCode: s.ExitCode, StartedAt: s.StartedAt, FinishedAt: s.FinishedAt,
-			Log: encodeLog(s.Log),
+			Log: encodeLog(s.Log), Earlier: earlier,
 		})
 	}
 
@@ -437,10 +447,19 @@ func decodePhase(b *phaseBody) job.Phase {
 
 	for i := range b.Steps {
 		s := &b.Steps[i]
+		// Keep a nil slice when there is no earlier version, so that the decoded job equals the original.
+		var earlier []job.LogRef
+		if len(s.Earlier) > 0 {
+			earlier = make([]job.LogRef, 0, len(s.Earlier))
+		}
+		for e := range s.Earlier {
+			earlier = append(earlier, *decodeLog(&s.Earlier[e]))
+		}
+
 		out.Steps = append(out.Steps, job.StepRecord{
 			Name: s.Name, Token: s.Token, ExitCode: s.ExitCode, StartedAt: s.StartedAt, FinishedAt: s.FinishedAt,
 			Log:     decodeLog(s.Log),
-			Earlier: nil,
+			Earlier: earlier,
 		})
 	}
 
