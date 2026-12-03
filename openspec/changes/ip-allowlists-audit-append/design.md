@@ -16,7 +16,7 @@ The audit log is append-only per scope. A caller that writes "the first entry fo
 | `audit.ConditionalAppender` | NEW port in `pkg/audit/audit.go`; one method. |
 | `AppendIfNewestDiffers` | `(ctx, fence namespace.Fence, e Entry, differs func(newest Entry, found bool) bool) (Entry, bool, error)`. The bool result is true when it appended. |
 | Errors | As Append: `audit.ErrInvalidEntry`, `namespace.ErrNotFound`, `namespace.ErrFenced`. |
-| Queries | NEW in both `queries.sql`: the newest entry of one action in one scope. |
+| Queries | NEW in `internal/store/sqlite/queries.sql` and `internal/store/postgres/queries.sql`: the newest entry of one action in one scope. |
 | `audit.Conditional` | NEW type: `Entry` and `Differs`. |
 | `access.RecordingCreator` | NEW port: `CreateNamespaceWithGrantRecording(ctx, ns, g, e, rec audit.Conditional) error`. |
 | `namespace.RecordingStore` | NEW port: `CreateNamespaceRecording(ctx, ns, rec audit.Conditional) error`. |

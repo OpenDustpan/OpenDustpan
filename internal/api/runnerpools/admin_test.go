@@ -405,6 +405,84 @@ func TestPoolUpdate(t *testing.T) {
 	}
 }
 
+// TestSweepPurposeOnTeamPool proves that a pool of a namespace can have the
+// purpose sweeps, that an unknown purpose stores nothing, that every pool
+// belongs to one namespace, and that a pool keeps the purpose that it was
+// made with.
+func TestSweepPurposeOnTeamPool(t *testing.T) {
+	t.Parallel()
+
+	e := newEnv(t)
+	path := "/api/dustpan/v1/namespaces/acme/runner-pools"
+
+	status, body := e.admin(http.MethodPost, path, map[string]any{"name": "sweepers", "purpose": "sweeps"})
+	if status != http.StatusCreated {
+		t.Fatalf("create a sweep pool = %d %s, want 201", status, body)
+	}
+
+	status, body = e.admin(http.MethodGet, path, nil)
+	if status != http.StatusOK {
+		t.Fatalf("list the pools of the namespace = %d %s, want 200", status, body)
+	}
+
+	if !strings.Contains(string(body), `"purpose":"sweeps"`) {
+		t.Fatalf("list the pools = %d %s, want the sweep purpose of the pool", status, body)
+	}
+
+	requireUnknownPurposeStoresNothing(t, e, path)
+	requirePoolBelongsToItsNamespace(t, e, path)
+
+	status, body = e.admin(http.MethodPatch, path+"/sweepers", map[string]any{"purpose": "jobs"})
+	if status != http.StatusConflict {
+		t.Fatalf("update a sweep pool with another purpose = %d %s, want 409", status, body)
+	}
+
+	status, body = e.admin(http.MethodGet, path+"/sweepers", nil)
+	if status != http.StatusOK || !strings.Contains(string(body), `"purpose":"sweeps"`) {
+		t.Fatalf("get a sweep pool = %d %s, want its purpose to stay sweeps", status, body)
+	}
+}
+
+// requireUnknownPurposeStoresNothing proves the unknown purpose scenario: a
+// create with a purpose that is not jobs or sweeps answers 400 and stores no
+// pool.
+func requireUnknownPurposeStoresNothing(t *testing.T, e *env, path string) {
+	t.Helper()
+
+	status, body := e.admin(http.MethodPost, path, map[string]any{"name": "survey", "purpose": "scan"})
+	if status != http.StatusBadRequest {
+		t.Fatalf("create a pool with an unknown purpose = %d %s, want 400", status, body)
+	}
+
+	status, body = e.admin(http.MethodGet, path+"/survey", nil)
+	if status != http.StatusNotFound {
+		t.Fatalf("get a pool with an unknown purpose = %d %s, want 404", status, body)
+	}
+
+	status, body = e.admin(http.MethodGet, path, nil)
+	if status != http.StatusOK || strings.Contains(string(body), `"name":"survey"`) {
+		t.Fatalf("list the pools = %d %s, want no pool with an unknown purpose", status, body)
+	}
+}
+
+// requirePoolBelongsToItsNamespace proves that every pool belongs to one
+// namespace, whatever its purpose. The sweep pool
+// names its namespace, and no pool route exists outside a namespace.
+func requirePoolBelongsToItsNamespace(t *testing.T, e *env, path string) {
+	t.Helper()
+
+	status, body := e.admin(http.MethodGet, path+"/sweepers", nil)
+	if status != http.StatusOK || !strings.Contains(string(body), `"namespace":"acme"`) {
+		t.Fatalf("get a sweep pool = %d %s, want its namespace acme", status, body)
+	}
+
+	status, body = e.admin(http.MethodPost, "/api/dustpan/v1/runner-pools",
+		map[string]any{"name": "fleet", "purpose": "sweeps"})
+	if status != http.StatusNotFound {
+		t.Fatalf("create a pool with no namespace = %d %s, want 404", status, body)
+	}
+}
+
 // onlyIn allows every action on the objects of one namespace.
 type onlyIn struct {
 	ns namespace.Name

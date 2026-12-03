@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/proxysessionsvc"
 	"opendustpan.org/opendustpan/pkg/blob"
+	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -26,13 +27,14 @@ import (
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
-// RunnerStores are the ports of runner pools, runners, join tokens and job
-// sessions. Both SQL adapters serve them from the same database connection
-// as the other ports.
+// RunnerStores are the ports of runner pools, runners, join tokens, job
+// sessions and sweep claims. Both SQL adapters serve them from the same
+// database connection as the other ports.
 type RunnerStores interface {
 	runner.PoolStore
 	runner.MemberStore
 	runner.SessionStore
+	runner.SweepClaimStore
 }
 
 // WithRunners sets the stores of the runner protocol. With them and a public
@@ -153,6 +155,111 @@ func WithJobRecorder(r job.CheckedRecorder) Option {
 	return func(o *settings) { o.jobRecorder = r }
 }
 
+// hasSweepStores reports whether the server has the sweep store, the blob
+// store, the durable store and the secret key store. Without them the sweep
+// pool gets no work and the report route answers not-found.
+func hasSweepStores(cfg *settings, svc services) bool {
+	return cfg.scanStore != nil && cfg.blobStore != nil && cfg.durableStore != nil && svc.secrets != nil
+}
+
+// sweepStoreCount is the number of stores that a sweep claimer needs: the scan
+// store, the blob store, the durable store and the secret key store.
+const sweepStoreCount = 4
+
+// logMissingSweepStores logs one startup warning that names each store that a
+// sweep claimer needs but the server did not get.
+func logMissingSweepStores(cfg *settings, svc services) {
+	missing := make([]string, 0, sweepStoreCount)
+	if cfg.scanStore == nil {
+		missing = append(missing, "scan")
+	}
+
+	if cfg.blobStore == nil {
+		missing = append(missing, "blob")
+	}
+
+	if cfg.durableStore == nil {
+		missing = append(missing, "durable")
+	}
+
+	if svc.secrets == nil {
+		missing = append(missing, "secret")
+	}
+
+	if len(missing) == 0 {
+		return
+	}
+
+	cfg.logger.Warn("sweep claimer not built: missing stores", slog.String("missing", strings.Join(missing, ", ")))
+}
+
+// sweepClaimerSlot holds the sweep claimer of the server. Its claimer is nil
+// when the server lacks a store that a sweep needs.
+type sweepClaimerSlot struct {
+	claimer runner.SweepClaimer
+}
+
+// newSweepClaimerSlot builds the sweep claimer over the stores of the server,
+// or returns an empty slot when the server lacks one of them.
+func newSweepClaimerSlot(cfg *settings, svc services) (sweepClaimerSlot, error) {
+	if !hasSweepStores(cfg, svc) {
+		logMissingSweepStores(cfg, svc)
+		return sweepClaimerSlot{claimer: nil}, nil
+	}
+
+	entries, err := auditStoreOf(cfg)
+	if err != nil {
+		return sweepClaimerSlot{claimer: nil}, err
+	}
+
+	server, err := serverAuditOf(cfg.namespaceStore)
+	if err != nil {
+		return sweepClaimerSlot{claimer: nil}, err
+	}
+
+	scopes := newSweepScopeReader(cfg.runners, svc.namespaces)
+	denials := newSweepDenials(entries, cfg.now, cfg.logger).
+		withServer(server).
+		withHome(&sweepHome{operations: cfg.durableStore, scopes: scopes})
+	states := newSweepStateStore(cfg.scanStore, cfg.now, denials)
+	reports := newSweepReportStore(
+		cfg.blobStore, svc.secrets, cfg.scanStore, cfg.durableStore, denials,
+	)
+
+	operations := sweepOperations{Store: cfg.durableStore, claims: cfg.runners}
+
+	built, err := runner.NewSweepClaimer(
+		operations, scopes, reports, states, runner.WithSweepClaimerLogger(cfg.logger),
+	)
+	if err != nil {
+		return sweepClaimerSlot{claimer: nil}, fmt.Errorf("sweep claimer: %w", err)
+	}
+
+	return sweepClaimerSlot{claimer: built}, nil
+}
+
+// sweepOperations is the runner.SweepOperationStore of the server: the sweep
+// claim of the runner stores, which reads the pool and checks the fence in the
+// claim transaction, and the durable store for the moves after the claim.
+// Both SQL adapters serve the two from one database.
+type sweepOperations struct {
+	durable.Store
+
+	claims runner.SweepClaimStore
+}
+
+// ClaimSweep implements runner.SweepOperationStore.
+func (o sweepOperations) ClaimSweep(
+	ctx context.Context, pool string, req durable.ClaimRequest, fence namespace.Fence,
+) (durable.Operation, error) {
+	op, err := o.claims.ClaimSweep(ctx, pool, req, fence)
+	if err != nil {
+		return durable.Operation{}, fmt.Errorf("claim the sweep of pool %s: %w", pool, err)
+	}
+
+	return op, nil
+}
+
 // wireClaimerGate gives the claimer its apply gate, so that its Finish denies
 // an apply without a claim even when the session layer is removed.
 //
@@ -263,9 +370,14 @@ func newRunnerHandler(
 		return nil, err
 	}
 
+	sweeps, err := newSweepClaimerSlot(cfg, svc)
+	if err != nil {
+		return nil, err
+	}
+
 	handler, err := runnerapi.NewHandler(runnerapi.Config{
 		Namespaces: svc.namespaces, Pools: cfg.runners, Members: cfg.runners, Handoffs: cfg.runners,
-		Claimer: claimer, Sweeps: nil, Operations: cfg.durableStore,
+		Claimer: claimer, Sweeps: sweeps.claimer, Operations: cfg.durableStore,
 		Recorder: deps.recorder, Jobs: cfg.jobStore, Authenticator: cfg.authenticator,
 		Authorizer: cfg.authorizer, Sessions: cfg.sessionCookies, Logger: cfg.logger, Release: release,
 		ServerURL: publicURL, Now: cfg.now, PollInterval: 0,

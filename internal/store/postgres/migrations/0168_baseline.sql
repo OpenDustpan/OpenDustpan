@@ -1719,6 +1719,7 @@ CREATE TABLE unmanaged_scans (
     reason text NOT NULL,
     scopes_json text NOT NULL,
     counts_json text NOT NULL,
+    report_key text DEFAULT ''::text NOT NULL,
     created_at_ms bigint NOT NULL,
     ended_at_ms bigint NOT NULL,
     CONSTRAINT unmanaged_scans_kind_check CHECK ((kind = ANY (ARRAY['cloud'::text, 'state'::text]))),
