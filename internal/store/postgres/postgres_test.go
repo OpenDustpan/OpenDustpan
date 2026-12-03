@@ -125,6 +125,25 @@ func TestAccessConcurrency(t *testing.T) {
 	})
 }
 
+// TestCoverConcurrent runs the cases of a cover check that races a write on
+// a second handle of the same schema.
+func TestCoverConcurrent(t *testing.T) {
+	t.Parallel()
+
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL cover concurrency suite", envURL)
+	}
+
+	storetest.RunCoverConcurrent(t, func(t *testing.T) (storetest.CoverStore, storetest.CoverStore) {
+		t.Helper()
+
+		schemaURL := isolatedURL(t, base)
+
+		return openURL(t, schemaURL), openURL(t, schemaURL)
+	})
+}
+
 // TestDelegation runs the suite of the tokens of service principals.
 func TestDelegation(t *testing.T) {
 	t.Parallel()

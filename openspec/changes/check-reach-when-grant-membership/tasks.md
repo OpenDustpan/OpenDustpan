@@ -1,6 +1,6 @@
 ## 0. Confirm against the code first
 
-- [ ] 0.1 Confirm against the code first: read each fact of "What main already does" at its file, line and function on the current main, and record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
+- [x] 0.1 Confirm against the code first: read each fact of "What main already does" at its file, line and function on the current main, and record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
 
 ## 1. Failing tests first
 
@@ -9,12 +9,12 @@
 
 ## 2. Implementation
 
-- [ ] 2.1 Add the cover proof, the check inside the write transaction and the approved reach in pkg/access/service.go, pkg/principal/service.go (AddMember, line 529) and the store port of pkg/principal/store.go, with conformance cases in the NEW file pkg/principal/principaltest/cover_member_add.go. Check: go test ./pkg/access/... ./pkg/principal/... passes
+- [x] 2.1 Add the cover proof, the check inside the write transaction and the approved reach in pkg/access/service.go, pkg/principal/service.go (AddMember, line 529) and the store port of pkg/principal/store.go, with conformance cases in the NEW file pkg/principal/principaltest/cover_member_add.go. Check: go test ./pkg/access/... ./pkg/principal/... passes
 
 ## 3. Store adapters and backup
 
-- [ ] 3.1 Add the approved reach column to both adapters. Edit internal/store/sqlite/access.go and internal/store/postgres/access.go, add the column to internal/store/sqlite/migrations/0168_baseline.sql and internal/store/postgres/migrations/0168_baseline.sql, and the queries in name order to internal/store/sqlite/queries.sql and internal/store/postgres/queries.sql. Regenerate the generated query code with `make generate`; never edit it by hand. Check: go test -timeout 60m ./internal/store/sqlite/... ./internal/store/postgres/... -run 'TestAccessConformance' passes
-- [ ] 3.2 Put the column in the backup and in the restore: pkg/backup/access_tables.go, pkg/backup/portable_tables.go, internal/store/sqlite/backup_columns.go and internal/store/postgres/backup.go. Record the column in pkg/backup/devstrip_coverage_test.go (strip or keep, with a reason). Check: go test ./pkg/backup/... passes
+- [x] 3.1 Add the approved reach column to both adapters. Edit internal/store/sqlite/access.go and internal/store/postgres/access.go, add the column to internal/store/sqlite/migrations/0168_baseline.sql and internal/store/postgres/migrations/0168_baseline.sql, and the queries in name order to internal/store/sqlite/queries.sql and internal/store/postgres/queries.sql. Regenerate the generated query code with `make generate`; never edit it by hand. Check: go test -timeout 60m ./internal/store/sqlite/... ./internal/store/postgres/... -run 'TestAccessConformance' passes
+- [x] 3.2 Put the column in the backup and in the restore: pkg/backup/access_tables.go, pkg/backup/portable_tables.go, internal/store/sqlite/backup_columns.go and internal/store/postgres/backup.go. Record the column in pkg/backup/devstrip_coverage_test.go (strip or keep, with a reason). Check: go test ./pkg/backup/... passes
 
 ## 4. Side effects (computed from main)
 
@@ -23,5 +23,5 @@
 ## 5. Definition of done
 
 - [ ] 5.1 Add e2e steps in the NEW file e2e/cover_grant_test.go with a site administrator access token, through the existing routes POST /api/server/grants and POST /api/server/groups/{id}/members, and read the approved reach from GET /api/server/principals/{id}/access-review. Check: make e2e passes.
-- [ ] 5.2 Add a section about the approved reach and the refusal text to docs/guides/principals-and-groups.md, and walk the user path from it. Check: make docs-lint passes
+- [x] 5.2 Add a section about the approved reach and the refusal text to docs/guides/principals-and-groups.md, and walk the user path from it. Check: make docs-lint passes
 - [ ] 5.3 Run the full check. Check: make check with zero findings. Confirmed by: CI (the agent runs the fast checks only)

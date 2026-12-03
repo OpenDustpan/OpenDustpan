@@ -396,7 +396,7 @@ func (s *Service) Grant(ctx context.Context, e audit.Entry, granter identity.Pri
 
 	g := Grant{
 		CreatedAt: s.Now(), Condition: nil, Object: in.Object, ID: s.newID(grantIDPrefix),
-		Role: role.ID, CreatedBy: granter.Subject, Subject: in.Subject,
+		Role: role.ID, CreatedBy: granter.Subject, Subject: in.Subject, approvedReach: nil,
 	}
 
 	// The store checks the role and the actions of granter again in the
@@ -710,7 +710,7 @@ func (s *Service) CreateNamespace(
 	g := Grant{
 		CreatedAt: s.Now(), Condition: nil, Object: identity.NamespaceObject(ns.Name), ID: s.newID(grantIDPrefix),
 		Role: RoleNamespaceAdmin, CreatedBy: creator.Subject,
-		Subject: Subject{Kind: SubjectPrincipal, ID: record.ID},
+		Subject: Subject{Kind: SubjectPrincipal, ID: record.ID}, approvedReach: nil,
 	}
 
 	if err := s.store.CreateNamespaceWithGrant(ctx, ns, g, change(e, g.CreatedAt, GrantRef(g))); err != nil {

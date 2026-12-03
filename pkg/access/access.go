@@ -439,15 +439,32 @@ func KindOf(obj identity.Object) (ObjectKind, bool) {
 // Service reads the current name.
 // Condition is empty: it is room for the attribute conditions of ADR 52
 // decision 9, and no decision reads it yet. CreatedBy names the subject of
-// the principal that made the grant.
+// the principal that made the grant. The approved reach is the sorted set
+// of action and object pairs that the caller held when a token-right grant
+// was approved; it is empty for grants that do not carry a cover proof.
 type Grant struct {
-	CreatedAt time.Time
-	Condition *string
-	Object    identity.Object
-	ID        string
-	Role      string
-	CreatedBy string
-	Subject   Subject
+	CreatedAt     time.Time
+	Condition     *string
+	Object        identity.Object
+	ID            string
+	Role          string
+	CreatedBy     string
+	Subject       Subject
+	approvedReach []HeldAction
+}
+
+// ApprovedReach returns the sorted set of action and object pairs that the
+// caller held when a token-right grant was approved. It returns nil for a
+// grant that carries no cover proof.
+func (g Grant) ApprovedReach() []HeldAction {
+	return slices.Clone(g.approvedReach)
+}
+
+// WithApprovedReach returns a copy of g whose approved reach is reach.
+func (g Grant) WithApprovedReach(reach []HeldAction) Grant {
+	g.approvedReach = slices.Clone(reach)
+
+	return g
 }
 
 // Role is a named set of actions. A built-in role has a fixed ID, which is

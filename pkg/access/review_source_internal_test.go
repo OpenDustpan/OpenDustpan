@@ -18,7 +18,7 @@ func entryOf(holder, source, rule string) ReviewEntry {
 			RevokedAt: nil, LastAccessAt: nil, MemberCount: nil, Via: nil, SubjectName: "", RevokedBy: "",
 			Grant: Grant{
 				CreatedAt: time.Time{}, Condition: nil, Object: identity.Object{}, ID: "", Role: "",
-				CreatedBy: "", Subject: Subject{Kind: "", ID: ""},
+				CreatedBy: "", Subject: Subject{Kind: "", ID: ""}, approvedReach: nil,
 			},
 			LastAccessTracked: false,
 		},

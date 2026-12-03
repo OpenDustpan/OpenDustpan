@@ -100,6 +100,23 @@ func TestAccessConcurrency(t *testing.T) {
 	})
 }
 
+// TestCoverConcurrent runs the cases of a cover check that races a write on
+// the same database handle.
+func TestCoverConcurrent(t *testing.T) {
+	t.Parallel()
+
+	storetest.RunCoverConcurrent(t, func(t *testing.T) (storetest.CoverStore, storetest.CoverStore) {
+		t.Helper()
+
+		path := filepath.Join(t.TempDir(), "dustpan.db")
+		copyTemplate(t, path)
+
+		s := openPath(t, path)
+
+		return s, s
+	})
+}
+
 // TestDelegation runs the suite of the tokens of service principals.
 func TestDelegation(t *testing.T) {
 	t.Parallel()
