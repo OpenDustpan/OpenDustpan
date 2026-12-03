@@ -10,7 +10,7 @@ Issue: #1255.
 
 The user path this change must make work:
 
-1. **SDK.** Embedder calls the pruneExpired method of the decision record port with a cutoff time and a batch size, and gets the IDs that the method deleted.
+1. **SDK.** Embedder calls the PruneExpired method of the decision record port with a cutoff time and a batch size, and gets the IDs that the method deleted.
 2. **API.** Namespace administrator reads state.write decision records through the existing record read route. Records past the cutoff disappear after a later sweep calls the method.
 3. **Docs page.** Operator reads the docs page for decision record retention. The page says that the schedule comes with the follow-up change.
 
@@ -29,7 +29,7 @@ Evidence for the claims above:
 
 ## What Changes
 
-- Add the pruneExpired method to the decision record port in pkg/gate/store.go, with a conformance test for each adapter.
+- Add the PruneExpired method to the decision record port in pkg/gate/store.go, with a conformance test for each adapter.
 - Keep one decision record for each state.write evaluation, also when no gate exists.
 - Keep the held-lock behavior: a retry on a held workspace asks no guard and writes no record.
 
