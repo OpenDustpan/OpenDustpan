@@ -29,7 +29,7 @@ Errors the person may hit, and the one command that helps:
 Evidence for the claims above:
 
 - An e2e file for IP allowlists exists. Proof: e2e/ipallow_test.go
-- A guide for IP allowlists exists. Proof: docs/guides/ip-allowlists.md
+- A guide for IP allowlists exists. Proof: (read only) `docs/guides/ip-allowlists.md`
 
 ## What Changes
 
@@ -68,10 +68,10 @@ Tasks 1.1 to 4.2 of version 7 are on main. The builder lane that checked them re
 | 1.2 invalid CIDR on `PATCH` | `TestInvalidCidrRefused` (`pkg/dustpan/ipallow_cidr_test.go:16`), `TestTooManyCidrsRefused` (`pkg/dustpan/ipallow_cidr_test.go:65`) |
 | 1.3 spoofed proxy header | `TestRecordedAddressIgnoresUntrustedHeader` (`pkg/dustpan/ipallow_proxy_test.go:18`) |
 | 1.4 any list denies | `TestDenyAnyListDenies` (`pkg/dustpan/ipallow_deny_internal_test.go:44`). It drives the checker with a namespace list that no production caller passes (see "What main lacks") |
-| 2.0 error code | `internal/errcode/catalog_ipallowlist.go`, `internal/errcode/testdata/catalog/ip-allowlist.txt`, `TestParseListMaxEntries` (`pkg/ipallow/list_test.go:117`) |
-| 2.1 flag and list keys | `pkg/ipallow/settings.go:13,16`, `TestInstallationListReducesSecurity` (`pkg/ipallow/settings_test.go:13`) |
+| 2.0 error code | (read only) `internal/errcode/catalog_ipallowlist.go`, (read only) `internal/errcode/testdata/catalog/ip-allowlist.txt`, `TestParseListMaxEntries` (`pkg/ipallow/list_test.go:117`) |
+| 2.1 flag and list keys | (read only) `pkg/ipallow/settings.go`, lines 13 and 16, `TestInstallationListReducesSecurity` (`pkg/ipallow/settings_test.go:13`) |
 | 2.2 checker on the request path | `admit` (`pkg/dustpan/ipallow.go:470`), `TestAllowlistGateFailsClosed` (`pkg/dustpan/ipallow_deny_internal_test.go:223`), `TestAdmitAnswersUnavailableForAStoppedDatabase` (`pkg/dustpan/ipallow_deny_internal_test.go:375`), `TestAllowlistRequestSkipsProbes` (`pkg/dustpan/ipallow_deny_internal_test.go:98`), `TestAllowlistRefusalWritesAuditEntry` (`pkg/dustpan/ipallow_deny_internal_test.go:415`), `TestContains` (`pkg/ipallow/list_test.go:137`, row "mapped ipv4 in a v4 list") |
-| 2.3 docs page | `docs/guides/ip-allowlists.md`, `TestE2EIPAllowlistsDocsPage` (`e2e/ip_allowlists_docs_test.go:23`) |
+| 2.3 docs page | (read only) `docs/guides/ip-allowlists.md`, `TestE2EIPAllowlistsDocsPage` (`e2e/ip_allowlists_docs_test.go:23`) |
 | 3.1 generated files | `internal/api/apidesc/openapi.json` and the clients on main |
 | 4.2 e2e with the real CLIs | `TestIPAllowlists` (`e2e/ipallow_test.go:26`) |
 

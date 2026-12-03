@@ -41,7 +41,7 @@ Depends on:
 
 ## What main lacks
 
-- No view of the settings resource. Proof: `rg -n 'settings/(session-policy|token-policy|ip-allowlist)' pkg internal --glob '*.go' --glob '!*_test.go'` prints nothing (exit 1). Only a test table names the planned paths of the other two policies (`pkg/dustpan/apidesc_test.go:605`).
+- No view of the settings resource. Proof: `rg -n 'settings/(session-policy|token-policy|ip-allowlist)' pkg internal --glob '*.go' --glob '!*_test.go'` prints nothing (exit 1). Only a test table names the planned paths of the other two policies ((read only) `pkg/dustpan/apidesc_test.go`, line 605).
 
 ## ADR check
 
@@ -53,11 +53,11 @@ Each quote is copied from the file in `docs/adr/`. The "Changed by" chains and t
 - Changed by: ADR 227 changes decision 3; ADR 232 changes decision 6; ADR 235 changes decision 6; ADR 301 extends decision 2; ADR 365 changes decision 5; ADR 373 extends decision 1; ADR 385 changes decision 3. Chain to the end: ADR 227, ADR 232, ADR 235, ADR 301, ADR 365, ADR 373, ADR 385. ADR 385 is owner-tagged (owner, 2026-11-15).
 - Current rule: this ADR, with ADR 227, 232, 235, 301, 365, 373, 385.
 - Quote (decision 7, `docs/adr/0212-planner-role-smtp-settings-fresh-mfa-proxies-restore-audit-and-branding.md:256`): "`/api/dustpan/v1/namespaces/{namespace}/settings/ip-allowlist`. A view answers the keys of its group, with the same revision, `ETag`, `PATCH` and lock rules. A view adds no setting and no rule of its own. A change through a view is a change of the resource."
-- Quote (decision 7): "The actions are `installation:read-settings` and `installation:manage-settings` on `@server`, and `namespace:read-settings` and `namespace:manage-settings` on the namespace." Main names the installation actions `server:read-settings` and `server:manage-settings` (`pkg/identity/identity.go:257,271`).
+- Quote (decision 7): "The actions are `installation:read-settings` and `installation:manage-settings` on `@server`, and `namespace:read-settings` and `namespace:manage-settings` on the namespace." Main names the installation actions `server:read-settings` and `server:manage-settings` ((read only) `pkg/identity/identity.go` at lines 257 and 271).
 - Quote (decision 3): "A change of an installation setting or of a namespace setting through the API needs a fresh MFA step when it makes the installation or the namespace less secure. When one key of a `PATCH` reduces security, the whole `PATCH` needs the step."
 - Quote (decision 3 list): "IP allowlists from on to off,".
-- Quote (ADR 385 decision 3): "An access token never gives one. The refusal is `403` with `mfa.fresh-step-required`." Quote (ADR 385 decision 2): "When the setting is off, the server asks a person for no fresh authentication." Main has the setting `freshAuthEnabled` (`pkg/setting/setting.go:371`, default off, read at `internal/api/server/settings.go:570`), so the fresh step on main is on only when an administrator sets the setting to on.
-- Effect: The namespace list becomes a key of the namespace settings resource, and the view only groups it. The key declares `ReducesSecurity` (like `pkg/ipallow/settings.go:47 (listReducesSecurity)`), so only a change that widens or clears the list needs a fresh step. Main today needs a step for every `PUT` and `DELETE` only while `freshAuthEnabled` is on. The ADR settles this for settings, so it is not an open question.
+- Quote (ADR 385 decision 3): "An access token never gives one. The refusal is `403` with `mfa.fresh-step-required`." Quote (ADR 385 decision 2): "When the setting is off, the server asks a person for no fresh authentication." Main has the setting `freshAuthEnabled` ((read only) `pkg/setting/setting.go`, line 371, default off, read at (read only) `internal/api/server/settings.go`, line 570), so the fresh step on main is on only when an administrator sets the setting to on.
+- Effect: The namespace list becomes a key of the namespace settings resource, and the view only groups it. The key declares `ReducesSecurity` (the same hook as `listReducesSecurity`, which is in (read only) `pkg/ipallow/settings.go` at line 47), so only a change that widens or clears the list needs a fresh step. Main today needs a step for every `PUT` and `DELETE` only while `freshAuthEnabled` is on. The ADR settles this for settings, so it is not an open question.
 - Conflict: none. Owner-tagged decision 7 is followed by its words.
 
 **ADR 210: The tool-neutral API: one prefix, resource paths, action names, versions and a style guide** (not owner-tagged).

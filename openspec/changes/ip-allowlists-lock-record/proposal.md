@@ -15,7 +15,7 @@ This change is one part of the split of the first version of `ip-allowlists` (a 
 The user path this part must make work:
 
 1. **CLI.** Start the server with `--ip-allowlists=false`.
-2. **API.** Read `GET /api/dustpan/v1/namespaces/{namespace}/audit` and find one entry `ip-allowlist.lock-applied` with the state `off`.
+2. **API.** Read `GET /api/audit/entries?organization={namespace}` and find one entry `ip-allowlist.lock-applied` with the state `off`.
 3. **API.** Read `GET /api/dustpan/v1/namespaces/{namespace}/settings` and see `ipAllowlist.enabled` with `locked: true` and `source: static`.
 4. **API.** Make a namespace while the lock is off, and find its entry in the audit scope of the namespace. The entry is in the same transaction as the creation.
 
@@ -23,8 +23,8 @@ Errors the person may hit, and the one command that helps:
 
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
-| Start with a lock that the namespace has no entry for. | One audit entry for the lock in each namespace. | `GET /api/dustpan/v1/namespaces/{namespace}/audit` |
-| The append of the entry fails during the creation of a namespace. | The creation fails and stores nothing. The caller sees the error of the create. | `GET /api/dustpan/v1/namespaces/{namespace}/audit` |
+| Start with a lock that the namespace has no entry for. | One audit entry for the lock in each namespace. | `GET /api/audit/entries?organization={namespace}` |
+| The append of the entry fails during the creation of a namespace. | The creation fails and stores nothing. The caller sees the error of the create. | `GET /api/audit/entries?organization={namespace}` |
 
 ## What Changes
 
@@ -73,7 +73,7 @@ Each quote is copied from the file in `docs/adr/`. The "Changed by" chains and t
 - Changed by: ADR 273 changes decision 8. Chain to the end: ADR 273, ADR 286.
 - Current rule: this ADR, with ADR 273.
 - Quote: "Operator actions keep the area `installation:`."
-- Effect: The action names follow the map of decision 3. Main names the operator settings actions with the area `server:` (`pkg/identity/identity.go:257,271`). This change adds no operator action name.
+- Effect: The action names follow the map of decision 3. Main names the operator settings actions with the area `server:` ((read only) `pkg/identity/identity.go`, lines 257 and 271). This change adds no operator action name.
 - Conflict: none.
 
 ## Open questions
