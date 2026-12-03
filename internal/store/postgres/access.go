@@ -21,8 +21,9 @@ import (
 )
 
 var (
-	_ access.Store   = (*Store)(nil)
-	_ access.Callers = (*Store)(nil)
+	_ access.Store            = (*Store)(nil)
+	_ access.Callers          = (*Store)(nil)
+	_ access.RecordingCreator = (*Store)(nil)
 )
 
 // CreateGrant implements access.GrantStore. It runs check in the
@@ -458,6 +459,37 @@ func (s *Store) CreateNamespaceWithGrant(
 		}
 
 		return appendCreatorGrantEntries(ctx, tx, g, e, grantEntry)
+	})
+}
+
+// CreateNamespaceWithGrantRecording implements access.RecordingCreator. It
+// persists ns, g and e as CreateNamespaceWithGrant does, and appends rec in
+// the audit scope of the new namespace in the same transaction. A failed
+// conditional append rolls the whole transaction back.
+func (s *Store) CreateNamespaceWithGrantRecording(
+	ctx context.Context, ns namespace.Namespace, g access.Grant, e audit.Entry, rec audit.Conditional,
+) error {
+	if err := checkFencedEntry(namespace.Fence{Namespace: ns.Name, FailoverVersion: ns.FailoverVersion}, rec.Entry); err != nil {
+		return err
+	}
+
+	row := codec.ToNamespaceRow(ns)
+	grantEntry, err := validateCreatorGrantEntries(ns, g, e)
+	if err != nil {
+		return err
+	}
+
+	return runServerAuditTx(ctx, s.inTx, func(tx serverAuditTx) error {
+		if err := insertNamespaceRow(ctx, tx.q, row); err != nil {
+			return err
+		}
+		if err := appendCreatorGrantEntries(ctx, tx, g, e, grantEntry); err != nil {
+			return err
+		}
+		if _, _, err := appendConditionalAuditEntry(ctx, tx.q, rec); err != nil {
+			return fmt.Errorf("append audit entry: %w", err)
+		}
+		return nil
 	})
 }
 

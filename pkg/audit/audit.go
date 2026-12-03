@@ -838,3 +838,16 @@ type Conditional struct {
 type ConditionalAppender interface {
 	AppendIfNewestDiffers(ctx context.Context, fence namespace.Fence, e Entry, differs func(newest Entry, found bool) bool) (Entry, bool, error)
 }
+
+// NamespaceRecorder creates a namespace and a conditional audit entry in one
+// transaction. The conditional append runs after the create in the same
+// transaction, in the audit scope of the new namespace. A failed append rolls
+// the namespace back. The port is in pkg/audit, not pkg/namespace, because
+// pkg/audit imports pkg/namespace and the other direction is an import cycle.
+type NamespaceRecorder interface {
+	// CreateNamespaceRecording persists ns and appends rec in the audit scope
+	// of the new namespace in the same transaction. It returns
+	// namespace.ErrAlreadyExists when the name is taken. A failed conditional
+	// append rolls the whole transaction back.
+	CreateNamespaceRecording(ctx context.Context, ns namespace.Namespace, rec Conditional) error
+}
