@@ -52,12 +52,12 @@ Where the path still costs the person time or surprises them:
 
 Each fact names its file, line and function on main. The change specifies only the difference.
 
-- The job spec holds the unit, the location, the pool and the profile, and the server fixes it at start. (`pkg/job/job.go:297 (Spec)`)
-- The job holds the source of the start. (`pkg/job/job.go:464 (Job.Source)`)
+- The job spec holds the unit, the location, the pool and the profile, and the server fixes it at start. (`pkg/job/job.go:297 (type Spec)`)
+- The job holds the source of the start. (`pkg/job/job.go:439 (type Job)`, field `Source`)
 - The start sets the defaulted values and the location source after the planner, and before the authorization. (`pkg/job/service.go:339 (service.StartOnce)`)
 - The job body encodes and decodes the spec with explicit fields. (`internal/store/jobstore/body.go:238 (encodeSpec)`)
-- The source filter lists the protected branches of a namespace. (`pkg/source/filter.go:42 (Filter.ProtectedBranches)`)
-- The source filters port returns the filter of a namespace and fails closed for a bad stored value. (`pkg/source/filters.go:30 (Filters.Filter)`)
+- The source filter lists the protected branches of a namespace. (`pkg/source/filter.go:30 (type Filter)`, field `ProtectedBranches`)
+- The source filters port returns the filter of a namespace and fails closed for a bad stored value. (`pkg/source/filters.go:22 (type Filters)`, method `Filter`)
 - The job answer of the REST API shows the profile and the defaulted values of the spec. (`internal/api/jobs/serve.go:341 (toJobResponse)`)
 
 ## ADR check
