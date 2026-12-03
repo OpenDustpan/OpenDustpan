@@ -302,26 +302,6 @@ against such a limit, so it refuses to store one.
 A limit can name a group only when its author may manage groups with
 `server:manage-groups`, or is the bootstrap administrator.
 
-A limit on a call with a job token can read the claims of the job. Name each
-fact with the `context.` prefix:
-
-| Fact | Meaning |
-| --- | --- |
-| `context.ref` | The ref that the job started from, for example `main`. |
-| `context.refProtected` | `true` when the ref is in the list of protected branches of the namespace when the job started. |
-| `context.eventSource` | The source of the start of the job: `api`, `agent`, `self-service`, `forge`, `schedule` or `trigger`. |
-
-A call with another credential has no job. For it, `context.ref` and
-`context.eventSource` are empty texts and `context.refProtected` is `false`.
-A limit that refuses each call when `context.refProtected` is `false` then
-also refuses a person. Test the credential first. This limit refuses a write
-of a job from a ref that is not protected, and does not affect a person:
-
-```cedar
-forbid (principal, action == OpenDustpan::Action::"unit:write", resource)
-when { context.principal.credential == "job-token" && !context.refProtected };
-```
-
 ## What a refusal looks like
 
 A refusal always answers 403 on the OpenTofu routes. So OpenTofu does not read
