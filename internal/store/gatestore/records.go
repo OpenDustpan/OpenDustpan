@@ -334,14 +334,14 @@ func (s *Records) PruneExpired(
 
 	var ids []string
 
-	// The delete and its audit entry share one transaction, so a prune that
-	// leaves no entry cannot commit.
-	err := s.run.Write(ctx, gate.NamespaceScope(ns), fence, e, func(tx Tx) error {
+	// The delete, its count and its audit entry share one transaction, so a
+	// prune that leaves no entry cannot commit.
+	err := s.run.WriteCounted(ctx, gate.NamespaceScope(ns), fence, e, func(tx Tx) (int64, error) {
 		var perr error
 
 		ids, perr = tx.PruneRecords(ctx, ns, string(gate.PointStateWrite), req.Cutoff(), req.Batch())
 
-		return perr
+		return int64(len(ids)), perr
 	})
 	if err != nil {
 		return nil, err
