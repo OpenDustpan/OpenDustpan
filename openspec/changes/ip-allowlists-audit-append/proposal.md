@@ -24,7 +24,7 @@ Errors the person may hit, and the one command that helps:
 
 ## What Changes
 
-- Open in this part: the NEW port `audit.ConditionalAppender`, the NEW type `audit.Conditional`, the NEW ports `access.RecordingCreator` and `namespace.RecordingStore` (the append in the transaction of a namespace creation), their conformance cases, and the SQL adapters of both dialects.
+- Open in this part: the NEW port `audit.ConditionalAppender`, the NEW type `audit.Conditional`, the NEW ports `access.RecordingCreator` and `audit.NamespaceRecorder` (the append in the transaction of a namespace creation), their conformance cases, and the SQL adapters of both dialects.
 - The ports are tool-neutral and have no caller in this change. The caller is `ip-allowlists-lock-record`.
 
 Out of scope: the lock entry, the action `ip-allowlist.lock-applied`, the switch, the settings, the view, the docs page.
