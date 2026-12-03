@@ -57,7 +57,9 @@ func (g fakeGuard) CheckPrincipalGrants(_ context.Context, _ identity.Principal,
 // Service without the access service lets the Guard decide.
 type fakeReach struct{}
 
-func (fakeReach) CheckGroupReach(context.Context, identity.Principal, string) error { return nil }
+func (fakeReach) CheckGroupReach(context.Context, identity.Principal, string, principal.GroupReads) error {
+	return nil
+}
 
 // TestGuardChecksEveryChangeOfWhoHoldsGrants proves that a membership change,
 // a rename, a delete and an enable ask the Guard first, and that a refusal

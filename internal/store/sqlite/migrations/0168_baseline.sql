@@ -328,9 +328,10 @@ CREATE TABLE grants (
     object        TEXT    NOT NULL,
     target        TEXT    NOT NULL,
     object_kind   TEXT    NOT NULL,
-    namespace     TEXT    NOT NULL DEFAULT '',
-    condition     TEXT,
-    created_at_ms INTEGER NOT NULL,
+    namespace      TEXT    NOT NULL DEFAULT '',
+    condition      TEXT,
+    approved_reach TEXT    NOT NULL DEFAULT '',
+    created_at_ms  INTEGER NOT NULL,
     created_by    TEXT    NOT NULL DEFAULT '',
     revoked_at_ms INTEGER,
     revoked_by    TEXT    NOT NULL DEFAULT ''

@@ -24,18 +24,19 @@ func TestCreateGrantRowTranslatesACheckViolation(t *testing.T) {
 
 	for _, id := range []string{"", "grt-a:b"} {
 		_, err := createGrantRow(t.Context(), q, db.CreateGrantParams{
-			ID:          id,
-			Subject:     "principal:prn-ci-acme",
-			SubjectKind: "principal",
-			SubjectID:   "prn-ci-acme",
-			Role:        "viewer",
-			Object:      "namespace:acme",
-			Target:      "acme",
-			ObjectKind:  "namespace",
-			Namespace:   "acme",
-			Condition:   sql.NullString{String: "", Valid: false},
-			CreatedAtMs: 1_700_000_000_000,
-			CreatedBy:   "admin",
+			ID:            id,
+			Subject:       "principal:prn-ci-acme",
+			SubjectKind:   "principal",
+			SubjectID:     "prn-ci-acme",
+			Role:          "viewer",
+			Object:        "namespace:acme",
+			Target:        "acme",
+			ObjectKind:    "namespace",
+			Namespace:     "acme",
+			Condition:     sql.NullString{String: "", Valid: false},
+			CreatedAtMs:   1_700_000_000_000,
+			CreatedBy:     "admin",
+			ApprovedReach: "",
 		})
 		if !errors.Is(err, access.ErrInvalid) {
 			t.Fatalf("createGrantRow with the ID %q = %v, want ErrInvalid", id, err)

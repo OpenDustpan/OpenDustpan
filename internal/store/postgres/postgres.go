@@ -34,6 +34,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/internal/store/schema"
 	"opendustpan.org/opendustpan/internal/store/storeerr"
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/installation"
@@ -1232,6 +1233,28 @@ func (s *Store) inTx(ctx context.Context, fn func(q *db.Queries) error) error {
 	})
 }
 
+// inSerializableTx runs fn in a SERIALIZABLE write transaction with the
+// installation state check. The cover check of a token-right grant and of a
+// membership add reads rows that another write can change, so PostgreSQL
+// must abort one of two writes that would both pass. The service repeats the
+// write three times; the third failure answers 409.
+func (s *Store) inSerializableTx(ctx context.Context, fn func(q *db.Queries) error) error {
+	return s.runTxAt(ctx, fn, func(tx pgx.Tx) error {
+		_, err := readWritable(ctx, tx, readStateSQL, nil, s.binaryVersion)
+
+		return err
+	}, serializableTxOptions())
+}
+
+// serializableTxOptions returns the options of the cover-check writes:
+// SERIALIZABLE, READ WRITE, no deferrable.
+func serializableTxOptions() pgx.TxOptions {
+	return pgx.TxOptions{
+		IsoLevel: pgx.Serializable, AccessMode: pgx.ReadWrite, DeferrableMode: pgx.NotDeferrable,
+		BeginQuery: "", CommitQuery: "",
+	}
+}
+
 // inControlTx runs fn in a transaction with no installation state check. The
 // writes of a restore and of the control tables (the installation state,
 // backups, restores, durable operations, schedules, heartbeats and the audit
@@ -1283,7 +1306,14 @@ func writeTxOptions() pgx.TxOptions {
 // runTx runs before, when set, and then fn in one transaction at the level of
 // writeTxOptions.
 func (s *Store) runTx(ctx context.Context, fn func(q *db.Queries) error, before func(tx pgx.Tx) error) error {
-	err := pgx.BeginTxFunc(ctx, s.txs, writeTxOptions(), func(tx pgx.Tx) error {
+	return s.runTxAt(ctx, fn, before, writeTxOptions())
+}
+
+// runTxAt runs before, when set, and then fn in one transaction with opts.
+func (s *Store) runTxAt(
+	ctx context.Context, fn func(q *db.Queries) error, before func(tx pgx.Tx) error, opts pgx.TxOptions,
+) error {
+	err := pgx.BeginTxFunc(ctx, s.txs, opts, func(tx pgx.Tx) error {
 		if before != nil {
 			if err := before(tx); err != nil {
 				return err
@@ -1472,6 +1502,18 @@ func readConflict(err error) error {
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && (pgErr.Code == deadlockDetected || pgErr.Code == serializationFailure) {
 		return fmt.Errorf("read ended by a conflict with another transaction: %w", namespace.ErrUnavailable)
+	}
+
+	return err
+}
+
+// writeConflict returns access.ErrSerialization when err is a deadlock or a
+// serialization failure, and err otherwise. The service repeats the write,
+// and the third failure answers 409.
+func writeConflict(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && (pgErr.Code == deadlockDetected || pgErr.Code == serializationFailure) {
+		return access.ErrSerialization
 	}
 
 	return err

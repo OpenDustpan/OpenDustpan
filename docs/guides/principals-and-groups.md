@@ -403,6 +403,33 @@ again at the next removal of the source.
 The server refuses a sign-in when it cannot store the membership changes of
 its group claims. No session starts then.
 
+## The approved reach of a token-right grant
+
+A role that holds `principal:manage-tokens` or
+`namespace:manage-principal-tokens` is a token-right role. A grant of a
+token-right role on a service principal lets its holder act as that
+principal, with every grant that the principal has now or gets later. The
+holder can never act past the reach of the caller who made the grant.
+
+An add of such a grant, to a principal or to a group, compares the reach of
+the caller with the reach of the service principal. The server reads both
+reaches in the transaction of the write, so a revoke that commits first is
+visible to the check. A grant that the check approves stores its approved
+reach with the grant: the sorted pairs of action and object that the caller
+held. The access review lists the pairs in `approvedReach`. A grant that
+carries no cover proof answers an empty array.
+
+An add of a member to a group that holds a token-right grant compares the
+reach of the caller with the reach of every service principal that the group
+can act as. The server reads the grants of the group in the transaction of
+the membership write too.
+
+A refusal answers `403` and names the target principal and the actions that
+the caller does not hold. A write that another write conflicts with runs
+three times, and then answers `409` with a message that asks the caller to
+repeat the call. The server stores no grant and no membership when a check
+refuses.
+
 ## Errors on these routes
 
 | Code | Status | Meaning |

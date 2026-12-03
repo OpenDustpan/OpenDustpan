@@ -975,6 +975,7 @@ func sqliteIdentityBackupTables() []sqliteBackupTable {
 				"object_kind",
 				backupColNamespace,
 				"condition",
+				"approved_reach",
 				backupColCreatedAtMs,
 				backupColCreatedBy,
 				backupColRevokedAtMs,

@@ -144,6 +144,23 @@ func TestCoverConcurrent(t *testing.T) {
 	})
 }
 
+// TestCoverMemberAdd runs the port contract of a cover check in a member
+// add.
+func TestCoverMemberAdd(t *testing.T) {
+	t.Parallel()
+
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL cover member add suite", envURL)
+	}
+
+	principaltest.RunCoverMemberAdd(t, func(t *testing.T) principal.Store {
+		t.Helper()
+
+		return openURL(t, isolatedURL(t, base))
+	})
+}
+
 // TestDelegation runs the suite of the tokens of service principals.
 func TestDelegation(t *testing.T) {
 	t.Parallel()

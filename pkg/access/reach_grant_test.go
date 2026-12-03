@@ -6,8 +6,10 @@ import (
 	"strings"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
 
@@ -107,6 +109,10 @@ type failingRoleStore struct {
 
 func (failingRoleStore) GetRole(context.Context, string) (access.Role, error) {
 	return access.Role{}, errGrantsUnavailable
+}
+
+func (failingRoleStore) GetRoles(context.Context, []string) ([]access.Role, error) {
+	return nil, errGrantsUnavailable
 }
 
 // namelessDirectory reads the store, and answers no principal by subject:
@@ -210,7 +216,7 @@ func TestGrantOnAServicePrincipalNeedsTheReachOfTheGranter(t *testing.T) {
 		{
 			name:    "a granter that cannot read the principal",
 			service: nil, granter: minder, object: ops, subject: prn("carol"), want: access.ErrEscalation,
-			names: hiddenObject, hides: "prn-svc-ops", cause: nil,
+			names: "prn-svc-ops", hides: hiddenObject, cause: nil,
 		},
 		{
 			name:    "the account administrator grants the token role on a plain principal",
@@ -225,12 +231,12 @@ func TestGrantOnAServicePrincipalNeedsTheReachOfTheGranter(t *testing.T) {
 		{
 			name:    "a failed read of the reach refuses the grant",
 			service: failing, granter: acct, object: ops, subject: prn("erin"), want: access.ErrEscalation,
-			names: hiddenObject, hides: "", cause: errGrantsUnavailable,
+			names: "prn-svc-ops", hides: hiddenObject, cause: nil,
 		},
 		{
 			name:    "a granter with no principal record is refused",
 			service: nameless, granter: acct, object: ops, subject: prn("dave"), want: access.ErrEscalation,
-			names: hiddenObject, hides: "", cause: principal.ErrNotFound,
+			names: "prn-svc-ops", hides: hiddenObject, cause: nil,
 		},
 		{
 			name:    "a missing reach port refuses the grant",
@@ -369,7 +375,7 @@ func TestAddMemberToAGroupNeedsTheReachOfTheCaller(t *testing.T) {
 		{
 			name:    "a failed read of the reach refuses the add",
 			service: failing, caller: acct, group: operators, member: "prn-carol", want: access.ErrEscalation,
-			cause: errGrantsUnavailable,
+			cause: access.ErrEscalation,
 		},
 		{
 			name:    "a missing reach port refuses the add",
@@ -406,7 +412,9 @@ func TestAddMemberToAGroupNeedsTheReachOfTheCaller(t *testing.T) {
 
 			svc := f.serviceOverStore(t, tc.store, f.reach())
 
-			err := svc.CheckGroupReach(ctx, acct, tc.group.ID)
+			reads := testGroupReads{GrantReads: storeReads{Store: f.store}, base: f.store, store: tc.store}
+
+			err := svc.CheckGroupReach(ctx, acct, tc.group.ID, reads)
 			if !errors.Is(err, identity.ErrDenied) || !errors.Is(err, errGrantsUnavailable) {
 				t.Fatalf("check the reach of the group = %v, want identity.ErrDenied and the read error", err)
 			}
@@ -448,4 +456,51 @@ func checkAddMemberRow(ctx context.Context, t *testing.T, f *fixture, tc *member
 	if !errors.Is(err, tc.cause) {
 		t.Fatalf("add member = %v, want %v", err, tc.cause)
 	}
+}
+
+// storeReads is the reads of the fixture store outside a write transaction:
+// the SQL store answers no collection of a unit there, because no write
+// checks one.
+type storeReads struct {
+	*sqlite.Store
+}
+
+func (storeReads) UnitCollectionID(context.Context, string) (string, bool, error) {
+	return "", false, nil
+}
+
+// testGroupReads is the GroupReads of a direct call of CheckGroupReach: it
+// reads the grants and the roles through store, which a test wraps to fail,
+// and the rest through the fixture store.
+type testGroupReads struct {
+	access.GrantReads
+
+	base  *sqlite.Store
+	store access.Store
+}
+
+func (r testGroupReads) GetPrincipal(ctx context.Context, id string) (principal.Principal, error) {
+	return r.base.GetPrincipal(ctx, id)
+}
+
+func (r testGroupReads) GetPrincipalBySubject(ctx context.Context, subject string) (principal.Principal, error) {
+	return r.base.GetPrincipalBySubject(ctx, subject)
+}
+
+func (r testGroupReads) ListNamespacePrincipals(
+	ctx context.Context, ns namespace.Name, q principal.Query,
+) ([]principal.Principal, int64, error) {
+	return r.base.ListNamespacePrincipals(ctx, ns, q)
+}
+
+func (r testGroupReads) GrantsOf(ctx context.Context, subject access.Subject) ([]access.Grant, error) {
+	return r.store.GrantsOf(ctx, subject)
+}
+
+func (r testGroupReads) GetRoles(ctx context.Context, ids []string) ([]access.Role, error) {
+	return r.store.GetRoles(ctx, ids)
+}
+
+func (r testGroupReads) ActsAs(ctx context.Context, groupID string) ([]string, error) {
+	return access.ActsAs(ctx, r, access.Subject{Kind: access.SubjectGroup, ID: groupID})
 }

@@ -117,6 +117,18 @@ func TestCoverConcurrent(t *testing.T) {
 	})
 }
 
+// TestCoverMemberAdd runs the port contract of a cover check in a member
+// add.
+func TestCoverMemberAdd(t *testing.T) {
+	t.Parallel()
+
+	principaltest.RunCoverMemberAdd(t, func(t *testing.T) principal.Store {
+		t.Helper()
+
+		return open(t)
+	})
+}
+
 // TestDelegation runs the suite of the tokens of service principals.
 func TestDelegation(t *testing.T) {
 	t.Parallel()

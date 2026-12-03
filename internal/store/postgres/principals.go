@@ -500,8 +500,10 @@ func (s *Store) DeleteGroup(ctx context.Context, id string, e audit.Entry) error
 }
 
 // AddMember implements principal.Store. It checks the group and the
-// principal, and runs more, in the same transaction as the insert. An empty source or state
-// defaults to local and active.
+// principal, and runs more, in the same SERIALIZABLE transaction as the
+// insert: a second writer that would change the rows of more makes one of
+// the two transactions abort, and the service repeats the write. An empty
+// source or state defaults to local and active.
 func (s *Store) AddMember(
 	ctx context.Context, m principal.Membership, e audit.Entry, more principal.MemberAudit,
 ) error {
@@ -509,7 +511,7 @@ func (s *Store) AddMember(
 		return err
 	}
 
-	return runServerAuditTx(ctx, s.inTx, func(tx serverAuditTx) error {
+	err := runServerAuditTx(ctx, s.inSerializableTx, func(tx serverAuditTx) error {
 		if err := groupAndPrincipalExist(ctx, tx.q, m.GroupID, m.PrincipalID); err != nil {
 			return err
 		}
@@ -545,6 +547,11 @@ func (s *Store) AddMember(
 
 		return appendMemberAudit(ctx, tx, entry)
 	})
+	if err != nil {
+		return writeConflict(err)
+	}
+
+	return nil
 }
 
 // memberChanges returns e with the changes of more appended to a copy, so

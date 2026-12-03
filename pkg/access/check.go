@@ -17,16 +17,32 @@ type principalReader interface {
 	GetPrincipal(ctx context.Context, id string) (principal.Principal, error)
 }
 
+// principalLister lists the principals of a namespace in the transaction of
+// a write.
+type principalLister interface {
+	ListNamespacePrincipals(
+		ctx context.Context, ns namespace.Name, q principal.Query,
+	) ([]principal.Principal, int64, error)
+}
+
 // errNoPrincipalReadInWrite marks a principal read that the transaction of a
 // write cannot do.
 var errNoPrincipalReadInWrite = errors.New("no principal read in the write")
 
+// zeroReach returns the zero Reach.
+func zeroReach() Reach {
+	var r Reach
+
+	return r
+}
+
 // writePrincipals is the principal port of an Authorizer inside the
 // transaction of a write. It reads one principal in that transaction, and
 // never on another connection. With no reader, each read fails, so the check
-// denies. A grant check lists no principal of a namespace, so a list fails.
+// denies.
 type writePrincipals struct {
 	reader principalReader
+	lister principalLister
 }
 
 func (p writePrincipals) GetPrincipal(ctx context.Context, id string) (principal.Principal, error) {
@@ -37,10 +53,14 @@ func (p writePrincipals) GetPrincipal(ctx context.Context, id string) (principal
 	return p.reader.GetPrincipal(ctx, id)
 }
 
-func (writePrincipals) ListNamespacePrincipals(
-	_ context.Context, ns namespace.Name, _ principal.Query,
+func (p writePrincipals) ListNamespacePrincipals(
+	ctx context.Context, ns namespace.Name, q principal.Query,
 ) ([]principal.Principal, int64, error) {
-	return nil, 0, fmt.Errorf("%w: principals of namespace %q", errNoPrincipalReadInWrite, ns.String())
+	if p.lister == nil {
+		return nil, 0, fmt.Errorf("%w: principals of namespace %q", errNoPrincipalReadInWrite, ns.String())
+	}
+
+	return p.lister.ListNamespacePrincipals(ctx, ns, q)
 }
 
 // readsStore is the Store of an Authorizer inside the transaction of a
@@ -55,6 +75,15 @@ type readsStore struct {
 
 func (s readsStore) GrantsOn(ctx context.Context, subjects []Subject, objects []identity.Object) ([]Grant, error) {
 	grants, err := s.reads.GrantsOn(ctx, subjects, objects)
+	if err != nil {
+		return nil, fmt.Errorf("read grants in the write: %w", err)
+	}
+
+	return grants, nil
+}
+
+func (s readsStore) GrantsOf(ctx context.Context, subject Subject) ([]Grant, error) {
+	grants, err := s.reads.GrantsOf(ctx, subject)
 	if err != nil {
 		return nil, fmt.Errorf("read grants in the write: %w", err)
 	}
@@ -115,9 +144,13 @@ func (s *Service) within(
 ) (*Service, context.Context) {
 	st := readsStore{Store: s.store, reads: reads}
 
-	principals := writePrincipals{reader: nil}
+	principals := writePrincipals{reader: nil, lister: nil}
 	if reader, ok := reads.(principalReader); ok {
 		principals.reader = reader
+	}
+
+	if lister, ok := reads.(principalLister); ok {
+		principals.lister = lister
 	}
 
 	authz := &Authorizer{
@@ -128,6 +161,10 @@ func (s *Service) within(
 	w := *s
 	w.store = st
 	w.authz = authz
+	w.reach.Grants = st
+	w.reach.Roles = st
+	w.reach.Callers = reads
+	w.reach.Principals = principals
 
 	return &w, WithoutRequestCache(ctx)
 }
@@ -162,6 +199,136 @@ func (s *Service) grantCheck(
 
 		return w.authz.Authorize(ctx, granter, manageAccessAction(kind), obj)
 	}
+}
+
+// writeDirectory is the Directory inside the transaction of a grant write:
+// the caller reads the principal of the caller in that transaction. The
+// other reads of the Directory are not part of a grant write, and fail
+// closed.
+type writeDirectory struct {
+	reads coverReads
+}
+
+func (d writeDirectory) GetPrincipalBySubject(ctx context.Context, subject string) (principal.Principal, error) {
+	return d.reads.GetPrincipalBySubject(ctx, subject)
+}
+
+func (writeDirectory) GetPrincipal(_ context.Context, id string) (principal.Principal, error) {
+	return principal.Principal{}, fmt.Errorf("%w: principal %q", errNoPrincipalReadInWrite, id)
+}
+
+func (writeDirectory) GetGroup(_ context.Context, id string) (principal.Group, error) {
+	return principal.Group{}, fmt.Errorf("%w: group %q", errNoPrincipalReadInWrite, id)
+}
+
+func (writeDirectory) ListMembers(
+	_ context.Context, groupID string, _ principal.Query,
+) ([]principal.Member, int64, error) {
+	return nil, 0, fmt.Errorf("%w: members of group %q", errNoPrincipalReadInWrite, groupID)
+}
+
+// coverCheck returns the check that a token-right grant on target, by
+// granter, runs in its write: the reach of target is inside the reach of
+// granter as both are now, in this transaction. dst receives the approved
+// reach when the check passes. The caller sets dst to an empty proof before
+// the write, so a store that skips the check finds no approved reach and
+// refuses the write.
+func (s *Service) coverCheck(
+	granter identity.Principal, target identity.Object, chain []identity.Object, dst *coverProof,
+) GrantCheck {
+	return func(ctx context.Context, reads GrantReads) error {
+		// The check reads the reaches through the ports of the service; the
+		// copy in the transaction reads the rows of the transaction. A
+		// missing port refuses the write, even though the copy would have
+		// the store reads.
+		if err := s.reachReady(); err != nil {
+			return principalReachRefusal(ctx, zeroReach(), target.PrincipalID(), nil, err)
+		}
+
+		cover, ok := reads.(coverReads)
+		if !ok {
+			missingReads := fmt.Errorf(
+				"%w: the grant reads give no principal by subject and no namespace principals",
+				ErrMissingDependency,
+			)
+
+			return principalReachRefusal(ctx, zeroReach(), target.PrincipalID(), nil, missingReads)
+		}
+
+		w, ctx := s.within(ctx, reads, target, chain)
+		w.directory = writeDirectory{reads: cover}
+
+		result, err := w.coverProofOf(ctx, granter, target)
+		if err != nil {
+			return principalReachRefusal(ctx, result.holder, target.PrincipalID(), result.missing, err)
+		}
+
+		if len(result.missing) > 0 {
+			return principalReachRefusal(ctx, result.holder, target.PrincipalID(), result.missing, nil)
+		}
+
+		if result.proof == nil {
+			return fmt.Errorf("%w: the cover check returned no proof", ErrMissingDependency)
+		}
+
+		*dst = *result.proof
+
+		return nil
+	}
+}
+
+// coverResult is the answer of a cover compare: the proof when the reach of
+// the caller covers the target, the reach of the caller, and the actions of
+// the target that the caller does not hold.
+type coverResult struct {
+	proof   *coverProof
+	holder  Reach
+	missing []HeldAction
+}
+
+// coverProofOf returns the coverResult of granter and the service principal
+// target. It reads the reaches with the ports of w, in the transaction of
+// the write.
+func (s *Service) coverProofOf(
+	ctx context.Context, granter identity.Principal, target identity.Object,
+) (coverResult, error) {
+	if err := s.reachReady(); err != nil {
+		return coverResult{}, err
+	}
+
+	principalID := target.PrincipalID()
+
+	targetReach, err := ReachOf(ctx, s.reach, principalID)
+	if err != nil {
+		return coverResult{}, fmt.Errorf("read the reach of principal %q: %w", principalID, err)
+	}
+
+	if granter.Admin {
+		// An administrator holds every action with no grant, so the
+		// approved reach is the reach of the principal.
+		return coverResult{
+			proof:   &coverProof{reach: targetReach.heldActions(), approved: true},
+			holder:  zeroReach(),
+			missing: nil,
+		}, nil
+	}
+
+	p, err := s.directory.GetPrincipalBySubject(ctx, granter.Subject)
+	if err != nil {
+		return coverResult{}, fmt.Errorf("read the principal of the caller %q: %w", granter.Subject, err)
+	}
+
+	holder, err := ReachOf(ctx, s.reach, p.ID)
+	if err != nil {
+		return coverResult{}, fmt.Errorf("read the reach of the caller: %w", err)
+	}
+
+	proof, missing, err := newCoverProof(ctx, holder, targetReach)
+	if err != nil {
+		return coverResult{proof: nil, holder: holder, missing: nil}, err
+	}
+
+	return coverResult{proof: proof, holder: holder, missing: missing}, nil
 }
 
 // roleCheck returns the check that an update of the custom role to r, by

@@ -430,7 +430,7 @@ func (s *Service) bootstrapEntries(scope ReviewScope) []ReviewEntry {
 				RevokedAt: nil, LastAccessAt: nil, MemberCount: nil, Via: nil, SubjectName: subject, RevokedBy: "",
 				Grant: Grant{
 					CreatedAt: time.Time{}, Condition: nil, Object: server, ID: "", Role: RoleAdmin,
-					CreatedBy: "", Subject: Subject{Kind: "", ID: ""}, approvedReach: nil,
+					CreatedBy: "", Subject: Subject{Kind: "", ID: ""}, proof: nil,
 				},
 				// A bootstrap row carries no last access.
 				LastAccessTracked: false,

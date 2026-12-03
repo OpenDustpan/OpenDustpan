@@ -30,13 +30,18 @@ var (
 func (s *Store) CreateGrant(
 	ctx context.Context, g access.Grant, fence namespace.Fence, e audit.Entry, check access.GrantCheck,
 ) error {
-	return s.inGrantTx(ctx, g.Object.Namespace(), fence, e, func(q *db.Queries) error {
+	err := s.inGrantTx(ctx, g.Object.Namespace(), fence, e, func(q *db.Queries) error {
 		if err := runCheck(ctx, q, check); err != nil {
 			return err
 		}
 
 		return insertGrant(ctx, q, g)
 	})
+	if err != nil {
+		return writeConflict(err)
+	}
+
+	return nil
 }
 
 // runCheck runs check, when it is not nil, with reads in the transaction of
@@ -99,6 +104,49 @@ func (r grantReads) GetPrincipal(ctx context.Context, id string) (principal.Prin
 	return principalOf(principalRow(row)), nil
 }
 
+// GetPrincipalBySubject reads the principal with the subject in the
+// transaction of a write: a cover check reads the principal of the caller
+// there.
+func (r grantReads) GetPrincipalBySubject(ctx context.Context, subject string) (principal.Principal, error) {
+	row, err := r.q.GetPrincipalBySubject(ctx, subject)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return principal.Principal{}, principal.ErrNotFound
+	}
+
+	if err != nil {
+		return principal.Principal{}, fmt.Errorf("select principal by subject: %w", err)
+	}
+
+	return principalOf(principalRow(row)), nil
+}
+
+// ListNamespacePrincipals implements access.GrantReads: a reach reads the
+// service principals of a namespace in the transaction of the write.
+func (r grantReads) ListNamespacePrincipals(
+	ctx context.Context, ns namespace.Name, pq principal.Query,
+) ([]principal.Principal, int64, error) {
+	if ns == "" {
+		return nil, 0, fmt.Errorf("%w: no namespace", principal.ErrInvalid)
+	}
+
+	rows, err := listPrincipalRows(ctx, r.q, pq, "", ns)
+	if err != nil {
+		return nil, 0, fmt.Errorf("select page: %w", err)
+	}
+
+	total, err := countPrincipalRows(ctx, r.q, pq, "", ns)
+	if err != nil {
+		return nil, 0, fmt.Errorf("count page: %w", err)
+	}
+
+	out := make([]principal.Principal, 0, len(rows))
+	for i := range rows {
+		out = append(out, principalFromList(rows[i]))
+	}
+
+	return out, total, nil
+}
+
 // insertGrant inserts g with q.
 func insertGrant(ctx context.Context, q *db.Queries, g access.Grant) error {
 	// Defense in depth: the service mints the ID and the CHECK constraint of
@@ -113,6 +161,19 @@ func insertGrant(ctx context.Context, q *db.Queries, g access.Grant) error {
 	kind, ok := access.KindOf(g.Object)
 	if !ok {
 		return fmt.Errorf("%w: object %q takes no grant", access.ErrInvalid, g.Object.String())
+	}
+
+	// Defense in depth: the service checks the reach of a token-right grant
+	// in the transaction of the write. This check stays so that a caller
+	// that skips the service cannot store a grant to a group on a service
+	// principal without the reach that the check approved.
+	approved, err := access.ApprovedReachText(g)
+	if err != nil {
+		return err
+	}
+
+	if g, err = access.GrantCovered(g, approved); err != nil {
+		return err
 	}
 
 	target, err := targetOf(g.Object)
@@ -141,18 +202,19 @@ func insertGrant(ctx context.Context, q *db.Queries, g access.Grant) error {
 	}
 
 	n, err := createGrantRow(ctx, q, db.CreateGrantParams{
-		ID:          g.ID,
-		Subject:     g.Subject.String(),
-		SubjectKind: string(g.Subject.Kind),
-		SubjectID:   g.Subject.ID,
-		Role:        g.Role,
-		Object:      g.Object.String(),
-		Target:      target,
-		ObjectKind:  string(kind),
-		Namespace:   g.Object.Namespace().String(),
-		Condition:   toNullText(g.Condition),
-		CreatedAtMs: codec.Millis(g.CreatedAt),
-		CreatedBy:   g.CreatedBy,
+		ID:            g.ID,
+		Subject:       g.Subject.String(),
+		SubjectKind:   string(g.Subject.Kind),
+		SubjectID:     g.Subject.ID,
+		Role:          g.Role,
+		Object:        g.Object.String(),
+		Target:        target,
+		ObjectKind:    string(kind),
+		Namespace:     g.Object.Namespace().String(),
+		Condition:     toNullText(g.Condition),
+		ApprovedReach: approved,
+		CreatedAtMs:   codec.Millis(g.CreatedAt),
+		CreatedBy:     g.CreatedBy,
 	})
 	if err != nil {
 		return err
@@ -939,18 +1001,19 @@ func listedGrants(rows []db.ListGrantsOnRow) ([]access.ListedGrant, error) {
 		r := &rows[i]
 
 		g, err := fromGrantRow(db.GetGrantRow{
-			ID:          r.ID,
-			Subject:     r.Subject,
-			SubjectKind: r.SubjectKind,
-			SubjectID:   r.SubjectID,
-			Role:        r.Role,
-			Object:      r.Object,
-			Target:      r.Target,
-			ObjectKind:  r.ObjectKind,
-			Namespace:   r.Namespace,
-			Condition:   r.Condition,
-			CreatedAtMs: r.CreatedAtMs,
-			CreatedBy:   r.CreatedBy,
+			ID:            r.ID,
+			Subject:       r.Subject,
+			SubjectKind:   r.SubjectKind,
+			SubjectID:     r.SubjectID,
+			Role:          r.Role,
+			Object:        r.Object,
+			Target:        r.Target,
+			ObjectKind:    r.ObjectKind,
+			Namespace:     r.Namespace,
+			Condition:     r.Condition,
+			ApprovedReach: r.ApprovedReach,
+			CreatedAtMs:   r.CreatedAtMs,
+			CreatedBy:     r.CreatedBy,
 		})
 		if err != nil {
 			return nil, err
@@ -1004,7 +1067,7 @@ func fromGrantRow(row db.GetGrantRow) (access.Grant, error) {
 		condition = &c
 	}
 
-	return access.Grant{
+	g, err := access.GrantCovered(access.Grant{
 		CreatedAt: codec.FromMillis(row.CreatedAtMs),
 		Condition: condition,
 		Object:    obj,
@@ -1012,7 +1075,12 @@ func fromGrantRow(row db.GetGrantRow) (access.Grant, error) {
 		Role:      row.Role,
 		CreatedBy: row.CreatedBy,
 		Subject:   access.Subject{Kind: access.SubjectKind(row.SubjectKind), ID: row.SubjectID},
-	}, nil
+	}, row.ApprovedReach)
+	if err != nil {
+		return access.Grant{}, fmt.Errorf("decode the approved reach of grant %q: %w", row.ID, err)
+	}
+
+	return g, nil
 }
 
 // roleRow maps any generated role row to the row of GetRole.
@@ -1127,7 +1195,10 @@ func toNullText(s *string) pgtype.Text {
 // writes, the membership writes and the deletes of principals and groups of
 // the installation do. A write in a namespace then holds the namespace row,
 // as the writes of the principals of that namespace do. So a change that
-// commits first is visible to the write and to its check.
+// commits first is visible to the write and to its check. The transaction is
+// SERIALIZABLE: a second writer that would change the rows of the check
+// makes one of the two transactions abort, and the service repeats the
+// write.
 func (s *Store) inGrantTx(
 	ctx context.Context, ns namespace.Name, fence namespace.Fence, e audit.Entry, fn func(q *db.Queries) error,
 ) error {
@@ -1136,10 +1207,10 @@ func (s *Store) inGrantTx(
 	}
 
 	if ns == "" {
-		return s.inAuditedTx(ctx, e, fn)
+		return s.inSerializableAuditedTx(ctx, e, fn)
 	}
 
-	return s.inLockedFencedAuditedTx(ctx, fence, e, fn)
+	return s.inSerializableLockedFencedAuditedTx(ctx, fence, e, fn)
 }
 
 // inRevokingGrantTx is inGrantTx on the control path, for the revocation of a

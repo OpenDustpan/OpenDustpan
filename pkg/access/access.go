@@ -45,6 +45,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/principal"
 )
 
 // Sentinel errors returned by this package and by Store implementations.
@@ -61,6 +62,9 @@ var (
 	ErrAlreadyExists = errors.New("already exists")
 	// ErrInvalid reports a role or a grant that fails validation.
 	ErrInvalid = errors.New("invalid role or grant")
+	// ErrSerialization reports a write that another write conflicted with.
+	// The same call can work when the caller repeats it.
+	ErrSerialization = errors.New("the write conflicted with another write; repeat the call")
 	// ErrBuiltIn reports a change of a built-in role.
 	//
 	// Code rule: docs/reference/code-rules.md lists it.
@@ -444,26 +448,36 @@ func KindOf(obj identity.Object) (ObjectKind, bool) {
 // of action and object pairs that the caller held when a token-right grant
 // was approved; it is empty for grants that do not carry a cover proof.
 type Grant struct {
-	CreatedAt     time.Time
-	Condition     *string
-	Object        identity.Object
-	ID            string
-	Role          string
-	CreatedBy     string
-	Subject       Subject
-	approvedReach []HeldAction
+	CreatedAt time.Time
+	Condition *string
+	Object    identity.Object
+	ID        string
+	Role      string
+	CreatedBy string
+	Subject   Subject
+	proof     *coverProof
 }
 
 // ApprovedReach returns the sorted set of action and object pairs that the
 // caller held when a token-right grant was approved. It returns nil for a
 // grant that carries no cover proof.
 func (g Grant) ApprovedReach() []HeldAction {
-	return slices.Clone(g.approvedReach)
+	if g.proof == nil || !g.proof.approved {
+		return nil
+	}
+
+	return g.proof.ApprovedReach()
 }
 
-// WithApprovedReach returns a copy of g whose approved reach is reach.
-func (g Grant) WithApprovedReach(reach []HeldAction) Grant {
-	g.approvedReach = slices.Clone(reach)
+// withCoverProof returns a copy of g whose approved reach is the reach of
+// proof. Only a proof that a cover check approved can set the approved reach,
+// so no caller can store a reach that no check compared.
+func (g Grant) withCoverProof(proof *coverProof) Grant {
+	if proof == nil || !proof.approved {
+		return g
+	}
+
+	g.proof = proof
 
 	return g
 }
@@ -635,6 +649,20 @@ type GrantReads interface {
 // error refuses the write: the write changes nothing and returns that
 // error.
 type GrantCheck func(ctx context.Context, r GrantReads) error
+
+// coverReads reads the principals that the cover check needs, in the
+// transaction of a write. A GrantReads that the store gives to a GrantCheck
+// also gives these reads. A store that does not is refused, never skipped.
+type coverReads interface {
+	// GetPrincipalBySubject returns the principal with the subject, or
+	// principal.ErrNotFound.
+	GetPrincipalBySubject(ctx context.Context, subject string) (principal.Principal, error)
+	// ListNamespacePrincipals returns one page of the principals of the
+	// namespace ns, as principal.Store does.
+	ListNamespacePrincipals(
+		ctx context.Context, ns namespace.Name, q principal.Query,
+	) ([]principal.Principal, int64, error)
+}
 
 // RoleStore keeps the custom roles. The built-in roles live in code. The
 // writes take an audit entry as the writes of GrantStore do. A delete ends

@@ -380,7 +380,7 @@ WITH holders (kind, id) AS (
   SELECT 'principal', CAST(?2 AS TEXT)
   UNION ALL SELECT 'group', value FROM json_each(CAST(?8 AS TEXT))
 )
-SELECT g.id, g.subject, g.subject_kind, g.subject_id, g.role, g.object, g.target, g.condition,
+SELECT g.id, g.subject, g.subject_kind, g.subject_id, g.role, g.object, g.target, g.condition, g.approved_reach,
   g.created_at_ms, g.created_by, g.revoked_at_ms, g.revoked_by,
   CAST(COALESCE(m.added_at_ms, 0) AS INTEGER) AS member_added_at_ms,
   m.removed_at_ms AS member_removed_at_ms,
@@ -439,6 +439,7 @@ type CallerGrantsRow struct {
 	Object            string
 	Target            string
 	Condition         sql.NullString
+	ApprovedReach     string
 	CreatedAtMs       int64
 	CreatedBy         string
 	RevokedAtMs       sql.NullInt64
@@ -487,6 +488,7 @@ func (q *Queries) CallerGrants(ctx context.Context, arg CallerGrantsParams) ([]C
 			&i.Object,
 			&i.Target,
 			&i.Condition,
+			&i.ApprovedReach,
 			&i.CreatedAtMs,
 			&i.CreatedBy,
 			&i.RevokedAtMs,
@@ -2447,24 +2449,25 @@ func (q *Queries) CreateFirstHostToken(ctx context.Context, arg CreateFirstHostT
 }
 
 const createGrant = `-- name: CreateGrant :execrows
-INSERT INTO grants (id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO grants (id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, approved_reach, created_at_ms, created_by)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT DO NOTHING
 `
 
 type CreateGrantParams struct {
-	ID          string
-	Subject     string
-	SubjectKind string
-	SubjectID   string
-	Role        string
-	Object      string
-	Target      string
-	ObjectKind  string
-	Namespace   string
-	Condition   sql.NullString
-	CreatedAtMs int64
-	CreatedBy   string
+	ID            string
+	Subject       string
+	SubjectKind   string
+	SubjectID     string
+	Role          string
+	Object        string
+	Target        string
+	ObjectKind    string
+	Namespace     string
+	Condition     sql.NullString
+	ApprovedReach string
+	CreatedAtMs   int64
+	CreatedBy     string
 }
 
 func (q *Queries) CreateGrant(ctx context.Context, arg CreateGrantParams) (int64, error) {
@@ -2479,6 +2482,7 @@ func (q *Queries) CreateGrant(ctx context.Context, arg CreateGrantParams) (int64
 		arg.ObjectKind,
 		arg.Namespace,
 		arg.Condition,
+		arg.ApprovedReach,
 		arg.CreatedAtMs,
 		arg.CreatedBy,
 	)
@@ -7327,23 +7331,24 @@ func (q *Queries) GetGitHostRegistration(ctx context.Context, kind string) (GitH
 }
 
 const getGrant = `-- name: GetGrant :one
-SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by
+SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, approved_reach, created_at_ms, created_by
 FROM grants WHERE id = ? AND revoked_at_ms IS NULL
 `
 
 type GetGrantRow struct {
-	ID          string
-	Subject     string
-	SubjectKind string
-	SubjectID   string
-	Role        string
-	Object      string
-	Target      string
-	ObjectKind  string
-	Namespace   string
-	Condition   sql.NullString
-	CreatedAtMs int64
-	CreatedBy   string
+	ID            string
+	Subject       string
+	SubjectKind   string
+	SubjectID     string
+	Role          string
+	Object        string
+	Target        string
+	ObjectKind    string
+	Namespace     string
+	Condition     sql.NullString
+	ApprovedReach string
+	CreatedAtMs   int64
+	CreatedBy     string
 }
 
 func (q *Queries) GetGrant(ctx context.Context, id string) (GetGrantRow, error) {
@@ -7360,6 +7365,7 @@ func (q *Queries) GetGrant(ctx context.Context, id string) (GetGrantRow, error) 
 		&i.ObjectKind,
 		&i.Namespace,
 		&i.Condition,
+		&i.ApprovedReach,
 		&i.CreatedAtMs,
 		&i.CreatedBy,
 	)
@@ -11415,7 +11421,7 @@ func (q *Queries) GrantIDsOnTarget(ctx context.Context, target string) ([]string
 }
 
 const grantsOfSubject = `-- name: GrantsOfSubject :many
-SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by
+SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, approved_reach, created_at_ms, created_by
 FROM grants
 WHERE subject_kind = ? AND subject_id = ? AND revoked_at_ms IS NULL
 ORDER BY target, role
@@ -11427,18 +11433,19 @@ type GrantsOfSubjectParams struct {
 }
 
 type GrantsOfSubjectRow struct {
-	ID          string
-	Subject     string
-	SubjectKind string
-	SubjectID   string
-	Role        string
-	Object      string
-	Target      string
-	ObjectKind  string
-	Namespace   string
-	Condition   sql.NullString
-	CreatedAtMs int64
-	CreatedBy   string
+	ID            string
+	Subject       string
+	SubjectKind   string
+	SubjectID     string
+	Role          string
+	Object        string
+	Target        string
+	ObjectKind    string
+	Namespace     string
+	Condition     sql.NullString
+	ApprovedReach string
+	CreatedAtMs   int64
+	CreatedBy     string
 }
 
 func (q *Queries) GrantsOfSubject(ctx context.Context, arg GrantsOfSubjectParams) ([]GrantsOfSubjectRow, error) {
@@ -11461,6 +11468,7 @@ func (q *Queries) GrantsOfSubject(ctx context.Context, arg GrantsOfSubjectParams
 			&i.ObjectKind,
 			&i.Namespace,
 			&i.Condition,
+			&i.ApprovedReach,
 			&i.CreatedAtMs,
 			&i.CreatedBy,
 		); err != nil {
@@ -11478,25 +11486,26 @@ func (q *Queries) GrantsOfSubject(ctx context.Context, arg GrantsOfSubjectParams
 }
 
 const grantsOfSubjects = `-- name: GrantsOfSubjects :many
-SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by
+SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, approved_reach, created_at_ms, created_by
 FROM grants
 WHERE subject IN (/*SLICE:subjects*/?) AND revoked_at_ms IS NULL
 ORDER BY subject, target, role
 `
 
 type GrantsOfSubjectsRow struct {
-	ID          string
-	Subject     string
-	SubjectKind string
-	SubjectID   string
-	Role        string
-	Object      string
-	Target      string
-	ObjectKind  string
-	Namespace   string
-	Condition   sql.NullString
-	CreatedAtMs int64
-	CreatedBy   string
+	ID            string
+	Subject       string
+	SubjectKind   string
+	SubjectID     string
+	Role          string
+	Object        string
+	Target        string
+	ObjectKind    string
+	Namespace     string
+	Condition     sql.NullString
+	ApprovedReach string
+	CreatedAtMs   int64
+	CreatedBy     string
 }
 
 // The current grants of each subject of the list, in one query. The unique
@@ -11531,6 +11540,7 @@ func (q *Queries) GrantsOfSubjects(ctx context.Context, subjects []string) ([]Gr
 			&i.ObjectKind,
 			&i.Namespace,
 			&i.Condition,
+			&i.ApprovedReach,
 			&i.CreatedAtMs,
 			&i.CreatedBy,
 		); err != nil {
@@ -11548,7 +11558,7 @@ func (q *Queries) GrantsOfSubjects(ctx context.Context, subjects []string) ([]Gr
 }
 
 const grantsOn = `-- name: GrantsOn :many
-SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by
+SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, approved_reach, created_at_ms, created_by
 FROM grants
 WHERE subject IN (/*SLICE:subjects*/?) AND target IN (/*SLICE:targets*/?) AND revoked_at_ms IS NULL
 ORDER BY target, subject, role
@@ -11560,18 +11570,19 @@ type GrantsOnParams struct {
 }
 
 type GrantsOnRow struct {
-	ID          string
-	Subject     string
-	SubjectKind string
-	SubjectID   string
-	Role        string
-	Object      string
-	Target      string
-	ObjectKind  string
-	Namespace   string
-	Condition   sql.NullString
-	CreatedAtMs int64
-	CreatedBy   string
+	ID            string
+	Subject       string
+	SubjectKind   string
+	SubjectID     string
+	Role          string
+	Object        string
+	Target        string
+	ObjectKind    string
+	Namespace     string
+	Condition     sql.NullString
+	ApprovedReach string
+	CreatedAtMs   int64
+	CreatedBy     string
 }
 
 func (q *Queries) GrantsOn(ctx context.Context, arg GrantsOnParams) ([]GrantsOnRow, error) {
@@ -11612,6 +11623,7 @@ func (q *Queries) GrantsOn(ctx context.Context, arg GrantsOnParams) ([]GrantsOnR
 			&i.ObjectKind,
 			&i.Namespace,
 			&i.Condition,
+			&i.ApprovedReach,
 			&i.CreatedAtMs,
 			&i.CreatedBy,
 		); err != nil {
@@ -11629,7 +11641,7 @@ func (q *Queries) GrantsOn(ctx context.Context, arg GrantsOnParams) ([]GrantsOnR
 }
 
 const grantsWithRoles = `-- name: GrantsWithRoles :many
-SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by
+SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, approved_reach, created_at_ms, created_by
 FROM grants
 WHERE subject IN (/*SLICE:subjects*/?) AND role IN (/*SLICE:roles*/?) AND revoked_at_ms IS NULL
 ORDER BY target, subject, role
@@ -11641,18 +11653,19 @@ type GrantsWithRolesParams struct {
 }
 
 type GrantsWithRolesRow struct {
-	ID          string
-	Subject     string
-	SubjectKind string
-	SubjectID   string
-	Role        string
-	Object      string
-	Target      string
-	ObjectKind  string
-	Namespace   string
-	Condition   sql.NullString
-	CreatedAtMs int64
-	CreatedBy   string
+	ID            string
+	Subject       string
+	SubjectKind   string
+	SubjectID     string
+	Role          string
+	Object        string
+	Target        string
+	ObjectKind    string
+	Namespace     string
+	Condition     sql.NullString
+	ApprovedReach string
+	CreatedAtMs   int64
+	CreatedBy     string
 }
 
 func (q *Queries) GrantsWithRoles(ctx context.Context, arg GrantsWithRolesParams) ([]GrantsWithRolesRow, error) {
@@ -11693,6 +11706,7 @@ func (q *Queries) GrantsWithRoles(ctx context.Context, arg GrantsWithRolesParams
 			&i.ObjectKind,
 			&i.Namespace,
 			&i.Condition,
+			&i.ApprovedReach,
 			&i.CreatedAtMs,
 			&i.CreatedBy,
 		); err != nil {
@@ -16625,7 +16639,7 @@ func (q *Queries) ListGitHostInstallations(ctx context.Context) ([]ListGitHostIn
 
 const listGrantsOn = `-- name: ListGrantsOn :many
 SELECT g.id, g.subject, g.subject_kind, g.subject_id, g.role, g.object, g.target, g.object_kind, g.namespace,
-  g.condition, g.created_at_ms, g.created_by,
+  g.condition, g.approved_reach, g.created_at_ms, g.created_by,
   CAST(COALESCE(NULLIF(p.display_name, ''), p.subject, pg.name, '') AS TEXT) AS holder_name,
   CAST(COALESCE(p.kind, CASE WHEN pg.id IS NOT NULL THEN 'group' END, '') AS TEXT) AS holder_kind
 FROM grants g
@@ -16649,20 +16663,21 @@ type ListGrantsOnParams struct {
 }
 
 type ListGrantsOnRow struct {
-	ID          string
-	Subject     string
-	SubjectKind string
-	SubjectID   string
-	Role        string
-	Object      string
-	Target      string
-	ObjectKind  string
-	Namespace   string
-	Condition   sql.NullString
-	CreatedAtMs int64
-	CreatedBy   string
-	HolderName  string
-	HolderKind  string
+	ID            string
+	Subject       string
+	SubjectKind   string
+	SubjectID     string
+	Role          string
+	Object        string
+	Target        string
+	ObjectKind    string
+	Namespace     string
+	Condition     sql.NullString
+	ApprovedReach string
+	CreatedAtMs   int64
+	CreatedBy     string
+	HolderName    string
+	HolderKind    string
 }
 
 // One page of the current grants on a target, with the name and the kind of
@@ -16696,6 +16711,7 @@ func (q *Queries) ListGrantsOn(ctx context.Context, arg ListGrantsOnParams) ([]L
 			&i.ObjectKind,
 			&i.Namespace,
 			&i.Condition,
+			&i.ApprovedReach,
 			&i.CreatedAtMs,
 			&i.CreatedBy,
 			&i.HolderName,
@@ -24440,7 +24456,7 @@ func (q *Queries) RetireSelfServiceBlueprintVersion(ctx context.Context, arg Ret
 }
 
 const reviewGrants = `-- name: ReviewGrants :many
-SELECT g.id, g.subject, g.subject_kind, g.subject_id, g.role, g.object, g.target, g.condition,
+SELECT g.id, g.subject, g.subject_kind, g.subject_id, g.role, g.object, g.target, g.condition, g.approved_reach,
   g.created_at_ms, g.created_by, g.revoked_at_ms, g.revoked_by,
   CAST(COALESCE(m.added_at_ms, 0) AS INTEGER) AS member_added_at_ms,
   m.removed_at_ms AS member_removed_at_ms,
@@ -24530,6 +24546,7 @@ type ReviewGrantsRow struct {
 	Object            string
 	Target            string
 	Condition         sql.NullString
+	ApprovedReach     string
 	CreatedAtMs       int64
 	CreatedBy         string
 	RevokedAtMs       sql.NullInt64
@@ -24591,6 +24608,7 @@ func (q *Queries) ReviewGrants(ctx context.Context, arg ReviewGrantsParams) ([]R
 			&i.Object,
 			&i.Target,
 			&i.Condition,
+			&i.ApprovedReach,
 			&i.CreatedAtMs,
 			&i.CreatedBy,
 			&i.RevokedAtMs,

@@ -828,7 +828,8 @@ func pgCopyGrantTables() []pgCopyTable {
 			table: backup.TableGrants,
 			columns: []string{
 				"id", pgColSubject, "subject_kind", "subject_id", "role", pgColObject, "target", "object_kind",
-				pgColNamespace, "condition", pgColCreatedAtMs, pgColCreatedBy, "revoked_at_ms", "revoked_by",
+				pgColNamespace, "condition", "approved_reach", pgColCreatedAtMs, pgColCreatedBy, "revoked_at_ms",
+				"revoked_by",
 			},
 			orderBy: []string{"id"},
 		},

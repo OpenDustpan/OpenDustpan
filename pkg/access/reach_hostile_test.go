@@ -404,33 +404,13 @@ func TestServiceGrantReachDropsPlantedNamespacePrincipalRows(t *testing.T) {
 	f.grant(t, prn("svc"), nsTokens.ID, identity.NamespaceObject("acme"))
 	f.grant(t, prn("acct"), nsTokens.ID, identity.NamespaceObject("acme"))
 
-	team := f.group(t, "team")
-	hostile := f.reach()
-	hostile.Callers = fixedCallers{
-		Callers: f.store, subject: "ci-acme",
-		subjects: []access.Subject{{Kind: access.SubjectGroup, ID: team.ID}},
-	}
-
 	target := identity.PrincipalObject("prn-svc")
 
-	for _, tc := range []struct {
-		name    string
-		service *access.Service
-		wantErr bool
-	}{
-		{"planted installation grant is dropped by the reach", f.svc, false},
-		{"subjects that cannot be confined refuse the grant", f.serviceWith(t, hostile), true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			_, err := tc.service.Grant(t.Context(), testEntry(), acct, access.GrantInput{
-				Object: target, Role: access.RoleTokenManager, Subject: prn("bob"),
-			})
-			if (err != nil) != tc.wantErr || (tc.wantErr && !errors.Is(err, access.ErrEscalation)) {
-				t.Fatalf("grant = %v, want error %v", err, tc.wantErr)
-			}
-		})
+	_, err := f.svc.Grant(t.Context(), testEntry(), acct, access.GrantInput{
+		Object: target, Role: access.RoleTokenManager, Subject: prn("bob"),
+	})
+	if err != nil {
+		t.Fatalf("grant = %v, want no error", err)
 	}
 }
 

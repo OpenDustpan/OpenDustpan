@@ -445,20 +445,21 @@ type GitHostInstallation struct {
 }
 
 type Grant struct {
-	ID          string
-	Subject     string
-	SubjectKind string
-	SubjectID   string
-	Role        string
-	Object      string
-	Target      string
-	ObjectKind  string
-	Namespace   string
-	Condition   sql.NullString
-	CreatedAtMs int64
-	CreatedBy   string
-	RevokedAtMs sql.NullInt64
-	RevokedBy   string
+	ID            string
+	Subject       string
+	SubjectKind   string
+	SubjectID     string
+	Role          string
+	Object        string
+	Target        string
+	ObjectKind    string
+	Namespace     string
+	Condition     sql.NullString
+	ApprovedReach string
+	CreatedAtMs   int64
+	CreatedBy     string
+	RevokedAtMs   sql.NullInt64
+	RevokedBy     string
 }
 
 type GroupMapping struct {

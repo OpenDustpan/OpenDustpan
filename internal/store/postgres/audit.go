@@ -123,7 +123,23 @@ func (s *Store) inServerAuditTx(ctx context.Context, fn func(tx serverAuditTx) e
 // nothing. The transaction takes the advisory lock of the scope first, so
 // the appends form one sequence and no lock order can deadlock.
 func (s *Store) inAuditedTx(ctx context.Context, e audit.Entry, fn func(q *db.Queries) error) error {
-	return s.inAuditedTxOf(ctx, &e, func(tx serverAuditTx) error { return fn(tx.q) })
+	return s.inAuditedTxWith(ctx, s.inTx, e, fn)
+}
+
+// inSerializableAuditedTx is inAuditedTx in a SERIALIZABLE transaction. A
+// cover check that must see rows another write changes uses it.
+func (s *Store) inSerializableAuditedTx(
+	ctx context.Context, e audit.Entry, fn func(q *db.Queries) error,
+) error {
+	return s.inAuditedTxWith(ctx, s.inSerializableTx, e, fn)
+}
+
+// inAuditedTxWith runs inAuditedTx with the transaction runner run.
+func (s *Store) inAuditedTxWith(
+	ctx context.Context, run func(context.Context, func(*db.Queries) error) error,
+	e audit.Entry, fn func(q *db.Queries) error,
+) error {
+	return s.inAuditedTxOfWith(ctx, run, &e, func(tx serverAuditTx) error { return fn(tx.q) })
 }
 
 // inAuditedTxOf is inAuditedTx with an entry that fn may change before the
@@ -131,6 +147,14 @@ func (s *Store) inAuditedTx(ctx context.Context, e audit.Entry, fn func(q *db.Qu
 // with the locked transaction that fn can hand to a helper that appends more
 // than one entry of @server. It checks the entry again after fn.
 func (s *Store) inAuditedTxOf(ctx context.Context, e *audit.Entry, fn func(tx serverAuditTx) error) error {
+	return s.inAuditedTxOfWith(ctx, s.inTx, e, fn)
+}
+
+// inAuditedTxOfWith runs inAuditedTxOf with the transaction runner run.
+func (s *Store) inAuditedTxOfWith(
+	ctx context.Context, run func(context.Context, func(*db.Queries) error) error,
+	e *audit.Entry, fn func(tx serverAuditTx) error,
+) error {
 	if err := validServerEntry(*e); err != nil {
 		return err
 	}
@@ -142,7 +166,7 @@ func (s *Store) inAuditedTxOf(ctx context.Context, e *audit.Entry, fn func(tx se
 	// writes without it both pass the check. runServerAuditTx takes it as
 	// the first statement of the transaction, before fn. Do not move it
 	// after fn.
-	return runServerAuditTx(ctx, s.inTx, func(tx serverAuditTx) error {
+	return runServerAuditTx(ctx, run, func(tx serverAuditTx) error {
 		if err := fn(tx); err != nil {
 			return err
 		}
@@ -201,11 +225,28 @@ func (s *Store) inFencedAuditedTx(
 func (s *Store) inLockedFencedAuditedTx(
 	ctx context.Context, fence namespace.Fence, e audit.Entry, fn func(q *db.Queries) error,
 ) error {
+	return s.inLockedFencedAuditedTxWith(ctx, s.inTx, fence, e, fn)
+}
+
+// inSerializableLockedFencedAuditedTx is inLockedFencedAuditedTx in a
+// SERIALIZABLE transaction. A cover check inside a namespace uses it.
+func (s *Store) inSerializableLockedFencedAuditedTx(
+	ctx context.Context, fence namespace.Fence, e audit.Entry, fn func(q *db.Queries) error,
+) error {
+	return s.inLockedFencedAuditedTxWith(ctx, s.inSerializableTx, fence, e, fn)
+}
+
+// inLockedFencedAuditedTxWith runs inLockedFencedAuditedTx with the
+// transaction runner run.
+func (s *Store) inLockedFencedAuditedTxWith(
+	ctx context.Context, run func(context.Context, func(*db.Queries) error) error,
+	fence namespace.Fence, e audit.Entry, fn func(q *db.Queries) error,
+) error {
 	if err := checkFencedEntry(fence, e); err != nil {
 		return err
 	}
 
-	return runServerAuditTx(ctx, s.inTx, func(tx serverAuditTx) error {
+	return runServerAuditTx(ctx, run, func(tx serverAuditTx) error {
 		if err := checkFenceForUpdate(ctx, tx.q, fence); err != nil {
 			return err
 		}

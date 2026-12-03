@@ -765,6 +765,7 @@ func portableSpec() []PortableTable {
 				{Name: "object_kind", Kind: KindText},
 				{Name: portColNamespace, Kind: KindText},
 				{Name: "condition", Kind: KindText},
+				{Name: "approved_reach", Kind: KindText},
 				{Name: portColCreatedAtMs, Kind: KindTime},
 				{Name: portColCreatedBy, Kind: KindText},
 				{Name: portColRevokedAtMs, Kind: KindTime},

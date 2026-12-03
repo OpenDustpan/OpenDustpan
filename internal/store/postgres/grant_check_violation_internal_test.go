@@ -2,9 +2,12 @@ package postgres
 
 import (
 	"errors"
+	"io"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
@@ -25,18 +28,19 @@ func TestCreateGrantRowTranslatesACheckViolation(t *testing.T) {
 
 	for _, id := range []string{"", "grt-a:b"} {
 		_, err := createGrantRow(t.Context(), q, db.CreateGrantParams{
-			ID:          id,
-			Subject:     "principal:prn-ci-acme",
-			SubjectKind: "principal",
-			SubjectID:   "prn-ci-acme",
-			Role:        "viewer",
-			Object:      "namespace:acme",
-			Target:      "acme",
-			ObjectKind:  "namespace",
-			Namespace:   "acme",
-			Condition:   pgtype.Text{String: "", Valid: false},
-			CreatedAtMs: 1_700_000_000_000,
-			CreatedBy:   "admin",
+			ID:            id,
+			Subject:       "principal:prn-ci-acme",
+			SubjectKind:   "principal",
+			SubjectID:     "prn-ci-acme",
+			Role:          "viewer",
+			Object:        "namespace:acme",
+			Target:        "acme",
+			ObjectKind:    "namespace",
+			Namespace:     "acme",
+			Condition:     pgtype.Text{String: "", Valid: false},
+			CreatedAtMs:   1_700_000_000_000,
+			CreatedBy:     "admin",
+			ApprovedReach: "",
 		})
 		if !errors.Is(err, access.ErrInvalid) {
 			t.Fatalf("createGrantRow with the ID %q = %v, want ErrInvalid", id, err)
@@ -47,5 +51,36 @@ func TestCreateGrantRowTranslatesACheckViolation(t *testing.T) {
 				t.Fatalf("the error holds %q: %q", banned, err.Error())
 			}
 		}
+	}
+}
+
+// TestSerializableTxOptions proves that the cover-check writes pin
+// SERIALIZABLE, whatever the server default.
+func TestSerializableTxOptions(t *testing.T) {
+	t.Parallel()
+
+	if got := serializableTxOptions(); got.IsoLevel != pgx.Serializable ||
+		got.AccessMode != pgx.ReadWrite || got.DeferrableMode != pgx.NotDeferrable {
+		t.Fatalf("serializable options = %+v, want SERIALIZABLE READ WRITE NOT DEFERRABLE", got)
+	}
+}
+
+// TestWriteConflict proves that a deadlock and a serialization failure
+// become access.ErrSerialization, and that another error stays as it is.
+func TestWriteConflict(t *testing.T) {
+	t.Parallel()
+
+	for _, code := range []string{deadlockDetected, serializationFailure} {
+		pgErr := new(pgconn.PgError)
+		pgErr.Code = code
+
+		if err := writeConflict(pgErr); !errors.Is(err, access.ErrSerialization) {
+			t.Fatalf("writeConflict(%q) = %v, want ErrSerialization", code, err)
+		}
+	}
+
+	other := io.EOF
+	if err := writeConflict(other); !errors.Is(err, other) {
+		t.Fatalf("writeConflict(other) = %v, want other", err)
 	}
 }

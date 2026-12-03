@@ -191,7 +191,7 @@ func reviewRows(rows []db.ReviewGrantsRow) ([]access.ReviewRow, error) {
 		g, err := fromGrantRow(db.GetGrantRow{
 			ID: r.ID, Subject: r.Subject, SubjectKind: r.SubjectKind, SubjectID: r.SubjectID,
 			Role: r.Role, Object: r.Object, Target: r.Target, ObjectKind: "", Namespace: "", Condition: r.Condition,
-			CreatedAtMs: r.CreatedAtMs, CreatedBy: r.CreatedBy,
+			ApprovedReach: r.ApprovedReach, CreatedAtMs: r.CreatedAtMs, CreatedBy: r.CreatedBy,
 		})
 		if err != nil {
 			return nil, err

@@ -447,6 +447,7 @@ CREATE TABLE grants (
     object_kind text NOT NULL,
     namespace text DEFAULT ''::text NOT NULL,
     condition text,
+    approved_reach text DEFAULT ''::text NOT NULL,
     created_at_ms bigint NOT NULL,
     created_by text DEFAULT ''::text NOT NULL,
     revoked_at_ms bigint,

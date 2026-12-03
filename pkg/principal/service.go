@@ -13,6 +13,10 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 )
 
+// memberSerializationAttempts is the number of times a membership write
+// runs when another write conflicts with it. The third failure answers 409.
+const memberSerializationAttempts = 3
+
 // Tokens reports the holders of principal:manage-tokens on a service
 // principal, for the audit entry of a membership add. access.Service meets
 // it.
@@ -32,8 +36,12 @@ type GroupReach interface {
 	// CheckGroupReach returns an error that wraps identity.ErrDenied when
 	// the reach of caller does not hold every action that the current
 	// grants of the group groupID reach, and when it cannot read what it
-	// needs.
-	CheckGroupReach(ctx context.Context, caller identity.Principal, groupID string) error
+	// needs. It reads the grants in the transaction of the membership
+	// write through reads, so a revoke that commits first is visible to
+	// it.
+	CheckGroupReach(
+		ctx context.Context, caller identity.Principal, groupID string, reads GroupReads,
+	) error
 }
 
 // Config holds the dependencies of a Service.
@@ -533,13 +541,6 @@ func (s *Service) AddMember(
 		return Membership{}, fmt.Errorf("add principal %q to group %q: %w", principalID, groupID, err)
 	}
 
-	// Defense in depth: the Guard checks the actions that the grants of the
-	// group give, in the transaction of the write, and the reach of the
-	// service principals that they reach is checked here, before the write.
-	if err := s.checkGroupReach(ctx, caller, groupID); err != nil {
-		return Membership{}, fmt.Errorf("add principal %q to group %q: %w", principalID, groupID, err)
-	}
-
 	kind, kindErr := s.memberKind(ctx, principalID)
 	if kindErr != nil {
 		return Membership{}, fmt.Errorf("add principal %q to group %q: %w", principalID, groupID, kindErr)
@@ -576,18 +577,18 @@ func (s *Service) AddMember(
 		audit.Change{Key: "pinned", Old: nil, New: strconv.FormatBool(m.Pinned), Layer: "", TakesEffect: ""},
 	)
 
-	if kind == KindService && s.tokens != nil {
-		holders, err := s.tokens.TokenManagers(ctx, principalID)
-		if err != nil {
-			return Membership{}, fmt.Errorf("add principal %q to group %q: %w", principalID, groupID, err)
-		}
-
-		entry.Changes = append(entry.Changes, audit.Change{
-			Key: "tokenManagers", Old: nil, New: strings.Join(holders, ", "), Layer: "", TakesEffect: "",
-		})
+	entry, err := s.withTokenManagers(ctx, entry, principalID, kind)
+	if err != nil {
+		return Membership{}, fmt.Errorf("add principal %q to group %q: %w", principalID, groupID, err)
 	}
 
-	err := s.store.AddMember(ctx, m, entry, actsAsChange(groupID))
+	// The store runs the check in the transaction of the write, after it
+	// holds the lock that the grant writes take, so a revoke that commits
+	// first is visible to it. The same read writes the actsAs change of the
+	// audit entry.
+	more := s.memberAddAudit(caller, groupID, principalID)
+
+	err = s.addMemberWithRetry(ctx, m, entry, more)
 	if errors.Is(err, ErrAlreadyExists) {
 		return Membership{}, fmt.Errorf("add principal %q to group %q: %w: the principal is a member of the group, "+
 			"or it left the group in this millisecond. If it is not a member, try again", principalID, groupID, err)
@@ -910,7 +911,9 @@ func (s *Service) checkPrincipal(ctx context.Context, caller identity.Principal,
 // checkGroupReach asks GroupReach whether the reach of caller holds the
 // reach of every service principal that the grants of the group groupID
 // reach.
-func (s *Service) checkGroupReach(ctx context.Context, caller identity.Principal, groupID string) error {
+func (s *Service) checkGroupReach(
+	ctx context.Context, caller identity.Principal, groupID string, reads GroupReads,
+) error {
 	// Defense in depth: NewService allows a missing GroupReach, for an
 	// installation that keeps no grants. This check stays so that a Service
 	// built any other way fails closed: without the port it allows only an
@@ -926,7 +929,7 @@ func (s *Service) checkGroupReach(ctx context.Context, caller identity.Principal
 		)
 	}
 
-	return s.groupReach.CheckGroupReach(ctx, caller, groupID)
+	return s.groupReach.CheckGroupReach(ctx, caller, groupID, reads)
 }
 
 // existingSignIn returns the principal with the subject for a sign-in,
@@ -1007,4 +1010,57 @@ func actsAsChange(groupID string) MemberAudit {
 
 		return []audit.Change{{Key: "actsAs", Old: nil, New: strings.Join(ids, "\n"), Layer: "", TakesEffect: ""}}, nil
 	}
+}
+
+// withTokenManagers adds the tokenManagers change of a service principal
+// to e. Any other kind keeps e.
+func (s *Service) withTokenManagers(
+	ctx context.Context, e audit.Entry, principalID string, kind Kind,
+) (audit.Entry, error) {
+	if kind != KindService || s.tokens == nil {
+		return e, nil
+	}
+
+	holders, err := s.tokens.TokenManagers(ctx, principalID)
+	if err != nil {
+		return audit.Entry{}, err
+	}
+
+	e.Changes = append(e.Changes, audit.Change{
+		Key: "tokenManagers", Old: nil, New: strings.Join(holders, ", "), Layer: "", TakesEffect: "",
+	})
+
+	return e, nil
+}
+
+// memberAddAudit returns the MemberAudit of a member add: it checks the
+// reach of the group in the transaction of the write, and writes the actsAs
+// change.
+func (s *Service) memberAddAudit(
+	caller identity.Principal, groupID, principalID string,
+) MemberAudit {
+	return func(ctx context.Context, reads GroupReads) ([]audit.Change, error) {
+		if err := s.checkGroupReach(ctx, caller, groupID, reads); err != nil {
+			return nil, fmt.Errorf("add principal %q to group %q: %w", principalID, groupID, err)
+		}
+
+		return actsAsChange(groupID)(ctx, reads)
+	}
+}
+
+// addMemberWithRetry runs the member add three times when another write
+// conflicts with it. The third failure answers ErrSerialization.
+func (s *Service) addMemberWithRetry(
+	ctx context.Context, m Membership, e audit.Entry, more MemberAudit,
+) error {
+	var err error
+
+	for range memberSerializationAttempts {
+		err = s.store.AddMember(ctx, m, e, more)
+		if !errors.Is(err, ErrSerialization) {
+			break
+		}
+	}
+
+	return err
 }

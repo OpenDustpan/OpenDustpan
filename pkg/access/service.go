@@ -370,13 +370,9 @@ func (s *Service) Grant(ctx context.Context, e audit.Entry, granter identity.Pri
 	// the transaction of the write. It runs here too, before the check of
 	// the kind of the grantee, so that a caller without the right to grant
 	// gets the same error for each grantee and learns nothing about its
-	// kind. The reach of the principal is read here, before the write: the
-	// reach reads the grants, the roles, the callers and the principals of
-	// the whole installation.
-	if reachErr := s.checkPrincipalReach(ctx, granter, in.Object, role); reachErr != nil {
-		return Grant{}, reachErr
-	}
-
+	// kind. The reach of the service principal is read in the transaction
+	// of the write (see coverCheck): a revoke that commits first is
+	// visible to it.
 	if escErr := s.checkEscalation(ctx, granter, in.Object, role); escErr != nil {
 		return Grant{}, escErr
 	}
@@ -396,7 +392,7 @@ func (s *Service) Grant(ctx context.Context, e audit.Entry, granter identity.Pri
 
 	g := Grant{
 		CreatedAt: s.Now(), Condition: nil, Object: in.Object, ID: s.newID(grantIDPrefix),
-		Role: role.ID, CreatedBy: granter.Subject, Subject: in.Subject, approvedReach: nil,
+		Role: role.ID, CreatedBy: granter.Subject, Subject: in.Subject, proof: nil,
 	}
 
 	// The store checks the role and the actions of granter again in the
@@ -404,12 +400,36 @@ func (s *Service) Grant(ctx context.Context, e audit.Entry, granter identity.Pri
 	// update that commits first is visible to the check.
 	check := s.grantCheck(granter, in.Object, chain, role.ID)
 
-	if err := s.store.CreateGrant(ctx, g, fence, grantChange(e, g.CreatedAt, fence, GrantRef(g)), check); err != nil {
-		return Grant{}, fmt.Errorf("create grant: %w", err)
+	// A token-right grant on a service principal gives its holder the
+	// reach of the principal. The store refuses the write when the proof is
+	// empty, so the check runs in the write and its approved reach goes
+	// into the proof that the write stores.
+	if TokenGrantNeedsCover(in.Object, role) {
+		g.proof = &coverProof{reach: nil, approved: false}
+		check = s.coverGrantCheck(granter, in.Object, chain, g.proof, check)
+	}
+
+	entry := grantChange(e, g.CreatedAt, fence, GrantRef(g))
+
+	var writeErr error
+
+	for range serializationAttempts {
+		writeErr = s.store.CreateGrant(ctx, g, fence, entry, check)
+		if !errors.Is(writeErr, ErrSerialization) {
+			break
+		}
+	}
+
+	if writeErr != nil {
+		return Grant{}, fmt.Errorf("create grant: %w", writeErr)
 	}
 
 	return g, nil
 }
+
+// serializationAttempts is the number of times a write runs when another
+// write conflicts with it. The third failure answers 409.
+const serializationAttempts = 3
 
 // ConnectGrantCheck returns the check that the connect store runs for the
 // ceiling grant g of an agent in the transaction of the connect write: the
@@ -710,7 +730,7 @@ func (s *Service) CreateNamespace(
 	g := Grant{
 		CreatedAt: s.Now(), Condition: nil, Object: identity.NamespaceObject(ns.Name), ID: s.newID(grantIDPrefix),
 		Role: RoleNamespaceAdmin, CreatedBy: creator.Subject,
-		Subject: Subject{Kind: SubjectPrincipal, ID: record.ID}, approvedReach: nil,
+		Subject: Subject{Kind: SubjectPrincipal, ID: record.ID}, proof: nil,
 	}
 
 	if err := s.store.CreateNamespaceWithGrant(ctx, ns, g, change(e, g.CreatedAt, GrantRef(g))); err != nil {
@@ -947,36 +967,81 @@ func (s *Service) CheckPrincipalGrants(ctx context.Context, caller identity.Prin
 // reach of every service principal that the current grants of the group
 // give. A membership gives the grants of the group, and a grant on a
 // service principal with a delegation action lets its holder act as that
-// principal, with every grant that it has now or gets later. It returns an
-// error that wraps identity.ErrDenied when the reach of the caller does not
-// hold every action, and when it cannot read what it needs.
-func (s *Service) CheckGroupReach(ctx context.Context, caller identity.Principal, groupID string) error {
+// principal, with every grant that it has now or gets later. It reads the
+// grants, the roles, the callers and the principals in the transaction of
+// the membership write through reads. It returns an error that wraps
+// identity.ErrDenied when the reach of the caller does not hold every
+// action, and when it cannot read what it needs.
+func (s *Service) CheckGroupReach(
+	ctx context.Context, caller identity.Principal, groupID string, reads principal.GroupReads,
+) error {
 	if caller.Admin {
 		return nil
 	}
 
-	grants, err := s.store.GrantsOf(ctx, Subject{Kind: SubjectGroup, ID: groupID})
+	if err := s.reachReady(); err != nil {
+		return fmt.Errorf(
+			"%w: %w",
+			identity.ErrDenied,
+			&principalReachError{
+				text:    fmt.Sprintf("the reach of group %q is not inside the reach of the caller", groupID),
+				missing: nil,
+				cause:   err,
+			},
+		)
+	}
+
+	gr, ok := reads.(GrantReads)
+	if !ok {
+		return fmt.Errorf(
+			"%w: the membership write cannot read the grants of group %q in its transaction",
+			identity.ErrDenied, groupID,
+		)
+	}
+
+	cover, ok := gr.(coverReads)
+	if !ok {
+		return fmt.Errorf(
+			"%w: the membership write cannot read the principals of group %q in its transaction",
+			identity.ErrDenied, groupID,
+		)
+	}
+
+	server := identity.ServerObject()
+	w, ctx := s.within(ctx, gr, server, []identity.Object{server})
+	w.directory = writeDirectory{reads: cover}
+
+	p, err := w.directory.GetPrincipalBySubject(ctx, caller.Subject)
 	if err != nil {
-		return fmt.Errorf("%w: read the grants of group %q: %w", identity.ErrDenied, groupID, err)
+		return fmt.Errorf("%w: read the principal of the caller %q: %w", identity.ErrDenied, caller.Subject, err)
 	}
 
-	for i := range grants {
-		role, err := s.GetRole(ctx, grants[i].Role)
-		if errors.Is(err, ErrNotFound) {
-			// A deleted custom role gives nothing, so it checks nothing.
-			continue
-		}
-
-		if err != nil {
-			return fmt.Errorf("%w: read the role %q: %w", identity.ErrDenied, grants[i].Role, err)
-		}
-
-		if err := s.checkPrincipalReach(ctx, caller, grants[i].Object, role); err != nil {
-			return fmt.Errorf("%w: %w", identity.ErrDenied, err)
-		}
+	holder, err := ReachOf(ctx, w.reach, p.ID)
+	if err != nil {
+		return fmt.Errorf("%w: read the reach of the caller: %w", identity.ErrDenied, err)
 	}
 
-	return nil
+	group, err := GroupReachOf(ctx, w.reach, groupID)
+	if err != nil {
+		return fmt.Errorf("%w: read the reach of group %q: %w", identity.ErrDenied, groupID, err)
+	}
+
+	missing, err := holder.Missing(ctx, group)
+	if err != nil {
+		return fmt.Errorf("%w: compare the reaches: %w", identity.ErrDenied, err)
+	}
+
+	if len(missing) == 0 {
+		return nil
+	}
+
+	refusal := &principalReachError{
+		text:    fmt.Sprintf("the reach of group %q is not inside the reach of the caller", groupID),
+		missing: slices.Clone(missing),
+		cause:   nil,
+	}
+
+	return fmt.Errorf("%w: %w", identity.ErrDenied, refusal)
 }
 
 // CheckMove runs the escalation check of a move. A grant on the target that is
@@ -1669,81 +1734,6 @@ func (e *escalationError) MissingActions() []HeldAction {
 	return slices.Clone(e.missing)
 }
 
-// checkPrincipalReach refuses a grant of a role with a delegation action on
-// a service principal when the reach of the principal does not fit inside
-// the reach of granter. A holder of such a grant acts as the principal,
-// with every grant that it has now or gets later, so the grant must not
-// give more than the granter holds.
-//
-// It reads the reaches before the write, not in the transaction of the
-// write: the reach reads the grants, the roles, the callers and the
-// principals of the whole installation, and the transaction of a write
-// holds its own connection and its own reads.
-//
-// It returns nil when granter is an administrator, when obj is not a
-// service principal, and when the role holds no delegation action. A
-// missing port, a granter with no principal record and a failed read refuse
-// the grant. The refusal names the principal, and no cause.
-func (s *Service) checkPrincipalReach(
-	ctx context.Context, granter identity.Principal, obj identity.Object, role Role,
-) error {
-	if granter.Admin {
-		return nil
-	}
-
-	kind, ok := KindOf(obj)
-	if !ok || kind != ObjectPrincipal || !delegationAction(role) {
-		return nil
-	}
-
-	principalID := obj.PrincipalID()
-
-	holder, missing, err := s.missingReachActions(ctx, granter, principalID)
-	if err != nil {
-		return principalReachRefusal(ctx, holder, principalID, missing, err)
-	}
-
-	if len(missing) > 0 {
-		return principalReachRefusal(ctx, holder, principalID, missing, nil)
-	}
-
-	return nil
-}
-
-// missingReachActions returns the reach of granter and the actions of the
-// reach of the service principal principalID that it does not hold. A
-// missing port and a granter with no principal record answer an error: the
-// caller then refuses the grant.
-func (s *Service) missingReachActions(
-	ctx context.Context, granter identity.Principal, principalID string,
-) (Reach, []HeldAction, error) {
-	if err := s.reachReady(); err != nil {
-		return Reach{}, nil, err
-	}
-
-	p, err := s.directory.GetPrincipalBySubject(ctx, granter.Subject)
-	if err != nil {
-		return Reach{}, nil, fmt.Errorf("read the principal of the caller %q: %w", granter.Subject, err)
-	}
-
-	holder, err := ReachOf(ctx, s.reach, p.ID)
-	if err != nil {
-		return Reach{}, nil, fmt.Errorf("read the reach of the caller: %w", err)
-	}
-
-	target, err := ReachOf(ctx, s.reach, principalID)
-	if err != nil {
-		return holder, nil, fmt.Errorf("read the reach of principal %q: %w", principalID, err)
-	}
-
-	missing, err := holder.Missing(ctx, target)
-	if err != nil {
-		return holder, nil, fmt.Errorf("compare the reaches: %w", err)
-	}
-
-	return holder, missing, nil
-}
-
 // reachReady returns an error when the reach config does not hold the ports
 // that the reach compare reads. The caller then refuses the grant: the
 // compare never skips.
@@ -2014,4 +2004,21 @@ func (s *Service) currentListedUnits(ctx context.Context, listed []ListedGrant) 
 	}
 
 	return nil
+}
+
+// coverGrantCheck returns a GrantCheck that runs base and then the cover
+// check of granter and target, and writes the approved reach into proof.
+func (s *Service) coverGrantCheck(
+	granter identity.Principal, target identity.Object, chain []identity.Object,
+	proof *coverProof, base GrantCheck,
+) GrantCheck {
+	cover := s.coverCheck(granter, target, chain, proof)
+
+	return func(ctx context.Context, reads GrantReads) error {
+		if err := base(ctx, reads); err != nil {
+			return err
+		}
+
+		return cover(ctx, reads)
+	}
 }

@@ -1,11 +1,15 @@
 package access_test
 
 import (
+	"context"
 	"errors"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
 
@@ -184,5 +188,52 @@ func TestCoverMemberAddRefusedAfterRacingRevoke(t *testing.T) {
 		if m.Principal.ID == "prn-carol" {
 			t.Fatalf("member added after racing revoke: %+v", m)
 		}
+	}
+}
+
+// serializationStore refuses every grant write with ErrSerialization, as a
+// PostgreSQL serializable transaction does when another write wins.
+type serializationStore struct {
+	*sqlite.Store
+
+	attempts int
+}
+
+// CreateGrant implements access.Store.
+func (s *serializationStore) CreateGrant(
+	context.Context, access.Grant, namespace.Fence, audit.Entry, access.GrantCheck,
+) error {
+	s.attempts++
+
+	return access.ErrSerialization
+}
+
+// TestCoverGrantRetriesThreeTimes proves that a grant write that loses three
+// serialization races answers ErrSerialization, and that the service makes
+// exactly three attempts.
+func TestCoverGrantRetriesThreeTimes(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	ctx := t.Context()
+	bob := f.person(t, "bob")
+	f.person(t, "carol")
+	f.installationService(t, "prn-svc", "svc")
+	server := identity.ServerObject()
+	f.grant(t, prn("svc"), access.RoleViewer, server)
+	f.grant(t, prn("bob"), access.RoleAccountAdministrator, server)
+
+	store := &serializationStore{Store: f.store, attempts: 0}
+	svc := f.serviceOverStore(t, store, f.reach())
+
+	_, err := svc.Grant(ctx, testEntry(), bob, access.GrantInput{
+		Object: identity.PrincipalObject("prn-svc"), Role: access.RoleTokenManager, Subject: prn("carol"),
+	})
+	if !errors.Is(err, access.ErrSerialization) {
+		t.Fatalf("grant after three races: err = %v, want ErrSerialization", err)
+	}
+
+	if store.attempts != 3 {
+		t.Fatalf("attempts = %d, want 3", store.attempts)
 	}
 }

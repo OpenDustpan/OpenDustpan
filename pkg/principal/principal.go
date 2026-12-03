@@ -44,6 +44,9 @@ var (
 	// ErrInvalid reports a principal, a group or a page that fails
 	// validation.
 	ErrInvalid = errors.New("invalid principal or group")
+	// ErrSerialization reports a membership write that another write
+	// conflicted with. The same call can work when the caller repeats it.
+	ErrSerialization = errors.New("the write conflicted with another write; repeat the call")
 	// ErrReservedSubject reports a subject that the bootstrap admin tokens
 	// use, or that can look like one: admin, or admin and a character that is
 	// not a letter (ADR 6).
