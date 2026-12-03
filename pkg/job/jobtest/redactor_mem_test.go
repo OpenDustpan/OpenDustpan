@@ -40,6 +40,18 @@ func TestMemRedactor(t *testing.T) {
 	})
 }
 
+// TestMemRedactionLog runs the conformance suite of history.RedactionLog
+// against the redaction log of the in-memory adapter, so that its
+// RequeueShreds is called: the restore rule of the targets, the fence and the
+// namespace of each record.
+func TestMemRedactionLog(t *testing.T) {
+	t.Parallel()
+
+	historytest.RunRedactions(t, func(*testing.T) historytest.RedactionStore {
+		return newMemArtifacts(secret.ItemKindJobLog)
+	})
+}
+
 // memPlan is one row of the plans table: the plan and the state of its
 // job.
 type memPlan struct {
