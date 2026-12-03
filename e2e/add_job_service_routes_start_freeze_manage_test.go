@@ -138,9 +138,23 @@ func freezeScenario(t *testing.T, env *e2e.Env) {
 		t.Fatalf("start after the end of the freeze: %v", err)
 	}
 
-	// A new freeze is created after the end. A start through it needs a
-	// breakFreezeReason, and the start with the reason is accepted.
+	// A new freeze is created after the end. A break-glass start without the
+	// break-freeze action is refused with 409 job.frozen. A start with the
+	// action and a breakFreezeReason is accepted.
 	createFreeze(ctx, t, env, token, "break-glass freeze")
+
+	denied := freezeStep(ctx, t, env, freezeReq{
+		token, http.MethodPost, jobsRoute, breakGlassBody("incident fix"), http.StatusConflict,
+	})
+	var denial struct {
+		ErrorCode string `json:"errorCode"`
+	}
+	if err := json.Unmarshal([]byte(denied), &denial); err != nil {
+		t.Fatalf("decode the denied break-glass start %q: %v", denied, err)
+	}
+	if denial.ErrorCode != "job.frozen" {
+		t.Fatalf("denied break-glass start = %s, want code job.frozen", denied)
+	}
 
 	answer = freezeStep(ctx, t, env, freezeReq{
 		breakToken, http.MethodPost, jobsRoute, breakGlassBody("incident fix"), http.StatusCreated,

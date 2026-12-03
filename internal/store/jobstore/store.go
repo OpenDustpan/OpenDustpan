@@ -6,15 +6,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/setting"
 )
 
 // Page sizes of List.
@@ -37,6 +40,10 @@ const createAttempts = 2
 // Store serves job.Store and job.FreezeStore from one Runner.
 type Store struct {
 	run Runner
+	// fresh says if the approval of a destroy needs a fresh step, from the
+	// stored value of the setting. Nil requires the step (fail closed).
+	fresh FreshResolver
+	keep  idempotency.Retention
 }
 
 var (
@@ -45,9 +52,99 @@ var (
 	_ job.FinalVersionReader = (*Store)(nil)
 )
 
-// New returns the job stores over run.
-func New(run Runner) *Store {
-	return &Store{run: run}
+// FreshResolver says whether the approval of a destroy needs a fresh step.
+// It gets the database value of the setting freshAuthEnabled that the write
+// transaction read, and nil when no row holds it. It applies the effective
+// value of the setting: the static layer, then the database value, then the
+// default. An error means that the step is required.
+type FreshResolver func(stored *string) (required bool, err error)
+
+// KeyExpiredAction is the action of the audit entry that the store appends
+// when it clears the idempotency key of a job that is older than the key
+// retention.
+const KeyExpiredAction = "job:key-expired"
+
+// New returns the job stores over run. keep is the retention of a job-start
+// key: a key names its job for keep from the creation of that job. Its
+// resolver is nil, so each approval of a destroy needs the step until
+// SetFreshResolver runs.
+func New(run Runner, keep idempotency.Retention) *Store {
+	return &Store{run: run, fresh: nil, keep: keep}
+}
+
+// SetFreshResolver sets the resolver that says if the approval of a destroy
+// needs a fresh step. The server sets it once, before the store serves a
+// request. With no resolver, each approval of a destroy needs the step.
+func (s *Store) SetFreshResolver(r FreshResolver) {
+	s.fresh = r
+}
+
+// freshFunc reports whether the approval of a destroy in the transaction tx
+// needs a fresh step.
+type freshFunc func(ctx context.Context, tx Tx) (bool, error)
+
+// alwaysFresh is a freshFunc for a write that reads no setting: the step is
+// always required (fail closed).
+func alwaysFresh(context.Context, Tx) (bool, error) {
+	return true, nil
+}
+
+// approvesDestroy reports whether the approval ap approves the destroy job j.
+// Only such an approval uses the answer of the setting (checkDestroyProof),
+// so only such a change reads it.
+func approvesDestroy(j *job.Job, ap *job.Approval) bool {
+	return ap != nil && ap.Verdict == job.VerdictApprove && j.Spec.Operation == job.OperationDestroy
+}
+
+// rulesFor reads the clock of tx and returns the rules of a write to the job
+// j. It calls readFresh only when the approval ap approves the destroy j. For
+// any other change, the rules require the fresh step without a read: no rule
+// uses the answer, and true fails closed.
+func rulesFor(ctx context.Context, tx Tx, j *job.Job, ap *job.Approval, readFresh freshFunc) (writeRules, error) {
+	now, err := tx.Now(ctx)
+	if err != nil {
+		return writeRules{}, err
+	}
+
+	fresh := true
+
+	if approvesDestroy(j, ap) {
+		fresh, err = readFresh(ctx, tx)
+		if err != nil {
+			return writeRules{}, err
+		}
+	}
+
+	return writeRules{now: now, freshRequired: fresh, approverFound: false, approverKind: ""}, nil
+}
+
+// freshRequired reports whether the approval of a destroy in the transaction
+// tx needs a fresh step. The stored value is read in tx, so the rule uses the
+// value that the write commits with. With no resolver, or when the resolver
+// fails, the step is required (fail closed). A failed read of the row fails
+// the write.
+func freshRequired(ctx context.Context, r FreshResolver, tx Tx) (bool, error) {
+	value, found, err := tx.SettingValue(ctx, setting.SettingFreshAuthEnabled)
+	if err != nil {
+		return false, fmt.Errorf("read the fresh authentication setting: %w", err)
+	}
+
+	if r == nil {
+		return true, nil
+	}
+
+	var stored *string
+	if found {
+		stored = &value
+	}
+
+	required, err := r(stored)
+	// Fail closed: a resolver that cannot read the setting requires the step.
+	if err != nil {
+		required = true
+	}
+
+	return required, nil
 }
 
 // Create implements job.Store.
@@ -74,49 +171,41 @@ func (s *Store) Create(ctx context.Context, j job.Job, d *durable.StartRequest, 
 	}
 }
 
-// createIn stores j in the transaction tx, or returns the job that its
-// idempotency key already names.
-func createIn(ctx context.Context, tx Tx, j *job.Job, d *durable.StartRequest, e []audit.Entry,
-) (job.Job, bool, error) {
-	first, ok, err := sameKey(ctx, tx, j)
-	if err != nil || ok {
-		return first, false, err
+// checkCreateNoneKind refuses an approval of a destroy with the authentication
+// none unless the approver is a person. Create writes the approvals of a job as
+// given, so the kind of each approver is read here, in the write transaction,
+// before the insert. A principal that is not found, a kind that is not a
+// person, and a failed lookup are all refused. The lookup error is not
+// returned, so no driver error reaches the caller.
+//
+// Defense in depth: the handler and the service check the kind too, and Apply
+// checks it again for each later approval. This check stays so that a new
+// caller of Create cannot store the approval.
+//
+// Apply refuses the authentication none on a job that is not a destroy
+// (checkNoneAuth). Create accepts it on such a job, so that the scenario with
+// no step and the setting off stays reachable.
+func checkCreateNoneKind(ctx context.Context, tx Tx, j *job.Job) error {
+	if j.Spec.Operation != job.OperationDestroy {
+		return nil
 	}
 
-	if limitErr := checkLimits(ctx, tx, j.Spec.Unit.Namespace(), j.Spec.Unit.UnitID()); limitErr != nil {
-		return job.Job{}, false, limitErr
-	}
+	for i := range j.Phases {
+		for k := range j.Phases[i].Approvals {
+			ap := &j.Phases[i].Approvals[k]
+			if ap.Auth != job.ConfirmAuthNone {
+				continue
+			}
 
-	now, err := tx.Now(ctx)
-	if err != nil {
-		return job.Job{}, false, err
-	}
-
-	stored := *j
-	stored.Phases = clonePhases(j.Phases)
-	stored.State, stored.Version, stored.CreatedAt, stored.UpdatedAt = job.StateQueued, 1, now, now
-	stored.StateChangedAt = now
-
-	// A job whose first gate needs approval is stored in awaiting-approval,
-	// in this transaction, so that no queued job with a closed gate is ever
-	// visible to the code that dispatches queued jobs.
-	if j.State == job.StateAwaitingApproval {
-		stored.State, stored.Wait = job.StateAwaitingApproval, job.WaitNone
-	}
-
-	if d != nil {
-		if err := startDispatch(ctx, tx, &stored, d, dispatchTimes{notBefore: time.Time{}, now: now}); err != nil {
-			return job.Job{}, false, err
+			kind, found, err := tx.PrincipalKind(ctx, ap.Subject)
+			if err != nil || !found || kind != identity.KindPerson {
+				return fmt.Errorf("%w: a destroy with the authentication none needs an approval by a person",
+					job.ErrAuthStale)
+			}
 		}
-
-		stored.State = job.StateDispatched
 	}
 
-	if err := insert(ctx, tx, &stored); err != nil {
-		return job.Job{}, false, err
-	}
-
-	return stored, true, tx.AppendAudit(ctx, e)
+	return nil
 }
 
 // Get implements job.Store.
@@ -409,6 +498,23 @@ func (s *Store) CreateFreeze(ctx context.Context, f job.Freeze, fence namespace.
 	})
 }
 
+// DenyStart implements job.StartDenier. It appends the entry of a refused start in
+// one fenced transaction and changes nothing else.
+func (s *Store) DenyStart(ctx context.Context, fence namespace.Fence, e audit.Entry) error {
+	if e.Outcome != audit.OutcomeDenied {
+		return fmt.Errorf("%w: the entry of a refused start has the outcome %q", job.ErrInvalid, audit.OutcomeDenied)
+	}
+
+	entries := []audit.Entry{e}
+	if err := checkEntries(entries, fence); err != nil {
+		return fmt.Errorf("%w: %w", job.ErrInvalid, err)
+	}
+
+	return s.run.Write(ctx, fence, func(tx Tx) error {
+		return tx.AppendAudit(ctx, entries)
+	})
+}
+
 // EndFreeze implements job.FreezeStore. A freeze that has not started yet
 // ends at its start, so that it is never active.
 func (s *Store) EndFreeze(ctx context.Context, id, by string, fence namespace.Fence, e audit.Entry) error {
@@ -446,16 +552,37 @@ func (s *Store) EndFreeze(ctx context.Context, id, by string, fence namespace.Fe
 }
 
 // ListFreezes implements job.FreezeStore.
-func (s *Store) ListFreezes(ctx context.Context, ns namespace.Name, since time.Time) ([]job.Freeze, error) {
+func (s *Store) ListFreezes(
+	ctx context.Context, ns namespace.Name, since time.Time, page job.FreezePage,
+) ([]job.Freeze, error) {
+	// Defense in depth: the adapters bind the limit as a placeholder and the
+	// service and the handler check the page size too; this check stays so that
+	// a new caller never reads an unbounded or a negative page.
+	if err := page.Validate(); err != nil {
+		return nil, err
+	}
+
+	after := FreezeAfter{StartsMs: math.MinInt64, ID: ""}
+	if page.After.ID != "" {
+		after = FreezeAfter{StartsMs: page.After.StartsAt.UnixMilli(), ID: page.After.ID}
+	}
+
 	var out []job.Freeze
 
 	err := s.run.Read(ctx, func(tx Tx) error {
-		rows, err := tx.Freezes(ctx, ns, since.UnixMilli())
+		rows, err := tx.Freezes(ctx, ns, since.UnixMilli(), after, page.Limit)
 		if err != nil {
 			return err
 		}
 
 		for _, r := range rows {
+			// Defense in depth: the route and the freeze gate refuse an empty ID
+			// too; this check stays so that a damaged row never reaches a caller
+			// as a freeze that no cursor can follow.
+			if r.ID == "" {
+				return fmt.Errorf("%w: a freeze of namespace %s has an empty ID", job.ErrFreezeDamaged, ns)
+			}
+
 			f := job.Freeze{
 				ID: r.ID, Namespace: r.Namespace, Reason: r.Reason, StartsAt: time.UnixMilli(r.StartsMs).UTC(),
 				EndsAt: time.Time{}, CreatedBy: r.CreatedBy, EndedBy: r.EndedBy,
@@ -469,8 +596,61 @@ func (s *Store) ListFreezes(ctx context.Context, ns namespace.Name, since time.T
 
 		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
 
-	return out, err
+	return out, nil
+}
+
+// createIn stores j in the transaction tx, or returns the job that its
+// idempotency key already names.
+func (s *Store) createIn(ctx context.Context, tx Tx, j *job.Job, d *durable.StartRequest,
+	e []audit.Entry,
+) (job.Job, bool, error) {
+	now, err := tx.Now(ctx)
+	if err != nil {
+		return job.Job{}, false, err
+	}
+
+	first, ok, err := s.sameKey(ctx, tx, j, now, e)
+	if err != nil || ok {
+		return first, false, err
+	}
+
+	if limitErr := checkLimits(ctx, tx, j.Spec.Unit.Namespace(), j.Spec.Unit.UnitID()); limitErr != nil {
+		return job.Job{}, false, limitErr
+	}
+
+	if kindErr := checkCreateNoneKind(ctx, tx, j); kindErr != nil {
+		return job.Job{}, false, kindErr
+	}
+
+	stored := *j
+	stored.Phases = clonePhases(j.Phases)
+	stored.State, stored.Version, stored.CreatedAt, stored.UpdatedAt = job.StateQueued, 1, now, now
+	stored.StateChangedAt = now
+
+	// A job whose first gate needs approval is stored in awaiting-approval,
+	// in this transaction, so that no queued job with a closed gate is ever
+	// visible to the code that dispatches queued jobs.
+	if j.State == job.StateAwaitingApproval {
+		stored.State, stored.Wait = job.StateAwaitingApproval, job.WaitNone
+	}
+
+	if d != nil {
+		if err := startDispatch(ctx, tx, &stored, d, dispatchTimes{notBefore: time.Time{}, now: now}); err != nil {
+			return job.Job{}, false, err
+		}
+
+		stored.State = job.StateDispatched
+	}
+
+	if err := insert(ctx, tx, &stored); err != nil {
+		return job.Job{}, false, err
+	}
+
+	return stored, true, tx.AppendAudit(ctx, e)
 }
 
 // createOnce stores j in one transaction, or returns the job that its
@@ -486,7 +666,7 @@ func (s *Store) createOnce(ctx context.Context, j *job.Job, d *durable.StartRequ
 	err := s.run.Write(ctx, fence, func(tx Tx) error {
 		var err error
 
-		out, created, err = createIn(ctx, tx, j, d, e)
+		out, created, err = s.createIn(ctx, tx, j, d, e)
 
 		return err
 	})
@@ -562,8 +742,13 @@ func checkEntries(e []audit.Entry, fence namespace.Fence) error {
 
 // sameKey returns the job that the idempotency key of j already names, and
 // false when j has no key or the key names no job. It returns
-// job.ErrKeyConflict when the key names a job with another spec.
-func sameKey(ctx context.Context, tx Tx, j *job.Job) (job.Job, bool, error) {
+// job.ErrKeyConflict when the key names a live job with another spec. A job
+// that is older than the retention at now is expired: sameKey clears its key in
+// this transaction, appends an audit entry for the clear, and the new job takes
+// the key. The entry copies the actor fields of e[0], the entry of the new start.
+func (s *Store) sameKey(ctx context.Context, tx Tx, j *job.Job, now time.Time,
+	e []audit.Entry,
+) (job.Job, bool, error) {
 	if j.IdempotencyKey == "" {
 		return noJob(), false, nil
 	}
@@ -576,6 +761,15 @@ func sameKey(ctx context.Context, tx Tx, j *job.Job) (job.Job, bool, error) {
 	first, err := jobOf(&row)
 	if err != nil {
 		return noJob(), false, err
+	}
+
+	expired, err := s.keep.Expired(first.CreatedAt, now)
+	if err != nil {
+		return noJob(), false, fmt.Errorf("check the retention of the key of job %s: %w", first.ID, err)
+	}
+
+	if expired {
+		return noJob(), false, clearExpiredKey(ctx, tx, &first, now, e)
 	}
 
 	same, err := sameSpec(&first.Spec, &j.Spec)
@@ -591,6 +785,100 @@ func sameKey(ctx context.Context, tx Tx, j *job.Job) (job.Job, bool, error) {
 	}
 
 	return first, true, nil
+}
+
+// clearExpiredKey clears the key of the expired job old in the transaction tx
+// and appends the audit entry of the clear. It returns ErrKeyIndex when the
+// clear found a newer version of the old row: another start took the key, and
+// Create runs again and reads the new job.
+func clearExpiredKey(ctx context.Context, tx Tx, old *job.Job, now time.Time, e []audit.Entry) error {
+	// Defense in depth: the caller gives the entries too; this check stays so
+	// that a new caller cannot clear a key without a record.
+	if len(e) == 0 {
+		return fmt.Errorf(
+			"%w: the start gives no audit entry for the clear of the key of job %s",
+			audit.ErrInvalidEntry,
+			old.ID,
+		)
+	}
+
+	entries, err := keyExpiredEntries(e, old, now)
+	if err != nil {
+		return err
+	}
+
+	// Defense in depth: AppendAudit validates the entry too; this check stays
+	// so that the key is not cleared when an adapter appends the entry
+	// without its own check.
+	if err := entries[0].Validate(); err != nil {
+		return fmt.Errorf("validate the audit entry of the clear of the key of job %s: %w", old.ID, err)
+	}
+
+	prev := old.Version
+	old.IdempotencyKey, old.Version = "", prev+1
+	old.UpdatedAt = nextUpdateAt(now, old.UpdatedAt)
+
+	if err := updateClearingKey(ctx, tx, old, prev); err != nil {
+		if errors.Is(err, job.ErrConflict) {
+			return ErrKeyIndex
+		}
+
+		return err
+	}
+
+	return tx.AppendAudit(ctx, entries)
+}
+
+// keyExpiredEntries returns the audit entry of the clear of the key of the
+// expired job old: it has the actor fields of the entry of the new start, the
+// unit and the ID of old, and the reason for the clear. It returns
+// audit.ErrInvalidEntry when the start gives no entry, so that a caller that
+// clears a key cannot write no record.
+func keyExpiredEntries(e []audit.Entry, old *job.Job, now time.Time) ([]audit.Entry, error) {
+	// Defense in depth: clearExpiredKey refuses a start with no entry too;
+	// this check stays so that a new caller cannot clear a key with no
+	// record.
+	if len(e) == 0 {
+		return nil, fmt.Errorf(
+			"%w: the start gives no audit entry for the clear of the key of job %s",
+			audit.ErrInvalidEntry,
+			old.ID,
+		)
+	}
+
+	start := e[0]
+	unit := old.Spec.Unit
+
+	entry := audit.Entry{
+		At:            now.UTC(),
+		Namespace:     start.Namespace,
+		Subject:       start.Subject,
+		IDPSubject:    start.IDPSubject,
+		TokenID:       start.TokenID,
+		Action:        KeyExpiredAction,
+		Object:        unit.String(),
+		Version:       "",
+		ValuePath:     "",
+		ValueCount:    nil,
+		Changes:       nil,
+		SourceIP:      start.SourceIP,
+		UserAgent:     start.UserAgent,
+		Channel:       start.Channel,
+		Kind:          audit.KindChange,
+		Outcome:       audit.OutcomeSuccess,
+		RequestID:     "",
+		ObjectID:      "",
+		PrevHash:      "",
+		Hash:          "",
+		Sequence:      0,
+		FenceVersion:  0,
+		PrincipalKind: start.PrincipalKind,
+		JobID:         string(old.ID),
+		Reason:        fmt.Sprintf("the idempotency key of job %s is older than the key retention", old.ID),
+		Origin:        nil,
+	}
+
+	return []audit.Entry{entry}, nil
 }
 
 // sameSpec reports whether two specs encode to the same JSON.
@@ -623,13 +911,33 @@ func insert(ctx context.Context, tx Tx, j *job.Job) error {
 	return err
 }
 
-// update replaces the row of version prev with j.
+// update replaces the row of version prev with j. It never sets or changes
+// the idempotency key of the row.
 func update(ctx context.Context, tx CloseTx, j *job.Job, prev int64) error {
 	r, err := rowOf(j)
 	if err != nil {
 		return err
 	}
 
+	return updateRow(ctx, tx, r, prev)
+}
+
+// updateClearingKey replaces the row of version prev with j and clears the
+// stored idempotency key. Only clearExpiredKey calls it.
+func updateClearingKey(ctx context.Context, tx CloseTx, j *job.Job, prev int64) error {
+	r, err := rowOf(j)
+	if err != nil {
+		return err
+	}
+
+	r.MarkClearKey()
+
+	return updateRow(ctx, tx, r, prev)
+}
+
+// updateRow replaces the row of version prev with r. It clears the stored key
+// only for a row that carries the clear signal.
+func updateRow(ctx context.Context, tx CloseTx, r Row, prev int64) error {
 	ok, err := tx.UpdateJob(ctx, r, prev)
 	if errors.Is(err, ErrHolderIndex) {
 		return fmt.Errorf("%w: %w", job.ErrUnitBusy, err)
@@ -656,8 +964,8 @@ func rowOf(j *job.Job) (Row, error) {
 	r := Row{
 		ID: j.ID, Namespace: j.Spec.Unit.Namespace(), NamespaceID: j.NamespaceID, UnitID: j.Spec.Unit.UnitID(), Seq: 0,
 		State: j.State, Wait: j.Wait, Phase: j.Current, Changes: false, Operation: "", Key: j.IdempotencyKey,
-		Version: j.Version, Body: body, CreatedMs: j.CreatedAt.UnixMilli(), UpdatedMs: j.UpdatedAt.UnixMilli(),
-		StateChangedMs: j.StateChangedAt.UnixMilli(),
+		clearKey: false, Version: j.Version, Body: body, CreatedMs: j.CreatedAt.UnixMilli(),
+		UpdatedMs: j.UpdatedAt.UnixMilli(), StateChangedMs: j.StateChangedAt.UnixMilli(),
 	}
 
 	if j.Current < len(j.Phases) {

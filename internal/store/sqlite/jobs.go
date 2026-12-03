@@ -13,6 +13,8 @@ import (
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/idempotency"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -35,7 +37,7 @@ type JobStore interface {
 //
 //nolint:ireturn // Store-agnostic wiring takes the ports.
 func (s *Store) Jobs() JobStore {
-	return jobstore.New(jobRunner{s: s})
+	return jobstore.New(jobRunner{s: s}, idempotency.JobStartRetention())
 }
 
 // jobRunner opens the transactions of the job stores.
@@ -140,6 +142,36 @@ var _ jobstore.Tx = (*jobTx)(nil)
 // Now implements jobstore.Tx.
 func (t *jobTx) Now(ctx context.Context) (time.Time, error) {
 	return databaseNow(ctx, t.q)
+}
+
+// SettingValue implements jobstore.Tx. It reads the row of the installation
+// scope in this transaction.
+func (t *jobTx) SettingValue(ctx context.Context, key string) (string, bool, error) {
+	value, err := t.q.GetSettingValue(ctx, db.GetSettingValueParams{ScopeID: serverScopeID, Key: key})
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+
+	if err != nil {
+		return "", false, fmt.Errorf("select setting %s: %w", key, err)
+	}
+
+	return value, true, nil
+}
+
+// PrincipalKind implements jobstore.Tx. It reads the principal of the subject
+// in this transaction, and returns its stored kind as it is.
+func (t *jobTx) PrincipalKind(ctx context.Context, subject string) (identity.Kind, bool, error) {
+	p, err := t.q.GetPrincipalBySubject(ctx, subject)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+
+	if err != nil {
+		return "", false, fmt.Errorf("select principal kind: %w", err)
+	}
+
+	return identity.Kind(p.Kind), true, nil
 }
 
 // Job implements jobstore.Tx.
@@ -408,8 +440,12 @@ func (t *jobTx) ActiveFreeze(ctx context.Context, ns namespace.Name, at time.Tim
 		return "", false, fmt.Errorf("select active freeze: %w", err)
 	}
 
+	// Defense in depth: the query is an inner join that returns no row when
+	// no freeze is active, so an empty ID does not come from it. This check
+	// stays so that a changed query or a row with an empty ID never counts
+	// as "no freeze": the dispatch fails closed.
 	if id == "" {
-		return "", false, nil
+		return "", false, fmt.Errorf("%w: an active freeze of namespace %s has an empty ID", job.ErrFreezeDamaged, ns)
 	}
 
 	return id, true, nil
@@ -505,8 +541,13 @@ func (t *jobTx) SetFreezeEnd(ctx context.Context, id string, endsMs int64, by st
 }
 
 // Freezes implements jobstore.Tx.
-func (t *jobTx) Freezes(ctx context.Context, ns namespace.Name, sinceMs int64) ([]jobstore.FreezeRow, error) {
-	rows, err := t.q.ListJobFreezes(ctx, db.ListJobFreezesParams{Namespace: ns.String(), SinceMs: sinceMs})
+func (t *jobTx) Freezes(
+	ctx context.Context, ns namespace.Name, sinceMs int64, after jobstore.FreezeAfter, limit int,
+) ([]jobstore.FreezeRow, error) {
+	rows, err := t.q.ListJobFreezes(ctx, db.ListJobFreezesParams{
+		Namespace: ns.String(), SinceMs: sinceMs, AfterStartsMs: after.StartsMs, AfterID: after.ID,
+		MaxRows: int64(limit),
+	})
 	if err != nil {
 		return nil, fmt.Errorf("select freezes: %w", err)
 	}

@@ -23,6 +23,11 @@ var ErrNoActiveFreeze = errors.New(
 	"no change freeze is active in the namespace; list the freezes with GET /api/dustpan/v1/namespaces/{namespace}/freezes",
 )
 
+// ErrFreezeDamaged reports a stored change freeze that this version cannot
+// read, such as an active freeze with an empty ID. A store returns it and
+// never reads such a row as "no freeze": the dispatch fails closed.
+var ErrFreezeDamaged = errors.New("a stored change freeze is damaged")
+
 // CheckReason checks the reason of a freeze or of a break-glass start. It
 // returns ErrInvalid for a reason of fewer than 1 or more than 500 characters,
 // or for text that the audit log refuses.
@@ -56,18 +61,51 @@ func NewFreezeGate(ctx context.Context, freezes FreezeStore, ns namespace.Name, 
 		return nil, ErrNoFreezeStore
 	}
 
-	freezesOfNS, err := freezes.ListFreezes(ctx, ns, time.Time{})
+	active, found, err := findActiveFreeze(ctx, freezes, ns, at)
 	if err != nil {
-		return nil, fmt.Errorf("list freezes: %w", err)
+		return nil, err
 	}
 
-	for i := range freezesOfNS {
-		if freezesOfNS[i].ActiveAt(at) {
-			return &freezeGate{active: freezesOfNS[i], found: true}, nil
+	return &freezeGate{active: active, found: found}, nil
+}
+
+// maxFreezePages is the most pages that findActiveFreeze reads. It bounds the
+// read to maxFreezePages * MaxFreezePage freezes that end after the time of
+// the check.
+const maxFreezePages = 20
+
+// ErrTooManyFreezes reports a namespace with more current and future freezes
+// than the freeze gate reads. The gate fails closed: it never reads the
+// freezes that it did not see as "no freeze".
+var ErrTooManyFreezes = errors.New("the namespace has too many current and future change freezes to check")
+
+// findActiveFreeze returns the freeze of ns that is active at at, and false
+// when no freeze is active. It reads the freezes that end after at, or never
+// end, one page at a time, and stops at the first active freeze. It returns
+// ErrTooManyFreezes when the pages are not enough.
+func findActiveFreeze(ctx context.Context, freezes FreezeStore, ns namespace.Name, at time.Time) (Freeze, bool, error) {
+	page := FreezePage{After: FreezeCursor{StartsAt: time.Time{}, ID: ""}, Limit: MaxFreezePage}
+
+	for range maxFreezePages {
+		got, err := freezes.ListFreezes(ctx, ns, at, page)
+		if err != nil {
+			return noFreeze(), false, fmt.Errorf("list freezes: %w", err)
 		}
+
+		for i := range got {
+			if got[i].ActiveAt(at) {
+				return got[i], true, nil
+			}
+		}
+
+		if len(got) < page.Limit {
+			return noFreeze(), false, nil
+		}
+
+		page.After = CursorAfter(&got[len(got)-1])
 	}
 
-	return &freezeGate{active: noFreeze(), found: false}, nil
+	return noFreeze(), false, fmt.Errorf("%w: %s", ErrTooManyFreezes, ns)
 }
 
 func noFreeze() Freeze {
@@ -88,5 +126,23 @@ func (g *freezeGate) Allow(kind PhaseKind, bg *BreakGlass) error {
 		return nil
 	}
 
-	return fmt.Errorf("%w: %s", ErrFrozen, g.active.ID)
+	return &FrozenError{Freeze: g.active.ID}
+}
+
+// FrozenError is the error of a refusal for a freeze. It wraps ErrFrozen and
+// names the freeze, so that the service can write the freeze ID in the audit
+// entry of the refusal.
+type FrozenError struct {
+	// Freeze is the ID of the freeze that refused the start.
+	Freeze string
+}
+
+// Error implements error.
+func (e *FrozenError) Error() string {
+	return fmt.Sprintf("%s: %s", ErrFrozen, e.Freeze)
+}
+
+// Unwrap returns ErrFrozen.
+func (e *FrozenError) Unwrap() error {
+	return ErrFrozen
 }

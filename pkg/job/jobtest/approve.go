@@ -8,6 +8,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/history"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/secret"
 )
@@ -30,6 +31,14 @@ func approveCases() []suiteCase {
 		{"approval: a dispatch refuses an approval bound to another plan", testApprovalOtherPlan},
 		{"approval: a destroy needs fresh proof in the write transaction", testDestroyApprovalFresh},
 		{"approval: a destroy records fresh proof and permits rejection without it", testDestroyApprovalProofStored},
+		{
+			"approval: a person may approve a destroy with auth none while the setting is off",
+			testDestroyApprovalAuthNonePerson,
+		},
+		{
+			"approval: a service, a workload and an agent may not approve a destroy with auth none",
+			testDestroyApprovalAuthNoneNonPerson,
+		},
 	}
 }
 
@@ -53,19 +62,40 @@ func awaitingApproval(t *testing.T, h Harness, f fixture) job.Job {
 func awaitingApprovalFor(t *testing.T, h Harness, f fixture, op job.Operation) job.Job {
 	t.Helper()
 
-	return awaitingApprovalWith(t, h, f, op, []job.Gate{{
+	return awaitingApprovalWith(t, h, f, approvalSpec{op: op, key: "", gates: standardApprovalGates()})
+}
+
+// awaitingApprovalKeyed is awaitingApprovalFor with the idempotency key key.
+func awaitingApprovalKeyed(t *testing.T, h Harness, f fixture, op job.Operation, key string) job.Job {
+	t.Helper()
+
+	return awaitingApprovalWith(t, h, f, approvalSpec{op: op, key: key, gates: standardApprovalGates()})
+}
+
+// standardApprovalGates returns the gate of the cases: one approval gate of
+// two approvals that binds the plan.
+func standardApprovalGates() []job.Gate {
+	return []job.Gate{{
 		Type: job.GateApproval, Name: "", Approvals: needApprovals, Groups: nil, GroupIDs: nil, AllowSelf: false,
 		Timeout: 0, BindPlan: true,
 		Users:      nil,
 		UserIDs:    nil,
 		UnitOwners: false,
 		Scope:      gate.Scope{},
-	}})
+	}}
 }
 
-// awaitingApprovalWith is awaitingApprovalFor with the gates of the apply
-// phase.
-func awaitingApprovalWith(t *testing.T, h Harness, f fixture, op job.Operation, gates []job.Gate) job.Job {
+// approvalSpec holds the operation, the idempotency key and the gates of a
+// job that waits for approval.
+type approvalSpec struct {
+	op    job.Operation
+	key   string
+	gates []job.Gate
+}
+
+// awaitingApprovalWith stores a job of spec that waits for approval, with the
+// plan of its plan phase.
+func awaitingApprovalWith(t *testing.T, h Harness, f fixture, s approvalSpec) job.Job {
 	t.Helper()
 
 	// A harness without a state writer has no state version to bind.
@@ -76,7 +106,7 @@ func awaitingApprovalWith(t *testing.T, h Harness, f fixture, op job.Operation, 
 
 	made := time.Now()
 
-	j := newJob(f.unit, op, "")
+	j := newJob(f.unit, s.op, s.key)
 	j.Current = 1
 	j.Phases[0].StateVersion = version
 	j.Phases[0].Plan = &job.PlanRef{
@@ -87,7 +117,7 @@ func awaitingApprovalWith(t *testing.T, h Harness, f fixture, op job.Operation, 
 		},
 		CreatedAt: made, ExpiresAt: history.ExpiresAt(made, history.DefaultRetention), RedactedAt: time.Time{},
 	}
-	j.Phases[1].Gates = gates
+	j.Phases[1].Gates = s.gates
 
 	stored := create(t, h, f, j, nil)
 
@@ -153,6 +183,69 @@ func testDestroyApprovalProofStored(t *testing.T, h Harness) {
 	rejected := apply(t, h, f, verdict(&stored, "di", job.VerdictReject, job.EventRejected))
 	if rejected.State != job.StateRejected {
 		t.Fatalf("state = %s, want rejected", rejected.State)
+	}
+}
+
+// testDestroyApprovalAuthNonePerson checks that a person approves a destroy
+// with the authentication none, because the setting is off and the store
+// reads the kind of the approver from its principal row.
+func testDestroyApprovalAuthNonePerson(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	j := awaitingApprovalFor(t, h, f, job.OperationDestroy)
+	if err := h.Domain.CreatePrincipal(t.Context(), "cy", identity.KindPerson); err != nil {
+		t.Fatalf("create the approver: %v", err)
+	}
+
+	c := verdict(&j, "cy", job.VerdictApprove, job.EventApprovalRecorded)
+	c.Approval.Auth, c.Approval.AuthAt = job.ConfirmAuthNone, time.Time{}
+	stored := apply(t, h, f, c)
+	if len(stored.Phases[1].Approvals) != 1 || stored.Phases[1].Approvals[0].Auth != job.ConfirmAuthNone {
+		t.Fatal("the store did not retain the approval of the person")
+	}
+}
+
+// testDestroyApprovalAuthNoneNonPerson checks that a principal that is not a
+// person cannot approve a destroy with the authentication none. The store
+// reads the kind of the approver from its principal row, so each kind gets
+// its own row.
+func testDestroyApprovalAuthNoneNonPerson(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	j := awaitingApprovalFor(t, h, f, job.OperationDestroy)
+	tests := []struct {
+		name string
+		kind identity.Kind
+	}{
+		{"service", identity.KindService},
+		{"workload", identity.KindWorkload},
+		{"agent", identity.KindAgent},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			subject := "approver-" + tc.name
+			if err := h.Domain.CreatePrincipal(t.Context(), subject, tc.kind); err != nil {
+				t.Fatalf("create the approver: %v", err)
+			}
+
+			c := verdict(&j, subject, job.VerdictApprove, job.EventApprovalRecorded)
+			c.Approval.Auth, c.Approval.AuthAt = job.ConfirmAuthNone, time.Time{}
+
+			_, err := h.Jobs.Apply(t.Context(), c, f.fence, nil)
+			if !errors.Is(err, job.ErrAuthStale) {
+				t.Fatalf("Apply = %v, want ErrAuthStale", err)
+			}
+
+			got, err := h.Jobs.Get(t.Context(), j.ID)
+			if err != nil || got.Version != j.Version || len(got.Phases[1].Approvals) != 0 {
+				t.Fatal("the refused approval changed the job")
+			}
+		})
 	}
 }
 
@@ -222,7 +315,7 @@ func checkApprovals(t *testing.T, name string, j *job.Job, want approvalsWant) {
 		t.Fatalf("%s = %s, %d approvals; want %s, %d", name, j.State, len(phase.Approvals), want.state, want.count)
 	}
 
-	if s := job.GatesStatus(phase.Gates, phase.Approvals, j.StartedBy, approverPolicy()); s != want.status {
+	if s := job.GatesStatus(phase.Gates, phase.Approvals, j.StartedBy, approverPolicy(), true); s != want.status {
 		t.Fatalf("status after the %s = %s, want %s", name, s, want.status)
 	}
 }
@@ -274,7 +367,7 @@ func testApprovalSeveralGates(t *testing.T, h Harness) {
 	t.Helper()
 
 	f := setUp(t, h)
-	j := awaitingApprovalWith(t, h, f, job.OperationApply, severalGates())
+	j := awaitingApprovalWith(t, h, f, approvalSpec{op: job.OperationApply, key: "", gates: severalGates()})
 
 	if got := j.Phases[1].Gates; len(got) != 2 || got[0].Name != "default/namespace/acme" || got[1].Name != "default" ||
 		got[0].Approvals != 2 || got[1].Approvals != 1 {

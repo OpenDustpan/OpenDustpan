@@ -82,7 +82,8 @@ If a restore leaves fewer than two working break-glass paths in the staged data 
 
 #### Scenario: Old backup with one account
 - **WHEN** an operator restores a backup with one working account
-- **THEN** the start route still answers 202, the restore ends failed with the code principal.no-working-break-glass, and the data stays unchanged
+- **THEN** the start route still answers 202, the restore ends in state failed with the code principal.no-working-break-glass, and the live data stays unchanged
+- **AND** the audit log of the server holds a failure entry of the action server.restore that names the restore and says that it failed before the swap
 
 #### Scenario: Backup with two accounts
 - **WHEN** an operator restores a backup with two working accounts
@@ -127,3 +128,19 @@ When a site administrator rotates the credential of a break-glass account, the s
 #### Scenario: Parallel rotations
 - **WHEN** two rotations of the same account run together
 - **THEN** the second waits and then rotates the new credential
+
+### Requirement: rotate-reach
+
+When a caller rotates the credential of a break-glass account, the server SHALL refuse the rotation unless the caller holds every action that the person of the account holds.
+
+#### Scenario: Caller with less power
+- **WHEN** a caller that lacks one action of the person rotates the credential
+- **THEN** the server answers 403 with local-user.outside-reach, the old credential stays active and one denial entry passkey.rotate-refused is written
+
+#### Scenario: Denial entry cannot be written
+- **WHEN** a caller that lacks one action of the person rotates the credential and the write of the denial entry fails
+- **THEN** the server still refuses the rotation, the old credential stays active and no rotation transaction starts
+
+#### Scenario: Caller with the full reach
+- **WHEN** a caller that holds every action of the person rotates the credential with a fresh step
+- **THEN** the rotation succeeds

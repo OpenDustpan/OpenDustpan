@@ -2641,6 +2641,33 @@ func (q *Queries) CreateAccessToken(ctx context.Context, arg CreateAccessTokenPa
 	return result.RowsAffected(), nil
 }
 
+const createAgentSecretItem = `-- name: CreateAgentSecretItem :execrows
+INSERT INTO agent_secret_items (ref, name, ciphertext, created_at_ms, changed_at_ms, last_used_at_ms)
+VALUES ($1, $2, $3, $4, $5, 0)
+`
+
+type CreateAgentSecretItemParams struct {
+	Ref         string
+	Name        string
+	Ciphertext  []byte
+	CreatedAtMs int64
+	ChangedAtMs int64
+}
+
+func (q *Queries) CreateAgentSecretItem(ctx context.Context, arg CreateAgentSecretItemParams) (int64, error) {
+	result, err := q.db.Exec(ctx, createAgentSecretItem,
+		arg.Ref,
+		arg.Name,
+		arg.Ciphertext,
+		arg.CreatedAtMs,
+		arg.ChangedAtMs,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const createBackup = `-- name: CreateBackup :execrows
 INSERT INTO backups (id, state, started_at_ms, ended_at_ms, target, error)
 VALUES ($1, $2, $3, $4, $5, $6)
@@ -3619,6 +3646,94 @@ func (q *Queries) DatabaseNowMs(ctx context.Context) (int64, error) {
 	var now_ms int64
 	err := row.Scan(&now_ms)
 	return now_ms, err
+}
+
+const deleteAgentConnectionCurrent = `-- name: DeleteAgentConnectionCurrent :execrows
+DELETE FROM agent_connection_current
+WHERE ref = 'cur-1'
+`
+
+func (q *Queries) DeleteAgentConnectionCurrent(ctx context.Context) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteAgentConnectionCurrent)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteAgentConnectionPending = `-- name: DeleteAgentConnectionPending :execrows
+DELETE FROM agent_connection_pending
+WHERE probe_id = $1
+`
+
+func (q *Queries) DeleteAgentConnectionPending(ctx context.Context, probeID string) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteAgentConnectionPending, probeID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteAgentConnectionPendingAll = `-- name: DeleteAgentConnectionPendingAll :execrows
+DELETE FROM agent_connection_pending
+`
+
+func (q *Queries) DeleteAgentConnectionPendingAll(ctx context.Context) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteAgentConnectionPendingAll)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteAgentEgressAllowlistHosts = `-- name: DeleteAgentEgressAllowlistHosts :exec
+DELETE FROM agent_egress_allowlist_hosts
+`
+
+func (q *Queries) DeleteAgentEgressAllowlistHosts(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, deleteAgentEgressAllowlistHosts)
+	return err
+}
+
+const deleteAgentEgressAllowlistRules = `-- name: DeleteAgentEgressAllowlistRules :exec
+DELETE FROM agent_egress_allowlist_rules
+`
+
+func (q *Queries) DeleteAgentEgressAllowlistRules(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, deleteAgentEgressAllowlistRules)
+	return err
+}
+
+const deleteAgentSecretItem = `-- name: DeleteAgentSecretItem :execrows
+DELETE FROM agent_secret_items
+WHERE ref = $1
+`
+
+func (q *Queries) DeleteAgentSecretItem(ctx context.Context, ref string) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteAgentSecretItem, ref)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteAgentSecretRefs = `-- name: DeleteAgentSecretRefs :exec
+DELETE FROM agent_secret_refs
+WHERE ref = $1
+`
+
+func (q *Queries) DeleteAgentSecretRefs(ctx context.Context, ref string) error {
+	_, err := q.db.Exec(ctx, deleteAgentSecretRefs, ref)
+	return err
+}
+
+const deleteAgentSecretRefsAll = `-- name: DeleteAgentSecretRefsAll :exec
+DELETE FROM agent_secret_refs
+`
+
+func (q *Queries) DeleteAgentSecretRefsAll(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, deleteAgentSecretRefsAll)
+	return err
 }
 
 const deleteAllIdempotencyRecords = `-- name: DeleteAllIdempotencyRecords :exec
@@ -6388,7 +6503,7 @@ func (q *Queries) GetAccessTokenPolicy(ctx context.Context) (GetAccessTokenPolic
 }
 
 const getActiveJobFreeze = `-- name: GetActiveJobFreeze :one
-SELECT COALESCE(f.id, '') AS id
+SELECT f.id AS id
 FROM namespaces AS n
 LEFT JOIN job_freezes AS f
   ON f.namespace_id = n.id AND f.starts_at_ms <= $1
@@ -6412,11 +6527,87 @@ type GetActiveJobFreezeParams struct {
 // Defense in depth: the fence check of a write transaction locks the same
 // namespace row FOR UPDATE (GetFailoverVersionForUpdate); this lock stays so
 // that a read outside a fenced write cannot pass a freeze create.
-func (q *Queries) GetActiveJobFreeze(ctx context.Context, arg GetActiveJobFreezeParams) (string, error) {
+func (q *Queries) GetActiveJobFreeze(ctx context.Context, arg GetActiveJobFreezeParams) (pgtype.Text, error) {
 	row := q.db.QueryRow(ctx, getActiveJobFreeze, arg.NowMs, arg.Namespace)
-	var id string
+	var id pgtype.Text
 	err := row.Scan(&id)
 	return id, err
+}
+
+const getAgentConnectionCurrent = `-- name: GetAgentConnectionCurrent :one
+SELECT document, version
+FROM agent_connection_current
+WHERE ref = 'cur-1'
+`
+
+type GetAgentConnectionCurrentRow struct {
+	Document []byte
+	Version  int64
+}
+
+func (q *Queries) GetAgentConnectionCurrent(ctx context.Context) (GetAgentConnectionCurrentRow, error) {
+	row := q.db.QueryRow(ctx, getAgentConnectionCurrent)
+	var i GetAgentConnectionCurrentRow
+	err := row.Scan(&i.Document, &i.Version)
+	return i, err
+}
+
+const getAgentConnectionPending = `-- name: GetAgentConnectionPending :one
+SELECT document, version
+FROM agent_connection_pending
+WHERE probe_id = $1
+`
+
+type GetAgentConnectionPendingRow struct {
+	Document []byte
+	Version  int64
+}
+
+func (q *Queries) GetAgentConnectionPending(ctx context.Context, probeID string) (GetAgentConnectionPendingRow, error) {
+	row := q.db.QueryRow(ctx, getAgentConnectionPending, probeID)
+	var i GetAgentConnectionPendingRow
+	err := row.Scan(&i.Document, &i.Version)
+	return i, err
+}
+
+const getAgentSecretItem = `-- name: GetAgentSecretItem :one
+SELECT ref, name, created_at_ms, changed_at_ms, last_used_at_ms
+FROM agent_secret_items
+WHERE ref = $1
+`
+
+type GetAgentSecretItemRow struct {
+	Ref          string
+	Name         string
+	CreatedAtMs  int64
+	ChangedAtMs  int64
+	LastUsedAtMs int64
+}
+
+func (q *Queries) GetAgentSecretItem(ctx context.Context, ref string) (GetAgentSecretItemRow, error) {
+	row := q.db.QueryRow(ctx, getAgentSecretItem, ref)
+	var i GetAgentSecretItemRow
+	err := row.Scan(
+		&i.Ref,
+		&i.Name,
+		&i.CreatedAtMs,
+		&i.ChangedAtMs,
+		&i.LastUsedAtMs,
+	)
+	return i, err
+}
+
+const getAgentSecretItemCiphertext = `-- name: GetAgentSecretItemCiphertext :one
+SELECT ciphertext
+FROM agent_secret_items
+WHERE ref = $1
+`
+
+func (q *Queries) GetAgentSecretItemCiphertext(ctx context.Context, ref string) ([]byte, error) {
+	row := q.db.QueryRow(ctx, getAgentSecretItemCiphertext, ref)
+	var ciphertext []byte
+	err := row.Scan(&ciphertext)
+	return ciphertext, err
 }
 
 const getAuditChainCheck = `-- name: GetAuditChainCheck :one
@@ -10704,6 +10895,25 @@ func (q *Queries) GetSessionPrincipal(ctx context.Context, id string) (GetSessio
 	return i, err
 }
 
+const getSettingValue = `-- name: GetSettingValue :one
+SELECT value
+FROM settings
+WHERE scope_id = $1 AND key = $2
+`
+
+type GetSettingValueParams struct {
+	ScopeID string
+	Key     string
+}
+
+// The database value of one key of one scope. No row means no database value.
+func (q *Queries) GetSettingValue(ctx context.Context, arg GetSettingValueParams) (string, error) {
+	row := q.db.QueryRow(ctx, getSettingValue, arg.ScopeID, arg.Key)
+	var value string
+	err := row.Scan(&value)
+	return value, err
+}
+
 const getSettingsState = `-- name: GetSettingsState :one
 SELECT revision, static_digest
 FROM settings_state
@@ -12010,6 +12220,58 @@ func (q *Queries) HighestUpdateVersion(ctx context.Context, stackID string) (int
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const insertAgentEgressAllowlistHost = `-- name: InsertAgentEgressAllowlistHost :exec
+INSERT INTO agent_egress_allowlist_hosts (id, host)
+VALUES ($1, $2)
+`
+
+type InsertAgentEgressAllowlistHostParams struct {
+	ID   int32
+	Host string
+}
+
+func (q *Queries) InsertAgentEgressAllowlistHost(ctx context.Context, arg InsertAgentEgressAllowlistHostParams) error {
+	_, err := q.db.Exec(ctx, insertAgentEgressAllowlistHost, arg.ID, arg.Host)
+	return err
+}
+
+const insertAgentEgressAllowlistRule = `-- name: InsertAgentEgressAllowlistRule :exec
+INSERT INTO agent_egress_allowlist_rules (id, cidr, port, http)
+VALUES ($1, $2, $3, $4)
+`
+
+type InsertAgentEgressAllowlistRuleParams struct {
+	ID   int32
+	Cidr string
+	Port int32
+	Http int32
+}
+
+func (q *Queries) InsertAgentEgressAllowlistRule(ctx context.Context, arg InsertAgentEgressAllowlistRuleParams) error {
+	_, err := q.db.Exec(ctx, insertAgentEgressAllowlistRule,
+		arg.ID,
+		arg.Cidr,
+		arg.Port,
+		arg.Http,
+	)
+	return err
+}
+
+const insertAgentSecretRef = `-- name: InsertAgentSecretRef :exec
+INSERT INTO agent_secret_refs (ref, secret)
+VALUES ($1, $2)
+`
+
+type InsertAgentSecretRefParams struct {
+	Ref    string
+	Secret string
+}
+
+func (q *Queries) InsertAgentSecretRef(ctx context.Context, arg InsertAgentSecretRefParams) error {
+	_, err := q.db.Exec(ctx, insertAgentSecretRef, arg.Ref, arg.Secret)
+	return err
 }
 
 const insertAuditEntry = `-- name: InsertAuditEntry :exec
@@ -15173,6 +15435,136 @@ func (q *Queries) ListActiveGroupNamesOfPrincipal(ctx context.Context, principal
 	return items, nil
 }
 
+const listAgentConnectionPending = `-- name: ListAgentConnectionPending :many
+SELECT probe_id, document, version
+FROM agent_connection_pending
+ORDER BY created_at_ms, probe_id
+`
+
+type ListAgentConnectionPendingRow struct {
+	ProbeID  string
+	Document []byte
+	Version  int64
+}
+
+func (q *Queries) ListAgentConnectionPending(ctx context.Context) ([]ListAgentConnectionPendingRow, error) {
+	rows, err := q.db.Query(ctx, listAgentConnectionPending)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAgentConnectionPendingRow
+	for rows.Next() {
+		var i ListAgentConnectionPendingRow
+		if err := rows.Scan(&i.ProbeID, &i.Document, &i.Version); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAgentEgressAllowlistHosts = `-- name: ListAgentEgressAllowlistHosts :many
+SELECT host
+FROM agent_egress_allowlist_hosts
+ORDER BY id
+`
+
+func (q *Queries) ListAgentEgressAllowlistHosts(ctx context.Context) ([]string, error) {
+	rows, err := q.db.Query(ctx, listAgentEgressAllowlistHosts)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var host string
+		if err := rows.Scan(&host); err != nil {
+			return nil, err
+		}
+		items = append(items, host)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAgentEgressAllowlistRules = `-- name: ListAgentEgressAllowlistRules :many
+SELECT cidr, port, http
+FROM agent_egress_allowlist_rules
+ORDER BY id
+`
+
+type ListAgentEgressAllowlistRulesRow struct {
+	Cidr string
+	Port int32
+	Http int32
+}
+
+func (q *Queries) ListAgentEgressAllowlistRules(ctx context.Context) ([]ListAgentEgressAllowlistRulesRow, error) {
+	rows, err := q.db.Query(ctx, listAgentEgressAllowlistRules)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAgentEgressAllowlistRulesRow
+	for rows.Next() {
+		var i ListAgentEgressAllowlistRulesRow
+		if err := rows.Scan(&i.Cidr, &i.Port, &i.Http); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAgentSecretItems = `-- name: ListAgentSecretItems :many
+SELECT ref, name, created_at_ms, changed_at_ms, last_used_at_ms
+FROM agent_secret_items
+ORDER BY created_at_ms DESC, ref
+`
+
+type ListAgentSecretItemsRow struct {
+	Ref          string
+	Name         string
+	CreatedAtMs  int64
+	ChangedAtMs  int64
+	LastUsedAtMs int64
+}
+
+func (q *Queries) ListAgentSecretItems(ctx context.Context) ([]ListAgentSecretItemsRow, error) {
+	rows, err := q.db.Query(ctx, listAgentSecretItems)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAgentSecretItemsRow
+	for rows.Next() {
+		var i ListAgentSecretItemsRow
+		if err := rows.Scan(
+			&i.Ref,
+			&i.Name,
+			&i.CreatedAtMs,
+			&i.ChangedAtMs,
+			&i.LastUsedAtMs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAuditChainMarks = `-- name: ListAuditChainMarks :many
 SELECT scope, epoch, sequence, marked_at_ms FROM audit_chain_mark ORDER BY scope
 `
@@ -17741,12 +18133,17 @@ SELECT f.id, n.name AS namespace, f.reason, f.starts_at_ms, f.ends_at_ms, f.crea
 FROM job_freezes AS f
 JOIN namespaces AS n ON n.id = f.namespace_id
 WHERE n.name = $1 AND (f.ends_at_ms = 0 OR f.ends_at_ms > $2)
+  AND (f.starts_at_ms > $3 OR (f.starts_at_ms = $3 AND f.id > $4))
 ORDER BY f.starts_at_ms, f.id
+LIMIT $5
 `
 
 type ListJobFreezesParams struct {
-	Namespace string
-	SinceMs   int64
+	Namespace     string
+	SinceMs       int64
+	AfterStartsMs int64
+	AfterID       string
+	MaxRows       int32
 }
 
 type ListJobFreezesRow struct {
@@ -17760,7 +18157,13 @@ type ListJobFreezesRow struct {
 }
 
 func (q *Queries) ListJobFreezes(ctx context.Context, arg ListJobFreezesParams) ([]ListJobFreezesRow, error) {
-	rows, err := q.db.Query(ctx, listJobFreezes, arg.Namespace, arg.SinceMs)
+	rows, err := q.db.Query(ctx, listJobFreezes,
+		arg.Namespace,
+		arg.SinceMs,
+		arg.AfterStartsMs,
+		arg.AfterID,
+		arg.MaxRows,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -20877,6 +21280,50 @@ func (q *Queries) ListTrustBundleVersions(ctx context.Context, bundleID string) 
 	return items, nil
 }
 
+const listTrustRulesNamingSpiffeID = `-- name: ListTrustRulesNamingSpiffeID :many
+SELECT id, CAST(COALESCE(bundle_id, '') AS text) AS bundle_id, spiffe_id_pattern
+FROM trust_rules
+WHERE namespace = $1
+  AND bundle_id = CAST($2 AS text)
+  AND spiffe_id_pattern = $3
+LIMIT 2
+`
+
+type ListTrustRulesNamingSpiffeIDParams struct {
+	Namespace       string
+	BundleID        string
+	SpiffeIDPattern string
+}
+
+type ListTrustRulesNamingSpiffeIDRow struct {
+	ID              string
+	BundleID        string
+	SpiffeIDPattern string
+}
+
+// The recheck of an mTLS exchange reads at most 2 rules: the rules of the
+// bundle that name the same SPIFFE ID. Two rows already refuse the exchange,
+// so the read stops at 2. No ORDER BY: no row order changes the answer.
+func (q *Queries) ListTrustRulesNamingSpiffeID(ctx context.Context, arg ListTrustRulesNamingSpiffeIDParams) ([]ListTrustRulesNamingSpiffeIDRow, error) {
+	rows, err := q.db.Query(ctx, listTrustRulesNamingSpiffeID, arg.Namespace, arg.BundleID, arg.SpiffeIDPattern)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListTrustRulesNamingSpiffeIDRow
+	for rows.Next() {
+		var i ListTrustRulesNamingSpiffeIDRow
+		if err := rows.Scan(&i.ID, &i.BundleID, &i.SpiffeIDPattern); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listTrustRulesOfNamespace = `-- name: ListTrustRulesOfNamespace :many
 SELECT id, namespace, name, issuer, audience, key_source, static_keys, conditions_json, principal_id,
     created_by, created_at_ms, revision, spiffe_id_pattern, CAST(COALESCE(bundle_id, '') AS text) AS bundle_id
@@ -22867,6 +23314,59 @@ func (q *Queries) PurgeWorkspace(ctx context.Context, arg PurgeWorkspaceParams) 
 	return result.RowsAffected(), nil
 }
 
+const putAgentConnectionCurrent = `-- name: PutAgentConnectionCurrent :exec
+INSERT INTO agent_connection_current (ref, document, version, created_at_ms, changed_at_ms)
+VALUES ('cur-1', $1, $2, $3, $4)
+ON CONFLICT (ref) DO UPDATE SET
+    document = excluded.document,
+    version = excluded.version,
+    changed_at_ms = excluded.changed_at_ms
+`
+
+type PutAgentConnectionCurrentParams struct {
+	Document    []byte
+	Version     int64
+	CreatedAtMs int64
+	ChangedAtMs int64
+}
+
+// The current document keeps its creation time when it is replaced.
+func (q *Queries) PutAgentConnectionCurrent(ctx context.Context, arg PutAgentConnectionCurrentParams) error {
+	_, err := q.db.Exec(ctx, putAgentConnectionCurrent,
+		arg.Document,
+		arg.Version,
+		arg.CreatedAtMs,
+		arg.ChangedAtMs,
+	)
+	return err
+}
+
+const putAgentConnectionPending = `-- name: PutAgentConnectionPending :exec
+INSERT INTO agent_connection_pending (probe_id, document, version, created_at_ms)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (probe_id) DO UPDATE SET
+    document = excluded.document,
+    version = excluded.version,
+    created_at_ms = excluded.created_at_ms
+`
+
+type PutAgentConnectionPendingParams struct {
+	ProbeID     string
+	Document    []byte
+	Version     int64
+	CreatedAtMs int64
+}
+
+func (q *Queries) PutAgentConnectionPending(ctx context.Context, arg PutAgentConnectionPendingParams) error {
+	_, err := q.db.Exec(ctx, putAgentConnectionPending,
+		arg.ProbeID,
+		arg.Document,
+		arg.Version,
+		arg.CreatedAtMs,
+	)
+	return err
+}
+
 const putCheckpoint = `-- name: PutCheckpoint :one
 INSERT INTO checkpoints (
     stack_id, update_id, lease_digest, schema_version, sequence,
@@ -23577,6 +24077,43 @@ func (q *Queries) RenewWorkspaceClaim(ctx context.Context, arg RenewWorkspaceCla
 		&i.EndedAtMs,
 		&i.LeaseEndsAtMs,
 		&i.RenewedAtMs,
+	)
+	return i, err
+}
+
+const replaceAgentSecretItem = `-- name: ReplaceAgentSecretItem :one
+UPDATE agent_secret_items
+SET ciphertext = $1,
+    changed_at_ms = GREATEST($2::bigint, changed_at_ms + 1)
+WHERE ref = $3
+RETURNING ref, name, created_at_ms, changed_at_ms, last_used_at_ms
+`
+
+type ReplaceAgentSecretItemParams struct {
+	Ciphertext  []byte
+	ChangedAtMs int64
+	Ref         string
+}
+
+type ReplaceAgentSecretItemRow struct {
+	Ref          string
+	Name         string
+	CreatedAtMs  int64
+	ChangedAtMs  int64
+	LastUsedAtMs int64
+}
+
+// The new change time is after the old one, also when two writes share one
+// millisecond.
+func (q *Queries) ReplaceAgentSecretItem(ctx context.Context, arg ReplaceAgentSecretItemParams) (ReplaceAgentSecretItemRow, error) {
+	row := q.db.QueryRow(ctx, replaceAgentSecretItem, arg.Ciphertext, arg.ChangedAtMs, arg.Ref)
+	var i ReplaceAgentSecretItemRow
+	err := row.Scan(
+		&i.Ref,
+		&i.Name,
+		&i.CreatedAtMs,
+		&i.ChangedAtMs,
+		&i.LastUsedAtMs,
 	)
 	return i, err
 }
@@ -24518,6 +25055,18 @@ func (q *Queries) SetAccessTokenPolicy(ctx context.Context, arg SetAccessTokenPo
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const setAgentEgressAllowlist = `-- name: SetAgentEgressAllowlist :exec
+INSERT INTO agent_egress_allowlist (id, updated_at_ms)
+VALUES (1, $1)
+ON CONFLICT (id) DO UPDATE SET
+    updated_at_ms = excluded.updated_at_ms
+`
+
+func (q *Queries) SetAgentEgressAllowlist(ctx context.Context, updatedAtMs int64) error {
+	_, err := q.db.Exec(ctx, setAgentEgressAllowlist, updatedAtMs)
+	return err
 }
 
 const setAuditChainState = `-- name: SetAuditChainState :exec
@@ -26316,8 +26865,9 @@ UPDATE jobs
 SET state = $1, wait = $2, current_phase = $3,
     current_changes = $4, current_operation = $5,
     version = $6, body = $7, updated_at_ms = $8,
-    state_changed_at_ms = $9
-WHERE id = $10 AND version = $11
+    state_changed_at_ms = $9,
+    idempotency_key = CASE WHEN $10::boolean THEN '' ELSE idempotency_key END
+WHERE id = $11 AND version = $12
 `
 
 type UpdateJobParams struct {
@@ -26330,12 +26880,14 @@ type UpdateJobParams struct {
 	Body             string
 	UpdatedAtMs      int64
 	StateChangedAtMs int64
+	ClearKey         bool
 	ID               string
 	PrevVersion      int64
 }
 
 // It changes no row when the stored version is not the one that the caller
-// read.
+// read. The query never sets or changes a key: only an update that carries
+// the clear signal clears the stored key.
 func (q *Queries) UpdateJob(ctx context.Context, arg UpdateJobParams) (int64, error) {
 	result, err := q.db.Exec(ctx, updateJob,
 		arg.State,
@@ -26347,6 +26899,7 @@ func (q *Queries) UpdateJob(ctx context.Context, arg UpdateJobParams) (int64, er
 		arg.Body,
 		arg.UpdatedAtMs,
 		arg.StateChangedAtMs,
+		arg.ClearKey,
 		arg.ID,
 		arg.PrevVersion,
 	)

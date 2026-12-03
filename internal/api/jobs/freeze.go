@@ -62,18 +62,20 @@ type listFreezesResponse struct {
 
 // freezePageTokenWire is the opaque page token of the freeze list.
 type freezePageTokenWire struct {
-	After       string `json:"f"`
+	After string `json:"f"`
+	// StartsMs is the start of the freeze After, in Unix milliseconds.
+	StartsMs    int64  `json:"s"`
 	Fingerprint string `json:"n"`
 }
 
 type freezePageQuery struct {
-	after string
+	after job.FreezeCursor
 	size  int
 }
 
 func parseFreezePageQuery(r *http.Request, ns namespace.Name) (freezePageQuery, error) {
 	query := queryOf(r)
-	q := freezePageQuery{after: "", size: 0}
+	q := freezePageQuery{after: job.FreezeCursor{StartsAt: time.Time{}, ID: ""}, size: 0}
 
 	size, err := parsePageSize(query.Get("pageSize"))
 	if err != nil {
@@ -87,12 +89,12 @@ func parseFreezePageQuery(r *http.Request, ns namespace.Name) (freezePageQuery, 
 	}
 
 	var wire freezePageTokenWire
-	if err := pagetoken.Decode(raw, &wire); err != nil || wire.After == "" ||
+	if err := pagetoken.Decode(raw, &wire); err != nil || wire.After == "" || wire.StartsMs <= 0 ||
 		!ident.Valid(wire.After, maxIDLength) ||
 		!pagetoken.SameFingerprint(wire.Fingerprint, freezePageFingerprint(ns)) {
 		return q, errPageToken
 	}
-	q.after = wire.After
+	q.after = job.FreezeCursor{StartsAt: time.UnixMilli(wire.StartsMs).UTC(), ID: wire.After}
 
 	return q, nil
 }
@@ -175,6 +177,7 @@ func (h *Handler) endFreeze(w http.ResponseWriter, r *http.Request, p identity.P
 
 	active, found, err := h.activeFreeze(ctx, t.ns.Name, now)
 	if err != nil {
+		h.recordFreezeRefusal(ctx, r, p, t.ns.Name, reasonFreezeRead)
 		h.writeError(ctx, w, err)
 
 		return
@@ -234,26 +237,31 @@ func (h *Handler) listFreezes(w http.ResponseWriter, r *http.Request, p identity
 		return
 	}
 
-	freezes, err := h.freezes.ListFreezes(ctx, t.ns.Name, time.Time{})
+	// Read one freeze more than the page holds: it tells whether a next page
+	// exists. The page size is at most maxPageSize, so the read is bounded.
+	freezes, err := h.freezes.ListFreezes(ctx, t.ns.Name, time.Time{},
+		job.FreezePage{After: page.after, Limit: page.size + 1})
 	if err != nil {
+		h.recordFreezeListRefusal(ctx, r, p, t.ns.Name, reasonFreezeRead)
 		h.writeError(ctx, w, fmt.Errorf("list freezes: %w", err))
 
 		return
 	}
 
-	start := 0
-	if page.after != "" {
-		start = slices.IndexFunc(freezes, func(f job.Freeze) bool { return f.ID == page.after }) + 1
-		if start == 0 {
-			h.recordFreezeListRefusal(ctx, r, p, t.ns.Name, reasonPageToken)
-			h.writeError(ctx, w, errPageToken)
+	// Defense in depth: the store refuses a freeze with an empty ID too; this
+	// check stays so that a store without it never gives out a freeze that no
+	// page token can follow.
+	for i := range freezes {
+		if freezes[i].ID == "" {
+			h.recordFreezeListRefusal(ctx, r, p, t.ns.Name, reasonFreezeDamaged)
+			h.writeError(ctx, w,
+				fmt.Errorf("%w: a freeze of namespace %s has an empty ID", job.ErrFreezeDamaged, t.ns.Name))
 
 			return
 		}
 	}
 
-	end := max(start, min(start+page.size, len(freezes)))
-	shown := freezes[start:end]
+	shown := freezes[:min(page.size, len(freezes))]
 	out := listFreezesResponse{Freezes: make([]freezeResponse, 0, len(shown)), NextPageToken: ""}
 	now := h.clock()
 
@@ -261,9 +269,11 @@ func (h *Handler) listFreezes(w http.ResponseWriter, r *http.Request, p identity
 		out.Freezes = append(out.Freezes, toFreezeResponse(&shown[i], now))
 	}
 
-	if end < len(freezes) {
+	if len(freezes) > len(shown) {
+		last := shown[len(shown)-1]
+
 		token, err := pagetoken.Encode(freezePageTokenWire{
-			After: shown[len(shown)-1].ID, Fingerprint: freezePageFingerprint(t.ns.Name),
+			After: last.ID, StartsMs: last.StartsAt.UnixMilli(), Fingerprint: freezePageFingerprint(t.ns.Name),
 		})
 		if err != nil {
 			h.writeError(ctx, w, fmt.Errorf("encode page token: %w", err))
@@ -294,17 +304,31 @@ func (h *Handler) activeFreeze(ctx context.Context, ns namespace.Name, now time.
 func (h *Handler) freezeByID(ctx context.Context, ns namespace.Name, id string) (job.Freeze, error) {
 	var none job.Freeze
 
-	freezes, err := h.freezes.ListFreezes(ctx, ns, time.Time{})
-	if err != nil {
-		return none, fmt.Errorf("list freezes: %w", err)
-	}
+	page := job.FreezePage{After: job.FreezeCursor{StartsAt: time.Time{}, ID: ""}, Limit: job.MaxFreezePage}
 
-	i := slices.IndexFunc(freezes, func(f job.Freeze) bool { return f.ID == id })
-	if i < 0 {
-		return none, fmt.Errorf("%w: freeze %s", errFreezeUnlisted, id)
-	}
+	for {
+		freezes, err := h.freezes.ListFreezes(ctx, ns, time.Time{}, page)
+		if err != nil {
+			return none, fmt.Errorf("list freezes: %w", err)
+		}
 
-	return freezes[i], nil
+		if i := slices.IndexFunc(freezes, func(f job.Freeze) bool { return f.ID == id }); i >= 0 {
+			return freezes[i], nil
+		}
+
+		if len(freezes) < page.Limit {
+			return none, fmt.Errorf("%w: freeze %s", errFreezeUnlisted, id)
+		}
+
+		// An empty ID gives an empty cursor, which reads the first page again.
+		// It is an error, never "no cursor".
+		last := &freezes[len(freezes)-1]
+		if last.ID == "" {
+			return none, fmt.Errorf("%w: a freeze of namespace %s has an empty ID", job.ErrFreezeDamaged, ns)
+		}
+
+		page.After = job.CursorAfter(last)
+	}
 }
 
 // refuseFreezeKey answers 400 when the request holds an Idempotency-Key header,
@@ -328,6 +352,8 @@ const (
 	reasonFreezeActive   = "a change freeze is active"
 	reasonNoActiveFreeze = "no change freeze is active"
 	reasonPageToken      = "the page token of the freeze list is not valid"
+	reasonFreezeRead     = "the change freezes could not be read"
+	reasonFreezeDamaged  = "a stored change freeze is damaged"
 )
 
 // recordFreezeRefusal records a refusal of a freeze write, which checks

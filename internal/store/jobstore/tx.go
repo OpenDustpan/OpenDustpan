@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -62,6 +63,10 @@ type Row struct {
 	// Operation is the durable operation of the current phase, or empty.
 	Operation string
 	Key       string
+	// clearKey is the explicit signal of an update that clears the stored
+	// key. An update without it never sets or changes the key. It is
+	// unexported so that a row literal outside this package cannot set it.
+	clearKey  bool
 	Version   int64
 	Body      string
 	CreatedMs int64
@@ -69,6 +74,12 @@ type Row struct {
 	// StateChangedMs is the time of the last change of State.
 	StateChangedMs int64
 }
+
+// ClearsKey reports whether an update with r clears the stored key.
+func (r *Row) ClearsKey() bool { return r.clearKey }
+
+// MarkClearKey sets the signal that an update with r clears the stored key.
+func (r *Row) MarkClearKey() { r.clearKey = true }
 
 // FreezeRow is one stored change freeze. A zero EndsMs means no end.
 type FreezeRow struct {
@@ -79,6 +90,15 @@ type FreezeRow struct {
 	EndsMs    int64
 	CreatedBy string
 	EndedBy   string
+}
+
+// FreezeAfter is the position after one freeze in the order of Tx.Freezes: a
+// row is after it when its start is later, or when its start is equal and its
+// ID is greater. The position before the first row is math.MinInt64 and an
+// empty ID. No freeze has such a start, so no row sorts before it.
+type FreezeAfter struct {
+	StartsMs int64
+	ID       string
 }
 
 // FinalVersion is the last final state version of one unit.
@@ -123,6 +143,16 @@ type Query struct {
 type Tx interface {
 	// Now returns the time on the clock of the database.
 	Now(ctx context.Context) (time.Time, error)
+
+	// SettingValue returns the database value of the installation setting key
+	// from the settings table, and false when no row holds the key. It reads
+	// the rows of the installation scope only.
+	SettingValue(ctx context.Context, key string) (value string, found bool, err error)
+
+	// PrincipalKind returns the kind of the principal with the subject, and
+	// false when no principal holds the subject. An unknown stored kind is
+	// returned as it is, so a rule that allows only a known kind refuses it.
+	PrincipalKind(ctx context.Context, subject string) (kind identity.Kind, found bool, err error)
 
 	// Job returns the job id, and false when none exists.
 	Job(ctx context.Context, id job.ID) (Row, bool, error)
@@ -175,8 +205,10 @@ type Tx interface {
 	// SetFreezeEnd sets the end and the ender of the freeze id.
 	SetFreezeEnd(ctx context.Context, id string, endsMs int64, by string) error
 	// Freezes returns the freezes of ns that end after sinceMs or never end,
-	// ordered by start and ID.
-	Freezes(ctx context.Context, ns namespace.Name, sinceMs int64) ([]FreezeRow, error)
+	// ordered by start and ID. It skips the freezes up to the cursor after, and
+	// returns at most limit rows. The caller checks the page first, so limit is
+	// from 1 to job.MaxFreezePage.
+	Freezes(ctx context.Context, ns namespace.Name, sinceMs int64, after FreezeAfter, limit int) ([]FreezeRow, error)
 
 	// StartOperation starts the durable operation of req with the rules of
 	// durable.Store.Start, and returns its ID.

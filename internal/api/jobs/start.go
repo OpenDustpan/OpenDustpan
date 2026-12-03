@@ -128,7 +128,7 @@ func (h *Handler) startJob(w http.ResponseWriter, r *http.Request, p identity.Pr
 		// Every refusal of the start writes an audit entry, not only the
 		// refusal of the Authorizer: a policy, an agent mode, a freeze, a
 		// limit and a gate refuse the person too.
-		if reason, ok := refusalReason(err); ok {
+		if reason, ok := refusalReason(err); ok && !denialRecorded(err) {
 			action, object := deniedTarget(err, req.Unit)
 			h.guard.Record(ctx, r, p, refusal.Denial{
 				Action: action, Object: object, Reason: reason, ReasonWithin: nil, Window: 0,
@@ -158,6 +158,15 @@ func (h *Handler) startJob(w http.ResponseWriter, r *http.Request, p identity.Pr
 	}
 
 	h.answerStartedJob(ctx, w, http.StatusCreated, &j)
+}
+
+// denialRecorded reports whether the service already wrote the denial entry
+// of the refusal err. The handler then writes no second entry. An error
+// without this mark gets its entry from the handler.
+func denialRecorded(err error) bool {
+	_, ok := errors.AsType[*job.DenialRecordedError](err)
+
+	return ok
 }
 
 // deniedTarget returns the action and the object of the audit entry of the
@@ -214,7 +223,9 @@ const (
 
 // refusalReason returns the reason for the audit entry of err, and false for
 // an error that is not a refusal of the server: a request that is not valid,
-// a failure of the server and a replay conflict write no denial entry.
+// a failure of the server and a replay conflict write no denial entry. The one
+// exception is a server that cannot read the freezes: the start fails closed
+// with status 500, and the entry records that the start was refused.
 func refusalReason(err error) (string, bool) {
 	if reason, ok := enforcedGateReason(err); ok {
 		return reason, true

@@ -9,6 +9,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -67,6 +68,10 @@ type ReconcilerConfig struct {
 	// production installation that matches no dev subject, and then no
 	// signature counts: fail closed.
 	Approvers gate.ApproverPolicy
+	// FreshGuard tells whether the gate of a queued job counts an approval that
+	// records auth none. Make it with NewFreshGuard. The zero value requires
+	// the step: fail closed.
+	FreshGuard freshstep.Guard
 	// Batch is the number of jobs that one query reads. Zero takes
 	// DefaultReconcileBatch.
 	Batch int
@@ -369,7 +374,7 @@ func (run *reconcileRun) dispatchJob(ctx context.Context, j *Job) error {
 
 	p := &j.Phases[j.Current]
 
-	status := GatesStatus(p.Gates, p.Approvals, j.StartedBy, run.r.cfg.Approvers)
+	status := GatesStatus(p.Gates, p.Approvals, j.StartedBy, run.r.cfg.Approvers, run.r.cfg.FreshGuard.Required(ctx))
 	if status == GateOpen {
 		return run.dispatch(ctx, j)
 	}
@@ -407,12 +412,48 @@ func (run *reconcileRun) checkFreeze(ctx context.Context, j *Job) error {
 	return freezeGate.Allow(j.Phases[j.Current].Kind, j.BreakGlass)
 }
 
+// denyFrozen writes the denial entry of a dispatch that a freeze refused, with
+// recordFrozen's text, in one fenced transaction. The job stays queued. A
+// store that cannot write the entry, or a failed write, is logged and counted
+// for the job: the dispatch stays refused.
+func (run *reconcileRun) denyFrozen(ctx context.Context, j *Job, refusal error) {
+	denier, ok := run.r.cfg.Store.(StartDenier)
+	if !ok {
+		run.fail(j, "dispatch", fmt.Errorf("%w; the store records no denied start, so no denial entry is written",
+			refusal))
+
+		return
+	}
+
+	action, err := reconcileAction(j)
+	if err != nil {
+		run.fail(j, "dispatch", err)
+
+		return
+	}
+
+	fence, err := run.fence(ctx, j.Spec.Unit.Namespace())
+	if err != nil {
+		run.skip(j, err)
+
+		return
+	}
+
+	denial := run.entry(j, action, "dispatch refused: "+frozenReason(refusal))
+	denial.Outcome = audit.OutcomeDenied
+
+	if err := denier.DenyStart(ctx, fence, denial); err != nil {
+		run.fail(j, "dispatch", fmt.Errorf("%w; the denial entry is not written: %w", refusal, err))
+	}
+}
+
 // dispatch applies EventDispatch to j. A freeze leaves the job queued and
-// writes nothing.
+// writes only its denial entry.
 func (run *reconcileRun) dispatch(ctx context.Context, j *Job) error {
 	if err := run.checkFreeze(ctx, j); err != nil {
 		if errors.Is(err, ErrFrozen) {
 			run.res.Waiting++
+			run.denyFrozen(ctx, j, err)
 		} else {
 			run.fail(j, "dispatch", err)
 		}

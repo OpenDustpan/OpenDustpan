@@ -70,6 +70,7 @@ func newPoolHandler(
 		Sessions:       nil,
 		Logger:         logger,
 		Now:            nil,
+		FreshPolicy:    nil,
 	})
 	if err != nil {
 		t.Fatalf("handler: %v", err)

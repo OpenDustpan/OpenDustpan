@@ -12,6 +12,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -46,6 +47,23 @@ type svcStore struct {
 	damagedCancels []damagedCancel
 	// getDamagedErr fails GetDamaged. cancelDamagedErr fails CancelDamaged.
 	getDamagedErr, cancelDamagedErr error
+	// denials holds the entries of the calls of DenyStart. denyErr fails
+	// DenyStart.
+	denials []audit.Entry
+	denyErr error
+}
+
+func (s *svcStore) DenyStart(_ context.Context, _ namespace.Fence, e audit.Entry) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.denyErr != nil {
+		return s.denyErr
+	}
+
+	s.denials = append(s.denials, e)
+
+	return nil
 }
 
 // damagedCreatedAt and damagedChangedAt are the times that the fake store
@@ -74,7 +92,7 @@ type createCall struct {
 
 func newSvcStore() *svcStore {
 	return &svcStore{
-		damaged: nil, damagedCancels: nil, getDamagedErr: nil, cancelDamagedErr: nil,
+		damaged: nil, damagedCancels: nil, getDamagedErr: nil, cancelDamagedErr: nil, denials: nil, denyErr: nil,
 		mu:           sync.Mutex{},
 		creates:      nil,
 		applies:      nil,
@@ -383,7 +401,9 @@ func (f svcFreezes) EndFreeze(context.Context, string, string, namespace.Fence, 
 	return nil
 }
 
-func (f svcFreezes) ListFreezes(context.Context, namespace.Name, time.Time) ([]job.Freeze, error) {
+func (f svcFreezes) ListFreezes(
+	context.Context, namespace.Name, time.Time, job.FreezePage,
+) ([]job.Freeze, error) {
 	return f.list, f.err
 }
 
@@ -488,7 +508,7 @@ func newRig(t *testing.T, opts ...rigOption) *rig {
 		Now:       func() time.Time { return r.now },
 		NewID:     func() job.ID { return job.ID("job-fixed") },
 		Log:       slog.New(slog.DiscardHandler),
-		Approvers: nil, MaxPlanAge: 0, Groups: nil, Artifacts: nil,
+		Approvers: nil, MaxPlanAge: 0, Groups: nil, Artifacts: nil, FreshGuard: freshstep.Guard{},
 	}
 
 	for _, o := range opts {
@@ -772,6 +792,10 @@ func TestStartRefusesBadRequests(t *testing.T) {
 			func(r *job.StartRequest) { r.IdempotencyKey = "a\nb" }, nil,
 		},
 		{"reason with a line break", "ada", job.ErrInvalid, 0, func(r *job.StartRequest) { r.Reason = "a\nb" }, nil},
+		{
+			"user agent too long", "ada", audit.ErrInvalidEntry, 1,
+			func(r *job.StartRequest) { r.UserAgent = strings.Repeat("a", audit.MaxUserAgentLen+1) }, nil,
+		},
 		{
 			"object is not a unit", "ada", job.ErrInvalid, 0,
 			func(r *job.StartRequest) { r.Unit = identity.NamespaceObject("acme") }, nil,
@@ -1437,7 +1461,24 @@ func TestStartBreakGlassRefused(t *testing.T) {
 		{"no reason", activeOnly, "", "", false, job.ErrInvalid},
 		{"reason with a line break", activeOnly, "", "a\nb", false, job.ErrInvalid},
 		{"agent", activeOnly, "dusty", "outage", false, job.ErrAgentDenied},
-		{"no break-freeze action", activeOnly, "", "outage", true, identity.ErrDenied},
+		{"no break-freeze action", activeOnly, "", "outage", true, job.ErrFrozen},
+		{
+			"no break-freeze action and no active freeze",
+			svcFreezes{list: []job.Freeze{futureFreeze()}, err: nil},
+			"",
+			"outage",
+			true,
+			identity.ErrDenied,
+		},
+		{"no break-freeze action and no freeze store", nil, "", "outage", true, identity.ErrDenied},
+		{
+			"no break-freeze action and a failed freeze read",
+			svcFreezes{list: nil, err: errDriver},
+			"",
+			"outage",
+			true,
+			identity.ErrDenied,
+		},
 	}
 
 	for _, tt := range tests {
@@ -1568,6 +1609,7 @@ func TestNewServiceRefusesAPartialConfig(t *testing.T) {
 			MaxPlanAge: 0,
 			Groups:     nil,
 			Artifacts:  nil,
+			FreshGuard: freshstep.Guard{},
 		}
 	}
 

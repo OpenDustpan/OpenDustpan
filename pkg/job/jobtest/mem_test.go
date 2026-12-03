@@ -1,6 +1,7 @@
 package jobtest_test
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -45,6 +46,7 @@ func TestMemConformance(t *testing.T) {
 
 				db.failAudit = true
 			},
+			AgeJob: nil,
 		}
 	})
 }
@@ -52,6 +54,9 @@ func TestMemConformance(t *testing.T) {
 // errAuditAppend is the error of an audit append that the fault of the memory
 // database makes fail.
 var errAuditAppend = errors.New("forced audit append failure")
+
+// errPrincipalExists is the error of a principal with a subject that is taken.
+var errPrincipalExists = errors.New("the principal exists")
 
 // errNotInInventory is the error for a unit that the inventory does not hold.
 var errNotInInventory = errors.New("the unit is not in the inventory")
@@ -90,26 +95,44 @@ type memDB struct {
 	failAudit bool
 	// units maps a unit ID to the unit in the inventory, under its current name.
 	units map[string]collection.UnitRef
+	// principals maps the subject of a principal to its kind. The check of a
+	// destroy approval reads the kind of the approver here.
+	principals map[string]identity.Kind
 }
 
 func newMemDB() *memDB {
 	return &memDB{
-		mu:        sync.Mutex{},
-		durable:   durabletest.NewMem().Store(),
-		fences:    map[namespace.Name]int64{},
-		itemKeys:  nil,
-		nsIDs:     map[namespace.Name]namespace.ID{},
-		records:   newMemRecords(),
-		jobs:      map[job.ID]*job.Job{},
-		order:     nil,
-		keys:      map[string]job.ID{},
-		damaged:   map[job.ID]string{},
-		freezes:   map[string]*job.Freeze{},
-		audit:     map[namespace.Name][]audit.Entry{},
-		locks:     map[string]manuallock.Lock{},
-		units:     map[string]collection.UnitRef{},
-		failAudit: false,
+		mu:         sync.Mutex{},
+		durable:    durabletest.NewMem().Store(),
+		fences:     map[namespace.Name]int64{},
+		itemKeys:   nil,
+		nsIDs:      map[namespace.Name]namespace.ID{},
+		records:    newMemRecords(),
+		jobs:       map[job.ID]*job.Job{},
+		order:      nil,
+		keys:       map[string]job.ID{},
+		damaged:    map[job.ID]string{},
+		freezes:    map[string]*job.Freeze{},
+		audit:      map[namespace.Name][]audit.Entry{},
+		locks:      map[string]manuallock.Lock{},
+		units:      map[string]collection.UnitRef{},
+		principals: map[string]identity.Kind{},
+		failAudit:  false,
 	}
+}
+
+// CreatePrincipal implements jobtest.Domain.
+func (m *memDB) CreatePrincipal(_ context.Context, subject string, kind identity.Kind) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if _, ok := m.principals[subject]; ok {
+		return fmt.Errorf("%w: %q", errPrincipalExists, subject)
+	}
+
+	m.principals[subject] = kind
+
+	return nil
 }
 
 // CreateNamespace implements jobtest.Domain.
@@ -688,6 +711,32 @@ func (m *memDB) CreateFreeze(_ context.Context, f job.Freeze, fence namespace.Fe
 	return nil
 }
 
+// DenyStart implements job.StartDenier.
+func (m *memDB) DenyStart(_ context.Context, fence namespace.Fence, e audit.Entry) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if err := m.checkFence(fence); err != nil {
+		return err
+	}
+
+	if e.Outcome != audit.OutcomeDenied {
+		return fmt.Errorf("%w: the entry of a denied start has the outcome denied", job.ErrInvalid)
+	}
+
+	if err := e.Validate(); err != nil {
+		return fmt.Errorf("%w: %w", job.ErrInvalid, err)
+	}
+
+	if e.Namespace != fence.Namespace {
+		return fmt.Errorf("%w: the entry names another namespace than the fence", job.ErrInvalid)
+	}
+
+	m.audit[fence.Namespace] = append(m.audit[fence.Namespace], e)
+
+	return nil
+}
+
 // EndFreeze implements job.FreezeStore.
 func (m *memDB) EndFreeze(_ context.Context, id, by string, fence namespace.Fence, e audit.Entry) error {
 	m.mu.Lock()
@@ -714,7 +763,13 @@ func (m *memDB) EndFreeze(_ context.Context, id, by string, fence namespace.Fenc
 }
 
 // ListFreezes implements job.FreezeStore.
-func (m *memDB) ListFreezes(_ context.Context, ns namespace.Name, since time.Time) ([]job.Freeze, error) {
+func (m *memDB) ListFreezes(
+	_ context.Context, ns namespace.Name, since time.Time, page job.FreezePage,
+) ([]job.Freeze, error) {
+	if err := page.Validate(); err != nil {
+		return nil, err
+	}
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -726,9 +781,19 @@ func (m *memDB) ListFreezes(_ context.Context, ns namespace.Name, since time.Tim
 		}
 	}
 
-	slices.SortFunc(out, func(a, b job.Freeze) int { return a.StartsAt.Compare(b.StartsAt) })
+	slices.SortFunc(out, func(a, b job.Freeze) int {
+		return cmp.Or(cmp.Compare(a.StartsAt.UnixMilli(), b.StartsAt.UnixMilli()), cmp.Compare(a.ID, b.ID))
+	})
 
-	return out, nil
+	if page.After.ID != "" {
+		after := page.After
+		out = slices.DeleteFunc(out, func(f job.Freeze) bool {
+			return cmp.Or(cmp.Compare(f.StartsAt.UnixMilli(), after.StartsAt.UnixMilli()),
+				cmp.Compare(f.ID, after.ID)) <= 0
+		})
+	}
+
+	return out[:min(len(out), page.Limit)], nil
 }
 
 // operationEnd is what Orphans reads of the durable operation of the current
@@ -739,10 +804,8 @@ type operationEnd struct {
 	missing bool
 }
 
-// endedOperation returns the end of the durable operation of the current phase
-// of j.
-// activeFreeze returns the ID of the freeze of ns that is active at now.
-// The caller holds m.mu.
+// activeFreeze returns the ID of the freeze of ns that is active at now, and
+// false when no freeze of ns is active. The caller holds m.mu.
 func (m *memDB) activeFreeze(ns namespace.Name, now time.Time) (string, bool) {
 	for _, f := range m.freezes {
 		if f.Namespace == ns && f.ActiveAt(now) {
@@ -753,6 +816,8 @@ func (m *memDB) activeFreeze(ns namespace.Name, now time.Time) (string, bool) {
 	return "", false
 }
 
+// endedOperation returns the end of the durable operation of the current phase
+// of j.
 func (m *memDB) endedOperation(ctx context.Context, j *job.Job) (operationEnd, error) {
 	op, err := m.durable.Get(ctx, durable.ID(j.Phases[j.Current].Operation))
 	if errors.Is(err, durable.ErrNotFound) {
@@ -817,7 +882,7 @@ func (m *memDB) admit(j *job.Job, d *durable.StartRequest, fence namespace.Fence
 		return job.ErrInvalid
 	}
 
-	return nil
+	return m.checkCreateNoneKind(j)
 }
 
 // byKey returns the job that the idempotency key of j already names, as
@@ -941,7 +1006,7 @@ func (m *memDB) checkFreeze(j *job.Job, now time.Time) error {
 
 	for _, f := range m.freezes {
 		if f.Namespace == j.Spec.Unit.Namespace() && f.ActiveAt(now) {
-			return fmt.Errorf("%w: %s", job.ErrFrozen, f.ID)
+			return &job.FrozenError{Freeze: f.ID}
 		}
 	}
 
@@ -995,7 +1060,14 @@ func (m *memDB) followUp(ctx context.Context, id job.ID, k durable.Kind) error {
 // change makes the fields of c on next, and checks the rules of its event.
 // It keeps nothing on an error.
 func (m *memDB) change(ctx context.Context, next *job.Job, c *job.Change, now time.Time) error {
-	if err := checkDestroyProof(next, c.Approval, now); err != nil {
+	// The kind of the approver comes from its principal row. A missing row gives
+	// the zero kind, which is no kind of a principal, so the check refuses it.
+	var kind identity.Kind
+	if c.Approval != nil {
+		kind = m.principals[c.Approval.Subject]
+	}
+
+	if err := checkDestroyProof(next, c.Approval, kind, now); err != nil {
 		return err
 	}
 
@@ -1018,15 +1090,62 @@ func (m *memDB) change(ctx context.Context, next *job.Job, c *job.Change, now ti
 	return nil
 }
 
-func checkDestroyProof(j *job.Job, ap *job.Approval, now time.Time) error {
+// checkDestroyProof checks the approval of a destroy. kind is the kind of the
+// approver, or the zero kind when its principal row is missing.
+func checkDestroyProof(j *job.Job, ap *job.Approval, kind identity.Kind, now time.Time) error {
 	if j.Spec.Operation != job.OperationDestroy || ap == nil || ap.Verdict == job.VerdictReject {
 		return nil
+	}
+
+	if ap.Auth == job.ConfirmAuthNone {
+		return checkNoneProof(ap, kind)
 	}
 
 	// Defense in depth: the handler and service check the verdict too.
 	// Keep this check so that a direct store caller cannot skip it.
 	if ap.Verdict != job.VerdictApprove || ap.Agent != "" || ap.Auth != job.ConfirmAuthMFA || ap.AuthAt.IsZero() ||
 		ap.AuthAt.After(ap.At) || ap.At.After(now) || now.Sub(ap.AuthAt) > job.ConfirmFreshness {
+		return job.ErrAuthStale
+	}
+
+	return nil
+}
+
+// checkCreateNoneKind refuses an approval of a destroy with the authentication
+// none unless the approver is a person. A subject with no principal row has
+// the zero kind, so it is refused too.
+//
+// Defense in depth: the handler and the service check the kind too. This
+// check stays so that a direct caller of Create cannot store the approval.
+func (m *memDB) checkCreateNoneKind(j *job.Job) error {
+	if j.Spec.Operation != job.OperationDestroy {
+		return nil
+	}
+
+	for i := range j.Phases {
+		for k := range j.Phases[i].Approvals {
+			ap := &j.Phases[i].Approvals[k]
+			if ap.Auth == job.ConfirmAuthNone && m.principals[ap.Subject] != identity.KindPerson {
+				return job.ErrAuthStale
+			}
+		}
+	}
+
+	return nil
+}
+
+// checkNoneProof checks an approval of a destroy with the authentication none.
+// The setting is off, so the approval carries no proof: only a person may
+// give it, and no agent and no proof time may come with it.
+//
+// This fake models the setting freshAuthEnabled off only: it reads no setting,
+// so it accepts the authentication none where the real store refuses it with
+// the setting on. The suite runs no case with auth none and the setting on.
+// The tests of internal/store/jobstore cover the store with the setting on.
+func checkNoneProof(ap *job.Approval, kind identity.Kind) error {
+	// Defense in depth: the handler and the service check the kind too; this
+	// check stays so that a direct store caller cannot skip it.
+	if kind != identity.KindPerson || ap.Verdict != job.VerdictApprove || ap.Agent != "" || !ap.AuthAt.IsZero() {
 		return job.ErrAuthStale
 	}
 

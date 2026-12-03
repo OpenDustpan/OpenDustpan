@@ -18,8 +18,9 @@ const freezeGuideAgent = "opendustpan-e2e-freeze-guide"
 
 // TestFreezeGuideCommands runs each command of docs/guides/freeze.md against a
 // server of each store: create a freeze, list the freezes, start a refresh that
-// the freeze refuses, grant the freeze-breaker role, start the refresh through
-// the freeze with a breakFreezeReason, and end the freeze.
+// the route refuses as unsupported (the route starts plan jobs only), grant the
+// freeze-breaker role, start the refresh through the freeze with a
+// breakFreezeReason, and end the freeze.
 func TestFreezeGuideCommands(t *testing.T) {
 	t.Parallel()
 

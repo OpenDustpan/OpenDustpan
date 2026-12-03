@@ -1,13 +1,16 @@
 package jobs_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -53,7 +56,17 @@ type fakeFreezes struct {
 	// beforeEnd, when set, ends the freeze of the ID before the end of the
 	// caller, as another caller of the end does. Only a test sets it.
 	beforeEnd func(ctx context.Context, id string) error
+	// listCalls counts the calls of ListFreezes. A call above maxListCalls
+	// fails, so that a loop that never ends in the handler fails the test
+	// and does not hang it. Only a test sets maxListCalls; 0 means no limit.
+	listCalls    int
+	maxListCalls int
+	// listErr, when set, is the error of each ListFreezes call. Only a test
+	// sets it.
+	listErr error
 }
+
+var errEndlessList = errors.New("ListFreezes called too often: the loop of the handler does not end")
 
 var _ job.FreezeStore = (*fakeFreezes)(nil)
 
@@ -105,9 +118,24 @@ func (f *fakeFreezes) EndFreeze(ctx context.Context, id, by string, _ namespace.
 	return job.ErrNotFound
 }
 
-func (f *fakeFreezes) ListFreezes(_ context.Context, ns namespace.Name, since time.Time) ([]job.Freeze, error) {
+func (f *fakeFreezes) ListFreezes(
+	_ context.Context, ns namespace.Name, since time.Time, page job.FreezePage,
+) ([]job.Freeze, error) {
+	if err := page.Validate(); err != nil {
+		return nil, err
+	}
+
 	f.mu.Lock()
 	defer f.mu.Unlock()
+
+	f.listCalls++
+	if f.maxListCalls > 0 && f.listCalls > f.maxListCalls {
+		return nil, errEndlessList
+	}
+
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
 
 	var out []job.Freeze
 
@@ -122,7 +150,19 @@ func (f *fakeFreezes) ListFreezes(_ context.Context, ns namespace.Name, since ti
 		}
 	}
 
-	return out, nil
+	slices.SortFunc(out, func(a, b job.Freeze) int {
+		return cmp.Or(cmp.Compare(a.StartsAt.UnixMilli(), b.StartsAt.UnixMilli()), cmp.Compare(a.ID, b.ID))
+	})
+
+	if page.After.ID != "" {
+		after := page.After
+		out = slices.DeleteFunc(out, func(fr job.Freeze) bool {
+			return cmp.Or(cmp.Compare(fr.StartsAt.UnixMilli(), after.StartsAt.UnixMilli()),
+				cmp.Compare(fr.ID, after.ID)) <= 0
+		})
+	}
+
+	return out[:min(len(out), page.Limit)], nil
 }
 
 // openIn reports whether a freeze of ns has no end. The caller holds mu.
@@ -204,6 +244,8 @@ type freezeFixture struct {
 // through a grant on the installation, so the fixture drops a namespace grant
 // of that action, as the real authorizer does. A plain hold of the action
 // stands for a grant on the installation, which reaches each namespace.
+// TestBreakFreezeIsDeniedOnANamespaceRole in pkg/access proves this rule on
+// the real authorizer.
 const namespaceGrantPrefix = "ns:"
 
 func newFreezeFixture(t *testing.T, holds ...string) freezeFixture {
@@ -224,7 +266,10 @@ func newFreezeFixture(t *testing.T, holds ...string) freezeFixture {
 	}
 
 	authz := newAuthorizer(kept...)
-	freezes := &fakeFreezes{mu: sync.Mutex{}, freezes: nil, entries: nil, hideEnded: false, beforeEnd: nil}
+	freezes := &fakeFreezes{
+		mu: sync.Mutex{}, freezes: nil, entries: nil, hideEnded: false, beforeEnd: nil, listCalls: 0, maxListCalls: 0,
+		listErr: nil,
+	}
 	starter := newFakeStarter(t)
 	entries := newTestAudit()
 
@@ -254,7 +299,8 @@ func newFreezeFixture(t *testing.T, holds ...string) freezeFixture {
 		DenialLimiter:  nil,
 		Sessions:       nil,
 		Logger:         slog.New(slog.DiscardHandler),
-		Now:            nil,
+		Now:            freezeTestNow,
+		FreshPolicy:    nil,
 	})
 	if err != nil {
 		t.Fatalf("handler: %v", err)
@@ -420,11 +466,13 @@ func checkListAndEnd(t *testing.T, f freezeFixture) {
 	}
 }
 
-// TestFreezeCreateThenJobStartRefused runs the freeze path in order: create, a
-// plan start during the freeze, break-glass start, second create, list, end,
-// and start again. A plan start is accepted during a freeze; the refusal of a
-// start of a changing phase is proven below this API by the job service tests.
-func TestFreezeCreateThenJobStartRefused(t *testing.T) {
+// TestFreezeCreateThenPlanStartAccepted runs the freeze path in order: create,
+// a plan start during the freeze, break-glass start, second create, list, end,
+// and start again. A plan changes no resource, so the route accepts its start
+// during a freeze. The route starts plan jobs only: the refusal of a start of a
+// changing phase is proven by the job service tests and the store conformance
+// suite, not here.
+func TestFreezeCreateThenPlanStartAccepted(t *testing.T) {
 	t.Parallel()
 
 	// The plain break-freeze hold is the grant on the installation.
@@ -652,19 +700,29 @@ func TestFreezeListPaging(t *testing.T) {
 		}
 	}
 
-	first := checkFreezePage(t, f, "", "first")
+	// The freezes start at one time, so the list orders them by ID. The pages
+	// together must hold each freeze once.
+	var reasons []string
+
+	first := checkFreezePage(t, f, "", &reasons)
 	if first.NextPageToken == "" {
 		t.Fatal("the first page has no page token")
 	}
 
-	second := checkFreezePage(t, f, first.NextPageToken, "second")
+	second := checkFreezePage(t, f, first.NextPageToken, &reasons)
 	if second.NextPageToken == "" {
 		t.Fatal("the second page has no page token")
 	}
 
-	last := checkFreezePage(t, f, second.NextPageToken, "third")
+	last := checkFreezePage(t, f, second.NextPageToken, &reasons)
 	if last.NextPageToken != "" {
 		t.Fatalf("the last page has a page token: %s", last.NextPageToken)
+	}
+
+	slices.Sort(reasons)
+
+	if want := []string{"first", "second", "third"}; !slices.Equal(reasons, want) {
+		t.Fatalf("the pages hold %v, want each of %v once", reasons, want)
 	}
 
 	rec := freezeRequest(t, f.h, http.MethodGet, freezesURL+"?pageSize=1000", "")
@@ -792,7 +850,9 @@ func checkPageTokenDenial(t *testing.T, f freezeFixture) {
 	}
 }
 
-func checkFreezePage(t *testing.T, f freezeFixture, token, wantReason string) listWire {
+// checkFreezePage reads the page of token with a page size of 1, checks that
+// it holds one freeze, and appends the reason of that freeze to reasons.
+func checkFreezePage(t *testing.T, f freezeFixture, token string, reasons *[]string) listWire {
 	t.Helper()
 
 	url := freezesURL + "?pageSize=1"
@@ -801,9 +861,11 @@ func checkFreezePage(t *testing.T, f freezeFixture, token, wantReason string) li
 	}
 
 	page := decodeListPage(t, freezeRequest(t, f.h, http.MethodGet, url, "").Body.String())
-	if len(page.Freezes) != 1 || page.Freezes[0].Reason != wantReason {
-		t.Fatalf("page of %q = %+v, want one freeze %q", token, page, wantReason)
+	if len(page.Freezes) != 1 {
+		t.Fatalf("page of %q = %+v, want one freeze", token, page)
 	}
+
+	*reasons = append(*reasons, page.Freezes[0].Reason)
 
 	return page
 }
@@ -892,6 +954,119 @@ func TestFreezeEndAnswers500WhenTheStoreOmitsTheEndedFreeze(t *testing.T) {
 	}
 }
 
+// damagedFreeze returns an ended freeze of acme with an empty ID, which starts
+// at the given minute before the fixed clock.
+func damagedFreeze(minutesBefore int) job.Freeze {
+	return job.Freeze{
+		ID: "", Namespace: "acme", Reason: "damaged",
+		StartsAt:  freezeTestNow().Add(-time.Duration(minutesBefore) * time.Minute),
+		EndsAt:    freezeTestNow().Add(-time.Minute),
+		CreatedBy: "al", EndedBy: "al",
+	}
+}
+
+// Layer: the list route. A store that gives out a freeze with an empty ID is
+// damaged: no page token can follow it, so the route answers 500 and lists no
+// freeze. Remove the empty-ID check of listFreezes and this test fails.
+func TestFreezeListRefusesAFreezeWithAnEmptyID(t *testing.T) {
+	t.Parallel()
+
+	f := newFreezeFixture(t, string(identity.ActionNamespaceRead)+" acme")
+	f.freezes.freezes = []job.Freeze{damagedFreeze(10)}
+
+	rec := freezeRequest(t, f.h, http.MethodGet, freezesURL, "")
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("list with a damaged freeze = %d %s, want 500", rec.Code, rec.Body.String())
+	}
+
+	if strings.Contains(rec.Body.String(), `"freezes"`) {
+		t.Fatalf("list with a damaged freeze = %s, want no freeze in the answer", rec.Body.String())
+	}
+
+	checkDenialOf(t, f, identity.ActionNamespaceRead, "damaged")
+}
+
+var errListDown = errors.New("the freeze list is down")
+
+// Fail closed: a list whose store read fails answers 500 and writes one denial
+// entry. Remove the denial of the read failure of listFreezes and this test
+// fails.
+func TestFreezeListWhenTheStoreFailsWritesOneDenial(t *testing.T) {
+	t.Parallel()
+
+	f := newFreezeFixture(t, string(identity.ActionNamespaceRead)+" acme")
+	f.freezes.listErr = errListDown
+
+	rec := freezeRequest(t, f.h, http.MethodGet, freezesURL, "")
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("list with a failed store = %d %s, want 500", rec.Code, rec.Body.String())
+	}
+
+	checkDenialOf(t, f, identity.ActionNamespaceRead, "could not be read")
+}
+
+// Fail closed: an end whose read of the active freeze fails answers 500,
+// changes no freeze, and writes one denial entry. Remove the denial of the
+// read failure of endFreeze and this test fails.
+func TestFreezeEndWhenTheReadFailsWritesOneDenial(t *testing.T) {
+	t.Parallel()
+
+	f := newFreezeFixture(t, string(identity.ActionNamespaceRead)+" acme",
+		string(identity.ActionNamespaceManageFreezes)+" acme")
+	f.openFreeze(t)
+	f.freezes.listErr = errListDown
+
+	rec := freezeRequest(t, f.h, http.MethodPost, freezeEndURL, "")
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("end with a failed read = %d %s, want 500", rec.Code, rec.Body.String())
+	}
+
+	if strings.Contains(rec.Body.String(), errListDown.Error()) {
+		t.Fatalf("answer %s holds the text of the store error", rec.Body.String())
+	}
+
+	if len(f.freezes.freezes) != 1 || !f.freezes.freezes[0].EndsAt.IsZero() {
+		t.Fatalf("store after the failed read = %+v, want the one freeze, open", f.freezes.freezes)
+	}
+
+	checkDenialOf(t, f, identity.ActionNamespaceManageFreezes, "could not be read")
+}
+
+// Layer: the end route. The page read after the end is full, and its last
+// freeze has an empty ID. An empty cursor reads the first page again, so the
+// loop would never end. The route must fail at once with a damaged freeze.
+// Restore the old cursor step of freezeByID and this test fails: the fake
+// stops the loop and returns errEndlessList after 10 reads.
+func TestFreezeEndWithAnEmptyIDInTheMiddleOfAPageEndsTheLoop(t *testing.T) {
+	t.Parallel()
+
+	f := newFreezeFixture(t, string(identity.ActionNamespaceRead)+" acme",
+		string(identity.ActionNamespaceManageFreezes)+" acme")
+	f.openFreeze(t)
+
+	// A full first page whose last freeze has no ID, ahead of the open freeze.
+	for i := job.MaxFreezePage; i >= 1; i-- {
+		fr := damagedFreeze(100 + i)
+		if i > 1 {
+			fr.ID = fmt.Sprintf("frz-old-%03d", i)
+		}
+
+		f.freezes.freezes = append(f.freezes.freezes, fr)
+	}
+
+	f.freezes.maxListCalls = 10
+
+	rec := freezeRequest(t, f.h, http.MethodPost, freezeEndURL, "")
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("end with a damaged freeze on the page = %d %s, want 500", rec.Code, rec.Body.String())
+	}
+
+	if f.freezes.listCalls > 3 {
+		t.Fatalf("ListFreezes calls = %d, want at most 3: the loop must stop at the damaged freeze",
+			f.freezes.listCalls)
+	}
+}
+
 // TestFreezeEndAfterAnotherCallerEndedTheFreeze checks the end of a freeze that
 // another caller ended after the read of the handler: the end answers 404, no
 // state change, and one denial entry.
@@ -926,6 +1101,36 @@ func TestFreezeEndAfterAnotherCallerEndedTheFreeze(t *testing.T) {
 
 	if len(f.freezes.entries) != 1 {
 		t.Fatalf("freeze entries after the refused end = %d, want 1", len(f.freezes.entries))
+	}
+
+	checkFreezeDenial(t, f)
+}
+
+var errEnd = errors.New("the end write is down")
+
+// TestFreezeEndWhenTheStoreFails checks the end of a freeze that the store
+// refuses with an error other than an ended freeze: the end answers 500, the
+// freeze stays open, and one denial entry records the refusal.
+func TestFreezeEndWhenTheStoreFails(t *testing.T) {
+	t.Parallel()
+
+	f := newFreezeFixture(t, string(identity.ActionNamespaceRead)+" acme",
+		string(identity.ActionNamespaceManageFreezes)+" acme")
+	f.openFreeze(t)
+
+	f.freezes.beforeEnd = func(context.Context, string) error { return errEnd }
+
+	rec := freezeRequest(t, f.h, http.MethodPost, freezeEndURL, "")
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("end with a failed store = %d %s, want 500", rec.Code, rec.Body.String())
+	}
+
+	if strings.Contains(rec.Body.String(), errEnd.Error()) {
+		t.Fatalf("answer %s holds the text of the store error", rec.Body.String())
+	}
+
+	if len(f.freezes.freezes) != 1 || !f.freezes.freezes[0].EndsAt.IsZero() {
+		t.Fatalf("store after the failed end = %+v, want the one freeze, open", f.freezes.freezes)
 	}
 
 	checkFreezeDenial(t, f)
@@ -1020,6 +1225,28 @@ func TestFreezeRefusalsWriteAuditEntries(t *testing.T) {
 
 			checkFreezeDenial(t, f)
 		})
+	}
+}
+
+// checkDenialOf checks that the audit log of acme holds one denial of action,
+// with want in its reason.
+func checkDenialOf(t *testing.T, f freezeFixture, action identity.Action, want string) {
+	t.Helper()
+
+	page := audit.Page{Size: 0, Before: 0}
+
+	entries, err := f.audit.List(t.Context(), namespace.Name("acme"), page)
+	if err != nil {
+		t.Fatalf("List audit = %v", err)
+	}
+
+	if len(entries.Entries) != 1 {
+		t.Fatalf("denial entries = %d, want 1", len(entries.Entries))
+	}
+
+	e := entries.Entries[0]
+	if e.Outcome != audit.OutcomeDenied || e.Action != string(action) || !strings.Contains(e.Reason, want) {
+		t.Fatalf("denial entry = %+v, want a denial of %s with %q in the reason", e, action, want)
 	}
 }
 

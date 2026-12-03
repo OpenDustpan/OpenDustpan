@@ -747,6 +747,28 @@ func TestStartWritesNoDenialForOtherErrors(t *testing.T) {
 	}
 }
 
+// TestStartWritesNoSecondDenialForARecordedRefusal proves that a refusal whose
+// denial entry the service already wrote keeps its answer and gets no second
+// entry from the handler. Remove the denialRecorded check of the start
+// handler and this test fails.
+func TestStartWritesNoSecondDenialForARecordedRefusal(t *testing.T) {
+	t.Parallel()
+
+	starter := newFakeStarter(t)
+	starter.err = &job.DenialRecordedError{Err: &job.FrozenError{Freeze: "frz-1"}}
+	entries := &recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil}
+	h := newStartHandler(t, newAuthorizer(readsNamespace()...), newFakeJobs(), starter, entries)
+
+	rec := post(t, h, testToken, goodBody)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("status = %d %s, want 409", rec.Code, rec.Body.String())
+	}
+
+	if len(entries.entries) != 0 {
+		t.Fatalf("audit entries = %d, want none: the service wrote the denial", len(entries.entries))
+	}
+}
+
 // TestStartPassesThePoolAndTheLocation proves the handler hands the pool and
 // the location of the body to the service as they are, and leaves them empty
 // for a body that names neither. The service checks the extra actions.

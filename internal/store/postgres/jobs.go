@@ -16,6 +16,8 @@ import (
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/idempotency"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -38,7 +40,7 @@ type JobStore interface {
 //
 //nolint:ireturn // The stores of jobs and freezes are two ports over one adapter.
 func (s *Store) Jobs() JobStore {
-	return jobstore.New(jobRunner{s: s})
+	return jobstore.New(jobRunner{s: s}, idempotency.JobStartRetention())
 }
 
 // jobRunner opens the transactions of the job stores.
@@ -110,6 +112,36 @@ var _ jobstore.Tx = (*jobTx)(nil)
 // Now implements jobstore.Tx.
 func (t *jobTx) Now(ctx context.Context) (time.Time, error) {
 	return databaseNow(ctx, t.q)
+}
+
+// SettingValue implements jobstore.Tx. It reads the row of the installation
+// scope in this transaction.
+func (t *jobTx) SettingValue(ctx context.Context, key string) (string, bool, error) {
+	value, err := t.q.GetSettingValue(ctx, db.GetSettingValueParams{ScopeID: serverScopeID, Key: key})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+
+	if err != nil {
+		return "", false, fmt.Errorf("select setting %s: %w", key, err)
+	}
+
+	return value, true, nil
+}
+
+// PrincipalKind implements jobstore.Tx. It reads the principal of the subject
+// in this transaction, and returns its stored kind as it is.
+func (t *jobTx) PrincipalKind(ctx context.Context, subject string) (identity.Kind, bool, error) {
+	p, err := t.q.GetPrincipalBySubject(ctx, subject)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+
+	if err != nil {
+		return "", false, fmt.Errorf("select principal kind: %w", err)
+	}
+
+	return identity.Kind(p.Kind), true, nil
 }
 
 // Job implements jobstore.Tx.
@@ -388,12 +420,21 @@ func (t *jobTx) ActiveFreeze(ctx context.Context, ns namespace.Name, at time.Tim
 	}
 
 	// The query keeps the namespace row when no freeze is active, so it
-	// answers an empty ID for no freeze rather than no row.
-	if id == "" {
+	// answers a NULL ID for no freeze rather than no row.
+	if !id.Valid {
 		return "", false, nil
 	}
 
-	return id, true, nil
+	// Defense in depth: the table has no check on the ID, and the handler that
+	// creates a freeze makes the ID, so an empty ID does not come from the
+	// write path. This check stays so that a row with an empty ID, from a
+	// restore or from another version, never counts as "no freeze": the
+	// dispatch fails closed.
+	if id.String == "" {
+		return "", false, fmt.Errorf("%w: an active freeze of namespace %s has an empty ID", job.ErrFreezeDamaged, ns)
+	}
+
+	return id.String, true, nil
 }
 
 // CoveringLocks implements jobstore.Tx.
@@ -459,6 +500,17 @@ func (t *jobTx) InsertFreeze(ctx context.Context, f jobstore.FreezeRow) error {
 	}
 
 	if n == 0 {
+		// The insert writes no row for a duplicate ID and for a namespace that
+		// does not exist. Read the ID to tell the two apart.
+		_, err := t.q.GetJobFreeze(ctx, f.ID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("%w: namespace %s", job.ErrNotFound, f.Namespace)
+		}
+
+		if err != nil {
+			return fmt.Errorf("read freeze %s: %w", f.ID, err)
+		}
+
 		return fmt.Errorf("%w: freeze %s exists", job.ErrConflict, f.ID)
 	}
 
@@ -491,8 +543,13 @@ func (t *jobTx) SetFreezeEnd(ctx context.Context, id string, endsMs int64, by st
 }
 
 // Freezes implements jobstore.Tx.
-func (t *jobTx) Freezes(ctx context.Context, ns namespace.Name, sinceMs int64) ([]jobstore.FreezeRow, error) {
-	rows, err := t.q.ListJobFreezes(ctx, db.ListJobFreezesParams{Namespace: ns.String(), SinceMs: sinceMs})
+func (t *jobTx) Freezes(
+	ctx context.Context, ns namespace.Name, sinceMs int64, after jobstore.FreezeAfter, limit int,
+) ([]jobstore.FreezeRow, error) {
+	rows, err := t.q.ListJobFreezes(ctx, db.ListJobFreezesParams{
+		Namespace: ns.String(), SinceMs: sinceMs, AfterStartsMs: after.StartsMs, AfterID: after.ID,
+		MaxRows: clampInt32(min(limit, job.MaxFreezePage)),
+	})
 	if err != nil {
 		return nil, fmt.Errorf("select freezes: %w", err)
 	}

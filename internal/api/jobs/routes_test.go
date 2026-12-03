@@ -376,6 +376,7 @@ func newLoggedWorkerHandler(
 		Sessions:       nil,
 		Logger:         logger,
 		Now:            nil,
+		FreshPolicy:    nil,
 	})
 	if err != nil {
 		t.Fatalf("handler: %v", err)
@@ -924,6 +925,7 @@ func TestNewHandlerNeedsItsDependencies(t *testing.T) {
 		Sessions:       nil,
 		Logger:         nil,
 		Now:            nil,
+		FreshPolicy:    nil,
 	})
 	if !errors.Is(err, jobsapi.ErrMissingDependency) {
 		t.Fatalf("NewHandler with no dependency = %v, want ErrMissingDependency", err)

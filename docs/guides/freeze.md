@@ -90,7 +90,9 @@ curl -X POST -H "Authorization: token $BREAK_TOKEN" \
 
 The server answers `201` with the job. A start with an empty `breakFreezeReason`
 answers `400`. A start that asks for a break-glass without the break-freeze
-action answers `409` with `job.frozen`, even when it has a reason.
+action answers `409` with `job.frozen`, even when it has a reason. When the
+namespace has no active freeze, the same start answers `403`, because the
+server does not name a freeze that does not exist.
 
 To give the action to a person, see [roles and grants](roles-and-grants.md).
 

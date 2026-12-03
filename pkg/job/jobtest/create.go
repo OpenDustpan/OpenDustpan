@@ -1,7 +1,9 @@
 package jobtest
 
 import (
+	"cmp"
 	"errors"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -414,12 +416,300 @@ func testList(t *testing.T, h Harness) {
 	}
 }
 
+// denyStartCases returns the cases of Store.DenyStart.
+func denyStartCases() []suiteCase {
+	return []suiteCase{
+		{"a denied start appends its entry and nothing else", testDenyStart},
+		{"a denied start with a stale fence is ErrFenced and stores nothing", testDenyStartStaleFence},
+		{"a hostile denied start entry is ErrInvalid and stores nothing", testDenyStartHostile},
+	}
+}
+
+// deniedEntry returns a valid entry of a refused start on the unit of f.
+func deniedEntry(f fixture) audit.Entry {
+	e := entry(f.unit, job.ActionUnitRunPlan)
+	e.Outcome = audit.OutcomeDenied
+	e.Reason = "the namespace is frozen"
+
+	return e
+}
+
+// denyStart calls DenyStart of h.Jobs. Every store adapter implements
+// job.StartDenier, so the case fails for an adapter that does not.
+func denyStart(t *testing.T, h Harness, fence namespace.Fence, e audit.Entry) error {
+	t.Helper()
+
+	d, ok := h.Jobs.(job.StartDenier)
+	if !ok {
+		t.Fatalf("the job store %T is no job.StartDenier", h.Jobs)
+	}
+
+	return d.DenyStart(t.Context(), fence, e)
+}
+
+// auditCount returns the number of audit entries of the namespace of f.
+func auditCount(t *testing.T, h Harness, f fixture) int {
+	t.Helper()
+
+	entries, err := h.Domain.AuditEntries(t.Context(), f.fence.Namespace)
+	if err != nil {
+		t.Fatalf("AuditEntries = %v", err)
+	}
+
+	return len(entries)
+}
+
+func testDenyStart(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	before := auditCount(t, h, f)
+
+	if err := denyStart(t, h, f.fence, deniedEntry(f)); err != nil {
+		t.Fatalf("DenyStart = %v", err)
+	}
+
+	entries, err := h.Domain.AuditEntries(t.Context(), f.fence.Namespace)
+	if err != nil || len(entries) != before+1 {
+		t.Fatalf("AuditEntries = %d, %v; want %d", len(entries), err, before+1)
+	}
+
+	last := entries[len(entries)-1]
+	if last.Outcome != audit.OutcomeDenied || last.Action != string(job.ActionUnitRunPlan) ||
+		last.Reason != "the namespace is frozen" {
+		t.Fatalf("last entry = %s %s %q; want the denied start", last.Outcome, last.Action, last.Reason)
+	}
+
+	listed, err := h.Jobs.List(t.Context(), job.Filter{
+		Namespace: f.fence.Namespace, UnitID: "", States: nil, Limit: 0, After: "",
+		StateChangedBefore: time.Time{}, StateChangedAfter: time.Time{},
+	})
+	if err != nil || len(listed.Jobs) != 0 {
+		t.Fatalf("List after DenyStart = %d jobs, %v; want no job", len(listed.Jobs), err)
+	}
+}
+
+func testDenyStartStaleFence(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+
+	if _, err := h.Domain.BumpFence(t.Context(), f.fence); err != nil {
+		t.Fatalf("BumpFence = %v", err)
+	}
+
+	before := auditCount(t, h, f)
+
+	if err := denyStart(t, h, f.fence, deniedEntry(f)); !errors.Is(err, namespace.ErrFenced) {
+		t.Fatalf("DenyStart with a stale fence = %v, want ErrFenced", err)
+	}
+
+	if after := auditCount(t, h, f); after != before {
+		t.Fatalf("AuditEntries after a stale fence = %d, want %d", after, before)
+	}
+}
+
+// rightToLeftOverride is a hidden rune that turns the text after it around.
+const rightToLeftOverride rune = 0x202e
+
+func testDenyStartHostile(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	other := namespace.Name(string(f.fence.Namespace) + "-other")
+
+	cases := map[string]func(e *audit.Entry){
+		"outcome success":     func(e *audit.Entry) { e.Outcome = audit.OutcomeSuccess },
+		"outcome failure":     func(e *audit.Entry) { e.Outcome = audit.OutcomeFailure },
+		"no outcome":          func(e *audit.Entry) { e.Outcome = "" },
+		"no action":           func(e *audit.Entry) { e.Action = "" },
+		"no subject":          func(e *audit.Entry) { e.Subject = "" },
+		"unknown kind":        func(e *audit.Entry) { e.Kind = "' OR '1'='1" },
+		"another namespace":   func(e *audit.Entry) { e.Namespace = other },
+		"hidden rune in text": func(e *audit.Entry) { e.Object += string(rightToLeftOverride) },
+	}
+
+	for name, mutate := range cases {
+		e := deniedEntry(f)
+		mutate(&e)
+
+		before := auditCount(t, h, f)
+
+		if err := denyStart(t, h, f.fence, e); !errors.Is(err, job.ErrInvalid) {
+			t.Fatalf("DenyStart with %s = %v, want ErrInvalid", name, err)
+		}
+
+		if after := auditCount(t, h, f); after != before {
+			t.Fatalf("AuditEntries after DenyStart with %s = %d, want %d", name, after, before)
+		}
+	}
+}
+
 // freezeCases returns the cases of the freeze methods of the store.
 func freezeCases() []suiteCase {
 	return []suiteCase{
 		{"freezes list, end once, and validate", testFreezes},
 		{"a second freeze of a namespace with an active freeze is ErrFreezeActive", testFreezeSecondCreate},
 		{"SQL text as a freeze namespace or ID matches no row", testFreezeSQLText},
+		{"a freeze page cuts the list and the cursor continues it", testFreezePaging},
+		{"a hostile freeze page is ErrInvalid", testFreezePageHostile},
+	}
+}
+
+// firstFreezes returns the first page of the largest size.
+func firstFreezes(t *testing.T, h Harness, ns namespace.Name, since time.Time) ([]job.Freeze, error) {
+	t.Helper()
+
+	return h.Freezes.ListFreezes(t.Context(), ns, since, job.FreezePage{
+		After: job.FreezeCursor{StartsAt: time.Time{}, ID: ""}, Limit: job.MaxFreezePage,
+	})
+}
+
+// The paging case reads five freezes in pages of pagingSize: two full pages
+// and a last page of one.
+const (
+	pagingSize  = 2
+	pagingPages = 3
+)
+
+// testFreezePaging makes five ended freezes, two of them with one start time,
+// and reads them in pages of two. The pages hold no gap and no duplicate, each
+// page but the last is full, and the last page is short.
+func testFreezePaging(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	created := endedFreezes(t, h, f)
+
+	all, err := firstFreezes(t, h, f.fence.Namespace, time.Time{})
+	if err != nil || len(all) != created {
+		t.Fatalf("ListFreezes = %d freezes, %v; want %d", len(all), err, created)
+	}
+
+	checkFreezeOrder(t, all)
+
+	if got := readFreezePages(t, h, f); !slices.Equal(got, ids2(all)) {
+		t.Fatalf("pages = %v, want the whole list %v with no gap and no duplicate", got, ids2(all))
+	}
+
+	// A cursor after the last freeze gives an empty page.
+	end, err := h.Freezes.ListFreezes(t.Context(), f.fence.Namespace, time.Time{},
+		job.FreezePage{After: job.CursorAfter(&all[len(all)-1]), Limit: pagingSize})
+	if err != nil || len(end) != 0 {
+		t.Fatalf("ListFreezes after the last freeze = %v, %v; want an empty page", end, err)
+	}
+}
+
+// endedFreezes makes five ended freezes of f, two of them with one start
+// time, and returns their number.
+func endedFreezes(t *testing.T, h Harness, f fixture) int {
+	t.Helper()
+
+	e := entry(f.unit, job.ActionNamespaceManageFreezes)
+	base := time.Now().Add(-time.Hour).Truncate(time.Millisecond)
+	offsets := []time.Duration{0, time.Minute, time.Minute, 2 * time.Minute, 3 * time.Minute}
+
+	for i, offset := range offsets {
+		fr := newFreeze(f)
+		fr.StartsAt = base.Add(offset)
+
+		if err := h.Freezes.CreateFreeze(t.Context(), fr, f.fence, e); err != nil {
+			t.Fatalf("CreateFreeze %d = %v", i, err)
+		}
+
+		if err := h.Freezes.EndFreeze(t.Context(), fr.ID, "bo", f.fence, e); err != nil {
+			t.Fatalf("EndFreeze %d = %v", i, err)
+		}
+	}
+
+	return len(offsets)
+}
+
+// checkFreezeOrder fails when all is not in the order of the start, then the
+// ID.
+func checkFreezeOrder(t *testing.T, all []job.Freeze) {
+	t.Helper()
+
+	for i := 1; i < len(all); i++ {
+		a, b := all[i-1], all[i]
+		if cmpFreeze(&a, &b) >= 0 {
+			t.Fatalf("ListFreezes order: %s then %s; want the start, then the ID", a.ID, b.ID)
+		}
+	}
+}
+
+// cmpFreeze compares a and b by the start in milliseconds, then by the ID.
+func cmpFreeze(a, b *job.Freeze) int {
+	return cmp.Or(cmp.Compare(a.StartsAt.UnixMilli(), b.StartsAt.UnixMilli()), cmp.Compare(a.ID, b.ID))
+}
+
+// readFreezePages reads the freezes of f in pages of pagingSize and returns
+// their IDs. It fails unless the pages are two full pages and a last page of
+// one.
+func readFreezePages(t *testing.T, h Harness, f fixture) []string {
+	t.Helper()
+
+	got := make([]string, 0, pagingSize*pagingPages)
+	page := job.FreezePage{After: job.FreezeCursor{StartsAt: time.Time{}, ID: ""}, Limit: pagingSize}
+
+	for n := 1; n <= pagingPages; n++ {
+		part, err := h.Freezes.ListFreezes(t.Context(), f.fence.Namespace, time.Time{}, page)
+		if err != nil {
+			t.Fatalf("ListFreezes page %d = %v", n, err)
+		}
+
+		wantLen := pagingSize
+		if n == pagingPages {
+			wantLen = 1
+		}
+
+		if len(part) != wantLen {
+			t.Fatalf("page %d holds %d freezes; want two full pages and a last page of one", n, len(part))
+		}
+
+		got = append(got, ids2(part)...)
+		page.After = job.CursorAfter(&part[len(part)-1])
+	}
+
+	return got
+}
+
+func ids2(fs []job.Freeze) []string {
+	out := make([]string, len(fs))
+	for i := range fs {
+		out[i] = fs[i].ID
+	}
+
+	return out
+}
+
+// testFreezePageHostile sends a limit and a cursor that the port refuses.
+// Remove the check of the page and a limit of 0 or below reads no freeze or
+// every freeze, and a huge limit reads every freeze.
+func testFreezePageHostile(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	freeze(t, h, f)
+
+	start := time.Now().Add(-time.Hour)
+	none := job.FreezeCursor{StartsAt: time.Time{}, ID: ""}
+
+	pages := map[string]job.FreezePage{
+		"limit 0":              {After: none, Limit: 0},
+		"limit -1":             {After: none, Limit: -1},
+		"limit min int":        {After: none, Limit: math.MinInt},
+		"limit above the max":  {After: none, Limit: job.MaxFreezePage + 1},
+		"limit max int":        {After: none, Limit: math.MaxInt},
+		"cursor with no start": {After: job.FreezeCursor{StartsAt: time.Time{}, ID: "frz-x"}, Limit: 1},
+		"cursor with no ID":    {After: job.FreezeCursor{StartsAt: start, ID: ""}, Limit: 1},
+	}
+
+	for name, page := range pages {
+		listed, err := h.Freezes.ListFreezes(t.Context(), f.fence.Namespace, time.Time{}, page)
+		if !errors.Is(err, job.ErrInvalid) || len(listed) != 0 {
+			t.Fatalf("ListFreezes with %s = %v, %v; want ErrInvalid and no freeze", name, listed, err)
+		}
 	}
 }
 
@@ -442,7 +732,7 @@ func testFreezes(t *testing.T, h Harness) {
 		t.Fatalf("CreateFreeze = %v", err)
 	}
 
-	listed, err := h.Freezes.ListFreezes(t.Context(), f.fence.Namespace, time.Now().Add(-time.Hour))
+	listed, err := firstFreezes(t, h, f.fence.Namespace, time.Now().Add(-time.Hour))
 	if err != nil || len(listed) != 1 || listed[0].ID != fr.ID {
 		t.Fatalf("ListFreezes = %v, %v; want %s", listed, err, fr.ID)
 	}
@@ -474,7 +764,7 @@ func testFreezeSQLText(t *testing.T, h Harness) {
 	hostile := namespace.Name(string(f.fence.Namespace) + "' OR '1'='1")
 	hostileFence := namespace.Fence{Namespace: hostile, FailoverVersion: f.fence.FailoverVersion}
 
-	listed, err := h.Freezes.ListFreezes(t.Context(), hostile, time.Time{})
+	listed, err := firstFreezes(t, h, hostile, time.Time{})
 	if err == nil && len(listed) != 0 {
 		t.Fatalf("ListFreezes with SQL text = %v, want no freeze", listed)
 	}
@@ -494,7 +784,7 @@ func testFreezeSQLText(t *testing.T, h Harness) {
 		t.Fatal("EndFreeze with SQL text in the fence = nil, want an error")
 	}
 
-	listed, err = h.Freezes.ListFreezes(t.Context(), f.fence.Namespace, time.Time{})
+	listed, err = firstFreezes(t, h, f.fence.Namespace, time.Time{})
 	if err != nil || len(listed) != 1 || listed[0].ID != first.ID || !listed[0].EndsAt.IsZero() {
 		t.Fatalf("ListFreezes after the SQL text = %v, %v; want only the active %s", listed, err, first.ID)
 	}
@@ -521,7 +811,7 @@ func testFreezeSecondCreate(t *testing.T, h Harness) {
 		t.Fatalf("second CreateFreeze = %v, want the active freeze %s", err, first.ID)
 	}
 
-	listed, err := h.Freezes.ListFreezes(t.Context(), f.fence.Namespace, time.Now().Add(-time.Hour))
+	listed, err := firstFreezes(t, h, f.fence.Namespace, time.Now().Add(-time.Hour))
 	if err != nil || len(listed) != 1 || listed[0].ID != first.ID {
 		t.Fatalf("ListFreezes after the refused create = %v, %v; want only %s", listed, err, first.ID)
 	}

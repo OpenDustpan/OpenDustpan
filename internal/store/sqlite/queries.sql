@@ -2832,6 +2832,122 @@ ON CONFLICT (provider_id) DO NOTHING;
 -- name: GetOIDCProviderIssuer :one
 SELECT issuer FROM oidc_providers WHERE provider_id = ?;
 
+-- name: CreateAgentSecretItem :execrows
+INSERT INTO agent_secret_items (ref, name, ciphertext, created_at_ms, changed_at_ms, last_used_at_ms)
+VALUES (?, ?, ?, ?, ?, 0);
+
+-- name: DeleteAgentConnectionCurrent :execrows
+DELETE FROM agent_connection_current
+WHERE ref = 'cur-1';
+
+-- name: DeleteAgentConnectionPending :execrows
+DELETE FROM agent_connection_pending
+WHERE probe_id = ?;
+
+-- name: DeleteAgentConnectionPendingAll :execrows
+DELETE FROM agent_connection_pending;
+
+-- name: DeleteAgentEgressAllowlistHosts :exec
+DELETE FROM agent_egress_allowlist_hosts;
+
+-- name: DeleteAgentEgressAllowlistRules :exec
+DELETE FROM agent_egress_allowlist_rules;
+
+-- name: DeleteAgentSecretItem :execrows
+DELETE FROM agent_secret_items
+WHERE ref = ?;
+
+-- name: DeleteAgentSecretRefs :exec
+DELETE FROM agent_secret_refs
+WHERE ref = ?;
+
+-- name: DeleteAgentSecretRefsAll :exec
+DELETE FROM agent_secret_refs;
+
+-- name: GetAgentConnectionCurrent :one
+SELECT document, version
+FROM agent_connection_current
+WHERE ref = 'cur-1';
+
+-- name: GetAgentConnectionPending :one
+SELECT document, version
+FROM agent_connection_pending
+WHERE probe_id = ?;
+
+-- name: GetAgentSecretItem :one
+SELECT ref, name, created_at_ms, changed_at_ms, last_used_at_ms
+FROM agent_secret_items
+WHERE ref = ?;
+
+-- name: GetAgentSecretItemCiphertext :one
+SELECT ciphertext
+FROM agent_secret_items
+WHERE ref = ?;
+
+-- name: InsertAgentEgressAllowlistHost :exec
+INSERT INTO agent_egress_allowlist_hosts (id, host)
+VALUES (?, ?);
+
+-- name: InsertAgentEgressAllowlistRule :exec
+INSERT INTO agent_egress_allowlist_rules (id, cidr, port, http)
+VALUES (?, ?, ?, ?);
+
+-- name: InsertAgentSecretRef :exec
+INSERT INTO agent_secret_refs (ref, secret)
+VALUES (?, ?);
+
+-- name: ListAgentConnectionPending :many
+SELECT probe_id, document, version
+FROM agent_connection_pending
+ORDER BY created_at_ms, probe_id;
+
+-- name: ListAgentEgressAllowlistHosts :many
+SELECT host
+FROM agent_egress_allowlist_hosts
+ORDER BY id;
+
+-- name: ListAgentEgressAllowlistRules :many
+SELECT cidr, port, http
+FROM agent_egress_allowlist_rules
+ORDER BY id;
+
+-- name: ListAgentSecretItems :many
+SELECT ref, name, created_at_ms, changed_at_ms, last_used_at_ms
+FROM agent_secret_items
+ORDER BY created_at_ms DESC, ref;
+
+-- name: PutAgentConnectionCurrent :exec
+-- The current document keeps its creation time when it is replaced.
+INSERT INTO agent_connection_current (ref, document, version, created_at_ms, changed_at_ms)
+VALUES ('cur-1', ?, ?, ?, ?)
+ON CONFLICT (ref) DO UPDATE SET
+    document = excluded.document,
+    version = excluded.version,
+    changed_at_ms = excluded.changed_at_ms;
+
+-- name: PutAgentConnectionPending :exec
+INSERT INTO agent_connection_pending (probe_id, document, version, created_at_ms)
+VALUES (?, ?, ?, ?)
+ON CONFLICT (probe_id) DO UPDATE SET
+    document = excluded.document,
+    version = excluded.version,
+    created_at_ms = excluded.created_at_ms;
+
+-- name: ReplaceAgentSecretItem :one
+-- The new change time is after the old one, also when two writes share one
+-- millisecond.
+UPDATE agent_secret_items
+SET ciphertext = sqlc.arg('ciphertext'),
+    changed_at_ms = MAX(sqlc.arg('changed_at_ms'), changed_at_ms + 1)
+WHERE ref = sqlc.arg('ref')
+RETURNING ref, name, created_at_ms, changed_at_ms, last_used_at_ms;
+
+-- name: SetAgentEgressAllowlist :exec
+INSERT INTO agent_egress_allowlist (id, updated_at_ms)
+VALUES (1, ?)
+ON CONFLICT (id) DO UPDATE SET
+    updated_at_ms = excluded.updated_at_ms;
+
 -- name: CreateInstallationSecretKey :execrows
 -- The first seal in an installation scope stores its key. A concurrent
 -- first seal keeps the stored key.
@@ -4261,12 +4377,14 @@ WHERE n.name = sqlc.arg(namespace) AND j.idempotency_key = sqlc.arg(idempotency_
 
 -- name: UpdateJob :execrows
 -- It changes no row when the stored version is not the one that the caller
--- read.
+-- read. The query never sets or changes a key: only an update that carries
+-- the clear signal clears the stored key.
 UPDATE jobs
 SET state = sqlc.arg(state), wait = sqlc.arg(wait), current_phase = sqlc.arg(current_phase),
     current_changes = sqlc.arg(current_changes), current_operation = sqlc.arg(current_operation),
     version = sqlc.arg(version), body = sqlc.arg(body), updated_at_ms = sqlc.arg(updated_at_ms),
-    state_changed_at_ms = sqlc.arg(state_changed_at_ms)
+    state_changed_at_ms = sqlc.arg(state_changed_at_ms),
+    idempotency_key = CASE WHEN CAST(sqlc.arg(clear_key) AS BOOLEAN) THEN '' ELSE idempotency_key END
 WHERE id = sqlc.arg(id) AND version = sqlc.arg(prev_version);
 
 -- name: CountOpenJobsOfUnit :one
@@ -4353,7 +4471,9 @@ SELECT f.id, n.name AS namespace, f.reason, f.starts_at_ms, f.ends_at_ms, f.crea
 FROM job_freezes AS f
 JOIN namespaces AS n ON n.id = f.namespace_id
 WHERE n.name = sqlc.arg(namespace) AND (f.ends_at_ms = 0 OR f.ends_at_ms > sqlc.arg(since_ms))
-ORDER BY f.starts_at_ms, f.id;
+  AND (f.starts_at_ms > sqlc.arg(after_starts_ms) OR (f.starts_at_ms = sqlc.arg(after_starts_ms) AND f.id > sqlc.arg(after_id)))
+ORDER BY f.starts_at_ms, f.id
+LIMIT sqlc.arg(max_rows);
 
 -- name: FinalizeReleasedUnitState :one
 -- Make the current state version of the unit final, with the origin of a
@@ -5420,6 +5540,12 @@ FROM settings
 WHERE scope_id = sqlc.arg(scope_id)
 ORDER BY key;
 
+-- name: GetSettingValue :one
+-- The database value of one key of one scope. No row means no database value.
+SELECT value
+FROM settings
+WHERE scope_id = ?1 AND key = ?2;
+
 -- name: GetSettingsState :one
 -- The revision and the digest of the static layer of one scope. No row means
 -- a scope that never changed.
@@ -5891,6 +6017,17 @@ SELECT id, namespace, name, issuer, audience, key_source, static_keys, condition
     created_by, created_at_ms, revision, spiffe_id_pattern, CAST(COALESCE(bundle_id, '') AS TEXT) AS bundle_id
 FROM trust_rules
 WHERE namespace = sqlc.arg(namespace) AND id = sqlc.arg(id);
+
+-- name: ListTrustRulesNamingSpiffeID :many
+-- The recheck of an mTLS exchange reads at most 2 rules: the rules of the
+-- bundle that name the same SPIFFE ID. Two rows already refuse the exchange,
+-- so the read stops at 2. No ORDER BY: no row order changes the answer.
+SELECT id, CAST(COALESCE(bundle_id, '') AS TEXT) AS bundle_id, spiffe_id_pattern
+FROM trust_rules
+WHERE namespace = sqlc.arg(namespace)
+  AND bundle_id = CAST(sqlc.arg(bundle_id) AS TEXT)
+  AND spiffe_id_pattern = sqlc.arg(spiffe_id_pattern)
+LIMIT 2;
 
 -- name: ListTrustRulesOfNamespace :many
 SELECT id, namespace, name, issuer, audience, key_source, static_keys, conditions_json, principal_id,
