@@ -61,11 +61,26 @@ func Run(t *testing.T, newStore Factory) {
 		{name: "grants with roles match subjects and roles", test: testGrantsWithRoles},
 		{name: "namespace and grant commit together", test: testNamespaceWithGrant},
 		{name: "taken namespace stores no grant", test: testNamespaceWithGrantTaken},
-		{name: "recording create with grant commits namespace and conditional entry", test: testCreateNamespaceWithGrantRecordingCommits},
-		{name: "recording create with grant rolls back on append failure", test: testCreateNamespaceWithGrantRecordingRollbackOnAppendFailure},
-		{name: "recording create with grant skips append when Differs is false", test: testCreateNamespaceWithGrantRecordingDiffersFalse},
-		{name: "recording create with grant name taken appends nothing", test: testCreateNamespaceWithGrantRecordingNameTaken},
-		{name: "recording create with grant concurrent same name creates one", test: testCreateNamespaceWithGrantRecordingConcurrentSameName},
+		{
+			name: "recording create with grant commits namespace and conditional entry",
+			test: testCreateNamespaceWithGrantRecordingCommits,
+		},
+		{
+			name: "recording create with grant rolls back on append failure",
+			test: testCreateNamespaceWithGrantRecordingRollbackOnAppendFailure,
+		},
+		{
+			name: "recording create with grant skips append when Differs is false",
+			test: testCreateNamespaceWithGrantRecordingDiffersFalse,
+		},
+		{
+			name: "recording create with grant name taken appends nothing",
+			test: testCreateNamespaceWithGrantRecordingNameTaken,
+		},
+		{
+			name: "recording create with grant concurrent same name creates one",
+			test: testCreateNamespaceWithGrantRecordingConcurrentSameName,
+		},
 		{name: "delete of a principal or group revokes its grants", test: testDeleteSubjectGrants},
 		{name: "a revoked grant gives nothing and frees its tuple", test: testRevokedGrant},
 		{name: "a revoke keeps the agent origin of its entry", test: testSubjectRevokeKeepsOrigin},

@@ -102,7 +102,7 @@ func testConditionalAppendConcurrent(t *testing.T, ts TestStore) {
 	ready.Add(2)
 	start.Add(1)
 
-	for i := 0; i < 2; i++ {
+	for range 2 {
 		go func() {
 			ready.Done()
 			start.Wait()
@@ -114,7 +114,7 @@ func testConditionalAppendConcurrent(t *testing.T, ts TestStore) {
 	start.Done()
 
 	var appendedCount int
-	for i := 0; i < 2; i++ {
+	for range 2 {
 		r := <-results
 		if r.err != nil {
 			t.Fatalf("AppendIfNewestDiffers: %v", r.err)
@@ -152,12 +152,17 @@ func testConditionalAppendOtherActionNewer(t *testing.T, ts TestStore) {
 	e := newEntry(ns.Name, "admin", "req-1", now().Add(time.Millisecond))
 	e.Action = "ip-allowlist.lock-applied"
 
-	stored, appended, err := ca.AppendIfNewestDiffers(context.Background(), ns.Fence(), e, func(newest audit.Entry, found bool) bool {
-		if found {
-			t.Fatalf("differs received found=true with action %q, want action-filtered miss", newest.Action)
-		}
-		return true
-	})
+	stored, appended, err := ca.AppendIfNewestDiffers(
+		context.Background(),
+		ns.Fence(),
+		e,
+		func(newest audit.Entry, found bool) bool {
+			if found {
+				t.Fatalf("differs received found=true with action %q, want action-filtered miss", newest.Action)
+			}
+			return true
+		},
+	)
 	if err != nil {
 		t.Fatalf("AppendIfNewestDiffers: %v", err)
 	}
@@ -201,3 +206,36 @@ func differAlways(_ audit.Entry, _ bool) bool { return true }
 func differNever(_ audit.Entry, _ bool) bool { return false }
 
 func differIfNotFound(_ audit.Entry, found bool) bool { return !found }
+
+// testConditionalAppendNilDiffers is the hostile case of the service layer: a
+// nil differs is refused with audit.ErrInvalidEntry and nothing is appended.
+func testConditionalAppendNilDiffers(t *testing.T, ts TestStore) {
+	t.Helper()
+
+	ca, ok := ts.Store.(audit.ConditionalAppender)
+	if !ok {
+		t.Fatal("store does not implement audit.ConditionalAppender")
+	}
+
+	ns := newNamespace(t, ts.Store)
+	e := newEntry(ns.Name, "admin", "req-1", now())
+	e.Action = "ip-allowlist.lock-applied"
+
+	_, appended, err := ca.AppendIfNewestDiffers(context.Background(), ns.Fence(), e, nil)
+	if !errors.Is(err, audit.ErrInvalidEntry) {
+		t.Fatalf("AppendIfNewestDiffers with a nil differs = %v, want audit.ErrInvalidEntry", err)
+	}
+
+	if appended {
+		t.Fatal("appended = true, want false")
+	}
+
+	listing, err := ts.Store.List(context.Background(), ns.Name, audit.Page{Size: audit.DefaultPageSize, Before: 0})
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+
+	if len(listing.Entries) != 0 {
+		t.Fatalf("entries = %d, want 0", len(listing.Entries))
+	}
+}

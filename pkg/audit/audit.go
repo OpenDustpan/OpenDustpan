@@ -836,7 +836,12 @@ type Conditional struct {
 // missing namespace, and namespace.ErrFenced if the fence carries a stale
 // failover version.
 type ConditionalAppender interface {
-	AppendIfNewestDiffers(ctx context.Context, fence namespace.Fence, e Entry, differs func(newest Entry, found bool) bool) (Entry, bool, error)
+	AppendIfNewestDiffers(
+		ctx context.Context,
+		fence namespace.Fence,
+		e Entry,
+		differs func(newest Entry, found bool) bool,
+	) (Entry, bool, error)
 }
 
 // NamespaceRecorder creates a namespace and a conditional audit entry in one

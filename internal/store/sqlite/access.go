@@ -509,7 +509,8 @@ func (s *Store) CreateNamespaceWithGrantRecording(
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	if err := checkFencedEntry(namespace.Fence{Namespace: ns.Name, FailoverVersion: ns.FailoverVersion}, rec.Entry); err != nil {
+	fence := namespace.Fence{Namespace: ns.Name, FailoverVersion: ns.FailoverVersion}
+	if err := checkFencedEntry(fence, rec.Entry); err != nil {
 		return err
 	}
 

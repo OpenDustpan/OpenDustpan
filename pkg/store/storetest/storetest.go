@@ -50,11 +50,23 @@ func Run(t *testing.T, newStore Factory) {
 		name string
 	}{
 		{name: "namespace round trip", test: testNamespaceRoundTrip},
-		{name: "namespace recording create commits namespace and conditional entry", test: testCreateNamespaceRecordingCommits},
-		{name: "namespace recording create rolls back on append failure", test: testCreateNamespaceRecordingRollbackOnAppendFailure},
-		{name: "namespace recording create skips append when Differs is false", test: testCreateNamespaceRecordingDiffersFalse},
+		{
+			name: "namespace recording create commits namespace and conditional entry",
+			test: testCreateNamespaceRecordingCommits,
+		},
+		{
+			name: "namespace recording create rolls back on append failure",
+			test: testCreateNamespaceRecordingRollbackOnAppendFailure,
+		},
+		{
+			name: "namespace recording create skips append when Differs is false",
+			test: testCreateNamespaceRecordingDiffersFalse,
+		},
 		{name: "namespace recording create name taken appends nothing", test: testCreateNamespaceRecordingNameTaken},
-		{name: "namespace recording create concurrent same name creates one", test: testCreateNamespaceRecordingConcurrentSameName},
+		{
+			name: "namespace recording create concurrent same name creates one",
+			test: testCreateNamespaceRecordingConcurrentSameName,
+		},
 		{name: "duplicate namespace is ErrAlreadyExists", test: testDuplicateNamespace},
 		{name: "missing namespace is ErrNotFound", test: testMissingNamespace},
 		{name: "list namespaces orders by name", test: testListNamespaces},

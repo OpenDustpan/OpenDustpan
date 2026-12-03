@@ -369,8 +369,9 @@ func appendEntry(ctx context.Context, q *db.Queries, e audit.Entry) (audit.Entry
 // the scope and appends rec.Entry only when rec.Differs returns true. The
 // caller holds the audit lock of the scope in a transaction.
 func appendConditionalAuditEntry(ctx context.Context, q *db.Queries, rec audit.Conditional) (audit.Entry, bool, error) {
+	var zero audit.Entry
 	if rec.Differs == nil {
-		return audit.Entry{}, false, fmt.Errorf("%w: differs is nil", audit.ErrInvalidEntry)
+		return zero, false, fmt.Errorf("%w: differs is nil", audit.ErrInvalidEntry)
 	}
 
 	row, err := q.LastAuditEntryOfAction(ctx, db.LastAuditEntryOfActionParams{
@@ -384,22 +385,22 @@ func appendConditionalAuditEntry(ctx context.Context, q *db.Queries, rec audit.C
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 	case err != nil:
-		return audit.Entry{}, false, fmt.Errorf("read last audit entry of action: %w", err)
+		return zero, false, fmt.Errorf("read last audit entry of action: %w", err)
 	default:
 		newest, err = fromAuditRow(row)
 		if err != nil {
-			return audit.Entry{}, false, err
+			return zero, false, err
 		}
 		found = true
 	}
 
 	if !rec.Differs(newest, found) {
-		return audit.Entry{}, false, nil
+		return zero, false, nil
 	}
 
 	stored, err := appendAuditEntry(ctx, q, rec.Entry)
 	if err != nil {
-		return audit.Entry{}, false, err
+		return zero, false, err
 	}
 
 	return stored, true, nil

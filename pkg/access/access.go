@@ -670,7 +670,13 @@ type RecordingCreator interface {
 	// new namespace in the same transaction. It returns ErrAlreadyExists when
 	// the name is taken. A failed conditional append rolls the whole
 	// transaction back.
-	CreateNamespaceWithGrantRecording(ctx context.Context, ns namespace.Namespace, g Grant, e audit.Entry, rec audit.Conditional) error
+	CreateNamespaceWithGrantRecording(
+		ctx context.Context,
+		ns namespace.Namespace,
+		g Grant,
+		e audit.Entry,
+		rec audit.Conditional,
+	) error
 }
 
 // Store is the persistence port of roles and grants. It embeds

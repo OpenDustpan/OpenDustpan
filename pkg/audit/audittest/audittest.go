@@ -75,8 +75,12 @@ func Run(t *testing.T, newStore Factory) {
 		{name: "conditional append: no entry appends once", test: testConditionalAppendNoEntry},
 		{name: "conditional append: same newest entry appends nothing", test: testConditionalAppendSameEntry},
 		{name: "conditional append: concurrent calls append once", test: testConditionalAppendConcurrent},
-		{name: "conditional append: newest entry of another action is ignored", test: testConditionalAppendOtherActionNewer},
+		{
+			name: "conditional append: newest entry of another action is ignored",
+			test: testConditionalAppendOtherActionNewer,
+		},
 		{name: "conditional append: stale fence is refused", test: testConditionalAppendStaleFence},
+		{name: "conditional append: nil differs is refused", test: testConditionalAppendNilDiffers},
 		{name: "check finds a changed field", test: testCheckChangedField},
 		{name: "check finds a deleted entry", test: testCheckDeletedEntry},
 		{name: "check pages a chain longer than one page", test: testCheckPagesLongChain},

@@ -469,7 +469,8 @@ func (s *Store) CreateNamespaceWithGrant(
 func (s *Store) CreateNamespaceWithGrantRecording(
 	ctx context.Context, ns namespace.Namespace, g access.Grant, e audit.Entry, rec audit.Conditional,
 ) error {
-	if err := checkFencedEntry(namespace.Fence{Namespace: ns.Name, FailoverVersion: ns.FailoverVersion}, rec.Entry); err != nil {
+	fence := namespace.Fence{Namespace: ns.Name, FailoverVersion: ns.FailoverVersion}
+	if err := checkFencedEntry(fence, rec.Entry); err != nil {
 		return err
 	}
 

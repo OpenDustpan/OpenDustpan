@@ -18,7 +18,7 @@ func recordingNamespace() namespace.Namespace {
 		Name:                "acme",
 		PrimaryInstallation: "eu-west",
 		FailoverVersion:     1,
-		Overrides:           namespace.Overrides{},
+		Overrides:           namespace.Overrides{Forced: false, Unlocked: false},
 	}
 }
 
@@ -239,7 +239,11 @@ func testCreateNamespaceRecordingConcurrentSameName(t *testing.T, s Store) {
 		t.Fatalf("ok=%d exists=%d, want 1,1", okCount, existsCount)
 	}
 
-	listing, err := aud.List(context.Background(), namespace.Name("acme"), audit.Page{Size: audit.DefaultPageSize, Before: 0})
+	listing, err := aud.List(
+		context.Background(),
+		namespace.Name("acme"),
+		audit.Page{Size: audit.DefaultPageSize, Before: 0},
+	)
 	if err != nil {
 		t.Fatalf("List: %v", err)
 	}

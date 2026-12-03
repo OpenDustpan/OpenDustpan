@@ -379,7 +379,8 @@ func (s *Store) CreateNamespace(ctx context.Context, ns namespace.Namespace) err
 // and appends rec in the audit scope of the new namespace in the same
 // transaction. A failed append rolls the whole transaction back.
 func (s *Store) CreateNamespaceRecording(ctx context.Context, ns namespace.Namespace, rec audit.Conditional) error {
-	if err := checkFencedEntry(namespace.Fence{Namespace: ns.Name, FailoverVersion: ns.FailoverVersion}, rec.Entry); err != nil {
+	fence := namespace.Fence{Namespace: ns.Name, FailoverVersion: ns.FailoverVersion}
+	if err := checkFencedEntry(fence, rec.Entry); err != nil {
 		return err
 	}
 

@@ -3,7 +3,7 @@ package accesstest
 import (
 	"context"
 	"errors"
-	"fmt"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -217,15 +217,19 @@ func testCreateNamespaceWithGrantRecordingConcurrentSameName(t *testing.T, s acc
 		t.Skip("store does not implement audit.Store")
 	}
 
-	okCount, existsCount := runConcurrentRecordingCreates(t, rc)
-	if okCount != 1 || existsCount != 1 {
-		t.Fatalf("ok=%d exists=%d, want 1,1", okCount, existsCount)
+	counts := runConcurrentRecordingCreates(t, rc)
+	if counts.ok != 1 || counts.exists != 1 {
+		t.Fatalf("ok=%d exists=%d, want 1,1", counts.ok, counts.exists)
 	}
 
 	if _, err := nsStore.GetNamespace(context.Background(), namespace.Name("acme")); err != nil {
 		t.Fatalf("GetNamespace: %v", err)
 	}
-	listing, err := aud.List(context.Background(), namespace.Name("acme"), audit.Page{Size: audit.DefaultPageSize, Before: 0})
+	listing, err := aud.List(
+		context.Background(),
+		namespace.Name("acme"),
+		audit.Page{Size: audit.DefaultPageSize, Before: 0},
+	)
 	if err != nil {
 		t.Fatalf("List: %v", err)
 	}
@@ -234,7 +238,12 @@ func testCreateNamespaceWithGrantRecordingConcurrentSameName(t *testing.T, s acc
 	}
 }
 
-func runConcurrentRecordingCreates(t *testing.T, rc access.RecordingCreator) (int, int) {
+type recordingCounts struct {
+	ok     int
+	exists int
+}
+
+func runConcurrentRecordingCreates(t *testing.T, rc access.RecordingCreator) recordingCounts {
 	t.Helper()
 
 	type result struct{ err error }
@@ -247,7 +256,7 @@ func runConcurrentRecordingCreates(t *testing.T, rc access.RecordingCreator) (in
 			ready.Done()
 			start.Wait()
 			ns := newNamespace(namespace.Name("acme"))
-			suffix := fmt.Sprintf("%d", i)
+			suffix := strconv.Itoa(i)
 			g := newGrant(
 				"grt-acme-"+suffix,
 				principalSubject("admin"),
@@ -263,20 +272,20 @@ func runConcurrentRecordingCreates(t *testing.T, rc access.RecordingCreator) (in
 	ready.Wait()
 	start.Done()
 
-	var okCount, existsCount int
+	var counts recordingCounts
 	for range 2 {
 		r := <-results
 		if r.err == nil {
-			okCount++
+			counts.ok++
 			continue
 		}
 		if errors.Is(r.err, namespace.ErrAlreadyExists) {
-			existsCount++
+			counts.exists++
 			continue
 		}
 		t.Fatalf("unexpected err: %v", r.err)
 	}
-	return okCount, existsCount
+	return counts
 }
 
 func differAlways(_ audit.Entry, _ bool) bool { return true }
