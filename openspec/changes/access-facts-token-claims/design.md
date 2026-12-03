@@ -27,3 +27,19 @@ The function `knownMinorOf(subject)` in the engine package replaces the constant
 | service | The service copies the claim into the facts only for a job token and uses the zero value otherwise. | Give a subject with a claim and the credential `session` and expect the zero facts. Give a subject with no job and a limit on `refProtected` and expect a refusal. |
 | subject source | The source builds the claim from the job record and fails closed for a job that does not resolve. | Give a job with a protected ref, an unprotected ref and an empty ref and read each claim. Give a missing job and expect `ErrDenied`. |
 | handler | The handler refuses a write that the limit refuses, with the code gate.limited and a decision record. | Send a write with a job token of an unprotected ref through the route and expect 403 and no state change. |
+
+## Contract
+
+Access facts (JSON, schema `access/1.1`), new fields:
+
+| Field | Type | Value |
+| --- | --- | --- |
+| `ref` | text | The ref of the job. Empty when the call has no job. |
+| `refProtected` | boolean | The flag that the job record fixed at start. `false` when the call has no job. |
+| `eventSource` | text | One of `api`, `agent`, `self-service`, `forge`, `schedule`, `trigger`. Empty when the call has no job. |
+
+Job claim: `gate.JobClaim` gets the fields `Ref string`, `RefProtected bool` and `EventSource string`.
+
+Engine: `knownMinorOf(subject)` returns 1 for the subject `access` and 0 for each decision point. A schema with another major or minor returns `gate.ErrInvalid`.
+
+Errors: no new error code. A refusal by a limit keeps the code `gate.limited`.
