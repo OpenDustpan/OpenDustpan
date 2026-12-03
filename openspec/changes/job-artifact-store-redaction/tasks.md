@@ -5,7 +5,7 @@
 
 ## 2. The SQL redaction log (can land first as its own pull request)
 
-- [ ] 2.1 Add the tables `redactions` and `redaction_targets` to the baseline of both dialects, in name order, and the queries in `internal/store/sqlite/queries.sql` and `internal/store/postgres/queries.sql`, then run `make generate`. NEW tables, so this task names the registry files `pkg/backup/backup.go` and `pkg/backup/portable_tables.go` and puts both tables on the portable list. The new tables add restore round trips, so raise the round-trip budgets of the backup and restore flows in `internal/servertest/roundtrips_test.go` by the count that the tables add. The test gives the count. No route: the test counts the database round trips of the backup and the restore flows only.
+- [x] 2.1 Add the tables `redactions` and `redaction_targets` to the baseline of both dialects, in name order, and the queries in `internal/store/sqlite/queries.sql` and `internal/store/postgres/queries.sql`, then run `make generate`. NEW tables, so this task names the registry files `pkg/backup/backup.go` and `pkg/backup/portable_tables.go` and puts both tables on the portable list. The new tables add restore round trips, so raise the round-trip budgets of the backup and restore flows in `internal/servertest/roundtrips_test.go` by the count that the tables add. The test gives the count. No route: the test counts the database round trips of the backup and the restore flows only.
   - Check: `go test -race ./pkg/backup/... ./pkg/store/...`, `go test -race ./internal/servertest/ -run "TestRoundTripsOfBackup|TestRoundTripsOfRestoreWithSwapConflict"` and `sqlc diff`
   - Confirmed by: CI
   - OpenDustpan: `internal/store/sqlite/migrations/`, `internal/store/postgres/migrations/`, `internal/store/sqlite/queries.sql`, `internal/store/postgres/queries.sql`, `pkg/backup/backup.go`, `pkg/backup/portable_tables.go`, `internal/servertest/roundtrips_test.go`
@@ -57,11 +57,11 @@
 
 ## 6. Wiring, e2e and docs
 
-- [ ] 6.1 SECURITY. Replace `Artifacts: nil` in `pkg/dustpan/jobservice.go` with the adapter, built as `newJobArtifactReader` builds its reader. With a missing port the route stays `job.unsupported`.
+- [x] 6.1 SECURITY. Replace `Artifacts: nil` in `pkg/dustpan/jobservice.go` with the adapter, built as `newJobArtifactReader` builds its reader. With a missing port the route stays `job.unsupported`.
   - Check: wiring test that the route answers 200 with the store and 422 `job.unsupported` without a blob store
   - Confirmed by: CI
   - OpenDustpan: `pkg/dustpan/jobservice.go`, `pkg/dustpan/jobs.go`
-- [ ] 6.2 Add the new file e2e/job_log_redaction_test.go with the e2e step. It calls the routes `POST /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/log-redactions` (`internal/api/jobs/redact.go:27`) and `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/logs/{phase}` (`internal/api/jobs/routes.go:211`) with a user access token in the console scheme (`Authorization: token`, `authSchemeToken` in `e2e/harness.go:1889`): an ended job with a log, the redaction, the marker in the log route, a repeat gives 409 `job.wrong-state`, an unknown version gives 404 `job.not-found`, and the audit entry holds no text.
+- [x] 6.2 Add the new file e2e/job_log_redaction_test.go with the e2e step. It calls the routes `POST /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/log-redactions` (`internal/api/jobs/redact.go:27`) and `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/logs/{phase}` (`internal/api/jobs/routes.go:211`) with a user access token in the console scheme (`Authorization: token`, `authSchemeToken` in `e2e/harness.go:1889`): an ended job with a log, the redaction, the marker in the log route, a repeat gives 409 `job.wrong-state`, an unknown version gives 404 `job.not-found`, and the audit entry holds no text.
   - Check: `make e2e`
   - Confirmed by: CI
   - OpenDustpan: `e2e/job_log_redaction_test.go`
