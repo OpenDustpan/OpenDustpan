@@ -5,11 +5,23 @@ A grant and a member add are act-as paths. On main the reach check runs before t
 ## Decisions
 
 1. **Check inside the transaction.** Compute reach with the shared reach function. The grant and the member add compare cover in the write transaction. Store the approved reach as a sorted set of action and object pairs with the grant.
-2. **Transaction rule.** PostgreSQL uses serializable isolation. SQLite serializes writers. On a serialization failure the service retries up to 3 times with no delay. After the third failure it returns 409 and asks the caller to retry. Both adapters run the same conformance test.
+2. **Lock rule.** No new isolation level, no retry and no new error. Each write of a grant, of a member add and of a revoke runs in a transaction that takes the locks below in this order, and nothing takes them in another order, so no write can deadlock:
+   1. The shared write lock and the read of the installation state (the first statement of every write transaction on main).
+   2. The advisory lock of the scope @server (exclusive). Every write that changes a reach input takes it as its first write statement: the grants, the roles, the memberships, the principals and the groups of the installation. On main each such writer in internal/store/postgres/access.go and internal/store/postgres/principals.go already does.
+   3. For a grant inside a namespace, the row of the namespace (the fence), after lock 2.
+   4. The cover reads, the write of the grant or of the membership, and the append of the audit entry, in the same transaction.
+
+   PostgreSQL keeps READ COMMITTED. Each statement takes a new snapshot, so a writer that waited for lock 2 reads the commit of the writer that held it, and the audit sequence of the scope follows the commits. SQLite holds the write lock of the database for the transaction, so the same order holds. Both adapters run the same conformance cases.
+
+   Serializable isolation is not used. A serializable transaction takes its snapshot at its first statement, which is lock 1 and comes before the wait for lock 2. After the wait, the cover reads see rows older than the commit that the writer waited for, the write conflicts with it and aborts, and the append of the audit entry reads a stale sequence and fails with a duplicate key (23505) on the audit entry. A retry cannot help while another writer commits during each wait. This is the failure of the first implementation of this change (the same rule as in the record of the host recovery and in the record of the gap-free sequences, which pin READ COMMITTED for the same reason).
+
+   A write that waits for lock 2 ends with the error of its context when the context ends (the deadline of the request or the shutdown), stores nothing and appends no entry. No error of this change is new, and the HTTP answers are 403 and the existing ones.
 
 ## Store, backup and sweep
 
 The approved reach is a column of the grant, so each adapter and the backup carry it. The files internal/store/sqlite/migrations/0168_baseline.sql, internal/store/postgres/migrations/0168_baseline.sql, internal/store/sqlite/queries.sql, internal/store/postgres/queries.sql, internal/store/sqlite/access.go and internal/store/postgres/access.go write it in the transaction of the grant. pkg/backup/access_tables.go, pkg/backup/portable_tables.go, pkg/backup/devstrip_coverage_test.go, internal/store/sqlite/backup_columns.go and internal/store/postgres/backup.go put it in the backup and the restore. The conformance cases are in the NEW file pkg/store/storetest/cover_concurrent.go.
+
+The backup and the restore name the column in each grants row. The grants rows that the tests of the store build by hand are in two helpers of pkg/store/storetest: namespacePrincipalGrantRow in pkg/store/storetest/restore_grants.go and DevGrantRow in pkg/store/storetest/devdata_rows.go. Each gets the key "approved_reach" with the empty text "" (an empty reach, the default of the column in both baselines). Nothing else in pkg/store/storetest and pkg/backup builds a grants row: the export of a store writes the column from the baseline, and the grants row of every other test goes through CreateGrant. Without the key, the stage of a backup refuses the row with "row of table grants has 14 members, want 15", which is the failure of TestRestoreConformance and TestDevDataConformance.
 
 ## Structure
 
@@ -26,14 +38,14 @@ An unexported coverProof type with a constructor that returns a value only when 
 | --- | --- | --- |
 | port adapter | The store checks the proof and the fence in the write transaction and fails closed. | Write through the adapter with a missing proof. Expect refusal and no row. |
 | service | The service builds the proof and refuses when cover fails. | Remove the check. The tests for a non-covering caller and for concurrent writes fail. |
-| HTTP handler | The handler maps the sentinels to 403 or 409. | Send a refused grant and a refused member add. Expect 403. |
+| HTTP handler | The handler maps the sentinels to 403. | Send a refused grant and a refused member add. Expect 403. |
 
 ## Quality attributes
 
 | Attribute | Target | Unit | Scope |
 | --- | --- | --- | --- |
 | Latency of the grant check | added time of at most 50 | milliseconds at the 95th percentile | one grant or member add on a principal with at most 100 grants |
-| Serialization retries | at most 3 | retries | one write call of grant or member add |
+| Write retries | 0 | retries | one write call of grant or member add, both adapters |
 
 ## Threat model
 
@@ -65,6 +77,6 @@ flowchart LR
 | Untrusted client | E | A caller with a small reach gives a token right to a target with a larger reach and gains its reach. | fail closed | The store refuses a write with no proof and writes an audit entry. | Write through the adapter with no proof. Expect refusal and an audit entry. |
 | Server process | T | A concurrent write changes reach between the check and the write. | boundary check | The service rejects a grant whose target or role is not in the current catalog before it opens the transaction. | Send a grant with an unknown role. Expect refusal before any write. |
 | Server process | T | A concurrent write changes reach between the check and the write. | encode or contain | The check reads and the write use the same transaction handle, so no read leaves the transaction. | Run a grant and a revoke at the same time. Expect the check to see the revoke or the grant to fail. |
-| Server process | T | A concurrent write changes reach between the check and the write. | limit | The check and the write run in one serializable transaction with at most 3 retries. | Run a concurrent grant and revoke on both adapters. Expect a refusal of the grant without cover. |
+| Server process | T | A concurrent write changes reach between the check and the write. | limit | The check and the write run in one transaction that holds the advisory lock of the scope @server from before the cover reads to the commit. Each writer of a reach input takes that lock. | Run a concurrent grant and revoke on both adapters. Expect a refusal of the grant without cover. Remove the lock from one writer: the lock-wait test fails. |
 | Server process | T | A concurrent write changes reach between the check and the write. | authorize at point of use | The service computes cover again inside the transaction, not from a value that the handler read. | Remove cover between the handler read and the write. Expect 403. |
-| Server process | T | A concurrent write changes reach between the check and the write. | fail closed | After the third serialization failure the service returns 409 and stores nothing. | Force 4 failures. Expect 409 and no row. |
+| Server process | T | A concurrent write changes reach between the check and the write. | fail closed | A write that waits for the lock ends with the error of its context when the context ends. It stores no row and appends no entry. | Hold the lock on a second connection and run each writer with a short deadline. Expect the context error and no row. |
