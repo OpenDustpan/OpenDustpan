@@ -145,22 +145,30 @@ func checkUnit(ctx context.Context, tx Tx, j *job.Job) error {
 }
 
 // checkFreeze returns ErrFrozen when a freeze of the namespace of j is
-// active at now and j has no break-glass.
+// active at now and j has no break-glass for that freeze. A break-glass
+// passes only the freeze that it names. It does not pass an ended freeze or a
+// later one.
+//
+// Defense in depth: the start service sets BreakGlass.Freeze from the active
+// freeze after it checks namespace:break-freeze. This check stays so that a
+// caller that builds a break-glass of its own, or one that names a freeze that
+// has ended, cannot pass a freeze. It does not rely on the service or on the
+// route.
 func checkFreeze(ctx context.Context, tx Tx, j *job.Job, now time.Time) error {
-	if j.BreakGlass != nil {
-		return nil
-	}
-
 	id, frozen, err := tx.ActiveFreeze(ctx, j.Spec.Unit.Namespace(), now)
 	if err != nil {
 		return err
 	}
 
-	if frozen {
-		return &job.FrozenError{Freeze: id}
+	if !frozen {
+		return nil
 	}
 
-	return nil
+	if j.BreakGlass != nil && j.BreakGlass.Freeze == id {
+		return nil
+	}
+
+	return &job.FrozenError{Freeze: id}
 }
 
 // checkPlans checks the plans of the plan phase before the current phase

@@ -252,6 +252,7 @@ type freezeFixture struct {
 	freezes *fakeFreezes
 	starter *fakeStarter
 	audit   *testAudit
+	authz   *recordingAuthorizer
 }
 
 // namespaceGrantPrefix marks a hold that stands for a grant on the namespace
@@ -326,6 +327,7 @@ func newFreezeFixture(t *testing.T, holds ...string) freezeFixture {
 		freezes: freezes,
 		starter: starter,
 		audit:   entries,
+		authz:   authz,
 	}
 }
 
@@ -1478,5 +1480,111 @@ func TestStartRequestBreakFreezeReasonIsOptional(t *testing.T) {
 		if field == "breakFreezeReason" {
 			t.Fatal("breakFreezeReason is required in the API description")
 		}
+	}
+}
+
+// errBrokenAuthorizer is the failure of an authorizer in the point-of-use cases.
+var errBrokenAuthorizer = errors.New("authorizer broken")
+
+// reasonDenied and reasonAuthzFailed are the reasons that the denial entries of
+// the point-of-use check start with.
+const (
+	reasonDenied      = "the principal does not hold namespace:manage-freezes"
+	reasonAuthzFailed = "the authorizer failed for namespace:manage-freezes"
+)
+
+// freezeWriteCase is one write that reaches the handler of a freeze write
+// after the route wrapper allowed it.
+type freezeWriteCase struct {
+	name   string
+	url    string
+	body   string
+	open   bool
+	fail   error
+	reason string
+}
+
+// A route row that loses its action must not open the freeze writes: the
+// handler checks namespace:manage-freezes again at the point of use. The
+// authorizer lets the check of the route wrapper pass once, as a row with no
+// action would, and then follows its holds. Each case fails when the check of
+// the handler is removed.
+func TestFreezeWritesCheckTheActionAgainInTheHandler(t *testing.T) {
+	t.Parallel()
+
+	end := freezesURL + "/current/end"
+	cases := []freezeWriteCase{
+		{"create is denied", freezesURL, `{"reason":"release week"}`, false, nil, reasonDenied},
+		{"end is denied", end, "", true, nil, reasonDenied},
+		{
+			"create with a failed authorizer", freezesURL, `{"reason":"release week"}`, false,
+			errBrokenAuthorizer, reasonAuthzFailed,
+		},
+		{"end with a failed authorizer", end, "", true, errBrokenAuthorizer, reasonAuthzFailed},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			checkFreezeWriteRefused(t, c)
+		})
+	}
+}
+
+// checkFreezeWriteRefused sends the write of c and checks that the store
+// holds no change and that the audit log holds one named denial.
+func checkFreezeWriteRefused(t *testing.T, c freezeWriteCase) {
+	t.Helper()
+
+	manage := string(identity.ActionNamespaceManageFreezes) + " acme"
+	f := newFreezeFixture(t, string(identity.ActionNamespaceRead)+" acme")
+	f.authz.once[manage] = true
+
+	if c.fail != nil {
+		f.authz.fail[manage] = c.fail
+	}
+
+	if c.open {
+		f.openFreeze(t)
+	}
+
+	before, entriesBefore := len(f.freezes.freezes), len(f.freezes.entries)
+
+	rec := freezeRequest(t, f.h, http.MethodPost, c.url, c.body)
+	if rec.Code < 400 {
+		t.Fatalf("%s = %d %s, want a refusal", c.name, rec.Code, rec.Body.String())
+	}
+
+	if len(f.freezes.freezes) != before || len(f.freezes.entries) != entriesBefore {
+		t.Fatalf("freezes = %d (was %d), freeze entries = %d (was %d), want no write",
+			len(f.freezes.freezes), before, len(f.freezes.entries), entriesBefore)
+	}
+
+	if c.open && !f.freezes.activeIn("acme") {
+		t.Fatal("the refused end changed the active freeze")
+	}
+
+	checkOneFreezeDenial(t, f.audit, c.reason)
+}
+
+// checkOneFreezeDenial checks that the audit log holds one denial of
+// namespace:manage-freezes with a reason that starts with reason.
+func checkOneFreezeDenial(t *testing.T, log *testAudit, reason string) {
+	t.Helper()
+
+	entries, err := log.List(t.Context(), namespace.Name("acme"), audit.Page{Size: 0, Before: 0})
+	if err != nil {
+		t.Fatalf("List audit = %v", err)
+	}
+
+	if len(entries.Entries) != 1 {
+		t.Fatalf("audit entries = %+v, want one denial", entries.Entries)
+	}
+
+	e := entries.Entries[0]
+	if e.Outcome != audit.OutcomeDenied || e.Action != string(identity.ActionNamespaceManageFreezes) ||
+		!strings.HasPrefix(e.Reason, reason) {
+		t.Fatalf("audit entry = %+v, want a denial of manage-freezes with reason %q", e, reason)
 	}
 }
