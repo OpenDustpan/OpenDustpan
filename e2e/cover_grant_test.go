@@ -138,7 +138,7 @@ func runCoverGrantOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
 		t.Fatalf("grant on the operator principal = %d (%s), want %d", status, body, http.StatusForbidden)
 	}
 
-	if !strings.Contains(body, "principal:"+ops.ID) {
+	if !strings.Contains(body, ops.ID) {
 		t.Fatalf("refusal = %s, want the target principal", body)
 	}
 
@@ -179,10 +179,19 @@ func runCoverGrantOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
 	}
 
 	// The access review of the viewer principal lists the approved reach of
-	// its token-right grant.
+	// the token-right grant on it.
+	checkCoverReviewApprovedReach(ctx, t, env, viewer)
+}
+
+// checkCoverReviewApprovedReach reads the access review of the viewer
+// principal and checks that its token-right grant carries the approved
+// reach.
+func checkCoverReviewApprovedReach(ctx context.Context, t *testing.T, env *e2e.Env, viewer e2ePrincipal) {
+	t.Helper()
+
 	var page e2eCoverPage
 	principalCall(ctx, t, env, principalStep{
-		http.MethodGet, "/api/server/access-review?subject=principal:" + viewer.ID + "&limit=100", "", http.StatusOK,
+		http.MethodGet, "/api/server/principals/" + viewer.ID + "/access-review?limit=100", "", http.StatusOK,
 	}, &page)
 
 	for i := range page.Grants {

@@ -1718,7 +1718,7 @@ func (allowAllGuard) CheckPrincipalGrants(context.Context, identity.Principal, s
 // package tests.
 type allowAllReach struct{}
 
-func (allowAllReach) CheckGroupReach(context.Context, identity.Principal, string) error { return nil }
+func (allowAllReach) CheckGroupReach(context.Context, identity.Principal, string, principal.GroupReads) error { return nil }
 
 // TestLastSiteAdministratorIsKept proves that each principal route that could end the
 // last site administrator answers 409 with a JSON error, changes nothing, and
