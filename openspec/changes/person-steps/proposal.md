@@ -26,7 +26,7 @@ Evidence for the claims above:
 
 - Return every agent-executable step to its source change as a flat task: pure execution, stronger-model reviews (run by the cloud agent as a task step), cloud-agent PM records, and owner pre-approved steps that carry the note "Owner approved 2026-11-21, explicitly not blocking for agents".
 - Pair each usability walk whose check requires a human mind: the change holds the agent pre-run with the transcript as evidence, and this backlog holds the human run-through.
-- Route workflow files the agent cannot push through `.github-workflows-staging/`: the agent writes the full file there, and this backlog holds the human move into `.github/workflows/`.
+- Route workflow files the agent cannot push through `.github-workflows-staging/`: the agent writes the full file there, and this backlog holds the human move into the workflow folder of the repository.
 - Keep strictly-human steps here: owner-gated checks, cross-PR actions, maintainer publishing, and steps from the 12 archived changes (ticked here with evidence since the change is closed).
 - Archive the 12 changes that hold no open task after the move, in the same pull request.
 
@@ -55,6 +55,7 @@ Where the path still costs the person time or surprises them:
 Each fact names its file, line and function on main. The change specifies only the difference.
 
 - The project rules say a pull request that completes the last task of a change archives it in the same pull request (`openspec/project.md`, Tick and archive). This pull request archives the 12 changes it completes.
+- The TFE adapter already serves workspace reads that the usability walks use. (`internal/api/tfe/workspaces.go:231 (func readWorkspace)`)
 
 ## ADR check
 

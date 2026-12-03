@@ -59,7 +59,7 @@ func (s *Store) CreateSessionWithAlert(
 			return err
 		}
 
-		return appendNotifications(ctx, q, audit.ServerScope, []notify.Notification{n})
+		return appendNotifications(ctx, q, notify.ServerScope(), []notify.Notification{n})
 	})
 }
 

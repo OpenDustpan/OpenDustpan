@@ -28,7 +28,9 @@ import (
 func TestMemConformance(t *testing.T) {
 	t.Parallel()
 
-	jobtest.Run(t, func(*testing.T) jobtest.Harness {
+	jobtest.Run(t, func(t *testing.T) jobtest.Harness {
+		t.Helper()
+
 		db := newMemDB()
 
 		return jobtest.Harness{
@@ -36,7 +38,7 @@ func TestMemConformance(t *testing.T) {
 			Jobs:       db,
 			Durable:    db.durable,
 			Freezes:    db,
-			Claimer:    job.NewClaimer(db, db.durable, db, jobtest.NoGates{}),
+			Claimer:    allowApplyClaimer(t, db, db.durable, db),
 			Namespaces: db,
 			Domain:     db,
 			WriteState: nil,
@@ -49,6 +51,36 @@ func TestMemConformance(t *testing.T) {
 			AgeJob: nil,
 		}
 	})
+}
+
+// allowApplyGate accepts every apply phase: the cases of the suite do not
+// check the claim gate.
+type allowApplyGate struct{}
+
+func (allowApplyGate) ApplyClaimHeld(context.Context, job.PhaseClaim) error { return nil }
+
+// dropDenials keeps no entry: allowApplyGate denies nothing.
+type dropDenials struct{}
+
+func (dropDenials) Append(_ context.Context, _ namespace.Fence, e audit.Entry) (audit.Entry, error) {
+	return e, nil
+}
+
+// allowApplyClaimer returns a claimer over the stores with allowApplyGate.
+func allowApplyClaimer(
+	t *testing.T, jobs job.Store, operations durable.Store, namespaces job.NamespaceReader,
+) *job.DurableClaimer {
+	t.Helper()
+
+	c, err := job.NewApplyClaimer(job.ApplyClaimerConfig{
+		Jobs: jobs, Operations: operations, Namespaces: namespaces, Gates: jobtest.NoGates{},
+		Gate: allowApplyGate{}, Denials: dropDenials{},
+	})
+	if err != nil {
+		t.Fatalf("claimer with the apply gate: %v", err)
+	}
+
+	return c
 }
 
 // errAuditAppend is the error of an audit append that the fault of the memory
@@ -1175,7 +1207,7 @@ func (m *memDB) dispatch(ctx context.Context, next *job.Job, c *job.Change, now 
 // afterChange starts or cancels the operations that the change of cur to
 // next needs.
 func (m *memDB) afterChange(ctx context.Context, cur, next *job.Job, ev job.Event) error {
-	if ev == job.EventCancel && cur.State.HoldsUnit() && cur.Current < len(cur.Phases) {
+	if (ev == job.EventCancel || ev == job.EventBlocked) && cur.State.HoldsUnit() && cur.Current < len(cur.Phases) {
 		id := durable.ID(cur.Phases[cur.Current].Operation)
 		if err := m.durable.Cancel(ctx, id); err != nil && !errors.Is(err, durable.ErrFinished) {
 			return fmt.Errorf("cancel %s: %w", id, err)

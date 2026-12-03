@@ -320,6 +320,7 @@ func decodeLog(b *logBody) *job.LogRef {
 		ID: b.ID, ItemKey: secret.ItemKeyID(b.ItemKey), Version: b.Version, Chunks: b.Chunks, SHA256: b.SHA256,
 		Size: b.Size, CreatedAt: b.CreatedAt, ClosedAt: b.ClosedAt, ExpiresAt: b.ExpiresAt,
 		RedactedAt: b.RedactedAt, ReplacedBy: b.ReplacedBy, Matches: b.Matches,
+		Replaces: "",
 	}
 }
 
@@ -438,7 +439,8 @@ func decodePhase(b *phaseBody) job.Phase {
 		s := &b.Steps[i]
 		out.Steps = append(out.Steps, job.StepRecord{
 			Name: s.Name, Token: s.Token, ExitCode: s.ExitCode, StartedAt: s.StartedAt, FinishedAt: s.FinishedAt,
-			Log: decodeLog(s.Log),
+			Log:     decodeLog(s.Log),
+			Earlier: nil,
 		})
 	}
 

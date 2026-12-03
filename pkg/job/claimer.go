@@ -8,9 +8,11 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -107,9 +109,12 @@ type DurableClaimer struct {
 	operations durable.Store
 	namespaces NamespaceReader
 	gates      GateGuard
-	observer   ClaimObserver
-	now        func() time.Time
-	log        *slog.Logger
+	applyGate  ApplyClaimGate
+	// denialAudit receives the audit entry of a denied apply.
+	denialAudit DenialAuditor
+	observer    ClaimObserver
+	now         func() time.Time
+	log         *slog.Logger
 }
 
 var _ Claimer = (*DurableClaimer)(nil)
@@ -146,6 +151,27 @@ func WithClaimObserver(observer ClaimObserver) ClaimerOption {
 	}
 }
 
+// WithApplyDenialAudit gives the claimer the auditor that receives the audit
+// entry of each apply that its gate denies, with the outcome denied. A claimer
+// that holds the apply gate needs it: NewApplyClaimer and UseApplyGate refuse
+// a claimer that has none.
+func WithApplyDenialAudit(auditor DenialAuditor) ClaimerOption {
+	return func(c *DurableClaimer) { c.denialAudit = auditor }
+}
+
+// ApplyClaimerConfig holds the dependencies of NewApplyClaimer. Every field is
+// required.
+type ApplyClaimerConfig struct {
+	Jobs       Store
+	Operations durable.Store
+	Namespaces NamespaceReader
+	Gates      GateGuard
+	// Gate denies the end of an apply phase without an accepted claim.
+	Gate ApplyClaimGate
+	// Denials receives the audit entry of each denied apply.
+	Denials DenialAuditor
+}
+
 // NewClaimer returns the claimer of the phases of jobs. namespaces gives the
 // current fence of the namespace of a unit. gates tells which enforced gates
 // cover the unit of a job at each claim. It is required: a claimer with a nil
@@ -156,8 +182,8 @@ func NewClaimer(
 	jobs Store, operations durable.Store, namespaces NamespaceReader, gates GateGuard, opts ...ClaimerOption,
 ) *DurableClaimer {
 	c := &DurableClaimer{
-		jobs: jobs, operations: operations, namespaces: namespaces, gates: gates, now: time.Now,
-		observer: NoopClaimObserver{}, log: slog.New(slog.DiscardHandler),
+		jobs: jobs, operations: operations, namespaces: namespaces, gates: gates, applyGate: nil, denialAudit: nil,
+		now: time.Now, observer: NoopClaimObserver{}, log: slog.New(slog.DiscardHandler),
 	}
 
 	for _, o := range opts {
@@ -165,6 +191,40 @@ func NewClaimer(
 	}
 
 	return c
+}
+
+// NewApplyClaimer returns the claimer of NewClaimer with the gate that denies
+// the end of an apply phase without an accepted claim. A nil gate or a nil
+// denial auditor gives ErrInvalid and no claimer, so a claimer that holds the
+// gate always writes the audit entry of a denial.
+func NewApplyClaimer(cfg ApplyClaimerConfig, opts ...ClaimerOption) (*DurableClaimer, error) {
+	c := NewClaimer(cfg.Jobs, cfg.Operations, cfg.Namespaces, cfg.Gates, opts...)
+	WithApplyDenialAudit(cfg.Denials)(c)
+
+	if err := c.UseApplyGate(cfg.Gate); err != nil {
+		return nil, err
+	}
+
+	return c, nil
+}
+
+// UseApplyGate gives c the gate that denies the end of an apply phase without
+// an accepted claim, for a claimer that a caller built before the gate exists.
+// It returns ErrInvalid, and leaves c as it was, for a nil gate or when c has no
+// denial auditor. A claimer that no caller gave a gate denies each Finish of an
+// apply phase with ErrApplyClaimRequired.
+func (c *DurableClaimer) UseApplyGate(gate ApplyClaimGate) error {
+	if gate == nil {
+		return fmt.Errorf("%w: no apply claim gate", ErrInvalid)
+	}
+
+	if c.denialAudit == nil {
+		return fmt.Errorf("%w: a claimer with an apply claim gate needs a denial auditor", ErrInvalid)
+	}
+
+	c.applyGate = gate
+
+	return nil
 }
 
 // Claim implements Claimer.
@@ -272,9 +332,27 @@ func releaseEnd(j *Job, phase int, claim durable.Claim) phaseEnd {
 // endContext, so a canceled request does not stop it. It returns ErrInvalid
 // for a successful end of a deliver phase while the job has no delivery: the
 // write-back executor calls Recorder.Delivered first.
+//
+// Defense in depth: the session layer in internal/api/runnerapi denies the
+// apply start without an accepted claim too. This guard does not rely on it:
+// it denies the end of the apply even when the session layer is removed.
 func (c *DurableClaimer) Finish(ctx context.Context, pc PhaseClaim, o Outcome) error {
 	ctx, cancel := endContext(ctx)
 	defer cancel()
+
+	j, err := c.jobs.Get(ctx, pc.Job)
+	if err != nil {
+		return fmt.Errorf("read job %s: %w", pc.Job, err)
+	}
+
+	kind, err := phaseKindOf(&j, pc)
+	if err != nil {
+		return err
+	}
+
+	if err := c.requireApplyClaim(ctx, pc, kind); err != nil {
+		return err
+	}
 
 	return c.end(ctx, &pc, func(j *Job) (phaseEnd, error) {
 		ev := FinishEvent(j.Phases[pc.Phase].Kind, pc.Phase == len(j.Phases)-1, o)
@@ -310,6 +388,176 @@ func (c *DurableClaimer) Finish(ctx context.Context, pc PhaseClaim, o Outcome) e
 			},
 		}, nil
 	})
+}
+
+// Blocker moves a job to the state blocked after the server refused its
+// claim. DurableClaimer implements it. Block has the rules that its
+// documentation tells.
+type Blocker interface {
+	Block(ctx context.Context, id ID, blockerClaimID, address string, fence namespace.Fence) error
+}
+
+var _ Blocker = (*DurableClaimer)(nil)
+
+// blockAddressChars is the count of characters of the address that BlockReason
+// keeps. The raw address is in the audit change of the refusal.
+const blockAddressChars = 64
+
+// blockFallbackReason is the Job.Reason that Block uses when BlockReason is not
+// a valid audit reason.
+const blockFallbackReason = "claim overlaps another claim"
+
+// BlockReason returns the Job.Reason of a job that the claim blockerClaimID
+// blocks at the address. It is display text only. No code parses it. The text
+// holds a safe form of the address: printable ASCII only, with each other
+// character shown as "?", and cut at blockAddressChars characters with the
+// marker "...". The raw address is never in the reason.
+func BlockReason(blockerClaimID, address string) string {
+	var b strings.Builder
+
+	n := 0
+
+	for _, r := range address {
+		// Defense in depth: this cut stays so that a long address never makes a long
+		// reason. It does not rely on the checks of the address in the handler and
+		// the registry, or on the bound of auditSafeBlockReason.
+		if n == blockAddressChars {
+			b.WriteString("...")
+
+			break
+		}
+
+		if r < ' ' || r > '~' {
+			r = '?'
+		}
+
+		b.WriteRune(r)
+
+		n++
+	}
+
+	return "claim " + blockerClaimID + " overlaps " + b.String()
+}
+
+// auditSafeBlockReason returns BlockReason bounded to audit.MaxReasonLen
+// characters. A reason that the audit log still refuses becomes
+// blockFallbackReason, so that Block does not fail for the content of an
+// address or an ID.
+func auditSafeBlockReason(blockerClaimID, address string) string {
+	reason := BlockReason(blockerClaimID, address)
+
+	// Defense in depth: this bound stays so that a long blocker claim ID keeps the
+	// reason valid. It does not rely on the cut of the address in BlockReason or
+	// on the fixed text below.
+	if utf8.RuneCountInString(reason) > audit.MaxReasonLen {
+		reason = string([]rune(reason)[:audit.MaxReasonLen])
+	}
+
+	// Defense in depth: this fallback stays so that a reason that the audit log
+	// refuses never makes Block fail. It does not rely on the cut, on the bound,
+	// or on the checks of the claim ID and the address in the registry.
+	if audit.ValidateReason(reason) != nil {
+		return blockFallbackReason
+	}
+
+	return reason
+}
+
+// Block moves the dispatched or running job id to the terminal state blocked,
+// because the server refused its claim: the claim blockerClaimID holds the
+// address. The event, its audit entry (outcome denied, actor the server) and
+// the end of the durable operation of the current phase commit in one
+// transaction of the job store. The operation ends as for a cancel, so no
+// operation stays open, and no provider call follows. Job.Reason is
+// BlockReason, bounded to audit.MaxReasonLen characters; a reason that the
+// audit log refuses becomes a fixed text, so the content of an address never
+// makes Block fail. fence is the current fence of the namespace of the job.
+//
+// A job that is blocked or in another terminal state is not changed, and Block
+// returns nil: a retry of a refusal is safe. A job in a state that cannot be
+// blocked (for example queued) gives ErrTransition. Block returns ErrInvalid
+// for an empty blockerClaimID or address.
+func (c *DurableClaimer) Block(
+	ctx context.Context, id ID, blockerClaimID, address string, fence namespace.Fence,
+) error {
+	// Defense in depth: the registry stores a refused claim with a blocker and an
+	// address, and the handler passes them. This check stays so that a new caller
+	// cannot block a job with a reason that names nothing.
+	if blockerClaimID == "" || address == "" {
+		return fmt.Errorf("%w: a block needs the blocking claim and the address", ErrInvalid)
+	}
+
+	ctx, cancel := endContext(ctx)
+	defer cancel()
+
+	var lastErr error
+
+	for range claimAttempts {
+		j, err := c.jobs.Get(ctx, id)
+		if err != nil {
+			return fmt.Errorf("read job %s: %w", id, err)
+		}
+
+		// Defense in depth: the job store checks the fence in the transaction of
+		// the event. This check of the fence and of the namespace ID of the job
+		// stays so that a stale fence stops here too.
+		current, err := c.fence(ctx, &j)
+		if err != nil {
+			return err
+		}
+
+		if current != fence {
+			return fmt.Errorf("block job %s: %w", id, namespace.ErrFenced)
+		}
+
+		if j.State.Terminal() {
+			return nil
+		}
+
+		reason := auditSafeBlockReason(blockerClaimID, address)
+
+		_, err = c.jobs.Apply(ctx, Change{
+			Job: id, Version: j.Version, Event: EventBlocked, Wait: WaitNone, Reason: reason, Dispatch: nil,
+			PlanNotBefore: time.Time{}, Executor: "", Claim: nil, Delivery: nil, MergedAt: time.Time{},
+			Approval: nil, End: nil,
+		}, fence, []audit.Entry{c.blockEntry(&j, reason)})
+		if errors.Is(err, ErrConflict) {
+			lastErr = err
+
+			continue
+		}
+
+		if err != nil {
+			return fmt.Errorf("block job %s: %w", id, err)
+		}
+
+		return nil
+	}
+
+	return fmt.Errorf("block job %s: %w", id, lastErr)
+}
+
+// requireApplyClaim denies the end of an apply phase without an accepted
+// claim. See checkApplyClaim.
+func (c *DurableClaimer) requireApplyClaim(ctx context.Context, pc PhaseClaim, kind PhaseKind) error {
+	return checkApplyClaim(ctx, &applyGuard{
+		gate: c.applyGate, jobs: c.jobs, audit: c.denialAudit, now: c.now, log: c.log,
+	}, pc, kind)
+}
+
+// blockEntry returns the audit entry of the refusal that blocks j. The server
+// is the actor, and the reason names the blocking claim and the address.
+func (c *DurableClaimer) blockEntry(j *Job, reason string) audit.Entry {
+	unit := j.Spec.Unit
+
+	return audit.Entry{
+		At: c.now().UTC(), Namespace: unit.Namespace(), Subject: history.ServerSubject, IDPSubject: "", TokenID: "",
+		Action: string(ActionRunnerClaim), Object: unit.String(), Version: "", ValuePath: "", ValueCount: nil,
+		Changes: nil, SourceIP: "", UserAgent: "", Channel: audit.ChannelAPI, Kind: audit.KindChange,
+		Outcome: audit.OutcomeDenied, RequestID: "", ObjectID: unit.UnitID(), PrevHash: "", Hash: "", Sequence: 0,
+		FenceVersion: 0, PrincipalKind: audit.PrincipalKindService, JobID: string(j.ID), Reason: reason,
+		Origin: nil,
+	}
 }
 
 // endContext returns a context that outlives the request of ctx and has the

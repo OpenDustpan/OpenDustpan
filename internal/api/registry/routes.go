@@ -29,6 +29,11 @@ type Route struct {
 	// The wrapper refuses the header on every other mutating route with
 	// 400, so the server never ignores a key without an error.
 	IdempotencyKey bool
+	// NotFoundOnDeniedRead says that a caller whom the authorizer refuses for
+	// the declared read action gets the answer of an unknown object (404), so
+	// the answer does not tell whether the object exists. Only the plugin
+	// download route sets it.
+	NotFoundOnDeniedRead bool
 	// Answer makes the answer of a route that takes the key from the result
 	// of its write. It is nil for a route that does not take the key.
 	Answer func(obj identity.Object) answerFunc
@@ -45,6 +50,11 @@ const (
 	moduleVersionPath  = moduleVersionsPath + "/{version}"
 	keysPath           = registryPath + "/keys"
 	keyPath            = keysPath + "/{fingerprint}"
+	// pluginsPath is the plugin server of the Pulumi CLI: the CLI asks for
+	// <server>/pulumi-resource-<name>-v<version>-<os>-<arch>.tar.gz.
+	pluginsPath       = registryPath + "/plugins"
+	pluginFilePath    = pluginsPath + "/{file}"
+	pluginVersionPath = pluginsPath + "/{name}/versions/{version}"
 )
 
 // buildRoutes returns the route table. It is the single source of the patterns
@@ -66,6 +76,8 @@ func (h *Handler) buildRoutes() []Route {
 		h.readRoute(modulesPath, read, h.listModules),
 		h.readRoute(moduleVersionsPath, read, h.listModuleReleases),
 		h.readRoute(moduleVersionPath, read, h.getModuleRelease),
+		h.keyedRoute(http.MethodPut, pluginVersionPath, publish, h.publishPlugin, pluginReleaseAnswer),
+		h.pluginDownloadRoute(read, h.downloadPlugin),
 		h.keyedRoute(http.MethodPost, keysPath, keys, h.addKey, keyAnswer),
 		h.readRoute(keysPath, keys, h.listKeys),
 		h.keyedRoute(http.MethodDelete, keyPath, keys, h.removeKey, removedKeyAnswer),
@@ -77,7 +89,16 @@ func (h *Handler) buildRoutes() []Route {
 func (*Handler) readRoute(path string, actions []identity.Action, serve RouteHandler) Route {
 	return Route{
 		Method: http.MethodGet, Path: path, Scope: route.ScopeAuthorized, Actions: actions, Resolve: resolveNamespace,
-		IdempotencyKey: false, Answer: nil, Serve: serve,
+		IdempotencyKey: false, NotFoundOnDeniedRead: false, Answer: nil, Serve: serve,
+	}
+}
+
+// pluginDownloadRoute makes the row of the plugin download: an authorized GET
+// that answers 404 to a caller with no read grant.
+func (*Handler) pluginDownloadRoute(actions []identity.Action, serve RouteHandler) Route {
+	return Route{
+		Method: http.MethodGet, Path: pluginFilePath, Scope: route.ScopeAuthorized, Actions: actions,
+		Resolve: resolveNamespace, IdempotencyKey: false, NotFoundOnDeniedRead: true, Answer: nil, Serve: serve,
 	}
 }
 
@@ -86,7 +107,7 @@ func (*Handler) readRoute(path string, actions []identity.Action, serve RouteHan
 func (*Handler) plainRoute(method, path string, actions []identity.Action, serve RouteHandler) Route {
 	return Route{
 		Method: method, Path: path, Scope: route.ScopeAuthorized, Actions: actions, Resolve: resolveNamespace,
-		IdempotencyKey: false, Answer: nil, Serve: serve,
+		IdempotencyKey: false, NotFoundOnDeniedRead: false, Answer: nil, Serve: serve,
 	}
 }
 
@@ -97,7 +118,7 @@ func (*Handler) keyedRoute(
 ) Route {
 	return Route{
 		Method: method, Path: path, Scope: route.ScopeAuthorized, Actions: actions, Resolve: resolveNamespace,
-		IdempotencyKey: true, Answer: answer, Serve: serve,
+		IdempotencyKey: true, NotFoundOnDeniedRead: false, Answer: answer, Serve: serve,
 	}
 }
 
@@ -142,6 +163,10 @@ func (h *Handler) kit() route.Guard {
 // Idempotency-Key header goes to the keyed path after the same checks, so a
 // replay never skips the check of the action.
 func (h *Handler) enforce(rt Route) http.HandlerFunc {
+	if rt.NotFoundOnDeniedRead {
+		return h.enforcePluginDownload(rt)
+	}
+
 	steps := route.StepsOf(h.kit(), rt.Route, route.Self)
 	steps.Serve = func(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
 		if route.Mutating(r.Method) && idempotent.Present(r) {
@@ -151,6 +176,14 @@ func (h *Handler) enforce(rt Route) http.HandlerFunc {
 		}
 
 		rt.Serve(w, r, p, obj)
+	}
+
+	// enforcePluginRoute answers 401 to a publish request with no subject before
+	// the service runs, as it does for the plugin download route, so the registry
+	// service writes no audit entry for that request. The refusal recorder of the
+	// route, with its limiter, records the 401.
+	if rt.Path == pluginVersionPath {
+		return h.enforcePluginRoute(steps, identity.ActionRegistryPublish)
 	}
 
 	return route.Enforce(h.kit(), h.writeError, steps)

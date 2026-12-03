@@ -66,7 +66,9 @@ func RunSender(t *testing.T, newHarness SenderFactory) {
 
 	cases := []struct {
 		name string
-		run  func(t *testing.T, h SenderHarness)
+		// run takes the pointer: SenderHarness carries a Message and is over
+		// the hugeParam size threshold, so a copy of the value is too heavy.
+		run func(t *testing.T, h *SenderHarness)
 	}{
 		{"the kind is the kind of the message", testSenderKind},
 		{"a receiver that accepts gets one attempt and no error", testSenderAccepts},
@@ -81,12 +83,13 @@ func RunSender(t *testing.T, newHarness SenderFactory) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			tc.run(t, newHarness(t))
+			h := newHarness(t)
+			tc.run(t, &h)
 		})
 	}
 }
 
-func testSenderKind(t *testing.T, h SenderHarness) {
+func testSenderKind(t *testing.T, h *SenderHarness) {
 	t.Helper()
 
 	if got, want := h.Sender.Kind(), h.Message.Sink.Kind; got != want {
@@ -94,7 +97,7 @@ func testSenderKind(t *testing.T, h SenderHarness) {
 	}
 }
 
-func testSenderAccepts(t *testing.T, h SenderHarness) {
+func testSenderAccepts(t *testing.T, h *SenderHarness) {
 	t.Helper()
 
 	if err := h.Sender.Send(t.Context(), h.Message); err != nil {
@@ -106,7 +109,7 @@ func testSenderAccepts(t *testing.T, h SenderHarness) {
 	}
 }
 
-func testSenderPermanent(t *testing.T, h SenderHarness) {
+func testSenderPermanent(t *testing.T, h *SenderHarness) {
 	t.Helper()
 	h.Behave(ReceiverRefusesForGood)
 
@@ -124,7 +127,7 @@ func testSenderPermanent(t *testing.T, h SenderHarness) {
 	}
 }
 
-func testSenderTemporary(t *testing.T, h SenderHarness) {
+func testSenderTemporary(t *testing.T, h *SenderHarness) {
 	t.Helper()
 	h.Behave(ReceiverFailsForNow)
 
@@ -138,7 +141,7 @@ func testSenderTemporary(t *testing.T, h SenderHarness) {
 	}
 }
 
-func testSenderRetryAfter(t *testing.T, h SenderHarness) {
+func testSenderRetryAfter(t *testing.T, h *SenderHarness) {
 	t.Helper()
 
 	if h.NoRetryAfter {
@@ -162,7 +165,7 @@ func testSenderRetryAfter(t *testing.T, h SenderHarness) {
 	}
 }
 
-func testSenderCanceled(t *testing.T, h SenderHarness) {
+func testSenderCanceled(t *testing.T, h *SenderHarness) {
 	t.Helper()
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -182,7 +185,7 @@ func testSenderCanceled(t *testing.T, h SenderHarness) {
 	}
 }
 
-func testSenderNoLeak(t *testing.T, h SenderHarness) {
+func testSenderNoLeak(t *testing.T, h *SenderHarness) {
 	t.Helper()
 
 	secrets := make([]string, 0, len(h.Message.Secrets)+1)
@@ -213,7 +216,7 @@ func testSenderNoLeak(t *testing.T, h SenderHarness) {
 	}
 }
 
-func testSenderWrongKind(t *testing.T, h SenderHarness) {
+func testSenderWrongKind(t *testing.T, h *SenderHarness) {
 	t.Helper()
 
 	m := h.Message

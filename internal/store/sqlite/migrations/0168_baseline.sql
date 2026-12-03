@@ -177,6 +177,21 @@ CREATE TABLE "update_journal" (
     FOREIGN KEY (stack_id, update_id) REFERENCES updates (stack_id, id) ON DELETE CASCADE
 ) STRICT;
 
+CREATE TABLE agent_record (
+    principal_id      TEXT    NOT NULL PRIMARY KEY REFERENCES principals (id),
+    fallback_group_id TEXT    NOT NULL DEFAULT '',
+    creator_id        TEXT    NOT NULL REFERENCES principals (id),
+    created_at_ms     INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE agent_sponsor (
+    principal_id TEXT    NOT NULL REFERENCES agent_record (principal_id),
+    sponsor_id   TEXT    NOT NULL REFERENCES principals (id),
+    added_by     TEXT    NOT NULL REFERENCES principals (id),
+    added_at_ms  INTEGER NOT NULL,
+    PRIMARY KEY (principal_id, sponsor_id)
+) STRICT;
+
 CREATE TABLE principals (
     id            TEXT    NOT NULL PRIMARY KEY,
     subject       TEXT    NOT NULL,
@@ -974,12 +989,17 @@ CREATE TABLE workspace_claims (
     principal     TEXT    NOT NULL CHECK (principal <> ''),
     job_id        TEXT    NOT NULL DEFAULT '',
     trigger_name  TEXT    NOT NULL DEFAULT '',
-    state         TEXT    NOT NULL CHECK (state IN ('accepted', 'ended')),
+    state         TEXT    NOT NULL CHECK (state IN ('accepted', 'ended', 'refused')),
     started_at_ms INTEGER NOT NULL,
     ended_at_ms   INTEGER NOT NULL DEFAULT 0,
     lease_ends_at_ms INTEGER NOT NULL DEFAULT 0 CHECK (lease_ends_at_ms >= 0),
     renewed_at_ms INTEGER NOT NULL DEFAULT 0 CHECK (renewed_at_ms >= 0),
+    blocker_id    TEXT    NOT NULL DEFAULT '',
+    overlap_address TEXT  NOT NULL DEFAULT '',
     CHECK ((job_id = '') = (lease_ends_at_ms > 0)),
+    CHECK ((state = 'refused') = (blocker_id <> '')),
+    CHECK ((blocker_id = '') = (overlap_address = '')),
+    CHECK (state <> 'refused' OR job_id <> ''),
     UNIQUE (workspace_id, seq)
 ) STRICT;
 
@@ -1838,6 +1858,7 @@ CREATE TABLE unmanaged_scans (
     reason        TEXT    NOT NULL,
     scopes_json   TEXT    NOT NULL,
     counts_json   TEXT    NOT NULL,
+    report_key    TEXT    NOT NULL DEFAULT '',
     created_at_ms INTEGER NOT NULL,
     ended_at_ms   INTEGER NOT NULL,
     UNIQUE (namespace_id, seq)
@@ -1860,6 +1881,8 @@ CREATE INDEX inventory_unit_id ON inventory (unit_id);
 CREATE INDEX state_versions_workspace_id ON state_versions (workspace_id);
 
 CREATE INDEX state_versions_workspace_finalized ON state_versions (workspace_id, finalized_at_ms DESC);
+
+CREATE INDEX agent_sponsor_sponsor ON agent_sponsor (sponsor_id);
 
 CREATE UNIQUE INDEX principals_subject ON principals (subject) WHERE deleted_at_ms IS NULL;
 

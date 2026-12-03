@@ -910,6 +910,8 @@ type ClaimNotificationDeliveriesParams struct {
 
 // Takes at most max_rows pending deliveries of the scope that are due and that
 // no live claim holds, oldest first. The caller runs it in a write transaction.
+// The caller knows the scope of the claim, so the query returns the rows
+// without the display name; the adapter uses the scope of the request.
 func (q *Queries) ClaimNotificationDeliveries(ctx context.Context, arg ClaimNotificationDeliveriesParams) ([]NotificationDelivery, error) {
 	rows, err := q.db.Query(ctx, claimNotificationDeliveries,
 		arg.Owner,
@@ -2641,6 +2643,32 @@ func (q *Queries) CreateAccessToken(ctx context.Context, arg CreateAccessTokenPa
 	return result.RowsAffected(), nil
 }
 
+const createAgentRecord = `-- name: CreateAgentRecord :execrows
+INSERT INTO agent_record (principal_id, fallback_group_id, creator_id, created_at_ms)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT DO NOTHING
+`
+
+type CreateAgentRecordParams struct {
+	PrincipalID     string
+	FallbackGroupID string
+	CreatorID       string
+	CreatedAtMs     int64
+}
+
+func (q *Queries) CreateAgentRecord(ctx context.Context, arg CreateAgentRecordParams) (int64, error) {
+	result, err := q.db.Exec(ctx, createAgentRecord,
+		arg.PrincipalID,
+		arg.FallbackGroupID,
+		arg.CreatorID,
+		arg.CreatedAtMs,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const createAgentSecretItem = `-- name: CreateAgentSecretItem :execrows
 INSERT INTO agent_secret_items (ref, name, ciphertext, created_at_ms, changed_at_ms, last_used_at_ms)
 VALUES ($1, $2, $3, $4, $5, 0)
@@ -2661,6 +2689,32 @@ func (q *Queries) CreateAgentSecretItem(ctx context.Context, arg CreateAgentSecr
 		arg.Ciphertext,
 		arg.CreatedAtMs,
 		arg.ChangedAtMs,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const createAgentSponsor = `-- name: CreateAgentSponsor :execrows
+INSERT INTO agent_sponsor (principal_id, sponsor_id, added_by, added_at_ms)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT DO NOTHING
+`
+
+type CreateAgentSponsorParams struct {
+	PrincipalID string
+	SponsorID   string
+	AddedBy     string
+	AddedAtMs   int64
+}
+
+func (q *Queries) CreateAgentSponsor(ctx context.Context, arg CreateAgentSponsorParams) (int64, error) {
+	result, err := q.db.Exec(ctx, createAgentSponsor,
+		arg.PrincipalID,
+		arg.SponsorID,
+		arg.AddedBy,
+		arg.AddedAtMs,
 	)
 	if err != nil {
 		return 0, err
@@ -6570,6 +6624,23 @@ func (q *Queries) GetAgentConnectionPending(ctx context.Context, probeID string)
 	return i, err
 }
 
+const getAgentRecord = `-- name: GetAgentRecord :one
+SELECT principal_id, fallback_group_id, creator_id, created_at_ms FROM agent_record
+WHERE principal_id = $1
+`
+
+func (q *Queries) GetAgentRecord(ctx context.Context, principalID string) (AgentRecord, error) {
+	row := q.db.QueryRow(ctx, getAgentRecord, principalID)
+	var i AgentRecord
+	err := row.Scan(
+		&i.PrincipalID,
+		&i.FallbackGroupID,
+		&i.CreatorID,
+		&i.CreatedAtMs,
+	)
+	return i, err
+}
+
 const getAgentSecretItem = `-- name: GetAgentSecretItem :one
 SELECT ref, name, created_at_ms, changed_at_ms, last_used_at_ms
 FROM agent_secret_items
@@ -6608,6 +6679,24 @@ func (q *Queries) GetAgentSecretItemCiphertext(ctx context.Context, ref string) 
 	var ciphertext []byte
 	err := row.Scan(&ciphertext)
 	return ciphertext, err
+}
+
+const getAgentSponsorCheck = `-- name: GetAgentSponsorCheck :one
+SELECT id, kind, disabled_at_ms FROM principals
+WHERE id = $1 AND deleted_at_ms IS NULL
+`
+
+type GetAgentSponsorCheckRow struct {
+	ID           string
+	Kind         string
+	DisabledAtMs pgtype.Int8
+}
+
+func (q *Queries) GetAgentSponsorCheck(ctx context.Context, id string) (GetAgentSponsorCheckRow, error) {
+	row := q.db.QueryRow(ctx, getAgentSponsorCheck, id)
+	var i GetAgentSponsorCheckRow
+	err := row.Scan(&i.ID, &i.Kind, &i.DisabledAtMs)
+	return i, err
 }
 
 const getAuditChainCheck = `-- name: GetAuditChainCheck :one
@@ -9283,18 +9372,42 @@ func (q *Queries) GetNotificationCursor(ctx context.Context, arg GetNotification
 }
 
 const getNotificationDelivery = `-- name: GetNotificationDelivery :one
-SELECT id, scope, notification_id, subscription_id, sink_id, contact, principal, state, attempts, created_at_ms, redeliveries,
-       next_at_ms, last_error, delivered_at_ms, owner, lease_until_ms, version
-FROM notification_deliveries
-WHERE id = $1
+SELECT d.id, d.scope, COALESCE(n.name, '') AS scope_name, d.notification_id, d.subscription_id, d.sink_id, d.contact,
+       d.principal, d.state, d.attempts, d.created_at_ms, d.redeliveries, d.next_at_ms, d.last_error,
+       d.delivered_at_ms, d.owner, d.lease_until_ms, d.version
+FROM notification_deliveries AS d
+LEFT JOIN namespaces AS n ON n.id = d.scope
+WHERE d.id = $1
 `
 
-func (q *Queries) GetNotificationDelivery(ctx context.Context, id string) (NotificationDelivery, error) {
+type GetNotificationDeliveryRow struct {
+	ID             string
+	Scope          string
+	ScopeName      string
+	NotificationID string
+	SubscriptionID string
+	SinkID         string
+	Contact        string
+	Principal      string
+	State          string
+	Attempts       int64
+	CreatedAtMs    int64
+	Redeliveries   int64
+	NextAtMs       int64
+	LastError      string
+	DeliveredAtMs  int64
+	Owner          string
+	LeaseUntilMs   int64
+	Version        int64
+}
+
+func (q *Queries) GetNotificationDelivery(ctx context.Context, id string) (GetNotificationDeliveryRow, error) {
 	row := q.db.QueryRow(ctx, getNotificationDelivery, id)
-	var i NotificationDelivery
+	var i GetNotificationDeliveryRow
 	err := row.Scan(
 		&i.ID,
 		&i.Scope,
+		&i.ScopeName,
 		&i.NotificationID,
 		&i.SubscriptionID,
 		&i.SinkID,
@@ -9355,14 +9468,17 @@ func (q *Queries) GetNotificationSequence(ctx context.Context, scope string) (in
 }
 
 const getNotificationSink = `-- name: GetNotificationSink :one
-SELECT id, scope AS namespace, kind, name, platform, target, created_by, version
-FROM notification_sinks
-WHERE id = $1
+SELECT k.id, k.scope AS namespace, COALESCE(n.name, '') AS scope_name, k.kind, k.name, k.platform, k.target,
+       k.created_by, k.version
+FROM notification_sinks AS k
+LEFT JOIN namespaces AS n ON n.id = k.scope
+WHERE k.id = $1
 `
 
 type GetNotificationSinkRow struct {
 	ID        string
 	Namespace string
+	ScopeName string
 	Kind      string
 	Name      string
 	Platform  string
@@ -9378,6 +9494,7 @@ func (q *Queries) GetNotificationSink(ctx context.Context, id string) (GetNotifi
 	err := row.Scan(
 		&i.ID,
 		&i.Namespace,
+		&i.ScopeName,
 		&i.Kind,
 		&i.Name,
 		&i.Platform,
@@ -9389,17 +9506,34 @@ func (q *Queries) GetNotificationSink(ctx context.Context, id string) (GetNotifi
 }
 
 const getNotificationSubscription = `-- name: GetNotificationSubscription :one
-SELECT id, scope, sink_id, types, objects, min_severity, state, reason, created_by, version
-FROM notification_subscriptions
-WHERE id = $1
+SELECT s.id, s.scope, COALESCE(n.name, '') AS scope_name, s.sink_id, s.types, s.objects, s.min_severity, s.state,
+       s.reason, s.created_by, s.version
+FROM notification_subscriptions AS s
+LEFT JOIN namespaces AS n ON n.id = s.scope
+WHERE s.id = $1
 `
 
-func (q *Queries) GetNotificationSubscription(ctx context.Context, id string) (NotificationSubscription, error) {
+type GetNotificationSubscriptionRow struct {
+	ID          string
+	Scope       string
+	ScopeName   string
+	SinkID      string
+	Types       string
+	Objects     string
+	MinSeverity int64
+	State       string
+	Reason      string
+	CreatedBy   string
+	Version     int64
+}
+
+func (q *Queries) GetNotificationSubscription(ctx context.Context, id string) (GetNotificationSubscriptionRow, error) {
 	row := q.db.QueryRow(ctx, getNotificationSubscription, id)
-	var i NotificationSubscription
+	var i GetNotificationSubscriptionRow
 	err := row.Scan(
 		&i.ID,
 		&i.Scope,
+		&i.ScopeName,
 		&i.SinkID,
 		&i.Types,
 		&i.Objects,
@@ -11543,7 +11677,7 @@ func (q *Queries) GetUnitState(ctx context.Context, arg GetUnitStateParams) (Get
 
 const getUnmanagedScan = `-- name: GetUnmanagedScan :one
 SELECT s.id, n.name AS namespace, s.seq, s.target, s.kind, s.status, s.started_by, s.reason, s.scopes_json,
-       s.counts_json, s.created_at_ms, s.ended_at_ms
+       s.counts_json, s.report_key, s.created_at_ms, s.ended_at_ms
 FROM unmanaged_scans AS s
 JOIN namespaces AS n ON n.id = s.namespace_id
 WHERE n.name = $1 AND s.id = $2
@@ -11565,6 +11699,7 @@ type GetUnmanagedScanRow struct {
 	Reason      string
 	ScopesJson  string
 	CountsJson  string
+	ReportKey   string
 	CreatedAtMs int64
 	EndedAtMs   int64
 }
@@ -11583,6 +11718,7 @@ func (q *Queries) GetUnmanagedScan(ctx context.Context, arg GetUnmanagedScanPara
 		&i.Reason,
 		&i.ScopesJson,
 		&i.CountsJson,
+		&i.ReportKey,
 		&i.CreatedAtMs,
 		&i.EndedAtMs,
 	)
@@ -14847,12 +14983,12 @@ func (q *Queries) InsertUnitSettings(ctx context.Context, arg InsertUnitSettings
 
 const insertUnmanagedScan = `-- name: InsertUnmanagedScan :exec
 INSERT INTO unmanaged_scans (
-    id, namespace_id, seq, target, kind, status, started_by, reason, scopes_json, counts_json,
+    id, namespace_id, seq, target, kind, status, started_by, reason, scopes_json, counts_json, report_key,
     created_at_ms, ended_at_ms
 ) VALUES (
     $1, $2, $3, $4, $5, $6,
-    $7, $8, $9, $10,
-    $11, $12
+    $7, $8, $9, $10, $11,
+    $12, $13
 )
 `
 
@@ -14867,6 +15003,7 @@ type InsertUnmanagedScanParams struct {
 	Reason      string
 	ScopesJson  string
 	CountsJson  string
+	ReportKey   string
 	CreatedAtMs int64
 	EndedAtMs   int64
 }
@@ -14883,6 +15020,7 @@ func (q *Queries) InsertUnmanagedScan(ctx context.Context, arg InsertUnmanagedSc
 		arg.Reason,
 		arg.ScopesJson,
 		arg.CountsJson,
+		arg.ReportKey,
 		arg.CreatedAtMs,
 		arg.EndedAtMs,
 	)
@@ -14958,26 +15096,30 @@ func (q *Queries) InsertWorkspaceBlameItem(ctx context.Context, arg InsertWorksp
 const insertWorkspaceClaim = `-- name: InsertWorkspaceClaim :exec
 INSERT INTO workspace_claims (
     id, workspace_id, seq, base, addresses, principal, job_id, trigger_name, state, started_at_ms, ended_at_ms,
-    lease_ends_at_ms
+    lease_ends_at_ms, blocker_id, overlap_address
 )
 VALUES (
     $1, $2,
     (SELECT COALESCE(MAX(c.seq), 0) + 1 FROM workspace_claims AS c WHERE c.workspace_id = $2),
     $3, $4, $5, $6, $7,
-    'accepted', $8, 0, $9
+    $8, $9, 0, $10, $11,
+    $12
 )
 `
 
 type InsertWorkspaceClaimParams struct {
-	ID            string
-	WorkspaceID   string
-	Base          string
-	Addresses     string
-	Principal     string
-	JobID         string
-	TriggerName   string
-	StartedAtMs   int64
-	LeaseEndsAtMs int64
+	ID             string
+	WorkspaceID    string
+	Base           string
+	Addresses      string
+	Principal      string
+	JobID          string
+	TriggerName    string
+	State          string
+	StartedAtMs    int64
+	LeaseEndsAtMs  int64
+	BlockerID      string
+	OverlapAddress string
 }
 
 // The sequence number is the next one of the workspace. The caller holds the
@@ -14991,8 +15133,11 @@ func (q *Queries) InsertWorkspaceClaim(ctx context.Context, arg InsertWorkspaceC
 		arg.Principal,
 		arg.JobID,
 		arg.TriggerName,
+		arg.State,
 		arg.StartedAtMs,
 		arg.LeaseEndsAtMs,
+		arg.BlockerID,
+		arg.OverlapAddress,
 	)
 	return err
 }
@@ -15565,6 +15710,37 @@ func (q *Queries) ListAgentSecretItems(ctx context.Context) ([]ListAgentSecretIt
 	return items, nil
 }
 
+const listAgentSponsors = `-- name: ListAgentSponsors :many
+SELECT principal_id, sponsor_id, added_by, added_at_ms FROM agent_sponsor
+WHERE principal_id = $1
+ORDER BY sponsor_id
+`
+
+func (q *Queries) ListAgentSponsors(ctx context.Context, principalID string) ([]AgentSponsor, error) {
+	rows, err := q.db.Query(ctx, listAgentSponsors, principalID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AgentSponsor
+	for rows.Next() {
+		var i AgentSponsor
+		if err := rows.Scan(
+			&i.PrincipalID,
+			&i.SponsorID,
+			&i.AddedBy,
+			&i.AddedAtMs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAuditChainMarks = `-- name: ListAuditChainMarks :many
 SELECT scope, epoch, sequence, marked_at_ms FROM audit_chain_mark ORDER BY scope
 `
@@ -16103,26 +16279,32 @@ func (q *Queries) ListDeletedInventory(ctx context.Context, namespace string) ([
 }
 
 const listDueNotificationDeliveryScopes = `-- name: ListDueNotificationDeliveryScopes :many
-SELECT scope
-FROM notification_deliveries
-WHERE state = 'pending' AND next_at_ms <= $1 AND lease_until_ms <= $1
-GROUP BY scope
-ORDER BY scope COLLATE "C"
+SELECT d.scope, COALESCE(n.name, '') AS scope_name
+FROM notification_deliveries AS d
+LEFT JOIN namespaces AS n ON n.id = d.scope
+WHERE d.state = 'pending' AND d.next_at_ms <= $1 AND d.lease_until_ms <= $1
+GROUP BY d.scope, n.name
+ORDER BY d.scope COLLATE "C"
 `
 
-func (q *Queries) ListDueNotificationDeliveryScopes(ctx context.Context, nowMs int64) ([]string, error) {
+type ListDueNotificationDeliveryScopesRow struct {
+	Scope     string
+	ScopeName string
+}
+
+func (q *Queries) ListDueNotificationDeliveryScopes(ctx context.Context, nowMs int64) ([]ListDueNotificationDeliveryScopesRow, error) {
 	rows, err := q.db.Query(ctx, listDueNotificationDeliveryScopes, nowMs)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []string
+	var items []ListDueNotificationDeliveryScopesRow
 	for rows.Next() {
-		var scope string
-		if err := rows.Scan(&scope); err != nil {
+		var i ListDueNotificationDeliveryScopesRow
+		if err := rows.Scan(&i.Scope, &i.ScopeName); err != nil {
 			return nil, err
 		}
-		items = append(items, scope)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -18674,11 +18856,13 @@ func (q *Queries) ListNarrowerGateObjects(ctx context.Context, arg ListNarrowerG
 }
 
 const listNotificationDeliveriesOfSubscription = `-- name: ListNotificationDeliveriesOfSubscription :many
-SELECT id, scope, notification_id, subscription_id, sink_id, contact, principal, state, attempts, created_at_ms, redeliveries,
-       next_at_ms, last_error, delivered_at_ms, owner, lease_until_ms, version
-FROM notification_deliveries
-WHERE scope = $1 AND subscription_id = $2
-ORDER BY created_at_ms DESC, id COLLATE "C" DESC
+SELECT d.id, d.scope, COALESCE(n.name, '') AS scope_name, d.notification_id, d.subscription_id, d.sink_id, d.contact,
+       d.principal, d.state, d.attempts, d.created_at_ms, d.redeliveries, d.next_at_ms, d.last_error,
+       d.delivered_at_ms, d.owner, d.lease_until_ms, d.version
+FROM notification_deliveries AS d
+LEFT JOIN namespaces AS n ON n.id = d.scope
+WHERE d.scope = $1 AND d.subscription_id = $2
+ORDER BY d.created_at_ms DESC, d.id COLLATE "C" DESC
 LIMIT $3
 `
 
@@ -18688,18 +18872,40 @@ type ListNotificationDeliveriesOfSubscriptionParams struct {
 	MaxRows        int32
 }
 
-func (q *Queries) ListNotificationDeliveriesOfSubscription(ctx context.Context, arg ListNotificationDeliveriesOfSubscriptionParams) ([]NotificationDelivery, error) {
+type ListNotificationDeliveriesOfSubscriptionRow struct {
+	ID             string
+	Scope          string
+	ScopeName      string
+	NotificationID string
+	SubscriptionID string
+	SinkID         string
+	Contact        string
+	Principal      string
+	State          string
+	Attempts       int64
+	CreatedAtMs    int64
+	Redeliveries   int64
+	NextAtMs       int64
+	LastError      string
+	DeliveredAtMs  int64
+	Owner          string
+	LeaseUntilMs   int64
+	Version        int64
+}
+
+func (q *Queries) ListNotificationDeliveriesOfSubscription(ctx context.Context, arg ListNotificationDeliveriesOfSubscriptionParams) ([]ListNotificationDeliveriesOfSubscriptionRow, error) {
 	rows, err := q.db.Query(ctx, listNotificationDeliveriesOfSubscription, arg.Scope, arg.SubscriptionID, arg.MaxRows)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []NotificationDelivery
+	var items []ListNotificationDeliveriesOfSubscriptionRow
 	for rows.Next() {
-		var i NotificationDelivery
+		var i ListNotificationDeliveriesOfSubscriptionRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.Scope,
+			&i.ScopeName,
 			&i.NotificationID,
 			&i.SubscriptionID,
 			&i.SinkID,
@@ -18727,12 +18933,14 @@ func (q *Queries) ListNotificationDeliveriesOfSubscription(ctx context.Context, 
 }
 
 const listNotificationDeliveriesOfSubscriptionAfter = `-- name: ListNotificationDeliveriesOfSubscriptionAfter :many
-SELECT id, scope, notification_id, subscription_id, sink_id, contact, principal, state, attempts, created_at_ms, redeliveries,
-       next_at_ms, last_error, delivered_at_ms, owner, lease_until_ms, version
-FROM notification_deliveries
-WHERE scope = $1 AND subscription_id = $2
-  AND (created_at_ms, id COLLATE "C") < ($3::bigint, $4::text)
-ORDER BY created_at_ms DESC, id COLLATE "C" DESC
+SELECT d.id, d.scope, COALESCE(n.name, '') AS scope_name, d.notification_id, d.subscription_id, d.sink_id, d.contact,
+       d.principal, d.state, d.attempts, d.created_at_ms, d.redeliveries, d.next_at_ms, d.last_error,
+       d.delivered_at_ms, d.owner, d.lease_until_ms, d.version
+FROM notification_deliveries AS d
+LEFT JOIN namespaces AS n ON n.id = d.scope
+WHERE d.scope = $1 AND d.subscription_id = $2
+  AND (d.created_at_ms, d.id COLLATE "C") < ($3::bigint, $4::text)
+ORDER BY d.created_at_ms DESC, d.id COLLATE "C" DESC
 LIMIT $5
 `
 
@@ -18744,12 +18952,33 @@ type ListNotificationDeliveriesOfSubscriptionAfterParams struct {
 	MaxRows        int32
 }
 
+type ListNotificationDeliveriesOfSubscriptionAfterRow struct {
+	ID             string
+	Scope          string
+	ScopeName      string
+	NotificationID string
+	SubscriptionID string
+	SinkID         string
+	Contact        string
+	Principal      string
+	State          string
+	Attempts       int64
+	CreatedAtMs    int64
+	Redeliveries   int64
+	NextAtMs       int64
+	LastError      string
+	DeliveredAtMs  int64
+	Owner          string
+	LeaseUntilMs   int64
+	Version        int64
+}
+
 // The page of ListNotificationDeliveriesOfSubscription after the cursor
 // (creation time, delivery ID): the rows with an older creation time, or with
 // the same creation time and a smaller ID, in byte order (COLLATE "C"), as
 // the order of the query. The row comparison is a bound of the
 // index of the history, so the scan starts at the cursor.
-func (q *Queries) ListNotificationDeliveriesOfSubscriptionAfter(ctx context.Context, arg ListNotificationDeliveriesOfSubscriptionAfterParams) ([]NotificationDelivery, error) {
+func (q *Queries) ListNotificationDeliveriesOfSubscriptionAfter(ctx context.Context, arg ListNotificationDeliveriesOfSubscriptionAfterParams) ([]ListNotificationDeliveriesOfSubscriptionAfterRow, error) {
 	rows, err := q.db.Query(ctx, listNotificationDeliveriesOfSubscriptionAfter,
 		arg.Scope,
 		arg.SubscriptionID,
@@ -18761,12 +18990,13 @@ func (q *Queries) ListNotificationDeliveriesOfSubscriptionAfter(ctx context.Cont
 		return nil, err
 	}
 	defer rows.Close()
-	var items []NotificationDelivery
+	var items []ListNotificationDeliveriesOfSubscriptionAfterRow
 	for rows.Next() {
-		var i NotificationDelivery
+		var i ListNotificationDeliveriesOfSubscriptionAfterRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.Scope,
+			&i.ScopeName,
 			&i.NotificationID,
 			&i.SubscriptionID,
 			&i.SinkID,
@@ -18794,8 +19024,9 @@ func (q *Queries) ListNotificationDeliveriesOfSubscriptionAfter(ctx context.Cont
 }
 
 const listNotificationScopesAbove = `-- name: ListNotificationScopesAbove :many
-SELECT s.scope
+SELECT s.scope, COALESCE(ns.name, '') AS scope_name
 FROM notification_sequences AS s
+LEFT JOIN namespaces AS ns ON ns.id = s.scope
 LEFT JOIN notification_cursors AS c ON c.scope = s.scope AND c.name = $1
 WHERE EXISTS (
     SELECT 1 FROM notifications AS n WHERE n.scope = s.scope AND n.sequence > COALESCE(c.sequence, 0)
@@ -18803,20 +19034,25 @@ WHERE EXISTS (
 ORDER BY s.scope COLLATE "C"
 `
 
+type ListNotificationScopesAboveRow struct {
+	Scope     string
+	ScopeName string
+}
+
 // The scopes that hold a notification above the cursor of the dispatcher.
-func (q *Queries) ListNotificationScopesAbove(ctx context.Context, name string) ([]string, error) {
+func (q *Queries) ListNotificationScopesAbove(ctx context.Context, name string) ([]ListNotificationScopesAboveRow, error) {
 	rows, err := q.db.Query(ctx, listNotificationScopesAbove, name)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []string
+	var items []ListNotificationScopesAboveRow
 	for rows.Next() {
-		var scope string
-		if err := rows.Scan(&scope); err != nil {
+		var i ListNotificationScopesAboveRow
+		if err := rows.Scan(&i.Scope, &i.ScopeName); err != nil {
 			return nil, err
 		}
-		items = append(items, scope)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -18895,15 +19131,18 @@ func (q *Queries) ListNotificationSinkSecrets(ctx context.Context, arg ListNotif
 }
 
 const listNotificationSinks = `-- name: ListNotificationSinks :many
-SELECT id, scope AS namespace, kind, name, platform, target, created_by, version
-FROM notification_sinks
-WHERE scope = $1
-ORDER BY id COLLATE "C"
+SELECT k.id, k.scope AS namespace, COALESCE(n.name, '') AS scope_name, k.kind, k.name, k.platform, k.target,
+       k.created_by, k.version
+FROM notification_sinks AS k
+LEFT JOIN namespaces AS n ON n.id = k.scope
+WHERE k.scope = $1
+ORDER BY k.id COLLATE "C"
 `
 
 type ListNotificationSinksRow struct {
 	ID        string
 	Namespace string
+	ScopeName string
 	Kind      string
 	Name      string
 	Platform  string
@@ -18924,6 +19163,7 @@ func (q *Queries) ListNotificationSinks(ctx context.Context, namespace string) (
 		if err := rows.Scan(
 			&i.ID,
 			&i.Namespace,
+			&i.ScopeName,
 			&i.Kind,
 			&i.Name,
 			&i.Platform,
@@ -18942,24 +19182,41 @@ func (q *Queries) ListNotificationSinks(ctx context.Context, namespace string) (
 }
 
 const listNotificationSubscriptions = `-- name: ListNotificationSubscriptions :many
-SELECT id, scope, sink_id, types, objects, min_severity, state, reason, created_by, version
-FROM notification_subscriptions
-WHERE scope = $1
-ORDER BY id COLLATE "C"
+SELECT s.id, s.scope, COALESCE(n.name, '') AS scope_name, s.sink_id, s.types, s.objects, s.min_severity, s.state,
+       s.reason, s.created_by, s.version
+FROM notification_subscriptions AS s
+LEFT JOIN namespaces AS n ON n.id = s.scope
+WHERE s.scope = $1
+ORDER BY s.id COLLATE "C"
 `
 
-func (q *Queries) ListNotificationSubscriptions(ctx context.Context, scope string) ([]NotificationSubscription, error) {
+type ListNotificationSubscriptionsRow struct {
+	ID          string
+	Scope       string
+	ScopeName   string
+	SinkID      string
+	Types       string
+	Objects     string
+	MinSeverity int64
+	State       string
+	Reason      string
+	CreatedBy   string
+	Version     int64
+}
+
+func (q *Queries) ListNotificationSubscriptions(ctx context.Context, scope string) ([]ListNotificationSubscriptionsRow, error) {
 	rows, err := q.db.Query(ctx, listNotificationSubscriptions, scope)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []NotificationSubscription
+	var items []ListNotificationSubscriptionsRow
 	for rows.Next() {
-		var i NotificationSubscription
+		var i ListNotificationSubscriptionsRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.Scope,
+			&i.ScopeName,
 			&i.SinkID,
 			&i.Types,
 			&i.Objects,
@@ -18980,10 +19237,12 @@ func (q *Queries) ListNotificationSubscriptions(ctx context.Context, scope strin
 }
 
 const listNotificationSubscriptionsOfSink = `-- name: ListNotificationSubscriptionsOfSink :many
-SELECT id, scope, sink_id, types, objects, min_severity, state, reason, created_by, version
-FROM notification_subscriptions
-WHERE scope = $1 AND sink_id = $2
-ORDER BY id COLLATE "C"
+SELECT s.id, s.scope, COALESCE(n.name, '') AS scope_name, s.sink_id, s.types, s.objects, s.min_severity, s.state,
+       s.reason, s.created_by, s.version
+FROM notification_subscriptions AS s
+LEFT JOIN namespaces AS n ON n.id = s.scope
+WHERE s.scope = $1 AND s.sink_id = $2
+ORDER BY s.id COLLATE "C"
 `
 
 type ListNotificationSubscriptionsOfSinkParams struct {
@@ -18991,18 +19250,33 @@ type ListNotificationSubscriptionsOfSinkParams struct {
 	SinkID string
 }
 
-func (q *Queries) ListNotificationSubscriptionsOfSink(ctx context.Context, arg ListNotificationSubscriptionsOfSinkParams) ([]NotificationSubscription, error) {
+type ListNotificationSubscriptionsOfSinkRow struct {
+	ID          string
+	Scope       string
+	ScopeName   string
+	SinkID      string
+	Types       string
+	Objects     string
+	MinSeverity int64
+	State       string
+	Reason      string
+	CreatedBy   string
+	Version     int64
+}
+
+func (q *Queries) ListNotificationSubscriptionsOfSink(ctx context.Context, arg ListNotificationSubscriptionsOfSinkParams) ([]ListNotificationSubscriptionsOfSinkRow, error) {
 	rows, err := q.db.Query(ctx, listNotificationSubscriptionsOfSink, arg.Scope, arg.SinkID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []NotificationSubscription
+	var items []ListNotificationSubscriptionsOfSinkRow
 	for rows.Next() {
-		var i NotificationSubscription
+		var i ListNotificationSubscriptionsOfSinkRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.Scope,
+			&i.ScopeName,
 			&i.SinkID,
 			&i.Types,
 			&i.Objects,
@@ -19023,11 +19297,12 @@ func (q *Queries) ListNotificationSubscriptionsOfSink(ctx context.Context, arg L
 }
 
 const listNotificationsAfter = `-- name: ListNotificationsAfter :many
-SELECT scope, sequence, id, type, object, object_id, subject, agent, severity, summary, links, attributes,
-       recipients, dedupe_key, at_ms
-FROM notifications
-WHERE scope = $1 AND sequence > $2
-ORDER BY sequence
+SELECT n.scope, COALESCE(ns.name, '') AS scope_name, n.sequence, n.id, n.type, n.object, n.object_id, n.subject,
+       n.agent, n.severity, n.summary, n.links, n.attributes, n.recipients, n.dedupe_key, n.at_ms
+FROM notifications AS n
+LEFT JOIN namespaces AS ns ON ns.id = n.scope
+WHERE n.scope = $1 AND n.sequence > $2
+ORDER BY n.sequence
 LIMIT $3
 `
 
@@ -19037,17 +19312,37 @@ type ListNotificationsAfterParams struct {
 	MaxRows int32
 }
 
-func (q *Queries) ListNotificationsAfter(ctx context.Context, arg ListNotificationsAfterParams) ([]Notification, error) {
+type ListNotificationsAfterRow struct {
+	Scope      string
+	ScopeName  string
+	Sequence   int64
+	ID         string
+	Type       string
+	Object     string
+	ObjectID   string
+	Subject    string
+	Agent      string
+	Severity   int64
+	Summary    string
+	Links      string
+	Attributes string
+	Recipients string
+	DedupeKey  string
+	AtMs       int64
+}
+
+func (q *Queries) ListNotificationsAfter(ctx context.Context, arg ListNotificationsAfterParams) ([]ListNotificationsAfterRow, error) {
 	rows, err := q.db.Query(ctx, listNotificationsAfter, arg.Scope, arg.After, arg.MaxRows)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []Notification
+	var items []ListNotificationsAfterRow
 	for rows.Next() {
-		var i Notification
+		var i ListNotificationsAfterRow
 		if err := rows.Scan(
 			&i.Scope,
+			&i.ScopeName,
 			&i.Sequence,
 			&i.ID,
 			&i.Type,
@@ -21425,7 +21720,7 @@ func (q *Queries) ListUnitGateObjectKeys(ctx context.Context, arg ListUnitGateOb
 
 const listUnmanagedScans = `-- name: ListUnmanagedScans :many
 SELECT s.id, n.name AS namespace, s.seq, s.target, s.kind, s.status, s.started_by, s.reason, s.scopes_json,
-       s.counts_json, s.created_at_ms, s.ended_at_ms
+       s.counts_json, s.report_key, s.created_at_ms, s.ended_at_ms
 FROM unmanaged_scans AS s
 JOIN namespaces AS n ON n.id = s.namespace_id
 WHERE n.name = $1
@@ -21455,6 +21750,7 @@ type ListUnmanagedScansRow struct {
 	Reason      string
 	ScopesJson  string
 	CountsJson  string
+	ReportKey   string
 	CreatedAtMs int64
 	EndedAtMs   int64
 }
@@ -21487,6 +21783,7 @@ func (q *Queries) ListUnmanagedScans(ctx context.Context, arg ListUnmanagedScans
 			&i.Reason,
 			&i.ScopesJson,
 			&i.CountsJson,
+			&i.ReportKey,
 			&i.CreatedAtMs,
 			&i.EndedAtMs,
 		); err != nil {
@@ -21727,23 +22024,25 @@ func (q *Queries) ListWorkspaceClaimTouches(ctx context.Context, workspaceID str
 
 const listWorkspaceClaims = `-- name: ListWorkspaceClaims :many
 SELECT id, workspace_id, base, addresses, principal, job_id, trigger_name, state, started_at_ms, ended_at_ms,
-       lease_ends_at_ms, renewed_at_ms
+       lease_ends_at_ms, renewed_at_ms, blocker_id, overlap_address
 FROM workspace_claims WHERE workspace_id = $1 ORDER BY seq
 `
 
 type ListWorkspaceClaimsRow struct {
-	ID            string
-	WorkspaceID   string
-	Base          string
-	Addresses     string
-	Principal     string
-	JobID         string
-	TriggerName   string
-	State         string
-	StartedAtMs   int64
-	EndedAtMs     int64
-	LeaseEndsAtMs int64
-	RenewedAtMs   int64
+	ID             string
+	WorkspaceID    string
+	Base           string
+	Addresses      string
+	Principal      string
+	JobID          string
+	TriggerName    string
+	State          string
+	StartedAtMs    int64
+	EndedAtMs      int64
+	LeaseEndsAtMs  int64
+	RenewedAtMs    int64
+	BlockerID      string
+	OverlapAddress string
 }
 
 func (q *Queries) ListWorkspaceClaims(ctx context.Context, workspaceID string) ([]ListWorkspaceClaimsRow, error) {
@@ -21768,6 +22067,8 @@ func (q *Queries) ListWorkspaceClaims(ctx context.Context, workspaceID string) (
 			&i.EndedAtMs,
 			&i.LeaseEndsAtMs,
 			&i.RenewedAtMs,
+			&i.BlockerID,
+			&i.OverlapAddress,
 		); err != nil {
 			return nil, err
 		}
@@ -24027,7 +24328,7 @@ UPDATE workspace_claims SET lease_ends_at_ms = $1, renewed_at_ms = $2
 WHERE id = $3 AND workspace_id = $4 AND principal = $5
   AND state = 'accepted' AND lease_ends_at_ms > $2
 RETURNING id, workspace_id, base, addresses, principal, job_id, trigger_name, state, started_at_ms, ended_at_ms,
-          lease_ends_at_ms, renewed_at_ms
+          lease_ends_at_ms, renewed_at_ms, blocker_id, overlap_address
 `
 
 type RenewWorkspaceClaimParams struct {
@@ -24039,18 +24340,20 @@ type RenewWorkspaceClaimParams struct {
 }
 
 type RenewWorkspaceClaimRow struct {
-	ID            string
-	WorkspaceID   string
-	Base          string
-	Addresses     string
-	Principal     string
-	JobID         string
-	TriggerName   string
-	State         string
-	StartedAtMs   int64
-	EndedAtMs     int64
-	LeaseEndsAtMs int64
-	RenewedAtMs   int64
+	ID             string
+	WorkspaceID    string
+	Base           string
+	Addresses      string
+	Principal      string
+	JobID          string
+	TriggerName    string
+	State          string
+	StartedAtMs    int64
+	EndedAtMs      int64
+	LeaseEndsAtMs  int64
+	RenewedAtMs    int64
+	BlockerID      string
+	OverlapAddress string
 }
 
 // Extends the lease of one accepted claim of one principal that has a lease
@@ -24077,6 +24380,8 @@ func (q *Queries) RenewWorkspaceClaim(ctx context.Context, arg RenewWorkspaceCla
 		&i.EndedAtMs,
 		&i.LeaseEndsAtMs,
 		&i.RenewedAtMs,
+		&i.BlockerID,
+		&i.OverlapAddress,
 	)
 	return i, err
 }
@@ -27423,8 +27728,9 @@ func (q *Queries) UpdateUnitSettings(ctx context.Context, arg UpdateUnitSettings
 
 const updateUnmanagedScan = `-- name: UpdateUnmanagedScan :exec
 UPDATE unmanaged_scans SET status = $1, reason = $2,
-    scopes_json = $3, counts_json = $4, ended_at_ms = $5
-WHERE namespace_id = $6 AND id = $7
+    scopes_json = $3, counts_json = $4, report_key = $5,
+    ended_at_ms = $6
+WHERE namespace_id = $7 AND id = $8
 `
 
 type UpdateUnmanagedScanParams struct {
@@ -27432,19 +27738,21 @@ type UpdateUnmanagedScanParams struct {
 	Reason      string
 	ScopesJson  string
 	CountsJson  string
+	ReportKey   string
 	EndedAtMs   int64
 	NamespaceID string
 	ID          string
 }
 
-// It replaces the status, the reason, the scopes, the counts and the end of the
-// sweep. The caller read the sweep in the same transaction.
+// It replaces the status, the reason, the scopes, the counts, the report key
+// and the end of the sweep. The caller read the sweep in the same transaction.
 func (q *Queries) UpdateUnmanagedScan(ctx context.Context, arg UpdateUnmanagedScanParams) error {
 	_, err := q.db.Exec(ctx, updateUnmanagedScan,
 		arg.Status,
 		arg.Reason,
 		arg.ScopesJson,
 		arg.CountsJson,
+		arg.ReportKey,
 		arg.EndedAtMs,
 		arg.NamespaceID,
 		arg.ID,

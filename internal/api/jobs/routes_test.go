@@ -470,7 +470,9 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 						ID: "jlv-1", ItemKey: "ik-secret", Version: 1, Chunks: 2, SHA256: "", Size: 42,
 						CreatedAt: at, ClosedAt: at.Add(time.Second), ExpiresAt: time.Time{}, RedactedAt: time.Time{},
 						ReplacedBy: "", Matches: 0,
+						Replaces: "",
 					},
+					Earlier: nil,
 				}},
 				StateVersion: "sv-1",
 				Plan: &job.PlanRef{

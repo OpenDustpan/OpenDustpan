@@ -6,7 +6,8 @@ to check its signature in your receiver, and how to send a test message to it.
 A notification destination is a place that gets notifications of a namespace.
 The server knows three kinds: an email address, a chat webhook (Slack, Microsoft
 Teams, Mattermost or Matrix) and a signed webhook. The API names a destination
-a `sink`.
+a `sink`. A new namespace with the name of a deleted namespace gets no sinks,
+subscriptions, notifications or deliveries of the old one.
 
 **This version sends one message to a destination: the test message.** The
 server does not yet send other notifications to a destination by itself. The

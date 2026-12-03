@@ -9,9 +9,10 @@
 // port. The package knows no wire format of a tool. The adapter of each tool
 // builds its own JSON from a release.
 //
-// The ports and the blob keys are shared by every tool. The Release shape is
-// not: it fits the providers and the modules of OpenTofu. A mirror of Pulumi
-// plugins needs its own release shape later.
+// The ports and the blob keys are shared by every tool. The kinds are not: a
+// provider and a module are for OpenTofu, and a plugin is for the Pulumi CLI.
+// Each kind has its own address and release rules, so a release of one kind is
+// never read as a release of another.
 package registry
 
 import (
@@ -53,6 +54,16 @@ var (
 	// a path that leaves the staging directory, a symlink, a duplicate name
 	// or a size, count or ratio above the limit. The text names the rule.
 	ErrBadArchive = errors.New("provider archive fails the unpack check")
+	// ErrAuthorizeFailed reports an authorizer that failed with an error that is
+	// not a denial. The request is refused (fail closed). The text is fixed: the
+	// cause of the failure never reaches the caller.
+	ErrAuthorizeFailed = errors.New("the authorizer failed; check the grants with opendustpan status and try again")
+	// ErrSpoolsBusy reports a plugin download that the server refused because
+	// all download spools of the installation are in use. The bound is the
+	// setting max-plugin-spools. The download can try again later.
+	ErrSpoolsBusy = errors.New(
+		"plugin download capacity is in use: try again later, or raise --max-plugin-spools (DUSTPAN_MAX_PLUGIN_SPOOLS)",
+	)
 )
 
 // Bounds of a release. The limits of the upload are a setting of the
@@ -81,6 +92,9 @@ type Kind string
 const (
 	KindProvider Kind = "provider"
 	KindModule   Kind = "module"
+	// KindPlugin is a Pulumi resource plugin: one .tar.gz archive for each
+	// platform, a checksums file and its detached signature.
+	KindPlugin Kind = "plugin"
 )
 
 var (
@@ -142,6 +156,10 @@ func (a Address) Validate() error {
 		if a.System != "" {
 			return fmt.Errorf("%w: a provider has no system", ErrInvalid)
 		}
+	case KindPlugin:
+		if a.System != "" {
+			return fmt.Errorf("%w: a plugin has no system", ErrInvalid)
+		}
 	case KindModule:
 		if !systemRE.MatchString(a.System) {
 			return fmt.Errorf("%w: system: use 1 to 64 lowercase letters and digits", ErrInvalid)
@@ -158,10 +176,15 @@ func (a Address) Validate() error {
 }
 
 // Label returns the label of an address for a record or a message:
-// "module/<name>/<system>". For a provider it returns "provider/<name>".
+// "module/<name>/<system>". For a provider it returns "provider/<name>", and
+// for a plugin "plugin/<name>".
 func (a Address) Label() string {
 	if a.Kind == KindModule {
 		return "module/" + a.Name + "/" + a.System
+	}
+
+	if a.Kind == KindPlugin {
+		return "plugin/" + a.Name
 	}
 
 	return "provider/" + a.Name
@@ -387,15 +410,8 @@ func (r Release) Validate() error {
 		return fmt.Errorf("%w: archive count", ErrInvalid)
 	}
 
-	var err error
-
-	if r.Address.Kind == KindModule {
-		err = r.validateModule()
-	} else {
-		err = r.validateProvider()
-	}
-
-	if err != nil {
+	// Defense in depth: the release check of a publish checks the kind too; this check does not rely on it.
+	if err := r.validateKind(); err != nil {
 		return err
 	}
 
@@ -432,6 +448,24 @@ func (r Release) SameContent(other Release) bool {
 	}
 
 	return slices.Equal(sorted(r.Archives), sorted(other.Archives))
+}
+
+// validateKind applies the release rules of the kind of r. It returns
+// ErrInvalid for a kind that has no rules.
+func (r Release) validateKind() error {
+	switch r.Address.Kind {
+	case KindModule:
+		return r.validateModule()
+	case KindPlugin:
+		return r.validatePlugin()
+	case KindProvider:
+		return r.validateProvider()
+	default:
+		// Defense in depth: Address.Validate refuses another kind in Validate. This
+		// branch stays so that a new kind never passes as a provider. It does not
+		// rely on the address check.
+		return fmt.Errorf("%w: kind", ErrInvalid)
+	}
 }
 
 // validateFiles checks the digests of r. Each digest names one file of the
@@ -498,12 +532,129 @@ func (r Release) validateProvider() error {
 
 		// An archive never has the name of the checksums file or of the
 		// signature file, and two archives never share a name or a platform.
-		if seenName[a.FileName] || seenPlatform[a.Platform] {
-			return fmt.Errorf("%w: duplicate or reserved archive name %q", ErrInvalid, a.FileName)
+		if err := claimArchive(seenName, seenPlatform, a); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// claimArchive records the file name and the platform of a in seenName and
+// seenPlatform. It returns ErrInvalid when either one is taken already: the name
+// of the checksums file and of the signature file are taken from the start. The
+// two checks are separate, so a repeat of a name with a new platform and a
+// repeat of a platform with a new name are each refused.
+func claimArchive(seenName, seenPlatform map[string]bool, a Archive) error {
+	// Both refusals keep the one text of a provider release, so that a provider
+	// publish gives the same error text as before.
+	if seenName[a.FileName] || seenPlatform[a.Platform] {
+		return fmt.Errorf("%w: duplicate or reserved archive name %q", ErrInvalid, a.FileName)
+	}
+
+	seenName[a.FileName] = true
+	seenPlatform[a.Platform] = true
+
+	return nil
+}
+
+// PluginSumsName returns the name of the checksums file of a plugin release:
+// "pulumi-resource-<name>-v<version>_SHA256SUMS".
+func PluginSumsName(name, version string) string {
+	return "pulumi-resource-" + name + "-v" + version + "_SHA256SUMS"
+}
+
+// PluginSignatureName returns the name of the signature file of a plugin
+// release: the name of the checksums file and ".sig".
+func PluginSignatureName(name, version string) string {
+	return PluginSumsName(name, version) + ".sig"
+}
+
+// PluginArchiveName returns the name of the archive of a plugin release for
+// platform ("<os>_<arch>"):
+// "pulumi-resource-<name>-v<version>-<os>-<arch>.tar.gz". The Pulumi CLI asks
+// for this name.
+func PluginArchiveName(name, version, platform string) string {
+	return "pulumi-resource-" + name + "-v" + version + "-" + strings.Replace(platform, "_", "-", 1) + ".tar.gz"
+}
+
+// validatePlugin checks the fields of a plugin release. A plugin has the
+// checksums file, the signature file, the fingerprint of the signing key and
+// one archive for each platform, all required as on a provider. It has no
+// protocol versions, and its archives have no H1 digest.
+func (r Release) validatePlugin() error {
+	name, version := r.Address.Name, r.Version
+
+	// A plugin has the file names that the release tools of the Pulumi CLI write.
+	// A name of a provider, of another plugin or of another version never passes.
+	if r.SumsFile != PluginSumsName(name, version) || !sha256RE.MatchString(r.SumsSHA256) {
+		return fmt.Errorf("%w: checksums file: use the name %s", ErrInvalid, PluginSumsName(name, version))
+	}
+
+	if r.SignatureFile != PluginSignatureName(name, version) || !sha256RE.MatchString(r.SignatureSHA256) ||
+		!fingerprintRE.MatchString(r.KeyFingerprint) {
+		return fmt.Errorf(
+			"%w: a plugin needs the signature file %s, its hash and a key fingerprint",
+			ErrInvalid, PluginSignatureName(name, version),
+		)
+	}
+
+	if len(r.Protocols) != 0 {
+		return fmt.Errorf("%w: a plugin has no protocol versions", ErrInvalid)
+	}
+
+	// Defense in depth: validatePluginArchive refuses an archive that has the name
+	// of the checksums file or of the signature file, because its exact-name rule
+	// accepts no other name. The seed stays so that claimArchive alone refuses a
+	// repeat of those names if that rule changes. It does not rely on the
+	// exact-name rule. A test through Release.Validate cannot fail on the removal
+	// of the seed alone, because the exact-name rule refuses first, so the seed is
+	// built by pluginClaimSeed, which a test reads directly.
+	seenName := pluginClaimSeed(r)
+
+	seenPlatform := map[string]bool{}
+
+	for _, a := range r.Archives {
+		if err := validatePluginArchive(name, version, a); err != nil {
+			return err
 		}
 
-		seenName[a.FileName] = true
-		seenPlatform[a.Platform] = true
+		// Defense in depth: the name follows from the platform, so a repeat of a
+		// platform is also a repeat of a name. Both checks stay so that a change
+		// of the name rule cannot let two archives share a platform. They do not
+		// rely on the name check above.
+		if err := claimArchive(seenName, seenPlatform, a); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// pluginClaimSeed returns the names that no archive of the plugin release r may
+// take: the name of the checksums file and of the signature file.
+func pluginClaimSeed(r Release) map[string]bool {
+	return map[string]bool{r.SumsFile: true, r.SignatureFile: true}
+}
+
+// validatePluginArchive checks one archive of version of the plugin name: its
+// hash and size, its platform, its file name and its empty H1 digest.
+func validatePluginArchive(name, version string, a Archive) error {
+	if err := validateArchive(a); err != nil {
+		return err
+	}
+
+	// Defense in depth: the file name check below refuses some of these platforms too; this check does not rely on it.
+	if !platformRE.MatchString(a.Platform) {
+		return fmt.Errorf("%w: archive %q: platform", ErrInvalid, a.FileName)
+	}
+
+	if want := PluginArchiveName(name, version, a.Platform); a.FileName != want {
+		return fmt.Errorf("%w: archive %q: use the name %s", ErrInvalid, a.FileName, want)
+	}
+
+	if a.H1 != "" {
+		return fmt.Errorf("%w: archive %q: a plugin archive has no H1 digest", ErrInvalid, a.FileName)
 	}
 
 	return nil

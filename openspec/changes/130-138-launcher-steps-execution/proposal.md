@@ -16,8 +16,8 @@ Errors the person may hit, and the one command that helps:
 
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
-| Step argument list breaks a bound. | The NEW command `opendustpan job steps validate` exits 2 and prints code `launcher.step-invalid` with the bound. At server intake the server answers 422 with code `runner.invalid` and the same bound. | `opendustpan job steps validate steps.json` |
-| Handoff token has no claim. | The server answers 409 with code `claim-lost` and stops the session. | `opendustpan status` |
+| Step argument list breaks a bound. | The NEW command `opendustpan job steps validate` exits 2 and prints code `launcher.step-invalid` with the bound. The server applies the same rules when a job is made and refuses a step list that breaks a bound with `job.ErrInvalid` (code `job.invalid`). | `opendustpan job steps validate steps.json` |
+| Handoff token has no claim. | The server answers 409 with code `claim-lost` (existing server behavior). The launcher stops the step and reports no exit. | `opendustpan status` |
 
 Evidence for the claims above:
 
@@ -29,7 +29,8 @@ Evidence for the claims above:
 
 - Launcher step start with no shell and strict argument bounds.
 - Step output streaming under the claim with ordered chunks.
-- One exit report per step with resume after launcher restart.
+- One exit report per step with resume after launcher restart. After each acknowledged chunk the state file holds `NextLogSeq`, the chunk count and the running SHA-256, so a restart during a running step reports the stored count and hash.
+- A missing work directory stops the launcher with `launcher.ExitSandbox` and an error that names the directory and the flag `--work-dir`. The reference page `docs/reference/launcher.md` states the rule next to the default of `--work-dir`.
 - The NEW command `opendustpan job steps validate` for local step files.
 
 Out of scope:
@@ -37,6 +38,7 @@ Out of scope:
 - Source filter checks and sweep claim rules, in part 4.
 - Runner pool and join token management, in part 1.
 - Runner poll and heartbeat claims, in part 2.
+- The server bound for a log chunk, the audit entry for a refused exit report and the refusal of a second exit code: they are in the change `runner-session-report-limits`.
 
 Depends on:
 
@@ -54,6 +56,7 @@ Each fact names its file, line and function on main. The change specifies only t
 
 - Main tests that the launcher stops a step. (`pkg/launcher/run/run_test.go:182 (func TestTheLauncherStopsAStep)`)
 - Main tests a runner operation started with its claim. (`pkg/durable/runner_claimed_test.go:16 (func TestRunnerRunsAnOperationStartedWithItsClaim)`)
+- The server keeps the first exit code of a step: a second report with another code gets 409 `conflict`, and the same code changes nothing. This change adds no server work for it. (`pkg/job/record.go:279 (func EndStepRecord)`, `internal/api/runnerapi/errors.go:273 (func writeError mapping of job.ErrConflict)`)
 - Main tests shell words in the dev banner. (`cmd/opendustpan/devbanner_test.go:124 (func TestShellWord)`)
 
 ## ADR check

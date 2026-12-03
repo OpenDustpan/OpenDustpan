@@ -367,11 +367,22 @@ func (s *Service) Grant(ctx context.Context, e audit.Entry, granter identity.Pri
 	}
 
 	// Defense in depth: the check of the actions of granter runs again in
-	// the transaction of the write. The reach of the principal is read
-	// here, before the write: the reach reads the grants, the roles, the
-	// callers and the principals of the whole installation.
+	// the transaction of the write. It runs here too, before the check of
+	// the kind of the grantee, so that a caller without the right to grant
+	// gets the same error for each grantee and learns nothing about its
+	// kind. The reach of the principal is read here, before the write: the
+	// reach reads the grants, the roles, the callers and the principals of
+	// the whole installation.
 	if reachErr := s.checkPrincipalReach(ctx, granter, in.Object, role); reachErr != nil {
 		return Grant{}, reachErr
+	}
+
+	if escErr := s.checkEscalation(ctx, granter, in.Object, role); escErr != nil {
+		return Grant{}, escErr
+	}
+
+	if agentErr := s.checkGranteeNotAgent(ctx, e, in.Subject, role); agentErr != nil {
+		return Grant{}, agentErr
 	}
 
 	chain, err := s.authz.chain(ctx, in.Object)
@@ -398,6 +409,72 @@ func (s *Service) Grant(ctx context.Context, e audit.Entry, granter identity.Pri
 	}
 
 	return g, nil
+}
+
+// ConnectGrantCheck returns the check that the connect store runs for the
+// ceiling grant g of an agent in the transaction of the connect write: the
+// role of g, as it is in that transaction, goes on the object of g and is
+// not protected, and granter still holds the action that the connect needs on
+// that object: server:manage-agent on the installation, and the
+// manage-access action of the object on any other object. It reads the chain
+// of the object of g before the write. It meets the grant checks port of the
+// agent service.
+func (s *Service) ConnectGrantCheck(ctx context.Context, granter identity.Principal, g Grant) (GrantCheck, error) {
+	chain, err := s.authz.chain(ctx, g.Object)
+	if err != nil {
+		return nil, err
+	}
+
+	return func(ctx context.Context, reads GrantReads) error {
+		w, ctx := s.within(ctx, reads, g.Object, chain)
+
+		r, err := w.GetRole(ctx, g.Role)
+		if err != nil {
+			return err
+		}
+
+		// Defense in depth: checkRoleOn refuses an unknown kind too. This
+		// check stays so that a new case in checkRoleOn cannot let an object
+		// of no known kind take a ceiling grant.
+		kind, ok := KindOf(g.Object)
+		if !ok {
+			return fmt.Errorf("%w: the object %q takes no ceiling grant of an agent", ErrInvalid, g.Object.String())
+		}
+
+		if err := checkRoleOn(kind, r); err != nil {
+			return err
+		}
+
+		// Defense in depth: NewConnectWrite accepts the two ceiling roles
+		// only, and Grant refuses a protected role for an agent. This check
+		// stays so that a role that changes to hold a sensitive action, or a
+		// caller that skips the constructor, cannot give the agent that role.
+		if IsProtectedRole(r) {
+			return fmt.Errorf(
+				"%w: the role %q is protected; an agent holds its ceiling grants only",
+				ErrInvalid, r.ID,
+			)
+		}
+
+		// Defense in depth: the connect service authorizes granter for the
+		// same action before it builds the write. This check stays so that a
+		// grant that a revoke made stale, or a caller that skips the service,
+		// cannot give the agent a role on an object that granter cannot
+		// manage.
+		return w.authz.Authorize(ctx, granter, connectGrantAction(kind), g.Object)
+	}, nil
+}
+
+// connectGrantAction returns the action that the granter of a ceiling grant
+// of an agent holds on an object of kind: server:manage-agent on the
+// installation, and the manage-access action of the object on any other
+// object.
+func connectGrantAction(kind ObjectKind) identity.Action {
+	if kind == ObjectInstallation {
+		return identity.ActionServerManageAgent
+	}
+
+	return manageAccessAction(kind)
 }
 
 // GetGrant returns the current grant with the ID id, or ErrNotFound.
@@ -530,6 +607,17 @@ func (s *Service) ListGrants(ctx context.Context, obj identity.Object, req PageR
 	}
 
 	return out, nil
+}
+
+// GrantsOf returns the current grants of subject, on every object. A read
+// takes no audit entry.
+func (s *Service) GrantsOf(ctx context.Context, subject Subject) ([]Grant, error) {
+	grants, err := s.store.GrantsOf(ctx, subject)
+	if err != nil {
+		return nil, fmt.Errorf("read grants of %s: %w", subject.String(), err)
+	}
+
+	return grants, nil
 }
 
 // grantFilters checks the holder and role filters of req and sets them on
@@ -967,6 +1055,59 @@ func (s *Service) isSiteAdministrator(ctx context.Context, caller identity.Princ
 	}
 
 	return true, nil
+}
+
+// checkGranteeNotAgent refuses a protected role for a grantee of the kind
+// agent, and writes its denied entry. The caller runs it after the granter
+// is authorized, so a caller without the right learns nothing about the
+// kind of the grantee.
+//
+// Defense in depth: the connect transaction refuses a protected role for the
+// kind agent too, in its grant check. This check stays so that a caller that
+// skips the connect cannot give Dusty a role above its ceiling: an agent
+// holds its ceiling grants only.
+func (s *Service) checkGranteeNotAgent(ctx context.Context, e audit.Entry, subject Subject, role Role) error {
+	if subject.Kind != SubjectPrincipal || !IsProtectedRole(role) {
+		return nil
+	}
+
+	p, err := s.directory.GetPrincipal(ctx, subject.ID)
+	if err != nil {
+		// Fail closed: a grantee that cannot be read may be an agent.
+		return s.refuseAgentGrant(ctx, e, role.ID, "the grantee of a protected role cannot be read",
+			fmt.Errorf("grant subject %s: %w", subject.String(), err))
+	}
+
+	if p.Kind == principal.KindAgent {
+		return s.refuseAgentGrant(ctx, e, role.ID, "a protected role is not for an agent", fmt.Errorf(
+			"%w: the role %q is protected; an agent holds its ceiling grants only",
+			ErrInvalid, role.ID,
+		))
+	}
+
+	return nil
+}
+
+// refuseAgentGrant appends one entry of the outcome denied for the refused
+// grant of the protected role roleID, with the cause, in the scope of the
+// installation, and returns err. The refusal changes no record, so the entry
+// is the only write. The entry holds no value of the input. A failed append
+// joins its error to err.
+func (s *Service) refuseAgentGrant(ctx context.Context, e audit.Entry, roleID, cause string, err error) error {
+	e.At = s.Now()
+	e.Namespace = audit.ServerScope
+	e.Kind = audit.KindChange
+	e.Outcome = audit.OutcomeDenied
+	e.Object = RoleRef(roleID)
+	e.Changes = []audit.Change{{
+		Key: "cause", Old: nil, New: cause, Layer: "", TakesEffect: "",
+	}}
+
+	if _, appendErr := s.store.AppendServer(ctx, e); appendErr != nil {
+		return errors.Join(err, fmt.Errorf("append the audit entry of a refused grant: %w", appendErr))
+	}
+
+	return err
 }
 
 // limitReadable reports whether caller may read the gate configuration of

@@ -150,6 +150,18 @@ var classes = []class{
 		only: "", extra: nil,
 	},
 	{name: backup.RemovedPasskeys, table: backup.TablePasskeys, link: colPrincipalID, only: "", extra: nil},
+	{
+		name: backup.RemovedAgentRecords, table: backup.TableAgentSponsor, link: colPrincipalID, only: "",
+		extra: func(d Dialect) string {
+			return "sponsor_id IN " + d.devPrincipals() + " OR added_by IN " + d.devPrincipals() +
+				" OR principal_id IN (SELECT principal_id FROM " + backup.TableAgentRecord +
+				" WHERE creator_id IN " + d.devPrincipals() + ")"
+		},
+	},
+	{
+		name: backup.RemovedAgentRecords, table: backup.TableAgentRecord, link: colPrincipalID, only: "",
+		extra: func(d Dialect) string { return "creator_id IN " + d.devPrincipals() },
+	},
 }
 
 // where returns the SQL condition of the rows of c that the strip removes.

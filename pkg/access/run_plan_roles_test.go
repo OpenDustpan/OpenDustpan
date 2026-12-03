@@ -29,6 +29,8 @@ func TestUnitRunPlanBuiltInRoles(t *testing.T) {
 		{role: access.RoleSiteAdministrator, want: true},
 		{role: access.RoleTokenManager, want: false},
 		{role: access.RoleFreezeBreaker, want: false},
+		{role: access.RoleAgentToolsRead, want: false},
+		{role: access.RoleAgentTools, want: true},
 	}
 
 	if got, want := len(cases), len(access.BuiltInRoles()); got != want {

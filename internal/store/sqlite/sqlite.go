@@ -1661,21 +1661,32 @@ func (s *Store) fencedTx(
 	begin func(context.Context, func(q *db.Queries) error) error,
 ) error {
 	return begin(ctx, func(q *db.Queries) error {
-		version, err := q.GetFailoverVersion(ctx, fence.Namespace.String())
-		if errors.Is(err, sql.ErrNoRows) {
-			return namespace.ErrNotFound
-		}
-
-		if err != nil {
-			return fmt.Errorf("read failover version: %w", err)
-		}
-
-		if version != fence.FailoverVersion {
-			return namespace.ErrFenced
+		if err := checkNamespaceFence(ctx, q, fence); err != nil {
+			return err
 		}
 
 		return fn(q)
 	})
+}
+
+// checkNamespaceFence checks fence against the failover version of its
+// namespace in the transaction of q. It returns namespace.ErrNotFound for a
+// missing namespace and namespace.ErrFenced for a stale version.
+func checkNamespaceFence(ctx context.Context, q *db.Queries, fence namespace.Fence) error {
+	version, err := q.GetFailoverVersion(ctx, fence.Namespace.String())
+	if errors.Is(err, sql.ErrNoRows) {
+		return namespace.ErrNotFound
+	}
+
+	if err != nil {
+		return fmt.Errorf("read failover version: %w", err)
+	}
+
+	if version != fence.FailoverVersion {
+		return namespace.ErrFenced
+	}
+
+	return nil
 }
 
 func (s *Store) migrate(ctx context.Context) error {

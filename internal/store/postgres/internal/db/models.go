@@ -66,6 +66,13 @@ type AgentEgressAllowlistRule struct {
 	Http int32
 }
 
+type AgentRecord struct {
+	PrincipalID     string
+	FallbackGroupID string
+	CreatorID       string
+	CreatedAtMs     int64
+}
+
 type AgentSecretItem struct {
 	Ref          string
 	Name         string
@@ -78,6 +85,13 @@ type AgentSecretItem struct {
 type AgentSecretRef struct {
 	Ref    string
 	Secret string
+}
+
+type AgentSponsor struct {
+	PrincipalID string
+	SponsorID   string
+	AddedBy     string
+	AddedAtMs   int64
 }
 
 type AuditChainCheck struct {
@@ -1530,6 +1544,7 @@ type UnmanagedScan struct {
 	Reason      string
 	ScopesJson  string
 	CountsJson  string
+	ReportKey   string
 	CreatedAtMs int64
 	EndedAtMs   int64
 }
@@ -1650,19 +1665,21 @@ type WorkspaceBlameItem struct {
 }
 
 type WorkspaceClaim struct {
-	ID            string
-	WorkspaceID   string
-	Seq           int64
-	Base          string
-	Addresses     string
-	Principal     string
-	JobID         string
-	TriggerName   string
-	State         string
-	StartedAtMs   int64
-	EndedAtMs     int64
-	LeaseEndsAtMs int64
-	RenewedAtMs   int64
+	ID             string
+	WorkspaceID    string
+	Seq            int64
+	Base           string
+	Addresses      string
+	Principal      string
+	JobID          string
+	TriggerName    string
+	State          string
+	StartedAtMs    int64
+	EndedAtMs      int64
+	LeaseEndsAtMs  int64
+	RenewedAtMs    int64
+	BlockerID      string
+	OverlapAddress string
 }
 
 type WorkspaceClaimTouch struct {
