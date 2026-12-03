@@ -341,11 +341,15 @@ func (h *Handler) freezeByID(ctx context.Context, ns namespace.Name, id string) 
 			return none, fmt.Errorf("list freezes: %w", err)
 		}
 
+		if len(freezes) == 0 {
+			return none, fmt.Errorf("%w: freeze %s", errFreezeUnlisted, id)
+		}
+
 		if i := slices.IndexFunc(freezes, func(f job.Freeze) bool { return f.ID == id }); i >= 0 {
 			return freezes[i], nil
 		}
 
-		if len(freezes) == 0 || len(freezes) < page.Limit {
+		if len(freezes) < page.Limit {
 			return none, fmt.Errorf("%w: freeze %s", errFreezeUnlisted, id)
 		}
 
