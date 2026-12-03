@@ -4,12 +4,12 @@
 
 ## 1. Failing tests first
 
-- [ ] 1.1 Write failing tests for a direct grant, a group grant and a member add, each with a covering and a non-covering caller and each with a revoke that commits between the read and the write, in the NEW file pkg/access/cover_grant_test.go. Check: go test ./pkg/access/... ./pkg/principal/... fails on main
-- [ ] 1.2 Write failing conformance tests for concurrent grant, member add and revoke on both adapters, in the NEW conformance file pkg/store/storetest/cover_concurrent.go, which the adapter test files of internal/store/sqlite and internal/store/postgres run. Check: go test -timeout 60m ./pkg/store/... fails on main
+- [ ] 1.1 Write failing tests for a direct grant, a group grant and a member add, each with a covering and a non-covering caller and each with a revoke that commits between the read and the write, in the NEW file pkg/access/cover_grant_test.go. Check: go test ./pkg/access/... ./pkg/principal/... fails on main, because the cover check of `Service.checkPrincipalReach` (`pkg/access/service.go:1687`) and of `Service.checkGroupReach` (`pkg/principal/service.go:913`) runs before the write, so a revoke that commits between the read and the write does not stop the write
+- [ ] 1.2 Write failing conformance tests for concurrent grant, member add and revoke on both adapters, in the NEW conformance file pkg/store/storetest/cover_concurrent.go, which the adapter test files of internal/store/sqlite and internal/store/postgres run. Check: go test -timeout 60m ./pkg/store/... fails on main, because the store port of `pkg/principal/store.go` has no check of the cover inside the write transaction
 
 ## 2. Implementation
 
-- [ ] 2.1 Add the cover proof, the check inside the write transaction and the approved reach in pkg/access/service.go, pkg/principal/service.go (AddMember, line 509) and the store port of pkg/principal/store.go, with conformance cases in the NEW file pkg/principal/principaltest/cover_member_add.go. Check: go test ./pkg/access/... ./pkg/principal/... passes
+- [ ] 2.1 Add the cover proof, the check inside the write transaction and the approved reach in pkg/access/service.go, pkg/principal/service.go (AddMember, line 529) and the store port of pkg/principal/store.go, with conformance cases in the NEW file pkg/principal/principaltest/cover_member_add.go. Check: go test ./pkg/access/... ./pkg/principal/... passes
 
 ## 3. Store adapters and backup
 
