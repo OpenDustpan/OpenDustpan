@@ -65,8 +65,8 @@ func TestGrantCoveredRoundTripsTheReach(t *testing.T) {
 	t.Parallel()
 
 	reach, err := DecodeApprovedReach(`[{"action":"server:read","object":"@server"}]`)
-	if err != nil {
-		t.Fatalf("decode the reach: %v", err)
+	if err != nil || len(reach) != 1 {
+		t.Fatalf("decode the reach: %v (%d pairs)", err, len(reach))
 	}
 
 	var base Grant

@@ -379,21 +379,6 @@
         ],
         "type": "object"
       },
-      "ApprovedReachResponse": {
-        "properties": {
-          "action": {
-            "type": "string"
-          },
-          "object": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "action",
-          "object"
-        ],
-        "type": "object"
-      },
       "Approvers": {
         "properties": {
           "groups": {
@@ -6131,12 +6116,6 @@
       },
       "OwnGrant": {
         "properties": {
-          "approvedReach": {
-            "items": {
-              "$ref": "#/components/schemas/ApprovedReachResponse"
-            },
-            "type": "array"
-          },
           "canGrantAccess": {
             "type": "boolean"
           },
@@ -6227,7 +6206,6 @@
           }
         },
         "required": [
-          "approvedReach",
           "canGrantAccess",
           "effectiveFromMs",
           "effectiveUntilMs",
