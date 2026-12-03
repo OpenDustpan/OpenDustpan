@@ -23,9 +23,9 @@ Errors the person may hit, and the one command that helps:
 
 Evidence for the claims above:
 
-- The access limits run on every state write, also for a job token, and read only the kind and the credential of the principal, the age of the authentication and the unit. Proof: `pkg/gate/facts.go:487 (AccessFacts)` has the fields Schema, Principal, AuthAgeSeconds and Unit, and `rg -n "RefProtected|EventSource" pkg/gate/facts.go` finds only the profile group (`ProfileFacts.RefProtected`).
-- The claim of a job token holds no ref, no protected flag and no source. Proof: `pkg/gate/service.go:23 (JobClaim)` has the fields Job, Phase, PassedApply and Units.
-- The engine accepts one schema minor for every subject. Proof: `pkg/gate/cedargo/schema.go:31 (knownMinor)` is one constant, and `schemaCache.get` compares each schema to it. A new field of the access schema needs the minor 1 and leaves each decision point at 0, so the check must know the subject.
+- The access limits run on every state write, also for a job token, and read only the kind and the credential of the principal, the age of the authentication and the unit. Proof: `pkg/gate/facts.go:487 (type AccessFacts)` has the fields Schema, Principal, AuthAgeSeconds and Unit, and `rg -n "RefProtected|EventSource" pkg/gate/facts.go` finds only the profile group (`ProfileFacts.RefProtected`).
+- The claim of a job token holds no ref, no protected flag and no source. Proof: `pkg/gate/service.go:23 (type JobClaim)` has the fields Job, Phase, PassedApply and Units.
+- The engine accepts one schema minor for every subject. Proof: `pkg/gate/cedargo/schema.go:31 (const knownMinor)` is one constant, and `schemaCache.get` compares each schema to it. A new field of the access schema needs the minor 1 and leaves each decision point at 0, so the check must know the subject.
 
 ## What Changes
 
@@ -61,14 +61,14 @@ Where the path still costs the person time or surprises them:
 
 Each fact names its file, line and function on main. The change specifies only the difference.
 
-- The access facts hold the schema, the principal, the age of the authentication and the unit. (`pkg/gate/facts.go:487 (AccessFacts)`)
-- The service builds the access facts of each limit check from the subject and the unit. (`pkg/gate/access.go:86 (Service.checkLimits)`)
-- The access schema is version 1.0. (`pkg/gate/access.go:27 (accessSchema)`)
-- The job claim of a job token holds the job, the phase, the apply flag and the units. (`pkg/gate/service.go:23 (JobClaim)`)
-- The subject source reads the job of a job token and builds its claim. (`pkg/dustpan/jobclaim.go:62 (jobClaimSubjects.claim)`)
-- The Cedar context of an access limit declares the principal, the age and the unit. (`pkg/gate/cedargo/schema.go:68 (accessContext)`)
-- The schema cache compares each schema to one known minor. (`pkg/gate/cedargo/schema.go:92 (schemaCache.get)`)
-- The access limits run on every state write, also with a job token. (`pkg/gate/statewrite.go:65 (Service.GuardStateWrite)`)
+- The access facts hold the schema, the principal, the age of the authentication and the unit. (`pkg/gate/facts.go:487 (type AccessFacts)`)
+- The service builds the access facts of each limit check from the subject and the unit. (`pkg/gate/access.go:51 (func Service.checkLimits)`)
+- The access schema is version 1.0. (`pkg/gate/access.go:27 (func accessSchema)`)
+- The job claim of a job token holds the job, the phase, the apply flag and the units. (`pkg/gate/service.go:23 (type JobClaim)`)
+- The subject source reads the job of a job token and builds its claim. (`pkg/dustpan/jobclaim.go:63 (func jobClaimSubjects.claim)`)
+- The Cedar context of an access limit declares the principal, the age and the unit. (`pkg/gate/cedargo/schema.go:68 (const accessContext)`)
+- The schema cache compares each schema to one known minor. (`pkg/gate/cedargo/schema.go:92 (func schemaCache.get)`)
+- The access limits run on every state write, also with a job token. (`pkg/gate/statewrite.go:73 (func Service.GuardStateWrite)`)
 
 ## ADR check
 
