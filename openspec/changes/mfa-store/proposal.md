@@ -16,7 +16,7 @@ Evidence for the claims above:
 
 - The ports exist and have no adapter. Proof: pkg/mfa, internal/stepup, pkg/mfa/mfatest
 - The change `mfa` needs the stores. Proof: openspec/changes/mfa/proposal.md
-- The port comments of `ConfirmTOTP` and `ResetTOTP` promise a revoke of the step-up credentials of the earlier factor, and no step-up credential type, table or issuer exists. Proof: `internal/stepup/stepup.go:687` (`ConfirmTOTP`), `internal/stepup/stepup.go:735` (`ResetTOTP`), and `rg -n -i 'step_up_cred' internal/store` gives no line.
+- The port comments of `ConfirmTOTP` and `ResetTOTP` promise a revoke of the step-up credentials of the earlier factor, and no step-up credential type, table or issuer exists. Proof: `internal/stepup/stepup.go:686` (`ConfirmTOTP`), `internal/stepup/stepup.go:729` (`ResetTOTP`), and `rg -n -i 'step_up_cred' internal/store` gives no line.
 
 ## What Changes
 
