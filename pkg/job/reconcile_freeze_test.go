@@ -112,17 +112,23 @@ type freezingStore struct {
 	listedFreezes
 }
 
-// reconcileResult returns the result of a run with the given counts.
-func reconcileResult(dispatched, waiting, failed int) job.ReconcileResult {
+// reconcileResult returns the result of a run with the given counts. Every
+// refusal of the freeze gate keeps the job queued, so no run of this test
+// fails a job: Failed stays 0.
+func reconcileResult(dispatched, waiting int) job.ReconcileResult {
 	return job.ReconcileResult{
 		Ended: 0, Expired: 0, Dispatched: dispatched, Gated: 0, Replanned: 0, Waiting: waiting, Skipped: 0,
-		Failed: failed,
+		Failed: 0,
 	}
 }
 
-// TestReconcileDispatchGuardsTheFreeze checks the guard of the reconcile on its
-// own: the store has no freeze rule, so each refusal comes from the service.
-func TestReconcileDispatchGuardsTheFreeze(t *testing.T) {
+// TestReconcileDispatchWritesDenialEachPass checks that the reconcile writes
+// one denial entry for each refused queued job in each pass. Every error of
+// checkFreeze writes its entry with its reason: a missing freeze store, a
+// failed freeze read, and too many freezes each refuse and record their reason.
+// Layer: the reconcile. Remove the denyFrozen call of dispatch and this test
+// fails.
+func TestReconcileDispatchWritesDenialEachPass(t *testing.T) {
 	t.Parallel()
 
 	unit, err := identity.UnitObject("opentofu", "acme", "network")
@@ -135,7 +141,6 @@ func TestReconcileDispatchGuardsTheFreeze(t *testing.T) {
 		EndsAt: time.Time{}, CreatedBy: "bo", EndedBy: "",
 	}}, err: nil}
 
-	// freezes nil gives a job store that is no job.FreezeStore.
 	tests := []struct {
 		name       string
 		freezes    *listedFreezes
@@ -143,20 +148,22 @@ func TestReconcileDispatchGuardsTheFreeze(t *testing.T) {
 		want       job.ReconcileResult
 		applied    int32
 		denied     int
+		wantReason string
 	}{
-		{"active freeze keeps the job queued", active, nil, reconcileResult(0, 1, 0), 0, 1},
-		{"a store that is no freeze store fails closed", nil, nil, reconcileResult(0, 0, 1), 0, 0},
+		{"active freeze keeps the job queued", active, nil, reconcileResult(0, 1), 0, 1, "frz-1"},
+		{"a store that is no freeze store fails closed", nil, nil, reconcileResult(0, 1), 0, 1, "no freeze store"},
 		{
 			"break-glass passes", active, &job.BreakGlass{Reason: "outage", Freeze: "frz-1"},
-			reconcileResult(1, 0, 0), 1, 0,
+			reconcileResult(1, 0), 1, 0, "",
 		},
 		{
 			"a failed freeze read fails closed",
-			&listedFreezes{FreezeStore: nil, freezes: nil, err: errFreezeRead}, nil, reconcileResult(0, 0, 1), 0, 0,
+			&listedFreezes{FreezeStore: nil, freezes: nil, err: errFreezeRead}, nil, reconcileResult(0, 1), 0, 1,
+			"freeze read failed",
 		},
 		{
 			"no freeze dispatches", &listedFreezes{FreezeStore: nil, freezes: nil, err: nil}, nil,
-			reconcileResult(1, 0, 0), 1, 0,
+			reconcileResult(1, 0), 1, 0, "",
 		},
 	}
 
@@ -164,38 +171,99 @@ func TestReconcileDispatchGuardsTheFreeze(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			queued := newFreezeJob(unit)
-			queued.BreakGlass = tt.breakGlass
-			store := &queuedStore{Store: nil, queued: *queued, applied: atomic.Int32{}, denied: nil, denyErr: nil}
-
-			var jobs job.Store = store
-			if tt.freezes != nil {
-				jobs = freezingStore{queuedStore: store, listedFreezes: *tt.freezes}
-			}
-
-			r, err := job.NewReconciler(job.ReconcilerConfig{
-				Store: jobs, Namespaces: acmeNamespaces{}, QueueTimeout: 0, DispatchTimeout: 0, StateTimeout: 0,
-				MaxPlanAge: 0, Approvers: gate.ApproverPolicy{Production: false, IsDev: nil}, Batch: 0, Now: nil,
-				FreshGuard: freshstep.Guard{}, Log: nil,
-			})
-			if err != nil {
-				t.Fatalf("NewReconciler = %v", err)
-			}
-
-			res, err := r.Reconcile(t.Context())
-			if err != nil || res != tt.want {
-				t.Fatalf("Reconcile = %+v, %v; want %+v", res, err, tt.want)
-			}
-
-			if got := store.applied.Load(); got != tt.applied {
-				t.Fatalf("Apply calls = %d, want %d", got, tt.applied)
-			}
-
-			// A dispatch that a freeze refuses writes one denial entry. No
-			// other case here writes one.
-			checkDeniedCount(t, store, tt.denied)
+			reconcileDispatchDenial(t, unit, tt)
 		})
 	}
+}
+
+func reconcileDispatchDenial(t *testing.T, unit identity.Object, tt struct {
+	name       string
+	freezes    *listedFreezes
+	breakGlass *job.BreakGlass
+	want       job.ReconcileResult
+	applied    int32
+	denied     int
+	wantReason string
+},
+) {
+	t.Helper()
+
+	queued := newFreezeJob(unit)
+	queued.BreakGlass = tt.breakGlass
+	store := &queuedStore{Store: nil, queued: *queued, applied: atomic.Int32{}, denied: nil, denyErr: nil}
+
+	var jobs job.Store = store
+	if tt.freezes != nil {
+		jobs = freezingStore{queuedStore: store, listedFreezes: *tt.freezes}
+	}
+
+	cfg := job.ReconcilerConfig{
+		Store: jobs, Namespaces: acmeNamespaces{}, QueueTimeout: 0, DispatchTimeout: 0, StateTimeout: 0,
+		MaxPlanAge: 0, Approvers: gate.ApproverPolicy{Production: false, IsDev: nil}, Batch: 0, Now: nil,
+		FreshGuard: freshstep.Guard{}, Log: nil,
+	}
+
+	r, err := job.NewReconciler(cfg)
+	if err != nil {
+		t.Fatalf("NewReconciler = %v", err)
+	}
+
+	res, err := r.Reconcile(t.Context())
+	if err != nil || res != tt.want {
+		t.Fatalf("Reconcile = %+v, %v; want %+v", res, err, tt.want)
+	}
+
+	if got := store.applied.Load(); got != tt.applied {
+		t.Fatalf("Apply calls = %d, want %d", got, tt.applied)
+	}
+
+	checkDeniedCount(t, store, tt.denied)
+
+	if tt.wantReason != "" {
+		e := store.denied[0]
+		if !strings.Contains(e.Reason, tt.wantReason) {
+			t.Fatalf("denial reason = %q, want %q", e.Reason, tt.wantReason)
+		}
+	}
+}
+
+// TestReconcileDispatchNoDedupeTwoPasses checks that two reconcile passes over
+// one refused queued job write two denial entries: no dedupe, because each pass
+// is a separate refusal.
+func TestReconcileDispatchNoDedupeTwoPasses(t *testing.T) {
+	t.Parallel()
+
+	unit, err := identity.UnitObject("opentofu", "acme", "network")
+	if err != nil {
+		t.Fatalf("unit object: %v", err)
+	}
+
+	queued := newFreezeJob(unit)
+	store := &queuedStore{Store: nil, queued: *queued, applied: atomic.Int32{}, denied: nil, denyErr: nil}
+	freezes := listedFreezes{FreezeStore: nil, freezes: []job.Freeze{{
+		ID: "frz-1", Namespace: "acme", Reason: "release week", StartsAt: freezeTestNow().Add(-time.Hour),
+		EndsAt: time.Time{}, CreatedBy: "bo", EndedBy: "",
+	}}, err: nil}
+
+	cfg := job.ReconcilerConfig{
+		Store: freezingStore{queuedStore: store, listedFreezes: freezes}, Namespaces: acmeNamespaces{},
+		QueueTimeout: 0, DispatchTimeout: 0, StateTimeout: 0, MaxPlanAge: 0,
+		Approvers: gate.ApproverPolicy{Production: false, IsDev: nil}, Batch: 0, Now: nil,
+		FreshGuard: freshstep.Guard{}, Log: nil,
+	}
+
+	r, err := job.NewReconciler(cfg)
+	if err != nil {
+		t.Fatalf("NewReconciler = %v", err)
+	}
+
+	for range 2 {
+		if _, err := r.Reconcile(t.Context()); err != nil {
+			t.Fatalf("Reconcile = %v", err)
+		}
+	}
+
+	checkDeniedCount(t, store, 2)
 }
 
 // Layer: the reconcile. Remove the denyFrozen call of dispatch and this test

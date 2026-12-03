@@ -25,8 +25,11 @@ var ErrNoActiveFreeze = errors.New(
 
 // ErrFreezeDamaged reports a stored change freeze that this version cannot
 // read, such as an active freeze with an empty ID. A store returns it and
-// never reads such a row as "no freeze": the dispatch fails closed.
-var ErrFreezeDamaged = errors.New("a stored change freeze is damaged")
+// never reads such a row as "no freeze": the dispatch fails closed. List the
+// freezes with GET /api/dustpan/v1/namespaces/{namespace}/freezes.
+var ErrFreezeDamaged = errors.New(
+	"a stored change freeze is damaged; list the freezes with GET /api/dustpan/v1/namespaces/{namespace}/freezes",
+)
 
 // CheckReason checks the reason of a freeze or of a break-glass start. It
 // returns ErrInvalid for a reason of fewer than 1 or more than 500 characters,
@@ -76,8 +79,11 @@ const maxFreezePages = 20
 
 // ErrTooManyFreezes reports a namespace with more current and future freezes
 // than the freeze gate reads. The gate fails closed: it never reads the
-// freezes that it did not see as "no freeze".
-var ErrTooManyFreezes = errors.New("the namespace has too many current and future change freezes to check")
+// freezes that it did not see as "no freeze". List the freezes with
+// GET /api/dustpan/v1/namespaces/{namespace}/freezes.
+var ErrTooManyFreezes = errors.New(
+	"the namespace has too many current and future change freezes to check; list the freezes with GET /api/dustpan/v1/namespaces/{namespace}/freezes",
+)
 
 // findActiveFreeze returns the freeze of ns that is active at at, and false
 // when no freeze is active. It reads the freezes that end after at, or never

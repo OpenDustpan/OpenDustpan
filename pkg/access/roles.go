@@ -186,8 +186,25 @@ func accountAdministratorActions() []identity.Action {
 	return append(out, Actions(FamilyDelegation)...)
 }
 
+// familyRoleActions returns the actions of the built-in roles whose action
+// set is exactly one action family, and reports whether id is such a role.
+func familyRoleActions(id string) ([]identity.Action, bool) {
+	switch id {
+	case RoleAdmin:
+		return Actions(FamilyData), true
+	case RoleTokenManager:
+		return Actions(FamilyDelegation), true
+	}
+
+	return nil, false
+}
+
 // builtInActions returns the actions of the built-in role id.
 func builtInActions(id string) []identity.Action {
+	if actions, ok := familyRoleActions(id); ok {
+		return actions
+	}
+
 	switch id {
 	case RoleViewer:
 		return viewerActions()
@@ -195,8 +212,6 @@ func builtInActions(id string) []identity.Action {
 		return writerActions()
 	case RoleMaintainer:
 		return maintainerActions()
-	case RoleAdmin:
-		return Actions(FamilyData)
 	case RoleInstallationOperator:
 		// The break-freeze action is an operator action that only RoleFreezeBreaker
 		// and RoleSiteAdministrator hold, so this role leaves it out.
@@ -212,8 +227,6 @@ func builtInActions(id string) []identity.Action {
 		out = append(out, Actions(FamilyData)...)
 
 		return append(out, Actions(FamilyDelegation)...)
-	case RoleTokenManager:
-		return Actions(FamilyDelegation)
 	case RoleAgentToolsRead:
 		return agentToolsReadActions()
 	case RoleAgentTools:

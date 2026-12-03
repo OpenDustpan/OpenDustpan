@@ -35,6 +35,21 @@ const (
 // it has just ended. The answer is a 500 with the generic text.
 var errFreezeUnlisted = errors.New("the store does not list an ended freeze")
 
+// errFreezePageToken is the refusal of a page token of the freeze list. It is an
+// errPageToken, so the answer is 400, and its text names the list route.
+var errFreezePageToken error = freezePageTokenError{}
+
+type freezePageTokenError struct{}
+
+func (freezePageTokenError) Error() string {
+	return "invalid query parameter: pageToken does not belong to this query; " +
+		"start again without it: GET " + freezesPath
+}
+
+func (freezePageTokenError) Is(target error) bool {
+	return target == errPageToken
+}
+
 // freezeBody is the body of the request that creates a freeze. A field that is
 // not in this type fails the request.
 type freezeBody struct {
@@ -92,7 +107,7 @@ func parseFreezePageQuery(r *http.Request, ns namespace.Name) (freezePageQuery, 
 	if err := pagetoken.Decode(raw, &wire); err != nil || wire.After == "" || wire.StartsMs <= 0 ||
 		!ident.Valid(wire.After, maxIDLength) ||
 		!pagetoken.SameFingerprint(wire.Fingerprint, freezePageFingerprint(ns)) {
-		return q, errPageToken
+		return q, errFreezePageToken
 	}
 	q.after = job.FreezeCursor{StartsAt: time.UnixMilli(wire.StartsMs).UTC(), ID: wire.After}
 
@@ -210,6 +225,18 @@ func (h *Handler) endFreeze(w http.ResponseWriter, r *http.Request, p identity.P
 
 	ended, err := h.freezeByID(ctx, t.ns.Name, active.ID)
 	if err != nil {
+		// The end is stored and its success entry is written. The read for the
+		// answer failed, so the refusal of the answer has its own entry.
+		reason := reasonFreezeRead
+
+		switch {
+		case errors.Is(err, errFreezeUnlisted):
+			reason = reasonFreezeUnlisted
+		case errors.Is(err, job.ErrFreezeDamaged):
+			reason = reasonFreezeDamaged
+		}
+
+		h.recordFreezeRefusal(ctx, r, p, t.ns.Name, reason)
 		h.writeError(ctx, w, err)
 
 		return
@@ -354,6 +381,8 @@ const (
 	reasonPageToken      = "the page token of the freeze list is not valid"
 	reasonFreezeRead     = "the change freezes could not be read"
 	reasonFreezeDamaged  = "a stored change freeze is damaged"
+
+	reasonFreezeUnlisted = "the store does not list the ended change freeze"
 )
 
 // recordFreezeRefusal records a refusal of a freeze write, which checks
