@@ -69,14 +69,15 @@ Stored schema, in the baseline of each dialect, in name order, timestamps in Uni
 
 | Table | Columns | Keys |
 | --- | --- | --- |
-| `redactions` | `id`, `namespace_id`, `unit_id`, `kind`, `item_id`, `cause`, `reason`, `actor_subject`, `actor_token_id`, `actor_job_id`, `item_key_id`, `audit_hash`, `blob_keys`, `redacted_at_ms`, `audit_id` | primary key `id`; index on `namespace_id, item_id` |
-| `redaction_targets` | `redaction_id`, `ordinal`, `kind`, `ref`, `state` (`pending` or `done`), `done_at_ms`, `attempts`, `last_try_at_ms`, `last_error`, `updated_at_ms` | primary key `redaction_id, ordinal`; foreign key to `redactions` |
+| `redactions` | `id`, `namespace_id`, `tool`, `unit_id`, `kind`, `item_id`, `cause`, `reason`, `actor_subject`, `actor_token_id`, `actor_job_id`, `item_key_id`, `audit_hash`, `blob_keys`, `redacted_at_ms` | primary key `id`; unique on `namespace_id, tool, unit_id, kind, item_id`; index on `namespace_id, tool, unit_id, redacted_at_ms, id` |
+| `redaction_targets` | `redaction_id`, `ordinal`, `kind`, `ref`, `state` (`pending` or `done`), `done_at_ms`, `attempts`, `last_try_at_ms`, `last_error` | primary key `redaction_id, ordinal`; unique on `redaction_id, ref`; foreign key to `redactions` |
 
 Each column stores one field of `history.Redaction` or `history.ShredTarget` (`pkg/history/redaction.go`), which `history.RedactionLog` reads and writes (task 2.2):
 
 | Column | Purpose |
 | --- | --- |
 | `actor_subject`, `actor_token_id`, `actor_job_id` | The three fields of `history.Actor`: who redacted, by which token and from which job. They replace one `actor` column, so a record names the actor by stable IDs. |
+| `tool` | The tool of the unit (`history.Redaction.Item.Unit.Tool`), as the ledger record names it. With `namespace_id` and `unit_id` it names the unit, so two tools that use the same unit ID stay apart. |
 | `item_key_id` | The ID of the item key that the redaction shredded (`history.Redaction.ItemKey`). The record keeps the ID, never the key. |
 | `audit_hash` | The hash of the audit entry that the redaction wrote. A restore copies it from the ledger. It is a hash, never content. |
 | `blob_keys` | The keys of the content blobs that the shred operation deletes later. |
