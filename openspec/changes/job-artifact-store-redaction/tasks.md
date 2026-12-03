@@ -65,7 +65,7 @@
   - Check: `make e2e`
   - Confirmed by: CI
   - OpenDustpan: `e2e/job_log_redaction_test.go`
-- [ ] 6.3 Update the redact section of `docs/guides/jobs.md`: read the version ID, redact, read the log, read the audit entry, and what stays (key shredded, blobs deleted later). A test runs each command. `make docs-lint` passes on each edited guide.
+- [x] 6.3 Update the redact section of `docs/guides/jobs.md`: read the version ID, redact, read the log, read the audit entry, and what stays (key shredded, blobs deleted later). A test runs each command. `make docs-lint` passes on each edited guide.
   - Check: `make docs-lint` passes on each edited guide, and the docs command test
   - Confirmed by: CI
   - OpenDustpan: `docs/guides/jobs.md`
