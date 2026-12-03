@@ -26,6 +26,7 @@ func SettingDeclarations() []setting.Declaration {
 			// Turning the feature off lets each address in.
 			ReducesSecurity: func(old, next string) bool { return old == "true" && next != "true" },
 			Doc:             "Check the installation list on each console sign-in and each request with a credential.",
+			Limit:           0,
 		},
 		{
 			Key: SettingInstallation, Level: setting.LevelInstallation, Kind: setting.KindString, Default: "",
@@ -36,6 +37,7 @@ func SettingDeclarations() []setting.Declaration {
 			ReducesSecurity: listReducesSecurity,
 			Doc: fmt.Sprintf("The installation list: at most %d CIDRs or addresses, joined with a comma.",
 				MaxEntries),
+			Limit: 0,
 		},
 	}
 }

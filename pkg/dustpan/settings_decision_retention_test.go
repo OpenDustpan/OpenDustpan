@@ -199,6 +199,7 @@ func storeRawRetention(t *testing.T, store setting.Store, value string) {
 		Key: gate.RetentionKey, Level: setting.LevelInstallation, Kind: setting.KindString, Default: "0",
 		Secret: false, Database: true, StaticCredentialHost: false, Apply: setting.ApplyLive,
 		Check: nil, ReducesSecurity: nil, Doc: "A declaration with no check, for a test.",
+		Limit: 0,
 	}})
 	if err != nil {
 		t.Fatalf("registry: %v", err)
