@@ -6,6 +6,7 @@ Two runner jobs apply disjoint changes to one workspace at the same time. Each j
 
 1. **Serve base per claim.** Serve reads under a claim from the named base state version, never from latest. Reads without a claim return latest. How a request names its claim is an open question for the owner.
 2. **Merge per instance with atomic commit.** Merge uploads one resource instance at a time and commit with compare-and-swap on the serial in one fenced transaction. A conflict on one instance refuses the whole upload. A failed merge writes nothing.
+3. **Write the merged state through the existing path.** The merged state is stored through the streamed-write path of the workspace service (`copyBlob` and `storeContent`), which records the MD5 of the content. The merge adds no new MD5 call site.
 
 ## Structure
 
