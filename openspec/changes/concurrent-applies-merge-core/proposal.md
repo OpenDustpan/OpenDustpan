@@ -30,7 +30,7 @@ Evidence for the claims above:
 
 ## What Changes
 
-- **SECURITY.** Bind the apply claim to the state version at create: the create call (`POST /api/v2/workspaces/{id}/state-versions`, job token in the Authorization header) stores the claim ID and the base state version ID with the pending version. The upload routes stay `ScopeUpload` with the capability as the credential and read the binding from the stored version. A claim-bound upload takes the merge path, checks claim liveness in its commit transaction (409 `claim.ended`), and answers a retry with the same capability and content with 200 and no second merge. A version with no binding takes the existing path
+- **SECURITY.** Bind the apply claim to the state version at create: the create call (`POST /api/v2/workspaces/{id}/state-versions`, job token in the Authorization header) stores the claim ID and the base state version ID with the pending version. The upload routes keep their upload scope with the capability as the credential and read the binding from the stored version. A claim-bound upload takes the merge path, checks claim liveness in its commit transaction (409 `claim.ended`), and answers a retry with the same capability and content with 200 and no second merge. A version with no binding takes the existing path
 - Serve workspace state reads under a claim from the base state version named by the claim
 - Merge state uploads one resource instance at a time under claim fence
 - Commit each merged state version with the next serial in one transaction with compare-and-swap and crash safety
