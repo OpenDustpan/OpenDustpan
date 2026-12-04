@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/passkeystore"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/internal/store/storeerr"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/mfa"
+	"opendustpan.org/opendustpan/pkg/principal"
 )
 
 var _ mfa.PasskeyStore = (*Store)(nil)
@@ -90,6 +92,55 @@ func (s *Store) RemovePasskey(ctx context.Context, personID, id string, e audit.
 
 	return s.inAuditedTx(ctx, e, func(q *db.Queries) error {
 		return passkeystore.RemovePasskey(ctx, passkeyTx{q: q}, personID, id)
+	})
+}
+
+// RotatePasskey implements mfa.PasskeyStore.
+func (s *Store) RotatePasskey(ctx context.Context, personID, oldID string, next mfa.Passkey, e audit.Entry) error {
+	// Defense in depth: the handler decodes the body and the service validates
+	// next too. This check does not rely on them, so that a new caller cannot
+	// store a passkey that no store must hold.
+	if err := next.Validate(); err != nil {
+		return err
+	}
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	return s.inAuditedTx(ctx, e, func(q *db.Queries) error {
+		return passkeystore.RotatePasskey(ctx, passkeyTx{q: q}, personID, oldID, next)
+	})
+}
+
+// AddBreakGlassPerson implements mfa.PasskeyStore. The person, its first
+// passkey and the entry commit in one transaction, or none of them does. The
+// entry names both records: its object is the principal reference and its
+// changes name the first passkey.
+func (s *Store) AddBreakGlassPerson(
+	ctx context.Context, p principal.Principal, first mfa.Passkey, e audit.Entry,
+) error {
+	// Defense in depth: the service builds the entry in the server scope with
+	// the principal reference and the passkey ID. This check does not rely on
+	// it. It does not rely on the append of the entry either, which does not
+	// refuse an entry of another scope. A new caller therefore cannot write
+	// the entry to another scope or with an invalid entry.
+	if err := validServerEntry(e); err != nil {
+		return err
+	}
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	return s.inTx(ctx, func(q *db.Queries) error {
+		if err := passkeystore.AddBreakGlassPerson(ctx, passkeyTx{q: q}, p, first); err != nil {
+			return err
+		}
+
+		if _, err := appendAuditEntry(ctx, q, e); err != nil {
+			return fmt.Errorf("append audit entry: %w", err)
+		}
+
+		return nil
 	})
 }
 
@@ -194,6 +245,22 @@ func (t passkeyTx) CreatePasskey(ctx context.Context, r passkeystore.Row) (int64
 		SignCount:      r.SignCount,
 		BackupEligible: r.BackupEligible,
 		CreatedAtMs:    r.CreatedAtMs,
+	})
+
+	return n, passkeyErr(err)
+}
+
+func (t passkeyTx) CreatePrincipal(ctx context.Context, p principal.Principal) (int64, error) {
+	n, err := t.q.CreatePrincipal(ctx, db.CreatePrincipalParams{
+		ID:          p.ID,
+		Subject:     p.Subject,
+		DisplayName: p.DisplayName,
+		Kind:        string(p.Kind),
+		Source:      string(p.Source),
+		CreatedAtMs: codec.Millis(p.CreatedAt),
+		UpdatedAtMs: codec.Millis(p.UpdatedAt),
+		Namespace:   p.Namespace.String(),
+		BreakGlass:  p.BreakGlass,
 	})
 
 	return n, passkeyErr(err)

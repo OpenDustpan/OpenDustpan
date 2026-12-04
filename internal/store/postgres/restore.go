@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/stack"
 )
 
@@ -254,25 +255,23 @@ func (s *Store) swapInWithBreakGlassFloor(
 
 	at := codec.FromMillis(nowMs)
 
-	before, beforeErr := countWorkingBreakGlass(ctx, s.queries.WithTx(tx), at)
-	if beforeErr != nil {
-		return beforeErr
+	q := s.queries.WithTx(tx)
+
+	floor := principal.NewBreakGlassChange(nil, "", swapReader{q: q, at: at})
+
+	if err := principal.Enforce(ctx, floor); err != nil {
+		return err
 	}
 
 	if err := s.swapIn(ctx, tx, srv, in, kept); err != nil {
 		return err
 	}
 
-	after, afterErr := countWorkingBreakGlass(ctx, s.queries.WithTx(tx), at)
-	if afterErr != nil {
-		return afterErr
-	}
-
-	if err := checkBreakGlassPasswords(ctx, s.queries.WithTx(tx)); err != nil {
+	if err := checkBreakGlassPasswords(ctx, q); err != nil {
 		return err
 	}
 
-	return checkWorkingBreakGlassFloor(before, after)
+	return principal.Enforce(ctx, floor)
 }
 
 // swapInTarget is the target of swapIn: the plan of the swap and the live

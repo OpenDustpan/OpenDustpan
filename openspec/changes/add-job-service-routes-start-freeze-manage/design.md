@@ -104,7 +104,7 @@ end
 
 ## Contract
 
-The port `FreezeStore` stays as on main (`pkg/job/gate.go`). This change adds these members in NEW `pkg/job/freeze.go`. `StartDenier` is a NEW one-method port: `job.Store` is at the interfacebloat limit of 8 methods, so the start check is a separate port, as `FinalVersionReader` is ((read only) `pkg/job/store.go`).
+The port `FreezeStore` stays as on main (`pkg/job/gate.go`). This change adds the sentinels and the guard in NEW `pkg/job/freeze.go`. `StartDenier` is a one-method port that is on main in `pkg/job/store.go`, beside `Store` (read only): `job.Store` is at the interfacebloat limit of 8 methods, so the denial write is a separate port, as `FinalVersionReader` is.
 
 ```go
 // ErrFreezeActive is returned by the guard when an active freeze of the
@@ -115,13 +115,17 @@ var ErrFreezeActive = errors.New("an active freeze exists")
 // active freeze.
 var ErrNoActiveFreeze = errors.New("no active freeze")
 
-// StartDenier is the NEW port of the start check. It is separate from Store,
-// which has 8 methods.
+// StartDenier records a start that the server refused. Each SQL store adapter
+// implements it beside Store and runs its cases in package jobtest. For a
+// Store that does not implement it, the service still refuses the start, and
+// its error says that no denial entry exists.
 type StartDenier interface {
-	// DenyStart returns ErrFrozen when an active freeze of ns exists. It
-	// returns an error that wraps ErrInvalid for an empty ns. It changes
-	// nothing.
-	DenyStart(ctx context.Context, ns namespace.Name) error
+	// DenyStart appends e, the entry of a start that the server refused, in
+	// one fenced transaction. It changes nothing else. It returns
+	// namespace.ErrFenced for a stale fence, and ErrInvalid for an entry
+	// whose outcome is not denied, or that fails audit.Entry.Validate, or
+	// that names another namespace than the fence. An error stores nothing.
+	DenyStart(ctx context.Context, fence namespace.Fence, e audit.Entry) error
 }
 
 // CheckReason returns ErrInvalid for a reason of fewer than 1 or more than

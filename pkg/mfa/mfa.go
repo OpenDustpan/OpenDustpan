@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
@@ -94,6 +95,10 @@ var (
 	// than the stored counter, when either one is not 0. The store then
 	// suspends the passkey.
 	ErrCounterRegressed = errors.New("passkey signature counter went back")
+	// ErrOutsideReach reports a rotation by a caller whose reach does not cover
+	// the reach of the person, a reach that cannot be read, a caller with no
+	// principal or an empty person ID. The store wrote no row.
+	ErrOutsideReach = errors.New("the reach of the caller does not cover the reach of the person")
 	// ErrSuspended reports a passkey that a counter regression suspended.
 	ErrSuspended = errors.New("passkey is suspended")
 	// ErrVoid reports a pending sign-in after PendingMaxFailures wrong
@@ -225,6 +230,38 @@ type PasskeyStore interface {
 	// passkey of another person, and localuser.ErrDemoFixed for the demo
 	// person.
 	RemovePasskey(ctx context.Context, personID, id string, e audit.Entry) error
+	// RotatePasskey inserts next and ends the passkey oldID of the person
+	// personID, and appends e, in one transaction: the new passkey exists
+	// before the old one ends, and no commit leaves the person without one.
+	// It locks the row of the person first, so two rotations of one account
+	// run one after the other. It returns ErrInvalid for next that
+	// Validate refuses or that belongs to another person, ErrAlreadyExists
+	// for a passkey ID or a credential ID that any person holds, ErrNotFound
+	// for oldID that is not a passkey of personID and for a person that is
+	// not a break-glass account, ErrSuspended for a suspended oldID, which
+	// keeps its suspension, and localuser.ErrDemoFixed for the demo person.
+	// A failed insert changes nothing.
+	RotatePasskey(ctx context.Context, personID, oldID string, next Passkey, e audit.Entry) error
+	// AddBreakGlassPerson stores the break-glass person p and its first
+	// passkey, and appends e, in one transaction. The person and the passkey
+	// are stored together or not at all: a failed passkey insert leaves no
+	// person and no entry. The entry names both records with their stable IDs:
+	// its object is the principal reference of p and its changes name the
+	// first passkey. It returns ErrInvalid for a person that is not a
+	// break-glass person of the installation, and for a passkey that
+	// Passkey.Validate refuses or that belongs to another person. It returns
+	// principal.ErrAlreadyExists for a person ID or a subject that a principal
+	// holds, and the errors of AddPasskey for the passkey.
+	AddBreakGlassPerson(ctx context.Context, p principal.Principal, first Passkey, e audit.Entry) error
+	// SignInChallengeStore holds the challenges of the ceremonies.
+	SignInChallengeStore
+}
+
+// SignInChallengeStore is the persistence port of the ceremony challenges.
+// It is a separate interface that PasskeyStore embeds because the interfacebloat
+// linter allows at most 8 methods in one interface, and PasskeyStore with the
+// rotation and the add of a break-glass person would have 9.
+type SignInChallengeStore interface {
 	// CreateChallenge deletes the challenges that expired at c.CreatedAt and
 	// stores c keyed by d. It returns ErrInvalid for a value that
 	// Challenge.Validate refuses, and ErrAlreadyExists when d is taken. For a

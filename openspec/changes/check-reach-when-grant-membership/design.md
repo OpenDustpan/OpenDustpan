@@ -1,6 +1,6 @@
 ## Context
 
-A grant and a member add are act-as paths. On main the reach check runs before the write transaction. This change moves the check into the transaction and stores the approved reach.
+A grant and a member add are act-as paths. On main the reach check runs before the write transaction. This change keeps that check and adds a second cover check inside the write transaction, and stores the approved reach. The check before the transaction stays as a defense-in-depth layer: it refuses a non-covering caller before the write takes any lock, and it does not rely on the check in the transaction. Removing it is a defect of the implementation.
 
 ## Decisions
 
