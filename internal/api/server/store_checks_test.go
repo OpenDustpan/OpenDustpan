@@ -112,6 +112,8 @@ func newStoreCheckFixtureWithTarget(
 		StoreChecks:        svc,
 		Settings:           nil,
 		GitHostLinks:       nil,
+		LockRecorder:       nil,
+		NamespaceRecorder:  nil,
 	})
 	if err != nil {
 		t.Fatalf("handler: %v", err)
