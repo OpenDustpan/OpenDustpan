@@ -4,7 +4,7 @@ Context read and write by stable ID and the unit focus view on top of accepted p
 
 ## Decisions
 
-1. **Adapters implement ports, handlers map stable IDs.** The SQL adapters implement the existing ports without new write paths in pkg/graph. Context writes go through pkg/objectcontext only. The NEW focus handler maps tool plus stable IDs to graph.Focus and enforces limits before any store read. Edge reads go through dependency.Store.Edges with per-hop cap 5000 and truncated flag. Namespace purge deletes object_context rows and a recreated namespace gets a new ID with no carryover.
+1. **Adapters implement ports, handlers map stable IDs.** The context routes and tables exist on main and do not change. The NEW focus handler maps tool plus stable IDs to graph.Focus and enforces limits before any store read. Edge reads go through an adapter of `graph.EdgeReader` over `Dependents` and `Sources` with per-hop cap 5000 and truncated flag; the adapter cuts to limit+1 and costs one query for each unit for each hop. Namespace purge deletes object_context rows and a recreated namespace gets a new ID with no carryover.
 
 ## Structure
 
