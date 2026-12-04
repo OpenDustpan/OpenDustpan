@@ -375,6 +375,28 @@ func (s *Store) CreateNamespace(ctx context.Context, ns namespace.Namespace) err
 	})
 }
 
+// CreateNamespaceRecording implements audit.NamespaceRecorder. It persists ns
+// and appends rec in the audit scope of the new namespace in the same
+// transaction. A failed append rolls the whole transaction back.
+func (s *Store) CreateNamespaceRecording(ctx context.Context, ns namespace.Namespace, rec audit.Conditional) error {
+	fence := namespace.Fence{Namespace: ns.Name, FailoverVersion: ns.FailoverVersion}
+	if err := checkFencedEntry(fence, rec.Entry); err != nil {
+		return err
+	}
+
+	return s.inTx(ctx, func(q *db.Queries) error {
+		if err := insertNamespaceRow(ctx, q, codec.ToNamespaceRow(ns)); err != nil {
+			return err
+		}
+
+		if _, _, err := appendConditionalAuditEntry(ctx, q, rec); err != nil {
+			return fmt.Errorf("append audit entry: %w", err)
+		}
+
+		return nil
+	})
+}
+
 // GetNamespace implements namespace.Store.
 func (s *Store) GetNamespace(ctx context.Context, name namespace.Name) (namespace.Namespace, error) {
 	row, err := s.queries.GetNamespace(ctx, name.String())
