@@ -55,7 +55,7 @@ Each fact names its file, line and function on main. The change specifies only t
 - The grant service refuses a grant of a delegation role on a service principal when the reach does not cover, before the write. (`pkg/access/service.go:1687 (Service.checkPrincipalReach)`)
 - The service calls that check from the grant. (`pkg/access/service.go:354 (Service.Grant)`)
 - The member add checks the reach of every service principal that the grants of the group reach. (`pkg/access/service.go:953 (Service.CheckGroupReach)`)
-- The principal service calls that check before the member add. (`pkg/principal/service.go:913 (Service.checkGroupReach)`)
+- The principal service calls that check before the member add. (`pkg/principal/service.go:965 (Service.checkGroupReach)`)
 
 ## Owner decisions that apply
 
