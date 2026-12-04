@@ -54,6 +54,17 @@ func hasLockEntry(entries []audit.Entry) bool {
 	return false
 }
 
+// hasEntryOfObject reports whether entries holds an entry with the object.
+func hasEntryOfObject(entries []audit.Entry, object string) bool {
+	for i := range entries {
+		if entries[i].Object == object {
+			return true
+		}
+	}
+
+	return false
+}
+
 func testCreateNamespaceWithGrantRecordingCommits(t *testing.T, s access.Store) {
 	t.Helper()
 
@@ -87,6 +98,10 @@ func testCreateNamespaceWithGrantRecordingCommits(t *testing.T, s access.Store) 
 	}
 	if !hasLockEntry(listing.Entries) {
 		t.Fatalf("conditional entry not found in %+v", listing.Entries)
+	}
+	// The chain of the new namespace holds the entry of the creator grant too.
+	if !hasEntryOfObject(listing.Entries, access.GrantRef(g)) {
+		t.Fatalf("entry of the creator grant %q not found in %+v", access.GrantRef(g), listing.Entries)
 	}
 }
 
