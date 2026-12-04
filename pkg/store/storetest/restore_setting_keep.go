@@ -455,6 +455,7 @@ func setRawRestoreAccessSetting(t *testing.T, store setting.Store, value string)
 		Key: backup.SettingRestoreAccessTables, Level: setting.LevelInstallation, Kind: setting.KindString,
 		Default: backup.RestoreAccessSettingDefault, Secret: false, Database: true, StaticCredentialHost: false,
 		Apply: setting.ApplyLive, Check: nil, ReducesSecurity: nil, Doc: "free text, for a hostile backup row",
+		Limit: 0,
 	}})
 	if err != nil {
 		t.Fatalf("raw registry: %v", err)

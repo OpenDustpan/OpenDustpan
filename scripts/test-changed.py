@@ -172,13 +172,23 @@ def only_unused_directives(report):
     )
 
 
+def lint_argv(args, report):
+    """Return args with the report flags. The text output stays on stdout,
+    so that the user sees each finding. A make target gets the flags through
+    LINT_FLAGS, because make does not pass a flag to its recipe."""
+    flags = ["--output.text.path=stdout", f"--output.json.path={report}"]
+    if args and args[0] == "make":
+        return [*args, "LINT_FLAGS=" + " ".join(flags)]
+    return [*args, *flags]
+
+
 def run_lint(args, root):
-    """Run golangci-lint. Return its status, or 0 when only nolintlint
-    findings about an unused directive made it fail."""
+    """Run golangci-lint, directly or through a make target. Return its
+    status, or 0 when only nolintlint findings about an unused directive
+    made it fail."""
     with tempfile.TemporaryDirectory() as tmp:
         report = os.path.join(tmp, "report.json")
-        # The text output stays on stdout, so that the user sees each finding.
-        code = run([*args, "--output.text.path=stdout", f"--output.json.path={report}"], root)
+        code = run(lint_argv(args, report), root)
         if code != 1 or not os.path.exists(report):
             return code
         with open(report, encoding="utf-8") as f:
@@ -270,7 +280,7 @@ def main(argv):
         if shutil.which(tool) is None:
             note(f"{tool} is not installed; skipped {name}")
             continue
-        runner = run_lint if name == "golangci-lint" else run
+        runner = run_lint if tool == "golangci-lint" else run
         if runner(argv, root) != 0:
             failed.append(name)
     if failed:
@@ -325,6 +335,16 @@ def selftest():
     assert names == ["go test"], names
     names = [name for name, _, _ in package_checks(["a"], ["a"], "1m")]
     assert names == ["golangci-lint", "golangci-lint of the journal build", "nilaway", "go test"], names
+
+    # Both lint steps get the report flags: the journal step through LINT_FLAGS.
+    lint_steps = [argv for _, tool, argv in package_checks(["a"], [], "1m") if tool == "golangci-lint"]
+    assert len(lint_steps) == 2, lint_steps
+    direct = lint_argv(lint_steps[0], "/t/r.json")
+    assert direct[-2:] == ["--output.text.path=stdout", "--output.json.path=/t/r.json"], direct
+    journal = lint_argv(lint_steps[1], "/t/r.json")
+    assert journal[:3] == lint_steps[1][:3] and journal[-1] == (
+        "LINT_FLAGS=--output.text.path=stdout --output.json.path=/t/r.json"), journal
+    assert not any(a.startswith("--output") for a in journal), journal
 
     # A partial lint run does not fail on a nolintlint finding of an unused directive.
     # The marker is split, so that nolint-check does not read the text as a marker.

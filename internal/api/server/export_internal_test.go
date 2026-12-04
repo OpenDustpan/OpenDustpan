@@ -4,13 +4,65 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/localusersvc"
+	"opendustpan.org/opendustpan/internal/mfasvc"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/session"
 )
+
+// The helpers below serve the black-box tests of the rotation handler. The
+// tests call the handler without the route in front of it, so the checks of
+// the handler are the only layer that they reach.
+
+// NewBreakGlassRotateRefusalHandlerForTest returns a handler that has only an
+// authorizer, an audit store and a clock. It has no principal service and no
+// passkey service, so a handler check that is removed reads the account first
+// and fails on the missing service.
+func NewBreakGlassRotateRefusalHandlerForTest(
+	authz identity.Authorizer, entries audit.ServerStore, now time.Time,
+) *Handler {
+	h := new(Handler)
+	h.authz = authz
+	h.audit = entries
+	h.logger = slog.New(slog.DiscardHandler)
+	h.now = func() time.Time { return now }
+
+	return h
+}
+
+// WithoutAccessForTest returns a copy of h with no access service, as a server
+// that wires none.
+func WithoutAccessForTest(h *Handler) *Handler {
+	c := *h
+	c.access = nil
+
+	return &c
+}
+
+// ServeBreakGlassRotateForTest calls the rotation handler of h with p as the
+// caller, without the route and its checks.
+func ServeBreakGlassRotateForTest(h *Handler, w http.ResponseWriter, r *http.Request, p identity.Principal) {
+	h.rotateBreakGlass(w, r, p, identity.ServerObject())
+}
+
+// ServeBreakGlassAddForTest calls the add handler of h with p as the caller,
+// without the route and its checks.
+func ServeBreakGlassAddForTest(h *Handler, w http.ResponseWriter, r *http.Request, p identity.Principal) {
+	h.addBreakGlass(w, r, p, identity.ServerObject())
+}
+
+// ServeBreakGlassStaleRefusalForTest answers r with the refusal of a
+// break-glass write whose fresh check returned a stale sign-in, with p as the
+// caller. The request of the test decides whether a console session is
+// present.
+func ServeBreakGlassStaleRefusalForTest(h *Handler, w http.ResponseWriter, r *http.Request, p identity.Principal) {
+	h.breakGlassRefusal(r.Context(), w, r, p, reauthenticateError{url: localSignInPath, window: time.Hour})
+}
 
 // WithPrincipalForTest returns ctx carrying p, as enforce stores the caller
 // before it runs a resolver, so a test can call a resolver directly.
@@ -269,4 +321,25 @@ func FirstAdminErrorForTest(err error) error { return firstAdminError(err) }
 // server_test.
 func GateScopeOfForTest(r *http.Request, obj identity.Object) (gate.Scope, error) {
 	return gateScopeOf(r, obj)
+}
+
+// CheckBreakGlassDisplayNameForTest calls the display name check of the
+// break-glass routes alone. The routes decode the body as JSON, and JSON
+// decoding replaces each invalid UTF-8 byte with U+FFFD, so only this call
+// brings an invalid UTF-8 name to the UTF-8 branch of the check.
+func CheckBreakGlassDisplayNameForTest(s string) error {
+	return checkBreakGlassDisplayName(s)
+}
+
+// BreakGlassDisplayNameRuneForTest reports whether the allowlist of the
+// break-glass display name accepts r.
+func BreakGlassDisplayNameRuneForTest(r rune) bool {
+	return breakGlassDisplayNameRune(r)
+}
+
+// BreakGlassActorForTest returns the actor that the break-glass routes build
+// for r, so a test can reach the branch of a request with no console session
+// without the fresh check in front of it.
+func BreakGlassActorForTest(r *http.Request, e audit.Entry, p identity.Principal) *mfasvc.Actor {
+	return breakGlassActor(r, e, p)
 }

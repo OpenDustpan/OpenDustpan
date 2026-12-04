@@ -91,7 +91,7 @@ func readFailStart(
 		Gates:      readFailGates{},
 		Fences:     readFailFences{fence: fence},
 		Denials:    fx.Denials,
-		Freezes:    nil, Switches: nil, Now: nil, NewID: nil,
+		Freezes:    fx.Harness.Freezes, Switches: nil, Now: nil, NewID: nil,
 		Log:       slog.New(slog.DiscardHandler),
 		Approvers: nil, MaxPlanAge: 0, Groups: nil, Artifacts: nil, FreshGuard: freshstep.Guard{},
 	})

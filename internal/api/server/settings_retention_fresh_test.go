@@ -20,6 +20,7 @@ func retentionRegistry(t *testing.T) *setting.Registry {
 		Key: gate.RetentionKey, Level: setting.LevelInstallation, Kind: setting.KindInt, Default: "0",
 		Secret: false, Database: true, StaticCredentialHost: false, Apply: setting.ApplyLive,
 		Check: gate.RetentionCheck, ReducesSecurity: gate.RetentionReducesSecurity, Doc: "Retention.",
+		Limit: 0,
 	}})
 	if err != nil {
 		t.Fatalf("registry: %v", err)

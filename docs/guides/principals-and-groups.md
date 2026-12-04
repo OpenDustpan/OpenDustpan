@@ -23,6 +23,13 @@ A change that needs a fresh sign-in is made in the console. The console sends th
 | `workload` | A machine that proves its identity with a JWT or a client certificate. |
 | `agent` | An agent that acts for a person. A person cannot create it through this API. `GET /api/server/principals` filters by it. |
 
+A create request for a person, a service or a workload with the subject `dusty`
+answers `400` with the code `agent.subject-reserved`. The subject belongs to the
+agent principal. The model connect service refuses a sponsor list with the
+code `agent.sponsor-invalid` when a sponsor is not a person or is disabled, or
+when the list does not hold 1 to 5 sponsors. No HTTP route makes the connect
+yet.
+
 ## Create a principal
 
 `POST /api/server/principals` creates an installation principal. The caller

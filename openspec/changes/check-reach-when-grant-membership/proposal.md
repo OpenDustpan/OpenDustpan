@@ -22,7 +22,7 @@ Errors the person may hit, and the one command that helps:
 | --- | --- | --- |
 | A grant is refused because the caller reach does not cover the target reach at the time of the write. | 403 with text that names the target principal and the missing actions. The server stores no grant. | `GET /api/server/principals/{id}/access-review` |
 | A member add is refused because the caller reach does not cover a target of the group at the time of the write. | 403 with text that names the target principal and the missing actions. The server adds no membership. | `GET /api/server/principals/{id}/access-review` |
-| Two writes fail on a serialization conflict three times. | 409 with text that asks the caller to repeat the call. The server stores nothing. | repeat the same call |
+| The context of a write ends while the write waits for the lock of the scope @server. | The existing error of the context. The server stores nothing and appends no entry. | repeat the same call |
 
 Evidence for the claims above:
 
@@ -34,7 +34,8 @@ Evidence for the claims above:
 
 - The grant service checks cover again inside the write transaction of a grant of a role with a delegation action on a service principal, and stores the approved reach with the grant as a sorted set of action and object pairs.
 - The member add checks cover again inside the write transaction for each service principal that the grants of the group reach.
-- A serialization failure retries up to 3 times. After the third failure the server answers 409 and stores nothing.
+- Each write that changes a reach input takes the advisory lock of the scope @server before the cover reads, in a fixed order. No retry and no new error exist. Both adapters run the same lock-wait conformance case.
+- The grants rows that the store tests build by hand get the key approved_reach with the empty text (the backup stage refuses a row of 14 members).
 - The access review export lists the approved reach of each grant.
 
 Out of scope:
@@ -54,10 +55,10 @@ Where the path still costs the person time or surprises them:
 
 Each fact names its file, line and function on main. The change specifies only the difference.
 
-- The grant service refuses a grant of a delegation role on a service principal when the reach does not cover, before the write. (`pkg/access/service.go:1546 (Service.checkPrincipalReach)`)
+- The grant service refuses a grant of a delegation role on a service principal when the reach does not cover, before the write. (`pkg/access/service.go:1687 (Service.checkPrincipalReach)`)
 - The service calls that check from the grant. (`pkg/access/service.go:354 (Service.Grant)`)
-- The member add checks the reach of every service principal that the grants of the group reach. (`pkg/access/service.go:865 (Service.CheckGroupReach)`)
-- The principal service calls that check before the member add. (`pkg/principal/service.go:879 (Service.checkGroupReach)`)
+- The member add checks the reach of every service principal that the grants of the group reach. (`pkg/access/service.go:953 (Service.CheckGroupReach)`)
+- The principal service calls that check before the member add. (`pkg/principal/service.go:913 (Service.checkGroupReach)`)
 
 ## Owner decisions that apply
 
@@ -97,6 +98,6 @@ Questions considered and answered:
 
 - Must the cover check run in the write transaction? Yes. The reads of the reach are not in the transaction on main, so a concurrent revoke can pass the check (ADR 70 decision 3).
 - What does the edge store as approved reach? A sorted set of action and object pairs of the target at approval time. The check is a subset test.
-- What retry rule applies? Up to 3 retries on a serialization failure, then 409.
+- What retry rule applies? None. The write waits for the existing exclusive lock of the scope @server under READ COMMITTED, as the host recovery of ADR 245 and the gap-free sequences of ADR 154 do, so the waiter reads the commit of the writer that held the lock. A serializable transaction is not used: its snapshot comes before the wait.
 
 Drafted by the spec factory of the spec compiler from the roadmap, the issues and the ADRs. Every quote, path and ADR citation was checked by code.

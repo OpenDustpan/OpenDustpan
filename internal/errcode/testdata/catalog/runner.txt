@@ -5,4 +5,5 @@ runner.not-found
 runner.pool-exists
 runner.pool-in-use
 runner.retired
+runner.sweep-no-finish
 runner.token-used

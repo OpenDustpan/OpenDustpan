@@ -16,7 +16,7 @@ Evidence for the claims above:
 
 - The ports exist and have no adapter. Proof: pkg/mfa, internal/stepup, pkg/mfa/mfatest
 - The change `mfa` needs the stores. Proof: openspec/changes/mfa/proposal.md
-- The port comments of `ConfirmTOTP` and `ResetTOTP` promise a revoke of the step-up credentials of the earlier factor, and no step-up credential type, table or issuer exists. Proof: `internal/stepup/stepup.go:687` (`ConfirmTOTP`), `internal/stepup/stepup.go:735` (`ResetTOTP`), and `rg -n -i 'step_up_cred' internal/store` gives no line.
+- The port comments of `ConfirmTOTP` and `ResetTOTP` promise a revoke of the step-up credentials of the earlier factor, and no step-up credential type, table or issuer exists. Proof: `internal/stepup/stepup.go:686` (`ConfirmTOTP`), `internal/stepup/stepup.go:729` (`ResetTOTP`), and `rg -n -i 'step_up_cred' internal/store` gives no line.
 
 ## What Changes
 
@@ -26,7 +26,7 @@ Evidence for the claims above:
 - Add the four tables `mfa_pending_sign_ins`, `mfa_recovery_codes`, `mfa_totp_factors` and `mfa_totp_attempts`, with their queries.
 - Add one backup and restore rule for each new table, and the carry step that a restore of an older backup needs so that it cannot end a lock or make a used recovery code valid again.
 - Implement each method of `stepup.TOTPStore`: `EnrollTOTP`, `ConfirmTOTP`, `TOTP`, `BeginTOTPAttempt`, `AcceptStep`, `ResetTOTP` and the new `AcceptSignInStep`. `ConfirmTOTP` and `ResetTOTP` delete the factor and append the entry; they revoke nothing, because no step-up credential exists. The port comments of these two methods change to say so (task 2.1).
-- Add the NEW runner `stepuptest.RunTOTP` with the 27 TOTPStore cases that need no step-up credential, 30 NEW cases (the case list is in task 2.2 by name; 57 names in all). `stepuptest.Run` stays unwired until the adapters of `stepup.KeyStore`, `stepup.ChallengeStore` and `stepup.ResetStore` exist.
+- Add the NEW runner `stepuptest.RunTOTP` with the 27 TOTPStore cases that need no step-up credential, 35 NEW cases (the case list is in task 2.2 by name; 62 names in all). `stepuptest.Run` stays unwired until the adapters of `stepup.KeyStore`, `stepup.ChallengeStore` and `stepup.ResetStore` exist.
 
 Out of scope:
 
@@ -96,6 +96,6 @@ Questions considered and answered:
 
 - Does this change add a route or a setting? No. The change `mfa` adds them.
 - Do `ConfirmTOTP` and `ResetTOTP` revoke step-up credentials? Not in this change: no credential type, table or issuer exists, so there is nothing to revoke. The step-up credential needs the owner's ADR first (RFC 102). The change that adds the credential table implements the revoke in both methods in the same change, and moves the two revoke cases into `stepuptest.RunTOTP`. No route issues a step-up credential before then.
-- Which conformance cases does the TOTP adapter run? The NEW runner `stepuptest.RunTOTP` runs 27 TOTPStore cases, 30 NEW cases (57 names: 20 in the factor group and 37 in the attempt group; task 2.2 lists them by name). The two cases that check a revoke of credentials stay in `stepuptest.Run` with their skip. `stepuptest.Run` needs a store with each step-up port, so it stays unwired until the adapters of `KeyStore`, `ChallengeStore` and `ResetStore` exist.
+- Which conformance cases does the TOTP adapter run? The NEW runner `stepuptest.RunTOTP` runs 27 TOTPStore cases, 35 NEW cases (62 names: 20 in the factor group and 42 in the attempt group; task 2.2 lists them by name). The two cases that check a revoke of credentials stay in `stepuptest.Run` with their skip. `stepuptest.Run` needs a store with each step-up port, so it stays unwired until the adapters of `KeyStore`, `ChallengeStore` and `ResetStore` exist.
 
 Drafted from the split of the change `mfa`.

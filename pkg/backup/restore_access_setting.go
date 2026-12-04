@@ -108,6 +108,7 @@ func RestoreAccessSettingDeclarations() []setting.Declaration {
 			Doc: "When true, each holder of server:restore replaces the access tables in a restore. " +
 				"When false, only a holder of server:restore-access does. Only a holder of " +
 				"server:manage-settings and server:restore-access changes it, with a fresh authentication.",
+			Limit: 0,
 		},
 	}
 }

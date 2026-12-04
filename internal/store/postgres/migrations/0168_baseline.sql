@@ -43,6 +43,20 @@ CREATE TABLE access_tokens (
     disabled_at_ms bigint
 );
 
+CREATE TABLE agent_record (
+    principal_id text NOT NULL,
+    fallback_group_id text DEFAULT ''::text NOT NULL,
+    creator_id text NOT NULL,
+    created_at_ms bigint NOT NULL
+);
+
+CREATE TABLE agent_sponsor (
+    principal_id text NOT NULL,
+    sponsor_id text NOT NULL,
+    added_by text NOT NULL,
+    added_at_ms bigint NOT NULL
+);
+
 CREATE TABLE audit_chain_check (
     id smallint NOT NULL,
     checked_at_ms bigint NOT NULL,
@@ -1241,6 +1255,57 @@ CREATE TABLE quota_reservations (
     CONSTRAINT quota_reservations_state_check CHECK ((state = ANY (ARRAY['open'::text, 'settled'::text, 'released'::text])))
 );
 
+CREATE TABLE redactions (
+    id text NOT NULL PRIMARY KEY,
+    namespace_id text NOT NULL,
+    tool text NOT NULL,
+    unit_id text NOT NULL,
+    kind text NOT NULL,
+    item_id text NOT NULL,
+    cause text NOT NULL,
+    reason text NOT NULL,
+    actor_subject text NOT NULL,
+    actor_token_id text NOT NULL,
+    actor_job_id text NOT NULL,
+    item_key_id text NOT NULL,
+    audit_hash text NOT NULL,
+    blob_keys text DEFAULT '[]'::text NOT NULL,
+    redacted_at_ms bigint NOT NULL,
+    CONSTRAINT redactions_id_check CHECK ((substr(id, 1, 4) = 'rdx-'::text AND length(id) BETWEEN 5 AND 100)),
+    CONSTRAINT redactions_tool_check CHECK ((tool <> ''::text)),
+    CONSTRAINT redactions_unit_id_check CHECK ((unit_id <> ''::text)),
+    CONSTRAINT redactions_kind_check CHECK ((kind = ANY (ARRAY['state'::text, 'plan'::text, 'job-log'::text]))),
+    CONSTRAINT redactions_item_id_check CHECK ((item_id <> ''::text)),
+    CONSTRAINT redactions_cause_check CHECK ((cause = ANY (ARRAY['request'::text, 'retention'::text, 'restore'::text]))),
+    CONSTRAINT redactions_actor_subject_check CHECK ((actor_subject <> ''::text)),
+    CONSTRAINT redactions_item_key_id_check CHECK ((item_key_id <> ''::text)),
+    CONSTRAINT redactions_item_key UNIQUE (namespace_id, tool, unit_id, kind, item_id)
+);
+
+CREATE INDEX redactions_unit_time ON redactions USING btree (namespace_id, tool, unit_id, redacted_at_ms, id);
+
+CREATE TABLE redaction_targets (
+    redaction_id text NOT NULL,
+    ordinal bigint NOT NULL,
+    kind text NOT NULL,
+    ref text NOT NULL,
+    state text NOT NULL,
+    done_at_ms bigint DEFAULT 0 NOT NULL,
+    attempts bigint DEFAULT 0 NOT NULL,
+    last_try_at_ms bigint DEFAULT 0 NOT NULL,
+    last_error text DEFAULT ''::text NOT NULL,
+    CONSTRAINT redaction_targets_pkey PRIMARY KEY (redaction_id, ordinal),
+    CONSTRAINT redaction_targets_ref_key UNIQUE (redaction_id, ref),
+    CONSTRAINT redaction_targets_ordinal_check CHECK ((ordinal >= 0)),
+    CONSTRAINT redaction_targets_kind_check CHECK ((kind = ANY (ARRAY['live'::text, 'backup'::text]))),
+    CONSTRAINT redaction_targets_ref_check CHECK ((ref <> ''::text)),
+    CONSTRAINT redaction_targets_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'done'::text]))),
+    CONSTRAINT redaction_targets_done_at_ms_check CHECK ((done_at_ms >= 0)),
+    CONSTRAINT redaction_targets_attempts_check CHECK ((attempts >= 0)),
+    CONSTRAINT redaction_targets_last_try_at_ms_check CHECK ((last_try_at_ms >= 0)),
+    CONSTRAINT redaction_targets_live_check CHECK (((kind = 'live'::text) = (ref = '@live'::text)))
+);
+
 CREATE TABLE registry_keys (
     namespace_id text NOT NULL,
     fingerprint text NOT NULL,
@@ -1450,7 +1515,7 @@ CREATE TABLE settings (
     value text NOT NULL,
     updated_at_ms bigint NOT NULL,
     CONSTRAINT settings_key_check CHECK (((char_length(key) >= 1) AND (char_length(key) <= 64))),
-    CONSTRAINT settings_value_check CHECK ((char_length(value) <= 1024))
+    CONSTRAINT settings_value_check CHECK ((CASE WHEN key = 'ipAllowlist.installation' THEN octet_length(value) <= 4096 ELSE octet_length(value) <= 1024 END))
 );
 
 CREATE TABLE settings_state (
@@ -1654,6 +1719,7 @@ CREATE TABLE unmanaged_scans (
     reason text NOT NULL,
     scopes_json text NOT NULL,
     counts_json text NOT NULL,
+    report_key text DEFAULT ''::text NOT NULL,
     created_at_ms bigint NOT NULL,
     ended_at_ms bigint NOT NULL,
     CONSTRAINT unmanaged_scans_kind_check CHECK ((kind = ANY (ARRAY['cloud'::text, 'state'::text]))),
@@ -1852,6 +1918,12 @@ ALTER TABLE ONLY access_token_policy
 
 ALTER TABLE ONLY access_tokens
     ADD CONSTRAINT access_tokens_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY agent_record
+    ADD CONSTRAINT agent_record_pkey PRIMARY KEY (principal_id);
+
+ALTER TABLE ONLY agent_sponsor
+    ADD CONSTRAINT agent_sponsor_pkey PRIMARY KEY (principal_id, sponsor_id);
 
 ALTER TABLE ONLY audit_chain_check
     ADD CONSTRAINT audit_chain_check_pkey PRIMARY KEY (id);
@@ -2345,6 +2417,8 @@ CREATE UNIQUE INDEX access_tokens_digest ON access_tokens USING btree (digest);
 
 CREATE INDEX access_tokens_principal ON access_tokens USING btree (principal_id, created_at_ms DESC, id COLLATE "C" DESC);
 
+CREATE INDEX agent_sponsor_sponsor ON agent_sponsor USING btree (sponsor_id);
+
 CREATE INDEX audit_entries_ns_time ON audit_entries USING btree (namespace, at_ms DESC, sequence DESC);
 
 CREATE INDEX blob_purges_age ON blob_purges USING btree (purged_at_ms, tool COLLATE "C", unit_id COLLATE "C");
@@ -2442,6 +2516,8 @@ CREATE INDEX item_keys_scope ON item_keys USING btree (namespace_id, scope_id, i
 CREATE INDEX item_keys_wrapper ON item_keys USING btree (wrapper_id) WHERE (shredded_at_ms = 0);
 
 CREATE INDEX job_freezes_namespace ON job_freezes USING btree (namespace_id, starts_at_ms);
+
+CREATE UNIQUE INDEX job_freezes_one_open ON job_freezes USING btree (namespace_id) WHERE (ends_at_ms = 0);
 
 CREATE INDEX job_logs_job ON job_logs USING btree (job_id);
 
@@ -2578,6 +2654,21 @@ CREATE INDEX workspaces_live_name ON workspaces USING btree (namespace, name) WH
 
 ALTER TABLE ONLY access_tokens
     ADD CONSTRAINT access_tokens_principal_id_fkey FOREIGN KEY (principal_id) REFERENCES principals(id);
+
+ALTER TABLE ONLY agent_record
+    ADD CONSTRAINT agent_record_creator_id_fkey FOREIGN KEY (creator_id) REFERENCES principals(id);
+
+ALTER TABLE ONLY agent_record
+    ADD CONSTRAINT agent_record_principal_id_fkey FOREIGN KEY (principal_id) REFERENCES principals(id);
+
+ALTER TABLE ONLY agent_sponsor
+    ADD CONSTRAINT agent_sponsor_added_by_fkey FOREIGN KEY (added_by) REFERENCES principals(id);
+
+ALTER TABLE ONLY agent_sponsor
+    ADD CONSTRAINT agent_sponsor_principal_id_fkey FOREIGN KEY (principal_id) REFERENCES agent_record(principal_id);
+
+ALTER TABLE ONLY agent_sponsor
+    ADD CONSTRAINT agent_sponsor_sponsor_id_fkey FOREIGN KEY (sponsor_id) REFERENCES principals(id);
 
 ALTER TABLE ONLY checkpoints
     ADD CONSTRAINT checkpoints_stack_id_fkey FOREIGN KEY (stack_id) REFERENCES stacks(id) ON DELETE CASCADE;
@@ -2719,6 +2810,12 @@ ALTER TABLE ONLY quota_reservation_keys
 
 ALTER TABLE ONLY quota_reservations
     ADD CONSTRAINT quota_reservations_namespace_id_fkey FOREIGN KEY (namespace_id) REFERENCES namespaces(id);
+
+ALTER TABLE ONLY redaction_targets
+    ADD CONSTRAINT redaction_targets_redaction_id_fkey FOREIGN KEY (redaction_id) REFERENCES redactions(id);
+
+ALTER TABLE ONLY redactions
+    ADD CONSTRAINT redactions_namespace_id_fkey FOREIGN KEY (namespace_id) REFERENCES namespaces(id);
 
 ALTER TABLE ONLY registry_keys
     ADD CONSTRAINT registry_keys_namespace_id_fkey FOREIGN KEY (namespace_id) REFERENCES namespaces(id);
