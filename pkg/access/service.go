@@ -370,13 +370,7 @@ func (s *Service) Grant(ctx context.Context, e audit.Entry, granter identity.Pri
 	// the transaction of the write. It runs here too, before the check of
 	// the kind of the grantee, so that a caller without the right to grant
 	// gets the same error for each grantee and learns nothing about its
-	// kind. The reach of the principal is read here, before the write: the
-	// reach reads the grants, the roles, the callers and the principals of
-	// the whole installation.
-	if reachErr := s.checkPrincipalReach(ctx, granter, in.Object, role); reachErr != nil {
-		return Grant{}, reachErr
-	}
-
+	// kind.
 	if escErr := s.checkEscalation(ctx, granter, in.Object, role); escErr != nil {
 		return Grant{}, escErr
 	}
@@ -404,7 +398,7 @@ func (s *Service) Grant(ctx context.Context, e audit.Entry, granter identity.Pri
 	// update that commits first is visible to the check.
 	check := s.grantCheck(granter, in.Object, chain, role.ID)
 
-	if err := s.store.CreateGrant(ctx, g, fence, grantChange(e, g.CreatedAt, fence, GrantRef(g)), check); err != nil {
+	if err := s.store.CreateGrant(ctx, &g, fence, grantChange(e, g.CreatedAt, fence, GrantRef(g)), check); err != nil {
 		return Grant{}, fmt.Errorf("create grant: %w", err)
 	}
 

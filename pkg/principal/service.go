@@ -36,6 +36,12 @@ type GroupReach interface {
 	CheckGroupReach(ctx context.Context, caller identity.Principal, groupID string) error
 }
 
+// GroupReachTxCheck checks group reach inside the transaction of a member
+// add.
+type GroupReachTxCheck interface {
+	CoverMemberAdd(ctx context.Context, caller identity.Principal, groupID string, r GroupReads) error
+}
+
 // Config holds the dependencies of a Service.
 type Config struct {
 	Store Store

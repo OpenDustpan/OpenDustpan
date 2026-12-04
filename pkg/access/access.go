@@ -441,14 +441,18 @@ func KindOf(obj identity.Object) (ObjectKind, bool) {
 // Condition is empty: it is room for the attribute conditions of ADR 52
 // decision 9, and no decision reads it yet. CreatedBy names the subject of
 // the principal that made the grant.
+// ApprovedReach holds the reach that the cover check approved at the time of
+// the write, as a sorted set of action and object pairs. It is empty when no
+// cover check applies.
 type Grant struct {
-	CreatedAt time.Time
-	Condition *string
-	Object    identity.Object
-	ID        string
-	Role      string
-	CreatedBy string
-	Subject   Subject
+	CreatedAt     time.Time
+	Condition     *string
+	Object        identity.Object
+	ID            string
+	Role          string
+	CreatedBy     string
+	Subject       Subject
+	ApprovedReach []HeldAction
 }
 
 // Role is a named set of actions. A built-in role has a fixed ID, which is
@@ -527,7 +531,7 @@ type GrantStore interface {
 	// transaction, so a delete that commits first wins. A subject or a role
 	// with no record at all is the Service's to check. It runs check, when
 	// it is not nil, as a GrantCheck runs, and returns its error.
-	CreateGrant(ctx context.Context, g Grant, fence namespace.Fence, e audit.Entry, check GrantCheck) error
+	CreateGrant(ctx context.Context, g *Grant, fence namespace.Fence, e audit.Entry, check GrantCheck) error
 	// GetGrant returns the current grant with the ID id, or ErrNotFound.
 	GetGrant(ctx context.Context, id string) (Grant, error)
 	// RevokeGrant ends the current grant with the ID id at e.At. fence
