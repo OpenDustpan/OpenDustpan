@@ -686,7 +686,7 @@ type Units interface {
 // append rolls back the namespace, the grant and the entries.
 type RecordingCreator interface {
 	// CreateNamespaceWithGrantRecording persists ns, g and e as
-	// CreateNamespaceWithGrant does, and appends rec in the audit scope of the
+	// CreateNamespaceWithGrants does with one grant, and appends rec in the audit scope of the
 	// new namespace in the same transaction. It returns ErrAlreadyExists when
 	// the name is taken. A failed conditional append rolls the whole
 	// transaction back.

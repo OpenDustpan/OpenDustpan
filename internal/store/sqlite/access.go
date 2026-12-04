@@ -500,7 +500,7 @@ func (s *Store) CreateNamespaceWithGrants(
 }
 
 // CreateNamespaceWithGrantRecording implements access.RecordingCreator. It
-// persists ns, g and e as CreateNamespaceWithGrant does, and appends rec in
+// persists ns, g and e as CreateNamespaceWithGrants does with one grant, and appends rec in
 // the audit scope of the new namespace in the same transaction. A failed
 // conditional append rolls the whole transaction back.
 func (s *Store) CreateNamespaceWithGrantRecording(
@@ -515,7 +515,9 @@ func (s *Store) CreateNamespaceWithGrantRecording(
 	}
 
 	row := codec.ToNamespaceRow(ns)
-	grantEntry, err := validateCreatorGrantEntries(ns, g, e)
+	grants := []access.Grant{g}
+
+	entries, err := namespaceGrantEntries(ns, grants, e)
 	if err != nil {
 		return err
 	}
@@ -524,7 +526,7 @@ func (s *Store) CreateNamespaceWithGrantRecording(
 		if err := insertNamespaceRow(ctx, q, row); err != nil {
 			return err
 		}
-		if err := appendCreatorGrantEntries(ctx, q, g, e, grantEntry); err != nil {
+		if err := appendNamespaceGrantEntries(ctx, q, grants, e, entries); err != nil {
 			return err
 		}
 		if _, _, err := appendConditionalAuditEntry(ctx, q, rec); err != nil {

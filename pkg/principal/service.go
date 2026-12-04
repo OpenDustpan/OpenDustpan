@@ -259,7 +259,7 @@ func (s *Service) ListBreakGlassAccounts(ctx context.Context) ([]Principal, erro
 
 	req := PageRequest{Prefix: "", Cursor: "", Limit: MaxLimit}
 	for {
-		page, err := s.ListPrincipals(ctx, req, KindPerson)
+		page, err := s.ListPrincipals(ctx, req, KindPerson, "")
 		if err != nil {
 			return nil, err
 		}
