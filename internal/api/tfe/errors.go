@@ -378,6 +378,16 @@ func classifyConflict(err error) (errorClass, bool) {
 			status: http.StatusConflict, title: titleConflict, detail: err.Error(),
 			code: errcode.WorkspaceLocked, args: nil,
 		}, true
+	case errors.Is(err, workspace.ErrWholeUnitLocked):
+		return errorClass{
+			status: http.StatusLocked, title: titleConflict, detail: err.Error(),
+			code: errcode.WorkspaceLocked, args: nil,
+		}, true
+	case errors.Is(err, workspace.ErrClaimExpired), errors.Is(err, workspace.ErrClaimNotFound), errors.Is(err, workspace.ErrClaimRequired):
+		return errorClass{
+			status: http.StatusConflict, title: titleConflict, detail: err.Error(),
+			code: errcode.WorkspaceLocked, args: nil,
+		}, true
 	case errors.Is(err, workspace.ErrPendingState):
 		return errorClass{
 			status: http.StatusConflict, title: titleConflict, detail: err.Error(),
@@ -436,6 +446,21 @@ func classifyNotFound(err error) (errorClass, bool) {
 		return errorClass{
 			status: http.StatusNotFound, title: notFoundTitle, detail: err.Error(),
 			code: errcode.StateVersionResourceNotFound, args: nil,
+		}, true
+	case errors.Is(err, workspace.ErrBaseSuperseded):
+		return errorClass{
+			status: http.StatusConflict, title: titleConflict, detail: "Base state version is superseded. Replan from latest. Run `tofu plan`.",
+			code: errcode.StateVersionUploadDenied, args: nil,
+		}, true
+	case errors.Is(err, workspace.ErrInstanceConflict):
+		return errorClass{
+			status: http.StatusConflict, title: titleConflict, detail: err.Error() + ". Replan from latest. Run `tofu plan`.",
+			code: errcode.StateVersionUploadDenied, args: nil,
+		}, true
+	case errors.Is(err, workspace.ErrOutsideClaim), errors.Is(err, workspace.ErrBadState), errors.Is(err, workspace.ErrEmptyUpload):
+		return errorClass{
+			status: http.StatusUnprocessableEntity, title: titleUnprocessable, detail: err.Error(),
+			code: errcode.StateVersionInvalid, args: nil,
 		}, true
 	}
 
