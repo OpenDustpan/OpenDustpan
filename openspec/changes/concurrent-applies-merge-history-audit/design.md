@@ -4,7 +4,7 @@ Merge commit logic, parent assignment, serial assignment, fence check, and seale
 
 ## Decisions
 
-1. **Record parent and claim on the version.** Store parent version ID and claim ID on each new state version row in SQL in the baseline in name order. History reads these stored fields and shows them. Audit writes one merged entry per merge commit with claim IDs and parent IDs in the same fenced transaction. Tool-compatible documents keep their shapes. Claim display lives in the tool-neutral history view.
+1. **Record parent and claim on the version.** Store parent version ID, base version ID and claim ID on each new state version row in SQL in the baseline in name order. History reads these stored fields and shows them. Audit writes one merged entry per merge commit with claim IDs and parent IDs in the same fenced transaction. Tool-compatible documents keep their shapes. Claim display lives in the tool-neutral history view.
 2. **Server-built record with opaque sealed bytes.** Build the merge record in the server from committed rows only. Never accept a client-supplied merge record. Treat sealed state bytes as opaque. Audit holds identifiers and masked values only, never plain secrets.
 
 ## Structure

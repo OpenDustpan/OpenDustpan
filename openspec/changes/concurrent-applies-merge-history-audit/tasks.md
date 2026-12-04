@@ -12,7 +12,7 @@
 
 ## 2. Build
 
-- [ ] 2.1 Store parent pointer and claim ID in the baseline in name order and expose them in the state version list. Edit the baseline in NEW file pkg/audit/merge_record.go for the record fields. Edit the route declaration and the adapter for `ANY /api/v2/workspaces/{}/state-versions` in the files that main declares for it. Check: `ANY /api/v2/workspaces/{}/state-versions` shows parent and claim per version with declared read action.
+- [ ] 2.1 Store parent pointer, base ID (the state version that the plan of the apply claim used) and claim ID in the baseline in name order and expose them in the state version list. Edit the baseline in NEW file pkg/audit/merge_record.go for the record fields. Edit the route declaration and the adapter for `ANY /api/v2/workspaces/{}/state-versions` in the files that main declares for it. Check: `ANY /api/v2/workspaces/{}/state-versions` shows parent and claim per version with declared read action.
 - [ ] 2.2 Build mergeRecord through newMergeRecord (NEW) in NEW file pkg/audit/merge_record.go and write the merged audit entry in the same fenced transaction. Edit the route declaration and the adapter for `ANY /api/audit/entries` in the files that main declares for it. Check: `ANY /api/audit/entries` shows the merged entry with declared read action and no plain secrets.
 
 ## 3. Definition of done
