@@ -132,6 +132,8 @@ func settingsConfig(
 		Instances:          nil,
 		StoreChecks:        nil,
 		GitHostLinks:       nil,
+		LockRecorder:       nil,
+		NamespaceRecorder:  nil,
 	}
 }
 
