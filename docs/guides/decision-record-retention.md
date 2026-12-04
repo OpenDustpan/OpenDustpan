@@ -18,9 +18,11 @@ no record.
 
 ## Why the records grow
 
-A record of `state.write` lives for the decision record retention. The default
-keeps the records forever. No job deletes the records today, so the table of
-decision records grows with each lock request.
+A record of `state.write` lives for the decision record retention. With the
+default `0`, the server keeps the records forever, so the table of decision
+records grows with each lock request. With a period, the sweep deletes the
+expired records about once an hour, so the table holds the records of the
+period.
 
 ## The retention setting
 
@@ -79,8 +81,9 @@ records and does not delete them.
 
 ## The prune method
 
-The Go port `gate.Records` has the method `PruneExpired`. An embedder that uses
-the SDK calls it with a request from `gate.NewPruneRequest`. The request holds:
+The Go port `gate.Records` has the method `PruneExpired`. The sweep of the
+server calls it. An embedder that uses the SDK can call it too, with a request
+from `gate.NewPruneRequest`. The request holds:
 
 - A cutoff time. It must be set.
 - A batch size from 1 to 1000.
@@ -93,18 +96,51 @@ namespace that have these properties:
 
 It deletes the records with the lowest IDs first, and returns the IDs that it
 deleted. The caller gives an audit entry, and the method writes it in the same
-transaction, also when no record matches. A record of another decision point, a record at or after the cutoff and
-a record of another namespace stay. If the call fails, it deletes nothing.
+transaction, also when no record matches, with the change `pruned` and the
+count of the records that the call deleted. A record of another decision point, a record at or after the cutoff and
+a record of another namespace stay. If the call fails, it deletes nothing and
+appends nothing.
 
-The method takes the cutoff from its caller. It does not read `decisionRecords.retentionHours`, and it holds no timer and no lease.
+The method takes the cutoff from its caller. It does not read
+`decisionRecords.retentionHours`, and it holds no timer and no lease. The
+schedule of the sweep holds the timer and the lease.
 
-## What is not available yet
+## The sweep
 
-No server route and no job calls `PruneExpired` in this version, and no code
-reads `decisionRecords.retentionHours`. So the server does not delete records,
-whatever the setting says, and the table still grows. A later version adds a
-scheduled sweep and the lease that lets only one server instance run it. Do not
-expect a prune before that version ships.
+A server process with a durable store prunes the records about once an hour.
+The name of the schedule is `decision-record-prune`. One server process claims
+each tick of the schedule, so two server processes on one database never
+delete at the same time. A server without a durable store runs no prune.
+
+Each run reads `decisionRecords.retentionHours`:
+
+- The default `0` keeps the records forever. The run deletes nothing and
+  writes no entry.
+- A period deletes the records that are older than the period, in each
+  namespace, in batches of up to 1000 records. A change to a shorter period
+  takes effect at the next run, within the hour.
+
+A run stops after 100000 records or 10 minutes and logs the reason. The next
+run continues with the records that stay. A namespace whose fence is stale is
+skipped and named in the log. The next run tries it again.
+
+## The audit entries of the prune
+
+The prune writes one audit entry for each batch that it deletes. The entry has
+the action `decision-record.pruned` and the actor `@server`. It sits in the
+namespace of the records, and it names that namespace in the change
+`namespace` and the count of the deleted records of the batch in the change
+`pruned`. A namespace with no expired record writes no entry.
+
+List the entries of the namespace of the records:
+
+```sh
+curl -H "Authorization: Bearer $TOKEN" \
+  "https://dustpan.example.com/api/audit/entries?organization=acme"
+```
+
+Each entry of the prune names the action `decision-record.pruned`. The entries
+of the changes of the setting are in the scope `@server`.
 
 ## Errors
 
