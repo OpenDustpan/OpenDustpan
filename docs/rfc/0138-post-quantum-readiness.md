@@ -170,8 +170,7 @@ Rules:
 2. The server never falls back to TLS 1.2 by itself. A failed handshake writes an error that names the destination (or the listener) and the one setting that allows TLS 1.2 for it.
 3. The API shows the effective TLS policy and each exception (ADR 63: effective values). A change of an exception writes an audit record and a change log entry.
 4. The counter of option A shows each exception in use: `dustpan_tls_handshakes_total{version="1.2", ...}` with the listener or the destination.
-5. Before the default ships, a check lists the outgoing destinations that negotiate TLS 1.2 today. Until the first tag no installation exists (no upgrade code for an unshipped shape), so the check is a diagnostic command that reads the configured destinations and tries a TLS 1.3 handshake to each. It is not upgrade code.
-6. Documentation: a reference page for the settings, and two guides, "Allow TLS 1.2 for all connections" and "Allow TLS 1.2 for one directory server". Each guide states the risk plainly. The typical case for an exception is machine-to-machine traffic inside the operator's network (an old LDAP or syslog server). Browsers, and CLIs in CI or on desktops, are the case for staying strict.
+5. Documentation: a reference page for the settings, and two guides, "Allow TLS 1.2 for all connections" and "Allow TLS 1.2 for one directory server". Each guide states the risk plainly. The typical case for an exception is machine-to-machine traffic inside the operator's network (an old LDAP or syslog server). Browsers, and CLIs in CI or on desktops, are the case for staying strict.
 
 The keys of the outgoing exceptions:
 
@@ -184,7 +183,7 @@ What F covers, and what it does not:
 - PostgreSQL and S3: the drivers build their own TLS configuration from the DSN or the SDK. F needs a `tls.Config` hook in each. Open question 7.
 - Not ours: TLS at an ingress or a reverse proxy, and the Pulumi CLI and OpenTofu binaries.
 
-Cost: small to medium. One policy type with a constructor that checks the invariants (minimum 1.2, exact keys), its use at each `tls.Config` above, the settings and their API, the audit record, the diagnostic, two guides and a reference page. No new dependency.
+Cost: small to medium. One policy type with a constructor that checks the invariants (minimum 1.2, exact keys), its use at each `tls.Config` above, the settings and their API, the audit record, two guides and a reference page. No new dependency.
 
 Fit with ADR 27 decision 1: decision 1 says "The minimum version is TLS 1.2". F raises the default to TLS 1.3 and keeps TLS 1.2 as the lowest version that an exception allows. That changes decision 1, so F needs an ADR that changes ADR 27 decision 1. ADR 27 is not an owner-tagged decision: the owner delegated it to an agent session and "can supersede it with a new ADR" (ADR 27, Context). The owner's decision on this RFC is that source.
 
@@ -202,7 +201,7 @@ The ADR follows after the owner accepts the text of this RFC.
 
 1. Option A now. It is small and makes the claims checkable. It changes no behavior. Its counter is also the data for F.
 2. C4 now, with A. It closes an undefined behavior.
-3. Option F next, after A, with its diagnostic first, so that each operator sees the destinations at TLS 1.2 before the default changes.
+3. Option F next, after A.
 4. Option B1 after F, off by default, as "require the hybrid groups". B2 not now.
 5. E1 as a follow-up, after the job session paths land. Cost medium. It gives the largest gain of E, because job credentials are the secrets that travel most.
 6. E2 now as a test and a reference page line (cost small), and as a rule for the deferred state version retention: it removes a version only through the shred path of ADR 151.
@@ -227,7 +226,6 @@ Text we do not use: "quantum-safe", "quantum-proof" or "post-quantum ready" with
 - ADR 151 (owner): item keys and crypto-shredding of history items, also in backups. E2 keeps it and adds a rule for the deferred state version retention.
 - ADR 23 decisions 4 and 5: stack data keys never rotate, and the final delete deletes them. E keeps both.
 - ADR 30 and ADR 41: a backup holds the wrapped data keys and sealed OpenTofu state, never the key-encryption key. E2 keeps them.
-- ADR 72 and the rule "no upgrade code for an unshipped shape": F's check before the default ships is a diagnostic, not upgrade code.
 - ADR 283 decision 4 (owner): signing later, "A later ADR decides them". C1 feeds that ADR and decides nothing now.
 - ADR 204 decision 4: RSA 2048 with `RS256`. C2 keeps it.
 - ADR 60 and RFC 71 question 7: Ed25519 audit checkpoints, and the FIPS question. C3 adds a question to RFC 71 and changes no format now.
