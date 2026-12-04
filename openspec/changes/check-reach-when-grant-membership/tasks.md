@@ -9,7 +9,7 @@
 
 ## 2. Implementation
 
-- [ ] 2.1 Add the cover proof, the check inside the write transaction and the approved reach in pkg/access/service.go, pkg/principal/service.go (AddMember, line 529) and the store port of pkg/principal/store.go, with conformance cases in the NEW file pkg/principal/principaltest/cover_member_add.go. Check: go test ./pkg/access/... ./pkg/principal/... passes
+- [ ] 2.1 Keep `Service.checkPrincipalReach` and `Service.checkGroupReach` and their calls before the transaction, each with a comment that names it a defense-in-depth layer. Add the cover proof, the check inside the write transaction next to them and the approved reach in pkg/access/service.go, pkg/principal/service.go (AddMember, line 529) and the store port of pkg/principal/store.go, with conformance cases in the NEW file pkg/principal/principaltest/cover_member_add.go. Check: go test ./pkg/access/... ./pkg/principal/... passes, and the diff removes no line of `Service.checkPrincipalReach`, `Service.checkGroupReach` or their calls
 
 ## 3. Store adapters and backup
 
