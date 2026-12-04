@@ -14,7 +14,7 @@ Status: draft. This RFC holds an open question and gives a recommendation only. 
 Operators and their security teams ask what an infrastructure tool does against a future quantum computer. In late 2026 the guidance moved:
 
 - Government guidance asks for an inventory of cryptography, a move to TLS 1.3 and an earlier move to post-quantum cryptography (PQC). Deadlines for the change may move earlier. This RFC does not cite a deadline; the decision that follows it must cite the source it uses.
-- The NIST standards ML-KEM (FIPS 203) and ML-DSA (FIPS 204) stay the base.
+- NIST "remains confident in the security of our post-quantum cryptography standards" and "will soon release a revised and more aggressive deprecation timeline that emphasizes PQC deployment" ([NIST statement, 3 December 2026](https://www.nist.gov/pqc/nist-statement-implications-recent-research-cryptographic-security)). The statement gives no year. Those standards include ML-KEM (FIPS 203) and ML-DSA (FIPS 204).
 - The Go standard library offers a hybrid key exchange by default: classical X25519 or ECDH together with ML-KEM (see "What main does today").
 
 The main risk today is "harvest now, decrypt later": a recording of TLS traffic now, decrypted when a large quantum computer exists. A hybrid key exchange stops it. A signature is different: a forgery needs the quantum computer at the time of the forgery, so a classical signature stays valid until then, and a key rotation can replace it. A signature that must stay valid as evidence for many years is the exception.
