@@ -28,18 +28,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/unitsettings"
 )
 
-// freezeStoreOf returns the freeze store of the job store, or nil when the job
-// store holds none.
-//
-//nolint:ireturn // The port is the contract of the result.
-func freezeStoreOf(cfg *settings) job.FreezeStore {
-	if f, ok := cfg.jobStore.(job.FreezeStore); ok {
-		return f
-	}
-
-	return nil
-}
-
 // newJobService builds the job service, or returns nil when the server lacks
 // a port that the service needs: the job store, the inventory, the runner
 // pools, the stores of the gates or the namespace service. A server without
@@ -74,14 +62,14 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 		log = slog.Default()
 	}
 
+	var freezes job.FreezeStore
+	if f, ok := cfg.jobStore.(job.FreezeStore); ok {
+		freezes = f
+	}
+
 	approvers := jobApprovers(cfg)
 
-	// The store reads the same setting as the service and the handler, in the
-	// transaction of each approval. A store with no such setter keeps its
-	// default and requires the step.
-	if s, ok := cfg.jobStore.(freshResolverSetter); ok {
-		s.SetFreshResolver(freshResolverOf(cfg))
-	}
+	setStoreFreshResolver(cfg)
 
 	freshGuard, err := job.NewFreshGuard(freshPolicyOf(cfg))
 	if err != nil {
@@ -97,7 +85,7 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 		Authorizer: unitLimits{grants: cfg.authorizer, limited: gate.LimitedAuthorizer(cfg.authorizer, svc.gates)},
 		Gates:      jobGates{snapshots: gates, members: facts},
 		Fences:     jobFences{namespaces: svc.namespaces}, Denials: denials,
-		Freezes: freezeStoreOf(cfg), Switches: nil, Now: cfg.now, NewID: nil,
+		Freezes: freezes, Switches: nil, Now: cfg.now, NewID: nil,
 		Log: log, Approvers: &approvers, MaxPlanAge: 0, Groups: jobGroups{principals: principalStoreOf(cfg)},
 		// The store of job logs: setJobArtifacts sets it.
 		Artifacts: nil,
@@ -115,6 +103,16 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 	}
 
 	return starter, nil
+}
+
+// setStoreFreshResolver gives the job store the same setting that the service
+// and the handler read, so that the store reads it in the transaction of each
+// approval. A store with no such setter keeps its default and requires the
+// step.
+func setStoreFreshResolver(cfg *settings) {
+	if s, ok := cfg.jobStore.(freshResolverSetter); ok {
+		s.SetFreshResolver(freshResolverOf(cfg))
+	}
 }
 
 // setJobArtifacts sets the store of job logs of the service configuration.
