@@ -27,6 +27,8 @@ The writers of collections, of the lifecycle of a unit and of namespace principa
 
 An unexported coverProof type with a constructor that returns a value only when the caller reach covers the target reach. The grant and the member add take this type, so no write path skips the check.
 
+The store method CreateGrant keeps its signature on main: `CreateGrant(ctx, g Grant, fence, e, check GrantCheck) error`, with the grant as a value parameter. The cover check inside the transaction runs in the existing `GrantCheck` callback (pkg/access/access.go), which CreateGrant calls with the reads of its write transaction. No pointer to the grant is added, so no referrer of CreateGrant changes. This change adds no store column, no backup or restore change, no field on the grant and no e2e step. The change store-approved-reach-of-grant has them.
+
 ## Risks
 
 - The reach function can differ between paths. One shared function and one proof type prevent it.

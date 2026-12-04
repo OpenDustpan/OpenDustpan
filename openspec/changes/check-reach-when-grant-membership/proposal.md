@@ -12,8 +12,7 @@ The user path this change must make work:
 
 1. **API.** The site administrator grants a role with principal:manage-tokens on a service principal, to a principal or to a group. The server checks cover before the write transaction and again inside it.
 2. **API.** The administrator adds a member to a group that holds such a grant. The server checks cover inside the write transaction for each service principal that the group can act as.
-3. **Docs page.** The administrator reads the page about principals and groups and finds the refusal text.
-4. **E2e.** The suite drives a refused grant and a refused member add.
+3. **Docs page and e2e.** The refusal text on the page about principals and groups, and the e2e steps for a refused grant and a refused member add, are in the change store-approved-reach-of-grant, which depends on this change.
 
 Errors the person may hit, and the one command that helps:
 

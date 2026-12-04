@@ -22,6 +22,6 @@
 
 ## 5. Definition of done
 
-- [ ] 5.1 Add e2e steps in the NEW file e2e/approved_reach_test.go with a site administrator access token: make a grant through POST /api/server/grants and read the approved reach from GET /api/server/principals/{id}/access-review. Check: make e2e passes.
-- [ ] 5.2 Add a section about the approved reach to docs/guides/principals-and-groups.md, and walk the user path from it. Check: make docs-lint passes
+- [ ] 5.1 Add e2e steps in the NEW file e2e/approved_reach_test.go with a site administrator access token: make a grant through POST /api/server/grants and read the approved reach from GET /api/server/principals/{id}/access-review. Add also, through POST /api/server/grants and POST /api/server/groups/{id}/members, a grant and a member add from a caller whose reach does not cover the target, each refused with 403. Check: make e2e passes.
+- [ ] 5.2 Add a section about the approved reach, and the refusal text of a grant and of a member add, to docs/guides/principals-and-groups.md, and walk the user path from it. Check: make docs-lint passes
 - [ ] 5.3 Run the full check. Check: make check with zero findings. Confirmed by: CI (the agent runs the fast checks only)
