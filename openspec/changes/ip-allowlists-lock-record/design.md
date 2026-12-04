@@ -19,7 +19,8 @@ ADR 219 decision 4 asks for a stored record of a lock that turns a security swit
 | `ipallow.LockEntry` | NEW; builds the `audit.Conditional` for a new namespace; no audit port. |
 | `server.Config.LockRecorder` | NEW field; the port `LockRecorder` of `internal/api/server`. |
 | `server.Config.NamespaceRecorder` | NEW field of type `audit.NamespaceRecorder`; `pkg/dustpan` sets it from the namespace store. A nil value with a lock and no access service fails the create at use. |
-| `access.Service.CreateNamespaceRecording` | NEW method; calls `access.RecordingCreator`; the old `CreateNamespace` stays. |
+| `access.Service.CreateNamespaceRecording` | NEW method; calls `access.RecordingCreator`; the old `CreateNamespace` stays. It builds its grant list with the same code as `CreateNamespace` (the creator grant and the housekeeping grants), so the two create paths cannot write different grants. |
+| `access.RecordingCreator.CreateNamespaceWithGrantRecording` | CHANGED: takes the list of grants that the service builds, as `CreateNamespaceWithGrants` does after housekeeping-principals-install; renamed `CreateNamespaceWithGrantsRecording`. |
 | `docs/reference/code-rules.md` | NEW row for the step. |
 
 ## Layers (defense in depth)
