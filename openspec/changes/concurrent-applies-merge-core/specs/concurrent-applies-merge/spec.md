@@ -170,11 +170,11 @@ When a whole-unit lock holder dies without release, the server SHALL release the
 
 ### Requirement: Create-time claim binding
 
-When a job token creates a state version in a workspace where its job holds an accepted apply claim, the server SHALL store the ID of that claim and the ID of its base state version with the pending version at create. The upload of that version SHALL take the claim-bound merge path. A header, a query value or a body of the upload request SHALL NOT select the path.
+When a job token creates a state version, the server SHALL store the job of that token with the pending version at create. At upload, the server SHALL find the claim of that job on the workspace of the version. When the job holds an accepted apply claim there, the upload SHALL take the claim-bound merge path with the base of that claim. The upload of that version SHALL take the claim-bound merge path. A header, a query value or a body of the upload request SHALL NOT select the path.
 
 #### Scenario: Create binds the accepted claim
 - **WHEN** a job token creates a state version and its job holds an accepted claim on the workspace
-- **THEN** the pending version stores the claim ID and the base state version ID of that claim
+- **THEN** the pending version stores the job, and its upload merges against the base state version of that claim
 
 #### Scenario: Upload by capability merges
 - **WHEN** a client sends the upload of a claim-bound version with the capability in the path and no Authorization header
@@ -185,20 +185,20 @@ When a job token creates a state version in a workspace where its job holds an a
 - **THEN** the server takes the merge path and writes no unmerged state
 
 #### Scenario: Request cannot select the path
-- **WHEN** an upload of a version with no claim binding carries a header, a query value or a body that names a claim
+- **WHEN** an upload of a version that is not claim-bound carries a header, a query value or a body that names a claim
 - **THEN** the server ignores the claim name and takes the existing path
 
 #### Scenario: No accepted claim keeps the existing path
-- **WHEN** a job token with no accepted claim creates a state version
-- **THEN** the pending version stores no claim and the upload takes the existing whole-unit-lock path
+- **WHEN** a job token whose job has no accepted or ended claim on the workspace creates and uploads a state version
+- **THEN** the upload takes the existing whole-unit-lock path
 
-#### Scenario: No binding keeps the existing path
+#### Scenario: No job keeps the existing path
 - **WHEN** a principal that is not a job token creates and uploads a state version
 - **THEN** the server takes the existing path with no case added to or removed from the six whole-unit cases
 
 #### Scenario: Foreign claim is not bound
 - **WHEN** a create carries the job token of a job whose claim is on another workspace
-- **THEN** the pending version stores no claim and the server keeps the existing path for that job
+- **THEN** the upload finds no claim of that job on the workspace and takes the existing path
 
 #### Scenario: Capability of another version is refused
 - **WHEN** an upload for version A carries the capability of version B
@@ -215,6 +215,14 @@ While a claim-bound upload commits, the server SHALL check in the commit transac
 #### Scenario: Capability after the claim ended
 - **WHEN** a client uses the capability of a claim-bound version after its claim ended
 - **THEN** the server answers 409 with the code claim.ended and cannot write unmerged state with that capability
+
+#### Scenario: Claim ended before the upload
+- **WHEN** the job of a version has only an ended claim on the workspace when the upload arrives
+- **THEN** the server answers 409 with the code claim.ended, not a claim-required refusal, and writes nothing
+
+#### Scenario: Merge records the touched addresses
+- **WHEN** a claim-bound upload commits
+- **THEN** the server records the version and the addresses of the changed instances as a touch of the workspace, so a later claim with an older base fails the touched-base check
 
 ### Requirement: Claim-bound upload retry
 
