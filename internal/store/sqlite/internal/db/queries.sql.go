@@ -14957,6 +14957,63 @@ func (q *Queries) LastAuditEntry(ctx context.Context, namespace string) (AuditEn
 	return i, err
 }
 
+const lastAuditEntryOfAction = `-- name: LastAuditEntryOfAction :one
+SELECT namespace, sequence, subject, idp_subject, token_id, action, object, version, value_path,
+       at_ms, source_ip, user_agent, channel, agent_run, agent_session, args_digest, break_glass, delegation_id, secret_stage, tool, kind, outcome, request_id, prev_hash, hash, value_count, changes, object_id,
+       fence_version, reason, principal_kind, job_id
+FROM audit_entries
+WHERE namespace = ? AND action = ?
+ORDER BY sequence DESC
+LIMIT 1
+`
+
+type LastAuditEntryOfActionParams struct {
+	Namespace string
+	Action    string
+}
+
+// The newest entry of one action in one scope, for a conditional append.
+// A scope with no entry of the action matches no row.
+func (q *Queries) LastAuditEntryOfAction(ctx context.Context, arg LastAuditEntryOfActionParams) (AuditEntry, error) {
+	row := q.db.QueryRowContext(ctx, lastAuditEntryOfAction, arg.Namespace, arg.Action)
+	var i AuditEntry
+	err := row.Scan(
+		&i.Namespace,
+		&i.Sequence,
+		&i.Subject,
+		&i.IdpSubject,
+		&i.TokenID,
+		&i.Action,
+		&i.Object,
+		&i.Version,
+		&i.ValuePath,
+		&i.AtMs,
+		&i.SourceIp,
+		&i.UserAgent,
+		&i.Channel,
+		&i.AgentRun,
+		&i.AgentSession,
+		&i.ArgsDigest,
+		&i.BreakGlass,
+		&i.DelegationID,
+		&i.SecretStage,
+		&i.Tool,
+		&i.Kind,
+		&i.Outcome,
+		&i.RequestID,
+		&i.PrevHash,
+		&i.Hash,
+		&i.ValueCount,
+		&i.Changes,
+		&i.ObjectID,
+		&i.FenceVersion,
+		&i.Reason,
+		&i.PrincipalKind,
+		&i.JobID,
+	)
+	return i, err
+}
+
 const lastSelfServiceBlueprintVersion = `-- name: LastSelfServiceBlueprintVersion :one
 SELECT CAST(COALESCE(MAX(v.number), 0) AS BIGINT) AS number
 FROM self_service_blueprint_versions AS v

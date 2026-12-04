@@ -814,3 +814,45 @@ type ServerStore interface {
 	// ErrInvalidEntry if e fails validation or names another scope.
 	AppendServer(ctx context.Context, e Entry) (Entry, error)
 }
+
+// Conditional is the entry and the decision for a conditional append: the
+// append writes Entry only when Differs returns true for the newest entry of
+// the same action in the same scope.
+type Conditional struct {
+	Entry   Entry
+	Differs func(newest Entry, found bool) bool
+}
+
+// ConditionalAppender appends an entry only when the newest entry of the same
+// action in the same scope differs. It reads and appends in one transaction
+// under the audit lock of the scope.
+//
+// AppendIfNewestDiffers reads the newest entry in the scope of fence whose
+// action is e.Action, calls differs with that entry and whether it was found,
+// and appends e only when differs returns true. It returns the stored entry
+// and true when it appended, or a zero Entry and false when it did not. It
+// returns ErrInvalidEntry if e fails validation, differs is nil, or e names
+// another namespace than fence, namespace.ErrNotFound if the fence names a
+// missing namespace, and namespace.ErrFenced if the fence carries a stale
+// failover version.
+type ConditionalAppender interface {
+	AppendIfNewestDiffers(
+		ctx context.Context,
+		fence namespace.Fence,
+		e Entry,
+		differs func(newest Entry, found bool) bool,
+	) (Entry, bool, error)
+}
+
+// NamespaceRecorder creates a namespace and a conditional audit entry in one
+// transaction. The conditional append runs after the create in the same
+// transaction, in the audit scope of the new namespace. A failed append rolls
+// the namespace back. The port is in pkg/audit, not pkg/namespace, because
+// pkg/audit imports pkg/namespace and the other direction is an import cycle.
+type NamespaceRecorder interface {
+	// CreateNamespaceRecording persists ns and appends rec in the audit scope
+	// of the new namespace in the same transaction. It returns
+	// namespace.ErrAlreadyExists when the name is taken. A failed conditional
+	// append rolls the whole transaction back.
+	CreateNamespaceRecording(ctx context.Context, ns namespace.Namespace, rec Conditional) error
+}
