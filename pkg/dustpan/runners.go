@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/proxysessionsvc"
 	"opendustpan.org/opendustpan/pkg/blob"
+	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -26,13 +27,14 @@ import (
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
-// RunnerStores are the ports of runner pools, runners, join tokens and job
-// sessions. Both SQL adapters serve them from the same database connection
-// as the other ports.
+// RunnerStores are the ports of runner pools, runners, join tokens, job
+// sessions and sweep claims. Both SQL adapters serve them from the same
+// database connection as the other ports.
 type RunnerStores interface {
 	runner.PoolStore
 	runner.MemberStore
 	runner.SessionStore
+	runner.SweepClaimStore
 }
 
 // WithRunners sets the stores of the runner protocol. With them and a public
@@ -153,6 +155,176 @@ func WithJobRecorder(r job.CheckedRecorder) Option {
 	return func(o *settings) { o.jobRecorder = r }
 }
 
+// hasSweepStores reports whether the server has the sweep store, the blob
+// store, the durable store and the secret key store. Without them the sweep
+// pool gets no work and the report route answers not-found.
+func hasSweepStores(cfg *settings, svc services) bool {
+	return cfg.scanStore != nil && cfg.blobStore != nil && cfg.durableStore != nil && svc.secrets != nil
+}
+
+// sweepStoreCount is the number of stores that a sweep claimer needs: the scan
+// store, the blob store, the durable store and the secret key store.
+const sweepStoreCount = 4
+
+// logMissingSweepStores logs one startup warning that names each store that a
+// sweep claimer needs but the server did not get.
+func logMissingSweepStores(cfg *settings, svc services) {
+	missing := make([]string, 0, sweepStoreCount)
+	if cfg.scanStore == nil {
+		missing = append(missing, "scan")
+	}
+
+	if cfg.blobStore == nil {
+		missing = append(missing, "blob")
+	}
+
+	if cfg.durableStore == nil {
+		missing = append(missing, "durable")
+	}
+
+	if svc.secrets == nil {
+		missing = append(missing, "secret")
+	}
+
+	if len(missing) == 0 {
+		return
+	}
+
+	cfg.logger.Warn("sweep claimer not built: missing stores", slog.String("missing", strings.Join(missing, ", ")))
+}
+
+// sweepClaimerSlot holds the sweep claimer of the server. Its claimer is nil
+// when the server lacks a store that a sweep needs.
+type sweepClaimerSlot struct {
+	claimer runner.SweepClaimer
+}
+
+// newSweepClaimerSlot builds the sweep claimer over the stores of the server,
+// or returns an empty slot when the server lacks one of them.
+func newSweepClaimerSlot(cfg *settings, svc services) (sweepClaimerSlot, error) {
+	if !hasSweepStores(cfg, svc) {
+		logMissingSweepStores(cfg, svc)
+		return sweepClaimerSlot{claimer: nil}, nil
+	}
+
+	entries, err := auditStoreOf(cfg)
+	if err != nil {
+		return sweepClaimerSlot{claimer: nil}, err
+	}
+
+	server, err := serverAuditOf(cfg.namespaceStore)
+	if err != nil {
+		return sweepClaimerSlot{claimer: nil}, err
+	}
+
+	scopes := newSweepScopeReader(cfg.runners, svc.namespaces)
+	denials := newSweepDenials(entries, cfg.now, cfg.logger).
+		withServer(server).
+		withHome(&sweepHome{operations: cfg.durableStore, scopes: scopes})
+	states := newSweepStateStore(cfg.scanStore, cfg.now, denials)
+	reports := newSweepReportStore(
+		cfg.blobStore, svc.secrets, cfg.scanStore, cfg.durableStore, denials,
+	)
+
+	operations := sweepOperations{Store: cfg.durableStore, claims: cfg.runners}
+
+	built, err := runner.NewSweepClaimer(
+		operations, scopes, reports, states, runner.WithSweepClaimerLogger(cfg.logger),
+	)
+	if err != nil {
+		return sweepClaimerSlot{claimer: nil}, fmt.Errorf("sweep claimer: %w", err)
+	}
+
+	return sweepClaimerSlot{claimer: built}, nil
+}
+
+// sweepOperations is the runner.SweepOperationStore of the server: the sweep
+// claim of the runner stores, which reads the pool and checks the fence in the
+// claim transaction, and the durable store for the moves after the claim.
+// Both SQL adapters serve the two from one database.
+type sweepOperations struct {
+	durable.Store
+
+	claims runner.SweepClaimStore
+}
+
+// ClaimSweep implements runner.SweepOperationStore.
+func (o sweepOperations) ClaimSweep(
+	ctx context.Context, pool string, req durable.ClaimRequest, fence namespace.Fence,
+) (durable.Operation, error) {
+	op, err := o.claims.ClaimSweep(ctx, pool, req, fence)
+	if err != nil {
+		return durable.Operation{}, fmt.Errorf("claim the sweep of pool %s: %w", pool, err)
+	}
+
+	return op, nil
+}
+
+// wireClaimerGate gives the claimer its apply gate, so that its Finish denies
+// an apply without a claim even when the session layer is removed.
+//
+// Defense in depth: the job layer denies the record and the end of an apply
+// phase without an accepted claim too. The session layer does not rely on it.
+// A claimer that cannot take the gate is an error, not a skip.
+func wireClaimerGate(claimer job.Claimer, applyGate job.ApplyClaimGate, denials job.DenialAuditor) error {
+	dc, ok := claimer.(*job.DurableClaimer)
+	if !ok {
+		return errClaimerNoApplyGate
+	}
+
+	job.WithApplyDenialAudit(denials)(dc)
+
+	if err := dc.UseApplyGate(applyGate); err != nil {
+		return fmt.Errorf("give the claimer its apply gate: %w", err)
+	}
+
+	return nil
+}
+
+// newJobClaimer builds the claimer of runner jobs with its apply gate, and
+// returns it as the blocker of the job of a refused claim too. A server with
+// no claimer function returns nil for both. A server that keeps claims refuses
+// a claimer that cannot block, and every server refuses a claimer that cannot
+// take the apply gate.
+func newJobClaimer(cfg *settings, svc services, claims *workspace.ClaimRegistry) (jobClaiming, error) {
+	none := jobClaiming{claimer: nil, blocker: nil}
+
+	if cfg.jobClaimer == nil {
+		return none, nil
+	}
+
+	guard, err := claimGates(cfg, svc.stateWrite)
+	if err != nil {
+		return none, err
+	}
+
+	claimer := cfg.jobClaimer(guard)
+
+	blocker, ok := claimer.(job.Blocker)
+	if !ok && claims != nil {
+		return none, fmt.Errorf("runner api: %w", errClaimerCannotBlock)
+	}
+
+	denials, ok := cfg.namespaceStore.(job.DenialAuditor)
+	if !ok {
+		return none, fmt.Errorf("runner api: %w", errClaimerNoDenialAudit)
+	}
+
+	applyGate := runnerapi.NewApplyClaimGate(cfg.jobStore, cfg.durableStore, claims, cfg.now)
+	if gateErr := wireClaimerGate(claimer, applyGate, denials); gateErr != nil {
+		return none, fmt.Errorf("runner api: %w", gateErr)
+	}
+
+	return jobClaiming{claimer: claimer, blocker: blocker}, nil
+}
+
+// jobClaiming is the claimer of runner jobs and the blocker of the job of a
+// refused claim. Both are nil on a server with no claimer function.
+type jobClaiming struct {
+	claimer job.Claimer
+	blocker job.Blocker
+}
+
 // newRunnerHandler builds the runner protocol and the runner management API,
 // or returns nil when the server has no runner stores or no public URL. The
 // join challenge names the public URL without a trailing slash, so a runner
@@ -184,32 +356,35 @@ func newRunnerHandler(
 		return nil, err
 	}
 
-	var claimer job.Claimer
-
-	if cfg.jobClaimer != nil {
-		guard, claimErr := claimGates(cfg, svc.stateWrite)
-		if claimErr != nil {
-			return nil, claimErr
-		}
-
-		claimer = cfg.jobClaimer(guard)
+	claiming, err := newJobClaimer(cfg, svc, claims)
+	if err != nil {
+		return nil, err
 	}
 
-	deps, err := sessionDepsOf(cfg, svc)
+	claimer, blocker := claiming.claimer, claiming.blocker
+
+	applyGate := runnerapi.NewApplyClaimGate(cfg.jobStore, cfg.durableStore, claims, cfg.now)
+
+	deps, err := sessionDepsOf(cfg, svc, applyGate)
+	if err != nil {
+		return nil, err
+	}
+
+	sweeps, err := newSweepClaimerSlot(cfg, svc)
 	if err != nil {
 		return nil, err
 	}
 
 	handler, err := runnerapi.NewHandler(runnerapi.Config{
 		Namespaces: svc.namespaces, Pools: cfg.runners, Members: cfg.runners, Handoffs: cfg.runners,
-		Claimer: claimer, Sweeps: nil, Operations: cfg.durableStore,
+		Claimer: claimer, Sweeps: sweeps.claimer, Operations: cfg.durableStore,
 		Recorder: deps.recorder, Jobs: cfg.jobStore, Authenticator: cfg.authenticator,
 		Authorizer: cfg.authorizer, Sessions: cfg.sessionCookies, Logger: cfg.logger, Release: release,
 		ServerURL: publicURL, Now: cfg.now, PollInterval: 0,
 		Audit: neutralAudit, OnAuditFailure: onFailure, DenialLimiter: cfg.denialLimiter,
 		Plans: deps.plans.plans, Artifacts: deps.plans.artifacts, OnHandoffRefusalSuppressed: nil,
 		JobTokens: deps.issuer.tokens, Starters: deps.issuer.starters, Proxies: proxies,
-		Claims: claims,
+		Claims: claims, JobBlocker: blocker,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("runner api: %w", err)
@@ -229,7 +404,7 @@ type sessionDeps struct {
 
 // sessionDepsOf returns the parts of the job session paths. The recorder is
 // the one of WithJobRecorder, else the one that the server builds itself.
-func sessionDepsOf(cfg *settings, svc services) (sessionDeps, error) {
+func sessionDepsOf(cfg *settings, svc services, applyGate job.ApplyClaimGate) (sessionDeps, error) {
 	var deps sessionDeps
 
 	deps.recorder = cfg.jobRecorder
@@ -238,7 +413,7 @@ func sessionDepsOf(cfg *settings, svc services) (sessionDeps, error) {
 		built, ok, err := newDurableRecorder(&jobRecorderInputs{
 			jobs: cfg.jobStore, blobs: cfg.blobStore, updates: cfg.updateStore, namespaceStore: cfg.namespaceStore,
 			wrapper: cfg.secretWrapper, now: cfg.now, namespaces: svc.namespaces, logger: cfg.logger,
-			retention: cfg.jobRetention,
+			retention: cfg.jobRetention, gate: applyGate,
 		})
 		if err != nil {
 			return deps, err
@@ -273,6 +448,20 @@ type jobTokenIssuer struct {
 // errNoStarterRecords is the error of a server that issues job tokens and
 // keeps no records of principals.
 var errNoStarterRecords = errors.New("the namespace store keeps no principals, which the job token issuer needs")
+
+// errClaimerCannotBlock is the error of a server that keeps apply claims and
+// runs jobs with a claimer that cannot block the job of a refused claim.
+var errClaimerCannotBlock = errors.New("the job claimer cannot block the job of a refused claim")
+
+// errClaimerNoApplyGate is the error of a server that runs jobs with a claimer
+// that cannot take the apply gate of the job layer.
+var errClaimerNoApplyGate = errors.New(
+	"the job claimer cannot take the apply gate, so it cannot check the claim of an apply",
+)
+
+// errClaimerNoDenialAudit is the error of a server whose namespace store has no
+// audit log for the denied applies of the job layer.
+var errClaimerNoDenialAudit = errors.New("the namespace store has no audit log for the denied applies of a job")
 
 // jobTokenIssuerOf returns the issuer of the credentials path. A server with
 // no job token store issues no job tokens, and the path answers not-found. A
@@ -360,6 +549,8 @@ type jobRecorderInputs struct {
 	namespaces     *namespace.Service
 	// retention is the period of each new plan and each new job log version.
 	retention jobRetention
+	// gate denies an apply write without an accepted claim.
+	gate job.ApplyClaimGate
 }
 
 // newDurableRecorder returns the recorder that the steps and the log chunks of
@@ -392,10 +583,17 @@ func newDurableRecorder(in *jobRecorderInputs) (*job.DurableRecorder, bool, erro
 		return nil, false, fmt.Errorf("job recorder: %w", err)
 	}
 
+	// The server refuses a namespace store with no audit log at start, so this
+	// is an error, not a skip: a denied apply always has its entry.
+	denials, ok := in.namespaceStore.(job.DenialAuditor)
+	if !ok {
+		return nil, false, fmt.Errorf("job recorder: %w", errClaimerNoDenialAudit)
+	}
+
 	recorder, err := job.NewRecorder(job.RecorderConfig{
 		Store: records, Jobs: in.jobs, Blobs: blobs, Sealer: sealer,
 		Namespaces: jobNamespaces{namespaces: in.namespaces}, Retention: in.retention,
-		Now: in.now, Log: in.logger,
+		ApplyGate: in.gate, DenialAudit: denials, Now: in.now, Log: in.logger,
 	})
 	if err != nil {
 		return nil, false, fmt.Errorf("job recorder: %w", err)

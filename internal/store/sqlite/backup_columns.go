@@ -9,6 +9,7 @@ import (
 // Column names that more than one table of the list holds. goconst keeps
 // each one a constant.
 const (
+	backupColAddedAtMs   = "added_at_ms"
 	backupColArrival     = "arrival"
 	backupColCreatedAtMs = "created_at_ms"
 	backupColDisplayName = "display_name"
@@ -477,12 +478,14 @@ func sqliteLaterBackupTables() []sqliteBackupTable {
 		sqliteSinkBackupTables(),
 		sqliteTriggerBackupTables(),
 		sqliteItemKeyBackupTables(),
+		sqliteRedactionBackupTables(),
 		sqliteSettingBackupTables(),
 		sqlitePlacementBackupTables(),
 		sqliteOutputSharingBackupTables(),
 		sqliteSelfServiceBackupTables(),
 		sqliteQuotaBackupTables(),
 		sqliteTrustRuleBackupTables(),
+		sqliteAgentRecordBackupTables(),
 		sqliteUnmanagedBackupTables(),
 		sqliteBreakGlassReviewBackupTables(),
 		sqliteProxyRuleBackupTables(),
@@ -756,6 +759,7 @@ func sqliteClaimBackupTables() []sqliteBackupTable {
 			columns: []string{
 				"id", backupColWorkspaceID, backupColSeq, "base", "addresses", "principal", "job_id", "trigger_name",
 				backupColState, "started_at_ms", backupColEndedAtMs, "lease_ends_at_ms", "renewed_at_ms",
+				"blocker_id", "overlap_address",
 			},
 		},
 	}
@@ -875,7 +879,7 @@ func sqliteIdentityBackupTables() []sqliteBackupTable {
 			columns: []string{
 				backupColGroupID,
 				backupColPrincipalID,
-				"added_at_ms",
+				backupColAddedAtMs,
 				"removed_at_ms",
 				backupColSource,
 				backupColSourceID,

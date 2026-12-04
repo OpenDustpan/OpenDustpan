@@ -215,6 +215,53 @@ func TestOptionsCarryTheChallenge(t *testing.T) {
 	}
 }
 
+// credentialParamDoc is one credential parameter of the creation options.
+type credentialParamDoc struct {
+	Type string `json:"type"`
+	Alg  int64  `json:"alg"`
+}
+
+// creationKeyDoc is the part of the creation options that names the
+// credential parameters.
+type creationKeyDoc struct {
+	Params []credentialParamDoc `json:"pubKeyCredParams"`
+}
+
+// creationDoc is the part of the creation options that this test reads.
+type creationDoc struct {
+	PublicKey creationKeyDoc `json:"publicKey"`
+}
+
+// TestCreationOptionsAskForTheAcceptedAlgorithms checks that the creation
+// options ask the browser for the algorithms of mfa.AcceptedAlgorithms, in its
+// order and with no other algorithm, so the sign-in and the check of a stored
+// key read one list.
+func TestCreationOptionsAskForTheAcceptedAlgorithms(t *testing.T) {
+	t.Parallel()
+
+	creation, err := newRP(t).CreationOptions(person(), challenge(t), nil)
+	if err != nil {
+		t.Fatalf("creation options: %v", err)
+	}
+
+	var doc creationDoc
+
+	if err := json.Unmarshal(creation, &doc); err != nil {
+		t.Fatalf("decode the creation options %s: %v", creation, err)
+	}
+
+	want := mfa.AcceptedAlgorithms()
+	if len(doc.PublicKey.Params) != len(want) {
+		t.Fatalf("credential parameters = %+v, want %v", doc.PublicKey.Params, want)
+	}
+
+	for i, p := range doc.PublicKey.Params {
+		if p.Type != "public-key" || p.Alg != int64(want[i]) {
+			t.Fatalf("credential parameter %d = %+v, want public-key %d", i, p, want[i])
+		}
+	}
+}
+
 // TestOptionsRefuseBadInput checks the boundary of the options: a challenge
 // of another size, a person with no ID, a register kind for an assertion and
 // an assertion of a known person with no passkey.

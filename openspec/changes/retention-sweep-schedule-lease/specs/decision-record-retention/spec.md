@@ -2,10 +2,10 @@
 
 ### Requirement: Scheduled prune of decision records
 
-While the worker component runs on a server with a durable store, the server SHALL prune the `state.write` decision records that are older than the retention period of `decisionRecords.retentionHours`, in each namespace, once for each period of one hour.
+While the worker component runs on a server with a durable store, the server SHALL prune the state.write decision records that are older than the retention period of `decisionRecords.retentionHours`, in each namespace, once for each period of one hour.
 
 #### Scenario: Expired record
-- **WHEN** a `state.write` decision record is older than the retention period and the schedule fires
+- **WHEN** a state.write decision record is older than the retention period and the schedule fires
 - **THEN** the prune deletes the record and writes one audit entry for each batch with the count of the deleted records
 
 #### Scenario: The entry names the namespace

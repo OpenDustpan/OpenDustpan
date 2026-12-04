@@ -218,8 +218,8 @@ func TestStoreSettingDeclarations(t *testing.T) {
 func declarationKeys(declarations []setting.Declaration) []string {
 	keys := make([]string, 0, len(declarations))
 
-	for _, d := range declarations {
-		keys = append(keys, d.Key)
+	for i := range declarations {
+		keys = append(keys, declarations[i].Key)
 	}
 
 	return keys

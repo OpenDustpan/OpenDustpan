@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/mfa"
+	"opendustpan.org/opendustpan/pkg/mfa/mfatest"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
@@ -197,7 +198,7 @@ func setServerPasskeys(t *testing.T, s *postgres.Store) {
 			PersonID:       personID,
 			Name:           "key-" + strconv.Itoa(i),
 			CredentialID:   []byte("credential-" + strconv.Itoa(i)),
-			PublicKey:      []byte("cose-key-" + strconv.Itoa(i)),
+			PublicKey:      mfatest.ValidPublicKey(),
 			Transports:     []string{mfa.TransportUSB},
 			AAGUID:         [16]byte{},
 			SignCount:      5,
@@ -482,7 +483,7 @@ func setServerFactorCase(t *testing.T, s *postgres.Store) {
 			PersonID:       personID,
 			Name:           id,
 			CredentialID:   []byte("credential-" + id),
-			PublicKey:      []byte("cose-key-" + id),
+			PublicKey:      mfatest.ValidPublicKey(),
 			Transports:     []string{mfa.TransportUSB},
 			AAGUID:         [16]byte{},
 			SignCount:      5,

@@ -22,6 +22,9 @@ const (
 	RunnerPoolInUse = "runner.pool-in-use"
 	// RunnerRetired means that an administrator retired the runner.
 	RunnerRetired = "runner.retired"
+	// RunnerSweepNoFinish means that a runner asked to finish a sweep session. A
+	// sweep has no finish: the upload of its report ends it.
+	RunnerSweepNoFinish = "runner.sweep-no-finish"
 	// RunnerTokenUsed means that a request already used the join token or the
 	// handoff token.
 	RunnerTokenUsed = "runner.token-used"
@@ -53,6 +56,11 @@ func runnerSpecs() []Spec {
 			Args:    nil,
 		},
 		{Code: RunnerRetired, Meaning: "an administrator retired the runner", Args: nil},
+		{
+			Code:    RunnerSweepNoFinish,
+			Meaning: "a runner asked to finish a sweep session, and a sweep has no finish",
+			Args:    nil,
+		},
 		{
 			Code:    RunnerTokenUsed,
 			Meaning: "a request already used the join token or the handoff token",

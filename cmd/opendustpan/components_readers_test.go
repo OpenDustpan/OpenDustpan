@@ -67,6 +67,7 @@ var settingFields = map[string]string{ //nolint:gochecknoglobals // A fixed decl
 	"max-secret-batch-bytes":          "maxSecretBatchBytes",
 	"max-state-bytes":                 "maxStateBytes",
 	"max-body-bytes-in-flight":        "maxBodyBytesInFlight",
+	"max-plugin-spools":               "maxPluginSpools",
 	"soft-delete-retention":           "softDeleteRetention",
 	"audit-sink":                      "auditSinks",
 	"destination-ports":               "sinks",
@@ -139,6 +140,7 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 	"maxSecretBatchBytes":     {"newServices": "api"},
 	"maxStateBytes":           {"newTFEHandler": "api", "newWorkspaceService": "api"},
 	"maxBodyBytesInFlight":    {"newAdapters": "api", "newPulumiHandler": "api"},
+	"maxPluginSpools":         {"newRegistryService": "api"},
 	// The api component records the end of the retention of a delete in
 	// PurgeAfter. The worker component purges at that end.
 	"softDeleteRetention": {"checkSettings": "all", "newServices": "all", "newWorkspaceService": "all"},

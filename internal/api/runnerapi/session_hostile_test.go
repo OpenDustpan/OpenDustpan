@@ -3,6 +3,7 @@ package runnerapi_test
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -789,11 +790,60 @@ func requireSweepPool(t *testing.T, s *sessionEnv) {
 	}
 }
 
-// TestSessionHostileNamespaceSweepPool proves the purpose rule of the session
-// paths: a claim of a namespace pool with the sweep purpose gets no job
-// session. The exchange refuses it and opens no session. A session that the
-// store opened anyway (as if the exchange check failed) gets no step, log or
-// finish, and the recorder sees no call.
+// requireSweepExchange exchanges the handoff token of a sweep claim and checks
+// that the answer names the session and the sweep.
+func requireSweepExchange(t *testing.T, s *sessionEnv, x exchange) protocol.SessionResponse {
+	t.Helper()
+
+	status, body := s.sendExchange(x)
+	if status != http.StatusOK {
+		t.Fatalf("sweep session exchange = %d %s, want 200", status, body)
+	}
+
+	var resp protocol.SessionResponse
+	if err := json.Unmarshal(body, &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+
+	if resp.Session == "" || resp.Assignment.Sweep == "" {
+		t.Fatalf("sweep session missing session or sweep: %+v", resp)
+	}
+
+	return resp
+}
+
+// requireSweepStepRefused checks that the job session paths (step begin, log,
+// step end) refuse a session that a sweep opened, because a sweep has no steps
+// or logs.
+func requireSweepStepRefused(t *testing.T, s *sessionEnv, l *launcher) {
+	t.Helper()
+
+	now := time.Date(2026, time.November, 1, 12, 0, 0, 0, time.UTC)
+
+	calls := []struct {
+		name string
+		call lcall
+	}{
+		{"step begin", l.post(stepPath(protocol.PathSessionStepBegin, "init"), nil)},
+		{"log chunk", l.upload(logPath(0), []byte("x"))},
+		{"step end", l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
+			ExitCode: 0, StartedAt: now, FinishedAt: now, LogChunks: 0, LogSHA256: "",
+		})},
+	}
+
+	for i := range calls {
+		c := &calls[i]
+		l.expect(t, c.name+" of a sweep pool claim", c.call, http.StatusBadRequest, protocol.ErrorInvalid)
+	}
+
+	if got := s.jobs.called(); len(got) != 0 {
+		t.Fatalf("a claim of a sweep pool reached the recorder: %v", got)
+	}
+}
+
+// TestSessionHostileNamespaceSweepPool proves that a sweep session can
+// exchange its handoff token, but the job session paths (step begin, log,
+// step end) refuse it because a sweep has no steps or logs.
 func TestSessionHostileNamespaceSweepPool(t *testing.T) {
 	t.Parallel()
 
@@ -804,36 +854,12 @@ func TestSessionHostileNamespaceSweepPool(t *testing.T) {
 			s := newSweepEnv(t, b)
 			requireSweepPool(t, s)
 
+			// The exchange succeeds for a sweep pool claim.
 			x := s.newExchange(s.runner.handoff(s.work.Operation))
-			if status, body := s.sendExchange(x); status != http.StatusBadRequest ||
-				errorCode(t, body) != protocol.ErrorInvalid {
-				t.Fatalf("job session for a sweep pool = %d %s, want 400 %s", status, body, protocol.ErrorInvalid)
-			}
+			resp := requireSweepExchange(t, s, x)
 
-			// A second claim of the pool, whose session the store opens, as if
-			// the check of the exchange failed.
-			s = newSweepEnv(t, b)
-			l := s.launchSweep()
-			now := time.Date(2026, time.November, 1, 12, 0, 0, 0, time.UTC)
-
-			calls := []struct {
-				name string
-				call lcall
-			}{
-				{"step begin", l.post(stepPath(protocol.PathSessionStepBegin, "init"), nil)},
-				{"log chunk", l.upload(logPath(0), []byte("x"))},
-				{"step end", l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
-					ExitCode: 0, StartedAt: now, FinishedAt: now, LogChunks: 0, LogSHA256: "",
-				})},
-			}
-
-			for _, c := range calls {
-				l.expect(t, c.name+" of a sweep pool claim", c.call, http.StatusBadRequest, protocol.ErrorInvalid)
-			}
-
-			if got := s.jobs.called(); len(got) != 0 {
-				t.Fatalf("a claim of a sweep pool reached the recorder: %v", got)
-			}
+			// A session opened for a sweep cannot use job session paths.
+			requireSweepStepRefused(t, s, &launcher{e: s, id: resp.Session, pub: x.pub, priv: x.priv})
 		})
 	}
 }

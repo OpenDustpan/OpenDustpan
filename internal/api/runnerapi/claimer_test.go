@@ -72,8 +72,16 @@ func unitOf(t *testing.T, s stores, fence namespace.Fence, name string) identity
 func dispatchPlan(t *testing.T, e *env, pool string, unit identity.Object) job.Job {
 	t.Helper()
 
+	return dispatchJob(t, e, job.ID(ident.NewID(job.IDPrefix)), pool, unit)
+}
+
+// dispatchJob stores the plan job id of the pool on unit, with its phase
+// dispatched as a durable operation of the kind of the pool.
+func dispatchJob(t *testing.T, e *env, id job.ID, pool string, unit identity.Object) job.Job {
+	t.Helper()
+
 	j := job.Job{
-		ID:          job.ID(ident.NewID(job.IDPrefix)),
+		ID:          id,
 		NamespaceID: "",
 		Spec: job.Spec{
 			Unit: unit, Operation: job.OperationPlan, Purpose: "", Executor: job.ExecutorRunner,
@@ -266,5 +274,219 @@ func pollMeetsGates(t *testing.T, open func(t *testing.T) stores) {
 
 	if work := r.poll(2 * time.Second); work == nil || work.Job != string(next.ID) {
 		t.Fatalf("poll with no gate = %+v, want the phase of job %s", work, next.ID)
+	}
+}
+
+// jobOf reads the job id of the world.
+func (w *claimWorld) jobOf(t *testing.T, id string) job.Job {
+	t.Helper()
+
+	got, err := w.env.store.jobs.Get(t.Context(), job.ID(id))
+	if err != nil {
+		t.Fatalf("read job %s: %v", id, err)
+	}
+
+	return got
+}
+
+// listClaims lists the claims of the world with the token of job-1.
+func (w *claimWorld) listClaims(t *testing.T) claimListDoc {
+	t.Helper()
+
+	status, raw := w.call(t, http.MethodGet, claimPath(w.wsID), w.bearer("job-1"), nil)
+	if status != http.StatusOK {
+		t.Fatalf("list = %d %s, want 200", status, raw)
+	}
+
+	return decodeClaimList(t, raw)
+}
+
+// refuseOverlap sends an overlapping claim of job-2 and returns its refusal.
+func (w *claimWorld) refuseOverlap(t *testing.T, addresses ...string) claimErrorDoc {
+	t.Helper()
+
+	const jobID = "job-2"
+
+	status, raw := w.call(t, http.MethodPost, claimPath(w.wsID), w.bearer(jobID), registerBody(w, jobID, addresses...))
+	if status != http.StatusConflict {
+		t.Fatalf("refusal of %s = %d %s, want 409", jobID, status, raw)
+	}
+
+	return decodeClaimError(t, raw)
+}
+
+// TestClaimRefusedNamesBlocker proves that an overlapping claim of a runner
+// job answers 409 with the blocking claim and the shared address, stores the
+// refused claim, and moves its job to blocked with that claim.
+func TestClaimRefusedNamesBlocker(t *testing.T) {
+	t.Parallel()
+
+	w := newClaimWorld(t, allowAllAuthorizer{})
+	first := w.registerClaim(t, "job-1", "aws_instance.a", "aws_instance.b")
+
+	refused := w.refuseOverlap(t, "aws_instance.b", "aws_instance.z")
+	if refused.Code != "claim-overlap" {
+		t.Errorf("code = %q, want claim-overlap", refused.Code)
+	}
+
+	if !strings.Contains(refused.Message, first.ID) || !strings.Contains(refused.Message, "aws_instance.b") {
+		t.Errorf("message %q names no blocker %s at aws_instance.b", refused.Message, first.ID)
+	}
+
+	claims := w.listClaims(t)
+	if len(claims.Claims) != 2 {
+		t.Fatalf("claims = %+v, want the accepted claim and one refused claim", claims.Claims)
+	}
+
+	wantRefusedClaim(t, claims.Claims[1], first.ID)
+	wantBlockedJob(t, w, first.ID)
+
+	if w.jobOf(t, "job-1").State != job.StateDispatched {
+		t.Fatalf("job of the accepted claim = %s, want dispatched", w.jobOf(t, "job-1").State)
+	}
+}
+
+// wantRefusedClaim checks the stored refusal of job-2.
+func wantRefusedClaim(t *testing.T, c claimDoc, blocker string) {
+	t.Helper()
+
+	if c.State != "refused" || c.Blocker != blocker || c.Overlap != "aws_instance.b" || c.JobID != "job-2" {
+		t.Fatalf("refused claim = %+v, want state refused, blocker %s, overlap aws_instance.b", c, blocker)
+	}
+}
+
+// wantBlockedJob checks that job-2 is blocked by the claim blocker.
+func wantBlockedJob(t *testing.T, w *claimWorld, blocker string) {
+	t.Helper()
+
+	blocked := w.jobOf(t, "job-2")
+	if blocked.State != job.StateBlocked || blocked.Reason != job.BlockReason(blocker, "aws_instance.b") {
+		t.Fatalf("job job-2 = %s, reason %q; want blocked with reason %q",
+			blocked.State, blocked.Reason, job.BlockReason(blocker, "aws_instance.b"))
+	}
+}
+
+// TestParallelOverlappingClaimsOneWinner proves that two overlapping
+// registrations of one workspace in parallel give one accepted claim and one
+// refused claim that names it.
+func TestParallelOverlappingClaimsOneWinner(t *testing.T) {
+	t.Parallel()
+
+	w := newClaimWorld(t, allowAllAuthorizer{})
+	answers := registerClaimsInParallel(t, w, "job-1", "job-2")
+	order := splitClaimAnswers(t, answers)
+
+	accepted := decodeClaim(t, order.winner.raw)
+	refusal := decodeClaimError(t, order.loser.raw)
+
+	if !strings.Contains(refusal.Message, accepted.ID) {
+		t.Fatalf("refusal %q names no winner %s", refusal.Message, accepted.ID)
+	}
+
+	claims := w.listClaims(t)
+	if len(claims.Claims) != 2 {
+		t.Fatalf("claims = %+v, want one accepted and one refused claim", claims.Claims)
+	}
+
+	wantClaimCounts(t, claims, accepted.ID)
+}
+
+// claimAnswer is one answer of a parallel claim registration.
+type claimAnswer struct {
+	job    string
+	status int
+	raw    []byte
+	err    error
+}
+
+// registerClaimsInParallel registers one claim of each job at the same time.
+func registerClaimsInParallel(t *testing.T, w *claimWorld, jobs ...string) []claimAnswer {
+	t.Helper()
+
+	var (
+		mu      sync.Mutex
+		answers []claimAnswer
+		wg      sync.WaitGroup
+	)
+
+	// The goroutines do not fail the test: FailNow must run on the test
+	// goroutine, so each one returns its error in its answer.
+	for _, jobID := range jobs {
+		auth, body := w.bearer(jobID), registerBody(w, jobID, "aws_instance.a")
+
+		wg.Go(func() {
+			status, raw, err := w.tryCall(t.Context(), http.MethodPost, claimPath(w.wsID), auth, body)
+
+			mu.Lock()
+			answers = append(answers, claimAnswer{job: jobID, status: status, raw: raw, err: err})
+			mu.Unlock()
+		})
+	}
+
+	wg.Wait()
+
+	for _, a := range answers {
+		if a.err != nil {
+			t.Fatalf("register the claim of %s: %v", a.job, a.err)
+		}
+	}
+
+	return answers
+}
+
+// claimSplit is the accepted answer and the refused answer.
+type claimSplit struct {
+	winner claimAnswer
+	loser  claimAnswer
+}
+
+// splitClaimAnswers returns the accepted answer and the refused answer.
+func splitClaimAnswers(t *testing.T, answers []claimAnswer) claimSplit {
+	t.Helper()
+
+	var split claimSplit
+
+	for _, a := range answers {
+		switch a.status {
+		case http.StatusCreated:
+			split.winner = a
+		case http.StatusConflict:
+			split.loser = a
+		default:
+			t.Fatalf("register %s = %d %s, want 201 or 409", a.job, a.status, a.raw)
+		}
+	}
+
+	if split.winner.job == "" || split.loser.job == "" {
+		t.Fatalf("answers = %+v, want one 201 and one 409", answers)
+	}
+
+	return split
+}
+
+// wantClaimCounts checks that claims hold one accepted claim and one refused
+// claim of the accepted claim blocker.
+func wantClaimCounts(t *testing.T, claims claimListDoc, accepted string) {
+	t.Helper()
+
+	var acceptedCount, refusedCount int
+
+	for i := range claims.Claims {
+		switch claims.Claims[i].State {
+		case "accepted":
+			acceptedCount++
+		case "refused":
+			refusedCount++
+
+			if claims.Claims[i].Blocker != accepted {
+				t.Errorf("refused claim blocker = %q, want the winner %s", claims.Claims[i].Blocker, accepted)
+			}
+		default:
+			t.Fatalf("claim %d has state %q, want accepted or refused", i, claims.Claims[i].State)
+		}
+	}
+
+	if acceptedCount != 1 || refusedCount != 1 {
+		t.Fatalf("claims = %+v, want 1 accepted and 1 refused", claims.Claims)
 	}
 }

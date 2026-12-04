@@ -73,7 +73,7 @@ func TestAddressValidate(t *testing.T) {
 			registry.Address{Namespace: "acme", Kind: registry.KindModule, Name: "vpc", System: ""},
 			false,
 		},
-		{"unknown kind", registry.Address{Namespace: "acme", Kind: "plugin", Name: "p", System: ""}, false},
+		{"unknown kind", registry.Address{Namespace: "acme", Kind: "pulumi", Name: "p", System: ""}, false},
 		{
 			"path in name",
 			registry.Address{Namespace: "acme", Kind: registry.KindProvider, Name: "../x", System: ""},

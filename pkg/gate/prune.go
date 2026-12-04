@@ -2,7 +2,10 @@ package gate
 
 import (
 	"fmt"
+	"strconv"
 	"time"
+
+	"opendustpan.org/opendustpan/pkg/audit"
 )
 
 // MaxPruneBatch is the largest batch size of one PruneExpired call.
@@ -36,3 +39,11 @@ func (r PruneRequest) Cutoff() time.Time { return r.cutoff }
 
 // Batch returns the most records that one call deletes.
 func (r PruneRequest) Batch() int { return r.batch }
+
+// PrunedChange returns the audit change that names the count of the records
+// that one prune deleted. Both SQL adapters write it, so the form is one.
+func PrunedChange(n int64) audit.Change {
+	return audit.Change{
+		Key: "pruned", Old: nil, New: strconv.FormatInt(n, 10), Layer: "", TakesEffect: "",
+	}
+}

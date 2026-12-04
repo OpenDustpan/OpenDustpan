@@ -1,0 +1,48 @@
+## Context
+
+ADR 330 decision 2 sets the placement of the job proxy for each isolation kind. The change `job-proxy-runtime-guard` starts the proxy over the `runner.Sandbox` port and tests it with a fake sandbox. This change adds the route that makes the proxy the only exit, and the e2e step that proves it with the real runner.
+
+## Decisions
+
+1. **One route, drop the rest.** For a claim of a unit with proxy rules on `firecracker` or `gvisor`, the coordinator sets one route in the network namespace of the sandbox, to the proxy address, and drops each other packet, DNS included. The tool sends the name in the CONNECT and needs no DNS.
+2. **Probe before the first step.** The launcher opens a TCP connection to the server directly, with a limit of 2 seconds. An open connection ends the claim with `network-not-isolated` and exit code 72.
+3. **No proxy on `process`.** A unit with proxy rules never runs on `process` isolation. The start fails with `runner.ErrIsolation`.
+4. **Least right.** The route step needs `CAP_NET_ADMIN` in the network namespace of the sandbox. The proxy runs as a user of its own with no capability and no access to the step sandbox.
+5. **Linux only.** The code uses the standard library and the `unix` constraint, with no new build tag.
+
+## Structure
+
+The route is a value that only the constructor makes, from the proxy address and the namespace name. A caller cannot make a route with no drop rule, because the drop is part of the same value.
+
+## Risks
+
+- A drop rule that the host kernel ignores. The probe is the second layer.
+- A route left after a proxy restart. The route is removed with the sandbox, and a restart of the proxy fails the phase.
+
+## Layers (defense in depth)
+
+| Layer | Guard | Hostile test |
+| --- | --- | --- |
+| route | One route to the proxy, drop of other packets. | Remove the drop and run a step that opens a direct TCP connection; the test fails when it connects. |
+| probe | Launcher tries a direct connection to the server before the first step. | Fake a host that allows the direct connection; the claim ends with `network-not-isolated` and exit code 72. |
+| refusal | `process` isolation refuses a unit with proxy rules. | Start such a unit on a `process` pool; the start fails with `runner.ErrIsolation`. |
+
+## Quality attributes
+
+| Attribute | Target | Unit | Scope |
+| --- | --- | --- | --- |
+| probe time | 2 | s maximum for a direct connection attempt | each claim with proxy rules |
+
+## Threat model
+
+| Boundary | STRIDE | Threat | Control | Test |
+| --- | --- | --- | --- | --- |
+| Step sandbox to the network | T | A step opens a direct connection around the proxy. | limit | One route to the proxy, drop of other packets. | A step with a direct connection fails. |
+| Host rights | E | The route step runs with more rights than it needs. | limit | `CAP_NET_ADMIN` in the sandbox namespace only. | A test lists the rights of the coordinator process. |
+
+## Failure modes
+
+| Step | Failure | Retry | State after |
+| --- | --- | --- | --- |
+| Set the route | The runner lacks the right or the rule fails. | No retry; the operator fixes the right and starts a new job. | Claim failed before any step starts. |
+| Probe | The direct connection opens. | No retry; the operator fixes the rules. | Phase failed with `network-not-isolated`, exit code 72. |

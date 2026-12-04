@@ -192,10 +192,15 @@ func occ(sid string, startHours, endHours int) freeze.Occurrence {
 	}
 }
 
+// firstPage is the first freeze page of the largest size.
+func firstPage() job.FreezePage {
+	return job.FreezePage{After: job.FreezeCursor{StartsAt: time.Time{}, ID: ""}, Limit: job.MaxFreezePage}
+}
+
 func freezes(t *testing.T, h Harness) []job.Freeze {
 	t.Helper()
 
-	fs, err := h.Freezes.ListFreezes(t.Context(), shop, time.Time{})
+	fs, err := h.Freezes.ListFreezes(t.Context(), shop, time.Time{}, firstPage())
 	if err != nil {
 		t.Fatalf("ListFreezes: %v", err)
 	}
@@ -863,7 +868,7 @@ func wantOther(t *testing.T, h Harness, want []job.Freeze, step string) {
 func otherFreezes(t *testing.T, h Harness) []job.Freeze {
 	t.Helper()
 
-	fs, err := h.Freezes.ListFreezes(t.Context(), other, time.Time{})
+	fs, err := h.Freezes.ListFreezes(t.Context(), other, time.Time{}, firstPage())
 	if err != nil {
 		t.Fatalf("ListFreezes: %v", err)
 	}

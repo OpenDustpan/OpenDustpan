@@ -43,7 +43,7 @@ When the server refuses a log chunk or an exit report after the proof check, the
 
 #### Scenario: every refusal before the proof check audited as unverified
 - **WHEN** a request to the step-end route is refused for one of the reasons in the table
-- **THEN** the audit log holds one entry with the action `runner.step.end-refused`, the reason of the table and the unverified mark, in the installation scope, and the answer to the client does not change
+- **THEN** the audit log holds one entry with the action `runner.step.end-refused` (the shared session check may also write its own `runner.session.refused` entry), the reason of the table and the unverified mark, in the installation scope, and the answer to the client does not change
 - **AND** the entry has the hash of the session ID only where the table says so
 
 | Refusal | Reason | Session hash |

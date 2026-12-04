@@ -152,6 +152,20 @@ func NewToolServices(opts ...Option) (ToolServices, error) {
 	}, nil
 }
 
+// NewRegistryServiceForTest builds the registry service from opts as a server
+// does, with no start check of NewServer before it, so that a test reaches the
+// store checks of the registry wiring alone.
+func NewRegistryServiceForTest(opts ...Option) error {
+	cfg := defaultSettings()
+	for _, opt := range opts {
+		opt(cfg)
+	}
+
+	_, err := newRegistryService(cfg, func() {})
+
+	return err
+}
+
 // PlanJob runs the job planner of the server over the pools, as the job
 // service does at a start.
 func PlanJob(

@@ -123,6 +123,7 @@ func (h *Handler) launcherRoutes() []Route {
 		session(http.MethodPost, protocol.PathSessionStepBegin, h.stepBegin),
 		session(http.MethodPost, protocol.PathSessionStepEnd, h.stepEnd),
 		session(http.MethodPut, protocol.PathSessionLog, h.putLog),
+		session(http.MethodPut, protocol.PathSessionSweepReport, h.sweepReport),
 		session(http.MethodPost, protocol.PathSessionFinish, h.finish),
 	}
 }

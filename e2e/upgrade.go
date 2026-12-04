@@ -421,6 +421,7 @@ func NewEnvWithBinary(ctx context.Context, tb testing.TB, cli Install, store Sto
 		passkeys:               false,
 		journalRefuser:         nil,
 		journalCap:             nil,
+		overTLS:                tlsForTool(cli),
 	}
 
 	return newBinaryEnvWithBin(ctx, in, binPath)

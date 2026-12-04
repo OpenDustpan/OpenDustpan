@@ -186,6 +186,14 @@ needs one, and then for that change only. No change is rewritten to add one.
 Each task names its acceptance check: a test, a command or an API call that
 shows the task is done.
 
+**A guard names its own tests.** Each task that adds a guard of security code
+(a check of input, of authorization, of a fence, of a bound or of a nil
+dependency) names, in the same task, the removal test of the guard and the
+test of its denial entry. The removal test fails when the guard is removed, and
+it sends hostile input straight to that layer. The denial entry test reads the
+audit entry with the outcome denied. A guard task without both tests is not
+complete, and a later task or a review round does not add them.
+
 **A failing test first.** Each spec scenario maps to a named test that fails on
 main before the fix. The pull request lists the mapping and shows the failure on
 main. A scenario that cannot be written as a failing test is an open question.

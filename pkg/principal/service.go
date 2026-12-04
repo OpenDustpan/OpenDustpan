@@ -148,10 +148,11 @@ func (s *Service) CreatePrincipal(ctx context.Context, e audit.Entry, in Input) 
 	// the route cannot make an agent without its sponsors through this
 	// method.
 	if in.Kind == KindAgent {
-		return Principal{}, fmt.Errorf(
-			"%w: the kind %q comes from the model connect request, with its sponsors",
-			ErrInvalid, in.Kind,
-		)
+		return Principal{}, s.refuse(ctx, e, "principals", "the kind agent comes from the model connect request",
+			fmt.Errorf(
+				"%w: the kind %q comes from the model connect request, with its sponsors",
+				ErrInvalid, in.Kind,
+			))
 	}
 
 	displayName := in.DisplayName
@@ -172,8 +173,11 @@ func (s *Service) CreatePrincipal(ctx context.Context, e audit.Entry, in Input) 
 		Namespace:   "", GroupCount: 0, BreakGlass: false,
 	}
 
+	// Validate refuses the reserved subject dusty, the sign-in methods of an
+	// agent and a source other than local. It is a pure function with no
+	// store, so this service writes the denied entry for it.
 	if err := p.Validate(); err != nil {
-		return Principal{}, err
+		return Principal{}, s.refuse(ctx, e, "principals", "the principal record is not valid", err)
 	}
 
 	if err := s.store.CreatePrincipal(ctx, p, change(e, at, Ref(p.ID))); err != nil {
@@ -191,6 +195,18 @@ func (s *Service) GetPrincipal(ctx context.Context, id string) (Principal, error
 	}
 
 	return p, nil
+}
+
+// GetAgentRecord returns the agent record of the principal principalID with
+// its sponsors, or ErrNotFound when the principal has no agent record. A
+// read takes no audit entry.
+func (s *Service) GetAgentRecord(ctx context.Context, principalID string) (AgentRecord, []AgentSponsor, error) {
+	record, sponsors, err := s.store.GetAgentRecord(ctx, principalID)
+	if err != nil {
+		return AgentRecord{}, nil, fmt.Errorf("get agent record %q: %w", principalID, err)
+	}
+
+	return record, sponsors, nil
 }
 
 // ListPrincipals returns one page of the principals, ordered by subject.
@@ -220,6 +236,58 @@ func (s *Service) ListPrincipals(ctx context.Context, req PageRequest, kind Kind
 	return pageOf(rows, total, limit, func(p Principal) string { return p.Subject }), nil
 }
 
+// ListBreakGlassAccounts returns each live break-glass person of the
+// installation, ordered by subject. A deleted account is not listed. An account of a
+// namespace is not listed: the list, the rotate route and the working count
+// read the same set. The read pages all persons of the installation, MaxLimit
+// rows in each page, and keeps the break-glass accounts in Go. Its cost grows
+// with the number of persons, not with the number of break-glass accounts.
+func (s *Service) ListBreakGlassAccounts(ctx context.Context) ([]Principal, error) {
+	var accounts []Principal
+
+	req := PageRequest{Prefix: "", Cursor: "", Limit: MaxLimit}
+	for {
+		page, err := s.ListPrincipals(ctx, req, KindPerson)
+		if err != nil {
+			return nil, err
+		}
+
+		for i := range page.Items {
+			if p := &page.Items[i]; p.BreakGlass && p.Namespace == "" {
+				accounts = append(accounts, *p)
+			}
+		}
+
+		if page.NextCursor == "" {
+			return accounts, nil
+		}
+
+		req.Cursor = page.NextCursor
+	}
+}
+
+// CountWorkingBreakGlass returns the number of working break-glass accounts
+// at the time at. It returns ErrBreakGlassUnavailable when the store cannot
+// count.
+func (s *Service) CountWorkingBreakGlass(ctx context.Context, at time.Time) (int64, error) {
+	counter, ok := s.store.(WorkingBreakGlassCounter)
+	// Defense in depth: NewService accepts any Store, and the built-in
+	// stores implement the count. This check stays so that a store without
+	// the count cannot reach a nil call and fails closed. It does not rely on
+	// the HTTP handler, on the wiring of the server or on the store adapters:
+	// each of them may change without this check.
+	if !ok {
+		return 0, fmt.Errorf("%w: the principal store does not count break-glass accounts", ErrBreakGlassUnavailable)
+	}
+
+	n, err := counter.CountWorkingBreakGlass(ctx, at)
+	if err != nil {
+		return 0, fmt.Errorf("count working break-glass accounts: %w", err)
+	}
+
+	return n, nil
+}
+
 // Change names the fields of a principal that a change sets. A nil field
 // keeps its value.
 type Change struct {
@@ -247,8 +315,12 @@ func (s *Service) UpdatePrincipal(ctx context.Context, e audit.Entry, id string,
 
 	p.UpdatedAt = s.Now()
 
+	// The stored row goes through Validate again: a row that another version
+	// or a restore wrote can hold an agent with another subject or a source
+	// other than local. Validate is a pure function with no store, so this
+	// service writes the denied entry for it.
 	if err := p.Validate(); err != nil {
-		return Principal{}, err
+		return Principal{}, s.refuse(ctx, e, Ref(p.ID), "the principal record is not valid", err)
 	}
 
 	if err := s.storeUpdate(ctx, e, p); err != nil {
@@ -523,6 +595,20 @@ func (s *Service) AddMember(
 	kind, kindErr := s.memberKind(ctx, principalID)
 	if kindErr != nil {
 		return Membership{}, fmt.Errorf("add principal %q to group %q: %w", principalID, groupID, kindErr)
+	}
+
+	// Defense in depth: the grant service refuses the kind agent too, and
+	// the audit log never names an agent membership. This check stays so
+	// that a caller that skips the route cannot give an agent the grants of
+	// a group: an agent acts for a person and holds no membership of its
+	// own. The service holds the store, so it writes the denied entry of
+	// this refusal with AppendServer.
+	if kind == KindAgent {
+		return Membership{}, s.refuse(ctx, e, MemberRef(groupID, principalID), "the kind agent holds no membership",
+			fmt.Errorf(
+				"add principal %q to group %q: %w: the kind %q holds no membership; the agent acts for a person",
+				principalID, groupID, ErrInvalid, kind,
+			))
 	}
 
 	m := Membership{

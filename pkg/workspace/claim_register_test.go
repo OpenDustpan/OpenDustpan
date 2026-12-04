@@ -3,12 +3,14 @@ package workspace_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/token"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
@@ -326,8 +328,8 @@ func TestClaimOverlapRefused(t *testing.T) {
 		t.Fatalf("blocker = %q, want %q", overlap.Blocker, first.ID)
 	}
 
-	if got := f.list(t, r); len(got) != 1 {
-		t.Fatalf("list holds %d claims, want 1", len(got))
+	if got := f.list(t, r); len(got) != 2 || got[1].State != workspace.ClaimRefused {
+		t.Fatalf("list = %v, want the accepted claim and the refused claim", got)
 	}
 }
 
@@ -694,6 +696,256 @@ func TestClaimBadWorkspaceOrBase(t *testing.T) {
 	})
 }
 
+// refuse registers a claim of job that the registry must refuse, and returns
+// the overlap error. It fails the test when the registry accepts the claim.
+func (f *claimFixture) refuse(
+	t *testing.T, r *workspace.ClaimRegistry, job string, addresses ...string,
+) *workspace.OverlapError {
+	t.Helper()
+
+	_, err := r.Register(t.Context(), &workspace.RegisterClaimRequest{
+		ViaJobToken: false,
+		Audit:       claimAudit(),
+		WorkspaceID: f.ws,
+		Base:        f.base,
+		Addresses:   addresses,
+		Principal:   "ada",
+		JobID:       job,
+		Replace:     false,
+		Trigger:     "",
+	}, f.fence)
+
+	overlap, _ := errors.AsType[*workspace.OverlapError](err)
+	if overlap == nil || !errors.Is(err, workspace.ErrClaimOverlap) {
+		t.Fatalf("register of %s = %v, want an overlap error", job, err)
+	}
+
+	return overlap
+}
+
+// wantRefusedClaim fails the test unless stored is the refused claim of job-2
+// that the registry returned in answer, with blocker as its blocker and no
+// lease.
+func wantRefusedClaim(t *testing.T, stored, answer *workspace.Claim, blocker string) {
+	t.Helper()
+
+	if stored.ID == "" || stored.ID != answer.ID || stored.State != workspace.ClaimRefused ||
+		stored.BlockerID != blocker || stored.OverlapAddress != "aws_instance.a" || stored.JobID != "job-2" ||
+		!stored.LeaseEndsAt.IsZero() || !stored.EndedAt.IsZero() {
+		t.Fatalf("stored claim = %+v, want a refused claim of job-2 with blocker %s", stored, blocker)
+	}
+}
+
+// TestClaimRefusedStored proves that the registry commits the refused claim of
+// a job with the 409: the claim has the state refused, the blocker, the
+// shared address and the set of the request, and no lease. A retry with the
+// same job gets the same claim and stores no second record.
+func TestClaimRefusedStored(t *testing.T) {
+	t.Parallel()
+
+	f := newClaimFixture()
+	r := f.registry()
+	set := []string{"aws_instance.a", "aws_instance.b"}
+
+	first := f.register(t, r, "job-1", "aws_instance.a")
+	overlap := f.refuse(t, r, "job-2", set...)
+
+	if overlap.Blocker != first.ID || overlap.Address != "aws_instance.a" {
+		t.Fatalf("overlap = %+v, want blocker %s at aws_instance.a", overlap, first.ID)
+	}
+
+	got := f.list(t, r)
+	if len(got) != 2 {
+		t.Fatalf("list holds %d claims, want the accepted claim and the refused claim", len(got))
+	}
+
+	refused := got[1]
+	wantRefusedClaim(t, &refused, &overlap.Refused, first.ID)
+
+	again := f.refuse(t, r, "job-2", set...)
+	if again.Refused.ID != refused.ID {
+		t.Fatalf("retry claim ID = %q, want %q", again.Refused.ID, refused.ID)
+	}
+
+	if after := f.list(t, r); len(after) != 2 {
+		t.Fatalf("list holds %d claims after the retry, want 2", len(after))
+	}
+}
+
+// TestClaimRefusedNotInAcceptedSet proves that a refused claim is not in the
+// accepted set: the job of a refused claim gets the refusal and not nil when
+// it asks for an apply, and the refused claim blocks no later claim on its
+// other address.
+func TestClaimRefusedNotInAcceptedSet(t *testing.T) {
+	t.Parallel()
+
+	f := newClaimFixture()
+	r := f.registry()
+
+	first := f.register(t, r, "job-1", "aws_instance.a")
+	refused := f.refuse(t, r, "job-2", "aws_instance.a", "aws_instance.b").Refused
+
+	err := r.ApplyClaim(t.Context(), f.ws, "job-2")
+
+	overlap, _ := errors.AsType[*workspace.OverlapError](err)
+	if overlap == nil || overlap.Refused.ID != refused.ID {
+		t.Fatalf("apply claim of the refused job = %v, want the refusal %s", err, refused.ID)
+	}
+
+	if err := r.ApplyClaim(t.Context(), f.ws, "job-1"); err != nil {
+		t.Fatalf("apply claim of the accepted job = %v, want nil", err)
+	}
+
+	later := f.register(t, r, "job-3", "aws_instance.b")
+	if later.State != workspace.ClaimAccepted || later.ID == first.ID || later.ID == refused.ID {
+		t.Fatalf("later claim = %+v, want a new accepted claim: the refused claim blocks nothing", later)
+	}
+
+	if err := r.ApplyClaim(t.Context(), f.ws, "job-3"); err != nil {
+		t.Fatalf("apply claim of the later job = %v, want nil", err)
+	}
+}
+
+// leasedClaimStore serves the claims of its store with the lease end lease on
+// each accepted claim of a job, as a row from another version can hold.
+type leasedClaimStore struct {
+	*workspace.MemoryClaimStore
+
+	lease time.Time
+}
+
+func (s *leasedClaimStore) ListClaims(ctx context.Context, ws workspace.ID) ([]workspace.Claim, error) {
+	claims, err := s.MemoryClaimStore.ListClaims(ctx, ws)
+
+	for i := range claims {
+		if claims[i].JobID != "" && claims[i].State == workspace.ClaimAccepted {
+			claims[i].LeaseEndsAt = s.lease
+		}
+	}
+
+	return claims, err
+}
+
+// TestApplyClaimDeniedAfterLeaseEnd proves that an accepted claim whose lease
+// ended passes no apply, also before the sweep ends the claim, and that the
+// same claim with a live lease passes.
+func TestApplyClaimDeniedAfterLeaseEnd(t *testing.T) {
+	t.Parallel()
+
+	now := time.UnixMilli(1_700_000_000_000).UTC()
+
+	for _, tc := range []struct {
+		name  string
+		lease time.Time
+		want  error
+	}{
+		{name: "lease ended", lease: now.Add(-time.Second), want: workspace.ErrClaimRequired},
+		{name: "lease ends now", lease: now, want: workspace.ErrClaimRequired},
+		{name: "lease live", lease: now.Add(time.Minute), want: nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newClaimFixture()
+			f.register(t, f.registry(), "job-1", "aws_instance.a")
+
+			r, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
+				Workspaces: f.workspaces,
+				Versions:   f.versions,
+				Deleted:    f.deleted,
+				Manual:     nil,
+				Store:      &leasedClaimStore{MemoryClaimStore: f.store, lease: tc.lease},
+				Now:        func() time.Time { return now },
+				Lease:      0,
+			})
+			if err != nil {
+				t.Fatalf("registry: %v", err)
+			}
+
+			got := r.ApplyClaim(t.Context(), f.ws, "job-1")
+			if !errors.Is(got, tc.want) || (tc.want == nil && got != nil) {
+				t.Fatalf("apply claim = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// wantRefusalEntry fails the test unless entry is the audit entry of the
+// refusal of the claim refused: the server is the actor, the entry names the
+// job, the blocking claim and the overlapping address.
+func wantRefusalEntry(t *testing.T, entry *audit.Entry, refused *workspace.Claim, blocker string) {
+	t.Helper()
+
+	if entry.Subject != history.ServerSubject || entry.PrincipalKind != audit.PrincipalKindService {
+		t.Fatalf("actor = %q (%q), want the server", entry.Subject, entry.PrincipalKind)
+	}
+
+	if entry.JobID != "job-2" || entry.ObjectID != refused.ID {
+		t.Fatalf("entry job = %q, object = %q, want job-2 and %q", entry.JobID, entry.ObjectID, refused.ID)
+	}
+
+	changes := map[string]string{}
+
+	for _, c := range entry.Changes {
+		changes[c.Key] = c.New
+	}
+
+	if changes["blockerId"] != blocker || changes["overlapAddress"] != "aws_instance.a" ||
+		changes["state"] != string(workspace.ClaimRefused) {
+		t.Fatalf("entry changes = %v, want blocker %s at aws_instance.a, state refused", changes, blocker)
+	}
+}
+
+// TestClaimRefusedAudit proves that a refusal writes one audit entry with the
+// refused claim, the blocking claim, the job, the overlapping address and the
+// server as the actor, and that a retry of the same job writes no second entry.
+func TestClaimRefusedAudit(t *testing.T) {
+	t.Parallel()
+
+	f := newClaimFixture()
+	r := f.registry()
+
+	first := f.register(t, r, "job-1", "aws_instance.a")
+	refused := f.refuse(t, r, "job-2", "aws_instance.a", "aws_instance.b").Refused
+
+	refusals := func() []audit.Entry {
+		var out []audit.Entry
+
+		for _, e := range f.store.Entries() {
+			if e.ObjectID == refused.ID {
+				out = append(out, e)
+			}
+		}
+
+		return out
+	}
+
+	got := refusals()
+	if len(got) != 1 {
+		t.Fatalf("audit holds %d entries of the refused claim, want 1", len(got))
+	}
+
+	wantRefusalEntry(t, &got[0], &refused, first.ID)
+
+	retry := f.refuse(t, r, "job-2", "aws_instance.a", "aws_instance.b")
+	if retry.Refused.ID != refused.ID {
+		t.Fatalf("retry claim ID = %q, want %q", retry.Refused.ID, refused.ID)
+	}
+
+	if after := refusals(); len(after) != 1 {
+		t.Fatalf("audit holds %d entries of the refused claim after the retry, want 1", len(after))
+	}
+
+	other := f.refuse(t, r, "job-3", "aws_instance.a")
+	if other.Refused.ID == refused.ID {
+		t.Fatalf("refusal of job-3 reuses claim ID %q", other.Refused.ID)
+	}
+
+	if total := len(f.store.Entries()); total != 3 {
+		t.Fatalf("audit holds %d entries, want 3: one accept and one refusal for each of two jobs", total)
+	}
+}
+
 // TestClaimStaleFenceRefused proves that a write with a stale fence is
 // refused, as in the fenced stores.
 func TestClaimStaleFenceRefused(t *testing.T) {
@@ -721,5 +973,96 @@ func TestClaimStaleFenceRefused(t *testing.T) {
 
 	if !errors.Is(err, namespace.ErrFenced) {
 		t.Fatalf("register stale fence = %v, want ErrFenced", err)
+	}
+}
+
+// TestRegisterRefusesHostileAddress proves that the registry refuses a claim
+// with a long address or an address with a hidden character, with the
+// handler bypassed, and stores no claim.
+func TestRegisterRefusesHostileAddress(t *testing.T) {
+	t.Parallel()
+
+	for name, address := range map[string]string{
+		"1024 bytes":         strings.Repeat("a", 1024),
+		"460 characters":     strings.Repeat("é", 460),
+		"257 characters":     strings.Repeat("a", 257),
+		"bidirectional mark": "aws_instance.a" + string(rune(0x202e)) + "b",
+		"NUL":                "aws_instance.a\x00b",
+		"CR and LF":          "aws_instance.a\r\nb",
+		"format character":   "aws_instance.a" + string(rune(0x200b)) + "b",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newClaimFixture()
+			r := f.registry()
+
+			_, err := r.Register(t.Context(), &workspace.RegisterClaimRequest{
+				ViaJobToken: false,
+				Audit:       claimAudit(),
+				WorkspaceID: f.ws,
+				Base:        f.base,
+				Addresses:   []string{address},
+				Principal:   "ada",
+				JobID:       "job-1",
+				Replace:     false,
+				Trigger:     "",
+			}, f.fence)
+
+			if !errors.Is(err, workspace.ErrClaimTooLarge) && !errors.Is(err, workspace.ErrClaimInvalid) {
+				t.Fatalf("register = %v, want ErrClaimTooLarge or ErrClaimInvalid", err)
+			}
+
+			if got := f.list(t, r); len(got) != 0 {
+				t.Fatalf("list holds %d claims, want none", len(got))
+			}
+		})
+	}
+}
+
+// TestValidateNewClaimRefusesHostileAddress proves that the check that each
+// store makes before an insert refuses a hostile address on its own, with the
+// registry and the handler out of the path.
+func TestValidateNewClaimRefusesHostileAddress(t *testing.T) {
+	t.Parallel()
+
+	f := newClaimFixture()
+	valid := f.register(t, f.registry(), "job-1", "aws_instance.a")
+
+	if err := workspace.ValidateNewClaim(valid); err != nil {
+		t.Fatalf("validate a valid claim = %v, want nil", err)
+	}
+
+	for name, address := range map[string]string{
+		"460 characters":     strings.Repeat("é", 460),
+		"bidirectional mark": "aws_instance.a" + string(rune(0x202e)) + "b",
+		"NUL":                "aws_instance.a\x00b",
+		"CR and LF":          "aws_instance.a\r\nb",
+		"format character":   "aws_instance.a" + string(rune(0x200b)) + "b",
+		"invalid UTF-8":      "aws_instance.a\xff",
+	} {
+		c := valid
+		c.Addresses = []string{address}
+
+		err := workspace.ValidateNewClaim(c)
+		if !errors.Is(err, workspace.ErrClaimTooLarge) && !errors.Is(err, workspace.ErrClaimInvalid) {
+			t.Fatalf("validate %s = %v, want ErrClaimTooLarge or ErrClaimInvalid", name, err)
+		}
+	}
+}
+
+// TestApplyClaimEmptyJobIDRefused proves that ApplyClaim with an empty job ID
+// is refused while the accepted claim of the local wrapper, which has no job
+// ID, exists. The stores and the handler do not decide this case.
+func TestApplyClaimEmptyJobIDRefused(t *testing.T) {
+	t.Parallel()
+
+	f := newClaimFixture()
+	r := f.registry()
+
+	f.register(t, r, "", "aws_instance.a")
+
+	if err := r.ApplyClaim(t.Context(), f.ws, ""); !errors.Is(err, workspace.ErrClaimRequired) {
+		t.Fatalf("apply claim with no job ID = %v, want ErrClaimRequired", err)
 	}
 }

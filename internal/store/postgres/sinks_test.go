@@ -28,7 +28,7 @@ func (d sinkDomain) CreateNamespace(ctx context.Context, name namespace.Name) (n
 	}
 
 	ns := namespace.Namespace{
-		ID:                  namespace.NewID(),
+		ID:                  namespace.ID("ns-" + name.String()),
 		CreatedAt:           time.UnixMilli(1_700_000_000_000).UTC(),
 		Name:                name,
 		PrimaryInstallation: "eu-west",
@@ -40,6 +40,26 @@ func (d sinkDomain) CreateNamespace(ctx context.Context, name namespace.Name) (n
 	}
 
 	return ns.Fence(), nil
+}
+
+func (d sinkDomain) RemakeNamespace(ctx context.Context, name namespace.Name) (namespace.Namespace, error) {
+	if err := d.s.PurgeNamespace(ctx, name); err != nil {
+		return namespace.Namespace{}, fmt.Errorf("delete namespace %s: %w", name, err)
+	}
+
+	ns := namespace.Namespace{
+		ID:                  namespace.NewID(),
+		CreatedAt:           time.UnixMilli(1_700_000_000_000).UTC(),
+		Name:                name,
+		PrimaryInstallation: "eu-west",
+		FailoverVersion:     1,
+		Overrides:           namespace.Overrides{Forced: false, Unlocked: false},
+	}
+	if err := d.s.CreateNamespace(ctx, ns); err != nil {
+		return namespace.Namespace{}, fmt.Errorf("create namespace %s: %w", name, err)
+	}
+
+	return ns, nil
 }
 
 func (d sinkDomain) BumpFence(ctx context.Context, fence namespace.Fence) (namespace.Fence, error) {

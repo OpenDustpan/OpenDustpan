@@ -72,6 +72,7 @@ func SessionLimitSettingDeclarations() []setting.Declaration {
 			},
 			Doc: fmt.Sprintf("The time that a new temporary administrator works, as a duration: %s to %s. "+
 				"A running record keeps its end time.", MinSessionLimit, MaxSessionLimit),
+			Limit: 0,
 		},
 	}
 }

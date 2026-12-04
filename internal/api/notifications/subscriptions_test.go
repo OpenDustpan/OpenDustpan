@@ -98,8 +98,10 @@ func (f fixture) seedDeliveryAt(
 		t.Fatalf("get namespace %s: %v", ns, err)
 	}
 
+	scope := notify.NewNamespaceScope(n.ID, n.Name)
+
 	d := notify.Delivery{
-		ID: ident.NewID(notify.DeliveryIDPrefix), Notification: ident.NewID(notify.IDPrefix), Scope: ns,
+		ID: ident.NewID(notify.DeliveryIDPrefix), Notification: ident.NewID(notify.IDPrefix), Scope: scope,
 		Subscription: sub.ID, Sink: sub.Sink, Contact: "", Principal: sub.CreatedBy, State: notify.DeliveryPending,
 		Attempts: 0, CreatedAt: nextAt, Redeliveries: 0, NextAt: nextAt, LastError: "",
 		DeliveredAt: time.Time{}, Owner: "", LeaseUntil: time.Time{}, Version: 0,
@@ -117,7 +119,7 @@ func (f fixture) seedDeliveryAt(
 	now := f.clock.Now().UTC().Truncate(time.Millisecond)
 
 	claimed, err := store.Claim(t.Context(), n.Fence(), notify.ClaimRequest{
-		Scope: ns, Owner: "test", Now: now, Lease: time.Minute, Limit: 100,
+		Scope: scope, Owner: "test", Now: now, Lease: time.Minute, Limit: 100,
 	})
 	if err != nil {
 		t.Fatalf("claim: %v", err)
@@ -173,10 +175,12 @@ func (f fixture) seedDeliveries(
 		t.Fatalf("get namespace %s: %v", ns, err)
 	}
 
+	scope := notify.NewNamespaceScope(n.ID, n.Name)
+
 	ds := make([]notify.Delivery, 0, count)
 	for range count {
 		ds = append(ds, notify.Delivery{
-			ID: ident.NewID(notify.DeliveryIDPrefix), Notification: ident.NewID(notify.IDPrefix), Scope: ns,
+			ID: ident.NewID(notify.DeliveryIDPrefix), Notification: ident.NewID(notify.IDPrefix), Scope: scope,
 			Subscription: sub.ID, Sink: sub.Sink, Contact: "", Principal: sub.CreatedBy, State: notify.DeliveryPending,
 			Attempts: 0, CreatedAt: nextAt, Redeliveries: 0, NextAt: nextAt, LastError: "",
 			DeliveredAt: time.Time{}, Owner: "", LeaseUntil: time.Time{}, Version: 0,
@@ -1204,7 +1208,7 @@ func (f fixture) redeliverAndStop(t *testing.T, ns namespace.Namespace, d notify
 	}
 
 	claimed, err := store.Claim(t.Context(), ns.Fence(), notify.ClaimRequest{
-		Scope: ns.Name, Owner: "test", Now: at, Lease: time.Minute, Limit: 10,
+		Scope: notify.NewNamespaceScope(ns.ID, ns.Name), Owner: "test", Now: at, Lease: time.Minute, Limit: 10,
 	})
 	if err != nil {
 		t.Fatalf("Claim at %s: %v", at, err)

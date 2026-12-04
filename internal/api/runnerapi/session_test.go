@@ -1896,8 +1896,10 @@ func TestStepEndRefusalStandsWhenAuditFails(t *testing.T) {
 				t.Fatalf("entries = %+v, want none after a failed append", entries)
 			}
 
-			if n := failures.Load(); n != 1 {
-				t.Fatalf("failures counted = %d, want 1", n)
+			// The refusal writes two entries, the entry of the step-end route and
+			// the entry of the shared session check, and each failed append counts.
+			if n := failures.Load(); n != 2 {
+				t.Fatalf("failures counted = %d, want 2", n)
 			}
 		})
 	}

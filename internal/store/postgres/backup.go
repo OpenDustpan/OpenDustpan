@@ -144,10 +144,12 @@ func pgCopyTables() []pgCopyTable {
 	tables = append(tables, pgCopySinkTables()...)
 	tables = append(tables, pgCopyTriggerTables()...)
 	tables = append(tables, pgCopyItemKeyTables()...)
+	tables = append(tables, pgCopyRedactionTables()...)
 	tables = append(tables, pgCopySettingTables()...)
 	tables = append(tables, pgCopySelfServiceTables()...)
 	tables = append(tables, pgCopyQuotaTables()...)
 	tables = append(tables, pgCopyTrustRuleTables()...)
+	tables = append(tables, pgCopyAgentRecordTables()...)
 	tables = append(tables, pgCopyBreakGlassReviewTables()...)
 	tables = append(tables, pgCopyUnmanagedTables()...)
 	tables = append(tables, pgCopyProxyRuleTables()...)
@@ -671,6 +673,7 @@ func pgCopyClaimTables() []pgCopyTable {
 			columns: []string{
 				"id", pgColWorkspaceID, pgColSeq, "base", "addresses", sinkColPrincipal, "job_id", "trigger_name",
 				pgColState, "started_at_ms", pgColEndedAtMs, "lease_ends_at_ms", "renewed_at_ms",
+				"blocker_id", "overlap_address",
 			},
 			orderBy: []string{"id"},
 		},
@@ -2419,7 +2422,7 @@ func checkStagedFeatureRows(ctx context.Context, pool db.DBTX, staging string, r
 		return err
 	}
 
-	if err := checkStagedTrustRules(ctx, pool, staging, restoreAt); err != nil {
+	if err := checkStagedTrustAndAgentRecords(ctx, pool, staging, restoreAt); err != nil {
 		return err
 	}
 
@@ -2428,6 +2431,18 @@ func checkStagedFeatureRows(ctx context.Context, pool db.DBTX, staging string, r
 	}
 
 	return checkStagedForgeLinks(ctx, pool, staging)
+}
+
+// checkStagedTrustAndAgentRecords checks the rows of the staged trust rules
+// and of the agent records and their sponsors.
+func checkStagedTrustAndAgentRecords(
+	ctx context.Context, pool pgQuerier, staging string, restoreAt time.Time,
+) error {
+	if err := checkStagedTrustRules(ctx, pool, staging, restoreAt); err != nil {
+		return err
+	}
+
+	return checkStagedAgentRecords(ctx, pool, staging)
 }
 
 // checkStagedBreakGlassAndUnmanaged checks the rows of the staged break-glass

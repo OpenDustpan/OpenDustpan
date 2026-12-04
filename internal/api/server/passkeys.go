@@ -85,6 +85,14 @@ type PasskeyService interface {
 	Passkeys(ctx context.Context, a mfasvc.Actor) ([]mfa.Passkey, error)
 	// RemovePasskey removes the passkey id of the caller.
 	RemovePasskey(ctx context.Context, a mfasvc.Actor, id string) error
+	// AddBreakGlassPerson stores a new break-glass person and its first
+	// passkey in one transaction, and returns both.
+	AddBreakGlassPerson(
+		ctx context.Context, a *mfasvc.Actor, in principal.Input, first mfa.Passkey,
+	) (principal.Principal, mfa.Passkey, error)
+	// RotatePasskey replaces the passkey oldID of the person personID with
+	// next, in one transaction.
+	RotatePasskey(ctx context.Context, a *mfasvc.Actor, personID, oldID string, next mfa.Passkey) error
 }
 
 // finishPasskeyRequest is the body of the end of a register ceremony.
@@ -263,7 +271,7 @@ func (h *Handler) passkeyActor(
 ) mfasvc.Actor {
 	return mfasvc.Actor{
 		Entry: callerEntry(r, p, action), PrincipalID: caller.Match.Owner.ID, SessionID: caller.Match.Session.ID,
-		Fresh: h.requireAlwaysFresh(r) == nil,
+		Caller: nil, SignedInAt: time.Time{}, Fresh: h.requireAlwaysFresh(r) == nil,
 	}
 }
 

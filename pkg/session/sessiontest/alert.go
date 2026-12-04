@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/session"
 )
@@ -51,8 +51,8 @@ func RunAlertStore(t *testing.T, newHarness AlertFactory) {
 // alertOf returns a valid alert with the dedupe key key.
 func alertOf(id, key string) notify.Notification {
 	return notify.Notification{
-		ID: notify.IDPrefix + id, Type: notify.BreakGlassUsed, Scope: audit.ServerScope,
-		Object: notify.NotificationsObject(audit.ServerScope), ObjectID: "", Subject: "", Agent: "",
+		ID: notify.IDPrefix + id, Type: notify.BreakGlassUsed, Scope: notify.ServerScope(),
+		Object: notify.NotificationsObject(notify.ServerScope()), ObjectID: "", Subject: "", Agent: "",
 		Severity: notify.SeverityCritical, Summary: "a break-glass account signed in", Links: nil, Attributes: nil,
 		Recipients: []notify.Recipient{{Principal: "", Group: "", Admins: true}}, DedupeKey: key, At: at(5),
 		Sequence: 0,
@@ -63,7 +63,7 @@ func alertOf(id, key string) notify.Notification {
 func storedAlerts(t *testing.T, h AlertHarness) []notify.Notification {
 	t.Helper()
 
-	got, err := h.Outbox.After(t.Context(), audit.ServerScope, 0, 100)
+	got, err := h.Outbox.After(t.Context(), notify.ServerScope(), 0, 100)
 	if err != nil {
 		t.Fatalf("read the outbox: %v", err)
 	}
@@ -157,7 +157,7 @@ func testAlertOtherScope(t *testing.T, h AlertHarness) {
 
 	ss := newSession("ses-1", "prn-1", at(5))
 	n := alertOf("a1", "break-glass.used/ses-1")
-	n.Scope = "other"
+	n.Scope = notify.NewNamespaceScope(namespace.ID("ns-other"), namespace.Name("other"))
 
 	err := h.Alerts.CreateSessionWithAlert(t.Context(), ss, digest(1), entry(ss.ID, ss.CreatedAt), n)
 	if !errors.Is(err, notify.ErrInvalid) {

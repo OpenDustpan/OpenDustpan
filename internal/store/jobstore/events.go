@@ -206,7 +206,9 @@ func merge(next *job.Job, c *job.Change) error {
 // afterChange starts or cancels the operations that the change of cur to
 // next needs.
 func afterChange(ctx context.Context, tx Tx, cur, next *job.Job, ev job.Event) error {
-	if ev == job.EventCancel && cur.State.HoldsUnit() && cur.Current < len(cur.Phases) {
+	// A refused claim (EventBlocked) ends the operation of the phase as a
+	// cancel does, so no operation stays open and no executor runs the phase.
+	if (ev == job.EventCancel || ev == job.EventBlocked) && cur.State.HoldsUnit() && cur.Current < len(cur.Phases) {
 		id := durable.ID(cur.Phases[cur.Current].Operation)
 
 		// A missing operation has nothing to cancel: a restore can leave a

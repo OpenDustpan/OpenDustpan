@@ -36,7 +36,7 @@ func (s *Service) notice(ctx context.Context, n *namespace.Namespace, spec *noti
 	}
 
 	note := notify.Notification{
-		ID: ident.NewID(notify.IDPrefix), Type: spec.typ, Scope: n.Name,
+		ID: ident.NewID(notify.IDPrefix), Type: spec.typ, Scope: notify.NewNamespaceScope(n.ID, n.Name),
 		Object: identity.NamespaceObject(n.Name).String(), ObjectID: n.ID.String(), Subject: history.ServerSubject,
 		Agent: "", Severity: spec.severity, Summary: spec.summary, Links: nil, Attributes: spec.attrs,
 		Recipients: []notify.Recipient{{Principal: "", Group: "", Admins: true}},

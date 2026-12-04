@@ -22,6 +22,17 @@ func errorCode(t *testing.T, body []byte) string {
 	return e.Code
 }
 
+// errorMessage returns the message of a protocol error body.
+func errorMessage(t *testing.T, body []byte) string {
+	t.Helper()
+
+	var e protocol.Error
+
+	decode(t, body, &e)
+
+	return e.Message
+}
+
 // TestRunnerRequestsAreRefused proves each way that a request of a runner
 // fails: a proof that does not match, a replay, a skew of the clock or the
 // release, and a runner that an administrator retired.

@@ -42,7 +42,7 @@ Each process SHALL write the wrapper IDs that it holds in the same transaction a
 
 #### Scenario: Refuse start while an instance lacks a key
 - **WHEN** An instance row holds one ID only and the caller starts a rotation.
-- **THEN** The start fails with `ErrInstanceLacksKey` (409 `key-rotation.instance-lacks-key`), the answer names the instance ID, and no row is written.
+- **THEN** The start fails with the NEW error `ErrInstanceLacksKey` (409 `key-rotation.instance-lacks-key`), the answer names the instance ID, and no row is written.
 
 #### Scenario: A refused process leaves no instance row
 - **WHEN** The start-up checks of the table refuse a process.
@@ -50,7 +50,7 @@ Each process SHALL write the wrapper IDs that it holds in the same transaction a
 
 #### Scenario: Refuse finish while an instance lacks a key
 - **WHEN** The rewrap is complete and an instance row lacks an ID.
-- **THEN** The finish fails with `ErrInstanceLacksKey` and the rotation stays started.
+- **THEN** The finish fails with the NEW error `ErrInstanceLacksKey` and the rotation stays started.
 
 #### Scenario: A stale row is removed by an administrator
 - **WHEN** The row of a process that is gone blocks the start and the administrator deletes it with `DELETE /api/server/instances/{id}`.
@@ -170,7 +170,7 @@ The rewrap of an item key SHALL write one pending delete for the old blob in the
 
 #### Scenario: Finish refuses with a pending delete
 - **WHEN** The count of old IDs is zero and one pending delete remains.
-- **THEN** The finish fails with `ErrRotationIncomplete` (409 `key-rotation.incomplete`) and the rotation stays started.
+- **THEN** The finish fails with the NEW error `ErrRotationIncomplete` (409 `key-rotation.incomplete`) and the rotation stays started.
 
 ### Requirement: Finish
 
@@ -182,7 +182,7 @@ The server SHALL finish a rotation only when no record of the four families hold
 
 #### Scenario: Finish with one old record left in a family
 - **WHEN** One record of a family still holds the old ID.
-- **THEN** The finish fails with `ErrRotationIncomplete` and names the counts of each family.
+- **THEN** The finish fails with the NEW error `ErrRotationIncomplete` and names the counts of each family.
 
 #### Scenario: Finish races with an old-ID write
 - **WHEN** A write of an old-ID record runs while the finish transaction runs.
@@ -202,7 +202,7 @@ The server SHALL decide at start-up from the latest rotation row, the wrapper of
 
 #### Scenario: Each row of the table
 - **WHEN** The server starts with the wrapper and the store of one row. S is the set of stored IDs, P the ID of a plain wrapper, O and N the IDs of a `Rotating` wrapper, R the latest row.
-- **THEN** The result is the result of that row of the table below, and the test `TestStartUpMatrix` has one case for each of the 14 rows and for each of the four families.
+- **THEN** The result is the result of that row of the table below, and the NEW test `TestStartUpMatrix` has one case for each of the 14 rows and for each of the four families.
 
 | # | Row R | Wrapper | Stored IDs S | Result |
 | --- | --- | --- | --- | --- |
@@ -255,7 +255,7 @@ A restore SHALL need a key for every wrapper ID of the manifest, and SHALL be re
 
 #### Scenario: Restore while a rotation is started
 - **WHEN** A rotation is started and a restore starts.
-- **THEN** The restore fails in `admitStart` with 409 `restore.key-rotation-active` and changes nothing.
+- **THEN** The restore fails in `admitStart` with the NEW 409 code `restore.key-rotation-active` and changes nothing.
 
 ### Requirement: Backup during a rotation
 
@@ -315,7 +315,7 @@ The process SHALL read the old key from `DUSTPAN_KEY_ENCRYPTION_KEY_OLD` or `DUS
 
 #### Scenario: Strict file open
 - **WHEN** The old key file is not a regular file, has a mode bit for group or others, or is a link that leads outside its directory (a link to a path outside the directory, or an absolute link).
-- **THEN** The start fails and names `DUSTPAN_KEY_ENCRYPTION_KEY_OLD_FILE`. The file opens through `os.OpenRoot` of its directory and `root.Open` of its name, and the mode and the file type are read from the open descriptor.
+- **THEN** The start fails and names `DUSTPAN_KEY_ENCRYPTION_KEY_OLD_FILE`. The file opens through `os.OpenRoot` of its directory and the open of its name in that root, and the mode and the file type are read from the open descriptor.
 
 #### Scenario: Kubernetes Secret volume
 - **WHEN** The old key file is a relative link such as `key` to `..data/key` and `..data` is a link to a directory, all inside the one directory, and the file has mode 0400.

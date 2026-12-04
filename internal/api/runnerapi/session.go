@@ -25,6 +25,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 // maxFinishMessage bounds the reason that a launcher gives for a failed
@@ -135,7 +136,7 @@ func (h *Handler) checkSession(r *http.Request, rt Route, c *call) error {
 	if err != nil {
 		h.recordPreProofEndRefusal(r, rt, endRefusedBadProofHeader, "")
 
-		return err
+		return h.refuseSession(r, sessionRefusedProofHeader, err)
 	}
 
 	// Defense in depth: the session lookup refuses an unknown subject too, and
@@ -146,27 +147,31 @@ func (h *Handler) checkSession(r *http.Request, rt Route, c *call) error {
 	if proof.Subject == "" || len(proof.Subject) > maxSessionID {
 		h.recordPreProofEndRefusal(r, rt, endRefusedSubjectBound, "")
 
-		return errProofRefused
+		return h.refuseSession(r, sessionRefusedProofHeader, errProofRefused)
 	}
 
 	sess, err := h.handoffs.Session(r.Context(), proof.Subject)
 	if errors.Is(err, runner.ErrNotFound) {
 		h.recordPreProofEndRefusal(r, rt, endRefusedUnknownSession, proof.Subject)
 
-		return errProofRefused
+		return h.refuseSession(r, sessionRefusedUnknown, errProofRefused)
 	}
 
 	if err != nil {
 		h.recordSessionRefusal(r, rt, proof.Subject, err)
 
-		return fmt.Errorf("select job session: %w", err)
+		return h.refuseSession(r, sessionStoreReason(err), fmt.Errorf("select job session: %w", err))
 	}
 
-	signed := runner.Signed{Method: r.Method, PathQuery: r.URL.RequestURI(), BodySHA256: sum}
+	signed := runner.Signed{
+		Method: r.Method, PathQuery: r.URL.RequestURI(), BodySHA256: sum,
+	}
 	if err = runner.CheckProof(sess.Key, proof, signed, h.now()); err != nil {
+		// The proof did not verify, so the subject is not authenticated. The
+		// entry names no runner and lands in the installation scope.
 		h.recordPreProofEndRefusal(r, rt, endRefusedBadProof, proof.Subject)
 
-		return errProofRefused
+		return h.refuseSession(r, sessionRefusedProofKey, errProofRefused)
 	}
 
 	// The proof came first, so a caller without the key learns nothing about
@@ -232,24 +237,29 @@ func (h *Handler) recordPreProofEndRefusal(r *http.Request, rt Route, why, sessi
 func (h *Handler) signedHash(r *http.Request, rt Route, c *call) ([]byte, error) {
 	if isUpload(rt.Path) {
 		if err := h.checkRelease(r); err != nil {
-			return nil, err
+			return nil, h.refuseSession(r, sessionRefusedRelease, err)
 		}
 
-		return contentHash(r)
+		sum, err := contentHash(r)
+		if err != nil {
+			return nil, h.refuseSession(r, sessionRefusedHashHeader, err)
+		}
+
+		return sum, nil
 	}
 
 	// The release check and the read of the body are the two steps of
 	// checkProtocol, split so that the step-end route audits each refusal. The
-	// other routes that share checkProtocol keep it.
+	// other routes that share checkProtocol keep it. Each refusal writes the
+	// entry of the step-end route and then the entry of the shared session check.
 	if err := h.checkRelease(r); err != nil {
 		h.recordPreProofEndRefusal(r, rt, endRefusedRelease, "")
 
-		return nil, err
+		return nil, h.refuseSession(r, sessionRefusedRelease, err)
 	}
 
-	var err error
-
-	if c.body, err = readBody(r, maxProtocolBody); err != nil {
+	body, err := readBody(r, maxProtocolBody)
+	if err != nil {
 		why := endRefusedBodyTooLarge
 
 		if _, unreadable := errors.AsType[bodyUnreadableError](err); unreadable {
@@ -258,8 +268,10 @@ func (h *Handler) signedHash(r *http.Request, rt Route, c *call) ([]byte, error)
 
 		h.recordPreProofEndRefusal(r, rt, why, "")
 
-		return nil, err
+		return nil, h.refuseSession(r, sessionRefusedBody, err)
 	}
+
+	c.body = body
 
 	digest := sha256.Sum256(c.body)
 
@@ -268,13 +280,76 @@ func (h *Handler) signedHash(r *http.Request, rt Route, c *call) ([]byte, error)
 
 // contentHash returns the SHA-256 of the body of an upload, from its header.
 func contentHash(r *http.Request) ([]byte, error) {
-	sum, err := hex.DecodeString(r.Header.Get(protocol.HeaderContentSHA256))
+	raw := r.Header.Get(protocol.HeaderContentSHA256)
+
+	// Without the header the proof has no signed hash, so it cannot verify: it
+	// is bad-proof, as for a proof that does not match the body. A header that
+	// is present but is no hash stays invalid.
+	if raw == "" {
+		return nil, fmt.Errorf("%w: the request has no %s header", runner.ErrBadProof, protocol.HeaderContentSHA256)
+	}
+
+	sum, err := hex.DecodeString(raw)
 	if err != nil || len(sum) != sha256.Size {
 		return nil, fmt.Errorf("%w: the %s header is not a SHA-256 in hex", runner.ErrInvalid,
 			protocol.HeaderContentSHA256)
 	}
 
 	return sum, nil
+}
+
+// actionSessionRefused is the action of the audit entry of a refusal of the
+// shared session check of an upload.
+const actionSessionRefused identity.Action = "runner.session.refused"
+
+// The reasons of the audit entry of a refusal of the shared session check of an
+// upload.
+const (
+	sessionRefusedRelease     = "release"
+	sessionRefusedBody        = "body"
+	sessionRefusedHashHeader  = "hash-header"
+	sessionRefusedProofHeader = "proof-header"
+	sessionRefusedProofKey    = "proof-key"
+	sessionRefusedUnknown     = "session-unknown"
+	sessionRefusedExpired     = "session-expired"
+	sessionRefusedRetired     = "session-retired"
+	sessionRefusedStore       = "session-store"
+)
+
+// sessionStoreReason returns the reason of a refusal that the session store
+// gave for a session.
+func sessionStoreReason(err error) string {
+	switch {
+	case errors.Is(err, runner.ErrClaimLost):
+		return sessionRefusedExpired
+	case errors.Is(err, runner.ErrRetired):
+		return sessionRefusedRetired
+	default:
+		return sessionRefusedStore
+	}
+}
+
+// refuseSession writes the denial entry of a refusal of the shared session check
+// of a session route, and returns err unchanged. A refusal with a server status
+// writes an entry too. The check names no runner and no claim: the proof is not
+// verified when it refuses, so the entry lands in the installation scope with
+// the unverified subject.
+//
+// Defense in depth: the handler answers the same refusal; this entry stays so
+// that each refusal of the check is audited, whichever layer makes it.
+func (h *Handler) refuseSession(r *http.Request, reason string, err error) error {
+	p := identity.Principal{
+		Subject: unverifiedSubject, DisplayName: "", Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
+		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Kind: "", Credential: "", JobID: "",
+	}
+
+	h.refusals.Record(r.Context(), r, p, refusal.Denial{
+		Action: actionSessionRefused, Object: identity.ServerObject(),
+		Reason:       "session check refused: reason " + reason,
+		ReasonWithin: nil, Window: 0,
+	})
+
+	return err
 }
 
 // sessionPhase is the phase that a job session works on, with what a write
@@ -362,7 +437,96 @@ func (h *Handler) jobPhaseOf(r *http.Request, c *call) (sessionPhase, error) {
 		return sessionPhase{}, fmt.Errorf("%w: the claim of a sweep has no steps, logs or finish", runner.ErrInvalid)
 	}
 
+	if applyErr := h.checkApplyPhase(r, &sp, c.session.Runner); applyErr != nil {
+		return sessionPhase{}, applyErr
+	}
+
 	return sp, nil
+}
+
+// checkApplyPhase checks the phase of sp for a step, a log or a finish: its
+// index must name a phase of the job, and an apply phase needs the accepted
+// claim of its job, so that a stale runner that lost its claim accepts no
+// state. The check reads the job of the phase, as the assignment does.
+//
+// Defense in depth: the job layer in pkg/job denies the record and the end of
+// an apply phase without an accepted claim too. This check does not rely on it.
+func (h *Handler) checkApplyPhase(r *http.Request, sp *sessionPhase, runnerID string) error {
+	j, err := h.jobs.Get(r.Context(), sp.claim.Job)
+	if err != nil {
+		return fmt.Errorf("get job: %w", err)
+	}
+
+	if sp.claim.Phase < 0 || sp.claim.Phase >= len(j.Phases) {
+		return fmt.Errorf("%w: job %s has no phase %d", runner.ErrInvalid, j.ID, sp.claim.Phase)
+	}
+
+	if j.Phases[sp.claim.Phase].Kind == job.PhaseApply {
+		return h.applyClaimAudited(r, &j, sp.claim.Phase, runnerID)
+	}
+
+	return nil
+}
+
+// applyClaimAudited runs applyClaim and writes the audit entry of a denial,
+// with the outcome denied, in the same call. An append that fails is logged and
+// counted by the recorder of refusals, and the denial stays a denial. An error
+// that is not a denial (a store that does not answer) writes no entry.
+func (h *Handler) applyClaimAudited(r *http.Request, j *job.Job, phase int, runnerID string) error {
+	err := h.applyClaim(r.Context(), j)
+	if err == nil {
+		return nil
+	}
+
+	code, state, blocker := protocol.ErrorClaimRequired, claimStateNone, claimStateNone
+
+	if overlap, ok := errors.AsType[*workspace.OverlapError](err); ok {
+		code, state, blocker = protocol.ErrorClaimOverlap, string(workspace.ClaimRefused), overlap.Blocker
+	} else if !errors.Is(err, workspace.ErrClaimRequired) {
+		return err
+	}
+
+	reason := fmt.Sprintf("apply denied: code %s; job %s; phase %d; claim state %s; blocker claim %s",
+		code, j.ID, phase, state, blocker)
+
+	p := identity.Principal{
+		Subject: runnerID, DisplayName: "", Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
+		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Kind: "", Credential: "",
+		JobID: string(j.ID),
+	}
+
+	h.refusals.Record(r.Context(), r, p, refusal.Denial{
+		Action: job.ActionRunnerClaim, Object: j.Spec.Unit, Reason: reason, ReasonWithin: nil, Window: 0,
+	})
+
+	return err
+}
+
+// applyClaim checks the accepted claim of an apply phase. The rule is by
+// tool, and it fails closed:
+//   - OpenTofu: the job needs an accepted claim on its workspace. A server
+//     with no claim registry cannot check it, so it denies the apply.
+//   - Pulumi: a stack has no workspace claim, so the apply needs none. This
+//     is a code rule.
+//   - Any other tool: the apply is denied.
+//
+// Defense in depth: the job layer in pkg/job (requireApplyClaim through the
+// ApplyClaimGate port) denies the record and the end of an apply phase
+// without an accepted claim too. This session denial does not rely on it:
+// it denies the apply start even when the job guard is removed.
+func (h *Handler) applyClaim(ctx context.Context, j *job.Job) error {
+	switch tool := j.Spec.Unit.Tool(); tool {
+	case "opentofu":
+		if h.claims == nil {
+			return fmt.Errorf("%w: this server has no claim registry", workspace.ErrClaimRequired)
+		}
+
+		return h.claims.ApplyClaim(ctx, workspace.ID(j.Spec.Unit.UnitID()), string(j.ID))
+	case "pulumi":
+		return nil
+	default:
+		return fmt.Errorf("%w: the tool %q has no apply claim rule", workspace.ErrClaimRequired, tool)
+	}
 }
 
 // openSession exchanges the handoff token for a job session and answers the
@@ -380,8 +544,8 @@ func (h *Handler) openSession(w http.ResponseWriter, r *http.Request, c *call) {
 
 	now := h.now()
 	key := runner.Key{Public: c.handoff.PublicKey, CreatedAt: now}
-
-	sess, err := h.handoffs.OpenSession(ctx, sha256Hex(c.handoff.HandoffToken), runner.SessionKindLauncher, key, now)
+	sum := sha256Hex(c.handoff.HandoffToken)
+	sess, err := h.handoffs.OpenSession(ctx, sum, runner.SessionKindLauncher, key, now)
 	if err != nil {
 		// The request names no runner before the session opens, so the entry
 		// holds no claimed runner ID and the installation scope.
@@ -416,7 +580,29 @@ func (h *Handler) sessionResponse(r *http.Request, sess *runner.Session) (protoc
 	}
 
 	if sp.sweep {
-		return none, fmt.Errorf("%w: this server serves no session for a sweep", runner.ErrInvalid)
+		// For a sweep session, the assignment has the sweep ID but no job,
+		// phase, unit or tool.
+		return protocol.SessionResponse{
+			Session:           sess.ID,
+			ExpiresAt:         sp.claim.Claim.ExpiresAt.UTC(),
+			Lease:             protocol.FromStd(sp.pool.EffectiveLease()),
+			AssignmentVersion: runner.AssignmentVersion,
+			Assignment: protocol.Assignment{
+				Namespace:      sp.pool.Namespace.String(),
+				Unit:           "",
+				Tool:           "",
+				Job:            "",
+				Phase:          "",
+				Sweep:          sp.op.Key, // The operation key is the sweep ID
+				ServerURL:      h.serverURL,
+				Source:         nil,
+				Steps:          nil,
+				Plan:           nil,
+				GitCredentials: gitModeOf(sp.pool.GitCredentials),
+				GitHelper:      sp.pool.GitCredentials.Helper,
+				Profile:        "",
+			},
+		}, nil
 	}
 
 	j, err := h.jobs.Get(ctx, sp.claim.Job)
@@ -430,6 +616,12 @@ func (h *Handler) sessionResponse(r *http.Request, sess *runner.Session) (protoc
 
 	kind := j.Phases[sp.claim.Phase].Kind
 	unit := j.Spec.Unit
+
+	if kind == job.PhaseApply {
+		if claimErr := h.applyClaimAudited(r, &j, sp.claim.Phase, sess.Runner); claimErr != nil {
+			return none, claimErr
+		}
+	}
 
 	return protocol.SessionResponse{
 		Session: sess.ID, ExpiresAt: sp.claim.Claim.ExpiresAt.UTC(), Lease: protocol.FromStd(sp.pool.EffectiveLease()),
@@ -634,6 +826,7 @@ func (h *Handler) stepEnd(w http.ResponseWriter, r *http.Request, c *call) {
 		StartedAt:  time.Time{},
 		FinishedAt: time.Time{},
 		Log:        nil,
+		Earlier:    nil,
 	}
 	// The recorder compares the log with the count and the hash before it
 	// writes, so a launcher that sends a wrong end changes nothing.
@@ -1117,13 +1310,33 @@ func (h *Handler) finish(w http.ResponseWriter, r *http.Request, c *call) {
 	}
 
 	if sp.sweep {
-		h.writeError(ctx, w, fmt.Errorf("%w: a sweep has no finish", runner.ErrInvalid))
+		err = fmt.Errorf("finish of a sweep session: %w", errSweepNoFinish)
+		h.recordSweepFinishRefusal(r, c, identity.NamespaceObject(sp.pool.Namespace), err)
+		h.writeError(ctx, w, err)
 
 		return
 	}
 
 	if h.claimer == nil {
 		h.writeError(ctx, w, fmt.Errorf("%w: this server cannot finish a phase", runner.ErrNotFound))
+
+		return
+	}
+
+	// The finish of an apply phase needs the accepted claim of its job. A
+	// handler with no job reader cannot read the phase kind, so it denies every
+	// finish: phaseOf does not read the job and does not refuse this case.
+	//
+	// Defense in depth: the apply gate of the claimer denies the finish of an
+	// apply phase too; this check stays so that the session layer denies alone.
+	if h.jobs == nil {
+		h.writeError(ctx, w, fmt.Errorf("%w: this server cannot read the job of a phase", runner.ErrNotFound))
+
+		return
+	}
+
+	if applyErr := h.checkApplyPhase(r, &sp, c.session.Runner); applyErr != nil {
+		h.writeError(ctx, w, applyErr)
 
 		return
 	}

@@ -32,6 +32,7 @@ func newPolicyHandler(t *testing.T, jobs job.Store, policy freshstep.Policy) tes
 		Workers: nil, Pools: nil, Authenticator: tokenAuthenticator{}, Authorizer: newAuthorizer(holdsBoth()...),
 		Audit: newTestAudit(), OnAuditFailure: nil, DenialLimiter: nil, Sessions: nil,
 		Logger: slog.New(slog.DiscardHandler), Logs: nil, Cursors: nil,
+		Freezes: nil, Now: nil,
 		Approvers:   gate.ApproverPolicy{Production: false, IsDev: nil},
 		FreshPolicy: policy,
 	})

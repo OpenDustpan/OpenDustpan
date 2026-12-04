@@ -106,6 +106,31 @@ type StepRecord struct {
 	FinishedAt time.Time
 	// Log is the log version of the step.
 	Log *LogRef
+	// Earlier holds the older log versions of the step, oldest first.
+	Earlier []LogRef
+}
+
+// LogVersionOf returns the log version with the ID version from the step
+// records of the phases of j, or nil. It finds the current version of a step
+// and its earlier versions, so a retry after a redaction still finds the old
+// version.
+func LogVersionOf(j *Job, version string) *LogRef {
+	for i := range j.Phases {
+		for k := range j.Phases[i].Steps {
+			s := &j.Phases[i].Steps[k]
+			if s.Log != nil && s.Log.ID == version {
+				return s.Log
+			}
+
+			for e := range s.Earlier {
+				if s.Earlier[e].ID == version {
+					return &s.Earlier[e]
+				}
+			}
+		}
+	}
+
+	return nil
 }
 
 // ValidStepName reports whether name is a valid name of a step: 1 to

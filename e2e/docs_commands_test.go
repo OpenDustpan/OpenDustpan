@@ -314,6 +314,36 @@ func TestDocsCommandsPageListsRejects(t *testing.T) {
 	}
 }
 
+// TestDocsJobsRedactSectionNamesRealRoutes checks that the redact section of
+// the jobs guide shows each command of the path and each error code that the
+// server answers. The e2e step of the log redaction runs the same routes.
+func TestDocsJobsRedactSectionNamesRealRoutes(t *testing.T) {
+	t.Parallel()
+
+	data, err := os.ReadFile(filepath.Join(repoRoot(t), "docs", "guides", "jobs.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, section, ok := strings.Cut(string(data), "## Redact a log")
+	if !ok {
+		t.Fatal("docs/guides/jobs.md has no section Redact a log")
+	}
+
+	for _, want := range []string{
+		`"$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}"`,
+		`"$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/log-redactions"`,
+		`"$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/logs/plan"`,
+		`"$SERVER/api/audit/entries?organization={namespace}`,
+		`"substitutions":[{"match":`,
+		"job.wrong-state", "job.not-found", "`pending`", "`[redacted]`",
+	} {
+		if !strings.Contains(section, want) {
+			t.Errorf("the redact section lacks %q", want)
+		}
+	}
+}
+
 func TestDocsCommandsReadPageList(t *testing.T) {
 	t.Parallel()
 

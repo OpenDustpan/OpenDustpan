@@ -41,6 +41,8 @@ func RunRedactions(t *testing.T, newStore RedactionFactory) {
 		{name: "an unknown target is ErrTargetNotFound", test: testUnknownTarget},
 		{name: "a stale fence refuses every write", test: testRedactionFenced},
 		{name: "a requeue sets only the named targets pending again", test: testRequeueShreds},
+		{name: "a requeue changes only the namespace of its fence", test: testRequeueScoped},
+		{name: "a requeue refuses an empty name and a stale fence", test: testRequeueRefused},
 	}
 
 	for _, tc := range cases {
@@ -412,7 +414,8 @@ func testRequeueShreds(t *testing.T, s RedactionStore) {
 		}
 	}
 
-	if requeueErr := s.RequeueShreds(t.Context(), []string{history.LiveTarget, backupTarget}); requeueErr != nil {
+	requeueErr := s.RequeueShreds(t.Context(), []string{history.LiveTarget, backupTarget}, fence)
+	if requeueErr != nil {
 		t.Fatalf("requeue: %v", requeueErr)
 	}
 
@@ -440,5 +443,89 @@ func testRequeueShreds(t *testing.T, s RedactionStore) {
 	pending, err := s.ListPendingShreds(t.Context(), "", 10)
 	if err != nil || len(pending) != 1 {
 		t.Errorf("pending after a requeue = %d, %v, want 1", len(pending), err)
+	}
+}
+
+// finishAllTargets marks each target of r done.
+func finishAllTargets(t *testing.T, s RedactionStore, r history.Redaction, fence namespace.Fence) {
+	t.Helper()
+
+	for _, target := range r.Targets {
+		if err := s.FinishShred(t.Context(), r.ID, target.Target, suiteTime().Add(time.Hour), fence); err != nil {
+			t.Fatalf("finish %s of %s: %v", target.Target, r.ID, err)
+		}
+	}
+}
+
+// testRequeueScoped checks that a requeue under the fence of one namespace
+// leaves the targets of every other namespace as they are.
+func testRequeueScoped(t *testing.T, s RedactionStore) {
+	t.Helper()
+	fenceA := makeNamespace(t, s)
+	fenceB := makeNamedNamespace(t, s, "beta")
+
+	unitB := history.Unit{Namespace: "beta", Tool: "opentofu", ID: "ws-b"}
+	itemB := history.ItemRef{Unit: unitB, Kind: secret.ItemKindState, Item: "sv-1"}
+
+	a := mustAppend(t, s, newRedaction(stateItem("ws-one", "sv-1"), suiteTime()), []string{backupTarget}, fenceA)
+	b := mustAppend(t, s, newRedaction(itemB, suiteTime()), []string{backupTarget}, fenceB)
+
+	finishAllTargets(t, s, a, fenceA)
+	finishAllTargets(t, s, b, fenceB)
+
+	if err := s.RequeueShreds(t.Context(), []string{history.LiveTarget, backupTarget}, fenceA); err != nil {
+		t.Fatalf("requeue in acme: %v", err)
+	}
+
+	gotA, err := s.GetRedaction(t.Context(), "acme", a.ID)
+	if err != nil {
+		t.Fatalf("get acme record: %v", err)
+	}
+
+	for _, target := range gotA.Targets {
+		if target.State != history.ShredPending {
+			t.Errorf("acme target %s = %s, want pending", target.Target, target.State)
+		}
+	}
+
+	gotB, err := s.GetRedaction(t.Context(), "beta", b.ID)
+	if err != nil {
+		t.Fatalf("get beta record: %v", err)
+	}
+
+	for _, target := range gotB.Targets {
+		if target.State != history.ShredDone {
+			t.Errorf("beta target %s after a requeue in acme = %s, want done", target.Target, target.State)
+		}
+	}
+}
+
+// testRequeueRefused checks that a requeue refuses an empty target name and
+// a stale fence, and changes nothing.
+func testRequeueRefused(t *testing.T, s RedactionStore) {
+	t.Helper()
+	fence := makeNamespace(t, s)
+	r := mustAppend(t, s, newRedaction(stateItem("ws-one", "sv-1"), suiteTime()), []string{backupTarget}, fence)
+	finishAllTargets(t, s, r, fence)
+
+	err := s.RequeueShreds(t.Context(), []string{backupTarget, ""}, fence)
+	if !errors.Is(err, history.ErrInvalidRedaction) {
+		t.Errorf("requeue of an empty name err = %v, want ErrInvalidRedaction", err)
+	}
+
+	err = s.RequeueShreds(t.Context(), []string{backupTarget}, staleFence(fence))
+	if !errors.Is(err, namespace.ErrFenced) {
+		t.Errorf("requeue with a stale fence err = %v, want ErrFenced", err)
+	}
+
+	got, err := s.GetRedaction(t.Context(), "acme", r.ID)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+
+	for _, target := range got.Targets {
+		if target.State != history.ShredDone {
+			t.Errorf("target %s after a refused requeue = %s, want done", target.Target, target.State)
+		}
 	}
 }

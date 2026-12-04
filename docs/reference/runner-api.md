@@ -63,6 +63,9 @@ an administrator retires it or changes the pool again.
 A namespace has at most 50 pools. `DELETE` fails with 409 while a phase or a
 sweep that did not end names the pool.
 
+A sweep runs on a pool of the namespace with the purpose `sweeps`. The host
+identity of such a pool has no write access.
+
 ### Join tokens
 
 `POST /runner-pools/{pool}/join-tokens` has an optional body `{"ttl": <milliseconds>}`.
@@ -328,6 +331,68 @@ text `job token is for one unit only. Read the job to see its unit.` A job token
 that is not known, or that ended, gets 401 with the text `job token ended. Read
 the job state.` A job token cannot call the REST API.
 
+### Sweeps
+
+A sweep is a durable operation of a pool of the purpose `sweeps`. A poll of a
+runner of that pool claims it, and the claim gives the launcher the work of the
+sweep with no steps.
+
+The claim reads the purpose of the pool and the fence of its namespace in the
+same database transaction. When the purpose is not `sweeps` or the fence
+changed, the poll gets 204 with no work, and the sweep stays queued.
+
+The report of a sweep goes up under the job session of the sweep claim. A
+session of a sweep has no steps, no logs, no plan and no
+credentials, so those paths are not used by a sweep.
+
+`PUT /session/sweep-report` takes the report of the sweep, with the header
+`Dustpan-Content-SHA256`. The proof of the launcher signs that hash. A body that
+does not have the signed hash gets 401 `bad-proof`. A request of a session that
+is not a sweep session gets 400 `invalid`, and a request of a session that lost
+its claim gets 409 `claim-lost`. The server checks the proof and the session
+claim before the handler runs. Each refusal of that check on a session route,
+for example an upload, a step or a finish, writes a denial entry. Examples of
+such a refusal are a proof of another key and a missing hash header. The denial
+entry has the action `runner.session.refused` and the reason of the refusal.
+Each refusal of the handler writes an audit entry with the action
+`runner.sweep.report.refused`. A sweep has no finish. A finish of a sweep
+session gets 400 `invalid` and writes an audit entry with the action
+`runner.sweep.finish.refused`. The reason of that entry names the code
+`runner.sweep-no-finish`. When a poll takes a sweep claim and then
+refuses it because the pool or its fence changed, the server releases the claim
+and writes an audit entry with the action `runner.sweep.claim.released`. When
+a poll asks for a sweep claim that the server refuses before it takes a claim,
+for example for a pool that does not run sweeps, a kind of another pool or a
+fence of another namespace, the server writes an audit entry with the action
+`runner.sweep.claim.refused`.
+
+The server serves the route and gives sweep work to a sweep pool when it has a
+sweep store, a blob store, a durable store and a secret key store. The built-in
+SQLite and PostgreSQL stores have all four. A server that does not have all
+four gives no sweep work, and a report to the route gets 404 `not-found` with
+this message:
+`the server has no scan store; start it with --database set to a SQLite or PostgreSQL database`. A
+poll that claims a sweep moves it
+to `running`. A release moves it back to `dispatched`. A report that the server
+accepts moves the sweep to `matching` and ends the claim.
+
+The report is lines of JSON. The first line is the header, and each scope of
+the header must be a scope of the target of the sweep. Each other line is one
+record, and the server skips an empty line after the header. The bounds are
+1 GiB for the report, 64 KiB for one line and 5,000,000 records. A report above
+a bound gets 413 `invalid`. A report with no header, a malformed line or a
+scope outside the target gets 400 `invalid`. The server writes the report
+encrypted under a key for each attempt, and deletes it when the report is
+refused or the sweep does not end. A crash between the upload and the end of
+the sweep can leave the encrypted report without a reference. No cleanup
+deletes such a report yet. The upload ends the claim, so a second upload gets 409
+`claim-lost`.
+
+The exchange of the handoff token of a sweep claim at `POST /session` answers
+the session and the assignment of the sweep, with no steps. A sweep session
+cannot call the step routes, the log route or the finish route. Each of these
+calls gets 400 `invalid`.
+
 ## The job proxy session
 
 The job proxy of a claim exchanges its own handoff token for a proxy session.
@@ -348,9 +413,8 @@ rules with their digest, the server host, the allowed ranges and the upstream
 URL. It never holds the credential. The proxy reads the credential with the
 second path, and each read writes an audit entry.
 
-The paths for the source and the report of a sweep are not part of this API
-yet. A session of a sweep has no steps, no logs, no plan, no credentials and no
-finish.
+The source of a sweep and its finish are not part of this API. A session of a
+sweep has no steps, no logs, no plan, no credentials and no finish.
 
 ## Errors of the protocol
 

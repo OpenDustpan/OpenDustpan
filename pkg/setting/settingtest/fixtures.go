@@ -78,7 +78,8 @@ func database(key string, kind setting.Kind, def string, apply setting.Apply) se
 	return setting.Declaration{
 		Key: key, Level: setting.LevelInstallation, Kind: kind, Default: def, Secret: false,
 		Database: true, StaticCredentialHost: false, Apply: apply, Check: nil, ReducesSecurity: nil,
-		Doc: "A setting of the test suite.",
+		Doc:   "A setting of the test suite.",
+		Limit: 0,
 	}
 }
 
