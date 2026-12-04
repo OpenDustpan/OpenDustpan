@@ -19,7 +19,11 @@ The audit log is append-only per scope. A caller that writes "the first entry fo
 | Queries | NEW in `internal/store/sqlite/queries.sql` and `internal/store/postgres/queries.sql`: the newest entry of one action in one scope. |
 | `audit.Conditional` | NEW type: `Entry` and `Differs`. |
 | `access.RecordingCreator` | NEW port: `CreateNamespaceWithGrantRecording(ctx, ns, g, e, rec audit.Conditional) error`. |
-| `namespace.RecordingStore` | NEW port: `CreateNamespaceRecording(ctx, ns, rec audit.Conditional) error`. |
+| `audit.NamespaceRecorder` | NEW port in `pkg/audit/audit.go`: `CreateNamespaceRecording(ctx, ns namespace.Namespace, rec Conditional) error`. The port is in `pkg/audit` and not in `pkg/namespace`, because `pkg/audit` imports `pkg/namespace`; the other direction is an import cycle. |
+
+## Where the ports live
+
+A port that takes an audit value lives in a package that already imports `pkg/audit`, as `job.StartDenier.DenyStart(ctx, fence, e audit.Entry)` does and as `access.RecordingCreator` does in `pkg/access`. `pkg/namespace` stays below `pkg/audit` and imports it never. So the namespace creation port is `audit.NamespaceRecorder` in `pkg/audit`, next to `audit.Conditional`. The SQL stores implement it next to `CreateNamespace`.
 
 ## Layers (defense in depth)
 

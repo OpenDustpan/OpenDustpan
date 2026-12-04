@@ -72,6 +72,19 @@ func (r gateRunner) Write(
 	return r.s.inLockedFencedAuditedTx(ctx, fence, e, run)
 }
 
+// WriteCounted implements gatestore.Runner.
+func (r gateRunner) WriteCounted(
+	ctx context.Context, scope gate.Scope, fence namespace.Fence, e audit.Entry,
+	fn func(gatestore.Tx) (int64, error),
+) error {
+	e, run, err := gatestore.CountedWrite(e, fn)
+	if err != nil {
+		return err
+	}
+
+	return r.Write(ctx, scope, fence, e, run)
+}
+
 // WriteRecord implements gatestore.Runner.
 func (r gateRunner) WriteRecord(
 	ctx context.Context, ns namespace.Name, fence namespace.Fence, fn func(gatestore.Tx) error,

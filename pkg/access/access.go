@@ -680,6 +680,25 @@ type Units interface {
 	UnitObjects(ctx context.Context, ids []string) (map[string]identity.Object, error)
 }
 
+// RecordingCreator creates a namespace, its creator grant and a conditional
+// audit entry in one transaction. The conditional append runs after the create
+// in the same transaction, in the audit scope of the new namespace. A failed
+// append rolls back the namespace, the grant and the entries.
+type RecordingCreator interface {
+	// CreateNamespaceWithGrantRecording persists ns, g and e as
+	// CreateNamespaceWithGrant does, and appends rec in the audit scope of the
+	// new namespace in the same transaction. It returns ErrAlreadyExists when
+	// the name is taken. A failed conditional append rolls the whole
+	// transaction back.
+	CreateNamespaceWithGrantRecording(
+		ctx context.Context,
+		ns namespace.Namespace,
+		g Grant,
+		e audit.Entry,
+		rec audit.Conditional,
+	) error
+}
+
 // Store is the persistence port of roles and grants. It embeds
 // audit.ServerStore so that the service writes the denied entry of a refusal
 // that changes no record.

@@ -685,6 +685,12 @@ type Server struct {
 	// name-lock-prune deletes the counts that can no longer change a lock.
 	// It is nil when the store keeps no such counts.
 	nameLocks nameLockPrune
+	// recordPrune deletes the expired state.write decision records: the
+	// schedule decision-record-prune. It is nil without the gate store or
+	// without the settings.
+	recordPrune *recordPruner
+	// recordPruneEvery is the period of that schedule.
+	recordPruneEvery time.Duration
 	// issuer is the OIDC issuer, or nil. The schedule issuer.rotate calls it.
 	issuer          *issuersvc.Service
 	inactivityEvery time.Duration
@@ -1190,8 +1196,7 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		observed:      observed,
 		chain:         mount.chain,
 		ready:         mount.ready, drainPeriod: cfg.drainPeriod,
-		tokens:      svc.tokens,
-		tempAdmins:  svc.tempAdmins,
+		tokens: svc.tokens, tempAdmins: svc.tempAdmins,
 		shipper:     shipper,
 		beforeServe: cfg.beforeServe,
 		deleted:     svc.deleted, claimSweeper: svc.claimSweeper,
@@ -1206,6 +1211,7 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		idempotency: cfg.idempotencyStore, idempotencyEvery: idempotencySweepEvery,
 		profileSessions: cfg.profiles.sessions, profileSessionsEvery: profileSessionSweepEvery,
 		components: cfg.components, nameLocks: nameLocksOf(cfg), closeBuiltin: nil,
+		recordPrune: recordPrunerOf(cfg), recordPruneEvery: decisionRecordPruneEvery,
 		watch: cfg.watch, auditChainEvery: cfg.auditChainInterval, stateWrite: newStateWriteStart(cfg, svc),
 	}
 

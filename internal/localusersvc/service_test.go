@@ -55,7 +55,9 @@ func (f *fakeSettings) Effective(_ context.Context, _ setting.Scope, key string)
 		return setting.Effective(localuser.SettingDeclarations()[0], nil, nil), f.err
 	}
 
-	for _, d := range localuser.SettingDeclarations() {
+	declarations := localuser.SettingDeclarations()
+	for i := range declarations {
+		d := &declarations[i]
 		if d.Key != key {
 			continue
 		}
@@ -75,7 +77,8 @@ func (f *fakeSettings) Effective(_ context.Context, _ setting.Scope, key string)
 	return setting.Effective(setting.Declaration{
 		Key: key, Level: setting.LevelInstallation, Kind: setting.KindString, Default: "", Secret: false,
 		Database: false, StaticCredentialHost: false, Apply: setting.ApplyLive, Check: nil, ReducesSecurity: nil,
-		Doc: "unknown",
+		Doc:   "unknown",
+		Limit: 0,
 	}, nil, nil), setting.ErrUnknownKey
 }
 

@@ -1394,6 +1394,17 @@ WHERE namespace = ?
 ORDER BY sequence DESC
 LIMIT 1;
 
+-- name: LastAuditEntryOfAction :one
+-- The newest entry of one action in one scope, for a conditional append.
+-- A scope with no entry of the action matches no row.
+SELECT namespace, sequence, subject, idp_subject, token_id, action, object, version, value_path,
+       at_ms, source_ip, user_agent, channel, agent_run, agent_session, args_digest, break_glass, delegation_id, secret_stage, tool, kind, outcome, request_id, prev_hash, hash, value_count, changes, object_id,
+       fence_version, reason, principal_kind, job_id
+FROM audit_entries
+WHERE namespace = ? AND action = ?
+ORDER BY sequence DESC
+LIMIT 1;
+
 -- name: InsertAuditEntry :exec
 INSERT INTO audit_entries (
     namespace, sequence, subject, idp_subject, token_id, action, object, version, value_path,
@@ -1593,7 +1604,7 @@ UPDATE principals SET deleted_at_ms = ?
 WHERE principals.id = ? AND principals.namespace = ? AND principals.deleted_at_ms IS NULL
   AND (principals.break_glass = 0 OR principals.disabled_at_ms IS NOT NULL OR EXISTS (
     SELECT 1 FROM principals o
-    WHERE o.id <> principals.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace = ''
+    WHERE o.id <> principals.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace = principals.namespace
       AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL
   ));
 
@@ -1612,6 +1623,22 @@ WHERE p.break_glass = 1 AND u.password_hash <> '';
 -- last one.
 SELECT COUNT(*) FROM principals
 WHERE id = ? AND namespace = '' AND break_glass = 1 AND deleted_at_ms IS NULL AND disabled_at_ms IS NULL;
+
+-- name: CountEnabledBreakGlassTarget :one
+-- 1 when the principal is an enabled break-glass account, in any scope: the
+-- installation or one namespace.
+SELECT COUNT(*) FROM principals
+WHERE id = ? AND break_glass = 1 AND deleted_at_ms IS NULL AND disabled_at_ms IS NULL;
+
+-- name: CountOtherEnabledBreakGlassInScope :one
+-- The scope rows of a disable or a delete: the enabled break-glass persons of
+-- the same namespace as the principal, other than the principal, with the
+-- condition of the conditional disable and delete. The installation scope is
+-- the empty namespace. A person of another namespace never counts.
+SELECT COUNT(*) FROM principals o
+JOIN principals t ON t.id = ?
+WHERE o.id <> t.id AND o.namespace = t.namespace AND o.break_glass = 1 AND o.kind = 'person'
+  AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL;
 
 -- name: EndMembershipsOfPrincipal :exec
 UPDATE group_members SET removed_at_ms = ?
@@ -2562,6 +2589,29 @@ WHERE kind = 'person' AND deleted_at_ms IS NULL AND disabled_at_ms IS NULL
   AND id NOT IN (SELECT principal_id FROM temp_admins WHERE expires_at_ms > CAST(sqlc.arg('at_ms') AS INTEGER))
 RETURNING id;
 
+-- name: ListSweepSkippedBreakGlassPrincipals :many
+-- The enabled break-glass persons that the inactivity disable of the same
+-- parameters would disable if the exemption did not keep them. The sweep
+-- writes one audit record for each of them in the transaction of its run.
+-- Every condition of DisableInactivePrincipals is here, with break_glass
+-- flipped, so a record names an account that the rule would have disabled.
+SELECT id FROM principals
+WHERE kind = 'person' AND deleted_at_ms IS NULL AND disabled_at_ms IS NULL
+  AND break_glass = 1
+  AND created_at_ms <= CAST(sqlc.arg('cutoff_ms') AS INTEGER)
+  AND last_active_at_ms <= CAST(sqlc.arg('cutoff_ms') AS INTEGER)
+  AND COALESCE(last_sign_in_at_ms, 0) <= CAST(sqlc.arg('cutoff_ms') AS INTEGER)
+  AND NOT EXISTS (
+    SELECT 1 FROM access_tokens t
+    WHERE t.principal_id = principals.id
+      AND (t.created_at_ms > CAST(sqlc.arg('cutoff_ms') AS INTEGER) OR t.last_used_at_ms > CAST(sqlc.arg('cutoff_ms') AS INTEGER))
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM sessions s
+    WHERE s.principal_id = principals.id AND s.last_seen_at_ms > CAST(sqlc.arg('cutoff_ms') AS INTEGER)
+  )
+  AND id NOT IN (SELECT principal_id FROM temp_admins WHERE expires_at_ms > CAST(sqlc.arg('at_ms') AS INTEGER));
+
 -- name: EnablePrincipal :execrows
 -- An enable also sets the activity baseline from the database clock, the
 -- clock of the sweep, so the next sweep does not disable the principal again.
@@ -2784,7 +2834,7 @@ UPDATE principals SET disabled_at_ms = CAST(sqlc.arg('disabled_at_ms') AS INTEGE
 WHERE principals.id = sqlc.arg('id') AND principals.deleted_at_ms IS NULL AND principals.disabled_at_ms IS NULL
   AND (principals.break_glass = 0 OR EXISTS (
     SELECT 1 FROM principals o
-    WHERE o.id <> principals.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace = ''
+    WHERE o.id <> principals.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace = principals.namespace
       AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL
   ));
 

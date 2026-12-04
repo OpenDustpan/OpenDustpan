@@ -1515,7 +1515,7 @@ CREATE TABLE settings (
     value text NOT NULL,
     updated_at_ms bigint NOT NULL,
     CONSTRAINT settings_key_check CHECK (((char_length(key) >= 1) AND (char_length(key) <= 64))),
-    CONSTRAINT settings_value_check CHECK ((char_length(value) <= 1024))
+    CONSTRAINT settings_value_check CHECK ((CASE WHEN key = 'ipAllowlist.installation' THEN octet_length(value) <= 4096 ELSE octet_length(value) <= 1024 END))
 );
 
 CREATE TABLE settings_state (

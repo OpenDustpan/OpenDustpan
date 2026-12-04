@@ -248,6 +248,58 @@ func (s *Service) ListPrincipals(
 	return pageOf(rows, total, limit, func(p Principal) string { return p.Subject }), nil
 }
 
+// ListBreakGlassAccounts returns each live break-glass person of the
+// installation, ordered by subject. A deleted account is not listed. An account of a
+// namespace is not listed: the list, the rotate route and the working count
+// read the same set. The read pages all persons of the installation, MaxLimit
+// rows in each page, and keeps the break-glass accounts in Go. Its cost grows
+// with the number of persons, not with the number of break-glass accounts.
+func (s *Service) ListBreakGlassAccounts(ctx context.Context) ([]Principal, error) {
+	var accounts []Principal
+
+	req := PageRequest{Prefix: "", Cursor: "", Limit: MaxLimit}
+	for {
+		page, err := s.ListPrincipals(ctx, req, KindPerson)
+		if err != nil {
+			return nil, err
+		}
+
+		for i := range page.Items {
+			if p := &page.Items[i]; p.BreakGlass && p.Namespace == "" {
+				accounts = append(accounts, *p)
+			}
+		}
+
+		if page.NextCursor == "" {
+			return accounts, nil
+		}
+
+		req.Cursor = page.NextCursor
+	}
+}
+
+// CountWorkingBreakGlass returns the number of working break-glass accounts
+// at the time at. It returns ErrBreakGlassUnavailable when the store cannot
+// count.
+func (s *Service) CountWorkingBreakGlass(ctx context.Context, at time.Time) (int64, error) {
+	counter, ok := s.store.(WorkingBreakGlassCounter)
+	// Defense in depth: NewService accepts any Store, and the built-in
+	// stores implement the count. This check stays so that a store without
+	// the count cannot reach a nil call and fails closed. It does not rely on
+	// the HTTP handler, on the wiring of the server or on the store adapters:
+	// each of them may change without this check.
+	if !ok {
+		return 0, fmt.Errorf("%w: the principal store does not count break-glass accounts", ErrBreakGlassUnavailable)
+	}
+
+	n, err := counter.CountWorkingBreakGlass(ctx, at)
+	if err != nil {
+		return 0, fmt.Errorf("count working break-glass accounts: %w", err)
+	}
+
+	return n, nil
+}
+
 // Change names the fields of a principal that a change sets. A nil field
 // keeps its value.
 type Change struct {
