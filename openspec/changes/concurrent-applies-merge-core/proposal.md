@@ -30,6 +30,7 @@ Evidence for the claims above:
 
 ## What Changes
 
+- **SECURITY.** Bind the apply claim to the state version at create: the create call (`POST /api/v2/workspaces/{id}/state-versions`, job token in the Authorization header) stores the claim ID and the base state version ID with the pending version. The upload routes stay `ScopeUpload` with the capability as the credential and read the binding from the stored version. A claim-bound upload takes the merge path, checks claim liveness in its commit transaction (409 `claim.ended`), and answers a retry with the same capability and content with 200 and no second merge. A version with no binding takes the existing path
 - Serve workspace state reads under a claim from the base state version named by the claim
 - Merge state uploads one resource instance at a time under claim fence
 - Commit each merged state version with the next serial in one transaction with compare-and-swap and crash safety
@@ -39,7 +40,7 @@ Evidence for the claims above:
 Out of scope:
 
 - The token claim facts `ref`, `ref_protected` and the event source in the access facts of a state write (ADR 369 decision 2), with the new schema minor version of the access context: a later change
-- Parent pointer and claim ID stored on each state version
+- Parent pointer on each state version, and the claim ID on the history of each state version (this change stores the claim ID and base ID only on the pending version, to choose the merge path)
 - History display of the claim of each state version
 - Audit entries for merges
 - Sealed-value handling for merges
@@ -69,6 +70,8 @@ Each fact names its file, line and function on main. The change specifies only t
 
 - The TFE-compatible API serves state versions through the route ANY /api/v2/state-versions. (`internal/api/tfe/routes.go:243 (Handler.lockRoutes)`)
 - The TFE-compatible API serves state uploads through the route ANY /api/v2/state-uploads/{}/{}. (`internal/api/tfe/routes.go:351 (Handler.stateRoutes)`)
+- The upload routes `PUT /api/v2/state-uploads/{}/{}` and `PUT /api/v2/json-state-uploads/{}/{}` use the scope `ScopeUpload`: the capability in the path is the credential and no authorizer runs. (`internal/api/tfe/routes.go:402 (Handler.stateWriteRoutes)`)
+- The create call passes the job of a job token through `workspace.WithJob` to `BeginStateInCollection`. (`internal/api/tfe/state_write.go:231 (Handler.createStateVersion)`)
 - The TFE-compatible API serves the current state version of a workspace through ANY /api/v2/workspaces/{}/current-state-version. (`internal/api/tfe/routes.go:243 (Handler.lockRoutes)`)
 
 ## ADR check
@@ -103,18 +106,20 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Changed by: -. Chain to the end: none.
 - Current rule: this ADR.
 - Quote: "A TFE-compatible request names its apply claim through the job token."
-- Effect: An upload under an apply claim names its claim through the job token.
+- Effect: The create call carries the job token and names the apply claim. The server stores the claim with the pending version, so the upload by capability needs no job token. ADR 368 "Not decided here" leaves open how the server finds the claim of a TFE-compatible request: this decision answers it.
 - Conflict: none.
 
 **ADR 368: Concurrent applies: apply claims, the server serial, fences and the closure test** (owner-tagged (all decisions)).
 
-- Decisions that apply: 2 (current), 3 (current), 4 (current), 6 (current).
+- Decisions that apply: 2 (current), 3 (current), 4 (current), 6 (current), 7 (current).
 - Changed by: -. Chain to the end: none.
 - Current rule: this ADR.
 - Quote: "For an upload under a live apply claim, the merged state version gets the serial of the current state version plus 1, and the server writes this serial into the stored state document."
 - Quote: "The commit succeeds only when its parent is still the current state version."
+- Quote: "Each upload checks, in its commit transaction, that its apply claim is live."
 - Quote: "An upload under an ended apply claim fails with 409 and the code `claim.ended`."
-- Effect: The merge commits the server serial with a compare-and-swap on the parent, and refuses an upload under an ended apply claim.
+- Quote: "This ADR adds no case to the six cases of ADR 302 decision 2 and takes none away."
+- Effect: The merge commits the server serial with a compare-and-swap on the parent, and refuses an upload under an ended apply claim. A version with no claim binding takes the existing path, so the six whole-unit cases stay as they are.
 - Conflict: none.
 
 **ADR 302: Milestone 8: concurrent applies on one state** (owner-tagged (all decisions)).
@@ -139,6 +144,7 @@ Questions considered and answered:
 - Which ADR decisions govern the merge? ADR 302 decision 2 requires per-instance merge and refusal of overlap. ADR 26 decisions 3 and 7 require lineage and fenced finalize in one transaction. ADR 281 decision 11 bounds each attempt to 30 minutes.
 - What do reads without a claim return? Reads without a claim return latest. Reads under a claim return the named base. A pruned or deleted base fails closed with replan.
 - What lease and timeout govern a wait? ADR 368 decision 5 for the local wrapper: backoff from 1 to 30 seconds with jitter, a default wait of 30 minutes, `--claim-timeout` from 0 to 6 hours. A runner job does not wait: it turns the refusal into the status blocked (ADR 302 decision 2).
+- How does an upload name its claim, when the real OpenTofu CLI sends no Authorization header on the upload PUT and the upload routes are `ScopeUpload`? The create call names it. The create call carries the job token, and the server stores the claim ID and the base ID with the pending version (design decision 4; PM decision, rule 16; benchmark: S3 presigned-URL pattern, the authenticated call mints a URL bound to the principal and scope, and the URL carries no more authority than the mint). The upload request never selects the path.
 - Which credential names the apply claim on the TFE-compatible path? ADR 369 decision 1 (owner): the actor is the person or principal that a stored trust rule resolves, never the job. The job acts through a short-lived credential bound to the job and its apply claim, and a TFE-compatible request names its apply claim through the job token.
 - Can an access limit refuse an upload from an unprotected branch? Yes, after the NEW access facts of ADR 369 decision 2. A branch rule is a condition, never a second identity.
 
