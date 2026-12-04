@@ -475,6 +475,9 @@ func namespaceGrantEntries(ns namespace.Namespace, grants []access.Grant, e audi
 	entries := make([]audit.Entry, len(grants))
 
 	for i := range grants {
+		// Defense in depth: insertGrant refuses an ID that is not a grant ID,
+		// an empty one too. This check stays so that no entry is built for a
+		// grant with no ID. It does not rely on insertGrant.
 		if grants[i].ID == "" {
 			return nil, fmt.Errorf("%w: grant %d has no ID", access.ErrInvalid, i)
 		}

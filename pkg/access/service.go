@@ -1958,11 +1958,15 @@ func (s *Service) checkGrantHeld(ctx context.Context, caller identity.Principal,
 			return fmt.Errorf("%w: object %q takes no grant", ErrInvalid, g.Object.String())
 		}
 
-		// Defense in depth: revokeCheck authorizes this action again in the
-		// transaction of the write, and the route of the revoke authorizes
-		// it before the call. This check stays so that a new caller of the
-		// service cannot end the grant of a built-in principal without it. It
-		// does not rely on them.
+		// On the guard path of DisablePrincipal and EnablePrincipal
+		// (CheckPrincipalGrants), this check is the only authorization after
+		// the route: no other check follows it, so a change that makes it
+		// pass for a caller without manage-access lets that caller disable or
+		// enable a built-in principal. On the revoke path it is a defense in
+		// depth: revokeCheck authorizes this action again in the transaction
+		// of the write, and the route of the revoke authorizes it before the
+		// call. This check does not rely on them, so that a new caller of the
+		// service cannot end the grant of a built-in principal without it.
 		return s.authz.Authorize(ctx, caller, manageAccessAction(kind), g.Object)
 	}
 
