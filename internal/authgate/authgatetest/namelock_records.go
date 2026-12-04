@@ -87,9 +87,8 @@ func testLockRecords(t *testing.T, h NameLockHarness) {
 	t.Helper()
 
 	c := h.Open(t)
-	before := time.Now()
-	got := add(t, c, key(authgate.ScopePasswordName, "n1", ""), rule(1, longLock), nil)
-	lockLength(t, before, got, longLock)
+	got, w := addTimed(t, c, key(authgate.ScopePasswordName, "n1", ""), rule(1, longLock))
+	lockLength(t, w, got, longLock)
 
 	entries := h.Entries(t)
 	if names := actions(entries); count(names, authgate.ActionNameLocked) != 1 {

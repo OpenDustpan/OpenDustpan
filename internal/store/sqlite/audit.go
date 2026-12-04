@@ -14,8 +14,10 @@ import (
 )
 
 var (
-	_ audit.Store       = (*Store)(nil)
-	_ audit.ServerStore = (*Store)(nil)
+	_ audit.Store               = (*Store)(nil)
+	_ audit.ServerStore         = (*Store)(nil)
+	_ audit.ConditionalAppender = (*Store)(nil)
+	_ audit.NamespaceRecorder   = (*Store)(nil)
 )
 
 // Append implements audit.Store: it reads the last hash of the namespace of
@@ -49,6 +51,42 @@ func (s *Store) Append(ctx context.Context, fence namespace.Fence, e audit.Entry
 	}
 
 	return stored, nil
+}
+
+// AppendIfNewestDiffers implements audit.ConditionalAppender: it reads the
+// newest entry of the action of e in the scope of fence and appends e only
+// when differs returns true. It holds the audit lock of the scope in one
+// transaction. It returns ErrInvalidEntry if e fails validation, differs is
+// nil, or e names another namespace than fence, namespace.ErrNotFound if the
+// fence names a missing namespace, and namespace.ErrFenced if the fence
+// carries a stale failover version.
+func (s *Store) AppendIfNewestDiffers(
+	ctx context.Context, fence namespace.Fence, e audit.Entry, differs func(newest audit.Entry, found bool) bool,
+) (audit.Entry, bool, error) {
+	if err := checkFencedEntry(fence, e); err != nil {
+		return audit.Entry{}, false, err
+	}
+	// This is an early return before the transaction opens. The check in
+	// appendConditionalAuditEntry is the layer that refuses a nil differs.
+	if differs == nil {
+		return audit.Entry{}, false, fmt.Errorf("%w: differs is nil", audit.ErrInvalidEntry)
+	}
+
+	var (
+		stored   audit.Entry
+		appended bool
+	)
+
+	txErr := s.inControlFencedTx(ctx, fence, func(q *db.Queries) error {
+		var err error
+		stored, appended, err = appendConditionalAuditEntry(ctx, q, audit.Conditional{Entry: e, Differs: differs})
+		return err
+	})
+	if txErr != nil {
+		return audit.Entry{}, false, txErr
+	}
+
+	return stored, appended, nil
 }
 
 // AppendServer implements audit.ServerStore: it reads the last hash of
@@ -203,6 +241,50 @@ func appendAuditEntry(ctx context.Context, q *db.Queries, e audit.Entry) (audit.
 	}
 
 	return insertPlacedEntry(ctx, q, placed.entry, placed.prevHash, mode)
+}
+
+// appendConditionalAuditEntry reads the newest entry of rec.Entry.Action in
+// the scope and appends rec.Entry only when rec.Differs returns true. The
+// caller holds the audit lock of the scope in a transaction.
+func appendConditionalAuditEntry(ctx context.Context, q *db.Queries, rec audit.Conditional) (audit.Entry, bool, error) {
+	var zero audit.Entry
+	// Defense in depth: AppendIfNewestDiffers returns early on a nil differs and
+	// does not rely on this check. This check stays because it is the only nil
+	// check on the two create paths. The rollback cases test it alone.
+	if rec.Differs == nil {
+		return zero, false, fmt.Errorf("%w: differs is nil", audit.ErrInvalidEntry)
+	}
+
+	row, err := q.LastAuditEntryOfAction(ctx, db.LastAuditEntryOfActionParams{
+		Namespace: rec.Entry.Namespace.String(),
+		Action:    rec.Entry.Action,
+	})
+	var (
+		newest audit.Entry
+		found  bool
+	)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+	case err != nil:
+		return zero, false, fmt.Errorf("read last audit entry of action: %w", err)
+	default:
+		newest, err = fromAuditRow(row)
+		if err != nil {
+			return zero, false, err
+		}
+		found = true
+	}
+
+	if !rec.Differs(newest, found) {
+		return zero, false, nil
+	}
+
+	stored, err := appendAuditEntry(ctx, q, rec.Entry)
+	if err != nil {
+		return zero, false, err
+	}
+
+	return stored, true, nil
 }
 
 // hashMode is how insertAuditEntry hashes an entry: not at all, linked to
