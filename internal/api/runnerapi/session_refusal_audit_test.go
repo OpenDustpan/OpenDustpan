@@ -592,6 +592,80 @@ func TestSessionBodyRefusalOnAJobRouteWritesEntry(t *testing.T) {
 	}
 }
 
+// TestSessionReleaseRefusalOnAJobRouteWritesEntry proves that a job route whose
+// request has no release header, or a release outside the skew, gets the
+// refusal of the release check and one denial entry of the shared session check
+// with the reason release. The step-end route writes its own entry too. Each
+// case uses its own server, so that the limit of repeated denials does not join
+// this entry with the entry of another refusal of the unverified subject. With
+// the entry removed from the release refusal of the session check, each case
+// fails.
+func TestSessionReleaseRefusalOnAJobRouteWritesEntry(t *testing.T) {
+	t.Parallel()
+
+	releases := []releaseCase{
+		{"no release header", "-", http.StatusBadRequest, protocol.ErrorInvalid},
+		{"release outside the skew", "9.9.9", http.StatusUpgradeRequired, ""},
+	}
+
+	for _, b := range wiringBackends() {
+		for _, rt := range jobSessionRoutes() {
+			for _, rel := range releases {
+				t.Run(b.name+"/"+rt.name+"/"+rel.name, func(t *testing.T) {
+					t.Parallel()
+
+					runReleaseRefusal(t, b, rt, rel)
+				})
+			}
+		}
+	}
+}
+
+// releaseCase is a release header that the release check refuses, and the
+// answer to it.
+type releaseCase struct {
+	name    string
+	release string
+	status  int
+	code    string
+}
+
+// runReleaseRefusal sends rt with the release header release on its own
+// server. It checks the answer, the one entry of the session check with the
+// reason release, and the entry of the step-end route, which only the step-end
+// route writes.
+func runReleaseRefusal(t *testing.T, b backend, rt sessionRoute, rel releaseCase) {
+	t.Helper()
+
+	var log *testAudit
+
+	s := newSessionEnvWith(t, b, func(cfg *runnerapi.Config) {
+		if a, ok := cfg.Audit.(*testAudit); ok {
+			log = a
+		}
+	})
+	if log == nil {
+		t.Fatal("the handler has no test audit log")
+	}
+
+	l := s.launch()
+
+	c := rt.build(l)
+	c.release = rel.release
+	l.expect(t, rt.name+" with release "+rel.release, c, rel.status, rel.code)
+
+	requireSessionRefusal(t, log, "release")
+
+	wantEnd := 0
+	if rt.name == "step end" {
+		wantEnd = 1
+	}
+
+	if n := len(log.endRefusals()); n != wantEnd {
+		t.Fatalf("step-end entries = %d, want %d", n, wantEnd)
+	}
+}
+
 // runPlanCommitRefusal tests the session check on the plan commit route.
 func runPlanCommitRefusal(t *testing.T, b backend) {
 	t.Helper()
