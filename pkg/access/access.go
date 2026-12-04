@@ -531,7 +531,7 @@ type GrantStore interface {
 	// transaction, so a delete that commits first wins. A subject or a role
 	// with no record at all is the Service's to check. It runs check, when
 	// it is not nil, as a GrantCheck runs, and returns its error.
-	CreateGrant(ctx context.Context, g *Grant, fence namespace.Fence, e audit.Entry, check GrantCheck) error
+	CreateGrant(ctx context.Context, g Grant, fence namespace.Fence, e audit.Entry, check GrantCheck) error
 	// GetGrant returns the current grant with the ID id, or ErrNotFound.
 	GetGrant(ctx context.Context, id string) (Grant, error)
 	// RevokeGrant ends the current grant with the ID id at e.At. fence

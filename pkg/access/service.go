@@ -398,7 +398,7 @@ func (s *Service) Grant(ctx context.Context, e audit.Entry, granter identity.Pri
 	// update that commits first is visible to the check.
 	check := s.grantCheck(granter, in.Object, chain, role.ID)
 
-	if err := s.store.CreateGrant(ctx, &g, fence, grantChange(e, g.CreatedAt, fence, GrantRef(g)), check); err != nil {
+	if err := s.store.CreateGrant(ctx, g, fence, grantChange(e, g.CreatedAt, fence, GrantRef(g)), check); err != nil {
 		return Grant{}, fmt.Errorf("create grant: %w", err)
 	}
 
