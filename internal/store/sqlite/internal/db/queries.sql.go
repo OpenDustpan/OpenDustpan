@@ -1075,6 +1075,20 @@ func (q *Queries) CountEnabledBreakGlassPrincipal(ctx context.Context, id string
 	return count, err
 }
 
+const countEnabledBreakGlassTarget = `-- name: CountEnabledBreakGlassTarget :one
+SELECT COUNT(*) FROM principals
+WHERE id = ? AND break_glass = 1 AND deleted_at_ms IS NULL AND disabled_at_ms IS NULL
+`
+
+// 1 when the principal is an enabled break-glass account, in any scope: the
+// installation or one namespace.
+func (q *Queries) CountEnabledBreakGlassTarget(ctx context.Context, id string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countEnabledBreakGlassTarget, id)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countEndedGrantRecords = `-- name: CountEndedGrantRecords :one
 SELECT (SELECT COUNT(*) FROM principals p WHERE CAST(?1 AS TEXT) = 'principal'
           AND p.id = CAST(?2 AS TEXT) AND p.deleted_at_ms IS NOT NULL)
@@ -1623,6 +1637,24 @@ type CountOpenUnmanagedScansOfTargetParams struct {
 // exists.
 func (q *Queries) CountOpenUnmanagedScansOfTarget(ctx context.Context, arg CountOpenUnmanagedScansOfTargetParams) (int64, error) {
 	row := q.db.QueryRowContext(ctx, countOpenUnmanagedScansOfTarget, arg.NamespaceID, arg.Target, arg.Kind)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countOtherEnabledBreakGlassInScope = `-- name: CountOtherEnabledBreakGlassInScope :one
+SELECT COUNT(*) FROM principals o
+JOIN principals t ON t.id = ?
+WHERE o.id <> t.id AND o.namespace = t.namespace AND o.break_glass = 1 AND o.kind = 'person'
+  AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL
+`
+
+// The scope rows of a disable or a delete: the enabled break-glass persons of
+// the same namespace as the principal, other than the principal, with the
+// condition of the conditional disable and delete. The installation scope is
+// the empty namespace. A person of another namespace never counts.
+func (q *Queries) CountOtherEnabledBreakGlassInScope(ctx context.Context, id string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countOtherEnabledBreakGlassInScope, id)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -4429,7 +4461,7 @@ UPDATE principals SET deleted_at_ms = ?
 WHERE principals.id = ? AND principals.namespace = ? AND principals.deleted_at_ms IS NULL
   AND (principals.break_glass = 0 OR principals.disabled_at_ms IS NOT NULL OR EXISTS (
     SELECT 1 FROM principals o
-    WHERE o.id <> principals.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace = ''
+    WHERE o.id <> principals.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace = principals.namespace
       AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL
   ))
 `
@@ -5070,7 +5102,7 @@ UPDATE principals SET disabled_at_ms = CAST(?1 AS INTEGER),
 WHERE principals.id = ?2 AND principals.deleted_at_ms IS NULL AND principals.disabled_at_ms IS NULL
   AND (principals.break_glass = 0 OR EXISTS (
     SELECT 1 FROM principals o
-    WHERE o.id <> principals.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace = ''
+    WHERE o.id <> principals.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace = principals.namespace
       AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL
   ))
 `
@@ -21368,6 +21400,58 @@ func (q *Queries) ListSupersededMarks(ctx context.Context, arg ListSupersededMar
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSweepSkippedBreakGlassPrincipals = `-- name: ListSweepSkippedBreakGlassPrincipals :many
+SELECT id FROM principals
+WHERE kind = 'person' AND deleted_at_ms IS NULL AND disabled_at_ms IS NULL
+  AND break_glass = 1
+  AND created_at_ms <= CAST(?1 AS INTEGER)
+  AND last_active_at_ms <= CAST(?1 AS INTEGER)
+  AND COALESCE(last_sign_in_at_ms, 0) <= CAST(?1 AS INTEGER)
+  AND NOT EXISTS (
+    SELECT 1 FROM access_tokens t
+    WHERE t.principal_id = principals.id
+      AND (t.created_at_ms > CAST(?1 AS INTEGER) OR t.last_used_at_ms > CAST(?1 AS INTEGER))
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM sessions s
+    WHERE s.principal_id = principals.id AND s.last_seen_at_ms > CAST(?1 AS INTEGER)
+  )
+  AND id NOT IN (SELECT principal_id FROM temp_admins WHERE expires_at_ms > CAST(?2 AS INTEGER))
+`
+
+type ListSweepSkippedBreakGlassPrincipalsParams struct {
+	CutoffMs int64
+	AtMs     int64
+}
+
+// The enabled break-glass persons that the inactivity disable of the same
+// parameters would disable if the exemption did not keep them. The sweep
+// writes one audit record for each of them in the transaction of its run.
+// Every condition of DisableInactivePrincipals is here, with break_glass
+// flipped, so a record names an account that the rule would have disabled.
+func (q *Queries) ListSweepSkippedBreakGlassPrincipals(ctx context.Context, arg ListSweepSkippedBreakGlassPrincipalsParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listSweepSkippedBreakGlassPrincipals, arg.CutoffMs, arg.AtMs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/store/sqlite"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -47,7 +48,8 @@ func (tc passkeyWiringCase) run(t *testing.T, st *sqlite.Store) {
 
 	log := slog.New(slog.NewTextHandler(&out, nil))
 
-	got, err := newPasskeyService(store, tc.url, st, time.Now, log)
+	got, err := newPasskeyService(store, tc.url, time.Now, log,
+		passkeyAccess{entries: st, authz: identity.AdminOnly{}, reach: nil, window: nil})
 	if err != nil {
 		t.Fatalf("newPasskeyService: %v", err)
 	}
