@@ -34,11 +34,11 @@ Evidence for the claims above:
 - Merge state uploads one resource instance at a time under claim fence
 - Commit each merged state version with the next serial in one transaction with compare-and-swap and crash safety
 - Refuse overlapping writes, superseded bases, instance conflicts, empty uploads, hostile uploads, and mismatched fences fail-closed
-- NEW: the access facts of a state write hold the verified token claims `ref`, `ref_protected` and the event source, so an access limit can refuse an apply from an unprotected branch (ADR 369 decision 2). Main has no such fact (`pkg/gate/facts.go:487 (AccessFacts)`).
 - Hold the whole-unit lock for strict cases: data sources, providers configured from resources, root outputs, client-encrypted state, version or lineage mismatch, and local run without wrapper
 
 Out of scope:
 
+- The token claim facts `ref`, `ref_protected` and the event source in the access facts of a state write (ADR 369 decision 2), with the new schema minor version of the access context: a later change
 - Parent pointer and claim ID stored on each state version
 - History display of the claim of each state version
 - Audit entries for merges
@@ -99,12 +99,11 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 **ADR 369: The actor of a job: trust rules, conditions on token claims, and external service principals** (owner-tagged (all decisions)).
 
-- Decisions that apply: 1 (current), 2 (current).
+- Decisions that apply: 1 (current).
 - Changed by: -. Chain to the end: none.
 - Current rule: this ADR.
 - Quote: "A TFE-compatible request names its apply claim through the job token."
-- Quote: "Conditions: the access limits and the gates read the verified claims of the token: `ref`, `ref_protected` and the event source."
-- Effect: An upload under an apply claim names its claim through the job token. The access limits of the upload read the verified token claims.
+- Effect: An upload under an apply claim names its claim through the job token.
 - Conflict: none.
 
 **ADR 368: Concurrent applies: apply claims, the server serial, fences and the closure test** (owner-tagged (all decisions)).
