@@ -63,6 +63,7 @@ func limitFixture(t *testing.T, maxState int64) (fixture, *recordingBlobs) {
 	secrets := newMemSealer(t, namespaces)
 	refusals := workspacetest.NewRefusals()
 	svc, err := workspace.NewService(workspace.Config{
+		Claims:             nil,
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
 		Workspaces:         store,
@@ -94,7 +95,8 @@ func limitFixture(t *testing.T, maxState int64) (fixture, *recordingBlobs) {
 
 	return fixture{
 		svc: svc, store: store, namespaces: namespaces, secrets: secrets, blobs: rec, refusals: refusals,
-		now: &now, ws: ws,
+		claims: nil,
+		now:    &now, ws: ws,
 		sealKEK: nil, sealKeyID: "",
 	}, rec
 }

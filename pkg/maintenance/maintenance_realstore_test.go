@@ -91,6 +91,7 @@ func newRealStack(t *testing.T) *realStack {
 	}
 
 	workspaces, err := workspace.NewService(workspace.Config{
+		Claims:      nil,
 		BlobGuard:   blobguardtest.None{},
 		ManualLocks: nil, Workspaces: st, States: st, Blobs: newTestBlobs(t), Namespaces: namespaces,
 		OutOfScope: workspacetest.NewRefusals(),
