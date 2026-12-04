@@ -2,15 +2,52 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
 
 var _ principal.WorkingBreakGlassCounter = (*Store)(nil)
+
+// enforceBeforeEnd runs principal.Enforce for the disable or the delete of the
+// principal id, before the conditional write and in the same transaction, under
+// the same lock. It returns ErrNoWorkingBreakGlass when id is the last enabled
+// break-glass account of its scope, and nil for a principal that is not one.
+//
+// Defense in depth: the conditional write keeps the last account in its own
+// statement, and the read after a refused write stays. This call stops the
+// change alone, so it does not rely on either of them.
+func enforceBeforeEnd(ctx context.Context, q *db.Queries, id string) error {
+	return principal.Enforce(ctx, principal.NewBreakGlassChange(q, id, nil))
+}
+
+// enforceBeforeEndIn runs enforceBeforeEnd for the principal id when it belongs
+// to the namespace ns ("" for the installation). A principal that does not
+// exist in ns passes: the write finds no row and the caller reports it as not
+// found.
+func enforceBeforeEndIn(ctx context.Context, q *db.Queries, id string, ns namespace.Name) error {
+	scope, err := q.GetPrincipalNamespace(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("select principal namespace: %w", err)
+	}
+
+	if scope != ns.String() {
+		return nil
+	}
+
+	return enforceBeforeEnd(ctx, q, id)
+}
 
 // CountWorkingBreakGlass implements principal.WorkingBreakGlassCounter. The
 // count reads the rows of the account at the time at.
@@ -18,15 +55,47 @@ func (s *Store) CountWorkingBreakGlass(ctx context.Context, at time.Time) (int64
 	return countWorkingBreakGlass(ctx, s.queries, at)
 }
 
-// checkWorkingBreakGlassFloor refuses a change that lowers the working
-// break-glass count and leaves it below the floor.
-func checkWorkingBreakGlassFloor(before, after int64) error {
-	if after < before && after < principal.FloorWorkingPaths {
-		return fmt.Errorf("restore leaves too few working break-glass accounts: %w",
-			principal.ErrNoWorkingBreakGlass)
+// CountWorkingBreakGlassInNamespace implements
+// principal.WorkingBreakGlassCounter. It returns ErrInvalid for an empty ns:
+// CountWorkingBreakGlass holds the installation scope.
+func (s *Store) CountWorkingBreakGlassInNamespace(ctx context.Context, ns namespace.Name, at time.Time) (int64, error) {
+	// Defense in depth: the service does not ask for an empty scope. This
+	// check stays so that a new caller cannot read the installation count
+	// through the namespace port. It does not rely on the caller.
+	if ns == "" {
+		return 0, fmt.Errorf("count working break-glass accounts of a namespace: %w", principal.ErrInvalid)
 	}
 
-	return nil
+	return countWorkingBreakGlassInNamespace(ctx, s.queries, ns, at)
+}
+
+// swapReader reads the working break-glass accounts in the swap transaction.
+// The swap changes the data of the transaction, so the side of a read is the
+// time of the call: SideBefore runs before the swap and SideAfter after it.
+type swapReader struct {
+	q  *db.Queries
+	at time.Time
+}
+
+// BreakGlassScopes reads the namespaces of a side for the swap check.
+func (r swapReader) BreakGlassScopes(ctx context.Context, _ principal.Side) ([]namespace.Name, error) {
+	names, err := r.q.ListBreakGlassNamespaceScopes(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list the namespaces of the break-glass accounts: %w: %w",
+			principal.ErrBreakGlassUnavailable, err)
+	}
+
+	out := make([]namespace.Name, 0, len(names))
+	for _, name := range names {
+		out = append(out, namespace.Name(name))
+	}
+
+	return out, nil
+}
+
+// WorkingInScope reads the working count of a scope for the swap check.
+func (r swapReader) WorkingInScope(ctx context.Context, _ principal.Side, ns namespace.Name) (int64, error) {
+	return countWorkingBreakGlassInNamespace(ctx, r.q, ns, r.at)
 }
 
 // checkBreakGlassPasswords refuses data that holds a break-glass account with
@@ -49,13 +118,38 @@ func checkBreakGlassPasswords(ctx context.Context, q *db.Queries) error {
 	return nil
 }
 
-// countWorkingBreakGlass counts the working break-glass accounts at the
-// time at with the queries of one transaction.
+// countWorkingBreakGlass counts the working break-glass accounts of the
+// installation at the time at with the queries of one transaction.
 func countWorkingBreakGlass(ctx context.Context, q *db.Queries, at time.Time) (int64, error) {
-	n, err := q.CountWorkingBreakGlassPrincipals(ctx, codec.Millis(at))
+	return countWorkingBreakGlassInNamespace(ctx, q, "", at)
+}
+
+// countWorkingBreakGlassInNamespace counts the working break-glass accounts of
+// the scope ns at the time at. An empty ns is the installation scope, which
+// reads the grants on the installation object; a namespace reads the grants on
+// its namespace object.
+func countWorkingBreakGlassInNamespace(
+	ctx context.Context, q *db.Queries, ns namespace.Name, at time.Time,
+) (int64, error) {
+	objectKind := grantObjectKindInstallation
+	if ns != "" {
+		objectKind = grantObjectKindNamespace
+	}
+
+	n, err := q.CountWorkingBreakGlassPrincipals(ctx, db.CountWorkingBreakGlassPrincipalsParams{
+		Namespace:  string(ns),
+		AtMs:       codec.Millis(at),
+		ObjectKind: objectKind,
+	})
 	if err != nil {
 		return 0, fmt.Errorf("count working break-glass accounts: %w: %w", principal.ErrBreakGlassUnavailable, err)
 	}
 
 	return n, nil
 }
+
+// The object kinds that the count reads, as the grants store them.
+const (
+	grantObjectKindInstallation = "installation"
+	grantObjectKindNamespace    = "namespace"
+)

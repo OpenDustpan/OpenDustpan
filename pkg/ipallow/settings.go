@@ -16,6 +16,12 @@ const (
 	SettingInstallation = "ipAllowlist.installation"
 )
 
+// installationLimitBytes is the largest installation list that the service
+// stores. The longest list that the grammar admits is 64 IPv6 CIDRs of 43
+// bytes and the 63 commas between them, which is 2815 bytes, so 4096 leaves
+// room for a wider format.
+const installationLimitBytes = 4096
+
 // SettingDeclarations returns the declarations of the installation settings of
 // the IP allowlist. The database layer holds each one.
 func SettingDeclarations() []setting.Declaration {
@@ -37,7 +43,7 @@ func SettingDeclarations() []setting.Declaration {
 			ReducesSecurity: listReducesSecurity,
 			Doc: fmt.Sprintf("The installation list: at most %d CIDRs or addresses, joined with a comma.",
 				MaxEntries),
-			Limit: 0,
+			Limit: installationLimitBytes,
 		},
 	}
 }
