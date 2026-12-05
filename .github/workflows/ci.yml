@@ -595,8 +595,17 @@ jobs:
           go-version-file: go.mod
           cache: false
       - uses: ./.github/actions/go-cache-restore
+      # The temporary files of the tests, the SQLite databases too, are in
+      # /dev/shm, a file system in memory. A database file on the runner is
+      # thrown away after the job, so it needs no durability, and an fsync
+      # there writes nothing to disk. The store code keeps its own settings.
+      # The crash-test job keeps a real disk.
       - name: Test
-        run: make test-ci-store STORE=sqlite ${{ github.event_name == 'schedule' && 'GO_TEST_COUNT=-count=1' || '' }}
+        env:
+          TMPDIR: /dev/shm
+        run: |
+          df -h /dev/shm
+          make test-ci-store STORE=sqlite ${{ github.event_name == 'schedule' && 'GO_TEST_COUNT=-count=1' || '' }}
       - uses: ./.github/actions/go-cache-save
         if: ${{ !cancelled() }}
 
@@ -662,11 +671,16 @@ jobs:
       # database and the template of a run that fails. Set it only for a
       # disposable server that is isolated to one run, never for a shared
       # server. A local run drops the database.
+      # The temporary files of the tests (blobs, backups) are in /dev/shm, as
+      # in the SQLite job.
       - name: Test
         env:
+          TMPDIR: /dev/shm
           DUSTPAN_TEST_POSTGRES_URL: postgres://postgres:postgres@localhost:${{ job.services.postgres.ports['5432'] }}/postgres?sslmode=disable
           DUSTPAN_TEST_SKIP_FINAL_DROP: "1"
-        run: make test-ci-store STORE=postgres ${{ github.event_name == 'schedule' && 'GO_TEST_COUNT=-count=1' || '' }}
+        run: |
+          df -h /dev/shm
+          make test-ci-store STORE=postgres ${{ github.event_name == 'schedule' && 'GO_TEST_COUNT=-count=1' || '' }}
       - uses: ./.github/actions/go-cache-save
         if: ${{ !cancelled() }}
 
