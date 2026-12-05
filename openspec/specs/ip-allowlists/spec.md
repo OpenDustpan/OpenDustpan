@@ -133,15 +133,44 @@ When a request arrives from outside an opted-in list, the server SHALL write an 
 
 ### Requirement: Empty list of the installation
 
-When the feature is on and the installation list is empty, the server SHALL deny each address for the installation scope. A namespace with no list SHALL have no check.
+The server SHALL refuse to start when the static layer locks `ipAllowlist.enabled` to on and the store holds no installation list. The start error SHALL name the option `--ip-allowlists` and the setting `ipAllowlist.enabled`, and SHALL give the command that stores a list. The API SHALL refuse a write whose result has the feature on and the installation list empty, with 400, the code `ip-allowlist.empty-list` and an audit entry. The server SHALL store no change. When the feature is on and the installation list is empty at run time, the server SHALL still deny each address for the installation scope. A namespace with no list SHALL have no check.
 
-#### Scenario: Empty installation list
-- **WHEN** the feature is on and the installation list is empty
+#### Scenario: Start with the lock on and no list
+- **WHEN** the server starts with `--ip-allowlists=true` and the store holds no installation list
+- **THEN** the server writes an error log line that names `--ip-allowlists` and `ipAllowlist.enabled` and exits with an error
+
+#### Scenario: Write that turns the feature on with no list
+- **WHEN** an administrator sets `ipAllowlist.enabled` to true and the store holds no installation list
+- **THEN** the server answers 400 with `ip-allowlist.empty-list`, stores no change and appends an audit entry with the caller, the scope and the reason
+
+#### Scenario: Write that empties the list while the feature is on
+- **WHEN** the feature is on and an administrator removes the last entry of the installation list
+- **THEN** the server answers 400 with `ip-allowlist.empty-list`, stores no change and appends an audit entry
+
+#### Scenario: Empty installation list at run time
+- **WHEN** the feature is on and the store holds no installation list
 - **THEN** the server answers 403 for each address
 
 #### Scenario: Removed namespace list
 - **WHEN** the list of a namespace is removed
 - **THEN** the namespace adds no check
+
+### Requirement: Write that locks out the caller
+
+The API SHALL refuse a write whose result has the feature on and an effective installation list that does not hold the caller's address. The address SHALL be the client address that the gate checks, never a forwarded header from a peer that is not trusted. The refusal SHALL be 400 with the code `ip-allowlist.caller-not-listed` and an audit entry. The server SHALL store no change.
+
+#### Scenario: Turn on with a list without the caller
+- **WHEN** an administrator at 198.51.100.7 sets `ipAllowlist.enabled` to true and the installation list holds only 203.0.113.0/24
+- **THEN** the server answers 400 with `ip-allowlist.caller-not-listed`, stores no change and appends an audit entry
+
+#### Scenario: Replace the list while on
+- **WHEN** the feature is on and an administrator at 198.51.100.7 writes an installation list that holds only 203.0.113.0/24
+- **THEN** the server answers 400 with `ip-allowlist.caller-not-listed` and stores no change
+
+#### Scenario: Forwarded header from a peer that is not trusted
+- **WHEN** a peer that is not trusted sends `X-Forwarded-For: 203.0.113.9` and the new list holds only 203.0.113.0/24
+- **THEN** the server checks the peer address, answers 400 with `ip-allowlist.caller-not-listed` and stores no change
+
 
 ### Requirement: One switch
 
