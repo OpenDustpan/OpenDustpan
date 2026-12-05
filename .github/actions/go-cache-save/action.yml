@@ -1,7 +1,10 @@
-# Saves the Go caches that go-cache-restore restored. Only a push run on main
-# saves. A pull request and a merge group cannot change the entries that main
-# uses. A scheduled run does not save: it runs the tests with -count=1, so it
-# uses no test result, and its entry would hold none.
+# Saves the Go caches that go-cache-restore restored. A push run on main saves
+# the entry of main. A pull request run saves the entry of its pull request,
+# which GitHub gives to no other ref, so a pull request cannot change the
+# entries that main uses. A merge group does not save. A scheduled run does not
+# save: it runs the tests with -count=1, so it uses no test result, and its
+# entry would hold none. cache-watch.yml removes the entries of a pull request
+# that is closed and each entry that a newer entry of the same job replaces.
 #
 # Before the save, the first step removes each build cache file that the job
 # did not use (see go-cache-restore). Then it compares the size with the
@@ -25,7 +28,7 @@ runs:
   steps:
     - name: Remove the unused Go build cache files
       id: prune
-      if: ${{ !cancelled() && github.ref == 'refs/heads/main' && github.event_name == 'push' }}
+      if: ${{ !cancelled() && ((github.ref == 'refs/heads/main' && github.event_name == 'push') || github.event_name == 'pull_request') }}
       shell: bash
       run: |
         set -euo pipefail

@@ -44,12 +44,14 @@ concurrency:
 # module cache are kept with the GitHub Actions cache. The actions
 # go-cache-restore and go-cache-save in .github/actions hold the keys and the
 # rules: one module cache entry for each go.sum, one build cache entry for each
-# job and run of main, and only the files that the job used. Only push runs on
-# main save an entry. Pull requests and merge groups only restore, so they
-# cannot change the cache that main uses. A job that builds about what another
-# job builds sets GO_CACHE_FROM to that job: until it has an entry of its own,
-# it restores the entry of that job. cache-watch.yml warns when the entries
-# are near the cache limit of the repository.
+# job and run of main or of a pull request, and only the files that the job
+# used. Push runs on main save the entries of main. A pull request restores the
+# entry of main and its own entry, and saves its own entry, which no other ref
+# can read, so it cannot change the cache that main uses. A merge group only
+# restores. A job that builds about what another job builds sets GO_CACHE_FROM
+# to that job: until it has an entry of its own, it restores the entry of that
+# job. cache-watch.yml removes the entries that no run can use and warns when
+# the entries are near the cache limit of the repository.
 
 # Which jobs run (the changes job sets the outputs):
 # - push and schedule: every job (schedule keeps its own limits).
