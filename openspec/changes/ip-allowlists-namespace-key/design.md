@@ -10,6 +10,10 @@ The namespace list moves from a column to a key of the settings resource, so one
 4. **The legacy route goes in the same change**, because it calls `SetNamespaceList`.
 5. **No credential is exempt from a namespace list.** ADR 403 decision 2 names the bootstrap admin token. The gate loses `bootstrapExempt`, and the option `--ip-allowlists-include-bootstrap` goes. Removing the option is the structural fix: no setting can bring the exemption back. The way out of a lockout is a request from an address in the list, or host recovery.
 
+## Open design points
+
+- A warning at write time when a list locks out the networks of runner, job or SCIM tokens. This change adds no such warning. The guide tells the administrator to add these networks first.
+
 ## Contract
 
 | Item | Value |

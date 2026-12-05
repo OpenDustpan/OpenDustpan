@@ -27,7 +27,7 @@
 ## 3. Side effects (computed from main)
 
 - [x] 3.1 Not applicable: this change adds no ADR, so `docs/adr/INDEX.md` does not change.
-- [ ] 3.2 Regenerate `internal/api/apidesc/openapi.json` and the clients when an answer changes. Never edit a generated file by hand. Check: the generators leave no diff.
+- [ ] 3.2 Regenerate the generated files with their generators: `make generate` (the `sqlc` output in `internal/db`, after the column rename of task 2.5), `go test ./pkg/dustpan -run TestAPIDescriptionGolden -update-api-description` (`internal/api/apidesc/openapi.json`, when an answer changes) and `make clients-generate` (the clients). Never edit a generated file by hand. Check: a second run of `make generate` and `make clients-generate` leaves no diff, and `sqlc diff` is clean.
 
 ## 4. Definition of done
 
