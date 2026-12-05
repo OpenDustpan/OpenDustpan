@@ -84,6 +84,7 @@ func accessReviewDeclarations() []setting.Declaration {
 				"The largest count of units that the export of a collection reads, from %d to %d. The default is %d.",
 				MinCollectionUnitCap, MaxCollectionUnitCap, DefaultCollectionUnitCap,
 			),
+			Limit: 0,
 		},
 	}
 }

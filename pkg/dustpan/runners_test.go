@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/blob/fs"
 	"opendustpan.org/opendustpan/pkg/dustpan"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 	"opendustpan.org/opendustpan/pkg/secret"
@@ -21,12 +22,12 @@ import (
 
 const runnerAdminToken = "runner-admin-token-0123456789abcdef"
 
-// runnerServer returns a server over a SQLite store with the namespace acme.
-// The public URL is publicURL. Each extra builds an option from the store,
-// for example the runner stores.
-func runnerServer(
+// runnerOptions returns the options of a server over a SQLite store with the
+// namespace acme. The public URL is publicURL. Each extra builds an option
+// from the store, for example the runner stores.
+func runnerOptions(
 	t *testing.T, publicURL string, extra ...func(st *sqlite.Store) dustpan.Option,
-) http.Handler {
+) []dustpan.Option {
 	t.Helper()
 
 	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
@@ -89,12 +90,86 @@ func runnerServer(
 		extras = append(extras, option(st))
 	}
 
-	srv, err := dustpan.NewServer(slices.Concat(base, extras)...)
+	return slices.Concat(base, extras)
+}
+
+// runnerServer returns the started handler of a server over a SQLite store
+// with the options of runnerOptions.
+func runnerServer(
+	t *testing.T, publicURL string, extra ...func(st *sqlite.Store) dustpan.Option,
+) http.Handler {
+	t.Helper()
+
+	srv, err := dustpan.NewServer(runnerOptions(t, publicURL, extra...)...)
 	if err != nil {
 		t.Fatalf("new server: %v", err)
 	}
 
 	return startedHandler(t, srv)
+}
+
+// claimerWithNoBlock is a job claimer that cannot block the job of a refused
+// claim: it hides the Block method of the claimer that it wraps.
+type claimerWithNoBlock struct {
+	job.Claimer
+}
+
+// TestRunnerWiringRefusesAClaimerThatCannotBlock proves that a server that
+// keeps claims does not start with a job claimer that cannot block the job of
+// a refused claim: such a job would stay dispatched with a live token.
+func TestRunnerWiringRefusesAClaimerThatCannotBlock(t *testing.T) {
+	t.Parallel()
+
+	opts := runnerOptions(t, "https://dustpan.test/",
+		withRunnerStores,
+		func(s *sqlite.Store) dustpan.Option { return dustpan.WithJobStore(s.Jobs()) },
+		func(s *sqlite.Store) dustpan.Option {
+			return dustpan.WithJobClaimer(func(g job.GateGuard) job.Claimer {
+				return claimerWithNoBlock{Claimer: job.NewClaimer(s.Jobs(), s.DurableOperations(), s, g)}
+			})
+		},
+	)
+
+	srv, err := dustpan.NewServer(opts...)
+	if err == nil {
+		err = srv.Start(t.Context())
+	}
+
+	if err == nil || !strings.Contains(err.Error(), "cannot block") {
+		t.Fatalf("server with a claimer that cannot block = %v, want a refusal", err)
+	}
+}
+
+// claimerWithNoGate is a job claimer that can block the job of a refused
+// claim but takes no apply gate: it is not the durable claimer.
+type claimerWithNoGate struct {
+	*job.DurableClaimer
+}
+
+// TestRunnerWiringRefusesAClaimerWithNoApplyGate proves that a server does not
+// start with a job claimer that cannot take the apply gate: its Finish would
+// end an apply phase that the job layer did not check.
+func TestRunnerWiringRefusesAClaimerWithNoApplyGate(t *testing.T) {
+	t.Parallel()
+
+	opts := runnerOptions(t, "https://dustpan.test/",
+		withRunnerStores,
+		func(s *sqlite.Store) dustpan.Option { return dustpan.WithJobStore(s.Jobs()) },
+		func(s *sqlite.Store) dustpan.Option {
+			return dustpan.WithJobClaimer(func(g job.GateGuard) job.Claimer {
+				return claimerWithNoGate{DurableClaimer: job.NewClaimer(s.Jobs(), s.DurableOperations(), s, g)}
+			})
+		},
+	)
+
+	srv, err := dustpan.NewServer(opts...)
+	if err == nil {
+		err = srv.Start(t.Context())
+	}
+
+	if err == nil || !strings.Contains(err.Error(), "apply gate") {
+		t.Fatalf("server with a claimer that takes no apply gate = %v, want a refusal", err)
+	}
 }
 
 // withRunnerStores gives the server the runner stores of the SQLite store.

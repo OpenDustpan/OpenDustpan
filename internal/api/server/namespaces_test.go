@@ -75,6 +75,8 @@ func newNamespaceHandler(t *testing.T, authz identity.Authorizer) testHandler {
 		DenialLimiter:      nil,
 		Instances:          nil,
 		StoreChecks:        nil,
+		LockRecorder:       nil,
+		NamespaceRecorder:  nil,
 	})
 	if err != nil {
 		t.Fatalf("handler: %v", err)

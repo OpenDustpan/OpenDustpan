@@ -40,7 +40,7 @@ func testConcurrentAppend(t *testing.T, h Harness) {
 		t.Fatalf("concurrent Append: %v", err)
 	}
 
-	got, err := h.Outbox.After(t.Context(), shop, 0, workers+1)
+	got, err := h.Outbox.After(t.Context(), scopeFor(shop), 0, workers+1)
 	if err != nil || len(got) != workers {
 		t.Fatalf("After = %d notifications (%v), want %d", len(got), err, workers)
 	}
@@ -87,7 +87,7 @@ func testConcurrentCursor(t *testing.T, h Harness) {
 		t.Fatalf("concurrent MoveCursor: %d moves won, want 1: %v", won, errs)
 	}
 
-	if c, err := h.Outbox.Cursor(t.Context(), "dispatch", shop); err != nil || c < 1 || c > workers {
+	if c, err := h.Outbox.Cursor(t.Context(), "dispatch", scopeFor(shop)); err != nil || c < 1 || c > workers {
 		t.Fatalf("Cursor = %d (%v), want the target of the move that won", c, err)
 	}
 }

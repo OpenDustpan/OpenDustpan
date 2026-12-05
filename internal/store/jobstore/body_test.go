@@ -58,7 +58,13 @@ func fullJob(t *testing.T) job.Job {
 				Log: &job.LogRef{
 					ID: "jlv-1", ItemKey: "ik-1", Version: 2, Chunks: 3, SHA256: "cc", Size: 99, CreatedAt: at,
 					ClosedAt: at, ExpiresAt: at, RedactedAt: at, ReplacedBy: "bo", Matches: 4,
+					Replaces: "jlv-0",
 				},
+				Earlier: []job.LogRef{{
+					ID: "jlv-0", ItemKey: "ik-0", Version: 1, Chunks: 1, SHA256: "aa", Size: 9, CreatedAt: at,
+					ClosedAt: at.Add(time.Second), ExpiresAt: at, RedactedAt: at, ReplacedBy: "bo", Matches: 1,
+					Replaces: "",
+				}},
 			}},
 			StateVersion: "sv-1",
 			Plan: &job.PlanRef{
@@ -155,6 +161,89 @@ func TestBodyRoundTrip(t *testing.T) {
 
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("decoded job differs from the job:\n got %+v\nwant %+v", got, want)
+	}
+}
+
+// TestLogOfRowFindsEarlierVersion proves that the store finds the version of a
+// step record after a redaction moved it to the earlier versions, so a retry
+// does not report the version as missing.
+func TestLogOfRowFindsEarlierVersion(t *testing.T) {
+	t.Parallel()
+
+	// The literals name no field on purpose: exhaustruct requires every field
+	// of a struct literal, and this test needs only the ID and the version.
+	var old, cur job.LogRef
+	old.ID, old.Version = "jlv-old", 1
+	cur.ID, cur.Version = "jlv-cur", 2
+	var step job.StepRecord
+	step.Name, step.Token, step.Log, step.Earlier = "plan", 3, &cur, []job.LogRef{old}
+	var phase job.Phase
+	phase.Steps = []job.StepRecord{step}
+	var j job.Job
+	j.Phases = []job.Phase{phase}
+
+	row := jobstore.LogRow{ID: "jlv-old", Job: "job-1", Phase: 0, Step: "plan", Token: 3, CreatedMs: 0}
+	got := jobstore.FindLogOfRow(&j, &row)
+	if got == nil || got.ID != "jlv-old" {
+		t.Fatalf("FindLogOfRow = %v, want version jlv-old", got)
+	}
+
+	row.ID = "jlv-missing"
+	if got := jobstore.FindLogOfRow(&j, &row); got != nil {
+		t.Fatalf("FindLogOfRow = %v, want nil for a version that the job does not hold", got)
+	}
+}
+
+// TestLogOfRowRefusesAVersionOfAnotherStep proves that a row that names the step
+// B and the version of the step A finds no version, in the current log and in the
+// earlier versions of A.
+func TestLogOfRowRefusesAVersionOfAnotherStep(t *testing.T) {
+	t.Parallel()
+
+	// The literals name no field on purpose: see TestLogOfRowFindsEarlierVersion.
+	var curA, oldA, curB job.LogRef
+	curA.ID, curA.Version = "jlv-a-cur", 2
+	oldA.ID, oldA.Version = "jlv-a-old", 1
+	curB.ID, curB.Version = "jlv-b-cur", 1
+
+	var stepA, stepB job.StepRecord
+	stepA.Name, stepA.Token, stepA.Log, stepA.Earlier = "plan", 3, &curA, []job.LogRef{oldA}
+	stepB.Name, stepB.Token, stepB.Log = "apply", 3, &curB
+
+	var phase job.Phase
+	phase.Steps = []job.StepRecord{stepA, stepB}
+	var j job.Job
+	j.Phases = []job.Phase{phase}
+
+	rowOf := func(id, step string, token int64) jobstore.LogRow {
+		return jobstore.LogRow{ID: id, Job: "job-1", Phase: 0, Step: step, Token: token, CreatedMs: 0}
+	}
+
+	tests := []struct {
+		name string
+		row  jobstore.LogRow
+		want string
+	}{
+		{"own current version", rowOf("jlv-b-cur", "apply", 3), "jlv-b-cur"},
+		{"current version of another step", rowOf("jlv-a-cur", "apply", 3), ""},
+		{"earlier version of another step", rowOf("jlv-a-old", "apply", 3), ""},
+		{"own earlier version", rowOf("jlv-a-old", "plan", 3), "jlv-a-old"},
+		{"token of another record", rowOf("jlv-a-old", "plan", 4), ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got := jobstore.FindLogOfRow(&j, &tt.row)
+			if tt.want == "" && got != nil {
+				t.Fatalf("FindLogOfRow = %v, want nil", got)
+			}
+
+			if tt.want != "" && (got == nil || got.ID != tt.want) {
+				t.Fatalf("FindLogOfRow = %v, want version %s", got, tt.want)
+			}
+		})
 	}
 }
 

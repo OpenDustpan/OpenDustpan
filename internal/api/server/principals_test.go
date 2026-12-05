@@ -349,6 +349,8 @@ func newReachPrincipalHandlerWith(
 		DenialLimiter:      nil,
 		Instances:          nil,
 		StoreChecks:        nil,
+		LockRecorder:       nil,
+		NamespaceRecorder:  nil,
 	})
 	if err != nil {
 		t.Fatalf("handler: %v", err)
@@ -551,9 +553,19 @@ func deleteLifeCycleRecords(t *testing.T, h testHandler, group groupDoc, alice, 
 	mustCall(t, h, apiCall{http.MethodGet, "/api/server/principals", "", http.StatusOK}, &list)
 
 	// The person of the console session that the membership changes need is
-	// the other principal.
-	if len(list.Principals) != 2 || list.Principals[0].ID != deploy.ID || list.Principals[1].ID != "prn-tester" {
-		t.Fatalf("principals = %+v, want ci-deploy and the session person", list.Principals)
+	// the last principal. The principals that the installation makes sit
+	// between it and the deleted records.
+	want := 2 + len(principal.HousekeepingPurposes())
+	if len(list.Principals) != want || list.Principals[0].ID != deploy.ID ||
+		list.Principals[want-1].ID != "prn-tester" {
+		t.Fatalf("principals = %+v, want ci-deploy, %d install principals and the session person",
+			list.Principals, want-2)
+	}
+
+	for i, purpose := range principal.HousekeepingPurposes() {
+		if got := list.Principals[i+1].Subject; got != purpose.Subject() {
+			t.Fatalf("principal %d = %q, want %q", i+1, got, purpose.Subject())
+		}
 	}
 }
 
@@ -1002,20 +1014,73 @@ func TestCreatePrincipalRefusesAgentAndUnknownKinds(t *testing.T) {
 				t.Fatalf("create of the kind %s = %s, want the code principal.invalid", tc.kind, body)
 			}
 
-			// The refusal stores no row. The only row is the person "tester",
-			// made by the sign-in.
+			// The refusal stores no row. The rows are the person "tester",
+			// made by the sign-in, and the principals that the installation
+			// makes.
 			page, err := principals.ListPrincipals(
-				t.Context(), principal.PageRequest{Prefix: "", Cursor: "", Limit: 0}, "",
+				t.Context(), principal.PageRequest{Prefix: "", Cursor: "", Limit: 0}, "", "",
 			)
 			if err != nil {
 				t.Fatalf("list principals: %v", err)
 			}
 
-			if page.Total != 1 {
-				t.Fatalf("the store holds %d principals, want only the person tester", page.Total)
+			if want := 1 + int64(len(principal.HousekeepingPurposes())); page.Total != want {
+				t.Fatalf("the store holds %d principals, want only the person tester and the install principals",
+					page.Total)
 			}
 		})
 	}
+}
+
+// TestCreatePrincipalRefusesTheAgentSubject proves that the create route
+// refuses the subject of the agent record for each kind that the route makes,
+// with 400 agent.subject-reserved, and stores no row.
+func TestCreatePrincipalRefusesTheAgentSubject(t *testing.T) {
+	t.Parallel()
+
+	for _, kind := range []string{"person", "service", "workload"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+
+			principals := newTestPrincipals(t)
+			handler := newPrincipalHandler(t, principals)
+
+			status, body := createPrincipalAsSession(t, handler,
+				`{"subject":"`+principal.AgentSubject+`","kind":"`+kind+`"}`)
+			if status != http.StatusBadRequest || !strings.Contains(body, `"errorCode":"agent.subject-reserved"`) {
+				t.Fatalf("create of a %s with the agent subject = %d %s, want 400 agent.subject-reserved",
+					kind, status, body)
+			}
+
+			// The refusal stores no row. The only row is the person "tester",
+			// made by the sign-in.
+			page, err := principals.ListPrincipals(
+				t.Context(), principal.PageRequest{Prefix: "", Cursor: "", Limit: 0}, "", "",
+			)
+			if err != nil {
+				t.Fatalf("list principals: %v", err)
+			}
+
+			if others := countNotBuiltin(page.Items); others != 1 {
+				t.Fatalf("the store holds %d principals besides the built-in ones, want only the person tester", others)
+			}
+		})
+	}
+}
+
+// countNotBuiltin returns the number of principals that the install did not
+// make. The install makes the built-in housekeeping principals: they are not
+// rows of a refused create.
+func countNotBuiltin(items []principal.Principal) int {
+	n := 0
+
+	for i := range items {
+		if items[i].Source != principal.SourceBuiltin {
+			n++
+		}
+	}
+
+	return n
 }
 
 // TestCreatePrincipalRefusesAgentKindNamesTheListingRoute proves that the
@@ -1043,30 +1108,26 @@ func TestCreatePrincipalRefusesAgentKindNamesTheListingRoute(t *testing.T) {
 func TestListPrincipalsFiltersByKind(t *testing.T) {
 	t.Parallel()
 
-	svc, st := newTestPrincipalStore(t)
+	svc, _ := newTestPrincipalStore(t)
 	handler := newPrincipalHandler(t, svc)
 
 	// The create route makes no agent, so the test seeds the record that the
-	// server makes from the model connect request.
-	at := time.Date(2026, time.November, 15, 12, 0, 0, 0, time.UTC)
-	agent := principal.Principal{
-		CreatedAt: at, UpdatedAt: at, DisabledAt: time.Time{},
-		ID: "prn-agent", Subject: "agent-bot", DisplayName: "", Kind: principal.KindAgent,
-		Source: principal.SourceLocal, Namespace: "", GroupCount: 0, BreakGlass: false,
-	}
-	if err := st.CreatePrincipal(t.Context(), agent, storetest.ServerChange(at, "principal:prn-agent")); err != nil {
-		t.Fatalf("seed the agent record: %v", err)
-	}
+	// server makes from the model connect request. The list of the kind agent
+	// reads the grants of each record, so it needs the store of the grants.
+	backed, st := newServiceBackedHandlerOf(
+		t, tokenAuthenticator{}, selectiveAuthorizer{deny: map[identity.Action]bool{}},
+	)
+	seedAgentRecord(t, st)
 
 	var agents struct {
 		Principals []principalDoc `json:"principals"`
 		Total      int64          `json:"total"`
 	}
-	mustCall(t, handler, apiCall{http.MethodGet, "/api/server/principals?kind=agent", "", http.StatusOK}, &agents)
+	mustCall(t, backed, apiCall{http.MethodGet, "/api/server/principals?kind=agent", "", http.StatusOK}, &agents)
 
-	if agents.Total != 1 || len(agents.Principals) != 1 || agents.Principals[0].Subject != "agent-bot" ||
+	if agents.Total != 1 || len(agents.Principals) != 1 || agents.Principals[0].Subject != "dusty" ||
 		agents.Principals[0].Kind != "agent" {
-		t.Fatalf("the list of the kind agent = %+v, want only agent-bot of the kind agent", agents)
+		t.Fatalf("the list of the kind agent = %+v, want only dusty of the kind agent", agents)
 	}
 
 	status, body := call(t, handler, apiCall{
@@ -1074,6 +1135,115 @@ func TestListPrincipalsFiltersByKind(t *testing.T) {
 	})
 	if status != http.StatusBadRequest || !strings.Contains(body, `"errorCode":"principal.invalid"`) {
 		t.Fatalf("the list of the kind robot = %d %s, want 400 principal.invalid", status, body)
+	}
+}
+
+// TestListPrincipalsFiltersBySource proves that the list route filters by the
+// source: a source keeps the principals of that source, and a source that the
+// server does not know answers 400 principal.invalid.
+func TestListPrincipalsFiltersBySource(t *testing.T) {
+	t.Parallel()
+
+	svc, st := newTestPrincipalStore(t)
+	handler := newPrincipalHandler(t, svc)
+
+	at := time.Date(2026, time.November, 23, 12, 0, 0, 0, time.UTC)
+	seedSourcePrincipals(t, st, at)
+
+	checkSourcePage(t, handler, sourcePage{
+		path:    "/api/server/principals?source=oidc&prefix=ci-",
+		total:   1,
+		subject: "ci-oidc",
+		source:  "oidc",
+	})
+	checkSourcePage(t, handler, sourcePage{
+		path:    "/api/server/principals?source=local&prefix=ci-&kind=service",
+		total:   1,
+		subject: "ci-local",
+		source:  "local",
+	})
+	checkSourcePage(t, handler, sourcePage{
+		path:    "/api/server/principals?source=local&prefix=ci-&kind=person",
+		total:   0,
+		subject: "",
+		source:  "local",
+	})
+	checkSourcePage(t, handler, sourcePage{
+		path:    "/api/server/principals?source=builtin&kind=service",
+		total:   int64(len(principal.HousekeepingPurposes())),
+		subject: "",
+		source:  "builtin",
+	})
+
+	status, body := call(t, handler, apiCall{
+		http.MethodGet, "/api/server/principals?source=robot&prefix=ci-", "", http.StatusBadRequest,
+	})
+	if status != http.StatusBadRequest || !strings.Contains(body, `"errorCode":"principal.invalid"`) {
+		t.Fatalf("the list of the source robot = %d %s, want 400 principal.invalid", status, body)
+	}
+}
+
+// sourcePage is one expected page of the list with a source filter.
+type sourcePage struct {
+	path    string
+	total   int64
+	subject string
+	source  string
+}
+
+// checkSourcePage reads one page of the list with a source filter and checks
+// its total, its subject when want.subject is not empty, and the source of
+// every row.
+func checkSourcePage(t *testing.T, h testHandler, want sourcePage) {
+	t.Helper()
+
+	var page struct {
+		Principals []principalDoc `json:"principals"`
+		Total      int64          `json:"total"`
+	}
+	mustCall(t, h, apiCall{http.MethodGet, want.path, "", http.StatusOK}, &page)
+
+	if page.Total != want.total || int64(len(page.Principals)) != want.total {
+		t.Fatalf("the list %q = %+v, want %d principals", want.path, page, want.total)
+	}
+
+	if want.subject != "" && page.Principals[0].Subject != want.subject {
+		t.Fatalf("the list %q = %+v, want the subject %q", want.path, page, want.subject)
+	}
+
+	for i := range page.Principals {
+		if page.Principals[i].Source != want.source {
+			t.Fatalf("the list %q = %+v, want the source %q", want.path, page, want.source)
+		}
+	}
+}
+
+// seedSourcePrincipals writes one principal for each source that the test
+// reads, with the prefix ci- so that the seeded housekeeping principals stay
+// out of the reads.
+func seedSourcePrincipals(t *testing.T, st *sqlite.Store, at time.Time) {
+	t.Helper()
+
+	cases := []struct {
+		id      string
+		subject string
+		kind    principal.Kind
+		source  principal.Source
+	}{
+		{id: "prn-src-local", subject: "ci-local", kind: principal.KindService, source: principal.SourceLocal},
+		{id: "prn-src-oidc", subject: "ci-oidc", kind: principal.KindPerson, source: principal.SourceOIDC},
+		{id: "prn-src-scim", subject: "ci-scim", kind: principal.KindService, source: principal.SourceSCIM},
+	}
+
+	for _, tc := range cases {
+		p := principal.Principal{
+			CreatedAt: at, UpdatedAt: at, DisabledAt: time.Time{}, ID: tc.id, Subject: tc.subject,
+			DisplayName: "", Kind: tc.kind, Source: tc.source, Namespace: "", GroupCount: 0, BreakGlass: false,
+		}
+
+		if err := st.CreatePrincipal(t.Context(), p, storetest.ServerChange(at, "principal:"+tc.id)); err != nil {
+			t.Fatalf("seed principal %q: %v", tc.subject, err)
+		}
 	}
 }
 
@@ -1369,7 +1539,14 @@ func TestPrincipalPaging(t *testing.T) {
 		}
 	}
 
-	if want := []string{"alice", "bob", "carol", "dave"}; !slices.Equal(got, want) {
+	want := make([]string, 0, 4+len(principal.HousekeepingPurposes()))
+	want = append(want, "alice", "bob", "carol", "dave")
+
+	for _, purpose := range principal.HousekeepingPurposes() {
+		want = append(want, purpose.Subject())
+	}
+
+	if !slices.Equal(got, want) {
 		t.Fatalf("pages = %q, want %q", got, want)
 	}
 
@@ -1419,10 +1596,11 @@ func TestPrincipalCountsAndSource(t *testing.T) {
 	mustCall(t, h, apiCall{http.MethodGet, "/api/server/principals?limit=1", "", http.StatusOK}, &list)
 
 	// The total counts the person of the console session that the membership
-	// change needs.
-	if list.Total != 3 || len(list.Principals) != 1 || list.Principals[0].GroupCount != 1 ||
+	// change needs and the principals that the installation makes.
+	install := int64(len(principal.HousekeepingPurposes()))
+	if list.Total != 3+install || len(list.Principals) != 1 || list.Principals[0].GroupCount != 1 ||
 		list.Principals[0].Source != "local" || list.NextCursor == "" {
-		t.Fatalf("principal page = %+v, want alice in 1 group, local, of 3 with a cursor", list)
+		t.Fatalf("principal page = %+v, want alice in 1 group, local, of %d with a cursor", list, 3+install)
 	}
 
 	var groups struct {
@@ -1527,6 +1705,8 @@ func TestPrincipalListFailsWhenTempAdminReadFails(t *testing.T) {
 		DenialLimiter:      nil,
 		Instances:          nil,
 		StoreChecks:        nil,
+		LockRecorder:       nil,
+		NamespaceRecorder:  nil,
 	})
 	if err != nil {
 		t.Fatalf("handler: %v", err)
@@ -1627,6 +1807,8 @@ func TestTempAdminFlagFollowsThePrincipalID(t *testing.T) {
 		DenialLimiter:      nil,
 		Instances:          nil,
 		StoreChecks:        nil,
+		LockRecorder:       nil,
+		NamespaceRecorder:  nil,
 	})
 	if err != nil {
 		t.Fatalf("handler: %v", err)
@@ -1758,5 +1940,169 @@ func TestLastSiteAdministratorErrorIsConflict(t *testing.T) {
 	status, message := apiserver.ClassifyForTest(err)
 	if status != http.StatusConflict || !strings.Contains(message, "last site administrator") {
 		t.Fatalf("classified as %d %q, want 409 and the last site administrator error", status, message)
+	}
+}
+
+// agentDoc decodes one agent record of the principal list.
+type agentDoc struct {
+	principalDoc
+
+	Sponsors      []string   `json:"sponsors"`
+	Creator       string     `json:"creator"`
+	CeilingGrants []grantDoc `json:"ceilingGrants"`
+}
+
+// TestListAgentPrincipalsNeedsTheAction proves that the principal list of
+// the kind agent answers the sponsors, the creator and the ceiling grants,
+// and that a caller without the read action gets no row.
+func TestListAgentPrincipalsNeedsTheAction(t *testing.T) {
+	t.Parallel()
+
+	allow, st := newServiceBackedHandlerOf(
+		t, tokenAuthenticator{}, selectiveAuthorizer{deny: map[identity.Action]bool{}},
+	)
+
+	seedAgentRecord(t, st)
+
+	var agents struct {
+		Principals []agentDoc `json:"principals"`
+		Total      int64      `json:"total"`
+	}
+
+	mustCall(t, allow, apiCall{http.MethodGet, "/api/server/principals?kind=agent", "", http.StatusOK}, &agents)
+
+	if agents.Total != 1 || len(agents.Principals) != 1 {
+		t.Fatalf("the list of the kind agent = %+v, want one record", agents)
+	}
+
+	got := agents.Principals[0]
+	if got.Subject != "dusty" || len(got.Sponsors) != 1 || got.Creator == "" || len(got.CeilingGrants) == 0 {
+		t.Fatalf("the agent record = %+v, want dusty with one sponsor, a creator and its grants", got)
+	}
+
+	deny, _ := newServiceBackedHandlerOf(
+		t, tokenAuthenticator{}, selectiveAuthorizer{
+			deny: map[identity.Action]bool{identity.ActionServerReadPrincipals: true},
+		},
+	)
+
+	status, _ := call(t, deny, apiCall{http.MethodGet, "/api/server/principals?kind=agent", "", http.StatusForbidden})
+	if status != http.StatusForbidden {
+		t.Fatalf("the list without the read action answers %d, want 403", status)
+	}
+}
+
+// seedAgentRecord stores the Dusty record that the model connect request
+// makes: the principal, its sponsor and its ceiling grant on the
+// installation.
+func seedAgentRecord(t *testing.T, st *sqlite.Store) {
+	t.Helper()
+
+	ctx := t.Context()
+	at := time.Date(2026, time.November, 20, 12, 0, 0, 0, time.UTC)
+
+	sponsors, err := principal.NewService(principal.Config{
+		TempAdmins: nil,
+		Store:      st,
+		Guard:      principal.AdminOnlyGuard{},
+		GroupReach: nil,
+		Namespaces: nil,
+		Tokens:     nil,
+		Now:        nil,
+		NewID:      nil,
+	})
+	if err != nil {
+		t.Fatalf("principal service: %v", err)
+	}
+
+	sponsor, err := sponsors.CreatePrincipal(ctx, storetest.ServerChange(at, "principal:test"), principal.Input{
+		Subject: "sponsor@example.com", DisplayName: "", Kind: principal.KindPerson,
+	})
+	if err != nil {
+		t.Fatalf("create the sponsor: %v", err)
+	}
+
+	dusty, err := sponsors.CreateAgent(ctx, storetest.ServerChange(at, principal.Ref(sponsor.ID)), principal.AgentInput{
+		Subject: "dusty", Sponsors: []string{sponsor.ID}, FallbackGroup: "", Creator: sponsor.ID,
+	})
+	if err != nil {
+		t.Fatalf("create the agent: %v", err)
+	}
+
+	grant := access.Grant{
+		CreatedAt: at, Condition: nil, Object: identity.ServerObject(), ID: "grt-agent-test-0001",
+		Role: access.RoleAgentToolsRead, CreatedBy: sponsor.Subject,
+		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: dusty.ID},
+	}
+
+	grantErr := st.CreateGrant(
+		ctx,
+		grant,
+		namespace.Fence{Namespace: "", FailoverVersion: 0},
+		storetest.ServerChange(at, access.GrantIDRef(grant.ID)),
+		nil,
+	)
+	if grantErr != nil {
+		t.Fatalf("create the ceiling grant: %v", grantErr)
+	}
+}
+
+// TestListAgentPrincipalsKeepsOnlyTheCeilingGrants proves that the field
+// ceilingGrants of the agent list holds only the grants of the two ceiling
+// roles, and not another grant that the agent holds. Without the role filter
+// in the handler, the field holds the viewer grant too, and the test fails.
+func TestListAgentPrincipalsKeepsOnlyTheCeilingGrants(t *testing.T) {
+	t.Parallel()
+
+	h, st := newServiceBackedHandlerOf(
+		t, tokenAuthenticator{}, selectiveAuthorizer{deny: map[identity.Action]bool{}},
+	)
+
+	seedAgentRecord(t, st)
+
+	var agents struct {
+		Principals []agentDoc `json:"principals"`
+		Total      int64      `json:"total"`
+	}
+
+	mustCall(t, h, apiCall{http.MethodGet, "/api/server/principals?kind=agent", "", http.StatusOK}, &agents)
+
+	if len(agents.Principals) != 1 {
+		t.Fatalf("the list of the kind agent = %+v, want one record", agents)
+	}
+
+	at := time.Date(2026, time.November, 20, 12, 0, 0, 0, time.UTC)
+	other := access.Grant{
+		CreatedAt: at, Condition: nil, Object: identity.ServerObject(), ID: "grt-agent-test-0002",
+		Role: access.RoleViewer, CreatedBy: "test",
+		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: agents.Principals[0].ID},
+	}
+
+	err := st.CreateGrant(
+		t.Context(),
+		other,
+		namespace.Fence{Namespace: "", FailoverVersion: 0},
+		storetest.ServerChange(at, access.GrantIDRef(other.ID)),
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("create the viewer grant: %v", err)
+	}
+
+	mustCall(t, h, apiCall{http.MethodGet, "/api/server/principals?kind=agent", "", http.StatusOK}, &agents)
+
+	if len(agents.Principals) != 1 {
+		t.Fatalf("the list of the kind agent = %+v, want one record", agents)
+	}
+
+	got := agents.Principals[0].CeilingGrants
+	if len(got) != 1 || got[0].Role != access.RoleAgentToolsRead {
+		t.Fatalf("the ceiling grants = %+v, want only the agent-tools-read grant", got)
+	}
+
+	for _, g := range got {
+		if g.ID == other.ID {
+			t.Fatalf("the ceiling grants = %+v, want no viewer grant", got)
+		}
 	}
 }

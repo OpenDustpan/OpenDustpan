@@ -145,6 +145,9 @@ func testFrozen(t *testing.T, h Harness) {
 	assertState(t, h, plain.ID, job.StateQueued)
 }
 
+// breakGlassReason is the reason of each break-glass of the dispatch cases.
+const breakGlassReason = "outage"
+
 func testBreakGlass(t *testing.T, h Harness) {
 	t.Helper()
 
@@ -152,11 +155,54 @@ func testBreakGlass(t *testing.T, h Harness) {
 	fr := freeze(t, h, f)
 
 	withGlass := newJob(f.unit, job.OperationRefresh, "")
-	withGlass.BreakGlass = &job.BreakGlass{Reason: "outage", Freeze: fr.ID}
+	withGlass.BreakGlass = &job.BreakGlass{Reason: breakGlassReason, Freeze: fr.ID}
 	glass := create(t, h, f, withGlass, nil)
 
 	if got := apply(t, h, f, dispatch(&glass)); got.State != job.StateDispatched {
 		t.Fatalf("break-glass dispatch = %s, want dispatched", got.State)
+	}
+}
+
+// testBreakGlassNamesActiveFreeze proves that the store compares the freeze
+// that a break-glass names with the freeze that is active in the transaction.
+// A break-glass that names an ended freeze, a freeze that does not exist or no
+// freeze gives ErrFrozen. A break-glass that names the active freeze passes.
+func testBreakGlassNamesActiveFreeze(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	ended := freeze(t, h, f)
+
+	err := h.Freezes.EndFreeze(t.Context(), ended.ID, "bo", f.fence, entry(f.unit, job.ActionNamespaceManageFreezes))
+	if err != nil {
+		t.Fatalf("EndFreeze = %v", err)
+	}
+
+	active := freeze(t, h, f)
+
+	for _, name := range []string{ended.ID, "frz-unknown", ""} {
+		spec := newJob(f.unit, job.OperationRefresh, "")
+		spec.BreakGlass = &job.BreakGlass{Reason: breakGlassReason, Freeze: name}
+		stale := create(t, h, f, spec, nil)
+
+		if _, err := h.Jobs.Apply(t.Context(), dispatch(&stale), f.fence, nil); !errors.Is(err, job.ErrFrozen) {
+			t.Fatalf("dispatch with a break-glass that names %q = %v, want ErrFrozen", name, err)
+		}
+
+		assertState(t, h, stale.ID, job.StateQueued)
+
+		// The unit is free again for the next job.
+		if got := apply(t, h, f, change(&stale, job.EventCancel)); got.State != job.StateCanceled {
+			t.Fatalf("cancel = %s, want canceled", got.State)
+		}
+	}
+
+	spec := newJob(f.unit, job.OperationRefresh, "")
+	spec.BreakGlass = &job.BreakGlass{Reason: breakGlassReason, Freeze: active.ID}
+	glass := create(t, h, f, spec, nil)
+
+	if got := apply(t, h, f, dispatch(&glass)); got.State != job.StateDispatched {
+		t.Fatalf("dispatch with a break-glass that names the active freeze = %s, want dispatched", got.State)
 	}
 }
 
@@ -178,6 +224,20 @@ func testFreezeEnds(t *testing.T, h Harness) {
 
 	if got := apply(t, h, f, dispatch(&j)); got.State != job.StateDispatched {
 		t.Fatalf("dispatch after the freeze = %s, want dispatched", got.State)
+	}
+}
+
+// testCancelFrozen proves that a cancel succeeds during a freeze: the freeze
+// refuses only a start and a phase dispatch.
+func testCancelFrozen(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	plain := create(t, h, f, newJob(f.unit, job.OperationRefresh, ""), nil)
+	freeze(t, h, f)
+
+	if got := apply(t, h, f, change(&plain, job.EventCancel)); got.State != job.StateCanceled {
+		t.Fatalf("cancel in a freeze = %s, want canceled", got.State)
 	}
 }
 
@@ -486,7 +546,7 @@ func testBreakGlassNotPastLock(t *testing.T, h Harness) {
 	lockUnit(t, h, f)
 
 	withGlass := newJob(f.unit, job.OperationRefresh, "")
-	withGlass.BreakGlass = &job.BreakGlass{Reason: "outage", Freeze: fr.ID}
+	withGlass.BreakGlass = &job.BreakGlass{Reason: breakGlassReason, Freeze: fr.ID}
 	glass := create(t, h, f, withGlass, nil)
 
 	// The break-glass passes the freeze (testBreakGlass) and not the lock.

@@ -247,8 +247,8 @@ func (s *Service) alert(ctx context.Context, in alertInput) error {
 	summary := removalAlertSummary(source, groupID, totals.SourceRemoved, in.percent, limits.Window)
 
 	note := notify.Notification{
-		ID: ident.NewID(notify.IDPrefix), Type: notify.MembershipMassRemoval, Scope: audit.ServerScope,
-		Object: notify.NotificationsObject(audit.ServerScope), ObjectID: "",
+		ID: ident.NewID(notify.IDPrefix), Type: notify.MembershipMassRemoval, Scope: notify.ServerScope(),
+		Object: notify.NotificationsObject(notify.ServerScope()), ObjectID: "",
 		Subject: history.ServerSubject, Agent: "", Severity: notify.SeverityWarning, Summary: summary,
 		Links: nil, Attributes: attrs,
 		Recipients: []notify.Recipient{{Principal: "", Group: "", Admins: true}},

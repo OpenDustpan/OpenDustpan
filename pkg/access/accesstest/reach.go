@@ -241,13 +241,23 @@ func testListServicePrincipals(t *testing.T, s access.Store) {
 	rs := reachStores(t, s)
 	ctx := t.Context()
 
+	seeded, err := rs.ListServicePrincipals(ctx)
+	if err != nil {
+		t.Fatalf("list the seeded service principals: %v", err)
+	}
+
+	if len(seeded) == 0 {
+		t.Fatal("the install has no service principals")
+	}
+
 	mustCreatePerson(t, rs, "prn-alice", "alice")
 	mustCreateService(t, rs, "prn-deploy", "ci-deploy")
 	mustCreateService(t, rs, "prn-other", "ci-other")
 	mustCreateBot(t, rs, "prn-bot", "ci-acme", "acme")
 	mustCreateService(t, rs, "prn-gone", "ci-gone")
 
-	if err := rs.DeletePrincipal(ctx, "prn-gone", entry()); err != nil {
+	err = rs.DeletePrincipal(ctx, "prn-gone", entry())
+	if err != nil {
 		t.Fatalf("delete principal: %v", err)
 	}
 
@@ -258,7 +268,10 @@ func testListServicePrincipals(t *testing.T, s access.Store) {
 
 	slices.Sort(got)
 
-	if want := []string{"prn-bot", "prn-deploy", "prn-other"}; !slices.Equal(got, want) {
+	want := append(slices.Clone(seeded), "prn-bot", "prn-deploy", "prn-other")
+	slices.Sort(want)
+
+	if !slices.Equal(got, want) {
 		t.Fatalf("service principals = %v, want %v", got, want)
 	}
 
@@ -839,17 +852,22 @@ func testReachOperators(t *testing.T, s access.Store) {
 	mustCreatePerson(t, rs, "prn-op", "operator")
 	mustCreatePerson(t, rs, "prn-site", "site")
 	mustCreatePerson(t, rs, "prn-account", "account")
+	mustCreatePerson(t, rs, "prn-breaker", "breaker")
 
 	mustCreateGrant(t, rs, newGrant("grt-op", principalSubject("prn-op"), access.RoleInstallationOperator, server))
 	mustCreateGrant(t, rs, newGrant("grt-site", principalSubject("prn-site"), access.RoleSiteAdministrator, server))
 	mustCreateGrant(t, rs, newGrant(
 		"grt-account", principalSubject("prn-account"), access.RoleAccountAdministrator, server,
 	))
+	mustCreateGrant(t, rs, newGrant(
+		"grt-breaker", principalSubject("prn-breaker"), access.RoleFreezeBreaker, server,
+	))
 
 	reaches := map[string]access.Reach{
 		access.RoleInstallationOperator: reachOf(t, rs, "prn-op"),
 		access.RoleSiteAdministrator:    reachOf(t, rs, "prn-site"),
 		access.RoleAccountAdministrator: reachOf(t, rs, "prn-account"),
+		access.RoleFreezeBreaker:        reachOf(t, rs, "prn-breaker"),
 	}
 
 	operatorActions := access.Actions(access.FamilyOperator)
@@ -861,17 +879,24 @@ func testReachOperators(t *testing.T, s access.Store) {
 	}, 0, 3*len(operatorActions))
 
 	for _, action := range operatorActions {
+		// The housekeeping roles hold some operator actions alone: the
+		// operator roles hold the others. break-freeze is held only through the
+		// installation grant of RoleFreezeBreaker, so RoleInstallationOperator
+		// does not reach it: operator.Has answers false for it.
+		operator, _ := access.BuiltInRole(access.RoleInstallationOperator)
+		site, _ := access.BuiltInRole(access.RoleSiteAdministrator)
+
 		cases = append(cases,
 			struct {
 				role   string
 				action identity.Action
 				want   bool
-			}{role: access.RoleInstallationOperator, action: action, want: true},
+			}{role: access.RoleInstallationOperator, action: action, want: operator.Has(action)},
 			struct {
 				role   string
 				action identity.Action
 				want   bool
-			}{role: access.RoleSiteAdministrator, action: action, want: true},
+			}{role: access.RoleSiteAdministrator, action: action, want: site.Has(action)},
 			struct {
 				role   string
 				action identity.Action
@@ -879,6 +904,13 @@ func testReachOperators(t *testing.T, s access.Store) {
 			}{role: access.RoleAccountAdministrator, action: action, want: false},
 		)
 	}
+
+	// The freeze-breaker role reaches break-freeze on the installation.
+	cases = append(cases, struct {
+		role   string
+		action identity.Action
+		want   bool
+	}{role: access.RoleFreezeBreaker, action: identity.ActionNamespaceBreakFreeze, want: true})
 
 	if len(cases) == 0 {
 		t.Fatal("no operator action is classified")

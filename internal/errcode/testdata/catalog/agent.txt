@@ -1,0 +1,2 @@
+agent.sponsor-invalid
+agent.subject-reserved

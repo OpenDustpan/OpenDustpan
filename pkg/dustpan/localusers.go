@@ -65,7 +65,29 @@ func newServerExtras(cfg *settings, deps installationDeps, principals *principal
 		}
 	}
 
-	passkeys, err := newPasskeyService(cfg.namespaceStore, cfg.publicURL, serverAudit, cfg.now, cfg.logger)
+	// A rotation hands the caller the account. Without the access service, or
+	// without grants in the store, no stored grant can show the reach of the
+	// caller, so the rotation reads no reach and fails closed.
+	var reach *access.ReachConfig
+
+	if deps.services.access != nil {
+		reachCfg, reachErr := reachConfig(cfg)
+		if reachErr != nil {
+			return none, reachErr
+		}
+
+		reach = &reachCfg
+	}
+
+	passkeys, err := newPasskeyService(
+		cfg.namespaceStore, cfg.publicURL, cfg.now, cfg.logger,
+		passkeyAccess{
+			entries: serverAudit, authz: cfg.authorizer, reach: reach,
+			window: func(ctx context.Context) time.Duration {
+				return freshnessWindowOf(ctx, deps.policies, cfg.logger)
+			},
+		},
+	)
 	if err != nil {
 		return none, err
 	}

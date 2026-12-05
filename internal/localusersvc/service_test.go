@@ -55,7 +55,9 @@ func (f *fakeSettings) Effective(_ context.Context, _ setting.Scope, key string)
 		return setting.Effective(localuser.SettingDeclarations()[0], nil, nil), f.err
 	}
 
-	for _, d := range localuser.SettingDeclarations() {
+	declarations := localuser.SettingDeclarations()
+	for i := range declarations {
+		d := &declarations[i]
 		if d.Key != key {
 			continue
 		}
@@ -75,7 +77,8 @@ func (f *fakeSettings) Effective(_ context.Context, _ setting.Scope, key string)
 	return setting.Effective(setting.Declaration{
 		Key: key, Level: setting.LevelInstallation, Kind: setting.KindString, Default: "", Secret: false,
 		Database: false, StaticCredentialHost: false, Apply: setting.ApplyLive, Check: nil, ReducesSecurity: nil,
-		Doc: "unknown",
+		Doc:   "unknown",
+		Limit: 0,
 	}, nil, nil), setting.ErrUnknownKey
 }
 
@@ -834,7 +837,9 @@ func TestCreateUserRefusesHostileNames(t *testing.T) {
 		}
 	}
 
-	page, err := f.principals.ListPrincipals(t.Context(), principal.PageRequest{Prefix: "", Cursor: "", Limit: 100}, "")
+	page, err := f.principals.ListPrincipals(
+		t.Context(), principal.PageRequest{Prefix: "", Cursor: "", Limit: 100}, principal.KindPerson, "",
+	)
 	if err != nil {
 		t.Fatalf("list principals: %v", err)
 	}

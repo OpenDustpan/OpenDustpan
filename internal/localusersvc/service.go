@@ -362,7 +362,9 @@ func policyOf(sso bool, enabled, minText, lettersText, lifetimeText string) (Pol
 // the service has no settings.
 func (s *Service) value(ctx context.Context, key string) (string, error) {
 	if s.settings == nil {
-		for _, d := range localuser.SettingDeclarations() {
+		declarations := localuser.SettingDeclarations()
+		for i := range declarations {
+			d := &declarations[i]
 			if d.Key == key {
 				return d.Default, nil
 			}

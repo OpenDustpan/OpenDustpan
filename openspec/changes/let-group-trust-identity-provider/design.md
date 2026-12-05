@@ -6,7 +6,7 @@ Trust and full sync both feed one membership function.
 
 1. **Trust as checked state.** An unexported groupTrust value is made only by a constructor that checks reach cover and fresh authentication. The write runs in one transaction on the group row, so changes serialize and the last commit wins. A sync reads the committed value at its start. The value is stored with the stable ID of the group.
 2. **Full sync as setting input.** The membership function reads full sync from the settings resource. Provisional decision: the API is the only layer that sets it, until the owner confirms the open question.
-3. **Fresh step by method.** The Freshness port decides the step. SSO methods use their protocol parameter. OAuth and trusted header use a factor of OpenDustpan. Owner decision, 13 Nov 2026 (queue P21): a write-access group is protected by default. Trust still overrides protection for one group, with the same checks.
+3. **Fresh step by method.** The fresh step guard (`freshstep.Guard`) decides the step. SSO methods use their protocol parameter. OAuth and trusted header use a factor of OpenDustpan. Owner decision, 13 Nov 2026 (queue P21): a write-access group is protected by default. Trust still overrides protection for one group, with the same checks.
 
 ## Structure
 

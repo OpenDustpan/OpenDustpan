@@ -40,6 +40,18 @@ func TestMemRedactor(t *testing.T) {
 	})
 }
 
+// TestMemRedactionLog runs the conformance suite of history.RedactionLog
+// against the redaction log of the in-memory adapter, so that its
+// RequeueShreds is called: the restore rule of the targets, the fence and the
+// namespace of each record.
+func TestMemRedactionLog(t *testing.T) {
+	t.Parallel()
+
+	historytest.RunRedactions(t, func(*testing.T) historytest.RedactionStore {
+		return newMemArtifacts(secret.ItemKindJobLog)
+	})
+}
+
 // memPlan is one row of the plans table: the plan and the state of its
 // job.
 type memPlan struct {
@@ -172,6 +184,7 @@ func (m *memArtifacts) Seed(
 				ID: item.Item, ItemKey: keyID, Version: 1, Chunks: 1, SHA256: "s1", Size: 1, CreatedAt: at,
 				ClosedAt: closed, ExpiresAt: history.ExpiresAt(at, history.DefaultRetention),
 				RedactedAt: time.Time{}, ReplacedBy: "", Matches: 0,
+				Replaces: "",
 			},
 			current: s == historytest.SituationCurrentLog,
 			mark:    "",
@@ -522,18 +535,31 @@ func (m *memArtifacts) NoteShredFailure(_ context.Context, sf history.ShredFailu
 	return nil
 }
 
-// RequeueShreds implements history.RedactionLog: each target named in
-// names is pending again, with its count of tries.
-func (m *memArtifacts) RequeueShreds(_ context.Context, names []string) error {
+// RequeueShreds implements history.RedactionLog: each done target named in
+// names is pending again, with its count of tries. A pending target stays as
+// it is, as in the SQL adapters, which requeue only the done targets.
+func (m *memArtifacts) RequeueShreds(_ context.Context, names []string, f namespace.Fence) error {
+	if slices.Contains(names, "") {
+		return fmt.Errorf("%w: a requeued shred target has no name", history.ErrInvalidRedaction)
+	}
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	if err := m.fenced(f); err != nil {
+		return err
+	}
+
 	for id := range m.redactions {
 		r := m.redactions[id]
+		if r.Item.Unit.Namespace != f.Namespace {
+			continue
+		}
+
 		r.Targets = slices.Clone(r.Targets)
 
 		for i := range r.Targets {
-			if slices.Contains(names, r.Targets[i].Target) {
+			if r.Targets[i].State == history.ShredDone && slices.Contains(names, r.Targets[i].Target) {
 				r.Targets[i].State = history.ShredPending
 				r.Targets[i].DoneAt = time.Time{}
 			}
@@ -692,6 +718,7 @@ func TestRedactionRules(t *testing.T) {
 		ID: "jlv-1", ItemKey: "ik-1", Version: 1, Chunks: 1, SHA256: "s1", Size: 1, CreatedAt: at,
 		ClosedAt: at, ExpiresAt: history.ExpiresAt(at, history.DefaultRetention), RedactedAt: time.Time{},
 		ReplacedBy: "", Matches: 0,
+		Replaces: "",
 	}
 	open := closed
 	open.ClosedAt = time.Time{}

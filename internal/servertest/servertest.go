@@ -861,5 +861,6 @@ func explicitStoreOptions(store *postgres.Store, wrapper secret.Wrapper, logger 
 			append(cli.SettingDeclarations(), postgres.SettingDeclarations()...),
 			nil,
 		),
+		dustpan.WithRegistry(store.Registry(), store.RegistryKeys()),
 	}
 }

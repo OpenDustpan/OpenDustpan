@@ -50,7 +50,8 @@ const (
 	// reach, and so act as that principal, with every grant that the
 	// principal has now or gets later.
 	RoleAccountAdministrator = "account-administrator"
-	// RoleSiteAdministrator holds the actions of every family. A
+	// RoleSiteAdministrator holds the actions of every family except the
+	// housekeeping actions, which only the housekeeping roles hold. A
 	// self-hosted installation can use it. Like RoleAccountAdministrator,
 	// it can act as any service principal.
 	RoleSiteAdministrator = "site-administrator"
@@ -59,6 +60,44 @@ const (
 	// as that principal, with every grant that the principal has now or
 	// gets later.
 	RoleTokenManager = "token-manager"
+
+	// RoleHousekeepingAgentRevealSweep sweeps expired agent reveals on the
+	// installation. It holds no action inside a namespace.
+	RoleHousekeepingAgentRevealSweep = "housekeeping-agent-reveal-sweep"
+	// RoleHousekeepingAgentRunReaper ends orphan agent runs in a namespace.
+	RoleHousekeepingAgentRunReaper = "housekeeping-agent-run-reaper"
+	// RoleHousekeepingArtifactSweep sweeps expired job artifacts.
+	RoleHousekeepingArtifactSweep = "housekeeping-artifact-sweep"
+	// RoleHousekeepingBlobSweep sweeps expired blobs.
+	RoleHousekeepingBlobSweep = "housekeeping-blob-sweep"
+	// RoleHousekeepingCheckpointSweep sweeps superseded checkpoints.
+	RoleHousekeepingCheckpointSweep = "housekeeping-checkpoint-sweep"
+	// RoleHousekeepingHistoryRetention redacts history by retention.
+	RoleHousekeepingHistoryRetention = "housekeeping-history-retention"
+	// RoleHousekeepingIssuerRotation rotates the issuer of a namespace.
+	RoleHousekeepingIssuerRotation = "housekeeping-issuer-rotation"
+	// RoleHousekeepingJobReconcile reconciles jobs that a person started.
+	RoleHousekeepingJobReconcile = "housekeeping-job-reconcile"
+	// RoleHousekeepingNameLockPrune prunes expired name locks.
+	RoleHousekeepingNameLockPrune = "housekeeping-name-lock-prune"
+	// RoleHousekeepingSavedViewCleanup deletes expired saved views.
+	RoleHousekeepingSavedViewCleanup = "housekeeping-saved-view-cleanup"
+	// RoleHousekeepingTempAdminExpiry expires temporary administrators.
+	RoleHousekeepingTempAdminExpiry = "housekeeping-temp-admin-expiry"
+	// RoleHousekeepingTokenSweep sweeps expired and inactive tokens.
+	RoleHousekeepingTokenSweep = "housekeeping-token-sweep"
+	// RoleFreezeBreaker holds the break-freeze action only. It is granted on
+	// the installation, and lets its holder start a job through an active
+	// freeze. It cannot create or end a freeze.
+	RoleFreezeBreaker = "freeze-breaker"
+	// RoleAgentToolsRead holds the read actions of the Dusty tool set. The
+	// model connect request grants it on the installation, so Dusty reads
+	// every namespace.
+	RoleAgentToolsRead = "agent-tools-read"
+	// RoleAgentTools holds the propose and operate actions of the Dusty
+	// tool set. The model connect request grants it on each namespace that
+	// the administrator lists.
+	RoleAgentTools = "agent-tools"
 )
 
 // builtInDescriptions describes each built-in role, in catalog order.
@@ -89,10 +128,73 @@ var builtInDescriptions = []struct {
 		RoleAccountAdministrator,
 		"Manages principals, groups, roles, grants and namespaces, makes the tokens of each service principal whose reach fits inside its own reach, and holds every data action.",
 	},
-	{RoleSiteAdministrator, "Holds every action of the installation."},
+	{
+		RoleSiteAdministrator,
+		"Holds every action of the installation except the housekeeping actions, which only the housekeeping roles hold.",
+	},
 	{
 		RoleTokenManager,
 		"Makes, rotates and revokes the tokens of a service principal, and so acts as that principal.",
+	},
+	{
+		RoleHousekeepingAgentRevealSweep,
+		"Sweeps expired agent reveals.",
+	},
+	{
+		RoleHousekeepingAgentRunReaper,
+		"Ends orphan agent runs in a namespace.",
+	},
+	{
+		RoleHousekeepingArtifactSweep,
+		"Sweeps expired job artifacts.",
+	},
+	{
+		RoleHousekeepingBlobSweep,
+		"Sweeps expired blobs.",
+	},
+	{
+		RoleHousekeepingCheckpointSweep,
+		"Sweeps superseded checkpoints.",
+	},
+	{
+		RoleHousekeepingHistoryRetention,
+		"Redacts history by retention.",
+	},
+	{
+		RoleHousekeepingIssuerRotation,
+		"Rotates the issuer of a namespace.",
+	},
+	{
+		RoleHousekeepingJobReconcile,
+		"Reconciles jobs that a person started.",
+	},
+	{
+		RoleHousekeepingNameLockPrune,
+		"Prunes expired name locks.",
+	},
+	{
+		RoleHousekeepingSavedViewCleanup,
+		"Deletes expired saved views.",
+	},
+	{
+		RoleHousekeepingTempAdminExpiry,
+		"Expires temporary administrators.",
+	},
+	{
+		RoleHousekeepingTokenSweep,
+		"Sweeps expired and inactive tokens.",
+	},
+	{
+		RoleFreezeBreaker,
+		"Starts jobs through an active freeze with a reason, on the installation. Holds no other action.",
+	},
+	{
+		RoleAgentToolsRead,
+		"Reads like a viewer, with no write action: the ceiling of what Dusty, the agent principal of the model connect request, reads.",
+	},
+	{
+		RoleAgentTools,
+		"Starts plan runs and reads jobs, their plans and logs: the ceiling of what Dusty, the agent principal of the model connect request, does.",
 	},
 }
 
@@ -151,19 +253,61 @@ func siteOnlyActions() []identity.Action {
 	return []identity.Action{identity.ActionServerManageSignIn, identity.ActionServerRestoreAccess}
 }
 
+// housekeepingOnlyActions are the actions that only the housekeeping roles
+// hold. No other built-in role gets them from its family.
+func housekeepingOnlyActions() []identity.Action {
+	return []identity.Action{
+		identity.ActionServerSweepArtifacts,
+		identity.ActionServerSweepBlobs,
+		identity.ActionServerSweepCheckpoints,
+		identity.ActionServerPruneNameLocks,
+		identity.ActionServerExpireTemporaryAdministrators,
+		identity.ActionServerSweepAgentReveals,
+		identity.ActionJobReconcile,
+		identity.ActionNamespaceManageAgentRuns,
+	}
+}
+
+// familyActions returns the actions of the family f without the actions that
+// only the housekeeping roles hold.
+func familyActions(f Family) []identity.Action {
+	only := housekeepingOnlyActions()
+
+	return slices.DeleteFunc(Actions(f), func(a identity.Action) bool {
+		return slices.Contains(only, a)
+	})
+}
+
 // accountAdministratorActions are the actions of RoleAccountAdministrator.
 func accountAdministratorActions() []identity.Action {
 	site := siteOnlyActions()
-	out := slices.DeleteFunc(Actions(FamilyAdministration), func(a identity.Action) bool {
+	out := slices.DeleteFunc(familyActions(FamilyAdministration), func(a identity.Action) bool {
 		return slices.Contains(site, a)
 	})
-	out = append(out, Actions(FamilyData)...)
+	out = append(out, familyActions(FamilyData)...)
 
-	return append(out, Actions(FamilyDelegation)...)
+	return append(out, familyActions(FamilyDelegation)...)
+}
+
+// familyRoleActions returns the actions of the built-in roles whose action
+// set is exactly one action family, and reports whether id is such a role.
+func familyRoleActions(id string) ([]identity.Action, bool) {
+	switch id {
+	case RoleAdmin:
+		return familyActions(FamilyData), true
+	case RoleTokenManager:
+		return familyActions(FamilyDelegation), true
+	}
+
+	return nil, false
 }
 
 // builtInActions returns the actions of the built-in role id.
 func builtInActions(id string) []identity.Action {
+	if actions, ok := familyRoleActions(id); ok {
+		return actions
+	}
+
 	switch id {
 	case RoleViewer:
 		return viewerActions()
@@ -171,22 +315,110 @@ func builtInActions(id string) []identity.Action {
 		return writerActions()
 	case RoleMaintainer:
 		return maintainerActions()
-	case RoleAdmin:
-		return Actions(FamilyData)
 	case RoleInstallationOperator:
-		return Actions(FamilyOperator)
+		// The break-freeze action is an operator action that only RoleFreezeBreaker
+		// and RoleSiteAdministrator hold, so this role leaves it out.
+		return slices.DeleteFunc(familyActions(FamilyOperator), func(a identity.Action) bool {
+			return a == identity.ActionNamespaceBreakFreeze
+		})
+	case RoleFreezeBreaker:
+		return []identity.Action{identity.ActionNamespaceBreakFreeze}
 	case RoleAccountAdministrator:
 		return accountAdministratorActions()
 	case RoleSiteAdministrator:
-		out := append(Actions(FamilyOperator), Actions(FamilyAdministration)...)
-		out = append(out, Actions(FamilyData)...)
+		out := append(familyActions(FamilyOperator), familyActions(FamilyAdministration)...)
+		out = append(out, familyActions(FamilyData)...)
 
-		return append(out, Actions(FamilyDelegation)...)
-	case RoleTokenManager:
-		return Actions(FamilyDelegation)
-	default:
-		return readerActions(id)
+		return append(out, familyActions(FamilyDelegation)...)
+	case RoleAgentToolsRead:
+		return agentToolsReadActions()
+	case RoleAgentTools:
+		return agentToolsActions()
 	}
+
+	if actions := housekeepingActions(id); actions != nil {
+		return actions
+	}
+
+	return readerActions(id)
+}
+
+// IsProtectedRole reports whether role holds a sensitive action. A grant of
+// such a role to a principal of the kind agent is refused: an agent holds
+// its ceiling roles only, and they hold no sensitive action.
+func IsProtectedRole(role Role) bool {
+	return slices.ContainsFunc(role.Actions, IsSensitive)
+}
+
+// agentToolsReadActions are the actions of RoleAgentToolsRead: the read
+// actions of a viewer, on the installation, so Dusty reads every namespace.
+// It holds no write action: a viewer may also create and delete a saved
+// view, and this role may not. Every action is in the data family and in the
+// catalog.
+func agentToolsReadActions() []identity.Action {
+	return []identity.Action{
+		identity.ActionNamespaceRead,
+		identity.ActionCollectionRead,
+		identity.ActionUnitRead,
+		identity.ActionUnitReadOutputs,
+		identity.ActionProfileRead,
+		identity.ActionNamespaceReadGates,
+		identity.ActionNamespaceReadRunners,
+		identity.ActionViewRead,
+	}
+}
+
+// agentToolsActions are the actions of RoleAgentTools: the plan and job-read
+// actions on a namespace, so Dusty proposes a change and reads what its jobs
+// did. Every action is in the data family, so a grant of the role works on a
+// namespace, and in the catalog.
+func agentToolsActions() []identity.Action {
+	return []identity.Action{
+		identity.ActionUnitRunPlan,
+		identity.ActionJobRead,
+		identity.ActionJobReadPlans,
+		identity.ActionJobReadLogs,
+	}
+}
+
+// housekeepingRole is the ID of a housekeeping role and its actions.
+type housekeepingRole struct {
+	id      string
+	actions []identity.Action
+}
+
+// housekeepingRoleActions returns the role and the actions of each
+// housekeeping role, in catalog order.
+func housekeepingRoleActions() []housekeepingRole {
+	return []housekeepingRole{
+		{id: RoleHousekeepingAgentRevealSweep, actions: []identity.Action{identity.ActionServerSweepAgentReveals}},
+		{id: RoleHousekeepingAgentRunReaper, actions: []identity.Action{identity.ActionNamespaceManageAgentRuns}},
+		{id: RoleHousekeepingArtifactSweep, actions: []identity.Action{identity.ActionServerSweepArtifacts}},
+		{id: RoleHousekeepingBlobSweep, actions: []identity.Action{identity.ActionServerSweepBlobs}},
+		{id: RoleHousekeepingCheckpointSweep, actions: []identity.Action{identity.ActionServerSweepCheckpoints}},
+		{id: RoleHousekeepingHistoryRetention, actions: []identity.Action{identity.ActionUnitRedact}},
+		{id: RoleHousekeepingIssuerRotation, actions: []identity.Action{identity.ActionNamespaceManageIssuer}},
+		{id: RoleHousekeepingJobReconcile, actions: []identity.Action{identity.ActionJobReconcile}},
+		{id: RoleHousekeepingNameLockPrune, actions: []identity.Action{identity.ActionServerPruneNameLocks}},
+		{id: RoleHousekeepingSavedViewCleanup, actions: []identity.Action{identity.ActionViewDelete}},
+		{
+			id:      RoleHousekeepingTempAdminExpiry,
+			actions: []identity.Action{identity.ActionServerExpireTemporaryAdministrators},
+		},
+		{id: RoleHousekeepingTokenSweep, actions: []identity.Action{identity.ActionServerManageTokenPolicy}},
+	}
+}
+
+// housekeepingActions returns the actions of the housekeeping role id, or nil
+// when id names no housekeeping role.
+func housekeepingActions(id string) []identity.Action {
+	for _, r := range housekeepingRoleActions() {
+		if r.id == id {
+			return r.actions
+		}
+	}
+
+	return nil
 }
 
 // readerActions returns the actions of a built-in role that reads like a

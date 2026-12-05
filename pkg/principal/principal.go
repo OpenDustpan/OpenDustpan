@@ -46,8 +46,16 @@ var (
 	ErrInvalid = errors.New("invalid principal or group")
 	// ErrReservedSubject reports a subject that the bootstrap admin tokens
 	// use, or that can look like one: admin, or admin and a character that is
-	// not a letter (ADR 6).
+	// not a letter. It also reports a record that the server makes
+	// and keeps, such as a principal of the source builtin, which no API
+	// deletes.
 	ErrReservedSubject = errors.New("reserved subject")
+	// ErrAgentSubjectReserved reports the subject of the agent record for a
+	// principal of another kind. The error wraps ErrReservedSubject too.
+	ErrAgentSubjectReserved = errors.New("the subject of the agent record is reserved")
+	// ErrAgentSponsorInvalid reports a sponsor list of an agent record that
+	// is not 1 to 5 persons that are not disabled, with no repeat.
+	ErrAgentSponsorInvalid = errors.New("the agent sponsors are not 1 to 5 persons that are not disabled")
 	// ErrManagedByDirectory reports a membership change through the API of
 	// a group that a directory sync keeps (ADR 55). The error names the
 	// directory.
@@ -67,6 +75,7 @@ var (
 	//
 	// Code rule: docs/reference/code-rules.md lists it.
 	ErrNoWorkingBreakGlass = errors.New("the change leaves too few working break-glass accounts")
+
 	// ErrBreakGlassUnavailable reports that the store cannot count the
 	// working break-glass accounts. A caller that cannot count refuses the
 	// change (fail closed).
@@ -142,7 +151,19 @@ const (
 	// SourceOAuth is a person that the first sign-in through a plain
 	// OAuth 2.0 provider made.
 	SourceOAuth Source = "oauth"
+	// SourceBuiltin is a record that the server makes at the install.
+	SourceBuiltin Source = "builtin"
 )
+
+// ParseSource returns the Source that s names, or ErrInvalid.
+func ParseSource(s string) (Source, error) {
+	switch src := Source(s); src {
+	case SourceLocal, SourceLDAP, SourceSCIM, SourceOIDC, SourceOAuth, SourceBuiltin:
+		return src, nil
+	default:
+		return "", fmt.Errorf("%w: unknown source %q", ErrInvalid, s)
+	}
+}
 
 // Limits of the text fields, in bytes.
 const (
@@ -350,6 +371,21 @@ func ValidateSubject(s string) error {
 		return err
 	}
 
+	// Defense in depth: Validate refuses this subject for any other kind
+	// too; this check stays so that no path makes a person, a service or a
+	// workload with the subject of the agent record. Only the model connect
+	// request makes that record, through ValidateAgentRecord, which never
+	// calls this function. This function writes no audit entry. On the
+	// server, CreatePrincipal writes the denied entry for the refusal. The
+	// host command create-temp-admin calls it too, before it opens the
+	// database: its refusal is a usage error and has no entry. The temporary
+	// administrator service and the host token issuer call it again on that
+	// path only.
+	if s == AgentSubject {
+		return fmt.Errorf("%w: %w: %q is the subject of the agent record, which only the model connect request makes",
+			ErrReservedSubject, ErrAgentSubjectReserved, s)
+	}
+
 	if IsDevSubject(s) {
 		return fmt.Errorf("%w: %q starts with %q, which only the dev sign-in of opendustpan dev uses",
 			ErrReservedSubject, s, DevSubjectPrefix)
@@ -373,6 +409,18 @@ func refuseNamespaceServiceSubject(s string) error {
 	}
 
 	return nil
+}
+
+// refuseBuiltinPrincipal returns ErrReservedSubject for a principal of the
+// source builtin: the server makes these records at the install and keeps
+// them, and no API deletes them.
+func refuseBuiltinPrincipal(p Principal) error {
+	if p.Source != SourceBuiltin {
+		return nil
+	}
+
+	return fmt.Errorf("%w: %q is a principal of the source builtin, which the server makes and keeps",
+		ErrReservedSubject, p.Subject)
 }
 
 // checkSubjectForm checks the form of a subject and that no bootstrap admin
@@ -542,8 +590,23 @@ func validateText(field, s string, maxLen int) error {
 // the times: the Service sets them. It returns ErrBreakGlassKind when a
 // principal that is not a person is marked as a break-glass account.
 func (p Principal) Validate() error {
-	if err := ValidateSubject(p.Subject); err != nil {
-		return err
+	// The subject of the agent record never goes through ValidateSubject,
+	// which reserves it: only the model connect request makes that record.
+	// The subject is then the constant AgentSubject, so no other check of
+	// its form applies.
+	//
+	// Defense in depth: ValidateAgentRecord refuses another subject for the
+	// kind agent too; this check stays so that a caller that stores the
+	// principal without the record never stores an agent with another subject.
+	if p.Kind == KindAgent && p.Subject != AgentSubject {
+		return fmt.Errorf("%w: the kind %q takes the subject %q, not %q",
+			ErrInvalid, p.Kind, AgentSubject, p.Subject)
+	}
+
+	if p.Kind != KindAgent {
+		if err := ValidateSubject(p.Subject); err != nil {
+			return err
+		}
 	}
 
 	// Defense in depth: ValidateSubject refuses this subject too; this check
@@ -551,6 +614,17 @@ func (p Principal) Validate() error {
 	// subject of the namespace service principal through Validate.
 	if err := refuseNamespaceServiceSubject(p.Subject); err != nil {
 		return err
+	}
+
+	// Defense in depth: the grant service and the member add refuse the kind
+	// agent too; this check stays so that a record of the kind agent that a
+	// sign-in method or a directory sync made never validates. Only the
+	// source local makes it: the model connect request, through
+	// ValidateAgentRecord. Validate writes no audit entry: the service that
+	// calls it writes the denied entry for the refusal.
+	if p.Kind == KindAgent && p.Source != SourceLocal {
+		return fmt.Errorf("%w: the kind %q takes the source %q, not %q",
+			ErrInvalid, p.Kind, SourceLocal, p.Source)
 	}
 
 	return p.validateFields()
@@ -645,11 +719,24 @@ func (p Principal) validateNamespace() error {
 }
 
 // validateSource returns ErrInvalid for a source that is not local, ldap,
-// scim, oidc or oauth.
+// scim, oidc, oauth or builtin.
 func validateSource(s Source) error {
+	if _, err := ParseSource(string(s)); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+// checkGroupSource returns ErrInvalid for a source that a group cannot
+// have. A group has its own allowlist: builtin is only the source of a
+// principal that the server makes at the install.
+func checkGroupSource(s Source) error {
 	switch s {
 	case SourceLocal, SourceLDAP, SourceSCIM, SourceOIDC, SourceOAuth:
 		return nil
+	case SourceBuiltin:
+		return fmt.Errorf("%w: a group cannot have the source %q", ErrInvalid, s)
 	default:
 		return fmt.Errorf("%w: unknown source %q", ErrInvalid, s)
 	}
@@ -662,7 +749,7 @@ func (g Group) Validate() error {
 		return err
 	}
 
-	if err := validateSource(g.Source); err != nil {
+	if err := checkGroupSource(g.Source); err != nil {
 		return err
 	}
 

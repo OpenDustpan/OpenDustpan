@@ -70,6 +70,40 @@ type RecorderParts struct {
 	Wrapper secret.Wrapper
 }
 
+// allowApplyGate is a job.ApplyClaimGate that accepts every apply phase. The
+// harness passes it because its cases do not check the claim gate: a recorder
+// or a claimer without a gate denies every apply.
+type allowApplyGate struct{}
+
+// ApplyClaimHeld implements job.ApplyClaimGate.
+func (allowApplyGate) ApplyClaimHeld(context.Context, job.PhaseClaim) error { return nil }
+
+// dropDenials is a job.DenialAuditor that keeps no entry. The harness passes it
+// with allowApplyGate: the gate denies nothing, so no entry is lost.
+type dropDenials struct{}
+
+// Append implements job.DenialAuditor.
+func (dropDenials) Append(_ context.Context, _ namespace.Fence, e audit.Entry) (audit.Entry, error) {
+	return e, nil
+}
+
+// allowApplyClaimer returns a claimer over the stores whose apply gate accepts
+// every apply phase, for the cases that do not check the claim gate. It sets
+// the gate and the denial auditor of cfg, and stops the test when the claimer
+// cannot be built.
+func allowApplyClaimer(tb testing.TB, cfg job.ApplyClaimerConfig) *job.DurableClaimer {
+	tb.Helper()
+
+	cfg.Gate, cfg.Denials = allowApplyGate{}, dropDenials{}
+
+	c, err := job.NewApplyClaimer(cfg)
+	if err != nil {
+		tb.Fatalf("claimer with the apply gate: %v", err)
+	}
+
+	return c
+}
+
 // noRefusals is a scopeaudit.Recorder and a scopeaudit.IntegrityRecorder that
 // drops every refusal: the cases read a refusal as the error of the call.
 type noRefusals struct{}
@@ -136,9 +170,16 @@ func NewRecorderHarnessWithRetention(
 	}
 
 	rec, err := job.NewRecorder(job.RecorderConfig{
-		Store: parts.Records, Jobs: parts.Harness.Jobs, Blobs: artifacts, Sealer: sealer,
-		Namespaces: parts.Harness.Namespaces, Retention: retention, Now: time.Now,
-		Log: slog.New(slog.DiscardHandler),
+		Store:       parts.Records,
+		Jobs:        parts.Harness.Jobs,
+		Blobs:       artifacts,
+		Sealer:      sealer,
+		Namespaces:  parts.Harness.Namespaces,
+		Retention:   retention,
+		ApplyGate:   allowApplyGate{},
+		DenialAudit: dropDenials{},
+		Now:         time.Now,
+		Log:         slog.New(slog.DiscardHandler),
 	})
 	if err != nil {
 		t.Fatalf("recorder: %v", err)
@@ -316,7 +357,8 @@ func stepsOf(t *testing.T, h RecorderHarness, a *job.Assignment) []job.StepRecor
 func endRecord(a *job.Assignment, name string, exit int) job.StepRecord {
 	return job.StepRecord{
 		Name: name, Token: a.Claim.Claim.Token, ExitCode: exit, StartedAt: time.Time{}, FinishedAt: time.Time{},
-		Log: nil,
+		Log:     nil,
+		Earlier: nil,
 	}
 }
 

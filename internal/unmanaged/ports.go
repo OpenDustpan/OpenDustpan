@@ -330,10 +330,11 @@ type ScanAdvance struct {
 	Update    ScanUpdate
 }
 
-// ScanStore is the persistence port of sweep targets and sweeps. Every write
-// checks the fence of the namespace in the same transaction. Every adapter
-// runs the suite in unmanagedtest.
-type ScanStore interface {
+// ScanTargetStore is the part of the sweep store that holds the targets, the
+// end of a sweep with its report key, and the read of that key. Every write
+// checks the fence of the namespace in the same transaction. It is a part of
+// its own because the linter limits the number of methods of one interface.
+type ScanTargetStore interface {
 	// CreateTarget creates t and appends e. It returns ErrInvalidTarget,
 	// also for a pool of another namespace or a pool whose purpose is jobs,
 	// not sweeps. The purpose of a pool is set when the pool is made and
@@ -353,6 +354,21 @@ type ScanStore interface {
 	DeleteTarget(ctx context.Context, ns namespace.Name, name string, fence namespace.Fence, e audit.Entry) error
 	// Targets returns the targets of ns ordered by name.
 	Targets(ctx context.Context, ns namespace.Name) ([]Target, error)
+	// CompleteScan ends the claim and the sweep of c in one transaction. It
+	// stores the report key for ScanEventUploaded and no key for ScanEventFail.
+	// It returns ErrClaimLost for a stale or foreign claim, ErrInvalidScan,
+	// ErrNotFound, ErrTransition and namespace.ErrFenced.
+	CompleteScan(ctx context.Context, c ScanCompletion, fence namespace.Fence, e audit.Entry) (Scan, error)
+	// ScanReportKey returns the stored report key of the sweep id of ns, or
+	// the empty string when the sweep has no report.
+	ScanReportKey(ctx context.Context, ns namespace.Name, id string) (string, error)
+}
+
+// ScanStore is the persistence port of sweep targets and sweeps. Every write
+// checks the fence of the namespace in the same transaction. Every adapter
+// runs the suite in unmanagedtest.
+type ScanStore interface {
+	ScanTargetStore
 	// StartScan stores s with the status ScanQueued and appends e. For a
 	// cloud sweep, it starts the durable operation that a runner of the pool
 	// of the target claims, in the same transaction. It returns
@@ -361,8 +377,8 @@ type ScanStore interface {
 	// end, ErrNotFound for an unknown target, and namespace.ErrFenced.
 	StartScan(ctx context.Context, s Scan, fence namespace.Fence, e audit.Entry) (Scan, error)
 	// AdvanceScan applies a.Event with a.Update to the sweep a.ID of
-	// a.Namespace, by NextScan. At an end status, it appends e with the
-	// counts of the sweep. It returns the new sweep, ErrInvalidScan for an
+	// a.Namespace, by NextScan. For dispatch, claim, release and each
+	// move to an end status, it appends e in the same transaction. It returns the new sweep, ErrInvalidScan for an
 	// advance that fails CheckAdvance, ErrNotFound, ErrTransition and
 	// namespace.ErrFenced.
 	AdvanceScan(ctx context.Context, a ScanAdvance, fence namespace.Fence, e audit.Entry) (Scan, error)

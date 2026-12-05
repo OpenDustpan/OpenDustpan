@@ -55,7 +55,11 @@ The TOTP port SHALL count each failed TOTP check at the sign-in on the factor, a
 
 ### Requirement: restore-keeps-second-factor-safe
 
-A restore SHALL NOT make a used recovery code valid again, SHALL NOT end a lock of a TOTP factor (the step-up lock or the sign-in lock) or make a used step valid again, except in one case: a factor that the restored data does not hold (the person enrolled it after the backup) has no factor in the restored data, so its lock ends with its attempts row and the restore SHALL write one audit entry with the count of such factors, and SHALL leave no TOTP attempts row of a factor that the restored data does not have. A backup SHALL carry no recovery code, and a restore that replaces access SHALL empty the recovery codes and, when it removes one or more codes, write one audit entry that names the reason. A restore that removes no recovery code SHALL write no such entry.
+A restore SHALL NOT make a used recovery code valid again, and SHALL NOT make a used step valid again. A restore SHALL NOT end a lock of a TOTP factor (the step-up lock or the sign-in lock) while the restored data holds a factor of the same person. The restore SHALL match a lock to a person, not to a factor ID. If the restored data holds no factor of the person, the lock ends with the attempts row of the factor, and the restore SHALL write one audit entry with the count of such factors. If the match cannot be made, the lock SHALL carry over (fail closed). A restore SHALL leave no TOTP attempts row of a person that the restored data does not have.
+
+A restore that loses the disable of a factor SHALL write one audit entry for each such factor. There is no exception. The ConfirmTOTP, EnrollTOTP, ResetTOTP and AcceptStep refusals SHALL write their denial entry in the same transaction as the refusal. The AcceptStep refusals are `ErrNotFound` (no reservation), `ErrExpired` (an expired reservation), `ErrUsed` (a consumed reservation, or a step that is not higher than the stored step) and `ErrDisabled` (any reservation of a factor that the step-up failures disabled, also the reservation of the attempt that disabled it). The server audits each call that reaches it, so the refusal of a stale reservation for a disabled factor writes its denial entry as the other refusals do. The entry is added; no guard is removed. There is no exception.
+
+A backup SHALL carry no recovery code, and a restore that replaces access SHALL empty the recovery codes and, when it removes one or more codes, write one audit entry that names the reason. A restore that removes no recovery code SHALL write no such entry.
 
 #### Scenario: Older backup and a used recovery code
 - **WHEN** a person uses a recovery code and a restore of an older backup replaces access
@@ -65,17 +69,77 @@ A restore SHALL NOT make a used recovery code valid again, SHALL NOT end a lock 
 - **WHEN** a restore of an older backup replaces access and no recovery code exists
 - **THEN** the audit log has no entry about recovery codes
 
+#### Scenario: Refused step with a denial entry
+- **WHEN** `AcceptStep` gets a step that is not higher than the stored step
+- **THEN** it returns `stepup.ErrUsed`
+- **AND** one denial entry is in the audit log, written in the same transaction as the refusal
+
+#### Scenario: Stale reservation of a disabled factor
+- **WHEN** `AcceptStep` gets a reservation of a factor that the step-up failures disabled
+- **THEN** it returns `stepup.ErrDisabled`
+- **AND** exactly one denial entry is in the audit log, written in the same transaction as the refusal
+
+#### Scenario: Reservation of the attempt that disabled the factor
+- **WHEN** `AcceptStep` gets the reservation of the attempt whose failure count disabled the factor
+- **THEN** it returns `stepup.ErrDisabled`, also for a valid code
+- **AND** the reservation stays unconsumed and exactly one denial entry is in the audit log
+
+#### Scenario: Valid reservation after a lock
+- **WHEN** a lock has been set by the same attempt or by a concurrent attempt, and `AcceptStep` gets a valid reservation
+- **THEN** the step is accepted, because a lock only stops new attempts
+
 #### Scenario: Restore during a lock
 - **WHEN** a TOTP factor is locked and a restore of an older backup runs
 - **THEN** the lock holds after the restore
 - **AND** a step that the person used before the restore stays refused
 
 #### Scenario: Factor not in the backup
-- **WHEN** a restore replaces access and the restored data does not have a factor that has a TOTP attempts row
-- **THEN** no attempts row of that factor stays and the audit log has one entry that gives the count
+- **WHEN** a restore replaces access and the restored data holds no factor of a person who has a TOTP attempts row
+- **THEN** no attempts row of that person stays and the audit log has one entry that gives the count
 
 #### Scenario: Locked factor enrolled after the backup
-- **WHEN** a TOTP factor is locked, the person enrolled it after the backup, and a restore of that backup replaces access
-- **THEN** the lock ends with the factor, because the restored data has no such factor
+- **WHEN** a TOTP factor is locked, the person enrolled it after the backup, a restore of that backup replaces access, and the restored data holds no factor of the person
+- **THEN** the lock ends with the attempts row of the factor
 - **AND** the audit log has one entry that gives the count of such factors
-- **AND** this is the only case where a restore ends a lock
+
+#### Scenario: Second restored factor of the same person
+- **WHEN** a TOTP factor is locked, the person enrolled it after the backup, and the restored data holds another factor of the same person
+- **THEN** the lock carries over to the person, and the sign-in with the restored factor is refused with `ErrLocked` until the lock duration ends
+- **AND** the refusal has an audit entry
+
+#### Scenario: Restore loses a disable
+- **WHEN** a person disabled a factor, and a restore of an older backup replaces access with the factor enabled
+- **THEN** the audit log has one entry for that factor
+
+#### Scenario: Refusal and denial entry
+- **WHEN** ConfirmTOTP, EnrollTOTP or ResetTOTP refuses a call
+- **THEN** the denial entry is written in the same transaction as the refusal
+- **AND** no refusal exists without its entry
+
+#### Scenario: Restore of a damaged second-factor row
+- **WHEN** a restore reads a TOTP factor row with a sealed value, a flag, a number, a text or a failure count that the check of the row refuses
+- **THEN** the restore fails as `ErrCorrupt` and writes exactly one failure entry
+- **AND** the restore row and the failure entry hold only the stable text of the sentinel, and no value from the backup
+- **AND** the server log line names the table and the column of the check, and does not hold the bad value
+- **AND** no second-factor row of the backup is applied
+
+### Requirement: second-factor-writes-refuse-non-person
+
+Each write of an adapter of `stepup.TOTPStore`, `mfa.RecoveryCodeStore` and `mfa.PendingStore` that takes a principal ID SHALL refuse a principal that is not a person, in the same transaction that locks the principal row, with the refusal that the passkey store gives: the sentinel of the port (`stepup.ErrInvalid` for the TOTP port, `mfa.ErrInvalid` for the other two) wrapped with `principal.ErrNotFound`. The writes are `EnrollTOTP`, `ReplaceRecoveryCodes`, `UseRecoveryCode` and `CreatePending`. A refused write SHALL leave no row, as the passkey store does. A principal that does not exist SHALL get the same refusal. No principal of another kind can hold a second factor.
+
+#### Scenario: Agent ID on a TOTP enroll
+- **WHEN** `EnrollTOTP` gets the ID of a principal of the kind `agent`
+- **THEN** the call returns `stepup.ErrInvalid` wrapped with `principal.ErrNotFound` and the store holds no factor of that ID
+
+#### Scenario: Agent ID on a recovery code write
+- **WHEN** `ReplaceRecoveryCodes` or `UseRecoveryCode` gets the ID of a principal of the kind `agent`
+- **THEN** the call returns `mfa.ErrInvalid` wrapped with `principal.ErrNotFound` and the store holds no code of that ID
+
+#### Scenario: Agent ID on a pending sign-in
+- **WHEN** `CreatePending` gets a pending sign-in whose person ID is the ID of a principal of the kind `agent`
+- **THEN** the call returns `mfa.ErrInvalid` wrapped with `principal.ErrNotFound` and the store holds no pending sign-in for that ID
+
+#### Scenario: Missing principal
+- **WHEN** one of the four writes gets an ID that no principal has
+- **THEN** the call returns the same refusal and the store holds no row
+

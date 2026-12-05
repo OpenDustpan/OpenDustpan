@@ -57,6 +57,7 @@ func freshApproveRig(t *testing.T, policy freshstep.Policy, kind identity.Kind) 
 		Workers: nil, Pools: nil, Authenticator: kindAuthenticator{kind: kind}, Authorizer: r.authz,
 		Audit: r.entries, OnAuditFailure: nil, DenialLimiter: nil, Sessions: nil,
 		Logger: slog.New(slog.DiscardHandler), Logs: nil, Cursors: nil,
+		Freezes: nil, Now: nil,
 		Approvers:   gate.ApproverPolicy{Production: false, IsDev: nil},
 		FreshPolicy: policy,
 	})

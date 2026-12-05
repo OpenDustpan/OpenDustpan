@@ -116,9 +116,9 @@ func nonAdminCaller() identity.Principal {
 	}
 }
 
-// adminCaller returns the bootstrap administrator caller, which the reach
+// reachAdminCaller returns the bootstrap administrator caller, which the reach
 // check does not limit.
-func adminCaller() identity.Principal {
+func reachAdminCaller() identity.Principal {
 	caller := nonAdminCaller()
 	caller.Admin = true
 
@@ -262,7 +262,7 @@ func TestInstallationReachPrincipalServiceAdmin(t *testing.T) {
 	svc, st := openPrincipalService(t, falseReach{})
 	putNamespacePrincipal(t, st, "p9")
 
-	caller := adminCaller()
+	caller := reachAdminCaller()
 
 	_, err := svc.UpdatePrincipal(t.Context(), testEntry(), caller, "p9", principal.Change{DisplayName: nil})
 	if err != nil {
@@ -297,7 +297,7 @@ func runReachCase(t *testing.T, tc reachOp) {
 	putNamespacePrincipal(t, st, tc.id)
 
 	if tc.disabled {
-		if derr := svc.DisablePrincipal(t.Context(), testEntry(), adminCaller(), tc.id); derr != nil {
+		if derr := svc.DisablePrincipal(t.Context(), testEntry(), reachAdminCaller(), tc.id); derr != nil {
 			t.Fatalf("prepare a disabled principal: %v", derr)
 		}
 	}
@@ -393,7 +393,7 @@ func runPrincipalListCase(t *testing.T, tc principalListCase) {
 	putInstallationPrincipal(t, st, "prn-inst")
 	putNamespacePrincipal(t, st, "prn-ns")
 
-	page, err := svc.ListPrincipals(t.Context(), principal.PageRequest{Prefix: "", Cursor: "", Limit: 0}, "")
+	page, err := svc.ListPrincipals(t.Context(), principal.PageRequest{Prefix: "", Cursor: "", Limit: 0}, "", "")
 	if tc.wantErr != nil {
 		if !errors.Is(err, tc.wantErr) {
 			t.Fatalf("ListPrincipals error = %v, want it to wrap %v", err, tc.wantErr)

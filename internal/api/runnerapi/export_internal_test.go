@@ -6,8 +6,11 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 
+	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
@@ -20,6 +23,14 @@ func WriteError(ctx context.Context, w http.ResponseWriter, logger *slog.Logger,
 	h.writeError(ctx, w, err)
 }
 
+// CheckRegisterBody calls the decode and the bounds of a register body, with no
+// registry behind it, and returns its error.
+func CheckRegisterBody(raw []byte) error {
+	var req claimRegisterRequest
+
+	return decodeRegisterBody(raw, &req)
+}
+
 // JobPhaseOf calls the check that every step route makes first, on the
 // handler h and the session sess. It returns the error of the check.
 func JobPhaseOf(ctx context.Context, h *Handler, sess runner.Session) error {
@@ -28,6 +39,63 @@ func JobPhaseOf(ctx context.Context, h *Handler, sess runner.Session) error {
 	c.session = sess
 
 	_, err := h.jobPhaseOf(httptest.NewRequestWithContext(ctx, http.MethodPost, "/", http.NoBody), &c)
+
+	return err
+}
+
+// CheckSessionEmptySubject calls the session check of h for a step-end report
+// whose proof header has a well-formed form and no sub= field, so that the
+// parse of the header passes and the subject is empty. It returns the error of
+// the check.
+func CheckSessionEmptySubject(ctx context.Context, h *Handler) error {
+	r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/", strings.NewReader("{}"))
+	r.Header.Set(protocol.HeaderRelease, "0.4.0")
+	r.Header.Set(protocol.HeaderProof, "v1 x=a t=1 n=b sig=AA")
+
+	var c call
+
+	rt := Route{Method: http.MethodPost, Path: protocol.PathSessionStepEnd, Scope: Scope(0), Actions: nil, Serve: nil}
+
+	return h.checkSession(r, rt, &c)
+}
+
+// SignedHashOfStepEnd calls the hash step of the proof check of h for a
+// step-end report with a valid release header and the body body. It returns
+// the error of the step.
+func SignedHashOfStepEnd(ctx context.Context, h *Handler, body io.Reader) error {
+	r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/", body)
+	r.Header.Set(protocol.HeaderRelease, "0.4.0")
+
+	var c call
+
+	rt := Route{Method: http.MethodPost, Path: protocol.PathSessionStepEnd, Scope: Scope(0), Actions: nil, Serve: nil}
+
+	_, err := h.signedHash(r, rt, &c)
+
+	return err
+}
+
+// SweepPoll names the runner and the pool of a poll for a sweep.
+type SweepPoll struct {
+	Runner    string
+	Pool      string
+	Namespace namespace.Name
+}
+
+// ClaimSweepWith calls the sweep claim of the poll on h with sweeps in place of
+// the sweep claimer of h, for the runner and the pool of p. It returns the
+// error of the claim.
+func ClaimSweepWith(ctx context.Context, h *Handler, sweeps runner.SweepClaimer, p SweepPoll) error {
+	var (
+		rn   runner.Runner
+		pool runner.Pool
+	)
+
+	rn.ID, pool.ID, pool.Namespace = p.Runner, p.Pool, p.Namespace
+	h.sweeps = sweeps
+
+	_, _, err := h.claimSweep(httptest.NewRequestWithContext(ctx, http.MethodPost, "/", http.NoBody), &rn, &pool,
+		[]durable.Kind{runner.SweepKind(p.Pool)}, nil)
 
 	return err
 }
@@ -54,6 +122,33 @@ func PutLog(ctx context.Context, h *Handler, sess runner.Session, p LogPut) (int
 
 	w := httptest.NewRecorder()
 	h.putLog(w, r, &c)
+
+	return w.Code, w.Body.Bytes()
+}
+
+// SweepReportCall is a sweep report upload: the hash that the proof signed,
+// the reader of the body and its declared size, or -1 for an unknown size.
+type SweepReportCall struct {
+	Signed []byte
+	Body   io.Reader
+	// Length is the declared size of the body, or -1 for an unknown size.
+	Length int64
+}
+
+// SweepReportPut calls the handler of a sweep report on h, for the session
+// sess, with the upload p. It skips the proof check, so that a test reaches
+// each check of the handler alone. It returns the status and the body of the
+// answer.
+func SweepReportPut(ctx context.Context, h *Handler, sess runner.Session, p SweepReportCall) (int, []byte) {
+	var c call
+
+	c.session, c.contentSHA256 = sess, p.Signed
+
+	r := httptest.NewRequestWithContext(ctx, http.MethodPut, "/", p.Body)
+	r.ContentLength = p.Length
+
+	w := httptest.NewRecorder()
+	h.sweepReport(w, r, &c)
 
 	return w.Code, w.Body.Bytes()
 }

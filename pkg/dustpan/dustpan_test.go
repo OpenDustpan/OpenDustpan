@@ -23,6 +23,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/dustpan"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/workspace"
@@ -39,6 +40,18 @@ type fixture struct {
 	store  *sqlite.Store
 	server *httptest.Server
 	srv    *dustpan.Server
+}
+
+// scope returns the scope of the namespace name, with its stable ID.
+func (f fixture) scope(t *testing.T, name namespace.Name) notify.Scope {
+	t.Helper()
+
+	ns, err := f.store.GetNamespace(t.Context(), name)
+	if err != nil {
+		t.Fatalf("namespace %s: %v", name, err)
+	}
+
+	return notify.NewNamespaceScope(ns.ID, ns.Name)
 }
 
 func newFixture(t *testing.T) fixture {

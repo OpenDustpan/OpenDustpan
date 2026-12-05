@@ -125,7 +125,7 @@ func TestPrincipalServiceWithoutReachSourceFailsClosed(t *testing.T) {
 
 	req := principal.PageRequest{Prefix: "", Cursor: "", Limit: 0}
 
-	_, err = svc.ListPrincipals(t.Context(), req, principal.Kind(""))
+	_, err = svc.ListPrincipals(t.Context(), req, principal.Kind(""), "")
 	if !errors.Is(err, principal.ErrMissingDependency) {
 		t.Fatalf("ListPrincipals without a reach source = %v, want principal.ErrMissingDependency", err)
 	}

@@ -1,11 +1,11 @@
 ## ADDED Requirements
 
-### Requirement: Member add needs cover
+### Requirement: Member add checks cover in its transaction
 
-When a member add gives a principal an act-as path through a group that holds principal:manage-tokens, the server SHALL refuse the add unless the reach of the caller covers the reach of each target principal.
+When a member add gives a principal an act-as path through a group that holds principal:manage-tokens, the server SHALL check in the write transaction that the reach of the caller covers the reach of each target principal.
 
 #### Scenario: Non-covering add refused
-- **WHEN** the caller reach does not cover a target of the group
+- **WHEN** the caller reach does not cover a target of the group at the time of the write
 - **THEN** the server answers 403 and adds no membership
 
 #### Scenario: Covering add allowed
@@ -16,10 +16,6 @@ When a member add gives a principal an act-as path through a group that holds pr
 - **WHEN** two adds run at the same time and one invalidates the cover of the other
 - **THEN** the server refuses the add that no longer has cover
 
-### Requirement: Write access protects a group
-
-Where a group holds write access to every state, the server SHALL treat the group as protected.
-
-#### Scenario: Group becomes protected
-- **WHEN** a grant gives write access to every state to a group with no identity provider members
-- **THEN** the server keeps the grant, protects the group and flags the edge
+#### Scenario: Member add with no check
+- **WHEN** a code path calls the store to add a member with no cover check
+- **THEN** the store refuses the add and writes no membership and no audit entry

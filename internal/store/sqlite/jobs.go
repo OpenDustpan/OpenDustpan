@@ -29,6 +29,7 @@ type JobStore interface {
 	job.RecordStore
 	job.ArtifactKeyStore
 	job.FinalVersionReader
+	job.RedactionStore
 }
 
 // Jobs returns the stores of jobs and change freezes. Each write checks the
@@ -440,6 +441,14 @@ func (t *jobTx) ActiveFreeze(ctx context.Context, ns namespace.Name, at time.Tim
 		return "", false, fmt.Errorf("select active freeze: %w", err)
 	}
 
+	// Defense in depth: the query is an inner join that returns no row when
+	// no freeze is active, so an empty ID does not come from it. This check
+	// stays so that a changed query or a row with an empty ID never counts
+	// as "no freeze": the dispatch fails closed.
+	if id == "" {
+		return "", false, fmt.Errorf("%w: an active freeze of namespace %s has an empty ID", job.ErrFreezeDamaged, ns)
+	}
+
 	return id, true, nil
 }
 
@@ -493,6 +502,12 @@ func (t *jobTx) InsertFreeze(ctx context.Context, f jobstore.FreezeRow) error {
 		CreatedBy: f.CreatedBy, EndedBy: f.EndedBy,
 	})
 	if err != nil {
+		// The insert conflicts on the ID alone, so the conflict on the index of
+		// the open freezes is the only unique violation that reaches here.
+		if isUniqueViolation(err) && strings.Contains(err.Error(), "job_freezes.namespace_id") {
+			return fmt.Errorf("%w: freeze %s", job.ErrFreezeActive, f.ID)
+		}
+
 		return fmt.Errorf("insert freeze: %w", err)
 	}
 
@@ -527,8 +542,13 @@ func (t *jobTx) SetFreezeEnd(ctx context.Context, id string, endsMs int64, by st
 }
 
 // Freezes implements jobstore.Tx.
-func (t *jobTx) Freezes(ctx context.Context, ns namespace.Name, sinceMs int64) ([]jobstore.FreezeRow, error) {
-	rows, err := t.q.ListJobFreezes(ctx, db.ListJobFreezesParams{Namespace: ns.String(), SinceMs: sinceMs})
+func (t *jobTx) Freezes(
+	ctx context.Context, ns namespace.Name, sinceMs int64, after jobstore.FreezeAfter, limit int,
+) ([]jobstore.FreezeRow, error) {
+	rows, err := t.q.ListJobFreezes(ctx, db.ListJobFreezesParams{
+		Namespace: ns.String(), SinceMs: sinceMs, AfterStartsMs: after.StartsMs, AfterID: after.ID,
+		MaxRows: int64(limit),
+	})
 	if err != nil {
 		return nil, fmt.Errorf("select freezes: %w", err)
 	}

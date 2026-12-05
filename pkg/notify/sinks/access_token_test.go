@@ -74,7 +74,7 @@ func TestCreateWithAnAccessToken(t *testing.T) {
 func checkStoredWithoutToken(t *testing.T, f fixture, id string) {
 	t.Helper()
 
-	sealed, err := f.store.SinkSecrets(t.Context(), shop, id)
+	sealed, err := f.store.SinkSecrets(t.Context(), scopeOfShop(), id)
 	if err != nil || len(sealed) != 2 {
 		t.Fatalf("stored items = %d (%v), want 2", len(sealed), err)
 	}

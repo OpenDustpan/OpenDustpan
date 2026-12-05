@@ -35,7 +35,7 @@ func sqliteRegistryBackupTables() []sqliteBackupTable {
 		},
 		{
 			table:   "registry_keys",
-			columns: []string{backupColNamespaceID, "fingerprint", "armored_key", "added_by", "added_at_ms"},
+			columns: []string{backupColNamespaceID, "fingerprint", "armored_key", "added_by", backupColAddedAtMs},
 		},
 	}
 }

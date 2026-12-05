@@ -128,9 +128,15 @@ var families = map[identity.Action]Family{
 	identity.ActionInstallationReadGates: FamilyOperator,
 	// The gates, the access limits and the approval rules of the installation
 	// act on every namespace, so a write of them is an operator action.
-	identity.ActionInstallationManageGates: FamilyOperator,
-	identity.ActionServerMaintenance:       FamilyOperator,
-	identity.ActionServerObserve:           FamilyOperator,
+	identity.ActionInstallationManageGates:             FamilyOperator,
+	identity.ActionServerMaintenance:                   FamilyOperator,
+	identity.ActionServerObserve:                       FamilyOperator,
+	identity.ActionServerSweepArtifacts:                FamilyOperator,
+	identity.ActionServerSweepBlobs:                    FamilyOperator,
+	identity.ActionServerSweepCheckpoints:              FamilyOperator,
+	identity.ActionServerPruneNameLocks:                FamilyOperator,
+	identity.ActionServerExpireTemporaryAdministrators: FamilyOperator,
+	identity.ActionServerSweepAgentReveals:             FamilyOperator,
 	// The version rows of the server processes: the list, and the delete of
 	// the row of a process that died.
 	identity.ActionServerReadInstances:  FamilyOperator,
@@ -149,6 +155,9 @@ var families = map[identity.Action]Family{
 	// The marker of the first administrator and the open offer. The offer
 	// action has no family on purpose: only Admin passes the authorizer.
 	identity.ActionServerReadFirstAdministrator: FamilyOperator,
+	// The break-freeze action is held through a grant on the installation only
+	// (RoleFreezeBreaker). It is not a data action of a namespace.
+	identity.ActionNamespaceBreakFreeze: FamilyOperator,
 
 	identity.ActionServerReadPrincipals:    FamilyAdministration,
 	identity.ActionServerManagePrincipals:  FamilyAdministration,
@@ -217,6 +226,7 @@ var families = map[identity.Action]Family{
 	identity.ActionUnitRestore:                       FamilyData,
 	identity.ActionUnitLock:                          FamilyData,
 	identity.ActionUnitPurge:                         FamilyData,
+	identity.ActionUnitRedact:                        FamilyData,
 	identity.ActionUnitReadAccess:                    FamilyData,
 	identity.ActionUnitSetContext:                    FamilyData,
 	identity.ActionNamespaceSetContext:               FamilyData,
@@ -225,8 +235,10 @@ var families = map[identity.Action]Family{
 	identity.ActionJobReadPlans:                      FamilyData,
 	identity.ActionJobCancel:                         FamilyData,
 	identity.ActionJobApprove:                        FamilyData,
+	identity.ActionJobReconcile:                      FamilyData,
 	identity.ActionNamespaceReadRunners:              FamilyData,
 	identity.ActionNamespaceManageRunners:            FamilyData,
+	identity.ActionNamespaceManageAgentRuns:          FamilyData,
 	identity.ActionUnitDefineSteps:                   FamilyData,
 	identity.ActionProfileRead:                       FamilyData,
 	identity.ActionProfileWrite:                      FamilyData,
@@ -240,6 +252,7 @@ var families = map[identity.Action]Family{
 	identity.ActionRegistryPublish:                   FamilyData,
 	identity.ActionRegistryManageKeys:                FamilyData,
 	identity.ActionNamespaceManageIssuer:             FamilyData,
+	identity.ActionNamespaceManageFreezes:            FamilyData,
 
 	identity.ActionCallerRead:               FamilySelf,
 	identity.ActionRoleRead:                 FamilySelf,
@@ -551,15 +564,27 @@ type GrantStore interface {
 	// holds with one of roles, on any object, in one query. It serves
 	// list-objects.
 	GrantsWithRoles(ctx context.Context, subjects []Subject, roles []string) ([]Grant, error)
-	// CreateNamespaceWithGrant persists ns, g and e in one transaction: the
-	// creator of a namespace holds the namespace-admin role on it from the
-	// start. A grant with no ID stores the namespace and the entry alone. It
-	// returns namespace.ErrAlreadyExists when the name is taken. With a grant
-	// it keeps the entry e in the scope audit.ServerScope and appends the same
-	// grant entry in the chain of the new namespace, so the chain starts with
-	// the grant of its creator.
-	CreateNamespaceWithGrant(ctx context.Context, ns namespace.Namespace, g Grant, e audit.Entry) error
+	// CreateNamespaceWithGrants persists ns, grants and their entries in one
+	// transaction: the creator of a namespace holds the namespace-admin role
+	// on it from the start, and the housekeeping principals hold their roles
+	// on it. An empty list of grants stores the namespace and the entry e
+	// alone. It returns namespace.ErrAlreadyExists when the name is taken, and
+	// ErrInvalid when a grant has no ID. The entry e stays in the scope
+	// audit.ServerScope. The store builds the entry of each grant from e, with
+	// the object GrantRef of the grant and the time of the grant. The entry of
+	// a grant whose holder is a housekeeping principal (HousekeepingSubject)
+	// has the reason NamespaceGrantsReason, and the entry of any other grant
+	// keeps the reason of e. The store appends
+	// it in the chain of the new namespace, in the order of grants, so the
+	// chain starts with the grants. A grant that fails to insert leaves no
+	// namespace row.
+	CreateNamespaceWithGrants(ctx context.Context, ns namespace.Namespace, grants []Grant, e audit.Entry) error
 }
+
+// NamespaceGrantsReason is the reason of the audit entry of each grant of a
+// housekeeping principal that GrantStore.CreateNamespaceWithGrants writes
+// with a new namespace.
+const NamespaceGrantsReason = "housekeeping grants of namespace creation"
 
 // GrantLookups reads the current grants that a change of who holds them
 // must check: the grants of one subject or of many, and where a role is
@@ -655,8 +680,30 @@ type Units interface {
 	UnitObjects(ctx context.Context, ids []string) (map[string]identity.Object, error)
 }
 
-// Store is the persistence port of roles and grants.
+// RecordingCreator creates a namespace, its creator grant and a conditional
+// audit entry in one transaction. The conditional append runs after the create
+// in the same transaction, in the audit scope of the new namespace. A failed
+// append rolls back the namespace, the grant and the entries.
+type RecordingCreator interface {
+	// CreateNamespaceWithGrantRecording persists ns, g and e as
+	// CreateNamespaceWithGrants does with one grant, and appends rec in the audit scope of the
+	// new namespace in the same transaction. It returns ErrAlreadyExists when
+	// the name is taken. A failed conditional append rolls the whole
+	// transaction back.
+	CreateNamespaceWithGrantRecording(
+		ctx context.Context,
+		ns namespace.Namespace,
+		g Grant,
+		e audit.Entry,
+		rec audit.Conditional,
+	) error
+}
+
+// Store is the persistence port of roles and grants. It embeds
+// audit.ServerStore so that the service writes the denied entry of a refusal
+// that changes no record.
 type Store interface {
+	audit.ServerStore
 	GrantStore
 	GrantLookups
 	RoleStore

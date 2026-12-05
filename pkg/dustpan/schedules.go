@@ -73,9 +73,11 @@ func durableOwner(cfg *settings) string {
 	return instance.NewID()
 }
 
-// jobSchedules returns the schedule of each job that s runs, with its
-// interval. A job without its service is left out.
-func (s *Server) jobSchedules() []durable.ScheduleSpec {
+// servicePruneSchedules returns the schedules that prune the data of the
+// services of the server: the inactivity of sessions, the deleted units, the
+// sign-in requests and the idempotency keys. Each one is left out when its
+// service is nil.
+func (s *Server) servicePruneSchedules() []durable.ScheduleSpec {
 	var specs []durable.ScheduleSpec
 
 	if s.tokens != nil {
@@ -106,10 +108,25 @@ func (s *Server) jobSchedules() []durable.ScheduleSpec {
 		})
 	}
 
+	return specs
+}
+
+// jobSchedules returns the schedule of each job that s runs, with its
+// interval. A job without its service is left out.
+func (s *Server) jobSchedules() []durable.ScheduleSpec {
+	specs := s.servicePruneSchedules()
+
 	if s.chain != nil {
 		specs = append(specs, durable.ScheduleSpec{
 			Name: auditChainScheduleName, Kind: kindAuditChain, Version: jobScheduleVersion,
 			Interval: s.auditChainPeriod(), Input: nil,
+		})
+	}
+
+	if s.recordPrune != nil {
+		specs = append(specs, durable.ScheduleSpec{
+			Name: decisionRecordPruneScheduleName, Kind: kindDecisionRecordPrune, Version: jobScheduleVersion,
+			Interval: s.recordPrunePeriod(), Input: nil,
 		})
 	}
 
@@ -181,6 +198,10 @@ func (s *Server) jobKinds() []durable.KindSpec {
 
 	if s.nameLocks.locks != nil {
 		kinds = append(kinds, s.nameLockPruneKind())
+	}
+
+	if s.recordPrune != nil {
+		kinds = append(kinds, s.decisionRecordPruneKind())
 	}
 
 	if s.artifactSweeper != nil {
@@ -330,6 +351,42 @@ func (s *Server) nameLockPruneKind() durable.KindSpec {
 				out, err := json.Marshal(res)
 				if err != nil {
 					return nil, fmt.Errorf("name lock prune: encode the result: %w", err)
+				}
+
+				return out, nil
+			}},
+		},
+	}
+}
+
+// recordPrunePeriod returns the period of the decision record prune.
+func (s *Server) recordPrunePeriod() time.Duration {
+	if s.recordPruneEvery > 0 {
+		return s.recordPruneEvery
+	}
+
+	return decisionRecordPruneEvery
+}
+
+// decisionRecordPruneKind returns the runner kind of the decision record
+// prune. Its step returns the error of a run, so the runner counts a failed
+// run as a failed attempt, and its output is the result of the run in JSON.
+// The run logs its own summary with its stop reason.
+func (s *Server) decisionRecordPruneKind() durable.KindSpec {
+	return durable.KindSpec{
+		Kind:       kindDecisionRecordPrune,
+		Version:    jobScheduleVersion,
+		MinVersion: jobScheduleVersion,
+		Steps: []durable.Step{
+			{Name: jobStepName, Run: func(ctx context.Context, _ durable.StepContext) ([]byte, error) {
+				res, err := s.recordPrune.run(ctx)
+				if err != nil {
+					return nil, fmt.Errorf("decision record prune: %w", err)
+				}
+
+				out, err := json.Marshal(res)
+				if err != nil {
+					return nil, fmt.Errorf("decision record prune: encode the result: %w", err)
 				}
 
 				return out, nil

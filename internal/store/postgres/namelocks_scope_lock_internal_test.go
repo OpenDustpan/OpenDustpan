@@ -163,8 +163,8 @@ func scopeLockEvents() *authgate.LockEvents {
 		Alert: notify.Notification{
 			ID:         ident.NewID(notify.IDPrefix),
 			Type:       notify.SignInLocked,
-			Scope:      audit.ServerScope,
-			Object:     notify.NotificationsObject(audit.ServerScope),
+			Scope:      notify.ServerScope(),
+			Object:     notify.NotificationsObject(notify.ServerScope()),
 			ObjectID:   "",
 			Subject:    "",
 			Agent:      "",

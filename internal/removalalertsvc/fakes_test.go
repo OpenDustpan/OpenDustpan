@@ -177,15 +177,15 @@ func (f *fakeOutbox) Append(_ context.Context, _ namespace.Fence, ns []notify.No
 }
 
 // Scopes implements notify.Outbox.
-func (f *fakeOutbox) Scopes(context.Context, string) ([]namespace.Name, error) { return nil, nil }
+func (f *fakeOutbox) Scopes(context.Context, string) ([]notify.Scope, error) { return nil, nil }
 
 // After implements notify.Outbox.
-func (f *fakeOutbox) After(context.Context, namespace.Name, int64, int) ([]notify.Notification, error) {
+func (f *fakeOutbox) After(context.Context, notify.Scope, int64, int) ([]notify.Notification, error) {
 	return nil, nil
 }
 
 // Cursor implements notify.Outbox.
-func (f *fakeOutbox) Cursor(context.Context, string, namespace.Name) (int64, error) { return 0, nil }
+func (f *fakeOutbox) Cursor(context.Context, string, notify.Scope) (int64, error) { return 0, nil }
 
 // MoveCursor implements notify.Outbox.
 func (f *fakeOutbox) MoveCursor(context.Context, namespace.Fence, notify.CursorMove) error {

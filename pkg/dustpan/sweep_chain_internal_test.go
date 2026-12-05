@@ -34,6 +34,8 @@ func sweepChainServer(
 		artifactSweeper:      nil,
 		supersededSweeper:    nil,
 		nameLocks:            nameLockPrune{locks: nil},
+		recordPrune:          nil,
+		recordPruneEvery:     0,
 		profileSessions:      nil,
 		profileSessionsEvery: 0,
 		issuer:               nil,

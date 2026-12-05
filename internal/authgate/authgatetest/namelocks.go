@@ -57,8 +57,9 @@ const (
 	shortLock = 300 * time.Millisecond
 	longLock  = time.Hour
 	waitLimit = 10 * time.Second
-	// clockSlack is how far the time of a lock can be from the time of the
-	// test: the store and the test read clocks of one host.
+	// clockSlack is how far the clock of the store can be from the clock of the
+	// test, and the rounding of a stored time. The time that a call takes is not
+	// part of it: lockLength checks against the window of the call.
 	clockSlack = 5 * time.Second
 	// concurrentAdds is the count of adds at the same time.
 	concurrentAdds = 24
@@ -312,17 +313,45 @@ func waitUnlocked(t *testing.T, c authgate.NameLockCounter, scope, name string, 
 	t.Fatalf("the lock of %s/%s did not end", scope, name)
 }
 
-// lockLength returns how long the lock lasts from the time of its add.
-func lockLength(t *testing.T, before time.Time, l authgate.NameLock, want time.Duration) {
+// addWindow is the time between the start and the end of one call of the
+// store: the store stamps its clock inside it.
+type addWindow struct {
+	from time.Time
+	to   time.Time
+}
+
+// addTimed is add, and also returns the window of the call. The call may take
+// seconds on a loaded runner, and the lock starts at some instant inside the
+// call, so a check of the length of the lock needs the whole window.
+func addTimed(
+	t *testing.T, c authgate.NameLockCounter, k countKey, r authgate.LockRule,
+) (authgate.NameLock, addWindow) {
+	t.Helper()
+
+	from := time.Now()
+	got := add(t, c, k, r, nil)
+
+	return got, addWindow{from: from, to: time.Now()}
+}
+
+// lockLength checks the length of the lock: it ends the wanted time after an
+// instant inside the window of the add that set it, within clockSlack. The
+// time that the call takes is inside the window, so a slow call cannot fail the
+// check; a lock of another length can.
+func lockLength(t *testing.T, w addWindow, l authgate.NameLock, want time.Duration) {
 	t.Helper()
 
 	if l.LockedUntil.IsZero() {
 		t.Fatal("no lock, want one")
 	}
 
-	got := l.LockedUntil.Sub(before)
-	if got < want-clockSlack || got > want+clockSlack {
-		t.Fatalf("lock of %s, want %s", got, want)
+	earliest := w.from.Add(want - clockSlack)
+	latest := w.to.Add(want + clockSlack)
+
+	if l.LockedUntil.Before(earliest) || l.LockedUntil.After(latest) {
+		t.Fatalf("lock until %s, want %s after an instant between %s and %s (within %s)",
+			l.LockedUntil.Format(time.RFC3339Nano), want,
+			w.from.Format(time.RFC3339Nano), w.to.Format(time.RFC3339Nano), clockSlack)
 	}
 }
 
@@ -339,17 +368,16 @@ func testReachLimit(t *testing.T, h NameLockHarness) {
 	t.Helper()
 
 	c := h.Open(t)
-	before := time.Now()
 
 	add(t, c, key(authgate.ScopePassword, "n1", "s"), rule(limitThree, longLock), nil)
 	add(t, c, key(authgate.ScopePassword, "n1", "s"), rule(limitThree, longLock), nil)
-	got := add(t, c, key(authgate.ScopePassword, "n1", "s"), rule(limitThree, longLock), nil)
+	got, w := addTimed(t, c, key(authgate.ScopePassword, "n1", "s"), rule(limitThree, longLock))
 
 	if got.Failures != limitThree || got.Level != 1 {
 		t.Fatalf("third failure = %+v, want 3 failures at level 1", got)
 	}
 
-	lockLength(t, before, got, longLock)
+	lockLength(t, w, got, longLock)
 }
 
 func testLockedCountsNothing(t *testing.T, h NameLockHarness) {
@@ -388,14 +416,13 @@ func testDoubles(t *testing.T, h NameLockHarness) {
 	first := add(t, c, key(authgate.ScopePasswordName, "n1", ""), r, nil)
 	waitUnlocked(t, c, authgate.ScopePasswordName, "n1", first.LockedUntil)
 
-	before := time.Now()
-	second := add(t, c, key(authgate.ScopePasswordName, "n1", ""), r, nil)
+	second, w := addTimed(t, c, key(authgate.ScopePasswordName, "n1", ""), r)
 
 	if second.Level != levelTwo {
 		t.Fatalf("second lock = %+v, want level 2", second)
 	}
 
-	lockLength(t, before, second, doubleLock)
+	lockLength(t, w, second, doubleLock)
 }
 
 func testMaximum(t *testing.T, h NameLockHarness) {
@@ -406,10 +433,9 @@ func testMaximum(t *testing.T, h NameLockHarness) {
 	first := add(t, c, key(authgate.ScopePasswordName, "n1", ""), r, nil)
 	waitUnlocked(t, c, authgate.ScopePasswordName, "n1", first.LockedUntil)
 
-	before := time.Now()
-	second := add(t, c, key(authgate.ScopePasswordName, "n1", ""), r, nil)
+	second, w := addTimed(t, c, key(authgate.ScopePasswordName, "n1", ""), r)
 
-	lockLength(t, before, second, r.MaxLockFor)
+	lockLength(t, w, second, r.MaxLockFor)
 }
 
 func testLevelResets(t *testing.T, h NameLockHarness) {
@@ -420,14 +446,13 @@ func testLevelResets(t *testing.T, h NameLockHarness) {
 	first := add(t, c, key(authgate.ScopePasswordName, "n1", ""), r, nil)
 	waitUnlocked(t, c, authgate.ScopePasswordName, "n1", first.LockedUntil.Add(r.ResetAfter))
 
-	before := time.Now()
-	second := add(t, c, key(authgate.ScopePasswordName, "n1", ""), r, nil)
+	second, w := addTimed(t, c, key(authgate.ScopePasswordName, "n1", ""), r)
 
 	if second.Level != 1 {
 		t.Fatalf("lock after the reset time = %+v, want level 1", second)
 	}
 
-	lockLength(t, before, second, shortLock)
+	lockLength(t, w, second, shortLock)
 }
 
 func testNeverDoubles(t *testing.T, h NameLockHarness) {
@@ -438,10 +463,9 @@ func testNeverDoubles(t *testing.T, h NameLockHarness) {
 	first := add(t, c, key(authgate.ScopeFactor, "prn-1", ""), r, nil)
 	waitUnlocked(t, c, authgate.ScopeFactor, "prn-1", first.LockedUntil)
 
-	before := time.Now()
-	second := add(t, c, key(authgate.ScopeFactor, "prn-1", ""), r, nil)
+	second, w := addTimed(t, c, key(authgate.ScopeFactor, "prn-1", ""), r)
 
-	lockLength(t, before, second, shortLock)
+	lockLength(t, w, second, shortLock)
 }
 
 func testClear(t *testing.T, h NameLockHarness) {
@@ -684,10 +708,10 @@ func testConcurrent(t *testing.T, h NameLockHarness) {
 func testStoreClock(t *testing.T, h NameLockHarness) {
 	t.Helper()
 
-	before := time.Now()
-	got := add(t, h.Open(t), key(authgate.ScopePassword, "n1", "s"), rule(1, longLock), nil)
+	c := h.Open(t)
+	got, w := addTimed(t, c, key(authgate.ScopePassword, "n1", "s"), rule(1, longLock))
 
-	lockLength(t, before, got, longLock)
+	lockLength(t, w, got, longLock)
 }
 
 func testShared(t *testing.T, h NameLockHarness) {

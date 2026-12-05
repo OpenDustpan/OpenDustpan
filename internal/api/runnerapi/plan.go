@@ -51,7 +51,8 @@ func (h *Handler) planRoutes() []Route {
 // value of the header Dustpan-Content-SHA256 as the hash of the body, and the
 // handler streams the body and compares the hash.
 func isUpload(path string) bool {
-	return path == protocol.PathSessionLog || path == protocol.PathSessionPlanUpload
+	return path == protocol.PathSessionLog || path == protocol.PathSessionPlanUpload ||
+		path == protocol.PathSessionSweepReport
 }
 
 // planKindOf returns the kind of the plan part that name stands for. Only the

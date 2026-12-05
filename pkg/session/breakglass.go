@@ -66,6 +66,7 @@ func SettingDeclarations() []setting.Declaration {
 			Doc: fmt.Sprintf("The longest time a session of a break-glass account lasts, as a duration: %s to %s. "+
 				"The time counts from the sign-in, and no use of the session moves it.",
 				MinBreakGlassMaxLength, MaxBreakGlassMaxLength),
+			Limit: 0,
 		},
 	}
 }

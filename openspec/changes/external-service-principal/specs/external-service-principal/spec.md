@@ -37,7 +37,7 @@ The server SHALL refuse a glob that holds only `*`, and SHALL compare a glob wit
 - **THEN** the rule does not match
 
 #### Scenario: Lookalike character
-- **WHEN** a glob rule `system-*` exists and the username starts with a Cyrillic letter that looks like `s`
+- **WHEN** a glob rule `system-*` exists and the username starts with a Cyrillic letter that looks like the Latin letter s
 - **THEN** the rule does not match
 
 ### Requirement: Fail toward restriction on a rename

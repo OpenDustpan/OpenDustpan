@@ -271,7 +271,7 @@ func TestSinkSenderOptionReplacesTheBuiltInSender(t *testing.T) {
 	}
 
 	// The server seals the key: the store holds no plaintext of it.
-	sealed, err := f.store.NotificationSinks().SinkSecrets(t.Context(), "acme", made.ID)
+	sealed, err := f.store.NotificationSinks().SinkSecrets(t.Context(), f.scope(t, "acme"), made.ID)
 	if err != nil || len(sealed) != 2 {
 		t.Fatalf("stored secrets = %d items (%v), want the sealed URL and the sealed key", len(sealed), err)
 	}

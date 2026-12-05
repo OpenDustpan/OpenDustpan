@@ -633,6 +633,31 @@ func (s *Store) CreateNamespace(ctx context.Context, ns namespace.Namespace) err
 	})
 }
 
+// CreateNamespaceRecording implements audit.NamespaceRecorder. It persists ns
+// and appends rec in the audit scope of the new namespace in the same
+// transaction. A failed append rolls the whole transaction back.
+func (s *Store) CreateNamespaceRecording(ctx context.Context, ns namespace.Namespace, rec audit.Conditional) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	fence := namespace.Fence{Namespace: ns.Name, FailoverVersion: ns.FailoverVersion}
+	if err := checkFencedEntry(fence, rec.Entry); err != nil {
+		return err
+	}
+
+	return s.inTx(ctx, func(q *db.Queries) error {
+		if err := insertNamespaceRow(ctx, q, codec.ToNamespaceRow(ns)); err != nil {
+			return err
+		}
+
+		if _, _, err := appendConditionalAuditEntry(ctx, q, rec); err != nil {
+			return fmt.Errorf("append audit entry: %w", err)
+		}
+
+		return nil
+	})
+}
+
 // GetNamespace implements namespace.Store.
 func (s *Store) GetNamespace(ctx context.Context, name namespace.Name) (namespace.Namespace, error) {
 	s.mu.RLock()
@@ -1661,21 +1686,32 @@ func (s *Store) fencedTx(
 	begin func(context.Context, func(q *db.Queries) error) error,
 ) error {
 	return begin(ctx, func(q *db.Queries) error {
-		version, err := q.GetFailoverVersion(ctx, fence.Namespace.String())
-		if errors.Is(err, sql.ErrNoRows) {
-			return namespace.ErrNotFound
-		}
-
-		if err != nil {
-			return fmt.Errorf("read failover version: %w", err)
-		}
-
-		if version != fence.FailoverVersion {
-			return namespace.ErrFenced
+		if err := checkNamespaceFence(ctx, q, fence); err != nil {
+			return err
 		}
 
 		return fn(q)
 	})
+}
+
+// checkNamespaceFence checks fence against the failover version of its
+// namespace in the transaction of q. It returns namespace.ErrNotFound for a
+// missing namespace and namespace.ErrFenced for a stale version.
+func checkNamespaceFence(ctx context.Context, q *db.Queries, fence namespace.Fence) error {
+	version, err := q.GetFailoverVersion(ctx, fence.Namespace.String())
+	if errors.Is(err, sql.ErrNoRows) {
+		return namespace.ErrNotFound
+	}
+
+	if err != nil {
+		return fmt.Errorf("read failover version: %w", err)
+	}
+
+	if version != fence.FailoverVersion {
+		return namespace.ErrFenced
+	}
+
+	return nil
 }
 
 func (s *Store) migrate(ctx context.Context) error {

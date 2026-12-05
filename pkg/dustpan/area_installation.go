@@ -147,6 +147,8 @@ func newServerHandler(in *serverHandlerInputs) (http.Handler, error) {
 		InstallationKind:   in.installationKind, StateWriteGates: in.stateWrite,
 		Instances: in.instances, StoreChecks: in.checks, Cursors: in.cursors,
 		ProxyRules: in.proxyRules, Agent: in.agent,
+		LockRecorder:      nil,
+		NamespaceRecorder: nil,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("server api: %w", err)
