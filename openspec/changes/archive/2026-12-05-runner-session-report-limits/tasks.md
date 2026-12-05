@@ -20,4 +20,4 @@
 
 ## 3. Definition of done
 
-- [ ] 3.1 Run the full check. Check: `make check` reports zero findings. Confirmed by: CI (the agent runs the fast checks only).
+- [x] 3.1 Run the full check. Check: `make check` reports zero findings. Confirmed by: CI (the agent runs the fast checks only).
