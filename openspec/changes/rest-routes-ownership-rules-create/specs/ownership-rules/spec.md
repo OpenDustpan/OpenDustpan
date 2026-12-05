@@ -126,7 +126,7 @@ If a saved `when` entry has no `result`, then the server SHALL refuse the save w
 
 ### Requirement: Fresh authentication for an auto entry
 
-When a save adds or changes an `auto` entry, the server SHALL require the manage action and a fresh authentication, and the audit entry of the save SHALL name each such entry.
+When a save adds or changes an `auto` entry, the server SHALL require the manage action and a fresh authentication, and the audit entry of the save SHALL name each such entry. A save changes an `auto` entry also when it changes the index of that entry or changes an entry before it. One example is a reorder that moves an `auto` entry above a `never` entry. Another example is a delete or a narrower `if` of a `never` entry before an `auto` entry.
 
 #### Scenario: Add auto without fresh authentication
 - **WHEN** A caller with an access token creates a rule with an `auto` entry, or adds an `auto` entry to a rule.
@@ -134,6 +134,14 @@ When a save adds or changes an `auto` entry, the server SHALL require the manage
 
 #### Scenario: Change an entry to auto without fresh authentication
 - **WHEN** A person session with no fresh authentication changes a `never` entry to `auto`, or changes the `if` of an `auto` entry.
+- **THEN** The server answers 403 mfa.fresh-step-required and the rule is unchanged.
+
+#### Scenario: Reorder moves auto above never
+- **WHEN** A caller with an access token moves an `auto` entry before a `never` entry of an ownership rule in `evaluate` mode.
+- **THEN** The server answers 403 mfa.fresh-step-required, the rule is unchanged, and an audit entry records the refusal.
+
+#### Scenario: Delete a never entry before an auto entry
+- **WHEN** A person session with no fresh authentication deletes or narrows a `never` entry that comes before an `auto` entry.
 - **THEN** The server answers 403 mfa.fresh-step-required and the rule is unchanged.
 
 #### Scenario: Save with no auto change
@@ -188,19 +196,23 @@ When a create, or a change of a rule whose stored mode and new mode are `evaluat
 - **WHEN** A caller with an access token creates an ownership rule and adds no `auto` entry.
 - **THEN** The server saves the rule.
 
+#### Scenario: Create an enforce-mode rule with access token (pending owner confirmation, open question 1)
+- **WHEN** A caller with an access token creates an ownership rule in `enforce` mode and adds no `auto` entry.
+- **THEN** The server saves the rule.
+
 #### Scenario: Tighten an evaluate-mode rule with access token
 - **WHEN** A caller with an access token tightens an ownership rule in `evaluate` mode, keeps it in `evaluate` mode and adds or changes no `auto` entry.
 - **THEN** The server saves the rule.
 
 ### Requirement: Change of an enforce-mode rule needs fresh authentication
 
-When a caller changes or deletes an ownership rule whose stored mode or new mode is `enforce`, the server SHALL require a fresh authentication, also for a change that tightens the rule.
+When a caller changes or deletes an ownership rule whose stored mode or new mode is `enforce`, the server SHALL require a fresh authentication, also for a change that tightens the rule. The reading that the new mode `enforce` counts is pending owner confirmation, open question 2.
 
 #### Scenario: Access token tightens an enforce-mode rule
 - **WHEN** A caller with an access token tightens an ownership rule in `enforce` mode.
 - **THEN** The server answers 403 mfa.fresh-step-required, stores nothing and writes an audit entry of the refusal.
 
-#### Scenario: Access token moves a rule to enforce mode
+#### Scenario: Access token moves a rule to enforce mode (pending owner confirmation, open question 2)
 - **WHEN** A caller with an access token changes the mode of an ownership rule from `evaluate` to `enforce`.
 - **THEN** The server answers 403 mfa.fresh-step-required, stores nothing and writes an audit entry of the refusal.
 

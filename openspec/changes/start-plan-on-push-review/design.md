@@ -124,7 +124,7 @@ D --> J
 
 ## The ref decides (owner decision N4, 2026-12-05)
 
-Owner decision N4, option B (ADR 409 decision 1, open in PR #4764; amends ADR 405 decision 1): "The ref decides for every source kind. An unprotected ref, or a start by hash or file set, opens no profile under `none`."
+Owner decision N4, option B (ADR 409 decision 1; amends ADR 405 decision 1): "The ref decides for every source kind. An unprotected ref, or a start by hash or file set, opens no profile under `none`."
 
 - The profile open reads the ref of the job location and its protection. It does not read the source kind.
 - A job with an empty ref (a start by a commit hash or by a file set) opens no profile under `none`.

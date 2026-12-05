@@ -1,5 +1,5 @@
 ---
-version: 10
+version: 11
 ---
 
 Issue: #698, #2964.
@@ -26,7 +26,7 @@ Out of scope:
 
 - The removal of the every-object read `All` from `identity.Scope`. A later change does it.
 - Caller access shows `all` with its excluded namespaces on main (`pkg/access/caller_access.go:119`). That answer goes away with `All` in the later change. An answer of `all` without the excluded names would claim too much, so this change keeps it.
-- How the namespace list finds the namespaces of a principal with a grant on the installation, with no `All`. ADR 409 (open in PR #4764) lists it under "Not decided here". This change keeps the candidate set that main gives the namespace list.
+- How the namespace list finds the namespaces of a principal with a grant on the installation, with no `All`. ADR 409 lists it under "Not decided here". This change keeps the candidate set that main gives the namespace list.
 - MFA, SCIM, mTLS and the other steps of the milestone
 - New sign-in methods
 
@@ -58,14 +58,14 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 **ADR 361: A scope that covers every object names the namespaces that it leaves out** (owner-tagged: decision 1, 2, 3).
 
 - Decisions that apply: 1 (changed), 2 (changed), 3 (changed).
-- Changed by: ADR 409 changes decisions 1, 2 and 3 (open in PR #4764). Chain to the end: ADR 409.
-- Current rule: ADR 409 (open in PR #4764) decision 5.
+- Changed by: ADR 409 changes decisions 1, 2 and 3. Chain to the end: ADR 409.
+- Current rule: ADR 409 decision 5.
 - Quote: "`identity.Scope` gets a list of excluded namespaces next to `All`."
 - Quote: "The IP allowlist gate fills the list (owner, option A of #698)."
 - Effect: The change keeps the gate fill of ADR 361, but only the namespace list applies the excluded namespaces, as ADR 409 decision 5 says.
 - Conflict: none.
 
-**ADR 409: The ref of a plan, one namespace for each view, ownership rule entries, server-made grants, upgrade offers and drafts** (open in PR #4764; owner-tagged: decision 5).
+**ADR 409: The ref of a plan, one namespace for each view, ownership rule entries, server-made grants, upgrade offers and drafts** (owner-tagged: decision 5).
 
 - Decisions that apply: 5 (current).
 - Changed by: -. Chain to the end: none.
@@ -78,7 +78,7 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 **ADR 408: Environment labels, one namespace for each view, group ownership and audit retention** (owner-tagged: decision 2).
 
 - Decisions that apply: 2 (changed).
-- Changed by: ADR 409 changes decision 2 (open in PR #4764). Chain to the end: ADR 409.
+- Changed by: ADR 409 changes decision 2. Chain to the end: ADR 409.
 - Current rule: this ADR, with ADR 409.
 - Quote: "No view reads more than one namespace (owner, 2026-12-05)."
 - Effect: The namespace list reads only the names of namespaces, not the objects in them. The change adds no view that reads objects of more than one namespace.
@@ -100,7 +100,7 @@ none
 
 Questions considered and answered:
 
-- Exclusion list or explicit list? ADR 361 decisions 1 and 2 chose the exclusion list. ADR 409 decision 5 (owner, 2026-12-05, open in PR #4764) keeps the exclusions only on the namespace list.
+- Exclusion list or explicit list? ADR 361 decisions 1 and 2 chose the exclusion list. ADR 409 decision 5 (owner, 2026-12-05) keeps the exclusions only on the namespace list.
 - Which consumers apply it? Only the namespace list leaves out namespaces (ADR 409 decision 5). The deleted-units read and the other lists refuse through the gated check. Caller access keeps its report of `all` with the excluded names until `All` goes away.
 - Does the change remove `All` from `identity.Scope`? No. A later change does it, after the owner decides how the namespace list finds the namespaces of a principal with a grant on the installation.
 - What if the feature is off? ADR 55 decision 8: no list, no exclusion.

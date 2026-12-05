@@ -1,6 +1,6 @@
 ## Context
 
-A principal lists namespaces from an address outside the allowlist of one namespace. The gated check refuses each object of that namespace, so the namespace list must leave it out. Main already does this through the left-out set of the scope. But the read of the namespaces with a list refuses at more than 1000 namespaces, and then the namespace list fails. The owner decided on 2026-12-05 (ADR 409 decision 5, open in PR #4764) that the excluded namespaces stay only on the namespace list, with no every-object read.
+A principal lists namespaces from an address outside the allowlist of one namespace. The gated check refuses each object of that namespace, so the namespace list must leave it out. Main already does this through the left-out set of the scope. But the read of the namespaces with a list refuses at more than 1000 namespaces, and then the namespace list fails. The owner decided on 2026-12-05 (ADR 409 decision 5) that the excluded namespaces stay only on the namespace list, with no every-object read.
 
 ## Decisions
 

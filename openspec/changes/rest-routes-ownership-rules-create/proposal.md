@@ -1,5 +1,5 @@
 ---
-version: 8
+version: 9
 ---
 
 Issue: #1238, #1240.
@@ -40,9 +40,9 @@ Evidence for the claims above:
 - New routes PUT and DELETE /api/dustpan/v1/namespaces/{namespace}/ownership-rules/{id} with If-Match, If-None-Match star for create, 412 on stale match and action namespace:manage-gates on the namespace (the existing action)
 - New routes for list, read, put and delete at collection scope, GET and PUT and DELETE /api/dustpan/v1/namespaces/{namespace}/collections/{collection}/ownership-rules[/{id}], with namespace:read-gates and namespace:manage-gates on the collection
 - New routes for list, read, put and delete at unit scope, GET and PUT and DELETE /api/dustpan/v1/namespaces/{namespace}/units/by-name/{tool}/{name}/ownership-rules[/{id}], with namespace:read-gates and namespace:manage-gates on the unit
-- `when` of an ownership rule is an ordered list of entries with `if` and `result` (ADR 409 decision 6, open in PR #4764). The save refuses an entry with no `result` with 422 gate.invalid, stores no rule and writes an audit entry of the refusal with the rule ID, the entry index and the cause.
-- A save that adds or changes an `auto` entry needs the manage action and a fresh authentication. Without a fresh authentication it answers 403 mfa.fresh-step-required. The audit entry of the save names the `auto` entry (ADR 409 decision 7).
-- A change or a delete of an ownership rule in `enforce` mode needs a fresh authentication, also when the change tightens the rule (ADR 230 decision 2). A rule is in `enforce` mode for this check when its stored mode or the mode of the request body is `enforce`. With an access token it answers 403 mfa.fresh-step-required, stores nothing and writes an audit entry of the refusal. A create and a change of a rule that stays in `evaluate` mode keep the weakens rule.
+- `when` of an ownership rule is an ordered list of entries with `if` and `result` (ADR 409 decision 6). The save refuses an entry with no `result` with 422 gate.invalid, stores no rule and writes an audit entry of the refusal with the rule ID, the entry index and the cause.
+- A save that adds or changes an `auto` entry needs the manage action and a fresh authentication. A save changes an `auto` entry also when it changes the index of that entry or changes an entry before it. One example is a reorder that moves an `auto` entry above a `never` entry. Another example is a delete or a narrower `if` of a `never` entry before an `auto` entry. Without a fresh authentication it answers 403 mfa.fresh-step-required. The audit entry of the save names the `auto` entry (ADR 409 decision 7).
+- A change or a delete of an ownership rule in `enforce` mode needs a fresh authentication, also when the change tightens the rule (ADR 230 decision 2). A rule is in `enforce` mode for this check when its stored mode or the mode of the request body is `enforce`. This reading is pending owner confirmation, open question 2. With an access token it answers 403 mfa.fresh-step-required, stores nothing and writes an audit entry of the refusal. A create and a change of a rule that stays in `evaluate` mode keep the weakens rule. So an access token can create a rule in `enforce` mode (ADR 230 decision 2; pending owner confirmation, open question 1).
 - One shared weakens definition for approval rules, approval defaults and ownership rules with 403 mfa.fresh-step-required on weaken with an access token, wired into the existing approval routes
 - User documentation page for the new routes in the same pull request
 - Route tests, service tests and an e2e step that drives each route first
@@ -84,14 +84,14 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 **ADR 225: Approval rules, approval defaults and ownership rules** (owner-tagged: decision 2, 5, 9).
 
 - Decisions that apply: 2 (current), 5 (current), 9 (changed).
-- Changed by: ADR 286 changes; ADR 299 changes decisions 1, 7 and 12; ADR 385 changes decision 5; ADR 409 changes decision 9 (open in PR #4764). Chain to the end: ADR 286, ADR 299, ADR 385, ADR 409.
-- Current rule: this ADR, with ADR 286, 299, 385 and ADR 409 (open in PR #4764).
+- Changed by: ADR 286 changes; ADR 299 changes decisions 1, 7 and 12; ADR 385 changes decision 5; ADR 409 changes decision 9. Chain to the end: ADR 286, ADR 299, ADR 385, ADR 409.
+- Current rule: this ADR, with ADR 286, 299, 385 and ADR 409.
 - Quote: "Ownership rules (owner). An ownership rule is stored in the server and configured through the API."
 - Quote: "Sources of requirements (owner, 2026-10-18). A requirement comes from one of three sources: a gate whose outcome names an approval rule (ADR 224 decision 14), an approval default (decision 4), or an ownership rule in `enforce` mode that applies (decision 9)."
 - Effect: The routes expose the stored ownership rule of decision 9 as a requirement source of decision 2. Approval of a change that holds a destroy still needs a fresh authentication under decision 5. No words of an owner-tagged decision change.
 - Conflict: none.
 
-**ADR 409: The ref of a plan, one namespace for each view, ownership rule entries, server-made grants, upgrade offers and drafts** (open in PR #4764; owner-tagged: decisions 6, 7).
+**ADR 409: The ref of a plan, one namespace for each view, ownership rule entries, server-made grants, upgrade offers and drafts** (owner-tagged: decisions 6, 7).
 
 - Decisions that apply: 6 (current), 7 (current).
 - Changed by: -. Chain to the end: none.
@@ -162,12 +162,13 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 ## Open questions
 
-none
+- Open question 1 (owner, pending owner confirmation): can an access token create an ownership rule in `enforce` mode? ADR 230 decision 2 needs a fresh authentication only for a change or a delete of a rule in `enforce` mode. A create is not a change, so an access token can create such a rule. That rule can block every merge of the units that it covers, until a person with a fresh authentication changes or deletes it. Recommended: confirm ADR 230 decision 2 as written. The docs page says this effect. Other option: a create in `enforce` mode also needs a fresh authentication.
+- Open question 2 (owner, pending owner confirmation): does a change from `evaluate` to `enforce` need a fresh authentication? This change reads ADR 230 decision 2 so that the stored mode or the new mode `enforce` makes the rule a rule in `enforce` mode. Recommended: confirm this reading, because the change makes the rule add requirements. Other option: only the stored mode counts.
 
 Questions considered and answered:
 
 - Which actions do the routes use? The existing namespace:read-gates and namespace:manage-gates of ADR 230 decision 2. The earlier draft named actions that do not exist.
-- What does the save do with an entry with no `result`? It refuses it with 422 gate.invalid and writes an audit entry of the refusal (ADR 409 decision 6, owner, 2026-12-05, open in PR #4764).
+- What does the save do with an entry with no `result`? It refuses it with 422 gate.invalid and writes an audit entry of the refusal (ADR 409 decision 6, owner, 2026-12-05).
 - What does an evaluation error do? It stops at that entry with `never`, and the server records the error (ADR 409 decision 6, owner, 2026-12-05). add-ownership-rules-conditional-auto does the evaluation. This change only stores the entries.
 - Who can save an `auto` entry? The existing manage action, plus a fresh authentication when the save adds or changes an `auto` entry. An audit entry names it (ADR 409 decision 7, owner, 2026-12-05).
 

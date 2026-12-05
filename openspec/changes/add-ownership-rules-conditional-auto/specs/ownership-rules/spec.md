@@ -30,9 +30,9 @@ The server SHALL evaluate the entries of `when` in their stored order, and the f
 
 ### Requirement: No match gives never
 
-When no entry of `when` matches, or `when` is empty, the server SHALL give the result `never`.
+When no entry of `when` matches, or `when` is empty, the server SHALL give the result `never`. This result is pending owner answer, open question 1.
 
-#### Scenario: No entry matches
+#### Scenario: No entry matches (pending owner answer, open question 1)
 - **WHEN** no `if` of the rule is true
 - **THEN** the rule gives `never`, and the record says "no match"
 
@@ -50,7 +50,7 @@ If the server cannot evaluate the `if` of an entry, then the server SHALL stop a
 
 ### Requirement: Stored rule checked before evaluation
 
-If a stored rule does not decode, has an entry with no `result`, has a `result` that is not `auto` or `never`, or has more than 20 entries, then the server SHALL give `never` with no evaluation and SHALL record the cause.
+If a stored rule does not decode, has an entry with no `result`, or has a `result` that is not `auto` or `never`, then the server SHALL give `never` with no evaluation and SHALL record the cause. Pending owner answer, open question 2: if a stored rule has more than 20 entries, then the server SHALL also give `never` with no evaluation and SHALL record the cause.
 
 #### Scenario: Stored entry with no result
 - **WHEN** a stored entry has no `result`
@@ -60,9 +60,9 @@ If a stored rule does not decode, has an entry with no `result`, has a `result` 
 - **WHEN** a stored `when` is a string
 - **THEN** the rule gives `never`, and the record names the cause
 
-### Requirement: Source kind from the stored job
+### Requirement: Source kind fails closed
 
-The server SHALL set `source.kind` from the stored job source kind through a fixed table, with the values api, agent, self-service, forge, schedule and trigger. If the kind is empty or unknown, or a fact group that the source needs is unread, then each rule SHALL give `never`.
+If the source kind is empty or unknown, or a fact group that the source needs is unread, then each rule SHALL give `never`. Pending owner answer, open question 3: the server SHALL set `source.kind` from the stored job source kind through a fixed table, with the values api, agent, self-service, forge, schedule and trigger.
 
 #### Scenario: Unknown source kind
 - **WHEN** the stored source kind is empty or `pipeline`
@@ -72,7 +72,7 @@ The server SHALL set `source.kind` from the stored job source kind through a fix
 - **WHEN** the source kind is `forge` and the stored forge event is missing
 - **THEN** each rule gives `never`, and the record names the unread forge facts
 
-#### Scenario: Trigger source
+#### Scenario: Trigger source (pending owner answer, open question 3)
 - **WHEN** a trigger starts the plan and the run trigger is stored
 - **THEN** `source.kind` is `trigger` and `source.upstreamUnit` names the upstream unit
 
