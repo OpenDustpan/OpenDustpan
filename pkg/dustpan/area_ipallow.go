@@ -104,14 +104,14 @@ func ipAllowlistSwitch(cfg *settings) func(context.Context) (bool, error) {
 // over a value of the inner layer for the same key.
 type ipAllowlistLockStatic struct {
 	inner setting.Static
-	on    bool
+	lock  *bool
 }
 
 // Lookup implements setting.Static.
 func (l ipAllowlistLockStatic) Lookup(key string) (setting.StaticValue, bool) {
-	if key == ipallow.SettingEnabled {
+	if key == ipallow.SettingEnabled && l.lock != nil {
 		return setting.StaticValue{
-			Source: setting.SourceFlag, Value: strconv.FormatBool(l.on), By: "WithIPAllowlists",
+			Source: setting.SourceFlag, Value: strconv.FormatBool(*l.lock), By: "WithIPAllowlists",
 		}, true
 	}
 
@@ -125,14 +125,13 @@ func (l ipAllowlistLockStatic) Lookup(key string) (setting.StaticValue, bool) {
 // ipAllowlistStatic returns the static layer of the settings service: the
 // layer of WithSettings, with the lock of WithIPAllowlists when the option is
 // set.
-//
-//nolint:ireturn // The settings service takes the port.
-func ipAllowlistStatic(cfg *settings) setting.Static {
-	if cfg.ipAllowlists == nil || cfg.ipAllowlists.lock == nil {
-		return cfg.settingsConfig.static
+func ipAllowlistStatic(cfg *settings) ipAllowlistLockStatic {
+	var lock *bool
+	if cfg.ipAllowlists != nil {
+		lock = cfg.ipAllowlists.lock
 	}
 
-	return ipAllowlistLockStatic{inner: cfg.settingsConfig.static, on: *cfg.ipAllowlists.lock}
+	return ipAllowlistLockStatic{inner: cfg.settingsConfig.static, lock: lock}
 }
 
 // ipAllowlistSwitchError returns the recorder of a failed switch read: one
