@@ -43,3 +43,16 @@ func TestCaseNames(t *testing.T) {
 		})
 	}
 }
+
+// TestStoreCasesPassOnTheFake proves that every case of Run passes against
+// the in-memory store of the sensitivity tests, so that a case which fails
+// there would stop an adapter at the first run.
+func TestStoreCasesPassOnTheFake(t *testing.T) {
+	t.Parallel()
+
+	mfatest.Run(t, func(t *testing.T) mfatest.Store {
+		t.Helper()
+
+		return newFakeStore(true)
+	})
+}
