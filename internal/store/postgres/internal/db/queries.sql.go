@@ -2078,15 +2078,17 @@ WHERE deleted_at_ms IS NULL
   AND ($2::text = '' OR subject COLLATE "C" < $2::text)
   AND ($3::text = '' OR kind = $3::text)
   AND ($4::text = '' OR namespace = $4::text)
-  AND ($5::text = '' OR source = $5::text)
+  AND ($5::boolean = false OR namespace = '')
+  AND ($6::text = '' OR source = $6::text)
 `
 
 type CountPrincipalsParams struct {
-	Low       string
-	High      string
-	Kind      string
-	Namespace string
-	Source    string
+	Low              string
+	High             string
+	Kind             string
+	Namespace        string
+	InstallationOnly bool
+	Source           string
 }
 
 func (q *Queries) CountPrincipals(ctx context.Context, arg CountPrincipalsParams) (int64, error) {
@@ -2095,6 +2097,7 @@ func (q *Queries) CountPrincipals(ctx context.Context, arg CountPrincipalsParams
 		arg.High,
 		arg.Kind,
 		arg.Namespace,
+		arg.InstallationOnly,
 		arg.Source,
 	)
 	var count int64
@@ -20309,19 +20312,21 @@ WHERE p.deleted_at_ms IS NULL
   AND ($3::text = '' OR p.subject COLLATE "C" < $3::text)
   AND ($4::text = '' OR p.kind = $4::text)
   AND ($5::text = '' OR p.namespace = $5::text)
-  AND ($6::text = '' OR p.source = $6::text)
+  AND ($6::boolean = false OR p.namespace = '')
+  AND ($7::text = '' OR p.source = $7::text)
 ORDER BY p.subject COLLATE "C"
-LIMIT $7
+LIMIT $8
 `
 
 type ListPrincipalsParams struct {
-	After     string
-	Low       string
-	High      string
-	Kind      string
-	Namespace string
-	Source    string
-	RowLimit  int32
+	After            string
+	Low              string
+	High             string
+	Kind             string
+	Namespace        string
+	InstallationOnly bool
+	Source           string
+	RowLimit         int32
 }
 
 type ListPrincipalsRow struct {
@@ -20345,6 +20350,7 @@ func (q *Queries) ListPrincipals(ctx context.Context, arg ListPrincipalsParams) 
 		arg.High,
 		arg.Kind,
 		arg.Namespace,
+		arg.InstallationOnly,
 		arg.Source,
 		arg.RowLimit,
 	)
