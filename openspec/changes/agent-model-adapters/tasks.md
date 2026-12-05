@@ -6,15 +6,15 @@
 
 ## 1. Failing tests first
 
-- [ ] 1.1 Extend `agenttest.RunModel` with the cases of ADR 129 decision 37: each output token field name, `choice: omit`, the conversation key in each place and at a dotted path, no end-user field, each cache mode, each entry form of `reasoning.keep`, an opaque part that comes back unchanged, an error event in a stream with the status 200, each form of a wait, a 402, each list of `errors`, a canary secret in an opaque part (the readable record holds size and format only).
+- [ ] 1.1 Extend the suite RunModel in internal/agent/agenttest/model.go with the cases of ADR 129 decision 37: each output token field name, `choice: omit`, the conversation key in each place and at a dotted path, no end-user field, each cache mode, each entry form of `reasoning.keep`, an opaque part that comes back unchanged, an error event in a stream with the status 200, each form of a wait, a 402, each list of `errors`, a canary secret in an opaque part (the readable record holds size and format only).
 - [ ] 1.2 Tests of the dial guard and the client: denied addresses, rebinding, no redirect, no proxy, timeouts, body limit.
 - [ ] 1.3 Tests of the HMAC key: two instances, no route.
 - [ ] 1.4 For each guard of the layers table, a test that fails when the guard is removed. Check: remove the guard, see the test fail, put the guard back.
 
 ## 2. Build
 
-- [ ] 2.1 `internal/agent`: `PartOpaque`, `ErrModelQuota`, the three stop reasons, `NewModel`. Move `OwnedPathConflict` to `pkg/modeladapter` and make `ParseConnectionSpec` call it.
-- [ ] 2.2 `pkg/modeladapter/chatcompletions` and `pkg/modeladapter/messages`. Both run the `agenttest.RunModel` suite against a local fake server of the format. No provider name in code: `rg -in 'openai|anthropic|azure|bedrock|gemini' pkg/modeladapter` finds nothing in code.
+- [ ] 2.1 `internal/agent`: `PartOpaque`, `ErrModelQuota`, the three stop reasons, `NewModel`. Move `OwnedPathConflict` to `pkg/modeladapter` and make the function ParseConnectionSpec in internal/agent/connection.go call it. Its signature does not change, so its callers need no edit.
+- [ ] 2.2 `pkg/modeladapter/chatcompletions` and `pkg/modeladapter/messages`. Both run the suite RunModel of internal/agent/agenttest/model.go against a local fake server of the format. No provider name in code: `rg -in 'openai|anthropic|azure|bedrock|gemini' pkg/modeladapter` finds nothing in code.
 - [ ] 2.3 `pkg/egress`: `DialGuard` and `NewDialGuard`.
 - [ ] 2.4 The HMAC key row in `internal/store/{sqlite,postgres}` (one schema file for each dialect) and its start step in `cmd/opendustpan`.
 - [ ] 2.5 The loop: the `check` step ends a run with `connection-changed`; the loop stops a run with `model-quota` and `model-rate-limited`.
