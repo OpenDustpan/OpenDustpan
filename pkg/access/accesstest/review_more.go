@@ -524,7 +524,9 @@ func testReviewUnitsNamespace(t *testing.T, s access.Store) {
 	ctx := t.Context()
 
 	for _, ns := range []namespace.Name{"other", "acm", "acme-x", "ACME"} {
-		got, err := rs.ReviewUnits(ctx, []access.UnitRef{{ID: "stk-web", Namespace: ns}, {ID: "ws-network", Namespace: ns}})
+		got, err := rs.ReviewUnits(ctx, []access.UnitRef{
+			{ID: "stk-web", Namespace: ns}, {ID: "ws-network", Namespace: ns},
+		})
 		if err != nil {
 			t.Fatalf("review units in %q: %v", ns, err)
 		}

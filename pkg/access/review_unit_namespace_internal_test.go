@@ -17,6 +17,7 @@ import (
 // store with no namespace predicate.
 type unitRefStore struct {
 	ReviewStore
+
 	asked  []UnitRef
 	answer map[string]UnitState
 }
@@ -39,7 +40,12 @@ func reviewUnitObject(t *testing.T, ns namespace.Name, name, id string) identity
 }
 
 func unitGrantRow(obj identity.Object) ReviewRow {
-	return ReviewRow{Grant: Grant{Object: obj, Role: RoleAdmin}}
+	var row ReviewRow
+
+	row.Grant.Object = obj
+	row.Grant.Role = RoleAdmin
+
+	return row
 }
 
 // Layer: unitStates. The service asks for each unit in the namespace of the
@@ -51,9 +57,10 @@ func TestUnitStatesAskInTheNamespaceOfTheGrant(t *testing.T) {
 		unitGrantRow(reviewUnitObject(t, "acme", "web/prod", "stk-1")),
 		unitGrantRow(reviewUnitObject(t, "beta", "db/prod", "stk-2")),
 	}
-	store := &unitRefStore{answer: map[string]UnitState{}}
+	store := new(unitRefStore)
+	store.answer = map[string]UnitState{}
 
-	if _, err := (&Service{}).unitStates(t.Context(), store, rows); err != nil {
+	if _, err := new(Service).unitStates(t.Context(), store, rows); err != nil {
 		t.Fatalf("unitStates: %v", err)
 	}
 
@@ -80,7 +87,7 @@ func TestReviewEntryDropsUnitOfAnotherNamespace(t *testing.T) {
 		"stk-2": {Object: foreign, Deleted: false},
 	}
 
-	q := ReviewQuery{}
+	var q ReviewQuery
 
 	good := reviewEntry(q, unitGrantRow(own), states, nil)
 	if good.ObjectState != ObjectLive || good.Row.Grant.Object.String() != "pulumi:acme/web/prod" {
