@@ -58,7 +58,7 @@ For each named request in the home `git`, the server SHALL store one revision wi
 
 ### Requirement: Review request by default
 
-The write-back job of a revision of origin `rollout` SHALL deliver as a review request. It SHALL deliver as a direct push only when the namespace setting `rolloutDirectPush` is `true` and the home of the request names `direct-push`. An error of the setting read SHALL give a review request.
+The write-back job of a revision of origin `rollout` SHALL deliver as a review request. It SHALL deliver as a direct push only when the namespace setting `rolloutDirectPush` is `true`, the home of the request names `direct-push`, and the blueprint version does not limit its git deliveries to `review-request`. An error of the setting read SHALL give a review request, or the offer SHALL fail. It SHALL never give a direct push.
 
 #### Scenario: Direct push when not allowed
 - **WHEN** the namespace setting `rolloutDirectPush` is `false` and a rollout offers version 4 to a request whose home names `direct-push`
@@ -73,12 +73,60 @@ The write-back job of a revision of origin `rollout` SHALL deliver as a review r
 - **THEN** the job opens a review request
 
 #### Scenario: Setting read fails
-- **WHEN** the read of the namespace setting fails during a rollout
-- **THEN** each offer of the rollout is a review request
+- **WHEN** the read of the namespace setting fails during a rollout, on SQLite or on PostgreSQL
+- **THEN** each offer of the rollout is a review request, or the offer fails, and no offer is a direct push
+
+### Requirement: Each layer refuses a direct push alone
+
+The rollout service, the store write of the revision and the job service SHALL each refuse a direct push that the setting does not allow. Each layer SHALL stop it without help from the other layers.
+
+#### Scenario: Setting read fails in the transaction of the store
+- **WHEN** the store reads the namespace setting in the transaction of a direct-push revision of origin `rollout`, and the read fails
+- **THEN** the offer fails, the store stores no revision, and no job starts
+
+#### Scenario: Store refuses a direct push that the setting does not allow
+- **WHEN** a revision of origin `rollout` with delivery `direct-push` reaches the store, and the stored setting `rolloutDirectPush` is `false`
+- **THEN** the store refuses the write, stores no revision, and starts no job
+
+#### Scenario: Job start without a grant
+- **WHEN** a job start of origin `rollout` with delivery `direct-push` has no grant from the settings read, or a grant of another namespace
+- **THEN** the job service refuses the start with `ErrInvalid`, starts no job, and writes an audit entry with the outcome denied
+
+### Requirement: The executor uses the delivery of the job
+
+For a job of source `self-service`, the write-back executor SHALL use the delivery of the job as given. It SHALL NOT read the unit setting `writeBack.delivery` for that job.
+
+#### Scenario: Unit setting asks for a direct push
+- **WHEN** the unit setting `writeBack.delivery` is `direct-push`, the namespace setting `rolloutDirectPush` is `false`, and the home of the request names `review-request`
+- **THEN** the job opens a review request and pushes no commit to the target branch
+
+### Requirement: Only the server picks the delivery of an offer
+
+The rollout body SHALL have no delivery field. A rollout SHALL NOT change the home of a request. A blueprint version that limits its git deliveries to `review-request` SHALL get review requests only.
+
+#### Scenario: Blueprint version allows review requests only
+- **WHEN** version 4 of the blueprint lists the git deliveries `["review-request"]` only, the setting `rolloutDirectPush` is `true`, and the home of the request names `direct-push`
+- **THEN** the job opens a review request and pushes no commit to the target branch
+
+#### Scenario: Rollout body with a delivery
+- **WHEN** a client starts a rollout with a body that has the field `delivery`
+- **THEN** the server answers 400 `request.body-invalid`, stores no revision, and starts no job
+
+#### Scenario: Rollout keeps the home
+- **WHEN** a rollout offers version 4 to a request whose home names `review-request`, with the setting `rolloutDirectPush` `true`
+- **THEN** the home of the request is the same after the rollout as before it
+
+### Requirement: Record of a direct-push offer
+
+The audit entry and the answer item of a direct-push offer SHALL name the setting value, the principal that set it, the time of that change, and the home of the push.
+
+#### Scenario: Record of a direct-push offer
+- **WHEN** a rollout offers version 4 as a direct push
+- **THEN** the audit entry and the answer item name the setting value `true`, the principal that set it, the time of that change, and the connection, repository and ref of the push
 
 ### Requirement: Only a namespace administrator allows a direct push
 
-The server SHALL change the setting `rolloutDirectPush` only for a principal with `namespace:manage` on the namespace and a fresh authentication of the session. Each change SHALL write an audit entry with the principal, the old value, the new value and the reason. The read of the setting SHALL show the effective value, also when no one set it.
+The server SHALL change the setting `rolloutDirectPush` only for a principal with `namespace:manage` on the namespace and a fresh authentication of the session. The fresh authentication SHALL be required always, also when the installation setting `freshAuthEnabled` is off. Each change SHALL write an audit entry with the principal, the old value, the new value and the reason. The read of the setting SHALL show the effective value, also when no one set it.
 
 #### Scenario: Default value
 - **WHEN** a client with `self-service:read` reads the setting of a namespace where no one set it
@@ -94,7 +142,11 @@ The server SHALL change the setting `rolloutDirectPush` only for a principal wit
 
 #### Scenario: Allow without a fresh authentication
 - **WHEN** a namespace administrator with `namespace:manage` sets `rolloutDirectPush` to `true` with a sign-in older than the fresh-authentication window, or with an access token
-- **THEN** the server answers 403 `mfa.fresh-step-required`, the setting stays `false`, and the server writes an audit entry with the outcome denied
+- **THEN** the server answers 403 `mfa.fresh-step-required`, the setting stays `false`, and the server writes an audit entry with the outcome failure
+
+#### Scenario: Fresh authentication with the installation setting off
+- **WHEN** the installation setting `freshAuthEnabled` is off and a namespace administrator with `namespace:manage` and an old sign-in sets `rolloutDirectPush` to `true`
+- **THEN** the server answers 403 `mfa.fresh-step-required` and the setting stays `false`
 
 ### Requirement: Fixed review request text
 

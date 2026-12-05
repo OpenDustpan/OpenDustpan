@@ -9,7 +9,7 @@ Provider and module pin upgrades are out of scope (RFC 56, "Scope (owner, 27 Oct
 ## Decisions
 
 1. **The server, not the caller, names the review request.** The rollout service builds the branch, the title and the body. The write-back executor uses them as given. No API body carries them.
-2. **A review request is the default.** The rollout service sets `job.DeliveryReviewRequest` for each offer. It uses `job.DeliveryDirectPush` only when the namespace setting `rolloutDirectPush` is `true` and `Home.Delivery` of the request is `direct-push` (owner, 2026-12-05; section "Direct push for offers"). Each other case is a review request.
+2. **A review request is the default.** The rollout service sets `job.DeliveryReviewRequest` for each offer. It uses `job.DeliveryDirectPush` only when the namespace setting `rolloutDirectPush` is `true`, `Home.Delivery` of the request is `direct-push`, and the blueprint version allows `direct-push` (owner, 2026-12-05; section "Direct push for offers"). Each other case is a review request. Four layers enforce this, and each layer stops a direct push alone.
 3. **The replace rule reads the origin.** A rollout cancels an in-flight revision only when its origin is `rollout`, its state is `awaiting-merge`, and its version is lower. Each other in-flight revision gives the skip `in-flight`.
 4. **A close is a refusal for that version.** The rollout service reads the last revision of each request. A `rejected` revision of origin `rollout` for version N gives the skip `declined`, unless `offerAgain` names the request.
 5. **The limits run before any write.** The service counts the named requests (at most 100) and the open offers of the namespace (at most 500) first. A failure returns `selfservice.ErrLimit` and writes nothing.
@@ -34,11 +34,22 @@ The owner answer UO-4 of 5 December 2026 amends ADR 407 decision 8. The ADR amen
 
 - **Default.** Each offer is a review request. The NEW namespace setting `rolloutDirectPush` is `false` when no one set it. The read of the setting shows the effective value, also when no one set it.
 - **Who.** Only a principal with `namespace:manage` on the namespace of the target unit can change the setting. The settings service checks the action at the point of use. A missing action gives `identity.ErrDenied` (403 `access.denied`) and an audit entry with the outcome denied.
-- **Fresh authentication.** The change also needs a fresh authentication of the session, within the window `freshAuthSeconds` (ADR 227). The service checks it with `sessionauth.Fresh` (`internal/sessionauth/sessionauth.go:313`) on the sign-in of the request (`sessionauth.SignInFrom`). A request with an access token has no sign-in, so it never passes. A stale step gives the NEW sentinel `selfservice.ErrAuthStale` (403 `mfa.fresh-step-required`, `internal/errcode/catalog_mfa.go:15`) and an audit entry with the outcome denied.
+- **Fresh authentication, always.** The change also needs a fresh authentication of the session, within the window `freshAuthSeconds` (ADR 227). The owner answer means always: the installation setting `freshAuthEnabled` cannot turn the check off. The check follows `freshAlways` and `requireAlwaysFresh` (`internal/api/server/freshness.go:331`, `:354`). The settings service builds its guard with `freshstep.NewGuard` (`pkg/freshstep/freshstep.go:77`) and a `freshstep.PolicyFunc` that always returns `true` (`pkg/freshstep/freshstep.go:25`). The check of the guard runs `sessionauth.Fresh` (`internal/sessionauth/sessionauth.go:313`) on `sessionauth.SignInFrom` (`internal/sessionauth/sessionauth.go:302`). A request with an access token has no sign-in, so it never passes. The site goes into `freshCallSites` (`pkg/freshstep/freshstep_test.go:47`), in the group "The proof of a person". A stale step returns the existing sentinel `setting.ErrFreshStepRequired` (`pkg/setting/setting.go:109`). The handler maps it to 403 `mfa.fresh-step-required` (`internal/errcode/catalog_mfa.go:15`). The refusal writes the entry that `freshAlways` writes: the action, the object and the outcome `failure` (`internal/api/server/freshness.go:338-340`). The change adds no new sentinel.
 - **Record.** Each change of the setting writes an audit entry with the principal, the old value, the new value and the reason. The read of the setting names the principal and the time of the last change.
-- **Effect.** With `rolloutDirectPush` set to `true`, an offer to a request whose `Home.Delivery` is `direct-push` commits to the target branch. Each other offer stays a review request. The rollout service reads the setting at the time of the offer, in the transaction of the revision write.
-- **Fail closed.** An error of the setting read, or an unknown stored value, gives a review request. It never gives a direct push.
+- **Effect.** With `rolloutDirectPush` set to `true`, an offer to a request whose `Home.Delivery` is `direct-push` commits to the target branch. Each other offer stays a review request. The rollout service reads the setting at the time of the offer. The store reads it again in the transaction of the revision write (layer 1).
+- **Blueprint version.** When `Git.Deliveries` of version N (`internal/selfservice/blueprint.go:204`) is not empty and does not hold `direct-push`, the offer is a review request. Example: `deliveries: ["review-request"]`.
+- **No delivery in the body.** The rollout body has no `delivery` field. The strict decoder (`textbody.Decode`, `internal/textbody/decode.go:160`) refuses it with 400 `request.body-invalid`. Only the server picks the delivery.
+- **Home stays.** A rollout never changes `home` of the request. The offer reads `Home.Delivery`; it never writes it.
+- **Record.** The audit entry and the answer item of a direct-push offer name the setting value, the principal that set it, the time of that change, and the direct-push home (connection, repository and ref).
+- **Fail closed.** An error of the setting read in the rollout service, or an unknown stored value, gives a review request. An error of the read in the transaction of the store fails the offer (layer 1). So the result is a review request, or the offer fails. It is never a direct push. The store conformance suite runs both cases on SQLite and PostgreSQL.
 - **No review request text.** A direct-push offer has a zero `job.ReviewRequest`. The replace rule and the `declined` rule read review requests only, so they do not apply to it. The `in-flight` rule applies while its job runs.
+
+The four layers of a direct push. Each layer stops a direct push alone, without help from the other layers (ADR 250):
+
+1. **Store.** `selfservice.Store.Submit` (`internal/selfservice/ports.go:47`) of a revision of origin `rollout` with `Revision.Delivery` `direct-push` reads `selfservice_namespace_settings` in the same transaction. It refuses with `selfservice.ErrInvalid` and writes nothing, unless the stored value is `true`. A read error in the transaction fails the submit, and nothing is written. The store also refuses a revision of origin `rollout` that changes `Request.Home`, and a non-empty `Revision.Delivery` on a revision of another origin. Each adapter runs the conformance rows; each guard has a removal test.
+2. **Job service.** `selfservice.StartRequestFor` (`internal/selfservice/request.go:235`) carries the origin into the job start as `job.StartRequest.Origin` `job.OriginRollout`. For that origin it takes the delivery from `Revision.Delivery`, never from `Home.Delivery` (`internal/selfservice/request.go:284`). The job start (`checkRequest`, `pkg/job/service_start.go:49`) refuses a start of origin `rollout` with delivery `direct-push` unless `StartRequest.DirectPush` holds a non-zero `job.DirectPushGrant` for the namespace of the unit. A grant has unexported fields. Only `job.NewDirectPushGrant` makes one, and a forbidigo rule in `.golangci.yml` allows that call only in `internal/selfservicesvc/settings.go`, the settings read. A refusal returns `job.ErrInvalid` and writes the refusal entry (`refusedEntry`, `pkg/job/service_start.go:404`) with the outcome denied. The guard has a removal test.
+3. **Executor.** For a job of source `self-service`, the write-back executor of change `write-back` uses `job.Spec.Delivery` as given. It never reads the unit setting `writeBack.delivery` (`pkg/unitsettings/unitsettings.go:134`, `pkg/unitsettings/effective.go:99`). The forge consumer that the unit settings service picks from that setting (`internal/unitsettingssvc/unitsettingssvc.go:517`) does not change the delivery of such a job. Example: unit `writeBack.delivery` `direct-push`, `rolloutDirectPush` `false`, home `review-request`: the job opens a review request.
+4. **Rollout service.** `internal/selfservicesvc/offers.go` picks `direct-push` only under the rule of decision 2, and fails closed on a read error.
 
 ## Structure
 
@@ -52,10 +63,11 @@ The structure that makes it impossible:
 - The job service refuses a non-zero value when the source is not `self-service`. This is a guard, not a structure, because `StartRequest` has many internal callers. It has a removal test.
 - `selfservice.OriginRollout` is a new constant of the closed type `Origin`. The existing validation of `Origin` refuses each other string.
 - The setting `rolloutDirectPush` has one write path: `selfservicesvc.Settings.SetRolloutDirectPush`. It takes the principal from the context, never from the body. Its checks of `namespace:manage` and of the fresh authentication are guards, each with a removal test.
+- `job.DirectPushGrant` has unexported fields. Visibility cannot limit who calls `job.NewDirectPushGrant`, so a forbidigo rule does (CLAUDE.md, "Prefer unexported fields with a constructor"). The pattern follows the forbidigo rules with a `path-except` exclusion in `.golangci.yml:527`.
 
-What remains for golangci-lint: nothing new. The `exhaustive` setting already covers a switch over `Origin`.
+What remains for golangci-lint: one forbidigo rule for `job.NewDirectPushGrant`. The `exhaustive` setting already covers a switch over `Origin`.
 
-The rewrite of many call sites: `job.Spec{` literals are in 38 files and `job.StartRequest{` literals in 16 files (`rg -l 'job\.Spec\{' --type go | wc -l` gives 38; `rg -l 'job\.StartRequest\{' --type go | wc -l` gives 8, and 8 more in `pkg/job`). A struct-field preflight lands the field first, with the fillfield fixer (`go fix -fixtool`, with and without `-tags e2e`). This change then drops those files from its touches.
+The rewrite of many call sites: `job.Spec{` literals are in 38 files and `job.StartRequest{` literals in 16 files (`rg -l 'job\.Spec\{' --type go | wc -l` gives 38; `rg -l 'job\.StartRequest\{' --type go | wc -l` gives 8, and 8 more in `pkg/job`). A struct-field preflight lands the fields first (`ReviewRequest` in both; `Origin` and `DirectPush` in `StartRequest`), with the fillfield fixer (`go fix -fixtool`, with and without `-tags e2e`). This change then drops those files from its touches.
 
 ## Contract
 
@@ -76,6 +88,23 @@ func (r ReviewRequest) Body() string
 // The service returns ErrInvalid when ReviewRequest is not zero and Source is not SourceSelfService.
 // It returns ErrInvalid when ReviewRequest is not zero and Delivery is not DeliveryReviewRequest.
 
+// Origin is the origin of a start. Closed type. NEW.
+type Origin string
+const OriginRollout Origin = "rollout" // empty: no origin
+
+// DirectPushGrant is the proof that the setting rolloutDirectPush was true
+// at the settings read. Unexported fields: namespace, setBy, setAt. NEW.
+type DirectPushGrant struct{ /* unexported */ }
+func NewDirectPushGrant(ns namespace.ID, setBy string, setAt time.Time) (DirectPushGrant, error) // ErrInvalid; forbidigo: settings.go only
+func (g DirectPushGrant) IsZero() bool
+
+// StartRequest gets:
+//   Origin     Origin
+//   DirectPush DirectPushGrant
+// The service returns ErrInvalid when Origin is OriginRollout and Source is not SourceSelfService.
+// It returns ErrInvalid, with a denial entry, when Origin is OriginRollout, Delivery is
+// DeliveryDirectPush, and DirectPush is zero or names another namespace.
+
 // internal/selfservice
 const OriginRollout Origin = "rollout"
 
@@ -85,7 +114,10 @@ func ParseVersionFilter(s string) (VersionFilter, error) // ErrInvalid
 // ListFilter gets:
 //   BlueprintVersion VersionFilter // zero value: no filter
 
-var ErrAuthStale = errors.New("the change needs a fresh authentication") // NEW
+// Revision gets:
+//   Delivery job.Delivery // origin rollout only; empty for each other origin
+
+// A stale fresh step returns setting.ErrFreshStepRequired (pkg/setting/setting.go:109). No new sentinel.
 
 // NamespaceSettings is the Self-service setting of one namespace. NEW.
 type NamespaceSettings struct {
@@ -99,7 +131,7 @@ type NamespaceSettings struct {
 var ErrPoolRequired = errors.New("the feature needs a runner pool") // NEW, or reused if another change lands it first
 ```
 
-The sentinels that the conformance suites require: `job.ErrInvalid` (`pkg/job/job.go`), `selfservice.ErrLimit` (`internal/selfservice/selfservice.go:42`), `selfservice.ErrInFlight` (`internal/selfservice/selfservice.go:55`), `runner.ErrPoolRequired` (NEW) and `selfservice.ErrAuthStale` (NEW).
+The sentinels that the conformance suites require: `job.ErrInvalid` (`pkg/job/job.go`), `selfservice.ErrLimit` (`internal/selfservice/selfservice.go:42`), `selfservice.ErrInFlight` (`internal/selfservice/selfservice.go:55`), `runner.ErrPoolRequired` (NEW) and `setting.ErrFreshStepRequired` (`pkg/setting/setting.go:109`).
 
 ### API
 
@@ -119,7 +151,15 @@ The rollout answer (the call is open question 1) gets, for each request:
 
 Skip reasons: `in-flight`, `declined`, `no-upgrade-path`, `pins-target-or-higher`, `absent`, `check-failed` (with `failures`). The body takes `offerAgain`: a list of request names, each also in `requests` or in the empty-list set.
 
-An `offered` item also gets `delivery` (`review-request` or `direct-push`). A direct-push item has no `branch`.
+An `offered` item also gets `delivery` (`review-request` or `direct-push`). A direct-push item has no `branch`. It has `directPush`: the setting value, the principal that set it, the time of that change, and the home of the push:
+
+```json
+{"request": "req-...", "result": "offered", "revision": 3, "job": "job-...", "delivery": "direct-push",
+ "directPush": {"rolloutDirectPush": true, "updatedBy": "usr-...", "updatedAt": "2026-12-05T10:00:00Z",
+                "home": {"connection": "github", "repository": "team/infra", "ref": "main"}}}
+```
+
+The rollout body has no `delivery` field. The strict decoder refuses it, and each other unknown field, with 400 `request.body-invalid`.
 
 The NEW Self-service setting of a namespace:
 
@@ -141,11 +181,11 @@ The setting route:
 | --- | --- | --- |
 | 400 | `request.body-invalid` | An unknown field, a missing reason, or a reason with CR or LF. |
 | 403 | `access.denied` | No `namespace:manage` on the namespace. Audit entry with the outcome denied. |
-| 403 | `mfa.fresh-step-required` | No fresh authentication in the window, or an access token. Audit entry with the outcome denied. |
+| 403 | `mfa.fresh-step-required` | No fresh authentication in the window, or an access token, also when `freshAuthEnabled` is off. Sentinel `setting.ErrFreshStepRequired`. Audit entry as `freshAlways` writes it (outcome `failure`). |
 
 ### Stored schema
 
-One NEW table `selfservice_namespace_settings` (namespace ID, `rollout_direct_push`, updated by, updated at), in the baseline schema of each dialect. It keys on the namespace ID, never the name. No row means the default `false`. The request store of change `blueprints` stores the origin of a revision as text. It takes the value `rollout`. The open-offer count reads revisions of origin `rollout` in state `awaiting-merge` for a namespace. The change adds one index on (namespace, origin, state) to the revision table of that store, in the baseline schema of each dialect. No numbered migration.
+One NEW table `selfservice_namespace_settings` (namespace ID, `rollout_direct_push`, updated by, updated at), in the baseline schema of each dialect. It keys on the namespace ID, never the name. No row means the default `false`. The revision table of the request store gets the column `delivery` (empty, or the delivery of a revision of origin `rollout`). The submit of a direct-push revision reads the settings row in its own transaction. The request store of change `blueprints` stores the origin of a revision as text. It takes the value `rollout`. The open-offer count reads revisions of origin `rollout` in state `awaiting-merge` for a namespace. The change adds one index on (namespace, origin, state) to the revision table of that store, in the baseline schema of each dialect. No numbered migration.
 
 ### Review request text
 
@@ -180,9 +220,17 @@ One NEW table `selfservice_namespace_settings` (namespace ID, `rollout_direct_pu
 | A rollout in a namespace with no runner pool for jobs | Fail closed | `runner.ErrPoolRequired` after the authorization check; no revision, no job | `TestRolloutWithoutRunnerPoolStoresNothing` (removal test) |
 | A pool read that fails | Fail closed | The error refuses the rollout | `TestRolloutPoolReadErrorRefuses` |
 | An allow of a direct push without `namespace:manage` | Authorize at use | The settings service checks the action, with a denial entry | `TestSetRolloutDirectPushNeedsManage` (removal test), `TestSetRolloutDirectPushDenialAudited` |
-| An allow of a direct push without a fresh authentication, or with an access token | Fresh authentication | `sessionauth.Fresh` on the sign-in of the request; `ErrAuthStale` and a denial entry | `TestSetRolloutDirectPushNeedsFreshAuth` (removal test) |
-| An offer to a request that names `direct-push` while the setting is `false` | Service | The rollout service uses a review request | `TestOfferDirectPushNotAllowedOpensReview` |
-| An unknown stored value or a read error of the setting | Fail closed | A review request | `TestOfferSettingReadErrorOpensReview` |
+| An allow of a direct push without a fresh authentication, or with an access token, or with `freshAuthEnabled` off | Fresh authentication, always | A `freshstep.Guard` with a policy that always requires the step; `sessionauth.Fresh` on the sign-in; `setting.ErrFreshStepRequired` and the `freshAlways` refusal entry | `TestSetRolloutDirectPushNeedsFreshAuth` (removal test, rows "setting off" and "access token") |
+| An offer to a request that names `direct-push` while the setting is `false` | Service (layer 4) | The rollout service uses a review request | `TestOfferDirectPushNotAllowedOpensReview` |
+| A blueprint version that allows `review-request` only | Service (layer 4) | The rollout service uses a review request | `TestOfferDirectPushBlueprintReviewOnly` |
+| A rollout body that names a delivery | Boundary (HTTP) | The strict decoder refuses the field `delivery` with 400 | `TestRolloutRefusesDeliveryField` |
+| An unknown stored value or a read error of the setting in the service | Fail closed (layer 4) | A review request | `TestOfferSettingReadErrorOpensReview` |
+| A direct-push revision of origin `rollout` reaches the store while the setting is `false` | Store, in the transaction (layer 1) | `Submit` reads `selfservice_namespace_settings` in the transaction and refuses with `ErrInvalid`; nothing is stored | conformance row `RolloutDirectPushNotAllowed` (SQLite, PostgreSQL), `TestSubmitDirectPushNeedsSetting` (removal test) |
+| A read error of the setting in the transaction of the store | Fail closed (layer 1) | The submit fails and stores nothing; never a direct push | conformance row `RolloutDirectPushReadError` (SQLite, PostgreSQL) |
+| A rollout revision that changes `home` of the request | Store (layer 1) | `Submit` refuses it with `ErrInvalid` | conformance row `RolloutKeepsHome`, `TestOfferKeepsHome` |
+| A job start of origin `rollout` with `direct-push` and no grant from the settings read | Job service (layer 2) | `checkRequest` refuses with `ErrInvalid` and a denial entry; only `settings.go` can call `job.NewDirectPushGrant` (forbidigo) | `TestStartRolloutDirectPushNeedsGrant` (removal test, rows "zero grant" and "grant of another namespace") |
+| `StartRequestFor` takes `Home.Delivery` for a rollout revision | Job start builder (layer 2) | For origin `rollout` it takes `Revision.Delivery` only | `TestStartRequestForRolloutIgnoresHomeDelivery` |
+| The unit setting `writeBack.delivery` is `direct-push` for a self-service job | Executor (layer 3) | The executor uses `job.Spec.Delivery` as given for source `self-service` | `jobtest` row `SelfServiceIgnoresUnitDelivery` |
 | A rollout cancels a revision of a consumer | Service | The replace rule reads origin `rollout` and state `awaiting-merge` | `TestRolloutNeverCancelsConsumerRevision` |
 | Too many offers | Limit | The 100 and 500 checks run before any write | `TestRolloutLimitWritesNothing` |
 | A forge that does not answer | Fail closed | The revision stays in its state, the job retries, and no state moves to `applied` | `TestOfferForgeDownKeepsState` |
