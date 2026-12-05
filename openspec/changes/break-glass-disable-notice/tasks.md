@@ -14,6 +14,7 @@
 - [ ] 0.12 Confirm that `db.New(tx)` in `finishSwap` (`internal/store/postgres/restore.go:376`) reads and writes the restored live schema through the `search_path`. Confirm that the `notifications` table is a backup table, not a control table (`pkg/backup/backup.go:243`).
 - [ ] 0.13 Confirm `countWorkingBreakGlassInNamespace` (`internal/store/postgres/breakglass_floor.go:131`, `internal/store/sqlite/breakglass_floor.go:302`), `GetNamespaceID` (both generated query packages), `notify.NewNamespaceScope` (`pkg/notify/scope.go:28`) and the `Admins` rule of `pkg/notify/ports.go:565`.
 - [ ] 0.14 Confirm `IsBootstrap` (`internal/firstadminsvc/service.go:164`) and the fields `Admin`, `Kind` and `TokenID` of `identity.Principal` (`pkg/identity/identity.go:44`).
+- [ ] 0.15 Confirm the source of the restore ID: `backup.RestoreID` and `ParseRestoreID` (`pkg/backup/restore_record.go:26`, `pkg/backup/restore_operation.go:311`), the `swapPlan` of the durable restore operation (`internal/store/postgres/restore_operation.go:842`) and the SQLite call of `replayStagedRevocations` (`internal/store/sqlite/restore.go:537`). Confirm that `ApplyStaging` and `ApplyStagingKeepingAccess` have no production caller. If a production caller exists, or a storetest row reaches the replay of a break-glass disable through them, stop and report to the PM.
 
 ## 1. Failing tests first
 
@@ -72,7 +73,8 @@
 - [ ] 1.9 `pkg/dustpan`: a test of `newServerHandler` with a principal store that does not meet the port. One Warn log line exists.
 - [ ] 1.10 `e2e/break_glass_test.go`, in `runNoWorkingBreakGlassOnStore`. Disable one of two accounts. Then read the outbox of @server with `readServerRecords` (main). It holds one notification of type `break-glass.disabled` with `working.remaining` 1. After the refused disable of the last account, no second notification exists.
 - [ ] 1.11 `pkg/store/storetest/maintenance_break_glass.go`, NEW row: enter maintenance mode and call `DisableBreakGlassWithNotice` for one of two working accounts. The disable, its audit entry and one notice are stored. This shows that `appendNotifications` commits in the `inRevokingTxOf` transaction in maintenance mode.
-- [ ] 1.12 `pkg/store/storetest/maintenance_break_glass.go`, NEW row: take a backup, enter maintenance mode, disable one of two working accounts with notice, restore the backup, and read the restored outbox. It holds exactly one `break-glass.disabled` notice for the account, with the original dedupe key, the actor `restore-replay` and the working count after the replay. Add a row for a namespace account: one notice in each of the two scopes.
+- [ ] 1.12 `pkg/store/storetest/maintenance_break_glass.go`, NEW row: take a backup, enter maintenance mode, disable one of two working accounts with notice, restore the backup, and read the restored outbox. It holds exactly one `break-glass.disabled` notice for the account, with the original dedupe key, the actor `restore-replay`, the working count after the replay, `restore.id` (the ID of the restore operation) and `journal.id` (the ID of the journal entry). The replay audit entry has the changes `restore.id` and `journal.id` with the same values. Add a row for a namespace account: one notice in each of the two scopes.
+- [ ] 1.13 Adapter tests in both dialects: a replay of a break-glass disable with an empty restore ID, and with an ID that `ParseRestoreID` refuses. Each fails, and no notice and no replay entry is stored.
 
 ## 2. Build
 
@@ -83,7 +85,7 @@
 - [ ] 2.5 `internal/store/postgres/principals.go`: add `DisableBreakGlassWithNotice`. Use `inRevokingTxOf`, and add the three audit changes in its function. Reuse `guardSiteAdministrator`, the disable logic of `DisablePrincipal`, `countWorkingBreakGlass`, `countWorkingBreakGlassInNamespace`, `GetNamespaceID` and `appendNotifications`. For a namespace account, append the second notice in the scope of the namespace.
 - [ ] 2.6 `internal/store/postgres/principals.go`, `DisablePrincipal` (line 288): read the row at the start of the transaction, and refuse a break-glass row with ErrBreakGlassNeedsNotice. Add a defense-in-depth comment that names the service and the handler as the other layers.
 - [ ] 2.7 `internal/store/sqlite/principals.go`: the same as tasks 2.5 and 2.6 (`DisablePrincipal` at line 307).
-- [ ] 2.7a `internal/store/postgres/maintenance_revocations.go` and `internal/store/sqlite/maintenance_revocations.go`: when the replay of a `RevokedPrincipal` entry changes a break-glass row, append one `break-glass.disabled` notice in the replay transaction, as design decision 18 gives it.
+- [ ] 2.7a `internal/store/postgres/maintenance_revocations.go` and `internal/store/sqlite/maintenance_revocations.go`: when the replay of a `RevokedPrincipal` entry changes a break-glass row, append one `break-glass.disabled` notice in the replay transaction, as design decision 18 gives it. Give the restore ID from the swap to the replay in both dialects. Add `restore.id` and `journal.id` to the notice and to the replay audit entry. Parse the restore ID before the append, with a defense-in-depth comment.
 - [ ] 2.8 `internal/api/server/principals.go`, `disablePrincipal`: give it its own body, and keep `switchPrincipal` for the enable. Read the target and parse its kind before the store write. Refuse a failed read and an unknown kind. Call `DisableBreakGlass` for a break-glass target and `DisablePrincipal` for any other target.
 - [ ] 2.9 `internal/api/server/principals.go`: `classifyBreakGlass` (line 1382) maps the three NEW notice errors to their codes. It maps ErrBreakGlassNeedsNotice and ErrBreakGlassActorRefused to `principal.break-glass-notice-refused`.
 - [ ] 2.10 `internal/api/server/audit.go`, `refusalReason` (line 57): map the three NEW errors to their codes, and the unknown kind to `principal.invalid`.
@@ -94,6 +96,7 @@
 
 - [ ] 3.1 `docs/guides/break-glass-accounts.md`: name the notice, its recipients and where to read it. Say "namespace" where the text means a namespace account, and name the namespace copy of the notice. Name the notice that a restore replays. Name the refusal when the notice cannot be stored, and the Warn line at startup.
 - [ ] 3.2 Run `make generate`. The three NEW codes change `internal/api/apidesc/openapi.json`, `internal/clientgen/golang/testdata/golden/models.go.golden` and `internal/errcode/testdata/catalog/principal.txt`. Commit the output of the generators. Never edit these files by hand.
+- [ ] 3.3 `docs/reference/notification-destinations-api.md`, section "Deliveries": say that a sink dedupes on `dedupeKey`, not on the notification ID only. Say that a restore can deliver a notice again: the restored outbox can hold a notice that a sink got before, and the replay can append a notice with a new ID and the same dedupe key. Name the attributes `restore.id` and `journal.id` of a replayed notice.
 
 ## 4. Definition of done
 

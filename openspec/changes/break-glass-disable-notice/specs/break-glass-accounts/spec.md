@@ -140,6 +140,14 @@ The principal service and the principal store SHALL refuse a disable of a break-
 - **AND** a restore replays the disable
 - **THEN** the restored outbox holds exactly one notification of type `break-glass.disabled` for that account
 - **AND** its attribute `working.remaining` is the working count after the replay
+- **AND** its attributes `restore.id` and `journal.id` name the restore operation and the journal entry of the disable
+- **AND** the replay audit entry has the changes `restore.id` and `journal.id` with the same values
+
+#### Scenario: Restore replay without a restore ID
+
+- **WHEN** the replay changes a break-glass row and the swap gives an empty restore ID
+- **THEN** the replay fails and the swap rolls back
+- **AND** no notice and no replay audit entry is stored
 
 #### Scenario: Plain disable through the service
 

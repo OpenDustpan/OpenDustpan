@@ -1,5 +1,5 @@
 ---
-version: 5
+version: 6
 ---
 
 Issue: #623.
@@ -46,7 +46,7 @@ Evidence for the claims above:
 - `actor.id` is the stable principal ID of the actor. The service reads it with `GetPrincipalBySubject` (main).
 - The bootstrap token has no record. The service names it only after an explicit check: `Admin` true, an empty `Kind`, an empty `TokenID` and no stored record. It then writes the fixed actor `actor.kind` `bootstrap-token` and `actor.id` `bootstrap-token`, from NEW named constants. Every other caller with an empty kind or no record is refused. No `unknown` value exists.
 - The store writes `working.remaining`. It is the count of working break-glass accounts after the disable, read in the same transaction.
-- The restore replay of a `RevokedPrincipal` journal entry, in both dialects, appends one `break-glass.disabled` notice when it changes a break-glass row. It appends in the replay transaction, with the dedupe key of the original disable. The outbox skips a key that it already holds. The notice holds the working count after the replay, and the fixed actor `restore-replay`.
+- The restore replay of a `RevokedPrincipal` journal entry, in both dialects, appends one `break-glass.disabled` notice when it changes a break-glass row. It appends in the replay transaction, with the dedupe key of the original disable. The outbox skips a key that it already holds. The notice holds the working count after the replay, and the fixed actor `restore-replay`. The notice and the replay audit entry hold the restore operation ID (`restore.id`) and the journal entry ID (`journal.id`).
 - The disable with notice works in maintenance mode. `appendNotifications` (main) commits in the `inRevokingTxOf` transaction there, and a conformance row shows it.
 - The audit entry of the disable commits with the notice. A refused or failed disable stores nothing and writes the failure entry of the route.
 - The audit entry of the disable names the notice. The store adds the changes `notice.type`, `notice.dedupe-key` and `working.remaining` in the transaction, with `inRevokingTxOf` (main).
@@ -132,6 +132,8 @@ The lead decided the findings of the rev2 security review on 2026-12-05. They bi
 - **B3 (lead, 2026-12-05):** the bootstrap actor needs an explicit check and a fixed, named actor. The value `unknown` is removed.
 - **N1 (lead, 2026-12-05):** the delete notice is a separate change (https://github.com/OpenDustpan/OpenDustpan/pull/4789).
 - **N2 and N3 (lead, 2026-12-05):** task 1.8 names each test that moves; task 1.11 shows the notice in maintenance mode.
+- **D1 (lead, 2026-12-05):** the replay actor is the fixed value `restore-replay`, and no subject goes into the notice. The notice attributes and the audit entry hold the restore operation ID and the journal entry ID, so that an operator can find the original disable.
+- **D2 (lead, 2026-12-05):** a notice that comes two times is better than a notice that never comes. The notifications reference page says that sinks dedupe on the dedupe key, and that a restore can deliver a notice again (task 3.3).
 
 ## ADR check
 
