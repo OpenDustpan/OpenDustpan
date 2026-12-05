@@ -1,5 +1,5 @@
 ---
-version: 1
+version: 2
 ---
 
 Issue: #623.
@@ -20,12 +20,13 @@ Errors the person may hit, and the one command that helps:
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
 | The notice cannot be stored. | The disable stays stored and the answer is 500 with the code of the outbox failure. The audit log records the failed write. | `GET /api/server/principals/{id}` |
+| The server has no notification outbox. | The disable is not stored and the answer is 500. The audit log records the refused disable. | `GET /api/server/principals/{id}` |
 
 Evidence for the claims above:
 
-- Main has the same pattern for another alert: the removal alert appends a notification to the outbox of the server scope for the administrators and one audit entry. Proof: `internal/removalalertsvc/removalalertsvc.go:246 (func alert, the Notification literal with Admins: true)`.
-- The catalog of notification types holds no type for a disable. Proof: `pkg/notify/notify.go:133 (const MembershipMassRemoval)` is the last alert type before SinkTest.
-- The disable route and its audit entry exist. Proof: `internal/api/server/principals.go:996 (func disablePrincipal)`.
+- Main has the same pattern for another alert: the removal alert appends a notification to the outbox of the server scope for the administrators and one audit entry. Proof: (read only) `internal/removalalertsvc/removalalertsvc.go:232 (func (s *Service) alert, the Notification literal with Admins: true)`.
+- The catalog of notification types holds no type for a disable. Proof: `pkg/notify/notify.go:131 (const MembershipMassRemoval)` is the last alert type before SinkTest.
+- The disable route and its audit entry exist. Proof: `internal/api/server/principals.go:1053 (func disablePrincipal)`.
 
 ## What Changes
 
@@ -36,7 +37,20 @@ Evidence for the claims above:
 - The severity is warning. The summary names the account and the actor. The attributes are the NEW notification attribute keys `principal.id` (stable ID), `actor.kind`, `actor.id`, `enabled.remaining` and `disabled.at` (all five are NEW).
 - The audit entry of the notice has the action `principal:break-glass-disable-notice`, kind change, outcome success, scope @server and the principal reference of the account as object.
 - The disable of a break-glass account calls the service after the disable commits. A failed notice returns an error that wraps the cause and writes an audit entry of outcome failure, as the removal alert does. The disable stays stored: the account is already disabled and the audit entry of the disable exists.
+- The disable handler calls the service. It reads the service from a NEW field of `server.Config`, so the notice is reachable from the server.
 - The guide for break-glass accounts names the notice.
+
+Wiring (decided by the lead, option 1: through `server.Config`; an unwired service is not reachable, so it does not ship):
+
+- `internal/api/server/server.go`: NEW field `BreakGlassDisableNotice *removalalertsvc.DisableNotice` at the end of `Config` (line 59 to line 220 on main). NEW field `breakGlassNotice *removalalertsvc.DisableNotice` in `Handler` (line 248). `newHandlerFields` (line 343) sets `breakGlassNotice: cfg.BreakGlassDisableNotice`.
+- A nil field does not stop `NewHandler`. Each disable of a break-glass account then fails closed before the store write. The answer is 500, and the audit log holds an entry of outcome failure.
+- `pkg/dustpan/area_installation.go`: NEW field `outbox notify.Outbox` in `serverHandlerInputs` (line 37). The notify outbox is a separate dependency, because `audit.Store` cannot also be a `notify.Outbox`.
+- `pkg/dustpan/area_installation.go`: `newServerHandler` (line 97) builds the service and sets `BreakGlassDisableNotice` in the `serverapi.Config` literal (line 110). The constructor call is `removalalertsvc.NewDisableNotice(removalalertsvc.Config{Log: nil, Members: nil, Outbox: in.outbox, Audit: in.extras.audit, Logger: in.logger, Now: in.now, Limits: nil})`.
+- When `in.outbox` is nil, `newServerHandler` does not call the constructor and leaves the field nil. A constructor error stops `newServerHandler` with that error.
+- `pkg/dustpan/area_installation.go`: NEW function `outboxOf(st notify.SinkStore) notify.Outbox`. It returns `st` as a `notify.Outbox` when `st` implements it, else nil.
+- `pkg/dustpan/dustpan.go`: the `serverHandlerInputs` literal (line 3206) sets `outbox: outboxOf(cfg.sinks.store)`. The removal alert gets its outbox from the same store: (read only) `pkg/dustpan/localusers.go:142`.
+- Both SQL adapters implement `notify.Outbox`: (read only) `internal/store/sqlite/notifications.go:36` and (read only) `internal/store/postgres/notifications.go:37`. The binary sets the sink store: (read only) `pkg/dustpan/builtin_stores.go:405`.
+- Every literal of `server.Config` gets the NEW field (exhaustruct). 30 files hold such literals (see tasks.md, task 2.0).
 
 Out of scope:
 
@@ -61,11 +75,14 @@ Where the path still costs the person time or surprises them:
 
 Each fact names its file, line and function on main. The change specifies only the difference.
 
-- The removal alert service appends one notification to the outbox of the server scope and one audit entry. This change adds a second service in the same package and reuses its ports. (`internal/removalalertsvc/removalalertsvc.go:88 (func New)`, `internal/removalalertsvc/removalalertsvc.go:246 (func alert)`)
-- The catalog of notification types has the alert type for the removal alert and three break-glass types. (`pkg/notify/notify.go:133 (const MembershipMassRemoval)`, `pkg/notify/notify.go:105 (const BreakGlassUsed)`)
-- The route of the disable and its audit entry. (`internal/api/server/principals.go:996 (func disablePrincipal)`, `internal/api/server/principals.go:635 (route POST principalPath+"/disable")`)
-- The port that disables a principal. (`pkg/principal/store.go:87 (func DisablePrincipal of Store)`)
-- The wiring of the removal alert service. (`pkg/dustpan/localusers.go:126 (call of removalalertsvc.New)`)
+- The removal alert service appends one notification to the outbox of the server scope and one audit entry. This change adds a second service in the same package and reuses its ports. ((read only) `internal/removalalertsvc/removalalertsvc.go:88 (func New)`, (read only) `internal/removalalertsvc/removalalertsvc.go:232 (func (s *Service) alert)`)
+- The catalog of notification types has the alert type for the removal alert and three break-glass types. (`pkg/notify/notify.go:131 (const MembershipMassRemoval)`, `pkg/notify/notify.go:103 (const BreakGlassUsed)`)
+- The route of the disable and its audit entry. (`internal/api/server/principals.go:1053 (func disablePrincipal)`, `internal/api/server/principals.go:644 (route POST principalPath+"/disable")`)
+- The port that disables a principal. ((read only) `pkg/principal/store.go:90 (func DisablePrincipal of Store)`)
+- The wiring of the removal alert service. ((read only) `pkg/dustpan/localusers.go:148 (call of removalalertsvc.New)`)
+- `server.Config` and `Handler` have no field for a notice service, and `newHandlerFields` sets none. (`internal/api/server/server.go:59 (type Config)`, `internal/api/server/server.go:248 (type Handler)`, `internal/api/server/server.go:343 (func newHandlerFields)`)
+- `newServerHandler` passes no notice service to `serverapi.NewHandler`. (`pkg/dustpan/area_installation.go:97 (func newServerHandler)`)
+- The audit store cannot be the outbox. Both ports have a method `Append` with other signatures. (read only) `pkg/audit/audit.go:780` returns `(Entry, error)`. (read only) `pkg/notify/ports.go:46` takes `[]Notification` and returns `error`.
 
 ## Owner decisions that apply
 
@@ -109,6 +126,9 @@ Questions considered and answered:
 - Which recipients? The administrators of the installation (`Recipient{Admins: true}`), as the removal alert does. No new recipient kind exists.
 - Does the disabled account get the notice? Its holder is an administrator, so yes. No exclusion mechanism exists on main, and none is added.
 - What happens when the notice fails? The disable stays stored, the failure is audited and the caller gets the error. A disable that cannot be told is still a disable that happened, and an undone disable would reopen the lockout risk.
+- How does the disable handler get the service? Through the NEW field `BreakGlassDisableNotice` of `server.Config`, which `newServerHandler` fills (lead decision, option 1).
+- Can the audit store also be the outbox? No. The two `Append` methods have other signatures, so the outbox is its own field, `outbox` of `serverHandlerInputs`.
+- What happens when the server has no outbox? The field stays nil. A disable of a break-glass account then fails closed before the store write, with a 500 and an audit entry of outcome failure. A disable without its notice is not allowed.
 - Does the notice change the floor? No. The floor guard of the change keep-two-working-break-glass runs before the disable commits.
 
 Drafted by the spec factory of the spec compiler from the roadmap, the issues and the ADRs.

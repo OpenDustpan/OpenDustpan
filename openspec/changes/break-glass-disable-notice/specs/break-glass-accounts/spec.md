@@ -20,6 +20,14 @@ The server SHALL append one notification of type `break-glass.disabled`, with se
 - **WHEN** an administrator disables a principal that is not a break-glass account
 - **THEN** no notification of type `break-glass.disabled` is appended
 
+#### Scenario: Server with no notification outbox
+
+- **WHEN** the server has no notification outbox
+- **AND** an administrator disables one of two enabled break-glass accounts
+- **THEN** the answer is 500
+- **AND** the account stays enabled
+- **AND** one audit entry of outcome failure exists
+
 ### Requirement: Disable notice audited
 
 The server SHALL write one audit entry with the action `principal:break-glass-disable-notice` for each notice, and one entry of outcome failure when the notice cannot be stored.
