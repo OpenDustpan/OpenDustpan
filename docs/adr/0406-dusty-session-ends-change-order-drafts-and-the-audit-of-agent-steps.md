@@ -123,3 +123,4 @@ These ADRs are not amended here. The owner decides each one:
 - The name of the action of the draft write, and the name of the new error code of decision 13. The OpenSpec change gives them.
 - The key of the installation setting of decision 3.
 - Who can cancel or delete a draft, and when an old draft expires.
+- Whether a list shows drafts by default (decision 8).

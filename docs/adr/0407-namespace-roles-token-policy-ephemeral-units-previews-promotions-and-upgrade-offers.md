@@ -102,6 +102,7 @@ This is not amended here. The owner decides it:
 ## Not decided here
 
 - Whether a blueprint lifetime can give the value of `afterDestroy` to its units.
+- Whether a namespace administrator can make a role with an action that the administrator does not hold (decision 1).
 - How the server knows the team that owns a target repository (decision 8). ADR 408 decision 4 gives the ownership of units and groups.
 - The list of features that decision 5 gates, beyond ephemeral units. The PM writes it from the check of the changes and the docs.
 - Whether the gate of decision 5 checks for a runner pool of the unit, of the namespace or a runner that is online.
