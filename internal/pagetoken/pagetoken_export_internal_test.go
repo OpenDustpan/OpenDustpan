@@ -12,3 +12,9 @@ func DecodeStrict(token string) ([]byte, error) { return strictDecode(token) }
 
 // AcceptsCanonicalText reports whether raw encodes to token.
 func AcceptsCanonicalText(raw []byte, token string) bool { return isCanonicalText(raw, token) }
+
+// WireDecodeStage runs the wire-decode stage of Decode alone on raw.
+func WireDecodeStage(raw []byte, wire any) error { return decodeWire(raw, wire) }
+
+// MemberNameStage runs the member-name check of Decode alone on raw.
+func MemberNameStage(raw []byte, wire any) error { return checkExactMemberNames(raw, wire) }

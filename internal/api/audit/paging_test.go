@@ -497,6 +497,31 @@ func TestPageTokenMemberNames(t *testing.T) {
 	}
 }
 
+// TestPageTokenMemberNamesRefusesUnusedBits proves that the member-name check
+// reads the strict base64url form: a token with the exact wire names whose
+// final character holds unused bits is refused, while its canonical form is
+// accepted.
+func TestPageTokenMemberNamesRefusesUnusedBits(t *testing.T) {
+	t.Parallel()
+
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+	canonical := forgeToken(`{"f":"x","b":10}`)
+
+	err := apiaudit.ValidatePageTokenMemberNames(canonical)
+	if err != nil {
+		t.Fatalf("ValidatePageTokenMemberNames of the canonical form = %v, want no error", err)
+	}
+
+	last := strings.IndexByte(alphabet, canonical[len(canonical)-1])
+	loose := canonical[:len(canonical)-1] + string(alphabet[last^1])
+
+	err = apiaudit.ValidatePageTokenMemberNames(loose)
+	if !errors.Is(err, apiaudit.ErrPageToken) {
+		t.Fatalf("ValidatePageTokenMemberNames(%q) = %v, want ErrPageToken", loose, err)
+	}
+}
+
 // TestDecodePageCursorRefusesNamesOutsideTheWire proves that the audit page
 // token accepts only the member names f and b: a token with another name,
 // another case or a missing name answers errPageToken, and a token of the

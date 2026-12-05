@@ -90,14 +90,20 @@ func Decode(token string, wire any) error {
 		return err
 	}
 
+	return decodeWire(raw, wire)
+}
+
+// decodeWire decodes raw into wire. It refuses a member that the wire struct
+// does not have, a member of another type and any text after the object.
+func decodeWire(raw []byte, wire any) error {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 
-	if err = dec.Decode(wire); err != nil {
+	if err := dec.Decode(wire); err != nil {
 		return ErrInvalid
 	}
 
-	if _, err = dec.Token(); !errors.Is(err, io.EOF) {
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return ErrInvalid
 	}
 
