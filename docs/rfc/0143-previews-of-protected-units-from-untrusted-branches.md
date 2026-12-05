@@ -33,7 +33,7 @@ These are decisions of the project owner. An ADR records them when this RFC is a
 
 1. **Input paths (owner, 2026-12-05).** A team may permit changes to specific files only. These are the "input paths", for example `.tfvars`, JSON or YAML files. A change that touches only input paths previews safely, also for a production unit. The unit owners own the validation of those files.
 2. **Approvals of previews (owner, 2026-12-05).** Approval rules for previews work like the approvals of a change. The default approvers are the unit administrators and the unit owners. A team can configure them.
-3. **Where the rules live (owner, 2026-12-05).** The rules live in a profile, or in the repository on the protected branch, "just like Pulumi". ADR 411 records this decision. The server never reads a rule from the branch under review. Which source wins when a rule exists in both stays open (open question 3).
+3. **Where the rules live (owner, 2026-12-05).** The rules live in a profile, or in the repository on the protected branch, "just like Pulumi". ADR 411 records this decision. The server never reads a rule from the branch under review. The config of each unit names one source of its rules, a profile or the repository. The server never reads both for one unit, never merges them and never chooses between them. The API shows the effective source of each unit (owner, 2026-12-05; ADR 411 decision 4).
 
 4. **The path allowlist and validation are separate (owner, 2026-12-05).** The path allowlist comes from OpenDustpan, separate from any validation. The server enforces it. A branch that touches a path outside the input paths needs a preview approval. The CI and the validators of the team keep running from the branch of the review request, as today. They do not have to load from the protected branch. The reason is usability. A validator that loads only from the protected branch blocks each legitimate change to that validator.
 
@@ -58,7 +58,7 @@ These are decisions of the project owner. An ADR records them when this RFC is a
    - The server stores the approval. A later edit or deletion of the comment of the user has no effect.
 9. **Who approves (owner, 2026-12-05).** This extends direction 2.
    - The default approvers are the unit administrators and the unit owners. A team can configure them.
-   - The author never approves. "Author" includes each account that pushed a commit to the review request or authored a commit in it. GitLab has a similar setting (see "Forge facts").
+   - The author never approves. "Author" includes each account that pushed a commit to the review request or authored a commit in it. GitLab has a similar setting (see "Forge facts"). Item 30 gives how the server maps these accounts.
    - The server replies to a refused command. The reply names the rule that refused it.
 
 ADR 411 records direction 3. It changes ADR 230 decision 1 and ADR 222 decision 6. Directions 5 to 9 change other ADRs. See "ADR check".
@@ -142,7 +142,7 @@ Option 4. The items below are a proposal, not decisions.
 
 21. A compromised version of a provider that is already in use passes the classifier. Its hash does not change in the diff.
 22. An approver role that is too narrow, or too wide, weakens the approval. The default (unit administrators and unit owners) can be wrong for a team.
-    On GitHub, branch protection does not apply to repository administrators by default. A person with that right can merge while the summary check is pending (see "Forge facts").
+    On GitHub, branch protection does not apply to repository administrators by default. A person with that right can merge while the summary check is pending (see "Forge facts"). Item 29 shows this state. The user documentation keeps it as a residual risk.
 
 ### Merge-result commits
 
@@ -167,13 +167,25 @@ A forge can test a merge commit in place of the source head. GitLab merged resul
     - that a move of the target branch always gives a new merge commit SHA;
     - that `base_sha` of a later merge group is the head of the protected branch. It might be an earlier merge group, so item 26 accepts it only when it is a commit of the protected branch.
 
+### Merge gate state and author accounts
+
+These two items are calls of the lead and the PM (2026-12-05). They are not owner decisions.
+
+29. The server reads whether administrators can bypass the branch protection. When they can, the API and the plan comment show a separate state, `merge gate enforced except for admins`. The state `merge gate not enforced: required check missing` of direction 6 stays for a missing required check.
+30. "Never the author" (direction 9) excludes these accounts:
+    - the account that opened the review request;
+    - the account of the Git author and of the Git committer of each commit in the review request, mapped to forge accounts through the forge;
+    - the account that pushed a commit, only where the push event of the forge names that account.
+
+    Where no forge fact maps a commit to an account, the server assumes no account. It does not exclude a person that it cannot map. The user documentation states this.
+
 ## Open questions
 
 These need the owner.
 
 1. **An untrusted ref with a static-key profile.** (a) Refuse to open such a profile for an untrusted ref, whatever the gate says. (b) Allow it with an opt-in that a person records, with a fresh authentication and an audit entry. A static key has no short lifetime, so a leak lasts until a person rotates it.
+   - Proposal of the lead (the owner has not answered): by default, no preview with a static-key profile is auto-approved, so each such preview needs a preview approval. A profile can opt out with a stored reason and an audit entry. The plan comment always states that the plan had access to a static key.
 2. **A new token claim `unit_origin`.** A review unit (ADR 405 decision 2) could get the claim `unit_origin` and the stable ID of its source unit. A cloud trust policy can then tell a review unit from the production unit. The claim also feeds the open questions QRU-2 and QRU-3 of the review units. ADR 205 decision 1 calls the claim set a one-way door, so a new claim needs care.
-3. **A rule in both a profile and the repository.** Which one wins? (a) The profile. (b) The repository file of the protected branch. (c) Both apply, and each can only add a requirement, as ADR 222 decision 5 says for gates.
 
 ## ADR check
 
@@ -182,7 +194,7 @@ Read: `docs/adr/INDEX.md`, ADR 353, ADR 405, ADR 409, ADR 411, ADR 205 decision 
 - ADR 353 decision 1: the gate is an opt-in setting. The proposal keeps that.
 - ADR 405 decision 1 and ADR 409 decision 1: `none` stays the default. Proposal item 4 adds a third value. That needs a new ADR that extends ADR 409 decision 1.
 - ADR 224 decision 5: "a profile can also hold gates". Owner direction 3 (a rule in a profile) fits this.
-- ADR 230 decision 1 and ADR 222 decision 6 (both owner): ADR 411 (owner, 2026-12-05) changes both. Direction 3 fits ADR 411.
+- ADR 230 decision 1 and ADR 222 decision 6 (both owner): ADR 411 (owner, 2026-12-05) changes both. Direction 3 fits ADR 411, decision 4 included (one source for each unit).
 - ADR 359, Consequences: "A comment never passes a gate." Direction 6 changes this: the summary check waits for a preview approval from a comment.
 - ADR 271 decision 7. Direction 8 changes this text for preview approvals:
 
@@ -244,7 +256,7 @@ Not confirmed by these docs:
 - The GitHub rules page does not list the rule types that "Get rules for a branch" returns. The ruleset list on the same page includes `required_status_checks`.
 - The permission that the two GitHub read calls need. The pages state permissions for writes only.
 - How GitLab blocks a merge on the summary check, and how the server reads that the check is required. The status check API does not say how `pending` affects a merge.
-- How the server maps the account that pushed a commit to a forge account. The GitLab setting covers the Git author and the Git committer, not the account that pushed.
+- How the server maps the account that pushed a commit to a forge account. The GitLab setting covers the Git author and the Git committer, not the account that pushed. Item 30 relies only on a push event that names the account.
 
 ## Prior art
 
