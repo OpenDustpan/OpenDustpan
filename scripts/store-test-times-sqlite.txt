@@ -1,12 +1,12 @@
 # The test time of each top-level test of internal/store/sqlite, in seconds:
-# the sum of the times of its leaf tests in one run of make test-ci-store
-# STORE=sqlite (-race, -count=1, -parallel 16). scripts/go-test-shard.py reads it
-# to give each shard of the store (sqlite) job about the same test time. A test
-# that is not in this file goes to a shard by the hash of its name.
+# the sum of the times of its leaf tests in the store (sqlite) shards of a CI
+# run (-race, -parallel 16). scripts/go-test-shard.py reads it to give each
+# shard of the store (sqlite) job about the same test time. A test that is not
+# in this file goes to a shard by the hash of its name.
 #
-# Refresh it from the JSON output of a run of the package:
-#   go test -json -race -count=1 -parallel 16 ./internal/store/sqlite/ > /var/tmp/sqlite.json
-#   python3 -I scripts/go-test-shard.py --times-from-json /var/tmp/sqlite.json
+# Refresh it from the artifacts of a CI run (the JSON of each shard):
+#   gh run download <run id> --pattern 'store-test-json-sqlite-*' --dir /var/tmp/st
+#   python3 -I scripts/go-test-shard.py --times-from-json /var/tmp/st/*/store-test.json
 TestAccessConcurrency 13
 TestAccessConformance 63
 TestAccessTokenConformance 27

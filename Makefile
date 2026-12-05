@@ -416,6 +416,14 @@ test-docs: ## The Go tests that compare code with the docs; the lint job of CI r
 # whole package.
 STORE_TEST_SHARD ?=
 
+# STORE_TEST_JSON names a file for the go test -json output of a shard. The
+# terminal still shows the text of a run without -v
+# (scripts/go-test-json-text.py), and the job summary lists the slowest tests.
+# The store jobs of CI set it and keep the file as an artifact, so the time
+# files come from CI runs (go-test-shard.py --times-from-json). Empty means no
+# file.
+STORE_TEST_JSON ?=
+
 test-ci-store: ## Go tests of one store package, STORE=sqlite or STORE=postgres, all or one shard (STORE_TEST_SHARD=1/3); the store jobs of CI run it.
 	@case "$(STORE)" in sqlite|postgres) ;; *) echo "set STORE=sqlite or STORE=postgres"; exit 1 ;; esac
 ifeq ($(strip $(STORE_TEST_SHARD)),)
@@ -424,7 +432,14 @@ else
 	python3 -I scripts/go-test-shard.py --selftest
 	tests=$$(go test $(RACE_TEST_FLAGS) -list '.*' ./internal/store/$(STORE)/ | grep '^Test' | python3 -I scripts/go-test-shard.py --times scripts/store-test-times-$(STORE).txt $(STORE_TEST_SHARD)) || exit 1; \
 	test -n "$$tests" || { echo "test-ci-store: no test in shard $(STORE_TEST_SHARD)"; exit 1; }; \
-	go test $(RACE_TEST_FLAGS) $(GO_TEST_COUNT) -parallel $(STORE_TEST_PARALLEL) -timeout $(STORE_TEST_TIMEOUT) -run "^($$(echo $$tests | tr ' ' '|'))$$" ./internal/store/$(STORE)/
+	run="^($$(echo $$tests | tr ' ' '|'))$$"; \
+	if [ -z "$(STORE_TEST_JSON)" ]; then \
+		exec go test $(RACE_TEST_FLAGS) $(GO_TEST_COUNT) -parallel $(STORE_TEST_PARALLEL) -timeout $(STORE_TEST_TIMEOUT) -run "$$run" ./internal/store/$(STORE)/; \
+	fi; \
+	python3 -I scripts/go-test-json-text.py --selftest || exit 1; \
+	{ go test -json $(RACE_TEST_FLAGS) $(GO_TEST_COUNT) -parallel $(STORE_TEST_PARALLEL) -timeout $(STORE_TEST_TIMEOUT) -run "$$run" ./internal/store/$(STORE)/; \
+		echo $$? > "$(STORE_TEST_JSON).status"; } | tee "$(STORE_TEST_JSON)" | python3 -I scripts/go-test-json-text.py; \
+	exit "$$(cat "$(STORE_TEST_JSON).status")"
 endif
 
 test-postgres: ## Go tests including PostgreSQL (needs DUSTPAN_TEST_POSTGRES_URL).
