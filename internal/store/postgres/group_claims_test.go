@@ -84,7 +84,9 @@ func openClaimsStoreAt(t *testing.T, at time.Time) (*postgres.Store, string) {
 		t.Skipf("set %s to run the PostgreSQL conformance suite", envURL)
 	}
 
-	schemaURL := isolatedURL(t, base)
+	// A clone of the template database already holds the install of the real
+	// time, so the store opens on an empty schema.
+	schemaURL := emptySchemaURL(t, base)
 
 	return openURLAt(t, schemaURL, at), schemaURL
 }

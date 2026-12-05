@@ -101,7 +101,6 @@ func seedInstances(t *testing.T, st *sqlite.Store) {
 	}
 }
 
-// serverEntries returns the entries of the scope @server.
 // installEntryCount is the number of entries that a new store holds in the
 // server scope: one entry for each of the seven install grants.
 const installEntryCount = 7
@@ -137,13 +136,21 @@ func afterInstallEntries(t *testing.T, entries []audit.Entry) []audit.Entry {
 	}
 
 	newer := len(entries) - installEntryCount
+	grants := make(map[string]bool, installEntryCount)
 
 	for i := range entries[newer:] {
 		e := entries[newer+i]
 		if e.Action != string(identity.ActionServerManageAccess) || e.Subject != "@server" ||
-			e.Kind != audit.KindChange || e.Outcome != audit.OutcomeSuccess || !strings.HasPrefix(e.Object, "grant:") {
+			e.Kind != audit.KindChange || e.Outcome != audit.OutcomeSuccess || !strings.HasPrefix(e.Object, "grant:") ||
+			e.Reason != "housekeeping grants of the install" || e.Channel != audit.ChannelStartup {
 			t.Fatalf("entry %d of the server scope = %+v, want an install entry", newer+i, e)
 		}
+
+		if grants[e.Object] {
+			t.Fatalf("entry %d of the server scope names %s again, want seven distinct grants", newer+i, e.Object)
+		}
+
+		grants[e.Object] = true
 	}
 
 	return entries[:newer]

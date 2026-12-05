@@ -90,7 +90,6 @@ func TestSharedConformance(t *testing.T) {
 	})
 }
 
-// TestAccessConformance runs the role and grant store suite.
 // conformanceInstallTime is before every event time of the conformance
 // suites, so the install grants and their entries sit before every value a
 // suite writes or reads.
@@ -100,6 +99,8 @@ func TestSharedConformance(t *testing.T) {
 func conformanceInstallTime() time.Time {
 	return time.Date(2026, time.October, 13, 20, 0, 0, 0, time.UTC)
 }
+
+// TestAccessConformance runs the role and grant store suite.
 
 // TestAccessConformance runs the role and grant store suite.
 func TestAccessConformance(t *testing.T) {
@@ -209,7 +210,6 @@ func (s *rawTokenStore) InsertRawToken(
 	return nil
 }
 
-// TestSessionConformance runs the session store suite.
 // TestSessionConformance runs the session store suite. Its entries carry the
 // fixed times of the suite, so the store opens at the install time before
 // them: an entry the suite appends keeps its own time.
