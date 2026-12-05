@@ -189,7 +189,8 @@ func newFAFixture(t *testing.T) faFixture {
 	}
 
 	reach := access.ReachConfig{
-		Grants: st, Roles: st, Callers: st, Principals: st, Collections: stubCollections{}, Units: st,
+		Settings: access.FixedSettings(true),
+		Grants:   st, Roles: st, Callers: st, Principals: st, Collections: stubCollections{}, Units: st,
 	}
 
 	grants, err := access.NewService(access.ServiceConfig{
@@ -312,6 +313,8 @@ func newFAFixture(t *testing.T) faFixture {
 		StoreChecks:        nil,
 		Reach:              reach,
 		FirstAdministrator: spy,
+		LockRecorder:       nil,
+		NamespaceRecorder:  nil,
 	})
 	if err != nil {
 		t.Fatalf("handler: %v", err)

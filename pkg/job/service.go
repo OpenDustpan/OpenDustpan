@@ -132,6 +132,9 @@ type ServiceConfig struct {
 	// service with no guard would start jobs that skip the gates.
 	Gates  GateGuard
 	Fences FenceSource
+	// Denials receives the audit entry of a start that the job store refuses
+	// as not valid. It is required: a refusal with no record is a hidden one.
+	Denials DenialAuditor
 	// Freezes names the active freeze of a break-glass start. Nil refuses
 	// every break-glass.
 	Freezes FreezeStore
@@ -200,6 +203,7 @@ type service struct {
 	authorizer identity.Authorizer
 	gates      GateGuard
 	fences     FenceSource
+	denials    DenialAuditor
 	freezes    FreezeStore
 	switches   func(ctx context.Context, ns namespace.Name, user string) DirectSwitches
 	now        func() time.Time
@@ -245,6 +249,7 @@ func NewService(cfg ServiceConfig) (Starter, error) { //nolint:ireturn // The po
 		authorizer: cfg.Authorizer,
 		gates:      cfg.Gates,
 		fences:     cfg.Fences,
+		denials:    cfg.Denials,
 		freezes:    cfg.Freezes,
 		switches:   cfg.Switches,
 		now:        cfg.Now,

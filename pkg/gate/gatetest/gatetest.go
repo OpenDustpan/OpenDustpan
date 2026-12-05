@@ -866,6 +866,13 @@ func recordCases(fx *fixtures) []StoreCase {
 				"first, returns the IDs in that order, and a second call deletes the rest.",
 		},
 		{
+			Name: "prune-expired-entry-count", Port: PortRecords, Method: gate.Records.PruneExpired, Kinds: nil,
+			Scopes: []gate.Scope{fx.acme}, Policies: nil, Want: nil,
+			Checks: "PruneExpired appends one audit entry in the same transaction with the change pruned " +
+				"set to the count of the returned IDs: the batch size for a full batch, the rest for a short " +
+				"batch, and 0 for no match. A failed entry appends nothing and deletes nothing.",
+		},
+		{
 			Name: "prune-expired-refuses-hostile-input", Port: PortRecords, Method: gate.Records.PruneExpired,
 			Kinds: nil, Scopes: []gate.Scope{fx.acme, fx.globex}, Policies: nil, Want: gate.ErrInvalid,
 			Checks: "PruneExpired returns ErrInvalid for a request that NewPruneRequest did not make, for the " +

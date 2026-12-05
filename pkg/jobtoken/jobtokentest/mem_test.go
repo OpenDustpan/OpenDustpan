@@ -334,6 +334,7 @@ func (m *memWorld) harness() jobtokentest.Harness {
 		ReleaseClaim:        m.releaseClaim,
 		EndJob:              m.endJob,
 		MoveJob:             m.moveJob,
+		SetJobUnitID:        m.setJobUnitID,
 		WriteRaw:            m.writeRaw,
 		WriteRawInNamespace: m.writeRawInNamespace,
 		Audit:               m.entries,
@@ -638,6 +639,20 @@ func (m *memWorld) endJob(t *testing.T, j job.ID) {
 	}
 
 	stored.State = job.StateSucceeded
+}
+
+func (m *memWorld) setJobUnitID(t *testing.T, j job.ID, unitID string) {
+	t.Helper()
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	stored, ok := m.jobs[j]
+	if !ok {
+		t.Fatalf("job %s does not exist", j)
+	}
+
+	stored.Spec.Unit = stored.Spec.Unit.WithUnitID(unitID)
 }
 
 func (m *memWorld) moveJob(t *testing.T, j job.ID, op durable.ID) {

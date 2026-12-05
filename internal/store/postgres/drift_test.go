@@ -48,11 +48,48 @@ func newDriftBackend(s *postgres.Store, schemaURL string) storetest.DriftBackend
 
 			return ensureNamespace(t, s, namespace.Name(name))
 		},
+		Unit: func(t *testing.T, u graph.Unit) string {
+			t.Helper()
+
+			ensureContextUnit(t, s, u)
+
+			return u.ID
+		},
+		SetJobUnitID: func(t *testing.T, id job.ID, unitID string) {
+			t.Helper()
+
+			setJobUnitID(t, schemaURL, id, unitID)
+		},
 		SetJob: func(t *testing.T, id job.ID, state job.State, createdMs, updatedMs int64) {
 			t.Helper()
 
 			setJobRow(t, schemaURL, jobTimes{id: id, state: state, createdMs: createdMs, updatedMs: updatedMs})
 		},
+	}
+}
+
+// setJobUnitID sets the unit ID of the job id in the schema that schemaURL
+// names, with direct SQL and no check. It sets the unit ID in the row and in
+// the body, so that the job store reads the job and is not refused as damaged.
+func setJobUnitID(t *testing.T, schemaURL string, id job.ID, unitID string) {
+	t.Helper()
+
+	conn, err := pgx.Connect(t.Context(), schemaURL)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+
+	defer func() {
+		if closeErr := conn.Close(t.Context()); closeErr != nil {
+			t.Errorf("close: %v", closeErr)
+		}
+	}()
+
+	_, err = conn.Exec(t.Context(), `UPDATE jobs
+		SET body = replace(body, '"unitID":"' || unit_id || '"', '"unitID":"' || $1::text || '"'), unit_id = $1::text
+		WHERE id = $2`, unitID, string(id))
+	if err != nil {
+		t.Fatalf("set unit ID of job %s: %v", id, err)
 	}
 }
 
@@ -96,6 +133,18 @@ func (s *backupStore) SeedDriftResult(t *testing.T, ns namespace.Namespace) {
 	b := storetest.DriftBackend{
 		Drift: s.DriftResults(), Jobs: s.Jobs(),
 		Namespace: func(*testing.T, string) namespace.Fence { return ns.Fence() },
+		Unit: func(t *testing.T, u graph.Unit) string {
+			t.Helper()
+
+			ensureContextUnit(t, s.Store, u)
+
+			return u.ID
+		},
+		SetJobUnitID: func(t *testing.T, id job.ID, unitID string) {
+			t.Helper()
+
+			setJobUnitID(t, s.url, id, unitID)
+		},
 		SetJob: func(t *testing.T, id job.ID, state job.State, createdMs, updatedMs int64) {
 			t.Helper()
 

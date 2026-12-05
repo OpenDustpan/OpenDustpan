@@ -81,6 +81,10 @@ type Harness struct {
 	EndJob func(t *testing.T, j job.ID)
 	// MoveJob makes op the current operation of the job with the ID j.
 	MoveJob func(t *testing.T, j job.ID, op durable.ID)
+	// SetJobUnitID sets the stable unit ID of the job with the ID j to unitID
+	// with no check, as a restored row arrives. The job store refuses to
+	// create such a job.
+	SetJobUnitID func(t *testing.T, j job.ID, unitID string)
 	// WriteRaw writes tok straight into the store with no check, as a
 	// restored row arrives.
 	WriteRaw func(t *testing.T, tok jobtoken.Token)

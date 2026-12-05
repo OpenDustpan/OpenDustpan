@@ -41,6 +41,7 @@ func newMakerHarness(t *testing.T) makerHarness {
 		Guard:      noFreshStepGuard(t),
 		Authorizer: nil,
 		Reach: access.ReachConfig{
+			Settings:    nil,
 			Grants:      nil,
 			Roles:       nil,
 			Callers:     nil,

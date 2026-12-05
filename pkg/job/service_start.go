@@ -25,7 +25,7 @@ import (
 // missingPort reports whether cfg lacks a required port.
 func (c *ServiceConfig) missingPort() bool {
 	return c.Store == nil || c.Units == nil || c.Planner == nil || c.Decider == nil || c.Authorizer == nil ||
-		c.Gates == nil || c.Fences == nil || c.Log == nil || len(c.Executors) == 0
+		c.Gates == nil || c.Fences == nil || c.Denials == nil || c.Log == nil || len(c.Executors) == 0
 }
 
 // indexExecutors returns the executors by kind. It returns ErrInvalid for a
@@ -339,7 +339,83 @@ func (s *service) authorize(ctx context.Context, a Actor, spec *Spec, req *Start
 	// actions hold for the spec whatever the order of the calls.
 	reqs = append(reqs, RequestRequirements(req, spec.Unit)...)
 
-	return s.authorizeAll(ctx, a, reqs)
+	err = s.authorizeAll(ctx, a, reqs)
+
+	denied, ok := errors.AsType[*DeniedError](err)
+	if ok && denied.Action == ActionNamespaceBreakFreeze {
+		return s.breakFreezeDenial(ctx, a, req, denied)
+	}
+
+	return err
+}
+
+// breakFreezeDenial returns the refusal of a break-glass start that the
+// authorizer denied for the break-freeze action. When a freeze of the
+// namespace of denied is active, the start is refused as a frozen start: the
+// same 409 that any start without break-glass gets. Like every ErrFrozen
+// refusal, it writes its denial entry through recordFrozen, and the entry
+// names the break-freeze action, so the audit log records what was refused.
+// When no freeze is active, or the freezes cannot be read, it returns denied
+// unchanged, so the answer never names a freeze that does not exist.
+func (s *service) breakFreezeDenial(ctx context.Context, a Actor, req *StartRequest, denied *DeniedError) error {
+	ns := denied.Object.Namespace()
+	if ns == "" {
+		return denied
+	}
+
+	if s.freezes == nil {
+		return denied
+	}
+
+	now := s.now()
+
+	active, found, err := findActiveFreeze(ctx, s.freezes, ns, now)
+	if err != nil {
+		// The denial stands on its own, so a failed read keeps it.
+		s.log.ErrorContext(ctx, "read the freezes of a namespace", slog.String("namespace", string(ns)),
+			slog.String("error", err.Error()))
+
+		return denied
+	}
+
+	if !found {
+		return denied
+	}
+
+	refused := &StartRefusalError{
+		Action: denied.Action, Object: denied.Object,
+		Err: fmt.Errorf("%w: the break-freeze action is required for a break-glass start",
+			&FrozenError{Freeze: active.ID}),
+	}
+
+	fence, err := s.fences.Fence(ctx, ns)
+	if err != nil {
+		// Fail closed: the start stays refused, and the error says that no
+		// denial entry exists.
+		return fmt.Errorf("%w; the denial entry is not written: fence of %s: %w", refused, ns, err)
+	}
+
+	return s.recordFrozen(ctx, fence, s.refusedEntry(a, req, denied.Action, denied.Object), refused)
+}
+
+// refusedEntry returns the entry of the refusal of a start of action on
+// object, before the service plans a job. The caller sets the outcome and the
+// reason.
+func (s *service) refusedEntry(a Actor, req *StartRequest, action identity.Action, object identity.Object) audit.Entry {
+	channel := req.Channel
+	if channel == "" {
+		channel = audit.ChannelAPI
+	}
+
+	return audit.Entry{
+		At: s.now().UTC(), Namespace: object.Namespace(), Subject: a.Principal.Subject, IDPSubject: "",
+		TokenID: a.Principal.TokenID, Action: string(action), Object: object.String(), Version: "",
+		ValuePath: "", ValueCount: nil, Changes: nil, SourceIP: req.SourceIP,
+		UserAgent: req.UserAgent, Channel: channel, Kind: audit.KindChange, Outcome: audit.OutcomeDenied,
+		RequestID: req.RequestID, ObjectID: object.UnitID(), PrevHash: "", Hash: "", Sequence: 0,
+		FenceVersion: 0, PrincipalKind: string(a.Principal.Kind), JobID: "", Reason: "",
+		Origin: nil,
+	}
 }
 
 // authorizeAll asks the authorizer for each requirement, in order, and
@@ -431,7 +507,7 @@ func (s *service) create(
 		return Job{}, false, fmt.Errorf("fence of %s: %w", spec.Unit.Namespace(), err)
 	}
 
-	bg, err := s.breakGlass(ctx, req.BreakGlass, fence.Namespace)
+	bg, err := s.breakGlass(ctx, a, req, &spec, fence)
 	if err != nil {
 		return Job{}, false, err
 	}
@@ -504,7 +580,14 @@ func (s *service) checkAgent(ctx context.Context, a Actor, spec *Spec) (bool, er
 // breakGlass returns the break-glass of the job: the request, with the ID of
 // the freeze that it passes. It returns nil for no request. A request needs
 // an active freeze, so a record of a break-glass always names what it broke.
-func (s *service) breakGlass(ctx context.Context, bg *BreakGlass, ns namespace.Name) (*BreakGlass, error) {
+// A failed read of the freezes refuses the start, and the refusal writes its
+// denial entry, as the freeze gate of persist does. The entry names the start
+// action on the unit. The failures of the write are the ones that
+// recordFrozen names.
+func (s *service) breakGlass(
+	ctx context.Context, a Actor, req *StartRequest, spec *Spec, fence namespace.Fence,
+) (*BreakGlass, error) {
+	bg := req.BreakGlass
 	if bg == nil {
 		return nil, nil //nolint:nilnil // No request is no break-glass and no error.
 	}
@@ -513,20 +596,27 @@ func (s *service) breakGlass(ctx context.Context, bg *BreakGlass, ns namespace.N
 		return nil, fmt.Errorf("%w: this server holds no freezes, so break-glass has nothing to pass", ErrInvalid)
 	}
 
+	ns := fence.Namespace
 	now := s.now()
 
-	freezes, err := s.freezes.ListFreezes(ctx, ns, now)
+	active, found, err := findActiveFreeze(ctx, s.freezes, ns, now)
 	if err != nil {
-		return nil, fmt.Errorf("list freezes: %w", err)
+		reqs, rerr := StartRequirements(*spec, nil)
+		if rerr != nil {
+			return nil, fmt.Errorf("%w; the denial entry is not written: %w", err, rerr)
+		}
+
+		denial := s.refusedEntry(a, req, reqs[0].Action, spec.Unit)
+
+		return nil, s.writeDenial(ctx, fence, denial, gateFailureReason(err), err)
 	}
 
-	i := slices.IndexFunc(freezes, func(f Freeze) bool { return f.ActiveAt(now) })
-	if i < 0 {
+	if !found {
 		return nil, fmt.Errorf("%w: no change freeze of %s is active, so break-glass has nothing to pass",
 			ErrInvalid, ns)
 	}
 
-	return &BreakGlass{Reason: bg.Reason, Freeze: freezes[i].ID}, nil
+	return &BreakGlass{Reason: bg.Reason, Freeze: active.ID}, nil
 }
 
 // editKeys returns the key paths that the edits of spec change.
@@ -785,6 +875,10 @@ func (s *service) persist(ctx context.Context, j *Job, fence namespace.Fence, e 
 	var dispatch *durable.StartRequest
 	if open {
 		dispatch = dispatchOf(j)
+
+		if err := s.checkFreezeGate(ctx, j, fence.Namespace); err != nil {
+			return Job{}, false, s.recordGateRefusal(ctx, fence, e, err)
+		}
 	} else {
 		j.State = StateAwaitingApproval
 	}
@@ -797,10 +891,195 @@ func (s *service) persist(ctx context.Context, j *Job, fence namespace.Fence, e 
 	}
 
 	if err != nil {
-		return Job{}, false, fmt.Errorf("create job: %w", err)
+		// Fail closed: the store refused the job request, so no job starts. The
+		// refusal gets a record of its own, because the failed transaction
+		// wrote none. If that record fails too, the start stays refused and the
+		// error says that the refusal has no record.
+		if errors.Is(err, ErrInvalid) {
+			if appendErr := s.recordRefusal(ctx, fence, e, refusedStartReason(err)); appendErr != nil {
+				return Job{}, false, unrecordedRefusal(err)
+			}
+		}
+
+		return Job{}, false, s.recordFrozen(ctx, fence, e, fmt.Errorf("create job: %w", err))
 	}
 
 	return stored, isNew, nil
+}
+
+// refusedStartReason returns the reason of the audit entry of a start that the
+// job store refused as not valid with err. Only a refusal of the unit names
+// the unit; every other refusal names the job request.
+func refusedStartReason(err error) string {
+	if errors.Is(err, ErrUnitOutsideFence) {
+		return "start refused: the job store did not accept the unit of the job"
+	}
+
+	return "start refused: the job store did not accept the job request"
+}
+
+// recordRefusal appends the denial entry of a start that the store refused as
+// not valid, with the reason reason, in the namespace of the fence and in its
+// own transaction. e is the entry of the start. It logs a failure to append
+// and returns the error of the append, so that the caller fails closed: the job
+// stays refused, and the caller says that the refusal has no record.
+func (s *service) recordRefusal(ctx context.Context, fence namespace.Fence, e audit.Entry, reason string) error {
+	ctx, cancel := endContext(ctx)
+	defer cancel()
+
+	denial := e
+	denial.Namespace = fence.Namespace
+	denial.Outcome = audit.OutcomeDenied
+	denial.Reason = reason
+
+	if _, err := s.denials.Append(ctx, fence, denial); err != nil {
+		s.log.WarnContext(ctx, "append the audit entry of a refused start",
+			slog.String("object", e.Object), slog.String("error", err.Error()))
+
+		return fmt.Errorf("append the denial entry of a refused start: %w", err)
+	}
+
+	return nil
+}
+
+// unrecordedRefusal returns the error of a start that the store refused as not
+// valid with refusal, when the denial entry of the refusal was not written. The
+// error wraps the sentinels of refusal, so that the caller refuses the start as
+// before, and has a fixed text: it holds no text of refusal or of the append,
+// because those can hold driver text.
+func unrecordedRefusal(refusal error) error {
+	if errors.Is(refusal, ErrUnitOutsideFence) {
+		return fmt.Errorf("create job: %w: %w: the denial entry of the refused start was not written",
+			ErrInvalid, ErrUnitOutsideFence)
+	}
+
+	return fmt.Errorf("create job: %w: the denial entry of the refused start was not written", ErrInvalid)
+}
+
+// recordFrozen returns err for a refused start. When err is ErrFrozen, it
+// first writes the denial entry of the refusal, in one transaction with the
+// fence check, and returns err wrapped in a *DenialRecordedError. When that
+// write fails, it fails closed: the start stays refused, the error wraps both
+// the refusal and the write error, and it is no *DenialRecordedError, so the
+// caller knows that no entry exists. A store that is no StartDenier fails the
+// same way. When err is ErrFreezeDamaged, a stored freeze that this version
+// cannot read, it writes the entry with the reason of the damage the same way.
+// Any other err is returned as it is.
+//
+// Defense in depth: the store refuses a change dispatch in a freeze too, and
+// the freeze gate of persist refuses it before the store. This write does not
+// rely on either of them: it runs for the refusal of each of them, and for
+// the refusal of a break-glass start without the break-freeze action.
+func (s *service) recordFrozen(ctx context.Context, fence namespace.Fence, start audit.Entry, err error) error {
+	if !errors.Is(err, ErrFrozen) && !errors.Is(err, ErrFreezeDamaged) {
+		return err
+	}
+
+	reason := frozenReason(err)
+	if errors.Is(err, ErrFreezeDamaged) {
+		// A damaged freeze has no ID to name: the store read a freeze that
+		// this version cannot read, so the refusal never names one.
+		reason = "a stored change freeze is damaged, so the start is refused"
+	}
+
+	return s.writeDenial(ctx, fence, start, reason, err)
+}
+
+// recordGateRefusal returns err for a start that the freeze gate refused. A
+// freeze refusal goes through recordFrozen. Any other gate error is a
+// fail-closed refusal: no freeze store, a failed freeze read, or too many
+// freezes. It gets its denial entry too, and the same marks as recordFrozen.
+func (s *service) recordGateRefusal(ctx context.Context, fence namespace.Fence, start audit.Entry, err error) error {
+	if errors.Is(err, ErrFrozen) {
+		return s.recordFrozen(ctx, fence, start, err)
+	}
+
+	return s.writeDenial(ctx, fence, start, gateFailureReason(err), err)
+}
+
+// gateFailureReason returns the reason of the denial entry of a start that
+// the freeze gate refused because it could not read the freezes.
+func gateFailureReason(err error) string {
+	switch {
+	case errors.Is(err, ErrNoFreezeStore):
+		return "no freeze store: the change freezes cannot be read, so the start is refused"
+	case errors.Is(err, ErrTooManyFreezes):
+		return "too many change freezes to check, so the start is refused"
+	default:
+		return "the change freezes could not be read, so the start is refused"
+	}
+}
+
+// writeDenial writes the denial entry of the refused start, with reason, and
+// returns err wrapped in a *DenialRecordedError. The failures of the write
+// are the ones that recordFrozen names.
+func (s *service) writeDenial(
+	ctx context.Context, fence namespace.Fence, start audit.Entry, reason string, err error,
+) error {
+	denial := start
+	denial.Outcome = audit.OutcomeDenied
+	denial.Kind = audit.KindChange
+	denial.Changes = nil
+	denial.Reason = reason
+
+	if werr := denial.Validate(); werr != nil {
+		return fmt.Errorf("%w; the denial entry is not valid, so none is written: %w", err, werr)
+	}
+
+	denier, ok := s.store.(StartDenier)
+	if !ok {
+		return fmt.Errorf("%w; the store records no denied start, so no denial entry is written", err)
+	}
+
+	if werr := denier.DenyStart(ctx, fence, denial); werr != nil {
+		return fmt.Errorf("%w; the denial entry is not written: %w", err, werr)
+	}
+
+	return &DenialRecordedError{Err: err}
+}
+
+// frozenReason returns the reason of the denial entry of a start that err
+// refused for a freeze. It names the freeze when err does, and it never
+// exceeds the length limit of an audit reason.
+func frozenReason(err error) string {
+	const prefix = "a change freeze is active"
+
+	frozen, ok := errors.AsType[*FrozenError](err)
+	if !ok || frozen.Freeze == "" {
+		return prefix
+	}
+
+	reason := prefix + ": " + frozen.Freeze
+	if r := []rune(reason); len(r) > audit.MaxReasonLen {
+		reason = string(r[:audit.MaxReasonLen])
+	}
+
+	if audit.ValidateReason(reason) != nil {
+		return prefix
+	}
+
+	return reason
+}
+
+// checkFreezeGate refuses the dispatch of the first phase of j in ns when a
+// freeze is active and the job has no break-glass.
+//
+// Defense in depth: the store refuses a change dispatch in a freeze in the
+// transaction of the create. This check stays so that a store that misses the
+// rule never starts a job in a freeze. It does not rely on the store. A service
+// with no freeze store cannot read a freeze, so it fails closed with
+// ErrNoFreezeStore instead of starting the job.
+func (s *service) checkFreezeGate(ctx context.Context, j *Job, ns namespace.Name) error {
+	if s.freezes == nil {
+		return fmt.Errorf("check freeze gate: %w", ErrNoFreezeStore)
+	}
+
+	freezeGate, err := NewFreezeGate(ctx, s.freezes, ns, s.now())
+	if err != nil {
+		return err
+	}
+
+	return freezeGate.Allow(j.Phases[0].Kind, j.BreakGlass)
 }
 
 // waitOf returns the wait reason for a create with a dispatch that failed

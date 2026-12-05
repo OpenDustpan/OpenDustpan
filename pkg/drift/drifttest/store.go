@@ -545,8 +545,11 @@ func testRecordUnitIDOfAnotherScope(t *testing.T, h Harness) {
 	_, err := h.Store.Record(t.Context(), result(u, h.Jobs.DriftCheck(t, u), 1, "x"), acme)
 	must(t, "record", err)
 
+	// The job store refuses to create a job on the unit ID of another
+	// namespace, so the job is made on a unit of beta and then forged.
 	other := unit("beta", "wsp-1")
-	_, err = h.Store.Record(t.Context(), result(other, h.Jobs.DriftCheck(t, other), minute2, "y"), beta)
+	forged := h.Jobs.Forged(t, unit("beta", "wsp-beta"), "wsp-1")
+	_, err = h.Store.Record(t.Context(), result(other, forged, minute2, "y"), beta)
 	wantErr(t, "record of the unit ID in another namespace", err, drift.ErrInvalid)
 
 	tool := graph.Unit{Namespace: "acme", Tool: "pulumi", ID: "wsp-1"}

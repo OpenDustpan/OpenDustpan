@@ -121,13 +121,17 @@ func (s *Service) within(
 	}
 
 	authz := &Authorizer{
-		store: st, callers: reads, collections: nil, units: nil, principals: principals,
+		store: st, callers: reads, collections: nil, units: nil, principals: principals, settings: s.authz.settings,
 		chains: map[string][]identity.Object{obj.String(): chain},
 	}
 
 	w := *s
 	w.store = st
 	w.authz = authz
+
+	if reader, ok := reads.(principalReader); ok {
+		w.holder = reader
+	}
 
 	return &w, WithoutRequestCache(ctx)
 }

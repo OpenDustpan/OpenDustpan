@@ -250,6 +250,60 @@ func TestValidateEdits(t *testing.T) {
 	}
 }
 
+// TestLogVersionOf proves that the lookup finds the current version of a step
+// and its earlier versions, and no version of another step or another job.
+func TestLogVersionOf(t *testing.T) {
+	t.Parallel()
+
+	// The literals name no field on purpose: exhaustruct requires every field
+	// of a struct literal, and these tests need only the ID and the version.
+	var old, cur, other job.LogRef
+	old.ID, old.Version = "jlv-old", 1
+	cur.ID, cur.Version = "jlv-cur", 2
+	other.ID, other.Version = "jlv-other", 1
+
+	var planStep, applyStep job.StepRecord
+	planStep.Name, planStep.Log, planStep.Earlier = "plan", &cur, []job.LogRef{old}
+	applyStep.Name, applyStep.Log = "apply", &other
+
+	var planPhase, applyPhase job.Phase
+	planPhase.Steps = []job.StepRecord{planStep}
+	applyPhase.Steps = []job.StepRecord{applyStep}
+
+	var j job.Job
+	j.Phases = []job.Phase{planPhase, applyPhase}
+
+	tests := []struct {
+		name    string
+		version string
+		want    string
+	}{
+		{"current version", "jlv-cur", "jlv-cur"},
+		{"earlier version", "jlv-old", "jlv-old"},
+		{"version of another step", "jlv-other", "jlv-other"},
+		{"no such version", "jlv-missing", ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got := job.LogVersionOf(&j, tt.version)
+			if tt.want == "" {
+				if got != nil {
+					t.Fatalf("LogVersionOf(%q) = %q, want nil", tt.version, got.ID)
+				}
+
+				return
+			}
+
+			if got == nil || got.ID != tt.want {
+				t.Fatalf("LogVersionOf(%q) = %v, want %q", tt.version, got, tt.want)
+			}
+		})
+	}
+}
+
 // itoa formats n for the test step names.
 func itoa(n int) string {
 	const digits = "0123456789"

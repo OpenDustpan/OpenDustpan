@@ -1438,6 +1438,20 @@ func (q *Queries) CountEnabledBreakGlassPrincipal(ctx context.Context, id string
 	return count, err
 }
 
+const countEnabledBreakGlassTarget = `-- name: CountEnabledBreakGlassTarget :one
+SELECT COUNT(*) FROM principals
+WHERE id = $1 AND break_glass AND deleted_at_ms IS NULL AND disabled_at_ms IS NULL
+`
+
+// 1 when the principal is an enabled break-glass account, in any scope: the
+// installation or one namespace.
+func (q *Queries) CountEnabledBreakGlassTarget(ctx context.Context, id string) (int64, error) {
+	row := q.db.QueryRow(ctx, countEnabledBreakGlassTarget, id)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countEndedGrantRecords = `-- name: CountEndedGrantRecords :one
 SELECT (SELECT COUNT(*) FROM principals p WHERE $1::text = 'principal' AND p.id = $2::text
           AND p.deleted_at_ms IS NOT NULL)
@@ -1992,6 +2006,24 @@ func (q *Queries) CountOpenUnmanagedScansOfTarget(ctx context.Context, arg Count
 	return count, err
 }
 
+const countOtherEnabledBreakGlassInScope = `-- name: CountOtherEnabledBreakGlassInScope :one
+SELECT COUNT(*) FROM principals o
+JOIN principals t ON t.id = $1
+WHERE o.id <> t.id AND o.namespace = t.namespace AND o.break_glass AND o.kind = 'person'
+  AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL
+`
+
+// The scope rows of a disable or a delete: the enabled break-glass persons of
+// the same namespace as the principal, other than the principal. The
+// installation scope is the empty namespace. A person of another namespace
+// never counts.
+func (q *Queries) CountOtherEnabledBreakGlassInScope(ctx context.Context, id string) (int64, error) {
+	row := q.db.QueryRow(ctx, countOtherEnabledBreakGlassInScope, id)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countOutputSharingRulesOfProducer = `-- name: CountOutputSharingRulesOfProducer :one
 SELECT COUNT(*)
 FROM output_sharing_rules
@@ -2046,13 +2078,17 @@ WHERE deleted_at_ms IS NULL
   AND ($2::text = '' OR subject COLLATE "C" < $2::text)
   AND ($3::text = '' OR kind = $3::text)
   AND ($4::text = '' OR namespace = $4::text)
+  AND ($5::boolean = false OR namespace = '')
+  AND ($6::text = '' OR source = $6::text)
 `
 
 type CountPrincipalsParams struct {
-	Low       string
-	High      string
-	Kind      string
-	Namespace string
+	Low              string
+	High             string
+	Kind             string
+	Namespace        string
+	InstallationOnly bool
+	Source           string
 }
 
 func (q *Queries) CountPrincipals(ctx context.Context, arg CountPrincipalsParams) (int64, error) {
@@ -2061,6 +2097,8 @@ func (q *Queries) CountPrincipals(ctx context.Context, arg CountPrincipalsParams
 		arg.High,
 		arg.Kind,
 		arg.Namespace,
+		arg.InstallationOnly,
+		arg.Source,
 	)
 	var count int64
 	err := row.Scan(&count)
@@ -2536,23 +2574,27 @@ const countWorkingBreakGlassPrincipals = `-- name: CountWorkingBreakGlassPrincip
 SELECT COUNT(*) FROM principals p
 WHERE p.break_glass
   AND p.kind = 'person'
-  AND p.namespace = ''
+  AND p.namespace = $1::text
   AND p.deleted_at_ms IS NULL
   AND p.disabled_at_ms IS NULL
   AND p.source = 'local'
-  AND p.created_at_ms <= $1::bigint
+  AND p.created_at_ms <= $2::bigint
   AND EXISTS (
     SELECT 1 FROM passkeys pk
     WHERE pk.principal_id = p.id AND pk.suspended_at_ms = 0
-      AND pk.created_at_ms <= $1::bigint
+      AND pk.created_at_ms <= $2::bigint
   )
   AND EXISTS (
     SELECT 1 FROM grants g
-    WHERE g.object_kind = 'installation'
-      AND g.role IN ('site-administrator', 'account-administrator')
+    WHERE g.object_kind = $3::text
+      AND g.namespace = $1::text
+      AND (
+        (g.object_kind = 'installation' AND g.role IN ('site-administrator', 'account-administrator'))
+        OR (g.object_kind = 'namespace' AND g.role = 'admin')
+      )
       AND g.revoked_at_ms IS NULL
       AND g.condition IS NULL
-      AND g.created_at_ms <= $1::bigint
+      AND g.created_at_ms <= $2::bigint
       AND (
         (g.subject_kind = 'principal' AND g.subject_id = p.id)
         OR (g.subject_kind = 'group' AND EXISTS (
@@ -2563,22 +2605,29 @@ WHERE p.break_glass
             AND m.removed_at_ms IS NULL
             AND m.state = 'active'
             AND pg.deleted_at_ms IS NULL
-            AND m.added_at_ms <= $1::bigint
-            AND pg.created_at_ms <= $1::bigint
+            AND m.added_at_ms <= $2::bigint
+            AND pg.created_at_ms <= $2::bigint
         ))
       )
   )
 `
 
-// The working break-glass accounts of the installation: an enabled local
-// person of the installation with a passkey that is not suspended, and a
-// current grant without a condition of an administration role on the
-// installation, directly or through an active membership of a group that
-// exists. An installation-level IP allowlist must join this count when one
-// exists; the current allowlists are per namespace and do not apply to
-// installation sign-in.
-func (q *Queries) CountWorkingBreakGlassPrincipals(ctx context.Context, atMs int64) (int64, error) {
-	row := q.db.QueryRow(ctx, countWorkingBreakGlassPrincipals, atMs)
+type CountWorkingBreakGlassPrincipalsParams struct {
+	Namespace  string
+	AtMs       int64
+	ObjectKind string
+}
+
+// The working break-glass accounts of one scope: the installation (an empty
+// namespace, with grants on the installation) or one namespace (its
+// principals, with grants on its namespace object). An enabled local person
+// of the scope with a passkey that is not suspended, and a current grant
+// without a condition of an administration role on the scope, directly or
+// through an active membership of a group that exists. An installation-level
+// IP allowlist must join the installation count when one exists; the current
+// allowlists are per namespace and do not apply to installation sign-in.
+func (q *Queries) CountWorkingBreakGlassPrincipals(ctx context.Context, arg CountWorkingBreakGlassPrincipalsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countWorkingBreakGlassPrincipals, arg.Namespace, arg.AtMs, arg.ObjectKind)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -4841,7 +4890,7 @@ UPDATE principals SET deleted_at_ms = $1
 WHERE principals.id = $2 AND principals.namespace = $3 AND num_nulls(principals.deleted_at_ms) = 1
   AND (NOT principals.break_glass OR principals.disabled_at_ms IS NOT NULL OR EXISTS (
     SELECT 1 FROM principals o
-    WHERE o.id <> principals.id AND o.break_glass AND o.kind = 'person' AND o.namespace = ''
+    WHERE o.id <> principals.id AND o.break_glass AND o.kind = 'person' AND o.namespace = principals.namespace
       AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL
   ))
 `
@@ -5481,7 +5530,7 @@ UPDATE principals SET disabled_at_ms = $1::bigint,
 WHERE principals.id = $2 AND principals.deleted_at_ms IS NULL AND principals.disabled_at_ms IS NULL
   AND (NOT principals.break_glass OR EXISTS (
     SELECT 1 FROM principals o
-    WHERE o.id <> principals.id AND o.break_glass AND o.kind = 'person' AND o.namespace = ''
+    WHERE o.id <> principals.id AND o.break_glass AND o.kind = 'person' AND o.namespace = principals.namespace
       AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL
   ))
 `
@@ -6316,6 +6365,28 @@ func (q *Queries) FinishBackup(ctx context.Context, arg FinishBackupParams) (int
 	return result.RowsAffected(), nil
 }
 
+const finishRedactionTarget = `-- name: FinishRedactionTarget :execrows
+UPDATE redaction_targets SET state = 'done', done_at_ms = $1
+WHERE redaction_targets.redaction_id = $2 AND redaction_targets.ref = $3
+  AND redaction_targets.state = 'pending'
+`
+
+type FinishRedactionTargetParams struct {
+	DoneAtMs    int64
+	RedactionID string
+	Ref         string
+}
+
+// The caller checks the fence in the same transaction. Only a pending target
+// changes, so a second finish keeps the first time.
+func (q *Queries) FinishRedactionTarget(ctx context.Context, arg FinishRedactionTargetParams) (int64, error) {
+	result, err := q.db.Exec(ctx, finishRedactionTarget, arg.DoneAtMs, arg.RedactionID, arg.Ref)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const finishStoreCheck = `-- name: FinishStoreCheck :execrows
 UPDATE store_checks
 SET state = $1, error = $2, report = $3, ended_at_ms = $4
@@ -6557,22 +6628,33 @@ func (q *Queries) GetAccessTokenPolicy(ctx context.Context) (GetAccessTokenPolic
 }
 
 const getActiveJobFreeze = `-- name: GetActiveJobFreeze :one
-SELECT f.id FROM job_freezes AS f
-JOIN namespaces AS n ON n.id = f.namespace_id
-WHERE n.name = $1 AND f.starts_at_ms <= $2
-  AND (f.ends_at_ms = 0 OR $2 < f.ends_at_ms)
-ORDER BY f.starts_at_ms, f.id
+SELECT f.id AS id
+FROM namespaces AS n
+LEFT JOIN job_freezes AS f
+  ON f.namespace_id = n.id AND f.starts_at_ms <= $1
+  AND (f.ends_at_ms = 0 OR $1 < f.ends_at_ms)
+WHERE n.name = $2
+ORDER BY f.starts_at_ms NULLS LAST, f.id
 LIMIT 1
+FOR SHARE OF n
 `
 
 type GetActiveJobFreezeParams struct {
-	Namespace string
 	NowMs     int64
+	Namespace string
 }
 
-func (q *Queries) GetActiveJobFreeze(ctx context.Context, arg GetActiveJobFreezeParams) (string, error) {
-	row := q.db.QueryRow(ctx, getActiveJobFreeze, arg.Namespace, arg.NowMs)
-	var id string
+// The read locks the namespace row FOR SHARE, so a freeze create that locks
+// the same row FOR NO KEY UPDATE waits, and a freeze that the create commits
+// first is seen here. The left join keeps the namespace row when no freeze is
+// active, so the read locks the row either way. A lock on a freeze row alone
+// locks an existing row only.
+// Defense in depth: the fence check of a write transaction locks the same
+// namespace row FOR UPDATE (GetFailoverVersionForUpdate); this lock stays so
+// that a read outside a fenced write cannot pass a freeze create.
+func (q *Queries) GetActiveJobFreeze(ctx context.Context, arg GetActiveJobFreezeParams) (pgtype.Text, error) {
+	row := q.db.QueryRow(ctx, getActiveJobFreeze, arg.NowMs, arg.Namespace)
+	var id pgtype.Text
 	err := row.Scan(&id)
 	return id, err
 }
@@ -10119,6 +10201,161 @@ func (q *Queries) GetQuotaSettled(ctx context.Context, arg GetQuotaSettledParams
 	return settled_count, err
 }
 
+const getRedaction = `-- name: GetRedaction :one
+SELECT r.id, n.name AS namespace, r.tool, r.unit_id, r.kind, r.item_id, r.cause, r.reason, r.actor_subject,
+       r.actor_token_id, r.actor_job_id, r.item_key_id, r.audit_hash, r.blob_keys, r.redacted_at_ms
+FROM redactions AS r
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE r.id = $1 AND n.name = $2
+`
+
+type GetRedactionParams struct {
+	ID        string
+	Namespace string
+}
+
+type GetRedactionRow struct {
+	ID           string
+	Namespace    string
+	Tool         string
+	UnitID       string
+	Kind         string
+	ItemID       string
+	Cause        string
+	Reason       string
+	ActorSubject string
+	ActorTokenID string
+	ActorJobID   string
+	ItemKeyID    string
+	AuditHash    string
+	BlobKeys     string
+	RedactedAtMs int64
+}
+
+func (q *Queries) GetRedaction(ctx context.Context, arg GetRedactionParams) (GetRedactionRow, error) {
+	row := q.db.QueryRow(ctx, getRedaction, arg.ID, arg.Namespace)
+	var i GetRedactionRow
+	err := row.Scan(
+		&i.ID,
+		&i.Namespace,
+		&i.Tool,
+		&i.UnitID,
+		&i.Kind,
+		&i.ItemID,
+		&i.Cause,
+		&i.Reason,
+		&i.ActorSubject,
+		&i.ActorTokenID,
+		&i.ActorJobID,
+		&i.ItemKeyID,
+		&i.AuditHash,
+		&i.BlobKeys,
+		&i.RedactedAtMs,
+	)
+	return i, err
+}
+
+const getRedactionInNamespace = `-- name: GetRedactionInNamespace :one
+SELECT r.id
+FROM redactions AS r
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE r.id = $1 AND n.name = $2
+`
+
+type GetRedactionInNamespaceParams struct {
+	ID        string
+	Namespace string
+}
+
+func (q *Queries) GetRedactionInNamespace(ctx context.Context, arg GetRedactionInNamespaceParams) (string, error) {
+	row := q.db.QueryRow(ctx, getRedactionInNamespace, arg.ID, arg.Namespace)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
+const getRedactionOfItem = `-- name: GetRedactionOfItem :one
+SELECT r.id, n.name AS namespace, r.tool, r.unit_id, r.kind, r.item_id, r.cause, r.reason, r.actor_subject,
+       r.actor_token_id, r.actor_job_id, r.item_key_id, r.audit_hash, r.blob_keys, r.redacted_at_ms
+FROM redactions AS r
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE n.name = $1 AND r.tool = $2 AND r.unit_id = $3
+  AND r.kind = $4 AND r.item_id = $5
+`
+
+type GetRedactionOfItemParams struct {
+	Namespace string
+	Tool      string
+	UnitID    string
+	Kind      string
+	ItemID    string
+}
+
+type GetRedactionOfItemRow struct {
+	ID           string
+	Namespace    string
+	Tool         string
+	UnitID       string
+	Kind         string
+	ItemID       string
+	Cause        string
+	Reason       string
+	ActorSubject string
+	ActorTokenID string
+	ActorJobID   string
+	ItemKeyID    string
+	AuditHash    string
+	BlobKeys     string
+	RedactedAtMs int64
+}
+
+func (q *Queries) GetRedactionOfItem(ctx context.Context, arg GetRedactionOfItemParams) (GetRedactionOfItemRow, error) {
+	row := q.db.QueryRow(ctx, getRedactionOfItem,
+		arg.Namespace,
+		arg.Tool,
+		arg.UnitID,
+		arg.Kind,
+		arg.ItemID,
+	)
+	var i GetRedactionOfItemRow
+	err := row.Scan(
+		&i.ID,
+		&i.Namespace,
+		&i.Tool,
+		&i.UnitID,
+		&i.Kind,
+		&i.ItemID,
+		&i.Cause,
+		&i.Reason,
+		&i.ActorSubject,
+		&i.ActorTokenID,
+		&i.ActorJobID,
+		&i.ItemKeyID,
+		&i.AuditHash,
+		&i.BlobKeys,
+		&i.RedactedAtMs,
+	)
+	return i, err
+}
+
+const getRedactionTargetState = `-- name: GetRedactionTargetState :one
+SELECT t.state
+FROM redaction_targets AS t
+WHERE t.redaction_id = $1 AND t.ref = $2
+`
+
+type GetRedactionTargetStateParams struct {
+	RedactionID string
+	Ref         string
+}
+
+func (q *Queries) GetRedactionTargetState(ctx context.Context, arg GetRedactionTargetStateParams) (string, error) {
+	row := q.db.QueryRow(ctx, getRedactionTargetState, arg.RedactionID, arg.Ref)
+	var state string
+	err := row.Scan(&state)
+	return state, err
+}
+
 const getRegistryKey = `-- name: GetRegistryKey :one
 SELECT n.name AS namespace, k.fingerprint, k.armored_key, k.added_by, k.added_at_ms
 FROM registry_keys AS k
@@ -11577,6 +11814,18 @@ func (q *Queries) GetUnitDefaults(ctx context.Context, namespace string) (GetUni
 		&i.UpdatedAtMs,
 	)
 	return i, err
+}
+
+const getUnitNamespaceByID = `-- name: GetUnitNamespaceByID :one
+SELECT namespace FROM inventory WHERE unit_id = $1
+`
+
+// The namespace of one live unit by its stable ID.
+func (q *Queries) GetUnitNamespaceByID(ctx context.Context, unitID string) (string, error) {
+	row := q.db.QueryRow(ctx, getUnitNamespaceByID, unitID)
+	var namespace string
+	err := row.Scan(&namespace)
+	return namespace, err
 }
 
 const getUnitOutputSeq = `-- name: GetUnitOutputSeq :one
@@ -13513,33 +13762,42 @@ func (q *Queries) InsertJob(ctx context.Context, arg InsertJobParams) error {
 }
 
 const insertJobFreeze = `-- name: InsertJobFreeze :execrows
-INSERT INTO job_freezes (id, namespace_id, reason, starts_at_ms, ends_at_ms, created_by, ended_by)
-VALUES (
-    $1, (SELECT n.id FROM namespaces AS n WHERE n.name = $2), $3,
-    $4, $5, $6, $7
+WITH locked AS (
+    SELECT n.id FROM namespaces AS n WHERE n.name = $7 FOR NO KEY UPDATE
 )
+INSERT INTO job_freezes (id, namespace_id, reason, starts_at_ms, ends_at_ms, created_by, ended_by)
+SELECT $1, locked.id, $2, $3, $4,
+       $5, $6
+FROM locked
 ON CONFLICT (id) DO NOTHING
 `
 
 type InsertJobFreezeParams struct {
 	ID         string
-	Namespace  string
 	Reason     string
 	StartsAtMs int64
 	EndsAtMs   int64
 	CreatedBy  string
 	EndedBy    string
+	Namespace  string
 }
 
+// The insert locks the namespace row FOR NO KEY UPDATE before it inserts, so
+// a dispatch that reads the active freeze with the same row FOR SHARE waits,
+// and a freeze that this insert makes cannot pass a dispatch that read no
+// freeze. A lock on the freeze row alone locks an existing row only.
+// Defense in depth: the fence check of a write transaction locks the same
+// namespace row FOR UPDATE (GetFailoverVersionForUpdate); this lock stays so
+// that an insert without that fence lock cannot pass a dispatch.
 func (q *Queries) InsertJobFreeze(ctx context.Context, arg InsertJobFreezeParams) (int64, error) {
 	result, err := q.db.Exec(ctx, insertJobFreeze,
 		arg.ID,
-		arg.Namespace,
 		arg.Reason,
 		arg.StartsAtMs,
 		arg.EndsAtMs,
 		arg.CreatedBy,
 		arg.EndedBy,
+		arg.Namespace,
 	)
 	if err != nil {
 		return 0, err
@@ -14323,6 +14581,87 @@ func (q *Queries) InsertQuotaReservationKey(ctx context.Context, arg InsertQuota
 		arg.Blueprint,
 		arg.Kind,
 		arg.Scope,
+	)
+	return err
+}
+
+const insertRedaction = `-- name: InsertRedaction :execrows
+INSERT INTO redactions (
+    id, namespace_id, tool, unit_id, kind, item_id, cause, reason, actor_subject, actor_token_id, actor_job_id,
+    item_key_id, audit_hash, blob_keys, redacted_at_ms
+)
+VALUES (
+    $1, (SELECT n.id FROM namespaces AS n WHERE n.name = $2), $3,
+    $4, $5, $6, $7, $8,
+    $9, $10, $11, $12,
+    $13, $14, $15
+)
+ON CONFLICT DO NOTHING
+`
+
+type InsertRedactionParams struct {
+	ID           string
+	Namespace    string
+	Tool         string
+	UnitID       string
+	Kind         string
+	ItemID       string
+	Cause        string
+	Reason       string
+	ActorSubject string
+	ActorTokenID string
+	ActorJobID   string
+	ItemKeyID    string
+	AuditHash    string
+	BlobKeys     string
+	RedactedAtMs int64
+}
+
+// The caller checks the fence in the same transaction. A record of the same
+// item is not written: the caller reads the stored record.
+func (q *Queries) InsertRedaction(ctx context.Context, arg InsertRedactionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, insertRedaction,
+		arg.ID,
+		arg.Namespace,
+		arg.Tool,
+		arg.UnitID,
+		arg.Kind,
+		arg.ItemID,
+		arg.Cause,
+		arg.Reason,
+		arg.ActorSubject,
+		arg.ActorTokenID,
+		arg.ActorJobID,
+		arg.ItemKeyID,
+		arg.AuditHash,
+		arg.BlobKeys,
+		arg.RedactedAtMs,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const insertRedactionTarget = `-- name: InsertRedactionTarget :exec
+INSERT INTO redaction_targets (redaction_id, ordinal, kind, ref, state, done_at_ms, attempts, last_try_at_ms, last_error)
+VALUES ($1, $2, $3, $4, 'pending', 0, 0, 0, '')
+`
+
+type InsertRedactionTargetParams struct {
+	RedactionID string
+	Ordinal     int64
+	Kind        string
+	Ref         string
+}
+
+// The caller checks the fence in the same transaction.
+func (q *Queries) InsertRedactionTarget(ctx context.Context, arg InsertRedactionTargetParams) error {
+	_, err := q.db.Exec(ctx, insertRedactionTarget,
+		arg.RedactionID,
+		arg.Ordinal,
+		arg.Kind,
+		arg.Ref,
 	)
 	return err
 }
@@ -15412,6 +15751,63 @@ func (q *Queries) LastAuditEntry(ctx context.Context, namespace string) (AuditEn
 	return i, err
 }
 
+const lastAuditEntryOfAction = `-- name: LastAuditEntryOfAction :one
+SELECT namespace, sequence, subject, idp_subject, token_id, action, object, version, value_path,
+       at_ms, source_ip, user_agent, channel, agent_run, agent_session, args_digest, break_glass, delegation_id, secret_stage, tool, kind, outcome, request_id, prev_hash, hash, value_count, changes, object_id,
+       fence_version, reason, principal_kind, job_id
+FROM audit_entries
+WHERE namespace = $1 AND action = $2
+ORDER BY sequence DESC
+LIMIT 1
+`
+
+type LastAuditEntryOfActionParams struct {
+	Namespace string
+	Action    string
+}
+
+// The newest entry of one action in one scope, for a conditional append.
+// A scope with no entry of the action matches no row.
+func (q *Queries) LastAuditEntryOfAction(ctx context.Context, arg LastAuditEntryOfActionParams) (AuditEntry, error) {
+	row := q.db.QueryRow(ctx, lastAuditEntryOfAction, arg.Namespace, arg.Action)
+	var i AuditEntry
+	err := row.Scan(
+		&i.Namespace,
+		&i.Sequence,
+		&i.Subject,
+		&i.IdpSubject,
+		&i.TokenID,
+		&i.Action,
+		&i.Object,
+		&i.Version,
+		&i.ValuePath,
+		&i.AtMs,
+		&i.SourceIp,
+		&i.UserAgent,
+		&i.Channel,
+		&i.AgentRun,
+		&i.AgentSession,
+		&i.ArgsDigest,
+		&i.BreakGlass,
+		&i.DelegationID,
+		&i.SecretStage,
+		&i.Tool,
+		&i.Kind,
+		&i.Outcome,
+		&i.RequestID,
+		&i.PrevHash,
+		&i.Hash,
+		&i.ValueCount,
+		&i.Changes,
+		&i.ObjectID,
+		&i.FenceVersion,
+		&i.Reason,
+		&i.PrincipalKind,
+		&i.JobID,
+	)
+	return i, err
+}
+
 const lastSelfServiceBlueprintVersion = `-- name: LastSelfServiceBlueprintVersion :one
 SELECT CAST(COALESCE(MAX(v.number), 0) AS BIGINT) AS number
 FROM self_service_blueprint_versions AS v
@@ -16094,6 +16490,37 @@ func (q *Queries) ListBlobPurgesAfter(ctx context.Context, arg ListBlobPurgesAft
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listBreakGlassNamespaceScopes = `-- name: ListBreakGlassNamespaceScopes :many
+SELECT DISTINCT p.namespace FROM principals p
+WHERE p.break_glass
+  AND p.kind = 'person'
+  AND p.deleted_at_ms IS NULL
+  AND p.namespace <> ''
+`
+
+// The namespaces that hold a break-glass person: the scopes that the
+// namespace count of a restore reads. The installation is no row: its empty
+// namespace is the scope of CountWorkingBreakGlass.
+func (q *Queries) ListBreakGlassNamespaceScopes(ctx context.Context) ([]string, error) {
+	rows, err := q.db.Query(ctx, listBreakGlassNamespaceScopes)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var namespace string
+		if err := rows.Scan(&namespace); err != nil {
+			return nil, err
+		}
+		items = append(items, namespace)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -18295,12 +18722,17 @@ SELECT f.id, n.name AS namespace, f.reason, f.starts_at_ms, f.ends_at_ms, f.crea
 FROM job_freezes AS f
 JOIN namespaces AS n ON n.id = f.namespace_id
 WHERE n.name = $1 AND (f.ends_at_ms = 0 OR f.ends_at_ms > $2)
+  AND (f.starts_at_ms > $3 OR (f.starts_at_ms = $3 AND f.id > $4))
 ORDER BY f.starts_at_ms, f.id
+LIMIT $5
 `
 
 type ListJobFreezesParams struct {
-	Namespace string
-	SinceMs   int64
+	Namespace     string
+	SinceMs       int64
+	AfterStartsMs int64
+	AfterID       string
+	MaxRows       int32
 }
 
 type ListJobFreezesRow struct {
@@ -18314,7 +18746,13 @@ type ListJobFreezesRow struct {
 }
 
 func (q *Queries) ListJobFreezes(ctx context.Context, arg ListJobFreezesParams) ([]ListJobFreezesRow, error) {
-	rows, err := q.db.Query(ctx, listJobFreezes, arg.Namespace, arg.SinceMs)
+	rows, err := q.db.Query(ctx, listJobFreezes,
+		arg.Namespace,
+		arg.SinceMs,
+		arg.AfterStartsMs,
+		arg.AfterID,
+		arg.MaxRows,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -19668,6 +20106,76 @@ func (q *Queries) ListPasskeys(ctx context.Context, principalID string) ([]Passk
 	return items, nil
 }
 
+const listPendingRedactions = `-- name: ListPendingRedactions :many
+SELECT r.id, n.name AS namespace, r.tool, r.unit_id, r.kind, r.item_id, r.cause, r.reason, r.actor_subject,
+       r.actor_token_id, r.actor_job_id, r.item_key_id, r.audit_hash, r.blob_keys, r.redacted_at_ms
+FROM redactions AS r
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE r.id > $1
+  AND EXISTS (SELECT 1 FROM redaction_targets AS t WHERE t.redaction_id = r.id AND t.state = 'pending')
+ORDER BY r.id
+LIMIT $2::bigint
+`
+
+type ListPendingRedactionsParams struct {
+	After   string
+	MaxRows int64
+}
+
+type ListPendingRedactionsRow struct {
+	ID           string
+	Namespace    string
+	Tool         string
+	UnitID       string
+	Kind         string
+	ItemID       string
+	Cause        string
+	Reason       string
+	ActorSubject string
+	ActorTokenID string
+	ActorJobID   string
+	ItemKeyID    string
+	AuditHash    string
+	BlobKeys     string
+	RedactedAtMs int64
+}
+
+func (q *Queries) ListPendingRedactions(ctx context.Context, arg ListPendingRedactionsParams) ([]ListPendingRedactionsRow, error) {
+	rows, err := q.db.Query(ctx, listPendingRedactions, arg.After, arg.MaxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListPendingRedactionsRow
+	for rows.Next() {
+		var i ListPendingRedactionsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Namespace,
+			&i.Tool,
+			&i.UnitID,
+			&i.Kind,
+			&i.ItemID,
+			&i.Cause,
+			&i.Reason,
+			&i.ActorSubject,
+			&i.ActorTokenID,
+			&i.ActorJobID,
+			&i.ItemKeyID,
+			&i.AuditHash,
+			&i.BlobKeys,
+			&i.RedactedAtMs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPlacementRuleIDs = `-- name: ListPlacementRuleIDs :many
 SELECT id
 FROM placement_rules
@@ -19804,17 +20312,21 @@ WHERE p.deleted_at_ms IS NULL
   AND ($3::text = '' OR p.subject COLLATE "C" < $3::text)
   AND ($4::text = '' OR p.kind = $4::text)
   AND ($5::text = '' OR p.namespace = $5::text)
+  AND ($6::boolean = false OR p.namespace = '')
+  AND ($7::text = '' OR p.source = $7::text)
 ORDER BY p.subject COLLATE "C"
-LIMIT $6
+LIMIT $8
 `
 
 type ListPrincipalsParams struct {
-	After     string
-	Low       string
-	High      string
-	Kind      string
-	Namespace string
-	RowLimit  int32
+	After            string
+	Low              string
+	High             string
+	Kind             string
+	Namespace        string
+	InstallationOnly bool
+	Source           string
+	RowLimit         int32
 }
 
 type ListPrincipalsRow struct {
@@ -19838,6 +20350,8 @@ func (q *Queries) ListPrincipals(ctx context.Context, arg ListPrincipalsParams) 
 		arg.High,
 		arg.Kind,
 		arg.Namespace,
+		arg.InstallationOnly,
+		arg.Source,
 		arg.RowLimit,
 	)
 	if err != nil {
@@ -19951,6 +20465,208 @@ func (q *Queries) ListQuotaReservationKeys(ctx context.Context, arg ListQuotaRes
 	for rows.Next() {
 		var i ListQuotaReservationKeysRow
 		if err := rows.Scan(&i.Blueprint, &i.Kind, &i.Scope); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRedactionTargets = `-- name: ListRedactionTargets :many
+SELECT t.ordinal, t.ref, t.state, t.done_at_ms, t.attempts, t.last_try_at_ms, t.last_error
+FROM redaction_targets AS t
+WHERE t.redaction_id = $1
+ORDER BY t.ordinal
+`
+
+type ListRedactionTargetsRow struct {
+	Ordinal     int64
+	Ref         string
+	State       string
+	DoneAtMs    int64
+	Attempts    int64
+	LastTryAtMs int64
+	LastError   string
+}
+
+func (q *Queries) ListRedactionTargets(ctx context.Context, redactionID string) ([]ListRedactionTargetsRow, error) {
+	rows, err := q.db.Query(ctx, listRedactionTargets, redactionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListRedactionTargetsRow
+	for rows.Next() {
+		var i ListRedactionTargetsRow
+		if err := rows.Scan(
+			&i.Ordinal,
+			&i.Ref,
+			&i.State,
+			&i.DoneAtMs,
+			&i.Attempts,
+			&i.LastTryAtMs,
+			&i.LastError,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRedactionsOfUnit = `-- name: ListRedactionsOfUnit :many
+SELECT r.id, n.name AS namespace, r.tool, r.unit_id, r.kind, r.item_id, r.cause, r.reason, r.actor_subject,
+       r.actor_token_id, r.actor_job_id, r.item_key_id, r.audit_hash, r.blob_keys, r.redacted_at_ms
+FROM redactions AS r
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE n.name = $1 AND r.tool = $2 AND r.unit_id = $3
+ORDER BY r.redacted_at_ms DESC, r.id DESC
+LIMIT $4::bigint
+`
+
+type ListRedactionsOfUnitParams struct {
+	Namespace string
+	Tool      string
+	UnitID    string
+	MaxRows   int64
+}
+
+type ListRedactionsOfUnitRow struct {
+	ID           string
+	Namespace    string
+	Tool         string
+	UnitID       string
+	Kind         string
+	ItemID       string
+	Cause        string
+	Reason       string
+	ActorSubject string
+	ActorTokenID string
+	ActorJobID   string
+	ItemKeyID    string
+	AuditHash    string
+	BlobKeys     string
+	RedactedAtMs int64
+}
+
+func (q *Queries) ListRedactionsOfUnit(ctx context.Context, arg ListRedactionsOfUnitParams) ([]ListRedactionsOfUnitRow, error) {
+	rows, err := q.db.Query(ctx, listRedactionsOfUnit,
+		arg.Namespace,
+		arg.Tool,
+		arg.UnitID,
+		arg.MaxRows,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListRedactionsOfUnitRow
+	for rows.Next() {
+		var i ListRedactionsOfUnitRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Namespace,
+			&i.Tool,
+			&i.UnitID,
+			&i.Kind,
+			&i.ItemID,
+			&i.Cause,
+			&i.Reason,
+			&i.ActorSubject,
+			&i.ActorTokenID,
+			&i.ActorJobID,
+			&i.ItemKeyID,
+			&i.AuditHash,
+			&i.BlobKeys,
+			&i.RedactedAtMs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRedactionsOfUnitAfter = `-- name: ListRedactionsOfUnitAfter :many
+SELECT r.id, n.name AS namespace, r.tool, r.unit_id, r.kind, r.item_id, r.cause, r.reason, r.actor_subject,
+       r.actor_token_id, r.actor_job_id, r.item_key_id, r.audit_hash, r.blob_keys, r.redacted_at_ms
+FROM redactions AS r
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE n.name = $1 AND r.tool = $2 AND r.unit_id = $3
+  AND (r.redacted_at_ms < $4 OR (r.redacted_at_ms = $4 AND r.id < $5))
+ORDER BY r.redacted_at_ms DESC, r.id DESC
+LIMIT $6::bigint
+`
+
+type ListRedactionsOfUnitAfterParams struct {
+	Namespace string
+	Tool      string
+	UnitID    string
+	AfterMs   int64
+	AfterID   string
+	MaxRows   int64
+}
+
+type ListRedactionsOfUnitAfterRow struct {
+	ID           string
+	Namespace    string
+	Tool         string
+	UnitID       string
+	Kind         string
+	ItemID       string
+	Cause        string
+	Reason       string
+	ActorSubject string
+	ActorTokenID string
+	ActorJobID   string
+	ItemKeyID    string
+	AuditHash    string
+	BlobKeys     string
+	RedactedAtMs int64
+}
+
+func (q *Queries) ListRedactionsOfUnitAfter(ctx context.Context, arg ListRedactionsOfUnitAfterParams) ([]ListRedactionsOfUnitAfterRow, error) {
+	rows, err := q.db.Query(ctx, listRedactionsOfUnitAfter,
+		arg.Namespace,
+		arg.Tool,
+		arg.UnitID,
+		arg.AfterMs,
+		arg.AfterID,
+		arg.MaxRows,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListRedactionsOfUnitAfterRow
+	for rows.Next() {
+		var i ListRedactionsOfUnitAfterRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Namespace,
+			&i.Tool,
+			&i.UnitID,
+			&i.Kind,
+			&i.ItemID,
+			&i.Cause,
+			&i.Reason,
+			&i.ActorSubject,
+			&i.ActorTokenID,
+			&i.ActorJobID,
+			&i.ItemKeyID,
+			&i.AuditHash,
+			&i.BlobKeys,
+			&i.RedactedAtMs,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -21273,6 +21989,55 @@ func (q *Queries) ListSupersededMarks(ctx context.Context, arg ListSupersededMar
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSweepSkippedBreakGlassPrincipals = `-- name: ListSweepSkippedBreakGlassPrincipals :many
+SELECT id FROM principals
+WHERE kind = 'person' AND deleted_at_ms IS NULL AND disabled_at_ms IS NULL
+  AND break_glass = TRUE
+  AND created_at_ms <= $1::bigint
+  AND last_active_at_ms <= $1::bigint
+  AND COALESCE(last_sign_in_at_ms, 0) <= $1::bigint
+  AND NOT EXISTS (
+    SELECT 1 FROM access_tokens t
+    WHERE t.principal_id = principals.id
+      AND (t.created_at_ms > $1::bigint OR t.last_used_at_ms > $1::bigint)
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM sessions s
+    WHERE s.principal_id = principals.id AND s.last_seen_at_ms > $1::bigint
+  )
+  AND id NOT IN (SELECT principal_id FROM temp_admins WHERE expires_at_ms > $2::bigint)
+`
+
+type ListSweepSkippedBreakGlassPrincipalsParams struct {
+	CutoffMs int64
+	AtMs     int64
+}
+
+// The enabled break-glass persons that the inactivity disable of the same
+// parameters would disable if the exemption did not keep them. The sweep
+// writes one audit record for each of them in the transaction of its run.
+// Every condition of DisableInactivePrincipals is here, with break_glass
+// flipped, so a record names an account that the rule would have disabled.
+func (q *Queries) ListSweepSkippedBreakGlassPrincipals(ctx context.Context, arg ListSweepSkippedBreakGlassPrincipalsParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listSweepSkippedBreakGlassPrincipals, arg.CutoffMs, arg.AtMs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -23026,6 +23791,35 @@ func (q *Queries) NextUnmanagedScanSeq(ctx context.Context, namespaceID string) 
 	return seq, err
 }
 
+const noteRedactionTargetFailure = `-- name: NoteRedactionTargetFailure :execrows
+UPDATE redaction_targets SET attempts = attempts + 1, last_error = $1,
+    last_try_at_ms = $2
+WHERE redaction_targets.redaction_id = $3 AND redaction_targets.ref = $4
+  AND redaction_targets.state = 'pending'
+`
+
+type NoteRedactionTargetFailureParams struct {
+	LastError   string
+	LastTryAtMs int64
+	RedactionID string
+	Ref         string
+}
+
+// The caller checks the fence in the same transaction. Only a pending target
+// counts the try, so a done target keeps its count and its text.
+func (q *Queries) NoteRedactionTargetFailure(ctx context.Context, arg NoteRedactionTargetFailureParams) (int64, error) {
+	result, err := q.db.Exec(ctx, noteRedactionTargetFailure,
+		arg.LastError,
+		arg.LastTryAtMs,
+		arg.RedactionID,
+		arg.Ref,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const pageNamespaces = `-- name: PageNamespaces :many
 SELECT name, primary_installation, failover_version, created_at_ms, allow_forced_writes, allow_unlocked_writes, id
 FROM namespaces
@@ -24471,6 +25265,33 @@ type ReplaceIdempotencyServerKeyParams struct {
 // It changes no row when another process replaced the key first.
 func (q *Queries) ReplaceIdempotencyServerKey(ctx context.Context, arg ReplaceIdempotencyServerKeyParams) (int64, error) {
 	result, err := q.db.Exec(ctx, replaceIdempotencyServerKey, arg.NewWrappedKey, arg.NewWrapperID, arg.OldWrappedKey)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const requeueRedactionTarget = `-- name: RequeueRedactionTarget :execrows
+UPDATE redaction_targets SET state = 'pending', done_at_ms = 0
+WHERE redaction_targets.ref = $1 AND redaction_targets.state = 'done'
+  AND redaction_targets.redaction_id IN (
+      SELECT r.id
+      FROM redactions AS r
+      JOIN namespaces AS n ON n.id = r.namespace_id
+      WHERE n.name = $2
+  )
+`
+
+type RequeueRedactionTargetParams struct {
+	Ref       string
+	Namespace string
+}
+
+// A restore calls it with the names of the live target and the source target
+// only. It keeps the count of tries. It changes only the records of the
+// namespace; the caller checks the fence in the same transaction.
+func (q *Queries) RequeueRedactionTarget(ctx context.Context, arg RequeueRedactionTargetParams) (int64, error) {
+	result, err := q.db.Exec(ctx, requeueRedactionTarget, arg.Ref, arg.Namespace)
 	if err != nil {
 		return 0, err
 	}

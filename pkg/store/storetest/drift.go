@@ -25,6 +25,13 @@ type DriftBackend struct {
 	// Namespace makes the namespace name when it does not exist, and returns
 	// its current fence.
 	Namespace func(t *testing.T, name string) namespace.Fence
+	// Unit makes the unit u live in the inventory when it is not, so that a
+	// job on it passes the check of the job store, and returns its stable
+	// unit ID. It may run again for a unit that is live already.
+	Unit func(t *testing.T, u graph.Unit) string
+	// SetJobUnitID sets the stable unit ID of the job id to unitID with direct
+	// SQL and no check.
+	SetJobUnitID func(t *testing.T, id job.ID, unitID string)
 	// SetJob sets the state, the creation time and the last change time of
 	// the job id, in Unix milliseconds, with direct SQL.
 	SetJob func(t *testing.T, id job.ID, state job.State, createdMs, updatedMs int64)
@@ -75,6 +82,14 @@ func driftHarness(b DriftBackend) drifttest.Harness {
 
 				return mint(t, u, job.PurposeDriftCheck, job.StateSucceeded)
 			},
+			Forged: func(t *testing.T, u graph.Unit, unitID string) job.ID {
+				t.Helper()
+
+				id := mint(t, u, job.PurposeDriftCheck, job.StateSucceeded)
+				b.SetJobUnitID(t, id, unitID)
+
+				return id
+			},
 			Running: func(t *testing.T, u graph.Unit) job.ID {
 				t.Helper()
 
@@ -108,6 +123,7 @@ func storeDriftJob(t *testing.T, b DriftBackend, u graph.Unit, purpose job.Purpo
 	t.Helper()
 
 	fence := b.Namespace(t, u.Namespace.String())
+	unitID := b.Unit(t, u)
 
 	obj, err := identity.UnitObject(u.Tool, u.Namespace, u.ID)
 	if err != nil {
@@ -123,7 +139,7 @@ func storeDriftJob(t *testing.T, b DriftBackend, u graph.Unit, purpose job.Purpo
 		ID:          job.ID(ident.NewID(job.IDPrefix)),
 		NamespaceID: "",
 		Spec: job.Spec{
-			Unit: obj.WithUnitID(u.ID), Operation: op, Purpose: purpose, Executor: job.ExecutorRunner,
+			Unit: obj.WithUnitID(unitID), Operation: op, Purpose: purpose, Executor: job.ExecutorRunner,
 			Location: job.Location{
 				Connection: "github", Repository: "acme/infra", Ref: "main", Directory: "network", Revision: "abc123",
 			},

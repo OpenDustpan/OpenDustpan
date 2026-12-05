@@ -1,5 +1,5 @@
 ---
-version: 10
+version: 13
 ---
 
 Issue: #3373.
@@ -28,7 +28,7 @@ Errors the person may hit, and the one command that helps:
 
 ## What Changes
 
-- Open in this part: the NEW audit action `ip-allowlist.lock-applied` with the detail `state`, the NEW function `ipallow.RecordLock`, the NEW port `LockRecorder` on `server.Config`, and the value that `storeNamespace` passes on both create paths. The start writes the entry for the namespaces that exist.
+- Open in this part: the NEW audit action `ip-allowlist.lock-applied` with the detail `state`, the NEW function `ipallow.RecordLock`, the NEW port `LockRecorder` and the NEW field `NamespaceRecorder` (type `audit.NamespaceRecorder`) on `server.Config`, the NEW method `CreateNamespaceRecording` of the access service, and the value that `storeNamespace` passes on both create paths. The start writes the entry for the namespaces that exist.
 - Done in `ip-allowlists-audit-append`: the port method that reads and appends in one transaction, and the creation ports that append in the transaction of a namespace creation.
 - The `@server` entry at each start stays in `ip-allowlists`.
 
@@ -38,7 +38,9 @@ Depends on:
 
 - ip-allowlists
 - ip-allowlists-audit-append
-- the preflight pull request for the new field `LockRecorder` of `server.Config` (on main before this change starts)
+- housekeeping-principals-install (each namespace creation writes the housekeeping grants of the namespace; this change adds the first caller of the recording create, so it must write them too)
+
+Before this change starts, the preflight pull request for the two NEW fields `LockRecorder` and `NamespaceRecorder` of `server.Config` must be on main. It is not a change of `openspec/changes`.
 
 ## Usability
 
@@ -59,6 +61,13 @@ Each quote is copied from the file in `docs/adr/`. The "Changed by" chains and t
 - Quote (decision 1): "The static layer can lock each declared switch to on or to off, also a security switch."
 - Quote (decision 4): "A security switch is one of: the audit log, the hash chain, signed checkpoints, the MFA requirement, break-glass, revoke on removal, and the IP allowlist feature."
 - Effect: The IP allowlist feature is one switch. Owner decision 9: the setting `ipAllowlist.enabled` alone turns the namespace and token lists on, and the option `--ip-allowlists` stays as a static lock.
+- Conflict: none.
+
+**ADR 398: IP allowlists cannot go on without a list that holds the caller** (owner-tagged).
+
+- Changed by: none. Current rule: this ADR.
+- Quote (decision 1): "When the static layer locks `ipAllowlist.enabled` to on and no installation list is stored, the server refuses to start."
+- Effect: A test of this change that starts with the lock on stores an installation list first. The refusals are built by `ip-allowlists`, not by this change.
 - Conflict: none.
 
 **ADR 70 decision 29 and GLOSSARY.md "admin access report"** (ADR 219 decision 4 names the report).

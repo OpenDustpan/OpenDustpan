@@ -28,9 +28,8 @@ Evidence for the claims above:
 
 ## What Changes
 
-- Serve GET, PATCH and DELETE context routes for namespaces and units by stable namespace ID and stable unit ID.
-- Add the NEW route GET /api/dustpan/v1/namespaces/{namespace}/units/{tool}/{unit_id}/focus with action unit:read on the start unit and each named unit.
-- Add SQL adapters for objectcontext entries plus owner index and graph edge reads on both dialects.
+- Add the NEW route GET /api/inventory/namespaces/{namespace}/units/{tool}/{unit_id}/graph/focus with action unit:read on the start unit and each named unit.
+- Add the graph `EdgeReader` adapter over `Dependents` and `Sources`; no new table and no new port method.
 
 Out of scope:
 

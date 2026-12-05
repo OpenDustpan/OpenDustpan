@@ -399,8 +399,12 @@ func TestConnectModelRefusesAZeroWrite(t *testing.T) {
 		t.Fatalf("ConnectModel of a zero write = %v, want ErrInvalid", err)
 	}
 
+	// The install makes the built-in housekeeping principals (the source
+	// builtin). The count leaves them out: a zero write makes no other row.
 	var n int
-	if err := s.conn.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM principals`).Scan(&n); err != nil {
+
+	row := s.conn.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM principals WHERE source <> 'builtin'`)
+	if err := row.Scan(&n); err != nil {
 		t.Fatalf("count principals: %v", err)
 	}
 

@@ -195,8 +195,48 @@ type Runner interface {
 	// audit entry. ns is audit.ServerScope for a record of the installation,
 	// with the zero fence.
 	WriteRecord(ctx context.Context, ns namespace.Name, fence namespace.Fence, fn func(Tx) error) error
+	// WriteCounted runs fn in one transaction that checks fence first, appends
+	// e after fn with the change "pruned" set to the count that fn returned,
+	// and returns that count. An error of fn rolls the transaction back and
+	// appends nothing. It refuses a negative count.
+	WriteCounted(ctx context.Context, scope gate.Scope, fence namespace.Fence, e audit.Entry,
+		fn func(Tx) (int64, error)) error
 	// Read runs fn in one read transaction.
 	Read(ctx context.Context, fn func(Tx) error) error
+}
+
+// CountedWrite plans a counted write: it returns the entry with the change
+// "pruned" reserved, and the function that the caller runs in its Write
+// transaction. The function runs fn and, when fn deleted n records and did
+// not fail, sets the change to n before the caller appends the entry, so the
+// store appends the count and the delete in the same transaction. It refuses
+// a full change list, and a negative count fails the transaction.
+func CountedWrite(
+	e audit.Entry, fn func(Tx) (int64, error),
+) (audit.Entry, func(Tx) error, error) {
+	if len(e.Changes) >= audit.MaxChanges {
+		return audit.Entry{}, nil,
+			fmt.Errorf("%w: more than %d changes", audit.ErrInvalidEntry, audit.MaxChanges)
+	}
+
+	e.Changes = append(e.Changes,
+		audit.Change{Key: "pruned", Old: nil, New: "", Layer: "", TakesEffect: ""})
+	last := len(e.Changes) - 1
+
+	return e, func(tx Tx) error {
+		n, err := fn(tx)
+		if err != nil {
+			return err
+		}
+
+		if n < 0 {
+			return fmt.Errorf("%w: pruned count %d", gate.ErrInvalid, n)
+		}
+
+		e.Changes[last] = gate.PrunedChange(n)
+
+		return nil
+	}, nil
 }
 
 // Store serves the ports of gate.Store from one Runner.
@@ -292,6 +332,25 @@ func (r unitRunner) WriteRecord(
 	fn func(Tx) error,
 ) error {
 	return r.inner.WriteRecord(ctx, ns, fence, fn)
+}
+
+// WriteCounted implements Runner.
+func (r unitRunner) WriteCounted(
+	ctx context.Context, scope gate.Scope, fence namespace.Fence, e audit.Entry,
+	fn func(Tx) (int64, error),
+) error {
+	e, run, err := CountedWrite(e, func(tx Tx) (int64, error) {
+		if err := requireUnit(ctx, tx, scope); err != nil {
+			return 0, err
+		}
+
+		return fn(tx)
+	})
+	if err != nil {
+		return err
+	}
+
+	return r.inner.Write(ctx, scope, fence, e, run)
 }
 
 // Read implements Runner.

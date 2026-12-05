@@ -47,6 +47,54 @@ type svcStore struct {
 	damagedCancels []damagedCancel
 	// getDamagedErr fails GetDamaged. cancelDamagedErr fails CancelDamaged.
 	getDamagedErr, cancelDamagedErr error
+	// liveUnits maps the ID of each live unit to its namespace. When it is
+	// not nil, Create refuses a job with job.ErrInvalid unless its unit ID
+	// names a live unit of the namespace of the fence, as a store does.
+	liveUnits map[string]namespace.Name
+	// unitReadErr fails the unit read of Create: Create refuses the job with
+	// job.ErrInvalid and the cause, as a store does when the read fails.
+	unitReadErr error
+	// denials holds the entries of the calls of DenyStart. denyErr fails
+	// DenyStart.
+	denials []audit.Entry
+	denyErr error
+}
+
+// svcDenials is a job.DenialAuditor that keeps what it gets, with the
+// namespace of the fence of each append. With appendErr set, Append keeps
+// nothing and returns appendErr.
+type svcDenials struct {
+	mu        sync.Mutex
+	entries   []audit.Entry
+	fences    []namespace.Fence
+	appendErr error
+}
+
+func (d *svcDenials) Append(_ context.Context, f namespace.Fence, e audit.Entry) (audit.Entry, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	if d.appendErr != nil {
+		return audit.Entry{}, d.appendErr
+	}
+
+	d.entries = append(d.entries, e)
+	d.fences = append(d.fences, f)
+
+	return e, nil
+}
+
+func (s *svcStore) DenyStart(_ context.Context, _ namespace.Fence, e audit.Entry) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.denyErr != nil {
+		return s.denyErr
+	}
+
+	s.denials = append(s.denials, e)
+
+	return nil
 }
 
 // damagedCreatedAt and damagedChangedAt are the times that the fake store
@@ -75,16 +123,46 @@ type createCall struct {
 
 func newSvcStore() *svcStore {
 	return &svcStore{
-		damaged: nil, damagedCancels: nil, getDamagedErr: nil, cancelDamagedErr: nil,
-		mu:           sync.Mutex{},
-		creates:      nil,
-		applies:      nil,
-		applyEntries: nil,
-		createErrs:   nil,
-		applyErr:     nil,
-		jobs:         map[job.ID]job.Job{},
-		keys:         map[string]job.Job{},
+		damaged:          nil,
+		damagedCancels:   nil,
+		getDamagedErr:    nil,
+		cancelDamagedErr: nil,
+		liveUnits:        nil,
+		unitReadErr:      nil,
+		denials:          nil,
+		denyErr:          nil,
+		mu:               sync.Mutex{},
+		creates:          nil,
+		applies:          nil,
+		applyEntries:     nil,
+		createErrs:       nil,
+		applyErr:         nil,
+		jobs:             map[job.ID]job.Job{},
+		keys:             map[string]job.Job{},
 	}
+}
+
+// errSvcUnitRead is the unit read error of svcStore.
+var errSvcUnitRead = errors.New("unit read failed")
+
+// checkSvcUnit refuses j with job.ErrInvalid when readErr is set, or when
+// liveUnits is set and the unit ID of j names no live unit of the namespace of
+// f, as a store does.
+func checkSvcUnit(readErr error, liveUnits map[string]namespace.Name, j *job.Job, f namespace.Fence) error {
+	if readErr != nil {
+		return fmt.Errorf("read the unit: %w: %w: %w", job.ErrInvalid, job.ErrUnitOutsideFence, readErr)
+	}
+
+	if liveUnits == nil {
+		return nil
+	}
+
+	if ns, live := liveUnits[j.Spec.Unit.UnitID()]; !live || ns != f.Namespace {
+		return fmt.Errorf("unit ID %q is not a live unit of namespace %q: %w: %w",
+			j.Spec.Unit.UnitID(), f.Namespace, job.ErrInvalid, job.ErrUnitOutsideFence)
+	}
+
+	return nil
 }
 
 //nolint:gocritic // The signature is fixed by job.Store.
@@ -93,6 +171,10 @@ func (s *svcStore) Create(
 ) (job.Job, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if err := checkSvcUnit(s.unitReadErr, s.liveUnits, &j, f); err != nil {
+		return job.Job{}, false, err
+	}
 
 	s.creates = append(s.creates, createCall{job: j, dispatch: d, fence: f, entries: e})
 
@@ -384,7 +466,9 @@ func (f svcFreezes) EndFreeze(context.Context, string, string, namespace.Fence, 
 	return nil
 }
 
-func (f svcFreezes) ListFreezes(context.Context, namespace.Name, time.Time) ([]job.Freeze, error) {
+func (f svcFreezes) ListFreezes(
+	context.Context, namespace.Name, time.Time, job.FreezePage,
+) ([]job.Freeze, error) {
 	return f.list, f.err
 }
 
@@ -396,6 +480,7 @@ type rig struct {
 	decider *svcDecider
 	authz   *svcAuthorizer
 	gates   *svcGates
+	denials *svcDenials
 	unit    identity.Object
 	now     time.Time
 }
@@ -473,9 +558,10 @@ func newRig(t *testing.T, opts ...rigOption) *rig {
 			},
 			fail: map[string]error{}, asked: nil, denied: "bob",
 		},
-		gates: &svcGates{mu: sync.Mutex{}, enforced: nil, err: nil, asked: nil},
-		unit:  unit,
-		now:   time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC),
+		gates:   &svcGates{mu: sync.Mutex{}, enforced: nil, err: nil, asked: nil},
+		denials: &svcDenials{mu: sync.Mutex{}, entries: nil, fences: nil, appendErr: nil},
+		unit:    unit,
+		now:     time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC),
 	}
 
 	cfg := job.ServiceConfig{
@@ -485,7 +571,8 @@ func newRig(t *testing.T, opts ...rigOption) *rig {
 		Authorizer: r.authz,
 		Gates:      r.gates,
 		Fences:     svcFences{err: nil},
-		Freezes:    nil, Switches: nil,
+		Denials:    r.denials,
+		Freezes:    svcFreezes{list: nil, err: nil}, Switches: nil,
 		Now:       func() time.Time { return r.now },
 		NewID:     func() job.ID { return job.ID("job-fixed") },
 		Log:       slog.New(slog.DiscardHandler),
@@ -907,6 +994,199 @@ func TestUnknownUnitLooksLikeDenied(t *testing.T) {
 
 	if strings.Contains(errMissing.Error(), "other") {
 		t.Fatalf("error %q names the unit that the caller asked for", errMissing)
+	}
+}
+
+// TestStartRefusesUnitIDOfOtherNamespace proves that a start whose unit has the
+// ID of a unit of another namespace, the ID of no live unit, or a unit that the
+// store fails to read, starts no job,
+// answers job.ErrInvalid, and writes one denial entry in the namespace of the
+// fence and none in the namespace of the unit.
+func TestStartRefusesUnitIDOfOtherNamespace(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		unitID  string
+		readErr error
+	}{
+		{name: "a unit ID of a unit of another namespace", unitID: "unt-beta", readErr: nil},
+		{name: "a unit ID that names no live unit", unitID: "unt-nowhere", readErr: nil},
+		{name: "a failed read of the unit", unitID: "unt-web", readErr: errSvcUnitRead},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newRig(t)
+			r.store.liveUnits = map[string]namespace.Name{"unt-web": "acme", "unt-beta": "beta"}
+			r.store.unitReadErr = tc.readErr
+
+			hostile := r.unit.WithUnitID(tc.unitID)
+			r.rebuild(t, func(c *job.ServiceConfig) {
+				c.Units = svcUnits{unit: r.unit, err: nil, other: &hostile, byID: nil}
+			})
+
+			_, err := r.svc.Start(t.Context(), actorOf("ada"), r.plan(""))
+			if !errors.Is(err, job.ErrInvalid) {
+				t.Fatalf("Start = %v, want job.ErrInvalid", err)
+			}
+
+			checkRefusedStart(t, r, unitRefusedReason)
+		})
+	}
+}
+
+// errSvcDenialAppend is the append error of svcDenials. Its text stands for
+// driver text that the refusal must not show.
+var errSvcDenialAppend = errors.New("denial store connection reset")
+
+// TestStartFailsClosedWhenTheDenialIsNotWritten proves that a start that the
+// store refused, and whose denial entry the auditor fails to append, starts no
+// job, still answers the refusal, and says in fixed text that the denial entry
+// was not written, with no driver text, no namespace name and no job ID.
+func TestStartFailsClosedWhenTheDenialIsNotWritten(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		readErr     error
+		createErr   error
+		wantOutside bool
+	}{
+		{name: "a failed read of the unit", readErr: errSvcUnitRead, createErr: nil, wantOutside: true},
+		{
+			name: "a refusal of the job request", readErr: nil,
+			createErr: fmt.Errorf("%w: phase 0 has no gate", job.ErrInvalid), wantOutside: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newRig(t)
+			r.store.unitReadErr = tc.readErr
+			if tc.createErr != nil {
+				r.store.createErrs = []error{tc.createErr}
+			}
+			r.denials.appendErr = errSvcDenialAppend
+
+			_, err := r.svc.Start(t.Context(), actorOf("ada"), r.plan(""))
+			if !errors.Is(err, job.ErrInvalid) {
+				t.Fatalf("Start = %v, want job.ErrInvalid", err)
+			}
+
+			if errors.Is(err, job.ErrUnitOutsideFence) != tc.wantOutside {
+				t.Fatalf("Start = %v, want job.ErrUnitOutsideFence %t", err, tc.wantOutside)
+			}
+
+			if len(r.store.jobs) != 0 {
+				t.Fatalf("the store holds %d jobs, want none", len(r.store.jobs))
+			}
+
+			checkUnrecordedRefusalText(t, err.Error())
+		})
+	}
+}
+
+// checkUnrecordedRefusalText fails t unless text says that the denial entry
+// was not written and holds no driver text, no namespace name and no job ID.
+func checkUnrecordedRefusalText(t *testing.T, text string) {
+	t.Helper()
+
+	if !strings.Contains(text, "the denial entry of the refused start was not written") {
+		t.Fatalf("Start = %q, want the text that the denial entry was not written", text)
+	}
+
+	for _, leak := range []string{
+		errSvcUnitRead.Error(), errSvcDenialAppend.Error(), "phase 0 has no gate", "acme", "job-fixed",
+	} {
+		if strings.Contains(text, leak) {
+			t.Fatalf("Start = %q, holds %q", text, leak)
+		}
+	}
+}
+
+// unitRefusedReason and requestRefusedReason are the reasons of the denial
+// entry of a start that the store refused for its unit and for another cause.
+const (
+	unitRefusedReason    = "start refused: the job store did not accept the unit of the job"
+	requestRefusedReason = "start refused: the job store did not accept the job request"
+)
+
+// TestStartRefusalReasonNamesTheCause proves that the denial entry of a start
+// that the store refused as not valid for a cause other than the unit does not
+// say that the store refused the unit.
+func TestStartRefusalReasonNamesTheCause(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t)
+	r.store.createErrs = []error{fmt.Errorf("%w: phase 0 has no gate", job.ErrInvalid)}
+
+	_, err := r.svc.Start(t.Context(), actorOf("ada"), r.plan(""))
+	if !errors.Is(err, job.ErrInvalid) || errors.Is(err, job.ErrUnitOutsideFence) {
+		t.Fatalf("Start = %v, want job.ErrInvalid and not job.ErrUnitOutsideFence", err)
+	}
+
+	checkRefusedStart(t, r, requestRefusedReason)
+}
+
+// rebuild builds the service of r again with the config changed by change.
+func (r *rig) rebuild(t *testing.T, change func(*job.ServiceConfig)) {
+	t.Helper()
+
+	cfg := job.ServiceConfig{
+		Store: r.store, Units: svcUnits{unit: r.unit, err: nil, other: nil, byID: nil}, Planner: r.planner,
+		Executors:  []job.Executor{svcExecutor{kind: job.ExecutorRunner, err: nil}},
+		Decider:    r.decider,
+		Authorizer: r.authz,
+		Gates:      r.gates,
+		Fences:     svcFences{err: nil},
+		Denials:    r.denials,
+		Freezes:    svcFreezes{list: nil, err: nil}, Switches: nil,
+		Now:       func() time.Time { return r.now },
+		NewID:     func() job.ID { return job.ID("job-fixed") },
+		Log:       slog.New(slog.DiscardHandler),
+		Approvers: nil, MaxPlanAge: 0, Groups: nil, Artifacts: nil, FreshGuard: freshstep.Guard{},
+	}
+
+	change(&cfg)
+
+	svc, err := job.NewService(cfg)
+	if err != nil {
+		t.Fatalf("NewService = %v", err)
+	}
+
+	r.svc = svc
+}
+
+// checkRefusedStart fails t unless r holds one denial entry of acme for the
+// start of its unit with the reason reason, and the store holds no job.
+func checkRefusedStart(t *testing.T, r *rig, reason string) {
+	t.Helper()
+
+	if len(r.store.jobs) != 0 {
+		t.Fatalf("the store holds %d jobs, want none", len(r.store.jobs))
+	}
+
+	r.denials.mu.Lock()
+	defer r.denials.mu.Unlock()
+
+	if len(r.denials.entries) != 1 {
+		t.Fatalf("denial entries = %d, want 1", len(r.denials.entries))
+	}
+
+	e, f := r.denials.entries[0], r.denials.fences[0]
+	if f.Namespace != "acme" || e.Namespace != "acme" || e.Outcome != audit.OutcomeDenied ||
+		e.Object != r.unit.String() || e.Reason != reason {
+		t.Fatalf("denial entry = %+v with fence %+v, want a denied entry of acme for %s with reason %q",
+			e, f, r.unit, reason)
+	}
+
+	if err := e.Validate(); err != nil {
+		t.Fatalf("the denial entry is not valid: %v", err)
 	}
 }
 
@@ -1346,8 +1626,73 @@ func TestStartBreakGlass(t *testing.T) {
 	}
 
 	e := r.store.creates[0].entries[0]
-	if e.Kind != audit.KindOverride || e.Reason != "outage" {
-		t.Fatalf("audit entry = kind %s, reason %q; want an override with the reason", e.Kind, e.Reason)
+	if e.Kind != audit.KindOverride || e.Reason != "outage" || e.Subject != "ada" {
+		t.Fatalf("audit entry = kind %s, reason %q, subject %q; want ada's override with the reason",
+			e.Kind, e.Reason, e.Subject)
+	}
+
+	foundFreeze := false
+	for _, change := range e.Changes {
+		if change.Key == "freeze" && change.New == "frz-1" {
+			foundFreeze = true
+		}
+	}
+	if !foundFreeze {
+		t.Fatalf("audit changes = %+v, want the freeze frz-1", e.Changes)
+	}
+}
+
+// allowApply grants the caller the apply action on the unit of the rig.
+func allowApply(_ *job.ServiceConfig, r *rig) {
+	r.authz.allow[string(job.ActionUnitRunApply)+" "+r.unit.String()] = true
+}
+
+// noFreezeStore removes the freeze store of the service, so that the service
+// has no freeze to read.
+func noFreezeStore(cfg *job.ServiceConfig, _ *rig) {
+	cfg.Freezes = nil
+}
+
+// Layer: the freeze gate of the service. The fake store has no freeze rule, so
+// only the gate of the service can refuse the start of a changing phase. Remove
+// the gate and the first case starts the job.
+func TestStartInFreezeIsRefusedByTheServiceGate(t *testing.T) {
+	t.Parallel()
+
+	r := freezeRig(t, svcFreezes{list: []job.Freeze{activeFreeze()}, err: nil}, allowApply)
+
+	req := r.plan("")
+	req.Operation = job.OperationRefresh
+
+	if _, err := r.svc.Start(t.Context(), actorOf("ada"), req); !errors.Is(err, job.ErrFrozen) {
+		t.Fatalf("Start of a refresh in a freeze = %v, want ErrFrozen", err)
+	}
+
+	if len(r.store.creates) != 0 {
+		t.Fatalf("Create calls = %d, want none", len(r.store.creates))
+	}
+
+	if _, err := r.svc.Start(t.Context(), actorOf("ada"), r.plan("")); err != nil {
+		t.Fatalf("Start of a plan in a freeze = %v, want nil", err)
+	}
+}
+
+// A service with no freeze store cannot read a freeze, so a start with a
+// dispatch is refused with ErrNoFreezeStore and nothing reaches the store.
+func TestStartWithoutFreezeStoreRefusesTheDispatch(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t, allowApply, noFreezeStore)
+
+	req := r.plan("")
+	req.Operation = job.OperationRefresh
+
+	if _, err := r.svc.Start(t.Context(), actorOf("ada"), req); !errors.Is(err, job.ErrNoFreezeStore) {
+		t.Fatalf("Start with no freeze store = %v, want ErrNoFreezeStore", err)
+	}
+
+	if len(r.store.creates) != 0 {
+		t.Fatalf("Create calls = %d, want none", len(r.store.creates))
 	}
 }
 
@@ -1377,7 +1722,24 @@ func TestStartBreakGlassRefused(t *testing.T) {
 		{"no reason", activeOnly, "", "", false, job.ErrInvalid},
 		{"reason with a line break", activeOnly, "", "a\nb", false, job.ErrInvalid},
 		{"agent", activeOnly, "dusty", "outage", false, job.ErrAgentDenied},
-		{"no break-freeze action", activeOnly, "", "outage", true, identity.ErrDenied},
+		{"no break-freeze action", activeOnly, "", "outage", true, job.ErrFrozen},
+		{
+			"no break-freeze action and no active freeze",
+			svcFreezes{list: []job.Freeze{futureFreeze()}, err: nil},
+			"",
+			"outage",
+			true,
+			identity.ErrDenied,
+		},
+		{"no break-freeze action and no freeze store", nil, "", "outage", true, identity.ErrDenied},
+		{
+			"no break-freeze action and a failed freeze read",
+			svcFreezes{list: nil, err: errDriver},
+			"",
+			"outage",
+			true,
+			identity.ErrDenied,
+		},
 	}
 
 	for _, tt := range tests {
@@ -1499,6 +1861,7 @@ func TestNewServiceRefusesAPartialConfig(t *testing.T) {
 			Authorizer: r.authz,
 			Gates:      r.gates,
 			Fences:     svcFences{err: nil},
+			Denials:    r.denials,
 			Freezes:    nil,
 			Switches:   nil,
 			Now:        nil,
@@ -1523,6 +1886,7 @@ func TestNewServiceRefusesAPartialConfig(t *testing.T) {
 		{name: "no authorizer", mutate: func(c *job.ServiceConfig) { c.Authorizer = nil }},
 		{name: "no gates", mutate: func(c *job.ServiceConfig) { c.Gates = nil }},
 		{name: "no fences", mutate: func(c *job.ServiceConfig) { c.Fences = nil }},
+		{name: "no denial auditor", mutate: func(c *job.ServiceConfig) { c.Denials = nil }},
 		{name: "no logger", mutate: func(c *job.ServiceConfig) { c.Log = nil }},
 		{name: "no executor", mutate: func(c *job.ServiceConfig) { c.Executors = nil }},
 		{name: "a nil executor", mutate: func(c *job.ServiceConfig) { c.Executors = []job.Executor{nil} }},

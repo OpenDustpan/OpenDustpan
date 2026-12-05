@@ -227,8 +227,9 @@ type Records interface {
 	// that NewPruneRequest did not make, for a namespace that is not a valid
 	// name, and for a fence of another namespace than ns, and the fence errors
 	// of Put. It appends e in the same transaction, also when no record
-	// matches, and returns audit.ErrInvalidEntry for an entry that the audit
-	// log refuses. A failed call deletes nothing and appends nothing.
+	// matches, with the change pruned set to the count of the returned IDs,
+	// and returns audit.ErrInvalidEntry for an entry that the audit log
+	// refuses. A failed call deletes nothing and appends nothing.
 	PruneExpired(
 		ctx context.Context, ns namespace.Name, req PruneRequest, fence namespace.Fence, e audit.Entry,
 	) ([]RecordID, error)

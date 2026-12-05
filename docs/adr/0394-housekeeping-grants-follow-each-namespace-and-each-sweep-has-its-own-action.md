@@ -5,6 +5,7 @@ Status: accepted · 2026-11-22. Records decisions of the project owner of 22 Nov
 Changes:
 
 - Changes ADR 370 decision 3: a wording refinement with the owner's word. The install step and each namespace creation write the grants of the housekeeping principals.
+- Extends ADR 384: the namespace role `housekeeping-history-retention` also holds `unit:redact`. No other namespace role except `admin` holds it.
 
 ## Context
 
@@ -65,6 +66,15 @@ The owner answered on 22 November 2026: Q1 option C, Q2 option A, Q3 option B.
    namespace action. Before this decision one role, `housekeeping-agent-reaper`,
    held both actions and was granted on both objects, so the revoke of the
    namespace grant had no effect.
+5. **The role of the retention of history holds `unit:redact` (owner,
+   2026-12-04).** The owner chose option (a) for thread 3 of the review of
+   the change `housekeeping-principals`: "a LGTM". ADR 384 says that no
+   built-in role of a namespace other than `admin` holds `unit:redact`. The
+   housekeeping role `housekeeping-history-retention` is the one exception.
+   It keeps the action, because the retention of history redacts history
+   items. Every other namespace role except `admin` still may not hold it.
+   The role is granted on each namespace (decision 1), so a person can list,
+   audit and revoke the grant.
 
 ## Consequences
 
