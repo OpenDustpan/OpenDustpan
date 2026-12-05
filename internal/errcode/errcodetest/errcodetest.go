@@ -54,7 +54,12 @@ func Causes(tb testing.TB) []Cause {
 		tb.Fatalf("parse list: %v", err)
 	}
 
-	gate := ipallow.Gate{Next: nil, Rules: rules{list: list}, Enabled: true, IncludeBootstrap: false}
+	gate, err := ipallow.NewGate(nil, rules{list: list}, func(context.Context) (bool, error) {
+		return true, nil
+	}, false, nil)
+	if err != nil {
+		tb.Fatalf("new gate: %v", err)
+	}
 
 	ipErr := gate.CheckAddress(context.Background(), "acme")
 	if ipErr == nil {

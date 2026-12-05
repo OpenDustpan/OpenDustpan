@@ -133,10 +133,13 @@ func TestNewServerAuthenticatorChain(t *testing.T) {
 	authz := &callRecorder{method: "Authorize", mu: sync.Mutex{}, calls: nil, stacks: nil}
 
 	w := newWiredSignIn(t, func(st *sqlite.Store) []Option {
+		SeedInstallationList(t, st, OpenInstallationList)
+
 		return []Option{
 			WithAuthenticator(recordingAuthenticator{calls: authn}),
 			WithAuthorizer(recordingAuthorizer{AdminOnly: identity.AdminOnly{}, calls: authz}),
 			WithIPAllowlists(true), WithIPAllowlistStore(st),
+			WithSettings(st.SettingStore(), nil, nil),
 		}
 	})
 

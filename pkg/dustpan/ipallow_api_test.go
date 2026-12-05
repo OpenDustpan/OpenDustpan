@@ -69,6 +69,8 @@ func newIPAllowlistAPIServer(t *testing.T) *dustpan.Server {
 		t.Fatalf("create namespace: %v", createErr)
 	}
 
+	dustpan.SeedInstallationList(t, st, dustpan.OpenInstallationList)
+
 	srv, err := dustpan.NewServer(append(signInOptions(t, st),
 		dustpan.WithInstallation(installationName),
 		dustpan.WithNamespaceStore(st),

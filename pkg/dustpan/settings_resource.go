@@ -74,7 +74,20 @@ func settingDeclarations(cfg *settings) []setting.Declaration {
 
 	out := make([]setting.Declaration, 0, len(cfg.settingsConfig.declarations)+len(allowlist))
 	out = append(out, cfg.settingsConfig.declarations...)
-	out = append(out, allowlist...)
+
+	// The declarations that the caller gave may hold the allowlist settings
+	// already (the command does). A key that two declarations share is an error,
+	// so a declaration of the allowlist that the caller gave is not added again.
+	given := make(map[string]bool, len(out))
+	for i := range out {
+		given[out[i].Key] = true
+	}
+
+	for i := range allowlist {
+		if !given[allowlist[i].Key] {
+			out = append(out, allowlist[i])
+		}
+	}
 
 	out = append(out, decisionRecordRetentionDeclaration(), drainPeriodDeclaration(cfg.drainPeriod),
 		setting.FreshAuthEnabledDeclaration())
@@ -134,7 +147,7 @@ func newSettingService(cfg *settings, namespaces setting.Namespaces) *setting.Se
 		return nil
 	}
 
-	return setting.NewService(cfg.settingsConfig.store, registry, cfg.settingsConfig.static, namespaces, cfg.now)
+	return setting.NewService(cfg.settingsConfig.store, registry, ipAllowlistStatic(cfg), namespaces, cfg.now)
 }
 
 // restoreAccessSettingStaticReader returns the reader that says whether the

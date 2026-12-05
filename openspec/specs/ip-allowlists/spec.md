@@ -56,3 +56,147 @@ The namespace creation ports SHALL accept a conditional entry and SHALL append i
 #### Scenario: Name taken
 - **WHEN** the name is taken
 - **THEN** the call returns `namespace.ErrAlreadyExists` and nothing is appended
+
+### Requirement: Flag default off
+
+The server SHALL ship with the IP allowlist feature off. A scope that did not opt in SHALL have no list.
+
+#### Scenario: Fresh installation
+- **WHEN** the installation never turned the feature on
+- **THEN** requests pass with no allowlist check
+
+#### Scenario: Scope that did not opt in
+- **WHEN** the feature is on and a namespace has no list
+- **THEN** that scope adds no check
+
+### Requirement: Deny when any list denies
+
+When the client address sits outside any opted-in installation or namespace list, the server SHALL answer 403 with the refusing scope. The answer SHALL NOT name a namespace.
+
+#### Scenario: Address misses one list
+- **WHEN** the address matches one opted-in list but not another
+- **THEN** the server answers 403 with error code access.ip-not-allowed and the scope
+
+### Requirement: Invalid entry
+
+When a write of a list holds an invalid CIDR or address, more than 64 entries, or an empty list for a namespace, the server SHALL answer 400 with error code ip-allowlist.invalid-cidr and store no change.
+
+#### Scenario: Bad CIDR
+- **WHEN** a write holds 999.999.0.0/16
+- **THEN** the server answers 400 and stores no change
+
+#### Scenario: Too many entries
+- **WHEN** a write holds 65 entries
+- **THEN** the server answers 400 and stores no change
+
+### Requirement: Check order
+
+When the client address sits outside the opted-in installation list, the server SHALL answer 403 before credential validation. The namespace list SHALL be checked after authentication.
+
+#### Scenario: Denied network
+- **WHEN** the address is outside the installation list
+- **THEN** the server answers 403 without checking the credential
+
+### Requirement: Refresh of a console session
+
+The server SHALL apply the allowlist check to the refresh of a console session. A refresh from an address outside an opted-in list SHALL NOT renew the session.
+
+#### Scenario: Refresh from a denied address
+- **WHEN** a request to the refresh route carries only the refresh cookie and the address is outside an opted-in list
+- **THEN** the server answers 403 with error code access.ip-not-allowed and sets no new cookie
+
+#### Scenario: Refresh from an allowed address
+- **WHEN** the same request comes from an address inside each opted-in list
+- **THEN** the list check admits the request, and the answer is not 403 with error code access.ip-not-allowed
+
+The renewal of the session belongs to the change that adds the refresh handler. This requirement tests only the list check on the refresh path.
+
+### Requirement: Recorded address
+
+The server SHALL check the recorded client address from the installation trusted-proxy handling.
+
+#### Scenario: Spoofed header
+- **WHEN** a request carries a proxy header from an untrusted source
+- **THEN** the server ignores the header
+
+### Requirement: Denial audit
+
+When a request arrives from outside an opted-in list, the server SHALL write an audit entry with the scope and the address. Each change of a list SHALL write an audit entry.
+
+#### Scenario: Denied request
+- **WHEN** a token request arrives from a denied address
+- **THEN** the server writes an audit entry
+
+#### Scenario: Change of a list
+- **WHEN** a person changes the list of a scope
+- **THEN** the server writes an audit entry in the same transaction as the change
+
+### Requirement: Empty list of the installation
+
+The server SHALL refuse to start when the static layer locks `ipAllowlist.enabled` to on and the store holds no usable installation list. A stored list that does not decode SHALL count as no list. The start error SHALL name the option `--ip-allowlists` and the setting `ipAllowlist.enabled`, and SHALL give the command that stores a list. The refused start SHALL also append an audit entry with the outcome denied in the `@server` scope. The API SHALL refuse a write whose result has the feature on and the installation list empty, with 400, the code `ip-allowlist.empty-list` and an audit entry. The server SHALL store no change. When the feature is on and the installation list is empty at run time, the server SHALL still deny each address for the installation scope. A namespace with no list SHALL have no check.
+
+#### Scenario: Start with the lock on and no list
+- **WHEN** the server starts with `--ip-allowlists=true` and the store holds no usable installation list
+- **THEN** the server writes an error log line that names `--ip-allowlists` and `ipAllowlist.enabled` and exits with an error
+- **AND** the server appends an audit entry with the outcome denied in the `@server` scope
+
+#### Scenario: Write that turns the feature on with no list
+- **WHEN** an administrator sets `ipAllowlist.enabled` to true and the store holds no installation list
+- **THEN** the server answers 400 with `ip-allowlist.empty-list`, stores no change and appends an audit entry with the caller, the scope and the reason
+
+#### Scenario: Write that empties the list while the feature is on
+- **WHEN** the feature is on and an administrator removes the last entry of the installation list
+- **THEN** the server answers 400 with `ip-allowlist.empty-list`, stores no change and appends an audit entry
+
+#### Scenario: Empty installation list at run time
+- **WHEN** the feature is on and the store holds no installation list
+- **THEN** the server answers 403 for each address
+
+#### Scenario: Removed namespace list
+- **WHEN** the list of a namespace is removed
+- **THEN** the namespace adds no check
+
+### Requirement: Write that locks out the caller
+
+The API SHALL refuse a write whose result has the feature on and an effective installation list that does not hold the caller's address. The address SHALL be the client address that the gate checks, never a forwarded header from a peer that is not trusted. The refusal SHALL be 400 with the code `ip-allowlist.caller-not-listed` and an audit entry. The server SHALL store no change. When a write is both a lock-out and an edit of a locked key, the server SHALL answer the lock-out refusal (400) and store nothing.
+
+#### Scenario: Turn on with a list without the caller
+- **WHEN** an administrator at 198.51.100.7 sets `ipAllowlist.enabled` to true and the installation list holds only 203.0.113.0/24
+- **THEN** the server answers 400 with `ip-allowlist.caller-not-listed`, stores no change and appends an audit entry
+
+#### Scenario: Replace the list while on
+- **WHEN** the feature is on and an administrator at 198.51.100.7 writes an installation list that holds only 203.0.113.0/24
+- **THEN** the server answers 400 with `ip-allowlist.caller-not-listed`, stores no change and appends an audit entry
+
+#### Scenario: Forwarded header from a peer that is not trusted
+- **WHEN** a peer that is not trusted sends `X-Forwarded-For: 203.0.113.9` and the new list holds only 203.0.113.0/24
+- **THEN** the server checks the peer address, answers 400 with `ip-allowlist.caller-not-listed`, stores no change and appends an audit entry
+
+#### Scenario: Lock-out write that also edits a locked key
+- **WHEN** the feature is on and the static layer locks a setting
+- **AND** an administrator at 198.51.100.7 sends one write that changes that locked setting and leaves an installation list that holds only 203.0.113.0/24
+- **THEN** the server answers 400 with `ip-allowlist.caller-not-listed`, stores nothing and appends an audit entry
+
+### Requirement: One switch
+
+The setting `ipAllowlist.enabled` alone SHALL turn the namespace lists on. The static option `--ip-allowlists` SHALL stay as a lock of that switch.
+
+#### Scenario: Setting on, option not set
+- **WHEN** the setting `ipAllowlist.enabled` is `true` and the option `--ip-allowlists` does not lock the switch
+- **THEN** the lists of the namespaces apply
+
+#### Scenario: Lock off
+- **WHEN** the option `--ip-allowlists=false` locks the switch off
+- **THEN** no namespace list applies, a change of the setting does not turn it on, and the settings resource answers the switch with `locked: true` and `source: static`
+
+#### Scenario: Lock off is reported
+- **WHEN** the server starts with the switch locked off
+- **THEN** the server writes a WARN log line that names the switch and an audit entry in the `@server` scope
+
+#### Scenario: Lock on
+- **WHEN** the option `--ip-allowlists=true` locks the switch on and the store holds a usable installation list
+- **THEN** the lists apply, a change of the setting does not turn them off, and the settings resource answers the switch with `locked: true` and `source: static`
+
+#### Scenario: Switch unreadable
+- **WHEN** the gate cannot read the switch
+- **THEN** the gate denies the request and writes the denial to the audit log
