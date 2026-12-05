@@ -48,8 +48,9 @@ Evidence for the claims above:
 - The apply jobs of a change order that discovery made start only through the
   durable operation `changeorder.apply`, after a person asks for the apply on
   an approved revision with the existing apply route and `changeorder:apply`.
-- The token of a discovery job holds only `changeorder:author` on the
-  namespace (ADR 304 decision 6). So it cannot approve, ask for the apply or
+- The token of a discovery job is the token of the starting principal,
+  limited to one create and the attaches of revisions of the change order of
+  this job (ADR 401 decision 3). So it cannot approve, ask for the apply or
   start an apply job. Each try is denied and audited.
 - The requester of the discovery job is the author, so the rule against a
   self approval of ADR 196 applies to the requester.
@@ -98,14 +99,14 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 **ADR 401: Run-all on runners discovers units, orders applies and skips dependents** (owner-tagged (all decisions)).
 
-- Decisions that apply: 4 (current), 7 (current). Decision 3 is not decided.
+- Decisions that apply: 3 (current), 4 (current), 7 (current).
 - Changed by: -. Chain to the end: none.
 - Current rule: this ADR.
-- Quote: "This ADR records no grant and no start action for a discovery job."
+- Quote: "A discovery job has no stored grant."
 - Quote: "The requesting principal becomes the author of the change order."
 - Quote: "The operation `changeorder.apply` starts the apply of a unit only after the apply of each unit that it depends on succeeded."
-- Effect: the requester is the author. The apply jobs start only through `changeorder.apply`. The authority of the token of a discovery job waits for decision 3.
-- Conflict: open. See "Open questions".
+- Effect: the requester is the author. The apply jobs start only through `changeorder.apply`. The token of a discovery job is the token of the starting principal, limited to the change order of this job, so it cannot approve, ask for the apply or start a job.
+- Conflict: none.
 
 **ADR 304: Native run-all: fan-out applies in milestone 9** (owner-tagged (all decisions)).
 
@@ -137,19 +138,13 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Effect: the change uses the existing apply route and its status codes. ADR 210 gives the path under `/api/dustpan/v1/namespaces/{namespace}/change-orders/{id}`.
 - Conflict: none.
 
-## Open questions
-
-1. What authority does the token of a discovery job have? The hostile tests
-   of this change prove that the token cannot approve, ask for the apply or
-   start an apply job. ADR 401 decision 3 keeps the grant and the start
-   action of a discovery job open. The project owner asked: "I'm not entirely sure. Let's think about it some more (what does discovery do, and is this really not covered by any existing permissions?)". It is
-   security semantics. **The project owner decides it.** This change is not
-   spec-ready until the owner answers.
+Open questions: none.
 
 Questions considered and answered:
 
 - Does fan-out need a new apply request route or a new command? No. ADR 197 decision 5 has the apply route, and ADR 190 decision 10 says that apply is a request of a person.
 - Does fan-out need a gate on the job start? No. The change order owns the approvals of its jobs (ADR 190 decision 6), and only `changeorder.apply` starts the apply jobs.
-- Can the discovery token approve or apply? No. Its one grant is `changeorder:author` on the namespace (ADR 304 decision 6, open in ADR 401 decision 3), and ADR 304 decision 6 says it "can do nothing else".
+- Can the discovery token approve or apply? No. It has no stored grant. Its token is the token of the starting principal, limited to one create and the attaches of revisions of the change order of this job (ADR 401 decision 3, owner, 2026-12-05).
+- What authority does the token of a discovery job have? The project owner decided it on 2026-12-05 ("115 Q1 as proposed lgtm"). ADR 401 decision 3 records the answer.
 - Can the requester approve? No. The requester is the author (ADR 401 decision 4), and an author approval fails with `ErrSelfApproval` (ADR 196).
 - What happens after a new revision? The approval binds to the digest of a revision. An apply request with the old digest fails (ADR 190 decision 10).

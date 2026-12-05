@@ -51,7 +51,7 @@ Evidence for the claims above:
 
 Out of scope:
 
-- The discovery job, its grant and its refusals (run-all-on-runner-discovery).
+- The discovery job, the limit of its token and its refusals (run-all-on-runner-discovery).
 - The order of the apply jobs (run-all-on-runner-dependency-gated-apply).
 - The result of a failed unit for its dependents (failure-in-one-unit).
 - The cause fields on history and audit entries (record-names-cause).

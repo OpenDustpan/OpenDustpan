@@ -12,17 +12,41 @@ The jobs API SHALL start a discovery job when the request names the kind `discov
 - **WHEN** a start request of the kind `unit` names no unit
 - **THEN** the server refuses it with `job.ErrInvalid` and starts no job.
 
-### Requirement: discovery-grant
+### Requirement: discovery-start-action
 
-The store SHALL write one grant row in the transaction of the start of a discovery job, with the holder the job principal, the role `changeorder:author`, the object the namespace of the job and the condition the job-ID claim. The store SHALL end the grant in the transaction of the job end.
+The jobs API SHALL check the NEW action `namespace:start-run-all` on the namespace to start and to cancel a discovery job, and `job:read` on the namespace to read it. Each built-in role with `unit:run-plan` SHALL hold `namespace:start-run-all`. No role granted on `@server` SHALL hold it.
 
-#### Scenario: The grant ends with the job
+#### Scenario: A caller without the action is refused
+- **WHEN** a principal without `namespace:start-run-all` on the namespace starts a discovery job
+- **THEN** the server answers 403 with `access.denied`, starts no job and writes an audit entry with the outcome denied.
+
+#### Scenario: A role on the installation does not reach it
+- **WHEN** a principal holds only a role granted on `@server` and starts a discovery job in a namespace
+- **THEN** the server answers 403 with `access.denied` and starts no job.
+
+### Requirement: discovery-token-limit
+
+The token of a discovery job SHALL have no stored grant. It SHALL act as the starting principal, with the grants of that principal. The server SHALL limit it to the namespace of the job and to the change order of this job: it SHALL create that change order one time and attach revisions to it, and SHALL do nothing else.
+
+#### Scenario: A second create is denied
+- **WHEN** the token of a discovery job that already created its change order calls the change order create route again
+- **THEN** the server denies the call and writes an audit entry with the outcome denied.
+
+#### Scenario: Another change order is denied
+- **WHEN** the token of a discovery job attaches a revision to a change order of another job
+- **THEN** the server denies the call and writes an audit entry with the outcome denied.
+
+#### Scenario: The token ends with the job
 - **WHEN** a discovery job ends and its token then calls the change order create route
 - **THEN** the server denies the call and writes an audit entry with the outcome denied.
 
-#### Scenario: The token of another job is denied
-- **WHEN** the token of another job calls the change order create route with the job-ID of a discovery job
-- **THEN** the server denies the call and writes an audit entry with the outcome denied.
+### Requirement: discovery-author-check
+
+At the create and at each attach, the server SHALL check `changeorder:author` of the starting principal on each discovered unit. A unit that the starter cannot author SHALL refuse the attach, and the error SHALL name the unit.
+
+#### Scenario: A unit the starter cannot author
+- **WHEN** discovery finds 3 units and the starter holds `changeorder:author` on 2 of them
+- **THEN** the attach fails with 403, the text names the third unit, no revision is attached, the job ends `failed`, and the server writes an audit entry with the outcome denied.
 
 ### Requirement: discovery-commands
 

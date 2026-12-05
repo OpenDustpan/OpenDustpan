@@ -3,8 +3,9 @@
 The change order core decides when apply jobs start: a person asks for the
 apply of an approved revision, and the durable operation `changeorder.apply`
 starts the apply jobs (ADR 190 decision 10). A change order that discovery
-made has two new actors: the discovery job, whose token holds
-`changeorder:author` on the namespace, and the requester, who is the author.
+made has two new actors: the discovery job, whose token is the token of the
+starting principal limited to the change order of this job, and the
+requester, who is the author.
 This change proves that neither can pass the review, and that the runner
 cannot start an apply job.
 
@@ -39,7 +40,7 @@ No new or changed port, type, endpoint, schema or CLI output. The change uses:
 
 | Layer | Guard | Hostile test (removal test) | Denial entry |
 | --- | --- | --- | --- |
-| authorization | The discovery token holds only `changeorder:author` on the namespace. | `TestDiscoveryTokenCannotApproveOrApply` calls the reviews route, the apply route and the jobs start route for an apply job with the token. | `TestDiscoveryTokenDenialsAudited` reads 3 audit entries with the outcome `denied` and the missing action. |
+| authorization | The discovery token is limited to one create and the attaches of revisions of the change order of its job. | `TestDiscoveryTokenCannotApproveOrApply` calls the reviews route, the apply route and the jobs start route for an apply job with the token. | `TestDiscoveryTokenDenialsAudited` reads 3 audit entries with the outcome `denied` and the missing action. |
 | service | An author cannot approve (`ErrSelfApproval`). | `TestRequesterCannotApprove` calls the service with the requester, the handler skipped. | `TestRequesterSelfApprovalAudited` reads the refused review entry. |
 | store | The apply transaction checks `approved` and the digest of the current revision. | `TestApplyRefusedBeforeApprovalAndOnOldDigest` calls the store with the service checks skipped. | `TestApplyRefusalAudited` reads the refused apply entry. |
 | job start | An apply job of a change order starts only from `changeorder.apply`. A direct start has no grant of the unit. | `TestRunnerCannotStartFanOutApply` starts an apply job of a unit of the change order with the discovery token and with a runner token. | The denied start entry. |

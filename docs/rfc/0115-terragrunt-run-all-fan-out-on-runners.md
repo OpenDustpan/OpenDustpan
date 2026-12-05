@@ -433,12 +433,20 @@ options with their costs, and the recommendation of the author.
 
 Accepted on 2026-12-05 as [ADR 401](../adr/0401-run-all-on-runners-discovers-units-orders-applies-and-skips-dependents.md). The project owner
 answered: "all approved as recommended". Later on the same day, the owner
-kept question 1 open: "I'm not entirely sure. Let's think about it some more (what does discovery do, and is this really not covered by any existing permissions?)". So the proposal items 1 to 7 stand, except the
-grant K1 of item 2, and the open questions have these answers:
+kept question 1 open: "I'm not entirely sure. Let's think about it some more (what does discovery do, and is this really not covered by any existing permissions?)". The PM then proposed an answer, and the owner
+answered: "115 Q1 as proposed lgtm" (owner, 2026-12-05). So the proposal
+items 1 to 7 stand, except the grant K1 of item 2, and the open questions
+have these answers:
 
-1. **Not decided.** The grant of the token of a discovery job, and the
-   action that the jobs API checks to start the job, are an open question
-   of ADR 401 (decision 3). ADR 197 decision 2 does not change.
+1. **As proposed.** The token of a discovery job has no stored grant. It is
+   the token of the starting principal, limited to the namespace of the job
+   and to the change order of this job. The server checks the
+   `changeorder:author` of the starter on each discovered unit at the create
+   and at each attach. A new action, `namespace:start-run-all` on the
+   namespace, starts and cancels the job (ADR 401 decision 3). ADR 197
+   decision 2 does not change. The reason for the refusal of K1: a grant
+   of `changeorder:author` on the namespace covers units that the starter
+   cannot author. So it makes the token wider than its principal.
 2. **(b)** The shim runs `tofu init` and `tofu workspace show` in each unit.
    The server stores only the stable unit ID (ADR 401 decision 5).
 3. **(b)** Revision 1 stores the dependency edges. An apply starts only after
@@ -451,6 +459,6 @@ grant K1 of item 2, and the open questions have these answers:
    namespace, is refused before the attach. The error names the count, the
    limit and the path (ADR 401 decision 6).
 
-ADR 401 joins question 1 with one question that this RFC did not ask: the
-action and the object that the jobs API checks to start, read and cancel a
-discovery job.
+ADR 401 also answers one question that this RFC did not ask: the jobs API
+checks `namespace:start-run-all` on the namespace to start and to cancel a
+discovery job, and `job:read` on the namespace to read it.
