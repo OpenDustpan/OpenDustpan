@@ -17,7 +17,7 @@
 - [ ] 2.1 Build the merge starter with pinned branch and sha in NEW file internal/mergeapply/merge.go. Check: `go test ./internal/mergeapply/... -run TestMerge -count=1` passes.
 - [ ] 2.2 Wire the starter to the job service with authorization actions in NEW file internal/mergeapply/wire.go. Check: `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{id}` with a personal token returns the merge apply with its branch and commit sha.
 - [ ] 2.3 Add e2e step with real binary over TLS in NEW file e2e/mergeapply_test.go: merge starts apply, branch push does not. Check: e2e step against the fake forge passes on SQLite and PostgreSQL with an existing runner: `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{id}` with a personal token shows the merge apply, and a branch push starts no apply.
-- [ ] 2.4 Write the docs page for apply after the merge in NEW file docs/apply-after-merge.md. Check: Docs page runs as written.go runs each command of the docs page against the e2e test server).
+- [ ] 2.4 Write the docs page for apply after the merge in NEW file docs/apply-after-merge.md. Check: Docs page runs as written. Confirmed by: CI (an e2e step in the NEW file e2e/apply_after_merge_docs_test.go runs each command of the docs page against the e2e test server).
 
 ## 3. Side effects (computed from main)
 

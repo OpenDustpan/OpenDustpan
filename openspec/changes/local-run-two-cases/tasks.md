@@ -13,7 +13,7 @@
 ## 2. Implementation after ADR 368 and ADR 369
 
 - [ ] 2.1 Add in NEW file internal/cli/localclaim/wait.go the wrapper wait, retry, new plan on the new base, timeout flag wired to the values of ADR 368 decision 5, and progress output Check: go test -race ./... -run TestLocalClaimRetry
-- [ ] 2.2 Wire the wrapper command in NEW file internal/cli/localclaim/register.go to the claim register route. BLOCKED by the claim register route of two-disjoint-claims Check: `dustpan tofu apply` against a dev server on PostgreSQL.go runs `dustpan tofu apply` with the real binary against the e2e test server, through the claim register route of two-disjoint-claims, with an access token).
+- [ ] 2.2 Wire the wrapper command in NEW file internal/cli/localclaim/register.go to the claim register route. BLOCKED by the claim register route of two-disjoint-claims Check: `dustpan tofu apply` against a dev server on PostgreSQL. Confirmed by: CI (an e2e step in the NEW file e2e/local_run_two_cases_test.go runs `dustpan tofu apply` with the real binary against the e2e test server, through the claim register route of two-disjoint-claims, with an access token).
 
 ## 3. Side effects (computed from main)
 

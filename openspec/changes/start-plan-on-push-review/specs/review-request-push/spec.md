@@ -30,11 +30,18 @@ When a plan with the source kind forge runs for a branch that is not protected, 
 
 #### Scenario: Plan needs a credential
 - **WHEN** a push to a branch that is not protected starts a plan that needs a profile credential
-- **THEN** the plan fails with job.ErrSecretsWithheld, the error names the setting reviewRequestPlans.profiles, and no profile opens
+- **THEN** the plan fails with job.ErrSecretsWithheld, the error names the setting reviewRequestPlans.profiles and its value none, and no profile opens
+- **AND** the error says that the setting is not available yet
 
 #### Scenario: Unreadable branch protection
 - **WHEN** the server cannot read the protection of the branch
 - **THEN** the server treats the branch as not protected and opens no profile
+
+#### Scenario: Protection removed after the job start
+- **WHEN** a forge plan starts on a protected branch, and the protection of the branch is removed before the plan opens a profile
+- **THEN** the profile open reads the protection again and opens no profile
+- **AND** the plan fails with job.ErrSecretsWithheld
+- **AND** the server writes one audit entry with the outcome denied that names the job, the profile and the cause
 
 ### Requirement: Replacement
 

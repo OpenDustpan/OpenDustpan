@@ -782,12 +782,15 @@ names.
 4. **Every step is audited.** Pass: each step has an audit entry that names
    the agent, the delegation and the reason. The hash chain of the namespace
    verifies.
-5. **A revoke stops the work.** The person revokes the delegation while Dusty
-   has running and scheduled work. Pass: a phase that a person confirmed
-   finishes, and no new phase starts ([ADR 354](adr/0354-agent-principals-delegation-and-the-kind-agent.md)).
-   Each phase that no person confirmed stops at its next call. No scheduled
-   work of the delegation starts, and the next request of the agent is denied
-   and written to the audit log.
+5. **A revoke stops the work.** The person revokes the approval while Dusty
+   has running and scheduled work. The installation setting of revocation
+   during an apply has its default value, `finish-confirmed`
+   ([ADR 354](adr/0354-agent-principals-delegation-and-the-kind-agent.md)).
+   Pass: the confirmed phase, a phase that a person confirmed, finishes, and
+   no new phase starts. Each phase that no person confirmed stops at its next
+   call. With the value `stop-now`, each phase stops at its next call, the
+   confirmed phase too. No scheduled work of the approval starts, and the next
+   request of the agent is denied and written to the audit log.
 
 ## Accepted designs that wait for adapters
 

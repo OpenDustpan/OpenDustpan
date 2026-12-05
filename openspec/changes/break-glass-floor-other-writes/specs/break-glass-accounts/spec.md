@@ -36,25 +36,21 @@ If the removal of a passkey lowers the count of working break-glass accounts and
 - **WHEN** two administrators remove the last passkeys of two break-glass accounts in parallel and three working accounts exist
 - **THEN** at most one removal is stored when it would leave fewer than two, and the other one answers 409
 
-### Requirement: floor-on-ip-allowlist-write
+### Requirement: ip-allowlist-write-not-counted
 
-If the write of an IP allowlist lowers the count of working break-glass accounts and leaves fewer than two, then the server SHALL refuse the write in its write transaction and answer 409 with the code principal.no-working-break-glass.
+The guard SHALL NOT count network reach. A write of an IP allowlist SHALL NOT run the count of working break-glass accounts, and SHALL NOT answer principal.no-working-break-glass.
 
-#### Scenario: List write that lowers the count below two is refused
-- **WHEN** a site administrator writes a list and the count after the write is below two and lower than before
-- **THEN** the server answers 409 with principal.no-working-break-glass and keeps the earlier list
-
-#### Scenario: List write that does not lower the count
-- **WHEN** a site administrator writes a list on a self-hosted installation
-- **THEN** the server accepts the write
+#### Scenario: List write that leaves every break-glass person outside
+- **WHEN** a site administrator writes a list that holds no address of any break-glass person, and the other checks of the list pass
+- **THEN** the server accepts the write and does not count the working break-glass accounts
 
 ### Requirement: floor-refusal-audited
 
 Each refusal of a guarded write SHALL write an audit entry in the same transaction as the check, and SHALL change no row of the write.
 
 #### Scenario: Refusal writes one audit entry
-- **WHEN** the server refuses a revoke, a passkey removal or a list write
-- **THEN** the audit log holds one entry with the action of the route and the object of the write, and the grant, the passkey or the list is unchanged
+- **WHEN** the server refuses a revoke or a passkey removal
+- **THEN** the audit log holds one entry with the action of the route and the object of the write, and the grant or the passkey is unchanged
 
 #### Scenario: Failed audit write
 - **WHEN** the audit write of a guarded write fails
