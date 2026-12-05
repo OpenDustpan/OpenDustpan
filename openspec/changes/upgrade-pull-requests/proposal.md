@@ -1,5 +1,5 @@
 ---
-version: 6
+version: 7
 ---
 
 Roadmap: `docs/roadmap.md:388` (Upgrade pull requests). RFC 56 sets the scope of this change. The roadmap text of step 6 still names provider and module pins. That text is out of date, and a separate pull request fixes it.

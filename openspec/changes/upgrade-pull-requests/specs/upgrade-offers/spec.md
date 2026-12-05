@@ -87,7 +87,7 @@ The rollout service and the store write of the revision SHALL each refuse a dire
 #### Scenario: Store refuses a direct push that the setting does not allow
 - **WHEN** a revision of origin `rollout` with delivery `direct-push` reaches the store, and the stored setting `rolloutDirectPush` is `false`
 - **THEN** the store refuses the write with the reason `direct push not allowed: rolloutDirectPush is false`, stores no revision, and starts no job
-- **AND** the rollout writes an audit entry for the failed offer with that reason
+- **AND** the rollout writes an audit entry for the failed offer with the outcome failure and that reason
 
 #### Scenario: Store refuses a direct push that the home does not name
 - **WHEN** a revision of origin `rollout` with delivery `direct-push` reaches the store, the stored setting `rolloutDirectPush` is `true`, and the home of the request names `review-request`
