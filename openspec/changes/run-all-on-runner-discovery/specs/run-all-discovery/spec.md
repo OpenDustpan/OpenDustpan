@@ -14,15 +14,47 @@ The jobs API SHALL start a discovery job when the request names the kind `discov
 
 ### Requirement: discovery-start-action
 
-The jobs API SHALL check the NEW action `namespace:start-run-all` on the namespace to start and to cancel a discovery job, and `job:read` on the namespace to read it. Each built-in role with `unit:run-plan` SHALL hold `namespace:start-run-all`. No role granted on `@server` SHALL hold it.
+The jobs API SHALL check the NEW action `namespace:start-run-all` on the namespace to start and to cancel a discovery job, and `job:read` on the namespace to read it. Each built-in role with `unit:run-plan` SHALL hold `namespace:start-run-all`, except `agent-tools`. `admin` and `site-administrator` SHALL hold it, as they hold every other data action. No housekeeping role SHALL hold it. A grant of `site-administrator` on `@server` SHALL reach the action in a namespace only when `access.installationGrantsReachNamespaces` is `true`.
 
 #### Scenario: A caller without the action is refused
 - **WHEN** a principal without `namespace:start-run-all` on the namespace starts a discovery job
 - **THEN** the server answers 403 with `access.denied`, starts no job and writes an audit entry with the outcome denied.
 
-#### Scenario: A role on the installation does not reach it
-- **WHEN** a principal holds only a role granted on `@server` and starts a discovery job in a namespace
-- **THEN** the server answers 403 with `access.denied` and starts no job.
+#### Scenario: A site administrator on the installation, setting true
+- **WHEN** `access.installationGrantsReachNamespaces` is `true` and a principal with `site-administrator` on `@server` starts a discovery job in a namespace
+- **THEN** the server returns 201 with a job of the kind `discovery`.
+
+#### Scenario: A site administrator on the installation, setting false
+- **WHEN** `access.installationGrantsReachNamespaces` is `false` and a principal with `site-administrator` on `@server` starts a discovery job in a namespace
+- **THEN** the server answers 403 with `access.denied`, starts no job and writes an audit entry with the outcome denied.
+
+#### Scenario: An admin of the namespace
+- **WHEN** a principal with `admin` on the namespace starts a discovery job
+- **THEN** the server returns 201 with a job of the kind `discovery`.
+
+#### Scenario: A housekeeping role does not reach it
+- **WHEN** a housekeeping principal with its role on `@server` starts a discovery job in a namespace
+- **THEN** the server answers 403 with `access.denied`, starts no job and writes an audit entry with the outcome denied.
+
+#### Scenario: The agent-tools role does not hold it
+- **WHEN** the built-in role `agent-tools` is read from the role catalog
+- **THEN** it holds `unit:run-plan` and does not hold `namespace:start-run-all`.
+
+### Requirement: discovery-agent-refused
+
+An agent principal SHALL NOT start a discovery job or make a change order through one. Each layer SHALL stop it alone: the jobs API SHALL refuse a discovery start by a principal of the kind agent before the job exists; the token rule SHALL refuse a discovery token whose starter is an agent; the change order create SHALL keep its refusal of an agent principal with `ErrAgentDenied`. Each refusal SHALL write an audit entry with the outcome denied. Dusty SHALL propose a change order only through the confirm path of ADR 402.
+
+#### Scenario: The jobs API refuses an agent start
+- **WHEN** a principal of the kind agent with a grant that holds `namespace:start-run-all` starts a discovery job
+- **THEN** the server answers 403, makes no job and writes an audit entry with the outcome denied.
+
+#### Scenario: The token rule refuses an agent starter
+- **WHEN** the jobs API check is skipped and the token of a discovery job whose starter is an agent calls the change order create route
+- **THEN** the token rule denies the call before the next authorizer is asked, and writes an audit entry with the outcome denied.
+
+#### Scenario: The change order create refuses an agent
+- **WHEN** the jobs API check and the token rule are skipped and an agent principal calls the change order create of the service
+- **THEN** the service returns `ErrAgentDenied`, makes no change order and writes an audit entry with the outcome denied.
 
 ### Requirement: discovery-token-limit
 

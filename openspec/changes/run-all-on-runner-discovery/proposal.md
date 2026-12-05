@@ -56,7 +56,12 @@ Evidence for the claims above:
 - The jobs API start route accepts the kind `discovery` with a code location,
   a directory, a runner pool and a profile.
 - The NEW action `namespace:start-run-all`, on the namespace, starts and
-  cancels a discovery job. Each built-in role with `unit:run-plan` gets it.
+  cancels a discovery job. Each built-in role with `unit:run-plan` gets it,
+  except `agent-tools`. `admin` and `site-administrator` keep it. No
+  housekeeping role gets it (ADR 401 decision 3, owner, 2026-12-05).
+- An agent principal cannot start a discovery job. The jobs API, the token
+  rule and the change order create each refuse it alone, with a denied
+  audit entry.
   `job:read` on the namespace reads a discovery job.
 - The token of a discovery job has no stored grant. It acts as the starting
   principal, with the grants of that principal. The server limits it to the

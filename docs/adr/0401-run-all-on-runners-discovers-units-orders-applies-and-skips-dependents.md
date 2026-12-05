@@ -63,11 +63,32 @@ token wider than its principal.
    - **A new action starts and cancels a discovery job:
      `namespace:start-run-all`, on the namespace.** It follows
      `namespace:start-sweep`, which allows the start and the cancel of a
-     sweep with one action (ADR 164). Each built-in role with
+     sweep with one action (ADR 164). The action is in the data family.
+     A principal holds it only through a stored grant of a role, as every
+     action.
+   - **Who holds it (owner, 2026-12-05).** Each built-in role with
      `unit:run-plan` gets it, the same roles that get `changeorder:author`
-     (ADR 197 decision 3). No role granted on `@server` gets it (ADR 394
-     decision 4). A principal holds it only through a stored grant of a
-     role, as every action. The action is in the data family.
+     (ADR 197 decision 3). `admin` and `site-administrator` keep it, as
+     they keep every other data action. There is no hidden exception.
+   - **No housekeeping role holds it (owner, 2026-12-05).** A housekeeping
+     role is granted on `@server` for one purpose, and it holds only the
+     actions of that purpose. This is the scope of ADR 394 decision 4.
+   - **A grant on `@server` follows the installation setting.** A principal
+     with `site-administrator` on `@server` can start a discovery job in a
+     namespace when `access.installationGrantsReachNamespaces` is `true`.
+     When the setting is `false`, the server denies the start.
+   - **`agent-tools` does not hold it (owner, 2026-12-05).** This is a
+     named exception: `agent-tools` holds `unit:run-plan`, but not this
+     action. Dusty proposes a change order only through the path of ADR 402,
+     where a person approves it. Three more layers stop an agent, and each layer stops it
+     alone:
+     - The jobs API refuses a discovery start by a principal of the kind
+       agent before the job exists.
+     - The token rule refuses a discovery token whose starter is an agent.
+     - The change order create keeps its refusal of an agent principal,
+       with `ErrAgentDenied`.
+
+     Each layer writes a denied audit entry and has its own hostile test.
    - **`job:read` on the namespace allows reading a discovery job,** its
      logs and its state. A discovery job has no unit, so the namespace is
      the object of each job action on it.
@@ -149,9 +170,11 @@ Designed against these, as a comparison only, never a compliance claim:
   can start when their dependencies are on main.
 - ADR 304 decision 6 no longer gives the token a grant on the namespace.
   ADR 197 does not change: its decision 2 is the check on each unit.
-- The action catalog gets `namespace:start-run-all`, and the built-in roles
-  with `unit:run-plan` get it. This is a security change: each layer of the
-  token limit and of the check on each unit gets its own hostile test.
+- The action catalog gets `namespace:start-run-all`. The built-in roles
+  with `unit:run-plan` get it, except `agent-tools`. `admin` and
+  `site-administrator` keep it. No housekeeping role gets it. This is a
+  security change: each layer of the token limit, of the agent refusal and
+  of the check on each unit gets its own hostile test.
 - The exit test of milestone 9, step 6, has its result: the failed unit has
   a failed apply job and no new state version, its dependents end
   `skipped`, and the other units apply.
