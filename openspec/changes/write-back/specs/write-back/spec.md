@@ -63,3 +63,19 @@ When the server retries the deliver phase after a crash, the server SHALL write 
 #### Scenario: Crash between commit and record makes no duplicate
 - **WHEN** the server crashes after the forge commit and before the job record names the commit
 - **THEN** a retry of the deliver phase records the same commit and writes no second commit
+
+### Requirement: Refuse a config edit without a runner pool
+
+When a principal edits a config value of a unit through the API in a namespace that has no runner pool with the purpose `jobs`, the server SHALL refuse the request with 409 and the error code `runner.pool-required` and SHALL start no job and make no forge call.
+
+#### Scenario: No runner pool refused
+- **WHEN** a principal with the write grant edits a config value of a unit in a namespace with no runner pool for jobs
+- **THEN** the server answers 409 with the code `runner.pool-required` and the errorArgs `purpose` with the value `jobs` and `feature` with the value `write-back`, and starts no job and makes no forge call.
+
+### Requirement: Deliver without a runner pool
+
+When the deliver phase of a write-back job starts and the namespace has no runner pool with the purpose `jobs`, the server SHALL make no forge call, SHALL fail the job with the code `runner.pool-required` and SHALL write an audit entry with the code.
+
+#### Scenario: No runner pool when due
+- **WHEN** the last runner pool for jobs of the namespace was deleted and the deliver phase of a write-back job starts
+- **THEN** the server makes no forge call, writes no commit, fails the job, writes an audit entry with the code `runner.pool-required`, and the job read names the code.

@@ -107,3 +107,15 @@ end
 | Push commit with job trailer | Forge answers transport error, timeout, 429, or 5xx on commit | Retry with backoff. Fail after 5 attempts. | Job stays running during retries, then failed. At most 1 commit for the job. |
 | Record commit in job | Server crashes after forge commit and before job record names the commit | Durable retry scans the branch head for the trailer Dustpan-Job holding the job ID and records it. No second commit. | Job is succeeded with 1 commit recorded. |
 | Close job on next final state version | No final state version arrives | No retry of the commit. Job expires. | Job expires after 14 days. |
+
+## Runner pool required (owner decision Q43-3, 2026-12-05)
+
+Owner decision Q43-3 of 5 Dec 2026 (ADR 407, open in another pull request): a feature that needs the server to act is not available without runners. The API says why.
+
+- **Which phases act.** The deliver phase writes a commit to the forge, so the server acts. The server needs a runner pool for it. The record of the commit, the close on the next final state version and the expiry change records in the server only. They need no runner pool.
+- **Check.** The service reads the pools of the namespace with `runner.PoolStore.Pools` and keeps the pools with the purpose `jobs`. When none is left, it returns the NEW sentinel `runner.ErrPoolRequired`.
+- **Code.** The handler maps `runner.ErrPoolRequired` to 409 and the NEW code `runner.pool-required` in `internal/errcode/catalog_runner.go`. The errorArgs are `purpose` (`jobs`) and `feature` (`write-back`). The first change that lands adds the sentinel and the code. Each later change reuses them. The branch `pm/runner-required-server-actions` (pull request 4743, open) defines them, for example in `openspec/changes/ephemeral-units/design.md`.
+- **Why a new code.** `job.unsupported` has more causes: no code location, more than one pool, an operation with no steps. So it does not name the reason. `unit-settings.pool-unknown` is for a setting that names a pool that does not exist.
+- **Structure.** One sentinel and one code serve every feature, so no feature names the cause in its own words. The check reads the pool store of the namespace only.
+- **Where write-back runs.** The deliver phase still runs in the server on the durable runner, as ADR 101 decision 3 says. The pool is a condition of the feature. It does not move the deliver phase to a runner.
+- **When.** The check runs at the edit request, before the server starts a job. It runs again at the start of the deliver phase, before any forge call, because a person can delete the last pool after the edit. This second check also covers a write-back job that the jobs route started. A due check makes no forge call, fails the job with the code, and writes an audit entry with the code.
