@@ -5,6 +5,7 @@ Status: accepted · 2026-12-05. Records a decision of the project owner of 5 Dec
 Changed by:
 
 - ADR 413 extends: closes the credential question of "Not decided here". A review unit runs with the preview entries of its source unit.
+- ADR 413 extends decision 3: a review unit applies on each push with the flagged write entries of the sandbox profile that `reviewUnits` names. With no such entry, review units are plan-only.
 
 Changes:
 
