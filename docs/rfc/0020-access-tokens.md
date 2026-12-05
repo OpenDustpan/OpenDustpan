@@ -3,7 +3,7 @@ rfc: 20
 title: Access tokens and machine identity
 status: discussing
 created: 2026-10-10
-adr: 53, 54, 404
+adr: 53, 54, 404, 407
 ---
 
 # RFC 20. Access tokens and machine identity
@@ -238,5 +238,12 @@ longer one. This is the shape of the maximum lifetime of ADR 69 decision 2.
 It answers "Do the maximum lifetime and the inactivity period belong to the
 installation, to a namespace, or to both?". Whether a shorter namespace
 period also disables a user account of that namespace stays open.
+
+Owner decision on 2026-12-05, recorded as [ADR 407](../adr/0407-namespace-roles-token-policy-ephemeral-units-previews-promotions-and-upgrade-offers.md) decision 2: a namespace
+token-policy setting allows or refuses static service tokens. The default
+allows them. A change writes an audit entry, and the API shows the effective
+value. The installation can refuse them too, and a namespace can only be
+stricter. This answers "Can an administrator turn off static service tokens
+for a namespace?"
 
 The other questions in "Open questions" have no outcome yet.

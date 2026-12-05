@@ -28,7 +28,7 @@ Errors the person may hit, and the one command that helps:
 
 ## What Changes
 
-- The NEW package `pkg/tlspolicy` holds the policy. It has the type, the constructor and the minimum version of a destination and of a listener. It also has the two sentinels and the wrap function. The package is in `pkg/`, so `pkg/launcher` can import it (the launcher rule of `.golangci.yml`: "The launcher contract never imports internal code.").
+- The NEW package `pkg/tlspolicy` holds the policy. It has the type, the constructor and the minimum version of a destination and of a listener. It also has the two sentinels and the wrap function. The package is in `pkg/`, so the launcher packages can import it (the launcher rule of `.golangci.yml`: "The launcher contract never imports internal code.").
 - The server gets two NEW static settings: `--allow-tls12` (`DUSTPAN_ALLOW_TLS12`, file key `tls.allowTLS12`) and `--tls12-destinations` (`DUSTPAN_TLS12_DESTINATIONS`, file key `tls.tls12Destinations`). The settings resource shows them. The database does not hold them.
 - The start builds the policy with `tlspolicy.New` and stops on an error.
 - `dustpan` gets the NEW option `WithTLSPolicy`. The built-in listener takes its minimum version from `Listener()`. Its default is TLS 1.3.
@@ -92,7 +92,7 @@ Each quote is copied from the file in `docs/adr/`. The "Changed by" chains and t
 
 Open questions: none. The questions that this part considered:
 
-- Where is the package? In `pkg/tlspolicy`. The launcher rule of `.golangci.yml` refuses `internal` imports in `pkg/launcher`, and the launcher part needs the package.
+- Where is the package? In `pkg/tlspolicy`. The launcher rule of `.golangci.yml` refuses `internal` imports in the launcher packages, and the launcher part needs the package.
 - Does a destination key change the listener? No. ADR 399 decision 2: "There is no exception for one listener."
 - Is a setting held in the database? No. ADR 399 decision 6: "The database layer does not hold them."
 - Does the start check B1 with `--allow-tls12`? Not in this part. B1 does not exist on main. Its change adds the check of ADR 399 decision 11.
