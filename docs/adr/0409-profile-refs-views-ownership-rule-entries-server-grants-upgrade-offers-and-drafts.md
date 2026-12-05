@@ -113,6 +113,7 @@ No tag shipped these features, so the project needs no migration and no compatib
 
 8. **The server computes the reach from the role at the write (owner, 2026-12-05).** QRG-1, option (c). The owner's words: "Compute the reach from the role at the write, in the same transaction."
    - This holds for the grants that the server makes: the first administrator, the temporary site administrator and the demo users.
+   - It holds also for the housekeeping grants (`grt-housekeeping-*`). The baselines seed them now, and a later change moves them to an install path. The owner's answer names "grants the server makes itself", so rule (c) covers them, at each write path.
    - The server computes the approved reach of such a grant from its role. It does so in the transaction that writes the grant.
 
 ### Upgrade offers (RFC 56)
@@ -182,4 +183,4 @@ Designed against these, as a comparison only, never a compliance claim:
 - Whether the confirm makes the person an author for `authorMayApprove` of ADR 225 decision 7 (decision 12).
 - How the namespace list finds the namespaces of a principal with a grant on the installation, with no `All` (decision 5).
 - Whether a blueprint value of `afterDestroy` is copied at create, and whether a request value replaces it (decision 13). The OpenSpec change `ephemeral-units` gives a proposal.
-- Whether each write-back job, not only an upgrade offer, needs a runner pool (decision 11).
+- ADR 407 decision 5 covers write-back. The scope of the pool (unit, namespace or online runner) stays open (decision 11).
