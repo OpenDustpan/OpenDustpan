@@ -94,15 +94,9 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Effect: With the feature off or no opt-in, the gate excludes nothing.
 - Conflict: none.
 
-**ADR 408: RFC answers of 2026-12-05** (owner, 2026-12-05). Another pull request writes this ADR now. It is not on main yet, so this check gives the decisions in short form and quotes no line.
-
-- Decision that applies: Q4-2. No view reads more than one namespace, for any principal. The only exception is the existing remote-read path, which reads the outputs of another namespace through its own grant check.
-- Effect: The every-object scope of this change is a read across namespaces. The namespace filter of both dialects and the deleted-units read scope apply it to one query over many namespaces.
-- Conflict: yes, open. ADR 361 is owner-tagged and keeps the every-object scope. ADR 52 decision 8 quote: "A principal with the right grant on the installation sees and manages every namespace in one view." Q4-2 says no view reads more than one namespace. The owner must decide how ADR 361 and ADR 52 decision 8 change. This change waits for that decision.
-
 ## Open questions
 
-1. Q4-2 against ADR 361 and ADR 52 decision 8. The owner answer of 2026-12-05 allows no view across namespaces. This change keeps an every-object scope and filters one query over many namespaces. Options: (a) drop the every-object read and make each list one namespace, with the exclusion list only on the namespace list; (b) keep the change as it is until the owner amends ADR 361 and ADR 52 decision 8; (c) close the change. Recommendation: (a), because it follows the owner answer and needs only an amendment of ADR 361. The change is not spec-ready until the owner decides.
+none
 
 Questions considered and answered:
 
