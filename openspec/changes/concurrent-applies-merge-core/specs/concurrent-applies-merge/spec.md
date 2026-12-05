@@ -168,42 +168,6 @@ When a whole-unit lock holder dies without release, the server SHALL release the
 - **WHEN** a whole-unit lock holder dies without release
 - **THEN** the server releases the lock after its lease and lets the next waiter proceed
 
-### Requirement: Create-time claim binding
-
-When a job token creates a state version, the server SHALL store the job of that token with the pending version at create. At upload, the server SHALL find the claim of that job on the workspace of the version. When the job holds an accepted apply claim there, the upload SHALL take the claim-bound merge path with the base of that claim. The upload of that version SHALL take the claim-bound merge path. A header, a query value or a body of the upload request SHALL NOT select the path.
-
-#### Scenario: Create binds the accepted claim
-- **WHEN** a job token creates a state version and its job holds an accepted claim on the workspace
-- **THEN** the pending version stores the job, and its upload merges against the base state version of that claim
-
-#### Scenario: Upload by capability merges
-- **WHEN** a client sends the upload of a claim-bound version with the capability in the path and no Authorization header
-- **THEN** the server merges the upload under the stored claim and commits the next serial
-
-#### Scenario: Claim-bound merge beats plain upload
-- **WHEN** a client uploads a claim-bound version with the capability minted at create
-- **THEN** the server takes the merge path and writes no unmerged state
-
-#### Scenario: Request cannot select the path
-- **WHEN** an upload of a version that is not claim-bound carries a header, a query value or a body that names a claim
-- **THEN** the server ignores the claim name and takes the existing path
-
-#### Scenario: No accepted claim keeps the existing path
-- **WHEN** a job token whose job has no accepted or ended claim on the workspace creates and uploads a state version
-- **THEN** the upload takes the existing whole-unit-lock path
-
-#### Scenario: No job keeps the existing path
-- **WHEN** a principal that is not a job token creates and uploads a state version
-- **THEN** the server takes the existing path with no case added to or removed from the six whole-unit cases
-
-#### Scenario: Foreign claim is not bound
-- **WHEN** a create carries the job token of a job whose claim is on another workspace
-- **THEN** the upload finds no claim of that job on the workspace and takes the existing path
-
-#### Scenario: Capability of another version is refused
-- **WHEN** an upload for version A carries the capability of version B
-- **THEN** the server answers 403 and changes no state
-
 ### Requirement: Claim liveness at upload
 
 While a claim-bound upload commits, the server SHALL check in the commit transaction, with the namespace fence, that the claim is live.
@@ -235,11 +199,3 @@ When a client retries a finalized claim-bound upload with the same capability an
 #### Scenario: Retry with changed content is refused
 - **WHEN** a client retries a finalized claim-bound upload with the same capability and different content
 - **THEN** the server gives the existing refusal and keeps the finalized version unchanged
-
-### Requirement: JSON rendering upload takes no merge
-
-The server SHALL keep the discard of the JSON rendering for `PUT /api/v2/json-state-uploads/{id}/{token}` and SHALL NOT run a merge on it.
-
-#### Scenario: Rendering upload of a claim-bound version
-- **WHEN** a client sends the JSON rendering for a claim-bound version
-- **THEN** the server keeps only the sensitive value paths, discards the rest and runs no merge
