@@ -72,6 +72,10 @@ When a principal edits a config value of a unit through the API in a namespace t
 - **WHEN** a principal with the write grant edits a config value of a unit in a namespace with no runner pool for jobs
 - **THEN** the server answers 409 with the code `runner.pool-required` and the errorArgs `purpose` with the value `jobs` and `feature` with the value `write-back`, and starts no job and makes no forge call.
 
+#### Scenario: Caller without the action gets the existing denial
+- **WHEN** a principal without the write grant edits a config value of a unit in a namespace with no runner pool for jobs
+- **THEN** the server answers 403 with the existing denial and not 409, because the pool check runs after the authorization check.
+
 ### Requirement: Deliver without a runner pool
 
 When the deliver phase of a write-back job starts and the namespace has no runner pool with the purpose `jobs`, the server SHALL make no forge call, SHALL fail the job with the code `runner.pool-required` and SHALL write an audit entry with the code.
