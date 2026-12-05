@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	msqlite "modernc.org/sqlite"
+	msqlite "github.com/ncruces/go-sqlite3"
 
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/store/jobstore"

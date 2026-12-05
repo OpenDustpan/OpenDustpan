@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"modernc.org/sqlite"
+	sqlite "github.com/ncruces/go-sqlite3"
 
 	"opendustpan.org/opendustpan/internal/store/jobstore"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -30,7 +30,7 @@ type jobsIndexDriverErrors struct {
 func makeJobsIndexDriverErrors(t *testing.T) jobsIndexDriverErrors {
 	t.Helper()
 
-	conn, err := sql.Open("sqlite", "file:"+filepath.Join(t.TempDir(), "index.db"))
+	conn, err := sql.Open("sqlite3", "file:"+filepath.Join(t.TempDir(), "index.db"))
 	if err != nil {
 		t.Fatalf("sql.Open() error = %v", err)
 	}

@@ -411,7 +411,7 @@ func openRawDB(path string) (*sql.DB, error) {
 
 	dsn := (&url.URL{Scheme: "file", Path: path, RawQuery: query.Encode()}).String()
 
-	conn, err := sql.Open("sqlite", dsn)
+	conn, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open raw database: %w", err)
 	}

@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"io"
 
-	"modernc.org/sqlite"
-	sqlite3 "modernc.org/sqlite/lib"
+	sqlite "github.com/ncruces/go-sqlite3"
+	sqlite3 "github.com/ncruces/go-sqlite3"
 
 	"opendustpan.org/opendustpan/internal/store/storeerr"
 )
@@ -32,8 +32,8 @@ func translate(err error) error {
 		return err
 	}
 
-	switch sqliteErr.Code() & primaryCodeMask {
-	case sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED:
+	switch sqliteErr.Code() {
+	case sqlite3.BUSY, sqlite3.LOCKED:
 		return storeerr.New(storeerr.Busy, err)
 	default:
 		return err
@@ -42,7 +42,7 @@ func translate(err error) error {
 
 // openGuarded opens dsn with a driver that translates its errors.
 func openGuarded(dsn string) (*sql.DB, error) {
-	probe, err := sql.Open("sqlite", dsn)
+	probe, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite probe: %w", err)
 	}
@@ -84,8 +84,6 @@ type innerConn interface {
 	driver.ConnBeginTx
 	driver.ConnPrepareContext
 	driver.ExecerContext
-	driver.QueryerContext
-	driver.Pinger
 	driver.SessionResetter
 	driver.Validator
 }
@@ -150,7 +148,12 @@ func (c *guardedConn) ExecContext(
 func (c *guardedConn) QueryContext(
 	ctx context.Context, query string, args []driver.NamedValue,
 ) (driver.Rows, error) {
-	rows, err := c.inner.QueryContext(ctx, query, args)
+	q, ok := c.inner.(driver.QueryerContext)
+	if !ok {
+		return nil, driver.ErrSkip
+	}
+
+	rows, err := q.QueryContext(ctx, query, args)
 	if err != nil {
 		return nil, translate(err)
 	}
@@ -158,7 +161,14 @@ func (c *guardedConn) QueryContext(
 	return &guardedRows{Rows: rows}, nil
 }
 
-func (c *guardedConn) Ping(ctx context.Context) error { return translate(c.inner.Ping(ctx)) }
+func (c *guardedConn) Ping(ctx context.Context) error {
+	p, ok := c.inner.(driver.Pinger)
+	if !ok {
+		return nil
+	}
+
+	return translate(p.Ping(ctx))
+}
 
 func (c *guardedConn) ResetSession(ctx context.Context) error {
 	return translate(c.inner.ResetSession(ctx))

@@ -26,7 +26,8 @@ import (
 	"time"
 
 	// Registers the "sqlite" database/sql driver.
-	_ "modernc.org/sqlite"
+	_ "github.com/ncruces/go-sqlite3/driver"
+	_ "github.com/ncruces/go-sqlite3/embed"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/gatestore"

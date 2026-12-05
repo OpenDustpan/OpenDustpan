@@ -9,8 +9,8 @@ import (
 	"log/slog"
 	"time"
 
-	"modernc.org/sqlite"
-	sqlite3 "modernc.org/sqlite/lib"
+	sqlite "github.com/ncruces/go-sqlite3"
+	sqlite3 "github.com/ncruces/go-sqlite3"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
@@ -1274,5 +1274,5 @@ func fromCheckpointReadRow(row db.GetCheckpointByUpdateRow) codec.CheckpointRow 
 func isForeignKeyViolation(err error) bool {
 	sqliteErr, ok := errors.AsType[*sqlite.Error](err)
 
-	return ok && sqliteErr.Code() == sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY
+	return ok && sqliteErr.ExtendedCode() == sqlite3.CONSTRAINT_FOREIGNKEY
 }

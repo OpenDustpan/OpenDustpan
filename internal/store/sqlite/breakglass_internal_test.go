@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"modernc.org/sqlite"
-	sqlite3 "modernc.org/sqlite/lib"
+	sqlite "github.com/ncruces/go-sqlite3"
+	sqlite3 "github.com/ncruces/go-sqlite3"
 
 	"opendustpan.org/opendustpan/internal/calendar"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -209,7 +209,7 @@ VALUES ('bgr-2', ?, ?, ?, ?, 'alice', '["alice"]', 'Roll back the failed apply',
 
 			if tc.wantViolation {
 				sqliteErr, ok := errors.AsType[*sqlite.Error](err)
-				if !ok || sqliteErr.Code() != sqlite3.SQLITE_CONSTRAINT_UNIQUE {
+				if !ok || sqliteErr.ExtendedCode() != sqlite3.CONSTRAINT_UNIQUE {
 					t.Fatalf("insert = %v, want a unique violation", err)
 				}
 			} else if err != nil {

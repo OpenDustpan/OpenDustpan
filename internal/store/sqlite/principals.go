@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"strings"
 
-	"modernc.org/sqlite"
-	sqlite3 "modernc.org/sqlite/lib"
+	sqlite "github.com/ncruces/go-sqlite3"
+	sqlite3 "github.com/ncruces/go-sqlite3"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
@@ -1041,8 +1041,8 @@ func groupNameKey(name string) string {
 func isUniqueViolation(err error) bool {
 	sqliteErr, ok := errors.AsType[*sqlite.Error](err)
 
-	return ok && (sqliteErr.Code() == sqlite3.SQLITE_CONSTRAINT_UNIQUE ||
-		sqliteErr.Code() == sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY)
+	return ok && (sqliteErr.ExtendedCode() == sqlite3.CONSTRAINT_UNIQUE ||
+		sqliteErr.ExtendedCode() == sqlite3.CONSTRAINT_PRIMARYKEY)
 }
 
 // isCheckViolation reports whether err is a CHECK constraint failure of the
@@ -1050,7 +1050,7 @@ func isUniqueViolation(err error) bool {
 func isCheckViolation(err error) bool {
 	sqliteErr, ok := errors.AsType[*sqlite.Error](err)
 
-	return ok && sqliteErr.Code() == sqlite3.SQLITE_CONSTRAINT_CHECK
+	return ok && sqliteErr.ExtendedCode() == sqlite3.CONSTRAINT_CHECK
 }
 
 // guardSiteAdministrator returns the body of a transaction that runs change,

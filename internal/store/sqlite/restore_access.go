@@ -741,7 +741,7 @@ func openStagedAccess(ctx context.Context, path string) (*sql.DB, error) {
 
 	dsn := (&url.URL{Scheme: fileScheme, Path: abs, RawQuery: query.Encode()}).String()
 
-	conn, err := sql.Open("sqlite", dsn)
+	conn, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open staged access tables: %w", backup.ErrExportRead)
 	}

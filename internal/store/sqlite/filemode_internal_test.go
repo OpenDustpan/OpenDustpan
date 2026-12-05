@@ -277,7 +277,7 @@ func TestCaptureIsOwnerOnly(t *testing.T) {
 	t.Cleanup(func() { removeSnapshot(captured) })
 
 	// A reader of the snapshot makes the -wal and -shm files: they stay owner only.
-	conn, err := sql.Open("sqlite", "file:"+captured+"?_pragma=journal_mode(wal)")
+	conn, err := sql.Open("sqlite3", "file:"+captured+"?_pragma=journal_mode(wal)")
 	if err != nil {
 		t.Fatalf("open snapshot: %v", err)
 	}
