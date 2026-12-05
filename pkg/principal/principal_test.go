@@ -305,14 +305,19 @@ func TestServiceEntries(t *testing.T) {
 	}
 
 	listing, err := st.List(t.Context(), audit.ServerScope, audit.Page{Size: audit.DefaultPageSize, Before: 0})
-	if err != nil || len(listing.Entries) != 1 {
-		t.Fatalf("entries = %+v, %v; want one", listing.Entries, err)
+	// A new store holds the seven entries of the install grants. The list is
+	// newest first, so entry 0 is the create.
+	if err != nil || len(listing.Entries) != 8 {
+		t.Fatalf("entries = %+v, %v; want eight (the create and the seven install entries)", listing.Entries, err)
 	}
 
+	// The store never puts an entry before the entry that precedes it. The
+	// install entries have the real time, so the create has that time too: it
+	// is not before the Service time.
 	got := listing.Entries[0]
-	if got.Object != "principal:prn-fixed" || !got.At.Equal(at) || got.Kind != audit.KindChange ||
+	if got.Object != "principal:prn-fixed" || got.At.Before(at) || got.Kind != audit.KindChange ||
 		got.Outcome != audit.OutcomeSuccess {
-		t.Fatalf("entry = %+v, want the change of prn-fixed at the Service time", got)
+		t.Fatalf("entry = %+v, want the change of prn-fixed not before the Service time", got)
 	}
 }
 

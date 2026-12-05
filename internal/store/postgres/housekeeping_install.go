@@ -93,7 +93,7 @@ func housekeepingGrantEntry(g access.Grant, now time.Time) audit.Entry {
 		Changes:       nil,
 		SourceIP:      "",
 		UserAgent:     "",
-		Channel:       "",
+		Channel:       audit.ChannelStartup,
 		Kind:          audit.KindChange,
 		Outcome:       audit.OutcomeSuccess,
 		RequestID:     "",
