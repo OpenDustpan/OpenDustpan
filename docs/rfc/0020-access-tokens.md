@@ -3,7 +3,7 @@ rfc: 20
 title: Access tokens and machine identity
 status: discussing
 created: 2026-10-10
-adr: 53, 54, 407
+adr: 53, 54, 404, 407
 ---
 
 # RFC 20. Access tokens and machine identity
@@ -229,6 +229,15 @@ Project manager decision on 2026-10-18, under the owner's decision rule:
 decision 2 makes the SMTP settings installation settings with the precedence
 of ADR 63. The password comes from an environment variable or a `*_FILE`
 file.
+
+Owner decision on 2026-12-05, recorded as
+[ADR 404](../adr/0404-groups-hold-only-principals-and-the-installation-sets-the-inactivity-period.md)
+decision 2: the installation sets the inactivity period of access tokens. A
+namespace can set a shorter period for the tokens of its principals, never a
+longer one. This is the shape of the maximum lifetime of ADR 69 decision 2.
+It answers "Do the maximum lifetime and the inactivity period belong to the
+installation, to a namespace, or to both?". Whether a shorter namespace
+period also disables a user account of that namespace stays open.
 
 Owner decision on 2026-12-05, recorded as [ADR 407](../adr/0407-namespace-roles-token-policy-ephemeral-units-previews-promotions-and-upgrade-offers.md) decision 2: a namespace
 token-policy setting allows or refuses static service tokens. The default

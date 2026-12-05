@@ -6,6 +6,7 @@
 
 - [ ] 1.1 Write failing conformance cases for Trigger Paths in `pkg/trigger/readcheck_test.go` (existing test file of package pkg/trigger). Check: The Paths conformance cases fail on main.
 - [ ] 1.2 Write failing dispatcher tests for match, paths, fork refusal and replacement in `pkg/trigger/dispatcher_reviewrequest_test.go` (NEW). BLOCKED by the Forge port event, which feeds the dispatcher. Check: The dispatcher tests fail on main.
+- [ ] 1.3 Write failing tests in `pkg/trigger/dispatcher_reviewrequest_test.go` (NEW) and at the profile open of the job service: a forge plan of a branch that is not protected, and a branch whose protection read fails, open no profile and fail with `job.ErrSecretsWithheld` that names `reviewRequestPlans.profiles`. Check: the tests fail on main.
 
 ## 2. Side effects (computed from main)
 
@@ -17,3 +18,4 @@
 - [ ] 3.2 Keep the authorization actions of the trigger routes `POST /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/triggers` with an access token. Check: The route test passes.
 - [ ] 3.3 Add an e2e step on a fake forge in the NEW file e2e/start_plan_on_push_review_test.go. The step sends a push to a review request on the fake forge through the push intake route `POST /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/triggers` setup with an access token, then reads the plan job. BLOCKED by git-host-webhook-intake-post. Check: The e2e step shows a plan, no plan, a fork audit entry and a replaced plan.
 - [ ] 3.4 Write the NEW docs page docs/guides/push-plans.md about push plans and the fork rule, run the usability check and run make check (the existing Make target in Makefile:14). Check: make check reports zero findings. Confirmed by: CI (the agent runs the fast checks only). `make docs-lint` passes on each edited guide.
+- [ ] 3.5 Implement the profile rule of the forge plan: no profile open for a branch that is not protected, at the start and again at each profile open, fail closed on a read error, with an audit entry. Check: the tests of 1.3 pass.
