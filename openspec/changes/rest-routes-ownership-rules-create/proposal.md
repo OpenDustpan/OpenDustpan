@@ -1,5 +1,5 @@
 ---
-version: 9
+version: 10
 ---
 
 Issue: #1238, #1240.
@@ -42,7 +42,7 @@ Evidence for the claims above:
 - New routes for list, read, put and delete at unit scope, GET and PUT and DELETE /api/dustpan/v1/namespaces/{namespace}/units/by-name/{tool}/{name}/ownership-rules[/{id}], with namespace:read-gates and namespace:manage-gates on the unit
 - `when` of an ownership rule is an ordered list of entries with `if` and `result` (ADR 409 decision 6). The save refuses an entry with no `result` with 422 gate.invalid, stores no rule and writes an audit entry of the refusal with the rule ID, the entry index and the cause.
 - A save that adds or changes an `auto` entry needs the manage action and a fresh authentication. A save changes an `auto` entry also when it changes the index of that entry or changes an entry before it. One example is a reorder that moves an `auto` entry above a `never` entry. Another example is a delete or a narrower `if` of a `never` entry before an `auto` entry. Without a fresh authentication it answers 403 mfa.fresh-step-required. The audit entry of the save names the `auto` entry (ADR 409 decision 7).
-- A change or a delete of an ownership rule in `enforce` mode needs a fresh authentication, also when the change tightens the rule (ADR 230 decision 2). A rule is in `enforce` mode for this check when its stored mode or the mode of the request body is `enforce`. This reading is pending owner confirmation, open question 2. With an access token it answers 403 mfa.fresh-step-required, stores nothing and writes an audit entry of the refusal. A create and a change of a rule that stays in `evaluate` mode keep the weakens rule. So an access token can create a rule in `enforce` mode (ADR 230 decision 2; pending owner confirmation, open question 1).
+- A change or a delete of an ownership rule in `enforce` mode needs a fresh authentication, also when the change tightens the rule (ADR 230 decision 2). A rule is in `enforce` mode for this check when its stored mode or the mode of the request body is `enforce`. ADR 410 decision 4 confirms this reading. With an access token it answers 403 mfa.fresh-step-required, stores nothing and writes an audit entry of the refusal. A create and a change of a rule that stays in `evaluate` mode keep the weakens rule. So an access token can create a rule in `enforce` mode (ADR 230 decision 2, ADR 410 decision 5). The docs page states the effect.
 - One shared weakens definition for approval rules, approval defaults and ownership rules with 403 mfa.fresh-step-required on weaken with an access token, wired into the existing approval routes
 - User documentation page for the new routes in the same pull request
 - Route tests, service tests and an e2e step that drives each route first
@@ -99,6 +99,16 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Quote: "refuse an entry with no `result` at save."
 - Quote: "the existing action that manages the rule, plus a fresh authentication when the save adds or changes an `auto` entry; an audit entry names it."
 - Effect: The save refuses an entry with no `result` and audits the refusal. A save that adds or changes an `auto` entry needs a fresh authentication, and its audit entry names the entry.
+- Conflict: none.
+
+**ADR 410: Ownership rules: no match, entry limit, source kind and enforce-mode authentication** (owner-tagged: decisions 1, 2, 3, 4, 5).
+
+- Decisions that apply: 4 (current), 5 (current).
+- Changed by: -. Chain to the end: none.
+- Current rule: this ADR.
+- Quote: "A change of an ownership rule needs a fresh authentication when its stored mode or its new mode is `enforce`."
+- Quote: "A create is not a change of a stored rule. An access token can create an ownership rule in `enforce` mode."
+- Effect: A change where the stored or the new mode is `enforce` needs a fresh authentication. A create in `enforce` mode with an access token is saved, and the docs page states the effect.
 - Conflict: none.
 
 **ADR 230: Gate configuration: actions, routes, errors and audit entries** (owner-tagged: decision 1).
@@ -162,11 +172,12 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 ## Open questions
 
-- Open question 1 (owner, pending owner confirmation): can an access token create an ownership rule in `enforce` mode? ADR 230 decision 2 needs a fresh authentication only for a change or a delete of a rule in `enforce` mode. A create is not a change, so an access token can create such a rule. That rule can block every merge of the units that it covers, until a person with a fresh authentication changes or deletes it. Recommended: confirm ADR 230 decision 2 as written. The docs page says this effect. Other option: a create in `enforce` mode also needs a fresh authentication.
-- Open question 2 (owner, pending owner confirmation): does a change from `evaluate` to `enforce` need a fresh authentication? This change reads ADR 230 decision 2 so that the stored mode or the new mode `enforce` makes the rule a rule in `enforce` mode. Recommended: confirm this reading, because the change makes the rule add requirements. Other option: only the stored mode counts.
+none
 
 Questions considered and answered:
 
+- Can an access token create an ownership rule in `enforce` mode? Yes, as ADR 230 decision 2 is written. A create is not a change of a stored rule. Such a rule can block each merge of the units that it covers, and the docs page states this effect (ADR 410 decision 5, owner, 2026-12-05).
+- Does a change from `evaluate` to `enforce` need a fresh authentication? Yes. The rule is in `enforce` mode for the check when its stored mode or its new mode is `enforce`. With an access token the server answers 403 mfa.fresh-step-required (ADR 410 decision 4, owner, 2026-12-05).
 - Which actions do the routes use? The existing namespace:read-gates and namespace:manage-gates of ADR 230 decision 2. The earlier draft named actions that do not exist.
 - What does the save do with an entry with no `result`? It refuses it with 422 gate.invalid and writes an audit entry of the refusal (ADR 409 decision 6, owner, 2026-12-05).
 - What does an evaluation error do? It stops at that entry with `never`, and the server records the error (ADR 409 decision 6, owner, 2026-12-05). add-ownership-rules-conditional-auto does the evaluation. This change only stores the entries.

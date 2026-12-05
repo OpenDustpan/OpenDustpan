@@ -30,9 +30,9 @@ The server SHALL evaluate the entries of `when` in their stored order, and the f
 
 ### Requirement: No match gives never
 
-When no entry of `when` matches, or `when` is empty, the server SHALL give the result `never`. This result is pending owner answer, open question 1.
+When no entry of `when` matches, or `when` is empty, the server SHALL give the result `never` (ADR 410 decision 1).
 
-#### Scenario: No entry matches (pending owner answer, open question 1)
+#### Scenario: No entry matches
 - **WHEN** no `if` of the rule is true
 - **THEN** the rule gives `never`, and the record says "no match"
 
@@ -50,11 +50,15 @@ If the server cannot evaluate the `if` of an entry, then the server SHALL stop a
 
 ### Requirement: Stored rule checked before evaluation
 
-If a stored rule does not decode, has an entry with no `result`, or has a `result` that is not `auto` or `never`, then the server SHALL give `never` with no evaluation and SHALL record the cause. Pending owner answer, open question 2: if a stored rule has more than 20 entries, then the server SHALL also give `never` with no evaluation and SHALL record the cause.
+If a stored rule does not decode, has an entry with no `result`, or has a `result` that is not `auto` or `never`, then the server SHALL give `never` with no evaluation and SHALL record the cause. If a stored rule has more than 20 entries, then the server SHALL also give `never` with no evaluation and SHALL record the cause (ADR 410 decision 2).
 
 #### Scenario: Stored entry with no result
 - **WHEN** a stored entry has no `result`
 - **THEN** the rule gives `never`, and the record names the rule and the cause
+
+#### Scenario: Stored rule above the entry limit
+- **WHEN** a stored rule has 21 entries
+- **THEN** the rule gives `never`, and the record names the rule and the entry limit
 
 #### Scenario: Stored string form
 - **WHEN** a stored `when` is a string
@@ -62,7 +66,7 @@ If a stored rule does not decode, has an entry with no `result`, or has a `resul
 
 ### Requirement: Source kind fails closed
 
-If the source kind is empty or unknown, or a fact group that the source needs is unread, then each rule SHALL give `never`. Pending owner answer, open question 3: the server SHALL set `source.kind` from the stored job source kind through a fixed table, with the values api, agent, self-service, forge, schedule and trigger.
+If the source kind is empty or unknown, or a fact group that the source needs is unread, then each rule SHALL give `never`. The server SHALL set `source.kind` from the stored job source kind through a fixed table, with the values api, agent, self-service, forge, schedule and trigger. A request SHALL NOT set `source.kind` (ADR 410 decision 3).
 
 #### Scenario: Unknown source kind
 - **WHEN** the stored source kind is empty or `pipeline`
@@ -72,7 +76,7 @@ If the source kind is empty or unknown, or a fact group that the source needs is
 - **WHEN** the source kind is `forge` and the stored forge event is missing
 - **THEN** each rule gives `never`, and the record names the unread forge facts
 
-#### Scenario: Trigger source (pending owner answer, open question 3)
+#### Scenario: Trigger source
 - **WHEN** a trigger starts the plan and the run trigger is stored
 - **THEN** `source.kind` is `trigger` and `source.upstreamUnit` names the upstream unit
 

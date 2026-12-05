@@ -12,6 +12,8 @@ Changed by:
 - ADR 335 extends decision 4: a save of a gate while locks are held answers 409.
 - ADR 355 changes decision 3: the unit path has the segment `by-name`.
 - ADR 355 changes decision 4: the error table has two more rows.
+- ADR 410 extends decision 2: the stored mode or the new mode `enforce` needs a
+  fresh authentication. A create in `enforce` mode needs none.
 
 ## Context
 

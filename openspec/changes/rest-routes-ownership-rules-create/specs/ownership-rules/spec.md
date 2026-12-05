@@ -196,7 +196,7 @@ When a create, or a change of a rule whose stored mode and new mode are `evaluat
 - **WHEN** A caller with an access token creates an ownership rule and adds no `auto` entry.
 - **THEN** The server saves the rule.
 
-#### Scenario: Create an enforce-mode rule with access token (pending owner confirmation, open question 1)
+#### Scenario: Create an enforce-mode rule with access token
 - **WHEN** A caller with an access token creates an ownership rule in `enforce` mode and adds no `auto` entry.
 - **THEN** The server saves the rule.
 
@@ -206,13 +206,13 @@ When a create, or a change of a rule whose stored mode and new mode are `evaluat
 
 ### Requirement: Change of an enforce-mode rule needs fresh authentication
 
-When a caller changes or deletes an ownership rule whose stored mode or new mode is `enforce`, the server SHALL require a fresh authentication, also for a change that tightens the rule. The reading that the new mode `enforce` counts is pending owner confirmation, open question 2.
+When a caller changes or deletes an ownership rule whose stored mode or new mode is `enforce`, the server SHALL require a fresh authentication, also for a change that tightens the rule. The new mode `enforce` counts (ADR 410 decision 4).
 
 #### Scenario: Access token tightens an enforce-mode rule
 - **WHEN** A caller with an access token tightens an ownership rule in `enforce` mode.
 - **THEN** The server answers 403 mfa.fresh-step-required, stores nothing and writes an audit entry of the refusal.
 
-#### Scenario: Access token moves a rule to enforce mode (pending owner confirmation, open question 2)
+#### Scenario: Access token moves a rule to enforce mode
 - **WHEN** A caller with an access token changes the mode of an ownership rule from `evaluate` to `enforce`.
 - **THEN** The server answers 403 mfa.fresh-step-required, stores nothing and writes an audit entry of the refusal.
 

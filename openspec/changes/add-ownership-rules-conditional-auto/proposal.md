@@ -1,5 +1,5 @@
 ---
-version: 8
+version: 9
 ---
 
 Issue: #902.
@@ -33,11 +33,11 @@ Evidence for the claims above:
 
 ## What Changes
 
-- `when` of an ownership rule becomes an ordered list of entries, at most 20 (pending owner answer, open question 2). Each entry has an `if` Cedar condition and a `result` of `auto` or `never`. There is no `unless` field and no `operationSource` fact.
-- Evaluation in order at change.planned: the first entry whose `if` is true gives the result. No match, or an empty `when`, gives `never` (pending owner answer, open question 1).
+- `when` of an ownership rule becomes an ordered list of entries, at most 20 (ADR 410 decision 2). The save refuses more, and a stored rule above the limit gives `never`. Each entry has an `if` Cedar condition and a `result` of `auto` or `never`. There is no `unless` field and no `operationSource` fact.
+- Evaluation in order at change.planned: the first entry whose `if` is true gives the result. No match, or an empty `when`, gives `never` (ADR 410 decision 1).
 - An evaluation error, a timeout or an unknown value stops at that entry with `never`. The server records the error and never goes to the next entry.
 - A stored rule that does not decode, or a stored entry with no `result`, gives `never` with no evaluation. This is a second layer after the refusal at save.
-- `source.kind` comes from the stored job source through a fixed table, with the new value `trigger` (pending owner answer, open question 3). An empty or unknown kind, or an unread fact group that the source needs, gives `never` for each rule. This fail-closed result is not pending.
+- `source.kind` comes from the stored job source through a fixed table, with the new value `trigger` (ADR 410 decision 3). An empty or unknown kind, or an unread fact group that the source needs, gives `never` for each rule. A request never sets the kind.
 - `auto` excuses only the requirement of its own rule. A warn still blocks automatic apply.
 - Decision-record fields: the rule, the matched path set, the index of the matched entry or the failed entry and its cause, the result and autoApply. The apply recheck only adds requirements.
 - Docs page for ownership rules and conditional automatic apply
@@ -109,14 +109,25 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 **ADR 409: The ref of a plan, one namespace for each view, ownership rule entries, server-made grants, upgrade offers and drafts** (owner-tagged: decisions 6, 7).
 
 - Decisions that apply: 6 (current), 7 (current).
-- Changed by: -. Chain to the end: none.
-- Current rule: this ADR.
+- Changed by: ADR 410 extends decision 6. Chain to the end: ADR 410.
+- Current rule: this ADR, with ADR 410.
 - Quote: "use the existing `when`, with no `unless` field."
 - Quote: "refuse an entry with no `result` at save."
 - Quote: "an evaluation error stops at that entry with `never` and is recorded; never the next entry."
 - Quote: "the existing action that manages the rule, plus a fresh authentication when the save adds or changes an `auto` entry; an audit entry names it."
 - Quote: "Examples are the limit of 20 entries, the no-match result and the source kind table."
-- Effect: The change drops `unless` and `operationSource`. The evaluation stops at an entry that fails, with `never`, and records the error. The save rules of decisions 6 and 7 are in rest-routes-ownership-rules-create. This change adds the second layer at evaluation. The no-match result, the limit of 20 entries and the source kind table are not decided in ADR 409, so the proposal lists them as open questions 1, 2 and 3 for the owner.
+- Effect: The change drops `unless` and `operationSource`. The evaluation stops at an entry that fails, with `never`, and records the error. The save rules of decisions 6 and 7 are in rest-routes-ownership-rules-create. This change adds the second layer at evaluation. ADR 409 does not decide the no-match result, the limit of 20 entries and the source kind table. ADR 410 decides them.
+- Conflict: none.
+
+**ADR 410: Ownership rules: no match, entry limit, source kind and enforce-mode authentication** (owner-tagged: decisions 1, 2, 3, 4, 5).
+
+- Decisions that apply: 1 (current), 2 (current), 3 (current).
+- Changed by: -. Chain to the end: none.
+- Current rule: this ADR.
+- Quote: "When no entry of `when` matches, the result of the rule is `never`."
+- Quote: "The `when` of one ownership rule holds at most 20 entries."
+- Quote: "The values are `api`, `agent`, `self-service`, `forge`, `schedule` and the new value `trigger`."
+- Effect: No match gives `never`. A stored rule with more than 20 entries gives `never`. The fixed table sets `source.kind`, with `trigger`.
 - Conflict: none.
 
 **ADR 229: Decision records, the simulate route and starter packs** (owner-tagged: decision 3).
@@ -140,16 +151,15 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 ## Open questions
 
-ADR 409 lists these three items under "Not decided here". They are security semantics, so the owner decides them. The text of this change marks each of them "pending owner answer, open question N". The tasks that depend on an answer are BLOCKED until the owner answers. The fail-closed result for an empty or unknown source kind, and for an unread fact group, is not an open question.
-
-- Open question 1 (owner, pending owner answer): what is the result of a rule when no entry of `when` matches, or `when` is empty? Recommended: `never`, so the requirement holds and no change applies with no owner approval by default (RFC 141 proposal item 4). Other option: `auto`, which lets a rule with no matching entry apply with no owner approval. benchmark: GitLab CI `rules:` does not add the job when no rule matches.
-- Open question 2 (owner, pending owner answer): how many entries can the `when` of one rule hold? Recommended: at most 20, refused at save above the limit and `never` at evaluation for a stored rule above it (RFC 141 proposal item 2). Other option: no entry limit, bounded only by the body size limit. benchmark: AWS IAM and GitLab CI bound the size of a policy or a rule list; ADR 230 decision 1 bounds each list of a scope.
-- Open question 3 (owner, pending owner answer): which values can `source.kind` have, and where does the value come from? Recommended: a fixed table in code from the stored job source kind, with the values api, agent, self-service, forge, schedule and the new value `trigger`; an empty or unknown kind gives `never` for each rule (RFC 141 proposal item 8). The value never comes from a request. Other option: the existing values only, with no `trigger`, so a plan that a trigger starts gives `never`. benchmark: GitLab CI sets `CI_PIPELINE_SOURCE` in the server from a fixed list.
+none
 
 Questions considered and answered:
 
+- What is the result of a rule when no entry of `when` matches, or `when` is empty? `never`. The requirement of the rule stays (ADR 410 decision 1, owner, 2026-12-05). benchmark: GitLab CI `rules:` does not add the job when no rule matches.
+- How many entries can the `when` of one rule hold? At most 20. The save refuses more. A stored rule above the limit gives `never` at evaluation (ADR 410 decision 2, owner, 2026-12-05).
+- Which values can `source.kind` have, and where does the value come from? A fixed table in code from the stored job source: api, agent, self-service, forge, schedule and the new value `trigger`. An empty or unknown kind gives `never`. A request never sets it (ADR 410 decision 3, owner, 2026-12-05).
 - Does an ownership rule carry its own `unless` body? No. ADR 409 decision 6 (owner, 2026-12-05): `when` is an ordered list of entries with `if` and `result`, with no `unless` field. RFC 141 option 1.
-- Which fact names the operation source? The existing `source.kind`. No `operationSource`: two facts for one source can disagree (RFC 141 proposal item 8). The values of `source.kind` are open question 3 above.
+- Which fact names the operation source? The existing `source.kind`. No `operationSource`: two facts for one source can disagree (RFC 141 proposal item 8). The values of `source.kind` are in ADR 410 decision 3.
 - What does the save do with an entry with no `result`? It refuses it (ADR 409 decision 6, owner, 2026-12-05). rest-routes-ownership-rules-create does the refusal and its audit entry. This change gives `never` for such a stored entry as a second layer.
 - What does an evaluation error do? It stops at that entry with `never`, and the server records the error. It never goes to the next entry (ADR 409 decision 6, owner, 2026-12-05).
 - Who can save an `auto` entry? The existing action that manages the rule, plus a fresh authentication when the save adds or changes an `auto` entry, with an audit entry (ADR 409 decision 7, owner, 2026-12-05). rest-routes-ownership-rules-create does it.
