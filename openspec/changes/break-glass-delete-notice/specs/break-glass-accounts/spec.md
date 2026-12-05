@@ -2,7 +2,7 @@
 
 ### Requirement: Delete notice
 
-When the delete of a break-glass account is stored, the server SHALL append one notification of type `break-glass.deleted` in the transaction of the delete. Its recipients, scopes, attributes and summary SHALL follow the rules of the disable notice. Only the delete with notice and the restore replay SHALL delete a break-glass account.
+When the delete of a break-glass account is stored, the server SHALL append one notification of type `break-glass.deleted` in the transaction of the delete. Its recipients, scopes, attributes and summary SHALL follow the rules of the disable notice. Only the two delete-with-notice methods SHALL delete a break-glass account. For an account of a namespace, the store SHALL check the fence in the transaction of the delete.
 
 #### Scenario: Delete of one of two working accounts
 
@@ -10,12 +10,24 @@ When the delete of a break-glass account is stored, the server SHALL append one 
 - **THEN** one notification of type `break-glass.deleted` exists for the administrators of the installation
 - **AND** its attribute `working.remaining` is 1
 
+#### Scenario: Delete of a disabled account
+
+- **WHEN** an administrator deletes a disabled break-glass account, and two working accounts stay
+- **THEN** one notification of type `break-glass.deleted` exists for the administrators of the installation
+- **AND** its attribute `working.remaining` is 2, the same value as before the delete
+
 #### Scenario: Delete of a namespace account
 
 - **WHEN** an administrator deletes one of two working break-glass accounts of a namespace
 - **THEN** one notification of type `break-glass.deleted` exists in the outbox of that namespace for its administrators
 - **AND** one exists in the outbox of the server scope for the administrators of the installation
 - **AND** each names the namespace ID
+
+#### Scenario: Stale fence
+
+- **WHEN** the delete of a namespace account carries a stale fence
+- **THEN** the store returns `namespace.ErrFenced`
+- **AND** no delete, no audit entry of the delete and no notice is stored
 
 #### Scenario: Outbox failure
 
@@ -25,14 +37,49 @@ When the delete of a break-glass account is stored, the server SHALL append one 
 
 #### Scenario: Plain delete through the store
 
-- **WHEN** a caller deletes a break-glass account through the plain delete of the store
+- **WHEN** a caller deletes a break-glass account through `Store.DeletePrincipal` or `Store.DeleteNamespacePrincipal`
 - **THEN** the store returns `ErrBreakGlassNeedsNotice`
 - **AND** nothing is stored
 
-#### Scenario: Restore replay of a delete
+#### Scenario: Plain delete through the service
 
-- **WHEN** a restore replays the delete of a break-glass account from maintenance mode
-- **THEN** the restored outbox holds exactly one `break-glass.deleted` notice for that account
-- **AND** its actor is `restore-replay`, with no subject
-- **AND** its attributes `restore.id` and `journal.id` name the restore operation and the journal entry of the delete
-- **AND** the replay audit entry has the changes `restore.id` and `journal.id` with the same values
+- **WHEN** the store gives the service a break-glass record for `DeletePrincipal` or `DeleteNamespacePrincipal`
+- **THEN** the service returns `ErrBreakGlassNeedsNotice`
+- **AND** it calls no delete of the store
+
+### Requirement: Delete refused in maintenance mode
+
+In maintenance mode, the server SHALL refuse the delete of a break-glass account with `maintenance.ErrInMaintenance`. It SHALL store no delete, no notice and no journal entry. It SHALL write one failure audit entry.
+
+#### Scenario: Delete in maintenance mode
+
+- **WHEN** an administrator deletes a break-glass account while the installation is in maintenance mode
+- **THEN** the answer is 503 with the code `maintenance.in-maintenance`
+- **AND** the account, the outbox and the revocation journal do not change
+- **AND** the audit log holds one failure entry of the delete
+
+#### Scenario: Store refusal in maintenance mode
+
+- **WHEN** a caller calls `DeleteBreakGlassWithNotice` or `DeleteNamespaceBreakGlassWithNotice` while the installation is in maintenance mode
+- **THEN** the store returns `maintenance.ErrInMaintenance`
+- **AND** nothing is stored
+
+#### Scenario: Service in maintenance mode
+
+- **WHEN** the store returns `maintenance.ErrInMaintenance` to `DeleteBreakGlass`
+- **THEN** the service returns that error
+- **AND** it calls no other delete and no disable
+
+### Requirement: Namespace delete notices
+
+A namespace delete that ends break-glass accounts SHALL append one `break-glass.deleted` notice for each account, in its transaction. The notices SHALL go to the outbox of the server scope, for the administrators of the installation. If it cannot append a notice, the namespace delete SHALL fail and change nothing.
+
+#### Scenario: Namespace with two break-glass accounts
+
+- **WHEN** a namespace delete ends two break-glass accounts of the namespace
+- **THEN** the outbox of the server scope holds two `break-glass.deleted` notices, one for each account
+
+#### Scenario: Notice append fails
+
+- **WHEN** the append of a notice of the namespace delete fails
+- **THEN** the namespace and its break-glass accounts stay
