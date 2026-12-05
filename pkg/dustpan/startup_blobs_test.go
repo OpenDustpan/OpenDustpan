@@ -151,7 +151,6 @@ func seedSealedState(
 	}
 
 	sealed, err := workspace.NewService(workspace.Config{
-		Claims:             nil,
 		ManualLocks:        nil,
 		BlobGuard:          blobguardtest.None{},
 		Workspaces:         st,

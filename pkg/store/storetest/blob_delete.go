@@ -225,7 +225,7 @@ func (r *blobDeleteRig) buildServices(t *testing.T, nsSvc *namespace.Service) {
 	var err error
 
 	r.workspaces, err = workspace.NewService(workspace.Config{
-		BlobGuard: r.store, Claims: nil, ManualLocks: nil, Workspaces: r.store, States: r.store, Blobs: r.live,
+		BlobGuard: r.store, ManualLocks: nil, Workspaces: r.store, States: r.store, Blobs: r.live,
 		Namespaces: nsSvc, OutOfScope: workspacetest.NewRefusals(), Sealer: testSealer(t, nsSvc), Logger: nil,
 		Now: nil, MaxStateBytes: 0, MaxPendingVersions: 0, Retention: 0,
 		OnDeleteWait: nil,

@@ -2015,7 +2015,6 @@ func newWorkspaceService(
 	}
 
 	workspaces, err := workspace.NewService(workspace.Config{
-		Claims:             nil,
 		Workspaces:         cfg.workspaceStore,
 		States:             cfg.stateStore,
 		Blobs:              blobs,
