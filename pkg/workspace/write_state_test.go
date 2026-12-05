@@ -574,6 +574,7 @@ func ctxAwareService(t *testing.T, f fixture) *workspace.Service {
 	t.Helper()
 
 	svc, err := workspace.NewService(workspace.Config{
+		Claims:             nil,
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
 		Workspaces:         f.store,
