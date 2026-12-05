@@ -33,11 +33,42 @@ These are decisions of the project owner. An ADR records them when this RFC is a
 
 1. **Input paths (owner, 2026-12-05).** A team may permit changes to specific files only. These are the "input paths", for example `.tfvars`, JSON or YAML files. A change that touches only input paths previews safely, also for a production unit. The unit owners own the validation of those files.
 2. **Approvals of previews (owner, 2026-12-05).** Approval rules for previews work like the approvals of a change. The default approvers are the unit administrators and the unit owners. A team can configure them.
-3. **Where the rules live (owner, 2026-12-05).** The rules live as in Pulumi ESC: in a profile, or in the repository. A rule from the repository is read only from the protected branch. The server never reads it from the branch under review.
+3. **Where the rules live (owner, 2026-12-05).** The rules live in a profile, or in the repository on the protected branch, "just like Pulumi". ADR 411 records this decision. The server never reads a rule from the branch under review. Which source wins when a rule exists in both stays open (open question 3).
 
 4. **The path allowlist and validation are separate (owner, 2026-12-05).** The path allowlist comes from OpenDustpan, separate from any validation. The server enforces it. A branch that touches a path outside the input paths needs a preview approval. The CI and the validators of the team keep running from the branch of the review request, as today. They do not have to load from the protected branch. The reason is usability. A validator that loads only from the protected branch blocks each legitimate change to that validator.
 
-Direction 3 conflicts with ADR 230 decision 1 and ADR 222 decision 6 (both owner). See "ADR check".
+5. **Every integration mode (owner, 2026-12-05).** The feature works in each review mode of ADR 299 decision 1. This includes mode 4, with no change orders. Previews and preview approvals work through comments on the review request. See "Effect on other features".
+6. **OpenDustpan gates the merge (owner, 2026-12-05).**
+   - A comment approves the preview. The approval of the review request on the forge approves the merge.
+   - The server refuses to merge without a valid preview approval for the current head. This also holds for a unit that applies after the merge.
+   - `dustpan apply` and `dustpan up`: the server merges when the rules allow it. The apply timing of the unit (ADR 359 decision 9) then sets the order:
+     - apply after the merge: the run after the merge applies;
+     - apply before the merge: the server applies, then it merges.
+   - Enforcement: the required summary check of ADR 359 decision 3 stays pending until a valid preview approval exists for the head SHA. So the forge blocks a merge by a person.
+   - The server reads whether the branch protection requires the summary check. When it does not, the API and the plan comment show `merge gate not enforced: required check missing`.
+7. **No fresh sign-in for a comment approval (owner, 2026-12-05).** A preview approval through a comment needs no fresh authentication (ADR 227). This is a documented property of the forge-only use of OpenDustpan. A team that drives its IaC only through the forge relies on the security of its forge accounts. The user documentation states this.
+8. **What a person approves (owner, 2026-12-05).**
+   - For each head, the server posts a comment. The comment names the short SHA and links to the exact head commit.
+   - A person approves with the comment command `dustpan approve preview`.
+   - On GitHub, the command carries the short SHA from the comment of the server: `dustpan approve preview <sha>`. An issue comment on GitHub has no reply thread (see "Forge facts").
+   - On GitLab, the command is a reply in the discussion that the server started for that head.
+   - The server refuses a stale approval. A SHA that is not the current head is stale. A reply in the discussion of an earlier head is stale.
+   - On each new push, the server posts a new comment. It edits the earlier comment to mark it stale.
+   - After an approval, the server posts its own comment. That comment names the user and the time.
+   - The server stores the approval. A later edit or deletion of the comment of the user has no effect.
+9. **Who approves (owner, 2026-12-05).** This extends direction 2.
+   - The default approvers are the unit administrators and the unit owners. A team can configure them.
+   - The author never approves. "Author" includes each account that pushed a commit to the review request or authored a commit in it. GitLab has a similar setting (see "Forge facts").
+   - The server replies to a refused command. The reply names the rule that refused it.
+
+ADR 411 records direction 3. It changes ADR 230 decision 1 and ADR 222 decision 6. Directions 5 to 9 change other ADRs. See "ADR check".
+
+## Effect on other features
+
+The owner expects direction 5 to steer other features toward work in each integration mode.
+
+- **Change approvals in mode 4.** ADR 299 decision 1 gives mode 4 "no approval". Preview approvals in mode 4 change that for previews. Change approvals in mode 4 could use the same comment path. A later RFC decides that.
+- **Review units.** A review unit (ADR 405 decision 2) plans an untrusted ref too. Its plan uses the same gate and the same comment approvals, in each mode.
 
 ## Options
 
@@ -88,13 +119,13 @@ Option 4. The items below are a proposal, not decisions.
     - The check must pass on the exact commit SHA of the preview.
     - The server accepts only a check run from a named app ID. The rule stores the app by its stable ID (ADR 362), never by a name.
     - The server never accepts a commit status. Any principal with write access can post a commit status through the API of the Git host.
-15. The allowlist and the approval rules live in a profile, or in the repository, read only from the protected branch (owner direction 3).
+15. The allowlist and the approval rules live in a profile, or in the repository, read only from the protected branch (owner direction 3, ADR 411).
 16. Follow-up: a schema on the server for each input file. The server then validates the values itself. The same schema can give an edit-inputs form in the console.
 
 ### Approvals
 
-17. An approval of a preview uses an approval rule (ADR 225). The default approvers are the unit administrators and `unitOwners` (owner direction 2).
-18. An approval binds to the source head SHA (item 23). A new push resets it. ADR 299 decision 21 binds a trusted comment on a fork in the same way.
+17. An approval of a preview uses an approval rule (ADR 225). The default approvers are the unit administrators and `unitOwners` (owner directions 2 and 9).
+18. An approval binds to the source head SHA (item 23). A new push resets it (owner direction 8). ADR 299 decision 21 binds a trusted comment on a fork in the same way.
 19. The preview record names the reason that the preview ran:
     - the rule and the matched paths; or
     - the approver and the reasons of the classifier.
@@ -111,6 +142,7 @@ Option 4. The items below are a proposal, not decisions.
 
 21. A compromised version of a provider that is already in use passes the classifier. Its hash does not change in the diff.
 22. An approver role that is too narrow, or too wide, weakens the approval. The default (unit administrators and unit owners) can be wrong for a team.
+    On GitHub, branch protection does not apply to repository administrators by default. A person with that right can merge while the summary check is pending (see "Forge facts").
 
 ### Merge-result commits
 
@@ -145,14 +177,74 @@ These need the owner.
 
 ## ADR check
 
-Read: `docs/adr/INDEX.md`, ADR 353, ADR 405, ADR 409, ADR 205 decision 3, ADR 213 decision 2, ADR 222 decisions 5 and 6, ADR 224 decision 5, ADR 225, ADR 226 decision 13, ADR 230 decision 1, and ADR 299 decisions 20, 21 and 23.
+Read: `docs/adr/INDEX.md`, ADR 353, ADR 405, ADR 409, ADR 411, ADR 205 decision 3, ADR 213 decision 2 and ADR 222 decisions 5 and 6. Read also ADR 224 decision 5, ADR 225, ADR 226 decision 13, ADR 227 and ADR 230 decision 1. Read also ADR 271 decision 7, ADR 299 decisions 1, 2, 20, 21 and 23, and ADR 359.
 
 - ADR 353 decision 1: the gate is an opt-in setting. The proposal keeps that.
 - ADR 405 decision 1 and ADR 409 decision 1: `none` stays the default. Proposal item 4 adds a third value. That needs a new ADR that extends ADR 409 decision 1.
 - ADR 224 decision 5: "a profile can also hold gates". Owner direction 3 (a rule in a profile) fits this.
-- ADR 230 decision 1 (owner): "No repository file holds them, and the server reads none." ADR 222 decision 6 (owner) says the same. Owner direction 3 (a rule in the repository) conflicts with both. The ADR that records direction 3 must amend them for rules of previews.
+- ADR 230 decision 1 and ADR 222 decision 6 (both owner): ADR 411 (owner, 2026-12-05) changes both. Direction 3 fits ADR 411.
+- ADR 359, Consequences: "A comment never passes a gate." Direction 6 changes this: the summary check waits for a preview approval from a comment.
+- ADR 271 decision 7. Direction 8 changes this text for preview approvals:
+
+  > A comment never approves, never makes an approval intent or an approve link, and never passes a gate.
+- ADR 299 decision 1 gives mode 4 "no approval". ADR 299 decision 2 refuses mode 4 while a requirement source holds. Direction 5 changes both for preview approvals.
+- ADR 227: a fresh authentication window. ADR 359 "Not decided here" asks how a review on the forge meets it. Direction 7 answers this for preview approvals: no fresh sign-in.
+- ADR 222 Contradictions item 7. Direction 9 keeps this rule and widens "author" for preview approvals:
+
+  > The author never approves a change order (ADR 192 decision 5).
+- ADR 359 decision 9: apply timing at each level. Direction 6 uses it and does not change it.
+- The ADR that records directions 5 to 9 must name each change above in its "Changes:" list.
 - ADR 299 decision 23 ("Plan with credentials as me") is a separate path. This RFC does not change it.
 - Review requests from a fork keep ADR 299 decisions 20 and 21. This RFC covers branches that are not protected, not forks.
+
+## Forge facts
+
+Each fact comes from the public docs of the forge, read on 2026-12-05.
+
+GitHub:
+
+- The conversation of a pull request uses the issue comments API. (<https://docs.github.com/en/rest/issues/comments>)
+
+  > Every pull request is an issue, but not every issue is a pull request.
+
+  - "Create an issue comment": `POST /repos/{owner}/{repo}/issues/{issue_number}/comments`.
+  - "Update an issue comment": `PATCH /repos/{owner}/{repo}/issues/comments/{comment_id}`. The server marks its stale comment with this call.
+  - The comment object has `user`, `created_at` and `updated_at`. It has no field for a parent comment, so issue comments have no replies.
+- A pull request review comment needs a `commit_id` and a place in the diff. (<https://docs.github.com/en/rest/pulls/comments>)
+  - "Create a reply for a review comment" is `POST /repos/{owner}/{repo}/pulls/{pull_number}/comments/{comment_id}/replies`.
+  - Its docs say: "Replies to replies are not supported."
+  - So the server uses issue comments, and the command carries the SHA.
+- The `issue_comment` webhook event is "activity relating to a comment on an issue or pull request". Its actions include `created`, `edited` and `deleted`. (<https://docs.github.com/en/webhooks/webhook-events-and-payloads#issue_comment>)
+- The server reads the required checks of the protected branch through two calls:
+  - "Get status checks protection": `GET /repos/{owner}/{repo}/branches/{branch}/protection/required_status_checks`. (<https://docs.github.com/en/rest/branches/branch-protection>)
+  - "Get rules for a branch": `GET /repos/{owner}/{repo}/rules/branches/{branch}`. It "Returns all active rules that apply to the specified branch." (<https://docs.github.com/en/rest/repos/rules>)
+- "all required status checks must pass before collaborators can merge changes into the protected branch". By default, "the restrictions of a branch protection rule don't apply to people with admin permissions to the repository". The option "Do not allow bypassing the above settings" applies them to administrators too. (<https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches>)
+
+GitLab:
+
+- Merge request threads (<https://docs.gitlab.com/api/discussions/>):
+  - "Create new merge request thread": `POST /projects/:id/merge_requests/:merge_request_iid/discussions`.
+  - "Add note to existing merge request thread": `POST /projects/:id/merge_requests/:merge_request_iid/discussions/:discussion_id/notes`.
+  - "Modify an existing merge request thread note": `PUT /projects/:id/merge_requests/:merge_request_iid/discussions/:discussion_id/notes/:note_id`.
+  - "Retrieve a merge request discussion item": `GET /projects/:id/merge_requests/:merge_request_iid/discussions/:discussion_id`.
+  - A note has `author`, `created_at`, `updated_at` and `system`.
+- Comment events "are triggered when a new comment is made or edited". `object_attributes.action` is `create` or `update`. (<https://docs.gitlab.com/user/project/integrations/webhook_events/>)
+- The setting "Prevent approvals by users who add commits" excludes the Git author and the Git committer of each commit. (<https://docs.gitlab.com/user/project/merge_requests/approvals/settings/>)
+
+  > By default, the Git author and Git committer of each commit can approve a merge request.
+
+  > A rebase changes the Git committer but preserves the Git author.
+
+- External status checks: "Set status of an external status check" is `POST /projects/:id/merge_requests/:merge_request_iid/status_check_responses`, with `sha`. The page says "Tier: Ultimate". (<https://docs.gitlab.com/api/status_checks/>)
+
+Not confirmed by these docs:
+
+- The example payload of a GitLab comment event has no `discussion_id`. The server can read its own discussion through the API to find the reply.
+- The GitHub webhook page does not list the fields `comment.user` and `issue.pull_request` for `issue_comment`.
+- The GitHub rules page does not list the rule types that "Get rules for a branch" returns. The ruleset list on the same page includes `required_status_checks`.
+- The permission that the two GitHub read calls need. The pages state permissions for writes only.
+- How GitLab blocks a merge on the summary check, and how the server reads that the check is required. The status check API does not say how `pending` affects a merge.
+- How the server maps the account that pushed a commit to a forge account. The GitLab setting covers the Git author and the Git committer, not the account that pushed.
 
 ## Prior art
 
