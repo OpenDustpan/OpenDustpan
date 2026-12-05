@@ -72,6 +72,25 @@ func openClaimsStore(t *testing.T) (*postgres.Store, string) {
 	return s, schemaURL
 }
 
+// openClaimsStoreAt opens a store whose install ran at the clock at on an
+// isolated schema that the case can change with direct SQL. The claim suite
+// writes entries at fixed times, so its store opens with the install before
+// them: an entry the suite appends keeps its own time.
+func openClaimsStoreAt(t *testing.T, at time.Time) (*postgres.Store, string) {
+	t.Helper()
+
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL conformance suite", envURL)
+	}
+
+	// A clone of the template database already holds the install of the real
+	// time, so the store opens on an empty schema.
+	schemaURL := emptySchemaURL(t, base)
+
+	return openURLAt(t, schemaURL, at), schemaURL
+}
+
 // execRawSQL runs the statement in the schema at schemaURL, outside the store.
 func execRawSQL(t *testing.T, schemaURL, statement string) {
 	t.Helper()
@@ -162,7 +181,7 @@ func TestGroupClaimsConformance(t *testing.T) {
 	principaltest.RunGroupClaims(t, func(t *testing.T) principaltest.GroupClaimsFixture {
 		t.Helper()
 
-		s, schemaURL := openClaimsStore(t)
+		s, schemaURL := openClaimsStoreAt(t, conformanceInstallTime())
 
 		return principaltest.GroupClaimsFixture{
 			Applier: s.GroupClaimApplier(nil),

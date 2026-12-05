@@ -191,6 +191,13 @@ func loadPortableTables(
 		return fmt.Errorf("clear staged principals: %w", backup.ErrExportRead)
 	}
 
+	// The open of the staging file writes the install grants and their audit
+	// entries. The backup holds its own audit entries, so the seeded ones go
+	// first.
+	if _, err := conn.ExecContext(ctx, `DELETE FROM audit_entries`); err != nil {
+		return fmt.Errorf("clear staged audit entries: %w", backup.ErrExportRead)
+	}
+
 	for _, table := range backup.PortableTables() {
 		if loadErr := loadPortableTable(ctx, conn, open, index[table.Table], table); loadErr != nil {
 			return loadErr

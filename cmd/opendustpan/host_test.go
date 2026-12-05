@@ -272,14 +272,17 @@ func checkHostAudit(ctx context.Context, t *testing.T, st *sqlite.Store, p princ
 	entries := hostServerEntries(ctx, t, st)
 	counts := countHostActions(entries)
 
-	for _, want := range []string{
-		string(identity.ActionServerManagePrincipals),
-		string(identity.ActionServerManageAccess),
-		string(identity.ActionServerManageTokens),
-		tempadmin.Action,
+	// A new store holds seven install grants and an entry for each of them, so
+	// the grant action has eight entries: the seven install entries and the
+	// grant of the temporary administrator.
+	for want, wantCount := range map[string]int{
+		string(identity.ActionServerManagePrincipals): 1,
+		string(identity.ActionServerManageAccess):     8,
+		string(identity.ActionServerManageTokens):     1,
+		tempadmin.Action: 1,
 	} {
-		if counts[want] != 1 {
-			t.Fatalf("audit entries with action %q = %d, want exactly 1 in %+v", want, counts[want], counts)
+		if counts[want] != wantCount {
+			t.Fatalf("audit entries with action %q = %d, want exactly %d in %+v", want, counts[want], wantCount, counts)
 		}
 	}
 

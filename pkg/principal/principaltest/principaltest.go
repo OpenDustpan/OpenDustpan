@@ -1307,11 +1307,19 @@ func testChangeAppendsEntry(t *testing.T, s principal.Store) {
 		t.Skip("the store keeps no audit log to read")
 	}
 
+	// A new store holds the install entries in @server. The create adds one
+	// entry after them.
+	before, err := entries.List(t.Context(), audit.ServerScope, audit.Page{Size: audit.DefaultPageSize, Before: 0})
+	if err != nil {
+		t.Fatalf("list entries before the create: %v", err)
+	}
+
 	e := entry()
 	e.Object = "principal:prn-1"
 
-	if err := s.CreatePrincipal(t.Context(), newPrincipal("prn-1", "alice", principal.KindPerson), e); err != nil {
-		t.Fatalf("create: %v", err)
+	createErr := s.CreatePrincipal(t.Context(), newPrincipal("prn-1", "alice", principal.KindPerson), e)
+	if createErr != nil {
+		t.Fatalf("create: %v", createErr)
 	}
 
 	listing, err := entries.List(t.Context(), audit.ServerScope, audit.Page{Size: audit.DefaultPageSize, Before: 0})
@@ -1319,8 +1327,11 @@ func testChangeAppendsEntry(t *testing.T, s principal.Store) {
 		t.Fatalf("list entries: %v", err)
 	}
 
-	if len(listing.Entries) != 1 || listing.Entries[0].Object != "principal:prn-1" || listing.Entries[0].Sequence != 1 {
-		t.Fatalf("entries = %+v, want the entry of the create", listing.Entries)
+	wantSequence := int64(len(before.Entries)) + 1
+	if len(listing.Entries) != len(before.Entries)+1 || listing.Entries[0].Object != "principal:prn-1" ||
+		listing.Entries[0].Sequence != wantSequence {
+		t.Fatalf("entries = %+v, want the entry of the create after the %d entries from before",
+			listing.Entries, len(before.Entries))
 	}
 }
 

@@ -112,8 +112,10 @@ func checkStartEntry(t *testing.T, path, logs string, secrets ...string) {
 		t.Fatalf("list server entries: %v", err)
 	}
 
-	if len(listing.Entries) != 1 {
-		t.Fatalf("server scope holds %d entries, want 1 start entry", len(listing.Entries))
+	// A new store holds the seven entries of the install grants. The list is
+	// newest first, so entry 0 is the start entry.
+	if len(listing.Entries) != 8 {
+		t.Fatalf("server scope holds %d entries, want 1 start entry and 7 install entries", len(listing.Entries))
 	}
 
 	entry := listing.Entries[0]

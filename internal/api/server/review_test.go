@@ -1211,11 +1211,14 @@ func checkReviewEntry(t *testing.T, f accessFixture, tc reviewEntryCase, at time
 		return
 	}
 
+	// The store never puts an entry before the entry that precedes it. The
+	// install entries have the real time, so the entry is not before the
+	// time of the fixture clock.
 	e := got[0]
 	if e.Outcome != tc.wantOutcome || e.Subject != "ann" ||
 		e.Action != string(identity.ActionServerReadAccess) ||
-		e.Object != tc.wantObject || !e.At.Equal(at) {
-		t.Fatalf("entry = %+v, want %s by ann %q at %s", e, tc.wantOutcome, tc.wantObject, at)
+		e.Object != tc.wantObject || e.At.Before(at) {
+		t.Fatalf("entry = %+v, want %s by ann %q not before %s", e, tc.wantOutcome, tc.wantObject, at)
 	}
 }
 

@@ -562,12 +562,14 @@ func testChainMigrateTwice(t *testing.T, ts ChainTestStore) {
 		t.Fatalf("check after the migrations: got %+v, want valid", got)
 	}
 
-	empty := audit.ServerFence()
+	// The server scope holds the entries of the install, so a fresh
+	// namespace scope is the scope without entries here.
+	empty := otherNamespace(t, ts.Store)
 
-	end := newEntry(audit.ServerScope, "alice", "req-end", tl.tick())
+	end := newEntry(empty.Name, "alice", "req-end", tl.tick())
 	end.Action = audit.ActionEndChain
 
-	if wrote, err := ts.Store.EndChain(t.Context(), empty, end); err != nil || wrote {
+	if wrote, err := ts.Store.EndChain(t.Context(), empty.Fence(), end); err != nil || wrote {
 		t.Fatalf("end entry in an empty scope: wrote %v, %v; want no entry", wrote, err)
 	}
 }
