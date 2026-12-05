@@ -18,4 +18,4 @@
 ## 4. Definition of done
 
 - [x] 4.1 Wire the field in the route, with the existing read action. Update the docs page of the API. Check that the page runs as written. Check: the route tests pass and make docs-lint passes.
-- [ ] 4.2 Run all checks. Check: make check reports zero findings.
+- [ ] 4.2 Run all checks. Check: make check reports zero findings. Confirmed by: CI (the agent runs the fast checks only).
