@@ -61,6 +61,7 @@ Out of scope:
 - job-proxy
 - console-3
 - The trigger that starts, updates and ends a unit of the origin `review-request`: the change `review-units-for-review-requests`
+- The credentials and the mode of a unit of the origin `review-request`: the change `review-units-for-review-requests`. The mode is `apply` or `plan-only`. It depends on the sandbox profile of the setting `reviewUnits`.
 
 Depends on:
 

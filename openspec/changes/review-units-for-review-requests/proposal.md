@@ -6,15 +6,15 @@ Roadmap: none. The owner added review units to Milestone 5 on 2026-12-05 (ADR 40
 
 ## Why
 
-**Persona: developer.** A Developer opens a review request and wants a temporary stack or workspace for it. The Developer wants the server to make it, plan it on each push and remove it at close, with no manual cleanup.
+**Persona: developer.** A Developer opens a review request and wants a temporary stack or workspace for it. The Developer wants the server to make it, plan and apply it on each push, and remove it at close, with no manual cleanup.
 
 A review unit is an ephemeral unit that a review request starts and ends (owner, 2026-12-05). The change `ephemeral-units` owns the model, the expiry, the destroy path and `afterDestroy`. This change is the trigger only. It starts a unit of the origin `review-request`, updates it on each push and ends it on close or merge.
 
 The user path this change must make work:
 
-1. **API.** Turn review units on for a namespace, with a time to live and an `afterDestroy` value.
+1. **API.** Turn review units on for a namespace, with a time to live, an `afterDestroy` value and a sandbox profile. Read the effective mode: `apply` or `plan-only`, with the reason.
 2. **Forge.** Open a review request. Read the review unit in the list of review units and in the summary comment.
-3. **Forge.** Push to the review request. Read the new plan of the review unit.
+3. **Forge.** Push to the review request. Read the new plan and the apply of the review unit. In plan-only mode, read the reason in the summary comment.
 4. **Forge.** Close or merge the review request. Read the destroy of the review unit in the unit read.
 5. **Docs page.** Follow the commands of the page for review units.
 
@@ -26,17 +26,22 @@ Errors the person may hit, and the one command that helps:
 | Turn on review units with a time to live past the namespace maximum fails with 422 time-to-live past maximum. | The server names the maximum. Send a smaller value, or raise `ephemeralTimeToLive` first. | `GET /api/dustpan/v1/namespaces/{namespace}/settings/unit-defaults` |
 | Turn on review units fails with 409 `runner.pool-required`. | The namespace has no runner pool for jobs, so no review unit can be destroyed. Make a pool, then turn the setting on again. | `POST /api/dustpan/v1/namespaces/{namespace}/runner-pools` |
 | A review request gets no review unit. | The list of review units shows the reason: `fork-head`, `forge-unavailable`, `limit` or `name-taken`. | `GET /api/dustpan/v1/namespaces/{namespace}/review-units` |
+| Turn on review units with a sandbox profile that the server cannot find fails with 422 sandbox profile not found. | The server names the profile ID. The caller must also have `profile:read` on that profile. | `GET /api/dustpan/v1/namespaces/{namespace}/profiles` |
+| A review unit plans but does not apply. | The setting read and the summary comment show the mode `plan-only` and the reason `no-sandbox-profile` or `no-flagged-write-entry`. | `GET /api/dustpan/v1/namespaces/{namespace}/settings/review-units` |
+| The apply of a review unit stops with the reason `profile-changed` or `apply-entry-removed`. | The sandbox profile changed between the plan and the apply. The next push plans again. | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}` |
 | The plan of a review unit fails with `job.ErrSecretsWithheld`. | The plan opened no profile entry for its ref. The text names the setting `reviewRequestPlans.profiles`. | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}` |
 
 ## What Changes
 
-- The NEW namespace setting `reviewUnits` has three fields: `enabled` (default `false`), `timeToLive` and `afterDestroy`. Both last fields are required when `enabled` is `true`. They have no default. The route is `GET/PUT /api/dustpan/v1/namespaces/{namespace}/settings/review-units` (NEW).
+- The NEW namespace setting `reviewUnits` has four fields: `enabled` (default `false`), `timeToLive`, `afterDestroy` and `sandboxProfile`. `timeToLive` and `afterDestroy` are required when `enabled` is `true`. They have no default. `sandboxProfile` is optional. It holds the stable ID of a profile, never its name (ADR 362). The route is `GET/PUT /api/dustpan/v1/namespaces/{namespace}/settings/review-units` (NEW).
 - When a review request opens, the server starts one ephemeral unit of the origin `review-request` for each source unit that it matches. The unit is created at the head SHA from the code of the source unit.
-- On each push, the server records the new head SHA and starts a plan of the review unit at that SHA.
+- On each push, the server records the new head SHA and starts a plan of the review unit at that SHA. In the mode `apply`, an apply of that plan follows.
+- The mode is `apply` only when `sandboxProfile` names a profile with at least one write entry with the flag "allowed for review-unit applies". Otherwise the mode is `plan-only`, with the reason `no-sandbox-profile` or `no-flagged-write-entry`. The setting read, the list of review units and the summary comment show the mode and the reason. There is no silent fallback.
 - When the review request closes or merges, the server ends the review unit through the end call of `ephemeral-units`.
 - `pkg/reviewunit` is a link record: the review request ID, the source unit ID, the ephemeral unit ID, the head SHA and the reason of a refusal.
 - The fork rule `SameRepository`, the limit of 20 open review units and the name `<source name>-rr<number>` stay as before.
-- The plan of a review unit uses the profile entries of its source unit under the owner decision on preview credentials (ADR 413). A write entry never reaches the plan.
+- The plan of a review unit uses the flagged read entries of its source unit (ADR 413 decisions 2 and 5). A write entry never reaches the plan.
+- The apply of a review unit uses only the flagged write entries of the sandbox profile. This follows the owner decision on the review unit apply credential. The preview approvals and the input-path rules of RFC 143 apply to the plan and to the apply.
 
 Depends on:
 
@@ -48,7 +53,7 @@ Depends on:
 
 - The ephemeral-unit model, the expiry, the warning, the destroy path, `afterDestroy` and the runner pool check: the change `ephemeral-units`
 - The `access` field of a static secret, the flag "allowed for untrusted previews", preview approvals and the setting `reviewRequestPlans.profiles`: other changes. Until they land, the plan of a review unit opens no profile entry.
-- An apply of a review unit. This change starts plans only (ADR 267 decision 9).
+- The build of the flag "allowed for review-unit applies" on a write entry. The build includes its storage, its write by the profile owner only, its audit entry and its read in the profile API. No change in `openspec/changes` builds it yet. The change that builds the `access` field and the flag "allowed for untrusted previews" must build it too. That change builds ADR 413 decisions 1 and 2, in the same entry rules. Until it lands, no entry carries the flag, so each review unit is `plan-only` with the reason `no-flagged-write-entry`.
 - A token claim `unit_origin`. The server does not add it.
 
 ## Usability
@@ -56,7 +61,7 @@ Depends on:
 Where the path still costs the person time or surprises them:
 
 - Until the setting `reviewRequestPlans.profiles` lands, a plan that needs a cloud credential fails. The error names the setting.
-- A review unit plans each push but does not apply. The docs page says so.
+- Until the flag "allowed for review-unit applies" is built, each review unit is plan-only. The setting read and the summary comment give the reason. The docs page says so.
 
 ## What main already does
 
@@ -92,8 +97,10 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 > - Ephemeral units are not available without a runner. The server refuses a destroy time on a unit with no runner that can destroy it.
 
+> 6. **A preview rule can apply to its own forks (owner, 2026-12-05).** Q55-1. This amends ADR 267 decision 9. The submit of a preview rule of RFC 55 can start an apply. It does so only on the forks that the rule made. Each gate and each approval rule of the fork applies, as for any change. No other automatic start applies.
+
 - Changed by: ADR 409 extends decisions 3, 5 and 9 and changes decision 8; ADR 412 extends decision 3. Current rule: "this ADR, with ADR 409, 412".
-- Effect: the setting `reviewUnits.afterDestroy` is required and has no default. Turning the setting on with no runner pool gives 409.
+- Effect: the setting `reviewUnits.afterDestroy` is required and has no default. Turning the setting on with no runner pool gives 409. The owner decision on the review unit apply credential cites decision 6 for the apply on each push. Each gate and each approval rule of the review unit applies to that apply.
 - Conflict: none.
 
 **ADR 267: Run triggers: three kinds, a plan only, started through the job service**
@@ -101,8 +108,8 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 > 9. **A trigger starts a plan and nothing else.**
 
 - Changed by: ADR 407 changes decision 9, for the forks of a preview rule only. Current rule: "this ADR, with ADR 273, 299, 307, 310, 369, 370, 407".
-- Effect: a push starts a plan of the review unit and nothing else. A review unit is not a fork of a preview rule.
-- Conflict: none.
+- Effect: a run trigger still starts a plan only. The apply of a review unit is not a run trigger. It is the update on each push of ADR 412 decision 3, with the credential of the owner decision on the review unit apply credential.
+- Conflict: none. The owner decision on the review unit apply credential names ADR 407 decision 6 and ADR 412 decision 3 as its basis.
 
 **ADR 411: Gate and approval rules live in a profile or in the repository** (owner, 2026-12-05)
 
@@ -130,14 +137,30 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Changed by: none. Current rule: "this ADR".
 - Effect: the whole change. Conflict: none.
 
-**ADR 413: the owner decision on the credentials of previews and review units** (owner, 2026-12-05). Pull request 4784 writes this ADR. It is not on main yet, so this check gives its decisions in short form and quotes no line.
+**ADR 413: A static secret has an access, and a flag allows untrusted previews** (owner, 2026-12-05)
 
-- A static secret in a profile carries `access: read` or `access: write`. A plan opens read. An apply opens write.
-- The profile owner can flag a read entry "allowed for untrusted previews". The flag writes an audit entry.
-- A flagged entry previews under the input-path rules of RFC 143. An unflagged entry previews an untrusted ref only after a preview approval. A write entry never reaches a plan.
-- A review unit runs with the flagged read entries of its source unit. The proxy is recommended, never required.
-- Decision 6 (a call of the lead): a static secret with no access goes to plans and to applies. The API shows its effective access as `read+write (default)`. A profile read warns when the profile holds both write entries and entries with no access.
-- Effect: design decision 6. This closes QRU-2.
+> 5. **QRU-2 is closed (owner, 2026-12-05).** A review unit runs with the preview entries of its source unit: the read entries with the flag.
+
+> 6. **A static secret with no access (lead, 2026-12-05).** A static secret with no access goes to plans and to applies.
+
+- Changed by: none on main. Pull request 4786 adds decision 7 (below). Current rule: "this ADR".
+- Effect: design decision 6. The plan of a review unit opens the flagged read entries of its source unit. This closes QRU-2.
+- Conflict: none.
+
+**The owner decision on the review unit apply credential** (owner, 2026-12-05). Pull request 4786 records it as ADR 413 decision 7. It is not on main yet, so this check gives its words as text and quotes no line of an ADR:
+
+- "The `reviewUnits` setting names a sandbox profile. That profile's write entries carry their own audited flag, "allowed for review-unit applies". The profile owner sets it. It is separate from the untrusted-preview flag. The server judges nothing about the key."
+- "A review unit applies on each push (ADR 407 d6, ADR 412 d3) with those flagged write entries. Its plans use flagged read entries (ADR 413). The preview approvals and the input-path rules of RFC 143 apply to both."
+- "With no sandbox profile named, or no flagged write entry, review units are plan-only. The API and the plan comment say so, with the reason. No silent fallback."
+- Effect: design decisions 2, 6 and 7. The setting `reviewUnits` gets `sandboxProfile`. The effective mode and its reason are in the API and the summary comment.
+- Conflict: none.
+
+**ADR 362: Owner decisions of 8 November 2026** (owner, 2026-11-08)
+
+> Every stored reference to an entity uses the stable ID of the entity when a user can rename the entity, or delete and recreate it. A name is a label for people only.
+
+- Changed by: ADR 363 extends decision 2 only. Current rule: "this ADR, with ADR 363".
+- Effect: `reviewUnits.sandboxProfile` holds the stable profile ID. A rename of the profile keeps the link.
 - Conflict: none.
 
 RFC 143 ([previews of protected units from untrusted branches](../../../docs/rfc/0143-previews-of-protected-units-from-untrusted-branches.md)) gives the input paths and preview approvals. This change only names them.
@@ -149,7 +172,9 @@ Questions considered:
 - Does a review unit come from a blueprint or from the code of the source unit (QRU-3)? From the code at the head SHA (ADR 412).
 - Where do the time to live and `afterDestroy` come from? From the setting `reviewUnits`. Both are required, with no default, as ADR 407 decision 3 says.
 - Does the token of a review unit job carry a claim `unit_origin`? No. The server does not add it. The origin is in the unit read.
-- Does a review unit apply? Not in this change. A trigger starts a plan only (ADR 267 decision 9).
+- Does a review unit apply? Yes, on each push, with the flagged write entries of the sandbox profile (the owner decision on the review unit apply credential). With no profile or no flagged write entry, it is plan-only, with the reason.
+- Which read of the sandbox profile wins when the profile changes during a run? The read at the open of the apply wins. The server binds the plan to the profile revision. If the revision at the apply open differs, the apply opens nothing and stops (design decision 7).
+- Who builds the flag "allowed for review-unit applies"? The change that builds the `access` field and the flag "allowed for untrusted previews" (Out of scope).
 
 ## Open questions
 

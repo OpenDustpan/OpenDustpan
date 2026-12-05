@@ -56,6 +56,54 @@ When a push reaches a review request with a review unit, the server SHALL record
 - **WHEN** a push reaches the review request
 - **THEN** the link record holds the new head SHA and a plan of the review unit starts at that SHA
 
+#### Scenario: Push applies in the mode apply
+- **WHEN** a push reaches the review request, and `sandboxProfile` names a profile with a write entry with the flag "allowed for review-unit applies"
+- **THEN** the plan starts, and its apply follows with that flagged write entry only
+
+### Requirement: Mode of review units
+
+The server SHALL apply a review unit only in the mode `apply`. The mode SHALL be `plan-only` when `sandboxProfile` is empty, or when the profile has no write entry with the flag "allowed for review-unit applies". The setting read, the list of review units and the summary comment SHALL show the mode and the reason.
+
+#### Scenario: No sandbox profile
+- **WHEN** review units are on and `sandboxProfile` is empty
+- **THEN** each push starts a plan and no apply, and the setting read and the summary comment show `plan-only` with the reason `no-sandbox-profile`
+
+#### Scenario: No flagged write entry
+- **WHEN** `sandboxProfile` names a profile that has write entries, and none carries the flag "allowed for review-unit applies"
+- **THEN** each push starts a plan and no apply, and the setting read and the summary comment show `plan-only` with the reason `no-flagged-write-entry`
+
+#### Scenario: Sandbox profile by stable ID
+- **WHEN** a principal sets `sandboxProfile` to a profile name, an unknown ID or an ID of another namespace
+- **THEN** the server refuses with 422 sandbox profile not found and stores nothing
+
+#### Scenario: Rename keeps the link
+- **WHEN** the owner renames the sandbox profile
+- **THEN** the setting keeps the same profile ID, and the read shows the new name as a label
+
+### Requirement: Credentials of a review unit apply
+
+The apply of a review unit SHALL open only the write entries of the sandbox profile that carry the flag "allowed for review-unit applies". The preview approvals and the input-path rules SHALL apply to the apply as to the plan. The read of the sandbox profile at the apply open SHALL win.
+
+#### Scenario: Unflagged entries never reach the apply
+- **WHEN** the sandbox profile has a flagged write entry, an unflagged write entry, an entry with no access and a read entry flagged "allowed for untrusted previews"
+- **THEN** the apply opens the flagged write entry only
+
+#### Scenario: Apply waits for a preview approval
+- **WHEN** the diff of the head SHA touches a path outside the input paths, and no valid preview approval exists for that SHA
+- **THEN** the apply does not open the sandbox profile and waits for the approval
+
+#### Scenario: Profile changed between plan and apply
+- **WHEN** a new revision of the sandbox profile is written after the plan and before the apply open
+- **THEN** the apply opens nothing, stops with the reason `profile-changed`, and writes an audit entry
+
+#### Scenario: Flagged entry removed between plan and apply
+- **WHEN** the profile owner removes the flagged write entry, or its flag, after the plan
+- **THEN** the apply opens nothing, stops with the reason `apply-entry-removed`, and writes an audit entry
+
+#### Scenario: Flag claimed outside the profile
+- **WHEN** a branch file or a job input claims the flag "allowed for review-unit applies" for an entry
+- **THEN** the apply ignores the claim and opens only the entries flagged in the stored profile revision
+
 ### Requirement: Credentials of a review unit plan
 
 The plan of a review unit SHALL open only the read entries of its source unit that carry the flag "allowed for untrusted previews". It SHALL open no write entry and no entry with no access.
