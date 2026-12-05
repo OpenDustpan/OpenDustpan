@@ -38,3 +38,6 @@ coverage.out
 
 # The baseline hash files return at the first tag; the release writes them.
 internal/store/*/migrations/*.sql.sha256
+
+# The agent driver writes its own notes file in each worktree. It is not part of the project.
+/DRIVER-NOTES.md
