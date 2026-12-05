@@ -19,8 +19,10 @@ import (
 	"opendustpan.org/opendustpan/pkg/principal"
 )
 
-const totpFake = "OPENDUSTPAN_TOTPSTORE_FAKE"
-const noKind = "no-kind"
+const (
+	totpFake = "OPENDUSTPAN_TOTPSTORE_FAKE"
+	noKind   = "no-kind"
+)
 
 const enrollNotPersonCase = "EnrollTOTP: a principal that is not a person or does not exist fails with ErrInvalid, stores nothing and appends one denial entry"
 
@@ -62,30 +64,11 @@ type fakeTOTPStore struct {
 }
 
 func newFakeTOTPStore(checkPerson bool) *fakeTOTPStore {
-	return &fakeTOTPStore{
-		checkPerson: checkPerson,
-		principals:  make(map[string]principal.Principal),
-		factors:     make(map[string]stepup.TOTP),
-	}
-}
-
-func (s *fakeTOTPStore) requirePerson(id string) error {
-	if !s.checkPerson {
-		return nil
-	}
-	p, ok := s.principals[id]
-	if !ok {
-		return fmt.Errorf("%w: %w: %s", stepup.ErrInvalid, principal.ErrNotFound, id)
-	}
-	if p.Kind != principal.KindPerson {
-		return fmt.Errorf("%w: %w: the principal is a %s, not a person", stepup.ErrInvalid, principal.ErrNotFound, p.Kind)
-	}
-	return nil
-}
-
-func (s *fakeTOTPStore) appendEntry(e audit.Entry) {
-	e.Sequence = int64(len(s.entries) + 1)
-	s.entries = append(s.entries, e)
+	s := new(fakeTOTPStore)
+	s.checkPerson = checkPerson
+	s.principals = make(map[string]principal.Principal)
+	s.factors = make(map[string]stepup.TOTP)
+	return s
 }
 
 func (s *fakeTOTPStore) EnrollTOTP(_ context.Context, f stepup.TOTP, e audit.Entry) error {
@@ -102,6 +85,7 @@ func (s *fakeTOTPStore) EnrollTOTP(_ context.Context, f stepup.TOTP, e audit.Ent
 func (s *fakeTOTPStore) ConfirmTOTP(context.Context, string, string, time.Time, audit.Entry) error {
 	return errNotUsed
 }
+
 func (s *fakeTOTPStore) TOTP(_ context.Context, personID string) (stepup.TOTP, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -111,15 +95,25 @@ func (s *fakeTOTPStore) TOTP(_ context.Context, personID string) (stepup.TOTP, e
 	}
 	return f, nil
 }
-func (s *fakeTOTPStore) BeginTOTPAttempt(context.Context, string, time.Time, audit.Entry, audit.Entry) (stepup.Attempt, error) {
+
+func (s *fakeTOTPStore) BeginTOTPAttempt(
+	context.Context,
+	string,
+	time.Time,
+	audit.Entry,
+	audit.Entry,
+) (stepup.Attempt, error) {
 	return stepup.Attempt{}, errNotUsed
 }
+
 func (s *fakeTOTPStore) AcceptStep(context.Context, stepup.Attempt, int64, time.Time, audit.Entry) error {
 	return errNotUsed
 }
+
 func (s *fakeTOTPStore) AcceptSignInStep(context.Context, string, string, int64, time.Time, audit.Entry) error {
 	return errNotUsed
 }
+
 func (s *fakeTOTPStore) FailSignInStep(context.Context, string, string, time.Time, audit.Entry, audit.Entry) error {
 	return errNotUsed
 }
@@ -130,7 +124,12 @@ func (s *fakeTOTPStore) Append(_ context.Context, fence namespace.Fence, e audit
 		return audit.Entry{}, err
 	}
 	if e.Namespace != fence.Namespace {
-		return audit.Entry{}, fmt.Errorf("%w: entry names %q, fence names %q", audit.ErrInvalidEntry, e.Namespace, fence.Namespace)
+		return audit.Entry{}, fmt.Errorf(
+			"%w: entry names %q, fence names %q",
+			audit.ErrInvalidEntry,
+			e.Namespace,
+			fence.Namespace,
+		)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -138,6 +137,7 @@ func (s *fakeTOTPStore) Append(_ context.Context, fence namespace.Fence, e audit
 	s.entries = append(s.entries, e)
 	return e, nil
 }
+
 func (s *fakeTOTPStore) List(_ context.Context, ns namespace.Name, page audit.Page) (audit.Listing, error) {
 	p, err := page.Normalized()
 	if err != nil {
@@ -159,6 +159,7 @@ func (s *fakeTOTPStore) List(_ context.Context, ns namespace.Name, page audit.Pa
 	}
 	return audit.Listing{Entries: matched, More: more}, nil
 }
+
 func (s *fakeTOTPStore) Check(_ context.Context, ns namespace.Name) (audit.CheckResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -168,8 +169,13 @@ func (s *fakeTOTPStore) Check(_ context.Context, ns namespace.Name) (audit.Check
 			checked++
 		}
 	}
-	return audit.CheckResult{Checked: checked, Unchained: checked, Valid: true}, nil
+	var r audit.CheckResult
+	r.Checked = checked
+	r.Unchained = checked
+	r.Valid = true
+	return r, nil
 }
+
 func (s *fakeTOTPStore) CreatePrincipal(_ context.Context, p principal.Principal, e audit.Entry) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -180,6 +186,7 @@ func (s *fakeTOTPStore) CreatePrincipal(_ context.Context, p principal.Principal
 	s.appendEntry(e)
 	return nil
 }
+
 func (s *fakeTOTPStore) GetPrincipal(_ context.Context, id string) (principal.Principal, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -189,24 +196,63 @@ func (s *fakeTOTPStore) GetPrincipal(_ context.Context, id string) (principal.Pr
 	}
 	return p, nil
 }
+
 func (s *fakeTOTPStore) GetPrincipalBySubject(_ context.Context, subject string) (principal.Principal, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, p := range s.principals {
-		if p.Subject == subject {
-			return p, nil
+	for id := range s.principals {
+		if s.principals[id].Subject == subject {
+			return s.principals[id], nil
 		}
 	}
 	return principal.Principal{}, principal.ErrNotFound
 }
-func (s *fakeTOTPStore) ListPrincipals(_ context.Context, _ principal.Query, _ principal.Kind, _ principal.Source) ([]principal.Principal, int64, error) {
+
+func (s *fakeTOTPStore) ListPrincipals(
+	_ context.Context,
+	_ principal.Query,
+	_ principal.Kind,
+	_ principal.Source,
+) ([]principal.Principal, int64, error) {
 	return nil, 0, nil
 }
+
 func (s *fakeTOTPStore) UpdatePrincipal(context.Context, principal.Principal, audit.Entry) error {
 	return errNotUsed
 }
-func (s *fakeTOTPStore) DeletePrincipal(context.Context, string, audit.Entry) error { return errNotUsed }
-func (s *fakeTOTPStore) EnablePrincipal(context.Context, string, audit.Entry) error { return errNotUsed }
+
+func (s *fakeTOTPStore) DeletePrincipal(context.Context, string, audit.Entry) error {
+	return errNotUsed
+}
+
+func (s *fakeTOTPStore) EnablePrincipal(context.Context, string, audit.Entry) error {
+	return errNotUsed
+}
+
 func (s *fakeTOTPStore) DisablePrincipal(context.Context, string, audit.Entry) error {
 	return errNotUsed
+}
+
+func (s *fakeTOTPStore) requirePerson(id string) error {
+	if !s.checkPerson {
+		return nil
+	}
+	p, ok := s.principals[id]
+	if !ok {
+		return fmt.Errorf("%w: %w: %s", stepup.ErrInvalid, principal.ErrNotFound, id)
+	}
+	if p.Kind != principal.KindPerson {
+		return fmt.Errorf(
+			"%w: %w: the principal is a %s, not a person",
+			stepup.ErrInvalid,
+			principal.ErrNotFound,
+			p.Kind,
+		)
+	}
+	return nil
+}
+
+func (s *fakeTOTPStore) appendEntry(e audit.Entry) {
+	e.Sequence = int64(len(s.entries) + 1)
+	s.entries = append(s.entries, e)
 }

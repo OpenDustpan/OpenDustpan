@@ -130,36 +130,6 @@ func newFakeStore(checkPerson bool) *fakeStore {
 	}
 }
 
-// requirePerson answers nil when the principal with the ID id exists and is
-// a person, and the refusal of the person-only rule otherwise: sentinel
-// wrapped with principal.ErrNotFound, as the passkey store answers. The
-// caller holds the lock. Without the check every ID passes.
-func (s *fakeStore) requirePerson(id string) error {
-	if !s.checkPerson {
-		return nil
-	}
-
-	p, ok := s.principals[id]
-	if !ok {
-		return fmt.Errorf("%w: %w: %s", mfa.ErrInvalid, principal.ErrNotFound, id)
-	}
-
-	if p.Kind != principal.KindPerson {
-		return fmt.Errorf("%w: %w: the principal is a %s, not a person", mfa.ErrInvalid, principal.ErrNotFound, p.Kind)
-	}
-
-	return nil
-}
-
-// appendEntry gives e its sequence and appends it. The caller holds the
-// lock.
-func (s *fakeStore) appendEntry(e audit.Entry) audit.Entry {
-	e.Sequence = int64(len(s.entries) + 1)
-	s.entries = append(s.entries, e)
-
-	return e
-}
-
 // distinctDigests reports whether every digest of ds appears once.
 func distinctDigests(ds []mfa.Digest) bool {
 	seen := make(map[mfa.Digest]struct{}, len(ds))
@@ -251,7 +221,11 @@ func (s *fakeStore) UseRecoveryCode(_ context.Context, personID string, d mfa.Di
 		return 0, err
 	}
 
-	codes := s.recovery[personID]
+	codes, ok := s.recovery[personID]
+	if !ok {
+		return 0, mfa.ErrNotFound
+	}
+
 	idx := slices.Index(codes, d)
 	if idx < 0 {
 		return len(codes), mfa.ErrNotFound
@@ -315,8 +289,12 @@ func (s *fakeStore) FailPending(_ context.Context, _ mfa.Digest, _ time.Time) (i
 }
 
 func (s *fakeStore) CompletePending(
-	_ context.Context, _ mfa.Digest, _ time.Time, _ mfa.Completion,
+	_ context.Context, _ mfa.Digest, _ time.Time, c *mfa.Completion,
 ) (mfa.Pending, error) {
+	if c == nil {
+		return mfa.Pending{}, fmt.Errorf("%w: the completion is nil", mfa.ErrInvalid)
+	}
+
 	return mfa.Pending{}, mfa.ErrNotFound
 }
 
@@ -392,8 +370,8 @@ func (s *fakeStore) CreatePrincipal(_ context.Context, p principal.Principal, e 
 		return fmt.Errorf("create principal %q: %w", p.ID, principal.ErrAlreadyExists)
 	}
 
-	for _, q := range s.principals {
-		if q.Subject == p.Subject {
+	for id := range s.principals {
+		if s.principals[id].Subject == p.Subject {
 			return fmt.Errorf("create principal %q: %w", p.ID, principal.ErrAlreadyExists)
 		}
 	}
@@ -420,9 +398,9 @@ func (s *fakeStore) GetPrincipalBySubject(_ context.Context, subject string) (pr
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	for _, p := range s.principals {
-		if p.Subject == subject {
-			return p, nil
+	for id := range s.principals {
+		if s.principals[id].Subject == subject {
+			return s.principals[id], nil
 		}
 	}
 
@@ -437,20 +415,10 @@ func (s *fakeStore) ListPrincipals(
 
 	matched := make([]principal.Principal, 0, len(s.principals))
 
-	for _, p := range s.principals {
-		if kind != "" && p.Kind != kind {
-			continue
+	for id := range s.principals {
+		if principalMatches(s.principals[id], q, kind, source) {
+			matched = append(matched, s.principals[id])
 		}
-
-		if source != "" && p.Source != source {
-			continue
-		}
-
-		if q.InstallationOnly && p.Namespace != "" {
-			continue
-		}
-
-		matched = append(matched, p)
 	}
 
 	total := int64(len(matched))
@@ -459,17 +427,7 @@ func (s *fakeStore) ListPrincipals(
 		return strings.Compare(a.Subject, b.Subject)
 	})
 
-	if q.After != "" {
-		after := make([]principal.Principal, 0, len(matched))
-
-		for _, p := range matched {
-			if p.Subject > q.After {
-				after = append(after, p)
-			}
-		}
-
-		matched = after
-	}
+	matched = principalsAfter(matched, q.After)
 
 	if q.Limit > 0 && len(matched) > q.Limit {
 		matched = matched[:q.Limit]
@@ -549,4 +507,66 @@ func (s *fakeStore) DisablePrincipal(_ context.Context, id string, e audit.Entry
 	s.appendEntry(e)
 
 	return nil
+}
+
+// requirePerson answers nil when the principal with the ID id exists and is
+// a person, and the refusal of the person-only rule otherwise: sentinel
+// wrapped with principal.ErrNotFound, as the passkey store answers. The
+// caller holds the lock. Without the check every ID passes.
+func (s *fakeStore) requirePerson(id string) error {
+	if !s.checkPerson {
+		return nil
+	}
+
+	p, ok := s.principals[id]
+	if !ok {
+		return fmt.Errorf("%w: %w: %s", mfa.ErrInvalid, principal.ErrNotFound, id)
+	}
+
+	if p.Kind != principal.KindPerson {
+		return fmt.Errorf("%w: %w: the principal is a %s, not a person", mfa.ErrInvalid, principal.ErrNotFound, p.Kind)
+	}
+
+	return nil
+}
+
+// appendEntry gives e its sequence and appends it. The caller holds the
+// lock.
+func (s *fakeStore) appendEntry(e audit.Entry) audit.Entry {
+	e.Sequence = int64(len(s.entries) + 1)
+	s.entries = append(s.entries, e)
+
+	return e
+}
+
+// principalMatches reports whether p passes the kind, the source and the
+// installation-only filters of q.
+func principalMatches(p principal.Principal, q principal.Query, kind principal.Kind, source principal.Source) bool {
+	if kind != "" && p.Kind != kind {
+		return false
+	}
+
+	if source != "" && p.Source != source {
+		return false
+	}
+
+	return !q.InstallationOnly || p.Namespace == ""
+}
+
+// principalsAfter returns the principals of ps, in order, whose subject is
+// after the subject after. An empty after keeps all of them.
+func principalsAfter(ps []principal.Principal, after string) []principal.Principal {
+	if after == "" {
+		return ps
+	}
+
+	kept := make([]principal.Principal, 0, len(ps))
+
+	for i := range ps {
+		if ps[i].Subject > after {
+			kept = append(kept, ps[i])
+		}
+	}
+
+	return kept
 }

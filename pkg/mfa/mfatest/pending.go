@@ -60,6 +60,10 @@ func pendingCases() []pendingCase {
 			name: "a session from CompletePending reads back through session.Store and meets each check of CreateSession",
 			test: skipCase,
 		},
+		{
+			name: "a complete with a nil completion fails with ErrInvalid and keeps the pending sign-in",
+			test: testCompleteNil,
+		},
 		{name: "a complete of a void pending sign-in fails with ErrVoid", test: skipCase},
 		{name: "two completes at the same time: one wins and one session exists", test: skipCase},
 		{name: "a prune deletes the expired pending sign-ins only", test: skipCase},
@@ -76,8 +80,8 @@ func pendingCases() []pendingCase {
 	}
 }
 
-// caseNames returns the names of cases, in their order.
-func caseNames(cases []pendingCase) []string {
+// namesOfCases returns the names of cases, in their order.
+func namesOfCases(cases []pendingCase) []string {
 	names := make([]string, 0, len(cases))
 
 	for _, c := range cases {
@@ -88,11 +92,11 @@ func caseNames(cases []pendingCase) []string {
 }
 
 func recoveryCaseNames() []string {
-	return caseNames(recoveryCases())
+	return namesOfCases(recoveryCases())
 }
 
 func pendingCaseNames() []string {
-	return caseNames(pendingCases())
+	return namesOfCases(pendingCases())
 }
 
 // testRecoveryNotPerson proves that a replace and a use for a principal
@@ -143,6 +147,27 @@ func testPendingNotPerson(t *testing.T, s Store) {
 		if _, err := s.PendingByDigest(t.Context(), d, at(60)); !errors.Is(err, mfa.ErrNotFound) {
 			t.Fatalf("pending of %s after the refusal: err = %v, want ErrNotFound", id, err)
 		}
+	}
+}
+
+// testCompleteNil proves that a complete with a nil completion fails with
+// mfa.ErrInvalid, makes no panic and keeps the pending sign-in as it was.
+func testCompleteNil(t *testing.T, s Store) {
+	t.Helper()
+
+	mustPrincipal(t, s, principalOf("prn-person", "person-1", principal.KindPerson))
+
+	d := pendingDigest(0)
+	if err := s.CreatePending(t.Context(), pendingOf(0, "prn-person"), d); err != nil {
+		t.Fatalf("create pending: %v", err)
+	}
+
+	if _, err := s.CompletePending(t.Context(), d, at(1), nil); !errors.Is(err, mfa.ErrInvalid) {
+		t.Fatalf("complete with a nil completion: err = %v, want ErrInvalid", err)
+	}
+
+	if _, err := s.PendingByDigest(t.Context(), d, at(1)); err != nil {
+		t.Fatalf("pending sign-in after the refusal: err = %v, want nil", err)
 	}
 }
 
