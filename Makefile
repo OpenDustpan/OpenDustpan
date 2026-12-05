@@ -407,9 +407,25 @@ DOCS_TEST_RUN := ^(TestDocsRoutesAreServed|TestValuesReference|TestCheckRealTree
 test-docs: ## The Go tests that compare code with the docs; the lint job of CI runs it on each event.
 	go test -run '$(DOCS_TEST_RUN)' $(DOCS_TEST_PKGS)
 
-test-ci-store: ## Go tests of one store package, STORE=sqlite or STORE=postgres; each store job of CI runs it.
+# STORE_TEST_SHARD selects one shard of the top-level tests of the store
+# package, for example STORE_TEST_SHARD=2/3. Each shard of a store job of CI
+# sets it. scripts/go-test-shard.py gives each shard about the same test time
+# from scripts/store-test-times-$(STORE).txt. Each shard is a process of its
+# own: the SQLite driver takes one lock of the process for each memory
+# allocation, so more processes run more cases at a time. Empty means the
+# whole package.
+STORE_TEST_SHARD ?=
+
+test-ci-store: ## Go tests of one store package, STORE=sqlite or STORE=postgres, all or one shard (STORE_TEST_SHARD=1/3); the store jobs of CI run it.
 	@case "$(STORE)" in sqlite|postgres) ;; *) echo "set STORE=sqlite or STORE=postgres"; exit 1 ;; esac
+ifeq ($(strip $(STORE_TEST_SHARD)),)
 	go test $(RACE_TEST_FLAGS) $(GO_TEST_COUNT) -parallel $(STORE_TEST_PARALLEL) -timeout $(STORE_TEST_TIMEOUT) ./internal/store/$(STORE)/
+else
+	python3 -I scripts/go-test-shard.py --selftest
+	tests=$$(go test $(RACE_TEST_FLAGS) -list '.*' ./internal/store/$(STORE)/ | grep '^Test' | python3 -I scripts/go-test-shard.py --times scripts/store-test-times-$(STORE).txt $(STORE_TEST_SHARD)) || exit 1; \
+	test -n "$$tests" || { echo "test-ci-store: no test in shard $(STORE_TEST_SHARD)"; exit 1; }; \
+	go test $(RACE_TEST_FLAGS) $(GO_TEST_COUNT) -parallel $(STORE_TEST_PARALLEL) -timeout $(STORE_TEST_TIMEOUT) -run "^($$(echo $$tests | tr ' ' '|'))$$" ./internal/store/$(STORE)/
+endif
 
 test-postgres: ## Go tests including PostgreSQL (needs DUSTPAN_TEST_POSTGRES_URL).
 	@test -n "$$DUSTPAN_TEST_POSTGRES_URL" || (echo "set DUSTPAN_TEST_POSTGRES_URL" && exit 1)

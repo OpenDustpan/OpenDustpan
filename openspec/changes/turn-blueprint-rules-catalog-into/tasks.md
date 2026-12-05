@@ -18,4 +18,4 @@
 
 - [ ] 3.1 Add the e2e refusal step to e2e/path_self_service_test.go. It sends a request with a personal token to the real binary. The route is `POST /api/dustpan/v1/namespaces/{namespace}/self-service/requests` from the change `blueprints`. Check: the e2e step shows the named input and the decision record ID.
 - [ ] 3.2 Check the wiring, the route actions and the audit entry Check: The route test lists its actions
-- [ ] 3.3 Run the full gate Check: `make check` reports zero findings.
+- [ ] 3.3 Run the full gate Check: `make check` reports zero findings. Confirmed by: CI (the agent runs the fast checks only).

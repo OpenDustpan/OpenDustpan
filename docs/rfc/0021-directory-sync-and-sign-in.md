@@ -3,7 +3,7 @@ rfc: 21
 title: Directory sync and sign-in hardening
 status: discussing
 created: 2026-10-10
-adr: 46, 55, 56, 57, 285, 292, 301, 320, 321, 403
+adr: 46, 55, 56, 57, 285, 292, 295, 301, 320, 321, 332, 372
 ---
 
 # RFC 21. Directory sync and sign-in hardening
@@ -1311,17 +1311,17 @@ Each question has a yes or no answer. "Yes" accepts the recommendation.
 | O1 (answered "no" on 2026-10-31, ADR 285) | Is a passkey the only sign-in of a local user in milestone 4, with no local password (P7)? Your direction of 2026-10-11 names "username+password" as an install with no identity provider. With "yes", a person with no SSO, no LDAP and no device that can hold a passkey cannot sign in. | Yes |
 | O2 (answered "yes" on 2026-11-01, ADR 301) | Plain OAuth 2.0 and trusted-header sign-in cannot prove a recent authentication. For these two methods, does a built-in factor (WebAuthn or TOTP) give the fresh authentication of ADR 227? This amends ADR 46 decision 2 and ADR 55 decision 10, for these two methods only. A person with no factor enrolls one in the window after the sign-in (P1). | Yes |
 | O3 (answered "yes", with an explicit opt-in, on 2026-10-31, ADR 292) | Does the server refuse an LDAP or SMTP connection with no TLS, except to a loopback address (P2, P11)? | Yes |
-| O4 | Does SAML accept only a sign-in that OpenDustpan starts, and refuse a sign-in that the identity provider starts (P3)? | Yes |
-| O5 (answered "yes" on 2026-12-05, ADR 403) | Do IP allowlists apply to every credential of a principal: sessions, access tokens, exchanged tokens, SCIM tokens, job tokens and runner tokens (P9)? This amends ADR 55 decision 8, which names console sign-in and access tokens only. | Yes |
-| O6 (answered "yes" on 2026-12-05, ADR 403) | Does the installation IP allowlist apply to break-glass accounts, with the host recovery as the fallback (P9)? This amends ADR 70 decision 24: the guard does not count an IP list as a block. So the guard can pass while no break-glass account can reach the server from outside the list. | Yes |
+| O4 (answered on 2026-11-07, ADR 332) | Does SAML accept only a sign-in that OpenDustpan starts, and refuse a sign-in that the identity provider starts (P3)? | Yes |
+| O5 | Do IP allowlists apply to every credential of a principal: sessions, access tokens, exchanged tokens, SCIM tokens, job tokens and runner tokens (P9)? This amends ADR 55 decision 8, which names console sign-in and access tokens only. | Yes |
+| O6 | Does the installation IP allowlist apply to break-glass accounts, with the host recovery as the fallback (P9)? This amends ADR 70 decision 24: the guard does not count an IP list as a block. So the guard can pass while no break-glass account can reach the server from outside the list. | Yes |
 | O7 | Does break-glass mode 2 use SSH signatures (`ssh-keygen -Y sign`) with Ed25519 keys, on the standard library (P12)? | Yes |
-| O8 | After the first boot, can a site administrator change the recovery mode or the operator key through the API? The change needs a fresh authentication and a reason, waits 24 hours, and sends an alert (P12). | Yes |
-| O9 | Can the project add `github.com/go-webauthn/webauthn` (BSD-3-Clause) and its transitive modules? | Yes |
-| O10 | Can the project add `github.com/go-ldap/ldap/v3` (MIT) and its transitive modules? | Yes |
-| O11 | Can the project add `github.com/russellhaering/gosaml2`, `goxmldsig` (Apache-2.0) and `github.com/beevik/etree` (BSD-2-Clause) for SAML? | Yes |
-| O12 (answered "yes" on 2026-12-05, ADR 403) | Does a bootstrap admin token stay outside "require MFA" (P7)? | Yes |
+| O8 (not accepted; see "Outcome") | After the first boot, can a site administrator change the recovery mode or the operator key through the API? The change needs a fresh authentication and a reason, waits 24 hours, and sends an alert (P12). | Yes |
+| O9 (answered "yes" on 2026-10-31, ADR 285) | Can the project add `github.com/go-webauthn/webauthn` (BSD-3-Clause) and its transitive modules? | Yes |
+| O10 (answered "yes" on 2026-10-31, ADR 285) | Can the project add `github.com/go-ldap/ldap/v3` (MIT) and its transitive modules? | Yes |
+| O11 (answered "yes" on 2026-10-31, ADR 285) | Can the project add `github.com/russellhaering/gosaml2`, `goxmldsig` (Apache-2.0) and `github.com/beevik/etree` (BSD-2-Clause) for SAML? | Yes |
+| O12 (answered "yes" on 2026-10-31, ADR 285) | Does a bootstrap admin token stay outside "require MFA" (P7)? | Yes |
 | O13 | RFC 102 is still `discussing`. Does built-in MFA use its TOTP design now, independent of the rest of RFC 102 (P7)? The design is question 5, option B: one shared factor, RFC 6238 on the standard library, and separate failure counters. | Yes |
-| O14 | Can break-glass mode 2 recover over the network (P12)? This amends ADR 245 decision 12. `internal/recovery` may also reach the host issuer. The network path rests on the offline key, not on shell access (decision 1). The result is the same bounded temporary administrator as the host path. | Yes |
+| O14 (answered "yes" on 2026-10-31, ADR 295) | Can break-glass mode 2 recover over the network (P12)? This amends ADR 245 decision 12. `internal/recovery` may also reach the host issuer. The network path rests on the offline key, not on shell access (decision 1). The result is the same bounded temporary administrator as the host path. | Yes |
 
 **Precedent and the cost of the alternative, for each question.** The
 subsection of each item gives the full text. "No" means that the owner refuses
@@ -1413,12 +1413,10 @@ default from the project lead for the owner to decide. It is not a decision.
 
 - Does "require MFA" apply to the bootstrap admin token? Lead proposal: no.
   The server reads the token from the environment, the operator must retire
-  it (ADR 53), and each use writes an audit entry. **Answered by ADR 403
-  decision 5:** no. "Require MFA" exempts the bootstrap admin token.
+  it (ADR 53), and each use writes an audit entry.
 - How do IP allowlists at more than one scope combine? Lead proposal: a
   request must pass each list that applies to it, out of the scopes that
   opted in: the installation list, the namespace list and the token list.
-  **Answered by ADR 403 decision 1:** any deny wins.
 - How does the server find that LDAP removed a user? Lead proposal: at the
   next sign-in, and with a sync at a configurable interval. **Answered by ADR
   321 decision 8:** at each sign-in, and with a full sync each hour by
@@ -1573,14 +1571,54 @@ Accepted on 2026-11-02:
   of each provider, and groups from a header). The start of a SAML
   sign-in (O4) waits for the owner.
 
-Accepted on 2026-12-05 (owner, 2026-12-05):
+Answered later, in the words of each ADR:
 
-- ADR 403: any deny wins. A request must pass each IP allowlist that is on
-  and that applies to it, so a list can only narrow access (the combine
-  question). The lists apply to every credential of a principal (O5, which
-  changes ADR 55 decision 8). The installation list applies to break-glass
-  accounts, and the way out is host recovery (O6). The guard of two working
-  paths does not count network reach, and the guides say so. "Require MFA"
-  exempts the one-time bootstrap admin token (O12).
+- O1, O9, O10, O11 and O12:
+  [ADR 285](../adr/0285-local-users-sign-in-with-a-password-and-a-passkey.md)
+  (2026-10-31) answers O1 with "no". Decision 1: "A local user has a
+  password, passkeys, or both (owner)." For O9 to O11: "The owner also
+  approved the modules `github.com/go-webauthn/webauthn`,
+  `github.com/go-ldap/ldap/v3`, `github.com/russellhaering/gosaml2`,
+  `github.com/russellhaering/goxmldsig` and `github.com/beevik/etree`." For
+  O12, decision 21: "The bootstrap admin token stays outside the setting
+  (RFC 21 O12)."
+- O2:
+  [ADR 301](../adr/0301-fresh-step-for-oauth-and-trusted-header-sign-in.md)
+  (2026-11-01), decision 1: "A factor of OpenDustpan gives the fresh step
+  (owner). For a person who signed in with a plain OAuth 2.0 provider or
+  with the trusted header of a proxy, the fresh authentication of ADR 227
+  decision 1 is a passkey, a TOTP code or an SSH signature of that person."
+- O3:
+  [ADR 292](../adr/0292-plain-ldap-and-smtp-connections-are-refused-unless-an-operator-opts-in.md)
+  (2026-10-31), decision 1: "Refused by default (owner). The server refuses
+  an LDAP connection and an SMTP connection that has no TLS, except to a
+  loopback address."
+- O4:
+  [ADR 332](../adr/0332-saml-starts-at-the-service-provider-and-group-claims-map-by-rule.md)
+  (2026-11-07), decision 1: "SAML sign-in starts at OpenDustpan (owner,
+  2026-11-07). The normal SAML sign-in is SP-started. The server makes the
+  `AuthnRequest` and checks `InResponseTo`." Decision 3: "IdP-started SAML
+  is a setting (owner, 2026-11-07). True IdP-started SAML accepts an
+  assertion that has no request. It is a setting of each SAML provider. It
+  is off by default."
+- O14:
+  [ADR 295](../adr/0295-break-glass-recovery-mode-2-over-the-network.md)
+  (2026-10-31), decision 1: "The route is allowed (owner). Signed-request
+  recovery may run over the network. A route in the server accepts a signed
+  recovery request. The route makes a temporary administrator. This amends
+  ADR 245 decision 12 for this route only."
+  [ADR 372](../adr/0372-signed-request-recovery-its-review-its-authentication-and-the-names-of-the-recovery-modes.md)
+  (2026-11-14) gives the rest of signed-request recovery: "Decided by the
+  project owner, who accepted RFC 130 as written."
 
-The other questions in "Open questions" have no outcome yet.
+Not accepted:
+
+- O8: the proposal of this RFC (a change of the recovery mode or the
+  operator key waits 24 hours) is not accepted. The change
+  `signed-request-recovery` records the reason: "No. RFC 21 is not accepted
+  for O8, and no ADR asks for a wait. The add needs a fresh authentication
+  and a reason, and it sends a notice to every site administrator, so a
+  second administrator sees it."
+
+The other questions in "Open questions" (O5, O6, O7 and O13) have no
+outcome yet.
