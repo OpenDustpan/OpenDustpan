@@ -25,9 +25,9 @@ import (
 	"sync"
 	"time"
 
-	// Registers the "sqlite" database/sql driver.
+	// Registers the "sqlite3" database/sql driver. The SQLite library is in
+	// the driver package.
 	_ "github.com/ncruces/go-sqlite3/driver"
-	_ "github.com/ncruces/go-sqlite3/embed"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/gatestore"
@@ -535,6 +535,10 @@ func openDatabase(
 	maps.Copy(query, extra)
 
 	query.Set("_txlock", "immediate")
+	// The driver gives the -wal file the mode of the database file, as SQLite
+	// does. The store makes each sidecar file first (makeSidecarFiles), so
+	// this is a second layer for a file that SQLite makes again.
+	query.Set("modeof", abs)
 	query.Add("_pragma", "busy_timeout(10000)")
 	query.Add("_pragma", "journal_mode(wal)")
 	query.Add("_pragma", "synchronous(normal)")
@@ -544,7 +548,7 @@ func openDatabase(
 
 	dsn := (&url.URL{Scheme: fileScheme, Path: abs, RawQuery: query.Encode()}).String()
 
-	conn, err := openGuarded(dsn)
+	conn, err := openGuardedFile(dsn, abs)
 	if err != nil {
 		return nil, nil, fmt.Errorf("open sqlite database: %w", err)
 	}

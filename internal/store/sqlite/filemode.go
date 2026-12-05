@@ -181,6 +181,40 @@ func createDatabaseFile(path string) error {
 	return nil
 }
 
+// makeSidecarFiles makes the -wal and -shm files of the database at path when
+// they do not exist, with the mode of the database file. The SQLite driver
+// makes a missing sidecar file with mode 0666 narrowed by the umask, so a
+// file that the driver makes is open to group and other users until the next
+// check. This function makes the file first, so the driver finds it.
+//
+// The create is exclusive and follows no link, and an existing file is not
+// opened, not changed and not tightened: the checks of the store decide on it
+// and refuse a wide mode or a link. A missing database file makes no sidecar
+// file, and the check decides there too.
+func makeSidecarFiles(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil //nolint:nilerr // A missing or special database file fails the checks of the store.
+	}
+
+	for _, name := range databaseFiles(path)[1:] {
+		file, createErr := os.OpenFile(filepath.Clean(name), os.O_RDWR|os.O_CREATE|os.O_EXCL, info.Mode().Perm())
+		if errors.Is(createErr, os.ErrExist) {
+			continue
+		}
+
+		if createErr != nil {
+			return quotedPathError("create database sidecar file", name, createErr)
+		}
+
+		if closeErr := file.Close(); closeErr != nil {
+			return quotedPathError("create database sidecar file", name, closeErr)
+		}
+	}
+
+	return nil
+}
+
 // prepareDatabaseFile makes the database file with mode 0600 when it does not
 // exist, and then checks the file and its sidecar files. It never widens a
 // mode and never tightens one: an existing file with a wider mode fails with
