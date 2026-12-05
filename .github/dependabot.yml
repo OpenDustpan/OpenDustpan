@@ -12,6 +12,12 @@ updates:
     directory: /
     schedule:
       interval: daily
+    # CodeQL fails when the steps of one workflow use different versions of
+    # github/codeql-action, so one pull request bumps all of them.
+    groups:
+      codeql-action:
+        patterns:
+          - "github/codeql-action*"
     # Actions are pinned to commit SHAs; the cooldown holds a bump until the
     # release is 14 days old, as for modules.
     cooldown:
