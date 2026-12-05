@@ -5,10 +5,10 @@
 
 ## 1. Failing tests first
 
-- [ ] 1.1 In the NEW file `pkg/access/change_order_confirm_test.go`, add `TestAgentConfirmRefused`: an agent confirms with a delegation and with its own token. Check: it fails on main. BLOCKED by open questions 1 and 4.
-- [ ] 1.2 In the same file, add `TestDelegatorIsAuthorUnderTwoPersonRule`: the delegator confirms and then approves under `authorMayApprove` false and true. Check: it fails on main. BLOCKED by open question 2.
+- [ ] 1.1 In the NEW file `pkg/access/change_order_confirm_test.go`, add `TestAgentConfirmRefused`: an agent confirms in a Dusty session, under an approval and with its own token. Check: it fails on main. BLOCKED by open questions 1 and 4.
+- [ ] 1.2 In the same file, add `TestSessionPersonIsAuthorUnderTwoPersonRule`: the person of the Dusty session confirms and then approves under `authorMayApprove` false and true. Check: it fails on main. BLOCKED by open question 2.
 - [ ] 1.3 In the same file, add `TestConfirmNeedsFreshStepWhenEnabled`: with `freshAuthEnabled` on, a confirm with an access token is refused with `mfa.fresh-step-required`, and with the setting off it passes. Check: it fails on main.
-- [ ] 1.4 In the same file, add `TestRevokedDelegationKeepsAuthor`: end the delegation after the draft and check the author. Check: it fails on main.
+- [ ] 1.4 In the same file, add `TestEndedSessionKeepsAuthor`: end the Dusty session after the draft and check the author. Check: it fails on main.
 
 ## 2. Build
 
@@ -24,6 +24,6 @@
 ## 4. Definition of done
 
 - [ ] 4.1 In the NEW file `e2e/change_order_confirm_test.go`, confirm a draft with a console session, then read the audit log through the route of open question 3 and check that the confirm entry comes before any apply entry. Check: the step passes in CI. BLOCKED by the change order package.
-- [ ] 4.2 In the existing file `e2e/approval_rules_test.go`, add the step that sets `authorMayApprove` false and checks that the delegator is refused as second approver. Check: the step passes in CI.
+- [ ] 4.2 In the existing file `e2e/approval_rules_test.go`, add the step that sets `authorMayApprove` false and checks that the person of the Dusty session is refused as second approver. Check: the step passes in CI.
 - [ ] 4.3 Agent pre-run (human run-through in person-steps (person-confirms 4.3)): Run the usability check of the confirm path. Check: the persona completes the confirm from the docs page alone and each error names the one command that helps. Record the transcript in the pull request body.
 - [ ] 4.4 Run the full check suite. Check: `make check` with zero findings.
