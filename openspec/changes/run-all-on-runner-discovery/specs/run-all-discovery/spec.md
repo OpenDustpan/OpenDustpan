@@ -167,3 +167,31 @@ A revision that discovery makes SHALL store the dependency edges between its uni
 #### Scenario: A cycle is refused
 - **WHEN** an attach names the edges `a` to `b` and `b` to `a`
 - **THEN** the server refuses it with `changeorder.ErrInvalid`, names the units of the cycle, and stores no revision.
+
+### Requirement: discovery-job-id-from-token
+
+The server SHALL take the discovery job ID of a change order only from the job token of the caller, never from the request body. The handler of the create SHALL refuse a body that carries a job ID field. The change order service SHALL read the job ID only from the authenticated principal. Each layer SHALL refuse alone, and each refusal SHALL write one denied audit entry.
+
+#### Scenario: A body with a job ID field
+- **WHEN** a discovery job token sends a create with a job ID field in the body
+- **THEN** the server answers 400, creates no change order, and writes one audit entry with the outcome denied.
+
+#### Scenario: The service gets a job ID from another source
+- **WHEN** a create input that names a job ID from a source other than the job token reaches the change order service with no handler check
+- **THEN** the service refuses it with `changeorder.ErrInvalid`, stores nothing, and writes one audit entry with the outcome denied.
+
+### Requirement: discovery-fields-only-from-discovery-token
+
+Only a discovery job token SHALL send `discoveredUnits` or `edges` in a create. The handler SHALL refuse them from any other caller with 400 and `changeorder.invalid`, and the change order service SHALL refuse them with `changeorder.ErrInvalid`. Each layer SHALL refuse alone, and each refusal SHALL write one denied audit entry.
+
+#### Scenario: A person sends discovered units
+- **WHEN** a person session sends a create with `discoveredUnits` and `edges`
+- **THEN** the server answers 400 with `changeorder.invalid`, creates no change order, and writes one audit entry with the outcome denied.
+
+#### Scenario: A unit job token sends edges
+- **WHEN** the token of a unit job sends a create with `edges`
+- **THEN** the server answers 400 with `changeorder.invalid`, creates no change order, and writes one audit entry with the outcome denied.
+
+#### Scenario: The service gets discovery fields from a person
+- **WHEN** a create with discovered units from a person reaches the change order service with no handler check
+- **THEN** the service refuses it with `changeorder.ErrInvalid`, stores nothing, and writes one audit entry with the outcome denied.

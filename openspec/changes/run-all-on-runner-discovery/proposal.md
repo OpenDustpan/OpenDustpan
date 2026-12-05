@@ -87,6 +87,11 @@ Evidence for the claims above:
   cycle.
 - The server resolves each workspace name to the stable unit ID in the
   attach transaction and stores the ID only.
+- The server takes the discovery job ID only from the job token, never from
+  the body. The handler refuses a body with a job ID field, and the service
+  reads the ID only from the principal.
+- Only a discovery job token can send `discoveredUnits` and `edges`. The
+  handler and the service each refuse them from any other caller.
 - The discovery step uses the step timeout. No code constant holds a count
   or a time.
 
@@ -105,9 +110,9 @@ Depends on:
   and the change order API of ADR 197). The changes `change-order-core`,
   `change-order-core-store` and `change-order-core-api` build it. This change
   starts only when the three are on main.
-- The core has a create route and no separate attach route. The create
-  writes revision 1. This change calls that write the attach of revision 1,
-  as ADR 401 does.
+- The core create with the units is the attach of revision 1 (ADR 196 and
+  ADR 401 decision 4). The attach route for later revisions comes with the
+  changes of ADR 191. This change does not need it.
 
 ## Usability
 
@@ -148,6 +153,19 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Quote: "The shim refuses a run with more than 100 units before the attach."
 - Quote: "Revision 1 stores the dependency edges that discovery found, between units of the revision."
 - Effect: the change builds decisions 1 to 6 and the edge storage and cycle refusal of decision 7. The ordered start of decision 7 is in run-all-on-runner-dependency-gated-apply. The token has no stored grant.
+- Conflict: none.
+
+- Quote: "creates the change order of this job and attaches revision 1"
+- Quote: "This rule applies only to change orders that discovery makes. The apply jobs of every other change order keep no order between them, as ADR 190 decision 10 says."
+- Effect: the core create with the units writes revision 1. The job ID comes only from the job token. Only a discovery job token sends discovered units and edges.
+
+**ADR 196: Change order ports, errors, fences and conformance suites** (not owner-tagged).
+
+- Decisions that apply: 2 (current).
+- Changed by: ADR 222 and ADR 230 change decisions 1 and 5. Chain to the end: ADR 222, ADR 230.
+- Current rule: this ADR, with ADR 222 and 230.
+- Quote: "Create stores o in planning with revision 1"
+- Effect: the create of the core writes revision 1. This change uses it as the attach of revision 1. The attach route for later revisions comes with the changes of ADR 191.
 - Conflict: none.
 
 **ADR 304: Native run-all: fan-out applies in milestone 9** (owner-tagged (all decisions)).
@@ -200,5 +218,8 @@ Questions considered and answered:
 - Which edges does revision 1 store? Only the edges between units of the revision (ADR 401 decision 7 and its consequences).
 - What authority does the token of a discovery job have? No stored grant: the authority of the starting principal, limited to the namespace and to the change order of this job, with a check of `changeorder:author` on each unit (ADR 401 decision 3).
 - Which action starts, cancels and reads a discovery job? `namespace:start-run-all` and `job:read`, on the namespace (ADR 401 decision 3).
+- Which route writes revision 1? The core create with the units (ADR 196 decision 2, ADR 401 decision 4). The attach route for later revisions comes with the changes of ADR 191.
+- Where does the discovery job ID come from? Only from the job token, never from the body (ADR 401 decision 3).
+- Who can send `discoveredUnits` and `edges`? Only a discovery job token (ADR 401 decision 7).
 - Who is the author of the change order? The principal that requested the discovery job (ADR 304 decision 6, ADR 401 decision 4).
 - Does the TFE-compatible API adapter change? No (ADR 304 decision 7).

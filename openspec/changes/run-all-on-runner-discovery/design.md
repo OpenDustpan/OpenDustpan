@@ -54,10 +54,14 @@ the job. The server runs no code of the repository.
 3. **The change order is the record.** The shim creates the change order and
    attaches revision 1 with the job token, through the create route
    `POST /api/dustpan/v1/namespaces/{namespace}/change-orders` of the change
-   order core. The core has no separate attach route: the create writes
-   revision 1, and this change calls that write the attach of revision 1, as
-   ADR 401 does. The change order stores the ID of the discovery
-   job. There is no discovery record and no new runner protocol message.
+   order core, with the units. ADR 401 decision 4 says that the shim
+   "creates the change order of this job and attaches revision 1". ADR 196
+   (docs/adr/0196-change-order-ports-errors-fences-and-conformance.md:84)
+   says: "Create stores o in planning with revision 1". So the core create
+   with the units is the attach of revision 1. The attach route for later
+   revisions comes with the changes of ADR 191. This change does not need
+   it. The change order stores the ID of the discovery job. There is no
+   discovery record and no new runner protocol message.
 4. **The edges are a value that a constructor checks.** The unexported type
    `edgeList` holds the dependency edges of a revision. Only the NEW
    `changeorder.NewEdges` makes one. It refuses an edge with a unit outside
@@ -84,6 +88,34 @@ the job. The server runs no code of the repository.
    returns the NEW sentinel `changeorder.ErrDiscoveryOrderExists` (409,
    `changeorder.discovery-exists`). The one-create check of the token rule
    stays as a defense-in-depth layer with a comment that names the index.
+
+8. **The job ID comes only from the job token.** ADR 401 decision 3 says:
+   "The server limits the token to the namespace of the job and to the
+   change order of this job." So the server takes the discovery job ID only
+   from the authenticated principal, never from the body. Two layers each
+   stop a job ID in the body alone:
+   - The handler of the create refuses a body that carries a job ID field
+     with 400. The strict decode of the core also refuses an unknown field.
+     The check stays, with a defense-in-depth comment that names the strict
+     decode and the service.
+   - `changeordersvc.Service` reads the job ID only from the job token of
+     the principal. Its input type has no job ID field. A check with a
+     defense-in-depth comment refuses a create input that names a job ID
+     from any other source, with `changeorder.ErrInvalid`.
+   Each refusal writes one denied audit entry, and each layer has its own
+   hostile test.
+9. **Only a discovery job token sends discovered units and edges.** ADR 401
+   decision 7 says: "This rule applies only to change orders that discovery
+   makes. The apply jobs of every other change order keep no order between
+   them, as ADR 190 decision 10 says." So a create that carries
+   `discoveredUnits` or `edges` is refused when the caller is a person, or
+   any token that is not a discovery job token:
+   - The handler of the create answers 400 with `changeorder.invalid`, with
+     a defense-in-depth comment that names the service check.
+   - `changeordersvc.Service` returns `changeorder.ErrInvalid`, with a
+     defense-in-depth comment that names the handler check.
+   Each refusal writes one denied audit entry, and each layer has its own
+   hostile test.
 
 No structure makes a path escape or a count above the limit impossible on the
 runner, because the input is a repository that a principal names. So these
@@ -134,8 +166,8 @@ Jobs API, `POST /api/dustpan/v1/namespaces/{namespace}/jobs`:
   required, and `unit` must be absent.
 - Response: `201` with the job. The job shows `kind` and the effective step
   timeout in seconds.
-- Errors: `400` with `job.invalid` for a bad body. The authorization action is
-  the open question of the proposal.
+- Errors: `400` with `job.invalid` for a bad body. A discovery job needs the
+  action `namespace:start-run-all` (decision 2).
 
 Change order API, the create route of the core,
 `POST /api/dustpan/v1/namespaces/{namespace}/change-orders` (ADR 197 decision
@@ -145,7 +177,10 @@ Change order API, the create route of the core,
   item names `path` (the Terragrunt unit path, relative to the directory) and
   `workspace` (the workspace name). The NEW field `edges` is a list of
   `{"from": "<path>", "to": "<path>"}`. A body with both `units` and
-  `discoveredUnits` is refused.
+  `discoveredUnits` is refused. The body has no job ID field: a body that
+  carries one is refused with 400. Only a discovery job token can send
+  `discoveredUnits` or `edges`. Any other caller gets 400 with
+  `changeorder.invalid`.
 - Response: the answer of the core. Each item of `revision.units` also shows
   the NEW field `path`. `revision` shows the NEW field `edges` (`from` and
   `to` as unit IDs). The change order shows the NEW field `discoveryJob`.
@@ -194,6 +229,10 @@ job.
 | token rule | The token is limited to the namespace and to the change order of its job: one create, attaches to that change order only. Each unit action is denied, also `unit:read-outputs`, `unit:read-secrets` and `unit:write`. The one-create check has a defense-in-depth comment that names the unique index. | `TestDiscoveryTokenLimit` calls the rule with a second create, an attach to another change order, and `unit:read-secrets`, `unit:read-outputs` and `unit:write` on a unit of the namespace, with the next authorizer stubbed to allow all. | The denied audit entry of each call. |
 | store | The partial unique index on `discovery_job_id` allows one change order for each discovery job. The create writes the job ID in its own transaction. | `TestCreateOneOrderForEachDiscoveryJob` in the change order store conformance suite runs two parallel creates with the same discovery job ID, the token rule and the service skipped. | The refused create returns `changeorder.ErrDiscoveryOrderExists`, and the service writes the audit entry of the refused create. |
 | change order service | `changeorder:author` of the starter on each unit, at the create and at each attach. A unit that the starter cannot read gets the answer of an unknown unit. | `TestAttachRefusesUnitStarterCannotAuthor` calls the service with the token rule skipped. | The denied audit entry names the unit. |
+| change order handler (job ID) | A create body that carries a job ID field is refused with 400. | `TestCreateRefusesJobIDInBody` sends a body with a job ID field, the service skipped. | The denied audit entry of the create. |
+| change order service (job ID) | The job ID comes only from the job token of the principal. | `TestServiceTakesJobIDFromTokenOnly` calls the service with a job ID from another source, the handler skipped, and gets `changeorder.ErrInvalid`. | The denied audit entry of the create. |
+| change order handler (discovery fields) | `discoveredUnits` or `edges` from a person, or from a token that is not a discovery job token, is refused with 400. | `TestCreateRefusesDiscoveryFieldsWithoutDiscoveryToken` sends both fields with a person session and with a unit job token, the service skipped. | The denied audit entry of the create. |
+| change order service (discovery fields) | The same refusal, with `changeorder.ErrInvalid`. | `TestServiceRefusesDiscoveryFieldsWithoutDiscoveryToken` calls the service with a person and with a unit job token, the handler skipped. | The denied audit entry of the create. |
 | sandbox | The discovery step has the sandbox of every step: no state write. | `TestDiscoveryStepWritesNoState` runs a hook that tries a state write. | The denied audit entry of the state write. |
 
 ## Risks
