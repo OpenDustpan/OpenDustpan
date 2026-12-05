@@ -14,8 +14,8 @@ The user path this change must make work:
 2. **Notification.** The administrators get one notice of type `break-glass.deleted`. For a namespace account, the administrators of that namespace and of the installation get it. It names the account, the actor and the number of working break-glass accounts that stay.
 3. **One record.** The delete, its audit entry and the notice commit in one store transaction. For a namespace account, the store checks the fence in that transaction.
 4. **One path.** Only the two delete-with-notice methods delete a break-glass account. The service and the store refuse a plain delete of one.
-5. **Maintenance mode.** The server refuses the delete of a break-glass account in maintenance mode, with a failure audit entry. The operator uses the disable, which works in maintenance mode.
-6. **Namespace delete.** A path that deletes a namespace and ends its break-glass accounts sends one notice for each account, in its transaction.
+5. **Namespace route.** The route of namespace A refuses an account of namespace B with 404. It stores nothing and writes one failure audit entry.
+6. **Maintenance mode.** The server refuses the delete of a break-glass account in maintenance mode, with a failure audit entry. The operator uses the disable, which works in maintenance mode.
 7. **Docs page.** The guide for break-glass accounts names the delete notice and the maintenance-mode refusal.
 
 Errors the person may hit, and the one command that helps:
@@ -25,6 +25,7 @@ Errors the person may hit, and the one command that helps:
 | The notice cannot be stored. | The delete is not stored. The answer is 500 with the code `principal.break-glass-notice-failed`. The audit log records the refused delete. | `GET /api/server/principals/{id}` |
 | The store cannot write the delete and the notice in one transaction. | The delete is not stored. The answer is 500 with the code `principal.break-glass-notice-unavailable`. | `GET /api/server/principals/{id}` |
 | The installation is in maintenance mode. | The delete is not stored. The answer is 503 with the code `maintenance.in-maintenance` (main). The audit log records the refused delete. | `POST /api/server/principals/{id}/disable` |
+| The account is in another namespace than the route. | The delete is not stored. The answer is 404. The audit log records the refused delete. | `GET /api/server/namespaces/{namespace}/principals` |
 
 ## What Changes
 
@@ -32,11 +33,13 @@ Errors the person may hit, and the one command that helps:
 - A NEW method `DeleteBreakGlassWithNotice` of the port `principal.BreakGlassNoticeStore` (from break-glass-disable-notice), for an account of the installation. It takes no fence.
 - A NEW method `DeleteNamespaceBreakGlassWithNotice` of the same port, for an account of a namespace. It checks the fence in the transaction of the delete.
 - A NEW method `DeleteBreakGlass` of `principal.Service`. It uses the same input checks, the same actor rules and the same recipients as `DisableBreakGlass`.
+- A NEW method `DeleteNamespaceBreakGlass(ctx, e, caller, ns, id)` of `principal.Service`. It runs `checkInNamespace` and the steps of `removeStoredPrincipal`, then calls `DeleteNamespaceBreakGlassWithNotice`.
+- `DeleteNamespaceBreakGlassWithNotice` runs in PostgreSQL in `inLockedFencedAuditedTx` (main): the lock of @server first, then the namespace row.
+- The three notice errors of break-glass-disable-notice get text that names no single operation (design decision 7).
 - `Service.DeletePrincipal`, `Service.removeStoredPrincipal`, `endNamespacePrincipal`, `Store.DeletePrincipal` and `Store.DeleteNamespacePrincipal` refuse a break-glass target with `ErrBreakGlassNeedsNotice`.
-- The delete handlers call `DeleteBreakGlass` for a break-glass target, and the plain delete for any other target.
+- The delete handlers call `DeleteBreakGlass` or `DeleteNamespaceBreakGlass` for a break-glass target, and the plain delete for any other target.
 - In maintenance mode, both delete-with-notice methods refuse the delete with `maintenance.ErrInMaintenance` (main). The delete route stays off the list of reducing routes. The revocation journal gets no new kind.
 - The recipients, the attributes, the summary template, the scopes and the dedupe rules are those of break-glass-disable-notice. The attribute `disabled.at` is `deleted.at`, and the dedupe key starts with `break-glass.deleted/`.
-- A namespace delete that ends break-glass accounts appends one `break-glass.deleted` notice for each account. The notices go to the outbox of @server, in its transaction. No such path is on main (task 0.3).
 - The guide for break-glass accounts names the delete notice and the maintenance-mode refusal.
 
 Out of scope:
@@ -44,6 +47,8 @@ Out of scope:
 - The guard of the delete (change keep-two-working-break-glass).
 - The disable notice (change break-glass-disable-notice, PR #4775).
 - A notice for a sweep. No sweep of break-glass accounts exists on main. A later change that adds one uses this path.
+- A notice for a namespace delete. No namespace delete exists on main (task 0.3). A change that adds a namespace delete must add the notices.
+- The bug of the plain `DeleteNamespacePrincipal` on main. A separate bug issue covers it.
 
 Depends on:
 
@@ -72,7 +77,8 @@ Depends on:
 - **Lead decision, 2026-12-05 (N1 of the rev2 review of #4775):** "A delete of a break-glass account also sends a notice." It is a separate change and a separate pull request.
 - **B1 (lead, 2026-12-05, rev2 review of #4789, option b):** maintenance mode refuses the delete of a break-glass account. The refusal has a named error and a failure audit entry. The operator uses the disable, which the journal holds. The journal gets no new kind.
 - **B2 (lead, 2026-12-05):** the namespace delete has its own port method with a fence. `Store.DeleteNamespacePrincipal` and `removeStoredPrincipal` refuse a break-glass target.
-- **N3 (lead, 2026-12-05):** a namespace delete that ends break-glass accounts sends one notice for each account to the installation administrators, in the same transaction. If it cannot append the notices, it fails.
+- **N3 (lead, 2026-12-05):** a namespace delete that ends break-glass accounts sends one notice for each account to the installation administrators, in the same transaction. If it cannot append the notices, it fails. No namespace delete is on main, so this change holds no requirement for it (rev2 of #4789, lead 2026-12-05). Design decision 6 binds a later change.
+- **rev2 of #4789 (lead, 2026-12-05):** five blockers, each with the fix of rev2. The fixes: a namespace service method, no namespace delete requirement, and a locked transaction with a concurrency row. Also a test seam for `endNamespacePrincipal`, and wider text for the notice errors.
 
 ## ADR check
 

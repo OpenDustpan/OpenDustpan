@@ -6,16 +6,24 @@ The change break-glass-disable-notice gives the disable of a break-glass account
 
 1. **Same port.** `principal.BreakGlassNoticeStore` gets two NEW methods: `DeleteBreakGlassWithNotice` for an account of the installation, and `DeleteNamespaceBreakGlassWithNotice` for an account of a namespace. A store that meets the port meets all its methods.
 2. **Same notice shape.** The type is `break-glass.deleted`. The recipients, the scopes, the summary template, the actor rules and the dedupe rules are those of the disable notice.
-3. **One transaction.** The store writes the delete, its audit entry and the notice in one transaction. For an installation account, this is the transaction of `endRecord` (main), with no fence. For a namespace account, it is the fenced transaction of `DeleteNamespacePrincipal` (main), and the store checks the fence in it.
+3. **One transaction.** The store writes the delete, its audit entry and the notice in one transaction. For an installation account, this is the transaction of `endRecord` (main), with no fence. For a namespace account, PostgreSQL uses `inLockedFencedAuditedTx` (main). It takes the advisory lock of @server first, then the namespace row of the fence, and checks the fence. The disable with notice of break-glass-disable-notice runs under the same lock of @server, so a parallel disable and delete cannot both pass the floor. SQLite uses `inFencedAuditedTx` (main): its IMMEDIATE transaction holds the write lock of the database. A PostgreSQL conformance row runs a disable and a delete in parallel. At least one working account must stay.
 4. **One path.** Only `DeleteBreakGlassWithNotice` and `DeleteNamespaceBreakGlassWithNotice` delete a break-glass account. These refuse a break-glass target with `ErrBreakGlassNeedsNotice`, and each refusal is its own layer:
    - `Service.DeletePrincipal` (pkg/principal/service.go).
    - `Service.removeStoredPrincipal` (pkg/principal/service.go), which `Service.DeleteNamespacePrincipal` calls.
    - `endNamespacePrincipal` (pkg/principal/namespace.go).
    - `Store.DeletePrincipal`, in each dialect. It reads the row in its transaction.
    - `Store.DeleteNamespacePrincipal`, in each dialect. It reads the row in its fenced transaction.
-5. **Maintenance mode.** The delete of a break-glass account is refused in maintenance mode with `maintenance.ErrInMaintenance` (main). The server answers 503 with the code `maintenance.in-maintenance` and writes one failure audit entry. No delete, no notice and no journal entry is stored. The delete route stays off `maintenance.ReducingRoutes()`, so the revocation journal gets no new kind. The operator uses the disable, which works in maintenance mode.
-6. **Namespace delete.** A namespace delete that ends break-glass accounts appends one `break-glass.deleted` notice for each account. The notices go to the outbox of @server, for the installation administrators, in its transaction. If it cannot append a notice, the namespace delete fails and changes nothing. No such path is on main on 2026-12-05 (task 0.3), so this change adds no code for it. The requirement binds a later change that adds one.
-7. **Error text.** `ErrBreakGlassNeedsNotice` comes from break-glass-disable-notice. This change sets its text to "a break-glass account is disabled or deleted only with its notice", and names both methods in its doc comment.
+5. **Maintenance mode.** The delete of a break-glass account is refused in maintenance mode with `maintenance.ErrInMaintenance` (main). The server answers 503 with the code `maintenance.in-maintenance` and writes one failure audit entry. As on main, that write is best effort: a failed write is logged and does not change the answer. No delete, no notice and no journal entry is stored. The delete route stays off `maintenance.ReducingRoutes()`, so the revocation journal gets no new kind. The operator uses the disable, which works in maintenance mode.
+6. **Namespace delete.** A change that adds a namespace delete must add the `break-glass.deleted` notices for the break-glass accounts that it ends.
+7. **Error text.** The four notice errors come from break-glass-disable-notice (#4775). This change sets text that fits a disable and a delete:
+   - `ErrBreakGlassNeedsNotice`: from "a break-glass account is disabled only with its notice" to "a break-glass account is disabled or deleted only with its notice". Its doc comment names both methods.
+   - `ErrBreakGlassNoticeFailed`: from "the break-glass disable notice could not be stored" to "the break-glass notice could not be stored".
+   - `ErrBreakGlassNoticeUnavailable`: from "the store cannot write the break-glass disable notice" to "the store cannot write the break-glass notice".
+   - `ErrBreakGlassActorRefused`: from "the actor of the break-glass disable is not known" to "the actor of the break-glass change is not known".
+
+   #4775 keeps its texts until #4789 lands. The error codes do not change. Task 2.2 updates each test that asserts an old text.
+8. **Namespace route.** `DeleteNamespaceBreakGlass(ctx, e, caller, ns, id)` follows `DeleteNamespacePrincipal` (main). It runs `checkInNamespace(ns, id)`, so an account of namespace B through the route of namespace A returns ErrNotFound. Then it runs the steps of `removeStoredPrincipal`: `checkPrincipal`, `GetPrincipal` and `refuseNamespaceServiceSubject`. It checks that the record names ns, gets the fence of ns, and calls `DeleteNamespaceBreakGlassWithNotice`.
+9. **How the handler finds a break-glass target.** The namespace handler reads the target with `GetNamespacePrincipal(ctx, ns, id)` (main). That read returns ErrNotFound for an account of another namespace. If `BreakGlass` is true, the handler calls `DeleteNamespaceBreakGlass`. Otherwise it calls `DeleteNamespacePrincipal`. The installation handler reads the target with `GetPrincipal` (main), as it does now, and uses `DeleteBreakGlass` the same way. The read only selects the method. If the flag changes after the read, the store refuses: a plain delete of a break-glass row returns `ErrBreakGlassNeedsNotice`, and a delete with notice of another row returns `ErrNotBreakGlass`.
 
 ## Contract
 
@@ -48,6 +56,19 @@ DeleteNamespaceBreakGlassWithNotice(ctx context.Context, id string, fence namesp
 // DeleteNamespaceBreakGlassWithNotice with the fence of the namespace for an
 // account of a namespace.
 func (s *Service) DeleteBreakGlass(ctx context.Context, e audit.Entry, caller identity.Principal, id string) error
+
+// DeleteNamespaceBreakGlass deletes the break-glass account id of the
+// namespace ns. It returns ErrNotFound (main) for an account of another
+// namespace, and stores nothing. It has the other checks of
+// DeleteBreakGlass, and calls DeleteNamespaceBreakGlassWithNotice with the
+// fence of ns.
+func (s *Service) DeleteNamespaceBreakGlass(ctx context.Context, e audit.Entry, caller identity.Principal, ns namespace.Name, id string) error
+
+// pkg/principal/export_test.go (NEW, package principal)
+//
+// EndNamespacePrincipalForTest calls endNamespacePrincipal directly, so a
+// test reaches its check without the check of removeStoredPrincipal.
+func (s *Service) EndNamespacePrincipalForTest(ctx context.Context, e audit.Entry, p Principal) error
 ```
 
 The notice: type `break-glass.deleted`, severity warning, dedupe key `break-glass.deleted/<account ID>/<delete time in Unix milliseconds>`. Summary: `fmt.Sprintf("Break-glass account %s was deleted by %s %s.", id, actorKind, actorID)`. The attribute `working.remaining` is the count of working accounts after the delete. The delete of a disabled account does not change it.
@@ -59,6 +80,7 @@ The notice: type `break-glass.deleted`, severity warning, dedupe key `break-glas
 | Store adapter, step 1 | Refuses an invalid notice before the transaction. | Conformance row: an invalid notice stores no delete. |
 | Store adapter, step 4 | Reads the row in the transaction and refuses an account that is not break-glass. | Conformance row: a person account is refused with ErrNotBreakGlass. |
 | Store `DeleteNamespaceBreakGlassWithNotice`, step 4 (fence) | Checks the fence in the transaction of the delete. | Conformance rows: a fence of another namespace (ErrInvalid) and a stale fence (`namespace.ErrFenced`) each store nothing. |
+| Store `DeleteNamespaceBreakGlassWithNotice`, step 3 (lock order, PostgreSQL) | Takes the lock of @server before the namespace row. | Concurrency row: a disable and a delete of two working namespace accounts run in parallel. At least one working account stays. |
 | Store `DeletePrincipal`, step 4 | Refuses a break-glass row with `ErrBreakGlassNeedsNotice`. | Conformance row: a plain delete of one of two working installation accounts stores nothing. |
 | Store `DeleteNamespacePrincipal`, step 4 | Refuses a break-glass row with `ErrBreakGlassNeedsNotice`. | Conformance row: a plain delete of one of two working namespace accounts stores nothing. |
 | Store adapter, step 5 | A failed append rolls back the delete. A held dedupe key refuses the delete. | Adapter tests with a trigger on both dialects. |
@@ -67,8 +89,10 @@ The notice: type `break-glass.deleted`, severity warning, dedupe key `break-glas
 | Service `DeleteBreakGlass`, step 5 (maintenance) | Returns `maintenance.ErrInMaintenance` from the store unchanged, and calls no other delete. | Row with a fake store that returns `maintenance.ErrInMaintenance`. |
 | Service `DeletePrincipal`, step 4 | Refuses a break-glass target. | Row with a fake store that returns a break-glass record. |
 | Service `removeStoredPrincipal`, step 4 | Refuses a break-glass target. | Row through `DeleteNamespacePrincipal`, with a fake store that returns a break-glass record. |
-| Service `endNamespacePrincipal`, step 4 | Refuses a break-glass target. | Row with a fake store that returns a break-glass record. |
-| HTTP handler | Sends a break-glass target to `DeleteBreakGlass`. | Rows: a person delete stores no notice; a break-glass delete stores one. |
+| Service `endNamespacePrincipal`, step 4 | Refuses a break-glass target. | Row through `EndNamespacePrincipalForTest` with a break-glass record: it returns `ErrBreakGlassNeedsNotice`, and the fake store records no delete. |
+| Service `DeleteNamespaceBreakGlass`, step 4 (namespace) | `checkInNamespace` refuses an account of another namespace. | Row: an account of namespace B through namespace A returns ErrNotFound, and the fake store records no delete and no notice. |
+| HTTP handler | Sends a break-glass target to `DeleteBreakGlass` or `DeleteNamespaceBreakGlass`. | Rows: a person delete stores no notice; a break-glass delete stores one. |
+| HTTP namespace handler, step 4 | Reads the target in the namespace of the route. | Row: an account of namespace B through the route of namespace A answers 404. Nothing is stored, and one failure entry exists. |
 | HTTP handler, step 5 (maintenance) | Answers 503 with `maintenance.in-maintenance` and one failure audit entry. | Row in maintenance mode: no delete and no notice is stored. |
 | Reducing routes | The delete routes of a principal are not on the list. | Route test row that reads `maintenance.ReducingRoutes()`. |
 

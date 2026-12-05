@@ -49,7 +49,7 @@ When the delete of a break-glass account is stored, the server SHALL append one 
 
 ### Requirement: Delete refused in maintenance mode
 
-In maintenance mode, the server SHALL refuse the delete of a break-glass account with `maintenance.ErrInMaintenance`. It SHALL store no delete, no notice and no journal entry. It SHALL write one failure audit entry.
+In maintenance mode, the server SHALL refuse the delete of a break-glass account with `maintenance.ErrInMaintenance`. It SHALL store no delete, no notice and no journal entry. It SHALL write one failure audit entry. If that write fails, the server SHALL log the failure.
 
 #### Scenario: Delete in maintenance mode
 
@@ -70,16 +70,18 @@ In maintenance mode, the server SHALL refuse the delete of a break-glass account
 - **THEN** the service returns that error
 - **AND** it calls no other delete and no disable
 
-### Requirement: Namespace delete notices
+### Requirement: Namespace route and parallel writes
 
-A namespace delete that ends break-glass accounts SHALL append one `break-glass.deleted` notice for each account, in its transaction. The notices SHALL go to the outbox of the server scope, for the administrators of the installation. If it cannot append a notice, the namespace delete SHALL fail and change nothing.
+The delete through the route of a namespace SHALL refuse a break-glass account of another namespace, and SHALL store nothing. A parallel disable and delete SHALL leave at least one working break-glass account.
 
-#### Scenario: Namespace with two break-glass accounts
+#### Scenario: Account of another namespace
 
-- **WHEN** a namespace delete ends two break-glass accounts of the namespace
-- **THEN** the outbox of the server scope holds two `break-glass.deleted` notices, one for each account
+- **WHEN** an administrator deletes a break-glass account of namespace B through the route of namespace A
+- **THEN** the service returns ErrNotFound and the answer is 404
+- **AND** no delete, no notice and no audit entry of the delete is stored
+- **AND** the audit log holds one failure entry of the delete
 
-#### Scenario: Notice append fails
+#### Scenario: Parallel disable and delete
 
-- **WHEN** the append of a notice of the namespace delete fails
-- **THEN** the namespace and its break-glass accounts stay
+- **WHEN** a disable and a delete of the two working break-glass accounts of a namespace run in parallel
+- **THEN** at least one working break-glass account of the namespace stays
