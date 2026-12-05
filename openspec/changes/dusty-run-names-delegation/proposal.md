@@ -131,4 +131,6 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 ## Open questions
 
-Open questions: none
+Open questions: 1, parked
+
+1. **Does a Dusty run name a delegation, or an approval?** RFC 139 proposes that Dusty acts on short approvals (once, session or always) and not on long delegations. Until the owner decides RFC 139, this change is blocked: no lane starts it. Decides: the owner.
