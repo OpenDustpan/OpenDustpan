@@ -10,7 +10,7 @@ When an agent acts under an approval, the server SHALL write one audit entry who
 
 ### Requirement: denied-agent-call-is-audited
 
-When a agent call is refused because no approval matches it or because its approval or its Dusty session ended, the server SHALL write one denial entry that names the approval where known and the cause.
+When an agent call is refused because no approval matches it or because its approval or its Dusty session ended, the server SHALL write one denial entry that names the approval where known and the cause.
 
 #### Scenario: call-outside-the-scope
 - **WHEN** an agent calls a tool that no approval matches, or after its approval or its Dusty session ended
@@ -26,22 +26,22 @@ When a agent call is refused because no approval matches it or because its appro
 
 ### Requirement: invalid-reason-is-refused
 
-The reason SHALL come from the call. When a agent call carries a reason that `audit.ValidateReason` refuses, the server SHALL refuse the call with `audit.reason-invalid`, SHALL repeat nothing of the input and SHALL write no entry.
+The reason SHALL come from the call. When an agent call carries a reason that `audit.ValidateReason` refuses, the server SHALL refuse the call with `audit.reason-invalid`, SHALL repeat nothing of the input and SHALL write no entry.
 
 #### Scenario: invalid-reason
-- **WHEN** a agent call carries an invalid reason
+- **WHEN** an agent call carries an invalid reason
 - **THEN** the server answers 400 with `audit.reason-invalid` and writes no entry
 
 ### Requirement: failed-append-refuses-the-step
 
-When the audit append of a agent step fails, the server SHALL refuse the step with no effect.
+When the audit append of an agent step fails, the server SHALL refuse the step with no effect.
 
 #### Scenario: append-fails
-- **WHEN** the append of a agent step fails
+- **WHEN** the append of an agent step fails
 - **THEN** the step has no effect, no step entry exists, and the server answers 503 with the NEW code `audit.entry-write-unavailable`
 
 #### Scenario: denial-append-fails
-- **WHEN** a agent call is refused and the append of its denial entry fails
+- **WHEN** an agent call is refused and the append of its denial entry fails
 - **THEN** the call has no effect, and the server answers 503 with the NEW code `audit.entry-write-unavailable`
 
 ### Requirement: read-agent-entries

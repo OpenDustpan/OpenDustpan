@@ -24,6 +24,10 @@ When an agent drafted a change in a Dusty session, the server SHALL count the pe
 - **WHEN** the namespace sets `authorMayApprove` true and the person of the Dusty session confirms and then approves
 - **THEN** the approval is accepted
 
+#### Scenario: other-confirmer-then-approves
+- **WHEN** the namespace sets `authorMayApprove` false, a person who is not the author confirms the draft, and then that person approves
+- **THEN** the behavior waits for the owner: the decisions do not say if the confirmer counts as an author for the approval rules, so no test fixes it yet
+
 #### Scenario: ended-session-keeps-the-author
 - **WHEN** the Dusty session ended after the draft
 - **THEN** the person of the session still counts as the author

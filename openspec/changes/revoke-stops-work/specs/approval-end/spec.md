@@ -98,7 +98,7 @@ When an approval or a session ends while a job has a running phase, the server S
 
 #### Scenario: unknown-setting-value
 - **WHEN** an administrator sends a value of the setting that is not `finish-confirmed` or `stop-now`
-- **THEN** the server refuses the request, keeps the stored value and writes one denial entry
+- **THEN** the server answers 400 `settings.value-invalid`, keeps the stored value and writes one failure entry, as the other setting routes do
 
 ### Requirement: finished-results-stand
 
@@ -140,13 +140,21 @@ The server SHALL NOT ask for a fresh sign-in to end an approval, an approval rul
 - **WHEN** `freshAuthEnabled` is on and the person ends an approval with no fresh step
 - **THEN** the server ends the approval and writes one end entry
 
-### Requirement: denial-disables-the-trigger
+### Requirement: denial-disables-the-standing-object
 
-When the server denies an agent step that a trigger started, it SHALL write one denial entry and SHALL disable that trigger in the same transaction. The disable SHALL write its own audit entry that names the server as the actor, the trigger, the denial entry and the reason.
+When the server denies an agent step that a standing object started, it SHALL write one denial entry. It SHALL disable that object in the same transaction. The standing objects are a run trigger, a drift schedule and a scheduled change. The disable SHALL write its own audit entry that names the server as the actor, the object, the denial entry and the reason. The "why" answer of the disabled object SHALL name the denial entry.
 
 #### Scenario: first-denial-disables-the-trigger
 - **WHEN** the server denies a step that a run trigger started
 - **THEN** the trigger is disabled with the reason of the denial, one denial entry and one disable entry exist, and the disable entry names the server, the trigger, the denial entry and the reason
+
+#### Scenario: first-denial-disables-a-schedule-or-a-scheduled-change
+- **WHEN** the server denies a step that a drift schedule or a scheduled change started
+- **THEN** that object is disabled with the reason of the denial, and one denial entry and one disable entry exist for it
+
+#### Scenario: why-names-the-denial-entry
+- **WHEN** a person asks why a trigger is disabled, and a denial disabled it
+- **THEN** the answer names the reason, the disable entry and the ID of the denial entry
 
 #### Scenario: disabled-trigger-starts-nothing
 - **WHEN** a trigger that a denial disabled reaches its next fire time

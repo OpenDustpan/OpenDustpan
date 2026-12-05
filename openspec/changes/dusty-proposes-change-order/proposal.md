@@ -35,7 +35,7 @@ Evidence for the claims above:
 - Dusty writes a draft of a change order for a unit, as a step of the action family `propose` (RFC 139 item 23). The draft is a change order in the state `draft`, not a separate record (ADR 406, D2-1, which amends ADR 344 decision 2). It names the person, the agent, the Dusty session and the approval ID, and carries the key of ADR 120 decision 11.
 - The draft write needs one action, `changeorder:draft` (NEW; ADR 406, D2-2). The server still checks the reach of the person on each unit of the draft.
 - The server runs the check order of RFC 139 item 8 at the draft write, with the grants of the person and the ceiling of Dusty (RFC 139 item 18). An ended session or approval allows nothing.
-- No review rule, approval, apply or gate treats a `draft` change order as a change order until the confirm. The person confirms it in `person-confirms` (ADR 344 decision 2, as ADR 406 amends it).
+- No reader treats a `draft` change order as a change order until the confirm: no review rule, approval, verdict, signature, plan job, apply job, job request, gate, merge queue, schedule, limit of open change orders or dependency order. Each by-ID path that is not a draft route refuses a draft with 403 `access.denied` and one denial entry. The port adapter, the service and the HTTP handler each refuse it. The person confirms it in `person-confirms` (ADR 344 decision 2, as ADR 406 amends it).
 - The list and read routes of change orders show the state, so a reader sees `draft`.
 - A draft stays after the Dusty session or the approval ends, and the person may confirm it (ADR 406, D2-3).
 - A refusal answers 403 `access.denied`. A failed audit write answers 503 with the NEW code `audit.entry-write-unavailable` and stores nothing (ADR 406, D2-6).

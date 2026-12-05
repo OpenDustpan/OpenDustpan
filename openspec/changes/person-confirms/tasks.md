@@ -6,7 +6,7 @@
 ## 1. Failing tests first
 
 - [ ] 1.1 In the NEW file `pkg/access/change_order_confirm_test.go`, add `TestAgentConfirmRefused`: an agent confirms in a Dusty session, under an approval and with its own token. Each gets 403 `access.denied` and one denial entry. Check: it fails on main.
-- [ ] 1.2 In the same file, add `TestSessionPersonIsAuthorUnderTwoPersonRule`: the person of the Dusty session confirms and then approves under `authorMayApprove` false and true. The confirm writes no approval entry. Check: it fails on main.
+- [ ] 1.2 In the same file, add `TestSessionPersonIsAuthorUnderTwoPersonRule`: the person of the Dusty session confirms and then approves under `authorMayApprove` false and true. The confirm writes no approval entry. Add the row "a confirmer who is not the author confirms and then approves" with the expected result "waits for the owner": the decisions do not say if the confirmer counts as an author. Mark the row skipped with that reason until the owner answers. Check: it fails on main.
 - [ ] 1.3 In the same file, add `TestConfirmNeedsFreshStepWhenEnabled`: with `freshAuthEnabled` on, a confirm with an access token is refused with `mfa.fresh-step-required`, and with the setting off it passes. Check: it fails on main.
 - [ ] 1.4 In the same file, add `TestEndedSessionKeepsAuthor`: end the Dusty session after the draft, confirm the draft, and check that the confirm succeeds and the author stays. Check: it fails on main.
 - [ ] 1.5 In the same file, add `TestConfirmNeedsActionAndReachOnEachUnit`: a confirm without `changeorder:confirm`, and a confirm with no reach on one unit of three. Each gets 403 `access.denied`, one denial entry, and the state stays `draft`. Check: it fails on main.

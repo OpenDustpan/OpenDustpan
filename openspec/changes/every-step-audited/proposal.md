@@ -37,7 +37,7 @@ Evidence for the claims above:
 
 ## What Changes
 
-- Each step that an agent takes under an approval writes one audit entry. The entry carries the agent block of ADR 380 with `approvalID` set, and the existing `Reason` field of the entry (ADR 380 decision 1: the agent block holds seven fields, and the reason of a agent step stays the existing field of the entry).
+- Each step that an agent takes under an approval writes one audit entry. The entry carries the agent block of ADR 380 with `approvalID` set, and the existing `Reason` field of the entry (ADR 380 decision 1: the agent block holds seven fields, and the reason of an agent step stays the existing field of the entry).
 - Each refused agent call writes one denial entry that names the approval where it is known and the cause. A well-formed approval ID that names no approval is stored, and the entry says "unknown approval". A malformed value is not stored, and the entry says "malformed approval ID" (ADR 406, D3-3).
 - The reason comes from the call and `audit.ValidateReason` checks it as it is on main (ADR 406, D3-1).
 - `NewOrigin` accepts a block with only `approvalID` set. Its test changes (ADR 406, D3-2).
@@ -146,6 +146,6 @@ Questions considered and answered:
 - What does the denial entry hold for an ID that names no approval? A well-formed ID is stored, with the text "unknown approval". A malformed value is not stored, and the entry says "malformed approval ID" (ADR 406, D3-3).
 - What does the caller get when a denial entry cannot be written? 503 with the NEW code `audit.entry-write-unavailable`, and the call fails closed (ADR 406, D2-6).
 
-- Does a agent step run when the audit log is off? No. ADR 120 decision 5.
+- Does an agent step run when the audit log is off? No. ADR 120 decision 5.
 - What if the append of a step fails? The step is refused with no effect (ADR 120 decision 5, with RFC 121 decision 51).
 - How do old entries verify after the hash input changes? The earlier answer (hash-input versions 1 and 2) is withdrawn. ADR 380 decision 3 gives no block version and no compatibility path, because no tag shipped (rule: no shim for a shape that no tag shipped).

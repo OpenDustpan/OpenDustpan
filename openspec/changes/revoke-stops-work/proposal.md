@@ -40,7 +40,7 @@ Evidence for the claims above:
 - An end takes effect at once (ADR 406, D1-5). The end transaction disables the standing objects and cancels the queued work of the object that ended. A fenced sweep covers the ends by time (expiry, idle timeout). With `finish-confirmed`, a confirmed phase still finishes.
 - The end of an approval, a rule or a Dusty session never needs a fresh sign-in (ADR 406, D1-4).
 - Each denial writes one audit entry that names the agent, the session, the approval ID and the cause. The shape is the one of `every-step-audited`.
-- A denial of a step that a trigger started also disables that trigger at once (ADR 406, D1-6). The disable is an automatic action. It writes its own audit entry that names the server as the actor, the trigger, the denial entry and the reason.
+- A denial of a step that a standing object started also disables that object at once (ADR 406, D1-6). The standing objects are a run trigger, a drift schedule and a scheduled change (RFC 139 item 21). The disable is an automatic action. It writes its own audit entry that names the server as the actor, the object, the denial entry and the reason. The "why" answer of the object names the denial entry.
 - An agent never ends an approval, a rule or a session of a person. The action has the agent class `never` (RFC 121 decision 20 (e), kept by RFC 139 item 9). A request of an agent is refused and written as a denial.
 - Add the reasons `approval-ended`, `approval-unavailable` and `session-ended` to the GLOSSARY entry "Stop reason" (done in the pull request of this change).
 
@@ -126,7 +126,7 @@ Each quote is copied from the file in `docs/adr/`. The owner tags, the "Changed 
 - D1-3: the setting of ADR 354 decision 2 is an enum, `finish-confirmed` (default) or `stop-now`.
 - D1-4: an end of an approval, a rule or a Dusty session never needs a fresh sign-in.
 - D1-5: an end takes effect at once. The end transaction disables the standing objects and cancels the queued work. A fenced sweep covers the ends by time. A confirmed phase still finishes.
-- D1-6: one audit entry for each denial. A denial also disables the trigger, and the disable writes its own record of who did it and why.
+- D1-6: one audit entry for each denial. A denial also disables the trigger, the drift schedule or the scheduled change that started the step. The disable writes its own record of who did it and why.
 - D1-7: roadmap step 5 names the confirmed phase and the setting, and says "approval".
 - Effect: open questions 1, 2, 3, 4, 5 and 7 of the earlier draft are answered.
 - Conflict: none. D1-3 keeps the recommended default of ADR 354 decision 2.
