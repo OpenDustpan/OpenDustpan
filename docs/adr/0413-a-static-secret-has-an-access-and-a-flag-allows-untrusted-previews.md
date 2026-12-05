@@ -1,6 +1,6 @@
 # 413. A static secret has an access, and a flag allows untrusted previews
 
-Status: accepted · 2026-12-05. Records decisions of the project owner of 5 December 2026, relayed by the lead, and one decision of the lead
+Status: accepted · 2026-12-05. Records decisions of the project owner of 5 December 2026, relayed by the lead, and decisions of the lead
 
 Changes:
 
@@ -8,6 +8,8 @@ Changes:
 - Extends ADR 201 decisions 6 and 7: an entry can carry an access. A read entry or a login block can carry the flag "allowed for untrusted previews". A write entry can carry the flag "allowed for review-unit applies".
 - Extends ADR 412: closes the credential question of its "Not decided here".
 - Extends ADR 412 decision 3: a review unit applies on each push with the flagged write entries of the sandbox profile that `reviewUnits` names. With no such entry, review units are plan-only.
+- Changes ADR 407 decision 6: an apply on each push of a review unit in the mode `apply` is the only added automatic start.
+- Changes ADR 267 decision 9: an apply on each push of a review unit in the mode `apply` is the only added automatic start.
 
 ## Context
 
@@ -51,6 +53,11 @@ RFC 143 asks how an untrusted ref can preview a unit whose profile holds a stati
    - The server judges nothing about the key.
    - A review unit applies on each push (ADR 407 decision 6, ADR 412 decision 3). The apply uses the flagged write entries.
    - The plans of a review unit use the flagged read entries (decision 2).
+   - The source of these read entries depends on the mode (lead, 2026-12-05):
+     - In the mode `apply`, plans read the flagged read entries of the sandbox profile. So the plan matches the apply.
+     - In plan-only mode, plans read the flagged read entries of the source unit, as decision 5 says.
+     - This refines decision 5. Decision 5 answered for plan-only review units, before a review unit had an apply credential.
+   - An apply on each push of a review unit in the mode `apply` is the only automatic start that this decision adds (lead, 2026-12-05). It changes ADR 407 decision 6 and ADR 267 decision 9.
    - The preview approvals and the input-path rules of RFC 143 apply to the plans and to the applies.
    - When `reviewUnits` names no sandbox profile, review units are plan-only.
    - When the profile has no flagged write entry, review units are plan-only.
@@ -59,7 +66,7 @@ RFC 143 asks how an untrusted ref can preview a unit whose profile holds a stati
 ## Not decided here
 
 - The names and the syntax of the access and of the flag in the profile document. The OpenSpec change gives them, inside the entry rules of ADR 201.
-- The name and the syntax of the flag "allowed for review-unit applies", and the shape of the sandbox profile reference in `reviewUnits`. The OpenSpec change gives them. The reference is a stable ID (ADR 362).
+- The name and the syntax of the flag "allowed for review-unit applies", and the shape of the sandbox profile reference in `reviewUnits`. The OpenSpec change gives them. The reference is a stable ID (ADR 362). Issue 4788 tracks the build of the access and of the two flags.
 
 ## Consequences
 
@@ -76,3 +83,8 @@ RFC 143 asks how an untrusted ref can preview a unit whose profile holds a stati
   now says "decisions of the project owner". The "Changes" list gets an
   item for ADR 412 decision 3, and the item for ADR 201 names the new flag.
   Decisions 1 to 6 do not change.
+- 2026-12-05, amendment (ADR 413), with the lead's word of 2026-12-05:
+  decision 7 gets the source of the plan read entries for each mode. This
+  refines decision 5. The "Changes" list gets items for ADR 407 decision 6
+  and ADR 267 decision 9: an apply on each push of a review unit in the mode
+  `apply` is the only added automatic start.
