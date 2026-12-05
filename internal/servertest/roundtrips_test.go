@@ -1830,13 +1830,19 @@ func restoreModel() costModel {
 			droppedRunnerCredentialTrips + proxyRuleSetTrips + poolProxySettingsTrips + sharingRuleTrips + trustBundleTrips +
 			updateLeaseExpireTrips + swappedSettingTrips + settingChangeEntryTrips - eventReceiptTrips - profileOpenSessionTrips +
 			firstAdministratorTrips + claimTableTrips + housekeepingSeedTrips + agentConnectionTablesTrips +
-			redactionTablesTrips + stagedAgentRecordCheckTrips,
+			redactionTablesTrips + stagedAgentRecordCheckTrips + replaySearchPathTrips,
 		perTable:     7 + claimReadTrips,
 		perOther:     2,
 		perMigration: 2,
 		perUnit:      maintenanceScans + stateVersionReads,
 	}
 }
+
+// replaySearchPathTrips is the change in the fixed part for the search path of
+// the replay of the revocation journal: the replay sets it with one SET LOCAL
+// statement, and then runs its queries without a schema name. The count does
+// not grow with the journal or the units.
+const replaySearchPathTrips = 1
 
 // housekeepingSeedTrips is the change in the fixed part for the housekeeping
 // principals and their grants. The baseline seeds them, so the staged schema
