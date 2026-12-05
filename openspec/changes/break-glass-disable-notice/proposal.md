@@ -13,7 +13,8 @@ The user path this change must make work:
 1. **API.** An administrator disables one of two working break-glass accounts. The change keep-two-working-break-glass accepts it and names the live count.
 2. **Notification.** Every administrator of the installation gets one notice of type break-glass.disabled. It names the account, the person who disabled it and the number of working break-glass accounts that stay.
 3. **One record.** The disable, its audit entry and the notice commit in one store transaction. A disable never exists without its notice, and a notice never exists without its disable.
-4. **Docs page.** The guide for break-glass accounts names the notice, its recipients and where to read it.
+4. **One path.** No other path disables a break-glass account. The service and the store refuse a plain disable of one.
+5. **Docs page. The guide for break-glass accounts names the notice, its recipients and where to read it.
 
 Errors the person may hit, and the one command that helps:
 
@@ -37,10 +38,15 @@ Evidence for the claims above:
 - A NEW method `WritesBreakGlassNotice` of `principal.Service`. It reports whether the principal store meets the NEW port.
 - The channel is the notification outbox of the server scope (@server). The store appends the notice in the transaction of the disable, as ADR 145 decision 7 requires.
 - The recipients are the administrators of the installation (`Recipient{Admins: true}`). The administrator who disabled the account and the holder of the disabled account are administrators too, so they get the notice as well. No recipient list is a code rule.
-- The severity is warning. The summary is a fixed template that holds IDs only. It never holds a display name.
+- The severity is warning. The summary is a fixed template that holds IDs and a kind only. It never holds a display name or a subject.
 - The attributes are the NEW notification attribute keys `principal.id`, `actor.kind`, `actor.id`, `disabled.at` and `working.remaining`.
+- `actor.id` is the stable principal ID of the actor. The service reads it with `GetPrincipalBySubject` (main). The bootstrap token has no record, so its `actor.id` is `unknown`.
 - The store writes `working.remaining`. It is the count of working break-glass accounts after the disable, read in the same transaction.
 - The audit entry of the disable commits with the notice. A refused or failed disable stores nothing and writes the failure entry of the route.
+- The audit entry of the disable names the notice. The store adds the changes `notice.type`, `notice.dedupe-key` and `working.remaining` in the transaction, with `inRevokingTxOf` (main).
+- A NEW error `principal.ErrBreakGlassNeedsNotice`. `Service.DisablePrincipal` refuses a break-glass target with it, after `loadGuardedPrincipal`.
+- `Store.DisablePrincipal` in both SQL stores reads the row in its transaction and refuses a break-glass row with the same error. Only `DisableBreakGlassWithNotice` disables a break-glass account.
+- The sign-in service calls `Store.DisablePrincipal` directly. The store refusal covers that path too.
 - The disable handler reads the kind of the target before the store write. A failed read, or a kind that `principal.ParseKind` does not know, refuses the disable (fail closed).
 - The disable handler calls `DisableBreakGlass` for a break-glass target and `DisablePrincipal` for any other target. It uses the principal service that the handler already holds.
 - `newServerHandler` writes one Warn log line at startup when the principal store does not meet the NEW port.
@@ -57,7 +63,8 @@ Out of scope:
 
 - The guard of disable, delete and restore (change keep-two-working-break-glass, which this change depends on).
 - The guard of the other writes (change break-glass-floor-other-writes).
-- A notice for a delete, an enable or a use of a break-glass account. The type break-glass.used exists on main.
+- A notice for a delete, a restore, an enable or a use of a break-glass account. ADR 306 decision 4 names the disable only. The type break-glass.used exists on main.
+- The delete and the restore of a break-glass account keep the guard of keep-two-working-break-glass. This change does not change them.
 - A new sink, a new channel kind or a new recipient kind.
 
 Depends on:
@@ -87,6 +94,9 @@ Each fact names its file, line and function on main. The change specifies only t
 - The e2e suite reads the outbox of @server from the database. ((read only) `e2e/passkey_signin.go:247 (func readServerRecords)`)
 - The catalog of notification types has the alert type for the removal alert and three break-glass types. (`pkg/notify/notify.go:131 (const MembershipMassRemoval)`, `pkg/notify/notify.go:103 (const BreakGlassUsed)`)
 - The route of the disable and its audit entry. (`internal/api/server/principals.go:1053 (func disablePrincipal)`, `internal/api/server/principals.go:644 (route POST principalPath+"/disable")`)
+- `inRevokingTxOf` lets the function of the transaction add audit changes before the append. ((read only) `internal/store/postgres/maintenance_revocations.go:56`, (read only) `internal/store/sqlite/maintenance_revocations.go:48`)
+- The sign-in service disables a principal through the store, not the service. ((read only) `internal/signinsvc/refuse.go:292 (func disable)`)
+- The store reads a principal by subject. ((read only) `pkg/principal/store.go:55 (GetPrincipalBySubject)`)
 - The disable handler reads the target before the write, through `switchPrincipal`. ((read only) `internal/api/server/principals.go:1025 (svc.GetPrincipal in func switchPrincipal)`)
 - A refused principal change writes one failure entry with the action of the route. ((read only) `internal/api/server/principals.go:518 (appendServerChangeReason in func servePrincipalChange)`)
 - The principal service disables a principal after its guard. (`pkg/principal/service.go:457 (func DisablePrincipal)`, (read only) `pkg/principal/service.go:1236 (func loadGuardedPrincipal)`)
@@ -111,7 +121,7 @@ Each quote is copied from the file in `docs/adr/`. Search: `rg -n -i 'break-glas
 - Quote, decision 4: "Each disable writes an audit entry. Each disable notifies the other admins."
 - Quote, decision 3: "each disable is audited and notifies the other admins".
 - Quote, decision 6: "Delete and sweep follow the same "not the last one" rule."
-- Effect: This change makes decision 4 true for each stored disable through the API. The notice commits with the disable, so no stored disable lacks its notice. The actor gets the notice too, because `Recipient{Admins: true}` is the only recipient kind for the administrators.
+- Effect: This change makes decision 4 true for each stored disable of a break-glass account. Every other disable path refuses a break-glass account. The notice commits with the disable, so no stored disable lacks its notice. The actor gets the notice too, because `Recipient{Admins: true}` is the only recipient kind for the administrators.
 - Conflict: none.
 
 **ADR 145: One notification model with sinks for email, chat and signed webhooks** (not owner-tagged).
@@ -151,6 +161,8 @@ Questions considered and answered:
 - What happens when the principal store cannot write both in one transaction? The disable of a break-glass account is refused before any write. A Warn line at startup names this.
 - How does the service know that the account is break-glass? It reads the stored record by stable ID. The store reads the flag again in the transaction.
 - Which count does the notice show? The working count, under the name `working.remaining`. The store reads it in the transaction of the disable.
+- Can another path disable a break-glass account without the notice? No. The service and both stores refuse it with `ErrBreakGlassNeedsNotice`.
+- Which read decides? The read of the row in the store transaction. The service read gives an early refusal only.
 - Does the notice change the floor? No. The floor guard of the change keep-two-working-break-glass runs in the same transaction, before the append.
 
 Drafted by the spec factory of the spec compiler from the roadmap, the issues and the ADRs.

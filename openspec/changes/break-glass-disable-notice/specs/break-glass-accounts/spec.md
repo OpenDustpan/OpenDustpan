@@ -2,7 +2,7 @@
 
 ### Requirement: Disable notice
 
-When the disable of a break-glass account is stored, the server SHALL append one notification of type `break-glass.disabled` for the administrators. Its severity SHALL be warning, and its outbox SHALL be the outbox of the server scope. The notification SHALL name the stable ID of the account, the actor and the number of working break-glass accounts that stay. Its summary SHALL hold only the account ID, the actor kind and the actor ID.
+When the disable of a break-glass account is stored, the server SHALL append one notification of type `break-glass.disabled` for the administrators. Its severity SHALL be warning, and its outbox SHALL be the outbox of the server scope. The notification SHALL name the stable ID of the account and the stable principal ID of the actor. It SHALL name the number of working break-glass accounts that stay. Its summary SHALL hold only the account ID, the actor kind and the actor ID.
 
 #### Scenario: Disable of one of two working accounts
 
@@ -25,6 +25,12 @@ When the disable of a break-glass account is stored, the server SHALL append one
 - **WHEN** the display name of the disabled account holds a CR, an LF or markup
 - **THEN** the summary of the notification holds no part of the display name
 - **AND** the summary holds the stable ID of the account
+
+#### Scenario: Actor named by stable ID
+
+- **WHEN** the subject of the actor holds markup
+- **THEN** the attribute `actor.id` is the stable principal ID of the actor
+- **AND** the summary holds no part of the subject
 
 #### Scenario: Read of the target fails
 
@@ -53,6 +59,13 @@ The principal store SHALL write the disable of a break-glass account, its audit 
 - **AND** one audit entry of outcome failure exists with the reason `principal.break-glass-notice-failed`
 - **AND** one Warn log line names the account ID and the cause
 
+#### Scenario: Audit entry names the notice
+
+- **WHEN** an administrator disables one of two working break-glass accounts
+- **THEN** the stored audit entry of the disable holds the change `notice.type` with the value `break-glass.disabled`
+- **AND** it holds the change `notice.dedupe-key` with the dedupe key of the notice
+- **AND** it holds the change `working.remaining` with the value 1
+
 #### Scenario: Disable failure
 
 - **WHEN** the disable write or its audit entry fails
@@ -77,9 +90,31 @@ The principal store SHALL write the disable of a break-glass account, its audit 
 - **WHEN** the server starts with a principal store that cannot write the disable and the notice in one transaction
 - **THEN** the server writes one Warn log line at startup
 
+### Requirement: Only the disable with notice disables a break-glass account
+
+The principal service and the principal store SHALL refuse a disable of a break-glass account on every path except the disable with notice. Each layer SHALL refuse it alone, with the error `ErrBreakGlassNeedsNotice`.
+
+#### Scenario: Plain disable through the service
+
+- **WHEN** a caller disables a break-glass account through the plain disable of the principal service
+- **THEN** the service returns `ErrBreakGlassNeedsNotice`
+- **AND** the store write is not called
+
+#### Scenario: Plain disable through the store
+
+- **WHEN** a caller disables one of two working break-glass accounts through the plain disable of the store
+- **THEN** the store returns `ErrBreakGlassNeedsNotice`
+- **AND** no disable, no audit entry and no notification are stored
+
+#### Scenario: Disable from the sign-in service
+
+- **WHEN** the sign-in service disables a principal that the store reads as a break-glass account
+- **THEN** the store refuses the disable
+- **AND** the account stays enabled
+
 ### Requirement: Disable notice checks the account
 
-The principal service SHALL read the account by its stable ID before the store write. The service and the store SHALL each refuse the disable with notice when the account is not a break-glass account.
+The principal service SHALL read the account by its stable ID before the store write. The service and the store SHALL each refuse the disable with notice when the account is not a break-glass account. The read of the store in the transaction SHALL decide.
 
 #### Scenario: Not a break-glass account
 
