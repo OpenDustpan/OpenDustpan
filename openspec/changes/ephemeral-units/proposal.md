@@ -104,7 +104,7 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 > - Ephemeral units are not available without a runner. The server refuses a destroy time on a unit with no runner that can destroy it.
 
-- Changed by: ADR 409 extends decision 3 (a blueprint may carry an explicit `afterDestroy`). ADR 409 changes decision 8 and extends decisions 5 and 9; they do not touch this change. Current rule: "this ADR, with ADR 409".
+- Changed by: ADR 409 extends decision 3 (a blueprint may carry an explicit `afterDestroy`). ADR 412 extends decision 3 (a review unit). ADR 409 changes decision 8 and extends decisions 5 and 9; they do not touch this change. Current rule: "this ADR, with ADR 409, 412".
 - Effect: design decisions 4 and 5 and "Runner pool required" follow decisions 3, 4 and 5. Both origins need `afterDestroy`, the namespace maximum and a runner pool.
 - Conflict: none.
 
@@ -120,15 +120,24 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 > 2. **Review units in Milestone 5 (owner, 2026-12-05).** Milestone 5 gives a temporary stack or workspace for each open review request. The server makes it for the review request and removes it when the review request closes.
 
-- Changed by: ADR 409 changes decision 1 only. Decision 2 has no change. Current rule: "this ADR, with ADR 409".
+- Changed by: ADR 409 changes decision 1; ADR 412 extends decision 2. Current rule: "this ADR, with ADR 409, 412".
 - Effect: the origin `review-request` is the model under each review unit. The end call of design decision 6 gives the removal on close.
 - Conflict: none.
 
-**ADR 412: A review unit is an ephemeral unit of a review request** (owner, 2026-12-05). Pull request 4783 writes this ADR. It is not on main yet, so this check gives its decisions in short form and quotes no line.
+**ADR 412: A review unit is an ephemeral unit of a review request** (owner, 2026-12-05)
 
-- Review units and ephemeral units are different use cases of one feature. A review unit is an ephemeral unit that a review request starts and ends.
-- One ephemeral-unit model has two origins. A developer starts the origin "blueprint" through the API. The server starts the origin "review request" when the review request opens.
-- For the origin "review request", the server creates the unit at the head SHA from the code of the source unit. It updates the unit on each push. It ends the unit when the review request closes or merges. The time to live is a safety net. `afterDestroy` is required.
+> 2. **One model, two origins (owner, 2026-12-05).** One ephemeral-unit model has two origins:
+>    - A blueprint. A developer starts the unit through the API.
+>    - A review request. The server starts the unit when the review request opens.
+
+> 3. **The lifecycle of the origin "review request" (owner, 2026-12-05).**
+>    - The server creates the unit at the head SHA, from the code of the source unit.
+>    - The server updates the unit on each push.
+>    - The server ends the unit when the review request closes or merges.
+>    - The time to live is a safety net.
+>    - `afterDestroy` is required.
+
+- Changed by: none. Current rule: "this ADR".
 - Effect: design decision 6 (origin), the end call and the refusal to remove the expiry of a unit of the origin `review-request`.
 - Conflict: none. ADR 407 decisions 3, 4 and 5 hold for both origins.
 

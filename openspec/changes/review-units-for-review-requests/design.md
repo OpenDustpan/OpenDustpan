@@ -1,6 +1,6 @@
 ## Context
 
-A review unit is an ephemeral unit that a review request starts and ends (owner, 2026-12-05; ADR 412, not on main yet). The change `ephemeral-units` builds the model with the two origins `blueprint` and `review-request`. It gives the service calls `StartForReviewRequest` and `End`, the expiry, the destroy path and `afterDestroy`. This change is the trigger: it reads the forge events and calls those service calls.
+A review unit is an ephemeral unit that a review request starts and ends (owner, 2026-12-05; ADR 412). The change `ephemeral-units` builds the model with the two origins `blueprint` and `review-request`. It gives the service calls `StartForReviewRequest` and `End`, the expiry, the destroy path and `afterDestroy`. This change is the trigger: it reads the forge events and calls those service calls.
 
 Main already has the review request record (`pkg/reviewrequest`), the forge port with the review states (`pkg/forge`, `forge.ReviewClosed`) and the run triggers (`pkg/trigger`). The changes `start-plan-on-push-review` and `report-plans-on-review-request` give the plan of each push, one status and one summary comment.
 
