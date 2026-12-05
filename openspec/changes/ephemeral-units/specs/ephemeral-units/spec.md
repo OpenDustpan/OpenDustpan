@@ -36,6 +36,26 @@ When a Developer requests an ephemeral unit from a blueprint, the server SHALL s
 - **WHEN** a Developer requests an ephemeral unit with `afterDestroy` from a blueprint that also sets `afterDestroy`
 - **THEN** the server stores the request value, and the unit read shows it with the source `request`.
 
+#### Scenario: Blueprint without a value and create without a value refused
+- **WHEN** a Developer requests an ephemeral unit without `afterDestroy` from a blueprint that has no `afterDestroy`
+- **THEN** the server refuses the request with 422 after-destroy required and stores nothing.
+
+#### Scenario: Blueprint save with an unknown afterDestroy refused
+- **WHEN** a blueprint author saves a blueprint with an `afterDestroy` value other than `keep` or `delete`
+- **THEN** the server refuses the save with 422 and stores nothing.
+
+#### Scenario: Absent blueprint value stays absent
+- **WHEN** a blueprint author saves a blueprint without `afterDestroy`, and the blueprint is read or copied into a new version
+- **THEN** the store, the read and the copy hold no `afterDestroy` value, and the audit entry of the save names its author.
+
+#### Scenario: Change through the settings route
+- **WHEN** a principal changes `afterDestroy` of a unit through PUT /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/settings
+- **THEN** the server stores the new value with the source `request` and writes an audit entry with the old and the new value.
+
+#### Scenario: Blueprint change does not change existing units
+- **WHEN** a blueprint author changes `afterDestroy` of a blueprint
+- **THEN** the `afterDestroy` value and source of each existing unit from that blueprint stay the same.
+
 #### Scenario: Expiry stored normalized
 - **WHEN** a Developer requests an ephemeral unit with a valid time to live
 - **THEN** the unit read returns the expiry as Unix milliseconds.
