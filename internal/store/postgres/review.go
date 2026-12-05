@@ -13,6 +13,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
 
@@ -236,9 +237,10 @@ func scopeTarget(obj identity.Object) string {
 }
 
 // ReviewUnits implements access.ReviewStore: the stacks and the workspaces
-// of units, deleted ones included. It reads each unit in the namespace of its
-// reference, so the ID of a unit of another namespace returns nothing.
-func (s *Store) ReviewUnits(ctx context.Context, units []access.UnitRef) (map[string]access.UnitState, error) {
+// of units, deleted ones included, keyed by reference. It reads each unit in
+// the namespace of its reference, so the ID of a unit of another namespace
+// returns nothing. It runs two queries for each namespace in units.
+func (s *Store) ReviewUnits(ctx context.Context, units []access.UnitRef) (map[access.UnitRef]access.UnitState, error) {
 	byNamespace := make(map[string][]string)
 
 	for _, unit := range units {
@@ -246,7 +248,7 @@ func (s *Store) ReviewUnits(ctx context.Context, units []access.UnitRef) (map[st
 		byNamespace[ns] = append(byNamespace[ns], unit.ID)
 	}
 
-	out := make(map[string]access.UnitState, len(units))
+	out := make(map[access.UnitRef]access.UnitState, len(units))
 
 	for _, ns := range slices.Sorted(maps.Keys(byNamespace)) {
 		split := splitUnitIDs(byNamespace[ns])
@@ -265,7 +267,7 @@ func (s *Store) ReviewUnits(ctx context.Context, units []access.UnitRef) (map[st
 
 // reviewStacks puts the state of each stack with an ID in ids and in the
 // namespace ns in out.
-func (s *Store) reviewStacks(ctx context.Context, ns string, ids []string, out map[string]access.UnitState) error {
+func (s *Store) reviewStacks(ctx context.Context, ns string, ids []string, out map[access.UnitRef]access.UnitState) error {
 	if len(ids) == 0 {
 		return nil
 	}
@@ -275,20 +277,18 @@ func (s *Store) reviewStacks(ctx context.Context, ns string, ids []string, out m
 		return fmt.Errorf("read stacks of grants: %w", err)
 	}
 
-	for i := range rows {
-		// Defense in depth: the query selects by namespace. This check stays so
-		// that a change of the query cannot return a unit of another namespace.
-		// It does not rely on the query.
-		if rows[i].Namespace != ns {
-			continue
-		}
+	// Defense in depth: the query selects by namespace. This filter stays so
+	// that a change of the query cannot return a unit of another namespace. It
+	// does not rely on the query.
+	rows = keepNamespace(ns, rows, func(r *db.ReviewStacksByIDsRow) string { return r.Namespace })
 
+	for i := range rows {
 		obj, objErr := unitObject(pulumiTool, rows[i].Namespace, rows[i].Project+"/"+rows[i].Name)
 		if objErr != nil {
 			return objErr
 		}
 
-		out[rows[i].ID] = access.UnitState{Object: obj.WithUnitID(rows[i].ID), Deleted: rows[i].DeletedAtMs.Valid}
+		out[access.UnitRef{ID: rows[i].ID, Namespace: namespace.Name(ns)}] = access.UnitState{Object: obj.WithUnitID(rows[i].ID), Deleted: rows[i].DeletedAtMs.Valid}
 	}
 
 	return nil
@@ -297,7 +297,7 @@ func (s *Store) reviewStacks(ctx context.Context, ns string, ids []string, out m
 // reviewWorkspaces puts the state of each workspace with an ID in ids and in
 // the namespace ns in out.
 func (s *Store) reviewWorkspaces(
-	ctx context.Context, ns string, ids []string, out map[string]access.UnitState,
+	ctx context.Context, ns string, ids []string, out map[access.UnitRef]access.UnitState,
 ) error {
 	if len(ids) == 0 {
 		return nil
@@ -308,21 +308,34 @@ func (s *Store) reviewWorkspaces(
 		return fmt.Errorf("read workspaces of grants: %w", err)
 	}
 
-	for i := range rows {
-		// Defense in depth: see reviewStacks.
-		if rows[i].Namespace != ns {
-			continue
-		}
+	// Defense in depth: see reviewStacks.
+	rows = keepNamespace(ns, rows, func(r *db.ReviewWorkspacesByIDsRow) string { return r.Namespace })
 
+	for i := range rows {
 		obj, objErr := unitObject(opentofuTool, rows[i].Namespace, rows[i].Name)
 		if objErr != nil {
 			return objErr
 		}
 
-		out[rows[i].ID] = access.UnitState{Object: obj.WithUnitID(rows[i].ID), Deleted: rows[i].DeletedAtMs.Valid}
+		out[access.UnitRef{ID: rows[i].ID, Namespace: namespace.Name(ns)}] = access.UnitState{Object: obj.WithUnitID(rows[i].ID), Deleted: rows[i].DeletedAtMs.Valid}
 	}
 
 	return nil
+}
+
+// keepNamespace returns the rows whose namespace, read with namespaceOf, is
+// exactly ns. The comparison is exact: acme, ACME, acm, acme-x and the empty
+// name are five namespaces.
+func keepNamespace[R any](ns string, rows []R, namespaceOf func(*R) string) []R {
+	kept := make([]R, 0, len(rows))
+
+	for i := range rows {
+		if namespaceOf(&rows[i]) == ns {
+			kept = append(kept, rows[i])
+		}
+	}
+
+	return kept
 }
 
 // LastAccess implements access.ReviewStore: the latest last-use time of

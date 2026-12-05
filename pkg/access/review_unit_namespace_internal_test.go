@@ -19,10 +19,10 @@ type unitRefStore struct {
 	ReviewStore
 
 	asked  []UnitRef
-	answer map[string]UnitState
+	answer map[UnitRef]UnitState
 }
 
-func (s *unitRefStore) ReviewUnits(_ context.Context, units []UnitRef) (map[string]UnitState, error) {
+func (s *unitRefStore) ReviewUnits(_ context.Context, units []UnitRef) (map[UnitRef]UnitState, error) {
 	s.asked = append(s.asked, units...)
 
 	return s.answer, nil
@@ -58,7 +58,7 @@ func TestUnitStatesAskInTheNamespaceOfTheGrant(t *testing.T) {
 		unitGrantRow(reviewUnitObject(t, "beta", "db/prod", "stk-2")),
 	}
 	store := new(unitRefStore)
-	store.answer = map[string]UnitState{}
+	store.answer = map[UnitRef]UnitState{}
 
 	if _, err := new(Service).unitStates(t.Context(), store, rows); err != nil {
 		t.Fatalf("unitStates: %v", err)
@@ -70,36 +70,50 @@ func TestUnitStatesAskInTheNamespaceOfTheGrant(t *testing.T) {
 	}
 }
 
-// Layer: reviewEntry, as if the store had no namespace predicate. A store that
-// returns a unit of another namespace for the ID of a grant must not show the
-// name of that unit: the row shows no unit, and keeps the object of the grant.
-func TestReviewEntryDropsUnitOfAnotherNamespace(t *testing.T) {
+// Layer: the key of the states. One page has the same ID in two namespaces:
+// the grant in acme finds the unit of acme, and the grant in other finds no unit,
+// because the states are keyed by the reference and not by the ID.
+func TestReviewEntryFindsTheUnitOfItsOwnNamespaceByReference(t *testing.T) {
 	t.Parallel()
 
-	own := reviewUnitObject(t, "acme", "web/prod", "stk-1")
-	foreign := reviewUnitObject(t, "beta", "secret/prod", "stk-2")
-
-	// The grant names the ID stk-2 in acme. The leaky store answers with the unit of beta.
-	grantObj := reviewUnitObject(t, "acme", "gone/old", "stk-2")
-
-	states := map[string]UnitState{
-		"stk-1": {Object: own, Deleted: false},
-		"stk-2": {Object: foreign, Deleted: false},
-	}
+	own := reviewUnitObject(t, "acme", "web/prod", "stk-web")
+	inOther := reviewUnitObject(t, "other", "gone/old", "stk-web")
+	states := map[UnitRef]UnitState{{ID: "stk-web", Namespace: "acme"}: {Object: own, Deleted: false}}
 
 	var q ReviewQuery
 
-	good := reviewEntry(q, unitGrantRow(own), states, nil)
-	if good.ObjectState != ObjectLive || good.Row.Grant.Object.String() != "pulumi:acme/web/prod" {
-		t.Fatalf("own unit = %v %s, want live pulumi:acme/web/prod", good.ObjectState, good.Row.Grant.Object)
+	if got := reviewEntry(q, unitGrantRow(own), states, nil); got.ObjectState != ObjectLive {
+		t.Fatalf("grant in acme: state = %v, want live", got.ObjectState)
 	}
 
-	bad := reviewEntry(q, unitGrantRow(grantObj), states, nil)
-	if bad.ObjectState != ObjectPurged {
-		t.Fatalf("unit of another namespace: state = %v, want purged", bad.ObjectState)
+	got := reviewEntry(q, unitGrantRow(inOther), states, nil)
+	if got.ObjectState != ObjectPurged || got.Row.Grant.Object.String() != "pulumi:other/gone/old" {
+		t.Fatalf("grant in other: %v %s, want purged, with the object of the grant", got.ObjectState, got.Row.Grant.Object)
 	}
+}
 
-	if got := bad.Row.Grant.Object.String(); got != "pulumi:acme/gone/old" {
-		t.Fatalf("object = %s, want the object of the grant, with no name from beta", got)
+// Layer: reviewEntry, as if the store had no namespace predicate. A store that
+// returns a unit of another namespace under the reference of a grant must not
+// show the name of that unit: the row shows no unit, and keeps the object of the
+// grant. The check of the namespace is the only guard here, because the key
+// is the reference of the grant already.
+func TestReviewEntryDropsUnitOfAnotherNamespace(t *testing.T) {
+	t.Parallel()
+
+	for _, ns := range []namespace.Name{"beta", "ACME", "acm", "acme-x"} {
+		foreign := reviewUnitObject(t, ns, "secret/prod", "stk-2")
+		grantObj := reviewUnitObject(t, "acme", "gone/old", "stk-2")
+		states := map[UnitRef]UnitState{{ID: "stk-2", Namespace: "acme"}: {Object: foreign, Deleted: false}}
+
+		var q ReviewQuery
+
+		bad := reviewEntry(q, unitGrantRow(grantObj), states, nil)
+		if bad.ObjectState != ObjectPurged {
+			t.Fatalf("unit of namespace %q: state = %v, want purged", ns, bad.ObjectState)
+		}
+
+		if got := bad.Row.Grant.Object.String(); got != "pulumi:acme/gone/old" {
+			t.Fatalf("unit of namespace %q: object = %s, want the object of the grant", ns, got)
+		}
 	}
 }

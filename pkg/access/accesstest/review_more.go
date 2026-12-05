@@ -497,11 +497,11 @@ func testReviewUnits(t *testing.T, s access.Store) {
 		t.Fatalf("review units = %v, want the stack and the workspace", got)
 	}
 
-	if web := got["stk-web"]; web.Deleted || web.Object.String() != "pulumi:acme/web/prod" {
+	if web := got[access.UnitRef{ID: "stk-web", Namespace: "acme"}]; web.Deleted || web.Object.String() != "pulumi:acme/web/prod" {
 		t.Errorf("stack = %+v, want pulumi:acme/web/prod, live", web)
 	}
 
-	if ws := got["ws-network"]; !ws.Deleted || ws.Object.String() != "opentofu:acme/network" ||
+	if ws := got[access.UnitRef{ID: "ws-network", Namespace: "acme"}]; !ws.Deleted || ws.Object.String() != "opentofu:acme/network" ||
 		ws.Object.UnitID() != "ws-network" {
 		t.Errorf("workspace = %+v, want opentofu:acme/network, deleted, with its name at the delete", ws)
 	}
@@ -509,9 +509,9 @@ func testReviewUnits(t *testing.T, s access.Store) {
 
 // testReviewUnitsNamespace sends hostile input to the namespace predicate of
 // ReviewUnits: the stable ID of a unit of acme with the namespace of another
-// namespace returns nothing, with a name of a namespace that exists or one that
-// does not, and a request that mixes both returns only the unit of its own
-// namespace.
+// namespace (a namespace that does not exist, a prefix, a longer name, another
+// case, or the empty name) returns nothing, and a request with the same ID in two
+// namespaces returns only the key of the namespace that holds the unit.
 func testReviewUnitsNamespace(t *testing.T, s access.Store) {
 	t.Helper()
 
@@ -523,7 +523,7 @@ func testReviewUnitsNamespace(t *testing.T, s access.Store) {
 
 	ctx := t.Context()
 
-	for _, ns := range []namespace.Name{"other", "acm", "acme-x", "ACME"} {
+	for _, ns := range []namespace.Name{"other", "acm", "acme-x", "ACME", ""} {
 		got, err := rs.ReviewUnits(ctx, []access.UnitRef{
 			{ID: "stk-web", Namespace: ns}, {ID: "ws-network", Namespace: ns},
 		})
@@ -536,14 +536,21 @@ func testReviewUnitsNamespace(t *testing.T, s access.Store) {
 		}
 	}
 
-	got, err := rs.ReviewUnits(ctx, []access.UnitRef{
-		{ID: "stk-web", Namespace: "other"}, {ID: "ws-network", Namespace: "acme"},
-	})
+	// The same ID in two namespaces is two references: only the reference in
+	// its own namespace has a unit, and the other one has none.
+	acme := access.UnitRef{ID: "stk-web", Namespace: "acme"}
+	other := access.UnitRef{ID: "stk-web", Namespace: "other"}
+
+	got, err := rs.ReviewUnits(ctx, []access.UnitRef{other, acme, {ID: "ws-network", Namespace: ""}})
 	if err != nil {
 		t.Fatalf("review mixed units: %v", err)
 	}
 
-	if _, leaked := got["stk-web"]; leaked || len(got) > 1 {
-		t.Errorf("mixed request = %v, want only ws-network (stk-web has another namespace)", got)
+	if _, leaked := got[other]; leaked {
+		t.Errorf("mixed request has a unit for %+v, a namespace that does not hold it: %v", other, got)
+	}
+
+	if _, found := got[acme]; !found || len(got) != 1 {
+		t.Errorf("mixed request = %v, want only the key %+v", got, acme)
 	}
 }

@@ -194,10 +194,12 @@ type ReviewStore interface {
 	// group at q.AsOfMs.
 	CallerGrants(ctx context.Context, q CallerGrantsQuery) ([]ReviewRow, int64, error)
 	// ReviewUnits returns the unit of each reference in units that the store
-	// keeps in the namespace of the reference, a deleted one included. An ID
-	// with no unit in that namespace (a purged one, an ID of no unit, or the
-	// ID of a unit of another namespace) is not in the map.
-	ReviewUnits(ctx context.Context, units []UnitRef) (map[string]UnitState, error)
+	// keeps in the namespace of the reference, a deleted one included, keyed
+	// by the reference. A reference with no unit in its namespace (a purged
+	// one, an ID of no unit, or the ID of a unit of another namespace) is not
+	// in the map. The same ID in two namespaces is two keys. The store runs two
+	// queries for each namespace in units.
+	ReviewUnits(ctx context.Context, units []UnitRef) (map[UnitRef]UnitState, error)
 	// LastAccess returns, for each principal ID in principalIDs, the latest
 	// last-use time of its access tokens and its console sessions. A
 	// principal with no used token and no session is not in the map. It
