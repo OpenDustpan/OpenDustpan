@@ -7,6 +7,10 @@ Changed by:
 - ADR 199 changes decisions 4 and 6: a file set in the run order and
   DUSTPAN_SNAPSHOT.
 - ADR 330 extends decision 6: the CA bundle and the proxy variables of the tool steps.
+- ADR 414 extends decision 5: the launcher also sweeps the processes that leave the process group.
+- ADR 414 extends decision 9: the sweep after the `SIGKILL` to the group.
+- ADR 414 extends decision 11: every process of the step ends before the next step.
+- ADR 414 extends: answers the open question on limits of the CPU and the memory.
 
 ## Context
 
