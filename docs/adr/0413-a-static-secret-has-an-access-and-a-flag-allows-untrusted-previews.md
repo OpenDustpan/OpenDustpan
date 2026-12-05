@@ -1,6 +1,6 @@
 # 413. A static secret has an access, and a flag allows untrusted previews
 
-Status: accepted · 2026-12-05. Records a decision of the project owner of 5 December 2026, relayed by the lead
+Status: accepted · 2026-12-05. Records a decision of the project owner of 5 December 2026, relayed by the lead, and one decision of the lead
 
 Changes:
 
@@ -37,11 +37,15 @@ RFC 143 asks how an untrusted ref can preview a unit whose profile holds a stati
 3. **The proxy (owner, 2026-12-05).** The docs and the console recommend the job proxy. The proxy is never required.
 4. **Several profiles (owner, 2026-12-05).** A team can still split its credentials into several profiles through imports (ADR 201). It does not have to.
 5. **QRU-2 is closed (owner, 2026-12-05).** A review unit runs with the preview entries of its source unit: the read entries with the flag.
+6. **A static secret with no access (lead, 2026-12-05).** A static secret with no access goes to plans and to applies.
+   - The flag is the gate for untrusted previews. An unflagged entry already needs a preview approval. So this default does not open the untrusted path.
+   - A trusted plan runs only protected code.
+   - The API shows the effective access of each entry, for example `read+write (default)`.
+   - A profile can hold entries with `access: write` and entries with no access. Then a read of the profile carries a warning, for example "3 entries have no access. Plans receive them."
 
 ## Not decided here
 
 - The names and the syntax of the access and of the flag in the profile document. The OpenSpec change gives them, inside the entry rules of ADR 201.
-- What an open exports for a static secret that has no access.
 
 ## Consequences
 
