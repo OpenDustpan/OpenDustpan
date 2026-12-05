@@ -1064,6 +1064,79 @@ func TestNewJobServiceNeedsTheGateService(t *testing.T) {
 	}
 }
 
+// noDenialStore is a namespace store and a gate store that has no Append, so it
+// is no job.DenialAuditor.
+type noDenialStore struct {
+	namespaces
+	gate.Store
+}
+
+// namespaces names namespace.Store, so that noDenialStore can embed it beside
+// gate.Store.
+type namespaces = namespace.Store
+
+// TestNewJobServiceNeedsTheDenialAuditor proves the server starts no job when
+// the namespace store cannot record a refused start. The control row has every
+// other port, and the same settings build the service with the real store.
+func TestNewJobServiceNeedsTheDenialAuditor(t *testing.T) {
+	t.Parallel()
+
+	st := openCollectionStore(t)
+	now := time.Unix(0, 0).UTC()
+
+	cfg := defaultSettings()
+	cfg.namespaceStore = st
+	cfg.jobStore = st.Jobs()
+	cfg.inventoryReader = st
+	cfg.runners = st.Runners()
+	cfg.authorizer = identity.AdminOnly{}
+	cfg.now = func() time.Time { return now }
+
+	namespaces, err := namespace.NewService(namespace.Config{Store: st, Now: cfg.now, Installation: "eu-west"})
+	if err != nil {
+		t.Fatalf("namespace service: %v", err)
+	}
+
+	_, gates, err := newCollectionAndGateServices(cfg, namespaces)
+	if err != nil || gates.svc == nil {
+		t.Fatalf("gate service: %v, %v", gates.svc, err)
+	}
+
+	svc := services{
+		namespaces:   namespaces,
+		stacks:       nil,
+		updates:      nil,
+		secrets:      nil,
+		workspaces:   nil,
+		manualLocks:  nil,
+		tokens:       nil,
+		collections:  nil,
+		placements:   nil,
+		gates:        gates.svc,
+		stateWrite:   gates,
+		deleted:      nil,
+		claimSweeper: nil,
+		access:       nil,
+		tempAdmins:   nil,
+		issuer:       nil,
+	}
+
+	starter, err := newJobService(svc, cfg)
+	if starter == nil || err != nil {
+		t.Fatalf("newJobService with every port = %v, %v; want a service", starter, err)
+	}
+
+	cfg.namespaceStore = noDenialStore{namespaces: st, Store: st}
+	if _, ok := cfg.namespaceStore.(job.DenialAuditor); ok {
+		t.Fatal("the store of the case is a job.DenialAuditor")
+	}
+
+	starter, err = newJobService(svc, cfg)
+	if starter != nil || err != nil {
+		t.Fatalf("newJobService with no denial auditor = %v, %v; want no service", starter, err)
+	}
+}
+
 func driftRequest(unit identity.Object) job.StartRequest {
 	req := plannerRequest(unit)
 	req.Operation, req.Purpose = job.OperationRefresh, job.PurposeDriftCheck

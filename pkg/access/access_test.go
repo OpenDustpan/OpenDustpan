@@ -1009,16 +1009,40 @@ func newRedactService(t *testing.T, f *fixture, unit identity.Object) *redactSer
 	executors := []job.Executor{redactExecutor{Executor: nil}}
 
 	svc, err := job.NewService(job.ServiceConfig{
-		Store: &redactJobStore{Store: nil, j: j}, Units: ports, Planner: ports, Executors: executors,
-		Decider: ports, Authorizer: f.authz, Gates: ports, Fences: ports, Freezes: nil, Switches: nil,
-		Now: nil, NewID: nil, Log: slog.New(slog.DiscardHandler), Approvers: nil, Groups: nil, MaxPlanAge: 0,
-		Artifacts: arts, FreshGuard: freshstep.Guard{},
+		Store:      &redactJobStore{Store: nil, j: j},
+		Units:      ports,
+		Planner:    ports,
+		Executors:  executors,
+		Decider:    ports,
+		Authorizer: f.authz,
+		Gates:      ports,
+		Fences:     ports,
+		Denials:    redactDenials{},
+		Freezes:    nil,
+		Switches:   nil,
+		Now:        nil,
+		NewID:      nil,
+		Log:        slog.New(slog.DiscardHandler),
+		Approvers:  nil,
+		Groups:     nil,
+		MaxPlanAge: 0,
+		Artifacts:  arts,
+		FreshGuard: freshstep.Guard{},
 	})
 	if err != nil {
 		t.Fatalf("new job service: %v", err)
 	}
 
 	return &redactService{svc: svc, arts: arts, id: j.ID}
+}
+
+// redactDenials is the denial auditor of the redaction test: it accepts each
+// entry and keeps none.
+type redactDenials struct{}
+
+// Append implements job.DenialAuditor.
+func (redactDenials) Append(_ context.Context, _ namespace.Fence, e audit.Entry) (audit.Entry, error) {
+	return e, nil
 }
 
 // redactService is the real job service of the test with its log store.
