@@ -491,6 +491,8 @@ func hostileServerScope(t *testing.T) {
 	records := &scopeRecordingRecords{Records: st.Records(), calls: nil}
 	settings := &fakeRecordRetention{item: retentionItem("24"), err: nil, calls: 0}
 
+	serverBefore := len(pruneEntriesOf(t, st, audit.ServerScope))
+
 	res, err := newTestRecordPruner(records, namespaces, settings, pruneNow, nil).run(t.Context())
 	if err != nil {
 		t.Fatalf("run: %v", err)
@@ -508,8 +510,8 @@ func hostileServerScope(t *testing.T) {
 		t.Fatalf("acme record = %v, want gone", err)
 	}
 
-	if entries := pruneEntriesOf(t, st, audit.ServerScope); len(entries) != 0 {
-		t.Fatalf("entries of the server scope = %d, want 0", len(entries))
+	if entries := pruneEntriesOf(t, st, audit.ServerScope); len(entries) != serverBefore {
+		t.Fatalf("entries of the server scope = %d, want %d, the count before the prune", len(entries), serverBefore)
 	}
 }
 

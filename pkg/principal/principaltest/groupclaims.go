@@ -1001,9 +1001,12 @@ func testAuditEntriesCarryTheCall(t *testing.T, fx GroupClaimsFixture) {
 		t.Fatalf("actions = %v, want one add entry for each group", actionsOf(got))
 	}
 
+	// The store never puts an entry before the entry that precedes it. A
+	// new store holds install entries with the real time, so the time of an
+	// entry is not before the time of the call.
 	for i := range got {
-		if got[i].Subject != e.Subject || !got[i].At.Equal(e.At) || got[i].RequestID != e.RequestID {
-			t.Fatalf("entry = %+v, want the subject, the time and the request of the call", got[i])
+		if got[i].Subject != e.Subject || got[i].At.Before(e.At) || got[i].RequestID != e.RequestID {
+			t.Fatalf("entry = %+v, want the subject and the request of the call, and a time not before it", got[i])
 		}
 	}
 }

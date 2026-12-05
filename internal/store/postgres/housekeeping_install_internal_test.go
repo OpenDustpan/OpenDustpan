@@ -124,7 +124,7 @@ func TestHousekeepingInstallRollback(t *testing.T) {
 	t.Parallel()
 
 	s, _ := openHousekeepingStore(t)
-	execHousekeepingSQL(t, s, `DELETE FROM audit_entries WHERE scope = $1`, audit.ServerScope.String())
+	execHousekeepingSQL(t, s, `DELETE FROM audit_entries WHERE namespace = $1`, audit.ServerScope.String())
 	execHousekeepingSQL(t, s, `DELETE FROM grants WHERE role LIKE 'housekeeping-%'`)
 	execHousekeepingSQL(t, s, `UPDATE installation SET housekeeping_installed_at_ms = NULL WHERE id = 1`)
 	armHousekeepingAuditFault(t, s)
@@ -148,6 +148,52 @@ func TestHousekeepingInstallRollback(t *testing.T) {
 	}
 }
 
+// TestHousekeepingInstallStepWithMarkerWritesNonePG calls the step directly
+// with the marker set to a value: the conditional update changes no row and
+// the step writes no grant and no entry.
+func TestHousekeepingInstallStepWithMarkerWritesNonePG(t *testing.T) {
+	t.Parallel()
+
+	s, _ := openHousekeepingStore(t)
+
+	execHousekeepingSQL(t, s, `UPDATE installation SET housekeeping_installed_at_ms = $1 WHERE id = 1`, int64(1234))
+	beforeGrants := countHousekeepingGrantsPG(t, s)
+	beforeEntries := countServerAuditEntriesPG(t, s)
+
+	if err := s.installHousekeepingGrants(t.Context()); err != nil {
+		t.Fatalf("install with the marker set: %v", err)
+	}
+
+	got := readInstallMarkerPG(t, s)
+	if !got.Valid || got.Int64 != 1234 {
+		t.Fatalf("marker after the step = %v, want 1234", got)
+	}
+	if got := countHousekeepingGrantsPG(t, s); got != beforeGrants {
+		t.Fatalf("grants after the step = %d, want %d", got, beforeGrants)
+	}
+	if got := countServerAuditEntriesPG(t, s); got != beforeEntries {
+		t.Fatalf("audit entries after the step = %d, want %d", got, beforeEntries)
+	}
+}
+
+// TestHousekeepingInstallOpenFailsClosedPG proves that an Open whose install
+// step fails returns the error that wraps ErrHousekeepingInstall and the
+// server does not start.
+func TestHousekeepingInstallOpenFailsClosedPG(t *testing.T) {
+	t.Parallel()
+
+	s, dsn := openHousekeepingStore(t)
+	execHousekeepingSQL(t, s, `DELETE FROM audit_entries WHERE namespace = $1`, audit.ServerScope.String())
+	execHousekeepingSQL(t, s, `DELETE FROM grants WHERE role LIKE 'housekeeping-%'`)
+	execHousekeepingSQL(t, s, `UPDATE installation SET housekeeping_installed_at_ms = NULL WHERE id = 1`)
+	armHousekeepingAuditFault(t, s)
+	closeHousekeepingStore(t, s)
+
+	if _, err := Open(t.Context(), dsn); !errors.Is(err, access.ErrHousekeepingInstall) {
+		t.Fatalf("open with a failing install = %v, want ErrHousekeepingInstall", err)
+	}
+}
+
 // TestHousekeepingInstallConcurrentOpens proves that two opens at the same
 // time on one database write the grants of the install once, seven in total.
 func TestHousekeepingInstallConcurrentOpens(t *testing.T) {
@@ -156,7 +202,7 @@ func TestHousekeepingInstallConcurrentOpens(t *testing.T) {
 	serverPurposes := installServerPurposesPG(t)
 
 	s, dsn := openHousekeepingStore(t)
-	execHousekeepingSQL(t, s, `DELETE FROM audit_entries WHERE scope = $1`, audit.ServerScope.String())
+	execHousekeepingSQL(t, s, `DELETE FROM audit_entries WHERE namespace = $1`, audit.ServerScope.String())
 	execHousekeepingSQL(t, s, `DELETE FROM grants WHERE role LIKE 'housekeeping-%'`)
 	execHousekeepingSQL(t, s, `UPDATE installation SET housekeeping_installed_at_ms = NULL WHERE id = 1`)
 	closeHousekeepingStore(t, s)

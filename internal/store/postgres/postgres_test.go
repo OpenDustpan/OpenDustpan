@@ -94,6 +94,9 @@ func TestSharedConformance(t *testing.T) {
 // conformanceInstallTime is before every event time of the conformance
 // suites, so the install grants and their entries sit before every value a
 // suite writes or reads.
+//
+// A suite that uses it opens a store on an empty schema, because a clone of
+// the template database already holds the install of the real time.
 func conformanceInstallTime() time.Time {
 	return time.Date(2026, time.October, 13, 20, 0, 0, 0, time.UTC)
 }
@@ -110,7 +113,7 @@ func TestAccessConformance(t *testing.T) {
 	accesstest.Run(t, func(t *testing.T) access.Store {
 		t.Helper()
 
-		return openURLAt(t, isolatedURL(t, base), conformanceInstallTime())
+		return openURLAt(t, emptySchemaURL(t, base), conformanceInstallTime())
 	})
 }
 
@@ -221,7 +224,7 @@ func TestSessionConformance(t *testing.T) {
 	sessiontest.Run(t, func(t *testing.T) sessiontest.Store {
 		t.Helper()
 
-		return openURLAt(t, isolatedURL(t, base), conformanceInstallTime())
+		return openURLAt(t, emptySchemaURL(t, base), conformanceInstallTime())
 	})
 }
 
