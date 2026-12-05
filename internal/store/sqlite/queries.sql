@@ -885,6 +885,10 @@ LEFT JOIN namespaces AS ns ON ns.name = i.namespace
 LEFT JOIN manual_locks AS nl ON nl.kind = 'namespace' AND nl.object_id = ns.id
 WHERE i.unit_id = ?;
 
+-- name: GetUnitNamespaceByID :one
+-- The namespace of one live unit by its stable ID.
+SELECT namespace FROM inventory WHERE unit_id = ?;
+
 -- name: ListInventoryUnitLabels :many
 -- Every label of one live unit.
 SELECT label_key, label_value
@@ -1572,6 +1576,7 @@ WHERE p.deleted_at_ms IS NULL
   AND (CAST(sqlc.arg('high') AS TEXT) = '' OR p.subject < sqlc.arg('high'))
   AND (CAST(sqlc.arg('kind') AS TEXT) = '' OR p.kind = sqlc.arg('kind'))
   AND (CAST(sqlc.arg('namespace') AS TEXT) = '' OR p.namespace = sqlc.arg('namespace'))
+  AND (CAST(sqlc.arg('installation_only') AS INTEGER) = 0 OR p.namespace = '')
   AND (CAST(sqlc.arg('source') AS TEXT) = '' OR p.source = sqlc.arg('source'))
 ORDER BY p.subject
 LIMIT sqlc.arg('row_limit');
@@ -1583,6 +1588,7 @@ WHERE deleted_at_ms IS NULL
   AND (CAST(sqlc.arg('high') AS TEXT) = '' OR subject < sqlc.arg('high'))
   AND (CAST(sqlc.arg('kind') AS TEXT) = '' OR kind = sqlc.arg('kind'))
   AND (CAST(sqlc.arg('namespace') AS TEXT) = '' OR namespace = sqlc.arg('namespace'))
+  AND (CAST(sqlc.arg('installation_only') AS INTEGER) = 0 OR namespace = '')
   AND (CAST(sqlc.arg('source') AS TEXT) = '' OR source = sqlc.arg('source'));
 
 -- name: GetPrincipalNamespace :one

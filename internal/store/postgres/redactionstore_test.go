@@ -96,6 +96,8 @@ func (f *redactionStoreFixture) SeedJob(t *testing.T, ns namespace.Name, id job.
 		}
 	}
 
+	f.makeUnitLive(t, ns)
+
 	if _, created, createErr := f.jobs.Create(ctx, seedJob(t, ns, id, versions), nil, fence, nil); createErr != nil ||
 		!created {
 		t.Fatalf("create job %s: created %v, error %v", id, created, createErr)
@@ -173,6 +175,8 @@ func (f *redactionStoreFixture) SeedPlan(
 	j := seedJob(t, ns, id, []job.LogRef{noLog})
 	j.Phases[0].Steps = nil
 	j.Phases[0].Plan = &plan
+
+	f.makeUnitLive(t, ns)
 
 	if _, created, createErr := f.jobs.Create(ctx, j, nil, fence, nil); createErr != nil || !created {
 		t.Fatalf("create job %s: created %v, error %v", id, created, createErr)
@@ -306,4 +310,17 @@ func (f *redactionStoreFixture) AuditEntries(ctx context.Context, ns namespace.N
 	slices.SortFunc(out, func(a, b audit.Entry) int { return int(a.Sequence - b.Sequence) })
 
 	return out, nil
+}
+
+// makeUnitLive makes the unit of the seeded jobs live in the inventory of the
+// namespace ns: the job store creates a job only on a live unit.
+func (f *redactionStoreFixture) makeUnitLive(t *testing.T, ns namespace.Name) {
+	t.Helper()
+
+	err := f.ExecForTest(t.Context(),
+		`INSERT INTO inventory (namespace, tool, name, unit_id, display_name, last_changed_ms)
+		 VALUES ($1, 'opentofu', 'unt-store', 'unt-store', 'unt-store', 0) ON CONFLICT DO NOTHING`, ns.String())
+	if err != nil {
+		t.Fatalf("make the unit live in the inventory: %v", err)
+	}
 }

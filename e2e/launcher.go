@@ -71,9 +71,18 @@ func (t envTransport) Do(ctx context.Context, req *session.Request) (*session.Re
 }
 
 // protocolClient returns the client of the runner protocol of the harness:
-// the runner and the launcher sign their calls through it.
+// the runner and the launcher sign their calls through it. The server accepts a
+// proof only within the ProofWindow of its own clock. When the server runs on
+// the shared TestClock, which stands still, the client signs with that clock,
+// so a slow run of a scenario does not make its proofs too old.
 func (e *Env) protocolClient() *session.Client {
-	return &session.Client{Server: e.URL, Transport: envTransport{env: e}, Release: launcherRelease, Now: nil}
+	var now func() time.Time
+
+	if e.SharesClock() && e.signIn.clock != nil {
+		now = e.signIn.clock.Now
+	}
+
+	return &session.Client{Server: e.URL, Transport: envTransport{env: e}, Release: launcherRelease, Now: now}
 }
 
 // FakeRunner is a runner that joined a pool and claims phases over the runner

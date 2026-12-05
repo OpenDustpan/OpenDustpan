@@ -102,6 +102,7 @@ func agentListFixture(
 		Authorizer: new(access.Authorizer),
 		Reach: access.ReachConfig{
 			Grants: nil, Roles: nil, Callers: nil, Principals: nil, Collections: nil, Units: nil,
+			Settings: access.FixedSettings(true),
 		},
 		Now: nil, NewID: nil, BootstrapAdmins: nil, Settings: nil, LimitGroups: nil,
 	})

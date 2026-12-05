@@ -36,10 +36,12 @@ import (
 //nolint:ireturn // The port is the contract of the result.
 func newJobService(svc services, cfg *settings) (job.Starter, error) {
 	gates, hasGates := cfg.namespaceStore.(gate.Store)
+	denials, hasDenials := cfg.namespaceStore.(job.DenialAuditor)
 
 	// Fail closed: with no gate service the start cannot check the access
-	// limits of the starter, so the server starts no job.
-	if !hasGates || svc.gates == nil || lacksJobPorts(svc, cfg) {
+	// limits of the starter, and with no denial auditor it cannot record a
+	// refused start, so the server starts no job.
+	if !hasGates || !hasDenials || svc.gates == nil || lacksJobPorts(svc, cfg) {
 		return nil, nil //nolint:nilnil // No job service: the server lacks a port that it needs.
 	}
 
@@ -67,12 +69,7 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 
 	approvers := jobApprovers(cfg)
 
-	// The store reads the same setting as the service and the handler, in the
-	// transaction of each approval. A store with no such setter keeps its
-	// default and requires the step.
-	if s, ok := cfg.jobStore.(freshResolverSetter); ok {
-		s.SetFreshResolver(freshResolverOf(cfg))
-	}
+	setStoreFreshResolver(cfg)
 
 	freshGuard, err := job.NewFreshGuard(freshPolicyOf(cfg))
 	if err != nil {
@@ -87,7 +84,8 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 		// for the job token, so this is the only check of the person.
 		Authorizer: unitLimits{grants: cfg.authorizer, limited: gate.LimitedAuthorizer(cfg.authorizer, svc.gates)},
 		Gates:      jobGates{snapshots: gates, members: facts},
-		Fences:     jobFences{namespaces: svc.namespaces}, Freezes: freezes, Switches: nil, Now: cfg.now, NewID: nil,
+		Fences:     jobFences{namespaces: svc.namespaces}, Denials: denials,
+		Freezes: freezes, Switches: nil, Now: cfg.now, NewID: nil,
 		Log: log, Approvers: &approvers, MaxPlanAge: 0, Groups: jobGroups{principals: principalStoreOf(cfg)},
 		// The store of job logs: setJobArtifacts sets it.
 		Artifacts: nil,
@@ -105,6 +103,16 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 	}
 
 	return starter, nil
+}
+
+// setStoreFreshResolver gives the job store the same setting that the service
+// and the handler read, so that the store reads it in the transaction of each
+// approval. A store with no such setter keeps its default and requires the
+// step.
+func setStoreFreshResolver(cfg *settings) {
+	if s, ok := cfg.jobStore.(freshResolverSetter); ok {
+		s.SetFreshResolver(freshResolverOf(cfg))
+	}
 }
 
 // setJobArtifacts sets the store of job logs of the service configuration.

@@ -9,6 +9,8 @@ The member add and the lock order of the other writers of a reach input are in t
 1. **Check inside the transaction.** Compute reach with the shared reach function. The grant compares cover before the write transaction, as on main, and again in the write transaction.
 2. **Lock rule.** No new isolation level, no retry and no new error. The write of a grant keeps the locks that it takes on main, in this order: the shared write lock and the read of the installation state; the advisory lock of the scope @server (exclusive), which the writers of grants and revokes in internal/store/postgres/access.go already take; for a grant inside a namespace, the row of the namespace (the fence); then the cover reads, the write of the grant and the append of the audit entry, in the same transaction. A revoke takes the lock of the scope @server before its write, so a revoke that commits before the grant takes the lock is visible to the cover reads of the grant, and a revoke that starts after waits for the commit of the grant. PostgreSQL keeps READ COMMITTED: each statement takes a new snapshot, so the cover reads after the wait read the commit of the revoke. SQLite holds the write lock of the database for the transaction. The other writers of a reach input (collections, the lifecycle of a unit, namespace principals) take the lock in the change check-reach-when-grant-membership.
 
+3. **Reads inside the transaction.** Each read of the check inside the transaction goes through the reads of the transaction: the principal of the caller, its subjects, the grants, the roles, the principals of a namespace, the units and the collections. The check touches no pool port of the service. A read through the pool sees no snapshot of the transaction, and on PostgreSQL it needs a second connection while the transaction holds the lock of the scope @server: concurrent delegation grants can then use all connections of the pool and wait until the context ends. A read that the reads of the transaction cannot answer returns an error and the grant is refused. No port is nil, because a nil port of units or collections makes the reach of the target smaller than it is.
+
    Serializable isolation is not used. A serializable transaction takes its snapshot at its first statement, which comes before the wait for the lock of the scope @server, so the cover reads after the wait see rows older than the commit that the writer waited for.
 
 ## Structure
@@ -16,6 +18,24 @@ The member add and the lock order of the other writers of a reach input are in t
 An unexported coverProof type with a constructor that returns a value only when the caller reach covers the target reach. The grant takes this type, so no grant write path skips the check.
 
 The store method CreateGrant keeps its signature on main: `CreateGrant(ctx, g Grant, fence, e, check GrantCheck) error`, with the grant as a value parameter. The cover check inside the transaction runs in the existing `GrantCheck` callback (pkg/access/access.go), which CreateGrant calls with the reads of its write transaction. No pointer to the grant is added, so no referrer of CreateGrant changes. This change adds no store column, no backup or restore change, no field on the grant and no e2e step. The change store-approved-reach-of-grant has them.
+
+
+## Contract
+
+The NEW interface in pkg/access/check.go (unexported methods keep the contracts of the port methods of the same name):
+
+```go
+// ReachReads is the reads of a write transaction that the reach needs.
+type ReachReads interface {
+	GrantReads
+	GetPrincipalBySubject(ctx context.Context, subject string) (principal.Principal, error) // principal.ErrNotFound
+	ListNamespacePrincipals(ctx context.Context, ns namespace.Name, q principal.Query) ([]principal.Principal, int64, error)
+	UnitObjects(ctx context.Context, ids []string) (map[string]identity.Object, error)
+	CollectionID(ctx context.Context, collection identity.Object) (string, bool, error)
+}
+```
+
+If the reach also needs the collection of a unit, the implementation answers it with UnitCollectionID of the grant reads. The grantReads type of each SQL store implements ReachReads, with a compile-time assertion. The interface of the grant reads does not change, so the fakes that implement it do not change. No sentinel error, no endpoint, no table and no output changes.
 
 ## Risks
 
@@ -66,4 +86,5 @@ flowchart LR
 | Untrusted client | E | A caller with a small reach gives a token right to a target with a larger reach and gains its reach. | authorize at point of use | The service builds the cover proof for the target at write time. | Send a grant from a non-covering caller. Expect 403 and no grant. |
 | Untrusted client | E | A caller with a small reach gives a token right to a target with a larger reach and gains its reach. | fail closed | The store refuses a write whose check refuses, and writes no grant. | Write through the adapter with a refusing check. Expect refusal and no row. |
 | Server process | T | A concurrent revoke changes reach between the check and the write. | encode or contain | The check reads and the write use the same transaction handle, so no read leaves the transaction. | Run a grant and a revoke at the same time. Expect the check to see the revoke or the grant to fail. |
+| Server process | D | Concurrent grants hold the lock of the scope @server and wait for a pool connection that the other grants hold. | limit | The check inside the transaction reads only through the transaction and opens no pool connection. | Run the check with pool ports that fail the test when called. Expect the grant to pass or refuse with no pool call. |
 | Server process | T | A concurrent revoke changes reach between the check and the write. | authorize at point of use | The service computes cover again inside the transaction, not from a value that the handler read. | Remove cover between the handler read and the write. Expect 403. |
