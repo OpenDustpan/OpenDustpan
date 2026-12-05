@@ -68,9 +68,9 @@ Where an access limit names a group, the server SHALL match the group by stable 
 - **WHEN** the group is renamed, or removed and made again, after the limit save
 - **THEN** the guard applies to the group by its stable ID.
 
-#### Scenario: Nested parent and cycle
-- **WHEN** the named group is a parent in the chain, or the chain holds a cycle
-- **THEN** the guard applies to the nested change and the traversal ends at the cycle.
+#### Scenario: A group is not a member
+- **WHEN** a membership write names a group as the member of the named group
+- **THEN** the server refuses the write and the guard reads no chain of groups.
 
 ### Requirement: Parser forms
 

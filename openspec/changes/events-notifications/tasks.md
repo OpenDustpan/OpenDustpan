@@ -23,4 +23,4 @@
 
 - [ ] 4.1 Write docs page in the existing file docs/guides/notification-destinations.md: extend it with create sink, subscribe with type filter, rotate signing secret, redeliver, read deliveries, order by sequence. Check: Docs page commands run as written in a fresh install.go runs each command of the docs page against the e2e test server). `make docs-lint` passes on each edited guide.
 - [ ] 4.2 Agent pre-run (human run-through in person-steps (events-notifications 4.2)): Usability check with namespace administrator and recorded errors. Check: Persona completes sink to signed delivery from the docs page alone. Record the transcript in the pull request body.
-- [ ] 4.3 Route actions, route test, audit entries, and conformance suites pass. Check: `make check` with zero findings.
+- [ ] 4.3 Route actions, route test, audit entries, and conformance suites pass. Check: `make check` with zero findings. Confirmed by: CI (the agent runs the fast checks only).

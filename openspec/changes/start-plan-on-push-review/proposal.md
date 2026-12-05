@@ -1,5 +1,5 @@
 ---
-version: 6
+version: 7
 ---
 
 Issue: #1213.
@@ -21,6 +21,7 @@ Errors the person may hit, and the one command that helps:
 | --- | --- | --- |
 | A push from a fork starts nothing. | No plan starts and an audit entry records the fork push. | `GET /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/triggers` |
 | A push that touches no path of the filter starts nothing. | No plan starts. Compare the paths of the trigger with the changed files of the push. | `GET /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/triggers/{trigger_id}` |
+| A plan of a branch that is not protected needs a cloud credential. | The plan fails with `job.ErrSecretsWithheld`. The text names the namespace setting `reviewRequestPlans.profiles` and its value `none`. | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}` |
 | A trigger is saved with an empty, absolute or escaping paths pattern. | The save is refused with a request error that names the pattern. | `POST /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/triggers` |
 
 Evidence for the claims above:
@@ -34,6 +35,7 @@ Evidence for the claims above:
 - Trigger gains the Paths field, which defaults to the working directory of the code location of the unit.
 - Push intake matches units on repository and branch, filters on paths, refuses fork pushes with an audit entry and replaces the older plan of the same trigger.
 - Started jobs record the source kind forge.
+- A plan with the source kind forge of a branch that is not protected opens no profile. A plan that needs a credential fails with `job.ErrSecretsWithheld`, and the error names the setting `reviewRequestPlans.profiles`. This is the default `none` of that setting.
 
 Out of scope:
 
@@ -41,6 +43,7 @@ Out of scope:
 - Pre-merge apply and apply after the merge
 - The full fork code policy in pkg/source
 - The plan comment and the commit status on the review request
+- The namespace setting `reviewRequestPlans.profiles`, its value `read`, its route and the facts of `profile.open`
 
 Depends on:
 
@@ -86,6 +89,15 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Current rule: this ADR, with ADR 315.
 - Quote: "Docs in the same pull request. A pull request that adds or changes a feature that a person or a client can see adds or changes its page in the user documentation."
 - Effect: The change ships its docs page in the same pull request.
+- Conflict: none.
+
+**ADR 405: Profile credentials in review request plans, and review units in Milestone 5** (owner-tagged: decisions 1 and 2).
+
+- Decisions that apply: 1 (current).
+- Changed by: none.
+- Current rule: this ADR.
+- Quote: "A plan with the source kind `forge` of a branch that is not protected opens no profile. A plan that needs a credential fails with `job.ErrSecretsWithheld`. The error names the setting."
+- Effect: The change builds the default `none`. The setting value `read` comes in a later change.
 - Conflict: none.
 
 ## Open questions

@@ -23,4 +23,4 @@
 
 ## 4. Definition of done
 
-- [ ] 4.1 Run full check and the usability walk from the docs page alone. Check: `make check` with zero findings.
+- [ ] 4.1 Run full check and the usability walk from the docs page alone. Check: `make check` with zero findings. Confirmed by: CI (the agent runs the fast checks only).

@@ -23,4 +23,4 @@
 
 - [ ] 4.1 Check routes and authorization actions Check: The route test passes
 - [ ] 4.2 Agent pre-run (human run-through in person-steps (evaluate-gates-on-pulumi-jobs 4.2)): Run the usability check Check: A developer completes the path from the docs page alone. Record the transcript in the pull request body.
-- [ ] 4.3 Run the full check Check: `make check` reports zero findings.
+- [ ] 4.3 Run the full check Check: `make check` reports zero findings. Confirmed by: CI (the agent runs the fast checks only).

@@ -355,8 +355,10 @@ jobs:
   # about the same test time. Each shard has its own build cache entry. The
   # S3 suite and the build run in the jobs go-s3 and go-build. The go job
   # below is the required check: it passes when each of them passes.
+  # The job has no name: key. GitHub does not expand the matrix of a skipped
+  # job, so a name with a matrix expression shows as raw text there. The
+  # default name shows "go-shard (1)" for a shard and "go-shard" when skipped.
   go-shard:
-    name: go (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
     runs-on: ubuntu-26.04
@@ -575,17 +577,34 @@ jobs:
         if: ${{ !cancelled() }}
 
   # The SQLite and PostgreSQL store packages are the two longest test
-  # packages, and both are CPU-bound. Each one runs in a job of its own, so
-  # that it does not share the cores of a runner with the other or with the
-  # rest of go test. They are two jobs and not a matrix: a matrix job that its
-  # condition skips reports one check named "store", and the required checks
-  # "store (sqlite)" and "store (postgres)" would wait forever.
-  store-sqlite:
-    name: store (sqlite)
+  # packages. Each one runs in shards of its own top-level tests (make
+  # test-ci-store STORE_TEST_SHARD), each shard on its own runner, so that it
+  # does not share the cores of a runner with the other or with the rest of go
+  # test. The SQLite driver takes one lock of the process for each memory
+  # allocation, so one process runs few cases at a time; each shard is a
+  # process of its own. scripts/go-test-shard.py gives each shard about the
+  # same test time. The jobs store-sqlite and store-postgres are the required
+  # checks "store (sqlite)" and "store (postgres)": each passes when each of
+  # its shards passes, or when the changes job skipped them. A check name of
+  # a matrix job holds the cell, so the required checks are not the matrix
+  # jobs. The shard jobs have no name: key, as go-shard: the default name
+  # shows "store-sqlite-shard (1)" for a shard and "store-sqlite-shard" when
+  # skipped.
+  store-sqlite-shard:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.store == 'true') }}
     runs-on: ubuntu-26.04
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      # The shard count comes from the size of this list (strategy.job-total),
+      # so each test runs in exactly one shard. Change only the list.
+      matrix:
+        shard: [ 1, 2, 3 ]
+    env:
+      # Until a shard has a build cache entry of its own, it restores the entry
+      # of the store job from before the shards.
+      GO_CACHE_FROM: store-sqlite
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -593,17 +612,52 @@ jobs:
           go-version-file: go.mod
           cache: false
       - uses: ./.github/actions/go-cache-restore
+        with:
+          name: store-sqlite-shard-${{ matrix.shard }}
+      # The temporary files of the tests, the SQLite databases too, are in
+      # /dev/shm, a file system in memory. A database file on the runner is
+      # thrown away after the job, so it needs no durability, and an fsync
+      # there writes nothing to disk. The store code keeps its own settings.
+      # The crash-test job keeps a real disk.
       - name: Test
-        run: make test-ci-store STORE=sqlite ${{ github.event_name == 'schedule' && 'GO_TEST_COUNT=-count=1' || '' }}
+        env:
+          TMPDIR: /dev/shm
+        run: |
+          df -h /dev/shm
+          make test-ci-store STORE=sqlite STORE_TEST_SHARD=${{ matrix.shard }}/${{ strategy.job-total }} ${{ github.event_name == 'schedule' && 'GO_TEST_COUNT=-count=1' || '' }}
       - uses: ./.github/actions/go-cache-save
         if: ${{ !cancelled() }}
 
-  store-postgres:
-    name: store (postgres)
+  store-sqlite:
+    name: store (sqlite)
+    needs: store-sqlite-shard
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - name: Each shard passed
+        env:
+          SHARDS: ${{ needs.store-sqlite-shard.result }}
+        run: |
+          echo "the result of the shards: $SHARDS"
+          case "$SHARDS" in
+            success|skipped) ;;
+            *) echo "::error::a shard of the SQLite store tests did not pass ($SHARDS)"; exit 1 ;;
+          esac
+
+  store-postgres-shard:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.store == 'true') }}
     runs-on: ubuntu-26.04
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      # The shard count comes from the size of this list (strategy.job-total).
+      # Each shard has its own PostgreSQL server. Change only the list.
+      matrix:
+        shard: [ 1, 2 ]
+    env:
+      GO_CACHE_FROM: store-postgres
     services:
       postgres:
         # The same image as the go job.
@@ -622,6 +676,8 @@ jobs:
           go-version-file: go.mod
           cache: false
       - uses: ./.github/actions/go-cache-restore
+        with:
+          name: store-postgres-shard-${{ matrix.shard }}
       # The runner throws the service container away after the job, so its
       # data needs no durability. Without fsync, each checkpoint of a store
       # test run needs less disk time. These settings change only what
@@ -660,13 +716,35 @@ jobs:
       # database and the template of a run that fails. Set it only for a
       # disposable server that is isolated to one run, never for a shared
       # server. A local run drops the database.
+      # The temporary files of the tests (blobs, backups) are in /dev/shm, as
+      # in the SQLite job.
       - name: Test
         env:
+          TMPDIR: /dev/shm
           DUSTPAN_TEST_POSTGRES_URL: postgres://postgres:postgres@localhost:${{ job.services.postgres.ports['5432'] }}/postgres?sslmode=disable
           DUSTPAN_TEST_SKIP_FINAL_DROP: "1"
-        run: make test-ci-store STORE=postgres ${{ github.event_name == 'schedule' && 'GO_TEST_COUNT=-count=1' || '' }}
+        run: |
+          df -h /dev/shm
+          make test-ci-store STORE=postgres STORE_TEST_SHARD=${{ matrix.shard }}/${{ strategy.job-total }} ${{ github.event_name == 'schedule' && 'GO_TEST_COUNT=-count=1' || '' }}
       - uses: ./.github/actions/go-cache-save
         if: ${{ !cancelled() }}
+
+  store-postgres:
+    name: store (postgres)
+    needs: store-postgres-shard
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - name: Each shard passed
+        env:
+          SHARDS: ${{ needs.store-postgres-shard.result }}
+        run: |
+          echo "the result of the shards: $SHARDS"
+          case "$SHARDS" in
+            success|skipped) ;;
+            *) echo "::error::a shard of the PostgreSQL store tests did not pass ($SHARDS)"; exit 1 ;;
+          esac
 
   # Trivy and TruffleHog (make trivy, make trufflehog). The binaries come from
   # the upstream releases, and each archive is checked against the SHA-256

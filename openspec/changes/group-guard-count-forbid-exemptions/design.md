@@ -4,8 +4,8 @@ Membership of a group that a limit names changes the Cedar forbid result. The gu
 
 ## Decisions
 
-1. **Guard widening membership changes.** At write time the access service lists saved limits whose policy tests the stable group ID in a principal-in-group test, in when or unless, directly or through a parent group. An add to an unless-named group widens access. A remove from a when-named group widens access. The caller must hold each limited action at the scope of the limit. A group named by no limit keeps the current guard.
-2. **Stable ID matching with fail closed parse.** The parser reads group stable IDs from the saved policy and compares IDs only, with parent chain resolution and cycle-safe traversal. A limit set that fails to parse makes the service refuse the change.
+1. **Guard widening membership changes.** At write time the access service lists saved limits whose policy tests the stable group ID in a principal-in-group test, in when or unless. A group holds only principals and groups do not nest, so the guard matches the named group directly and follows no chain. An add to an unless-named group widens access. A remove from a when-named group widens access. The caller must hold each limited action at the scope of the limit. A group named by no limit keeps the current guard.
+2. **Stable ID matching with fail closed parse.** The parser reads group stable IDs from the saved policy and compares IDs only. It resolves no parent group, because a group cannot be a member of another group. A limit set that fails to parse makes the service refuse the change.
 3. **Fenced check with versioned installation read.** Namespace limits are read in the same fenced transaction as the write. Installation limits are read as a versioned snapshot before the transaction and rechecked at commit. On a mismatch the guard retries or refuses.
 
 ## Structure

@@ -3,7 +3,7 @@ rfc: 19
 title: Users, teams and roles
 status: discussing
 created: 2026-10-10
-adr: 52
+adr: 52, 222, 223, 313, 404
 ---
 
 # RFC 19. Users, teams and roles
@@ -365,5 +365,29 @@ Project manager decision on 2026-10-18, under the owner's decision rule:
 [ADR 212](../adr/0212-planner-role-smtp-settings-fresh-mfa-proxies-restore-audit-and-branding.md)
 decision 1 adds the built-in `planner` role: the actions of `viewer`, with
 `unit:run-plan` and `job:read-plans`, and the caveat for a workstation.
+
+The question "Which conditions on attributes can a grant hold, and when do
+they come?" has an answer in three ADRs:
+
+- [ADR 222](../adr/0222-one-model-for-access-gates-approvals-and-facts.md)
+  (2026-10-18) moves ADR 52 decision 9 to ADR 223: "attribute conditions
+  are access limits, not conditions on a grant".
+- [ADR 223](../adr/0223-access-limits-cedar-forbid-policies-for-each-scope.md)
+  (2026-10-18) "Supersedes ADR 52 decision 9." Decision 1: "Forbid only
+  (owner). An access limit is one Cedar `forbid` policy. A limit set holds
+  `forbid` policies only. The server refuses at save a policy with the
+  effect `permit`, with `gate.ErrInvalid`. A limit is a ceiling: it can
+  only take away what a grant gives. It never gives an action."
+- [ADR 313](../adr/0313-grant-expiry-declared-edges-profile-objects-and-operator-imports.md)
+  (2026-11-01) extends ADR 223. Decision 1: "Grant conditions (owner,
+  2026-10-18). The owner said: "Grant conditions: expiry first". The owner
+  said also: "other conditions go through Cedar access limits"."
+
+Owner decision on 2026-12-05, recorded as
+[ADR 404](../adr/0404-groups-hold-only-principals-and-the-installation-sets-the-inactivity-period.md)
+decision 1: a group cannot be a member of another group. A group holds only
+principals. This answers "Can a group be a member of another group?". A
+directory group that holds other groups still gives a flat list of
+principals.
 
 The other questions in "Open questions" have no outcome yet.
