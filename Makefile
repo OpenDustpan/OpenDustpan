@@ -334,9 +334,18 @@ STORE_TEST_TIMEOUT := 30m
 # 16 and 552 s at 4. The PostgreSQL job raises max_connections for it.
 STORE_TEST_PARALLEL := 16
 
-test-ci-other: ## Go tests as in test, without the two store packages; the go job of CI runs it.
+# GO_TEST_SHARD selects one shard of the packages of test-ci-other, for
+# example GO_TEST_SHARD=2/4. Each shard of the go job of CI sets it.
+# scripts/go-test-shard.py gives each shard about the same test time. Empty
+# means all packages.
+GO_TEST_SHARD ?=
+
+test-ci-other: ## Go tests as in test, without the two store packages; the shards of the go job of CI run it with GO_TEST_SHARD.
 	go list ./... >/dev/null
-	go test $(RACE_TEST_FLAGS) $(GO_TEST_COUNT) -timeout $(GO_TEST_TIMEOUT) $$(go list ./... | grep -v -x -F $(addprefix -e ,$(STORE_TEST_PKGS)))
+	python3 -I scripts/go-test-shard.py --selftest
+	pkgs=$$(go list ./... | grep -v -x -F $(addprefix -e ,$(STORE_TEST_PKGS)) | python3 -I scripts/go-test-shard.py $(GO_TEST_SHARD)) || exit 1; \
+	test -n "$$pkgs" || { echo "test-ci-other: no package to test"; exit 1; }; \
+	go test $(RACE_TEST_FLAGS) $(GO_TEST_COUNT) -timeout $(GO_TEST_TIMEOUT) $$pkgs
 
 # COVER_FLAGS: a fast coverage pass has no -race and no -count. Set mode
 # counts a block once, and that is enough for a percentage. Atomic mode is
