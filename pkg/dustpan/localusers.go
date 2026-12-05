@@ -24,19 +24,26 @@ import (
 
 // serverExtras holds the parts of the installation API that newServerHandler
 // builds after the principals: the IP allowlists, the audit store of the
-// installation, the settings service, the local user service and the
-// passkey service. passkeys is nil when the server keeps no passkeys.
+// installation, the settings service, the local user service, the passkey
+// service and the break-glass disable notice service. passkeys and
+// breakGlassDisableNotice are nil when the server keeps no passkeys or no
+// notifications.
 type serverExtras struct {
-	allow      *ipallow.Service
-	audit      audit.ServerStore
-	settings   *setting.Service
-	localUsers *localusersvc.Service
-	passkeys   *mfasvc.Service
+	allow                   *ipallow.Service
+	audit                   audit.ServerStore
+	settings                *setting.Service
+	localUsers              *localusersvc.Service
+	passkeys                *mfasvc.Service
+	breakGlassDisableNotice *removalalertsvc.DisableNotice
 }
 
 // newServerExtras builds the serverExtras of cfg.
-func newServerExtras(cfg *settings, deps installationDeps, principals *principal.Service) (serverExtras, error) {
-	none := serverExtras{allow: nil, audit: nil, settings: nil, localUsers: nil, passkeys: nil}
+func newServerExtras(
+	cfg *settings, deps installationDeps, principals *principal.Service,
+) (serverExtras, error) {
+	none := serverExtras{
+		allow: nil, audit: nil, settings: nil, localUsers: nil, passkeys: nil, breakGlassDisableNotice: nil,
+	}
 
 	allow, err := newIPAllowlistService(cfg.ipAllowlists, deps.services.namespaces, cfg.now, ipAllowlistSwitch(cfg))
 	if err != nil {
@@ -92,9 +99,14 @@ func newServerExtras(cfg *settings, deps installationDeps, principals *principal
 		return none, err
 	}
 
+	wiring, err := breakGlassDisableNoticeServiceOf(cfg, serverAudit)
+	if err != nil {
+		return none, err
+	}
+
 	return serverExtras{
 		allow: allow, audit: serverAudit, settings: settingsSvc, localUsers: localUsers.service,
-		passkeys: passkeys.service,
+		passkeys: passkeys.service, breakGlassDisableNotice: wiring.service,
 	}, nil
 }
 
@@ -154,6 +166,35 @@ func removalAlertServiceOf(
 	}
 
 	return removalAlertWiring{service: svc}, nil
+}
+
+// breakGlassDisableNoticeWiring holds the break-glass disable notice
+// service. The service is nil when the store keeps no notifications.
+type breakGlassDisableNoticeWiring struct {
+	service *removalalertsvc.DisableNotice
+}
+
+// breakGlassDisableNoticeServiceOf builds the break-glass disable notice
+// service of the store of cfg.
+func breakGlassDisableNoticeServiceOf(
+	cfg *settings, serverAudit audit.ServerStore,
+) (breakGlassDisableNoticeWiring, error) {
+	none := breakGlassDisableNoticeWiring{service: nil}
+
+	outbox, outboxOK := cfg.sinks.store.(notify.Outbox)
+
+	if !outboxOK {
+		return none, nil
+	}
+
+	svc, err := removalalertsvc.NewDisableNotice(removalalertsvc.DisableNoticeConfig{
+		Outbox: outbox, Audit: serverAudit, Logger: cfg.logger, Now: cfg.now,
+	})
+	if err != nil {
+		return none, fmt.Errorf("break-glass disable notice service: %w", err)
+	}
+
+	return breakGlassDisableNoticeWiring{service: svc}, nil
 }
 
 // breakGlassLimitOf returns the reader of the limit of a break-glass session

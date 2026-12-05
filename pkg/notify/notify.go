@@ -129,6 +129,9 @@ const (
 	// groups at a rate that crossed the removal alert limits. It goes to
 	// the administrators of the installation.
 	MembershipMassRemoval Type = "membership.mass-removal"
+	// BreakGlassDisabled reports that an administrator disabled a
+	// break-glass account. It goes to the administrators of the installation.
+	BreakGlassDisabled Type = "break-glass.disabled"
 	// SinkTest is the fixed message of the test route of a sink. A person
 	// sends it to check a sink. It reports no event.
 	SinkTest Type = "sink.test"
@@ -139,7 +142,7 @@ func Types() []Type {
 	return []Type{
 		JobStarted, JobAwaitingApproval, JobSucceeded, JobFailed, JobCanceled, JobRejected, JobExpired,
 		FreezeUpcoming, FreezeStarted, FreezeEnded,
-		BreakGlassUsed, BreakGlassNotice, BreakGlassReviewed,
+		BreakGlassUsed, BreakGlassNotice, BreakGlassReviewed, BreakGlassDisabled,
 		OnCallHandoff, OnCallSyncFailed, CostEstimated, BudgetThreshold,
 		IncidentOpened, IncidentChanged, IncidentResolved, LockHeldLong, SubscriptionSuspended,
 		IssuerKeyNext, IssuerKeyRevoked, IssuerKeyCopyMissing,

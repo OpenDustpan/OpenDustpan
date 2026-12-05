@@ -1571,3 +1571,12 @@ func TestHostThatPassesTheAllowlist(t *testing.T) {
 		}
 	}
 }
+
+func TestTypesCatalogHoldsBreakGlassDisabled(t *testing.T) {
+	t.Parallel()
+
+	types := notify.Types()
+	if !slices.Contains(types, notify.BreakGlassDisabled) {
+		t.Fatalf("Types() = %v, want it to contain break-glass.disabled", types)
+	}
+}
