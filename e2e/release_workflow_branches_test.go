@@ -445,9 +445,10 @@ func TestReleaseWorkflowPushFailure(t *testing.T) {
 			wantOut: "gh secret set DOCKERHUB_TOKEN --repo OpenDustpan/OpenDustpan",
 		},
 		{
-			name: "another mode does not push",
-			env:  map[string]string{"MODE": "chart-only", "TAG": "v0.1.0", "STUB_CREATE_FAIL": "1"},
-			want: 0,
+			name:    "another mode does not push",
+			env:     map[string]string{"MODE": "chart-only", "TAG": "v0.1.0", "STUB_CREATE_FAIL": "1"},
+			want:    0,
+			wantOut: "",
 		},
 	})
 }
