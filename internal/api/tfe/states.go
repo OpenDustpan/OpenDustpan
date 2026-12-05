@@ -342,11 +342,26 @@ func (h *Handler) stateVersionDocument(
 // readCurrentState serves GET /api/v2/workspaces/{id}/current-state-version.
 // A workspace without state answers 404 as a JSON:API error.
 func (h *Handler) readCurrentState(
-	w http.ResponseWriter, r *http.Request, _ identity.Principal, _ identity.Object,
+	w http.ResponseWriter, r *http.Request, p identity.Principal, _ identity.Object,
 ) {
 	ctx := r.Context()
 
-	sv, err := h.workspaces.Current(ctx, workspace.ID(r.PathValue("id")))
+	id := workspace.ID(r.PathValue("id"))
+	var (
+		sv  workspace.StateVersion
+		err error
+	)
+	if jobID := p.JobTokenID(); jobID != "" {
+		if rsc, ok := h.workspaces.(interface {
+			ReadStateForClaim(context.Context, workspace.ID, string) (workspace.StateVersion, error)
+		}); ok {
+			sv, err = rsc.ReadStateForClaim(ctx, id, jobID)
+		} else {
+			sv, err = h.workspaces.Current(ctx, id)
+		}
+	} else {
+		sv, err = h.workspaces.Current(ctx, id)
+	}
 	if err != nil {
 		h.writeError(ctx, w, err)
 

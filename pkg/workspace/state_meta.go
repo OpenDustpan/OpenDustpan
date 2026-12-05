@@ -201,7 +201,7 @@ func (s *jsonScanner) topMember(name string, meta *streamedMeta) error {
 	}
 
 	switch name {
-	case "serial":
+	case stateKeySerial:
 		return keepSerial(s, meta)
 	case "lineage":
 		return keepLineage(s, meta)

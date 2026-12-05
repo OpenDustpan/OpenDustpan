@@ -1141,6 +1141,7 @@ func memLock(lock workspace.Lock) *inventory.Lock {
 type fixture struct {
 	svc        *workspace.Service
 	store      *memStore
+	claims     *workspace.MemoryClaimStore
 	namespaces *namespace.Service
 	secrets    *secret.Service
 	blobs      blob.Store
@@ -1272,6 +1273,7 @@ func newFixtureSized(
 
 	secrets := newMemSealer(t, namespaces)
 	refusals := workspacetest.NewRefusals()
+	claims := workspace.NewMemoryClaimStore(store)
 
 	svc, err := workspace.NewService(workspace.Config{
 		BlobGuard:          guard,
@@ -1288,6 +1290,7 @@ func newFixtureSized(
 		MaxStateBytes:      maxState,
 		MaxPendingVersions: 0,
 		Retention:          0,
+		Claims:             claims,
 	})
 	if err != nil {
 		t.Fatalf("service: %v", err)
@@ -1304,7 +1307,8 @@ func newFixtureSized(
 	}
 
 	return fixture{
-		svc: svc, store: store, namespaces: namespaces, secrets: secrets, blobs: blobs, refusals: refusals,
+		svc: svc, store: store, claims: claims, namespaces: namespaces,
+		secrets: secrets, blobs: blobs, refusals: refusals,
 		now: &now, ws: ws,
 		sealKEK: nil, sealKeyID: "",
 	}
@@ -1319,6 +1323,7 @@ func TestDeleteRecordsRetention(t *testing.T) {
 	f := newFixture(t)
 
 	svc, err := workspace.NewService(workspace.Config{
+		Claims:             nil,
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
 		Workspaces:         f.store,
@@ -1434,6 +1439,7 @@ func TestDeleteSweepTreatsGoneRowAsDone(t *testing.T) {
 	}
 
 	svc, err := workspace.NewService(workspace.Config{
+		Claims:             nil,
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
 		Workspaces:         f.store,
@@ -1548,6 +1554,7 @@ func newStuckBackupFixture(ctx context.Context, t *testing.T) stuckBackupFixture
 	var svc *workspace.Service
 
 	svc, err = workspace.NewService(workspace.Config{
+		Claims:             nil,
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
 		Workspaces:         store,
@@ -1726,6 +1733,7 @@ func (f fixture) cappedService(t *testing.T, limit int) *workspace.Service {
 	t.Helper()
 
 	svc, err := workspace.NewService(workspace.Config{
+		Claims:             nil,
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
 		Workspaces:         f.store,
@@ -3377,6 +3385,7 @@ func newGatedService(t *testing.T, f fixture, gated *gateCounter) *workspace.Ser
 	t.Helper()
 
 	svc, err := workspace.NewService(workspace.Config{
+		Claims:             nil,
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
 		Workspaces:         gated,
@@ -3564,6 +3573,7 @@ func newSecondService(t *testing.T, f fixture, blobs blob.Store) *workspace.Serv
 	t.Helper()
 
 	second, err := workspace.NewService(workspace.Config{
+		Claims:             nil,
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
 		Workspaces:         f.store,
@@ -4456,6 +4466,7 @@ func TestRestoreStaleFenceWritesNothing(t *testing.T) {
 	}
 
 	fenced, err := workspace.NewService(workspace.Config{
+		Claims:             nil,
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
 		Workspaces:         fencedWorkspaces{memStore: f.store},
@@ -4620,6 +4631,7 @@ func TestRestoreLockRaceNamesHolder(t *testing.T) {
 	}
 
 	raced, err := workspace.NewService(workspace.Config{
+		Claims:             nil,
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
 		Workspaces:         &raceWorkspaces{memStore: f.store, raced: false},
@@ -4803,6 +4815,7 @@ func newSealedFixture(t *testing.T) fixture {
 	refusals := workspacetest.NewRefusals()
 
 	svc, err := workspace.NewService(workspace.Config{
+		Claims:             nil,
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
 		Workspaces:         store,
@@ -4834,7 +4847,8 @@ func newSealedFixture(t *testing.T) fixture {
 
 	return fixture{
 		svc: svc, store: store, namespaces: namespaces, secrets: secrets, blobs: blobs, refusals: refusals,
-		now: &now, ws: ws,
+		claims: nil,
+		now:    &now, ws: ws,
 		sealKEK: wrapper.kek, sealKeyID: wrapper.id,
 	}
 }
@@ -4881,6 +4895,7 @@ func TestNewServiceWithoutSealerFails(t *testing.T) {
 	}
 
 	_, err = workspace.NewService(workspace.Config{
+		Claims:             nil,
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
 		Workspaces:         store,

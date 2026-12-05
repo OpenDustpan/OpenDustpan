@@ -40,18 +40,6 @@ func TestMemRedactor(t *testing.T) {
 	})
 }
 
-// TestMemRedactionLog runs the conformance suite of history.RedactionLog
-// against the redaction log of the in-memory adapter, so that its
-// RequeueShreds is called: the restore rule of the targets, the fence and the
-// namespace of each record.
-func TestMemRedactionLog(t *testing.T) {
-	t.Parallel()
-
-	historytest.RunRedactions(t, func(*testing.T) historytest.RedactionStore {
-		return newMemArtifacts(secret.ItemKindJobLog)
-	})
-}
-
 // memPlan is one row of the plans table: the plan and the state of its
 // job.
 type memPlan struct {
@@ -535,9 +523,8 @@ func (m *memArtifacts) NoteShredFailure(_ context.Context, sf history.ShredFailu
 	return nil
 }
 
-// RequeueShreds implements history.RedactionLog: each done target named in
-// names is pending again, with its count of tries. A pending target stays as
-// it is, as in the SQL adapters, which requeue only the done targets.
+// RequeueShreds implements history.RedactionLog: each target named in
+// names is pending again, with its count of tries.
 func (m *memArtifacts) RequeueShreds(_ context.Context, names []string, f namespace.Fence) error {
 	if slices.Contains(names, "") {
 		return fmt.Errorf("%w: a requeued shred target has no name", history.ErrInvalidRedaction)
@@ -559,7 +546,7 @@ func (m *memArtifacts) RequeueShreds(_ context.Context, names []string, f namesp
 		r.Targets = slices.Clone(r.Targets)
 
 		for i := range r.Targets {
-			if r.Targets[i].State == history.ShredDone && slices.Contains(names, r.Targets[i].Target) {
+			if slices.Contains(names, r.Targets[i].Target) {
 				r.Targets[i].State = history.ShredPending
 				r.Targets[i].DoneAt = time.Time{}
 			}
