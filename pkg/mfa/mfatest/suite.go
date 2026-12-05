@@ -11,9 +11,10 @@
 //		mfatest.Run(t, func(t *testing.T) mfatest.Store { return newMyStore(t) })
 //	}
 //
-// RunPasskeys runs the cases of PasskeyStore. Run holds the names of the
-// cases of the other ports. Each of them skips until an adapter implements
-// its port, so that the names are the contract that the first adapter meets.
+// RunPasskeys runs the cases of PasskeyStore. Run holds the cases of the
+// other ports: each of them skips until an adapter implements its port,
+// except the cases of the person-only rule, which have a body. The names are
+// the contract that the first adapter meets.
 package mfatest
 
 import (

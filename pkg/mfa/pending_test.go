@@ -44,12 +44,30 @@ func TestPendingValidate(t *testing.T) {
 		{name: "unknown method", pend: pendingWith(valid, func(p *mfa.Pending) { p.Method = "magic" })},
 		{name: "empty method", pend: pendingWith(valid, func(p *mfa.Pending) { p.Method = "" })},
 		{
+			name: "source too long",
+			pend: pendingWith(valid, func(p *mfa.Pending) {
+				p.SourceIP = strings.Repeat("a", mfa.MaxPendingSourceIPBytes+1)
+			}),
+		},
+		{
 			name: "source with a newline",
 			pend: pendingWith(valid, func(p *mfa.Pending) { p.SourceIP = "192.0.2.1\nX: 1" }),
 		},
+		{
+			name: "user agent too long",
+			pend: pendingWith(valid, func(p *mfa.Pending) {
+				p.UserAgent = strings.Repeat("a", mfa.MaxPendingUserAgentBytes+1)
+			}),
+		},
 		{name: "user agent not UTF-8", pend: pendingWith(valid, func(p *mfa.Pending) { p.UserAgent = "ua\xff" })},
 		{name: "failures set", pend: pendingWith(valid, func(p *mfa.Pending) { p.Failures = 1 })},
-		{name: "no creation time", pend: pendingWith(valid, func(p *mfa.Pending) { p.CreatedAt = time.Time{} })},
+		{
+			name: "no creation time",
+			pend: pendingWith(valid, func(p *mfa.Pending) {
+				p.CreatedAt = time.Time{}
+				p.ExpiresAt = time.Time{}.Add(mfa.PendingLifetime)
+			}),
+		},
 		{name: "no first-method time", pend: pendingWith(valid, func(p *mfa.Pending) { p.FirstAt = time.Time{} })},
 		{
 			name: "expiry not after creation",
