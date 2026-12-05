@@ -12,11 +12,10 @@ ADR 219 decision 4 asks for a stored record of a lock that turns a security swit
 
 ## Lock on and the installation list
 
-The change `ip-allowlists` makes the lock to on turn the installation check on. The requirement "Empty list of the installation" applies: with the lock on and no installation list stored, the server answers 403 to each credentialed request, also to the request that would store the list.
+The change `ip-allowlists` makes the lock to on turn the installation check on. ADR 398 (owner, 2026-12-05) decides the empty list: the server refuses to start with the lock on and no installation list stored, and the API refuses a write whose result is on with no list or on with a list that does not hold the caller's address. The run-time deny-all for an empty list stays as a second layer. The change `ip-allowlists` builds these refusals; this change builds none of them.
 
-- Tests. A test of this change that starts with the lock on stores an open installation list first (`0.0.0.0/0,::/0`).
-- Recovery. The operator restarts the server with `--ip-allowlists=false`, stores the installation list, and restarts with the lock that it wants. The start with the lock to off writes the WARN line, the `@server` entry and, through this change, the entry of each namespace. So the recovery has a record.
-- This change does not decide whether the server refuses a lock to on, or a change of the setting to on, while the installation list is empty. That question is open for the project owner. This change neither depends on the answer nor makes the gap larger.
+- Tests. A test of this change that starts with the lock on stores an open installation list first (`0.0.0.0/0,::/0`). Without a list, the start fails.
+- Recovery. When a start fails for this reason, the operator restarts the server with `--ip-allowlists=false`, stores the installation list, and restarts with the lock that it wants. The start with the lock to off writes the WARN line, the `@server` entry and, through this change, the entry of each namespace. So the recovery has a record.
 
 ## Round trips
 
