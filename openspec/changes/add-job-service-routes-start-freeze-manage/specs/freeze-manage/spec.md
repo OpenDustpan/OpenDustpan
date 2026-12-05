@@ -60,9 +60,15 @@ While a namespace has an active freeze, the server SHALL refuse the start of a p
 - **WHEN** a principal without the break-freeze action on the namespace starts a phase that changes a unit in a namespace with an active freeze
 - **THEN** the store returns the frozen error, the server maps it to 409 with code job.frozen, and no phase starts
 
-#### Scenario: Refusal in the store transaction has its entry in that transaction
+#### Scenario: Refusal in the store transaction has its entry in its own fenced write
 - **WHEN** the store refuses a start or phase dispatch with the frozen error inside its transaction
-- **THEN** the server appends one denial audit entry with the freeze ID and the refused action in that transaction, and the entry and the refusal stand or fall together
+- **THEN** the store transaction rolls back and the start stays refused
+- **AND** the service writes one denial audit entry with the freeze ID and the refused action in its own fenced write after the refusal
+
+#### Scenario: Refusal stands when its entry cannot be written
+- **WHEN** the store refuses a start with the frozen error and the own fenced write of the denial entry fails
+- **THEN** the start stays refused and the error says that the refusal has no record
+- **AND** the route records the refusal through the shared denial limiter
 
 #### Scenario: Running jobs keep running at freeze start
 - **WHEN** a freeze starts while jobs are queued or running
