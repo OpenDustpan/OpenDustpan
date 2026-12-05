@@ -84,6 +84,21 @@ func TestProveReplaceDisjointHostile(t *testing.T) {
 			},
 		},
 		{
+			name: "a data source inside the closure",
+			graph: func(t *testing.T) reviewrequest.PlanGraph {
+				t.Helper()
+
+				return testGraph(t,
+					[]reviewrequest.Operation{
+						testOperation("aws_instance.web", reviewrequest.OperationReplaceCreateFirst),
+					},
+					nil,
+					[]reviewrequest.Edge{{From: "data.aws_ami.ubuntu", To: "aws_instance.web"}},
+					nil,
+				)
+			},
+		},
+		{
 			name: "a provider configured from the replaced address",
 			graph: func(t *testing.T) reviewrequest.PlanGraph {
 				t.Helper()
@@ -359,6 +374,18 @@ func TestNewPlanGraphRefusesHostileInput(t *testing.T) {
 				)
 			},
 			want: reviewrequest.ErrPlanDuplicate,
+		},
+		{
+			name: "an operation kind that is not known",
+			build: func() (reviewrequest.PlanGraph, error) {
+				return reviewrequest.NewPlanGraph(
+					[]reviewrequest.Operation{
+						testOperation("aws_instance.web", reviewrequest.OperationKind("merge")),
+					},
+					nil, nil, nil,
+				)
+			},
+			want: reviewrequest.ErrPlanOperation,
 		},
 		{
 			name: "an edge to an unknown address",

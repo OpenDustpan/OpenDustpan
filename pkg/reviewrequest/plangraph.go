@@ -20,6 +20,9 @@ var (
 	ErrPlanAddress = errors.New("reviewrequest: plan graph address is not valid")
 	// ErrPlanDuplicate reports two operations on one address.
 	ErrPlanDuplicate = errors.New("reviewrequest: plan graph names one operation twice")
+	// ErrPlanOperation reports an operation kind that the checker does not
+	// know.
+	ErrPlanOperation = errors.New("reviewrequest: plan graph operation kind is not known")
 	// ErrPlanEdge reports an edge that a dependency graph cannot hold: a
 	// self edge, or a cycle.
 	ErrPlanEdge = errors.New("reviewrequest: plan graph edge is not valid")
@@ -165,6 +168,11 @@ func (g *PlanGraph) addOperations(ops []Operation) error {
 			return fmt.Errorf("%w: %s", ErrPlanAddress, ident.Echo(op.Address))
 		}
 
+		if !op.Kind.Valid() {
+			return fmt.Errorf("%w: %s names an operation kind that is not known",
+				ErrPlanOperation, ident.Echo(op.Address))
+		}
+
 		if _, ok := g.writes[op.Address]; ok {
 			return fmt.Errorf("%w: %s", ErrPlanDuplicate, ident.Echo(op.Address))
 		}
@@ -216,9 +224,8 @@ func (g *PlanGraph) addEdges(edges []Edge) error {
 			return fmt.Errorf("%w: %s reads itself", ErrPlanEdge, ident.Echo(e.From))
 		}
 
-		// Defense in depth: the walk of the closure refuses an unknown node
-		// too. This check stays so that an edge to an address that is not in
-		// the plan is refused before the walk.
+		// This check is the only layer that refuses an edge to an address
+		// that the graph does not name: the closure walk trusts each node.
 		if !g.knownAddress(e.To) {
 			return fmt.Errorf("%w: %s is not in the plan", ErrPlanEdge, ident.Echo(e.To))
 		}
@@ -307,7 +314,7 @@ func computeClosures(g PlanGraph) (map[string][]string, bool) {
 }
 
 // closure returns the downstream closure of start, sorted. It returns false
-// when the walk reaches an address that the checker cannot prove, or a limit.
+// when the walk reaches its node or edge limit.
 func (g *PlanGraph) closure(start string) ([]string, bool) {
 	seen := map[string]struct{}{start: {}}
 	queue := slices.Clone(g.dependents[start])
@@ -324,7 +331,11 @@ func (g *PlanGraph) closure(start string) ([]string, bool) {
 
 		seen[node] = struct{}{}
 
-		if !g.closureNodeAllowed(node, len(closure)) {
+		// The walk trusts each node: addEdges refuses an edge to an address
+		// that the graph does not name, and finishPlanGraph marks a graph with
+		// a data source, a provider configuration or an unresolved token not
+		// provable before any walk runs. Only the node limit is left here.
+		if len(closure) >= maxClosureNodes {
 			return nil, false
 		}
 
@@ -341,18 +352,6 @@ func (g *PlanGraph) closure(start string) ([]string, bool) {
 	slices.Sort(closure)
 
 	return closure, true
-}
-
-// closureNodeAllowed reports whether one node may join a closure of count
-// nodes.
-func (g *PlanGraph) closureNodeAllowed(node string, count int) bool {
-	if count >= maxClosureNodes || planAddressKind(node) != planResource {
-		return false
-	}
-
-	_, unresolved := g.unresolved[node]
-
-	return !unresolved
 }
 
 // expandClosure adds the readers of node to the queue.
@@ -380,6 +379,10 @@ func (g *PlanGraph) expandClosure(
 // of the closure is in the read set or the write set of b, no address of b
 // reads an address of the closure, and both graphs are provable.
 func ProveReplaceDisjoint(a, b PlanGraph) ConflictResult {
+	// Defense in depth: the conflict checker (conflictcheck inputConflict)
+	// refuses a graph that is not provable too. This check stays so that a
+	// caller of this function cannot skip it, and it does not rely on that
+	// checker.
 	if !a.provable || !b.provable {
 		return ConflictResult{Disjoint: false, Resources: nil, Reason: ReasonClosureUnproven}
 	}

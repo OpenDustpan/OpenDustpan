@@ -280,6 +280,8 @@ func twoPlansOnOneResourceConflict(t *testing.T, checker reviewrequest.ConflictC
 	b := testPlan(t, fixturePlan(testUpdate(testAddressWeb)))
 
 	pair := wantConflict(t, checker, a, b)
+	wantReason(t, pair.ab, reviewrequest.ReasonClosureReachesOtherPlan)
+	wantReason(t, pair.ba, reviewrequest.ReasonClosureReachesOtherPlan)
 	wantResources(t, pair.ab, testAddressWeb)
 	wantResources(t, pair.ba, testAddressWeb)
 }
@@ -414,6 +416,7 @@ func aDeleteIsNeverDisjoint(t *testing.T, checker reviewrequest.ConflictChecker)
 	b := testPlan(t, fixturePlan(testCreate(testAddressLogs)))
 
 	pair := wantConflict(t, checker, a, b)
+	wantReason(t, pair.ab, reviewrequest.ReasonClosureUnproven)
 	wantResources(t, pair.ab, "aws_instance.old")
 }
 

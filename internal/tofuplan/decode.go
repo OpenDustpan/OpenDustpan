@@ -24,6 +24,9 @@ const maxExpressionDepth = 64
 // pathSegments is the initial capacity of a split path.
 const pathSegments = 4
 
+// maxReferenceLength bounds one configuration reference, in bytes.
+const maxReferenceLength = 512
+
 // The names of the actions of a plan change.
 const (
 	actionCreate = "create"
@@ -300,6 +303,12 @@ func (b *planBuilder) registerChangeHeader(address string, change map[string]any
 	}
 
 	if deposed != "" {
+		// Defense in depth: a deposed object changes state at its address, and
+		// the plan JSON does not name its reader. Mark the address unresolved
+		// so that no plan with a deposed change is proven disjoint.
+		b.known[address] = struct{}{}
+		b.addUnresolved(address)
+
 		return true, nil
 	}
 
@@ -500,19 +509,33 @@ func (b *planBuilder) addStateResourceEdges(prefix string, resource map[string]a
 }
 
 // applyStateDependencies adds the edges from one state resource to its
-// dependencies.
+// dependencies. A dependency on the unindexed address of a counted resource
+// expands to each planned instance.
 func (b *planBuilder) applyStateDependencies(address string, dependencies []string) {
+	readers := b.ownersOf(address)
+	if len(readers) == 0 {
+		readers = []string{address}
+	}
+
 	for _, dependency := range dependencies {
-		if _, ok := b.known[dependency]; !ok {
-			b.addUnresolved(address)
+		targets := b.closureTargets(dependency)
+		if len(targets) == 0 {
+			b.addUnresolvedOwners(readers)
 
 			continue
 		}
 
-		b.addEdge(reviewrequest.Edge{From: address, To: dependency})
+		for _, target := range targets {
+			for _, reader := range readers {
+				if reader != target {
+					b.addEdge(reviewrequest.Edge{From: reader, To: target})
+				}
+			}
 
-		if _, ok := b.writes[address]; ok {
-			b.addRead(dependency)
+			// Defense in depth: the edge names the dependency, so the
+			// dependency is a read whether or not the plan changes its
+			// reader. The closure test relies on both.
+			b.addRead(target)
 		}
 	}
 }
@@ -657,27 +680,7 @@ func (b *planBuilder) applyProvider(address string, provider map[string]any) {
 		return
 	}
 
-	for _, reference := range references {
-		target, state := resolveReference(reference)
-		if state == referenceIgnored {
-			continue
-		}
-
-		if state == referenceUnresolved {
-			b.addUnresolved(address)
-
-			continue
-		}
-
-		if _, known := b.known[target]; !known {
-			b.addUnresolved(address)
-
-			continue
-		}
-
-		b.addEdge(reviewrequest.Edge{From: address, To: target})
-		b.addRead(target)
-	}
+	b.applyReferences("", []string{address}, references)
 }
 
 // applyConfigurationModule adds the edges and the reads of one module.
@@ -716,7 +719,7 @@ func (b *planBuilder) applyConfigurationModule(prefix string, module map[string]
 		return fmt.Errorf("%w: outputs is not an object", ErrPlanFormat)
 	}
 
-	return b.applyOutputs(outputs)
+	return b.applyOutputs(prefix, outputs)
 }
 
 // applyConfigurationResource adds the edges and the reads of one
@@ -729,7 +732,10 @@ func (b *planBuilder) applyConfigurationResource(prefix string, resource map[str
 
 	owners := b.ownersOf(joinPlanPrefix(prefix, address))
 	if len(owners) == 0 {
-		return nil
+		// Defense in depth: an unchanged resource can read a replaced one, so
+		// its edges stay in the graph. The plan does not write the reader, so
+		// the closure test answers a conflict.
+		owners = []string{joinPlanPrefix(prefix, address)}
 	}
 
 	references, ok := collectReferences(resource["expressions"], 0)
@@ -750,7 +756,7 @@ func (b *planBuilder) applyConfigurationResource(prefix string, resource map[str
 		references = append(references, more...)
 	}
 
-	b.applyReferences(owners, references)
+	b.applyReferences(prefix, owners, references)
 
 	dependsOn, ok := stringList(resource["depends_on"])
 	if !ok {
@@ -759,7 +765,7 @@ func (b *planBuilder) applyConfigurationResource(prefix string, resource map[str
 		return nil
 	}
 
-	b.applyReferences(owners, dependsOn)
+	b.applyReferences(prefix, owners, dependsOn)
 
 	return nil
 }
@@ -813,7 +819,7 @@ func (b *planBuilder) addModuleCallMarker(callPrefix string, call map[string]any
 }
 
 // applyOutputs adds the reads of each output of one module.
-func (b *planBuilder) applyOutputs(outputs map[string]any) error {
+func (b *planBuilder) applyOutputs(prefix string, outputs map[string]any) error {
 	for name, value := range outputs {
 		output, ok := value.(map[string]any)
 		if !ok {
@@ -834,22 +840,23 @@ func (b *planBuilder) applyOutputs(outputs map[string]any) error {
 			continue
 		}
 
-		b.applyReferences(nil, append(references, dependsOn...))
+		b.applyReferences(prefix, nil, append(references, dependsOn...))
 	}
 
 	return nil
 }
 
 // applyReferences resolves each reference and adds an edge from each owner to
-// its target, and the read of the target.
-func (b *planBuilder) applyReferences(owners, references []string) {
+// its target, and the read of the target. prefix is the module that holds the
+// expression; a relative reference names a resource of that module.
+func (b *planBuilder) applyReferences(prefix string, owners, references []string) {
 	for _, reference := range references {
-		b.applyReference(owners, reference)
+		b.applyReference(prefix, owners, reference)
 	}
 }
 
 // applyReference resolves one reference.
-func (b *planBuilder) applyReference(owners []string, reference string) {
+func (b *planBuilder) applyReference(prefix string, owners []string, reference string) {
 	target, state := resolveReference(reference)
 
 	if state == referenceIgnored {
@@ -864,7 +871,10 @@ func (b *planBuilder) applyReference(owners []string, reference string) {
 		return
 	}
 
-	if _, known := b.known[target]; !known {
+	target = joinPlanPrefix(prefix, target)
+
+	targets := b.closureTargets(target)
+	if len(targets) == 0 {
 		for _, owner := range owners {
 			b.addUnresolved(owner)
 		}
@@ -872,13 +882,30 @@ func (b *planBuilder) applyReference(owners []string, reference string) {
 		return
 	}
 
-	for _, owner := range owners {
-		if owner != target {
-			b.addEdge(reviewrequest.Edge{From: owner, To: target})
+	for _, instance := range targets {
+		for _, owner := range owners {
+			if owner != instance {
+				b.addEdge(reviewrequest.Edge{From: owner, To: instance})
+			}
 		}
+
+		b.addRead(instance)
+	}
+}
+
+// closureTargets returns the addresses that one resolved reference target
+// names: each planned instance of a counted or for_each resource, or the
+// target itself when the plan knows it.
+func (b *planBuilder) closureTargets(target string) []string {
+	if instances := b.ownersOf(target); len(instances) > 0 {
+		return instances
 	}
 
-	b.addRead(target)
+	if _, ok := b.known[target]; ok {
+		return []string{target}
+	}
+
+	return nil
 }
 
 // ownersOf returns the operation addresses that match one configuration
@@ -1011,8 +1038,12 @@ const (
 // resolveReference returns the resource address that reference names, when it
 // names one.
 func resolveReference(reference string) (string, referenceState) {
+	// Defense in depth: Decode refuses a plan that is not valid UTF-8 before it
+	// parses the plan (test "a plan that is not valid UTF-8"). The UTF-8 check
+	// stays here so that this function never resolves a reference that holds
+	// an invalid byte, and it does not rely on the decoder.
 	if reference == "" || !utf8.ValidString(reference) || ident.HasHidden(reference) ||
-		strings.Contains(reference, "..") || len(reference) > 512 {
+		strings.Contains(reference, "..") || len(reference) > maxReferenceLength {
 		return "", referenceUnresolved
 	}
 

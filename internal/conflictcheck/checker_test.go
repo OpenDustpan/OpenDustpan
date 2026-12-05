@@ -1,6 +1,8 @@
 package conflictcheck_test
 
 import (
+	"context"
+	"errors"
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/conflictcheck"
@@ -22,21 +24,24 @@ func TestCheckerRunsTheConflictSuite(t *testing.T) {
 }
 
 // TestCheckerUnknownKindIsConflict proves that an operation kind that the
-// checker does not know is a conflict.
+// checker does not know is a conflict that names the address. NewPlanGraph
+// refuses such a kind, so the graph here names the same address with a known
+// kind. The kind check of the checker runs before the graph check.
 func TestCheckerUnknownKindIsConflict(t *testing.T) {
 	t.Parallel()
-
-	unit, err := identity.UnitObject("opentofu", "acme", "web")
-	if err != nil {
-		t.Fatalf("UnitObject: %v", err)
-	}
 
 	ops := []reviewrequest.Operation{{
 		Address: "aws_instance.web",
 		Kind:    reviewrequest.OperationKind("merge"),
 	}}
 
-	graph, err := reviewrequest.NewPlanGraph(ops, nil, nil, nil)
+	graph, err := reviewrequest.NewPlanGraph(
+		[]reviewrequest.Operation{{
+			Address: "aws_instance.web",
+			Kind:    reviewrequest.OperationUpdate,
+		}},
+		nil, nil, nil,
+	)
 	if err != nil {
 		t.Fatalf("NewPlanGraph: %v", err)
 	}
@@ -51,20 +56,8 @@ func TestCheckerUnknownKindIsConflict(t *testing.T) {
 		t.Fatalf("NewPlanGraph: %v", err)
 	}
 
-	a := reviewrequest.PlanClosure{
-		Unit:          unit,
-		Operations:    ops,
-		Closure:       nil,
-		UnseenReaders: 0,
-		Graph:         graph,
-	}
-	b := reviewrequest.PlanClosure{
-		Unit:          unit,
-		Operations:    otherOps,
-		Closure:       nil,
-		UnseenReaders: 0,
-		Graph:         otherGraph,
-	}
+	a := testPlanClosure(t, graph, ops)
+	b := testPlanClosure(t, otherGraph, otherOps)
 
 	res, err := conflictcheck.Checker{}.Check(t.Context(), a, b)
 	if err != nil {
@@ -74,4 +67,183 @@ func TestCheckerUnknownKindIsConflict(t *testing.T) {
 	if res.Disjoint {
 		t.Fatalf("Check() = %+v, want a conflict for an unknown kind", res)
 	}
+
+	if res.Reason != reviewrequest.ReasonClosureUnproven {
+		t.Fatalf("reason = %q, want %q", res.Reason, reviewrequest.ReasonClosureUnproven)
+	}
+
+	// Only the kind check of the checker names the address. The graph
+	// mismatch check gives no address, so this fails without the kind check.
+	if len(res.Resources) != 1 || res.Resources[0] != "aws_instance.web" {
+		t.Fatalf("resources = %v, want [aws_instance.web]", res.Resources)
+	}
+}
+
+// TestCheckerZeroGraphIsConflict proves that a plan closure with no graph is a
+// conflict, not an error.
+func TestCheckerZeroGraphIsConflict(t *testing.T) {
+	t.Parallel()
+
+	a := testPlanClosure(t, reviewrequest.PlanGraph{}, []reviewrequest.Operation{{
+		Address: "aws_instance.web",
+		Kind:    reviewrequest.OperationUpdate,
+	}})
+	b := testPlanClosure(t, testGraphOf(t, "aws_s3_bucket.logs"), []reviewrequest.Operation{{
+		Address: "aws_s3_bucket.logs",
+		Kind:    reviewrequest.OperationUpdate,
+	}})
+
+	res, err := conflictcheck.Checker{}.Check(t.Context(), a, b)
+	if err != nil {
+		t.Fatalf("Check() error = %v", err)
+	}
+
+	if res.Disjoint || res.Reason != reviewrequest.ReasonClosureUnproven {
+		t.Fatalf("Check() = %+v, want closure-unproven", res)
+	}
+}
+
+// TestCheckerGraphThatOmitsAnOperationIsConflict proves that a graph that does
+// not name each operation of its plan is a conflict.
+func TestCheckerGraphThatOmitsAnOperationIsConflict(t *testing.T) {
+	t.Parallel()
+
+	ops := []reviewrequest.Operation{
+		{Address: "aws_instance.web", Kind: reviewrequest.OperationUpdate},
+		{Address: "aws_instance.app", Kind: reviewrequest.OperationUpdate},
+	}
+
+	a := testPlanClosure(t, testGraphOf(t, "aws_instance.web"), ops)
+	b := testPlanClosure(t, testGraphOf(t, "aws_s3_bucket.logs"), []reviewrequest.Operation{{
+		Address: "aws_s3_bucket.logs",
+		Kind:    reviewrequest.OperationUpdate,
+	}})
+
+	res, err := conflictcheck.Checker{}.Check(t.Context(), a, b)
+	if err != nil {
+		t.Fatalf("Check() error = %v", err)
+	}
+
+	if res.Disjoint || res.Reason != reviewrequest.ReasonClosureUnproven {
+		t.Fatalf("Check() = %+v, want closure-unproven", res)
+	}
+}
+
+// TestCheckerProviderEdgeIsConflict proves that a provider configured from the
+// replaced instance is a conflict.
+func TestCheckerProviderEdgeIsConflict(t *testing.T) {
+	t.Parallel()
+
+	ops := []reviewrequest.Operation{{
+		Address: "aws_instance.web",
+		Kind:    reviewrequest.OperationReplaceDeleteFirst,
+	}}
+
+	graph, err := reviewrequest.NewPlanGraph(
+		ops,
+		nil,
+		[]reviewrequest.Edge{{From: "provider.aws", To: "aws_instance.web"}},
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("NewPlanGraph: %v", err)
+	}
+
+	a := testPlanClosure(t, graph, ops)
+	b := testPlanClosure(t, testGraphOf(t, "aws_s3_bucket.logs"), []reviewrequest.Operation{{
+		Address: "aws_s3_bucket.logs",
+		Kind:    reviewrequest.OperationUpdate,
+	}})
+
+	res, err := conflictcheck.Checker{}.Check(t.Context(), a, b)
+	if err != nil {
+		t.Fatalf("Check() error = %v", err)
+	}
+
+	if res.Disjoint || res.Reason != reviewrequest.ReasonClosureUnproven {
+		t.Fatalf("Check() = %+v, want closure-unproven", res)
+	}
+}
+
+// TestCheckerNegativeUnseenReaderIsInvalid proves that a negative unseen
+// reader count is invalid.
+func TestCheckerNegativeUnseenReaderIsInvalid(t *testing.T) {
+	t.Parallel()
+
+	ops := []reviewrequest.Operation{{
+		Address: "aws_instance.web",
+		Kind:    reviewrequest.OperationUpdate,
+	}}
+
+	a := testPlanClosure(t, testGraphOf(t, "aws_instance.web"), ops)
+	a.UnseenReaders = -1
+
+	b := testPlanClosure(t, testGraphOf(t, "aws_s3_bucket.logs"), []reviewrequest.Operation{{
+		Address: "aws_s3_bucket.logs",
+		Kind:    reviewrequest.OperationUpdate,
+	}})
+
+	if _, err := (conflictcheck.Checker{}).Check(t.Context(), a, b); !errors.Is(err, reviewrequest.ErrInvalid) {
+		t.Fatalf("Check() error = %v, want ErrInvalid", err)
+	}
+}
+
+// TestCheckerCanceledContextIsAnError proves that a canceled context gives an
+// error and no result.
+func TestCheckerCanceledContextIsAnError(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	ops := []reviewrequest.Operation{{
+		Address: "aws_instance.web",
+		Kind:    reviewrequest.OperationUpdate,
+	}}
+
+	a := testPlanClosure(t, testGraphOf(t, "aws_instance.web"), ops)
+
+	res, err := (conflictcheck.Checker{}).Check(ctx, a, a)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Check() error = %v, want context.Canceled", err)
+	}
+
+	if res.Disjoint || res.Resources != nil || res.Reason != "" {
+		t.Fatalf("Check() = %+v, want no result", res)
+	}
+}
+
+// testPlanClosure returns one plan closure with the graph and the operations.
+func testPlanClosure(
+	t *testing.T, graph reviewrequest.PlanGraph, ops []reviewrequest.Operation,
+) reviewrequest.PlanClosure {
+	t.Helper()
+
+	unit, err := identity.UnitObject("opentofu", "acme", "web")
+	if err != nil {
+		t.Fatalf("UnitObject: %v", err)
+	}
+
+	return reviewrequest.PlanClosure{
+		Unit:          unit,
+		Operations:    ops,
+		Closure:       nil,
+		UnseenReaders: 0,
+		Graph:         graph,
+	}
+}
+
+// testGraphOf returns the graph of one update operation.
+func testGraphOf(t *testing.T, address string) reviewrequest.PlanGraph {
+	t.Helper()
+
+	graph, err := reviewrequest.NewPlanGraph(
+		[]reviewrequest.Operation{{Address: address, Kind: reviewrequest.OperationUpdate}},
+		nil, nil, nil,
+	)
+	if err != nil {
+		t.Fatalf("NewPlanGraph: %v", err)
+	}
+
+	return graph
 }

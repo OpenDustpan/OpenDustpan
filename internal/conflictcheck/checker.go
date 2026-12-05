@@ -36,15 +36,15 @@ func (Checker) Check(ctx context.Context, a, b reviewrequest.PlanClosure) (revie
 		return reviewrequest.ConflictResult{}, err
 	}
 
-	if res, ok := inputConflict(a, b); ok {
-		return res, nil
-	}
-
 	if res, ok := planConflict(a); ok {
 		return res, nil
 	}
 
 	if res, ok := planConflict(b); ok {
+		return res, nil
+	}
+
+	if res, ok := inputConflict(a, b); ok {
 		return res, nil
 	}
 
@@ -88,6 +88,9 @@ func inputConflict(a, b reviewrequest.PlanClosure) (reviewrequest.ConflictResult
 		return conflict(reviewrequest.ReasonClosureUnproven, nil), true
 	}
 
+	// Defense in depth: ProveReplaceDisjoint refuses a graph that is not
+	// provable too. This check stays so that the checker never depends on that
+	// function for the answer, and it does not rely on it.
 	if !a.Graph.Provable() || !b.Graph.Provable() {
 		return conflict(reviewrequest.ReasonClosureUnproven, nil), true
 	}
@@ -99,10 +102,13 @@ func inputConflict(a, b reviewrequest.PlanClosure) (reviewrequest.ConflictResult
 // proves disjoint, or for a kind that it does not know.
 func planConflict(plan reviewrequest.PlanClosure) (reviewrequest.ConflictResult, bool) {
 	for _, op := range plan.Operations {
-		// A kind that the checker does not know is never proven disjoint. Do
-		// not add a branch that answers disjoint.
+		// Defense in depth: NewPlanGraph refuses a kind that it does not know,
+		// and graphMatches catches a plan whose graph names another kind. This
+		// check runs first and stays so that the checker never answers
+		// disjoint for a kind that it does not know, without help from those
+		// layers.
 		if op.Kind == reviewrequest.OperationDelete || !op.Kind.Valid() {
-			return conflict("", []string{op.Address}), true
+			return conflict(reviewrequest.ReasonClosureUnproven, []string{op.Address}), true
 		}
 	}
 
@@ -141,15 +147,15 @@ func sharedAddress(a, b reviewrequest.PlanClosure) (reviewrequest.ConflictResult
 	bReads := b.Graph.Reads()
 
 	if address, ok := firstAddress(sortedWriteIntersection(aWrites, bWrites)); ok {
-		return conflict("", []string{address}), true
+		return conflict(reviewrequest.ReasonClosureReachesOtherPlan, []string{address}), true
 	}
 
 	if address, ok := firstAddress(sortedReadWriteIntersection(aReads, bWrites)); ok {
-		return conflict("", []string{address}), true
+		return conflict(reviewrequest.ReasonClosureReachesOtherPlan, []string{address}), true
 	}
 
 	if address, ok := firstAddress(sortedReadWriteIntersection(bReads, aWrites)); ok {
-		return conflict("", []string{address}), true
+		return conflict(reviewrequest.ReasonClosureReachesOtherPlan, []string{address}), true
 	}
 
 	return reviewrequest.ConflictResult{Disjoint: false, Resources: nil, Reason: ""}, false
