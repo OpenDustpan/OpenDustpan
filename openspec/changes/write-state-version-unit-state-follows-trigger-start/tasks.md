@@ -6,7 +6,7 @@
 
 - [ ] 1.1 Add Upstream conformance cases for applied, duplicate, older and concurrent older version Check: pkg/trigger/triggertest Upstream cases fail on main
 - [ ] 1.2 Add saver read-check cases for missing, deleted, disabled and grant-lost saver Check: pkg/outputshare/outputsharetest cases fail on main
-- [ ] 1.3 Add the failing tests `TestFollowsFireRefusedWithoutRunnerPool` and `TestFollowsStartWithoutRunnerPoolStartsNoJob` in pkg/trigger/triggertest/upstream_pool.go for the requirements of a missing runner pool: the 409 answer with `runner.pool-required` and its errorArgs, and no write. The due test reads the audit entry with the code. Check: `go test ./pkg/trigger/... -run 'TestFollowsFireRefusedWithoutRunnerPool|TestFollowsStartWithoutRunnerPoolStartsNoJob'` fails on main.
+- [ ] 1.3 Add the failing tests `TestFollowsFireRefusedWithoutRunnerPool` and `TestFollowsStartWithoutRunnerPoolStartsNoJob` in pkg/trigger/triggertest/upstream_pool.go for the requirements of a missing runner pool: the 409 answer with `runner.pool-required` and its errorArgs, and no write. The due test reads the audit entry with the code. One row: a caller without the action, in a namespace with no runner pool, gets 403 and not 409. A mutant that moves the pool check before the authorization check fails that row. The suite cases run through `TestConformance` in pkg/trigger/triggertest/mem_test.go and `TestTriggerConformance` in internal/store/sqlite/triggers_test.go and internal/store/postgres/triggers_test.go. Check: `go test ./pkg/trigger/triggertest/ ./internal/store/sqlite/ -run 'TestConformance|TestTriggerConformance' -timeout 60m` fails on main.
 
 ## 2. Implementation
 

@@ -10,7 +10,7 @@
 - [ ] 1.4 Add failing service test for replayed merge events, partial writes and merges with no touched units in NEW file internal/mergeapply/merge_test.go. Check: TestDuplicateMergeCreatesOneJob fails on main.
 - [ ] 1.5 Add failing service test for changed replan, no reviewed plan and missing sha paths in NEW file internal/mergeapply/merge_test.go. Check: TestMergeApplyReplanDiffersResetsApprovals fails on main.
 - [ ] 1.6 Add failing service test for a second merge on a unit with a running apply in NEW file internal/mergeapply/merge_test.go. Check: TestConcurrentMergesQueue fails on main.
-- [ ] 1.7 Add the failing tests `TestMergeWithoutRunnerPoolStartsNoApply` in internal/mergeapply/merge_test.go for the requirements of a missing runner pool: the 409 answer with `runner.pool-required` and its errorArgs, and no write. The due test reads the audit entry with the code. Check: `go test ./internal/mergeapply/ -run 'TestMergeWithoutRunnerPoolStartsNoApply'` fails on main.
+- [ ] 1.7 Add the failing tests `TestMergeWithoutRunnerPoolStartsNoApply` in internal/mergeapply/merge_test.go for the requirements of a missing runner pool: this change has no request, so no 409 answer. The test checks the audit entry with the code `runner.pool-required` and that no job is made. Check: `go test ./internal/mergeapply/ -run 'TestMergeWithoutRunnerPoolStartsNoApply'` fails on main.
 
 ## 2. Build
 
