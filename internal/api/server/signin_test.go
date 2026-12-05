@@ -1768,7 +1768,10 @@ func newSignInAccess(
 	}
 
 	allowlists, err := ipallow.NewService(ipallow.Config{
-		Store: st, Namespaces: namespaces, Now: clock.Now, Enabled: true,
+		Store:      st,
+		Namespaces: namespaces,
+		Now:        clock.Now,
+		Enabled:    func(context.Context) (bool, error) { return true, nil },
 	})
 	if err != nil {
 		t.Fatalf("ip allowlist service: %v", err)

@@ -2875,6 +2875,8 @@
           "instance.draining",
           "instance.invalid-id",
           "instance.not-found",
+          "ip-allowlist.caller-not-listed",
+          "ip-allowlist.empty-list",
           "ip-allowlist.invalid-cidr",
           "issuer.conflict",
           "issuer.invalid",

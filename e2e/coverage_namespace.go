@@ -35,7 +35,8 @@ func coverageIPAllowlists(tb testing.TB) *ipallow.Service {
 	tb.Helper()
 
 	svc, err := ipallow.NewService(ipallow.Config{
-		Store: coverageIPAllowlistStore{}, Namespaces: coverageNamespaces(tb), Now: nil, Enabled: true,
+		Store: coverageIPAllowlistStore{}, Namespaces: coverageNamespaces(tb), Now: nil,
+		Enabled: func(context.Context) (bool, error) { return true, nil },
 	})
 	if err != nil {
 		tb.Fatalf("ip allowlist service: %v", err)

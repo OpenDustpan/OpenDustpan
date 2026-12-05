@@ -12,6 +12,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/clientip"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob/fs"
 	"opendustpan.org/opendustpan/pkg/dustpan"
@@ -132,6 +133,9 @@ func newIPAllowlistBenchServer(b *testing.B, on bool) (*dustpan.Server, *sqlite.
 		b.Fatalf("set list: %v", setErr)
 	}
 
+	// The lock to on needs a stored installation list that holds every address.
+	dustpan.SeedInstallationList(b, st, dustpan.OpenInstallationList)
+
 	srv, err := dustpan.NewServer(
 		dustpan.WithInstallation(installationName),
 		dustpan.WithNamespaceStore(st),
@@ -149,6 +153,7 @@ func newIPAllowlistBenchServer(b *testing.B, on bool) (*dustpan.Server, *sqlite.
 		dustpan.WithIPAllowlists(on),
 		dustpan.WithIPAllowlistsIncludeBootstrap(true),
 		dustpan.WithIPAllowlistStore(st),
+		dustpan.WithSettings(st.SettingStore(), access.SettingDeclarations(), nil),
 		dustpan.WithClock(func() time.Time { return time.Date(2026, time.October, 8, 21, 0, 0, 0, time.UTC) }),
 	)
 	if err != nil {
@@ -218,7 +223,16 @@ func BenchmarkIPAllowlistAuthorize1000Stacks(b *testing.B) {
 
 	nsName := namespace.Name("acme")
 
-	gate := ipallow.Gate{Next: benchAllowAll{}, Rules: st, Enabled: true, IncludeBootstrap: true}
+	gate, err := ipallow.NewGate(
+		benchAllowAll{},
+		st,
+		func(context.Context) (bool, error) { return true, nil },
+		true,
+		nil,
+	)
+	if err != nil {
+		b.Fatalf("new gate: %v", err)
+	}
 
 	principal := identity.Principal{
 		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{},

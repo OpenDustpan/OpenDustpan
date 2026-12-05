@@ -54,6 +54,18 @@ func newSettingsEnvWith(
 ) settingsEnv {
 	t.Helper()
 
+	return newSettingsEnvStore(t, reg, static, nil, deny...)
+}
+
+// newSettingsEnvStore is newSettingsEnvWith with a wrapper of the settings
+// store: wrap gets the store of the test database and returns the store that
+// the service reads and writes. A nil wrap keeps the store.
+func newSettingsEnvStore(
+	t *testing.T, reg *setting.Registry, static setting.Static,
+	wrap func(setting.Store) setting.Store, deny ...identity.Action,
+) settingsEnv {
+	t.Helper()
+
 	st := openRouteTestStore(t)
 
 	namespaces, err := namespace.NewService(namespace.Config{Store: st, Now: nil, Installation: "test"})
@@ -70,9 +82,14 @@ func newSettingsEnvWith(
 		denied[action] = true
 	}
 
+	store := setting.Store(st.SettingStore())
+	if wrap != nil {
+		store = wrap(store)
+	}
+
 	cfg := settingsConfig(
 		t, st, namespaces, selectiveAuthorizer{deny: denied},
-		setting.NewService(st.SettingStore(), reg, static, st, nil),
+		setting.NewService(store, reg, static, st, nil),
 	)
 	handler, err := newCheckedHandler(t, cfg)
 	if err != nil {

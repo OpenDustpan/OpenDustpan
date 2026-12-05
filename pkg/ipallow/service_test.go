@@ -173,6 +173,13 @@ type fixture struct {
 func newFixture(t *testing.T, enabled bool) fixture {
 	t.Helper()
 
+	return newFixtureWith(t, enabledFunc(enabled))
+}
+
+// newFixtureWith is newFixture with the switch enabled.
+func newFixtureWith(t *testing.T, enabled func(context.Context) (bool, error)) fixture {
+	t.Helper()
+
 	store := newFakeStore()
 	fixed := time.Date(2026, time.October, 14, 12, 0, 0, 0, time.UTC)
 
@@ -244,7 +251,7 @@ func TestNewServiceMissingDependencies(t *testing.T) {
 		Store:      nil,
 		Namespaces: namespaces,
 		Now:        nil,
-		Enabled:    true,
+		Enabled:    enabledFunc(true),
 	})
 	if err == nil {
 		t.Fatal("nil store: err = nil, want an error")
@@ -254,7 +261,7 @@ func TestNewServiceMissingDependencies(t *testing.T) {
 		Store:      newFakeStore(),
 		Namespaces: nil,
 		Now:        nil,
-		Enabled:    true,
+		Enabled:    enabledFunc(true),
 	})
 	if err == nil {
 		t.Fatal("nil namespaces: err = nil, want an error")
@@ -357,7 +364,7 @@ func TestSetDisabled(t *testing.T) {
 		t.Fatalf("audit entries = %d, want none", len(f.store.entries))
 	}
 
-	if f.svc.Enabled() {
+	if on, err := f.svc.Enabled(t.Context()); err != nil || on {
 		t.Fatal("Enabled = true, want false")
 	}
 }
@@ -376,7 +383,7 @@ func TestRemoveWhileDisabled(t *testing.T) {
 		Store:      f.store,
 		Namespaces: serviceNamespaces(t, f.store),
 		Now:        func() time.Time { return f.now },
-		Enabled:    false,
+		Enabled:    enabledFunc(false),
 	})
 	if err != nil {
 		t.Fatalf("disabled service: %v", err)
