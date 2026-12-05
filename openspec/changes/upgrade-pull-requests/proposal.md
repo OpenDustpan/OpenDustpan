@@ -29,7 +29,7 @@ Evidence for the claims above:
 
 - Forge domain code exists in the server. Proof: pkg/forge, pkg/forge/forgetest, internal/forgelinksvc
 - The forge link model exists in the store. Proof: pkg/forgelink, pkg/forgelink/forgelinktest, internal/store/forgelinkstore
-- RFC 56 is a draft and the design is still needed. Proof: part: Design needed: RFC 56 is a draft.
+- The owner accepted the RFC 56 proposal of 2026-10-30 on 5 December 2026, with one change to its decision 3 (ADR 407, Q56-1). Proof: ADR 407 is in another pull request, not on main yet.
 - The context pack names no ADR for this item. Proof: adrs: []
 - Registry version routes exist for providers and modules. Proof: route GET /api/dustpan/v1/namespaces/{}/registry/providers/{}/versions and GET /api/dustpan/v1/namespaces/{}/registry/modules/{}/{}/versions
 
@@ -78,11 +78,25 @@ Each fact names its file, line and function on main. The change specifies only t
 
 Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the "Changed by" chain and the "Current rule" from `docs/adr/INDEX.md`. A decision is owner-tagged when its text carries "(owner)" or "(owner, ADR N)", or when the ADR records decisions of the project owner.
 
-No ADR is touched.
+**ADR 407: RFC answers of 2026-12-05** (owner, 2026-12-05). Another pull request writes this ADR now. It is not on main yet, so this check gives the decisions in short form and quotes no line.
+
+- Decision that applies: Q56-1.
+- Q56-1: the owner accepts decisions 1 to 11 of the RFC 56 proposal of 2026-10-30, except decision 3. The delivery of an upgrade with the origin `rollout` is configurable. Its default is a review request. Only the team that owns the target repository can allow a direct push for it.
+- Effect: RFC 56 is no longer a draft. Its scope, which the owner set on 27 October 2026, is "an upgrade review request for units that pin an old blueprint version". It names upgrades of providers and modules as later work.
+- Conflict: this change upgrades provider and module pins from the registry. That is the later work that the RFC 56 scope excludes. See open question 1.
+
+RFC 56 "Scope (owner, 27 October 2026)" (an RFC, quoted for the scope only):
+
+> Upgrades of providers and modules in the code of a team, batch upgrade tooling with recipes for code changes, and server-driven upgrade waves are later work (issue 2037).
 
 ## Open questions
 
-none
+Open questions: 1
+
+1. Which feature does this change build? The change upgrades provider and module pins from the registry. The owner scope of RFC 56, now accepted (ADR 407, Q56-1), builds upgrade review requests for units that pin an old blueprint version. Provider and module upgrades are later work.
+   - Options: (a) redraft the change as the blueprint upgrade offer of RFC 56 decisions 1 to 11, with the configurable `rollout` delivery of ADR 407; (b) keep the provider and module scan, and ask the owner to move it out of the later work; (c) both, as two changes.
+   - Recommendation: (a). It follows the owner scope and the accepted RFC. Roadmap milestone 6 step 6 names provider and module pins, so the roadmap line changes with it.
+   - Until the answer, the change is not spec-ready.
 
 Questions considered and answered:
 

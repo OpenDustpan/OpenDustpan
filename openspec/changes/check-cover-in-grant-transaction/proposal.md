@@ -1,5 +1,5 @@
 ---
-version: 2
+version: 3
 ---
 
 Issue: #609
@@ -83,12 +83,20 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Effect: Decision 3 is checked at grant, before and now also inside the write transaction. The member add is in the change check-reach-when-grant-membership.
 - Conflict: none.
 
+**ADR 407: RFC answers of 2026-12-05** (owner, 2026-12-05). Another pull request writes this ADR now. It is not on main yet, so this check gives the decisions in short form and quotes no line.
+
+- Decision that applies: Q19-1.
+- Q19-1: custom roles have two homes. A namespace administrator with `namespace:manage-roles` makes namespace roles. A namespace role holds only actions on objects inside its namespace. An installation role needs `installation:manage-roles`.
+- Effect: the cover check reads the actions of each role of a grant, a namespace role and an installation role alike, inside the write transaction. A namespace role adds no new path around the check. This change makes no role and adds no action.
+- Conflict: none. ADR 52 decision 7 (custom roles) stays; ADR 407 says who makes them and where they hold.
+
 ## Open questions
 
 none
 
 Questions considered and answered:
 
+- Who makes custom roles, and does the cover check treat a namespace role differently? ADR 407 (Q19-1, owner, 2026-12-05) answers who makes them. The cover check reads the actions of the role through the reads of the transaction, whatever the home of the role. The change that makes namespace roles owns their routes and their guards.
 - Must the cover check run in the write transaction? Yes. The reads of the reach are not in the transaction on main, so a concurrent revoke can pass the check (ADR 70 decision 3).
 - Does the check before the transaction stay? Yes. It is a defense-in-depth layer: it refuses before the write takes a lock, and it does not rely on the check in the transaction.
 - Must the check inside the transaction read through the transaction? Yes. A read through a pool port sees no snapshot of the transaction. On PostgreSQL, concurrent delegation grants can also use all connections of the pool while one of them holds the lock of the scope @server and waits for a pool connection, until the context ends. The Claude security review of the first implementation found this.
