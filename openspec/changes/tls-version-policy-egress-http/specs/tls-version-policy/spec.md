@@ -1,0 +1,25 @@
+## ADDED Requirements
+
+### Requirement: TLS version of the egress HTTP client
+
+The egress HTTP client SHALL use TLS 1.3 for each destination. It SHALL allow TLS 1.2 only when the TLS policy allows it for the `host:port` of the request or for all connections.
+
+#### Scenario: Default
+- **WHEN** the server starts with no TLS setting and sends a webhook to a receiver that speaks only TLS 1.2
+- **THEN** the delivery fails, and the error names the `host:port` of the receiver and the setting `--tls12-destinations`
+
+#### Scenario: Destination key
+- **WHEN** the server starts with `--tls12-destinations hooks.example.com:443` and sends a webhook to `hooks.example.com:443`
+- **THEN** the delivery uses TLS 1.2 and passes
+
+#### Scenario: Other destination
+- **WHEN** the server starts with `--tls12-destinations hooks.example.com:443` and sends a webhook to another receiver that speaks only TLS 1.2
+- **THEN** the delivery fails with the version error
+
+#### Scenario: Key for a refused host
+- **WHEN** a key names a host that the egress rules refuse
+- **THEN** the dial is refused by the egress rules, and no TLS handshake starts
+
+#### Scenario: No retry
+- **WHEN** a handshake fails on the version
+- **THEN** the client does not start a second handshake with a lower version

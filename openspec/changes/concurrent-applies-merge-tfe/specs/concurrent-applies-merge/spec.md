@@ -36,6 +36,10 @@ When a job token creates a state version, the server SHALL store the job of that
 - **WHEN** an upload for version A carries the capability of version B
 - **THEN** the server answers 403 and changes no state
 
+#### Scenario: Refused upload has an audit entry
+- **WHEN** the server refuses an upload with 403 because the capability is not valid, or because a retry of a finalized version does not match its upload receipt
+- **THEN** the server writes one audit entry of the denial with the action `unit:write`, the object and the reason, and changes no state
+
 ### Requirement: JSON rendering upload takes no merge
 
 The server SHALL keep the discard of the JSON rendering for `PUT /api/v2/json-state-uploads/{id}/{token}` and SHALL NOT run a merge on it.

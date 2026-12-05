@@ -1,13 +1,13 @@
 ---
 rfc: 138
 title: Post-quantum readiness
-status: discussing
+status: accepted, except questions 1 to 4
 created: 2026-12-04
 ---
 
 # RFC 138. Post-quantum readiness
 
-Status: discussing. The project owner chose the options on 2026-12-04 (see "Owner decision"). The ADR comes only after the owner accepts the text of this RFC. Until then this RFC edits no ADR.
+Status: accepted, except questions 1 to 4. The project owner chose the options on 2026-12-04 (see "Owner decision"). The ADR comes only after the owner accepts the text of this RFC. Until then this RFC edits no ADR.
 
 ## Problem
 
@@ -251,4 +251,4 @@ Text we do not use: "quantum-safe", "quantum-proof" or "post-quantum ready" with
 
 ## Outcome
 
-Empty until the RFC is accepted (link the ADR) or dropped (say why).
+Accepted by the owner on 5 December 2026 as [ADR 399](../adr/0399-tls-1-3-by-default-with-explicit-exceptions-to-tls-1-2.md). ADR 399 decides option F and records the order of the other options. Questions 1 to 4 stay open for the changes of A, B1, C1 and E1. ADR 399 answers questions 5 to 8.
