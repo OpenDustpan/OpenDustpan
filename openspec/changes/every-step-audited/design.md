@@ -2,6 +2,8 @@
 
 An agent step uses the same REST API as a person. The audit log stores one hash chain for each namespace and one for the installation. `audit-entry-has-no-agent` makes the agent block of ADR 380. This change writes the approval ID into its seventh field and keeps the reason in the existing `Reason` field of `audit.Entry`. The chain covers both without a version.
 
+The entry of a tool call goes through the `ToolAuditor` port of `internal/agent` (`RecordToolCall`). This change adds the approval ID and the reason to `ToolCallRecord` and the server adapter of the port. The Dusty run job (`dusty-run-names-delegation`) depends on this change. It fills the two fields at each tool call. This change does not wait for it.
+
 ADR 406 (owner, 2026-12-05) settles the reason, the block with only `approvalID`, the denial entry of an unknown or a malformed approval ID, and the answer to a failed audit write.
 
 ## Decisions

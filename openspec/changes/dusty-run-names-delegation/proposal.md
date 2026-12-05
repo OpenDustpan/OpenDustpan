@@ -1,5 +1,5 @@
 ---
-version: 1
+version: 2
 ---
 
 Roadmap: `docs/roadmap.md:769` (A person delegates to Dusty).
@@ -69,7 +69,7 @@ Out of scope:
 Depends on:
 
 - `person-delegates-dusty`, re-written after ADR 402. The re-written change does not exist yet.
-- `every-step-audited` (the field `ApprovalID`).
+- `every-step-audited` (the field `ApprovalID`, and the fields `ApprovalID` and `Reason` of `ToolCallRecord` with their `ToolAuditor` adapter). Task 2.8 fills those fields at each tool call. Task 3.5 holds the e2e step of an agent step that moved from `every-step-audited`.
 - `dusty-agent-principal-on-model-connect` (archived 2026-12-05, on main).
 
 Builds on (not a change):

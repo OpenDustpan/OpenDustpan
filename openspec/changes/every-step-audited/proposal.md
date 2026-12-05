@@ -1,5 +1,5 @@
 ---
-version: 2
+version: 3
 ---
 
 Issue: #4155
@@ -59,7 +59,7 @@ Depends on:
 
 - `person-delegates-dusty` (the approval object and its ID). After ADR 402 it must be re-written as the session and approval change. Its new form does not exist yet.
 - `audit-entry-has-no-agent` (still an active change; it makes the agent block).
-- The Dusty run job: a change that makes a tool call carry an approval ID and a reason (RFC 121 slices 3 and 6, recast by RFC 139). `dusty-run-names-delegation` is that change, but it is not spec-ready. No such change is in `openspec/changes/` on 25 November 2026, so it has no name for `depends_on` yet. It is a dependency to be written. Tasks 0.2, 2.1 and 4.1 wait for it.
+- The Dusty run job (`dusty-run-names-delegation`) is not a dependency. That change depends on this one for the field `ApprovalID`, so this change must not wait for it. This change writes the entry through the `ToolAuditor` port on main (`internal/agent/toolset.go:132`). `dusty-run-names-delegation` fills the approval ID and the reason at each tool call (its task 2.8) and adds the e2e step of an agent step (its task 3.5). Step 1 of the user path above works through the console only after that change.
 - `audit-agent-block` is archived and landed. It is no longer a dependency.
 
 ## Usability

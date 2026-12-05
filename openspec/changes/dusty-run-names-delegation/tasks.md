@@ -21,6 +21,7 @@
 - [ ] 2.5 Routes for start, read, list and cancel in a NEW package `internal/api/agent`; the start takes an idempotency key. The start accepts a console session or a personal access token of the person, and refuses a delegated token and a break-glass session (ADR 406, D1-2).
 - [ ] 2.6 Wiring in `cmd/opendustpan`: register `agent.TurnKind` with the real `Credentials`, `Sessions` and `Approvals`.
 - [ ] 2.7 NEW error codes `agent.session-required` and `agent.session-invalid` in the catalog file `internal/errcode/testdata/catalog/agent.txt` (NEW).
+- [ ] 2.8 `internal/agent/loop.go`, `internal/agent/toolset.go`: at each tool call, set the NEW fields `ApprovalID` (the ID that `Approvals` returned) and `Reason` (the reason of the call) of `ToolCallRecord`, which `every-step-audited` task 2.1 adds. The `ToolAuditor` adapter of `every-step-audited` writes them. Check: a test in `internal/agent/tools_test.go` reads both in the record of an allowed call and of a denied call.
 
 ## 3. Side effects
 
@@ -28,6 +29,7 @@
 - [ ] 3.2 NEW page `docs/guides/dusty-runs.md`: the six steps of the user path, the errors and the one command that helps for each.
 - [ ] 3.3 An e2e step that starts a run, answers one approval request, ends the session and sees the stop reason.
 - [ ] 3.4 Usability check of the user path with the persona developer.
+- [ ] 3.5 Extend `e2e/audit_export_test.go` on PostgreSQL through the real binary over TLS (moved from `every-step-audited` task 4.1): start a Dusty session, allow one step once, run the agent step, list `GET /api/audit/entries` and call `GET /api/audit/check`. Check: the NEW step function `checkAgentAudit`, next to `checkAuditExport`, passes in CI, and each agent entry holds the approval ID and the reason.
 
 ## 4. Definition of done
 
