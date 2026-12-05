@@ -45,6 +45,11 @@ the job. The server runs no code of the repository.
      `identity.ErrJobTokenEnded` (401), as for every job token. The token
      rule is not asked, and `identity.ErrJobTokenOutsideChangeOrder` is
      only for a live token.
+   - `jobtoken.Service.Authenticate` writes no audit entry, and the route
+     guard records only the refusals of its authorizer. So the
+     authentication step of the change order route writes the denied
+     audit entry of a 401, without the token. The change order API is not
+     on main, so this step lands with that route.
 3. **The change order is the record.** The shim creates the change order and
    attaches revision 1 with the job token, through the existing create route
    of the change order API. The change order stores the ID of the discovery
@@ -167,7 +172,7 @@ job.
 | jobs API (agent) | A discovery start by a principal of the kind agent is refused before the job exists. | `TestStartDiscoveryRefusesAgent` calls the route with an agent principal that holds the action through a stubbed grant. | The denied audit entry of the start. |
 | token rule (agent) | A discovery token whose starter is an agent is refused before the next authorizer. The rule reads the kind of the starter from the stored job record, never from a value that the runner sends. | `TestDiscoveryTokenRefusesAgentStarter` calls the rule with the jobs API check skipped and the next authorizer stubbed to allow all. | The denied audit entry of the call. |
 | change order service (agent) | The create keeps its refusal of an agent principal with `ErrAgentDenied`. | `TestCreateRefusesAgentForDiscovery` calls the service with the jobs API and the token rule skipped. | The denied audit entry of the create. |
-| token authentication | A call after the job end or after the token expiry fails with `identity.ErrJobTokenEnded` (401). | `TestDiscoveryTokenEndsWithJob` calls `jobtoken.Service.Authenticate` after the job end and after the expiry. | The denied audit entry of each call. |
+| token authentication | A call after the job end or after the token expiry fails with `identity.ErrJobTokenEnded` (401). | `TestDiscoveryTokenEndsWithJob` calls `jobtoken.Service.Authenticate` after the job end and after the expiry. | `jobtoken.Service.Authenticate` writes no audit entry. The authentication step of the change order route writes the denied entry of each call, without the token. `TestDiscoveryTokenEndedAudited` reads it. |
 | token rule | The token is limited to the namespace and to the change order of its job: one create, attaches to that change order only. Each unit action is denied, also `unit:read-outputs`, `unit:read-secrets` and `unit:write`. The one-create check has a defense-in-depth comment that names the unique index. | `TestDiscoveryTokenLimit` calls the rule with a second create, an attach to another change order, and `unit:read-secrets`, `unit:read-outputs` and `unit:write` on a unit of the namespace, with the next authorizer stubbed to allow all. | The denied audit entry of each call. |
 | store | The partial unique index on `discovery_job_id` allows one change order for each discovery job. The create writes the job ID in its own transaction. | `TestCreateOneOrderForEachDiscoveryJob` in the change order store conformance suite runs two parallel creates with the same discovery job ID, the token rule and the service skipped. | The refused create returns `changeorder.ErrDiscoveryOrderExists`, and the service writes the audit entry of the refused create. |
 | change order service | `changeorder:author` of the starter on each unit, at the create and at each attach. | `TestAttachRefusesUnitStarterCannotAuthor` calls the service with the token rule skipped. | The denied audit entry names the unit. |

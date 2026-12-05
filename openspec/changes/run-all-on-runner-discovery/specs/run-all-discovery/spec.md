@@ -14,7 +14,7 @@ The jobs API SHALL start a discovery job when the request names the kind `discov
 
 ### Requirement: discovery-start-action
 
-The jobs API SHALL check the NEW action `namespace:start-run-all` on the namespace to start and to cancel a discovery job, and `job:read` on the namespace to read it. Each built-in role with `unit:run-plan` SHALL hold `namespace:start-run-all`, except `agent-tools`. `admin` and `site-administrator` SHALL hold it, as they hold every other data action. No housekeeping role SHALL hold it. A grant of `site-administrator` on `@server` SHALL reach the action in a namespace only when `access.installationGrantsReachNamespaces` is `true`.
+The jobs API SHALL check the NEW action `namespace:start-run-all` on the namespace to start and to cancel a discovery job, and `job:read` on the namespace to read it. Each built-in role with `unit:run-plan` SHALL hold `namespace:start-run-all`, except `agent-tools`. These are the built-in roles that hold `changeorder:author` (ADR 197 decision 3), except `agent-tools`. `agent-tools` holds `unit:run-plan`, so it holds `changeorder:author`, and it SHALL NOT hold `namespace:start-run-all`. `admin` and `site-administrator` SHALL hold it, as they hold every other data action. No housekeeping role SHALL hold it. A grant of `site-administrator` on `@server` SHALL reach the action in a namespace only when `access.installationGrantsReachNamespaces` is `true`.
 
 #### Scenario: A caller without the action is refused
 - **WHEN** a principal without `namespace:start-run-all` on the namespace starts a discovery job
@@ -38,7 +38,11 @@ The jobs API SHALL check the NEW action `namespace:start-run-all` on the namespa
 
 #### Scenario: The agent-tools role does not hold it
 - **WHEN** the built-in role `agent-tools` is read from the role catalog
-- **THEN** it holds `unit:run-plan` and does not hold `namespace:start-run-all`.
+- **THEN** it holds `unit:run-plan` and `changeorder:author`, and does not hold `namespace:start-run-all`.
+
+#### Scenario: The role sets match
+- **WHEN** the built-in roles that hold `namespace:start-run-all` are compared with the built-in roles that hold `changeorder:author`
+- **THEN** the only difference is `agent-tools`.
 
 ### Requirement: discovery-agent-refused
 
@@ -70,11 +74,11 @@ The token of a discovery job SHALL have no stored grant. It SHALL act as the sta
 
 #### Scenario: The token ends with the job
 - **WHEN** a discovery job ends and its token then calls the change order create route
-- **THEN** the server returns 401 with `identity.ErrJobTokenEnded` and writes an audit entry with the outcome denied.
+- **THEN** the server returns 401 with `identity.ErrJobTokenEnded`, and the authentication step of the change order route writes an audit entry with the outcome denied. The entry does not hold the token.
 
 #### Scenario: The token expires before the job ends
 - **WHEN** the token of a running discovery job expires and the shim then attaches a revision
-- **THEN** the server returns 401 with `identity.ErrJobTokenEnded`, attaches no revision, and writes an audit entry with the outcome denied.
+- **THEN** the server returns 401 with `identity.ErrJobTokenEnded`, attaches no revision, and the authentication step of the change order route writes an audit entry with the outcome denied. The entry does not hold the token.
 
 #### Scenario: Unit reads and writes are denied
 - **WHEN** the token of a discovery job calls `unit:read-secrets`, `unit:read-outputs` or `unit:write` on a unit of its namespace, and the next authorizer would allow each call
