@@ -5,6 +5,7 @@ Status: accepted · 2026-12-05. Records two decisions of the project owner of 5 
 Changed by:
 
 - ADR 409 changes decision 1: under `none`, the ref decides for every source kind. An unprotected ref, or a start by hash or file set, opens no profile.
+- ADR 412 extends decision 2: a review unit is an ephemeral unit with the origin "review request". Its definition comes from the source unit's code at the head SHA.
 
 Changes:
 
