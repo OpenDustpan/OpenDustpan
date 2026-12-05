@@ -21,7 +21,7 @@ Errors the person may hit, and the one command that helps:
 | --- | --- | --- |
 | A push from a fork starts nothing. | No plan starts and an audit entry records the fork push. | `GET /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/triggers` |
 | A push that touches no path of the filter starts nothing. | No plan starts. Compare the paths of the trigger with the changed files of the push. | `GET /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/triggers/{trigger_id}` |
-| A plan of a branch that is not protected needs a cloud credential. | The plan fails with `job.ErrSecretsWithheld`. The text names the namespace setting `reviewRequestPlans.profiles` and its value `none`. | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}` |
+| A plan of a branch that is not protected needs a cloud credential. | The plan fails with `job.ErrSecretsWithheld`. The text names the namespace setting `reviewRequestPlans.profiles` and its value `none`, and says that the setting is not available yet. | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}` |
 | A trigger is saved with an empty, absolute or escaping paths pattern. | The save is refused with a request error that names the pattern. | `POST /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/triggers` |
 
 Evidence for the claims above:
@@ -35,7 +35,8 @@ Evidence for the claims above:
 - Trigger gains the Paths field, which defaults to the working directory of the code location of the unit.
 - Push intake matches units on repository and branch, filters on paths, refuses fork pushes with an audit entry and replaces the older plan of the same trigger.
 - Started jobs record the source kind forge.
-- A plan with the source kind forge of a branch that is not protected opens no profile. A plan that needs a credential fails with `job.ErrSecretsWithheld`, and the error names the setting `reviewRequestPlans.profiles`. This is the default `none` of that setting.
+- A plan with the source kind forge of a branch that is not protected opens no profile. A plan that needs a credential fails with `job.ErrSecretsWithheld`, and the error names the setting `reviewRequestPlans.profiles`. This is the default `none` of that setting. No change builds the setting yet (ADR 405, Consequences), so the error says that the setting is not available yet. The change that builds the setting removes these words.
+- The profile open checks the branch protection again. A branch that lost its protection after the job start opens no profile, and the server writes an audit entry.
 
 Out of scope:
 
