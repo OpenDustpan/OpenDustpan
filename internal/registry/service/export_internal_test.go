@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/registry"
 )
@@ -119,4 +120,23 @@ func CheckPluginPublishRequest(req PluginPublishRequest) error {
 	_, err := checkPluginRequest(req)
 
 	return err
+}
+
+// SetSpoolDir makes s create its plugin spool files in dir. Call it before the
+// first download, so that an external test can list the directory and check
+// that no spool file keeps a name.
+func SetSpoolDir(s *Service, dir string) {
+	s.spoolDir = dir
+}
+
+// AllowedRequestFields returns the fields of req that an audit entry may hold, as
+// recordPlugin and readDenialChanges write them.
+func AllowedRequestFields(rec namespace.Namespace, req PluginRequest) PluginRequest {
+	return recordable(rec, req)
+}
+
+// RecordPluginEntry writes the audit entry of a download of req in rec through
+// recordPlugin alone, as if no earlier check had refused a hostile field.
+func RecordPluginEntry(ctx context.Context, s *Service, c *Caller, rec namespace.Namespace, req PluginRequest) bool {
+	return s.recordPlugin(ctx, c, pluginEvent{rec: rec, req: &req, arch: nil}, audit.OutcomeSuccess, "")
 }
