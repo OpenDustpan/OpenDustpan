@@ -1121,12 +1121,16 @@ func requestFlows() []requestFlow {
 				h.unlock()
 			})
 		}},
-		{"pulumi checkpoint save", 14 + gateExactScopeTrips + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
-			h.newStack()
-			run := h.startUpdate()
-			h.measure(func() { h.save(run, 1) })
-			h.complete(run)
-		}},
+		{
+			"pulumi checkpoint save",
+			14 + gateExactScopeTrips + reachSettingReadTrips + allowlistSwitchReadTrips,
+			func(h *rtHarness) {
+				h.newStack()
+				run := h.startUpdate()
+				h.measure(func() { h.save(run, 1) })
+				h.complete(run)
+			},
+		},
 		// The budget is 68. The second save replaces the previous checkpoint
 		// blob without a delete: the save holds no delete lease, which held 9
 		// round trips, and the mark of the replaced blob holds 1.
@@ -1137,26 +1141,34 @@ func requestFlows() []requestFlow {
 		// attempt deadline with one set_config: one more round trip. The start
 		// reads the stack one time, so that the manual lock check matches the
 		// lock by the stable ID of the stack, not by its name.
-		{"pulumi update cycle", 70 + 3*gateExactScopeTrips + 5*reachSettingReadTrips + 5*allowlistSwitchReadTrips, func(h *rtHarness) {
-			h.newStack()
-			h.measure(func() {
-				run := h.startUpdate()
-				h.save(run, 1)
-				h.save(run, 2)
-				h.complete(run)
-			})
-		}},
+		{
+			"pulumi update cycle",
+			70 + 3*gateExactScopeTrips + 5*reachSettingReadTrips + 5*allowlistSwitchReadTrips,
+			func(h *rtHarness) {
+				h.newStack()
+				h.measure(func() {
+					run := h.startUpdate()
+					h.save(run, 1)
+					h.save(run, 2)
+					h.complete(run)
+				})
+			},
+		},
 		// The budget is 1010. The batch opens the item key of the update one
 		// time for all its events: a read of the key record and a read of
 		// the namespace, then one seal for each event in memory. The store
 		// writes each event with its own insert, so 1000 of the round trips
 		// are the inserts of the rows.
-		{"pulumi event batch of 1000 events", 1010 + gateExactScopeTrips + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
-			h.newStack()
-			run := h.startUpdate()
-			h.measure(func() { h.events(run, eventBatchSize) })
-			h.complete(run)
-		}},
+		{
+			"pulumi event batch of 1000 events",
+			1010 + gateExactScopeTrips + reachSettingReadTrips + allowlistSwitchReadTrips,
+			func(h *rtHarness) {
+				h.newStack()
+				run := h.startUpdate()
+				h.measure(func() { h.events(run, eventBatchSize) })
+				h.complete(run)
+			},
+		},
 		// The stack rm, import, restore, rename and cancel each meet the gates
 		// of state.write before the write: one read of the unit facts, one read
 		// of the gate configuration for the access limits and the gates
