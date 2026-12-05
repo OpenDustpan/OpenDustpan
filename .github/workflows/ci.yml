@@ -756,7 +756,7 @@ jobs:
       # The shard count comes from the size of this list (strategy.job-total).
       # Each shard has its own PostgreSQL server. Change only the list.
       matrix:
-        shard: [ 1, 2 ]
+        shard: [ 1, 2, 3 ]
     env:
       GO_CACHE_FROM: store-postgres
     services:
