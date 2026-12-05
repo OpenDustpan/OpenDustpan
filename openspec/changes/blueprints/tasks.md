@@ -29,4 +29,4 @@
 - [ ] 4.2 Turn on the skipped steps of e2e/path_self_service_test.go for the real Pulumi CLI and OpenTofu. Submit through the NEW POST route with an access token. Get 422 for a bad input. See a runner apply the unit. Check: `make e2e` passes on SQLite and PostgreSQL.
 - [ ] 4.3 Write the guide docs/guides/request-a-unit-from-a-blueprint.md (NEW), list the routes in docs/reference/self-service-api.md, and run each command of the guide in e2e/request_a_unit_docs_test.go (NEW). Check: `make docs-lint` passes and the docs test passes.
 - [ ] 4.4 Usability check from the docs page alone. Check: each error names one command.
-- [ ] 4.5 Run make check. Check: `make check` reports zero findings.
+- [ ] 4.5 Run make check. Check: `make check` reports zero findings. Confirmed by: CI (the agent runs the fast checks only).

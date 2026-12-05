@@ -29,4 +29,4 @@
 
 - [ ] 4.1 Declare the drift read route with self-service:read and the public webhook route in NEW file internal/api/apidesc/gitdrift.go (declaration) and NEW file pkg/dustpan/gitdrift_routes.go (adapter). Check: The route policy test passes with the webhook on the explicit public list.
 - [ ] 4.2 Agent pre-run (human run-through in person-steps (record-git-edits-catalog-request 4.2)): Run the usability check for the drift path. Check: Developer completes the path from the docs page alone. Record the transcript in the pull request body.
-- [ ] 4.3 Run full validation. Check: `make check` reports zero findings.
+- [ ] 4.3 Run full validation. Check: `make check` reports zero findings. Confirmed by: CI (the agent runs the fast checks only).

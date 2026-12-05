@@ -23,4 +23,4 @@
 
 - [ ] 3.1 Wire persona path into e2e with install bits from release-artifacts-image-install-docs against real CLI and real directory. Check: Persona path calls ANY /api/dustpan/v1/backups with access token through stored grant gate, then real Pulumi CLI up and real OpenTofu apply through the NEW nginx container proxy pass.
 - [ ] 3.2 Publish docs page in same pull request. Check: Docs page for production install merged in same pull request with NEW nginx example, key file backup note, links to install-from-artifacts page, and no-run marks for use by the shared runner.
-- [ ] 3.3 Run full check with zero findings. Check: `make check` reports zero findings.
+- [ ] 3.3 Run full check with zero findings. Check: `make check` reports zero findings. Confirmed by: CI (the agent runs the fast checks only).

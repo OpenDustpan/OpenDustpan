@@ -24,4 +24,4 @@
 
 ## 3. Definition of done
 
-- [ ] 3.1 Check wiring, route actions and docs page. Run the usability check from the docs page alone with the real tofu CLI and a personal access token. Check: `make check` with zero findings.
+- [ ] 3.1 Check wiring, route actions and docs page. Run the usability check from the docs page alone with the real tofu CLI and a personal access token. Check: `make check` with zero findings. Confirmed by: CI (the agent runs the fast checks only).

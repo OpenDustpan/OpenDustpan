@@ -184,3 +184,4 @@ both together.
 | [137](0137-install-of-a-private-pulumi-plugin-with-the-cli.md) | Install of a private Pulumi plugin with the CLI | draft |
 | [138](0138-post-quantum-readiness.md) | Post-quantum readiness | discussing; options chosen by the owner (2026-12-04) |
 | [139](0139-dusty-acts-on-short-approvals.md) | Dusty acts on short approvals, not on long delegations | accepted (ADR 402) |
+| [140](0140-sqlite-driver.md) | The SQLite driver of the SQLite store | discussing |

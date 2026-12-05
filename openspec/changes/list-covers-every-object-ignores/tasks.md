@@ -21,4 +21,4 @@
 
 ## 3. Definition of done
 
-- [ ] 3.1 Wire the gate, run the e2e step with an access token against GET /api/dustpan/v1/namespaces/{namespace}/collections, update the docs page, run the usability check. Check: `make check` with zero findings.
+- [ ] 3.1 Wire the gate, run the e2e step with an access token against GET /api/dustpan/v1/namespaces/{namespace}/collections, update the docs page, run the usability check. Check: `make check` with zero findings. Confirmed by: CI (the agent runs the fast checks only).

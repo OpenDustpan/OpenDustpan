@@ -24,4 +24,4 @@
 
 - [ ] 4.1 Verify wiring, route actions and public API use. Check: Route declares authorization actions for job read, log read, plan read and approval write.
 - [ ] 4.2 Run e2e step with the real server and a real runner job. Check: BLOCKED by the job routes of add-job-service-routes-start-1 and the approval route of policy-approvals; once they land, browser tests call `GET /api/dustpan/v1/namespaces/{}/jobs/{}` with a personal token of a principal that holds the read action.
-- [ ] 4.3 Run make check with zero findings. Check: `make check` reports zero findings.
+- [ ] 4.3 Run make check with zero findings. Check: `make check` reports zero findings. Confirmed by: CI (the agent runs the fast checks only).
