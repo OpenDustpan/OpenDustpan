@@ -1,5 +1,5 @@
 ---
-version: 1
+version: 2
 ---
 
 Issue: #609
@@ -27,6 +27,7 @@ Evidence for the claims above:
 ## What Changes
 
 - The grant service keeps the cover check before the write transaction, and checks cover again inside the write transaction of a grant of a role with a delegation action on a service principal, in the existing `GrantCheck` callback of the store method of a grant.
+- Every read of the check inside the transaction goes through the reads of that transaction. The check builds its own `ReachConfig` and its own reader of the principal of the caller from those reads, and touches no pool port of the service (the directory and the reach config). A NEW interface ReachReads in pkg/access holds the reads that `GrantReads` does not have and that the reach needs. The grantReads type of each SQL store implements it with the queries of its transaction. Reads that do not implement ReachReads, and a read that it cannot answer, refuse the grant: the check fails closed and never reads "none".
 
 Out of scope:
 
@@ -47,6 +48,10 @@ Each fact names its file, line and function on main. The change specifies only t
 
 - The grant service refuses a grant of a delegation role on a service principal when the reach does not cover, before the write. (`pkg/access/service.go:1722 (Service.checkPrincipalReach)`)
 - The service calls that check from the grant. (`pkg/access/service.go:358 (Service.Grant)`)
+- The check reads the principal of the caller with the pool port of the directory of the service and the reaches with the pool ports of the reach config of the service. (`pkg/access/service.go:1752 (Service.missingReachActions)`)
+- The service for a write transaction replaces the store, the authorizer and the holder, but not the directory and not the reach config. (`pkg/access/check.go:113 (Service.within)`)
+- The reads of a write transaction implement `GrantReads` and `GetPrincipal`, but not `GetPrincipalBySubject`, `ListNamespacePrincipals`, `UnitObjects` or the reads of collections. (`internal/store/postgres/access.go:53 (grantReads)`, `internal/store/sqlite/access.go:55 (grantReads)`)
+- A read of the collection of a name in a write transaction exists for the rules of output sharing. (`internal/store/postgres/outputsharerules.go:381 (ruleTx.CollectionID)`)
 
 ## Owner decisions that apply
 
@@ -86,6 +91,10 @@ Questions considered and answered:
 
 - Must the cover check run in the write transaction? Yes. The reads of the reach are not in the transaction on main, so a concurrent revoke can pass the check (ADR 70 decision 3).
 - Does the check before the transaction stay? Yes. It is a defense-in-depth layer: it refuses before the write takes a lock, and it does not rely on the check in the transaction.
+- Must the check inside the transaction read through the transaction? Yes. A read through a pool port sees no snapshot of the transaction. On PostgreSQL, concurrent delegation grants can also use all connections of the pool while one of them holds the lock of the scope @server and waits for a pool connection, until the context ends. The Claude security review of the first implementation found this.
+- Can a port of the reach inside the transaction be nil? No. A nil `Units` or `Collections` port drops the grants on units and collections from both reaches, so the reach of the target can look smaller than it is and the check can pass. Each port reads through the transaction, or returns an error.
 - Why is the grant a separate change from the member add? The grant path needs no store signature change: the store method of a grant already runs a `GrantCheck` callback in its transaction. The member add needs a new store contract with many callers. The grant path can land alone.
 
 Split from the change check-reach-when-grant-membership (version 9) by the PM. The quotes, paths and ADR citations are copied from that change.
+
+Version 2 (PM): the check inside the transaction reads only through the reads of the transaction (tasks 2.2 to 2.4), and a test fails when it touches a pool port (task 1.2). The store change of task 2.4 is allowed by name.

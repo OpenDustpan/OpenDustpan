@@ -158,6 +158,7 @@ func connectDusty(t *testing.T, store *postgres.Store, person dustyPerson) {
 		Authorizer: authorizer,
 		Reach: access.ReachConfig{
 			Grants: store, Roles: store, Callers: store, Principals: store, Collections: nil, Units: store,
+			Settings: access.FixedSettings(true),
 		},
 		Now: nil, NewID: nil,
 		BootstrapAdmins: nil, Settings: nil, LimitGroups: nil,

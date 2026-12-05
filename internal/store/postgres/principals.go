@@ -125,13 +125,14 @@ func listPrincipalRows(
 	return q.ListPrincipals(
 		ctx,
 		db.ListPrincipalsParams{
-			After:     pq.After,
-			Low:       pq.Low,
-			High:      pq.High,
-			Kind:      string(f.kind),
-			Namespace: f.ns.String(),
-			RowLimit:  rowLimit(pq.Limit),
-			Source:    string(f.source),
+			After:            pq.After,
+			Low:              pq.Low,
+			High:             pq.High,
+			Kind:             string(f.kind),
+			Namespace:        f.ns.String(),
+			InstallationOnly: pq.InstallationOnly,
+			RowLimit:         rowLimit(pq.Limit),
+			Source:           string(f.source),
 		},
 	)
 }
@@ -140,7 +141,9 @@ func countPrincipalRows(
 	ctx context.Context, q *db.Queries, pq principal.Query, f principalFilter,
 ) (int64, error) {
 	return q.CountPrincipals(ctx, db.CountPrincipalsParams{
-		Low: pq.Low, High: pq.High, Kind: string(f.kind), Namespace: f.ns.String(), Source: string(f.source),
+		Low: pq.Low, High: pq.High, Kind: string(f.kind), Namespace: f.ns.String(),
+		InstallationOnly: pq.InstallationOnly,
+		Source:           string(f.source),
 	})
 }
 

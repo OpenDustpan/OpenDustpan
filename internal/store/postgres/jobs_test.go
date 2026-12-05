@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/store/jobstore"
 	"opendustpan.org/opendustpan/internal/store/postgres"
@@ -540,6 +542,104 @@ FOR EACH ROW EXECUTE FUNCTION fail_audit()`,
 			},
 		}
 	})
+}
+
+// TestJobStartFailsClosedOnUnitReadFailure proves that a start fails closed when
+// the read of the namespace of the unit fails in the PostgreSQL store.
+func TestJobStartFailsClosedOnUnitReadFailure(t *testing.T) {
+	t.Parallel()
+
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL job tests", envURL)
+	}
+
+	jobtest.RunUnitReadFailure(t, func(t *testing.T) jobtest.UnitReadFailure {
+		t.Helper()
+
+		s := open(t, base)
+		j := s.Jobs()
+		setFreshSettingOff(t, j)
+
+		ops := s.DurableOperationsPort()
+		d := &jobDomain{s: s}
+
+		return jobtest.UnitReadFailure{
+			Harness: jobtest.Harness{
+				Jobs: j, Durable: ops, Freezes: j, Namespaces: s,
+				Claimer: allowApplyClaimer(t, j, ops, s),
+				Domain:  d, WriteState: d.WriteState(),
+				FailAudit: nil, Claims: nil, AgeJob: nil,
+			},
+			Denials: s,
+			FailUnitRead: func(t *testing.T) string {
+				t.Helper()
+
+				// The query of the unit reads the column namespace of the inventory.
+				const q = `ALTER TABLE inventory RENAME COLUMN namespace TO namespace_gone`
+				if _, err := postgres.Pool(s).Exec(t.Context(), q); err != nil {
+					t.Fatalf("make the unit read fail: %v", err)
+				}
+
+				return "select namespace of unit"
+			},
+			IsDriverError: func(err error) bool {
+				_, ok := errors.AsType[*pgconn.PgError](err)
+
+				return ok
+			},
+		}
+	})
+}
+
+// TestUnitNamespaceReturnsTheReadError proves that UnitNamespace returns an
+// error and no found unit when the read of the unit fails, and that the error
+// is job.ErrInvalid and job.ErrUnitOutsideFence with no driver error in its
+// chain.
+func TestUnitNamespaceReturnsTheReadError(t *testing.T) {
+	t.Parallel()
+
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL job tests", envURL)
+	}
+
+	s := open(t, base)
+
+	// The query of the unit reads the column namespace of the inventory.
+	const q = `ALTER TABLE inventory RENAME COLUMN namespace TO namespace_gone`
+	if _, err := postgres.Pool(s).Exec(t.Context(), q); err != nil {
+		t.Fatalf("make the unit read fail: %v", err)
+	}
+
+	var (
+		ns      namespace.Name
+		found   bool
+		readErr error
+	)
+
+	// The failed statement aborts the transaction, so the commit of the read
+	// can fail too. The case checks the answer of UnitNamespace only.
+	err := postgres.JobRead(t.Context(), s, func(tx jobstore.Tx) error {
+		ns, found, readErr = tx.UnitNamespace(t.Context(), "unit-1")
+
+		return nil
+	})
+	if err != nil {
+		t.Logf("JobRead after the failed read = %v", err)
+	}
+
+	if readErr == nil || found || ns != "" {
+		t.Fatalf("UnitNamespace = %q, %t, %v; want an error and no unit", ns, found, readErr)
+	}
+
+	if !errors.Is(readErr, job.ErrInvalid) || !errors.Is(readErr, job.ErrUnitOutsideFence) {
+		t.Errorf("UnitNamespace error = %v, want job.ErrInvalid and job.ErrUnitOutsideFence", readErr)
+	}
+
+	if _, ok := errors.AsType[*pgconn.PgError](readErr); ok {
+		t.Errorf("UnitNamespace error = %v, want no driver error in the error chain", readErr)
+	}
 }
 
 // setFreshSettingOff makes the job store read the setting freshAuthEnabled as

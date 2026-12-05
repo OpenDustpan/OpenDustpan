@@ -29,8 +29,27 @@ import (
 // breakGlassScopeListRetryTrips. The dev strip counts the rows of the two
 // tables of the agent records, one statement for each, which adds
 // agentStripClassTrips.
+// The swap decision reads the restore access setting at the start of each attempt, so
+// each attempt adds swapAccessSettingReadTrips.
 const swapRetryTrips = 47 + forgeStripClassTrips + serverAuditLockTrips +
-	breakGlassFloorRetryTrips + breakGlassScopeListRetryTrips + agentStripClassTrips
+	breakGlassFloorRetryTrips + breakGlassScopeListRetryTrips + agentStripClassTrips + swapAccessSettingReadTrips
+
+// swapAccessSettingReadTrips is the number of round trips of the reads of the
+// restore access setting in the swap decision of one attempt: readAccessSetting
+// and the static reader (pkg/backup/restore_access_setting.go:139 and :158)
+// each make one read of a setting through pkg/setting/service.go, which is
+// ListSettings (Effective) then GetSettingsState (Get), two statements. The
+// step runs the decision before the first statement of ApplyRestoreArea, the
+// read of swapStartSQL, so the decision of the next attempt falls in the
+// round trips that withoutSwapRetries drops with the failed attempt. These
+// reads are new in the count: before the reach setting, the test server
+// wired no settings service, so both readers were nil and an attempt made no
+// read of a setting. The reach setting needs a settings service, so
+// serverOptions and explicitStoreOptions now wire one, and the readers of the
+// restore access setting read through it in each attempt. These reads
+// are not reads of the reach setting: the request cache is a value of the
+// context, so each authorizer of one request shares the reach value.
+const swapAccessSettingReadTrips = 2 * settingReadTrips
 
 // agentStripClassTrips is the number of dev strip classes of the agent records
 // (agent_record and agent_sponsor). The attempt of the swap counts the rows of

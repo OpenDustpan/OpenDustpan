@@ -107,6 +107,7 @@ func accessPortsOf(t *testing.T, f *fixture) (*access.Authorizer, *access.Servic
 		Store: f.store, Directory: f.store, Namespaces: f.store, Authorizer: authz,
 		Reach: access.ReachConfig{
 			Grants: nil, Roles: nil, Callers: nil, Principals: nil, Collections: nil, Units: nil,
+			Settings: access.FixedSettings(true),
 		},
 		Now: nil, NewID: nil,
 		BootstrapAdmins: []string{"admin"}, Settings: nil, LimitGroups: nil,
@@ -122,6 +123,7 @@ func accessPortsOf(t *testing.T, f *fixture) (*access.Authorizer, *access.Servic
 func reachOf(f *fixture) *access.ReachConfig {
 	return &access.ReachConfig{
 		Grants: f.store, Roles: f.store, Callers: f.store, Principals: f.store, Collections: nil, Units: nil,
+		Settings: access.FixedSettings(true),
 	}
 }
 
