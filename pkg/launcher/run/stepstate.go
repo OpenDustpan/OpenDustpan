@@ -9,6 +9,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 
 	"opendustpan.org/opendustpan/pkg/job"
 )
@@ -62,23 +63,31 @@ type StepState struct {
 
 // The operations of the store that a test can fail.
 const (
-	opLoad  = "load"
-	opStore = "store"
+	opLoad       = "load"
+	opStore      = "store"
+	opWrite      = "write"
+	opSync       = "sync"
+	opClose      = "close"
+	opRename     = "rename"
+	opRemoveTemp = "remove-temp"
 )
 
 // StepStore keeps the local step state files inside one directory. Every
 // file call goes through the os.Root of that directory, and every name is
-// checked with job.ValidStepName first.
+// checked with job.ValidStepName first. One lock serializes the calls: the
+// start of a step and its log sink write the state of the same step at the
+// same time, and a shared temporary file name or a lost update would break
+// both.
 type StepStore struct {
-	root *os.Root
-	// fault fails one operation. A test sets it; nil is no fault.
+	root  *os.Root
 	fault func(op string) error
+	mu    sync.Mutex
 }
 
 // NewStepState returns the store of the step state files in root. The caller
 // owns root and closes it after the store.
 func NewStepState(root *os.Root) *StepStore {
-	return &StepStore{root: root, fault: nil}
+	return &StepStore{root: root, fault: nil, mu: sync.Mutex{}}
 }
 
 // Close closes the root of the store.
@@ -97,6 +106,58 @@ func (s *StepStore) Close() error {
 // Load reads the state of the step called name. A missing file returns an
 // error that wraps os.ErrNotExist.
 func (s *StepStore) Load(name string) (StepState, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.loadLocked(name)
+}
+
+// Store writes the state of the step called name.
+func (s *StepStore) Store(name string, st StepState) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.storeLocked(name, st)
+}
+
+// Remove removes the state file of the step called name. A missing file is
+// not an error.
+func (s *StepStore) Remove(name string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	file, err := s.fileName(name)
+	if err != nil {
+		return err
+	}
+
+	if err = s.root.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove the state of step %q: %w", name, err)
+	}
+
+	return nil
+}
+
+// modify reads the state of name, changes it and writes it, with no other
+// call of the store in between. A change that fails writes nothing.
+func (s *StepStore) modify(name string, change func(*StepState) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	st, err := s.loadLocked(name)
+	if err != nil {
+		return err
+	}
+
+	if err := change(&st); err != nil {
+		return err
+	}
+
+	return s.storeLocked(name, st)
+}
+
+// loadLocked reads the state of name. The caller holds mu.
+func (s *StepStore) loadLocked(name string) (StepState, error) {
 	if err := s.fail(opLoad); err != nil {
 		return StepState{}, fmt.Errorf("read the state of step %q: %w", name, err)
 	}
@@ -135,8 +196,8 @@ func (s *StepStore) Load(name string) (StepState, error) {
 	return st, nil
 }
 
-// Store writes the state of the step called name.
-func (s *StepStore) Store(name string, st StepState) error {
+// storeLocked writes the state of name. The caller holds mu.
+func (s *StepStore) storeLocked(name string, st StepState) error {
 	if err := s.fail(opStore); err != nil {
 		return fmt.Errorf("store the state of step %q: %w", name, err)
 	}
@@ -152,21 +213,6 @@ func (s *StepStore) Store(name string, st StepState) error {
 	}
 
 	return s.writeFile(file, st)
-}
-
-// Remove removes the state file of the step called name. A missing file is
-// not an error.
-func (s *StepStore) Remove(name string) error {
-	file, err := s.fileName(name)
-	if err != nil {
-		return err
-	}
-
-	if err = s.root.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("remove the state of step %q: %w", name, err)
-	}
-
-	return nil
 }
 
 // writeFile writes st to the file named file below the root. It writes a
@@ -188,20 +234,61 @@ func (s *StepStore) writeFile(file string, st StepState) error {
 		return fmt.Errorf("open the temporary state of step %q: %w", st.Name, err)
 	}
 
-	if _, err = f.Write(raw); err != nil {
-		return s.failTemp(st.Name, tmp, errors.Join(err, f.Close()))
+	if writeErr := s.writeTemp(st.Name, tmp, f, raw); writeErr != nil {
+		return writeErr
 	}
 
-	if err = f.Sync(); err != nil {
-		return s.failTemp(st.Name, tmp, errors.Join(err, f.Close()))
+	return s.renameTemp(st.Name, tmp, file)
+}
+
+// writeTemp writes raw to the temporary state file f, syncs it and closes
+// it. A failed fault or file call closes f and removes the temporary file.
+func (s *StepStore) writeTemp(name, tmp string, f *os.File, raw []byte) error {
+	if err := s.writeAndSync(f, raw); err != nil {
+		return s.failTemp(name, tmp, errors.Join(err, f.Close()))
 	}
 
-	if err = f.Close(); err != nil {
-		return s.failTemp(st.Name, tmp, err)
+	if err := s.fail(opClose); err != nil {
+		return s.failTemp(name, tmp, errors.Join(err, f.Close()))
 	}
 
-	if err = s.root.Rename(tmp, file); err != nil {
-		return s.failTemp(st.Name, tmp, err)
+	if err := f.Close(); err != nil {
+		return s.failTemp(name, tmp, err)
+	}
+
+	return nil
+}
+
+// writeAndSync writes raw to f and syncs it, with the fault of each call.
+func (s *StepStore) writeAndSync(f *os.File, raw []byte) error {
+	if err := s.fail(opWrite); err != nil {
+		return err
+	}
+
+	if _, err := f.Write(raw); err != nil {
+		return fmt.Errorf("write the temporary state: %w", err)
+	}
+
+	if err := s.fail(opSync); err != nil {
+		return err
+	}
+
+	if err := f.Sync(); err != nil {
+		return fmt.Errorf("sync the temporary state: %w", err)
+	}
+
+	return nil
+}
+
+// renameTemp renames the temporary file over the state file, and removes the
+// temporary file when the rename fails.
+func (s *StepStore) renameTemp(name, tmp, file string) error {
+	if err := s.fail(opRename); err != nil {
+		return s.failTemp(name, tmp, err)
+	}
+
+	if err := s.root.Rename(tmp, file); err != nil {
+		return s.failTemp(name, tmp, err)
 	}
 
 	return nil
@@ -209,7 +296,10 @@ func (s *StepStore) writeFile(file string, st StepState) error {
 
 // failTemp removes the temporary state file and returns cause.
 func (s *StepStore) failTemp(name, tmp string, cause error) error {
-	removeErr := s.root.Remove(tmp)
+	removeErr := s.fail(opRemoveTemp)
+	if removeErr == nil {
+		removeErr = s.root.Remove(tmp)
+	}
 
 	return fmt.Errorf("write the state of step %q: %w", name, errors.Join(cause, removeErr))
 }
@@ -512,6 +602,9 @@ func scanGroupMembers(root *os.Root, pgid int) ([]int, error) {
 			continue
 		}
 
+		// Defense in depth: readGroupAndStart refuses a pid that is not
+		// positive; this check stays so that a bad directory name never
+		// reaches the read. It does not rely on that check.
 		if pid <= 0 {
 			continue
 		}

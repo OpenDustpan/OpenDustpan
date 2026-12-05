@@ -86,10 +86,16 @@ func (r *phaseRun) resumeStep(ctx context.Context, step *protocol.Step, st StepS
 		}
 
 		return r.reportStored(ctx, step, st)
-	case stepStarting, stepRunning:
-		if st.State == stepRunning {
-			r.endOrphan(&st)
-		}
+	case stepStarting:
+		// A starting state names no process: the launcher wrote it before
+		// the start, so a process may exist without a stored identity. The
+		// launcher cannot name that process group, so it fails closed
+		// instead of a second start or a silent keep-alive of the group.
+		r.logRefusal(ctx, r.refuse(ctx, step.Name, startUnknownReason))
+
+		return stepResult{exitCode: -1, reason: startUnknownReason}
+	case stepRunning:
+		r.endOrphan(&st)
 
 		st.State = stepDone
 		st.ExitCode = -1
@@ -146,9 +152,12 @@ func (r *phaseRun) freshStep(ctx context.Context, step *protocol.Step) stepResul
 		return stepResult{exitCode: -1, reason: errStepState.Error()}
 	}
 
+	// The persist callback records only the log values: onStart moves the
+	// state to running together with the pid, and a chunk can reach the
+	// sink before that store. A running state needs a positive pid, so the
+	// callback must not make that transition on its own.
 	logs.persist = func(seq, chunks int, sum string) error {
 		return r.updateStepState(step.Name, func(cur *StepState) error {
-			cur.State = stepRunning
 			cur.NextLogSeq = seq
 			cur.LogChunks = chunks
 			cur.LogSHA256 = sum
@@ -305,18 +314,10 @@ func CheckStepArgs(args []string) error {
 }
 
 // updateStepState reads the state of the step, changes it through change,
-// and stores it.
+// and stores it. The read and the write are one call of the store, so that
+// the start of the step and its log sink cannot lose each other's change.
 func (r *phaseRun) updateStepState(name string, change func(*StepState) error) error {
-	st, err := r.store.Load(name)
-	if err != nil {
-		return err
-	}
-
-	if err := change(&st); err != nil {
-		return err
-	}
-
-	return r.store.Store(name, st)
+	return r.store.modify(name, change)
 }
 
 // onStart stores the identity of the process that just started. It fails
@@ -523,6 +524,11 @@ func (r *phaseRun) flushEvery() time.Duration {
 // claimLostReason is the reason of a step whose claim is lost: the renewal
 // loop recorded the loss, and the launcher reports nothing more.
 const claimLostReason = "the claim is lost"
+
+// startUnknownReason is the reason of a step that was still starting when
+// the launcher restarted: the state file holds no process identity, so the
+// launcher cannot end the process group of that step.
+const startUnknownReason = "the launcher restarted while the step started and cannot end its process group"
 
 // refuseStep returns the fail-closed result of a step that this release must
 // not start, and whether the step is refused. It starts no process.

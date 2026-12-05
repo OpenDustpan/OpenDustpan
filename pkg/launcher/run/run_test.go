@@ -1,6 +1,7 @@
 package run_test
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
@@ -265,11 +266,22 @@ func TestRunRefusesABadWorkDir(t *testing.T) {
 		t.Fatalf("write the file: %v", err)
 	}
 
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("read the working directory: %v", err)
+	}
+
+	relative, err := filepath.Rel(cwd, t.TempDir())
+	if err != nil {
+		t.Fatalf("make the relative path: %v", err)
+	}
+
 	tests := []struct {
 		name    string
 		workDir string
 	}{
 		{"the root", "/"},
+		{"a relative directory", relative},
 		{"a missing directory", filepath.Join(t.TempDir(), "missing")},
 		{"a file", file},
 	}
@@ -490,8 +502,11 @@ func TestACancelStopsTheProcessGroup(t *testing.T) {
 	t.Parallel()
 
 	f := newFake(selfStep(t, "wait", "spawn-wait"), step("after", "true"))
-	f.renew = func(n int) *session.Response {
-		if n < 3 {
+	f.renew = func(int) *session.Response {
+		// Cancel only after the child printed its process ID, so that the
+		// test never depends on the order of the two timers. The fake holds
+		// its lock in the call of this hook.
+		if !strings.Contains(string(bytes.Join(f.logs["wait"], nil)), "child=") {
 			return nil
 		}
 
@@ -514,8 +529,11 @@ func TestALostClaimKillsTheStep(t *testing.T) {
 	t.Parallel()
 
 	f := newFake(selfStep(t, "wait", "spawn-wait"), step("after", "true"))
-	f.renew = func(n int) *session.Response {
-		if n < 3 {
+	f.renew = func(int) *session.Response {
+		// Lose the claim only after the child printed its process ID, so
+		// that the test never depends on the order of the two timers. The
+		// fake holds its lock in the call of this hook.
+		if !strings.Contains(string(bytes.Join(f.logs["wait"], nil)), "child=") {
 			return nil
 		}
 

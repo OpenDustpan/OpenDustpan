@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -292,4 +294,99 @@ func argsOf(workDir string) *launcher.Args {
 		Mode: launcher.ModeRun, Server: "https://dustpan.example.com", Handoff: "", Coordinator: "", CAFile: "",
 		TokenFile: "", WorkDir: workDir, SecretsDir: "", Dest: "", HelperArgs: nil,
 	}
+}
+
+// errWorkClose and errStepsClose are the failures of the test closers.
+var (
+	errWorkClose  = errors.New("work close failed")
+	errStepsClose = errors.New("steps close failed")
+)
+
+// TestNewStepStateCloseFails checks that a failed close of the work root
+// makes newStepState return no store and an error that names the work
+// directory, and that the steps root is closed too.
+func TestNewStepStateCloseFails(t *testing.T) {
+	t.Parallel()
+
+	workDir := t.TempDir()
+
+	var closed []io.Closer
+	closeRoots := func(work, steps io.Closer) error {
+		closed = append(closed, work, steps)
+
+		return errWorkClose
+	}
+
+	state, err := newStepStateWith(workDir, closeRoots)
+	if state != nil {
+		t.Fatalf("newStepStateWith = %v, want no store", state)
+	}
+
+	if !errors.Is(err, errWorkClose) {
+		t.Fatalf("newStepStateWith = %v, want the close error", err)
+	}
+
+	if !strings.Contains(err.Error(), workDir) {
+		t.Fatalf("newStepStateWith = %v, want the work directory %q in the text", err, workDir)
+	}
+
+	if len(closed) != 2 {
+		t.Fatalf("closed = %v, want the work root and the steps root", closed)
+	}
+
+	for _, c := range closed {
+		if err := c.Close(); err != nil && !errors.Is(err, os.ErrClosed) {
+			t.Fatalf("close the root a second time: %v", err)
+		}
+	}
+}
+
+// TestCloseWorkRoots checks that a failed close of the work root closes the
+// steps root too and keeps both errors. It also checks that a good close
+// leaves the steps root open for the store.
+func TestCloseWorkRoots(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a failed close", func(t *testing.T) {
+		t.Parallel()
+
+		work := &testCloser{err: errWorkClose, closed: false}
+		steps := &testCloser{err: errStepsClose, closed: false}
+
+		err := closeWorkRoots(work, steps)
+		if !errors.Is(err, errWorkClose) || !errors.Is(err, errStepsClose) {
+			t.Fatalf("closeWorkRoots = %v, want both errors", err)
+		}
+
+		if !work.closed || !steps.closed {
+			t.Fatalf("closed = %t, %t; want both roots closed", work.closed, steps.closed)
+		}
+	})
+
+	t.Run("a good close", func(t *testing.T) {
+		t.Parallel()
+
+		work := &testCloser{err: nil, closed: false}
+		steps := &testCloser{err: nil, closed: false}
+
+		if err := closeWorkRoots(work, steps); err != nil {
+			t.Fatalf("closeWorkRoots = %v, want nil", err)
+		}
+
+		if !work.closed || steps.closed {
+			t.Fatalf("closed = %t, %t; want the work root closed and the steps root open", work.closed, steps.closed)
+		}
+	})
+}
+
+// testCloser records its close and returns err.
+type testCloser struct {
+	err    error
+	closed bool
+}
+
+func (c *testCloser) Close() error {
+	c.closed = true
+
+	return c.err
 }

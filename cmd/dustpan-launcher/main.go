@@ -201,6 +201,14 @@ func prepareStepState(workDir string, log *slog.Logger) (*run.StepStore, launche
 // it, and returns the store on that directory. The launcher never creates
 // workDir.
 func newStepState(workDir string) (*run.StepStore, error) {
+	return newStepStateWith(workDir, closeWorkRoots)
+}
+
+// newStepStateWith is newStepState with the close of the two open roots as a
+// parameter, so that a test can fail the close of the work root.
+func newStepStateWith(
+	workDir string, closeRoots func(work, steps io.Closer) error,
+) (*run.StepStore, error) {
 	if !filepath.IsAbs(workDir) {
 		return nil, fmt.Errorf("%w: %q is not an absolute path; set --work-dir", errWorkDirFlag, workDir)
 	}
@@ -221,21 +229,31 @@ func newStepState(workDir string) (*run.StepStore, error) {
 	}
 
 	steps, err := work.OpenRoot("steps")
-
-	closeErr := work.Close()
 	if err != nil {
-		return nil, fmt.Errorf("open the steps directory in %q: %w", workDir, errors.Join(err, closeErr))
+		return nil, fmt.Errorf("open the steps directory in %q: %w", workDir, errors.Join(err, work.Close()))
 	}
 
-	if closeErr != nil {
-		if stepsErr := steps.Close(); stepsErr != nil {
-			closeErr = errors.Join(closeErr, stepsErr)
-		}
-
+	if closeErr := closeRoots(work, steps); closeErr != nil {
 		return nil, fmt.Errorf("close the work directory %q: %w", workDir, closeErr)
 	}
 
 	return run.NewStepState(steps), nil
+}
+
+// closeWorkRoots closes the work root after the steps root is open. When the
+// close of the work root fails, it closes the steps root too and joins the two
+// errors, so that no descriptor stays open.
+func closeWorkRoots(work, steps io.Closer) error {
+	closeErr := work.Close()
+	if closeErr == nil {
+		return nil
+	}
+
+	if stepsErr := steps.Close(); stepsErr != nil {
+		closeErr = errors.Join(closeErr, stepsErr)
+	}
+
+	return closeErr
 }
 
 // logAudit writes the refusal of a step to the launcher log.

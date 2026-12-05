@@ -357,6 +357,47 @@ func TestResumeStepEndsOrphan(t *testing.T) {
 	}
 }
 
+// TestResumeStepRefusesAStartingState proves that a starting state after a
+// restart fails closed with an audit record: the state names no process, so
+// the launcher can neither end the old process group nor start the step
+// again, and it sends no report.
+func TestResumeStepRefusesAStartingState(t *testing.T) {
+	t.Parallel()
+
+	tr := newGuardTransport()
+	r := guardRun(t, tr, assignmentOf("", ""))
+	rec := &killRecorder{mu: sync.Mutex{}, calls: nil, pids: nil}
+	r.kill = rec.kill
+
+	st := StepState{
+		Name: "step", State: stepStarting, ExitCode: -1, Reason: "", StartedAt: "2026-12-05T12:00:00Z",
+		FinishedAt: "", NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 0,
+		PidStart: "", BootID: "", Reported: false,
+	}
+
+	step := stepOf()
+	res := r.resumeStep(t.Context(), &step, st)
+	if res.reason != startUnknownReason {
+		t.Fatalf("resumeStep = %+v, want the start-unknown reason", res)
+	}
+
+	if signals := rec.signals(); len(signals) != 0 {
+		t.Fatalf("signals = %v, want no kill: the state names no process", signals)
+	}
+
+	tr.mu.Lock()
+	ends := tr.ends
+	tr.mu.Unlock()
+
+	if ends != 0 {
+		t.Fatalf("end reports = %d, want no report of a refused step", ends)
+	}
+
+	if refusals := guardRefusals(t, r); refusals != 1 {
+		t.Fatalf("refusals = %d, want one audit entry", refusals)
+	}
+}
+
 // TestOnStartIdentityReadFails proves that a failed read of the process
 // identity fails the start with the local state error, and not with the
 // unknown identity error.
