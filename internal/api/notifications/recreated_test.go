@@ -22,7 +22,7 @@ func TestRecreatedNamespaceListsNoSinks(t *testing.T) {
 	created := f.do(t, send("admin", http.MethodPost, base, webhookBody(t, "Ops")))
 	wantCode(t, "create", created, http.StatusCreated)
 
-	db, err := sql.Open("sqlite3", f.path)
+	db, err := sql.Open("sqlite3", "file:"+f.path+"?_pragma=foreign_keys(off)")
 	if err != nil {
 		t.Fatalf("open the store file: %v", err)
 	}

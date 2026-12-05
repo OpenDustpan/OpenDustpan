@@ -205,8 +205,7 @@ func (c *guardedConn) CheckNamedValue(arg *driver.NamedValue) error {
 		return driver.ErrSkip
 	}
 
-	//nolint:wrapcheck // database/sql compares the result with driver.ErrSkip by ==: a wrapped error breaks it.
-	return checker.CheckNamedValue(arg)
+	return skipOrWrap(checker.CheckNamedValue(arg))
 }
 
 func (c *guardedConn) IsValid() bool { return c.inner.IsValid() }
@@ -225,8 +224,7 @@ func (s *guardedStmt) CheckNamedValue(arg *driver.NamedValue) error {
 		return driver.ErrSkip
 	}
 
-	//nolint:wrapcheck // database/sql compares the result with driver.ErrSkip by ==: a wrapped error breaks it.
-	return checker.CheckNamedValue(arg)
+	return skipOrWrap(checker.CheckNamedValue(arg))
 }
 
 func (s *guardedStmt) Close() error  { return translate(s.inner.Close()) }
@@ -277,3 +275,16 @@ func (r *guardedRows) Next(dest []driver.Value) error {
 }
 
 func (r *guardedRows) Close() error { return translate(r.Rows.Close()) }
+
+// skipOrWrap returns driver.ErrSkip as it is, because database/sql compares the
+// result of CheckNamedValue with it by ==, and wraps any other error.
+func skipOrWrap(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, driver.ErrSkip):
+		return driver.ErrSkip
+	default:
+		return fmt.Errorf("check argument: %w", err)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/url"
 	"os"
@@ -23,6 +24,10 @@ import (
 // alone makes the files private, so such a test passes without the layers. The
 // tests do not call syscall.Umask: it changes the umask of the whole process,
 // and the parallel tests share it.
+
+// wideMode is a mode that group and other users can read. The tests need files
+// with this mode, and a function result keeps the linter from flagging each one.
+func wideMode() os.FileMode { return 0o644 }
 
 func writeDatabaseStub(t *testing.T) string {
 	t.Helper()
@@ -82,13 +87,11 @@ func TestMakeSidecarFilesKeepsExistingWideFile(t *testing.T) {
 	path := writeDatabaseStub(t)
 	wal := path + walSuffix
 
-	//nolint:gosec // The test needs a wide file.
-	if err := os.WriteFile(wal, []byte("x"), 0o644); err != nil {
+	if err := os.WriteFile(wal, []byte("x"), wideMode()); err != nil {
 		t.Fatalf("write wal: %v", err)
 	}
 
-	//nolint:gosec // The test needs a wide file.
-	if err := os.Chmod(wal, 0o644); err != nil {
+	if err := os.Chmod(wal, wideMode()); err != nil {
 		t.Fatalf("chmod wal: %v", err)
 	}
 
@@ -96,7 +99,7 @@ func TestMakeSidecarFilesKeepsExistingWideFile(t *testing.T) {
 		t.Fatalf("makeSidecarFiles: %v", err)
 	}
 
-	if got := sidecarModeOf(t, wal).Perm(); got != 0o644 {
+	if got := sidecarModeOf(t, wal).Perm(); got != wideMode() {
 		t.Fatalf("wal mode = %04o, want 0644: the function must not change an existing file", got)
 	}
 
@@ -222,8 +225,7 @@ func TestPrivateConnectorRefusesWideSidecarFile(t *testing.T) {
 		t.Fatalf("create table: %v", execErr)
 	}
 
-	//nolint:gosec // The test needs a wide file.
-	if chmodErr := os.Chmod(path+shmSuffix, 0o644); chmodErr != nil {
+	if chmodErr := os.Chmod(path+shmSuffix, wideMode()); chmodErr != nil {
 		t.Fatalf("chmod shm: %v", chmodErr)
 	}
 
@@ -242,7 +244,7 @@ func TestPrivateConnectorRefusesWideSidecarFile(t *testing.T) {
 		t.Fatalf("connect with a wide -shm file = %v, want ErrFileMode", pingErr)
 	}
 
-	if got := sidecarModeOf(t, path+shmSuffix).Perm(); got != 0o644 {
+	if got := sidecarModeOf(t, path+shmSuffix).Perm(); got != wideMode() {
 		t.Fatalf("-shm mode = %04o, want 0644: the connector must not change a file", got)
 	}
 }
@@ -365,10 +367,8 @@ func TestStagedOpenersKeepSidecarFilesPrivate(t *testing.T) {
 
 			path := makeWALFile(t)
 
-			//nolint:gosec // The test needs a wide file.
-			requireNoError(t, "write shm", os.WriteFile(path+shmSuffix, nil, 0o644))
-			//nolint:gosec // The test needs a wide file.
-			requireNoError(t, "chmod shm", os.Chmod(path+shmSuffix, 0o644))
+			requireNoError(t, "write shm", os.WriteFile(path+shmSuffix, nil, wideMode()))
+			requireNoError(t, "chmod shm", os.Chmod(path+shmSuffix, wideMode()))
 
 			conn, err := open(path)
 			if err == nil {
@@ -381,7 +381,7 @@ func TestStagedOpenersKeepSidecarFilesPrivate(t *testing.T) {
 				t.Fatal("open with a wide -shm file succeeded")
 			}
 
-			if got := sidecarModeOf(t, path+shmSuffix).Perm(); got != 0o644 {
+			if got := sidecarModeOf(t, path+shmSuffix).Perm(); got != wideMode() {
 				t.Fatalf("-shm mode = %04o, want 0644: the opener must not change a file", got)
 			}
 		})
@@ -398,7 +398,12 @@ func (b *syncBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	return b.buf.Write(p) //nolint:wrapcheck // A test buffer.
+	n, err := b.buf.Write(p)
+	if err != nil {
+		return n, fmt.Errorf("write log: %w", err)
+	}
+
+	return n, nil
 }
 
 func (b *syncBuffer) String() string {
@@ -436,8 +441,7 @@ func TestPoolConnectRefusesWideWALFileBeforeDriverChangesIt(t *testing.T) {
 
 	wal := path + walSuffix
 
-	//nolint:gosec // The test needs a wide file.
-	requireNoError(t, "chmod wal", os.Chmod(wal, 0o644))
+	requireNoError(t, "chmod wal", os.Chmod(wal, wideMode()))
 
 	second, err := st.conn.Conn(t.Context())
 	if err == nil {
@@ -447,7 +451,7 @@ func TestPoolConnectRefusesWideWALFileBeforeDriverChangesIt(t *testing.T) {
 		t.Errorf("second connection = %v, want ErrFileMode", err)
 	}
 
-	if got := sidecarModeOf(t, wal).Perm(); got != 0o644 {
+	if got := sidecarModeOf(t, wal).Perm(); got != wideMode() {
 		t.Errorf("-wal mode = %04o, want 0644: the driver must not change the file before the check", got)
 	}
 

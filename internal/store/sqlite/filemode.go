@@ -193,8 +193,15 @@ func createDatabaseFile(path string) error {
 // file, and the check decides there too.
 func makeSidecarFiles(path string) error {
 	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() {
-		return nil //nolint:nilerr // A missing or special database file fails the checks of the store.
+
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return nil
+	case err != nil:
+		return quotedPathError("check database file", path, err)
+	case !info.Mode().IsRegular():
+		// The checks of the store refuse a database file that is not regular.
+		return nil
 	}
 
 	for _, name := range databaseFiles(path)[1:] {
