@@ -83,3 +83,19 @@ If a stored follows trigger row fails validation, then the server SHALL start no
 #### Scenario: Row fails validation
 - **WHEN** a stored row no longer validates
 - **THEN** the server starts no plan for it.
+
+### Requirement: Refuse a hand fire without a runner pool
+
+When a caller fires a final state version through the trigger fire route in a namespace that has no runner pool with the purpose `jobs`, the server SHALL refuse the request with 409 and the error code `runner.pool-required` and SHALL start no job and mark no version as processed.
+
+#### Scenario: No runner pool refused
+- **WHEN** a caller fires a final state version in a namespace with no runner pool for jobs
+- **THEN** the server answers 409 with the code `runner.pool-required` and the errorArgs `purpose` with the value `jobs` and `feature` with the value `run-triggers`, and starts no job and marks no version as processed.
+
+### Requirement: Follows start without a runner pool
+
+When the server records a final state version of a source unit and the namespace of a follower has no runner pool with the purpose `jobs`, the server SHALL start no plan for that follower and SHALL write an audit entry with the code `runner.pool-required`.
+
+#### Scenario: No runner pool when due
+- **WHEN** the last runner pool for jobs of the namespace of a follower was deleted and its source records a final state version
+- **THEN** the server starts no job, writes an audit entry with the code `runner.pool-required`, and names the follows trigger and the version in the audit entry.

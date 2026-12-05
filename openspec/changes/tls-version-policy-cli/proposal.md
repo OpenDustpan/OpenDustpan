@@ -25,7 +25,7 @@ Errors the person may hit, and the one command that helps:
 
 ## What Changes
 
-- Each CLI command that calls a running server takes `--allow-tls12` (`DUSTPAN_ALLOW_TLS12`, ADR 399 decision 7). These are the commands that take `--ca-file` today.
+- Each CLI command that calls a running server takes the NEW flag `--allow-tls12` (NEW variable `DUSTPAN_ALLOW_TLS12`, ADR 399 decision 7). These are the commands that take `--ca-file` today.
 - The two HTTP clients of these commands take the NEW parameter `allowTLS12`. They build a policy with the constructor of the core change and no destination keys. They set the minimum version from the policy for the server `host:port`. This holds with and without `--ca-file`. Today a call with no `--ca-file` uses the Go default, TLS 1.2.
 - A handshake error goes through the wrap function of the core change. The error names the server `host:port` and `--allow-tls12`.
 - The readiness probe of `opendustpan health` uses TLS 1.3. It dials the local server, and each server listener accepts TLS 1.3, so it needs no flag.
@@ -45,8 +45,8 @@ No preflight is needed. The change adds a parameter to 2 unexported functions wi
 
 ## What main lacks
 
-- The clients with `--ca-file` set TLS 1.2. Proof: `rg -n 'VersionTLS12' internal/cli --glob '*.go'` prints `internal/cli/client/backup.go:278`, `internal/cli/collection.go:299` and `internal/cli/client/health.go:154`.
-- The clients with no `--ca-file` use the Go default. Proof: `rg -n 'http.Client\{Timeout' internal/cli/client/backup.go internal/cli/collection.go` prints `backup.go:241` and `collection.go:266`, the two clients with no transport.
+- The clients with `--ca-file` set TLS 1.2. Proof: `rg -n 'tls.VersionTLS12' internal/cli --glob '*.go'` prints `internal/cli/client/backup.go:278`, `internal/cli/collection.go:299` and `internal/cli/client/health.go:154`.
+- The clients with no `--ca-file` use the Go default. Proof: `rg -n 'http.Client\{Timeout' internal/cli/client/backup.go internal/cli/collection.go` prints `internal/cli/client/backup.go:241` and `internal/cli/collection.go:266`, the two clients with no transport.
 - The CLI has no `--allow-tls12`. Proof: `rg -n 'allow-tls12' internal/cli --glob '*.go'` prints nothing on main.
 
 ## ADR check

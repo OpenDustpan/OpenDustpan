@@ -12,13 +12,14 @@
 - [ ] 1.6 Add failing test in NEW file internal/upgradesvc/plan_test.go for plan status posted to the forge request. Check: TestUpgradeStatusPostedToForge fails on main.
 - [ ] 1.7 Add failing test in NEW file internal/upgradesvc/writer_test.go for no link, revoked credential, rate limit, collision, moved base, and absent pin. Check: TestUpgradeForgeRefusalsStored fails on main.
 - [ ] 1.8 Add failing test in NEW file internal/upgradesvc/poll_test.go for poll that marks merged, closed with suppression, and superseded. Check: TestUpgradeClosePollMarksClosed fails on main.
+- [ ] 1.9 Add the failing tests `TestUpgradeScanWithoutRunnerPoolOpensNothing` in internal/upgradesvc/scan_test.go for the requirements of a missing runner pool: this change has no request, so no 409 answer. The test checks the audit entry with the code `runner.pool-required` and that no job is made. Check: `go test ./internal/upgradesvc/ -run 'TestUpgradeScanWithoutRunnerPoolOpensNothing'` fails on main.
 
 ## 2. Build
 
 - [ ] 2.1 Build daily scanner with jitter, unique key, and suppression in NEW file internal/upgradesvc/scan.go. Check: Scanner compares unit settings pins with `GET /api/dustpan/v1/namespaces/{}/registry/providers/{}/versions` and modules versions routes.
 - [ ] 2.2 Build writer with idempotency and audit record in NEW file internal/upgradesvc/writer.go. Check: Forge open through Forge port with branch lookup, audit entry with namespace service principal, credential reference, and reason.
 - [ ] 2.3 Wire plan start and forge status post in NEW file internal/upgradesvc/plan.go. Check: Plan start through milestone 5 plan path with `GET /api/dustpan/v1/namespaces/{namespace}/upgrade-requests/{id}` showing linked result.
-- [ ] 2.4 Write docs page in same pull request in NEW file docs/guides/upgrade-pull-requests.md. Check: Docs page upgrade-pull-requests runs as written.go runs each command of the docs page against the e2e test server). `make docs-lint` passes on each edited guide.
+- [ ] 2.4 Write docs page in same pull request in NEW file docs/guides/upgrade-pull-requests.md. Check: Docs page upgrade-pull-requests runs as written. Confirmed by: CI (an e2e step in the NEW file e2e/upgrade_pull_requests_docs_test.go runs each command of the docs page against the e2e test server). `make docs-lint` passes on each edited guide.
 
 ## 3. Side effects (computed from main)
 

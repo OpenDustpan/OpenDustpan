@@ -142,3 +142,13 @@ S2-->|warning| W1
 | Destroy at expiry | No runner claims the destroy job or the destroy fails. | Retry at most 5 times with exponential backoff, then mark expiry-failed and alert. | Unit stays in expiry-expired with the failed job visible, then expiry-failed after 5 failures. |
 | Destroy at expiry | Server restarts mid-destroy. | Resume the stored destroy job with no second job. | Destroy continues from stored state. |
 | Expiry tick | Two replicas tick expiry at the same time. | Row lock makes one winner; the loser reads the new state and skips job create. | One destroy job exists for the expiry. |
+
+## Runner pool required (owner decision Q43-3, 2026-12-05)
+
+Owner decision Q43-3 of 5 Dec 2026 (ADR 407, open in another pull request): a feature that needs the server to act is not available without runners. The API says why.
+
+- **Check.** The service reads the pools of the namespace with `runner.PoolStore.Pools` and keeps the pools with the purpose `jobs`. When none is left, it returns the NEW sentinel `runner.ErrPoolRequired`. The check runs after the boundary check of the input and after the authorization check of the request. A caller without the action gets the existing denial, never 409.
+- **Code.** The handler maps `runner.ErrPoolRequired` to 409 and the NEW code `runner.pool-required` in `internal/errcode/catalog_runner.go`. The errorArgs are `purpose` (`jobs`) and `feature` (`ephemeral-units`). The first change that lands adds the sentinel and the code. Each later change reuses them.
+- **Why a new code.** `job.unsupported` has more causes: no code location, more than one pool, an operation with no steps. So it does not name the reason. `unit-settings.pool-unknown` is for a setting that names a pool that does not exist.
+- **Structure.** One sentinel and one code serve every feature, so no feature names the cause in its own words. The check reads the pool store of the namespace only.
+- **When.** The check runs at the request that sets up the feature. It runs again when the work is due, because a person can delete the last pool after the setup. A due check starts no job and writes an audit entry with the code.

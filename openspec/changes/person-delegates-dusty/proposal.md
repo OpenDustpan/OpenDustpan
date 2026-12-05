@@ -215,7 +215,9 @@ Each quote is copied from the file in `docs/adr/`. The owner tags, the "Changed 
 
 ## Open questions
 
-Open questions: 9 open, 2 moot, parked. The change is not spec-ready (see "Re-scope").
+Open questions: 7 open, 2 moot, 2 answered, parked. The change is not spec-ready (see "Re-scope").
+
+ADR 406 (owner, 2026-12-05) answers questions 5 and 6. Another pull request writes ADR 406 now, so this list gives its decisions in short form.
 
 The questions below are not decided. No ADR line and no RFC line settles them. The owner decides each one. This change is not spec-ready until each one has an answer in a repository record. The tasks that depend on an answer say so.
 
@@ -248,12 +250,12 @@ The questions below are not decided. No ADR line and no RFC line settles them. T
    - (a) A sweep job of the server writes the entry at the end time. Cost: a durable operation, a fence, and a delay of up to one sweep period between the end and the entry.
    - (b) The first resolve after the end writes the entry, in the same transaction as its refusal. Cost: a delegation that nobody uses never gets an entry until someone reads it, so the list route must also write it.
    - (c) Both: the resolve writes it at once and a sweep writes the rest. Cost: the two writers need one idempotency key, the delegation ID with the cause.
-   - Decides: the owner.
+   - Answered (ADR 406, D1-5): an end takes effect at once. An end by a request writes its entry in the end transaction. A fenced sweep writes the entry of an end by time.
 6. **Do the lifecycle entries of a person carry the agent block?** The owner relayed that the entries for create, renew and end use the block of ADR 380. ADR 380 decision 1 defines `delegationID` as the delegation "under which the agent acted". A create or a revoke by a person is not a step of an agent. On main, `audit.NewOrigin` refuses a block with only `delegationID` set (`pkg/audit/audit.go:256`: a block with no run and no session is partial unless `breakGlass` is set). ADR 380 decision 2 says that an entry with any field set writes the block. Options:
    - Status: partly answered. ADR 402 decision 5 renames the field to `approvalID`. The question stays for the entries of a grant and an end of an approval.
    - (a) The lifecycle entries carry the block with only `delegationID`, and `NewOrigin` accepts that. Cost: a change of the constructor that ADR 380 decision 2 asks for, and the filter "everything under this delegation" finds the lifecycle entries too, which RFC 121 decision 51 asks for.
    - (b) The lifecycle entries carry no block. The delegation is the object of the entry, and the filter of RFC 121 decision 51 matches the object too. Cost: two places to match in the audit query.
-   - Decides: the owner.
+   - Answered (ADR 406, D3-2): option (a). `NewOrigin` accepts a block with only `approvalID` set, and its test changes. The change `every-step-audited` holds the task.
 7. **Does the fresh step of create and renew follow `freshAuthEnabled`?** RFC 121 decision 14 says "with a fresh authentication (ADR 227)". ADR 385 decision 2 lists the steps that the setting turns off and does not name a delegation. The console-session rule holds in each option. Options:
    - (a) Create and renew need the fresh step only when `freshAuthEnabled` is on, as a confirmation does (ADR 385 decision 2). Cost: with the default off, a stolen console session can create a delegation with no second factor.
    - (b) Create and renew always need the fresh step. Cost: an installation with no factor enrolled cannot delegate (ADR 301 decision 4: "No factor, no fresh step"), and it contradicts "off means no step".

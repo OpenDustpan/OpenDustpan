@@ -31,7 +31,7 @@ Evidence for the claims above:
 ## What Changes
 
 - Self-service evaluates blueprint rules through gates at change.propose, with one decision record for each completed evaluation
-- Delete the old rule-engine package internal/policy (policy.go, contracts.go, endpoint.go, webhook.go and internal/policy/policytest), its entries in .golangci.yml, and its uses in internal/selfservice and internal/api/selfservice
+- Delete the old rule-engine package internal/policy (internal/policy/policy.go, internal/policy/contracts.go, internal/policy/endpoint.go, internal/policy/webhook.go and internal/policy/policytest), its entries in .golangci.yml, and its uses in internal/selfservice and internal/api/selfservice
 - Update the layout list of CLAUDE.md and GLOSSARY.md where the old package name remains
 - Update the user docs page for blueprint gates
 

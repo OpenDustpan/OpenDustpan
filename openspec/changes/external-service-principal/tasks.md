@@ -12,7 +12,7 @@ SECURITY: this change is security code (ADR 250): identity, classification and t
 - [ ] 1.3 SECURITY. Automated sources never act as a person. Check: NEW test `TestExchangeAutomatedNeverPerson` in `internal/trustrulesvc` fails on main.
 - [ ] 1.4 SECURITY. An inactive account gets no token. Check: NEW test `TestExchangeInactiveAccount` in `internal/trustrulesvc` fails on main.
 - [ ] 1.5 SECURITY. A service principal gets no console session, MFA or break-glass. The test is in the NEW file pkg/dustpan/service_principal_session_internal_test.go. Check: NEW test `TestServicePrincipalNoSession` fails on main.
-- [ ] 1.6 Conformance cases for the store of the rules and the external key, on both dialects. Check: the NEW function `principaltest.RunExternalKey` fails on main, because `principal.Principal` (pkg/principal/principal.go:180) has no external ID field.
+- [ ] 1.6 Conformance cases for the store of the rules and the external key, on both dialects. Check: the NEW function `principaltest.RunExternalKey` fails on main, because `principal.Principal` (pkg/principal/principal.go:201) has no external ID field.
 
 ## 2. Build
 

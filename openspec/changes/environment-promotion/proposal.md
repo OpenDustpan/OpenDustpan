@@ -26,6 +26,7 @@ Errors the person may hit, and the one command that helps:
 | Promotion names identity field | 400 promotion.field-not-allowed with message `Field is outside effective config values` | `POST /api/dustpan/v1/namespaces/{namespace}/promotions` |
 | Promotion with empty field list | 400 promotion.empty-fields with message `Promotion names no config field` | `POST /api/dustpan/v1/namespaces/{namespace}/promotions` |
 | Promotion copies secret without flag | 400 promotion.secret-requires-explicit-field with message `Secret field needs explicit secret flag` | `POST /api/dustpan/v1/namespaces/{namespace}/promotions` |
+| A promotion fails with 409 `runner.pool-required`. | The namespace of the target has no runner pool for jobs, so the server cannot run the plan of the promotion. No edit is committed. Make a pool, then promote again. | `POST /api/dustpan/v1/namespaces/{namespace}/runner-pools` |
 
 Evidence for the claims above:
 
@@ -93,5 +94,6 @@ Questions considered and answered:
 - Does promotion need new gates? No. The roadmap step says the gates of milestone 5 apply, so promotion reuses the same gate evaluation as other edits and adds no new gate model.
 - Does comparison show effective values only or effective values plus source location? Effective values only. The glossary defines effective value as the value a job uses, so the comparison shows effective values with secret values masked.
 - Is promotion a direct write or an edit with a plan? Copy as an edit. The roadmap step says a promotion copies the config of one unit to the other as an edit, with a write-back commit and a plan.
+- Is the feature available in a namespace with no runner pool? No. Owner decision Q43-3 of 5 Dec 2026 (ADR 407, open in another pull request): a feature that needs the server to act is not available without runners, and the API says why. The refusal uses the NEW code `runner.pool-required` (design.md, "Runner pool required").
 
 Drafted by the spec factory of the spec compiler from the roadmap, the issues and the ADRs. Every quote, path and ADR citation was checked by code.

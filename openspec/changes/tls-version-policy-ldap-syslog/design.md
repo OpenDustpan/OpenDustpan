@@ -7,7 +7,7 @@ The LDAP method builds one `tls.Config` in `secure` for ldaps and for StartTLS. 
 - The policy is a field of the method configuration, not a global. A test that does not set it gets the zero policy, which gives TLS 1.3.
 - The key is the endpoint address in lowercase. The URL check does not change the case of the host, and the key form is lowercase.
 - The method wraps the handshake error with `tlspolicy.WrapHandshake(err, address, "--tls12-destinations")` before `fail` logs it. The returned error keeps `session.ErrMethodUnavailable` and its step text.
-- The server syslog configuration takes the policy as a parameter. The sink package does not import `pkg/tlspolicy`. It only changes its default to TLS 1.3.
+- The server syslog configuration takes the policy as a parameter. The sink package does not import the NEW package `pkg/tlspolicy`. It only changes its default to TLS 1.3.
 
 ## Contract
 

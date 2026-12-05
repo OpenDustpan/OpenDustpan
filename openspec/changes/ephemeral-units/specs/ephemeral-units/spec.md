@@ -231,3 +231,19 @@ When the server starts or approves a destroy at expiry, the server SHALL write a
 #### Scenario: Destroy audit written
 - **WHEN** the server starts or approves a destroy at expiry
 - **THEN** the audit log holds actor expiry, job ID, and reason expiry for the start and for each approval.
+
+### Requirement: Refuse an ephemeral unit without a runner pool
+
+When a Developer requests an ephemeral unit in a namespace that has no runner pool with the purpose `jobs`, the server SHALL refuse the request with 409 and the error code `runner.pool-required` and SHALL make no unit and store no expiry.
+
+#### Scenario: No runner pool refused
+- **WHEN** a Developer requests an ephemeral unit in a namespace with no runner pool for jobs
+- **THEN** the server answers 409 with the code `runner.pool-required` and the errorArgs `purpose` with the value `jobs` and `feature` with the value `ephemeral-units`, and makes no unit and stores no expiry.
+
+### Requirement: Expiry without a runner pool
+
+When an ephemeral unit reaches its expiry time and the namespace has no runner pool with the purpose `jobs`, the server SHALL keep the unit in the state expiry-expired and SHALL write an audit entry with the code `runner.pool-required`.
+
+#### Scenario: No runner pool when due
+- **WHEN** the last runner pool for jobs of the namespace was deleted and an ephemeral unit reaches its expiry time
+- **THEN** the server starts no job, writes an audit entry with the code `runner.pool-required`, and keeps the unit in the state expiry-expired, and the unit read names the code.

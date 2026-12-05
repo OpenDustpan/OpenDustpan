@@ -21,8 +21,9 @@ Errors the person may hit, and the one command that helps:
 | --- | --- | --- |
 | A push from a fork starts nothing. | No plan starts and an audit entry records the fork push. | `GET /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/triggers` |
 | A push that touches no path of the filter starts nothing. | No plan starts. Compare the paths of the trigger with the changed files of the push. | `GET /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/triggers/{trigger_id}` |
-| A plan of a branch that is not protected needs a cloud credential. | The plan fails with `job.ErrSecretsWithheld`. The text names the namespace setting `reviewRequestPlans.profiles` and its value `none`. | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}` |
+| A plan of a branch that is not protected needs a cloud credential. | The plan fails with `job.ErrSecretsWithheld`. The text names the namespace setting `reviewRequestPlans.profiles` and its value `none`, and says that the setting is not available yet. | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}` |
 | A trigger is saved with an empty, absolute or escaping paths pattern. | The save is refused with a request error that names the pattern. | `POST /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/triggers` |
+| A push trigger save fails with 409 `runner.pool-required`. | The namespace has no runner pool for jobs, so a push cannot start a plan. Make a pool, then save the trigger again. | `POST /api/dustpan/v1/namespaces/{namespace}/runner-pools` |
 
 Evidence for the claims above:
 
@@ -35,7 +36,8 @@ Evidence for the claims above:
 - Trigger gains the Paths field, which defaults to the working directory of the code location of the unit.
 - Push intake matches units on repository and branch, filters on paths, refuses fork pushes with an audit entry and replaces the older plan of the same trigger.
 - Started jobs record the source kind forge.
-- A plan with the source kind forge of a branch that is not protected opens no profile. A plan that needs a credential fails with `job.ErrSecretsWithheld`, and the error names the setting `reviewRequestPlans.profiles`. This is the default `none` of that setting.
+- A plan with the source kind forge of a branch that is not protected opens no profile. A plan that needs a credential fails with `job.ErrSecretsWithheld`, and the error names the setting `reviewRequestPlans.profiles`. This is the default `none` of that setting. No change builds the setting yet (ADR 405, Consequences), so the error says that the setting is not available yet. The change that builds the setting removes these words.
+- The profile open checks the branch protection again. A branch that lost its protection after the job start opens no profile, and the server writes an audit entry.
 
 Out of scope:
 
@@ -108,5 +110,6 @@ Questions considered and answered:
 
 - How does a push match units and what does it start? ADR 267 decisions 9, 15 and 19 answer it: a plan only, through the job service, source kind forge, match on repository and branch with the paths default.
 - Does the change need new tooling? No. It is a field and a matcher in the trigger domain with conformance cases.
+- Is the feature available in a namespace with no runner pool? No. Owner decision Q43-3 of 5 Dec 2026 (ADR 407, open in another pull request): a feature that needs the server to act is not available without runners, and the API says why. The refusal uses the NEW code `runner.pool-required` (design.md, "Runner pool required").
 
 Drafted by the spec factory of the spec compiler from the roadmap, the issues and the ADRs. Every quote, path and ADR citation was checked by code.
