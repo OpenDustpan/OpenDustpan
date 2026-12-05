@@ -31,12 +31,11 @@ func translate(err error) error {
 		return err
 	}
 
-	switch code {
-	case sqlite3.BUSY, sqlite3.LOCKED:
+	if code == sqlite3.BUSY || code == sqlite3.LOCKED {
 		return storeerr.New(storeerr.Busy, err)
-	default:
-		return err
 	}
+
+	return err
 }
 
 // openGuarded opens dsn with a driver that translates its errors.
@@ -206,6 +205,7 @@ func (c *guardedConn) CheckNamedValue(arg *driver.NamedValue) error {
 		return driver.ErrSkip
 	}
 
+	//nolint:wrapcheck // database/sql compares the result with driver.ErrSkip by ==: a wrapped error breaks it.
 	return checker.CheckNamedValue(arg)
 }
 
@@ -225,6 +225,7 @@ func (s *guardedStmt) CheckNamedValue(arg *driver.NamedValue) error {
 		return driver.ErrSkip
 	}
 
+	//nolint:wrapcheck // database/sql compares the result with driver.ErrSkip by ==: a wrapped error breaks it.
 	return checker.CheckNamedValue(arg)
 }
 

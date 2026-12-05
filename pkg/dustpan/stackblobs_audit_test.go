@@ -153,7 +153,7 @@ func TestRefusedStackBlobKeyReachesTheServerAuditChain(t *testing.T) {
 func plantBlobKey(t *testing.T, dbPath string, key blob.Key) {
 	t.Helper()
 
-	raw, err := sql.Open("sqlite", "file:"+dbPath+"?_pragma=busy_timeout(10000)")
+	raw, err := sql.Open("sqlite3", "file:"+dbPath+"?_pragma=busy_timeout(10000)")
 	if err != nil {
 		t.Fatalf("open the database: %v", err)
 	}

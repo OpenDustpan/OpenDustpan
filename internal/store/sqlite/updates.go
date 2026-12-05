@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"time"
 
-	sqlite "github.com/ncruces/go-sqlite3"
 	sqlite3 "github.com/ncruces/go-sqlite3"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
@@ -1272,7 +1271,7 @@ func fromCheckpointReadRow(row db.GetCheckpointByUpdateRow) codec.CheckpointRow 
 // isForeignKeyViolation reports whether err is a foreign key constraint
 // failure of the driver.
 func isForeignKeyViolation(err error) bool {
-	sqliteErr, ok := errors.AsType[*sqlite.Error](err)
+	code, ok := errors.AsType[sqlite3.ExtendedErrorCode](err)
 
-	return ok && sqliteErr.ExtendedCode() == sqlite3.CONSTRAINT_FOREIGNKEY
+	return ok && code == sqlite3.CONSTRAINT_FOREIGNKEY
 }

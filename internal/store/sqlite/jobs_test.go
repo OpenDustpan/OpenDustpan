@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	msqlite "github.com/ncruces/go-sqlite3"
+	sqlite3 "github.com/ncruces/go-sqlite3"
 
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/store/jobstore"
@@ -564,7 +564,7 @@ func TestJobStartFailsClosedOnUnitReadFailure(t *testing.T) {
 				return "select namespace of unit"
 			},
 			IsDriverError: func(err error) bool {
-				_, ok := errors.AsType[*msqlite.Error](err)
+				_, ok := errors.AsType[sqlite3.ErrorCode](err)
 
 				return ok
 			},
@@ -610,7 +610,7 @@ func TestUnitNamespaceReturnsTheReadError(t *testing.T) {
 		t.Errorf("UnitNamespace error = %v, want job.ErrInvalid and job.ErrUnitOutsideFence", readErr)
 	}
 
-	if _, ok := errors.AsType[*msqlite.Error](readErr); ok {
+	if _, ok := errors.AsType[sqlite3.ErrorCode](readErr); ok {
 		t.Errorf("UnitNamespace error = %v, want no driver error in the error chain", readErr)
 	}
 }

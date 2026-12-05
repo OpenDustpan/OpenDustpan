@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	sqlite "github.com/ncruces/go-sqlite3"
+	sqlite3 "github.com/ncruces/go-sqlite3"
 
 	"opendustpan.org/opendustpan/internal/store/jobstore"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -91,8 +91,8 @@ func TestJobIndexError(t *testing.T) {
 				t.Fatalf("jobIndexError() = %v, want an error that matches %v", got, tt.want)
 			}
 
-			if sqliteErr, ok := errors.AsType[*sqlite.Error](got); ok {
-				t.Fatalf("jobIndexError() = %v, want no driver error in the chain, got code %d", got, sqliteErr.Code())
+			if code, ok := errors.AsType[sqlite3.ErrorCode](got); ok {
+				t.Fatalf("jobIndexError() = %v, want no driver error in the chain, got code %d", got, code)
 			}
 		})
 	}

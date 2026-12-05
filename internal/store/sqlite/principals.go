@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"strings"
 
-	sqlite "github.com/ncruces/go-sqlite3"
 	sqlite3 "github.com/ncruces/go-sqlite3"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
@@ -1039,18 +1038,17 @@ func groupNameKey(name string) string {
 // isUniqueViolation reports whether err is a unique or primary key
 // constraint failure of the driver.
 func isUniqueViolation(err error) bool {
-	sqliteErr, ok := errors.AsType[*sqlite.Error](err)
+	code, ok := errors.AsType[sqlite3.ExtendedErrorCode](err)
 
-	return ok && (sqliteErr.ExtendedCode() == sqlite3.CONSTRAINT_UNIQUE ||
-		sqliteErr.ExtendedCode() == sqlite3.CONSTRAINT_PRIMARYKEY)
+	return ok && (code == sqlite3.CONSTRAINT_UNIQUE || code == sqlite3.CONSTRAINT_PRIMARYKEY)
 }
 
 // isCheckViolation reports whether err is a CHECK constraint failure of the
 // driver.
 func isCheckViolation(err error) bool {
-	sqliteErr, ok := errors.AsType[*sqlite.Error](err)
+	code, ok := errors.AsType[sqlite3.ExtendedErrorCode](err)
 
-	return ok && sqliteErr.ExtendedCode() == sqlite3.CONSTRAINT_CHECK
+	return ok && code == sqlite3.CONSTRAINT_CHECK
 }
 
 // guardSiteAdministrator returns the body of a transaction that runs change,

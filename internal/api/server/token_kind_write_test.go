@@ -13,7 +13,7 @@ import (
 func (f accessFixture) countStoredTokens(t *testing.T) int {
 	t.Helper()
 
-	conn, err := sql.Open("sqlite", f.path)
+	conn, err := sql.Open("sqlite3", f.path)
 	if err != nil {
 		t.Fatalf("open database: %v", err)
 	}
@@ -88,7 +88,7 @@ func TestListTokensSkipsAStoredTokenOfAnUnknownKind(t *testing.T) {
 		t.Fatalf("create = %d %s, want %d", rec.Code, rec.Body.String(), http.StatusCreated)
 	}
 
-	conn, err := sql.Open("sqlite", f.path)
+	conn, err := sql.Open("sqlite3", f.path)
 	if err != nil {
 		t.Fatalf("open database: %v", err)
 	}
@@ -157,7 +157,7 @@ func TestListTokensPagesPastRowsOfAnUnknownKind(t *testing.T) {
 func plantTokensOfUnknownKind(t *testing.T, path string, suffixes ...string) {
 	t.Helper()
 
-	conn, err := sql.Open("sqlite", path)
+	conn, err := sql.Open("sqlite3", path)
 	if err != nil {
 		t.Fatalf("open database: %v", err)
 	}

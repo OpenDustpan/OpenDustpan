@@ -12,7 +12,7 @@ import (
 // umask. These tests send hostile input to each layer that keeps the files
 // private, as if the other layers did not exist.
 
-func writeDatabaseStub(t *testing.T, mode os.FileMode) string {
+func writeDatabaseStub(t *testing.T) string {
 	t.Helper()
 
 	dir, err := filepath.EvalSymlinks(t.TempDir())
@@ -22,11 +22,11 @@ func writeDatabaseStub(t *testing.T, mode os.FileMode) string {
 
 	path := filepath.Join(dir, "dustpan.db")
 
-	if err := os.WriteFile(path, nil, mode); err != nil {
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
 		t.Fatalf("write database file: %v", err)
 	}
 
-	if err := os.Chmod(path, mode); err != nil {
+	if err := os.Chmod(path, 0o600); err != nil {
 		t.Fatalf("chmod database file: %v", err)
 	}
 
@@ -49,7 +49,7 @@ func sidecarModeOf(t *testing.T, path string) os.FileMode {
 func TestMakeSidecarFilesUsesDatabaseMode(t *testing.T) {
 	t.Parallel()
 
-	path := writeDatabaseStub(t, 0o600)
+	path := writeDatabaseStub(t)
 
 	if err := makeSidecarFiles(path); err != nil {
 		t.Fatalf("makeSidecarFiles: %v", err)
@@ -67,13 +67,15 @@ func TestMakeSidecarFilesUsesDatabaseMode(t *testing.T) {
 func TestMakeSidecarFilesKeepsExistingWideFile(t *testing.T) {
 	t.Parallel()
 
-	path := writeDatabaseStub(t, 0o600)
+	path := writeDatabaseStub(t)
 	wal := path + walSuffix
 
+	//nolint:gosec // The test needs a wide file.
 	if err := os.WriteFile(wal, []byte("x"), 0o644); err != nil {
 		t.Fatalf("write wal: %v", err)
 	}
 
+	//nolint:gosec // The test needs a wide file.
 	if err := os.Chmod(wal, 0o644); err != nil {
 		t.Fatalf("chmod wal: %v", err)
 	}
@@ -96,7 +98,7 @@ func TestMakeSidecarFilesKeepsExistingWideFile(t *testing.T) {
 func TestMakeSidecarFilesFollowsNoLink(t *testing.T) {
 	t.Parallel()
 
-	path := writeDatabaseStub(t, 0o600)
+	path := writeDatabaseStub(t)
 	target := filepath.Join(filepath.Dir(path), "victim")
 
 	if err := os.Symlink(target, path+shmSuffix); err != nil {
@@ -153,7 +155,7 @@ func TestMakeSidecarFilesNeedsRegularDatabaseFile(t *testing.T) {
 func TestModeOfParameterGivesWALFileDatabaseMode(t *testing.T) {
 	t.Parallel()
 
-	path := writeDatabaseStub(t, 0o600)
+	path := writeDatabaseStub(t)
 
 	query := url.Values{}
 	query.Set("modeof", path)
