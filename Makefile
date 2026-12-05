@@ -11,7 +11,7 @@
 # nilaway and govulncheck need no install: the targets build the pinned versions below
 # (govulncheck with go run, nilaway with go install into NILAWAY_BIN_DIR).
 
-.PHONY: cover regenerate-baseline release-record-check release-build release-verify ai-pr-spec-check pin-frozen files-check ignored-check check fmt lint subtestcheck nolint-check nilaway vuln semgrep trivy trivy-canary trufflehog licenses docs-lint openspec-validate adr-index adr-decisions chart-lint test test-changed test-nocache test-notify test-postgres test-s3 bench bench-s3 bench-s3-protocol load e2e docs-commands-check e2e-ha upgrade-test mixed-version-test crash-test soak faults generate build build-launcher image-smoke compose-smoke demo checks-agent clients-conformance clients-generate clients-check clients-ts-test pr-body-check change-archived-check test-docs
+.PHONY: cover regenerate-baseline release-record-check release-build release-verify ai-pr-spec-check pin-frozen files-check ignored-check check fmt lint subtestcheck nolint-check nilaway vuln semgrep trivy trivy-canary trufflehog licenses docs-lint openspec-validate adr-index adr-decisions chart-lint test test-changed test-nocache test-notify test-postgres test-s3 bench bench-s3 bench-s3-protocol load e2e e2e-report-checks docs-commands-check e2e-ha upgrade-test mixed-version-test crash-test soak faults generate build build-launcher image-smoke compose-smoke demo checks-agent clients-conformance clients-generate clients-check clients-ts-test pr-body-check change-archived-check test-docs
 
 check: lint subtestcheck lint-journal-build nilaway vuln semgrep trivy trufflehog licenses docs-lint openspec-validate release-record-check pin-frozen files-check ignored-check test bench journal-guard journal-test ## Everything CI checks.
 
@@ -407,9 +407,43 @@ DOCS_TEST_RUN := ^(TestDocsRoutesAreServed|TestValuesReference|TestCheckRealTree
 test-docs: ## The Go tests that compare code with the docs; the lint job of CI runs it on each event.
 	go test -run '$(DOCS_TEST_RUN)' $(DOCS_TEST_PKGS)
 
-test-ci-store: ## Go tests of one store package, STORE=sqlite or STORE=postgres; each store job of CI runs it.
+# STORE_TEST_SHARD selects one shard of the top-level tests of the store
+# package, for example STORE_TEST_SHARD=2/3. Each shard of a store job of CI
+# sets it. scripts/go-test-shard.py gives each shard about the same test time
+# from the time file STORE_TEST_TIMES. Each shard is a process of its own: the
+# SQLite driver takes one lock of the process for each memory allocation, so
+# more processes run more cases at a time. Empty means the whole package.
+STORE_TEST_SHARD ?=
+
+# STORE_TEST_TIMES names the time file of the store shards. The test-times job
+# of CI gets it from the newest run on main (.github/actions/test-times-save).
+# Empty means no time file: each test goes to a shard by the hash of its name.
+STORE_TEST_TIMES ?=
+
+# STORE_TEST_JSON names a file for the go test -json output of a shard. The
+# terminal still shows the text of a run without -v
+# (scripts/go-test-json-text.py), and the job summary lists the slowest tests.
+# The store jobs of CI set it and keep the file as an artifact, so the time
+# files come from CI runs (go-test-shard.py --times-from-json). Empty means no
+# file.
+STORE_TEST_JSON ?=
+
+test-ci-store: ## Go tests of one store package, STORE=sqlite or STORE=postgres, all or one shard (STORE_TEST_SHARD=1/3); the store jobs of CI run it.
 	@case "$(STORE)" in sqlite|postgres) ;; *) echo "set STORE=sqlite or STORE=postgres"; exit 1 ;; esac
+ifeq ($(strip $(STORE_TEST_SHARD)),)
 	go test $(RACE_TEST_FLAGS) $(GO_TEST_COUNT) -parallel $(STORE_TEST_PARALLEL) -timeout $(STORE_TEST_TIMEOUT) ./internal/store/$(STORE)/
+else
+	python3 -I scripts/go-test-shard.py --selftest
+	tests=$$(go test $(RACE_TEST_FLAGS) -list '.*' ./internal/store/$(STORE)/ | grep '^Test' | python3 -I scripts/go-test-shard.py --times $(if $(strip $(STORE_TEST_TIMES)),"$(STORE_TEST_TIMES)",/dev/null) $(STORE_TEST_SHARD)) || exit 1; \
+	test -n "$$tests" || { echo "test-ci-store: no test in shard $(STORE_TEST_SHARD)"; exit 1; }; \
+	run="^($$(echo $$tests | tr ' ' '|'))$$"; \
+	if [ -z "$(STORE_TEST_JSON)" ]; then \
+		exec go test $(RACE_TEST_FLAGS) $(GO_TEST_COUNT) -parallel $(STORE_TEST_PARALLEL) -timeout $(STORE_TEST_TIMEOUT) -run "$$run" ./internal/store/$(STORE)/; \
+	fi; \
+	python3 -I scripts/go-test-json-text.py --selftest || exit 1; \
+	exec python3 -I scripts/go-test-json-text.py --run "$(STORE_TEST_JSON)" -- \
+		go test -json $(RACE_TEST_FLAGS) $(GO_TEST_COUNT) -parallel $(STORE_TEST_PARALLEL) -timeout $(STORE_TEST_TIMEOUT) -run "$$run" ./internal/store/$(STORE)/
+endif
 
 test-postgres: ## Go tests including PostgreSQL (needs DUSTPAN_TEST_POSTGRES_URL).
 	@test -n "$$DUSTPAN_TEST_POSTGRES_URL" || (echo "set DUSTPAN_TEST_POSTGRES_URL" && exit 1)
@@ -434,8 +468,42 @@ test-s3: ## Go tests in pkg/blob/s3 against a live S3-compatible server (needs D
 	@test -n "$$DUSTPAN_TEST_S3_ENDPOINT" && test -n "$$DUSTPAN_TEST_S3_BUCKET" && test -n "$$DUSTPAN_TEST_S3_ACCESS_KEY" && test -n "$$DUSTPAN_TEST_S3_SECRET_KEY" || (echo "set DUSTPAN_TEST_S3_ENDPOINT, DUSTPAN_TEST_S3_BUCKET, DUSTPAN_TEST_S3_ACCESS_KEY and DUSTPAN_TEST_S3_SECRET_KEY" && exit 1)
 	go test $(RACE_TEST_FLAGS) -count=1 -timeout $(TEST_TIMEOUT) ./pkg/blob/s3/...
 
-e2e: ## Drive real Pulumi CLI and OpenTofu versions against the server (downloads CLIs; see e2e/doc.go). Not part of check; CI runs it as its own job.
-	go test -tags e2e $(RACE_TEST_FLAGS) -count=1 -parallel 16 -timeout 60m ./e2e/...
+# E2E_TEST_JSON names a file for the go test -json output of make e2e, as
+# STORE_TEST_JSON does for the store shards. The e2e job of CI sets it and
+# keeps the file as an artifact, for the times of the CLI chains and steps.
+# Empty means no file.
+E2E_TEST_JSON ?=
+
+# E2E_SHARD selects one shard of the top-level e2e tests, for example
+# E2E_SHARD=2/3. Each shard of the e2e job of CI sets it, on a runner of its
+# own: the suite is bound by the CPU of one runner. scripts/go-test-shard.py
+# gives each shard about the same test time from the time file E2E_TEST_TIMES.
+# A shard runs no report check (E2E_REPORT_CHECKS=later): the e2e job runs
+# make e2e-report-checks on the reports of all shards. Empty means the whole
+# suite, with the report checks at the end of TestCLIs.
+E2E_SHARD ?=
+
+# E2E_TEST_TIMES names the time file of the e2e shards, as STORE_TEST_TIMES
+# does for the store shards. Empty means no time file.
+E2E_TEST_TIMES ?=
+
+E2E_GO_TEST = go test $(if $(strip $(E2E_TEST_JSON)),-json) -tags e2e $(RACE_TEST_FLAGS) -count=1 -parallel 16 -timeout 60m
+E2E_TEXT = $(if $(strip $(E2E_TEST_JSON)),python3 -I scripts/go-test-json-text.py --slowest 25 --run "$(E2E_TEST_JSON)" --)
+
+e2e: ## Drive real Pulumi CLI and OpenTofu versions against the server (downloads CLIs; see e2e/doc.go), all or one shard (E2E_SHARD=1/3). Not part of check; CI runs it as its own job.
+ifneq ($(strip $(E2E_TEST_JSON)),)
+	python3 -I scripts/go-test-json-text.py --selftest
+endif
+ifeq ($(strip $(E2E_SHARD)),)
+	$(E2E_TEXT) $(E2E_GO_TEST) ./e2e/...
+else
+	@tests=$$(go test -tags e2e $(RACE_TEST_FLAGS) -list '.*' ./e2e/... | grep '^Test' | grep -vx 'TestReportChecks' | sort -u | python3 -I scripts/go-test-shard.py --times $(if $(strip $(E2E_TEST_TIMES)),"$(E2E_TEST_TIMES)",/dev/null) $(E2E_SHARD)) || exit 1; \
+	test -n "$$tests" || { echo "e2e: no test in shard $(E2E_SHARD)"; exit 1; }; \
+	E2E_REPORT_CHECKS=later exec $(E2E_TEXT) $(E2E_GO_TEST) -run "^($$(echo $$tests | tr ' ' '|'))$$" ./e2e/...
+endif
+
+e2e-report-checks: ## Write the e2e summary and check the route coverage and the CLI contracts on the reports in e2e/report (E2E_REPORT_DIR); the e2e job of CI runs it on the reports of all shards.
+	E2E_REPORT_CHECKS=only go test -tags e2e $(RACE_TEST_FLAGS) -count=1 -timeout 10m -run '^TestReportChecks$$' ./e2e/
 
 docs-commands-check: ## Run each shell block of README, docs/guides and docs/reference as written; a failure prints page, block index, command and output. Not part of check.
 	E2E_DOCS_COMMANDS=1 go test -tags e2e -count=1 -timeout 60m -run 'TestDocsCommands|TestDocsCommandRunsAsWritten' ./e2e/

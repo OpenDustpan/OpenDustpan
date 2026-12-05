@@ -581,6 +581,7 @@ func sqliteControlTables() []sqliteBackupTable {
 				"id",
 				backupColState,
 				"kind",
+				"housekeeping_installed_at_ms",
 			},
 		},
 	}

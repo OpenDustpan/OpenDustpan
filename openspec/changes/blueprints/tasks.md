@@ -8,6 +8,7 @@
 - [ ] 1.2 Add failing service tests in internal/selfservicesvc/requests_test.go (NEW). Cover a bad input, a quota refusal, a blueprint of another namespace, a revision in flight and a missing action. Check: TestRequestsSubmit
 - [ ] 1.3 Failing tests for the durable operations `self-service.start` and `self-service.quota`, in internal/selfservicesvc/requests_durable_test.go (NEW). Check: TestRequestsStartAndQuota
 - [ ] 1.4 Failing handler tests for each route, the Idempotency-Key retry and conflict, the body limit and the denial audit, in internal/api/selfservice/requests_test.go (NEW). Check: TestRequestRoutes
+- [ ] 1.5 Add the failing tests `TestRequestRefusedWithoutRunnerPool` in internal/selfservicesvc/requests_test.go for the requirements of a missing runner pool: the 409 answer with `runner.pool-required` and its errorArgs, and no write. One row: a caller without the action, in a namespace with no runner pool, gets the existing denial (403 or 404), never 409. A mutant that moves the pool check before the authorization check fails that row. One more row: a job start with no pool writes an audit entry with the code and leaves no queued job. Check: `go test ./internal/selfservicesvc/ -run 'TestRequestRefusedWithoutRunnerPool'` fails on main.
 
 ## 2. Build
 
@@ -29,4 +30,4 @@
 - [ ] 4.2 Turn on the skipped steps of e2e/path_self_service_test.go for the real Pulumi CLI and OpenTofu. Submit through the NEW POST route with an access token. Get 422 for a bad input. See a runner apply the unit. Check: `make e2e` passes on SQLite and PostgreSQL.
 - [ ] 4.3 Write the guide docs/guides/request-a-unit-from-a-blueprint.md (NEW), list the routes in docs/reference/self-service-api.md, and run each command of the guide in e2e/request_a_unit_docs_test.go (NEW). Check: `make docs-lint` passes and the docs test passes.
 - [ ] 4.4 Usability check from the docs page alone. Check: each error names one command.
-- [ ] 4.5 Run make check. Check: `make check` reports zero findings.
+- [ ] 4.5 Run make check. Check: `make check` reports zero findings. Confirmed by: CI (the agent runs the fast checks only).

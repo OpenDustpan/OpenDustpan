@@ -128,6 +128,10 @@ func testLastEntryEmpty(t *testing.T, s EntryStore) {
 func testEntryReaderServerScope(t *testing.T, s EntryStore) {
 	t.Helper()
 
+	// The install writes entries to the server scope at open, so the entry
+	// of this case follows them.
+	base := int64(serverEntryCount(t, s))
+
 	e := newEntry(audit.ServerScope, "admin", "req-server", now())
 	e.Kind = audit.KindChange
 	e.Object = audit.ServerScope.String()
@@ -137,14 +141,14 @@ func testEntryReaderServerScope(t *testing.T, s EntryStore) {
 		t.Fatalf("append server entry: %v", err)
 	}
 
-	got, err := s.EntryAt(t.Context(), audit.ServerScope, 1)
+	got, err := s.EntryAt(t.Context(), audit.ServerScope, base+1)
 	if err != nil || got.RequestID != stored.RequestID {
-		t.Fatalf("server entry at 1: got %+v, %v, want %+v", got, err, stored)
+		t.Fatalf("server entry at %d: got %+v, %v, want %+v", base+1, got, err, stored)
 	}
 
 	last, found, err := s.LastEntry(t.Context(), audit.ServerScope)
-	if err != nil || !found || last.Sequence != 1 {
-		t.Fatalf("last server entry: got %+v, %v, want sequence 1", last, err)
+	if err != nil || !found || last.Sequence != base+1 {
+		t.Fatalf("last server entry: got %+v, %v, want sequence %d", last, err, base+1)
 	}
 }
 

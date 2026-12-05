@@ -127,6 +127,11 @@
 //	                     TestHighAvailability writes before the kill (default 500)
 //	E2E_CACHE_DIR        where CLI archives are cached (default: user cache dir)
 //	E2E_REPORT_DIR       where the request log and summary are written (default: ./report)
+//	E2E_REPORT_CHECKS    where the summary, the route coverage check and the contract
+//	                     check run: empty (default) at the end of TestCLIs, "later"
+//	                     in no test (a shard of the suite, make e2e E2E_SHARD=1/3),
+//	                     "only" in TestReportChecks on the reports in E2E_REPORT_DIR
+//	                     (make e2e-report-checks, after all shards)
 //	E2E_SERVER           "binary" runs the real server binary with TLS flags (default:
 //	                     in-process server; the binary variant is the exit-test proof)
 package e2e

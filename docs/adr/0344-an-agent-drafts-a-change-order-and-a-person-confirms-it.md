@@ -2,6 +2,10 @@
 
 Status: accepted · 2026-11-07. Decided by the project owner on 7 November 2026
 
+Changed by:
+
+- ADR 406 changes decision 2: a draft is a change order in the state `draft`. No review rule, approval, apply or gate treats it as a change order until a person confirms it.
+
 Changes:
 
 - Changes ADR 190 decision 14: an agent can draft a change order. A person confirms it.
@@ -27,3 +31,11 @@ Decided by the project owner on 7 November 2026.
 - This ADR does not decide the state of a draft, the tool in ADR 122, the action name or the audit entry. A later ADR decides them.
 - This ADR does not decide which person can confirm. It does not decide if the person who asked can confirm. It does not decide if the confirmation counts as the creation for the rules of review.
 - The code and the suite that refuse `Create` by an agent (`changeorder.ErrAgentDenied`) change only when that later ADR lands.
+
+## Changelog
+
+- 2026-12-05, amendment (ADR 406), with the owner's word of 2026-12-05:
+  decision 2 says "The draft is not a change order until a person confirms
+  it." The words stay. A draft is now a change order in the state `draft`,
+  and no rule treats it as a change order until the confirm. Read ADR 406
+  decision 8.

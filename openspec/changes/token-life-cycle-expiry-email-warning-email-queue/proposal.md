@@ -68,10 +68,10 @@ Each fact names its file, line and function on main. The change specifies only t
 - The dispatcher is the subject of `chat-a2-outbox-deliveries-dispatcher`: it makes deliveries for subscriptions only and ignores `Recipients`. (`openspec/changes/chat-a2-outbox-deliveries-dispatcher/proposal.md:51`, `:132`)
 - `accesstoken.WarningFor` returns imminent up to 3 days and soon up to 14 days before the expiry, and none for an ended token. `ExpiringWithin` is 14 days. (`pkg/accesstoken/accesstoken.go:419-422`, `:447`, `:182`)
 - `Service.List` pages tokens with a filter, and an empty `PrincipalID` lists all principals. `FilterExpiring` keeps the active tokens that expire soon. `Token.Kind` is personal, service, jwt-exchange or mtls-exchange. (`pkg/accesstoken/service.go:295`; `pkg/accesstoken/accesstoken.go:71-83`, `:196`)
-- The inactivity sweep is a durable schedule kind with `jobKind(kindInactivity, s.sweepOnce)`, once for all instances. (`pkg/dustpan/schedules.go:57`, `:83`, `:153`; `pkg/dustpan/schedules_internal_test.go:345`)
+- The inactivity sweep is a durable schedule kind with `jobKind(kindInactivity, s.sweepOnce)`, once for all instances. (`pkg/dustpan/schedules.go:57`, `:85`, `:172`; `pkg/dustpan/schedules_internal_test.go:345`)
 - The token has no owner state (enabled or disabled) on the row. The owner is read through the principal service. (`pkg/accesstoken/accesstoken.go:148-160`; `pkg/accesstoken/service.go:283-289`)
 
-Audit corrections against the earlier draft: it said that a bespoke queue and its audit kind are needed (`pkg/notify` has both), it cited tests as the proof of the warning computation (the code is at `accesstoken.go:447`), and it put the SMTP setting names and the plain-connection setting inside this change (the names are not declared on main and the plain-connection rule is a decision of the owner that the email sender change applies).
+Audit corrections against the earlier draft: it said that a bespoke queue and its audit kind are needed (`pkg/notify` has both), it cited tests as the proof of the warning computation (the code is at `pkg/accesstoken/accesstoken.go:447`), and it put the SMTP setting names and the plain-connection setting inside this change (the names are not declared on main and the plain-connection rule is a decision of the owner that the email sender change applies).
 
 ## ADR check
 

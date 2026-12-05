@@ -5,7 +5,7 @@
 When a person starts a Dusty run, the server SHALL store the ID of one live Dusty session of that person with the run, and SHALL refuse a start that names no valid session.
 
 #### Scenario: Start in a session
-- **WHEN** a person in a console session starts a run and names a live Dusty session of that person
+- **WHEN** a person in a console session, or with a personal access token of that person, starts a run and names a live Dusty session of that person
 - **THEN** the run holds the session ID, the person and the credential ID.
 
 #### Scenario: No session
@@ -16,13 +16,21 @@ When a person starts a Dusty run, the server SHALL store the ID of one live Dust
 - **WHEN** a person starts a run with a session that is unknown, ended or of another person
 - **THEN** the start fails with the code agent.session-invalid and no run is written.
 
+#### Scenario: Delegated token
+- **WHEN** a client starts a Dusty session or a run with a delegated token
+- **THEN** the start fails with 403 and the code access.denied, no session or run is written, and one denial entry is written.
+
+#### Scenario: Break-glass session
+- **WHEN** a client starts a run with a break-glass session
+- **THEN** the start fails with 403 and the code access.denied, no run is written, and one denial entry is written.
+
 ### Requirement: The run ends with its session
 
 While a run is active, the server SHALL resolve its Dusty session at the start of each step and before each tool call, and SHALL end the run when the session ended.
 
 #### Scenario: End between steps
 - **WHEN** the session ends after the model step and before the tools step
-- **THEN** no tool call runs and the run ends with its stop reason.
+- **THEN** no tool call runs, the run ends with the stop reason session-ended, and the end entry names the cause of the session end.
 
 #### Scenario: End while a call waits
 - **WHEN** the session ends after a turn started and another instance takes the turn over
@@ -71,3 +79,35 @@ The server SHALL keep each run in the store, with its session ID, and the store 
 #### Scenario: Restart
 - **WHEN** an instance stops during a turn and another instance takes the turn over
 - **THEN** the run continues from the last recorded step with the same session ID.
+
+### Requirement: The reason of a call is checked first
+
+The server SHALL check the reason of each tool call of a run with `audit.ValidateReason` before any other check and before any effect. When it refuses the reason, the server SHALL answer 400 with the code audit.reason-invalid, SHALL repeat no part of the reason, and SHALL write one denial entry whose reason is the fixed text "reason not valid" and that holds no part of the invalid value.
+
+#### Scenario: Invalid reason
+- **WHEN** a run calls a tool with a reason that holds a CR, an LF, U+2028, a bidirectional override, 501 code points or bytes that are not valid UTF-8
+- **THEN** the call fails with 400 and the code audit.reason-invalid, no authorization check, approval check or effect runs, and one denial entry exists with the reason "reason not valid" and no part of the value.
+
+### Requirement: No step without its entry
+
+The server SHALL write the audit entry of an allowed tool call before its effect, SHALL run the effect only when that entry is written, and SHALL answer 503 with the code audit.entry-write-unavailable when the entry of an allowed or a denied call cannot be written.
+
+#### Scenario: Entry of an allowed call fails
+- **WHEN** the audit store cannot write the entry of an allowed call
+- **THEN** the call has no effect and fails with 503 and the code audit.entry-write-unavailable.
+
+#### Scenario: Denial entry fails
+- **WHEN** the audit store cannot write the denial entry of a refused call
+- **THEN** the call has no effect and fails with 503 and the code audit.entry-write-unavailable.
+
+### Requirement: An outcome entry follows the effect
+
+After the effect of an allowed tool call, the server SHALL write one outcome entry linked to the first entry by its step ID: done, or failed with the cause. When the outcome entry cannot be written, the server SHALL keep the effect and the first entry, and SHALL write one log line with the step ID.
+
+#### Scenario: Outcome after the effect
+- **WHEN** an allowed call runs its effect
+- **THEN** one outcome entry exists, linked to the first entry of the step, with the outcome success or the outcome failure and the cause.
+
+#### Scenario: Outcome entry fails
+- **WHEN** the audit store cannot write the outcome entry after the effect
+- **THEN** the effect stays, the first entry of the step still exists, and the server writes one log line with the step ID.

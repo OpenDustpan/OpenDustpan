@@ -1,30 +1,34 @@
 #!/usr/bin/env python3
-"""Select the Go test packages of one shard of the go job of CI.
+"""Select the Go test packages or the tests of one shard of a CI job.
 
-The go job of CI runs make test-ci-other in shards, each on its own runner.
-This script reads the package paths on stdin, one on each line, and writes
-the paths of one shard. The shards get about the same test time:
+The go job of CI runs make test-ci-other in shards, each on its own runner,
+and each store job runs the top-level tests of its store package in shards.
+This script reads the items (package paths or test names) on stdin, one on
+each line, and writes the items of one shard. The shards get about the same
+test time:
 
-- A package with a time in scripts/go-test-times.txt goes to the shard with
-  the least time so far, the longest package first. The result changes only
-  when the time file changes.
-- A package with no time goes to a shard by the SHA-256 hash of its path. A
-  new package thus never moves another package to a different shard. A move
-  makes the go command run the tests of the package again, because the test
-  results are in the build cache of the shard.
+- An item with a time in the time file (scripts/go-test-times.txt, or the
+  file of --times) goes to the shard with the least time so far, the longest
+  item first. The result changes only when the time file changes.
+- An item with no time goes to a shard by the SHA-256 hash of its name. A
+  new item thus never moves another item to a different shard. A move makes
+  the go command run the tests of a package again, because the test results
+  are in the build cache of the shard.
 
-Each package goes to exactly one shard. With no shard argument, the script
-writes all packages.
+Each item goes to exactly one shard. With no shard argument, the script
+writes all items.
 
 Usage:
-    go-test-shard.py [<shard>/<count>]     <shard> from 1 to <count>
+    go-test-shard.py [--times <file>] [<shard>/<count>]   <shard> from 1 to <count>
     go-test-shard.py --times-from-log <go test log>...
+    go-test-shard.py --times-from-json <go test -json output>...
     go-test-shard.py --selftest
 
 Standard library only.
 """
 
 import hashlib
+import json
 import os
 import re
 import sys
@@ -90,22 +94,50 @@ def times_from_log(text):
     return [f"{p} {max(s, 1)}" for p, s in sorted(found.items())]
 
 
+def times_from_json(text):
+    """Return the time file lines of the top-level tests in go test -json output.
+
+    The time of a top-level test is the sum of the times of its leaf tests: a
+    parent of parallel subtests reports almost no time of its own.
+    """
+    elapsed = {}
+    for line in text.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        name = event.get("Test")
+        if name and event.get("Action") in ("pass", "fail") and event.get("Elapsed") is not None:
+            elapsed[name] = float(event["Elapsed"])
+    parents = {name.rsplit("/", 1)[0] for name in elapsed if "/" in name}
+    totals = {}
+    for name, seconds in elapsed.items():
+        if name not in parents:
+            top = name.split("/", 1)[0]
+            totals[top] = totals.get(top, 0.0) + seconds
+    return [f"{name} {max(round(seconds), 1)}" for name, seconds in sorted(totals.items())]
+
+
 def main(argv):
     if argv == ["--selftest"]:
         return selftest()
-    if len(argv) >= 2 and argv[0] == "--times-from-log":
-        lines = []
-        for path in argv[1:]:
-            with open(path, encoding="utf-8", errors="replace") as f:
-                lines.extend(times_from_log(f.read()))
-        print("\n".join(sorted(set(lines))))
-        return 0
+    for flag, parse in (("--times-from-log", times_from_log), ("--times-from-json", times_from_json)):
+        if len(argv) >= 2 and argv[0] == flag:
+            lines = []
+            for path in argv[1:]:
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    lines.extend(parse(f.read()))
+            print("\n".join(sorted(set(lines))))
+            return 0
+    times_file = TIMES_FILE
+    if len(argv) >= 2 and argv[0] == "--times":
+        times_file, argv = argv[1], argv[2:]
     if len(argv) > 1:
-        print("go-test-shard: usage: go-test-shard.py [<shard>/<count>]", file=sys.stderr)
+        print("go-test-shard: usage: go-test-shard.py [--times <file>] [<shard>/<count>]", file=sys.stderr)
         return 2
     packages = [line.strip() for line in sys.stdin if line.strip()]
     if not packages:
-        print("go-test-shard: no package on stdin", file=sys.stderr)
+        print("go-test-shard: no item on stdin", file=sys.stderr)
         return 1
     if not argv:
         print("\n".join(packages))
@@ -118,15 +150,15 @@ def main(argv):
         )
         return 2
     shard, count = parsed
-    with open(TIMES_FILE, encoding="utf-8") as f:
+    with open(times_file, encoding="utf-8") as f:
         times = read_times(f.read())
     selected = assign(packages, times, count)[shard - 1]
     if not selected:
-        print(f"go-test-shard: shard {shard}/{count} has no package", file=sys.stderr)
+        print(f"go-test-shard: shard {shard}/{count} has no item", file=sys.stderr)
         return 1
     seconds = sum(times.get(p, 0) for p in selected)
     print(
-        f"go-test-shard: shard {shard}/{count}: {len(selected)} of {len(packages)} packages, "
+        f"go-test-shard: shard {shard}/{count}: {len(selected)} of {len(packages)} items, "
         f"{seconds:.0f} s of measured test time",
         file=sys.stderr,
     )
@@ -198,8 +230,28 @@ def selftest():
         print(f"selftest: times_from_log gave {got}, want {want}", file=sys.stderr)
         return 1
 
-    with open(TIMES_FILE, encoding="utf-8") as f:
-        read_times(f.read())
+    events = "\n".join(
+        json.dumps(e)
+        for e in [
+            {"Action": "pass", "Test": "TestA/x", "Elapsed": 10.4},
+            {"Action": "pass", "Test": "TestA/y/z", "Elapsed": 5.2},
+            {"Action": "pass", "Test": "TestA/y", "Elapsed": 5.3},
+            {"Action": "pass", "Test": "TestA", "Elapsed": 0.01},
+            {"Action": "fail", "Test": "TestB", "Elapsed": 0.2},
+            {"Action": "run", "Test": "TestC"},
+            {"Action": "pass", "Elapsed": 30},
+        ]
+    )
+    got = times_from_json(events + "\nnot json\n")
+    want = ["TestA 16", "TestB 1"]
+    if got != want:
+        print(f"selftest: times_from_json gave {got}, want {want}", file=sys.stderr)
+        return 1
+
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    for name in ("go-test-times.txt",):
+        with open(os.path.join(script_dir, name), encoding="utf-8") as f:
+            read_times(f.read())
     print("go-test-shard: selftest passed", file=sys.stderr)
     return 0
 

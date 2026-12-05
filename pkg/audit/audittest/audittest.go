@@ -17,8 +17,11 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/principal"
 )
 
 // Store is every persistence port the suite exercises: namespaces for
@@ -94,6 +97,7 @@ func Run(t *testing.T, newStore Factory) {
 		{name: "the server scope refuses an entry of another scope", test: testServerScopeRefusesNamespace},
 		{name: "a namespace append refuses the server scope", test: testNamespaceRefusesServerScope},
 		{name: "concurrent server scope appends form one valid chain", test: testConcurrentServerAppends},
+		{name: "a new store has the housekeeping install entries", test: testHousekeepingInstallEntries},
 		{name: "an unknown kind is refused and change is accepted", test: testChangeKind},
 		{name: "changes round-trip in canonical order with a valid chain", test: testChangesRoundTrip},
 		{name: "check finds a changed value", test: testCheckChangedChanges(
@@ -689,6 +693,7 @@ func testServerScopeChain(t *testing.T, ts TestStore) {
 
 	s := ts.Store
 	ns := newNamespace(t, s)
+	base := serverEntryCount(t, s)
 
 	appendEntry(t, s, ns.Fence(), newEntry(ns.Name, "admin", "req-ns", now()))
 
@@ -698,17 +703,18 @@ func testServerScopeChain(t *testing.T, ts TestStore) {
 			t.Fatalf("append server entry: %v", err)
 		}
 
-		if stored.Sequence != int64(i+1) || stored.Namespace != audit.ServerScope || stored.Kind != audit.KindChange {
-			t.Fatalf("stored server entry = %+v, want sequence %d in %s", stored, i+1, audit.ServerScope)
+		wantSeq := int64(base + i + 1)
+		if stored.Sequence != wantSeq || stored.Namespace != audit.ServerScope || stored.Kind != audit.KindChange {
+			t.Fatalf("stored server entry = %+v, want sequence %d in %s", stored, wantSeq, audit.ServerScope)
 		}
 	}
 
-	checkServerScopeReads(t, s, ns.Name)
+	checkServerScopeReads(t, s, ns.Name, base+3)
 }
 
-// checkServerScopeReads proves that List and Check read the three entries
+// checkServerScopeReads proves that List and Check read the entries
 // of the server scope, and that the namespace ns lists only its own entry.
-func checkServerScopeReads(t *testing.T, s Store, ns namespace.Name) {
+func checkServerScopeReads(t *testing.T, s Store, ns namespace.Name, want int) {
 	t.Helper()
 
 	listing, err := s.List(t.Context(), audit.ServerScope, audit.Page{Size: audit.DefaultPageSize, Before: 0})
@@ -716,8 +722,8 @@ func checkServerScopeReads(t *testing.T, s Store, ns namespace.Name) {
 		t.Fatalf("list server entries: %v", err)
 	}
 
-	if len(listing.Entries) != 3 {
-		t.Fatalf("server listing = %d, want 3", len(listing.Entries))
+	if len(listing.Entries) != want {
+		t.Fatalf("server listing = %d, want %d", len(listing.Entries), want)
 	}
 
 	checkStoredChain(t, listing)
@@ -727,14 +733,26 @@ func checkServerScopeReads(t *testing.T, s Store, ns namespace.Name) {
 		t.Fatalf("check server chain: %v", err)
 	}
 
-	if !check.Valid || check.Checked != 3 {
-		t.Fatalf("server check = %+v, want valid with 3 entries", check)
+	if !check.Valid || check.Checked != int64(want) {
+		t.Fatalf("server check = %+v, want valid with %d entries", check, want)
 	}
 
 	nsListing, err := s.List(t.Context(), ns, audit.Page{Size: audit.DefaultPageSize, Before: 0})
 	if err != nil || len(nsListing.Entries) != 1 {
 		t.Fatalf("namespace listing = %+v, %v; want only its own entry", nsListing, err)
 	}
+}
+
+// serverEntryCount returns the number of entries in the server scope.
+func serverEntryCount(t *testing.T, s Store) int {
+	t.Helper()
+
+	listing, err := s.List(t.Context(), audit.ServerScope, audit.Page{Size: audit.DefaultPageSize, Before: 0})
+	if err != nil {
+		t.Fatalf("list server entries: %v", err)
+	}
+
+	return len(listing.Entries)
 }
 
 // testServerScopeRefusesNamespace proves that AppendServer refuses an entry
@@ -778,6 +796,7 @@ func testConcurrentServerAppends(t *testing.T, ts TestStore) {
 	t.Helper()
 
 	s := ts.Store
+	base := serverEntryCount(t, s)
 
 	const n = 16
 
@@ -804,22 +823,156 @@ func testConcurrentServerAppends(t *testing.T, ts TestStore) {
 		}
 	}
 
+	want := base + n
+
 	check, err := s.Check(t.Context(), audit.ServerScope)
 	if err != nil {
 		t.Fatalf("check server chain: %v", err)
 	}
 
-	if !check.Valid || check.Checked != n {
-		t.Fatalf("server check = %+v, want valid with %d entries", check, n)
+	if !check.Valid || check.Checked != int64(want) {
+		t.Fatalf("server check = %+v, want valid with %d entries", check, want)
 	}
 
-	listing, err := s.List(t.Context(), audit.ServerScope, audit.Page{Size: n, Before: 0})
+	listing, err := s.List(t.Context(), audit.ServerScope, audit.Page{Size: want, Before: 0})
 	if err != nil {
 		t.Fatalf("list server entries: %v", err)
 	}
 
-	checkSequencesUnique(t, listing, n)
+	checkSequencesUnique(t, listing, want)
 	checkStoredChain(t, listing)
+}
+
+// installPurposeCount answers the count of housekeeping purposes that act
+// on the installation.
+func installPurposeCount() int {
+	n := 0
+
+	for _, p := range principal.HousekeepingPurposes() {
+		if p.ActsOnInstallation() {
+			n++
+		}
+	}
+
+	return n
+}
+
+// checkInstallEntryShape proves that e names the install: the actor @server,
+// the install reason, a success change, and an object.
+func checkInstallEntryShape(t *testing.T, e audit.Entry) {
+	t.Helper()
+
+	if e.Subject != "@server" || e.Reason != "housekeeping grants of the install" {
+		t.Fatalf("install audit entry = %+v, want @server reason housekeeping grants of the install", e)
+	}
+
+	if e.Outcome != audit.OutcomeSuccess || e.Kind != audit.KindChange {
+		t.Fatalf("install audit entry = %+v, want success change", e)
+	}
+
+	if e.Object == "" {
+		t.Fatalf("install audit entry has no object: %+v", e)
+	}
+}
+
+// testHousekeepingInstallEntries proves that a new store has one audit
+// entry in the server scope for each housekeeping grant written at install.
+func testHousekeepingInstallEntries(t *testing.T, ts TestStore) {
+	t.Helper()
+
+	s := ts.Store
+	want := installPurposeCount()
+	if want == 0 {
+		t.Fatal("no housekeeping purpose acts on the installation")
+	}
+
+	listing, err := s.List(t.Context(), audit.ServerScope, audit.Page{Size: want + 10, Before: 0})
+	if err != nil {
+		t.Fatalf("list server audit entries: %v", err)
+	}
+	if len(listing.Entries) != want {
+		t.Fatalf("server audit entries = %d, want %d", len(listing.Entries), want)
+	}
+
+	for i := range listing.Entries {
+		checkInstallEntryShape(t, listing.Entries[i])
+	}
+
+	checkHousekeepingEntryObjects(t, ts, listing.Entries)
+
+	check, err := s.Check(t.Context(), audit.ServerScope)
+	if err != nil {
+		t.Fatalf("check server audit chain: %v", err)
+	}
+	if !check.Valid || check.Checked != int64(want) {
+		t.Fatalf("server audit chain = %+v, want valid with %d entries", check, want)
+	}
+}
+
+// checkHousekeepingEntryObjects proves that the server audit entries name
+// the grants of the install: one entry for each grant ID.
+func checkHousekeepingEntryObjects(t *testing.T, ts TestStore, entries []audit.Entry) {
+	t.Helper()
+
+	rs, ok := ts.Store.(access.ReviewStore)
+	if !ok {
+		return
+	}
+
+	rows, total, err := rs.ReviewGrants(t.Context(), access.ReviewQuery{
+		Scope: access.ReviewScope{
+			Object:              identity.Object{},
+			Namespace:           "",
+			Containers:          nil,
+			Inside:              nil,
+			ContainerRoles:      nil,
+			TokenNamespace:      "",
+			TokenNamespaceRoles: nil,
+			All:                 true,
+		},
+		Subject:   "",
+		Principal: "",
+		After:     access.ReviewKey{ID: "", MemberID: "", AtMs: 0, MemberAtMs: 0},
+		AsOfMs:    time.Now().Add(time.Hour).UnixMilli(),
+		FromMs:    0,
+		ToMs:      0,
+		Limit:     access.MaxLimit,
+		History:   false,
+		Expand:    false,
+		Count:     true,
+	})
+	if err != nil {
+		t.Fatalf("read the install grants: %v", err)
+	}
+	if int(total) != len(rows) || len(rows) != len(entries) {
+		t.Fatalf("install grants = %d rows, total %d; audit entries = %d", len(rows), total, len(entries))
+	}
+
+	want := make(map[string]bool, len(rows))
+	for i := range rows {
+		want["grant:"+rows[i].Grant.ID+" "] = true
+	}
+
+	for i := range entries {
+		matched := false
+
+		for object := range want {
+			if strings.HasPrefix(entries[i].Object, object) {
+				matched = true
+
+				delete(want, object)
+
+				break
+			}
+		}
+		if !matched {
+			t.Fatalf("install audit entry object = %q, want a grant of the install", entries[i].Object)
+		}
+	}
+
+	if len(want) != 0 {
+		t.Fatalf("install grants with no audit entry = %d", len(want))
+	}
 }
 
 // testChangeKind proves that the store keeps the kind change and refuses a
@@ -1041,6 +1194,7 @@ func testChangesRoundTrip(t *testing.T, ts TestStore) {
 	t.Helper()
 
 	s := ts.Store
+	base := serverEntryCount(t, s)
 
 	if _, err := s.AppendServer(t.Context(), newServerEntry("admin", "req-1")); err != nil {
 		t.Fatalf("append server entry: %v", err)
@@ -1050,13 +1204,13 @@ func testChangesRoundTrip(t *testing.T, ts TestStore) {
 		t.Fatalf("append changes entry: %v", err)
 	}
 
-	listing, err := s.List(t.Context(), audit.ServerScope, audit.Page{Size: audit.DefaultPageSize, Before: 0})
+	listing, err := s.List(t.Context(), audit.ServerScope, audit.Page{Size: base + 10, Before: 0})
 	if err != nil {
 		t.Fatalf("list server entries: %v", err)
 	}
 
-	if len(listing.Entries) != 2 {
-		t.Fatalf("listing = %+v, want 2 entries", listing)
+	if len(listing.Entries) != base+2 {
+		t.Fatalf("listing has %d entries, want %d", len(listing.Entries), base+2)
 	}
 
 	if got := listing.Entries[1].Changes; got != nil {
@@ -1070,8 +1224,8 @@ func testChangesRoundTrip(t *testing.T, ts TestStore) {
 		t.Fatalf("check server chain: %v", err)
 	}
 
-	if !check.Valid || check.Checked != 2 {
-		t.Fatalf("check = %+v, want valid with 2 entries", check)
+	if !check.Valid || check.Checked != int64(base+2) {
+		t.Fatalf("check = %+v, want valid with %d entries", check, base+2)
 	}
 }
 
@@ -1134,8 +1288,8 @@ func testCheckChangedChanges(tampered string) func(t *testing.T, ts TestStore) {
 	}
 }
 
-// checkListAnswers proves a list of the server scope still answers the one
-// entry with seq after a tamper: only the check reports it.
+// checkListAnswers proves a list of the server scope still answers the
+// tampered entry at seq after a tamper: only the check reports it.
 func checkListAnswers(t *testing.T, s Store, seq int64) {
 	t.Helper()
 
@@ -1144,7 +1298,11 @@ func checkListAnswers(t *testing.T, s Store, seq int64) {
 		t.Fatalf("list after the tamper: %v", err)
 	}
 
-	if len(listing.Entries) != 1 || listing.Entries[0].Sequence != seq {
-		t.Fatalf("list after the tamper = %+v, want the entry", listing)
+	for i := range listing.Entries {
+		if listing.Entries[i].Sequence == seq {
+			return
+		}
 	}
+
+	t.Fatalf("list after the tamper = %+v, want sequence %d", listing, seq)
 }

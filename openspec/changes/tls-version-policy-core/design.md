@@ -1,15 +1,15 @@
 ## Context
 
-`pkg/dustpan/dustpan.go` builds the TLS configuration of the listener in `tlsConfig` with `MinVersion: tls.VersionTLS12`. The serve settings are declared in `internal/cli/settings.go`. `SettingDeclarations` in `internal/cli/settings_api.go` declares each serve setting with a file key as static, so a `PATCH` answers 409 with `settings.static-only`. The start checks of the serve flags are in `cmd/opendustpan/serve_flag_checks.go`.
+`pkg/dustpan/dustpan.go` builds the TLS configuration of the listener in `tlsConfig` with the field `tls.Config.MinVersion` set to `tls.VersionTLS12`. The serve settings are declared in `internal/cli/settings.go`. `SettingDeclarations` in `internal/cli/settings_api.go` declares each serve setting with a file key as static, so a `PATCH` answers 409 with `settings.static-only`. The start checks of the serve flags are in `cmd/opendustpan/serve_flag_checks.go`.
 
 ## Decisions
 
 - The package is `pkg/tlspolicy`. It imports only the standard library. It holds no state but its own fields.
 - `Policy` has unexported fields. Its zero value gives TLS 1.3 everywhere. A caller that forgets the policy gets the safe value.
 - `New` normalizes a key to lowercase `host:port` with `net.SplitHostPort` and `net.JoinHostPort`. It refuses an empty host, a port that is not 1 to 65535, a `*` in the host, a `/` in the key and a duplicate key. It refuses an IP literal with a zone.
-- `MinVersionFor` normalizes its argument the same way. An argument that does not parse gets TLS 1.3.
+- The NEW method `MinVersionFor` normalizes its argument the same way. An argument that does not parse gets TLS 1.3.
 - No value of the policy is lower than TLS 1.2 (ADR 399 decision 4).
-- The listener uses `GetConfigForClient` to see the versions that the client offers. When the highest is lower than the minimum, it logs one warn line and returns the same configuration. The handshake then fails in `crypto/tls`.
+- The listener uses `tls.Config.GetConfigForClient` to see the versions that the client offers. When the highest is lower than the minimum, it logs one warn line and returns the same configuration. The handshake then fails in `crypto/tls`.
 - The server settings are a `boolSetting` and a `stringSetting` with a comma-separated list, as `allow-plain-http` and `trusted-proxies` are. They have file keys and no database value.
 
 ## Contract
@@ -46,7 +46,7 @@ The text of a version failure from `WrapHandshake`: `TLS handshake with <host:po
 | policy lookup | Exact match of the normalized key. A key that does not parse gets TLS 1.3. | `TestMinVersionFor`: the zero policy, a key with another port, a key in another case. Also a key with a trailing dot and a value that does not parse. |
 | start check | `tlspolicy.New` runs before the listener opens. | `TestCheckTLSPolicyFlags`: each bad key stops the start, the error names the flag and the variable, and the error has no value of another setting. |
 | settings API | The two keys are static. | The test of `internal/cli/settings_api_guard_test.go` lists no TLS key. A row of `internal/cli/settings_api_test.go` writes `tls.allowTLS12` and gets 409 with `settings.static-only`. |
-| listener | `MinVersion` from `Listener()`. | `TestListenerTLSVersion`: a client with the maximum version TLS 1.2 fails with the zero policy and with a destination key for the server host. It passes with `allowAll`. |
+| listener | `tls.Config.MinVersion` from `Listener()`. | `TestListenerTLSVersion`: a client with the maximum version TLS 1.2 fails with the zero policy and with a destination key for the server host. It passes with `allowAll`. |
 
 ## Failure modes
 

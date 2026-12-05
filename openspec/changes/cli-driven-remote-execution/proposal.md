@@ -1,5 +1,5 @@
 ---
-version: 6
+version: 7
 ---
 
 Roadmap: `docs/roadmap.md:304` (CLI-driven remote execution).
@@ -23,6 +23,7 @@ Errors the person may hit, and the one command that helps:
 | tofu plan on a workspace with execution-mode local runs locally | The workspace runs locally and never reaches a runner. Set execution-mode to agent through the API and run the plan again. | `tofu plan` |
 | tofu apply on a speculative-only workspace is refused | The server answers with a JSON:API error that says it runs speculative plans only and names local execution. Run a plan, or run locally. | `tofu plan` |
 | A principal without the run grant starts a run and gets no job | The server refuses the run and names the run grant on the workspace. Ask for the grant and run the plan again. | `tofu plan` |
+| tofu plan with execution-mode agent in a namespace with no runner pool is refused with 409 `runner.pool-required` | The namespace has no runner pool for jobs, so no runner can run the plan. Make a pool, then run tofu plan again. | `POST /api/dustpan/v1/namespaces/{namespace}/runner-pools` |
 
 Evidence for the claims above:
 
@@ -123,5 +124,6 @@ Questions considered and answered:
 - Does remote execution change workspaces that never opted in? ADR 254 decision 2: each workspace keeps execution-mode local until a person sets it to agent through the API.
 - How are run variables and logs kept secret? ADR 254 decision 5 and ADR 300 decision 6: seal variables in the job spec, mask them in the log, read the log through a signed URL checked at mint and at read.
 - Does this change add the apply on a runner? No. ADR 254 decisions 7 and 10 keep the apply refused and open for the apply design. This change records it as an open question for the owner.
+- Is a remote plan available in a namespace with no runner pool? No. Owner decision Q43-3 of 5 Dec 2026 (ADR 407, open in another pull request): a feature that needs the server to act is not available without runners, and the API says why. The refusal uses the NEW code `runner.pool-required` (design.md, "Runner pool required").
 
 Drafted by the spec factory of the spec compiler from the roadmap, the issues and the ADRs. Every quote, path and ADR citation was checked by code.

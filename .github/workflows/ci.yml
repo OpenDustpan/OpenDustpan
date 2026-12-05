@@ -576,18 +576,103 @@ jobs:
       - uses: ./.github/actions/go-cache-save
         if: ${{ !cancelled() }}
 
+  # The test times of the sharded suites (store sqlite, store postgres and
+  # e2e). After each shard of a suite passed on main, the job of the required
+  # check of the suite saves the times of its tests to the Actions cache
+  # (.github/actions/test-times-save). This job restores the newest entry of
+  # each suite and gives it to the shards as an output, so that each shard
+  # gets about the same test time. All shards of a run read the same output,
+  # also when one shard runs again, so each test runs in exactly one shard.
+  # With no entry (the cache removed it), each test goes to a shard by the
+  # hash of its name.
+  test-times:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    outputs:
+      store-sqlite: ${{ steps.read.outputs.store-sqlite }}
+      store-postgres: ${{ steps.read.outputs.store-postgres }}
+      e2e: ${{ steps.read.outputs.e2e }}
+    steps:
+      - name: Restore the test times of store-sqlite
+        id: store-sqlite
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/test-times/store-sqlite.txt
+          key: test-times-store-sqlite-main-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: test-times-store-sqlite-main-
+      - name: Restore the test times of store-postgres
+        id: store-postgres
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/test-times/store-postgres.txt
+          key: test-times-store-postgres-main-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: test-times-store-postgres-main-
+      - name: Restore the test times of e2e
+        id: e2e
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/test-times/e2e.txt
+          key: test-times-e2e-main-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: test-times-e2e-main-
+      # A line that is not "<test> <seconds>" makes the suite use no times:
+      # the output must hold only the times.
+      - name: Give the test times to the shards
+        id: read
+        env:
+          FROM_SQLITE: ${{ steps.store-sqlite.outputs.cache-matched-key }}
+          FROM_POSTGRES: ${{ steps.store-postgres.outputs.cache-matched-key }}
+          FROM_E2E: ${{ steps.e2e.outputs.cache-matched-key }}
+        run: |
+          echo "### Test times of the shards" >> "$GITHUB_STEP_SUMMARY"
+          for suite in store-sqlite store-postgres e2e; do
+            case "$suite" in
+              store-sqlite) from=$FROM_SQLITE ;;
+              store-postgres) from=$FROM_POSTGRES ;;
+              e2e) from=$FROM_E2E ;;
+            esac
+            file="$RUNNER_TEMP/test-times/$suite.txt"
+            if [ ! -s "$file" ]; then
+              echo "- $suite: no entry on main; each test goes to a shard by the hash of its name" >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+            if grep -vqE '^[A-Za-z0-9_]+ [0-9]+$' "$file"; then
+              echo "::warning title=Test times::the entry $from of $suite has a line that is not a test time; the shards use no times"
+              continue
+            fi
+            delimiter="EOF_$(openssl rand -hex 16)"
+            { echo "$suite<<$delimiter"; cat "$file"; echo "$delimiter"; } >> "$GITHUB_OUTPUT"
+            echo "- $suite: $(wc -l < "$file") tests, $(awk '{s += $2} END {print s}' "$file") s, from $from" >> "$GITHUB_STEP_SUMMARY"
+          done
+
   # The SQLite and PostgreSQL store packages are the two longest test
-  # packages, and both are CPU-bound. Each one runs in a job of its own, so
-  # that it does not share the cores of a runner with the other or with the
-  # rest of go test. They are two jobs and not a matrix: a matrix job that its
-  # condition skips reports one check named "store", and the required checks
-  # "store (sqlite)" and "store (postgres)" would wait forever.
-  store-sqlite:
-    name: store (sqlite)
-    needs: changes
+  # packages. Each one runs in shards of its own top-level tests (make
+  # test-ci-store STORE_TEST_SHARD), each shard on its own runner, so that it
+  # does not share the cores of a runner with the other or with the rest of go
+  # test. The SQLite driver takes one lock of the process for each memory
+  # allocation, so one process runs few cases at a time; each shard is a
+  # process of its own. scripts/go-test-shard.py gives each shard about the
+  # same test time. The jobs store-sqlite and store-postgres are the required
+  # checks "store (sqlite)" and "store (postgres)": each passes when each of
+  # its shards passes, or when the changes job skipped them. A check name of
+  # a matrix job holds the cell, so the required checks are not the matrix
+  # jobs. The shard jobs have no name: key, as go-shard: the default name
+  # shows "store-sqlite-shard (1)" for a shard and "store-sqlite-shard" when
+  # skipped.
+  store-sqlite-shard:
+    needs: [ changes, test-times ]
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.store == 'true') }}
     runs-on: ubuntu-26.04
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      # The shard count comes from the size of this list (strategy.job-total),
+      # so each test runs in exactly one shard. Change only the list.
+      matrix:
+        shard: [ 1, 2, 3 ]
+    env:
+      # Until a shard has a build cache entry of its own, it restores the entry
+      # of the store job from before the shards.
+      GO_CACHE_FROM: store-sqlite
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -595,17 +680,85 @@ jobs:
           go-version-file: go.mod
           cache: false
       - uses: ./.github/actions/go-cache-restore
+        with:
+          name: store-sqlite-shard-${{ matrix.shard }}
+      - name: Use the test times of main
+        env:
+          TIMES: ${{ needs.test-times.outputs.store-sqlite }}
+        run: |
+          if [ -z "$TIMES" ]; then
+            echo "no test times of main: each test goes to a shard by the hash of its name"
+            exit 0
+          fi
+          printf '%s\n' "$TIMES" > "$RUNNER_TEMP/test-times.txt"
+          echo "STORE_TEST_TIMES=$RUNNER_TEMP/test-times.txt" >> "$GITHUB_ENV"
+      # The temporary files of the tests, the SQLite databases too, are in
+      # /dev/shm, a file system in memory. A database file on the runner is
+      # thrown away after the job, so it needs no durability, and an fsync
+      # there writes nothing to disk. The store code keeps its own settings.
+      # The crash-test job keeps a real disk.
       - name: Test
-        run: make test-ci-store STORE=sqlite ${{ github.event_name == 'schedule' && 'GO_TEST_COUNT=-count=1' || '' }}
+        env:
+          TMPDIR: /dev/shm
+        run: |
+          df -h /dev/shm
+          make test-ci-store STORE=sqlite STORE_TEST_SHARD=${{ matrix.shard }}/${{ strategy.job-total }} STORE_TEST_JSON="$RUNNER_TEMP/store-test.json" ${{ github.event_name == 'schedule' && 'GO_TEST_COUNT=-count=1' || '' }}
+      # The go test -json output of the shard, for the time files of the
+      # shards (scripts/go-test-shard.py --times-from-json). The job summary
+      # lists the slowest tests of the shard.
+      - name: Keep the test times
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: store-test-json-sqlite-${{ matrix.shard }}
+          path: ${{ runner.temp }}/store-test.json
+          retention-days: 7
+          if-no-files-found: warn
       - uses: ./.github/actions/go-cache-save
         if: ${{ !cancelled() }}
 
-  store-postgres:
-    name: store (postgres)
-    needs: changes
+  store-sqlite:
+    name: store (sqlite)
+    needs: store-sqlite-shard
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    env:
+      # Only a run on main whose shards all passed saves the test times.
+      SAVE_TIMES: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') && needs.store-sqlite-shard.result == 'success' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ env.SAVE_TIMES == 'true' }}
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/test-times-save
+        if: ${{ env.SAVE_TIMES == 'true' }}
+        with:
+          suite: store-sqlite
+          pattern: store-test-json-sqlite-*
+      - name: Each shard passed
+        env:
+          SHARDS: ${{ needs.store-sqlite-shard.result }}
+        run: |
+          echo "the result of the shards: $SHARDS"
+          case "$SHARDS" in
+            success|skipped) ;;
+            *) echo "::error::a shard of the SQLite store tests did not pass ($SHARDS)"; exit 1 ;;
+          esac
+
+  store-postgres-shard:
+    needs: [ changes, test-times ]
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.store == 'true') }}
     runs-on: ubuntu-26.04
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      # The shard count comes from the size of this list (strategy.job-total).
+      # Each shard has its own PostgreSQL server. Change only the list.
+      matrix:
+        shard: [ 1, 2, 3 ]
+    env:
+      GO_CACHE_FROM: store-postgres
     services:
       postgres:
         # The same image as the go job.
@@ -624,6 +777,8 @@ jobs:
           go-version-file: go.mod
           cache: false
       - uses: ./.github/actions/go-cache-restore
+        with:
+          name: store-postgres-shard-${{ matrix.shard }}
       # The runner throws the service container away after the job, so its
       # data needs no durability. Without fsync, each checkpoint of a store
       # test run needs less disk time. These settings change only what
@@ -656,19 +811,74 @@ jobs:
           done
           docker exec "$PG_CONTAINER" psql -U postgres -v ON_ERROR_STOP=1 -tA \
             -c "SHOW max_connections" -c "SHOW max_locks_per_transaction"
+      - name: Use the test times of main
+        env:
+          TIMES: ${{ needs.test-times.outputs.store-postgres }}
+        run: |
+          if [ -z "$TIMES" ]; then
+            echo "no test times of main: each test goes to a shard by the hash of its name"
+            exit 0
+          fi
+          printf '%s\n' "$TIMES" > "$RUNNER_TEMP/test-times.txt"
+          echo "STORE_TEST_TIMES=$RUNNER_TEMP/test-times.txt" >> "$GITHUB_ENV"
       # The runner throws the service container away after the job, so the
       # PostgreSQL tests keep their database at the end
       # (DUSTPAN_TEST_SKIP_FINAL_DROP). The variable also keeps the test
       # database and the template of a run that fails. Set it only for a
       # disposable server that is isolated to one run, never for a shared
       # server. A local run drops the database.
+      # The temporary files of the tests (blobs, backups) are in /dev/shm, as
+      # in the SQLite job.
       - name: Test
         env:
+          TMPDIR: /dev/shm
           DUSTPAN_TEST_POSTGRES_URL: postgres://postgres:postgres@localhost:${{ job.services.postgres.ports['5432'] }}/postgres?sslmode=disable
           DUSTPAN_TEST_SKIP_FINAL_DROP: "1"
-        run: make test-ci-store STORE=postgres ${{ github.event_name == 'schedule' && 'GO_TEST_COUNT=-count=1' || '' }}
+        run: |
+          df -h /dev/shm
+          make test-ci-store STORE=postgres STORE_TEST_SHARD=${{ matrix.shard }}/${{ strategy.job-total }} STORE_TEST_JSON="$RUNNER_TEMP/store-test.json" ${{ github.event_name == 'schedule' && 'GO_TEST_COUNT=-count=1' || '' }}
+      # The go test -json output of the shard, for the time files of the
+      # shards (scripts/go-test-shard.py --times-from-json). The job summary
+      # lists the slowest tests of the shard.
+      - name: Keep the test times
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: store-test-json-postgres-${{ matrix.shard }}
+          path: ${{ runner.temp }}/store-test.json
+          retention-days: 7
+          if-no-files-found: warn
       - uses: ./.github/actions/go-cache-save
         if: ${{ !cancelled() }}
+
+  store-postgres:
+    name: store (postgres)
+    needs: store-postgres-shard
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    env:
+      # Only a run on main whose shards all passed saves the test times.
+      SAVE_TIMES: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') && needs.store-postgres-shard.result == 'success' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ env.SAVE_TIMES == 'true' }}
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/test-times-save
+        if: ${{ env.SAVE_TIMES == 'true' }}
+        with:
+          suite: store-postgres
+          pattern: store-test-json-postgres-*
+      - name: Each shard passed
+        env:
+          SHARDS: ${{ needs.store-postgres-shard.result }}
+        run: |
+          echo "the result of the shards: $SHARDS"
+          case "$SHARDS" in
+            success|skipped) ;;
+            *) echo "::error::a shard of the PostgreSQL store tests did not pass ($SHARDS)"; exit 1 ;;
+          esac
 
   # Trivy and TruffleHog (make trivy, make trufflehog). The binaries come from
   # the upstream releases, and each archive is checked against the SHA-256
@@ -822,12 +1032,28 @@ jobs:
         if: ${{ !cancelled() }}
 
   # The gate for every endpoint (AGENTS.md): real Pulumi CLI and OpenTofu
-  # binaries drive the server on SQLite and on PostgreSQL.
-  e2e:
-    needs: changes
+  # binaries drive the server on SQLite and on PostgreSQL. The suite is bound
+  # by the CPU of one runner, so it runs in shards, each on its own runner
+  # (make e2e E2E_SHARD). scripts/go-test-shard.py gives each shard about the
+  # same test time. Each shard keeps its run reports. The e2e job is the
+  # required check "e2e": it puts the reports of all shards in one directory,
+  # writes the summary and checks the route coverage and the CLI contracts.
+  # The shard jobs have no name: key, as go-shard.
+  e2e-shard:
+    needs: [ changes, test-times ]
     if: ${{ !cancelled() && github.event_name != 'schedule' && (needs.changes.result != 'success' || needs.changes.outputs.e2e == 'true') }}
     runs-on: ubuntu-26.04
     timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      # The shard count comes from the size of this list (strategy.job-total),
+      # so each test runs in exactly one shard. Change only the list.
+      matrix:
+        shard: [ 1, 2, 3 ]
+    env:
+      # Until a shard has a build cache entry of its own, it restores the entry
+      # of the e2e job from before the shards.
+      GO_CACHE_FROM: e2e
     services:
       # The e2e-journal, upgrade-test, crash-test and faults jobs use the same
       # service.
@@ -855,6 +1081,8 @@ jobs:
           go-version-file: go.mod
           cache: false
       - uses: ./.github/actions/go-cache-restore
+        with:
+          name: e2e-shard-${{ matrix.shard }}
       # The CLI archives are kept in one cache entry. A cache key is written
       # only once, so the entry has a key that changes when its content must
       # change. The pinned versions are in e2e/tool.go, so the key holds the
@@ -869,12 +1097,87 @@ jobs:
           path: |
             ~/.cache/opendustpan-e2e
           key: e2e-clis-pinned-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('e2e/tool.go') }}
+      - name: Use the test times of main
+        env:
+          TIMES: ${{ needs.test-times.outputs.e2e }}
+        run: |
+          if [ -z "$TIMES" ]; then
+            echo "no test times of main: each test goes to a shard by the hash of its name"
+            exit 0
+          fi
+          printf '%s\n' "$TIMES" > "$RUNNER_TEMP/test-times.txt"
+          echo "E2E_TEST_TIMES=$RUNNER_TEMP/test-times.txt" >> "$GITHUB_ENV"
       - name: End-to-end suite
         env:
           DUSTPAN_TEST_POSTGRES_URL: postgres://postgres:postgres@localhost:${{ job.services.postgres.ports['5432'] }}/postgres?sslmode=disable
           E2E_PULUMI_VERSIONS: pinned
           E2E_TOFU_VERSIONS: pinned
-        run: make e2e
+        run: make e2e E2E_SHARD=${{ matrix.shard }}/${{ strategy.job-total }} E2E_TEST_JSON="$RUNNER_TEMP/e2e-test.json"
+      # The go test -json output of the shard: the time of each CLI chain and
+      # step, for the test times of the next runs. The job summary lists the
+      # slowest tests.
+      - name: Keep the test times
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-test-json-${{ matrix.shard }}
+          path: ${{ runner.temp }}/e2e-test.json
+          retention-days: 7
+          if-no-files-found: warn
+      # The e2e job reads the run reports of all shards.
+      - name: Keep the run reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-report-${{ matrix.shard }}
+          path: e2e/report/*.json
+          retention-days: 7
+          if-no-files-found: ignore
+      - uses: ./.github/actions/go-cache-save
+        if: ${{ !cancelled() }}
+
+  e2e:
+    needs: e2e-shard
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    env:
+      GO_CACHE_FROM: e2e
+      # Only a run on main whose shards all passed saves the test times.
+      SAVE_TIMES: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') && needs.e2e-shard.result == 'success' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ needs.e2e-shard.result != 'skipped' }}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: ${{ needs.e2e-shard.result != 'skipped' }}
+        with:
+          go-version-file: go.mod
+          cache: false
+      # The checks build the same test binary as shard 1, so they read its
+      # build cache. This job saves no cache entry.
+      - uses: ./.github/actions/go-cache-restore
+        if: ${{ needs.e2e-shard.result != 'skipped' }}
+        with:
+          name: e2e-shard-1
+      - name: Get the run reports of the shards
+        if: ${{ needs.e2e-shard.result != 'skipped' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: e2e-report-*
+          path: e2e/report
+          merge-multiple: true
+      # The summary and the checks run also when a shard failed, so that the
+      # summary shows the failed steps.
+      - name: Check the route coverage and the CLI contracts
+        if: ${{ needs.e2e-shard.result != 'skipped' }}
+        run: |
+          echo "run reports: $(find e2e/report -name '*.json' | wc -l)"
+          make e2e-report-checks
+      - uses: ./.github/actions/test-times-save
+        if: ${{ !cancelled() && env.SAVE_TIMES == 'true' }}
+        with:
+          suite: e2e
+          pattern: e2e-test-json-*
       - &show-report
         name: Show the report
         if: ${{ !cancelled() }}
@@ -882,8 +1185,16 @@ jobs:
           if [ -f e2e/report/summary.md ]; then
             cat e2e/report/summary.md >> "$GITHUB_STEP_SUMMARY"
           fi
-      - uses: ./.github/actions/go-cache-save
+      - name: Each shard passed
         if: ${{ !cancelled() }}
+        env:
+          SHARDS: ${{ needs.e2e-shard.result }}
+        run: |
+          echo "the result of the shards: $SHARDS"
+          case "$SHARDS" in
+            success|skipped) ;;
+            *) echo "::error::a shard of the e2e suite did not pass ($SHARDS)"; exit 1 ;;
+          esac
 
   # The shorter tests that drive the server binary: the journal route, an
   # upgrade, a crash and network faults. Each one runs in a job of its own,

@@ -8,6 +8,7 @@ Changed by:
 - ADR 402 changes decision 6: RFC 139 replaces or recasts RFC 121 decisions 9 to 16, 19, 23, 31 to 34 and 51. "There is no 'do not ask again'" no longer applies.
 - ADR 402 extends decision 1: the person who delegated is now the person of the Dusty session or of the standing approval.
 - ADR 402 extends decision 2: a revocation is also the end of an approval or of a Dusty session.
+- ADR 406 extends decision 2: the installation setting of a confirmed phase is an enum with the values `finish-confirmed` (default) and `stop-now`.
 
 Changes:
 

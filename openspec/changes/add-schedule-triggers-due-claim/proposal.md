@@ -1,5 +1,5 @@
 ---
-version: 6
+version: 7
 ---
 
 Issue: #1212.
@@ -23,6 +23,7 @@ Errors the person may hit, and the one command that helps:
 | ClaimDue refuses a slot that the frequency does not give | Slot refused: the slot is not a time of the frequency. Read the trigger and use a slot that it gives. | `GET /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/triggers/{trigger_id}` |
 | Save refuses a frequency below one hour or a never-run expression | Trigger save refused: the frequency is below one hour or never runs. Use a preset or a 5-field UTC expression with an interval of one hour or more. | `POST /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/triggers` |
 | Scheduled job waits for approval or gate decision | The job waits as any scheduled job waits. Read the job to see the gate. | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}` |
+| A schedule trigger save fails with 409 `runner.pool-required`. | The namespace has no runner pool for jobs, so the schedule cannot start a plan. Make a pool, then save the trigger again. | `POST /api/dustpan/v1/namespaces/{namespace}/runner-pools` |
 
 Evidence for the claims above:
 
@@ -113,5 +114,6 @@ Questions considered and answered:
 - Does a scheduled start skip gates and approvals? No. ADR 267 decisions 2 and 3: the start goes through the job service and all gates apply.
 - How is the one hour minimum measured? As the smallest gap between two consecutive Next times; ADR 267 decision 5 sets the minimum interval of 1 hour.
 - What happens to the next slot at a re-save? The change recomputes it from the save time; a stale claim is refused with a record.
+- Is the feature available in a namespace with no runner pool? No. Owner decision Q43-3 of 5 Dec 2026 (ADR 407, open in another pull request): a feature that needs the server to act is not available without runners, and the API says why. The refusal uses the NEW code `runner.pool-required` (design.md, "Runner pool required").
 
 Drafted by the spec factory of the spec compiler from the roadmap, the issues and the ADRs. Every quote, path and ADR citation was checked by code.
