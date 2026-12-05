@@ -49,7 +49,7 @@ No new exported type. The conformance suites of the two ports get the cases of t
 
 | Layer | Guard | Hostile test |
 | --- | --- | --- |
-| service | The passkey service (internal/mfasvc) passes the actor and returns the sentinel unchanged. The access handler calls its store directly, so they have no service layer. | Call the passkey service to lower the count below two. The service returns the sentinel. |
+| service | The passkey service (internal/mfasvc) passes the actor and returns the sentinel unchanged. The access handler calls its store directly, so it has no service layer. | Call the passkey service to lower the count below two. The service returns the sentinel. |
 | store adapter | Each adapter counts in the transaction of its write and refuses below the floor. | Call each store method directly to lower the count below two. The store refuses and the row is unchanged. |
 | HTTP handler | The handlers keep their actions and the fresh step, and map the sentinel to 409. | Send each write over HTTP to lower the count below two. The answer is 409 with principal.no-working-break-glass. |
 
