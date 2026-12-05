@@ -4,9 +4,9 @@
 
 ## 1. Failing tests first
 
-- [ ] 1.1 Add `TestNewDiscoverySpec` and `TestStartRefusesEmptyUnitForUnitJob` in NEW file `pkg/job/discovery_test.go`. Check: both fail on main and pass after the change.
-- [ ] 1.2 Add `TestNewEdgesRefuses` (table: a unit outside the revision, a self edge, a repeated edge, a cycle of 2 and of 3 units) in NEW file `pkg/changeorder/edges_test.go`. Check: it fails on main and passes after the change.
-- [ ] 1.3 Add `TestStartDiscoveryJob` through `POST /api/dustpan/v1/namespaces/{namespace}/jobs` with kind `discovery` in NEW file `internal/api/jobs/discovery_test.go`. Check: it fails on main and passes after the change. The job shows `kind` and the effective step timeout.
+- [ ] 1.1 Add `TestNewDiscoverySpec` and `TestStartRefusesEmptyUnitForUnitJob` in NEW file `pkg/job/discovery_test.go`. Check: both fail on main, because main lacks the NEW function `NewDiscoverySpec` of task 2.1, and pass after the change.
+- [ ] 1.2 Add `TestNewEdgesRefuses` (table: a unit outside the revision, a self edge, a repeated edge, a cycle of 2 and of 3 units) in NEW file `pkg/changeorder/edges_test.go`. Check: it fails on main, because main lacks the NEW function `NewEdges` of task 2.4, and passes after the change.
+- [ ] 1.3 Add `TestStartDiscoveryJob` through `POST /api/dustpan/v1/namespaces/{namespace}/jobs` with kind `discovery` in NEW file `internal/api/jobs/discovery_test.go`. Check: it fails on main and passes after the change. On main, `startBody` at internal/api/jobs/start.go:55 has no field `kind`, and the decoder at internal/api/jobs/start.go:316 refuses an unknown field. The job shows `kind` and the effective step timeout.
 
 ## 2. Build
 
