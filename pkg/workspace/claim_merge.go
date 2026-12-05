@@ -684,6 +684,7 @@ func (s *Service) MergeStateUpload(ctx context.Context, id StateVersionID, tok t
 	if err != nil {
 		return StateVersion{}, fmt.Errorf("marshal merged state: %w", err)
 	}
+	mergedDigest := blob.DigestBytes(mergedBytes)
 
 	key, err := s.blobs.attemptKey(w.NamespaceID, w.ID, sv.ID)
 	if err != nil {
@@ -699,9 +700,9 @@ func (s *Service) MergeStateUpload(ctx context.Context, id StateVersionID, tok t
 		workspace:   w.ID,
 		version:     string(sv.ID),
 		key:         key,
-		want:        sv.MD5,
+		want:        mergedDigest.MD5,
 		content:     bytes.NewReader(mergedBytes),
-		unchecked:   true,
+		unchecked:   false,
 	})
 	if err != nil {
 		return StateVersion{}, err
@@ -716,12 +717,13 @@ func (s *Service) MergeStateUpload(ctx context.Context, id StateVersionID, tok t
 	}
 	sv.Status = StatusFinalized
 	sv.FinalizedAt = s.clock()
-	sv.Size = int64(len(data))
+	sv.Size = mergedDigest.Size
 	sv.Content = key
 	sv.Outputs = outputs.stored
 	sv.ClientEncrypted = NewClientEncrypted(meta.ClientEncrypted)
 	sv.Serial = cur.Serial + 1
 	sv.Lineage = cur.Lineage
+	sv.MD5 = mergedDigest.MD5
 
 	if err := s.states.FinalizeStateVersionExpecting(ctx, sv, fence, cur.ID); err != nil {
 		err = fmt.Errorf("finalize state %s: %w", sv.ID, err)
