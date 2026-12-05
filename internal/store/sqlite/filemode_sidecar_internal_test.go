@@ -4,7 +4,9 @@ import (
 	"errors"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"syscall"
 	"testing"
 )
 
@@ -178,5 +180,70 @@ func TestModeOfParameterGivesWALFileDatabaseMode(t *testing.T) {
 
 	if got := sidecarModeOf(t, path+walSuffix).Perm(); got&groupOtherBits != 0 {
 		t.Fatalf("wal mode = %04o, want no group or other bits", got)
+	}
+}
+
+// umaskChildEnv marks the child process of
+// TestSidecarFilesUnderUmask022. The umask belongs to the process, so the test
+// sets it in a child process and the parallel tests of this process keep theirs.
+const umaskChildEnv = "OPENDUSTPAN_TEST_UMASK_CHILD"
+
+// With umask 022 the driver alone makes -wal and -shm with mode 0644. After
+// Open and some writes the files must have no group or other bits.
+func TestSidecarFilesUnderUmask022(t *testing.T) {
+	if _, child := os.LookupEnv(umaskChildEnv); child {
+		checkSidecarFilesUnderUmask(t)
+
+		return
+	}
+
+	t.Parallel()
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("executable: %v", err)
+	}
+
+	//nolint:gosec // The test starts its own test binary.
+	cmd := exec.CommandContext(t.Context(), exe, "-test.run", "^TestSidecarFilesUnderUmask022$", "-test.count=1")
+	cmd.Env = append(os.Environ(), umaskChildEnv+"=1")
+
+	if out, runErr := cmd.CombinedOutput(); runErr != nil {
+		t.Fatalf("child with umask 022: %v\n%s", runErr, out)
+	}
+}
+
+func checkSidecarFilesUnderUmask(t *testing.T) {
+	t.Helper()
+
+	syscall.Umask(0o022)
+
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("resolve temp dir: %v", err)
+	}
+
+	path := filepath.Join(dir, "dustpan.db")
+
+	st, err := Open(t.Context(), path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	for range 3 {
+		_, err := st.conn.ExecContext(t.Context(), "CREATE TABLE IF NOT EXISTS umask_probe (id INTEGER)")
+		if err != nil {
+			t.Fatalf("write: %v", err)
+		}
+	}
+
+	for _, name := range databaseFiles(path) {
+		if got := sidecarModeOf(t, name).Perm(); got&groupOtherBits != 0 {
+			t.Errorf("%s mode = %04o under umask 022, want no group or other bits", name, got)
+		}
+	}
+
+	if err := st.Close(); err != nil {
+		t.Fatalf("close: %v", err)
 	}
 }

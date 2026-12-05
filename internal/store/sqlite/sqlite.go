@@ -536,8 +536,9 @@ func openDatabase(
 
 	query.Set("_txlock", "immediate")
 	// The driver gives the -wal file the mode of the database file, as SQLite
-	// does. The store makes each sidecar file first (makeSidecarFiles), so
-	// this is a second layer for a file that SQLite makes again.
+	// does: it makes the file with mode 0666 narrowed by the umask and then
+	// sets the mode. It also sets the mode of a -wal file that exists, so the
+	// check of the files below must come first (see the pre-connect check).
 	query.Set("modeof", abs)
 	query.Add("_pragma", "busy_timeout(10000)")
 	query.Add("_pragma", "journal_mode(wal)")
@@ -547,6 +548,15 @@ func openDatabase(
 	query.Add("_pragma", fmt.Sprintf("journal_size_limit(%d)", walJournalSizeLimitBytes))
 
 	dsn := (&url.URL{Scheme: fileScheme, Path: abs, RawQuery: query.Encode()}).String()
+
+	// The driver sets the mode of an existing -wal file to the mode of the
+	// database file when it opens it. The check comes first, so that a wide
+	// or linked file that was there is refused and not changed. The check
+	// after the connect stays: it checks the files that the connect made, and
+	// it does not rely on this one.
+	if _, err := inspectFiles(policy, databaseFiles(abs)...); err != nil {
+		return nil, nil, err
+	}
 
 	conn, err := openGuardedFile(dsn, abs)
 	if err != nil {
