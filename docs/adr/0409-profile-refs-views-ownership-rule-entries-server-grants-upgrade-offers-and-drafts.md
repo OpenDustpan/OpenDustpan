@@ -2,6 +2,10 @@
 
 Status: accepted · 2026-12-05. Records the owner decisions of 5 December 2026 on N4, Q4-2, R1-1, RFC 141, server-made grants, RFC 56 and drafts
 
+Changed by:
+
+- ADR 410 extends decision 6: it decides the no-match result, the limit of 20 entries and the source kind table of "Not decided here".
+
 Changes:
 
 - Changes ADR 405 decision 1: under `none`, the ref decides for every source kind. An unprotected ref, or a start by hash or file set, opens no profile.

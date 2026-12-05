@@ -1,5 +1,5 @@
 ---
-version: 7
+version: 9
 ---
 
 Issue: #1213.
@@ -21,7 +21,7 @@ Errors the person may hit, and the one command that helps:
 | --- | --- | --- |
 | A push from a fork starts nothing. | No plan starts and an audit entry records the fork push. | `GET /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/triggers` |
 | A push that touches no path of the filter starts nothing. | No plan starts. Compare the paths of the trigger with the changed files of the push. | `GET /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/triggers/{trigger_id}` |
-| A plan of a branch that is not protected needs a cloud credential. | The plan fails with `job.ErrSecretsWithheld`. The text names the namespace setting `reviewRequestPlans.profiles` and its value `none`, and says that the setting is not available yet. | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}` |
+| A plan of a ref that is not protected, or a plan started by a commit hash or a file set, needs a cloud credential. | The plan fails with `job.ErrSecretsWithheld`. The text names the namespace setting `reviewRequestPlans.profiles` and its value `none`, and says that the setting is not available yet. | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}` |
 | A trigger is saved with an empty, absolute or escaping paths pattern. | The save is refused with a request error that names the pattern. | `POST /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/triggers` |
 | A push trigger save fails with 409 `runner.pool-required`. | The namespace has no runner pool for jobs, so a push cannot start a plan. Make a pool, then save the trigger again. | `POST /api/dustpan/v1/namespaces/{namespace}/runner-pools` |
 
@@ -36,8 +36,8 @@ Evidence for the claims above:
 - Trigger gains the Paths field, which defaults to the working directory of the code location of the unit.
 - Push intake matches units on repository and branch, filters on paths, refuses fork pushes with an audit entry and replaces the older plan of the same trigger.
 - Started jobs record the source kind forge.
-- A plan with the source kind forge of a branch that is not protected opens no profile. A plan that needs a credential fails with `job.ErrSecretsWithheld`, and the error names the setting `reviewRequestPlans.profiles`. This is the default `none` of that setting. No change builds the setting yet (ADR 405, Consequences), so the error says that the setting is not available yet. The change that builds the setting removes these words.
-- The profile open checks the branch protection again. A branch that lost its protection after the job start opens no profile, and the server writes an audit entry.
+- Under the default `none` of the setting `reviewRequestPlans.profiles`, the ref of the plan decides for every source kind (owner, 2026-12-05; ADR 409 decision 1). A plan of a ref that is not protected opens no profile. A plan that starts by a commit hash or by a file set has no ref, so it opens no profile either. This holds for each source kind, not only `forge`. A plan that needs a credential fails with `job.ErrSecretsWithheld`, and the error names the setting `reviewRequestPlans.profiles`. No change builds the setting yet (ADR 405, Consequences), so the error says that the setting is not available yet. The change that builds the setting removes these words.
+- The profile open checks the protection of the ref again. A ref that lost its protection after the job start opens no profile, and the server writes an audit entry.
 
 Out of scope:
 
@@ -95,11 +95,20 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 **ADR 405: Profile credentials in review request plans, and review units in Milestone 5** (owner-tagged: decisions 1 and 2).
 
+- Decisions that apply: 1 (changed).
+- Changed by: ADR 409 changes decision 1. Chain to the end: ADR 409.
+- Current rule: this ADR, with ADR 409.
+- Quote: "A plan with the source kind `forge` of a branch that is not protected opens no profile. A plan that needs a credential fails with `job.ErrSecretsWithheld`. The error names the setting."
+- Effect: The change builds the default `none`, with the rule of ADR 409 decision 1. The setting value `read` comes in a later change.
+- Conflict: none.
+
+**ADR 409: The ref of a plan, one namespace for each view, ownership rule entries, server-made grants, upgrade offers and drafts** (owner, 2026-12-05).
+
 - Decisions that apply: 1 (current).
 - Changed by: none.
 - Current rule: this ADR.
-- Quote: "A plan with the source kind `forge` of a branch that is not protected opens no profile. A plan that needs a credential fails with `job.ErrSecretsWithheld`. The error names the setting."
-- Effect: The change builds the default `none`. The setting value `read` comes in a later change.
+- Quote: "The ref decides for every source kind. An unprotected ref, or a start by hash or file set, opens no profile under `none`."
+- Effect: The profile rule of this change reads the ref of the plan for every source kind. A plan of a ref that is not protected, a start by a commit hash and a start by a file set each open no profile under `none`.
 - Conflict: none.
 
 ## Open questions
@@ -110,6 +119,7 @@ Questions considered and answered:
 
 - How does a push match units and what does it start? ADR 267 decisions 9, 15 and 19 answer it: a plan only, through the job service, source kind forge, match on repository and branch with the paths default.
 - Does the change need new tooling? No. It is a field and a matcher in the trigger domain with conformance cases.
+- Which plans of a ref that is not protected open no profile under `none`: only `forge` plans, or every source kind? Owner decision N4, option B (owner, 2026-12-05; amends ADR 405 decision 1; ADR 409 decision 1): "The ref decides for every source kind. An unprotected ref, or a start by hash or file set, opens no profile under `none`."
 - Is the feature available in a namespace with no runner pool? No. Owner decision Q43-3 of 5 Dec 2026 (ADR 407, open in another pull request): a feature that needs the server to act is not available without runners, and the API says why. The refusal uses the NEW code `runner.pool-required` (design.md, "Runner pool required").
 
 Drafted by the spec factory of the spec compiler from the roadmap, the issues and the ADRs. Every quote, path and ADR citation was checked by code.
