@@ -70,6 +70,7 @@ const (
 	opClose      = "close"
 	opRename     = "rename"
 	opRemoveTemp = "remove-temp"
+	opCloseRoot  = "close-root"
 )
 
 // StepStore keeps the local step state files inside one directory. Every
@@ -96,7 +97,10 @@ func (s *StepStore) Close() error {
 		return fmt.Errorf("%w: the store has no directory", ErrStepState)
 	}
 
-	if err := s.root.Close(); err != nil {
+	// The fault of a test stands for a close error of the root, which this
+	// toolchain never returns. The root always closes, and an error is
+	// returned and never dropped.
+	if err := errors.Join(s.fail(opCloseRoot), s.root.Close()); err != nil {
 		return fmt.Errorf("close the step state root: %w", err)
 	}
 

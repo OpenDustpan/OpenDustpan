@@ -265,6 +265,39 @@ func TestStepStoreCloseRefusesAMissingRoot(t *testing.T) {
 	}
 }
 
+// errCloseFault is the fault of the root close in a test.
+var errCloseFault = errors.New("test fault: the root close fails")
+
+// TestStepStoreCloseReportsTheCloseError checks that Close returns the error
+// of the root and closes the root anyway. Removing the error branch makes
+// the test fail: Close would return nil.
+func TestStepStoreCloseReportsTheCloseError(t *testing.T) {
+	t.Parallel()
+
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatalf("open the steps root: %v", err)
+	}
+
+	store := NewStepState(root)
+	store.fault = func(op string) error {
+		if op == opCloseRoot {
+			return errCloseFault
+		}
+
+		return nil
+	}
+
+	if err := store.Close(); !errors.Is(err, errCloseFault) {
+		t.Fatalf("Close = %v, want the fault", err)
+	}
+
+	// The root is closed: a file call on it fails.
+	if _, err := root.Stat("."); err == nil {
+		t.Fatal("Stat on the root = nil error, want an error: the root must be closed")
+	}
+}
+
 // TestStepStoreRemoveRefusesAHostileName checks that Remove refuses a name
 // that leads outside the store before it touches the file system.
 func TestStepStoreRemoveRefusesAHostileName(t *testing.T) {
@@ -450,6 +483,10 @@ func TestStepStoreFailTempReportsTheRemoveError(t *testing.T) {
 
 // countUnexpectedEOF returns how often the text of err holds the test fault.
 func countUnexpectedEOF(err error) int {
+	if err == nil {
+		return 0
+	}
+
 	return strings.Count(err.Error(), io.ErrUnexpectedEOF.Error())
 }
 
@@ -531,5 +568,36 @@ func TestScanGroupMembersRefusesNonPositivePID(t *testing.T) {
 		if err != nil || members != nil {
 			t.Fatalf("scanGroupMembers(%d) = %v, %v; want nil and no error", pgid, members, err)
 		}
+	}
+}
+
+// TestStepStoreRemoveReportsTheRemoveError proves that Remove reports an
+// error of the root that is not a missing file instead of returning nil:
+// the entry is a directory that holds a file, so its removal fails. The
+// error branch of Remove wraps the error with the name of the step.
+// Removing the branch makes the test fail: Remove would then return nil.
+func TestStepStoreRemoveReportsTheRemoveError(t *testing.T) {
+	t.Parallel()
+
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatalf("open the steps root: %v", err)
+	}
+	t.Cleanup(func() {
+		if closeErr := root.Close(); closeErr != nil {
+			t.Errorf("close the steps root: %v", closeErr)
+		}
+	})
+
+	if err := root.Mkdir("step", 0o700); err != nil {
+		t.Fatalf("make the step directory: %v", err)
+	}
+
+	if err := root.WriteFile("step/file", []byte("keep"), 0o600); err != nil {
+		t.Fatalf("write the file in the step directory: %v", err)
+	}
+
+	if err := NewStepState(root).Remove("step"); err == nil {
+		t.Fatal("Remove = nil error, want the error of removing the directory")
 	}
 }

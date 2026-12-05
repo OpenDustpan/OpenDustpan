@@ -75,16 +75,20 @@ func checkJobStepsFile(t *testing.T, steps []stepFile) {
 	got := jobStepsValidate(t.Context(), []string{path}, &stdout, &stderr)
 	want := job.ValidateSteps(jobStepsOf(steps))
 
-	if (got == nil) != (want == nil) {
-		t.Fatalf("command = %v, job.ValidateSteps = %v", got, want)
-	}
+	if want == nil {
+		if got != nil {
+			t.Fatalf("command = %v, job.ValidateSteps = nil", got)
+		}
 
-	if got == nil {
 		if stdout.String() != "1 steps\n" {
 			t.Fatalf("output = %q, want the step count", stdout.String())
 		}
 
 		return
+	}
+
+	if got == nil {
+		t.Fatalf("command = nil, job.ValidateSteps = %v", want)
 	}
 
 	text := strings.TrimPrefix(got.Error(), stepInvalidCode+": ")
