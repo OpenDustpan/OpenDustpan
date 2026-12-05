@@ -32,7 +32,8 @@ Evidence for the claims above:
 
 ## What Changes
 
-- **SECURITY.** Key the merge by the job stored at create. The create call already stores the job of the job token as the origin of the pending version. The NEW field `OriginJob` of `codec.StateVersionRow` makes each state version read of both SQL adapters return that job. The NEW method `MergeStateUpload` of the workspace service (the parameters of `Upload`) finds the claim of that job on the workspace through `ListClaims`. A version of a job with a claim takes the merge path: it checks claim liveness in its commit transaction (the existing sentinel `ErrClaimEnded`, also for a claim that ended before the upload), records the touched addresses with `NoteCommitted` after the commit, and answers a retry with the same capability and content with no second merge. Each other version goes to the existing `Upload`. No column, migration or backup change.
+- **SECURITY.** Key the merge by the job stored at create. The create call already stores the job of the job token as the origin of the pending version. The NEW field `OriginJob` of `codec.StateVersionRow` makes each state version read of both SQL adapters return that job. The NEW method `MergeStateUpload` of the workspace service (the parameters of `Upload`) finds the claim of that job on the workspace through `ListClaims`. A version of a job with a claim takes the merge path: it checks claim liveness in its commit transaction (the existing sentinel `ErrClaimEnded`, also for a claim that ended before the upload), records the touched addresses with `NoteCommitted` after the commit, and answers a retry with the same capability and content with no second merge. Each other version goes to the existing `Upload`. No new migration file, no new table and no new store method.
+- **SECURITY.** Keep an upload receipt apart from the digest of the stored content. The stored blob of a merged version is the merged state. A retry carries the bytes that the client uploaded. Thus `md5` and `size` of the version cannot check a retry. Two NEW columns of `state_versions`, `received_md5` and `received_size`, hold the MD5 and the size of the bytes of the finalized upload. They go into the baseline file of each dialect. The finalize transaction writes them with `md5` and `size` for each finalized upload. Each state version read returns them (NEW codec row fields `ReceivedMD5` and `ReceivedSize`). The backup carries them. `confirmRetry` compares a retry with the receipt. It refuses each retry of a version with a zero receipt (`ErrUploadDenied`). The read of the stored content keeps its check against `md5` and `size`. The field `StateVersion.Received` (type `UploadReceipt`) comes from a struct-field preflight that lands first.
 - Serve workspace state reads under a claim from the base state version named by the claim
 - Merge state uploads one resource instance at a time under claim fence
 - Commit each merged state version with the next serial in one transaction with compare-and-swap and crash safety
@@ -46,6 +47,8 @@ Out of scope:
 - The token claim facts `ref`, `ref_protected` and the event source in the access facts of a state write (ADR 369 decision 2), with the new schema minor version of the access context: a later change
 - Parent pointer, base ID and claim ID on each state version (ADR 368 decision 3): concurrent-applies-merge-history-audit, which changes the store
 - The touch written in the commit transaction, with a store method that commits the version and the touch together: a later change
+- The type `UploadReceipt` and the field `StateVersion.Received` in pkg/workspace/state.go, with the zero value in each existing literal: the struct-field preflight, which this change depends on
+- A new migration file, a new table or a new store method for the receipt. The two columns go into the baseline files. The existing finalize query writes them
 - History display of the claim of each state version
 - Audit entries for merges
 - Sealed-value handling for merges
@@ -55,6 +58,7 @@ Out of scope:
 Depends on:
 
 - two-disjoint-claims
+- the struct-field preflight that adds `UploadReceipt` and `StateVersion.Received` (not a change: a mechanical preflight pull request)
 
 Builds on (not a change):
 
@@ -152,6 +156,7 @@ Questions considered and answered:
 - What lease and timeout govern a wait? ADR 368 decision 5 for the local wrapper: backoff from 1 to 30 seconds with jitter, a default wait of 30 minutes, `--claim-timeout` from 0 to 6 hours. A runner job does not wait: it turns the refusal into the status blocked (ADR 302 decision 2).
 - How does an upload name its claim, when the real OpenTofu CLI sends no Authorization header on the upload PUT and the upload routes use the upload scope? It does not. The create call carries the job token, and the store already records its job with the pending version. At upload the server finds the claim of that job on the workspace through `ListClaims` (design decision 4; PM decision, rule 16; benchmark: S3 presigned-URL pattern, the authenticated call mints a URL bound to the principal and scope, and the URL carries no more authority than the mint). The upload request never selects the path.
 - Must the merge store the claim ID and the base ID with the version in this change? No. ADR 368 decision 3 asks for both; concurrent-applies-merge-history-audit stores them with the parent ID, because that change edits the store, the migration and the backup columns. This change keys the merge by the job, which is fixed at create.
+- How does a retry of a merged upload match, when the stored blob is the merged state? The version keeps an upload receipt apart from `md5` and `size` of the stored content. The receipt is the MD5 and the size of the request bytes. The server compares a retry with the receipt. It checks a read against the stored digest. A version with no receipt refuses each retry. See design decision 4, Idempotency. PM decision, rule 16. Benchmark: Stripe idempotency keys and the `Content-MD5` check of Amazon S3. This amends the "no column" answer of pull request #4629, which was a PM answer.
 - Must the merge call `AddClaimTouch` after a commit? Yes, through `ClaimRegistry.NoteCommitted`, after the commit transaction (design decision 4, Touches).
 - Does an upload under an ended claim answer `ErrClaimRequired`? No. The lookup reads ended claims and answers 409 `claim.ended`.
 - Which credential names the apply claim on the TFE-compatible path? ADR 369 decision 1 (owner): the actor is the person or principal that a stored trust rule resolves, never the job. The job acts through a short-lived credential bound to the job and its apply claim, and a TFE-compatible request names its apply claim through the job token.
