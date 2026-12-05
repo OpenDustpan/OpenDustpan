@@ -2,47 +2,67 @@
 
 ### Requirement: agent-step-is-audited
 
-When an agent acts under an approval, the server SHALL write one audit entry whose agent block holds the approval ID, and SHALL write the reason in the `Reason` field of the entry.
+When the server adapter of the `ToolAuditor` port records an allowed tool call, it SHALL write one audit entry whose agent block holds the approval ID, and SHALL write the reason in the `Reason` field of the entry.
 
 #### Scenario: tool-call-under-approval
-- **WHEN** an agent calls a tool in a live Dusty session, under an approval, with a valid reason
+- **WHEN** the adapter records an allowed tool call with a well-formed approval ID and a valid reason
 - **THEN** one entry exists with the agent block that holds the approval ID, and with the reason
+
+#### Scenario: allowed-record-with-malformed-approval-id
+- **WHEN** the adapter records an allowed tool call whose approval ID fails the ID format check
+- **THEN** the adapter returns an error and writes no entry
 
 ### Requirement: denied-agent-call-is-audited
 
-When an agent call is refused because no approval matches it or because its approval or its Dusty session ended, the server SHALL write one denial entry that names the approval where known and the cause.
+When the adapter records a refused tool call, it SHALL write one denial entry that names the approval where known and the cause.
 
 #### Scenario: call-outside-the-scope
-- **WHEN** an agent calls a tool that no approval matches, or after its approval or its Dusty session ended
+- **WHEN** the adapter records a refused call with a cause and a well-formed approval ID or no approval ID
 - **THEN** one denial entry exists that names the approval where known and the cause
 
 #### Scenario: unknown-approval
-- **WHEN** an agent call carries an approval ID that passes the ID format check but names no approval
-- **THEN** the server refuses the call, and one denial entry exists that stores the ID in `approvalID` and says "unknown approval"
+- **WHEN** the adapter records a refused call whose approval ID passes the ID format check and whose cause is "unknown approval"
+- **THEN** one denial entry exists that stores the ID in `approvalID` and says "unknown approval"
 
 #### Scenario: malformed-approval-id
-- **WHEN** an agent call carries an approval ID that fails the ID format check
-- **THEN** the server refuses the call, and one denial entry exists that stores no part of the value and says "malformed approval ID"
+- **WHEN** the adapter records a refused call whose approval ID fails the ID format check
+- **THEN** one denial entry exists that stores no part of the value and says "malformed approval ID"
 
 ### Requirement: invalid-reason-is-refused
 
-The reason SHALL come from the call. When an agent call carries a reason that `audit.ValidateReason` refuses, the server SHALL refuse the call with `audit.reason-invalid`, SHALL repeat nothing of the input and SHALL write no entry.
+The reason SHALL come from the call. When an agent call carries a reason that `audit.ValidateReason` refuses, the server SHALL refuse the call with `audit.reason-invalid`, SHALL repeat nothing of the input, and SHALL write one denial entry whose reason is the fixed text "reason not valid" and that holds no part of the invalid value. The adapter SHALL check the reason again and SHALL write no entry for a record whose reason `audit.ValidateReason` refuses.
 
-#### Scenario: invalid-reason
-- **WHEN** an agent call carries an invalid reason
-- **THEN** the server answers 400 with `audit.reason-invalid` and writes no entry
+#### Scenario: refused-reason-denial-entry
+- **WHEN** the adapter records the denial of a call with an invalid reason, with the fixed reason text "reason not valid"
+- **THEN** one denial entry exists with the reason "reason not valid", and no field of the entry holds a part of the invalid value
 
-### Requirement: failed-append-refuses-the-step
+#### Scenario: invalid-reason-in-a-record
+- **WHEN** the adapter gets a record whose reason holds a CR, an LF, U+2028, a bidirectional override, 501 code points or bytes that are not valid UTF-8
+- **THEN** the adapter returns an error that wraps `audit.ErrInvalidReason` and writes no entry
 
-When the audit append of an agent step fails, the server SHALL refuse the step with no effect.
+### Requirement: failed-append-is-an-error
+
+When the audit store cannot write the entry of a record, the adapter SHALL return an error, never nil, and SHALL leave no entry of the record.
 
 #### Scenario: append-fails
-- **WHEN** the append of an agent step fails
-- **THEN** the step has no effect, no step entry exists, and the server answers 503 with the NEW code `audit.entry-write-unavailable`
+- **WHEN** the append of the entry of an allowed record fails in the store
+- **THEN** the adapter returns an error and no entry of the record exists
 
 #### Scenario: denial-append-fails
-- **WHEN** an agent call is refused and the append of its denial entry fails
-- **THEN** the call has no effect, and the server answers 503 with the NEW code `audit.entry-write-unavailable`
+- **WHEN** the append of a denial entry fails in the store
+- **THEN** the adapter returns an error and no entry of the record exists
+
+### Requirement: reveal-entry-is-atomic
+
+When the adapter records a tool call with `RevealCount` above 0, it SHALL write the tool entry and the reveal entry in one transaction, or neither of them.
+
+#### Scenario: both-entries
+- **WHEN** the adapter records an allowed secret read with `RevealCount` 2
+- **THEN** one tool entry and one reveal entry exist, with consecutive sequence numbers in one scope
+
+#### Scenario: reveal-append-fails
+- **WHEN** the append of the reveal entry fails
+- **THEN** the adapter returns an error, and neither the tool entry nor the reveal entry exists
 
 ### Requirement: read-agent-entries
 
@@ -78,8 +98,8 @@ When a caller lists entries or checks the chain while the database is unavailabl
 
 ### Requirement: installation-scope-steps-are-audited
 
-When an agent acts on an object with no namespace, the server SHALL write the entry in the installation scope chain.
+When the adapter records a tool call on an object with no namespace, it SHALL write the entry in the installation scope chain.
 
 #### Scenario: installation-step
-- **WHEN** an agent acts on an object with no namespace
+- **WHEN** the adapter records a tool call whose namespace is the installation scope
 - **THEN** one entry exists in the installation scope chain with the block and the reason
