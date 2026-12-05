@@ -114,11 +114,23 @@ The adapter SHALL write an outcome only for an allowed agent tool entry whose sc
 
 ### Requirement: step-has-one-outcome
 
-A step SHALL have at most one outcome. The store SHALL refuse a second outcome with `audit.ErrOutcomeExists` in the same transaction as the append, under the audit lock of the scope.
+A step SHALL have at most one outcome. The store SHALL refuse a second outcome with `audit.ErrOutcomeExists` in the same transaction as the append, under the audit lock of the scope. A unique index on the scope and the step entry SHALL also refuse it, at any isolation level. Only `AppendOutcome` and `AppendServerOutcome` SHALL write a change with the key `stepEntry`. Every other append SHALL refuse it with `ErrInvalidEntry` and SHALL write nothing.
 
 #### Scenario: second-outcome
 - **WHEN** the adapter records a second outcome for a step, with the same or the other outcome, or two calls record an outcome at the same time
 - **THEN** exactly one outcome entry of the step exists, and each refused call returns an error that wraps `audit.ErrOutcomeExists`
+
+#### Scenario: step-entry-through-append
+- **WHEN** a caller gives an entry with a `stepEntry` change to `Append`, `AppendServer`, `AppendAll` or `AppendServerAll`, on the SQLite or the PostgreSQL store
+- **THEN** the call returns `ErrInvalidEntry` and no entry is written
+
+### Requirement: step-entry-value-is-valid
+
+`audit.Entry.Validate` SHALL refuse a change with the key `stepEntry` with `ErrInvalidEntry` unless its new value is a positive integer and it has no old value.
+
+#### Scenario: step-entry-value-not-valid
+- **WHEN** an outcome entry holds a `stepEntry` value of `0`, `-1`, `01` or `x`, or a `stepEntry` change with an old value
+- **THEN** the store returns `ErrInvalidEntry` and writes no entry
 
 ### Requirement: read-agent-entries
 

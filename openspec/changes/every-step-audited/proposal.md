@@ -1,5 +1,5 @@
 ---
-version: 6
+version: 7
 ---
 
 Issue: #4155
@@ -46,6 +46,7 @@ Evidence for the claims above:
 - An allowed record with a malformed approval ID is an error, and the adapter writes no entry.
 - For a record with `RevealCount` above 0, the adapter writes the tool entry and the reveal entry in one transaction, or neither, through the NEW port `audit.MultiAppender`. A failed write is an error, never nil.
 - `RecordToolCall` returns the NEW `StepID` of the first entry, and the NEW method `RecordToolOutcome` writes the outcome entry of an allowed step after its effect, linked to the first entry (decision 1 of `design.md`). A denial entry holds the cause in the existing field `Entry.Reason`, with `Entry.Outcome` `denied`, and a valid reason of the call in the change `callReason` (decision 7 of `design.md`). An outcome binds only to its own step, and a step has at most one outcome (decision 8 of `design.md`).
+- The key `stepEntry` is reserved: only the outcome path of the store writes it. A unique index on the NEW column `step_entry` refuses a second outcome (decision 9 of `design.md`).
 - `NewOrigin` accepts a block with only `approvalID` set. Its test changes (ADR 406, D3-2).
 - When the store cannot write the entry of a record, the adapter returns an error and leaves no entry. The `Toolset` of `dusty-run-names-delegation` then gives the call no effect and answers 503 with the NEW error code `audit.entry-write-unavailable` (ADR 406, D2-6). This change adds the code to the catalog.
 - Audit reads return the block and the reason. The chain check covers them. The hash input has no version and no path for old entries (ADR 380 decision 3).
