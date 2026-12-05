@@ -87,6 +87,9 @@ var (
 	ErrUnitMoved = errors.New("the unit moved to another collection")
 	// ErrMissingDependency reports a Config without a required port.
 	ErrMissingDependency = errors.New("missing dependency")
+	// ErrHousekeepingInstall reports a failure of the install of the
+	// housekeeping grants.
+	ErrHousekeepingInstall = errors.New("housekeeping install failed")
 	// ErrUnknownAction reports an action that no family classifies. The
 	// protected check of a group returns it, so that a new action fails
 	// closed until it is classified.

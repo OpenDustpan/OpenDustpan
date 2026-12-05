@@ -208,6 +208,7 @@ func testReviewInstallGrants(t *testing.T, s access.Store) {
 		t.Fatalf("install grants = %d rows of %d roles, want %d", len(rows), len(byRole), seededGrants())
 	}
 
+	var installAtMs int64
 	for _, p := range principal.HousekeepingPurposes() {
 		if _, ok := byRole[p.NamespaceRole()]; ok {
 			t.Fatalf("install grants hold the namespace role %q", p.NamespaceRole())
@@ -225,6 +226,15 @@ func testReviewInstallGrants(t *testing.T, s access.Store) {
 		if g.Subject != principalSubject(p.ID()) || g.Object.String() != identity.ServerObject().String() ||
 			g.CreatedBy != "@server" {
 			t.Fatalf("install grant of %s = %+v, want %s on @server from @server", p.Subject(), g, p.InstallationRole())
+		}
+		if g.CreatedAt.IsZero() || g.CreatedAt.UnixMilli() <= 0 {
+			t.Fatalf("install grant of %s created at %v, want the install time", p.Subject(), g.CreatedAt)
+		}
+		if installAtMs == 0 {
+			installAtMs = g.CreatedAt.UnixMilli()
+		}
+		if g.CreatedAt.UnixMilli() != installAtMs {
+			t.Fatalf("install grant of %s created at %d, want %d", p.Subject(), g.CreatedAt.UnixMilli(), installAtMs)
 		}
 	}
 }

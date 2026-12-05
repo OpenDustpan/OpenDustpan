@@ -19,6 +19,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/principal"
 )
 
 // Store is every persistence port the suite exercises: namespaces for
@@ -94,6 +95,7 @@ func Run(t *testing.T, newStore Factory) {
 		{name: "the server scope refuses an entry of another scope", test: testServerScopeRefusesNamespace},
 		{name: "a namespace append refuses the server scope", test: testNamespaceRefusesServerScope},
 		{name: "concurrent server scope appends form one valid chain", test: testConcurrentServerAppends},
+		{name: "a new store has the housekeeping install entries", test: testHousekeepingInstallEntries},
 		{name: "an unknown kind is refused and change is accepted", test: testChangeKind},
 		{name: "changes round-trip in canonical order with a valid chain", test: testChangesRoundTrip},
 		{name: "check finds a changed value", test: testCheckChangedChanges(
@@ -820,6 +822,52 @@ func testConcurrentServerAppends(t *testing.T, ts TestStore) {
 
 	checkSequencesUnique(t, listing, n)
 	checkStoredChain(t, listing)
+}
+
+// testHousekeepingInstallEntries proves that a new store has one audit
+// entry in the server scope for each housekeeping grant written at install.
+func testHousekeepingInstallEntries(t *testing.T, ts TestStore) {
+	t.Helper()
+
+	s := ts.Store
+	want := 0
+	for _, p := range principal.HousekeepingPurposes() {
+		if p.ActsOnInstallation() {
+			want++
+		}
+	}
+	if want == 0 {
+		t.Fatal("no housekeeping purpose acts on the installation")
+	}
+
+	listing, err := s.List(t.Context(), audit.ServerScope, audit.Page{Size: want + 10, Before: 0})
+	if err != nil {
+		t.Fatalf("list server audit entries: %v", err)
+	}
+	if len(listing.Entries) != want {
+		t.Fatalf("server audit entries = %d, want %d", len(listing.Entries), want)
+	}
+
+	for i := range listing.Entries {
+		e := listing.Entries[i]
+		if e.Subject != "@server" || e.Reason != "housekeeping grants of the install" {
+			t.Fatalf("install audit entry = %+v, want @server reason housekeeping grants of the install", e)
+		}
+		if e.Outcome != audit.OutcomeSuccess || e.Kind != audit.KindChange {
+			t.Fatalf("install audit entry = %+v, want success change", e)
+		}
+		if e.Object == "" {
+			t.Fatalf("install audit entry has no object: %+v", e)
+		}
+	}
+
+	check, err := s.Check(t.Context(), audit.ServerScope)
+	if err != nil {
+		t.Fatalf("check server audit chain: %v", err)
+	}
+	if !check.Valid || check.Checked != int64(want) {
+		t.Fatalf("server audit chain = %+v, want valid with %d entries", check, want)
+	}
 }
 
 // testChangeKind proves that the store keeps the kind change and refuses a

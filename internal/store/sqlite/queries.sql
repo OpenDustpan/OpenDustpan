@@ -1277,6 +1277,12 @@ UPDATE installation
 SET state = ?
 WHERE id = 1 AND state = ?;
 
+-- name: MarkHousekeepingInstalled :execrows
+-- Records the install time of the housekeeping grants, once.
+UPDATE installation
+SET housekeeping_installed_at_ms = ?
+WHERE id = 1 AND housekeeping_installed_at_ms IS NULL;
+
 -- name: RecordMaintenanceRevocation :exec
 -- Journals one write that only reduces access, when the installation is in
 -- maintenance mode, and nothing otherwise. A restore applies the journal
