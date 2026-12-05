@@ -183,4 +183,4 @@ both together.
 | [136](0136-stored-references-to-stable-ids-for-views-profiles-and-approvers.md) | Stored references to stable IDs for saved views, profiles and approvers | discussing |
 | [137](0137-install-of-a-private-pulumi-plugin-with-the-cli.md) | Install of a private Pulumi plugin with the CLI | draft |
 | [138](0138-post-quantum-readiness.md) | Post-quantum readiness | discussing; options chosen by the owner (2026-12-04) |
-| [139](0139-dusty-acts-on-short-approvals.md) | Dusty acts on short approvals, not on long delegations | discussing |
+| [139](0139-dusty-acts-on-short-approvals.md) | Dusty acts on short approvals, not on long delegations | accepted (ADR 402) |

@@ -1,13 +1,13 @@
 ---
 rfc: 139
 title: Dusty acts on short approvals, not on long delegations
-status: discussing
+status: accepted
 created: 2026-12-05
 ---
 
 # RFC 139. Dusty acts on short approvals, not on long delegations
 
-Status: discussing. This RFC changes no ADR. The owner decides the open questions, and an ADR comes only after the owner accepts the text.
+Status: accepted. The project owner accepted this RFC on 2026-12-05 as [ADR 402](../adr/0402-dusty-acts-on-short-approvals-not-on-long-delegations.md). See "Outcome".
 
 ## Problem
 
@@ -214,4 +214,14 @@ Not affected: `dusty-agent-principal-on-model-connect`, `benchmark-dusty-runs-wa
 
 ## Outcome
 
-Empty until the RFC is accepted (link the ADR) or dropped (say why).
+Accepted by the owner on 5 December 2026 as [ADR 402](../adr/0402-dusty-acts-on-short-approvals-not-on-long-delegations.md). The owner's words: "all approved as recommended except 2. (b) Also allow "for N hours"."
+
+The answers:
+
+1. Option (a). The scopes are once, session and always. Session and always are off for `operate` by default (ADR 402 decision 1).
+2. Option (b), with a change. "Allow always" takes an expiry of 1 day, 7 days, 30 days or no expiry, default 7 days, with an administrator cap. A scope "for N hours" is also allowed. At the owner's request, the PM set its bounds: N is a whole number from 1 to 24 under the same cap, off for `operate` by default, not ended by the end of the session, never renewed, and audited at the grant, each use, the expiry and the revocation (ADR 402 decisions 2 and 3).
+3. Option (a). The lifetimes of ADR 354 decision 3 stay only for a standing approval of scheduled work and for the token family of an outside client (ADR 402 decision 4).
+4. Option (a). `delegationID` becomes `approvalID` (ADR 402 decision 5).
+5. Option (a). Outside clients use the same model now (ADR 402 decision 6).
+
+Items 1 to 24 of the "Proposal" apply, with these answers (ADR 402 decision 7). Item 13 said that no time-boxed approval is offered beyond the expiry of a rule. The scope "for N hours" of answer 2 changes that.
