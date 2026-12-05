@@ -90,7 +90,7 @@ The server SHALL check the reason of each tool call of a run with `audit.Validat
 
 ### Requirement: No step without its entry
 
-The server SHALL run the effect of a tool call only when its audit entry is written, and SHALL answer 503 with the code audit.entry-write-unavailable when the entry of an allowed or a denied call cannot be written.
+The server SHALL write the audit entry of an allowed tool call before its effect, SHALL run the effect only when that entry is written, and SHALL answer 503 with the code audit.entry-write-unavailable when the entry of an allowed or a denied call cannot be written.
 
 #### Scenario: Entry of an allowed call fails
 - **WHEN** the audit store cannot write the entry of an allowed call
@@ -99,3 +99,15 @@ The server SHALL run the effect of a tool call only when its audit entry is writ
 #### Scenario: Denial entry fails
 - **WHEN** the audit store cannot write the denial entry of a refused call
 - **THEN** the call has no effect and fails with 503 and the code audit.entry-write-unavailable.
+
+### Requirement: An outcome entry follows the effect
+
+After the effect of an allowed tool call, the server SHALL write one outcome entry linked to the first entry by its step ID: done, or failed with the cause. When the outcome entry cannot be written, the server SHALL keep the effect and the first entry, and SHALL write one log line with the step ID.
+
+#### Scenario: Outcome after the effect
+- **WHEN** an allowed call runs its effect
+- **THEN** one outcome entry exists, linked to the first entry of the step, with the outcome success or the outcome failure and the cause.
+
+#### Scenario: Outcome entry fails
+- **WHEN** the audit store cannot write the outcome entry after the effect
+- **THEN** the effect stays, the first entry of the step still exists, and the server writes one log line with the step ID.

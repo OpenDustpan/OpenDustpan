@@ -1,5 +1,5 @@
 ---
-version: 4
+version: 5
 ---
 
 Issue: #4155
@@ -45,6 +45,7 @@ Evidence for the claims above:
 - The reason comes from the call and `audit.ValidateReason` checks it as it is on main (ADR 406, D3-1). The `Toolset` checks it first, in `dusty-run-names-delegation`. A refusal writes a denial entry with the fixed reason text "reason not valid" and no part of the invalid value. The adapter checks the reason again (defense in depth), and `audit.Entry.Validate` is the third layer.
 - An allowed record with a malformed approval ID is an error, and the adapter writes no entry.
 - For a record with `RevealCount` above 0, the adapter writes the tool entry and the reveal entry in one transaction, or neither, through the NEW port `audit.MultiAppender`. A failed write is an error, never nil.
+- `RecordToolCall` returns the NEW `StepID` of the first entry, and the NEW method `RecordToolOutcome` writes the outcome entry of an allowed step after its effect, linked to the first entry (decision 1 of `design.md`). A denial entry holds the cause in the existing field `Entry.Reason`, with `Entry.Outcome` `denied` (decision 7 of `design.md`).
 - `NewOrigin` accepts a block with only `approvalID` set. Its test changes (ADR 406, D3-2).
 - When the store cannot write the entry of a record, the adapter returns an error and leaves no entry. The `Toolset` of `dusty-run-names-delegation` then gives the call no effect and answers 503 with the NEW error code `audit.entry-write-unavailable` (ADR 406, D2-6). This change adds the code to the catalog.
 - Audit reads return the block and the reason. The chain check covers them. The hash input has no version and no path for old entries (ADR 380 decision 3).
@@ -118,7 +119,7 @@ Each quote is copied from the file in `docs/adr/`. The owner tags, the "Changed 
 - Quote, decision 16 (D3-3): "Unknown (which we can store) is different from malformed (which does not flush the ID)." and "A value that has the format of an approval ID, but names no approval, is stored in the denial entry. The entry says "unknown approval"." and "A value that does not have that format is not stored in the entry, also not in part. The entry says "malformed approval ID"." and "Each case has its own test. Each test sends its input directly to each layer, as if every other layer failed."
 - Quote, decision 13 (D2-6): "A denial entry that the server cannot write answers 503 with a new error code for a failed audit write. The call fails closed: the server does not do the step."
 - Effect: the reason comes from the call and is checked as it is, at three layers (the `Toolset` of `dusty-run-names-delegation`, the adapter, `audit.Entry.Validate`). `NewOrigin` accepts `approvalID` alone. The adapter checks the ID format at its own layer. A failed write is an error, and the `Toolset` answers 503 `audit.entry-write-unavailable` (NEW).
-- Not in the ADR: ADR 406 does not say that the effect of a step and its audit entry share one transaction. Its one use of "transaction" is decision 5 (D1-5): "The transaction of the end does all of these:", which is about the end of a session. ADR 120 decision 5 says only "Every tool call writes an audit entry", and `rg -n -i transaction` over ADRs 120, 126, 380, 402 and 406 finds no line about the step and its entry. Decision 1 of `design.md` keeps the words "same transaction as the step" from the earlier version of this change, and gives their build to `dusty-run-names-delegation`. It does not change them to "record before effect". This gap goes to the PM; it is not an open question of this change, because the build of the transaction is not in it.
+- Record before effect: decision 1 of `design.md` follows ADR 406 decision 13 (D2-6), line 84: "A denial entry that the server cannot write answers 503 with a new error code for a failed audit write. The call fails closed: the server does not do the step." The entry of an allowed step is written before the effect, and a failed write stops the step. The outcome entry after the effect links to that first entry. A failed outcome write leaves the effect and the first entry, and writes one log line with the step ID. When the effect is a write to the same store, one transaction for both is allowed but not required.
 - Conflict: none. ADR 406 changes the test of `NewOrigin`, which ADR 380 decision 2 allows.
 
 **ADR 126: The audit entry of an agent step** (not owner-tagged).

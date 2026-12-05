@@ -14,11 +14,11 @@ When the server adapter of the `ToolAuditor` port records an allowed tool call, 
 
 ### Requirement: denied-agent-call-is-audited
 
-When the adapter records a refused tool call, it SHALL write one denial entry that names the approval where known and the cause.
+When the adapter records a refused tool call, it SHALL write one denial entry that names the approval where known and the cause. The denial entry SHALL have `Entry.Outcome` `denied`, and SHALL hold the denial text and the cause in the existing field `Entry.Reason` of `audit.Entry` (`pkg/audit`). It SHALL add no field to `audit.Entry`.
 
 #### Scenario: call-outside-the-scope
 - **WHEN** the adapter records a refused call with a cause and a well-formed approval ID or no approval ID
-- **THEN** one denial entry exists that names the approval where known and the cause
+- **THEN** one denial entry exists with `Entry.Outcome` `denied`, that names the approval where known, and whose `Entry.Reason` holds the cause
 
 #### Scenario: unknown-approval
 - **WHEN** the adapter records a refused call whose approval ID passes the ID format check and whose cause is "unknown approval"
@@ -30,7 +30,7 @@ When the adapter records a refused tool call, it SHALL write one denial entry th
 
 ### Requirement: invalid-reason-is-refused
 
-The reason SHALL come from the call. When an agent call carries a reason that `audit.ValidateReason` refuses, the server SHALL refuse the call with `audit.reason-invalid`, SHALL repeat nothing of the input, and SHALL write one denial entry whose reason is the fixed text "reason not valid" and that holds no part of the invalid value. The adapter SHALL check the reason again and SHALL write no entry for a record whose reason `audit.ValidateReason` refuses.
+The reason SHALL come from the call. When an agent call carries a reason that `audit.ValidateReason` refuses, the server SHALL refuse the call with `audit.reason-invalid`, SHALL repeat nothing of the input, and SHALL write one denial entry whose `Entry.Reason` is the fixed text "reason not valid" and that holds no part of the invalid value. The adapter SHALL check the reason again and SHALL write no entry for a record whose reason `audit.ValidateReason` refuses.
 
 #### Scenario: refused-reason-denial-entry
 - **WHEN** the adapter records the denial of a call with an invalid reason, with the fixed reason text "reason not valid"
@@ -63,6 +63,34 @@ When the adapter records a tool call with `RevealCount` above 0, it SHALL write 
 #### Scenario: reveal-append-fails
 - **WHEN** the append of the reveal entry fails
 - **THEN** the adapter returns an error, and neither the tool entry nor the reveal entry exists
+
+### Requirement: multi-appender-is-atomic
+
+The `audit.MultiAppender` port SHALL append N entries atomically: in one transaction, under the namespace fence for `AppendAll`, with consecutive sequence numbers in one scope. On any error, it SHALL append none of them. The SQLite and the PostgreSQL store SHALL each pass its conformance rows.
+
+#### Scenario: all-or-none
+- **WHEN** a store fault stops the last of N entries
+- **THEN** the call returns an error and none of the N entries exists
+
+#### Scenario: fence-refusal
+- **WHEN** `AppendAll` gets a stale fence
+- **THEN** the call returns an error that wraps `namespace.ErrFenced` and no entry exists
+
+#### Scenario: one-invalid-entry-refuses-all
+- **WHEN** one of N entries fails validation
+- **THEN** the call returns `ErrInvalidEntry` and none of the N entries exists
+
+### Requirement: outcome-entry-links-the-step
+
+When the adapter records the outcome of an allowed step, it SHALL write one outcome entry with `Entry.Outcome` `success` or `failure`, the fixed cause of a failure in `Entry.Reason`, and one change with the key `stepEntry` that holds the sequence number of the first entry of the step. On an error, it SHALL return the error, SHALL write no outcome entry, and SHALL leave the first entry.
+
+#### Scenario: outcome-done
+- **WHEN** the adapter records the outcome `success` for the step ID that `RecordToolCall` returned
+- **THEN** one outcome entry exists with `Entry.Outcome` `success` and the change `stepEntry` that names the first entry
+
+#### Scenario: outcome-write-fails
+- **WHEN** the append of the outcome entry fails in the store
+- **THEN** the adapter returns an error, no outcome entry exists, and the first entry of the step still exists
 
 ### Requirement: read-agent-entries
 
