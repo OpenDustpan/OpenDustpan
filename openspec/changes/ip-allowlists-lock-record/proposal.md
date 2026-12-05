@@ -1,5 +1,5 @@
 ---
-version: 12
+version: 13
 ---
 
 Issue: #3373.
@@ -61,6 +61,13 @@ Each quote is copied from the file in `docs/adr/`. The "Changed by" chains and t
 - Quote (decision 1): "The static layer can lock each declared switch to on or to off, also a security switch."
 - Quote (decision 4): "A security switch is one of: the audit log, the hash chain, signed checkpoints, the MFA requirement, break-glass, revoke on removal, and the IP allowlist feature."
 - Effect: The IP allowlist feature is one switch. Owner decision 9: the setting `ipAllowlist.enabled` alone turns the namespace and token lists on, and the option `--ip-allowlists` stays as a static lock.
+- Conflict: none.
+
+**ADR 398: IP allowlists cannot go on without a list that holds the caller** (owner-tagged).
+
+- Changed by: none. Current rule: this ADR.
+- Quote (decision 1): "When the static layer locks `ipAllowlist.enabled` to on and no installation list is stored, the server refuses to start."
+- Effect: A test of this change that starts with the lock on stores an installation list first. The refusals are built by `ip-allowlists`, not by this change.
 - Conflict: none.
 
 **ADR 70 decision 29 and GLOSSARY.md "admin access report"** (ADR 219 decision 4 names the report).

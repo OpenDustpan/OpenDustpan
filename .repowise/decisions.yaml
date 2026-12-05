@@ -4471,3 +4471,15 @@ decisions:
   accepted_artifact: "docs/adr/0397-sign-in-subjects-never-change-and-the-trusted-header-has-no-plain-mode.md"
   evidence:
   - "docs/adr/0397-sign-in-subjects-never-change-and-the-trusted-header-has-no-plain-mode.md"
+- id: "adr-0398"
+  title: "ADR 398: IP allowlists cannot go on without a list that holds the caller"
+  decision: "1. **The server does not start with the lock on and no list (owner, 2026-12-05).** The static layer can lock `ipAllowlist.enabled` to on. If the store then holds no installation list, the server refuses to start. The start error names the option `--ip-allowlists` and the setting `ipAllowlist.enabled`. It also gives the command that stores a list.\n2. **The API refuses a write that gives \"on with no list\" (owner, 2026-12-05).** The API refuses such a write. In the result, the switch is on and the installation list is empty. Examples are a PATCH that turns the switch on, and a write that empties the list while the switch is on. The server stores no change.\n3. **The API refuses a write that locks out the caller (owner, 2026-12-05).** The API refuses such a write. In the result, the switch is on and the effective installation list does not hold the address of the caller. That address is the client address of the gate. It is never a forwarded header from a peer that is not trusted. The server stores no change.\n4. **Each refusal fails closed and has a record (owner, 2026-12-05).** A refused write gets a 400 answer with an error code. It also gets an audit entry with the caller, the scope and the reason. A refused start writes an error log line and exits with an error.\n5. **Deny-all stays as a second layer (owner, 2026-12-05).** At run time, the switch can be on with an empty list. An example cause is a store that lost the list. Then the gate still answers 403 to each address. Decisions 1 to 3 do not replace this rule."
+  reason: "The IP allowlist feature has one switch, the setting `ipAllowlist.enabled`. The static option `--ip-allowlists` is the lock of that switch (ADR 219). The spec of the feature says: when the feature is on and the installation list is empty, the server denies each address. A project manager wrote that rule. It was not an owner decision."
+  scope:
+  - "docs/adr/0398-ip-allowlists-cannot-go-on-without-a-list-that-holds-the-caller.md"
+  currency: "active"
+  source: "adr"
+  accepted_at: "2026-12-05"
+  accepted_artifact: "docs/adr/0398-ip-allowlists-cannot-go-on-without-a-list-that-holds-the-caller.md"
+  evidence:
+  - "docs/adr/0398-ip-allowlists-cannot-go-on-without-a-list-that-holds-the-caller.md"
