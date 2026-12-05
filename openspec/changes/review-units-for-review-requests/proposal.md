@@ -102,7 +102,7 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 > 6. **A preview rule can apply to its own forks (owner, 2026-12-05).** Q55-1. This amends ADR 267 decision 9. The submit of a preview rule of RFC 55 can start an apply. It does so only on the forks that the rule made. Each gate and each approval rule of the fork applies, as for any change. No other automatic start applies.
 
-- Changed by: ADR 409 extends decisions 3, 5 and 9 and changes decision 8; ADR 412 extends decision 3. Current rule: "this ADR, with ADR 409, 412". Pull request 4786 adds "ADR 413 changes decision 6" (lead, 2026-12-05).
+- Changed by: ADR 409 extends decisions 3, 5 and 9 and changes decision 8; ADR 412 extends decision 3; "ADR 413 changes decision 6: an apply on each push of a review unit in the mode `apply` is the only added automatic start." Current rule: "this ADR, with ADR 409, 412, 413".
 - Effect: the setting `reviewUnits.afterDestroy` is required and has no default. Turning the setting on with no runner pool gives 409. The owner decision on the review unit apply credential cites decision 6 for the apply on each push. Each gate and each approval rule of the review unit applies to that apply.
 - Conflict: none.
 
@@ -110,9 +110,9 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 > 9. **A trigger starts a plan and nothing else.**
 
-- Changed by: ADR 407 changes decision 9, for the forks of a preview rule only. Current rule: "this ADR, with ADR 273, 299, 307, 310, 369, 370, 407". Pull request 4786 adds "ADR 413 changes decision 9" (lead, 2026-12-05).
+- Changed by: ADR 407 changes decision 9, for the forks of a preview rule only; "ADR 413 changes decision 9: an apply on each push of a review unit in the mode `apply` is the only added automatic start." Current rule: "this ADR, with ADR 273, 299, 307, 310, 369, 370, 407, 413".
 - Effect: a run trigger still starts a plan only. The apply of a review unit is not a run trigger. It is the update on each push of ADR 412 decision 3, with the credential of the owner decision on the review unit apply credential. An apply on each push of a review unit in the mode `apply` is the only added automatic start (lead, 2026-12-05).
-- Conflict: none. ADR 413 decision 7 records the change of ADR 407 decision 6 and ADR 267 decision 9, with the reverse "Changed by" items (pull request 4786).
+- Conflict: none. ADR 413 decision 7 records the change of ADR 407 decision 6 and ADR 267 decision 9, with the reverse "Changed by" items.
 
 **ADR 411: Gate and approval rules live in a profile or in the repository** (owner, 2026-12-05)
 
@@ -146,19 +146,25 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 > 6. **A static secret with no access (lead, 2026-12-05).** A static secret with no access goes to plans and to applies.
 
-- Changed by: none on main. Pull request 4786 adds decision 7 (below), with a lead amendment that refines decision 5 (lead, 2026-12-05). Current rule: "this ADR".
+- Changed by: none. Decision 7 (below) refines decision 5 for the mode `apply` (lead, 2026-12-05). Current rule: "this ADR".
 - Effect: design decision 6. In plan-only mode, the plan of a review unit opens the flagged read entries of its source unit (decision 5). In the mode `apply`, it opens the flagged read entries of the sandbox profile. Decision 5 answered for plan-only review units, before a review unit had an apply credential. This closes QRU-2.
 - Conflict: none.
 
-**The owner decision on the review unit apply credential** (owner, 2026-12-05). Pull request 4786 records it as ADR 413 decision 7. It is not on main yet, so this check gives its words as text and quotes no line of an ADR:
+**ADR 413 decision 7: The credential of a review unit apply** (owner, 2026-12-05)
 
-- "The `reviewUnits` setting names a sandbox profile. That profile's write entries carry their own audited flag, "allowed for review-unit applies". The profile owner sets it. It is separate from the untrusted-preview flag. The server judges nothing about the key."
-- "A review unit applies on each push (ADR 407 d6, ADR 412 d3) with those flagged write entries. Its plans use flagged read entries (ADR 413). The preview approvals and the input-path rules of RFC 143 apply to both."
-- "With no sandbox profile named, or no flagged write entry, review units are plan-only. The API and the plan comment say so, with the reason. No silent fallback."
+> 7. **The credential of a review unit apply (owner, 2026-12-05).**
+>    - The setting `reviewUnits` names a sandbox profile.
+>    - A write entry of that profile can carry its own flag, "allowed for review-unit applies".
+>    - The profile owner sets this flag. Setting the flag writes an audit entry.
+>    - A review unit applies on each push (ADR 407 decision 6, ADR 412 decision 3). The apply uses the flagged write entries.
+>    - When `reviewUnits` names no sandbox profile, review units are plan-only.
+>    - When the profile has no flagged write entry, review units are plan-only.
+>    - In plan-only mode, the API and the plan comment say so, with the reason. There is no silent fallback.
+
 - Effect: design decisions 2, 6 and 7. The setting `reviewUnits` gets `sandboxProfile`. The effective mode and its reason are in the API and the summary comment.
 - Conflict: none.
 
-**Lead decisions (lead, 2026-12-05)**, recorded in pull request 4786 and in this change:
+**Lead decisions (lead, 2026-12-05)**, partly recorded in ADR 413 decision 7 and all recorded in this change:
 
 - In the mode `apply`, plans read the flagged read entries of the sandbox profile. In plan-only mode, they read those of the source unit. This refines ADR 413 decision 5.
 - An apply on each push of a review unit in the mode `apply` is the only added automatic start. ADR 413 decision 7 changes ADR 407 decision 6 and ADR 267 decision 9.
