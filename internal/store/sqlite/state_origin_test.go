@@ -347,7 +347,7 @@ func pendingStateWrite(t *testing.T, w workspace.Workspace, jobID string) worksp
 		Sealed: true, SensitiveMarks: nil, RestoredFrom: "", FenceBy: "",
 		ClientEncrypted: workspace.ClientEncryptedNo,
 		Origin:          identity.StateOrigin{Job: jobID, Commit: ""},
-		Received:        workspace.UploadReceipt{},
+		Received:        workspace.UploadReceipt{MD5: [16]byte{}, Size: 0},
 	}
 }
 

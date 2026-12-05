@@ -807,7 +807,7 @@ func newListStateHandler(t *testing.T) *tfe.Handler {
 			SensitiveMarks:  nil,
 			FenceBy:         tc.fenceBy,
 			UnlockedWrite:   tc.unlockedWrite, Origin: identity.StateOrigin{Job: "", Commit: ""},
-			Received: workspace.UploadReceipt{},
+			Received: workspace.UploadReceipt{MD5: [md5.Size]byte{}, Size: 0},
 		})
 	}
 

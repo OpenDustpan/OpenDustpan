@@ -475,7 +475,7 @@ func (stubWorkspaces) BeginStateInCollection(
 			SensitiveMarks:  nil,
 			FenceBy:         "",
 			UnlockedWrite:   false, Origin: identity.StateOrigin{Job: "", Commit: ""},
-			Received: workspace.UploadReceipt{},
+			Received: workspace.UploadReceipt{MD5: [md5.Size]byte{}, Size: 0},
 		},
 	}, nil
 }
@@ -555,7 +555,7 @@ func stubStateVersion() workspace.StateVersion {
 		SensitiveMarks:  nil,
 		FenceBy:         "",
 		UnlockedWrite:   false, Origin: identity.StateOrigin{Job: "", Commit: ""},
-		Received: workspace.UploadReceipt{},
+		Received: workspace.UploadReceipt{MD5: [md5.Size]byte{}, Size: 0},
 	}
 }
 

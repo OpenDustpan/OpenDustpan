@@ -359,6 +359,6 @@ func FromStateVersionRow(row StateVersionRow) (workspace.StateVersion, error) {
 		FenceBy:         row.FencedBy, UnlockedWrite: row.UnlockedWrite,
 		SensitiveMarks: marks, ClientEncrypted: clientEncryptedBit(row.ClientEncrypted),
 		Origin:   identity.StateOrigin{Job: "", Commit: ""},
-		Received: workspace.UploadReceipt{},
+		Received: workspace.UploadReceipt{MD5: [md5.Size]byte{}, Size: 0},
 	}, nil
 }

@@ -204,7 +204,7 @@ func pendingStateVersion(ws workspace.Workspace) workspace.StateVersion {
 		ClientEncrypted: workspace.ClientEncryptedNo, SensitiveMarks: nil,
 		RestoredFrom: "", FenceBy: "",
 		Origin:   identity.StateOrigin{Job: "", Commit: ""},
-		Received: workspace.UploadReceipt{},
+		Received: workspace.UploadReceipt{MD5: [16]byte{}, Size: 0},
 	}
 }
 
