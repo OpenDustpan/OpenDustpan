@@ -21,7 +21,7 @@ Trigger holds an unexported paths field that only NewTrigger sets, so no stored 
 | --- | --- | --- |
 | boundary check | NewTrigger rejects an invalid paths pattern. | Save a trigger with dot-dot, absolute and empty patterns and show the refusal. |
 | fail closed | The dispatcher refuses a fork push or a missing fork flag with an audit entry. | Send a fork push and show that no plan starts. |
-| authorize at point of use | Each profile open of a forge plan checks the branch protection again and opens no profile for a branch that is not protected. | Start a forge plan of an unprotected branch that needs a profile and show `job.ErrSecretsWithheld` and no open. |
+| authorize at point of use | Each profile open of a forge plan checks the branch protection again and opens no profile for a branch that is not protected. | Start a forge plan of an unprotected branch that needs a profile and show `job.ErrSecretsWithheld` and no open. Start a forge plan of a protected branch, remove the protection before the profile open, and show no open and a denied audit entry. |
 
 ## Diagrams
 
