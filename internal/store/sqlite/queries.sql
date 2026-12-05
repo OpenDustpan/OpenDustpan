@@ -1292,6 +1292,99 @@ WHERE (SELECT state FROM installation WHERE id = 1) = 'maintenance';
 DELETE FROM maintenance_revocations
 WHERE (SELECT state FROM installation WHERE id = 1) <> 'maintenance';
 
+-- name: ReadMaintenanceRevocations :many
+-- The revocation journal of the file, in the order of the writes. A restore
+-- reads it from the staged file, and applies it with the Replay queries below.
+SELECT id, kind, target, end_reason, actor, object, at_ms FROM maintenance_revocations ORDER BY id;
+
+-- name: ReplayDisablePrincipal :execrows
+-- Replays the disable of a principal. The last enabled break-glass account
+-- stays enabled, as in DisablePrincipal: a restore must not leave the
+-- installation with no way in.
+UPDATE principals SET disabled_at_ms = CAST(sqlc.arg('at_ms') AS INTEGER), updated_at_ms = CAST(sqlc.arg('at_ms') AS INTEGER)
+WHERE principals.id = sqlc.arg('target') AND principals.deleted_at_ms IS NULL AND principals.disabled_at_ms IS NULL
+  AND (principals.break_glass = 0 OR EXISTS (
+    SELECT 1 FROM principals o
+    WHERE o.id <> principals.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace = ''
+      AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL
+  ));
+
+-- name: ReplayDisableProvider :execrows
+-- Replays the disable of a sign-in provider. It only disables a provider that
+-- is enabled.
+UPDATE sign_in_providers SET enabled = 0, updated_at_ms = CAST(sqlc.arg('at_ms') AS INTEGER), version = version + 1
+WHERE provider_id = sqlc.arg('target') AND enabled = 1;
+
+-- name: ReplayEndProviderSessions :execrows
+-- Replays the end of the live sessions of the principals of a sign-in
+-- provider: the subjects of the provider start with its ID and a colon.
+UPDATE sessions SET ended_at_ms = CAST(sqlc.arg('at_ms') AS INTEGER), end_reason = sqlc.arg('end_reason')
+WHERE ended_at_ms IS NULL AND principal_id IN (
+  SELECT id FROM principals
+  WHERE substr(subject, 1, length(CAST(sqlc.arg('target') AS TEXT)) + 1) = CAST(sqlc.arg('target') AS TEXT) || ':');
+
+-- name: ReplayEndSession :execrows
+-- Replays the end of a session. It only ends a live session.
+UPDATE sessions SET ended_at_ms = CAST(sqlc.arg('at_ms') AS INTEGER), end_reason = sqlc.arg('end_reason')
+WHERE id = sqlc.arg('target') AND ended_at_ms IS NULL;
+
+-- name: ReplayEndTempAdmin :execrows
+-- Replays the end of a temporary administrator. It only ends a live one.
+UPDATE temp_admins SET ended_at_ms = CAST(sqlc.arg('at_ms') AS INTEGER)
+WHERE principal_id = sqlc.arg('target') AND ended_at_ms IS NULL;
+
+-- name: ReplayReleaseRunnerClaims :execrows
+-- Replays the release of the live claims of a retired runner, as
+-- Runners.Retire does.
+UPDATE durable_operations SET claim_owner = NULL, claim_expires_at_ms = 0
+WHERE state = 'running' AND claim_owner = CAST(sqlc.arg('target') AS TEXT);
+
+-- name: ReplayRetireRunner :execrows
+-- Replays the retire of a runner. It only retires a runner that is live.
+UPDATE runners SET retired_at_ms = CAST(sqlc.arg('at_ms') AS INTEGER)
+WHERE id = sqlc.arg('target') AND retired_at_ms = 0;
+
+-- name: ReplayRevokeGrant :execrows
+-- Replays the revoke of a grant. It only revokes a grant that is live.
+UPDATE grants SET revoked_at_ms = CAST(sqlc.arg('at_ms') AS INTEGER), revoked_by = sqlc.arg('revoked_by')
+WHERE id = sqlc.arg('target') AND revoked_at_ms IS NULL;
+
+-- name: ReplayRevokeJoinToken :execrows
+-- Replays the revoke of a runner join token. It only revokes a token that is
+-- neither revoked nor used.
+UPDATE runner_join_tokens SET revoked_at_ms = CAST(sqlc.arg('at_ms') AS INTEGER)
+WHERE id = sqlc.arg('target') AND revoked_at_ms = 0 AND used_at_ms = 0;
+
+-- name: ReplayRevokeToken :execrows
+-- Replays the revoke of an access token. It only revokes a live token.
+UPDATE access_tokens SET revoked_at_ms = CAST(sqlc.arg('at_ms') AS INTEGER)
+WHERE id = sqlc.arg('target') AND revoked_at_ms IS NULL;
+
+-- name: ReplayTempAdminDisablePrincipal :execrows
+-- Replays the disable of the principal of a temporary administrator whose
+-- time ended.
+UPDATE principals SET disabled_at_ms = CAST(sqlc.arg('at_ms') AS INTEGER)
+WHERE id = sqlc.arg('target') AND deleted_at_ms IS NULL AND disabled_at_ms IS NULL;
+
+-- name: ReplayTempAdminRemoveMemberships :execrows
+-- Replays the end of the group memberships of the principal of a temporary
+-- administrator whose time ended.
+UPDATE group_members SET removed_at_ms = CAST(sqlc.arg('at_ms') AS INTEGER)
+WHERE principal_id = sqlc.arg('target') AND removed_at_ms IS NULL;
+
+-- name: ReplayTempAdminRevokeGrants :execrows
+-- Replays the revoke of the grants to the principal of a temporary
+-- administrator whose time ended.
+UPDATE grants SET revoked_at_ms = CAST(sqlc.arg('at_ms') AS INTEGER), revoked_by = sqlc.arg('revoked_by')
+WHERE subject_kind = 'principal' AND subject_id = sqlc.arg('target') AND revoked_at_ms IS NULL;
+
+-- name: ReplayTempAdminRevokeTokens :execrows
+-- Replays the revoke of the live access tokens of the principal of a
+-- temporary administrator whose time ended.
+UPDATE access_tokens SET revoked_at_ms = CAST(sqlc.arg('at_ms') AS INTEGER)
+WHERE principal_id = sqlc.arg('target') AND revoked_at_ms IS NULL AND disabled_at_ms IS NULL
+  AND expires_at_ms > CAST(sqlc.arg('at_ms') AS INTEGER);
+
 -- name: GetInstallationKind :one
 -- The installation kind: dev, production or NULL before the first claim. The
 -- migration seeds the one row; a missing row is a fault.

@@ -17,14 +17,14 @@ func TestReplayPlanCoversEveryKind(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
 
-			steps, ok := replayPlan("live", kind)
+			steps, ok := replayPlan(kind)
 			if !ok || len(steps) == 0 {
 				t.Fatalf("replayPlan has no plan for the kind %q", kind)
 			}
 		})
 	}
 
-	if _, ok := replayPlan("live", "unknown"); ok {
+	if _, ok := replayPlan("unknown"); ok {
 		t.Fatal("replayPlan has a plan for a kind that is not a journal kind")
 	}
 }
