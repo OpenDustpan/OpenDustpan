@@ -132,6 +132,22 @@ A step SHALL have at most one outcome. The store SHALL refuse a second outcome w
 - **WHEN** an outcome entry holds a `stepEntry` value of `0`, `-1`, `01` or `x`, or a `stepEntry` change with an old value
 - **THEN** the store returns `ErrInvalidEntry` and writes no entry
 
+### Requirement: restore-checks-step-entry
+
+A restore SHALL derive the `step_entry` column of each staged audit entry from its hashed `stepEntry` change. It SHALL refuse the restore with `backup.ErrCorrupt` when the column and the change differ, or when only one of them is set. The refusal SHALL come before the swap and SHALL write nothing to the live tables.
+
+#### Scenario: restore-step-entry-mismatch
+- **WHEN** a restored SQLite or PostgreSQL backup holds an audit entry whose `step_entry` column differs from its `stepEntry` change
+- **THEN** the restore fails with `backup.ErrCorrupt`, writes nothing to the live tables, and its refusal is audited
+
+#### Scenario: restore-step-entry-without-change
+- **WHEN** a restored SQLite or PostgreSQL backup holds an audit entry with a `step_entry` column and no `stepEntry` change
+- **THEN** the restore fails with `backup.ErrCorrupt`, writes nothing to the live tables, and its refusal is audited
+
+#### Scenario: restore-change-without-step-entry
+- **WHEN** a restored SQLite or PostgreSQL backup holds an audit entry with a `stepEntry` change and a NULL `step_entry` column
+- **THEN** the restore fails with `backup.ErrCorrupt`, writes nothing to the live tables, and its refusal is audited
+
 ### Requirement: read-agent-entries
 
 When an authorized caller lists audit entries, the server SHALL return the agent block and the reason of each agent entry, and SHALL refuse a read of a scope that the caller may not read.
