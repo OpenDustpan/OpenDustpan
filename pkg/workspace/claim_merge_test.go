@@ -488,3 +488,47 @@ func TestCapabilityRetry_SameContentSucceeds(t *testing.T) {
 		t.Fatalf("retry created different version %s vs %s", first.ID, second.ID)
 	}
 }
+
+func TestMergeStateUpload(t *testing.T) {
+	t.Parallel()
+
+	f := newFixtureSized(t, openFixtureBlobs(t), blobguardtest.None{}, nil, 1<<20)
+	ctx := t.Context()
+	if _, err := f.svc.Lock(ctx, f.ws.ID, "alice", "apply"); err != nil {
+		t.Fatalf("lock: %v", err)
+	}
+	baseContent := `{"version":4,"serial":1,"lineage":"l1","outputs":{},"resources":[{"mode":"managed","type":"null_resource","name":"a","provider":"provider[\"registry.opentofu.org/hashicorp/null\"]","instances":[{"schema_version":0,"attributes":{"id":"a0"}}]}]}`
+	if err := f.push(t, newState("l1", 1, baseContent), baseContent); err != nil {
+		t.Fatalf("push base: %v", err)
+	}
+	base, err := f.svc.Current(ctx, f.ws.ID)
+	if err != nil {
+		t.Fatalf("current: %v", err)
+	}
+	if _, err = f.svc.Unlock(ctx, f.ws.ID, "alice"); err != nil {
+		t.Fatalf("unlock: %v", err)
+	}
+	registerClaim(t, f, "job-a", base.ID, "null_resource.a")
+
+	jobCtx := workspace.WithJob(ctx, "job-a")
+	pending, err := f.svc.BeginState(jobCtx, f.ws.ID, "alice", workspace.NewState{
+		Lineage: "l1",
+		MD5:     md5Hex([]byte(`{"version":4,"serial":2,"lineage":"l1","outputs":{},"resources":[{"mode":"managed","type":"null_resource","name":"a","provider":"provider[\"registry.opentofu.org/hashicorp/null\"]","instances":[{"schema_version":0,"attributes":{"id":"a1"}}]}]}`)),
+		Serial:  2,
+		Force:   false,
+	})
+	if err != nil {
+		t.Fatalf("begin state: %v", err)
+	}
+	if pending.Version.Origin.Job != "job-a" {
+		t.Fatalf("origin job = %q, want job-a", pending.Version.Origin.Job)
+	}
+
+	merged, err := f.svc.MergeStateUpload(ctx, pending.Version, []byte(`{"version":4,"serial":2,"lineage":"l1","outputs":{},"resources":[{"mode":"managed","type":"null_resource","name":"a","provider":"provider[\"registry.opentofu.org/hashicorp/null\"]","instances":[{"schema_version":0,"attributes":{"id":"a1"}}]}]}`))
+	if err != nil {
+		t.Fatalf("merge: %v", err)
+	}
+	if merged.Serial != 2 {
+		t.Fatalf("serial = %d, want 2", merged.Serial)
+	}
+}
