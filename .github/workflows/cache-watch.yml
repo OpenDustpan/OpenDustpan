@@ -1,0 +1,53 @@
+# Watches the GitHub Actions cache of the repository. Near the cache limit,
+# GitHub removes the least recently used entries, also entries that a job
+# needs. From 80% of the limit, the job writes a warning with the 3 key
+# prefixes that use the most space. From 90%, the job fails, so that GitHub
+# sends a notification. The summary of each run lists the use of each prefix.
+name: cache-watch
+
+on:
+  schedule:
+    - cron: "7,37 * * * *"
+  workflow_dispatch:
+
+permissions:
+  actions: read
+
+concurrency:
+  group: cache-watch
+  cancel-in-progress: false
+
+jobs:
+  usage:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - name: Compare the cache use with the limit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          limit_gb=$(gh api "repos/$GH_REPO/actions/cache/storage-limit" --jq .max_cache_size_gb)
+          used=$(gh api "repos/$GH_REPO/actions/cache/usage" --jq .active_caches_size_in_bytes)
+          [[ "$limit_gb" =~ ^[0-9]+$ && "$used" =~ ^[0-9]+$ ]] || { echo "::error::the cache API gave no number"; exit 1; }
+          limit=$(( limit_gb * 1024 * 1024 * 1024 ))
+          pct=$(( used * 100 / limit ))
+          # A key without its commit and run: gobuild-Linux-go-main, for example.
+          prefixes=$(gh cache list --limit 1000 --json key,sizeInBytes --jq '
+            map({p: (.key | sub("-[0-9a-f]{40}(-.*)?$"; "") | sub("-[0-9a-f]{64}$"; "")), s: .sizeInBytes})
+            | group_by(.p) | map({p: .[0].p, n: length, s: (map(.s) | add)})
+            | sort_by(-.s) | .[] | "\(.s / 1048576 | floor) MiB  \(.n) entries  \(.p)"')
+          {
+            echo "### Actions cache: $(( used / 1048576 )) MiB of $limit_gb GiB ($pct%)"
+            echo '```'
+            echo "$prefixes"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          top=$(echo "$prefixes" | head -3 | tr '\n' ';')
+          if [ "$pct" -ge 90 ]; then
+            echo "::error title=Actions cache at its limit::$pct% of $limit_gb GiB is used. The largest prefixes: $top"
+            exit 1
+          elif [ "$pct" -ge 80 ]; then
+            echo "::warning title=Actions cache near its limit::$pct% of $limit_gb GiB is used. The largest prefixes: $top"
+          fi
