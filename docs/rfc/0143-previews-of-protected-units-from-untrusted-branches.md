@@ -68,7 +68,9 @@ ADR 411 records direction 3. It changes ADR 230 decision 1 and ADR 222 decision 
 The owner expects direction 5 to steer other features toward work in each integration mode.
 
 - **Change approvals in mode 4.** ADR 299 decision 1 gives mode 4 "no approval". Preview approvals in mode 4 change that for previews. Change approvals in mode 4 could use the same comment path. A later RFC decides that.
-- **Review units.** A review unit (ADR 405 decision 2) plans an untrusted ref too. Its plan uses the same gate and the same comment approvals, in each mode. Review units may move out of milestone 5. The lead asked the owner, and the plan does not change until the owner answers. QRU-2, QRU-3 and the claim of open question 2 depend on that answer.
+- **Review units.** A review unit (ADR 405 decision 2) plans an untrusted ref too. Its plan uses the same gate and the same comment approvals, in each mode. A review unit is an ephemeral unit that a review request starts and ends (owner, 2026-12-05). One ephemeral-unit model has two origins: a blueprint and a review request.
+  - Proposal of the lead (waits for the answer to open question 1): a review unit runs with the preview credential of its source unit. Its plans and applies use the preview approvals and the input-path rules of this RFC.
+  - Call of the lead: the token claim `unit_origin` is not added. The preview credential limits what branch code can reach.
 
 ## Options
 
@@ -181,7 +183,7 @@ These two items are calls of the lead and the PM (2026-12-05). They are not owne
 
 ## Open questions
 
-These need the owner.
+This needs the owner.
 
 1. **An untrusted ref with a static-key profile.** (a) Refuse to open such a profile for an untrusted ref, whatever the gate says. (b) Allow it with an opt-in that a person records, with a fresh authentication and an audit entry. A static key has no short lifetime, so a leak lasts until a person rotates it.
    - Owner input (2026-12-05): the server cannot detect an unsafe static key. A read-only kubeconfig and a root token look the same. Some teams use static keys for good reasons, and a move to OIDC and the proxy takes time.
@@ -190,7 +192,6 @@ These need the owner.
      - The profile owner can set an explicit flag "allowed for untrusted previews" on a credential. The server stores and audits the flag. The server makes no judgement about the key itself.
      - A flagged credential opens for a preview under the input-path rules. An unflagged credential opens only after a preview approval.
      - The docs and the console recommend the job proxy. The proxy is never required.
-2. **A new token claim `unit_origin`.** A review unit (ADR 405 decision 2) could get the claim `unit_origin` and the stable ID of its source unit. A cloud trust policy can then tell a review unit from the production unit. The claim also feeds the open questions QRU-2 and QRU-3 of the review units. ADR 205 decision 1 calls the claim set a one-way door, so a new claim needs care.
 
 ## ADR check
 
