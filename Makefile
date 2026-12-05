@@ -156,7 +156,7 @@ trufflehog: ## TruffleHog: verified secrets in the Git history.
 	python3 -I scripts/trufflehog-gate.py --selftest
 	python3 -I scripts/trufflehog-gate.py scan -- trufflehog git file://. --branch=HEAD --results=verified,unknown --no-update --exclude-paths=.trufflehog-exclude-paths.txt
 
-# The same platform pairs as scripts/release-build.sh. The release archives
+# The same platform pairs as the release tool (cmd/release). The release archives
 # and the container image ship these files (third_party_licenses/).
 RELEASE_PLATFORMS := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64
 
@@ -213,24 +213,25 @@ release-record-check: ## Check the release record: the cases that need no tag, o
 ifeq ($(origin VERSION),command line)
 	./scripts/check-release-record.sh "$$RELEASE_VERSION"
 else
-	go test ./internal/releaserecord -run 'TestCheckReleaseRecordRefuses|TestReleaseBuildChecksTheRecordFirst|TestReleaseRecordTargetMode' -count=1
+	go test ./internal/releaserecord -run 'TestCheckReleaseRecordRefuses|TestReleaseRecordTargetMode' -count=1
+	go test ./internal/release -run 'TestBuildChecksTheRecordFirst' -count=1
 endif
 
 # The release archives of one version: make release-build VERSION=v0.1.0. The
-# archives and SHA256SUMS go to RELEASE_DIR. The script refuses a version that
-# the release record does not list. The version goes to the script through the
-# environment, so that a shell never reads it as code.
+# archives and SHA256SUMS go to RELEASE_DIR. The release tool (cmd/release)
+# refuses a version that the release record does not list. The version goes to
+# the tool through the environment, so that a shell never reads it as code.
 RELEASE_DIR ?= /var/tmp/opendustpan-release/$(VERSION)
 
 release-build: export RELEASE_VERSION := $(VERSION)
 release-build: export RELEASE_OUT := $(RELEASE_DIR)
 release-build: ## Build the four release archives and SHA256SUMS: VERSION=vX.Y.Z, in RELEASE_DIR.
-	./scripts/release-build.sh "$$RELEASE_VERSION" "$$RELEASE_OUT"
+	go run ./cmd/release build "$$RELEASE_VERSION" "$$RELEASE_OUT"
 
 release-verify: export RELEASE_VERSION := $(VERSION)
 release-verify: export RELEASE_OUT := $(RELEASE_DIR)
 release-verify: ## Check the archives and SHA256SUMS of one version: VERSION=vX.Y.Z, in RELEASE_DIR.
-	./scripts/release-verify.sh "$$RELEASE_VERSION" "$$RELEASE_OUT"
+	go run ./cmd/release verify "$$RELEASE_VERSION" "$$RELEASE_OUT"
 
 # The pull request body and the author email of each commit of the pull
 # request, one per line. They have no defaults: CI passes both files, and a

@@ -1644,7 +1644,7 @@ func workflowPinRunMutations() []workflowMutation {
 			"archives-build",
 			"version as data",
 			func(s string) string {
-				old := "run: ./scripts/release-build.sh \"$RELEASE_VERSION\" \"$RELEASE_OUT\""
+				old := "run: go run ./cmd/release build \"$RELEASE_VERSION\" \"$RELEASE_OUT\""
 				return strings.Replace(s, old, "run: echo \"${{ github.ref_name }}\"", 1)
 			},
 		},
@@ -1653,8 +1653,8 @@ func workflowPinRunMutations() []workflowMutation {
 			"archives-build",
 			"no env declaration",
 			func(s string) string {
-				old := "          RELEASE_VERSION: ${{ github.ref_name }}\n          RELEASE_OUT: ${{ runner.temp }}/release\n        run: ./scripts/release-build.sh"
-				return strings.Replace(s, old, "        run: ./scripts/release-build.sh", 1)
+				old := "          RELEASE_VERSION: ${{ github.ref_name }}\n          RELEASE_OUT: ${{ runner.temp }}/release\n        run: go run ./cmd/release build"
+				return strings.Replace(s, old, "        run: go run ./cmd/release build", 1)
 			},
 		},
 		{

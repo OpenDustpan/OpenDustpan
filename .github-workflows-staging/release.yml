@@ -48,8 +48,8 @@ jobs:
           persist-credentials: false
 
       # Defense in depth: the job guard accepts each tag that starts with v,
-      # and the build script has its own version allowlist; this step stays
-      # so that the job does not rely on the job guard or on the build script.
+      # and the release tool has its own version allowlist; this step stays
+      # so that the job does not rely on the job guard or on the release tool.
       - name: Check that the tag is a final version tag
         env:
           TAG: ${{ github.ref_name }}
@@ -68,7 +68,7 @@ jobs:
         env:
           RELEASE_VERSION: ${{ github.ref_name }}
           RELEASE_OUT: ${{ runner.temp }}/release
-        run: ./scripts/release-build.sh "$RELEASE_VERSION" "$RELEASE_OUT"
+        run: go run ./cmd/release build "$RELEASE_VERSION" "$RELEASE_OUT"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -90,6 +90,11 @@ jobs:
           ref: ${{ github.ref }}
           persist-credentials: false
 
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-archives
@@ -100,8 +105,8 @@ jobs:
           RELEASE_VERSION: ${{ github.ref_name }}
           RELEASE_OUT: ${{ runner.temp }}/release
         run: |
-          ./scripts/release-verify.sh "$RELEASE_VERSION" "$RELEASE_OUT"
-          # Defense in depth: the verify script compares each checksum too;
+          go run ./cmd/release verify "$RELEASE_VERSION" "$RELEASE_OUT"
+          # Defense in depth: the verify step compares each checksum too;
           # this check stays so that the file that the next job uploads is
           # checked by a second tool.
           (cd "$RELEASE_OUT" && sha256sum --check --strict SHA256SUMS)
@@ -358,6 +363,12 @@ jobs:
             echo "::error::Not a final version tag (vX.Y.Z with no suffix). This run creates no release."
             exit 1
           fi
+
+      # The upload script builds the release tool to verify the set again.
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
