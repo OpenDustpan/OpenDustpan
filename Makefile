@@ -328,18 +328,9 @@ GO_TEST_TIMEOUT := 20m
 # STORE_TEST_TIMEOUT. Set TEST_TIMEOUT to change the limit.
 TEST_TIMEOUT ?= 45m
 
-# With -race the compiler also adds checkptr checks to every package. In the
-# SQLite engine, which is C translated to Go with much unsafe pointer
-# arithmetic, these checks took about 30% of the CPU of the SQLite store
-# tests. RACE_TEST_FLAGS turns checkptr off for modernc.org/... only: the race
-# detector stays on for all code, and checkptr stays on for our own code. On
-# 4 cores, the dev data suite of internal/store/sqlite used 904 s of user CPU with
-# the checks and 647 s without them. The cost: checkptr does not find unsafe
-# pointer misuse inside those modules, which we do not maintain. -gcflags can
-# repeat with other patterns; for a package that matches more than one, the
-# last match wins, so a later -gcflags with an overlapping pattern must repeat
-# -d=checkptr=0.
-RACE_TEST_FLAGS := -race -gcflags='modernc.org/...=-d=checkptr=0'
+# The tests run with the race detector on for all code. The checkptr checks
+# that -race adds stay on too: the SQLite driver passes them.
+RACE_TEST_FLAGS := -race
 
 test: ## Go tests; the PostgreSQL suite is skipped unless DUSTPAN_TEST_POSTGRES_URL is set. A package whose code, files and environment did not change gives its cached result.
 	go test $(RACE_TEST_FLAGS) -timeout $(TEST_TIMEOUT) ./...

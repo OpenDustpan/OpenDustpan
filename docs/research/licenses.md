@@ -64,15 +64,10 @@ Source: the `LICENSE` file of each module in the Go module cache, and the
 | github.com/jackc/pgpassfile v1.0.0 | MIT | Same. |
 | github.com/jackc/pgservicefile v0.0.0-20240606... | MIT | Same. |
 | github.com/jackc/puddle/v2 v2.2.2 | MIT | Same. |
-| modernc.org/sqlite v1.60.1 | BSD-3-Clause. The translated code is SQLite, which is in the public domain (`LICENSE-SQLITE`). | Keep notice. Its `LICENSE-3RD-PARTY.md` lists each component that it links into a program; all of them are MIT, BSD-3-Clause or public domain. The `vec` package (sqlite-vec, MIT) is not linked into our binary. |
-| modernc.org/libc v1.77.1 | BSD-3-Clause. Its `LICENSE-3RD-PARTY.md` adds Go (BSD-3-Clause), musl libc, go-netdb and NixOS/nixpkgs (MIT). | Keep the notices. |
-| modernc.org/memory v1.12.1 | BSD-3-Clause, plus `LICENSE-GO` and `LICENSE-MMAP-GO` (BSD-3-Clause) | Keep the notices. |
-| modernc.org/mathutil v1.7.1 | BSD-3-Clause | Keep notice. |
-| github.com/dustin/go-humanize v1.0.1 | MIT | Keep notice. |
+| github.com/ncruces/go-sqlite3 v0.38.0 | MIT | Keep notice. |
+| github.com/ncruces/go-sqlite3-wasm/v6 v6.7.35401 | MIT-0 (MIT No Attribution). It holds SQLite, which is in the public domain. | No condition. We ship the license file with the others. |
+| github.com/ncruces/julianday v1.0.0 | MIT | Keep notice. |
 | github.com/google/uuid v1.6.0 | BSD-3-Clause | Keep notice. |
-| github.com/mattn/go-isatty v0.0.24 | MIT | Keep notice. |
-| github.com/ncruces/go-strftime v1.0.0 | MIT | Keep notice. |
-| github.com/remyoudompheng/bigfft v0.0.0-20230129... | BSD-3-Clause | Keep notice. |
 | golang.org/x/sync v0.23.0 | BSD-3-Clause, plus a Go `PATENTS` file | Keep notice. The PATENTS grant ends if you sue Google over the software for patent infringement. |
 | golang.org/x/sys v0.48.0 | Same | Same. |
 | golang.org/x/text v0.42.0 | Same | Same. |
