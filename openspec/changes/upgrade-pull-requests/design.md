@@ -1,80 +1,133 @@
 ## Context
 
-A unit stores fixed provider and module pins in its unit settings. The registry holds a newer stable release. A daily scanner with jitter compares pins with private registry releases, opens one forge review request per stale pin through the Forge port, and starts one plan through the milestone 5 plan path. The plan result returns to the forge request as a status check. Polling closes the request. No manual open route and no automatic merge exist.
+RFC 56 makes an upgrade offer a write-back job of an upgrade revision. It needs no new executor (`docs/rfc/0056-upgrade-pull-requests.md:96-99`). ADR 407 decisions 8 and 9 (on pull request #4747) accept RFC 56 decisions 1 to 11, with a review request as the default delivery.
+
+Three parts exist on main: the revision model (`internal/selfservice`), the job model (`pkg/job`) and the forge port (`pkg/forge`). Three parts do not: the request store and routes (change `blueprints`), the write-back executor (change `write-back`) and the rollout call (open question 1).
+
+Provider and module pin upgrades are out of scope (RFC 56, "Scope (owner, 27 October 2026)").
 
 ## Decisions
 
-1. **Scanner creates one change record per stale pin.** A scanner runs once per day per namespace with jitter and compares fixed-version pins from unit settings with private registry releases. It picks the newest stable release above the pinned version and ignores ranges, branches, and prereleases. On a stale pin it inserts one change record per unit stable ID, pin, and new version under a stored unique key.
-2. **Writer opens one review request per unit with branch lookup.** The writer derives a deterministic branch name from unit stable ID, pin, and new version, looks up the branch and open request by that key before open, and opens one review request per unit through the Forge port as one commit on a new branch. It never writes git directly. A lookup hit reuses the existing request instead of opening a second one.
-3. **Crash-safe open with forge-side lookup.** The writer passes the branch name and the change record key to the Forge port. The Forge port looks up an open request by branch name before create. If the process dies after forge create and before the reference is stored, the next run finds the request by branch lookup and stores the reference without a second open.
-4. **Scanner polls forge state to close requests.** The scanner polls the forge state of each open request on each scheduled run and closes the change record when the forge request merges or closes, or when the pin in unit settings changes by hand. A request closed without merge suppresses reopen of the same unit, pin, and new version for 7 days. No webhook is required.
-5. **Plan result returns to the forge request.** The plan runner posts the plan result to the forge request as a status check through the Forge port and links the result to the change record. A missing link, revoked credential, rate limit, branch collision, moved base, or pin absent from settings produces a stored refusal and no retry storm.
+1. **The server, not the caller, names the review request.** The rollout service builds the branch, the title and the body. The write-back executor uses them as given. No API body carries them.
+2. **A rollout forces the review request.** The rollout service sets `job.DeliveryReviewRequest` for each offer. It does not read `Home.Delivery` of the request (ADR 407 decision 8). The direct-push setting is open question 4.
+3. **The replace rule reads the origin.** A rollout cancels an in-flight revision only when its origin is `rollout`, its state is `awaiting-merge`, and its version is lower. Each other in-flight revision gives the skip `in-flight`.
+4. **A close is a refusal for that version.** The rollout service reads the last revision of each request. A `rejected` revision of origin `rollout` for version N gives the skip `declined`, unless `offerAgain` names the request.
+5. **The limits run before any write.** The service counts the named requests (at most 100) and the open offers of the namespace (at most 500) first. A failure returns `selfservice.ErrLimit` and writes nothing.
+6. **Merge and close come from the forge events.** The webhook, the catch-up read at start and "Plan again" record them (ADR 299 decision 30). The change adds no poll (ADR 299 decision 29).
 
 ## Structure
 
-Unexported type upgradePlan with constructor newUpgradePlan that checks namespace ID, unit stable ID, old version, and new version. Only the constructor makes a value.
+The bug class: a caller sets the branch, title or body of a review request, and so opens a review request that the server did not make, or writes outside `dustpan/`.
+
+The structure that makes it impossible:
+
+- `job.ReviewRequest` has unexported fields `branch`, `title` and `body`. Only `job.NewReviewRequest(branch, title, body string) (ReviewRequest, error)` makes a non-zero value. The constructor calls `forge.ValidateReviewRequest` rules and requires the prefix `dustpan/upgrade/`.
+- The zero value means "the executor names the branch, as today" (`pkg/job/jobtest/writeback.go:33`).
+- `internal/api/jobs` has no field for it in `startBody`, and the decoder refuses unknown fields (`internal/api/jobs/start.go:316`). So the REST API cannot send it.
+- The job service refuses a non-zero value when the source is not `self-service`. This is a guard, not a structure, because `StartRequest` has many internal callers. It has a removal test.
+- `selfservice.OriginRollout` is a new constant of the closed type `Origin`. The existing validation of `Origin` refuses each other string.
+
+What remains for golangci-lint: nothing new. The `exhaustive` setting already covers a switch over `Origin`.
+
+The rewrite of many call sites: `job.Spec{` literals are in 38 files and `job.StartRequest{` literals in 16 files (`rg -l 'job\.Spec\{' --type go | wc -l` gives 38; `rg -l 'job\.StartRequest\{' --type go | wc -l` gives 8, and 8 more in `pkg/job`). A struct-field preflight lands the field first, with the fillfield fixer (`go fix -fixtool`, with and without `-tags e2e`). This change then drops those files from its touches.
+
+## Contract
+
+### Go
+
+```go
+// pkg/job
+type ReviewRequest struct{ /* branch, title, body: unexported */ }
+
+func NewReviewRequest(branch, title, body string) (ReviewRequest, error) // ErrInvalid, forge.ErrTooLarge
+func (r ReviewRequest) IsZero() bool
+func (r ReviewRequest) Branch() string
+func (r ReviewRequest) Title() string
+func (r ReviewRequest) Body() string
+
+// Spec and StartRequest each get:
+//   ReviewRequest ReviewRequest
+// The service returns ErrInvalid when ReviewRequest is not zero and Source is not SourceSelfService.
+// It returns ErrInvalid when ReviewRequest is not zero and Delivery is not DeliveryReviewRequest.
+
+// internal/selfservice
+const OriginRollout Origin = "rollout"
+
+type VersionFilter struct{ /* op ("eq" or "lt"), version: unexported */ }
+func ParseVersionFilter(s string) (VersionFilter, error) // ErrInvalid
+
+// ListFilter gets:
+//   BlueprintVersion VersionFilter // zero value: no filter
+```
+
+The sentinels that the conformance suites require: `job.ErrInvalid` (`pkg/job/job.go`), `selfservice.ErrLimit` (`internal/selfservice/selfservice.go:42`), `selfservice.ErrInFlight` (`internal/selfservice/selfservice.go:55`).
+
+### API
+
+The request list (route of change `blueprints`) gets one query parameter:
+
+- `GET /api/dustpan/v1/namespaces/{namespace}/self-service/requests?blueprintVersion=lt:4`
+- Values: `N` or `lt:N`, with N from 1 to the highest version of the blueprint. Each other value gives 400 `request.invalid-query` (`internal/errcode/catalog_request.go:36`).
+- Each item gets `home` (`"git"` or `"opendustpan"`) and `lastRevisionState` (a state of ADR 116 decision 2).
+- Action: `self-service:read` on the namespace (`internal/selfservice/actions.go:211`). Paging and ETag as the list of change `blueprints`.
+
+The rollout answer (the call is open question 1) gets, for each request:
+
+```json
+{"request": "req-...", "result": "offered", "revision": 3, "job": "job-...", "branch": "dustpan/upgrade/req-.../v4"}
+{"request": "req-...", "result": "skipped", "reason": "in-flight", "revision": 2}
+```
+
+Skip reasons: `in-flight`, `declined`, `no-upgrade-path`, `pins-target-or-higher`, `absent`, `check-failed` (with `failures`). The body takes `offerAgain`: a list of request names, each also in `requests` or in the empty-list set.
+
+Errors:
+
+| Status | Code | When |
+| --- | --- | --- |
+| 403 | `access.denied` | No `blueprint:roll-out` on the blueprint. Audit entry with the outcome denied. |
+| 422 | `self-service.rollout-limit` | More than 100 requests, or a 501st open offer. The message names the limit and the count. |
+| 409 | `self-service.blueprint-stale` | The target version is retired or does not exist. |
+
+### Stored schema
+
+No new table. The request store of change `blueprints` stores the origin of a revision as text. It takes the value `rollout`. The open-offer count reads revisions of origin `rollout` in state `awaiting-merge` for a namespace. The change adds one index on (namespace, origin, state) to the revision table of that store, in the baseline schema of each dialect. No numbered migration.
+
+### Review request text
+
+- Branch: `dustpan/upgrade/<request ID>/v<N>`.
+- Title: `Upgrade <blueprint> from version <v> to <N>`. CR and LF are removed. At most 256 bytes.
+- Body: one line for each input that the migration set or dropped, `<input>: <old> -> <new>`, each value in a Markdown code span with backticks escaped. A link to the blueprint version. Then: "This change was offered by <principal> through a rollout. Merge it to accept the upgrade." Then: "Reason: <reason>". At most 64 KiB. A body above the limit lists the first inputs and the count of the rest.
 
 ## Risks
 
-- The scanner opens duplicate pull requests for the same pin.
-- A plan result never returns to the pull request.
-- The close poll misses a merge and leaves a request open.
-
-## Diagrams
-
-After this change:
-
-```mermaid
-sequenceDiagram
-Scanner->Registry: list releases
-Scanner->Store: insert change record
-Writer->Forge: lookup branch then open request
-Writer->Jobs: start plan
-Jobs->Forge: post plan status
-```
-
-Packages that the change reads and reuses, and their imports on main (the change does not edit them):
-
-```mermaid
-flowchart LR
-P1[forge port package]
-P2[forge conformance suite]
-P3[forge link package]
-P4[forge link conformance suite]
-P5[forge link service]
-P2 --> P1
-P3 --> P1
-P4 --> P1
-P4 --> P3
-P5 --> P3
-```
+- The change depends on three changes that are not on main and on open question 1. The tasks keep U1 and U3 first, so they can land without the call.
+- An offer to many repositories can hit the forge rate limit. The write-back queue paces the calls (ADR 100 decision 16).
 
 ## Quality attributes
 
-| Attribute | Target | Unit | Scope |
-| --- | --- | --- | --- |
-| scan duration | 300 | s | one namespace with 1000 units |
-| duplicate opens | 0 | count | concurrent daily scans on same pin |
+- Predictable: the same rollout twice gives the same answer. The second call skips each request with `in-flight`.
+- Scriptable: each skip has a fixed reason string. The list filter finds the remaining requests.
+- Visible: each offer has a revision, a job and an audit entry with the principal and the reason.
 
 ## Threat model
 
-Data flow and trust boundaries:
+| Threat | Layer | Defense | Test |
+| --- | --- | --- | --- |
+| A REST caller sets the branch or body of a review request | Boundary (HTTP) | The strict decoder refuses `reviewRequest` | `TestStartRefusesReviewRequestField` |
+| An internal caller sets it with a source other than `self-service` | Service (`pkg/job`) | The start refuses it with `ErrInvalid` and an audit entry | `TestStartRefusesReviewRequestFromOtherSource` (removal test) |
+| A branch outside `dustpan/upgrade/` | Type (`pkg/job`) | `NewReviewRequest` refuses it | `TestNewReviewRequestRefusesBranch` |
+| A branch outside `dustpan/` at the forge | Adapter (`pkg/forge`) | `CloseReview` refuses a branch that is not a write-back branch (`pkg/forge/forge.go:357`) | existing `forgetest` case |
+| A blueprint name or reason with Markdown or CR and LF | Contain (`selfservicesvc`) | Escape and remove CR and LF before the constructor | `TestOfferTextEscapes` |
+| A rollout without the action | Authorize at use | The check of `blueprint:roll-out` on the blueprint in the service, with a denial entry | `TestRolloutRefusesWithoutAction` |
+| A rollout cancels a revision of a consumer | Service | The replace rule reads origin `rollout` and state `awaiting-merge` | `TestRolloutNeverCancelsConsumerRevision` |
+| Too many offers | Limit | The 100 and 500 checks run before any write | `TestRolloutLimitWritesNothing` |
+| A forge that does not answer | Fail closed | The revision stays in its state, the job retries, and no state moves to `applied` | `TestOfferForgeDownKeepsState` |
 
-```mermaid
-Scanner reads registry releases and unit pins, writer calls Forge port to open a review request, runner runs a plan for the changed pin.
-```
-
-| Boundary | STRIDE | Threat | Layer | Guard | Hostile test |
-| --- | --- | --- | --- | --- | --- |
-| Forge credential use | S | An attacker tricks the scanner into opening a pull request with a malicious pin or exfiltrating a forge secret. | authorize at point of use | Writer passes only a credential reference; the Forge port loads the secret at point of use and never logs it. | Call the writer with a raw secret in place of a reference and prove the Forge port refuses it. |
-| Forge credential use | S | An attacker tricks the scanner into opening a pull request with a malicious pin or exfiltrating a forge secret. | fail closed | Open is refused when the audit write fails; no forge request stays unrecorded. | Fail the audit store during open and prove no forge request is created. |
-| Registry metadata and version string | T | A hostile registry release poisons the pin change in the forge commit. | boundary check | Scanner allowlists version characters and rejects overlong or hostile version strings at the boundary. | Feed a hostile version string with path separators and prove the scanner refuses it. |
-| Registry metadata and version string | T | A hostile registry release poisons the pin change in the forge commit. | encode or contain | Writer encodes the version into the commit diff only after signature and checksum checks on the registry release. | Serve a release with a bad signature and prove the writer refuses the pin change. |
+A secret in the body is not a threat: no answer is secret (ADR 111 decision 3). The body still holds only answers and names.
 
 ## Failure modes
 
-| Step | Failure | Retry | State after |
-| --- | --- | --- | --- |
-| Open upgrade request | Forge open succeeds then process dies before reference stored | Next scan looks up forge request by deterministic branch name and stores reference without second open | One open request for unit stable ID, pin, and new version. |
-| Daily scan | Two scans race on same pin | One insert wins unique key; loser reads winner; forge lookup by branch name guards double create | One open request for unit stable ID, pin, and new version. |
-| Poll forge state | Poll misses merge event | Next daily poll reads forge state again until merged or closed | Request stays open until poll confirms merged, closed, or superseded. |
+- The forge refuses the branch because it exists: `OpenReview` is idempotent for each branch (`pkg/forge/forge.go:335`). The job reuses the open review request.
+- The server stops after the revision write and before the job start: the revision and the job start in one transaction, as a submit does.
+- The cancel of an older offer fails with `job.ErrDelivered` (ADR 116 decision 10): the older offer was merged. The rollout skips the request with `in-flight`.
+- A close arrives while the server is down: the catch-up read at start records it (ADR 299 decision 30).
