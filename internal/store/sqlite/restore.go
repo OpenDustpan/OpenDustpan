@@ -775,7 +775,7 @@ var keepControlStatements = []string{
 		`SELECT ` + backupColumns + ` FROM live.backups`,
 	`INSERT INTO main.restores (` + restoreColumns + `) ` +
 		`SELECT ` + restoreColumns + ` FROM live.restores`,
-	`INSERT INTO main.installation (id, state, kind) SELECT id, state, kind FROM live.installation`,
+	`INSERT INTO main.installation (id, state, kind, housekeeping_installed_at_ms) SELECT id, state, kind, housekeeping_installed_at_ms FROM live.installation`,
 	`INSERT INTO main.runner_claims (` + runnerClaimColumns + `) ` +
 		`SELECT ` + runnerClaimColumns + ` FROM live.runner_claims`,
 	// A handoff token and a job session name the runner of the claim of a

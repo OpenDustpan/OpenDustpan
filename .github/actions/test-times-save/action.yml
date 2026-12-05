@@ -1,0 +1,45 @@
+name: Save the test times
+description: >-
+  Make the time file of one sharded suite from the go test -json artifacts of
+  its shards, and save it to the Actions cache. The test-times job of the next
+  CI runs restores the newest entry and gives it to the shards, so that each
+  shard gets about the same test time. Use it only on main, after each shard
+  passed: a failed shard has no time for some of its tests. The job needs a
+  checkout of the repository for scripts/go-test-shard.py.
+
+inputs:
+  suite:
+    description: The name of the suite in the cache key, for example store-sqlite or e2e.
+    required: true
+  pattern:
+    description: The name pattern of the artifacts of the shards, for example store-test-json-sqlite-*.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Get the test JSON of the shards
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: ${{ inputs.pattern }}
+        path: ${{ runner.temp }}/test-json-${{ inputs.suite }}
+    - name: Make the time file
+      shell: bash
+      env:
+        SUITE: ${{ inputs.suite }}
+      run: |
+        set -euo pipefail
+        mkdir -p "$RUNNER_TEMP/test-times"
+        out="$RUNNER_TEMP/test-times/$SUITE.txt"
+        find "$RUNNER_TEMP/test-json-$SUITE" -name '*.json' -print0 |
+          xargs -0 python3 -I scripts/go-test-shard.py --times-from-json > "$out"
+        echo "$SUITE: $(wc -l < "$out") tests, $(awk '{s += $2} END {print s}' "$out") s of test time"
+        test -s "$out" || { echo "::error::no test time in the artifacts of $SUITE"; exit 1; }
+    # The key is unique for each run, because a cache key is written only
+    # once. The test-times job restores the newest entry by its prefix, and
+    # the cache-watch workflow removes the older entries.
+    - name: Save the time file
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/test-times/${{ inputs.suite }}.txt
+        key: test-times-${{ inputs.suite }}-main-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}

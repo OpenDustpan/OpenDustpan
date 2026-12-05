@@ -2,6 +2,10 @@
 
 Status: accepted · 2026-12-05. Records the decisions of the project owner of 5 December 2026 on the open questions D1, D2 and D3 of the Dusty work
 
+Changed by:
+
+- ADR 409 extends decision 11: the person who confirms a draft may also approve the change order.
+
 Changes:
 
 - Changes ADR 344 decision 2: a draft is a change order in the state `draft`. No review rule, approval, apply or gate treats it as a change order until a person confirms it.

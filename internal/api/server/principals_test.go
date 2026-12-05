@@ -646,7 +646,7 @@ func checkGroupSwitchEntries(t *testing.T, st *sqlite.Store, groupID string) {
 		t.Fatalf("list server entries: %v", err)
 	}
 
-	entries := listing.Entries
+	entries := afterInstallEntries(t, listing.Entries)
 	if len(entries) != 3 {
 		t.Fatalf("server entries = %d, want the create and the two changes: %+v", len(entries), entries)
 	}
@@ -1345,7 +1345,7 @@ func TestPrincipalChangesWriteAuditEntries(t *testing.T) {
 		{"server:manage-principals", "principal:" + alice.ID, audit.OutcomeSuccess},
 	}
 
-	entries := withoutSessionEntries(listing.Entries)
+	entries := withoutSessionEntries(afterInstallEntries(t, listing.Entries))
 	if len(entries) != len(want) {
 		t.Fatalf("server entries = %d, want %d: %+v", len(entries), len(want), entries)
 	}
@@ -1462,8 +1462,13 @@ func TestPrincipalChangeFailsClosed(t *testing.T) {
 	}
 
 	listing, err := st.List(t.Context(), audit.ServerScope, audit.Page{Size: audit.DefaultPageSize, Before: 0})
-	if err != nil || len(listing.Entries) != 1 || listing.Entries[0].Outcome != audit.OutcomeFailure {
-		t.Fatalf("entries = %+v, %v; want one failure entry", listing.Entries, err)
+	if err != nil {
+		t.Fatalf("list server entries: %v", err)
+	}
+
+	entries := afterInstallEntries(t, listing.Entries)
+	if len(entries) != 1 || entries[0].Outcome != audit.OutcomeFailure {
+		t.Fatalf("entries = %+v; want one failure entry", entries)
 	}
 }
 
@@ -1483,7 +1488,7 @@ func TestPrincipalFailureObjectsNeverHoldRequestText(t *testing.T) {
 		t.Fatalf("list entries: %v", err)
 	}
 
-	entries := withoutSessionEntries(listing.Entries)
+	entries := withoutSessionEntries(afterInstallEntries(t, listing.Entries))
 	objects := make([]string, 0, len(entries))
 
 	for i := range entries {

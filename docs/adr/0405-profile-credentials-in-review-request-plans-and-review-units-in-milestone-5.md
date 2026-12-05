@@ -2,6 +2,11 @@
 
 Status: accepted · 2026-12-05. Records two decisions of the project owner of 5 December 2026 on RFC 27
 
+Changed by:
+
+- ADR 409 changes decision 1: under `none`, the ref decides for every source kind. An unprotected ref, or a start by hash or file set, opens no profile.
+- ADR 412 extends decision 2: a review unit is an ephemeral unit with the origin "review request". Its definition comes from the source unit's code at the head SHA.
+
 Changes:
 
 - Extends ADR 213 decision 2: a plan of a review request on a branch that is not protected opens no profile by default. A namespace setting can allow the access `read`.
@@ -46,3 +51,11 @@ Designed against these, as a comparison only, never a compliance claim:
   - Whether a review unit comes from a preview rule and a blueprint (RFC 55), or from the code location of the unit.
   - Whether a review unit gets a destroy time as a safety net (RFC 43), and the default of `afterDestroy` (owner decision D8 of RFC 43).
 - The end date of Milestone 5 moves by the time of the new change. It also moves by the time of the parts of RFC 43 and RFC 55 that the change needs.
+
+## Changelog
+
+- 2026-12-05, amendment (ADR 409), with the owner's word of 2026-12-05:
+  decision 1 says "A plan with the source kind `forge` of a branch
+  that is not protected opens no profile." The words stay. Under `none`,
+  the ref decides for every source kind, and a start by hash or file set
+  opens no profile. Read ADR 409 decision 1.
