@@ -422,18 +422,34 @@ func TestReleaseWorkflowCompare(t *testing.T) {
 }
 
 // TestReleaseWorkflowPushFailure runs the Docker Hub push with a failing
-// registry and checks that it names the rotation step.
+// registry and checks that it names the rotation step. The step reads MODE
+// itself: it pushes in the modes build and complete-hub, and does nothing in
+// another mode.
 func TestReleaseWorkflowPushFailure(t *testing.T) {
 	t.Parallel()
 
 	workflow := releaseWorkflow(t)
 	script := workflowStepScript(t, workflow, "Push the same digest to Docker Hub")
 
-	checkBranch(t, script, branchCase{
-		name:    "push failure names the rotation step",
-		env:     map[string]string{"TAG": "v0.1.0", "STUB_CREATE_FAIL": "1"},
-		want:    1,
-		wantOut: "gh secret set DOCKERHUB_TOKEN --repo OpenDustpan/OpenDustpan",
+	checkBranchTable(t, script, []branchCase{
+		{
+			name:    "push failure names the rotation step",
+			env:     map[string]string{"MODE": "build", "TAG": "v0.1.0", "STUB_CREATE_FAIL": "1"},
+			want:    1,
+			wantOut: "gh secret set DOCKERHUB_TOKEN --repo OpenDustpan/OpenDustpan",
+		},
+		{
+			name:    "push failure in complete-hub names the rotation step",
+			env:     map[string]string{"MODE": "complete-hub", "TAG": "v0.1.0", "STUB_CREATE_FAIL": "1"},
+			want:    1,
+			wantOut: "gh secret set DOCKERHUB_TOKEN --repo OpenDustpan/OpenDustpan",
+		},
+		{
+			name:    "another mode does not push",
+			env:     map[string]string{"MODE": "chart-only", "TAG": "v0.1.0", "STUB_CREATE_FAIL": "1"},
+			want:    0,
+			wantOut: "",
+		},
 	})
 }
 

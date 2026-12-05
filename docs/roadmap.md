@@ -566,7 +566,7 @@ comes before the exit test of each of milestones 1 to 7 passes. Its gate:
   the description, and the lines of the tag in
   `internal/releaserecord/shipped.txt`. The record turns on the checks of
   the shipped migrations and of the description version, and the collapse
-  script refuses from then on. `scripts/release-build.sh` refuses a version
+  script refuses from then on. `make release-build` refuses a version
   that the record does not list
   ([ADR 325](adr/0325-the-release-record-turns-the-shipped-migration-checks-on.md)).
 

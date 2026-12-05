@@ -4,7 +4,7 @@
 
 ## 1. Failing tests first
 
-- [ ] 1.1 Write failing tests for Pulumi placement and refusal. Extend the existing file internal/api/pulumi/placement_test.go with new tests. Check: `go test ./internal/api/pulumi -run TestPlacement -count=1` fails on main (NEW tests)
+- [ ] 1.1 Write failing tests for Pulumi placement and refusal. Extend the existing file internal/api/pulumi/placement_test.go with new tests. Check: the NEW test `TestCreateStackPlacementByRule` fails on main and passes after the change.
 - [ ] 1.2 Write failing tests for TFE project and workspace-name rule placement and refusal Check: NEW test `TestWorkspaceProjectPlacement` in internal/api/tfe fails on main
 - [ ] 1.3 Write failing tests for namespace create: default, catch-all, audit, opt-out, rollback on failure in NEW file internal/api/tfe/namespace_default_placement_test.go Check: NEW test `TestNamespaceDefaultPlacement` fails on main
 - [ ] 1.4 Write failing tests for pattern limits, 100-rule limit, rule in another namespace, stale rule, list order, update and reorder in NEW file internal/api/tfe/placement_resolver_test.go Check: NEW test `TestPlacementResolver` fails on main

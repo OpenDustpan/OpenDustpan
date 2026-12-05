@@ -11,7 +11,7 @@
 # nilaway and govulncheck need no install: the targets build the pinned versions below
 # (govulncheck with go run, nilaway with go install into NILAWAY_BIN_DIR).
 
-.PHONY: cover regenerate-baseline release-record-check release-build release-verify ai-pr-spec-check pin-frozen files-check ignored-check check fmt lint subtestcheck nolint-check nilaway vuln semgrep trivy trivy-canary trufflehog licenses docs-lint openspec-validate adr-index adr-decisions chart-lint test test-changed test-nocache test-notify test-postgres test-s3 bench bench-s3 bench-s3-protocol load e2e docs-commands-check e2e-ha upgrade-test mixed-version-test crash-test soak faults generate build build-launcher image-smoke compose-smoke demo checks-agent clients-conformance clients-generate clients-check clients-ts-test pr-body-check change-archived-check
+.PHONY: cover regenerate-baseline release-record-check release-build release-verify ai-pr-spec-check pin-frozen files-check ignored-check check fmt lint subtestcheck nolint-check nilaway vuln semgrep trivy trivy-canary trufflehog licenses docs-lint openspec-validate adr-index adr-decisions chart-lint test test-changed test-nocache test-notify test-postgres test-s3 bench bench-s3 bench-s3-protocol load e2e docs-commands-check e2e-ha upgrade-test mixed-version-test crash-test soak faults generate build build-launcher image-smoke compose-smoke demo checks-agent clients-conformance clients-generate clients-check clients-ts-test pr-body-check change-archived-check test-docs
 
 check: lint subtestcheck lint-journal-build nilaway vuln semgrep trivy trufflehog licenses docs-lint openspec-validate release-record-check pin-frozen files-check ignored-check test bench journal-guard journal-test ## Everything CI checks.
 
@@ -66,6 +66,16 @@ NILAWAY_MEM_INTERVAL ?= 30
 
 # The packages that nilaway reports on; test-changed sets only the changed ones.
 NILAWAY_PKGS ?= ./...
+# With the default ./..., the target runs nilaway in NILAWAY_SHARDS groups, one
+# after the other, so that one run holds fewer packages in memory. The groups
+# are contiguous parts of the dependency order of the module (go list -deps):
+# each group imports only packages in its own group or in an earlier group.
+# The target prints each group before it runs it. The split should lose no
+# finding: nilaway passes its inference to the next package as an analysis
+# fact, so a run analyzes each dependency of its group from source too and
+# reports only on the group. Set NILAWAY_SHARDS=1 for one run over all
+# packages.
+NILAWAY_SHARDS ?= 3
 
 # A stall must fail the step with a log before the CI job timeout cancels the
 # job, because a canceled job loses its log. The target builds nilaway first
@@ -75,7 +85,10 @@ NILAWAY_PKGS ?= ./...
 # stacks of all goroutines and exits with an error. Where timeout is not
 # installed (some macOS machines), nilaway runs without a time limit.
 NILAWAY_BIN_DIR ?= /var/tmp/opendustpan-tools
-NILAWAY_TIMEOUT ?= 10m
+# NILAWAY_TIMEOUT is the limit of one group. The install limit and the limits
+# of the groups, each with its minute to kill, stay below the 30-minute job
+# timeout of CI.
+NILAWAY_TIMEOUT ?= 6m
 NILAWAY_INSTALL_TIMEOUT ?= 5m
 
 nilaway: ## Nil-panic analysis of our packages; dependencies are read but not reported.
@@ -88,7 +101,22 @@ nilaway: ## Nil-panic analysis of our packages; dependencies are read but not re
 		while sleep $(NILAWAY_MEM_INTERVAL); do free -m | awk -v t="$$(date -u +%H:%M:%SZ)" '/^Mem:/ {print "nilaway: memory " t " used " $$3 " MiB, available " $$7 " MiB"}'; done & \
 		watcher=$$!; trap 'pkill -P $$watcher 2>/dev/null; kill $$watcher 2>/dev/null' EXIT; \
 	fi; \
-	GOGC=$(NILAWAY_GOGC) GOMEMLIMIT=$(NILAWAY_GOMEMLIMIT) GOFLAGS=-tags=$(ANALYSIS_TAGS) $$limit $(NILAWAY_BIN_DIR)/nilaway -include-pkgs=opendustpan.org/opendustpan $(NILAWAY_PKGS)
+	shards=$(NILAWAY_SHARDS); pkgs="$(NILAWAY_PKGS)"; \
+	if [ "$(NILAWAY_PKGS)" = "./..." ] && [ "$$shards" -gt 1 ]; then \
+		pkgs=$$(go list -tags $(ANALYSIS_TAGS) -deps -f '{{with .Module}}{{if eq .Path "opendustpan.org/opendustpan"}}{{$$.ImportPath}}{{end}}{{end}}' ./... | grep .) || exit 1; \
+	else \
+		shards=1; \
+	fi; \
+	n=$$(printf '%s\n' $$pkgs | wc -l); \
+	for i in $$(seq 1 $$shards); do \
+		first=$$(( (i - 1) * n / shards + 1 )); last=$$(( i * n / shards )); \
+		group=$$(printf '%s\n' $$pkgs | sed -n "$${first},$${last}p"); \
+		[ -n "$$group" ] || continue; \
+		echo "nilaway: group $$i of $$shards start $$(date -u +%H:%M:%SZ), $$(( last - first + 1 )) entries:"; \
+		printf '  %s\n' $$group; \
+		GOGC=$(NILAWAY_GOGC) GOMEMLIMIT=$(NILAWAY_GOMEMLIMIT) GOFLAGS=-tags=$(ANALYSIS_TAGS) $$limit $(NILAWAY_BIN_DIR)/nilaway -include-pkgs=opendustpan.org/opendustpan $$group || exit 1; \
+	done; \
+	echo "nilaway: $$shards of $$shards groups passed $$(date -u +%H:%M:%SZ)"
 
 vuln: ## Known vulnerabilities in the code paths we call (reads the database at vuln.go.dev).
 	$(GOVULNCHECK) -tags $(ANALYSIS_TAGS) ./...
@@ -170,7 +198,7 @@ trufflehog: ## TruffleHog: verified secrets in the commits after the base branch
 	base="$${TRUFFLEHOG_BASE:-$$(git merge-base HEAD origin/main)}" && \
 	python3 -I scripts/trufflehog-gate.py scan "--base=$$base" -- trufflehog git file://. --branch=HEAD --results=verified,unknown --no-update --exclude-paths=.trufflehog-exclude-paths.txt
 
-# The same platform pairs as scripts/release-build.sh. The release archives
+# The same platform pairs as the release tool (cmd/release). The release archives
 # and the container image ship these files (third_party_licenses/).
 RELEASE_PLATFORMS := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64
 
@@ -227,24 +255,25 @@ release-record-check: ## Check the release record: the cases that need no tag, o
 ifeq ($(origin VERSION),command line)
 	./scripts/check-release-record.sh "$$RELEASE_VERSION"
 else
-	go test ./internal/releaserecord -run 'TestCheckReleaseRecordRefuses|TestReleaseBuildChecksTheRecordFirst|TestReleaseRecordTargetMode' -count=1
+	go test ./internal/releaserecord -run 'TestCheckReleaseRecordRefuses|TestReleaseRecordTargetMode' -count=1
+	go test ./internal/release -run 'TestBuildChecksTheRecordFirst' -count=1
 endif
 
 # The release archives of one version: make release-build VERSION=v0.1.0. The
-# archives and SHA256SUMS go to RELEASE_DIR. The script refuses a version that
-# the release record does not list. The version goes to the script through the
-# environment, so that a shell never reads it as code.
+# archives and SHA256SUMS go to RELEASE_DIR. The release tool (cmd/release)
+# refuses a version that the release record does not list. The version goes to
+# the tool through the environment, so that a shell never reads it as code.
 RELEASE_DIR ?= /var/tmp/opendustpan-release/$(VERSION)
 
 release-build: export RELEASE_VERSION := $(VERSION)
 release-build: export RELEASE_OUT := $(RELEASE_DIR)
 release-build: ## Build the four release archives and SHA256SUMS: VERSION=vX.Y.Z, in RELEASE_DIR.
-	./scripts/release-build.sh "$$RELEASE_VERSION" "$$RELEASE_OUT"
+	go run ./cmd/release build "$$RELEASE_VERSION" "$$RELEASE_OUT"
 
 release-verify: export RELEASE_VERSION := $(VERSION)
 release-verify: export RELEASE_OUT := $(RELEASE_DIR)
 release-verify: ## Check the archives and SHA256SUMS of one version: VERSION=vX.Y.Z, in RELEASE_DIR.
-	./scripts/release-verify.sh "$$RELEASE_VERSION" "$$RELEASE_OUT"
+	go run ./cmd/release verify "$$RELEASE_VERSION" "$$RELEASE_OUT"
 
 # The pull request body and the author email of each commit of the pull
 # request, one per line. They have no defaults: CI passes both files, and a
@@ -366,6 +395,17 @@ cover: ## Fast coverage pass for the packages of test-ci-other, without -race: w
 	go test $(COVER_FLAGS) -coverprofile=coverage.out -timeout $(GO_TEST_TIMEOUT) $$(go list ./... | grep -v -x -F $(addprefix -e ,$(STORE_TEST_PKGS))) || status=$$?; \
 	python3 -I scripts/cover-summary.py coverage.out || test $$status -ne 0 || status=1; \
 	exit $$status
+
+# The Go tests that compare code with a file under docs/. The lint job of CI
+# runs them on each event, so a docs-only change needs no go job. A package
+# with a Go file that names a path under docs/ must be in DOCS_TEST_PKGS, and
+# each name in DOCS_TEST_RUN must be a test of one of these packages
+# (TestDocsReadersRunInTestDocs in cmd/opendustpan checks both).
+DOCS_TEST_PKGS := ./cmd/opendustpan/ ./deploy/helm/charttest/ ./internal/adrnumbers/ ./internal/api/runnerapi/ ./internal/api/tfe/ ./internal/cli/ ./internal/coderules/ ./internal/releaserecord/
+DOCS_TEST_RUN := ^(TestDocsRoutesAreServed|TestValuesReference|TestCheckRealTree|TestRunnerAPIDocStatesTheCancelBound|TestEndpointListMatchesRoutes|TestConfigurationReference|TestCatalogMatchesCode|TestInstallGuideArchiveSectionPromisesNoDownload|TestInstallGuideReleaseSection)$$
+
+test-docs: ## The Go tests that compare code with the docs; the lint job of CI runs it on each event.
+	go test -run '$(DOCS_TEST_RUN)' $(DOCS_TEST_PKGS)
 
 test-ci-store: ## Go tests of one store package, STORE=sqlite or STORE=postgres; each store job of CI runs it.
 	@case "$(STORE)" in sqlite|postgres) ;; *) echo "set STORE=sqlite or STORE=postgres"; exit 1 ;; esac
