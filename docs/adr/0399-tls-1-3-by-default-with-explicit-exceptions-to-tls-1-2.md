@@ -2,6 +2,10 @@
 
 Status: accepted · 2026-12-05. Records the decision of the project owner on RFC 138, of 4 and 5 December 2026, as the lead relayed
 
+Changed by:
+
+- ADR 400 extends decision 1: a connection to the PostgreSQL store needs verified TLS by default, not only TLS 1.3 when it uses TLS.
+
 Changes:
 
 - Changes ADR 27 decision 1: the default minimum version is TLS 1.3. Only an explicit exception allows TLS 1.2.
