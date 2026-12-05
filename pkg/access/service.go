@@ -366,13 +366,13 @@ func (s *Service) Grant(ctx context.Context, e audit.Entry, granter identity.Pri
 		return Grant{}, err
 	}
 
-	// Defense in depth: the check of the actions of granter runs again in
-	// the transaction of the write. It runs here too, before the check of
-	// the kind of the grantee, so that a caller without the right to grant
-	// gets the same error for each grantee and learns nothing about its
-	// kind. The reach of the principal is read here, before the write: the
-	// reach reads the grants, the roles, the callers and the principals of
-	// the whole installation.
+	// Defense in depth: this reach check runs before the write transaction.
+	// The same cover check runs again in the write transaction in
+	// grantCheck. It stays here so a non-covering caller is refused before
+	// the write takes a lock, and it does not rely on the check in the
+	// transaction. The reach of the principal is read here, before the
+	// write: the reach reads the grants, the roles, the callers and the
+	// principals of the whole installation.
 	if reachErr := s.checkPrincipalReach(ctx, granter, in.Object, role); reachErr != nil {
 		return Grant{}, reachErr
 	}
@@ -1684,6 +1684,9 @@ func (e *escalationError) MissingActions() []HeldAction {
 // service principal, and when the role holds no delegation action. A
 // missing port, a granter with no principal record and a failed read refuse
 // the grant. The refusal names the principal, and no cause.
+//
+// Defense in depth: callers run this before the write transaction, and
+// grantCheck runs the same cover check inside the write transaction.
 func (s *Service) checkPrincipalReach(
 	ctx context.Context, granter identity.Principal, obj identity.Object, role Role,
 ) error {

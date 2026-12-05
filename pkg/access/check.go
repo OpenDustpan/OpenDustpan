@@ -135,7 +135,9 @@ func (s *Service) within(
 // grantCheck returns the check that a grant of the role with the ID role
 // on obj, by granter, runs in its write: granter still holds the
 // manage-access action of obj, which the route authorized, the role as it
-// is now goes on obj, and granter holds every action of it there.
+// is now goes on obj, granter holds every action of it there, and for a
+// delegation role on a service principal the reach of granter still covers
+// the reach of that principal.
 func (s *Service) grantCheck(
 	granter identity.Principal, obj identity.Object, chain []identity.Object, role string,
 ) GrantCheck {
@@ -160,7 +162,11 @@ func (s *Service) grantCheck(
 			return err
 		}
 
-		return w.authz.Authorize(ctx, granter, manageAccessAction(kind), obj)
+		if err := w.authz.Authorize(ctx, granter, manageAccessAction(kind), obj); err != nil {
+			return err
+		}
+
+		return w.checkPrincipalReach(ctx, granter, obj, r)
 	}
 }
 
