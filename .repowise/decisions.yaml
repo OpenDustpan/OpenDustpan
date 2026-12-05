@@ -4638,3 +4638,15 @@ decisions:
   accepted_artifact: "docs/adr/0411-gate-and-approval-rules-live-in-a-profile-or-in-the-repository.md"
   evidence:
   - "docs/adr/0411-gate-and-approval-rules-live-in-a-profile-or-in-the-repository.md"
+- id: "adr-0412"
+  title: "ADR 412: A review unit is an ephemeral unit of a review request"
+  decision: "1. **One feature (owner, 2026-12-05).** Review units and ephemeral units are different use cases of one feature. A review unit is an ephemeral unit that a review request starts and ends.\n2. **One model, two origins (owner, 2026-12-05).** One ephemeral-unit model has two origins: - A blueprint. A developer starts the unit through the API. - A review request. The server starts the unit when the review request opens.\n3. **The lifecycle of the origin \"review request\" (owner, 2026-12-05).** - The server creates the unit at the head SHA, from the code of the source unit. - The server updates the unit on each push. - The server ends the unit when the review request closes or merges. - The time to live is a safety net. - `afterDestroy` is required.\n4. **The source of the definition (owner, 2026-12-05).** The definition of a review unit comes from the code of the source unit at the head SHA. This closes QRU-3 of ADR 405."
+  reason: "ADR 405 decision 2 (owner) says: \"Milestone 5 gives a temporary stack or workspace for each open review request.\" ADR 405 keeps open questions on the review unit. One of them (QRU-3) asks whether a review unit comes from a preview rule and a blueprint, or from the code location of the unit."
+  scope:
+  - "docs/adr/0412-a-review-unit-is-an-ephemeral-unit-of-a-review-request.md"
+  currency: "active"
+  source: "adr"
+  accepted_at: "2026-12-05"
+  accepted_artifact: "docs/adr/0412-a-review-unit-is-an-ephemeral-unit-of-a-review-request.md"
+  evidence:
+  - "docs/adr/0412-a-review-unit-is-an-ephemeral-unit-of-a-review-request.md"
