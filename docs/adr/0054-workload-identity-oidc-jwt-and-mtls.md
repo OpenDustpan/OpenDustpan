@@ -15,6 +15,7 @@ Changed by:
   installation.
 - ADR 369 changes decision 6: a trust rule can opt in to the person who
   started the event, and four kinds of actor.
+- ADR 407 extends: a namespace can refuse static service tokens.
 
 ## Context
 
