@@ -140,8 +140,10 @@ Go (`pkg/job`):
 
 ```go
 // NewDiscoverySpec returns the spec of a discovery job in namespace ns.
-// Errors: ErrInvalid (empty namespace, empty or bad location, empty pool,
-// empty profile).
+// It calls loc.Validate and returns its ErrInvalid, and it refuses an
+// empty directory: a discovery job always names a directory.
+// Errors: ErrInvalid (empty namespace, empty or bad location, empty
+// directory, empty pool, empty profile).
 func NewDiscoverySpec(ns namespace.ID, loc Location, pool, profile string) (Spec, error)
 
 // IsDiscovery reports whether s is the spec of a discovery job.
@@ -232,6 +234,9 @@ job.
 
 | Layer | Guard | Hostile test (removal test) | Denial entry |
 | --- | --- | --- | --- |
+| job spec constructor | `NewDiscoverySpec` calls `loc.Validate` (the directory check refuses an absolute path, a `..` part, a backslash, a path that is not clean, a hidden or control character) and refuses an empty directory, with `job.ErrInvalid`. | `TestNewDiscoverySpecRefusesBadDirectory` in `pkg/job/discovery_test.go`, table: `"../x"`, `"a/../../b"`, `"/etc"`, `"."`, `"a\\b"`, `"a\x00b"`, `"a\rb"`, `""`. Each case expects `job.ErrInvalid` and no spec. The test fails when the `Validate` call is removed. | The constructor writes no entry. The jobs API start writes the denied entry (next row). |
+| jobs API start (input) | The start refuses, before the job exists, with 422 and `job.invalid`: a bad directory, an empty directory, a kind other than `unit` or `discovery`, a unit on a discovery start, no unit on a unit start, an empty pool, an empty profile, and a bad repository, ref, connection or revision. The namespace comes from the path and is checked by the route authorization. | `TestStartDiscoveryRefusesBadInput` calls the route with one case for each refusal, the constructor check stubbed to accept all. | One denied audit entry for each case: `TestStartDiscoveryBadDirectoryAudited` for the directory cases, `TestStartUnitJobWithoutUnitAudited` for a unit start with no unit, and `TestStartDiscoveryBadInputAudited` for the other cases. |
+| runner executor | The executor calls `spec.Location.Validate` before it runs a step, and refuses a discovery spec with an empty directory. | `TestExecutorRefusesDiscoveryBadDirectory` in `pkg/runner/executor_test.go` sends a discovery spec with `"../x"`, `"/etc"`, `"a\x00b"` and `""` straight to the executor, with the server checks skipped. Each case runs no step. | The job ends `failed`, and the job audit entry names `job.invalid`. |
 | launcher | The directory opens with `os.OpenRoot` on the source snapshot. A path that escapes, also through a symlink, is refused before a read. | `TestDiscoveryPathEscapeRefused` calls the launcher step with `../` and a symlink out of the snapshot. | The job ends `failed`, and the job audit entry names `run.discovery-refused`. |
 | shim | More than 100 units, or a unit of another namespace, is refused before the attach. | `TestShimRefusesLimitAndForeignUnit` gives the shim 101 units and a unit of another namespace, with the attach stubbed to accept all. | The job audit entry names `run.discovery-refused`. |
 | change order service | The attach checks of ADR 190 decision 3 (namespace, 1 to 100 units) and `NewEdges`. | `TestAttachRefusesForeignUnitAndCycle` calls the service with the shim skipped. | The audit entry of the refused attach. |

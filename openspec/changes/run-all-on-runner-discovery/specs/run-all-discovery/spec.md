@@ -10,7 +10,19 @@ The jobs API SHALL start a discovery job when the request names the kind `discov
 
 #### Scenario: A unit job with no unit is refused
 - **WHEN** a start request of the kind `unit` names no unit
-- **THEN** the server refuses it with `job.ErrInvalid` and starts no job.
+- **THEN** the server answers 422 with `job.invalid`, starts no job and writes an audit entry with the outcome denied.
+
+#### Scenario: A bad directory is refused
+- **WHEN** a discovery start request names a directory that is empty, absolute, has a `..` part, or has a control character
+- **THEN** the server answers 422 with `job.invalid`, starts no job and writes an audit entry with the outcome denied.
+
+#### Scenario: Other bad start input is refused
+- **WHEN** a start request names a kind other than `unit` or `discovery`, a discovery start names a unit, or a discovery start has an empty pool or profile
+- **THEN** the server answers 422 with `job.invalid`, starts no job and writes an audit entry with the outcome denied.
+
+#### Scenario: The runner refuses a bad directory
+- **WHEN** the runner gets a discovery job spec with a bad or empty directory
+- **THEN** the runner runs no step, the job ends `failed`, and the job audit entry names `job.invalid`.
 
 ### Requirement: discovery-start-action
 
