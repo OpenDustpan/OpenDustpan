@@ -66,6 +66,14 @@ NILAWAY_MEM_INTERVAL ?= 30
 
 # The packages that nilaway reports on; test-changed sets only the changed ones.
 NILAWAY_PKGS ?= ./...
+# With the default ./..., the target runs nilaway in NILAWAY_SHARDS groups, one
+# after the other, so that one run holds fewer packages in memory. The groups
+# are contiguous parts of the dependency order of the module (go list -deps):
+# each group imports only packages in its own group or in an earlier group.
+# The target prints each group before it runs it. A nil flow that crosses two
+# groups can stay hidden when the caller is in a later group. Set
+# NILAWAY_SHARDS=1 for one run over all packages.
+NILAWAY_SHARDS ?= 3
 
 # A stall must fail the step with a log before the CI job timeout cancels the
 # job, because a canceled job loses its log. The target builds nilaway first
@@ -75,7 +83,10 @@ NILAWAY_PKGS ?= ./...
 # stacks of all goroutines and exits with an error. Where timeout is not
 # installed (some macOS machines), nilaway runs without a time limit.
 NILAWAY_BIN_DIR ?= /var/tmp/opendustpan-tools
-NILAWAY_TIMEOUT ?= 10m
+# NILAWAY_TIMEOUT is the limit of one group. The install limit and the limits
+# of the groups, each with its minute to kill, stay below the 30-minute job
+# timeout of CI.
+NILAWAY_TIMEOUT ?= 6m
 NILAWAY_INSTALL_TIMEOUT ?= 5m
 
 nilaway: ## Nil-panic analysis of our packages; dependencies are read but not reported.
@@ -88,7 +99,21 @@ nilaway: ## Nil-panic analysis of our packages; dependencies are read but not re
 		while sleep $(NILAWAY_MEM_INTERVAL); do free -m | awk -v t="$$(date -u +%H:%M:%SZ)" '/^Mem:/ {print "nilaway: memory " t " used " $$3 " MiB, available " $$7 " MiB"}'; done & \
 		watcher=$$!; trap 'pkill -P $$watcher 2>/dev/null; kill $$watcher 2>/dev/null' EXIT; \
 	fi; \
-	GOGC=$(NILAWAY_GOGC) GOMEMLIMIT=$(NILAWAY_GOMEMLIMIT) GOFLAGS=-tags=$(ANALYSIS_TAGS) $$limit $(NILAWAY_BIN_DIR)/nilaway -include-pkgs=opendustpan.org/opendustpan $(NILAWAY_PKGS)
+	shards=$(NILAWAY_SHARDS); pkgs="$(NILAWAY_PKGS)"; \
+	if [ "$(NILAWAY_PKGS)" = "./..." ] && [ "$$shards" -gt 1 ]; then \
+		pkgs=$$(go list -tags $(ANALYSIS_TAGS) -deps -f '{{with .Module}}{{if eq .Path "opendustpan.org/opendustpan"}}{{$$.ImportPath}}{{end}}{{end}}' ./... | grep .) || exit 1; \
+	else \
+		shards=1; \
+	fi; \
+	n=$$(printf '%s\n' $$pkgs | wc -l); \
+	for i in $$(seq 1 $$shards); do \
+		first=$$(( (i - 1) * n / shards + 1 )); last=$$(( i * n / shards )); \
+		group=$$(printf '%s\n' $$pkgs | sed -n "$${first},$${last}p"); \
+		echo "nilaway: group $$i of $$shards start $$(date -u +%H:%M:%SZ), $$(( last - first + 1 )) entries:"; \
+		printf '  %s\n' $$group; \
+		GOGC=$(NILAWAY_GOGC) GOMEMLIMIT=$(NILAWAY_GOMEMLIMIT) GOFLAGS=-tags=$(ANALYSIS_TAGS) $$limit $(NILAWAY_BIN_DIR)/nilaway -include-pkgs=opendustpan.org/opendustpan $$group || exit 1; \
+	done; \
+	echo "nilaway: $$shards of $$shards groups passed $$(date -u +%H:%M:%SZ)"
 
 vuln: ## Known vulnerabilities in the code paths we call (reads the database at vuln.go.dev).
 	$(GOVULNCHECK) -tags $(ANALYSIS_TAGS) ./...
