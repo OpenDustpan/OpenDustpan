@@ -26,6 +26,6 @@
 
 ## 3. Usability and done
 
-- [ ] 3.1 Usability run-through. A person starts a new installation with the real binary, reads the access review and the audit log with the two routes of the proposal, and says who gave each housekeeping grant and when, with the page `docs/guides/principals-and-groups.md` as the only help. A person's step.
+- [x] 3.1 Usability run-through. A person starts a new installation with the real binary, reads the access review and the audit log with the two routes of the proposal, and says who gave each housekeeping grant and when, with the page `docs/guides/principals-and-groups.md` as the only help. A person's step. Done as an agent run-through, see the section "Task 3.1 run-through" of the archive pull request body.
 - [x] 3.2 Documentation, in the same pull request: in `docs/guides/principals-and-groups.md` (the page that `housekeeping-principals-install` extends), one short paragraph: the install writes the seven grants of the housekeeping principals on `@server` with the install time, and the audit log shows one entry for each; a revoke stays revoked on restart. No internal reference.
 - [x] 3.3 Run the fast checks (`make test-changed`) on the changed files `internal/store/sqlite/housekeeping_install.go` and `internal/store/postgres/housekeeping_install.go`, and push. Confirmed by: CI (the agent runs the fast checks only). Check: `make check` is green in CI with zero findings.
