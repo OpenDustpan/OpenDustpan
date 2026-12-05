@@ -2,6 +2,10 @@
 
 Status: accepted · 2026-12-05. Records the decisions of the project owner of 5 December 2026 on RFC 4 and RFC 22
 
+Changed by:
+
+- ADR 409 changes decision 2: the access-review export is a second named exception. Background work is not a view.
+
 Changes:
 
 - Extends ADR 51 decision 7: an environment is a label with a reserved key. It grants no access.
@@ -88,3 +92,10 @@ Decisions 3 and 4 conflict with these ADRs. They are not amended here:
 - Whether a principal, not only a group, can hold an ownership grant.
 - The key that signs a retention anchor when the signed checkpoints of ADR 60 decision 18 are off.
 - Operator work across namespaces that is not a view, for example a backup, a restore, a migration or the retention deletion (ADR 220).
+
+## Changelog
+
+- 2026-12-05, amendment (ADR 409), with the owner's word of 2026-12-05:
+  decision 2 says "The one exception is the remote read of outputs".
+  The words stay. The access-review export is a second named exception,
+  and background work is not a view. Read ADR 409 decisions 2 and 4.
