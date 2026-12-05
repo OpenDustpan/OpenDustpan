@@ -1,5 +1,5 @@
 ---
-version: 6
+version: 7
 ---
 
 Roadmap: `docs/roadmap.md:319` (Run triggers).
@@ -23,6 +23,7 @@ Errors the person may hit, and the one command that helps:
 | save above the per-unit or per-source limit | 422 trigger.invalid: unit holds 20 triggers, or source holds 50 followers | `GET /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/triggers` |
 | save of a follows trigger that makes a cycle | 409 trigger.cycle: the loop names units a -> b -> a in order | `GET /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/triggers/{trigger_id}` |
 | fire of a disabled trigger | 409 trigger.disabled: the trigger is disabled | `GET /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/triggers/{trigger_id}` |
+| A trigger save or fire fails with 409 `runner.pool-required`. | The namespace has no runner pool for jobs, so no trigger can start a plan. Make a pool, then save or fire the trigger again. | `POST /api/dustpan/v1/namespaces/{namespace}/runner-pools` |
 
 Evidence for the claims above:
 
@@ -95,5 +96,6 @@ Questions considered and answered:
 
 - Does a trigger start an apply? ADR 267 decision 9: plan only, with the same gates, locks and freezes as any job.
 - How are follows cycles handled? ADR 267 decision 17: refused at save with the ordered path, same namespace only.
+- Is the feature available in a namespace with no runner pool? No. Owner decision Q43-3 of 5 Dec 2026 (ADR 407, open in another pull request): a feature that needs the server to act is not available without runners, and the API says why. The refusal uses the NEW code `runner.pool-required` (design.md, "Runner pool required").
 
 Drafted by the spec factory of the spec compiler from the roadmap, the issues and the ADRs. Every quote, path and ADR citation was checked by code.

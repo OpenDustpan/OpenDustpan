@@ -6,6 +6,7 @@
 
 - [ ] 1.1 Write failing conformance cases for Trigger Paths in `pkg/trigger/readcheck_test.go` (existing test file of package pkg/trigger). Check: The Paths conformance cases fail on main.
 - [ ] 1.2 Write failing dispatcher tests for match, paths, fork refusal and replacement in `pkg/trigger/dispatcher_reviewrequest_test.go` (NEW). BLOCKED by the Forge port event, which feeds the dispatcher. Check: The dispatcher tests fail on main.
+- [ ] 1.3 Add the failing tests `TestPushTriggerRefusedWithoutRunnerPool` and `TestPushWithoutRunnerPoolStartsNoPlan` in pkg/trigger/dispatcher_reviewrequest_test.go for the requirements of a missing runner pool: the 409 answer with `runner.pool-required` and its errorArgs, and no write. The due test reads the audit entry with the code. Check: `go test ./pkg/trigger/ -run 'TestPushTriggerRefusedWithoutRunnerPool|TestPushWithoutRunnerPoolStartsNoPlan'` fails on main.
 
 ## 2. Side effects (computed from main)
 

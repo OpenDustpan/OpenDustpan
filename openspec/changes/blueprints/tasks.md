@@ -8,6 +8,7 @@
 - [ ] 1.2 Add failing service tests in internal/selfservicesvc/requests_test.go (NEW). Cover a bad input, a quota refusal, a blueprint of another namespace, a revision in flight and a missing action. Check: TestRequestsSubmit
 - [ ] 1.3 Failing tests for the durable operations `self-service.start` and `self-service.quota`, in internal/selfservicesvc/requests_durable_test.go (NEW). Check: TestRequestsStartAndQuota
 - [ ] 1.4 Failing handler tests for each route, the Idempotency-Key retry and conflict, the body limit and the denial audit, in internal/api/selfservice/requests_test.go (NEW). Check: TestRequestRoutes
+- [ ] 1.5 Add the failing tests `TestRequestRefusedWithoutRunnerPool` in internal/selfservicesvc/requests_test.go for the requirements of a missing runner pool: the 409 answer with `runner.pool-required` and its errorArgs, and no write. Check: `go test ./internal/selfservicesvc/ -run 'TestRequestRefusedWithoutRunnerPool'` fails on main.
 
 ## 2. Build
 

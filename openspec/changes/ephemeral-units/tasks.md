@@ -8,6 +8,7 @@
 - [ ] 1.2 Add failing domain tests in the NEW file internal/ephemeral/warning_test.go for MarkWarned (NEW in internal/ephemeral; main has internal/cost/budget.go:302 MarkWarned) and BuildWarning (NEW): 24 hour warning, payload next steps, once with idempotency key retry, short TTL, and reset on extend. Check: `go test ./internal/ephemeral/ -run 'TestMarkWarned|TestBuildWarning'` fails on main.
 - [ ] 1.3 Add the new file e2e/ephemeral_units_test.go for create, warning payload, destroy, 409 on destroy action, approve success plus non-approver and self-approval refusals, cancel, extend, remove, list expiry, and Pulumi CLI plus OpenTofu not found after destroy. BLOCKED by the new extend route until it ships. Check: `go test -tags e2e ./e2e -run TestEphemeralUnits` fails on main with missing route.
 - [ ] 1.4 Add failing hostile tests in the NEW file internal/ephemeral/approve_test.go for review request release without grant at service and handler layers. Check: `go test ./internal/ephemeral/ -run TestApprove/HostileNoGrant` fails on main.
+- [ ] 1.5 Add the failing tests `TestEphemeralCreateRefusedWithoutRunnerPool` and `TestExpiryWithoutRunnerPoolStartsNoJob` in internal/ephemeral/pool_test.go for the requirements of a missing runner pool: the 409 answer with `runner.pool-required` and its errorArgs, and no write. The due test reads the audit entry with the code. Check: `go test ./internal/ephemeral/ -run 'TestEphemeralCreateRefusedWithoutRunnerPool|TestExpiryWithoutRunnerPoolStartsNoJob'` fails on main.
 
 ## 2. Build
 

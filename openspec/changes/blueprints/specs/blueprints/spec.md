@@ -55,3 +55,11 @@ The server SHALL list the requests of a namespace and read one request by its ID
 #### Scenario: Read a request
 - **WHEN** a caller with `self-service:read` reads a request by its ID
 - **THEN** the server answers with the request, the state of its last revision and the job ID
+
+### Requirement: Refuse a request without a runner pool
+
+When a developer submits a Self-service request in a namespace that has no runner pool with the purpose `jobs`, the server SHALL refuse the request with 409 and the error code `runner.pool-required` and SHALL make no unit, no job and no quota reservation.
+
+#### Scenario: No runner pool refused
+- **WHEN** a developer submits a valid Self-service request in a namespace with no runner pool for jobs
+- **THEN** the server answers 409 with the code `runner.pool-required` and the errorArgs `purpose` with the value `jobs` and `feature` with the value `self-service`, and makes no unit, no job and no quota reservation.

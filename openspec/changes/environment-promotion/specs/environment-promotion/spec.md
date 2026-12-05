@@ -195,3 +195,11 @@ When a caller retries a promotion with the same Idempotency-Key inside 24 hours 
 #### Scenario: promoteUnits matches retry by Idempotency-Key
 - **WHEN** a caller retries a promotion with the same Idempotency-Key 1 hour after the first request
 - **THEN** the server returns the one promotion ID with its committed edit and starts at most 1 plan
+
+### Requirement: Refuse a promotion without a runner pool
+
+When a caller promotes config fields to a target unit in a namespace that has no runner pool with the purpose `jobs`, the server SHALL refuse the request with 409 and the error code `runner.pool-required` and SHALL commit no edit of the target unit.
+
+#### Scenario: No runner pool refused
+- **WHEN** a caller promotes config fields to a target unit in a namespace with no runner pool for jobs
+- **THEN** the server answers 409 with the code `runner.pool-required` and the errorArgs `purpose` with the value `jobs` and `feature` with the value `promotion`, and commits no edit and starts no plan.

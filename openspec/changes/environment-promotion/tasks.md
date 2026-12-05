@@ -26,6 +26,7 @@
 - [ ] 1.20 Add failing test for committed edit when plan fails to start in NEW file pkg/unitsettings/promote_test.go. Check: TestPromoteKeepsEditWhenPlanCannotStart fails on main
 - [ ] 1.21 Add failing test for retry that reuses committed edit after restart in NEW file pkg/unitsettings/promote_test.go. Check: TestPromoteRecoversAfterCrash fails on main
 - [ ] 1.22 Add failing test for a retry with the same Idempotency-Key inside 24 hours that starts at most 1 plan in NEW file pkg/unitsettings/promote_test.go. Check: TestPromoteMatchesRetryByKey fails on main
+- [ ] 1.23 Add the failing tests `TestPromoteRefusesWithoutRunnerPool` in pkg/unitsettings/promote_test.go for the requirements of a missing runner pool: the 409 answer with `runner.pool-required` and its errorArgs, and no write. Check: `go test ./pkg/unitsettings/ -run 'TestPromoteRefusesWithoutRunnerPool'` fails on main.
 
 ## 2. Wiring and routes
 

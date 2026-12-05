@@ -83,3 +83,13 @@ Caller -> compare and promote API -> unitsettings service -> store and write-bac
 | Start plan under milestone 5 gates | Gate refuses the promotion plan | Read the decision record and send a new edit if needed | Target edit stays committed with write-back commit |
 | Commit edit then start plan | Server restarts between commit and plan start | Retry promotion with same Idempotency-Key to reuse committed edit by promotion ID | Committed edit without plan plus audit entry |
 | Concurrent retry of one promotion | Two retries run at the same time | Retry with same Idempotency-Key and read the one promotion record | One committed edit and at most 1 plan |
+
+## Runner pool required (owner decision Q43-3, 2026-12-05)
+
+Owner decision Q43-3 of 5 Dec 2026 (ADR 407, open in another pull request): a feature that needs the server to act is not available without runners. The API says why.
+
+- **Check.** The service reads the pools of the namespace with `runner.PoolStore.Pools` and keeps the pools with the purpose `jobs`. When none is left, it returns the NEW sentinel `runner.ErrPoolRequired`.
+- **Code.** The handler maps `runner.ErrPoolRequired` to 409 and the NEW code `runner.pool-required` in `internal/errcode/catalog_runner.go`. The errorArgs are `purpose` (`jobs`) and `feature` (`promotion`). The first change that lands adds the sentinel and the code. Each later change reuses them.
+- **Why a new code.** `job.unsupported` has more causes: no code location, more than one pool, an operation with no steps. So it does not name the reason. `unit-settings.pool-unknown` is for a setting that names a pool that does not exist.
+- **Structure.** One sentinel and one code serve every feature, so no feature names the cause in its own words. The check reads the pool store of the namespace only.
+- **When.** The check runs at the request, before any write. If the last pool goes away after the check, the existing failure path of the job start applies.

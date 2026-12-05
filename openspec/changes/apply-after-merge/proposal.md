@@ -1,5 +1,5 @@
 ---
-version: 6
+version: 7
 ---
 
 Roadmap: `docs/roadmap.md:291` (Apply after the merge).
@@ -21,6 +21,7 @@ Errors the person may hit, and the one command that helps:
 | Apply waits for approval and the run page shows awaiting approval. | The apply stays waiting and names the missing approval. Add an approval and the job continues. | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{id}` |
 | A gate refuses the apply after the merge. | The job ends as failed and names the gate and the decision record. Fix the cause and merge again. | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{id}` |
 | The merge apply cannot check out the pinned commit sha. | The job ends as failed and names the missing commit sha. Merge again from a commit that the forge still serves. | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{id}` |
+| A merge starts no apply, and the audit entry has `runner.pool-required`. | The namespace has no runner pool for jobs, so the server cannot apply after the merge. Make a pool, then apply the merge commit again. | `POST /api/dustpan/v1/namespaces/{namespace}/runner-pools` |
 
 ## What Changes
 
@@ -74,5 +75,6 @@ Questions considered and answered:
 - Which gates and approvals guard the apply after the merge? The roadmap step answers it: the apply meets the gates and approvals of step 6, so this change reuses that gate and approval check with no new rule.
 - When a new push reaches the default branch after the merge but before the apply starts, does the apply keep the merge commit or move to the new head? Decided in this change and fixed in the spec: the apply keeps the merge commit sha pinned at job creation and never moves to a later head.
 - Which ADR decisions apply to apply after the merge? The context pack names no ADR decision text for this item, so this change cites no ADR decision. Webhook intake and plan behavior come from the depended changes, and approval behavior comes from policy-approvals.
+- Is the feature available in a namespace with no runner pool? No. Owner decision Q43-3 of 5 Dec 2026 (ADR 407, open in another pull request): a feature that needs the server to act is not available without runners, and the API says why. The refusal uses the NEW code `runner.pool-required` (design.md, "Runner pool required").
 
 Drafted by the spec factory of the spec compiler from the roadmap, the issues and the ADRs. Every quote, path and ADR citation was checked by code.

@@ -47,3 +47,19 @@ If NewTrigger gets an empty, absolute or escaping paths pattern, then the server
 #### Scenario: Bad pattern
 - **WHEN** NewTrigger gets the pattern ../x or /x
 - **THEN** the save is refused with a request error that names the pattern
+
+### Requirement: Refuse a push trigger without a runner pool
+
+When a person saves or enables a `review-request-push` trigger in a namespace that has no runner pool with the purpose `jobs`, the server SHALL refuse the request with 409 and the error code `runner.pool-required` and SHALL store no trigger change.
+
+#### Scenario: No runner pool refused
+- **WHEN** a person saves a `review-request-push` trigger in a namespace with no runner pool for jobs
+- **THEN** the server answers 409 with the code `runner.pool-required` and the errorArgs `purpose` with the value `jobs` and `feature` with the value `review-request-plans`, and stores no trigger change.
+
+### Requirement: Push without a runner pool
+
+When a push reaches a review request and the namespace of a matching unit has no runner pool with the purpose `jobs`, the server SHALL start no plan for that unit and SHALL write an audit entry with the code `runner.pool-required`.
+
+#### Scenario: No runner pool when due
+- **WHEN** the last runner pool for jobs of the namespace was deleted and a push reaches a review request
+- **THEN** the server starts no job, writes an audit entry with the code `runner.pool-required`, and names the trigger and the head commit in the audit entry.
