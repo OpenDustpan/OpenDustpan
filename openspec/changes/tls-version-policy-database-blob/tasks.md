@@ -12,7 +12,7 @@ Each security test below sends hostile input to one layer, as if the other layer
   - Two hosts with a key for the second host only.
   - A host in upper case with a lowercase key.
   - Sslmode prefer. Result: the plain fallback stays with no TLS configuration.
-  Check: each TLS 1.3 row fails on main, because `rg -n 'MinVersion|tlspolicy' internal/store/postgres --glob '*.go'` prints nothing. Mutant: the loop over the fallback hosts removed, and the two hosts row fails.
+  Check: each TLS 1.3 row fails on main, because `rg -n 'tls\.Version|tlspolicy' internal/store/postgres --glob '*.go'` prints nothing. Mutant: the loop over the fallback hosts removed, and the two hosts row fails.
 - [ ] 1.2 SECURITY. Write `TestOpenRefusesTLS12ByDefault` in the NEW file `internal/store/postgres/tls_policy_test.go`. A local TLS listener with the maximum version TLS 1.2 forwards to the test database. The zero policy gives an error with the version sentinel of the core change, the host and port, and the setting --tls12-destinations. A key gives a store that opens. Check: the refusal row fails on main. Mutant: the wrap removed (the error row fails).
 - [ ] 1.3 SECURITY. Write `TestS3ClientUsesPolicy` in the NEW file `cmd/opendustpan/s3_tls_policy_test.go` and `TestNilClientUsesTLS13` in the NEW file `pkg/blob/s3/tls_default_test.go`. Each uses a test server with the maximum version TLS 1.2. Check: the refusal rows fail on main, because `pkg/blob/s3/store.go:147` uses the default client. Mutant: the version from the policy replaced with TLS 1.2 (the default row fails).
 

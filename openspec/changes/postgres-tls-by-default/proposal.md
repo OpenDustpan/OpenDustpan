@@ -48,7 +48,7 @@ The persona is the operator who installs the server with an external PostgreSQL 
 - `openStore` is a variable that calls `dustpan.OpenStore` (`pkg/dustpan/builtin_store_handle.go:155 (func OpenStore)`)
 - `poolConfig` parses the URL with the pgx pool parser and checks no TLS setting (`internal/store/postgres/postgres.go:214 (func poolConfig)`)
 - `postgres.Open` opens the pool (`internal/store/postgres/postgres.go:244 (func Open)`)
-- The setting `allow-plain-connections` is a static-layer setting with the file key `egress.allowPlainConnections`, locked in the settings API (`internal/cli/settings.go:301`)
+- The setting `allow-plain-connections` is a static-layer setting with the file key `egress.allowPlainConnections`, locked in the settings API (`SettingDeclarations` in `internal/cli/settings_api.go:44`; the file key is at `internal/cli/settings.go:301`)
 - The start writes one audit entry with each declared setting, its layer and its effective value (`cmd/opendustpan/main.go:754 (func serveFlags.writeStartEntry)`)
 - `doctor` takes the settings of `serve` and opens no database (`internal/cli/doctor.go:11 (func DoctorCommand)`)
 - The Helm chart refuses `PGSSLMODE` in `server.extraEnv` (`deploy/helm/opendustpan/ci/refused/extraenv-pg.yaml:14`)
