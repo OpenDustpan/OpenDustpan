@@ -6,6 +6,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"strings"
 )
@@ -34,9 +35,25 @@ type privateConnector struct {
 	dbPath       string
 	policy       widePolicy
 	makeSidecars bool
+	logger       *slog.Logger // nil writes no log line
 }
 
 func (c privateConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	sidecars := databaseFiles(c.dbPath)[1:]
+
+	// The driver sets the mode of an existing -wal file when it opens the file
+	// (the modeof parameter), so a wide file must fail here, before the
+	// driver can change it, and not after the connect.
+	//
+	// Defense in depth: openDatabase checks the files before its first connect.
+	// This check stays because later connections of the pool connect on their
+	// own, and a file can be wide again after the first connect. It does not
+	// rely on the check of openDatabase, on makeSidecarFiles or on the check
+	// after the connect.
+	if _, err := inspectFiles(c.policy, sidecars...); err != nil {
+		return nil, c.refuse(ctx, err)
+	}
+
 	if c.makeSidecars {
 		if err := makeSidecarFiles(c.dbPath); err != nil {
 			return nil, err
@@ -48,18 +65,30 @@ func (c privateConnector) Connect(ctx context.Context) (driver.Conn, error) {
 		return nil, fmt.Errorf("connect: %w", err)
 	}
 
-	// Defense in depth: makeSidecarFiles, the modeof parameter and the checks
-	// of openDatabase make these files private too. This check stays so that
-	// a file that SQLite makes between those checks, or that a caller opens
-	// without them, fails closed. It does not rely on any of them.
-	if _, checkErr := inspectFiles(c.policy, databaseFiles(c.dbPath)[1:]...); checkErr != nil {
-		return nil, errors.Join(checkErr, conn.Close())
+	// Defense in depth: the check before the connect, makeSidecarFiles, the
+	// modeof parameter and the checks of openDatabase make these files private
+	// too. This check stays so that a file that SQLite makes while it connects,
+	// or that a caller opens without them, fails closed. It does not rely on
+	// any of them.
+	if _, checkErr := inspectFiles(c.policy, sidecars...); checkErr != nil {
+		return nil, errors.Join(c.refuse(ctx, checkErr), conn.Close())
 	}
 
 	return conn, nil
 }
 
 func (c privateConnector) Driver() driver.Driver { return c.inner.Driver() }
+
+// refuse writes one log line for a refused connection and returns err. The
+// error text names the file and its mode.
+func (c privateConnector) refuse(ctx context.Context, err error) error {
+	if c.logger != nil {
+		c.logger.WarnContext(ctx, "database connection refused: a file of the database is not private to the owner",
+			slog.String("error", err.Error()))
+	}
+
+	return err
+}
 
 // driverConnector connects with the Open method of a driver and a DSN.
 type driverConnector struct {
@@ -99,6 +128,7 @@ func openPrivate(dsn, dbPath string) (*sql.DB, error) {
 		dbPath:       dbPath,
 		policy:       refuseWide,
 		makeSidecars: true,
+		logger:       nil,
 	}
 
 	return sql.OpenDB(connector), nil

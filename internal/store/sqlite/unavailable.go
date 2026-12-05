@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 
 	sqlite3 "github.com/ncruces/go-sqlite3"
 
@@ -40,13 +41,15 @@ func translate(err error) error {
 
 // openGuarded opens dsn with a driver that translates its errors.
 func openGuarded(dsn string) (*sql.DB, error) {
-	return openGuardedFile(dsn, "", refuseWide)
+	return openGuardedFile(dsn, "", refuseWide, nil)
 }
 
 // openGuardedFile opens dsn like openGuarded. With a path in dbPath, each new
 // connection also runs the file mode layers of privateConnector, with policy,
 // for the database at dbPath.
-func openGuardedFile(dsn, dbPath string, policy widePolicy) (*sql.DB, error) {
+func openGuardedFile(
+	dsn, dbPath string, policy widePolicy, logger *slog.Logger,
+) (*sql.DB, error) {
 	probe, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite probe: %w", err)
@@ -61,7 +64,9 @@ func openGuardedFile(dsn, dbPath string, policy widePolicy) (*sql.DB, error) {
 	var connector driver.Connector = guardedConnector{inner: inner, dsn: dsn}
 
 	if dbPath != "" {
-		connector = privateConnector{inner: connector, dbPath: dbPath, policy: policy, makeSidecars: true}
+		connector = privateConnector{
+			inner: connector, dbPath: dbPath, policy: policy, makeSidecars: true, logger: logger,
+		}
 	}
 
 	return sql.OpenDB(connector), nil

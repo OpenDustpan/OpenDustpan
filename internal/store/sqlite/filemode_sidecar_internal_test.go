@@ -1,12 +1,15 @@
 package sqlite
 
 import (
+	"bytes"
 	"database/sql"
 	"errors"
+	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -383,4 +386,77 @@ func TestStagedOpenersKeepSidecarFilesPrivate(t *testing.T) {
 			}
 		})
 	}
+}
+
+// syncBuffer is a log destination that parallel goroutines can write.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	return b.buf.Write(p) //nolint:wrapcheck // A test buffer.
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	return b.buf.String()
+}
+
+// Layer: the check before the connect (privateConnector), alone. A later
+// connection of the pool connects while another connection holds the -wal
+// file, which is wide now. The modeof parameter would tighten the file when the
+// driver opens it, so the check must refuse the connect first: the error is
+// ErrFileMode, the file keeps its mode, and one log line names the file and its
+// mode.
+func TestPoolConnectRefusesWideWALFileBeforeDriverChangesIt(t *testing.T) {
+	t.Parallel()
+
+	var logs syncBuffer
+
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
+
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	requireNoError(t, "resolve temp dir", err)
+
+	path := filepath.Join(dir, "dustpan.db")
+
+	st, err := Open(t.Context(), path, WithLogger(logger))
+	requireNoError(t, "Open", err)
+
+	st.conn.SetMaxIdleConns(0)
+
+	held, err := st.conn.Conn(t.Context())
+	requireNoError(t, "hold a connection", err)
+
+	wal := path + walSuffix
+
+	//nolint:gosec // The test needs a wide file.
+	requireNoError(t, "chmod wal", os.Chmod(wal, 0o644))
+
+	second, err := st.conn.Conn(t.Context())
+	if err == nil {
+		requireNoError(t, "close second", second.Close())
+		t.Error("a second connection with a wide -wal file succeeded")
+	} else if !errors.Is(err, ErrFileMode) {
+		t.Errorf("second connection = %v, want ErrFileMode", err)
+	}
+
+	if got := sidecarModeOf(t, wal).Perm(); got != 0o644 {
+		t.Errorf("-wal mode = %04o, want 0644: the driver must not change the file before the check", got)
+	}
+
+	text := logs.String()
+	if !strings.Contains(text, "database connection refused") || !strings.Contains(text, "0644") ||
+		!strings.Contains(text, filepath.Base(wal)) {
+		t.Errorf("log does not name the -wal file and its mode:\n%s", text)
+	}
+
+	requireNoError(t, "close held", held.Close())
+	requireNoError(t, "close", st.Close())
 }

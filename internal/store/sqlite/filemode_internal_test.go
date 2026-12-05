@@ -168,7 +168,7 @@ func TestOpenDatabaseRefusesHostileFiles(t *testing.T) {
 			db := filepath.Join(t.TempDir(), "dustpan.db")
 			setup(t, db)
 
-			conn, _, err := openDatabase(t.Context(), db, nil, refuseWide)
+			conn, _, err := openDatabase(t.Context(), db, nil, refuseWide, nil)
 			if conn != nil {
 				if closeErr := conn.Close(); closeErr != nil {
 					t.Errorf("close: %v", closeErr)
@@ -188,7 +188,7 @@ func TestOpenDatabaseKeepsSidecarFilesOwnerOnly(t *testing.T) {
 	db := filepath.Join(t.TempDir(), "dustpan.db")
 	writeMode(t, db, databaseFileMode)
 
-	conn, _, err := openDatabase(t.Context(), db, nil, refuseWide)
+	conn, _, err := openDatabase(t.Context(), db, nil, refuseWide, nil)
 	if err != nil {
 		t.Fatalf("openDatabase: %v", err)
 	}
@@ -412,7 +412,7 @@ func TestOpenDatabaseAllowWide(t *testing.T) {
 	db := filepath.Join(t.TempDir(), "dustpan.db")
 	writeMode(t, db, 0o644)
 
-	conn, _, err := openDatabase(t.Context(), db, nil, listWide)
+	conn, _, err := openDatabase(t.Context(), db, nil, listWide, nil)
 	if err != nil {
 		t.Fatalf("openDatabase with the opt-out: %v", err)
 	}
@@ -421,7 +421,7 @@ func TestOpenDatabaseAllowWide(t *testing.T) {
 		t.Fatalf("close: %v", err)
 	}
 
-	if _, _, err := openDatabase(t.Context(), db, nil, refuseWide); !errors.Is(err, ErrFileMode) {
+	if _, _, err := openDatabase(t.Context(), db, nil, refuseWide, nil); !errors.Is(err, ErrFileMode) {
 		t.Fatalf("openDatabase without the opt-out = %v, want ErrFileMode", err)
 	}
 

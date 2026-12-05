@@ -376,7 +376,7 @@ func Open(ctx context.Context, path string, opts ...Option) (*Store, error) {
 		extra = url.Values{dsnModeKey: {"rw"}}
 	}
 
-	conn, connected, err := openDatabase(ctx, resolved, extra, probe.widePolicy())
+	conn, connected, err := openDatabase(ctx, resolved, extra, probe.widePolicy(), probe.logger)
 	if err != nil {
 		return nil, errors.Join(err, guard.release())
 	}
@@ -529,7 +529,7 @@ func followLinkChain(abs string) (string, error) {
 // the extra URL parameters. The parameter mode=rw opens a file that exists
 // and creates none.
 func openDatabase(
-	ctx context.Context, abs string, extra url.Values, policy widePolicy,
+	ctx context.Context, abs string, extra url.Values, policy widePolicy, logger *slog.Logger,
 ) (*sql.DB, []WideFile, error) {
 	query := url.Values{}
 	maps.Copy(query, extra)
@@ -558,7 +558,7 @@ func openDatabase(
 		return nil, nil, err
 	}
 
-	conn, err := openGuardedFile(dsn, abs, policy)
+	conn, err := openGuardedFile(dsn, abs, policy, logger)
 	if err != nil {
 		return nil, nil, fmt.Errorf("open sqlite database: %w", err)
 	}
