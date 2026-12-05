@@ -55,14 +55,12 @@ type allowDecision struct {
 	Unavailable bool
 }
 
-// allowChecker holds the parsed lists of one request. The installation list
-// is checked first, then the namespace list. A nil namespace list means that
-// the namespace did not opt in. The checker fails closed on an unknown
-// address.
+// allowChecker holds the installation list of one request. The namespace
+// list is checked later, by ipallow.Gate, because the object is known only
+// after the authentication. The checker fails closed on an unknown address.
 type allowChecker struct {
 	enabled      bool
 	installation ipallow.List
-	namespace    *ipallow.List
 	record       func(context.Context, allowDenial)
 	// unavailable is true when the read of the list failed because the
 	// database does not answer.
@@ -74,17 +72,12 @@ type allowChecker struct {
 func newAllowChecker(
 	enabled bool,
 	installation ipallow.List,
-	perNamespace *ipallow.List,
 	record func(context.Context, allowDenial),
 ) *allowChecker {
-	return &allowChecker{
-		enabled: enabled, installation: installation, namespace: perNamespace, record: record, unavailable: false,
-	}
+	return &allowChecker{enabled: enabled, installation: installation, record: record, unavailable: false}
 }
 
-// check answers whether addr is outside an opted-in list. It checks the
-// installation list before the namespace list, so a refusal names the first
-// scope that refused.
+// check answers whether addr is outside the installation list.
 func (c *allowChecker) check(ctx context.Context, addr netip.Addr) allowDecision {
 	if c == nil || !c.enabled {
 		return allowDecision{Scope: "", Denied: false, Unavailable: false}
@@ -96,27 +89,15 @@ func (c *allowChecker) check(ctx context.Context, addr netip.Addr) allowDecision
 		return allowDecision{Scope: "", Denied: true, Unavailable: true}
 	}
 
-	steps := []struct {
-		scope allowScope
-		list  *ipallow.List
-	}{
-		{scope: allowScopeInstallation, list: &c.installation},
-		{scope: allowScopeNamespace, list: c.namespace},
+	if c.installation.Contains(addr) {
+		return allowDecision{Scope: "", Denied: false, Unavailable: false}
 	}
 
-	for _, step := range steps {
-		if step.list == nil || step.list.Contains(addr) {
-			continue
-		}
-
-		if c.record != nil {
-			c.record(ctx, allowDenial{Scope: step.scope, Address: addr})
-		}
-
-		return allowDecision{Scope: step.scope, Denied: true, Unavailable: false}
+	if c.record != nil {
+		c.record(ctx, allowDenial{Scope: allowScopeInstallation, Address: addr})
 	}
 
-	return allowDecision{Scope: "", Denied: false, Unavailable: false}
+	return allowDecision{Scope: allowScopeInstallation, Denied: true, Unavailable: false}
 }
 
 // allowlistGate reads the installation list from the settings resource on
@@ -153,6 +134,19 @@ func allowlistGateOf(cfg *settings, serverAudit audit.ServerStore) allowlistRequ
 	}
 }
 
+// listsEnabled answers whether the IP allowlists are on. It reads the one
+// switch (ipAllowlist.enabled). The static layer can lock this switch.
+func listsEnabled(ctx context.Context, settings *setting.Service) (bool, error) {
+	if settings == nil {
+		return false, nil
+	}
+	item, err := settings.Effective(ctx, setting.InstallationScope(), ipallow.SettingEnabled)
+	if err != nil {
+		return false, fmt.Errorf("read the IP allowlist switch: %w", err)
+	}
+	return item.Value == "true", nil
+}
+
 // checker returns the checker of one request, or nil when the request uses
 // no credential and starts no sign-in. When a settings read or the parse of
 // the stored list fails, the checker fails closed: it denies with an empty
@@ -166,16 +160,15 @@ func (g allowlistRequestGate) checker(ctx context.Context, r *http.Request) *all
 		allowlistAudit{store: g.audit, limiter: g.limiter, now: g.now, logger: g.logger}.record(ctx, r, denial)
 	}
 
-	enabled, err := g.settings.Effective(ctx, setting.InstallationScope(), ipallow.SettingEnabled)
+	enabled, err := listsEnabled(ctx, g.settings)
 	if err != nil {
-		g.logger.WarnContext(ctx, "read the IP allowlist setting", slog.String("setting", ipallow.SettingEnabled),
+		g.logger.WarnContext(ctx, "read the IP allowlist switch",
 			slog.Bool("database_unavailable", errors.Is(err, namespace.ErrUnavailable)))
-
 		return failedReadChecker(err, record)
 	}
 
-	if enabled.Value != "true" {
-		return newAllowChecker(false, ipallow.List{}, nil, record)
+	if !enabled {
+		return newAllowChecker(false, ipallow.List{}, record)
 	}
 
 	installation, err := g.settings.Effective(ctx, setting.InstallationScope(), ipallow.SettingInstallation)
@@ -197,7 +190,7 @@ func (g allowlistRequestGate) checker(ctx context.Context, r *http.Request) *all
 // Defense in depth: the denial does not rely on the answer of the caller. The
 // checker denies even when a caller ignores the unavailable flag.
 func failedReadChecker(err error, record func(context.Context, allowDenial)) *allowChecker {
-	checker := newAllowChecker(true, ipallow.List{}, nil, record)
+	checker := newAllowChecker(true, ipallow.List{}, record)
 	checker.unavailable = errors.Is(err, namespace.ErrUnavailable)
 
 	return checker
@@ -218,10 +211,10 @@ func (g allowlistRequestGate) installationChecker(
 	if err != nil {
 		g.logger.WarnContext(ctx, "parse the IP allowlist", slog.String("setting", ipallow.SettingInstallation))
 
-		return newAllowChecker(true, ipallow.List{}, nil, record)
+		return newAllowChecker(true, ipallow.List{}, record)
 	}
 
-	return newAllowChecker(true, list, nil, record)
+	return newAllowChecker(true, list, record)
 }
 
 // allowlistRequest reports whether a request uses a credential or starts a

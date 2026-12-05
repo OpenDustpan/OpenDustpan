@@ -28,11 +28,39 @@ type Rules interface {
 type Gate struct {
 	Next             identity.Authorizer
 	Rules            Rules
-	Enabled          bool
+	Enabled          func(context.Context) (bool, error)
 	IncludeBootstrap bool
+	// OnSwitchError records that the switch could not be read. It must not be nil
+	// when Enabled can fail in a way that needs audit. When nil, the gate still
+	// denies.
+	OnSwitchError func(context.Context, error)
 }
 
-var _ identity.Authorizer = Gate{Next: nil, Rules: nil, Enabled: false, IncludeBootstrap: false}
+var _ identity.Authorizer = Gate{Next: nil, Rules: nil, Enabled: nil, IncludeBootstrap: false, OnSwitchError: nil}
+
+// errGateNoSwitch reports a gate without a switch. A gate with no switch cannot
+// exist: NewGate refuses it, so no gate silently allows.
+var errGateNoSwitch = errors.New("ip allowlist gate: enabled switch is required")
+
+// NewGate returns a Gate. It refuses a nil Enabled, so a gate with no switch cannot exist.
+func NewGate(
+	next identity.Authorizer,
+	rules Rules,
+	enabled func(context.Context) (bool, error),
+	includeBootstrap bool,
+	onSwitchError func(context.Context, error),
+) (Gate, error) {
+	if enabled == nil {
+		return Gate{}, errGateNoSwitch
+	}
+	return Gate{
+		Next:             next,
+		Rules:            rules,
+		Enabled:          enabled,
+		IncludeBootstrap: includeBootstrap,
+		OnSwitchError:    onSwitchError,
+	}, nil
+}
 
 // Authorize asks Next first, then refuses the request when the namespace of
 // obj holds a list that does not contain the client address in ctx.
@@ -41,7 +69,14 @@ func (g Gate) Authorize(ctx context.Context, p identity.Principal, action identi
 		return err
 	}
 
-	if !g.Enabled {
+	on, err := g.enabled(ctx)
+	if err != nil {
+		return addressError{
+			text: fmt.Errorf("%w: the client address is not allowed for namespace %s", identity.ErrDenied, obj.Namespace()).
+				Error(),
+		}
+	}
+	if !on {
 		return nil
 	}
 
@@ -58,7 +93,8 @@ func (g Gate) Authorize(ctx context.Context, p identity.Principal, action identi
 // can make Authorize refuse an object that the scope holds. A caller that
 // needs an exact scope checks each object instead.
 func (g Gate) ScopeExact() bool {
-	return !g.Enabled && identity.HasExactScope(g.Next)
+	// Defense in depth: the switch is dynamic, so the gate cannot prove it is off.
+	return false
 }
 
 // ListObjects asks Next, then leaves out each object in a namespace whose
@@ -78,7 +114,11 @@ func (g Gate) ListObjects(
 		return none, fmt.Errorf("list objects: %w", err)
 	}
 
-	if !g.Enabled || g.bootstrapExempt(p) {
+	on, err := g.enabled(ctx)
+	if err != nil {
+		return none, err
+	}
+	if !on || g.bootstrapExempt(p) {
 		return scope, nil
 	}
 
@@ -115,11 +155,27 @@ func (g Gate) ListObjects(
 // the same answer with and without a list. A store error fails closed, like
 // in Authorize.
 func (g Gate) CheckAddress(ctx context.Context, ns namespace.Name) error {
-	if !g.Enabled {
+	on, err := g.enabled(ctx)
+	if err != nil {
+		return err
+	}
+	if !on {
 		return nil
 	}
 
 	return g.checkNamespace(ctx, ns)
+}
+
+func (g Gate) enabled(ctx context.Context) (bool, error) {
+	on, err := g.Enabled(ctx)
+	if err != nil {
+		if g.OnSwitchError != nil {
+			g.OnSwitchError(ctx, err)
+		}
+		// Defense in depth: a switch read error denies even if the caller ignores this error.
+		return false, fmt.Errorf("read the IP allowlist switch: %w", err)
+	}
+	return on, nil
 }
 
 // refusedNamespaces returns each namespace whose list does not contain the

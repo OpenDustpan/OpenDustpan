@@ -9,6 +9,7 @@ import (
 	"opendustpan.org/opendustpan/internal/cli"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/egress/plainconn"
+	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/setting"
 )
 
@@ -25,6 +26,7 @@ func TestSettingDeclarationsAreValidAndCoverTheFileKeys(t *testing.T) {
 	// Only the settings that the API can change have a database layer.
 	databaseKeys := map[string]bool{
 		"branding.preset":                      true,
+		ipallow.SettingEnabled:                 true,
 		plainconn.SettingAllowPlainConnections: true,
 	}
 
@@ -102,6 +104,41 @@ func TestAllowPlainConnectionsIsDeclaredAndLockedByTheStaticLayer(t *testing.T) 
 	layer := cli.NewStaticLayer(resolved)
 	checkStatic(t, layer, plainconn.SettingAllowPlainConnections,
 		staticWant{setting.SourceEnv, "false", "DUSTPAN_ALLOW_PLAIN_CONNECTIONS"})
+}
+
+// TestIPAllowlistsFlagIsTheStaticLockOfTheSwitch proves that the flag
+// --ip-allowlists is the static lock of the switch of the IP allowlists: its
+// file key is the key of the setting, a value that a variable gives locks the
+// switch to that value, and a start that sets nothing locks nothing.
+func TestIPAllowlistsFlagIsTheStaticLockOfTheSwitch(t *testing.T) {
+	t.Parallel()
+
+	for _, s := range cli.ServeSettings() {
+		if s.Name() == "ip-allowlists" && s.File != ipallow.SettingEnabled {
+			t.Fatalf("the file key of --ip-allowlists = %q, want %q", s.File, ipallow.SettingEnabled)
+		}
+	}
+
+	for _, value := range []string{"true", "false"} {
+		resolved, err := cli.Resolve(serveFlagSet(t), cli.ServeSettings(), mapLookup(map[string]string{
+			"DUSTPAN_IP_ALLOWLISTS": value,
+		}), cli.ConfigFile{})
+		if err != nil {
+			t.Fatalf("Resolve: %v", err)
+		}
+
+		checkStatic(t, cli.NewStaticLayer(resolved), ipallow.SettingEnabled,
+			staticWant{setting.SourceEnv, value, "DUSTPAN_IP_ALLOWLISTS"})
+	}
+
+	resolved, err := cli.Resolve(serveFlagSet(t), cli.ServeSettings(), mapLookup(nil), cli.ConfigFile{})
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+
+	if _, ok := cli.NewStaticLayer(resolved).Lookup(ipallow.SettingEnabled); ok {
+		t.Fatal("a start that sets nothing locks the switch of the IP allowlists")
+	}
 }
 
 func TestBrandingPresetDeclaration(t *testing.T) {

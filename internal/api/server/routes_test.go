@@ -340,7 +340,14 @@ func newServiceBackedHandlerAt(
 		t.Fatalf("seed namespace: %v", seedErr)
 	}
 
-	allow, err := ipallow.NewService(ipallow.Config{Store: st, Namespaces: namespaces, Now: nil, Enabled: true})
+	allow, err := ipallow.NewService(
+		ipallow.Config{
+			Store:      st,
+			Namespaces: namespaces,
+			Now:        nil,
+			Enabled:    func(context.Context) (bool, error) { return true, nil },
+		},
+	)
 	if err != nil {
 		t.Fatalf("ip allowlist service: %v", err)
 	}

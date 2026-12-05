@@ -702,6 +702,8 @@ type Server struct {
 	// stateWrite is the effective value of the state.write gates, which the
 	// start writes to the log, and to the audit log when the gates are off.
 	stateWrite stateWriteStart
+	// ipLock is what the start needs to record a lock of the IP allowlists to off.
+	ipLock ipAllowlistLockStart
 }
 
 // services holds the domain services that NewServer wires together.
@@ -1015,7 +1017,7 @@ func newAuthPorts(cfg *settings, tokens *accesstoken.Service) (authPorts, error)
 			identity.ActionTokenManageOwn, identity.ActionCallerManagePreferences, identity.ActionCallerManageSignIn,
 			identity.ActionCallerManageGitHostLinks,
 		},
-	}}, cfg.ipAllowlists)
+	}}, cfg.ipAllowlists, ipAllowlistSwitch(cfg), ipAllowlistSwitchError(cfg))
 
 	// The rule of job tokens wraps the whole chain of an embedder, so no
 	// Authorizer of an embedder can widen a job token: the rule decides
@@ -1207,7 +1209,7 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		durable:      cfg.durableStore,
 		durableOwner: durableOwner(cfg),
 		reconciler:   reconciler, artifactSweeper: artifactSweeper, supersededSweeper: svc.updates, issuer: svc.issuer,
-		inactivityEvery: sweepEvery, deletedEvery: deletedSweepEvery,
+		inactivityEvery: sweepEvery, deletedEvery: deletedSweepEvery, ipLock: newIPAllowlistLockStart(cfg),
 		idempotency: cfg.idempotencyStore, idempotencyEvery: idempotencySweepEvery,
 		profileSessions: cfg.profiles.sessions, profileSessionsEvery: profileSessionSweepEvery,
 		components: cfg.components, nameLocks: nameLocksOf(cfg), closeBuiltin: nil,
@@ -1843,7 +1845,7 @@ func newTFEHandler(
 		Authorizer:    cfg.authorizer,
 		Sessions:      cfg.sessionCookies,
 		SessionPolicy: sessionPolicy,
-		AddressGate:   allowlistAddressGate(cfg.ipAllowlists),
+		AddressGate:   allowlistAddressGate(cfg.ipAllowlists, ipAllowlistSwitch(cfg), ipAllowlistSwitchError(cfg)),
 		Logger:        cfg.logger,
 		Namespaces:    svc.namespaces,
 		Workspaces:    svc.workspaces,
@@ -2131,11 +2133,17 @@ func checkTLSAndAllowlist(cfg *settings) error {
 	}
 
 	allow := cfg.ipAllowlists
-	if allow != nil && allow.enabled && allow.store == nil {
+	if allow != nil && allow.lock != nil && allow.store == nil {
 		return fmt.Errorf(
-			"%w: --ip-allowlists needs a store: pass WithIPAllowlistStore",
+			"%w: the lists need a store: pass WithIPAllowlistStore",
 			ErrMissingOption,
 		)
+	}
+
+	// A lock to on with no settings store has no switch to read: the lists
+	// would stay off with no word. The start refuses it.
+	if allow != nil && allow.lock != nil && *allow.lock && cfg.settingsConfig.store == nil {
+		return fmt.Errorf("%w: the lock of the IP allowlists needs the settings: pass WithSettings", ErrMissingOption)
 	}
 
 	return checkKindSettings(cfg)
@@ -2832,15 +2840,19 @@ func newPulumiHandler(
 	}
 
 	handler, err := pulumi.NewHandler(pulumi.Config{
-		Stacks:               svc.stacks,
-		Updates:              svc.updates,
-		Secrets:              svc.secrets,
-		Namespaces:           svc.namespaces,
-		Authenticator:        cfg.authenticator,
-		Authorizer:           cfg.authorizer,
-		Sessions:             cfg.sessionCookies,
-		SessionPolicy:        sessionPolicy,
-		AddressGate:          allowlistAddressGate(cfg.ipAllowlists),
+		Stacks:        svc.stacks,
+		Updates:       svc.updates,
+		Secrets:       svc.secrets,
+		Namespaces:    svc.namespaces,
+		Authenticator: cfg.authenticator,
+		Authorizer:    cfg.authorizer,
+		Sessions:      cfg.sessionCookies,
+		SessionPolicy: sessionPolicy,
+		AddressGate: allowlistAddressGate(
+			cfg.ipAllowlists,
+			ipAllowlistSwitch(cfg),
+			ipAllowlistSwitchError(cfg),
+		),
 		Logger:               cfg.logger,
 		BaseURL:              base,
 		MaxBodyBytesInFlight: cfg.maxBodyBytesInFlight,

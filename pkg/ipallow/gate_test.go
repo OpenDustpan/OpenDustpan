@@ -136,9 +136,17 @@ func ctxWithAddr(addr netip.Addr) context.Context {
 	return clientip.WithAddr(context.Background(), addr)
 }
 
+// enabledFunc returns a switch that answers on and no error.
+func enabledFunc(on bool) func(context.Context) (bool, error) {
+	return func(context.Context) (bool, error) { return on, nil }
+}
+
 // gateWith returns a Gate over next and rules with the flags.
 func gateWith(next *fakeNext, rules *fakeRules, enabled, includeBootstrap bool) ipallow.Gate {
-	return ipallow.Gate{Next: next, Rules: rules, Enabled: enabled, IncludeBootstrap: includeBootstrap}
+	return ipallow.Gate{
+		Next: next, Rules: rules, Enabled: enabledFunc(enabled), IncludeBootstrap: includeBootstrap,
+		OnSwitchError: nil,
+	}
 }
 
 func TestGateDisabledCallsNextOnly(t *testing.T) {

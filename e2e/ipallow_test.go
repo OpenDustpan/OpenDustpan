@@ -77,6 +77,11 @@ func runIPAllowlistOnStore(t *testing.T, cli, tofu e2e.Install, store e2e.Store)
 
 	checkReady(ctx, t, env)
 
+	// The one switch turns the namespace lists on with the installation list. The
+	// installation list holds every address first, so the namespace lists decide in
+	// the steps below. The last step narrows it.
+	patchInstallationList(ctx, t, env, `{"ipAllowlist.enabled":true,"ipAllowlist.installation":"0.0.0.0/0,::/0"}`)
+
 	checkIPAllowlistCreateLocked(ctx, t, env)
 	unitID := checkIPAllowlistCreateUnit(ctx, t, env)
 	checkIPAllowlistEmpty(ctx, t, env)

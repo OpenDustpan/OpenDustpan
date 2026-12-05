@@ -149,6 +149,7 @@ func newIPAllowlistBenchServer(b *testing.B, on bool) (*dustpan.Server, *sqlite.
 		dustpan.WithIPAllowlists(on),
 		dustpan.WithIPAllowlistsIncludeBootstrap(true),
 		dustpan.WithIPAllowlistStore(st),
+		dustpan.WithSettings(st.SettingStore(), nil, nil),
 		dustpan.WithClock(func() time.Time { return time.Date(2026, time.October, 8, 21, 0, 0, 0, time.UTC) }),
 	)
 	if err != nil {
@@ -218,7 +219,16 @@ func BenchmarkIPAllowlistAuthorize1000Stacks(b *testing.B) {
 
 	nsName := namespace.Name("acme")
 
-	gate := ipallow.Gate{Next: benchAllowAll{}, Rules: st, Enabled: true, IncludeBootstrap: true}
+	gate, err := ipallow.NewGate(
+		benchAllowAll{},
+		st,
+		func(context.Context) (bool, error) { return true, nil },
+		true,
+		nil,
+	)
+	if err != nil {
+		b.Fatalf("new gate: %v", err)
+	}
 
 	principal := identity.Principal{
 		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{},

@@ -36,6 +36,43 @@ func TestIPAllowlistsNeedStore(t *testing.T) {
 	}
 }
 
+// TestIPAllowlistsLockOnNeedsSettings proves that a lock of the lists to on
+// with no settings store stops the start: the switch has no place to be read,
+// so the lists would stay off with no word. A lock to off needs no settings.
+func TestIPAllowlistsLockOnNeedsSettings(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		on      bool
+		wantErr bool
+	}{
+		{name: "a lock to on", on: true, wantErr: true},
+		{name: "a lock to off", on: false, wantErr: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			st, blobs, authn := requireServerPorts(t)
+			opts := append(fullServerOptions(t, st, blobs, authn),
+				dustpan.WithIPAllowlists(tc.on), dustpan.WithIPAllowlistStore(st))
+
+			_, err := dustpan.NewServer(opts...)
+			if tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "WithSettings") {
+					t.Fatalf("NewServer = %v, want an error that names WithSettings", err)
+				}
+
+				return
+			}
+
+			if err != nil {
+				t.Fatalf("NewServer with a lock to off and no settings = %v, want nil", err)
+			}
+		})
+	}
+}
+
 // newIPAllowlistServer opens a store with a namespace acme holding the list
 // 198.51.100.0/24 and returns a server over it with the bootstrap switch.
 func newIPAllowlistServer(t *testing.T, includeBootstrap bool) *dustpan.Server {
@@ -49,7 +86,7 @@ func newIPAllowlistServer(t *testing.T, includeBootstrap bool) *dustpan.Server {
 // newIPAllowlistServerWith is newIPAllowlistServer with more options. It also
 // returns the store.
 func newIPAllowlistServerWith(
-	t *testing.T, includeBootstrap bool, extra ...dustpan.Option,
+	t *testing.T, includeBootstrap bool,
 ) (*dustpan.Server, *sqlite.Store) {
 	t.Helper()
 
@@ -160,10 +197,13 @@ func newIPAllowlistServerWith(
 		dustpan.WithIPAllowlists(true),
 		dustpan.WithIPAllowlistsIncludeBootstrap(includeBootstrap),
 		dustpan.WithIPAllowlistStore(st),
+		dustpan.WithSettings(st.SettingStore(), nil, nil),
 		dustpan.WithClock(func() time.Time { return time.Date(2026, time.October, 8, 21, 0, 0, 0, time.UTC) }),
 	)
 
-	srv, err := dustpan.NewServer(append(opts, extra...)...)
+	dustpan.SeedInstallationList(t, st, dustpan.OpenInstallationList)
+
+	srv, err := dustpan.NewServer(opts...)
 	if err != nil {
 		t.Fatalf("new server: %v", err)
 	}

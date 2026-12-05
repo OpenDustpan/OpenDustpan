@@ -68,6 +68,8 @@ func newIPAllowlistAPIServer(t *testing.T) *dustpan.Server {
 		t.Fatalf("create namespace: %v", createErr)
 	}
 
+	dustpan.SeedInstallationList(t, st, dustpan.OpenInstallationList)
+
 	srv, err := dustpan.NewServer(append(signInOptions(t, st),
 		dustpan.WithInstallation(installationName),
 		dustpan.WithNamespaceStore(st),
@@ -85,6 +87,7 @@ func newIPAllowlistAPIServer(t *testing.T) *dustpan.Server {
 		dustpan.WithIPAllowlists(true),
 		dustpan.WithIPAllowlistsIncludeBootstrap(true),
 		dustpan.WithIPAllowlistStore(st),
+		dustpan.WithSettings(st.SettingStore(), nil, nil),
 		dustpan.WithClock(func() time.Time { return time.Date(2026, time.October, 8, 21, 0, 0, 0, time.UTC) }),
 	)...)
 	if err != nil {

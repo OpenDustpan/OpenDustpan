@@ -1116,7 +1116,7 @@ func requestFlows() []requestFlow {
 				h.unlock()
 			})
 		}},
-		{"pulumi checkpoint save", 14, func(h *rtHarness) {
+		{"pulumi checkpoint save", 14 + gateExactScopeTrips, func(h *rtHarness) {
 			h.newStack()
 			run := h.startUpdate()
 			h.measure(func() { h.save(run, 1) })
@@ -1132,7 +1132,7 @@ func requestFlows() []requestFlow {
 		// attempt deadline with one set_config: one more round trip. The start
 		// reads the stack one time, so that the manual lock check matches the
 		// lock by the stable ID of the stack, not by its name.
-		{"pulumi update cycle", 70, func(h *rtHarness) {
+		{"pulumi update cycle", 70 + 3*gateExactScopeTrips, func(h *rtHarness) {
 			h.newStack()
 			h.measure(func() {
 				run := h.startUpdate()
@@ -1146,7 +1146,7 @@ func requestFlows() []requestFlow {
 		// the namespace, then one seal for each event in memory. The store
 		// writes each event with its own insert, so 1000 of the round trips
 		// are the inserts of the rows.
-		{"pulumi event batch of 1000 events", 1010, func(h *rtHarness) {
+		{"pulumi event batch of 1000 events", 1010 + gateExactScopeTrips, func(h *rtHarness) {
 			h.newStack()
 			run := h.startUpdate()
 			h.measure(func() { h.events(run, eventBatchSize) })
@@ -1659,6 +1659,14 @@ func backupModel() costModel {
 // claimReadTrips is the number of round trips of one read of the claim before
 // a put under the directory of an attempt.
 const claimReadTrips = 4
+
+// gateExactScopeTrips is the number of round trips that the IP allowlist gate
+// adds for one object check of a Pulumi route: one more read of the update. The
+// gate reads the one switch of the lists at each call, so it cannot say that its
+// scope is exact (ipallow.Gate.ScopeExact). A checkpoint save and an event batch
+// make one such check, and an update cycle makes three. The numbers are
+// measured with PostgreSQL.
+const gateExactScopeTrips = 1
 
 // attemptClaimTrips is the number of round trips that the reads of the claim
 // before the writes that are not a table file add to the fixed part of a
