@@ -92,6 +92,34 @@ When the adapter records the outcome of an allowed step, it SHALL write one outc
 - **WHEN** the append of the outcome entry fails in the store
 - **THEN** the adapter returns an error, no outcome entry exists, and the first entry of the step still exists
 
+### Requirement: denial-keeps-call-reason
+
+When the cause of a denial is not "reason not valid" and `audit.ValidateReason` accepts the reason of the call, the denial entry SHALL hold that reason in the change `callReason` of `Entry.Changes`. Otherwise it SHALL hold no `callReason`.
+
+#### Scenario: denial-keeps-valid-call-reason
+- **WHEN** the adapter records a refused call with the cause "unknown approval" and a valid reason
+- **THEN** the denial entry holds the cause in `Entry.Reason` and the reason in the change `callReason`
+
+#### Scenario: hostile-reason-has-no-call-reason
+- **WHEN** the adapter records the refusal of a call whose reason `audit.ValidateReason` refuses
+- **THEN** the denial entry holds no `callReason`, its `Entry.Reason` is "reason not valid", and no field holds a part of the value
+
+### Requirement: outcome-binds-to-its-step
+
+The adapter SHALL write an outcome only for an allowed agent tool entry whose scope is the namespace of the fence and whose run, session and tool are those of the outcome. Otherwise it SHALL return `audit.ErrEntryNotFound`, the same sentinel as for an unknown step, and SHALL write no entry in any scope.
+
+#### Scenario: outcome-of-another-run
+- **WHEN** the adapter records an outcome for an agent step of another namespace, an agent step of another run in the same namespace, or a non-agent entry
+- **THEN** the adapter returns an error that wraps `audit.ErrEntryNotFound`, and no entry is written in any scope
+
+### Requirement: step-has-one-outcome
+
+A step SHALL have at most one outcome. The store SHALL refuse a second outcome with `audit.ErrOutcomeExists` in the same transaction as the append, under the audit lock of the scope.
+
+#### Scenario: second-outcome
+- **WHEN** the adapter records a second outcome for a step, with the same or the other outcome, or two calls record an outcome at the same time
+- **THEN** exactly one outcome entry of the step exists, and each refused call returns an error that wraps `audit.ErrOutcomeExists`
+
 ### Requirement: read-agent-entries
 
 When an authorized caller lists audit entries, the server SHALL return the agent block and the reason of each agent entry, and SHALL refuse a read of a scope that the caller may not read.

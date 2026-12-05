@@ -1,5 +1,5 @@
 ---
-version: 5
+version: 6
 ---
 
 Issue: #4155
@@ -45,7 +45,7 @@ Evidence for the claims above:
 - The reason comes from the call and `audit.ValidateReason` checks it as it is on main (ADR 406, D3-1). The `Toolset` checks it first, in `dusty-run-names-delegation`. A refusal writes a denial entry with the fixed reason text "reason not valid" and no part of the invalid value. The adapter checks the reason again (defense in depth), and `audit.Entry.Validate` is the third layer.
 - An allowed record with a malformed approval ID is an error, and the adapter writes no entry.
 - For a record with `RevealCount` above 0, the adapter writes the tool entry and the reveal entry in one transaction, or neither, through the NEW port `audit.MultiAppender`. A failed write is an error, never nil.
-- `RecordToolCall` returns the NEW `StepID` of the first entry, and the NEW method `RecordToolOutcome` writes the outcome entry of an allowed step after its effect, linked to the first entry (decision 1 of `design.md`). A denial entry holds the cause in the existing field `Entry.Reason`, with `Entry.Outcome` `denied` (decision 7 of `design.md`).
+- `RecordToolCall` returns the NEW `StepID` of the first entry, and the NEW method `RecordToolOutcome` writes the outcome entry of an allowed step after its effect, linked to the first entry (decision 1 of `design.md`). A denial entry holds the cause in the existing field `Entry.Reason`, with `Entry.Outcome` `denied`, and a valid reason of the call in the change `callReason` (decision 7 of `design.md`). An outcome binds only to its own step, and a step has at most one outcome (decision 8 of `design.md`).
 - `NewOrigin` accepts a block with only `approvalID` set. Its test changes (ADR 406, D3-2).
 - When the store cannot write the entry of a record, the adapter returns an error and leaves no entry. The `Toolset` of `dusty-run-names-delegation` then gives the call no effect and answers 503 with the NEW error code `audit.entry-write-unavailable` (ADR 406, D2-6). This change adds the code to the catalog.
 - Audit reads return the block and the reason. The chain check covers them. The hash input has no version and no path for old entries (ADR 380 decision 3).
@@ -84,7 +84,7 @@ Each fact names its file, line and function on main. The change specifies only t
 - User-agent truncation for audit entries is tested on main. (`pkg/audit/user_agent_test.go:14 (TestTruncateUserAgentKeepsRunes)`)
 - The audit kind `audit-read` is defined on main. (`pkg/audit/audit.go:69 (audit-read)`)
 - The error code `audit.entry-not-found` is defined on main. (`internal/errcode/catalog_audit.go:8 (audit.entry-not-found)`)
-- The chain hash covers `DelegationID` and `Reason` on main. Task 2.5 renames the field. (`pkg/audit/audit.go:640 (hashWithChanges)`; tests `pkg/audit/agent_block_test.go:52 (TestComputeHashAgentBlock)` and `:139 (TestComputeHashDiffersForEachAgentField)`)
+- The chain hash covers `DelegationID` and `Reason` on main. Task 2.5 renames the field. (`pkg/audit/audit.go:661 (hashWithChanges)`; tests `pkg/audit/agent_block_test.go:52 (TestComputeHashAgentBlock)` and `:139 (TestComputeHashDiffersForEachAgentField)`)
 - `NewOrigin` refuses a block that has only `approvalID` set, unless `breakGlass` is set. (`pkg/audit/audit.go:256 (NewOrigin)`; test row "delegation without identity" of `pkg/audit/agent_block_test.go:383 (TestNewOriginRefusesPartialOrigin)`) ADR 406 changes this: task 2.6.
 - `audit.ValidateReason` accepts valid UTF-8 of at most 500 characters with no hidden character. (`pkg/audit/audit.go:195 (ValidateReason)`)
 - No 503 error code for a failed audit write exists on main. The Audit API table of `docs/reference/tool-neutral-error-codes.md` lists `audit.entry-not-found`, `audit.entry-read-unavailable` and `audit.export-not-recorded`.
