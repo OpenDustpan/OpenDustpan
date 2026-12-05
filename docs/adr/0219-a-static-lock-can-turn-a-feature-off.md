@@ -2,6 +2,10 @@
 
 Status: accepted · 2026-10-18 · answers RFC 68 open question 11
 
+Changed by:
+
+- ADR 398 extends decision 1: a lock that sets the IP allowlist feature to on needs a stored installation list.
+
 ## Context
 
 RFC 68 ("No setting gates a feature") proposes this rule: the static layer

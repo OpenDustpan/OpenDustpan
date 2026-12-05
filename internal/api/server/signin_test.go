@@ -363,6 +363,8 @@ func newSignInEnvWith(t *testing.T, opts signInEnvOptions) signInEnv {
 		DenialLimiter:      nil,
 		Instances:          nil,
 		StoreChecks:        nil,
+		LockRecorder:       nil,
+		NamespaceRecorder:  nil,
 	})
 	if err != nil {
 		t.Fatalf("handler: %v", err)
@@ -1317,10 +1319,12 @@ func TestSignInProviderDown(t *testing.T) {
 				},
 			},
 		},
-		CheckpointEpochs: nil,
-		DenialLimiter:    nil,
-		Instances:        nil,
-		StoreChecks:      nil,
+		CheckpointEpochs:  nil,
+		DenialLimiter:     nil,
+		Instances:         nil,
+		StoreChecks:       nil,
+		LockRecorder:      nil,
+		NamespaceRecorder: nil,
 	})
 	if err != nil {
 		t.Fatalf("handler: %v", err)
@@ -1753,7 +1757,8 @@ func newSignInAccess(
 	grants, err := access.NewService(access.ServiceConfig{
 		Store: st, Directory: st, Namespaces: st, Authorizer: grantAuthz,
 		Reach: access.ReachConfig{
-			Grants: st, Roles: st, Callers: st, Principals: st, Collections: stubCollections{}, Units: st,
+			Settings: access.FixedSettings(true),
+			Grants:   st, Roles: st, Callers: st, Principals: st, Collections: stubCollections{}, Units: st,
 		},
 		Now: clock.Now, NewID: nil,
 		BootstrapAdmins: nil, Settings: nil, LimitGroups: nil,

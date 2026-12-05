@@ -81,6 +81,7 @@ func (w *jobTokenWorld) harness() jobtokentest.Harness {
 		ReleaseClaim:        w.releaseClaim,
 		EndJob:              w.endJob,
 		MoveJob:             w.moveJob,
+		SetJobUnitID:        w.setJobUnitID,
 		WriteRaw:            w.writeRaw,
 		WriteRawInNamespace: w.writeRawInNamespace,
 		Audit:               w.entries,
@@ -126,6 +127,10 @@ func (w *jobTokenWorld) makeUnit(t *testing.T, ns, tool, name string) identity.O
 			VALUES ($1, $2, $3, 1, 0, 0)`, ns, name, unit.UnitID())
 	}
 
+	// The job store creates a job only on a unit that is live in the inventory.
+	w.exec(t, `INSERT INTO inventory (namespace, tool, name, unit_id, display_name, last_changed_ms)
+		VALUES ($1, $2, $3, $4, $5, 0)`, ns, tool, name, unit.UnitID(), name)
+
 	return unit
 }
 
@@ -138,6 +143,8 @@ func (w *jobTokenWorld) deleteUnit(t *testing.T, unit identity.Object) {
 	} else {
 		w.exec(t, `UPDATE workspaces SET deleted_at_ms = $1 WHERE id = $2`, jobTokenMs, unit.UnitID())
 	}
+
+	w.exec(t, `DELETE FROM inventory WHERE unit_id = $1`, unit.UnitID())
 }
 
 // purgeUnit removes the unit row without a service or handler check.
@@ -149,6 +156,8 @@ func (w *jobTokenWorld) purgeUnit(t *testing.T, unit identity.Object) {
 	} else {
 		w.exec(t, `DELETE FROM workspaces WHERE id = $1`, unit.UnitID())
 	}
+
+	w.exec(t, `DELETE FROM inventory WHERE unit_id = $1`, unit.UnitID())
 }
 
 // makePrincipal makes the principal with the subject subject.
@@ -210,6 +219,7 @@ func (w *jobTokenWorld) deleteNamespace(t *testing.T, ns namespace.Name) {
 		`ALTER TABLE job_tokens DROP CONSTRAINT job_tokens_namespace_id_fkey`,
 		`ALTER TABLE stacks DROP CONSTRAINT stacks_namespace_fkey`,
 		`ALTER TABLE workspaces DROP CONSTRAINT workspaces_namespace_fkey`,
+		`ALTER TABLE inventory DROP CONSTRAINT inventory_namespace_fkey`,
 	} {
 		w.exec(t, stmt)
 	}
@@ -226,9 +236,13 @@ func (w *jobTokenWorld) renameNamespace(t *testing.T, ns namespace.Name, newName
 	// schema has no other rows that reference the namespace name.
 	w.exec(t, `ALTER TABLE stacks DROP CONSTRAINT stacks_namespace_fkey`)
 	w.exec(t, `ALTER TABLE workspaces DROP CONSTRAINT workspaces_namespace_fkey`)
+	w.exec(t, `ALTER TABLE inventory DROP CONSTRAINT inventory_namespace_fkey`)
 	w.exec(t, `UPDATE namespaces SET name = $1 WHERE name = $2`, newName, ns.String())
 	w.exec(t, `UPDATE stacks SET namespace = $1 WHERE namespace = $2`, newName, ns.String())
 	w.exec(t, `UPDATE workspaces SET namespace = $1 WHERE namespace = $2`, newName, ns.String())
+	w.exec(t, `UPDATE inventory SET namespace = $1 WHERE namespace = $2`, newName, ns.String())
+	w.exec(t, `ALTER TABLE inventory ADD CONSTRAINT inventory_namespace_fkey
+		FOREIGN KEY (namespace) REFERENCES namespaces(name)`)
 	w.exec(t, `ALTER TABLE stacks ADD CONSTRAINT stacks_namespace_fkey
 		FOREIGN KEY (namespace) REFERENCES namespaces(name)`)
 	w.exec(t, `ALTER TABLE workspaces ADD CONSTRAINT workspaces_namespace_fkey
@@ -250,6 +264,8 @@ func (w *jobTokenWorld) rename(t *testing.T, unit identity.Object, newName strin
 	} else {
 		w.exec(t, `UPDATE workspaces SET name = $1 WHERE id = $2`, newName, unit.UnitID())
 	}
+
+	w.exec(t, `UPDATE inventory SET name = $1, display_name = $1 WHERE unit_id = $2`, newName, unit.UnitID())
 
 	return ref.WithUnitID(unit.UnitID())
 }
@@ -396,6 +412,16 @@ func (w *jobTokenWorld) endJob(t *testing.T, id job.ID) {
 	t.Helper()
 
 	w.exec(t, "UPDATE jobs SET state = $1 WHERE id = $2", string(job.StateSucceeded), string(id))
+}
+
+// setJobUnitID sets the unit ID of the job id with no check, in the row and in
+// the body, so that the job store reads the job and is not refused as damaged.
+func (w *jobTokenWorld) setJobUnitID(t *testing.T, id job.ID, unitID string) {
+	t.Helper()
+
+	w.exec(t, `UPDATE jobs
+		SET body = replace(body, '"unitID":"' || unit_id || '"', '"unitID":"' || $1::text || '"'), unit_id = $1::text
+		WHERE id = $2`, unitID, string(id))
 }
 
 // moveJob makes op the current operation of the job id.

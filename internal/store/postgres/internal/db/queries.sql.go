@@ -2078,13 +2078,17 @@ WHERE deleted_at_ms IS NULL
   AND ($2::text = '' OR subject COLLATE "C" < $2::text)
   AND ($3::text = '' OR kind = $3::text)
   AND ($4::text = '' OR namespace = $4::text)
+  AND ($5::boolean = false OR namespace = '')
+  AND ($6::text = '' OR source = $6::text)
 `
 
 type CountPrincipalsParams struct {
-	Low       string
-	High      string
-	Kind      string
-	Namespace string
+	Low              string
+	High             string
+	Kind             string
+	Namespace        string
+	InstallationOnly bool
+	Source           string
 }
 
 func (q *Queries) CountPrincipals(ctx context.Context, arg CountPrincipalsParams) (int64, error) {
@@ -2093,6 +2097,8 @@ func (q *Queries) CountPrincipals(ctx context.Context, arg CountPrincipalsParams
 		arg.High,
 		arg.Kind,
 		arg.Namespace,
+		arg.InstallationOnly,
+		arg.Source,
 	)
 	var count int64
 	err := row.Scan(&count)
@@ -11810,6 +11816,18 @@ func (q *Queries) GetUnitDefaults(ctx context.Context, namespace string) (GetUni
 	return i, err
 }
 
+const getUnitNamespaceByID = `-- name: GetUnitNamespaceByID :one
+SELECT namespace FROM inventory WHERE unit_id = $1
+`
+
+// The namespace of one live unit by its stable ID.
+func (q *Queries) GetUnitNamespaceByID(ctx context.Context, unitID string) (string, error) {
+	row := q.db.QueryRow(ctx, getUnitNamespaceByID, unitID)
+	var namespace string
+	err := row.Scan(&namespace)
+	return namespace, err
+}
+
 const getUnitOutputSeq = `-- name: GetUnitOutputSeq :one
 SELECT item_seq
 FROM object_context
@@ -15695,6 +15713,63 @@ LIMIT 1
 // A namespace with no entries matches no row.
 func (q *Queries) LastAuditEntry(ctx context.Context, namespace string) (AuditEntry, error) {
 	row := q.db.QueryRow(ctx, lastAuditEntry, namespace)
+	var i AuditEntry
+	err := row.Scan(
+		&i.Namespace,
+		&i.Sequence,
+		&i.Subject,
+		&i.IdpSubject,
+		&i.TokenID,
+		&i.Action,
+		&i.Object,
+		&i.Version,
+		&i.ValuePath,
+		&i.AtMs,
+		&i.SourceIp,
+		&i.UserAgent,
+		&i.Channel,
+		&i.AgentRun,
+		&i.AgentSession,
+		&i.ArgsDigest,
+		&i.BreakGlass,
+		&i.DelegationID,
+		&i.SecretStage,
+		&i.Tool,
+		&i.Kind,
+		&i.Outcome,
+		&i.RequestID,
+		&i.PrevHash,
+		&i.Hash,
+		&i.ValueCount,
+		&i.Changes,
+		&i.ObjectID,
+		&i.FenceVersion,
+		&i.Reason,
+		&i.PrincipalKind,
+		&i.JobID,
+	)
+	return i, err
+}
+
+const lastAuditEntryOfAction = `-- name: LastAuditEntryOfAction :one
+SELECT namespace, sequence, subject, idp_subject, token_id, action, object, version, value_path,
+       at_ms, source_ip, user_agent, channel, agent_run, agent_session, args_digest, break_glass, delegation_id, secret_stage, tool, kind, outcome, request_id, prev_hash, hash, value_count, changes, object_id,
+       fence_version, reason, principal_kind, job_id
+FROM audit_entries
+WHERE namespace = $1 AND action = $2
+ORDER BY sequence DESC
+LIMIT 1
+`
+
+type LastAuditEntryOfActionParams struct {
+	Namespace string
+	Action    string
+}
+
+// The newest entry of one action in one scope, for a conditional append.
+// A scope with no entry of the action matches no row.
+func (q *Queries) LastAuditEntryOfAction(ctx context.Context, arg LastAuditEntryOfActionParams) (AuditEntry, error) {
+	row := q.db.QueryRow(ctx, lastAuditEntryOfAction, arg.Namespace, arg.Action)
 	var i AuditEntry
 	err := row.Scan(
 		&i.Namespace,
@@ -20237,17 +20312,21 @@ WHERE p.deleted_at_ms IS NULL
   AND ($3::text = '' OR p.subject COLLATE "C" < $3::text)
   AND ($4::text = '' OR p.kind = $4::text)
   AND ($5::text = '' OR p.namespace = $5::text)
+  AND ($6::boolean = false OR p.namespace = '')
+  AND ($7::text = '' OR p.source = $7::text)
 ORDER BY p.subject COLLATE "C"
-LIMIT $6
+LIMIT $8
 `
 
 type ListPrincipalsParams struct {
-	After     string
-	Low       string
-	High      string
-	Kind      string
-	Namespace string
-	RowLimit  int32
+	After            string
+	Low              string
+	High             string
+	Kind             string
+	Namespace        string
+	InstallationOnly bool
+	Source           string
+	RowLimit         int32
 }
 
 type ListPrincipalsRow struct {
@@ -20271,6 +20350,8 @@ func (q *Queries) ListPrincipals(ctx context.Context, arg ListPrincipalsParams) 
 		arg.High,
 		arg.Kind,
 		arg.Namespace,
+		arg.InstallationOnly,
+		arg.Source,
 		arg.RowLimit,
 	)
 	if err != nil {

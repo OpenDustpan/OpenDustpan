@@ -168,42 +168,6 @@ When a whole-unit lock holder dies without release, the server SHALL release the
 - **WHEN** a whole-unit lock holder dies without release
 - **THEN** the server releases the lock after its lease and lets the next waiter proceed
 
-### Requirement: Create-time claim binding
-
-When a job token creates a state version in a workspace where its job holds an accepted apply claim, the server SHALL store the ID of that claim and the ID of its base state version with the pending version at create. The upload of that version SHALL take the claim-bound merge path. A header, a query value or a body of the upload request SHALL NOT select the path.
-
-#### Scenario: Create binds the accepted claim
-- **WHEN** a job token creates a state version and its job holds an accepted claim on the workspace
-- **THEN** the pending version stores the claim ID and the base state version ID of that claim
-
-#### Scenario: Upload by capability merges
-- **WHEN** a client sends the upload of a claim-bound version with the capability in the path and no Authorization header
-- **THEN** the server merges the upload under the stored claim and commits the next serial
-
-#### Scenario: Claim-bound merge beats plain upload
-- **WHEN** a client uploads a claim-bound version with the capability minted at create
-- **THEN** the server takes the merge path and writes no unmerged state
-
-#### Scenario: Request cannot select the path
-- **WHEN** an upload of a version with no claim binding carries a header, a query value or a body that names a claim
-- **THEN** the server ignores the claim name and takes the existing path
-
-#### Scenario: No accepted claim keeps the existing path
-- **WHEN** a job token with no accepted claim creates a state version
-- **THEN** the pending version stores no claim and the upload takes the existing whole-unit-lock path
-
-#### Scenario: No binding keeps the existing path
-- **WHEN** a principal that is not a job token creates and uploads a state version
-- **THEN** the server takes the existing path with no case added to or removed from the six whole-unit cases
-
-#### Scenario: Foreign claim is not bound
-- **WHEN** a create carries the job token of a job whose claim is on another workspace
-- **THEN** the pending version stores no claim and the server keeps the existing path for that job
-
-#### Scenario: Capability of another version is refused
-- **WHEN** an upload for version A carries the capability of version B
-- **THEN** the server answers 403 and changes no state
-
 ### Requirement: Claim liveness at upload
 
 While a claim-bound upload commits, the server SHALL check in the commit transaction, with the namespace fence, that the claim is live.
@@ -216,9 +180,19 @@ While a claim-bound upload commits, the server SHALL check in the commit transac
 - **WHEN** a client uses the capability of a claim-bound version after its claim ended
 - **THEN** the server answers 409 with the code claim.ended and cannot write unmerged state with that capability
 
+#### Scenario: Claim ended before the upload
+- **WHEN** the job of a version has only an ended claim on the workspace when the upload arrives
+- **THEN** the server answers 409 with the code claim.ended, not a claim-required refusal, and writes nothing
+
+#### Scenario: Merge records the touched addresses
+- **WHEN** a claim-bound upload commits
+- **THEN** the server records the version and the addresses of the changed instances as a touch of the workspace, so a later claim with an older base fails the touched-base check
+
 ### Requirement: Claim-bound upload retry
 
 When a client retries a finalized claim-bound upload with the same capability and the same content, the server SHALL answer 200 with no second merge and no second serial, and SHALL return the merged result stored at finalize.
+
+The server SHALL compare a retry with the MD5 and the size of the bytes of the finalized upload. The server SHALL keep these values apart from the digest of the stored merged state. The server SHALL refuse each retry of a version that has no upload record.
 
 #### Scenario: Retry with same content answers 200
 - **WHEN** a client retries a finalized claim-bound upload with the same capability and the same content
@@ -228,10 +202,11 @@ When a client retries a finalized claim-bound upload with the same capability an
 - **WHEN** a client retries a finalized claim-bound upload with the same capability and different content
 - **THEN** the server gives the existing refusal and keeps the finalized version unchanged
 
-### Requirement: JSON rendering upload takes no merge
+#### Scenario: Retry of a version with no upload record gets the refusal
+- **WHEN** a client sends a retry with the capability of a finalized version that has no upload record, such as a restored version
+- **THEN** the server gives the existing refusal, compares the retry with no other digest, and keeps the version unchanged
 
-The server SHALL keep the discard of the JSON rendering for `PUT /api/v2/json-state-uploads/{id}/{token}` and SHALL NOT run a merge on it.
-
-#### Scenario: Rendering upload of a claim-bound version
-- **WHEN** a client sends the JSON rendering for a claim-bound version
-- **THEN** the server keeps only the sensitive value paths, discards the rest and runs no merge
+#### Scenario: Stored merged state is still verified on read
+- **WHEN** the server reads the stored content of a merged version
+- **AND** the stored bytes do not match the MD5 and the size of the merged state
+- **THEN** the server fails the read with a stored-content mismatch and returns no state

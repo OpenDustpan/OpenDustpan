@@ -1,0 +1,100 @@
+---
+version: 2
+---
+
+Issue: #609
+
+## Why
+
+**Persona: site administrator.** A site administrator gives token rights on a service principal to a person or to a group. The server checks cover at the time of the grant, before the write. The check reads the reach before the write transaction, so a revoke that commits between the read and the write can leave a grant without cover. This change closes that gap for the grant. The member add and the lock order of the other writers of a reach input are in the change check-reach-when-grant-membership, which depends on this change.
+
+The user path this change must make work:
+
+1. **API.** The site administrator grants a role with principal:manage-tokens on a service principal, to a principal or to a group. The server checks cover before the write transaction and again inside it.
+2. **Docs page and e2e.** The refusal text on the page about principals and groups, and the e2e step for a refused grant, are in the change store-approved-reach-of-grant, which depends on this change through check-reach-when-grant-membership.
+
+Errors the person may hit, and the one command that helps:
+
+| Error | What the answer says | The command that helps |
+| --- | --- | --- |
+| A grant is refused because the caller reach does not cover the target reach at the time of the write. | 403 with text that names the target principal and the missing actions. The server stores no grant. | `GET /api/server/principals/{id}/access-review` |
+
+Evidence for the claims above:
+
+- The grant service reads the reach before the write. Proof: pkg/access/service.go (Service.checkPrincipalReach)
+- The store method of a grant runs a check callback in its write transaction. Proof: pkg/access/access.go (GrantCheck)
+
+## What Changes
+
+- The grant service keeps the cover check before the write transaction, and checks cover again inside the write transaction of a grant of a role with a delegation action on a service principal, in the existing `GrantCheck` callback of the store method of a grant.
+- Every read of the check inside the transaction goes through the reads of that transaction. The check builds its own `ReachConfig` and its own reader of the principal of the caller from those reads, and touches no pool port of the service (the directory and the reach config). A NEW interface ReachReads in pkg/access holds the reads that `GrantReads` does not have and that the reach needs. The grantReads type of each SQL store implements it with the queries of its transaction. Reads that do not implement ReachReads, and a read that it cannot answer, refuse the grant: the check fails closed and never reads "none".
+
+Out of scope:
+
+- The member add, its store contract and the lock order of the writers of collections, of the lifecycle of a unit and of namespace principals. The change check-reach-when-grant-membership has them.
+- The record of the approved reach with each grant, its backup and its place in the access review export. The change store-approved-reach-of-grant has them.
+- The flag of a grown edge, its routes and its end rule. The change flag-widened-act-as-edges has them.
+- The cover check outside the write transaction and the description of account-administrator. Main has both.
+
+## Usability
+
+Where the path still costs the person time or surprises them:
+
+- A refused grant names the target and the missing actions, and does not show the full reach sets.
+
+## What main already does
+
+Each fact names its file, line and function on main. The change specifies only the difference.
+
+- The grant service refuses a grant of a delegation role on a service principal when the reach does not cover, before the write. (`pkg/access/service.go:1722 (Service.checkPrincipalReach)`)
+- The service calls that check from the grant. (`pkg/access/service.go:358 (Service.Grant)`)
+- The check reads the principal of the caller with the pool port of the directory of the service and the reaches with the pool ports of the reach config of the service. (`pkg/access/service.go:1752 (Service.missingReachActions)`)
+- The service for a write transaction replaces the store, the authorizer and the holder, but not the directory and not the reach config. (`pkg/access/check.go:113 (Service.within)`)
+- The reads of a write transaction implement `GrantReads` and `GetPrincipal`, but not `GetPrincipalBySubject`, `ListNamespacePrincipals`, `UnitObjects` or the reads of collections. (`internal/store/postgres/access.go:53 (grantReads)`, `internal/store/sqlite/access.go:55 (grantReads)`)
+- A read of the collection of a name in a write transaction exists for the rules of output sharing. (`internal/store/postgres/outputsharerules.go:381 (ruleTx.CollectionID)`)
+
+## Owner decisions that apply
+
+The project owner approved this decision on 13 Nov 2026 ("these are all approved as written"). It binds this change. It is quoted as written.
+
+- **Owner decision, 13 Nov 2026 (queue P18)**, Item 16: RFC 128 reach growth and token managers: "Q1 the granter's approval at grant time bounds the edge (ADR 67 d3 unchanged); Q2 (g) keep growth and flag each widened edge until a covering person acknowledges or revokes it; Q10 (iii) both: protect such groups and flag. The FOLLOWS answers as listed. Reason: AWS Access Analyzer, GCP Policy Analyzer; no surveyed product refuses growth. Owner-tagged ADRs touched: ADR 67 d3 (kept), ADR 70 d13 (extended by Q10; text waits)."
+
+## ADR check
+
+Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the "Changed by" chain and the "Current rule" from `docs/adr/INDEX.md`. A decision is owner-tagged when its text carries "(owner)" or "(owner, ADR N)", or when the ADR records decisions of the project owner.
+
+**ADR 67: Who creates and administers a service principal** (not owner-tagged).
+
+- Decisions that apply: 2 (changed), 4 (changed).
+- Changed by: ADR 70 changes decisions 2, 3, 4 and 5; ADR 70 extends decision 6; ADR 210 changes; ADR 215 changes decision 7; ADR 369 extends decisions 1 and 6. Chain to the end: ADR 70, ADR 210, ADR 215, ADR 369, ADR 142, ADR 216, ADR 222, ADR 227, ADR 245, ADR 306, ADR 320, ADR 321, ADR 332, ADR 354, ADR 247, ADR 286, ADR 248, ADR 370, ADR 149, ADR 297, ADR 273, ADR 335, ADR 351, ADR 301, ADR 339, ADR 295, ADR 333.
+- Current rule: this ADR, with ADR 70, 210, 215, 369.
+- Quote: "**The right to make tokens for a service principal is a grant on that principal.**"
+- Quote: "**Only a principal that can manage the access of a service principal can give the right to make its tokens.**"
+- Effect: The granter action stays as the first check. The cover check runs again inside the write transaction. The approval of the granter at grant time bounds the edge (Owner decision, 13 Nov 2026, queue P18).
+- Conflict: none.
+
+**ADR 70: Act-as reach, identity provider groups and break-glass accounts** (not owner-tagged).
+
+- Decisions that apply: 1 (current), 2 (current), 3 (current).
+- Changed by: ADR 142 changes decision 26; ADR 142 extends decision 13; ADR 210 changes; ADR 216 changes decisions 11, 23, 24 and 28; ADR 222 extends decisions 16, 17 and 23; ADR 227 extends decisions 16, 17 and 23; ADR 245 changes decisions 26 and 27; ADR 306 changes decisions 24, 25 and 26; ADR 306 extends decision 21; ADR 320 extends decision 12; ADR 321 extends decision 19; ADR 332 extends decisions 12, 14, 16 and 22; ADR 354 changes decision 13; ADR 369 changes decision 9. Chain to the end: ADR 142, ADR 210, ADR 216, ADR 222, ADR 227, ADR 245, ADR 306, ADR 320, ADR 321, ADR 332, ADR 354, ADR 369, ADR 149, ADR 297, ADR 247, ADR 286, ADR 273, ADR 335, ADR 351, ADR 301, ADR 339, ADR 295, ADR 370, ADR 333.
+- Current rule: this ADR, with ADR 142, 210, 216, 222, 227, 245, 306, 320, 321, 332, 354, 369.
+- Quote: "Reach and act-as edges. The reach of a principal is the set of actions on objects that the principal can do."
+- Quote: "A grant of an act-as right needs the reach of its target."
+- Effect: Decision 3 is checked at grant, before and now also inside the write transaction. The member add is in the change check-reach-when-grant-membership.
+- Conflict: none.
+
+## Open questions
+
+none
+
+Questions considered and answered:
+
+- Must the cover check run in the write transaction? Yes. The reads of the reach are not in the transaction on main, so a concurrent revoke can pass the check (ADR 70 decision 3).
+- Does the check before the transaction stay? Yes. It is a defense-in-depth layer: it refuses before the write takes a lock, and it does not rely on the check in the transaction.
+- Must the check inside the transaction read through the transaction? Yes. A read through a pool port sees no snapshot of the transaction. On PostgreSQL, concurrent delegation grants can also use all connections of the pool while one of them holds the lock of the scope @server and waits for a pool connection, until the context ends. The Claude security review of the first implementation found this.
+- Can a port of the reach inside the transaction be nil? No. A nil `Units` or `Collections` port drops the grants on units and collections from both reaches, so the reach of the target can look smaller than it is and the check can pass. Each port reads through the transaction, or returns an error.
+- Why is the grant a separate change from the member add? The grant path needs no store signature change: the store method of a grant already runs a `GrantCheck` callback in its transaction. The member add needs a new store contract with many callers. The grant path can land alone.
+
+Split from the change check-reach-when-grant-membership (version 9) by the PM. The quotes, paths and ADR citations are copied from that change.
+
+Version 2 (PM): the check inside the transaction reads only through the reads of the transaction (tasks 2.2 to 2.4), and a test fails when it touches a pool port (task 1.2). The store change of task 2.4 is allowed by name.

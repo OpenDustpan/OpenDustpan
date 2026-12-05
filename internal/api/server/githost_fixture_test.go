@@ -433,6 +433,8 @@ func buildHostEnv(t *testing.T, parts hostParts, authz identity.Authorizer) *hos
 		DenialLimiter:      nil,
 		Instances:          nil,
 		StoreChecks:        nil,
+		LockRecorder:       nil,
+		NamespaceRecorder:  nil,
 	})
 	if err != nil {
 		t.Fatalf("handler: %v", err)

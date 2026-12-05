@@ -10,6 +10,17 @@ ADR 219 decision 4 asks for a stored record of a lock that turns a security swit
 4. **In the create.** The entry is in the transaction of the create, through the creation ports of the change `ip-allowlists-audit-append`. A failed append rolls the create back.
 5. **The start-time record is separate.** The installation-level WARN and the `@server` entry have no write to join. They run at each start, and the start also writes the entry of an existing namespace that has none. A start that finds the entry writes nothing.
 
+## Lock on and the installation list
+
+The change `ip-allowlists` makes the lock to on turn the installation check on. ADR 398 (owner, 2026-12-05) decides the empty list: the server refuses to start with the lock on and no installation list stored, and the API refuses a write whose result is on with no list or on with a list that does not hold the caller's address. The run-time deny-all for an empty list stays as a second layer. The change `ip-allowlists` builds these refusals; this change builds none of them.
+
+- Tests. A test of this change that starts with the lock on stores an open installation list first (`0.0.0.0/0,::/0`). Without a list, the start fails.
+- Recovery. When a start fails for this reason, the operator restarts the server with `--ip-allowlists=false`, stores the installation list, and restarts with the lock that it wants. The start with the lock to off writes the WARN line, the `@server` entry and, through this change, the entry of each namespace. So the recovery has a record.
+
+## Round trips
+
+This change adds a statement to a namespace creation only when a lock applies. The round-trip budgets in `internal/servertest/roundtrips_test.go` run with no lock, so they do not change.
+
 ## Contract
 
 | Item | Value |
@@ -19,7 +30,8 @@ ADR 219 decision 4 asks for a stored record of a lock that turns a security swit
 | `ipallow.LockEntry` | NEW; builds the `audit.Conditional` for a new namespace; no audit port. |
 | `server.Config.LockRecorder` | NEW field; the port `LockRecorder` of `internal/api/server`. |
 | `server.Config.NamespaceRecorder` | NEW field of type `audit.NamespaceRecorder`; `pkg/dustpan` sets it from the namespace store. A nil value with a lock and no access service fails the create at use. |
-| `access.Service.CreateNamespaceRecording` | NEW method; calls `access.RecordingCreator`; the old `CreateNamespace` stays. |
+| `access.Service.CreateNamespaceRecording` | NEW method; calls `access.RecordingCreator`; the old `CreateNamespace` stays. It builds its grant list with the same code as `CreateNamespace` (the creator grant and the housekeeping grants), so the two create paths cannot write different grants. |
+| `access.RecordingCreator.CreateNamespaceWithGrantRecording` | CHANGED: takes the list of grants that the service builds, as `CreateNamespaceWithGrants` does after housekeeping-principals-install; renamed `CreateNamespaceWithGrantsRecording`. |
 | `docs/reference/code-rules.md` | NEW row for the step. |
 
 ## Layers (defense in depth)

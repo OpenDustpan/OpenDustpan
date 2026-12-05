@@ -11,14 +11,41 @@ A break-glass account is a recovery path. The disable of one is a change that ev
 5. **Type.** One new type, `break-glass.disabled`, in the catalog `Types()`. The type has a test that the catalog and the constants agree.
 6. **Reuse.** `NewDisableNotice` takes the same ports as `New` of the removal alert, without the removal log and the member list. The two services share no state.
 
+## Contract
+
+All names in this section are NEW.
+
+```go
+// pkg/notify
+const BreakGlassDisabled Type = "break-glass.disabled" // NEW, listed in Types()
+
+// pkg/principal
+const ActionBreakGlassDisableNotice = "principal:break-glass-disable-notice" // NEW
+
+// internal/removalalertsvc (NEW file breakglass_disable.go)
+type DisableNotice struct{ /* unexported ports: Outbox, Audit, Logger, Now */ }
+
+// NewDisableNotice (NEW) returns ErrMissingDependency (main) when a port is nil.
+func NewDisableNotice(cfg Config) (*DisableNotice, error)
+
+// Notify (NEW) appends one notice to the outbox of @server and writes one audit
+// entry. On an append failure it returns an error that wraps the cause and
+// writes an audit entry of outcome failure.
+func (n *DisableNotice) Notify(ctx context.Context, accountID, actorKind, actorID string, remaining int64) error
+```
+
+- Notification: type `break-glass.disabled`, severity warning, recipients `Recipient{Admins: true}`.
+- NEW attribute keys: `principal.id`, `actor.kind`, `actor.id`, `enabled.remaining`, `disabled.at`.
+- HTTP: a failed notice after the disable answers 500; the disable stays stored.
+
 ## Structure
 
-- `pkg/notify/notify.go`: const `BreakGlassDisabled` and its line in `Types()`.
-- `pkg/principal/`: const `ActionBreakGlassDisableNotice`, `principal:break-glass-disable-notice`.
+- `pkg/notify/notify.go`: NEW const `BreakGlassDisabled` and its line in `Types()`.
+- `pkg/principal/`: NEW const `ActionBreakGlassDisableNotice`, `principal:break-glass-disable-notice`.
 - `internal/removalalertsvc/breakglass_disable.go` (NEW): `DisableNotice`, `NewDisableNotice`, `Notify`.
 - `pkg/dustpan/localusers.go`: the wiring.
 - `internal/api/server/principals.go`: the disable handler calls the notice after the disable.
-- `docs/guides/break-glass.md`: the notice.
+- `docs/guides/break-glass-accounts.md`: the notice.
 
 ## Risks
 

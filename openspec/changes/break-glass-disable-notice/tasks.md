@@ -2,7 +2,7 @@
 
 - [ ] 0.1 Confirm `internal/removalalertsvc/removalalertsvc.go` has the `Config` ports Outbox, Audit, Logger and Now, and the `alert` function.
 - [ ] 0.2 Confirm `pkg/notify/notify.go` has `MembershipMassRemoval` and `Types()`.
-- [ ] 0.3 Confirm `internal/api/server/principals.go` `disablePrincipal` calls `svc.DisablePrincipal`.
+- [ ] 0.3 Confirm `internal/api/server/principals.go` `disablePrincipal` calls the disable method of the principal service in `pkg/principal/service.go`.
 - [ ] 0.4 Confirm the change keep-two-working-break-glass is on main.
 
 ## 1. Failing tests first
@@ -13,14 +13,14 @@
 
 ## 2. Build
 
-- [ ] 2.1 Add `BreakGlassDisabled` to `pkg/notify/notify.go` and to `Types()`.
-- [ ] 2.2 Add `ActionBreakGlassDisableNotice` to `pkg/principal`.
+- [ ] 2.1 Add the NEW const `BreakGlassDisabled` to `pkg/notify/notify.go` and to `Types()`.
+- [ ] 2.2 Add the NEW const `ActionBreakGlassDisableNotice` to `pkg/principal`.
 - [ ] 2.3 NEW `internal/removalalertsvc/breakglass_disable.go`.
 - [ ] 2.4 Wire it in `pkg/dustpan/localusers.go` and call it in `internal/api/server/principals.go`.
 
 ## 3. Side effects
 
-- [ ] 3.1 `docs/guides/break-glass.md`: name the notice, its recipients and where to read it.
+- [ ] 3.1 `docs/guides/break-glass-accounts.md`: name the notice, its recipients and where to read it.
 - [ ] 3.2 The API description and the clients need no change: no route changes. Run `make generate` and confirm a clean diff.
 
 ## 4. Definition of done

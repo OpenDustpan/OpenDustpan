@@ -91,7 +91,9 @@ func TestUpdatePrincipalRefusesTheDevPerson(t *testing.T) {
 
 	name := "other"
 
-	_, err := f.svc.UpdatePrincipal(t.Context(), testEntry(), "prn-dev", principal.Change{DisplayName: &name})
+	_, err := f.svc.UpdatePrincipal(
+		t.Context(), testEntry(), adminCaller(), "prn-dev", principal.Change{DisplayName: &name},
+	)
 	if !errors.Is(err, principal.ErrReservedSubject) {
 		t.Fatalf("UpdatePrincipal of the dev person = %v, want ErrReservedSubject", err)
 	}
@@ -119,7 +121,7 @@ func TestSignInDevAdministrator(t *testing.T) {
 
 	req := principal.PageRequest{Prefix: principal.DevSubjectPrefix, Cursor: "", Limit: 10}
 
-	page, err := f.svc.ListPrincipals(t.Context(), req, "")
+	page, err := f.svc.ListPrincipals(t.Context(), req, "", "")
 	if err != nil || page.Total != 1 {
 		t.Fatalf("people with the dev prefix = %d, %v; want 1", page.Total, err)
 	}

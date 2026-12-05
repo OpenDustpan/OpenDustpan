@@ -580,6 +580,29 @@ func TestStartMapsTheErrorsOfTheService(t *testing.T) {
 	}
 }
 
+// TestStartRefusalOfAFailedUnitReadHidesTheDriver proves that the refusal that
+// the store gives for a failed read of the unit is a 400 with the code
+// job.invalid, and that the body holds no text of the driver.
+func TestStartRefusalOfAFailedUnitReadHidesTheDriver(t *testing.T) {
+	t.Parallel()
+
+	starter := newFakeStarter(t)
+	starter.err = fmt.Errorf("job job-1: read the unit: %w: %w: %s",
+		job.ErrInvalid, job.ErrUnitOutsideFence, errDriver.Error())
+	h := newStartHandler(t, newAuthorizer(readsNamespace()...), newFakeJobs(), starter, nil)
+
+	rec := post(t, h, testToken, goodBody)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d %s, want 400", rec.Code, rec.Body.String())
+	}
+
+	for _, secret := range []string{"hunter2", "/var/lib/secret/path", "driver:"} {
+		if strings.Contains(rec.Body.String(), secret) {
+			t.Fatalf("body = %s, want no driver text %q", rec.Body.String(), secret)
+		}
+	}
+}
+
 // TestStartAnswersApplyAndDestroyAsUnsupported proves that the route passes the
 // operation of an apply and of a destroy to the service, and that the answer
 // of the service for them ("plans only") reaches the caller as 422 with the

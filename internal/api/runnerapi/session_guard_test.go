@@ -467,6 +467,11 @@ func TestNewHandlerRefusesARecorderWithoutAJobReader(t *testing.T) {
 	}
 }
 
+// isError reports whether err wraps target.
+func isError(err, target error) bool {
+	return errors.Is(err, target)
+}
+
 // TestNewHandlerRefusesNoAuditStore proves the check of the audit store in
 // validate: a server with no audit store does not start, and the error is the
 // one of validate. The refusal recorder refuses a nil store with

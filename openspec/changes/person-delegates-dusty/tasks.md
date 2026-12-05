@@ -2,7 +2,7 @@
 
 - [ ] 0.1 Confirm against the code first: read each fact of "What main already does" at its file, line and function on the current main, and record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
 - [ ] 0.2 BLOCKED by the open questions of the proposal. Do not start a task that names an open question until the owner's answer is a repository record (an ADR or an ADR amendment). Check: the pull request body lists each answer with its record.
-- [ ] 0.3 BLOCKED by the dependencies to be written: the model connect change that creates Dusty, and the change for the agent class of each catalog action. Check: each exists in `openspec/changes/` and is merged or has its code on main.
+- [ ] 0.3 BLOCKED by the change dusty-agent-principal-on-model-connect, and by the change for the agent class of each catalog action, which is still to be written. Check: each exists in `openspec/changes/` and is archived on main or has its code on main.
 
 ## 1. Failing tests first
 

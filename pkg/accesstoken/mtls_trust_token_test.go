@@ -182,7 +182,8 @@ func checkMtlsBadPolicy(t *testing.T) {
 		Guard:      noStepGuard(t),
 		Authorizer: nil,
 		Reach: access.ReachConfig{
-			Grants: nil, Roles: nil, Callers: nil, Principals: nil, Collections: nil, Units: nil,
+			Settings: nil,
+			Grants:   nil, Roles: nil, Callers: nil, Principals: nil, Collections: nil, Units: nil,
 		},
 		Logger: nil,
 		Now:    f.clock.Now,

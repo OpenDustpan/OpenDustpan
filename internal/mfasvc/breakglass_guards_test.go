@@ -333,7 +333,7 @@ func TestBreakGlassAddPersonRefusesKind(t *testing.T) {
 
 	q := principal.Query{After: "", Low: "", High: "", Limit: 100, InstallationOnly: false}
 
-	persons, _, err := f.store.ListPrincipals(t.Context(), q, principal.KindPerson)
+	persons, _, err := f.store.ListPrincipals(t.Context(), q, principal.KindPerson, "")
 	if err != nil {
 		t.Fatalf("list the persons: %v", err)
 	}
@@ -356,7 +356,7 @@ func TestBreakGlassAddPersonRefusesKind(t *testing.T) {
 		t.Fatalf("passkey after the refused add: err = %v, want ErrNotFound", keyErr)
 	}
 
-	after, _, listErr := f.store.ListPrincipals(t.Context(), q, principal.KindPerson)
+	after, _, listErr := f.store.ListPrincipals(t.Context(), q, principal.KindPerson, "")
 	if listErr != nil {
 		t.Fatalf("list the persons after the refused add: %v", listErr)
 	}
@@ -380,7 +380,7 @@ func listPersons(t *testing.T, f *fixture) []principal.Principal {
 	t.Helper()
 
 	persons, _, err := f.store.ListPrincipals(t.Context(),
-		principal.Query{After: "", Low: "", High: "", Limit: 100, InstallationOnly: false}, principal.KindPerson)
+		principal.Query{After: "", Low: "", High: "", Limit: 100, InstallationOnly: false}, principal.KindPerson, "")
 	if err != nil {
 		t.Fatalf("list the persons: %v", err)
 	}

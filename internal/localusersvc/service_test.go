@@ -120,7 +120,8 @@ func newFixture(t *testing.T) *fixture {
 	}
 
 	f.svc = f.serviceWith(t, access.ReachConfig{
-		Grants: st, Roles: st, Callers: st, Principals: st, Collections: nil, Units: st,
+		Settings: access.FixedSettings(true),
+		Grants:   st, Roles: st, Callers: st, Principals: st, Collections: nil, Units: st,
 	})
 
 	return f
@@ -836,7 +837,9 @@ func TestCreateUserRefusesHostileNames(t *testing.T) {
 		}
 	}
 
-	page, err := f.principals.ListPrincipals(t.Context(), principal.PageRequest{Prefix: "", Cursor: "", Limit: 100}, "")
+	page, err := f.principals.ListPrincipals(
+		t.Context(), principal.PageRequest{Prefix: "", Cursor: "", Limit: 100}, principal.KindPerson, "",
+	)
 	if err != nil {
 		t.Fatalf("list principals: %v", err)
 	}

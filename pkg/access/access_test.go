@@ -126,10 +126,21 @@ func newFixtureWithSettings(tb testing.TB, units access.UnitCollections, setting
 		tb.Fatalf("new authorizer: %v", err)
 	}
 
+	authz = authz.WithSettingsPort(settings)
+
+	// A fixture with no settings port reads the default, true, in its reach too.
+	reachSettings := settings
+	if reachSettings == nil {
+		reachSettings = access.FixedSettings(true)
+	}
+
 	svc, err := access.NewService(access.ServiceConfig{
 		Store: st, Directory: st, Namespaces: st, Authorizer: authz,
-		Reach: access.ReachConfig{Grants: st, Roles: st, Callers: st, Principals: st, Collections: units, Units: st},
-		Now:   nil, NewID: nil,
+		Reach: access.ReachConfig{
+			Grants: st, Roles: st, Callers: st, Principals: st,
+			Collections: units, Units: st, Settings: reachSettings,
+		},
+		Now: nil, NewID: nil,
 		BootstrapAdmins: []string{"admin"}, Settings: settings, LimitGroups: nil,
 	})
 	if err != nil {
@@ -273,8 +284,11 @@ func (f *fixture) serviceOverGrantStore(tb testing.TB, store access.Store) *acce
 
 	svc, err := access.NewService(access.ServiceConfig{
 		Store: store, Directory: st, Namespaces: st, Authorizer: f.authz,
-		Reach: access.ReachConfig{Grants: st, Roles: st, Callers: st, Principals: st, Collections: nil, Units: st},
-		Now:   nil, NewID: nil,
+		Reach: access.ReachConfig{
+			Grants: st, Roles: st, Callers: st, Principals: st, Collections: nil, Units: st,
+			Settings: access.FixedSettings(true),
+		},
+		Now: nil, NewID: nil,
 		BootstrapAdmins: []string{"admin"}, Settings: nil, LimitGroups: nil,
 	})
 	if err != nil {
@@ -528,7 +542,6 @@ func unclassifiedActions() []identity.Action {
 		identity.ActionRunnerClaim,
 		identity.ActionAgentUse,
 		identity.ActionAgentStartRun,
-		identity.ActionNamespaceManageAgentRuns,
 		identity.ActionNamespaceManageAgent,
 		identity.ActionServerManageAgent,
 		identity.ActionServerAcceptAgentSecretAccess,
@@ -719,12 +732,73 @@ func TestBuiltInRoleFamilies(t *testing.T) {
 		}
 	}
 
+	checkSiteAdministratorActions(t)
+	checkBreakFreezeHolders(t)
+}
+
+// checkBreakFreezeHolders checks the holders of the break-freeze action with
+// fixed answers, so that the check does not follow the code that it checks:
+// the installation operator does not hold it, and the freeze breaker and the
+// site administrator do.
+func checkBreakFreezeHolders(t *testing.T) {
+	t.Helper()
+
+	cases := []struct {
+		role string
+		want bool
+	}{
+		{role: access.RoleInstallationOperator, want: false},
+		{role: access.RoleFreezeBreaker, want: true},
+		{role: access.RoleSiteAdministrator, want: true},
+	}
+
+	for _, tc := range cases {
+		r, ok := access.BuiltInRole(tc.role)
+		if !ok {
+			t.Fatalf("no built-in role %q", tc.role)
+		}
+
+		if got := r.Has(identity.ActionNamespaceBreakFreeze); got != tc.want {
+			t.Errorf("%s has namespace:break-freeze = %v, want %v", tc.role, got, tc.want)
+		}
+	}
+}
+
+// checkSiteAdministratorActions checks that the site administrator holds each
+// action of its families, except the actions that only the housekeeping roles
+// hold.
+func checkSiteAdministratorActions(t *testing.T) {
+	t.Helper()
+
+	// Only the housekeeping roles hold these actions. No other built-in role
+	// gets them from its family, the site administrator included.
+	housekeepingOnly := []identity.Action{
+		identity.ActionServerSweepArtifacts,
+		identity.ActionServerSweepBlobs,
+		identity.ActionServerSweepCheckpoints,
+		identity.ActionServerPruneNameLocks,
+		identity.ActionServerExpireTemporaryAdministrators,
+		identity.ActionServerSweepAgentReveals,
+		identity.ActionJobReconcile,
+		identity.ActionNamespaceManageAgentRuns,
+	}
+
+	// unit:redact is not in the list: the data family holds it, so the site
+	// administrator holds it too, and the loop below fails when it does not.
 	site, _ := access.BuiltInRole(access.RoleSiteAdministrator)
 	families := []access.Family{
 		access.FamilyOperator, access.FamilyAdministration, access.FamilyData, access.FamilyDelegation,
 	}
 	for _, f := range families {
 		for _, a := range access.Actions(f) {
+			if slices.Contains(housekeepingOnly, a) {
+				if site.Has(a) {
+					t.Errorf("site administrator holds the housekeeping action %s", a)
+				}
+
+				continue
+			}
+
 			if !site.Has(a) {
 				t.Errorf("site administrator lacks %s", a)
 			}
@@ -949,16 +1023,40 @@ func newRedactService(t *testing.T, f *fixture, unit identity.Object) *redactSer
 	executors := []job.Executor{redactExecutor{Executor: nil}}
 
 	svc, err := job.NewService(job.ServiceConfig{
-		Store: &redactJobStore{Store: nil, j: j}, Units: ports, Planner: ports, Executors: executors,
-		Decider: ports, Authorizer: f.authz, Gates: ports, Fences: ports, Freezes: nil, Switches: nil,
-		Now: nil, NewID: nil, Log: slog.New(slog.DiscardHandler), Approvers: nil, Groups: nil, MaxPlanAge: 0,
-		Artifacts: arts, FreshGuard: freshstep.Guard{},
+		Store:      &redactJobStore{Store: nil, j: j},
+		Units:      ports,
+		Planner:    ports,
+		Executors:  executors,
+		Decider:    ports,
+		Authorizer: f.authz,
+		Gates:      ports,
+		Fences:     ports,
+		Denials:    redactDenials{},
+		Freezes:    nil,
+		Switches:   nil,
+		Now:        nil,
+		NewID:      nil,
+		Log:        slog.New(slog.DiscardHandler),
+		Approvers:  nil,
+		Groups:     nil,
+		MaxPlanAge: 0,
+		Artifacts:  arts,
+		FreshGuard: freshstep.Guard{},
 	})
 	if err != nil {
 		t.Fatalf("new job service: %v", err)
 	}
 
 	return &redactService{svc: svc, arts: arts, id: j.ID}
+}
+
+// redactDenials is the denial auditor of the redaction test: it accepts each
+// entry and keeps none.
+type redactDenials struct{}
+
+// Append implements job.DenialAuditor.
+func (redactDenials) Append(_ context.Context, _ namespace.Fence, e audit.Entry) (audit.Entry, error) {
+	return e, nil
 }
 
 // redactService is the real job service of the test with its log store.
@@ -1287,7 +1385,9 @@ func TestExplainListsOnlyGrantsThatGive(t *testing.T) {
 	lost := &lostRoleStore{Store: f.store, role: gone.ID}
 
 	authz, err := access.NewAuthorizer(
-		access.AuthorizerConfig{Store: lost, Callers: lost, Collections: nil, Units: lost, Principals: lost},
+		access.AuthorizerConfig{
+			Store: lost, Callers: lost, Collections: nil, Units: lost, Principals: lost,
+		},
 	)
 	if err != nil {
 		t.Fatalf("authorizer: %v", err)
