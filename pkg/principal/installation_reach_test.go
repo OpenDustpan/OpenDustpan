@@ -435,3 +435,89 @@ func runPrincipalListCase(t *testing.T, tc principalListCase) {
 		t.Fatalf("ListPrincipals total = %d, want %d", page.Total, len(tc.want))
 	}
 }
+
+// TestListPrincipalsAsAdministrator checks the list for the caller: the
+// setting that limits a grant on the installation does not limit the
+// bootstrap administrator, and it limits every other caller and the list that
+// does not know the caller. A failed read of the setting returns the error for
+// a caller that the setting limits, and does not stop the administrator.
+func TestListPrincipalsAsAdministrator(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		reach   principal.InstallationReach
+		caller  func() identity.Principal
+		plain   bool
+		want    []string
+		wantErr error
+	}{
+		{
+			name: "the administrator sees the namespaces with the setting false", reach: falseReach{},
+			caller: reachAdminCaller, plain: false, want: withSeededIDs("prn-inst", "prn-ns"), wantErr: nil,
+		},
+		{
+			name: "a caller that is not the administrator is limited", reach: falseReach{},
+			caller: nonAdminCaller, plain: false, want: withSeededIDs("prn-inst"), wantErr: nil,
+		},
+		{
+			name: "the list that does not know the caller is limited", reach: falseReach{},
+			caller: reachAdminCaller, plain: true, want: withSeededIDs("prn-inst"), wantErr: nil,
+		},
+		{
+			name: "a caller that is not the administrator sees the read error", reach: errReach{},
+			caller: nonAdminCaller, plain: false, want: nil, wantErr: errReachRead,
+		},
+		{
+			name: "the administrator does not depend on the read", reach: errReach{},
+			caller: reachAdminCaller, plain: false, want: withSeededIDs("prn-inst", "prn-ns"), wantErr: nil,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			svc, st := openPrincipalService(t, tc.reach)
+
+			putInstallationPrincipal(t, st, "prn-inst")
+			putNamespacePrincipal(t, st, "prn-ns")
+
+			req := principal.PageRequest{Prefix: "", Cursor: "", Limit: 0}
+
+			var (
+				page principal.Page[principal.Principal]
+				err  error
+			)
+
+			if tc.plain {
+				page, err = svc.ListPrincipals(t.Context(), req, "", "")
+			} else {
+				page, err = svc.ListPrincipalsAs(t.Context(), tc.caller(), req, "", "")
+			}
+
+			if tc.wantErr != nil {
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("list error = %v, want it to wrap %v", err, tc.wantErr)
+				}
+
+				return
+			}
+
+			if err != nil {
+				t.Fatalf("list = %v, want nil", err)
+			}
+
+			ids := make([]string, 0, len(page.Items))
+			for i := range page.Items {
+				ids = append(ids, page.Items[i].ID)
+			}
+
+			slices.Sort(ids)
+
+			if !slices.Equal(ids, tc.want) || page.Total != int64(len(tc.want)) {
+				t.Fatalf("list = %v with total %d, want %v", ids, page.Total, tc.want)
+			}
+		})
+	}
+}

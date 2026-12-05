@@ -837,7 +837,7 @@ func (h *Handler) createPrincipal(
 // or source answers 400. The kind agent answers each agent record with its
 // sponsors, its creator and its ceiling grants.
 func (h *Handler) listPrincipals(
-	_ http.ResponseWriter, r *http.Request, svc *principal.Service, _ audit.Entry, _ identity.Principal,
+	_ http.ResponseWriter, r *http.Request, svc *principal.Service, _ audit.Entry, caller identity.Principal,
 ) (principalResult, error) {
 	req, err := pageRequest(r)
 	if err != nil {
@@ -847,7 +847,7 @@ func (h *Handler) listPrincipals(
 	q := queryOf(r)
 	kind := principal.Kind(q.Get("kind"))
 
-	page, err := svc.ListPrincipals(r.Context(), req, kind, principal.Source(q.Get("source")))
+	page, err := svc.ListPrincipalsAs(r.Context(), caller, req, kind, principal.Source(q.Get("source")))
 	if err != nil {
 		return failed(""), err
 	}

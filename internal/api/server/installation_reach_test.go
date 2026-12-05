@@ -431,6 +431,35 @@ func TestInstallationReachPrincipalList(t *testing.T) {
 	}
 }
 
+// TestInstallationReachPrincipalListAdministrator checks that the list of
+// principals shows the principal of a namespace to the bootstrap administrator
+// with the setting false, as GET of that principal does, and does not show it
+// to a caller that is not the administrator.
+func TestInstallationReachPrincipalListAdministrator(t *testing.T) {
+	t.Parallel()
+
+	f := newAccessFixturePorts(t, accessPorts{
+		collections:   nil,
+		settings:      nil,
+		authzSettings: reachSettingFixed{value: "false", fail: false, unavailable: false},
+	})
+	seedReachBot(t, f.store)
+
+	for _, tc := range []struct {
+		subject string
+		want    bool
+	}{{"admin", true}, {"ann", false}} {
+		status, body := callAs(t, f, tc.subject, apiCall{http.MethodGet, "/api/server/principals", "", 0})
+		if status != http.StatusOK {
+			t.Fatalf("list as %s = %d %s, want 200", tc.subject, status, body)
+		}
+
+		if got := strings.Contains(body, "prn-ns-bot"); got != tc.want {
+			t.Fatalf("list as %s shows the principal of the namespace = %t, want %t: %s", tc.subject, got, tc.want, body)
+		}
+	}
+}
+
 // TestInstallationReachFailedReadWritesOneAuditEntry checks the fail-closed
 // rule of the setting at the route: when the read of the setting fails, the
 // namespace route refuses the caller and the namespace holds one denied entry

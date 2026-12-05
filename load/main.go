@@ -24,6 +24,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/postgres"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/collection"
@@ -936,7 +937,7 @@ func newInstanceServer(
 		dustpan.WithBlobStore(served.blobs),
 		dustpan.WithInventoryReader(served.ports.units),
 		dustpan.WithAuthenticator(authn),
-		dustpan.WithSettings(served.ports.settings, nil, nil),
+		dustpan.WithSettings(served.ports.settings, access.SettingDeclarations(), nil),
 		dustpan.WithDurableStore(served.ports.durable),
 		dustpan.WithJobStore(served.ports.jobs),
 		dustpan.WithRunners(served.ports.runners),
