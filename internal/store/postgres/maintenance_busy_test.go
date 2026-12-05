@@ -2,12 +2,10 @@ package postgres_test
 
 import (
 	"errors"
-	"net/url"
 	"os"
 	"testing"
 	"time"
 
-	"opendustpan.org/opendustpan/internal/pgtest"
 	"opendustpan.org/opendustpan/internal/store/postgres"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
@@ -79,8 +77,11 @@ func TestLeaveReportsUnavailableWhenAWriteDoesNotEnd(t *testing.T) {
 
 // TestEnterReportsUnavailableWhenTheLockFailsOtherwise proves that only the
 // lock timeout (SQLSTATE 55P03) makes an enter report ErrBusy. Here the wait
-// for the write lock ends at the statement timeout (SQLSTATE 57014) before the
-// lock timeout, and the context stays alive: the enter reports ErrUnavailable.
+// for the write lock ends with SQLSTATE 57014 (query_canceled, the code of a
+// statement timeout) before the lock timeout, and the context stays alive:
+// the enter reports ErrUnavailable. A second session cancels the waiting
+// statement as soon as it waits, so the case does not wait for the statement
+// timeout of the store (25 s).
 func TestEnterReportsUnavailableWhenTheLockFailsOtherwise(t *testing.T) {
 	t.Parallel()
 
@@ -89,16 +90,7 @@ func TestEnterReportsUnavailableWhenTheLockFailsOtherwise(t *testing.T) {
 		t.Skipf("set %s to run the PostgreSQL conformance suite", envURL)
 	}
 
-	u, err := url.Parse(pgtest.MigratedURL(t, base))
-	if err != nil {
-		t.Fatalf("parse the schema URL: %v", err)
-	}
-
-	q := u.Query()
-	q.Set("statement_timeout", "500")
-	u.RawQuery = q.Encode()
-
-	s := openURL(t, u.String())
+	s := open(t, base)
 	postgres.SetStateLockWaitForTest(s, time.Minute)
 
 	release := postgres.HoldCheckedWriteForTest(t, s)
@@ -113,7 +105,11 @@ func TestEnterReportsUnavailableWhenTheLockFailsOtherwise(t *testing.T) {
 			return s.SetStateIf(ctx, maintenance.StateNormal, maintenance.StateMaintenance)
 		},
 	} {
+		canceled := postgres.CancelLockWaiterForTest(t, s)
 		err := run()
+
+		canceled()
+
 		if !errors.Is(err, maintenance.ErrUnavailable) || errors.Is(err, maintenance.ErrBusy) {
 			t.Errorf(
 				"%s enter when the lock fails with another error: err = %v, want ErrUnavailable and not ErrBusy",

@@ -31,4 +31,4 @@
 ## 4. Definition of done
 
 - [ ] 4.1 Agent pre-run (human run-through in person-steps (100-103 4.1)): Run usability check of the user path and fix error help text. Check: Developer completes create to write-back run from docs page alone, verified with access token on `GET /api/dustpan/v1/namespaces/{namespace}/units?reference=`; BLOCKED by NEW jobs routes for job calls. Record the transcript in the pull request body.
-- [ ] 4.2 Run full definition of done: wiring, route, docs, usability, make check. Check: `make check` with zero findings after wiring; acceptance baseline uses access token on `GET /api/dustpan/v1/namespaces/{namespace}/units?reference=` and BLOCKED by NEW jobs routes for job calls.
+- [ ] 4.2 Run full definition of done: wiring, route, docs, usability, make check. Check: `make check` with zero findings after wiring; acceptance baseline uses access token on `GET /api/dustpan/v1/namespaces/{namespace}/units?reference=` and BLOCKED by NEW jobs routes for job calls. Confirmed by: CI (the agent runs the fast checks only).
