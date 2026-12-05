@@ -19,6 +19,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/blob/fs"
 	"opendustpan.org/opendustpan/pkg/dustpan"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/session"
@@ -555,7 +556,10 @@ func docTestServer(t *testing.T, issuer string) *dustpan.Server {
 		dustpan.WithBlobStore(blobs),
 		dustpan.WithSecretWrapper(wrapper),
 		dustpan.WithPublicURL("https://dustpan.example.invalid"),
-		dustpan.WithSettings(st.SettingStore(), settingtest.Declarations(), nil),
+		// The lock to on needs a stored installation list, or the start refuses.
+		dustpan.WithSettings(st.SettingStore(), settingtest.Declarations(), settingtest.StaticMap{
+			ipallow.SettingInstallation: settingtest.File("198.51.100.0/24"),
+		}),
 		dustpan.WithBuiltinStore(st),
 		dustpan.WithIPAllowlists(true),
 		dustpan.WithBackupTarget(backupTarget, "dir:backup-target"),

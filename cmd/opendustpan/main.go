@@ -1291,7 +1291,8 @@ func (f *serveFlags) serverOptions(
 		dustpan.WithAuditChain(chain),
 		dustpan.WithSoftDeleteRetention(f.retention),
 		dustpan.WithRetention(f.jobRetention),
-		dustpan.WithIPAllowlists(f.ipAllowlists),
+		// The flag --ip-allowlists is the static lock of the switch ipAllowlist.enabled:
+		// the static layer of the settings resource carries it, not an option.
 		dustpan.WithIPAllowlistsIncludeBootstrap(f.ipAllowlistsIncludeBootstrap),
 		dustpan.WithInstanceID(f.instanceID),
 	}, append(signIn, checkpoints...)...)

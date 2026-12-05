@@ -178,6 +178,8 @@ func newIPAllowlistAccessServer(t *testing.T) *dustpan.Server {
 		t.Fatalf("key wrapper: %v", err)
 	}
 
+	dustpan.SeedInstallationList(t, st, dustpan.OpenInstallationList)
+
 	srv, err := dustpan.NewServer(append(signInOptions(t, st),
 		dustpan.WithInstallation(installationName),
 		dustpan.WithNamespaceStore(st),

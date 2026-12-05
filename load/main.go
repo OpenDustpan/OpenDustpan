@@ -491,6 +491,10 @@ func serveAll(
 		out.closers = append(out.closers, closeServer)
 	}
 
+	if seedErr := seedOpenInstallationList(ctx, served[0].ports.settings); seedErr != nil {
+		return out, seedErr
+	}
+
 	gateURL, closeGate, err := serveInstance(ctx, served[0], wrapper, gateOptions(served[0].ports)...)
 	if err != nil {
 		return out, err
@@ -507,6 +511,7 @@ func serveAll(
 func gateOptions(p ports) []dustpan.Option {
 	return []dustpan.Option{
 		dustpan.WithIPAllowlistStore(p.allowlists),
+		dustpan.WithSettings(p.settings, nil, nil),
 		dustpan.WithIPAllowlists(true),
 		dustpan.WithIPAllowlistsIncludeBootstrap(true),
 	}
@@ -985,4 +990,40 @@ func serveInstance(
 	ts.Start()
 
 	return ts.URL, testServerCloser(ts), nil
+}
+
+// openInstallationList is an installation list that holds every address. The
+// one switch of the IP allowlists turns the installation list on with the
+// namespace lists, and an installation list that no address matches refuses
+// each request. The gate instance gets this list, so the namespace lists
+// decide.
+const openInstallationList = "0.0.0.0/0,::/0"
+
+// seedOpenInstallationList stores the installation list that holds every
+// address, straight into the settings store, before the gate instance starts.
+func seedOpenInstallationList(ctx context.Context, store setting.Store) error {
+	registry, err := setting.NewRegistry(ipallow.SettingDeclarations())
+	if err != nil {
+		return fmt.Errorf("registry of the IP allowlist settings: %w", err)
+	}
+
+	_, err = store.Update(ctx, setting.InstallationScope(), namespace.Fence{Namespace: "", FailoverVersion: 0},
+		setting.ChangeInput{
+			Registry: registry, Static: nil,
+			Patch: setting.Patch{{Key: ipallow.SettingInstallation, Value: openInstallationList, Delete: false}},
+			Entry: audit.Entry{
+				At: time.Now().UTC(), Namespace: audit.ServerScope, Subject: "harness", IDPSubject: "", TokenID: "",
+				Action: string(identity.ActionServerManageSettings), Object: audit.ServerScope.String(),
+				Version: "", ValuePath: "", ValueCount: nil, Changes: nil, SourceIP: "", UserAgent: "",
+				Channel: audit.ChannelAPI, Kind: audit.KindChange, Outcome: audit.OutcomeSuccess, RequestID: "",
+				ObjectID: "", PrevHash: "", Hash: "", Sequence: 0, FenceVersion: 0, Reason: "", PrincipalKind: "",
+				JobID: "", Origin: nil,
+			},
+			IfMatch: 0, Fresh: true, AtMs: time.Now().UnixMilli(),
+		})
+	if err != nil {
+		return fmt.Errorf("store the installation list: %w", err)
+	}
+
+	return nil
 }

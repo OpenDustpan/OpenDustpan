@@ -265,18 +265,22 @@ var Settings = []*Setting{
 	).WithFile("trusted-proxy-header"),
 	boolSetting(
 		"ip-allowlists", "DUSTPAN_IP_ALLOWLISTS",
-		"turn on IP allowlists: a namespace that has a list refuses requests from addresses outside it "+
+		"lock the switch of the IP allowlists (the setting ipAllowlist.enabled) to on or to off "+
 			"(DUSTPAN_IP_ALLOWLISTS)",
-		"(none: off). Set `true` to turn the feature on. A namespace opts in with its own list. "+
+		"(none: no lock). Without the option, an administrator turns the lists on with the setting "+
+			"`ipAllowlist.enabled`. `true` locks the switch on and `false` locks it off, so the setting "+
+			"does not change until the next start. A namespace opts in with its own list. "+
 			"The server needs `--trusted-proxies` and `--trusted-proxy-header` when a proxy sits in front of it, "+
 			"or every client reads as the address of the proxy. "+
 			"See Recovery in docs/explanation/security-model.md for the recovery path.",
-	).WithFile("ip-allowlists"),
+	).WithFile("ipAllowlist.enabled"),
 	boolSetting(
-		"ip-allowlists-include-bootstrap", "DUSTPAN_IP_ALLOWLISTS_INCLUDE_BOOTSTRAP",
-		"apply IP allowlists to the bootstrap admin token too (DUSTPAN_IP_ALLOWLISTS_INCLUDE_BOOTSTRAP)",
-		"(none: the bootstrap admin token is exempt, so an administrator cannot lock themselves out). "+
-			"Set `true` to apply the lists to it as well. See Recovery in docs/explanation/security-model.md for the recovery path.",
+		"ip-allowlists-include-bootstrap",
+		"DUSTPAN_IP_ALLOWLISTS_INCLUDE_BOOTSTRAP",
+		"apply the IP allowlists of the namespaces to the bootstrap admin token too (DUSTPAN_IP_ALLOWLISTS_INCLUDE_BOOTSTRAP)",
+		"(none: the bootstrap admin token is exempt from the lists of the namespaces, so an administrator cannot lock themselves out). "+
+			"Set `true` to apply them to it as well. The exemption never covers the installation list. "+
+			"See Recovery in docs/explanation/security-model.md for the recovery path.",
 	).WithFile("ip-allowlists-include-bootstrap"),
 	stringSetting(
 		"git-host-allowed-ranges", "DUSTPAN_GIT_HOST_ALLOWED_RANGES", "",
