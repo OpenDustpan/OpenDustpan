@@ -1,5 +1,5 @@
 ---
-version: 5
+version: 6
 ---
 
 Roadmap: `docs/roadmap.md:388` (Upgrade pull requests). RFC 56 sets the scope of this change. The roadmap text of step 6 still names provider and module pins. That text is out of date, and a separate pull request fixes it.
@@ -66,7 +66,7 @@ Evidence for the claims above (proof against main):
 - NEW authorization of a rollout: `blueprint:roll-out` on the blueprint and `unit:edit-inputs` on each changed unit, both at the point of use (owner, 2026-12-05).
 - NEW runner pool gate: a rollout in a namespace with no runner pool for jobs fails with the NEW sentinel `runner.ErrPoolRequired` and the NEW code `runner.pool-required` (owner, 2026-12-05).
 - NEW namespace setting `rolloutDirectPush` (default `false`) with its route, `namespace:manage`, a fresh authentication and an audit entry (owner, 2026-12-05).
-- The store, the job service, the write-back executor and the rollout service each refuse a direct push that the setting does not allow (design.md, "Direct push for offers").
+- Four layers limit a direct push, each with its own scope (design.md, "Direct push for offers"). The rollout service and the store refuse a direct push that the setting or the home does not allow. The job service refuses a rollout start with a direct push and no grant. The write-back executor ignores the unit setting `writeBack.delivery` for self-service jobs.
 - NEW docs page `docs/guides/upgrade-offers-in-git.md`, a glossary entry "Upgrade offer", and e2e steps 1 to 5 of RFC 56.
 
 Out of scope:

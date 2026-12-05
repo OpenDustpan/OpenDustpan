@@ -76,9 +76,9 @@ The write-back job of a revision of origin `rollout` SHALL deliver as a review r
 - **WHEN** the read of the namespace setting fails during a rollout, on SQLite or on PostgreSQL
 - **THEN** each offer of the rollout is a review request, or the offer fails, and no offer is a direct push
 
-### Requirement: Each layer refuses a direct push alone
+### Requirement: Layers that refuse a direct push
 
-The rollout service, the store write of the revision and the job service SHALL each refuse a direct push that the setting does not allow. Each layer SHALL stop it without help from the other layers.
+The rollout service and the store write of the revision SHALL each refuse a direct push that the setting or the home of the request does not allow. The job service SHALL refuse a job start of origin `rollout` with a direct push and no grant of the settings read. Each of these checks SHALL work without help from the other layers. A store refusal SHALL name the reason, and the rollout SHALL write an audit entry for the failed offer with that reason.
 
 #### Scenario: Setting read fails in the transaction of the store
 - **WHEN** the store reads the namespace setting in the transaction of a direct-push revision of origin `rollout`, and the read fails
@@ -86,7 +86,16 @@ The rollout service, the store write of the revision and the job service SHALL e
 
 #### Scenario: Store refuses a direct push that the setting does not allow
 - **WHEN** a revision of origin `rollout` with delivery `direct-push` reaches the store, and the stored setting `rolloutDirectPush` is `false`
-- **THEN** the store refuses the write, stores no revision, and starts no job
+- **THEN** the store refuses the write with the reason `direct push not allowed: rolloutDirectPush is false`, stores no revision, and starts no job
+- **AND** the rollout writes an audit entry for the failed offer with that reason
+
+#### Scenario: Store refuses a direct push that the home does not name
+- **WHEN** a revision of origin `rollout` with delivery `direct-push` reaches the store, the stored setting `rolloutDirectPush` is `true`, and the home of the request names `review-request`
+- **THEN** the store refuses the write with the reason `direct push not allowed: home delivery is not direct-push`, stores no revision, and starts no job
+
+#### Scenario: Rollout revision with no delivery
+- **WHEN** the job start is built from a revision of origin `rollout` with an empty delivery, and the home of the request names `direct-push`
+- **THEN** the job start has the delivery `review-request`, and never the delivery of the home
 
 #### Scenario: Job start without a grant
 - **WHEN** a job start of origin `rollout` with delivery `direct-push` has no grant from the settings read, or a grant of another namespace
