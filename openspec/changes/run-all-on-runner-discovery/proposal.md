@@ -36,7 +36,8 @@ Errors the person may hit, and the one command that helps:
 | A unit names a workspace of another namespace. | The discovery job ends `failed` with the code `run.discovery-refused`. The text names the unit path and its namespace. No change order exists. | `tofu workspace show` in the unit path |
 | A unit names a workspace that does not exist. | The attach fails. The discovery job ends `failed`. The text names the unit path, the workspace name and the call that makes the workspace. | `POST /api/v2/organizations/{organization}/workspaces` |
 | The discovery step runs longer than the step timeout. | The discovery job ends `failed` with the reason of a step timeout. The job shows the effective timeout. | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}` |
-| The starter cannot author a discovered unit. | The attach fails with 403. The discovery job ends `failed`. The text names the unit. No revision is attached. | `GET /api/dustpan/v1/me/grants` |
+| The starter can read a discovered unit and cannot author it. | The attach fails with 403. The discovery job ends `failed`. The text names the unit. No revision is attached. | `GET /api/dustpan/v1/me/grants` |
+| The starter cannot read a discovered unit. | The attach fails with 400 and `changeorder.invalid`, the same answer as an unknown unit. The discovery job ends `failed`. | `GET /api/dustpan/v1/me/grants` |
 | A second create of the change order of one discovery job. | The create answers 409 with `changeorder.discovery-exists` and names the job. | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}` |
 | The caller lacks `namespace:start-run-all`. | The start answers 403 with `access.denied` and starts no job. | `GET /api/dustpan/v1/me/grants` |
 | The Terragrunt directory escapes the source snapshot. | The launcher refuses the step with the code `run.discovery-refused` and reads no file outside the snapshot. | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}` |
@@ -101,8 +102,12 @@ Out of scope:
 Depends on:
 
 - The change order core of ADR 190 and ADR 196 (`pkg/changeorder`, its store
-  and the change order API of ADR 197). It is not on main, and no OpenSpec
-  change builds it yet.
+  and the change order API of ADR 197). The changes `change-order-core`,
+  `change-order-core-store` and `change-order-core-api` build it. This change
+  starts only when the three are on main.
+- The core has a create route and no separate attach route. The create
+  writes revision 1. This change calls that write the attach of revision 1,
+  as ADR 401 does.
 
 ## Usability
 
@@ -122,7 +127,7 @@ Each fact names its file, line and function on main. The change specifies only t
 - `job.Location` holds the connection, the repository, the ref, the directory and the revision. (`pkg/job/job.go:266`, `type Location struct`)
 - The launcher opens its copy targets with `os.OpenRoot`. (`pkg/launcher/copy.go:34`)
 - A job token is limited to the unit of its job, and the normal authorizer then checks the grants of the starting principal. (`pkg/identity/jobtoken_rule.go`, `NewJobUnit`)
-- `namespace:start-sweep` allows the start and the cancel of a sweep with one action on the namespace. (`pkg/identity/identity.go:597`, `ActionNamespaceStartSweep`)
+- `namespace:start-sweep` allows the start and the cancel of a sweep with one action on the namespace. (`pkg/identity/identity.go:599`, `ActionNamespaceStartSweep`)
 
 ## ADR check
 

@@ -10,13 +10,13 @@ the job. The server runs no code of the repository.
 
 1. **A job kind in an unexported field.** `job.Spec` gets the unexported
    field `kind`, of the unexported type `specKind`. The zero value is the unit
-   job. Only `job.NewDiscoverySpec` sets the discovery kind. A struct literal
+   job. Only the NEW `job.NewDiscoverySpec` sets the discovery kind. A struct literal
    of `job.Spec` outside the package cannot set it, so every existing path
    keeps the kind "unit job" and its unit check. The start check refuses an
    empty `Unit` unless the kind is discovery, and refuses a discovery spec
    with a `Unit`. The four operations of the job model do not change.
 2. **The token limit is a value that a constructor checks.** The job token
-   rule gets the unexported type `jobChangeOrder`, which only
+   rule gets the unexported type `jobChangeOrder`, which only the NEW
    `identity.NewJobChangeOrder` makes. It refuses an empty namespace and an
    empty job ID. The rule allows only the change order create of this job,
    one time, and the attach of revisions to the change order that records
@@ -48,14 +48,18 @@ the job. The server runs no code of the repository.
    - `jobtoken.Service.Authenticate` writes no audit entry, and the route
      guard records only the refusals of its authorizer. So the
      authentication step of the change order route writes the denied
-     audit entry of a 401, without the token. The change order API is not
-     on main, so this step lands with that route.
+     audit entry of a 401, without the token. The core adds this step in
+     `internal/api/changeorders`, and this change adds the case of a job
+     token to it.
 3. **The change order is the record.** The shim creates the change order and
-   attaches revision 1 with the job token, through the existing create route
-   of the change order API. The change order stores the ID of the discovery
+   attaches revision 1 with the job token, through the create route
+   `POST /api/dustpan/v1/namespaces/{namespace}/change-orders` of the change
+   order core. The core has no separate attach route: the create writes
+   revision 1, and this change calls that write the attach of revision 1, as
+   ADR 401 does. The change order stores the ID of the discovery
    job. There is no discovery record and no new runner protocol message.
 4. **The edges are a value that a constructor checks.** The unexported type
-   `edgeList` holds the dependency edges of a revision. Only
+   `edgeList` holds the dependency edges of a revision. Only the NEW
    `changeorder.NewEdges` makes one. It refuses an edge with a unit outside
    the revision, an edge from a unit to itself, a repeated edge and a cycle,
    with `changeorder.ErrInvalid`. The attach takes an `Edges` value, so the
@@ -64,7 +68,9 @@ the job. The server runs no code of the repository.
    name. The store resolves it to the stable unit ID in the attach
    transaction and stores the ID only. A name with no workspace fails the
    attach with `changeorder.ErrInvalid`. The error names the unit path, the
-   workspace name and the call that makes the workspace.
+   workspace name and the call that makes the workspace. A workspace that the
+   starter cannot read gets the same answer, as the core gives for a unit
+   that the caller cannot read.
 6. **No code constant.** The shim reads the limit 100 from the change order
    limit of ADR 190 (the same value that the attach checks). The discovery
    step uses the step timeout of the job, whose effective value the jobs API
@@ -115,8 +121,11 @@ type Edges struct{ list edgeList }
 func NewEdges(units []identity.Object, edges []Edge) (Edges, error)
 ```
 
-The change order gets the field `DiscoveryJob string`: the ID of the job that
-made it, or empty.
+`changeorder.Order` gets the NEW getter `DiscoveryJob`, which returns the ID of
+the job that made it, or empty. `changeorder.Record` gets the NEW field
+`DiscoveryJob`. The NEW constructor `changeorder.NewDiscoveryOrder` takes the
+arguments of `changeorder.NewOrder`, the job ID, the unit paths and an `Edges`
+value. `pkg/changeorder` does not import `pkg/job`: the job ID is a string.
 
 Jobs API, `POST /api/dustpan/v1/namespaces/{namespace}/jobs`:
 
@@ -128,31 +137,40 @@ Jobs API, `POST /api/dustpan/v1/namespaces/{namespace}/jobs`:
 - Errors: `400` with `job.invalid` for a bad body. The authorization action is
   the open question of the proposal.
 
-Change order API, create and attach (ADR 197 decision 5, ADR 210 paths):
+Change order API, the create route of the core,
+`POST /api/dustpan/v1/namespaces/{namespace}/change-orders` (ADR 197 decision
+5, ADR 210 paths):
 
-- Request: each unit names `path` (the Terragrunt unit path, relative to the
-  directory) and `workspace` (the workspace name). The field `edges` is a list
-  of `{"from": "<path>", "to": "<path>"}`.
-- Response: each unit shows its stable unit ID, its workspace name and its
-  path. The change order shows `discoveryJob`.
-- Errors: `400` with `changeorder.invalid` for an unknown workspace, a unit of
-  another namespace, more than 100 units or an edge list that `NewEdges`
-  refuses.
+- Request: the NEW field `discoveredUnits` takes the place of `units`. Each
+  item names `path` (the Terragrunt unit path, relative to the directory) and
+  `workspace` (the workspace name). The NEW field `edges` is a list of
+  `{"from": "<path>", "to": "<path>"}`. A body with both `units` and
+  `discoveredUnits` is refused.
+- Response: the answer of the core. Each item of `revision.units` also shows
+  the NEW field `path`. `revision` shows the NEW field `edges` (`from` and
+  `to` as unit IDs). The change order shows the NEW field `discoveryJob`.
+- Errors: `400` with `changeorder.invalid` for an unknown workspace, a
+  workspace that the starter cannot read, a unit of another namespace, more
+  than 100 units or an edge list that `NewEdges` refuses. `403` only for a
+  unit that the starter can read and cannot author.
 
 Schema (SQLite and PostgreSQL), table `change_order_edges`:
 
 | Column | SQLite | PostgreSQL |
 | --- | --- | --- |
-| `change_order_id` | `TEXT NOT NULL` | `uuid NOT NULL` |
+| `change_order_id` | `TEXT NOT NULL` | `text NOT NULL` |
 | `revision` | `INTEGER NOT NULL` | `integer NOT NULL` |
-| `from_unit_id` | `TEXT NOT NULL` | `uuid NOT NULL` |
-| `to_unit_id` | `TEXT NOT NULL` | `uuid NOT NULL` |
+| `from_unit_id` | `TEXT NOT NULL` | `text NOT NULL` |
+| `to_unit_id` | `TEXT NOT NULL` | `text NOT NULL` |
 
 Primary key `(change_order_id, revision, from_unit_id, to_unit_id)`. Foreign
-key `(change_order_id, revision)` to the revisions table. Column
-`discovery_job_id` (nullable) on the change orders table, with the partial
+key `change_order_id` to `change_orders` (`id`). The core keeps the units of a
+revision in `change_order_units`, and has no table of revisions. The NEW
+column `discovery_job_id` (nullable) on `change_orders`, with the NEW partial
 unique index `change_orders_discovery_job_id_key` on `discovery_job_id`
-`WHERE discovery_job_id IS NOT NULL` in both dialects.
+`WHERE discovery_job_id IS NOT NULL` in both dialects. The NEW column `path`
+(nullable) on `change_order_units`. The backup of the namespace holds the NEW
+table and the NEW columns, as it holds the tables of the core.
 
 Error code: `run.discovery-refused`, arguments `reason` (`too-many-units`,
 `foreign-namespace`, `path-escape`), `count`, `limit`, `path`, `namespace`.
@@ -171,11 +189,11 @@ job.
 | jobs API | `namespace:start-run-all` on the namespace for the start and the cancel, `job:read` for the read. | `TestStartDiscoveryDeniedWithoutAction` calls the route with a principal that lacks the action. | The denied audit entry of the start. |
 | jobs API (agent) | A discovery start by a principal of the kind agent is refused before the job exists. | `TestStartDiscoveryRefusesAgent` calls the route with an agent principal that holds the action through a stubbed grant. | The denied audit entry of the start. |
 | token rule (agent) | A discovery token whose starter is an agent is refused before the next authorizer. The rule reads the kind of the starter from the stored job record, never from a value that the runner sends. | `TestDiscoveryTokenRefusesAgentStarter` calls the rule with the jobs API check skipped and the next authorizer stubbed to allow all. | The denied audit entry of the call. |
-| change order service (agent) | The create keeps its refusal of an agent principal with `ErrAgentDenied`. | `TestCreateRefusesAgentForDiscovery` calls the service with the jobs API and the token rule skipped. | The denied audit entry of the create. |
+| change order service (agent) | The create keeps its refusal of an agent principal with `changeorder.ErrAgentDenied`. | `TestCreateRefusesAgentForDiscovery` calls the service with the jobs API and the token rule skipped. | The denied audit entry of the create. |
 | token authentication | A call after the job end or after the token expiry fails with `identity.ErrJobTokenEnded` (401). | `TestDiscoveryTokenEndsWithJob` calls `jobtoken.Service.Authenticate` after the job end and after the expiry. | `jobtoken.Service.Authenticate` writes no audit entry. The authentication step of the change order route writes the denied entry of each call, without the token or its digest. `TestDiscoveryTokenEndedAudited` reads it. |
 | token rule | The token is limited to the namespace and to the change order of its job: one create, attaches to that change order only. Each unit action is denied, also `unit:read-outputs`, `unit:read-secrets` and `unit:write`. The one-create check has a defense-in-depth comment that names the unique index. | `TestDiscoveryTokenLimit` calls the rule with a second create, an attach to another change order, and `unit:read-secrets`, `unit:read-outputs` and `unit:write` on a unit of the namespace, with the next authorizer stubbed to allow all. | The denied audit entry of each call. |
 | store | The partial unique index on `discovery_job_id` allows one change order for each discovery job. The create writes the job ID in its own transaction. | `TestCreateOneOrderForEachDiscoveryJob` in the change order store conformance suite runs two parallel creates with the same discovery job ID, the token rule and the service skipped. | The refused create returns `changeorder.ErrDiscoveryOrderExists`, and the service writes the audit entry of the refused create. |
-| change order service | `changeorder:author` of the starter on each unit, at the create and at each attach. | `TestAttachRefusesUnitStarterCannotAuthor` calls the service with the token rule skipped. | The denied audit entry names the unit. |
+| change order service | `changeorder:author` of the starter on each unit, at the create and at each attach. A unit that the starter cannot read gets the answer of an unknown unit. | `TestAttachRefusesUnitStarterCannotAuthor` calls the service with the token rule skipped. | The denied audit entry names the unit. |
 | sandbox | The discovery step has the sandbox of every step: no state write. | `TestDiscoveryStepWritesNoState` runs a hook that tries a state write. | The denied audit entry of the state write. |
 
 ## Risks

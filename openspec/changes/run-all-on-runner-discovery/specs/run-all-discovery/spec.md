@@ -102,11 +102,15 @@ Only `namespace:start-run-all` on the namespace SHALL cancel a discovery job. `j
 
 ### Requirement: discovery-author-check
 
-At the create and at each attach, the server SHALL check `changeorder:author` of the starting principal on each discovered unit. A unit that the starter cannot author SHALL refuse the attach, and the error SHALL name the unit.
+At the create and at each attach, the server SHALL check `changeorder:author` of the starting principal on each discovered unit. A unit that the starter can read and cannot author SHALL refuse the attach with 403, and the error SHALL name the unit. A unit that the starter cannot read SHALL get the same answer as an unknown unit.
 
 #### Scenario: A unit the starter cannot author
-- **WHEN** discovery finds 3 units and the starter holds `changeorder:author` on 2 of them
+- **WHEN** discovery finds 3 units, and the starter holds `changeorder:read` on the 3 units and `changeorder:author` on 2 of them
 - **THEN** the attach fails with 403, the text names the third unit, no revision is attached, the job ends `failed`, and the server writes an audit entry with the outcome denied.
+
+#### Scenario: A unit the starter cannot read
+- **WHEN** discovery finds 3 units, and the starter cannot read the third unit
+- **THEN** the attach fails with 400 and `changeorder.invalid`, with the same message and index as an unknown unit, no revision is attached, the job ends `failed`, and the server writes an audit entry with the outcome denied.
 
 ### Requirement: discovery-commands
 
