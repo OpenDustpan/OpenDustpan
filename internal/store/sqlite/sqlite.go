@@ -362,27 +362,10 @@ func Open(ctx context.Context, path string, opts ...Option) (*Store, error) {
 		return nil, err
 	}
 
-	// The file gets mode 0600 before SQLite opens it, so the file and the
-	// -wal and -shm files that SQLite copies the mode to never have a wider
-	// mode. An existing file with a wider mode fails here.
-	wide, prepareErr := prepareDatabaseFile(resolved, probe.widePolicy())
-	if prepareErr != nil {
-		return nil, errors.Join(prepareErr, guard.release())
-	}
-
-	var extra url.Values
-	if probe.noMigrate {
-		extra = url.Values{dsnModeKey: {"rw"}}
-	}
-
-	conn, connected, err := openDatabase(ctx, resolved, extra, probe.widePolicy())
+	conn, wide, err := openDatabaseForStore(ctx, resolved, &probe)
 	if err != nil {
 		return nil, errors.Join(err, guard.release())
 	}
-
-	// SQLite makes the -wal and -shm files when it connects, with the mode of
-	// the database file. Warn for the files of both checks, once for each path.
-	wide = mergeWide(wide, connected)
 
 	s := newStore(conn, resolved, guard)
 
@@ -407,6 +390,32 @@ func Open(ctx context.Context, path string, opts ...Option) (*Store, error) {
 	go s.guardLoop(guardCtx)
 
 	return s, nil
+}
+
+// openDatabaseForStore prepares the database file at resolved and opens its
+// connection. It answers the connection and the wide files of both checks.
+func openDatabaseForStore(ctx context.Context, resolved string, probe *Store) (*sql.DB, []WideFile, error) {
+	// The file gets mode 0600 before SQLite opens it, so the file and the
+	// -wal and -shm files that SQLite copies the mode to never have a wider
+	// mode. An existing file with a wider mode fails here.
+	wide, prepareErr := prepareDatabaseFile(resolved, probe.widePolicy())
+	if prepareErr != nil {
+		return nil, nil, prepareErr
+	}
+
+	var extra url.Values
+	if probe.noMigrate {
+		extra = url.Values{dsnModeKey: {"rw"}}
+	}
+
+	conn, connected, err := openDatabase(ctx, resolved, extra, probe.widePolicy())
+	if err != nil {
+		return nil, nil, err
+	}
+
+	// SQLite makes the -wal and -shm files when it connects, with the mode of
+	// the database file. Warn for the files of both checks, once for each path.
+	return conn, mergeWide(wide, connected), nil
 }
 
 // newStore returns the store on conn, before the options and the migration.

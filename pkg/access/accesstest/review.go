@@ -186,7 +186,7 @@ func installGrantIDs(t *testing.T, rs access.ReviewStore) []string {
 	return out
 }
 
-// testReviewInstallGrants reads the grants that the baseline seeds: one grant
+// testReviewInstallGrants reads the grants that the install writes: one grant
 // on @server of the role of each housekeeping purpose that acts on the
 // installation, with the server as the creator, and no other grant.
 func testReviewInstallGrants(t *testing.T, s access.Store) {
@@ -199,16 +199,35 @@ func testReviewInstallGrants(t *testing.T, s access.Store) {
 		t.Fatalf("read the install grants: %v", err)
 	}
 
-	byRole := map[string]access.Grant{}
-	for i := range rows {
-		byRole[rows[i].Grant.Role] = rows[i].Grant
-	}
+	byRole := installGrantsByRole(rows)
 
 	if len(rows) != seededGrants() || len(byRole) != seededGrants() {
 		t.Fatalf("install grants = %d rows of %d roles, want %d", len(rows), len(byRole), seededGrants())
 	}
 
+	checkInstallGrantsOfPurposes(t, byRole)
+}
+
+// installGrantsByRole keys the rows of a review by the role of their grant.
+func installGrantsByRole(rows []access.ReviewRow) map[string]access.Grant {
+	byRole := make(map[string]access.Grant, len(rows))
+
+	for i := range rows {
+		byRole[rows[i].Grant.Role] = rows[i].Grant
+	}
+
+	return byRole
+}
+
+// checkInstallGrantsOfPurposes checks each purpose against byRole: the
+// purposes that act on the installation have their grant, with the install
+// creator and one shared install time; the others have no installation grant,
+// and no purpose holds a namespace grant here.
+func checkInstallGrantsOfPurposes(t *testing.T, byRole map[string]access.Grant) {
+	t.Helper()
+
 	var installAtMs int64
+
 	for _, p := range principal.HousekeepingPurposes() {
 		if _, ok := byRole[p.NamespaceRole()]; ok {
 			t.Fatalf("install grants hold the namespace role %q", p.NamespaceRole())
@@ -223,20 +242,40 @@ func testReviewInstallGrants(t *testing.T, s access.Store) {
 			continue
 		}
 
-		if g.Subject != principalSubject(p.ID()) || g.Object.String() != identity.ServerObject().String() ||
-			g.CreatedBy != "@server" {
-			t.Fatalf("install grant of %s = %+v, want %s on @server from @server", p.Subject(), g, p.InstallationRole())
-		}
-		if g.CreatedAt.IsZero() || g.CreatedAt.UnixMilli() <= 0 {
-			t.Fatalf("install grant of %s created at %v, want the install time", p.Subject(), g.CreatedAt)
-		}
-		if installAtMs == 0 {
-			installAtMs = g.CreatedAt.UnixMilli()
-		}
-		if g.CreatedAt.UnixMilli() != installAtMs {
-			t.Fatalf("install grant of %s created at %d, want %d", p.Subject(), g.CreatedAt.UnixMilli(), installAtMs)
-		}
+		checkInstallGrant(t, p, g)
+		installAtMs = checkInstallGrantTime(t, p, g, installAtMs)
 	}
+}
+
+// checkInstallGrant checks the holder, the object and the creator of the
+// install grant g of purpose.
+func checkInstallGrant(t *testing.T, p principal.HousekeepingPurpose, g access.Grant) {
+	t.Helper()
+
+	if g.Subject != principalSubject(p.ID()) || g.Object.String() != identity.ServerObject().String() ||
+		g.CreatedBy != "@server" {
+		t.Fatalf("install grant of %s = %+v, want %s on @server from @server", p.Subject(), g, p.InstallationRole())
+	}
+
+	if g.CreatedAt.IsZero() || g.CreatedAt.UnixMilli() <= 0 {
+		t.Fatalf("install grant of %s created at %v, want the install time", p.Subject(), g.CreatedAt)
+	}
+}
+
+// checkInstallGrantTime checks that the grant g of purpose was created at
+// installAtMs, or answers its time when installAtMs is still zero.
+func checkInstallGrantTime(t *testing.T, p principal.HousekeepingPurpose, g access.Grant, installAtMs int64) int64 {
+	t.Helper()
+
+	if installAtMs == 0 {
+		return g.CreatedAt.UnixMilli()
+	}
+
+	if g.CreatedAt.UnixMilli() != installAtMs {
+		t.Fatalf("install grant of %s created at %d, want %d", p.Subject(), g.CreatedAt.UnixMilli(), installAtMs)
+	}
+
+	return installAtMs
 }
 
 func testReviewScopes(t *testing.T, s access.Store) {

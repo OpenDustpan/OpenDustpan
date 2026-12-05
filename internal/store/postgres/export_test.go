@@ -243,6 +243,12 @@ func SetNowForTest(s *Store, now func() time.Time) {
 	s.now = now
 }
 
+// OpenAtForTest opens a store whose clock starts at at, so a test decides the
+// install time of the housekeeping grants.
+func OpenAtForTest(ctx context.Context, url string, at time.Time) (*Store, error) {
+	return Open(ctx, url, func(s *Store) { s.now = func() time.Time { return at } })
+}
+
 // JobWrite runs fn in one write transaction of the job stores of s.
 func JobWrite(ctx context.Context, s *Store, fence namespace.Fence, fn func(jobstore.Tx) error) error {
 	return jobRunner{s: s}.Write(ctx, fence, fn)
