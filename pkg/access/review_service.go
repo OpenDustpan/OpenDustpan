@@ -363,6 +363,14 @@ func reviewEntry(
 	if row.Grant.Object.IsUnit() {
 		state, found := states[row.Grant.Object.UnitID()]
 
+		// Defense in depth: the store reads each unit in the namespace of the
+		// grant. This check stays so that a store that ignores the namespace
+		// cannot show the name of a unit of another namespace: the row then
+		// shows no unit. It does not rely on the store.
+		if found && state.Object.Namespace() != row.Grant.Object.Namespace() {
+			found = false
+		}
+
 		switch {
 		case !found:
 			e.ObjectState = ObjectPurged
@@ -447,21 +455,22 @@ func (s *Service) bootstrapEntries(scope ReviewScope) []ReviewEntry {
 	return out
 }
 
-// unitStates reads the state of each unit that the grants of rows name.
+// unitStates reads the state of each unit that the grants of rows name. It
+// asks for each unit in the namespace of the object of its grant.
 func (s *Service) unitStates(ctx context.Context, rs ReviewStore, rows []ReviewRow) (map[string]UnitState, error) {
-	var ids []string
+	var refs []UnitRef
 
 	for i := range rows {
 		if id := rows[i].Grant.Object.UnitID(); id != "" {
-			ids = append(ids, id)
+			refs = append(refs, UnitRef{ID: id, Namespace: rows[i].Grant.Object.Namespace()})
 		}
 	}
 
-	if len(ids) == 0 {
+	if len(refs) == 0 {
 		return map[string]UnitState{}, nil
 	}
 
-	states, err := rs.ReviewUnits(ctx, ids)
+	states, err := rs.ReviewUnits(ctx, refs)
 	if err != nil {
 		return nil, fmt.Errorf("read units of grants: %w", err)
 	}

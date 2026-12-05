@@ -2472,12 +2472,14 @@ WHERE (g.subject_kind = 'principal' OR m.principal_id IS NOT NULL)
 -- name: ReviewStacksByIDs :many
 -- The stacks of the unit grants of an export, deleted ones included (ADR 47):
 -- an export shows a grant on a deleted unit, with its name at the time of
--- the delete, so a reviewer can clean it up.
-SELECT id, namespace, project, CAST(COALESCE(deleted_name, name) AS TEXT) AS name, deleted_at_ms FROM stacks WHERE id = ANY(@ids::text[]);
+-- the delete, so a reviewer can clean it up. The namespace predicate keeps a
+-- unit of another namespace out, whatever ID a grant names.
+SELECT id, namespace, project, CAST(COALESCE(deleted_name, name) AS TEXT) AS name, deleted_at_ms FROM stacks WHERE namespace = @namespace::text AND id = ANY(@ids::text[]);
 
 -- name: ReviewWorkspacesByIDs :many
--- The workspaces of the unit grants of an export, deleted ones included.
-SELECT id, namespace, CAST(COALESCE(deleted_name, name) AS TEXT) AS name, deleted_at_ms FROM workspaces WHERE id = ANY(@ids::text[]);
+-- The workspaces of the unit grants of an export, deleted ones included. The
+-- namespace predicate keeps a unit of another namespace out.
+SELECT id, namespace, CAST(COALESCE(deleted_name, name) AS TEXT) AS name, deleted_at_ms FROM workspaces WHERE namespace = @namespace::text AND id = ANY(@ids::text[]);
 
 -- name: UnitStackID :one
 -- The stable ID of a Pulumi stack, for a grant on the unit (ADR 19, ADR 52).

@@ -3,6 +3,8 @@ package postgres
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
@@ -234,34 +236,53 @@ func scopeTarget(obj identity.Object) string {
 }
 
 // ReviewUnits implements access.ReviewStore: the stacks and the workspaces
-// of ids, deleted ones included.
-func (s *Store) ReviewUnits(ctx context.Context, ids []string) (map[string]access.UnitState, error) {
-	split := splitUnitIDs(ids)
-	out := make(map[string]access.UnitState, len(ids))
+// of units, deleted ones included. It reads each unit in the namespace of its
+// reference, so the ID of a unit of another namespace returns nothing.
+func (s *Store) ReviewUnits(ctx context.Context, units []access.UnitRef) (map[string]access.UnitState, error) {
+	byNamespace := make(map[string][]string)
 
-	if err := s.reviewStacks(ctx, split.stacks, out); err != nil {
-		return nil, err
+	for _, unit := range units {
+		ns := string(unit.Namespace)
+		byNamespace[ns] = append(byNamespace[ns], unit.ID)
 	}
 
-	if err := s.reviewWorkspaces(ctx, split.workspaces, out); err != nil {
-		return nil, err
+	out := make(map[string]access.UnitState, len(units))
+
+	for _, ns := range slices.Sorted(maps.Keys(byNamespace)) {
+		split := splitUnitIDs(byNamespace[ns])
+
+		if err := s.reviewStacks(ctx, ns, split.stacks, out); err != nil {
+			return nil, err
+		}
+
+		if err := s.reviewWorkspaces(ctx, ns, split.workspaces, out); err != nil {
+			return nil, err
+		}
 	}
 
 	return out, nil
 }
 
-// reviewStacks puts the state of each stack with an ID in ids in out.
-func (s *Store) reviewStacks(ctx context.Context, ids []string, out map[string]access.UnitState) error {
+// reviewStacks puts the state of each stack with an ID in ids and in the
+// namespace ns in out.
+func (s *Store) reviewStacks(ctx context.Context, ns string, ids []string, out map[string]access.UnitState) error {
 	if len(ids) == 0 {
 		return nil
 	}
 
-	rows, err := s.queries.ReviewStacksByIDs(ctx, ids)
+	rows, err := s.queries.ReviewStacksByIDs(ctx, db.ReviewStacksByIDsParams{Namespace: ns, Ids: ids})
 	if err != nil {
 		return fmt.Errorf("read stacks of grants: %w", err)
 	}
 
 	for i := range rows {
+		// Defense in depth: the query selects by namespace. This check stays so
+		// that a change of the query cannot return a unit of another namespace.
+		// It does not rely on the query.
+		if rows[i].Namespace != ns {
+			continue
+		}
+
 		obj, objErr := unitObject(pulumiTool, rows[i].Namespace, rows[i].Project+"/"+rows[i].Name)
 		if objErr != nil {
 			return objErr
@@ -273,19 +294,26 @@ func (s *Store) reviewStacks(ctx context.Context, ids []string, out map[string]a
 	return nil
 }
 
-// reviewWorkspaces puts the state of each workspace with an ID in ids in
-// out.
-func (s *Store) reviewWorkspaces(ctx context.Context, ids []string, out map[string]access.UnitState) error {
+// reviewWorkspaces puts the state of each workspace with an ID in ids and in
+// the namespace ns in out.
+func (s *Store) reviewWorkspaces(
+	ctx context.Context, ns string, ids []string, out map[string]access.UnitState,
+) error {
 	if len(ids) == 0 {
 		return nil
 	}
 
-	rows, err := s.queries.ReviewWorkspacesByIDs(ctx, ids)
+	rows, err := s.queries.ReviewWorkspacesByIDs(ctx, db.ReviewWorkspacesByIDsParams{Namespace: ns, Ids: ids})
 	if err != nil {
 		return fmt.Errorf("read workspaces of grants: %w", err)
 	}
 
 	for i := range rows {
+		// Defense in depth: see reviewStacks.
+		if rows[i].Namespace != ns {
+			continue
+		}
+
 		obj, objErr := unitObject(opentofuTool, rows[i].Namespace, rows[i].Name)
 		if objErr != nil {
 			return objErr

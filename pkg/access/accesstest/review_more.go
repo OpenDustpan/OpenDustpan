@@ -10,6 +10,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/inventory"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
@@ -483,7 +484,11 @@ func testReviewUnits(t *testing.T, s access.Store) {
 	// the same units.
 	assertLiveStack(t, us)
 
-	got, err := rs.ReviewUnits(ctx, []string{"stk-web", "ws-network", "stk-purged"})
+	got, err := rs.ReviewUnits(ctx, []access.UnitRef{
+		{ID: "stk-web", Namespace: "acme"},
+		{ID: "ws-network", Namespace: "acme"},
+		{ID: "stk-purged", Namespace: "acme"},
+	})
 	if err != nil {
 		t.Fatalf("review units: %v", err)
 	}
@@ -499,5 +504,44 @@ func testReviewUnits(t *testing.T, s access.Store) {
 	if ws := got["ws-network"]; !ws.Deleted || ws.Object.String() != "opentofu:acme/network" ||
 		ws.Object.UnitID() != "ws-network" {
 		t.Errorf("workspace = %+v, want opentofu:acme/network, deleted, with its name at the delete", ws)
+	}
+}
+
+// testReviewUnitsNamespace sends hostile input to the namespace predicate of
+// ReviewUnits: the stable ID of a unit of acme with the namespace of another
+// namespace returns nothing, with a name of a namespace that exists or one that
+// does not, and a request that mixes both returns only the unit of its own
+// namespace.
+func testReviewUnitsNamespace(t *testing.T, s access.Store) {
+	t.Helper()
+
+	rs := reviewStore(t, s)
+	us := unitStore(t, s)
+
+	// The stack stk-web and the workspace ws-network are in acme.
+	assertLiveStack(t, us)
+
+	ctx := t.Context()
+
+	for _, ns := range []namespace.Name{"other", "acm", "acme-x", "ACME"} {
+		got, err := rs.ReviewUnits(ctx, []access.UnitRef{{ID: "stk-web", Namespace: ns}, {ID: "ws-network", Namespace: ns}})
+		if err != nil {
+			t.Fatalf("review units in %q: %v", ns, err)
+		}
+
+		if len(got) != 0 {
+			t.Errorf("review units of acme in namespace %q = %v, want none", ns, got)
+		}
+	}
+
+	got, err := rs.ReviewUnits(ctx, []access.UnitRef{
+		{ID: "stk-web", Namespace: "other"}, {ID: "ws-network", Namespace: "acme"},
+	})
+	if err != nil {
+		t.Fatalf("review mixed units: %v", err)
+	}
+
+	if _, leaked := got["stk-web"]; leaked || len(got) > 1 {
+		t.Errorf("mixed request = %v, want only ws-network (stk-web has another namespace)", got)
 	}
 }
