@@ -32,8 +32,10 @@ The owner answered (R1-1, 2026-12-05): "use the existing `when`, with no `unless
 ## Facts on main
 
 - `pkg/gate/facts.go` already has the fact group `source`, with `source.kind` in `api`, `cli`, `forge`, `self-service`, `agent` and `schedule`. A `when` condition can read it now, for example `context.source.kind != "schedule"`.
-- `pkg/job/source.go:32` has the type `job.SourceKind`, with the values `api`, `agent`, `self-service`, `forge`, `schedule` and `trigger`. The job stores its source kind. The server sets it from the caller of `Service.Start`. A client of the REST API cannot choose it.
+- `pkg/job/source.go:9` has the type `job.SourceKind`, with the values `api`, `agent`, `self-service`, `forge`, `schedule` and `trigger`. The job stores its source kind. The server sets it from the caller of `Service.Start`. A client of the REST API cannot choose it.
 - The gate fact has no value `trigger`, and the job source has no value `cli`. A state write through a tool protocol gets `cli` from its HTTP adapter.
+- `gate.SourceFacts.Kind` (`pkg/gate/facts.go:329`) has the type `gate.SourceKind`, a string type with no check of its value. An empty or unmapped kind can reach Cedar as `""`. `source.protected` is a `bool`, so a forge source with no facts read gets `false`.
+- On main, `OwnershipRule.When` is a string (`pkg/gate/rules.go:347`), and the store keeps it as a JSON string (`internal/store/gatestore/codec.go:45`). The doc comment of the type (`pkg/gate/rules.go:334`) says: "Each rule in enforce mode whose Paths and When match gives one requirement owners/<ID>." So on main a false `when` gives no requirement.
 - `pkg/gate/record.go:173` stores `AutoApply` in the decision record.
 - ADR 229 decision 3 (owner): "A warn blocks auto-apply."
 - ADR 267 decision 3 records answer 24.3: "A job that a trigger starts without a person passes the approval rules like any other job." It also says that a scheduled job that writes state "waits for the approval of a person at the built-in gate of ADR 258 decision 3. No trigger turns that gate off."
@@ -78,7 +80,9 @@ Option 1.
    - a `result` that is not `auto` or `never`;
    - an `if` that does not type-check;
    - more than 20 entries;
-   - an entry after an entry whose `if` is the literal `true`, because no change can reach it.
+   - an entry after an entry whose `if` is the literal `true`, because no change can reach it. This is the only check for an entry that no change can reach. The save does not find other such entries.
+
+   Each refusal writes a denial entry with the error code, the rule ID, the index of the entry and the cause. The save stores no rule. RFC 142 item 2 does the same for an hours approval.
 
    An entry never gets a result by default. GitLab gives an `if` with no `when` the result `on_success`. That default would allow an automatic apply, so this RFC does not copy it.
 
@@ -91,7 +95,21 @@ Option 1.
 5. The results:
    - `never`: the rule applies. It is one requirement named `owners/<id>`, as in ADR 225 decision 9. The change needs the owners' approval. This rule never allows an automatic apply.
    - `auto`: the rule adds no requirement. As far as this rule goes, the change can apply with no owner approval.
-6. Fail closed. If an `if` cannot be evaluated, the server stops at that entry and the result is `never`. It does not go to the next entry. This holds for an error, a timeout and an unknown value. An empty or unmapped `source.kind` is an unknown value (item 8). The record names the entry and the cause, for example `when[1]: source.kind unknown: ""`.
+6. Fail closed. The server checks the stored rule and the facts before it evaluates an entry. Each check is a separate layer, and each gives `never` alone:
+   - **The stored rule.** The save is not the only check. If a stored rule does not decode, or has an entry with no `result`, a `result` that is not `auto` or `never`, or more than 20 entries, no entry is evaluated. The rule gives `never`, and the record names the rule and the cause. On main, `when` is stored as a string (`pkg/gate/rules.go:347`, `internal/store/gatestore/codec.go:45`). No tag shipped that form, so it gets no conversion. A row in that form does not decode and fails closed.
+   - **The facts.** If `source.kind` is not in the table of item 8, or the server could not read a fact group that the source needs (the forge facts, `source.upstreamUnit`), no entry is evaluated. Each rule gives `never`, and the record names the cause, for example `source.kind unknown: ""` or `source.forge facts unread: no stored event`. Reason: an empty kind makes `context.source.kind != "forge"` true, and an unread forge event makes `source.protected` false. A negated condition on such a fact could give `auto`.
+   - **The entry.** If an `if` cannot be evaluated, the server stops at that entry and the result is `never`. It does not go to the next entry. This holds for an error, a timeout and an unknown value. The record names the entry and the cause, for example `when[1]: evaluation timeout`.
+
+   Hostile cases for the tests, each with the result `never` and a record that names the cause:
+
+   | Stored or read value | Rule entry | Result |
+   | --- | --- | --- |
+   | `source.kind` empty | `{ "if": "context.source.kind != \"forge\"", "result": "auto" }` | `never` |
+   | `source.kind` `"pipeline"` (not in the table) | `{ "if": "context.source.kind != \"forge\"", "result": "auto" }` | `never` |
+   | `source.kind` `forge`, no stored forge event | `{ "if": "!context.source.protected", "result": "auto" }` | `never` |
+   | stored `when` in the string form of main | any | `never` |
+   | stored entry with no `result`, or `result` `"always"` | any | `never` |
+   | stored rule with 21 entries | any | `never` |
 7. `auto` excuses only the requirement of its own rule. It does not excuse:
    - another ownership rule that gives `never`;
    - an approval default (ADR 225 decision 4), which keeps its own `unless`;
@@ -113,7 +131,7 @@ Option 1.
    | `forge` | `forge` | `source.ref`, `source.protected` and `source.commit` from the stored forge event |
    | `schedule` | `schedule` | none |
    | `trigger` | `trigger` | `source.upstreamUnit` from the stored run trigger |
-   | empty, or a value not in this table | unknown (item 6) | none |
+   | empty, or a value not in this table | none: no entry is evaluated, and each rule gives `never` (item 6) | none |
 
    The gate fact gets the new value `trigger`, so that each job source kind has one fact value with the same name. A state write through a tool protocol is not a job. It keeps `cli` from its HTTP adapter, as on main.
 
@@ -133,7 +151,7 @@ Option 1.
 
 10. The decision record shows, for each rule: the `paths` match, the index of the matched entry (or "no match", or the entry that failed and the cause), the result and `autoApply`. So a reader sees which condition excused a rule, not only that the rule did not ask.
 11. `mode` is unchanged. A rule in `evaluate` mode is in the record with its result and no requirement.
-12. The docs page says that the first matching entry wins, so a broad `auto` entry must come after each `never` entry that it must not hide. It also says that a scheduled apply waits at the built-in gate of ADR 258 decision 3, unless an installation administrator switches that gate to `evaluate`. The acceptance test of issue #902 ("A schedule-started plan with no changes outside an `unless` condition applies with no approval") needs that switch, and it changes to an `auto` entry. This RFC does not change the gate.
+12. The docs page says that the first matching entry wins, so a broad `auto` entry must come after each `never` entry that it must not hide. It says that the save refuses only the entries after a literal `true`. It does not say that the save finds every entry that no change can reach. It also says that a scheduled apply waits at the built-in gate of ADR 258 decision 3, unless an installation administrator switches that gate to `evaluate`. The acceptance test of issue #902 ("A schedule-started plan with no changes outside an `unless` condition applies with no approval") needs that switch, and it changes to an `auto` entry. This RFC does not change the gate.
 13. The change `add-ownership-rules-conditional-auto` is re-scoped to these items before a lane starts it.
 
 ## Precedent: GitLab CI rules
@@ -166,13 +184,15 @@ How this RFC maps it. The GitLab job is the automatic apply. `when: on_success` 
 1. **No result by default (security).** GitLab gives a matched `if` with no `when` the result `on_success`. In this RFC that would be `auto`, an automatic apply. Recommendation: refuse an entry with no `result` at save (item 3). The owner confirms or changes this.
 2. **Stop on an error (security).** GitLab has no evaluation error for an undefined variable: the comparison is false, and the next rule runs. Recommendation: stop at the failed entry with `never` (item 6), because the next entry could give `auto`. The owner confirms or changes this.
 
+3. **Who can save an `auto` entry (security).** An `auto` entry lets a change apply with no owner approval. Who can save a rule that has one, and does that save need a fresh authentication? This RFC does not decide it. The owner decides.
+
 The form of the exemption is answered (R1-1). The no-match result `never` is the same as GitLab, so it needs no owner question.
 
 ## ADR check
 
 Read: `docs/adr/INDEX.md`, `pkg/job/source.go`, `pkg/gate/facts.go`, ADR 225 decisions 2, 4 and 9, ADR 229 decision 3, ADR 258 decision 3 and ADR 267 decisions 3 and 9.
 
-- ADR 225 decision 9 (owner) says: "`when` is a Cedar condition over the facts of `change.planned`. It is type-checked at save with the same schema as the gates. Empty means true." This RFC changes `when` to an ordered list of Cedar conditions with results. The owner directed that change (R1-1, 2026-12-05). The ADR that records it amends decision 9, with a Changed-by item and a `## Changelog` line. Each `if` keeps the Cedar schema and the type check at save. "Empty means true" keeps its effect: an empty `when` gives `never`, so the rule applies.
+- ADR 225 decision 9 (owner) says: "`when` is a Cedar condition over the facts of `change.planned`. It is type-checked at save with the same schema as the gates. Empty means true." This RFC changes `when` to an ordered list of Cedar conditions with results. The owner directed that change (R1-1, 2026-12-05). The ADR that records it amends decision 9, with a Changed-by item and a `## Changelog` line. Each `if` keeps the Cedar schema and the type check at save. "Empty means true" keeps its effect: an empty `when` gives `never`, so the rule applies. A non-empty `when` that is false changes effect. On main, a false `when` gives no requirement (`pkg/gate/rules.go:334`). With this RFC, no match gives `never`, so the requirement holds. This is stricter. For example, the rule `when: "c"` on main becomes `when: [{ "if": "!(c)", "result": "auto" }]`: the rule applies when `c` is true, and also when `c` cannot be evaluated.
 - ADR 225 decision 9 (owner): "A rule applies when its `paths` and its `when` match." With this RFC, a rule applies when its `paths` match and its `when` gives `never`.
 - ADR 225 decision 4 (owner) keeps its words: the `unless` of an approval default is unchanged, and `auto` does not excuse a default (item 7).
 - ADR 229 decision 3 (owner), ADR 258 decision 3 and ADR 267 decision 3 keep their words (item 7).
