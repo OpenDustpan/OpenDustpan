@@ -528,7 +528,6 @@ func unclassifiedActions() []identity.Action {
 		identity.ActionRunnerClaim,
 		identity.ActionAgentUse,
 		identity.ActionAgentStartRun,
-		identity.ActionNamespaceManageAgentRuns,
 		identity.ActionNamespaceManageAgent,
 		identity.ActionServerManageAgent,
 		identity.ActionServerAcceptAgentSecretAccess,
@@ -719,12 +718,73 @@ func TestBuiltInRoleFamilies(t *testing.T) {
 		}
 	}
 
+	checkSiteAdministratorActions(t)
+	checkBreakFreezeHolders(t)
+}
+
+// checkBreakFreezeHolders checks the holders of the break-freeze action with
+// fixed answers, so that the check does not follow the code that it checks:
+// the installation operator does not hold it, and the freeze breaker and the
+// site administrator do.
+func checkBreakFreezeHolders(t *testing.T) {
+	t.Helper()
+
+	cases := []struct {
+		role string
+		want bool
+	}{
+		{role: access.RoleInstallationOperator, want: false},
+		{role: access.RoleFreezeBreaker, want: true},
+		{role: access.RoleSiteAdministrator, want: true},
+	}
+
+	for _, tc := range cases {
+		r, ok := access.BuiltInRole(tc.role)
+		if !ok {
+			t.Fatalf("no built-in role %q", tc.role)
+		}
+
+		if got := r.Has(identity.ActionNamespaceBreakFreeze); got != tc.want {
+			t.Errorf("%s has namespace:break-freeze = %v, want %v", tc.role, got, tc.want)
+		}
+	}
+}
+
+// checkSiteAdministratorActions checks that the site administrator holds each
+// action of its families, except the actions that only the housekeeping roles
+// hold.
+func checkSiteAdministratorActions(t *testing.T) {
+	t.Helper()
+
+	// Only the housekeeping roles hold these actions. No other built-in role
+	// gets them from its family, the site administrator included.
+	housekeepingOnly := []identity.Action{
+		identity.ActionServerSweepArtifacts,
+		identity.ActionServerSweepBlobs,
+		identity.ActionServerSweepCheckpoints,
+		identity.ActionServerPruneNameLocks,
+		identity.ActionServerExpireTemporaryAdministrators,
+		identity.ActionServerSweepAgentReveals,
+		identity.ActionJobReconcile,
+		identity.ActionNamespaceManageAgentRuns,
+	}
+
+	// unit:redact is not in the list: the data family holds it, so the site
+	// administrator holds it too, and the loop below fails when it does not.
 	site, _ := access.BuiltInRole(access.RoleSiteAdministrator)
 	families := []access.Family{
 		access.FamilyOperator, access.FamilyAdministration, access.FamilyData, access.FamilyDelegation,
 	}
 	for _, f := range families {
 		for _, a := range access.Actions(f) {
+			if slices.Contains(housekeepingOnly, a) {
+				if site.Has(a) {
+					t.Errorf("site administrator holds the housekeeping action %s", a)
+				}
+
+				continue
+			}
+
 			if !site.Has(a) {
 				t.Errorf("site administrator lacks %s", a)
 			}

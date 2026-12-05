@@ -82,6 +82,12 @@ func (f *sessionJobs) EndStep(_ context.Context, c job.PhaseClaim, r job.StepRec
 		return fmt.Errorf("%w: token", job.ErrInvalid)
 	}
 
+	// As the recorder does: a second end with another exit code is a conflict
+	// and keeps the stored code.
+	if prev, ok := f.ended[r.Name]; ok && prev != r.ExitCode {
+		return fmt.Errorf("%w: step %q ended with exit code %d, not %d", job.ErrConflict, r.Name, prev, r.ExitCode)
+	}
+
 	f.ended[r.Name] = r.ExitCode
 
 	return nil

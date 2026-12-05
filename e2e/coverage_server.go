@@ -88,6 +88,8 @@ func coverageServerRoutes(tb testing.TB) []RouteRef {
 		Audit:              coverageAuditStore{},
 		OnAuditFailure:     nil,
 		DenialLimiter:      nil,
+		LockRecorder:       nil,
+		NamespaceRecorder:  nil,
 	})
 	if err != nil {
 		tb.Fatalf("server handler: %v", err)

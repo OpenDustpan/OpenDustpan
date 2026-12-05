@@ -187,7 +187,7 @@ type failingListStore struct {
 
 // ListPrincipals implements principal.Store with a failure.
 func (failingListStore) ListPrincipals(
-	context.Context, principal.Query, principal.Kind,
+	context.Context, principal.Query, principal.Kind, principal.Source,
 ) ([]principal.Principal, int64, error) {
 	return nil, 0, errListFails
 }

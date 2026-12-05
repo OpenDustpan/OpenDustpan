@@ -75,6 +75,8 @@ func forbiddenHandler(t *testing.T, err error) testHandler {
 		DenialLimiter:      nil,
 		Instances:          nil,
 		StoreChecks:        nil,
+		LockRecorder:       nil,
+		NamespaceRecorder:  nil,
 	})
 	if newErr != nil {
 		t.Fatalf("handler: %v", newErr)

@@ -5,7 +5,7 @@ The change keep-two-working-break-glass adds the count function and the set type
 ## Decisions
 
 1. **One rule, three writes.** Each write runs the count function inside its own transaction, after its own change. It is refused when the count fell and the count after the write is below FloorWorkingPaths (2). A write that does not lower the count is never refused (Owner decision, 13 Nov 2026 (queue P19), item 17).
-2. **The same set type.** The write takes the set of the change keep-two-working-break-glass from its transaction and calls its method requireFloor. No second count code and no second sentinel exist. The sentinel is ErrNoWorkingBreakGlass and the code is principal.no-working-break-glass.
+2. **The same entry point.** The write builds a change with the NEW constructor NewBreakGlassWrite (see "Contract") and calls Enforce of pkg/principal before and after its own change, in its transaction, as the swap does. Enforce applies requireFloor, the rule of the change keep-two-working-break-glass. No second count code and no second sentinel exist. The sentinel is ErrNoWorkingBreakGlass and the code is principal.no-working-break-glass.
 3. **Count before and after.** The write reads the count before its change and after it, in the same transaction. A write whose after-count is not lower than its before-count passes. This keeps recovery possible below the floor.
 4. **Only the grants that make an account work.** For RevokeGrant the write reads the grant first. If the grant is the grant that makes a break-glass account work (the role admin on the namespace on the hosted service, the site administrator grant on a self-hosted installation), the count runs. For any other grant the count does not run, so the cost of other revokes is unchanged.
 5. **Only the passkeys of break-glass accounts.** For RemovePasskey the write reads the person first. If the person is not a break-glass account the count does not run.
@@ -13,9 +13,31 @@ The change keep-two-working-break-glass adds the count function and the set type
 7. **Audit.** Each refusal writes an audit entry in the same transaction as the check, with the action of the route and the object of the write. A refusal changes no row of the write.
 8. **Errors.** The adapters return the sentinel. The HTTP code maps it next to ErrLastSiteAdministrator in internal/api/server/access.go, in classifyIPAllowlist in internal/api/server/ip_allowlist.go, and in the passkey handler in internal/api/server/passkeys.go. All three answer 409.
 
+## Contract
+
+All names in this section are NEW unless the text says that main has them.
+
+```go
+// pkg/principal (NEW unexported interface writeReader, NEW constructor NewBreakGlassWrite)
+type writeReader interface {
+	// CountWorkingInScope (NEW) returns the count of the working break-glass
+	// accounts of the scope ns, read in the transaction of the write.
+	// An empty ns is the installation.
+	CountWorkingInScope(ctx context.Context, ns namespace.Name) (int64, error)
+}
+
+// NewBreakGlassWrite (NEW) returns the change of one write that can lower the
+// count. The adapter calls Enforce (main) with it before and after its write.
+func NewBreakGlassWrite(r writeReader, ns namespace.Name) *BreakGlassChange
+```
+
+- Enforce (main) on the second call applies requireFloor (main): it returns ErrNoWorkingBreakGlass (main) when the after-count is lower than the before-count and below FloorWorkingPaths (main, 2). A nil reader returns ErrBreakGlassUnavailable (main).
+- The port documentation of RevokeGrant (pkg/access), SetNamespaceList (pkg/ipallow) and RemovePasskey (pkg/mfa) lists ErrNoWorkingBreakGlass.
+- HTTP: the revoke-grant, passkey-removal and IP-allowlist routes answer 409 with the code principal.no-working-break-glass (main has the code). No new route, action or code.
+
 ## Structure
 
-No new type. The conformance suites of the three ports get the cases of the guard, and each adapter calls the set of the change keep-two-working-break-glass in the transaction of its write. The passkey body is shared in internal/store/passkeystore/passkeystore.go, so the two passkey adapters get the guard from one function. RevokeGrant and SetNamespaceList have two adapters each (SQLite and PostgreSQL). Each adapter calls the one count function.
+No new exported type. The conformance suites of the three ports get the cases of the guard, and each adapter calls the set of the change keep-two-working-break-glass in the transaction of its write. The passkey body is shared in internal/store/passkeystore/passkeystore.go, so the two passkey adapters get the guard from one function. RevokeGrant and SetNamespaceList have two adapters each (SQLite and PostgreSQL). Each adapter calls the one count function.
 
 ## Risks
 

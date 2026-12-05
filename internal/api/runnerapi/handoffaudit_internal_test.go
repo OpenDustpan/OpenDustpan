@@ -44,6 +44,13 @@ func RecordHandoffClaimRefusal(ctx context.Context, h *Handler, r *http.Request,
 	h.recordHandoffClaimRefusal(ctx, r, err, rn)
 }
 
+// RecordUnverifiedEndRefusal calls the step that writes the entry of an exit
+// report refused for the reason why before the proof check, from the client
+// address addr, with no parsed session ID.
+func RecordUnverifiedEndRefusal(ctx context.Context, h *Handler, r *http.Request, addr, why string) {
+	h.recordUnverifiedEndRefusal(ctx, r, addr, why, "")
+}
+
 // LimitHandoffRefusals replaces the limiter of h and sets the function that
 // runs for each dropped entry.
 func LimitHandoffRefusals(h *Handler, l *denylimit.Limiter, onSuppressed func()) {

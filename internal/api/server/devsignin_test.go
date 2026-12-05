@@ -215,12 +215,14 @@ func (d devDeps) handler(t *testing.T, parts devParts) testHandler {
 			PasskeyBeginLimiter: nil,
 			PasskeyLimiter:      nil,
 		},
-		InstallationKind: parts.kind,
-		StateWriteGates:  parts.stateWrite,
-		Workers:          nil,
-		DenialLimiter:    nil,
-		Instances:        nil,
-		StoreChecks:      nil,
+		InstallationKind:  parts.kind,
+		StateWriteGates:   parts.stateWrite,
+		Workers:           nil,
+		DenialLimiter:     nil,
+		Instances:         nil,
+		StoreChecks:       nil,
+		LockRecorder:      nil,
+		NamespaceRecorder: nil,
 	})
 	if err != nil {
 		t.Fatalf("handler: %v", err)
