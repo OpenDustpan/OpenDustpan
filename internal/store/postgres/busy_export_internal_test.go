@@ -98,14 +98,17 @@ func cancelOneLockWaiter(ctx context.Context, s *Store) error {
 		case err == nil:
 			var canceled bool
 
-			if cancelErr := s.pool.QueryRow(ctx, "SELECT pg_cancel_backend($1)", pid).Scan(&canceled); cancelErr != nil {
+			cancelErr := s.pool.QueryRow(ctx, "SELECT pg_cancel_backend($1)", pid).Scan(&canceled)
+			if cancelErr != nil {
 				return fmt.Errorf("cancel session %d: %w", pid, cancelErr)
 			}
 
 			if canceled {
 				return nil
 			}
-		case !errors.Is(err, pgx.ErrNoRows):
+		case errors.Is(err, pgx.ErrNoRows):
+			// No session waits yet: read again after the next tick.
+		default:
 			return fmt.Errorf("read the lock waiters: %w", err)
 		}
 
