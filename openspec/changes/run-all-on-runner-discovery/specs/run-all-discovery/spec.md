@@ -1,105 +1,161 @@
 ## ADDED Requirements
 
-### Requirement: start-discovery-job
+### Requirement: discovery-job-kind
 
-When a runner claims a terragrunt run-all wrapper job, the server SHALL start one discovery job in the same namespace.
+The jobs API SHALL start a discovery job when the request names the kind `discovery`, a code location with a directory, a runner pool and a profile, and no unit. Only the constructor of a discovery job SHALL make a job spec with no unit.
 
-#### Scenario: Runner claims wrapper command
-- **WHEN** a runner with a pool token for a namespace claims a terragrunt run-all wrapper job
-- **THEN** the server records one discovery job with operation terragrunt-discover in the same namespace.
+#### Scenario: Start a discovery job
+- **WHEN** a principal sends `POST /api/dustpan/v1/namespaces/{namespace}/jobs` with the kind `discovery`, a location, a pool and a profile
+- **THEN** the server returns 201 with a job of the kind `discovery` and the effective step timeout.
 
-### Requirement: preview-output
+#### Scenario: A unit job with no unit is refused
+- **WHEN** a start request of the kind `unit` names no unit
+- **THEN** the server refuses it with `job.ErrInvalid` and starts no job.
 
-When discovery completes, the server SHALL return a preview that lists each discovered unit reference and the total count.
+### Requirement: discovery-start-action
 
-#### Scenario: Discovery lists units
-- **WHEN** discovery finds 3 Terragrunt units
-- **THEN** the job output lists each discovered unit reference with the total count and the effective limit of 200 units.
+The jobs API SHALL check the NEW action `namespace:start-run-all` on the namespace to start and to cancel a discovery job, and `job:read` on the namespace to read it. Each built-in role with `unit:run-plan` SHALL hold `namespace:start-run-all`, except `agent-tools`. `admin` and `site-administrator` SHALL hold it, as they hold every other data action. No housekeeping role SHALL hold it. A grant of `site-administrator` on `@server` SHALL reach the action in a namespace only when `access.installationGrantsReachNamespaces` is `true`.
 
-### Requirement: preview-unit-reference
+#### Scenario: A caller without the action is refused
+- **WHEN** a principal without `namespace:start-run-all` on the namespace starts a discovery job
+- **THEN** the server answers 403 with `access.denied`, starts no job and writes an audit entry with the outcome denied.
 
-Where discovery lists units, the server SHALL express each unit as a unit reference of tool OpenTofu with the namespace ID and the workspace name.
+#### Scenario: A site administrator on the installation, setting true
+- **WHEN** `access.installationGrantsReachNamespaces` is `true` and a principal with `site-administrator` on `@server` starts a discovery job in a namespace
+- **THEN** the server returns 201 with a job of the kind `discovery`.
 
-#### Scenario: Preview names workspaces
-- **WHEN** discovery lists a Terragrunt unit
-- **THEN** each preview row names tool OpenTofu, the namespace ID, and the workspace name, stored by stable ID.
+#### Scenario: A site administrator on the installation, setting false
+- **WHEN** `access.installationGrantsReachNamespaces` is `false` and a principal with `site-administrator` on `@server` starts a discovery job in a namespace
+- **THEN** the server answers 403 with `access.denied`, starts no job and writes an audit entry with the outcome denied.
 
-### Requirement: refuse-escape
+#### Scenario: An admin of the namespace
+- **WHEN** a principal with `admin` on the namespace starts a discovery job
+- **THEN** the server returns 201 with a job of the kind `discovery`.
 
-When the discovery path escapes the working directory after symlink resolution, the server SHALL refuse the discovery job with the NEW error code `run.discovery-refused`.
+#### Scenario: A housekeeping role does not reach it
+- **WHEN** a housekeeping principal with its role on `@server` starts a discovery job in a namespace
+- **THEN** the server answers 403 with `access.denied`, starts no job and writes an audit entry with the outcome denied.
 
-#### Scenario: Path escapes working directory
-- **WHEN** the discovery path escapes the working directory after symlink resolution
-- **THEN** the launcher refuses the discovery job with the NEW error code `run.discovery-refused` and writes no discovery record.
+#### Scenario: The agent-tools role does not hold it
+- **WHEN** the built-in role `agent-tools` is read from the role catalog
+- **THEN** it holds `unit:run-plan` and does not hold `namespace:start-run-all`.
 
-### Requirement: refuse-limit
+### Requirement: discovery-agent-refused
 
-When discovery finds more than 200 units, the server SHALL refuse the discovery job with the NEW error code `run.discovery-refused`.
+An agent principal SHALL NOT start a discovery job or make a change order through one. Each layer SHALL stop it alone: the jobs API SHALL refuse a discovery start by a principal of the kind agent before the job exists; the token rule SHALL refuse a discovery token whose starter is an agent; the change order create SHALL keep its refusal of an agent principal with `ErrAgentDenied`. Each refusal SHALL write an audit entry with the outcome denied. Dusty SHALL propose a change order only through the confirm path of ADR 402.
 
-#### Scenario: Too many units
-- **WHEN** discovery finds more than 200 units
-- **THEN** the server refuses the discovery job with the NEW error code `run.discovery-refused` and names the limit 200 units per discovery job.
+#### Scenario: The jobs API refuses an agent start
+- **WHEN** a principal of the kind agent with a grant that holds `namespace:start-run-all` starts a discovery job
+- **THEN** the server answers 403, makes no job and writes an audit entry with the outcome denied.
 
-### Requirement: refuse-foreign-token
+#### Scenario: The token rule refuses an agent starter
+- **WHEN** the jobs API check is skipped and the token of a discovery job whose starter is an agent calls the change order create route
+- **THEN** the token rule denies the call before the next authorizer is asked, and writes an audit entry with the outcome denied.
 
-When a runner token from another namespace claims a discovery job, the server SHALL refuse the claim with the NEW error code `run.discovery-refused`.
+#### Scenario: The change order create refuses an agent
+- **WHEN** the jobs API check and the token rule are skipped and an agent principal calls the change order create of the service
+- **THEN** the service returns `ErrAgentDenied`, makes no change order and writes an audit entry with the outcome denied.
 
-#### Scenario: Token from another namespace
-- **WHEN** a runner token from another namespace claims a discovery job
-- **THEN** the server refuses the claim with the NEW error code `run.discovery-refused` and starts no discovery job.
+### Requirement: discovery-token-limit
 
-### Requirement: discovery-time-limit
+The token of a discovery job SHALL have no stored grant. It SHALL act as the starting principal, with the grants of that principal. The server SHALL limit it to the namespace of the job and to the change order of this job: it SHALL create that change order one time and attach revisions to it, and SHALL do nothing else. The token rule SHALL deny each unit action before it asks the next authorizer. The pass-through of `unit:read-outputs` and `unit:read-secrets` that a unit job token has SHALL NOT apply to a discovery token. The token SHALL end at the job end or at its expiry, whichever comes first.
 
-When discovery runs longer than 300 seconds, the server SHALL mark the discovery job failed with the NEW error code `run.discovery-refused`.
+#### Scenario: A second create is denied
+- **WHEN** the token of a discovery job that already created its change order calls the change order create route again
+- **THEN** the server denies the call and writes an audit entry with the outcome denied.
 
-#### Scenario: Discovery exceeds time limit
-- **WHEN** discovery runs longer than 300 seconds
-- **THEN** the server marks the discovery job failed with the NEW error code `run.discovery-refused` and writes no preview.
+#### Scenario: Another change order is denied
+- **WHEN** the token of a discovery job attaches a revision to a change order of another job
+- **THEN** the server denies the call and writes an audit entry with the outcome denied.
 
-### Requirement: discovery-timeout-end-state
+#### Scenario: The token ends with the job
+- **WHEN** a discovery job ends and its token then calls the change order create route
+- **THEN** the server denies the call and writes an audit entry with the outcome denied.
 
-When the runner crashes or loses its lease before discovery completes, the server SHALL keep the discovery job failed and write one failed audit entry.
+#### Scenario: The token expires before the job ends
+- **WHEN** the token of a running discovery job expires and the shim then attaches a revision
+- **THEN** the server denies the call, attaches no revision, and writes an audit entry with the outcome denied.
 
-#### Scenario: Runner crashes mid-discovery
-- **WHEN** the runner crashes or loses its lease before discovery completes
-- **THEN** the discovery job stays failed, the audit log holds the start entry and one failed entry, and a retry with the same idempotency key returns the same failed record.
+#### Scenario: Unit reads and writes are denied
+- **WHEN** the token of a discovery job calls `unit:read-secrets`, `unit:read-outputs` or `unit:write` on a unit of its namespace, and the next authorizer would allow each call
+- **THEN** the server denies each call and writes an audit entry with the outcome denied.
 
-### Requirement: sandbox-denies-state-write
+### Requirement: discovery-one-order
 
-While discovery runs, the server SHALL write no state version and no history entry.
+The store SHALL allow one change order for each discovery job, with a partial unique index on the discovery job ID in both dialects. The create SHALL write the job ID in its own transaction. A second create with the same job ID SHALL fail with `changeorder.ErrDiscoveryOrderExists`.
 
-#### Scenario: Step tries state write
-- **WHEN** a discovery step tries to write a state version
-- **THEN** the launcher sandbox denies the write and discovery writes no state version and no history entry.
+#### Scenario: Two parallel creates
+- **WHEN** two creates with the same discovery job ID reach the store at the same time, with the token rule and the service checks skipped
+- **THEN** exactly one create succeeds, the other fails with `changeorder.ErrDiscoveryOrderExists`, and one change order exists.
 
-### Requirement: audit-discovery
+### Requirement: discovery-cancel
 
-When a discovery job starts and completes, the server SHALL write one start audit entry and one complete audit entry with the reason terragrunt run-all fan-out.
+Only `namespace:start-run-all` on the namespace SHALL cancel a discovery job. `job:cancel` SHALL NOT cancel it, and `job:approve` SHALL NOT apply to it.
 
-#### Scenario: Discovery starts and ends
-- **WHEN** a discovery job starts and completes
-- **THEN** the audit log holds one start entry and one complete entry that name the discovery job ID, the requesting principal, and the reason terragrunt run-all fan-out.
+#### Scenario: job:cancel does not cancel a discovery job
+- **WHEN** a principal with `job:cancel` and without `namespace:start-run-all` on the namespace cancels a discovery job
+- **THEN** the server answers 403 with `access.denied`, the job keeps running, and the server writes an audit entry with the outcome denied.
 
-### Requirement: audit-refusal
+### Requirement: discovery-author-check
 
-When discovery is refused, the server SHALL write one refused audit entry with the refusal reason.
+At the create and at each attach, the server SHALL check `changeorder:author` of the starting principal on each discovered unit. A unit that the starter cannot author SHALL refuse the attach, and the error SHALL name the unit.
 
-#### Scenario: Discovery refused
-- **WHEN** discovery is refused for path escape, count limit, foreign token, or timeout
-- **THEN** the audit log holds one start entry and one refused entry with the refusal reason, and no complete entry.
+#### Scenario: A unit the starter cannot author
+- **WHEN** discovery finds 3 units and the starter holds `changeorder:author` on 2 of them
+- **THEN** the attach fails with 403, the text names the third unit, no revision is attached, the job ends `failed`, and the server writes an audit entry with the outcome denied.
 
-### Requirement: repeat-check
+### Requirement: discovery-commands
 
-When the same idempotency key arrives twice, the server SHALL return the same discovery record ID.
+The launcher SHALL run `terragrunt find --json --dag --dependencies` in the directory of the discovery job, and `tofu init` and `tofu workspace show` in each unit, in the job sandbox, on the source snapshot of the job.
 
-#### Scenario: Same idempotency key repeats
-- **WHEN** the same idempotency key arrives twice
-- **THEN** the server returns the same discovery record ID with no second discovery record.
+#### Scenario: Three units are found
+- **WHEN** a discovery job runs on a directory with 3 Terragrunt units, where unit `b` depends on unit `a` and unit `c` depends on unit `b`
+- **THEN** the shim attaches revision 1 with 3 units and the edges `b` to `a` and `c` to `b`.
 
-### Requirement: idempotency-payload-mismatch
+#### Scenario: A path escape is refused
+- **WHEN** the directory of a discovery job escapes the source snapshot, also through a symlink
+- **THEN** the launcher refuses the step with the code `run.discovery-refused`, reads no file outside the snapshot, and the job ends `failed`.
 
-When the same idempotency key arrives with a different discovery path or namespace, the server SHALL refuse the second request with the NEW error code `run.discovery-refused`.
+### Requirement: discovery-limits
 
-#### Scenario: Same key different payload
-- **WHEN** the same idempotency key arrives with a different discovery path or namespace
-- **THEN** the server refuses the second request with the NEW error code `run.discovery-refused` and keeps the first record unchanged.
+The shim SHALL refuse a run with more than 100 units, or with a unit of another namespace, before the attach, with the code `run.discovery-refused`. The discovery step SHALL use the step timeout of the job.
+
+#### Scenario: More than 100 units
+- **WHEN** discovery finds 101 units
+- **THEN** the job ends `failed` with `run.discovery-refused`, the text names the count 101, the limit 100 and the path, and no change order exists.
+
+#### Scenario: A unit of another namespace
+- **WHEN** a unit names a workspace of another namespace
+- **THEN** the job ends `failed` with `run.discovery-refused`, the text names the unit path and its namespace, and no change order exists.
+
+#### Scenario: The attach checks stay as a second layer
+- **WHEN** an attach with 101 units or a unit of another namespace reaches the change order service with no shim check
+- **THEN** the service refuses it with `changeorder.ErrInvalid` and writes the audit entry of the refusal.
+
+### Requirement: discovery-record
+
+The shim SHALL create the change order and attach revision 1 with the job token. The change order SHALL record the ID of the discovery job, and the requester of the job SHALL be its author. There SHALL be no other discovery record.
+
+#### Scenario: The developer reads the change order
+- **WHEN** a discovery job over 3 units ends
+- **THEN** `GET /api/dustpan/v1/namespaces/{namespace}/change-orders/{id}` shows 3 units, the edges, the discovery job ID and the requester as the author, and no state version exists.
+
+### Requirement: discovery-unit-id
+
+The store SHALL resolve the workspace name of each unit to its stable unit ID in the attach transaction and SHALL store the ID only. A name with no workspace SHALL fail the attach.
+
+#### Scenario: A workspace that does not exist
+- **WHEN** a unit names a workspace that does not exist in the namespace
+- **THEN** the attach fails with `changeorder.ErrInvalid`, the text names the unit path, the workspace name and `POST /api/v2/organizations/{organization}/workspaces`, and the job ends `failed`.
+
+#### Scenario: A renamed workspace keeps its unit
+- **WHEN** a workspace of revision 1 is renamed after the attach
+- **THEN** the change order still shows the same stable unit ID for that unit.
+
+### Requirement: revision-edges
+
+A revision that discovery makes SHALL store the dependency edges between its units. The server SHALL refuse an edge list with a cycle, a self edge, a repeated edge or a unit outside the revision.
+
+#### Scenario: A cycle is refused
+- **WHEN** an attach names the edges `a` to `b` and `b` to `a`
+- **THEN** the server refuses it with `changeorder.ErrInvalid`, names the units of the cycle, and stores no revision.

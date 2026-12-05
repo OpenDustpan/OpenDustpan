@@ -5,6 +5,8 @@ Status: accepted · 2026-11-01. Decided by the project owner on 1 November 2026
 Changed by:
 
 - ADR 310 changes decision 8: `state rm` and `state mv` as jobs.
+- ADR 401 changes decision 6: the discovery job kind, and the token of a discovery job gets no grant on the namespace.
+- ADR 401 changes decision 10: RFC 115 answers the open points of the shim.
 
 Changes:
 

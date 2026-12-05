@@ -1,26 +1,175 @@
 ## Context
 
-Discovery runs on a runner through the runner protocol and the launcher. It must refuse unsafe input, report a preview, and record audit entries without writing tool state.
+A discovery job runs `terragrunt find` and `tofu workspace show` on a runner,
+in the job sandbox. Its result is a change order with revision 1 that the shim
+writes through the change order API. The job has no unit. Its token acts as
+the starting principal, limited to the namespace and to the change order of
+the job. The server runs no code of the repository.
 
 ## Decisions
 
-1. **Discovery as read-only job operation.** Discovery is a job operation named terragrunt-discover that reads Terragrunt units and writes one discovery record with unit references. It writes no state version and no history entry. A repeat claim with the same idempotency key returns the same discovery record.
-2. **Launcher enforces path containment.** The launcher resolves the discovery path with symlink resolution and containment after cleaning, and it denies reads outside the working directory. The server repeats the count check and the audit write. Path enforcement lives in the launcher because the server never sees the runner working directory.
-3. **Fixed discovery limits with visible effective value.** The discovery limit is a code constant of 200 units per discovery job and 300 seconds per discovery run. The effective limit shows in every preview. No operator setting changes it in this part.
+1. **A job kind in an unexported field.** `job.Spec` gets the unexported
+   field `kind`, of the unexported type `specKind`. The zero value is the unit
+   job. Only `job.NewDiscoverySpec` sets the discovery kind. A struct literal
+   of `job.Spec` outside the package cannot set it, so every existing path
+   keeps the kind "unit job" and its unit check. The start check refuses an
+   empty `Unit` unless the kind is discovery, and refuses a discovery spec
+   with a `Unit`. The four operations of the job model do not change.
+2. **The token limit is a value that a constructor checks.** The job token
+   rule gets the unexported type `jobChangeOrder`, which only
+   `identity.NewJobChangeOrder` makes. It refuses an empty namespace and an
+   empty job ID. The rule allows only the change order create of this job,
+   one time, and the attach of revisions to the change order that records
+   this job ID. It then asks the normal authorizer with the grants of the
+   starter, the same as the unit limit of a unit job. No grant row exists,
+   so nothing lives after the job: the token ends with the job, as every job
+   token. The change order service checks `changeorder:author` of the
+   starter on each unit at the create and at each attach.
+   - A call outside the limit fails with the NEW sentinel
+     `identity.ErrJobTokenOutsideChangeOrder`, wrapped with the denial of
+     the subject, the action and the object, the same shape as
+     `identity.ErrJobTokenOtherUnit` of a unit job token. The rule returns
+     it before it asks the next authorizer, so the grants of the starter
+     cannot change the result.
+   - The token rule passes no action to the next authorizer without the
+     limit check. The
+     pass-through of `unit:read-outputs` and `unit:read-secrets` that a unit
+     job token has does not apply to a discovery token: the rule denies
+     every unit action, also these two, before it asks the next authorizer.
+   - Only `namespace:start-run-all` on the namespace cancels a discovery
+     job. `job:cancel` does not cancel it, and `job:approve` does not apply
+     to it: a discovery job has no approval step.
+   - The token ends at the job end or at its expiry, whichever comes first.
+     A call after the expiry fails closed like a call after the job end.
+3. **The change order is the record.** The shim creates the change order and
+   attaches revision 1 with the job token, through the existing create route
+   of the change order API. The change order stores the ID of the discovery
+   job. There is no discovery record and no new runner protocol message.
+4. **The edges are a value that a constructor checks.** The unexported type
+   `edgeList` holds the dependency edges of a revision. Only
+   `changeorder.NewEdges` makes one. It refuses an edge with a unit outside
+   the revision, an edge from a unit to itself, a repeated edge and a cycle,
+   with `changeorder.ErrInvalid`. The attach takes an `Edges` value, so the
+   store cannot write an edge list that the constructor did not check.
+5. **Name to ID in the attach transaction.** The shim sends the workspace
+   name. The store resolves it to the stable unit ID in the attach
+   transaction and stores the ID only. A name with no workspace fails the
+   attach with `changeorder.ErrInvalid`. The error names the unit path, the
+   workspace name and the call that makes the workspace.
+6. **No code constant.** The shim reads the limit 100 from the change order
+   limit of ADR 190 (the same value that the attach checks). The discovery
+   step uses the step timeout of the job, whose effective value the jobs API
+   shows.
+7. **One change order for each discovery job, in the store.** A rule that
+   reads before it writes cannot stop two parallel creates with one token.
+   So the column `discovery_job_id` of the change orders table has a partial
+   unique index (`WHERE discovery_job_id IS NOT NULL`) in both dialects. The
+   create writes the job ID in the same transaction as the change order. A
+   second create with the same job ID violates the index, and the store
+   returns the NEW sentinel `changeorder.ErrDiscoveryOrderExists` (409,
+   `changeorder.discovery-exists`). The one-create check of the token rule
+   stays as a defense-in-depth layer with a comment that names the index.
 
-## Structure
+No structure makes a path escape or a count above the limit impossible on the
+runner, because the input is a repository that a principal names. So these
+are guards, each with a removal test (see "Layers").
 
-Unexported type discoveryRecord built only by newDiscoveryRecord, which checks namespace ID, unit references, count limit, and reason string before it returns a value.
+## Contract
 
-## Risks
+Go (`pkg/job`):
 
-- Discovery scans a directory that a principal names, so path escape can read outside the working directory.
-- A large Terragrunt tree can exceed memory or time unless count and time limits apply.
+```go
+// NewDiscoverySpec returns the spec of a discovery job in namespace ns.
+// Errors: ErrInvalid (empty namespace, empty or bad location, empty pool,
+// empty profile).
+func NewDiscoverySpec(ns namespace.ID, loc Location, pool, profile string) (Spec, error)
+
+// IsDiscovery reports whether s is the spec of a discovery job.
+func (s *Spec) IsDiscovery() bool
+```
+
+Go (`pkg/changeorder`, on the change order core):
+
+```go
+// Edge says that the apply of From waits for the apply of To.
+type Edge struct {
+    From identity.Object
+    To   identity.Object
+}
+
+// Edges is a checked edge list of one revision.
+type Edges struct{ list edgeList }
+
+// NewEdges checks edges against the units of the revision.
+// Errors: ErrInvalid (a unit outside units, a self edge, a repeated edge,
+// a cycle; the error names the units of the cycle).
+func NewEdges(units []identity.Object, edges []Edge) (Edges, error)
+```
+
+The change order gets the field `DiscoveryJob string`: the ID of the job that
+made it, or empty.
+
+Jobs API, `POST /api/dustpan/v1/namespaces/{namespace}/jobs`:
+
+- Request: the field `kind` (`"unit"` or `"discovery"`, default `"unit"`). For
+  `"discovery"`: `location` (with `directory`), `pool` and `profile` are
+  required, and `unit` must be absent.
+- Response: `201` with the job. The job shows `kind` and the effective step
+  timeout in seconds.
+- Errors: `400` with `job.invalid` for a bad body. The authorization action is
+  the open question of the proposal.
+
+Change order API, create and attach (ADR 197 decision 5, ADR 210 paths):
+
+- Request: each unit names `path` (the Terragrunt unit path, relative to the
+  directory) and `workspace` (the workspace name). The field `edges` is a list
+  of `{"from": "<path>", "to": "<path>"}`.
+- Response: each unit shows its stable unit ID, its workspace name and its
+  path. The change order shows `discoveryJob`.
+- Errors: `400` with `changeorder.invalid` for an unknown workspace, a unit of
+  another namespace, more than 100 units or an edge list that `NewEdges`
+  refuses.
+
+Schema (SQLite and PostgreSQL), table `change_order_edges`:
+
+| Column | SQLite | PostgreSQL |
+| --- | --- | --- |
+| `change_order_id` | `TEXT NOT NULL` | `uuid NOT NULL` |
+| `revision` | `INTEGER NOT NULL` | `integer NOT NULL` |
+| `from_unit_id` | `TEXT NOT NULL` | `uuid NOT NULL` |
+| `to_unit_id` | `TEXT NOT NULL` | `uuid NOT NULL` |
+
+Primary key `(change_order_id, revision, from_unit_id, to_unit_id)`. Foreign
+key `(change_order_id, revision)` to the revisions table. Column
+`discovery_job_id` (nullable) on the change orders table, with the partial
+unique index `change_orders_discovery_job_id_key` on `discovery_job_id`
+`WHERE discovery_job_id IS NOT NULL` in both dialects.
+
+Error code: `run.discovery-refused`, arguments `reason` (`too-many-units`,
+`foreign-namespace`, `path-escape`), `count`, `limit`, `path`, `namespace`.
+
+Error code: `changeorder.discovery-exists` (409), argument `job` (the
+discovery job ID), for a second create of the change order of one discovery
+job.
 
 ## Layers (defense in depth)
 
-| Layer | Guard | Hostile test |
-| --- | --- | --- |
-| launcher sandbox | Launcher resolves symlinks and `..` segments after cleaning and denies a path outside the working directory before any read. | Run discovery on a path with `..` and a symlinked include that points outside the working directory and check the launcher refuses it. |
-| service | Service checks runner token scope for the namespace and rejects claims outside the pool namespace. | Claim a discovery job with a token from another namespace and check the claim fails. |
-| handler | Handler checks the unit count limit of 200 units and the 300 second timeout before it records the preview. | Send a discovery request with 5000 units and check the handler refuses it with no discovery record. |
+| Layer | Guard | Hostile test (removal test) | Denial entry |
+| --- | --- | --- | --- |
+| launcher | The directory opens with `os.OpenRoot` on the source snapshot. A path that escapes, also through a symlink, is refused before a read. | `TestDiscoveryPathEscapeRefused` calls the launcher step with `../` and a symlink out of the snapshot. | The job ends `failed`, and the job audit entry names `run.discovery-refused`. |
+| shim | More than 100 units, or a unit of another namespace, is refused before the attach. | `TestShimRefusesLimitAndForeignUnit` gives the shim 101 units and a unit of another namespace, with the attach stubbed to accept all. | The job audit entry names `run.discovery-refused`. |
+| change order service | The attach checks of ADR 190 decision 3 (namespace, 1 to 100 units) and `NewEdges`. | `TestAttachRefusesForeignUnitAndCycle` calls the service with the shim skipped. | The audit entry of the refused attach. |
+| jobs API | `namespace:start-run-all` on the namespace for the start and the cancel, `job:read` for the read. | `TestStartDiscoveryDeniedWithoutAction` calls the route with a principal that lacks the action. | The denied audit entry of the start. |
+| jobs API (agent) | A discovery start by a principal of the kind agent is refused before the job exists. | `TestStartDiscoveryRefusesAgent` calls the route with an agent principal that holds the action through a stubbed grant. | The denied audit entry of the start. |
+| token rule (agent) | A discovery token whose starter is an agent is refused before the next authorizer. | `TestDiscoveryTokenRefusesAgentStarter` calls the rule with the jobs API check skipped and the next authorizer stubbed to allow all. | The denied audit entry of the call. |
+| change order service (agent) | The create keeps its refusal of an agent principal with `ErrAgentDenied`. | `TestCreateRefusesAgentForDiscovery` calls the service with the jobs API and the token rule skipped. | The denied audit entry of the create. |
+| token rule | The token is limited to the namespace and to the change order of its job: one create, attaches to that change order only. A call after the job end or after the token expiry is denied. Each unit action is denied, also `unit:read-outputs`, `unit:read-secrets` and `unit:write`. The one-create check has a defense-in-depth comment that names the unique index. | `TestDiscoveryTokenLimit` calls the rule with a second create, an attach to another change order, a call after the job end, a call after the token expiry, and `unit:read-secrets`, `unit:read-outputs` and `unit:write` on a unit of the namespace, with the next authorizer stubbed to allow all. | The denied audit entry of each call. |
+| store | The partial unique index on `discovery_job_id` allows one change order for each discovery job. The create writes the job ID in its own transaction. | `TestCreateOneOrderForEachDiscoveryJob` in the change order store conformance suite runs two parallel creates with the same discovery job ID, the token rule and the service skipped. | The refused create returns `changeorder.ErrDiscoveryOrderExists`, and the service writes the audit entry of the refused create. |
+| change order service | `changeorder:author` of the starter on each unit, at the create and at each attach. | `TestAttachRefusesUnitStarterCannotAuthor` calls the service with the token rule skipped. | The denied audit entry names the unit. |
+| sandbox | The discovery step has the sandbox of every step: no state write. | `TestDiscoveryStepWritesNoState` runs a hook that tries a state write. | The denied audit entry of the state write. |
+
+## Risks
+
+- Terragrunt evaluates code of the repository. The sandbox of the step limits
+  the effect. The server runs none of it.
+- The change order core is not on main. This change cannot land before it.
