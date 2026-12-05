@@ -291,7 +291,9 @@ func TestOpenPathsWithURLCharacters(t *testing.T) {
 			path := filepath.Join(dir, name)
 
 			st, err := Open(t.Context(), path)
-			requireNoError(t, "Open", err)
+			if err != nil {
+				t.Fatalf("Open: %v", err)
+			}
 
 			_, err = st.conn.ExecContext(t.Context(), "CREATE TABLE t (id INTEGER)")
 			requireNoError(t, "write", err)
@@ -320,7 +322,9 @@ func makeWALFile(t *testing.T) string {
 	requireNoError(t, "snapshotPath", err)
 
 	prep, err := openGuarded("file:" + path + "?_pragma=journal_mode(wal)")
-	requireNoError(t, "prepare", err)
+	if err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
 
 	_, err = prep.ExecContext(t.Context(), "CREATE TABLE namespaces (id INTEGER)")
 	requireNoError(t, "prepare table", err)
@@ -353,7 +357,9 @@ func TestStagedOpenersKeepSidecarFilesPrivate(t *testing.T) {
 			path := makeWALFile(t)
 
 			conn, err := open(path)
-			requireNoError(t, "open", err)
+			if err != nil {
+				t.Fatalf("open: %v", err)
+			}
 
 			var count int64
 
@@ -432,7 +438,9 @@ func TestPoolConnectRefusesWideWALFileBeforeDriverChangesIt(t *testing.T) {
 	path := filepath.Join(dir, "dustpan.db")
 
 	st, err := Open(t.Context(), path, WithLogger(logger))
-	requireNoError(t, "Open", err)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
 
 	st.conn.SetMaxIdleConns(0)
 
