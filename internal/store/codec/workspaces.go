@@ -69,6 +69,7 @@ type StateVersionRow struct {
 	CreatedAtMs       int64
 	FinalizedAtMs     int64
 	UploadExpiresAtMs int64
+	OriginJob         string
 }
 
 // ToWorkspaceRow converts a domain workspace into a row. The current state
@@ -192,6 +193,7 @@ func toStateVersionRow(sv workspace.StateVersion) StateVersionRow {
 		CreatedAtMs:       Millis(sv.CreatedAt),
 		FinalizedAtMs:     OptionalMillis(sv.FinalizedAt),
 		UploadExpiresAtMs: Millis(sv.UploadExpiresAt),
+		OriginJob:         sv.Origin.Job,
 	}
 }
 
@@ -358,6 +360,6 @@ func FromStateVersionRow(row StateVersionRow) (workspace.StateVersion, error) {
 		RestoredFrom:    workspace.StateVersionID(row.RestoredFrom),
 		FenceBy:         row.FencedBy, UnlockedWrite: row.UnlockedWrite,
 		SensitiveMarks: marks, ClientEncrypted: clientEncryptedBit(row.ClientEncrypted),
-		Origin: identity.StateOrigin{Job: "", Commit: ""},
+		Origin: identity.StateOrigin{Job: row.OriginJob, Commit: ""},
 	}, nil
 }

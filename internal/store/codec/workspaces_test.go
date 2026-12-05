@@ -74,3 +74,58 @@ func TestFromWorkspaceRowReleaseKind(t *testing.T) {
 		})
 	}
 }
+
+func TestFromStateVersionRowOriginJob(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		job  string
+	}{
+		{name: "set", job: "job-1"},
+		{name: "empty", job: ""},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			row := codec.StateVersionRow{
+				ID:                "sv-1",
+				WorkspaceID:       "ws-1",
+				Holder:            "alice",
+				LockID:            "lock-1",
+				Lineage:           "l1",
+				Status:            "pending",
+				ContentKey:        "",
+				UploadDigest:      nil,
+				Outputs:           nil,
+				MD5:               make([]byte, 16),
+				Serial:            1,
+				Size:              0,
+				Force:             false,
+				Sealed:            false,
+				RestoredFrom:      "",
+				FencedBy:          "",
+				UnlockedWrite:     false,
+				SensitiveMarks:    nil,
+				ClientEncrypted:   nil,
+				CreatedAtMs:       1,
+				FinalizedAtMs:     0,
+				UploadExpiresAtMs: 2,
+				OriginJob:         tc.job,
+			}
+
+			got, err := codec.FromStateVersionRow(row)
+			if err != nil {
+				t.Fatalf("FromStateVersionRow: %v", err)
+			}
+			if got.Origin.Job != tc.job {
+				t.Fatalf("origin job = %q, want %q", got.Origin.Job, tc.job)
+			}
+			if got.Origin.Commit != "" {
+				t.Fatalf("origin commit = %q, want empty", got.Origin.Commit)
+			}
+		})
+	}
+}
