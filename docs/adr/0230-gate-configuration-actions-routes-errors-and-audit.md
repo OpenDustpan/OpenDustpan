@@ -14,6 +14,8 @@ Changed by:
 - ADR 355 changes decision 4: the error table has two more rows.
 - ADR 410 extends decision 2: the stored mode or the new mode `enforce` needs a
   fresh authentication. A create in `enforce` mode needs none.
+- ADR 411 changes decision 1: a gate or an approval rule can also live in a
+  profile, or in a repository file on the protected branch.
 
 ## Context
 
