@@ -3,6 +3,7 @@ package job_test
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -126,6 +127,23 @@ func reconcileResult(dispatched, waiting int) job.ReconcileResult {
 	}
 }
 
+// laterFreezes returns n freezes of acme that start long after the time of
+// the check. None of them is active, so each full page makes the gate read
+// the next page until it stops at its bound.
+func laterFreezes(n int) []job.Freeze {
+	later := time.Date(2999, time.January, 1, 0, 0, 0, 0, time.UTC)
+	out := make([]job.Freeze, n)
+
+	for i := range out {
+		out[i] = job.Freeze{
+			ID: "frz-later-" + strconv.Itoa(i), Namespace: "acme", Reason: "later", StartsAt: later,
+			EndsAt: time.Time{}, CreatedBy: "bo", EndedBy: "",
+		}
+	}
+
+	return out
+}
+
 // TestReconcileDispatchWritesDenialEachPass checks that the reconcile writes
 // one denial entry for each refused queued job in each pass. Every error of
 // checkFreeze writes its entry with its reason: a missing freeze store, a
@@ -168,6 +186,11 @@ func TestReconcileDispatchWritesDenialEachPass(t *testing.T) {
 		{
 			"no freeze dispatches", &listedFreezes{FreezeStore: nil, freezes: nil, err: nil}, nil,
 			reconcileResult(1, 0), 1, 0, "",
+		},
+		{
+			"too many freezes fail closed",
+			&listedFreezes{FreezeStore: nil, freezes: laterFreezes(job.MaxFreezePage), err: nil}, nil,
+			reconcileResult(0, 1), 0, 1, "too many",
 		},
 	}
 
