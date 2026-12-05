@@ -86,9 +86,11 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 ## Open questions
 
-- Which approved reach do the grants store that the server writes outside `Service.Grant`, with no cover proof? The paths are the first administrator (internal/store/sqlite/firstadmin.go:331, internal/store/postgres/firstadmin.go:325), the temporary site administrator (pkg/accesstoken/host.go:181) and the demo users (internal/localusersvc/demo.go:270). Options: (a) the full reach, with the reason "server bootstrap"; (b) the empty set; (c) the reach computed from the role in the write transaction. Product manager lean: (c). This is a security question, so there is no provisional decision. It blocks task 2.1b only. The other tasks can go ahead.
+None.
 
 Questions considered and answered:
+
+- Which approved reach do the grants store that the server writes outside `Service.Grant`, with no cover proof (the first administrator, the temporary site administrator, the demo users)? The owner decided (2026-12-05): compute the reach from the role of the grant at the write, in the same transaction (option c). Task 2.1b does it.
 
 - What does the edge store as approved reach? A sorted set of action and object pairs of the target at approval time. A later check is a subset test.
 - What do grants made before this change hold? No tag shipped, so no grant exists to convert. The column has the empty text as its default in both baselines.
