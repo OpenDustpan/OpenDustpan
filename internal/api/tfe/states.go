@@ -352,9 +352,10 @@ func (h *Handler) readCurrentState(
 		err error
 	)
 	if jobID := p.JobTokenID(); jobID != "" {
-		if rsc, ok := h.workspaces.(interface {
-			ReadStateForClaim(context.Context, workspace.ID, string) (workspace.StateVersion, error)
-		}); ok {
+		rsc, ok := h.workspaces.(interface {
+			ReadStateForClaim(ctx context.Context, id workspace.ID, jobID string) (workspace.StateVersion, error)
+		})
+		if ok {
 			sv, err = rsc.ReadStateForClaim(ctx, id, jobID)
 		} else {
 			sv, err = h.workspaces.Current(ctx, id)
