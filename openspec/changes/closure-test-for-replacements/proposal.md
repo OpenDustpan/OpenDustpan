@@ -29,7 +29,8 @@ Evidence for the claims above:
 - `reviewrequest.PlanClosure` gets the field `Graph PlanGraph`.
 - NEW first adapter of the `ConflictChecker` port. It proves "disjoint" in two cases only: two plans of create and update operations on separate addresses with no shared read, and a replacement that passes the closure test of ADR 368 decision 6. Each other case is a conflict.
 - The conformance case `AReplaceIsNeverDisjoint` (NEW name, it is not on main yet) is replaced by closure cases. The other never-disjoint cases become real tests of this adapter.
-- A user docs page: add the new file `docs/explanation/plan-conflicts.md`.
+- A user docs page: add the new file `docs/explanation/plan-conflicts.md`, with its docs test in the NEW file `e2e/plan_conflicts_docs_test.go`. `make docs-commands-check` runs the shell blocks of README, `docs/guides` and `docs/reference` only, so an explanation page needs its own test.
+- `README.md`: add a link to the new page in the "Explanation:" list, next to the link of `docs/explanation/security-model.md`.
 
 Out of scope:
 
