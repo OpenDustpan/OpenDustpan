@@ -6,7 +6,7 @@
 
 - [ ] 1.1 Write failing conformance cases for Trigger Paths in `pkg/trigger/readcheck_test.go` (existing test file of package pkg/trigger). Check: The Paths conformance cases fail on main.
 - [ ] 1.2 Write failing dispatcher tests for match, paths, fork refusal and replacement in `pkg/trigger/dispatcher_reviewrequest_test.go` (NEW). BLOCKED by the Forge port event, which feeds the dispatcher. Check: The dispatcher tests fail on main.
-- [ ] 1.3 Write failing tests in `pkg/trigger/dispatcher_reviewrequest_test.go` (NEW) and at the profile open of the job service: a forge plan of a branch that is not protected, and a branch whose protection read fails, open no profile and fail with `job.ErrSecretsWithheld` that names `reviewRequestPlans.profiles`. Check: the tests fail on main.
+- [ ] 1.3 Write failing tests in `pkg/trigger/dispatcher_reviewrequest_test.go` (NEW) and at the profile open of the job service: a forge plan of a branch that is not protected, a branch whose protection read fails, and a branch that loses its protection between the job start and the profile open. Each opens no profile and fails with `job.ErrSecretsWithheld`. The error names `reviewRequestPlans.profiles` and its value `none`, and says that the setting is not available yet. The third case also writes one denied audit entry. Check: the tests fail on main.
 
 ## 2. Side effects (computed from main)
 

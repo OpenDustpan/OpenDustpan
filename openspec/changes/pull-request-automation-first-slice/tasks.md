@@ -11,7 +11,7 @@
 ## 2. Implementation
 
 - [ ] 2.1 Wire the step-7 e2e step over the three composed changes with a real runner plan in NEW file e2e/first_slice_step7_test.go (NEW test file in the e2e package). Route: GET units with an access token; webhook delivery from the fake GitHub API. BLOCKED by the three depends_on changes. Check: `make e2e` step-7 run shows plans on real runners, one status and one edited comment on the fake GitHub API.
-- [ ] 2.2 Write the docs page for the first slice that names the three composed behaviors in NEW file docs/pull-request-automation.md. Check: Docs page commands run as written against the fake GitHub API and GET units; page ships in the same pull request.go runs each command of the docs page against the e2e test server).
+- [ ] 2.2 Write the docs page for the first slice that names the three composed behaviors in NEW file docs/pull-request-automation.md. Check: Docs page commands run as written against the fake GitHub API and GET units; page ships in the same pull request. Confirmed by: CI (an e2e step in the NEW file e2e/pull_request_automation_first_slice_docs_test.go runs each command of the docs page against the e2e test server).
 
 ## 3. Side effects (computed from main)
 

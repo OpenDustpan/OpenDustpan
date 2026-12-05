@@ -2,7 +2,7 @@
 
 Status: Part A (decisions 1 to 10) is on main. The decisions 1 to 10 below stay as the record of what was built, and the open work is decisions 11 to 15 (Part B).
 
-A job holds one gate for each phase kind, and a gate is one requirement: one count and one list of groups (`pkg/job/gate.go:89`). The decider refuses a unit with more than one requirement (`pkg/gate/jobgate/jobgate.go:168`). This change lets a phase hold up to 3 gates, one for each requirement, and counts approvals with a maximum matching, so that one person fills one slot.
+A job holds one gate for each phase kind, and a gate is one requirement: one count and one list of groups (`pkg/job/gate.go:96`). The decider refuses a unit with more than one requirement (`pkg/gate/jobgate/jobgate.go:168`). This change lets a phase hold up to 3 gates, one for each requirement, and counts approvals with a maximum matching, so that one person fills one slot.
 
 Part A (groups only) is decided by ADR 225 decision 6 and ADR 192 decision 6. Part B (users, unit owners, fresh windows, the refusal of `unless`) follows the owner decisions of 2026-11-20 that the proposal lists. In Part A the decider keeps its refusal for each Part B shape, and Part B removes the refusals one task at a time. The kind of the approver is not part of this change: the owner decided it on 2026-11-20 (owner decision 7), and the change `machine-approvals` holds it. This design keeps what main does for the kind of the approver (an agent is refused, no other kind is).
 

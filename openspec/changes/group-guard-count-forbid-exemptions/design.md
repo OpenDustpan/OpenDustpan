@@ -7,6 +7,7 @@ Membership of a group that a limit names changes the Cedar forbid result. The gu
 1. **Guard widening membership changes.** At write time the access service lists saved limits whose policy tests the stable group ID in a principal-in-group test, in when or unless. A group holds only principals and groups do not nest, so the guard matches the named group directly and follows no chain. An add to an unless-named group widens access. A remove from a when-named group widens access. The caller must hold each limited action at the scope of the limit. A group named by no limit keeps the current guard.
 2. **Stable ID matching with fail closed parse.** The parser reads group stable IDs from the saved policy and compares IDs only. It resolves no parent group, because a group cannot be a member of another group. A limit set that fails to parse makes the service refuse the change.
 3. **Fenced check with versioned installation read.** Namespace limits are read in the same fenced transaction as the write. Installation limits are read as a versioned snapshot before the transaction and rechecked at commit. On a mismatch the guard retries or refuses.
+4. **A group is never a member, with a named refusal.** `AddMember` in `pkg/principal/service.go` refuses the ID of a group as the member. It runs the refusal after the authorization of the caller, as the refusal of the kind agent at `pkg/principal/service.go:666` does. So a caller with no right learns nothing about the member. The refusal uses `refuse` (`pkg/principal/agent.go:201`): one denied audit entry, with the cause "a group holds no membership". A failed read of the member fails closed with a denied entry. The store check `groupAndPrincipalExist` stays as a second layer.
 
 ## Structure
 
@@ -53,6 +54,7 @@ membership route -> access service guard -> fenced store -> audit log
 | membership route | E | A caller with group rights alone widens a forbid limit through a membership add or remove. | boundary check | The widening check on stable group ID across when and unless. | TestGroupGuardHostileParser with negated, compound and set forms. |
 | membership route | E | A caller with group rights alone widens a forbid limit through a membership add or remove. | limit | The fenced namespace check with a versioned installation read. | TestGroupGuardConcurrentLimitSave. |
 | membership route | E | A caller with group rights alone widens a forbid limit through a membership add or remove. | fail closed | A parse failure refuses the change and the error hides unreadable limit IDs. | TestGroupGuardCases with an unparsable limit set and a hidden limit. |
+| principal service | E | A caller makes a group the member of a group, so its members get the grants of the other group through a chain. | boundary check | `AddMember` refuses a group ID as the member, with a denied audit entry, and fails closed on a failed read. The store check stays as a second layer. | TestAddMemberRefusesAGroupMember. |
 
 ## Failure modes
 
