@@ -5,10 +5,10 @@ Ownership evaluation runs at change.planned in the gate engine over stored rules
 ## Decisions
 
 1. **One requirement per matched rule.** Match by unit scope and by overlap of named path sets with the touched paths. An unreadable path set fails closed to no match and is recorded.
-2. **Ordered entries, first match wins.** The server evaluates the entries of `when` in their stored order. The first entry whose `if` is true gives the result. No match, or an empty `when`, gives `never`.
+2. **Ordered entries, first match wins.** The server evaluates the entries of `when` in their stored order. The first entry whose `if` is true gives the result. No match, or an empty `when`, gives `never`. This is the proposed answer to an open question of the proposal; the owner decides it.
 3. **Stop on an error (owner, 2026-12-05).** An error, a timeout or an unknown value in an `if` stops at that entry. The result is `never`, and the record names the entry index and the cause. The server never reads the next entry.
-4. **Check the stored rule before evaluation.** A stored rule that does not decode, an entry with no `result`, a `result` that is not `auto` or `never`, or more than 20 entries gives `never` with no evaluation. The save refuses these too (rest-routes-ownership-rules-create). This is a second layer.
-5. **Source kind from the stored job.** `source.kind` comes from the stored job source kind through a fixed table in code. The table maps api, agent, self-service, forge, schedule and trigger to the same names. The gate fact gets the new value `trigger`. An empty or unknown kind, or an unread fact group that the source needs, gives `never` for each rule.
+4. **Check the stored rule before evaluation.** A stored rule that does not decode, an entry with no `result`, a `result` that is not `auto` or `never`, or more than 20 entries gives `never` with no evaluation. The limit of 20 is the proposed answer to an open question of the proposal; the owner decides it. The save refuses these too (rest-routes-ownership-rules-create). This is a second layer.
+5. **Source kind from the stored job.** `source.kind` comes from the stored job source kind through a fixed table in code. The table maps api, agent, self-service, forge, schedule and trigger to the same names. The gate fact gets the new value `trigger`. An empty or unknown kind, or an unread fact group that the source needs, gives `never` for each rule. The table and the value `trigger` are the proposed answer to an open question of the proposal; the owner decides them.
 6. **`auto` excuses only its own rule.** Another rule that gives `never`, an approval default, a gate outcome, a warn and the built-in gate of drift remediation still hold. The apply recheck only adds requirements.
 
 ## Structure

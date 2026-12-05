@@ -6,13 +6,13 @@ Issue: #1238, #1240.
 
 ## Why
 
-**Persona: namespace administrator.** A namespace administrator manages who must approve a change of each area of code. Today the administrator cannot read or write ownership rules through the API, and a pipeline cannot create or tighten a rule with an access token because each token write answers 403. This change gives the administrator list, read, put and delete routes with safe concurrency and lets automation tighten rules while a weakening change still needs a fresh authentication.
+**Persona: namespace administrator.** A namespace administrator manages who must approve a change of each area of code. Today the administrator cannot read or write ownership rules through the API, and a pipeline cannot create a rule with an access token because each token write answers 403. This change gives the administrator list, read, put and delete routes with safe concurrency. It lets automation create a rule and tighten a rule in `evaluate` mode. A weakening change and each change or delete of a rule in `enforce` mode still need a fresh authentication.
 
 The user path this change must make work:
 
 1. **Docs page.** Read the ownership rules guide and list the rules of the namespace.
 2. **API.** Read one rule, edit it and put it back with If-Match; retry after a 412 with a fresh read.
-3. **API.** Tighten a rule from a pipeline with an access token; sign in as a person for a weakening change or a save that adds or changes an `auto` entry.
+3. **API.** Create a rule, or tighten a rule in `evaluate` mode, from a pipeline with an access token. Sign in as a person for a weakening change, for each change or delete of a rule in `enforce` mode, and for a save that adds or changes an `auto` entry.
 4. **Console.** Check the audit entry for each write.
 
 Errors the person may hit, and the one command that helps:
@@ -21,6 +21,7 @@ Errors the person may hit, and the one command that helps:
 | --- | --- | --- |
 | Put with a stale If-Match fails. | 412 with code precondition-failed. The rule is unchanged. Send the list again, merge the change and send the put with the new ETag. | `GET /api/dustpan/v1/namespaces/{namespace}/ownership-rules` |
 | Weakening write with an access token fails. | 403 with code mfa.fresh-step-required. The rule is unchanged. Sign in again as a person and repeat the write within the fresh window. | `opendustpan status` |
+| Change of a rule in `enforce` mode with an access token fails, also when the change tightens the rule. | 403 with code mfa.fresh-step-required. The rule is unchanged. Sign in again as a person and repeat the change within the fresh window. | `opendustpan status` |
 | Save of an `auto` entry with no fresh authentication fails. | 403 with code mfa.fresh-step-required. The rule is unchanged. Sign in again as a person and repeat the save within the fresh window. | `opendustpan status` |
 | Save of an entry with no `result` fails. | 422 with code gate.invalid. The answer names the entry index. Add `result` with `auto` or `never`. | `GET /api/dustpan/v1/namespaces/{namespace}/ownership-rules` |
 | Read of an unknown rule ID fails. | 404 with code not-found. Nothing changes. List the scope and use an ID from the list. | `GET /api/dustpan/v1/namespaces/{namespace}/ownership-rules` |
@@ -41,6 +42,7 @@ Evidence for the claims above:
 - New routes for list, read, put and delete at unit scope, GET and PUT and DELETE /api/dustpan/v1/namespaces/{namespace}/units/by-name/{tool}/{name}/ownership-rules[/{id}], with namespace:read-gates and namespace:manage-gates on the unit
 - `when` of an ownership rule is an ordered list of entries with `if` and `result` (ADR 409 decision 6, open in PR #4764). The save refuses an entry with no `result` with 422 gate.invalid, stores no rule and writes an audit entry of the refusal with the rule ID, the entry index and the cause.
 - A save that adds or changes an `auto` entry needs the manage action and a fresh authentication. Without a fresh authentication it answers 403 mfa.fresh-step-required. The audit entry of the save names the `auto` entry (ADR 409 decision 7).
+- A change or a delete of an ownership rule in `enforce` mode needs a fresh authentication, also when the change tightens the rule (ADR 230 decision 2). A rule is in `enforce` mode for this check when its stored mode or the mode of the request body is `enforce`. With an access token it answers 403 mfa.fresh-step-required, stores nothing and writes an audit entry of the refusal. A create and a change of a rule that stays in `evaluate` mode keep the weakens rule.
 - One shared weakens definition for approval rules, approval defaults and ownership rules with 403 mfa.fresh-step-required on weaken with an access token, wired into the existing approval routes
 - User documentation page for the new routes in the same pull request
 - Route tests, service tests and an e2e step that drives each route first
@@ -63,6 +65,7 @@ Where the path still costs the person time or surprises them:
 - The namespace administrator must find the correct scope path for a rule; the docs page shows one copyable example for each scope.
 - A stale 412 surprises a pipeline; the error names the read command that gives the new ETag.
 - A weaken refusal with an access token surprises automation; the error names the fresh sign-in path.
+- A pipeline cannot change a rule in `enforce` mode with an access token, also to tighten it. The docs page says this, and the error names the fresh sign-in path.
 
 ## What main already does
 
@@ -105,7 +108,8 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Current rule: this ADR, with ADR 268, 286, 299, 335, 355.
 - Quote: "| `GET {scope}/ownership-rules`, `GET`, `PUT`, `DELETE {scope}/ownership-rules/{id}` | read, manage |"
 - Quote: "| `gate.ErrInvalid` | 422 | `gate.invalid` |"
-- Effect: The routes use the existing actions namespace:read-gates and namespace:manage-gates, and a refused entry answers 422 gate.invalid.
+- Quote: "A change or a delete of a gate in `enforce` mode, of an ownership rule in `enforce` mode, of an access limit, of an approval rule, of a path set or of an approval default needs a fresh authentication (ADR 227)."
+- Effect: The routes use the existing actions namespace:read-gates and namespace:manage-gates, and a refused entry answers 422 gate.invalid. Each change or delete of an ownership rule in `enforce` mode needs a fresh authentication, also a change that tightens the rule. ADR 299 changes decision 2 only for the signature carry-over setting, so this sentence stays. The decision names no create, so a create keeps the weakens rule.
 - Conflict: none.
 
 **ADR 210: The tool-neutral API: one prefix, resource paths, action names, versions and a style guide** (owner-tagged: decision 6).
@@ -124,7 +128,8 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Changed by: ADR 301 extends decision 1; ADR 320 extends decision 1; ADR 339 extends decision 6; ADR 354 extends. Chain to the end: ADR 301, ADR 320, ADR 339, ADR 354, ADR 332.
 - Current rule: this ADR, with ADR 301, 320, 339, 354.
 - Quote: "Errors. A step with no fresh authentication answers `403` with the error code `mfa.fresh-step-required` and changes nothing (ADR 212 decision 3)."
-- Effect: A weakening write with an access token fails closed with the stable code and changes nothing. An access token never gives a fresh authentication.
+- Quote: "An access token never gives a fresh authentication."
+- Effect: A weakening write, and a change or delete of a rule in `enforce` mode, with an access token fail closed with the stable code and change nothing. An access token never gives a fresh authentication.
 - Conflict: none.
 
 **ADR 212: The planner role, SMTP settings, fresh MFA for weaker settings and approvals, trusted proxies, restore audit entries, the branding preset and one settings API** (owner-tagged: decision 3).
@@ -168,7 +173,7 @@ Questions considered and answered:
 
 - Do ownership rules need REST routes? ADR 225 decision 9 says an ownership rule is stored in the server and configured through the API, and ADR 270 decision 3 says providers manage it as code; the routes are required.
 - What concurrency and list shape do the routes use? ADR 210 decisions 3 and 10 plus ADR 270 decision 8: resource paths, ETag with If-Match for updates, If-None-Match star for create, 412 on stale match, 428 on missing precondition for updates, list paging.
-- When does a gate-configuration write work with an access token? ADR 212 decision 3 needs a fresh authentication for a weaker change; ADR 227 decision 6 gives the 403 code and says an access token never gives it. A non-weakening write that adds or changes no `auto` entry needs no fresh step, so it works with an access token.
+- When does a gate-configuration write work with an access token? ADR 212 decision 3 needs a fresh authentication for a weaker change; ADR 227 decision 6 gives the 403 code and says an access token never gives it. ADR 230 decision 2 needs a fresh authentication for each change or delete of an ownership rule in `enforce` mode, also a tightening change. So an access token works only for a create, or a change of a rule in `evaluate` mode, that does not weaken security and adds or changes no `auto` entry.
 - How does this change meet the owner order of ADR 270 decision 5? This change ships the ownership rule routes plus the shared weakens rule wired into the existing approval routes; separate changes ship the collection update route and create-only writes.
 
 Drafted by the spec factory of the spec compiler from the roadmap, the issues and the ADRs. Every quote, path and ADR citation was checked by code.

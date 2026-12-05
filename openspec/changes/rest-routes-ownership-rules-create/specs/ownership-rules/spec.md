@@ -182,11 +182,31 @@ When a caller sends a mutating ownership-rule request with an Idempotency-Key, t
 
 ### Requirement: Non-weakening write with access token
 
-When a write does not weaken security and adds or changes no `auto` entry, the server SHALL accept it with an access token.
+When a create, or a change of a rule whose stored mode and new mode are `evaluate`, does not weaken security and adds or changes no `auto` entry, the server SHALL accept it with an access token.
 
-#### Scenario: Tighten with access token
-- **WHEN** A caller with an access token creates or tightens an ownership rule and adds or changes no `auto` entry.
+#### Scenario: Create with access token
+- **WHEN** A caller with an access token creates an ownership rule and adds no `auto` entry.
 - **THEN** The server saves the rule.
+
+#### Scenario: Tighten an evaluate-mode rule with access token
+- **WHEN** A caller with an access token tightens an ownership rule in `evaluate` mode, keeps it in `evaluate` mode and adds or changes no `auto` entry.
+- **THEN** The server saves the rule.
+
+### Requirement: Change of an enforce-mode rule needs fresh authentication
+
+When a caller changes or deletes an ownership rule whose stored mode or new mode is `enforce`, the server SHALL require a fresh authentication, also for a change that tightens the rule.
+
+#### Scenario: Access token tightens an enforce-mode rule
+- **WHEN** A caller with an access token tightens an ownership rule in `enforce` mode.
+- **THEN** The server answers 403 mfa.fresh-step-required, stores nothing and writes an audit entry of the refusal.
+
+#### Scenario: Access token moves a rule to enforce mode
+- **WHEN** A caller with an access token changes the mode of an ownership rule from `evaluate` to `enforce`.
+- **THEN** The server answers 403 mfa.fresh-step-required, stores nothing and writes an audit entry of the refusal.
+
+#### Scenario: Fresh session tightens an enforce-mode rule
+- **WHEN** A person with a fresh authentication within the window tightens an ownership rule in `enforce` mode.
+- **THEN** The server saves the rule and writes an audit entry.
 
 ### Requirement: Weakening write with access token
 
