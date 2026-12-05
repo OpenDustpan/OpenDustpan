@@ -312,6 +312,8 @@ func newFAFixture(t *testing.T) faFixture {
 		StoreChecks:        nil,
 		Reach:              reach,
 		FirstAdministrator: spy,
+		LockRecorder:       nil,
+		NamespaceRecorder:  nil,
 	})
 	if err != nil {
 		t.Fatalf("handler: %v", err)

@@ -75,6 +75,8 @@ func newInstanceHandler(
 		DenialLimiter:      nil,
 		Instances:          instances,
 		StoreChecks:        nil,
+		LockRecorder:       nil,
+		NamespaceRecorder:  nil,
 	})
 	if err != nil {
 		t.Fatalf("handler: %v", err)

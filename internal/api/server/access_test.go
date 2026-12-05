@@ -410,6 +410,8 @@ func newAccessFixtureAll(t *testing.T, parts accessFixtureParts) accessFixture {
 		Instances:          nil,
 		StoreChecks:        nil,
 		Reach:              routeReach(st),
+		LockRecorder:       nil,
+		NamespaceRecorder:  nil,
 	})
 	if err != nil {
 		t.Fatalf("handler: %v", err)

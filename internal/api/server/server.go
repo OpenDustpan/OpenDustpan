@@ -209,6 +209,21 @@ type Config struct {
 	// /api/agent/ and the egress allowlist route are not mounted. Both SQL
 	// adapters keep them.
 	Agent *agentsvc.Service
+	// LockRecorder writes the entry of an IP allowlist lock when a namespace
+	// is created. No code reads it yet. A nil value makes a create with a
+	// lock fail at use.
+	LockRecorder LockRecorder
+	// NamespaceRecorder creates a namespace and its lock entry in one
+	// transaction. No code reads it yet. A nil value makes a create with a
+	// lock and no access service fail at use.
+	NamespaceRecorder audit.NamespaceRecorder
+}
+
+// LockRecorder writes the audit entry of an IP allowlist lock.
+type LockRecorder interface {
+	// RecordLock writes the entry of the lock of the namespace, if the
+	// namespace has none.
+	RecordLock(ctx context.Context, ns namespace.Name) error
 }
 
 // SchemaReporter reports the applied migrations of the database. Both store
