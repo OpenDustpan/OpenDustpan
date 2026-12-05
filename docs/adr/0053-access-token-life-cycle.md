@@ -12,6 +12,7 @@ Changed by:
 - ADR 237 changes decision 9: no retire prompt while the kind is dev.
 - ADR 354 extends: delegated tokens, their lifetime and rotation.
 - ADR 373 extends: the answer to an ended access token.
+- ADR 404 changes decision 6: the installation sets the inactivity period, and a namespace can only make it shorter.
 .
 ## Context
 

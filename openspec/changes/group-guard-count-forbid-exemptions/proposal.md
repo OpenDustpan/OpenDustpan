@@ -1,5 +1,5 @@
 ---
-version: 7
+version: 8
 ---
 
 Issue: #1160.
@@ -73,6 +73,15 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Effect: The change keeps forbid-only limits and the grant-then-limit check as they are. It adds a membership write guard for groups that saved forbid policies name. The guard rule is new and is not an ADR decision.
 - Conflict: none.
 
+**ADR 404: Groups hold only principals, and the installation sets the inactivity period** (owner-tagged: decisions 1 and 2).
+
+- Decisions that apply: 1 (current).
+- Changed by: none.
+- Current rule: this ADR.
+- Quote: "A group cannot be a member of another group. The server refuses a membership that names a group. The access check reads the groups of the caller on one level and follows no chain of groups."
+- Effect: The guard matches the named group directly. It resolves no parent group and has no cycle case.
+- Conflict: none.
+
 ## Open questions
 
 none
@@ -101,7 +110,7 @@ Each question below has a provisional answer by the PM decision rule (a benchmar
 Questions considered and answered:
 
 - Does a group named in a forbid clause grant access in the sense of the group guard? No. ADR 223 decision 1 says a limit is a ceiling. Membership of a named group changes the ceiling, so the guard must check it.
-- Does the guard match groups by name or by stable ID? By stable ID, with parent groups. ADR 362 says a Cedar entity for a group uses the stable ID of the group.
+- Does the guard match groups by name or by stable ID? By stable ID, with no parent groups: a group holds only principals (ADR 404, owner, 2026-12-05). ADR 362 says a Cedar entity for a group uses the stable ID of the group.
 - Does the membership guard need a fresh authentication step? No. ADR 223 decision 9 requires it for a change of a limit, not for a membership write.
 
 Drafted by the spec factory of the spec compiler from the roadmap, the issues and the ADRs. Every quote, path and ADR citation was checked by code.

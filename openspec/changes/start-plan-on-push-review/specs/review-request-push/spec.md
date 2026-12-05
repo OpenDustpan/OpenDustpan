@@ -24,6 +24,18 @@ When a push comes from a fork, the server SHALL refuse the push and write an aud
 - **WHEN** a push comes from a fork
 - **THEN** no plan starts and an audit entry records the push
 
+### Requirement: No profile for a branch that is not protected
+
+When a plan with the source kind forge runs for a branch that is not protected, the server SHALL open no profile for the plan.
+
+#### Scenario: Plan needs a credential
+- **WHEN** a push to a branch that is not protected starts a plan that needs a profile credential
+- **THEN** the plan fails with job.ErrSecretsWithheld, the error names the setting reviewRequestPlans.profiles, and no profile opens
+
+#### Scenario: Unreadable branch protection
+- **WHEN** the server cannot read the protection of the branch
+- **THEN** the server treats the branch as not protected and opens no profile
+
 ### Requirement: Replacement
 
 When a newer push reaches the same review request, the server SHALL replace the older plan of the same trigger.
