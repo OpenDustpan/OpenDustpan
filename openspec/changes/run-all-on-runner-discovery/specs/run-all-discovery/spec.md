@@ -170,19 +170,23 @@ A revision that discovery makes SHALL store the dependency edges between its uni
 
 ### Requirement: discovery-job-id-from-token
 
-The server SHALL take the discovery job ID of a change order only from the job token of the caller, never from the request body. The handler of the create SHALL refuse a body that carries a job ID field. The change order service SHALL read the job ID only from the authenticated principal. Each layer SHALL refuse alone, and each refusal SHALL write one denied audit entry.
+The server SHALL take the discovery job ID of a change order only from the job token of the caller, never from the request body. The handler of the create SHALL refuse a body that carries a job ID field. The change order service SHALL read the job ID only from the authenticated principal; its input type SHALL have no job ID field. The service SHALL read the stored job by the job ID of the principal and SHALL refuse with `changeorder.ErrInvalid` when the job does not exist, is not of the kind discovery, is not running, is in another namespace than the path, or already has a change order. The handler and the service SHALL read the job kind from the stored job, never from a claim in the request, and SHALL refuse a read error or an unknown kind. Each layer SHALL refuse alone, and each refusal SHALL write one denied audit entry.
 
 #### Scenario: A body with a job ID field
-- **WHEN** a discovery job token sends a create with a job ID field in the body
+- **WHEN** a discovery job token sends a create with the field `discoveryJob` in the body
 - **THEN** the server answers 400, creates no change order, and writes one audit entry with the outcome denied.
 
-#### Scenario: The service gets a job ID from another source
-- **WHEN** a create input that names a job ID from a source other than the job token reaches the change order service with no handler check
+#### Scenario: The job of the token is not a running discovery job of the namespace
+- **WHEN** a create reaches the change order service with no handler check, and the job of the token does not exist, is not of the kind discovery, is not running, is in another namespace than the path, or already has a change order
+- **THEN** the service refuses it with `changeorder.ErrInvalid`, stores nothing, and writes one audit entry with the outcome denied.
+
+#### Scenario: The stored job cannot be read
+- **WHEN** a create reaches the change order service, and the read of the job of the token fails or returns an unknown kind
 - **THEN** the service refuses it with `changeorder.ErrInvalid`, stores nothing, and writes one audit entry with the outcome denied.
 
 ### Requirement: discovery-fields-only-from-discovery-token
 
-Only a discovery job token SHALL send `discoveredUnits` or `edges` in a create. The handler SHALL refuse them from any other caller with 400 and `changeorder.invalid`, and the change order service SHALL refuse them with `changeorder.ErrInvalid`. Each layer SHALL refuse alone, and each refusal SHALL write one denied audit entry.
+Only a discovery job token SHALL send `discoveredUnits` or `edges` in a create. A discovery job token SHALL NOT send a plain `units` list with no `discoveredUnits`. The handler SHALL refuse them from any other caller with 400 and `changeorder.invalid`, and the change order service SHALL refuse them with `changeorder.ErrInvalid`. Each layer SHALL refuse alone, and each refusal SHALL write one denied audit entry.
 
 #### Scenario: A person sends discovered units
 - **WHEN** a person session sends a create with `discoveredUnits` and `edges`
@@ -190,6 +194,10 @@ Only a discovery job token SHALL send `discoveredUnits` or `edges` in a create. 
 
 #### Scenario: A unit job token sends edges
 - **WHEN** the token of a unit job sends a create with `edges`
+- **THEN** the server answers 400 with `changeorder.invalid`, creates no change order, and writes one audit entry with the outcome denied.
+
+#### Scenario: A discovery job token sends plain units
+- **WHEN** a discovery job token sends a create with `units` and no `discoveredUnits`
 - **THEN** the server answers 400 with `changeorder.invalid`, creates no change order, and writes one audit entry with the outcome denied.
 
 #### Scenario: The service gets discovery fields from a person

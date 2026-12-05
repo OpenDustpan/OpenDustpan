@@ -99,9 +99,19 @@ the job. The server runs no code of the repository.
      The check stays, with a defense-in-depth comment that names the strict
      decode and the service.
    - `changeordersvc.Service` reads the job ID only from the job token of
-     the principal. Its input type has no job ID field. A check with a
-     defense-in-depth comment refuses a create input that names a job ID
-     from any other source, with `changeorder.ErrInvalid`.
+     the principal. Its input type has no job ID field, so the structure
+     makes a job ID from the caller impossible at this layer. No test can
+     send one, because such a call does not compile.
+   - The service then checks the job of the token. It reads the stored job
+     by the job ID of the principal. It refuses with `changeorder.ErrInvalid`
+     and one denied audit entry when the job does not exist, is not of the
+     kind discovery, is not running, is in another namespace than the path,
+     or already has a change order. The check has a defense-in-depth
+     comment that names the token rule and the store index.
+   - Both the handler and the service read the job kind from the stored job,
+     found by the job ID of the token. They never read it from a claim in the
+     request. A read error or an unknown kind is refused with
+     `changeorder.ErrInvalid` and one denied audit entry.
    Each refusal writes one denied audit entry, and each layer has its own
    hostile test.
 9. **Only a discovery job token sends discovered units and edges.** ADR 401
@@ -109,7 +119,10 @@ the job. The server runs no code of the repository.
    makes. The apply jobs of every other change order keep no order between
    them, as ADR 190 decision 10 says." So a create that carries
    `discoveredUnits` or `edges` is refused when the caller is a person, or
-   any token that is not a discovery job token:
+   any token that is not a discovery job token. A discovery job token that
+   sends a plain `units` list with no `discoveredUnits` is refused with 400
+   and one denied audit entry too: a discovery token exists only to send
+   discovered units:
    - The handler of the create answers 400 with `changeorder.invalid`, with
      a defense-in-depth comment that names the service check.
    - `changeordersvc.Service` returns `changeorder.ErrInvalid`, with a
@@ -180,7 +193,8 @@ Change order API, the create route of the core,
   `discoveredUnits` is refused. The body has no job ID field: a body that
   carries one is refused with 400. Only a discovery job token can send
   `discoveredUnits` or `edges`. Any other caller gets 400 with
-  `changeorder.invalid`.
+  `changeorder.invalid`. A discovery job token that sends `units` with no
+  `discoveredUnits` gets 400 with `changeorder.invalid`.
 - Response: the answer of the core. Each item of `revision.units` also shows
   the NEW field `path`. `revision` shows the NEW field `edges` (`from` and
   `to` as unit IDs). The change order shows the NEW field `discoveryJob`.
@@ -229,8 +243,9 @@ job.
 | token rule | The token is limited to the namespace and to the change order of its job: one create, attaches to that change order only. Each unit action is denied, also `unit:read-outputs`, `unit:read-secrets` and `unit:write`. The one-create check has a defense-in-depth comment that names the unique index. | `TestDiscoveryTokenLimit` calls the rule with a second create, an attach to another change order, and `unit:read-secrets`, `unit:read-outputs` and `unit:write` on a unit of the namespace, with the next authorizer stubbed to allow all. | The denied audit entry of each call. |
 | store | The partial unique index on `discovery_job_id` allows one change order for each discovery job. The create writes the job ID in its own transaction. | `TestCreateOneOrderForEachDiscoveryJob` in the change order store conformance suite runs two parallel creates with the same discovery job ID, the token rule and the service skipped. | The refused create returns `changeorder.ErrDiscoveryOrderExists`, and the service writes the audit entry of the refused create. |
 | change order service | `changeorder:author` of the starter on each unit, at the create and at each attach. A unit that the starter cannot read gets the answer of an unknown unit. | `TestAttachRefusesUnitStarterCannotAuthor` calls the service with the token rule skipped. | The denied audit entry names the unit. |
-| change order handler (job ID) | A create body that carries a job ID field is refused with 400. | `TestCreateRefusesJobIDInBody` sends a body with a job ID field, the service skipped. | The denied audit entry of the create. |
-| change order service (job ID) | The job ID comes only from the job token of the principal. | `TestServiceTakesJobIDFromTokenOnly` calls the service with a job ID from another source, the handler skipped, and gets `changeorder.ErrInvalid`. | The denied audit entry of the create. |
+| change order handler (job ID) | A create body that carries a job ID field is refused with 400. | `TestCreateRefusesJobIDInBody` sends a body with the field `discoveryJob`, the service skipped. | The denied audit entry of the create. |
+| change order service (job ID) | The input type has no job ID field, so the structure makes a job ID from the caller impossible. The service reads the stored job by the job ID of the principal, and refuses a job that does not exist, is not of the kind discovery, is not running, is in another namespace than the path, or already has a change order. A read error or an unknown kind is refused. | `TestServiceChecksJobOfToken` calls the service with the handler skipped, one case for each refusal, and gets `changeorder.ErrInvalid`. The removal test removes the check and sees each case pass. | One denied audit entry for each case. |
+| change order handler (plain units) | A discovery job token that sends `units` with no `discoveredUnits` is refused with 400. | `TestCreateRefusesPlainUnitsFromDiscoveryToken` sends a plain `units` list with a discovery job token, the service skipped. | The denied audit entry of the create. |
 | change order handler (discovery fields) | `discoveredUnits` or `edges` from a person, or from a token that is not a discovery job token, is refused with 400. | `TestCreateRefusesDiscoveryFieldsWithoutDiscoveryToken` sends both fields with a person session and with a unit job token, the service skipped. | The denied audit entry of the create. |
 | change order service (discovery fields) | The same refusal, with `changeorder.ErrInvalid`. | `TestServiceRefusesDiscoveryFieldsWithoutDiscoveryToken` calls the service with a person and with a unit job token, the handler skipped. | The denied audit entry of the create. |
 | sandbox | The discovery step has the sandbox of every step: no state write. | `TestDiscoveryStepWritesNoState` runs a hook that tries a state write. | The denied audit entry of the state write. |
