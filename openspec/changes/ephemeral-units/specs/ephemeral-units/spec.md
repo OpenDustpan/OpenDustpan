@@ -266,7 +266,7 @@ When a Developer requests an ephemeral unit in a namespace that has no runner po
 
 #### Scenario: Caller without the action gets the existing denial
 - **WHEN** a caller without the create action requests an ephemeral unit in a namespace with no runner pool for jobs
-- **THEN** the server answers 403, not 409, and makes no unit and stores no expiry.
+- **THEN** the server answers with the existing denial, 403, or 404 when the caller cannot read the namespace, never 409, and makes no unit and stores no expiry.
 
 ### Requirement: Expiry without a runner pool
 
