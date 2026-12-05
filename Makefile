@@ -410,11 +410,15 @@ test-docs: ## The Go tests that compare code with the docs; the lint job of CI r
 # STORE_TEST_SHARD selects one shard of the top-level tests of the store
 # package, for example STORE_TEST_SHARD=2/3. Each shard of a store job of CI
 # sets it. scripts/go-test-shard.py gives each shard about the same test time
-# from scripts/store-test-times-$(STORE).txt. Each shard is a process of its
-# own: the SQLite driver takes one lock of the process for each memory
-# allocation, so more processes run more cases at a time. Empty means the
-# whole package.
+# from the time file STORE_TEST_TIMES. Each shard is a process of its own: the
+# SQLite driver takes one lock of the process for each memory allocation, so
+# more processes run more cases at a time. Empty means the whole package.
 STORE_TEST_SHARD ?=
+
+# STORE_TEST_TIMES names the time file of the store shards. The test-times job
+# of CI gets it from the newest run on main (.github/actions/test-times-save).
+# Empty means no time file: each test goes to a shard by the hash of its name.
+STORE_TEST_TIMES ?=
 
 # STORE_TEST_JSON names a file for the go test -json output of a shard. The
 # terminal still shows the text of a run without -v
@@ -430,7 +434,7 @@ ifeq ($(strip $(STORE_TEST_SHARD)),)
 	go test $(RACE_TEST_FLAGS) $(GO_TEST_COUNT) -parallel $(STORE_TEST_PARALLEL) -timeout $(STORE_TEST_TIMEOUT) ./internal/store/$(STORE)/
 else
 	python3 -I scripts/go-test-shard.py --selftest
-	tests=$$(go test $(RACE_TEST_FLAGS) -list '.*' ./internal/store/$(STORE)/ | grep '^Test' | python3 -I scripts/go-test-shard.py --times scripts/store-test-times-$(STORE).txt $(STORE_TEST_SHARD)) || exit 1; \
+	tests=$$(go test $(RACE_TEST_FLAGS) -list '.*' ./internal/store/$(STORE)/ | grep '^Test' | python3 -I scripts/go-test-shard.py --times $(if $(strip $(STORE_TEST_TIMES)),"$(STORE_TEST_TIMES)",/dev/null) $(STORE_TEST_SHARD)) || exit 1; \
 	test -n "$$tests" || { echo "test-ci-store: no test in shard $(STORE_TEST_SHARD)"; exit 1; }; \
 	run="^($$(echo $$tests | tr ' ' '|'))$$"; \
 	if [ -z "$(STORE_TEST_JSON)" ]; then \
@@ -473,11 +477,15 @@ E2E_TEST_JSON ?=
 # E2E_SHARD selects one shard of the top-level e2e tests, for example
 # E2E_SHARD=2/3. Each shard of the e2e job of CI sets it, on a runner of its
 # own: the suite is bound by the CPU of one runner. scripts/go-test-shard.py
-# gives each shard about the same test time from scripts/e2e-test-times.txt.
+# gives each shard about the same test time from the time file E2E_TEST_TIMES.
 # A shard runs no report check (E2E_REPORT_CHECKS=later): the e2e job runs
 # make e2e-report-checks on the reports of all shards. Empty means the whole
 # suite, with the report checks at the end of TestCLIs.
 E2E_SHARD ?=
+
+# E2E_TEST_TIMES names the time file of the e2e shards, as STORE_TEST_TIMES
+# does for the store shards. Empty means no time file.
+E2E_TEST_TIMES ?=
 
 E2E_GO_TEST = go test $(if $(strip $(E2E_TEST_JSON)),-json) -tags e2e $(RACE_TEST_FLAGS) -count=1 -parallel 16 -timeout 60m
 E2E_TEXT = $(if $(strip $(E2E_TEST_JSON)),python3 -I scripts/go-test-json-text.py --slowest 25 --run "$(E2E_TEST_JSON)" --)
@@ -489,7 +497,7 @@ endif
 ifeq ($(strip $(E2E_SHARD)),)
 	$(E2E_TEXT) $(E2E_GO_TEST) ./e2e/...
 else
-	@tests=$$(go test -tags e2e $(RACE_TEST_FLAGS) -list '.*' ./e2e/... | grep '^Test' | grep -vx 'TestReportChecks' | sort -u | python3 -I scripts/go-test-shard.py --times scripts/e2e-test-times.txt $(E2E_SHARD)) || exit 1; \
+	@tests=$$(go test -tags e2e $(RACE_TEST_FLAGS) -list '.*' ./e2e/... | grep '^Test' | grep -vx 'TestReportChecks' | sort -u | python3 -I scripts/go-test-shard.py --times $(if $(strip $(E2E_TEST_TIMES)),"$(E2E_TEST_TIMES)",/dev/null) $(E2E_SHARD)) || exit 1; \
 	test -n "$$tests" || { echo "e2e: no test in shard $(E2E_SHARD)"; exit 1; }; \
 	E2E_REPORT_CHECKS=later exec $(E2E_TEXT) $(E2E_GO_TEST) -run "^($$(echo $$tests | tr ' ' '|'))$$" ./e2e/...
 endif
