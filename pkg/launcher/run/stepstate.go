@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"strconv"
@@ -19,6 +18,16 @@ const (
 	stepStarting = "starting"
 	stepRunning  = "running"
 	stepDone     = "done"
+)
+
+// Limits and modes of the state files.
+const (
+	stepStateMode   = 0o600
+	sha256HexLength = 64
+	bootIDMaxLength = 64
+	minStatFields   = 20
+	startFieldIndex = 19
+	groupFieldIndex = 2
 )
 
 // Step state errors.
@@ -50,50 +59,58 @@ type StepState struct {
 	Reported    bool   `json:"reported,omitempty"`
 }
 
+// The operations of the store that a test can fail.
+const (
+	opLoad  = "load"
+	opStore = "store"
+)
+
 // StepStore keeps the local step state files inside one directory. Every
 // file call goes through the os.Root of that directory, and every name is
 // checked with job.ValidStepName first.
 type StepStore struct {
 	root *os.Root
+	// fault fails one operation. A test sets it; nil is no fault.
+	fault func(op string) error
 }
 
 // NewStepState returns the store of the step state files in root. The caller
 // owns root and closes it after the store.
 func NewStepState(root *os.Root) *StepStore {
-	return &StepStore{root: root}
+	return &StepStore{root: root, fault: nil}
 }
 
 // Close closes the root of the store.
 func (s *StepStore) Close() error {
-	return s.root.Close()
-}
-
-// fileName returns the file name of the step name, or ErrStepID.
-func (s *StepStore) fileName(name string) (string, error) {
-	// Defense in depth: the caller checks the name of the step too; this
-	// check stays so that a hostile name never reaches the file system.
-	if !job.ValidStepName(name) {
-		return "", fmt.Errorf("%w: %q", ErrStepID, name)
+	if s == nil || s.root == nil {
+		return fmt.Errorf("%w: the store has no directory", ErrStepState)
 	}
 
-	return name, nil
+	if err := s.root.Close(); err != nil {
+		return fmt.Errorf("close the step state root: %w", err)
+	}
+
+	return nil
 }
 
 // Load reads the state of the step called name. A missing file returns an
 // error that wraps os.ErrNotExist.
 func (s *StepStore) Load(name string) (StepState, error) {
+	if err := s.fail(opLoad); err != nil {
+		return StepState{}, fmt.Errorf("read the state of step %q: %w", name, err)
+	}
+
 	file, err := s.fileName(name)
 	if err != nil {
 		return StepState{}, err
 	}
 
-	f, err := s.root.Open(file)
+	raw, err := s.root.ReadFile(file)
 	if err != nil {
-		return StepState{}, fmt.Errorf("open the state of step %q: %w", name, err)
+		return StepState{}, fmt.Errorf("read the state of step %q: %w", name, err)
 	}
-	defer func() { _ = f.Close() }()
 
-	dec := json.NewDecoder(f)
+	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 
 	var st StepState
@@ -110,6 +127,10 @@ func (s *StepStore) Load(name string) (StepState, error) {
 
 // Store writes the state of the step called name.
 func (s *StepStore) Store(name string, st StepState) error {
+	if err := s.fail(opStore); err != nil {
+		return fmt.Errorf("store the state of step %q: %w", name, err)
+	}
+
 	file, err := s.fileName(name)
 	if err != nil {
 		return err
@@ -120,27 +141,7 @@ func (s *StepStore) Store(name string, st StepState) error {
 		return fmt.Errorf("step %q: %w", name, err)
 	}
 
-	raw, err := json.Marshal(st)
-	if err != nil {
-		return fmt.Errorf("encode the state of step %q: %w", name, err)
-	}
-
-	f, err := s.root.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
-	if err != nil {
-		return fmt.Errorf("open the state of step %q for writing: %w", name, err)
-	}
-
-	if _, err = f.Write(raw); err != nil {
-		_ = f.Close()
-
-		return fmt.Errorf("write the state of step %q: %w", name, err)
-	}
-
-	if err = f.Close(); err != nil {
-		return fmt.Errorf("close the state of step %q: %w", name, err)
-	}
-
-	return nil
+	return s.writeFile(file, st)
 }
 
 // Remove removes the state file of the step called name. A missing file is
@@ -158,9 +159,70 @@ func (s *StepStore) Remove(name string) error {
 	return nil
 }
 
+// writeFile writes st to the file named file below the root. It makes no ID
+// check: the os.Root contains the path on its own. Only Store calls it with
+// a name that fileName checked; a test calls it directly to prove the root
+// layer alone.
+func (s *StepStore) writeFile(file string, st StepState) error {
+	raw, err := json.Marshal(st)
+	if err != nil {
+		return fmt.Errorf("encode the state of step %q: %w", st.Name, err)
+	}
+
+	f, err := s.root.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, stepStateMode)
+	if err != nil {
+		return fmt.Errorf("open the state of step %q for writing: %w", st.Name, err)
+	}
+
+	if _, err = f.Write(raw); err != nil {
+		closeErr := f.Close()
+
+		return fmt.Errorf("write the state of step %q: %w", st.Name, errors.Join(err, closeErr))
+	}
+
+	if err = f.Close(); err != nil {
+		return fmt.Errorf("close the state of step %q: %w", st.Name, err)
+	}
+
+	return nil
+}
+
+// fail returns the fault of op, or nil.
+func (s *StepStore) fail(op string) error {
+	if s.fault == nil {
+		return nil
+	}
+
+	return s.fault(op)
+}
+
+// fileName returns the file name of the step name, or ErrStepID.
+func (s *StepStore) fileName(name string) (string, error) {
+	// Defense in depth: the caller checks the name of the step too; this
+	// check stays so that a hostile name never reaches the file system.
+	if !job.ValidStepName(name) {
+		return "", fmt.Errorf("%w: %q", ErrStepID, name)
+	}
+
+	return name, nil
+}
+
 // validate checks the values of a state file. A value that the launcher did
 // not store fails closed.
 func (s StepState) validate() error {
+	if err := s.validateNameState(); err != nil {
+		return err
+	}
+
+	if err := s.validateLog(); err != nil {
+		return err
+	}
+
+	return s.validateProcess()
+}
+
+// validateNameState checks the name, the state and the exit code.
+func (s StepState) validateNameState() error {
 	if !job.ValidStepName(s.Name) {
 		return fmt.Errorf("%w: name %q", ErrStepID, s.Name)
 	}
@@ -175,6 +237,11 @@ func (s StepState) validate() error {
 		return fmt.Errorf("%w: exit code %d", ErrStepState, s.ExitCode)
 	}
 
+	return nil
+}
+
+// validateLog checks the log sequence, the count and the hash.
+func (s StepState) validateLog() error {
 	if s.NextLogSeq < 0 || s.LogChunks < 0 || s.NextLogSeq < s.LogChunks {
 		return fmt.Errorf("%w: log sequence %d and %d chunks", ErrStepState, s.NextLogSeq, s.LogChunks)
 	}
@@ -183,6 +250,11 @@ func (s StepState) validate() error {
 		return fmt.Errorf("%w: log hash", ErrStepState)
 	}
 
+	return nil
+}
+
+// validateProcess checks the process identity of a running step.
+func (s StepState) validateProcess() error {
 	if s.Pid < 0 {
 		return fmt.Errorf("%w: pid %d", ErrStepState, s.Pid)
 	}
@@ -191,14 +263,21 @@ func (s StepState) validate() error {
 		return fmt.Errorf("%w: boot ID", ErrStepState)
 	}
 
-	if s.PidStart != "" {
-		if _, ok := bootIDIn(s.PidStart); !ok {
-			return fmt.Errorf("%w: process start", ErrStepState)
-		}
+	if s.PidStart == "" {
+		return nil
+	}
 
-		if _, ok := startIn(s.PidStart); !ok {
-			return fmt.Errorf("%w: process start", ErrStepState)
-		}
+	boot, ok := bootIDIn(s.PidStart)
+	if !ok {
+		return fmt.Errorf("%w: process start", ErrStepState)
+	}
+
+	if s.BootID != "" && s.BootID != boot {
+		return fmt.Errorf("%w: process start boot ID", ErrStepState)
+	}
+
+	if _, ok = startIn(s.PidStart); !ok {
+		return fmt.Errorf("%w: process start", ErrStepState)
 	}
 
 	return nil
@@ -206,7 +285,7 @@ func (s StepState) validate() error {
 
 // validSum reports whether s is a lowercase hex SHA-256.
 func validSum(s string) bool {
-	if len(s) != 64 {
+	if len(s) != sha256HexLength {
 		return false
 	}
 
@@ -224,7 +303,7 @@ func validSum(s string) bool {
 // and hyphens. A slash or a dot would change the meaning of a path or a
 // file name, so the check refuses both.
 func validBootID(s string) bool {
-	if s == "" || len(s) > 64 {
+	if s == "" || len(s) > bootIDMaxLength {
 		return false
 	}
 
@@ -292,11 +371,16 @@ func readProcessIdentity(pid int) (processIdentity, error) {
 	if err != nil {
 		return processIdentity{}, fmt.Errorf("open /proc: %w", err)
 	}
-	defer func() { _ = root.Close() }()
 
-	_, start, err := readGroupAndStart(root, pid)
-	if err != nil {
-		return processIdentity{}, err
+	_, start, readErr := readGroupAndStart(root, pid)
+
+	closeErr := root.Close()
+	if readErr != nil {
+		return processIdentity{}, readErr
+	}
+
+	if closeErr != nil {
+		return processIdentity{}, fmt.Errorf("close /proc: %w", closeErr)
 	}
 
 	return processIdentity{bootID: bootID, start: start}, nil
@@ -309,15 +393,9 @@ func readGroupAndStart(root *os.Root, pid int) (int, string, error) {
 		return 0, "", fmt.Errorf("%w: pid %d", ErrStepState, pid)
 	}
 
-	f, err := root.Open(strconv.Itoa(pid) + "/stat")
+	raw, err := root.ReadFile(strconv.Itoa(pid) + "/stat")
 	if err != nil {
-		return 0, "", err
-	}
-	defer func() { _ = f.Close() }()
-
-	raw, err := io.ReadAll(f)
-	if err != nil {
-		return 0, "", err
+		return 0, "", fmt.Errorf("read the stat of pid %d: %w", pid, err)
 	}
 
 	group, start, ok := parseStat(raw)
@@ -336,18 +414,18 @@ func parseStat(raw []byte) (int, string, bool) {
 	}
 
 	fields := strings.Fields(string(raw[i+1:]))
-	// fields[0] is the state, fields[2] the process group, and fields[19]
-	// the start time of the process.
-	if len(fields) < 20 {
+	// fields[0] is the state, fields[groupFieldIndex] the process group,
+	// and fields[startFieldIndex] the start time of the process.
+	if len(fields) < minStatFields {
 		return 0, "", false
 	}
 
-	group, err := strconv.Atoi(fields[2])
+	group, err := strconv.Atoi(fields[groupFieldIndex])
 	if err != nil || group <= 0 {
 		return 0, "", false
 	}
 
-	return group, fields[19], true
+	return group, fields[startFieldIndex], true
 }
 
 // scanGroupMembers returns the process IDs of root whose process group is
@@ -360,7 +438,7 @@ func scanGroupMembers(root *os.Root, pgid int) ([]int, error) {
 
 	entries, err := fs.ReadDir(root.FS(), ".")
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("scan the process group %d: %w", pgid, err)
 	}
 
 	members := make([]int, 0, len(entries))

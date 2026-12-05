@@ -91,8 +91,14 @@ const (
 // step.
 const notePrefix = "dustpan-launcher: "
 
+// errWorkDir reports a work directory that the launcher cannot use.
+var errWorkDir = errors.New("the work directory is not valid")
+
 // Run runs one phase and returns the exit code of the launcher.
 func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
+	// Defense in depth: cmd/dustpan-launcher makes both values and refuses
+	// to call Run without them; this check stays so that a new caller cannot
+	// run a step with no resume state or no audit record.
 	if cfg == nil || cfg.StepState == nil || cfg.Audit == nil {
 		logger(cfg).WarnContext(ctx, "the launcher has no step state or audit")
 
@@ -116,6 +122,8 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 		tmp:          "",
 		processIdent: readProcessIdentity,
 		kill:         syscall.Kill,
+		now:          time.Now,
+		claimKey:     nil,
 	}
 
 	if err := r.prepareDirs(); err != nil {
@@ -132,13 +140,23 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 	r.sess = sess
 	r.profile = sess.Assignment.Profile
 	r.claim = sess.Assignment.Job + "/" + sess.Assignment.Phase
+	r.claimKey = sess.ClaimKey
+
+	// The token owns the claim that the open exchange named. A claim that
+	// does not pass the check at open stops the launcher before a step.
+	if err := r.authorizeClaimAtUse(r.claim); err != nil {
+		r.markLost()
+		r.log.WarnContext(ctx, "the claim of the session is not valid", slog.Any("error", err))
+
+		return launcher.ExitClaimLost
+	}
 
 	return r.runPhase(ctx)
 }
 
 // logger returns the logger of cfg, or a logger that writes nothing.
 func logger(cfg *Config) *slog.Logger {
-	if cfg.Logger == nil {
+	if cfg == nil || cfg.Logger == nil {
 		return slog.New(slog.DiscardHandler)
 	}
 
@@ -164,6 +182,11 @@ type phaseRun struct {
 	processIdent func(pid int) (processIdentity, error)
 	// kill sends a signal. A test replaces it.
 	kill func(pid int, sig syscall.Signal) error
+	// now returns the time of the step state. A test replaces it.
+	now func() time.Time
+	// claimKey returns the key of the claim of the session. A test replaces
+	// it to prove the check at use on its own.
+	claimKey func() (string, error)
 	// mu guards lost and canceled, which the renewal sets.
 	mu       sync.Mutex
 	lost     bool
@@ -182,6 +205,10 @@ func (r *phaseRun) prepareDirs() error {
 		return fmt.Errorf("%w: the work directory is not an absolute path", launcher.ErrUsage)
 	}
 
+	// Defense in depth: cmd/dustpan-launcher/newStepState refuses the same
+	// work directory before it calls Run; this check stays so that a caller
+	// of Run cannot make the checkout, the home and the temporary directory
+	// under the root.
 	if filepath.Clean(r.cfg.WorkDir) == string(filepath.Separator) {
 		return fmt.Errorf("%w: the work directory is the root; set --work-dir", launcher.ErrUsage)
 	}
@@ -191,8 +218,11 @@ func (r *phaseRun) prepareDirs() error {
 		return fmt.Errorf("open the work directory %q, and set --work-dir: %w", r.cfg.WorkDir, err)
 	}
 
+	// Defense in depth: the work directory must exist and be a directory
+	// before the launcher makes the three directories below it; this check
+	// stays so that a file that the flag names cannot become a checkout.
 	if !info.IsDir() {
-		return fmt.Errorf("the work directory %q is not a directory; set --work-dir", r.cfg.WorkDir)
+		return fmt.Errorf("%w: %q is not a directory; set --work-dir", errWorkDir, r.cfg.WorkDir)
 	}
 
 	r.checkout = filepath.Join(r.cfg.WorkDir, "checkout")
@@ -244,6 +274,10 @@ func (r *phaseRun) open(ctx context.Context) (*session.Session, launcher.ExitCod
 			if !sleep(ctx, r.cfg.Stop, versionAheadWait) {
 				return nil, launcher.ExitHandoff
 			}
+		case errors.Is(err, session.ErrClaimLost):
+			r.log.WarnContext(ctx, "the claim of the session is lost", slog.Any("error", err))
+
+			return nil, launcher.ExitClaimLost
 		case errors.Is(err, session.ErrVersionUnsupported):
 			r.log.WarnContext(ctx, "the server refused the release of the launcher", slog.Any("error", err))
 

@@ -35,7 +35,7 @@ git.
 | --- | --- |
 | `--server` | The URL of the server, with `https`, and with no user, query or fragment. Use the public URL of the server: the session exchange signs it. |
 | `--handoff` | How the launcher gets the handoff token: `pipe`, `stdin`, `kubernetes` or `vsock`. |
-| `--work-dir` | The directory of the checkout, the home directory and the temporary directory of the steps. The default is `/dustpan/work`. |
+| `--work-dir` | The directory of the checkout, the home directory and the temporary directory of the steps. The default is `/dustpan/work`. The directory must exist before the launcher starts, and the launcher does not create it. A missing directory stops the launcher with the sandbox exit code 67 and an error that names the directory and `--work-dir`. |
 | `--secrets-dir` | The memory-backed volume of the credential files. The default is `/dustpan/secrets`. It must be on `tmpfs` or `ramfs`. |
 | `--coordinator`, `--ca-file`, `--token-file` | For the handoff `kubernetes` only. |
 

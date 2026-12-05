@@ -109,7 +109,7 @@ func TestTheBinary(t *testing.T) {
 			text string
 		}{"secrets on a disk", nil, []string{
 			"run", "--server", "https://127.0.0.1:1", "--handoff", "pipe",
-			"--secrets-dir", disk,
+			"--secrets-dir", disk, "--work-dir", t.TempDir(),
 		}, launcher.ExitSandbox, "tmpfs"})
 	}
 

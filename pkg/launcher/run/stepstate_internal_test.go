@@ -3,6 +3,7 @@ package run
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -74,48 +75,55 @@ func TestStepStateRefusesHostileFile(t *testing.T) {
 			"a bad name",
 			"../escape", `{"name":"../escape","state":"done","exitCode":0,"nextLogSeq":0,"logChunks":0}`, ErrStepID,
 		},
+		{
+			"an exit code above the bound",
+			"step", `{"name":"step","state":"done","exitCode":256,"nextLogSeq":0,"logChunks":0}`, ErrStepState,
+		},
+		{
+			"an exit code below the bound",
+			"step", `{"name":"step","state":"done","exitCode":-2,"nextLogSeq":0,"logChunks":0}`, ErrStepState,
+		},
+		{
+			"a hash that is not hex",
+			"step", `{"name":"step","state":"done","exitCode":0,"nextLogSeq":1,"logChunks":1,` +
+				`"logSha256":"zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"}`,
+			ErrStepState,
+		},
+		{
+			"a next sequence below the chunk count",
+			"step", `{"name":"step","state":"done","exitCode":0,"nextLogSeq":0,"logChunks":1}`, ErrStepState,
+		},
+		{
+			"a negative pid",
+			"step", `{"name":"step","state":"running","exitCode":-1,"nextLogSeq":0,"logChunks":0,"pid":-1}`,
+			ErrStepState,
+		},
+		{
+			"a start time that is not a number",
+			"step", `{"name":"step","state":"running","exitCode":-1,"nextLogSeq":0,"logChunks":0,"pid":42,` +
+				`"pidStart":"0123abcd-0000:12x","bootID":"0123abcd-0000"}`,
+			ErrStepState,
+		},
+		{
+			"a process start with another boot ID",
+			"step", `{"name":"step","state":"running","exitCode":-1,"nextLogSeq":0,"logChunks":0,"pid":42,` +
+				`"pidStart":"0123abcd-0000:42","bootID":"ffff0000-1111"}`,
+			ErrStepState,
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			root, err := os.OpenRoot(t.TempDir())
-			if err != nil {
-				t.Fatalf("open the root: %v", err)
-			}
-			t.Cleanup(func() {
-				if closeErr := root.Close(); closeErr != nil {
-					t.Errorf("close the root: %v", closeErr)
-				}
-			})
-
-			store := NewStepState(root)
-
-			if !strings.Contains(tt.file, "/") {
-				if err = root.WriteFile(tt.file, []byte(tt.state), 0o600); err != nil {
-					t.Fatalf("write the hostile state: %v", err)
-				}
-			}
-
-			_, err = store.Load(tt.file)
-			if !errors.Is(err, tt.want) {
-				t.Fatalf("Load = %v, want %v", err, tt.want)
-			}
-
-			if strings.Contains(tt.file, "/") {
-				if _, statErr := root.Stat("escape"); statErr == nil {
-					t.Fatal("the store made a file outside its directory")
-				}
-			}
+			checkHostileState(t, tt.file, tt.state, tt.want)
 		})
 	}
 }
 
-// TestStepStateRootRefusesEscape checks that a name that leaves the steps
-// directory is refused even before the os root sees it.
-func TestStepStateRootRefusesEscape(t *testing.T) {
-	t.Parallel()
+// checkHostileState loads one hostile state file and checks the refusal.
+func checkHostileState(t *testing.T, file, state string, want error) {
+	t.Helper()
 
 	root, err := os.OpenRoot(t.TempDir())
 	if err != nil {
@@ -129,12 +137,62 @@ func TestStepStateRootRefusesEscape(t *testing.T) {
 
 	store := NewStepState(root)
 
-	err = store.Store("../escape", StepState{Name: "../escape", State: stepDone})
-	if !errors.Is(err, ErrStepID) {
-		t.Fatalf("Store = %v, want ErrStepID", err)
+	hostile := strings.Contains(file, "/")
+	if !hostile {
+		if err = root.WriteFile(file, []byte(state), 0o600); err != nil {
+			t.Fatalf("write the hostile state: %v", err)
+		}
+	}
+
+	_, err = store.Load(file)
+	if !errors.Is(err, want) {
+		t.Fatalf("Load = %v, want %v", err, want)
+	}
+
+	if !hostile {
+		return
 	}
 
 	if _, statErr := root.Stat("escape"); statErr == nil {
+		t.Fatal("the store made a file outside its directory")
+	}
+}
+
+// TestStepStateRootRefusesEscape checks the os root layer on its own: it
+// calls the file writer with the ID check bypassed, and the root refuses
+// the escape.
+func TestStepStateRootRefusesEscape(t *testing.T) {
+	t.Parallel()
+
+	parent := t.TempDir()
+	steps := filepath.Join(parent, "steps")
+
+	if err := os.Mkdir(steps, 0o700); err != nil {
+		t.Fatalf("make the steps directory: %v", err)
+	}
+
+	root, err := os.OpenRoot(steps)
+	if err != nil {
+		t.Fatalf("open the steps root: %v", err)
+	}
+	t.Cleanup(func() {
+		if closeErr := root.Close(); closeErr != nil {
+			t.Errorf("close the steps root: %v", closeErr)
+		}
+	})
+
+	store := NewStepState(root)
+
+	err = store.writeFile("../escape", StepState{
+		Name: "../escape", State: stepDone, ExitCode: 0, Reason: "", StartedAt: "", FinishedAt: "",
+		NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 0, PidStart: "", BootID: "",
+		Reported: false,
+	})
+	if err == nil {
+		t.Fatal("writeFile = nil error, want the os root to refuse the escape")
+	}
+
+	if _, statErr := os.Stat(filepath.Join(parent, "escape")); statErr == nil {
 		t.Fatal("the store made a file outside its directory")
 	}
 }

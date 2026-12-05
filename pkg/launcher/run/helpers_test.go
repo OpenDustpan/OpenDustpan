@@ -67,7 +67,21 @@ func stepProgram(mode string) {
 		if _, err := fmt.Fprintln(os.Stdout, strings.Join(names, " ")); err != nil {
 			return
 		}
+	case "sigterm", "sigkill":
+		signalSelf(mode)
 	default:
+	}
+}
+
+// signalSelf ends the process with SIGTERM, or with SIGKILL for sigkill.
+func signalSelf(mode string) {
+	sig := syscall.SIGTERM
+	if mode == "sigkill" {
+		sig = syscall.SIGKILL
+	}
+
+	if err := syscall.Kill(os.Getpid(), sig); err != nil {
+		return
 	}
 }
 
@@ -86,6 +100,8 @@ type fakeServer struct {
 	begin func(name string) *session.Response
 	// logAnswer replaces the answer to a log chunk when it is not nil.
 	logAnswer func(name string, seq int) *session.Response
+	// endAnswer replaces the answer to the end of a step when it is not nil.
+	endAnswer *session.Response
 	// finishAnswer replaces the answer to the finish when it is not nil.
 	finishAnswer *session.Response
 	renewals     int
@@ -104,8 +120,9 @@ func newFake(steps ...protocol.Step) *fakeServer {
 			ServerURL: server, Source: nil, Steps: steps, Plan: nil, GitCredentials: "none", GitHelper: "",
 			Profile: "",
 		},
-		openAnswer: nil, renew: nil, begin: nil, logAnswer: nil, finishAnswer: nil, renewals: 0, begun: nil,
-		logs: map[string][][]byte{}, ends: map[string]protocol.StepEnd{}, finish: nil, finishes: 0,
+		openAnswer: nil, renew: nil, begin: nil, logAnswer: nil, endAnswer: nil, finishAnswer: nil, renewals: 0,
+		begun: nil,
+		logs:  map[string][][]byte{}, ends: map[string]protocol.StepEnd{}, finish: nil, finishes: 0,
 	}
 }
 
@@ -227,6 +244,10 @@ func (f *fakeServer) step(req *session.Request) (*session.Response, error) {
 	case action == "begin":
 		f.begun = append(f.begun, name)
 	case action == "end":
+		if f.endAnswer != nil {
+			return f.endAnswer, nil
+		}
+
 		var end protocol.StepEnd
 		if !decode(req.Body, &end) {
 			return refusal(400, protocol.ErrorInvalid), nil
@@ -307,14 +328,6 @@ func (a *recordingAudit) RecordStepRefusal(_ context.Context, claim, step, reaso
 	a.calls = append(a.calls, auditRefusal{claim: claim, step: step, reason: reason})
 
 	return nil
-}
-
-// refusals returns the recorded refusals.
-func (a *recordingAudit) refusals() []auditRefusal {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-
-	return slices.Clone(a.calls)
 }
 
 // stepStore returns the step store of workDir, and makes the steps directory.

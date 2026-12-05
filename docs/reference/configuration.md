@@ -278,6 +278,7 @@ Each client command takes only the flags in its row:
 | `opendustpan backup check --backup <id>` | `--server`, `--ca-file`, `--backup` |
 | `opendustpan restore --backup <id>` | `--server`, `--ca-file`, `--backup`, `--check-only`, `--force` |
 | `opendustpan store check --target <blobs|backup>` | `--server`, `--ca-file`, `--target` |
+| `opendustpan job steps validate <file>` | (none) |
 | `opendustpan upgrade check` | `--server`, `--ca-file` |
 | `opendustpan audit-chain status` | `--server`, `--ca-file` |
 | `opendustpan audit-chain approve` | (none) |

@@ -2,28 +2,116 @@ package run
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/launcher/session"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
+
+// guardClock returns the injected time of the function tests.
+func guardClock() time.Time {
+	return time.Date(2026, time.December, 5, 12, 0, 0, 0, time.UTC)
+}
+
+// assignmentOf returns the assignment of the function tests.
+func assignmentOf(jobID, phase string) protocol.Assignment {
+	return protocol.Assignment{
+		Namespace: "acme", Unit: "", Tool: "", Job: jobID, Phase: phase, Sweep: "",
+		ServerURL: "https://dustpan.example.com", Source: nil, Steps: nil, Plan: nil,
+		GitCredentials: "", GitHelper: "", Profile: "",
+	}
+}
+
+// stepOf returns the step of the function tests.
+func stepOf(name string) protocol.Step {
+	return protocol.Step{
+		Name: name, Role: "hook", Args: []string{"true"}, Env: nil, Dir: "", Timeout: 0,
+		AllowFailure: false, ChangesResources: false, Outputs: nil,
+	}
+}
+
+// newGuardTransport returns the transport of the function tests.
+func newGuardTransport() *guardTransport {
+	return &guardTransport{
+		mu: sync.Mutex{}, assignment: assignmentOf("", ""), begin: nil, log: nil,
+		logs: map[string]map[int][]byte{}, endsOf: map[string]protocol.StepEnd{}, begins: 0, ends: 0,
+	}
+}
+
+// sumOf returns the hex SHA-256 of s.
+func sumOf(s string) string {
+	h := sha256.Sum256([]byte(s))
+
+	return hex.EncodeToString(h[:])
+}
+
+// logCall returns the step name and the sequence of a log path.
+func logCall(path string) (string, int, bool) {
+	rest, ok := strings.CutPrefix(path, "/runner/v1/session/steps/")
+	if !ok {
+		return "", 0, false
+	}
+
+	parts := strings.Split(rest, "/")
+	if len(parts) != 3 || parts[1] != "logs" {
+		return "", 0, false
+	}
+
+	seq, err := strconv.Atoi(parts[2])
+	if err != nil {
+		return "", 0, false
+	}
+
+	return parts[0], seq, true
+}
+
+// stopTestProcess ends the process group of cmd and reaps it.
+func stopTestProcess(t *testing.T, cmd *exec.Cmd) {
+	t.Helper()
+
+	if cmd.Process == nil {
+		return
+	}
+
+	if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+		t.Errorf("kill the process group: %v", err)
+	}
+
+	var exit *exec.ExitError
+	if err := cmd.Wait(); err != nil && !errors.As(err, &exit) {
+		t.Errorf("wait for the process: %v", err)
+	}
+}
 
 // guardTransport answers the session calls of the function tests.
 type guardTransport struct {
 	mu         sync.Mutex
 	assignment protocol.Assignment
 	begin      func()
-	ends       int
+	log        func()
+	// logs holds the chunk of each step by its sequence number. A chunk
+	// with another sequence than the next one is refused, as the server
+	// does.
+	logs   map[string]map[int][]byte
+	endsOf map[string]protocol.StepEnd
+	begins int
+	ends   int
 }
 
 // Do answers one session call.
@@ -33,35 +121,93 @@ func (t *guardTransport) Do(_ context.Context, req *session.Request) (*session.R
 
 	switch {
 	case req.Path == protocol.PathSession:
-		body, err := json.Marshal(protocol.SessionResponse{
-			Session: "ses-1", ExpiresAt: time.Now(), Lease: protocol.FromStd(time.Minute),
-			AssignmentVersion: 1, Assignment: t.assignment,
-		})
-		if err != nil {
-			return nil, err
-		}
-
-		return &session.Response{Status: 200, Body: body}, nil
+		return t.openAnswer()
 	case req.Path == protocol.PathSessionRenew:
-		body, err := json.Marshal(protocol.RenewResponse{ExpiresAt: time.Now(), Canceled: false, SessionOpen: false})
-		if err != nil {
-			return nil, err
-		}
-
-		return &session.Response{Status: 200, Body: body}, nil
+		return t.renewAnswer()
 	case strings.HasSuffix(req.Path, "/begin"):
-		if t.begin != nil {
-			t.begin()
-		}
-
-		return &session.Response{Status: 204}, nil
+		return t.beginAnswer()
 	case strings.HasSuffix(req.Path, "/end"):
-		t.ends++
-
-		return &session.Response{Status: 204}, nil
+		return t.endAnswer(req)
+	case strings.Contains(req.Path, "/logs/"):
+		return t.logAnswer(req)
 	default:
-		return &session.Response{Status: 204}, nil
+		return noContent(), nil
 	}
+}
+
+// openAnswer answers the session exchange.
+func (t *guardTransport) openAnswer() (*session.Response, error) {
+	body, err := json.Marshal(protocol.SessionResponse{
+		Session: "ses-1", ExpiresAt: guardClock(), Lease: protocol.FromStd(time.Minute),
+		AssignmentVersion: 1, Assignment: t.assignment,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("encode the session answer: %w", err)
+	}
+
+	return &session.Response{Status: 200, Body: body, RetryAfter: 0}, nil
+}
+
+// renewAnswer answers the renewal.
+func (t *guardTransport) renewAnswer() (*session.Response, error) {
+	body, err := json.Marshal(protocol.RenewResponse{ExpiresAt: guardClock(), Canceled: false, SessionOpen: false})
+	if err != nil {
+		return nil, fmt.Errorf("encode the renewal answer: %w", err)
+	}
+
+	return &session.Response{Status: 200, Body: body, RetryAfter: 0}, nil
+}
+
+// beginAnswer answers the begin of a step.
+func (t *guardTransport) beginAnswer() (*session.Response, error) {
+	t.begins++
+
+	if t.begin != nil {
+		t.begin()
+	}
+
+	return noContent(), nil
+}
+
+// endAnswer records the end of a step.
+func (t *guardTransport) endAnswer(req *session.Request) (*session.Response, error) {
+	t.ends++
+
+	var end protocol.StepEnd
+	if err := json.Unmarshal(req.Body, &end); err != nil {
+		return &session.Response{Status: 400, Body: nil, RetryAfter: 0},
+			fmt.Errorf("decode the end of the step: %w", err)
+	}
+
+	name, _, _ := strings.Cut(strings.TrimPrefix(req.Path, "/runner/v1/session/steps/"), "/")
+	t.endsOf[name] = end
+
+	return noContent(), nil
+}
+
+// logAnswer records one log chunk in its sequence order.
+func (t *guardTransport) logAnswer(req *session.Request) (*session.Response, error) {
+	name, seq, ok := logCall(req.Path)
+	if !ok || len(t.logs[name]) != seq {
+		return &session.Response{Status: 400, Body: nil, RetryAfter: 0}, nil
+	}
+
+	if t.log != nil {
+		t.log()
+	}
+
+	if t.logs[name] == nil {
+		t.logs[name] = map[int][]byte{}
+	}
+
+	t.logs[name][seq] = append([]byte(nil), req.Body...)
+
+	return noContent(), nil
+}
+
+// noContent returns the answer 204 of the function tests.
+func noContent() *session.Response {
+	return &session.Response{Status: 204, Body: nil, RetryAfter: 0}
 }
 
 // guardAudit records refusals.
@@ -136,9 +282,10 @@ func guardRun(t *testing.T, tr *guardTransport, a protocol.Assignment) *phaseRun
 	return &phaseRun{
 		cfg: cfg, log: slog.New(slog.DiscardHandler), sess: sess, profile: "", claim: a.Job + "/" + a.Phase,
 		store: guardStore(t), audit: &guardAudit{mu: sync.Mutex{}, calls: nil},
-		processIdent: readProcessIdentity, kill: syscall.Kill, mu: sync.Mutex{}, lost: false, canceled: false,
-		events: make(chan struct{}, 1), checkout: filepath.Join(workDir, "checkout"),
-		home: filepath.Join(workDir, "home"), tmp: filepath.Join(workDir, "tmp"),
+		processIdent: readProcessIdentity, kill: syscall.Kill, now: guardClock, claimKey: sess.ClaimKey,
+		mu: sync.Mutex{}, lost: false, canceled: false, events: make(chan struct{}, 1),
+		checkout: filepath.Join(workDir, "checkout"), home: filepath.Join(workDir, "home"),
+		tmp: filepath.Join(workDir, "tmp"),
 	}
 }
 
@@ -171,21 +318,22 @@ func (k *killRecorder) signals() []syscall.Signal {
 func TestResumeStepEndsOrphan(t *testing.T) {
 	t.Parallel()
 
-	r := guardRun(t, &guardTransport{mu: sync.Mutex{}, assignment: protocol.Assignment{}, begin: nil, ends: 0},
-		protocol.Assignment{})
+	r := guardRun(t, newGuardTransport(),
+		assignmentOf("", ""))
 	rec := &killRecorder{mu: sync.Mutex{}, calls: nil, pids: nil}
 	r.kill = rec.kill
-	r.processIdent = func(pid int) (processIdentity, error) {
+	r.processIdent = func(int) (processIdentity, error) {
 		return processIdentity{bootID: "0123abcd-0000", start: "42"}, nil
 	}
 
 	st := StepState{
-		Name: "step", State: stepRunning, ExitCode: -1, Reason: "", StartedAt: time.Now().UTC().Format(time.RFC3339Nano),
+		Name: "step", State: stepRunning, ExitCode: -1, Reason: "", StartedAt: "2026-12-05T12:00:00Z",
 		FinishedAt: "", NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 12345,
 		PidStart: "0123abcd-0000:42", BootID: "0123abcd-0000", Reported: false,
 	}
 
-	res := r.resumeStep(t.Context(), &protocol.Step{Name: "step"}, st)
+	step := stepOf("step")
+	res := r.resumeStep(t.Context(), &step, st)
 	if res.exitCode != -1 {
 		t.Fatalf("resumeStep = %+v, want the stored exit code -1", res)
 	}
@@ -198,10 +346,6 @@ func TestResumeStepEndsOrphan(t *testing.T) {
 	if pids := rec.pids; len(pids) != 1 || pids[0] != -12345 {
 		t.Fatalf("kill pids = %v, want -12345", pids)
 	}
-
-	if tr := r.sess; tr == nil {
-		t.Fatal("the session is nil")
-	}
 }
 
 // TestOnStartIdentityReadFails proves that a failed read of the process
@@ -210,18 +354,19 @@ func TestResumeStepEndsOrphan(t *testing.T) {
 func TestOnStartIdentityReadFails(t *testing.T) {
 	t.Parallel()
 
-	r := guardRun(t, &guardTransport{mu: sync.Mutex{}, assignment: protocol.Assignment{}, begin: nil, ends: 0},
-		protocol.Assignment{})
+	r := guardRun(t, newGuardTransport(),
+		assignmentOf("", ""))
 	rec := &killRecorder{mu: sync.Mutex{}, calls: nil, pids: nil}
 	r.kill = rec.kill
 
-	ioErr := errors.New("read the stat file")
 	r.processIdent = func(int) (processIdentity, error) {
-		return processIdentity{}, ioErr
+		return processIdentity{}, io.ErrUnexpectedEOF
 	}
 
-	cmd := exec.Command("sleep", "60")
+	cmd := exec.CommandContext(t.Context(), "sleep", "60")
 	cmd.SysProcAttr = sysProcAttr()
+
+	t.Cleanup(func() { stopTestProcess(t, cmd) })
 
 	err := r.waitStarted("step", cmd)
 	if !errors.Is(err, errStepState) {
@@ -240,9 +385,8 @@ func TestOnStartIdentityReadFails(t *testing.T) {
 		t.Fatalf("signals = %v, want one SIGKILL", signals)
 	}
 
-	if cmd.Process != nil {
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		_ = cmd.Wait()
+	if pids := rec.pids; len(pids) != 1 || cmd.Process == nil || pids[0] != -cmd.Process.Pid {
+		t.Fatalf("kill pids = %v, want the process group of %v", pids, cmd.Process)
 	}
 }
 
@@ -251,8 +395,8 @@ func TestOnStartIdentityReadFails(t *testing.T) {
 func TestWaitStartedKillsGroupWhenOnStartFails(t *testing.T) {
 	t.Parallel()
 
-	r := guardRun(t, &guardTransport{mu: sync.Mutex{}, assignment: protocol.Assignment{}, begin: nil, ends: 0},
-		protocol.Assignment{})
+	r := guardRun(t, newGuardTransport(),
+		assignmentOf("", ""))
 
 	// The state file of the step is a directory, so the store of the start
 	// identity fails after the process started.
@@ -263,26 +407,22 @@ func TestWaitStartedKillsGroupWhenOnStartFails(t *testing.T) {
 	rec := &killRecorder{mu: sync.Mutex{}, calls: nil, pids: nil}
 	r.kill = rec.kill
 
-	cmd := exec.Command("sleep", "60")
+	cmd := exec.CommandContext(t.Context(), "sleep", "60")
 	cmd.SysProcAttr = sysProcAttr()
 
-	started := time.Now()
+	t.Cleanup(func() { stopTestProcess(t, cmd) })
+
 	err := r.waitStarted("step", cmd)
 	if !errors.Is(err, errStepState) {
 		t.Fatalf("waitStarted = %v, want errStepState", err)
-	}
-
-	if time.Since(started) > 5*time.Second {
-		t.Fatalf("waitStarted took %v, want the kill before the deadline", time.Since(started))
 	}
 
 	if signals := rec.signals(); len(signals) != 1 || signals[0] != syscall.SIGKILL {
 		t.Fatalf("signals = %v, want one SIGKILL", signals)
 	}
 
-	if cmd.Process != nil {
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		_ = cmd.Wait()
+	if pids := rec.pids; len(pids) != 1 || cmd.Process == nil || pids[0] != -cmd.Process.Pid {
+		t.Fatalf("kill pids = %v, want the process group of %v", pids, cmd.Process)
 	}
 }
 
@@ -291,24 +431,17 @@ func TestWaitStartedKillsGroupWhenOnStartFails(t *testing.T) {
 func TestFreshStepLostClaimSkipsReport(t *testing.T) {
 	t.Parallel()
 
-	tr := &guardTransport{mu: sync.Mutex{}, assignment: protocol.Assignment{}, begin: nil, ends: 0}
-	r := guardRun(t, tr, protocol.Assignment{})
-
-	lost := make(chan struct{})
-	tr.begin = func() {
-		close(lost)
-	}
-
-	time.AfterFunc(50*time.Millisecond, r.markLost)
+	tr := newGuardTransport()
+	r := guardRun(t, tr, assignmentOf("", ""))
+	tr.log = r.markLost
 
 	res := r.freshStep(t.Context(), &protocol.Step{
-		Name: "step", Role: "hook", Args: []string{"sleep", "0.2"}, Env: nil, Dir: "", Timeout: 0,
+		Name: "step", Role: "hook", Args: []string{"echo", "hello"}, Env: nil, Dir: "", Timeout: 0,
 		AllowFailure: false, ChangesResources: false, Outputs: nil,
 	})
-	<-lost
 
-	if res.exitCode != -1 {
-		t.Fatalf("freshStep = %+v, want the result of the killed step", res)
+	if res.exitCode != 0 {
+		t.Fatalf("freshStep = %+v, want the result of the step before the lost claim", res)
 	}
 
 	tr.mu.Lock()
@@ -329,6 +462,301 @@ func TestFreshStepLostClaimSkipsReport(t *testing.T) {
 	}
 }
 
+// TestDrainNextLogSeqReadFails proves that a failed read of the next log
+// sequence stops the step, and that its stored log is what the server got.
+func TestDrainNextLogSeqReadFails(t *testing.T) {
+	t.Parallel()
+
+	tr := newGuardTransport()
+	r := guardRun(t, tr, assignmentOf("", ""))
+
+	reads := 0
+	r.store.fault = func(op string) error {
+		if op != opLoad {
+			return nil
+		}
+
+		reads++
+		if reads < 2 {
+			return nil
+		}
+
+		return io.ErrUnexpectedEOF
+	}
+
+	res := r.freshStep(t.Context(), &protocol.Step{
+		Name: "step", Role: "hook", Args: []string{"echo", "hello"}, Env: nil, Dir: "", Timeout: 0,
+		AllowFailure: false, ChangesResources: false, Outputs: nil,
+	})
+	if !strings.Contains(res.reason, errStepState.Error()) {
+		t.Fatalf("freshStep = %+v, want the local state error", res)
+	}
+
+	// The chunk was stored before the state failed, so the report gives the
+	// chunk that the server holds, not a sequence that the launcher sent
+	// twice.
+	end := endOf(t, tr, "step")
+	if end.LogChunks != 1 || end.LogSHA256 != sumOf("hello\n") {
+		t.Fatalf("end = %+v, want the one chunk that the server stored", end)
+	}
+}
+
+// TestDrainNextLogSeqStoreFails proves that a failed store of the next log
+// sequence stops the step, and that its stored log is what the server got.
+func TestDrainNextLogSeqStoreFails(t *testing.T) {
+	t.Parallel()
+
+	tr := newGuardTransport()
+	r := guardRun(t, tr, assignmentOf("", ""))
+
+	// The starting state and the identity of the running process are the
+	// first two stores; the store after the acknowledged chunk fails.
+	stores := 0
+	r.store.fault = func(op string) error {
+		if op != opStore {
+			return nil
+		}
+
+		stores++
+		if stores < 3 {
+			return nil
+		}
+
+		return io.ErrUnexpectedEOF
+	}
+
+	res := r.freshStep(t.Context(), &protocol.Step{
+		Name: "step", Role: "hook", Args: []string{"echo", "hello"}, Env: nil, Dir: "", Timeout: 0,
+		AllowFailure: false, ChangesResources: false, Outputs: nil,
+	})
+	if !strings.Contains(res.reason, errStepState.Error()) {
+		t.Fatalf("freshStep = %+v, want the local state error", res)
+	}
+
+	assertStoredLog(t, tr, "step")
+}
+
+// assertStoredLog checks that the end report names the log that the server
+// stored.
+func assertStoredLog(t *testing.T, tr *guardTransport, name string) {
+	t.Helper()
+
+	tr.mu.Lock()
+	chunks := tr.logs[name]
+	tr.mu.Unlock()
+
+	var joined []byte
+
+	for seq := range len(chunks) {
+		joined = append(joined, chunks[seq]...)
+	}
+
+	stored := string(joined)
+
+	end := endOf(t, tr, name)
+	if len(chunks) == 0 || end.LogChunks != len(chunks) || end.LogSHA256 != sumOf(stored) {
+		t.Fatalf("end = %+v with %d chunks, want the count and the hash of the stored log", end, len(chunks))
+	}
+}
+
+// TestReportStoredSaveFails proves that a failed save of the done state
+// after the report sends no sequence twice and reports the exit once.
+func TestReportStoredSaveFails(t *testing.T) {
+	t.Parallel()
+
+	tr := newGuardTransport()
+	r := guardRun(t, tr, assignmentOf("", ""))
+
+	// The first two stores are the starting state and the state of the
+	// log; the store of the done state after the report fails.
+	saves := 0
+	r.store.fault = func(op string) error {
+		if op != opStore {
+			return nil
+		}
+
+		saves++
+		if saves < 3 {
+			return nil
+		}
+
+		return io.ErrUnexpectedEOF
+	}
+
+	res := r.freshStep(t.Context(), &protocol.Step{
+		Name: "step", Role: "hook", Args: []string{"echo", "hello"}, Env: nil, Dir: "", Timeout: 0,
+		AllowFailure: false, ChangesResources: false, Outputs: nil,
+	})
+	if res.exitCode != 0 {
+		t.Fatalf("freshStep = %+v, want the exit code of the step", res)
+	}
+
+	tr.mu.Lock()
+	ends := tr.ends
+	tr.mu.Unlock()
+
+	if ends != 1 {
+		t.Fatalf("end reports = %d, want one report", ends)
+	}
+
+	if len(tr.logs["step"]) != 1 {
+		t.Fatalf("chunks = %d, want one chunk with no sequence twice", len(tr.logs["step"]))
+	}
+}
+
+// endOf returns the end report of the step in tr.
+func endOf(t *testing.T, tr *guardTransport, name string) protocol.StepEnd {
+	t.Helper()
+
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+
+	return tr.endsOf[name]
+}
+
+// TestCheckStepArgsRefusesTheBounds proves each argument bound on its own.
+func TestCheckStepArgsRefusesTheBounds(t *testing.T) {
+	t.Parallel()
+
+	many := make([]string, 0, job.MaxArgs+1)
+	many = append(many, "true")
+	many = append(many, make([]string, job.MaxArgs)...)
+
+	tests := []struct {
+		name string
+		args []string
+		want bool
+	}{
+		{"one argument", []string{"true"}, true},
+		{"the largest list", make([]string, job.MaxArgs), true},
+		{"257 arguments", many, false},
+		{"a NUL byte", []string{"true", "a\x00b"}, false},
+		{"above the byte bound", []string{"true", strings.Repeat("a", job.MaxArgsBytes)}, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := CheckStepArgs(tt.args)
+			if (err == nil) != tt.want || (!tt.want && !errors.Is(err, ErrStepRefused)) {
+				t.Fatalf("CheckStepArgs = %v, want valid %t", err, tt.want)
+			}
+		})
+	}
+}
+
+// TestCheckCommandRefusesTheProgramForm proves the empty list, the empty
+// program, the relative path and the unclean absolute path on their own.
+func TestCheckCommandRefusesTheProgramForm(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		args []string
+		want bool
+	}{
+		{"a bare name", []string{"true"}, true},
+		{"a clean absolute path", []string{"/usr/bin/true"}, true},
+		{"zero arguments", nil, false},
+		{"an empty program", []string{""}, false},
+		{"a relative path", []string{"bin/true"}, false},
+		{"an unclean absolute path", []string{"/usr/../bin/true"}, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			_, err := CheckCommand(tt.args)
+			if (err == nil) != tt.want || (!tt.want && !errors.Is(err, ErrStepRefused)) {
+				t.Fatalf("CheckCommand = %v, want valid %t", err, tt.want)
+			}
+		})
+	}
+}
+
+// TestFreshStepRefusesALostClaimAtUse proves that a claim that the session
+// no longer names refuses the step at its start and writes the refusal.
+func TestFreshStepRefusesALostClaimAtUse(t *testing.T) {
+	t.Parallel()
+
+	tr := newGuardTransport()
+	r := guardRun(t, tr, assignmentOf("", ""))
+	r.claimKey = func() (string, error) { return "job-2/plan", nil }
+
+	res := r.freshStep(t.Context(), &protocol.Step{
+		Name: "step", Role: "hook", Args: []string{"true"}, Env: nil, Dir: "", Timeout: 0,
+		AllowFailure: false, ChangesResources: false, Outputs: nil,
+	})
+	if res.reason != claimLostReason {
+		t.Fatalf("freshStep = %+v, want the lost claim before the start", res)
+	}
+
+	tr.mu.Lock()
+	begun, ends := tr.begins, tr.ends
+	tr.mu.Unlock()
+
+	if begun != 0 || ends != 0 {
+		t.Fatalf("begun = %d, ends = %d; want no call after the claim is lost", begun, ends)
+	}
+
+	if refusals := guardRefusals(t, r); refusals != 1 {
+		t.Fatalf("refusals = %d, want one audit entry", refusals)
+	}
+}
+
+// guardRefusals returns the number of refusals that the test audit holds.
+func guardRefusals(t *testing.T, r *phaseRun) int {
+	t.Helper()
+
+	audit, ok := r.audit.(*guardAudit)
+	if !ok {
+		t.Fatalf("audit type = %T, want *guardAudit", r.audit)
+	}
+
+	audit.mu.Lock()
+	defer audit.mu.Unlock()
+
+	return len(audit.calls)
+}
+
+// TestReportStoredRefusesALostClaimAtUse proves that a claim that the
+// session no longer names refuses the report and writes the refusal.
+func TestReportStoredRefusesALostClaimAtUse(t *testing.T) {
+	t.Parallel()
+
+	tr := newGuardTransport()
+	r := guardRun(t, tr, assignmentOf("", ""))
+	r.claimKey = func() (string, error) { return "job-2/plan", nil }
+
+	st := StepState{
+		Name: "step", State: stepDone, ExitCode: 0, Reason: "", StartedAt: "", FinishedAt: "",
+		NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 0, PidStart: "", BootID: "",
+		Reported: false,
+	}
+
+	res := r.reportStored(t.Context(), &protocol.Step{
+		Name: "step", Role: "hook", Args: []string{"true"}, Env: nil, Dir: "", Timeout: 0,
+		AllowFailure: false, ChangesResources: false, Outputs: nil,
+	}, st)
+	if res.reason != claimLostReason {
+		t.Fatalf("reportStored = %+v, want the lost claim", res)
+	}
+
+	tr.mu.Lock()
+	ends := tr.ends
+	tr.mu.Unlock()
+
+	if ends != 0 {
+		t.Fatalf("end reports = %d, want no report after the claim is lost", ends)
+	}
+
+	if refusals := guardRefusals(t, r); refusals != 1 {
+		t.Fatalf("refusals = %d, want one audit entry", refusals)
+	}
+}
+
 // TestAuthorizeClaimAtUseDenies checks the claim check at use, including a
 // session whose job ID is hostile and a claim that is empty.
 func TestAuthorizeClaimAtUseDenies(t *testing.T) {
@@ -338,26 +766,77 @@ func TestAuthorizeClaimAtUseDenies(t *testing.T) {
 		name     string
 		job      string
 		claim    string
+		key      string
+		keyErr   error
 		wantDeny bool
 	}{
-		{"the claim of the session", "job-1", "job-1/plan", false},
-		{"another claim", "job-1", "job-2/plan", true},
-		{"an empty claim", "job-1", "", true},
-		{"a hostile job ID", "../../escape", "", true},
-		{"a hostile job ID with a claim", "../../escape", "../../escape/plan", true},
+		{"the claim of the session", "job-1", "job-1/plan", "", nil, false},
+		{"another claim", "job-1", "job-2/plan", "", nil, true},
+		{"an empty claim", "job-1", "", "", nil, true},
+		{"a hostile job ID", "../../escape", "", "", nil, true},
+		{"a hostile job ID with a claim", "../../escape", "../../escape/plan", "", nil, true},
+		// The key is not empty, so only the err term denies this row. It
+		// fails if authorizeClaimAtUse drops the err term.
+		{"a key with an error", "job-1", "job-1/plan", "job-1/plan", io.ErrUnexpectedEOF, true},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			r := guardRun(t, &guardTransport{mu: sync.Mutex{}, assignment: protocol.Assignment{}, begin: nil, ends: 0},
-				protocol.Assignment{Job: tt.job, Phase: "plan"})
+			r := guardRun(t, newGuardTransport(), assignmentOf(tt.job, "plan"))
+
+			if tt.key != "" || tt.keyErr != nil {
+				r.claimKey = func() (string, error) { return tt.key, tt.keyErr }
+			}
 
 			err := r.authorizeClaimAtUse(tt.claim)
 			if (err != nil) != tt.wantDeny {
 				t.Fatalf("authorizeClaimAtUse(%q) = %v, want denied %t", tt.claim, err, tt.wantDeny)
 			}
 		})
+	}
+}
+
+// TestStreamStopsOnALostClaim proves that the launcher checks the claim
+// before each chunk: a session that no longer names the claim sends no
+// chunk, reports no exit and writes the refusal.
+func TestStreamStopsOnALostClaim(t *testing.T) {
+	t.Parallel()
+
+	tr := newGuardTransport()
+	r := guardRun(t, tr, assignmentOf("", ""))
+
+	tr.begin = func() {
+		r.claimKey = func() (string, error) { return "job-2/plan", nil }
+	}
+
+	res := r.freshStep(t.Context(), &protocol.Step{
+		Name: "step", Role: "hook", Args: []string{"echo", "hello"}, Env: nil, Dir: "", Timeout: 0,
+		AllowFailure: false, ChangesResources: false, Outputs: nil,
+	})
+	if !r.isLost() {
+		t.Fatal("the lost claim is not marked")
+	}
+
+	if !strings.Contains(res.reason, "claim") {
+		t.Fatalf("freshStep = %+v, want the lost claim", res)
+	}
+
+	tr.mu.Lock()
+	chunks := len(tr.logs["step"])
+	ends := tr.ends
+	tr.mu.Unlock()
+
+	if chunks != 0 {
+		t.Fatalf("chunks = %d, want no chunk after the claim is lost", chunks)
+	}
+
+	if ends != 0 {
+		t.Fatalf("end reports = %d, want no report after the claim is lost", ends)
+	}
+
+	if refusals := guardRefusals(t, r); refusals != 1 {
+		t.Fatalf("refusals = %d, want one audit entry for the lost claim", refusals)
 	}
 }

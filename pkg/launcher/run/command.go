@@ -25,36 +25,6 @@ type checkedCommand struct {
 	args []string
 }
 
-// CheckStepArgs checks the argument bounds of a step: 1 to job.MaxArgs
-// arguments, at most job.MaxArgsBytes bytes in all, and no NUL byte.
-//
-// Defense in depth: the settings write and the job intake check the same
-// bounds when the server stores a step; this check stays so that an
-// assignment from another release never starts an argument list that the
-// server would refuse.
-func CheckStepArgs(args []string) error {
-	if len(args) > job.MaxArgs {
-		return fmt.Errorf("%w: the step needs 1 to %d arguments, got %d", ErrStepRefused, job.MaxArgs, len(args))
-	}
-
-	total := 0
-
-	for _, a := range args {
-		if strings.ContainsRune(a, 0) {
-			return fmt.Errorf("%w: an argument of the step holds a NUL byte", ErrStepRefused)
-		}
-
-		total += len(a)
-	}
-
-	if total > job.MaxArgsBytes {
-		return fmt.Errorf("%w: the arguments of the step have %d bytes, above %d", ErrStepRefused, total,
-			job.MaxArgsBytes)
-	}
-
-	return nil
-}
-
 // CheckCommand returns the checked command of args, or a refusal. The
 // program is a bare name or a clean absolute path.
 func CheckCommand(args []string) (checkedCommand, error) {

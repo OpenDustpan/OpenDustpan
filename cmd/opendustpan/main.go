@@ -13,6 +13,7 @@
 //	opendustpan backup [flags]
 //	opendustpan restore [flags]
 //	opendustpan store check [flags]
+//	opendustpan job steps validate <file>
 //	opendustpan audit-chain status [flags]
 //	opendustpan audit-chain approve [flags]
 //
@@ -197,6 +198,11 @@ const (
 	schemeHTTPS = "https"
 )
 
+// exitCoder is an error with its own exit code.
+type exitCoder interface {
+	ExitCode() int
+}
+
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 
@@ -206,7 +212,15 @@ func main() {
 
 	if err != nil {
 		writeErrorLine(os.Stderr, "opendustpan", err)
-		os.Exit(1)
+
+		code := 1
+
+		var coder exitCoder
+		if errors.As(err, &coder) {
+			code = coder.ExitCode()
+		}
+
+		os.Exit(code)
 	}
 }
 

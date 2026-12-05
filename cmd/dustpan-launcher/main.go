@@ -29,8 +29,8 @@ var version = "dev"
 // helperFailed is the exit code of a helper call that failed.
 const helperFailed = 1
 
-// runLauncher runs one phase. A test replaces it to observe the call.
-var runLauncher = run.Run
+// errWorkDirFlag reports a work directory that the launcher cannot use.
+var errWorkDirFlag = errors.New("the work directory is not valid")
 
 func main() {
 	os.Exit(int(launch(os.Args, os.Stderr)))
@@ -110,6 +110,14 @@ func helperMode(args *launcher.Args, log *slog.Logger) launcher.ExitCode {
 
 // runMode runs one claimed phase.
 func runMode(args *launcher.Args, log *slog.Logger) launcher.ExitCode {
+	return runModeWith(args, log, run.Run)
+}
+
+// runModeWith runs one claimed phase through runPhase. A test gives its own
+// runPhase to observe the call.
+func runModeWith(
+	args *launcher.Args, log *slog.Logger, runPhase func(context.Context, *run.Config) launcher.ExitCode,
+) launcher.ExitCode {
 	state, code := prepareStepState(args.WorkDir, log)
 	if code != launcher.ExitOK {
 		return code
@@ -168,7 +176,7 @@ func runMode(args *launcher.Args, log *slog.Logger) launcher.ExitCode {
 
 	client := &session.Client{Server: args.Server, Transport: transport, Release: release(), Now: nil}
 
-	return runLauncher(context.Background(), &run.Config{
+	return runPhase(context.Background(), &run.Config{
 		Client: client, Handoff: handoff, WorkDir: args.WorkDir, Path: os.Getenv("PATH"), Logger: log, Stop: stop,
 		Grace: nil, RenewEvery: 0, ChunkSize: 0, FlushEvery: 0, Retry: 0, Sleep: nil,
 		StepState: state, Audit: logAudit{log: log},
@@ -180,8 +188,8 @@ func runMode(args *launcher.Args, log *slog.Logger) launcher.ExitCode {
 func prepareStepState(workDir string, log *slog.Logger) (*run.StepStore, launcher.ExitCode) {
 	state, err := newStepState(workDir)
 	if err != nil {
-		log.Error("prepare the step state directory",
-			slog.String("work-dir", workDir), slog.Any("error", err))
+		log.Error("prepare the step state directory; set --work-dir",
+			slog.String("work_dir", workDir), slog.Any("error", err))
 
 		return nil, launcher.ExitSandbox
 	}
@@ -194,26 +202,37 @@ func prepareStepState(workDir string, log *slog.Logger) (*run.StepStore, launche
 // workDir.
 func newStepState(workDir string) (*run.StepStore, error) {
 	if !filepath.IsAbs(workDir) {
-		return nil, fmt.Errorf("the work directory %q is not an absolute path; set --work-dir", workDir)
+		return nil, fmt.Errorf("%w: %q is not an absolute path; set --work-dir", errWorkDirFlag, workDir)
 	}
 
 	if filepath.Clean(workDir) == string(filepath.Separator) {
-		return nil, fmt.Errorf("the work directory %q is the root; set --work-dir", workDir)
+		return nil, fmt.Errorf("%w: %q is the root; set --work-dir", errWorkDirFlag, workDir)
 	}
 
 	work, err := os.OpenRoot(workDir)
 	if err != nil {
 		return nil, fmt.Errorf("open the work directory %q, and set --work-dir: %w", workDir, err)
 	}
-	defer func() { _ = work.Close() }()
 
 	if err = work.Mkdir("steps", launcher.ModeDir); err != nil && !errors.Is(err, os.ErrExist) {
-		return nil, fmt.Errorf("make the steps directory in %q: %w", workDir, err)
+		closeErr := work.Close()
+
+		return nil, fmt.Errorf("make the steps directory in %q: %w", workDir, errors.Join(err, closeErr))
 	}
 
 	steps, err := work.OpenRoot("steps")
+
+	closeErr := work.Close()
 	if err != nil {
-		return nil, fmt.Errorf("open the steps directory in %q: %w", workDir, err)
+		return nil, fmt.Errorf("open the steps directory in %q: %w", workDir, errors.Join(err, closeErr))
+	}
+
+	if closeErr != nil {
+		if stepsErr := steps.Close(); stepsErr != nil {
+			closeErr = errors.Join(closeErr, stepsErr)
+		}
+
+		return nil, fmt.Errorf("close the work directory %q: %w", workDir, closeErr)
 	}
 
 	return run.NewStepState(steps), nil
