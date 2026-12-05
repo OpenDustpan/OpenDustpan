@@ -4,7 +4,7 @@ The change check-reach-when-grant-membership checks cover inside the write trans
 
 ## Decisions
 
-1. **The record.** The approved reach is a sorted set of action and object pairs of the target at the time of the grant, taken from the cover proof in the same transaction. It is written only inside the transaction of the grant that it derives from. A grant of a role with no delegation action stores the empty set.
+1. **The record.** The approved reach is a sorted set of action and object pairs of the target at the time of the grant, taken from the cover proof in the same transaction. It is written only inside the transaction of the grant that it derives from. A grant of a role with no delegation action stores the empty set. A grant that the server writes outside `Service.Grant` has no cover proof (the first administrator, the temporary site administrator, the demo users). Its reach is computed from the role of the grant at the write, in the same transaction (owner, 2026-12-05).
 2. **The column.** One text column `approved_reach` on the grants table, with the empty text as its default, in the baseline of each dialect. No new table.
 3. **The export.** The access review export lists the approved reach of each grant as a sorted list of pairs.
 
