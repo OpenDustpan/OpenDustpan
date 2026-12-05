@@ -784,6 +784,12 @@ func stubReadStateAt(ctx context.Context, req workspace.StateAtRequest) (workspa
 	return out, err
 }
 
+// ClientEncryptedOf answers the stored bit of sv; an unknown bit answers
+// false, as the stub content is plain.
+func (stubWorkspaces) ClientEncryptedOf(_ context.Context, sv workspace.StateVersion) (bool, error) {
+	return sv.ClientEncrypted.Encrypted(), nil
+}
+
 func (stubWorkspaces) DiffStates(
 	ctx context.Context, to, from workspace.StateVersionID, cursor string, size int,
 ) (workspace.StateDiff, error) {
@@ -1926,6 +1932,10 @@ func (errorWorkspaces) ReadStateAt(
 	_ context.Context, _ workspace.ID, _ workspace.StateAtRequest,
 ) (workspace.StateAtRead, error) {
 	return workspace.StateAtRead{}, errTestInternal
+}
+
+func (errorWorkspaces) ClientEncryptedOf(_ context.Context, _ workspace.StateVersion) (bool, error) {
+	return false, errTestInternal
 }
 
 func (errorWorkspaces) DiffStates(

@@ -53,15 +53,26 @@ const (
 
 // WorkspaceService is the workspace use cases the TFE routes need: the
 // workspace documents, the locks, the state reads and the state writes. Each
-// part is its own small interface; workspace.Service implements all four.
+// part is its own small interface; workspace.Service implements all of them.
 type WorkspaceService interface {
 	WorkspaceReader
 	WorkspaceDeleter
 	WorkspaceLocker
 	OverrideWriter
 	StateReader
+	StateEncryption
 	StateLocator
 	StateWriter
+}
+
+// StateEncryption is what each state version document needs to show whether
+// the client encrypted the content of the version.
+type StateEncryption interface {
+	// ClientEncryptedOf reports whether the client encrypted the content of
+	// the finalized state version sv. A stored bit answers with no read of
+	// the content; the bit of a version stored before the server kept one
+	// is streamed from the content. The caller fails closed on each error.
+	ClientEncryptedOf(ctx context.Context, sv workspace.StateVersion) (bool, error)
 }
 
 // StateLocator is what the resolver of a state version route needs. It is

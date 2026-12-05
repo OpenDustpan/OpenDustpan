@@ -48,7 +48,8 @@ const (
 // restored-from names the version a restore copied, empty otherwise,
 // fence-by names the subject of the force-unlock that wrote the version,
 // empty otherwise, and unlocked-write marks a version declared without the
-// lock.
+// lock. Client-encrypted reports whether the client encrypted the content of
+// a finalized version; it is null for a version that has no content yet.
 type stateVersionAttributes struct {
 	CreatedAt          time.Time             `json:"created-at"`                             //nolint:tagliatelle // The TFE wire name; it must not change.
 	DownloadURL        string                `json:"hosted-state-download-url"`              //nolint:tagliatelle // The TFE wire name; it must not change.
@@ -66,6 +67,7 @@ type stateVersionAttributes struct {
 	RestoredFrom       string                `json:"restored-from"`  //nolint:tagliatelle // The TFE wire name; it must not change.
 	FenceBy            string                `json:"fence-by"`       //nolint:tagliatelle // The TFE wire name; it must not change.
 	UnlockedWrite      bool                  `json:"unlocked-write"` //nolint:tagliatelle // The TFE wire name; it must not change.
+	ClientEncrypted    *bool                 `json:"client-encrypted"`
 }
 
 // relationshipList is one JSON:API relationship with several targets: the
@@ -313,6 +315,11 @@ func (h *Handler) stateVersionDocument(
 		refs = append(refs, relationshipRef{ID: output.ID, Type: stateVersionOutputType})
 	}
 
+	encrypted, err := h.clientEncrypted(r.Context(), sv)
+	if err != nil {
+		return stateVersionResource{}, err
+	}
+
 	return stateVersionResource{
 		ID:   sv.ID.String(),
 		Type: stateVersionType,
@@ -333,10 +340,32 @@ func (h *Handler) stateVersionDocument(
 			RestoredFrom:       sv.RestoredFrom.String(),
 			FenceBy:            sv.FenceBy,
 			UnlockedWrite:      sv.UnlockedWrite,
+			ClientEncrypted:    encrypted,
 		},
 		Relationships: map[string]relationshipList{"outputs": {Data: refs}},
 		Links:         map[string]string{linkSelf: "/api/v2/state-versions/" + sv.ID.String()},
 	}, nil
+}
+
+// clientEncrypted returns the client-encryption bit of sv as the workspace
+// service reports it. A version that has not finalized has no content yet, so
+// it returns nil and asks the service nothing. The handler keeps no rule of
+// its own for the bit.
+func (h *Handler) clientEncrypted(ctx context.Context, sv workspace.StateVersion) (*bool, error) {
+	var bit *bool
+
+	if sv.Status != workspace.StatusFinalized {
+		return bit, nil
+	}
+
+	encrypted, err := h.workspaces.ClientEncryptedOf(ctx, sv)
+	if err != nil {
+		return bit, fmt.Errorf("client-encryption bit of state version %s: %w", sv.ID, err)
+	}
+
+	bit = &encrypted
+
+	return bit, nil
 }
 
 // readCurrentState serves GET /api/v2/workspaces/{id}/current-state-version.
