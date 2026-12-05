@@ -15,7 +15,7 @@
 ## 2. Implementation
 
 - [ ] 2.1 Add the NEW constant `TokenExpiryWarning` to the catalog in pkg/notify/notify.go and to `Types()`. Check: `go test ./pkg/notify/...` passes.
-- [ ] 2.2 Add `internal/tokenwarnsvc` with the contract of the design, the `leak_test.go` file and the constructor that checks the ports. Check: `go test ./internal/tokenwarnsvc/...` passes.
+- [ ] 2.2 Add `internal/tokenwarnsvc` with the contract of the design, the NEW file `internal/tokenwarnsvc/leak_test.go` and the constructor that checks the ports. Check: `go test ./internal/tokenwarnsvc/...` passes.
 - [ ] 2.3 Add the durable schedule kind and its job next to `kindInactivity` in pkg/dustpan/schedules.go (:57, :83, :153), and wire the service in `pkg/dustpan`. Check: `go test ./pkg/dustpan/...` passes.
 
 ## 3. Side effects (computed from main)

@@ -8,7 +8,7 @@
 
 ## 2. Implementation
 
-- [ ] 2.1 In pkg/access/service.go, set the field `ApprovedReach` of the grant from the cover proof in `Service.Grant`, before the store write. The field lands first in a mechanical preflight (the type change and a fill of every grant literal with the zero value); this task sets it on the grant write path only, and the store write keeps its signature. The callers of `Service.Grant` are in the scope of this task. Update each one that a test of this task shows must change: internal/agent/connect.go, internal/agent/connectstore.go, internal/api/pulumi/lease_maker_store_test.go, internal/mfasvc/breakglass_reach_test.go, pkg/access/accesstest/bench_caller.go, pkg/access/accesstest/moves.go. Check: go test ./pkg/access/... passes
+- [ ] 2.1 In pkg/access/service.go, set the NEW field `ApprovedReach` of the grant from the cover proof in `Service.Grant`, before the store write. The field lands first in a mechanical preflight (the type change and a fill of every grant literal with the zero value); this task sets it on the grant write path only, and the store write keeps its signature. The callers of `Service.Grant` are in the scope of this task. Update each one that a test of this task shows must change: internal/agent/connect.go, internal/agent/connectstore.go, internal/api/pulumi/lease_maker_store_test.go, internal/mfasvc/breakglass_reach_test.go, pkg/access/accesstest/bench_caller.go, pkg/access/accesstest/moves.go. Check: go test ./pkg/access/... passes
 
 ## 3. Store adapters and backup
 
