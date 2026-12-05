@@ -129,5 +129,5 @@ Questions considered and answered:
 - May Dusty approve? No. ADR 299 decision 35.
 - Who is the proposer? The person of the Dusty session (RFC 121 decision 26, ADR 402).
 - What credential does Dusty use to write the draft? None of its own. The run holds the session ID, and the server runs the check order of RFC 139 item 8 at each call (ADR 402 decision 7, RFC 139 items 3 and 8).
-- Does the open point of ADR 402 on the hours scope block this change? Only for a draft under an hours approval. The answer of the PM is a dependency of `dusty-run-names-delegation`.
+- Does the scope of an hours approval block this change? No. The owner answered it on 2026-12-05: the same action on the same object, by stable ID (ADR 402 decision 3).
 - What was the earlier route and action for the confirm of the draft? They are withdrawn. No line names them.
