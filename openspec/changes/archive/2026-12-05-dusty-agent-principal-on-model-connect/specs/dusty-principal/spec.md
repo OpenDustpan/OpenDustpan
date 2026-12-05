@@ -6,11 +6,11 @@ The server SHALL make one agent principal with the subject `dusty` in one transa
 
 #### Scenario: first connect makes Dusty
 - **WHEN** an administrator with `server:manage-agent` connects a model and no record with the subject `dusty` exists
-- **THEN** the server stores the connection, one principal of the kind `agent` with the subject `dusty`, one sponsor that is the administrator, the creator that is the administrator, and one audit entry for each write
+- **THEN** the store writes one principal of the kind `agent` with the subject `dusty`, one sponsor that is the administrator, the creator that is the administrator, the ceiling grants, and one audit entry for each write
 
 #### Scenario: second connect makes no second record
 - **WHEN** the administrator connects a model again
-- **THEN** the server changes the connection only, and the record, the sponsors and the grants stay as they were
+- **THEN** the server writes no row of the record, the sponsors or the grants, and appends one audit entry that says the connect changed nothing
 
 #### Scenario: failure rolls back
 - **WHEN** one write of ConnectModel fails
@@ -22,7 +22,7 @@ The server SHALL store 1 to 5 sponsors for each agent record, each a person that
 
 #### Scenario: sponsors refused
 - **WHEN** a request gives no sponsor, six sponsors, a repeated sponsor, a service principal or a disabled person
-- **THEN** the server answers 400 with the NEW error code `agent.sponsor-invalid` and stores no row
+- **THEN** the service refuses it with `principal.ErrAgentSponsorInvalid` and stores no row; the error code `agent.sponsor-invalid` is in the catalog for the route that a later change adds
 
 ### Requirement: dusty-ceiling-grants
 
