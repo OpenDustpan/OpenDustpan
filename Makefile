@@ -70,10 +70,11 @@ NILAWAY_PKGS ?= ./...
 # after the other, so that one run holds fewer packages in memory. The groups
 # are contiguous parts of the dependency order of the module (go list -deps):
 # each group imports only packages in its own group or in an earlier group.
-# The target prints each group before it runs it. The split should lose no finding:
-# nilaway passes its inference to the next package as an analysis fact, so a
-# run analyzes each dependency of its group from source too and reports only
-# on the group. Set NILAWAY_SHARDS=1 for one run over all packages.
+# The target prints each group before it runs it. The split should lose no
+# finding: nilaway passes its inference to the next package as an analysis
+# fact, so a run analyzes each dependency of its group from source too and
+# reports only on the group. Set NILAWAY_SHARDS=1 for one run over all
+# packages.
 NILAWAY_SHARDS ?= 3
 
 # A stall must fail the step with a log before the CI job timeout cancels the
