@@ -133,11 +133,12 @@ When a request arrives from outside an opted-in list, the server SHALL write an 
 
 ### Requirement: Empty list of the installation
 
-The server SHALL refuse to start when the static layer locks `ipAllowlist.enabled` to on and the store holds no installation list. The start error SHALL name the option `--ip-allowlists` and the setting `ipAllowlist.enabled`, and SHALL give the command that stores a list. The API SHALL refuse a write whose result has the feature on and the installation list empty, with 400, the code `ip-allowlist.empty-list` and an audit entry. The server SHALL store no change. When the feature is on and the installation list is empty at run time, the server SHALL still deny each address for the installation scope. A namespace with no list SHALL have no check.
+The server SHALL refuse to start when the static layer locks `ipAllowlist.enabled` to on and the store holds no usable installation list. A stored list that does not decode SHALL count as no list. The start error SHALL name the option `--ip-allowlists` and the setting `ipAllowlist.enabled`, and SHALL give the command that stores a list. The refused start SHALL also append an audit entry with the outcome denied in the `@server` scope. The API SHALL refuse a write whose result has the feature on and the installation list empty, with 400, the code `ip-allowlist.empty-list` and an audit entry. The server SHALL store no change. When the feature is on and the installation list is empty at run time, the server SHALL still deny each address for the installation scope. A namespace with no list SHALL have no check.
 
 #### Scenario: Start with the lock on and no list
-- **WHEN** the server starts with `--ip-allowlists=true` and the store holds no installation list
+- **WHEN** the server starts with `--ip-allowlists=true` and the store holds no usable installation list
 - **THEN** the server writes an error log line that names `--ip-allowlists` and `ipAllowlist.enabled` and exits with an error
+- **AND** the server appends an audit entry with the outcome denied in the `@server` scope
 
 #### Scenario: Write that turns the feature on with no list
 - **WHEN** an administrator sets `ipAllowlist.enabled` to true and the store holds no installation list
@@ -157,7 +158,7 @@ The server SHALL refuse to start when the static layer locks `ipAllowlist.enable
 
 ### Requirement: Write that locks out the caller
 
-The API SHALL refuse a write whose result has the feature on and an effective installation list that does not hold the caller's address. The address SHALL be the client address that the gate checks, never a forwarded header from a peer that is not trusted. The refusal SHALL be 400 with the code `ip-allowlist.caller-not-listed` and an audit entry. The server SHALL store no change.
+The API SHALL refuse a write whose result has the feature on and an effective installation list that does not hold the caller's address. The address SHALL be the client address that the gate checks, never a forwarded header from a peer that is not trusted. The refusal SHALL be 400 with the code `ip-allowlist.caller-not-listed` and an audit entry. The server SHALL store no change. When a write is both a lock-out and an edit of a locked key, the server SHALL answer the lock-out refusal (400) and store nothing.
 
 #### Scenario: Turn on with a list without the caller
 - **WHEN** an administrator at 198.51.100.7 sets `ipAllowlist.enabled` to true and the installation list holds only 203.0.113.0/24
@@ -165,12 +166,16 @@ The API SHALL refuse a write whose result has the feature on and an effective in
 
 #### Scenario: Replace the list while on
 - **WHEN** the feature is on and an administrator at 198.51.100.7 writes an installation list that holds only 203.0.113.0/24
-- **THEN** the server answers 400 with `ip-allowlist.caller-not-listed` and stores no change
+- **THEN** the server answers 400 with `ip-allowlist.caller-not-listed`, stores no change and appends an audit entry
 
 #### Scenario: Forwarded header from a peer that is not trusted
 - **WHEN** a peer that is not trusted sends `X-Forwarded-For: 203.0.113.9` and the new list holds only 203.0.113.0/24
-- **THEN** the server checks the peer address, answers 400 with `ip-allowlist.caller-not-listed` and stores no change
+- **THEN** the server checks the peer address, answers 400 with `ip-allowlist.caller-not-listed`, stores no change and appends an audit entry
 
+#### Scenario: Lock-out write that also edits a locked key
+- **WHEN** the feature is on and the static layer locks a setting
+- **AND** an administrator at 198.51.100.7 sends one write that changes that locked setting and leaves an installation list that holds only 203.0.113.0/24
+- **THEN** the server answers 400 with `ip-allowlist.caller-not-listed`, stores nothing and appends an audit entry
 
 ### Requirement: One switch
 
@@ -189,7 +194,7 @@ The setting `ipAllowlist.enabled` alone SHALL turn the namespace lists on. The s
 - **THEN** the server writes a WARN log line that names the switch and an audit entry in the `@server` scope
 
 #### Scenario: Lock on
-- **WHEN** the option `--ip-allowlists=true` locks the switch on
+- **WHEN** the option `--ip-allowlists=true` locks the switch on and the store holds a usable installation list
 - **THEN** the lists apply, a change of the setting does not turn them off, and the settings resource answers the switch with `locked: true` and `source: static`
 
 #### Scenario: Switch unreadable
