@@ -610,14 +610,18 @@ func (h *Handler) refuseSettings(
 	// refusal of the caller as well.
 	if refused || errors.Is(err, errReauthenticate) {
 		outcome := audit.OutcomeFailure
+		reason := ""
+
 		if isIPAllowlistLockout(err) {
-			// The server refused the change on a rule, so the entry says denied.
+			// The server refused the change on a rule, so the entry says denied
+			// and names the rule by its error code.
 			outcome = audit.OutcomeDenied
+			reason = coded.code
 		}
 
-		h.appendObjectChange(r, p, obj, serverChange{
+		h.appendObjectChangeReason(r, p, obj, serverChange{
 			at: h.now(), action: manageAction(obj), object: obj.String(), outcome: outcome,
-		})
+		}, reason)
 	}
 
 	h.writeError(r.Context(), w, err)

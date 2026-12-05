@@ -78,8 +78,8 @@ func TestSettingsPatchRefusesAnIPAllowlistLockout(t *testing.T) {
 			}
 
 			entries := serverEntries(t, e.st)
-			if len(entries) != 1 || entries[0].Outcome != audit.OutcomeDenied {
-				t.Fatalf("entries = %+v, want one entry with outcome denied", entries)
+			if len(entries) != 1 || entries[0].Outcome != audit.OutcomeDenied || entries[0].Reason != tt.code {
+				t.Fatalf("entries = %+v, want one entry with outcome denied and reason %q", entries, tt.code)
 			}
 
 			after := e.do(t, getCall(settingsURL))
@@ -153,7 +153,9 @@ func (o overlayStore) Load(ctx context.Context, scope setting.Scope) (setting.St
 // states to the request path: a stored list that does not decode and a locked
 // switch. The checks of the value and the write refuse a hostile patch value
 // first, so the internal test of the check sends the other states. Each answer
-// is a 400 with the code ip-allowlist.empty-list.
+// is a 400 with the code ip-allowlist.empty-list. The locked-switch row is
+// also an edit of a locked key: it must get the lock-out refusal, not the
+// locked conflict.
 func TestSettingsPatchRefusesAnIPAllowlistLockoutFromHostileState(t *testing.T) {
 	t.Parallel()
 
@@ -195,6 +197,15 @@ func TestSettingsPatchRefusesAnIPAllowlistLockoutFromHostileState(t *testing.T) 
 
 			if !strings.Contains(r.body, `"errorCode":"ip-allowlist.empty-list"`) {
 				t.Fatalf("body = %s, want ip-allowlist.empty-list", r.body)
+			}
+
+			// A write that is a lock-out and also an edit of a locked key gets the
+			// lock-out refusal (400), not the locked conflict (409): the lock-out
+			// check runs before the write.
+			entries := serverEntries(t, e.st)
+			if len(entries) != 1 || entries[0].Outcome != audit.OutcomeDenied ||
+				entries[0].Reason != "ip-allowlist.empty-list" {
+				t.Fatalf("entries = %+v, want one denied entry with reason ip-allowlist.empty-list", entries)
 			}
 		})
 	}
