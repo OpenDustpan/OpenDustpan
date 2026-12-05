@@ -132,6 +132,20 @@ func TestSessionHostileSessionKeyOnRunnerPath(t *testing.T) {
 func newAuditedSessionEnv(t *testing.T, b backend, limiter *denylimit.Limiter) (*sessionEnv, *testAudit) {
 	t.Helper()
 
+	return newAuditedSessionEnvWith(t, b, func(cfg *runnerapi.Config) {
+		if limiter != nil {
+			cfg.DenialLimiter = limiter
+		}
+	})
+}
+
+// newAuditedSessionEnvWith is newAuditedSessionEnv with a change of the Config
+// of the handler.
+func newAuditedSessionEnvWith(
+	t *testing.T, b backend, mutate func(cfg *runnerapi.Config),
+) (*sessionEnv, *testAudit) {
+	t.Helper()
+
 	var written *testAudit
 
 	s := newSessionEnvWith(t, b, func(cfg *runnerapi.Config) {
@@ -139,9 +153,7 @@ func newAuditedSessionEnv(t *testing.T, b backend, limiter *denylimit.Limiter) (
 			written = a
 		}
 
-		if limiter != nil {
-			cfg.DenialLimiter = limiter
-		}
+		mutate(cfg)
 	})
 
 	if written == nil {
@@ -440,7 +452,7 @@ func logRefusalCases() []logRefusalCase {
 
 	none := func(*testing.T, *sessionEnv, *launcher) {}
 	chunk := []byte(refusedChunk)
-	tooLarge := bytes.Repeat(chunk, job.MaxLogChunk/len(chunk)+1)
+	tooLarge := bytes.Repeat([]byte("a"), protocol.MaxSessionLogChunk+1)
 	// otherHash is a SHA-256 that is not the hash of the chunk.
 	otherHash := sha256.Sum256([]byte("another body"))
 
@@ -468,10 +480,11 @@ func logRefusalCases() []logRefusalCase {
 			status: http.StatusBadRequest, code: protocol.ErrorInvalid, message: capMessage, reason: "cap-phase",
 		},
 		{
-			name: "a chunk above 1 MiB", guard: "putLog, the size of a chunk",
+			name: "a chunk of 65537 bytes", guard: "putLog, the size of a chunk",
 			prepare: none, send: uploadLog("init", "0", tooLarge), recorder: false,
 			status: http.StatusBadRequest, code: protocol.ErrorInvalid,
-			message: fmt.Sprintf("a log chunk has at most %d bytes", job.MaxLogChunk), reason: "chunk-too-large",
+			message: fmt.Sprintf("a log chunk has at most %d bytes", protocol.MaxSessionLogChunk),
+			reason:  "chunk-too-large",
 		},
 		{
 			name: "a signed hash that is not a SHA-256", guard: "putLog, the length of the signed hash",
@@ -598,6 +611,107 @@ func sendLogRefusal(t *testing.T, b backend, tc *logRefusalCase) logRefusalResul
 	return logRefusalResult{
 		s: s, status: status, answer: e, entries: log.logRefusals(), before: before, after: s.jobs.initChunks(),
 		called: s.jobs.called()[called:],
+	}
+}
+
+// TestSessionLogChunkAtTheBound proves the edge of the bound of a log chunk: a
+// chunk of 65536 bytes is stored, and a chunk of 65537 bytes is refused with
+// invalid and the reason chunk-too-large, one denial entry, and no stored
+// byte. With the bound at the job model bound of 1 MiB, the second half fails.
+func TestSessionLogChunkAtTheBound(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range wiringBackends() {
+		t.Run(b.name, func(t *testing.T) {
+			t.Parallel()
+
+			s, log := newAuditedSessionEnv(t, b, nil)
+			l := s.launch()
+
+			atBound := bytes.Repeat([]byte("a"), protocol.MaxSessionLogChunk)
+			l.expect(t, "a chunk of 65536 bytes", l.upload(logPath(0), atBound), http.StatusNoContent, "")
+
+			if got := s.jobs.initChunks(); len(got) != 1 {
+				t.Fatalf("stored chunks = %v, want chunk 0", got)
+			}
+
+			l.expect(t, "a chunk of 65537 bytes",
+				l.upload(logPath(1), bytes.Repeat([]byte("a"), protocol.MaxSessionLogChunk+1)),
+				http.StatusBadRequest, protocol.ErrorInvalid)
+
+			if got := s.jobs.initChunks(); len(got) != 1 {
+				t.Fatalf("stored chunks after the refusal = %v, want only chunk 0", got)
+			}
+
+			entries := log.logRefusals()
+			if len(entries) != 1 || !strings.Contains(entries[0].Reason, "reason chunk-too-large;") ||
+				entries[0].Outcome != audit.OutcomeDenied {
+				t.Fatalf("entries = %+v, want one denial with the reason chunk-too-large", entries)
+			}
+		})
+	}
+}
+
+// countingReader is an endless body that counts the bytes that a reader takes.
+type countingReader struct {
+	left int
+	read int
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	if c.left == 0 {
+		return 0, io.EOF
+	}
+
+	n := min(len(p), c.left)
+	for i := range n {
+		p[i] = 'a'
+	}
+
+	c.left -= n
+	c.read += n
+
+	return n, nil
+}
+
+// TestSessionLogBodyReadLimit proves the read limit of the handler: a body of
+// 8 MiB is read to at most 65537 bytes, and the chunk is refused. With the
+// limit removed or raised, the handler reads more and the test fails.
+func TestSessionLogBodyReadLimit(t *testing.T) {
+	t.Parallel()
+
+	const bodySize = 8 << 20
+
+	for _, b := range wiringBackends() {
+		t.Run(b.name, func(t *testing.T) {
+			t.Parallel()
+
+			s, log := newAuditedSessionEnv(t, b, nil)
+			s.launch()
+
+			sess := runner.Session{
+				ID: "", Kind: runner.SessionKindLauncher, Operation: s.work.Operation, Token: s.work.Token,
+				Runner: s.runner.id, Key: runner.Key{Public: nil, CreatedAt: time.Time{}}, CreatedAt: time.Time{},
+			}
+			body := &countingReader{left: bodySize, read: 0}
+			signed := sha256.Sum256([]byte("not the hash of the body"))
+
+			status, _ := runnerapi.PutLog(t.Context(), s.handler, sess, runnerapi.LogPut{
+				Step: "init", Seq: "0", Signed: signed[:], Body: body,
+			})
+			if status != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400", status)
+			}
+
+			if body.read > protocol.MaxSessionLogChunk+1 {
+				t.Fatalf("the handler read %d bytes, want at most %d", body.read, protocol.MaxSessionLogChunk+1)
+			}
+
+			if entries := log.logRefusals(); len(entries) != 1 ||
+				!strings.Contains(entries[0].Reason, "reason chunk-too-large;") {
+				t.Fatalf("entries = %+v, want one with the reason chunk-too-large", entries)
+			}
+		})
 	}
 }
 

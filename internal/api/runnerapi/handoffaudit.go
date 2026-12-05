@@ -201,6 +201,99 @@ func (h *Handler) recordHandoffClaimRefusal(ctx context.Context, r *http.Request
 	}
 }
 
+// endRefusalKeyKind starts the Kind of the limiter key of an unverified exit
+// report refusal.
+const endRefusalKeyKind = "runner:step-end:"
+
+// recordUnverifiedEndRefusal writes the entry of an exit report that the
+// session layer refused before the proof check, or at it, for the reason why.
+// No proof authenticated the request, so the entry holds the session ID only
+// as a short hash, an unverified mark, no runner, no claim, no job and no token
+// text, and lands in the installation scope. sessionID is empty when no subject
+// is parsed and inside the bounds: the entry then holds no hash. It returns
+// nothing: the refusal stays when the limiter denies the entry or the append
+// fails (fail closed), and a failure is logged and counted. addr is the client
+// address of r. The entry has its own context, so a client that closes the
+// request before the append does not remove the entry.
+func (h *Handler) recordUnverifiedEndRefusal(ctx context.Context, r *http.Request, addr, why, sessionID string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), handoffAuditTimeout)
+	defer cancel()
+
+	// Any caller can send a request that this route refuses, so the entries need
+	// a bound. The key holds the client address, the action, the reason and the
+	// scope.
+	key := denylimit.Key{
+		// Defense in depth: the client address parser returns a parsed IP
+		// address only; this cleaning stays so that a new source of addr cannot
+		// put CR, LF or an unbounded value into the key.
+		Principal: refusal.Clean(addr, maxSessionID),
+		Action:    string(actionStepEndRefused),
+		Kind:      endRefusalKeyKind + why,
+		Scope:     handoffScope(""),
+	}
+
+	decision := h.limiter.Allow(key)
+
+	defer h.flushHandoffPending(ctx, r, decision.Flush)
+
+	if !decision.Write {
+		if h.onHandoffSuppressed != nil {
+			h.onHandoffSuppressed()
+		}
+
+		return
+	}
+
+	if decision.Overflow {
+		if appendErr := h.appendServerEntry(ctx, handoffOverflowEntry(h.now(), decision.Suppressed)); appendErr != nil {
+			h.limiter.Release(key, decision)
+			h.handoffAppendFailed(ctx, appendErr)
+		}
+
+		return
+	}
+
+	e := h.unverifiedEndRefusalEntry(r, addr, why, sessionID, decision.Suppressed)
+	if appendErr := h.appendServerEntry(ctx, e); appendErr != nil {
+		h.limiter.Release(key, decision)
+		h.handoffAppendFailed(ctx, appendErr)
+	}
+}
+
+// unverifiedEndRefusalEntry returns the entry of an exit report refused for the
+// reason why before the proof check, or at it. It has the session hash only
+// when sessionID is not empty. addr is the client address of r.
+func (h *Handler) unverifiedEndRefusalEntry(r *http.Request, addr, why, sessionID string, suppressed int) audit.Entry {
+	e := h.entry(r, audit.ServerScope, unverifiedSubject, runner.AuditRules()[runner.EventHandoffRefused], h.now())
+	// Defense in depth: the client address parser returns a parsed IP address
+	// only; this cleaning stays so that a new source of addr cannot put CR, LF
+	// or an unbounded value into the entry. It does not rely on the cleaning of
+	// the limiter key.
+	e.SourceIP = refusal.Clean(addr, maxSessionID)
+	e.Action = string(actionStepEndRefused)
+	e.Object = audit.ServerScope.String()
+	e.Outcome = audit.OutcomeDenied
+	e.Reason = why
+	e.Changes = []audit.Change{auditChange(changeReason, why)}
+
+	if sessionID != "" {
+		e.Changes = append(e.Changes, auditChange("session", sha256Hex(sessionID)[:sessionLogHash]))
+	}
+
+	e.Changes = append(e.Changes, auditChange("sessionVerified", "false"))
+
+	if suppressed > 0 {
+		e.Changes = append(e.Changes, auditChange("suppressed", strconv.Itoa(suppressed)))
+	}
+
+	return e
+}
+
+// auditChange returns the change of key to value, with no old value.
+func auditChange(key, value string) audit.Change {
+	return audit.Change{Key: key, Old: nil, New: value, Layer: "", TakesEffect: ""}
+}
+
 // appendHandoffRefusal appends the entry of ref in the namespace ns, or in the
 // installation scope when ns is empty or does not exist.
 func (h *Handler) appendHandoffRefusal(
