@@ -14,7 +14,7 @@ The launcher SHALL select one cleanup mode at its start, before the first step: 
 
 #### Scenario: failed subreaper call on Linux
 - **WHEN** the launcher on Linux is not process 1 and `prctl(PR_SET_CHILD_SUBREAPER, 1)` fails
-- **THEN** the launcher writes `the launcher could not set the child subreaper flag: <error>.`, writes a failure record with the reason `subreaper` to the step audit, finishes the phase as failed, and starts no step
+- **THEN** the launcher writes `the launcher could not set the child subreaper flag: <error>.`, writes a failure record with the reason `subreaper` to the step audit, sends the step end of the first step with `sweepFailure` `subreaper`, finishes the phase as failed, and starts no step command
 
 #### Scenario: platform with no subreaper
 - **WHEN** the launcher is built for macOS
@@ -34,7 +34,7 @@ The launcher SHALL write its cleanup mode to the log of each step and in each st
 
 ### Requirement: Namespace sweep as PID 1
 
-In mode `pid1`, after each step ends, also after a timeout or a cancel, the launcher SHALL send `SIGKILL` to every other process of its PID namespace and reap it, and SHALL repeat until no other process is left. It SHALL then check with a walk of `/proc` that no other process is left.
+In mode `pid1`, after each step ends, also after a timeout or a cancel, the launcher SHALL first send `SIGKILL` to the process group of the step. It SHALL then check that `getpid()` is 1 and send `kill(-1, SIGKILL)`. It SHALL reap each zombie child and scan `/proc` again. It SHALL repeat these rounds until the scan lists no process other than the launcher. The launcher SHALL NOT take the return value of `kill(-1)` as proof.
 
 #### Scenario: setsid escapee
 - **WHEN** a step starts a child that calls `setsid()` and keeps running, and the step ends
@@ -48,9 +48,13 @@ In mode `pid1`, after each step ends, also after a timeout or a cancel, the laun
 - **WHEN** the sweep of mode `pid1` runs in a process whose process ID is not 1
 - **THEN** the sweep sends no signal to process ID -1 and fails with the error `errNotPID1`
 
+#### Scenario: the return value of kill(-1) is not proof
+- **WHEN** `kill(-1, SIGKILL)` returns 0 and the new scan of `/proc` still lists process 77
+- **THEN** the sweep does not end, and at the bound it fails with the reason `survivor` or the reason of the bound
+
 ### Requirement: Subreaper sweep
 
-In mode `subreaper`, after each step ends, the launcher SHALL send `SIGKILL` to each process whose parent is the launcher, reap it, and repeat until the launcher has no child. It SHALL NOT signal a process whose parent is another process.
+In mode `subreaper`, after each step ends, the launcher SHALL first send `SIGKILL` to the process group of the step. It SHALL then walk `/proc` and signal each process whose parent is the launcher through a pidfd. It SHALL reap each zombie child, scan `/proc` again, and repeat until the launcher has no child other than its helpers. It SHALL NOT signal a process whose parent is another process. It SHALL NOT call `kill(-1)`.
 
 #### Scenario: setsid escapee in subreaper mode
 - **WHEN** the launcher is a subreaper and a step leaves a child that called `setsid()`
@@ -60,9 +64,45 @@ In mode `subreaper`, after each step ends, the launcher SHALL send `SIGKILL` to 
 - **WHEN** a process in `/proc` has a parent other than the launcher
 - **THEN** the subreaper sweep sends no signal to it
 
+#### Scenario: no kill(-1) in subreaper mode
+- **WHEN** the sweep of mode `subreaper` runs
+- **THEN** it sends no signal to process ID -1
+
+### Requirement: Identity check of the walk
+
+The walk of `/proc`, in the launcher and in the sweep helper, SHALL open each target with `pidfd_open` and read its start time from `/proc/<pid>/stat` again. It SHALL send the signal with `pidfd_send_signal` only when the start time is the one of the scan. Else it SHALL send no signal, and the next round SHALL scan again.
+
+#### Scenario: process ID reused during the walk
+- **WHEN** the scan reads process 77 with start time 1000, and after `pidfd_open` the stat file of process 77 gives start time 2000
+- **THEN** the walk sends no signal to process 77, and the next round scans `/proc` again
+
+### Requirement: Sweep of a separate step user
+
+When a step runs as a separate step user, each round of the sweep SHALL run the sweep helper as the step user, after the kill of the launcher, and wait for its end. The helper SHALL be the launcher binary with the base name `dustpan-sweep-helper`. The launcher SHALL NOT get `CAP_KILL`. A helper that cannot start, exits with a code other than 0, or passes its timeout SHALL fail the sweep with the reason `helper`.
+
+#### Scenario: step-user process survives the kill of the launcher
+- **WHEN** a step runs as a separate step user, and a process of that user survives the `kill(-1)` of the launcher
+- **THEN** the sweep helper ends it, the new scan of `/proc` lists no process other than the launcher, and the launcher writes one record for the process
+
+#### Scenario: helper that does nothing
+- **WHEN** the sweep helper exits with code 0 but a process of the step user stays
+- **THEN** the new scan finds the process, and the sweep fails closed at its bound
+
+### Requirement: Kill of the sweep helper
+
+In mode `pid1`, the sweep helper SHALL check that its parent is process 1 before it calls `kill(-1, SIGKILL)`. In mode `subreaper`, the helper SHALL walk `/proc` for the children of the launcher and SHALL NOT call `kill(-1)`.
+
+#### Scenario: helper in subreaper mode
+- **WHEN** the sweep helper starts in mode `subreaper`
+- **THEN** it signals only the children of its parent, through a pidfd, and sends no signal to process ID -1
+
+#### Scenario: helper under a parent that is not process 1
+- **WHEN** the sweep helper starts in mode `pid1` and `getppid()` is not 1
+- **THEN** the helper sends no signal to process ID -1, writes `the sweep helper refused kill(-1): its parent is process <n>, not process 1.`, and exits with code 1, and the sweep fails with the reason `helper`
+
 ### Requirement: Bound of the sweep
 
-One sweep SHALL stop after 64 rounds or 5 seconds. At the bound, or when a process stays, the launcher SHALL write a failure record, finish the phase as failed, and start no next step. The failure record SHALL name the bound that stopped the sweep.
+One sweep SHALL stop after 64 rounds or 5 seconds. The bound SHALL apply to the new scan of `/proc` that proves the sweep. At the bound, or when a process stays, the launcher SHALL write a failure record, send the reason in the step end as `sweepFailure`, finish the phase as failed, and start no next step. The failure record SHALL name the bound that stopped the sweep.
 
 #### Scenario: fork flood
 - **WHEN** a step keeps forking during the sweep, so that a new process is present after each round
@@ -91,6 +131,34 @@ Each record of a killed process SHALL hold the process ID and the `comm` name on
 #### Scenario: process ID reused after the reap
 - **WHEN** the process ID of a reaped process is used again by a new process
 - **THEN** the record names the `comm` name that the launcher read before the reap
+
+### Requirement: Reap of orphans
+
+The launcher SHALL reap each zombie child with `wait4` before the new scan of `/proc`, and only when no step command and no helper runs. The new scan SHALL NOT count a zombie that the launcher reaped. It SHALL count a zombie whose parent is another process.
+
+#### Scenario: reaped zombie not counted
+- **WHEN** an orphan of the step is a zombie child of the launcher after the kill
+- **THEN** the launcher reaps it, writes one record, and the new scan does not count it
+
+#### Scenario: zombie of another parent
+- **WHEN** the new scan lists a zombie whose parent is a live process other than the launcher
+- **THEN** the scan counts it, and the sweep does not end
+
+### Requirement: Sweep failure in the audit
+
+The step end SHALL carry the reason of a failed sweep or a refused start in `sweepFailure`: `subreaper`, `survivor`, `cap-rounds`, `cap-time`, `proc` or `helper`. The server SHALL refuse an unknown value with 400. For an accepted step end with a reason, the server SHALL write the audit entry `runner.step.sweep-failed` with outcome failure before it answers. The stored entry SHALL hold the reason, the job and the step.
+
+#### Scenario: reason stored in the audit
+- **WHEN** a launcher sends a step end with `sweepFailure` `survivor`
+- **THEN** the audit store holds one entry `runner.step.sweep-failed` with outcome failure, the job of the claim, and a reason that names `survivor` and the step
+
+#### Scenario: unknown sweep failure refused
+- **WHEN** a step end has `sweepFailure` `ok`
+- **THEN** the server answers 400 with code `invalid` and writes the audit entry `runner.step.end-refused` with outcome denied
+
+#### Scenario: audit write fails
+- **WHEN** the server cannot write the entry `runner.step.sweep-failed`
+- **THEN** the server answers 503, and a retry of the same step end writes the entry
 
 ### Requirement: End of the launcher as PID 1
 

@@ -11,6 +11,12 @@ These calls are the lead's, not the owner's words. ADR 414 leaves them to this c
 - S3: the failure record names the bound that stopped the sweep, rounds or time. No next step runs after a failed sweep.
 - The mode values are `pid1`, `subreaper` and `process-group`. The field is `StepEnd.cleanupMode`, after the struct-field preflight of `job.StepRecord`. The server refuses an empty or unknown value with 400 and the audit entry `runner.step.end-refused`. `comm` is cut to 15 bytes with control characters escaped. The guide is `docs/guides/step-process-cleanup.md`.
 - The "step record" of ADR 414 is `job.StepRecord`.
+- B1: with a separate step user, the sweep helper does the kill of the step user. It is the launcher binary, started as the step user. The launcher gets no `CAP_KILL`. The proof is a new scan of `/proc`, under the bound, and it fails closed.
+- N1: an explicit `getpid() == 1` check comes before `kill(-1)`. Mode `subreaper` walks `/proc` and never calls `kill(-1)`.
+- N2: the launcher reaps each orphan. The scan does not count a zombie that the launcher reaped.
+- N3: the walk opens each target with `pidfd_open`, checks its start time in `/proc/<pid>/stat`, then signals it with `pidfd_send_signal`.
+- N4: on Linux, a failed `prctl` refuses the step. The group kill runs first in every mode.
+- The audit condition: the step end carries the reason of a failed sweep or a refused start (`sweepFailure`). The server stores it in the audit entry `runner.step.sweep-failed`.
 - The `pid1` tests are e2e steps: the launcher runs as PID 1 in a container, with `docker run`, no privilege and all capabilities dropped. They do not use `unshare`. The unit tests cover mode `subreaper`. No test skips.
 
 Kernel facts that the design uses (man-pages 6.19):
@@ -19,28 +25,35 @@ Kernel facts that the design uses (man-pages 6.19):
 - pid_namespaces(7): a process "can see (e.g., send signals with kill(2) ...) only processes contained in its own PID namespace and in descendants of that namespace". When the init process of a namespace ends, "the kernel terminates all of the processes in the namespace via a SIGKILL signal".
 - pid_namespaces(7): "Only signals for which the "init" process has established a signal handler can be sent to the "init" process by other members of the PID namespace."
 - PR_SET_CHILD_SUBREAPER(2const): an orphan is "reparented to the nearest still living ancestor subreaper". The flag is "not inherited by children created by fork(2) and clone(2)". It needs no privilege.
+- kill(2) on permission: "the real or effective user ID of the sending process must equal the real or saved set-user-ID of the target process", unless the sender has `CAP_KILL`.
+- pidfd_open(2) gives a file descriptor that refers to one process. pidfd_send_signal(2) signals the process of that descriptor, so a reused process ID does not get the signal. Both need no privilege.
 
 ## Decisions
 
-1. The launcher selects its cleanup mode one time, at its start, before the first step. The order is: `pid1` when `getpid()` is 1; else `subreaper` when `prctl(PR_SET_CHILD_SUBREAPER, 1)` succeeds. On Linux, a failed call refuses the first step: the launcher writes `RecordSweepFailure` with the reason `subreaper`, finishes the phase as failed and starts no step. A build for a system other than Linux has no subreaper and always gets `process-group`.
+1. The launcher selects its cleanup mode one time, at its start, before the first step. The order is: `pid1` when `getpid()` is 1; else `subreaper` when `prctl(PR_SET_CHILD_SUBREAPER, 1)` succeeds. On Linux, a failed call refuses the first step. The launcher writes `RecordSweepFailure` with the reason `subreaper`. It records the begin of the first step, does not start its command, and sends its step end with exit code -1, `cleanupMode` `subreaper` and `sweepFailure` `subreaper`. Then it finishes the phase as failed. A build for a system other than Linux has no subreaper and always gets `process-group`.
 2. The mode does not change during the run. Each step uses the mode of the start.
-3. The sweep runs after the process-group kill of the step and before the wait for the output pipe. So an escapee that holds the pipe cannot delay the end of the step by `pumpWait`.
-4. Mode `pid1`: one round is `kill(-1, SIGKILL)`, then the reap of each zombie child with its record. The rounds repeat until the launcher has no child and `kill(-1, 0)` gives `ESRCH`. A walk of `/proc` then checks that no process other than the launcher stays.
-5. Mode `subreaper`: one round sends `SIGKILL` to each process whose parent is the launcher, then reaps each zombie child with its record. The rounds repeat until the launcher has no child. Escapees of the step become children of the launcher, so the next round reaches them.
+3. The process-group kill of the step runs first in every mode, as a layer. The sweep runs after it and before the wait for the output pipe. So an escapee that holds the pipe cannot delay the end of the step by `pumpWait`.
+4. Mode `pid1`: one round is four parts. (a) The launcher checks that `getpid()` is 1, then calls `kill(-1, SIGKILL)`. (b) With a separate step user, it runs the sweep helper and waits for its end. (c) It reaps each zombie child with its record. (d) It scans `/proc` again. The round ends the sweep when the scan lists no process other than the launcher. The return value of `kill(-1)` is not proof.
+5. Mode `subreaper`: one round is four parts. (a) The launcher walks `/proc` for each process whose parent is the launcher, and signals it through a pidfd (decision 11). (b) With a separate step user, it runs the sweep helper, which does the same walk as the step user. (c) It reaps each zombie child with its record. (d) It scans `/proc` again. The round ends the sweep when the launcher has no child. Escapees of the step become children of the launcher, so the scan sees them. Mode `subreaper` never calls `kill(-1)`.
 6. Mode `process-group`, only on a platform with no subreaper: no sweep beyond the existing group kill. Each step log gets the record that a process that leaves the process group can stay.
 7. The bound: at most 64 rounds and at most 5 seconds for one sweep. At the bound, or when a process stays, the sweep fails closed (see Failure modes). The failure record names the bound: `cap-rounds` or `cap-time`.
-8. The record of a killed process holds its process ID and its `comm` name only. The launcher reads `comm` from `/proc/<pid>/comm` of the zombie, before the reap. It never reads `environ` or `cmdline`.
+8. The record of a killed process holds its process ID and its `comm` name only. The launcher reads `comm` from `/proc/<pid>/comm` of the zombie, before the reap. It never reads `environ` or `cmdline`. The reap uses `wait4(-1, WNOHANG)` only when no step command and no helper runs, so it never takes the status that an `exec.Cmd` waits for. A reaped process is gone from `/proc`, so the scan does not count it.
 9. A failed sweep finishes the phase as failed, with the message `step <name>: the process sweep left <n> processes`, `step <name>: the process sweep stopped at its cap of 64 rounds` or `step <name>: the process sweep stopped at its cap of 5 seconds after <n> rounds`. The launcher starts no next step and ends with exit code 0, because the server has the outcome (ADR 134 decision 10). The runner then deletes the Job or the sandbox. In mode `pid1`, the end of the launcher also ends every process of the namespace.
 10. The step end carries the mode (`protocol.StepEnd.CleanupMode`). The server checks it on an allowlist, stores it in `job.StepRecord.CleanupMode`, and the jobs API shows it as `cleanupMode`.
+11. The walk of `/proc`, in the launcher and in the helper: for each target, read `/proc/<pid>/stat` (the parent and the start time), open the target with `pidfd_open`, and read the stat file again. When the start time is not the same, or the entry is gone, send no signal; the next round scans again. Else send `SIGKILL` with `pidfd_send_signal`, and close the descriptor.
+12. The sweep helper. It is the launcher binary, selected by the base name `dustpan-sweep-helper` in `launcher.Parse`. It has one argument: `pid1` or `subreaper`. The launcher starts it only when the step runs as a separate step user, with `exec.Cmd` and `SysProcAttr.Credential` of the step user, an empty environment, no extra file, `Setsid` and `Pdeathsig` `SIGKILL`. The helper sets `PR_SET_NO_NEW_PRIVS` and `PR_SET_DUMPABLE` 0 first. In mode `pid1`, it checks that `getppid()` is 1, then calls `kill(-1, SIGKILL)`. In mode `subreaper`, it does the walk of decision 11 for the children of `getppid()`. It exits with 0, or with 1 and one line on its standard error. It has a timeout of the rest of the bound. A start failure, a nonzero exit or the timeout fails the sweep with the reason `helper`.
+13. The step end carries the reason of a failed sweep or a refused start (`protocol.StepEnd.SweepFailure`, JSON `sweepFailure`). The values are `subreaper`, `survivor`, `cap-rounds`, `cap-time`, `proc` and `helper`, or empty when the sweep succeeded. The server checks it with `job.ParseSweepFailure`. For a value that is not empty, the server writes the audit entry `runner.step.sweep-failed` with outcome failure. Its `Reason` holds the reason, the claim, the job and the step. The handler writes the entry before it answers 204. When the write fails, it answers 503, and the existing retry of the step end sends the end again. So the server has at least one entry for each failed sweep.
 
 ## Structure
 
 The structure that makes the bug class "the launcher sends `kill(-1)` outside its own namespace" impossible:
 
 - The unexported interface `sweeper` in the NEW file `pkg/launcher/run/sweep.go` has one method, `sweep(ctx) (sweepResult, error)`, and one method `mode() protocol.CleanupMode`.
-- The unexported type `pid1Sweeper` is the only code that calls `kill(-1, ...)`. Only its constructor `newPID1Sweeper(sys procSys)` can make it. The constructor returns `errNotPID1` when `sys.getpid()` is not 1.
+- In `pkg/launcher/run`, the unexported type `pid1Sweeper` is the only code that calls `kill(-1, ...)`. Only its constructor `newPID1Sweeper(sys procSys)` can make it. The constructor returns `errNotPID1` when `sys.getpid()` is not 1. In the helper, the only call of `kill(-1, ...)` is behind the `getppid() == 1` check.
 - The unexported function `selectSweeper(sys procSys) sweeper` is the only caller of the three constructors. `run.Run` calls it one time, before the first step, and keeps the result in the unexported field `phaseRun.sweeper`.
-- The unexported interface `procSys` holds the system calls of the sweep: `getpid`, `kill`, `wait4`, `setChildSubreaper`, and the read of `/proc` through an `*os.Root`. The Linux implementation is in the NEW file `pkg/launcher/run/sweep_linux.go`. The other implementation is in the NEW file `pkg/launcher/run/sweep_other.go` (`//go:build !linux`), and its `setChildSubreaper` returns `errNoSubreaper`. Only `errNoSubreaper` selects mode `process-group`. Any other error of `setChildSubreaper` gives `errSubreaperRefused`, and `run.Run` refuses the first step. Tests give a fake `procSys`, so each layer gets a hostile test without a real namespace.
+- The unexported interface `procSys` holds the system calls of the sweep: `getpid`, `kill`, `wait4`, `setChildSubreaper`, `pidfdOpen`, `pidfdSendSignal`, and the read of `/proc` through an `*os.Root`. `pidfd_open` is the local constant 434 and `pidfd_send_signal` the local constant 424, the same on `amd64` and `arm64`. The Linux implementation is in the NEW file `pkg/launcher/run/sweep_linux.go`. The other implementation is in the NEW file `pkg/launcher/run/sweep_other.go` (`//go:build !linux`), and its `setChildSubreaper` returns `errNoSubreaper`. Only `errNoSubreaper` selects mode `process-group`. Any other error of `setChildSubreaper` gives `errSubreaperRefused`, and `run.Run` refuses the first step. Tests give a fake `procSys`, so each layer gets a hostile test without a real namespace.
+- The type `procwalk.Walker` in the NEW package `pkg/launcher/procwalk` is the only code that calls `pidfd_send_signal`. Its one method signals a target only after the identity check of decision 11. The sweep of the launcher and the helper both use it. It takes the system calls as an interface, so tests give a fake.
+- The unexported interface `helperRunner` starts the sweep helper and waits for it. Its implementation is in the NEW file `pkg/launcher/run/sweephelper.go`, the only new file with `exec.Cmd`. The code of the helper mode is in the NEW package `pkg/launcher/sweephelper`, with its own fake system for tests.
 - `PR_SET_CHILD_SUBREAPER` is the local constant 36 in `sweep_linux.go`, like (read only) `cmd/dustpan-launcher/harden_linux.go`. The `syscall` package does not define it for `amd64`, and the launcher links only the standard library.
 
 A rewrite of many call sites is not needed. The new field of `job.StepRecord` gets a mechanical preflight first, with the fixer `tools/fillfield` of the spec compiler, run with `go fix -fixtool`.
@@ -59,9 +72,23 @@ const (
 	CleanupProcessGroup CleanupMode = "process-group"
 )
 
+// SweepFailure is the reason of a failed sweep or a refused start.
+type SweepFailure string
+
+const (
+	SweepFailureNone      SweepFailure = ""
+	SweepFailureSubreaper SweepFailure = "subreaper"
+	SweepFailureSurvivor  SweepFailure = "survivor"
+	SweepFailureCapRounds SweepFailure = "cap-rounds"
+	SweepFailureCapTime   SweepFailure = "cap-time"
+	SweepFailureProc      SweepFailure = "proc"
+	SweepFailureHelper    SweepFailure = "helper"
+)
+
 type StepEnd struct {
 	// ... existing fields ...
-	CleanupMode CleanupMode `json:"cleanupMode"`
+	CleanupMode  CleanupMode  `json:"cleanupMode"`
+	SweepFailure SweepFailure `json:"sweepFailure,omitempty"`
 }
 ```
 
@@ -73,6 +100,10 @@ type CleanupMode string // values as in the protocol
 // ParseCleanupMode returns ErrInvalid for a value that is not
 // "pid1", "subreaper" or "process-group", also for "".
 func ParseCleanupMode(s string) (CleanupMode, error)
+
+// ParseSweepFailure returns ErrInvalid for a value that is not
+// "", "subreaper", "survivor", "cap-rounds", "cap-time", "proc" or "helper".
+func ParseSweepFailure(s string) (SweepFailure, error)
 
 type StepRecord struct {
 	// ... existing fields ...
@@ -92,7 +123,9 @@ RecordSweepKill(ctx context.Context, claim, step string, kill SweepKill) error
 RecordSweepFailure(ctx context.Context, claim, step, reason string) error
 ```
 
-Runner API, `POST /runner/v1/...` step end (`internal/api/runnerapi/session.go`): the request JSON gets `"cleanupMode": "pid1" | "subreaper" | "process-group"`. An empty or unknown value gives status 400, error code `invalid`, and the audit entry `runner.step.end-refused` with outcome denied. The authorization is the handoff token of the claim, as today.
+Runner API, `POST /runner/v1/...` step end (`internal/api/runnerapi/session.go`): the request JSON gets `"cleanupMode": "pid1" | "subreaper" | "process-group"` and `"sweepFailure"` with a value of decision 13. An empty or unknown `cleanupMode`, or an unknown `sweepFailure`, gives status 400, error code `invalid`, and the audit entry `runner.step.end-refused` with outcome denied. The authorization is the handoff token of the claim, as today.
+
+Audit (NEW action `runner.step.sweep-failed`, `internal/api/runnerapi/session.go`): outcome failure, in the namespace of the pool, with `JobID` of the job. `Reason` is `sweep failed: reason <reason>; claim <operation> token <n>; job <job>; step <step>`. The audit API shows it: `curl -H "Authorization: token $DUSTPAN_ADMIN_TOKEN" "$SERVER/api/audit/entries?organization=acme&pageSize=50"`.
 
 Jobs API, `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}` (`internal/api/jobs/serve.go`): each `JobStepRecord` gets `"cleanupMode": string`, one of the three values. No other field, status code, paging or ETag changes. The jobs API is not a tool-compatible API, so the field can be added before 1.0 (ADR 73).
 
@@ -108,22 +141,26 @@ Launcher log lines (exact, strict STE):
 - For each kill: `the process sweep ended process <pid> (<comm>).`
 - At a failure: `the process sweep left <n> processes.`, `the process sweep stopped at its cap of 64 rounds.` or `the process sweep stopped at its cap of 5 seconds after <n> rounds.`
 - At a refused start on Linux: `the launcher could not set the child subreaper flag: <error>.`
+- At a failed helper: `the sweep helper did not end the processes of the step user: <error>.`
+- From the helper, on its standard error: `the sweep helper refused kill(-1): its parent is process <n>, not process 1.`
 
 ## Risks
 
 - A tool that starts a daemon on purpose loses it at the end of the step. This is the intent of ADR 414.
 - A crash of the launcher in mode `subreaper` can leave processes on a host. Mode `process-group` runs no step, because the mode `run` is Linux only. Only mode `pid1` has the kernel kill.
-- A future helper process of the launcher would be killed by `kill(-1)`. Task 1.8 guards this.
+- A future helper process of the launcher of the same user would be killed by `kill(-1)`. Task 1.8 guards this.
+- The step user must be able to run the launcher binary. If it cannot, each sweep fails with the reason `helper`. The guide gives the file mode.
+- A live process of the step user can `ptrace` the helper before the helper sets `PR_SET_DUMPABLE`. It can make the helper fail or skip a kill, but the scan of the launcher still finds a survivor, and the sweep fails closed.
 
 ## Layers (defense in depth)
 
 | Layer | Guard | Hostile test |
 | --- | --- | --- |
 | boundary check | Accept a `/proc` entry only when its name is a decimal number above 0 that fits an `int`. Cut `comm` to 15 bytes and escape control characters before it goes to a record. | A fake `/proc` with entries `self`, `0`, `-1`, `99999999999999999999` and a `comm` with a newline and an escape sequence: none is a target, and the record holds the escaped text. |
-| encode or contain | Only `pid1Sweeper` calls `kill(-1)`. Its constructor needs `getpid() == 1`, and its sweep checks `getpid() == 1` again at the call. `/proc` is read through `os.Root`. | A fake `procSys` with `getpid() == 4242` given straight to `pid1Sweeper.sweep`: no `kill(-1)` call, and the error `errNotPID1`. |
+| encode or contain | Only `pid1Sweeper` calls `kill(-1)`. Its constructor needs `getpid() == 1`, and its sweep checks `getpid() == 1` again at the call. The helper calls `kill(-1)` only after `getppid() == 1`. `/proc` is read through `os.Root`. | A fake `procSys` with `getpid() == 4242` given straight to `pid1Sweeper.sweep`: no `kill(-1)` call, and the error `errNotPID1`. A fake helper system with `getppid() == 4242`: no `kill(-1)` call, and exit code 1. |
 | limit | At most 64 rounds and 5 seconds for one sweep. The failure record names the bound. | A fake `procSys` that adds a new child after each round: the sweep stops at round 64 with `errSweepCap` and the reason `cap-rounds`. A fake clock that passes 5 seconds in round 3: the reason is `cap-time`. |
-| authorize at point of use | Mode `subreaper` sends `SIGKILL` to a process ID only when `/proc/<pid>/stat` names the launcher as its parent. Mode `pid1` checks that `/proc/self` resolves to `1`, so the `/proc` mount is the one of its own namespace. | A fake `/proc` where process 77 has another parent: no kill of 77. A fake `/proc` where `self` is `4242` in mode `pid1`: the verification fails closed. |
-| fail closed | A survivor, an error other than `ESRCH`, or the cap: write `RecordSweepFailure`, finish the phase as failed, start no next step. On Linux, a failed subreaper call refuses the first step. | A fake `procSys` whose `kill` gives `EPERM` and whose `/proc` keeps process 77: the phase fails, the next step does not start, and the audit has one failure record. A fake `procSys` with `getpid() == 4242` whose `setChildSubreaper` gives `EINVAL`: no step starts, and the audit has one failure record with the reason `subreaper`. |
+| authorize at point of use | The walk signals a target only through a pidfd, after the start time of `/proc/<pid>/stat` is the same before and after `pidfd_open`. Mode `subreaper` signals a target only when its stat file names the launcher as its parent. Mode `pid1` checks that `/proc/self` resolves to `1`, so the `/proc` mount is the one of its own namespace. | A fake `/proc` where process 77 has another parent: no kill of 77. A fake where process 77 gets a new start time after `pidfd_open`: no `pidfd_send_signal`. A fake `/proc` where `self` is `4242` in mode `pid1`: the verification fails closed. |
+| fail closed | The proof is the new scan of `/proc`, never the return value of a kill. A survivor in the scan, a failed helper, an error other than `ESRCH`, or the cap: write `RecordSweepFailure`, send the step end with `sweepFailure`, finish the phase as failed, start no next step. On Linux, a failed subreaper call refuses the first step. The server stores the reason in the audit entry `runner.step.sweep-failed`. | A fake `procSys` whose `kill` gives `EPERM` and whose `/proc` keeps process 77: the phase fails, the next step does not start, and the audit has one failure record. A fake whose `kill(-1)` returns 0 but whose `/proc` keeps process 77: the sweep fails with `survivor`. A fake `procSys` with `getpid() == 4242` whose `setChildSubreaper` gives `EINVAL`: no step starts, and the step end has `sweepFailure` `subreaper`. A step end with `sweepFailure` `survivor`: the stored audit entry holds the reason. |
 
 Each guard has a comment when it repeats another layer, for example: "Defense in depth: the constructor checks the process ID too; this check stays so that a new caller cannot skip it."
 
@@ -133,11 +170,14 @@ Each guard has a comment when it repeats another layer, for example: "Defense in
 step ends (exit, timeout, cancel, claim lost)
   -> killGroup(pgid, SIGKILL)            existing
   -> sweeper.sweep()                      NEW
-       pid1:       kill(-1) -> reap+record -> repeat (cap) -> /proc check
-       subreaper:  kill children -> reap+record -> repeat (cap)
+       pid1:       getpid()==1 -> kill(-1) -> [helper: getppid()==1 -> kill(-1)]
+                   -> reap+record -> scan /proc -> repeat (cap)
+       subreaper:  walk /proc (pidfd, start time) -> [helper: same walk]
+                   -> reap+record -> scan /proc -> repeat (cap)
        group:      record "can stay"
   -> wait for the output pipe (pumpWait)  existing
-  -> step end with cleanupMode            NEW field
+  -> step end with cleanupMode and sweepFailure   NEW fields
+  -> server: audit runner.step.sweep-failed when sweepFailure is set
   -> next step, or finish failed on a sweep failure
 ```
 
@@ -153,15 +193,20 @@ step ends (exit, timeout, cancel, claim lost)
 
 | Boundary | STRIDE | Threat | Layer | Guard | Hostile test |
 | --- | --- | --- | --- | --- | --- |
-| Step to launcher | D | A step kills or signals the helpers of the launcher. The helpers are goroutines of the launcher process. As PID 1, the launcher gets only the signals that it handles; `SIGKILL` and `SIGSTOP` from a step do not arrive. | encode or contain | The launcher starts no process of its own other than the command of a step, so `kill(-1)` spares every helper. `SIGTERM` or `SIGINT` from a step only stops the phase, with a record. | `TestLauncherStartsNoHelperProcess`: an `ast` scan of `pkg/launcher` and `cmd/dustpan-launcher` finds `exec.Cmd` only in `command.go` and `step.go`. The e2e step `TestLauncherPID1StopOnStepSignalIsRecorded`: a step that sends `SIGTERM` to process 1 ends the phase with a record. |
-| Step to launcher | T | PID reuse during the walk of `/proc`: the launcher kills or records a process that is not the one it read. | authorize at point of use | Mode `pid1` kills by `kill(-1)`, not by process ID, so every process except the launcher is a target. Records come from zombie children before the reap; only the launcher can reap them, so their process ID cannot be reused. Mode `subreaper` kills only a process whose parent is the launcher. | `TestSweepRecordsTheZombieBeforeTheReap`: a fake `procSys` that reuses process ID 77 after the reap; the record names the first `comm`. `TestSubreaperSkipsAProcessOfAnotherParent`. |
+| Step to launcher | D | A step kills or signals the helpers of the launcher. The credential helper and the job proxy are goroutines of the launcher process. As PID 1, the launcher gets only the signals that it handles; `SIGKILL` and `SIGSTOP` from a step do not arrive. | encode or contain | The launcher starts no process of its own other than the command of a step and the sweep helper. The helper starts after the `kill(-1)` of the launcher. `SIGTERM` or `SIGINT` from a step only stops the phase, with a record. | `TestLauncherStartsOnlyTheStepAndTheSweepHelper`: an `ast` scan of `pkg/launcher` and `cmd/dustpan-launcher` finds `exec.Cmd` only in `command.go`, `step.go` and `sweephelper.go`. The e2e step `TestLauncherPID1StopOnStepSignalIsRecorded`: a step that sends `SIGTERM` to process 1 ends the phase with a record. |
+| Step to launcher | T | PID reuse during the walk of `/proc`: the launcher or the helper signals a process that is not the one it read. | authorize at point of use | The walk signals only through a pidfd. After `pidfd_open`, it reads the start time again. When the start time is not the one of the scan, it sends no signal. Records come from zombie children before the reap; only the launcher can reap them, so their process ID cannot be reused. | `TestSweepWalkRefusesAReusedPID`: a fake where process 77 has start time 1000 in the scan and 2000 after `pidfd_open`; no `pidfd_send_signal`, and the next round scans again. Removal test: without the identity check, the fake records a signal to the new process 77. `TestSweepRecordsTheZombieBeforeTheReap`. `TestSubreaperSkipsAProcessOfAnotherParent`. |
+| Step to launcher | E | A process of a separate step user survives the `kill(-1)` of the launcher, because the launcher has no `CAP_KILL`. | fail closed | The sweep helper runs as the step user and ends the process. The new scan of `/proc` proves it. Without the helper, the scan finds the survivor and the sweep fails. | `TestSweepHelperEndsAStepUserSurvivor`: a fake whose `kill(-1)` spares process 77 of the step user, and a fake helper that ends it; the scan is empty and the sweep succeeds. Removal test: without the helper, the sweep fails with `survivor`. The e2e step `TestLauncherPID1SweepsAStepUserEscapee`. |
+| Step to launcher | T | A zombie that the launcher reaped is counted as a survivor, or a zombie that is not reaped hides a survivor. | fail closed | The launcher reaps each zombie child before the scan. A reaped process is gone from `/proc`. A zombie of another parent still counts. | `TestSweepDoesNotCountAReapedZombie`: a fake zombie child 77; after the reap, the scan is empty and the sweep succeeds. Removal test: without the reap, the sweep fails with `cap-rounds`. `TestSweepCountsAZombieOfAnotherParent`: the sweep fails with `survivor`. |
+| Step to helper | T | A process of the step user attaches to the helper with `ptrace` or sends it `SIGSTOP`, so the helper skips a kill. | fail closed | The helper has no right beyond the step user. The launcher waits for the helper with a timeout, then scans `/proc` itself. | `TestSweepHelperTimeoutFailsClosed`: a fake helper that never ends; the sweep fails with `helper` within the bound. `TestSweepHelperSkipFailsClosed`: a fake helper that exits 0 and ends nothing; the scan finds process 77 and the sweep fails. |
+| Step to host | E | The helper calls `kill(-1)` outside a PID namespace of its own and kills every process of the step user on the host. | encode or contain | The helper calls `kill(-1)` only after `getppid() == 1`. In mode `subreaper`, the helper only walks `/proc`. | `TestSweepHelperRefusesKillAllUnderAnotherParent`: a fake helper system with `getppid() == 4242`; no `kill(-1)` call, and exit code 1. Removal test: without the check, the fake records a `kill(-1)`. |
 | Step to launcher | D | A step floods forks during the sweep, so the namespace is never empty. | limit | Repeat until the namespace or the child set is empty, at most 64 rounds and 5 seconds. At the cap, `RecordSweepFailure` and a failed phase. | `TestSweepStopsAtItsCap`: a fake that adds a child after each round; the sweep stops at round 64, records `cap-rounds` and fails the phase. `TestSweepStopsAtItsTimeCap`: a fake clock; the record is `cap-time`. `TestSweepFailureStartsNoNextStep`: a phase of two steps; after the failed sweep of step 1, the command of step 2 never starts. Removal test: without the cap, the test times out. |
-| Step to host | E | A launcher that is not PID 1 sends `kill(-1)` and kills every process of its user on the host. | encode or contain | `kill(-1)` only in `pid1Sweeper`; the constructor and the call check `getpid() == 1`. | `TestPID1SweeperRefusesAnotherPID` (fake `getpid() == 4242`, no `kill(-1)` call). Removal test: without the check at the call, the fake records a `kill(-1)`. |
+| Step to host | E | A launcher that is not PID 1 sends `kill(-1)` and kills every process of its user on the host. | encode or contain | `kill(-1)` only in `pid1Sweeper`; the constructor and the call check `getpid() == 1`. Mode `subreaper` has no `kill(-1)`. | `TestPID1SweeperRefusesAnotherPID` (fake `getpid() == 4242`, no `kill(-1)` call). Removal test: without the check at the call, the fake records a `kill(-1)`. `TestSubreaperSweepNeverCallsKillAll`. |
 | Step to launcher | T | A step writes control characters into its `comm` name to forge lines in the log. | boundary check | Cut `comm` to 15 bytes and escape control characters. The log handler escapes hidden runes too. | `TestSweepRecordEscapesComm`: `comm` `x\ndustpan-launcher: ok` gives one escaped record line. |
-| Step to launcher | E | A process of another user survives `kill(-1)` with `EPERM`. | fail closed | The `/proc` check finds it. The phase fails, no next step runs, and mode `pid1` ends the namespace. | `TestSweepFailsClosedOnASurvivor`. |
+| Step to launcher | E | A process of a user that is not the step user survives `kill(-1)` with `EPERM`. | fail closed | The new scan of `/proc` finds it. The phase fails, no next step runs, and mode `pid1` ends the namespace. | `TestSweepFailsClosedOnASurvivor`. `TestSweepDoesNotTrustTheReturnOfKillAll`. |
 | Host to launcher | T | The subreaper call fails on Linux, for example under a seccomp profile, so escapees of a step go past the launcher. | fail closed | No fallback on Linux: the launcher refuses the first step and fails the phase. | `TestSelectSweeperRefusesAFailedSubreaperCall`: a fake `setChildSubreaper` that gives `EINVAL`; no step starts and the audit has one failure record. Removal test: without the refusal, the row gets mode `process-group`. |
 | Step to launcher | T | A step sets its own subreaper flag, so its orphans do not reach the launcher. | encode or contain | When the step's subreaper dies in the next round, its children move up to the launcher. Mode `pid1` uses `kill(-1)`, which does not depend on the parent. | `TestSubreaperSweepsANestedSubreaper` with the real kernel on Linux. |
-| Launcher to server | T | A launcher sends a false or empty cleanup mode. | boundary check | The server accepts only `pid1`, `subreaper` and `process-group` (`job.ParseCleanupMode`). | `TestStepEndRefusesAnUnknownCleanupMode` in `internal/api/runnerapi/session_hostile_test.go`, with the audit entry `runner.step.end-refused`. |
+| Launcher to server | T | A launcher sends a false or empty cleanup mode, or an unknown sweep failure. | boundary check | The server accepts only `pid1`, `subreaper` and `process-group` (`job.ParseCleanupMode`), and the values of `job.ParseSweepFailure`. | `TestStepEndRefusesAnUnknownCleanupMode` and `TestStepEndRefusesAnUnknownSweepFailure` in `internal/api/runnerapi/session_hostile_test.go`, with the audit entry `runner.step.end-refused`. |
+| Launcher to server | R | A failed sweep or a refused start leaves no trace on the server. | fail closed | The step end carries `sweepFailure`. The server writes the audit entry `runner.step.sweep-failed` before it answers 204, and answers 503 when the write fails. | `TestStepEndAuditsTheSweepFailure`: a step end with each reason; the test reads the stored entry from the audit store and checks the action, the outcome failure, the job and the reason. Removal test: without the write, no entry is stored. `TestStepEndAuditWriteFailureAnswers503`. |
 
 ## Failure modes
 
@@ -170,7 +215,10 @@ step ends (exit, timeout, cancel, claim lost)
 | Select mode | `prctl(PR_SET_CHILD_SUBREAPER)` fails on Linux. | None. | The first step is refused. Phase failed, failure record with the reason `subreaper`, no step runs. |
 | Sweep | A process stays after `kill(-1)` (`EPERM`). | Rounds up to the cap. | Phase failed, no next step. Mode `pid1`: the launcher ends, and the kernel ends the namespace. |
 | Sweep | The cap of 64 rounds or 5 seconds. | None. | Phase failed, no next step, record of the bound that stopped the sweep (`cap-rounds` or `cap-time`). |
-| Sweep | `/proc` cannot be read, or `/proc/self` is not `1` in mode `pid1`. | None. | Phase failed, record of the failure. |
+| Sweep | `/proc` cannot be read, or `/proc/self` is not `1` in mode `pid1`. | None. | Phase failed, record of the failure with the reason `proc`. |
+| Sweep | The helper cannot start, exits with a code other than 0, or passes its timeout. | None. | Phase failed, no next step, record with the reason `helper`. |
+| Sweep | A target has a new start time after `pidfd_open`. | The next round scans again. | No signal to the new process. The bound applies. |
 | Launcher | The launcher crashes in mode `pid1`. | None. | The kernel ends every process of the namespace. The claim follows the rule of a lost claim. |
 | Launcher | The launcher crashes in mode `subreaper`. | The restart cleanup of the step state ends the process group of the step. | An escapee can stay. The guide says so. |
 | Report | The step end with `cleanupMode` fails. | The existing retry of the step end. | As today. |
+| Report | The server cannot write the audit entry `runner.step.sweep-failed`. | The server answers 503; the existing retry of the step end. | The step record is stored. The entry is written on a retry, so the server has at least one entry. |
