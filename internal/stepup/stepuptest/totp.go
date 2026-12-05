@@ -8,7 +8,6 @@ import (
 
 	"opendustpan.org/opendustpan/internal/stepup"
 	"opendustpan.org/opendustpan/pkg/audit"
-	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
 
@@ -351,5 +350,4 @@ func testEnrollNotPerson(t *testing.T, s TOTPStore) {
 			t.Fatalf("factor of %s after refusal: err = %v, want ErrNotFound", id, err)
 		}
 	}
-	_ = namespace.Name("")
 }

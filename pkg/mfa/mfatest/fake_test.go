@@ -33,11 +33,16 @@ const mfaFake = "OPENDUSTPAN_MFASTORE_FAKE"
 // check.
 const noKind = "no-kind"
 
+// noZero is the value of mfaFake that serves a store without the refusal of a
+// zero completion.
+const noZero = "no-zero"
+
 // The names of the two cases that have a body. They repeat the names of the
 // case lists of the suite: CheckCase fails the test when they differ.
 const (
 	recoveryNotPersonCase = "a replace or a use for a principal that is not a person or does not exist fails with " +
 		"ErrInvalid, stores nothing and appends one denial entry"
+	completeZeroCase     = "a complete with a zero completion fails with ErrInvalid and keeps the pending sign-in"
 	pendingNotPersonCase = "a created pending sign-in of a principal that is not a person or does not exist fails " +
 		"with ErrInvalid and stores nothing"
 )
@@ -61,6 +66,34 @@ func TestPendingNotPersonDetectsNoKindCheck(t *testing.T) {
 	t.Parallel()
 
 	runNotPersonSensitivity(t, pendingNotPersonCase)
+}
+
+// TestCompleteZeroDetectsNoZeroCheck proves that the zero completion case
+// fails on a store without the refusal, and passes on the store with it.
+func TestCompleteZeroDetectsNoZeroCheck(t *testing.T) {
+	t.Parallel()
+
+	if os.Getenv(mfaFake) == noZero {
+		mfatest.CheckCase(t, completeZeroCase, func(t *testing.T) mfatest.Store {
+			t.Helper()
+
+			s := newFakeStore(true)
+			s.acceptZero = true
+
+			return s
+		})
+
+		return
+	}
+
+	mfatest.CheckCase(t, completeZeroCase, func(t *testing.T) mfatest.Store {
+		t.Helper()
+
+		return newFakeStore(true)
+	})
+
+	out, err := testchild.Run(t, "^"+t.Name()+"$", mfaFake+"="+noZero)
+	wantChildFailure(t, out, err)
 }
 
 // runNotPersonSensitivity runs the case with the name against the fake
@@ -111,17 +144,21 @@ func wantChildFailure(t *testing.T, out string, err error) {
 // the case needs it.
 type fakeStore struct {
 	checkPerson bool
-	mu          sync.Mutex
-	principals  map[string]principal.Principal
-	recovery    map[string][]mfa.Digest
-	pending     map[mfa.Digest]mfa.Pending
-	entries     []audit.Entry
+	// acceptZero removes the refusal of a zero completion, so that a
+	// sensitivity test can prove that the case needs it.
+	acceptZero bool
+	mu         sync.Mutex
+	principals map[string]principal.Principal
+	recovery   map[string][]mfa.Digest
+	pending    map[mfa.Digest]mfa.Pending
+	entries    []audit.Entry
 }
 
 // newFakeStore returns an empty store for one subtest.
 func newFakeStore(checkPerson bool) *fakeStore {
 	return &fakeStore{
 		checkPerson: checkPerson,
+		acceptZero:  false,
 		mu:          sync.Mutex{},
 		principals:  make(map[string]principal.Principal),
 		recovery:    make(map[string][]mfa.Digest),
@@ -293,6 +330,14 @@ func (s *fakeStore) CompletePending(
 ) (mfa.Pending, error) {
 	if c == nil {
 		return mfa.Pending{}, fmt.Errorf("%w: the completion is nil", mfa.ErrInvalid)
+	}
+
+	// Defense in depth: mfa.NewCompletion refuses a zero session ID, so a
+	// value it builds never fails this check. A zero value of the type
+	// (new(mfa.Completion)) skips NewCompletion, and the store must refuse
+	// it without the help of the constructor.
+	if !s.acceptZero && c.Session().ID == "" {
+		return mfa.Pending{}, fmt.Errorf("%w: the completion has no session", mfa.ErrInvalid)
 	}
 
 	return mfa.Pending{}, mfa.ErrNotFound

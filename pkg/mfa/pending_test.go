@@ -59,6 +59,14 @@ func TestPendingValidate(t *testing.T) {
 				p.UserAgent = strings.Repeat("a", mfa.MaxPendingUserAgentBytes+1)
 			}),
 		},
+		{name: "source with U+202E", pend: pendingWith(valid, func(p *mfa.Pending) { p.SourceIP = "192.0.2.1\u202e" })},
+		{name: "source with U+2028", pend: pendingWith(valid, func(p *mfa.Pending) { p.SourceIP = "192.0.2.1\u2028" })},
+		{name: "source with U+0085", pend: pendingWith(valid, func(p *mfa.Pending) { p.SourceIP = "192.0.2.1\u0085" })},
+		{name: "source with DEL", pend: pendingWith(valid, func(p *mfa.Pending) { p.SourceIP = "192.0.2.1\x7f" })},
+		{name: "user agent with U+202E", pend: pendingWith(valid, func(p *mfa.Pending) { p.UserAgent = "ua\u202e" })},
+		{name: "user agent with U+2028", pend: pendingWith(valid, func(p *mfa.Pending) { p.UserAgent = "ua\u2028" })},
+		{name: "user agent with U+0085", pend: pendingWith(valid, func(p *mfa.Pending) { p.UserAgent = "ua\u0085" })},
+		{name: "user agent with DEL", pend: pendingWith(valid, func(p *mfa.Pending) { p.UserAgent = "ua\x7f" })},
 		{name: "user agent not UTF-8", pend: pendingWith(valid, func(p *mfa.Pending) { p.UserAgent = "ua\xff" })},
 		{name: "failures set", pend: pendingWith(valid, func(p *mfa.Pending) { p.Failures = 1 })},
 		{

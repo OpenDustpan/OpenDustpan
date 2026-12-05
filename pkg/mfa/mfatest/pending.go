@@ -64,6 +64,10 @@ func pendingCases() []pendingCase {
 			name: "a complete with a nil completion fails with ErrInvalid and keeps the pending sign-in",
 			test: testCompleteNil,
 		},
+		{
+			name: "a complete with a zero completion fails with ErrInvalid and keeps the pending sign-in",
+			test: testCompleteZero,
+		},
 		{name: "a complete of a void pending sign-in fails with ErrVoid", test: skipCase},
 		{name: "two completes at the same time: one wins and one session exists", test: skipCase},
 		{name: "a prune deletes the expired pending sign-ins only", test: skipCase},
@@ -164,6 +168,30 @@ func testCompleteNil(t *testing.T, s Store) {
 
 	if _, err := s.CompletePending(t.Context(), d, at(1), nil); !errors.Is(err, mfa.ErrInvalid) {
 		t.Fatalf("complete with a nil completion: err = %v, want ErrInvalid", err)
+	}
+
+	if _, err := s.PendingByDigest(t.Context(), d, at(1)); err != nil {
+		t.Fatalf("pending sign-in after the refusal: err = %v, want nil", err)
+	}
+}
+
+// testCompleteZero proves that a complete with a zero completion, a value
+// that skips mfa.NewCompletion, fails with mfa.ErrInvalid and keeps the
+// pending sign-in as it was. The suite has no reader of sessions, so it
+// cannot read that no session exists; the port promises the refusal before
+// any write.
+func testCompleteZero(t *testing.T, s Store) {
+	t.Helper()
+
+	mustPrincipal(t, s, principalOf("prn-person", "person-1", principal.KindPerson))
+
+	d := pendingDigest(0)
+	if err := s.CreatePending(t.Context(), pendingOf(0, "prn-person"), d); err != nil {
+		t.Fatalf("create pending: %v", err)
+	}
+
+	if _, err := s.CompletePending(t.Context(), d, at(1), new(mfa.Completion)); !errors.Is(err, mfa.ErrInvalid) {
+		t.Fatalf("complete with a zero completion: err = %v, want ErrInvalid", err)
 	}
 
 	if _, err := s.PendingByDigest(t.Context(), d, at(1)); err != nil {

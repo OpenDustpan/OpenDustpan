@@ -26,34 +26,34 @@ func TestNewCompletion(t *testing.T) {
 	e.Action = "caller:manage-sign-in"
 	e.Object = "pending:psi-1"
 
-	t.Run("zero session ID", func(t *testing.T) {
-		t.Parallel()
-		bad := s
-		bad.ID = ""
+	noID := s
+	noID.ID = ""
 
-		if _, err := mfa.NewCompletion(bad, sd, e); !errors.Is(err, mfa.ErrInvalid) {
-			t.Fatalf("zero session ID: err = %v, want ErrInvalid", err)
-		}
-	})
+	noAction := e
+	noAction.Action = ""
 
-	t.Run("zero digest", func(t *testing.T) {
-		t.Parallel()
+	rejections := []struct {
+		name    string
+		session session.Session
+		digest  session.Digest
+		entry   audit.Entry
+	}{
+		{name: "zero session ID", session: noID, digest: sd, entry: e},
+		{name: "zero digest", session: s, digest: session.Digest{}, entry: e},
+		{name: "entry with no action", session: s, digest: sd, entry: noAction},
+	}
 
-		if _, err := mfa.NewCompletion(s, session.Digest{}, e); !errors.Is(err, mfa.ErrInvalid) {
-			t.Fatalf("zero digest: err = %v, want ErrInvalid", err)
-		}
-	})
+	for i := range rejections {
+		r := rejections[i]
 
-	t.Run("entry with no action", func(t *testing.T) {
-		t.Parallel()
+		t.Run(r.name, func(t *testing.T) {
+			t.Parallel()
 
-		noAction := e
-		noAction.Action = ""
-
-		if _, err := mfa.NewCompletion(s, sd, noAction); !errors.Is(err, mfa.ErrInvalid) {
-			t.Fatalf("entry with no action: err = %v, want ErrInvalid", err)
-		}
-	})
+			if _, err := mfa.NewCompletion(r.session, r.digest, r.entry); !errors.Is(err, mfa.ErrInvalid) {
+				t.Fatalf("%s: err = %v, want ErrInvalid", r.name, err)
+			}
+		})
+	}
 
 	t.Run("valid value gives back its three parts", func(t *testing.T) {
 		t.Parallel()
