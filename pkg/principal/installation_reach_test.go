@@ -348,6 +348,20 @@ func putInstallationPrincipal(t *testing.T, st *sqlite.Store, id string) {
 	}
 }
 
+// withSeededIDs returns the IDs of the principals that the store seeds and the
+// IDs extra, in order. The seeded principals belong to the installation, so
+// each list of the installation holds them.
+func withSeededIDs(extra ...string) []string {
+	out := slices.Clone(extra)
+	for _, purpose := range principal.HousekeepingPurposes() {
+		out = append(out, purpose.ID())
+	}
+
+	slices.Sort(out)
+
+	return out
+}
+
 // principalListCase is one case of the list of principals.
 type principalListCase struct {
 	name    string
@@ -364,11 +378,11 @@ func TestInstallationReachPrincipalList(t *testing.T) {
 
 	tests := []principalListCase{
 		{
-			name: "false lists the installation only", reach: falseReach{}, want: []string{"prn-inst"},
+			name: "false lists the installation only", reach: falseReach{}, want: withSeededIDs("prn-inst"),
 			wantErr: nil,
 		},
 		{
-			name: "true lists every principal", reach: trueReach{}, want: []string{"prn-inst", "prn-ns"},
+			name: "true lists every principal", reach: trueReach{}, want: withSeededIDs("prn-inst", "prn-ns"),
 			wantErr: nil,
 		},
 		{name: "an unreadable setting returns the error", reach: errReach{}, want: nil, wantErr: errReachRead},

@@ -107,13 +107,12 @@ func testInstallationOnlyQuery(t *testing.T, s NamespaceStore) {
 	mustCreatePrincipal(t, s, newPrincipal("prn-2", "alice", principal.KindPerson))
 
 	cases := []struct {
-		name      string
-		only      bool
-		wantTotal int64
-		want      []string
+		name string
+		only bool
+		want []string
 	}{
-		{name: "installation only", only: true, wantTotal: 1, want: []string{"alice"}},
-		{name: "every principal", only: false, wantTotal: 2, want: []string{"alice", "ci-deploy"}},
+		{name: "installation only", only: true, want: withSeededSubjects("alice")},
+		{name: "every principal", only: false, want: withSeededSubjects("alice", "ci-deploy")},
 	}
 
 	for _, tc := range cases {
@@ -125,12 +124,22 @@ func testInstallationOnlyQuery(t *testing.T, s NamespaceStore) {
 			t.Fatalf("%s: list: %v", tc.name, err)
 		}
 
-		if total != tc.wantTotal {
-			t.Fatalf("%s: total = %d, want %d", tc.name, total, tc.wantTotal)
+		if total != int64(len(tc.want)) {
+			t.Fatalf("%s: total = %d, want %d", tc.name, total, len(tc.want))
 		}
 
 		equalStrings(t, tc.name, subjects(rows), tc.want)
 	}
+}
+
+// withSeededSubjects returns the subjects of the principals that the baseline
+// seeds and the subjects extra, in subject order. The seeded principals belong
+// to the installation, so each list of the installation holds them.
+func withSeededSubjects(extra ...string) []string {
+	out := append(housekeepingSubjects(), extra...)
+	slices.Sort(out)
+
+	return out
 }
 
 func testNamespacePrincipalRoundTrip(t *testing.T, s NamespaceStore) {

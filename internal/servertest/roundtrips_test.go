@@ -1202,8 +1202,10 @@ func requestFlows() []requestFlow {
 		}},
 		// The list reads the break-glass accounts, their passkeys and grants,
 		// and the working count. The budget of 5 is measured with PostgreSQL:
-		// 5 round trips.
-		{"break-glass list", 5, func(h *rtHarness) {
+		// 5 round trips. The route also reads the reach setting twice, once
+		// for the authorizer of the route and once for the principal service
+		// that lists the persons, which adds 2 * reachSettingReadTrips.
+		{"break-glass list", 5 + 2*reachSettingReadTrips, func(h *rtHarness) {
 			h.measure(func() {
 				h.call(http.MethodGet, "/api/dustpan/v1/break-glass/accounts", "", http.StatusOK)
 			})
