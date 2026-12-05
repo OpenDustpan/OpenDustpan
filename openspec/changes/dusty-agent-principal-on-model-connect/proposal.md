@@ -13,7 +13,7 @@ RFC 121 decision 7: "Dusty is an agent principal with the fixed name `dusty`. Th
 - An agent record: the principal row of the kind `agent`, 1 to 5 sponsors (persons), a fallback group, a creator and a time (RFC 121 decisions 1 and 4). A NEW method `principal.Service.CreateAgent` (NEW, in the NEW file `pkg/principal/agent.go`) makes it. `CreatePrincipal` keeps refusing the kind `agent`.
 - Dusty: one agent record with the subject `dusty`, made inside the transaction that stores the model connection (decision 7). The connecting administrator is the creator and the first sponsor.
 - The ceiling grants of Dusty (decision 8): the built-in role `agent-tools-read` on the installation, and the built-in role `agent-tools` on the namespaces that the administrator picks, none by default. They are stored grants with the administrator as creator, in the same transaction.
-- `principal.Validate` refuses a password, a passkey, an MFA factor, a console session and a sign-in method for the kind `agent` (decision 1), and the grant service refuses a group membership, a protected role and a break-glass mark for it (decision 3).
+- `principal.Validate` refuses a source other than `local` for the kind `agent` (decision 1). The local user store, the passkey store and the session store already refuse a principal that is not a person, so a password, a passkey and a console session cannot attach to an agent; no MFA factor store exists on main. The tests of task 1.5 prove each refusal for the kind `agent`. And the grant service refuses a group membership, a protected role and a break-glass mark for it (decision 3).
 - A NEW store port `ConnectStore` in the NEW file `internal/agent/connectstore.go`. Its SQL adapters write the principal, the sponsor, the agent record, the ceiling grants and one audit entry for each write in ONE transaction, and read the grant check inside it. No port of main lets a caller give a transaction: `CreatePrincipal` and `Grant` each commit their own.
 - Audit entries for each write: the record, each sponsor, each ceiling grant, in the same transaction.
 - Reads: `GET /api/server/principals?kind=agent` lists the record with its sponsors and its ceiling grants (the route that the create route names in its 400 answer).
@@ -42,8 +42,8 @@ The persona is the administrator who connects a model. The connect request shows
 - The create route refuses the kind `agent` and names the list route (`internal/api/server/principals.go:765 (func createPrincipal)`)
 - The list route reads the principals of one kind (`internal/api/server/principals.go:793 (func listPrincipals)`)
 - `ActionServerManageAgent` "allows connecting and disconnecting a model" (`pkg/identity/identity.go:541 (const ActionServerManageAgent)`)
-- `Connection` holds the model connection, without the credential (`internal/agent/settings.go:15 (type Connection)`)
-- `SettingsStore` has `PutConnection`, which no route calls; the change `agent-connection-document-and-secrets` removes it (`internal/agent/settings.go:111 (type SettingsStore)`)
+- `ConnectionSpec` holds the model connection document, without the credential (`internal/agent/connection.go:121 (type ConnectionSpec)`)
+- `SettingsStore` has no method that writes the model connection: the change `agent-connection-document-and-secrets` removed it (`internal/agent/settings.go:93 (type SettingsStore)`)
 - `BuiltInRoles` has no role `agent-tools-read` or `agent-tools` (`pkg/access/roles.go:218 (func BuiltInRoles)`)
 - `AddMember` has no refusal for a member of the kind `agent`: the only use of its kind is the token managers of a service principal (`pkg/principal/service.go:509 (func AddMember)`)
 - `Grant` has no refusal of a protected role for the kind `agent` (`pkg/access/service.go:354 (func Grant)`)
@@ -56,7 +56,7 @@ The persona is the administrator who connects a model. The connect request shows
 - ADR 120 decision 3 (one model connection for the installation) holds: Dusty is one record, made at the first connect, and a later connect makes no second record.
 - ADR 215 (principal home): the record has a principal home like every principal.
 - ADR 129 decision 29 (owner, 2026-10-18): the route answers 202 with a probe. This change adds no route that connects a model and so does not touch those words.
-- ADR 250 and ADR 364: the layers table in design.md. No new lint rule.
+- ADR 250 and ADR 364: the layers table in the design of this change. No new lint rule.
 - ADR 362: every reference is a stable ID (sponsor, fallback group, creator, role grant).
 
 ## Open questions

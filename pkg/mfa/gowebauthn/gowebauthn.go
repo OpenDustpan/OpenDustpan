@@ -237,6 +237,22 @@ func checkChallenge(c []byte) error {
 	return nil
 }
 
+// credentialParameters returns the credential parameters of a ceremony: one
+// public-key parameter for each algorithm of mfa.AcceptedAlgorithms, in its
+// order. The creation options ask the browser for these algorithms, and the
+// check of a registration accepts only these, so the sign-in and the check of
+// a stored key read one list.
+func credentialParameters() []protocol.CredentialParameter {
+	algs := mfa.AcceptedAlgorithms()
+	out := make([]protocol.CredentialParameter, 0, len(algs))
+
+	for _, alg := range algs {
+		out = append(out, protocol.CredentialParameter{Type: protocol.PublicKeyCredentialType, Algorithm: alg})
+	}
+
+	return out
+}
+
 // withChallenge sets the challenge of a register ceremony to c.
 func withChallenge(c []byte) webauthn.RegistrationOption {
 	return func(o *protocol.PublicKeyCredentialCreationOptions) error {
@@ -261,6 +277,7 @@ func (r *RelyingParty) CreationOptions(p mfa.Person, c []byte, exclude []mfa.Pas
 		withChallenge(c),
 		webauthn.WithExclusions(descriptors(exclude)),
 		webauthn.WithConveyancePreference(protocol.PreferNoAttestation),
+		webauthn.WithCredentialParameters(credentialParameters()),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("%w: creation options: %w", mfa.ErrInvalid, err)
@@ -608,7 +625,7 @@ func (r *RelyingParty) session(c, userID []byte, allow [][]byte, v mfa.UserVerif
 		Expires:                   time.Time{},
 		UserVerification:          libVerification(v),
 		Extensions:                none,
-		CredParams:                webauthn.CredentialParametersDefault(),
+		CredParams:                credentialParameters(),
 		Mediation:                 protocol.MediationDefault,
 		AuthorizeUVInitialization: false,
 	}

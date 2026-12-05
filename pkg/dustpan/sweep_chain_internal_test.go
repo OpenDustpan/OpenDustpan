@@ -13,7 +13,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/audit"
-	"opendustpan.org/opendustpan/pkg/freshstep"
 )
 
 // sweepChainServer answers a Server with the chain, the deleted-unit
@@ -35,6 +34,8 @@ func sweepChainServer(
 		artifactSweeper:      nil,
 		supersededSweeper:    nil,
 		nameLocks:            nameLockPrune{locks: nil},
+		recordPrune:          nil,
+		recordPruneEvery:     0,
 		profileSessions:      nil,
 		profileSessionsEvery: 0,
 		issuer:               nil,
@@ -227,13 +228,18 @@ func TestSweepOnceSkipsWhileChainChangeWaits(t *testing.T) {
 	tokens, err := accesstoken.NewService(accesstoken.Config{
 		Makers:     nil,
 		TempAdmins: nil,
-		Store:      st, Principals: st, Freshness: nil, Authorizer: nil,
+		Store:      st, Principals: st, Audit: st, Guard: noFreshStepGuard(t), Authorizer: nil,
 		Reach: access.ReachConfig{
-			Grants: nil, Roles: nil, Callers: nil, Principals: nil, Collections: nil, Units: nil,
+			Grants:      nil,
+			Roles:       nil,
+			Callers:     nil,
+			Principals:  nil,
+			Collections: nil,
+			Units:       nil,
+			Settings:    access.FixedSettings(true),
 		},
 		Logger: nil, Now: nil,
 		NewID: nil,
-		Guard: freshstep.Guard{},
 	})
 	if err != nil {
 		t.Fatalf("token service: %v", err)

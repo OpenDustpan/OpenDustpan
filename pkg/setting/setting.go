@@ -190,6 +190,9 @@ type Declaration struct {
 	// at another server while the credential stays.
 	StaticCredentialHost bool
 	Apply                Apply
+	// Limit is the largest size of a stored value, in bytes. Zero means 1024
+	// bytes.
+	Limit int
 	// Check refuses a value of the right kind, or is nil.
 	Check func(value string) error
 	// ReducesSecurity reports whether a change of the effective value from
@@ -219,8 +222,14 @@ func (d Declaration) Validate() error {
 // CheckValue checks that value is a text form of the kind of d and passes
 // its check.
 func (d Declaration) CheckValue(value string) error {
-	if len(value) > MaxValueBytes || !utf8.ValidString(value) || strings.ContainsAny(value, "\r\n\x00") {
-		return keyError(ErrInvalidValue, d.Key, "the text is too long or holds a control character")
+	// The reason names the limit, so the 400 answer of the API tells the
+	// caller which number to shorten the value to.
+	if limit := d.limit(); len(value) > limit {
+		return keyError(ErrInvalidValue, d.Key, fmt.Sprintf("limit: %d bytes", limit))
+	}
+
+	if !utf8.ValidString(value) || strings.ContainsAny(value, "\r\n\x00") {
+		return keyError(ErrInvalidValue, d.Key, "the text is not UTF-8 or holds a control character")
 	}
 
 	if err := d.checkKind(value); err != nil {
@@ -236,6 +245,19 @@ func (d Declaration) CheckValue(value string) error {
 	return nil
 }
 
+// limit is the largest size of a stored value of d, in bytes. A declaration
+// with no limit keeps the default of MaxValueBytes. A negative limit refuses
+// every value: fail closed, so that a declaration with a bad limit cannot
+// store a value. Validate refuses a negative limit before a registry holds
+// the declaration; this stays for a declaration that a caller builds by hand.
+func (d Declaration) limit() int {
+	if d.Limit == 0 {
+		return MaxValueBytes
+	}
+
+	return d.Limit
+}
+
 // validateShape checks the parts of the declaration that need no value.
 func (d Declaration) validateShape() error {
 	if d.Key == "" || len(d.Key) > MaxKeyBytes || !keyPattern.MatchString(d.Key) {
@@ -248,6 +270,10 @@ func (d Declaration) validateShape() error {
 
 	if d.Apply != ApplyLive && d.Apply != ApplyRestart {
 		return fmt.Errorf("%w: %s has no apply", ErrInvalidDeclaration, d.Key)
+	}
+
+	if d.Limit < 0 {
+		return fmt.Errorf("%w: %s has a negative limit", ErrInvalidDeclaration, d.Key)
 	}
 
 	if d.Doc == "" {
@@ -285,7 +311,7 @@ func (d Declaration) checkKind(value string) error {
 	case KindString:
 		return nil
 	case KindBool:
-		if value != "true" && value != "false" {
+		if value != "true" && value != valueFalse {
 			return keyError(ErrInvalidValue, d.Key, "the value is not true or false")
 		}
 
@@ -364,4 +390,29 @@ type Item struct {
 type Resource struct {
 	Items    []Item
 	Revision int64
+}
+
+// SettingFreshAuthEnabled is the key of the installation setting that turns the
+// fresh authentication of the approvals and the settings on and off.
+const SettingFreshAuthEnabled = "freshAuthEnabled"
+
+// valueFalse is the stored text of a bool setting that is off.
+const valueFalse = "false"
+
+// FreshAuthEnabledDeclaration returns the declaration of freshAuthEnabled. Its
+// effective default is false. A change from on to off is a weaker change, and
+// the change needs a fresh step while the setting is on. A change from off to
+// on needs none.
+func FreshAuthEnabledDeclaration() Declaration {
+	return Declaration{
+		Key: SettingFreshAuthEnabled, Level: LevelInstallation, Kind: KindBool, Default: valueFalse,
+		Secret: false, Database: true, StaticCredentialHost: false, Apply: ApplyLive, Check: nil,
+		// Fail closed: a value other than "false" counts as on, so the change to
+		// "false" is a weaker change.
+		ReducesSecurity: func(old, next string) bool { return old != valueFalse && next == valueFalse },
+		Doc: "Ask a person for a fresh authentication at each step of the fresh-authentication window. " +
+			"Off lets a person's access token with the grant approve a destroy, " +
+			"and lets an access token with the grant make a setting weaker.",
+		Limit: 0,
+	}
 }

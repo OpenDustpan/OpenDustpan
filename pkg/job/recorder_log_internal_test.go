@@ -13,6 +13,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/blob/blobfault"
 	"opendustpan.org/opendustpan/internal/scopeaudit"
+	"opendustpan.org/opendustpan/pkg/audit"
 	blobfs "opendustpan.org/opendustpan/pkg/blob/fs"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -106,6 +107,7 @@ func (s *chunkReserves) ReserveLogChunk(context.Context, PhaseClaim, string, Chu
 var (
 	errInjectedRead    = errors.New("injected chunk read failure")
 	errInjectedReserve = errors.New("injected chunk reserve")
+	errInjectedGate    = errors.New("injected gate failure")
 )
 
 // TestStoreLogChunkStopsAtEachError proves each error return of
@@ -130,6 +132,7 @@ func TestStoreLogChunkStopsAtEachError(t *testing.T) {
 	noUnitID.Phases = make([]Phase, 1)
 	noUnitID.Phases[0].Steps = []StepRecord{{
 		Name: "init", Token: 0, ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, Log: nil,
+		Earlier: nil,
 	}}
 
 	tests := []struct {
@@ -151,7 +154,7 @@ func TestStoreLogChunkStopsAtEachError(t *testing.T) {
 			jobs := &chunkJobs{Store: nil, job: noUnitID, err: tt.jobErr, reads: 0}
 			store := &chunkReserves{RecordStore: nil, reserves: 0}
 			r := &DurableRecorder{
-				store: store, jobs: jobs, blobs: nil, sealer: nil, namespaces: nil,
+				store: store, jobs: jobs, blobs: nil, sealer: nil, namespaces: nil, applyGate: nil, denialAudit: nil,
 				retention: history.RetentionSettings{Plan: 0, JobLog: 0},
 				now:       time.Now, log: slog.New(slog.DiscardHandler),
 			}
@@ -193,13 +196,14 @@ func TestStoreLogChunkStopsAtTheReserveError(t *testing.T) {
 	j.Phases = make([]Phase, 1)
 	j.Phases[0].Steps = []StepRecord{{
 		Name: "init", Token: 0, ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, Log: nil,
+		Earlier: nil,
 	}}
 
 	jobs := &chunkJobs{Store: nil, job: j, err: nil, reads: 0}
 	store := &chunkReserves{RecordStore: nil, reserves: 0}
 	clockReads := 0
 	r := &DurableRecorder{
-		store: store, jobs: jobs, blobs: nil, sealer: nil, namespaces: nil,
+		store: store, jobs: jobs, blobs: nil, sealer: nil, namespaces: nil, applyGate: nil, denialAudit: nil,
 		retention: history.RetentionSettings{Plan: 0, JobLog: 0},
 		now: func() time.Time {
 			clockReads++
@@ -220,6 +224,163 @@ func TestStoreLogChunkStopsAtTheReserveError(t *testing.T) {
 
 	if store.reserves != 1 || clockReads != 0 {
 		t.Fatalf("reserves = %d, clock reads = %d; want 1 and 0 (no chunk write)", store.reserves, clockReads)
+	}
+}
+
+// denyGate is an ApplyClaimGate that returns err for each apply.
+type denyGate struct{ err error }
+
+func (g denyGate) ApplyClaimHeld(context.Context, PhaseClaim) error { return g.err }
+
+// keptDenials is a DenialAuditor that checks each entry as the audit log does
+// and keeps it.
+type keptDenials struct{ entries []audit.Entry }
+
+func (d *keptDenials) Append(_ context.Context, fence namespace.Fence, e audit.Entry) (audit.Entry, error) {
+	if err := e.Validate(); err != nil {
+		return audit.Entry{}, err
+	}
+
+	if e.Namespace != fence.Namespace {
+		return audit.Entry{}, audit.ErrInvalidEntry
+	}
+
+	d.entries = append(d.entries, e)
+
+	return e, nil
+}
+
+// applyJob returns a job of OpenTofu with one apply phase.
+func applyJob(t *testing.T) Job {
+	t.Helper()
+
+	unit, err := identity.UnitObject("opentofu", "acme", "network")
+	if err != nil {
+		t.Fatalf("unit: %v", err)
+	}
+
+	var j Job
+
+	j.ID = "job-1"
+	j.Spec.Unit = unit
+	j.Phases = make([]Phase, 1)
+	j.Phases[0].Kind = PhaseApply
+
+	return j
+}
+
+// TestRecordDenialWithoutAuditorLogsAndDenies proves the layer behind the
+// construction checks: a recorder that has no denial auditor still denies the
+// apply, writes one warning log line and does not panic. NewRecorder and
+// NewApplyClaimer refuse such a recorder and claimer, so the test builds the
+// recorder directly and does not rely on those checks. The record store is nil:
+// a write panics and fails the test.
+func TestRecordDenialWithoutAuditorLogsAndDenies(t *testing.T) {
+	t.Parallel()
+
+	var c PhaseClaim
+
+	c.Job, c.Fence.Namespace = "job-1", "acme"
+
+	writes := map[string]func(r *DurableRecorder) error{
+		"begin": func(r *DurableRecorder) error { return r.BeginStep(t.Context(), c, "apply") },
+		"log":   func(r *DurableRecorder) error { return r.AppendLog(t.Context(), c, "apply", 0, strings.NewReader("x")) },
+		"end": func(r *DurableRecorder) error {
+			rec := StepRecord{
+				Name: "apply", Token: 0, ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, Log: nil,
+				Earlier: nil,
+			}
+
+			return r.EndStepChecked(t.Context(), c, rec, LogExpectation{Chunks: 0, SHA256: ""})
+		},
+	}
+
+	for op, write := range writes {
+		t.Run(op, func(t *testing.T) {
+			t.Parallel()
+
+			var out bytes.Buffer
+
+			r := &DurableRecorder{
+				store:       nil,
+				jobs:        &chunkJobs{Store: nil, job: applyJob(t), err: nil, reads: 0},
+				blobs:       nil,
+				sealer:      nil,
+				namespaces:  nil,
+				applyGate:   denyGate{err: ErrApplyClaimRequired},
+				denialAudit: nil,
+				retention:   history.RetentionSettings{Plan: 0, JobLog: 0},
+				now:         time.Now,
+				log:         slog.New(slog.NewTextHandler(&out, &slog.HandlerOptions{Level: slog.LevelDebug})),
+			}
+
+			if err := write(r); !errors.Is(err, ErrApplyClaimRequired) {
+				t.Fatalf("%s = %v, want ErrApplyClaimRequired", op, err)
+			}
+
+			lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+			if len(lines) != 1 || !strings.Contains(lines[0], "level=WARN") {
+				t.Fatalf("log = %q, want one warning line", out.String())
+			}
+		})
+	}
+}
+
+// TestDenialAuditedWhenJobReadFails proves that a denial whose job the guard
+// cannot read still writes its audit entry, with the job ID and the namespace
+// of the fence of the phase claim. A gate error that is not a claim denial
+// gets the code claim-check-failed. The apply stays denied in each case.
+func TestDenialAuditedWhenJobReadFails(t *testing.T) {
+	t.Parallel()
+
+	var noJob Job
+
+	unreadable := func() Store { return &chunkJobs{Store: nil, job: noJob, err: errInjectedRead, reads: 0} }
+
+	tests := []struct {
+		name     string
+		gateErr  error
+		jobs     Store
+		wantCode string
+	}{
+		{"a job that the store cannot read", ErrApplyClaimRequired, unreadable(), ApplyDenialRequired},
+		{"no job store", ErrApplyClaimRequired, nil, ApplyDenialRequired},
+		{
+			"a gate that fails and a job that the store cannot read",
+			errInjectedGate,
+			unreadable(),
+			ApplyDenialCheckFailed,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			kept := &keptDenials{entries: nil}
+			g := &applyGuard{
+				gate: denyGate{err: tt.gateErr}, jobs: tt.jobs, audit: kept, now: time.Now,
+				log: slog.New(slog.DiscardHandler),
+			}
+
+			var c PhaseClaim
+
+			c.Job, c.Fence.Namespace = "job-7", "acme"
+
+			if err := checkApplyClaim(t.Context(), g, c, PhaseApply); !errors.Is(err, tt.gateErr) {
+				t.Fatalf("checkApplyClaim = %v, want %v", err, tt.gateErr)
+			}
+
+			if len(kept.entries) != 1 {
+				t.Fatalf("audit entries = %d, want 1", len(kept.entries))
+			}
+
+			e := kept.entries[0]
+			if e.JobID != "job-7" || e.Namespace != "acme" || e.Outcome != audit.OutcomeDenied ||
+				e.Changes[0].New != tt.wantCode {
+				t.Fatalf("entry = %+v, want a denied entry of job-7 in acme with the code %s", e, tt.wantCode)
+			}
+		})
 	}
 }
 
@@ -289,7 +450,7 @@ func runDeletePartsWithLog(t *testing.T, faults []blobfault.Fault) string {
 	}))
 
 	r := &DurableRecorder{
-		store: nil, jobs: nil, blobs: artifacts, sealer: nil, namespaces: nil,
+		store: nil, jobs: nil, blobs: artifacts, sealer: nil, namespaces: nil, applyGate: nil, denialAudit: nil,
 		retention: history.RetentionSettings{Plan: 0, JobLog: 0},
 		now:       nil, log: logger,
 	}

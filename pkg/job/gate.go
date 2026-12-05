@@ -59,9 +59,16 @@ const (
 	// of the person, asked with a maximum age, where MFA does not cover the
 	// person. Its time is the authentication time that the provider gives.
 	ConfirmAuthSSO ConfirmAuth = "sso"
+	// ConfirmAuthNone is the record of an approval of a destroy that needed no
+	// fresh step, because the installation setting freshAuthEnabled is off and
+	// the service recorded it for a person. It is not a fresh authentication:
+	// Valid is false for it. The gate accepts it only while the setting is off:
+	// the setting is read when the gate is evaluated, not when it is recorded.
+	ConfirmAuthNone ConfirmAuth = "none"
 )
 
-// Valid reports whether c is one of the fresh authentications.
+// Valid reports whether c is one of the fresh authentications. ConfirmAuthNone
+// is not one of them.
 func (c ConfirmAuth) Valid() bool {
 	return c == ConfirmAuthMFA || c == ConfirmAuthSSO
 }
@@ -262,7 +269,12 @@ const (
 //
 // A gate of type GateConfirmation opens with one confirmation by startedBy
 // with a fresh authentication at most ConfirmFreshness before it.
-func (g Gate) Status(approvals []Approval, startedBy string, policy gate.ApproverPolicy) GateStatus {
+//
+// freshRequired is the answer of the policy of the fresh step: while it is
+// true, an approval that records auth none does not count.
+func (g Gate) Status(
+	approvals []Approval, startedBy string, policy gate.ApproverPolicy, freshRequired bool,
+) GateStatus {
 	passed := 0
 	seen := make(map[string]bool, len(approvals))
 
@@ -272,7 +284,8 @@ func (g Gate) Status(approvals []Approval, startedBy string, policy gate.Approve
 			return GateRejected
 		}
 
-		if g.counts(a, startedBy, policy) && !seen[a.Subject] {
+		counted := g.counts(a, startedBy, policy, freshRequired)
+		if counted && !seen[a.Subject] {
 			seen[a.Subject] = true
 			passed++
 		}
@@ -292,7 +305,7 @@ func (g Gate) Status(approvals []Approval, startedBy string, policy gate.Approve
 
 // counts reports whether the approval a counts for g, in a job that
 // startedBy started.
-func (g Gate) counts(a *Approval, startedBy string, policy gate.ApproverPolicy) bool {
+func (g Gate) counts(a *Approval, startedBy string, policy gate.ApproverPolicy, freshRequired bool) bool {
 	if a.Agent != "" || a.Verdict != VerdictApprove || typeOf(a.Gate) != typeOf(g.Type) {
 		return false
 	}
@@ -305,15 +318,25 @@ func (g Gate) counts(a *Approval, startedBy string, policy gate.ApproverPolicy) 
 	}
 
 	if typeOf(g.Type) == GateConfirmation {
-		return a.Subject == startedBy && freshAuth(a)
+		return a.Subject == startedBy && freshAuth(a, freshRequired)
 	}
 
 	return a.Subject != startedBy || g.AllowSelf
 }
 
 // freshAuth reports whether a has a valid fresh authentication at most
-// ConfirmFreshness before a, and not after it.
-func freshAuth(a *Approval) bool {
+// ConfirmFreshness before a, and not after it. An approval that the service
+// recorded with the authentication none counts only while freshRequired is
+// false.
+//
+// Defense in depth: the handler, the service and the store each check the
+// setting and the kind of the approver before they record none. This gate
+// refuses none while the setting is on, and it does not rely on those layers.
+func freshAuth(a *Approval, freshRequired bool) bool {
+	if a.Auth == ConfirmAuthNone {
+		return !freshRequired
+	}
+
 	return a.Auth.Valid() && !a.AuthAt.IsZero() && !a.AuthAt.After(a.At) &&
 		a.At.Sub(a.AuthAt) <= ConfirmFreshness
 }
@@ -322,8 +345,10 @@ func freshAuth(a *Approval) bool {
 // phase: rejected when a verdict rejects, open when every gate is open,
 // and waiting otherwise. A phase with no gate is open. The approval gates
 // share the approvers: see GatesProgress.
-func GatesStatus(gates []Gate, approvals []Approval, startedBy string, policy gate.ApproverPolicy) GateStatus {
-	status, _ := GatesProgress(gates, approvals, startedBy, policy)
+func GatesStatus(
+	gates []Gate, approvals []Approval, startedBy string, policy gate.ApproverPolicy, freshRequired bool,
+) GateStatus {
+	status, _ := GatesProgress(gates, approvals, startedBy, policy, freshRequired)
 
 	return status
 }
@@ -519,7 +544,51 @@ type FreezeStore interface {
 	// store, and records by. It returns ErrNotFound for an unknown ID, and
 	// ErrFinished for a freeze that already ended.
 	EndFreeze(ctx context.Context, id, by string, fence namespace.Fence, e audit.Entry) error
-	// ListFreezes returns the freezes of ns that end after since, or never
-	// end, ordered by start.
-	ListFreezes(ctx context.Context, ns namespace.Name, since time.Time) ([]Freeze, error)
+	// ListFreezes returns one page of the freezes of ns that end after since,
+	// or never end. The order is the start of the freeze, then its ID. The page
+	// holds at most page.Limit freezes, and begins after page.After. A page
+	// that holds fewer than page.Limit freezes is the last page. It returns
+	// ErrInvalid for a page that fails FreezePage.Validate.
+	ListFreezes(ctx context.Context, ns namespace.Name, since time.Time, page FreezePage) ([]Freeze, error)
+}
+
+// MaxFreezePage is the largest number of freezes that one ListFreezes call
+// returns.
+const MaxFreezePage = 500
+
+// FreezeCursor names the position after one freeze in the order of
+// ListFreezes. The zero value is the position before the first freeze.
+type FreezeCursor struct {
+	// StartsAt is the start of the last freeze of the previous page.
+	StartsAt time.Time
+	// ID is the ID of the last freeze of the previous page.
+	ID string
+}
+
+// CursorAfter returns the cursor that continues after f.
+func CursorAfter(f *Freeze) FreezeCursor {
+	return FreezeCursor{StartsAt: f.StartsAt, ID: f.ID}
+}
+
+// FreezePage is the bound of one ListFreezes call.
+type FreezePage struct {
+	// After is the cursor of the last freeze of the previous page, or the zero
+	// cursor for the first page.
+	After FreezeCursor
+	// Limit is the largest number of freezes to return, from 1 to MaxFreezePage.
+	Limit int
+}
+
+// Validate returns ErrInvalid for a limit that is below 1 or above
+// MaxFreezePage, and for a cursor that has only one of its two fields.
+func (p FreezePage) Validate() error {
+	if p.Limit < 1 || p.Limit > MaxFreezePage {
+		return fmt.Errorf("%w: a freeze page has 1 to %d freezes, not %d", ErrInvalid, MaxFreezePage, p.Limit)
+	}
+
+	if (p.After.ID == "") != p.After.StartsAt.IsZero() {
+		return fmt.Errorf("%w: a freeze cursor needs both a start time and an ID", ErrInvalid)
+	}
+
+	return nil
 }

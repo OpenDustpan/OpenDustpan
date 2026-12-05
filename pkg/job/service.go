@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -131,6 +132,9 @@ type ServiceConfig struct {
 	// service with no guard would start jobs that skip the gates.
 	Gates  GateGuard
 	Fences FenceSource
+	// Denials receives the audit entry of a start that the job store refuses
+	// as not valid. It is required: a refusal with no record is a hidden one.
+	Denials DenialAuditor
 	// Freezes names the active freeze of a break-glass start. Nil refuses
 	// every break-glass.
 	Freezes FreezeStore
@@ -163,6 +167,29 @@ type ServiceConfig struct {
 	// has no such store, so RedactLog returns ErrUnsupported and changes
 	// nothing.
 	Artifacts ArtifactStore
+	// FreshGuard tells whether the approval of a destroy needs a fresh MFA
+	// step. Make it with NewFreshGuard. The zero value requires the step (fail
+	// closed), so a missing field fails closed. The server builds it from the
+	// same policy that it gives to the HTTP handler and to the job store.
+	FreshGuard freshstep.Guard
+}
+
+// NewFreshGuard returns the Guard of a destroy approval over the policy p.
+// When p requires a step, the check of the guard returns ErrAuthStale. A nil p
+// gives a guard that always requires the step (fail closed).
+func NewFreshGuard(p freshstep.Policy) (freshstep.Guard, error) {
+	if p == nil {
+		p = freshstep.PolicyFunc(nil)
+	}
+
+	g, err := freshstep.NewGuard(p, func(context.Context, string) error {
+		return fmt.Errorf("%w: the approval of a destroy needs a fresh step", ErrAuthStale)
+	})
+	if err != nil {
+		return freshstep.Guard{}, fmt.Errorf("job: fresh guard: %w", err)
+	}
+
+	return g, nil
 }
 
 // service is the Service of this package. It starts, reads, cancels,
@@ -176,6 +203,7 @@ type service struct {
 	authorizer identity.Authorizer
 	gates      GateGuard
 	fences     FenceSource
+	denials    DenialAuditor
 	freezes    FreezeStore
 	switches   func(ctx context.Context, ns namespace.Name, user string) DirectSwitches
 	now        func() time.Time
@@ -185,6 +213,7 @@ type service struct {
 	groups     GroupReader
 	maxPlanAge time.Duration
 	artifacts  ArtifactStore
+	fresh      freshstep.Guard
 }
 
 // Starter is a Service that tells a retry from a first start. The REST API
@@ -220,6 +249,7 @@ func NewService(cfg ServiceConfig) (Starter, error) { //nolint:ireturn // The po
 		authorizer: cfg.Authorizer,
 		gates:      cfg.Gates,
 		fences:     cfg.Fences,
+		denials:    cfg.Denials,
 		freezes:    cfg.Freezes,
 		switches:   cfg.Switches,
 		now:        cfg.Now,
@@ -230,6 +260,7 @@ func NewService(cfg ServiceConfig) (Starter, error) { //nolint:ireturn // The po
 		groups:     cfg.Groups,
 		maxPlanAge: DefaultMaxPlanAge,
 		artifacts:  cfg.Artifacts,
+		fresh:      cfg.FreshGuard,
 	}
 
 	if cfg.Approvers != nil {

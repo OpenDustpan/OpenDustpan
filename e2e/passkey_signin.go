@@ -147,7 +147,10 @@ func seedPasskey(ctx context.Context, st namespace.Store, in *passkeySeed) error
 		return fmt.Errorf("relying party: %w", err)
 	}
 
-	svc, err := mfasvc.New(mfasvc.Config{Store: rows, RP: rp, Audit: rows, Now: nil, Log: slog.Default()})
+	svc, err := mfasvc.New(mfasvc.Config{
+		Store: rows, RP: rp, Audit: rows, Now: nil, Log: slog.Default(), Authorizer: nil, Reach: nil,
+		FreshWindow: nil,
+	})
 	if err != nil {
 		return fmt.Errorf("passkey service: %w", err)
 	}
@@ -156,6 +159,9 @@ func seedPasskey(ctx context.Context, st namespace.Store, in *passkeySeed) error
 	actor := mfasvc.Actor{
 		Entry:       freshAdminEntry(at, mfasvc.Object("seed")),
 		PrincipalID: principalID, SessionID: "ses-e2e-seed",
+		Caller:     nil,
+		SignedInAt: time.Time{},
+		Fresh:      true,
 	}
 	person := mfa.Person{ID: principalID, Name: principalID, DisplayName: principalID}
 
@@ -260,7 +266,7 @@ func readServerRecords(ctx context.Context, st namespace.Store) ([]audit.Entry, 
 		return nil, nil, fmt.Errorf("list the audit log: %w", err)
 	}
 
-	notes, err := outbox.After(ctx, audit.ServerScope, 0, outboxReadLimit)
+	notes, err := outbox.After(ctx, notify.ServerScope(), 0, outboxReadLimit)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the outbox: %w", err)
 	}

@@ -1,3 +1,5 @@
+Issue: #4128.
+
 Roadmap: `docs/roadmap.md:769` (A person delegates to Dusty).
 
 ## Why
@@ -77,7 +79,7 @@ Out of scope:
 
 Depends on:
 
-- A model connect change that creates Dusty as an agent principal (RFC 121 decision 7, slice 6). No such change is in `openspec/changes/` on 20 November 2026. It is a dependency to be written. This proposal does not name it and does not specify it.
+- dusty-agent-principal-on-model-connect: it creates Dusty as an agent principal when the model connection is stored (RFC 121 decision 7, slice 6).
 - A change for the agent class of each catalog action (RFC 121 decision 20, slice 1). It is needed for the table of open question 8. No such change is in `openspec/changes/` on 20 November 2026. It is a dependency to be written.
 - `audit-agent-block` and `agent-shapes-before-first-tag` landed and are archived. They are not dependencies any more. The kind `agent` and the field `delegationID` of the block are on main.
 

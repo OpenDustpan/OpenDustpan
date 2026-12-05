@@ -32,6 +32,7 @@ func newInstanceHandler(
 	}
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
 		Cursors:            testCursors(t),
@@ -74,6 +75,8 @@ func newInstanceHandler(
 		DenialLimiter:      nil,
 		Instances:          instances,
 		StoreChecks:        nil,
+		LockRecorder:       nil,
+		NamespaceRecorder:  nil,
 	})
 	if err != nil {
 		t.Fatalf("handler: %v", err)

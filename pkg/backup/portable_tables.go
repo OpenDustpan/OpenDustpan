@@ -65,6 +65,7 @@ const (
 	portColPoolID        = "pool_id"
 	portColTarget        = "target"
 	portColEnabled       = "enabled"
+	portColItemID        = "item_id"
 )
 
 // portableSpec is the portable column list of each table of Tables (ADR 42,
@@ -653,7 +654,7 @@ func portableSpec() []PortableTable {
 				{Name: portColDigest, Kind: KindText},
 				{Name: portColCreatedAtMs, Kind: KindTime},
 				{Name: portColExpiresAtMs, Kind: KindTime},
-				{Name: "last_used_at_ms", Kind: KindTime},
+				{Name: portColLastUsedAtMs, Kind: KindTime},
 				{Name: portColRevokedAtMs, Kind: KindTime},
 				{Name: "replaced_by", Kind: KindText},
 				{Name: portColCreatedBy, Kind: KindText},
@@ -835,14 +836,17 @@ func portableSpec() []PortableTable {
 		portableGitHostTables(),
 		portableRegistryTables(),
 		portableSinkTables(),
+		portableAgentConnectionTables(),
 		portableOutboxTables(),
 		portableDeliveryTables(),
 		portableTriggerTables(),
 		portableItemKeyTables(),
+		portableRedactionTables(),
 		portableSettingTables(),
 		portableSelfServiceTables(),
 		portableQuotaTables(),
 		portableTrustRuleTables(),
+		portableAgentRecordTables(),
 		portableUnmanagedTables(),
 		portableBreakGlassReviewTables(),
 		portableProxyRuleTables(),
@@ -864,6 +868,50 @@ func portableProxyRuleTables() []PortableTable {
 				{Name: "digest", Kind: KindText},
 				{Name: portColVersion, Kind: KindInteger},
 				{Name: "updated_at_ms", Kind: KindTime},
+			},
+		},
+	}
+}
+
+// portableRedactionTables returns the tables of the redaction log: one row for
+// each redaction and one row for each shred target of it. A row of a target
+// that is not done keeps a zero done time.
+func portableRedactionTables() []PortableTable {
+	return []PortableTable{
+		{
+			Table:   "redactions",
+			OrderBy: []string{"id"},
+			Columns: []Column{
+				{Name: "id", Kind: KindText},
+				{Name: portColNamespaceID, Kind: KindText},
+				{Name: portColTool, Kind: KindText},
+				{Name: portColUnitID, Kind: KindText},
+				{Name: portColKind, Kind: KindText},
+				{Name: portColItemID, Kind: KindText},
+				{Name: "cause", Kind: KindText},
+				{Name: portColReason, Kind: KindText},
+				{Name: "actor_subject", Kind: KindText},
+				{Name: "actor_token_id", Kind: KindText},
+				{Name: "actor_job_id", Kind: KindText},
+				{Name: "item_key_id", Kind: KindText},
+				{Name: "audit_hash", Kind: KindText},
+				{Name: "blob_keys", Kind: KindText},
+				{Name: "redacted_at_ms", Kind: KindTime},
+			},
+		},
+		{
+			Table:   "redaction_targets",
+			OrderBy: []string{"redaction_id", "ordinal"},
+			Columns: []Column{
+				{Name: "redaction_id", Kind: KindText},
+				{Name: "ordinal", Kind: KindInteger},
+				{Name: portColKind, Kind: KindText},
+				{Name: "ref", Kind: KindText},
+				{Name: portColState, Kind: KindText},
+				{Name: "done_at_ms", Kind: KindTime},
+				{Name: "attempts", Kind: KindInteger},
+				{Name: "last_try_at_ms", Kind: KindTime},
+				{Name: "last_error", Kind: KindText},
 			},
 		},
 	}

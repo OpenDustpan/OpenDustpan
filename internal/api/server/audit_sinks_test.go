@@ -43,6 +43,7 @@ func newAuditSinkHandler(t *testing.T, source apiserver.AuditSinkSource) testHan
 	}
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
 		Cursors:            testCursors(t),
@@ -85,6 +86,8 @@ func newAuditSinkHandler(t *testing.T, source apiserver.AuditSinkSource) testHan
 		DenialLimiter:      nil,
 		Instances:          nil,
 		StoreChecks:        nil,
+		LockRecorder:       nil,
+		NamespaceRecorder:  nil,
 	})
 	if err != nil {
 		t.Fatalf("handler: %v", err)

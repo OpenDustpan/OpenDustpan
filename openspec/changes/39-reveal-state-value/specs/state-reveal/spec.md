@@ -46,7 +46,7 @@ If the target version is shredded or redacted, then the server SHALL refuse plai
 
 #### Scenario: shredded item
 - **WHEN** caller reveals an item whose key is shredded
-- **THEN** server answers 410 with the code `state.value-shredded` before any blob read, and `secret.ErrShredded` does not give 500
+- **THEN** server answers 410 with the NEW code `state.value-shredded` before any blob read, and `secret.ErrShredded` does not give 500
 
 ### Requirement: deny without grant
 

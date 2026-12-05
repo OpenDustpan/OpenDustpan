@@ -129,8 +129,9 @@ ended, answers 409 with the code `job.wrong-state`.
 
 ## Redact a log
 
-The `log-redactions` route needs `unit:redact` on the unit. No role holds that
-action now. Send a JSON body with these fields:
+The `log-redactions` route needs `unit:redact` on the unit. The built-in
+`admin` role holds that action. The `viewer`, `planner`, `writer` and
+`maintainer` roles do not. Send a JSON body with these fields:
 
 | Field | Meaning |
 | --- | --- |
@@ -138,11 +139,81 @@ action now. Send a JSON body with these fields:
 | `substitutions` | Required. 1 to 100 objects, each with a `match` of 1 to 4096 bytes. |
 | `reason` | Required. The reason, 1 to 1000 characters of plain text. |
 
+The route replaces each match with the text `[redacted]` in a new log version.
+The server never keeps the text of a match.
+
+### Read the version ID
+
+Each step of a phase has a `log` object. Its `id` is the ID of the current log
+version. The ID starts with `jlv-`. Read the job and copy the `id` of the log
+that holds the text:
+
+```
+curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}"
+```
+
+An old log version shows under `earlier` of the step, with `redacted` as
+`true`. Redact the newer version in `log`, not the old one in `earlier`.
+
+### Redact
+
+Send the ID as `version`. Each `match` is the exact text to replace:
+
+```
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"version":"jlv-abc123","substitutions":[{"match":"s3cr3t-value"}],"reason":"a key in the log"}' \
+  "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/log-redactions"
+```
+
+The answer has these fields:
+
+| Field | Meaning |
+| --- | --- |
+| `log` | The new log version, with its `id` and `version`. |
+| `redactedVersion` | The ID of the log version that you redacted. |
+| `matches` | The number of matches that the server replaced. |
+
+### Read the log
+
+Read the log of the phase, `plan`, `apply` or `deliver`. The new version
+shows `[redacted]` where each match was:
+
+```
+curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/logs/plan"
+```
+
+### Read the audit entry
+
+The redaction writes one audit entry with the action `unit:redact`. The entry
+holds the caller, the reason, the job, the old and the new log version, and
+`matches`. It never holds the text of a match. The caller needs
+`namespace:read-audit` on the namespace:
+
+```
+curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/audit/entries?organization={namespace}&pageSize=10"
+```
+
+### What stays
+
+- The server shreds the key of the old log version at once. The sealed blobs of
+  that version cannot be read from then on.
+- A separate shred operation removes the sealed blobs later. Until it runs,
+  each shred target stays `pending`.
+- The text can stay in a place that the server does not control, for example
+  in a copy that a runner or a person made. Rotate a secret that was in the log.
+
+### Errors
+
 The server answers in this order:
 
 1. An unknown job, or a caller without `job:read` on the stack or workspace, answers 404.
 2. A body that is not valid answers 400, for example a missing `reason`, a
    missing `version` or an empty `substitutions` list.
-3. A valid request answers 422 with the code `job.unsupported`, until an
-   artifact store adapter exists. The server keeps no store for job logs now,
-   so it writes nothing.
+3. A version that the job does not hold answers 404 with the code
+   `job.not-found`. Read the job again with the first command above and copy
+   the `id` of the log.
+4. An old version under `earlier` with `redacted` set to `true` answers 409 with
+   the code `job.wrong-state`. Read the job again with the first command above
+   and redact the newer version in `log`.
+5. A server with no store for job logs answers 422 with the code
+   `job.unsupported`. It writes nothing.

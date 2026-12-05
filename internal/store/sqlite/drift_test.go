@@ -50,11 +50,48 @@ func openDrift(t *testing.T) (*sqlite.Store, storetest.DriftBackend) {
 
 			return ensureNamespace(t, s, namespace.Name(name))
 		},
+		Unit: func(t *testing.T, u graph.Unit) string {
+			t.Helper()
+
+			ensureContextUnit(t, s, u)
+
+			return u.ID
+		},
+		SetJobUnitID: func(t *testing.T, id job.ID, unitID string) {
+			t.Helper()
+
+			setJobUnitID(t, path, id, unitID)
+		},
 		SetJob: func(t *testing.T, id job.ID, state job.State, createdMs, updatedMs int64) {
 			t.Helper()
 
 			setJobRow(t, path, jobTimes{id: id, state: state, createdMs: createdMs, updatedMs: updatedMs})
 		},
+	}
+}
+
+// setJobUnitID sets the unit ID of the job id in the database at path with
+// direct SQL, with no check. It sets the unit ID in the row and in the body,
+// so that the job store reads the job and is not refused as damaged.
+func setJobUnitID(t *testing.T, path string, id job.ID, unitID string) {
+	t.Helper()
+
+	conn, err := openRawDB(path)
+	if err != nil {
+		t.Fatalf("open raw database: %v", err)
+	}
+
+	defer func() {
+		if closeErr := conn.Close(); closeErr != nil {
+			t.Errorf("close raw database: %v", closeErr)
+		}
+	}()
+
+	_, err = conn.ExecContext(t.Context(), `UPDATE jobs
+		SET body = replace(body, '"unitID":"' || unit_id || '"', '"unitID":"' || ?1 || '"'), unit_id = ?1
+		WHERE id = ?2`, unitID, string(id))
+	if err != nil {
+		t.Fatalf("set unit ID of job %s: %v", id, err)
 	}
 }
 
@@ -98,6 +135,18 @@ func (s *backupStore) SeedDriftResult(t *testing.T, ns namespace.Namespace) {
 	b := storetest.DriftBackend{
 		Drift: s.DriftResults(), Jobs: s.Jobs(),
 		Namespace: func(*testing.T, string) namespace.Fence { return ns.Fence() },
+		Unit: func(t *testing.T, u graph.Unit) string {
+			t.Helper()
+
+			ensureContextUnit(t, s.Store, u)
+
+			return u.ID
+		},
+		SetJobUnitID: func(t *testing.T, id job.ID, unitID string) {
+			t.Helper()
+
+			setJobUnitID(t, s.path, id, unitID)
+		},
 		SetJob: func(t *testing.T, id job.ID, state job.State, createdMs, updatedMs int64) {
 			t.Helper()
 

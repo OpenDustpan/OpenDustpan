@@ -317,6 +317,7 @@ func testPrincipalRules(t *testing.T, s Store) {
 
 	mustPerson(t, s, "prn-gone")
 	mustPrincipalAt(t, s, "prn-svc", principal.KindService, at(0))
+	mustPrincipalAt(t, s, "prn-agent", principal.KindAgent, at(0))
 
 	e := entry("ses-x", at(1))
 	e.Object = principal.Ref("prn-gone")
@@ -325,7 +326,7 @@ func testPrincipalRules(t *testing.T, s Store) {
 		t.Fatalf("delete principal: %v", err)
 	}
 
-	for i, id := range []string{"prn-missing", "prn-gone", "prn-svc"} {
+	for i, id := range []string{"prn-missing", "prn-gone", "prn-svc", "prn-agent"} {
 		ss := newSession("ses-"+strconv.Itoa(i), id, at(5))
 		err := s.CreateSession(ctx, ss, digest(i), entry(ss.ID, at(5)))
 		wantErr(t, "session of "+id, err, session.ErrPrincipalNotFound)

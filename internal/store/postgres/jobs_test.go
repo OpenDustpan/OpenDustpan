@@ -10,13 +10,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/internal/store/jobstore"
 	"opendustpan.org/opendustpan/internal/store/postgres"
 	"opendustpan.org/opendustpan/internal/token"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
 	blobfs "opendustpan.org/opendustpan/pkg/blob/fs"
 	"opendustpan.org/opendustpan/pkg/collection"
+	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/inventory"
@@ -24,6 +28,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/job/jobtest"
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 	"opendustpan.org/opendustpan/pkg/workspace"
@@ -52,6 +57,33 @@ func (d *jobDomain) CreateNamespace(ctx context.Context, name namespace.Name) (n
 	}
 
 	return ns.Fence(), nil
+}
+
+func (d *jobDomain) CreatePrincipal(ctx context.Context, subject string, kind identity.Kind) error {
+	at := time.UnixMilli(1_700_000_000_000).UTC()
+	p := principal.Principal{
+		CreatedAt: at, UpdatedAt: at, DisabledAt: time.Time{}, ID: ident.NewID(principal.IDPrefix),
+		Subject: subject, DisplayName: subject, Kind: principal.Kind(kind), Source: principal.SourceLocal,
+		Namespace: "", GroupCount: 0, BreakGlass: false,
+	}
+
+	if err := d.s.CreatePrincipal(ctx, p, jobDomainPrincipalEntry(p.ID, at)); err != nil {
+		return fmt.Errorf("create principal: %w", err)
+	}
+
+	return nil
+}
+
+// jobDomainPrincipalEntry returns a valid audit entry of a principal create.
+func jobDomainPrincipalEntry(id string, at time.Time) audit.Entry {
+	return audit.Entry{
+		At: at, Namespace: audit.ServerScope, Subject: "tester", IDPSubject: "", TokenID: "",
+		Action: "server:manage-principals", Object: principal.Ref(id), Version: "", ValuePath: "", ValueCount: nil,
+		Changes: nil, SourceIP: "", UserAgent: "", Channel: audit.ChannelAPI, Kind: audit.KindChange,
+		Outcome: audit.OutcomeSuccess, RequestID: "", ObjectID: "", PrevHash: "", Hash: "", Sequence: 0,
+		FenceVersion: 0, Reason: "", PrincipalKind: "", JobID: "",
+		Origin: nil,
+	}
 }
 
 func (d *jobDomain) CreateUnit(
@@ -431,6 +463,36 @@ func (d *jobDomain) releaseStateWrite(ctx context.Context, fence namespace.Fence
 	return nil
 }
 
+// allowApplyGate accepts every apply phase: the cases of the suite do not
+// check the claim gate.
+type allowApplyGate struct{}
+
+func (allowApplyGate) ApplyClaimHeld(context.Context, job.PhaseClaim) error { return nil }
+
+// dropDenials keeps no entry: allowApplyGate denies nothing.
+type dropDenials struct{}
+
+func (dropDenials) Append(_ context.Context, _ namespace.Fence, e audit.Entry) (audit.Entry, error) {
+	return e, nil
+}
+
+// allowApplyClaimer returns a claimer over the stores with allowApplyGate.
+func allowApplyClaimer(
+	t *testing.T, jobs job.Store, operations durable.Store, namespaces job.NamespaceReader,
+) *job.DurableClaimer {
+	t.Helper()
+
+	c, err := job.NewApplyClaimer(job.ApplyClaimerConfig{
+		Jobs: jobs, Operations: operations, Namespaces: namespaces, Gates: jobtest.NoGates{},
+		Gate: allowApplyGate{}, Denials: dropDenials{},
+	})
+	if err != nil {
+		t.Fatalf("claimer with the apply gate: %v", err)
+	}
+
+	return c
+}
+
 func TestJobConformance(t *testing.T) {
 	t.Parallel()
 
@@ -444,13 +506,15 @@ func TestJobConformance(t *testing.T) {
 
 		s := open(t, base)
 		j := s.Jobs()
+		setFreshSettingOff(t, j)
 
 		ops := s.DurableOperationsPort()
 		d := &jobDomain{s: s}
 
 		return jobtest.Harness{
-			Jobs: j, Durable: ops, Freezes: j, Claimer: job.NewClaimer(j, ops, s, jobtest.NoGates{}), Namespaces: s,
-			Domain: d, WriteState: d.WriteState(), Claims: s,
+			Jobs: j, Durable: ops, Freezes: j, Namespaces: s,
+			Claimer: allowApplyClaimer(t, j, ops, s),
+			Domain:  d, WriteState: d.WriteState(), Claims: s,
 			FailAudit: func(t *testing.T) {
 				t.Helper()
 
@@ -467,8 +531,131 @@ FOR EACH ROW EXECUTE FUNCTION fail_audit()`,
 					}
 				}
 			},
+			AgeJob: func(t *testing.T, id job.ID, by time.Duration) {
+				t.Helper()
+
+				_, err := postgres.Pool(s).Exec(t.Context(),
+					`UPDATE jobs SET created_at_ms = created_at_ms - $1 WHERE id = $2`, by.Milliseconds(), string(id))
+				if err != nil {
+					t.Fatalf("age job %s: %v", id, err)
+				}
+			},
 		}
 	})
+}
+
+// TestJobStartFailsClosedOnUnitReadFailure proves that a start fails closed when
+// the read of the namespace of the unit fails in the PostgreSQL store.
+func TestJobStartFailsClosedOnUnitReadFailure(t *testing.T) {
+	t.Parallel()
+
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL job tests", envURL)
+	}
+
+	jobtest.RunUnitReadFailure(t, func(t *testing.T) jobtest.UnitReadFailure {
+		t.Helper()
+
+		s := open(t, base)
+		j := s.Jobs()
+		setFreshSettingOff(t, j)
+
+		ops := s.DurableOperationsPort()
+		d := &jobDomain{s: s}
+
+		return jobtest.UnitReadFailure{
+			Harness: jobtest.Harness{
+				Jobs: j, Durable: ops, Freezes: j, Namespaces: s,
+				Claimer: allowApplyClaimer(t, j, ops, s),
+				Domain:  d, WriteState: d.WriteState(),
+				FailAudit: nil, Claims: nil, AgeJob: nil,
+			},
+			Denials: s,
+			FailUnitRead: func(t *testing.T) string {
+				t.Helper()
+
+				// The query of the unit reads the column namespace of the inventory.
+				const q = `ALTER TABLE inventory RENAME COLUMN namespace TO namespace_gone`
+				if _, err := postgres.Pool(s).Exec(t.Context(), q); err != nil {
+					t.Fatalf("make the unit read fail: %v", err)
+				}
+
+				return "select namespace of unit"
+			},
+			IsDriverError: func(err error) bool {
+				_, ok := errors.AsType[*pgconn.PgError](err)
+
+				return ok
+			},
+		}
+	})
+}
+
+// TestUnitNamespaceReturnsTheReadError proves that UnitNamespace returns an
+// error and no found unit when the read of the unit fails, and that the error
+// is job.ErrInvalid and job.ErrUnitOutsideFence with no driver error in its
+// chain.
+func TestUnitNamespaceReturnsTheReadError(t *testing.T) {
+	t.Parallel()
+
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL job tests", envURL)
+	}
+
+	s := open(t, base)
+
+	// The query of the unit reads the column namespace of the inventory.
+	const q = `ALTER TABLE inventory RENAME COLUMN namespace TO namespace_gone`
+	if _, err := postgres.Pool(s).Exec(t.Context(), q); err != nil {
+		t.Fatalf("make the unit read fail: %v", err)
+	}
+
+	var (
+		ns      namespace.Name
+		found   bool
+		readErr error
+	)
+
+	// The failed statement aborts the transaction, so the commit of the read
+	// can fail too. The case checks the answer of UnitNamespace only.
+	err := postgres.JobRead(t.Context(), s, func(tx jobstore.Tx) error {
+		ns, found, readErr = tx.UnitNamespace(t.Context(), "unit-1")
+
+		return nil
+	})
+	if err != nil {
+		t.Logf("JobRead after the failed read = %v", err)
+	}
+
+	if readErr == nil || found || ns != "" {
+		t.Fatalf("UnitNamespace = %q, %t, %v; want an error and no unit", ns, found, readErr)
+	}
+
+	if !errors.Is(readErr, job.ErrInvalid) || !errors.Is(readErr, job.ErrUnitOutsideFence) {
+		t.Errorf("UnitNamespace error = %v, want job.ErrInvalid and job.ErrUnitOutsideFence", readErr)
+	}
+
+	if _, ok := errors.AsType[*pgconn.PgError](readErr); ok {
+		t.Errorf("UnitNamespace error = %v, want no driver error in the error chain", readErr)
+	}
+}
+
+// setFreshSettingOff makes the job store read the setting freshAuthEnabled as
+// off, which is its default. The store fails closed with no resolver, so the
+// suite sets one that answers that no fresh step is required.
+func setFreshSettingOff(t *testing.T, j postgres.JobStore) {
+	t.Helper()
+
+	r, ok := j.(interface {
+		SetFreshResolver(r jobstore.FreshResolver)
+	})
+	if !ok {
+		t.Fatalf("the job store %T has no fresh resolver", j)
+	}
+
+	r.SetFreshResolver(func(*string) (bool, error) { return false, nil })
 }
 
 func TestRecorderConformance(t *testing.T) {
@@ -544,9 +731,10 @@ func newRecorderHarnessOf(
 
 	h := build(t, jobtest.RecorderParts{
 		Harness: jobtest.Harness{
-			Jobs: j, Durable: ops, Freezes: j, Claimer: job.NewClaimer(j, ops, s, jobtest.NoGates{}), Namespaces: s,
-			Domain: d, WriteState: d.WriteState(),
-			FailAudit: nil, Claims: nil,
+			Jobs: j, Durable: ops, Freezes: j, Namespaces: s,
+			Claimer: allowApplyClaimer(t, j, ops, s),
+			Domain:  d, WriteState: d.WriteState(),
+			FailAudit: nil, Claims: nil, AgeJob: nil,
 		},
 		Records:  j,
 		ItemKeys: s,

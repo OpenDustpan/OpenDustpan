@@ -8,9 +8,10 @@
 #   python3       any 3.x, standard library only (for docs-lint)
 #   node 22 and tsc 6.0.2 (typescript on npm), only for clients-ts-test and clients-conformance
 #   node 20.19 or later with npx, for openspec-validate (the CLI comes from npm at a pinned version)
-# nilaway and govulncheck need no install: go run builds the pinned versions below.
+# nilaway and govulncheck need no install: the targets build the pinned versions below
+# (govulncheck with go run, nilaway with go install into NILAWAY_BIN_DIR).
 
-.PHONY: cover regenerate-baseline release-record-check release-build release-verify ai-pr-spec-check pin-frozen files-check ignored-check check fmt lint subtestcheck nolint-check nilaway vuln semgrep trivy trivy-canary trufflehog licenses docs-lint openspec-validate adr-index adr-decisions chart-lint test test-changed test-nocache test-postgres test-s3 bench bench-s3 bench-s3-protocol load e2e docs-commands-check e2e-ha upgrade-test mixed-version-test crash-test soak faults generate build build-launcher image-smoke compose-smoke demo checks-agent clients-conformance clients-generate clients-check clients-ts-test pr-body-check change-archived-check
+.PHONY: cover regenerate-baseline release-record-check release-build release-verify ai-pr-spec-check pin-frozen files-check ignored-check check fmt lint subtestcheck nolint-check nilaway vuln semgrep trivy trivy-canary trufflehog licenses docs-lint openspec-validate adr-index adr-decisions chart-lint test test-changed test-nocache test-notify test-postgres test-s3 bench bench-s3 bench-s3-protocol load e2e docs-commands-check e2e-ha upgrade-test mixed-version-test crash-test soak faults generate build build-launcher image-smoke compose-smoke demo checks-agent clients-conformance clients-generate clients-check clients-ts-test pr-body-check change-archived-check
 
 check: lint subtestcheck lint-journal-build nilaway vuln semgrep trivy trufflehog licenses docs-lint openspec-validate release-record-check pin-frozen files-check ignored-check test bench journal-guard journal-test ## Everything CI checks.
 
@@ -49,7 +50,7 @@ lint-journal-build: ## Lint the journal recording build: some files are left out
 
 # The same build tags as .golangci.yml, so the e2e and upgrade packages are checked too.
 ANALYSIS_TAGS := e2e,upgrade,soak
-NILAWAY       := go run go.uber.org/nilaway/cmd/nilaway@v0.0.0-20260918162853-acb8859b9031
+NILAWAY_MOD   := go.uber.org/nilaway/cmd/nilaway@v0.0.0-20260918162853-acb8859b9031
 GOVULNCHECK   := go run golang.org/x/vuln/cmd/govulncheck@v1.8.0
 
 # nilaway holds the whole program in memory. With the default GOGC it grew to
@@ -62,8 +63,18 @@ NILAWAY_GOMEMLIMIT ?= 12GiB
 # The packages that nilaway reports on; test-changed sets only the changed ones.
 NILAWAY_PKGS ?= ./...
 
+# A stall must fail the step with a log before the CI job timeout cancels the
+# job, because a canceled job loses its log. The target builds nilaway first
+# and runs the binary itself under timeout. On SIGQUIT the Go runtime prints the
+# stacks of all goroutines and exits with an error. Where timeout is not
+# installed (some macOS machines), nilaway runs without a time limit.
+NILAWAY_BIN_DIR ?= /var/tmp/opendustpan-tools
+NILAWAY_TIMEOUT ?= 25m
+
 nilaway: ## Nil-panic analysis of our packages; dependencies are read but not reported.
-	GOGC=$(NILAWAY_GOGC) GOMEMLIMIT=$(NILAWAY_GOMEMLIMIT) GOFLAGS=-tags=$(ANALYSIS_TAGS) $(NILAWAY) -include-pkgs=opendustpan.org/opendustpan $(NILAWAY_PKGS)
+	GOBIN=$(NILAWAY_BIN_DIR) go install $(NILAWAY_MOD)
+	limit=; if command -v timeout >/dev/null 2>&1; then limit="timeout --signal=QUIT --kill-after=1m $(NILAWAY_TIMEOUT)"; fi; \
+	GOGC=$(NILAWAY_GOGC) GOMEMLIMIT=$(NILAWAY_GOMEMLIMIT) GOFLAGS=-tags=$(ANALYSIS_TAGS) $$limit $(NILAWAY_BIN_DIR)/nilaway -include-pkgs=opendustpan.org/opendustpan $(NILAWAY_PKGS)
 
 vuln: ## Known vulnerabilities in the code paths we call (reads the database at vuln.go.dev).
 	$(GOVULNCHECK) -tags $(ANALYSIS_TAGS) ./...
@@ -333,6 +344,9 @@ test-ci-store: ## Go tests of one store package, STORE=sqlite or STORE=postgres;
 test-postgres: ## Go tests including PostgreSQL (needs DUSTPAN_TEST_POSTGRES_URL).
 	@test -n "$$DUSTPAN_TEST_POSTGRES_URL" || (echo "set DUSTPAN_TEST_POSTGRES_URL" && exit 1)
 	go test $(RACE_TEST_FLAGS) -count=1 -timeout $(TEST_TIMEOUT) ./internal/store/postgres/...
+
+test-notify: ## Go tests of the notification scope change; the store suites need a long timeout.
+	go test -timeout 60m ./pkg/notify/... ./internal/subscriptionsvc/... ./internal/api/notifications/... ./internal/store/sqlite/ ./internal/store/postgres/
 
 bench: ## Fast benchmarks (delta apply, gzip, checkpoint store) with one iteration each; proves they compile and run.
 	go test -run '^$$' -bench . -benchtime 1x -timeout $(TEST_TIMEOUT) ./pkg/stack/ ./internal/store/sqlite/

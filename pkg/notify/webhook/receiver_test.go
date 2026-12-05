@@ -109,7 +109,7 @@ func notification() notify.Notification {
 	return notify.Notification{
 		ID:       "ntf-1",
 		Type:     notify.JobFailed,
-		Scope:    "shop",
+		Scope:    notify.NewNamespaceScope("ns-shop", "shop"),
 		Object:   "opentofu:shop/network",
 		ObjectID: "u-1",
 		Subject:  "alice",
@@ -133,8 +133,9 @@ func message(secrets ...[]byte) notify.Message {
 	return notify.Message{
 		Notification: notification(),
 		Sink: notify.Sink{
-			ID: "snk-1", Scope: "shop", Kind: notify.SinkWebhook, Name: "Ops", Platform: "",
-			Target: "hooks.example.com", SecretRefs: []string{"itm-url", "itm-1"},
+			ID: "snk-1", Scope: notify.NewNamespaceScope("ns-shop", "shop"), Kind: notify.SinkWebhook, Name: "Ops",
+			Platform: "",
+			Target:   "hooks.example.com", SecretRefs: []string{"itm-url", "itm-1"},
 			CreatedBy: "alice", Version: 1,
 		},
 		Secrets: secrets,

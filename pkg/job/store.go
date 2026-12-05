@@ -195,6 +195,19 @@ type Page struct {
 	After ID
 }
 
+// StartDenier records a start that the server refused. Each SQL store adapter
+// implements it beside Store and runs its cases in package jobtest. For a
+// Store that does not implement it, the service still refuses the start, and
+// its error says that no denial entry exists.
+type StartDenier interface {
+	// DenyStart appends e, the entry of a start that the server refused, in
+	// one fenced transaction. It changes nothing else. It returns
+	// namespace.ErrFenced for a stale fence, and ErrInvalid for an entry
+	// whose outcome is not denied, or that fails audit.Entry.Validate, or
+	// that names another namespace than the fence. An error stores nothing.
+	DenyStart(ctx context.Context, fence namespace.Fence, e audit.Entry) error
+}
+
 // Store is the persistence port for jobs. Each SQL store adapter implements
 // it in its own SQL and runs the conformance suite in package jobtest.
 //
@@ -226,8 +239,10 @@ type Store interface {
 	// stores the job whatever manual lock covers the unit: the lock stops
 	// the dispatch, not the queue. A second create with the
 	// key of j returns the first job and created false, when the spec is
-	// equal. It returns ErrKeyConflict when the key names a job with
-	// another spec, and ErrLimit when the unit has MaxOpenPerUnit jobs that
+	// equal. A key names its job for 24 hours from the creation of that job:
+	// a later create with the same key stores a new job. It returns
+	// ErrKeyConflict when the key names a live job with another spec, and
+	// ErrLimit when the unit has MaxOpenPerUnit jobs that
 	// are not terminal, or the namespace MaxOpenPerNamespace.
 	Create(ctx context.Context, j Job, dispatch *durable.StartRequest, fence namespace.Fence,
 		e []audit.Entry) (stored Job, created bool, err error)

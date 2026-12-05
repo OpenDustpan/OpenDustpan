@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/store/sqlite"
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob/fs"
 	"opendustpan.org/opendustpan/pkg/dustpan"
@@ -125,6 +126,7 @@ func startSinkServer(t *testing.T, st *sqlite.Store, extra ...dustpan.Option) fi
 		dustpan.WithBlobStore(blobs),
 		dustpan.WithInventoryReader(st),
 		dustpan.WithAuthenticator(authn),
+		dustpan.WithSettings(st.SettingStore(), access.SettingDeclarations(), nil),
 		dustpan.WithClock(func() time.Time { return time.Date(2026, time.October, 21, 9, 0, 0, 0, time.UTC) }),
 	}
 	srv, err := dustpan.NewServer(append(opts, extra...)...)
@@ -269,7 +271,7 @@ func TestSinkSenderOptionReplacesTheBuiltInSender(t *testing.T) {
 	}
 
 	// The server seals the key: the store holds no plaintext of it.
-	sealed, err := f.store.NotificationSinks().SinkSecrets(t.Context(), "acme", made.ID)
+	sealed, err := f.store.NotificationSinks().SinkSecrets(t.Context(), f.scope(t, "acme"), made.ID)
 	if err != nil || len(sealed) != 2 {
 		t.Fatalf("stored secrets = %d items (%v), want the sealed URL and the sealed key", len(sealed), err)
 	}

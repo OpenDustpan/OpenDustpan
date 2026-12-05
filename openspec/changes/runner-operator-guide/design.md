@@ -33,7 +33,7 @@ flowchart LR
     tokenfile[Token file]
   end
   subgraph server[Server boundary]
-    poolapi[ANY /api/runners/{}/pools]
+    poolapi[GET /api/dustpan/v1/namespaces/{namespace}/runner-pools]
     protocol[ANY /runner/v1]
   end
   page -->|access token over TLS| poolapi

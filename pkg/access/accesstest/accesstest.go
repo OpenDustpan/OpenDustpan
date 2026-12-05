@@ -61,6 +61,30 @@ func Run(t *testing.T, newStore Factory) {
 		{name: "grants with roles match subjects and roles", test: testGrantsWithRoles},
 		{name: "namespace and grant commit together", test: testNamespaceWithGrant},
 		{name: "taken namespace stores no grant", test: testNamespaceWithGrantTaken},
+		{
+			name: "recording create with grant commits namespace and conditional entry",
+			test: testCreateNamespaceWithGrantRecordingCommits,
+		},
+		{
+			name: "recording create with grant rolls back on append failure",
+			test: testCreateNamespaceWithGrantRecordingRollbackOnAppendFailure,
+		},
+		{
+			name: "recording create with grant skips append when Differs is false",
+			test: testCreateNamespaceWithGrantRecordingDiffersFalse,
+		},
+		{
+			name: "recording create with grant name taken appends nothing",
+			test: testCreateNamespaceWithGrantRecordingNameTaken,
+		},
+		{
+			name: "recording create with grant entry of another namespace is refused",
+			test: testCreateNamespaceWithGrantRecordingEntryOfAnotherNamespace,
+		},
+		{
+			name: "recording create with grant concurrent same name creates one",
+			test: testCreateNamespaceWithGrantRecordingConcurrentSameName,
+		},
 		{name: "delete of a principal or group revokes its grants", test: testDeleteSubjectGrants},
 		{name: "a revoked grant gives nothing and frees its tuple", test: testRevokedGrant},
 		{name: "a revoke keeps the agent origin of its entry", test: testSubjectRevokeKeepsOrigin},
@@ -76,7 +100,7 @@ func Run(t *testing.T, newStore Factory) {
 		{name: "a grant inside a namespace checks its fence and audits there", test: testGrantFence},
 	}
 
-	for _, tc := range slices.Concat(cases, checkCases(), reviewCases(), unitCases(), moveCases(), reachCases()) {
+	for _, tc := range slices.Concat(cases, checkCases(), housekeepingCases(), reviewCases(), unitCases(), moveCases(), reachCases()) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			tc.test(t, newStore(t))
@@ -656,10 +680,12 @@ func testNamespaceWithGrant(t *testing.T, s access.Store) {
 	ctx := t.Context()
 	ns := newNamespace("acme")
 	g := newGrant("grt-one", principalSubject("prn-a"), access.RoleNamespaceAdmin, identity.NamespaceObject("acme"))
+	// The entry of @server names the namespace: the store builds the entry of
+	// the grant itself.
 	e := entry()
-	e.Object = access.GrantRef(g)
+	e.Object = "namespace:acme"
 
-	if err := s.CreateNamespaceWithGrant(ctx, ns, g, e); err != nil {
+	if err := s.CreateNamespaceWithGrants(ctx, ns, []access.Grant{g}, e); err != nil {
 		t.Fatalf("create namespace with grant: %v", err)
 	}
 
@@ -678,8 +704,8 @@ func testNamespaceWithGrant(t *testing.T, s access.Store) {
 
 	checkCreatorGrantEntry(t, s, g, e)
 
-	var noGrant access.Grant // A grant with no ID stores the namespace alone.
-	if err = s.CreateNamespaceWithGrant(ctx, newNamespace("beta"), noGrant, entry()); err != nil {
+	// No grant stores the namespace alone.
+	if err = s.CreateNamespaceWithGrants(ctx, newNamespace("beta"), nil, entry()); err != nil {
 		t.Fatalf("create namespace without grant: %v", err)
 	}
 
@@ -691,10 +717,11 @@ func testNamespaceWithGrant(t *testing.T, s access.Store) {
 	assertIDs(t, "grants on beta", grantsOf(list))
 }
 
-// checkCreatorGrantEntry proves that the create wrote the grant of the
+// checkCreatorGrantEntry proves that the store wrote the grant of the
 // creator as the first entry of the chain of the new namespace, with the
-// same action and object as the entry of @server, and that the chain of the
-// new namespace checks as valid. A store without the audit log skips it.
+// action of the entry e of @server, the object of the grant and its time,
+// and that the chain of the new namespace checks as valid. A store without
+// the audit log skips it.
 func checkCreatorGrantEntry(t *testing.T, s access.Store, g access.Grant, e audit.Entry) {
 	t.Helper()
 
@@ -717,8 +744,8 @@ func checkCreatorGrantEntry(t *testing.T, s access.Store, g access.Grant, e audi
 
 	first := listing.Entries[len(listing.Entries)-1]
 	if first.Sequence != 1 || first.Namespace != ns || first.Action != e.Action ||
-		first.Object != e.Object || first.Kind != audit.KindChange {
-		t.Fatalf("first entry of %q = %+v, want the admin grant %q", ns, first, e.Object)
+		first.Object != access.GrantRef(g) || !first.At.Equal(g.CreatedAt) || first.Kind != audit.KindChange {
+		t.Fatalf("first entry of %q = %+v, want the admin grant %q", ns, first, access.GrantRef(g))
 	}
 
 	check, err := log.Check(ctx, ns)
@@ -738,7 +765,7 @@ func testNamespaceWithGrantTaken(t *testing.T, s access.Store) {
 	ns := newNamespace("acme")
 	first := newGrant("grt-one", principalSubject("prn-a"), access.RoleNamespaceAdmin, identity.NamespaceObject("acme"))
 
-	if err := s.CreateNamespaceWithGrant(ctx, ns, first, entry()); err != nil {
+	if err := s.CreateNamespaceWithGrants(ctx, ns, []access.Grant{first}, entry()); err != nil {
 		t.Fatalf("create namespace with grant: %v", err)
 	}
 
@@ -749,7 +776,7 @@ func testNamespaceWithGrantTaken(t *testing.T, s access.Store) {
 		identity.NamespaceObject("acme"),
 	)
 
-	err := s.CreateNamespaceWithGrant(ctx, ns, second, entry())
+	err := s.CreateNamespaceWithGrants(ctx, ns, []access.Grant{second}, entry())
 	if !errors.Is(err, namespace.ErrAlreadyExists) {
 		t.Fatalf("create taken namespace = %v, want namespace.ErrAlreadyExists", err)
 	}
@@ -1121,9 +1148,9 @@ func testRefusedEntry(t *testing.T, s access.Store) {
 		t.Fatalf("role after a refused delete: %v", err)
 	}
 
-	err = s.CreateNamespaceWithGrant(ctx, newNamespace("gamma"), newGrant(
+	err = s.CreateNamespaceWithGrants(ctx, newNamespace("gamma"), []access.Grant{newGrant(
 		"grt-ns", principalSubject("prn-a"), access.RoleNamespaceAdmin, identity.NamespaceObject("gamma"),
-	), refused())
+	)}, refused())
 	if !errors.Is(err, audit.ErrInvalidEntry) {
 		t.Fatalf("namespace with a refused entry = %v, want audit.ErrInvalidEntry", err)
 	}

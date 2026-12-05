@@ -177,6 +177,21 @@ CREATE TABLE "update_journal" (
     FOREIGN KEY (stack_id, update_id) REFERENCES updates (stack_id, id) ON DELETE CASCADE
 ) STRICT;
 
+CREATE TABLE agent_record (
+    principal_id      TEXT    NOT NULL PRIMARY KEY REFERENCES principals (id),
+    fallback_group_id TEXT    NOT NULL DEFAULT '',
+    creator_id        TEXT    NOT NULL REFERENCES principals (id),
+    created_at_ms     INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE agent_sponsor (
+    principal_id TEXT    NOT NULL REFERENCES agent_record (principal_id),
+    sponsor_id   TEXT    NOT NULL REFERENCES principals (id),
+    added_by     TEXT    NOT NULL REFERENCES principals (id),
+    added_at_ms  INTEGER NOT NULL,
+    PRIMARY KEY (principal_id, sponsor_id)
+) STRICT;
+
 CREATE TABLE principals (
     id            TEXT    NOT NULL PRIMARY KEY,
     subject       TEXT    NOT NULL,
@@ -327,6 +342,53 @@ CREATE TABLE audit_sink_cursors (
     sequence      INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL,
     PRIMARY KEY (sink, namespace)
+) STRICT;
+
+CREATE TABLE agent_connection_current (
+    ref           TEXT    NOT NULL PRIMARY KEY CHECK (ref = 'cur-1'),
+    document      BLOB    NOT NULL,
+    version       INTEGER NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    changed_at_ms INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE agent_connection_pending (
+    probe_id      TEXT    NOT NULL PRIMARY KEY,
+    document      BLOB    NOT NULL,
+    version       INTEGER NOT NULL,
+    created_at_ms INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE agent_egress_allowlist (
+    id            INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
+    updated_at_ms INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE agent_egress_allowlist_hosts (
+    id    INTEGER NOT NULL PRIMARY KEY,
+    host  TEXT    NOT NULL
+) STRICT;
+
+CREATE TABLE agent_egress_allowlist_rules (
+    id    INTEGER NOT NULL PRIMARY KEY,
+    cidr  TEXT    NOT NULL,
+    port  INTEGER NOT NULL,
+    http  INTEGER NOT NULL DEFAULT 0
+) STRICT;
+
+CREATE TABLE agent_secret_items (
+    ref           TEXT    NOT NULL PRIMARY KEY,
+    name          TEXT    NOT NULL,
+    ciphertext    BLOB    NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    changed_at_ms INTEGER NOT NULL,
+    last_used_at_ms INTEGER NOT NULL DEFAULT 0
+) STRICT;
+
+CREATE TABLE agent_secret_refs (
+    ref    TEXT    NOT NULL,
+    secret TEXT    NOT NULL REFERENCES agent_secret_items (ref),
+    PRIMARY KEY (ref, secret)
 ) STRICT;
 
 CREATE TABLE access_token_policy (
@@ -927,12 +989,17 @@ CREATE TABLE workspace_claims (
     principal     TEXT    NOT NULL CHECK (principal <> ''),
     job_id        TEXT    NOT NULL DEFAULT '',
     trigger_name  TEXT    NOT NULL DEFAULT '',
-    state         TEXT    NOT NULL CHECK (state IN ('accepted', 'ended')),
+    state         TEXT    NOT NULL CHECK (state IN ('accepted', 'ended', 'refused')),
     started_at_ms INTEGER NOT NULL,
     ended_at_ms   INTEGER NOT NULL DEFAULT 0,
     lease_ends_at_ms INTEGER NOT NULL DEFAULT 0 CHECK (lease_ends_at_ms >= 0),
     renewed_at_ms INTEGER NOT NULL DEFAULT 0 CHECK (renewed_at_ms >= 0),
+    blocker_id    TEXT    NOT NULL DEFAULT '',
+    overlap_address TEXT  NOT NULL DEFAULT '',
     CHECK ((job_id = '') = (lease_ends_at_ms > 0)),
+    CHECK ((state = 'refused') = (blocker_id <> '')),
+    CHECK ((blocker_id = '') = (overlap_address = '')),
+    CHECK (state <> 'refused' OR job_id <> ''),
     UNIQUE (workspace_id, seq)
 ) STRICT;
 
@@ -1373,6 +1440,44 @@ CREATE TABLE quota_requests (
     at_ms        INTEGER NOT NULL
 ) STRICT;
 
+CREATE TABLE redactions (
+    id             TEXT    NOT NULL PRIMARY KEY CHECK (substr(id, 1, 4) = 'rdx-' AND length(id) BETWEEN 5 AND 100),
+    namespace_id   TEXT    NOT NULL REFERENCES namespaces (id),
+    tool           TEXT    NOT NULL CHECK (tool <> ''),
+    unit_id        TEXT    NOT NULL CHECK (unit_id <> ''),
+    kind           TEXT    NOT NULL CHECK (kind IN ('state', 'plan', 'job-log')),
+    item_id        TEXT    NOT NULL CHECK (item_id <> ''),
+    cause          TEXT    NOT NULL CHECK (cause IN ('request', 'retention', 'restore')),
+    -- The reason of the person. It holds no text of the match.
+    reason         TEXT    NOT NULL,
+    actor_subject  TEXT    NOT NULL CHECK (actor_subject <> ''),
+    actor_token_id TEXT    NOT NULL,
+    actor_job_id   TEXT    NOT NULL,
+    item_key_id    TEXT    NOT NULL CHECK (item_key_id <> ''),
+    audit_hash     TEXT    NOT NULL,
+    -- The blob keys that the redaction deletes, as a JSON array of strings.
+    blob_keys      TEXT    NOT NULL DEFAULT '[]',
+    redacted_at_ms INTEGER NOT NULL,
+    UNIQUE (namespace_id, tool, unit_id, kind, item_id)
+) STRICT;
+
+CREATE INDEX redactions_unit_time ON redactions (namespace_id, tool, unit_id, redacted_at_ms, id);
+
+CREATE TABLE redaction_targets (
+    redaction_id   TEXT    NOT NULL REFERENCES redactions (id),
+    ordinal        INTEGER NOT NULL CHECK (ordinal >= 0),
+    kind           TEXT    NOT NULL CHECK (kind IN ('live', 'backup')),
+    ref            TEXT    NOT NULL CHECK (ref <> ''),
+    state          TEXT    NOT NULL CHECK (state IN ('pending', 'done')),
+    done_at_ms     INTEGER NOT NULL DEFAULT 0 CHECK (done_at_ms >= 0),
+    attempts       INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    last_try_at_ms INTEGER NOT NULL DEFAULT 0 CHECK (last_try_at_ms >= 0),
+    last_error     TEXT    NOT NULL DEFAULT '',
+    PRIMARY KEY (redaction_id, ordinal),
+    UNIQUE (redaction_id, ref),
+    CHECK ((kind = 'live') = (ref = '@live'))
+) STRICT;
+
 CREATE TABLE store_checks (
     id            TEXT    NOT NULL PRIMARY KEY CHECK (length(id) BETWEEN 5 AND 40),
     target        TEXT    NOT NULL CHECK (target IN ('blobs', 'backup')),
@@ -1510,7 +1615,7 @@ CREATE TABLE notification_deliveries (
 CREATE TABLE settings (
     scope_id      TEXT    NOT NULL,
     key           TEXT    NOT NULL CHECK (length(key) BETWEEN 1 AND 64),
-    value         TEXT    NOT NULL CHECK (length(value) <= 1024),
+    value         TEXT    NOT NULL CHECK (CASE WHEN key = 'ipAllowlist.installation' THEN length(CAST(value AS BLOB)) <= 4096 ELSE length(CAST(value AS BLOB)) <= 1024 END),
     updated_at_ms INTEGER NOT NULL,
     PRIMARY KEY (scope_id, key)
 ) STRICT;
@@ -1791,6 +1896,7 @@ CREATE TABLE unmanaged_scans (
     reason        TEXT    NOT NULL,
     scopes_json   TEXT    NOT NULL,
     counts_json   TEXT    NOT NULL,
+    report_key    TEXT    NOT NULL DEFAULT '',
     created_at_ms INTEGER NOT NULL,
     ended_at_ms   INTEGER NOT NULL,
     UNIQUE (namespace_id, seq)
@@ -1813,6 +1919,8 @@ CREATE INDEX inventory_unit_id ON inventory (unit_id);
 CREATE INDEX state_versions_workspace_id ON state_versions (workspace_id);
 
 CREATE INDEX state_versions_workspace_finalized ON state_versions (workspace_id, finalized_at_ms DESC);
+
+CREATE INDEX agent_sponsor_sponsor ON agent_sponsor (sponsor_id);
 
 CREATE UNIQUE INDEX principals_subject ON principals (subject) WHERE deleted_at_ms IS NULL;
 
@@ -1927,6 +2035,9 @@ CREATE INDEX jobs_open ON jobs (namespace_id, state)
 
 CREATE INDEX job_freezes_namespace ON job_freezes (namespace_id, starts_at_ms);
 
+CREATE UNIQUE INDEX job_freezes_one_open ON job_freezes (namespace_id)
+    WHERE ends_at_ms = 0;
+
 CREATE UNIQUE INDEX saved_views_owner_name ON saved_views (namespace_id, owner, name);
 
 CREATE INDEX saved_views_owner ON saved_views (owner);
@@ -1988,6 +2099,8 @@ CREATE INDEX triggers_source ON triggers (namespace_id, source_tool, source_unit
 CREATE UNIQUE INDEX trust_rules_name ON trust_rules (namespace, name);
 
 CREATE INDEX trust_rules_principal ON trust_rules (principal_id);
+
+CREATE INDEX trust_rules_spiffe ON trust_rules (namespace, bundle_id, spiffe_id_pattern);
 
 CREATE UNIQUE INDEX self_service_blueprint_versions_draft ON self_service_blueprint_versions (namespace_id, name, draft_version);
 
@@ -2059,3 +2172,30 @@ INSERT INTO access_token_policy (id, max_lifetime_ms, inactivity_ms, disable_tok
 INSERT INTO session_policy (id, idle_ms, max_length_ms, updated_at_ms, token_freshness_ms) VALUES (1, 900000, 43200000, 0, NULL);
 
 INSERT INTO audit_chain_state (id, state, changed_at_ms, changed_by, pending, entered_maintenance, log_replaced, migrating_at_ms) VALUES (1, 'on', 0, '', 0, 0, 0, 0);
+
+-- The install writes the housekeeping principals, and one grant on the
+-- installation for each purpose that acts on the installation. The change
+-- housekeeping-install-grants-audit replaces these grants: its install step
+-- writes them with the install time and one audit entry for each grant.
+-- Until it lands, these rows are the grants of a new installation.
+INSERT INTO principals (id, subject, display_name, kind, source, created_at_ms, updated_at_ms) VALUES
+    ('prn-housekeeping-agent-reaper', 'housekeeping:agent-reaper', 'housekeeping:agent-reaper', 'service', 'builtin', 0, 0),
+    ('prn-housekeeping-artifact-sweep', 'housekeeping:artifact-sweep', 'housekeeping:artifact-sweep', 'service', 'builtin', 0, 0),
+    ('prn-housekeeping-blob-sweep', 'housekeeping:blob-sweep', 'housekeeping:blob-sweep', 'service', 'builtin', 0, 0),
+    ('prn-housekeeping-checkpoint-sweep', 'housekeeping:checkpoint-sweep', 'housekeeping:checkpoint-sweep', 'service', 'builtin', 0, 0),
+    ('prn-housekeeping-history-retention', 'housekeeping:history-retention', 'housekeeping:history-retention', 'service', 'builtin', 0, 0),
+    ('prn-housekeeping-issuer-rotation', 'housekeeping:issuer-rotation', 'housekeeping:issuer-rotation', 'service', 'builtin', 0, 0),
+    ('prn-housekeeping-job-reconcile', 'housekeeping:job-reconcile', 'housekeeping:job-reconcile', 'service', 'builtin', 0, 0),
+    ('prn-housekeeping-name-lock-prune', 'housekeeping:name-lock-prune', 'housekeeping:name-lock-prune', 'service', 'builtin', 0, 0),
+    ('prn-housekeeping-saved-view-cleanup', 'housekeeping:saved-view-cleanup', 'housekeeping:saved-view-cleanup', 'service', 'builtin', 0, 0),
+    ('prn-housekeeping-temp-admin-expiry', 'housekeeping:temp-admin-expiry', 'housekeeping:temp-admin-expiry', 'service', 'builtin', 0, 0),
+    ('prn-housekeeping-token-sweep', 'housekeeping:token-sweep', 'housekeeping:token-sweep', 'service', 'builtin', 0, 0);
+
+INSERT INTO grants (id, subject, subject_kind, subject_id, role, object, target, object_kind, created_at_ms, created_by) VALUES
+    ('grt-housekeeping-agent-reveal-sweep', 'principal:prn-housekeeping-agent-reaper', 'principal', 'prn-housekeeping-agent-reaper', 'housekeeping-agent-reveal-sweep', '@server', '@server', 'installation', 0, '@server'),
+    ('grt-housekeeping-artifact-sweep', 'principal:prn-housekeeping-artifact-sweep', 'principal', 'prn-housekeeping-artifact-sweep', 'housekeeping-artifact-sweep', '@server', '@server', 'installation', 0, '@server'),
+    ('grt-housekeeping-blob-sweep', 'principal:prn-housekeeping-blob-sweep', 'principal', 'prn-housekeeping-blob-sweep', 'housekeeping-blob-sweep', '@server', '@server', 'installation', 0, '@server'),
+    ('grt-housekeeping-checkpoint-sweep', 'principal:prn-housekeeping-checkpoint-sweep', 'principal', 'prn-housekeeping-checkpoint-sweep', 'housekeeping-checkpoint-sweep', '@server', '@server', 'installation', 0, '@server'),
+    ('grt-housekeeping-name-lock-prune', 'principal:prn-housekeeping-name-lock-prune', 'principal', 'prn-housekeeping-name-lock-prune', 'housekeeping-name-lock-prune', '@server', '@server', 'installation', 0, '@server'),
+    ('grt-housekeeping-temp-admin-expiry', 'principal:prn-housekeeping-temp-admin-expiry', 'principal', 'prn-housekeeping-temp-admin-expiry', 'housekeeping-temp-admin-expiry', '@server', '@server', 'installation', 0, '@server'),
+    ('grt-housekeeping-token-sweep', 'principal:prn-housekeeping-token-sweep', 'principal', 'prn-housekeeping-token-sweep', 'housekeeping-token-sweep', '@server', '@server', 'installation', 0, '@server');

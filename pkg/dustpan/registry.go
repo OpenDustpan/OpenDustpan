@@ -58,6 +58,13 @@ func WithRegistryURLKey(key []byte) Option {
 // registry store is set. onFailure counts a refused publish whose audit entry
 // could not be written.
 func newRegistryService(cfg *settings, onFailure func()) (*service.Service, error) {
+	// Defense in depth: the start check of the binary and service.New refuse a
+	// negative bound too. This check stays so that a program that embeds the
+	// server gets an error that names the option, also with no registry store.
+	if cfg.maxPluginSpools < 0 {
+		return nil, fmt.Errorf("%w: WithMaxPluginSpools needs 0 or more, got %d", ErrInvalidOption, cfg.maxPluginSpools)
+	}
+
 	if cfg.registry == nil || cfg.registry.releases == nil || cfg.registry.keys == nil {
 		return nil, nil //nolint:nilnil // No registry: no registry store is set.
 	}
@@ -73,6 +80,16 @@ func newRegistryService(cfg *settings, onFailure func()) (*service.Service, erro
 		return nil, fmt.Errorf("namespace store keeps no audit entries: %w", ErrMissingOption)
 	}
 
+	// Defense in depth: service.New refuses a config with no installation audit
+	// store, and NewServer checks the store at the start. This check stays so
+	// that the registry is never built over a store that cannot keep the entries
+	// of the installation scope, with an error that names the option. It does
+	// not rely on service.New or on the start check.
+	serverEntries, ok := cfg.namespaceStore.(audit.ServerStore)
+	if !ok {
+		return nil, fmt.Errorf("namespace store keeps no installation audit entries: %w", ErrMissingOption)
+	}
+
 	svc, err := service.New(service.Config{
 		Store:                 cfg.registry.releases,
 		Keys:                  cfg.registry.keys,
@@ -80,13 +97,17 @@ func newRegistryService(cfg *settings, onFailure func()) (*service.Service, erro
 		Inspector:             verifier,
 		Blobs:                 cfg.blobStore,
 		Namespaces:            cfg.namespaceStore,
+		Authorizer:            cfg.authorizer,
 		Audit:                 entries,
+		ServerAudit:           serverEntries,
+		DenialLimiter:         cfg.denialLimiter,
 		Logger:                cfg.logger,
 		OnAuditFailure:        onFailure,
 		Now:                   cfg.now,
 		MaxArchiveBytes:       0,
 		MaxReleaseBytes:       0,
 		MaxModuleArchiveBytes: 0,
+		MaxPluginSpools:       cfg.maxPluginSpools,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("registry service: %w", err)

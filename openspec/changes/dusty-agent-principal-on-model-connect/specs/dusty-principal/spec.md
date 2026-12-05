@@ -34,7 +34,23 @@ The server SHALL store the ceiling grants of Dusty at connect: the role `agent-t
 
 ### Requirement: agent-has-no-sign-in
 
-The server SHALL refuse a password, a passkey, an MFA factor, a console session, a sign-in method, a group membership, a protected role and the break-glass mark for a principal of the kind `agent`.
+The server SHALL refuse a password, a passkey, a console session, a sign-in source other than local, a group membership, a protected role and the break-glass mark for a principal of the kind `agent`. Each refusal is at the place where the thing attaches to a principal ID: a password at the local user store, a passkey at the passkey store, a console session at the session store, a sign-in source at `Principal.Validate`. No MFA factor can attach to an agent on main: the TOTP factor, the recovery codes and the pending sign-in have a port and no adapter and no table, so no store path takes any principal ID for them.
+
+#### Scenario: password refused
+- **WHEN** a request creates a local user for a principal of the kind `agent`
+- **THEN** the local user store refuses it with `principal.ErrNotFound` and stores no row
+
+#### Scenario: passkey refused
+- **WHEN** a request adds a passkey for a principal of the kind `agent`
+- **THEN** the passkey store refuses it with `mfa.ErrInvalid`, which wraps `principal.ErrNotFound`, and stores no row and no audit entry
+
+#### Scenario: console session refused
+- **WHEN** a sign-in creates a console session for a principal of the kind `agent`
+- **THEN** the session store refuses it with `session.ErrPrincipalNotFound` and stores no row
+
+#### Scenario: sign-in source refused
+- **WHEN** a principal of the kind `agent` has a source other than `local`
+- **THEN** `Principal.Validate` refuses it with `principal.ErrInvalid`
 
 #### Scenario: group membership refused
 - **WHEN** a request adds Dusty to a group
@@ -47,3 +63,20 @@ The server SHALL make an agent record only through the model connect request.
 #### Scenario: create route refuses
 - **WHEN** a caller sends `POST /api/server/principals` with the kind `agent`
 - **THEN** the server answers 400 `principal.invalid` and stores no row
+
+### Requirement: restore-keeps-agent-record-with-principal
+
+The server SHALL back up and restore the agent record and the sponsors together with the principal of the kind `agent`, only in a restore that replaces access, and SHALL refuse a backup in which the three do not match.
+
+#### Scenario: restore replaces access
+- **WHEN** a caller with server:restore-access restores a backup that has an agent principal
+- **THEN** the agent principal, its record and its sponsors come from the backup, and no record or sponsor stays without its principal
+
+#### Scenario: restore without the access action
+- **WHEN** a caller without server:restore-access restores a backup
+- **THEN** the current agent principal, record and sponsors stay unchanged
+
+#### Scenario: backup that does not match
+- **WHEN** a backup has an agent record without its principal, an agent principal without its record, or a record with 0 or 6 sponsors
+- **THEN** the restore is refused and changes no row
+

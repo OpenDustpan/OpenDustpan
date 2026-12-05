@@ -147,6 +147,19 @@ func walGuardDisabledForTest() sqlite.Option {
 	return sqlite.WithWALGuardForTest(20*time.Millisecond, 1<<62, 30*time.Second, 5*time.Second)
 }
 
+// walWriteStallLimit is the longest a write may take while the guard fights a
+// busy reader. The guard stalls a writer for about 105 ms per tick (2 slow
+// attempts with a 50 ms busy timeout plus a 5 ms retry delay). A guard that
+// waited for the reader with the busy timeout of the store, 10 s, would stall
+// a writer for the whole time of the reader and then fail the write. The limit
+// is half the busy timeout of the store: far above the stall of a working guard
+// plus the delays of a loaded runner (CI runs of this package showed single
+// writes of 2.0 s, 2.9 s and 3.0 s while the package ran in parallel), and
+// below the stall of a guard that waits with the store timeout. The attempt
+// counts of the guard ticks, which no load changes, check the other bounds of
+// the guard (see requireBusyTickSlowCapped).
+const walWriteStallLimit = 5 * time.Second
+
 // walGuardWaitCap bounds one pause of waitForGuard. A guard that works
 // reaches the instant with no readers within some ticks of 20 ms, also on a
 // busy machine. Without the guard, each pause waits the whole cap.
@@ -1541,8 +1554,8 @@ type walWriteJob struct {
 
 // writeStacksPastThreshold writes stacks from job until the write-ahead log
 // file reaches the threshold and returns the write count. Every write must
-// finish in under 2 s without an error: a busy checkpoint never stalls a
-// caller. Each stack carries a padding tag, so the log reaches the threshold
+// finish in under walWriteStallLimit without an error: a busy checkpoint never
+// stalls a caller for the time of a reader. Each stack carries a padding tag, so the log reaches the threshold
 // with fewer writes; the assertions only need the log past the threshold,
 // not a particular row count. It caps the writes so a broken test fails fast
 // instead of writing forever.
@@ -1577,8 +1590,8 @@ func writeStacksPastThreshold(ctx context.Context, t *testing.T, job walWriteJob
 			t.Fatalf("create stack %s: %v", ref, err)
 		}
 
-		if elapsed := time.Since(start); elapsed >= 2*time.Second {
-			t.Fatalf("write %d took %s, want under 2 s", i, elapsed)
+		if elapsed := time.Since(start); elapsed >= walWriteStallLimit {
+			t.Fatalf("write %d took %s, want under %s", i, elapsed, walWriteStallLimit)
 		}
 
 		if i%20 == 19 {

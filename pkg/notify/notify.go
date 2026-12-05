@@ -25,8 +25,6 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
-
-	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 // Sentinel errors returned by this package and by the ports.
@@ -257,7 +255,7 @@ func (r Recipient) valid() bool {
 type Notification struct {
 	ID         string
 	Type       Type
-	Scope      namespace.Name
+	Scope      Scope
 	Object     string
 	ObjectID   string
 	Subject    string
@@ -388,7 +386,7 @@ func (n Notification) validateHead() error {
 		return fmt.Errorf("%w: a notification ID starts with %q", ErrInvalid, IDPrefix)
 	case !slices.Contains(Types(), n.Type):
 		return fmt.Errorf("%w: unknown type %q", ErrInvalid, n.Type)
-	case n.Scope == "" || n.At.IsZero():
+	case n.Scope.Validate() != nil || n.At.IsZero():
 		return fmt.Errorf("%w: a notification needs a scope and a time", ErrInvalid)
 	case n.Severity.String() == "unknown":
 		return fmt.Errorf("%w: unknown severity %d", ErrInvalid, n.Severity)

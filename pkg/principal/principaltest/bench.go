@@ -25,30 +25,36 @@ func Bench(b *testing.B, s principal.Store) {
 
 	seedBench(b, s)
 
-	page := principal.Query{After: "", Low: "", High: "", Limit: principal.DefaultLimit + 1}
-	prefixed := principal.Query{After: "", Low: "user-01", High: "user-02", Limit: principal.DefaultLimit + 1}
+	page := principal.Query{After: "", Low: "", High: "", Limit: principal.DefaultLimit + 1, InstallationOnly: false}
+	prefixed := principal.Query{
+		After:            "",
+		Low:              "user-01",
+		High:             "user-02",
+		Limit:            principal.DefaultLimit + 1,
+		InstallationOnly: false,
+	}
 
 	cases := []struct {
 		run  func() (int, int64, error)
 		name string
 	}{
 		{name: "principals", run: func() (int, int64, error) {
-			rows, total, err := s.ListPrincipals(b.Context(), page, "")
+			rows, total, err := s.ListPrincipals(b.Context(), page, "", "")
 
 			return len(rows), total, err
 		}},
 		{name: "principals with a prefix", run: func() (int, int64, error) {
-			rows, total, err := s.ListPrincipals(b.Context(), prefixed, "")
+			rows, total, err := s.ListPrincipals(b.Context(), prefixed, "", "")
 
 			return len(rows), total, err
 		}},
 		{name: "workloads, 2 percent of the principals", run: func() (int, int64, error) {
-			rows, total, err := s.ListPrincipals(b.Context(), page, principal.KindWorkload)
+			rows, total, err := s.ListPrincipals(b.Context(), page, principal.KindWorkload, "")
 
 			return len(rows), total, err
 		}},
 		{name: "services with a prefix", run: func() (int, int64, error) {
-			rows, total, err := s.ListPrincipals(b.Context(), prefixed, principal.KindService)
+			rows, total, err := s.ListPrincipals(b.Context(), prefixed, principal.KindService, "")
 
 			return len(rows), total, err
 		}},

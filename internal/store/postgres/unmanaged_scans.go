@@ -359,7 +359,7 @@ func insertScan(ctx context.Context, q *db.Queries, nsID string, s unmanaged.Sca
 	err = q.InsertUnmanagedScan(ctx, db.InsertUnmanagedScanParams{
 		ID: row.ID, NamespaceID: nsID, Seq: row.Seq, Target: row.Target, Kind: row.Kind, Status: row.Status,
 		StartedBy: row.StartedBy, Reason: row.Reason, ScopesJson: row.ScopesJSON, CountsJson: row.CountsJSON,
-		CreatedAtMs: row.CreatedAtMs, EndedAtMs: row.EndedAtMs,
+		ReportKey: row.ReportKey, CreatedAtMs: row.CreatedAtMs, EndedAtMs: row.EndedAtMs,
 	})
 	if err != nil {
 		return fmt.Errorf("insert sweep: %w", err)
@@ -431,6 +431,173 @@ func (u *UnmanagedScans) AdvanceScan(
 	return out, nil
 }
 
+// CompleteScan implements unmanaged.ScanStore. It ends the claim and the sweep
+// of c in one transaction: a failure rolls back the key, the claim and the
+// state.
+func (u *UnmanagedScans) CompleteScan(
+	ctx context.Context, c unmanaged.ScanCompletion, fence namespace.Fence, e audit.Entry,
+) (unmanaged.Scan, error) {
+	// Defense in depth: the report store checks the completion too, the
+	// queries bind its fields as placeholders, and NextScan refuses an unknown
+	// event later. This check stays so that a new caller cannot send a
+	// malformed claim, event or key. It does not rely on the report store, the
+	// placeholders or NextScan.
+	if err := unmanaged.CheckCompletion(c); err != nil {
+		return unmanaged.Scan{}, err
+	}
+
+	// Defense in depth: the fence check below compares the namespace of the
+	// fence with the namespace row. This check stays so that a sweep of one
+	// namespace cannot complete under the fence of another namespace. It does
+	// not rely on the report store.
+	if c.Namespace != fence.Namespace {
+		return unmanaged.Scan{}, fmt.Errorf("%w: sweep names %q, fence names %q",
+			namespace.ErrFenced, c.Namespace, fence.Namespace)
+	}
+
+	if err := checkEntry(e, fence); err != nil {
+		return unmanaged.Scan{}, err
+	}
+
+	var out unmanaged.Scan
+
+	err := fencedOnMissing(u.s.inFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
+		next, err := completeScan(ctx, q, fence, c, e)
+		out = next
+
+		return err
+	}))
+	if err != nil {
+		return unmanaged.Scan{}, err
+	}
+
+	return out, nil
+}
+
+// completeScan applies the completion c to its sweep, stores its report key
+// and ends the durable claim of the sweep, in the transaction of q. It appends
+// e.
+func completeScan(
+	ctx context.Context, q *db.Queries, fence namespace.Fence, c unmanaged.ScanCompletion, e audit.Entry,
+) (unmanaged.Scan, error) {
+	nsID, err := unmanagedNamespaceID(ctx, q, fence)
+	if err != nil {
+		return unmanaged.Scan{}, err
+	}
+
+	s, _, err := storedScan(ctx, q, c.Namespace, c.ID)
+	if err != nil {
+		return unmanaged.Scan{}, err
+	}
+
+	to, err := unmanaged.NextScan(s.Kind, s.Status, c.Event)
+	if err != nil {
+		return unmanaged.Scan{}, err
+	}
+
+	claim, end, err := completionClaim(ctx, q, c)
+	if err != nil {
+		return unmanaged.Scan{}, err
+	}
+
+	err = endClaim(ctx, q, claim, end)
+	if err != nil {
+		return unmanaged.Scan{}, err
+	}
+
+	s.Status = to
+	if to.Terminal() {
+		s.EndedAt = e.At
+	}
+
+	reportKey := completionUpdate(&s, c)
+	err = saveScan(ctx, q, scanWrite{nsID: nsID, id: c.ID, s: s, reportKey: reportKey})
+	if err != nil {
+		return unmanaged.Scan{}, err
+	}
+
+	// The entry of a completion is appended for each end event, also when the
+	// uploaded report moves the sweep to the match and not to an end status.
+	_, err = appendAuditEntry(ctx, q, e)
+	if err != nil {
+		return unmanaged.Scan{}, fmt.Errorf("append audit entry: %w", err)
+	}
+
+	return s, nil
+}
+
+// completionClaim returns the claim of the durable operation of the sweep of c
+// and the end rule of c. It returns durable.ErrClaimLost when the operation is
+// not there or the claim names another operation.
+func completionClaim(
+	ctx context.Context, q *db.Queries, c unmanaged.ScanCompletion,
+) (durable.Claim, endRule, error) {
+	op, err := q.GetDurableOperationByKey(ctx, c.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return durable.Claim{}, nil,
+			fmt.Errorf("%w: sweep %q of %s", durable.ErrClaimLost, c.ID, c.Namespace)
+	}
+
+	if err != nil {
+		return durable.Claim{}, nil, fmt.Errorf("select the operation of the sweep: %w", err)
+	}
+
+	// Authorization at the point of use: the claim must name the operation of
+	// this sweep, not another operation that happens to hold the same token.
+	// The claim of a sweep is the durable operation whose start key is the
+	// sweep ID.
+	if c.Claim.Operation != durable.ID(op.ID) {
+		return durable.Claim{}, nil, fmt.Errorf("%w: the claim names another operation", durable.ErrClaimLost)
+	}
+
+	// Defense in depth: the report store of the SDK refuses an expired claim
+	// before it writes a blob, and endClaim checks the stored expiry; this check
+	// stays so that a caller that skips both cannot complete a sweep under a
+	// claim that expired on the clock of the store, or that has no expiry. It
+	// does not rely on either layer.
+	now, err := q.DatabaseNowMs(ctx)
+	if err != nil {
+		return durable.Claim{}, nil, fmt.Errorf("read the clock of the store: %w", err)
+	}
+
+	if c.Claim.ExpiresAt.UnixMilli() <= now {
+		return durable.Claim{}, nil, fmt.Errorf("%w: the claim expired", durable.ErrClaimLost)
+	}
+
+	claim := durable.Claim{
+		Operation: durable.ID(op.ID), Owner: c.Claim.Owner, Token: c.Claim.Token,
+		ExpiresAt: c.Claim.ExpiresAt,
+	}
+
+	if c.Event == unmanaged.ScanEventFail {
+		return claim, failEnd(durable.Failure{Message: c.Update.Reason, Final: true, RetryAfter: 0}), nil
+	}
+
+	return claim, completeEnd, nil
+}
+
+// completionUpdate applies the update of c to s, and returns the report key
+// that the sweep stores.
+func completionUpdate(s *unmanaged.Scan, c unmanaged.ScanCompletion) string {
+	if c.Update.Scopes != nil {
+		s.Scopes = slices.Clone(c.Update.Scopes)
+	}
+
+	if c.Update.Counts != nil {
+		s.Counts = *c.Update.Counts
+	}
+
+	if c.Update.Reason != "" {
+		s.Reason = c.Update.Reason
+	}
+
+	if c.Event == unmanaged.ScanEventUploaded {
+		return c.ReportKey
+	}
+
+	return ""
+}
+
 // scanAdvance is one advance of a sweep: the sweep, the event, the update of
 // the event, and the entry that the end of the sweep appends.
 type scanAdvance struct {
@@ -442,7 +609,8 @@ type scanAdvance struct {
 }
 
 // advanceScan applies the event of a with its update to the sweep, and appends
-// the entry when the new status ends the sweep. It returns the new sweep.
+// the entry for dispatch, claim, release, and when the new status ends the
+// sweep. It returns the new sweep.
 func advanceScan(
 	ctx context.Context, q *db.Queries, fence namespace.Fence, a scanAdvance,
 ) (unmanaged.Scan, error) {
@@ -451,7 +619,7 @@ func advanceScan(
 		return unmanaged.Scan{}, err
 	}
 
-	s, err := storedScan(ctx, q, a.ns, a.id)
+	s, reportKey, err := storedScan(ctx, q, a.ns, a.id)
 	if err != nil {
 		return unmanaged.Scan{}, err
 	}
@@ -462,71 +630,94 @@ func advanceScan(
 	}
 
 	s.Status = to
-
-	if a.upd.Scopes != nil {
-		s.Scopes = slices.Clone(a.upd.Scopes)
-	}
-
-	if a.upd.Counts != nil {
-		s.Counts = *a.upd.Counts
-	}
-
-	if a.upd.Reason != "" {
-		s.Reason = a.upd.Reason
-	}
+	applyScanUpdate(&s, a.upd)
 
 	if to.Terminal() {
 		s.EndedAt = a.e.At
 	}
 
-	err = saveScan(ctx, q, nsID, a.id, s)
+	err = saveScan(ctx, q, scanWrite{nsID: nsID, id: a.id, s: s, reportKey: reportKey})
 	if err != nil {
 		return unmanaged.Scan{}, err
 	}
 
-	if !to.Terminal() {
-		return s, nil
-	}
-
-	_, err = appendAuditEntry(ctx, q, a.e)
-	if err != nil {
-		return unmanaged.Scan{}, fmt.Errorf("append audit entry: %w", err)
+	// Append an audit entry for each state move: dispatch, claim, release, and
+	// the terminal events (uploaded, matched, fail, cancel, expire).
+	if a.ev == unmanaged.ScanEventDispatch || a.ev == unmanaged.ScanEventClaim ||
+		a.ev == unmanaged.ScanEventRelease || to.Terminal() {
+		_, err = appendAuditEntry(ctx, q, a.e)
+		if err != nil {
+			return unmanaged.Scan{}, fmt.Errorf("append audit entry: %w", err)
+		}
 	}
 
 	return s, nil
 }
 
-// storedScan returns the sweep id of ns. It returns ErrNotFound for a sweep
-// that is not there, and ErrCorrupt for a row that fails its checks.
-func storedScan(ctx context.Context, q *db.Queries, ns namespace.Name, id string) (unmanaged.Scan, error) {
+// applyScanUpdate writes the fields that upd names to s. An empty field of upd
+// keeps the value of s.
+func applyScanUpdate(s *unmanaged.Scan, upd unmanaged.ScanUpdate) {
+	if upd.Scopes != nil {
+		s.Scopes = slices.Clone(upd.Scopes)
+	}
+
+	if upd.Counts != nil {
+		s.Counts = *upd.Counts
+	}
+
+	if upd.Reason != "" {
+		s.Reason = upd.Reason
+	}
+}
+
+// storedScan returns the sweep id of ns and the report key that it names. It
+// returns ErrNotFound for a sweep that is not there, and ErrCorrupt for a row
+// that fails its checks.
+func storedScan(
+	ctx context.Context, q *db.Queries, ns namespace.Name, id string,
+) (unmanaged.Scan, string, error) {
 	row, err := q.GetUnmanagedScan(ctx, db.GetUnmanagedScanParams{Namespace: ns.String(), ID: id})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return unmanaged.Scan{}, fmt.Errorf("%w: sweep %q of %s", unmanaged.ErrNotFound, id, ns)
+		return unmanaged.Scan{}, "", fmt.Errorf("%w: sweep %q of %s", unmanaged.ErrNotFound, id, ns)
 	}
 
 	if err != nil {
-		return unmanaged.Scan{}, fmt.Errorf("select sweep: %w", err)
+		return unmanaged.Scan{}, "", fmt.Errorf("select sweep: %w", err)
 	}
 
-	return unmanagedstore.Scan(ns, scanRowOfGet(row))
+	s, err := unmanagedstore.Scan(ns, scanRowOfGet(row))
+	if err != nil {
+		return unmanaged.Scan{}, "", err
+	}
+
+	return s, row.ReportKey, nil
 }
 
-// saveScan writes the status, the reason, the scopes, the counts and the end of
-// the sweep id.
-func saveScan(ctx context.Context, q *db.Queries, nsID, id string, s unmanaged.Scan) error {
-	scopes, err := unmanagedstore.EncodeReportScopes(s.Scopes)
+// scanWrite is one write of a sweep row: the sweep, the namespace and the
+// report key that it names.
+type scanWrite struct {
+	nsID      string
+	id        string
+	s         unmanaged.Scan
+	reportKey string
+}
+
+// saveScan writes the status, the reason, the scopes, the counts, the report
+// key and the end of the sweep of w.
+func saveScan(ctx context.Context, q *db.Queries, w scanWrite) error {
+	scopes, err := unmanagedstore.EncodeReportScopes(w.s.Scopes)
 	if err != nil {
 		return err
 	}
 
-	counts, err := unmanagedstore.EncodeCounts(s.Counts)
+	counts, err := unmanagedstore.EncodeCounts(w.s.Counts)
 	if err != nil {
 		return err
 	}
 
 	err = q.UpdateUnmanagedScan(ctx, db.UpdateUnmanagedScanParams{
-		Status: string(s.Status), Reason: s.Reason, ScopesJson: scopes, CountsJson: counts,
-		EndedAtMs: codec.Millis(s.EndedAt), NamespaceID: nsID, ID: id,
+		Status: string(w.s.Status), Reason: w.s.Reason, ScopesJson: scopes, CountsJson: counts,
+		ReportKey: w.reportKey, EndedAtMs: codec.Millis(w.s.EndedAt), NamespaceID: w.nsID, ID: w.id,
 	})
 	if err != nil {
 		return fmt.Errorf("update sweep: %w", err)
@@ -548,6 +739,26 @@ func (u *UnmanagedScans) Scan(ctx context.Context, ns namespace.Name, id string)
 	}
 
 	return unmanagedstore.Scan(ns, scanRowOfGet(row))
+}
+
+// ScanReportKey implements unmanaged.ScanStore. A sweep without a report and a
+// sweep that is not there give the empty string. A row that fails its checks
+// fails the read.
+func (u *UnmanagedScans) ScanReportKey(ctx context.Context, ns namespace.Name, id string) (string, error) {
+	row, err := u.s.queries.GetUnmanagedScan(ctx, db.GetUnmanagedScanParams{Namespace: ns.String(), ID: id})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+
+	if err != nil {
+		return "", fmt.Errorf("select sweep: %w", err)
+	}
+
+	if _, err := unmanagedstore.Scan(ns, scanRowOfGet(row)); err != nil {
+		return "", err
+	}
+
+	return row.ReportKey, nil
 }
 
 // Scans implements unmanaged.ScanStore. A row that fails its checks fails the
@@ -585,7 +796,7 @@ func scanRowOfGet(row db.GetUnmanagedScanRow) unmanagedstore.ScanRow {
 	return unmanagedstore.ScanRow{
 		ID: row.ID, Namespace: row.Namespace, Seq: row.Seq, Target: row.Target, Kind: row.Kind,
 		Status: row.Status, StartedBy: row.StartedBy, Reason: row.Reason, ScopesJSON: row.ScopesJson,
-		CountsJSON: row.CountsJson, CreatedAtMs: row.CreatedAtMs, EndedAtMs: row.EndedAtMs,
+		CountsJSON: row.CountsJson, ReportKey: row.ReportKey, CreatedAtMs: row.CreatedAtMs, EndedAtMs: row.EndedAtMs,
 	}
 }
 
@@ -594,7 +805,7 @@ func scanRowOfList(row db.ListUnmanagedScansRow) unmanagedstore.ScanRow {
 	return unmanagedstore.ScanRow{
 		ID: row.ID, Namespace: row.Namespace, Seq: row.Seq, Target: row.Target, Kind: row.Kind,
 		Status: row.Status, StartedBy: row.StartedBy, Reason: row.Reason, ScopesJSON: row.ScopesJson,
-		CountsJSON: row.CountsJson, CreatedAtMs: row.CreatedAtMs, EndedAtMs: row.EndedAtMs,
+		CountsJSON: row.CountsJson, ReportKey: row.ReportKey, CreatedAtMs: row.CreatedAtMs, EndedAtMs: row.EndedAtMs,
 	}
 }
 

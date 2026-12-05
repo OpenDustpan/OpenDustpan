@@ -29,6 +29,7 @@ func protocolPaths() map[string]identity.Action {
 		protocol.PathSessionStepBegin:   identity.ActionRunnerClaim,
 		protocol.PathSessionStepEnd:     identity.ActionRunnerClaim,
 		protocol.PathSessionLog:         identity.ActionRunnerClaim,
+		protocol.PathSessionSweepReport: identity.ActionRunnerClaim,
 		protocol.PathSessionFinish:      identity.ActionRunnerClaim,
 
 		protocol.PathSessionPlanUpload: identity.ActionRunnerClaim,

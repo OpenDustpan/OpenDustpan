@@ -11,7 +11,7 @@ Issue: #904.
 The user path this change must make work:
 
 1. **API.** Save a path set for the namespace with PUT and If-Match, and read it back.
-2. **API.** Push a change that edits modules/net/a.tf and read the path facts.
+2. **API.** Push a change that edits one file of the network module and read the path facts.
 3. **Docs page.** Follow the docs page to name sets and use touches and only in a gate.
 4. **E2e.** Drive the new path set routes with a personal access token of a namespace administrator and check the facts.
 
@@ -26,7 +26,7 @@ Errors the person may hit, and the one command that helps:
 Evidence for the claims above:
 
 - Issue 904 asks for named path sets with server-computed paths.touches and paths.only facts and typed missing facts. Proof: Issue #904 scope: the path set object, its routes and audit entries; fact computation from the changed paths of a change order; typed missing when no path list exists.
-- Issue 904 acceptance needs touches true for modules/net/a.tf against modules/net/**, only true when every path matches, and fail closed on missing. Proof: Issue #904 acceptance criteria.
+- Issue 904 acceptance needs touches true for one file of the network module against modules/net/**, only true when every path matches, and fail closed on missing. Proof: Issue #904 acceptance criteria.
 - ADR 226 holds the path set and fact rules. Proof: docs/adr/0226-facts-typed-versioned-fact-documents.md
 - Gate routes exist on main for namespace, collection and unit scope; no path set routes appear in the pack. Proof: Pack main list: GET /api/dustpan/v1/namespaces/{}/gates and the collection and unit gate routes; no path-sets route is listed.
 

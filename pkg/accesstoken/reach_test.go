@@ -12,7 +12,6 @@ import (
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
-	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -129,7 +128,8 @@ func newReachFixture(t *testing.T) reachFixture {
 	var rf reachFixture
 	rf.fixture = newFixture(t, nil)
 	rf.reach = access.ReachConfig{
-		Grants: rf.store, Roles: rf.store, Callers: rf.store, Principals: rf.store, Collections: nil, Units: rf.store,
+		Settings: access.FixedSettings(true),
+		Grants:   rf.store, Roles: rf.store, Callers: rf.store, Principals: rf.store, Collections: nil, Units: rf.store,
 	}
 
 	rf.account = rf.personOf(t, "account@example.com")
@@ -284,9 +284,15 @@ func (f *reachFixture) newServiceWith(
 	svc, err := accesstoken.NewService(accesstoken.Config{
 		Makers:     nil,
 		TempAdmins: nil,
-		Store:      f.store, Principals: principals, Freshness: nil, Authorizer: f.authorizerOf(t), Reach: reach,
-		Logger: nil, Now: f.clock.Now, NewID: nil,
-		Guard: freshstep.Guard{},
+		Store:      f.store,
+		Principals: principals,
+		Audit:      f.store,
+		Guard:      noStepGuard(t),
+		Authorizer: f.authorizerOf(t),
+		Reach:      reach,
+		Logger:     nil,
+		Now:        f.clock.Now,
+		NewID:      nil,
 	})
 	if err != nil {
 		t.Fatalf("token service: %v", err)
@@ -536,7 +542,8 @@ func TestDirectTokenHolderIsNotCompared(t *testing.T) {
 	ctx := t.Context()
 
 	svc := f.newService(t, access.ReachConfig{
-		Grants: f.store, Roles: f.store, Callers: f.store,
+		Settings: access.FixedSettings(true),
+		Grants:   f.store, Roles: f.store, Callers: f.store,
 		Principals: failingPrincipals{Store: f.store}, Collections: nil, Units: f.store,
 	})
 
@@ -580,7 +587,8 @@ func TestInstallationAndPrincipalHolderIsNotCompared(t *testing.T) {
 
 	// The principals port fails: a compare would refuse the change.
 	svc := f.newService(t, access.ReachConfig{
-		Grants: f.store, Roles: f.store, Callers: f.store,
+		Settings: access.FixedSettings(true),
+		Grants:   f.store, Roles: f.store, Callers: f.store,
 		Principals: failingPrincipals{Store: f.store}, Collections: nil, Units: f.store,
 	})
 
@@ -648,6 +656,7 @@ func TestServiceTokenReachFailsClosed(t *testing.T) {
 		{
 			name: "a zero reach config",
 			reach: access.ReachConfig{
+				Settings:    nil,
 				Grants:      nil,
 				Roles:       nil,
 				Callers:     nil,
@@ -661,7 +670,8 @@ func TestServiceTokenReachFailsClosed(t *testing.T) {
 		{
 			name: "a reach config with no principals",
 			reach: access.ReachConfig{
-				Grants: f.store, Roles: f.store, Callers: f.store, Principals: nil, Collections: nil, Units: f.store,
+				Settings: access.FixedSettings(true),
+				Grants:   f.store, Roles: f.store, Callers: f.store, Principals: nil, Collections: nil, Units: f.store,
 			},
 			principals: nil,
 			target:     f.plain,
@@ -669,7 +679,8 @@ func TestServiceTokenReachFailsClosed(t *testing.T) {
 		{
 			name: "a failed read of the grants of the caller",
 			reach: access.ReachConfig{
-				Grants: failingGrants{Store: f.store}, Roles: f.store, Callers: f.store, Principals: f.store,
+				Settings: access.FixedSettings(true),
+				Grants:   failingGrants{Store: f.store}, Roles: f.store, Callers: f.store, Principals: f.store,
 				Collections: nil, Units: f.store,
 			},
 			principals: nil,
@@ -678,7 +689,8 @@ func TestServiceTokenReachFailsClosed(t *testing.T) {
 		{
 			name: "a failed read of the grants of the principal",
 			reach: access.ReachConfig{
-				Grants: failingTargetGrants{Store: f.store, id: f.plain.ID}, Roles: f.store, Callers: f.store,
+				Settings: access.FixedSettings(true),
+				Grants:   failingTargetGrants{Store: f.store, id: f.plain.ID}, Roles: f.store, Callers: f.store,
 				Principals: f.store, Collections: nil, Units: f.store,
 			},
 			principals: nil,
@@ -687,7 +699,8 @@ func TestServiceTokenReachFailsClosed(t *testing.T) {
 		{
 			name: "a failed read of the principals",
 			reach: access.ReachConfig{
-				Grants: f.store, Roles: f.store, Callers: f.store, Principals: failingPrincipals{Store: f.store},
+				Settings: access.FixedSettings(true),
+				Grants:   f.store, Roles: f.store, Callers: f.store, Principals: failingPrincipals{Store: f.store},
 				Collections: nil, Units: f.store,
 			},
 			principals: nil,
@@ -696,6 +709,7 @@ func TestServiceTokenReachFailsClosed(t *testing.T) {
 		{
 			name: "a failed read of the principal of the caller",
 			reach: access.ReachConfig{
+				Settings:    access.FixedSettings(true),
 				Grants:      f.store,
 				Roles:       f.store,
 				Callers:     f.store,
@@ -709,7 +723,8 @@ func TestServiceTokenReachFailsClosed(t *testing.T) {
 		{
 			name: "a failed read of the collection of a unit",
 			reach: access.ReachConfig{
-				Grants: f.store, Roles: f.store, Callers: f.store, Principals: f.store,
+				Settings: access.FixedSettings(true),
+				Grants:   f.store, Roles: f.store, Callers: f.store, Principals: f.store,
 				Collections: failingCollections{}, Units: liveUnits{id: unitObj.UnitID(), obj: unitObj},
 			},
 			principals: nil,
@@ -876,7 +891,8 @@ func TestBootstrapAdministratorPassesTheReachCheck(t *testing.T) {
 	f := newReachFixture(t)
 
 	svc := f.newService(t, access.ReachConfig{
-		Grants: nil, Roles: nil, Callers: nil, Principals: nil, Collections: nil, Units: nil,
+		Settings: nil,
+		Grants:   nil, Roles: nil, Callers: nil, Principals: nil, Collections: nil, Units: nil,
 	})
 
 	p := admin()

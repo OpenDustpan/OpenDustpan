@@ -1,11 +1,19 @@
 package registry_test
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/api/apidesc/headertest"
 	"opendustpan.org/opendustpan/internal/registry/pgpfixture"
+	"opendustpan.org/opendustpan/pkg/registry"
 )
 
 // TestHeaderFlagsMatchTheHandler proves that the header flags of each
@@ -163,6 +171,24 @@ func TestHeaderFlagsMatchTheHandler(t *testing.T) {
 
 			return probe(t, f, http.MethodDelete, base+"/keys/"+sg.Key.Fingerprint, nil)
 		},
+		"publishPluginRelease": func(t *testing.T) headertest.Probe {
+			t.Helper()
+
+			f, sg := trusted(t)
+
+			return probe(t, f, http.MethodPut, pluginVersionTarget, f.publishPluginBody(t, buildPluginSet(t, sg)))
+		},
+		"downloadPluginArchive": func(t *testing.T) headertest.Probe {
+			t.Helper()
+
+			f, sg := trusted(t)
+			body := f.publishPluginBody(t, buildPluginSet(t, sg))
+			wantCode(t, "publish", f.call(t, "admin", http.MethodPut, pluginVersionTarget, body), http.StatusOK)
+
+			file := registry.PluginArchiveName(pluginName, providerVersion, "linux_amd64")
+
+			return probe(t, f, http.MethodGet, base+"/plugins/"+file, nil)
+		},
 	}
 
 	f := newFixture(t)
@@ -186,4 +212,92 @@ func TestHeaderFlagsMatchTheHandler(t *testing.T) {
 			headertest.Check(t, op, scenario, headertest.Options{RefusesKey: true})
 		})
 	}
+}
+
+// pluginName is the plugin of the plugin tests of this package.
+const pluginName = "payments"
+
+// pluginVersionTarget is the publish route of version 1.0.0 of pluginName.
+const pluginVersionTarget = base + "/plugins/" + pluginName + "/versions/" + providerVersion
+
+// tarGzBytes returns the bytes of a plugin archive: a gzip stream of a tar
+// archive with one binary.
+func tarGzBytes(t *testing.T, binary []byte) []byte {
+	t.Helper()
+
+	var buf bytes.Buffer
+
+	zw := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(zw)
+
+	header := &tar.Header{Name: "pulumi-resource-" + pluginName, Mode: 0o755, Size: int64(len(binary))}
+	if err := tw.WriteHeader(header); err != nil {
+		t.Fatalf("write tar header: %v", err)
+	}
+
+	if _, err := tw.Write(binary); err != nil {
+		t.Fatalf("write tar entry: %v", err)
+	}
+
+	if err := tw.Close(); err != nil {
+		t.Fatalf("close tar: %v", err)
+	}
+
+	if err := zw.Close(); err != nil {
+		t.Fatalf("close gzip: %v", err)
+	}
+
+	return buf.Bytes()
+}
+
+// buildPluginSet builds the archive set of version 1.0.0 of pluginName, signed
+// by sg.
+func buildPluginSet(t *testing.T, sg pgpfixture.Signer) archiveSet {
+	t.Helper()
+
+	s := archiveSet{sums: nil, sig: nil, archive: map[string][]byte{}, names: nil}
+
+	var sums strings.Builder
+
+	for _, p := range []string{"linux_amd64", "darwin_arm64"} {
+		file := registry.PluginArchiveName(pluginName, providerVersion, p)
+		data := tarGzBytes(t, []byte("plugin bytes of "+file))
+		sum := sha256.Sum256(data)
+		fmt.Fprintf(&sums, "%s  %s\n", hex.EncodeToString(sum[:]), file)
+
+		s.archive[file] = data
+		s.names = append(s.names, file)
+	}
+
+	s.sums = []byte(sums.String())
+	s.sig = sg.Detach(t, s.sums)
+
+	return s
+}
+
+// publishPluginBody stages the files of s and makes the body of a plugin
+// publish of version 1.0.0 of pluginName.
+func (f fixture) publishPluginBody(t *testing.T, s archiveSet) []byte {
+	t.Helper()
+
+	files := make([]map[string]string, 0, 2+len(s.names))
+	files = append(
+		files,
+		map[string]string{
+			"role":   "sums",
+			"name":   registry.PluginSumsName(pluginName, providerVersion),
+			"upload": f.stage(t, s.sums),
+		},
+		map[string]string{
+			"role":   "signature",
+			"name":   registry.PluginSignatureName(pluginName, providerVersion),
+			"upload": f.stage(t, s.sig),
+		},
+	)
+
+	for _, n := range s.names {
+		files = append(files, map[string]string{"role": "archive", "name": n, "upload": f.stage(t, s.archive[n])})
+	}
+
+	return js(t, map[string]any{"files": files})
 }

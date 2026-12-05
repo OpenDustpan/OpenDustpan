@@ -69,6 +69,7 @@ func newStoreCheckFixtureWithTarget(
 	}
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
 		Cursors:            testCursors(t),
@@ -111,6 +112,8 @@ func newStoreCheckFixtureWithTarget(
 		StoreChecks:        svc,
 		Settings:           nil,
 		GitHostLinks:       nil,
+		LockRecorder:       nil,
+		NamespaceRecorder:  nil,
 	})
 	if err != nil {
 		t.Fatalf("handler: %v", err)

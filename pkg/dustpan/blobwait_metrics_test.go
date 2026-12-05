@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/dustpan"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 // TestBlobDeleteWaitIsCounted drives each deleter that the server wires the
@@ -216,6 +217,19 @@ func driveArtifactSweep(t *testing.T, w blobWaitWorld) {
 		t.Fatalf("unit object: %v", err)
 	}
 
+	// The job store creates a job only on a unit that is live in the inventory.
+	wsName, err := workspace.ParseName("network")
+	if err != nil {
+		t.Fatalf("parse workspace name: %v", err)
+	}
+
+	ref := workspace.Ref{Namespace: "acme", Name: wsName}
+
+	ws, err := w.srv.Workspaces().Create(ctx, ref, placeWorkspace(t, w.store, "acme"))
+	if err != nil {
+		t.Fatalf("create workspace: %v", err)
+	}
+
 	const (
 		jobID  = job.ID("job-wait00000000000001")
 		planID = "pln-wait00000000000001"
@@ -224,7 +238,7 @@ func driveArtifactSweep(t *testing.T, w blobWaitWorld) {
 	j := job.Job{
 		ID:             jobID,
 		NamespaceID:    ns.ID,
-		Spec:           artifactJobSpec(unit.WithUnitID("ws-wait00000000000001")),
+		Spec:           artifactJobSpec(unit.WithUnitID(ws.ID.String())),
 		State:          job.StateQueued,
 		Wait:           job.WaitNone,
 		Reason:         "",

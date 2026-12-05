@@ -146,7 +146,7 @@ func newDriftCheckerHarness(t *testing.T, b checkerBackend) drifttest.Harness {
 			SetNow: func(_ *testing.T, at time.Time) { clock.Set(at) },
 		},
 		Namespace: nil, Jobs: drifttest.Jobs{
-			DriftCheck: nil, Running: nil, Failed: nil, Canceled: nil, Plain: nil,
+			DriftCheck: nil, Forged: nil, Running: nil, Failed: nil, Canceled: nil, Plain: nil,
 		},
 		Projection: nil, Notified: nil, Audited: nil,
 	}

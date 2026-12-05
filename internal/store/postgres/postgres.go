@@ -375,6 +375,28 @@ func (s *Store) CreateNamespace(ctx context.Context, ns namespace.Namespace) err
 	})
 }
 
+// CreateNamespaceRecording implements audit.NamespaceRecorder. It persists ns
+// and appends rec in the audit scope of the new namespace in the same
+// transaction. A failed append rolls the whole transaction back.
+func (s *Store) CreateNamespaceRecording(ctx context.Context, ns namespace.Namespace, rec audit.Conditional) error {
+	fence := namespace.Fence{Namespace: ns.Name, FailoverVersion: ns.FailoverVersion}
+	if err := checkFencedEntry(fence, rec.Entry); err != nil {
+		return err
+	}
+
+	return s.inTx(ctx, func(q *db.Queries) error {
+		if err := insertNamespaceRow(ctx, q, codec.ToNamespaceRow(ns)); err != nil {
+			return err
+		}
+
+		if _, _, err := appendConditionalAuditEntry(ctx, q, rec); err != nil {
+			return fmt.Errorf("append audit entry: %w", err)
+		}
+
+		return nil
+	})
+}
+
 // GetNamespace implements namespace.Store.
 func (s *Store) GetNamespace(ctx context.Context, name namespace.Name) (namespace.Namespace, error) {
 	row, err := s.queries.GetNamespace(ctx, name.String())
@@ -432,7 +454,7 @@ func (s *Store) ListNamespaces(ctx context.Context) ([]namespace.Namespace, erro
 // in the same transaction.
 func (s *Store) CreateStack(ctx context.Context, st stack.Stack, fence namespace.Fence) error {
 	return s.inFencedTx(ctx, fence, func(q *db.Queries) error {
-		return createStackRows(ctx, q, st)
+		return createStackRows(ctx, q, st, causeOfCreate(fence))
 	})
 }
 
@@ -452,7 +474,7 @@ func (s *Store) CreateStackPlaced(
 	e := p.Entry
 
 	return s.inFencedAuditedTx(ctx, fence, &e, func(q *db.Queries) error {
-		if err := createStackRows(ctx, q, st); err != nil {
+		if err := createStackRows(ctx, q, st, causeOfEntry(fence, e)); err != nil {
 			return err
 		}
 
@@ -477,7 +499,7 @@ func placementMove(st stack.Stack, p stack.Placement) collection.Move {
 
 // createStackRows inserts the stack, its tags and its inventory entry in the
 // transaction of q.
-func createStackRows(ctx context.Context, q *db.Queries, st stack.Stack) error {
+func createStackRows(ctx context.Context, q *db.Queries, st stack.Stack, cause unitCause) error {
 	// Defense in depth: the handler and the service check the tags too. This
 	// check stays so that a new caller of the store cannot write a tag value
 	// that one dialect refuses or stores in another way than the other
@@ -497,16 +519,25 @@ func createStackRows(ctx context.Context, q *db.Queries, st stack.Stack) error {
 		return stack.ErrAlreadyExists
 	}
 
-	if err := insertStackTags(ctx, q, row.ID, st.Tags); err != nil {
-		return err
+	if tagsErr := insertStackTags(ctx, q, row.ID, st.Tags); tagsErr != nil {
+		return tagsErr
 	}
 
-	return publishStackInventory(
+	err = publishStackInventory(
 		ctx,
 		q,
 		st.Ref,
 		unitWrite{unitID: row.ID, atMs: row.UpdatedAtMs, kind: inventory.ChangeCreated},
 	)
+	if err != nil {
+		return err
+	}
+
+	// The first rule of the new stack commits with the stack, or neither does.
+	return writeNewUnitRule(ctx, q, newUnit{
+		At: st.CreatedAt, Namespace: st.Ref.Namespace, Tool: inventoryTool, Name: stackUnitName(st.Ref), ID: row.ID,
+		Cause: cause,
+	})
 }
 
 // GetStack implements stack.Store. One statement reads the stack and its

@@ -53,7 +53,8 @@ func SettingDeclarations() []setting.Declaration {
 	held = append(held, brandingPresetDeclaration())
 
 	declared := make(map[string]bool, len(held))
-	for _, d := range held {
+	for i := range held {
+		d := &held[i]
 		if d.Database {
 			declared[d.Key] = true
 		}
@@ -68,6 +69,7 @@ func SettingDeclarations() []setting.Declaration {
 			Key: s.File, Level: setting.LevelInstallation, Kind: kindOf(s.Kind), Default: defaultOf(s),
 			Secret: s.Sensitive, Database: false, StaticCredentialHost: s.StaticCredentialHost,
 			Apply: setting.ApplyRestart, Check: nil, ReducesSecurity: nil, Doc: docOf(s),
+			Limit: 0,
 		})
 	}
 
@@ -87,7 +89,8 @@ func brandingPresetDeclaration() setting.Declaration {
 
 			return nil
 		},
-		Doc: "The name of the branding preset of the installation. Empty means the standard palette.",
+		Doc:   "The name of the branding preset of the installation. Empty means the standard palette.",
+		Limit: 0,
 	}
 }
 

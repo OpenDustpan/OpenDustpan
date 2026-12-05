@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,6 +26,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/ipallow"
@@ -82,6 +84,9 @@ type signInEnv struct {
 	store   *sqlite.Store
 	limiter *fakeLimiter
 	clock   *envClock
+	// freshOn is the value of the setting freshAuthEnabled that the handler
+	// reads. It is true until a test turns it off.
+	freshOn *atomic.Bool
 }
 
 // envClock is the clock that the test provider, the OIDC client and the
@@ -307,11 +312,15 @@ func newSignInEnvWith(t *testing.T, opts signInEnvOptions) signInEnv {
 
 	keys := keysOf(t, st, opts)
 
+	freshOn := &atomic.Bool{}
+	freshOn.Store(true)
+
 	// The access-token service checks the secrets that the own-token routes
 	// create, so that a test can send one of them as a bearer.
 	accessTokens := newAccessTokens(t, st, clock)
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		Agent:              nil,
 		FirstAdministrator: nil,
 		Cursors:            testCursors(t),
 		LocalUsers:         nil,
@@ -354,12 +363,16 @@ func newSignInEnvWith(t *testing.T, opts signInEnvOptions) signInEnv {
 		DenialLimiter:      nil,
 		Instances:          nil,
 		StoreChecks:        nil,
+		LockRecorder:       nil,
+		NamespaceRecorder:  nil,
 	})
 	if err != nil {
 		t.Fatalf("handler: %v", err)
 	}
 
-	return signInEnv{handler: handler, idp: idp, store: st, limiter: limiter, clock: clock}
+	handler.SetFreshPolicy(freshstep.PolicyFunc(func(context.Context) bool { return freshOn.Load() }))
+
+	return signInEnv{handler: handler, idp: idp, store: st, limiter: limiter, clock: clock, freshOn: freshOn}
 }
 
 // addPasswordProviders gives in the password providers passwords and, with
@@ -1251,6 +1264,7 @@ func TestSignInProviderDown(t *testing.T) {
 	}
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
 		Cursors:            testCursors(t),
@@ -1305,10 +1319,12 @@ func TestSignInProviderDown(t *testing.T) {
 				},
 			},
 		},
-		CheckpointEpochs: nil,
-		DenialLimiter:    nil,
-		Instances:        nil,
-		StoreChecks:      nil,
+		CheckpointEpochs:  nil,
+		DenialLimiter:     nil,
+		Instances:         nil,
+		StoreChecks:       nil,
+		LockRecorder:      nil,
+		NamespaceRecorder: nil,
 	})
 	if err != nil {
 		t.Fatalf("handler: %v", err)
@@ -1741,7 +1757,8 @@ func newSignInAccess(
 	grants, err := access.NewService(access.ServiceConfig{
 		Store: st, Directory: st, Namespaces: st, Authorizer: grantAuthz,
 		Reach: access.ReachConfig{
-			Grants: st, Roles: st, Callers: st, Principals: st, Collections: stubCollections{}, Units: st,
+			Settings: access.FixedSettings(true),
+			Grants:   st, Roles: st, Callers: st, Principals: st, Collections: stubCollections{}, Units: st,
 		},
 		Now: clock.Now, NewID: nil,
 		BootstrapAdmins: nil, Settings: nil, LimitGroups: nil,
@@ -1789,7 +1806,7 @@ func TestSignInJoinsNoGroup(t *testing.T) {
 	groups, total, err := e.store.ListGroupsOf(
 		t.Context(),
 		p.ID,
-		principal.Query{After: "", Low: "", High: "", Limit: 10},
+		principal.Query{After: "", Low: "", High: "", Limit: 10, InstallationOnly: false},
 	)
 	if err != nil || total != 0 || len(groups) != 0 {
 		t.Fatalf("groups of the person = %v (%d), %v, want none", groups, total, err)

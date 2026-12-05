@@ -270,6 +270,31 @@ func NewEnv(ctx context.Context, tb testing.TB, cli Install, store Store) *Env {
 	return NewEnvWithDeltaCutoff(ctx, tb, cli, store, 0)
 }
 
+// NewEnvOverTLS starts a server as NewEnv does, and the in-process server
+// serves HTTPS for any cli, also for NoCLI. It is for a test that drives the
+// API over TLS with no CLI. The server binary serves HTTPS when --tls-cert and --tls-key are set.
+func NewEnvOverTLS(ctx context.Context, tb testing.TB, cli Install, store Store) *Env {
+	tb.Helper()
+
+	in := defaultEnvInput(tb, cli, store)
+	in.overTLS = true
+
+	return startEnv(ctx, in)
+}
+
+// tlsForTool returns the TLS choice of an env for cli when the test asks for
+// none: HTTPS for OpenTofu, whose service discovery refuses plain HTTP, and
+// plain HTTP for each other tool and for NoCLI.
+func tlsForTool(cli Install) bool {
+	return cli.Tool == ToolTofu
+}
+
+// servesTLS reports whether the in-process server of in serves HTTPS: when
+// the env asks for TLS, and for the console sign-in.
+func (in envInput) servesTLS() bool {
+	return in.overTLS || in.signIn
+}
+
 // defaultEnvInput returns the input of an env for cli and store with new
 // tokens, a new directory and every feature switch off.
 func defaultEnvInput(tb testing.TB, cli Install, store Store) envInput {
@@ -290,6 +315,7 @@ func defaultEnvInput(tb testing.TB, cli Install, store Store) envInput {
 		passkeys:               false,
 		journalRefuser:         nil,
 		journalCap:             nil,
+		overTLS:                tlsForTool(cli),
 		tb:                     tb,
 		cli:                    cli,
 		store:                  store,
@@ -449,6 +475,7 @@ func journalTestInput(tb testing.TB, cli Install, store Store) envInput {
 		passkeys:               false,
 		journalRefuser:         nil,
 		journalCap:             nil,
+		overTLS:                tlsForTool(cli),
 		tb:                     tb,
 		cli:                    cli,
 		store:                  store,
@@ -514,6 +541,7 @@ func NewEnvWithDeltaCutoff(ctx context.Context, tb testing.TB, cli Install, stor
 		passkeys:               false,
 		journalRefuser:         nil,
 		journalCap:             nil,
+		overTLS:                tlsForTool(cli),
 		tb:                     tb,
 		cli:                    cli,
 		store:                  store,
@@ -595,7 +623,7 @@ func startInprocessServer(
 
 	handler = cappedHandler(faultedHandler(build.handler, in.journalRefuser), in.journalCap)
 
-	if in.cli.Tool == ToolTofu || in.signIn {
+	if in.servesTLS() {
 		ts.StartTLS()
 	} else {
 		ts.Start()
@@ -717,7 +745,7 @@ func newInprocessEnv(ctx context.Context, in envInput) *Env {
 		remoteProject: "",
 		steps:         nil,
 		skipped:       nil,
-		tls:           in.cli.Tool == ToolTofu || in.signIn,
+		tls:           in.servesTLS(),
 		binPath:       "",
 		backendCfg:    backendConfig{}, //nolint:exhaustruct_v5 // The in-process mode has no binary backend.
 		backendPort:   "",

@@ -34,6 +34,66 @@ type AccessTokenPolicy struct {
 	ExchangeLifetimeMs int64
 }
 
+type AgentConnectionCurrent struct {
+	Ref         string
+	Document    []byte
+	Version     int64
+	CreatedAtMs int64
+	ChangedAtMs int64
+}
+
+type AgentConnectionPending struct {
+	ProbeID     string
+	Document    []byte
+	Version     int64
+	CreatedAtMs int64
+}
+
+type AgentEgressAllowlist struct {
+	ID          int64
+	UpdatedAtMs int64
+}
+
+type AgentEgressAllowlistHost struct {
+	ID   int64
+	Host string
+}
+
+type AgentEgressAllowlistRule struct {
+	ID   int64
+	Cidr string
+	Port int64
+	Http int64
+}
+
+type AgentRecord struct {
+	PrincipalID     string
+	FallbackGroupID string
+	CreatorID       string
+	CreatedAtMs     int64
+}
+
+type AgentSecretItem struct {
+	Ref          string
+	Name         string
+	Ciphertext   []byte
+	CreatedAtMs  int64
+	ChangedAtMs  int64
+	LastUsedAtMs int64
+}
+
+type AgentSecretRef struct {
+	Ref    string
+	Secret string
+}
+
+type AgentSponsor struct {
+	PrincipalID string
+	SponsorID   string
+	AddedBy     string
+	AddedAtMs   int64
+}
+
 type AuditChainCheck struct {
 	ID          int64
 	CheckedAtMs int64
@@ -1066,6 +1126,36 @@ type QuotaReservationKey struct {
 	Scope         string
 }
 
+type Redaction struct {
+	ID           string
+	NamespaceID  string
+	Tool         string
+	UnitID       string
+	Kind         string
+	ItemID       string
+	Cause        string
+	Reason       string
+	ActorSubject string
+	ActorTokenID string
+	ActorJobID   string
+	ItemKeyID    string
+	AuditHash    string
+	BlobKeys     string
+	RedactedAtMs int64
+}
+
+type RedactionTarget struct {
+	RedactionID string
+	Ordinal     int64
+	Kind        string
+	Ref         string
+	State       string
+	DoneAtMs    int64
+	Attempts    int64
+	LastTryAtMs int64
+	LastError   string
+}
+
 type RegistryKey struct {
 	NamespaceID string
 	Fingerprint string
@@ -1484,6 +1574,7 @@ type UnmanagedScan struct {
 	Reason      string
 	ScopesJson  string
 	CountsJson  string
+	ReportKey   string
 	CreatedAtMs int64
 	EndedAtMs   int64
 }
@@ -1604,19 +1695,21 @@ type WorkspaceBlameItem struct {
 }
 
 type WorkspaceClaim struct {
-	ID            string
-	WorkspaceID   string
-	Seq           int64
-	Base          string
-	Addresses     string
-	Principal     string
-	JobID         string
-	TriggerName   string
-	State         string
-	StartedAtMs   int64
-	EndedAtMs     int64
-	LeaseEndsAtMs int64
-	RenewedAtMs   int64
+	ID             string
+	WorkspaceID    string
+	Seq            int64
+	Base           string
+	Addresses      string
+	Principal      string
+	JobID          string
+	TriggerName    string
+	State          string
+	StartedAtMs    int64
+	EndedAtMs      int64
+	LeaseEndsAtMs  int64
+	RenewedAtMs    int64
+	BlockerID      string
+	OverlapAddress string
 }
 
 type WorkspaceClaimTouch struct {

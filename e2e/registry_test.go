@@ -59,8 +59,41 @@ func buildProvider(t *testing.T, sg pgpfixture.Signer, version string) registryP
 		t.Fatalf("close the archive: %v", err)
 	}
 
+	return releaseOf(t, sg, version, zipped.Bytes())
+}
+
+// buildTraversalProvider makes a signed release whose archive holds an entry
+// with a `../` path. The checksums and the signature match the archive, so the
+// publish reaches the unpack.
+func buildTraversalProvider(t *testing.T, sg pgpfixture.Signer, version string) registryProvider {
+	t.Helper()
+
+	var zipped bytes.Buffer
+
+	zw := zip.NewWriter(&zipped)
+
+	f, err := zw.Create("../terraform-provider-" + providerName + "_v" + version)
+	if err != nil {
+		t.Fatalf("make the archive: %v", err)
+	}
+
+	if _, err = f.Write([]byte("#!/bin/sh\nexit 0\n")); err != nil {
+		t.Fatalf("write the archive: %v", err)
+	}
+
+	if err = zw.Close(); err != nil {
+		t.Fatalf("close the archive: %v", err)
+	}
+
+	return releaseOf(t, sg, version, zipped.Bytes())
+}
+
+// releaseOf signs the checksums of the release of one archive.
+func releaseOf(t *testing.T, sg pgpfixture.Signer, version string, archive []byte) registryProvider {
+	t.Helper()
+
 	p := registryProvider{
-		name: providerName, version: version, archiveName: "", archive: zipped.Bytes(), sums: nil, signature: nil,
+		name: providerName, version: version, archiveName: "", archive: archive, sums: nil, signature: nil,
 		manifest: []byte(`{"version":1,"metadata":{"protocol_versions":["5.0"]}}`),
 	}
 	p.archiveName = fmt.Sprintf("terraform-provider-%s_%s_linux_amd64.zip", providerName, version)
@@ -153,11 +186,13 @@ func (r registryAPI) stage(ctx context.Context, t *testing.T, data []byte) strin
 // changes them after the signature.
 type uploadBytes struct {
 	archive, sums, signature []byte
+	// protocols is the list that the publish request states.
+	protocols []string
 }
 
 // asBuilt returns the files of p as the build tool wrote them.
 func (p registryProvider) asBuilt() uploadBytes {
-	return uploadBytes{archive: p.archive, sums: p.sums, signature: p.signature}
+	return uploadBytes{archive: p.archive, sums: p.sums, signature: p.signature, protocols: []string{"5.0"}}
 }
 
 // publish stages the files of p and publishes them. up holds the bytes that the
@@ -166,7 +201,7 @@ func (r registryAPI) publish(ctx context.Context, t *testing.T, p registryProvid
 	t.Helper()
 
 	body, err := json.Marshal(map[string]any{
-		"protocols": []string{"5.0"},
+		"protocols": up.protocols,
 		"files": []map[string]string{
 			{"role": "sums", "name": p.sumsName(), "upload": r.stage(ctx, t, up.sums)},
 			{"role": "signature", "name": p.sumsName() + ".sig", "upload": r.stage(ctx, t, up.signature)},
@@ -476,6 +511,31 @@ func (sc *registryScenario) checkInit(name, dir string, p registryProvider) func
 	}
 }
 
+// refuseUnsafeReleases sends a release whose stated protocols differ from its
+// manifest file, and a release whose archive holds a `../` entry. The server
+// refuses each one with 400.
+func (sc *registryScenario) refuseUnsafeReleases(ctx context.Context, t *testing.T) {
+	t.Helper()
+
+	// 1.0.4: the request states protocols 6.0, the manifest file states 5.0.
+	mismatch := buildProvider(t, sc.signer, "1.0.4")
+	up := mismatch.asBuilt()
+	up.protocols = []string{"6.0"}
+
+	resp := sc.api.publish(ctx, t, mismatch, up)
+	if resp.Status != http.StatusBadRequest || !strings.Contains(resp.Body, "registry.invalid") {
+		t.Fatalf("publish with a protocol mismatch = %d %s, want 400 registry.invalid", resp.Status, resp.Body)
+	}
+
+	// 1.0.5: the archive holds an entry with a `../` path.
+	unsafe := buildTraversalProvider(t, sc.signer, "1.0.5")
+
+	resp = sc.api.publish(ctx, t, unsafe, unsafe.asBuilt())
+	if resp.Status != http.StatusBadRequest || !strings.Contains(resp.Body, "registry.bad-archive") {
+		t.Fatalf("publish of an unsafe archive = %d %s, want 400 registry.bad-archive", resp.Status, resp.Body)
+	}
+}
+
 // refuseHostileReleases sends the hostile releases and proves that none of them
 // becomes readable.
 func (sc *registryScenario) refuseHostileReleases(ctx context.Context, t *testing.T) {
@@ -513,7 +573,9 @@ func (sc *registryScenario) refuseHostileReleases(ctx context.Context, t *testin
 		t.Fatalf("publish with edited checksums = %d %s", resp.Status, resp.Body)
 	}
 
-	// None of the three versions exists.
+	sc.refuseUnsafeReleases(ctx, t)
+
+	// None of the five versions exists.
 	list := sc.api.call(ctx, t, http.MethodGet, "/providers/payments/versions", "")
 	if list.Status != http.StatusOK || strings.Count(list.Body, `"version":`) != 1 ||
 		!strings.Contains(list.Body, `"version":"1.0.0"`) {

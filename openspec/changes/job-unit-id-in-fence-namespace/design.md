@@ -10,6 +10,9 @@ transaction.
 - NEW sqlc query `GetUnitNamespaceByID :one` in `internal/store/sqlite/queries.sql` and `internal/store/postgres/queries.sql`, in name order next to `GetInventoryEntryByUnitID`: `SELECT namespace FROM inventory WHERE unit_id = ?` (PostgreSQL `$1`).
 - `jobstore.Store.Create`: returns `job.ErrInvalid` and writes nothing when the unit ID names a live unit of another namespace than the fence, or no live unit.
 
+- NEW field `Denials` of `job.ServiceConfig` (`job.DenialAuditor`): the service writes the denial entry through it. `newJobService` sets it from the namespace store.
+- NEW test hooks, because the job store now refuses a job with a forged unit ID and a suite can no longer make one with `Create`: `DriftBackend.Unit` and `DriftBackend.SetJobUnitID` (`pkg/store/storetest/drift.go`), `drifttest.Jobs.Forged` (`pkg/drift/drifttest/drifttest.go`) and `Harness.SetJobUnitID` (`pkg/jobtoken/jobtokentest/jobtokentest.go`). Each sets the unit ID of a stored job with direct SQL or the memory double, and only the suites use it.
+
 ## Layers (defense in depth)
 
 | Layer | Guard | Hostile test |

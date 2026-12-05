@@ -134,7 +134,11 @@ func (s *Service) recordOne(ctx context.Context, source principal.RemovalSource,
 	limits := s.limits(ctx)
 	at := s.cfg.Now()
 
-	_, total, err := s.cfg.Members.ListMembers(ctx, groupID, principal.Query{After: "", Low: "", High: "", Limit: 1})
+	_, total, err := s.cfg.Members.ListMembers(
+		ctx,
+		groupID,
+		principal.Query{After: "", Low: "", High: "", Limit: 1, InstallationOnly: false},
+	)
 	if err != nil {
 		return fmt.Errorf("count the members of group %q: %w", groupID, err)
 	}
@@ -243,8 +247,8 @@ func (s *Service) alert(ctx context.Context, in alertInput) error {
 	summary := removalAlertSummary(source, groupID, totals.SourceRemoved, in.percent, limits.Window)
 
 	note := notify.Notification{
-		ID: ident.NewID(notify.IDPrefix), Type: notify.MembershipMassRemoval, Scope: audit.ServerScope,
-		Object: notify.NotificationsObject(audit.ServerScope), ObjectID: "",
+		ID: ident.NewID(notify.IDPrefix), Type: notify.MembershipMassRemoval, Scope: notify.ServerScope(),
+		Object: notify.NotificationsObject(notify.ServerScope()), ObjectID: "",
 		Subject: history.ServerSubject, Agent: "", Severity: notify.SeverityWarning, Summary: summary,
 		Links: nil, Attributes: attrs,
 		Recipients: []notify.Recipient{{Principal: "", Group: "", Admins: true}},

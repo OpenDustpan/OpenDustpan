@@ -37,7 +37,7 @@ If a principal without a grant on the scope reads or writes a path set, then the
 When a change order holds a changed path list, the server SHALL set paths.touches for each in-scope path set true where one changed path matches one pattern.
 
 #### Scenario: Network path
-- **WHEN** a change edits modules/net/a.tf with set net as modules/net/**
+- **WHEN** a change edits one file of the network module with set net as modules/net/**
 - **THEN** paths.touches net is true
 
 ### Requirement: Compute only
@@ -49,7 +49,7 @@ When a change order holds a changed path list, the server SHALL set paths.only f
 - **THEN** paths.only docs is true
 
 #### Scenario: Mixed paths
-- **WHEN** a change edits one path under docs/** and modules/net/a.tf with set docs as docs/**
+- **WHEN** a change edits one path under docs/** and one file of the network module with set docs as docs/**
 - **THEN** paths.only docs is false
 
 ### Requirement: Missing path list

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/apidesc"
@@ -13,6 +14,8 @@ import (
 	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/secret"
 )
 
 // maxRedactBody bounds the body of a redaction: at most job.MaxSubstitutions
@@ -60,6 +63,7 @@ func (h *Handler) redactLog(w http.ResponseWriter, r *http.Request, p identity.P
 	}
 
 	if len(apidesc.HeaderValues(r, idempotencyHeader)) > 0 {
+		h.recordRedactBoundaryRefusal(r, p, t)
 		h.writeError(ctx, w, fmt.Errorf("%w: this route takes no Idempotency-Key", idempotency.ErrInvalidKey))
 
 		return
@@ -69,6 +73,7 @@ func (h *Handler) redactLog(w http.ResponseWriter, r *http.Request, p identity.P
 
 	err := textbody.Decode(w, r, maxRedactBody, &body)
 	if err != nil {
+		h.recordRedactBoundaryRefusal(r, p, t)
 		h.writeError(ctx, w, err)
 
 		return
@@ -76,6 +81,7 @@ func (h *Handler) redactLog(w http.ResponseWriter, r *http.Request, p identity.P
 
 	subs, err := checkRedactBody(&body)
 	if err != nil {
+		h.recordRedactBoundaryRefusal(r, p, t)
 		h.writeError(ctx, w, err)
 
 		return
@@ -103,19 +109,87 @@ func (h *Handler) redactLog(w http.ResponseWriter, r *http.Request, p identity.P
 	})
 }
 
-// recordRedactRefusal writes one audit entry for a denial of unit:redact by the
-// service. The entry names unit:redact on the unit that the route found. A
-// refusal of another kind writes none: the state of a log is no decision of
-// security.
+// Reasons of the audit entry of a refused redaction. Each is a fixed text: the
+// entry never holds the text of an error, a match or a log line.
+const (
+	reasonRedactInvalid     = "redaction refused: the request is not valid"
+	reasonRedactNotFound    = "redaction refused: no such log version"
+	reasonRedactState       = "redaction refused: the log version is in a state that cannot be redacted"
+	reasonRedactFence       = "redaction refused: the fence of the namespace does not match"
+	reasonRedactUnsupported = "redaction refused: this server keeps no store for job logs"
+)
+
+// redactRefusalReason returns the reason of the audit entry for an error that
+// RedactLog returned, and false for an error that is no refusal (a fault of the
+// server writes no denial entry).
+func redactRefusalReason(err error) (string, bool) {
+	switch {
+	case errors.Is(err, identity.ErrDenied):
+		return refusal.ReasonPolicy, true
+	case errors.Is(err, job.ErrNotFound), errors.Is(err, history.ErrItemNotFound):
+		return reasonRedactNotFound, true
+	case errors.Is(err, job.ErrInvalid), errors.Is(err, history.ErrInvalidRedaction):
+		return reasonRedactInvalid, true
+	case errors.Is(err, namespace.ErrFenced):
+		return reasonRedactFence, true
+	case errors.Is(err, job.ErrUnsupported):
+		return reasonRedactUnsupported, true
+	case errors.Is(err, history.ErrInProgress), errors.Is(err, history.ErrRedacted), errors.Is(err, history.ErrLatest),
+		errors.Is(err, secret.ErrShredded), errors.Is(err, job.ErrConflict), errors.Is(err, job.ErrTransition):
+		return reasonRedactState, true
+	default:
+		return "", false
+	}
+}
+
+// recordRedactRefusal writes one audit entry for a redaction that the service
+// refused: a denial of unit:redact, an unknown or foreign log version, a log
+// version in a state that refuses it, and a refusal of the store. The entry
+// names unit:redact on the unit that the route found and a fixed reason. An
+// error that is no refusal writes none.
 func (h *Handler) recordRedactRefusal(r *http.Request, p identity.Principal, t *target, err error) {
-	if !errors.Is(err, identity.ErrDenied) {
+	reason, ok := redactRefusalReason(err)
+	if !ok {
 		return
 	}
 
+	h.recordRedactDenial(r, p, t, reason)
+}
+
+// recordRedactBoundaryRefusal writes the audit entry of a request that the
+// handler refused before the service saw it. The reason is fixed: the entry
+// never holds the body, a match or the text of the error.
+func (h *Handler) recordRedactBoundaryRefusal(r *http.Request, p identity.Principal, t *target) {
+	h.recordRedactDenial(r, p, t, reasonRedactInvalid)
+}
+
+// recordRedactDenial writes the entry of a refused redaction with a fixed reason.
+func (h *Handler) recordRedactDenial(r *http.Request, p identity.Principal, t *target, reason string) {
 	h.guard.Record(r.Context(), r, p, refusal.Denial{
-		Action: identity.ActionUnitRedact, Object: t.obj, Reason: refusal.ReasonPolicy, ReasonWithin: nil,
-		Window: 0,
+		Action: identity.ActionUnitRedact, Object: t.obj, Reason: reason, ReasonWithin: nil, Window: 0,
 	})
+}
+
+// validLogVersionID reports whether v is the prefix of a log version ID followed
+// by lowercase letters and digits. The ID becomes part of a blob key, so the
+// check is an allowlist.
+//
+// Defense in depth: the job service and the blob key check refuse a bad ID too;
+// this check stays so that the handler does not rely on them.
+func validLogVersionID(v string) bool {
+	rest, ok := strings.CutPrefix(v, job.LogVersionIDPrefix)
+	if !ok || rest == "" || len(v) > maxVersionID {
+		return false
+	}
+
+	for i := range len(rest) {
+		c := rest[i]
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') {
+			return false
+		}
+	}
+
+	return true
 }
 
 // checkRedactBody is the check of the body at the boundary: an allowlist for
@@ -129,8 +203,8 @@ func checkRedactBody(b *redactBody) ([]job.Substitution, error) {
 		return nil, fmt.Errorf("%w: reason: %w", job.ErrInvalid, err)
 	}
 
-	if b.Version == "" || len(b.Version) > maxVersionID {
-		return nil, fmt.Errorf("%w: version must hold 1 to %d bytes", job.ErrInvalid, maxVersionID)
+	if !validLogVersionID(b.Version) {
+		return nil, fmt.Errorf("%w: version must be a log version ID of at most %d bytes", job.ErrInvalid, maxVersionID)
 	}
 
 	if len(b.Substitutions) == 0 || len(b.Substitutions) > job.MaxSubstitutions {

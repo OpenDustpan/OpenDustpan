@@ -65,23 +65,27 @@ func newGuardFixture(t *testing.T, deny ...identity.Action) guardFixture {
 		}
 	})
 
+	denied := map[identity.Action]bool{}
+	for _, a := range deny {
+		denied[a] = true
+	}
+
 	svc, err := service.New(service.Config{
 		Store: store.Registry(), Keys: store.RegistryKeys(), Verifier: pgpverify.Verifier{Now: nil},
-		Inspector: pgpverify.Verifier{Now: nil}, Blobs: blobs, Namespaces: store, Audit: store,
+		Inspector: pgpverify.Verifier{Now: nil}, Blobs: blobs, Namespaces: store,
+		Authorizer: testAuthz{deny: denied}, Audit: store,
+		ServerAudit:           store,
+		DenialLimiter:         nil,
 		Logger:                slog.New(slog.DiscardHandler),
 		OnAuditFailure:        func() {},
 		Now:                   nil,
 		MaxArchiveBytes:       maxUpload,
 		MaxReleaseBytes:       8 * maxUpload,
 		MaxModuleArchiveBytes: 0,
+		MaxPluginSpools:       0,
 	})
 	if err != nil {
 		t.Fatalf("registry service: %v", err)
-	}
-
-	denied := map[identity.Action]bool{}
-	for _, a := range deny {
-		denied[a] = true
 	}
 
 	handler, err := apiregistry.NewHandler(apiregistry.Config{
@@ -113,7 +117,7 @@ func (f guardFixture) stage(
 		req.ContentLength = -1
 	}
 
-	rec := httptest.NewRecorder()
+	rec := newDeadlineWriter()
 	f.served.ServeHTTP(rec, req)
 
 	answer, err := io.ReadAll(rec.Result().Body)

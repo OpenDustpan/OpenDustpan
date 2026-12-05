@@ -16,6 +16,7 @@ package jobtest
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -23,6 +24,7 @@ import (
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/manuallock"
@@ -56,6 +58,10 @@ type Harness struct {
 	// until the test ends. A harness that cannot make the append fail leaves
 	// it nil, and the suite skips the case that needs it.
 	FailAudit func(t *testing.T)
+	// AgeJob moves the creation time of the stored job id back by by, as an
+	// old job row does. A harness that cannot change the stored creation time
+	// leaves it nil, and the suite skips the cases of the key retention.
+	AgeJob func(t *testing.T, id job.ID, by time.Duration)
 	// Claims is the claim store of the same database. A harness whose
 	// database keeps no claims leaves it nil, and the cases of the claims of a
 	// job do not run.
@@ -76,6 +82,9 @@ type StateWriter func(
 type Domain interface {
 	// CreateNamespace creates the namespace name and returns its fence.
 	CreateNamespace(ctx context.Context, name namespace.Name) (namespace.Fence, error)
+	// CreatePrincipal creates a principal of kind with the subject. The store
+	// reads the kind of an approver from this row.
+	CreatePrincipal(ctx context.Context, subject string, kind identity.Kind) error
 	// CreateUnit creates a unit of tool in the namespace of fence and
 	// returns its reference, with its stable unit ID set.
 	CreateUnit(ctx context.Context, fence namespace.Fence, tool, name string) (identity.Object, error)
@@ -135,6 +144,53 @@ func createRuleCases() []suiteCase {
 		{"a key with another request hash conflicts", testCreateKeyHashConflict},
 		{"a job that waits for approval is stored awaiting-approval", testCreateAwaitingApproval},
 		{"a job in another first state is refused", testCreateBadState},
+		{"Create refuses a service principal's none approval of a destroy", testCreateNoneServiceDestroy},
+	}
+}
+
+// testCreateNoneServiceDestroy proves that Create refuses a destroy whose phase
+// holds an approval with the authentication none by a principal that is not a
+// person. The store stores no job, so the refused approval cannot be kept.
+//
+// Defense in depth: the handler and the service check the kind too. This case
+// stays so that a direct caller of Create cannot store the approval.
+func testCreateNoneServiceDestroy(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	if err := h.Domain.CreatePrincipal(t.Context(), "svc-approver", identity.KindService); err != nil {
+		t.Fatalf("create the approver: %v", err)
+	}
+
+	j := newJob(f.unit, job.OperationDestroy, "")
+	j.State = job.StateAwaitingApproval
+	j.Phases[0].Gates = []job.Gate{{
+		Type: job.GateApproval, Name: "", Approvals: 1, Groups: nil, GroupIDs: nil, AllowSelf: false, Timeout: 0,
+		BindPlan:   false,
+		Users:      nil,
+		UserIDs:    nil,
+		UnitOwners: false,
+		Scope:      gate.Scope{},
+	}}
+	j.Phases[0].Approvals = []job.Approval{{
+		Gate:    job.GateApproval,
+		For:     []string{""},
+		Subject: "svc-approver",
+		Agent:   "",
+		Verdict: job.VerdictApprove,
+		Comment: "",
+		Plan:    nil,
+		At:      time.Now().UTC(),
+		Auth:    job.ConfirmAuthNone,
+		AuthAt:  time.Time{},
+	}}
+
+	if _, _, err := h.Jobs.Create(t.Context(), *j, nil, f.fence, nil); !errors.Is(err, job.ErrAuthStale) {
+		t.Fatalf("Create with a service principal's none approval of a destroy = %v, want ErrAuthStale", err)
+	}
+
+	if _, err := h.Jobs.Get(t.Context(), j.ID); !errors.Is(err, job.ErrNotFound) {
+		t.Fatalf("Get after a refused Create = %v, want ErrNotFound", err)
 	}
 }
 
@@ -165,7 +221,9 @@ func Run(t *testing.T, newHarness Factory) {
 		{"a plan dispatch does not hold the unit", testPlanDoesNotHold},
 		{"a change dispatch in a freeze is ErrFrozen", testFrozen},
 		{"break-glass passes a freeze", testBreakGlass},
+		{"break-glass names the active freeze and no other", testBreakGlassNamesActiveFreeze},
 		{"a dispatch after the freeze ends", testFreezeEnds},
+		{"a cancel in a freeze succeeds", testCancelFrozen},
 		{"a dispatch of a unit with a manual lock is ErrLocked, plan phases too", testLocked},
 		{"a manual lock of the namespace stops the dispatch of each unit in it", testNamespaceLocked},
 		{"break-glass does not pass a manual lock", testBreakGlassNotPastLock},
@@ -184,18 +242,16 @@ func Run(t *testing.T, newHarness Factory) {
 		{"the confirmation gate and a confirmation are stored", testConfirmationStored},
 		{"list filters by unit and state, newest first", testList},
 		{"a fence of another namespace reaches no job", testForeignNamespace},
+		{"a job whose unit ID belongs to another namespace is refused", testUnitIDOfOtherNamespace},
 		{"parallel creates with one key give one job", testParallelCreatesOneKey},
-		{"two claimers of one phase: one wins", testTwoClaimers},
-		{"parallel dispatches on one unit: one holds it", testParallelUnitBusy},
-		{"a dispatch and a manual lock in parallel give one serial order", testDispatchAndLockInParallel},
 		{"a dispatch of a renamed unit still obeys the lock of its namespace", testRenamedUnitLocked},
 		{"a dispatch of a renamed unit still obeys the lock of the unit", testRenamedUnitOwnLock},
 		{"a dispatch of a unit that left the inventory is refused", testUnitGone},
 		{"parallel creates in several namespaces, then paging returns every job", testParallelNamespaces},
 		{"parallel creates in one namespace, then paging returns every job", testParallelCreatesOneNamespace},
-		{"freezes list, end once, and validate", testFreezes},
-	}, createRuleCases(), reconcileCases(), approveCases(), damagedCases(), claimerCases(), missingNamespaceCases(),
-		endClaimCases(), claimBoundCases(), claimGateCases(), claimCases())
+	}, concurrentCases(), freezeCases(), denyStartCases(), createRuleCases(), keyRetentionCases(), reconcileCases(), approveCases(), damagedCases(), claimerCases(),
+		missingNamespaceCases(),
+		endClaimCases(), claimBoundCases(), claimGateCases(), claimCases(), blockedCases())
 
 	runCases(t, newHarness, cases)
 
@@ -213,6 +269,48 @@ func Run(t *testing.T, newHarness Factory) {
 	}
 
 	runCases(t, newHarness, stateVersionCases())
+}
+
+// blockedCases returns the cases of a job that a refused claim blocked.
+func blockedCases() []suiteCase {
+	return []suiteCase{
+		{"a blocked job is terminal: cancel and approve are refused, the reconcile skips it", testBlockedTerminal},
+	}
+}
+
+// testBlockedTerminal proves that the blocked state ends the job: a cancel and
+// an approval are refused with ErrFinished, and the reconcile leaves the job
+// as it is.
+func testBlockedTerminal(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	j := runApplyPhase(t, h, f)
+	blocked := apply(t, h, f, change(&j, job.EventBlocked))
+
+	if blocked.State != job.StateBlocked || !blocked.State.Terminal() {
+		t.Fatalf("job after the event blocked is %s, want the terminal state blocked", blocked.State)
+	}
+
+	for _, ev := range []job.Event{job.EventCancel, job.EventApproved} {
+		_, err := h.Jobs.Apply(t.Context(), change(&blocked, ev), f.fence,
+			[]audit.Entry{entry(f.unit, job.ActionJobRead)})
+		if !errors.Is(err, job.ErrFinished) {
+			t.Fatalf("Apply(%s) of a blocked job = %v, want ErrFinished", ev, err)
+		}
+	}
+
+	runReconcile(t, h, 0)
+
+	after, err := h.Jobs.Get(t.Context(), j.ID)
+	if err != nil {
+		t.Fatalf("Get after the reconcile = %v", err)
+	}
+
+	if after.State != job.StateBlocked || after.Version != blocked.Version {
+		t.Fatalf("job after the reconcile = %s at version %d, want blocked at version %d",
+			after.State, after.Version, blocked.Version)
+	}
 }
 
 // stateVersionCases returns the cases that need a state version of a unit.

@@ -156,6 +156,8 @@ func testServer(durableStore DurableStore, owner string) *Server {
 		artifactSweeper:      nil,
 		supersededSweeper:    nil,
 		nameLocks:            nameLockPrune{locks: nil},
+		recordPrune:          nil,
+		recordPruneEvery:     0,
 		profileSessions:      nil,
 		profileSessionsEvery: 0,
 		issuer:               nil,
@@ -363,12 +365,17 @@ func TestJobSchedulesRunInactivityDisableOncePerTick(t *testing.T) {
 	tokens, err := accesstoken.NewService(accesstoken.Config{
 		Makers:     nil,
 		TempAdmins: nil,
-		Store:      st, Principals: st, Freshness: nil, Authorizer: nil,
+		Store:      st, Principals: st, Audit: st, Guard: noFreshStepGuard(t), Authorizer: nil,
 		Reach: access.ReachConfig{
-			Grants: nil, Roles: nil, Callers: nil, Principals: nil, Collections: nil, Units: nil,
+			Grants:      nil,
+			Roles:       nil,
+			Callers:     nil,
+			Principals:  nil,
+			Collections: nil,
+			Units:       nil,
+			Settings:    access.FixedSettings(true),
 		},
 		Logger: slog.New(slog.DiscardHandler), Now: time.Now, NewID: nil,
-		Guard: freshstep.Guard{},
 	})
 	if err != nil {
 		t.Fatalf("token service: %v", err)
@@ -421,7 +428,8 @@ func TestJobScheduleReconcileRuns(t *testing.T) {
 
 	reconciler, err := job.NewReconciler(job.ReconcilerConfig{
 		Store: store.Jobs(), Namespaces: store, QueueTimeout: 0, DispatchTimeout: 0, StateTimeout: 0,
-		MaxPlanAge: 0, Approvers: gate.ApproverPolicy{Production: true, IsDev: nil}, Batch: 0, Now: nil, Log: nil,
+		MaxPlanAge: 0, Approvers: gate.ApproverPolicy{Production: true, IsDev: nil}, FreshGuard: freshstep.Guard{},
+		Batch: 0, Now: nil, Log: nil,
 	})
 	if err != nil {
 		t.Fatalf("new reconciler: %v", err)
@@ -700,6 +708,76 @@ func pruneEntries(t *testing.T, store *sqlite.Store) int {
 	}
 
 	return runs
+}
+
+// TestJobSchedulesListDecisionRecordPrune proves that the decision record
+// prune lists its schedule and its kind with a durable store and a store
+// that keeps the records, and that the kind is not a duplicate.
+func TestJobSchedulesListDecisionRecordPrune(t *testing.T) {
+	t.Parallel()
+
+	st := openRecordPruneStore(t)
+	createPruneNamespace(t, st, "acme")
+
+	srv := testServer(st.DurableOperations(), "a")
+	srv.recordPrune = newTestRecordPruner(st.Records(), st, &fakeRecordRetention{
+		item: retentionItem("24"), err: nil, calls: 0,
+	}, pruneNow, nil)
+
+	schedules := 0
+
+	for _, spec := range srv.jobSchedules() {
+		if spec.Name != decisionRecordPruneScheduleName {
+			continue
+		}
+
+		schedules++
+
+		if spec.Kind != kindDecisionRecordPrune {
+			t.Fatalf("schedule kind = %s, want %s", spec.Kind, kindDecisionRecordPrune)
+		}
+
+		if spec.Interval != decisionRecordPruneEvery {
+			t.Fatalf("schedule interval = %v, want %v", spec.Interval, decisionRecordPruneEvery)
+		}
+	}
+
+	if schedules != 1 {
+		t.Fatalf("decision record prune schedules = %d, want 1", schedules)
+	}
+
+	kinds := 0
+
+	for _, k := range srv.jobKinds() {
+		if k.Kind == kindDecisionRecordPrune {
+			kinds++
+		}
+	}
+
+	if kinds != 1 {
+		t.Fatalf("decision record prune kinds = %d, want 1", kinds)
+	}
+}
+
+// TestNoDecisionRecordPruneWithoutGateStore proves that a server whose
+// namespace store keeps no gates lists no prune schedule and no prune kind.
+func TestNoDecisionRecordPruneWithoutGateStore(t *testing.T) {
+	t.Parallel()
+
+	without := testServer(nil, "a")
+
+	for _, spec := range without.jobSchedules() {
+		if spec.Name == decisionRecordPruneScheduleName {
+			t.Fatalf("schedules without a gate store = %+v, want no %s",
+				without.jobSchedules(), decisionRecordPruneScheduleName)
+		}
+	}
+
+	for _, k := range without.jobKinds() {
+		if k.Kind == kindDecisionRecordPrune {
+			t.Fatalf("kinds without a gate store = %+v, want no %s", without.jobKinds(), kindDecisionRecordPrune)
+		}
+	}
 }
 
 // TestNoNameLockPruneWithoutCounts proves that a server whose store keeps no

@@ -52,7 +52,7 @@ func TestDevFlagSet(t *testing.T) {
 	want := []string{
 		"data-dir", "demo", "ephemeral", "listen", "tls", "hostname", "admin-token-file", "console-dir", "log-level",
 		"log-format", "disable-pulumi-journaling", "max-checkpoint-bytes", "max-secret-batch-bytes",
-		"max-state-bytes", "max-body-bytes-in-flight", "blob-cache-bytes",
+		"max-state-bytes", "max-body-bytes-in-flight", "max-plugin-spools", "blob-cache-bytes",
 	}
 
 	if !slices.Equal(got, want) {

@@ -311,9 +311,9 @@ func TestRevokeGrantReadFailureDoesNotEchoTheID(t *testing.T) {
 
 			f := newAccessFixtureAll(t, accessFixtureParts{
 				entries: func(st *sqlite.Store) auditStore { return st }, passkeys: nil, tweak: nil,
-				links: noGitHostLinks, ports: accessPorts{collections: nil, settings: nil}, now: nil,
-				logger: nil, noSignIn: false,
-				getGrantErr: readErr, afterRevoke: nil, tokenList: nil,
+				links: noGitHostLinks, ports: accessPorts{collections: nil, settings: nil, authzSettings: nil},
+				now: nil, logger: nil, noSignIn: false,
+				getGrantErr: readErr, afterRevoke: nil, tokenList: nil, principalReadFails: "",
 			})
 
 			for _, path := range []string{"/api/server/grants/", "/api/server/namespaces/acme/grants/"} {

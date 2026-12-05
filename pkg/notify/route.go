@@ -15,7 +15,6 @@ import (
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/egress"
-	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 // Bounds of sinks and subscriptions.
@@ -86,7 +85,7 @@ func ChatPlatforms() []string {
 // the same place.
 type Sink struct {
 	ID         string
-	Scope      namespace.Name
+	Scope      Scope
 	Kind       SinkKind
 	Name       string
 	Platform   string
@@ -112,7 +111,7 @@ func (s Sink) Validate() error {
 	switch {
 	case !strings.HasPrefix(s.ID, SinkIDPrefix):
 		return fmt.Errorf("%w: a sink ID starts with %q", ErrInvalid, SinkIDPrefix)
-	case s.Scope == "" || s.Name == "" || len(s.Name) > MaxNameLen:
+	case s.Scope.Validate() != nil || s.Name == "" || len(s.Name) > MaxNameLen:
 		return fmt.Errorf("%w: a sink needs a scope and a name of 1 to %d bytes", ErrInvalid, MaxNameLen)
 	case len(s.SecretRefs) > MaxSinkSecrets || slices.ContainsFunc(s.SecretRefs, badRef):
 		return fmt.Errorf("%w: a sink has at most %d secrets, each an identifier of at most %d bytes", ErrInvalid,
@@ -656,7 +655,7 @@ func SinkChangedNotice(sub Subscription, version int64, e audit.Entry) Notificat
 // sinks and the subscriptions of the scope. Only a principal that holds
 // the action to manage the notifications of the scope reads it (see
 // ScopeActions).
-func NotificationsObject(scope namespace.Name) string {
+func NotificationsObject(scope Scope) string {
 	return "notifications:" + scope.String()
 }
 
@@ -668,7 +667,7 @@ func NotificationsObject(scope namespace.Name) string {
 // or change.
 type Subscription struct {
 	ID        string
-	Scope     namespace.Name
+	Scope     Scope
 	Sink      string
 	Filter    Filter
 	State     SubscriptionState
@@ -684,7 +683,7 @@ func (s Subscription) Validate() error {
 	switch {
 	case !strings.HasPrefix(s.ID, SubscriptionIDPrefix):
 		return fmt.Errorf("%w: a subscription ID starts with %q", ErrInvalid, SubscriptionIDPrefix)
-	case s.Scope == "" || s.Sink == "" || s.CreatedBy == "":
+	case s.Scope.Validate() != nil || s.Sink == "" || s.CreatedBy == "":
 		return fmt.Errorf("%w: a subscription needs a scope, a sink and a creator", ErrInvalid)
 	case s.State != SubscriptionStateActive && s.State != SubscriptionStateSuspended:
 		return fmt.Errorf("%w: unknown subscription state %q", ErrInvalid, s.State)
@@ -723,9 +722,9 @@ func ScopeActions(n Notification) []string {
 	settings := n.Object == NotificationsObject(n.Scope)
 
 	switch {
-	case n.Scope == audit.ServerScope && settings:
+	case n.Scope.IsServer() && settings:
 		return []string{ActionObserve, ActionManageServer}
-	case n.Scope == audit.ServerScope:
+	case n.Scope.IsServer():
 		return []string{ActionObserve}
 	case settings:
 		return []string{ActionRead, ActionManage}
@@ -761,13 +760,33 @@ type Access interface {
 // object of n. A subscription whose creator cannot read the object skips
 // n: a grant on a unit or a collection that hides a unit also hides its
 // notifications. The dispatcher calls Route when it routes n, and calls
-// Reader again before each attempt of a delivery.
-func Route(ctx context.Context, n Notification, subs []Subscription, r Reader) ([]Subscription, error) {
+// Reader again before each attempt of a delivery. deny writes the denial
+// entry of each active, matching subscription of another scope ID. A nil
+// deny makes such a subscription ErrInvalid.
+func Route(
+	ctx context.Context,
+	n Notification,
+	subs []Subscription,
+	r Reader,
+	deny DenialWriter,
+) ([]Subscription, error) {
 	var out []Subscription
 
 	for i := range subs {
 		s := subs[i]
-		if s.State != SubscriptionStateActive || s.Scope != n.Scope || !s.Filter.Match(n) {
+		if s.State != SubscriptionStateActive || !s.Filter.Match(n) {
+			continue
+		}
+
+		// Defense in depth: the store keys each row by the scope ID and the
+		// service resolves the namespace before it writes. This check stays so
+		// that a subscription of another ID never receives the notification,
+		// also when a caller builds the subscription itself.
+		if !s.Scope.SameID(n.Scope) {
+			if err := denyRoute(ctx, deny, n, s); err != nil {
+				return nil, fmt.Errorf("route %s to %s: %w", n.ID, s.ID, err)
+			}
+
 			continue
 		}
 
@@ -782,6 +801,41 @@ func Route(ctx context.Context, n Notification, subs []Subscription, r Reader) (
 	}
 
 	return out, nil
+}
+
+// ReasonScopeMismatch is the reason of a route refusal: the subscription is
+// in another scope than the notification.
+const ReasonScopeMismatch = "the subscription is in another scope"
+
+// denyRoute writes the denial entry of the refusal with write. The actor is
+// the creator of the subscription, whose access the refusal concerns. A nil
+// writer, or a writer that cannot record the entry, stops the route: a
+// refusal without its record is not allowed.
+func denyRoute(ctx context.Context, write DenialWriter, n Notification, s Subscription) error {
+	if write == nil {
+		return fmt.Errorf("%w: no denial writer to record the refusal", ErrInvalid)
+	}
+
+	object := n.Object
+	if object == "" {
+		object = NotificationsObject(n.Scope)
+	}
+
+	entry := Denial{
+		At:       time.Now().UTC(),
+		Scope:    n.Scope,
+		Actor:    s.CreatedBy,
+		Action:   ActionRead,
+		Object:   object,
+		ObjectID: n.ID,
+		Reason:   ReasonScopeMismatch,
+	}.Entry()
+
+	if err := write(ctx, entry); err != nil {
+		return fmt.Errorf("write denial entry: %w", err)
+	}
+
+	return nil
 }
 
 // BeforeAttempt runs before each attempt of the delivery d of n. sub is
@@ -835,7 +889,11 @@ func BeforeAttempt(ctx context.Context, d Delivery, sub Subscription, n Notifica
 // has the principal of d as its CreatedBy. BeforeAttempt and
 // Deliveries.Redeliver apply it.
 func SendsFor(sub Subscription, d Delivery) bool {
-	return sub.ID != "" && sub.ID == d.Subscription && sub.Scope == d.Scope &&
+	// Defense in depth: the store keys each delivery by the scope ID and
+	// checks this before each attempt. This check stays so that a delivery of
+	// another ID never goes to the sink of the subscription, also when a
+	// caller builds the delivery itself.
+	return sub.ID != "" && sub.ID == d.Subscription && sub.Scope.SameID(d.Scope) &&
 		sub.State == SubscriptionStateActive && sub.Sink == d.Sink && sub.CreatedBy == d.Principal
 }
 

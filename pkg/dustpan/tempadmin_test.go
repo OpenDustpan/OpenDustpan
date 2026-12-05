@@ -16,7 +16,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob/fs"
 	"opendustpan.org/opendustpan/pkg/dustpan"
-	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -182,6 +181,7 @@ func newTempAdminServer(
 		dustpan.WithBlobStore(blobs),
 		dustpan.WithInventoryReader(st),
 		dustpan.WithAuthenticator(authn),
+		dustpan.WithSettings(st.SettingStore(), access.SettingDeclarations(), nil),
 		dustpan.WithClock(clock),
 	)
 	if err != nil {
@@ -318,13 +318,18 @@ func seedTempAdmin(t *testing.T, st *sqlite.Store, base time.Time, now func() ti
 
 	tokens, err := accesstoken.NewService(accesstoken.Config{
 		Makers: nil,
-		Store:  st, Principals: st, TempAdmins: st, Freshness: nil, Authorizer: nil,
+		Store:  st, Principals: st, Audit: st, TempAdmins: st, Guard: noFreshStepGuard(t), Authorizer: nil,
 		Reach: access.ReachConfig{
-			Grants: nil, Roles: nil, Callers: nil, Principals: nil, Collections: nil, Units: nil,
+			Grants:      nil,
+			Roles:       nil,
+			Callers:     nil,
+			Principals:  nil,
+			Collections: nil,
+			Units:       nil,
+			Settings:    access.FixedSettings(true),
 		},
 		Logger: nil,
 		Now:    now, NewID: nil,
-		Guard: freshstep.Guard{},
 	})
 	if err != nil {
 		t.Fatalf("access token service: %v", err)

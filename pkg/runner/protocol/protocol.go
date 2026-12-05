@@ -97,7 +97,7 @@ const (
 	// PathSessionStepEnd records the end of a step (StepEnd).
 	PathSessionStepEnd = Prefix + "/session/steps/{step}/end"
 	// PathSessionLog stores one chunk of the log of a step, at most
-	// MaxLogChunk bytes, with the header HeaderContentSHA256. Path
+	// MaxSessionLogChunk bytes, with the header HeaderContentSHA256. Path
 	// parameters: {step} and {seq}. A retry with the same seq and hash
 	// changes nothing.
 	PathSessionLog = Prefix + "/session/steps/{step}/logs/{seq}"
@@ -153,6 +153,9 @@ const (
 // Caps of the uploads of one session. A request above a cap fails with
 // ErrorInvalid and changes nothing.
 const (
+	// MaxSessionLogChunk is the largest log chunk that the server takes on the
+	// session path, in bytes.
+	MaxSessionLogChunk = 64 << 10
 	// MaxLogChunksPerStep and MaxLogBytesPerStep bound the log of one step.
 	MaxLogChunksPerStep = 20_000
 	MaxLogBytesPerStep  = 256 << 20
@@ -232,6 +235,7 @@ const (
 	ErrorClaimBadBase         = "claim-bad-base"         // 422: the claim names an unknown base version
 	ErrorClaimLocked          = "claim-locked"           // 422: the workspace of the claim is locked
 	ErrorClaimEnded           = "claim-ended"            // 409: the claim ended; register a new claim
+	ErrorClaimRequired        = "claim-required"         // 409: the job has no accepted claim
 	ErrorUnprocessable        = "unprocessable"          // 422: the request is well formed but cannot run
 	ErrorForbidden            = "forbidden"              // 403: the caller lacks the action on the object
 	ErrorGone                 = "gone"                   // 410: the object is deleted

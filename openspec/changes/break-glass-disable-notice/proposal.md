@@ -19,13 +19,13 @@ Errors the person may hit, and the one command that helps:
 
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
-| The notice cannot be stored. | The disable is not stored and the answer is 500 with the code of the outbox failure. The audit log records the failed write. | `GET /api/server/principals/{id}` |
+| The notice cannot be stored. | The disable stays stored and the answer is 500 with the code of the outbox failure. The audit log records the failed write. | `GET /api/server/principals/{id}` |
 
 Evidence for the claims above:
 
 - Main has the same pattern for another alert: the removal alert appends a notification to the outbox of the server scope for the administrators and one audit entry. Proof: `internal/removalalertsvc/removalalertsvc.go:246 (func alert, the Notification literal with Admins: true)`.
 - The catalog of notification types holds no type for a disable. Proof: `pkg/notify/notify.go:133 (const MembershipMassRemoval)` is the last alert type before SinkTest.
-- The disable route and its audit entry exist. Proof: `internal/api/server/principals.go:894 (func disablePrincipal)`.
+- The disable route and its audit entry exist. Proof: `internal/api/server/principals.go:996 (func disablePrincipal)`.
 
 ## What Changes
 
@@ -33,7 +33,7 @@ Evidence for the claims above:
 - A new service type DisableNotice in NEW file internal/removalalertsvc/breakglass_disable.go. It reuses the Config ports Outbox, Audit, Logger and Now of internal/removalalertsvc, and its constructor NewDisableNotice returns ErrMissingDependency when a port is missing.
 - The channel is the notification outbox of the server scope (@server), appended with the zero fence, as the removal alert does.
 - The recipients are the administrators of the installation (`Recipient{Admins: true}`). The administrator who disabled the account and the holder of the disabled account are administrators too, so they get the notice as well. No recipient list is a code rule.
-- The severity is warning. The summary names the account and the actor. The attributes are `principal.id` (stable ID), `actor.kind`, `actor.id`, `enabled.remaining` and `disabled.at`.
+- The severity is warning. The summary names the account and the actor. The attributes are the NEW notification attribute keys `principal.id` (stable ID), `actor.kind`, `actor.id`, `enabled.remaining` and `disabled.at` (all five are NEW).
 - The audit entry of the notice has the action `principal:break-glass-disable-notice`, kind change, outcome success, scope @server and the principal reference of the account as object.
 - The disable of a break-glass account calls the service after the disable commits. A failed notice returns an error that wraps the cause and writes an audit entry of outcome failure, as the removal alert does. The disable stays stored: the account is already disabled and the audit entry of the disable exists.
 - The guide for break-glass accounts names the notice.
@@ -63,7 +63,7 @@ Each fact names its file, line and function on main. The change specifies only t
 
 - The removal alert service appends one notification to the outbox of the server scope and one audit entry. This change adds a second service in the same package and reuses its ports. (`internal/removalalertsvc/removalalertsvc.go:88 (func New)`, `internal/removalalertsvc/removalalertsvc.go:246 (func alert)`)
 - The catalog of notification types has the alert type for the removal alert and three break-glass types. (`pkg/notify/notify.go:133 (const MembershipMassRemoval)`, `pkg/notify/notify.go:105 (const BreakGlassUsed)`)
-- The route of the disable and its audit entry. (`internal/api/server/principals.go:894 (func disablePrincipal)`, `internal/api/server/principals.go:600 (route POST principalPath+"/disable")`)
+- The route of the disable and its audit entry. (`internal/api/server/principals.go:996 (func disablePrincipal)`, `internal/api/server/principals.go:635 (route POST principalPath+"/disable")`)
 - The port that disables a principal. (`pkg/principal/store.go:87 (func DisablePrincipal of Store)`)
 - The wiring of the removal alert service. (`pkg/dustpan/localusers.go:126 (call of removalalertsvc.New)`)
 

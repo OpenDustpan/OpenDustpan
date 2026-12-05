@@ -43,6 +43,7 @@ func SettingDeclarations() []setting.Declaration {
 			},
 			Doc: "Allow LDAP and SMTP connections with no TLS. An LDAP bind or an SMTP login then sends its " +
 				"password with no encryption.",
+			Limit: 0,
 		},
 	}
 }

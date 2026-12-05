@@ -166,10 +166,12 @@ const (
 
 // planJobs is the job reader of the plan cases: the plan phase at index 0 and
 // the apply phase at index 1. Phase 0 holds the plan p, or none for a nil p.
+// The unit of the job belongs to the tool tool.
 type planJobs struct {
 	*sessionJobs
 
 	plan *job.PlanRef
+	tool string
 }
 
 func (f *planJobs) Get(ctx context.Context, id job.ID) (job.Job, error) {
@@ -178,6 +180,15 @@ func (f *planJobs) Get(ctx context.Context, id job.ID) (job.Job, error) {
 		return job.Job{}, err
 	}
 
+	// The job of the plan routes is a Pulumi stack: its apply phase needs no
+	// workspace claim, so these cases run with no claim registry. The apply
+	// claim guard has its own tests (TestApplySessionClaimRuleByTool).
+	unit, err := identity.UnitObject(f.tool, "acme", "web/prod")
+	if err != nil {
+		return job.Job{}, fmt.Errorf("unit: %w", err)
+	}
+
+	j.Spec.Unit = unit
 	j.Phases[0].Plan = f.plan
 	j.Phases = append(j.Phases, job.Phase{
 		Kind: job.PhaseApply, Operation: string(id), Claims: 1, Executor: "", Steps: nil, StateVersion: "",
@@ -244,7 +255,14 @@ type planEnv struct {
 func newPlanEnv(t *testing.T, b backend, phase int, stored *job.PlanRef) *planEnv {
 	t.Helper()
 
-	jobs := &planJobs{sessionJobs: newSessionJobs(), plan: stored}
+	return newPlanEnvOf(t, b, phase, stored, "pulumi")
+}
+
+// newPlanEnvOf is newPlanEnv for a job whose unit belongs to the tool tool.
+func newPlanEnvOf(t *testing.T, b backend, phase int, stored *job.PlanRef, tool string) *planEnv {
+	t.Helper()
+
+	jobs := &planJobs{sessionJobs: newSessionJobs(), plan: stored, tool: tool}
 	plans := &fakePlans{mu: sync.Mutex{}, puts: nil, commits: nil, putErr: nil, commitErr: nil, stored: nil}
 	reads := &fakeReads{
 		mu: sync.Mutex{}, reads: nil, err: nil,
@@ -293,7 +311,7 @@ func planPartPath(name string) string {
 func (l *launcher) get(path string) lcall {
 	return lcall{
 		method: http.MethodGet, path: path, body: nil, content: nil, key: l.priv, subject: l.id,
-		at: l.e.clock.now(), release: "0.4.0", signedBody: nil, server: "",
+		at: l.e.clock.now(), release: "0.4.0", signedBody: nil, server: "", noProof: false,
 	}
 }
 

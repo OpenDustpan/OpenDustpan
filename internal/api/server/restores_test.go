@@ -182,6 +182,7 @@ func newRestoreFixtureWorkers(
 	aud := newTestAudit()
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
 		Cursors:            testCursors(t),
@@ -224,6 +225,8 @@ func newRestoreFixtureWorkers(
 		DenialLimiter:      nil,
 		Instances:          nil,
 		StoreChecks:        nil,
+		LockRecorder:       nil,
+		NamespaceRecorder:  nil,
 	})
 	if err != nil {
 		t.Fatalf("handler: %v", err)
@@ -657,6 +660,7 @@ func TestRestoreUnknownIDAuthBeforeExistence(t *testing.T) {
 	}
 
 	denied, err := newCheckedHandler(t, &apiserver.Config{
+		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
 		Cursors:            testCursors(t),
@@ -676,31 +680,33 @@ func TestRestoreUnknownIDAuthBeforeExistence(t *testing.T) {
 		Authorizer: selectiveAuthorizer{deny: map[identity.Action]bool{
 			identity.ActionServerRestore: true,
 		}},
-		Logger:           slog.New(slog.DiscardHandler),
-		Namespaces:       fix.namespaces,
-		Backups:          fix.backups,
-		Restores:         nil,
-		Maintenance:      newFakeMaintenance(maintenance.StateNormal),
-		Metrics:          stubMetrics{},
-		Version:          "test",
-		Schema:           stubSchema{migrations: nil},
-		Journal:          nil,
-		Principals:       nil,
-		Access:           nil,
-		Tokens:           nil,
-		Audit:            newTestAudit(),
-		OnAuditFailure:   nil,
-		DeletedUnits:     nil,
-		AuditChain:       nil,
-		AuditSinks:       nil,
-		IPAllowlists:     nil,
-		Gates:            nil,
-		SessionPolicy:    nil,
-		SignIn:           nil,
-		CheckpointEpochs: nil,
-		DenialLimiter:    nil,
-		Instances:        nil,
-		StoreChecks:      nil,
+		Logger:            slog.New(slog.DiscardHandler),
+		Namespaces:        fix.namespaces,
+		Backups:           fix.backups,
+		Restores:          nil,
+		Maintenance:       newFakeMaintenance(maintenance.StateNormal),
+		Metrics:           stubMetrics{},
+		Version:           "test",
+		Schema:            stubSchema{migrations: nil},
+		Journal:           nil,
+		Principals:        nil,
+		Access:            nil,
+		Tokens:            nil,
+		Audit:             newTestAudit(),
+		OnAuditFailure:    nil,
+		DeletedUnits:      nil,
+		AuditChain:        nil,
+		AuditSinks:        nil,
+		IPAllowlists:      nil,
+		Gates:             nil,
+		SessionPolicy:     nil,
+		SignIn:            nil,
+		CheckpointEpochs:  nil,
+		DenialLimiter:     nil,
+		Instances:         nil,
+		StoreChecks:       nil,
+		LockRecorder:      nil,
+		NamespaceRecorder: nil,
 	})
 	if err != nil {
 		t.Fatalf("handler: %v", err)
@@ -909,6 +915,7 @@ func TestRestoreWithoutTargetAnswers503(t *testing.T) {
 	}
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
 		Cursors:            testCursors(t),
@@ -951,6 +958,8 @@ func TestRestoreWithoutTargetAnswers503(t *testing.T) {
 		DenialLimiter:      nil,
 		Instances:          nil,
 		StoreChecks:        nil,
+		LockRecorder:       nil,
+		NamespaceRecorder:  nil,
 	})
 	if err != nil {
 		t.Fatalf("handler: %v", err)
@@ -1155,6 +1164,7 @@ func checkAccessModeAuditEntry(t *testing.T, deny map[identity.Action]bool, sett
 	}
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
 		Cursors:            testCursors(t),
@@ -1197,6 +1207,8 @@ func checkAccessModeAuditEntry(t *testing.T, deny map[identity.Action]bool, sett
 		DenialLimiter:      nil,
 		Instances:          nil,
 		StoreChecks:        nil,
+		LockRecorder:       nil,
+		NamespaceRecorder:  nil,
 	})
 	if err != nil {
 		t.Fatalf("handler: %v", err)
@@ -1303,6 +1315,7 @@ func checkRestoreAuditSurvivesSwap(t *testing.T, deny map[identity.Action]bool, 
 	}
 
 	handler, err := newCheckedHandler(t, &apiserver.Config{
+		Agent:              nil,
 		FirstAdministrator: nil,
 		ProxyRules:         nil,
 		Cursors:            testCursors(t),
@@ -1345,6 +1358,8 @@ func checkRestoreAuditSurvivesSwap(t *testing.T, deny map[identity.Action]bool, 
 		DenialLimiter:      nil,
 		Instances:          nil,
 		StoreChecks:        nil,
+		LockRecorder:       nil,
+		NamespaceRecorder:  nil,
 	})
 	if err != nil {
 		t.Fatalf("handler: %v", err)

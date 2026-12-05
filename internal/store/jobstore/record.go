@@ -602,7 +602,9 @@ func failPhase(ctx context.Context, tx Tx, j *job.Job, pc *job.PhaseClaim, why e
 		},
 	}
 
-	if _, err := applyIn(ctx, tx, &c, pc.Fence.Namespace); err != nil {
+	// The change holds no approval, so it needs no fresh step. alwaysFresh
+	// fails closed all the same.
+	if _, err := applyIn(ctx, tx, &c, pc.Fence.Namespace, alwaysFresh); err != nil {
 		return fmt.Errorf("fail the phase of a stale plan: %w", err)
 	}
 
@@ -742,6 +744,8 @@ func chunkKeysOf(ctx context.Context, tx Tx, ns namespace.Name, version string) 
 }
 
 // logOfRow returns the log version of row in the step record of j, or nil.
+// It searches the current and the earlier versions of that one step record, so a
+// version that a redaction moved to Earlier is still readable.
 func logOfRow(j *job.Job, row *LogRow) *job.LogRef {
 	if row.Phase < 0 || row.Phase >= len(j.Phases) {
 		return nil
@@ -749,8 +753,20 @@ func logOfRow(j *job.Job, row *LogRow) *job.LogRef {
 
 	for i := range j.Phases[row.Phase].Steps {
 		r := &j.Phases[row.Phase].Steps[i]
-		if r.Name == row.Step && r.Token == row.Token && r.Log != nil && r.Log.ID == row.ID {
+		if r.Name != row.Step || r.Token != row.Token {
+			continue
+		}
+
+		// Only this step record may hold the version: a version of another step
+		// is not the log of this row.
+		if r.Log != nil && r.Log.ID == row.ID {
 			return r.Log
+		}
+
+		for e := range r.Earlier {
+			if r.Earlier[e].ID == row.ID {
+				return &r.Earlier[e]
+			}
 		}
 	}
 

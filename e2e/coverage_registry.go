@@ -69,9 +69,23 @@ func coverageRegistryRoutes(tb testing.TB) []RouteRef {
 	}{nil, nil}
 
 	svc, err := registryservice.New(registryservice.Config{
-		Store: store, Keys: keys, Verifier: verifier, Inspector: verifier, Blobs: struct{ blob.Store }{nil},
-		Namespaces: coverageRegistryNamespaces{}, Audit: coverageAuditStore{}, Logger: slog.New(slog.DiscardHandler),
-		OnAuditFailure: func() {}, Now: nil, MaxArchiveBytes: 0, MaxReleaseBytes: 0, MaxModuleArchiveBytes: 0,
+		Store:                 store,
+		Keys:                  keys,
+		Verifier:              verifier,
+		Inspector:             verifier,
+		Blobs:                 struct{ blob.Store }{nil},
+		Namespaces:            coverageRegistryNamespaces{},
+		Authorizer:            coverageAuthorizer{},
+		Audit:                 coverageAuditStore{},
+		ServerAudit:           coverageAuditStore{},
+		DenialLimiter:         nil,
+		Logger:                slog.New(slog.DiscardHandler),
+		OnAuditFailure:        func() {},
+		Now:                   nil,
+		MaxArchiveBytes:       0,
+		MaxReleaseBytes:       0,
+		MaxModuleArchiveBytes: 0,
+		MaxPluginSpools:       0,
 	})
 	if err != nil {
 		tb.Fatalf("registry service: %v", err)
@@ -189,6 +203,22 @@ func registryAllowEntries() []AllowEntry {
 			CoveringTest: moduleTest,
 			Reason:       moduleProtocolWhy,
 		},
+	}
+}
+
+// registryPluginAllowEntries covers the routes of the private Pulumi plugin
+// registry. No CLI calls them: the steps of TestPulumiPlugin call each of them
+// over HTTP with a personal access token, and check the stored archive bytes.
+func registryPluginAllowEntries() []AllowEntry {
+	const (
+		base = "/api/dustpan/v1/namespaces/{namespace}/registry/plugins"
+		test = "TestPulumiPlugin"
+		why  = "Client route: no CLI calls it. The steps of TestPulumiPlugin call it over HTTP with a personal access token, and check the stored archive bytes."
+	)
+
+	return []AllowEntry{
+		{Method: http.MethodPut, Path: base + "/{name}/versions/{version}", CoveringTest: test, Reason: why},
+		{Method: http.MethodGet, Path: base + "/{file}", CoveringTest: test, Reason: why},
 	}
 }
 

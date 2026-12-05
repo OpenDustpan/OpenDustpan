@@ -10,6 +10,8 @@ import (
 	"unicode/utf8"
 
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/pkg/blob"
+	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -362,8 +364,24 @@ type Scan struct {
 	Counts    ScanCounts
 }
 
+// ScanCompletion is one end of a running sweep with a report. Claim names the
+// durable claim that holds the sweep. Event is only ScanEventUploaded or
+// ScanEventFail. ReportKey is empty for fail and a valid blob key of the sweep
+// for uploaded.
+type ScanCompletion struct {
+	Namespace namespace.Name
+	ID        string
+	Claim     durable.Claim
+	Event     ScanEvent
+	ReportKey string
+	Update    ScanUpdate
+}
+
 // maxSubjectLength bounds the principal subject that starts a sweep.
 const maxSubjectLength = 255
+
+// maxReasonLength bounds the reason of a completion.
+const maxReasonLength = 255
 
 // Valid reports whether k is a kind of sweep: ScanCloud or ScanState.
 func (k ScanKind) Valid() bool {
@@ -427,6 +445,80 @@ func CheckAdvance(a ScanAdvance) error {
 	default:
 		return fmt.Errorf("%w: event %q", ErrInvalidScan, a.Event)
 	}
+}
+
+// CheckCompletion reports whether c is a valid report completion: uploaded or
+// fail, with a claim token and a valid key of the report of the sweep for
+// uploaded, and with no key for fail. The reason is at most 255 bytes. It
+// returns ErrInvalidScan.
+func CheckCompletion(c ScanCompletion) error {
+	if _, err := namespace.ParseName(c.Namespace.String()); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidScan, err)
+	}
+
+	if !ident.Valid(c.ID, maxNameLength) {
+		return fmt.Errorf("%w: sweep ID %q", ErrInvalidScan, c.ID)
+	}
+
+	if c.Claim.Token == 0 {
+		return fmt.Errorf("%w: the completion names no claim", ErrInvalidScan)
+	}
+
+	if c.Claim.Operation == "" {
+		return fmt.Errorf("%w: the claim of the completion names no operation", ErrInvalidScan)
+	}
+
+	// Defense in depth: the report store writes only the fixed sentences of
+	// refusalReason, so its reasons are far below this bound. This check stays so
+	// that a new caller cannot store a long reason in the sweep or in the failure
+	// of the durable operation. It does not rely on refusalReason in the report
+	// path, on the audit log or on the column of the store.
+	if len(c.Update.Reason) > maxReasonLength {
+		return fmt.Errorf("%w: the reason is longer than %d bytes", ErrInvalidScan, maxReasonLength)
+	}
+
+	switch c.Event {
+	case ScanEventUploaded:
+		if err := checkCompletionReportKey(c); err != nil {
+			return err
+		}
+	case ScanEventFail:
+		if c.ReportKey != "" {
+			return fmt.Errorf("%w: a failed completion holds no report key", ErrInvalidScan)
+		}
+	case ScanEventDispatch, ScanEventClaim, ScanEventRelease, ScanEventMatched, ScanEventCancel,
+		ScanEventExpire:
+		return fmt.Errorf("%w: event %q", ErrInvalidScan, c.Event)
+	default:
+		return fmt.Errorf("%w: unknown event %q", ErrInvalidScan, c.Event)
+	}
+
+	return nil
+}
+
+func checkCompletionReportKey(c ScanCompletion) error {
+	if c.ReportKey == "" {
+		return fmt.Errorf("%w: an uploaded completion needs a report key", ErrInvalidScan)
+	}
+
+	key, err := blob.ParseKey(c.ReportKey)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidScan, err)
+	}
+
+	want := SweepReportPrefix(c.Namespace.String(), c.ID)
+	// The key needs an attempt segment after the prefix.
+	if !strings.HasPrefix(key.String(), want) || len(key.String()) == len(want) {
+		return fmt.Errorf("%w: the report key is not of the sweep", ErrInvalidScan)
+	}
+
+	return nil
+}
+
+// SweepReportPrefix returns the key prefix of the reports of the sweep id in
+// the namespace ns.
+func SweepReportPrefix(ns, id string) string {
+	return "namespaces/" + ns + "/sweeps/" + id + "/reports/"
 }
 
 // validSubject reports whether s is 1 to maxSubjectLength bytes of valid

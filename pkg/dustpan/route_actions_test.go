@@ -78,6 +78,7 @@ var rootPrefixes = map[string]string{
 	"/api/v2/":        "tfe",
 	"/tofu/state/":    "tofuhttp",
 	"/api/server/":    "server",
+	"/api/agent/":     "server",
 	"/api/":           "pulumi",
 	"/oidc/":          "issuer",
 	"/webhooks/":      "githostwebhook",
@@ -463,6 +464,43 @@ func TestEveryRouteDeclaresActionsOrIsPublic(t *testing.T) {
 
 	if problems := checkRouteActions(publicRoutes, shapes...); len(problems) > 0 {
 		t.Fatalf("routes that break the rule:\n%s", strings.Join(problems, "\n"))
+	}
+}
+
+// TestClaimRoutesDeclareActions proves that the apply claim routes of a server
+// with a claim registry have a row in a route table, that the row is not
+// public, and that the row names at least one enforced action field. The
+// general check above skips a route that the server does not list, so this
+// test fails if the claim routes disappear from the every-module server.
+func TestClaimRoutesDeclareActions(t *testing.T) {
+	t.Parallel()
+
+	facts := factsOf(t, newEveryModuleServer(t))
+
+	rows := map[string]dustpan.RouteDeclaration{}
+	for _, d := range facts.declarations {
+		rows[d.Pattern] = d
+	}
+
+	for _, pattern := range []string{
+		"POST /runner/v1/workspaces/{id}/claims",
+		"GET /runner/v1/workspaces/{id}/claims",
+		"POST /runner/v1/workspaces/{id}/claims/{claimID}/renew",
+	} {
+		row, ok := rows[pattern]
+		if !ok {
+			t.Errorf("%s: no row in a route table", pattern)
+
+			continue
+		}
+
+		if row.Scope == dustpan.RouteScopePublic {
+			t.Errorf("%s: the row has the public scope", pattern)
+		}
+
+		if len(row.EnforcedFields) == 0 {
+			t.Errorf("%s: the row of %s names no enforced action field", pattern, row.Adapter)
+		}
 	}
 }
 
@@ -998,6 +1036,7 @@ func newDiscoveryServer(t *testing.T, st *sqlite.Store, blobs *fs.Store, at time
 		dustpan.WithBlobStore(blobs),
 		dustpan.WithInventoryReader(st),
 		dustpan.WithAuthenticator(tokenMapAuthenticator{tokens: tokens}),
+		dustpan.WithSettings(st.SettingStore(), access.SettingDeclarations(), nil),
 		dustpan.WithClock(at.UTC),
 	)...)
 	if serverErr != nil {

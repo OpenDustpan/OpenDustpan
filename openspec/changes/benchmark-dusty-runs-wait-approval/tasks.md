@@ -1,6 +1,6 @@
 ## 0. Confirm against the code first
 
-- [ ] 0.0 BLOCKED: needs a model adapter on main. Tasks 1.2 to 1.5 need a running server with a real model and a token ledger, but no adapter implements the port `Model` (internal/agent/model.go:64), internal/agent has no production importer, and no open change wires a model adapter (the changes of M10 list the model connection as out of scope). Check: a change that wires a model adapter is merged, and this change names it in "Depends on".
+- [ ] 0.0 Stop with BLOCKED when agent-model-adapters or dusty-run-names-delegation is still an open change on main. Tasks 1.2 to 1.5 need a running server with a real model and a token ledger: the model comes from the adapter of the port Model (read, not changed) that agent-model-adapters adds, and the run routes, the SQL adapter of the run store and the turn kind of the server come from dusty-run-names-delegation. The fakes internal/agent/agenttest/model.go and internal/agent/agenttest/agenttest_test.go stay as they are. No route: the task reads the code only. Check: both changes are archived on main, and `grep -rn "func NewModel" internal/agent` prints one line.
 - [ ] 0.1 Confirm against the code first: read each fact of "What main already does" at its file, line and function on the current main, and record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
 
 ## 1. Benchmark runs
@@ -14,5 +14,5 @@
 ## 2. Definition of done
 
 - [ ] 2.1 Add the new file docs/explanation/dusty-wait-benchmark.md with method, numbers and recommendation. Check: The file exists and holds method, survey, tables, matrix and one recommended pattern.
-- [ ] 2.2 Check that the note repeats from the docs page alone. Check: A second reader repeats the setup from the note and reproduces each table.go runs each command of the docs page against the e2e test server).
+- [ ] 2.2 Check that the note repeats from the docs page alone. No route: the check reads the note and repeats its setup on a local dev server build only, and no HTTP route of main is called. Check: A second reader repeats the setup from the note and reproduces each table.
 - [ ] 2.3 Run the docs lint. Check: `make docs-lint` reports zero findings.

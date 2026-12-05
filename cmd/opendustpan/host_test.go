@@ -20,7 +20,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/dustpan"
-	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/installation"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -238,16 +237,17 @@ func checkHostToken(ctx context.Context, t *testing.T, st *sqlite.Store, token, 
 			Principals:  nil,
 			Collections: nil,
 			Units:       nil,
+			Settings:    access.FixedSettings(true),
 		},
 		Store:      st,
+		Audit:      st,
 		Principals: st,
 		TempAdmins: st,
-		Freshness:  nil,
+		Guard:      noFreshStepGuard(t),
 		Authorizer: nil,
 		Logger:     nil,
 		Now:        nil,
 		NewID:      nil,
-		Guard:      freshstep.Guard{},
 	})
 	if err != nil {
 		t.Fatalf("access token service: %v", err)
@@ -369,16 +369,17 @@ func TestHostWorksWhileBreakGlassDisableIsRefused(t *testing.T) {
 			Principals:  nil,
 			Collections: nil,
 			Units:       nil,
+			Settings:    access.FixedSettings(true),
 		},
 		Store:      st,
+		Audit:      st,
 		Principals: st,
 		TempAdmins: st,
-		Freshness:  nil,
+		Guard:      noFreshStepGuard(t),
 		Authorizer: nil,
 		Logger:     nil,
 		Now:        nil,
 		NewID:      nil,
-		Guard:      freshstep.Guard{},
 	})
 	if err != nil {
 		st.close()
@@ -420,16 +421,17 @@ func TestHostWorksWhileBreakGlassDisableIsRefused(t *testing.T) {
 			Principals:  nil,
 			Collections: nil,
 			Units:       nil,
+			Settings:    access.FixedSettings(true),
 		},
 		Store:      checkSt,
+		Audit:      checkSt,
 		Principals: checkSt,
 		TempAdmins: checkSt,
-		Freshness:  nil,
+		Guard:      noFreshStepGuard(t),
 		Authorizer: nil,
 		Logger:     nil,
 		Now:        nil,
 		NewID:      nil,
-		Guard:      freshstep.Guard{},
 	})
 	if err != nil {
 		t.Fatalf("access token service: %v", err)
@@ -535,16 +537,17 @@ func setHostMaxLifetime(ctx context.Context, t *testing.T, db string, capped tim
 			Principals:  nil,
 			Collections: nil,
 			Units:       nil,
+			Settings:    access.FixedSettings(true),
 		},
 		Store:      st,
+		Audit:      st,
 		Principals: st,
 		TempAdmins: st,
-		Freshness:  nil,
+		Guard:      noFreshStepGuard(t),
 		Authorizer: nil,
 		Logger:     nil,
 		Now:        nil,
 		NewID:      nil,
-		Guard:      freshstep.Guard{},
 	})
 	if err != nil {
 		t.Fatalf("access token service: %v", err)
@@ -776,12 +779,37 @@ func requireHostCleanup(ctx context.Context, t *testing.T, db string) {
 		t.Fatalf("list grants after a failed run: %v", err)
 	}
 
-	if total != 0 || len(listed) != 0 {
-		t.Fatalf("grants after a failed run = %+v, want none live", listed)
-	}
+	requireOnlySeededGrants(t, listed, total)
 
 	if list, err := st.ListTempAdmins(ctx); err != nil || len(list) != 0 {
 		t.Fatalf("records after a failed run = %+v, %v; want none", list, err)
+	}
+}
+
+// requireOnlySeededGrants proves that the grants on the installation are the
+// seeded ones alone: the baseline seeds one grant on the installation for each
+// housekeeping purpose that acts on it, and a failed run adds no other grant.
+func requireOnlySeededGrants(t *testing.T, listed []access.ListedGrant, total int64) {
+	t.Helper()
+
+	seeded := make(map[string]string)
+
+	for _, p := range principal.HousekeepingPurposes() {
+		if p.ActsOnInstallation() {
+			seeded["principal:"+p.ID()] = p.InstallationRole()
+		}
+	}
+
+	if int(total) != len(seeded) || len(listed) != len(seeded) {
+		t.Fatalf("grants after a failed run = %+v (total %d), want only the %d seeded grants",
+			listed, total, len(seeded))
+	}
+
+	for i := range listed {
+		g := &listed[i].Grant
+		if role, ok := seeded[g.Subject.String()]; !ok || role != g.Role {
+			t.Fatalf("grant after a failed run = %+v, want only the seeded grants", g)
+		}
 	}
 }
 
@@ -807,16 +835,17 @@ func requireHostRetry(ctx context.Context, t *testing.T, st store) {
 			Principals:  nil,
 			Collections: nil,
 			Units:       nil,
+			Settings:    access.FixedSettings(true),
 		},
 		Store:      st,
+		Audit:      st,
 		Principals: st,
 		TempAdmins: st,
-		Freshness:  nil,
+		Guard:      noFreshStepGuard(t),
 		Authorizer: nil,
 		Logger:     nil,
 		Now:        nil,
 		NewID:      nil,
-		Guard:      freshstep.Guard{},
 	})
 	if err != nil {
 		t.Fatalf("access token service: %v", err)

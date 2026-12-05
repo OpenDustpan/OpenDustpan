@@ -9,6 +9,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -67,6 +68,10 @@ type ReconcilerConfig struct {
 	// production installation that matches no dev subject, and then no
 	// signature counts: fail closed.
 	Approvers gate.ApproverPolicy
+	// FreshGuard tells whether the gate of a queued job counts an approval that
+	// records auth none. Make it with NewFreshGuard. The zero value requires
+	// the step: fail closed.
+	FreshGuard freshstep.Guard
 	// Batch is the number of jobs that one query reads. Zero takes
 	// DefaultReconcileBatch.
 	Batch int
@@ -369,7 +374,7 @@ func (run *reconcileRun) dispatchJob(ctx context.Context, j *Job) error {
 
 	p := &j.Phases[j.Current]
 
-	status := GatesStatus(p.Gates, p.Approvals, j.StartedBy, run.r.cfg.Approvers)
+	status := GatesStatus(p.Gates, p.Approvals, j.StartedBy, run.r.cfg.Approvers, run.r.cfg.FreshGuard.Required(ctx))
 	if status == GateOpen {
 		return run.dispatch(ctx, j)
 	}
@@ -385,8 +390,84 @@ func (run *reconcileRun) dispatchJob(ctx context.Context, j *Job) error {
 	return nil
 }
 
-// dispatch applies EventDispatch to j.
+// checkFreeze refuses the dispatch of the current phase of j when a freeze of
+// its namespace is active and j has no break-glass.
+//
+// Defense in depth: the store refuses a change dispatch in a freeze in the
+// transaction of the dispatch. This check stays so that a store that misses the
+// rule never dispatches a job in a freeze. It does not rely on the store.
+// The freezes come from the job store. A store that is no FreezeStore reads no
+// freeze, so the reconcile dispatches no job that changes a unit: fail closed.
+func (run *reconcileRun) checkFreeze(ctx context.Context, j *Job) error {
+	freezes, ok := run.r.cfg.Store.(FreezeStore)
+	if !ok {
+		return ErrNoFreezeStore
+	}
+
+	freezeGate, err := NewFreezeGate(ctx, freezes, j.Spec.Unit.Namespace(), run.now)
+	if err != nil {
+		return err
+	}
+
+	return freezeGate.Allow(j.Phases[j.Current].Kind, j.BreakGlass)
+}
+
+// denyFrozen writes the denial entry of a dispatch that a freeze refused, with
+// recordFrozen's text, in one fenced transaction. The job stays queued. A
+// refusal that is not ErrFrozen gets the fixed reason of gateFailureReason,
+// and its raw error goes to the log only: a raw error can hold a line break or
+// more text than the limit of an audit reason. A store that cannot write the
+// entry, or a failed write, is logged and counted for the job: the dispatch
+// stays refused.
+func (run *reconcileRun) denyFrozen(ctx context.Context, j *Job, refusal error) {
+	denier, ok := run.r.cfg.Store.(StartDenier)
+	if !ok {
+		run.fail(j, "dispatch", fmt.Errorf("%w; the store records no denied start, so no denial entry is written",
+			refusal))
+
+		return
+	}
+
+	action, err := reconcileAction(j)
+	if err != nil {
+		run.fail(j, "dispatch", err)
+
+		return
+	}
+
+	fence, err := run.fence(ctx, j.Spec.Unit.Namespace())
+	if err != nil {
+		run.skip(j, err)
+
+		return
+	}
+
+	reason := "dispatch refused: "
+	if errors.Is(refusal, ErrFrozen) {
+		reason += frozenReason(refusal)
+	} else {
+		reason += gateFailureReason(refusal)
+		run.r.cfg.Log.WarnContext(ctx, "job reconcile could not check the freezes of a job",
+			slog.String("job", string(j.ID)), slog.String("error", refusal.Error()))
+	}
+	denial := run.entry(j, action, reason)
+	denial.Outcome = audit.OutcomeDenied
+
+	if err := denier.DenyStart(ctx, fence, denial); err != nil {
+		run.fail(j, "dispatch", fmt.Errorf("%w; the denial entry is not written: %w", refusal, err))
+	}
+}
+
+// dispatch applies EventDispatch to j. A freeze leaves the job queued and
+// writes one denial entry for each refusal, with the reason of the refusal.
 func (run *reconcileRun) dispatch(ctx context.Context, j *Job) error {
+	if err := run.checkFreeze(ctx, j); err != nil {
+		run.res.Waiting++
+		run.denyFrozen(ctx, j, err)
+
+		return nil
+	}
+
 	c := Change{
 		Job: j.ID, Version: j.Version, Event: EventDispatch, Wait: WaitNone, Reason: "", Dispatch: dispatchOf(j),
 		PlanNotBefore: time.Time{}, Executor: "", Claim: nil, Delivery: nil, MergedAt: time.Time{}, Approval: nil,

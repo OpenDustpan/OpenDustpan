@@ -144,10 +144,12 @@ func pgCopyTables() []pgCopyTable {
 	tables = append(tables, pgCopySinkTables()...)
 	tables = append(tables, pgCopyTriggerTables()...)
 	tables = append(tables, pgCopyItemKeyTables()...)
+	tables = append(tables, pgCopyRedactionTables()...)
 	tables = append(tables, pgCopySettingTables()...)
 	tables = append(tables, pgCopySelfServiceTables()...)
 	tables = append(tables, pgCopyQuotaTables()...)
 	tables = append(tables, pgCopyTrustRuleTables()...)
+	tables = append(tables, pgCopyAgentRecordTables()...)
 	tables = append(tables, pgCopyBreakGlassReviewTables()...)
 	tables = append(tables, pgCopyUnmanagedTables()...)
 	tables = append(tables, pgCopyProxyRuleTables()...)
@@ -570,7 +572,7 @@ func pgProfileOpenSessionColumns() []string {
 // backup.EmptiedTables. CheckCoverage compares each list with the live
 // columns.
 func pgEmptiedTables() []pgCopyTable {
-	return append(pgEmptiedBaseTables(), pgCopyClaimTables()...)
+	return slices.Concat(pgEmptiedBaseTables(), pgEmptiedAgentTables(), pgCopyClaimTables())
 }
 
 // pgEmptiedBaseTables lists the emptied tables that are not claim tables.
@@ -646,6 +648,17 @@ func pgEmptiedBaseTables() []pgCopyTable {
 	}
 }
 
+// pgEmptiedAgentTables lists the emptied tables of the agent connection.
+func pgEmptiedAgentTables() []pgCopyTable {
+	return []pgCopyTable{
+		{
+			table:   "agent_connection_pending",
+			columns: []string{"probe_id", pgColProxyDocument, pgColVersion, pgColCreatedAtMs},
+			orderBy: []string{"probe_id"},
+		},
+	}
+}
+
 // pgCopyClaimTables holds the COPY columns of the tables of the apply claims.
 // A backup leaves them out.
 func pgCopyClaimTables() []pgCopyTable {
@@ -660,6 +673,7 @@ func pgCopyClaimTables() []pgCopyTable {
 			columns: []string{
 				"id", pgColWorkspaceID, pgColSeq, "base", "addresses", sinkColPrincipal, "job_id", "trigger_name",
 				pgColState, "started_at_ms", pgColEndedAtMs, "lease_ends_at_ms", "renewed_at_ms",
+				"blocker_id", "overlap_address",
 			},
 			orderBy: []string{"id"},
 		},
@@ -829,6 +843,38 @@ func pgCopyGrantTables() []pgCopyTable {
 		{
 			table:   "session_policy",
 			columns: []string{"id", "idle_ms", "max_length_ms", pgColUpdatedAtMs, "token_freshness_ms"},
+			orderBy: []string{"id"},
+		},
+		{
+			table: "agent_secret_items",
+			columns: []string{
+				sinkColRef, pgColName, sinkColCiphertext, pgColCreatedAtMs, "changed_at_ms", agentColLastUsedAtMs,
+			},
+			orderBy: []string{sinkColRef},
+		},
+		{
+			table:   "agent_connection_current",
+			columns: []string{sinkColRef, pgColProxyDocument, pgColVersion, pgColCreatedAtMs, "changed_at_ms"},
+			orderBy: []string{sinkColRef},
+		},
+		{
+			table:   "agent_secret_refs",
+			columns: []string{sinkColRef, "secret"},
+			orderBy: []string{sinkColRef, "secret"},
+		},
+		{
+			table:   "agent_egress_allowlist",
+			columns: []string{"id", pgColUpdatedAtMs},
+			orderBy: []string{"id"},
+		},
+		{
+			table:   "agent_egress_allowlist_hosts",
+			columns: []string{"id", agentColHost},
+			orderBy: []string{"id"},
+		},
+		{
+			table:   "agent_egress_allowlist_rules",
+			columns: []string{"id", "cidr", "port", "http"},
 			orderBy: []string{"id"},
 		},
 	}
@@ -2376,7 +2422,7 @@ func checkStagedFeatureRows(ctx context.Context, pool db.DBTX, staging string, r
 		return err
 	}
 
-	if err := checkStagedTrustRules(ctx, pool, staging, restoreAt); err != nil {
+	if err := checkStagedTrustAndAgentRecords(ctx, pool, staging, restoreAt); err != nil {
 		return err
 	}
 
@@ -2385,6 +2431,18 @@ func checkStagedFeatureRows(ctx context.Context, pool db.DBTX, staging string, r
 	}
 
 	return checkStagedForgeLinks(ctx, pool, staging)
+}
+
+// checkStagedTrustAndAgentRecords checks the rows of the staged trust rules
+// and of the agent records and their sponsors.
+func checkStagedTrustAndAgentRecords(
+	ctx context.Context, pool pgQuerier, staging string, restoreAt time.Time,
+) error {
+	if err := checkStagedTrustRules(ctx, pool, staging, restoreAt); err != nil {
+		return err
+	}
+
+	return checkStagedAgentRecords(ctx, pool, staging)
 }
 
 // checkStagedBreakGlassAndUnmanaged checks the rows of the staged break-glass

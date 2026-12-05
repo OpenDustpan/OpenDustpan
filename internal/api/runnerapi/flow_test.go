@@ -1,21 +1,30 @@
 package runnerapi_test
 
 import (
+	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/runnerapi"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 // TestFakeRunnerLifecycle drives the protocol as a runner does: it joins,
@@ -166,6 +175,700 @@ func mustKey(t *testing.T) []byte {
 	}
 
 	return pub
+}
+
+// TestRetryAfterBlockGets401 proves that a retry of the register call with the
+// job token of a job that the overlap refusal blocked answers 401 and stores no
+// second claim. The route runs the real checks of the jobtoken service; the
+// job state that those checks read is copied from the job store after the
+// refusal, so a route that skipped the job state check would not answer 401.
+func TestRetryAfterBlockGets401(t *testing.T) {
+	t.Parallel()
+
+	w := newClaimWorld(t, allowAllAuthorizer{})
+	first := w.registerClaim(t, "job-1", "aws_instance.a", "aws_instance.b")
+
+	refused := w.refuseOverlap(t, "aws_instance.b", "aws_instance.z")
+	if refused.Code != "claim-overlap" || !strings.Contains(refused.Message, first.ID) {
+		t.Fatalf("refusal = %+v, want claim-overlap naming %s", refused, first.ID)
+	}
+
+	wantBlockedJob(t, w, first.ID)
+	w.mirrorJobState(t, "job-2")
+
+	status, raw := w.call(t, http.MethodPost, claimPath(w.wsID), w.bearer("job-2"),
+		registerBody(w, "job-2", "aws_instance.b", "aws_instance.z"))
+	if status != http.StatusUnauthorized {
+		t.Fatalf("retry of job-2 after the block = %d %s, want 401", status, raw)
+	}
+
+	claims := w.listClaims(t)
+	if len(claims.Claims) != 2 {
+		t.Fatalf("claims = %+v, want the accepted claim and one refused claim", claims.Claims)
+	}
+
+	wantRefusedClaim(t, claims.Claims[1], first.ID)
+	wantBlockedJob(t, w, first.ID)
+}
+
+// TestRefusalReachesEndStateForHostileAddress proves that a refusal always
+// reaches its end state. An address at the longest valid size ends the job as
+// blocked: 409, state blocked, and 401 on the retry. A long address and an
+// address with a hidden character get 422 at the first registration, so no
+// claim holds them and no later refusal depends on them. No answer is a 500.
+func TestRefusalReachesEndStateForHostileAddress(t *testing.T) {
+	t.Parallel()
+
+	for name, address := range map[string]string{
+		"256 characters":         strings.Repeat("a", 256),
+		"256 multi-byte letters": strings.Repeat("é", 256),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			wantBlockedAtValidAddress(t, address)
+		})
+	}
+
+	for name, address := range hostileAddresses() {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			wantHostileAddressRefused(t, address)
+		})
+	}
+}
+
+// wantBlockedAtValidAddress registers an accepted claim of job-1 at address,
+// refuses job-2 at the same address with 409, and expects job-2 blocked and its
+// retry answered 401.
+func wantBlockedAtValidAddress(t *testing.T, address string) {
+	t.Helper()
+
+	w := newClaimWorld(t, allowAllAuthorizer{})
+	first := w.registerClaim(t, "job-1", address)
+
+	status, raw := w.call(t, http.MethodPost, claimPath(w.wsID), w.bearer("job-2"),
+		registerBody(w, "job-2", address))
+	if status != http.StatusConflict {
+		t.Fatalf("refusal of job-2 = %d %s, want 409", status, raw)
+	}
+
+	blocked := w.jobOf(t, "job-2")
+	if blocked.State != job.StateBlocked || !strings.HasPrefix(blocked.Reason, "claim "+first.ID+" overlaps ") {
+		t.Fatalf("job-2 = %s, reason %q; want blocked by %s", blocked.State, blocked.Reason, first.ID)
+	}
+
+	w.mirrorJobState(t, "job-2")
+
+	status, raw = w.call(t, http.MethodPost, claimPath(w.wsID), w.bearer("job-2"),
+		registerBody(w, "job-2", address))
+	if status != http.StatusUnauthorized {
+		t.Fatalf("retry of job-2 after the block = %d %s, want 401", status, raw)
+	}
+}
+
+// wantHostileAddressRefused expects 422 for the register of address by each of
+// two jobs, and no stored claim.
+func wantHostileAddressRefused(t *testing.T, address string) {
+	t.Helper()
+
+	w := newClaimWorld(t, allowAllAuthorizer{})
+
+	for _, jobID := range []string{"job-1", "job-2"} {
+		status, raw := w.call(t, http.MethodPost, claimPath(w.wsID), w.bearer(jobID),
+			registerBody(w, jobID, address))
+		if status != http.StatusUnprocessableEntity {
+			t.Fatalf("register of %s = %d %s, want 422", jobID, status, raw)
+		}
+	}
+
+	if n := w.claimCount(t); n != 0 {
+		t.Fatalf("the list holds %d claims, want none", n)
+	}
+}
+
+// mirrorJobState copies the state of the job of jobID from the job store into
+// the token matches that the fake token store serves. The fake keeps the token
+// rows only; the state comes from the job store, and the jobtoken service still
+// runs every check on it.
+func (w *claimWorld) mirrorJobState(t *testing.T, jobID string) {
+	t.Helper()
+
+	state := w.jobOf(t, jobID).State
+
+	for d := range w.tokens.matches {
+		m := w.tokens.matches[d]
+		if string(m.Token.JobID) != jobID {
+			continue
+		}
+
+		m.Claim.JobState = state
+		w.tokens.matches[d] = m
+	}
+}
+
+// applyJobs is the job reader of the apply cases: the job of the OpenTofu
+// workspace unit, with a plan phase at index 0 and the apply phase at index 1.
+type applyJobs struct {
+	*sessionJobs
+
+	unit identity.Object
+}
+
+func (f *applyJobs) Get(ctx context.Context, id job.ID) (job.Job, error) {
+	j, err := f.sessionJobs.Get(ctx, id)
+	if err != nil {
+		return job.Job{}, err
+	}
+
+	j.Spec.Unit = f.unit
+	j.Phases = append(j.Phases, job.Phase{
+		Kind: job.PhaseApply, Operation: string(id), Claims: 1, Executor: "", Steps: nil, StateVersion: "",
+		Plan: nil, Gates: nil, Approvals: nil, StartedAt: time.Time{}, FinishedAt: time.Time{},
+	})
+
+	return j, nil
+}
+
+// applyClaimer hands out the apply phase of the job that the case names.
+type applyClaimer struct {
+	*sessionClaimer
+
+	jobID string
+}
+
+func (c *applyClaimer) Claim(ctx context.Context, req job.ClaimRequest) (job.Assignment, error) {
+	a, err := c.sessionClaimer.Claim(ctx, req)
+	if err != nil {
+		return job.Assignment{}, err
+	}
+
+	a.Claim.Job, a.Claim.Phase = job.ID(c.jobID), 1
+
+	return a, nil
+}
+
+// newApplyEnv serves a handler that uses the claim registry of w, and joins a
+// runner that holds the apply phase of the job jobID. The handler runs the
+// real session checks.
+func newApplyEnv(t *testing.T, w *claimWorld, jobID string) *sessionEnv {
+	t.Helper()
+
+	return newAuditedApplyEnv(t, w, jobID, newTestAudit())
+}
+
+// newAuditedApplyEnv is newApplyEnv with the audit log of the handler, so that
+// a test reads the entries of the denials.
+func newAuditedApplyEnv(t *testing.T, w *claimWorld, jobID string, log audit.Store) *sessionEnv {
+	t.Helper()
+
+	jobs := &applyJobs{sessionJobs: newSessionJobs(), unit: w.unit}
+	logs := &syncBuffer{mu: sync.Mutex{}, buf: bytes.Buffer{}}
+	base := &sessionClaimer{opsClaimer: nil, finished: atomic.Int64{}, outcome: atomic.Pointer[job.Outcome]{}}
+
+	e := newEnvServing(t, openSQLite, func(s stores, o *serveOptions) {
+		base.opsClaimer = &opsClaimer{ops: s.operations, released: atomic.Int64{}}
+		o.claimer, o.recorder, o.jobs = &applyClaimer{sessionClaimer: base, jobID: jobID}, jobs, jobs
+		o.logger = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+		o.mutate = func(cfg *runnerapi.Config) {
+			cfg.Claims = w.registry
+			cfg.Audit = log
+		}
+	})
+
+	pool := e.createPool()
+	r := e.newRunner("builder-1")
+
+	if status, body := r.join(pool, e.joinToken(pool)); status != http.StatusOK {
+		t.Fatalf("join = %d %s, want 200", status, body)
+	}
+
+	e.startOperation(pool)
+
+	work := r.poll(2 * time.Second)
+	if work == nil {
+		t.Fatal("poll = 204, want the phase")
+	}
+
+	return &sessionEnv{env: e, jobs: jobs.sessionJobs, claimer: base, logs: logs, pool: pool, runner: r, work: work}
+}
+
+// wantApplyDenied starts the apply session of s and proves that the server
+// answers 409 with the code want, and that nothing of the apply starts: the
+// answer holds no assignment and the recorder got no call.
+func wantApplyDenied(t *testing.T, s *sessionEnv, want string) []byte {
+	t.Helper()
+
+	status, body := s.sendExchange(s.newExchange(s.runner.handoff(s.work.Operation)))
+	if status != http.StatusConflict {
+		t.Fatalf("apply session = %d %s, want 409", status, body)
+	}
+
+	var refusal claimErrorDoc
+
+	decode(t, body, &refusal)
+
+	if refusal.Code != want {
+		t.Fatalf("apply session answer = %s, want the code %s", body, want)
+	}
+
+	var started protocol.SessionResponse
+
+	decode(t, body, &started)
+
+	if started.Session != "" || started.Assignment.Job != "" {
+		t.Fatalf("denied apply session = %s, want no session and no assignment", body)
+	}
+
+	s.jobs.mu.Lock()
+	defer s.jobs.mu.Unlock()
+
+	if len(s.jobs.calls) != 0 {
+		t.Fatalf("recorder calls after the denial = %v, want none", s.jobs.calls)
+	}
+
+	return body
+}
+
+// TestApplyDeniedWithRefusedClaim proves that a job whose claim the overlap
+// refusal rejected cannot start its apply: the session layer answers 409 and
+// names the blocking claim. The route runs the real session checks over the
+// real claim registry.
+func TestApplyDeniedWithRefusedClaim(t *testing.T) {
+	t.Parallel()
+
+	w := newClaimWorld(t, allowAllAuthorizer{})
+	first := w.registerClaim(t, "job-1", "aws_instance.a", "aws_instance.b")
+
+	refused := w.refuseOverlap(t, "aws_instance.b", "aws_instance.z")
+	if refused.Code != protocol.ErrorClaimOverlap {
+		t.Fatalf("refusal = %+v, want the code %s", refused, protocol.ErrorClaimOverlap)
+	}
+
+	wantBlockedJob(t, w, first.ID)
+
+	s := newApplyEnv(t, w, "job-2")
+	body := wantApplyDenied(t, s, protocol.ErrorClaimOverlap)
+
+	if !strings.Contains(string(body), first.ID) {
+		t.Fatalf("denied apply session = %s, want the blocking claim %s", body, first.ID)
+	}
+}
+
+// TestStaleRunnerDeniedAfterLeaseLoss proves that a runner whose accepted claim
+// ended cannot start its apply. The job holds the claim before the end, so the
+// denial comes from the ended claim alone.
+func TestStaleRunnerDeniedAfterLeaseLoss(t *testing.T) {
+	t.Parallel()
+
+	w := newClaimWorld(t, allowAllAuthorizer{})
+	held := w.registerClaim(t, "job-1", "aws_instance.a")
+
+	if err := w.registry.ApplyClaim(t.Context(), workspace.ID(w.wsID), "job-1"); err != nil {
+		t.Fatalf("apply claim before the lease ends = %v, want nil", err)
+	}
+
+	// A claim of a job has no lease of its own: it ends with its job, which is
+	// how the server ends the claim of a runner that it no longer serves.
+	ended, err := w.registry.ReleaseByJob(t.Context(), w.env.fence, "job-1", time.UnixMilli(w.clock.Load()).UTC())
+	if err != nil || ended != 1 {
+		t.Fatalf("release claims of the job = %d, %v; want 1 claim ended", ended, err)
+	}
+
+	if got := w.listedClaim(t, held.ID); got.State != "ended" {
+		t.Fatalf("claim %s after the lease loss = %q, want ended", held.ID, got.State)
+	}
+
+	s := newApplyEnv(t, w, "job-1")
+	wantApplyDenied(t, s, protocol.ErrorClaimRequired)
+}
+
+// TestRefusedRetrySameIdempotent proves that a retry of a refused claim
+// answers the same 409 and stores no second claim.
+func TestRefusedRetrySameIdempotent(t *testing.T) {
+	t.Parallel()
+
+	w := newClaimWorld(t, allowAllAuthorizer{})
+	first := w.registerClaim(t, "job-1", "aws_instance.a")
+
+	firstRefusal := w.refuseOverlap(t, "aws_instance.a")
+	retry := w.refuseOverlap(t, "aws_instance.a")
+	if retry.Code != firstRefusal.Code || retry.Message != firstRefusal.Message {
+		t.Fatalf("retry = %+v, want the same answer %+v", retry, firstRefusal)
+	}
+
+	claims := w.listClaims(t)
+	if len(claims.Claims) != 2 {
+		t.Fatalf("claims = %+v, want the accepted claim and one refused claim", claims.Claims)
+	}
+
+	var refused int
+
+	for i := range claims.Claims {
+		if claims.Claims[i].State == "refused" {
+			refused++
+
+			if claims.Claims[i].Blocker != first.ID {
+				t.Errorf("refused claim blocker = %q, want %s", claims.Claims[i].Blocker, first.ID)
+			}
+		}
+	}
+
+	if refused != 1 {
+		t.Fatalf("claims = %+v, want exactly one refused claim", claims.Claims)
+	}
+}
+
+// TestRefusedClaimAuditEntry proves that the refusal writes one audit entry
+// with the refused claim, the blocking claim and the overlap.
+func TestRefusedClaimAuditEntry(t *testing.T) {
+	t.Parallel()
+
+	w := newClaimWorld(t, allowAllAuthorizer{})
+	first := w.registerClaim(t, "job-1", "aws_instance.a")
+
+	w.refuseOverlap(t, "aws_instance.a")
+
+	claims := w.listClaims(t)
+	if len(claims.Claims) != 2 {
+		t.Fatalf("claims = %+v, want a refused claim", claims.Claims)
+	}
+
+	refused := claims.Claims[1]
+	if refused.State != "refused" {
+		t.Fatalf("claim = %+v, want refused", refused)
+	}
+
+	var found int
+
+	for _, e := range w.store.Entries() {
+		if e.ObjectID != refused.ID {
+			continue
+		}
+
+		found++
+
+		// The address is in a change, not in the reason: an address can be
+		// longer than a reason.
+		hasAddress := slices.ContainsFunc(e.Changes, func(c audit.Change) bool {
+			return c.Key == "overlapAddress" && c.New == "aws_instance.a"
+		})
+		if e.JobID != "job-2" || !strings.Contains(e.Reason, refused.ID) || !strings.Contains(e.Reason, first.ID) ||
+			strings.Contains(e.Reason, "aws_instance.a") || !hasAddress {
+			t.Errorf("entry = %+v, want the refused claim %s, the blocker %s and the address change",
+				e, refused.ID, first.ID)
+		}
+	}
+
+	if found != 1 {
+		t.Fatalf("audit entries for the refused claim = %d, want 1", found)
+	}
+}
+
+// TestClaimReleasedAtEnd proves that a claim over the resource is accepted
+// after the blocking claim ends.
+func TestClaimReleasedAtEnd(t *testing.T) {
+	t.Parallel()
+
+	w := newClaimWorld(t, allowAllAuthorizer{})
+	w.registerClaim(t, "job-1", "aws_instance.a")
+
+	w.refuseOverlap(t, "aws_instance.a")
+
+	now := time.UnixMilli(w.clock.Load()).UTC()
+
+	n, err := w.registry.ReleaseByJob(t.Context(), w.env.fence, "job-1", now)
+	if err != nil || n != 1 {
+		t.Fatalf("release = %d, %v; want one ended claim", n, err)
+	}
+
+	third := w.registerClaim(t, "job-3", "aws_instance.a")
+	checkAccepted(t, w, "claim after the release", third)
+}
+
+// TestBlockedStaysBlockedAfterBlockerEnds proves that the job stays blocked
+// after the accepted claim that blocked it ends.
+func TestBlockedStaysBlockedAfterBlockerEnds(t *testing.T) {
+	t.Parallel()
+
+	w := newClaimWorld(t, allowAllAuthorizer{})
+	w.registerClaim(t, "job-1", "aws_instance.a")
+
+	w.refuseOverlap(t, "aws_instance.a")
+
+	now := time.UnixMilli(w.clock.Load()).UTC()
+
+	if _, err := w.registry.ReleaseByJob(t.Context(), w.env.fence, "job-1", now); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+
+	if got := w.jobOf(t, "job-2"); got.State != job.StateBlocked {
+		t.Fatalf("job after the blocker ended = %s, want blocked", got.State)
+	}
+}
+
+// errBlockDown is the error of a job blocker whose store does not answer.
+var errBlockDown = fmt.Errorf("%w: the job store does not answer", namespace.ErrUnavailable)
+
+// failFirstBlocker fails the first block and passes each later block to the
+// blocker that it wraps.
+type failFirstBlocker struct {
+	runnerapi.JobBlocker
+
+	calls atomic.Int64
+}
+
+func (b *failFirstBlocker) Block(
+	ctx context.Context, id job.ID, blockerClaimID, address string, fence namespace.Fence,
+) error {
+	if b.calls.Add(1) == 1 {
+		return errBlockDown
+	}
+
+	return b.JobBlocker.Block(ctx, id, blockerClaimID, address, fence)
+}
+
+// TestRefusalFailsClosedWhenTheBlockFails proves that a refusal whose job the
+// server could not block is not answered as a refusal: the runner gets an
+// error and retries, the job is not blocked, and the retry blocks the job and
+// answers the stored refusal.
+func TestRefusalFailsClosedWhenTheBlockFails(t *testing.T) {
+	t.Parallel()
+
+	blocker := &failFirstBlocker{JobBlocker: nil, calls: atomic.Int64{}}
+	w := newClaimWorldBlocking(t, allowAllAuthorizer{}, func(b runnerapi.JobBlocker) runnerapi.JobBlocker {
+		blocker.JobBlocker = b
+
+		return blocker
+	})
+	first := w.registerClaim(t, "job-1", "aws_instance.a", "aws_instance.b")
+
+	status, raw := w.call(t, http.MethodPost, claimPath(w.wsID), w.bearer("job-2"),
+		registerBody(w, "job-2", "aws_instance.b"))
+	if status == http.StatusConflict || status < http.StatusInternalServerError {
+		t.Fatalf("refusal with a failed block = %d %s, want a server error", status, raw)
+	}
+
+	if got := w.jobOf(t, "job-2").State; got == job.StateBlocked {
+		t.Fatalf("job after the failed block = %s, want not blocked", got)
+	}
+
+	retry := w.refuseOverlap(t, "aws_instance.b")
+	if retry.Code != protocol.ErrorClaimOverlap || !strings.Contains(retry.Message, first.ID) {
+		t.Fatalf("retry = %+v, want the refusal by %s", retry, first.ID)
+	}
+
+	wantBlockedJob(t, w, first.ID)
+}
+
+// TestRefusedClaimReadDeniedWhenTheJobIsGone proves that the read of a refused
+// claim checks the job of the claim, not the workspace: a refused claim whose
+// job the server cannot read is denied, also to a caller that holds every
+// action on the workspace.
+func TestRefusedClaimReadDeniedWhenTheJobIsGone(t *testing.T) {
+	t.Parallel()
+
+	w := newClaimWorld(t, allowAllAuthorizer{})
+	first := w.registerClaim(t, "job-1", "aws_instance.a")
+
+	// The refusal is stored before the block, and the block of a job that
+	// does not exist fails.
+	status, raw := w.call(t, http.MethodPost, claimPath(w.wsID), w.bearer("job-4"),
+		registerBody(w, "job-4", "aws_instance.a"))
+	if status == http.StatusConflict || status == http.StatusCreated {
+		t.Fatalf("claim of a job that does not exist = %d %s, want an error", status, raw)
+	}
+
+	status, raw = w.call(t, http.MethodGet, claimPath(w.wsID), w.bearer("job-1"), nil)
+	if status != http.StatusNotFound {
+		t.Fatalf("list with the refused claim of a missing job = %d %s, want 404", status, raw)
+	}
+
+	if strings.Contains(string(raw), first.ID) || strings.Contains(string(raw), "aws_instance.a") {
+		t.Fatalf("list answer %s names the blocker or the address", raw)
+	}
+}
+
+// TestRefusedClaimReadDeniedWithoutJobRead proves that a caller that may
+// read the workspace but not its jobs learns neither the blocker nor the
+// address of a refused claim.
+func TestRefusedClaimReadDeniedWithoutJobRead(t *testing.T) {
+	t.Parallel()
+
+	w := newClaimWorld(t, denyJobReadAuthorizer{})
+	first := w.registerClaim(t, "job-1", "aws_instance.a")
+
+	w.refuseOverlap(t, "aws_instance.a")
+
+	status, raw := w.call(t, http.MethodGet, claimPath(w.wsID), w.bearer("job-1"), nil)
+	if status != http.StatusNotFound {
+		t.Fatalf("list without job:read = %d %s, want 404", status, raw)
+	}
+
+	if strings.Contains(string(raw), first.ID) || strings.Contains(string(raw), "aws_instance.a") {
+		t.Fatalf("list answer %s names the blocker or the address", raw)
+	}
+}
+
+// deniedEntries returns the entries of log with the outcome denied and the
+// action action.
+func deniedEntries(t *testing.T, log *testAudit, action string) []audit.Entry {
+	t.Helper()
+
+	listing, err := log.List(t.Context(), "", audit.Page{Size: 0, Before: 0})
+	if err != nil {
+		t.Fatalf("list audit entries: %v", err)
+	}
+
+	var out []audit.Entry
+
+	for i := range listing.Entries {
+		if e := &listing.Entries[i]; e.Action == action && e.Outcome == audit.OutcomeDenied {
+			out = append(out, *e)
+		}
+	}
+
+	return out
+}
+
+// TestApplyDenialAuditedAtSession proves that each denial of the apply start at
+// the session layer writes one audit entry with the outcome denied, the runner
+// as the actor, the job ID, the phase and the claim state or the blocking
+// claim.
+func TestApplyDenialAuditedAtSession(t *testing.T) {
+	t.Parallel()
+
+	t.Run("claim-overlap", func(t *testing.T) {
+		t.Parallel()
+
+		w := newClaimWorld(t, allowAllAuthorizer{})
+		first := w.registerClaim(t, "job-1", "aws_instance.a")
+		w.refuseOverlap(t, "aws_instance.a")
+
+		wantSessionDenialEntry(t, w, "job-2", protocol.ErrorClaimOverlap,
+			[]string{"claim-overlap", first.ID, "phase 1", "claim state refused"})
+	})
+
+	t.Run("claim-required", func(t *testing.T) {
+		t.Parallel()
+
+		w := newClaimWorld(t, allowAllAuthorizer{})
+
+		wantSessionDenialEntry(t, w, "job-3", protocol.ErrorClaimRequired,
+			[]string{"claim-required", "phase 1", "claim state none"})
+	})
+}
+
+// wantSessionDenialEntry starts the apply session of jobID, expects the denial
+// with the code, and expects one audit entry with the outcome denied, the
+// runner as the actor, the job ID and each text of wants in its reason.
+func wantSessionDenialEntry(t *testing.T, w *claimWorld, jobID, code string, wants []string) {
+	t.Helper()
+
+	log := newTestAudit()
+	s := newAuditedApplyEnv(t, w, jobID, log)
+	wantApplyDenied(t, s, code)
+
+	entries := deniedEntries(t, log, string(job.ActionRunnerClaim))
+	if len(entries) != 1 {
+		t.Fatalf("denied entries = %d, want 1", len(entries))
+	}
+
+	e := entries[0]
+	if e.Subject != s.runner.id || e.JobID != jobID {
+		t.Fatalf("entry = %+v, want runner %s and job %s", e, s.runner.id, jobID)
+	}
+
+	for _, want := range wants {
+		if !strings.Contains(e.Reason, want) {
+			t.Fatalf("entry reason = %q, want it to hold %q", e.Reason, want)
+		}
+	}
+}
+
+// newClaimWorldAudited opens a claim world whose handler writes its entries to
+// log.
+func newClaimWorldAudited(t *testing.T, authz identity.Authorizer, log audit.Store) *claimWorld {
+	t.Helper()
+
+	return newClaimWorldWith(t, authz, func(b runnerapi.JobBlocker) runnerapi.JobBlocker { return b },
+		func(cfg *runnerapi.Config) { cfg.Audit = log })
+}
+
+// downAudit is an audit log that refuses every append.
+type downAudit struct {
+	*testAudit
+}
+
+// Append implements audit.Store.
+func (downAudit) Append(context.Context, namespace.Fence, audit.Entry) (audit.Entry, error) {
+	return audit.Entry{}, namespace.ErrUnavailable
+}
+
+// AppendServer implements audit.ServerStore.
+func (downAudit) AppendServer(context.Context, audit.Entry) (audit.Entry, error) {
+	return audit.Entry{}, namespace.ErrUnavailable
+}
+
+// TestDenialAuditFailureStillDenies proves that an audit log that does not
+// answer does not turn a denial into an allow: the apply start and the read of
+// a refused claim stay denied, with the same answers.
+func TestDenialAuditFailureStillDenies(t *testing.T) {
+	t.Parallel()
+
+	t.Run("apply start", func(t *testing.T) {
+		t.Parallel()
+
+		w := newClaimWorld(t, allowAllAuthorizer{})
+		s := newAuditedApplyEnv(t, w, "job-3", downAudit{testAudit: newTestAudit()})
+
+		wantApplyDenied(t, s, protocol.ErrorClaimRequired)
+	})
+
+	t.Run("read of a refused claim", func(t *testing.T) {
+		t.Parallel()
+
+		w := newClaimWorldAudited(t, denyJobReadAuthorizer{}, downAudit{testAudit: newTestAudit()})
+		w.registerClaim(t, "job-1", "aws_instance.a")
+		w.refuseOverlap(t, "aws_instance.a")
+
+		status, raw := w.call(t, http.MethodGet, claimPath(w.wsID), w.bearer("job-1"), nil)
+		if status != http.StatusNotFound {
+			t.Fatalf("list without job:read and with a failing audit log = %d %s, want 404", status, raw)
+		}
+	})
+}
+
+// TestRefusedClaimReadDenialAudited proves that the denied read of a refused
+// claim writes one audit entry with the outcome denied, the principal, the
+// workspace and the action job:read.
+func TestRefusedClaimReadDenialAudited(t *testing.T) {
+	t.Parallel()
+
+	log := newTestAudit()
+	w := newClaimWorldAudited(t, denyJobReadAuthorizer{}, log)
+	w.registerClaim(t, "job-1", "aws_instance.a")
+	w.refuseOverlap(t, "aws_instance.a")
+
+	status, raw := w.call(t, http.MethodGet, claimPath(w.wsID), w.bearer("job-1"), nil)
+	if status != http.StatusNotFound {
+		t.Fatalf("list without job:read = %d %s, want 404", status, raw)
+	}
+
+	entries := deniedEntries(t, log, string(identity.ActionJobRead))
+	if len(entries) != 1 {
+		t.Fatalf("denied entries = %d, want 1", len(entries))
+	}
+
+	e := entries[0]
+	if e.Subject != "ada" || e.Object != w.unit.String() || e.ObjectID != w.wsID || e.Namespace != w.unit.Namespace() {
+		t.Fatalf("entry = %+v, want principal ada on workspace %s", e, w.wsID)
+	}
+
+	if !strings.Contains(e.Reason, "refused claim") {
+		t.Fatalf("entry reason = %q, want it to name the refused claim", e.Reason)
+	}
 }
 
 // TestCancelReachesTheRunner proves the heartbeat and the renewal tell a

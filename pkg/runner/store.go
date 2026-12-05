@@ -244,10 +244,28 @@ type SessionStore interface {
 	UseNonce(ctx context.Context, subject, nonce string, expires, now time.Time) error
 }
 
+// SweepClaimStore is the persistence port of the claim of a sweep. The SQL
+// store adapters implement it on the database of the pools and the durable
+// operations, so one transaction reads the pool and claims the operation.
+type SweepClaimStore interface {
+	// ClaimSweep claims one operation of SweepKind(pool) for req.Owner with
+	// req.Lease, as durable.Store.Claim does. In the same transaction, before
+	// the claim, it reads the stored pool, checks it with CheckSweepClaim and
+	// checks fence. It returns ErrNotFound for an unknown pool, the error of
+	// CheckSweepClaim (ErrInvalid for a pool that does not run sweeps, a fence
+	// of another namespace or a kind of another pool), ErrInvalid for a
+	// request that durable.ClaimRequest.Validate refuses, namespace.ErrFenced
+	// for a stale fence, and durable.ErrNoWork when no sweep of the pool can
+	// run. On an error it claims nothing.
+	ClaimSweep(
+		ctx context.Context, pool string, req durable.ClaimRequest, fence namespace.Fence,
+	) (durable.Operation, error)
+}
+
 // SweepClaimer is the port through which the runner protocol claims the
 // sweeps of a pool for sweeps, as job.Claimer claims the phases of a pool
-// for jobs. A sweep is a durable operation of SweepKind. The design of
-// sweeps owns the adapter. The protocol adds no rule to it.
+// for jobs. A sweep is a durable operation of SweepKind. The adapter is in
+// pkg/dustpan. The protocol adds no rule to it.
 type SweepClaimer interface {
 	// Claim takes one sweep of req.Kinds that can run, and returns its
 	// work and the fence of the namespace of the pool. It returns
@@ -266,8 +284,9 @@ type SweepClaimer interface {
 	// Report stores the report of the sweep from r, and ends the claim and
 	// the operation in one transaction: the upload of the report is the
 	// end of a sweep. It returns ErrClaimLost when c is not live, and
-	// ErrInvalid for a report above the limit of the design of sweeps. It
-	// returns namespace.ErrFenced when the fence is stale.
+	// ErrInvalid for a report above its limit, as
+	// ErrReportTooLarge. It returns namespace.ErrFenced when the fence is
+	// stale.
 	Report(ctx context.Context, c durable.Claim, fence namespace.Fence, r io.Reader) error
 }
 

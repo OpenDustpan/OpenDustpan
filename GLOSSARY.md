@@ -1000,6 +1000,11 @@ The built-in principal of a namespace for a start that no person makes. Its subj
 _Avoid_: Trigger user, robot, bot account
 _Copy says_: "namespace service principal".
 
+**Housekeeping principal**:
+A built-in principal of the kind `service` and the source `builtin`. The server makes one for each automatic task, for example the sweep of expired tokens. Its subject is `housekeeping:<purpose>`. Each one holds one or two roles of its own, through stored grants that a user can list and revoke. Part 3, `housekeeping-principals`, refuses a token and a trust rule for it. A created namespace gets the grants of the housekeeping principals that act inside a namespace.
+_Avoid_: System user, robot, bot account
+_Copy says_: "housekeeping principal".
+
 **Follows trigger**:
 A trigger of the kind `follows`. It names a source unit. After the source applies, a plan of the unit of the trigger starts. A unit of one tool can follow a unit of another tool. The server refuses a cycle of follows triggers when a person saves one. A follows trigger is a declared dependency edge (ADR 153).
 _Avoid_: Downstream run, chained run, pipeline, dependency (an edge that a read of outputs makes is a dependency, ADR 153)
@@ -1499,6 +1504,14 @@ _Avoid_: Level, permission level, role
 **Agent principal**:
 A principal of the kind `agent` (ADR 354). Dusty is one. It holds the grants of its ceiling only and is never a member of a group. It never delegates and never has a fresh authentication. The model connect request makes Dusty, with the administrator as its creator and first sponsor (RFC 121 decision 7). A request of an agent principal is a delegated request: the person and the delegation come first.
 _Avoid_: Bot user, service account, agent identity
+
+**Agent record**:
+The stored record of an agent principal (RFC 121 decisions 1 and 4). It holds the fallback group, the creator, the time and 1 to 5 sponsors. It lives in the table `agent_record`. Its sponsors live in the table `agent_sponsor`. The model connect request makes the one record, with the subject `dusty`. No route makes one. The record, its sponsors and its principal always come from one backup. A restore puts all three back only when the caller holds `server:restore-access`. The restore refuses a backup that separates them.
+_Avoid_: Agent user, bot account, agent profile
+
+**Sponsor**:
+A person that answers for an agent principal (RFC 121 decision 4). Each agent record holds 1 to 5 sponsors. At the connect, each sponsor is a person that is not disabled. The platform does not yet refuse to disable a sponsor. The administrator that connects the model is the creator and the first sponsor. A sponsor is a stored row with the person that added it and the time, so a person can list it and audit it. A service principal cannot sponsor, and a list cannot repeat a sponsor.
+_Avoid_: Owner, approver, contact, agent owner
 
 **Act-as**:
 The right that lets one principal use the authority of another (ADR 70 decisions 1 and 13). The word "act-as right" replaces "delegation" for this right (ADR 354). A delegation of a person to an agent is another record and is not an act-as right (RFC 121 decision 18).

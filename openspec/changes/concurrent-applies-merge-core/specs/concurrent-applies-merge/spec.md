@@ -78,7 +78,7 @@ While a claim is active, the server SHALL reject a state write that carries a mi
 
 #### Scenario: Expired claim is rejected
 - **WHEN** a claim expires between read and commit
-- **THEN** the server rejects the commit with claim-expired and keeps current state unchanged
+- **THEN** the server rejects the commit with 409 and the code claim.ended and keeps current state unchanged
 
 #### Scenario: Foreign claim is rejected
 - **WHEN** an upload carries a claim of another workspace
@@ -167,3 +167,35 @@ When a whole-unit lock holder dies without release, the server SHALL release the
 #### Scenario: Dead holder lock expires
 - **WHEN** a whole-unit lock holder dies without release
 - **THEN** the server releases the lock after its lease and lets the next waiter proceed
+
+### Requirement: Claim liveness at upload
+
+While a claim-bound upload commits, the server SHALL check in the commit transaction, with the namespace fence, that the claim is live.
+
+#### Scenario: Ended claim refuses the upload
+- **WHEN** the claim of a claim-bound version ends between create and commit
+- **THEN** the server answers 409 with the code claim.ended and writes nothing
+
+#### Scenario: Capability after the claim ended
+- **WHEN** a client uses the capability of a claim-bound version after its claim ended
+- **THEN** the server answers 409 with the code claim.ended and cannot write unmerged state with that capability
+
+#### Scenario: Claim ended before the upload
+- **WHEN** the job of a version has only an ended claim on the workspace when the upload arrives
+- **THEN** the server answers 409 with the code claim.ended, not a claim-required refusal, and writes nothing
+
+#### Scenario: Merge records the touched addresses
+- **WHEN** a claim-bound upload commits
+- **THEN** the server records the version and the addresses of the changed instances as a touch of the workspace, so a later claim with an older base fails the touched-base check
+
+### Requirement: Claim-bound upload retry
+
+When a client retries a finalized claim-bound upload with the same capability and the same content, the server SHALL answer 200 with no second merge and no second serial, and SHALL return the merged result stored at finalize.
+
+#### Scenario: Retry with same content answers 200
+- **WHEN** a client retries a finalized claim-bound upload with the same capability and the same content
+- **THEN** the server answers 200, runs no second merge and assigns no second serial
+
+#### Scenario: Retry with changed content is refused
+- **WHEN** a client retries a finalized claim-bound upload with the same capability and different content
+- **THEN** the server gives the existing refusal and keeps the finalized version unchanged
