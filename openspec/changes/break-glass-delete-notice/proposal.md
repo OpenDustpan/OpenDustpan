@@ -1,5 +1,5 @@
 ---
-version: 1
+version: 2
 ---
 
 No issue: follow-up of #4775, lead decision 2026-12-05.
@@ -32,7 +32,7 @@ Errors the person may hit, and the one command that helps:
 - `Service.DeletePrincipal` and `Store.DeletePrincipal` refuse a break-glass target with `ErrBreakGlassNeedsNotice`. The namespace delete path (`endNamespacePrincipal`) refuses it too.
 - The delete handler calls `DeleteBreakGlass` for a break-glass target and `DeletePrincipal` for any other target.
 - The recipients, the attributes, the summary template, the scopes and the dedupe rules are those of break-glass-disable-notice. The attribute `disabled.at` is `deleted.at`, and the dedupe key starts with `break-glass.deleted/`.
-- The restore replay of a delete appends the notice, as the replay of a disable does in break-glass-disable-notice.
+- The restore replay of a delete appends the notice, as the replay of a disable does in break-glass-disable-notice. The notice and the replay audit entry hold `restore.id` and `journal.id`, and the actor is `restore-replay`.
 - The guide for break-glass accounts names the delete notice.
 
 Out of scope:
@@ -61,6 +61,8 @@ Depends on:
 ## Lead decisions that apply
 
 - **Lead decision, 2026-12-05 (N1 of the rev2 review of #4775):** "A delete of a break-glass account also sends a notice." It is a separate change and a separate pull request.
+- **D1 (lead, 2026-12-05):** the replay actor is the fixed value `restore-replay`, and no subject goes into the notice. The notice attributes and the audit entry hold the restore operation ID and the journal entry ID, so that an operator can find the original delete.
+- **D2 (lead, 2026-12-05):** a notice that comes two times is better than a notice that never comes. The notifications reference page says that sinks dedupe on the dedupe key, and that a restore can deliver a notice again (task 3.2).
 
 ## ADR check
 

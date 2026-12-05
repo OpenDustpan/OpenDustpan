@@ -33,3 +33,6 @@ When the delete of a break-glass account is stored, the server SHALL append one 
 
 - **WHEN** a restore replays the delete of a break-glass account from maintenance mode
 - **THEN** the restored outbox holds exactly one `break-glass.deleted` notice for that account
+- **AND** its actor is `restore-replay`, with no subject
+- **AND** its attributes `restore.id` and `journal.id` name the restore operation and the journal entry of the delete
+- **AND** the replay audit entry has the changes `restore.id` and `journal.id` with the same values
