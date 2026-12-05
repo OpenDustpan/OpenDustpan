@@ -22,21 +22,21 @@ const OpenInstallationList = "0.0.0.0/0,::/0"
 // SeedInstallationList writes the installation list straight into the
 // settings store of st. It is the layer below the PATCH check, so a test can
 // give a server a list before the first request.
-func SeedInstallationList(t testing.TB, st *sqlite.Store, value string) {
-	t.Helper()
+func SeedInstallationList(tb testing.TB, st *sqlite.Store, value string) {
+	tb.Helper()
 
 	reg, err := setting.NewRegistry(ipallow.SettingDeclarations())
 	if err != nil {
-		t.Fatalf("registry: %v", err)
+		tb.Fatalf("registry: %v", err)
 	}
 
-	stored, err := st.SettingStore().Load(t.Context(), setting.InstallationScope())
+	stored, err := st.SettingStore().Load(tb.Context(), setting.InstallationScope())
 	if err != nil {
-		t.Fatalf("load the settings: %v", err)
+		tb.Fatalf("load the settings: %v", err)
 	}
 
 	_, err = st.SettingStore().Update(
-		t.Context(), setting.InstallationScope(), namespace.Fence{Namespace: "", FailoverVersion: 0},
+		tb.Context(), setting.InstallationScope(), namespace.Fence{Namespace: "", FailoverVersion: 0},
 		setting.ChangeInput{
 			Registry: reg, Static: nil,
 			Patch: setting.Patch{{Key: ipallow.SettingInstallation, Value: value, Delete: false}},
@@ -52,6 +52,6 @@ func SeedInstallationList(t testing.TB, st *sqlite.Store, value string) {
 		},
 	)
 	if err != nil {
-		t.Fatalf("store the installation list: %v", err)
+		tb.Fatalf("store the installation list: %v", err)
 	}
 }
