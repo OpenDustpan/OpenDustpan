@@ -10,6 +10,18 @@ ADR 219 decision 4 asks for a stored record of a lock that turns a security swit
 4. **In the create.** The entry is in the transaction of the create, through the creation ports of the change `ip-allowlists-audit-append`. A failed append rolls the create back.
 5. **The start-time record is separate.** The installation-level WARN and the `@server` entry have no write to join. They run at each start, and the start also writes the entry of an existing namespace that has none. A start that finds the entry writes nothing.
 
+## Lock on and the installation list
+
+The change `ip-allowlists` makes the lock to on turn the installation check on. The requirement "Empty list of the installation" applies: with the lock on and no installation list stored, the server answers 403 to each credentialed request, also to the request that would store the list.
+
+- Tests. A test of this change that starts with the lock on stores an open installation list first (`0.0.0.0/0,::/0`).
+- Recovery. The operator restarts the server with `--ip-allowlists=false`, stores the installation list, and restarts with the lock that it wants. The start with the lock to off writes the WARN line, the `@server` entry and, through this change, the entry of each namespace. So the recovery has a record.
+- This change does not decide whether the server refuses a lock to on, or a change of the setting to on, while the installation list is empty. That question is open for the project owner. This change neither depends on the answer nor makes the gap larger.
+
+## Round trips
+
+This change adds a statement to a namespace creation only when a lock applies. The round-trip budgets in `internal/servertest/roundtrips_test.go` run with no lock, so they do not change.
+
 ## Contract
 
 | Item | Value |
