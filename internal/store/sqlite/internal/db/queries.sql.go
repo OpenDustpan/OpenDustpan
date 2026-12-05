@@ -22571,6 +22571,21 @@ func (q *Queries) LockWorkspaceForClaims(ctx context.Context, arg LockWorkspaceF
 	return id, err
 }
 
+const markHousekeepingInstalled = `-- name: MarkHousekeepingInstalled :execrows
+UPDATE installation
+SET housekeeping_installed_at_ms = ?
+WHERE id = 1 AND housekeeping_installed_at_ms IS NULL
+`
+
+// Records the install time of the housekeeping grants, once.
+func (q *Queries) MarkHousekeepingInstalled(ctx context.Context, housekeepingInstalledAtMs sql.NullInt64) (int64, error) {
+	result, err := q.db.ExecContext(ctx, markHousekeepingInstalled, housekeepingInstalledAtMs)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const markMemberRemovalAlert = `-- name: MarkMemberRemovalAlert :exec
 INSERT INTO member_removal_alerts (source_kind, source_id, alerted_at_ms)
 VALUES (?, ?, ?)

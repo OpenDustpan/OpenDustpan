@@ -59,6 +59,28 @@ func openClaimsStore(t *testing.T) (*sqlite.Store, string) {
 	return openPath(t, path), path
 }
 
+// openClaimsStoreAt opens a store whose install ran at the clock at, on a
+// file that the case can change with direct SQL. The claim suite writes
+// entries at fixed times, so its store opens with the install before them:
+// an entry the suite appends keeps its own time.
+func openClaimsStoreAt(t *testing.T, at time.Time) (*sqlite.Store, string) {
+	t.Helper()
+
+	return openClaimsStoreFrom(t, templateAt(t, at))
+}
+
+// openClaimsStoreFrom opens a store from a copy of the template at template,
+// on a file that the case can change with direct SQL.
+func openClaimsStoreFrom(t *testing.T, template string) (*sqlite.Store, string) {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "dustpan.db")
+
+	copyTemplateFrom(t, template, path)
+
+	return openPath(t, path), path
+}
+
 // groupMapperFixture returns the fixture of the mapper over s.
 func groupMapperFixture(s *sqlite.Store, path string) principaltest.GroupMapperFixture {
 	return principaltest.GroupMapperFixture{
@@ -136,7 +158,7 @@ func TestGroupClaimsConformance(t *testing.T) {
 	principaltest.RunGroupClaims(t, func(t *testing.T) principaltest.GroupClaimsFixture {
 		t.Helper()
 
-		s, path := openClaimsStore(t)
+		s, path := openClaimsStoreAt(t, conformanceInstallTime())
 
 		return principaltest.GroupClaimsFixture{
 			Applier: s.GroupClaimApplier(nil),

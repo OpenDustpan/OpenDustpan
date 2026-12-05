@@ -4614,3 +4614,15 @@ decisions:
   accepted_artifact: "docs/adr/0409-profile-refs-views-ownership-rule-entries-server-grants-upgrade-offers-and-drafts.md"
   evidence:
   - "docs/adr/0409-profile-refs-views-ownership-rule-entries-server-grants-upgrade-offers-and-drafts.md"
+- id: "adr-0410"
+  title: "ADR 410: Ownership rules: no match, entry limit, source kind and enforce-mode authentication"
+  decision: "1. **No match gives `never` (owner, 2026-12-05).** When no entry of `when` matches, the result of the rule is `never`. An empty `when` also gives `never`. The requirement of the rule stays.\n2. **At most 20 entries (owner, 2026-12-05).** The `when` of one ownership rule holds at most 20 entries. - The save refuses a rule with more than 20 entries. - A stored rule with more than 20 entries gives `never` at evaluation.\n3. **The source kind comes from a fixed table (owner, 2026-12-05).** The server sets `source.kind` from the stored job source through a fixed table in code. - The values are `api`, `agent`, `self-service`, `forge`, `schedule` and the new value `trigger`. - An empty or unknown source kind gives `never`. - A request never sets `source.kind`.\n4. **The stored mode or the new mode decides (owner, 2026-12-05).** This confirms a reading of ADR 230 decision 2. - A change of an ownership rule needs a fresh authentication when its stored mode or its new mode is `enforce`. - A change from `evaluate` to `enforce` with an access token gets 403 `mfa.fresh-step-required`.\n5. **A create in `enforce` mode is allowed with an access token (owner, 2026-12-05).** This confirms ADR 230 decision 2 as it is written. - A create is not a change of a stored rule. An access token can create an ownership rule in `enforce` mode. - Such a rule can block each merge of the units that it covers. The user documentation page of ownership rules states this effect.\n\nLater changes, from the status line of ADR 410: Records the owner answers of 5 December 2026 on the open questions of the ownership rule changes."
+  reason: "ADR 409 decision 6 (owner) makes `when` of an ownership rule an ordered list of entries. Each entry has an `if` and a `result`. ADR 409 \"Not decided here\" says: ```text The items of the RFC 141 proposal that the owner did not answer. Examples are the limit of 20 entries, the no-match result and the source kind table. ```"
+  scope:
+  - "docs/adr/0410-ownership-rules-no-match-entry-limit-source-kind-and-enforce-mode-authentication.md"
+  currency: "active"
+  source: "adr"
+  accepted_at: "2026-12-05"
+  accepted_artifact: "docs/adr/0410-ownership-rules-no-match-entry-limit-source-kind-and-enforce-mode-authentication.md"
+  evidence:
+  - "docs/adr/0410-ownership-rules-no-match-entry-limit-source-kind-and-enforce-mode-authentication.md"

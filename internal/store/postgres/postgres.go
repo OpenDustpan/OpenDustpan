@@ -306,6 +306,13 @@ func Open(ctx context.Context, url string, opts ...Option) (*Store, error) {
 		return nil, err
 	}
 
+	if err := s.installHousekeepingGrants(ctx); err != nil {
+		s.guard.close()
+		pool.Close()
+
+		return nil, err
+	}
+
 	return s, nil
 }
 

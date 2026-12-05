@@ -322,6 +322,10 @@ func testCursorMissingNamespace(t *testing.T, s FeedStore) {
 func testServerScopeFeed(t *testing.T, s FeedStore) {
 	t.Helper()
 
+	// The install writes entries to the server scope at open, so the feed
+	// of this case starts below them.
+	base := int64(serverEntryCount(t, s))
+
 	e := newEntry(audit.ServerScope, "alice", "req-server", now())
 	e.Kind = audit.KindChange
 	e.Object = audit.ServerScope.String()
@@ -331,7 +335,7 @@ func testServerScopeFeed(t *testing.T, s FeedStore) {
 		t.Fatalf("append server entry: %v", err)
 	}
 
-	got := after(t, s, audit.ServerScope, 0)
+	got := after(t, s, audit.ServerScope, base)
 	if len(got) != 1 || got[0].Sequence != stored.Sequence || got[0].Hash != stored.Hash {
 		t.Fatalf("after on the server scope: got %d entries, want the one appended", len(got))
 	}

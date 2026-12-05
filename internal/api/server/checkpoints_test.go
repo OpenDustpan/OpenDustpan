@@ -140,11 +140,12 @@ func TestNewCheckpointEpochIsAChange(t *testing.T) {
 		t.Fatalf("list server scope: %v", err)
 	}
 
-	if len(listing.Entries) != 1 {
-		t.Fatalf("server entries: got %d, want 1", len(listing.Entries))
+	entries := afterInstallEntries(t, listing.Entries)
+	if len(entries) != 1 {
+		t.Fatalf("server entries: got %d, want 1 after the install entries", len(entries))
 	}
 
-	e := listing.Entries[0]
+	e := entries[0]
 	if e.Kind != audit.KindChange || e.Action != string(identity.ActionServerManageAudit) ||
 		e.ValuePath != "/audit/checkpoints/epoch/1" || e.Outcome != audit.OutcomeSuccess {
 		t.Fatalf("epoch entry: got %+v", e)
