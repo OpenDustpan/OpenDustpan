@@ -131,3 +131,19 @@ When a frequency is re-saved before a pending claim commits, the server SHALL re
 #### Scenario: Save before claim
 - **WHEN** a person re-saves the frequency after the tick read the old slot
 - **THEN** the stale claim starts nothing and a record names the old and new slot
+
+### Requirement: Refuse a schedule trigger without a runner pool
+
+When a person saves or enables a schedule trigger in a namespace that has no runner pool with the purpose `jobs`, the server SHALL refuse the request with 409 and the error code `runner.pool-required` and SHALL store no trigger change and set no slot.
+
+#### Scenario: No runner pool refused
+- **WHEN** a person saves or enables a schedule trigger in a namespace with no runner pool for jobs
+- **THEN** the server answers 409 with the code `runner.pool-required` and the errorArgs `purpose` with the value `jobs` and `feature` with the value `schedule-triggers`, and stores no trigger change and sets no slot.
+
+### Requirement: Due slot without a runner pool
+
+When a claimed slot is due and the namespace has no runner pool with the purpose `jobs`, the server SHALL count the slot as a failed start toward the pause after 5 failed starts and SHALL write an audit entry with the code `runner.pool-required`.
+
+#### Scenario: No runner pool when due
+- **WHEN** the last runner pool for jobs of the namespace was deleted and a claimed slot is due
+- **THEN** the server starts no job, writes an audit entry with the code `runner.pool-required`, and names the slot in the record of the claim without job, and the failed start counts toward the pause.

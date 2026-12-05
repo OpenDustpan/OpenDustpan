@@ -253,3 +253,9 @@ Decisions 1 to 11 of the "Proposal (2026-10-30)" apply, with one change:
   is a review request. Only the team that owns the target repository can
   allow a direct push for that repository. This differs from the proposal.
 - Decisions 1, 2 and 4 to 11 apply as written.
+
+Owner decisions on 2026-12-05, recorded as [ADR 409](../adr/0409-profile-refs-views-ownership-rule-entries-server-grants-upgrade-offers-and-drafts.md) decisions 9 to 11:
+
+- The rollout call needs `blueprint:roll-out` on the blueprint and `unit:edit-inputs` on each unit that the offer changes.
+- A principal with `namespace:manage` on the namespace of the target unit can allow a direct push for the origin `rollout`. This changes the sentence about the team that owns the target repository.
+- An upgrade offer needs a runner pool.

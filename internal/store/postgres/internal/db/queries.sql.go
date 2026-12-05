@@ -23378,6 +23378,21 @@ func (q *Queries) LockWritesExclusive(ctx context.Context, class int32) error {
 	return err
 }
 
+const markHousekeepingInstalled = `-- name: MarkHousekeepingInstalled :execrows
+UPDATE installation
+SET housekeeping_installed_at_ms = $1
+WHERE id = 1 AND housekeeping_installed_at_ms IS NULL
+`
+
+// Records the install time of the housekeeping grants, once.
+func (q *Queries) MarkHousekeepingInstalled(ctx context.Context, housekeepingInstalledAtMs pgtype.Int8) (int64, error) {
+	result, err := q.db.Exec(ctx, markHousekeepingInstalled, housekeepingInstalledAtMs)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const markMemberRemovalAlert = `-- name: MarkMemberRemovalAlert :exec
 INSERT INTO member_removal_alerts (source_kind, source_id, alerted_at_ms)
 VALUES ($1, $2, $3)

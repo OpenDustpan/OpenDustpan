@@ -1913,11 +1913,9 @@ INSERT INTO audit_chain_state (id, state, changed_at_ms, changed_by, pending, en
 
 INSERT INTO session_policy (id, idle_ms, max_length_ms, updated_at_ms, token_freshness_ms) VALUES (1, 900000, 43200000, 0, NULL);
 
--- The install writes the housekeeping principals, and one grant on the
--- installation for each purpose that acts on the installation. The change
--- housekeeping-install-grants-audit replaces these grants: its install step
--- writes them with the install time and one audit entry for each grant.
--- Until it lands, these rows are the grants of a new installation.
+-- The install writes the housekeeping principals. The install step writes
+-- the grants on the installation for the purposes that act on the
+-- installation, with the install time and one audit entry for each grant.
 INSERT INTO principals (id, subject, display_name, kind, source, created_at_ms, updated_at_ms) VALUES
     ('prn-housekeeping-agent-reaper', 'housekeeping:agent-reaper', 'housekeeping:agent-reaper', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-artifact-sweep', 'housekeeping:artifact-sweep', 'housekeeping:artifact-sweep', 'service', 'builtin', 0, 0),
@@ -1930,15 +1928,6 @@ INSERT INTO principals (id, subject, display_name, kind, source, created_at_ms, 
     ('prn-housekeeping-saved-view-cleanup', 'housekeeping:saved-view-cleanup', 'housekeeping:saved-view-cleanup', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-temp-admin-expiry', 'housekeeping:temp-admin-expiry', 'housekeeping:temp-admin-expiry', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-token-sweep', 'housekeeping:token-sweep', 'housekeeping:token-sweep', 'service', 'builtin', 0, 0);
-
-INSERT INTO grants (id, subject, subject_kind, subject_id, role, object, target, object_kind, created_at_ms, created_by) VALUES
-    ('grt-housekeeping-agent-reveal-sweep', 'principal:prn-housekeeping-agent-reaper', 'principal', 'prn-housekeeping-agent-reaper', 'housekeeping-agent-reveal-sweep', '@server', '@server', 'installation', 0, '@server'),
-    ('grt-housekeeping-artifact-sweep', 'principal:prn-housekeeping-artifact-sweep', 'principal', 'prn-housekeeping-artifact-sweep', 'housekeeping-artifact-sweep', '@server', '@server', 'installation', 0, '@server'),
-    ('grt-housekeeping-blob-sweep', 'principal:prn-housekeeping-blob-sweep', 'principal', 'prn-housekeeping-blob-sweep', 'housekeeping-blob-sweep', '@server', '@server', 'installation', 0, '@server'),
-    ('grt-housekeeping-checkpoint-sweep', 'principal:prn-housekeeping-checkpoint-sweep', 'principal', 'prn-housekeeping-checkpoint-sweep', 'housekeeping-checkpoint-sweep', '@server', '@server', 'installation', 0, '@server'),
-    ('grt-housekeeping-name-lock-prune', 'principal:prn-housekeeping-name-lock-prune', 'principal', 'prn-housekeeping-name-lock-prune', 'housekeeping-name-lock-prune', '@server', '@server', 'installation', 0, '@server'),
-    ('grt-housekeeping-temp-admin-expiry', 'principal:prn-housekeeping-temp-admin-expiry', 'principal', 'prn-housekeeping-temp-admin-expiry', 'housekeeping-temp-admin-expiry', '@server', '@server', 'installation', 0, '@server'),
-    ('grt-housekeeping-token-sweep', 'principal:prn-housekeeping-token-sweep', 'principal', 'prn-housekeeping-token-sweep', 'housekeeping-token-sweep', '@server', '@server', 'installation', 0, '@server');
 
 ALTER TABLE ONLY access_token_policy
     ADD CONSTRAINT access_token_policy_pkey PRIMARY KEY (id);
@@ -2974,6 +2963,7 @@ CREATE TABLE installation (
     id bigint NOT NULL,
     state text DEFAULT 'normal'::text NOT NULL,
     kind text,
+    housekeeping_installed_at_ms bigint,
     CONSTRAINT installation_id_check CHECK ((id = 1)),
     CONSTRAINT installation_kind_check CHECK (((kind IS NULL) OR (kind = ANY (ARRAY['dev'::text, 'production'::text])))),
     CONSTRAINT installation_state_check CHECK ((state = ANY (ARRAY['normal'::text, 'maintenance'::text])))

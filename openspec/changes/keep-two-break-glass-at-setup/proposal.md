@@ -1,6 +1,8 @@
 ---
-version: 1
+version: 2
 ---
+
+Not spec-ready: parked. The change waits for a setup-finish flow. Main has no such flow, and no open change owns one. The scope of that flow needs an owner decision. No task starts before a change that builds the flow is on main.
 
 ## Why
 
@@ -53,4 +55,6 @@ ADR 70 decision 24 (not owner-tagged) says that the first setup cannot finish wi
 
 ## Open questions
 
-none
+Open questions: 1, parked
+
+1. **The setup-finish flow.** No change and no ADR designs the flow that this gate stands in. The owner decides its scope. This change does not invent it.

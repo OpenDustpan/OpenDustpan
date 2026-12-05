@@ -74,6 +74,11 @@ Depends on:
   change builds it yet.
 - run-all-on-runner-discovery.
 - run-all-on-runner-fanout-plan-apply-jobs.
+- approval-defaults-take-effect-live, task 2.1. On main, `startsOnRunner`
+  refuses an apply, so the jobs start route of an apply job gets
+  `unit:run-apply` (tasks 1.1 and 1.4) only after task 2.1 of that change
+  lifts the refusal. Task 2.1 lifts it for an OpenTofu workspace only, so
+  tasks 1.1 and 1.4 use an OpenTofu workspace.
 
 ## Usability
 

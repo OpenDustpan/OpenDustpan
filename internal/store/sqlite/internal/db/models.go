@@ -568,9 +568,10 @@ type ImportsPurged struct {
 }
 
 type Installation struct {
-	ID    int64
-	State string
-	Kind  sql.NullString
+	ID                        int64
+	State                     string
+	Kind                      sql.NullString
+	HousekeepingInstalledAtMs sql.NullInt64
 }
 
 type InstallationSecretKey struct {

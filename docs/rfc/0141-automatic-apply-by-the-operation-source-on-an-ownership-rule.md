@@ -84,6 +84,12 @@ Option 1.
 
    Each refusal writes a denial entry with the error code, the rule ID, the index of the entry and the cause. The save stores no rule. RFC 142 item 2 does the same for an hours approval.
 
+   Hostile case for the save test:
+
+   | Saved rule | Result |
+   | --- | --- |
+   | `[{ "if": "true", "result": "never" }, { "if": "context.source.kind == \"schedule\"", "result": "auto" }]` | refused with `gate.ErrInvalid`; one denial entry with the rule ID and the index `1`; no rule stored |
+
    An entry never gets a result by default. GitLab gives an `if` with no `when` the result `on_success`. That default would allow an automatic apply, so this RFC does not copy it.
 
 ### The evaluation
@@ -107,6 +113,7 @@ Option 1.
    | `source.kind` empty | `{ "if": "context.source.kind != \"forge\"", "result": "auto" }` | `never` |
    | `source.kind` `"pipeline"` (not in the table) | `{ "if": "context.source.kind != \"forge\"", "result": "auto" }` | `never` |
    | `source.kind` `forge`, no stored forge event | `{ "if": "!context.source.protected", "result": "auto" }` | `never` |
+   | `source.kind` `trigger`, the run trigger could not be read (no `source.upstreamUnit`) | `{ "if": "context.source.kind == \"trigger\"", "result": "auto" }` | `never` |
    | stored `when` in the string form of main | any | `never` |
    | stored entry with no `result`, or `result` `"always"` | any | `never` |
    | stored rule with 21 entries | any | `never` |

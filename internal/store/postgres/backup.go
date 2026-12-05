@@ -486,7 +486,7 @@ func pgControlTables() []pgCopyTable {
 		},
 		{
 			table:   backup.TableInstallation,
-			columns: []string{"id", pgColState, "kind"},
+			columns: []string{"id", pgColState, "kind", "housekeeping_installed_at_ms"},
 			orderBy: []string{"id"},
 		},
 		{
