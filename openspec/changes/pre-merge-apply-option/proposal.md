@@ -1,5 +1,5 @@
 ---
-version: 6
+version: 7
 ---
 
 Roadmap: `docs/roadmap.md:295` (Pre-merge apply, the option).
@@ -21,6 +21,7 @@ Errors the person may hit, and the one command that helps:
 | Apply requested from the branch on a unit with the default | The server refuses the branch apply and names applyTiming pre-merge and the unit. | `GET /api/dustpan/v1/namespaces/{namespace}/units` |
 | Approval is missing or stale at apply time | The server refuses the apply because the approval is missing, targets an older head, or is stale for the current branch head. | `GET /api/dustpan/v1/namespaces/{namespace}/units` |
 | No plan on the exact branch head | The server refuses the apply because no plan exists on the exact branch head commit. | `GET /api/dustpan/v1/namespaces/{namespace}/units` |
+| A branch apply fails with 409 `runner.pool-required`. | The namespace has no runner pool for jobs, so the server cannot run the apply. Make a pool, then request the apply again. | `POST /api/dustpan/v1/namespaces/{namespace}/runner-pools` |
 
 Evidence for the claims above:
 
@@ -92,5 +93,6 @@ Questions considered and answered:
 - Does the apply use the approved branch head or a pinned commit SHA? A pinned commit SHA, with a plan on that exact SHA.
 - What happens when two units disagree on the option? Each unit decides alone.
 - Does RFC 27 govern this behavior? RFC 27 is a draft, not an accepted ADR, so there is no ADR conflict. The owner decides whether this slice ships first (see open questions).
+- Is the feature available in a namespace with no runner pool? No. Owner decision Q43-3 of 5 Dec 2026 (ADR 407, open in another pull request): a feature that needs the server to act is not available without runners, and the API says why. The refusal uses the NEW code `runner.pool-required` (design.md, "Runner pool required").
 
 Drafted by the spec factory of the spec compiler from the roadmap, the issues and the ADRs. Every quote, path and ADR citation was checked by code.

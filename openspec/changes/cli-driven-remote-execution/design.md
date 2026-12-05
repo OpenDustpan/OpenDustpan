@@ -119,3 +119,12 @@ C --> L
 | Configuration version upload | Upload or archive check fails | The CLI stops with the JSON:API error; no job starts | no run, no job |
 | Gate and authorization check | Gate refusal or missing grant after the run exists | No retry | run errored, job not claimed |
 | Signed log read | Log URL expired or key rotated | The CLI asks the runs API for a fresh log-read-url and resumes | job keeps running, log read resumes |
+
+## Runner pool required (owner decision Q43-3, 2026-12-05)
+
+Owner decision Q43-3 of 5 Dec 2026 (ADR 407, open in another pull request): a feature that needs the server to act is not available without runners. The API says why.
+
+- **Check.** The service reads the pools of the namespace with `runner.PoolStore.Pools` and keeps the pools with the purpose `jobs`. When none is left, it returns the NEW sentinel `runner.ErrPoolRequired`. The check runs after the boundary check of the input and after the authorization check of the request. A caller without the action gets the existing denial, never 409.
+- **Code.** The adapter maps `runner.ErrPoolRequired` to 409 and a JSON:API error with the NEW code `runner.pool-required` in `internal/errcode/catalog_runner.go`. The meta args are `purpose` (`jobs`) and `feature` (`remote-plans`). The first change that lands adds the sentinel and the code. Each later change reuses them.
+- **Why a new code.** `job.unsupported` has more causes: no code location, more than one pool, an operation with no steps. So it does not name the reason.
+- **Structure.** One sentinel and one code serve every feature. The check reads the pool store of the namespace only.

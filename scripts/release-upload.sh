@@ -7,8 +7,8 @@
 # The script refuses, and makes no release, when:
 #   - the version is not vMAJOR.MINOR.PATCH (bad version);
 #   - GH_REPO is not owner/name;
-#   - the set fails scripts/release-verify.sh, or the shape and the checksums
-#     of the set fail the checks in this script;
+#   - the set fails the verify step of the release tool (cmd/release), or the
+#     shape and the checksums of the set fail the checks in this script;
 #   - a release of the repository, draft or published, has the tag, or the
 #     list of releases cannot be read.
 # It creates a draft and never publishes it. It never overwrites, edits or
@@ -38,8 +38,8 @@ refuse() {
   exit 1
 }
 
-# Allowlist of the version. Defense in depth: release-build.sh and
-# release-verify.sh check the version too; this check stays so that the script
+# Allowlist of the version. Defense in depth: the build and the verify steps of
+# the release tool check the version too; this check stays so that the script
 # never uses a value that it did not check, for example in a file name or in a
 # gh argument. It relies on no other layer.
 if [[ ! "$version" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
@@ -84,20 +84,29 @@ dir="$(cd -P -- "$dir" 2>/dev/null && pwd -P)" || refuse "missing file: the set 
 # does not rely on the first -d test or on cd.
 [[ -d "$dir" ]] || refuse "missing file: the set directory is not a directory; $help"
 
-# The first check: the verify script of the build. Defense in depth: the
-# verify job runs it too, and the checks below do not rely on it; this call
-# stays so that this script never uploads a set that the verify script
-# refuses.
-# The message of the verify script is printed with its control characters
+# The first check: the verify step of the release tool of this work tree.
+# Defense in depth: the verify job runs it too, and the checks below do not
+# rely on it; this call stays so that this script never uploads a set that the
+# verify step refuses.
+# The tool is built to a temporary directory and run from there, with no
+# shell. Neither the build nor the tool gets GH_TOKEN: they do not need it.
+tool_dir="$(mktemp -d)" || refuse "could not make a temporary directory; check TMPDIR, then re-run the failed job"
+trap 'rm -rf -- "$tool_dir"' EXIT
+if ! (cd -P -- "$here/.." && env -u GH_TOKEN go build -o "$tool_dir/release" ./cmd/release) >/dev/null 2>&1; then
+  refuse "the release tool did not build; run go build ./cmd/release"
+fi
+# The message of the verify step is printed with its control characters
 # removed, so that a file name in the set cannot add a line to a log.
-if ! verify_message="$(bash "$here/release-verify.sh" "$version" "$dir" 2>&1 >/dev/null)"; then
+# Defense in depth: the tool removes them too; this filter stays so that it
+# does not rely on the tool.
+if ! verify_message="$(env -u GH_TOKEN "$tool_dir/release" verify "$version" "$dir" 2>&1 >/dev/null)"; then
   refuse "$(printf '%s' "${verify_message#release-verify: }" | LC_ALL=C tr -d '[:cntrl:]')"
 fi
 
 # The second check, made with other tools than the verify script: the shape
-# of the set, then sha256sum. Defense in depth: it relies on neither
-# release-verify.sh nor the verify job. A caller that replaces the verify
-# script by one that passes still meets this check.
+# of the set, then sha256sum. Defense in depth: it relies on neither the
+# release tool nor the verify job. A caller that replaces the release tool by
+# one that passes still meets this check.
 archives=()
 for platform in linux_amd64 linux_arm64 darwin_amd64 darwin_arm64; do
   archives+=("opendustpan_${version}_${platform}.tar.gz")
@@ -121,14 +130,17 @@ done
 # in the form <64 lowercase hex>, two spaces, the archive name, and no other
 # line. sha256sum --check --strict checks only the listed files, so a line for
 # a path outside the set would pass it. A refused line is never repaired.
-# mapfile drops a NUL byte and the rest of its line, and keeps a carriage
-# return. The cmp check covers a NUL byte and a missing final newline; the line
-# allowlist below covers a carriage return.
-mapfile -t sum_lines <"$dir/SHA256SUMS"
+# read drops a NUL byte and keeps a carriage return. The cmp check covers a
+# NUL byte and a missing final newline; the line allowlist below covers a
+# carriage return. The loop works in bash 3.2, which has no mapfile.
+sum_lines=()
+while IFS= read -r line || [[ -n "$line" ]]; do
+  sum_lines+=("$line")
+done <"$dir/SHA256SUMS"
+[[ ${#sum_lines[@]} -eq ${#archives[@]} ]] || refuse "SHA256SUMS does not match the files: it must hold exactly one line for each of the four archives; $help"
 if ! printf '%s\n' "${sum_lines[@]}" | cmp -s -- - "$dir/SHA256SUMS"; then
   refuse "SHA256SUMS does not match the files: the file holds a byte outside its lines; $help"
 fi
-[[ ${#sum_lines[@]} -eq ${#archives[@]} ]] || refuse "SHA256SUMS does not match the files: it must hold exactly one line for each of the four archives; $help"
 for line in "${sum_lines[@]}"; do
   ok=0
   for name in "${archives[@]}"; do

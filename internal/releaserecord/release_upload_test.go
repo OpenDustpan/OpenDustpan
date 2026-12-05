@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,7 +22,7 @@ const (
 	uploadMarker   = "ghs_TOKEN_MARKER_0123456789"
 	uploadSuccess  = "release-upload: v1.2.3: draft release created with four archives and SHA256SUMS; review it, then publish it with: gh release edit v1.2.3 --draft=false\n"
 	uploadFakeGH   = "#!/usr/bin/env bash\n" + fakeGHBody
-	uploadAlwaysOK = "#!/usr/bin/env bash\nexit 0\n"
+	uploadAlwaysOK = "package main\n\nfunc main() {}\n"
 )
 
 // fakeGHBody is a test fake of the gh command. It records each call, one
@@ -56,7 +57,7 @@ type uploadRun struct {
 	createCode    string
 	set           string // the directory of the set; empty makes a good set
 	edit          func(t *testing.T, dir string)
-	replaceVerify bool   // replace scripts/release-verify.sh by a script that exits 0
+	replaceVerify bool   // replace the release tool (cmd/release) by a program that exits 0
 	hostile       string // how the directory argument is made hostile: cdpath, dash, newline; empty for none
 }
 
@@ -96,6 +97,77 @@ func copyScript(t *testing.T, tree, name string) {
 	}
 
 	writeIn(t, tree, "scripts/"+name, data)
+}
+
+// copyReleaseTool copies the source of the release tool of the work tree into
+// tree, so that the upload script can build it.
+func copyReleaseTool(t *testing.T, tree string) {
+	t.Helper()
+
+	src := openRootOf(t, "../..")
+	defer closeRoot(t, src)
+
+	dst := openRootOf(t, tree)
+	defer closeRoot(t, dst)
+
+	names := []string{"go.mod", "go.sum"}
+
+	for _, pattern := range []string{"cmd/release/*.go", "internal/release/*.go"} {
+		files, err := fs.Glob(src.FS(), pattern)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for _, name := range files {
+			if !strings.HasSuffix(name, "_test.go") {
+				names = append(names, name)
+			}
+		}
+	}
+
+	for _, name := range names {
+		copyFile(t, src, dst, name)
+	}
+}
+
+// writePassingReleaseTool writes, in place of the release tool, a program
+// that exits 0.
+func writePassingReleaseTool(t *testing.T, tree string) {
+	t.Helper()
+
+	src := openRootOf(t, "../..")
+	defer closeRoot(t, src)
+
+	dst := openRootOf(t, tree)
+	defer closeRoot(t, dst)
+
+	for _, name := range []string{"go.mod", "go.sum"} {
+		copyFile(t, src, dst, name)
+	}
+
+	if err := dst.MkdirAll("cmd/release", 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	writeIn(t, tree, "cmd/release/main.go", []byte(uploadAlwaysOK))
+}
+
+// goCacheEnv returns the Go settings that let a child go command use the
+// caches of the test process, with no download of a toolchain.
+func goCacheEnv(t *testing.T) []string {
+	t.Helper()
+
+	out, err := exec.CommandContext(t.Context(), "go", "env", "GOCACHE", "GOMODCACHE").Output()
+	if err != nil {
+		t.Fatalf("go env: %v", err)
+	}
+
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("go env gave %q, want two lines", out)
+	}
+
+	return []string{"GOTOOLCHAIN=local", "GOCACHE=" + lines[0], "GOMODCACHE=" + lines[1]}
 }
 
 // newFakeGH writes the fake gh, with the answers of r, and returns the
@@ -152,10 +224,10 @@ func runUpload(t *testing.T, r uploadRun) uploadResult {
 	}
 
 	copyScript(t, tree, "release-upload.sh")
-	copyScript(t, tree, "release-verify.sh")
-
 	if r.replaceVerify {
-		writeIn(t, tree, "scripts/release-verify.sh", []byte(uploadAlwaysOK))
+		writePassingReleaseTool(t, tree)
+	} else {
+		copyReleaseTool(t, tree)
 	}
 
 	dirs := newFakeGH(t, r)
@@ -181,6 +253,8 @@ func runUpload(t *testing.T, r uploadRun) uploadResult {
 	if r.repo != nil {
 		env = append(env, "GH_REPO="+*r.repo)
 	}
+
+	env = append(env, goCacheEnv(t)...)
 
 	env = append(env, hostileEnv...)
 
@@ -403,7 +477,7 @@ func evalDir(t *testing.T, dir string) string {
 }
 
 // TestReleaseUploadFilesAreTheVerifiedNames compares the file names of the
-// create call with the file set that scripts/release-verify.sh accepts.
+// create call with the file set that the verify step of the release tool accepts.
 func TestReleaseUploadFilesAreTheVerifiedNames(t *testing.T) {
 	t.Parallel()
 	skipUpload(t)
@@ -438,7 +512,7 @@ func TestReleaseUploadFilesAreTheVerifiedNames(t *testing.T) {
 	slices.Sort(want)
 
 	if !slices.Equal(got, want) {
-		t.Errorf("uploaded names %q, want the names that the verify script accepts %q", got, want)
+		t.Errorf("uploaded names %q, want the names that the verify step accepts %q", got, want)
 	}
 
 	if len(got) != 5 {
@@ -463,7 +537,7 @@ func TestReleaseUploadRefusesABadVersion(t *testing.T) {
 		"v1.2.3-rc1", "v1.2." + strings.Repeat("1", 60), "", "V1.2.3", "1.2.3", "v1.2.3.4",
 	}
 
-	// The second run replaces the verify script, so that the allowlist of
+	// The second run replaces the release tool, so that the allowlist of
 	// the upload script stops the version alone.
 	for _, version := range versions {
 		for _, replaced := range []bool{false, true} {
@@ -566,8 +640,8 @@ func TestReleaseUploadRefusesABadRepo(t *testing.T) {
 }
 
 // TestReleaseUploadRefusesAChangedSet changes the set in each way that the
-// checks must find. Each case runs twice: with the real verify script, and with
-// a verify script that always passes, so that the checks of the upload script
+// checks must find. Each case runs twice: with the real release tool, and with
+// a release tool that always passes, so that the checks of the upload script
 // itself stop the case alone.
 func TestReleaseUploadRefusesAChangedSet(t *testing.T) {
 	t.Parallel()
@@ -655,8 +729,8 @@ func TestReleaseUploadRefusesAChangedSet(t *testing.T) {
 		})},
 	}
 
-	// Only the verify script reads the entries of an archive: a replaced
-	// verify script would pass this set, so this case runs once.
+	// Only the release tool reads the entries of an archive: a replaced
+	// release tool would pass this set, so this case runs once.
 	t.Run("archive with an entry that is not allowed", func(t *testing.T) {
 		t.Parallel()
 
@@ -669,7 +743,7 @@ func TestReleaseUploadRefusesAChangedSet(t *testing.T) {
 		for _, replaced := range []bool{false, true} {
 			name := tt.name
 			if replaced {
-				name += " with a verify script that passes"
+				name += " with a release tool that passes"
 			}
 
 			t.Run(name, func(t *testing.T) {
@@ -711,7 +785,7 @@ func extraSumsLine(line func(t *testing.T, dir, sum string) string) func(t *test
 // TestReleaseUploadChecksWhatItUploads gives the script a directory argument
 // that another set can answer to. The set that the script checks must be the
 // set that gh uploads from: the script exits 0, makes one create call, and the
-// call runs in the checked directory. Each case runs with the real verify script and with a
+// call runs in the checked directory. Each case runs with the real release tool and with a
 // replaced one.
 func TestReleaseUploadChecksWhatItUploads(t *testing.T) {
 	t.Parallel()
@@ -1047,7 +1121,9 @@ func TestInstallGuideReleaseSection(t *testing.T) {
 func TestReleaseRecordCheckTargetKeepsTheVersionOutOfTheShell(t *testing.T) {
 	t.Parallel()
 
-	tree := copyWorkTree(t)
+	tree := t.TempDir()
+	copyWorkTree(t, tree)
+
 	marker := filepath.Join(t.TempDir(), "marker")
 	version := "v1'; touch " + marker + "; '"
 

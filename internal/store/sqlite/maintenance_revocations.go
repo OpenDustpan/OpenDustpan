@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
@@ -137,37 +138,48 @@ func clearJournalOnEnter(ctx context.Context, q *db.Queries, next maintenance.St
 	return nil
 }
 
-// replayStep is one statement of the replay of a revocation. The parameters
-// are ?1 the target and ?2 the time in Unix milliseconds. A statement that
-// names ?3 sets third to say what it is: the actor or the end reason.
+// replayStep is one statement of the replay of a revocation. params names
+// the parameters of the statement, in order: ?1 the target, ?2 the time in
+// Unix milliseconds, ?3 the actor or the end reason. Each step names its own
+// set, so a step never gets a parameter that its statement does not use.
 type replayStep struct {
-	sql   string
-	third thirdParam
+	sql    string
+	params paramSet
 }
 
-// thirdParam selects the value of the parameter ?3 of a replay statement.
-type thirdParam int
+// errReplayParams is the error of a replay step with no valid parameter set.
+var errReplayParams = errors.New("replay step has no valid parameter set")
 
-// The values of the parameter ?3.
+// paramSet is the list of parameters of a replay statement. The zero value is
+// not a valid set: a step that names no set fails the replay.
+type paramSet int
+
+// The parameter sets of the replay statements.
 const (
-	thirdNone thirdParam = iota
-	thirdActor
-	thirdEndReason
+	paramsUnset paramSet = iota
+	paramsTarget
+	paramsTargetTime
+	paramsTargetTimeActor
+	paramsTargetTimeEndReason
 )
 
-// args returns the parameters of the step for the journal row r.
-func (st replayStep) args(r maintenance.Revocation) []any {
-	args := []any{r.Target, codec.Millis(r.At)}
-
-	if st.third == thirdActor {
-		args = append(args, r.Actor)
+// args returns the parameters of the step for the journal row r, or an error
+// for a step with no valid parameter set.
+func (st replayStep) args(r maintenance.Revocation) ([]any, error) {
+	switch st.params {
+	case paramsTarget:
+		return []any{r.Target}, nil
+	case paramsTargetTime:
+		return []any{r.Target, codec.Millis(r.At)}, nil
+	case paramsTargetTimeActor:
+		return []any{r.Target, codec.Millis(r.At), r.Actor}, nil
+	case paramsTargetTimeEndReason:
+		return []any{r.Target, codec.Millis(r.At), r.EndReason}, nil
+	case paramsUnset:
+		return nil, fmt.Errorf("%w: the step names none", errReplayParams)
+	default:
+		return nil, fmt.Errorf("%w: %d", errReplayParams, st.params)
 	}
-
-	if st.third == thirdEndReason {
-		args = append(args, r.EndReason)
-	}
-
-	return args
 }
 
 // replayPlan returns the statements that apply a revocation of kind to the
@@ -182,15 +194,15 @@ func replayPlan(kind string) ([]replayStep, bool) {
 	case maintenance.RevokedSession:
 		return []replayStep{
 			{
-				sql:   `UPDATE main.sessions SET ended_at_ms = ?2, end_reason = ?3 WHERE id = ?1 AND ended_at_ms IS NULL`,
-				third: thirdEndReason,
+				sql:    `UPDATE main.sessions SET ended_at_ms = ?2, end_reason = ?3 WHERE id = ?1 AND ended_at_ms IS NULL`,
+				params: paramsTargetTimeEndReason,
 			},
 		}, true
 	case maintenance.RevokedToken:
 		return []replayStep{
 			{
-				sql:   `UPDATE main.access_tokens SET revoked_at_ms = ?2 WHERE id = ?1 AND revoked_at_ms IS NULL`,
-				third: thirdNone,
+				sql:    `UPDATE main.access_tokens SET revoked_at_ms = ?2 WHERE id = ?1 AND revoked_at_ms IS NULL`,
+				params: paramsTargetTime,
 			},
 		}, true
 	case maintenance.RevokedPrincipal:
@@ -204,40 +216,43 @@ WHERE id = ?1 AND deleted_at_ms IS NULL AND disabled_at_ms IS NULL
     SELECT 1 FROM main.principals o
     WHERE o.id <> principals.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace = ''
       AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL
-  ))`, third: thirdNone},
+  ))`, params: paramsTargetTime},
 		}, true
 	case maintenance.RevokedTempAdmin:
 		return tempAdminPlan(), true
 	case maintenance.RevokedGrant:
 		return []replayStep{
 			{
-				sql:   `UPDATE main.grants SET revoked_at_ms = ?2, revoked_by = ?3 WHERE id = ?1 AND revoked_at_ms IS NULL`,
-				third: thirdActor,
+				sql:    `UPDATE main.grants SET revoked_at_ms = ?2, revoked_by = ?3 WHERE id = ?1 AND revoked_at_ms IS NULL`,
+				params: paramsTargetTimeActor,
 			},
 		}, true
 	case maintenance.RevokedJoinToken:
 		return []replayStep{
 			{sql: `UPDATE main.runner_join_tokens SET revoked_at_ms = ?2
-WHERE id = ?1 AND revoked_at_ms = 0 AND used_at_ms = 0`, third: thirdNone},
+WHERE id = ?1 AND revoked_at_ms = 0 AND used_at_ms = 0`, params: paramsTargetTime},
 		}, true
 	case maintenance.RevokedProvider:
 		return []replayStep{
 			{sql: `UPDATE main.sign_in_providers SET enabled = 0, updated_at_ms = ?2, version = version + 1
-WHERE provider_id = ?1 AND enabled = 1`, third: thirdNone},
+WHERE provider_id = ?1 AND enabled = 1`, params: paramsTargetTime},
 			{
 				sql: `UPDATE main.sessions SET ended_at_ms = ?2, end_reason = ?3
 WHERE ended_at_ms IS NULL AND principal_id IN (
   SELECT id FROM main.principals WHERE substr(subject, 1, length(?1) + 1) = ?1 || ':')`,
-				third: thirdEndReason,
+				params: paramsTargetTimeEndReason,
 			},
 		}, true
 	case maintenance.RevokedRunner:
 		// The retire ends the live claims of the runner, as Runners.Retire
 		// does. The first statement tells whether the staged runner was live.
 		return []replayStep{
-			{sql: `UPDATE main.runners SET retired_at_ms = ?2 WHERE id = ?1 AND retired_at_ms = 0`, third: thirdNone},
+			{
+				sql:    `UPDATE main.runners SET retired_at_ms = ?2 WHERE id = ?1 AND retired_at_ms = 0`,
+				params: paramsTargetTime,
+			},
 			{sql: `UPDATE main.durable_operations SET claim_owner = NULL, claim_expires_at_ms = 0
-WHERE state = 'running' AND claim_owner = ?1`, third: thirdNone},
+WHERE state = 'running' AND claim_owner = ?1`, params: paramsTarget},
 		}, true
 	default:
 		return nil, false
@@ -249,24 +264,24 @@ WHERE state = 'running' AND claim_owner = ?1`, third: thirdNone},
 func tempAdminPlan() []replayStep {
 	return []replayStep{
 		{
-			sql:   `UPDATE main.temp_admins SET ended_at_ms = ?2 WHERE principal_id = ?1 AND ended_at_ms IS NULL`,
-			third: thirdNone,
+			sql:    `UPDATE main.temp_admins SET ended_at_ms = ?2 WHERE principal_id = ?1 AND ended_at_ms IS NULL`,
+			params: paramsTargetTime,
 		},
 		{sql: `UPDATE main.principals SET disabled_at_ms = ?2
-WHERE id = ?1 AND deleted_at_ms IS NULL AND disabled_at_ms IS NULL`, third: thirdNone},
+WHERE id = ?1 AND deleted_at_ms IS NULL AND disabled_at_ms IS NULL`, params: paramsTargetTime},
 		{
 			sql: `UPDATE main.grants SET revoked_at_ms = ?2, revoked_by = ?3
 WHERE subject_kind = '` + string(access.SubjectPrincipal) + `' AND subject_id = ?1 AND revoked_at_ms IS NULL`,
-			third: thirdActor,
+			params: paramsTargetTimeActor,
 		},
 		{
-			sql:   `UPDATE main.group_members SET removed_at_ms = ?2 WHERE principal_id = ?1 AND removed_at_ms IS NULL`,
-			third: thirdNone,
+			sql:    `UPDATE main.group_members SET removed_at_ms = ?2 WHERE principal_id = ?1 AND removed_at_ms IS NULL`,
+			params: paramsTargetTime,
 		},
 		{
 			sql: `UPDATE main.access_tokens SET revoked_at_ms = ?2
 WHERE principal_id = ?1 AND revoked_at_ms IS NULL AND disabled_at_ms IS NULL AND expires_at_ms > ?2`,
-			third: thirdNone,
+			params: paramsTargetTime,
 		},
 	}
 }
@@ -386,7 +401,12 @@ func applyReplayPlan(ctx context.Context, tx *sql.Tx, r maintenance.Revocation, 
 	applied := false
 
 	for i, step := range plan {
-		res, err := tx.ExecContext(ctx, step.sql, step.args(r)...)
+		args, err := step.args(r)
+		if err != nil {
+			return false, fmt.Errorf("replay revocation %d (%s): %w", r.ID, r.Kind, err)
+		}
+
+		res, err := tx.ExecContext(ctx, step.sql, args...)
 		if err != nil {
 			return false, fmt.Errorf("replay revocation %d (%s): %w", r.ID, r.Kind, err)
 		}

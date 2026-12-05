@@ -9,6 +9,7 @@ Changed by:
 - ADR 248 changes decision 2: a collection has no primary installation of its
   own.
 - ADR 311 extends: the first screen of a namespace.
+- ADR 408 extends decision 7: an environment is a label with a reserved key. It grants no access.
 
 ## Context
 

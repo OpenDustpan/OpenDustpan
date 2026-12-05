@@ -9,6 +9,7 @@ Changed by:
 - ADR 299 changes decisions 1, 7 and 12: review requests, mode 1 and the
   binding level.
 - ADR 385 changes decision 5: "always" holds only when the setting `freshAuthEnabled` is on.
+- ADR 409 changes decision 9: `when` of an ownership rule is an ordered list of entries with `if` and `result`.
 
 ## Context
 
@@ -231,3 +232,12 @@ A change order matches approvers to requirements with bipartite matching
 - An installation with no approval default and no gate asks for no
   approval. A team that wants the earlier change order rule sets a default
   of one on its namespace.
+
+## Changelog
+
+- 2026-12-05, amendment (ADR 409), with the owner's word of 2026-12-05:
+  decision 9 says "`when` is a Cedar condition over the facts of
+  `change.planned`." The words stay. `when` is now an ordered list of
+  entries with `if` and `result`. The save refuses an entry with no
+  `result`. An evaluation error stops at its entry with `never`. Read ADR
+  409 decisions 6 and 7.

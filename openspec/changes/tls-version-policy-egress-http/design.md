@@ -1,11 +1,11 @@
 ## Context
 
-The egress HTTP client is the one HTTP client for outgoing calls of the server. `http.Transport` has one `TLSClientConfig` for all hosts. It has no hook that sets the version for one host. So the client dials TLS itself with `DialTLSContext`.
+The egress HTTP client is the one HTTP client for outgoing calls of the server. `http.Transport` has one `http.Transport.TLSClientConfig` for all hosts. It has no hook that sets the version for one host. So the client dials TLS itself with `http.Transport.DialTLSContext`.
 
 ## Decisions
 
-- `ClientWith` sets `DialTLSContext` on its transport. The function dials through the guarded dialer, then runs `tls.Client` with `MinVersion` from `o.TLS.MinVersionFor(addr)`. `addr` is the `host:port` that the transport gives, from the request URL.
-- The TLS dial sets `NextProtos` to `h2` and `http/1.1`, so HTTP/2 still works.
+- `ClientWith` sets `http.Transport.DialTLSContext` on its transport. The function dials through the guarded dialer, then runs `tls.Client` with `tls.Config.MinVersion` from `o.TLS.MinVersionFor(addr)`. `addr` is the `host:port` that the transport gives, from the request URL.
+- The TLS dial sets `tls.Config.NextProtos` to `h2` and `http/1.1`, so HTTP/2 still works.
 - The structure: `Client` and `NewSender` take the policy as a parameter. The compiler stops a caller that does not pass one. `exhaustruct_v5` stops an `Options` literal that does not name `TLS`.
 - The zero `Policy` gives TLS 1.3. A test helper that passes the zero value gets the strict default.
 
@@ -37,7 +37,7 @@ Changes in this part:
 
 | Layer | Guard | Hostile test |
 | --- | --- | --- |
-| TLS dial | `MinVersion` comes from the policy for the dial address. | `TestEgressTLSRefusesTLS12ByDefault`: a TLS 1.2-only server, zero policy, the request fails with `tlspolicy.ErrVersionRefused`. |
+| TLS dial | `tls.Config.MinVersion` comes from the policy for the dial address. | `TestEgressTLSRefusesTLS12ByDefault`: a TLS 1.2-only server, zero policy, the request fails with `tlspolicy.ErrVersionRefused`. |
 | TLS dial | A key for one destination does not allow another. | `TestEgressTLSKeyIsExact`: key `a.test:443`, request to `b.test:443`, refused. |
 | dial guard | The egress rules run before the TLS dial. | `TestEgressTLSKeyDoesNotOpenRefusedHost`: key for a host that the rules refuse, the dial is refused with `egress.ErrRefused`. |
 | error | No retry with a lower version. | `TestEgressTLSNoRetry`: the test server counts one handshake for one failed request. |

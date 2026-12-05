@@ -21,4 +21,4 @@
 
 ## 4. Definition of done
 
-- [ ] 4.1 Wire the guard into every namespace write path. Run an e2e step with the real Pulumi CLI and OpenTofu, with an access token, against GET /api/dustpan/v1/namespaces/{namespace}/settings and the write routes of each tool, each with its authorization action. Run the usability check from the docs page. Check: `make e2e` passes, then `make check` reports zero findings.
+- [ ] 4.1 Wire the guard into every namespace write path. Run an e2e step with the real Pulumi CLI and OpenTofu, with an access token, against GET /api/dustpan/v1/namespaces/{namespace}/settings and the write routes of each tool, each with its authorization action. Run the usability check from the docs page. Check: `make e2e` passes, then `make check` reports zero findings. Confirmed by: CI (the agent runs the fast checks only).

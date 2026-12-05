@@ -824,28 +824,6 @@ func writeMigrations(t *testing.T, dir string, extra map[string]string) {
 	}
 }
 
-// TestReleaseBuildChecksTheRecordFirst proves that scripts/release-build.sh
-// runs the record check before it builds anything.
-func TestReleaseBuildChecksTheRecordFirst(t *testing.T) {
-	t.Parallel()
-
-	script := readScriptFile(t, "release-build.sh")
-
-	check := strings.Index(script, `"$root/scripts/check-release-record.sh" "$version"`)
-	build := strings.Index(script, "go build")
-
-	if check < 0 || build < 0 || check > build {
-		t.Errorf("release-build.sh runs the record check at %d and go build at %d: "+
-			"run check-release-record.sh before the build", check, build)
-	}
-
-	for line := range strings.SplitSeq(script[:max(check, 0)], "\n") {
-		if strings.HasPrefix(strings.TrimSpace(line), "exit 0") {
-			t.Errorf("release-build.sh can exit before the record check: %q", line)
-		}
-	}
-}
-
 // TestReleaseRecordTargetMode proves that only VERSION on the make command
 // line turns on the tag mode of make release-record-check. A VERSION in the
 // environment must not. The test runs make with -n, so no recipe runs, and

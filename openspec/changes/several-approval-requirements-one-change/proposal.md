@@ -91,7 +91,7 @@ The owner answered four of the five first questions and decided that the fifth s
 
 Each fact names its file, line and function on main. The change specifies only the difference.
 
-- `Gate` is one requirement: a name, a count, a list of groups and their IDs (`pkg/job/gate.go:89 (type Gate)`)
+- `Gate` is one requirement: a name, a count, a list of groups and their IDs (`pkg/job/gate.go:96 (type Gate)`)
 - A phase holds up to `MaxApprovalGates` gates, and `PolicyGates` copies each gate of a kind (`pkg/job/gate.go:138 (func PolicyGates)`)
 - `GatesStatus` returns the result of the approvals for the gates of one phase from a maximum matching, where one subject fills one slot (`pkg/job/gate.go:309 (func GatesStatus)`)
 - `Approve` reads the waiting gates, checks the approver and records the verdict (`pkg/job/service_approve.go:38 (func Approve)`)
@@ -101,7 +101,7 @@ Each fact names its file, line and function on main. The change specifies only t
 - `record` picks `EventApproved`, `EventApprovalRecorded` or `EventRejected` from the gates after the verdict (`pkg/job/service_approve.go:401 (func record)`)
 - The reconciler dispatches a queued job when `GatesStatus` is open (`pkg/job/reconcile.go:363 (func dispatchJob)`)
 - `gatesOf` returns one gate for each requirement and refuses users, unit owners and `freshAuthSeconds` with `gate.ErrUnavailable` (`pkg/gate/jobgate/jobgate.go:171 (func gatesOf)`)
-- `gateBody` and `approvalBody` are the one codec of the job state for both dialects (`internal/store/jobstore/body.go:127 (type gateBody)`)
+- `gateBody` and `approvalBody` are the one codec of the job state for both dialects (`internal/store/jobstore/body.go:130 (type gateBody)`)
 - `ActsAsPerson` exists, and the job code does not call it (`pkg/identity/identity.go:136 (func ActsAsPerson)`)
 - `DefaultRequirements` refuses a default with an `unless` body (`pkg/gate/requirements.go:30 (func DefaultRequirements)`)
 - `Approvers` holds groups and their IDs (name for display, ID for identity), `Users` as strings and a unit-owners flag (`pkg/gate/rules.go:147 (type Approvers)`)

@@ -5,7 +5,7 @@
 When a person starts a Dusty run, the server SHALL store the ID of one live Dusty session of that person with the run, and SHALL refuse a start that names no valid session.
 
 #### Scenario: Start in a session
-- **WHEN** a person in a console session starts a run and names a live Dusty session of that person
+- **WHEN** a person in a console session, or with a personal access token of that person, starts a run and names a live Dusty session of that person
 - **THEN** the run holds the session ID, the person and the credential ID.
 
 #### Scenario: No session
@@ -16,13 +16,21 @@ When a person starts a Dusty run, the server SHALL store the ID of one live Dust
 - **WHEN** a person starts a run with a session that is unknown, ended or of another person
 - **THEN** the start fails with the code agent.session-invalid and no run is written.
 
+#### Scenario: Delegated token
+- **WHEN** a client starts a Dusty session or a run with a delegated token
+- **THEN** the start fails with 403 and the code access.denied, no session or run is written, and one denial entry is written.
+
+#### Scenario: Break-glass session
+- **WHEN** a client starts a run with a break-glass session
+- **THEN** the start fails with 403 and the code access.denied, no run is written, and one denial entry is written.
+
 ### Requirement: The run ends with its session
 
 While a run is active, the server SHALL resolve its Dusty session at the start of each step and before each tool call, and SHALL end the run when the session ended.
 
 #### Scenario: End between steps
 - **WHEN** the session ends after the model step and before the tools step
-- **THEN** no tool call runs and the run ends with its stop reason.
+- **THEN** no tool call runs, the run ends with the stop reason session-ended, and the end entry names the cause of the session end.
 
 #### Scenario: End while a call waits
 - **WHEN** the session ends after a turn started and another instance takes the turn over

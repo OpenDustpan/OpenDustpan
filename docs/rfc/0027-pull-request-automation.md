@@ -3,6 +3,7 @@ rfc: 27
 title: Pull request automation
 status: draft
 created: 2026-10-10
+adr: 299, 300, 359, 405
 ---
 
 # RFC 27. Pull request automation
@@ -498,4 +499,55 @@ no two of them collide on the migration number or on the hashes of
 
 ## Outcome
 
-None yet.
+Some questions of "Questions and recommendations" have an answer in an ADR.
+This section quotes the words of each ADR.
+
+[ADR 359](../adr/0359-review-request-mirror-checks-commands-and-apply-timing.md)
+(2026-11-07) "Records decisions 27.2, 27.3, 27.4 and 27.7 of the project
+owner of 18 October 2026":
+
+- Decision 9: "Apply timing at each level (owner, 2026-10-18). The namespace
+  and the collection each set a default for the apply timing. Each also
+  allows or forbids an override at the levels below it, down to the unit. So
+  an apply before the merge is possible."
+- Decision 10: "Apply after the merge is the recommended default (owner,
+  2026-10-18)."
+- Question 8: decision 5, "Comment commands follow Atlantis for apply before
+  merge (owner, 2026-10-18). For teams that apply before the merge, the
+  comment commands follow the semantics of Atlantis."
+
+[ADR 299](../adr/0299-review-requests-and-change-orders-one-integration-with-the-git-host.md)
+(2026-11-01), "Decided by the project owner on 31 October and 1 November
+2026", for question 6, decision 38: "An apply before the merge keeps the
+hold of RFC 27 question 6: the units stay held from the first pre-merge
+apply until the merge."
+
+[ADR 300](../adr/0300-pm-answers-on-runs-recorded.md) (2026-11-01):
+"Decisions 1 to 9 are answers of the project manager under the owner's
+delegation. The owner accepts them with the merge."
+
+- Question 3 (option a): decision 5, "A stored plan applies after a merge
+  only on the same tree."
+- Question 4: decision 1, "A merge queue entry is a request to apply."
+- Question 9 (option b): decision 9, "A plan that starts from the Git host
+  never gets the secrets of the first bullet of ADR 213 decision 2, whoever
+  starts it."
+- Question 15 (option a): decision 7, "A manual lock can cover the whole
+  installation. A person adds a manual lock with the scope `installation`
+  and the action `installation:lock`."
+
+Owner decisions on 2026-12-05, recorded as
+[ADR 405](../adr/0405-profile-credentials-in-review-request-plans-and-review-units-in-milestone-5.md):
+
+- Question 10: option (c). The namespace setting
+  `reviewRequestPlans.profiles` is `none` by default, or `read`. With
+  `none`, a plan with the source kind `forge` of a branch that is not
+  protected opens no profile, and a plan that needs a credential fails with
+  `job.ErrSecretsWithheld`. A change to `read` needs `namespace:manage`, a
+  fresh authentication and an audit entry.
+- Question 14: a temporary stack or workspace for each review request goes
+  in Milestone 5. This is not the recommendation of this RFC. Its open
+  points are in the consequences of ADR 405.
+
+The other questions and the other owner decisions of the "Proposal for
+Milestone 5" have no outcome yet.

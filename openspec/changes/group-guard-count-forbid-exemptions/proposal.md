@@ -1,5 +1,5 @@
 ---
-version: 7
+version: 8
 ---
 
 Issue: #1160.
@@ -31,6 +31,7 @@ Evidence for the claims above:
 
 - The group membership guard checks groups named in forbid when and unless clauses by stable group ID.
 - A widening add or remove needs the caller to hold each limited action at the scope of the limit, and writes an audit entry.
+- The principal service refuses a membership write that names a group as the member (ADR 404 decision 1). The refusal names the rule and writes a denied audit entry, as the refusal of the kind agent does.
 
 Out of scope:
 
@@ -58,6 +59,8 @@ Each fact names its file, line and function on main. The change specifies only t
 - A test covers that CheckGroupGrants reads the access limits. (`pkg/access/group_limits_test.go:91`)
 - A test covers that a refusal hides a limit the caller cannot read. (`pkg/access/group_limits_test.go:578`)
 - A test covers group grants. (`pkg/access/access_test.go:385`)
+- The principal service refuses a member of the kind agent after the authorization of the caller. It writes one audit entry with the outcome `denied` and the cause "the kind agent holds no membership". (`pkg/principal/service.go:666 (AddMember)`, `pkg/principal/agent.go:201 (refuse)`, test `pkg/principal/service_refusal_test.go:144 (TestAddMemberWritesADeniedEntryForAnAgent)`)
+- A group ID as the member is not refused by name. `memberKind` reads no principal and gives an empty kind. The store then answers `principal.ErrNotFound`, with no denied audit entry and no text that names the rule. (`pkg/principal/service.go:955 (memberKind)`, `internal/store/sqlite/principals.go:708 (groupAndPrincipalExist)`, `internal/store/postgres/principals.go:621 (groupAndPrincipalExist)`)
 
 ## ADR check
 
@@ -71,6 +74,15 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Quote: "Forbid only (owner). An access limit is one Cedar `forbid` policy. A limit set holds `forbid` policies only. The server refuses at save a policy with the effect `permit`, with `gate.ErrInvalid`. A limit is a ceiling: it can only take away what a grant gives. It never gives an action."
 - Quote: "After the grants. The `identity.Authorizer` checks the grants first. When the grants allow, it evaluates the limits of each scope that holds the object, in one Cedar request, with the fixed policy `permit (principal, action, resource);`. A `forbid` that matches refuses the call with `gate.ErrLimited`. The error names the limit ID."
 - Effect: The change keeps forbid-only limits and the grant-then-limit check as they are. It adds a membership write guard for groups that saved forbid policies name. The guard rule is new and is not an ADR decision.
+- Conflict: none.
+
+**ADR 404: Groups hold only principals, and the installation sets the inactivity period** (owner-tagged: decisions 1 and 2).
+
+- Decisions that apply: 1 (current).
+- Changed by: none.
+- Current rule: this ADR.
+- Quote: "A group cannot be a member of another group. The server refuses a membership that names a group. The access check reads the groups of the caller on one level and follows no chain of groups."
+- Effect: The guard matches the named group directly. It resolves no parent group and has no cycle case.
 - Conflict: none.
 
 ## Open questions
@@ -101,7 +113,7 @@ Each question below has a provisional answer by the PM decision rule (a benchmar
 Questions considered and answered:
 
 - Does a group named in a forbid clause grant access in the sense of the group guard? No. ADR 223 decision 1 says a limit is a ceiling. Membership of a named group changes the ceiling, so the guard must check it.
-- Does the guard match groups by name or by stable ID? By stable ID, with parent groups. ADR 362 says a Cedar entity for a group uses the stable ID of the group.
+- Does the guard match groups by name or by stable ID? By stable ID, with no parent groups: a group holds only principals (ADR 404, owner, 2026-12-05). ADR 362 says a Cedar entity for a group uses the stable ID of the group.
 - Does the membership guard need a fresh authentication step? No. ADR 223 decision 9 requires it for a change of a limit, not for a membership write.
 
 Drafted by the spec factory of the spec compiler from the roadmap, the issues and the ADRs. Every quote, path and ADR citation was checked by code.

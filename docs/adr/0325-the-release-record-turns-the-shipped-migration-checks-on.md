@@ -72,7 +72,8 @@ that the decision "shouldn't cause production issues in the future".
    each dialect.
 7. **A tag cannot lose its record.** Two layers stop an empty record or a
    later removal of its lines. Each stops it alone:
-   - `scripts/release-build.sh <version>` runs
+   - The build step of the release tool (`go run ./cmd/release build
+     <version> <outdir>`, `make release-build`) runs
      `scripts/check-release-record.sh <version>` before it builds anything.
      The check refuses a version that is not `vMAJOR.MINOR.PATCH`, a version
      with no lines in the record, and lines whose files or SHA-256 values
@@ -98,7 +99,7 @@ that the decision "shouldn't cause production issues in the future".
   so that the round trips pass, set `DocumentVersion` in
   `internal/api/apidesc/document.go` for the release, write the pin of the
   description with `-update-description-pin`, then write the lines of the
-  record. `scripts/release-build.sh` refuses the build until the record
+  record. The build step of the release tool refuses the build until the record
   has the lines. The gate in `docs/roadmap.md` lists the step.
 - The record repeats the SHA-256 of each shipped file. A change that edits a
   shipped migration and its `.sha256` file together still fails, because
