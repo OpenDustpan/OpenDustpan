@@ -28,7 +28,7 @@ When a push comes from a fork, the server SHALL refuse the push and write an aud
 
 When a plan with the source kind forge runs for a branch that is not protected, the server SHALL open no profile for the plan.
 
-#### Scenario: Plan needs a credential
+#### Scenario: Forge plan needs a credential
 - **WHEN** a push to a branch that is not protected starts a plan that needs a profile credential
 - **THEN** the plan fails with job.ErrSecretsWithheld, the error names the setting reviewRequestPlans.profiles and its value none, and no profile opens
 - **AND** the error says that the setting is not available yet
@@ -42,6 +42,29 @@ When a plan with the source kind forge runs for a branch that is not protected, 
 - **THEN** the profile open reads the protection again and opens no profile
 - **AND** the plan fails with job.ErrSecretsWithheld
 - **AND** the server writes one audit entry with the outcome denied that names the job, the profile and the cause
+
+### Requirement: The ref decides for every source kind
+
+While the setting `reviewRequestPlans.profiles` has the value `none`, the server SHALL open no profile for a plan of any source kind whose ref is not protected, and for a plan that starts by a commit hash or by a file set.
+
+#### Scenario: Unprotected ref with another source kind
+- **WHEN** a plan with the source kind api, schedule or trigger runs for a ref that is not protected and needs a profile credential
+- **THEN** no profile opens and the plan fails with job.ErrSecretsWithheld
+- **AND** the error names the setting reviewRequestPlans.profiles and its value none
+
+#### Scenario: Start by a commit hash
+- **WHEN** a plan starts by a commit hash with no ref, with any source kind, and needs a profile credential
+- **THEN** no profile opens and the plan fails with job.ErrSecretsWithheld
+- **AND** the error names the setting reviewRequestPlans.profiles and its value none
+
+#### Scenario: Start by a file set
+- **WHEN** a plan starts by a file set with no ref, with any source kind, and needs a profile credential
+- **THEN** no profile opens and the plan fails with job.ErrSecretsWithheld
+- **AND** the error names the setting reviewRequestPlans.profiles and its value none
+
+#### Scenario: Protected ref with another source kind
+- **WHEN** a plan with the source kind api runs for a protected ref and needs a profile credential
+- **THEN** the profile rule of the ref does not refuse the open
 
 ### Requirement: Replacement
 

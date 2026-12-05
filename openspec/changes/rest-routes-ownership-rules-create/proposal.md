@@ -1,5 +1,5 @@
 ---
-version: 7
+version: 8
 ---
 
 Issue: #1238, #1240.
@@ -12,7 +12,7 @@ The user path this change must make work:
 
 1. **Docs page.** Read the ownership rules guide and list the rules of the namespace.
 2. **API.** Read one rule, edit it and put it back with If-Match; retry after a 412 with a fresh read.
-3. **API.** Tighten a rule from a pipeline with an access token; sign in as a person for a weakening change.
+3. **API.** Tighten a rule from a pipeline with an access token; sign in as a person for a weakening change or a save that adds or changes an `auto` entry.
 4. **Console.** Check the audit entry for each write.
 
 Errors the person may hit, and the one command that helps:
@@ -21,6 +21,8 @@ Errors the person may hit, and the one command that helps:
 | --- | --- | --- |
 | Put with a stale If-Match fails. | 412 with code precondition-failed. The rule is unchanged. Send the list again, merge the change and send the put with the new ETag. | `GET /api/dustpan/v1/namespaces/{namespace}/ownership-rules` |
 | Weakening write with an access token fails. | 403 with code mfa.fresh-step-required. The rule is unchanged. Sign in again as a person and repeat the write within the fresh window. | `opendustpan status` |
+| Save of an `auto` entry with no fresh authentication fails. | 403 with code mfa.fresh-step-required. The rule is unchanged. Sign in again as a person and repeat the save within the fresh window. | `opendustpan status` |
+| Save of an entry with no `result` fails. | 422 with code gate.invalid. The answer names the entry index. Add `result` with `auto` or `never`. | `GET /api/dustpan/v1/namespaces/{namespace}/ownership-rules` |
 | Read of an unknown rule ID fails. | 404 with code not-found. Nothing changes. List the scope and use an ID from the list. | `GET /api/dustpan/v1/namespaces/{namespace}/ownership-rules` |
 
 Evidence for the claims above:
@@ -28,14 +30,17 @@ Evidence for the claims above:
 - No REST route reads or writes ownership rules today. Proof: Issue #1238: The gate package stores ownership rules (ADR 225 decision 9). No REST route reads or writes them.
 - Access-token writes to gate configuration answer 403 with a plain message and no fresh-step code. Proof: Issue #1240: Every write to approval rules and approval defaults with an access token answers `403` with a plain message. It has no `mfa.fresh-step-required` code.
 - The error code mfa.fresh-step-required exists in the catalog. Proof: internal/errcode/catalog_mfa.go:15
+- The error code gate.invalid exists in the catalog. Proof: internal/errcode/catalog_gate.go:22
 
 ## What Changes
 
-- New route GET /api/dustpan/v1/namespaces/{namespace}/ownership-rules for list with paging, action ownership:read on the namespace
-- New route GET /api/dustpan/v1/namespaces/{namespace}/ownership-rules/{id} for read with ETag, action ownership:read on the namespace
-- New routes PUT and DELETE /api/dustpan/v1/namespaces/{namespace}/ownership-rules/{id} with If-Match, If-None-Match star for create, 412 on stale match and action ownership:manage on the namespace
-- New routes for list, read, put and delete at collection scope, GET and PUT and DELETE /api/dustpan/v1/namespaces/{namespace}/collections/{collection}/ownership-rules[/{id}], with actions on the collection
-- New routes for list, read, put and delete at unit scope, GET and PUT and DELETE /api/dustpan/v1/namespaces/{namespace}/units/by-name/{tool}/{name}/ownership-rules[/{id}], with actions on the unit
+- New route GET /api/dustpan/v1/namespaces/{namespace}/ownership-rules for list with paging, action namespace:read-gates on the namespace (the existing action)
+- New route GET /api/dustpan/v1/namespaces/{namespace}/ownership-rules/{id} for read with ETag, action namespace:read-gates on the namespace (the existing action)
+- New routes PUT and DELETE /api/dustpan/v1/namespaces/{namespace}/ownership-rules/{id} with If-Match, If-None-Match star for create, 412 on stale match and action namespace:manage-gates on the namespace (the existing action)
+- New routes for list, read, put and delete at collection scope, GET and PUT and DELETE /api/dustpan/v1/namespaces/{namespace}/collections/{collection}/ownership-rules[/{id}], with namespace:read-gates and namespace:manage-gates on the collection
+- New routes for list, read, put and delete at unit scope, GET and PUT and DELETE /api/dustpan/v1/namespaces/{namespace}/units/by-name/{tool}/{name}/ownership-rules[/{id}], with namespace:read-gates and namespace:manage-gates on the unit
+- `when` of an ownership rule is an ordered list of entries with `if` and `result` (ADR 409 decision 6, open in PR #4764). The save refuses an entry with no `result` with 422 gate.invalid, stores no rule and writes an audit entry of the refusal with the rule ID, the entry index and the cause.
+- A save that adds or changes an `auto` entry needs the manage action and a fresh authentication. Without a fresh authentication it answers 403 mfa.fresh-step-required. The audit entry of the save names the `auto` entry (ADR 409 decision 7).
 - One shared weakens definition for approval rules, approval defaults and ownership rules with 403 mfa.fresh-step-required on weaken with an access token, wired into the existing approval routes
 - User documentation page for the new routes in the same pull request
 - Route tests, service tests and an e2e step that drives each route first
@@ -43,7 +48,7 @@ Evidence for the claims above:
 Out of scope:
 
 - Approval rule and approval default route shapes already exist; this change only wires the shared weakens check into those existing routes
-- Gate evaluation and decision records
+- Gate evaluation and decision records, which add-ownership-rules-conditional-auto provides. It also gives `never` for a stored entry with no `result`, as a second layer.
 - CLI and provider releases that use the new routes
 - Collection update route, shipped as a separate change of the ADR 270 decision 5 order
 
@@ -65,6 +70,8 @@ Each fact names its file, line and function on main. The change specifies only t
 
 - Issuer settings type exposes ETag computation (`pkg/profile/issuer_settings.go:86`)
 - Stable error code mfa.fresh-step-required exists in catalog (`internal/errcode/catalog_mfa.go:15`)
+- Stable error code gate.invalid exists in catalog (`internal/errcode/catalog_gate.go:22`)
+- `when` of an ownership rule is one string (`pkg/gate/rules.go:347`)
 - Access test enforces that routes without actions are classified (`pkg/access/access_test.go:484`)
 
 ## ADR check
@@ -73,12 +80,32 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 **ADR 225: Approval rules, approval defaults and ownership rules** (owner-tagged: decision 2, 5, 9).
 
-- Decisions that apply: 2 (current), 5 (current), 9 (current).
-- Changed by: ADR 286 changes; ADR 299 changes decisions 1, 7 and 12. Chain to the end: ADR 286, ADR 299, ADR 328, ADR 359, ADR 368.
-- Current rule: this ADR, with ADR 286, 299.
+- Decisions that apply: 2 (current), 5 (current), 9 (changed).
+- Changed by: ADR 286 changes; ADR 299 changes decisions 1, 7 and 12; ADR 385 changes decision 5; ADR 409 changes decision 9 (open in PR #4764). Chain to the end: ADR 286, ADR 299, ADR 385, ADR 409.
+- Current rule: this ADR, with ADR 286, 299, 385 and ADR 409 (open in PR #4764).
 - Quote: "Ownership rules (owner). An ownership rule is stored in the server and configured through the API."
 - Quote: "Sources of requirements (owner, 2026-10-18). A requirement comes from one of three sources: a gate whose outcome names an approval rule (ADR 224 decision 14), an approval default (decision 4), or an ownership rule in `enforce` mode that applies (decision 9)."
 - Effect: The routes expose the stored ownership rule of decision 9 as a requirement source of decision 2. Approval of a change that holds a destroy still needs a fresh authentication under decision 5. No words of an owner-tagged decision change.
+- Conflict: none.
+
+**ADR 409: The ref of a plan, one namespace for each view, ownership rule entries, server-made grants, upgrade offers and drafts** (open in PR #4764; owner-tagged: decisions 6, 7).
+
+- Decisions that apply: 6 (current), 7 (current).
+- Changed by: -. Chain to the end: none.
+- Current rule: this ADR.
+- Quote: "refuse an entry with no `result` at save."
+- Quote: "the existing action that manages the rule, plus a fresh authentication when the save adds or changes an `auto` entry; an audit entry names it."
+- Effect: The save refuses an entry with no `result` and audits the refusal. A save that adds or changes an `auto` entry needs a fresh authentication, and its audit entry names the entry.
+- Conflict: none.
+
+**ADR 230: Gate configuration: actions, routes, errors and audit entries** (owner-tagged: decision 1).
+
+- Decisions that apply: 2 (current), 4 (current).
+- Changed by: ADR 268 changes decision 3; ADR 286 changes; ADR 299 changes decisions 1, 2, 3 and 7; ADR 335 extends decision 4; ADR 355 changes decision 3; ADR 355 changes decision 4. Chain to the end: ADR 268, ADR 286, ADR 299, ADR 335, ADR 355.
+- Current rule: this ADR, with ADR 268, 286, 299, 335, 355.
+- Quote: "| `GET {scope}/ownership-rules`, `GET`, `PUT`, `DELETE {scope}/ownership-rules/{id}` | read, manage |"
+- Quote: "| `gate.ErrInvalid` | 422 | `gate.invalid` |"
+- Effect: The routes use the existing actions namespace:read-gates and namespace:manage-gates, and a refused entry answers 422 gate.invalid.
 - Conflict: none.
 
 **ADR 210: The tool-neutral API: one prefix, resource paths, action names, versions and a style guide** (owner-tagged: decision 6).
@@ -134,9 +161,14 @@ none
 
 Questions considered and answered:
 
+- Which actions do the routes use? The existing namespace:read-gates and namespace:manage-gates of ADR 230 decision 2. The earlier draft named actions that do not exist.
+- What does the save do with an entry with no `result`? It refuses it with 422 gate.invalid and writes an audit entry of the refusal (ADR 409 decision 6, owner, 2026-12-05, open in PR #4764).
+- What does an evaluation error do? It stops at that entry with `never`, and the server records the error (ADR 409 decision 6, owner, 2026-12-05). add-ownership-rules-conditional-auto does the evaluation. This change only stores the entries.
+- Who can save an `auto` entry? The existing manage action, plus a fresh authentication when the save adds or changes an `auto` entry. An audit entry names it (ADR 409 decision 7, owner, 2026-12-05).
+
 - Do ownership rules need REST routes? ADR 225 decision 9 says an ownership rule is stored in the server and configured through the API, and ADR 270 decision 3 says providers manage it as code; the routes are required.
 - What concurrency and list shape do the routes use? ADR 210 decisions 3 and 10 plus ADR 270 decision 8: resource paths, ETag with If-Match for updates, If-None-Match star for create, 412 on stale match, 428 on missing precondition for updates, list paging.
-- When does a gate-configuration write work with an access token? ADR 212 decision 3 needs a fresh authentication for a weaker change; ADR 227 decision 6 gives the 403 code and says an access token never gives it. A non-weakening write needs no fresh step so it works with an access token.
+- When does a gate-configuration write work with an access token? ADR 212 decision 3 needs a fresh authentication for a weaker change; ADR 227 decision 6 gives the 403 code and says an access token never gives it. A non-weakening write that adds or changes no `auto` entry needs no fresh step, so it works with an access token.
 - How does this change meet the owner order of ADR 270 decision 5? This change ships the ownership rule routes plus the shared weakens rule wired into the existing approval routes; separate changes ship the collection update route and create-only writes.
 
 Drafted by the spec factory of the spec compiler from the roadmap, the issues and the ADRs. Every quote, path and ADR citation was checked by code.

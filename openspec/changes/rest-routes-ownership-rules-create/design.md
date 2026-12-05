@@ -5,7 +5,10 @@ Ownership rules are stored gate data with no REST access today. The change adds 
 ## Decisions
 
 1. **Ownership rule routes.** Add list, read, put and delete routes for ownership rules at namespace scope, collection scope and unit scope, each with its authorization action and object in the route table. A put carries ETag and honors If-Match; a stale match answers 412 and changes nothing. A create uses If-None-Match star; an update or delete with no If-Match answers 428.
-2. **One weaken rule.** Put one weakens function in the gate domain next to the rule types that maps each field to weaken or tighten: mode, count, groups, users, paths, when, unless and freshAuthSeconds, plus create as non-weakening and delete as weakening. An undecidable when, unless or glob comparison is weakening. Each write route calls it before it writes. A write that does not weaken security works with a session or an access token. A write that weakens security needs a fresh authentication and fails with 403 mfa.fresh-step-required on an access token, a service principal without a fresh step or an agent.
+2. **One weaken rule.** Put one weakens function in the gate domain next to the rule types that maps each field to weaken or tighten: mode, count, groups, users, paths, the `when` entries and freshAuthSeconds, plus create as non-weakening and delete as weakening. An undecidable `when` or glob comparison is weakening. Each write route calls it before it writes. A write that does not weaken security works with a session or an access token. A write that weakens security needs a fresh authentication and fails with 403 mfa.fresh-step-required on an access token, a service principal without a fresh step or an agent.
+
+3. **Entries of `when` (owner, 2026-12-05).** `when` is an ordered list of entries, each with `if` and `result` (`auto` or `never`). The save refuses an entry with no `result` with 422 gate.invalid. It stores no rule and writes an audit entry of the refusal with the rule ID, the entry index and the cause.
+4. **Fresh authentication for `auto` (owner, 2026-12-05).** A save that adds an `auto` entry, or changes an entry to `auto` or changes the `if` of an `auto` entry, needs the manage action and a fresh authentication. The check runs in the service at the point of use, next to the weakens check. The audit entry of the save names each such entry by index. A save with no `auto` change needs no fresh authentication by this rule.
 
 ## Structure
 
@@ -84,6 +87,8 @@ C --> D
 | server boundary | S | A caller forges or replays a write to relax or delete an ownership rule | encode or contain | Paths and when text are stored as data and never resolved as file paths or code | Send path traversal in paths; server stores it as text or answers 400 with no file access |
 | server boundary | S | A caller forges or replays a write to relax or delete an ownership rule | limit | Body size and evaluator limits bound CPU and memory on when and glob sets | Send when expression above limit; server answers 400 without evaluation |
 | server boundary | S | A caller forges or replays a write to relax or delete an ownership rule | authorize at point of use | Handler enforces ownership-rule action on the scope object at point of use | Call put without the manage action; server answers 403 |
+| server boundary | E | A caller adds an `auto` entry with an access token | authorize at point of use | The service needs a fresh authentication for a save that adds or changes an `auto` entry | Create a rule with an `auto` entry and change a `never` entry to `auto`, each with an access token; both answer 403 mfa.fresh-step-required |
+| server boundary | E | A stored entry with no `result` gets an `auto` result by default | boundary check | The save refuses an entry with no `result` with 422 gate.invalid and audits the refusal | Save an entry with no `result` directly at the service; 422, no rule stored, one audit entry with the entry index |
 | server boundary | S | A caller forges or replays a write to relax or delete an ownership rule | fail closed | Weakening write with access token fails closed with 403 mfa.fresh-step-required | Send weaken with valid token bypassing handler check; service still refuses |
 | server boundary | D | A hostile rule body exhausts the evaluator or escapes its scope | boundary check | Handler checks shape, size and content type before evaluation | Send malformed body directly at handler; server answers 400 with no evaluation |
 | server boundary | D | A hostile rule body exhausts the evaluator or escapes its scope | encode or contain | When expression runs in the bounded evaluator with no file or network access | Send when text with traversal; evaluator treats it as data with no escape |
@@ -98,7 +103,7 @@ C --> D
 - Invariant: Rule ID is immutable within its scope
 - Invariant: Stored ETag changes on each write
 - Invariant: Delete is a weakening change
-- `put`: pre: Caller holds manage action on the scope object; If-Match equals stored ETag for update or If-None-Match star for create; Weakening write holds fresh authentication. Post: Stored rule equals request body and ETag advances.
+- `put`: pre: Caller holds manage action on the scope object; If-Match equals stored ETag for update or If-None-Match star for create; Weakening write holds fresh authentication; a write that adds or changes an `auto` entry holds fresh authentication; each entry has a `result`. Post: Stored rule equals request body and ETag advances.
 - `delete`: pre: Caller holds manage action on the scope object; If-Match equals stored ETag; Caller holds fresh authentication. Post: Rule is absent and audit entry exists.
 
 ## Failure modes
@@ -106,5 +111,7 @@ C --> D
 | Step | Failure | Retry | State after |
 | --- | --- | --- | --- |
 | put or delete ownership rule | Stale If-Match on put or delete | Read again and retry once with the new ETag | Stored rule unchanged |
+| put ownership rule | Entry with no `result` | Do not retry; add `result` and send again | Stored rule unchanged, 422 gate.invalid and an audit entry of the refusal |
+| put ownership rule | `auto` entry added or changed with no fresh authentication | Sign in as a person with fresh authentication and retry | Stored rule unchanged with 403 mfa.fresh-step-required |
 | put or delete ownership rule | Weakening write with access token | Do not retry with the token; sign in as a person with fresh authentication and retry | Stored rule unchanged with 403 mfa.fresh-step-required |
 | concurrent writes on one rule ID | Concurrent put and delete race | Read again and retry once with the new ETag | One winner applied, loser gets 412 or 404 with no partial write |
