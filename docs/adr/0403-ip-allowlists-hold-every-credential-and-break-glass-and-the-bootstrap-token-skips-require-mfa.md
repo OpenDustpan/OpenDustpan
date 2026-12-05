@@ -21,11 +21,11 @@ ADR 398 (owner, 2026-12-05) already refuses a write of the installation list tha
 
 ## Decision
 
-1. **Any deny wins (owner, 2026-12-05).** A request must pass each list that is on and that applies to it. These are the installation list, the list of its namespace and the list of its token. When one list denies the address, the server denies the request. One more list can only narrow access. A list never widens the access that another list gives.
-2. **Every credential (owner, 2026-12-05).** When the feature is on, the lists apply to every credential of a principal. These are a console session and a console sign-in, an access token, an exchanged token, a SCIM token, a job token and a runner token. A credential kind that a later change adds is in the lists too, unless an ADR says otherwise.
+1. **Any deny wins (owner, 2026-12-05).** A request must pass each list that is on and that applies to it. These are the installation list, the list of its namespace and the list of its token. When one list denies the address, the server denies the request. One more list can only narrow access. A list never widens the access that another list gives. A list that the server cannot read, or a request with no client address, is a deny, with an audit entry.
+2. **Every credential (owner, 2026-12-05).** When the feature is on, the lists apply to every credential of a principal. These include a console session and a console sign-in, an access token and an exchanged token. They also include a SCIM token, a job token, a runner token and the bootstrap admin token. A credential kind that a later change adds is in the lists too, unless an ADR says otherwise.
 3. **Break-glass accounts obey the installation list (owner, 2026-12-05).** A break-glass sign-in or session can come from an address outside the installation list. It gets the same refusal as any other request. The way out of such a lockout is the host recovery of ADR 245, or a break-glass person inside the list.
 4. **The guard of two paths ignores network reach (owner, 2026-12-05).** For ADR 70 decision 24, an IP allowlist is not a "block by a policy". The guard does not read the lists. So an installation can pass the guard while no break-glass account can reach the server. This occurs when each break-glass person is outside the installation list. The guide for break-glass accounts says so. The guide for IP allowlists says so too.
-5. **Bootstrap token and "require MFA" (owner, 2026-12-05).** On 5 December 2026 the owner kept the rule of ADR 285 decision 21. Its words: "The bootstrap admin token stays outside the setting (RFC 21 O12)."
+5. **Bootstrap token and "require MFA" (owner, 2026-12-05).** On 5 December 2026 the owner kept the rule of ADR 285 decision 21. Its words: "The bootstrap admin token stays outside the setting (RFC 21 O12)." The exemption is from "require MFA" only. The IP allowlists apply to the bootstrap admin token (decision 2).
 
 ## Benchmarks
 
