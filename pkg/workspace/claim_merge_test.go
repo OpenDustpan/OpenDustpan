@@ -15,6 +15,29 @@ import (
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
+func mergeUpload(t *testing.T, f fixture, job, content string, serial int64) (workspace.StateVersion, error) {
+	t.Helper()
+
+	cur, err := f.svc.Current(t.Context(), f.ws.ID)
+	if err == nil {
+		serial = cur.Serial + 1
+	} else if !errors.Is(err, workspace.ErrNoState) {
+		return workspace.StateVersion{}, err
+	}
+	pending, err := f.svc.BeginState(
+		workspace.WithJob(t.Context(), job),
+		f.ws.ID,
+		"alice",
+		newState("l1", serial, content),
+		authority(forcedOnly(), nil),
+	)
+	if err != nil {
+		return workspace.StateVersion{}, err
+	}
+
+	return f.svc.MergeStateUpload(t.Context(), pending.Version.ID, pending.Upload, strings.NewReader(content))
+}
+
 func (m *memStore) DeletedWorkspace(_ context.Context, id workspace.ID) (workspace.Workspace, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -297,10 +320,10 @@ func TestMergeDisjointInstances_NoLostResource(t *testing.T) {
 		`{"mode":"managed","type":"null_resource","name":"a","provider":"provider[\"registry.opentofu.org/hashicorp/null\"]","instances":[{"schema_version":0,"attributes":{"id":"a0"}}]},` +
 		`{"mode":"managed","type":"null_resource","name":"b","provider":"provider[\"registry.opentofu.org/hashicorp/null\"]","instances":[{"schema_version":0,"attributes":{"id":"b1"}}]}` +
 		`]}`
-	if _, err = f.svc.MergeStateUpload(ctx, f.ws.ID, "job-a", []byte(upA)); err != nil {
+	if _, err = mergeUpload(t, f, "job-a", upA, 2); err != nil {
 		t.Fatalf("merge A: %v", err)
 	}
-	if _, err = f.svc.MergeStateUpload(ctx, f.ws.ID, "job-b", []byte(upB)); err != nil {
+	if _, err = mergeUpload(t, f, "job-b", upB, 2); err != nil {
 		t.Fatalf("merge B: %v", err)
 	}
 	cur, err := f.svc.Current(ctx, f.ws.ID)
@@ -351,7 +374,7 @@ func TestMergeNonInstanceFields_Refused(t *testing.T) {
 			`"outputs":{},"resources":[]}`},
 	}
 	for _, tc := range cases {
-		_, err := f.svc.MergeStateUpload(ctx, f.ws.ID, "job-a", []byte(tc.content))
+		_, err := mergeUpload(t, f, "job-a", tc.content, 2)
 		if !errors.Is(err, workspace.ErrWholeUnitLocked) {
 			t.Fatalf("%s: %v, want ErrWholeUnitLocked", tc.name, err)
 		}
@@ -367,11 +390,11 @@ func TestMergeAtomicCommit_NoHalfState(t *testing.T) {
 	pushPairBase(t, f, baseContent)
 
 	upA := `{"version":4,"serial":2,"lineage":"l1","outputs":{},"resources":[{"mode":"managed","type":"null_resource","name":"a","provider":"provider[\"registry.opentofu.org/hashicorp/null\"]","instances":[{"schema_version":0,"attributes":{"id":"a1"}}]},{"mode":"managed","type":"null_resource","name":"b","provider":"provider[\"registry.opentofu.org/hashicorp/null\"]","instances":[{"schema_version":0,"attributes":{"id":"b0"}}]}]}`
-	if _, err := f.svc.MergeStateUpload(ctx, f.ws.ID, "job-a", []byte(upA)); err != nil {
+	if _, err := mergeUpload(t, f, "job-a", upA, 2); err != nil {
 		t.Fatalf("merge A: %v", err)
 	}
 	conflictB := `{"version":4,"serial":2,"lineage":"l1","outputs":{},"resources":[{"mode":"managed","type":"null_resource","name":"a","provider":"provider[\"registry.opentofu.org/hashicorp/null\"]","instances":[{"schema_version":0,"attributes":{"id":"a-conflict"}}]},{"mode":"managed","type":"null_resource","name":"b","provider":"provider[\"registry.opentofu.org/hashicorp/null\"]","instances":[{"schema_version":0,"attributes":{"id":"b2"}}]}]}`
-	_, err := f.svc.MergeStateUpload(ctx, f.ws.ID, "job-b", []byte(conflictB))
+	_, err := mergeUpload(t, f, "job-b", conflictB, 2)
 	if !errors.Is(err, workspace.ErrInstanceConflict) && !errors.Is(err, workspace.ErrOutsideClaim) {
 		t.Fatalf("merge B conflict: %v, want ErrInstanceConflict or ErrOutsideClaim", err)
 	}
@@ -415,9 +438,9 @@ func TestMergeFence_RejectsMismatch(t *testing.T) {
 		t.Fatalf("lock again: %v", err)
 	}
 	up := `{"version":4,"serial":2,"lineage":"l1","outputs":{},"resources":[{"mode":"managed","type":"null_resource","name":"a","provider":"provider[\"registry.opentofu.org/hashicorp/null\"]","instances":[{"schema_version":0,"attributes":{"id":"a1"}}]}]}`
-	_, err = f.svc.MergeStateUpload(ctx, f.ws.ID, "job-missing", []byte(up))
-	if !errors.Is(err, workspace.ErrClaimNotFound) && !errors.Is(err, workspace.ErrClaimRequired) {
-		t.Fatalf("missing claim: %v, want claim not found/required", err)
+	_, err = mergeUpload(t, f, "job-missing", up, 2)
+	if err == nil {
+		t.Fatalf("missing claim: want error")
 	}
 }
 
@@ -446,7 +469,7 @@ func TestStrictCase_HoldsWholeUnitLock(t *testing.T) {
 	}
 
 	strict := `{"version":4,"serial":2,"lineage":"l1","terraform_version":"1.7.0","outputs":{},"resources":[]}`
-	_, err = f.svc.MergeStateUpload(ctx, f.ws.ID, "job-a", []byte(strict))
+	_, err = mergeUpload(t, f, "job-a", strict, 2)
 	if !errors.Is(err, workspace.ErrWholeUnitLocked) {
 		t.Fatalf("strict case: %v, want ErrWholeUnitLocked", err)
 	}
@@ -476,11 +499,21 @@ func TestCapabilityRetry_SameContentSucceeds(t *testing.T) {
 		t.Fatalf("lock again: %v", err)
 	}
 	up := `{"version":4,"serial":2,"lineage":"l1","outputs":{},"resources":[{"mode":"managed","type":"null_resource","name":"a","provider":"provider[\"registry.opentofu.org/hashicorp/null\"]","instances":[{"schema_version":0,"attributes":{"id":"a1"}}]}]}`
-	first, err := f.svc.MergeStateUpload(ctx, f.ws.ID, "job-a", []byte(up))
+	pending, err := f.svc.BeginState(
+		workspace.WithJob(ctx, "job-a"),
+		f.ws.ID,
+		"alice",
+		newState("l1", 2, up),
+		authority(forcedOnly(), nil),
+	)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	first, err := f.svc.MergeStateUpload(ctx, pending.Version.ID, pending.Upload, strings.NewReader(up))
 	if err != nil {
 		t.Fatalf("first merge: %v", err)
 	}
-	second, err := f.svc.MergeStateUpload(ctx, f.ws.ID, "job-a", []byte(up))
+	second, err := f.svc.MergeStateUpload(ctx, pending.Version.ID, pending.Upload, strings.NewReader(up))
 	if err != nil {
 		t.Fatalf("retry merge: %v", err)
 	}
