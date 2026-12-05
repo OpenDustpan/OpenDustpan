@@ -21,6 +21,7 @@ Changed by:
 - ADR 354 extends decisions 1, 3 and 4: a fourth record kind, agent.
 - ADR 374 extends decision 5: a grant on a collection or a unit also opens
   the discovery reads of its namespace.
+- ADR 408 extends decision 2: a group owns units through an ownership grant, and a group has owners through an ownership grant.
 .
 ## Context
 

@@ -2,6 +2,10 @@
 
 Status: accepted · 2026-12-05. Records the decision of the project owner of 5 December 2026 on RFC 139. Decision 3 holds bounds that the PM set at the owner's request
 
+Changed by:
+
+- ADR 406 extends decision 7: the stop reason, the start, the fresh sign-in and the denials. They apply at the end of an approval or a Dusty session.
+
 Changes:
 
 - Changes ADR 354 decision 3: the lifetimes of a delegation apply only to two objects. These are a standing approval of scheduled work and the token family of an outside client. Dusty has no delegation.
@@ -52,3 +56,10 @@ Designed against these, as a comparison only, never a compliance claim:
 - Before the first tag, the code changes three names. The field `DelegationID` of `audit.Origin` becomes `ApprovalID`. The column `delegation_id` of the audit table and the field of the backup table list become `approval_id`. The chain hash keeps the field in the seventh place.
 - The scope of an "allow always" or "for N hours" approval is the same action on the same object, by stable ID (owner, 2026-12-05). The approval stores the action and the object ID. The design of each change can keep an hours approval as an approval rule of item 7 or as an approval object of its own. Both forms hold the same fields and the same audit entries.
 - An administrator can end an "allow always" approval (decision 8) and an hours approval (decision 3). The change `revoke-stops-work` writes these ends for both scopes.
+
+## Changelog
+
+- 2026-12-05, amendment (ADR 406), with the owner's word of 2026-12-05:
+  the words of decision 7 stay. ADR 406 decisions 1 to 7 add the stop
+  reason `session-ended`, the start of a Dusty session, the setting of a
+  confirmed phase, the ends and the denials.

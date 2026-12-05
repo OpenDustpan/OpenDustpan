@@ -3,7 +3,7 @@ rfc: 20
 title: Access tokens and machine identity
 status: discussing
 created: 2026-10-10
-adr: 53, 54
+adr: 53, 54, 407
 ---
 
 # RFC 20. Access tokens and machine identity
@@ -229,5 +229,12 @@ Project manager decision on 2026-10-18, under the owner's decision rule:
 decision 2 makes the SMTP settings installation settings with the precedence
 of ADR 63. The password comes from an environment variable or a `*_FILE`
 file.
+
+Owner decision on 2026-12-05, recorded as [ADR 407](../adr/0407-namespace-roles-token-policy-ephemeral-units-previews-promotions-and-upgrade-offers.md) decision 2: a namespace
+token-policy setting allows or refuses static service tokens. The default
+allows them. A change writes an audit entry, and the API shows the effective
+value. The installation can refuse them too, and a namespace can only be
+stricter. This answers "Can an administrator turn off static service tokens
+for a namespace?"
 
 The other questions in "Open questions" have no outcome yet.
