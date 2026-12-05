@@ -215,6 +215,16 @@ suffix" for each reason that gets this text.
     group route writes a `failure` entry when the change has a record. That
     entry holds the reason of the missing actions for any escalation refusal
     that names at least one missing action.
+- A principal service that has no port for the setting
+  `access.installationGrantsReachNamespaces` uses the default value `true`.
+  The server gives the port to its principal service when the server keeps
+  grants, or when its authorizer reads the setting. A server that keeps no
+  grants has no grant on the installation that the setting can limit, and only
+  an administrator changes a principal there. A program that builds its own
+  principal service with the SDK and gives no port gets the value `true` for
+  the list of the principals and for each change to a principal of a
+  namespace ([Grants on the installation and
+  namespaces](../guides/roles-and-grants.md#grants-on-the-installation-and-namespaces)).
 - A revoked housekeeping grant stays revoked. The server writes these grants
   only at the install and when it creates a namespace, and never writes them
   again for that namespace.

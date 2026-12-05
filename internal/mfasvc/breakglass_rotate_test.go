@@ -100,6 +100,7 @@ func countingService(t *testing.T, f *fixture, calls *atomic.Int32) *mfasvc.Serv
 		Authorizer: nil,
 		Reach: &access.ReachConfig{
 			Grants: f.store, Roles: f.store, Callers: f.store, Principals: f.store, Collections: nil, Units: nil,
+			Settings: access.FixedSettings(true),
 		},
 		FreshWindow: testFreshWindow,
 	})

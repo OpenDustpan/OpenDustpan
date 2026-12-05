@@ -188,6 +188,7 @@ func TestGrantHolderReadFailureDenies(t *testing.T) {
 		Namespaces: f.store, Authorizer: f.authz,
 		Reach: access.ReachConfig{
 			Grants: f.store, Roles: f.store, Callers: f.store, Principals: f.store, Collections: nil, Units: f.store,
+			Settings: access.FixedSettings(true),
 		},
 		Now: nil, NewID: nil, BootstrapAdmins: []string{"admin"}, Settings: nil, LimitGroups: nil,
 	})

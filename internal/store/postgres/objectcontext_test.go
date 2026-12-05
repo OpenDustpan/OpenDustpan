@@ -2,6 +2,7 @@ package postgres_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"slices"
 	"testing"
@@ -46,6 +47,25 @@ func contextNamespace(t *testing.T, s *postgres.Store, name string) namespace.Fe
 func contextUnit(t *testing.T, s *postgres.Store, u graph.Unit) {
 	t.Helper()
 
+	if err := createContextUnit(t, s, u); err != nil {
+		t.Fatalf("create workspace %s: %v", u.ID, err)
+	}
+}
+
+// ensureContextUnit is contextUnit for a unit that may be live already.
+func ensureContextUnit(t *testing.T, s *postgres.Store, u graph.Unit) {
+	t.Helper()
+
+	if err := createContextUnit(t, s, u); err != nil && !errors.Is(err, workspace.ErrAlreadyExists) {
+		t.Fatalf("create workspace %s: %v", u.ID, err)
+	}
+}
+
+// createContextUnit makes the workspace of contextUnit and returns the error
+// of its creation.
+func createContextUnit(t *testing.T, s *postgres.Store, u graph.Unit) error {
+	t.Helper()
+
 	n, err := s.GetNamespace(t.Context(), u.Namespace)
 	if err != nil {
 		t.Fatalf("get namespace %s: %v", u.Namespace, err)
@@ -68,9 +88,7 @@ func contextUnit(t *testing.T, s *postgres.Store, u graph.Unit) {
 		InCollection: false,
 	}
 
-	if err = s.CreateWorkspace(t.Context(), w, n.Fence()); err != nil {
-		t.Fatalf("create workspace %s: %v", u.ID, err)
-	}
+	return s.CreateWorkspace(t.Context(), w, n.Fence())
 }
 
 // contextPurge deletes the workspace with the ID u.ID and purges it at once,

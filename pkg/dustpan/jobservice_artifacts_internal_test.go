@@ -373,10 +373,6 @@ func insertArtifactRouteJob(t *testing.T, env artifactEnv, logRef job.LogRef) {
 
 	j := artifactRouteJobValue(t, env.ns.Name, logRef)
 
-	if _, _, err := env.store.Jobs().Create(t.Context(), j, nil, env.ns.Fence(), nil); err != nil {
-		t.Fatalf("create job: %v", err)
-	}
-
 	raw := openArtifactRouteDB(t, env)
 
 	defer func() {
@@ -385,12 +381,18 @@ func insertArtifactRouteJob(t *testing.T, env artifactEnv, logRef job.LogRef) {
 		}
 	}()
 
+	// The job store creates a job only on a unit that is live in the inventory,
+	// so the row exists before the job.
 	_, err := raw.ExecContext(t.Context(),
 		`INSERT INTO inventory (namespace, tool, name, unit_id, display_name, last_changed_ms, status)
 		 VALUES (?, 'opentofu', 'network', 'unt-route', 'network', 0, '')`,
 		env.ns.Name.String())
 	if err != nil {
 		t.Fatalf("insert inventory row: %v", err)
+	}
+
+	if _, _, createErr := env.store.Jobs().Create(t.Context(), j, nil, env.ns.Fence(), nil); createErr != nil {
+		t.Fatalf("create job: %v", createErr)
 	}
 }
 

@@ -24,6 +24,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/postgres"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/collection"
@@ -282,8 +283,8 @@ type ports struct {
 	runners     dustpan.RunnerStores
 	durable     dustpan.DurableStore
 	allowlists  ipallow.Store
-	settings    setting.Store
 	kinds       installation.KindStore
+	settings    setting.Store
 }
 
 // portsOfSQLite answers the ports of one SQLite handle.
@@ -302,8 +303,8 @@ func portsOfSQLite(store *sqlite.Store) ports {
 		runners:     store.Runners(),
 		durable:     store.DurableOperations(),
 		allowlists:  store,
-		settings:    store.SettingStore(),
 		kinds:       store,
+		settings:    store.SettingStore(),
 	}
 }
 
@@ -323,8 +324,8 @@ func portsOfPostgres(store *postgres.Store) ports {
 		runners:     store.Runners(),
 		durable:     store.DurableOperations(),
 		allowlists:  store,
-		settings:    store.SettingStore(),
 		kinds:       store,
+		settings:    store.SettingStore(),
 	}
 }
 
@@ -941,6 +942,7 @@ func newInstanceServer(
 		dustpan.WithBlobStore(served.blobs),
 		dustpan.WithInventoryReader(served.ports.units),
 		dustpan.WithAuthenticator(authn),
+		dustpan.WithSettings(served.ports.settings, access.SettingDeclarations(), nil),
 		dustpan.WithDurableStore(served.ports.durable),
 		dustpan.WithJobStore(served.ports.jobs),
 		dustpan.WithRunners(served.ports.runners),

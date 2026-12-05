@@ -264,6 +264,21 @@ func (t *jobTx) CountOpen(ctx context.Context, ns namespace.Name, unitID string)
 	return int(n), nil
 }
 
+// UnitNamespace implements jobstore.Tx.
+func (t *jobTx) UnitNamespace(ctx context.Context, unitID string) (namespace.Name, bool, error) {
+	ns, err := t.q.GetUnitNamespaceByID(ctx, unitID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+
+	if err != nil {
+		// The text is fixed: it holds no driver text.
+		return "", false, fmt.Errorf("select namespace of unit: %w: %w", job.ErrInvalid, job.ErrUnitOutsideFence)
+	}
+
+	return namespace.Name(ns), true, nil
+}
+
 // HolderOf implements jobstore.Tx.
 func (t *jobTx) HolderOf(
 	ctx context.Context, ns namespace.Name, unitID string, except job.ID,
