@@ -70,11 +70,11 @@ The token of a discovery job SHALL have no stored grant. It SHALL act as the sta
 
 #### Scenario: The token ends with the job
 - **WHEN** a discovery job ends and its token then calls the change order create route
-- **THEN** the server denies the call and writes an audit entry with the outcome denied.
+- **THEN** the server returns 401 with `identity.ErrJobTokenEnded` and writes an audit entry with the outcome denied.
 
 #### Scenario: The token expires before the job ends
 - **WHEN** the token of a running discovery job expires and the shim then attaches a revision
-- **THEN** the server denies the call, attaches no revision, and writes an audit entry with the outcome denied.
+- **THEN** the server returns 401 with `identity.ErrJobTokenEnded`, attaches no revision, and writes an audit entry with the outcome denied.
 
 #### Scenario: Unit reads and writes are denied
 - **WHEN** the token of a discovery job calls `unit:read-secrets`, `unit:read-outputs` or `unit:write` on a unit of its namespace, and the next authorizer would allow each call
