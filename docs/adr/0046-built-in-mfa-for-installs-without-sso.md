@@ -16,8 +16,6 @@ Changed by:
   header, OpenDustpan asks for its own factor at the fresh step.
 - ADR 372 changes decision 6: on the route of signed-request recovery only,
   the signed request stands in place of the factor.
-- ADR 403 extends decision 5: "require MFA" does not apply to the bootstrap
-  admin token.
 
 ## Context
 

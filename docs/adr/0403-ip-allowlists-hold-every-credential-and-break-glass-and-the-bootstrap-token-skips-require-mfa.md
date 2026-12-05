@@ -6,19 +6,16 @@ Changes:
 
 - Changes ADR 55 decision 8: each list applies to every credential, not only to console sign-in and access tokens. A request must pass each list that is on.
 - Extends ADR 70 decision 24: the guard of two working paths does not count an IP allowlist as a block. It does not check network reach.
-- Extends ADR 46 decision 5: "require MFA" does not apply to the bootstrap admin token.
-- Extends ADR 57 decision 4: the one-time bootstrap admin token works with no second factor.
 
 ## Context
 
-[RFC 21](../rfc/0021-directory-sync-and-sign-in.md) left four questions open on IP allowlists and MFA:
+[RFC 21](../rfc/0021-directory-sync-and-sign-in.md) left three questions open on IP allowlists:
 
 - ADR 55, "Not decided here": "How lists at more than one scope combine. For example, must a request pass both the list of its namespace and the list of its token?"
 - ADR 55 decision 8 applies each list to console sign-in and to requests with an access token. Other credentials exist. These are a console session, an exchanged workload token (ADR 54), a SCIM token, a job token and a runner token. RFC 21 question O5 asks if the lists apply to them too.
 - ADR 70 decision 24 counts only a break-glass account that is "not blocked by a policy". RFC 21 question O6 asks if the installation list applies to break-glass accounts. ADR 223 decision 7 puts break-glass accounts outside the access limits. It does not put them outside the IP allowlists.
-- ADR 46, ADR 55 and ADR 57 leave one question open in "Not decided here". Does "require MFA" apply to the bootstrap admin token? RFC 21 question O12 asks it.
 
-The PM sent these four questions to the owner as RFC 21 batch 1, with a recommendation for each. On 5 December 2026 the owner accepted each recommendation, as the lead relayed.
+The PM sent these three questions to the owner as RFC 21 batch 1, with a recommendation for each. The batch also asked question O12, on "require MFA" and the bootstrap admin token. ADR 285 decision 21 (owner, 2026-10-31) already answers O12. On 5 December 2026 the owner accepted each recommendation, as the lead relayed.
 
 ADR 398 (owner, 2026-12-05) already refuses a write of the installation list that does not hold the address of the caller. So an administrator cannot lock out the session that writes the list.
 
@@ -28,7 +25,7 @@ ADR 398 (owner, 2026-12-05) already refuses a write of the installation list tha
 2. **Every credential (owner, 2026-12-05).** When the feature is on, the lists apply to every credential of a principal. These are a console session and a console sign-in, an access token, an exchanged token, a SCIM token, a job token and a runner token. A credential kind that a later change adds is in the lists too, unless an ADR says otherwise.
 3. **Break-glass accounts obey the installation list (owner, 2026-12-05).** A break-glass sign-in or session can come from an address outside the installation list. It gets the same refusal as any other request. The way out of such a lockout is the host recovery of ADR 245, or a break-glass person inside the list.
 4. **The guard of two paths ignores network reach (owner, 2026-12-05).** For ADR 70 decision 24, an IP allowlist is not a "block by a policy". The guard does not read the lists. So an installation can pass the guard while no break-glass account can reach the server. This occurs when each break-glass person is outside the installation list. The guide for break-glass accounts says so. The guide for IP allowlists says so too.
-5. **"Require MFA" exempts the bootstrap admin token (owner, 2026-12-05).** The one-time bootstrap admin token works with no second factor, also when "require MFA" is on. The token is not a person (ADR 285), and it works once (ADR 57 decision 4). It runs before any person or factor exists.
+5. **Bootstrap token and "require MFA" (owner, 2026-12-05).** On 5 December 2026 the owner kept the rule of ADR 285 decision 21. Its words: "The bootstrap admin token stays outside the setting (RFC 21 O12)."
 
 ## Benchmarks
 
@@ -42,7 +39,7 @@ Designed against these, as a comparison only, never a compliance claim:
 
 ## Consequences
 
-- RFC 21 records these answers in its "Outcome" section. This ADR closes questions O5, O6 and O12 and the combine question.
+- RFC 21 records these answers in its "Outcome" section. This ADR closes questions O5 and O6 and the combine question. ADR 285 decision 21 answers O12.
 - The ip-allowlists spec keeps its requirement "Deny when any list denies". The installation list check stays before the credential check, so it holds for each credential.
 - The OpenSpec changes on IP allowlists, break-glass accounts and MFA cite this ADR in their ADR check. A change that guards the floor of two working paths does not guard a write of an IP allowlist.
 - An inbound forge webhook carries no credential of a principal. It keeps its signature checks (ADR 271), and this ADR does not change it.
