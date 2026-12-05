@@ -72,6 +72,24 @@ Where an access limit names a group, the server SHALL match the group by stable 
 - **WHEN** a membership write names a group as the member of the named group
 - **THEN** the server refuses the write and the guard reads no chain of groups.
 
+### Requirement: A group is never a member
+
+When a membership write names a group as the member, the principal service SHALL refuse the write with an error that names the rule, and SHALL write one audit entry with the outcome `denied`. This is the same refusal as the refusal of a member of the kind agent.
+
+#### Scenario: Add a group as a member
+- **WHEN** an authorized caller adds the ID of a group as the member of another group
+- **THEN** the server refuses the write with `principal.ErrInvalid` and the text "a group cannot be a member of a group".
+- **AND** the server writes one audit entry with the outcome `denied`, the object of the membership and the cause "a group holds no membership".
+- **AND** the server stores no membership.
+
+#### Scenario: The member cannot be read
+- **WHEN** the read that tells a group from a principal fails with an error that is not "not found"
+- **THEN** the server refuses the write, writes one audit entry with the outcome `denied`, and stores no membership.
+
+#### Scenario: A caller with no right
+- **WHEN** a caller without the right to change the group adds the ID of a group as the member
+- **THEN** the server gives the same authorization error as for the ID of a principal, and writes no entry of this refusal.
+
 ### Requirement: Parser forms
 
 Where a saved forbid policy tests a group in any when or unless form, the server SHALL treat the group as named by that limit.
