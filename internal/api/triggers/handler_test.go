@@ -3,6 +3,7 @@ package triggers_test
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -559,6 +560,17 @@ func fireCases() []fireCase {
 		{"a freeze", ``, func(r *rig) { r.disp.err = job.ErrFrozen }, http.StatusConflict, "job.frozen", ""},
 		{"a limit", ``, func(r *rig) { r.disp.err = job.ErrLimit }, http.StatusTooManyRequests, "job.limit", ""},
 		{
+			"a unit outside the fence with driver text",
+			``,
+			func(r *rig) {
+				r.disp.err = fmt.Errorf("read the unit: %w: %w: password=hunter2 owned by namespace beta",
+					job.ErrInvalid, job.ErrUnitOutsideFence)
+			},
+			http.StatusBadRequest,
+			"job.invalid",
+			"",
+		},
+		{
 			"a policy",
 			``,
 			func(r *rig) { r.disp.err = job.ErrPolicyDenied },
@@ -634,6 +646,10 @@ func checkFireRefused(t *testing.T, body, errorCode string) {
 	got := decode[errAnswer](t, body)
 	if got.ErrorCode != errorCode {
 		t.Errorf("error code = %q, want %q", got.ErrorCode, errorCode)
+	}
+
+	if strings.Contains(body, "namespace beta") {
+		t.Errorf("the answer names the namespace that owns the unit: %s", body)
 	}
 
 	if strings.Contains(body, "password") {

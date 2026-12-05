@@ -204,6 +204,12 @@ func classifyStart(err error) (problem.Problem, bool) {
 		// Two starts of one unit in one minute share a key. A second start with
 		// another pool, location or reason is another request with that key.
 		return problem.Refused(err, http.StatusConflict, errcode.DriftStartConflict), true
+	case errors.Is(err, job.ErrUnitOutsideFence):
+		// The text of this refusal can hold the text of a driver error. Send a
+		// fixed text. Defense in depth: this case does not rely on the store to
+		// keep driver text, a namespace name or a unit ID out of its error.
+		return problem.RefusedText("the unit is not a live unit of this namespace",
+			http.StatusBadRequest, errcode.JobInvalid), true
 	case errors.Is(err, job.ErrInvalid), errors.Is(err, drift.ErrInvalid):
 		return problem.Refused(err, http.StatusBadRequest, errcode.JobInvalid), true
 	case errors.Is(err, job.ErrUnsupported):
