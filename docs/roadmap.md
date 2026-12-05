@@ -784,6 +784,7 @@ names.
    verifies.
 5. **An end stops the work.** The person ends the approval while Dusty has
    running and scheduled work. Pass: with the installation setting
+   ([ADR 354](adr/0354-agent-principals-delegation-and-the-kind-agent.md))
    `finish-confirmed` (the default), the phase that the person confirmed
    finishes, and no new phase starts. With `stop-now`, each phase stops at
    its next call, also the confirmed phase

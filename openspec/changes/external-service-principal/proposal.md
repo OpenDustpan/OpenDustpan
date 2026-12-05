@@ -30,7 +30,7 @@ Errors the person may hit, and the one command that helps:
 Evidence for the claims above:
 
 - Only the API makes a principal of kind service, with the source `local`. Proof: `pkg/principal/namespace.go:47` sets `Kind: KindService, Source: SourceLocal`; `rg -n 'KindService' pkg/principal --type go` gives no other place that sets the kind from a source.
-- No external ID apart from the subject, and no owner, on a principal record. Proof: the fields of `pkg/principal/principal.go:180` (`Principal`).
+- No external ID apart from the subject, and no owner, on a principal record. Proof: the fields of `pkg/principal/principal.go:201` (`Principal`).
 - No classification rule exists. Proof: `rg -n -i 'classif' pkg internal --type go` gives no type of a rule.
 
 ## What Changes
@@ -69,9 +69,9 @@ Where the path still costs the person time or surprises them:
 
 Each fact names its file, line and function on main. The change specifies only the difference.
 
-- The kinds of a principal record, with `service`. (`pkg/principal/principal.go:108 (KindService)`)
-- The sources of a principal record: `local`, `ldap`, `scim`, `oidc`, `oauth`. (`pkg/principal/principal.go:134 (const SourceLocal)`)
-- The principal record, with no external ID and no owner. (`pkg/principal/principal.go:180 (type Principal)`)
+- The kinds of a principal record, with `service`. (`pkg/principal/principal.go:117 (KindService)`)
+- The sources of a principal record: `local`, `ldap`, `scim`, `oidc`, `oauth`. (`pkg/principal/principal.go:143 (const SourceLocal)`)
+- The principal record, with no external ID and no owner. (`pkg/principal/principal.go:201 (type Principal)`)
 - The API makes a service principal of a namespace with the source `local`. (`pkg/principal/namespace.go:47`)
 - A trust rule names one principal. (`pkg/trustrule/trustrule.go:167 (Ref)`)
 - A trust rule matches string claims exactly. (`pkg/trustrule/jwt.go:508 (Rule.Matches)`)

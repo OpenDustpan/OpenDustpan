@@ -1,6 +1,6 @@
 ## Context
 
-The pack shows DurableRecorder (pkg/job/recorder.go:56) and newDurableRecorder (pkg/dustpan/runners.go:226). The job and its durable record can end in two separate writes. A failure between them leaves one open.
+The pack shows DurableRecorder (pkg/job/recorder.go:73) and newDurableRecorder (pkg/dustpan/runners.go:226). The job and its durable record can end in two separate writes. A failure between them leaves one open.
 
 ## Decisions
 

@@ -20,6 +20,18 @@ The server SHALL hold the list of a namespace as the setting `ipAllowlist.namesp
 - **WHEN** the stored value of the key does not decode
 - **THEN** the gate denies the request and writes the denial to the audit log
 
+### Requirement: Namespace lists hold for every credential
+
+The list of a namespace SHALL apply to every credential of a principal, the bootstrap admin token, a runner token and a job token included. The server SHALL NOT have an option that exempts a credential from the list of a namespace.
+
+#### Scenario: Bootstrap admin token from a denied address
+- **WHEN** a request with the bootstrap admin token calls a namespace route from an address outside the list of that namespace
+- **THEN** the server answers 403 with error code access.ip-not-allowed and writes an audit entry with outcome `denied`
+
+#### Scenario: Runner token or job token from a denied address
+- **WHEN** a request with a runner token or a job token calls a namespace route from an address outside the list of that namespace
+- **THEN** the server answers 403 with error code access.ip-not-allowed and writes an audit entry with outcome `denied`
+
 ### Requirement: Removed route of the namespace list
 
 The server SHALL NOT serve the route `/api/server/namespaces/{namespace}/ip-allowlist`.
