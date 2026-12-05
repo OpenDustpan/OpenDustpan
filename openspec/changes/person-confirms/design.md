@@ -1,13 +1,20 @@
 ## Context
 
-Confirmation stays an act of a person. The change order package, the confirm route and the draft state are not on main and not decided (see the open questions of the proposal). This design holds only the points that ADR 344, ADR 354, ADR 385 and RFC 121 settle.
+Confirmation stays an act of a person. The change order package and the confirm route are not on main. ADR 406 (owner, 2026-12-05) decides the state `draft`, the action, the two steps, the audit read and the errors. This design holds the points that ADR 344, ADR 354, ADR 385, ADR 406 and RFC 121 settle.
 
 ## Decisions
 
-1. **Only a person confirms.** A request of an agent is refused and written as a denial entry (ADR 344 decision 2, ADR 299 decision 35).
+1. **Only a person confirms.** A request of an agent gets 403 `access.denied` and is written as a denial entry (ADR 344 decision 2, ADR 299 decision 35, ADR 406).
 2. **The proposer is the person.** The draft stores the stable ID of the person. Four-eyes counts the person as the author, and a later end of the Dusty session or of the approval does not change it (RFC 121 decision 26, ADR 362 decision 1).
 3. **A fresh step follows the setting.** The handler, the service and the store read one effective value of `freshAuthEnabled` (ADR 385 decision 2). An access token never gives the step.
 4. **The audit entry comes first.** The confirmation entry is written in the same transaction as the confirm, so no apply entry can come before it.
+5. **The confirm moves the state** (ADR 406, D2-1). The confirm moves a change order from `draft` to the first state of a change order in one transaction. Only a change order in the state `draft` can be confirmed.
+6. **One action, and the reach on each unit** (ADR 406, D2-2). The confirm needs `changeorder:confirm` on the namespace. The service also checks the reach of the person on each unit of the change order, at the point of use. A missing reach on one unit refuses the whole confirm.
+7. **Two steps** (ADR 406, D2-4). The confirm writes its own entry. An approval is a separate act with its own entry. A confirm never counts as an approval.
+7a. **A confirmer who is not the author** waits for the owner. ADR 344 "Consequences" leaves open "if the confirmation counts as the creation for the rules of review". ADR 406 decision 11 says only that the confirm is not an approval. No row fixes if such a confirmer may then approve under `authorMayApprove` false.
+8. **The draft outlives the session** (ADR 406, D2-3). The confirm does not read the state of the Dusty session or of the approval. The author stays the person of the session.
+9. **Fail closed on the audit write** (ADR 406, D2-6). When the confirmation entry cannot be written, the transaction rolls back, the change order stays in the state `draft`, and the server answers 503 with the NEW code `audit.entry-write-unavailable`.
+10. **The audit read filters on the object** (ADR 406, D2-5). `GET /api/audit/entries` gets the NEW query parameter `objectID`. The route keeps its authorization on the namespace. The value is checked against the ID format at the boundary, and a value that is not valid is refused, not changed.
 
 ## Structure
 
@@ -15,12 +22,18 @@ The confirm check is built only by a constructor that needs the author, the conf
 
 ## Contract
 
-The route, the action and the states are open question 1. This design adds no endpoint and no schema until the owner answers.
+- Action: `changeorder:confirm` on the namespace (ADR 406), plus the reach of the person on each unit.
+- State: `draft` to the first state of a change order. The change order package defines the states after `draft`.
+- Route: the confirm route comes with the change order package. This change adds its handler rules.
+- Audit read: `GET /api/audit/entries?objectID=<id>` (NEW query parameter).
+- Errors: 403 `access.denied` for an agent confirmer, a missing action or a missing reach on a unit. 403 `mfa.fresh-step-required` when the setting is on and no fresh step exists. 503 `audit.entry-write-unavailable` (NEW) when the entry cannot be written.
 
 ## Risks
 
 - The person of the Dusty session counted as a different person breaks four-eyes.
 - The apply starts before a person confirms.
+- A reader of change orders treats a `draft` as a change order. The draft work of `dusty-proposes-change-order` holds the guard on the readers. This change tests the move out of `draft`.
+- The confirm passes with a reach on only some units.
 
 ## Layers (defense in depth)
 
@@ -28,4 +41,8 @@ The route, the action and the states are open question 1. This design adds no en
 | --- | --- | --- |
 | service | The service refuses an agent confirmer, counts the person of the Dusty session as the author and checks the fresh step when the setting is on. | An agent confirms in a Dusty session, under an approval and with its own token. The person of the Dusty session confirms and then approves under `authorMayApprove` false. Each is refused. |
 | port adapter | The adapter writes the confirm and its audit entry in one transaction and keeps the author fixed. | End the Dusty session after the draft and check that the author does not change. |
-| HTTP handler | The handler requires a console session when a fresh step is needed, and checks the action for the object. | Confirm with an access token while `freshAuthEnabled` is on and check `mfa.fresh-step-required`. |
+| HTTP handler | The handler requires a console session when a fresh step is needed, and checks the action for the object. | Confirm with an access token while `freshAuthEnabled` is on and check `mfa.fresh-step-required`. Confirm with a token that lacks `changeorder:confirm` and check 403 `access.denied`. |
+| service, reach | The service checks the reach of the person on each unit of the change order. | Remove the reach on one unit of three. The confirm gets 403 `access.denied`, names the unit, and the state stays `draft`. |
+| service, state | Only a change order in the state `draft` can be confirmed. | Confirm a change order that is not in the state `draft`. The server refuses it and changes nothing. |
+| audit write | The confirm and its entry are in one transaction. | Fail the audit write. The answer is 503 `audit.entry-write-unavailable`, and the state stays `draft`. |
+| audit read boundary | The handler checks `objectID` against the ID format. | Send a malformed `objectID` and two `objectID` values. Each is refused. |

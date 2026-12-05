@@ -151,3 +151,11 @@ When the scheduled poll finds the forge pull request merged or closed, the serve
 #### Scenario: Hand-changed pin closes request
 - **WHEN** the pin in unit settings changes by hand while the upgrade request stays open
 - **THEN** the server marks the upgrade request closed as superseded.
+
+### Requirement: Scan without a runner pool
+
+When the daily scan finds a stale pin of a unit and the namespace has no runner pool with the purpose `jobs`, the server SHALL open no forge request and SHALL store the refusal with the code on the upgrade request and SHALL write an audit entry with the code `runner.pool-required`.
+
+#### Scenario: No runner pool when due
+- **WHEN** the namespace has no runner pool for jobs and the daily scan finds a stale pin
+- **THEN** the server starts no job, writes an audit entry with the code `runner.pool-required`, and opens no forge request and stores the refusal with the code on the upgrade request.

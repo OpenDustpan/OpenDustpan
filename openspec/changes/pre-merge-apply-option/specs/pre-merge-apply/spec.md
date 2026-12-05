@@ -87,3 +87,11 @@ While a unit lock is held, the server SHALL refuse a second apply on that unit a
 #### Scenario: Concurrent requests
 - **WHEN** two branch apply requests arrive for one unit
 - **THEN** one job runs and the other request is refused as locked.
+
+### Requirement: Refuse a branch apply without a runner pool
+
+When a branch apply is requested on a unit in a namespace that has no runner pool with the purpose `jobs`, the server SHALL refuse the request with 409 and the error code `runner.pool-required` and SHALL start no apply job.
+
+#### Scenario: No runner pool refused
+- **WHEN** a branch apply is requested in a namespace with no runner pool for jobs
+- **THEN** the server answers 409 with the code `runner.pool-required` and the errorArgs `purpose` with the value `jobs` and `feature` with the value `pre-merge-apply`, and starts no apply job.

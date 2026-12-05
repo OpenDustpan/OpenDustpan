@@ -74,6 +74,9 @@ Depends on:
   change builds it yet.
 - run-all-on-runner-discovery.
 - run-all-on-runner-fanout-plan-apply-jobs.
+- approval-defaults-take-effect-live. On main, `startsOnRunner` refuses an
+  apply, so the jobs start route of an apply job gets `unit:run-apply` (tasks
+  1.1 and 1.4) only after that change lifts the refusal.
 
 ## Usability
 

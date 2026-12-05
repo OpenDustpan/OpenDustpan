@@ -26,6 +26,7 @@
 - [ ] 1.20 Add failing test for committed edit when plan fails to start in NEW file pkg/unitsettings/promote_test.go. Check: TestPromoteKeepsEditWhenPlanCannotStart fails on main
 - [ ] 1.21 Add failing test for retry that reuses committed edit after restart in NEW file pkg/unitsettings/promote_test.go. Check: TestPromoteRecoversAfterCrash fails on main
 - [ ] 1.22 Add failing test for a retry with the same Idempotency-Key inside 24 hours that starts at most 1 plan in NEW file pkg/unitsettings/promote_test.go. Check: TestPromoteMatchesRetryByKey fails on main
+- [ ] 1.23 Add the failing tests `TestPromoteRefusesWithoutRunnerPool` in pkg/unitsettings/promote_test.go for the requirements of a missing runner pool: the 409 answer with `runner.pool-required` and its errorArgs, and no write. One row: a caller without the action, in a namespace with no runner pool, gets 403 and not 409. A mutant that moves the pool check before the authorization check fails that row. One more row: a job start with no pool writes an audit entry with the code and leaves no queued job. Check: `go test ./pkg/unitsettings/ -run 'TestPromoteRefusesWithoutRunnerPool'` fails on main.
 
 ## 2. Wiring and routes
 
@@ -42,6 +43,6 @@
 ## 4. Definition of done
 
 - [ ] 4.1 Add e2e step for compare then promote with OpenTofu and Pulumi CLI and plan apply The step calls `GET /api/dustpan/v1/namespaces/{namespace}/units/compare` and `POST /api/dustpan/v1/namespaces/{namespace}/promotions` (both added by this change) with an access token. Check: make e2e runs e2e/unit_settings_test.go on these routes, then tofu and pulumi plan and apply.
-- [ ] 4.2 Write docs page for compare and promote in NEW file docs/guides/promote-environment-config.md. Check: docs page command sequence runs as written.go runs each command of the docs page against the e2e test server). `make docs-lint` passes on each edited guide.
+- [ ] 4.2 Write docs page for compare and promote in NEW file docs/guides/promote-environment-config.md. Check: docs page command sequence runs as written. Confirmed by: CI (an e2e step in the NEW file e2e/environment_promotion_docs_test.go runs each command of the docs page against the e2e test server). `make docs-lint` passes on each edited guide.
 - [ ] 4.3 Agent pre-run (human run-through in person-steps (environment-promotion 4.3)): Run usability check of full path Check: Developer completes compare and promote from docs page alone. Record the transcript in the pull request body.
 - [ ] 4.4 Run full check suite Check: make check passes with zero findings.

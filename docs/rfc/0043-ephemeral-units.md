@@ -3,6 +3,7 @@ rfc: 43
 title: Ephemeral units and time to live
 status: discussing
 created: 2026-10-10
+adr: 407
 ---
 
 # RFC 43. Ephemeral units and time to live
@@ -459,4 +460,17 @@ _Avoid_: Max TTL, TTL policy
 
 ## Outcome
 
-None yet.
+Owner decisions on 2026-12-05, recorded as [ADR 407](../adr/0407-namespace-roles-token-policy-ephemeral-units-previews-promotions-and-upgrade-offers.md):
+
+- D8, decision 3: `afterDestroy` has no default. A unit with a destroy time
+  must give `keep` or `delete`, and the server refuses a write without it.
+  This differs from the proposal.
+- D9, decision 4: the namespace maximum time to live holds for each
+  principal, administrators too. An administrator raises the maximum, and
+  that change writes its own audit entry.
+- D11, decision 5: ephemeral units are not available without a runner. The
+  API says why. The destroy hold of decisions 6 and 6a does not apply. This
+  differs from the proposal.
+
+The other questions have no outcome yet. The rest of the proposal is not
+accepted yet.

@@ -27,7 +27,7 @@ Errors the person may hit, and the one command that helps:
 
 ## What Changes
 
-- The PostgreSQL store gets the NEW option `postgres.WithTLSPolicy`. `Open` sets the minimum version of each TLS configuration of the pool, the main host and each fallback host, from `MinVersionFor` of that `host:port`. A start that fails on the version gives the error of `tlspolicy.WrapHandshake`.
+- The PostgreSQL store gets the NEW option `postgres.WithTLSPolicy`. `Open` sets the minimum version of each TLS configuration of the pool, the main host and each fallback host, from the NEW method `MinVersionFor` of that `host:port`. A start that fails on the version gives the error of the NEW function `tlspolicy.WrapHandshake`.
 - `pkg/dustpan` passes the option with the policy that the start builds.
 - The S3 blob store of the server and of the backup target gets an HTTP client from the server. Its TLS dial takes the minimum version from the policy for the dial `host:port`.
 - `pkg/blob/s3` uses a client with TLS 1.3 when the caller gives no client.

@@ -206,8 +206,8 @@ one transaction, so a failed write of the entry rolls the job back.
 
 If the server answers `audit.entry-not-found`, the namespace holds no entry
 at that sequence: run `GET /api/audit/entries` and open a sequence from the
-list. If the check answers `audit.entry-read-unavailable`, the store could not
-read an entry: run `GET /api/audit/check` again.
+list. If the server answers `audit.entry-read-unavailable`, this server cannot
+read one entry: run `GET /api/audit/entries` and find the entry in the list.
 
 ## Force-unlock entries
 

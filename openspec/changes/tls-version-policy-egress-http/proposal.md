@@ -26,10 +26,10 @@ Errors the person may hit, and the one command that helps:
 
 ## What Changes
 
-- `egresshttp.Options` has the NEW field `TLS tlspolicy.Policy`. `egresshttp.ClientWith` dials TLS itself, and takes the minimum version from `MinVersionFor` of the dial address. It wraps a version failure with `tlspolicy.WrapHandshake`.
+- `egresshttp.Options` has the NEW field `TLS tlspolicy.Policy`. `egresshttp.ClientWith` dials TLS itself, and takes the minimum version from the NEW method `MinVersionFor` of the dial address. It wraps a version failure with the NEW function `tlspolicy.WrapHandshake`.
 - `egresshttp.Client` has the NEW parameter `p tlspolicy.Policy`. A caller cannot build an egress client without a policy.
 - `chat.NewSender` and the `New` function of `pkg/notify/webhook` have the NEW first parameter `p tlspolicy.Policy`. `pkg/dustpan` passes the policy that the start builds.
-- The production callers of `ClientWith` set `Options.TLS` from the same policy. They are the trust keys fetch, the CAS auth fetch, the GitHub forge client and the two sink families.
+- The production callers of `ClientWith` set the NEW field `egresshttp.Options.TLS` from the same policy. They are the trust keys fetch, the CAS auth fetch, the GitHub forge client and the two sink families.
 - The e2e helper `pkg/notify/chat/loopback_e2e.go` sets TLS 1.3.
 
 Out of scope: LDAP and syslog (`tls-version-policy-ldap-syslog`), the database and the blob store (`tls-version-policy-database-blob`), the launcher and the job proxy (`tls-version-policy-launcher`), and the CLI (`tls-version-policy-cli`).

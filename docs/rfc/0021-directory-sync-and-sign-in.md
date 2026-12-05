@@ -3,7 +3,7 @@ rfc: 21
 title: Directory sync and sign-in hardening
 status: discussing
 created: 2026-10-10
-adr: 46, 55, 56, 57, 285, 292, 295, 301, 320, 321, 332, 372
+adr: 46, 55, 56, 57, 285, 292, 295, 301, 320, 321, 332, 372, 403
 ---
 
 # RFC 21. Directory sync and sign-in hardening
@@ -1312,8 +1312,8 @@ Each question has a yes or no answer. "Yes" accepts the recommendation.
 | O2 (answered "yes" on 2026-11-01, ADR 301) | Plain OAuth 2.0 and trusted-header sign-in cannot prove a recent authentication. For these two methods, does a built-in factor (WebAuthn or TOTP) give the fresh authentication of ADR 227? This amends ADR 46 decision 2 and ADR 55 decision 10, for these two methods only. A person with no factor enrolls one in the window after the sign-in (P1). | Yes |
 | O3 (answered "yes", with an explicit opt-in, on 2026-10-31, ADR 292) | Does the server refuse an LDAP or SMTP connection with no TLS, except to a loopback address (P2, P11)? | Yes |
 | O4 (answered on 2026-11-07, ADR 332) | Does SAML accept only a sign-in that OpenDustpan starts, and refuse a sign-in that the identity provider starts (P3)? | Yes |
-| O5 | Do IP allowlists apply to every credential of a principal: sessions, access tokens, exchanged tokens, SCIM tokens, job tokens and runner tokens (P9)? This amends ADR 55 decision 8, which names console sign-in and access tokens only. | Yes |
-| O6 | Does the installation IP allowlist apply to break-glass accounts, with the host recovery as the fallback (P9)? This amends ADR 70 decision 24: the guard does not count an IP list as a block. So the guard can pass while no break-glass account can reach the server from outside the list. | Yes |
+| O5 (answered "yes" on 2026-12-05, ADR 403) | Do IP allowlists apply to every credential of a principal: sessions, access tokens, exchanged tokens, SCIM tokens, job tokens and runner tokens (P9)? This amends ADR 55 decision 8, which names console sign-in and access tokens only. | Yes |
+| O6 (answered "yes" on 2026-12-05, ADR 403) | Does the installation IP allowlist apply to break-glass accounts, with the host recovery as the fallback (P9)? This amends ADR 70 decision 24: the guard does not count an IP list as a block. So the guard can pass while no break-glass account can reach the server from outside the list. | Yes |
 | O7 | Does break-glass mode 2 use SSH signatures (`ssh-keygen -Y sign`) with Ed25519 keys, on the standard library (P12)? | Yes |
 | O8 (not accepted; see "Outcome") | After the first boot, can a site administrator change the recovery mode or the operator key through the API? The change needs a fresh authentication and a reason, waits 24 hours, and sends an alert (P12). | Yes |
 | O9 (answered "yes" on 2026-10-31, ADR 285) | Can the project add `github.com/go-webauthn/webauthn` (BSD-3-Clause) and its transitive modules? | Yes |
@@ -1417,6 +1417,7 @@ default from the project lead for the owner to decide. It is not a decision.
 - How do IP allowlists at more than one scope combine? Lead proposal: a
   request must pass each list that applies to it, out of the scopes that
   opted in: the installation list, the namespace list and the token list.
+  **Answered by ADR 403 decision 1:** any deny wins.
 - How does the server find that LDAP removed a user? Lead proposal: at the
   next sign-in, and with a sync at a configurable interval. **Answered by ADR
   321 decision 8:** at each sign-in, and with a full sync each hour by
@@ -1620,5 +1621,15 @@ Not accepted:
   and a reason, and it sends a notice to every site administrator, so a
   second administrator sees it."
 
-The other questions in "Open questions" (O5, O6, O7 and O13) have no
-outcome yet.
+Accepted on 2026-12-05 (owner, 2026-12-05):
+
+- [ADR 403](../adr/0403-ip-allowlists-hold-every-credential-and-break-glass-and-the-bootstrap-token-skips-require-mfa.md):
+  any deny wins. A request must pass each IP allowlist that is on and that
+  applies to it, so a list can only narrow access (the combine question).
+  The lists apply to every credential of a principal (O5, which changes
+  ADR 55 decision 8). The installation list applies to break-glass
+  accounts, and the way out is host recovery (O6). The guard of two
+  working paths does not count network reach, and the guides say so. The
+  owner also kept the answer to O12 in ADR 285 decision 21.
+
+The other questions in "Open questions" (O7 and O13) have no outcome yet.

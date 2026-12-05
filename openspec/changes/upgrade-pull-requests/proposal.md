@@ -1,5 +1,5 @@
 ---
-version: 2
+version: 3
 ---
 
 Roadmap: `docs/roadmap.md:388` (Upgrade pull requests).
@@ -23,6 +23,7 @@ Errors the person may hit, and the one command that helps:
 | Registry release gone before open | The server stores the missing release on the upgrade request and skips open. List provider versions to confirm the release is gone. | `GET /api/dustpan/v1/namespaces/{namespace}/upgrade-requests` |
 | Forge connection fails during open | The server stores forge-unreachable on the upgrade request and retries on the next scan. Read the upgrade request to see the failure. | `GET /api/dustpan/v1/namespaces/{namespace}/upgrade-requests/{id}` |
 | Unit has no forge link | The server stores no-forgelink and skips open. The namespace administrator links the forge first, then the next scan opens the request. | `GET /api/dustpan/v1/namespaces/{namespace}/upgrade-requests` |
+| The upgrade request stores `runner.pool-required` and opens nothing. | The namespace has no runner pool for jobs, so the server cannot run the plan of the upgrade. Make a pool; the next scan opens the request. | `POST /api/dustpan/v1/namespaces/{namespace}/runner-pools` |
 
 Evidence for the claims above:
 
@@ -88,5 +89,6 @@ Questions considered and answered:
 - Does an accepted ADR already define upgrade pull requests? No. The pack lists adrs as empty and gives no decision text to quote. Scan timing, request scope, forge write path, and merge-state sync are decided below as provisional project choices for this change.
 - Does the change need a new forge client? The pack proves only that forge code exists at pkg/forge and internal/forgelinksvc. This change reuses the Forge port read and open paths and adds no second client. Branch lookup by deterministic branch name gives idempotency after a crash.
 - Where do pins live and which registry maps to them? Pins live in unit settings as fixed versions. The scanner parses provider and module pins from unit settings only, not from repository files. Only private registry releases map to a pin.
+- Is the feature available in a namespace with no runner pool? No. Owner decision Q43-3 of 5 Dec 2026 (ADR 407, open in another pull request): a feature that needs the server to act is not available without runners, and the API says why. The refusal uses the NEW code `runner.pool-required` (design.md, "Runner pool required").
 
 Drafted by the spec factory of the spec compiler from the roadmap, the issues and the ADRs. Every quote, path and ADR citation was checked by code.

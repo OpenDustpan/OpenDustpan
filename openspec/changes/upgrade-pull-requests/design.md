@@ -78,3 +78,13 @@ Scanner reads registry releases and unit pins, writer calls Forge port to open a
 | Open upgrade request | Forge open succeeds then process dies before reference stored | Next scan looks up forge request by deterministic branch name and stores reference without second open | One open request for unit stable ID, pin, and new version. |
 | Daily scan | Two scans race on same pin | One insert wins unique key; loser reads winner; forge lookup by branch name guards double create | One open request for unit stable ID, pin, and new version. |
 | Poll forge state | Poll misses merge event | Next daily poll reads forge state again until merged or closed | Request stays open until poll confirms merged, closed, or superseded. |
+
+## Runner pool required (owner decision Q43-3, 2026-12-05)
+
+Owner decision Q43-3 of 5 Dec 2026 (ADR 407, open in another pull request): a feature that needs the server to act is not available without runners. The API says why.
+
+- **Check.** The service reads the pools of the namespace with `runner.PoolStore.Pools` and keeps the pools with the purpose `jobs`. When none is left, it returns the NEW sentinel `runner.ErrPoolRequired`. The check runs after the boundary check of the input and after the authorization check of the request. A caller without the action gets the existing denial, never 409.
+- **Code.** The handler maps `runner.ErrPoolRequired` to 409 and the NEW code `runner.pool-required` in `internal/errcode/catalog_runner.go`. The errorArgs are `purpose` (`jobs`) and `feature` (`upgrade-pull-requests`). The first change that lands adds the sentinel and the code. Each later change reuses them.
+- **Why a new code.** `job.unsupported` has more causes: no code location, more than one pool, an operation with no steps. So it does not name the reason. `unit-settings.pool-unknown` is for a setting that names a pool that does not exist.
+- **Structure.** One sentinel and one code serve every feature, so no feature names the cause in its own words. The check reads the pool store of the namespace only.
+- **When.** No request sets up the feature, so the check runs when the work is due. It starts no job and writes an audit entry with the code. This change has no request, so it has no 409 answer and no 403 row. Its tests check the audit entry and that no job is made.
