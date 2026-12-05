@@ -51,6 +51,7 @@ Depends on:
 - ephemeral-units
 - start-plan-on-push-review
 - report-plans-on-review-request
+- the change that builds the `access` field, the two flags and the stable entry ID (issue #4788). No change in `openspec/changes` builds it yet. Task 0.3 stops the work until it is on main.
 
 ## Out of scope
 
@@ -137,7 +138,7 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 > 4. **The source of the definition (owner, 2026-12-05).** The definition of a review unit comes from the code of the source unit at the head SHA. This closes QRU-3 of ADR 405.
 
-- Changed by: none. Current rule: "this ADR".
+- Changed by: ADR 413 changes; ADR 413 extends; ADR 413 extends decision 3. Current rule: "this ADR, with ADR 413".
 - Effect: the whole change. Conflict: none.
 
 **ADR 413: A static secret has an access, and a flag allows untrusted previews** (owner, 2026-12-05)
@@ -175,6 +176,7 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 >      - At the apply open, the read at that time wins.
 >      - A changed revision stops the apply with `profile-changed`.
 >      - A removed entry or a removed flag stops the apply with `apply-entry-removed`.
+>      - The two rules above overlap with the mode check. When the current revision has no flagged write entry, the mode check stops first. The reason is `mode-changed`, not `apply-entry-removed`.
 >      - Each stop writes an audit entry. There is no fallback.
 >    - **The check at the apply open (lead, 2026-12-05).**
 >      - The plan record stores the stable ID of the sandbox profile and its revision ID.
@@ -186,8 +188,8 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 >      - On any difference, nothing opens. The apply stops with `review-units-disabled`, `mode-changed`, `sandbox-profile-changed` or `profile-changed`.
 >      - The stop writes an audit entry and a line in the summary comment. The next push plans again.
 
-- Changed by: none. The ADR's changelog records the lead's calls of 2026-12-05 in decision 7. Current rule: "this ADR".
-- Effect: design decisions 2, 6 and 7. The setting `reviewUnits` gets `sandboxProfile`. The effective mode and its reason are in the API and the summary comment. This change refines the two lead calls quoted above: the order of the checks, the reason when no flagged write entry stays, and the match of entries by stable entry ID in one read snapshot (lead, 2026-12-05).
+- Changed by: none. The ADR's changelog records the lead's calls of 2026-12-05 in decision 7, and the overlap of `apply-entry-removed` with the mode check. Current rule: "this ADR".
+- Effect: design decisions 2, 6 and 7. The setting `reviewUnits` gets `sandboxProfile`. The effective mode and its reason are in the API and the summary comment. This change refines the two lead calls quoted above: the order of the checks, the reason when no flagged write entry stays, and the match of entries by stable entry ID in one read snapshot (lead, 2026-12-05). The stored revision is the pair of the stable profile ID and the revision number (lead, 2026-12-05).
 - Conflict: none.
 
 **Lead decisions (lead, 2026-12-05)**, partly recorded in ADR 413 decision 7 and all recorded in this change:
@@ -198,10 +200,10 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - The 403 for a flag write by a principal who is not the profile owner lives in the change that builds the flag. This change counts only stored flags.
 - An approval of an older SHA does not start the apply of a new head.
 - In the mode `apply`, an unflagged read entry of the sandbox profile opens in the plan only after a valid preview approval of the head SHA.
-- The plan record stores the sandbox profile ID and the revision ID. The apply open checks `enabled`, the mode, the profile ID and the revision ID again in one read. A difference stops the apply with a named reason.
+- The plan record stores the revision as the pair of the sandbox profile ID and the revision number. The apply open checks `enabled`, the mode and the pair again in one read. A difference stops the apply with a named reason.
 - An ID that the caller cannot read gets the same 422 as an unknown ID.
 - The checks at the apply open run in the order enabled, mode, sandbox profile ID, revision. The first difference names the one reason, with one audit entry. This refines the check at the apply open of ADR 413 decision 7.
-- A removed entry or flag gives `apply-entry-removed`, unless no flagged write entry stays. Then the reason is `mode-changed`. This refines the revision call of ADR 413 decision 7.
+- A removed entry or flag gives `apply-entry-removed`, unless the current revision has no flagged write entry. Then the reason is `mode-changed`. This refines the revision call of ADR 413 decision 7.
 - The apply open matches entries across revisions by their stable entry ID, never by name or position (ADR 362). It exports the entries from the same read snapshot as the checks.
 
 **ADR 362: Owner decisions of 8 November 2026** (owner, 2026-11-08)
