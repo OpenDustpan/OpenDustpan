@@ -1,118 +1,150 @@
-Roadmap: `docs/roadmap.md:717` (Fan out one plan and one apply job per unit under one change order.).
+Issue: #4100.
+
+Roadmap: `docs/roadmap.md:720` (Run-all on a runner).
 
 ## Why
 
-**Persona: runner operator.** A Runner operator runs a runner pool that executes jobs for many workspaces. Today one terragrunt run-all request has no server fan-out into one job per workspace, so the operator cannot review once and track each workspace result. This change adds the fan-out under one change order.
+**Persona: developer.** A developer runs `terragrunt run-all` as a discovery
+job on an OpenDustpan runner (run-all-on-runner-discovery). The discovery job
+writes a change order with revision 1. The developer wants each unit to plan
+in its own plan job, and later to apply in its own apply job, with its own
+lock, state version and history entry. This change connects the change order
+that discovery makes to the plan jobs and the apply jobs of the change order
+core. It adds no new route and no new error code.
 
 The user path this change must make work:
 
-1. **API.** Operator creates one change order for the discovered workspaces from the guide and starts the plan phase.
-2. **API.** Operator reviews the plan jobs and approves, then requests apply for the approved revision.
-3. **E2e.** Runner claims run one plan job and one apply job per workspace, each with its own lock, state version, and history entry.
-4. **Docs page.** Operator reads the guide for the fan-out record and the gated apply.
+1. **API.** The discovery job attaches revision 1. The change order core
+   starts one plan job for each unit, under the author.
+2. **API.** The developer reads the plan jobs with
+   `GET /api/dustpan/v1/namespaces/{namespace}/change-orders/{id}`.
+3. **API.** A reviewer approves. A person asks for the apply with
+   `POST /api/dustpan/v1/namespaces/{namespace}/change-orders/{id}/apply`.
+   The core starts one apply job for each unit whose plan has a change.
+4. **E2e.** A real runner runs 3 plan jobs and 3 apply jobs. Each apply job
+   writes one state version and one history entry of its own unit.
+5. **Docs page.** The developer follows `docs/guides/terragrunt-run-all.md`.
 
 Errors the person may hit, and the one command that helps:
 
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
-| One discovered workspace name does not exist in the namespace. | The server answers 404 with code `unit.not-found` and starts no job for that name. Run the unit list command to check the names. | `GET /api/dustpan/v1/namespaces/{}/units` |
-| The stored plan of an apply job differs from the stored plan of its unit. | The server refuses the dispatch with the NEW error code `changeorder.plan-mismatch` and starts no apply. Run the unit list command to check the units of the revision. | `GET /api/dustpan/v1/namespaces/{}/units` |
+| The author has no `unit:run-plan` on a unit. | The plan of that unit is `failed` with the reason `denied`, and the record names the missing action. The change order is `plan-failed`. | `GET /api/dustpan/v1/namespaces/{namespace}/change-orders/{id}` |
+| The plan of a unit is stale at the apply. | The apply job of that unit ends `failed` with the reason `plan-stale`, and it changed nothing. | `POST /api/dustpan/v1/namespaces/{namespace}/change-orders/{id}/revisions` with a new plan revision |
 
 Evidence for the claims above:
 
-- Main has a runner domain package. Proof: pkg/runner
-- Main has the runner protocol route. Proof: ANY /runner/v1
-- Main has unit list and unit scope routes. Proof: GET /api/dustpan/v1/namespaces/{}/units
-- Main has a test that a runner runs an operation started with its claim. Proof: TestRunnerRunsAnOperationStartedWithItsClaim
+- The jobs API start route exists on main. Proof: `internal/api/jobs/routes.go:245` declares `jobsPath`.
+- `job.Spec` holds one unit for each job. Proof: `pkg/job/job.go:302`, `type Spec struct`.
+- No change order package exists on main. Proof: `ls pkg/changeorder` fails with "No such file or directory".
 
 ## What Changes
 
-- Start one plan job with operation `plan` for each discovered workspace under one change order.
-- Start one apply job with operation `apply` for each workspace whose plan has a change, after the apply request of a person.
-- Bind each job claim to the stable unit ID of exactly one workspace with its own lock, state version, and history entry.
+- The attach of revision 1 by a discovery job starts the plan jobs through
+  the change order core, one plan job for each unit, under the author of the
+  change order. The plan jobs need `unit:run-plan` of the author on each
+  unit. The token of the discovery job starts no job by itself.
+- The apply request of a person starts the apply jobs through the change
+  order core, one apply job for each unit whose plan has a change. Each apply
+  job names the stored plan of the plan job of the same unit.
+- An e2e test over 3 units shows the fan-out with a real runner.
 
 Out of scope:
 
-- Discovery of Terragrunt units, refusals, preview, and audit of the discovery job.
-- Dependency ordered apply starts.
-- Local run-all and run-all in team CI.
-- TFE-compatible adapter logic for run-all.
+- The discovery job, its grant and its refusals (run-all-on-runner-discovery).
+- The order of the apply jobs (run-all-on-runner-dependency-gated-apply).
+- The result of a failed unit for its dependents (failure-in-one-unit).
+- The cause fields on history and audit entries (record-names-cause).
+- The proof that no apply starts before the request of a person
+  (review-holds).
+- Local run-all and run-all in the CI of a team (ADR 304 decision 4).
 
 Depends on:
 
-- run-all-on-runner-discovery
-- `run-all-on-runner-discovery` (the part before it in the split)
-
-Blocked on: RFC 115 (ADR 304 says no code lands before the owner accepts it).
+- The change order core of ADR 190 and ADR 196 (`pkg/changeorder`, its store,
+  `changeorder.plan` and `changeorder.apply`). It is not on main, and no
+  OpenSpec change builds it yet.
+- run-all-on-runner-discovery.
 
 ## Usability
 
 Where the path still costs the person time or surprises them:
 
-- The operator still tracks 6 jobs under one change order, which costs time in the console list.
-- The reason text terragrunt run-all fan-out surprises an approver who did not run Terragrunt.
+- The developer tracks one plan job and one apply job for each unit under one
+  change order. The change order view lists them in one place.
+- A developer who expects `terragrunt run-all apply` to apply at once sees a
+  change order that waits for a review. The guide says this in its first
+  lines.
 
 ## What main already does
 
 Each fact names its file, line and function on main. The change specifies only the difference.
 
-- Main runs an operation started with its runner claim. (`pkg/durable/runner_claimed_test.go:16 (func TestRunnerRunsAnOperationStartedWithItsClaim)`)
-- Main keeps discovery during maintenance. (`pkg/dustpan/maintenance_test.go:257 (func TestMaintenanceKeepsDiscovery)`)
-- Main ships every audit entry in order and moves the cursors. (`pkg/audit/ship_test.go:258 (func TestShipOnceCopiesEveryEntryInOrderAndMovesTheCursors)`)
+- The jobs API declares its start path. (`internal/api/jobs/routes.go:245`, `jobsPath`)
+- `job.Spec` holds one unit for each job. (`pkg/job/job.go:302`, `type Spec struct`)
 
 ## ADR check
 
 Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the "Changed by" chain and the "Current rule" from `docs/adr/INDEX.md`. A decision is owner-tagged when its text carries "(owner)" or "(owner, ADR N)", or when the ADR records decisions of the project owner.
 
+**ADR 401: Run-all on runners discovers units, orders applies and skips dependents** (owner-tagged (all decisions)).
+
+- Decisions that apply: 3 and 4 (current).
+- Changed by: -. Chain to the end: none.
+- Current rule: this ADR.
+- Quote: "The plan jobs of the revision still need `unit:run-plan` of the author on each unit."
+- Quote: "The requesting principal becomes the author of the change order."
+- Effect: the plan jobs run under the author, never under the token of the discovery job.
+- Conflict: none.
+
 **ADR 304: Native run-all: fan-out applies in milestone 9** (owner-tagged (all decisions)).
 
-- Decisions that apply: 5 (current), 6 (current), and the Consequences (line 131).
-- Changed by: ADR 310 changes decision 8. Chain to the end: ADR 310.
-- Current rule: this ADR, with ADR 310.
+- Decisions that apply: 5 (current), 6 (changed).
+- Changed by: ADR 310 changes decision 8; ADR 401 changes decisions 6 and 10. Chain to the end: ADR 310, ADR 401.
+- Current rule: this ADR, with ADR 310 and ADR 401.
 - Quote: "The shim makes one job for each Terragrunt unit."
-- Quote: "No code lands before the project owner accepts RFC 115." (ADR 304, Consequences, line 131)
-- Effect: the change makes the fan-out of decision 5.
-- Conflict: the change adds code, and ADR 304 (Consequences, line 131) says that no code lands before the owner accepts RFC 115. RFC 115 is a draft. The change is blocked until the owner accepts it.
+- Quote: "Each unit applies in its own apply job, with its own state version and its own history entry."
+- Quote: "No code lands before the project owner accepts RFC 115."
+- Effect: the owner accepted RFC 115 on 2026-12-05 (ADR 401), so the gate is met. The change makes the fan-out of decision 5.
+- Conflict: none.
 
 **ADR 190: Change orders: an object above jobs** (owner-tagged: decision 5).
 
-- Decisions that apply: 3 (current), 5 (current), 9 (changed).
-- Changed by: ADR 222 changes decisions 6 and 7; ADR 225 changes decisions 6 and 7; ADR 299 changes decisions 4, 9, 10, 12 and 14; ADR 300 changes decision 10; ADR 344 changes decision 14; ADR 365 changes decision 10. Chain to the end: ADR 222, ADR 225, ADR 299, ADR 300, ADR 344, ADR 365, ADR 286, ADR 335, ADR 351, ADR 354, ADR 328, ADR 359.
-- Current rule: this ADR, with ADR 222, 225, 299, 300, 344, 365.
-- Quote: "Each unit of the change order is an `identity.Object` unit reference with its stable unit ID set"
-- Quote: "Jobs run under a change order."
-- Quote: "An apply job applies the plan of its plan job."
-- Effect: The change uses the existing change order plan and apply flow to start one plan job per unit and one apply job per changed unit, with each unit bound by stable unit ID and each apply bound to the stored plan of the same unit.
+- Decisions that apply: 5 (current), 9 (changed), 10 (changed).
+- Changed by: ADR 222, ADR 225, ADR 299, ADR 300, ADR 344, ADR 365, ADR 401. Chain to the end: ADR 222, ADR 225, ADR 299, ADR 300, ADR 344, ADR 365, ADR 401.
+- Current rule: this ADR, with ADR 222, 225, 299, 300, 344, 365 and 401.
+- Quote: "A **plan job** for each unit of each plan revision: a runner job with the operation `plan`."
+- Quote: "The spec of an apply job names the stored plan (`pln-`) of the plan job of the same unit in the approved revision, in the new field `job.Spec.Plan`."
+- Quote: "That operation starts one apply job for each unit whose plan has a change (ADR 213 decision 3), with the idempotency key `<change order ID>/<revision>/<unit ID>/apply`."
+- Effect: the fan-out uses the plan jobs, the apply jobs, the stored plan check and the idempotency keys of the core. This change adds no copy of them.
+- Conflict: none.
+
+**ADR 197: Change order actions, routes and audit entries** (not owner-tagged).
+
+- Decisions that apply: 2 (changed), 5 (current).
+- Changed by: ADR 210; ADR 222 changes decisions 5 and 6; ADR 229 changes decision 6; ADR 230 changes decisions 5 and 6; ADR 401 changes decision 2.
+- Current rule: this ADR, with ADR 210, 222, 229, 230 and 401.
+- Quote: "| `changeorder:apply` | each unit | Ask for the apply of an approved change order. The apply jobs also need `unit:run-apply` or `unit:run-destroy` on each unit (ADR 103 decision 8). |"
+- Effect: the apply request uses the existing route and action.
 - Conflict: none.
 
 **ADR 196: Change order ports, errors, fences and conformance suites** (not owner-tagged).
 
-- Decisions that apply: 5 (changed), 7 (current).
-- Changed by: ADR 222 changes decisions 1 and 5; ADR 230 changes decisions 1 and 5. Chain to the end: ADR 222, ADR 230, ADR 286, ADR 335, ADR 351, ADR 354, ADR 268, ADR 355.
-- Current rule: this ADR, with ADR 222, 230.
-- Quote: "StartPlan(ctx context.Context, a Actor, u UnitPlan, key string) (JobRef, error)"
-- Quote: "Start the plan jobs, then cancel the plan jobs of the revision before."
-- Effect: The fan-out starts jobs only through the change order jobs port and the durable operations changeorder.plan and apply, with retries under the existing start keys.
-- Conflict: none.
-
-**ADR 365: Wording refinements edit an ADR in place, with a changelog (owner)** (owner-tagged (all decisions)).
-
-- Decisions that apply: 4 (current).
-- Changed by: -. Chain to the end: none.
-- Current rule: this ADR.
-- Quote: "It now says "for each unit whose plan has a change"."
-- Effect: The change starts an apply job only for each unit whose plan has a change and starts no apply job for a unit with no change.
+- Decisions that apply: 7 (current), and the table of start failures.
+- Changed by: ADR 222 changes decisions 1 and 5; ADR 230 changes decisions 1 and 5. Chain to the end: ADR 222, ADR 230.
+- Current rule: this ADR, with ADR 222 and 230.
+- Quote: "| `identity.ErrDenied` | The unit plan or the apply of that unit is `failed` with the reason `denied`, and the record names the missing action. |"
+- Effect: an author with no `unit:run-plan` on a unit gets a failed unit plan with the reason `denied`. This change adds no new error code.
 - Conflict: none.
 
 ## Open questions
 
-see RFC 115. The project owner decides each open question there. This change is not spec-ready until the owner accepts RFC 115.
+none.
 
 Questions considered and answered:
 
-- How many plan jobs and apply jobs does one change order start? ADR 190 decisions 5 and 9 answer it: one plan job per unit of each revision and one apply job per changed unit that names the stored plan of the same unit. No new fan-out route is used.
-- How does each job bind to exactly one workspace? ADR 190 decision 3 answers it: each unit is a unit reference with tool, namespace, tool name and stable unit ID, and the core never parses the tool name.
-- Does a unit with no change get an apply job? ADR 365 decision 4 answers it: for each unit whose plan has a change, so a unit with no change starts no apply job.
-- What gates apply starts and what stops sibling jobs? ADR 190 decision 10 and ADR 196 decision 7 answer it: per-unit apply grants and the existing plan and apply operations govern the fan-out, including stop behavior and revision cancel.
-
-Drafted by the spec factory of the spec compiler from the roadmap, the issues and the ADRs. Every quote, path and ADR citation was checked by code.
+- Does the fan-out need a new route or a new error code? No. The core starts the jobs (ADR 190 decisions 5 and 10), and its sentinels and start failures cover the errors (ADR 196).
+- Under which principal do the plan jobs run? Under the author, with `unit:run-plan` of the author on each unit (ADR 401 decision 3).
+- Does a failed apply stop the other applies? No. ADR 401 decision 8 decides it, and failure-in-one-unit builds it.
+- Does a unit with no change get an apply job? No (ADR 190 decision 10, as ADR 365 refined it).
+- How does an apply job bind to its plan? With `job.Spec.Plan` and the dispatch check of ADR 190 decision 9.

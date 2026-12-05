@@ -1,27 +1,20 @@
 ## 0. Confirm against the code first
 
-- [ ] 0.1 Confirm against the code first: read each fact of "What main already does" at its file, line and function on the current main, and record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
+- [ ] 0.1 Read each fact of "What main already does" at its file, line and function on the current main, and confirm that the change order core and run-all-on-runner-discovery are on main. Record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
 
 ## 1. Failing tests first
 
-- [ ] 1.1 Write the NEW test `TestFanoutStartsOnePlanJobPerUnit` for 3 units in the NEW file `pkg/runner/fanout_test.go` and show that it fails on main. Check: the NEW test `TestFanoutStartsOnePlanJobPerUnit`
-- [ ] 1.2 Write the NEW test `TestFanoutApplyBindsOneWorkspace` for lock, state version, and history entry isolation in the NEW file `pkg/runner/fanout_test.go` and show that it fails on main. Check: the NEW test `TestFanoutApplyBindsOneWorkspace`
-- [ ] 1.3 Write the NEW test `TestFanoutStopsOnFirstFailure` for failed plan, failed apply, and new revision cancel in the NEW file `pkg/runner/fanout_test.go` and show that it fails on main. Check: the NEW test `TestFanoutStopsOnFirstFailure`
+- [ ] 1.1 Add `TestDiscoveryAttachStartsOnePlanJobPerUnit` (3 units) in NEW file `pkg/changeorder/discovery_fanout_test.go`. Check: it fails on main and passes after the change. Each plan job has the unit of a distinct workspace and the author as its actor.
+- [ ] 1.2 Add `TestDiscoveryApplyStartsOneApplyJobPerChangedUnit` (3 units, 1 with no change) in the same file. Check: it fails on main and passes after the change. 2 apply jobs start, and each names the stored plan of its unit.
 
-## 2. Implementation
+## 2. Build
 
-- [ ] 2.1 Implement fan-out of plan jobs in the NEW file `pkg/runner/fanout.go` through the existing wiring with stable unit IDs, start key `<change order ID>/<revision>`, no retry of a finished job, and allowlist of operations `plan` and `apply`. Check: the NEW test `TestFanoutStartsOnePlanJobPerUnit`
-- [ ] 2.2 Implement apply fan-out in the NEW file `pkg/runner/fanout.go` only for units whose plan has a change, with per-unit `unit:run-apply` or `unit:run-destroy` checks, each apply spec naming its stored plan ID, and each claim owning its workspace lock resource which it opens and closes. Check: the NEW test `TestFanoutApplyBindsOneWorkspace`
-- [ ] 2.3 Implement stop on first failure in the NEW file `pkg/runner/fanout.go` with cancel of pending apply jobs, `plan-failed` on failed or empty plans, and cancel of prior revision plan jobs on attach. Check: the NEW test `TestFanoutStopsOnFirstFailure`
-- [ ] 2.4 Add the line of each NEW error code (the code and its arguments, as `TestNewCodesHaveTheirLine` prints it) in its place in the name order: `changeorder.plan-mismatch` in the NEW file `internal/errcode/testdata/catalog/changeorder.txt`; `changeorder.duplicate-unit` in the NEW file `internal/errcode/testdata/catalog/changeorder.txt`; `changeorder.foreign-unit` in the NEW file `internal/errcode/testdata/catalog/changeorder.txt`. No route: the test reads the catalog only. Check: `go test ./internal/errcode/ -run TestNewCodesHaveTheirLine -count=1` passes.
+- [ ] 2.1 SECURITY. Make `changeorder.plan` take its actor from the authors of the change order, and check `unit:run-plan` of the author on each unit. Check: removal test `TestDiscoveryPlanRunsAsAuthor` attaches with an author with no `unit:run-plan` on one unit, the actor check skipped upstream, and gets that unit plan `failed` with the reason `denied`; denial-entry test `TestDiscoveryPlanDenialAudited` reads the audit entry with the outcome denied.
+- [ ] 2.2 SECURITY. Keep the start check of the job service as a second layer, with a defense-in-depth comment. Check: removal test `TestDiscoveryTokenCannotStartPlanJob` starts a plan job with the token of the discovery job straight at the job service and is denied; denial-entry test reads the denied start entry.
 
-## 3. Side effects (computed from main)
+## 3. Definition of done
 
-- [ ] 3.1 Regenerate `internal/api/apidesc/openapi.json` (`go test ./pkg/dustpan -run TestAPIDescriptionGolden -update-api-description`) and then the clients (`make clients-generate`). Never edit a generated file by hand. Check: the named files change in the same pull request. Confirmed by: the driver's gates.
-
-## 4. Definition of done
-
-- [ ] 4.1 Add the e2e step in the NEW file `e2e/runall_fanout_test.go`. Over 3 workspaces it checks 3 plan jobs and 3 apply jobs, each on its own unit, each with 1 new state version and 1 history entry. It calls the existing route `GET /api/dustpan/v1/namespaces/{}/units` and the change order routes with an access token. Check: the e2e step in `e2e/runall_fanout_test.go` over 3 workspaces with an access token.
-- [ ] 4.2 Add the guide for the fan-out record and the gated apply. Check: add the new file `docs/guides/terragrunt-run-all.md`. `make docs-lint` passes on each edited guide.
-- [ ] 4.3 Run the usability check with the Runner operator from the docs page alone and record where the path costs time. Check: usability walkthrough with the Runner operator from the docs page alone.
-- [ ] 4.4 Run `make check` with zero findings. Check: `make check` with zero findings.
+- [ ] 3.1 Add the e2e step in NEW file `e2e/run_all_on_runner_fanout_test.go`: a real runner runs a discovery job over 3 units, then 3 plan jobs, an approval, the apply request and 3 apply jobs. Check: each apply job holds the lock of its own workspace and writes 1 state version and 1 history entry of its own workspace.
+- [ ] 3.2 Add the plan and apply section to `docs/guides/terragrunt-run-all.md` in the same pull request. Check: a Go e2e test runs each command of the page against the e2e test server, and `make docs-lint` passes.
+- [ ] 3.3 Agent pre-run (human run-through in person-steps (run-all-on-runner-fanout-plan-apply-jobs 3.3)): the developer completes the plan, the review and the apply from the docs page alone, and each error names the one command that helps. Check: the transcript is in the pull request body.
+- [ ] 3.4 Run the full check suite. Check: `make check` with zero findings. Confirmed by: CI (the agent runs the fast checks only)

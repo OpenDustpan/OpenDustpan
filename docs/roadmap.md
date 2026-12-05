@@ -694,8 +694,7 @@ it.
 **Design first.** [RFC 115](rfc/0115-terragrunt-run-all-fan-out-on-runners.md)
 comes before any code. Its scope is: unit discovery, dependency order (ordered
 apply jobs, or a change order that does not order its apply jobs), and a
-failure in one unit. The project owner accepted it on 2026-12-05 as
-[ADR 401](adr/0401-run-all-on-runners-discovers-units-orders-applies-and-skips-dependents.md).
+failure in one unit. The project owner accepted it on 2026-12-05 as [ADR 401](adr/0401-run-all-on-runners-discovers-units-orders-applies-and-skips-dependents.md).
 
 **Scope.**
 
@@ -731,10 +730,8 @@ the fact that it names.
    request of a person, and the call record of the test provider has no apply
    call before it.
 6. **A failure in one unit.** One of the 3 units fails at the apply. Pass: the
-   failed unit has a failed apply job and no new state version. Each unit
-   that depends on it ends `skipped`, with a reason that names the failed
-   unit. Each other unit applies
-   ([ADR 401](adr/0401-run-all-on-runners-discovers-units-orders-applies-and-skips-dependents.md)).
+   failed unit has a failed apply job and no new state version, its dependents
+   end `skipped` with a reason that names it, and the other units apply ([ADR 401](adr/0401-run-all-on-runners-discovers-units-orders-applies-and-skips-dependents.md)).
 
 ## Milestone 10. Agents: Dusty, MCP and agent principals
 

@@ -1,105 +1,81 @@
 ## ADDED Requirements
 
-### Requirement: start-discovery-job
+### Requirement: discovery-job-kind
 
-When a runner claims a terragrunt run-all wrapper job, the server SHALL start one discovery job in the same namespace.
+The jobs API SHALL start a discovery job when the request names the kind `discovery`, a code location with a directory, a runner pool and a profile, and no unit. Only the constructor of a discovery job SHALL make a job spec with no unit.
 
-#### Scenario: Runner claims wrapper command
-- **WHEN** a runner with a pool token for a namespace claims a terragrunt run-all wrapper job
-- **THEN** the server records one discovery job with operation terragrunt-discover in the same namespace.
+#### Scenario: Start a discovery job
+- **WHEN** a principal sends `POST /api/dustpan/v1/namespaces/{namespace}/jobs` with the kind `discovery`, a location, a pool and a profile
+- **THEN** the server returns 201 with a job of the kind `discovery` and the effective step timeout.
 
-### Requirement: preview-output
+#### Scenario: A unit job with no unit is refused
+- **WHEN** a start request of the kind `unit` names no unit
+- **THEN** the server refuses it with `job.ErrInvalid` and starts no job.
 
-When discovery completes, the server SHALL return a preview that lists each discovered unit reference and the total count.
+### Requirement: discovery-grant
 
-#### Scenario: Discovery lists units
-- **WHEN** discovery finds 3 Terragrunt units
-- **THEN** the job output lists each discovered unit reference with the total count and the effective limit of 200 units.
+The store SHALL write one grant row in the transaction of the start of a discovery job, with the holder the job principal, the role `changeorder:author`, the object the namespace of the job and the condition the job-ID claim. The store SHALL end the grant in the transaction of the job end.
 
-### Requirement: preview-unit-reference
+#### Scenario: The grant ends with the job
+- **WHEN** a discovery job ends and its token then calls the change order create route
+- **THEN** the server denies the call and writes an audit entry with the outcome denied.
 
-Where discovery lists units, the server SHALL express each unit as a unit reference of tool OpenTofu with the namespace ID and the workspace name.
+#### Scenario: The token of another job is denied
+- **WHEN** the token of another job calls the change order create route with the job-ID of a discovery job
+- **THEN** the server denies the call and writes an audit entry with the outcome denied.
 
-#### Scenario: Preview names workspaces
-- **WHEN** discovery lists a Terragrunt unit
-- **THEN** each preview row names tool OpenTofu, the namespace ID, and the workspace name, stored by stable ID.
+### Requirement: discovery-commands
 
-### Requirement: refuse-escape
+The launcher SHALL run `terragrunt find --json --dag --dependencies` in the directory of the discovery job, and `tofu init` and `tofu workspace show` in each unit, in the job sandbox, on the source snapshot of the job.
 
-When the discovery path escapes the working directory after symlink resolution, the server SHALL refuse the discovery job with the NEW error code `run.discovery-refused`.
+#### Scenario: Three units are found
+- **WHEN** a discovery job runs on a directory with 3 Terragrunt units, where unit `b` depends on unit `a` and unit `c` depends on unit `b`
+- **THEN** the shim attaches revision 1 with 3 units and the edges `b` to `a` and `c` to `b`.
 
-#### Scenario: Path escapes working directory
-- **WHEN** the discovery path escapes the working directory after symlink resolution
-- **THEN** the launcher refuses the discovery job with the NEW error code `run.discovery-refused` and writes no discovery record.
+#### Scenario: A path escape is refused
+- **WHEN** the directory of a discovery job escapes the source snapshot, also through a symlink
+- **THEN** the launcher refuses the step with the code `run.discovery-refused`, reads no file outside the snapshot, and the job ends `failed`.
 
-### Requirement: refuse-limit
+### Requirement: discovery-limits
 
-When discovery finds more than 200 units, the server SHALL refuse the discovery job with the NEW error code `run.discovery-refused`.
+The shim SHALL refuse a run with more than 100 units, or with a unit of another namespace, before the attach, with the code `run.discovery-refused`. The discovery step SHALL use the step timeout of the job.
 
-#### Scenario: Too many units
-- **WHEN** discovery finds more than 200 units
-- **THEN** the server refuses the discovery job with the NEW error code `run.discovery-refused` and names the limit 200 units per discovery job.
+#### Scenario: More than 100 units
+- **WHEN** discovery finds 101 units
+- **THEN** the job ends `failed` with `run.discovery-refused`, the text names the count 101, the limit 100 and the path, and no change order exists.
 
-### Requirement: refuse-foreign-token
+#### Scenario: A unit of another namespace
+- **WHEN** a unit names a workspace of another namespace
+- **THEN** the job ends `failed` with `run.discovery-refused`, the text names the unit path and its namespace, and no change order exists.
 
-When a runner token from another namespace claims a discovery job, the server SHALL refuse the claim with the NEW error code `run.discovery-refused`.
+#### Scenario: The attach checks stay as a second layer
+- **WHEN** an attach with 101 units or a unit of another namespace reaches the change order service with no shim check
+- **THEN** the service refuses it with `changeorder.ErrInvalid` and writes the audit entry of the refusal.
 
-#### Scenario: Token from another namespace
-- **WHEN** a runner token from another namespace claims a discovery job
-- **THEN** the server refuses the claim with the NEW error code `run.discovery-refused` and starts no discovery job.
+### Requirement: discovery-record
 
-### Requirement: discovery-time-limit
+The shim SHALL create the change order and attach revision 1 with the job token. The change order SHALL record the ID of the discovery job, and the requester of the job SHALL be its author. There SHALL be no other discovery record.
 
-When discovery runs longer than 300 seconds, the server SHALL mark the discovery job failed with the NEW error code `run.discovery-refused`.
+#### Scenario: The developer reads the change order
+- **WHEN** a discovery job over 3 units ends
+- **THEN** `GET /api/dustpan/v1/namespaces/{namespace}/change-orders/{id}` shows 3 units, the edges, the discovery job ID and the requester as the author, and no state version exists.
 
-#### Scenario: Discovery exceeds time limit
-- **WHEN** discovery runs longer than 300 seconds
-- **THEN** the server marks the discovery job failed with the NEW error code `run.discovery-refused` and writes no preview.
+### Requirement: discovery-unit-id
 
-### Requirement: discovery-timeout-end-state
+The store SHALL resolve the workspace name of each unit to its stable unit ID in the attach transaction and SHALL store the ID only. A name with no workspace SHALL fail the attach.
 
-When the runner crashes or loses its lease before discovery completes, the server SHALL keep the discovery job failed and write one failed audit entry.
+#### Scenario: A workspace that does not exist
+- **WHEN** a unit names a workspace that does not exist in the namespace
+- **THEN** the attach fails with `changeorder.ErrInvalid`, the text names the unit path, the workspace name and `POST /api/v2/organizations/{organization}/workspaces`, and the job ends `failed`.
 
-#### Scenario: Runner crashes mid-discovery
-- **WHEN** the runner crashes or loses its lease before discovery completes
-- **THEN** the discovery job stays failed, the audit log holds the start entry and one failed entry, and a retry with the same idempotency key returns the same failed record.
+#### Scenario: A renamed workspace keeps its unit
+- **WHEN** a workspace of revision 1 is renamed after the attach
+- **THEN** the change order still shows the same stable unit ID for that unit.
 
-### Requirement: sandbox-denies-state-write
+### Requirement: revision-edges
 
-While discovery runs, the server SHALL write no state version and no history entry.
+A revision that discovery makes SHALL store the dependency edges between its units. The server SHALL refuse an edge list with a cycle, a self edge, a repeated edge or a unit outside the revision.
 
-#### Scenario: Step tries state write
-- **WHEN** a discovery step tries to write a state version
-- **THEN** the launcher sandbox denies the write and discovery writes no state version and no history entry.
-
-### Requirement: audit-discovery
-
-When a discovery job starts and completes, the server SHALL write one start audit entry and one complete audit entry with the reason terragrunt run-all fan-out.
-
-#### Scenario: Discovery starts and ends
-- **WHEN** a discovery job starts and completes
-- **THEN** the audit log holds one start entry and one complete entry that name the discovery job ID, the requesting principal, and the reason terragrunt run-all fan-out.
-
-### Requirement: audit-refusal
-
-When discovery is refused, the server SHALL write one refused audit entry with the refusal reason.
-
-#### Scenario: Discovery refused
-- **WHEN** discovery is refused for path escape, count limit, foreign token, or timeout
-- **THEN** the audit log holds one start entry and one refused entry with the refusal reason, and no complete entry.
-
-### Requirement: repeat-check
-
-When the same idempotency key arrives twice, the server SHALL return the same discovery record ID.
-
-#### Scenario: Same idempotency key repeats
-- **WHEN** the same idempotency key arrives twice
-- **THEN** the server returns the same discovery record ID with no second discovery record.
-
-### Requirement: idempotency-payload-mismatch
-
-When the same idempotency key arrives with a different discovery path or namespace, the server SHALL refuse the second request with the NEW error code `run.discovery-refused`.
-
-#### Scenario: Same key different payload
-- **WHEN** the same idempotency key arrives with a different discovery path or namespace
-- **THEN** the server refuses the second request with the NEW error code `run.discovery-refused` and keeps the first record unchanged.
+#### Scenario: A cycle is refused
+- **WHEN** an attach names the edges `a` to `b` and `b` to `a`
+- **THEN** the server refuses it with `changeorder.ErrInvalid`, names the units of the cycle, and stores no revision.

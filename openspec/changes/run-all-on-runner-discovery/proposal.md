@@ -1,91 +1,176 @@
 Issue: #4100.
 
-Roadmap: `docs/roadmap.md:717` (Add discovery job for terragrunt run-all with refusals, preview, and audit.).
+Roadmap: `docs/roadmap.md:720` (Run-all on a runner).
 
 ## Why
 
-**Persona: runner operator.** A runner operator runs a pool that executes terragrunt run-all work. The operator needs one safe discovery step that lists the Terragrunt units before any plan or apply starts, so a bad path or a huge tree stops early with a clear refusal and a record.
+**Persona: developer.** A developer whose team already uses Terragrunt runs
+`terragrunt run-all apply` as a job on an OpenDustpan runner. The developer
+wants one reviewed change for all the units, not one process that applies all
+of them. The first step is a discovery job: it finds the Terragrunt units and
+their dependencies, and it writes one change order with revision 1. A tree
+that is too large, or that holds a unit of another namespace, stops before the
+change order exists, with an error that names the count, the limit and the
+path.
 
 The user path this change must make work:
 
-1. **API.** Runner operator starts a runner pool and claims the terragrunt run-all wrapper job through the runner protocol.
-2. **CLI.** Runner operator reads the discovery preview with the unit list and the total count in the job output.
-3. **Console.** Runner operator reads the discovery start and complete entries in the audit log.
-4. **Docs page.** Runner operator follows the Terragrunt discovery docs page to fix refusals.
+1. **API.** The developer starts a discovery job with
+   `POST /api/dustpan/v1/namespaces/{namespace}/jobs`. The body names the
+   kind `discovery`, the code location, the directory, the runner pool and
+   the profile.
+2. **Runner.** The runner claims the phase. The launcher runs
+   `terragrunt find --json --dag --dependencies`, then `tofu init` and
+   `tofu workspace show` in each unit, in the job sandbox.
+3. **API.** The shim step creates the change order with revision 1 through
+   the change order API, with the job token. The developer is the author.
+4. **API.** The developer reads the change order and its units with
+   `GET /api/dustpan/v1/namespaces/{namespace}/change-orders/{id}`.
+5. **Docs page.** The developer follows `docs/guides/terragrunt-run-all.md`.
 
 Errors the person may hit, and the one command that helps:
 
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
-| Discovery path escapes the working directory | Discovery refused: path outside working directory. Run `opendustpan doctor` for detail. | `opendustpan doctor` |
-| Discovery finds more units than the limit | Discovery refused: too many units (limit 200 per discovery job). Run `opendustpan status` to check the installation. | `opendustpan status` |
-| Runner token from another namespace claims discovery | Discovery claim refused: token scope mismatch. Run `opendustpan status` to check the installation. | `opendustpan status` |
+| The run has more than 100 units. | The discovery job ends `failed` with the code `run.discovery-refused`. The text names the count, the limit 100 and the path of the run. No change order exists. | `terragrunt find --json --dag --dependencies` in a smaller directory |
+| A unit names a workspace of another namespace. | The discovery job ends `failed` with the code `run.discovery-refused`. The text names the unit path and its namespace. No change order exists. | `tofu workspace show` in the unit path |
+| A unit names a workspace that does not exist. | The attach fails. The discovery job ends `failed`. The text names the unit path, the workspace name and the call that makes the workspace. | `POST /api/v2/organizations/{organization}/workspaces` |
+| The discovery step runs longer than the step timeout. | The discovery job ends `failed` with the reason of a step timeout. The job shows the effective timeout. | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}` |
+| The Terragrunt directory escapes the source snapshot. | The launcher refuses the step with the code `run.discovery-refused` and reads no file outside the snapshot. | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}` |
 
 Evidence for the claims above:
 
-- The server has a runner domain package. Proof: pkg/runner in pack main list
-- The runner protocol route exists on main. Proof: ANY /runner/v1 in pack main list
-- The audit log package exists on main. Proof: pkg/audit in pack main list
-- Runner error codes exist on main. Proof: runner.invalid at internal/errcode/catalog_runner.go:10 in pack main list
-- No discovery route or terragrunt discover handler is named in the pack main list. Proof: keywords list has Runner, Change order, Plan job, Apply job, State version with gaps for change order and apply job and no discovery route in main list
+- The jobs API start route exists on main. Proof: `internal/api/jobs/routes.go:245` declares `jobsPath = "/api/dustpan/v1/namespaces/{namespace}/jobs"`.
+- `job.Spec` has a unit and no kind on main. Proof: `pkg/job/job.go:302` (`type Spec struct`) has the field `Unit identity.Object` and no kind field.
+- No change order package exists on main. Proof: `ls pkg/changeorder` fails with "No such file or directory".
+- The TFE-compatible API makes a workspace. Proof: `internal/api/tfe` declares `POST /api/v2/organizations/{organization}/workspaces`.
 
 ## What Changes
 
-- One discovery job operation for terragrunt run-all in the runner and the launcher
-- Discovery refusals for path escape, unit count limit, foreign token, and timeout with the NEW error code `run.discovery-refused`
-- Discovery preview output with unit references and total count
-- Discovery audit start, complete, failed, and refused entries with the fan-out reason
-- Repeat check on the idempotency key with no state writes
+- `job.Spec` gets a kind: unit job or discovery job. Only the NEW
+  constructor `job.NewDiscoverySpec` makes a spec with no unit. Every other
+  path keeps the unit check.
+- The jobs API start route accepts the kind `discovery` with a code location,
+  a directory, a runner pool and a profile.
+- The store writes one grant row in the transaction of the start of a
+  discovery job: holder the job principal, role `changeorder:author`, object
+  the namespace of the job, condition the job-ID claim. The store ends the
+  grant in the transaction of the job end.
+- The launcher runs `terragrunt find --json --dag --dependencies` and, in
+  each unit, `tofu init` and `tofu workspace show`, in the job sandbox.
+- The shim refuses a run with more than 100 units, or with a unit of another
+  namespace, before the attach, with the NEW code `run.discovery-refused`.
+- The shim creates the change order and revision 1 with the job token. The
+  change order records the discovery job. Revision 1 holds the units and the
+  dependency edges between them. The server refuses an edge list with a
+  cycle.
+- The server resolves each workspace name to the stable unit ID in the
+  attach transaction and stores the ID only.
+- The discovery step uses the step timeout. No code constant holds a count
+  or a time.
 
 Out of scope:
 
-- One plan job and one apply job per discovered unit under one change order
-- Dependency order of apply jobs
-- Result of one failed unit on the other units
-- Local run-all and run-all in the CI of a team
+- The plan jobs and the apply jobs of the change order
+  (run-all-on-runner-fanout-plan-apply-jobs).
+- The order of the apply jobs (run-all-on-runner-dependency-gated-apply).
+- The result of a failed unit for its dependents (failure-in-one-unit).
+- The cause fields on history and audit entries (record-names-cause).
+- Local run-all and run-all in the CI of a team (ADR 304 decision 4).
 
-Blocked on: RFC 115 (ADR 304 says no code lands before the owner accepts it).
+Depends on:
+
+- The change order core of ADR 190 and ADR 196 (`pkg/changeorder`, its store
+  and the change order API of ADR 197). It is not on main, and no OpenSpec
+  change builds it yet.
 
 ## Usability
 
 Where the path still costs the person time or surprises them:
 
-- The operator must map a Terragrunt tree to workspace names from the preview alone; unclear names cost time.
-- A refusal that names only a count surprises the operator when the tree holds generated units.
+- A developer who expects `terragrunt run-all` to apply at once sees a change
+  order that waits for a review. The guide says this in its first lines.
+- A unit with no workspace stops the whole discovery. The error names the one
+  call that makes the workspace.
 
 ## What main already does
 
 Each fact names its file, line and function on main. The change specifies only the difference.
 
-- Maintenance discovery helper exists with a discovery test on main. (`pkg/dustpan/maintenance_test.go:257 (func TestMaintenanceKeepsDiscovery)`)
-- Stack delta preview helper exists with a preview test on main. (`pkg/stack/delta_test.go:267 (func TestCheckpointDeltaPreview)`)
-- Audit chain family test exists on main. (`pkg/access/audit_chain_families_test.go:11 (func TestAuditChainFamilies)`)
-- Runner invalid error code exists on main. (`internal/errcode/catalog_runner.go:10`)
+- The jobs API declares its start path. (`internal/api/jobs/routes.go:245`, `jobsPath`)
+- `job.Spec` holds one unit for each job. (`pkg/job/job.go:302`, `type Spec struct`)
+- `job.Location` holds the connection, the repository, the ref, the directory and the revision. (`pkg/job/job.go:266`, `type Location struct`)
+- The launcher opens its copy targets with `os.OpenRoot`. (`pkg/launcher/copy.go:34`)
 
 ## ADR check
 
 Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the "Changed by" chain and the "Current rule" from `docs/adr/INDEX.md`. A decision is owner-tagged when its text carries "(owner)" or "(owner, ADR N)", or when the ADR records decisions of the project owner.
 
+**ADR 401: Run-all on runners discovers units, orders applies and skips dependents** (owner-tagged (all decisions)).
+
+- Decisions that apply: 1, 2, 3, 4, 5, 6 and 7 (current).
+- Changed by: -. Chain to the end: none.
+- Current rule: this ADR.
+- Quote: "The launcher runs `terragrunt find --json --dag --dependencies` on the source snapshot of the discovery job."
+- Quote: "Only the constructor of a discovery job leaves the unit empty."
+- Quote: "The store writes one grant row in the transaction of the job start: holder the job principal, role `changeorder:author`, object the namespace of the job, condition the job-ID claim."
+- Quote: "The change order and revision 1 are the record of the discovery. There is no new runner protocol message and no separate discovery record."
+- Quote: "The server resolves the name to the stable unit ID in the attach transaction and stores the ID only."
+- Quote: "The shim refuses a run with more than 100 units before the attach."
+- Quote: "Revision 1 stores the dependency edges that discovery found, between units of the revision."
+- Effect: the change builds decisions 1 to 6 and the edge storage and cycle refusal of decision 7. The ordered start of decision 7 is in run-all-on-runner-dependency-gated-apply.
+- Conflict: none.
+
 **ADR 304: Native run-all: fan-out applies in milestone 9** (owner-tagged (all decisions)).
 
-- Decisions that apply: 6 (current), 10 (current), and the Consequences (line 131).
-- Changed by: ADR 310 changes decision 8. Chain to the end: ADR 310.
-- Current rule: this ADR, with ADR 310.
-- Quote: "The discovery job is a job kind of the tool-neutral job model (ADR 100)."
-- Quote: "It holds one stored grant: `changeorder:author` on that namespace."
-- Quote: "Unit discovery: how the discovery job finds the Terragrunt units and maps each one to a unit of OpenDustpan."
-- Quote: "No code lands before the project owner accepts RFC 115." (ADR 304, Consequences, line 131)
-- Effect: decision 6 makes the discovery job a job kind with no unit and one stored grant, under which the job creates the change order of this job. Decision 10 leaves unit discovery to RFC 115.
-- Conflict: yes. The change decides unit discovery (a discovery record, references by workspace name, a limit of 200 units and a timeout of 300 seconds), which decision 10 leaves to RFC 115. The change has no job kind, no stored grant and no change order, which decision 6 requires. ADR 304 (Consequences, line 131) says that no code lands before the owner accepts RFC 115. The change is blocked until the owner accepts RFC 115.
+- Decisions that apply: 6 (changed), 7 (current), 10 (changed).
+- Changed by: ADR 310 changes decision 8; ADR 401 changes decisions 6 and 10. Chain to the end: ADR 310, ADR 401.
+- Current rule: this ADR, with ADR 310 and ADR 401.
+- Quote: "It is the only job kind with no unit."
+- Quote: "The shim lives in the runner and the launcher. It uses only the change order API."
+- Quote: "No code lands before the project owner accepts RFC 115."
+- Effect: the owner accepted RFC 115 on 2026-12-05 (ADR 401), so the gate is met. The shim uses only the change order API.
+- Conflict: none.
+
+**ADR 197: Change order actions, routes and audit entries** (not owner-tagged).
+
+- Decisions that apply: 2 (changed), 5 (current).
+- Changed by: ADR 210; ADR 222 changes decisions 5 and 6; ADR 229 changes decision 6; ADR 230 changes decisions 5 and 6; ADR 401 changes decision 2.
+- Current rule: this ADR, with ADR 210, 222, 229, 230 and 401.
+- Quote: "| `changeorder:author` | each unit | Create a change order, attach a revision, and close it as an author. The plan jobs also need `unit:run-plan`. |"
+- Effect: the grant of a discovery job has the namespace as its object. Every other grant of `changeorder:author` keeps "each unit".
+- Conflict: none.
+
+**ADR 190: Change orders: an object above jobs** (owner-tagged: decision 5).
+
+- Decisions that apply: 3 (extended).
+- Changed by: ADR 222, ADR 225, ADR 299, ADR 300, ADR 344, ADR 365, ADR 401. Chain to the end: ADR 222, ADR 225, ADR 299, ADR 300, ADR 344, ADR 365, ADR 401.
+- Current rule: this ADR, with ADR 222, 225, 299, 300, 344, 365 and 401.
+- Quote: "A unit of another namespace fails with `changeorder.ErrInvalid`. Each plan revision holds 1 to 100 units, and each unit one time."
+- Effect: the attach checks stay as a second layer behind the refusals of the shim.
+- Conflict: none.
+
+**ADR 103: Job gates, actions and audit entries** (not owner-tagged).
+
+- Decisions that apply: 8 (current).
+- Quote: "The object of a job action is the unit of the job."
+- Effect: a discovery job has no unit, so no current decision names the action and the object that the jobs API checks to start, read and cancel it.
+- Conflict: open. See "Open questions".
 
 ## Open questions
 
-see RFC 115. The project owner decides each open question there. This change is not spec-ready until the owner accepts RFC 115.
+1. Which action and which object does the jobs API check to start, to read
+   and to cancel a discovery job? ADR 103 decision 8 gives each job action the
+   unit of the job as its object, and a discovery job has no unit. ADR 401
+   lists this question as open. It is security semantics. **The project owner
+   decides it.** This change is not spec-ready until the owner answers.
 
 Questions considered and answered:
 
-- Does discovery write state versions or history entries? Discovery writes no state version and no history entry. Fan-out writes belong to the second part and gated starts belong to the third part.
-- Does discovery change the TFE-compatible API adapter? The TFE-compatible API adapter keeps no run-all logic. Discovery runs in the runner and the launcher and reaches the server only through the runner protocol and the audit API.
-- Does the change conflict with an accepted ADR? The pack names no ADR text, so no ADR quote can prove a conflict. The change keeps stored grants, audit records, and tool-neutral shared code, and it adds no new decision that needs an RFC.
-
-Drafted by the spec factory of the spec compiler from the roadmap, the issues and the ADRs. Every quote, path and ADR citation was checked by code.
+- Where does discovery run? On the runner, in the job sandbox (ADR 401 decision 1).
+- Is there a discovery record or a new runner message? No. The change order and revision 1 are the record (ADR 401 decision 4).
+- How does the shim map a unit to a workspace? `tofu init` and `tofu workspace show`. The server stores the stable unit ID only (ADR 401 decision 5).
+- What are the limits? More than 100 units, or a unit of another namespace, is refused before the attach. The step timeout applies, with no code constant (ADR 401 decision 6).
+- Which edges does revision 1 store? Only the edges between units of the revision (ADR 401 decision 7 and its consequences).
+- Who is the author of the change order? The principal that requested the discovery job (ADR 304 decision 6, ADR 401 decision 4).
+- Does the TFE-compatible API adapter change? No (ADR 304 decision 7).
