@@ -1138,6 +1138,10 @@ func tofuSharingRules(t *testing.T, env *e2e.Env) {
 		want: http.StatusNotFound,
 	})
 	checkEncryptedProducer(ctx, t, env, encryptedTarget{crossConsumer: crossConsumer, crossJob: jobToken})
+	checkStateClientEncrypted(ctx, t, env, []clientEncryptedUnit{
+		{name: shareEncrypted, id: env.WorkspaceIDByName(ctx, t, shareEncrypted), want: "true"},
+		{name: e2e.Workspace, id: producerID, want: "false"},
+	})
 }
 
 // shareEncrypted is the name of the workspace whose state the client encrypts.

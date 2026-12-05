@@ -11,7 +11,7 @@
 
 - [ ] 2.1 Build the fixture runner with NEW `newUpgradeFixture` in the NEW file `e2e/upgrade/fixture.go` Check: `make upgrade-test` runs the fixture on both dialects with an access token on ANY /api/stacks/{}/{} and ANY /api/v2/workspaces/{}/current-state-version
 - [ ] 2.2 Check old-binary refusal as a process exit in the NEW file `e2e/upgrade/refusal_test.go` Check: Old binary exits non-zero with a newer-schema log line; new binary read of ANY/GET /api/dustpan/v1/upgrade-check with an access token.
-- [ ] 2.3 Write the NEW file `.github-workflows-staging/upgrade-test.yml` with the CI job. Check: the staged job runs `make upgrade-test` once per supported old release. A human moves the staged file into `.github/workflows/` later.
+- [ ] 2.3 Write the NEW file `.github/workflows/upgrade-test.yml` with the CI job. Check: the job runs `make upgrade-test` once per supported old release.
 - [ ] 2.4 Set the NEW pin file `e2e/upgrade/pinned-commit.txt` after dependencies merge Check: Pin file set after agent-shapes and key-rotation merge and verified by read of ANY/GET /api/dustpan/v1/upgrade-check with an access token; old binary built with release-build target
 
 ## 3. Side effects (computed from main)

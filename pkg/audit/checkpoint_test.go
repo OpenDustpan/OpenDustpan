@@ -308,8 +308,14 @@ func TestCheckpointsFindAChangedCheckpoint(t *testing.T) {
 func TestCheckpointsFindACutAtTheEnd(t *testing.T) {
 	t.Parallel()
 
+	// The random sample of a check reads audit.CheckpointSample of the older
+	// checkpoints. A small total makes the sample hit a cut checkpoint below
+	// the newest one in most runs, so a check that does not read the newest
+	// checkpoint first fails in most runs, not in a few. Each write lists
+	// all stored checkpoints, so the cost of a run grows with the square of
+	// total.
 	const (
-		total = 200
+		total = 20
 		runs  = 50
 	)
 
@@ -341,8 +347,10 @@ func TestCheckpointsFindACutAtTheEnd(t *testing.T) {
 func TestCheckpointsReadNewestFirst(t *testing.T) {
 	t.Parallel()
 
+	// A small total makes the random sample of older checkpoints hit the
+	// rewritten tail in most runs. See TestCheckpointsFindACutAtTheEnd.
 	const (
-		total = 200
+		total = 20
 		runs  = 20
 	)
 

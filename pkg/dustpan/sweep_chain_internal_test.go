@@ -23,6 +23,7 @@ func sweepChainServer(
 	t.Helper()
 
 	return &Server{
+		ipLock:               ipAllowlistLockStart{settings: nil, audit: nil},
 		claimSweeper:         nil,
 		kind:                 kindState{store: nil, principals: nil, kind: ""},
 		instances:            instanceState{store: nil, id: "", version: "", registered: nil},

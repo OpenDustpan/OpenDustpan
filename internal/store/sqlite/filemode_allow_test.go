@@ -79,7 +79,7 @@ func TestOpenAllowWideFileModeStartsAndWarns(t *testing.T) {
 func TestOpenWithoutAllowWideFileModeRefusesAndNamesTheFix(t *testing.T) {
 	t.Parallel()
 
-	db := filepath.Join(t.TempDir(), "dustpan.db")
+	db := filepath.Join(resolvedTempDir(t), "dustpan.db")
 	chmodFile(t, db, 0o644)
 
 	st, err := sqlite.Open(t.Context(), db)
@@ -199,7 +199,7 @@ func TestOpenAllowWideFileModeStillMakesOwnerOnlyFiles(t *testing.T) {
 func TestCheckFileModeAllowWide(t *testing.T) {
 	t.Parallel()
 
-	dir := t.TempDir()
+	dir := resolvedTempDir(t)
 	db := filepath.Join(dir, "dustpan.db")
 	chmodFile(t, db, 0o644)
 	chmodFile(t, db+"-shm", 0o660)
@@ -235,7 +235,7 @@ func TestCheckFileModeAllowWide(t *testing.T) {
 func TestOpenAllowWideFileModeWarnsForSidecarFilesThatSQLiteMakes(t *testing.T) {
 	t.Parallel()
 
-	db := filepath.Join(t.TempDir(), "dustpan.db")
+	db := filepath.Join(resolvedTempDir(t), "dustpan.db")
 	chmodFile(t, db, 0o644)
 
 	logger, logs := logCapture()

@@ -11,6 +11,21 @@ import (
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 )
 
+// resolvedTempDir returns t.TempDir() with its symbolic links resolved. The
+// store names the resolved path of the file that it checks, and on some hosts
+// the temporary directory is under a link (on macOS, /var links to
+// /private/var).
+func resolvedTempDir(t *testing.T) string {
+	t.Helper()
+
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("resolve temp dir: %v", err)
+	}
+
+	return dir
+}
+
 func fileMode(t *testing.T, path string) os.FileMode {
 	t.Helper()
 
@@ -131,7 +146,7 @@ func requireFileModeRefused(t *testing.T, db, file string, mode os.FileMode, opt
 func TestCheckFileMode(t *testing.T) {
 	t.Parallel()
 
-	dir := t.TempDir()
+	dir := resolvedTempDir(t)
 
 	if err := sqlite.CheckFileMode(filepath.Join(dir, "absent.db")); err != nil {
 		t.Fatalf("absent file: %v", err)
@@ -196,7 +211,7 @@ func TestCheckFileModeQuotesTheHostilePath(t *testing.T) {
 	t.Parallel()
 
 	name := "a b" + string(rune(13)) + string(rune(10)) + "forged: log line.db"
-	hostile := filepath.Join(t.TempDir(), name)
+	hostile := filepath.Join(resolvedTempDir(t), name)
 	chmodFile(t, hostile, 0o644)
 
 	err := sqlite.CheckFileMode(hostile)

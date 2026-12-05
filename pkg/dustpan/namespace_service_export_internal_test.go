@@ -10,6 +10,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/setting"
 )
 
 // AuthorizeWired runs newAuthPorts on the default settings, with authz as
@@ -42,9 +43,10 @@ func AuthorizeWiredAllowlisted(
 
 	cfg := defaultSettings()
 	cfg.authorizer = authz
+	cfg.settingsConfig.store = fixedSettingStore{}
 	cfg.ipAllowlists = &ipAllowlistSettings{
 		store:            fixedAllowlists{namespace.Name("acme"): list},
-		enabled:          true,
+		lock:             func() *bool { v := true; return &v }(),
 		includeBootstrap: false,
 	}
 
@@ -54,6 +56,28 @@ func AuthorizeWiredAllowlisted(
 	}
 
 	return ports.authorizer.Authorize(ctx, p, action, obj)
+}
+
+// fixedSettingStore is a setting.Store that holds no database value and never
+// writes. With the static lock of WithIPAllowlists it gives the switch of the
+// lists the value of the lock.
+type fixedSettingStore struct{}
+
+// Load returns a scope with no value.
+func (fixedSettingStore) Load(context.Context, setting.Scope) (setting.Stored, error) {
+	return setting.Stored{Values: nil, Revision: 0, Digest: ""}, nil
+}
+
+// Update refuses every write: the fixture is read only.
+func (fixedSettingStore) Update(
+	context.Context, setting.Scope, namespace.Fence, setting.ChangeInput,
+) (setting.Result, error) {
+	return setting.Result{}, errFixedReadOnly
+}
+
+// Sync refuses every write: the fixture is read only.
+func (fixedSettingStore) Sync(context.Context, string) (int64, bool, error) {
+	return 0, false, errFixedReadOnly
 }
 
 // fixedAllowlists is an ipallow.Store that holds one list per namespace and

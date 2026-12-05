@@ -5,12 +5,12 @@
 
 ## 1. Failing tests
 
-- [ ] 1.1 In the NEW file `internal/agent/propose_test.go`, add failing tests: `TestDustyDraftNamesPersonAgentAndDelegation`, `TestDustyDraftAfterEndIsRefused`, `TestDustyDraftOutsideScopeIsRefused`, `TestDustyDraftOnceForOneKey`. Check: each fails on main. BLOCKED by open questions 1 and 2.
+- [ ] 1.1 In the NEW file `internal/agent/propose_test.go`, add failing tests: `TestDustyDraftNamesPersonAgentSessionAndApproval`, `TestDustyDraftAfterSessionEndIsRefused`, `TestDustyDraftDeniedByARuleIsRefused`, `TestDustyDraftOnceForOneKey`. Check: each fails on main. BLOCKED by open questions 1 and 2.
 - [ ] 1.2 Add the line of each NEW error code in its place in the name order of the catalog file. BLOCKED by open question 4. Check: `go test ./internal/errcode/ -run TestNewCodesHaveTheirLine -count=1` passes.
 
 ## 2. Build
 
-- [ ] 2.1 Write the draft with the delegation resolved in the same transaction. BLOCKED by open questions 1, 2 and 5. Check: the tests of 1.1 pass.
+- [ ] 2.1 Write the draft with the check order of RFC 139 item 8 in the same transaction. BLOCKED by open questions 1 and 2. Check: the tests of 1.1 pass.
 - [ ] 2.2 SECURITY. Add the hostile tests of the layers table of `design.md`, and for each guard a test that fails when the guard is removed. Check: remove each guard in turn in a local run and see its test fail.
 
 ## 3. Side effects (computed from main)

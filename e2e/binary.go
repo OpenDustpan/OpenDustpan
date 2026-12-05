@@ -166,8 +166,7 @@ type backendConfig struct {
 	// DUSTPAN_DISABLE_PULUMI_JOURNALING=true when set, so an inherited
 	// variable never changes a test backend.
 	disableJournaling bool
-	// ipAllowlists passes --ip-allowlists with
-	// --ip-allowlists-include-bootstrap when set, so the binary server checks
+	// ipAllowlists passes --ip-allowlists-include-bootstrap when set, so the binary server checks
 	// the lists of every namespace, including for the bootstrap admin token.
 	ipAllowlists bool
 	// auditChain passes --audit-chain with this value when set, so a test
@@ -566,7 +565,7 @@ func serveArgs(cfg backendConfig, port string) []string {
 	args = append(args, "--trusted-proxies", "127.0.0.1/32")
 
 	if cfg.ipAllowlists {
-		args = append(args, "--ip-allowlists", "--ip-allowlists-include-bootstrap")
+		args = append(args, "--ip-allowlists-include-bootstrap")
 	}
 
 	if cfg.blobStore != "" {

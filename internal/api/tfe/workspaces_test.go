@@ -841,6 +841,10 @@ func (p pagingWorkspaces) ReadStateAt(
 	return workspace.StateAtRead{}, workspace.ErrNoStateAt
 }
 
+func (p pagingWorkspaces) ClientEncryptedOf(_ context.Context, sv workspace.StateVersion) (bool, error) {
+	return sv.ClientEncrypted.Encrypted(), nil
+}
+
 func (p pagingWorkspaces) DiffStates(
 	_ context.Context, _, _ workspace.StateVersionID, _ string, _ int,
 ) (workspace.StateDiff, error) {

@@ -15,6 +15,17 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// requireProc skips a test that reads the CPU time of a process when the host
+// has no /proc. The scale mode refuses to run on such a host with the same
+// probe, so the test has nothing to check there.
+func requireProc(t *testing.T) {
+	t.Helper()
+
+	if _, err := procCPUSeconds(os.Getpid()); err != nil {
+		t.Skipf("the scale mode reads the CPU time from /proc, and this host cannot read it: %v", err)
+	}
+}
+
 func TestSetHealthyIfIgnoresOldProbes(t *testing.T) {
 	t.Parallel()
 
@@ -58,6 +69,8 @@ func TestSetHealthyIfIgnoresOldProbes(t *testing.T) {
 
 func TestMarksReportsFailedReads(t *testing.T) {
 	t.Parallel()
+
+	requireProc(t)
 
 	running := fakeProc(t, "ready", 10*time.Second, 10*time.Second)
 	if err := running.start(t.Context()); err != nil {
@@ -111,6 +124,8 @@ func TestMarksReportsFailedReads(t *testing.T) {
 
 func TestMonitorWindowOnPostgres(t *testing.T) {
 	t.Parallel()
+
+	requireProc(t)
 
 	pgURL := os.Getenv(postgresURLEnv)
 	if pgURL == "" {
