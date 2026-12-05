@@ -1,30 +1,35 @@
 ## Context
 
-Self-service request path for milestone 6 step 1. The blueprint routes already exist on main. This change adds the request path and the quota use. The package pkg/catalog is new in the checkout if absent.
+Self-service request path for milestone 6 step 1. Main has the domain of requests in `internal/selfservice`, the quota port in `internal/quota`, and the blueprint routes. Main has no SQL store for requests, no request service, no unit adapters and no request routes. This change adds them.
 
 ## Decisions
 
-1. **Tool-neutral core.** The new package pkg/catalog holds request, blueprint and ports. Tool adapters for render and provision live in internal wiring.
-2. **JSON Schema inputs.** Validate answers at the boundary with a 1 MiB body limit. An unknown input fails with an error that names it. Revisions pin the blueprint version.
-3. **Quota in submit.** Reserve one unit per units key in the submit transaction through the quota.Tx adapter. The provisioner runs after it, idempotent by request ID.
-4. **Idempotent submit.** Idempotency-Key is required. Same key and body returns the same revision. Same key and another body gives 409.
+1. **Use the domain on main.** The change adds no package under `pkg/`. The request service is `internal/selfservicesvc/requests.go`. It uses the types and ports of `internal/selfservice` (`ports.go:19`, `:170`, `:181`, `:299`) and the quota port of `internal/quota` (`counter.go:86`, `:120`).
+2. **One SQL store for requests.** Each dialect gets tables for the requests and the revisions in its one schema file. The adapter of `selfservice.Store` writes the request, the revision, the unit, the quota and the start operation in one transaction, as `ports.go:20-46` states. It runs `selfservicetest.Run`.
+3. **Inputs checked at the boundary.** The handler reads at most `MaxDocumentBytes` of document (`document.go:21`). `ParseDocument` refuses unknown fields. The service runs `CheckAnswers` (`check.go:90`) against the pinned blueprint version. A failure answers 422 with each failure of the `CheckError`.
+4. **Quota in the submit transaction.** The service builds the `QuotaWrite` (`request.go:149`) from the quota rules of the blueprint version. The store reserves, then records, through the `quota.Tx` of its transaction. A `quota.ExceededError` becomes a failure with the code `quota` and answers 422.
+5. **The unit before the job.** The durable operation `self-service.start` (`request.go:199`) provisions the unit through `UnitProvisioner`, then starts the job through `job.Service` with `StartRequestFor` (`request.go:235`). Its start key is the revision key, so a retry gives one unit and one job.
+6. **Settle or release.** The durable operation `self-service.quota` (`request.go:208`) settles the reservation of an applied create and releases the reservation of another terminal create.
+7. **Idempotent submit.** The submit route requires Idempotency-Key. The same key and body return the same revision. The same key and another body answer 409 with `request.idempotency-key-reused`.
+8. **Error codes.** NEW codes in `internal/errcode/catalog_selfservice.go`: `self-service.check-failed` (422), `self-service.request-in-flight` (409) and `self-service.request-not-found` (404). A missing blueprint keeps `self-service.blueprint-not-found` (`catalog_selfservice.go:8`).
 
 ## Structure
 
-Unexported type selfServiceEngine with constructor newSelfServiceEngine that checks schema, quota port and provisioner. Only the constructor makes a valid engine.
+The service is an unexported type `requests` that only `NewRequests` builds. The constructor refuses a nil store, blueprint store, quota counter, job service, provisioner, authorizer or clock. Only the constructor makes a valid service.
 
 ## Risks
 
-- Schema change between versions; revisions pin the version.
-- Count drift; hourly reconcile from inventory wins.
+- A schema change between blueprint versions. Each revision pins its blueprint version.
+- Count drift between the counter and the inventory. The reconcile schedule of ADR 115 decision 9 sets the settled count from the inventory.
+- A reservation with no expire schedule. It still stops counting at its end time, because `quota.Counter.Usage` counts only open reservations whose end time is after the time of the check.
 
 ## Layers (defense in depth)
 
 | Layer | Guard | Hostile test |
 | --- | --- | --- |
-| boundary input check | JSON Schema check against the pinned version | Extra input gives 400 that names it and no unit |
-| safe render | Inputs encoded as plain data, no secret value | Shell and template markers stay data |
-| authorization at use | Action check at each endpoint | Token without the action is denied with an audit entry |
+| HTTP handler | Body limit, strict decode, and the actions `self-service:request` and `self-service:read` on the namespace | A document above 64 KiB gives 413. A token without the action gets 403 and an audit entry. |
+| service | `CheckAnswers` against the pinned version, and an authorization check of the action before any store write | An unknown input sent directly to the service gives a `CheckError` and no store write. |
+| port adapter | The store refuses a revision with no deadline and a unit that another request owns, and checks the fence in its transaction | A submit with a stale fence or a foreign unit name writes nothing. |
 
 ## Diagrams
 
@@ -33,17 +38,20 @@ After this change:
 ```mermaid
 sequenceDiagram
 Developer->>API: POST request
-API->>Engine: validate
-Engine->>Quota: reserve
-Engine->>JobService: start job
+API->>Service: submit
+Service->>Store: submit with quota write
+Store->>Quota: reserve and record
+Durable->>Provisioner: make unit
+Durable->>JobService: start job
 Runner->>Unit: apply
+Durable->>Quota: settle or release
 ```
 
 ## Quality attributes
 
 | Attribute | Target | Unit | Scope |
 | --- | --- | --- | --- |
-| validation correctness | 100 | percent of bad inputs refused with named input | request submit |
+| validation correctness | 100 | percent of bad inputs refused with the named input | request submit |
 
 ## Threat model
 
@@ -56,60 +64,38 @@ C[Client]
 end
 subgraph Server
 A[API]
-E[Engine]
+S[Request service]
+D[Store]
 Q[Quota]
 end
 subgraph Runners
 R[Runner]
 end
 C --> A
-A --> E
-E --> Q
-E --> R
+A --> S
+S --> D
+D --> Q
+S --> R
 ```
 
 | Boundary | STRIDE | Threat | Layer | Guard | Hostile test |
 | --- | --- | --- | --- | --- | --- |
-| API ingress | T | Hostile inputs in a request | boundary check | JSON Schema allowlist | Extra input gives 400 and no unit |
-| API ingress | T | Hostile inputs in a request | limit | 1 MiB body limit | 5 MiB body gives 413 |
-| API ingress | T | Hostile inputs in a request | authorize at point of use | Action check at submit | Token without the action is denied |
-| API ingress | T | Hostile inputs in a request | fail closed | Unknown blueprint gives 404 | Other namespace blueprint gives 404 |
-| API ingress | T | Hostile inputs in a request | encode or contain | Inputs rendered as data | Shell markers stay data |
+| API ingress | T | Hostile inputs in a request | boundary check | Strict decode and `CheckAnswers` | An extra input gives 422 and no unit |
+| API ingress | D | Large request body | limit | `MaxDocumentBytes` body limit | A body above the limit gives 413 |
+| API ingress | E | Request without the grant | authorize at point of use | Action check at each route and in the service | The server denies a token without the action and writes an audit entry |
+| API ingress | I | Blueprint of another namespace | fail closed | Unknown blueprint gives 404 | A blueprint of another namespace gives 404 |
+| Runner | T | Hostile answers in the render | encode or contain | The render adapters write answers as data | Shell and template markers stay data |
 
 ## Failure modes
 
 | Step | Failure | Retry | State after |
 | --- | --- | --- | --- |
-| Provision then start job | Unit made but job start fails | Retry with the same key; the server starts one job | Empty unit with no job; reservation stays until the deadline |
+| Provision then start job | Unit made but job start fails | The durable operation retries with the same start key | One unit and one job. The reservation stays until settle, release or its end time. |
+| Submit | Quota exceeded | The client changes the answers or waits | No request, no revision, no unit and no reservation |
 
-## Change impact (computed from main)
+## Change impact (checked on main)
 
-Tests:
-
-- `pkg/tempadmin/tempadmin_test.go` names `job.Service`
-- `pkg/manuallock/manuallock_test.go` names `job.Service`
-- `internal/removalalertsvc/fakes_test.go` names `job.Service`
-- `pkg/backup/service_test.go` names `job.StartRequest`
-- `pkg/backup/restore_ops_fake_test.go` names `job.StartRequest`
-- `pkg/store/storetest/backup_test.go` names `job.StartRequest`
-- `internal/mfasvc/service_test.go` names `quota.Counter`
-- `pkg/notify/sinks/sinks_test.go` names `quota.Counter`
-- `pkg/notify/sinks/limits_test.go` names `quota.Counter`
-
-Docs pages:
-
-- `docs/guides/kubernetes.md:85` names `job.Service`
-- `docs/guides/kubernetes.md:87` names `job.Service`
-- `docs/guides/kubernetes.md:133` names `job.Service`
-
-ADRs:
-
-- `docs/adr/0114-the-policy-port-and-its-default-adapters.md` names `job.Service`
-- `docs/adr/0102-job-plans-and-logs.md` names `job.Service`
-- `docs/adr/0149-ops-hardening.md` names `job.Service`
-- `docs/adr/0263-drift-detection-is-a-plan-only-refresh-with-an-opt-in-schedule.md` names `job.StartRequest`
-- `docs/adr/0116-request-states-jobs-approvals-and-freezes.md` names `job.StartRequest`
-- `docs/adr/0110-the-catalog-a-gateway-of-declarative-requests.md` names `job.StartRequest`
-- `docs/adr/0154-history-gaps-found-before-the-implementation.md` names `quota.Counter`
-- `docs/adr/0110-the-catalog-a-gateway-of-declarative-requests.md` names `quota.Counter`
-- `docs/adr/0115-quotas-and-reservations.md` names `quota.Counter`
+- `pkg/dustpan/selfservice.go` and `pkg/dustpan/builtin_stores.go` wire the new store and routes.
+- `internal/store/sqlite/migrations/0168_baseline.sql` and `internal/store/postgres/migrations/0168_baseline.sql` get the new tables. No tag shipped, so no new migration file.
+- `internal/servertest/servertest.go:856` adds the request store next to the blueprint store.
+- `docs/reference/self-service-api.md` lists the new routes.
