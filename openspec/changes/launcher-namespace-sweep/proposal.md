@@ -21,8 +21,9 @@ Errors the person may hit, and the one command that helps:
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
 | A process of a step stays after the sweep, for example a process of another user. | The launcher fails the phase with the message `step <name>: the process sweep left <n> processes`, and starts no next step. In mode `pid1` it then exits, so the kernel ends every process of the container. | `curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}"` |
-| The sweep hits its cap of rounds or time, for example because a step forks without a stop. | The launcher writes the record `the process sweep stopped at its cap` with the count of rounds, and fails the phase as above. | `curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}"` |
-| The launcher is not PID 1 and is not a subreaper. | The step log and the launcher log say `cleanup mode process-group: a process that leaves the process group of the step can stay`. | `curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}"` |
+| The sweep hits its cap of rounds or time, for example because a step forks without a stop. | The launcher writes the record `the process sweep stopped at its cap of 64 rounds` or `the process sweep stopped at its cap of 5 seconds after <n> rounds`, fails the phase as above, and starts no next step. | `curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}"` |
+| On Linux, the launcher is not PID 1 and cannot set the child subreaper flag. | The launcher refuses the first step with the message `the launcher could not set the child subreaper flag: <error>`, writes a failure record, fails the phase and starts no step. | `curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}"` |
+| A launcher built for macOS. | The launcher log says `cleanup mode process-group: a process that leaves the process group of the step can stay`. The mode `run` then stops with exit code 67 before the first step. | `make build-launcher` (a Linux build) |
 | A launcher sends a step end with no cleanup mode or with an unknown one. | The server answers 400 with code `invalid` and writes the audit entry `runner.step.end-refused`. | `make build-launcher` (a launcher of the same release as the server) |
 
 Evidence for the claims above:
@@ -34,14 +35,14 @@ Evidence for the claims above:
 
 ## What Changes
 
-- The launcher selects one cleanup mode at its start: `pid1` when its process ID is 1, else `subreaper` when `prctl(PR_SET_CHILD_SUBREAPER, 1)` succeeds, else `process-group`.
+- The launcher selects one cleanup mode at its start: `pid1` when its process ID is 1, else `subreaper` on Linux, else `process-group` on a platform with no subreaper (macOS). On Linux, a failed `prctl(PR_SET_CHILD_SUBREAPER, 1)` refuses the first step. There is no fallback on Linux (lead, 2026-12-05).
 - Mode `pid1`: after each step, the launcher sends `kill(-1, SIGKILL)`, reaps and records each process, and repeats until its PID namespace holds only itself. A walk of `/proc` then checks that no process stays.
 - Mode `subreaper`: after each step, the launcher kills and reaps each process whose parent is the launcher, and repeats until it has no child. Escapees of the step are its children, because the kernel reparents an orphan to the nearest subreaper.
 - Mode `process-group`: the process-group kill that the launcher does today, with a record that a process that leaves the group can stay. This is the mode of a build for macOS. The mode `run` on macOS still stops with exit code 67 before the first step.
-- Each sweep repeats until no process is left, with a cap of 64 rounds and 5 seconds. At the cap, or when a process stays, the launcher writes a record, fails the phase and starts no next step.
+- Each sweep repeats until no process is left, with a cap of 64 rounds and 5 seconds. At the cap, or when a process stays, the launcher writes a record, fails the phase and starts no next step. The record names the bound that stopped the sweep: the rounds or the time.
 - Each killed process gets one record with its process ID and its `comm` name only, never its environment or its command line.
 - The launcher writes its mode to its log at the start, to the log of each step, and in the step end (NEW field `cleanupMode` of `protocol.StepEnd`). The server checks the value on an allowlist and stores it in the step record (NEW field `job.StepRecord.CleanupMode`). The jobs API shows it as `cleanupMode` of `JobStepRecord`.
-- A test proves that the end of the launcher as PID 1 ends every process of its namespace.
+- An e2e step proves that the end of the launcher as PID 1 ends every process of its namespace. The `pid1` tests run the launcher as PID 1 in a container with no privilege and all capabilities dropped. The unit tests cover mode `subreaper`.
 
 Out of scope:
 
@@ -60,7 +61,7 @@ Depends on:
 
 Where the path still costs the person time or surprises them:
 
-- In mode `subreaper` and `process-group`, a crash of the launcher can leave processes on a host. The record cannot say which, because the launcher is gone. The guide says this, and tells the operator to run the launcher in a container for full cleanup.
+- In mode `subreaper`, a crash of the launcher can leave processes on a host. The record cannot say which, because the launcher is gone. The guide says this, and tells the operator to run the launcher in a container for full cleanup.
 - An operator who runs the launcher under an init (for example `docker run --init` or a pod with a shared process namespace) gets mode `subreaper`, not `pid1`. The start record names the mode, so the operator sees it in the first step log.
 - A tool that starts a daemon on purpose, for example a credential agent, loses it at the end of the step. The guide says that a step cannot keep a process for the next step.
 
@@ -86,8 +87,9 @@ Each quote is copied from the file in `docs/adr/`. A decision is owner-tagged wh
 - Decisions that apply: all.
 - Changed by: -. Chain to the end: none.
 - Current rule: this ADR.
-- Quote: "When the launcher is PID 1 of its PID namespace, it sends `SIGKILL` to every other process of the namespace after each step."
-- Effect: this change is the implementation of ADR 414.
+- Quote (decision 3): "As process 1, the launcher acts after a step ends or after a cancel. It ends every other process of its namespace, except itself and its own helpers."
+- Quote (decision 4): "The process-group kill stays as the fallback. Its record says that a process that calls `setsid()` can stay in that mode."
+- Effect: this change is the implementation of ADR 414. The process-group kill still runs first after each step, in each mode. Mode `process-group` alone is only for a platform with no subreaper. On Linux, a failed subreaper call refuses the step (lead, 2026-12-05).
 - Conflict: none.
 
 **ADR 134: The launcher contract** (owner-tagged: decisions 1, 5, 7 and 9 carry "(owner)", and "The project owner approved every decision of this ADR").
@@ -118,7 +120,7 @@ Each quote is copied from the file in `docs/adr/`. A decision is owner-tagged wh
 - Changed by: -. Chain to the end: none.
 - Current rule: this ADR.
 - Quote: "The supported platforms are Linux and macOS, on `amd64` and `arm64`. (owner)"
-- Effect: the Linux code has the build constraint `linux`. The macOS build uses the existing `!linux` files and gets mode `process-group`. No other platform gets code.
+- Effect: the Linux code has the build constraint `linux`. The macOS build uses the existing `!linux` files and gets mode `process-group`, with its record. No other platform gets code.
 - Conflict: none.
 
 ## Open questions
@@ -134,6 +136,8 @@ Questions considered and answered:
 - Where does an escapee go when the launcher is not PID 1? PR_SET_CHILD_SUBREAPER(2const): an orphan is "reparented to the nearest still living ancestor subreaper". The flag is "not inherited by children created by fork(2) and clone(2)", so a step never gets it from the launcher.
 - Is PID reuse a risk? In mode `pid1`, every process of the namespace except the launcher is a target, so a reused process ID is a target too. In both sweeps, the launcher reads the `comm` name of a zombie child before it reaps it, and only the parent can reap a child, so the process ID cannot be reused between the read and the record.
 - What does macOS offer? No `prctl`, no subreaper and no PID namespace: an orphan goes to `launchd`. The Go packages `syscall` and `golang.org/x/sys/unix` for `darwin` have no such call. So a macOS build uses mode `process-group`.
-- Is the mode in the step record or only in the log? The owner decision says both. The step record is `job.StepRecord`, which the jobs API shows.
+- Is the mode in the step record or only in the log? The owner decision says both. The step record is `job.StepRecord`, which the jobs API shows (lead, 2026-12-05).
+- What happens on Linux when the subreaper call fails? The launcher refuses the step and fails the phase. Only macOS uses mode `process-group` (lead, 2026-12-05).
+- How do the `pid1` tests get a PID namespace? An e2e step starts the launcher as PID 1 in a container: `docker run` with no privilege and `--cap-drop=ALL`. No test uses `unshare`, and no test skips (lead, 2026-12-05).
 
 Written by the PM for the owner decision of 2026-12-05. Sources: https://man7.org/linux/man-pages/man2/kill.2.html, https://man7.org/linux/man-pages/man7/pid_namespaces.7.html, https://man7.org/linux/man-pages/man2/PR_SET_CHILD_SUBREAPER.2const.html (man-pages 6.19).

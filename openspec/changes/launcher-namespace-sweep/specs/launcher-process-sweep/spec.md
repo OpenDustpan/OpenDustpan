@@ -2,7 +2,7 @@
 
 ### Requirement: Cleanup mode selection
 
-The launcher SHALL select one cleanup mode at its start, before the first step: `pid1` when its process ID is 1, else `subreaper` when `prctl(PR_SET_CHILD_SUBREAPER, 1)` succeeds, else `process-group`. The mode SHALL NOT change during the run.
+The launcher SHALL select one cleanup mode at its start, before the first step: `pid1` when its process ID is 1, else `subreaper` when `prctl(PR_SET_CHILD_SUBREAPER, 1)` succeeds. On Linux, when the call fails, the launcher SHALL refuse the first step. A build for a platform with no subreaper SHALL use `process-group`. The mode SHALL NOT change during the run.
 
 #### Scenario: launcher as PID 1
 - **WHEN** the launcher starts as process 1 of its PID namespace
@@ -12,8 +12,12 @@ The launcher SHALL select one cleanup mode at its start, before the first step: 
 - **WHEN** the launcher starts on Linux with a process ID other than 1
 - **THEN** the launcher sets the child subreaper flag, the mode is `subreaper`, and the launcher log holds the line `cleanup mode subreaper: a process of a step can stay after a crash of the launcher.`
 
-#### Scenario: no subreaper
-- **WHEN** the launcher is not process 1 and the child subreaper flag cannot be set, or the build is not for Linux
+#### Scenario: failed subreaper call on Linux
+- **WHEN** the launcher on Linux is not process 1 and `prctl(PR_SET_CHILD_SUBREAPER, 1)` fails
+- **THEN** the launcher writes `the launcher could not set the child subreaper flag: <error>.`, writes a failure record with the reason `subreaper` to the step audit, finishes the phase as failed, and starts no step
+
+#### Scenario: platform with no subreaper
+- **WHEN** the launcher is built for macOS
 - **THEN** the mode is `process-group` and the launcher log holds the line `cleanup mode process-group: a process that leaves the process group of the step can stay.`
 
 ### Requirement: Cleanup mode record
@@ -58,11 +62,19 @@ In mode `subreaper`, after each step ends, the launcher SHALL send `SIGKILL` to 
 
 ### Requirement: Bound of the sweep
 
-One sweep SHALL stop after 64 rounds or 5 seconds. At the bound, or when a process stays, the launcher SHALL write a failure record, finish the phase as failed, and start no next step.
+One sweep SHALL stop after 64 rounds or 5 seconds. At the bound, or when a process stays, the launcher SHALL write a failure record, finish the phase as failed, and start no next step. The failure record SHALL name the bound that stopped the sweep.
 
 #### Scenario: fork flood
 - **WHEN** a step keeps forking during the sweep, so that a new process is present after each round
-- **THEN** the sweep stops at round 64, the launcher writes `the process sweep stopped at its cap after 64 rounds.`, the phase finishes as failed, and no next step starts
+- **THEN** the sweep stops at round 64, the launcher writes `the process sweep stopped at its cap of 64 rounds.` with the reason `cap-rounds`, the phase finishes as failed, and no next step starts
+
+#### Scenario: time bound
+- **WHEN** one sweep runs for 5 seconds before it ends
+- **THEN** the launcher writes `the process sweep stopped at its cap of 5 seconds after <n> rounds.` with the reason `cap-time`, the phase finishes as failed, and no next step starts
+
+#### Scenario: no next step after a failed sweep
+- **WHEN** the sweep after the first step of a phase of two steps fails
+- **THEN** the command of the second step does not start
 
 #### Scenario: survivor
 - **WHEN** a process stays after the rounds, for example because `kill` gives `EPERM`
