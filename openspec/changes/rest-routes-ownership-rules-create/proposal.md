@@ -1,5 +1,5 @@
 ---
-version: 10
+version: 11
 ---
 
 Issue: #1238, #1240.
@@ -24,6 +24,7 @@ Errors the person may hit, and the one command that helps:
 | Change of a rule in `enforce` mode with an access token fails, also when the change tightens the rule. | 403 with code mfa.fresh-step-required. The rule is unchanged. Sign in again as a person and repeat the change within the fresh window. | `opendustpan status` |
 | Save of an `auto` entry with no fresh authentication fails. | 403 with code mfa.fresh-step-required. The rule is unchanged. Sign in again as a person and repeat the save within the fresh window. | `opendustpan status` |
 | Save of an entry with no `result` fails. | 422 with code gate.invalid. The answer names the entry index. Add `result` with `auto` or `never`. | `GET /api/dustpan/v1/namespaces/{namespace}/ownership-rules` |
+| Save of a `when` with more than 20 entries fails. | 422 with code gate.invalid: "when has 21 entries; the limit is 20". The rule is unchanged. Send at most 20 entries. | `GET /api/dustpan/v1/namespaces/{namespace}/ownership-rules` |
 | Read of an unknown rule ID fails. | 404 with code not-found. Nothing changes. List the scope and use an ID from the list. | `GET /api/dustpan/v1/namespaces/{namespace}/ownership-rules` |
 
 Evidence for the claims above:
@@ -41,6 +42,7 @@ Evidence for the claims above:
 - New routes for list, read, put and delete at collection scope, GET and PUT and DELETE /api/dustpan/v1/namespaces/{namespace}/collections/{collection}/ownership-rules[/{id}], with namespace:read-gates and namespace:manage-gates on the collection
 - New routes for list, read, put and delete at unit scope, GET and PUT and DELETE /api/dustpan/v1/namespaces/{namespace}/units/by-name/{tool}/{name}/ownership-rules[/{id}], with namespace:read-gates and namespace:manage-gates on the unit
 - `when` of an ownership rule is an ordered list of entries with `if` and `result` (ADR 409 decision 6). The save refuses an entry with no `result` with 422 gate.invalid, stores no rule and writes an audit entry of the refusal with the rule ID, the entry index and the cause.
+- The save refuses a `when` of more than 20 entries, a `when` that is not a list of entries and a `result` that is not `auto` or `never` with 422 gate.invalid. It stores no rule and writes an audit entry of the refusal (ADR 410 decision 2).
 - A save that adds or changes an `auto` entry needs the manage action and a fresh authentication. A save changes an `auto` entry also when it changes the index of that entry or changes an entry before it. One example is a reorder that moves an `auto` entry above a `never` entry. Another example is a delete or a narrower `if` of a `never` entry before an `auto` entry. Without a fresh authentication it answers 403 mfa.fresh-step-required. The audit entry of the save names the `auto` entry (ADR 409 decision 7).
 - A change or a delete of an ownership rule in `enforce` mode needs a fresh authentication, also when the change tightens the rule (ADR 230 decision 2). A rule is in `enforce` mode for this check when its stored mode or the mode of the request body is `enforce`. ADR 410 decision 4 confirms this reading. With an access token it answers 403 mfa.fresh-step-required, stores nothing and writes an audit entry of the refusal. A create and a change of a rule that stays in `evaluate` mode keep the weakens rule. So an access token can create a rule in `enforce` mode (ADR 230 decision 2, ADR 410 decision 5). The docs page states the effect.
 - One shared weakens definition for approval rules, approval defaults and ownership rules with 403 mfa.fresh-step-required on weaken with an access token, wired into the existing approval routes
@@ -103,12 +105,13 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 **ADR 410: Ownership rules: no match, entry limit, source kind and enforce-mode authentication** (owner-tagged: decisions 1, 2, 3, 4, 5).
 
-- Decisions that apply: 4 (current), 5 (current).
+- Decisions that apply: 2 (current), 4 (current), 5 (current).
 - Changed by: -. Chain to the end: none.
 - Current rule: this ADR.
+- Quote: "The save refuses a rule with more than 20 entries."
 - Quote: "A change of an ownership rule needs a fresh authentication when its stored mode or its new mode is `enforce`."
 - Quote: "A create is not a change of a stored rule. An access token can create an ownership rule in `enforce` mode."
-- Effect: A change where the stored or the new mode is `enforce` needs a fresh authentication. A create in `enforce` mode with an access token is saved, and the docs page states the effect.
+- Effect: The save refuses a `when` of more than 20 entries with 422 gate.invalid and audits the refusal. A change where the stored or the new mode is `enforce` needs a fresh authentication. A create in `enforce` mode with an access token is saved, and the docs page states the effect.
 - Conflict: none.
 
 **ADR 230: Gate configuration: actions, routes, errors and audit entries** (owner-tagged: decision 1).
@@ -180,6 +183,7 @@ Questions considered and answered:
 - Does a change from `evaluate` to `enforce` need a fresh authentication? Yes. The rule is in `enforce` mode for the check when its stored mode or its new mode is `enforce`. With an access token the server answers 403 mfa.fresh-step-required (ADR 410 decision 4, owner, 2026-12-05).
 - Which actions do the routes use? The existing namespace:read-gates and namespace:manage-gates of ADR 230 decision 2. The earlier draft named actions that do not exist.
 - What does the save do with an entry with no `result`? It refuses it with 422 gate.invalid and writes an audit entry of the refusal (ADR 409 decision 6, owner, 2026-12-05).
+- What does the save do with a `when` of more than 20 entries? It refuses it with 422 gate.invalid and writes an audit entry of the refusal (ADR 410 decision 2, owner, 2026-12-05). It refuses a `when` that is not a list in the same way.
 - What does an evaluation error do? It stops at that entry with `never`, and the server records the error (ADR 409 decision 6, owner, 2026-12-05). add-ownership-rules-conditional-auto does the evaluation. This change only stores the entries.
 - Who can save an `auto` entry? The existing manage action, plus a fresh authentication when the save adds or changes an `auto` entry. An audit entry names it (ADR 409 decision 7, owner, 2026-12-05).
 

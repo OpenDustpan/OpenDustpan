@@ -124,6 +124,26 @@ If a saved `when` entry has no `result`, then the server SHALL refuse the save w
 - **WHEN** A caller saves an entry with the `result` `always`.
 - **THEN** The server answers 422 gate.invalid and stores no rule.
 
+### Requirement: Entry limit and form of when refused at save
+
+If a saved `when` has more than 20 entries, is not a list of entries, or has an entry with a `result` that is not `auto` or `never`, then the server SHALL refuse the save with 422 gate.invalid, store no rule and write an audit entry of the refusal with the rule ID and the cause (ADR 410 decision 2). The evaluation gives `never` for such a stored rule as a second layer.
+
+#### Scenario: Save of 21 entries
+- **WHEN** A caller saves a rule whose `when` has 21 entries.
+- **THEN** The server answers 422 gate.invalid with the cause "when has 21 entries; the limit is 20", stores no rule and writes one audit entry of the refusal.
+
+#### Scenario: Save of 20 entries
+- **WHEN** A caller with the manage action saves a rule whose `when` has 20 valid entries and no `auto` entry.
+- **THEN** The server saves the rule.
+
+#### Scenario: Save of when as a string
+- **WHEN** A caller saves a rule whose `when` is a string, not a list of entries.
+- **THEN** The server answers 422 gate.invalid, stores no rule and writes one audit entry of the refusal.
+
+#### Scenario: Unknown result is audited
+- **WHEN** A caller saves an entry with the `result` `always`.
+- **THEN** The server writes one audit entry of the refusal with the rule ID and the entry index.
+
 ### Requirement: Fresh authentication for an auto entry
 
 When a save adds or changes an `auto` entry, the server SHALL require the manage action and a fresh authentication, and the audit entry of the save SHALL name each such entry. A save changes an `auto` entry also when it changes the index of that entry or changes an entry before it. One example is a reorder that moves an `auto` entry above a `never` entry. Another example is a delete or a narrower `if` of a `never` entry before an `auto` entry.
