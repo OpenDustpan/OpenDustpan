@@ -10,6 +10,10 @@
 - [ ] 0.8 Confirm `principal.ParseKind` (`pkg/principal/principal.go:127`) and `principal.IDPrefix` (`pkg/principal/principal.go:184`).
 - [ ] 0.9 Confirm `inRevokingTxOf` (`internal/store/postgres/maintenance_revocations.go:56`, `internal/store/sqlite/maintenance_revocations.go:48`) and `GetPrincipalBySubject` (`pkg/principal/store.go:55`).
 - [ ] 0.10 List each caller of `DisablePrincipal` with `rg -n '\.DisablePrincipal\(' --glob '*.go'`. Confirm that `internal/signinsvc/refuse.go:292` calls the store directly. Note each test that disables a break-glass account.
+- [ ] 0.11 Confirm the replay of `RevokedPrincipal`: `internal/store/postgres/maintenance_revocations.go:364` (replayPlan), `:483` (replayRevocations), `:526` (the kept branch) and `:573` (keptBreakGlassEntry); `internal/store/sqlite/maintenance_revocations.go:208`, `:337`, `:380` and `:432`. Confirm that the journal time `at` is the time of the original entry.
+- [ ] 0.12 Confirm that `db.New(tx)` in `finishSwap` (`internal/store/postgres/restore.go:376`) reads and writes the restored live schema through the `search_path`. Confirm that the `notifications` table is a backup table, not a control table (`pkg/backup/backup.go:243`).
+- [ ] 0.13 Confirm `countWorkingBreakGlassInNamespace` (`internal/store/postgres/breakglass_floor.go:131`, `internal/store/sqlite/breakglass_floor.go:302`), `GetNamespaceID` (both generated query packages), `notify.NewNamespaceScope` (`pkg/notify/scope.go:28`) and the `Admins` rule of `pkg/notify/ports.go:565`.
+- [ ] 0.14 Confirm `IsBootstrap` (`internal/firstadminsvc/service.go:164`) and the fields `Admin`, `Kind` and `TokenID` of `identity.Principal` (`pkg/identity/identity.go:44`).
 
 ## 1. Failing tests first
 
@@ -23,17 +27,25 @@
   - Dedupe: the outbox already holds the dedupe key. The result wraps ErrBreakGlassNoticeFailed. No disable is stored.
   - Audit entry: read the stored entry of the disable. It holds the changes `notice.type` `break-glass.disabled`, `notice.dedupe-key` and `working.remaining` 1.
   - One path: `Store.DisablePrincipal` of one of two working break-glass accounts returns ErrBreakGlassNeedsNotice. No disable, no audit entry and no notice are stored.
+  - Namespace floor: the disable of the last working break-glass account of a namespace is refused with ErrNoWorkingBreakGlass. No notice is stored.
+  - Namespace count: the disable of one of two working accounts of a namespace stores `working.remaining` 1. A working installation account does not change the count.
+  - Namespace notice: the outbox of the namespace holds one notice for `Recipient{Admins: true}`, and the outbox of @server holds one. Both have the same dedupe key and the attribute `namespace.id`. The audit entry holds the change `namespace.id`.
+  - Namespace dedupe: the outbox of the namespace already holds the dedupe key. The result wraps ErrBreakGlassNoticeFailed. No disable is stored.
 - [ ] 1.3 `internal/store/postgres` and `internal/store/sqlite`: run `RunBreakGlassNoticeStore` against each store.
 - [ ] 1.4 NEW adapter internal tests in both dialects, with a trigger that aborts an insert (the pattern of `failAuditInserts`, main):
   - The insert into the notifications table fails. The account stays enabled, no audit entry of the disable exists, and the result wraps ErrBreakGlassNoticeFailed.
   - The insert of the audit entry fails. No notice exists, and the account stays enabled.
 - [ ] 1.5 NEW `pkg/principal/breakglass_notice_test.go`. One table. The store is a fake. Rows:
   - Boundary: an ID with no `prn-` prefix, with a `/`, and of 65 bytes. Each is refused with ErrInvalid, and the store write is not called.
-  - Boundary: the caller kind `robot` is refused. The empty caller kind gives `unknown`.
+  - Boundary: the caller kind `robot` is refused with ErrInvalid.
   - Boundary: an empty subject, a subject with CR or LF, and a subject of 257 bytes. Each is refused.
   - Encode: the store returns a display name with CR, LF and `<b>`. The summary equals the fixed template and holds no part of the name.
   - Object check: the store returns `BreakGlass` false. The result wraps ErrNotBreakGlass, and the store write is not called.
-  - Actor: the fake store returns the record of the caller for its subject. `actor.id` is the `prn-` ID, and the summary holds no subject. An empty kind with ErrNotFound gives `unknown`. A lookup error refuses.
+  - Actor: the fake store returns the record of the caller for its subject. `actor.id` is the `prn-` ID, and the summary holds no subject. A lookup error other than ErrNotFound refuses, and the store write is not called.
+  - Bootstrap: `Admin` true, an empty kind, an empty `TokenID` and ErrNotFound give `actor.kind` and `actor.id` `bootstrap-token`.
+  - Bootstrap refused: an empty kind with `Admin` false, an empty kind with a `TokenID`, and an empty kind with a stored record. Each returns ErrBreakGlassActorRefused, and the store write is not called.
+  - Deleted record: a known kind and ErrNotFound (the record is deleted). The result is ErrBreakGlassActorRefused, and the store write is not called.
+  - Namespace reach: a caller that is not an administrator and has no reach to the namespace of the account is refused by `loadGuardedPrincipal`. The store write is not called.
   - `DisablePrincipal` of a break-glass target returns ErrBreakGlassNeedsNotice. The store write is not called.
   - Fail closed: a store without the port. The result wraps ErrBreakGlassNoticeUnavailable, and no write is called.
   - Limit: the success row checks one notification with the keys `principal.id`, `actor.kind`, `actor.id` and `disabled.at` only. It checks the summary, the recipients, the severity and the dedupe key.
@@ -46,28 +58,41 @@
   - The stored kind of the target is `robot`. The answer is 500, no disable is stored, and one failure entry has the reason `principal.invalid`.
   - The store returns each NEW error. The answer is 500 with its code. No disable is stored. One failure entry has the action `server:manage-principals` and the reason of the code. One Warn log line names the account ID.
 - [ ] 1.7 NEW `internal/signinsvc/breakglass_disable_test.go`. The lookup is stubbed to return a break-glass account. The store fake refuses with ErrBreakGlassNeedsNotice. The sign-in is refused, and the account stays enabled.
-- [ ] 1.8 Change the tests from task 0.10 that disable a break-glass account with `DisablePrincipal`. They call `DisableBreakGlassWithNotice` instead. Candidates: `pkg/principal/principaltest/breakglass.go`, `pkg/principal/principaltest/breakglass_count.go` and `pkg/store/storetest/maintenance_break_glass.go`.
+- [ ] 1.8 Change these tests on main. Each disable of a break-glass account calls `DisableBreakGlassWithNotice` instead of `DisablePrincipal`, through a type assertion to `principal.BreakGlassNoticeStore`. Each test keeps its ErrNoWorkingBreakGlass assertion. The lines are checked against main (merge-base 110918495).
+  - `pkg/principal/principaltest/breakglass.go`, `testNoWorkingBreakGlassRefused`: lines 105, 109 and 127.
+  - `pkg/principal/principaltest/breakglass.go`, `testBreakGlassDisabledOrEndedDoNotCount`: lines 147 and 151.
+  - `pkg/principal/principaltest/breakglass.go`, `testBreakGlassRuleIsForBreakGlassOnly`: line 176 disables `prn-1`, which is not a break-glass account. It stays on `DisablePrincipal`.
+  - `pkg/principal/principaltest/breakglass.go`, `testBreakGlassParallel`: lines 254 and 255. The two calls stay parallel through `runParallel`, and `assertOneRefused` still accepts ErrNoWorkingBreakGlass.
+  - `pkg/principal/principaltest/breakglass.go`, `testBreakGlassParallelDelete`: line 274. It stays parallel with the delete.
+  - `pkg/principal/principaltest/breakglass_count.go`, `LastBreakGlassOfNamespaceRefused`: lines 183, 192 and 197. These are namespace accounts.
+  - `pkg/principal/principaltest/breakglass_count.go`, `countDisabled`: line 609.
+  - `pkg/store/storetest/maintenance_break_glass.go`, `testBreakGlassInMaintenance`: lines 41 and 47.
+  - `pkg/store/storetest/maintenance_break_glass.go`, `testRestoreKeepsOneBreakGlass`: line 92.
+  - Any other test that task 0.10 finds.
 - [ ] 1.9 `pkg/dustpan`: a test of `newServerHandler` with a principal store that does not meet the port. One Warn log line exists.
 - [ ] 1.10 `e2e/break_glass_test.go`, in `runNoWorkingBreakGlassOnStore`. Disable one of two accounts. Then read the outbox of @server with `readServerRecords` (main). It holds one notification of type `break-glass.disabled` with `working.remaining` 1. After the refused disable of the last account, no second notification exists.
+- [ ] 1.11 `pkg/store/storetest/maintenance_break_glass.go`, NEW row: enter maintenance mode and call `DisableBreakGlassWithNotice` for one of two working accounts. The disable, its audit entry and one notice are stored. This shows that `appendNotifications` commits in the `inRevokingTxOf` transaction in maintenance mode.
+- [ ] 1.12 `pkg/store/storetest/maintenance_break_glass.go`, NEW row: take a backup, enter maintenance mode, disable one of two working accounts with notice, restore the backup, and read the restored outbox. It holds exactly one `break-glass.disabled` notice for the account, with the original dedupe key, the actor `restore-replay` and the working count after the replay. Add a row for a namespace account: one notice in each of the two scopes.
 
 ## 2. Build
 
 - [ ] 2.1 Add the NEW const `BreakGlassDisabled` to `pkg/notify/notify.go` and to `Types()`.
-- [ ] 2.2 `pkg/principal`: add the NEW port `BreakGlassNoticeStore`, the errors `ErrNotBreakGlass`, `ErrBreakGlassNoticeFailed` and `ErrBreakGlassNoticeUnavailable`, and the attribute keys, as the design gives them.
-- [ ] 2.3 `pkg/principal/service.go`: add `DisableBreakGlass` and `WritesBreakGlassNotice`, as the design gives them.
+- [ ] 2.2 `pkg/principal`: add the NEW port `BreakGlassNoticeStore`, the errors `ErrNotBreakGlass`, `ErrBreakGlassNoticeFailed`, `ErrBreakGlassNoticeUnavailable`, `ErrBreakGlassNeedsNotice` and `ErrBreakGlassActorRefused`, the attribute keys and the fixed actors, as the design gives them.
+- [ ] 2.3 `pkg/principal/service.go`: add `DisableBreakGlass` and `WritesBreakGlassNotice`, as the design gives them. `DisableBreakGlass` calls `loadGuardedPrincipal` and has the explicit bootstrap check of design decision 16.
 - [ ] 2.4 `pkg/principal/service.go`, `DisablePrincipal` (line 457): after `loadGuardedPrincipal`, refuse a break-glass target with ErrBreakGlassNeedsNotice. Add a defense-in-depth comment that names the store and the handler as the other layers.
-- [ ] 2.5 `internal/store/postgres/principals.go`: add `DisableBreakGlassWithNotice`. Use `inRevokingTxOf`, and add the three audit changes in its function. Reuse `guardSiteAdministrator`, the disable logic of `DisablePrincipal`, `countWorkingBreakGlass` and `appendNotifications`.
+- [ ] 2.5 `internal/store/postgres/principals.go`: add `DisableBreakGlassWithNotice`. Use `inRevokingTxOf`, and add the three audit changes in its function. Reuse `guardSiteAdministrator`, the disable logic of `DisablePrincipal`, `countWorkingBreakGlass`, `countWorkingBreakGlassInNamespace`, `GetNamespaceID` and `appendNotifications`. For a namespace account, append the second notice in the scope of the namespace.
 - [ ] 2.6 `internal/store/postgres/principals.go`, `DisablePrincipal` (line 288): read the row at the start of the transaction, and refuse a break-glass row with ErrBreakGlassNeedsNotice. Add a defense-in-depth comment that names the service and the handler as the other layers.
 - [ ] 2.7 `internal/store/sqlite/principals.go`: the same as tasks 2.5 and 2.6 (`DisablePrincipal` at line 307).
+- [ ] 2.7a `internal/store/postgres/maintenance_revocations.go` and `internal/store/sqlite/maintenance_revocations.go`: when the replay of a `RevokedPrincipal` entry changes a break-glass row, append one `break-glass.disabled` notice in the replay transaction, as design decision 18 gives it.
 - [ ] 2.8 `internal/api/server/principals.go`, `disablePrincipal`: give it its own body, and keep `switchPrincipal` for the enable. Read the target and parse its kind before the store write. Refuse a failed read and an unknown kind. Call `DisableBreakGlass` for a break-glass target and `DisablePrincipal` for any other target.
-- [ ] 2.9 `internal/api/server/principals.go`: `classifyBreakGlass` (line 1382) maps the three NEW notice errors to their codes. It maps ErrBreakGlassNeedsNotice to `principal.break-glass-notice-refused`.
+- [ ] 2.9 `internal/api/server/principals.go`: `classifyBreakGlass` (line 1382) maps the three NEW notice errors to their codes. It maps ErrBreakGlassNeedsNotice and ErrBreakGlassActorRefused to `principal.break-glass-notice-refused`.
 - [ ] 2.10 `internal/api/server/audit.go`, `refusalReason` (line 57): map the three NEW errors to their codes, and the unknown kind to `principal.invalid`.
 - [ ] 2.11 Add the three NEW codes `principal.break-glass-notice-failed`, `principal.break-glass-notice-refused` and `principal.break-glass-notice-unavailable` to `internal/errcode/catalog_principal.go`, with their specs.
 - [ ] 2.12 `pkg/dustpan/area_installation.go`, `newServerHandler`: write the one Warn line of the design when `in.principals.WritesBreakGlassNotice()` is false.
 
 ## 3. Side effects
 
-- [ ] 3.1 `docs/guides/break-glass-accounts.md`: name the notice, its recipients and where to read it. Name the refusal when the notice cannot be stored, and the Warn line at startup.
+- [ ] 3.1 `docs/guides/break-glass-accounts.md`: name the notice, its recipients and where to read it. Say "namespace" where the text means a namespace account, and name the namespace copy of the notice. Name the notice that a restore replays. Name the refusal when the notice cannot be stored, and the Warn line at startup.
 - [ ] 3.2 Run `make generate`. The three NEW codes change `internal/api/apidesc/openapi.json`, `internal/clientgen/golang/testdata/golden/models.go.golden` and `internal/errcode/testdata/catalog/principal.txt`. Commit the output of the generators. Never edit these files by hand.
 
 ## 4. Definition of done

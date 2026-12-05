@@ -1,5 +1,5 @@
 ---
-version: 4
+version: 5
 ---
 
 Issue: #623.
@@ -11,10 +11,11 @@ Issue: #623.
 The user path this change must make work:
 
 1. **API.** An administrator disables one of two working break-glass accounts. The change keep-two-working-break-glass accepts it and names the live count.
-2. **Notification.** Every administrator of the installation gets one notice of type break-glass.disabled. It names the account, the person who disabled it and the number of working break-glass accounts that stay.
+2. **Notification.** Every administrator of the installation gets one notice of type break-glass.disabled. For a namespace account, the administrators of that namespace get it too. It names the account, the actor and the number of working break-glass accounts that stay.
 3. **One record.** The disable, its audit entry and the notice commit in one store transaction. A disable never exists without its notice, and a notice never exists without its disable.
-4. **One path.** No other path disables a break-glass account. The service and the store refuse a plain disable of one.
-5. **Docs page. The guide for break-glass accounts names the notice, its recipients and where to read it.
+4. **One path.** Only the disable with notice and the restore replay disable a break-glass account. The service and the store refuse a plain disable of one.
+5. **Restore.** A restore replays a disable from maintenance mode. When the replay changes a break-glass row, it appends the notice in the replay transaction, with the same dedupe key.
+6. **Docs page.** The guide for break-glass accounts names the notice, its recipients and where to read it. It says "namespace" where it means a namespace account.
 
 Errors the person may hit, and the one command that helps:
 
@@ -23,6 +24,7 @@ Errors the person may hit, and the one command that helps:
 | The notice cannot be stored. | The disable is not stored. The answer is 500 with the code `principal.break-glass-notice-failed`. The audit log records the refused disable. | `GET /api/server/principals/{id}` |
 | The principal store cannot write the disable and the notice in one transaction. | The disable is not stored. The answer is 500 with the code `principal.break-glass-notice-unavailable`. The audit log records the refused disable. | `GET /api/server/principals/{id}` |
 | The stored kind of the account is not known, or the server cannot read the account. | The disable is not stored. The answer is 500. The audit log records the refused disable. | `GET /api/server/principals/{id}` |
+| The caller has an empty kind and is not the bootstrap token, or the record of the caller is deleted. | The disable is not stored. The answer is 500 with the code `principal.break-glass-notice-refused`. The audit log records the refused disable. | `GET /api/server/principals/{id}` |
 
 Evidence for the claims above:
 
@@ -36,17 +38,22 @@ Evidence for the claims above:
 - A NEW port `principal.BreakGlassNoticeStore` with one method, `DisableBreakGlassWithNotice`. It is the disable of a break-glass account and the append of its notice, in one store transaction. Both SQL stores meet it.
 - A NEW method `DisableBreakGlass` of `principal.Service`. It checks its input, reads the account by stable ID, refuses an account that is not break-glass, builds the notice and calls the NEW port.
 - A NEW method `WritesBreakGlassNotice` of `principal.Service`. It reports whether the principal store meets the NEW port.
-- The channel is the notification outbox of the server scope (@server). The store appends the notice in the transaction of the disable, as ADR 145 decision 7 requires.
-- The recipients are the administrators of the installation (`Recipient{Admins: true}`). The administrator who disabled the account and the holder of the disabled account are administrators too, so they get the notice as well. No recipient list is a code rule.
+- The channel is the notification outbox of the server scope (@server). A namespace account adds the outbox of its namespace. The store appends the notice in the transaction of the disable, as ADR 145 decision 7 requires.
+- The recipients are the administrators of the installation: one notice in the outbox of @server with `Recipient{Admins: true}`. The administrator who disabled the account and the holder of the disabled account are administrators too, so they get the notice as well. No recipient list is a code rule.
+- A namespace account is supported. The store counts with `countWorkingBreakGlassInNamespace` (main) for a namespace account and with `countWorkingBreakGlass` (main) for an installation account. The store appends a second notice with the same dedupe key in the outbox of that namespace, with `Recipient{Admins: true}`. That recipient means the administrators of the namespace. The notice and the audit entry carry the NEW attribute and change `namespace.id`.
 - The severity is warning. The summary is a fixed template that holds IDs and a kind only. It never holds a display name or a subject.
-- The attributes are the NEW notification attribute keys `principal.id`, `actor.kind`, `actor.id`, `disabled.at` and `working.remaining`.
-- `actor.id` is the stable principal ID of the actor. The service reads it with `GetPrincipalBySubject` (main). The bootstrap token has no record, so its `actor.id` is `unknown`.
+- The attributes are the NEW notification attribute keys `principal.id`, `actor.kind`, `actor.id`, `disabled.at` and `working.remaining`, and `namespace.id` for a namespace account only.
+- `actor.id` is the stable principal ID of the actor. The service reads it with `GetPrincipalBySubject` (main).
+- The bootstrap token has no record. The service names it only after an explicit check: `Admin` true, an empty `Kind`, an empty `TokenID` and no stored record. It then writes the fixed actor `actor.kind` `bootstrap-token` and `actor.id` `bootstrap-token`, from NEW named constants. Every other caller with an empty kind or no record is refused. No `unknown` value exists.
 - The store writes `working.remaining`. It is the count of working break-glass accounts after the disable, read in the same transaction.
+- The restore replay of a `RevokedPrincipal` journal entry, in both dialects, appends one `break-glass.disabled` notice when it changes a break-glass row. It appends in the replay transaction, with the dedupe key of the original disable. The outbox skips a key that it already holds. The notice holds the working count after the replay, and the fixed actor `restore-replay`.
+- The disable with notice works in maintenance mode. `appendNotifications` (main) commits in the `inRevokingTxOf` transaction there, and a conformance row shows it.
 - The audit entry of the disable commits with the notice. A refused or failed disable stores nothing and writes the failure entry of the route.
 - The audit entry of the disable names the notice. The store adds the changes `notice.type`, `notice.dedupe-key` and `working.remaining` in the transaction, with `inRevokingTxOf` (main).
 - A NEW error `principal.ErrBreakGlassNeedsNotice`. `Service.DisablePrincipal` refuses a break-glass target with it, after `loadGuardedPrincipal`.
 - `Store.DisablePrincipal` in both SQL stores reads the row in its transaction and refuses a break-glass row with the same error. Only `DisableBreakGlassWithNotice` disables a break-glass account.
 - The sign-in service calls `Store.DisablePrincipal` directly. The store refusal covers that path too.
+- `DisableBreakGlass` uses `loadGuardedPrincipal` (main), so the namespace reach guard of `DisablePrincipal` applies to it too.
 - The disable handler reads the kind of the target before the store write. A failed read, or a kind that `principal.ParseKind` does not know, refuses the disable (fail closed).
 - The disable handler calls `DisableBreakGlass` for a break-glass target and `DisablePrincipal` for any other target. It uses the principal service that the handler already holds.
 - `newServerHandler` writes one Warn log line at startup when the principal store does not meet the NEW port.
@@ -63,8 +70,9 @@ Out of scope:
 
 - The guard of disable, delete and restore (change keep-two-working-break-glass, which this change depends on).
 - The guard of the other writes (change break-glass-floor-other-writes).
-- A notice for a delete, a restore, an enable or a use of a break-glass account. ADR 306 decision 4 names the disable only. The type break-glass.used exists on main.
-- The delete and the restore of a break-glass account keep the guard of keep-two-working-break-glass. This change does not change them.
+- A notice for the delete of a break-glass account. It is the follow-up change break-glass-delete-notice, in https://github.com/OpenDustpan/OpenDustpan/pull/4789 (lead decision, 2026-12-05).
+- A notice for an enable or a use of a break-glass account. ADR 306 decision 4 names the disable. The type break-glass.used exists on main.
+- The delete keeps the guard of keep-two-working-break-glass. The restore keeps its guard too. This change adds only the notice of the replay of a disable.
 - A new sink, a new channel kind or a new recipient kind.
 
 Depends on:
@@ -75,7 +83,7 @@ Depends on:
 
 Where the path still costs the person time or surprises them:
 
-- One disable gives one notice for every administrator, so the count of notices does not grow with the number of administrators.
+- One disable gives one notice for every administrator, so the count of notices does not grow with the number of administrators. A namespace account gives one notice in the outbox of @server and one in the outbox of its namespace.
 - The notice names the number of working break-glass accounts that stay, so the reader needs no extra call. A working account has a passkey and a grant. An enabled account without them does not count.
 - The notice carries the stable ID of the account. The name is display only, and the notice does not show it.
 - A failed notice refuses the disable. The administrator sees 500 and the account stays enabled, so the administrator can try again.
@@ -99,6 +107,12 @@ Each fact names its file, line and function on main. The change specifies only t
 - The store reads a principal by subject. ((read only) `pkg/principal/store.go:55 (GetPrincipalBySubject)`)
 - The disable handler reads the target before the write, through `switchPrincipal`. ((read only) `internal/api/server/principals.go:1025 (svc.GetPrincipal in func switchPrincipal)`)
 - A refused principal change writes one failure entry with the action of the route. ((read only) `internal/api/server/principals.go:518 (appendServerChangeReason in func servePrincipalChange)`)
+- The restore replays the revocation journal in the transaction of the swap. The replay of `RevokedPrincipal` keeps the last enabled break-glass account and writes a kept entry. ((read only) `internal/store/postgres/maintenance_revocations.go:364`, `internal/store/postgres/maintenance_revocations.go:483 (func replayRevocations)`, `internal/store/sqlite/maintenance_revocations.go:208`, `internal/store/sqlite/maintenance_revocations.go:337 (func replayRevocations)`)
+- Each SQL dialect counts the working break-glass accounts of one namespace. ((read only) `internal/store/postgres/breakglass_floor.go:131 (func countWorkingBreakGlassInNamespace)`, (read only) `internal/store/sqlite/breakglass_floor.go:302`)
+- A notification scope of a namespace holds its ID and its name. ((read only) `pkg/notify/scope.go:28 (func NewNamespaceScope)`, (read only) `pkg/notify/scope.go:34 (func ServerScope)`)
+- A recipient with `Admins` set goes to the administrators of the scope of the notification only. ((read only) `pkg/notify/ports.go:565 (Admins)`)
+- The store reads the ID of a namespace by its name. ((read only) `GetNamespaceID` in `internal/store/postgres/internal/db/queries.sql.go:9383` and `internal/store/sqlite/internal/db/queries.sql.go:8587`)
+- The first-administrator service has an explicit check of the bootstrap token. ((read only) `internal/firstadminsvc/service.go:164 (func IsBootstrap)`)
 - The principal service disables a principal after its guard. (`pkg/principal/service.go:457 (func DisablePrincipal)`, (read only) `pkg/principal/service.go:1236 (func loadGuardedPrincipal)`)
 - The record holds the kind, the break-glass flag and the disable time. ((read only) `pkg/principal/principal.go:201 (type Principal)`)
 - `principal.ParseKind` refuses a kind that it does not know. ((read only) `pkg/principal/principal.go:127 (func ParseKind)`)
@@ -109,19 +123,30 @@ The project owner approved these decisions on 13 Nov 2026 ("these are all approv
 
 - **Owner decision, 13 Nov 2026 (queue P19)**, Item 17: the break-glass floor: "the PM reading in build. Disable, delete and sweep stop at the last enabled account (ADR 306 d3); every other change keeps the two-working-paths floor (ADR 70 d24); first setup needs two. Reason: the stricter floor wherever the newer owner text is silent; owner ADRs 70 and 306 both kept."
 
+## Lead decisions that apply
+
+The lead decided the findings of the rev2 security review on 2026-12-05. They bind this change.
+
+- **B1 (lead, 2026-12-05):** the restore replay of a disable appends one `break-glass.disabled` notice in the replay transaction, with the same dedupe key and the working count after the replay, in both dialects.
+- **B2 (lead, 2026-12-05):** namespace break-glass accounts are supported, not refused. The count, the recipients and the attributes name the namespace.
+- **B3 (lead, 2026-12-05):** the bootstrap actor needs an explicit check and a fixed, named actor. The value `unknown` is removed.
+- **N1 (lead, 2026-12-05):** the delete notice is a separate change (https://github.com/OpenDustpan/OpenDustpan/pull/4789).
+- **N2 and N3 (lead, 2026-12-05):** task 1.8 names each test that moves; task 1.11 shows the notice in maintenance mode.
+
 ## ADR check
 
 Each quote is copied from the file in `docs/adr/`. Search: `rg -n -i 'break-glass|removal alert|mass-removal|audit|commits with its change' docs/adr`.
 
 **ADR 306: Break-glass: the session limit, the mass-suspension alert and the disable rules** (owner-tagged (all decisions)).
 
-- Decisions that apply: 3 (current), 4 (current), 6 (current).
+- Decisions that apply: 3 (current), 4 (current), 5 (current), 6 (current).
 - Changed by: -. Chain to the end: none.
 - Current rule: this ADR.
 - Quote, decision 4: "Each disable writes an audit entry. Each disable notifies the other admins."
 - Quote, decision 3: "each disable is audited and notifies the other admins".
+- Quote, decision 5: "Disable works in maintenance mode."
 - Quote, decision 6: "Delete and sweep follow the same "not the last one" rule."
-- Effect: This change makes decision 4 true for each stored disable of a break-glass account. Every other disable path refuses a break-glass account. The notice commits with the disable, so no stored disable lacks its notice. The actor gets the notice too, because `Recipient{Admins: true}` is the only recipient kind for the administrators.
+- Effect: This change makes decision 4 true for each stored disable of a break-glass account. This includes namespace accounts and the restore replay of a disable. Every other disable path refuses a break-glass account. The notice commits with the disable, so no stored disable lacks its notice. "The other admins" are the administrators of the installation, and for a namespace account also the administrators of that namespace. The actor gets the notice too, because `Recipient{Admins: true}` is the only recipient kind for the administrators. Decision 5: the disable with notice works in maintenance mode.
 - Conflict: none.
 
 **ADR 145: One notification model with sinks for email, chat and signed webhooks** (not owner-tagged).
@@ -153,8 +178,10 @@ none
 
 Questions considered and answered:
 
-- Which channel? The notification outbox of the server scope. The sinks that the operator configured deliver it.
-- Which recipients? The administrators of the installation (`Recipient{Admins: true}`). No new recipient kind exists.
+- Which channel? The notification outbox of the server scope, and for a namespace account also the outbox of its namespace. The sinks that the operator configured deliver it.
+- Which recipients? The administrators of the installation (`Recipient{Admins: true}` in @server). For a namespace account, also the administrators of that namespace (`Recipient{Admins: true}` in the namespace scope). No new recipient kind exists.
+- Which actor does the bootstrap token get? The fixed actor `bootstrap-token`, after an explicit check. Every other caller with an empty kind or no record is refused.
+- Does a restore lose the notice of a disable in maintenance mode? No. The replay appends it with the same dedupe key, and the outbox skips a key that it holds.
 - Does the disabled account get the notice? Its holder is an administrator, so yes. No exclusion mechanism exists on main, and none is added.
 - Can one store transaction hold the disable and the notice? Yes. The principal store and the outbox are the same SQL store, and each dialect has the helpers for the transaction.
 - What happens when the notice fails? The transaction rolls back. The disable is not stored, the route writes its failure entry, and the caller gets 500.

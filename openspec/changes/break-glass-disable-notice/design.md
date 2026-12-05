@@ -6,21 +6,25 @@ ADR 145 decision 7 says that the store of each domain appends the notifications 
 
 ## Decisions
 
-1. **Channel.** The notification outbox of the server scope. The sinks that the operator configured deliver the notice. No new channel kind exists.
-2. **Recipients.** `notify.Recipient{Admins: true}`. The set is stored as the administrator grants. No code rule names a person.
+1. **Channel.** The notification outbox of the server scope. For a namespace account, also the outbox of that namespace. The sinks that the operator configured deliver the notice. No new channel kind exists.
+2. **Recipients.** `notify.Recipient{Admins: true}` in @server: the administrators of the installation. For a namespace account, a second notice with `notify.Recipient{Admins: true}` in `notify.NewNamespaceScope` (main): the administrators of that namespace. Both notices have the same dedupe key. The sets are stored as the administrator grants. No code rule names a person.
 3. **One transaction.** The principal store writes the disable, its audit entry and the notice in one transaction. Both commit or neither does.
 4. **Failure.** Any failure in the transaction rolls back the disable, its audit entry and the notice. The account stays enabled, and the caller gets an error.
 5. **The port.** The NEW port `principal.BreakGlassNoticeStore` holds one method. It follows the session alert port (main): `pkg/session/service.go:125 (type AlertStore)`.
 6. **The service fails closed.** `DisableBreakGlass` type-asserts the store to the NEW port. A store that does not meet it refuses the disable before any write, as `createWithAlert` does (main, `pkg/session/service.go:333`).
 7. **The service reads the account.** `DisableBreakGlass` reads the account by stable ID and refuses an account that is not break-glass. The store reads the flag again in the transaction. The store read is the read that decides. The service read gives an early refusal only.
-8. **The count is the working count.** The store counts the working break-glass accounts after the disable. It counts in the same transaction, under the server audit scope lock. A working account is enabled and has a passkey and a grant.
+8. **The count is the working count.** The store counts the working break-glass accounts after the disable. It counts in the same transaction, under the server audit scope lock. A working account is enabled and has a passkey and a grant. For an installation account, the store calls `countWorkingBreakGlass` (main). For a namespace account, it calls `countWorkingBreakGlassInNamespace` (main) with the namespace of the row. The floor guard keeps `ErrNoWorkingBreakGlass` for both.
 9. **The summary is a fixed template.** It holds the account ID, the actor kind and the stable principal ID of the actor. It never holds a display name, a subject or other free text.
 10. **No new wiring.** The handler already holds the principal service. The principal store and the outbox are the same SQL store. No field of `server.Config` changes.
 11. **No separate notice audit action.** The audit entry of the disable commits with the notice. It is the record of both.
 12. **Dedupe key.** The key holds the account ID and the disable time in milliseconds. The store refuses the disable when the outbox already holds the key. A skipped append can then never leave a disable without its notice.
-13. **One path.** Only `DisableBreakGlassWithNotice` disables a break-glass account. `Service.DisablePrincipal` and `Store.DisablePrincipal` refuse a break-glass target with `ErrBreakGlassNeedsNotice`. Each refusal is its own layer.
+13. **One path.** Only two paths disable a break-glass account: `DisableBreakGlassWithNotice` and the restore replay of a `RevokedPrincipal` journal entry. Each appends the notice in its own transaction. `Service.DisablePrincipal` and `Store.DisablePrincipal` refuse a break-glass target with `ErrBreakGlassNeedsNotice`. Each refusal is its own layer.
 14. **The audit entry names the notice.** The store uses `inRevokingTxOf` (main). The function of the transaction adds the changes `notice.type`, `notice.dedupe-key` and `working.remaining` before the append of the entry.
 15. **The actor is a stable ID.** `actor.id` is the principal ID of the actor, read with `GetPrincipalBySubject` (main, `pkg/principal/store.go:55`). The subject is a name, so it never enters the notice.
+16. **The bootstrap actor is explicit.** The bootstrap token has no record. The service names it only when each of these is true: `caller.Admin`, an empty `caller.Kind`, an empty `caller.TokenID`, and `GetPrincipalBySubject` returns ErrNotFound. The check follows `IsBootstrap` (main, `internal/firstadminsvc/service.go:164`). The actor is then `actor.kind` `bootstrap-token` and `actor.id` `bootstrap-token`, from NEW constants. Every other caller with an empty kind or no record is refused with `ErrBreakGlassActorRefused`. A deleted record is not found, so a caller with a known kind and a deleted record is refused.
+17. **Namespace accounts.** The store reads the namespace of the row in the transaction and reads its ID with `GetNamespaceID` (main). A missing namespace row refuses the disable with an error that wraps ErrBreakGlassNoticeFailed. The notice and the audit entry carry `namespace.id`. An installation account has no `namespace.id`.
+18. **Restore replay.** When the replay of a `RevokedPrincipal` entry changes a break-glass row, it appends one `break-glass.disabled` notice in the replay transaction, in both dialects. The dedupe key is `break-glass.disabled/<account ID>/<journal time in Unix milliseconds>`. The journal time is the time of the original entry, so the key equals the key of the original notice. `appendNotifications` (main) skips a key that the restored outbox holds, so the replay never stores a second notice. The notice holds the working count after the replay, read in the restored data. A namespace account gets the namespace copy too. The actor is the fixed `actor.kind` `restore-replay` and `actor.id` `restore-replay`, from NEW constants. The journal holds the subject only, and a subject never enters the notice.
+19. **Maintenance mode.** The disable with notice works in maintenance mode (ADR 306 decision 5). `appendNotifications` commits in the `inRevokingTxOf` transaction there, as outside maintenance mode.
 
 ## Contract
 
@@ -37,6 +41,13 @@ const (
 	NoticeAttrActorID          = "actor.id"
 	NoticeAttrDisabledAt       = "disabled.at"
 	NoticeAttrWorkingRemaining = "working.remaining"
+	NoticeAttrNamespaceID      = "namespace.id" // a namespace account only
+)
+
+// pkg/principal (NEW fixed actors of the notice)
+const (
+	NoticeActorBootstrap     = "bootstrap-token" // actor.kind and actor.id of the bootstrap token
+	NoticeActorRestoreReplay = "restore-replay"  // actor.kind and actor.id of the restore replay
 )
 
 // pkg/principal (NEW errors)
@@ -51,6 +62,9 @@ var (
 	// ErrBreakGlassNeedsNotice reports a plain disable of a break-glass
 	// account. Only DisableBreakGlassWithNotice disables one.
 	ErrBreakGlassNeedsNotice = errors.New("a break-glass account is disabled only with its notice")
+	// ErrBreakGlassActorRefused reports a caller with an empty kind that is
+	// not the bootstrap token, or a caller with no stored record.
+	ErrBreakGlassActorRefused = errors.New("the actor of the break-glass disable is not known")
 )
 
 // NEW audit change keys of the disable entry
@@ -58,6 +72,7 @@ const (
 	ChangeNoticeType      = "notice.type"
 	ChangeNoticeDedupeKey = "notice.dedupe-key"
 	ChangeWorkingRemaining = "working.remaining"
+	ChangeNamespaceID      = "namespace.id" // a namespace account only
 )
 
 // BreakGlassNoticeStore is a Store that disables a break-glass account and
@@ -66,25 +81,30 @@ type BreakGlassNoticeStore interface {
 	// DisableBreakGlassWithNotice disables the break-glass account id, writes
 	// the audit entry e and appends the notification n to the outbox of
 	// @server, in one transaction. It sets the attribute working.remaining on
-	// a copy of n to the working count after the disable. It adds the audit
-	// changes notice.type, notice.dedupe-key and working.remaining to e in the
-	// transaction, before the append of e.
+	// a copy of n to the working count after the disable. For an account of a
+	// namespace, the count is the count of that namespace, the copy gets the
+	// attribute namespace.id, and a second copy goes to the outbox of that
+	// namespace with the same dedupe key. It adds the audit changes
+	// notice.type, notice.dedupe-key and working.remaining, and namespace.id
+	// for a namespace account, to e in the transaction, before the append of e.
 	//
 	// It returns notify.ErrInvalid (main) and changes nothing when n fails
 	// n.Validate or its scope is not notify.ServerScope().
 	// It returns ErrNotFound (main), ErrNotBreakGlass, ErrDisabled (main) or
 	// ErrNoWorkingBreakGlass (main) and changes nothing when the guard refuses.
 	// It returns an error that wraps ErrBreakGlassNoticeFailed and the cause
-	// when the append fails or the outbox already holds the dedupe key of n.
+	// when the append fails, the outbox of a scope already holds the dedupe
+	// key of n, or the namespace of the account has no row.
 	// Each error rolls back the disable, the audit entry and the notice.
 	DisableBreakGlassWithNotice(ctx context.Context, id string, e audit.Entry, n notify.Notification) error
 }
 
 // DisableBreakGlass checks its input, reads the account id by stable ID,
-// refuses an account that is not break-glass with ErrNotBreakGlass, builds
-// the notice and calls DisableBreakGlassWithNotice. It returns
-// ErrInvalid (main) for an input that fails the checks, and
-// ErrBreakGlassNoticeUnavailable when the store does not meet the port.
+// guards it with loadGuardedPrincipal (main), refuses an account that is not
+// break-glass with ErrNotBreakGlass, builds the notice and calls
+// DisableBreakGlassWithNotice. It returns ErrInvalid (main) for an input that
+// fails the checks, ErrBreakGlassActorRefused for an actor that it cannot
+// name, and ErrBreakGlassNoticeUnavailable when the store does not meet the port.
 func (s *Service) DisableBreakGlass(ctx context.Context, e audit.Entry, caller identity.Principal, id string) error
 
 // DisablePrincipal (main, changed) returns an error that wraps
@@ -107,27 +127,37 @@ const (
 The input checks of `DisableBreakGlass` are allowlists. An input that fails is refused, never changed:
 
 - `id`: starts with `principal.IDPrefix` (pkg/principal/principal.go:184), and `ident.Valid(id, 64)` is true (internal/ident/ident.go:64).
-- `caller.Kind`: one of `person`, `service`, `workload`, `agent` or the empty value. The empty value is the bootstrap token, which has no record. The attribute then holds `unknown`.
+- `caller.Kind`: one of `person`, `service`, `workload`, `agent` or the empty value. Any other value is refused with ErrInvalid. The empty value passes only the bootstrap check of decision 16.
 - `caller.Subject` (pkg/identity/identity.go:46): 1 to 256 bytes of valid UTF-8 with no control character. The service reads the record of the actor with it.
-- The actor ID: the `ID` of the record that `GetPrincipalBySubject` returns. It must pass `ident.Valid(id, 64)` with the prefix `prn-`. For an empty `caller.Kind` and ErrNotFound, the attribute holds `unknown`. Any other lookup error refuses the disable.
+- The actor ID: the `ID` of the record that `GetPrincipalBySubject` returns. It must pass `ident.Valid(id, 64)` with the prefix `prn-`.
+- The bootstrap actor: `caller.Admin` true, `caller.Kind` empty, `caller.TokenID` empty, and the lookup returns ErrNotFound. The actor is then `bootstrap-token` for the kind and the ID.
+- Refused with ErrBreakGlassActorRefused: an empty kind with `Admin` false, an empty kind with a `TokenID`, an empty kind with a stored record, and a known kind with ErrNotFound (no record, or a deleted record). Any other lookup error refuses the disable and wraps the error.
 
 The notice:
 
-- Type `break-glass.disabled`, severity warning, recipients `Recipient{Admins: true}`, scope @server, ObjectID the account ID.
+- Type `break-glass.disabled`, severity warning, recipients `Recipient{Admins: true}`, scope @server, ObjectID the account ID. A namespace account adds one copy in the scope of its namespace.
 - Dedupe key: `break-glass.disabled/<account ID>/<disable time in Unix milliseconds>`.
 - Summary: `fmt.Sprintf("Break-glass account %s was disabled by %s %s.", id, actorKind, actorID)`. No other value enters it.
 - Each value of the summary passes an allowlist of IDs and kinds. A sink that renders HTML must still encode the summary.
-- Attributes: `principal.id`, `actor.kind`, `actor.id`, `disabled.at` (the time of the entry, RFC 3339) and `working.remaining` (written by the store).
+- Attributes: `principal.id`, `actor.kind`, `actor.id`, `disabled.at` (the time of the entry, RFC 3339), `working.remaining` (written by the store) and `namespace.id` (written by the store, a namespace account only).
 
 The store adapters, in each dialect:
 
 - They check `n.Validate` and the scope before the transaction.
 - In the transaction (`inRevokingTxOf` with `guardSiteAdministrator`, main), they read the row of the account and refuse a row that is not break-glass.
 - They run the same disable logic as `DisablePrincipal` (main), with its floor guard.
-- They call `countWorkingBreakGlass` (main) after the disable write.
+- They call `countWorkingBreakGlass` (main) for an installation account, or `countWorkingBreakGlassInNamespace` (main) for a namespace account, after the disable write.
+- For a namespace account, they read the namespace ID with `GetNamespaceID` (main) and append the namespace copy of the notice.
 - They append the notice with `appendNotifications` (main) and refuse a dedupe key that the outbox already holds.
 - They add the three audit changes to the entry. `inRevokingTxOf` then appends the entry in the same transaction.
 - The revocation journal of maintenance mode records the disable, as for `DisablePrincipal`.
+
+The restore replay, in each dialect:
+
+- `replayRevocation` reports whether the `RevokedPrincipal` step changed a break-glass row.
+- When it did, `replayRevocations` reads the namespace of the row and counts the working accounts in the restored data, in the replay transaction.
+- It appends the notice with `appendNotifications` (main) and the queries of the replay transaction. A held key is skipped, not refused.
+- PostgreSQL: `replayRevocations` (main, `internal/store/postgres/maintenance_revocations.go:483`) runs in `finishSwap` (`internal/store/postgres/restore.go:376`). SQLite: `replayRevocations` (main, `internal/store/sqlite/maintenance_revocations.go:337`).
 
 `Store.DisablePrincipal`, in each dialect, reads the row of the account at the start of its transaction. A break-glass row returns `ErrBreakGlassNeedsNotice`. A comment names it as a defense-in-depth layer that does not rely on the service or the handler.
 
@@ -136,7 +166,7 @@ HTTP:
 - The disable handler reads the target before the store write. A failed read refuses the disable. A kind that `principal.ParseKind` refuses (pkg/principal/principal.go:127) refuses the disable with 500 and the reason `principal.invalid`.
 - A break-glass target goes to `DisableBreakGlass`. Any other target goes to `DisablePrincipal` (main).
 - Each refusal writes the one failure entry of `servePrincipalChange`. Its action is `server:manage-principals` (pkg/identity/identity.go:302).
-- The reason of that entry: `principal.break-glass-notice-failed` for ErrBreakGlassNoticeFailed, `principal.break-glass-notice-refused` for ErrNotBreakGlass and ErrBreakGlassNeedsNotice, `principal.break-glass-notice-unavailable` for ErrBreakGlassNoticeUnavailable.
+- The reason of that entry: `principal.break-glass-notice-failed` for ErrBreakGlassNoticeFailed, `principal.break-glass-notice-refused` for ErrNotBreakGlass, ErrBreakGlassNeedsNotice and ErrBreakGlassActorRefused, `principal.break-glass-notice-unavailable` for ErrBreakGlassNoticeUnavailable.
 - Each refusal of a break-glass target writes one Warn log line with the account ID and the cause.
 
 Startup:
@@ -156,11 +186,12 @@ if in.principals != nil && !in.principals.WritesBreakGlassNotice() {
 - NEW `pkg/principal/principaltest/breakglass_notice.go`: the conformance suite `RunBreakGlassNoticeStore`.
 - `internal/store/postgres/principals.go` and `internal/store/sqlite/principals.go`: NEW method `DisableBreakGlassWithNotice`. `DisablePrincipal` refuses a break-glass row. Each runs the conformance suite.
 - `pkg/principal/service.go`: `DisablePrincipal` (line 457) refuses a break-glass target.
-- The conformance tests on main that disable a break-glass account with `DisablePrincipal` call `DisableBreakGlassWithNotice` instead. Candidates: `pkg/principal/principaltest/breakglass.go`, `breakglass_count.go` and `pkg/store/storetest/maintenance_break_glass.go`.
+- The conformance tests on main that disable a break-glass account with `DisablePrincipal` call `DisableBreakGlassWithNotice` instead. Task 1.8 names each one.
+- `internal/store/postgres/maintenance_revocations.go` and `internal/store/sqlite/maintenance_revocations.go`: the replay appends the notice.
 - NEW `internal/signinsvc/breakglass_disable_test.go`: the store refusal on the sign-in path.
 - `internal/errcode/catalog_principal.go`: the three NEW codes and their specs.
 - `internal/api/server/principals.go`: `disablePrincipal` gets its own body, and the enable keeps `switchPrincipal`. `classifyBreakGlass` (line 1382) maps the NEW errors.
-- `internal/api/server/audit.go`: `refusalReason` (line 57) maps the NEW errors to their codes, and the unknown kind to `principal.invalid`.
+- `internal/api/server/audit.go`: `refusalReason` (line 57) maps the NEW errors to their codes, ErrBreakGlassActorRefused to `principal.break-glass-notice-refused`, and the unknown kind to `principal.invalid`.
 - `pkg/dustpan/area_installation.go`: the Warn line in `newServerHandler`.
 - The generated files of the error catalog come from their generators (`make generate`): `internal/api/apidesc/openapi.json`, `internal/clientgen/golang/testdata/golden/models.go.golden` and `internal/errcode/testdata/catalog/principal.txt`.
 - `e2e/break_glass_test.go`: the step that reads the notice from the outbox after a disable.
@@ -169,7 +200,7 @@ if in.principals != nil && !in.principals.WritesBreakGlassNotice() {
 ## Risks
 
 - A notice flood: one disable gives one notice, and the guard of keep-two-working-break-glass limits the count of disables.
-- The notice text names the actor. The text holds the stable ID of the account and the subject of the actor. A display name never enters it.
+- The notice text names the actor. The text holds the stable ID of the account and the stable ID of the actor. A subject or a display name never enters it.
 - A down outbox table blocks each disable of a break-glass account. This is the intended fail-closed result. The administrator can try again.
 - A duplicate dedupe key could skip the append. The store refuses the disable in that case, so the skip can never commit a disable alone.
 
@@ -189,6 +220,9 @@ if in.principals != nil && !in.principals.WritesBreakGlassNotice() {
 | Service, step 5 (fail closed) | A store that does not meet the port refuses with ErrBreakGlassNoticeUnavailable before any write. | Row: a store without the method. No write is called. |
 | Service `DisablePrincipal`, step 4 (object check) | Refuses a break-glass target with `ErrBreakGlassNeedsNotice` after `loadGuardedPrincipal`. | Row: the fake store returns a break-glass record. The store write is not called. |
 | Sign-in service (store caller) | Gets the store refusal for a break-glass account and stores nothing. | Row: the lookup returns a break-glass record. The store refuses, and the account stays enabled. |
+| Service, step 1 (actor) | Names the bootstrap token only after the explicit check, and refuses every other empty kind or missing record. | Rows: the bootstrap caller gives `bootstrap-token`; an empty kind with `Admin` false, with a `TokenID` or with a record is refused; a known kind with a deleted record is refused. |
+| Store adapter, namespace account | Counts the namespace, names the namespace ID and appends the namespace copy. | Conformance rows: the floor, the count and the two notices with their recipients. |
+| Store replay, step 5 (fail closed) | The replay of a disable of a break-glass row appends the notice in its transaction. | Storetest row: disable in maintenance mode, restore, and exactly one notice in the restored outbox. |
 | HTTP handler, step 1 (boundary) | A failed read of the target, or a kind that `ParseKind` refuses, refuses the disable before the store write. | Rows: the store read fails; the stored kind is `robot`. Each row asserts no stored disable and one failure entry. |
 | HTTP handler, step 4 (object check) | Sends a break-glass target to `DisableBreakGlass` and any other target to `DisablePrincipal`. | Rows: a person disable stores no notice; a break-glass disable stores one. |
 | HTTP handler, step 5 (fail closed) | Each NEW error answers 500 with its code and writes one failure entry. | Rows: the store fake returns each NEW error. Each row asserts the code, the reason and no stored disable. |
@@ -231,6 +265,8 @@ sequenceDiagram
 | Information disclosure | The notice leaks account data. | The notice holds the stable ID, the actor and a count. |
 | Denial of service | Many disables flood the outbox. | The floor guard limits the disables. The outbox has its own limits. |
 | Elevation of privilege | A non-administrator reads the notice. | The recipients are the administrators. |
+| Spoofing | A caller with no record claims the bootstrap actor. | The explicit bootstrap check of decision 16. Every other empty kind or missing record is refused. |
+| Repudiation | A restore drops the notice of a disable from maintenance mode. | The replay appends the notice with the same dedupe key. |
 
 ## Failure modes
 
@@ -245,4 +281,7 @@ All failures roll back. Nothing is stored, and the caller gets an error.
 | The floor guard refuses the disable. | No notice is stored. The caller gets the code of the guard. |
 | The account is not a break-glass account. | The handler calls `DisablePrincipal`. A direct call of `DisableBreakGlass` is refused with ErrNotBreakGlass. |
 | The stored kind of the target is not known, or the read fails. | The disable is not stored. The caller gets 500 or the code of the read error. A failure entry exists. |
+| The caller is not the bootstrap token and has an empty kind, or has no record. | The disable is not stored. The caller gets 500 with `principal.break-glass-notice-refused`. A failure entry exists. |
+| The namespace of a namespace account has no row. | The disable is not stored. The caller gets 500 with `principal.break-glass-notice-failed`. |
+| The replay notice cannot be appended. | The restore fails and rolls back, as for any replay error. |
 | The store does not meet the port. | A Warn log line at startup. The disable of a break-glass account is not stored. The caller gets 500 with `principal.break-glass-notice-unavailable`. |

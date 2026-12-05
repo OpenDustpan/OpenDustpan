@@ -2,7 +2,7 @@
 
 ### Requirement: Disable notice
 
-When the disable of a break-glass account is stored, the server SHALL append one notification of type `break-glass.disabled` for the administrators. Its severity SHALL be warning, and its outbox SHALL be the outbox of the server scope. The notification SHALL name the stable ID of the account and the stable principal ID of the actor. It SHALL name the number of working break-glass accounts that stay. Its summary SHALL hold only the account ID, the actor kind and the actor ID.
+When the disable of a break-glass account is stored, the server SHALL append one notification of type `break-glass.disabled` for the administrators of the installation. Its severity SHALL be warning, and its outbox SHALL be the outbox of the server scope. The notification SHALL name the stable ID of the account and the stable principal ID of the actor. It SHALL name the number of working break-glass accounts that stay. Its summary SHALL hold only the account ID, the actor kind and the actor ID.
 
 #### Scenario: Disable of one of two working accounts
 
@@ -32,6 +32,23 @@ When the disable of a break-glass account is stored, the server SHALL append one
 - **THEN** the attribute `actor.id` is the stable principal ID of the actor
 - **AND** the summary holds no part of the subject
 
+#### Scenario: Bootstrap token as the actor
+
+- **WHEN** the caller is an administrator with an empty kind, no token ID and no stored record
+- **THEN** the attributes `actor.kind` and `actor.id` are `bootstrap-token`
+
+#### Scenario: Empty kind that is not the bootstrap token
+
+- **WHEN** the caller has an empty kind and is not an administrator, or has a token ID, or has a stored record
+- **THEN** the disable is not stored
+- **AND** the service returns `ErrBreakGlassActorRefused`
+
+#### Scenario: Actor with a deleted record
+
+- **WHEN** the caller has a known kind and its record is deleted
+- **THEN** the disable is not stored
+- **AND** the service returns `ErrBreakGlassActorRefused`
+
 #### Scenario: Read of the target fails
 
 - **WHEN** the read of the target principal fails before the disable
@@ -44,6 +61,24 @@ When the disable of a break-glass account is stored, the server SHALL append one
 - **THEN** the answer is 500
 - **AND** the disable is not stored
 - **AND** one audit entry of outcome failure exists with the reason `principal.invalid`
+
+### Requirement: Disable notice of a namespace account
+
+For a break-glass account of a namespace, the server SHALL count the working break-glass accounts of that namespace. It SHALL append the notification in the outbox of the server scope and in the outbox of that namespace, with the same dedupe key. Each notification SHALL name the namespace ID.
+
+#### Scenario: Disable of a namespace account
+
+- **WHEN** an administrator disables one of two working break-glass accounts of a namespace
+- **THEN** one notification of type `break-glass.disabled` exists in the outbox of that namespace for its administrators
+- **AND** one exists in the outbox of the server scope for the administrators of the installation
+- **AND** each has the attribute `namespace.id` with the ID of the namespace
+- **AND** each has the attribute `working.remaining` with the working count of that namespace
+
+#### Scenario: Floor of a namespace account
+
+- **WHEN** an administrator disables the last working break-glass account of a namespace
+- **THEN** the disable is refused with `ErrNoWorkingBreakGlass`
+- **AND** no notification is appended
 
 ### Requirement: Disable and notice commit together
 
@@ -85,6 +120,11 @@ The principal store SHALL write the disable of a break-glass account, its audit 
 - **AND** the account stays enabled
 - **AND** one audit entry of outcome failure exists with the action `server:manage-principals` and the reason `principal.break-glass-notice-unavailable`
 
+#### Scenario: Disable in maintenance mode
+
+- **WHEN** an administrator disables one of two working break-glass accounts in maintenance mode
+- **THEN** the disable, its audit entry and one notification of type `break-glass.disabled` are stored
+
 #### Scenario: Startup with a store without the transaction
 
 - **WHEN** the server starts with a principal store that cannot write the disable and the notice in one transaction
@@ -92,7 +132,14 @@ The principal store SHALL write the disable of a break-glass account, its audit 
 
 ### Requirement: Only the disable with notice disables a break-glass account
 
-The principal service and the principal store SHALL refuse a disable of a break-glass account on every path except the disable with notice. Each layer SHALL refuse it alone, with the error `ErrBreakGlassNeedsNotice`.
+The principal service and the principal store SHALL refuse a disable of a break-glass account on every path except the disable with notice and the restore replay. Each layer SHALL refuse it alone, with the error `ErrBreakGlassNeedsNotice`. When the restore replay disables a break-glass account, it SHALL append the notice in the replay transaction, with the dedupe key of the original disable.
+
+#### Scenario: Restore replay of a disable
+
+- **WHEN** an administrator disables a break-glass account in maintenance mode
+- **AND** a restore replays the disable
+- **THEN** the restored outbox holds exactly one notification of type `break-glass.disabled` for that account
+- **AND** its attribute `working.remaining` is the working count after the replay
 
 #### Scenario: Plain disable through the service
 
