@@ -160,6 +160,12 @@ type Page struct {
 	Offset int
 }
 
+// UploadReceipt holds the MD5 and the size of the bytes of a finalized upload.
+type UploadReceipt struct {
+	MD5  [md5.Size]byte
+	Size int64
+}
+
 // StateVersion is one immutable state of a workspace. The content lives in
 // the blob port; this is its metadata.
 type StateVersion struct {
@@ -189,6 +195,11 @@ type StateVersion struct {
 	MD5     [md5.Size]byte
 	Serial  int64
 	Size    int64
+	// Received is the MD5 and size of the bytes of the finalized upload. For
+	// a merged version they differ from MD5 and Size, which describe the
+	// stored content. Zero for a version that no upload finalized (restore,
+	// import).
+	Received UploadReceipt
 	// Force skips the lineage and serial checks, as `tofu state push -force`
 	// does. It never skips the lock.
 	Force bool

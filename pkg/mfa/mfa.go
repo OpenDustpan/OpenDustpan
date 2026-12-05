@@ -25,7 +25,6 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/principal"
-	"opendustpan.org/opendustpan/pkg/session"
 )
 
 // Defaults and limits of the factors.
@@ -346,17 +345,14 @@ type PendingStore interface {
 	// session write leaves the pending sign-in as it was. The adapter writes
 	// the session with the same code as session.Store.CreateSession, so the
 	// session meets each check of that method. The caller clears the
-	// lockout counts only after the commit. It returns the
-	// errors of PendingByDigest, ErrInvalid when s names another person than
-	// the pending sign-in, and the errors of session.Store.CreateSession.
-	CompletePending(
-		ctx context.Context,
-		d Digest,
-		at time.Time,
-		s session.Session,
-		sd session.Digest,
-		e audit.Entry,
-	) (Pending, error)
+	// lockout counts only after the commit. The session, its digest and the
+	// entry come from c, which NewCompletion builds; it returns ErrInvalid
+	// for a nil c, a zero session ID, a zero digest or an entry with no
+	// action. The adapter does not keep c after the call. It
+	// returns the errors of PendingByDigest, ErrInvalid when s names another
+	// person than the pending sign-in, and the errors of
+	// session.Store.CreateSession.
+	CompletePending(ctx context.Context, d Digest, at time.Time, c *Completion) (Pending, error)
 	// PrunePending deletes the pending sign-ins that expired at or before
 	// at, and returns how many it deleted.
 	PrunePending(ctx context.Context, at time.Time) (int64, error)

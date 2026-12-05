@@ -192,6 +192,8 @@ While a claim-bound upload commits, the server SHALL check in the commit transac
 
 When a client retries a finalized claim-bound upload with the same capability and the same content, the server SHALL answer 200 with no second merge and no second serial, and SHALL return the merged result stored at finalize.
 
+The server SHALL compare a retry with the MD5 and the size of the bytes of the finalized upload. The server SHALL keep these values apart from the digest of the stored merged state. The server SHALL refuse each retry of a version that has no upload record.
+
 #### Scenario: Retry with same content answers 200
 - **WHEN** a client retries a finalized claim-bound upload with the same capability and the same content
 - **THEN** the server answers 200, runs no second merge and assigns no second serial
@@ -199,3 +201,12 @@ When a client retries a finalized claim-bound upload with the same capability an
 #### Scenario: Retry with changed content is refused
 - **WHEN** a client retries a finalized claim-bound upload with the same capability and different content
 - **THEN** the server gives the existing refusal and keeps the finalized version unchanged
+
+#### Scenario: Retry of a version with no upload record gets the refusal
+- **WHEN** a client sends a retry with the capability of a finalized version that has no upload record, such as a restored version
+- **THEN** the server gives the existing refusal, compares the retry with no other digest, and keeps the version unchanged
+
+#### Scenario: Stored merged state is still verified on read
+- **WHEN** the server reads the stored content of a merged version
+- **AND** the stored bytes do not match the MD5 and the size of the merged state
+- **THEN** the server fails the read with a stored-content mismatch and returns no state
