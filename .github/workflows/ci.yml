@@ -344,11 +344,21 @@ jobs:
       - uses: ./.github/actions/go-cache-save
         if: ${{ !cancelled() }}
 
-  go:
+  # make test-ci-other runs in 4 shards, each on its own runner: the go
+  # tests were CPU-bound on the 4 cores of one runner (about 4000 s of test
+  # time in a 20 minute step). scripts/go-test-shard.py gives each shard
+  # about the same test time. Each shard has its own build cache entry. The
+  # go job below is the required check: it passes when each shard passes.
+  go-shard:
+    name: go (shard ${{ matrix.shard }} of 4)
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
     runs-on: ubuntu-26.04
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [ 1, 2, 3, 4 ]
     services:
       postgres:
         # The Go test cache does not see the image. The digest makes sure that
@@ -386,6 +396,9 @@ jobs:
     # The four variables turn on TestConformance of pkg/blob/s3. Without them,
     # the suite skips.
     env:
+      # Until a shard has a build cache entry of its own, it restores the entry
+      # of the go job from before the shards.
+      GO_CACHE_FROM: go
       DUSTPAN_TEST_S3_ENDPOINT: http://localhost:9000
       DUSTPAN_TEST_S3_BUCKET: dustpan-ci-s3
       DUSTPAN_TEST_S3_ACCESS_KEY: dustpan-test
@@ -397,6 +410,8 @@ jobs:
           go-version-file: go.mod
           cache: false
       - uses: ./.github/actions/go-cache-restore
+        with:
+          name: go-shard-${{ matrix.shard }}
       # The AWS CLI is on the runner image, so this step needs no action and
       # no tool in the repository. The suite does not make its bucket: the
       # store under test has no bucket operation. A bucket that this account
@@ -415,24 +430,45 @@ jobs:
           fi
       # Pushes and pull requests use the test cache. The schedule runs every
       # package again (GO_TEST_COUNT=-count=1). The two store packages run in
-      # the store job.
+      # the store jobs.
       - name: Test
         env:
           DUSTPAN_TEST_POSTGRES_URL: postgres://postgres:postgres@localhost:${{ job.services.postgres.ports['5432'] }}/postgres?sslmode=disable
-        run: make test-ci-other ${{ github.event_name == 'schedule' && 'GO_TEST_COUNT=-count=1' || '' }}
+        run: make test-ci-other GO_TEST_SHARD=${{ matrix.shard }}/4 ${{ github.event_name == 'schedule' && 'GO_TEST_COUNT=-count=1' || '' }}
       # A skipped TestConformance passes the step above. This step runs the
       # suite again against the server of this job (no test cache) and fails
       # unless the top test passed. The pending cases of blobtest skip inside
-      # the suite and do not fail it.
+      # the suite and do not fail it. Shard 1 runs it and the build.
       - name: The S3 suite ran and passed
+        if: ${{ matrix.shard == 1 }}
         shell: bash
         run: |
           go test -count=1 -run '^TestConformance$' -v ./pkg/blob/s3/ | tee "$RUNNER_TEMP/s3-suite.log"
           grep -q -E -x -- '--- PASS: TestConformance \([0-9.]+s\)' "$RUNNER_TEMP/s3-suite.log"
       - name: Build
+        if: ${{ matrix.shard == 1 }}
         run: go build ./cmd/opendustpan
       - uses: ./.github/actions/go-cache-save
         if: ${{ !cancelled() }}
+
+  # The required check of the go tests. It passes when each shard passed, or
+  # when the changes job skipped the shards. A check name of a matrix job
+  # holds the cell, so the required check is this job.
+  go:
+    needs: go-shard
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - name: Each shard passed
+        env:
+          SHARDS: ${{ needs.go-shard.result }}
+        run: |
+          echo "the result of the shards: $SHARDS"
+          case "$SHARDS" in
+            success|skipped) ;;
+            *) echo "::error::a shard of the go tests did not pass ($SHARDS)"; exit 1 ;;
+          esac
 
   # The benchmarks run once each, next to the go job. They need no database,
   # and a new commit is needed to change their result, so they do not run on
@@ -461,7 +497,7 @@ jobs:
     if: ${{ !cancelled() && github.event_name != 'schedule' && (needs.changes.result != 'success' || needs.changes.outputs.journal == 'true') }}
     runs-on: ubuntu-26.04
     env:
-      GO_CACHE_FROM: go
+      GO_CACHE_FROM: go-shard-1
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
