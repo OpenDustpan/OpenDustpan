@@ -33,7 +33,7 @@ func (s *Store) RestoreStack(
 ) (stack.Ref, error) {
 	var ref stack.Ref
 
-	err := s.inFencedAuditedTx(ctx, fence, &e, func(q *db.Queries) error {
+	err := s.inLockedFencedAuditedTxOf(ctx, fence, &e, func(q *db.Queries) error {
 		row, getErr := q.GetDeletedStack(
 			ctx,
 			db.GetDeletedStackParams{Namespace: fence.Namespace.String(), ID: id.String()},
@@ -227,7 +227,7 @@ func (s *Store) RestoreWorkspace(
 ) (workspace.Ref, error) {
 	var ref workspace.Ref
 
-	err := s.inFencedAuditedTx(ctx, fence, &e, func(q *db.Queries) error {
+	err := s.inLockedFencedAuditedTxOf(ctx, fence, &e, func(q *db.Queries) error {
 		deletedName, getErr := q.GetDeletedWorkspace(ctx, db.GetDeletedWorkspaceParams{
 			Namespace: fence.Namespace.String(), ID: id.String(),
 		})
@@ -480,7 +480,7 @@ type purgedUnit struct {
 func (s *Store) purgeUnit(
 	ctx context.Context, fence namespace.Fence, e audit.Entry, u purgedUnit, rows func(q *db.Queries) error,
 ) error {
-	return s.inFencedAuditedTx(ctx, fence, &e, func(q *db.Queries) error {
+	return s.inLockedFencedAuditedTxOf(ctx, fence, &e, func(q *db.Queries) error {
 		e.ObjectID = u.id
 
 		// The purge row names the unit as the delete left it. The read

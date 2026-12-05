@@ -239,7 +239,16 @@ func (s *Store) inFencedAuditedTx(
 func (s *Store) inLockedFencedAuditedTx(
 	ctx context.Context, fence namespace.Fence, e audit.Entry, fn func(q *db.Queries) error,
 ) error {
-	if err := checkFencedEntry(fence, e); err != nil {
+	return s.inLockedFencedAuditedTxOf(ctx, fence, &e, fn)
+}
+
+// inLockedFencedAuditedTxOf is inLockedFencedAuditedTx with an entry that fn
+// may change before the append. It appends the entry that the pointer holds
+// after fn returns.
+func (s *Store) inLockedFencedAuditedTxOf(
+	ctx context.Context, fence namespace.Fence, e *audit.Entry, fn func(q *db.Queries) error,
+) error {
+	if err := checkFencedEntry(fence, *e); err != nil {
 		return err
 	}
 
@@ -252,7 +261,7 @@ func (s *Store) inLockedFencedAuditedTx(
 			return err
 		}
 
-		if _, err := appendAuditEntry(ctx, tx.q, e); err != nil {
+		if _, err := appendAuditEntry(ctx, tx.q, *e); err != nil {
 			return fmt.Errorf("append audit entry: %w", err)
 		}
 

@@ -83,7 +83,7 @@ func (s *Store) ListCollections(ctx context.Context, ns namespace.Name) ([]colle
 func (s *Store) DeleteCollection(
 	ctx context.Context, ref collection.Ref, fence namespace.Fence, e audit.Entry,
 ) error {
-	return s.inFencedAuditedTx(ctx, fence, &e, func(q *db.Queries) error {
+	return s.inLockedFencedAuditedTxOf(ctx, fence, &e, func(q *db.Queries) error {
 		live, err := q.CountLiveCollectionMembers(ctx, db.CountLiveCollectionMembersParams{
 			Namespace:     ref.Namespace.String(),
 			CollectionKey: ref.Name.Key(),
@@ -133,7 +133,7 @@ func (s *Store) DeleteCollection(
 func (s *Store) SetUnitCollection(
 	ctx context.Context, m collection.Move, fence namespace.Fence, e audit.Entry,
 ) error {
-	return s.inFencedAuditedTx(ctx, fence, &e, func(q *db.Queries) error {
+	return s.inLockedFencedAuditedTx(ctx, fence, e, func(q *db.Queries) error {
 		return setUnitCollection(ctx, q, m, e)
 	})
 }

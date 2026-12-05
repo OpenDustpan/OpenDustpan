@@ -183,6 +183,22 @@ func (s *Store) inFencedAuditedTx(
 	})
 }
 
+// inLockedFencedAuditedTx is inFencedAuditedTx. SQLite serializes writes with
+// the write lock of the database, so no advisory lock is needed.
+func (s *Store) inLockedFencedAuditedTx(
+	ctx context.Context, fence namespace.Fence, e audit.Entry, fn func(q *db.Queries) error,
+) error {
+	return s.inLockedFencedAuditedTxOf(ctx, fence, &e, fn)
+}
+
+// inLockedFencedAuditedTxOf is inLockedFencedAuditedTx with an entry that fn
+// may change before the append.
+func (s *Store) inLockedFencedAuditedTxOf(
+	ctx context.Context, fence namespace.Fence, e *audit.Entry, fn func(q *db.Queries) error,
+) error {
+	return s.inFencedAuditedTx(ctx, fence, e, fn)
+}
+
 // checkFencedEntry returns audit.ErrInvalidEntry when e fails validation or
 // names another namespace than fence.
 func checkFencedEntry(fence namespace.Fence, e audit.Entry) error {
