@@ -10,9 +10,11 @@ import (
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
@@ -241,6 +243,123 @@ func (p poolReach) trip(read string) {
 	}
 }
 
+// poolService builds a service of f whose reach ports are all pool ports that
+// fail the test while a grant write runs.
+func poolService(t *testing.T, f *fixture) *access.Service {
+	t.Helper()
+
+	var inWrite atomic.Bool
+
+	return poolServiceOver(t, f, txStore{Store: f.store, inWrite: &inWrite}, &inWrite)
+}
+
+// hiddenReachService is poolService over a store whose grant check reads do
+// not implement ReachReads.
+func hiddenReachService(t *testing.T, f *fixture) *access.Service {
+	t.Helper()
+
+	var inWrite atomic.Bool
+
+	return poolServiceOver(t, f, readsHidingStore{txStore{Store: f.store, inWrite: &inWrite}}, &inWrite)
+}
+
+// poolServiceOver builds the service over st.
+func poolServiceOver(t *testing.T, f *fixture, st access.Store, inWrite *atomic.Bool) *access.Service {
+	t.Helper()
+
+	pool := poolReach{Store: f.store, t: t, inWrite: inWrite}
+	units := poolCollections{UnitCollections: f.units, pool: pool}
+
+	authz, err := access.NewAuthorizer(access.AuthorizerConfig{
+		Store: st, Callers: pool, Collections: units, Units: pool, Principals: pool,
+	})
+	if err != nil {
+		t.Fatalf("new authorizer: %v", err)
+	}
+
+	svc, err := access.NewService(access.ServiceConfig{
+		Store: st, Directory: pool, Namespaces: f.store, Authorizer: authz,
+		Reach: access.ReachConfig{
+			Grants: pool, Roles: pool, Callers: pool, Principals: pool, Collections: units,
+			Units: pool, Settings: access.FixedSettings(true),
+		},
+		Now: nil, NewID: nil,
+		BootstrapAdmins: []string{"admin"}, Settings: nil, LimitGroups: nil,
+	})
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+
+	return svc
+}
+
+// placedEntry is the audit entry of a write in the namespace acme.
+func placedEntry() audit.Entry {
+	e := testEntry()
+	e.Namespace = "acme"
+	e.At = time.Unix(0, 0)
+	e.Object = "acme"
+	e.Action = "test:setup"
+	e.Kind = audit.KindChange
+	e.Outcome = audit.OutcomeSuccess
+
+	return e
+}
+
+// placed is a unit and the collection that it is in.
+type placed struct {
+	unit identity.Object
+	col  identity.Object
+}
+
+// placedUnit makes the collection "blue" and a stack in it, in the store and
+// in the fake of f, and returns the unit with its stable ID and the
+// collection with its ID.
+func placedUnit(t *testing.T, f *fixture) placed {
+	t.Helper()
+
+	ctx := t.Context()
+	at := time.Unix(0, 0)
+
+	ns, err := f.store.GetNamespace(ctx, "acme")
+	if err != nil {
+		t.Fatalf("namespace: %v", err)
+	}
+
+	c := collection.Collection{CreatedAt: at, ID: "col-blue", Ref: collection.Ref{Namespace: "acme", Name: "blue"}}
+	err = f.store.CreateCollection(ctx, c, ns.Fence(), placedEntry())
+	if err != nil {
+		t.Fatalf("create collection: %v", err)
+	}
+
+	ref, err := stack.ParseRef("acme", "web", "prod")
+	if err != nil {
+		t.Fatalf("stack ref: %v", err)
+	}
+
+	st := stack.Stack{
+		NamespaceID: "", CreatedAt: at, UpdatedAt: at, Tags: map[string]string{}, Ref: ref,
+		ID: "stk-web-prod", Version: 0,
+	}
+
+	placement := stack.Placement{Collection: c.Ref, CollectionID: c.ID, Entry: placedEntry()}
+
+	err = f.store.CreateStackPlaced(ctx, st, placement, ns.Fence())
+	if err != nil {
+		t.Fatalf("create placed stack: %v", err)
+	}
+
+	obj, err := identity.UnitObject("pulumi", "acme", "web/prod")
+	if err != nil {
+		t.Fatalf("unit object: %v", err)
+	}
+
+	unit := obj.WithUnitID("stk-web-prod")
+	f.units[unit.WithUnitID("").String()] = "blue"
+
+	return placed{unit: unit, col: identity.CollectionObject("acme", "blue").WithCollectionID("col-blue")}
+}
+
 // TestGrantCoverReadsNoPoolPortInWriteTransaction tests that the check in the
 // write transaction reads no pool port. Each reach port fails the test when
 // it is read while the write runs. A grant check that calls the service
@@ -250,11 +369,13 @@ func TestGrantCoverReadsNoPoolPortInWriteTransaction(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct {
-		name  string
-		group bool
+		name   string
+		group  bool
+		placed bool
 	}{
-		{name: "direct grant", group: false},
-		{name: "grant to a group", group: true},
+		{name: "direct grant", group: false, placed: false},
+		{name: "grant to a group", group: true, placed: false},
+		{name: "reach through a unit in a collection", group: false, placed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -266,38 +387,85 @@ func TestGrantCoverReadsNoPoolPortInWriteTransaction(t *testing.T) {
 				subject = f.group(t, "holders")
 			}
 
-			var inWrite atomic.Bool
+			target := "prn-svc-plain"
 
-			pool := poolReach{Store: f.store, t: t, inWrite: &inWrite}
-			st := txStore{Store: f.store, inWrite: &inWrite}
-			units := poolCollections{UnitCollections: f.units, pool: pool}
+			if tc.placed {
+				// The service holds viewer on a unit and on its collection: the
+				// cover check resolves both through the unit and collection
+				// reads of the transaction.
+				f.installationService(t, "prn-svc-unit", "svc-unit")
+				p := placedUnit(t, f)
+				f.grant(t, prn("svc-unit"), access.RoleViewer, p.unit)
+				f.grant(t, prn("svc-unit"), access.RoleViewer, p.col)
 
-			authz, err := access.NewAuthorizer(access.AuthorizerConfig{
-				Store: st, Callers: pool, Collections: units, Units: pool, Principals: pool,
-			})
-			if err != nil {
-				t.Fatalf("new authorizer: %v", err)
+				target = "prn-svc-unit"
 			}
 
-			svc, err := access.NewService(access.ServiceConfig{
-				Store: st, Directory: pool, Namespaces: f.store, Authorizer: authz,
-				Reach: access.ReachConfig{
-					Grants: pool, Roles: pool, Callers: pool, Principals: pool, Collections: units,
-					Units: pool, Settings: access.FixedSettings(true),
-				},
-				Now: nil, NewID: nil,
-				BootstrapAdmins: []string{"admin"}, Settings: nil, LimitGroups: nil,
-			})
-			if err != nil {
-				t.Fatalf("new service: %v", err)
-			}
-
-			_, err = svc.Grant(t.Context(), testEntry(), acct, access.GrantInput{
-				Object: identity.PrincipalObject("prn-svc-plain"), Role: access.RoleTokenManager, Subject: subject,
+			_, err := poolService(t, f).Grant(t.Context(), testEntry(), acct, access.GrantInput{
+				Object: identity.PrincipalObject(target), Role: access.RoleTokenManager, Subject: subject,
 			})
 			if err != nil {
 				t.Fatalf("covering grant: %v", err)
 			}
 		})
 	}
+}
+
+// hiddenReach hides the ReachReads methods of the reads in the write
+// transaction: it keeps the GrantReads and the one principal read of the
+// check of the caller, and no other read of the reach.
+type hiddenReach struct {
+	access.GrantReads
+
+	reads access.ReachReads
+}
+
+func (h hiddenReach) GetPrincipal(ctx context.Context, id string) (principal.Principal, error) {
+	return h.reads.GetPrincipal(ctx, id)
+}
+
+// errNoReachReads is the failure of a store whose reads lack ReachReads.
+var errNoReachReads = errors.New("the store reads do not implement ReachReads")
+
+// readsHidingStore gives the grant check reads that implement GrantReads but
+// not ReachReads.
+type readsHidingStore struct {
+	txStore
+}
+
+func (s readsHidingStore) CreateGrant(
+	ctx context.Context, g access.Grant, fence namespace.Fence, e audit.Entry, check access.GrantCheck,
+) error {
+	return s.txStore.CreateGrant(ctx, g, fence, e, func(ctx context.Context, reads access.GrantReads) error {
+		rr, ok := reads.(access.ReachReads)
+		if !ok {
+			return errNoReachReads
+		}
+
+		return check(ctx, hiddenReach{GrantReads: reads, reads: rr})
+	})
+}
+
+// TestGrantCoverRefusesWhenReadsLackReach tests that a grant check whose reads
+// do not implement ReachReads fails closed: the grant is refused with
+// ErrEscalation, the cause names the missing reach read, and no pool port is
+// read in the write transaction.
+func TestGrantCoverRefusesWhenReadsLackReach(t *testing.T) {
+	t.Parallel()
+
+	f, acct := coverFixture(t)
+	in := access.GrantInput{
+		Object: identity.PrincipalObject("prn-svc-plain"), Role: access.RoleTokenManager, Subject: prn("bob"),
+	}
+
+	_, err := hiddenReachService(t, f).Grant(t.Context(), testEntry(), acct, in)
+	if !errors.Is(err, access.ErrEscalation) {
+		t.Fatalf("Grant error = %v, want ErrEscalation", err)
+	}
+
+	if !errors.Is(err, access.ErrNoReachReadInWriteForTest) {
+		t.Fatalf("Grant error = %v, want the cause errNoReachReadInWrite", err)
+	}
+
+	assertNoGrants(t, f, in.Subject, in.Object)
 }

@@ -242,7 +242,9 @@ func (s *Service) within(
 	// reach only through the transaction reads. Pool ports see no transaction
 	// snapshot and, on PostgreSQL, can wait for a connection while the grant
 	// holds the scope lock. Each reach port fails closed when the reads do
-	// not implement ReachReads.
+	// not implement ReachReads. The check of the service before the write
+	// (checkPrincipalReach) reads the pool ports and is another layer: this
+	// copy does not rely on it.
 	// Settings is the one reach port that stays a pool port: it reads the
 	// installation settings, not the rows that a grant write changes.
 	w.reach = s.reach
