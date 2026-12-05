@@ -4626,3 +4626,15 @@ decisions:
   accepted_artifact: "docs/adr/0410-ownership-rules-no-match-entry-limit-source-kind-and-enforce-mode-authentication.md"
   evidence:
   - "docs/adr/0410-ownership-rules-no-match-entry-limit-source-kind-and-enforce-mode-authentication.md"
+- id: "adr-0411"
+  title: "ADR 411: Gate and approval rules live in a profile or in the repository"
+  decision: "1. **Two places for the rules (owner, 2026-12-05).** A gate or an approval rule can live in a profile. It can also live in a file in the repository of the unit.\n2. **Only the protected branch (owner, 2026-12-05).** The server reads a rule file only from the protected branch, through the forge connection. It never reads a rule file from the branch under review. It never reads one from a commit that a request names.\n3. **The API stays.** This ADR removes no route of ADR 230 decision 3. The objects of ADR 230 decision 1 stay configurable through the API.\n4. **One source for each unit (owner, 2026-12-05).** The config of the unit names one source of its rules: a profile or the repository. The server never reads both for one unit, never merges them, and never chooses between them. The API shows the effective source of each unit."
+  reason: "ADR 230 decision 1 (owner) says: ```text No repository file holds them, and the server reads none. ``` ADR 222 decision 6 (owner) says the same: \"No repository file holds them (ADR 230).\" RFC 143 asks where the rules of previews of protected units live. Its owner direction 3 says that they live in a profile, or in the repository. That conflicts with the two decisions above."
+  scope:
+  - "docs/adr/0411-gate-and-approval-rules-live-in-a-profile-or-in-the-repository.md"
+  currency: "active"
+  source: "adr"
+  accepted_at: "2026-12-05"
+  accepted_artifact: "docs/adr/0411-gate-and-approval-rules-live-in-a-profile-or-in-the-repository.md"
+  evidence:
+  - "docs/adr/0411-gate-and-approval-rules-live-in-a-profile-or-in-the-repository.md"
