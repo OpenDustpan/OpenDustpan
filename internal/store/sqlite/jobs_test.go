@@ -414,6 +414,7 @@ func (d *jobDomain) declareStateWrite(
 		UnlockedWrite: false, Sealed: true, SensitiveMarks: nil, RestoredFrom: "", FenceBy: "",
 		ClientEncrypted: workspace.ClientEncryptedNo,
 		Origin:          identity.StateOrigin{Job: "", Commit: ""},
+		Received:        workspace.UploadReceipt{MD5: [16]byte{}, Size: 0},
 	}
 
 	key := blob.Key("state-write/" + sv.ID.String())

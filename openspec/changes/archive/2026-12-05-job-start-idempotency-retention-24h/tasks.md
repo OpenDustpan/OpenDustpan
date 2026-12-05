@@ -20,7 +20,7 @@ Scenario "Retry after restart" passes on main already (the key is in the job row
 
 ## 3. Side effects (computed from main)
 
-- [ ] 3.1 Not applicable: the change adds and changes no request flow. The start route sends the same queries for a replay. Only a start under an expired key sends one more update, and no flow in (read only) `internal/servertest/` sends an Idempotency-Key (a search for "Idempotency-Key" in that directory on main gives no line). So its round-trip budgets stay. Check: none.
+- [x] 3.1 Not applicable: the change adds and changes no request flow. The start route sends the same queries for a replay. Only a start under an expired key sends one more update, and no flow in (read only) `internal/servertest/` sends an Idempotency-Key (a search for "Idempotency-Key" in that directory on main gives no line). So its round-trip budgets stay. Check: none.
 
 ## 4. Definition of done
 
@@ -29,4 +29,4 @@ Scenario "Retry after restart" passes on main already (the key is in the job row
 - [x] 4.3 Write the NEW file `docs/reference/job-start-idempotency.md` with the section "Idempotency-Key retention": a key names its job for 24 hours from the start of the job; after that, the same key starts a new job; how to find the first job with GET /api/dustpan/v1/namespaces/{namespace}/jobs; and the line "When a key expires, the server writes an audit entry with the action job:key-expired that names the old job." Check: make docs-lint
 - [x] 4.4 In `docs/reference/jobs-api.md`, section "Retry a start", replace "The server keeps a key as long as it keeps the job." with the 24-hour rule and a link to `docs/reference/job-start-idempotency.md`. Check: make docs-lint
 - [x] 4.5 Check that the agent completes the retry path from the docs page. Check: manual usability check of the docs page, recorded in the pull request body.
-- [ ] 4.6 Run all checks. Check: make check. Confirmed by: CI (the agent runs the fast checks only).
+- [x] 4.6 Run all checks. Check: make check. Confirmed by: CI (the agent runs the fast checks only).
