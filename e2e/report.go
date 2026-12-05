@@ -5,6 +5,7 @@ package e2e
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -24,6 +25,47 @@ const (
 	// maxFailureLines bounds how many failure lines summary.md keeps per run.
 	maxFailureLines = 40
 )
+
+// ReportChecksEnv names the variable that selects where the report checks
+// run: the summary, the route coverage and the CLI contracts. Each check
+// reads the reports of all runs, so it must run after all tests that write a
+// report.
+const ReportChecksEnv = "E2E_REPORT_CHECKS"
+
+// The values of ReportChecksEnv.
+const (
+	// ReportChecksAtEnd (the variable is empty) runs the checks when TestCLIs
+	// ends, in the same go test run.
+	ReportChecksAtEnd = ""
+	// ReportChecksLater runs no check. A shard of the suite sets it: the
+	// other shards write reports too, so the checks run after all shards.
+	ReportChecksLater = "later"
+	// ReportChecksOnly runs the checks in TestReportChecks, on the reports
+	// that are in the report directory already.
+	ReportChecksOnly = "only"
+)
+
+// errReportChecks is the error of a value of ReportChecksEnv that is not
+// known.
+var errReportChecks = errors.New("unknown value")
+
+// ReportChecks returns the value of ReportChecksEnv. A value that is not
+// known is an error, so that a typing error does not skip the checks.
+func ReportChecks() (string, error) {
+	return ParseReportChecks(os.Getenv(ReportChecksEnv))
+}
+
+// ParseReportChecks returns mode when it is a value of ReportChecksEnv, and
+// an error when it is not.
+func ParseReportChecks(mode string) (string, error) {
+	switch mode {
+	case ReportChecksAtEnd, ReportChecksLater, ReportChecksOnly:
+		return mode, nil
+	default:
+		return "", fmt.Errorf("%s=%q: %w, want %q, %q or empty",
+			ReportChecksEnv, mode, errReportChecks, ReportChecksLater, ReportChecksOnly)
+	}
+}
 
 // Run is everything recorded for one CLI version on one store.
 type Run struct {
