@@ -20,7 +20,7 @@ The server SHALL NOT provide a default model, provider, base URL or credential.
 
 #### Scenario: A new installation
 - **WHEN** no operator wrote a connection
-- **THEN** `GET /api/agent/connection` answers 404
+- **THEN** `GET /api/agent/connection` answers 404 with the code `agent-connection.not-connected`
 
 ### Requirement: A credential is a secret item
 The server SHALL keep each credential as a sealed secret item of the scope `@server`. The document SHALL hold a reference only. No route SHALL answer a value.
