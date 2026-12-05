@@ -35,6 +35,8 @@ These are decisions of the project owner. An ADR records them when this RFC is a
 2. **Approvals of previews (owner, 2026-12-05).** Approval rules for previews work like the approvals of a change. The default approvers are the unit administrators and the unit owners. A team can configure them.
 3. **Where the rules live (owner, 2026-12-05).** The rules live as in Pulumi ESC: in a profile, or in the repository. A rule from the repository is read only from the protected branch. The server never reads it from the branch under review.
 
+4. **The path allowlist and validation are separate (owner, 2026-12-05).** The path allowlist comes from OpenDustpan, separate from any validation. The server enforces it. A branch that touches a path outside the input paths needs a preview approval. The CI and the validators of the team keep running from the branch of the review request, as today. They do not have to load from the protected branch. The reason is usability. A validator that loads only from the protected branch blocks each legitimate change to that validator.
+
 Direction 3 conflicts with ADR 230 decision 1 and ADR 222 decision 6 (both owner). See "ADR check".
 
 ## Options
@@ -79,26 +81,27 @@ Option 4. The items below are a proposal, not decisions.
 ### Validation of input values
 
 10. Validation of the input values must finish before the profiles open. A value can redirect a provider endpoint or a URL, and so send the key out.
-11. Base: the rule names a required check. The check must pass on the exact commit SHA of the preview.
-12. The server accepts the check result only from a source that the branch cannot change:
-    - a named GitHub App;
-    - a workflow of the base branch;
-    - a check that branch protection requires.
-
-    The rule stores the source by its stable ID (ADR 362), never by a name.
-13. Follow-up: a schema on the server for each input file. The server then validates the values itself. The same schema can give an edit-inputs form in the console.
+11. The base is owner direction 4. The server enforces the path allowlist. The validators and the CI of the team run from the branch of the review request.
+12. Design: the validator files, the CI workflow files and the rule files are never input paths. The server refuses an input-path rule that matches one of them. So a branch that changes any of them needs a preview approval.
+13. A passing check from an unchanged validator thus has a meaning. A maintainer sees each change to the validation itself, because that change needs an approval.
+14. Optional: the rule can name a required check. When the rule names one, these conditions apply:
+    - The check must pass on the exact commit SHA of the preview.
+    - The server accepts only a check run from a named app ID. The rule stores the app by its stable ID (ADR 362), never by a name.
+    - The server never accepts a commit status. Any principal with write access can post a commit status through the API of the Git host.
+15. The allowlist and the approval rules live in a profile, or in the repository, read only from the protected branch (owner direction 3).
+16. Follow-up: a schema on the server for each input file. The server then validates the values itself. The same schema can give an edit-inputs form in the console.
 
 ### Approvals
 
-14. An approval of a preview uses an approval rule (ADR 225). The default approvers are the unit administrators and `unitOwners` (owner direction 2).
-15. An approval binds to the commit SHA. A new push resets it. ADR 299 decision 21 binds a trusted comment on a fork in the same way.
-16. The preview record names the reason that the preview ran:
+17. An approval of a preview uses an approval rule (ADR 225). The default approvers are the unit administrators and `unitOwners` (owner direction 2).
+18. An approval binds to the commit SHA. A new push resets it. ADR 299 decision 21 binds a trusted comment on a fork in the same way.
+19. The preview record names the reason that the preview ran:
     - the rule and the matched paths; or
     - the approver and the reasons of the classifier.
 
 ### Layers
 
-17. This gate is one layer. It stacks with these layers, and each one stays:
+20. This gate is one layer. It stacks with these layers, and each one stays:
     - the credential rule for each start of a plan (ADR 299 decision 20);
     - the OIDC claims of an issued token, where `ref_protected` already exists (ADR 205 decision 3). A cloud trust policy can refuse an unprotected ref;
     - `proxy-only` credentials for an untrusted source (ADR 353 decision 4 item 2);
@@ -106,8 +109,8 @@ Option 4. The items below are a proposal, not decisions.
 
 ### Residual risk
 
-18. A compromised version of a provider that is already in use passes the classifier. Its hash does not change in the diff.
-19. An approver role that is too narrow, or too wide, weakens the approval. The default (unit administrators and unit owners) can be wrong for a team.
+21. A compromised version of a provider that is already in use passes the classifier. Its hash does not change in the diff.
+22. An approver role that is too narrow, or too wide, weakens the approval. The default (unit administrators and unit owners) can be wrong for a team.
 
 ## Open questions
 
