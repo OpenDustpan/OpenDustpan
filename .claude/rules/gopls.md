@@ -24,3 +24,9 @@ wait or retry: use `go build`, `go vet` and `rg`.
 - Use `go_vulncheck` only after a change to `go.mod`. Do not use it at the start of a session. CI runs `make vuln`.
 - After `go_diagnostics` reports no errors, run `go test` on the changed packages. Do not run `go test ./...` unless
   the user asks for it.
+
+A hook (`scripts/code-tools-hook.py`) helps you use these tools:
+
+- The hook denies the first Grep in a session for a Go symbol name. Use `go_search` or `go_symbol_references` for
+  that name. If the gopls tools are not connected, send the same Grep again. It runs.
+- After your first edit of a Go file in a session, the hook reminds you to run `go_diagnostics` on that file.
