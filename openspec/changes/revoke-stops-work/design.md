@@ -2,20 +2,21 @@
 
 ADR 402 accepted RFC 139. Dusty acts in a Dusty session, on approvals, session approvals, approval rules and the autonomy level of the person. A standing object has a standing approval. An "allow for N hours" approval lives past the session. The end of each of these objects is a permission cut. The check lives in stored state that the server reads at each step, not in a cached allow verdict. The objects and their routes come from the re-written `person-delegates-dusty`. The denial entry comes from `every-step-audited`. The work that carries a session ID or a standing approval ID comes from a change that is a dependency to be written (see the proposal).
 
-Eight points have no ADR or RFC line that settles them. They are the open questions of the proposal. This design holds for each answer.
+Seven points have no ADR or RFC line that settles them. They are the open questions of the proposal. This design holds for each answer.
 
 ## Decisions
 
 1. **Stored state, checked at each step.** Each agent step runs the order of RFC 139 item 8 in the same transaction as the work claim or the write. An ended approval, rule or session matches no step. The step then falls to `ask`, or to `deny` with `approval-unavailable` when nobody can answer (RFC 139 item 9). The service holds no allow cache.
 2. **One reason for a standing object.** A standing object that an end disabled carries the reason `approval-ended` (RFC 139 item 21). The cause of the end (`revoked`, `expired`, `person-disabled`, `agent-disabled`, `grant-disabled` and the others) stays on the approval row and in the entry. The stop reason of a run at the end of its session is open question 7.
 3. **The hours approval has its own ends.** It ends at the grant time plus N hours, on revocation, and at each of the three causes of ADR 402 decision 3: an administrator disables the person, the agent Dusty, or the namespace grant that the approval uses. The disable transaction ends each hours approval that the disabled object touches, and writes one entry for each with the cause and the approval ID. A sign-out and the end of the Dusty session do not end it. The stored shape is open question 6.
+3a. **An "allow always" approval ends at the same three causes.** ADR 402 decision 8 (owner, 2026-12-05). The disable of the person or of Dusty ends each "allow always" approval that it touches, in the same transaction. The revoke of the namespace grant ends each one that uses the grant, in the same transaction. Each end writes one entry with the cause and the approval ID.
 4. **A confirmed phase follows the setting.** At the next call with a job token, the check reads the effective value of the setting of ADR 354 decision 2. With the recommended value, a phase that the person confirmed finishes, no new phase starts and a phase that was not confirmed stops. The setting shape is open question 1.
 5. **Fail closed.** A store error while the server reads an approval or a rule gives `ask`, and `deny` with `approval-unavailable` when nobody can answer (RFC 139 item 9). In a database gap the answer is 503 with `Retry-After: 5` (ADR 298 decision 2).
 6. **The agent cannot end an approval.** The end of an approval, a rule or a session has the agent class `never` (RFC 121 decision 20 (e)). This change adds a test that an agent request to these routes is refused.
 
 ## Structure
 
-The work types that carry a session or a standing approval hold its ID only. They get no field that decides liveness. The only way to a live value is the check of RFC 139 item 8. The disable of a person, an agent or a grant ends the hours approvals in its own transaction, so that no hours approval outlives the object that it uses.
+The work types that carry a session or a standing approval hold its ID only. They get no field that decides liveness. The only way to a live value is the check of RFC 139 item 8. The disable of a person, an agent or a grant ends the hours approvals in its own transaction. The disable of a person or an agent, and the revoke of a grant, end the "allow always" approvals in their own transaction. So no such approval outlives the object that it uses.
 
 ## Risks
 
@@ -30,7 +31,7 @@ The work types that carry a session or a standing approval hold its ID only. The
 | Layer | Guard | Hostile test |
 | --- | --- | --- |
 | service | The service runs the check in the same transaction as the claim, holds no allow cache, and gives `deny` with `approval-unavailable` when the object ended and nobody can answer. | End the approval between the claim read and the tool write. The write is refused and the entry names the approval ID and the cause. |
-| disable path | The disable of a person, of the agent Dusty and of a namespace grant ends each hours approval that it touches, in the same transaction. | Disable each of the three objects in turn while an hours approval is live. The next step under it is not allowed, and one entry with the cause and the approval ID exists. |
+| disable path | The disable of a person, of the agent Dusty and of a namespace grant, end each hours approval that they touch. The disable of a person or of Dusty, and the revoke of a namespace grant, end each "allow always" approval that they touch. Each end is in the same transaction. | Disable each of the three objects in turn while an hours approval is live. Disable the person, disable Dusty and revoke the grant in turn while an "allow always" approval is live. The next step under each is not allowed, and one entry with the cause and the approval ID exists for each. |
 | HTTP handler | The handler checks at the point of use for the object of the request and fails closed on a store error. | Send one agent step after the end with a valid credential and no live session. The handler answers 403 `approval-unavailable` and writes the entry. With the database blocked, it answers 503. |
 | port adapter | The store adapter maps an ended row to "no match" and a store error to an error. It stores no verdict. | Replay the bytes of an earlier allow answer after the end. The adapter returns no match and the step is not allowed. |
 | end routes | The agent class `never` refuses a request of an agent to end an approval, a rule or a session. | Send an end request with the credential of an agent. It is refused, no row changes and a denial entry exists. |

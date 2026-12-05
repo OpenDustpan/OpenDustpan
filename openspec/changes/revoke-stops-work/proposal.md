@@ -35,6 +35,7 @@ Evidence for the claims above:
 - The end of a Dusty session (RFC 139 item 5) ends each session approval and each unused "allow once" approval of the session. A Dusty run of the session ends at its next step or before its next tool call. Its stop reason is open question 7.
 - The end of a standing approval (expiry, delete or revoke) disables each standing object that it covers, with the reason `approval-ended` (RFC 139 item 21). A job that the object would start does not start.
 - An "allow for N hours" approval ends at the grant time plus N hours, or earlier on revocation (ADR 402 decision 3). It also ends earlier at each of three causes (ADR 402 decision 3): an administrator disables the person, the agent Dusty, or the namespace grant that the approval uses. Each end writes one audit entry with the cause and the approval ID. A sign-out or the end of the Dusty session does not end it.
+- An "allow always" approval ends at the same three causes (ADR 402 decision 8, owner, 2026-12-05): an administrator disables the person, disables Dusty, or revokes the namespace grant. Each end writes one audit entry with the cause and the approval ID.
 - A running phase gets the result of the check at its next call with the job token, with the rule of ADR 354 decision 2 as ADR 402 extends it. An installation setting holds this behavior. The API shows the effective value (open question 1).
 - Each denial writes one audit entry that names the agent, the session, the approval ID and the cause. The shape is the one of `every-step-audited`.
 - An agent never ends an approval, a rule or a session of a person. The action has the agent class `never` (RFC 121 decision 20 (e), kept by RFC 139 item 9). A request of an agent is refused and written as a denial.
@@ -46,7 +47,6 @@ Out of scope:
 - The agent audit entry shape and the chain check. They are in `every-step-audited`.
 - Drafting and confirming a change order. They are in `dusty-proposes-change-order` and `person-confirms`.
 - The notices before the expiry of a standing approval (RFC 121 decision 15, kept by RFC 139 item 21).
-- Whether an "allow always" rule also ends when the person, the agent or the grant is disabled. ADR 402 decision 3 says "the same as an "allow always" rule". RFC 139 item 12 does not write this rule for an "allow always" rule. Open question 8.
 
 Depends on:
 
@@ -124,7 +124,7 @@ Each quote is copied from the file in `docs/adr/`. The owner tags, the "Changed 
 
 ## Open questions
 
-Open questions: 8, parked
+Open questions: 7, parked
 
 The questions below are not decided. No ADR line and no RFC line settles them. The owner decides each one. This change is not spec-ready until each one has an answer in a repository record.
 
@@ -156,13 +156,9 @@ The questions below are not decided. No ADR line and no RFC line settles them. T
    - (a) The NEW reason `session-ended`, with the cause of the session end in the entry. Cost: one more reason in the GLOSSARY.
    - (b) The reason `approval-ended` for each end. Cost: a run that ended at sign-out shows "approval ended", which is not what the person did.
    - Decides: the owner.
-8. **Does an "allow always" rule end when an administrator disables the person, the agent Dusty or the namespace grant?** ADR 402 decision 3 says that an hours approval ends at these three causes "the same as an "allow always" rule". RFC 139 item 12 gives the lifetime of a rule as "Until the person deletes it, or its expiry". It does not name these causes. With (b), a disabled agent or person still cannot act, because each step checks the grants of the person and of Dusty first (RFC 139 item 18). Options:
-   - (a) Yes: each of the three causes ends each rule that it touches, with an entry. Cost: a person who is enabled again must make the rules again.
-   - (b) No: the rule stays and matches nothing while the person, the agent or the grant is disabled. Cost: a rule comes back to life when an administrator enables the object again.
-   - Decides: the owner. This change writes the three causes for the hours approval only.
-
 Questions considered and answered:
 
+- Does an "allow always" approval end when an administrator disables the person, the agent Dusty or the namespace grant? Yes. ADR 402 decision 8 (owner, 2026-12-05): "An 'allow always' approval ends when an administrator disables the person, disables Dusty, or revokes the namespace grant." Each end writes an audit entry that names the cause.
 - May an agent end an approval, a rule or a session of its person? No. RFC 121 decision 20 (e), kept by RFC 139 item 9.
 - Does a revoke undo a finished tool call? No. ADR 120 decision 19: "A cancel never undoes a change that a job applied."
 - What happens to a draft change order of the ended session? The change `dusty-proposes-change-order` owns it (its open question 3).

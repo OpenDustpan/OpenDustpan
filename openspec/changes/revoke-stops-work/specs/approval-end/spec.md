@@ -48,6 +48,22 @@ An "allow for N hours" approval SHALL end at the grant time plus N hours, on rev
 - **WHEN** the person signs out, or the Dusty session of the grant ends, before the expiry
 - **THEN** the hours approval stays live until its expiry or another end
 
+### Requirement: allow-always-approval-ends
+
+An "allow always" approval SHALL end when an administrator disables the person, disables the agent Dusty, or revokes the namespace grant that the approval uses. Each end SHALL write one audit entry with the cause and the approval ID.
+
+#### Scenario: always-approval-person-disabled
+- **WHEN** an administrator disables the person who holds a live "allow always" approval
+- **THEN** the approval ends, allows no later step, and one entry with the cause `person-disabled` and the approval ID exists
+
+#### Scenario: always-approval-agent-disabled
+- **WHEN** an administrator disables the agent Dusty while an "allow always" approval is live
+- **THEN** the approval ends, allows no later step, and one entry with the cause `agent-disabled` and the approval ID exists
+
+#### Scenario: always-approval-grant-revoked
+- **WHEN** an administrator revokes the namespace grant that a live "allow always" approval uses
+- **THEN** the approval ends, allows no later step, and one entry with the cause `grant-revoked` and the approval ID exists
+
 ### Requirement: standing-objects-stop-with-approval-ended
 
 When a standing approval ends, the server SHALL disable each standing object that it covers with the reason `approval-ended`, and SHALL start no job from it.
