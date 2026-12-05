@@ -85,7 +85,7 @@ func newGroupsGuard(t *testing.T, limit gate.AccessLimit) groupsGuard {
 		m := &members[i]
 		entry := storetest.ServerChange(time.Unix(0, 0), "principal:"+m.PrincipalID)
 
-		err = st.AddMember(t.Context(), *m, entry, nil)
+		err = st.AddMember(t.Context(), *m, entry, nil, nil)
 		if err != nil {
 			t.Fatalf("add %q to %q: %v", m.PrincipalID, m.GroupID, err)
 		}

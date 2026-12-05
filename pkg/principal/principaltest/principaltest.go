@@ -247,6 +247,10 @@ func mustDeleteGroup(t *testing.T, s principal.Store, id string) {
 	}
 }
 
+func allowMemberCheck() principal.MemberCheck {
+	return func(context.Context, principal.GroupReads) error { return nil }
+}
+
 func mustAddMember(t *testing.T, s principal.Store, groupID, principalID string) {
 	t.Helper()
 
@@ -254,7 +258,7 @@ func mustAddMember(t *testing.T, s principal.Store, groupID, principalID string)
 		AddedAt: at(1), SuspendedAt: time.Time{}, GroupID: groupID, PrincipalID: principalID,
 		Source: principal.MembershipSourceLocal, SourceID: "", State: principal.MembershipStateActive, Pinned: false,
 	}
-	if err := s.AddMember(t.Context(), m, entry(), nil); err != nil {
+	if err := s.AddMember(t.Context(), m, entry(), allowMemberCheck(), nil); err != nil {
 		t.Fatalf("add %q to %q: %v", principalID, groupID, err)
 	}
 }
@@ -945,7 +949,7 @@ func testActiveGroupNames(t *testing.T, s principal.Store) {
 		Source: principal.MembershipSourceLocal, SourceID: "",
 		State: principal.MembershipStateSuspended, Pinned: false,
 	}
-	if err := s.AddMember(ctx, suspended, entry(), nil); err != nil {
+	if err := s.AddMember(ctx, suspended, entry(), allowMemberCheck(), nil); err != nil {
 		t.Fatalf("add a suspended member: %v", err)
 	}
 
@@ -1012,9 +1016,8 @@ func testDuplicateMember(t *testing.T, s principal.Store) {
 			Source: principal.MembershipSourceLocal, SourceID: "", State: principal.MembershipStateActive,
 			Pinned: false,
 		},
-		entry(),
-		nil,
-	)
+		entry(), allowMemberCheck(), nil)
+
 	wantErr(t, "add a member twice", err, principal.ErrAlreadyExists)
 }
 
@@ -1031,9 +1034,8 @@ func testMemberMissing(t *testing.T, s principal.Store) {
 			Source: principal.MembershipSourceLocal, SourceID: "", State: principal.MembershipStateActive,
 			Pinned: false,
 		},
-		entry(),
-		nil,
-	)
+		entry(), allowMemberCheck(), nil)
+
 	wantErr(t, "add to a missing group", err, principal.ErrNotFound)
 
 	err = s.AddMember(
@@ -1043,9 +1045,8 @@ func testMemberMissing(t *testing.T, s principal.Store) {
 			Source: principal.MembershipSourceLocal, SourceID: "", State: principal.MembershipStateActive,
 			Pinned: false,
 		},
-		entry(),
-		nil,
-	)
+		entry(), allowMemberCheck(), nil)
+
 	wantErr(t, "add a missing principal", err, principal.ErrNotFound)
 }
 
@@ -1128,9 +1129,8 @@ func testDeletedPrincipalHistory(t *testing.T, s principal.Store) {
 			Source: principal.MembershipSourceLocal, SourceID: "", State: principal.MembershipStateActive,
 			Pinned: false,
 		},
-		entry(),
-		nil,
-	)
+		entry(), allowMemberCheck(), nil)
+
 	wantErr(t, "add a deleted principal", err, principal.ErrNotFound)
 
 	mustCreateGroup(t, s, newGroup("grp-2", "dev"))
@@ -1161,7 +1161,7 @@ func testRejoin(t *testing.T, s principal.Store) {
 		AddedAt: at(4), SuspendedAt: time.Time{}, GroupID: "grp-1", PrincipalID: "prn-1",
 		Source: principal.MembershipSourceLocal, SourceID: "", State: principal.MembershipStateActive, Pinned: false,
 	}
-	if err = s.AddMember(t.Context(), m, entry(), nil); err != nil {
+	if err = s.AddMember(t.Context(), m, entry(), allowMemberCheck(), nil); err != nil {
 		t.Fatalf("join again: %v", err)
 	}
 
@@ -1367,9 +1367,8 @@ func testRefusedEntryChangesNothing(t *testing.T, s principal.Store) {
 					Source: principal.MembershipSourceLocal, SourceID: "", State: principal.MembershipStateActive,
 					Pinned: false,
 				},
-				refused(),
-				nil,
-			)
+				refused(), allowMemberCheck(), nil)
+
 		}, "add member"},
 	}
 
@@ -1543,7 +1542,8 @@ func testDirectoryGroup(t *testing.T, s principal.Store) {
 	err = s.AddMember(ctx, principal.Membership{
 		AddedAt: at(1), SuspendedAt: time.Time{}, GroupID: "grp-1", PrincipalID: "prn-1",
 		Source: principal.MembershipSourceLocal, SourceID: "", State: principal.MembershipStateActive, Pinned: false,
-	}, entry(), nil)
+	}, entry(), allowMemberCheck(), nil)
+
 	wantErr(t, "add to a directory group", err, principal.ErrManagedByDirectory)
 
 	if err == nil || !strings.Contains(err.Error(), "ldap") {
@@ -1599,7 +1599,7 @@ func seedSourceStateMembers(t *testing.T, s principal.Store) {
 		State: principal.MembershipStateActive, Pinned: false,
 	}
 
-	if err := s.AddMember(ctx, scim, entry(), nil); err != nil {
+	if err := s.AddMember(ctx, scim, entry(), allowMemberCheck(), nil); err != nil {
 		t.Fatalf("add a membership from scim: %v", err)
 	}
 
@@ -1609,7 +1609,7 @@ func seedSourceStateMembers(t *testing.T, s principal.Store) {
 		State: principal.MembershipStateSuspended, Pinned: true,
 	}
 
-	if err := s.AddMember(ctx, claimed, entry(), nil); err != nil {
+	if err := s.AddMember(ctx, claimed, entry(), allowMemberCheck(), nil); err != nil {
 		t.Fatalf("add a suspended membership from a claim: %v", err)
 	}
 }
@@ -1678,7 +1678,7 @@ func testLocalMembershipDefaults(t *testing.T, s principal.Store) {
 		AddedAt: at(1), SuspendedAt: time.Time{}, GroupID: "grp-1", PrincipalID: "prn-1",
 		Source: principal.MembershipSourceLocal, SourceID: "", State: principal.MembershipStateActive, Pinned: false,
 	}
-	if err := s.AddMember(ctx, m, entry(), nil); err != nil {
+	if err := s.AddMember(ctx, m, entry(), allowMemberCheck(), nil); err != nil {
 		t.Fatalf("add a local membership: %v", err)
 	}
 
@@ -1691,7 +1691,7 @@ func testLocalMembershipDefaults(t *testing.T, s principal.Store) {
 		AddedAt: at(2), SuspendedAt: time.Time{}, GroupID: "grp-2", PrincipalID: "prn-2",
 		Source: "", SourceID: "", State: "", Pinned: false,
 	}
-	if addErr := s.AddMember(ctx, empty, entry(), nil); addErr != nil {
+	if addErr := s.AddMember(ctx, empty, entry(), allowMemberCheck(), nil); addErr != nil {
 		t.Fatalf("add a membership with no source or state: %v", addErr)
 	}
 
@@ -1820,7 +1820,7 @@ func testInvalidMembership(t *testing.T, s principal.Store) {
 	}
 
 	for i := range cases {
-		err := s.AddMember(ctx, cases[i].m, entry(), nil)
+		err := s.AddMember(ctx, cases[i].m, entry(), allowMemberCheck(), nil)
 		wantErr(t, cases[i].name, err, principal.ErrInvalid)
 	}
 

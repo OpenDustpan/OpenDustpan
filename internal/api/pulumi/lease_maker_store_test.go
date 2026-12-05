@@ -88,7 +88,7 @@ func seedMakerGroup(t *testing.T, st *sqlite.Store, at time.Time) {
 		AddedAt: at, SuspendedAt: time.Time{}, GroupID: makerGroupID, PrincipalID: "prn-maker",
 		Source: principal.MembershipSourceLocal, SourceID: "", State: principal.MembershipStateActive, Pinned: false,
 	}
-	if err := st.AddMember(t.Context(), mem, storetest.ServerChange(at, "group:"+makerGroupID), nil); err != nil {
+	if err := st.AddMember(t.Context(), mem, storetest.ServerChange(at, "group:"+makerGroupID), nil, nil); err != nil {
 		t.Fatalf("add member: %v", err)
 	}
 }

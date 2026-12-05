@@ -485,7 +485,7 @@ func mustGroupMember(t *testing.T, s Store, id, principalID string) {
 		Source: "", SourceID: "", State: "", Pinned: false,
 	}
 
-	if err := s.AddMember(t.Context(), m, entry(principal.GroupRef(id)), nil); err != nil {
+	if err := s.AddMember(t.Context(), m, entry(principal.GroupRef(id)), allowMemberCheck(), nil); err != nil {
 		t.Fatalf("add %q to group %q: %v", principalID, id, err)
 	}
 }

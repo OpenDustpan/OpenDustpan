@@ -156,6 +156,15 @@ type GroupReads interface {
 	ActsAs(ctx context.Context, groupID string) ([]string, error)
 }
 
+// MemberCheck is a rule that a member add runs in its own transaction,
+// before the write changes anything. The store runs it after the write
+// holds its locks and after it finds the group and the principal, and
+// before the insert and the append of the audit entry. r reads in that
+// transaction, as the reads of a GrantCheck do. The value r also
+// implements access.GrantReads on the same transaction. An error refuses
+// the write: the write changes nothing and returns that error.
+type MemberCheck func(ctx context.Context, r GroupReads) error
+
 // MemberAudit returns the changes that a membership write adds to its
 // audit entry, from the reads of the transaction of the write.
 type MemberAudit func(ctx context.Context, r GroupReads) ([]audit.Change, error)
@@ -167,12 +176,12 @@ type MemberStore interface {
 	// AddMember persists m. It returns ErrNotFound when the group or the
 	// principal does not exist, ErrAlreadyExists when the principal is a
 	// member of the group, and ErrManagedByDirectory when the source of the
-	// group is not SourceLocal. When more is not nil, it runs more in the
-	// transaction of the write, after the write holds the lock that the
-	// writes of grants and roles take, and adds the changes that more
-	// returns to e before it appends e. An error from more refuses the
-	// write.
-	AddMember(ctx context.Context, m Membership, e audit.Entry, more MemberAudit) error
+	// group is not SourceLocal. It runs check as a MemberCheck runs. When
+	// check is nil, it returns ErrInvalid and writes nothing. When more is
+	// not nil, it runs more after check, in the same transaction, and adds
+	// the changes that more returns to e before it appends e. An error from
+	// check or from more refuses the write.
+	AddMember(ctx context.Context, m Membership, e audit.Entry, check MemberCheck, more MemberAudit) error
 	// RemoveMember ends the membership of the principal principalID in the
 	// group groupID, at e.At. It returns ErrNotFound when no such
 	// membership exists, ErrManagedByDirectory when the source of the

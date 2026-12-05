@@ -1870,6 +1870,10 @@ type allowAllReach struct{}
 
 func (allowAllReach) CheckGroupReach(context.Context, identity.Principal, string) error { return nil }
 
+func (allowAllReach) GroupReachCheck(identity.Principal, string) principal.MemberCheck {
+	return func(context.Context, principal.GroupReads) error { return nil }
+}
+
 // TestLastSiteAdministratorIsKept proves that each principal route that could end the
 // last site administrator answers 409 with a JSON error, changes nothing, and
 // leaves the administrator as it was.

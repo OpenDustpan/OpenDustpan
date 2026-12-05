@@ -59,6 +59,10 @@ type fakeReach struct{}
 
 func (fakeReach) CheckGroupReach(context.Context, identity.Principal, string) error { return nil }
 
+func (fakeReach) GroupReachCheck(identity.Principal, string) principal.MemberCheck {
+	return func(context.Context, principal.GroupReads) error { return nil }
+}
+
 // TestGuardChecksEveryChangeOfWhoHoldsGrants proves that a membership change,
 // a rename, a delete and an enable ask the Guard first, and that a refusal
 // changes nothing.

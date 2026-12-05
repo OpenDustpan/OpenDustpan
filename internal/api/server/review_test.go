@@ -596,7 +596,7 @@ func seedOpsGrants(t *testing.T, f accessFixture) {
 	}
 	joined := storetest.ServerChange(at, "group:grp-ops#member:prn-bob")
 
-	if err := f.store.AddMember(t.Context(), member, joined, nil); err != nil {
+	if err := f.store.AddMember(t.Context(), member, joined, nil, nil); err != nil {
 		t.Fatalf("seed member: %v", err)
 	}
 
@@ -695,7 +695,7 @@ func seedSuspendedReviewMember(t *testing.T, f accessFixture) {
 		State: principal.MembershipStateSuspended, Pinned: false,
 	}
 	joined := storetest.ServerChange(at, "group:grp-ops#member:prn-olga")
-	if err := f.store.AddMember(t.Context(), m, joined, nil); err != nil {
+	if err := f.store.AddMember(t.Context(), m, joined, nil, nil); err != nil {
 		t.Fatalf("seed suspended member: %v", err)
 	}
 }

@@ -839,7 +839,7 @@ func testGrantWaitsForMemberAudit(t *testing.T, a, b access.Store) {
 		AddedAt: at(2), SuspendedAt: time.Time{}, GroupID: "grp-1", PrincipalID: "prn-new",
 		Source: principal.MembershipSourceLocal, SourceID: "", State: principal.MembershipStateActive, Pinned: false,
 	}
-	if err := ps.AddMember(ctx, m, entry(), more); err != nil {
+	if err := ps.AddMember(ctx, m, entry(), nil, more); err != nil {
 		t.Fatalf("add member: %v", err)
 	}
 

@@ -536,14 +536,20 @@ func (s *Store) DeleteGroup(ctx context.Context, id string, e audit.Entry) error
 // principal, and runs more, in the same transaction as the insert. An empty source or state
 // defaults to local and active.
 func (s *Store) AddMember(
-	ctx context.Context, m principal.Membership, e audit.Entry, more principal.MemberAudit,
+	ctx context.Context, m principal.Membership, e audit.Entry, check principal.MemberCheck, more principal.MemberAudit,
 ) error {
 	if err := validServerEntry(e); err != nil {
 		return err
 	}
+	if check == nil {
+		return fmt.Errorf("%w: the member check is nil", principal.ErrInvalid)
+	}
 
 	return runServerAuditTx(ctx, s.inTx, func(tx serverAuditTx) error {
 		if err := groupAndPrincipalExist(ctx, tx.q, m.GroupID, m.PrincipalID); err != nil {
+			return err
+		}
+		if err := check(ctx, grantReads{q: tx.q}); err != nil {
 			return err
 		}
 

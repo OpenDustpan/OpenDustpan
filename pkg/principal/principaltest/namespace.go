@@ -255,7 +255,7 @@ func testNamespacePrincipalNoGroup(t *testing.T, s NamespaceStore) {
 	wantErr(
 		t,
 		"membership of a principal of a namespace",
-		s.AddMember(t.Context(), m, entry(), nil),
+		s.AddMember(t.Context(), m, entry(), allowMemberCheck(), nil),
 		principal.ErrInvalid,
 	)
 }

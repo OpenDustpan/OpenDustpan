@@ -53,7 +53,7 @@ func TestActiveMemberIgnoresAMembershipThatOutlivesItsGroup(t *testing.T) {
 		AddedAt: at, SuspendedAt: time.Time{}, GroupID: "grp-1", PrincipalID: "prn-1",
 		Source: principal.MembershipSourceLocal, SourceID: "", State: principal.MembershipStateActive, Pinned: false,
 	}
-	if err := s.AddMember(ctx, m, activeMemberEntry(), nil); err != nil {
+	if err := s.AddMember(ctx, m, activeMemberEntry(), nil, nil); err != nil {
 		t.Fatalf("add the member: %v", err)
 	}
 

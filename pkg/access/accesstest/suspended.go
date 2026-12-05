@@ -52,7 +52,7 @@ func testSuspendedMembershipGivesNoRights(t *testing.T, s access.Store) {
 		Source: principal.MembershipSourceSCIM, SourceID: "scim-token-1",
 		State: principal.MembershipStateSuspended, Pinned: false,
 	}
-	if err := ps.AddMember(ctx, suspended, entry(), nil); err != nil {
+	if err := ps.AddMember(ctx, suspended, entry(), nil, nil); err != nil {
 		t.Fatalf("add suspended member: %v", err)
 	}
 
@@ -61,7 +61,7 @@ func testSuspendedMembershipGivesNoRights(t *testing.T, s access.Store) {
 		Source: principal.MembershipSourceLocal, SourceID: "", State: principal.MembershipStateActive,
 		Pinned: false,
 	}
-	if err := ps.AddMember(ctx, active, entry(), nil); err != nil {
+	if err := ps.AddMember(ctx, active, entry(), nil, nil); err != nil {
 		t.Fatalf("add active member: %v", err)
 	}
 
@@ -115,7 +115,7 @@ func testReviewHistoryHidesSuspendedMember(t *testing.T, s access.Store) {
 		Source: principal.MembershipSourceSCIM, SourceID: "scim-token-1",
 		State: principal.MembershipStateSuspended, Pinned: false,
 	}
-	if err := ps.AddMember(ctx, suspended, entry(), nil); err != nil {
+	if err := ps.AddMember(ctx, suspended, entry(), nil, nil); err != nil {
 		t.Fatalf("add suspended member: %v", err)
 	}
 
@@ -124,7 +124,7 @@ func testReviewHistoryHidesSuspendedMember(t *testing.T, s access.Store) {
 		Source: principal.MembershipSourceLocal, SourceID: "", State: principal.MembershipStateActive,
 		Pinned: false,
 	}
-	if err := ps.AddMember(ctx, active, entry(), nil); err != nil {
+	if err := ps.AddMember(ctx, active, entry(), nil, nil); err != nil {
 		t.Fatalf("add active member: %v", err)
 	}
 

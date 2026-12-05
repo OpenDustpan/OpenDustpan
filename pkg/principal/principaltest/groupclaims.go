@@ -930,7 +930,7 @@ func addClaimMember(t *testing.T, s principal.Store, groupID, sourceID string, p
 		AddedAt: at(1), SuspendedAt: time.Time{}, GroupID: groupID, PrincipalID: claimPerson,
 		Source: claimSource, SourceID: sourceID, State: principal.MembershipStateActive, Pinned: pinned,
 	}
-	if err := s.AddMember(t.Context(), m, entry(), nil); err != nil {
+	if err := s.AddMember(t.Context(), m, entry(), allowMemberCheck(), nil); err != nil {
 		t.Fatalf("add the claim membership: %v", err)
 	}
 }

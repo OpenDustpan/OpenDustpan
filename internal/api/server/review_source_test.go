@@ -96,7 +96,7 @@ func seedBetaGroupGrant(t *testing.T, f accessFixture, at time.Time) {
 		State: principal.MembershipStateActive, Pinned: false,
 	}
 	joined := storetest.ServerChange(at, "group:grp-beta#member:prn-olga")
-	if memberErr := f.store.AddMember(t.Context(), member, joined, nil); memberErr != nil {
+	if memberErr := f.store.AddMember(t.Context(), member, joined, nil, nil); memberErr != nil {
 		t.Fatalf("seed member: %v", memberErr)
 	}
 

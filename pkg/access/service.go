@@ -1014,6 +1014,47 @@ func (s *Service) CheckGroupReach(ctx context.Context, caller identity.Principal
 	return nil
 }
 
+// GroupReachCheck implements principal.GroupReach. It returns a MemberCheck
+// that runs the same cover reads as CheckGroupReach in the member add
+// transaction.
+func (s *Service) GroupReachCheck(caller identity.Principal, groupID string) principal.MemberCheck {
+	return func(ctx context.Context, r principal.GroupReads) error {
+		if caller.Admin {
+			return nil
+		}
+		reads, ok := r.(GrantReads)
+		if !ok {
+			return fmt.Errorf("%w: the member add check cannot read grants in the write", identity.ErrDenied)
+		}
+		grants, err := reads.GrantsOf(ctx, Subject{Kind: SubjectGroup, ID: groupID})
+		if err != nil {
+			return fmt.Errorf("%w: read the grants of group %q: %w", identity.ErrDenied, groupID, err)
+		}
+		for i := range grants {
+			roles, err := reads.GetRoles(ctx, []string{grants[i].Role})
+			if err != nil {
+				return fmt.Errorf("%w: read the role %q: %w", identity.ErrDenied, grants[i].Role, err)
+			}
+			if len(roles) == 0 {
+				continue
+			}
+			role := roles[0]
+			for _, rr := range roles {
+				if rr.ID == grants[i].Role {
+					role = rr
+					break
+				}
+			}
+			chain := []identity.Object{grants[i].Object}
+			w, wctx := s.within(ctx, reads, grants[i].Object, chain)
+			if err := w.checkPrincipalReach(wctx, caller, grants[i].Object, role); err != nil {
+				return fmt.Errorf("%w: %w", identity.ErrDenied, err)
+			}
+		}
+		return nil
+	}
+}
+
 // CheckMove runs the escalation check of a move. A grant on the target that is
 // added after the check and before the move is written is not checked here.
 // Only a caller with manage-access on the collection can add a grant to it, and

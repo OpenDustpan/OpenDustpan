@@ -22,7 +22,7 @@ func addMemberInState(t *testing.T, s principal.Store, groupID, principalID stri
 		m.SuspendedAt = at(2)
 	}
 
-	if err := s.AddMember(t.Context(), m, entry(), nil); err != nil {
+	if err := s.AddMember(t.Context(), m, entry(), allowMemberCheck(), nil); err != nil {
 		t.Fatalf("add %q to %q as %s: %v", principalID, groupID, state, err)
 	}
 }

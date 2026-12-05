@@ -111,9 +111,9 @@ type racingMemberStore struct {
 	race func()
 }
 
-func (r racingMemberStore) AddMember(ctx context.Context, m principal.Membership, e audit.Entry, more principal.MemberAudit) error {
+func (r racingMemberStore) AddMember(ctx context.Context, m principal.Membership, e audit.Entry, check principal.MemberCheck, more principal.MemberAudit) error {
 	r.race()
-	return r.Store.AddMember(ctx, m, e, more)
+	return r.Store.AddMember(ctx, m, e, check, more)
 }
 
 func TestMemberAddCoverCheckedInWriteTransaction(t *testing.T) {

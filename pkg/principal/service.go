@@ -34,6 +34,10 @@ type GroupReach interface {
 	// grants of the group groupID reach, and when it cannot read what it
 	// needs.
 	CheckGroupReach(ctx context.Context, caller identity.Principal, groupID string) error
+	// GroupReachCheck returns the MemberCheck that a member add to the
+	// group groupID, by caller, runs in its write: the check of
+	// CheckGroupReach, with the reads of the transaction.
+	GroupReachCheck(caller identity.Principal, groupID string) MemberCheck
 }
 
 // Config holds the dependencies of a Service.
@@ -605,6 +609,10 @@ func (s *Service) AddMember(
 	// Defense in depth: the Guard checks the actions that the grants of the
 	// group give, in the transaction of the write, and the reach of the
 	// service principals that they reach is checked here, before the write.
+	// The same cover check runs again in the write transaction through the
+	// MemberCheck. This check stays so a non-covering caller is refused
+	// before the write takes a lock, and it does not rely on the check in
+	// the transaction.
 	if err := s.checkGroupReach(ctx, caller, groupID); err != nil {
 		return Membership{}, fmt.Errorf("add principal %q to group %q: %w", principalID, groupID, err)
 	}
@@ -652,11 +660,12 @@ func (s *Service) AddMember(
 		}
 
 		entry.Changes = append(entry.Changes, audit.Change{
-			Key: "tokenManagers", Old: nil, New: strings.Join(holders, ", "), Layer: "", TakesEffect: "",
-		})
+			Key: "tokenManagers", Old: nil, New: strings.Join(holders, ", "), Layer: "", TakesEffect: ""},
+		)
 	}
 
-	err := s.store.AddMember(ctx, m, entry, actsAsChange(groupID))
+	check := s.groupReachCheck(caller, groupID)
+	err := s.store.AddMember(ctx, m, entry, check, actsAsChange(groupID))
 	if errors.Is(err, ErrAlreadyExists) {
 		return Membership{}, fmt.Errorf("add principal %q to group %q: %w: the principal is a member of the group, "+
 			"or it left the group in this millisecond. If it is not a member, try again", principalID, groupID, err)
@@ -996,6 +1005,27 @@ func (s *Service) checkGroupReach(ctx context.Context, caller identity.Principal
 	}
 
 	return s.groupReach.CheckGroupReach(ctx, caller, groupID)
+}
+
+func (s *Service) groupReachCheck(caller identity.Principal, groupID string) MemberCheck {
+	// Defense in depth: NewService allows a missing GroupReach, for an
+	// installation that keeps no grants. This check stays so that a Service
+	// built any other way fails closed: without the port it allows only an
+	// administrator, like AdminOnlyGuard.
+	if s.groupReach == nil {
+		if caller.Admin {
+			return func(context.Context, GroupReads) error { return nil }
+		}
+
+		return func(context.Context, GroupReads) error {
+			return fmt.Errorf(
+				"%w: only an administrator adds a member when the server cannot check the reach of the group",
+				identity.ErrDenied,
+			)
+		}
+	}
+
+	return s.groupReach.GroupReachCheck(caller, groupID)
 }
 
 // existingSignIn returns the principal with the subject for a sign-in,
