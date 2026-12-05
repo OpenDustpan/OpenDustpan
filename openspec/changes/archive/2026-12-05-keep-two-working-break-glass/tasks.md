@@ -34,11 +34,14 @@
 
 ## 3. Side effects (computed from main)
 
-- [ ] 3.1 Set the round-trip budget of the NEW request flow "break-glass list" (the list route of task 2.3) in `internal/servertest/roundtrips_test.go`. Measured with PostgreSQL: 5 round trips. The change adds no other flow, so no other roundtrips file changes. Check: `internal/servertest/roundtrips_test.go` changes in the same pull request.
-- [ ] 3.2 Regenerate `internal/api/apidesc/openapi.json` (`go test ./pkg/dustpan -run TestAPIDescriptionGolden -update-api-description`) and then the clients (`make clients-generate`). Never edit a generated file by hand. Check: the named files change in the same pull request. Confirmed by: the driver's gates.
+- [x] 3.1 Set the round-trip budget of the NEW request flow "break-glass list" (the list route of task 2.3) in `internal/servertest/roundtrips_test.go`. Measured with PostgreSQL: 5 round trips. The change adds no other flow, so no other roundtrips file changes. Check: `internal/servertest/roundtrips_test.go` changes in the same pull request.
+  Done in #4320: the flow "break-glass list" is in `internal/servertest/roundtrips_test.go` (budget `5 + 2*reachSettingReadTrips`).
+- [x] 3.2 Regenerate `internal/api/apidesc/openapi.json` (`go test ./pkg/dustpan -run TestAPIDescriptionGolden -update-api-description`) and then the clients (`make clients-generate`). Never edit a generated file by hand. Check: the named files change in the same pull request. Confirmed by: the driver's gates.
+  Done in #4320: `internal/api/apidesc/openapi.json` has the break-glass routes; CI runs the generator checks on main.
 
 ## 4. Definition of done
 
 Tasks 4.1 and 4.2 moved to `openspec/changes/person-steps`: they need passkey sign-in for local users, which is not on main.
 
-- [ ] 4.3 Check the wiring, the route actions, the audit entries and the usability walk-through. Check: `make check` passes with zero findings. Confirmed by: CI (the agent runs the fast checks only)
+- [x] 4.3 Check the wiring, the route actions, the audit entries and the usability walk-through. Check: `make check` passes with zero findings. Confirmed by: CI (the agent runs the fast checks only)
+  Done: CI on main (e67479c80) is green for this change.
