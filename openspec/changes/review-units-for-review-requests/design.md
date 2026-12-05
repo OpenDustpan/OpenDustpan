@@ -4,7 +4,7 @@ The project owner decided on 5 December 2026 that Milestone 5 gives a temporary 
 
 Main already has the review request record (`pkg/reviewrequest`), the forge port with the review states (`pkg/forge`, `forge.ReviewClosed`) and the run triggers (`pkg/trigger`). The changes `start-plan-on-push-review`, `report-plans-on-review-request` and `pull-request-automation-first-slice` give the plan of each push, one status and one summary comment.
 
-Four points of this design wait for an answer. Each one names the part of the design that it changes. The change does not start until each point has an answer.
+Four points of this design waited for an answer. Each one names the part of the design that it changes. The owner answered points A and D on 5 December 2026 (ADR 407, Q55-1 and Q43-1). That ADR is in another pull request and not on main yet. Points B and C still wait. The change does not start until each point has an answer.
 
 ## Decisions
 
@@ -15,12 +15,15 @@ Four points of this design wait for an answer. Each one names the part of the de
 5. **The removal on close.** When the review request closes or merges, the server removes the review unit. The removal writes an audit entry with the review request, the source unit and the review unit. A removal that fails keeps the review unit, marks it `removal-failed` and shows it in the list of review units.
 6. **Plans of a review unit.** Each push to the review request starts a plan of the review unit through the job service, with the source kind `forge`. The rule of the namespace setting `reviewRequestPlans.profiles` applies to this plan. With the default `none`, the plan opens no profile.
 
+Answered (owner, 2026-12-05):
+
+- A. Whether the review unit applies with no person. Answer (ADR 407, Q55-1): yes, but only on the review units that the rule made, never on another unit. Every gate and every approval rule of the review unit applies to that apply. This amends ADR 267 decision 9. Decision 6 still gives plans only, because point B decides the credentials of an apply.
+- D. Whether a review unit also gets a destroy time as a safety net, and what stays after a removal. Answer (ADR 407, Q43-1): when a review unit gets a destroy time, its `afterDestroy` value is required and has no default. The server refuses a review unit without it. Q43-3 of the same ADR makes a timed destroy unavailable without a runner.
+
 Waits for an answer (from the open questions of the proposal):
 
-- A. Whether the review unit applies with no person. Decision 6 gives plans only until the answer.
 - B. Which profile credentials and secrets an apply or a destroy of the review unit gets.
 - C. Whether a review unit comes from a preview rule and a blueprint, or from the code location of the source unit. Decisions 1 and 2 follow the code location until the answer.
-- D. Whether a review unit also gets a destroy time as a safety net, and what stays after a removal.
 
 ## Structure
 
@@ -34,6 +37,7 @@ Waits for an answer (from the open questions of the proposal):
 - The code of a branch that is not protected runs in the plan of the review unit. The rule of `reviewRequestPlans.profiles` keeps the credentials away by default.
 - A review request from a fork on a public repository must never make a review unit.
 - A forgotten review unit costs money when an apply is allowed (point A). Decision 5 and point D cover the removal.
+- An apply with no person reaches a unit that the rule did not make. The apply slice, after point B, needs a guard on the stable ID of the review unit and a hostile test for it.
 
 ## Layers (defense in depth)
 

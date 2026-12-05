@@ -75,22 +75,21 @@ Each fact names its file, line and function on main. The change specifies only t
 
 Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the "Changed by" chain and the "Current rule" from `docs/adr/INDEX.md`. A decision is owner-tagged when its text carries "(owner)" or "(owner, ADR N)", or when the ADR records decisions of the project owner.
 
-No ADR is touched.
+**ADR 407: RFC answers of 2026-12-05** (owner, 2026-12-05). Another pull request writes this ADR now. It is not on main yet, so this check gives the decisions in short form and quotes no line.
+
+- Decision that applies: Q55-2.
+- Q55-2: a promotion commits an edit of the target and starts a plan under the gates. If a gate refuses the plan, the answer is 201. The decision record says why the plan stopped.
+- Effect: the provisional copy-as-edit answer of 14 November is now an owner decision. Design decisions 2 and 4 follow it.
+- Q55-1 (an apply with no person on the units that a preview rule made) does not apply here. This change starts plans only and has no preview rule.
+- Conflict: none.
 
 ## Open questions
 
 none
 
-Each question below has a provisional answer by the PM decision rule (a benchmark, no persona upset or an escape hatch, not wrong after a step back). The owner reviews them on 14 Nov. No provisional answer changes the words of an owner decision.
-
-1. Does the owner confirm the provisional copy-as-edit with 201 on gate refusal before RFC 55 is accepted?
-   - Options: Copy as a target edit with a write-back commit and a plan under milestone 5 gates; Copy as a direct settings write with no plan.
-   - Provisional decision (owner review 14 Nov): Copy as a target edit with a write-back commit and a plan under milestone 5 gates
-   - Reason: Copy as an edit keeps history, write-back, and gates; a direct write loses review and the record. Benchmark: AWS practice of change records with approval and rollback note
-   - Persona impact: Developer keeps a visible difference and a gated history in the recommended option. Escape hatch: If the owner rejects copy-as-edit, the promotion routes stay unused and the settings edit path is unchanged.
-
 Questions considered and answered:
 
+- Is a promotion an edit of the target, and does a gate refusal answer 201 with the edit kept? Yes (ADR 407, Q55-2, owner, 2026-12-05). The promotion commits the edit with a write-back commit and starts a plan under the milestone 5 gates. A gate refusal answers 201, and the decision record says why the plan stopped.
 - Does a comparison or promotion API already exist? No. The pack lists Blueprint e2e_count 0 and only e2e/unit_settings_test.go for write-back, so no comparison or promotion route exists and the behavior is new.
 - Does promotion need new gates? No. The roadmap step says the gates of milestone 5 apply, so promotion reuses the same gate evaluation as other edits and adds no new gate model.
 - Does comparison show effective values only or effective values plus source location? Effective values only. The glossary defines effective value as the value a job uses, so the comparison shows effective values with secret values masked.

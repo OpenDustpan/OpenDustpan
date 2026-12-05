@@ -171,6 +171,7 @@ When a gate refuses the promotion plan, the server SHALL keep the committed targ
 #### Scenario: promoteUnits keeps edit on gate refusal
 - **WHEN** a gate refuses the promotion plan
 - **THEN** the server keeps the committed target edit with its write-back commit and returns 201 with the decision record
+- **AND** the decision record names the gate that refused the plan and says why the plan stopped
 
 ### Requirement: Keep committed edit when plan fails to start
 
