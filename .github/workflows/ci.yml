@@ -64,8 +64,9 @@ concurrency:
 # - pull_request with the label full-ci: every job. The label applies from the
 #   next push to the pull request; a re-run reads the labels of the old event.
 # - pull_request that changes only docs or OpenSpec files: lint, semgrep and
-#   scan. lint holds docs-lint (with the check of openspec/specs) and the ADR
-#   index check.
+#   scan, plus e2e for a change of a page that the e2e tests read. lint holds
+#   docs-lint (with the check of openspec/specs), the ADR index check and the
+#   Go tests that compare code with the docs (make test-docs).
 # - other pull_request: lint, semgrep, golangci-lint, golangci-lint-journal,
 #   nilaway, go and scan, plus each suite whose own files changed.
 # A job that its condition skips reports "skipped", and a required check
@@ -124,14 +125,14 @@ jobs:
             case "$f" in
               .github/*|Makefile|go.mod|go.sum) run_all "$f changed" ;;
             esac
-            # Docs only: openspec/, .repowise/ and Markdown files at the root.
-            # Go tests read docs/: the route test reads docs/guides and
-            # docs/reference, and the ADR number test walks every .md file
-            # under docs/. So a path under docs/ is code. No Go code reads
-            # openspec/.
+            # Docs only: docs/, openspec/, .repowise/ and Markdown files at the
+            # root. The Go tests that compare code with a docs file run in the
+            # lint job (make test-docs), which runs on each event, so a change
+            # under docs/ needs no go job. The e2e page tests read docs/guides,
+            # docs/reference and README.md: the next case statement sets
+            # e2e=true for them.
             case "$f" in
-              docs/*) code=true ;;
-              openspec/*|.repowise/*) ;;
+              docs/*|openspec/*|.repowise/*) ;;
               */*) code=true ;;
               *.md) ;;
               *) code=true ;;
@@ -229,6 +230,10 @@ jobs:
         run: make openspec-validate
       - name: The release record checks pass
         run: make release-record-check
+      # The Go tests that compare code with a docs file. The go job does not
+      # run on a docs-only change, so they run here, on each event.
+      - name: The Go tests that read the docs pass
+        run: make test-docs
       # The files check reads the files that the change adds against the merge
       # base with main. It runs on pull requests and in the merge queue, so
       # every change that reaches main is checked. An earlier step can have
@@ -348,7 +353,8 @@ jobs:
   # tests were CPU-bound on the 4 cores of one runner (about 4000 s of test
   # time in a 20 minute step). scripts/go-test-shard.py gives each shard
   # about the same test time. Each shard has its own build cache entry. The
-  # go job below is the required check: it passes when each shard passes.
+  # S3 suite and the build run in the jobs go-s3 and go-build. The go job
+  # below is the required check: it passes when each of them passes.
   # The job has no name: key. GitHub does not expand the matrix of a skipped
   # job, so a name with a matrix expression shows as raw text there. The
   # default name shows "go-shard (1)" for a shard and "go-shard" when skipped.
@@ -381,8 +387,39 @@ jobs:
           --shm-size=1g
           --health-cmd "pg_isready -U postgres"
           --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      # Until a shard has a build cache entry of its own, it restores the entry
+      # of the go job from before the shards.
+      GO_CACHE_FROM: go
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: ./.github/actions/go-cache-restore
+        with:
+          name: go-shard-${{ matrix.shard }}
+      # Pushes and pull requests use the test cache. The schedule runs every
+      # package again (GO_TEST_COUNT=-count=1). The two store packages run in
+      # the store jobs.
+      - name: Test
+        env:
+          DUSTPAN_TEST_POSTGRES_URL: postgres://postgres:postgres@localhost:${{ job.services.postgres.ports['5432'] }}/postgres?sslmode=disable
+        run: make test-ci-other GO_TEST_SHARD=${{ matrix.shard }}/${{ strategy.job-total }} ${{ github.event_name == 'schedule' && 'GO_TEST_COUNT=-count=1' || '' }}
+      - uses: ./.github/actions/go-cache-save
+        if: ${{ !cancelled() }}
+
+  # The S3 conformance suite of pkg/blob/s3, against a RustFS server.
+  go-s3:
+    name: go (S3 suite)
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    services:
       # The S3-compatible server of the pkg/blob/s3 suite: RustFS 1.0.4. The
-      # digest pins the image, as for postgres above. The access key and the
+      # digest pins the image, as for postgres in the shards. The access key and the
       # secret key are fixed test values, not secrets: the container lives
       # only for this job and holds only test objects. A pull request from a
       # fork gets no repository secret, so a secret would skip the suite there.
@@ -400,9 +437,6 @@ jobs:
     # The four variables turn on TestConformance of pkg/blob/s3. Without them,
     # the suite skips.
     env:
-      # Until a shard has a build cache entry of its own, it restores the entry
-      # of the go job from before the shards.
-      GO_CACHE_FROM: go
       DUSTPAN_TEST_S3_ENDPOINT: http://localhost:9000
       DUSTPAN_TEST_S3_BUCKET: dustpan-ci-s3
       DUSTPAN_TEST_S3_ACCESS_KEY: dustpan-test
@@ -414,8 +448,6 @@ jobs:
           go-version-file: go.mod
           cache: false
       - uses: ./.github/actions/go-cache-restore
-        with:
-          name: go-shard-${{ matrix.shard }}
       # The AWS CLI is on the runner image, so this step needs no action and
       # no tool in the repository. The suite does not make its bucket: the
       # store under test has no bucket operation. A bucket that this account
@@ -432,20 +464,12 @@ jobs:
               *) echo "$out" >&2; exit 1 ;;
             esac
           fi
-      # Pushes and pull requests use the test cache. The schedule runs every
-      # package again (GO_TEST_COUNT=-count=1). The two store packages run in
-      # the store jobs.
-      - name: Test
-        env:
-          DUSTPAN_TEST_POSTGRES_URL: postgres://postgres:postgres@localhost:${{ job.services.postgres.ports['5432'] }}/postgres?sslmode=disable
-        run: make test-ci-other GO_TEST_SHARD=${{ matrix.shard }}/${{ strategy.job-total }} ${{ github.event_name == 'schedule' && 'GO_TEST_COUNT=-count=1' || '' }}
-      # A skipped TestConformance passes the step above. This step runs the
-      # suite again against the server of this job (no test cache) and fails
-      # unless the top test passed. The pending cases of blobtest skip inside
-      # the suite and do not fail it; any other skip fails the step. Shard 1
-      # runs it and the build.
+      # The suite runs against the server of this job (no test cache) and
+      # the step fails unless the top test passed. The pending cases of
+      # blobtest skip inside the suite and do not fail it; any other skip
+      # fails the step. In the shards, the suite skips: they have no S3
+      # server.
       - name: The S3 suite ran and passed
-        if: ${{ matrix.shard == 1 }}
         shell: bash
         run: |
           go test -count=1 -run '^TestConformance$' -v ./pkg/blob/s3/ | tee "$RUNNER_TEMP/s3-suite.log"
@@ -466,30 +490,50 @@ jobs:
             echo "pkg/blob/s3 holds a SKIP line outside the pending cases" >&2
             exit 1
           fi
-      - name: Build
-        if: ${{ matrix.shard == 1 }}
-        run: go build ./cmd/opendustpan
       - uses: ./.github/actions/go-cache-save
         if: ${{ !cancelled() }}
 
-  # The required check of the go tests. It passes when each shard passed, or
-  # when the changes job skipped the shards. A check name of a matrix job
-  # holds the cell, so the required check is this job.
+  # The build of the server binary.
+  go-build:
+    name: go (build)
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: ./.github/actions/go-cache-restore
+      - name: Build
+        run: go build -o /var/tmp/opendustpan ./cmd/opendustpan
+      - uses: ./.github/actions/go-cache-save
+        if: ${{ !cancelled() }}
+
+  # The required check of the go tests. It passes when the shards, the S3
+  # suite and the build passed, or when the changes job skipped them. A check
+  # name of a matrix job holds the cell, so the required check is this job.
   go:
-    needs: go-shard
+    needs: [ go-shard, go-s3, go-build ]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
-      - name: Each shard passed
+      - name: Each part passed
         env:
           SHARDS: ${{ needs.go-shard.result }}
+          S3: ${{ needs.go-s3.result }}
+          BUILD: ${{ needs.go-build.result }}
         run: |
-          echo "the result of the shards: $SHARDS"
-          case "$SHARDS" in
-            success|skipped) ;;
-            *) echo "::error::a shard of the go tests did not pass ($SHARDS)"; exit 1 ;;
-          esac
+          echo "shards: $SHARDS, S3 suite: $S3, build: $BUILD"
+          for result in "$SHARDS" "$S3" "$BUILD"; do
+            case "$result" in
+              success|skipped) ;;
+              *) echo "::error::a part of the go job did not pass (shards $SHARDS, S3 suite $S3, build $BUILD)"; exit 1 ;;
+            esac
+          done
 
   # The benchmarks run once each, next to the go job. They need no database,
   # and a new commit is needed to change their result, so they do not run on
@@ -718,8 +762,38 @@ jobs:
           key: ${{ steps.scan-cache.outputs.cache-primary-key }}
       - name: Trivy scan
         run: make trivy
+      # Scan only the commits of the change, after its base commit. A full
+      # scan also reads the commits of every other branch that the checkout
+      # fetched, so a commit outside the change could fail it.
       - name: TruffleHog scan
-        run: make trufflehog
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_REF: ${{ github.base_ref }}
+          MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          case "$EVENT_NAME" in
+            pull_request)
+              if ! git check-ref-format --branch "$PR_BASE_REF" >/dev/null; then
+                echo "error: the base branch name is not valid" >&2
+                exit 1
+              fi
+              base="$(git merge-base HEAD "refs/remotes/origin/$PR_BASE_REF")"
+              ;;
+            merge_group) base="$MERGE_GROUP_BASE" ;;
+            push) base="$PUSH_BEFORE" ;;
+            *)
+              echo "error: no base commit for the event $EVENT_NAME" >&2
+              exit 1
+              ;;
+          esac
+          if ! [[ "$base" =~ ^[0-9a-f]{40}$ ]] || ! git cat-file -e "$base^{commit}"; then
+            echo "error: the base commit $base is not a commit in the checkout" >&2
+            exit 1
+          fi
+          echo "TruffleHog scans the commits after $base"
+          make trufflehog TRUFFLEHOG_BASE="$base"
       - uses: ./.github/actions/go-cache-save
         if: ${{ !cancelled() }}
 

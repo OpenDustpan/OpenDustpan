@@ -1,5 +1,9 @@
 Roadmap: `docs/roadmap.md:775` (A person confirms it).
 
+## Re-scope (ADR 402, 2026-12-05)
+
+ADR 402 accepted RFC 139. Dusty has no delegation now. The person who delegated is now the person of the Dusty session (ADR 402, extension of ADR 354 decision 1). A change order that Dusty drafts still waits for the confirmation of ADR 344 (RFC 139 item 23). The confirm is not an approval of RFC 139: no session approval, hours approval or rule confirms a draft, and an agent never confirms. This change keeps its scope and its four open questions, with the words of RFC 139.
+
 ## Why
 
 **Persona: developer.** A developer asks Dusty to draft a change and then confirms it before anything applies. Work moves only after a person says yes, and four-eyes still holds.
@@ -16,7 +20,7 @@ Errors the person may hit, and the one command that helps:
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
 | An agent tries to confirm | Refused and written as a denial entry. The error code is open question 4. | `GET /api/audit/entries` |
-| The delegator tries a second approval under a two-person rule | 403 with the existing error code `access.denied`. The answer names the approval rule and the setting `authorMayApprove`. | `GET /api/dustpan/v1/namespaces/{namespace}/approval-rules` |
+| The person of the Dusty session tries a second approval under a two-person rule | 403 with the existing error code `access.denied`. The answer names the approval rule and the setting `authorMayApprove`. | `GET /api/dustpan/v1/namespaces/{namespace}/approval-rules` |
 | A confirm needs a fresh step and the caller has none | 403 with the existing error code `mfa.fresh-step-required`, only when `freshAuthEnabled` is on (ADR 385 decision 2). | The enrollment page |
 
 Evidence for the claims above:
@@ -29,14 +33,14 @@ Evidence for the claims above:
 ## What Changes
 
 - Only a person confirms a draft of an agent. A request of an agent is refused and written as a denial entry (ADR 344 decision 2, RFC 121 decision 24).
-- The person who delegated may confirm (ADR 354 decision 1).
-- The person is the proposer, so four-eyes sees the person. Under `authorMayApprove` false the delegator is not a different second approver (RFC 121 decision 26).
+- The person of the Dusty session may confirm (ADR 354 decision 1, as ADR 402 extends it).
+- The person is the proposer, so four-eyes sees the person. Under `authorMayApprove` false the person of the Dusty session is not a different second approver (RFC 121 decision 26).
 - The confirmation writes its audit entry before any apply entry of the change (RFC 121 decision 51).
 - When `freshAuthEnabled` is on, the confirm needs a fresh step (ADR 385 decision 2 lists "a confirmation"). An access token never gives a fresh step (ADR 227 decision 6).
 
 Out of scope:
 
-- The delegation record, in `person-delegates-dusty`.
+- The Dusty session, the approvals and the rules, in the re-written `person-delegates-dusty`.
 - The draft, in `dusty-proposes-change-order`.
 - The audit entry shape, in `every-step-audited`.
 - The rules that bind a confirmation to a plan revision, the race of a new revision and a confirm, the cancel of a queued destroy, and the re-check of the grant of a confirmer. The earlier draft of this change specified them. They belong to the change order package, which is not on main, and this change could not verify an ADR line for each of them. They go to the change that makes the package.
@@ -44,7 +48,7 @@ Out of scope:
 
 Depends on:
 
-- `person-delegates-dusty`, `dusty-proposes-change-order` and `every-step-audited`.
+- `person-delegates-dusty` (re-written after ADR 402; the re-written change does not exist yet), `dusty-proposes-change-order` and `every-step-audited`.
 - The change that makes the change order package. It is a dependency to be written.
 
 ## Usability
@@ -52,7 +56,7 @@ Depends on:
 Where the path still costs the person time or surprises them:
 
 - The person may not see why a second approval is refused under `authorMayApprove` false. The refusal names the rule and the setting.
-- The delegator may expect one confirm to approve and apply. The console shows that a confirm and an approval are separate steps, if open question 2 keeps them separate.
+- The person of the Dusty session may expect one confirm to approve and apply. The console shows that a confirm and an approval are separate steps, if open question 2 keeps them separate.
 
 ## What main already does
 
@@ -79,7 +83,16 @@ Each quote is copied from the file in `docs/adr/`. The owner tags, the "Changed 
 
 - Quote, ADR 354 decision 1: "The person who delegated may confirm (owner, 2026-11-07)."
 - RFC 121 decision 24: a change order that an agent drafts waits for the ADR 344 confirmation. Decision 26: the person is the proposer, and four-eyes sees the person. Decision 27: "The agent never holds step-up. An agent never has a fresh authentication."
-- Current rule: this ADR. Conflict: none.
+- Changed by: ADR 402. Quote: "ADR 402 extends decision 1: the person who delegated is now the person of the Dusty session or of the standing approval."
+- Current rule: this ADR, with ADR 402. Conflict: none.
+
+**ADR 402: Dusty acts on short approvals, not on long delegations** (owner-tagged: "Records the decision of the project owner of 5 December 2026 on RFC 139").
+
+- Decisions that apply: 1 and 7 (current). Changed by: -. Chain to the end: none. Current rule: this ADR.
+- Quote, decision 1: "A person answers an approval request with one of the scopes "allow once", "allow for the session" and "allow always"."
+- Quote, decision 7: "Items 1 to 24 of the "Proposal" of RFC 139 apply."
+- Effect: RFC 139 item 23 keeps ADR 344: a change order that Dusty drafts waits for the confirmation of the person. An approval of RFC 139 allows a step of Dusty. It is not the confirm of ADR 344.
+- Conflict: none.
 
 **ADR 190: Change orders: an object above jobs** (decisions 4 and 14 are owner-tagged).
 
@@ -105,12 +118,13 @@ Open questions: 4, parked
 The questions below are not decided. No ADR line and no RFC line settles them. The owner decides each one.
 
 1. **What are the route, the action and the states of the confirm?** ADR 344 leaves the action name open, and no state of a draft is decided. The earlier draft invented a route, an action `changeorder:confirm` and the states `in-review` and `approved`. Options: (a) one action `changeorder:confirm` on the namespace; (b) the action on the unit. Cost of (b): a confirm of a plan with many units needs a grant on each. Decides: the owner.
-2. **Does a confirm count as an approval, or are they two steps?** The earlier draft said that the delegator confirms and then approves, and that the second approval is refused under `authorMayApprove` false. Options: (a) two steps, as the earlier draft; (b) one step, and the confirm is the approval of the person. Cost of (a): a second click. Cost of (b): the confirm and the four-eyes rule share one entry. Decides: the owner.
+2. **Does a confirm count as an approval, or are they two steps?** The earlier draft said that the person of the Dusty session confirms and then approves, and that the second approval is refused under `authorMayApprove` false. Options: (a) two steps, as the earlier draft; (b) one step, and the confirm is the approval of the person. Cost of (a): a second click. Cost of (b): the confirm and the four-eyes rule share one entry. Decides: the owner.
 3. **Which audit read route proves "no apply before confirm"?** Options: (a) `GET /api/audit/entries` with a filter on the object; (b) `GET /api/audit/export`. Cost of (b): the person reads a file and not a page. The scope that the caller needs is open too. Decides: the owner.
 4. **What is the answer to an agent that confirms?** Options: (a) the standard 403 `access.denied`; (b) a NEW code `changeorder.agent-confirm-refused` as the earlier draft said. Cost of (b): one more code. Decides: the owner.
 
 Questions considered and answered:
 
-- May the person who delegated confirm? Yes (ADR 354 decision 1). A different second person is needed only when the setting `authorMayApprove` is false.
+- May the person of the Dusty session confirm? Yes (ADR 354 decision 1, as ADR 402 extends it).
+- Does an "allow for the session", an "allow for N hours" or an "allow always" approval confirm a draft? No. RFC 139 item 23 keeps ADR 344, and the confirm is an act of the person. A different second person is needed only when the setting `authorMayApprove` is false.
 - May the agent confirm or approve? No (ADR 299 decision 35, RFC 121 decision 27).
 - Is a check of the jobs route enough for "no apply before confirm"? No. The audit log must show it too (roadmap step 3).

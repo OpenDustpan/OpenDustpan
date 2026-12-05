@@ -1,105 +1,57 @@
 ## ADDED Requirements
 
-### Requirement: fan-out history cause
+### Requirement: fan-out-audit-cause
 
-When a plan job or apply job created by terragrunt run-all fan-out writes a history entry, the server SHALL store the discovery job ID, the requesting principal stable ID, and the fixed reason value in that entry.
+The store SHALL write a cause block in the audit entry of each plan job and each apply job of a change order that a discovery job made: the change order ID, the revision, the discovery job ID, the stable ID of the requester, a copy of the subject of the requester and the reason `terragrunt run-all fan-out`. The store SHALL read these values from the change order row of the origin of the job, in the transaction of the entry. The cause block SHALL be in the hash of the entry.
 
-#### Scenario: Apply history names discovery, requester, and reason
-- **WHEN** a plan job or apply job created by terragrunt run-all fan-out writes its history entry
-- **THEN** the history entry carries the stable ID of the discovery job, the stable ID and subject copy of the principal that requested the wrapper job, and the fixed reason value.
+#### Scenario: The audit entry of an apply job shows the cause
+- **WHEN** a discovery job made a change order and its apply job for unit `a` ends
+- **THEN** `GET /api/audit/entries/{sequence}` of that job entry shows `cause` with the change order, the revision, the discovery job, the requester ID, the requester subject and the reason `terragrunt run-all fan-out`.
 
-### Requirement: fan-out audit cause
+#### Scenario: A changed cause fails the chain check
+- **WHEN** one cause field of a stored entry changes
+- **THEN** `GET /api/audit/check` reports that entry.
 
-When a plan job or apply job created by terragrunt run-all fan-out writes an audit entry, the server SHALL store the discovery job ID, the requesting principal stable ID, and the fixed reason value in that entry.
+### Requirement: fan-out-history-cause
 
-#### Scenario: Audit entry names discovery, requester, and reason
-- **WHEN** a plan job or apply job created by terragrunt run-all fan-out writes its audit entry
-- **THEN** the audit entry carries the stable ID of the discovery job, the stable ID and subject copy of the principal that requested the wrapper job, and the fixed reason value.
+The unit context SHALL show a cause on each history item of a plan job or an apply job of a change order that a discovery job made. The reader SHALL join the job of the item, its origin and its change order at read time. The server SHALL store no second copy of the cause for history.
 
-### Requirement: history cause readable
+#### Scenario: The history item of an apply shows the cause
+- **WHEN** the apply job of unit `a` made a state version
+- **THEN** `GET /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/context` shows the history item with `cause` and the change order, the revision, the discovery job, the requester ID and the reason.
 
-Where a caller with the existing unit read grant reads a fan-out history entry, the server SHALL return the stored discovery job ID, requesting principal ID with subject copy, and fixed reason.
+### Requirement: cause-from-server-only
 
-#### Scenario: History read returns stored cause
-- **WHEN** a caller with the existing unit read grant reads a fan-out history entry
-- **THEN** the read returns the stored discovery job ID, requesting principal ID with subject copy, and fixed reason.
+No client SHALL set a cause. The job start request SHALL have no `cause` field, and the server SHALL refuse a request that sends one.
 
-### Requirement: audit cause readable
+#### Scenario: A forged cause is refused
+- **WHEN** a client sends `POST /api/dustpan/v1/namespaces/{namespace}/jobs` with a `cause` field
+- **THEN** the server answers 400 with `request.body-invalid`, starts no job, and writes an audit entry with the outcome `failure` and no cause.
 
-Where a caller with the existing audit-read grant reads a fan-out audit entry, the server SHALL return the stored discovery job ID, requesting principal ID with subject copy, and fixed reason.
+#### Scenario: A partial cause is refused
+- **WHEN** the store builds a cause with an empty discovery job ID
+- **THEN** `audit.NewFanOutCause` fails with `audit.ErrInvalidCause`, and the store writes no entry with a partial cause.
 
-#### Scenario: Audit read returns stored cause
-- **WHEN** a caller with the existing audit-read grant reads a fan-out audit entry through the existing audit read
-- **THEN** the read returns the stored discovery job ID, requesting principal ID with subject copy, and fixed reason.
+### Requirement: cause-stable-ids
 
-### Requirement: stable identity across rename
+The cause SHALL name the change order, the jobs and the requester by stable ID. The subject copy in the audit entry SHALL be a label written once with the entry.
 
-Where fan-out provenance is stored, the server SHALL reference the discovery job and the requesting principal by stable ID rather than by name.
+#### Scenario: A rename and a removal keep the cause
+- **WHEN** the workspace of unit `a` is renamed and the requester is removed after the apply
+- **THEN** the audit entry shows the same IDs and the subject of the write time, and the history item shows the same IDs.
 
-#### Scenario: Principal rename keeps cause link
-- **WHEN** the requesting principal is renamed after a fan-out run
-- **THEN** the history and audit entries still resolve to the same discovery job ID and the same requesting principal ID.
+#### Scenario: A retry names the new revision
+- **WHEN** the developer attaches revision 2 after a failure and its apply jobs run
+- **THEN** their causes name the same change order and discovery job, and the revision 2.
 
-### Requirement: deleted principal keeps cause
+### Requirement: no-cause-outside-fan-out
 
-When the requesting principal is removed after a fan-out run, the server SHALL keep the stored discovery job ID and requesting principal ID with the subject copy from write time on each fan-out entry.
+An audit entry or a history item of a job with no origin, of a job of a change order with no discovery job, or of the discovery job itself SHALL have no cause.
 
-#### Scenario: Removed principal still resolves
-- **WHEN** the requesting principal is later removed
-- **THEN** the entries still carry the stored discovery job ID and requesting principal ID with the subject copy from write time under the same read grants with no erasure.
+#### Scenario: A job of a change order without discovery
+- **WHEN** an apply job of a change order that a person attached ends
+- **THEN** its audit entry and its history item have no `cause` key.
 
-### Requirement: service requester without subject
-
-When the requesting principal has no subject, the server SHALL store the discovery job ID, the requesting principal ID, an empty subject copy, and the fixed reason.
-
-#### Scenario: Runner requester stores empty subject copy
-- **WHEN** the requesting principal has no subject
-- **THEN** the entries carry the discovery job ID, the requesting principal ID, an empty subject copy, and the fixed reason.
-
-### Requirement: discovery job has no cause
-
-When the discovery job writes its audit entry, the server SHALL omit cause fields from that entry.
-
-#### Scenario: Discovery audit carries no cause
-- **WHEN** the discovery job writes its audit entry
-- **THEN** its audit entry carries no cause fields and no history entry exists for it.
-
-### Requirement: non-fan-out entries omit cause
-
-When a plan job or apply job not created by terragrunt run-all fan-out writes entries, the server SHALL omit cause fields from those entries.
-
-#### Scenario: Local apply has no cause
-- **WHEN** a plan job or apply job not created by fan-out writes its entries
-- **THEN** the history and audit entries carry no cause fields.
-
-### Requirement: retry keeps cause
-
-When the same fan-out plan job or apply job ID executes again, the server SHALL keep the same discovery job ID, requesting principal ID, and fixed reason on each written entry.
-
-#### Scenario: Re-execution keeps same cause
-- **WHEN** the same fan-out plan job or apply job ID executes again
-- **THEN** each written history and audit entry carries the same discovery job ID, requesting principal ID, and fixed reason.
-
-### Requirement: server sets cause
-
-When a job request includes client-supplied cause fields, the server SHALL ignore those fields and store only the server-computed cause.
-
-#### Scenario: Forged cause is ignored
-- **WHEN** a job request includes client-supplied cause fields
-- **THEN** the stored entry carries the server-computed discovery job ID and requesting principal ID.
-
-### Requirement: cause binding
-
-When a child job names a discovery job that is unknown, in another namespace, or not a discovery job, the server SHALL refuse the child job with the NEW error code job.cause-invalid.
-
-#### Scenario: Foreign discovery reference is refused
-- **WHEN** a child job names a discovery job that is unknown, in another namespace, or not a discovery job
-- **THEN** the server refuses the child job with the NEW error code job.cause-invalid and writes no history or audit entry.
-
-### Requirement: partial cause reads as absent
-
-When a history or audit row has any cause field null or empty, the server SHALL return no cause fields for that row.
-
-#### Scenario: Partial row shows no cause
-- **WHEN** a history or audit row has any cause field null or empty
-- **THEN** the read returns no cause fields.
+#### Scenario: The discovery job
+- **WHEN** a discovery job ends
+- **THEN** its audit entries have no `cause` key.

@@ -13,3 +13,7 @@ func CollectionUnitCapForTest(ctx context.Context, settings Settings) int {
 func BoundCollectionUnitCapForTest(n int) int {
 	return boundCollectionUnitCap(n)
 }
+
+// ErrNoReachReadInWriteForTest exposes the refusal of a reach read in a write
+// transaction to the black-box tests of the package.
+var ErrNoReachReadInWriteForTest = errNoReachReadInWrite

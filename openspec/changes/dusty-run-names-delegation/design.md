@@ -1,40 +1,41 @@
 ## Context
 
-Dusty acts for one person. A run records the person and the credential that started it, and the loop resolves both before each step and each tool call. RFC 121 decision 9 adds the delegation: the person consents once to a scope and a mode, and each run names that consent. This change puts the delegation into the run, into the resolve of each step, into the check of each tool call and into the audit entry. It also adds the parts a run needs to exist in a binary: the stored run, the routes and the wiring.
+Dusty acts for one person. A run records the person and the credential that started it, and the loop resolves both before each step and each tool call. ADR 402 accepted RFC 139: Dusty acts in a Dusty session (item 3), and each step needs an approval, a rule or the autonomy level of the person (items 6 to 8). This change puts the session into the run and into the resolve of each step. It puts the check order into each tool call, and the session and the approval ID into the audit entry. It also adds the parts a run needs to exist in a binary: the stored run, the routes and the wiring.
 
 ## Decisions
 
-1. **The run names one delegation.** `agent.Run` and `agent.NewRun` get a `DelegationID`. The start refuses an empty ID (`agent.delegation-required`) and refuses a delegation that is unknown, ended, of another person, for another agent, or not covering the namespace of the run (`agent.delegation-invalid`). The ID never changes for a run.
-2. **A start never comes from a delegated token.** The start route accepts a console session or a personal access token only (RFC 121 decision 9). A delegated token gets `agent.delegated-token-refused`.
-3. **One resolve for the credential and the delegation.** The `Credentials` port keeps its job. A new small port `Delegations` resolves a delegation ID to its person, agent, mode, expanded scope and end. The loop calls it at the start of each step and before each tool call, next to `Credentials.Resolve`. The run keeps no copy of the answer between steps. A delegation that ended returns `ErrDelegationEnded`, and the run ends with the NEW stop reason `delegation-ended`.
-4. **Both parts allow a tool call.** The `Toolset` allows a call only when the authorization of the person allows it and the expanded scope of the delegation lists the action on the object. The mode only selects the actions that the scope lists (RFC 121 decision 12). A refusal writes the entry of a denied call with the cause `delegation-scope`.
-5. **The audit block names the delegation.** The `agent/1` block already has a delegation ID. The loop sets it from the run for each call, with the credential kind `agent-run` (RFC 121 decision 44). The subject of the entry stays the person.
-6. **Stored runs.** One SQL adapter for each dialect implements `agent.RunStore`, and runs the conformance suite in `internal/agent/agenttest`. The table gets the column `delegation_id`. The schema stays one file for each dialect (no tag has shipped).
-7. **Routes.** The routes of the table of ADR 120 start, read, list and cancel a run. Each takes the same `agent:use` check as the tools. The start takes an idempotency key.
-8. **Wiring.** The server registers `agent.TurnKind` in its durable runner next to the reap kind, with the real `Credentials` and `Delegations`.
+1. **The run names one Dusty session.** `agent.Run` and `agent.NewRun` get a `SessionID`. The start refuses an empty ID (`agent.session-required`, NEW proposed) and refuses a session that is unknown, ended or of another person (`agent.session-invalid`, NEW proposed). The ID never changes for a run.
+2. **A start comes from a console session.** The start route accepts a console session only, until open question 3 has an answer. A token gets the existing authentication refusal.
+3. **One resolve for the credential and the session.** The `Credentials` port keeps its job. A new small port `Sessions` resolves a session ID to its person and its end. The loop calls it at the start of each step and before each tool call, next to `Credentials.Resolve`. The run keeps no copy of the answer between steps. A session that ended stops the run (stop reason: open question 2).
+4. **The check order allows a tool call.** A new small port `Approvals` runs the order of RFC 139 item 8 for the person, the action, the object and the argument digest. It returns `allow` with the ID of the object that allowed the step, `deny` with the cause, or `ask`. The `Toolset` runs a call only on `allow`, and only when the grants of the person and the ceiling grant of Dusty allow it too (RFC 139 item 18). On `ask` the turn records the approval request and waits. With no live session, `ask` becomes `deny` with `approval-unavailable` (RFC 139 item 9).
+5. **A destroy is always "allow once".** A destroy or a replacement of a stateful resource matches no session approval, hours approval or rule (RFC 139 item 14). The `Approvals` port returns `ask` for it unless an unused "allow once" approval with the same argument digest exists.
+6. **The audit block names the session and the approval.** The loop sets `agentSession` to the session ID and the seventh field to the approval ID that `Approvals` returned, with the credential kind `agent-run` (ADR 402 decision 5). The subject of the entry stays the person.
+7. **Stored runs.** One SQL adapter for each dialect implements `agent.RunStore`, and runs the conformance suite in `internal/agent/agenttest`. The table gets the column `session_id`. The schema stays one file for each dialect (no tag has shipped).
+8. **Routes.** The routes of the table of ADR 120 start, read, list and cancel a run. Each takes the same `agent:use` check as the tools. The start takes an idempotency key.
+9. **Wiring.** The server registers `agent.TurnKind` in its durable runner next to the reap kind, with the real `Credentials`, `Sessions` and `Approvals`.
 
 ## Structure
 
-`Delegations` is a port in `internal/agent`, small, and implemented by the delegation service of `person-delegates-dusty`. `Run.DelegationID` is set only by `RunStore.Create`. A run read has no setter. The loop gets the resolved delegation as a value in `TurnContext`, so a handler cannot keep it between steps.
+`Sessions` and `Approvals` are ports in `internal/agent`, small, and implemented by the service of the re-written `person-delegates-dusty`. `Run.SessionID` is set only by `RunStore.Create`. A run read has no setter. The loop gets the resolved session and the check result as values in `TurnContext`, so a handler cannot keep them between steps.
 
 ## Contract
 
-- `POST` start: body with `delegationId`, the prompt, the namespace and the optional limits. Answer: the run with `delegationId`, the person and the state.
-- `GET` run and list: both return `delegationId` and the stop reason. A list filter `delegationId` selects the runs of one delegation.
-- Stop reason `delegation-ended`: added to the list of `StopReason` values next to `credential-ended`.
-- Error codes (NEW): `agent.delegation-required`, `agent.delegation-invalid`, `agent.delegated-token-refused`.
+- `POST` start: body with `sessionId`, the prompt, the namespace and the optional limits. Answer: the run with `sessionId`, the person and the state.
+- `GET` run and list: both return `sessionId`, the state (with "waiting for approval") and the stop reason. A list filter `sessionId` selects the runs of one session.
+- Stop reason at the end of a session: open question 2.
+- Error codes (NEW, proposed): `agent.session-required`, `agent.session-invalid`.
 
 ## Risks
 
-- A delegation that ends during a model call lets that one model answer arrive. The run records it and ends before the tools step, so no tool runs.
-- A person who has no delegation cannot start a run, also on a one-person installation. The error names the list route. A later change may add a default. This change adds none (no hidden rule).
+- A session that ends during a model call lets that one model answer arrive. The run records it and ends before the tools step, so no tool runs.
+- A run that waits for an approval holds a turn. The wait ends at the end of the session, and the 15-minute life of an "allow once" request (RFC 139 item 12) does not extend it.
 
 ## Layers (defense in depth)
 
 | Layer | Guard | Hostile test |
 | --- | --- | --- |
-| Port adapter | `RunStore.Create` refuses an empty delegation ID and stores the ID with the run in the same transaction | `agenttest` case: create with an empty ID fails; the stored row keeps the ID |
-| Service | The start resolves the delegation: person, agent, end, namespace cover | table: unknown, ended, other person, other agent, other namespace |
-| Loop | Each step and each tool call resolve the delegation again | a revoke between steps ends the run with `delegation-ended` and no tool runs |
-| Toolset | A call needs the scope of the delegation and the grants of the person | a call outside the scope fails with the grants of the person intact |
-| HTTP handler | The start route refuses a delegated token and a break-glass session | a delegated token gets the 403 and writes no run |
+| Port adapter | `RunStore.Create` refuses an empty session ID and stores the ID with the run in the same transaction | `agenttest` case: create with an empty ID fails; the stored row keeps the ID |
+| Service | The start resolves the session: person, end | table: unknown, ended, other person |
+| Loop | Each step and each tool call resolve the session again | an end between steps ends the run and no tool runs |
+| Toolset | A call needs `allow` from the check order and the grants of the person and of Dusty | a call with no approval waits; a call with an approval and no grant of the person fails; a destroy under a session approval asks again |
+| HTTP handler | The start route refuses a token and a break-glass session | a token start gets the refusal and writes no run |

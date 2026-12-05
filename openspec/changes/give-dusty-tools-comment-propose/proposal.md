@@ -106,7 +106,7 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Changed by: ADR 129 extends decisions 6 and 7. Chain to the end: ADR 129, ADR 210, ADR 247, ADR 286.
 - Current rule: this ADR, with ADR 129.
 - Quote: "A new kind, `agent-tool`. Each tool call of each channel writes one entry of the kind `agent-tool`, also for a read, a denied call and a failed call."
-- Effect: Each call of the three tools writes one agent-tool entry with person as subject and dusty with delegation as agent.
+- Effect: Each call of the three tools writes one agent-tool entry with person as subject and dusty as agent. The agent block carries the approval ID of the step.
 - Conflict: none.
 
 **ADR 128: Agents in the job model and the history model** (not owner-tagged).
@@ -131,11 +131,21 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 **ADR 354: Agent principals, delegation and the kind agent** (owner-tagged (all decisions)).
 
-- Decisions that apply: 1 (current).
+- Decisions that apply: 1 (extended by ADR 402).
+- Changed by: ADR 402 changes decisions 3 and 6 and extends decisions 1 and 2. Chain to the end: ADR 402.
+- Current rule: this ADR, with ADR 402.
+- Quote: "The person who delegated (Alice) may confirm a change that her own agent proposed, by default."
+- Effect: The draft names the person as subject and dusty as agent. The person of the Dusty session confirms the draft under the change-order rules.
+- Conflict: none.
+
+**ADR 402: Dusty acts on short approvals, not on long delegations** (owner-tagged (all decisions)).
+
+- Decisions that apply: 5 (current), 7 (current), and the Changes item that extends ADR 354 decision 1.
 - Changed by: -. Chain to the end: none.
 - Current rule: this ADR.
-- Quote: "The person who delegated (Alice) may confirm a change that her own agent proposed, by default."
-- Effect: The draft names the person as subject and dusty with the delegation as agent. The person who delegated confirms the draft under the change-order rules.
+- Quote: "Extends ADR 354 decision 1: the person who delegated is now the person of the Dusty session or of the standing approval."
+- Quote, decision 5: "The seventh field is `approvalID`. It holds the stable ID of the object that allowed the step (ADR 362)."
+- Effect: The person of the Dusty session takes the place of the person who delegated. Each entry of the three tools carries `approvalID` in the agent block. The tools do not create, read or match an approval. The approval check of RFC 139 item 8 runs before each tool call in the run, which `dusty-run-names-delegation` owns.
 - Conflict: none.
 
 ## Open questions
@@ -145,7 +155,8 @@ none
 Questions considered and answered:
 
 - Can an agent approve? No. ADR 128 decision 10 refuses each verdict from an agent. No approve tool is added.
-- Who confirms a draft? The person who delegated confirms through the draft and confirm-draft routes of dusty-proposes-change-order, by ADR 354 decision 1.
+- Who confirms a draft? The person of the Dusty session confirms through the draft and confirm-draft routes of dusty-proposes-change-order, by ADR 354 decision 1 as ADR 402 extends it.
+- Does the open point of ADR 402 on the hours scope block this change? No. These tools do not match or store an approval.
 - Does the MCP endpoint gain resources or prompts? No. ADR 123 decision 2 offers tools only.
 - Does the catalog need a new ADR for the three tools? It had one: ADR 367 (owner, 2026-11-14) lets the catalog grow to 15 tools for these three tools, and TestCatalogSize moves to 8 to 15.
 

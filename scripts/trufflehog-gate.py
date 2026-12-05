@@ -13,10 +13,17 @@ The gate never prints the fields that can hold the secret: Raw, RawV2,
 Redacted and ExtraData. It replaces each control character in a printed
 field with a question mark and cuts the field to a fixed length.
 
+The scan covers only the commits after a base commit: the commit where the
+branch left the base branch. A full history scan also reads the commits of
+every other branch in the clone, so a commit that is not in the change can
+fail it.
+
 Usage:
-  trufflehog-gate.py scan -- <trufflehog command and arguments>
-      Runs the command with --json added and without --fail. Fails when a
-      result is verified, or when it stays unknown after the retries.
+  trufflehog-gate.py scan --base=<commit> -- <trufflehog command and arguments>
+      Runs the command with --json and --since-commit=<commit> added and
+      without --fail. The commit is a full 40-character hexadecimal object
+      name. Fails when a result is verified, or when it stays unknown after
+      the retries.
   trufflehog-gate.py --selftest
       Checks the decision table of this script.
 
@@ -24,6 +31,7 @@ Standard library only.
 """
 
 import json
+import re
 import subprocess
 import sys
 import unicodedata
@@ -33,6 +41,9 @@ MAX_RUNS = 3
 
 # Each field of a result message is cut to this many characters.
 MAX_FIELD = 200
+
+# A base commit is a full SHA-1 object name in lower case.
+BASE_PATTERN = re.compile(r"[0-9a-f]{40}")
 
 
 class ScanError(Exception):
@@ -60,6 +71,23 @@ def with_json(command):
     if "--json" not in args:
         args.append("--json")
     return args
+
+
+def with_base(command, base):
+    """Return the command with --since-commit=base added.
+
+    Return None when base is not a full lower-case hexadecimal object name, or
+    when the command already sets --since-commit.
+    """
+    # Defense in depth: the CI step checks the base commit too; this check
+    # stays so that a new caller cannot start a scan of the full history or
+    # pass an option in place of a commit.
+    if not BASE_PATTERN.fullmatch(base):
+        return None
+    for arg in command:
+        if arg == "--since-commit" or arg.startswith("--since-commit="):
+            return None
+    return command + ["--since-commit=" + base]
 
 
 def parse_results(text):
@@ -185,9 +213,18 @@ def decide(run):
     return 1, failure_lines(runs, [], unknown)
 
 
-def scan(command):
+def scan(base, command):
     """Run the gate over the given command and return its exit code."""
-    args = with_json(command)
+    args = with_base(command, base)
+    if args is None:
+        print(
+            "trufflehog-gate: the base commit %r is not a full 40-character object name, "
+            "or the command sets --since-commit. "
+            "Run: git fetch origin main" % safe_field(base),
+            file=sys.stderr,
+        )
+        return 2
+    args = with_json(args)
     code, lines = decide(lambda: run_command(args))
     for line in lines:
         print(line, file=sys.stderr)
@@ -460,6 +497,31 @@ def selftest():
     if args != ["trufflehog", "git", "file://.", "--results=verified,unknown", "--json"]:
         print("trufflehog-gate selftest: with_json gave %r" % (args,), file=sys.stderr)
         return 1
+    base = "0123456789abcdef0123456789abcdef01234567"
+    args = with_base(["trufflehog", "git", "file://."], base)
+    if args != ["trufflehog", "git", "file://.", "--since-commit=" + base]:
+        print("trufflehog-gate selftest: with_base gave %r" % (args,), file=sys.stderr)
+        return 1
+    for bad in [
+        "",
+        "HEAD",
+        "origin/main",
+        base[:39],
+        base + "0",
+        base.upper(),
+        "--branch=" + base[:31],
+        base[:39] + "\n",
+    ]:
+        if with_base(["trufflehog"], bad) is not None:
+            print("trufflehog-gate selftest: with_base accepted %r" % (bad,), file=sys.stderr)
+            return 1
+    for flag in [["--since-commit=" + base], ["--since-commit", base]]:
+        if with_base(["trufflehog"] + flag, base) is not None:
+            print(
+                "trufflehog-gate selftest: with_base accepted a second since-commit %r" % (flag,),
+                file=sys.stderr,
+            )
+            return 1
     if nested({"SourceMetadata": []}, "SourceMetadata", "Data", "Git", "file") != "":
         print("trufflehog-gate selftest: nested did not keep a non-mapping safe", file=sys.stderr)
         return 1
@@ -470,8 +532,8 @@ def selftest():
 def main(argv):
     if argv[1:] == ["--selftest"]:
         return selftest()
-    if len(argv) >= 4 and argv[1] == "scan" and argv[2] == "--":
-        return scan(argv[3:])
+    if len(argv) >= 5 and argv[1] == "scan" and argv[2].startswith("--base=") and argv[3] == "--":
+        return scan(argv[2][len("--base="):], argv[4:])
     print(__doc__, file=sys.stderr)
     return 2
 
