@@ -3045,3 +3045,9 @@ func fenceOf(t *testing.T, s BackupStore, ns namespace.Name) namespace.Fence {
 
 	return n.Fence()
 }
+
+// allowMemberCheck is the check of a store test that does not test the cover
+// check of the member add: it allows each add.
+func allowMemberCheck() principal.MemberCheck {
+	return func(context.Context, principal.GroupReads) error { return nil }
+}
