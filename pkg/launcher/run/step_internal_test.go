@@ -1011,12 +1011,17 @@ func TestResumeStepRefusesAFailedSave(t *testing.T) {
 
 	tr := newGuardTransport()
 	r := guardRun(t, tr, assignmentOf("", ""))
+	rec := &killRecorder{mu: sync.Mutex{}, calls: nil, pids: nil}
+	r.kill = rec.kill
+	r.processIdent = func(int) (processIdentity, error) {
+		return processIdentity{bootID: "0123abcd-0000", start: "42"}, nil
+	}
 
 	step := stepOf()
 	st := StepState{
 		Name: "step", State: stepRunning, ExitCode: -1, Reason: "", StartedAt: "2026-12-05T12:00:00Z",
-		FinishedAt: "", NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 0,
-		PidStart: "", BootID: "", Reported: false,
+		FinishedAt: "", NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 12345,
+		PidStart: "0123abcd-0000:42", BootID: "0123abcd-0000", Reported: false,
 	}
 
 	r.store.fault = func(op string) error {

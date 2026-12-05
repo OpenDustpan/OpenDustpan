@@ -112,29 +112,29 @@ func jobStepsValidate(_ context.Context, args []string, stdout, _ io.Writer) err
 	return nil
 }
 
-// readStepsFile reads the steps file at path. It refuses a file that is
-// larger than stepsFileLimit before it reads the bytes, so that the command
-// never holds a hostile file of any size in memory.
+// readStepsFile reads the steps file at path. It reads at most
+// stepsFileLimit+1 bytes and refuses a file that holds more than
+// stepsFileLimit bytes, so that the command never holds a hostile file of
+// any size in memory.
 func readStepsFile(path string) ([]byte, error) {
 	// The operator names the file, and the command only reads it. An os root
-	// on the directory holds the name inside it, so a path that leads out of
+	// on the directory holds the name inside it, so a name that leads out of
 	// the directory fails closed.
-	dir := os.DirFS(filepath.Dir(path))
-	name := filepath.Base(path)
-
-	file, err := dir.Open(name)
+	root, err := os.OpenRoot(filepath.Dir(path))
 	if err != nil {
 		return nil, &stepInvalidError{text: fmt.Sprintf("read %q: %v", path, err)}
 	}
 
-	// The reader stops at the limit, so a file of any size holds at most
-	// stepsFileLimit+1 bytes in memory and a file that grows during the read
-	// stops at the same bound.
+	file, err := root.Open(filepath.Base(path))
+	if err != nil {
+		return nil, &stepInvalidError{text: fmt.Sprintf("read %q: %v", path, errors.Join(err, root.Close()))}
+	}
+
 	// Defense in depth: the length check below is the refusal that a test
 	// proves; this reader stays so that a file of any size holds at most
 	// stepsFileLimit+1 bytes in memory, also when it grows during the read.
 	raw, err := io.ReadAll(io.LimitReader(file, stepsFileLimit+1))
-	closeErr := file.Close()
+	closeErr := errors.Join(file.Close(), root.Close())
 
 	if err != nil {
 		return nil, &stepInvalidError{text: fmt.Sprintf("read %q: %v", path, err)}

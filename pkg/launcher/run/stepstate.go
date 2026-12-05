@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"strconv"
@@ -30,6 +31,9 @@ const (
 	minStatFields       = 20
 	startFieldIndex     = 19
 	groupFieldIndex     = 2
+	// maxStepStateBytes bounds a state file. A valid state holds a few
+	// hundred bytes; the reason text is the longest field.
+	maxStepStateBytes = 64 * 1024
 )
 
 // Step state errors.
@@ -171,7 +175,7 @@ func (s *StepStore) loadLocked(name string) (StepState, error) {
 		return StepState{}, err
 	}
 
-	raw, err := s.root.ReadFile(file)
+	raw, err := s.readBounded(file)
 	if err != nil {
 		return StepState{}, fmt.Errorf("read the state of step %q: %w", name, err)
 	}
@@ -198,6 +202,33 @@ func (s *StepStore) loadLocked(name string) (StepState, error) {
 	}
 
 	return st, nil
+}
+
+// readBounded reads the state file called file. It reads at most
+// maxStepStateBytes+1 bytes and refuses a larger file, so that a hostile
+// file of any size never fills the memory of the launcher.
+func (s *StepStore) readBounded(file string) ([]byte, error) {
+	f, err := s.root.Open(file)
+	if err != nil {
+		return nil, fmt.Errorf("open the state file: %w", err)
+	}
+
+	raw, readErr := io.ReadAll(io.LimitReader(f, maxStepStateBytes+1))
+	closeErr := f.Close()
+
+	if readErr != nil {
+		return nil, fmt.Errorf("read the state file: %w", readErr)
+	}
+
+	if closeErr != nil {
+		return nil, fmt.Errorf("close the state file: %w", closeErr)
+	}
+
+	if len(raw) > maxStepStateBytes {
+		return nil, fmt.Errorf("%w: the file holds more than %d bytes", ErrStepState, maxStepStateBytes)
+	}
+
+	return raw, nil
 }
 
 // storeLocked writes the state of name. The caller holds mu.
@@ -391,25 +422,33 @@ func (s StepState) validateProcess() error {
 		return fmt.Errorf("%w: pid %d in state %q", ErrStepState, s.Pid, s.State)
 	}
 
+	// A running step with a process must name the boot and the start of that
+	// process. Without them a restart cannot tell the process group of the
+	// step from a group that has the same number.
+	if s.State == stepRunning && (s.BootID == "" || s.PidStart == "") {
+		return fmt.Errorf("%w: the running step has no process identity", ErrStepState)
+	}
+
 	if s.BootID != "" && !validBootID(s.BootID) {
 		return fmt.Errorf("%w: boot ID", ErrStepState)
 	}
 
+	return s.validatePidStart()
+}
+
+// validatePidStart checks the stored start of the process of a step.
+func (s StepState) validatePidStart() error {
 	if s.PidStart == "" {
 		return nil
 	}
 
 	boot, ok := bootIDIn(s.PidStart)
-	if !ok {
+	if !ok || !validPidStart(s.PidStart) {
 		return fmt.Errorf("%w: process start", ErrStepState)
 	}
 
 	if s.BootID != "" && s.BootID != boot {
 		return fmt.Errorf("%w: process start boot ID", ErrStepState)
-	}
-
-	if _, ok = startIn(s.PidStart); !ok {
-		return fmt.Errorf("%w: process start", ErrStepState)
 	}
 
 	return nil
@@ -460,20 +499,21 @@ func bootIDIn(pidStart string) (string, bool) {
 	return boot, true
 }
 
-// startIn returns the start time of the stored process start.
-func startIn(pidStart string) (string, bool) {
+// validPidStart reports whether pidStart has the form "<boot ID>:<digits>":
+// a start time is a decimal number.
+func validPidStart(pidStart string) bool {
 	_, start, ok := strings.Cut(pidStart, ":")
 	if !ok || start == "" {
-		return "", false
+		return false
 	}
 
 	for i := range len(start) {
 		if start[i] < '0' || start[i] > '9' {
-			return "", false
+			return false
 		}
 	}
 
-	return start, true
+	return true
 }
 
 // processIdentity is the identity of one process: the boot and the start
@@ -508,11 +548,19 @@ func readProcessIdentity(pid int) (processIdentity, error) {
 		return processIdentity{}, fmt.Errorf("open /proc: %w", err)
 	}
 
-	_, start, readErr := readGroupAndStart(root, pid)
+	group, start, readErr := readGroupAndStart(root, pid)
 
 	closeErr := root.Close()
 	if readErr != nil {
 		return processIdentity{}, readErr
+	}
+
+	// The stored pid names the leader of a group of its own. A group of 0
+	// or a group of another leader is not an identity that the launcher can
+	// use to end a group, so the read refuses it. A scan of the other
+	// processes skips such a stat file instead.
+	if group <= 0 {
+		return processIdentity{}, fmt.Errorf("%w: process group %d of pid %d", ErrStepState, group, pid)
 	}
 
 	if closeErr != nil {
@@ -574,23 +622,32 @@ func parseStat(raw []byte) (int, string, bool) {
 		return 0, "", false
 	}
 
+	// A process of another namespace, such as pid 1 of a container or a
+	// kernel thread, has the group 0. The stat file is valid: the caller
+	// decides what a group of 0 means.
 	group, err := strconv.Atoi(fields[groupFieldIndex])
-	if err != nil || group <= 0 {
+	if err != nil || group < 0 {
 		return 0, "", false
 	}
 
-	return group, fields[startFieldIndex], true
+	start := fields[startFieldIndex]
+	if !validPidStart(":" + start) {
+		return 0, "", false
+	}
+
+	return group, start, true
 }
 
 // scanGroupMembers returns the process IDs of root whose process group is
 // pgid. A failed read of a stat file fails the whole scan: a partial list
 // could let an orphan run. A process that ended during the scan is skipped.
 func scanGroupMembers(root *os.Root, pgid int) ([]int, error) {
-	// Defense in depth: parseStat refuses a stat file whose group is not
-	// positive, and endOrphan checks the stored pid; this check stays so
-	// that a caller cannot scan the launcher's own process group.
+	// Defense in depth: endOrphan checks the stored pid; this check stays so
+	// that a caller cannot scan the launcher's own process group. The scan
+	// fails and never answers with an empty list for a group that it did not
+	// scan.
 	if pgid <= 0 {
-		return nil, nil
+		return nil, fmt.Errorf("%w: process group %d", ErrStepState, pgid)
 	}
 
 	entries, err := fs.ReadDir(root.FS(), ".")

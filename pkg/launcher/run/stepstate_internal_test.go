@@ -561,12 +561,12 @@ func TestScanGroupMembersRefusesNonPositivePID(t *testing.T) {
 		t.Fatalf("scanGroupMembers = %v, want the one member 42 and not 0 or -1", members)
 	}
 
-	// A group id that is not positive is no group: the scan answers nil, not
-	// a partial list, before it reads any stat file.
+	// A group id that is not positive is no group: the scan fails before it
+	// reads any stat file, and it never answers with an empty list.
 	for _, pgid := range []int{0, -1} {
 		members, err = scanGroupMembers(root, pgid)
-		if err != nil || members != nil {
-			t.Fatalf("scanGroupMembers(%d) = %v, %v; want nil and no error", pgid, members, err)
+		if !errors.Is(err, ErrStepState) || members != nil {
+			t.Fatalf("scanGroupMembers(%d) = %v, %v; want ErrStepState and no list", pgid, members, err)
 		}
 	}
 }

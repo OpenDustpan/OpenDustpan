@@ -60,7 +60,10 @@ func TestOwnsGroupRefusesAnEmptyStoredIdentity(t *testing.T) {
 		NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 4242,
 		PidStart: ":", BootID: "", Reported: false,
 	}
-	r.endOrphan(&st)
+
+	if err := r.endOrphan(&st); !errors.Is(err, ErrStepState) {
+		t.Fatalf("endOrphan = %v, want ErrStepState", err)
+	}
 
 	if signals := rec.signals(); len(signals) != 0 {
 		t.Fatalf("signals = %v, want no kill for an empty stored identity", signals)
@@ -76,8 +79,8 @@ func TestProcessIDGuardsRefuseTheIDZero(t *testing.T) {
 		checkProcessIDGuard(t, pid)
 	}
 
-	if members, err := scanGroupMembers(guardRoot(t), 0); err != nil || len(members) != 0 {
-		t.Fatalf("scanGroupMembers(0) = %v, %v; want no member", members, err)
+	if members, err := scanGroupMembers(guardRoot(t), 0); !errors.Is(err, ErrStepState) || members != nil {
+		t.Fatalf("scanGroupMembers(0) = %v, %v; want ErrStepState and no member", members, err)
 	}
 }
 
@@ -161,7 +164,8 @@ func TestReadGroupAndStartRefusesAHostileStat(t *testing.T) {
 		{"19 fields", "42 (process) S 1 42 42 0 -1 0 0 0 0 0 0 0 0 0 0 0 42"},
 		// 20 fields, so the field count passes and the group check is the
 		// one that refuses the stat file.
-		{"group 0", "42 (process) S 1 0 42 0 -1 0 0 0 0 0 0 0 0 0 0 0 0 42 0"},
+		{"negative group", "42 (process) S 1 -5 42 0 -1 0 0 0 0 0 0 0 0 0 0 0 0 42 0"},
+		{"start with a letter", "42 (process) S 1 42 42 0 -1 0 0 0 0 0 0 0 0 0 0 0 0 0 4x"},
 	}
 
 	for _, tt := range tests {
@@ -214,7 +218,8 @@ func TestParseStatRefusesAMalformedFile(t *testing.T) {
 		{"19 fields", "42 (process) S 1 42 42 0 -1 0 0 0 0 0 0 0 0 0 0 0 42"},
 		// 20 fields, so the field count passes and the group check is the
 		// one that refuses the stat file.
-		{"group 0", "42 (process) S 1 0 42 0 -1 0 0 0 0 0 0 0 0 0 0 0 0 42 0"},
+		{"negative group", "42 (process) S 1 -5 42 0 -1 0 0 0 0 0 0 0 0 0 0 0 0 42 0"},
+		{"start with a letter", "42 (process) S 1 42 42 0 -1 0 0 0 0 0 0 0 0 0 0 0 0 0 4x"},
 	}
 
 	for _, tt := range tests {
@@ -279,7 +284,10 @@ func TestEndOrphanRefusesAPidBelowOne(t *testing.T) {
 		NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 0,
 		PidStart: "0123abcd-0000:42", BootID: "0123abcd-0000", Reported: false,
 	}
-	r.endOrphan(&st)
+
+	if err := r.endOrphan(&st); !errors.Is(err, ErrStepState) {
+		t.Fatalf("endOrphan = %v, want ErrStepState", err)
+	}
 
 	if signals := rec.signals(); len(signals) != 0 {
 		t.Fatalf("signals = %v, want no kill for pid 0", signals)
