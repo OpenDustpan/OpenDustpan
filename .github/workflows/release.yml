@@ -1,7 +1,10 @@
-# Release workflow: on a final version tag, build one multi-arch server
-# image and push the same digest to the forge container registry first and
-# then to Docker Hub, compare the digests, and push the Helm chart as an
-# OCI artifact to the forge container registry.
+# Release workflow: on a final version tag, build the four release archives
+# and SHA256SUMS and verify them, then build one multi-arch server image and
+# push the same digest to the forge container registry first and then to
+# Docker Hub, compare the digests, push the Helm chart as an OCI artifact to
+# the forge container registry, and last create a draft release that holds
+# the archives and SHA256SUMS. A person with release permission reviews the
+# draft and publishes it. The workflow never publishes a release.
 #
 # The Docker Hub push needs two push-only repository secrets,
 # DOCKERHUB_USERNAME and DOCKERHUB_TOKEN. Before the first run, a person
@@ -14,8 +17,8 @@
 #   gh api repos/docker/setup-qemu-action/commits/v3.7.0 --jq .sha
 #
 # The digest is shown in the workflow summary. It is not added to release
-# notes: the job grants contents:read, and editing a release needs
-# contents:write. The owner confirms that trade-off in the pull request.
+# notes: the publish job grants contents:read, and only the release-draft
+# job has contents:write.
 
 name: release
 
@@ -24,24 +27,104 @@ name: release
     tags:
       - "v*"
 
-permissions:
-  contents: read
-  packages: write
+# No job inherits a permission. Each job names its own.
+permissions: {}
 
 env:
   FORGE_IMAGE: ghcr.io/opendustpan/opendustpan
   HUB_IMAGE: docker.io/opendustpan/opendustpan
 
 jobs:
-  publish:
-    # The publish job runs only on a tag event in the main repository.
-    # Fork runs and pull_request runs stop here and read no token.
+  archives-build:
+    # Same guard as the publish job: a tag event in the main repository.
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.repository == 'OpenDustpan/OpenDustpan'
     runs-on: ubuntu-26.04
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.ref }}
+          persist-credentials: false
+
+      # Defense in depth: the job guard accepts each tag that starts with v,
+      # and the release tool has its own version allowlist; this step stays
+      # so that the job does not rely on the job guard or on the release tool.
+      - name: Check that the tag is a final version tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if ! grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' <<< "$TAG"; then
+            echo "::error::Not a final version tag (vX.Y.Z with no suffix). This run builds no archive."
+            exit 1
+          fi
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Build the archives and SHA256SUMS
+        env:
+          RELEASE_VERSION: ${{ github.ref_name }}
+          RELEASE_OUT: ${{ runner.temp }}/release
+        run: go run ./cmd/release build "$RELEASE_VERSION" "$RELEASE_OUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-archives
+          path: ${{ runner.temp }}/release/
+          retention-days: 3
+          if-no-files-found: error
+
+  archives-verify:
+    # Reads the files that the build job stored, not the build directory.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.repository == 'OpenDustpan/OpenDustpan'
+    needs: archives-build
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-archives
+          path: ${{ runner.temp }}/release
+
+      - name: Verify the archives and SHA256SUMS
+        env:
+          RELEASE_VERSION: ${{ github.ref_name }}
+          RELEASE_OUT: ${{ runner.temp }}/release
+        run: |
+          go run ./cmd/release verify "$RELEASE_VERSION" "$RELEASE_OUT"
+          # Defense in depth: the verify step compares each checksum too;
+          # this check stays so that the file that the next job uploads is
+          # checked by a second tool.
+          (cd "$RELEASE_OUT" && sha256sum --check --strict SHA256SUMS)
+
+  publish:
+    # The publish job runs only on a tag event in the main repository.
+    # Fork runs and pull_request runs stop here and read no token.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.repository == 'OpenDustpan/OpenDustpan'
+    needs: archives-verify
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
 
       - name: Check that the actor has release permission
         env:
@@ -62,7 +145,7 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          if ! echo "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+          if ! grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' <<< "$TAG"; then
             echo "::error::Not a final version tag (vX.Y.Z with no suffix). This run publishes no image."
             exit 1
           fi
@@ -154,27 +237,33 @@ jobs:
           fi
 
       - name: Build once and push to the forge container registry
-        if: env.MODE == 'build'
         env:
           TAG: ${{ github.ref_name }}
         run: |
+          if [ "$MODE" != "build" ]; then
+            exit 0
+          fi
           docker buildx build --platform linux/amd64,linux/arm64 --build-arg VERSION="${TAG}" --tag "${FORGE_IMAGE}:${TAG}" --push .
 
       - name: Push the same digest to Docker Hub
-        if: env.MODE == 'build' || env.MODE == 'complete-hub'
         env:
           TAG: ${{ github.ref_name }}
         run: |
+          if [ "$MODE" != "build" ] && [ "$MODE" != "complete-hub" ]; then
+            exit 0
+          fi
           if ! docker buildx imagetools create --tag "${HUB_IMAGE}:${TAG}" "${FORGE_IMAGE}:${TAG}"; then
             echo "::error::Docker Hub push failed with authentication denied. Rotate the token with: gh secret set DOCKERHUB_TOKEN --repo OpenDustpan/OpenDustpan"
             exit 1
           fi
 
       - name: Push the same digest to the forge container registry
-        if: env.MODE == 'complete-forge'
         env:
           TAG: ${{ github.ref_name }}
         run: |
+          if [ "$MODE" != "complete-forge" ]; then
+            exit 0
+          fi
           if ! docker buildx imagetools create --tag "${FORGE_IMAGE}:${TAG}" "${HUB_IMAGE}:${TAG}"; then
             echo "::error::Forge registry push failed. Check the run log and re-run the tag."
             exit 1
@@ -203,7 +292,7 @@ jobs:
             exit 1
           fi
           for arch in linux/amd64 linux/arm64; do
-            if ! docker buildx imagetools inspect "${FORGE_IMAGE}:${TAG}" --format '{{range .Manifest.Manifests}}{{.Platform.OS}}/{{.Platform.Architecture}} {{end}}' | grep -q "$arch"; then
+            if ! grep -q "$arch" <<< "$(docker buildx imagetools inspect "${FORGE_IMAGE}:${TAG}" --format '{{range .Manifest.Manifests}}{{.Platform.OS}}/{{.Platform.Architecture}} {{end}}')"; then
               echo "::error::The released manifest lists no $arch platform. Compare with: docker buildx imagetools inspect <image>:<tag>"
               exit 1
             fi
@@ -233,3 +322,63 @@ jobs:
           fi
           helm package deploy/helm/opendustpan --version "$VERSION" --app-version "$VERSION"
           helm push "opendustpan-$VERSION.tgz" oci://ghcr.io/opendustpan/charts
+
+  release-draft:
+    # The only job with contents:write. It runs after the archives pass the
+    # check and after the image and the chart are pushed, and it creates a
+    # draft: no one can download from a draft until a person publishes it.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.repository == 'OpenDustpan/OpenDustpan'
+    needs: [archives-verify, publish]
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+
+      # Defense in depth: the publish job checks the actor and the tag too;
+      # these two steps stay so that this job never relies on that job.
+      - name: Check that the actor has release permission
+        env:
+          ACTOR: ${{ github.actor }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          PERMISSION="$(gh api "repos/$REPO/collaborators/$ACTOR/permission" --jq .permission)" || {
+            echo "::error::Release permission check failed for the actor. An actor with release permission must start the tag."
+            exit 1
+          }
+          if [ "$PERMISSION" != "admin" ] && [ "$PERMISSION" != "maintain" ]; then
+            echo "::error::The actor has repository permission $PERMISSION, not release permission. An actor with release permission must start the tag."
+            exit 1
+          fi
+
+      - name: Check that the tag is a final version tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if ! grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' <<< "$TAG"; then
+            echo "::error::Not a final version tag (vX.Y.Z with no suffix). This run creates no release."
+            exit 1
+          fi
+
+      # The upload script builds the release tool to verify the set again.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-archives
+          path: ${{ runner.temp }}/release
+
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_VERSION: ${{ github.ref_name }}
+          RELEASE_OUT: ${{ runner.temp }}/release
+        run: ./scripts/release-upload.sh "$RELEASE_VERSION" "$RELEASE_OUT"

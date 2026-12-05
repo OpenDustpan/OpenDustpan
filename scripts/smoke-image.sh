@@ -94,7 +94,7 @@ docker build -t "$IMAGE" \
   --build-arg VERSION="$IMAGE_VERSION" \
   --build-arg CONSOLE_URL="$CONSOLE_URL" \
   --build-arg CONSOLE_SHA256="$CONSOLE_SHA256" \
-  "${BUILD_SECRETS[@]}" \
+  ${BUILD_SECRETS[@]+"${BUILD_SECRETS[@]}"} \
   "$ROOT"
 
 # Two refusals that run a real build. Each build must fail, and it must fail
@@ -107,7 +107,7 @@ if docker build --progress=plain -t "$IMAGE-refused" \
   --build-arg VERSION="$IMAGE_VERSION" \
   --build-arg CONSOLE_URL="$CONSOLE_URL" \
   --build-arg CONSOLE_SHA256="$WRONG_SHA" \
-  "${BUILD_SECRETS[@]}" \
+  ${BUILD_SECRETS[@]+"${BUILD_SECRETS[@]}"} \
   "$ROOT" >"$WORK/wrongsha.out" 2>&1; then
   docker rmi -f "$IMAGE-refused" >/dev/null 2>&1 || true
   fail "the build finished with a console checksum that does not match the tarball"
@@ -120,7 +120,7 @@ if docker build --progress=plain -t "$IMAGE-refused" \
   --build-arg 'VERSION=$(id)' \
   --build-arg CONSOLE_URL="$CONSOLE_URL" \
   --build-arg CONSOLE_SHA256="$CONSOLE_SHA256" \
-  "${BUILD_SECRETS[@]}" \
+  ${BUILD_SECRETS[@]+"${BUILD_SECRETS[@]}"} \
   "$ROOT" >"$WORK/badversion.out" 2>&1; then
   docker rmi -f "$IMAGE-refused" >/dev/null 2>&1 || true
   fail "the build finished with a VERSION outside the allowlist"

@@ -1,9 +1,7 @@
 package releaserecord_test
 
 import (
-	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"regexp"
 	"slices"
@@ -13,20 +11,8 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-const (
-	stagedWorkflowPath = ".github-workflows-staging/release.yml"
-	liveWorkflowPath   = ".github/workflows/release.yml"
-)
-
-var (
-	errBothHoldArchivesJob = errors.New(
-		"both .github-workflows-staging/release.yml and .github/workflows/release.yml hold the archives-build job: the staged copy was left behind",
-	)
-	errReadDenied              = errors.New("permission denied")
-	errNeitherHoldsArchivesJob = errors.New(
-		".github-workflows-staging/release.yml does not exist and .github/workflows/release.yml does not hold the archives-build job",
-	)
-)
+// liveWorkflowPath is the release workflow that the checker reads.
+const liveWorkflowPath = ".github/workflows/release.yml"
 
 // workflowHoldsArchivesBuild answers whether the workflow bytes hold the
 // archives-build job.
@@ -48,53 +34,9 @@ type workflowSource struct {
 	raw  []byte
 }
 
-// chooseWorkflowFile applies the guard rule for the two workflow paths. It
-// returns each file that the checker must read in full; the first one is the
-// primary file. While the staged copy exists, it is the primary file, whatever
-// it holds, so a staged copy without the archives-build job fails through its
-// missing-job finding. The live file is also checked when it holds the job,
-// so a weak live guard cannot hide behind a staged copy. With no staged copy,
-// the live file is checked when it holds the job. It fails when both hold the
-// job (a move that left the staged copy behind), and when there is no staged
-// copy and the live file has no job. No path is skipped, so the guard is not
-// fail-open.
-func chooseWorkflowFile(stagedExists bool, stagedRaw, liveRaw []byte) ([]workflowSource, error) {
-	liveHolds := workflowHoldsArchivesBuild(liveRaw)
-	live := workflowSource{liveWorkflowPath, liveRaw}
-
-	switch {
-	case stagedExists && liveHolds && workflowHoldsArchivesBuild(stagedRaw):
-		return nil, errBothHoldArchivesJob
-	case stagedExists && liveHolds:
-		return []workflowSource{{stagedWorkflowPath, stagedRaw}, live}, nil
-	case stagedExists:
-		return []workflowSource{{stagedWorkflowPath, stagedRaw}}, nil
-	case liveHolds:
-		return []workflowSource{live}, nil
-	default:
-		return nil, errNeitherHoldsArchivesJob
-	}
-}
-
-// readOptionalWorkflow reads a file that may be absent. Only a missing file
-// counts as absent; any other read error is returned, so an unreadable file
-// is never skipped.
-func readOptionalWorkflow(read func(string) ([]byte, error), path string) ([]byte, bool, error) {
-	raw, err := read(path)
-	if err == nil {
-		return raw, true, nil
-	}
-
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, false, nil
-	}
-
-	return nil, false, err
-}
-
-// releaseWorkflowSources returns each patched release workflow file that
-// the checker reads in full. The staged copy in .github-workflows-staging/
-// holds the patched workflow until it moves to .github/workflows/.
+// releaseWorkflowSources returns the release workflow file that the checker
+// reads in full. It fails when the file has no archives-build job, so a
+// workflow that lost the archive jobs never passes with no check.
 func releaseWorkflowSources(t *testing.T) []workflowSource {
 	t.Helper()
 
@@ -109,26 +51,16 @@ func releaseWorkflowSources(t *testing.T) []workflowSource {
 		}
 	}()
 
-	stagedRaw, stagedExists, stagedErr := readOptionalWorkflow(root.ReadFile, stagedWorkflowPath)
-	if stagedErr != nil {
-		t.Fatal(stagedErr)
-	}
-
-	liveRaw, readErr := root.ReadFile(liveWorkflowPath)
+	raw, readErr := root.ReadFile(liveWorkflowPath)
 	if readErr != nil {
 		t.Fatal(readErr)
 	}
 
-	sources, chooseErr := chooseWorkflowFile(stagedExists, stagedRaw, liveRaw)
-	if chooseErr != nil {
-		t.Fatal(chooseErr)
+	if !workflowHoldsArchivesBuild(raw) {
+		t.Fatalf("%s does not hold the archives-build job", liveWorkflowPath)
 	}
 
-	for _, src := range sources {
-		t.Logf("checking workflow file: %s", src.path)
-	}
-
-	return sources
+	return []workflowSource{{liveWorkflowPath, raw}}
 }
 
 // releaseWorkflowBytes returns the path and the bytes of the primary file of
@@ -911,7 +843,7 @@ func expectedTagStep(name string) workflowStep {
 		Uses: "",
 		With: nil,
 		Env:  map[string]any{"TAG": "${{ github.ref_name }}"},
-		Run: `if ! echo "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+		Run: `if ! grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' <<< "$TAG"; then
   echo "::error::Not a final version tag (vX.Y.Z with no suffix). ` + message + `"
   exit 1
 fi
@@ -1239,11 +1171,9 @@ func releaseWorkflowFindingsForSources(sources []workflowSource) []string {
 	return all
 }
 
-// TestReleaseWorkflowArchiveJobs checks the structure of the staged release
+// TestReleaseWorkflowArchiveJobs checks the structure of the release
 // workflow: no finding, no secret read in the archive jobs, the same guard
 // text in each new job as in publish, and the actor step before the download.
-// It checks every source that releaseWorkflowSources returns, not only the
-// first one, so a weak live file cannot hide behind a clean staged copy.
 func TestReleaseWorkflowArchiveJobs(t *testing.T) {
 	t.Parallel()
 
@@ -1644,7 +1574,7 @@ func workflowPinRunMutations() []workflowMutation {
 			"archives-build",
 			"version as data",
 			func(s string) string {
-				old := "run: ./scripts/release-build.sh \"$RELEASE_VERSION\" \"$RELEASE_OUT\""
+				old := "run: go run ./cmd/release build \"$RELEASE_VERSION\" \"$RELEASE_OUT\""
 				return strings.Replace(s, old, "run: echo \"${{ github.ref_name }}\"", 1)
 			},
 		},
@@ -1653,8 +1583,8 @@ func workflowPinRunMutations() []workflowMutation {
 			"archives-build",
 			"no env declaration",
 			func(s string) string {
-				old := "          RELEASE_VERSION: ${{ github.ref_name }}\n          RELEASE_OUT: ${{ runner.temp }}/release\n        run: ./scripts/release-build.sh"
-				return strings.Replace(s, old, "        run: ./scripts/release-build.sh", 1)
+				old := "          RELEASE_VERSION: ${{ github.ref_name }}\n          RELEASE_OUT: ${{ runner.temp }}/release\n        run: go run ./cmd/release build"
+				return strings.Replace(s, old, "        run: go run ./cmd/release build", 1)
 			},
 		},
 		{
@@ -1899,7 +1829,7 @@ func moreWorkflowMutations() []workflowMutation {
 	return rows
 }
 
-// securityReviewMutations returns the hostile copies of the staged file from
+// securityReviewMutations returns the hostile copies of the release workflow from
 // the security review: a step "if" or "continue-on-error", a job
 // "continue-on-error", an actor env value, a job-level secret, a file-level
 // secret, a step guard, an early exit, the index and toJSON forms of a secret
@@ -2275,173 +2205,6 @@ func TestActorRunFindingsIsolatesSubConditions(t *testing.T) {
 			if findings := actorRunFindings("release-draft", tc.run); len(findings) == 0 {
 				t.Errorf("actorRunFindings accepts the run with %s", tc.name)
 			}
-		})
-	}
-}
-
-// sourceWant is what the checker must report for one file that
-// chooseWorkflowFile returns.
-type sourceWant struct {
-	path       string
-	missingJob bool
-	finding    string
-}
-
-// sourceGuardCase is one case of the guard rule for the two workflow paths.
-type sourceGuardCase struct {
-	name         string
-	stagedExists bool
-	stagedRaw    []byte
-	liveRaw      []byte
-	want         []sourceWant
-	wantErr      error
-}
-
-// checkSourceGuardCase runs chooseWorkflowFile and then the checker on each
-// file that it returns.
-func checkSourceGuardCase(t *testing.T, tc sourceGuardCase) {
-	t.Helper()
-
-	sources, err := chooseWorkflowFile(tc.stagedExists, tc.stagedRaw, tc.liveRaw)
-	if tc.wantErr != nil {
-		if !errors.Is(err, tc.wantErr) {
-			t.Fatalf("want error %v, got %v and %d files", tc.wantErr, err, len(sources))
-		}
-
-		return
-	}
-
-	if err != nil {
-		t.Fatalf("want %d files, got error: %v", len(tc.want), err)
-	}
-
-	if len(sources) != len(tc.want) {
-		t.Fatalf("want %d files, got %d", len(tc.want), len(sources))
-	}
-
-	missing := "job archives-build: workflow guard: the job is missing"
-
-	for i, src := range sources {
-		want := tc.want[i]
-		if src.path != want.path {
-			t.Fatalf("file %d: want path %q, got %q", i, want.path, src.path)
-		}
-
-		findings := releaseWorkflowFindingsAt(src.path, src.raw)
-
-		if got := slices.Contains(findings, missing); got != want.missingJob {
-			t.Errorf("%s: want missing-job finding %t, got %t", src.path, want.missingJob, got)
-		}
-
-		if want.finding != "" && !slices.Contains(findings, want.finding) {
-			t.Errorf("%s: want finding %q, got %q", src.path, want.finding, findings)
-		}
-	}
-}
-
-// TestReadOptionalWorkflow checks that only a missing file counts as absent.
-func TestReadOptionalWorkflow(t *testing.T) {
-	t.Parallel()
-
-	missing := func(string) ([]byte, error) { return nil, fs.ErrNotExist }
-	denied := func(string) ([]byte, error) { return nil, errReadDenied }
-	readable := func(string) ([]byte, error) { return []byte("a"), nil }
-
-	if _, exists, err := readOptionalWorkflow(missing, "x"); err != nil || exists {
-		t.Errorf("a missing file: want absent and no error, got exists %t, error %v", exists, err)
-	}
-
-	if _, _, err := readOptionalWorkflow(denied, "x"); !errors.Is(err, errReadDenied) {
-		t.Errorf("an unreadable file: want the read error, got %v", err)
-	}
-
-	if raw, exists, err := readOptionalWorkflow(readable, "x"); err != nil || !exists || string(raw) != "a" {
-		t.Errorf("a readable file: got %q, %t, %v", raw, exists, err)
-	}
-}
-
-// TestReleaseWorkflowSourceGuard checks the guard rule for the two workflow
-// paths: while the staged copy exists, it is the file checked in full, and a
-// staged copy without the archives-build job fails through its missing-job
-// finding. With no staged copy, the live file is checked. Both holding the
-// job fails, and no staged copy with a live file without the job fails. The
-// checker runs on each file that is returned, so a weak live file gives its
-// own findings.
-func TestReleaseWorkflowSourceGuard(t *testing.T) {
-	t.Parallel()
-
-	_, clean := releaseWorkflowBytes(t)
-	weakJob := []byte("jobs:\n  archives-build:\n    runs-on: ubuntu-26.04\n")
-	withoutJob := []byte("jobs:\n  publish:\n    runs-on: ubuntu-26.04\n")
-	noGuard := "job archives-build: workflow guard: the job has no guard"
-
-	stagedNoGuard := sourceWant{path: stagedWorkflowPath, missingJob: false, finding: noGuard}
-	stagedMissing := sourceWant{path: stagedWorkflowPath, missingJob: true, finding: ""}
-	liveNoGuard := sourceWant{path: liveWorkflowPath, missingJob: false, finding: noGuard}
-
-	cases := []sourceGuardCase{
-		{
-			name:         "only staged holds the job",
-			stagedExists: true,
-			stagedRaw:    weakJob,
-			liveRaw:      withoutJob,
-			want:         []sourceWant{stagedNoGuard},
-			wantErr:      nil,
-		},
-		{
-			name:         "only live holds it",
-			stagedExists: false,
-			stagedRaw:    nil,
-			liveRaw:      weakJob,
-			want:         []sourceWant{liveNoGuard},
-			wantErr:      nil,
-		},
-		{
-			name:         "live holds it and a staged copy without the job is left",
-			stagedExists: true,
-			stagedRaw:    withoutJob,
-			liveRaw:      weakJob,
-			want:         []sourceWant{stagedMissing, liveNoGuard},
-			wantErr:      nil,
-		},
-		{
-			name:         "neither holds the job and the staged copy exists",
-			stagedExists: true,
-			stagedRaw:    withoutJob,
-			liveRaw:      withoutJob,
-			want:         []sourceWant{stagedMissing},
-			wantErr:      nil,
-		},
-		{
-			name:         "no staged copy and the live file has no job",
-			stagedExists: false,
-			stagedRaw:    nil,
-			liveRaw:      withoutJob,
-			want:         nil,
-			wantErr:      errNeitherHoldsArchivesJob,
-		},
-		{
-			name:         "both hold it",
-			stagedExists: true,
-			stagedRaw:    weakJob,
-			liveRaw:      weakJob,
-			want:         nil,
-			wantErr:      errBothHoldArchivesJob,
-		},
-		{
-			name:         "a clean staged copy and a weak live file",
-			stagedExists: true,
-			stagedRaw:    clean,
-			liveRaw:      weakJob,
-			want:         nil,
-			wantErr:      errBothHoldArchivesJob,
-		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			checkSourceGuardCase(t, tc)
 		})
 	}
 }
