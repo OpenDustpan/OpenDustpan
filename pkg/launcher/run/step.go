@@ -58,7 +58,7 @@ func (r *phaseRun) runStep(ctx context.Context, step *protocol.Step) stepResult 
 	// stores, and the session client checks the name of each path; this
 	// check stays so that a hostile name never reaches a path or a message.
 	if !job.ValidStepName(step.Name) {
-		r.refuse(ctx, step.Name, "the step name is not valid")
+		r.logRefusal(ctx, r.refuse(ctx, step.Name, "the step name is not valid"))
 
 		return stepResult{exitCode: -1, reason: "the step name is not valid"}
 	}
@@ -104,6 +104,8 @@ func (r *phaseRun) resumeStep(ctx context.Context, step *protocol.Step, st StepS
 
 		return r.reportStored(ctx, step, st)
 	default:
+		r.logRefusal(ctx, r.refuse(ctx, step.Name, errStepState.Error()))
+
 		return stepResult{exitCode: -1, reason: errStepState.Error()}
 	}
 }
@@ -113,7 +115,7 @@ func (r *phaseRun) resumeStep(ctx context.Context, step *protocol.Step, st StepS
 func (r *phaseRun) freshStep(ctx context.Context, step *protocol.Step) stepResult {
 	if err := r.authorizeClaimAtUse(r.claim); err != nil {
 		r.markLost()
-		r.refuse(ctx, step.Name, claimLostReason)
+		r.logRefusal(ctx, r.refuse(ctx, step.Name, claimLostReason))
 
 		return stepResult{exitCode: -1, reason: claimLostReason}
 	}
@@ -139,7 +141,7 @@ func (r *phaseRun) freshStep(ctx context.Context, step *protocol.Step) stepResul
 		LogSHA256: "", LogNotStore: false, Pid: 0, PidStart: "", BootID: "", Reported: false,
 	}
 	if err := r.store.Store(step.Name, st); err != nil {
-		r.refuse(ctx, step.Name, err.Error())
+		r.logRefusal(ctx, r.refuse(ctx, step.Name, err.Error()))
 
 		return stepResult{exitCode: -1, reason: errStepState.Error()}
 	}
@@ -213,7 +215,7 @@ func (r *phaseRun) finishStep(ctx context.Context, step *protocol.Step, end *ste
 func (r *phaseRun) reportStored(ctx context.Context, step *protocol.Step, st StepState) stepResult {
 	if err := r.authorizeClaimAtUse(r.claim); err != nil {
 		r.markLost()
-		r.refuse(ctx, step.Name, claimLostReason)
+		r.logRefusal(ctx, r.refuse(ctx, step.Name, claimLostReason))
 
 		return stepResult{exitCode: -1, reason: claimLostReason}
 	}
@@ -340,38 +342,85 @@ func (r *phaseRun) onStart(name string, pid int) error {
 	return nil
 }
 
+// startResult is the end of a start attempt: the process ID when the process
+// started, and the error of the start or of the local state.
+type startResult struct {
+	pid int
+	err error
+}
+
 // waitStarted starts cmd, stores the identity of the process, and kills the
-// process group at once when the identity cannot be stored.
+// process group at once when the identity cannot be stored or the start is
+// too slow. The process ID comes from the start goroutine, so the caller
+// never reads a pid that the goroutine is still writing.
 func (r *phaseRun) waitStarted(name string, cmd *exec.Cmd) error {
-	started := make(chan error, 1)
+	started := make(chan startResult, 1)
 
 	go func() {
-		if err := cmd.Start(); err != nil {
-			started <- err
+		if err := r.startCmd(cmd); err != nil {
+			started <- startResult{pid: 0, err: err}
 
 			return
 		}
 
-		started <- r.onStart(name, cmd.Process.Pid)
+		pid := cmd.Process.Pid
+		started <- startResult{pid: pid, err: r.onStart(name, pid)}
 	}()
 
-	t := time.NewTimer(startWait)
-	defer t.Stop()
+	timeout, stop := r.startChannel()
+	defer stop()
 
 	select {
-	case err := <-started:
-		if err != nil && cmd.Process != nil {
-			r.killGroup(cmd.Process.Pid, syscall.SIGKILL)
+	case res := <-started:
+		if res.err != nil && res.pid > 0 {
+			r.killGroup(res.pid, syscall.SIGKILL)
 		}
 
-		return err
-	case <-t.C:
-		if cmd.Process != nil {
-			r.killGroup(cmd.Process.Pid, syscall.SIGKILL)
+		return res.err
+	case <-timeout:
+		// A process that starts after the deadline is killed too: the pid
+		// arrives on the channel, and the caller never reads cmd.Process.
+		res := <-started
+		if res.pid > 0 {
+			r.killGroup(res.pid, syscall.SIGKILL)
 		}
 
-		return fmt.Errorf("%w: the step did not start in %v", errStepState, startWait)
+		return fmt.Errorf("%w: the step did not start in %v", errStepState, r.startLimit())
 	}
+}
+
+// startCmd starts the process of cmd. A test replaces it.
+func (r *phaseRun) startCmd(cmd *exec.Cmd) error {
+	if r.start != nil {
+		return r.start(cmd)
+	}
+
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("start the program of the step: %w", err)
+	}
+
+	return nil
+}
+
+// startChannel returns the channel that ends the wait for a start, and the
+// function that stops its timer.
+func (r *phaseRun) startChannel() (<-chan time.Time, func()) {
+	if r.startWait != nil {
+		return r.startWait(), func() {}
+	}
+
+	t := time.NewTimer(r.startLimit())
+
+	return t.C, func() { t.Stop() }
+}
+
+// startLimit returns the longest wait for the start of a step.
+func (r *phaseRun) startLimit() time.Duration {
+	if r.startLimitValue > 0 {
+		return r.startLimitValue
+	}
+
+	return startWait
 }
 
 // endOrphan kills the process group of a step that ran before a restart. It
@@ -422,17 +471,31 @@ func (r *phaseRun) groupMembers(pgid int) ([]int, error) {
 	return members, nil
 }
 
-// refuse writes the audit record of a refused step.
-func (r *phaseRun) refuse(ctx context.Context, step, reason string) {
+// refuse writes the audit record of a refused step. It returns the error of
+// a refusal that it cannot record. Fail closed: a caller that ignores the
+// return still sees the error in the log.
+func (r *phaseRun) refuse(ctx context.Context, step, reason string) error {
 	// Defense in depth: Run refuses a nil audit before a step; this check
-	// stays so that an internal caller cannot panic on a refusal.
+	// stays so that an internal caller cannot record a refusal with no sink
+	// and cannot panic on the nil.
 	if r.audit == nil {
-		return
+		return fmt.Errorf("%w: the refusal of step %q has no audit sink", errStepState, step)
 	}
 
 	if err := r.audit.RecordStepRefusal(ctx, r.claim, step, reason); err != nil {
-		r.log.WarnContext(ctx, "record the refusal of a step", slog.String("step", step), slog.Any("error", err))
+		return fmt.Errorf("%w: record the refusal of step %q: %w", errStepState, step, err)
 	}
+
+	return nil
+}
+
+// logRefusal writes the error of a refusal that could not be recorded.
+func (r *phaseRun) logRefusal(ctx context.Context, err error) {
+	if err == nil {
+		return
+	}
+
+	r.log.ErrorContext(ctx, "record the refusal of a step", slog.Any("error", err))
 }
 
 // callFailed records a lost claim, or returns the reason of a failed call.
@@ -539,7 +602,7 @@ func (r *phaseRun) execStep(ctx context.Context, step *protocol.Step, log launch
 
 	cmd, err := r.command(step)
 	if err != nil {
-		r.refuse(ctx, step.Name, err.Error())
+		r.logRefusal(ctx, r.refuse(ctx, step.Name, err.Error()))
 		r.note(log, err.Error())
 
 		return stepResult{exitCode: -1, reason: err.Error()}
@@ -672,6 +735,10 @@ const (
 	stopTimeout
 	stopCanceled
 	stopSignal
+	// stopLogState is the stop of a step whose next log sequence the launcher
+	// could not store. A later chunk could repeat a sequence after a
+	// restart, so the step ends here.
+	stopLogState
 )
 
 // waiter is the state of the wait for one step.
@@ -693,6 +760,33 @@ func (w *waiter) interrupt(k stopKind) {
 	w.why = k
 	w.r.killGroup(w.cmd.Process.Pid, syscall.SIGINT)
 	w.kill = time.After(w.r.grace(w.step))
+}
+
+// stopNow kills the process group at once, for the reason k, and records the
+// reason in the result of the step.
+func (w *waiter) stopNow(k stopKind) {
+	if w.why != stopNone {
+		return
+	}
+
+	w.why = k
+	w.r.killGroup(w.cmd.Process.Pid, syscall.SIGKILL)
+}
+
+// onEvent applies the state that the renewal or the log sink recorded: a
+// lost claim and an unstored log sequence kill the group at once, and a
+// cancel interrupts it.
+func (w *waiter) onEvent() {
+	switch {
+	case w.r.isLost():
+		w.r.killGroup(w.cmd.Process.Pid, syscall.SIGKILL)
+	case w.r.isLogStateStopped():
+		w.stopNow(stopLogState)
+	case w.r.isCanceled():
+		w.interrupt(stopCanceled)
+	default:
+		// The event named no stop.
+	}
 }
 
 // wait waits for the end of the process of the step. At the timeout, a
@@ -731,11 +825,7 @@ func (r *phaseRun) wait(ctx context.Context, cmd *exec.Cmd, step *protocol.Step)
 
 			r.killGroup(cmd.Process.Pid, syscall.SIGKILL)
 		case <-r.events:
-			if r.isLost() {
-				r.killGroup(cmd.Process.Pid, syscall.SIGKILL)
-			} else if r.isCanceled() {
-				w.interrupt(stopCanceled)
-			}
+			w.onEvent()
 		}
 	}
 }
@@ -763,6 +853,8 @@ func result(err error, why stopKind, timeout time.Duration) stepResult {
 		return stepResult{exitCode: code, reason: "the job was canceled"}
 	case stopSignal:
 		return stepResult{exitCode: code, reason: "the launcher got a stop signal"}
+	case stopLogState:
+		return stepResult{exitCode: code, reason: errStepState.Error()}
 	case stopNone:
 		return stepResult{exitCode: code, reason: ""}
 	default:

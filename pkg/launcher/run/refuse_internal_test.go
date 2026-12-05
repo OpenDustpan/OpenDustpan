@@ -40,8 +40,8 @@ func TestRefuseStepAfterALostClaim(t *testing.T) {
 			r := &phaseRun{
 				cfg: &cfg, log: slog.New(slog.DiscardHandler), sess: nil, profile: "", claim: "",
 				store: nil, audit: nil, processIdent: nil, kill: nil, now: guardClock, claimKey: nil,
-				mu: sync.Mutex{}, lost: false, canceled: false, events: make(chan struct{}, 1),
-				checkout: "", home: "", tmp: "",
+				start: nil, startWait: nil, startLimitValue: 0, mu: sync.Mutex{}, lost: false, canceled: false,
+				logStateStopped: false, events: make(chan struct{}, 1), checkout: "", home: "", tmp: "",
 			}
 
 			if tt.lost {

@@ -37,10 +37,17 @@ const (
 // standard output, which is the log of the step.
 //   - spawn: start a child that sleeps, print its process ID and end.
 //   - spawn-wait: the same, then wait until a signal ends it.
+//   - pid-wait: print its own process ID, then wait until a signal ends it.
 //   - names: print the names of the variables of the environment, never
 //     their values.
 func stepProgram(mode string) {
 	switch mode {
+	case "pid-wait":
+		if _, err := fmt.Fprintf(os.Stdout, "pid=%d\n", os.Getpid()); err != nil {
+			return
+		}
+
+		<-time.After(5 * time.Minute)
 	case "spawn", "spawn-wait":
 		child := exec.CommandContext(context.Background(), "sleep", "300")
 		if err := child.Start(); err != nil {
@@ -418,14 +425,21 @@ func selfStep(t *testing.T, name, mode string) protocol.Step {
 func childOf(t *testing.T, log string) int {
 	t.Helper()
 
-	_, rest, ok := strings.Cut(log, "child=")
+	return pidOf(t, log, "child=")
+}
+
+// pidOf returns the process ID after key in the log of a step program.
+func pidOf(t *testing.T, log, key string) int {
+	t.Helper()
+
+	_, rest, ok := strings.Cut(log, key)
 	if !ok {
-		t.Fatalf("the log %q has no child", log)
+		t.Fatalf("the log %q has no %q", log, key)
 	}
 
 	pid, err := strconv.Atoi(strings.TrimSpace(strings.SplitN(rest, "\n", 2)[0]))
 	if err != nil {
-		t.Fatalf("child pid in %q: %v", log, err)
+		t.Fatalf("pid in %q: %v", log, err)
 	}
 
 	return pid

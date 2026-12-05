@@ -32,8 +32,8 @@ opendustpan job steps validate steps.json
 ```
 
 The command makes no server call. On a good file it prints the step count and
-exits 0. On a bad file it prints one error with the code
-`launcher.step-invalid` and exits 2.
+exits 0. On a bad file it prints one error for each bad step, with the code
+`launcher.step-invalid`, and exits 2.
 
 The file holds `name` and `args` only. The settings body of a unit adds the
 `role` and the `phase` of each step:
@@ -57,8 +57,10 @@ The file holds `name` and `args` only. The settings body of a unit adds the
 }
 ```
 
-The command does not check `role` or `phase`. The server checks them in the
-settings write.
+The steps file is not the settings body: it holds `name` and `args` only. The
+command refuses a file that holds `role`, `phase` or any other field. It also
+refuses a file that holds more than one JSON value. The server checks `role`
+and `phase` in the settings write.
 
 ## Rules of a step
 

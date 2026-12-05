@@ -38,10 +38,10 @@ func assignmentOf(jobID, phase string) protocol.Assignment {
 	}
 }
 
-// stepOf returns the step of the function tests.
-func stepOf(name string) protocol.Step {
+// stepOf returns the step "step" of the function tests.
+func stepOf() protocol.Step {
 	return protocol.Step{
-		Name: name, Role: "hook", Args: []string{"true"}, Env: nil, Dir: "", Timeout: 0,
+		Name: "step", Role: "hook", Args: []string{"true"}, Env: nil, Dir: "", Timeout: 0,
 		AllowFailure: false, ChangesResources: false, Outputs: nil,
 	}
 }
@@ -273,19 +273,28 @@ func guardRun(t *testing.T, tr *guardTransport, a protocol.Assignment) *phaseRun
 		}
 	}
 
-	cfg := &Config{
-		Client: client, Handoff: "dph_0123456789abcdefSECRET", WorkDir: workDir, Path: os.Getenv("PATH"),
-		Logger: slog.New(slog.DiscardHandler), Stop: nil, Grace: nil, RenewEvery: 0, ChunkSize: 0, FlushEvery: 0,
-		Retry: 0, Sleep: nil, StepState: nil, Audit: nil,
-	}
+	store := guardStore(t)
+	audit := &guardAudit{mu: sync.Mutex{}, calls: nil}
+
+	// The test sets the fields it needs on a new Config, so that the only
+	// Config literals in the tree stay the launcher binary and the run
+	// tests.
+	cfg := new(Config)
+	cfg.Client = client
+	cfg.Handoff = "dph_0123456789abcdefSECRET"
+	cfg.WorkDir = workDir
+	cfg.Path = os.Getenv("PATH")
+	cfg.Logger = slog.New(slog.DiscardHandler)
+	cfg.StepState = store
+	cfg.Audit = audit
 
 	return &phaseRun{
 		cfg: cfg, log: slog.New(slog.DiscardHandler), sess: sess, profile: "", claim: a.Job + "/" + a.Phase,
-		store: guardStore(t), audit: &guardAudit{mu: sync.Mutex{}, calls: nil},
+		store: store, audit: audit,
 		processIdent: readProcessIdentity, kill: syscall.Kill, now: guardClock, claimKey: sess.ClaimKey,
-		mu: sync.Mutex{}, lost: false, canceled: false, events: make(chan struct{}, 1),
-		checkout: filepath.Join(workDir, "checkout"), home: filepath.Join(workDir, "home"),
-		tmp: filepath.Join(workDir, "tmp"),
+		start: nil, startWait: nil, startLimitValue: 0, mu: sync.Mutex{}, lost: false, canceled: false,
+		logStateStopped: false, events: make(chan struct{}, 1), checkout: filepath.Join(workDir, "checkout"),
+		home: filepath.Join(workDir, "home"), tmp: filepath.Join(workDir, "tmp"),
 	}
 }
 
@@ -332,7 +341,7 @@ func TestResumeStepEndsOrphan(t *testing.T) {
 		PidStart: "0123abcd-0000:42", BootID: "0123abcd-0000", Reported: false,
 	}
 
-	step := stepOf("step")
+	step := stepOf()
 	res := r.resumeStep(t.Context(), &step, st)
 	if res.exitCode != -1 {
 		t.Fatalf("resumeStep = %+v, want the stored exit code -1", res)
@@ -383,6 +392,75 @@ func TestOnStartIdentityReadFails(t *testing.T) {
 
 	if signals := rec.signals(); len(signals) != 1 || signals[0] != syscall.SIGKILL {
 		t.Fatalf("signals = %v, want one SIGKILL", signals)
+	}
+
+	if pids := rec.pids; len(pids) != 1 || cmd.Process == nil || pids[0] != -cmd.Process.Pid {
+		t.Fatalf("kill pids = %v, want the process group of %v", pids, cmd.Process)
+	}
+}
+
+// TestWaitStartedKillsALateProcess proves that a process whose start outlives
+// the deadline is killed too. The test never reads cmd.Process: the pid comes
+// from the channel of waitStarted.
+func TestWaitStartedKillsALateProcess(t *testing.T) {
+	t.Parallel()
+
+	r := guardRun(t, newGuardTransport(), assignmentOf("", ""))
+	rec := &killRecorder{mu: sync.Mutex{}, calls: nil, pids: nil}
+	r.kill = rec.kill
+
+	// The stored starting state lets onStart succeed once it runs.
+	st := StepState{
+		Name: "step", State: stepStarting, ExitCode: -1, Reason: "", StartedAt: "2026-12-05T12:00:00Z",
+		FinishedAt: "", NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 0,
+		PidStart: "", BootID: "", Reported: false,
+	}
+	if err := r.store.Store("step", st); err != nil {
+		t.Fatalf("store the starting state: %v", err)
+	}
+
+	// The deadline fires while onStart still reads the identity.
+	deadline := make(chan time.Time)
+	r.startWait = func() <-chan time.Time { return deadline }
+
+	releaseIdent := make(chan struct{})
+	r.processIdent = func(int) (processIdentity, error) {
+		<-releaseIdent
+
+		return processIdentity{bootID: "0123abcd-0000", start: "42"}, nil
+	}
+
+	cmd := exec.CommandContext(t.Context(), "sleep", "60")
+	cmd.SysProcAttr = sysProcAttr()
+
+	t.Cleanup(func() { stopTestProcess(t, cmd) })
+
+	started := make(chan struct{})
+	r.start = func(program *exec.Cmd) error {
+		if err := program.Start(); err != nil {
+			return fmt.Errorf("start the test program: %w", err)
+		}
+
+		close(started)
+
+		return nil
+	}
+
+	done := make(chan error, 1)
+
+	go func() { done <- r.waitStarted("step", cmd) }()
+
+	<-started
+	close(deadline)
+	close(releaseIdent)
+
+	err := <-done
+	if !errors.Is(err, errStepState) || !strings.Contains(err.Error(), "did not start in") {
+		t.Fatalf("waitStarted = %v, want the start deadline error", err)
+	}
+
+	if signals := rec.signals(); len(signals) != 1 || signals[0] != syscall.SIGKILL {
+		t.Fatalf("signals = %v, want one SIGKILL of the late process", signals)
 	}
 
 	if pids := rec.pids; len(pids) != 1 || cmd.Process == nil || pids[0] != -cmd.Process.Pid {
@@ -459,6 +537,55 @@ func TestFreshStepLostClaimSkipsReport(t *testing.T) {
 
 	if st.Reported {
 		t.Fatal("the stored state is reported after a lost claim")
+	}
+}
+
+// guardHelper is the variable that makes the test binary run as a step
+// program. It is the same name as helperVar of the black-box test.
+const guardHelper = "LAUNCHER_TEST_HELPER"
+
+// TestPersistFailureStopsTheStep proves that a step whose next log sequence
+// the launcher cannot store ends at once, with the local state error, and
+// does not run to its own end.
+func TestPersistFailureStopsTheStep(t *testing.T) {
+	t.Parallel()
+
+	tr := newGuardTransport()
+	r := guardRun(t, tr, assignmentOf("", ""))
+	r.cfg.ChunkSize = 1
+
+	// The starting state and the identity of the running process are the
+	// first two stores; the store after the first acknowledged chunk fails.
+	stores := 0
+	r.store.fault = func(op string) error {
+		if op != opStore {
+			return nil
+		}
+
+		stores++
+		if stores < 3 {
+			return nil
+		}
+
+		return io.ErrUnexpectedEOF
+	}
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("executable: %v", err)
+	}
+
+	step := stepOf()
+	step.Args = []string{exe}
+	step.Env = map[string]string{guardHelper: "pid-wait"}
+	step.Timeout = protocol.FromStd(2 * time.Second)
+
+	// The program prints its pid and then waits for a signal, so only the
+	// launcher can end it. Without the stop it ends at the timeout with
+	// another reason.
+	res := r.freshStep(t.Context(), &step)
+	if res.reason != errStepState.Error() {
+		t.Fatalf("freshStep = %+v, want the local state error, not the timeout", res)
 	}
 }
 
@@ -706,6 +833,45 @@ func TestFreshStepRefusesALostClaimAtUse(t *testing.T) {
 	}
 }
 
+// TestPrepareDirsRefusesABadWorkDir proves that the work-directory guard of
+// the launcher itself names --work-dir in each refusal.
+func TestPrepareDirsRefusesABadWorkDir(t *testing.T) {
+	t.Parallel()
+
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatalf("write the file: %v", err)
+	}
+
+	tests := []struct {
+		name    string
+		workDir string
+	}{
+		{"a relative path", "relative-work"},
+		{"the root", "/"},
+		{"a missing directory", filepath.Join(t.TempDir(), "missing")},
+		{"a file", file},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			r := guardRun(t, newGuardTransport(), assignmentOf("", ""))
+			r.cfg.WorkDir = tt.workDir
+
+			err := r.prepareDirs()
+			if err == nil {
+				t.Fatal("prepareDirs = nil error, want a refusal")
+			}
+
+			if !strings.Contains(err.Error(), "--work-dir") {
+				t.Fatalf("prepareDirs = %v, want --work-dir in the text", err)
+			}
+		})
+	}
+}
+
 // guardRefusals returns the number of refusals that the test audit holds.
 func guardRefusals(t *testing.T, r *phaseRun) int {
 	t.Helper()
@@ -750,6 +916,91 @@ func TestReportStoredRefusesALostClaimAtUse(t *testing.T) {
 
 	if ends != 0 {
 		t.Fatalf("end reports = %d, want no report after the claim is lost", ends)
+	}
+
+	if refusals := guardRefusals(t, r); refusals != 1 {
+		t.Fatalf("refusals = %d, want one audit entry", refusals)
+	}
+}
+
+// TestResumeStepRefusesABogusState proves that a stored state that the
+// launcher did not write is refused with an audit entry and no report.
+func TestResumeStepRefusesABogusState(t *testing.T) {
+	t.Parallel()
+
+	tr := newGuardTransport()
+	r := guardRun(t, tr, assignmentOf("", ""))
+
+	step := stepOf()
+	st := StepState{
+		Name: "step", State: "bogus", ExitCode: 0, Reason: "", StartedAt: "", FinishedAt: "",
+		NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 0, PidStart: "", BootID: "",
+		Reported: false,
+	}
+
+	res := r.resumeStep(t.Context(), &step, st)
+	if res.reason != errStepState.Error() {
+		t.Fatalf("resumeStep = %+v, want the local state error", res)
+	}
+
+	tr.mu.Lock()
+	ends := tr.ends
+	tr.mu.Unlock()
+
+	if ends != 0 {
+		t.Fatalf("end reports = %d, want no report of a bogus state", ends)
+	}
+
+	if refusals := guardRefusals(t, r); refusals != 1 {
+		t.Fatalf("refusals = %d, want one audit entry", refusals)
+	}
+}
+
+// TestRefuseWithNoAuditFailsClosed proves that a refusal that has no audit
+// sink returns an error instead of passing in silence.
+func TestRefuseWithNoAuditFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	r := guardRun(t, newGuardTransport(), assignmentOf("", ""))
+	r.audit = nil
+
+	if err := r.refuse(t.Context(), "step", "a reason"); !errors.Is(err, errStepState) {
+		t.Fatalf("refuse = %v, want errStepState", err)
+	}
+}
+
+// TestFreshStepRefusesAFailedFirstStore proves that a start of the step
+// whose first local store fails refuses the step with an audit entry and
+// starts no process.
+func TestFreshStepRefusesAFailedFirstStore(t *testing.T) {
+	t.Parallel()
+
+	tr := newGuardTransport()
+	r := guardRun(t, tr, assignmentOf("", ""))
+	r.store.fault = func(op string) error {
+		if op != opStore {
+			return nil
+		}
+
+		return io.ErrUnexpectedEOF
+	}
+
+	step := stepOf()
+	res := r.freshStep(t.Context(), &step)
+	if res.reason != errStepState.Error() {
+		t.Fatalf("freshStep = %+v, want the local state error", res)
+	}
+
+	tr.mu.Lock()
+	chunks, ends := len(tr.logs["step"]), tr.ends
+	tr.mu.Unlock()
+
+	if chunks != 0 {
+		t.Fatalf("chunks = %d, want no chunk of a step that cannot store its state", chunks)
+	}
+
+	if ends != 0 {
+		t.Fatalf("ends = %d, want no report", ends)
 	}
 
 	if refusals := guardRefusals(t, r); refusals != 1 {

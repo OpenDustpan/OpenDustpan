@@ -137,6 +137,62 @@ func TestJobStepsValidateReportsEachBadStep(t *testing.T) {
 	}
 }
 
+// TestJobStepsValidateRefusesAHostileFile proves that a missing file, bad
+// JSON, a field that the file does not hold, and a second JSON value each
+// refuse the file with the code launcher.step-invalid.
+func TestJobStepsValidateRefusesAHostileFile(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		raw  string
+	}{
+		{"bad JSON", `[{"name":"plan","args":`},
+		{"a role field", `[{"name":"plan","args":["tofu"],"role":"tool"}]`},
+		{"two JSON values", `[{"name":"plan","args":["tofu"]}] [{"name":"apply","args":["tofu"]}]`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			path := filepath.Join(t.TempDir(), "steps.json")
+			if err := os.WriteFile(path, []byte(tt.raw), 0o600); err != nil {
+				t.Fatalf("write the steps file: %v", err)
+			}
+
+			checkRefusedFile(t, path)
+		})
+	}
+
+	t.Run("a missing file", func(t *testing.T) {
+		t.Parallel()
+
+		checkRefusedFile(t, filepath.Join(t.TempDir(), "missing.json"))
+	})
+}
+
+// checkRefusedFile checks that the command refuses the file with its code.
+func checkRefusedFile(t *testing.T, path string) {
+	t.Helper()
+
+	var stdout, stderr bytes.Buffer
+
+	err := jobStepsValidate(t.Context(), []string{path}, &stdout, &stderr)
+	if err == nil {
+		t.Fatal("jobStepsValidate = nil error, want a refusal")
+	}
+
+	if !strings.HasPrefix(err.Error(), stepInvalidCode) {
+		t.Fatalf("jobStepsValidate = %v, want the code %q", err, stepInvalidCode)
+	}
+
+	var coder exitCoder
+	if !errors.As(err, &coder) || coder.ExitCode() != stepInvalidExit {
+		t.Fatalf("jobStepsValidate = %v, want the exit code %d", err, stepInvalidExit)
+	}
+}
+
 // TestJobStepsValidateRefusesTwoArguments checks that the command takes
 // exactly one file.
 func TestJobStepsValidateRefusesTwoArguments(t *testing.T) {

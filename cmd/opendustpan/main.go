@@ -212,16 +212,23 @@ func main() {
 
 	if err != nil {
 		writeErrorLine(os.Stderr, "opendustpan", err)
-
-		code := 1
-
-		var coder exitCoder
-		if errors.As(err, &coder) {
-			code = coder.ExitCode()
-		}
-
-		os.Exit(code)
+		os.Exit(exitCodeOf(err))
 	}
+}
+
+// exitCodeOf returns the exit code of an error: the code of an error that
+// carries one, or 1 for any other error.
+func exitCodeOf(err error) int {
+	if err == nil {
+		return 0
+	}
+
+	var coder exitCoder
+	if errors.As(err, &coder) {
+		return coder.ExitCode()
+	}
+
+	return 1
 }
 
 // common holds the flags shared by every subcommand.

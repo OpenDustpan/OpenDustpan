@@ -22,12 +22,13 @@ const (
 
 // Limits and modes of the state files.
 const (
-	stepStateMode   = 0o600
-	sha256HexLength = 64
-	bootIDMaxLength = 64
-	minStatFields   = 20
-	startFieldIndex = 19
-	groupFieldIndex = 2
+	stepStateMode       = 0o600
+	stepStateTempSuffix = ".tmp"
+	sha256HexLength     = 64
+	bootIDMaxLength     = 64
+	minStatFields       = 20
+	startFieldIndex     = 19
+	groupFieldIndex     = 2
 )
 
 // Step state errors.
@@ -111,6 +112,8 @@ func (s *StepStore) Load(name string) (StepState, error) {
 	}
 
 	dec := json.NewDecoder(bytes.NewReader(raw))
+	// A field that this release does not know can change the meaning of the
+	// state, so the read fails closed.
 	dec.DisallowUnknownFields()
 
 	var st StepState
@@ -120,6 +123,13 @@ func (s *StepStore) Load(name string) (StepState, error) {
 
 	if err = st.validate(); err != nil {
 		return StepState{}, fmt.Errorf("step %q: %w", name, err)
+	}
+
+	// Defense in depth: fileName checks the name of the path before the
+	// store reads the file; this check stays so that a state file that
+	// names another step cannot answer for the requested one.
+	if st.Name != name {
+		return StepState{}, fmt.Errorf("%w: step %q holds the name %q", ErrStepState, name, st.Name)
 	}
 
 	return st, nil
@@ -159,32 +169,49 @@ func (s *StepStore) Remove(name string) error {
 	return nil
 }
 
-// writeFile writes st to the file named file below the root. It makes no ID
-// check: the os.Root contains the path on its own. Only Store calls it with
-// a name that fileName checked; a test calls it directly to prove the root
-// layer alone.
+// writeFile writes st to the file named file below the root. It writes a
+// temporary file, syncs it, and renames it over the state file, so that a
+// crash leaves the old state or the new state and never half a state. It
+// makes no ID check: the os.Root contains the path on its own. Only Store
+// calls it with a name that fileName checked; a test calls it directly to
+// prove the root layer alone.
 func (s *StepStore) writeFile(file string, st StepState) error {
 	raw, err := json.Marshal(st)
 	if err != nil {
 		return fmt.Errorf("encode the state of step %q: %w", st.Name, err)
 	}
 
-	f, err := s.root.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, stepStateMode)
+	tmp := file + stepStateTempSuffix
+
+	f, err := s.root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, stepStateMode)
 	if err != nil {
-		return fmt.Errorf("open the state of step %q for writing: %w", st.Name, err)
+		return fmt.Errorf("open the temporary state of step %q: %w", st.Name, err)
 	}
 
 	if _, err = f.Write(raw); err != nil {
-		closeErr := f.Close()
+		return s.failTemp(st.Name, tmp, errors.Join(err, f.Close()))
+	}
 
-		return fmt.Errorf("write the state of step %q: %w", st.Name, errors.Join(err, closeErr))
+	if err = f.Sync(); err != nil {
+		return s.failTemp(st.Name, tmp, errors.Join(err, f.Close()))
 	}
 
 	if err = f.Close(); err != nil {
-		return fmt.Errorf("close the state of step %q: %w", st.Name, err)
+		return s.failTemp(st.Name, tmp, err)
+	}
+
+	if err = s.root.Rename(tmp, file); err != nil {
+		return s.failTemp(st.Name, tmp, err)
 	}
 
 	return nil
+}
+
+// failTemp removes the temporary state file and returns cause.
+func (s *StepStore) failTemp(name, tmp string, cause error) error {
+	removeErr := s.root.Remove(tmp)
+
+	return fmt.Errorf("write the state of step %q: %w", name, errors.Join(cause, removeErr))
 }
 
 // fail returns the fault of op, or nil.
@@ -223,6 +250,10 @@ func (s StepState) validate() error {
 
 // validateNameState checks the name, the state and the exit code.
 func (s StepState) validateNameState() error {
+	// Defense in depth: fileName calls the same check before the store opens
+	// or writes a file, and the os.Root contains the path on its own; this
+	// check stays so that a decoded state file with a hostile name is
+	// refused even when a caller skips fileName.
 	if !job.ValidStepName(s.Name) {
 		return fmt.Errorf("%w: name %q", ErrStepID, s.Name)
 	}
@@ -255,8 +286,15 @@ func (s StepState) validateLog() error {
 
 // validateProcess checks the process identity of a running step.
 func (s StepState) validateProcess() error {
-	if s.Pid < 0 {
-		return fmt.Errorf("%w: pid %d", ErrStepState, s.Pid)
+	// A running step has a process. Pid 0 would make killGroup signal the
+	// launcher's own process group, and a negative pid names no process.
+	// The starting state has no process yet, so pid 0 is allowed there.
+	//
+	// Defense in depth: endOrphan and killGroup refuse a pid that is not
+	// positive; this check stays so that a hostile state file cannot reach
+	// either of them.
+	if s.Pid < 0 || (s.State == stepRunning && s.Pid == 0) {
+		return fmt.Errorf("%w: pid %d in state %q", ErrStepState, s.Pid, s.State)
 	}
 
 	if s.BootID != "" && !validBootID(s.BootID) {
@@ -353,6 +391,10 @@ type processIdentity struct {
 
 // readProcessIdentity reads the identity of pid from /proc.
 func readProcessIdentity(pid int) (processIdentity, error) {
+	// Defense in depth: readGroupAndStart refuses the same ids, and the
+	// step that starts a process names a pid from the kernel; this check
+	// stays so that a caller cannot read the identity of the launcher's own
+	// process group.
 	if pid <= 0 {
 		return processIdentity{}, fmt.Errorf("%w: pid %d", ErrStepState, pid)
 	}
@@ -362,9 +404,9 @@ func readProcessIdentity(pid int) (processIdentity, error) {
 		return processIdentity{}, fmt.Errorf("read the boot ID: %w", err)
 	}
 
-	bootID := strings.TrimSpace(string(boot))
-	if !validBootID(bootID) {
-		return processIdentity{}, fmt.Errorf("%w: boot ID", ErrStepState)
+	bootID, err := parseBootID(boot)
+	if err != nil {
+		return processIdentity{}, err
 	}
 
 	root, err := os.OpenRoot("/proc")
@@ -386,9 +428,27 @@ func readProcessIdentity(pid int) (processIdentity, error) {
 	return processIdentity{bootID: bootID, start: start}, nil
 }
 
+// parseBootID returns the boot ID in the file of the kernel, or ErrStepState
+// when it is not an allowlisted boot ID.
+func parseBootID(raw []byte) (string, error) {
+	// Defense in depth: the boot ID comes from the kernel, and the state
+	// file checks the boot ID that it reads again; this check stays so that
+	// a hostile value in the kernel file cannot reach a state file or a
+	// process start.
+	bootID := strings.TrimSpace(string(raw))
+	if !validBootID(bootID) {
+		return "", fmt.Errorf("%w: boot ID", ErrStepState)
+	}
+
+	return bootID, nil
+}
+
 // readGroupAndStart reads the process group and the start time of pid from
 // its stat file below root.
 func readGroupAndStart(root *os.Root, pid int) (int, string, error) {
+	// Defense in depth: readProcessIdentity and scanGroupMembers skip a pid
+	// that is not positive; this check stays so that a new caller cannot
+	// read the stat of the launcher's own process group.
 	if pid <= 0 {
 		return 0, "", fmt.Errorf("%w: pid %d", ErrStepState, pid)
 	}
@@ -432,6 +492,9 @@ func parseStat(raw []byte) (int, string, bool) {
 // pgid. A failed read of a stat file fails the whole scan: a partial list
 // could let an orphan run. A process that ended during the scan is skipped.
 func scanGroupMembers(root *os.Root, pgid int) ([]int, error) {
+	// Defense in depth: parseStat refuses a stat file whose group is not
+	// positive, and endOrphan checks the stored pid; this check stays so
+	// that a caller cannot scan the launcher's own process group.
 	if pgid <= 0 {
 		return nil, nil
 	}

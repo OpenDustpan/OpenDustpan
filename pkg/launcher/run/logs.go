@@ -26,9 +26,12 @@ const (
 var errLogRateEnded = errors.New("the wait for the log rate ended")
 
 // logSink cuts the masked output of a step into chunks and stores each
-// chunk through the session, in order. After a failed upload it drops the
-// rest of the log, so the count and the hash of the end of the step name
-// what the server holds.
+// chunk through the session, in order. A failed chunk stops the sequence:
+// a later chunk would leave a gap that the server refuses, so the sink
+// drops the rest and the end of the step carries errLogNotStored. The
+// count and the hash of the end then name what the server holds. A failed
+// store of the next sequence also ends the step: a later chunk could repeat
+// a sequence after a restart.
 type logSink struct {
 	// put stores the chunk seq, with its retries.
 	put func(seq int, chunk []byte) error
@@ -42,7 +45,9 @@ type logSink struct {
 	// replaces both.
 	now    func() time.Time
 	wait   func(d time.Duration) bool
-	refuse func(reason string)
+	refuse func(reason string) error
+	// logRefusal writes the error of a refusal that the audit sink refused.
+	logRefusal func(err error)
 
 	mu        sync.Mutex
 	buf       []byte
@@ -73,9 +78,10 @@ func newLogSink(ctx context.Context, r *phaseRun, step string) *logSink {
 		},
 		persist: nil,
 		run:     r, step: step, size: size, now: time.Now,
-		wait:   func(d time.Duration) bool { return waitTimer(ctx, d) },
-		refuse: func(reason string) { r.refuse(ctx, step, reason) },
-		mu:     sync.Mutex{}, buf: nil, chunks: 0, bytes: 0,
+		wait:       func(d time.Duration) bool { return waitTimer(ctx, d) },
+		refuse:     func(reason string) error { return r.refuse(ctx, step, reason) },
+		logRefusal: func(err error) { r.logRefusal(ctx, err) },
+		mu:         sync.Mutex{}, buf: nil, chunks: 0, bytes: 0,
 		hash: sha256.New(), err: nil, capped: false, lastChunk: time.Time{},
 	}
 }
@@ -169,7 +175,7 @@ func (s *logSink) send(chunk []byte) {
 	if err := s.run.authorizeClaimAtUse(s.run.claim); err != nil {
 		s.err = fmt.Errorf("%w: %w", errLogNotStored, err)
 		s.run.markLost()
-		s.refuse(claimLostReason)
+		s.logRefusal(s.refuse(claimLostReason))
 
 		return
 	}
@@ -208,6 +214,10 @@ func (s *logSink) send(chunk []byte) {
 	sum := hex.EncodeToString(s.hash.Sum(nil))
 	if err := s.persist(s.chunks, s.chunks, sum); err != nil {
 		s.err = fmt.Errorf("%w: %w", errStepState, err)
+		// The next sequence of the log is not durable, so a chunk after this
+		// one could repeat a sequence after a restart. End the step now: the
+		// wait loop kills its process group on this mark.
+		s.run.markLogStateStopped()
 	}
 }
 

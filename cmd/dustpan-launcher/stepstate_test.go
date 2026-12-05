@@ -50,45 +50,74 @@ func TestRunModeMissingWorkDirStopsLauncher(t *testing.T) {
 }
 
 // TestRunModeOpenWorkDirFails proves that a relative work directory and the
-// root stop the launcher before any step.
+// root stop the launcher before any step. Both directories exist, so only
+// the IsAbs and Clean guards of newStepState can refuse them.
 func TestRunModeOpenWorkDirFails(t *testing.T) {
 	t.Parallel()
+
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("read the working directory: %v", err)
+	}
+
+	relative, err := filepath.Rel(cwd, t.TempDir())
+	if err != nil {
+		t.Fatalf("make the relative path: %v", err)
+	}
 
 	tests := []struct {
 		name    string
 		workDir string
+		// wantError is the text that the guard of newStepState writes. It
+		// tells the guard from a later failure of the file system.
+		wantError string
 	}{
-		{"relative", "relative-work"},
-		{"root", "/"},
+		{"relative", relative, "is not an absolute path"},
+		{"root", "/", "is the root"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			var messages bytes.Buffer
-
-			called := false
-			runPhase := func(context.Context, *run.Config) launcher.ExitCode {
-				called = true
-
-				return launcher.ExitOK
-			}
-
-			code := runModeWith(argsOf(tt.workDir), slog.New(slog.NewTextHandler(&messages, nil)), runPhase)
-			if code != launcher.ExitSandbox {
-				t.Fatalf("runMode = %d, want ExitSandbox; messages: %s", code, messages.String())
-			}
-
-			if called {
-				t.Fatal("runMode opened a session for a refused work directory")
-			}
-
-			text := messages.String()
-			if !strings.Contains(text, tt.workDir) || !strings.Contains(text, "--work-dir") {
-				t.Fatalf("messages = %q, want the value %q and --work-dir", text, tt.workDir)
-			}
+			checkRunModeRefusesWorkDir(t, tt.workDir, tt.wantError)
 		})
+	}
+}
+
+// checkRunModeRefusesWorkDir checks that runMode refuses workDir with the
+// sandbox exit code, opens no session, and that the guard of newStepState
+// alone writes the text wantError. The directory exists, so the refusal is
+// not a file system error and not the privilege of the run.
+func checkRunModeRefusesWorkDir(t *testing.T, workDir, wantError string) {
+	t.Helper()
+
+	var messages bytes.Buffer
+
+	called := false
+	runPhase := func(context.Context, *run.Config) launcher.ExitCode {
+		called = true
+
+		return launcher.ExitOK
+	}
+
+	code := runModeWith(argsOf(workDir), slog.New(slog.NewTextHandler(&messages, nil)), runPhase)
+	if code != launcher.ExitSandbox {
+		t.Fatalf("runMode = %d, want ExitSandbox; messages: %s", code, messages.String())
+	}
+
+	if called {
+		t.Fatal("runMode opened a session for a refused work directory")
+	}
+
+	text := messages.String()
+	if !strings.Contains(text, workDir) || !strings.Contains(text, "--work-dir") {
+		t.Fatalf("messages = %q, want the value %q and --work-dir", text, workDir)
+	}
+
+	_, stateErr := newStepState(workDir)
+	if stateErr == nil || !strings.Contains(stateErr.Error(), wantError) {
+		t.Fatalf("newStepState(%q) = %v, want the text %q", workDir, stateErr, wantError)
 	}
 }
 
@@ -184,6 +213,28 @@ func makeStepsDir(t *testing.T, workDir string) {
 
 	if err := os.Mkdir(filepath.Join(workDir, "steps"), 0o700); err != nil {
 		t.Fatalf("make the steps directory: %v", err)
+	}
+}
+
+// TestNewStepStateRefusesABadPath proves that newStepState refuses a
+// relative work directory and the root, and that the error names
+// --work-dir.
+func TestNewStepStateRefusesABadPath(t *testing.T) {
+	t.Parallel()
+
+	for _, workDir := range []string{"relative-work", "/"} {
+		t.Run(workDir, func(t *testing.T) {
+			t.Parallel()
+
+			_, err := newStepState(workDir)
+			if err == nil {
+				t.Fatalf("newStepState(%q) = nil error, want a refusal", workDir)
+			}
+
+			if !strings.Contains(err.Error(), "--work-dir") {
+				t.Fatalf("newStepState(%q) = %v, want --work-dir in the text", workDir, err)
+			}
+		})
 	}
 }
 

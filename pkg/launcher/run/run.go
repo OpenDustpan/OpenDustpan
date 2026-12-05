@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sync"
 	"syscall"
@@ -106,24 +107,28 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 	}
 
 	r := &phaseRun{
-		cfg:          cfg,
-		log:          logger(cfg),
-		sess:         nil,
-		profile:      "",
-		claim:        "",
-		store:        cfg.StepState,
-		audit:        cfg.Audit,
-		mu:           sync.Mutex{},
-		lost:         false,
-		canceled:     false,
-		events:       make(chan struct{}, 1),
-		checkout:     "",
-		home:         "",
-		tmp:          "",
-		processIdent: readProcessIdentity,
-		kill:         syscall.Kill,
-		now:          time.Now,
-		claimKey:     nil,
+		cfg:             cfg,
+		log:             logger(cfg),
+		sess:            nil,
+		profile:         "",
+		claim:           "",
+		store:           cfg.StepState,
+		audit:           cfg.Audit,
+		mu:              sync.Mutex{},
+		lost:            false,
+		canceled:        false,
+		logStateStopped: false,
+		events:          make(chan struct{}, 1),
+		checkout:        "",
+		home:            "",
+		tmp:             "",
+		processIdent:    readProcessIdentity,
+		kill:            syscall.Kill,
+		now:             time.Now,
+		claimKey:        nil,
+		start:           nil,
+		startWait:       nil,
+		startLimitValue: 0,
 	}
 
 	if err := r.prepareDirs(); err != nil {
@@ -143,9 +148,12 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 	r.claimKey = sess.ClaimKey
 
 	// The token owns the claim that the open exchange named. A claim that
-	// does not pass the check at open stops the launcher before a step.
+	// does not pass the check at open stops the launcher before a step. The
+	// assignment names no step yet, so the audit record names the claim
+	// only.
 	if err := r.authorizeClaimAtUse(r.claim); err != nil {
 		r.markLost()
+		r.logRefusal(ctx, r.refuse(ctx, "", claimLostReason))
 		r.log.WarnContext(ctx, "the claim of the session is not valid", slog.Any("error", err))
 
 		return launcher.ExitClaimLost
@@ -187,11 +195,21 @@ type phaseRun struct {
 	// claimKey returns the key of the claim of the session. A test replaces
 	// it to prove the check at use on its own.
 	claimKey func() (string, error)
-	// mu guards lost and canceled, which the renewal sets.
-	mu       sync.Mutex
-	lost     bool
-	canceled bool
-	// events gets a value when lost or canceled changes.
+	// start starts the process of a step. A test replaces it.
+	start func(cmd *exec.Cmd) error
+	// startWait returns the channel that ends the wait for the start of a
+	// step. Nil waits startLimit. A test replaces it.
+	startWait func() <-chan time.Time
+	// startLimitValue is the longest wait for the start of a step. Zero
+	// takes startWait, the constant. A test sets it.
+	startLimitValue time.Duration
+	// mu guards lost, canceled and logStateStopped, which the renewal and
+	// the log sink set.
+	mu              sync.Mutex
+	lost            bool
+	canceled        bool
+	logStateStopped bool
+	// events gets a value when one of those changes.
 	events   chan struct{}
 	checkout string
 	home     string
@@ -202,7 +220,8 @@ type phaseRun struct {
 // the steps in the work directory, with mode launcher.ModeDir.
 func (r *phaseRun) prepareDirs() error {
 	if !filepath.IsAbs(r.cfg.WorkDir) {
-		return fmt.Errorf("%w: the work directory is not an absolute path", launcher.ErrUsage)
+		return fmt.Errorf("%w: the work directory %q is not an absolute path; set --work-dir",
+			launcher.ErrUsage, r.cfg.WorkDir)
 	}
 
 	// Defense in depth: cmd/dustpan-launcher/newStepState refuses the same
@@ -210,7 +229,8 @@ func (r *phaseRun) prepareDirs() error {
 	// of Run cannot make the checkout, the home and the temporary directory
 	// under the root.
 	if filepath.Clean(r.cfg.WorkDir) == string(filepath.Separator) {
-		return fmt.Errorf("%w: the work directory is the root; set --work-dir", launcher.ErrUsage)
+		return fmt.Errorf("%w: the work directory %q is the root; set --work-dir",
+			launcher.ErrUsage, r.cfg.WorkDir)
 	}
 
 	info, err := os.Stat(r.cfg.WorkDir)
@@ -501,6 +521,21 @@ func (r *phaseRun) isCanceled() bool {
 	defer r.mu.Unlock()
 
 	return r.canceled
+}
+
+// markLogStateStopped records that the launcher cannot store the next log
+// sequence of a step, so the step ends now.
+func (r *phaseRun) markLogStateStopped() {
+	r.set(func() { r.logStateStopped = true })
+}
+
+// isLogStateStopped reports whether the launcher ends a step because it
+// cannot store the next log sequence.
+func (r *phaseRun) isLogStateStopped() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return r.logStateStopped
 }
 
 // runSteps runs each step in order and returns the outcome of the phase.

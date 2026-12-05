@@ -97,9 +97,13 @@ func TestLauncherRestartKeepsLogCountAndHash(t *testing.T) {
 	}
 
 	// A restart during the step reads the stored log values and reports
-	// them.
+	// them. The running state has a process, so it carries a pid and an
+	// identity that no live process matches: the orphan kill finds nothing.
 	st.State = "running"
 	st.Reported = false
+	st.Pid = 4242
+	st.PidStart = "0123abcd-0000:42"
+	st.BootID = "0123abcd-0000"
 
 	if err = cfg.StepState.Store("chunks", st); err != nil {
 		t.Fatalf("store the running state: %v", err)
@@ -251,7 +255,8 @@ func TestRunRefusesAConfigWithNoStepStateOrAudit(t *testing.T) {
 }
 
 // TestRunRefusesABadWorkDir proves that a work directory that is the root,
-// is missing, or is not a directory stops the launcher before a step.
+// is missing, or is not a directory stops the launcher before a step, with
+// a message that names the directory and --work-dir.
 func TestRunRefusesABadWorkDir(t *testing.T) {
 	t.Parallel()
 
@@ -282,7 +287,36 @@ func TestRunRefusesABadWorkDir(t *testing.T) {
 			if len(f.begun) != 0 {
 				t.Fatalf("begun = %v, want no step", f.begun)
 			}
+
+			// The guard of prepareDirs alone writes this text; a later
+			// failure of the file system does not name the value and the
+			// flag in one message.
+			text := cfg.messages.String()
+			if !strings.Contains(text, tt.workDir) || !strings.Contains(text, "--work-dir") {
+				t.Fatalf("messages = %q, want the value %q and --work-dir", text, tt.workDir)
+			}
 		})
+	}
+}
+
+// TestLauncherRefusesAHostileClaimAtOpen proves that a session whose claim
+// the check at open refuses stops the launcher and writes an audit record.
+func TestLauncherRefusesAHostileClaimAtOpen(t *testing.T) {
+	t.Parallel()
+
+	f := newFake(step("ok", "true"))
+	f.assignment.Job = "../../escape"
+	cfg := config(t, f)
+
+	wantExit(t, cfg, launcher.ExitClaimLost)
+
+	if len(f.begun) != 0 {
+		t.Fatalf("begun = %v, want no step", f.begun)
+	}
+
+	refusals := cfg.audit.calls
+	if len(refusals) != 1 || refusals[0].reason != "the claim is lost" || refusals[0].claim == "" {
+		t.Fatalf("audit calls = %+v, want one refusal of the claim", refusals)
 	}
 }
 

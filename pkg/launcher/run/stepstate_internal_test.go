@@ -3,8 +3,8 @@ package run
 import (
 	"errors"
 	"os"
+	"path"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -76,6 +76,22 @@ func TestStepStateRefusesHostileFile(t *testing.T) {
 			"../escape", `{"name":"../escape","state":"done","exitCode":0,"nextLogSeq":0,"logChunks":0}`, ErrStepID,
 		},
 		{
+			"a state that names another step",
+			"step", `{"name":"other","state":"done","exitCode":0,"nextLogSeq":0,"logChunks":0}`, ErrStepState,
+		},
+		{
+			"a hash of 63 hex digits",
+			"step", `{"name":"step","state":"done","exitCode":0,"nextLogSeq":1,"logChunks":1,` +
+				`"logSha256":"012345678901234567890123456789012345678901234567890123456789012"}`,
+			ErrStepState,
+		},
+		{
+			"a boot ID of 65 characters",
+			"step", `{"name":"step","state":"running","exitCode":-1,"nextLogSeq":0,"logChunks":0,"pid":42,` +
+				`"bootID":"01234567890123456789012345678901234567890123456789012345678901234"}`,
+			ErrStepState,
+		},
+		{
 			"an exit code above the bound",
 			"step", `{"name":"step","state":"done","exitCode":256,"nextLogSeq":0,"logChunks":0}`, ErrStepState,
 		},
@@ -97,6 +113,21 @@ func TestStepStateRefusesHostileFile(t *testing.T) {
 			"a negative pid",
 			"step", `{"name":"step","state":"running","exitCode":-1,"nextLogSeq":0,"logChunks":0,"pid":-1}`,
 			ErrStepState,
+		},
+		{
+			"a running state with no pid",
+			"step", `{"name":"step","state":"running","exitCode":-1,"nextLogSeq":0,"logChunks":0,"pid":0}`,
+			ErrStepState,
+		},
+		{
+			"a field that this release does not know",
+			"step", `{"name":"step","state":"done","exitCode":0,"nextLogSeq":0,"logChunks":0,"surprise":true}`,
+			ErrStepState,
+		},
+		{
+			"a starting state with no pid",
+			"step", `{"name":"step","state":"starting","exitCode":-1,"nextLogSeq":0,"logChunks":0,"pid":0}`,
+			nil,
 		},
 		{
 			"a start time that is not a number",
@@ -121,7 +152,10 @@ func TestStepStateRefusesHostileFile(t *testing.T) {
 	}
 }
 
-// checkHostileState loads one hostile state file and checks the refusal.
+// checkHostileState loads one state file and checks the result. The file is
+// always written inside the steps root, under the base name of the requested
+// name: a hostile name that the store read anyway would hit that file and
+// not answer with the refusal of the row, so the row proves the name check.
 func checkHostileState(t *testing.T, file, state string, want error) {
 	t.Helper()
 
@@ -135,26 +169,24 @@ func checkHostileState(t *testing.T, file, state string, want error) {
 		}
 	})
 
+	base := path.Base(file)
+	if err = root.WriteFile(base, []byte(state), 0o600); err != nil {
+		t.Fatalf("write the state file %q: %v", base, err)
+	}
+
 	store := NewStepState(root)
 
-	hostile := strings.Contains(file, "/")
-	if !hostile {
-		if err = root.WriteFile(file, []byte(state), 0o600); err != nil {
-			t.Fatalf("write the hostile state: %v", err)
-		}
-	}
-
 	_, err = store.Load(file)
-	if !errors.Is(err, want) {
-		t.Fatalf("Load = %v, want %v", err, want)
-	}
+	if want == nil {
+		if err != nil {
+			t.Fatalf("Load = %v, want the state", err)
+		}
 
-	if !hostile {
 		return
 	}
 
-	if _, statErr := root.Stat("escape"); statErr == nil {
-		t.Fatal("the store made a file outside its directory")
+	if !errors.Is(err, want) {
+		t.Fatalf("Load = %v, want %v", err, want)
 	}
 }
 
@@ -247,7 +279,9 @@ func TestScanGroupMembersRefusesNonPositivePID(t *testing.T) {
 
 	stat := "S 1 42 42 0 -1 0 0 0 0 0 0 0 0 0 0 0 0 0 42"
 
-	for _, pid := range []string{"0", "-1"} {
+	// The entry 42 is a live stat line in the group 42, so a scan of
+	// another group reads it.
+	for _, pid := range []string{"0", "-1", "42"} {
 		if err = root.Mkdir(pid, 0o700); err != nil {
 			t.Fatalf("make the process directory %q: %v", pid, err)
 		}
@@ -262,14 +296,16 @@ func TestScanGroupMembersRefusesNonPositivePID(t *testing.T) {
 		t.Fatalf("scanGroupMembers = %v", err)
 	}
 
-	if len(members) != 0 {
-		t.Fatalf("scanGroupMembers = %v, want no member for 0 and -1", members)
+	if len(members) != 1 || members[0] != 42 {
+		t.Fatalf("scanGroupMembers = %v, want the one member 42 and not 0 or -1", members)
 	}
 
+	// A group id that is not positive is no group: the scan answers nil, not
+	// a partial list, before it reads any stat file.
 	for _, pgid := range []int{0, -1} {
 		members, err = scanGroupMembers(root, pgid)
-		if err != nil || len(members) != 0 {
-			t.Fatalf("scanGroupMembers(%d) = %v, %v; want no member", pgid, members, err)
+		if err != nil || members != nil {
+			t.Fatalf("scanGroupMembers(%d) = %v, %v; want nil and no error", pgid, members, err)
 		}
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -104,6 +105,141 @@ func TestProcessIDGuardsRefuseTheIDZero(t *testing.T) {
 
 	if members, err := scanGroupMembers(root, 0); err != nil || len(members) != 0 {
 		t.Fatalf("scanGroupMembers(0) = %v, %v; want no member", members, err)
+	}
+}
+
+// TestParseBootIDRefusesHostileContent proves that the boot ID of the kernel
+// file is an allowlist: a longer value, a slash and an empty value are
+// refused before the identity reaches the state file.
+func TestParseBootIDRefusesHostileContent(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		raw  string
+		want bool
+	}{
+		{"a boot ID", "0123abcd-0000\n", true},
+		{"65 characters", strings.Repeat("a", bootIDMaxLength+1) + "\n", false},
+		{"a slash", "0123abcd/0000\n", false},
+		{"an empty file", "\n", false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			_, err := parseBootID([]byte(tt.raw))
+			if (err == nil) != tt.want || (!tt.want && !errors.Is(err, ErrStepState)) {
+				t.Fatalf("parseBootID(%q) = %v, want valid %t", tt.raw, err, tt.want)
+			}
+		})
+	}
+}
+
+// TestReadGroupAndStartRefusesAHostileStat proves that a stat file that is
+// not the kernel shape is refused: no closing parenthesis, 19 fields, and
+// group 0.
+func TestReadGroupAndStartRefusesAHostileStat(t *testing.T) {
+	t.Parallel()
+
+	stat := "S 1 42 42 0 -1 0 0 0 0 0 0 0 0 0 0 0 0 0 42"
+
+	tests := []struct {
+		name string
+		raw  string
+	}{
+		{"no closing parenthesis", "42 (process " + stat},
+		{"19 fields", "42 (process) S 1 42 42 0 -1 0 0 0 0 0 0 0 0 0 0 0 42"},
+		{"group 0", "42 (process) S 1 0 42 0 -1 0 0 0 0 0 0 0 0 0 0 0 0 42"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			checkHostileStat(t, tt.raw)
+		})
+	}
+}
+
+// checkHostileStat checks that readGroupAndStart refuses one stat file.
+func checkHostileStat(t *testing.T, raw string) {
+	t.Helper()
+
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatalf("open the root: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if closeErr := root.Close(); closeErr != nil {
+			t.Errorf("close the root: %v", closeErr)
+		}
+	})
+
+	if err = root.Mkdir("42", 0o700); err != nil {
+		t.Fatalf("make the process directory: %v", err)
+	}
+
+	if err = root.WriteFile("42/stat", []byte(raw), 0o600); err != nil {
+		t.Fatalf("write the stat file: %v", err)
+	}
+
+	if _, _, err = readGroupAndStart(root, 42); !errors.Is(err, ErrStepState) {
+		t.Fatalf("readGroupAndStart = %v, want ErrStepState", err)
+	}
+}
+
+// TestParseStatRefusesAMalformedFile proves the shape checks of the parser
+// on their own: no closing parenthesis, 19 fields, and group 0.
+func TestParseStatRefusesAMalformedFile(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		raw  string
+	}{
+		{"no closing parenthesis", "42 (process "},
+		{"19 fields", "42 (process) S 1 42 42 0 -1 0 0 0 0 0 0 0 0 0 0 0 42"},
+		{"group 0", "42 (process) S 1 0 42 0 -1 0 0 0 0 0 0 0 0 0 0 0 0 42"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if _, _, ok := parseStat([]byte(tt.raw)); ok {
+				t.Fatalf("parseStat(%q) = ok, want a refusal", tt.raw)
+			}
+		})
+	}
+}
+
+// TestReadGroupAndStartRefusesANonPositivePID proves that the stat reader
+// refuses pid 0 and a negative pid before it reads a file.
+func TestReadGroupAndStartRefusesANonPositivePID(t *testing.T) {
+	t.Parallel()
+
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatalf("open the root: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if closeErr := root.Close(); closeErr != nil {
+			t.Errorf("close the root: %v", closeErr)
+		}
+	})
+
+	if err = root.WriteFile("stat", []byte("0 (process) S 1 42 42"), 0o600); err != nil {
+		t.Fatalf("write the stat file: %v", err)
+	}
+
+	for _, pid := range []int{0, -1} {
+		if _, _, err = readGroupAndStart(root, pid); !errors.Is(err, ErrStepState) {
+			t.Fatalf("readGroupAndStart(%d) = %v, want ErrStepState", pid, err)
+		}
 	}
 }
 
