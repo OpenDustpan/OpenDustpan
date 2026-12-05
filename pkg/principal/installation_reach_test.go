@@ -447,30 +447,29 @@ func TestListPrincipalsAsAdministrator(t *testing.T) {
 	tests := []struct {
 		name    string
 		reach   principal.InstallationReach
-		caller  func() identity.Principal
-		plain   bool
+		list    listFunc
 		want    []string
 		wantErr error
 	}{
 		{
 			name: "the administrator sees the namespaces with the setting false", reach: falseReach{},
-			caller: reachAdminCaller, plain: false, want: withSeededIDs("prn-inst", "prn-ns"), wantErr: nil,
+			list: listAs(reachAdminCaller), want: withSeededIDs("prn-inst", "prn-ns"), wantErr: nil,
 		},
 		{
 			name: "a caller that is not the administrator is limited", reach: falseReach{},
-			caller: nonAdminCaller, plain: false, want: withSeededIDs("prn-inst"), wantErr: nil,
+			list: listAs(nonAdminCaller), want: withSeededIDs("prn-inst"), wantErr: nil,
 		},
 		{
 			name: "the list that does not know the caller is limited", reach: falseReach{},
-			caller: reachAdminCaller, plain: true, want: withSeededIDs("prn-inst"), wantErr: nil,
+			list: listPlain, want: withSeededIDs("prn-inst"), wantErr: nil,
 		},
 		{
 			name: "a caller that is not the administrator sees the read error", reach: errReach{},
-			caller: nonAdminCaller, plain: false, want: nil, wantErr: errReachRead,
+			list: listAs(nonAdminCaller), want: nil, wantErr: errReachRead,
 		},
 		{
 			name: "the administrator does not depend on the read", reach: errReach{},
-			caller: reachAdminCaller, plain: false, want: withSeededIDs("prn-inst", "prn-ns"), wantErr: nil,
+			list: listAs(reachAdminCaller), want: withSeededIDs("prn-inst", "prn-ns"), wantErr: nil,
 		},
 	}
 
@@ -478,46 +477,64 @@ func TestListPrincipalsAsAdministrator(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			svc, st := openPrincipalService(t, tc.reach)
-
-			putInstallationPrincipal(t, st, "prn-inst")
-			putNamespacePrincipal(t, st, "prn-ns")
-
-			req := principal.PageRequest{Prefix: "", Cursor: "", Limit: 0}
-
-			var (
-				page principal.Page[principal.Principal]
-				err  error
-			)
-
-			if tc.plain {
-				page, err = svc.ListPrincipals(t.Context(), req, "", "")
-			} else {
-				page, err = svc.ListPrincipalsAs(t.Context(), tc.caller(), req, "", "")
-			}
-
-			if tc.wantErr != nil {
-				if !errors.Is(err, tc.wantErr) {
-					t.Fatalf("list error = %v, want it to wrap %v", err, tc.wantErr)
-				}
-
-				return
-			}
-
-			if err != nil {
-				t.Fatalf("list = %v, want nil", err)
-			}
-
-			ids := make([]string, 0, len(page.Items))
-			for i := range page.Items {
-				ids = append(ids, page.Items[i].ID)
-			}
-
-			slices.Sort(ids)
-
-			if !slices.Equal(ids, tc.want) || page.Total != int64(len(tc.want)) {
-				t.Fatalf("list = %v with total %d, want %v", ids, page.Total, tc.want)
-			}
+			runListAsCase(t, tc.reach, tc.list, tc.want, tc.wantErr)
 		})
+	}
+}
+
+// listFunc reads the first page of the list of principals of a service.
+type listFunc func(t *testing.T, svc *principal.Service) (principal.Page[principal.Principal], error)
+
+// listPlain is the list that does not know the caller.
+func listPlain(t *testing.T, svc *principal.Service) (principal.Page[principal.Principal], error) {
+	t.Helper()
+
+	return svc.ListPrincipals(t.Context(), principal.PageRequest{Prefix: "", Cursor: "", Limit: 0}, "", "")
+}
+
+// listAs returns the list for the caller that makeCaller builds.
+func listAs(makeCaller func() identity.Principal) listFunc {
+	return func(t *testing.T, svc *principal.Service) (principal.Page[principal.Principal], error) {
+		t.Helper()
+
+		return svc.ListPrincipalsAs(
+			t.Context(), makeCaller(), principal.PageRequest{Prefix: "", Cursor: "", Limit: 0}, "", "",
+		)
+	}
+}
+
+// runListAsCase lists the principals of a store that holds one principal of the
+// installation and one of a namespace with list, and checks the IDs of the page
+// or the error.
+func runListAsCase(t *testing.T, reach principal.InstallationReach, list listFunc, want []string, wantErr error) {
+	t.Helper()
+
+	svc, st := openPrincipalService(t, reach)
+
+	putInstallationPrincipal(t, st, "prn-inst")
+	putNamespacePrincipal(t, st, "prn-ns")
+
+	page, err := list(t, &svc)
+	if wantErr != nil {
+		if !errors.Is(err, wantErr) {
+			t.Fatalf("list error = %v, want it to wrap %v", err, wantErr)
+		}
+
+		return
+	}
+
+	if err != nil {
+		t.Fatalf("list = %v, want nil", err)
+	}
+
+	ids := make([]string, 0, len(page.Items))
+	for i := range page.Items {
+		ids = append(ids, page.Items[i].ID)
+	}
+
+	slices.Sort(ids)
+
+	if !slices.Equal(ids, want) || page.Total != int64(len(want)) {
+		t.Fatalf("list = %v with total %d, want %v", ids, page.Total, want)
 	}
 }

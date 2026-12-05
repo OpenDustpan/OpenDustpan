@@ -232,16 +232,16 @@ func (s *Service) GetAgentRecord(ctx context.Context, principalID string) (Agent
 func (s *Service) ListPrincipals(
 	ctx context.Context, req PageRequest, kind Kind, source Source,
 ) (Page[Principal], error) {
-	q, kind, source, limit, err := listQuery(req, kind, source)
+	pq, err := listQuery(req, kind, source)
 	if err != nil {
 		return Page[Principal]{}, err
 	}
 
-	if err = s.limitToInstallation(ctx, &q); err != nil {
-		return Page[Principal]{}, err
+	if limitErr := s.limitToInstallation(ctx, &pq.q); limitErr != nil {
+		return Page[Principal]{}, limitErr
 	}
 
-	return s.listPage(ctx, q, kind, source, limit)
+	return s.listPage(ctx, pq)
 }
 
 // ListPrincipalsAs returns the page of ListPrincipals for the caller. The
@@ -252,7 +252,7 @@ func (s *Service) ListPrincipals(
 func (s *Service) ListPrincipalsAs(
 	ctx context.Context, caller identity.Principal, req PageRequest, kind Kind, source Source,
 ) (Page[Principal], error) {
-	q, kind, source, limit, err := listQuery(req, kind, source)
+	pq, err := listQuery(req, kind, source)
 	if err != nil {
 		return Page[Principal]{}, err
 	}
@@ -261,20 +261,28 @@ func (s *Service) ListPrincipalsAs(
 	// made. This check stays so that no other caller than the bootstrap
 	// administrator gets the unlimited list, whatever the route does.
 	if !caller.Admin {
-		if err = s.limitToInstallation(ctx, &q); err != nil {
-			return Page[Principal]{}, err
+		if limitErr := s.limitToInstallation(ctx, &pq.q); limitErr != nil {
+			return Page[Principal]{}, limitErr
 		}
 	}
 
-	return s.listPage(ctx, q, kind, source, limit)
+	return s.listPage(ctx, pq)
+}
+
+// pageQuery is the checked query of one page of principals.
+type pageQuery struct {
+	q      Query
+	kind   Kind
+	source Source
+	limit  int
 }
 
 // listQuery checks the kind and the source and builds the query of a page.
-func listQuery(req PageRequest, kind Kind, source Source) (Query, Kind, Source, int, error) {
+func listQuery(req PageRequest, kind Kind, source Source) (pageQuery, error) {
 	if kind != "" {
 		parsed, err := ParseKind(string(kind))
 		if err != nil {
-			return Query{}, "", "", 0, err
+			return pageQuery{}, err
 		}
 
 		kind = parsed
@@ -283,7 +291,7 @@ func listQuery(req PageRequest, kind Kind, source Source) (Query, Kind, Source, 
 	if source != "" {
 		parsed, err := ParseSource(string(source))
 		if err != nil {
-			return Query{}, "", "", 0, err
+			return pageQuery{}, err
 		}
 
 		source = parsed
@@ -291,36 +299,10 @@ func listQuery(req PageRequest, kind Kind, source Source) (Query, Kind, Source, 
 
 	q, limit, err := req.query(exactKey)
 	if err != nil {
-		return Query{}, "", "", 0, err
+		return pageQuery{}, err
 	}
 
-	return q, kind, source, limit, nil
-}
-
-// limitToInstallation limits the query to the principals of the installation
-// when the setting says that a grant on the installation does not reach the
-// namespaces. A read of the setting that fails returns the error.
-func (s *Service) limitToInstallation(ctx context.Context, q *Query) error {
-	reaches, err := s.grantsReachNamespaces(ctx)
-	if err != nil {
-		return fmt.Errorf("list principals: %w", err)
-	}
-
-	if !reaches {
-		q.InstallationOnly = true
-	}
-
-	return nil
-}
-
-// listPage reads the page of the query from the store.
-func (s *Service) listPage(ctx context.Context, q Query, kind Kind, source Source, limit int) (Page[Principal], error) {
-	rows, total, err := s.store.ListPrincipals(ctx, q, kind, source)
-	if err != nil {
-		return Page[Principal]{}, fmt.Errorf("list principals: %w", err)
-	}
-
-	return pageOf(rows, total, limit, func(p Principal) string { return p.Subject }), nil
+	return pageQuery{q: q, kind: kind, source: source, limit: limit}, nil
 }
 
 // ListBreakGlassAccounts returns each live break-glass person of the
@@ -1137,6 +1119,32 @@ func actsAsChange(groupID string) MemberAudit {
 
 		return []audit.Change{{Key: "actsAs", Old: nil, New: strings.Join(ids, "\n"), Layer: "", TakesEffect: ""}}, nil
 	}
+}
+
+// limitToInstallation limits the query to the principals of the installation
+// when the setting says that a grant on the installation does not reach the
+// namespaces. A read of the setting that fails returns the error.
+func (s *Service) limitToInstallation(ctx context.Context, q *Query) error {
+	reaches, err := s.grantsReachNamespaces(ctx)
+	if err != nil {
+		return fmt.Errorf("list principals: %w", err)
+	}
+
+	if !reaches {
+		q.InstallationOnly = true
+	}
+
+	return nil
+}
+
+// listPage reads the page of the query from the store.
+func (s *Service) listPage(ctx context.Context, pq pageQuery) (Page[Principal], error) {
+	rows, total, err := s.store.ListPrincipals(ctx, pq.q, pq.kind, pq.source)
+	if err != nil {
+		return Page[Principal]{}, fmt.Errorf("list principals: %w", err)
+	}
+
+	return pageOf(rows, total, pq.limit, func(p Principal) string { return p.Subject }), nil
 }
 
 // grantsReachNamespaces returns whether a grant on the installation reaches

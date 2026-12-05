@@ -455,7 +455,13 @@ func TestInstallationReachPrincipalListAdministrator(t *testing.T) {
 		}
 
 		if got := strings.Contains(body, "prn-ns-bot"); got != tc.want {
-			t.Fatalf("list as %s shows the principal of the namespace = %t, want %t: %s", tc.subject, got, tc.want, body)
+			t.Fatalf(
+				"list as %s shows the principal of the namespace = %t, want %t: %s",
+				tc.subject,
+				got,
+				tc.want,
+				body,
+			)
 		}
 	}
 }
