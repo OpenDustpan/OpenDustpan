@@ -9,8 +9,6 @@ Changed by:
   gates.
 - ADR 229 changes decision 6: the policy decisions stored audit entry.
 - ADR 230 changes decisions 5 and 6: the errors and audit entries of gates.
-- ADR 401 changes decision 2: the namespace as the object of the
-  `changeorder:author` grant of a discovery job.
 
 ## Context
 

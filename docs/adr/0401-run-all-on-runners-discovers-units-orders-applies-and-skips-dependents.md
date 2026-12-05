@@ -4,9 +4,8 @@ Status: accepted · 2026-12-05. Records the decision of the project owner of 5 D
 
 Changes:
 
-- Changes ADR 304 decision 6: the discovery job kind and its namespace grant.
+- Changes ADR 304 decision 6: the discovery job kind.
 - Changes ADR 304 decision 10: RFC 115 answers the open points of the shim.
-- Changes ADR 197 decision 2: the namespace as the object of the `changeorder:author` grant of a discovery job.
 - Extends ADR 190 decision 3: a revision that discovery makes holds the dependency edges between its units.
 - Changes ADR 190 decision 10: dependency order and `skipped` dependents for change orders that discovery makes.
 
@@ -21,9 +20,11 @@ discovery, the dependency order, and a failure in one unit. ADR 304 says:
 
 RFC 115 gives the options of each point, a proposal (items 1 to 7) and five
 open questions with a recommendation each. On 5 December 2026 the project
-owner answered: "all approved as recommended". The answers to the open
-questions are 1a, 2b, 3b, 4b and 5a. The proposal items are A1, B3, K1, C1,
-R1, D1, S1, W1, E1, N1, T2, F1 and G1.
+owner answered: "all approved as recommended". Later on the same day, the
+owner kept question 1 (the grant of a discovery job) open: "I'm not entirely sure. Let's think about it some more (what does discovery do, and is this really not covered by any existing permissions?)". So the
+answers to the open questions are 2b, 3b, 4b and 5a, and question 1 has no
+answer. The proposal items are A1, B3, C1, R1, D1, S1, W1, E1, N1, T2, F1
+and G1. Option K1 (the grant) is not decided.
 
 ## Decision
 
@@ -37,23 +38,21 @@ R1, D1, S1, W1, E1, N1, T2, F1 and G1.
    the constructor of a discovery job leaves the unit empty. It sets the
    namespace and the source. Every other constructor keeps the unit check.
    The four operations of ADR 100 decision 3 do not change. (Option B3.)
-3. **The token of a discovery job holds a namespace grant (owner,
-   2026-12-05).** The store writes one grant row in the transaction of the
-   job start: holder the job principal, role `changeorder:author`, object
-   the namespace of the job, condition the job-ID claim. The store ends the
-   grant in the transaction of the job end. A user can list, audit and
-   revoke it. For this one grant, `changeorder:author` has the namespace as
-   its object. Every other grant of `changeorder:author` keeps the object
-   "each unit" (ADR 197 decision 2). The plan jobs of the revision still
-   need `unit:run-plan` of the author on each unit. (Question 1, answer a.
-   Option K1.)
+3. **Not decided: the authority of a discovery job.** The project owner
+   did not answer question 1 of RFC 115 (the grant of the token of a
+   discovery job). This ADR records no grant and no start action for a
+   discovery job. The first open question below holds them. The number of
+   this decision stays, so that the other decisions keep their numbers.
 4. **A jobs API call starts the discovery job, and the launcher writes the
    change order (owner, 2026-12-05).** A person or a script starts a
    discovery job in a namespace with a code location, a directory, a runner
    pool and a profile. The requesting principal becomes the author of the
-   change order. The shim step calls the change order API with the job
-   token: it creates the change order of this job and attaches revision 1
-   with the discovered units. The change order and revision 1 are the
+   change order. The plan jobs of the revision need `unit:run-plan` of the
+   author on each unit. The shim step calls the change order API with the
+   job token: it creates the change order of this job and attaches revision
+   1 with the discovered units. The authority that lets the token make
+   these calls, and the action that the jobs API checks for the start, are
+   open (decision 3). The change order and revision 1 are the
    record of the discovery. There is no new runner protocol message and no
    separate discovery record. The phase then ends with `Finish`. (Options
    C1 and R1.)
@@ -112,8 +111,10 @@ Designed against these, as a comparison only, never a compliance claim:
 
 - RFC 115 has the status accepted and links this ADR.
 - This ADR meets the gate of ADR 304 ("No code lands before the project
-  owner accepts RFC 115"). The changes of milestone 9 can start when their
-  dependencies are on main.
+  owner accepts RFC 115") for decisions 1, 2 and 4 to 8. The changes of
+  milestone 9 can start when their dependencies are on main. A change that
+  touches the token of a discovery job, its grant or the start of a
+  discovery job waits for the answer to the first open question.
 - The exit test of milestone 9, step 6, has its result: the failed unit has
   a failed apply job and no new state version, its dependents end
   `skipped`, and the other units apply.
@@ -129,8 +130,11 @@ Designed against these, as a comparison only, never a compliance claim:
 
 ## Open questions
 
-- Which action and which object does the jobs API check to start, to read
-  and to cancel a discovery job? ADR 103 decision 8 gives each job action
-  the unit of the job as its object, and a discovery job has no unit.
-  RFC 115 did not ask this question. It is security semantics, so the
-  project owner decides it.
+- What authority does a discovery job have, and which action and which
+  object does the jobs API check to start, to read and to cancel it? This
+  is question 1 of RFC 115 together with the start action. ADR 304
+  decision 6 gives the token one grant of `changeorder:author` "on that
+  namespace". ADR 197 decision 2 lists the object of `changeorder:author`
+  as "each unit". ADR 103 decision 8 gives each job action the unit of the
+  job as its object, and a discovery job has no unit. The project owner
+  asked: "I'm not entirely sure. Let's think about it some more (what does discovery do, and is this really not covered by any existing permissions?)". It is security semantics, so the project owner decides it.

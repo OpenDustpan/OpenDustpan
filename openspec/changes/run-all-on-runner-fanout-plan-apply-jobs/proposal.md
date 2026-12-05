@@ -121,9 +121,9 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 **ADR 197: Change order actions, routes and audit entries** (not owner-tagged).
 
-- Decisions that apply: 2 (changed), 5 (current).
-- Changed by: ADR 210; ADR 222 changes decisions 5 and 6; ADR 229 changes decision 6; ADR 230 changes decisions 5 and 6; ADR 401 changes decision 2.
-- Current rule: this ADR, with ADR 210, 222, 229, 230 and 401.
+- Decisions that apply: 2 (current), 5 (current).
+- Changed by: ADR 210; ADR 222 changes decisions 5 and 6; ADR 229 changes decision 6; ADR 230 changes decisions 5 and 6.
+- Current rule: this ADR, with ADR 210, 222, 229 and 230.
 - Quote: "| `changeorder:apply` | each unit | Ask for the apply of an approved change order. The apply jobs also need `unit:run-apply` or `unit:run-destroy` on each unit (ADR 103 decision 8). |"
 - Effect: the apply request uses the existing route and action.
 - Conflict: none.
@@ -144,7 +144,7 @@ none.
 Questions considered and answered:
 
 - Does the fan-out need a new route or a new error code? No. The core starts the jobs (ADR 190 decisions 5 and 10), and its sentinels and start failures cover the errors (ADR 196).
-- Under which principal do the plan jobs run? Under the author, with `unit:run-plan` of the author on each unit (ADR 401 decision 3).
+- Under which principal do the plan jobs run? Under the author, with `unit:run-plan` of the author on each unit (ADR 401 decision 4).
 - Does a failed apply stop the other applies? No. ADR 401 decision 8 decides it, and failure-in-one-unit builds it.
 - Does a unit with no change get an apply job? No (ADR 190 decision 10, as ADR 365 refined it).
 - How does an apply job bind to its plan? With `job.Spec.Plan` and the dispatch check of ADR 190 decision 9.

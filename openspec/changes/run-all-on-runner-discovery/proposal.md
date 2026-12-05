@@ -55,7 +55,10 @@ Evidence for the claims above:
 - The store writes one grant row in the transaction of the start of a
   discovery job: holder the job principal, role `changeorder:author`, object
   the namespace of the job, condition the job-ID claim. The store ends the
-  grant in the transaction of the job end.
+  grant in the transaction of the job end. This item, the requirement
+  `discovery-grant` and task 2.2 follow the recommendation of RFC 115
+  question 1. The owner did not decide that question (ADR 401 decision 3).
+  They change with the answer.
 - The launcher runs `terragrunt find --json --dag --dependencies` and, in
   each unit, `tofu init` and `tofu workspace show`, in the job sandbox.
 - The shim refuses a run with more than 100 units, or with a unit of another
@@ -108,18 +111,18 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 **ADR 401: Run-all on runners discovers units, orders applies and skips dependents** (owner-tagged (all decisions)).
 
-- Decisions that apply: 1, 2, 3, 4, 5, 6 and 7 (current).
+- Decisions that apply: 1, 2, 4, 5, 6 and 7 (current). Decision 3 is not decided.
 - Changed by: -. Chain to the end: none.
 - Current rule: this ADR.
 - Quote: "The launcher runs `terragrunt find --json --dag --dependencies` on the source snapshot of the discovery job."
 - Quote: "Only the constructor of a discovery job leaves the unit empty."
-- Quote: "The store writes one grant row in the transaction of the job start: holder the job principal, role `changeorder:author`, object the namespace of the job, condition the job-ID claim."
+- Quote: "This ADR records no grant and no start action for a discovery job."
 - Quote: "The change order and revision 1 are the record of the discovery. There is no new runner protocol message and no separate discovery record."
 - Quote: "The server resolves the name to the stable unit ID in the attach transaction and stores the ID only."
 - Quote: "The shim refuses a run with more than 100 units before the attach."
 - Quote: "Revision 1 stores the dependency edges that discovery found, between units of the revision."
-- Effect: the change builds decisions 1 to 6 and the edge storage and cycle refusal of decision 7. The ordered start of decision 7 is in run-all-on-runner-dependency-gated-apply.
-- Conflict: none.
+- Effect: the change builds decisions 1, 2, 4, 5 and 6 and the edge storage and cycle refusal of decision 7. The ordered start of decision 7 is in run-all-on-runner-dependency-gated-apply. The grant and the start action wait for decision 3.
+- Conflict: open. See "Open questions".
 
 **ADR 304: Native run-all: fan-out applies in milestone 9** (owner-tagged (all decisions)).
 
@@ -134,12 +137,12 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 **ADR 197: Change order actions, routes and audit entries** (not owner-tagged).
 
-- Decisions that apply: 2 (changed), 5 (current).
-- Changed by: ADR 210; ADR 222 changes decisions 5 and 6; ADR 229 changes decision 6; ADR 230 changes decisions 5 and 6; ADR 401 changes decision 2.
-- Current rule: this ADR, with ADR 210, 222, 229, 230 and 401.
+- Decisions that apply: 2 (current), 5 (current).
+- Changed by: ADR 210; ADR 222 changes decisions 5 and 6; ADR 229 changes decision 6; ADR 230 changes decisions 5 and 6.
+- Current rule: this ADR, with ADR 210, 222, 229 and 230.
 - Quote: "| `changeorder:author` | each unit | Create a change order, attach a revision, and close it as an author. The plan jobs also need `unit:run-plan`. |"
-- Effect: the grant of a discovery job has the namespace as its object. Every other grant of `changeorder:author` keeps "each unit".
-- Conflict: none.
+- Effect: the object of `changeorder:author` is each unit. A namespace grant for a discovery job needs the answer to the open question.
+- Conflict: open. See "Open questions".
 
 **ADR 190: Change orders: an object above jobs** (owner-tagged: decision 5).
 
@@ -159,11 +162,15 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 ## Open questions
 
-1. Which action and which object does the jobs API check to start, to read
-   and to cancel a discovery job? ADR 103 decision 8 gives each job action the
-   unit of the job as its object, and a discovery job has no unit. ADR 401
-   lists this question as open. It is security semantics. **The project owner
-   decides it.** This change is not spec-ready until the owner answers.
+1. What authority does a discovery job have, and which action and which
+   object does the jobs API check to start, to read and to cancel it? ADR
+   304 decision 6 gives the token one grant of `changeorder:author` on the
+   namespace. ADR 197 decision 2 lists the object of that action as each
+   unit. ADR 103 decision 8 gives each job action the unit of the job as its
+   object, and a discovery job has no unit. ADR 401 decision 3 keeps this
+   question open. The project owner asked: "I'm not entirely sure. Let's think about it some more (what does discovery do, and is this really not covered by any existing permissions?)". It is security semantics.
+   **The project owner decides it.** This change is not spec-ready until the
+   owner answers.
 
 Questions considered and answered:
 
