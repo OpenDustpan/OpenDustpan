@@ -123,6 +123,7 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 		home:            "",
 		tmp:             "",
 		processIdent:    readProcessIdentity,
+		members:         procGroupMembers,
 		kill:            syscall.Kill,
 		now:             time.Now,
 		claimKey:        nil,
@@ -188,6 +189,8 @@ type phaseRun struct {
 	audit StepAudit
 	// processIdent reads the identity of a process. A test replaces it.
 	processIdent func(pid int) (processIdentity, error)
+	// members lists the members of a process group. A test replaces it.
+	members func(pgid int) ([]int, error)
 	// kill sends a signal. A test replaces it.
 	kill func(pid int, sig syscall.Signal) error
 	// now returns the time of the step state. A test replaces it.

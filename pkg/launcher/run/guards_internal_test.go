@@ -49,7 +49,7 @@ func TestOwnsGroupRefusesAnEmptyStoredIdentity(t *testing.T) {
 	rec := &killRecorder{mu: sync.Mutex{}, calls: nil, pids: nil}
 	r.kill = rec.kill
 	r.processIdent = func(int) (processIdentity, error) {
-		return processIdentity{bootID: "", start: ""}, nil
+		return processIdentity{bootID: "", start: "", group: 0}, nil
 	}
 
 	// The stored identity is empty: ":" is an empty boot ID and an empty
@@ -276,7 +276,7 @@ func TestEndOrphanRefusesAPidBelowOne(t *testing.T) {
 	rec := &killRecorder{mu: sync.Mutex{}, calls: nil, pids: nil}
 	r.kill = rec.kill
 	r.processIdent = func(int) (processIdentity, error) {
-		return processIdentity{bootID: "0123abcd-0000", start: "42"}, nil
+		return processIdentity{bootID: "0123abcd-0000", start: "42", group: 12345}, nil
 	}
 
 	st := StepState{

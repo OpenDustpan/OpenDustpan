@@ -292,7 +292,8 @@ func guardRun(t *testing.T, tr *guardTransport, a protocol.Assignment) *phaseRun
 	return &phaseRun{
 		cfg: cfg, log: slog.New(slog.DiscardHandler), sess: sess, profile: "", claim: a.Job + "/" + a.Phase,
 		store: store, audit: audit,
-		processIdent: readProcessIdentity, kill: syscall.Kill, now: guardClock, claimKey: sess.ClaimKey,
+		processIdent: readProcessIdentity, members: procGroupMembers, kill: syscall.Kill,
+		now: guardClock, claimKey: sess.ClaimKey,
 		start: nil, startWait: nil, startLimitValue: 0, mu: sync.Mutex{}, lost: false, canceled: false,
 		logStateStopped: false, events: make(chan struct{}, 1), checkout: filepath.Join(workDir, "checkout"),
 		home: filepath.Join(workDir, "home"), tmp: filepath.Join(workDir, "tmp"),
@@ -333,7 +334,7 @@ func TestResumeStepEndsOrphan(t *testing.T) {
 	rec := &killRecorder{mu: sync.Mutex{}, calls: nil, pids: nil}
 	r.kill = rec.kill
 	r.processIdent = func(int) (processIdentity, error) {
-		return processIdentity{bootID: "0123abcd-0000", start: "42"}, nil
+		return processIdentity{bootID: "0123abcd-0000", start: "42", group: 12345}, nil
 	}
 
 	st := StepState{
@@ -469,7 +470,7 @@ func TestWaitStartedKillsALateProcess(t *testing.T) {
 	r.processIdent = func(int) (processIdentity, error) {
 		<-releaseIdent
 
-		return processIdentity{bootID: "0123abcd-0000", start: "42"}, nil
+		return processIdentity{bootID: "0123abcd-0000", start: "42", group: 12345}, nil
 	}
 
 	cmd := exec.CommandContext(t.Context(), "sleep", "60")
@@ -1014,7 +1015,7 @@ func TestResumeStepRefusesAFailedSave(t *testing.T) {
 	rec := &killRecorder{mu: sync.Mutex{}, calls: nil, pids: nil}
 	r.kill = rec.kill
 	r.processIdent = func(int) (processIdentity, error) {
-		return processIdentity{bootID: "0123abcd-0000", start: "42"}, nil
+		return processIdentity{bootID: "0123abcd-0000", start: "42", group: 12345}, nil
 	}
 
 	step := stepOf()

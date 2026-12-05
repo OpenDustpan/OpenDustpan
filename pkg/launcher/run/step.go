@@ -101,9 +101,10 @@ func (r *phaseRun) resumeStep(ctx context.Context, step *protocol.Step, st StepS
 			r.log.ErrorContext(
 				ctx, "end the process group of the step", slog.String("step", step.Name), slog.Any("error", err),
 			)
-			r.logRefusal(ctx, r.refuse(ctx, step.Name, orphanUnknownReason))
+			reason := orphanUnknownReason(step.Name)
+			r.logRefusal(ctx, r.refuse(ctx, step.Name, reason))
 
-			return stepResult{exitCode: -1, reason: orphanUnknownReason}
+			return stepResult{exitCode: -1, reason: reason}
 		}
 
 		st.State = stepDone
@@ -447,102 +448,98 @@ func (r *phaseRun) startLimit() time.Duration {
 // fails closed: it returns an error when it cannot scan the process groups or
 // cannot decide, and the caller must then not store the step as ended.
 //
-// With the same boot, the kernel gives a process group number to no other
-// group while one process is a member. So a member of the group proves that
-// the group is the group of the step, also when the leader has ended and a
-// child still runs. The one exception is a leader with another start time: its
-// number belongs to a new process, and the group is not the group of the
-// step.
+// It judges the stored pid first. With the same boot, a live process with the
+// stored pid and the stored start time is the leader of the step, and its
+// group ends. A live process with the pid and another start time is a new
+// process: the group number may belong to an unrelated group, so no signal
+// goes out, whatever the members are. When the leader has ended, the kernel
+// gives the number of the group to no other group while one member runs, so a
+// member proves that the group is the group of the step. Each member must
+// then have started at or after the leader, or the launcher refuses.
 func (r *phaseRun) endOrphan(st *StepState) error {
 	if st.Pid <= 0 || st.BootID == "" || st.PidStart == "" {
 		return fmt.Errorf("%w: the step has no process identity", ErrStepState)
 	}
 
-	members, err := r.groupMembers(st.Pid)
+	leaderStart, ok := startTimeIn(st.PidStart)
+	if !ok {
+		return fmt.Errorf("%w: the step has no valid process start", ErrStepState)
+	}
+
+	leader, err := r.processIdent(st.Pid)
+	if err == nil {
+		return r.endLiveLeader(st, leader)
+	}
+
+	if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("read the identity of pid %d: %w", st.Pid, err)
+	}
+
+	return r.endLeaderless(st, leaderStart)
+}
+
+// endLiveLeader decides for a stored pid that runs.
+func (r *phaseRun) endLiveLeader(st *StepState, leader processIdentity) error {
+	if leader.bootID != st.BootID || leader.bootID+":"+leader.start != st.PidStart {
+		// Another boot or another start time: a new process has this pid.
+		return nil
+	}
+
+	// Defense in depth: the start time says that the process is the leader
+	// of the step; this check stays so that a process that is not a group
+	// leader never makes the launcher signal the group of its number.
+	if leader.group != st.Pid {
+		return fmt.Errorf("%w: pid %d leads group %d, not its own group", ErrStepState, st.Pid, leader.group)
+	}
+
+	r.killGroup(st.Pid, syscall.SIGKILL)
+
+	return nil
+}
+
+// endLeaderless decides for a stored pid that has ended: the members of the
+// group, if any, decide. The launcher sends no signal until it has judged
+// each member.
+func (r *phaseRun) endLeaderless(st *StepState, leaderStart uint64) error {
+	members, err := r.members(st.Pid)
 	if err != nil {
 		return fmt.Errorf("scan the process group of the step: %w", err)
 	}
 
+	found := false
+
 	for _, pid := range members {
-		verdict, verr := r.judgeMember(st, pid)
-		if verr != nil {
-			return verr
+		ident, err := r.processIdent(pid)
+		if err != nil {
+			// A member that ended during the scan is not a member.
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+
+			return fmt.Errorf("read the identity of pid %d: %w", pid, err)
 		}
 
-		if verdict == memberReusedLeader {
+		if ident.bootID != st.BootID {
 			return nil
 		}
 
-		if verdict == memberOfStep {
-			r.killGroup(st.Pid, syscall.SIGKILL)
-
-			return nil
+		start, ok := parseStartTime(ident.start)
+		if !ok || start < leaderStart {
+			return fmt.Errorf("%w: pid %d of group %d started before the leader of the step", ErrStepState, pid, st.Pid)
 		}
+
+		found = true
 	}
 
-	return r.endLeader(st)
-}
-
-// endLeader ends the group of the step when the stored pid is still the
-// leader of the step.
-//
-// Defense in depth: the scan lists the leader while it runs; this check
-// stays so that a leader that the scan did not list is still ended, and it
-// does not rely on the scan.
-func (r *phaseRun) endLeader(st *StepState) error {
-	ident, err := r.processIdent(st.Pid)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-
-		return fmt.Errorf("read the identity of pid %d: %w", st.Pid, err)
-	}
-
-	if ident.bootID == st.BootID && ident.bootID+":"+ident.start == st.PidStart {
+	if found {
 		r.killGroup(st.Pid, syscall.SIGKILL)
 	}
 
 	return nil
 }
 
-// The verdict of the launcher on one member of the group of a step.
-const (
-	// memberSkip: the member ended, or it ran in another boot.
-	memberSkip = iota
-	// memberReusedLeader: the stored pid now names a new process.
-	memberReusedLeader
-	// memberOfStep: the member proves that the group is the group of the step.
-	memberOfStep
-)
-
-// judgeMember decides whether the process pid, a member of the group of the
-// step, proves that the group is the group of the step. It returns an error
-// when it cannot read the identity of the member.
-func (r *phaseRun) judgeMember(st *StepState, pid int) (int, error) {
-	ident, err := r.processIdent(pid)
-	if err != nil {
-		// A member that ended during the scan is not a member.
-		if errors.Is(err, os.ErrNotExist) {
-			return memberSkip, nil
-		}
-
-		return memberSkip, fmt.Errorf("read the identity of pid %d: %w", pid, err)
-	}
-
-	if ident.bootID != st.BootID {
-		return memberSkip, nil
-	}
-
-	if pid == st.Pid && ident.bootID+":"+ident.start != st.PidStart {
-		return memberReusedLeader, nil
-	}
-
-	return memberOfStep, nil
-}
-
-// groupMembers returns the members of the process group pgid.
-func (r *phaseRun) groupMembers(pgid int) ([]int, error) {
+// procGroupMembers returns the members of the process group pgid from /proc.
+func procGroupMembers(pgid int) ([]int, error) {
 	root, err := os.OpenRoot("/proc")
 	if err != nil {
 		return nil, fmt.Errorf("open /proc: %w", err)
@@ -616,8 +613,15 @@ func (r *phaseRun) flushEvery() time.Duration {
 const claimLostReason = "the claim is lost"
 
 // orphanUnknownReason is the reason of a running step whose process group the
-// launcher could not end after a restart.
-const orphanUnknownReason = "the launcher restarted while the step ran and could not end its process group"
+// launcher could not end after a restart. It names the step. The name is a
+// valid step name, so it holds no hostile text.
+func orphanUnknownReason(step string) string {
+	return fmt.Sprintf(
+		"the launcher restarted while step %q ran and could not end its process group; "+
+			"check the host for a process of this step",
+		step,
+	)
+}
 
 // startUnknownReason is the reason of a step that was still starting when
 // the launcher restarted: the state file holds no process identity, so the

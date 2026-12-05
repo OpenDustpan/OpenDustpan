@@ -499,6 +499,24 @@ func bootIDIn(pidStart string) (string, bool) {
 	return boot, true
 }
 
+// startTimeIn returns the start time of a stored process start.
+func startTimeIn(pidStart string) (uint64, bool) {
+	if !validPidStart(pidStart) {
+		return 0, false
+	}
+
+	_, start, _ := strings.Cut(pidStart, ":")
+
+	return parseStartTime(start)
+}
+
+// parseStartTime parses the start time of a process, a decimal number.
+func parseStartTime(start string) (uint64, bool) {
+	n, err := strconv.ParseUint(start, 10, 64)
+
+	return n, err == nil
+}
+
 // validPidStart reports whether pidStart has the form "<boot ID>:<digits>":
 // a start time is a decimal number.
 func validPidStart(pidStart string) bool {
@@ -517,10 +535,12 @@ func validPidStart(pidStart string) bool {
 }
 
 // processIdentity is the identity of one process: the boot and the start
-// time that tell it from a process with the same ID after a restart.
+// time that tell it from a process with the same ID after a restart, and its
+// process group.
 type processIdentity struct {
 	bootID string
 	start  string
+	group  int
 }
 
 // readProcessIdentity reads the identity of pid from /proc.
@@ -548,26 +568,35 @@ func readProcessIdentity(pid int) (processIdentity, error) {
 		return processIdentity{}, fmt.Errorf("open /proc: %w", err)
 	}
 
-	group, start, readErr := readGroupAndStart(root, pid)
+	ident, readErr := identityIn(root, bootID, pid)
 
 	closeErr := root.Close()
 	if readErr != nil {
 		return processIdentity{}, readErr
 	}
 
-	// The stored pid names the leader of a group of its own. A group of 0
-	// or a group of another leader is not an identity that the launcher can
-	// use to end a group, so the read refuses it. A scan of the other
-	// processes skips such a stat file instead.
-	if group <= 0 {
-		return processIdentity{}, fmt.Errorf("%w: process group %d of pid %d", ErrStepState, group, pid)
-	}
-
 	if closeErr != nil {
 		return processIdentity{}, fmt.Errorf("close /proc: %w", closeErr)
 	}
 
-	return processIdentity{bootID: bootID, start: start}, nil
+	return ident, nil
+}
+
+// identityIn reads the identity of pid from its stat file below root. A
+// group that is not positive is not an identity that the launcher can use to
+// end a group, so the read refuses it. A scan of the other processes skips
+// such a stat file instead.
+func identityIn(root *os.Root, bootID string, pid int) (processIdentity, error) {
+	group, start, err := readGroupAndStart(root, pid)
+	if err != nil {
+		return processIdentity{}, err
+	}
+
+	if group <= 0 {
+		return processIdentity{}, fmt.Errorf("%w: process group %d of pid %d", ErrStepState, group, pid)
+	}
+
+	return processIdentity{bootID: bootID, start: start, group: group}, nil
 }
 
 // parseBootID returns the boot ID in the file of the kernel, or ErrStepState

@@ -255,8 +255,8 @@ func TestResumeStepRefusesAGroupThatItCannotDecide(t *testing.T) {
 	step := stepOf()
 
 	res := r.resumeStep(t.Context(), &step, surv.state)
-	if res.reason != orphanUnknownReason || res.exitCode != -1 {
-		t.Fatalf("resumeStep = %+v, want the refusal %q", res, orphanUnknownReason)
+	if want := orphanUnknownReason("step"); res.reason != want || res.exitCode != -1 {
+		t.Fatalf("resumeStep = %+v, want the refusal %q", res, want)
 	}
 
 	if len(rec.pids) != 0 {
@@ -443,5 +443,339 @@ func TestStepStoreLoadRefusesAFileOverTheBound(t *testing.T) {
 	_, err = NewStepState(root).Load("step")
 	if err == nil || strings.Contains(err.Error(), "more than") {
 		t.Fatalf("Load = %v, want a decode failure and not a size failure", err)
+	}
+}
+
+// orphanCase is a run whose identity reads and group scan a test sets.
+type orphanCase struct {
+	run *phaseRun
+	rec *killRecorder
+	tr  *guardTransport
+}
+
+// fakeOrphan returns a run with the injected reads. The stored step has the
+// pid 9998 and the start time 100 in the boot "0123abcd-0000".
+func fakeOrphan(
+	t *testing.T,
+	ident func(pid int) (processIdentity, error),
+	members func(pgid int) ([]int, error),
+) (orphanCase, StepState) {
+	t.Helper()
+
+	tr := newGuardTransport()
+	r := guardRun(t, tr, assignmentOf("", ""))
+	rec := &killRecorder{mu: sync.Mutex{}, calls: nil, pids: nil}
+	r.kill = rec.kill
+	r.processIdent = ident
+	r.members = members
+
+	st := StepState{
+		Name: "step", State: stepRunning, ExitCode: -1, Reason: "", StartedAt: "2026-12-05T12:00:00Z",
+		FinishedAt: "", NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 9998,
+		PidStart: "0123abcd-0000:100", BootID: "0123abcd-0000", Reported: false,
+	}
+
+	return orphanCase{run: r, rec: rec, tr: tr}, st
+}
+
+// errScan is the error of a failed scan of the process groups.
+var errScan = errors.New("the process groups cannot be scanned")
+
+// identOf returns an identity read that answers from table. A pid that the
+// table does not hold has ended.
+func identOf(table map[int]processIdentity, failing map[int]error) func(int) (processIdentity, error) {
+	return func(pid int) (processIdentity, error) {
+		if err, ok := failing[pid]; ok {
+			return processIdentity{}, err
+		}
+
+		if ident, ok := table[pid]; ok {
+			return ident, nil
+		}
+
+		return processIdentity{}, os.ErrNotExist
+	}
+}
+
+// membersOf returns a group scan that answers the list pids.
+func membersOf(pids ...int) func(int) ([]int, error) {
+	return func(int) ([]int, error) { return pids, nil }
+}
+
+// TestEndOrphanSendsNoSignalForALiveReusedLeaderWithAChildFirst proves that
+// a live process with the stored pid and another start time ends the
+// decision, also when a child of its group comes first in the member list
+// (the directory "10001" sorts before "9998"). The group is not the group of
+// the step, so no signal goes out.
+func TestEndOrphanSendsNoSignalForALiveReusedLeaderWithAChildFirst(t *testing.T) {
+	t.Parallel()
+
+	ident := identOf(map[int]processIdentity{
+		9998:  {bootID: "0123abcd-0000", start: "555", group: 9998},
+		10001: {bootID: "0123abcd-0000", start: "560", group: 9998},
+	}, nil)
+
+	c, st := fakeOrphan(t, ident, membersOf(10001, 9998))
+
+	if err := c.run.endOrphan(&st); err != nil {
+		t.Fatalf("endOrphan = %v", err)
+	}
+
+	if len(c.rec.pids) != 0 {
+		t.Fatalf("kill pids = %v, want no signal for a reused group", c.rec.pids)
+	}
+}
+
+// TestEndOrphanKillsALiveLeaderOnce proves that the live leader with the
+// stored start time gives one kill of its group.
+func TestEndOrphanKillsALiveLeaderOnce(t *testing.T) {
+	t.Parallel()
+
+	ident := identOf(map[int]processIdentity{
+		9998: {bootID: "0123abcd-0000", start: "100", group: 9998},
+	}, nil)
+
+	c, st := fakeOrphan(t, ident, membersOf())
+
+	if err := c.run.endOrphan(&st); err != nil {
+		t.Fatalf("endOrphan = %v", err)
+	}
+
+	if pids := c.rec.pids; len(pids) != 1 || pids[0] != -9998 {
+		t.Fatalf("kill pids = %v, want [-9998]", pids)
+	}
+}
+
+// TestEndOrphanRefusesALeaderThatLeadsAnotherGroup proves that a live process
+// with the stored identity that does not lead its own group gets no signal
+// and gives an error.
+func TestEndOrphanRefusesALeaderThatLeadsAnotherGroup(t *testing.T) {
+	t.Parallel()
+
+	ident := identOf(map[int]processIdentity{
+		9998: {bootID: "0123abcd-0000", start: "100", group: 1},
+	}, nil)
+
+	c, st := fakeOrphan(t, ident, membersOf())
+
+	if err := c.run.endOrphan(&st); !errors.Is(err, ErrStepState) {
+		t.Fatalf("endOrphan = %v, want ErrStepState", err)
+	}
+
+	if len(c.rec.pids) != 0 {
+		t.Fatalf("kill pids = %v, want no signal", c.rec.pids)
+	}
+}
+
+// TestEndOrphanFailsClosed proves that each read that fails gives an error
+// and no signal: a leader that cannot be read, a member that cannot be read
+// while the leader has ended, a scan that fails, and a member that started
+// before the leader.
+func TestEndOrphanFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	goodMember := processIdentity{bootID: "0123abcd-0000", start: "150", group: 9998}
+
+	tests := []struct {
+		name    string
+		ident   func(int) (processIdentity, error)
+		members func(int) ([]int, error)
+	}{
+		{
+			name:    "leader read fails",
+			ident:   identOf(nil, map[int]error{9998: errIdentityRead}),
+			members: membersOf(10001),
+		},
+		{
+			name:    "member read fails and the leader ended",
+			ident:   identOf(nil, map[int]error{10001: errIdentityRead}),
+			members: membersOf(10001),
+		},
+		{
+			name:    "scan fails",
+			ident:   identOf(map[int]processIdentity{10001: goodMember}, nil),
+			members: func(int) ([]int, error) { return nil, errScan },
+		},
+		{
+			name: "member started before the leader",
+			ident: identOf(map[int]processIdentity{
+				10001: {bootID: "0123abcd-0000", start: "99", group: 9998},
+			}, nil),
+			members: membersOf(10001),
+		},
+		{
+			name: "one member started before the leader",
+			ident: identOf(map[int]processIdentity{
+				10001: goodMember,
+				10002: {bootID: "0123abcd-0000", start: "99", group: 9998},
+			}, nil),
+			members: membersOf(10001, 10002),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			c, st := fakeOrphan(t, tt.ident, tt.members)
+
+			if err := c.run.endOrphan(&st); err == nil {
+				t.Fatal("endOrphan = nil, want an error")
+			}
+
+			if len(c.rec.pids) != 0 {
+				t.Fatalf("kill pids = %v, want no signal", c.rec.pids)
+			}
+		})
+	}
+}
+
+// TestEndOrphanSkipsAMemberThatEnded proves that a member that ended during
+// the scan is skipped, and that the other member decides.
+func TestEndOrphanSkipsAMemberThatEnded(t *testing.T) {
+	t.Parallel()
+
+	ident := identOf(map[int]processIdentity{
+		10002: {bootID: "0123abcd-0000", start: "150", group: 9998},
+	}, nil)
+
+	c, st := fakeOrphan(t, ident, membersOf(10001, 10002))
+
+	if err := c.run.endOrphan(&st); err != nil {
+		t.Fatalf("endOrphan = %v", err)
+	}
+
+	if pids := c.rec.pids; len(pids) != 1 || pids[0] != -9998 {
+		t.Fatalf("kill pids = %v, want [-9998]", pids)
+	}
+}
+
+// TestEndOrphanSendsNoSignalToAnEmptyGroup proves that a group with no
+// member needs no signal.
+func TestEndOrphanSendsNoSignalToAnEmptyGroup(t *testing.T) {
+	t.Parallel()
+
+	c, st := fakeOrphan(t, identOf(nil, nil), membersOf())
+
+	if err := c.run.endOrphan(&st); err != nil {
+		t.Fatalf("endOrphan = %v", err)
+	}
+
+	if len(c.rec.pids) != 0 {
+		t.Fatalf("kill pids = %v, want no signal", c.rec.pids)
+	}
+}
+
+// TestResumeStepRefusesWhenTheScanFails proves that a failed scan, a failed
+// member read and a member that started before the leader each give the
+// refusal with the name of the step, one audit entry, no end report and a
+// state that is not done.
+func TestResumeStepRefusesWhenTheScanFails(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		ident   func(int) (processIdentity, error)
+		members func(int) ([]int, error)
+	}{
+		{"scan fails", identOf(nil, nil), func(int) ([]int, error) { return nil, errScan }},
+		{"member read fails", identOf(nil, map[int]error{10001: errIdentityRead}), membersOf(10001)},
+		{
+			"member older than the leader",
+			identOf(map[int]processIdentity{
+				10001: {bootID: "0123abcd-0000", start: "1", group: 9998},
+			}, nil),
+			membersOf(10001),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			c, st := fakeOrphan(t, tt.ident, tt.members)
+
+			if err := c.run.store.Store("step", st); err != nil {
+				t.Fatalf("store the state: %v", err)
+			}
+
+			assertOrphanRefused(t, &c, &st)
+		})
+	}
+}
+
+// assertOrphanRefused resumes the step and checks the refusal: the reason
+// names the step, one audit entry, no end report, no signal and a state that
+// is still running.
+func assertOrphanRefused(t *testing.T, c *orphanCase, st *StepState) {
+	t.Helper()
+
+	step := stepOf()
+
+	res := c.run.resumeStep(t.Context(), &step, *st)
+	if want := orphanUnknownReason("step"); res.reason != want {
+		t.Fatalf("resumeStep reason = %q, want %q", res.reason, want)
+	}
+
+	if !strings.Contains(res.reason, `"step"`) {
+		t.Fatalf("reason %q does not name the step", res.reason)
+	}
+
+	if refusals := guardRefusals(t, c.run); refusals != 1 {
+		t.Fatalf("refusals = %d, want one audit entry", refusals)
+	}
+
+	c.tr.mu.Lock()
+	ends := c.tr.ends
+	c.tr.mu.Unlock()
+
+	if ends != 0 || len(c.rec.pids) != 0 {
+		t.Fatalf("end reports = %d, kill pids = %v, want none", ends, c.rec.pids)
+	}
+
+	got, err := c.run.store.Load("step")
+	if err != nil || got.State != stepRunning {
+		t.Fatalf("stored state = %+v, %v, want the running state", got, err)
+	}
+}
+
+// TestIdentityInRefusesAGroupThatIsNotPositive proves that the read of an
+// identity refuses a stat file whose process group is 0 or negative, and
+// returns the group of a valid one.
+func TestIdentityInRefusesAGroupThatIsNotPositive(t *testing.T) {
+	t.Parallel()
+
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatalf("open the root: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if closeErr := root.Close(); closeErr != nil {
+			t.Errorf("close the root: %v", closeErr)
+		}
+	})
+
+	for pid, group := range map[string]string{"7": "0", "8": "-5", "9": "9"} {
+		stat := pid + " (process) S 1 " + group + " " + group + " 0 -1 0 0 0 0 0 0 0 0 0 0 0 0 0 42"
+
+		if err = root.Mkdir(pid, 0o700); err != nil {
+			t.Fatalf("make the directory %q: %v", pid, err)
+		}
+
+		if err = root.WriteFile(pid+"/stat", []byte(stat), 0o600); err != nil {
+			t.Fatalf("write the stat file %q: %v", pid, err)
+		}
+	}
+
+	for _, pid := range []int{7, 8} {
+		if _, err = identityIn(root, "0123abcd-0000", pid); !errors.Is(err, ErrStepState) {
+			t.Fatalf("identityIn(%d) = %v, want ErrStepState", pid, err)
+		}
+	}
+
+	ident, err := identityIn(root, "0123abcd-0000", 9)
+	if err != nil || ident.group != 9 || ident.start != "42" {
+		t.Fatalf("identityIn(9) = %+v, %v, want group 9 and start 42", ident, err)
 	}
 }
