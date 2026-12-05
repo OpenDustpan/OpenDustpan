@@ -234,11 +234,43 @@ When a principal lists units, the server SHALL return the expiry time of each ep
 
 ### Requirement: Expiry fields stored
 
-Where an ephemeral unit exists, the server SHALL store its expiry time, warned flag, extension count, `afterDestroy` value and state by the stable ID of the unit.
+Where an ephemeral unit exists, the server SHALL store its expiry fields, `afterDestroy` value, origin and state by the stable ID of the unit.
 
 #### Scenario: Fields persist
 - **WHEN** an ephemeral unit is created and extended
-- **THEN** the store holds expiry time, warned flag, extension count, `afterDestroy` value and state with the stable ID of the unit.
+- **THEN** the store holds expiry time, warned flag, extension count, `afterDestroy` value, origin kind, origin ID and state with the stable ID of the unit.
+
+### Requirement: Origin of an ephemeral unit
+
+Each ephemeral unit SHALL have one origin: `blueprint` or `review-request`, with the stable ID of the blueprint version or of the review request. The create route SHALL make the origin `blueprint` only. Only the server SHALL make the origin `review-request`.
+
+#### Scenario: Create route makes the origin blueprint
+- **WHEN** a Developer creates an ephemeral unit through the create route
+- **THEN** the unit read shows the origin `blueprint` and the stable ID of the blueprint version.
+
+#### Scenario: Origin field in the create body refused
+- **WHEN** a caller sends a create with an `origin` field in the body
+- **THEN** the server refuses it with 422, names the unknown field, and creates no unit.
+
+#### Scenario: Server starts the origin review-request
+- **WHEN** the server starts a unit for a review request with a time to live and an `afterDestroy` value
+- **THEN** the unit read shows the origin `review-request`, the stable ID of the review request, and the `afterDestroy` source `review-units-setting`.
+
+#### Scenario: Remove expiry of a review-request origin refused
+- **WHEN** a principal with manage on the unit removes the expiry of a unit of the origin `review-request`
+- **THEN** the server refuses with 409 `ephemeral.review-request-origin`, names the review request, keeps the expiry, and writes the denial to the audit log.
+
+### Requirement: End of an ephemeral unit by its origin
+
+When the server ends an ephemeral unit before its expiry, it SHALL use the destroy path of the expiry. The approval wait, the retry bound and `afterDestroy` stay the same.
+
+#### Scenario: End before expiry
+- **WHEN** the server ends an active unit with a reason
+- **THEN** the unit goes to expiry-expired, one destroy job starts, and the audit entry names the reason.
+
+#### Scenario: Second end changes nothing
+- **WHEN** the server ends a unit that is already on the destroy path
+- **THEN** no second destroy job starts and the state does not change.
 
 ### Requirement: Authorization of ephemeral endpoints
 
