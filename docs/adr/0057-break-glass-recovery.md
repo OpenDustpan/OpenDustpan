@@ -11,6 +11,8 @@ Changed by:
 - ADR 372 extends decisions 1 and 5: the names of modes 1 and 2. The
   review use records the recovery mode and the source. A wording
   refinement puts the names in place.
+- ADR 403 extends decision 4: the bootstrap admin token works with no second
+  factor.
 
 ## Context
 
