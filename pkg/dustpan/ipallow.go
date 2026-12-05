@@ -203,7 +203,10 @@ func failedReadChecker(err error, record func(context.Context, allowDenial)) *al
 // Defense in depth: the settings layer already ignores a stored value that its
 // check refuses, and the API refuses to store one. This check stays so that a
 // value from another source, for example a restored backup, cannot open the
-// list.
+// list. An empty list denies every request too. That is the last layer behind
+// the refusal of the start and the refusal of the settings change: it does not
+// rely on either of them, so a restored backup or a direct write to the
+// database cannot make the lists allow every address.
 func (g allowlistRequestGate) installationChecker(
 	ctx context.Context, value string, record func(context.Context, allowDenial),
 ) *allowChecker {

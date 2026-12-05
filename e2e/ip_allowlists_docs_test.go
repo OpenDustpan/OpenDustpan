@@ -140,6 +140,8 @@ func ipAllowlistsDocsPageText(t *testing.T) {
 		"ipAllowlist.installation",
 		"access.ip-not-allowed",
 		"ip-allowlist.invalid-cidr",
+		"ip-allowlist.empty-list",
+		"ip-allowlist.caller-not-listed",
 		"at most 64 distinct entries",
 	} {
 		if !strings.Contains(page, want) {

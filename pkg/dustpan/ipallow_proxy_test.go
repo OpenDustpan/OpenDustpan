@@ -39,7 +39,7 @@ func TestRecordedAddressIgnoresUntrustedHeader(t *testing.T) {
 	_, etag := readSettings(t, ts.URL)
 
 	status, body := patchSettings(t, ts.URL, etag,
-		`{"ipAllowlist.enabled":true,"ipAllowlist.installation":"198.51.100.0/24"}`)
+		`{"ipAllowlist.enabled":true,"ipAllowlist.installation":"198.51.100.0/24,127.0.0.1"}`)
 	if status != http.StatusOK {
 		t.Fatalf("PATCH the installation list = %d %s, want 200", status, body)
 	}

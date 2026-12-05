@@ -448,6 +448,11 @@ The bootstrap admin token is exempt from the lists of the namespaces again.
 Delete the rule with `DELETE /api/server/namespaces/{namespace}/ip-allowlist`.
 Then start with the option again if wanted.
 When the server has no bootstrap admin token, the exemption never applies.
+The server refuses the common ways to get there.
+A start with `--ip-allowlists=true` and an empty installation list fails with an error that names `--ip-allowlists` and `ipAllowlist.enabled`.
+A `PATCH /api/dustpan/v1/settings` can leave the lists on with an installation list that is empty or that lacks the address of the caller. The server then returns `400` with the code `ip-allowlist.empty-list` or `ip-allowlist.caller-not-listed`.
+Each refusal writes an audit entry with the outcome `denied`.
+The gate itself still denies every credential when the list is empty. This covers a list that came from a restored backup or from a direct write to the database.
 An installation list that holds none of the addresses that the operator uses locks the installation.
 Every credential from outside the list gets 403, the bootstrap admin token included.
 To recover, restart the server with `--ip-allowlists=false`.

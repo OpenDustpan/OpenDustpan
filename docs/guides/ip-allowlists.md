@@ -107,6 +107,22 @@ the lock is set, the setting does not change until the next start. A lock to off
 writes a warning to the log and an audit entry at each start. The server needs a
 settings store to run the feature. Without a store, a lock to on does not start.
 
+The server refuses two changes that would lock every credential out:
+
+- A start with `--ip-allowlists=true` refuses to run when the installation
+  list `ipAllowlist.installation` is empty or does not decode. The error names
+  `--ip-allowlists` and `ipAllowlist.enabled`, and gives the steps to store a list. To fix it, start with `--ip-allowlists=false`,
+  set the list, and then add `--ip-allowlists=true`. The refusal writes a
+  warning to the log and an audit entry with the outcome `denied`.
+- A `PATCH /api/dustpan/v1/settings` that leaves `ipAllowlist.enabled` on with
+  an installation list that is empty, does not decode, or does not contain the
+  address of the caller gets `400`. The code is `ip-allowlist.empty-list` for a
+  list that is empty or does not decode, and `ip-allowlist.caller-not-listed`
+  when the list does not hold the address of the caller. The change writes
+  nothing. The refusal writes an audit entry with the outcome
+  `denied`. To fix it, put the address of the caller in the same patch, or
+  turn the switch off.
+
 To recover from a list that locks every credential out, or to stop the feature,
 restart the server with `--ip-allowlists=false`. The lists stay stored and do
 not apply. Set the list again, and then start without the option, or with
@@ -263,7 +279,7 @@ The installation list is checked before every credential. Use an address that
 you control in the installation list. If the list refuses every client, send
 the `PATCH` that sets `ipAllowlist.enabled` to `false` from a client in the
 list, or from a client that you add to the list first. Without such a client,
-the setting is only in the database. A person with database access must repair
+the setting is only in the database. A person with database access must fix
 it. The server does not start a bypass for the installation list.
 
 A namespace list that refuses every client, including the operator, can be
@@ -301,6 +317,8 @@ lists that you do not need until 1000 namespaces or fewer have a list.
 | Code | Status | Meaning |
 | --- | --- | --- |
 | `access.ip-not-allowed` | `403` | The client address is not in the installation list or in the list of the namespace. For the installation list, the message names the scope `installation`. |
+| `ip-allowlist.empty-list` | `400` | The change leaves the lists on with an installation list that is empty or does not decode. The message names `ipAllowlist.installation`. |
+| `ip-allowlist.caller-not-listed` | `400` | The change leaves the lists on with an installation list that does not hold the address of the caller. The address is the one that the gate checks. |
 | `ip-allowlist.invalid-cidr` | `400` | An entry of a list is not a CIDR or an address, or the list holds more than 64 entries. The message names the entry. |
 | `mfa.fresh-step-required` | `403` | The change needs a fresh sign-in. |
 | `access.denied` | `403` | The caller does not hold the action. |

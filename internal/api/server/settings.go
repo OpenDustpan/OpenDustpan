@@ -445,6 +445,12 @@ func (h *Handler) writeSettingsPatch(
 		return
 	}
 
+	if lockErr := h.checkIPAllowlistLockout(ctx, scope, patch); lockErr != nil {
+		h.refuseSettings(w, r, p, obj, lockErr)
+
+		return
+	}
+
 	res, err := h.applySettings(r, p, obj, patch, revision)
 	if err != nil {
 		h.refuseSettings(w, r, p, obj, err)
@@ -603,8 +609,14 @@ func (h *Handler) refuseSettings(
 	// A sign-in that is too old refuses the change with 403, and it is a
 	// refusal of the caller as well.
 	if refused || errors.Is(err, errReauthenticate) {
+		outcome := audit.OutcomeFailure
+		if isIPAllowlistLockout(err) {
+			// The server refused the change on a rule, so the entry says denied.
+			outcome = audit.OutcomeDenied
+		}
+
 		h.appendObjectChange(r, p, obj, serverChange{
-			at: h.now(), action: manageAction(obj), object: obj.String(), outcome: audit.OutcomeFailure,
+			at: h.now(), action: manageAction(obj), object: obj.String(), outcome: outcome,
 		})
 	}
 

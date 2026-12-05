@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/setting"
 )
 
@@ -108,5 +110,124 @@ func TestIPAllowlistSwitchFailsClosedOnAnUnreadableStore(t *testing.T) {
 	on, err := ipAllowlistSwitch(none)(t.Context())
 	if err != nil || on {
 		t.Fatalf("switch with no settings = %v, %v; want off and no error", on, err)
+	}
+}
+
+// storedValuesSettingStore is a setting.Store that holds database values and
+// never writes.
+type storedValuesSettingStore struct {
+	fixedSettingStore
+
+	values map[string]string
+}
+
+// Load implements setting.Store.
+func (s storedValuesSettingStore) Load(context.Context, setting.Scope) (setting.Stored, error) {
+	return setting.Stored{Values: s.values, Revision: 1, Digest: ""}, nil
+}
+
+// recordingServerAudit is an audit.ServerStore that keeps each entry.
+type recordingServerAudit struct{ entries *[]audit.Entry }
+
+// AppendServer implements audit.ServerStore.
+func (r recordingServerAudit) AppendServer(_ context.Context, e audit.Entry) (audit.Entry, error) {
+	*r.entries = append(*r.entries, e)
+
+	return e, nil
+}
+
+// lockedOnStart returns the start record of a lock to on over store, with
+// auditStore as the audit store of the installation scope.
+func lockedOnStart(store setting.Store, auditStore audit.ServerStore) ipAllowlistLockStart {
+	on := true
+	cfg := defaultSettings()
+	cfg.settingsConfig.store = store
+	cfg.ipAllowlists = &ipAllowlistSettings{store: nil, lock: &on, includeBootstrap: false}
+
+	return ipAllowlistLockStart{settings: newSettingService(cfg, nil), audit: auditStore}
+}
+
+// TestRecordIPAllowlistLockRefusesALockOnWithAnUnusableList sends the hostile
+// states of the installation list directly to the check of the start: a lock
+// to on with no list, and a stored list that does not pass the check of the
+// setting. Each refuses the start, also with no audit store and with an audit
+// store whose append fails: the refusal does not rely on the record.
+func TestRecordIPAllowlistLockRefusesALockOnWithAnUnusableList(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		store setting.Store
+	}{
+		{"no list", fixedSettingStore{}},
+		{"an empty list", storedValuesSettingStore{
+			fixedSettingStore: fixedSettingStore{}, values: map[string]string{ipallow.SettingInstallation: ""},
+		}},
+		{"a list that does not decode", storedValuesSettingStore{
+			fixedSettingStore: fixedSettingStore{},
+			values:            map[string]string{ipallow.SettingInstallation: "not-a-cidr"},
+		}},
+	}
+
+	audits := map[string]func() audit.ServerStore{
+		"no audit store":     func() audit.ServerStore { return nil },
+		"a failing audit":    func() audit.ServerStore { return failingServerAudit{} },
+		"a recording audits": func() audit.ServerStore { return recordingServerAudit{entries: new([]audit.Entry)} },
+	}
+
+	for _, tt := range tests {
+		for auditName, newAudit := range audits {
+			t.Run(tt.name+" with "+auditName, func(t *testing.T) {
+				t.Parallel()
+
+				srv := testServerWith(lockedOnStart(tt.store, newAudit()))
+
+				err := srv.recordIPAllowlistLock(t.Context())
+				if !errors.Is(err, errIPAllowlistLockout) {
+					t.Fatalf("recordIPAllowlistLock = %v, want errIPAllowlistLockout", err)
+				}
+
+				if !strings.Contains(err.Error(), ipallow.SettingInstallation) {
+					t.Fatalf("error %q does not name %s", err, ipallow.SettingInstallation)
+				}
+			})
+		}
+	}
+}
+
+// TestRecordIPAllowlistLockoutWritesADeniedEntry proves that the refusal of
+// the start writes one entry with the outcome denied.
+func TestRecordIPAllowlistLockoutWritesADeniedEntry(t *testing.T) {
+	t.Parallel()
+
+	var entries []audit.Entry
+
+	srv := testServerWith(lockedOnStart(fixedSettingStore{}, recordingServerAudit{entries: &entries}))
+
+	if err := srv.recordIPAllowlistLock(t.Context()); !errors.Is(err, errIPAllowlistLockout) {
+		t.Fatalf("recordIPAllowlistLock = %v, want errIPAllowlistLockout", err)
+	}
+
+	if len(entries) != 1 || entries[0].Outcome != audit.OutcomeDenied || entries[0].Kind != audit.KindSecurity {
+		t.Fatalf("entries = %+v, want one security entry with outcome denied", entries)
+	}
+}
+
+// TestRecordIPAllowlistLockOnWithAListStarts proves that the check refuses
+// only the lockout: a lock to on with a usable list starts, and writes no
+// entry.
+func TestRecordIPAllowlistLockOnWithAListStarts(t *testing.T) {
+	t.Parallel()
+
+	var entries []audit.Entry
+
+	store := storedValuesSettingStore{
+		fixedSettingStore: fixedSettingStore{},
+		values:            map[string]string{ipallow.SettingInstallation: "198.51.100.0/24"},
+	}
+	srv := testServerWith(lockedOnStart(store, recordingServerAudit{entries: &entries}))
+
+	if err := srv.recordIPAllowlistLock(t.Context()); err != nil || len(entries) != 0 {
+		t.Fatalf("recordIPAllowlistLock = %v with %d entries, want nil and none", err, len(entries))
 	}
 }

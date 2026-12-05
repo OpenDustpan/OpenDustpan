@@ -203,7 +203,7 @@ func TestAllowlistGateFailsClosed(t *testing.T) {
 
 	// The settings layer ignores a stored value that its check refuses, so
 	// the decode branch gets its own test on the value.
-	for _, value := range []string{"not-a-cidr", "198.51.100.0/24,bad", "10.0.0.0/33"} {
+	for _, value := range []string{"", "not-a-cidr", "198.51.100.0/24,bad", "10.0.0.0/33"} {
 		t.Run("stored list does not decode: "+value, func(t *testing.T) {
 			t.Parallel()
 

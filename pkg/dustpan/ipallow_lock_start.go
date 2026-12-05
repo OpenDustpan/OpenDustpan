@@ -28,6 +28,15 @@ var errIPAllowlistLockNoAudit = errors.New(
 	"the IP allowlists are locked off and the server cannot record it in the audit log",
 )
 
+// errIPAllowlistLockout means that the static layer locks the IP allowlists
+// on and the installation list is empty or does not decode. The start would
+// deny every credentialed request.
+var errIPAllowlistLockout = errors.New(
+	"the option --ip-allowlists locks " + ipallow.SettingEnabled + " on and no usable installation list is stored: " +
+		"start with --ip-allowlists=false, store a list with PATCH /api/dustpan/v1/settings " +
+		"(" + ipallow.SettingInstallation + "), then start with --ip-allowlists=true",
+)
+
 // ipAllowlistLockStart is what the start needs to record a lock of the IP
 // allowlists to off.
 type ipAllowlistLockStart struct {
@@ -65,6 +74,10 @@ func (s *Server) recordIPAllowlistLock(ctx context.Context) error {
 		return fmt.Errorf("read the IP allowlist switch at the start: %w", err)
 	}
 
+	if item.Locked && item.Value == "true" {
+		return s.refuseIPAllowlistLockout(ctx, item)
+	}
+
 	if !item.Locked || item.Value != "false" {
 		return nil
 	}
@@ -83,6 +96,46 @@ func (s *Server) recordIPAllowlistLock(ctx context.Context) error {
 	}
 
 	return nil
+}
+
+// refuseIPAllowlistLockout refuses the start when the static layer locks the
+// IP allowlists on and the effective installation list is empty or does not
+// decode: the runtime gate would deny every credentialed request, with no way
+// to set the list through the API. The refusal is recorded as far as the
+// server can, and it never depends on the record: a missing audit store or a
+// failed append does not turn it into a start.
+func (s *Server) refuseIPAllowlistLockout(ctx context.Context, lock setting.Item) error {
+	list, err := s.ipLock.settings.Effective(ctx, setting.InstallationScope(), ipallow.SettingInstallation)
+	if err != nil {
+		return fmt.Errorf("read the IP allowlist installation list at the start: %w", err)
+	}
+
+	if _, decodeErr := ipallow.DecodeList(list.Value); decodeErr == nil && list.Value != "" {
+		return nil
+	}
+
+	s.logger.WarnContext(ctx, "IP allowlists: locked on with no usable installation list",
+		slog.String("locked_by", lock.LockedBy))
+
+	if s.ipLock.audit != nil {
+		entry := ipAllowlistLockoutEntry(lock, s.now())
+		if _, appendErr := s.ipLock.audit.AppendServer(ctx, entry); appendErr != nil {
+			s.logger.WarnContext(ctx, "record the refused start", slog.String("error", appendErr.Error()))
+		}
+	}
+
+	return errIPAllowlistLockout
+}
+
+// ipAllowlistLockoutEntry returns the audit entry of a start that the server
+// refused because the lock is on and the installation list is not usable.
+func ipAllowlistLockoutEntry(lock setting.Item, at time.Time) audit.Entry {
+	entry := ipAllowlistLockEntry(lock, at)
+	entry.Outcome = audit.OutcomeDenied
+	entry.Reason = "the start was refused: the static layer locks the IP allowlists on (" + lock.LockedBy +
+		") and " + ipallow.SettingInstallation + " is empty or does not decode"
+
+	return entry
 }
 
 // ipAllowlistLockEntry returns the audit entry of a lock of the IP allowlists
