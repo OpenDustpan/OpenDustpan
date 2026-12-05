@@ -4542,3 +4542,27 @@ decisions:
   accepted_artifact: "docs/adr/0403-ip-allowlists-hold-every-credential-and-break-glass-and-the-bootstrap-token-skips-require-mfa.md"
   evidence:
   - "docs/adr/0403-ip-allowlists-hold-every-credential-and-break-glass-and-the-bootstrap-token-skips-require-mfa.md"
+- id: "adr-0404"
+  title: "ADR 404: Groups hold only principals, and the installation sets the inactivity period"
+  decision: "1. **A group holds only principals (owner, 2026-12-05).** A member of a group is a person, the owner of a service token or a workload. A group cannot be a member of another group. The server refuses a membership that names a group. The access check reads the groups of the caller on one level and follows no chain of groups.\n2. **The installation sets the inactivity period (owner, 2026-12-05).** The inactivity period of ADR 53 decision 4 is a setting of the installation. A namespace can set a shorter period for the access tokens of its principals. A namespace cannot set a longer period. This is the same shape as the maximum lifetime of ADR 69 decision 2."
+  reason: "RFC 19 kept the question \"Can a group be a member of another group?\" open. ADR 52 decision 2 says that a group is a named set of principals. A lead decision of 2026-10-13 in the Outcome of RFC 19 says that groups do not nest. The access service on main reads one level of groups only. ADR 321 decision 6 gives the groups of a directory as a flat list."
+  scope:
+  - "docs/adr/0404-groups-hold-only-principals-and-the-installation-sets-the-inactivity-period.md"
+  currency: "active"
+  source: "adr"
+  accepted_at: "2026-12-05"
+  accepted_artifact: "docs/adr/0404-groups-hold-only-principals-and-the-installation-sets-the-inactivity-period.md"
+  evidence:
+  - "docs/adr/0404-groups-hold-only-principals-and-the-installation-sets-the-inactivity-period.md"
+- id: "adr-0405"
+  title: "ADR 405: Profile credentials in review request plans, and review units in Milestone 5"
+  decision: "1. **Profile credentials in a plan of a review request are a namespace setting (owner, 2026-12-05).** The namespace setting `reviewRequestPlans.profiles` has two values: - `none`, the default. A plan with the source kind `forge` of a branch that is not protected opens no profile. A plan that needs a credential fails with `job.ErrSecretsWithheld`. The error names the setting. - `read`. The plan opens each profile with the access `read`, as any plan does.\nA change to `read` needs `namespace:manage` and a fresh authentication (ADR 227), and writes an audit entry. The fact document of `profile.open` holds the source kind and the protection of the branch, so a gate can narrow `read` to some profiles.\n2. **Review units in Milestone 5 (owner, 2026-12-05).** Milestone 5 gives a temporary stack or workspace for each open review request. The server makes it for the review request and removes it when the review request closes."
+  reason: "RFC 27 keeps the owner decisions of its \"Proposal for Milestone 5\" open. This ADR records the answers to questions 10 and 14. Question 10 asks which profile credentials a plan of a review request gets. RFC 5 opens each profile of a plan phase with the access `read`. The read role of a cloud is enough to copy data out. The code of a branch that is not protected runs in the plan. ADR 213 decision 2 keeps the secrets of a unit from a plan of such a branch. It does not name the credentials of a profile."
+  scope:
+  - "docs/adr/0405-profile-credentials-in-review-request-plans-and-review-units-in-milestone-5.md"
+  currency: "active"
+  source: "adr"
+  accepted_at: "2026-12-05"
+  accepted_artifact: "docs/adr/0405-profile-credentials-in-review-request-plans-and-review-units-in-milestone-5.md"
+  evidence:
+  - "docs/adr/0405-profile-credentials-in-review-request-plans-and-review-units-in-milestone-5.md"

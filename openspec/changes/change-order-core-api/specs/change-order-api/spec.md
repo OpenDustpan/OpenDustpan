@@ -22,7 +22,7 @@ The system SHALL create a change order in the state `planning` with revision 1 o
 #### Scenario: Unit that the person cannot read and cannot author
 
 - **WHEN** a person with no action on a workspace sends a create with that workspace
-- **THEN** the server answers `400` with `changeorder.invalid` and the same message and index as for an unknown unit ID, never `403`, and stores nothing
+- **THEN** the server answers `400` with `changeorder.invalid` and the same message and index as for an unknown unit ID, never `403`, stores nothing, and writes one denial entry
 
 #### Scenario: Agent create
 

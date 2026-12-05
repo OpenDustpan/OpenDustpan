@@ -10,7 +10,19 @@ The jobs API SHALL start a discovery job when the request names the kind `discov
 
 #### Scenario: A unit job with no unit is refused
 - **WHEN** a start request of the kind `unit` names no unit
-- **THEN** the server refuses it with `job.ErrInvalid` and starts no job.
+- **THEN** the server answers 422 with `job.invalid`, starts no job and writes an audit entry with the outcome denied.
+
+#### Scenario: A bad directory is refused
+- **WHEN** a discovery start request names a directory that is empty, absolute, has a `..` part, or has a control character
+- **THEN** the server answers 422 with `job.invalid`, starts no job and writes an audit entry with the outcome denied.
+
+#### Scenario: Other bad start input is refused
+- **WHEN** a start request names a kind other than `unit` or `discovery`, a discovery start names a unit, or a discovery start has an empty pool or profile
+- **THEN** the server answers 422 with `job.invalid`, starts no job and writes an audit entry with the outcome denied.
+
+#### Scenario: The runner refuses a bad directory
+- **WHEN** the runner gets a discovery job spec with a bad or empty directory
+- **THEN** the runner runs no step, the job ends `failed`, and the job audit entry names `job.invalid`.
 
 ### Requirement: discovery-start-action
 
@@ -100,13 +112,21 @@ Only `namespace:start-run-all` on the namespace SHALL cancel a discovery job. `j
 - **WHEN** a principal with `job:cancel` and without `namespace:start-run-all` on the namespace cancels a discovery job
 - **THEN** the server answers 403 with `access.denied`, the job keeps running, and the server writes an audit entry with the outcome denied.
 
+#### Scenario: job:approve does not apply to a discovery job
+- **WHEN** a principal with `job:approve` on the namespace approves a discovery job
+- **THEN** the server refuses the call, the job state does not change, and the server writes an audit entry with the outcome denied.
+
 ### Requirement: discovery-author-check
 
-At the create and at each attach, the server SHALL check `changeorder:author` of the starting principal on each discovered unit. A unit that the starter cannot author SHALL refuse the attach, and the error SHALL name the unit.
+At the create and at each attach, the server SHALL check `changeorder:author` of the starting principal on each discovered unit. A unit that the starter can read and cannot author SHALL refuse the attach with 403, and the error SHALL name the unit. A unit that the starter cannot read SHALL get the same answer as an unknown unit.
 
 #### Scenario: A unit the starter cannot author
-- **WHEN** discovery finds 3 units and the starter holds `changeorder:author` on 2 of them
+- **WHEN** discovery finds 3 units, and the starter holds `changeorder:read` on the 3 units and `changeorder:author` on 2 of them
 - **THEN** the attach fails with 403, the text names the third unit, no revision is attached, the job ends `failed`, and the server writes an audit entry with the outcome denied.
+
+#### Scenario: A unit the starter cannot read
+- **WHEN** discovery finds 3 units, and the starter cannot read the third unit
+- **THEN** the attach fails with 400 and `changeorder.invalid`, with the same message and index as an unknown unit, no revision is attached, the job ends `failed`, and the server writes an audit entry with the outcome denied.
 
 ### Requirement: discovery-commands
 
@@ -163,3 +183,47 @@ A revision that discovery makes SHALL store the dependency edges between its uni
 #### Scenario: A cycle is refused
 - **WHEN** an attach names the edges `a` to `b` and `b` to `a`
 - **THEN** the server refuses it with `changeorder.ErrInvalid`, names the units of the cycle, and stores no revision.
+
+### Requirement: discovery-job-id-from-token
+
+The server SHALL take the discovery job ID of a change order only from the job token of the caller, never from the request body. The handler of the create SHALL refuse a body that carries a job ID field. The change order service SHALL read the job ID only from the authenticated principal; its input type SHALL have no job ID field. The service SHALL read the stored job by the job ID of the principal and SHALL refuse with `changeorder.ErrInvalid` when the job does not exist, is not of the kind discovery, is not running, is in another namespace than the path, or already has a change order. The handler and the service SHALL read the job kind from the stored job, never from a claim in the request, and SHALL refuse a read error or an unknown kind. Each layer SHALL refuse alone, and each refusal SHALL write one denied audit entry.
+
+#### Scenario: A body with a job ID field
+- **WHEN** a discovery job token sends a create with the field `discoveryJob` in the body
+- **THEN** the server answers 400, creates no change order, and writes one audit entry with the outcome denied.
+
+#### Scenario: The job of the token is not a running discovery job of the namespace
+- **WHEN** a create reaches the change order service with no handler check, and the job of the token does not exist, is not of the kind discovery, is not running, is in another namespace than the path, or already has a change order
+- **THEN** the service refuses it with `changeorder.ErrInvalid`, stores nothing, and writes one audit entry with the outcome denied.
+
+#### Scenario: The handler cannot read the job of the token
+- **WHEN** a discovery job token sends a create, and the handler's read of the job of the token fails or returns an unknown kind, with no service check
+- **THEN** the server answers 400 with `changeorder.invalid`, creates no change order, and writes one audit entry with the outcome denied.
+
+#### Scenario: The stored job cannot be read
+- **WHEN** a create reaches the change order service, and the read of the job of the token fails or returns an unknown kind
+- **THEN** the service refuses it with `changeorder.ErrInvalid`, stores nothing, and writes one audit entry with the outcome denied.
+
+### Requirement: discovery-fields-only-from-discovery-token
+
+Only a discovery job token SHALL send `discoveredUnits` or `edges` in a create. A discovery job token SHALL NOT send a plain `units` list with no `discoveredUnits`. The handler SHALL refuse them from any other caller with 400 and `changeorder.invalid`, and the change order service SHALL refuse them with `changeorder.ErrInvalid`. Each layer SHALL refuse alone, and each refusal SHALL write one denied audit entry.
+
+#### Scenario: A person sends discovered units
+- **WHEN** a person session sends a create with `discoveredUnits` and `edges`
+- **THEN** the server answers 400 with `changeorder.invalid`, creates no change order, and writes one audit entry with the outcome denied.
+
+#### Scenario: A unit job token sends edges
+- **WHEN** the token of a unit job sends a create with `edges`
+- **THEN** the server answers 400 with `changeorder.invalid`, creates no change order, and writes one audit entry with the outcome denied.
+
+#### Scenario: A discovery job token sends plain units
+- **WHEN** a discovery job token sends a create with `units` and no `discoveredUnits`
+- **THEN** the server answers 400 with `changeorder.invalid`, creates no change order, and writes one audit entry with the outcome denied.
+
+#### Scenario: The service gets plain units from a discovery token
+- **WHEN** a create with a plain `units` list from a discovery job token reaches the change order service with no handler check
+- **THEN** the service refuses it with `changeorder.ErrInvalid`, stores nothing, and writes one audit entry with the outcome denied.
+
+#### Scenario: The service gets discovery fields from a person
+- **WHEN** a create with discovered units from a person reaches the change order service with no handler check
+- **THEN** the service refuses it with `changeorder.ErrInvalid`, stores nothing, and writes one audit entry with the outcome denied.
