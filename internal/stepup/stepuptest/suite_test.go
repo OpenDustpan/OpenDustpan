@@ -17,6 +17,7 @@ func TestCaseNames(t *testing.T) {
 	}{
 		{name: "store", names: stepuptest.CaseNames()},
 		{name: "verifier", names: stepuptest.VerifierCaseNames()},
+		{name: "totp", names: stepuptest.TOTPCaseNames()},
 	}
 
 	for _, s := range suites {

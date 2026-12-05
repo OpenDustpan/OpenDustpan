@@ -65,14 +65,20 @@ NILAWAY_PKGS ?= ./...
 
 # A stall must fail the step with a log before the CI job timeout cancels the
 # job, because a canceled job loses its log. The target builds nilaway first
-# and runs the binary itself under timeout. On SIGQUIT the Go runtime prints the
+# and runs the build and the binary each under timeout. The limits together
+# stay below the job timeout. A line with the time comes before each phase,
+# so that the log shows which phase stopped. On SIGQUIT the Go runtime prints the
 # stacks of all goroutines and exits with an error. Where timeout is not
 # installed (some macOS machines), nilaway runs without a time limit.
 NILAWAY_BIN_DIR ?= /var/tmp/opendustpan-tools
-NILAWAY_TIMEOUT ?= 25m
+NILAWAY_TIMEOUT ?= 10m
+NILAWAY_INSTALL_TIMEOUT ?= 5m
 
 nilaway: ## Nil-panic analysis of our packages; dependencies are read but not reported.
-	GOBIN=$(NILAWAY_BIN_DIR) go install $(NILAWAY_MOD)
+	@echo "nilaway: install start $$(date -u +%H:%M:%SZ)"
+	limit=; if command -v timeout >/dev/null 2>&1; then limit="timeout --signal=QUIT --kill-after=1m $(NILAWAY_INSTALL_TIMEOUT)"; fi; \
+	GOBIN=$(NILAWAY_BIN_DIR) $$limit go install $(NILAWAY_MOD)
+	@echo "nilaway: analysis start $$(date -u +%H:%M:%SZ)"
 	limit=; if command -v timeout >/dev/null 2>&1; then limit="timeout --signal=QUIT --kill-after=1m $(NILAWAY_TIMEOUT)"; fi; \
 	GOGC=$(NILAWAY_GOGC) GOMEMLIMIT=$(NILAWAY_GOMEMLIMIT) GOFLAGS=-tags=$(ANALYSIS_TAGS) $$limit $(NILAWAY_BIN_DIR)/nilaway -include-pkgs=opendustpan.org/opendustpan $(NILAWAY_PKGS)
 
