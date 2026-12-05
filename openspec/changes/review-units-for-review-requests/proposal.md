@@ -40,8 +40,11 @@ Errors the person may hit, and the one command that helps:
 - When the review request closes or merges, the server ends the review unit through the end call of `ephemeral-units`.
 - `pkg/reviewunit` is a link record: the review request ID, the source unit ID, the ephemeral unit ID, the head SHA and the reason of a refusal.
 - The fork rule `SameRepository`, the limit of 20 open review units and the name `<source name>-rr<number>` stay as before.
-- The plan of a review unit uses the flagged read entries of its source unit (ADR 413 decisions 2 and 5). A write entry never reaches the plan.
+- The plan of a review unit opens only read entries with the flag "allowed for untrusted previews" (ADR 413 decision 2). A write entry never reaches the plan. The profile that the plan reads depends on the mode (lead, 2026-12-05):
+  - In the mode `apply`, the plan reads the sandbox profile. So the plan matches the apply.
+  - In plan-only mode, the plan reads the profile of the source unit (ADR 413 decision 5).
 - The apply of a review unit uses only the flagged write entries of the sandbox profile. This follows the owner decision on the review unit apply credential. The preview approvals and the input-path rules of RFC 143 apply to the plan and to the apply.
+- A preview approval binds to one head SHA. An approval of an older SHA does not start the apply of a new head (lead, 2026-12-05).
 
 Depends on:
 
@@ -53,7 +56,7 @@ Depends on:
 
 - The ephemeral-unit model, the expiry, the warning, the destroy path, `afterDestroy` and the runner pool check: the change `ephemeral-units`
 - The `access` field of a static secret, the flag "allowed for untrusted previews", preview approvals and the setting `reviewRequestPlans.profiles`: other changes. Until they land, the plan of a review unit opens no profile entry.
-- The build of the flag "allowed for review-unit applies" on a write entry. The build includes its storage, its write by the profile owner only, its audit entry and its read in the profile API. No change in `openspec/changes` builds it yet. The change that builds the `access` field and the flag "allowed for untrusted previews" must build it too. That change builds ADR 413 decisions 1 and 2, in the same entry rules. Until it lands, no entry carries the flag, so each review unit is `plan-only` with the reason `no-flagged-write-entry`.
+- The build of the flag "allowed for review-unit applies" on a write entry. The build includes its storage, its write by the profile owner only, its audit entry and its read in the profile API. No change in `openspec/changes` builds it yet. The change that builds the `access` field and the flag "allowed for untrusted previews" must build it too. That change builds ADR 413 decisions 1 and 2, in the same entry rules. Until it lands, no entry carries the flag, so each review unit is `plan-only` with the reason `no-flagged-write-entry`. Issue #4788 tracks the build.
 - A token claim `unit_origin`. The server does not add it.
 
 ## Usability
@@ -99,7 +102,7 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 > 6. **A preview rule can apply to its own forks (owner, 2026-12-05).** Q55-1. This amends ADR 267 decision 9. The submit of a preview rule of RFC 55 can start an apply. It does so only on the forks that the rule made. Each gate and each approval rule of the fork applies, as for any change. No other automatic start applies.
 
-- Changed by: ADR 409 extends decisions 3, 5 and 9 and changes decision 8; ADR 412 extends decision 3. Current rule: "this ADR, with ADR 409, 412".
+- Changed by: ADR 409 extends decisions 3, 5 and 9 and changes decision 8; ADR 412 extends decision 3. Current rule: "this ADR, with ADR 409, 412". Pull request 4786 adds "ADR 413 changes decision 6" (lead, 2026-12-05).
 - Effect: the setting `reviewUnits.afterDestroy` is required and has no default. Turning the setting on with no runner pool gives 409. The owner decision on the review unit apply credential cites decision 6 for the apply on each push. Each gate and each approval rule of the review unit applies to that apply.
 - Conflict: none.
 
@@ -107,9 +110,9 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 > 9. **A trigger starts a plan and nothing else.**
 
-- Changed by: ADR 407 changes decision 9, for the forks of a preview rule only. Current rule: "this ADR, with ADR 273, 299, 307, 310, 369, 370, 407".
-- Effect: a run trigger still starts a plan only. The apply of a review unit is not a run trigger. It is the update on each push of ADR 412 decision 3, with the credential of the owner decision on the review unit apply credential.
-- Conflict: none. The owner decision on the review unit apply credential names ADR 407 decision 6 and ADR 412 decision 3 as its basis.
+- Changed by: ADR 407 changes decision 9, for the forks of a preview rule only. Current rule: "this ADR, with ADR 273, 299, 307, 310, 369, 370, 407". Pull request 4786 adds "ADR 413 changes decision 9" (lead, 2026-12-05).
+- Effect: a run trigger still starts a plan only. The apply of a review unit is not a run trigger. It is the update on each push of ADR 412 decision 3, with the credential of the owner decision on the review unit apply credential. An apply on each push of a review unit in the mode `apply` is the only added automatic start (lead, 2026-12-05).
+- Conflict: none. ADR 413 decision 7 records the change of ADR 407 decision 6 and ADR 267 decision 9, with the reverse "Changed by" items (pull request 4786).
 
 **ADR 411: Gate and approval rules live in a profile or in the repository** (owner, 2026-12-05)
 
@@ -143,8 +146,8 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 > 6. **A static secret with no access (lead, 2026-12-05).** A static secret with no access goes to plans and to applies.
 
-- Changed by: none on main. Pull request 4786 adds decision 7 (below). Current rule: "this ADR".
-- Effect: design decision 6. The plan of a review unit opens the flagged read entries of its source unit. This closes QRU-2.
+- Changed by: none on main. Pull request 4786 adds decision 7 (below), with a lead amendment that refines decision 5 (lead, 2026-12-05). Current rule: "this ADR".
+- Effect: design decision 6. In plan-only mode, the plan of a review unit opens the flagged read entries of its source unit (decision 5). In the mode `apply`, it opens the flagged read entries of the sandbox profile. Decision 5 answered for plan-only review units, before a review unit had an apply credential. This closes QRU-2.
 - Conflict: none.
 
 **The owner decision on the review unit apply credential** (owner, 2026-12-05). Pull request 4786 records it as ADR 413 decision 7. It is not on main yet, so this check gives its words as text and quotes no line of an ADR:
@@ -154,6 +157,14 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - "With no sandbox profile named, or no flagged write entry, review units are plan-only. The API and the plan comment say so, with the reason. No silent fallback."
 - Effect: design decisions 2, 6 and 7. The setting `reviewUnits` gets `sandboxProfile`. The effective mode and its reason are in the API and the summary comment.
 - Conflict: none.
+
+**Lead decisions (lead, 2026-12-05)**, recorded in pull request 4786 and in this change:
+
+- In the mode `apply`, plans read the flagged read entries of the sandbox profile. In plan-only mode, they read those of the source unit. This refines ADR 413 decision 5.
+- An apply on each push of a review unit in the mode `apply` is the only added automatic start. ADR 413 decision 7 changes ADR 407 decision 6 and ADR 267 decision 9.
+- The read at the apply open wins. The apply opens only flagged write entries. The sandbox profile is in the same namespace, and the PUT needs `namespace:manage` and `profile:read`.
+- The 403 for a flag write by a principal who is not the profile owner lives in the change that builds the flag. This change counts only stored flags.
+- An approval of an older SHA does not start the apply of a new head.
 
 **ADR 362: Owner decisions of 8 November 2026** (owner, 2026-11-08)
 
@@ -167,13 +178,14 @@ RFC 143 ([previews of protected units from untrusted branches](../../../docs/rfc
 
 Questions considered:
 
-- Which credentials does a plan of a review unit get (QRU-2)? The owner decided it (ADR 413). See design decision 6.
+- Which credentials does a plan of a review unit get (QRU-2)? The owner decided it (ADR 413). In the mode `apply`, the plan reads the sandbox profile, so the plan matches the apply (lead, 2026-12-05). See design decision 6.
 - Does an entry with no access reach the plan of a review unit? No. Its effective access is `read+write (default)`, so it is not a read entry and cannot carry the flag (ADR 413 decision 6).
 - Does a review unit come from a blueprint or from the code of the source unit (QRU-3)? From the code at the head SHA (ADR 412).
 - Where do the time to live and `afterDestroy` come from? From the setting `reviewUnits`. Both are required, with no default, as ADR 407 decision 3 says.
 - Does the token of a review unit job carry a claim `unit_origin`? No. The server does not add it. The origin is in the unit read.
 - Does a review unit apply? Yes, on each push, with the flagged write entries of the sandbox profile (the owner decision on the review unit apply credential). With no profile or no flagged write entry, it is plan-only, with the reason.
 - Which read of the sandbox profile wins when the profile changes during a run? The read at the open of the apply wins. The server binds the plan to the profile revision. If the revision at the apply open differs, the apply opens nothing and stops (design decision 7).
+- Does a preview approval of an older SHA start the apply of a new head? No (lead, 2026-12-05). The approval binds to its SHA (design decision 7).
 - Who builds the flag "allowed for review-unit applies"? The change that builds the `access` field and the flag "allowed for untrusted previews" (Out of scope).
 
 ## Open questions

@@ -100,24 +100,36 @@ The apply of a review unit SHALL open only the write entries of the sandbox prof
 - **WHEN** the profile owner removes the flagged write entry, or its flag, after the plan
 - **THEN** the apply opens nothing, stops with the reason `apply-entry-removed`, and writes an audit entry
 
+#### Scenario: Approval of an older SHA
+- **WHEN** a valid preview approval exists for an older head SHA only, and a push moves the head to a new SHA whose diff needs an approval
+- **THEN** the apply of the new head does not start, opens no entry, and waits for an approval of the new head SHA
+
 #### Scenario: Flag claimed outside the profile
 - **WHEN** a branch file or a job input claims the flag "allowed for review-unit applies" for an entry
 - **THEN** the apply ignores the claim and opens only the entries flagged in the stored profile revision
 
 ### Requirement: Credentials of a review unit plan
 
-The plan of a review unit SHALL open only the read entries of its source unit that carry the flag "allowed for untrusted previews". It SHALL open no write entry and no entry with no access.
+In the mode `apply`, the plan of a review unit SHALL read the sandbox profile. In plan-only mode, it SHALL read the profile of its source unit. The plan SHALL open only the read entries of that profile that carry the flag "allowed for untrusted previews". It SHALL open no write entry and no entry with no access.
+
+#### Scenario: Plan in the mode apply reads the sandbox profile
+- **WHEN** the mode is `apply`, and the sandbox profile and the profile of the source unit each have a flagged read entry
+- **THEN** the plan opens the flagged read entry of the sandbox profile only, and the plan record stores the revision of the sandbox profile
+
+#### Scenario: Plan in plan-only mode reads the source unit
+- **WHEN** the mode is `plan-only`, and the profile of the source unit has a flagged read entry
+- **THEN** the plan opens the flagged read entry of the source unit only
 
 #### Scenario: Write entry never reaches the plan
-- **WHEN** the source unit has a write entry and a flagged read entry
+- **WHEN** the profile that the plan reads has a write entry and a flagged read entry
 - **THEN** the plan opens the flagged read entry only
 
 #### Scenario: Entry with no access never reaches the plan
-- **WHEN** the source unit has a static secret with no access, shown as `read+write (default)`
+- **WHEN** the profile that the plan reads has a static secret with no access, shown as `read+write (default)`
 - **THEN** the plan does not open that entry
 
 #### Scenario: Unflagged entry without a preview approval
-- **WHEN** the source unit has an unflagged read entry and no preview approval exists for the head SHA
+- **WHEN** the profile that the plan reads has an unflagged read entry and no preview approval exists for the head SHA
 - **THEN** the plan does not open that entry
 
 #### Scenario: Setting none
