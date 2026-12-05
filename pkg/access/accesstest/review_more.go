@@ -10,6 +10,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/inventory"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
@@ -483,7 +484,11 @@ func testReviewUnits(t *testing.T, s access.Store) {
 	// the same units.
 	assertLiveStack(t, us)
 
-	got, err := rs.ReviewUnits(ctx, []string{"stk-web", "ws-network", "stk-purged"})
+	got, err := rs.ReviewUnits(ctx, []access.UnitRef{
+		{ID: "stk-web", Namespace: "acme"},
+		{ID: "ws-network", Namespace: "acme"},
+		{ID: "stk-purged", Namespace: "acme"},
+	})
 	if err != nil {
 		t.Fatalf("review units: %v", err)
 	}
@@ -492,12 +497,61 @@ func testReviewUnits(t *testing.T, s access.Store) {
 		t.Fatalf("review units = %v, want the stack and the workspace", got)
 	}
 
-	if web := got["stk-web"]; web.Deleted || web.Object.String() != "pulumi:acme/web/prod" {
+	web := got[access.UnitRef{ID: "stk-web", Namespace: "acme"}]
+	if web.Deleted || web.Object.String() != "pulumi:acme/web/prod" {
 		t.Errorf("stack = %+v, want pulumi:acme/web/prod, live", web)
 	}
 
-	if ws := got["ws-network"]; !ws.Deleted || ws.Object.String() != "opentofu:acme/network" ||
-		ws.Object.UnitID() != "ws-network" {
+	ws := got[access.UnitRef{ID: "ws-network", Namespace: "acme"}]
+	if !ws.Deleted || ws.Object.String() != "opentofu:acme/network" || ws.Object.UnitID() != "ws-network" {
 		t.Errorf("workspace = %+v, want opentofu:acme/network, deleted, with its name at the delete", ws)
+	}
+}
+
+// testReviewUnitsNamespace sends hostile input to the namespace predicate of
+// ReviewUnits: the stable ID of a unit of acme with the namespace of another
+// namespace (a namespace that does not exist, a prefix, a longer name, another
+// case, or the empty name) returns nothing, and a request with the same ID in two
+// namespaces returns only the key of the namespace that holds the unit.
+func testReviewUnitsNamespace(t *testing.T, s access.Store) {
+	t.Helper()
+
+	rs := reviewStore(t, s)
+	us := unitStore(t, s)
+
+	// The stack stk-web and the workspace ws-network are in acme.
+	assertLiveStack(t, us)
+
+	ctx := t.Context()
+
+	for _, ns := range []namespace.Name{"other", "acm", "acme-x", "ACME", ""} {
+		got, err := rs.ReviewUnits(ctx, []access.UnitRef{
+			{ID: "stk-web", Namespace: ns}, {ID: "ws-network", Namespace: ns},
+		})
+		if err != nil {
+			t.Fatalf("review units in %q: %v", ns, err)
+		}
+
+		if len(got) != 0 {
+			t.Errorf("review units of acme in namespace %q = %v, want none", ns, got)
+		}
+	}
+
+	// The same ID in two namespaces is two references: only the reference in
+	// its own namespace has a unit, and the other one has none.
+	acme := access.UnitRef{ID: "stk-web", Namespace: "acme"}
+	other := access.UnitRef{ID: "stk-web", Namespace: "other"}
+
+	got, err := rs.ReviewUnits(ctx, []access.UnitRef{other, acme, {ID: "ws-network", Namespace: ""}})
+	if err != nil {
+		t.Fatalf("review mixed units: %v", err)
+	}
+
+	if _, leaked := got[other]; leaked {
+		t.Errorf("mixed request has a unit for %+v, a namespace that does not hold it: %v", other, got)
+	}
+
+	if _, found := got[acme]; !found || len(got) != 1 {
+		t.Errorf("mixed request = %v, want only the key %+v", got, acme)
 	}
 }

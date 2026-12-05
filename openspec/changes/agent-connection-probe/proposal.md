@@ -44,6 +44,9 @@ The persona is the administrator who connects a model. The administrator reads t
 - The durable operation runner of ADR 72 in the store and service layers. No kind `agent.probe`.
 - The token ledger of ADR 120 decision 20 for runs. No row with the origin `probe`.
 - No route under `/api/agent/connection/probe`.
+- The read route of the connection: `GET /api/agent/connection` (`internal/api/server/agent_connection.go:110 (func readAgentConnection)`)
+- The egress check of a model URL, with no production caller in this area yet: `pkg/egress/egress.go:518 (func CheckModelURL)` and `pkg/egress/egress.go:552 (func CheckModelAddrs)`.
+- The durable operation runner (`pkg/durable/runner.go:209 (func NewRunner)`)
 
 ## ADR check
 

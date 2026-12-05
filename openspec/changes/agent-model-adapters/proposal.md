@@ -41,6 +41,8 @@ The persona is the administrator who uses a model server that the project does n
 - The model port and `agenttest.RunModel` of ADR 121 in `internal/agent`. They have a text part, a tool call part and a tool result part. They have no `opaque` part and no `ErrModelQuota`.
 - `pkg/egress/egress.go`: `CheckAddr`, `CheckURL`, `ParseAllowedRanges`, `CheckAllowedRange`. No dial guard for a model connection.
 - No `pkg/modeladapter`.
+- The conformance suite of a model adapter (`internal/agent/agenttest/model.go:77 (func RunModel)`)
+- The parser of a connection document (`internal/agent/connection.go:291 (func ParseConnectionSpec)`)
 
 ## ADR check
 
