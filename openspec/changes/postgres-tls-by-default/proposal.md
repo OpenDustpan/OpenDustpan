@@ -44,14 +44,16 @@ The persona is the operator who installs the server with an external PostgreSQL 
 
 ## What main already does
 
-- `serve` opens the store through `openStore` (`cmd/opendustpan/main.go:1812`), which calls `dustpan.OpenStore` (`pkg/dustpan/builtin_store_handle.go:155`).
-- `poolConfig` parses the URL with `pgxpool.ParseConfig` (`internal/store/postgres/postgres.go:214`) and checks no TLS setting.
-- `postgres.Open` is at `internal/store/postgres/postgres.go:244`.
-- The setting `allow-plain-connections` is a static-layer setting with the file key `egress.allowPlainConnections` (`internal/cli/settings.go:292`), locked in the settings API (`docs/reference/settings-api.md`, "Settings of the installation").
-- The start writes one audit entry with each declared setting, its layer and its effective value (`writeStartEntry`, `cmd/opendustpan/main.go:750`).
-- `doctor` takes the settings of `serve` and opens no database (`internal/cli/doctor.go:6`).
-- The Helm chart refuses `PGSSLMODE` in `server.extraEnv` (`deploy/helm/opendustpan/ci/refused/extraenv-pg.yaml`), and its values show `sslmode=verify-full` (`deploy/helm/opendustpan/values.yaml:85`).
-- Every test URL of CI says `sslmode=disable` (`.github/workflows/ci.yml`, `e2e-nightly.yml`, `scripts/checks-agent.sh:180`).
+- `serve` opens the store through `openStore` (`cmd/opendustpan/main.go:738 (func serveFlags.run)`)
+- `openStore` is a variable that calls `dustpan.OpenStore` (`pkg/dustpan/builtin_store_handle.go:155 (func OpenStore)`)
+- `poolConfig` parses the URL with the pgx pool parser and checks no TLS setting (`internal/store/postgres/postgres.go:214 (func poolConfig)`)
+- `postgres.Open` opens the pool (`internal/store/postgres/postgres.go:244 (func Open)`)
+- The setting `allow-plain-connections` is a static-layer setting with the file key `egress.allowPlainConnections`, locked in the settings API (`internal/cli/settings.go:301`)
+- The start writes one audit entry with each declared setting, its layer and its effective value (`cmd/opendustpan/main.go:754 (func serveFlags.writeStartEntry)`)
+- `doctor` takes the settings of `serve` and opens no database (`internal/cli/doctor.go:11 (func DoctorCommand)`)
+- The Helm chart refuses `PGSSLMODE` in `server.extraEnv` (`deploy/helm/opendustpan/ci/refused/extraenv-pg.yaml:14`)
+- The values of the chart show `sslmode=verify-full` (`deploy/helm/opendustpan/values.yaml:85`)
+- Every test URL of CI says `sslmode=disable`, for example the agent check script (`scripts/checks-agent.sh:180`)
 
 ## ADR check
 
@@ -61,7 +63,7 @@ The persona is the operator who installs the server with an external PostgreSQL 
 - ADR 250: the layers table in the design.
 - ADR 72 and ADR 73: no tag shipped, so no upgrade path.
 - ADR 74: no phone-home. The check reads local configuration only.
-- `CLAUDE.md`, "No magic": "Do not add a hidden rule, a silent fallback or an action without a record." `allow` and `prefer` are a silent fallback, so they stay refused also with the setting.
+- The project instructions, "No magic": "Do not add a hidden rule, a silent fallback or an action without a record." `allow` and `prefer` are a silent fallback, so they stay refused also with the setting.
 
 ## Open questions
 
