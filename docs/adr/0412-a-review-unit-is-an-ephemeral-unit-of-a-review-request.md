@@ -5,6 +5,8 @@ Status: accepted · 2026-12-05. Records a decision of the project owner of 5 Dec
 Changed by:
 
 - ADR 413 extends: closes the credential question of "Not decided here". A review unit runs with the preview entries of its source unit.
+- ADR 413 extends decision 3: a review unit applies on each push with the flagged write entries of the sandbox profile that `reviewUnits` names. With no such entry, review units are plan-only.
+- ADR 413 changes: "the preview entries of its source unit" now applies only in plan-only mode. In the mode `apply`, plans read the flagged read entries of the sandbox profile.
 
 Changes:
 
@@ -51,3 +53,8 @@ On 5 December 2026 the owner decided that review units and ephemeral units are t
   untrusted previews" of RFC 143. That proposal waits for the owner's answer
   to the static-key question of RFC 143 (QRU-2)." It now says that ADR 413
   decides it. The decisions of this ADR do not change.
+- 2026-12-05, update (ADR 413 decision 7): "the preview entries of its
+  source unit" in "Not decided here" now applies only in plan-only mode. In
+  the mode `apply`, plans read the flagged read entries of the sandbox
+  profile. The "Changed by" list gets the reverse item. The decisions of this
+  ADR do not change.
