@@ -47,7 +47,15 @@ func TestServeRefusesWideDatabaseFileAndNamesTheFix(t *testing.T) {
 	t.Setenv(wideModeEnv, "")
 	setServeEnv(t, testKeyBase64())
 
-	path := filepath.Join(t.TempDir(), "dustpan.db")
+	// The store names the resolved path of the file that it checks, and on
+	// some hosts the temporary directory is under a link (on macOS, /var
+	// links to /private/var).
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("resolve temp dir: %v", err)
+	}
+
+	path := filepath.Join(dir, "dustpan.db")
 	widenDatabase(t, path)
 
 	// A regression that lets serve start would block it. The deadline makes
@@ -55,7 +63,7 @@ func TestServeRefusesWideDatabaseFileAndNamesTheFix(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), serveRefusalDeadline)
 	defer cancel()
 
-	err := serve(ctx, []string{"--database", "sqlite:" + path, "--listen", "127.0.0.1:0"}, io.Discard)
+	err = serve(ctx, []string{"--database", "sqlite:" + path, "--listen", "127.0.0.1:0"}, io.Discard)
 	if err == nil {
 		t.Fatal("serve started on a database file with mode 0644, want a refusal")
 	}
