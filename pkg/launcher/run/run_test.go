@@ -50,7 +50,7 @@ func TestLauncherReportExitAfterRestart(t *testing.T) {
 	st := run.StepState{
 		Name: "done", State: "done", ExitCode: 3, Reason: "", StartedAt: "2026-12-05T12:00:00Z",
 		FinishedAt: "2026-12-05T12:00:01Z", NextLogSeq: 1, LogChunks: 1, LogSHA256: sum("hi\n"),
-		LogNotStore: false, Pid: 0, PidStart: "", BootID: "", Reported: false,
+		LogNotStore: false, Pid: 0, PidStart: "", BootID: "", Sid: 0, Reported: false,
 	}
 	if err := cfg.StepState.Store("done", st); err != nil {
 		t.Fatalf("store the done state: %v", err)
@@ -105,6 +105,7 @@ func TestLauncherRestartKeepsLogCountAndHash(t *testing.T) {
 	st.Pid = 4242
 	st.PidStart = "0123abcd-0000:42"
 	st.BootID = "0123abcd-0000"
+	st.Sid = 4242
 
 	if err = cfg.StepState.Store("chunks", st); err != nil {
 		t.Fatalf("store the running state: %v", err)

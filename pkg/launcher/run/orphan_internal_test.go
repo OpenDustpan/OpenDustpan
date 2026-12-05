@@ -86,7 +86,7 @@ func startSurvivor(t *testing.T) survivor {
 		state: StepState{
 			Name: "step", State: stepRunning, ExitCode: -1, Reason: "", StartedAt: "2026-12-05T12:00:00Z",
 			FinishedAt: "", NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: leader,
-			PidStart: ident.bootID + ":" + ident.start, BootID: ident.bootID, Reported: false,
+			PidStart: ident.bootID + ":" + ident.start, BootID: ident.bootID, Sid: ident.session, Reported: false,
 		},
 	}
 }
@@ -223,7 +223,7 @@ func TestEndOrphanSendsNoSignalToAReusedLeaderPid(t *testing.T) {
 	st := StepState{
 		Name: "step", State: stepRunning, ExitCode: -1, Reason: "", StartedAt: "", FinishedAt: "",
 		NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: cmd.Process.Pid,
-		PidStart: ident.bootID + ":1", BootID: ident.bootID, Reported: false,
+		PidStart: ident.bootID + ":1", BootID: ident.bootID, Sid: ident.session, Reported: false,
 	}
 
 	if err = r.endOrphan(&st); err != nil {
@@ -293,6 +293,7 @@ func TestEndOrphanRefusesAStateWithoutProcessIdentity(t *testing.T) {
 	for name, mutate := range map[string]func(*StepState){
 		"no boot":  func(st *StepState) { st.BootID = "" },
 		"no start": func(st *StepState) { st.PidStart = "" },
+		"no sid":   func(st *StepState) { st.Sid = 0 },
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -304,7 +305,7 @@ func TestEndOrphanRefusesAStateWithoutProcessIdentity(t *testing.T) {
 			st := StepState{
 				Name: "step", State: stepRunning, ExitCode: -1, Reason: "", StartedAt: "", FinishedAt: "",
 				NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 12345,
-				PidStart: "0123abcd-0000:42", BootID: "0123abcd-0000", Reported: false,
+				PidStart: "0123abcd-0000:42", BootID: "0123abcd-0000", Sid: 4242, Reported: false,
 			}
 			mutate(&st)
 
@@ -351,9 +352,9 @@ func TestScanGroupMembersSkipsAnotherProcessInGroupZero(t *testing.T) {
 		}
 	}
 
-	group, _, err := readGroupAndStart(root, 7)
-	if err != nil || group != 0 {
-		t.Fatalf("readGroupAndStart = %d, %v, want group 0 and no error", group, err)
+	info, err := readStat(root, 7)
+	if err != nil || info.group != 0 {
+		t.Fatalf("readStat = %+v, %v, want group 0 and no error", info, err)
 	}
 
 	members, err := scanGroupMembers(root, 42)
@@ -386,6 +387,7 @@ func TestStepStoreRefusesARunningStateWithoutIdentity(t *testing.T) {
 	for name, mutate := range map[string]func(*StepState){
 		"no boot":  func(st *StepState) { st.BootID = "" },
 		"no start": func(st *StepState) { st.PidStart = "" },
+		"no sid":   func(st *StepState) { st.Sid = 0 },
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -393,7 +395,7 @@ func TestStepStoreRefusesARunningStateWithoutIdentity(t *testing.T) {
 			st := StepState{
 				Name: "step", State: stepRunning, ExitCode: -1, Reason: "", StartedAt: "", FinishedAt: "",
 				NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 12345,
-				PidStart: "0123abcd-0000:42", BootID: "0123abcd-0000", Reported: false,
+				PidStart: "0123abcd-0000:42", BootID: "0123abcd-0000", Sid: 4242, Reported: false,
 			}
 			mutate(&st)
 
@@ -472,7 +474,7 @@ func fakeOrphan(
 	st := StepState{
 		Name: "step", State: stepRunning, ExitCode: -1, Reason: "", StartedAt: "2026-12-05T12:00:00Z",
 		FinishedAt: "", NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 9998,
-		PidStart: "0123abcd-0000:100", BootID: "0123abcd-0000", Reported: false,
+		PidStart: "0123abcd-0000:100", BootID: "0123abcd-0000", Sid: 4242, Reported: false,
 	}
 
 	return orphanCase{run: r, rec: rec, tr: tr}, st
@@ -511,8 +513,8 @@ func TestEndOrphanSendsNoSignalForALiveReusedLeaderWithAChildFirst(t *testing.T)
 	t.Parallel()
 
 	ident := identOf(map[int]processIdentity{
-		9998:  {bootID: "0123abcd-0000", start: "555", group: 9998},
-		10001: {bootID: "0123abcd-0000", start: "560", group: 9998},
+		9998:  {bootID: "0123abcd-0000", start: "555", group: 9998, session: 4242},
+		10001: {bootID: "0123abcd-0000", start: "560", group: 9998, session: 4242},
 	}, nil)
 
 	c, st := fakeOrphan(t, ident, membersOf(10001, 9998))
@@ -532,7 +534,7 @@ func TestEndOrphanKillsALiveLeaderOnce(t *testing.T) {
 	t.Parallel()
 
 	ident := identOf(map[int]processIdentity{
-		9998: {bootID: "0123abcd-0000", start: "100", group: 9998},
+		9998: {bootID: "0123abcd-0000", start: "100", group: 9998, session: 4242},
 	}, nil)
 
 	c, st := fakeOrphan(t, ident, membersOf())
@@ -553,7 +555,7 @@ func TestEndOrphanRefusesALeaderThatLeadsAnotherGroup(t *testing.T) {
 	t.Parallel()
 
 	ident := identOf(map[int]processIdentity{
-		9998: {bootID: "0123abcd-0000", start: "100", group: 1},
+		9998: {bootID: "0123abcd-0000", start: "100", group: 1, session: 4242},
 	}, nil)
 
 	c, st := fakeOrphan(t, ident, membersOf())
@@ -574,7 +576,7 @@ func TestEndOrphanRefusesALeaderThatLeadsAnotherGroup(t *testing.T) {
 func TestEndOrphanFailsClosed(t *testing.T) {
 	t.Parallel()
 
-	goodMember := processIdentity{bootID: "0123abcd-0000", start: "150", group: 9998}
+	goodMember := processIdentity{bootID: "0123abcd-0000", start: "150", group: 9998, session: 4242}
 
 	tests := []struct {
 		name    string
@@ -599,15 +601,23 @@ func TestEndOrphanFailsClosed(t *testing.T) {
 		{
 			name: "member started before the leader",
 			ident: identOf(map[int]processIdentity{
-				10001: {bootID: "0123abcd-0000", start: "99", group: 9998},
+				10001: {bootID: "0123abcd-0000", start: "99", group: 9998, session: 4242},
 			}, nil),
 			members: membersOf(10001),
+		},
+		{
+			name: "one member in another session",
+			ident: identOf(map[int]processIdentity{
+				10001: goodMember,
+				10002: {bootID: "0123abcd-0000", start: "150", group: 9998, session: 777},
+			}, nil),
+			members: membersOf(10001, 10002),
 		},
 		{
 			name: "one member started before the leader",
 			ident: identOf(map[int]processIdentity{
 				10001: goodMember,
-				10002: {bootID: "0123abcd-0000", start: "99", group: 9998},
+				10002: {bootID: "0123abcd-0000", start: "99", group: 9998, session: 4242},
 			}, nil),
 			members: membersOf(10001, 10002),
 		},
@@ -636,7 +646,7 @@ func TestEndOrphanSkipsAMemberThatEnded(t *testing.T) {
 	t.Parallel()
 
 	ident := identOf(map[int]processIdentity{
-		10002: {bootID: "0123abcd-0000", start: "150", group: 9998},
+		10002: {bootID: "0123abcd-0000", start: "150", group: 9998, session: 4242},
 	}, nil)
 
 	c, st := fakeOrphan(t, ident, membersOf(10001, 10002))
@@ -683,9 +693,20 @@ func TestResumeStepRefusesWhenTheScanFails(t *testing.T) {
 		{
 			"member older than the leader",
 			identOf(map[int]processIdentity{
-				10001: {bootID: "0123abcd-0000", start: "1", group: 9998},
+				10001: {bootID: "0123abcd-0000", start: "1", group: 9998, session: 4242},
 			}, nil),
 			membersOf(10001),
+		},
+		{
+			// The leader ended and each member started after it, but one
+			// member is in another session: the group is not the group of
+			// the step.
+			"member in another session",
+			identOf(map[int]processIdentity{
+				10001: {bootID: "0123abcd-0000", start: "150", group: 9998, session: 4242},
+				10002: {bootID: "0123abcd-0000", start: "160", group: 9998, session: 777},
+			}, nil),
+			membersOf(10001, 10002),
 		},
 	}
 
@@ -777,5 +798,71 @@ func TestIdentityInRefusesAGroupThatIsNotPositive(t *testing.T) {
 	ident, err := identityIn(root, "0123abcd-0000", 9)
 	if err != nil || ident.group != 9 || ident.start != "42" {
 		t.Fatalf("identityIn(9) = %+v, %v, want group 9 and start 42", ident, err)
+	}
+}
+
+// TestParseStatReturnsTheSession proves that the stat parse returns the
+// session field, and refuses a negative one.
+func TestParseStatReturnsTheSession(t *testing.T) {
+	t.Parallel()
+
+	info, ok := parseStat([]byte("42 (process) S 1 17 23 0 -1 0 0 0 0 0 0 0 0 0 0 0 0 0 99"))
+	if !ok || info.group != 17 || info.session != 23 || info.start != "99" {
+		t.Fatalf("parseStat = %+v, %v, want group 17, session 23, start 99", info, ok)
+	}
+
+	if _, ok = parseStat([]byte("42 (process) S 1 17 -3 0 -1 0 0 0 0 0 0 0 0 0 0 0 0 0 99")); ok {
+		t.Fatal("parseStat accepted a negative session")
+	}
+}
+
+// onStartCase runs onStart for a leader in the given session and returns the
+// stored state and the error of onStart.
+func onStartCase(t *testing.T, session int) (StepState, error) {
+	t.Helper()
+
+	r := guardRun(t, newGuardTransport(), assignmentOf("", ""))
+	r.processIdent = func(int) (processIdentity, error) {
+		return processIdentity{bootID: "0123abcd-0000", start: "42", group: 12345, session: session}, nil
+	}
+
+	starting := StepState{
+		Name: "step", State: stepStarting, ExitCode: -1, Reason: "", StartedAt: "2026-12-05T12:00:00Z",
+		FinishedAt: "", NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 0,
+		PidStart: "", BootID: "", Sid: 0, Reported: false,
+	}
+	if err := r.store.Store("step", starting); err != nil {
+		t.Fatalf("store the starting state: %v", err)
+	}
+
+	startErr := r.onStart("step", 12345)
+
+	got, err := r.store.Load("step")
+	if err != nil {
+		t.Fatalf("load the state: %v", err)
+	}
+
+	return got, startErr
+}
+
+// TestOnStartStoresTheSession proves that the start of a step stores the
+// session of the leader next to the boot and the start.
+func TestOnStartStoresTheSession(t *testing.T) {
+	t.Parallel()
+
+	got, err := onStartCase(t, 31337)
+	if err != nil || got.Sid != 31337 {
+		t.Fatalf("stored state = %+v, %v, want the session 31337", got, err)
+	}
+}
+
+// TestOnStartRefusesALeaderWithoutASession proves that a leader that reports
+// no session is not stored as running.
+func TestOnStartRefusesALeaderWithoutASession(t *testing.T) {
+	t.Parallel()
+
+	got, err := onStartCase(t, 0)
+	if err == nil || got.State == stepRunning {
+		t.Fatalf("onStart = %v with the state %+v, want an error and no running state", err, got)
 	}
 }

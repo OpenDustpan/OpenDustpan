@@ -334,13 +334,13 @@ func TestResumeStepEndsOrphan(t *testing.T) {
 	rec := &killRecorder{mu: sync.Mutex{}, calls: nil, pids: nil}
 	r.kill = rec.kill
 	r.processIdent = func(int) (processIdentity, error) {
-		return processIdentity{bootID: "0123abcd-0000", start: "42", group: 12345}, nil
+		return processIdentity{bootID: "0123abcd-0000", start: "42", group: 12345, session: 4242}, nil
 	}
 
 	st := StepState{
 		Name: "step", State: stepRunning, ExitCode: -1, Reason: "", StartedAt: "2026-12-05T12:00:00Z",
 		FinishedAt: "", NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 12345,
-		PidStart: "0123abcd-0000:42", BootID: "0123abcd-0000", Reported: false,
+		PidStart: "0123abcd-0000:42", BootID: "0123abcd-0000", Sid: 4242, Reported: false,
 	}
 
 	step := stepOf()
@@ -374,7 +374,7 @@ func TestResumeStepRefusesAStartingState(t *testing.T) {
 	st := StepState{
 		Name: "step", State: stepStarting, ExitCode: -1, Reason: "", StartedAt: "2026-12-05T12:00:00Z",
 		FinishedAt: "", NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 0,
-		PidStart: "", BootID: "", Reported: false,
+		PidStart: "", BootID: "", Sid: 0, Reported: false,
 	}
 
 	step := stepOf()
@@ -456,7 +456,7 @@ func TestWaitStartedKillsALateProcess(t *testing.T) {
 	st := StepState{
 		Name: "step", State: stepStarting, ExitCode: -1, Reason: "", StartedAt: "2026-12-05T12:00:00Z",
 		FinishedAt: "", NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 0,
-		PidStart: "", BootID: "", Reported: false,
+		PidStart: "", BootID: "", Sid: 0, Reported: false,
 	}
 	if err := r.store.Store("step", st); err != nil {
 		t.Fatalf("store the starting state: %v", err)
@@ -470,7 +470,7 @@ func TestWaitStartedKillsALateProcess(t *testing.T) {
 	r.processIdent = func(int) (processIdentity, error) {
 		<-releaseIdent
 
-		return processIdentity{bootID: "0123abcd-0000", start: "42", group: 12345}, nil
+		return processIdentity{bootID: "0123abcd-0000", start: "42", group: 12345, session: 4242}, nil
 	}
 
 	cmd := exec.CommandContext(t.Context(), "sleep", "60")
@@ -946,7 +946,7 @@ func TestReportStoredRefusesALostClaimAtUse(t *testing.T) {
 
 	st := StepState{
 		Name: "step", State: stepDone, ExitCode: 0, Reason: "", StartedAt: "", FinishedAt: "",
-		NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 0, PidStart: "", BootID: "",
+		NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 0, PidStart: "", BootID: "", Sid: 0,
 		Reported: false,
 	}
 
@@ -982,7 +982,7 @@ func TestResumeStepRefusesABogusState(t *testing.T) {
 	step := stepOf()
 	st := StepState{
 		Name: "step", State: "bogus", ExitCode: 0, Reason: "", StartedAt: "", FinishedAt: "",
-		NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 0, PidStart: "", BootID: "",
+		NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 0, PidStart: "", BootID: "", Sid: 0,
 		Reported: false,
 	}
 
@@ -1015,14 +1015,14 @@ func TestResumeStepRefusesAFailedSave(t *testing.T) {
 	rec := &killRecorder{mu: sync.Mutex{}, calls: nil, pids: nil}
 	r.kill = rec.kill
 	r.processIdent = func(int) (processIdentity, error) {
-		return processIdentity{bootID: "0123abcd-0000", start: "42", group: 12345}, nil
+		return processIdentity{bootID: "0123abcd-0000", start: "42", group: 12345, session: 4242}, nil
 	}
 
 	step := stepOf()
 	st := StepState{
 		Name: "step", State: stepRunning, ExitCode: -1, Reason: "", StartedAt: "2026-12-05T12:00:00Z",
 		FinishedAt: "", NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 12345,
-		PidStart: "0123abcd-0000:42", BootID: "0123abcd-0000", Reported: false,
+		PidStart: "0123abcd-0000:42", BootID: "0123abcd-0000", Sid: 4242, Reported: false,
 	}
 
 	r.store.fault = func(op string) error {
@@ -1074,7 +1074,7 @@ func TestFinishStepRefusesAFailedSave(t *testing.T) {
 		state: StepState{
 			Name: "step", State: stepStarting, ExitCode: -1, Reason: "", StartedAt: "", FinishedAt: "",
 			NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 0, PidStart: "",
-			BootID: "", Reported: false,
+			BootID: "", Sid: 0, Reported: false,
 		},
 		res:    stepResult{exitCode: 3, reason: ""},
 		logs:   newLogSink(t.Context(), r, "step"),

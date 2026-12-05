@@ -159,7 +159,7 @@ func (r *phaseRun) freshStep(ctx context.Context, step *protocol.Step) stepResul
 	st := StepState{
 		Name: step.Name, State: stepStarting, ExitCode: -1, Reason: "",
 		StartedAt: started.UTC().Format(time.RFC3339Nano), FinishedAt: "", NextLogSeq: 0, LogChunks: 0,
-		LogSHA256: "", LogNotStore: false, Pid: 0, PidStart: "", BootID: "", Reported: false,
+		LogSHA256: "", LogNotStore: false, Pid: 0, PidStart: "", BootID: "", Sid: 0, Reported: false,
 	}
 	if err := r.store.Store(step.Name, st); err != nil {
 		r.logRefusal(ctx, r.refuse(ctx, step.Name, err.Error()))
@@ -353,6 +353,7 @@ func (r *phaseRun) onStart(name string, pid int) error {
 		st.Pid = pid
 		st.PidStart = ident.bootID + ":" + ident.start
 		st.BootID = ident.bootID
+		st.Sid = ident.session
 
 		return nil
 	})
@@ -455,9 +456,15 @@ func (r *phaseRun) startLimit() time.Duration {
 // goes out, whatever the members are. When the leader has ended, the kernel
 // gives the number of the group to no other group while one member runs, so a
 // member proves that the group is the group of the step. Each member must
-// then have started at or after the leader, or the launcher refuses.
+// then be in the stored session and have started at or after the leader, or
+// the launcher refuses.
+//
+// Known limit: a process of the same session that reuses the pid, whose new
+// leader has also ended, and whose members all started after it, cannot be
+// told from the step. The launcher then ends that group. The start of the
+// step stores the session as a second fact; it does not remove this case.
 func (r *phaseRun) endOrphan(st *StepState) error {
-	if st.Pid <= 0 || st.BootID == "" || st.PidStart == "" {
+	if st.Pid <= 0 || st.BootID == "" || st.PidStart == "" || st.Sid <= 0 {
 		return fmt.Errorf("%w: the step has no process identity", ErrStepState)
 	}
 
@@ -521,6 +528,16 @@ func (r *phaseRun) endLeaderless(st *StepState, leaderStart uint64) error {
 
 		if ident.bootID != st.BootID {
 			return nil
+		}
+
+		// The second fact: a member of another session is not a process of
+		// the step, so the group number belongs to an unrelated group.
+		//
+		// Defense in depth: the start time check below does not rely on this
+		// check, and this check does not rely on it.
+		if ident.session != st.Sid {
+			return fmt.Errorf("%w: pid %d of group %d is in session %d, not session %d of the step",
+				ErrStepState, pid, st.Pid, ident.session, st.Sid)
 		}
 
 		start, ok := parseStartTime(ident.start)

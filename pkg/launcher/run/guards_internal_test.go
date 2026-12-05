@@ -49,7 +49,7 @@ func TestOwnsGroupRefusesAnEmptyStoredIdentity(t *testing.T) {
 	rec := &killRecorder{mu: sync.Mutex{}, calls: nil, pids: nil}
 	r.kill = rec.kill
 	r.processIdent = func(int) (processIdentity, error) {
-		return processIdentity{bootID: "", start: "", group: 0}, nil
+		return processIdentity{bootID: "", start: "", group: 0, session: 4242}, nil
 	}
 
 	// The stored identity is empty: ":" is an empty boot ID and an empty
@@ -58,7 +58,7 @@ func TestOwnsGroupRefusesAnEmptyStoredIdentity(t *testing.T) {
 	st := StepState{
 		Name: "step", State: stepRunning, ExitCode: -1, Reason: "", StartedAt: "", FinishedAt: "",
 		NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 4242,
-		PidStart: ":", BootID: "", Reported: false,
+		PidStart: ":", BootID: "", Sid: 0, Reported: false,
 	}
 
 	if err := r.endOrphan(&st); !errors.Is(err, ErrStepState) {
@@ -88,15 +88,15 @@ func TestProcessIDGuardsRefuseTheIDZero(t *testing.T) {
 func checkProcessIDGuard(t *testing.T, pid int) {
 	t.Helper()
 
-	// The text names this guard: readGroupAndStart refuses the same IDs
+	// The text names this guard: readStat refuses the same IDs
 	// with another text, so the check fails when this guard is removed.
 	_, err := readProcessIdentity(pid)
 	if !errors.Is(err, ErrStepState) || !strings.Contains(err.Error(), "is not positive") {
 		t.Fatalf("readProcessIdentity(%d) = %v, want the positive-ID guard", pid, err)
 	}
 
-	if _, _, err = readGroupAndStart(guardRoot(t), pid); !errors.Is(err, ErrStepState) {
-		t.Fatalf("readGroupAndStart(%d) = %v, want ErrStepState", pid, err)
+	if _, err = readStat(guardRoot(t), pid); !errors.Is(err, ErrStepState) {
+		t.Fatalf("readStat(%d) = %v, want ErrStepState", pid, err)
 	}
 }
 
@@ -177,7 +177,7 @@ func TestReadGroupAndStartRefusesAHostileStat(t *testing.T) {
 	}
 }
 
-// checkHostileStat checks that readGroupAndStart refuses one stat file.
+// checkHostileStat checks that readStat refuses one stat file.
 func checkHostileStat(t *testing.T, raw string) {
 	t.Helper()
 
@@ -200,8 +200,8 @@ func checkHostileStat(t *testing.T, raw string) {
 		t.Fatalf("write the stat file: %v", err)
 	}
 
-	if _, _, err = readGroupAndStart(root, 42); !errors.Is(err, ErrStepState) {
-		t.Fatalf("readGroupAndStart = %v, want ErrStepState", err)
+	if _, err = readStat(root, 42); !errors.Is(err, ErrStepState) {
+		t.Fatalf("readStat = %v, want ErrStepState", err)
 	}
 }
 
@@ -226,7 +226,7 @@ func TestParseStatRefusesAMalformedFile(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			if _, _, ok := parseStat([]byte(tt.raw)); ok {
+			if _, ok := parseStat([]byte(tt.raw)); ok {
 				t.Fatalf("parseStat(%q) = ok, want a refusal", tt.raw)
 			}
 		})
@@ -261,8 +261,8 @@ func TestReadGroupAndStartRefusesANonPositivePID(t *testing.T) {
 	}
 
 	for _, pid := range []int{0, -1} {
-		if _, _, err = readGroupAndStart(root, pid); !errors.Is(err, ErrStepState) {
-			t.Fatalf("readGroupAndStart(%d) = %v, want ErrStepState", pid, err)
+		if _, err = readStat(root, pid); !errors.Is(err, ErrStepState) {
+			t.Fatalf("readStat(%d) = %v, want ErrStepState", pid, err)
 		}
 	}
 }
@@ -276,13 +276,13 @@ func TestEndOrphanRefusesAPidBelowOne(t *testing.T) {
 	rec := &killRecorder{mu: sync.Mutex{}, calls: nil, pids: nil}
 	r.kill = rec.kill
 	r.processIdent = func(int) (processIdentity, error) {
-		return processIdentity{bootID: "0123abcd-0000", start: "42", group: 12345}, nil
+		return processIdentity{bootID: "0123abcd-0000", start: "42", group: 12345, session: 4242}, nil
 	}
 
 	st := StepState{
 		Name: "step", State: stepRunning, ExitCode: -1, Reason: "", StartedAt: "", FinishedAt: "",
 		NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 0,
-		PidStart: "0123abcd-0000:42", BootID: "0123abcd-0000", Reported: false,
+		PidStart: "0123abcd-0000:42", BootID: "0123abcd-0000", Sid: 4242, Reported: false,
 	}
 
 	if err := r.endOrphan(&st); !errors.Is(err, ErrStepState) {

@@ -46,7 +46,7 @@ func TestStepStoreRefusesABadState(t *testing.T) {
 	err = store.Store("step", run.StepState{
 		Name: "step", State: "done", ExitCode: 256, Reason: "", StartedAt: "", FinishedAt: "",
 		NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 0, PidStart: "",
-		BootID: "", Reported: false,
+		BootID: "", Sid: 0, Reported: false,
 	})
 	if !errors.Is(err, run.ErrStepState) {
 		t.Fatalf("Store = %v, want ErrStepState", err)
@@ -83,7 +83,7 @@ func checkHostileStepID(t *testing.T, name string) {
 	err = store.Store(name, run.StepState{
 		Name: name, State: "done", ExitCode: 0, Reason: "", StartedAt: "", FinishedAt: "",
 		NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 0, PidStart: "",
-		BootID: "", Reported: false,
+		BootID: "", Sid: 0, Reported: false,
 	})
 	if !errors.Is(err, run.ErrStepID) {
 		t.Fatalf("Store(%q) = %v, want ErrStepID", name, err)

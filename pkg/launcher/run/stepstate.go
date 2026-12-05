@@ -31,6 +31,7 @@ const (
 	minStatFields       = 20
 	startFieldIndex     = 19
 	groupFieldIndex     = 2
+	sessionFieldIndex   = 3
 	// maxStepStateBytes bounds a state file. A valid state holds a few
 	// hundred bytes; the reason text is the longest field.
 	maxStepStateBytes = 64 * 1024
@@ -62,7 +63,10 @@ type StepState struct {
 	Pid         int    `json:"pid,omitempty"`
 	PidStart    string `json:"pidStart,omitempty"`
 	BootID      string `json:"bootID,omitempty"`
-	Reported    bool   `json:"reported,omitempty"`
+	// Sid is the session of the leader of the step. A restart uses it as a
+	// second fact when the leader has ended.
+	Sid      int  `json:"sid,omitempty"`
+	Reported bool `json:"reported,omitempty"`
 }
 
 // The operations of the store that a test can fail.
@@ -425,12 +429,16 @@ func (s StepState) validateProcess() error {
 	// A running step with a process must name the boot and the start of that
 	// process. Without them a restart cannot tell the process group of the
 	// step from a group that has the same number.
-	if s.State == stepRunning && (s.BootID == "" || s.PidStart == "") {
+	if s.State == stepRunning && (s.BootID == "" || s.PidStart == "" || s.Sid <= 0) {
 		return fmt.Errorf("%w: the running step has no process identity", ErrStepState)
 	}
 
 	if s.BootID != "" && !validBootID(s.BootID) {
 		return fmt.Errorf("%w: boot ID", ErrStepState)
+	}
+
+	if s.Sid < 0 {
+		return fmt.Errorf("%w: session %d", ErrStepState, s.Sid)
 	}
 
 	return s.validatePidStart()
@@ -538,14 +546,15 @@ func validPidStart(pidStart string) bool {
 // time that tell it from a process with the same ID after a restart, and its
 // process group.
 type processIdentity struct {
-	bootID string
-	start  string
-	group  int
+	bootID  string
+	start   string
+	group   int
+	session int
 }
 
 // readProcessIdentity reads the identity of pid from /proc.
 func readProcessIdentity(pid int) (processIdentity, error) {
-	// Defense in depth: readGroupAndStart refuses the same ids, and the
+	// Defense in depth: readStat refuses the same ids, and the
 	// step that starts a process names a pid from the kernel; this check
 	// stays so that a caller cannot read the identity of the launcher's own
 	// process group.
@@ -587,16 +596,16 @@ func readProcessIdentity(pid int) (processIdentity, error) {
 // end a group, so the read refuses it. A scan of the other processes skips
 // such a stat file instead.
 func identityIn(root *os.Root, bootID string, pid int) (processIdentity, error) {
-	group, start, err := readGroupAndStart(root, pid)
+	info, err := readStat(root, pid)
 	if err != nil {
 		return processIdentity{}, err
 	}
 
-	if group <= 0 {
-		return processIdentity{}, fmt.Errorf("%w: process group %d of pid %d", ErrStepState, group, pid)
+	if info.group <= 0 {
+		return processIdentity{}, fmt.Errorf("%w: process group %d of pid %d", ErrStepState, info.group, pid)
 	}
 
-	return processIdentity{bootID: bootID, start: start, group: group}, nil
+	return processIdentity{bootID: bootID, start: info.start, group: info.group, session: info.session}, nil
 }
 
 // parseBootID returns the boot ID in the file of the kernel, or ErrStepState
@@ -614,41 +623,49 @@ func parseBootID(raw []byte) (string, error) {
 	return bootID, nil
 }
 
-// readGroupAndStart reads the process group and the start time of pid from
-// its stat file below root.
-func readGroupAndStart(root *os.Root, pid int) (int, string, error) {
+// statInfo holds the fields of a stat file that the launcher uses.
+type statInfo struct {
+	group   int
+	session int
+	start   string
+}
+
+// readStat reads the process group, the session and the start time of pid
+// from its stat file below root.
+func readStat(root *os.Root, pid int) (statInfo, error) {
 	// Defense in depth: readProcessIdentity and scanGroupMembers skip a pid
 	// that is not positive; this check stays so that a new caller cannot
 	// read the stat of the launcher's own process group.
 	if pid <= 0 {
-		return 0, "", fmt.Errorf("%w: pid %d", ErrStepState, pid)
+		return statInfo{group: 0, session: 0, start: ""}, fmt.Errorf("%w: pid %d", ErrStepState, pid)
 	}
 
 	raw, err := root.ReadFile(strconv.Itoa(pid) + "/stat")
 	if err != nil {
-		return 0, "", fmt.Errorf("read the stat of pid %d: %w", pid, err)
+		return statInfo{group: 0, session: 0, start: ""}, fmt.Errorf("read the stat of pid %d: %w", pid, err)
 	}
 
-	group, start, ok := parseStat(raw)
+	info, ok := parseStat(raw)
 	if !ok {
-		return 0, "", fmt.Errorf("%w: stat of pid %d", ErrStepState, pid)
+		return statInfo{group: 0, session: 0, start: ""}, fmt.Errorf("%w: stat of pid %d", ErrStepState, pid)
 	}
 
-	return group, start, nil
+	return info, nil
 }
 
-// parseStat returns the process group and the start time of a stat file.
-func parseStat(raw []byte) (int, string, bool) {
+// parseStat returns the process group, the session and the start time of a
+// stat file.
+func parseStat(raw []byte) (statInfo, bool) {
 	i := bytes.LastIndexByte(raw, ')')
 	if i < 0 || i+1 >= len(raw) {
-		return 0, "", false
+		return statInfo{group: 0, session: 0, start: ""}, false
 	}
 
 	fields := strings.Fields(string(raw[i+1:]))
 	// fields[0] is the state, fields[groupFieldIndex] the process group,
 	// and fields[startFieldIndex] the start time of the process.
 	if len(fields) < minStatFields {
-		return 0, "", false
+		return statInfo{group: 0, session: 0, start: ""}, false
 	}
 
 	// A process of another namespace, such as pid 1 of a container or a
@@ -656,15 +673,22 @@ func parseStat(raw []byte) (int, string, bool) {
 	// decides what a group of 0 means.
 	group, err := strconv.Atoi(fields[groupFieldIndex])
 	if err != nil || group < 0 {
-		return 0, "", false
+		return statInfo{group: 0, session: 0, start: ""}, false
+	}
+
+	// A session below 0 is no session. A session of 0 is valid here, as for
+	// the group: the caller decides what it means.
+	session, err := strconv.Atoi(fields[sessionFieldIndex])
+	if err != nil || session < 0 {
+		return statInfo{group: 0, session: 0, start: ""}, false
 	}
 
 	start := fields[startFieldIndex]
 	if !validPidStart(":" + start) {
-		return 0, "", false
+		return statInfo{group: 0, session: 0, start: ""}, false
 	}
 
-	return group, start, true
+	return statInfo{group: group, session: session, start: start}, true
 }
 
 // scanGroupMembers returns the process IDs of root whose process group is
@@ -692,14 +716,14 @@ func scanGroupMembers(root *os.Root, pgid int) ([]int, error) {
 			continue
 		}
 
-		// Defense in depth: readGroupAndStart refuses a pid that is not
+		// Defense in depth: readStat refuses a pid that is not
 		// positive; this check stays so that a bad directory name never
 		// reaches the read. It does not rely on that check.
 		if pid <= 0 {
 			continue
 		}
 
-		group, _, err := readGroupAndStart(root, pid)
+		info, err := readStat(root, pid)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				continue
@@ -708,7 +732,7 @@ func scanGroupMembers(root *os.Root, pgid int) ([]int, error) {
 			return nil, err
 		}
 
-		if group == pgid {
+		if info.group == pgid {
 			members = append(members, pid)
 		}
 	}
