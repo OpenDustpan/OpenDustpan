@@ -229,7 +229,8 @@ func TestStartCheckErrors(t *testing.T) {
 		{"invalid", fmt.Errorf("%w: reason", job.ErrInvalid), http.StatusBadRequest, "job.invalid"},
 		{
 			"unit outside the fence with driver text",
-			fmt.Errorf("read the unit: %w: %w: %s in namespace beta", job.ErrInvalid, job.ErrUnitOutsideFence, errDriver),
+			fmt.Errorf("read the unit: %w: %w: %v in namespace beta",
+				job.ErrInvalid, job.ErrUnitOutsideFence, errDriver.Error()),
 			http.StatusBadRequest,
 			"job.invalid",
 		},
