@@ -1762,8 +1762,6 @@ func TestBulkLockReasonBoundary(t *testing.T) {
 const (
 	// latencyUnits is the number of units that one bulk call locks.
 	latencyUnits = 100
-	// latencyRuns is the number of timed calls for each variant.
-	latencyRuns = 20
 	// latencyP95Limit is the p95 limit of one bulk call of latencyUnits units.
 	latencyP95Limit = 3000 * time.Millisecond
 	// latencyPostgresEnv names the environment variable with the PostgreSQL URL.
