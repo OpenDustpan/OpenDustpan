@@ -18,6 +18,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/internal/unmanaged"
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob/fs"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -126,6 +127,7 @@ func buildSweepFlowServer(t *testing.T, extra func(st *sqlite.Store) []dustpan.O
 		dustpan.WithPublicURL("https://dustpan.test/"),
 		dustpan.WithRunners(st.Runners()),
 		dustpan.WithClock(flowNow),
+		dustpan.WithSettings(st.SettingStore(), access.SettingDeclarations(), nil),
 	}, extra(st)...)
 
 	srv, err := dustpan.NewServer(opts...)

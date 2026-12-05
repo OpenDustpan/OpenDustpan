@@ -242,6 +242,7 @@ func Run(t *testing.T, newHarness Factory) {
 		{"the confirmation gate and a confirmation are stored", testConfirmationStored},
 		{"list filters by unit and state, newest first", testList},
 		{"a fence of another namespace reaches no job", testForeignNamespace},
+		{"a job whose unit ID belongs to another namespace is refused", testUnitIDOfOtherNamespace},
 		{"parallel creates with one key give one job", testParallelCreatesOneKey},
 		{"a dispatch of a renamed unit still obeys the lock of its namespace", testRenamedUnitLocked},
 		{"a dispatch of a renamed unit still obeys the lock of the unit", testRenamedUnitOwnLock},

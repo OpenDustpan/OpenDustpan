@@ -132,6 +132,7 @@ func TestCoverReachRefusesAnEmptyID(t *testing.T) {
 				store: nil, rp: nil, audit: nil, now: nil, log: nil, authz: nil,
 				reach: &access.ReachConfig{
 					Grants: spy, Roles: spy, Callers: spy, Principals: spy, Collections: nil, Units: nil,
+					Settings: access.FixedSettings(true),
 				},
 				freshWindow: nil, watch: nil,
 			}

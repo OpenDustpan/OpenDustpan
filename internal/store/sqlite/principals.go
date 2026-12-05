@@ -136,13 +136,14 @@ func listPrincipalRows(
 	return q.ListPrincipals(
 		ctx,
 		db.ListPrincipalsParams{
-			After:     pq.After,
-			Low:       pq.Low,
-			High:      pq.High,
-			Kind:      string(f.kind),
-			Namespace: f.ns.String(),
-			RowLimit:  int64(pq.Limit),
-			Source:    string(f.source),
+			After:            pq.After,
+			Low:              pq.Low,
+			High:             pq.High,
+			Kind:             string(f.kind),
+			Namespace:        f.ns.String(),
+			InstallationOnly: installationOnlyFlag(pq),
+			RowLimit:         int64(pq.Limit),
+			Source:           string(f.source),
 		},
 	)
 }
@@ -151,8 +152,19 @@ func countPrincipalRows(
 	ctx context.Context, q *db.Queries, pq principal.Query, f principalFilter,
 ) (int64, error) {
 	return q.CountPrincipals(ctx, db.CountPrincipalsParams{
-		Low: pq.Low, High: pq.High, Kind: string(f.kind), Namespace: f.ns.String(), Source: string(f.source),
+		Low: pq.Low, High: pq.High, Kind: string(f.kind), Namespace: f.ns.String(),
+		InstallationOnly: installationOnlyFlag(pq),
+		Source:           string(f.source),
 	})
+}
+
+// installationOnlyFlag is the SQL form of Query.InstallationOnly.
+func installationOnlyFlag(pq principal.Query) int64 {
+	if pq.InstallationOnly {
+		return 1
+	}
+
+	return 0
 }
 
 func principalFromList(r db.ListPrincipalsRow) principal.Principal {

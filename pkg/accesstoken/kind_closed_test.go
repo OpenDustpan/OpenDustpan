@@ -69,6 +69,7 @@ func serviceOver(t *testing.T, f *fixture, st accesstoken.Store) *accesstoken.Se
 		TempAdmins: nil,
 		Store:      st, Principals: f.store, Audit: f.store, Guard: noStepGuard(t), Authorizer: nil,
 		Reach: access.ReachConfig{
+			Settings:    access.FixedSettings(true),
 			Grants:      f.store,
 			Roles:       f.store,
 			Callers:     f.store,

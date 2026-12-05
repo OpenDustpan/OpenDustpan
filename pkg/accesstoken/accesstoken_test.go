@@ -124,7 +124,8 @@ func newFixtureAt(t *testing.T, fresh *freshstep.Guard, start time.Time) fixture
 		Makers:     nil,
 		TempAdmins: nil,
 		Store:      st, Principals: st, Audit: st, Guard: guard, Authorizer: nil, Reach: access.ReachConfig{
-			Grants: nil, Roles: nil, Callers: nil, Principals: nil, Collections: nil, Units: nil,
+			Settings: nil,
+			Grants:   nil, Roles: nil, Callers: nil, Principals: nil, Collections: nil, Units: nil,
 		},
 		Logger: nil, Now: c.Now, NewID: nil,
 	})
@@ -249,7 +250,8 @@ func TestNewServiceNeedsDependencies(t *testing.T) {
 		Guard:      freshstep.Guard{},
 		Authorizer: nil,
 		Reach: access.ReachConfig{
-			Grants: nil, Roles: nil, Callers: nil, Principals: nil, Collections: nil, Units: nil,
+			Settings: nil,
+			Grants:   nil, Roles: nil, Callers: nil, Principals: nil, Collections: nil, Units: nil,
 		},
 		Logger: nil,
 		Now:    nil,
@@ -1104,7 +1106,8 @@ func newCheckedService(t *testing.T, f *fixture, authz identity.Authorizer) *acc
 		TempAdmins: nil,
 		Store:      f.store, Principals: f.store, Audit: f.store, Guard: noStepGuard(t), Authorizer: authz,
 		Reach: access.ReachConfig{
-			Grants: f.store, Roles: f.store, Callers: f.store, Principals: f.store, Collections: nil, Units: nil,
+			Settings: access.FixedSettings(true),
+			Grants:   f.store, Roles: f.store, Callers: f.store, Principals: f.store, Collections: nil, Units: nil,
 		},
 		Logger: nil,
 		Now:    f.clock.Now, NewID: nil,
@@ -1651,7 +1654,8 @@ func TestPolicyReadErrorFailsClosed(t *testing.T) {
 		Guard:      noStepGuard(t),
 		Authorizer: nil,
 		Reach: access.ReachConfig{
-			Grants: nil, Roles: nil, Callers: nil, Principals: nil, Collections: nil, Units: nil,
+			Settings: nil,
+			Grants:   nil, Roles: nil, Callers: nil, Principals: nil, Collections: nil, Units: nil,
 		},
 		Logger: nil,
 		Now:    f.clock.Now,
@@ -1891,7 +1895,8 @@ func TestNamespacePrincipalTokens(t *testing.T) {
 		Store:      f.store, Principals: reader, Audit: f.store, Guard: noStepGuard(t),
 		Authorizer: &recordAuthorizer{allowed: map[string]bool{manage: true}, checked: nil, mu: sync.Mutex{}},
 		Reach: access.ReachConfig{
-			Grants: f.store, Roles: f.store, Callers: f.store, Principals: f.store, Collections: nil, Units: nil,
+			Settings: access.FixedSettings(true),
+			Grants:   f.store, Roles: f.store, Callers: f.store, Principals: f.store, Collections: nil, Units: nil,
 		},
 		Logger: nil,
 		Now:    f.clock.Now, NewID: nil,
@@ -1906,7 +1911,8 @@ func TestNamespacePrincipalTokens(t *testing.T) {
 		Store:      f.store, Principals: reader, Audit: f.store, Guard: noStepGuard(t),
 		Authorizer: &recordAuthorizer{allowed: map[string]bool{}, checked: nil, mu: sync.Mutex{}},
 		Reach: access.ReachConfig{
-			Grants: f.store, Roles: f.store, Callers: f.store, Principals: f.store, Collections: nil, Units: nil,
+			Settings: access.FixedSettings(true),
+			Grants:   f.store, Roles: f.store, Callers: f.store, Principals: f.store, Collections: nil, Units: nil,
 		},
 		Logger: nil,
 		Now:    f.clock.Now, NewID: nil,

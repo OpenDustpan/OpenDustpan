@@ -126,10 +126,21 @@ func newFixtureWithSettings(tb testing.TB, units access.UnitCollections, setting
 		tb.Fatalf("new authorizer: %v", err)
 	}
 
+	authz = authz.WithSettingsPort(settings)
+
+	// A fixture with no settings port reads the default, true, in its reach too.
+	reachSettings := settings
+	if reachSettings == nil {
+		reachSettings = access.FixedSettings(true)
+	}
+
 	svc, err := access.NewService(access.ServiceConfig{
 		Store: st, Directory: st, Namespaces: st, Authorizer: authz,
-		Reach: access.ReachConfig{Grants: st, Roles: st, Callers: st, Principals: st, Collections: units, Units: st},
-		Now:   nil, NewID: nil,
+		Reach: access.ReachConfig{
+			Grants: st, Roles: st, Callers: st, Principals: st,
+			Collections: units, Units: st, Settings: reachSettings,
+		},
+		Now: nil, NewID: nil,
 		BootstrapAdmins: []string{"admin"}, Settings: settings, LimitGroups: nil,
 	})
 	if err != nil {
@@ -273,8 +284,11 @@ func (f *fixture) serviceOverGrantStore(tb testing.TB, store access.Store) *acce
 
 	svc, err := access.NewService(access.ServiceConfig{
 		Store: store, Directory: st, Namespaces: st, Authorizer: f.authz,
-		Reach: access.ReachConfig{Grants: st, Roles: st, Callers: st, Principals: st, Collections: nil, Units: st},
-		Now:   nil, NewID: nil,
+		Reach: access.ReachConfig{
+			Grants: st, Roles: st, Callers: st, Principals: st, Collections: nil, Units: st,
+			Settings: access.FixedSettings(true),
+		},
+		Now: nil, NewID: nil,
 		BootstrapAdmins: []string{"admin"}, Settings: nil, LimitGroups: nil,
 	})
 	if err != nil {
@@ -1009,16 +1023,40 @@ func newRedactService(t *testing.T, f *fixture, unit identity.Object) *redactSer
 	executors := []job.Executor{redactExecutor{Executor: nil}}
 
 	svc, err := job.NewService(job.ServiceConfig{
-		Store: &redactJobStore{Store: nil, j: j}, Units: ports, Planner: ports, Executors: executors,
-		Decider: ports, Authorizer: f.authz, Gates: ports, Fences: ports, Freezes: nil, Switches: nil,
-		Now: nil, NewID: nil, Log: slog.New(slog.DiscardHandler), Approvers: nil, Groups: nil, MaxPlanAge: 0,
-		Artifacts: arts, FreshGuard: freshstep.Guard{},
+		Store:      &redactJobStore{Store: nil, j: j},
+		Units:      ports,
+		Planner:    ports,
+		Executors:  executors,
+		Decider:    ports,
+		Authorizer: f.authz,
+		Gates:      ports,
+		Fences:     ports,
+		Denials:    redactDenials{},
+		Freezes:    nil,
+		Switches:   nil,
+		Now:        nil,
+		NewID:      nil,
+		Log:        slog.New(slog.DiscardHandler),
+		Approvers:  nil,
+		Groups:     nil,
+		MaxPlanAge: 0,
+		Artifacts:  arts,
+		FreshGuard: freshstep.Guard{},
 	})
 	if err != nil {
 		t.Fatalf("new job service: %v", err)
 	}
 
 	return &redactService{svc: svc, arts: arts, id: j.ID}
+}
+
+// redactDenials is the denial auditor of the redaction test: it accepts each
+// entry and keeps none.
+type redactDenials struct{}
+
+// Append implements job.DenialAuditor.
+func (redactDenials) Append(_ context.Context, _ namespace.Fence, e audit.Entry) (audit.Entry, error) {
+	return e, nil
 }
 
 // redactService is the real job service of the test with its log store.
@@ -1347,7 +1385,9 @@ func TestExplainListsOnlyGrantsThatGive(t *testing.T) {
 	lost := &lostRoleStore{Store: f.store, role: gone.ID}
 
 	authz, err := access.NewAuthorizer(
-		access.AuthorizerConfig{Store: lost, Callers: lost, Collections: nil, Units: lost, Principals: lost},
+		access.AuthorizerConfig{
+			Store: lost, Callers: lost, Collections: nil, Units: lost, Principals: lost,
+		},
 	)
 	if err != nil {
 		t.Fatalf("authorizer: %v", err)

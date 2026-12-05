@@ -28,6 +28,11 @@ type Jobs struct {
 	// DriftCheck makes a drift check job (operation refresh, purpose drift
 	// check) that succeeded.
 	DriftCheck func(t *testing.T, unit graph.Unit) job.ID
+	// Forged makes a drift check job that succeeded, as DriftCheck does for
+	// unit, and then sets the stable unit ID of the job to unitID with no
+	// check, as a restored row arrives. The job store refuses to create such a
+	// job.
+	Forged func(t *testing.T, unit graph.Unit, unitID string) job.ID
 	// Running makes a drift check job that has not ended.
 	Running func(t *testing.T, unit graph.Unit) job.ID
 	// Failed makes a drift check job that ended in the state failed.
