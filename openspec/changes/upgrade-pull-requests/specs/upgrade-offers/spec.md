@@ -12,6 +12,38 @@ The server SHALL open an upgrade offer only through a rollout call that a princi
 - **WHEN** a principal without `blueprint:roll-out` on the blueprint starts a rollout
 - **THEN** the server answers 403 `access.denied`, opens no review request, and writes an audit entry with the outcome denied
 
+### Requirement: Two actions for each changed unit
+
+A rollout SHALL need `blueprint:roll-out` on the blueprint and `unit:edit-inputs` on each unit that it changes. The server SHALL check both actions at the point of use, for each unit, before it stores any revision. When one action is missing on any unit, the server SHALL refuse the whole rollout with 403 `access.denied`, SHALL store no revision, and SHALL write an audit entry with the outcome denied.
+
+#### Scenario: Only the blueprint action
+- **WHEN** a principal with `blueprint:roll-out` on the blueprint and no `unit:edit-inputs` on the unit starts a rollout of one request
+- **THEN** the server answers 403 `access.denied`, stores no revision, and writes an audit entry with the outcome denied that names the unit and `unit:edit-inputs`
+
+#### Scenario: Only the unit action
+- **WHEN** a principal with `unit:edit-inputs` on each unit and no `blueprint:roll-out` on the blueprint starts a rollout
+- **THEN** the server answers 403 `access.denied`, stores no revision, and writes an audit entry with the outcome denied
+
+#### Scenario: One unit of many without the unit action
+- **WHEN** a principal with `blueprint:roll-out` starts a rollout of three requests and has `unit:edit-inputs` on two of the three units only
+- **THEN** the server answers 403 `access.denied` for the whole rollout, stores no revision for any of the three requests, and writes an audit entry with the outcome denied that names the third unit
+
+### Requirement: Upgrade offers need a runner pool
+
+A rollout SHALL fail when the namespace has no runner pool with the purpose `jobs`. The server SHALL answer 409 `runner.pool-required` with the errorArgs `purpose` (`jobs`) and `feature` (`upgrade-pull-requests`). The server SHALL run this check after the boundary check of the input and after the authorization check. The server SHALL store no revision, start no job, and write an audit entry with the code `runner.pool-required`.
+
+#### Scenario: No runner pool
+- **WHEN** a principal with both actions on each unit starts a rollout in a namespace with no runner pool for jobs
+- **THEN** the server answers 409 `runner.pool-required` with `purpose` `jobs` and `feature` `upgrade-pull-requests`, stores no revision, starts no job, and writes an audit entry with the code `runner.pool-required`
+
+#### Scenario: No runner pool and no action
+- **WHEN** a principal without `blueprint:roll-out` starts a rollout in a namespace with no runner pool for jobs
+- **THEN** the server answers 403 `access.denied`, not 409, and stores no revision
+
+#### Scenario: Pool read fails
+- **WHEN** the read of the runner pools of the namespace fails
+- **THEN** the server refuses the rollout, stores no revision and starts no job
+
 ### Requirement: One upgrade revision for each request in git
 
 For each named request in the home `git`, the server SHALL store one revision with the origin `rollout`, the target version and the migrated answers. The revision SHALL start one write-back job.
@@ -26,11 +58,43 @@ For each named request in the home `git`, the server SHALL store one revision wi
 
 ### Requirement: Review request by default
 
-The write-back job of a revision of origin `rollout` SHALL deliver as a review request, also when the request names `direct-push`.
+The write-back job of a revision of origin `rollout` SHALL deliver as a review request. It SHALL deliver as a direct push only when the namespace setting `rolloutDirectPush` is `true` and the home of the request names `direct-push`. An error of the setting read SHALL give a review request.
 
-#### Scenario: Request names direct push
-- **WHEN** a rollout offers version 4 to a request whose home names `direct-push`
+#### Scenario: Direct push when not allowed
+- **WHEN** the namespace setting `rolloutDirectPush` is `false` and a rollout offers version 4 to a request whose home names `direct-push`
 - **THEN** the job opens a review request and pushes no commit to the target branch
+
+#### Scenario: Direct push when allowed
+- **WHEN** the namespace setting `rolloutDirectPush` is `true` and a rollout offers version 4 to a request whose home names `direct-push`
+- **THEN** the job commits to the target branch, opens no review request, and the answer item has `delivery` `direct-push`
+
+#### Scenario: Allowed but the request names a review request
+- **WHEN** the namespace setting `rolloutDirectPush` is `true` and a rollout offers version 4 to a request whose home names `review-request`
+- **THEN** the job opens a review request
+
+#### Scenario: Setting read fails
+- **WHEN** the read of the namespace setting fails during a rollout
+- **THEN** each offer of the rollout is a review request
+
+### Requirement: Only a namespace administrator allows a direct push
+
+The server SHALL change the setting `rolloutDirectPush` only for a principal with `namespace:manage` on the namespace and a fresh authentication of the session. Each change SHALL write an audit entry with the principal, the old value, the new value and the reason. The read of the setting SHALL show the effective value, also when no one set it.
+
+#### Scenario: Default value
+- **WHEN** a client with `self-service:read` reads the setting of a namespace where no one set it
+- **THEN** the answer shows `rolloutDirectPush` `false`
+
+#### Scenario: Allow with the action and a fresh authentication
+- **WHEN** a namespace administrator with `namespace:manage` and a fresh authentication sets `rolloutDirectPush` to `true` with a reason
+- **THEN** the server stores the value and writes an audit entry with the principal, the old value, the new value and the reason
+
+#### Scenario: Allow without namespace:manage
+- **WHEN** a principal without `namespace:manage` on the namespace sets `rolloutDirectPush` to `true`
+- **THEN** the server answers 403 `access.denied`, the setting stays `false`, and the server writes an audit entry with the outcome denied
+
+#### Scenario: Allow without a fresh authentication
+- **WHEN** a namespace administrator with `namespace:manage` sets `rolloutDirectPush` to `true` with a sign-in older than the fresh-authentication window, or with an access token
+- **THEN** the server answers 403 `mfa.fresh-step-required`, the setting stays `false`, and the server writes an audit entry with the outcome denied
 
 ### Requirement: Fixed review request text
 
