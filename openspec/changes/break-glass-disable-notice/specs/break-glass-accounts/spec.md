@@ -80,6 +80,22 @@ For a break-glass account of a namespace, the server SHALL count the working bre
 - **THEN** the disable is refused with `ErrNoWorkingBreakGlass`
 - **AND** no notification is appended
 
+#### Scenario: Namespace row missing at the disable
+
+- **WHEN** the namespace row of a break-glass account of a namespace does not exist
+- **AND** an administrator disables that account
+- **THEN** the disable fails with an error that wraps `ErrBreakGlassNoticeFailed`
+- **AND** the account stays enabled
+- **AND** no notification and no audit entry of the disable is stored
+
+#### Scenario: Namespace row missing at the restore replay
+
+- **WHEN** the staged data of a restore holds a break-glass account of a namespace with no namespace row
+- **AND** the journal holds a disable of that account
+- **AND** the restore applies the staged data with `ApplyRestoreArea`
+- **THEN** the replay fails, and the restore fails and rolls back
+- **AND** no notification and no replay audit entry is stored
+
 ### Requirement: Disable and notice commit together
 
 The principal store SHALL write the disable of a break-glass account, its audit entry and its notice in one transaction. When one of these writes fails, the store SHALL store none of them.
