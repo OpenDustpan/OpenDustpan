@@ -11,7 +11,7 @@
 # nilaway and govulncheck need no install: the targets build the pinned versions below
 # (govulncheck with go run, nilaway with go install into NILAWAY_BIN_DIR).
 
-.PHONY: cover regenerate-baseline release-record-check release-build release-verify ai-pr-spec-check pin-frozen files-check ignored-check check fmt lint subtestcheck nolint-check nilaway vuln semgrep trivy trivy-canary trufflehog licenses docs-lint openspec-validate adr-index adr-decisions chart-lint test test-changed test-nocache test-notify test-postgres test-s3 bench bench-s3 bench-s3-protocol load e2e docs-commands-check e2e-ha upgrade-test mixed-version-test crash-test soak faults generate build build-launcher image-smoke compose-smoke demo checks-agent clients-conformance clients-generate clients-check clients-ts-test pr-body-check change-archived-check test-docs
+.PHONY: cover regenerate-baseline release-record-check release-build release-verify ai-pr-spec-check pin-frozen files-check ignored-check check fmt lint subtestcheck nolint-check nilaway vuln semgrep trivy trivy-canary trufflehog licenses docs-lint openspec-validate adr-index adr-decisions chart-lint test test-changed test-nocache test-notify test-postgres test-s3 bench bench-s3 bench-s3-protocol load e2e e2e-report-checks docs-commands-check e2e-ha upgrade-test mixed-version-test crash-test soak faults generate build build-launcher image-smoke compose-smoke demo checks-agent clients-conformance clients-generate clients-check clients-ts-test pr-body-check change-archived-check test-docs
 
 check: lint subtestcheck lint-journal-build nilaway vuln semgrep trivy trufflehog licenses docs-lint openspec-validate release-record-check pin-frozen files-check ignored-check test bench journal-guard journal-test ## Everything CI checks.
 
@@ -470,14 +470,32 @@ test-s3: ## Go tests in pkg/blob/s3 against a live S3-compatible server (needs D
 # Empty means no file.
 E2E_TEST_JSON ?=
 
-e2e: ## Drive real Pulumi CLI and OpenTofu versions against the server (downloads CLIs; see e2e/doc.go). Not part of check; CI runs it as its own job.
-ifeq ($(strip $(E2E_TEST_JSON)),)
-	go test -tags e2e $(RACE_TEST_FLAGS) -count=1 -parallel 16 -timeout 60m ./e2e/...
-else
+# E2E_SHARD selects one shard of the top-level e2e tests, for example
+# E2E_SHARD=2/3. Each shard of the e2e job of CI sets it, on a runner of its
+# own: the suite is bound by the CPU of one runner. scripts/go-test-shard.py
+# gives each shard about the same test time from scripts/e2e-test-times.txt.
+# A shard runs no report check (E2E_REPORT_CHECKS=later): the e2e job runs
+# make e2e-report-checks on the reports of all shards. Empty means the whole
+# suite, with the report checks at the end of TestCLIs.
+E2E_SHARD ?=
+
+E2E_GO_TEST = go test $(if $(strip $(E2E_TEST_JSON)),-json) -tags e2e $(RACE_TEST_FLAGS) -count=1 -parallel 16 -timeout 60m
+E2E_TEXT = $(if $(strip $(E2E_TEST_JSON)),python3 -I scripts/go-test-json-text.py --slowest 25 --run "$(E2E_TEST_JSON)" --)
+
+e2e: ## Drive real Pulumi CLI and OpenTofu versions against the server (downloads CLIs; see e2e/doc.go), all or one shard (E2E_SHARD=1/3). Not part of check; CI runs it as its own job.
+ifneq ($(strip $(E2E_TEST_JSON)),)
 	python3 -I scripts/go-test-json-text.py --selftest
-	python3 -I scripts/go-test-json-text.py --slowest 25 --run "$(E2E_TEST_JSON)" -- \
-		go test -json -tags e2e $(RACE_TEST_FLAGS) -count=1 -parallel 16 -timeout 60m ./e2e/...
 endif
+ifeq ($(strip $(E2E_SHARD)),)
+	$(E2E_TEXT) $(E2E_GO_TEST) ./e2e/...
+else
+	@tests=$$(go test -tags e2e $(RACE_TEST_FLAGS) -list '.*' ./e2e/... | grep '^Test' | grep -vx 'TestReportChecks' | sort -u | python3 -I scripts/go-test-shard.py --times scripts/e2e-test-times.txt $(E2E_SHARD)) || exit 1; \
+	test -n "$$tests" || { echo "e2e: no test in shard $(E2E_SHARD)"; exit 1; }; \
+	E2E_REPORT_CHECKS=later exec $(E2E_TEXT) $(E2E_GO_TEST) -run "^($$(echo $$tests | tr ' ' '|'))$$" ./e2e/...
+endif
+
+e2e-report-checks: ## Write the e2e summary and check the route coverage and the CLI contracts on the reports in e2e/report (E2E_REPORT_DIR); the e2e job of CI runs it on the reports of all shards.
+	E2E_REPORT_CHECKS=only go test -tags e2e $(RACE_TEST_FLAGS) -count=1 -timeout 10m -run '^TestReportChecks$$' ./e2e/
 
 docs-commands-check: ## Run each shell block of README, docs/guides and docs/reference as written; a failure prints page, block index, command and output. Not part of check.
 	E2E_DOCS_COMMANDS=1 go test -tags e2e -count=1 -timeout 60m -run 'TestDocsCommands|TestDocsCommandRunsAsWritten' ./e2e/
