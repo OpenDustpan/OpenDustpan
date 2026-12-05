@@ -10,7 +10,7 @@
 
 ## 2. Implementation
 
-- [ ] 2.1 In func clearExpiredKey of `internal/store/jobstore/store.go`, add the detail `newUnit` to the entry of the clear. Check: go test ./internal/store/jobstore
+- [ ] 2.1 In func clearExpiredKey of `internal/store/jobstore/store.go`, add the NEW detail key `newUnit` to the entry of the clear. Check: go test ./internal/store/jobstore
 
 ## 3. Side effects (computed from main)
 

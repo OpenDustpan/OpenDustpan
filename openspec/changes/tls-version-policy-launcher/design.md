@@ -1,6 +1,6 @@
 ## Context
 
-The launcher parses "--name value" pairs. It has one HTTP transport to the server. The job proxy dials each upstream itself with `DialTLSContext`, and ends the TLS of each step connection with `tls.Server`.
+The launcher parses "--name value" pairs. It has one HTTP transport to the server. The job proxy dials each upstream itself with `http.Transport.DialTLSContext`, and ends the TLS of each step connection with `tls.Server`.
 
 ## Decisions
 
@@ -8,7 +8,7 @@ The launcher parses "--name value" pairs. It has one HTTP transport to the serve
 - `--tls12-destinations` takes a comma-separated list. The launcher gives the list to `tlspolicy.New`. An error from `New` stops the launcher with the exit code 64.
 - The key of the server is `net.JoinHostPort` of the URL host and its port, 443 when the URL has none.
 - The key of an upstream is `net.JoinHostPort(rule.Host, strconv.Itoa(rule.Port))`.
-- The job proxy wraps a handshake error with `tlspolicy.WrapHandshake` inside its dial error, so the record names the key and the flag.
+- The job proxy wraps a handshake error with the NEW function `tlspolicy.WrapHandshake` inside its dial error, so the record names the key and the flag.
 
 ## Contract
 

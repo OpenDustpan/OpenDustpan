@@ -26,6 +26,8 @@ Changed by:
 - ADR 372 changes: a wording refinement, the names of the recovery modes in
   "Not decided here".
 - ADR 388 changes decision 6: the server revokes a service token when its maker loses the last act-as path. The flag of the access review stays for decision 2.
+- ADR 403 extends decision 24: the guard does not count an IP allowlist as a
+  block, so it does not check network reach.
 .
 ## Context
 

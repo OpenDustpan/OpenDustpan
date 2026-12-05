@@ -5,7 +5,7 @@ Two unexported functions build the HTTP client of the CLI commands that call a s
 ## Decisions
 
 - Each command binds `--allow-tls12` from the shared setting table of the core change, next to `--ca-file`.
-- Each client function builds its transport in all cases. It sets `MinVersion` from the policy for the server `host:port`, with the default port 443 for `https` URLs.
+- Each client function builds its transport in all cases. It sets `tls.Config.MinVersion` from the policy for the server `host:port`, with the default port 443 for `https` URLs.
 - The transport wraps a handshake error with the wrap function and the setting name `--allow-tls12`.
 - The readiness probe sets TLS 1.3 directly, with no flag.
 
@@ -37,9 +37,9 @@ Changes in this part:
 | Layer | Guard | Hostile test |
 | --- | --- | --- |
 | flag parse | `--allow-tls12` takes only a boolean. | `TestAllowTLS12Flag`: `--allow-tls12=yes` gives a usage error that names the flag. |
-| backup client | `MinVersion` from the policy, with and without `--ca-file`. | `TestBackupClientTLSPolicy`: a test server with the maximum version TLS 1.2. No flag, with and without a CA file: the call fails with the version sentinel, and the error names the `host:port` and the flag. With the flag: it passes. |
+| backup client | `tls.Config.MinVersion` from the policy, with and without `--ca-file`. | `TestBackupClientTLSPolicy`: a test server with the maximum version TLS 1.2. No flag, with and without a CA file: the call fails with the version sentinel, and the error names the `host:port` and the flag. With the flag: it passes. |
 | inventory client | The same guard as the backup client. | `TestInventoryClientTLSPolicy`: the same rows. |
-| readiness probe | `MinVersion` TLS 1.3. | `TestHealthProbeTLS13`: a local server with the maximum version TLS 1.2. The probe fails. |
+| readiness probe | `tls.Config.MinVersion` TLS 1.3. | `TestHealthProbeTLS13`: a local server with the maximum version TLS 1.2. The probe fails. |
 
 ## Failure modes
 

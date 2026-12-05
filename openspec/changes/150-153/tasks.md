@@ -8,7 +8,7 @@
 - [ ] 1.2 Failing server test for blame, including a redacted item, in pkg/history/history_test.go. Check: TestBlameReturnsLastChanger; BLOCKED by the NEW blame route; access token
 - [ ] 1.3 Failing server test for query at with the edges before the first item and after delete, in pkg/history/history_test.go. Check: TestPointInTimeReturnsStateAt; BLOCKED by the NEW query at; access token
 - [ ] 1.4 Failing server test for Redact with the 409, 403, 400 and 404 cases, in pkg/history/purge_test.go. Check: TestRedactKeepsMetadata; BLOCKED by the NEW redact route; access token
-- [ ] 1.5 Failing server test for retention, the repair pass and the Restore window, in pkg/history/retention_test.go. Check: TestRetentionDeletesOldArtifacts; calls ANY /api/server/deleted-units/sweep with an access token
+- [ ] 1.5 Failing server test for retention, the repair pass and the Restore window, in pkg/history/retention_test.go. Check: TestRetentionDeletesOldArtifacts; calls POST /api/dustpan/v1/deleted-units/sweep with an access token
 - [ ] 1.6 Failing server test for the fail-closed read, the rate limit and the page limit, in pkg/history/leak_test.go. Check: TestHistoryUnavailableFailsClosed; BLOCKED by the NEW history route; access token
 
 - [ ] 1.7 SECURITY. Failing test that sends tool admin straight to the history service and expects an error, in pkg/history/history_test.go. Check: TestHistoryRejectsUnknownTool

@@ -15,7 +15,7 @@ ADR 402 accepted RFC 139. Dusty has no delegation now. A run names the Dusty ses
 
 The user path this change must make work:
 
-1. **API.** In a console session, start one Dusty run in a Dusty session. The start answer shows the run ID, the person, the session ID and the state.
+1. **API.** In a console session, or with a personal access token of the person, start one Dusty run in a Dusty session. The start answer shows the run ID, the person, the session ID and the state.
 2. **API.** Read the run. The answer shows the session ID, the credential kind `agent-run` and the stop reason when the run ended.
 3. **API.** Dusty calls a tool that no approval, rule or autonomy level allows. The run waits for the approval request of RFC 139 item 10. The person answers it, and the call runs or is refused.
 4. **API.** End the session while the run is active. The run ends at its next step or tool call.
@@ -28,6 +28,7 @@ Errors the person may hit, and the one command that helps:
 | --- | --- | --- |
 | Start with no session ID | 422 with the NEW proposed error code `agent.session-required`. No run is written. | `GET` the list of own Dusty sessions (route of the re-written `person-delegates-dusty`) |
 | Start with a session that is unknown, ended or of another person | 422 with the NEW proposed error code `agent.session-invalid`. The text names the cause. No run is written. | The same list route |
+| Start with a delegated token or a break-glass session | 403 with the existing error code `access.denied`. No run is written, and one denial entry is written. | Start the run from the console, or with a personal access token |
 | A tool call that nobody can approve (no live session) | The call is denied with the reason `approval-unavailable` (RFC 139 item 9). No tool runs. | `GET /api/audit/entries` |
 | A tool call that the never class, the ceiling or a deny rule refuses | The call fails with the existing agent denial. The entry names the never class, the policy rule or the deny rule (RFC 139 item 18). | `GET /api/audit/entries` |
 
@@ -46,7 +47,8 @@ Evidence for the claims above:
 This change is the Dusty run job: a run in a Dusty session, with the check of RFC 139 item 8 at each tool call.
 
 - A run records the ID of its Dusty session. The start of a run takes it, and a start with no live session of the same person fails (RFC 139 item 3).
-- The loop resolves the credential and the session at the start of each step and before each tool call. A session that ended (RFC 139 item 5) stops the run. Its stop reason is open question 2.
+- A console session or a personal access token of the person can start a Dusty session and a run. A delegated token never can (ADR 406, D1-2).
+- The loop resolves the credential and the session at the start of each step and before each tool call. A session that ended (RFC 139 item 5) stops the run. Its stop reason is the NEW reason `session-ended`, and the end entry names the cause of the session end (ADR 406, D1-1).
 - Each tool call runs the order of RFC 139 item 8: the never class, the administrator ceiling, deny rules, ask rules, allow rules, the autonomy level, and then `ask`. The grants of the person and the ceiling grant of Dusty still apply (RFC 139 item 18).
 - An `ask` sends the approval request of RFC 139 item 10 to the person, and the turn waits for the answer. When nobody can answer, the call is denied with `approval-unavailable` (RFC 139 item 9).
 - A destroy or a replacement of a stateful resource is always "allow once" with the typed confirmation (RFC 139 item 14). No session approval, hours approval or rule covers it.
@@ -114,7 +116,7 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Quote, decision 5: "The seventh field is `approvalID`. It holds the stable ID of the object that allowed the step (ADR 362)."
 - Quote, decision 7: "Items 1 to 24 of the "Proposal" of RFC 139 apply."
 - Quote, Consequences: "The changes cannot be spec-ready until the PM records these two points."
-- Effect: RFC 139 items 3, 5, 8, 9, 10, 14, 17 and 18 are the rules of this change. The open point of the hours scope (open question 1) blocks the check of a step under an hours approval.
+- Effect: RFC 139 items 3, 5, 8, 9, 10, 14, 17 and 18 are the rules of this change. The open point of the hours scope (the open question, RFC 142) blocks the check of a step under an hours approval.
 - Conflict: none.
 
 **ADR 120: Dusty, the built-in agent, runs on durable operations** (owner decisions inside, not tagged as a whole).
@@ -128,6 +130,14 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Quote, decision 15: "Dusty is not a principal."
 - Effect: Decision 15 no longer holds (ADR 354). The change keeps the chain of turn operations and the resolve at each step. It adds the Dusty session to that resolve and a stop reason next to `credential-ended`. It never stores a credential.
 - Conflict: none after ADR 354.
+
+**ADR 406: Dusty ends, change-order drafts and agent audit** (owner, 2026-12-05). Another pull request writes this ADR now. It is not on main yet, so this check gives the decisions in short form and quotes no line.
+
+- Decisions that apply: D1-1 and D1-2.
+- D1-1: a run of an ended Dusty session stops with the NEW reason `session-ended`. The audit entry names the cause.
+- D1-2: a console session or a personal access token of the person can start a Dusty session. A delegated token never can.
+- Effect: open questions 2 and 3 of the earlier draft are answered. The start route accepts a console session and a personal access token, and refuses a delegated token.
+- Conflict: none. RFC 139 item 3 names the console session that started a Dusty session. D1-2 adds the personal access token and does not remove the console session.
 
 **ADR 297: Console sessions are sealed cookies, not stored sessions** (owner direction, 2026-10-31).
 
@@ -149,17 +159,14 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 ## Open questions
 
-Open questions: 3, parked
+Open questions: 1, parked
 
-1. **What does an "allow for N hours" approval match, and how does the server keep it?** ADR 402 "Consequences" keeps this open for the PM. The check of a tool call under an hours approval needs the match (the action, the object or the namespace) and the stored shape (an approval rule of RFC 139 item 7 or an approval object of its own). Decides: the PM, then a repository record.
-2. **What is the stop reason of a run when its Dusty session ends?** RFC 139 item 5 lists the causes of the end of a session. It does not name the stop reason of a run. The same question is open question 7 of `revoke-stops-work`. Options: (a) the NEW reason `session-ended`, with the cause of the end in the entry; (b) the reason `approval-ended`. Decides: the owner.
-3. **May a personal access token or a delegated token start a Dusty run?** RFC 139 item 3 gives a Dusty session "the console session that started it". RFC 139 item 24 makes the token family of an outside client a session of its own. Neither line says whether a token starts a run of the built-in Dusty. Options:
-   - (a) A console session only. Cost: a script cannot start a run.
-   - (b) A console session or a personal access token, and never a delegated token. Cost: a Dusty session then needs a start with no console session, which item 3 does not describe.
-   - Decides: the owner. Until then the start route accepts a console session only, which is the narrower choice.
+1. **What does an "allow for N hours" approval match, and how does the server keep it?** ADR 402 "Consequences" keeps this open for the PM. The check of a tool call under an hours approval needs the match (the action, the object or the namespace) and the stored shape (an approval rule of RFC 139 item 7 or an approval object of its own). Decides: the PM, in RFC 142, then a repository record.
 
 Questions considered and answered:
 
+- What is the stop reason of a run when its Dusty session ends? The NEW reason `session-ended`, with the cause of the end in the entry (ADR 406, D1-1). `revoke-stops-work` uses the same reason.
+- May a personal access token or a delegated token start a Dusty run? A console session or a personal access token of the person can. A delegated token never can (ADR 406, D1-2).
 - Does a Dusty run name a delegation, or an approval? A Dusty session, which holds the approvals (owner, 2026-12-05, ADR 402).
 - What allows a tool call? The order of RFC 139 item 8, with the grants of the person and the ceiling of Dusty (RFC 139 item 18).
 - What does the audit entry of a call name? The session in `agentSession` and the approval ID in the seventh field (ADR 402 decision 5).

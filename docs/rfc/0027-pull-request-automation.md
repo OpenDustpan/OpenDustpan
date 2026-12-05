@@ -3,7 +3,7 @@ rfc: 27
 title: Pull request automation
 status: draft
 created: 2026-10-10
-adr: 299, 300, 359
+adr: 299, 300, 359, 405
 ---
 
 # RFC 27. Pull request automation
@@ -536,4 +536,18 @@ delegation. The owner accepts them with the merge."
   installation. A person adds a manual lock with the scope `installation`
   and the action `installation:lock`."
 
-The other questions have no outcome yet. Questions 10 and 14 stay open.
+Owner decisions on 2026-12-05, recorded as
+[ADR 405](../adr/0405-profile-credentials-in-review-request-plans-and-review-units-in-milestone-5.md):
+
+- Question 10: option (c). The namespace setting
+  `reviewRequestPlans.profiles` is `none` by default, or `read`. With
+  `none`, a plan with the source kind `forge` of a branch that is not
+  protected opens no profile, and a plan that needs a credential fails with
+  `job.ErrSecretsWithheld`. A change to `read` needs `namespace:manage`, a
+  fresh authentication and an audit entry.
+- Question 14: a temporary stack or workspace for each review request goes
+  in Milestone 5. This is not the recommendation of this RFC. Its open
+  points are in the consequences of ADR 405.
+
+The other questions and the other owner decisions of the "Proposal for
+Milestone 5" have no outcome yet.

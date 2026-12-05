@@ -1,5 +1,5 @@
 ---
-version: 10
+version: 11
 ---
 
 Issue: #3373.
@@ -52,8 +52,8 @@ Each quote is copied from the file in `docs/adr/`. The "Changed by" chains and t
 **ADR 55: Sign-in and provisioning methods in milestone 4** (not owner-tagged).
 
 - Decisions that apply: 8 (current), 11 (changed).
-- Changed by: ADR 70 changes decisions 4, 9 and 11; ADR 285 changes decision 5; ADR 297 changes decision 9; ADR 301 extends decisions 6 and 7; ADR 301 extends decision 10; ADR 320 changes decisions 1 and 2; ADR 321 extends decision 1; ADR 321 extends decision 6; ADR 321 extends decision 7; ADR 321 extends decision 9. Chain to the end: ADR 70, ADR 285, ADR 297, ADR 301, ADR 320, ADR 321, ADR 142, ADR 210, ADR 216, ADR 222, ADR 227, ADR 245, ADR 306, ADR 332, ADR 354, ADR 369, ADR 312, ADR 333, ADR 149, ADR 247, ADR 286, ADR 273, ADR 335, ADR 351, ADR 339, ADR 295, ADR 370.
-- Current rule: this ADR, with ADR 70, 285, 297, 301, 320, 321.
+- Changed by: ADR 70 changes decisions 4, 9 and 11; ADR 285 changes decision 5; ADR 297 changes decision 9; ADR 301 extends decisions 6 and 7; ADR 301 extends decision 10; ADR 320 changes decisions 1 and 2; ADR 321 extends decision 1; ADR 321 extends decision 6; ADR 321 extends decision 7; ADR 321 extends decision 9; ADR 403 changes decision 8. Chain to the end: ADR 70, ADR 285, ADR 297, ADR 301, ADR 320, ADR 321, ADR 142, ADR 210, ADR 216, ADR 222, ADR 227, ADR 245, ADR 306, ADR 332, ADR 354, ADR 369, ADR 312, ADR 333, ADR 149, ADR 247, ADR 286, ADR 273, ADR 335, ADR 351, ADR 339, ADR 295, ADR 370.
+- Current rule: this ADR, with ADR 70, 285, 297, 301, 320, 321, 403.
 - Quote (decision 8, `docs/adr/0055-sign-in-methods-in-milestone-4.md:89`): "IP allowlists are off by default, and each scope opts in."
 - Quote: "An administrator of the installation turns the feature on first."
 - Quote: "Then each scope opts in on its own: the installation, each namespace and each access token."
@@ -61,6 +61,18 @@ Each quote is copied from the file in `docs/adr/`. The "Changed by" chains and t
 - Quote: "When the feature is on, each list applies to console sign-in and to requests with an access token."
 - Quote (decision 11, line 104): "Each change writes an audit entry."
 - Effect: The change follows decision 8 for off-by-default opt-in lists and decision 11 for an audit entry on each change. Decision 8 puts a list on each namespace and each token. Main has the namespace list on a legacy route. The new tasks of this change move it into the settings resource. The token list is in `ip-allowlists-token-lists`. Together the two changes do not narrow the spec.
+- Conflict: none.
+
+**ADR 403: IP allowlists hold for every credential and for break-glass, and the bootstrap token skips "require MFA"** (owner-tagged (all decisions)).
+
+- Decisions that apply: 1, 2, 3, 4, 5 (current).
+- Changes: ADR 55 decision 8. Extends: ADR 70 decision 24. Changed by: -. Current rule: this ADR.
+- Quote (decision 1): "A request must pass each list that is on and that applies to it."
+- Quote (decision 2): "When the feature is on, the lists apply to every credential of a principal."
+- Quote (decision 3): "The way out of such a lockout is the host recovery of ADR 245, or a break-glass person inside the list."
+- Quote (decision 2, as amended): "They also include a SCIM token, a job token, a runner token and the bootstrap admin token."
+- Quote (decision 5, as amended): "The exemption is from "require MFA" only. The IP allowlists apply to the bootstrap admin token (decision 2)."
+- Effect: The ADR 55 decision 8 quote above names console sign-in and access tokens only. ADR 403 widens it to every credential: sessions, access, exchanged, SCIM, job and runner tokens, and the bootstrap admin token. On main, only the installation list runs before authentication ((read only) `pkg/dustpan/ipallow.go:480`), so it holds for each credential. The namespace lists run after authentication, in the authorizer gate ((read only) `pkg/dustpan/area_ipallow.go:214` and `:235`). That gate exempts the bootstrap admin token by default ((read only) `pkg/ipallow/gate.go:244`, flag `--ip-allowlists-include-bootstrap`). Task 2.5 of `ip-allowlists-namespace-key` removes the flag and the exemption. Break-glass accounts get no exemption from the installation list. The guide says each of these facts (task 1.1).
 - Conflict: none.
 
 **ADR 212: The planner role, SMTP settings, fresh MFA for weaker settings and approvals, trusted proxies, restore audit entries, the branding preset and one settings API** (not owner-tagged as a whole). Decision 7 carries "(owner decision 2026-10-18)".

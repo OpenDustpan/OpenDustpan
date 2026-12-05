@@ -2,6 +2,10 @@
 
 Status: accepted · 2026-11-08. Records the owner decision of 8 November 2026 on the IP allowlist and a scope with All set
 
+Changed by:
+
+- ADR 409 changes decisions 1, 2 and 3: no every-object read `All`. The excluded namespaces stay only on the namespace list.
+
 Changes:
 
 - None.
@@ -94,3 +98,11 @@ on #698.
   before 1.0.
 - The slice that implements it carries the user docs change of the IP
   allowlist page.
+
+## Changelog
+
+- 2026-12-05, amendment (ADR 409), with the owner's word of 2026-12-05:
+  decision 1 says "`identity.Scope` gets a list of excluded namespaces
+  next to `All`." The words stay. The every-object read `All` is dropped,
+  and the excluded namespaces stay only on the namespace list. Read ADR 409
+  decision 5.

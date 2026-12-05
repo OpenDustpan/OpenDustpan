@@ -14,6 +14,7 @@ Changed by:
   principal of its trigger.
 - ADR 370 changes decision 14: no start of a trigger runs as the namespace
   service principal.
+- ADR 407 changes decision 9: a preview rule can apply, only to the forks that it made.
 
 ## Context
 
