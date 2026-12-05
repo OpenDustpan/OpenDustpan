@@ -1,0 +1,76 @@
+# Restores the Go caches of a CI job: the module cache and the build cache of
+# the job. Use go-cache-save at the end of the job.
+#
+# The module cache has one entry for each set of go.sum files. The key holds
+# the hash of all go.sum files and has no fallback, so the entry holds the
+# modules of exactly one dependency set. The lint job saves it (save-modules).
+#
+# The build cache (with the test results) has one entry for each job and run
+# on main. The key is
+# gobuild-<os>-<name>-main-<commit>-<run id>-<run attempt>. A key can be
+# written only once, so the run id and the attempt make each key new: a run
+# again on the same commit can save too. The commit tells which commit an
+# entry comes from. The restore takes the newest entry of the job on main. A
+# job that sets GO_CACHE_FROM to another job takes the newest entry of that
+# job when it has no entry of its own yet.
+#
+# After the restore, the last step sets the time of each build cache file to
+# 2 hours ago. The go command sets the time of a file that it uses to now, if
+# the time is more than 1 hour old. go-cache-save then removes each file that
+# the job did not use, so that an entry holds only what one run of the job
+# uses and cannot grow from run to run. The 2 hours are less than the 5 days
+# after which the go command trims a file itself.
+name: Restore the Go caches
+description: Restore the Go module cache and the Go build cache of one CI job.
+
+inputs:
+  name:
+    description: The name of the build cache entry. A job of a matrix sets one name for each cell.
+    default: ${{ github.job }}
+
+runs:
+  using: composite
+  steps:
+    - name: Restore the Go module cache
+      id: modules
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/go/pkg/mod
+        key: gomod-${{ runner.os }}-${{ hashFiles('**/go.sum') }}
+    - name: Restore the Go build cache of main
+      id: build
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/go-build
+        key: gobuild-${{ runner.os }}-${{ inputs.name }}-main-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: |
+          gobuild-${{ runner.os }}-${{ inputs.name }}-main-
+          ${{ env.GO_CACHE_FROM && format('gobuild-{0}-{1}-main-', runner.os, env.GO_CACHE_FROM) || '' }}
+    - name: Mark the Go build cache as not used
+      shell: bash
+      env:
+        CACHE_NAME: ${{ inputs.name }}
+        MODULES_HIT: ${{ steps.modules.outputs.cache-hit == 'true' }}
+        BUILD_KEY: ${{ steps.build.outputs.cache-primary-key }}
+        BUILD_MATCHED: ${{ steps.build.outputs.cache-matched-key }}
+      run: |
+        set -euo pipefail
+        dir="$HOME/.cache/go-build"
+        mkdir -p "$dir"
+        # The files of the entries are in the 256 directories 00 to ff. The
+        # files at the top (README, trim.txt) stay.
+        find "$dir" -mindepth 2 -path "$dir/[0-9a-f][0-9a-f]/*" -type f -exec touch -m -d '2 hours ago' {} +
+        marker="$RUNNER_TEMP/go-cache-start"
+        touch "$marker"
+        files=$(find "$dir" -mindepth 2 -type f | wc -l)
+        {
+          echo "GO_CACHE_NAME=$CACHE_NAME"
+          echo "GO_CACHE_KEY=$BUILD_KEY"
+          echo "GO_CACHE_MARKER=$marker"
+          echo "GO_CACHE_MODULES_HIT=$MODULES_HIT"
+        } >> "$GITHUB_ENV"
+        {
+          echo "### Go caches of $CACHE_NAME"
+          echo "- module cache: $([ "$MODULES_HIT" = true ] && echo restored || echo 'no entry for this go.sum')"
+          echo "- build cache: ${BUILD_MATCHED:-no entry}, $files files"
+        } >> "$GITHUB_STEP_SUMMARY"
