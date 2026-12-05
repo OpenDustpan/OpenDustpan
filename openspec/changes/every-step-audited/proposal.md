@@ -22,14 +22,15 @@ Errors the person may hit, and the one command that helps:
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
 | Read of an entry in a namespace the caller may not read | 404 with the existing error code `audit.entry-not-found`. | `GET /api/audit/entries` |
-| Read or chain check during a database gap | 503 with `Retry-After: 5` and the existing error code `audit.entry-read-unavailable`. | `GET /api/audit/check` |
+| Read or chain check during a database gap | 503 with `Retry-After: 5` and the NEW error code `audit.unavailable`. The code `audit.entry-read-unavailable` means a server that cannot read one entry (501), and a code never changes its meaning. | `GET /api/audit/check` |
 | A agent call with an invalid reason | 400 with the existing error code `audit.reason-invalid`. The answer repeats nothing of the input. | `GET /api/audit/entries` |
 
 Evidence for the claims above:
 
 - The audit log port exists on main. Proof: `pkg/audit/audit.go`.
 - The entries route and the check route exist. Proof: `internal/api/audit/routes.go:49` (entries) and `:51` (check).
-- The three error codes exist. Proof: `internal/errcode/catalog_audit.go:8` (`audit.entry-not-found`), `:11` (`audit.entry-read-unavailable`) and `:17` (`audit.reason-invalid`). The earlier draft of this change called `audit.reason-invalid` NEW. It is not.
+- Two error codes exist. Proof: `internal/errcode/catalog_audit.go:8` (`audit.entry-not-found`) and `:17` (`audit.reason-invalid`). The earlier draft of this change called `audit.reason-invalid` NEW. It is not.
+- `audit.unavailable` is NEW. The code `audit.entry-read-unavailable` exists (`internal/errcode/catalog_audit.go:11`), but it means a store that cannot read one entry, and `internal/api/audit/audit.go:580` answers it with 501. The catalog says that a code never changes its meaning (`internal/errcode/catalog_audit.go:3`). Other domains use the same form for a store gap, for example `namespace.unavailable` (`internal/errcode/catalog_namespace.go:15`).
 - The entry has a `Reason` field and a check for it. Proof: `pkg/audit/audit.go:153` (`MaxReasonLen` is 500), `:182` (`ErrInvalidReason`) and `:195` (`ValidateReason`).
 - The agent block exists on main with six of its seven fields. Proof: `pkg/audit/audit.go:256` (`NewOrigin`). The seventh field is `DelegationID` in the code on main. ADR 402 decision 5 renames it to `approvalID`. It depends on an approval object that main does not have (`rg -n 'DelegationID' -g '*.go' .` finds no production use).
 - The audit export is covered by e2e and the guide exists. Proof: `e2e/audit_export_test.go` and `docs/guides/audit-log.md`.

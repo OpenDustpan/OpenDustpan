@@ -58,11 +58,11 @@ The chain check SHALL include the approval ID and the reason of each agent entry
 
 ### Requirement: reads-fail-fast-in-a-database-gap
 
-When a caller lists entries or checks the chain while the database is unavailable, the server SHALL answer 503 with `Retry-After: 5` and `audit.entry-read-unavailable`.
+When a caller lists entries or checks the chain while the database is unavailable, the server SHALL answer 503 with `Retry-After: 5` and `audit.unavailable`.
 
 #### Scenario: read-during-a-gap
 - **WHEN** the database is unavailable
-- **THEN** the server answers 503 with `Retry-After: 5` and `audit.entry-read-unavailable`
+- **THEN** the server answers 503 with `Retry-After: 5` and `audit.unavailable`
 
 ### Requirement: installation-scope-steps-are-audited
 
