@@ -27,10 +27,10 @@ On 5 December 2026 the owner decided that approval and gate rules live in both p
 1. **Two places for the rules (owner, 2026-12-05).** A gate or an approval rule can live in a profile. It can also live in a file in the repository of the unit.
 2. **Only the protected branch (owner, 2026-12-05).** The server reads a rule file only from the protected branch, through the forge connection. It never reads a rule file from the branch under review. It never reads one from a commit that a request names.
 3. **The API stays.** This ADR removes no route of ADR 230 decision 3. The objects of ADR 230 decision 1 stay configurable through the API.
+4. **One source for each unit (owner, 2026-12-05).** The config of the unit names one source of its rules: a profile or the repository. The server never reads both for one unit, never merges them, and never chooses between them. The API shows the effective source of each unit.
 
 ## Not decided here
 
-- Which source wins when a rule exists in both a profile and the repository. RFC 143 keeps this question open.
 - The path and the format of the rule file.
 - Whether access limits, approval defaults, ownership rules and path sets can also live in the repository.
 
