@@ -672,8 +672,38 @@ jobs:
           key: ${{ steps.scan-cache.outputs.cache-primary-key }}
       - name: Trivy scan
         run: make trivy
+      # Scan only the commits of the change, after its base commit. A full
+      # scan also reads the commits of every other branch that the checkout
+      # fetched, so a commit outside the change could fail it.
       - name: TruffleHog scan
-        run: make trufflehog
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_REF: ${{ github.base_ref }}
+          MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          case "$EVENT_NAME" in
+            pull_request)
+              if ! git check-ref-format --branch "$PR_BASE_REF" >/dev/null; then
+                echo "error: the base branch name is not valid" >&2
+                exit 1
+              fi
+              base="$(git merge-base HEAD "refs/remotes/origin/$PR_BASE_REF")"
+              ;;
+            merge_group) base="$MERGE_GROUP_BASE" ;;
+            push) base="$PUSH_BEFORE" ;;
+            *)
+              echo "error: no base commit for the event $EVENT_NAME" >&2
+              exit 1
+              ;;
+          esac
+          if ! [[ "$base" =~ ^[0-9a-f]{40}$ ]] || ! git cat-file -e "$base^{commit}"; then
+            echo "error: the base commit $base is not a commit in the checkout" >&2
+            exit 1
+          fi
+          echo "TruffleHog scans the commits after $base"
+          make trufflehog TRUFFLEHOG_BASE="$base"
       - *go-cache-save
 
   # The Helm chart (make chart-lint): helm lint, helm template and kubeconform.

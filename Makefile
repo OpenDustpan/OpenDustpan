@@ -150,11 +150,18 @@ trivy-canary: ## Trivy license canary: the gate must flag the GPL fixture in tes
 # Each entry stays only because an old commit holds a fake credential in that
 # path. A test builds a fake credential with internal/fakecred, and a raw one
 # carries a trufflehog:ignore tag with a reason. Do not add a path.
-# Scan only the history reachable from HEAD, so a commit on another branch cannot fail this scan.
+# Scan only the commits after TRUFFLEHOG_BASE, the commit where HEAD left the
+# base branch. Without --since-commit, TruffleHog reads the commits of every
+# ref in its clone, also with --branch, so a commit on another branch could
+# fail the scan. TRUFFLEHOG_BASE defaults to the merge base of HEAD and
+# origin/main. CI sets it from the event: the base branch of a pull request,
+# the base of a merge group, or the commit before a push.
 # An unknown result gets up to two more runs, and a verified result fails at once.
-trufflehog: ## TruffleHog: verified secrets in the Git history.
+export TRUFFLEHOG_BASE
+trufflehog: ## TruffleHog: verified secrets in the commits after the base branch.
 	python3 -I scripts/trufflehog-gate.py --selftest
-	python3 -I scripts/trufflehog-gate.py scan -- trufflehog git file://. --branch=HEAD --results=verified,unknown --no-update --exclude-paths=.trufflehog-exclude-paths.txt
+	base="$${TRUFFLEHOG_BASE:-$$(git merge-base HEAD origin/main)}" && \
+	python3 -I scripts/trufflehog-gate.py scan "--base=$$base" -- trufflehog git file://. --branch=HEAD --results=verified,unknown --no-update --exclude-paths=.trufflehog-exclude-paths.txt
 
 # The same platform pairs as scripts/release-build.sh. The release archives
 # and the container image ship these files (third_party_licenses/).
