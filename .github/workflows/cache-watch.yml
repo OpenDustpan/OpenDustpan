@@ -1,4 +1,16 @@
-# Watches the GitHub Actions cache of the repository. Near the cache limit,
+# Keeps the GitHub Actions cache of the repository small, and watches it.
+#
+# The sweep job removes:
+# - each entry of a pull request that is closed. cache-cleanup-pr.yml removes
+#   them at the close; the sweep removes an entry that a run saved after that.
+# - each Go build cache entry that a newer entry of the same job and ref
+#   replaces. A restore takes only the newest entry. The sweep keeps the 2
+#   newest entries of each job on main, so that a job that started its restore
+#   before a save still finds its entry, and the newest entry of each job of an
+#   open pull request.
+# The summary of the run lists each removed entry and the reason.
+#
+# The usage job then compares the use with the limit. Near the cache limit,
 # GitHub removes the least recently used entries, also entries that a job
 # needs. From 80% of the limit, the job writes a warning with the 3 key
 # prefixes that use the most space. From 90%, the job fails, so that GitHub
@@ -10,17 +22,72 @@ on:
     - cron: "7,37 * * * *"
   workflow_dispatch:
 
-permissions:
-  actions: read
+permissions: {}
 
 concurrency:
   group: cache-watch
   cancel-in-progress: false
 
 jobs:
+  sweep:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      pull-requests: read
+    steps:
+      - name: Remove the entries that no run can use
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          removed="$RUNNER_TEMP/removed.txt"
+          : > "$removed"
+          remove() { # id key reason
+            if gh cache delete "$1" >/dev/null; then
+              echo "$2: $3" >> "$removed"
+            else
+              echo "::warning::cannot remove $2"
+            fi
+          }
+          list() {
+            gh cache list --limit 1000 --json id,key,ref,createdAt > "$RUNNER_TEMP/entries.json"
+          }
+
+          list
+          for n in $(jq -r '.[].ref | capture("^refs/pull/(?<n>[0-9]+)/merge$").n' "$RUNNER_TEMP/entries.json" | sort -un); do
+            if ! state=$(gh pr view "$n" --json state --jq .state); then
+              echo "::warning::cannot read the state of pull request $n; its entries stay"
+              continue
+            fi
+            [ "$state" = OPEN ] && continue
+            jq -r --arg ref "refs/pull/$n/merge" '.[] | select(.ref == $ref) | "\(.id) \(.key)"' "$RUNNER_TEMP/entries.json" |
+              while read -r id key; do remove "$id" "$key" "pull request $n is $state"; done
+          done
+
+          list
+          jq -r '
+            map(select(.key | test("^gobuild-.+-(main|pr[0-9]+)-[0-9a-f]{40}-[0-9]+-[0-9]+$")))
+            | group_by(.ref + " " + (.key | sub("-[0-9a-f]{40}-[0-9]+-[0-9]+$"; "")))
+            | map(sort_by(.createdAt) | reverse | if .[0].ref == "refs/heads/main" then .[2:] else .[1:] end)
+            | .[][] | "\(.id) \(.key)"' "$RUNNER_TEMP/entries.json" |
+            while read -r id key; do remove "$id" "$key" "a newer entry of the same job and ref replaces it"; done
+
+          {
+            echo "### Removed cache entries: $(wc -l < "$removed")"
+            echo '```'
+            cat "$removed"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
   usage:
+    needs: sweep
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5
+    permissions:
+      actions: read
     steps:
       - name: Compare the cache use with the limit
         env:
