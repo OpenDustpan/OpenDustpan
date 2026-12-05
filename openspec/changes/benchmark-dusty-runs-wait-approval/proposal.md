@@ -34,6 +34,11 @@ Out of scope:
 - Approval rules and confirmation steps.
 - Default model selection (issue 939).
 
+Depends on:
+
+- agent-model-adapters: the adapter of the port Model, so that a run calls a real model.
+- dusty-run-names-delegation: the run routes, the SQL adapter of the run store with its token ledger, and the turn kind of the server.
+
 ## Usability
 
 Where the path still costs the person time or surprises them:
