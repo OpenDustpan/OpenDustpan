@@ -33,7 +33,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	// Registers the "sqlite" database/sql driver for the upgrade check fixtures.
-	_ "modernc.org/sqlite"
+	_ "github.com/ncruces/go-sqlite3/driver"
 
 	"opendustpan.org/opendustpan/e2e"
 	dbschema "opendustpan.org/opendustpan/internal/store/schema"
@@ -10645,7 +10645,7 @@ func openServerSQLite(t *testing.T, path string) *sql.DB {
 	// The busy timeout makes a statement wait while another connection holds
 	// the file, for example the server that a test just stopped, and not fail
 	// with SQLITE_BUSY at once.
-	conn, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout("+serverSQLiteBusyMillis+")")
+	conn, err := sql.Open("sqlite3", "file:"+path+"?_pragma=busy_timeout("+serverSQLiteBusyMillis+")")
 	if err != nil {
 		t.Fatalf("open server database: %v", err)
 	}

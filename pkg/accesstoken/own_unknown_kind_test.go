@@ -20,7 +20,7 @@ import (
 func setKindOfRow(t *testing.T, path, id, kind string) {
 	t.Helper()
 
-	conn, err := sql.Open("sqlite", path)
+	conn, err := sql.Open("sqlite3", path)
 	if err != nil {
 		t.Fatalf("open database: %v", err)
 	}

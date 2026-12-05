@@ -1007,7 +1007,7 @@ func TestHostRefusesPendingMigrations(t *testing.T) {
 		t.Fatalf("make raw database file: %v", writeErr)
 	}
 
-	raw, openErr := sql.Open("sqlite", file)
+	raw, openErr := sql.Open("sqlite3", file)
 	if openErr != nil {
 		t.Fatalf("open raw database: %v", openErr)
 	}
@@ -1144,7 +1144,7 @@ func TestHostCreateRefusesAStoredLimitOutsideTheRange(t *testing.T) {
 
 	// The database holds a value that the check of the setting refuses: a
 	// restore or another version could leave it there.
-	raw, err := sql.Open("sqlite", strings.TrimPrefix(db, "sqlite:"))
+	raw, err := sql.Open("sqlite3", strings.TrimPrefix(db, "sqlite:"))
 	if err != nil {
 		t.Fatalf("open raw database: %v", err)
 	}

@@ -896,7 +896,7 @@ func newerSchemaDatabase(t *testing.T, minimum string) string {
 		t.Fatalf("close store: %v", closeErr)
 	}
 
-	conn, connErr := sql.Open("sqlite", "file:"+path)
+	conn, connErr := sql.Open("sqlite3", "file:"+path)
 	if connErr != nil {
 		t.Fatalf("open raw database: %v", connErr)
 	}

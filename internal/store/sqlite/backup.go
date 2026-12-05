@@ -788,7 +788,7 @@ func (s *Store) swapDatabaseLocked(ctx context.Context, temp string) error {
 		return errors.Join(renameErr, reopenErr)
 	}
 
-	conn, wide, err := openDatabase(ctx, s.path, nil, s.widePolicy())
+	conn, wide, err := openDatabase(ctx, s.path, nil, s.widePolicy(), s.logger)
 	if err != nil {
 		return err
 	}
@@ -806,7 +806,7 @@ func (s *Store) swapDatabaseLocked(ctx context.Context, temp string) error {
 // before the rename. Restore runs offline, so the destination stays usable.
 // The caller holds the store lock.
 func (s *Store) reopenDatabase(ctx context.Context) error {
-	conn, wide, err := openDatabase(ctx, s.path, nil, s.widePolicy())
+	conn, wide, err := openDatabase(ctx, s.path, nil, s.widePolicy(), s.logger)
 	if err != nil {
 		return err
 	}
@@ -1125,12 +1125,13 @@ func openSnapshot(ctx context.Context, path string) (*sql.DB, error) {
 
 	query := url.Values{}
 	query.Set(dsnModeKey, "ro")
+	query.Set("modeof", abs)
 	query.Add("_pragma", "query_only(on)")
 	query.Add("_pragma", "busy_timeout(10000)")
 
-	dsn := (&url.URL{Scheme: fileScheme, Path: abs, RawQuery: query.Encode()}).String()
+	dsn := (&url.URL{Scheme: fileScheme, Path: abs, RawQuery: encodeDSNQuery(query)}).String()
 
-	conn, err := sql.Open("sqlite", dsn)
+	conn, err := openPrivate(dsn, abs)
 	if err != nil {
 		return nil, fmt.Errorf("open backup snapshot: %w", err)
 	}

@@ -1385,7 +1385,7 @@ func scanRowText(t *testing.T, rows *sql.Rows, width int) string {
 func (f faFixture) sqlDB(t *testing.T) *sql.DB {
 	t.Helper()
 
-	conn, err := sql.Open("sqlite", f.path)
+	conn, err := sql.Open("sqlite3", f.path)
 	if err != nil {
 		t.Fatalf("open database: %v", err)
 	}
