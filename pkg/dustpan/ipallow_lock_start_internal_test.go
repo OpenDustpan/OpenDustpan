@@ -11,6 +11,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/setting"
+	"opendustpan.org/opendustpan/pkg/setting/settingtest"
 )
 
 // errLockTestDown is the error of the stores of these tests.
@@ -139,9 +140,17 @@ func (r recordingServerAudit) AppendServer(_ context.Context, e audit.Entry) (au
 // lockedOnStart returns the start record of a lock to on over store, with
 // auditStore as the audit store of the installation scope.
 func lockedOnStart(store setting.Store, auditStore audit.ServerStore) ipAllowlistLockStart {
+	return lockedOnStartWith(store, nil, auditStore)
+}
+
+// lockedOnStartWith is lockedOnStart with the static layer static under the
+// lock. A static layer value is not checked by the setting declaration, so a
+// list that does not decode can reach the check of the start only through it.
+func lockedOnStartWith(store setting.Store, static setting.Static, auditStore audit.ServerStore) ipAllowlistLockStart {
 	on := true
 	cfg := defaultSettings()
 	cfg.settingsConfig.store = store
+	cfg.settingsConfig.static = static
 	cfg.ipAllowlists = &ipAllowlistSettings{store: nil, lock: &on, includeBootstrap: false}
 
 	return ipAllowlistLockStart{settings: newSettingService(cfg, nil), audit: auditStore}
@@ -156,16 +165,20 @@ func TestRecordIPAllowlistLockRefusesALockOnWithAnUnusableList(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name  string
-		store setting.Store
+		name   string
+		store  setting.Store
+		static setting.Static
 	}{
-		{"no list", fixedSettingStore{}},
+		{"no list", fixedSettingStore{}, nil},
 		{"an empty list", storedValuesSettingStore{
 			fixedSettingStore: fixedSettingStore{}, values: map[string]string{ipallow.SettingInstallation: ""},
-		}},
-		{"a list that does not decode", storedValuesSettingStore{
+		}, nil},
+		{"a stored list that does not decode", storedValuesSettingStore{
 			fixedSettingStore: fixedSettingStore{},
 			values:            map[string]string{ipallow.SettingInstallation: "not-a-cidr"},
+		}, nil},
+		{"a static list that does not decode", fixedSettingStore{}, settingtest.StaticMap{
+			ipallow.SettingInstallation: settingtest.File("not-a-cidr"),
 		}},
 	}
 
@@ -180,7 +193,7 @@ func TestRecordIPAllowlistLockRefusesALockOnWithAnUnusableList(t *testing.T) {
 			t.Run(tt.name+" with "+auditName, func(t *testing.T) {
 				t.Parallel()
 
-				srv := testServerWith(lockedOnStart(tt.store, newAudit()))
+				srv := testServerWith(lockedOnStartWith(tt.store, tt.static, newAudit()))
 
 				err := srv.recordIPAllowlistLock(t.Context())
 				if !errors.Is(err, errIPAllowlistLockout) {

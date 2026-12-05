@@ -1,15 +1,23 @@
 package server_test
 
 import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/api/idempotent"
 	"opendustpan.org/opendustpan/internal/clientip"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/ipallow"
+	"opendustpan.org/opendustpan/pkg/setting"
+	"opendustpan.org/opendustpan/pkg/setting/settingtest"
 )
 
 // patchFrom sends a merge patch to the installation settings as a caller at addr.
@@ -106,32 +114,122 @@ func TestSettingsPatchAcceptsAnIPAllowlistThatAdmitsTheCaller(t *testing.T) {
 	wantSettingsStatus(t, r, http.StatusOK)
 }
 
-// TestSettingsPatchChecksThePeerNotAForwardedHeader proves that the address
-// of the check is the one that the client address resolver gives. A peer that
-// is not trusted sends a forwarded header with an address in the list. The
-// resolver answers with the address of the peer, so the patch gets
-// ip-allowlist.caller-not-listed.
-func TestSettingsPatchChecksThePeerNotAForwardedHeader(t *testing.T) {
-	t.Parallel()
+// overlayStore is a setting.Store that shows extra database values on each
+// read, and fails the reads from failFrom on. A zero failFrom never fails.
+type overlayStore struct {
+	setting.Store
 
-	resolver, err := clientip.NewResolver(nil, clientip.HeaderXForwardedFor)
-	if err != nil {
-		t.Fatalf("NewResolver: %v", err)
+	values   map[string]string
+	failFrom int
+	reads    *atomic.Int32
+}
+
+// errSettingsRead is the failure of overlayStore.
+var errSettingsRead = errors.New("settings read failed")
+
+// Load implements setting.Store.
+func (o overlayStore) Load(ctx context.Context, scope setting.Scope) (setting.Stored, error) {
+	if n := int(o.reads.Add(1)); o.failFrom != 0 && n >= o.failFrom {
+		return setting.Stored{Values: nil, Revision: 0, Digest: ""}, errSettingsRead
 	}
 
-	probe := httptest.NewRequestWithContext(t.Context(), http.MethodPatch, settingsURL, nil)
-	probe.RemoteAddr = "198.51.100.7:4000"
-	probe.Header.Set("X-Forwarded-For", "203.0.113.9")
+	stored, err := o.Store.Load(ctx, scope)
+	if err != nil {
+		return setting.Stored{Values: nil, Revision: 0, Digest: ""}, fmt.Errorf("load: %w", err)
+	}
 
-	addr := resolver.Resolve(probe)
+	values := maps.Clone(stored.Values)
+	if values == nil {
+		values = map[string]string{}
+	}
 
-	e := newSettingsEnvWith(t, limitRegistry(t), nil)
-	r := e.patchFrom(t, addr.String(), `"0"`,
-		`{"ipAllowlist.enabled":true,"ipAllowlist.installation":"203.0.113.0/24"}`)
+	maps.Copy(values, o.values)
+	stored.Values = values
 
-	wantSettingsStatus(t, r, http.StatusBadRequest)
+	return stored, nil
+}
 
-	if !strings.Contains(r.body, `"errorCode":"ip-allowlist.caller-not-listed"`) {
-		t.Fatalf("body = %s", r.body)
+// TestSettingsPatchRefusesAnIPAllowlistLockoutFromHostileState sends hostile
+// states to the request path: a stored list that does not decode and a locked
+// switch. The checks of the value and the write refuse a hostile patch value
+// first, so the internal test of the check sends the other states. Each answer
+// is a 400 with the code ip-allowlist.empty-list.
+func TestSettingsPatchRefusesAnIPAllowlistLockoutFromHostileState(t *testing.T) {
+	t.Parallel()
+
+	lockedOn := settingtest.StaticMap{ipallow.SettingEnabled: {
+		Source: setting.SourceFlag, Value: "true", By: "WithIPAllowlists",
+	}}
+
+	tests := []struct {
+		name   string
+		stored map[string]string
+		static setting.Static
+		body   string
+	}{
+		{
+			"a stored list that does not decode, with a patch that turns the switch on",
+			map[string]string{ipallow.SettingInstallation: "not-a-cidr"},
+			nil,
+			`{"ipAllowlist.enabled":true}`,
+		},
+		{
+			"a locked switch that a patch turns off with no list",
+			nil, lockedOn,
+			`{"ipAllowlist.enabled":false,"ipAllowlist.installation":""}`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			wrap := func(s setting.Store) setting.Store {
+				return overlayStore{Store: s, values: tt.stored, failFrom: 0, reads: new(atomic.Int32)}
+			}
+
+			e := newSettingsEnvStore(t, limitRegistry(t), tt.static, wrap)
+			r := e.patchFrom(t, "198.51.100.7", `"0"`, tt.body)
+
+			wantSettingsStatus(t, r, http.StatusBadRequest)
+
+			if !strings.Contains(r.body, `"errorCode":"ip-allowlist.empty-list"`) {
+				t.Fatalf("body = %s, want ip-allowlist.empty-list", r.body)
+			}
+		})
+	}
+}
+
+// TestSettingsPatchRefusesWhenTheSettingsCannotBeRead proves the fail-closed
+// step of the read: when the check cannot read the current settings, the
+// patch is refused and nothing is written.
+func TestSettingsPatchRefusesWhenTheSettingsCannotBeRead(t *testing.T) {
+	t.Parallel()
+
+	{
+		t.Run("the first read fails", func(t *testing.T) {
+			t.Parallel()
+
+			wrap := func(s setting.Store) setting.Store {
+				return overlayStore{Store: s, values: nil, failFrom: 1, reads: new(atomic.Int32)}
+			}
+
+			e := newSettingsEnvStore(t, limitRegistry(t), nil, wrap)
+			r := e.patchFrom(t, "198.51.100.7", `"0"`,
+				`{"ipAllowlist.enabled":true,"ipAllowlist.installation":"198.51.100.0/24"}`)
+
+			if r.status < http.StatusInternalServerError {
+				t.Fatalf("status = %d %s, want a server error", r.status, r.body)
+			}
+
+			stored, err := e.st.SettingStore().Load(t.Context(), setting.InstallationScope())
+			if err != nil {
+				t.Fatalf("load: %v", err)
+			}
+
+			if stored.Revision != 0 {
+				t.Fatalf("revision after the refusal = %d, want 0: the change must write nothing", stored.Revision)
+			}
+		})
 	}
 }

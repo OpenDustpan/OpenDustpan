@@ -279,8 +279,10 @@ The installation list is checked before every credential. Use an address that
 you control in the installation list. If the list refuses every client, send
 the `PATCH` that sets `ipAllowlist.enabled` to `false` from a client in the
 list, or from a client that you add to the list first. Without such a client,
-the setting is only in the database. A person with database access must fix
-it. The server does not start a bypass for the installation list.
+restart the server with `--ip-allowlists=false`. The lock turns the lists off,
+and the stored lists stay. Set a list that has your address. Then start without
+the option, or with `--ip-allowlists=true`. For the steps, read
+[the switch and its lock](#the-switch-and-its-lock).
 
 A namespace list that refuses every client, including the operator, can be
 deleted in two ways.

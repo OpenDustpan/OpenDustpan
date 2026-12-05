@@ -61,9 +61,10 @@ func newIPAllowlistLockStart(cfg *settings) ipAllowlistLockStart {
 // recordIPAllowlistLock writes one WARN line and one audit entry in the
 // installation scope at each start when the static layer locks the switch of
 // the IP allowlists to off, so that an administrator can see why the setting
-// does not turn the lists on. A lock to on needs no record: the lists are on.
-// A lock to off with no audit store, or an append that fails, stops the start:
-// the lists are never locked off with no record.
+// does not turn the lists on. A lock to on with a usable installation list
+// needs no record: the lists are on. A lock to on with no usable list stops the
+// start. A lock to off with no audit store, or an append that fails, stops the
+// start: the lists are never locked off with no record.
 func (s *Server) recordIPAllowlistLock(ctx context.Context) error {
 	if s.ipLock.settings == nil {
 		return nil
@@ -110,7 +111,9 @@ func (s *Server) refuseIPAllowlistLockout(ctx context.Context, lock setting.Item
 		return fmt.Errorf("read the IP allowlist installation list at the start: %w", err)
 	}
 
-	if _, decodeErr := ipallow.DecodeList(list.Value); decodeErr == nil && list.Value != "" {
+	// The check of the PATCH and the gate at run time use the same rule: a list
+	// that does not decode, or decodes to no entry, is not usable.
+	if decoded, decodeErr := ipallow.DecodeList(list.Value); decodeErr == nil && !decoded.IsEmpty() {
 		return nil
 	}
 

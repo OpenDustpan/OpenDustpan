@@ -61,6 +61,10 @@ func (h *Handler) checkIPAllowlistLockout(
 	}
 
 	list, err := ipallow.DecodeList(valueAfter(current.Items, patch, ipallow.SettingInstallation))
+	// Defense in depth: DecodeList returns an empty list with its error today.
+	// The error test stays so that a change of DecodeList cannot let a list that
+	// does not decode pass. It does not rely on the check of each value, on the
+	// check of the start or on the gate.
 	if err != nil || list.IsEmpty() {
 		return errIPAllowlistEmptyList
 	}
