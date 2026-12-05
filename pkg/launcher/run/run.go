@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/launcher"
@@ -57,6 +58,17 @@ type Config struct {
 	// Sleep waits before a retry of a call and reports false when the
 	// wait ended before the duration. Nil waits on the clock.
 	Sleep func(ctx context.Context, d time.Duration) bool
+	// StepState is the durable local state of the steps. Run refuses a nil
+	// store: a step must resume after a restart.
+	StepState *StepStore
+	// Audit records a step that the launcher refuses. Run refuses a nil
+	// audit: a refusal must leave a record.
+	Audit StepAudit
+}
+
+// StepAudit records a step that the launcher refuses before it starts.
+type StepAudit interface {
+	RecordStepRefusal(ctx context.Context, claim, step, reason string) error
 }
 
 // Defaults of Config.
@@ -81,18 +93,29 @@ const notePrefix = "dustpan-launcher: "
 
 // Run runs one phase and returns the exit code of the launcher.
 func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
+	if cfg == nil || cfg.StepState == nil || cfg.Audit == nil {
+		logger(cfg).WarnContext(ctx, "the launcher has no step state or audit")
+
+		return launcher.ExitSandbox
+	}
+
 	r := &phaseRun{
-		cfg:      cfg,
-		log:      logger(cfg),
-		sess:     nil,
-		profile:  "",
-		mu:       sync.Mutex{},
-		lost:     false,
-		canceled: false,
-		events:   make(chan struct{}, 1),
-		checkout: "",
-		home:     "",
-		tmp:      "",
+		cfg:          cfg,
+		log:          logger(cfg),
+		sess:         nil,
+		profile:      "",
+		claim:        "",
+		store:        cfg.StepState,
+		audit:        cfg.Audit,
+		mu:           sync.Mutex{},
+		lost:         false,
+		canceled:     false,
+		events:       make(chan struct{}, 1),
+		checkout:     "",
+		home:         "",
+		tmp:          "",
+		processIdent: readProcessIdentity,
+		kill:         syscall.Kill,
 	}
 
 	if err := r.prepareDirs(); err != nil {
@@ -108,6 +131,7 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 
 	r.sess = sess
 	r.profile = sess.Assignment.Profile
+	r.claim = sess.Assignment.Job + "/" + sess.Assignment.Phase
 
 	return r.runPhase(ctx)
 }
@@ -130,6 +154,16 @@ type phaseRun struct {
 	// profile is the profile of the assignment: the credentials that the
 	// tool steps need, or empty when they need none.
 	profile string
+	// claim is the key of the claim that the session runs.
+	claim string
+	// store keeps the durable local state of the steps.
+	store *StepStore
+	// audit records a step that the launcher refuses.
+	audit StepAudit
+	// processIdent reads the identity of a process. A test replaces it.
+	processIdent func(pid int) (processIdentity, error)
+	// kill sends a signal. A test replaces it.
+	kill func(pid int, sig syscall.Signal) error
 	// mu guards lost and canceled, which the renewal sets.
 	mu       sync.Mutex
 	lost     bool
@@ -146,6 +180,19 @@ type phaseRun struct {
 func (r *phaseRun) prepareDirs() error {
 	if !filepath.IsAbs(r.cfg.WorkDir) {
 		return fmt.Errorf("%w: the work directory is not an absolute path", launcher.ErrUsage)
+	}
+
+	if filepath.Clean(r.cfg.WorkDir) == string(filepath.Separator) {
+		return fmt.Errorf("%w: the work directory is the root; set --work-dir", launcher.ErrUsage)
+	}
+
+	info, err := os.Stat(r.cfg.WorkDir)
+	if err != nil {
+		return fmt.Errorf("open the work directory %q, and set --work-dir: %w", r.cfg.WorkDir, err)
+	}
+
+	if !info.IsDir() {
+		return fmt.Errorf("the work directory %q is not a directory; set --work-dir", r.cfg.WorkDir)
 	}
 
 	r.checkout = filepath.Join(r.cfg.WorkDir, "checkout")

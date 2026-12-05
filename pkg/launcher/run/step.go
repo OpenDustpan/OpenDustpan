@@ -32,14 +32,83 @@ type stepResult struct {
 // open; the launcher then closes its end.
 const pumpWait = 5 * time.Second
 
-// runStep records the begin of the step, runs it, sends its log and records
-// its end.
+// startWait is the longest wait for the start of a step and its local state.
+const startWait = 10 * time.Second
+
+// Errors of the local state of a step.
+var (
+	// errLogNotStored reports a step whose log the server did not store.
+	errLogNotStored = errors.New("the log of the step could not be stored")
+	// errStepState reports a step whose local state the launcher could not
+	// read or store.
+	errStepState = errors.New("the local step state could not be stored")
+	// errProcessStartUnknown reports a process whose start identity the
+	// launcher cannot tell.
+	errProcessStartUnknown = errors.New("the start identity of the process is unknown")
+)
+
+// runStep runs the step from its local state: a new step starts, and a step
+// with a stored state resumes. A step never starts twice.
 func (r *phaseRun) runStep(ctx context.Context, step *protocol.Step) stepResult {
 	// Defense in depth: the server checks the names of the steps that it
 	// stores, and the session client checks the name of each path; this
 	// check stays so that a hostile name never reaches a path or a message.
 	if !job.ValidStepName(step.Name) {
 		return stepResult{exitCode: -1, reason: "the step name is not valid"}
+	}
+
+	st, err := r.store.Load(step.Name)
+	switch {
+	case err == nil:
+		return r.resumeStep(ctx, step, st)
+	case errors.Is(err, os.ErrNotExist):
+		return r.freshStep(ctx, step)
+	default:
+		r.log.WarnContext(ctx, "read the local step state", slog.String("step", step.Name), slog.Any("error", err))
+
+		return stepResult{exitCode: -1, reason: errStepState.Error()}
+	}
+}
+
+// resumeStep ends an orphan step after a restart and reports the stored
+// state once. It never starts the step again.
+func (r *phaseRun) resumeStep(ctx context.Context, step *protocol.Step, st StepState) stepResult {
+	switch st.State {
+	case stepDone:
+		if st.Reported {
+			return stepResult{exitCode: st.ExitCode, reason: st.Reason}
+		}
+
+		return r.reportStored(ctx, step, st)
+	case stepStarting, stepRunning:
+		if st.State == stepRunning {
+			r.endOrphan(&st)
+		}
+
+		st.State = stepDone
+		st.ExitCode = -1
+		st.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
+		if st.Reason == "" {
+			st.Reason = "the launcher restarted while the step ran"
+		}
+
+		if err := r.store.Store(step.Name, st); err != nil {
+			r.log.WarnContext(ctx, "store the local step state", slog.String("step", step.Name), slog.Any("error", err))
+		}
+
+		return r.reportStored(ctx, step, st)
+	default:
+		return stepResult{exitCode: -1, reason: errStepState.Error()}
+	}
+}
+
+// freshStep records the begin of the step, runs it, sends its log and
+// records its end.
+func (r *phaseRun) freshStep(ctx context.Context, step *protocol.Step) stepResult {
+	if err := r.authorizeClaimAtUse(r.claim); err != nil {
+		r.markLost()
+
+		return stepResult{exitCode: -1, reason: claimLostReason}
 	}
 
 	logs := newLogSink(ctx, r, step.Name)
@@ -57,6 +126,27 @@ func (r *phaseRun) runStep(ctx context.Context, step *protocol.Step) stepResult 
 	}
 
 	started := time.Now()
+	st := StepState{
+		Name: step.Name, State: stepStarting, ExitCode: -1, Reason: "",
+		StartedAt: started.UTC().Format(time.RFC3339Nano), FinishedAt: "", NextLogSeq: 0, LogChunks: 0,
+		LogSHA256: "", LogNotStore: false, Pid: 0, PidStart: "", BootID: "", Reported: false,
+	}
+	if err := r.store.Store(step.Name, st); err != nil {
+		r.refuse(ctx, step.Name, err.Error())
+
+		return stepResult{exitCode: -1, reason: errStepState.Error()}
+	}
+
+	logs.persist = func(seq, chunks int, sum string) error {
+		return r.updateStepState(step.Name, func(cur *StepState) error {
+			cur.State = stepRunning
+			cur.NextLogSeq = seq
+			cur.LogChunks = chunks
+			cur.LogSHA256 = sum
+
+			return nil
+		})
+	}
 
 	stopFlush := logs.flushEvery(r.flushEvery())
 	res := r.execStep(ctx, step, masker)
@@ -68,24 +158,214 @@ func (r *phaseRun) runStep(ctx context.Context, step *protocol.Step) stepResult 
 	stopFlush()
 	logs.flush()
 
+	logErr := logs.errValue()
+	res = r.finishStep(ctx, step, st, res, logs, logErr)
+
+	return res
+}
+
+// finishStep stores the done state of the step and reports it, unless the
+// claim is lost.
+func (r *phaseRun) finishStep(
+	ctx context.Context, step *protocol.Step, st StepState, res stepResult, logs *logSink, logErr error,
+) stepResult {
+	if logErr != nil && res.reason == "" {
+		res.reason = logErr.Error()
+	}
+
+	st.State = stepDone
+	st.ExitCode = res.exitCode
+	st.Reason = res.reason
+	st.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	st.NextLogSeq = logs.chunks
+	st.LogChunks = logs.chunks
+	st.LogSHA256 = logs.sum()
+	st.LogNotStore = logErr != nil
+
+	if err := r.store.Store(step.Name, st); err != nil {
+		r.log.WarnContext(ctx, "store the local step state", slog.String("step", step.Name), slog.Any("error", err))
+	}
+
 	if r.isLost() {
 		return res
 	}
 
+	return r.reportStored(ctx, step, st)
+}
+
+// reportStored reports the stored end of a step once, then marks it as
+// reported in the local state.
+func (r *phaseRun) reportStored(ctx context.Context, step *protocol.Step, st StepState) stepResult {
+	if err := r.authorizeClaimAtUse(r.claim); err != nil {
+		r.markLost()
+
+		return stepResult{exitCode: -1, reason: claimLostReason}
+	}
+
 	end := protocol.StepEnd{
-		ExitCode: res.exitCode, StartedAt: started.UTC(), FinishedAt: time.Now().UTC(),
-		LogChunks: logs.chunks, LogSHA256: logs.sum(),
+		ExitCode: st.ExitCode, StartedAt: parseTime(st.StartedAt), FinishedAt: parseTime(st.FinishedAt),
+		LogChunks: st.LogChunks, LogSHA256: st.LogSHA256,
 	}
 
 	if err := r.retry(ctx, func() error { return r.sess.EndStep(ctx, step.Name, end) }); err != nil {
 		return r.callFailed("record the end of the step", err)
 	}
 
-	if logs.err != nil && res.reason == "" {
-		res.reason = "the log of the step could not be stored"
+	st.Reported = true
+	if err := r.store.Store(step.Name, st); err != nil {
+		r.log.WarnContext(ctx, "store the local step state", slog.String("step", step.Name), slog.Any("error", err))
 	}
 
-	return res
+	if st.LogNotStore && st.Reason == "" {
+		st.Reason = errLogNotStored.Error()
+	}
+
+	return stepResult{exitCode: st.ExitCode, reason: st.Reason}
+}
+
+// parseTime reads a stored time; a missing or bad time is the zero time.
+func parseTime(s string) time.Time {
+	if s == "" {
+		return time.Time{}
+	}
+
+	t, err := time.Parse(time.RFC3339Nano, s)
+	if err != nil {
+		return time.Time{}
+	}
+
+	return t
+}
+
+// authorizeClaimAtUse checks that the session still names the claim that the
+// step writes under.
+func (r *phaseRun) authorizeClaimAtUse(claim string) error {
+	key, err := r.sess.ClaimKey()
+	if err != nil || key == "" || key != claim {
+		return claimLostReasonError
+	}
+
+	return nil
+}
+
+// claimLostReasonError is the error of a step whose claim check fails.
+var claimLostReasonError = errors.New("the claim of the step is lost")
+
+// updateStepState reads the state of the step, changes it through change,
+// and stores it.
+func (r *phaseRun) updateStepState(name string, change func(*StepState) error) error {
+	st, err := r.store.Load(name)
+	if err != nil {
+		return err
+	}
+
+	if err = change(&st); err != nil {
+		return err
+	}
+
+	return r.store.Store(name, st)
+}
+
+// onStart stores the identity of the process that just started. It fails
+// when the launcher cannot read or store that identity.
+func (r *phaseRun) onStart(name string, pid int) error {
+	ident, err := r.processIdent(pid)
+	if err != nil {
+		return fmt.Errorf("%w: read the start identity: %w", errStepState, err)
+	}
+
+	err = r.updateStepState(name, func(st *StepState) error {
+		st.State = stepRunning
+		st.Pid = pid
+		st.PidStart = ident.bootID + ":" + ident.start
+		st.BootID = ident.bootID
+
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("%w: %w", errStepState, err)
+	}
+
+	return nil
+}
+
+// waitStarted starts cmd, stores the identity of the process, and kills the
+// process group at once when the identity cannot be stored.
+func (r *phaseRun) waitStarted(name string, cmd *exec.Cmd) error {
+	started := make(chan error, 1)
+
+	go func() {
+		if err := cmd.Start(); err != nil {
+			started <- err
+
+			return
+		}
+
+		started <- r.onStart(name, cmd.Process.Pid)
+	}()
+
+	t := time.NewTimer(startWait)
+	defer t.Stop()
+
+	select {
+	case err := <-started:
+		if err != nil && cmd.Process != nil {
+			r.killGroup(cmd.Process.Pid, syscall.SIGKILL)
+		}
+
+		return err
+	case <-t.C:
+		if cmd.Process != nil {
+			r.killGroup(cmd.Process.Pid, syscall.SIGKILL)
+		}
+
+		return fmt.Errorf("%w: the step did not start in %v", errStepState, startWait)
+	}
+}
+
+// endOrphan kills the process group of a step that ran before a restart. It
+// kills only a process whose start identity is the stored identity.
+func (r *phaseRun) endOrphan(st *StepState) {
+	if st.Pid <= 0 {
+		return
+	}
+
+	members, err := r.groupMembers(st.Pid)
+	if err != nil {
+		r.log.Warn("scan the process group of the step", slog.Int("pid", st.Pid), slog.Any("error", err))
+	}
+
+	for _, pid := range members {
+		ident, err := r.processIdent(pid)
+		if err == nil && ident.bootID == st.BootID && ident.bootID+":"+ident.start == st.PidStart {
+			r.killGroup(st.Pid, syscall.SIGKILL)
+
+			return
+		}
+	}
+
+	if ident, err := r.processIdent(st.Pid); err == nil &&
+		ident.bootID == st.BootID && ident.bootID+":"+ident.start == st.PidStart {
+		r.killGroup(st.Pid, syscall.SIGKILL)
+	}
+}
+
+// groupMembers returns the members of the process group pgid.
+func (r *phaseRun) groupMembers(pgid int) ([]int, error) {
+	root, err := os.OpenRoot("/proc")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+
+	return scanGroupMembers(root, pgid)
+}
+
+// refuse writes the audit record of a refused step.
+func (r *phaseRun) refuse(ctx context.Context, step, reason string) {
+	if err := r.audit.RecordStepRefusal(ctx, r.claim, step, reason); err != nil {
+		r.log.WarnContext(ctx, "record the refusal of a step", slog.String("step", step), slog.Any("error", err))
+	}
 }
 
 // callFailed records a lost claim, or returns the reason of a failed call.
@@ -211,9 +491,20 @@ func (r *phaseRun) execStep(ctx context.Context, step *protocol.Step, log launch
 
 	cmd.Stdout, cmd.Stderr = pw, pw
 
-	if err = cmd.Start(); err != nil {
+	if err = r.waitStarted(step.Name, cmd); err != nil {
 		r.closeFile(pr)
 		r.closeFile(pw)
+
+		if cmd.Process != nil {
+			_ = cmd.Wait()
+		}
+
+		if errors.Is(err, errStepState) {
+			r.note(log, errStepState.Error())
+
+			return stepResult{exitCode: -1, reason: errStepState.Error()}
+		}
+
 		r.note(log, "the program of the step did not start")
 
 		return stepResult{exitCode: -1, reason: "the program of the step did not start"}
@@ -279,7 +570,12 @@ func (r *phaseRun) killGroup(pid int, sig syscall.Signal) {
 		return
 	}
 
-	if err := syscall.Kill(-pid, sig); err != nil && !errors.Is(err, syscall.ESRCH) {
+	kill := syscall.Kill
+	if r.kill != nil {
+		kill = r.kill
+	}
+
+	if err := kill(-pid, sig); err != nil && !errors.Is(err, syscall.ESRCH) {
 		r.log.Warn("signal the process group of a step", slog.Int("pid", pid), slog.Any("error", err))
 	}
 }

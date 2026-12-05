@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"hash"
 	"log/slog"
 	"sync"
@@ -20,10 +21,13 @@ import (
 // what the server holds.
 type logSink struct {
 	// put stores the chunk seq, with its retries.
-	put  func(seq int, chunk []byte) error
-	run  *phaseRun
-	step string
-	size int
+	put func(seq int, chunk []byte) error
+	// persist stores the next log sequence, the chunk count and the running
+	// hash after the server acknowledged a chunk.
+	persist func(seq, chunks int, sum string) error
+	run     *phaseRun
+	step    string
+	size    int
 
 	mu     sync.Mutex
 	buf    []byte
@@ -45,7 +49,8 @@ func newLogSink(ctx context.Context, r *phaseRun, step string) *logSink {
 		put: func(seq int, chunk []byte) error {
 			return r.retry(ctx, func() error { return r.sess.PutLog(ctx, step, seq, chunk) })
 		},
-		run: r, step: step, size: size, mu: sync.Mutex{}, buf: nil, chunks: 0, bytes: 0,
+		persist: nil,
+		run:     r, step: step, size: size, mu: sync.Mutex{}, buf: nil, chunks: 0, bytes: 0,
 		hash: sha256.New(), err: nil, capped: false,
 	}
 }
@@ -123,7 +128,7 @@ func (s *logSink) send(chunk []byte) {
 	data := append([]byte(nil), chunk...)
 
 	if err := s.put(s.chunks, data); err != nil {
-		s.err = err
+		s.err = fmt.Errorf("%w: %w", errLogNotStored, err)
 
 		if errors.Is(err, session.ErrClaimLost) {
 			s.run.markLost()
@@ -140,6 +145,23 @@ func (s *logSink) send(chunk []byte) {
 	// stores the log that the launcher sent. It is not a password hash: it
 	// covers the masked log, which holds no secret value.
 	s.hash.Write(data)
+
+	if s.persist == nil {
+		return
+	}
+
+	sum := hex.EncodeToString(s.hash.Sum(nil))
+	if err := s.persist(s.chunks, s.chunks, sum); err != nil {
+		s.err = fmt.Errorf("%w: %w", errStepState, err)
+	}
+}
+
+// errValue returns the first error of the log, or nil.
+func (s *logSink) errValue() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.err
 }
 
 // sum returns the hex SHA-256 of the stored log, or "" for a log with no

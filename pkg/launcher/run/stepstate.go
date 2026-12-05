@@ -1,0 +1,393 @@
+package run
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"strconv"
+	"strings"
+
+	"opendustpan.org/opendustpan/pkg/job"
+)
+
+// The states of a local step state file.
+const (
+	stepStarting = "starting"
+	stepRunning  = "running"
+	stepDone     = "done"
+)
+
+// Step state errors.
+var (
+	// ErrStepID reports a step name that the store must not use as a file
+	// name. The name rule is the rule of job.ValidStepName.
+	ErrStepID = errors.New("the step ID is not valid")
+	// ErrStepState reports a step state file that holds a value that the
+	// launcher did not store.
+	ErrStepState = errors.New("the local step state is not valid")
+)
+
+// StepState is the durable state of one step. The launcher stores it in the
+// steps directory of its work directory, one file for each step.
+type StepState struct {
+	Name        string `json:"name"`
+	State       string `json:"state"`
+	ExitCode    int    `json:"exitCode"`
+	Reason      string `json:"reason,omitempty"`
+	StartedAt   string `json:"startedAt,omitempty"`
+	FinishedAt  string `json:"finishedAt,omitempty"`
+	NextLogSeq  int    `json:"nextLogSeq"`
+	LogChunks   int    `json:"logChunks"`
+	LogSHA256   string `json:"logSha256,omitempty"`
+	LogNotStore bool   `json:"logNotStored,omitempty"`
+	Pid         int    `json:"pid,omitempty"`
+	PidStart    string `json:"pidStart,omitempty"`
+	BootID      string `json:"bootID,omitempty"`
+	Reported    bool   `json:"reported,omitempty"`
+}
+
+// StepStore keeps the local step state files inside one directory. Every
+// file call goes through the os.Root of that directory, and every name is
+// checked with job.ValidStepName first.
+type StepStore struct {
+	root *os.Root
+}
+
+// NewStepState returns the store of the step state files in root. The caller
+// owns root and closes it after the store.
+func NewStepState(root *os.Root) *StepStore {
+	return &StepStore{root: root}
+}
+
+// Close closes the root of the store.
+func (s *StepStore) Close() error {
+	return s.root.Close()
+}
+
+// fileName returns the file name of the step name, or ErrStepID.
+func (s *StepStore) fileName(name string) (string, error) {
+	// Defense in depth: the caller checks the name of the step too; this
+	// check stays so that a hostile name never reaches the file system.
+	if !job.ValidStepName(name) {
+		return "", fmt.Errorf("%w: %q", ErrStepID, name)
+	}
+
+	return name, nil
+}
+
+// Load reads the state of the step called name. A missing file returns an
+// error that wraps os.ErrNotExist.
+func (s *StepStore) Load(name string) (StepState, error) {
+	file, err := s.fileName(name)
+	if err != nil {
+		return StepState{}, err
+	}
+
+	f, err := s.root.Open(file)
+	if err != nil {
+		return StepState{}, fmt.Errorf("open the state of step %q: %w", name, err)
+	}
+	defer func() { _ = f.Close() }()
+
+	dec := json.NewDecoder(f)
+	dec.DisallowUnknownFields()
+
+	var st StepState
+	if err = dec.Decode(&st); err != nil {
+		return StepState{}, fmt.Errorf("%w: step %q: %w", ErrStepState, name, err)
+	}
+
+	if err = st.validate(); err != nil {
+		return StepState{}, fmt.Errorf("step %q: %w", name, err)
+	}
+
+	return st, nil
+}
+
+// Store writes the state of the step called name.
+func (s *StepStore) Store(name string, st StepState) error {
+	file, err := s.fileName(name)
+	if err != nil {
+		return err
+	}
+
+	st.Name = name
+	if err = st.validate(); err != nil {
+		return fmt.Errorf("step %q: %w", name, err)
+	}
+
+	raw, err := json.Marshal(st)
+	if err != nil {
+		return fmt.Errorf("encode the state of step %q: %w", name, err)
+	}
+
+	f, err := s.root.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return fmt.Errorf("open the state of step %q for writing: %w", name, err)
+	}
+
+	if _, err = f.Write(raw); err != nil {
+		_ = f.Close()
+
+		return fmt.Errorf("write the state of step %q: %w", name, err)
+	}
+
+	if err = f.Close(); err != nil {
+		return fmt.Errorf("close the state of step %q: %w", name, err)
+	}
+
+	return nil
+}
+
+// Remove removes the state file of the step called name. A missing file is
+// not an error.
+func (s *StepStore) Remove(name string) error {
+	file, err := s.fileName(name)
+	if err != nil {
+		return err
+	}
+
+	if err = s.root.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove the state of step %q: %w", name, err)
+	}
+
+	return nil
+}
+
+// validate checks the values of a state file. A value that the launcher did
+// not store fails closed.
+func (s StepState) validate() error {
+	if !job.ValidStepName(s.Name) {
+		return fmt.Errorf("%w: name %q", ErrStepID, s.Name)
+	}
+
+	switch s.State {
+	case stepStarting, stepRunning, stepDone:
+	default:
+		return fmt.Errorf("%w: state %q", ErrStepState, s.State)
+	}
+
+	if s.ExitCode < -1 || s.ExitCode > 255 {
+		return fmt.Errorf("%w: exit code %d", ErrStepState, s.ExitCode)
+	}
+
+	if s.NextLogSeq < 0 || s.LogChunks < 0 || s.NextLogSeq < s.LogChunks {
+		return fmt.Errorf("%w: log sequence %d and %d chunks", ErrStepState, s.NextLogSeq, s.LogChunks)
+	}
+
+	if s.LogSHA256 != "" && !validSum(s.LogSHA256) {
+		return fmt.Errorf("%w: log hash", ErrStepState)
+	}
+
+	if s.Pid < 0 {
+		return fmt.Errorf("%w: pid %d", ErrStepState, s.Pid)
+	}
+
+	if s.BootID != "" && !validBootID(s.BootID) {
+		return fmt.Errorf("%w: boot ID", ErrStepState)
+	}
+
+	if s.PidStart != "" {
+		if _, ok := bootIDIn(s.PidStart); !ok {
+			return fmt.Errorf("%w: process start", ErrStepState)
+		}
+
+		if _, ok := startIn(s.PidStart); !ok {
+			return fmt.Errorf("%w: process start", ErrStepState)
+		}
+	}
+
+	return nil
+}
+
+// validSum reports whether s is a lowercase hex SHA-256.
+func validSum(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+
+	for i := range len(s) {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+
+	return true
+}
+
+// validBootID reports whether s is a boot ID: 1 to 64 lowercase hex digits
+// and hyphens. A slash or a dot would change the meaning of a path or a
+// file name, so the check refuses both.
+func validBootID(s string) bool {
+	if s == "" || len(s) > 64 {
+		return false
+	}
+
+	for i := range len(s) {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') && c != '-' {
+			return false
+		}
+	}
+
+	return true
+}
+
+// bootIDIn returns the boot ID of the stored process start, which has the
+// form "<boot ID>:<start time>".
+func bootIDIn(pidStart string) (string, bool) {
+	boot, _, ok := strings.Cut(pidStart, ":")
+	if !ok || !validBootID(boot) {
+		return "", false
+	}
+
+	return boot, true
+}
+
+// startIn returns the start time of the stored process start.
+func startIn(pidStart string) (string, bool) {
+	_, start, ok := strings.Cut(pidStart, ":")
+	if !ok || start == "" {
+		return "", false
+	}
+
+	for i := range len(start) {
+		if start[i] < '0' || start[i] > '9' {
+			return "", false
+		}
+	}
+
+	return start, true
+}
+
+// processIdentity is the identity of one process: the boot and the start
+// time that tell it from a process with the same ID after a restart.
+type processIdentity struct {
+	bootID string
+	start  string
+}
+
+// readProcessIdentity reads the identity of pid from /proc.
+func readProcessIdentity(pid int) (processIdentity, error) {
+	if pid <= 0 {
+		return processIdentity{}, fmt.Errorf("%w: pid %d", ErrStepState, pid)
+	}
+
+	boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		return processIdentity{}, fmt.Errorf("read the boot ID: %w", err)
+	}
+
+	bootID := strings.TrimSpace(string(boot))
+	if !validBootID(bootID) {
+		return processIdentity{}, fmt.Errorf("%w: boot ID", ErrStepState)
+	}
+
+	root, err := os.OpenRoot("/proc")
+	if err != nil {
+		return processIdentity{}, fmt.Errorf("open /proc: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+
+	_, start, err := readGroupAndStart(root, pid)
+	if err != nil {
+		return processIdentity{}, err
+	}
+
+	return processIdentity{bootID: bootID, start: start}, nil
+}
+
+// readGroupAndStart reads the process group and the start time of pid from
+// its stat file below root.
+func readGroupAndStart(root *os.Root, pid int) (int, string, error) {
+	if pid <= 0 {
+		return 0, "", fmt.Errorf("%w: pid %d", ErrStepState, pid)
+	}
+
+	f, err := root.Open(strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		return 0, "", err
+	}
+	defer func() { _ = f.Close() }()
+
+	raw, err := io.ReadAll(f)
+	if err != nil {
+		return 0, "", err
+	}
+
+	group, start, ok := parseStat(raw)
+	if !ok {
+		return 0, "", fmt.Errorf("%w: stat of pid %d", ErrStepState, pid)
+	}
+
+	return group, start, nil
+}
+
+// parseStat returns the process group and the start time of a stat file.
+func parseStat(raw []byte) (int, string, bool) {
+	i := bytes.LastIndexByte(raw, ')')
+	if i < 0 || i+1 >= len(raw) {
+		return 0, "", false
+	}
+
+	fields := strings.Fields(string(raw[i+1:]))
+	// fields[0] is the state, fields[2] the process group, and fields[19]
+	// the start time of the process.
+	if len(fields) < 20 {
+		return 0, "", false
+	}
+
+	group, err := strconv.Atoi(fields[2])
+	if err != nil || group <= 0 {
+		return 0, "", false
+	}
+
+	return group, fields[19], true
+}
+
+// scanGroupMembers returns the process IDs of root whose process group is
+// pgid. A failed read of a stat file fails the whole scan: a partial list
+// could let an orphan run. A process that ended during the scan is skipped.
+func scanGroupMembers(root *os.Root, pgid int) ([]int, error) {
+	if pgid <= 0 {
+		return nil, nil
+	}
+
+	entries, err := fs.ReadDir(root.FS(), ".")
+	if err != nil {
+		return nil, err
+	}
+
+	members := make([]int, 0, len(entries))
+
+	for _, entry := range entries {
+		pid, err := strconv.Atoi(entry.Name())
+		if err != nil {
+			continue
+		}
+
+		if pid <= 0 {
+			continue
+		}
+
+		group, _, err := readGroupAndStart(root, pid)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+
+			return nil, err
+		}
+
+		if group == pgid {
+			members = append(members, pid)
+		}
+	}
+
+	return members, nil
+}

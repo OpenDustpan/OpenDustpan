@@ -6,6 +6,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -26,6 +28,9 @@ var version = "dev"
 
 // helperFailed is the exit code of a helper call that failed.
 const helperFailed = 1
+
+// runLauncher runs one phase. A test replaces it to observe the call.
+var runLauncher = run.Run
 
 func main() {
 	os.Exit(int(launch(os.Args, os.Stderr)))
@@ -105,6 +110,17 @@ func helperMode(args *launcher.Args, log *slog.Logger) launcher.ExitCode {
 
 // runMode runs one claimed phase.
 func runMode(args *launcher.Args, log *slog.Logger) launcher.ExitCode {
+	state, code := prepareStepState(args.WorkDir, log)
+	if code != launcher.ExitOK {
+		return code
+	}
+
+	defer func() {
+		if err := state.Close(); err != nil {
+			log.Error("close the step state directory", slog.Any("error", err))
+		}
+	}()
+
 	// No descriptor that the launcher inherits reaches a step. The handoff
 	// pipe on descriptor 3 stays open until the launcher reads it.
 	first := launcher.HandoffFD
@@ -152,10 +168,69 @@ func runMode(args *launcher.Args, log *slog.Logger) launcher.ExitCode {
 
 	client := &session.Client{Server: args.Server, Transport: transport, Release: release(), Now: nil}
 
-	return run.Run(context.Background(), &run.Config{
+	return runLauncher(context.Background(), &run.Config{
 		Client: client, Handoff: handoff, WorkDir: args.WorkDir, Path: os.Getenv("PATH"), Logger: log, Stop: stop,
 		Grace: nil, RenewEvery: 0, ChunkSize: 0, FlushEvery: 0, Retry: 0, Sleep: nil,
+		StepState: state, Audit: logAudit{log: log},
 	})
+}
+
+// prepareStepState opens the step state store below workDir. It returns the
+// sandbox exit code when it cannot, with no step run.
+func prepareStepState(workDir string, log *slog.Logger) (*run.StepStore, launcher.ExitCode) {
+	state, err := newStepState(workDir)
+	if err != nil {
+		log.Error("prepare the step state directory",
+			slog.String("work-dir", workDir), slog.Any("error", err))
+
+		return nil, launcher.ExitSandbox
+	}
+
+	return state, launcher.ExitOK
+}
+
+// newStepState opens workDir with an os root, makes the steps directory in
+// it, and returns the store on that directory. The launcher never creates
+// workDir.
+func newStepState(workDir string) (*run.StepStore, error) {
+	if !filepath.IsAbs(workDir) {
+		return nil, fmt.Errorf("the work directory %q is not an absolute path; set --work-dir", workDir)
+	}
+
+	if filepath.Clean(workDir) == string(filepath.Separator) {
+		return nil, fmt.Errorf("the work directory %q is the root; set --work-dir", workDir)
+	}
+
+	work, err := os.OpenRoot(workDir)
+	if err != nil {
+		return nil, fmt.Errorf("open the work directory %q, and set --work-dir: %w", workDir, err)
+	}
+	defer func() { _ = work.Close() }()
+
+	if err = work.Mkdir("steps", launcher.ModeDir); err != nil && !errors.Is(err, os.ErrExist) {
+		return nil, fmt.Errorf("make the steps directory in %q: %w", workDir, err)
+	}
+
+	steps, err := work.OpenRoot("steps")
+	if err != nil {
+		return nil, fmt.Errorf("open the steps directory in %q: %w", workDir, err)
+	}
+
+	return run.NewStepState(steps), nil
+}
+
+// logAudit writes the refusal of a step to the launcher log.
+type logAudit struct {
+	log *slog.Logger
+}
+
+// RecordStepRefusal writes one record with the claim, the step and the
+// reason.
+func (a logAudit) RecordStepRefusal(ctx context.Context, claim, step, reason string) error {
+	a.log.WarnContext(ctx, "refuse the step",
+		slog.String("claim", claim), slog.String("step", step), slog.String("reason", reason))
+
+	return nil
 }
 
 // readHandoff reads the handoff token through the handoff h. It reads a

@@ -84,6 +84,8 @@ type fakeServer struct {
 	// without the lock, so that a renewal is answered while it waits. A
 	// non-nil answer replaces the default answer.
 	begin func(name string) *session.Response
+	// logAnswer replaces the answer to a log chunk when it is not nil.
+	logAnswer func(name string, seq int) *session.Response
 	// finishAnswer replaces the answer to the finish when it is not nil.
 	finishAnswer *session.Response
 	renewals     int
@@ -102,7 +104,7 @@ func newFake(steps ...protocol.Step) *fakeServer {
 			ServerURL: server, Source: nil, Steps: steps, Plan: nil, GitCredentials: "none", GitHelper: "",
 			Profile: "",
 		},
-		openAnswer: nil, renew: nil, begin: nil, finishAnswer: nil, renewals: 0, begun: nil,
+		openAnswer: nil, renew: nil, begin: nil, logAnswer: nil, finishAnswer: nil, renewals: 0, begun: nil,
 		logs: map[string][][]byte{}, ends: map[string]protocol.StepEnd{}, finish: nil, finishes: 0,
 	}
 }
@@ -237,6 +239,12 @@ func (f *fakeServer) step(req *session.Request) (*session.Response, error) {
 			return refusal(400, protocol.ErrorInvalid), nil
 		}
 
+		if f.logAnswer != nil {
+			if answer := f.logAnswer(name, seq); answer != nil {
+				return answer, nil
+			}
+		}
+
 		f.logs[name] = append(f.logs[name], bytes.Clone(req.Body))
 	default:
 		return refusal(404, protocol.ErrorNotFound), nil
@@ -278,11 +286,76 @@ func (b *lockedBuffer) String() string {
 	return b.buf.String()
 }
 
+// auditRefusal is one refusal that the test audit recorded.
+type auditRefusal struct {
+	claim  string
+	step   string
+	reason string
+}
+
+// recordingAudit records each refusal in memory.
+type recordingAudit struct {
+	mu    sync.Mutex
+	calls []auditRefusal
+}
+
+// RecordStepRefusal records one refusal.
+func (a *recordingAudit) RecordStepRefusal(_ context.Context, claim, step, reason string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	a.calls = append(a.calls, auditRefusal{claim: claim, step: step, reason: reason})
+
+	return nil
+}
+
+// refusals returns the recorded refusals.
+func (a *recordingAudit) refusals() []auditRefusal {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	return slices.Clone(a.calls)
+}
+
+// stepStore returns the step store of workDir, and makes the steps directory.
+func stepStore(t *testing.T, workDir string) *run.StepStore {
+	t.Helper()
+
+	work, err := os.OpenRoot(workDir)
+	if err != nil {
+		t.Fatalf("open the work directory: %v", err)
+	}
+
+	if err = work.Mkdir("steps", 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+		t.Fatalf("make the steps directory: %v", err)
+	}
+
+	steps, err := work.OpenRoot("steps")
+	if err != nil {
+		t.Fatalf("open the steps directory: %v", err)
+	}
+
+	if err = work.Close(); err != nil {
+		t.Fatalf("close the work directory: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if closeErr := steps.Close(); closeErr != nil {
+			t.Errorf("close the steps directory: %v", closeErr)
+		}
+	})
+
+	return run.NewStepState(steps)
+}
+
 // runConfig is the configuration of a run and the buffer of its messages.
 type runConfig struct {
 	*run.Config
 
 	messages *lockedBuffer
+	workDir  string
+	store    *run.StepStore
+	audit    *recordingAudit
 }
 
 // config returns the configuration of a run against f.
@@ -290,14 +363,17 @@ func config(t *testing.T, f *fakeServer) runConfig {
 	t.Helper()
 
 	messages := &lockedBuffer{mu: sync.Mutex{}, buf: bytes.Buffer{}}
+	workDir := t.TempDir()
+	audit := &recordingAudit{mu: sync.Mutex{}, calls: nil}
+	store := stepStore(t, workDir)
 
-	return runConfig{messages: messages, Config: &run.Config{
+	return runConfig{messages: messages, workDir: workDir, store: store, audit: audit, Config: &run.Config{
 		Client:  &session.Client{Server: server, Transport: f, Release: "0.0.1", Now: nil},
-		Handoff: handoff, WorkDir: t.TempDir(), Path: os.Getenv("PATH"), Stop: nil,
+		Handoff: handoff, WorkDir: workDir, Path: os.Getenv("PATH"), Stop: nil,
 		Logger:     slog.New(slog.NewTextHandler(messages, nil)),
 		Grace:      func(bool) time.Duration { return 2 * time.Second },
 		RenewEvery: 50 * time.Millisecond, ChunkSize: 0, FlushEvery: 50 * time.Millisecond, Retry: time.Millisecond,
-		Sleep: nil,
+		Sleep: nil, StepState: store, Audit: audit,
 	}}
 }
 

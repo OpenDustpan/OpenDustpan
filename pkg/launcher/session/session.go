@@ -254,6 +254,16 @@ func Open(ctx context.Context, c *Client, handoff string) (*Session, error) {
 	}, nil
 }
 
+// ClaimKey returns the key of the claim that the session runs: its job and
+// its phase. It fails when the assignment names no valid job or phase.
+func (s *Session) ClaimKey() (string, error) {
+	if !job.ValidStepName(s.Assignment.Job) || !job.ValidStepName(s.Assignment.Phase) {
+		return "", fmt.Errorf("%w: the assignment names no valid claim", ErrInvalid)
+	}
+
+	return s.Assignment.Job + "/" + s.Assignment.Phase, nil
+}
+
 // HTTP methods and statuses that the protocol uses. The package names them
 // so that it links no HTTP package.
 const (
