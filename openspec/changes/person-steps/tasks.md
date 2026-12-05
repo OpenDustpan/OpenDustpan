@@ -111,8 +111,8 @@ An agent runs each step below when the capability lands. A person does not run i
 
 ## Move staged workflows into place
 
-- [ ] A person's step: move `.github-workflows-staging/ci.yml` into `.github/workflows/ci.yml` and push. Written by: ai-pr-links-spec-ready-change 2.3, ci-service-container-s3-suite 1.1, 2.1, 2.2, 4.1. Check: the workflows match and CI picks the file up.
-- [ ] A person's step: move `.github-workflows-staging/auto-regen.yml` into `.github/workflows/auto-regen.yml` and push. Written by: fix-auto-regen-push-and-resolve-starvation 1.2. Check: the workflows match and CI picks the file up.
-- [ ] A person's step: move `.github-workflows-staging/auto-regen-resolve.yml` into `.github/workflows/auto-regen-resolve.yml` and push. Written by: fix-auto-regen-push-and-resolve-starvation 1.3. Check: the workflows match and CI picks the file up.
-- [ ] A person's step: move `.github-workflows-staging/nightly-perf.yml` into `.github/workflows/nightly-perf.yml` and push. Written by: nightly-load-soak-fault-job 2.4. Check: the workflows match and CI picks the file up.
-- [ ] A person's step: move `.github-workflows-staging/upgrade-test.yml` into `.github/workflows/upgrade-test.yml` and push. Written by: upgrade-test-with-real-data 2.3. Check: the workflows match and CI picks the file up.
+The staging directory `.github-workflows-staging/` is removed. Only a Claude cloud session cannot push to `.github/workflows/`; a local session changes the workflows there directly. The workflow tasks of each change now name `.github/workflows/`.
+
+- [x] Move `ci.yml` into place. The changes of ci-service-container-s3-suite that were not live (the timeouts of the bucket step and the skip check of the S3 suite step) are in `.github/workflows/ci.yml`. ai-pr-links-spec-ready-change 2.3 was not in the staged copy and stays open in that change.
+- [x] Move `release.yml` into place. Done in the change that replaces the release scripts with `cmd/release` (release-tag-archives 2.4).
+- [x] auto-regen.yml, auto-regen-resolve.yml, nightly-perf.yml and upgrade-test.yml: the repository held no staged copy of them. Their tasks (fix-auto-regen-push-and-resolve-starvation 1.2 and 1.3, nightly-load-soak-fault-job 2.4, upgrade-test-with-real-data 2.3) now write `.github/workflows/` directly and stay open there.

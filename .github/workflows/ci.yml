@@ -424,9 +424,9 @@ jobs:
           AWS_SECRET_ACCESS_KEY: ${{ env.DUSTPAN_TEST_S3_SECRET_KEY }}
           AWS_DEFAULT_REGION: us-east-1
         run: |
-          if ! out=$(aws s3api create-bucket --endpoint-url "$DUSTPAN_TEST_S3_ENDPOINT" --bucket "$DUSTPAN_TEST_S3_BUCKET" 2>&1); then
+          if ! out=$(aws s3api create-bucket --endpoint-url "$DUSTPAN_TEST_S3_ENDPOINT" --region us-east-1 --cli-connect-timeout 2 --cli-read-timeout 5 --bucket "$DUSTPAN_TEST_S3_BUCKET" 2>&1); then
             case "$out" in
-              *BucketAlreadyOwnedByYou*) echo "bucket $DUSTPAN_TEST_S3_BUCKET exists" ;;
+              *BucketAlreadyOwnedByYou*|*BucketAlreadyExists*) echo "bucket $DUSTPAN_TEST_S3_BUCKET exists" ;;
               *) echo "$out" >&2; exit 1 ;;
             esac
           fi
@@ -440,13 +440,30 @@ jobs:
       # A skipped TestConformance passes the step above. This step runs the
       # suite again against the server of this job (no test cache) and fails
       # unless the top test passed. The pending cases of blobtest skip inside
-      # the suite and do not fail it. Shard 1 runs it and the build.
+      # the suite and do not fail it; any other skip fails the step. Shard 1
+      # runs it and the build.
       - name: The S3 suite ran and passed
         if: ${{ matrix.shard == 1 }}
         shell: bash
         run: |
           go test -count=1 -run '^TestConformance$' -v ./pkg/blob/s3/ | tee "$RUNNER_TEMP/s3-suite.log"
-          grep -q -E -x -- '--- PASS: TestConformance \([0-9.]+s\)' "$RUNNER_TEMP/s3-suite.log"
+          if ! grep -q -E -x -- '--- PASS: TestConformance \([0-9.]+s\)' "$RUNNER_TEMP/s3-suite.log"; then
+            echo "pkg/blob/s3 TestConformance did not pass" >&2
+            exit 1
+          fi
+          if ! grep -q -E -- '^ok[[:space:]]' "$RUNNER_TEMP/s3-suite.log"; then
+            echo "pkg/blob/s3 package result is not ok" >&2
+            exit 1
+          fi
+          # Only the pending cases of blobtest (pendingCases in
+          # pkg/blob/blobtest/blobtest.go) may skip. A case that skips for
+          # another reason, for example a missing bucket, fails the step.
+          # Change this list together with pendingCases.
+          pending='TestConformance/(second_put_on_one_key_replaces_it_or_fails_with_ErrExists|parallel_put_on_one_key_leaves_one_whole_object|get_during_a_replace_returns_the_whole_old_or_the_whole_new_object|failed_replace_leaves_the_old_object|delete_many_removes_every_key_and_backs_off_on_ErrThrottled)'
+          if grep -E -- '^[[:space:]]*--- SKIP: ' "$RUNNER_TEMP/s3-suite.log" | grep -v -E -- "^[[:space:]]*--- SKIP: ${pending} \([0-9.]+s\)$"; then
+            echo "pkg/blob/s3 holds a SKIP line outside the pending cases" >&2
+            exit 1
+          fi
       - name: Build
         if: ${{ matrix.shard == 1 }}
         run: go build ./cmd/opendustpan
