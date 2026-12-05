@@ -85,6 +85,9 @@ func dynamicEnvReadsAllowed() map[string]siteAllowance {
 		"internal/clientgen/conformance/process.go#Environ":           {passes, 1},
 		"internal/clientgen/conformance/goclient/goclient.go#Environ": {passes, 1},
 		"internal/clientgen/conformance/tsclient/tsclient.go#Environ": {passes, 1},
+		"internal/release/build.go#ExecToolchain.run": {
+			"the release tool runs go build and the release scripts with the environment of the person or job that runs the release, and adds only the build variables (CGO_ENABLED, GOOS, GOARCH); no server code uses it", 1,
+		},
 		"internal/testchild/testchild.go#Run": {
 			"the test child process inherits the environment of the test on purpose; no server code uses it", 1,
 		},
