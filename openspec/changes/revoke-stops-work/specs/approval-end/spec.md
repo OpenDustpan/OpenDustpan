@@ -74,23 +74,31 @@ When a standing approval ends, the server SHALL disable each standing object tha
 
 #### Scenario: run-of-an-ended-session
 - **WHEN** the Dusty session of a run ends
-- **THEN** the run ends at its next step or before its next tool call, and the server writes the stop reason of the run
+- **THEN** the run ends at its next step or before its next tool call with the stop reason `session-ended`, and the end entry names the cause of the session end
 
 ### Requirement: running-phase-follows-the-setting
 
-When an approval or a session ends while a job has a running phase, the server SHALL apply the installation setting of revocation during an apply, and SHALL show its effective value in the API.
+When an approval or a session ends while a job has a running phase, the server SHALL apply the installation setting of revocation during an apply, and SHALL show its effective value in the API. The setting SHALL be an enum with the values `finish-confirmed` and `stop-now`, and its default SHALL be `finish-confirmed`.
 
 #### Scenario: confirmed-phase-finishes
-- **WHEN** the setting has its recommended value and a phase that the person confirmed is running
+- **WHEN** the setting has the value `finish-confirmed` and a phase that the person confirmed is running
 - **THEN** the phase finishes and no new phase starts
 
 #### Scenario: unconfirmed-phase-stops
-- **WHEN** the setting has its recommended value and a phase that the person did not confirm is running
+- **WHEN** the setting has the value `finish-confirmed` and a phase that the person did not confirm is running
 - **THEN** the phase gets the refusal at its next call with the job token
 
+#### Scenario: stop-now-stops-a-confirmed-phase
+- **WHEN** the setting has the value `stop-now` and a phase that the person confirmed is running
+- **THEN** the phase gets the refusal at its next call with the job token, and no new phase starts
+
 #### Scenario: effective-value-in-the-api
-- **WHEN** a person reads the setting
-- **THEN** the answer shows the effective value and where it comes from
+- **WHEN** a person reads the setting and nobody set it
+- **THEN** the answer shows the effective value `finish-confirmed` and that it comes from the default
+
+#### Scenario: unknown-setting-value
+- **WHEN** an administrator sends a value of the setting that is not `finish-confirmed` or `stop-now`
+- **THEN** the server refuses the request, keeps the stored value and writes one denial entry
 
 ### Requirement: finished-results-stand
 
@@ -107,3 +115,43 @@ The server SHALL refuse a request of an agent to end an approval, an approval ru
 #### Scenario: agent-end-refused
 - **WHEN** an agent principal sends a request to end an approval, a rule or a session
 - **THEN** the server refuses it, changes no row and writes one denial entry
+
+### Requirement: end-takes-effect-at-once
+
+When an approval, a rule or a Dusty session ends, the server SHALL disable each standing object of it and SHALL cancel its queued work in the same transaction as the end. A fenced sweep SHALL end each object whose end time passed, and the store SHALL refuse a sweep write with a stale fence.
+
+#### Scenario: queued-work-canceled-in-the-end-transaction
+- **WHEN** a person ends an approval that has a queued job and a run trigger
+- **THEN** after the commit the job is canceled, the trigger is disabled with the reason `approval-ended`, and no claim picks up the job
+
+#### Scenario: end-by-time
+- **WHEN** the end time of an approval passes and the sweep runs
+- **THEN** the sweep ends the approval, disables its standing objects, cancels its queued work and writes one end entry with the cause `expired`
+
+#### Scenario: stale-sweep-fence
+- **WHEN** a sweep writes with a fence that a newer lease replaced
+- **THEN** the store refuses the write and no row changes
+
+### Requirement: end-needs-no-fresh-sign-in
+
+The server SHALL NOT ask for a fresh sign-in to end an approval, an approval rule or a Dusty session, with the fresh-authentication setting on or off.
+
+#### Scenario: end-with-fresh-authentication-on
+- **WHEN** `freshAuthEnabled` is on and the person ends an approval with no fresh step
+- **THEN** the server ends the approval and writes one end entry
+
+### Requirement: denial-disables-the-trigger
+
+When the server denies an agent step that a trigger started, it SHALL write one denial entry and SHALL disable that trigger in the same transaction. The disable SHALL write its own audit entry that names the server as the actor, the trigger, the denial entry and the reason.
+
+#### Scenario: first-denial-disables-the-trigger
+- **WHEN** the server denies a step that a run trigger started
+- **THEN** the trigger is disabled with the reason of the denial, one denial entry and one disable entry exist, and the disable entry names the server, the trigger, the denial entry and the reason
+
+#### Scenario: disabled-trigger-starts-nothing
+- **WHEN** a trigger that a denial disabled reaches its next fire time
+- **THEN** the server starts no job from it and writes no new denial entry
+
+#### Scenario: disable-entry-write-fails
+- **WHEN** the server cannot write the disable entry
+- **THEN** the step stays refused, the trigger is not changed, and the next start of the trigger is checked again

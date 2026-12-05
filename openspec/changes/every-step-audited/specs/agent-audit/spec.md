@@ -16,9 +16,17 @@ When a agent call is refused because no approval matches it or because its appro
 - **WHEN** an agent calls a tool that no approval matches, or after its approval or its Dusty session ended
 - **THEN** one denial entry exists that names the approval where known and the cause
 
+#### Scenario: unknown-approval
+- **WHEN** an agent call carries an approval ID that passes the ID format check but names no approval
+- **THEN** the server refuses the call, and one denial entry exists that stores the ID in `approvalID` and says "unknown approval"
+
+#### Scenario: malformed-approval-id
+- **WHEN** an agent call carries an approval ID that fails the ID format check
+- **THEN** the server refuses the call, and one denial entry exists that stores no part of the value and says "malformed approval ID"
+
 ### Requirement: invalid-reason-is-refused
 
-When a agent call carries a reason that `audit.ValidateReason` refuses, the server SHALL refuse the call with `audit.reason-invalid`, SHALL repeat nothing of the input and SHALL write no entry.
+The reason SHALL come from the call. When a agent call carries a reason that `audit.ValidateReason` refuses, the server SHALL refuse the call with `audit.reason-invalid`, SHALL repeat nothing of the input and SHALL write no entry.
 
 #### Scenario: invalid-reason
 - **WHEN** a agent call carries an invalid reason
@@ -30,7 +38,11 @@ When the audit append of a agent step fails, the server SHALL refuse the step wi
 
 #### Scenario: append-fails
 - **WHEN** the append of a agent step fails
-- **THEN** the step has no effect and no step entry exists
+- **THEN** the step has no effect, no step entry exists, and the server answers 503 with the NEW code `audit.entry-write-unavailable`
+
+#### Scenario: denial-append-fails
+- **WHEN** a agent call is refused and the append of its denial entry fails
+- **THEN** the call has no effect, and the server answers 503 with the NEW code `audit.entry-write-unavailable`
 
 ### Requirement: read-agent-entries
 

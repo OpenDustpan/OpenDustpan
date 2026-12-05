@@ -12,26 +12,33 @@ The user path this change must make work:
 
 1. **Console.** The person asks Dusty to propose a change for one unit, in a live Dusty session.
 2. **API.** Dusty writes a draft, with the person, the agent, the session, the approval ID and a key from the run, the turn and the call index. If no approval, rule or autonomy level allows the draft write, the person first answers the approval request (RFC 139 item 10).
-3. **Console.** The person confirms the draft. Only then does a change order exist (ADR 344 decision 2).
+3. **API.** The person lists the change orders of the namespace and reads the draft. The answer shows the state `draft`.
+4. **Console.** The person confirms the draft in `person-confirms`. Until then no review rule, approval, apply or gate treats it as a change order (ADR 344 decision 2, as ADR 406 amends it).
 
 Errors the person may hit, and the one command that helps:
 
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
 | The session ended before the draft, and nobody can answer | 403 with the reason `approval-unavailable` (RFC 139 item 9). Nothing is stored. | `GET /api/audit/entries` |
-| A deny rule, the ceiling or the grants of the person refuse the draft for the unit | Refused. The code is open question 4. Nothing is stored. | `GET /api/audit/entries` |
+| A deny rule, the ceiling or the grants of the person refuse the draft for the unit | 403 with the existing error code `access.denied` (ADR 406, D2-6). Nothing is stored. | `GET /api/audit/entries` |
+| The server cannot write the audit entry of the draft or of its denial | 503 with the NEW error code `audit.entry-write-unavailable` (ADR 406, D2-6). The server fails closed and stores nothing. | `GET /api/audit/check` |
 
 Evidence for the claims above:
 
 - No change order package exists on main. Proof: `ls pkg/changeorder` fails, and `rg -n 'changeorder' -g '*.go' pkg internal` finds no package of that name. The earlier draft of this change named an existing draft store, `changeorder.Service` and `CheckAgent`. None exists on main.
-- No draft state exists in the code or in an ADR. Proof: ADR 344 line 27: "This ADR does not decide the state of a draft, the tool in ADR 122, the action name or the audit entry. A later ADR decides them."
+- No draft state exists in the code. Proof: ADR 344 line 27: "This ADR does not decide the state of a draft, the tool in ADR 122, the action name or the audit entry. A later ADR decides them." ADR 406 (owner, 2026-12-05) is that later ADR.
+- No error code names a failed audit write. Proof: `docs/reference/tool-neutral-error-codes.md`, section "Audit API", lists `audit.entry-read-unavailable` (a read) and `audit.export-not-recorded` (an export) only.
 - A grant on a principal takes act-as actions only. Proof: `pkg/access/delegation_pin_test.go:58 (TestGrantOnAPrincipalTakesDelegationActionsOnly)`.
 
 ## What Changes
 
-- Dusty writes a draft of a change order for a unit, as a step of the action family `propose` (RFC 139 item 23). The draft names the person, the agent, the Dusty session and the approval ID, and carries the key of ADR 120 decision 11.
+- Dusty writes a draft of a change order for a unit, as a step of the action family `propose` (RFC 139 item 23). The draft is a change order in the state `draft`, not a separate record (ADR 406, D2-1, which amends ADR 344 decision 2). It names the person, the agent, the Dusty session and the approval ID, and carries the key of ADR 120 decision 11.
+- The draft write needs one action, `changeorder:draft` (NEW; ADR 406, D2-2). The server still checks the reach of the person on each unit of the draft.
 - The server runs the check order of RFC 139 item 8 at the draft write, with the grants of the person and the ceiling of Dusty (RFC 139 item 18). An ended session or approval allows nothing.
-- A draft is not a change order. The person confirms it in `person-confirms` (ADR 344 decision 2).
+- No review rule, approval, apply or gate treats a `draft` change order as a change order until the confirm. The person confirms it in `person-confirms` (ADR 344 decision 2, as ADR 406 amends it).
+- The list and read routes of change orders show the state, so a reader sees `draft`.
+- A draft stays after the Dusty session or the approval ends, and the person may confirm it (ADR 406, D2-3).
+- A refusal answers 403 `access.denied`. A failed audit write answers 503 with the NEW code `audit.entry-write-unavailable` and stores nothing (ADR 406, D2-6).
 - The draft write goes through the audit entry of `every-step-audited`.
 
 Out of scope:
@@ -56,7 +63,8 @@ Depends on:
 Where the path still costs the person time or surprises them:
 
 - The person sees the agent, the session, the approval and the person on the draft, so that they know whose draft they confirm.
-- A draft and the later change order use different words, so that the person knows which step they do.
+- The list and the read show the state `draft`, so that the person knows which step they do. A draft has no approve control and no apply control.
+- A draft outlives the session that made it, so the person does not lose work when they end a session.
 
 ## What main already does
 
@@ -73,8 +81,8 @@ Each quote is copied from the file in `docs/adr/`. The owner tags, the "Changed 
 - Decisions that apply: 1 and 2 (current). Changed by: -. Chain to the end: none. Current rule: this ADR. It changes ADR 190 decision 14.
 - Quote, decision 2: "The draft is not a change order until a person confirms it."
 - Quote: "This ADR does not decide the state of a draft, the tool in ADR 122, the action name or the audit entry. A later ADR decides them."
-- Effect: the draft state, the action name and the audit entry are open questions here, not decisions.
-- Conflict: none.
+- Effect: ADR 406 (owner, 2026-12-05) decides the draft state, the action names and the audit entry.
+- Conflict: decision 2 says that the draft "is not a change order". ADR 406 (D2-1) amends it: a draft is a change order in the state `draft`, and nothing treats it as a change order until the confirm. The owner made this amendment, so this change follows ADR 406.
 
 **ADR 354: Agent principals, delegation and the kind agent** (owner-tagged) with **RFC 121** (accepted by ADR 354 decision 6).
 
@@ -91,6 +99,16 @@ Each quote is copied from the file in `docs/adr/`. The owner tags, the "Changed 
 - Quote, decision 7: "Items 1 to 24 of the "Proposal" of RFC 139 apply."
 - Effect: RFC 139 item 23 makes `propose` an action family and keeps ADR 344. RFC 139 items 3 and 8 give the credential and the check of a draft write (open question 5 is answered).
 - Conflict: none.
+
+**ADR 406: Dusty ends, change-order drafts and agent audit** (owner, 2026-12-05). Another pull request writes this ADR now. It is not on main yet, so this check gives the decisions in short form and quotes no line.
+
+- Decisions that apply: D2-1, D2-2, D2-3 and D2-6.
+- D2-1: a draft is a change order in the state `draft`, not a separate record. This amends ADR 344 decision 2. No review rule, approval, apply or gate treats a `draft` change order as a change order until the confirm. The list and read routes show the state.
+- D2-2: one action for the draft write, and `changeorder:confirm` on the namespace. The server still checks the reach of the person on each unit.
+- D2-3: the draft stays after the session or the approval ends, and the person may confirm it.
+- D2-6: a refused draft gets 403 `access.denied`. A failed audit write gets a NEW 503 code and fails closed.
+- Effect: open questions 1 to 4 of the earlier draft are answered. The draft action name `changeorder:draft` is the name that this change proposes for the "one action" of D2-2. If ADR 406 gives another name, this change follows ADR 406.
+- Conflict: none. D2-1 amends ADR 344 decision 2 with the owner's word.
 
 **ADR 190: Change orders: an object above jobs** (decisions 4 and 14 are owner-tagged).
 
@@ -112,20 +130,14 @@ Each quote is copied from the file in `docs/adr/`. The owner tags, the "Changed 
 
 ## Open questions
 
-Open questions: 4, parked
-
-The questions below are not decided. No ADR line and no RFC line settles them. The owner decides each one.
-
-1. **Where does a draft live, and what is its state?** ADR 344 does not decide the state of a draft. The roadmap says "proposed". ADR 344 says that the draft is not a change order until a person confirms. Options:
-   - (a) A separate draft record in its own table. Cost: a second object that a person lists and cleans up.
-   - (b) A change order in a state `draft` that no review rule sees. Cost: ADR 344 says it is not a change order, and a state in the table says it is.
-   - Decides: the owner.
-2. **What are the action names and the routes of the draft?** ADR 344 leaves the action name open. The earlier draft invented `changeorder:confirm-draft` and a route. Options: (a) one action for the draft write; (b) an action for each action family. Cost of (b): more rows in the action family table of RFC 139 item 23. Decides: the owner.
-3. **What happens to a draft when the Dusty session or the approval of the draft ends before the confirm?** RFC 139 does not name a draft at the end of a session. Options: (a) the draft stays and the person may confirm it (the person is the proposer, RFC 121 decision 26); (b) the confirm refuses it; (c) the draft is canceled with a stop reason (NEW, proposed: `approval-ended`). Cost of (a): a person confirms work of an agent that they stopped. Cost of (b) and (c): lost work. Decides: the owner.
-4. **What is the error code when the check order or the grants refuse the draft for the unit?** Options: (a) reuse the standard 403 of the authorization check; (b) a NEW code. Decides: the owner.
+Open questions: none
 
 Questions considered and answered:
 
+- Where does a draft live, and what is its state? A change order in the state `draft`. Nothing treats it as a change order until the confirm, and the list and read routes show the state. ADR 406, D2-1, which amends ADR 344 decision 2.
+- What are the action names? One action for the draft write (`changeorder:draft`, NEW), and `changeorder:confirm` on the namespace. The server still checks the reach of the person on each unit. ADR 406, D2-2.
+- What happens to a draft when the session or the approval ends before the confirm? The draft stays, and the person may confirm it. ADR 406, D2-3.
+- What is the error code when the check order or the grants refuse the draft? 403 `access.denied`. A failed audit write gets the NEW 503 code `audit.entry-write-unavailable`. ADR 406, D2-6.
 - May Dusty approve? No. ADR 299 decision 35.
 - Who is the proposer? The person of the Dusty session (RFC 121 decision 26, ADR 402).
 - What credential does Dusty use to write the draft? None of its own. The run holds the session ID, and the server runs the check order of RFC 139 item 8 at each call (ADR 402 decision 7, RFC 139 items 3 and 8).
