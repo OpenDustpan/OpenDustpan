@@ -129,4 +129,23 @@ func TestLogSinkRefusesAChunkWithoutTheClaim(t *testing.T) {
 	if s.errValue() == nil {
 		t.Fatal("the sink kept no error")
 	}
+
+	// The claim refusal writes one audit entry with the claim and the step,
+	// so removing the refuse call leaves the stream stopped with no record.
+	audit, ok := r.audit.(*guardAudit)
+	if !ok {
+		t.Fatalf("audit type = %T, want *guardAudit", r.audit)
+	}
+
+	audit.mu.Lock()
+	calls := append([]string(nil), audit.calls...)
+	audit.mu.Unlock()
+
+	if len(calls) != 1 {
+		t.Fatalf("audit calls = %v, want one refusal of the claim", calls)
+	}
+
+	if calls[0] != "job-2/plan step "+claimLostReason {
+		t.Fatalf("audit call = %q, want the claim, the step and the reason", calls[0])
+	}
 }

@@ -104,8 +104,13 @@ func (r *phaseRun) resumeStep(ctx context.Context, step *protocol.Step, st StepS
 			st.Reason = "the launcher restarted while the step ran"
 		}
 
+		// The report must name the state that the launcher keeps: a state
+		// that it cannot store would make a second restart report another
+		// code, so the step stops here with no report.
 		if err := r.store.Store(step.Name, st); err != nil {
-			r.log.WarnContext(ctx, "store the local step state", slog.String("step", step.Name), slog.Any("error", err))
+			r.logRefusal(ctx, r.refuse(ctx, step.Name, errStepState.Error()))
+
+			return stepResult{exitCode: -1, reason: errStepState.Error()}
 		}
 
 		return r.reportStored(ctx, step, st)
@@ -208,8 +213,13 @@ func (r *phaseRun) finishStep(ctx context.Context, step *protocol.Step, end *ste
 	st.LogSHA256 = end.logs.sum()
 	st.LogNotStore = end.logErr != nil
 
+	// The report must name the state that the launcher keeps: a state that it
+	// cannot store would make a restart report another code, so the step
+	// stops here with no report.
 	if err := r.store.Store(step.Name, st); err != nil {
-		r.log.WarnContext(ctx, "store the local step state", slog.String("step", step.Name), slog.Any("error", err))
+		r.logRefusal(ctx, r.refuse(ctx, step.Name, errStepState.Error()))
+
+		return stepResult{exitCode: res.exitCode, reason: errStepState.Error()}
 	}
 
 	if r.isLost() {

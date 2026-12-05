@@ -29,6 +29,10 @@ func TestJobStepsValidateMatchesServerRules(t *testing.T) {
 		{"a long name", []stepFile{{Name: strings.Repeat("a", job.MaxStepName+1), Args: []string{"tofu"}}}},
 		{"a capital letter", []stepFile{{Name: "Plan", Args: []string{"tofu"}}}},
 		{"a duplicate name", []stepFile{valid[0], valid[0]}},
+		{
+			"a duplicate name and bad arguments",
+			[]stepFile{valid[0], {Name: "plan", Args: []string{"bin/tofu"}}},
+		},
 		{"no argument", []stepFile{{Name: "plan", Args: nil}}},
 		{
 			"257 arguments",
@@ -169,6 +173,22 @@ func TestJobStepsValidateRefusesAHostileFile(t *testing.T) {
 		t.Parallel()
 
 		checkRefusedFile(t, filepath.Join(t.TempDir(), "missing.json"))
+	})
+
+	t.Run("a file above the size limit", func(t *testing.T) {
+		t.Parallel()
+
+		// The steps are valid: only the size of the file refuses it. JSON
+		// whitespace is not a value, so a reader with no size bound accepts
+		// the file and the command prints the step count.
+		raw := []byte(`[{"name":"plan","args":["tofu"]}]` + strings.Repeat(" ", stepsFileLimit))
+
+		path := filepath.Join(t.TempDir(), "steps.json")
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			t.Fatalf("write the steps file: %v", err)
+		}
+
+		checkRefusedFile(t, path)
 	})
 }
 

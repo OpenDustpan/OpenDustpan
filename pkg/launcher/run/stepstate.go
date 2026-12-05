@@ -486,7 +486,7 @@ func readProcessIdentity(pid int) (processIdentity, error) {
 	// stays so that a caller cannot read the identity of the launcher's own
 	// process group.
 	if pid <= 0 {
-		return processIdentity{}, fmt.Errorf("%w: pid %d", ErrStepState, pid)
+		return processIdentity{}, fmt.Errorf("%w: the process ID %d is not positive", ErrStepState, pid)
 	}
 
 	boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")

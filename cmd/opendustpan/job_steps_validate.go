@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 
@@ -20,6 +19,23 @@ const stepInvalidCode = "launcher.step-invalid"
 
 // stepInvalidExit is the exit code of a refused steps file.
 const stepInvalidExit = 2
+
+const (
+	// jsonEscapeBytes is the most bytes that JSON writes for one byte of a
+	// string, as in "\u001f".
+	jsonEscapeBytes = 6
+	// stepFileOverhead is the most JSON text of one step around its name and
+	// its arguments: the two keys, the brackets, the quotes, the commas and
+	// a share of the whitespace.
+	stepFileOverhead = 32
+)
+
+// stepsFileLimit is the largest steps file that the command reads. The
+// arguments of all steps hold at most job.MaxArgsBytes bytes, and JSON writes
+// one byte as up to six bytes. Each step adds its longest name, a quote and
+// a comma for each argument, and the keys that hold them.
+const stepsFileLimit = jsonEscapeBytes*job.MaxArgsBytes +
+	job.MaxSteps*(job.MaxStepName+3*job.MaxArgs+stepFileOverhead)
 
 // stepFile is one step of a validate file: its name and its arguments only.
 type stepFile struct {
@@ -59,9 +75,9 @@ func jobStepsValidate(_ context.Context, args []string, stdout, _ io.Writer) err
 		return &stepInvalidError{text: "usage: opendustpan job steps validate <file>"}
 	}
 
-	raw, err := fs.ReadFile(os.DirFS(filepath.Dir(args[0])), filepath.Base(args[0]))
+	raw, err := readStepsFile(args[0])
 	if err != nil {
-		return &stepInvalidError{text: fmt.Sprintf("read %q: %v", args[0], err)}
+		return err
 	}
 
 	dec := json.NewDecoder(bytes.NewReader(raw))
@@ -96,10 +112,59 @@ func jobStepsValidate(_ context.Context, args []string, stdout, _ io.Writer) err
 	return nil
 }
 
+// readStepsFile reads the steps file at path. It refuses a file that is
+// larger than stepsFileLimit before it reads the bytes, so that the command
+// never holds a hostile file of any size in memory.
+func readStepsFile(path string) ([]byte, error) {
+	// The operator names the file, and the command only reads it. An os root
+	// on the directory holds the name inside it, so a path that leads out of
+	// the directory fails closed.
+	dir := os.DirFS(filepath.Dir(path))
+	name := filepath.Base(path)
+
+	file, err := dir.Open(name)
+	if err != nil {
+		return nil, &stepInvalidError{text: fmt.Sprintf("read %q: %v", path, err)}
+	}
+
+	// The reader stops at the limit, so a file of any size holds at most
+	// stepsFileLimit+1 bytes in memory and a file that grows during the read
+	// stops at the same bound.
+	// Defense in depth: the length check below is the refusal that a test
+	// proves; this reader stays so that a file of any size holds at most
+	// stepsFileLimit+1 bytes in memory, also when it grows during the read.
+	raw, err := io.ReadAll(io.LimitReader(file, stepsFileLimit+1))
+	closeErr := file.Close()
+
+	if err != nil {
+		return nil, &stepInvalidError{text: fmt.Sprintf("read %q: %v", path, err)}
+	}
+
+	if closeErr != nil {
+		return nil, &stepInvalidError{text: fmt.Sprintf("read %q: %v", path, closeErr)}
+	}
+
+	if len(raw) > stepsFileLimit {
+		return nil, &stepInvalidError{
+			text: fmt.Sprintf("read %q: the file holds more than %d bytes", path, stepsFileLimit),
+		}
+	}
+
+	return raw, nil
+}
+
 // refuseSteps returns one machine-readable error for each bad step. A rule
-// across steps has no single step, so it gives one error after the per-step
-// ones.
+// across steps has no single step, so it comes first and alone, as the
+// step-list check of the job package gives it: the command prints the same
+// text as the server for a duplicate name and a bad argument in the same
+// file. A bad name is a per-step refusal, and the loop gives one error for
+// each bad step.
 func refuseSteps(steps []job.Step) error {
+	setErr := job.ValidateStepSet(steps)
+	if setErr != nil && namesValid(steps) {
+		return &stepInvalidError{text: setErr.Error()}
+	}
+
 	var refused []error
 
 	for i := range steps {
@@ -119,14 +184,21 @@ func refuseSteps(steps []job.Step) error {
 	}
 
 	if len(refused) == 0 {
-		if err := job.ValidateStepSet(steps); err != nil {
-			refused = append(refused, &stepInvalidError{text: err.Error()})
-		}
-	}
-
-	if len(refused) == 0 {
 		return nil
 	}
 
 	return errors.Join(refused...)
+}
+
+// namesValid reports whether every step passes the name rule. When they do,
+// a failed set rule is the count, the unique name or the total bytes, and no
+// step owns that error.
+func namesValid(steps []job.Step) bool {
+	for i := range steps {
+		if job.ValidateStepName(steps[i].Name) != nil {
+			return false
+		}
+	}
+
+	return true
 }

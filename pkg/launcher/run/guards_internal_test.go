@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -72,25 +73,33 @@ func TestProcessIDGuardsRefuseTheIDZero(t *testing.T) {
 	t.Parallel()
 
 	for _, pid := range []int{0, -1} {
-		if _, err := readProcessIdentity(pid); !errors.Is(err, ErrStepState) {
-			t.Fatalf("readProcessIdentity(%d) = %v, want ErrStepState", pid, err)
-		}
-
-		root, err := os.OpenRoot(t.TempDir())
-		if err != nil {
-			t.Fatalf("open the root: %v", err)
-		}
-
-		t.Cleanup(func() {
-			if closeErr := root.Close(); closeErr != nil {
-				t.Errorf("close the root: %v", closeErr)
-			}
-		})
-
-		if _, _, err = readGroupAndStart(root, pid); !errors.Is(err, ErrStepState) {
-			t.Fatalf("readGroupAndStart(%d) = %v, want ErrStepState", pid, err)
-		}
+		checkProcessIDGuard(t, pid)
 	}
+
+	if members, err := scanGroupMembers(guardRoot(t), 0); err != nil || len(members) != 0 {
+		t.Fatalf("scanGroupMembers(0) = %v, %v; want no member", members, err)
+	}
+}
+
+// checkProcessIDGuard checks the two process ID guards for pid.
+func checkProcessIDGuard(t *testing.T, pid int) {
+	t.Helper()
+
+	// The text names this guard: readGroupAndStart refuses the same IDs
+	// with another text, so the check fails when this guard is removed.
+	_, err := readProcessIdentity(pid)
+	if !errors.Is(err, ErrStepState) || !strings.Contains(err.Error(), "is not positive") {
+		t.Fatalf("readProcessIdentity(%d) = %v, want the positive-ID guard", pid, err)
+	}
+
+	if _, _, err = readGroupAndStart(guardRoot(t), pid); !errors.Is(err, ErrStepState) {
+		t.Fatalf("readGroupAndStart(%d) = %v, want ErrStepState", pid, err)
+	}
+}
+
+// guardRoot returns an empty steps root that the test closes.
+func guardRoot(t *testing.T) *os.Root {
+	t.Helper()
 
 	root, err := os.OpenRoot(t.TempDir())
 	if err != nil {
@@ -103,9 +112,7 @@ func TestProcessIDGuardsRefuseTheIDZero(t *testing.T) {
 		}
 	})
 
-	if members, err := scanGroupMembers(root, 0); err != nil || len(members) != 0 {
-		t.Fatalf("scanGroupMembers(0) = %v, %v; want no member", members, err)
-	}
+	return root
 }
 
 // TestParseBootIDRefusesHostileContent proves that the boot ID of the kernel
@@ -122,6 +129,7 @@ func TestParseBootIDRefusesHostileContent(t *testing.T) {
 		{"a boot ID", "0123abcd-0000\n", true},
 		{"65 characters", strings.Repeat("a", bootIDMaxLength+1) + "\n", false},
 		{"a slash", "0123abcd/0000\n", false},
+		{"a dot", "0123abcd.0000\n", false},
 		{"an empty file", "\n", false},
 	}
 
@@ -151,7 +159,9 @@ func TestReadGroupAndStartRefusesAHostileStat(t *testing.T) {
 	}{
 		{"no closing parenthesis", "42 (process " + stat},
 		{"19 fields", "42 (process) S 1 42 42 0 -1 0 0 0 0 0 0 0 0 0 0 0 42"},
-		{"group 0", "42 (process) S 1 0 42 0 -1 0 0 0 0 0 0 0 0 0 0 0 0 42"},
+		// 20 fields, so the field count passes and the group check is the
+		// one that refuses the stat file.
+		{"group 0", "42 (process) S 1 0 42 0 -1 0 0 0 0 0 0 0 0 0 0 0 0 42 0"},
 	}
 
 	for _, tt := range tests {
@@ -202,7 +212,9 @@ func TestParseStatRefusesAMalformedFile(t *testing.T) {
 	}{
 		{"no closing parenthesis", "42 (process "},
 		{"19 fields", "42 (process) S 1 42 42 0 -1 0 0 0 0 0 0 0 0 0 0 0 42"},
-		{"group 0", "42 (process) S 1 0 42 0 -1 0 0 0 0 0 0 0 0 0 0 0 0 42"},
+		// 20 fields, so the field count passes and the group check is the
+		// one that refuses the stat file.
+		{"group 0", "42 (process) S 1 0 42 0 -1 0 0 0 0 0 0 0 0 0 0 0 0 42 0"},
 	}
 
 	for _, tt := range tests {
@@ -232,8 +244,15 @@ func TestReadGroupAndStartRefusesANonPositivePID(t *testing.T) {
 		}
 	})
 
-	if err = root.WriteFile("stat", []byte("0 (process) S 1 42 42"), 0o600); err != nil {
-		t.Fatalf("write the stat file: %v", err)
+	// A valid stat file of pid 0 would satisfy a read that the guard must
+	// refuse, so the test tells the guard from the read of the file system.
+	if err = root.Mkdir("0", 0o700); err != nil {
+		t.Fatalf("make the directory 0: %v", err)
+	}
+
+	valid := "0 (process) S 1 42 42 0 -1 0 0 0 0 0 0 0 0 0 0 0 0 0 42"
+	if err = root.WriteFile(filepath.Join("0", "stat"), []byte(valid), 0o600); err != nil {
+		t.Fatalf("write the stat file of pid 0: %v", err)
 	}
 
 	for _, pid := range []int{0, -1} {

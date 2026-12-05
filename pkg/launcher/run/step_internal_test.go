@@ -1,6 +1,7 @@
 package run
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -678,7 +679,9 @@ func TestDrainNextLogSeqStoreFails(t *testing.T) {
 	r := guardRun(t, tr, assignmentOf("", ""))
 
 	// The starting state and the identity of the running process are the
-	// first two stores; the store after the acknowledged chunk fails.
+	// first two stores; the store after the acknowledged chunk fails. The
+	// store of the done state succeeds, so the step still reports the log
+	// that the server stored.
 	stores := 0
 	r.store.fault = func(op string) error {
 		if op != opStore {
@@ -686,11 +689,11 @@ func TestDrainNextLogSeqStoreFails(t *testing.T) {
 		}
 
 		stores++
-		if stores < 3 {
-			return nil
+		if stores == 3 {
+			return io.ErrUnexpectedEOF
 		}
 
-		return io.ErrUnexpectedEOF
+		return nil
 	}
 
 	res := r.freshStep(t.Context(), &protocol.Step{
@@ -735,20 +738,23 @@ func TestReportStoredSaveFails(t *testing.T) {
 	tr := newGuardTransport()
 	r := guardRun(t, tr, assignmentOf("", ""))
 
-	// The first two stores are the starting state and the state of the
-	// log; the store of the done state after the report fails.
-	saves := 0
+	// The save of the reported state after the exit report fails: the
+	// fault fires only once the server has the end, so the failed save is
+	// the one after the report and not the done state before it.
 	r.store.fault = func(op string) error {
 		if op != opStore {
 			return nil
 		}
 
-		saves++
-		if saves < 3 {
-			return nil
+		tr.mu.Lock()
+		ended := tr.ends > 0
+		tr.mu.Unlock()
+
+		if ended {
+			return io.ErrUnexpectedEOF
 		}
 
-		return io.ErrUnexpectedEOF
+		return nil
 	}
 
 	res := r.freshStep(t.Context(), &protocol.Step{
@@ -995,6 +1001,136 @@ func TestResumeStepRefusesABogusState(t *testing.T) {
 	if refusals := guardRefusals(t, r); refusals != 1 {
 		t.Fatalf("refusals = %d, want one audit entry", refusals)
 	}
+}
+
+// TestResumeStepRefusesAFailedSave proves that a running step whose done
+// state the launcher cannot store stops with no end report: the report would
+// name a state that a later restart cannot read back.
+func TestResumeStepRefusesAFailedSave(t *testing.T) {
+	t.Parallel()
+
+	tr := newGuardTransport()
+	r := guardRun(t, tr, assignmentOf("", ""))
+
+	step := stepOf()
+	st := StepState{
+		Name: "step", State: stepRunning, ExitCode: -1, Reason: "", StartedAt: "2026-12-05T12:00:00Z",
+		FinishedAt: "", NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 0,
+		PidStart: "", BootID: "", Reported: false,
+	}
+
+	r.store.fault = func(op string) error {
+		if op == opStore {
+			return io.ErrUnexpectedEOF
+		}
+
+		return nil
+	}
+
+	res := r.resumeStep(t.Context(), &step, st)
+	if res.reason != errStepState.Error() {
+		t.Fatalf("resumeStep = %+v, want the local state error", res)
+	}
+
+	tr.mu.Lock()
+	ends := tr.ends
+	tr.mu.Unlock()
+
+	if ends != 0 {
+		t.Fatalf("end reports = %d, want no report after a failed save", ends)
+	}
+
+	if refusals := guardRefusals(t, r); refusals != 1 {
+		t.Fatalf("refusals = %d, want one audit entry", refusals)
+	}
+}
+
+// TestFinishStepRefusesAFailedSave proves that a step whose done state the
+// launcher cannot store stops with no end report, and that the result keeps
+// the exit code of the step.
+func TestFinishStepRefusesAFailedSave(t *testing.T) {
+	t.Parallel()
+
+	tr := newGuardTransport()
+	r := guardRun(t, tr, assignmentOf("", ""))
+
+	step := stepOf()
+
+	r.store.fault = func(op string) error {
+		if op == opStore {
+			return io.ErrUnexpectedEOF
+		}
+
+		return nil
+	}
+
+	end := &stepFinish{
+		state: StepState{
+			Name: "step", State: stepStarting, ExitCode: -1, Reason: "", StartedAt: "", FinishedAt: "",
+			NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 0, PidStart: "",
+			BootID: "", Reported: false,
+		},
+		res:    stepResult{exitCode: 3, reason: ""},
+		logs:   newLogSink(t.Context(), r, "step"),
+		logErr: nil,
+	}
+
+	res := r.finishStep(t.Context(), &step, end)
+	if res.exitCode != 3 || res.reason != errStepState.Error() {
+		t.Fatalf("finishStep = %+v, want the exit code of the step and the local state error", res)
+	}
+
+	tr.mu.Lock()
+	ends := tr.ends
+	tr.mu.Unlock()
+
+	if ends != 0 {
+		t.Fatalf("end reports = %d, want no report after a failed save", ends)
+	}
+
+	if refusals := guardRefusals(t, r); refusals != 1 {
+		t.Fatalf("refusals = %d, want one audit entry", refusals)
+	}
+}
+
+// TestRefuseAuditFailureFailsClosed proves that a failed audit record makes
+// refuse return an error that names the step, and that logRefusal writes it.
+func TestRefuseAuditFailureFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	tr := newGuardTransport()
+	r := guardRun(t, tr, assignmentOf("", ""))
+
+	var messages bytes.Buffer
+
+	r.audit = &failingAudit{err: io.ErrUnexpectedEOF}
+	r.log = slog.New(slog.NewTextHandler(&messages, nil))
+
+	err := r.refuse(t.Context(), "step", "a reason")
+	if err == nil {
+		t.Fatal("refuse = nil, want the audit error")
+	}
+
+	if !errors.Is(err, io.ErrUnexpectedEOF) || !strings.Contains(err.Error(), "step") {
+		t.Fatalf("refuse = %v, want the step and the audit error", err)
+	}
+
+	r.logRefusal(t.Context(), err)
+
+	text := messages.String()
+	if !strings.Contains(text, "step") || !strings.Contains(text, io.ErrUnexpectedEOF.Error()) {
+		t.Fatalf("log = %q, want the refusal with the step and the error", text)
+	}
+}
+
+// failingAudit returns err from each record.
+type failingAudit struct {
+	err error
+}
+
+// RecordStepRefusal returns the stored error.
+func (a *failingAudit) RecordStepRefusal(context.Context, string, string, string) error {
+	return a.err
 }
 
 // TestRefuseWithNoAuditFailsClosed proves that a refusal that has no audit
