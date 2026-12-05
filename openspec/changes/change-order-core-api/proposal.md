@@ -12,12 +12,12 @@ The user path this change must make work:
 2. **List.** The person sends `GET /api/dustpan/v1/namespaces/{namespace}/change-orders` with the filters `state`, `unit` and `author`, and `pageSize` and `pageToken`. The answer holds only the change orders that the person can read on each unit, and the count that it left out.
 3. **Get.** The person sends `GET /api/dustpan/v1/namespaces/{namespace}/change-orders/{id}` and reads the change order and its current revision.
 4. **Close.** An author sends `POST /api/dustpan/v1/namespaces/{namespace}/change-orders/{id}/close` with a reason. The change order ends `closed`.
-5. **Expiry.** The server ends a change order that saw no write for 30 days `expired`, each hour.
+5. **Expiry.** The server ends a change order that saw no write for 30 days `expired`, each hour. Each answer shows the effective timeout in `idleTimeoutSeconds` and the time of the expiry in `expiresAt`.
 6. **Audit.** Each create, close and expiry writes one audit entry in the transaction of its write. The person reads it with the audit API.
 
 Errors the person may hit (each one names the one action that helps):
 
-- `400` with the NEW code `changeorder.invalid` for a bad title, a bad unit, a unit of another namespace, or more than 100 units. The message names the first bad field.
+- `400` with the NEW code `changeorder.invalid` for a bad title, an unknown unit, a unit of another namespace, a unit that the person cannot read, or more than 100 units. The message names the first bad field. The three unit cases give the same message.
 - `400` with the NEW code `changeorder.reason-required` for a close with no reason.
 - `404` with the NEW code `changeorder.not-found` for an unknown ID, and for a change order with a unit that the person cannot read with the NEW action `changeorder:read`.
 - `403` with `access.denied` for a missing NEW action `changeorder:author` on a unit. The message names the action.
@@ -152,7 +152,9 @@ Questions considered and answered:
 
 - Does a missing `changeorder:read` on one unit answer `404` or `403`? `404`, the same answer as an unknown ID. Main answers a read that the caller cannot do as an unknown object (`internal/api/drift/drift.go:168`), so the answer never tells that the change order exists. A missing write action answers `403` with the action, because ADR 197 decision 5 says "each one names the object and the one action that helps".
 - Who is the subject of an expiry entry? ADR 197 decision 6 says "the instance". The subject of the entry is the instance ID that owns the durable claims of the server, as `durableOwner` gives it.
-- How does an entry list the units? In its changes, one change with the key `unit` for each unit, with the unit reference and the unit ID. The entry also has the change order ID and the revision number as changes. The object is the namespace.
+- Can a create tell that a unit exists? No. A unit that the caller cannot read gives the same `400` as an unknown unit ID, like `internal/api/drift/drift.go` does for one unit with its errNotFound. ADR 196 decision 9 gives the same rule for a change order: "So a caller cannot learn that the change order exists." A missing `changeorder:author` answers `403` only after the read check of each unit passes.
+- Does an agent reference reach the service? Not in this change. The REST API gives no agent reference, and ADR 190 decision 14 says "The agent tool set of ADR 122 has no tool for change orders." The kind `agent` of the principal carries the rule.
+- How does an entry list the units? In its changes, one change with the key `unit` for each unit, with the unit reference and the unit ID, in the order of the unit IDs. The entry also has the change order ID and the revision number as changes. The object is the namespace.
 
 Drafted by the PM from ADR 197, ADR 210 and ADR 190.
 SECURITY: this change is security code (ADR 250). It decides who can create, read and close a change order. Each layer has its own hostile table, and each guard has a removal test. Review: a cheap-model review of the change, a Claude review for security (rev2), and the Opus review of the stack.

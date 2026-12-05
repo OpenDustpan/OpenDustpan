@@ -6,9 +6,9 @@ SECURITY: this change is security code (ADR 250). It decides the namespace of ea
 
 ## 1. Failing tests first
 
-- [ ] 1.1 SECURITY. Write the domain value hostile tables with each case of the design, and add the NEW file `pkg/changeorder/leak_test.go`. Check: NEW tests `TestNewOrderHostile` and `TestRestoreHostile` in `pkg/changeorder` fail on main (the package does not exist).
+- [ ] 1.1 SECURITY. Write the domain value hostile tables with each case of the design, with a stored creator with the kind `agent` and one with an agent reference in `TestRestoreHostile`, and add the NEW file `pkg/changeorder/leak_test.go`. Check: NEW tests `TestNewOrderHostile` and `TestRestoreHostile` in `pkg/changeorder` fail on main (the package does not exist).
 - [ ] 1.2 SECURITY. Write the table of transitions row by row from ADR 190 decision 8, apart from the code. Check: NEW tests `TestNextTable` and `TestNextHostile` in `pkg/changeorder` fail on main.
-- [ ] 1.3 SECURITY. Write the agent table: each method with a person, with the kind `agent`, with an agent reference, and an unknown method. Check: NEW test `TestCheckAgent` in `pkg/changeorder` fails on main.
+- [ ] 1.3 SECURITY. Write the agent table: each method, `changeorder.MethodExpire` included, with a person, with the kind `agent`, with an agent reference, and an unknown method. Check: NEW test `TestCheckAgent` in `pkg/changeorder` fails on main.
 - [ ] 1.4 SECURITY. Write the close and expiry hostile tables with each case of the design. Check: NEW tests `TestCloseHostile` and `TestExpireHostile` in `pkg/changeorder` fail on main.
 
 ## 2. Build

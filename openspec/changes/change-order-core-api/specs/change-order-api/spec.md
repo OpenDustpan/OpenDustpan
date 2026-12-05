@@ -2,7 +2,7 @@
 
 ### Requirement: Create a change order over the API
 
-The system SHALL create a change order in the state `planning` with revision 1 on `POST /api/dustpan/v1/namespaces/{namespace}/change-orders`, SHALL require `changeorder:author` on each unit of the request, SHALL accept `Idempotency-Key`, and SHALL write one audit entry in the transaction of the create.
+The system SHALL create a change order in the state `planning` with revision 1 on `POST /api/dustpan/v1/namespaces/{namespace}/change-orders`, SHALL answer a unit that the caller cannot read with `changeorder:read` as an unknown unit, SHALL then require `changeorder:author` on each unit of the request, SHALL write one denial entry for each refusal, SHALL accept `Idempotency-Key`, and SHALL write one audit entry in the transaction of the create.
 
 #### Scenario: Create with two units
 
@@ -11,13 +11,18 @@ The system SHALL create a change order in the state `planning` with revision 1 o
 
 #### Scenario: Missing action on one unit
 
-- **WHEN** a person with `changeorder:author` on the stack only sends a create with the stack and the workspace
+- **WHEN** a person who can read the stack and the workspace with `changeorder:read`, with `changeorder:author` on the stack only, sends a create with both units
 - **THEN** the server answers `403` with `access.denied` and the action `changeorder:author`, stores nothing, and writes one denial entry
+
+#### Scenario: Unit that the person cannot read
+
+- **WHEN** a person with `changeorder:author` on the stack sends a create with the stack and a workspace that the person cannot read with `changeorder:read`
+- **THEN** the server answers `400` with `changeorder.invalid` and the same message and index as for an unknown unit ID, stores nothing, and writes one denial entry
 
 #### Scenario: Agent create
 
 - **WHEN** a principal of the kind `agent` sends a create
-- **THEN** the server answers `403` with `changeorder.agent-denied` and stores nothing
+- **THEN** the server answers `403` with `changeorder.agent-denied`, stores nothing, and writes one denial entry
 
 #### Scenario: Replay with the same key
 
@@ -26,7 +31,7 @@ The system SHALL create a change order in the state `planning` with revision 1 o
 
 ### Requirement: Read only what the caller can read
 
-The system SHALL answer a get of a change order with a unit that the caller cannot read with `changeorder:read` in the same way as an unknown ID, and SHALL leave such change orders out of a list and count them in `leftOut`.
+The system SHALL answer a get of a change order with a unit that the caller cannot read with `changeorder:read` in the same way as an unknown ID, SHALL leave such change orders out of a list and count them in `leftOut`, and SHALL answer a list with a `unit` filter on an unreadable unit with no change order and `leftOut` 0.
 
 #### Scenario: Get with one unreadable unit
 
@@ -37,6 +42,11 @@ The system SHALL answer a get of a change order with a unit that the caller cann
 
 - **WHEN** a person lists the change orders of `acme`, and can read each unit of one change order and one unit of a second one
 - **THEN** the answer holds the first change order only, and `leftOut` is 1
+
+#### Scenario: Unit filter on a unit that the person cannot read
+
+- **WHEN** a person lists the change orders of `acme` with the `unit` filter on a unit that the person cannot read with `changeorder:read`
+- **THEN** the answer holds no change order, `leftOut` is 0, and the answer has no `nextPageToken`
 
 #### Scenario: Page size above the limit
 
@@ -69,7 +79,12 @@ The system SHALL close a change order on `POST /api/dustpan/v1/namespaces/{names
 
 ### Requirement: Expiry of idle change orders
 
-The system SHALL run the schedule `changeorder.reconcile` each hour, SHALL end each change order that is not terminal and saw no write for 30 days `expired`, and SHALL write one audit entry for each expiry with the instance as the subject.
+The system SHALL run the schedule `changeorder.reconcile` each hour, SHALL end each change order that is not terminal and saw no write for 30 days `expired`, SHALL write one audit entry for each expiry with the instance as the subject, and SHALL show the effective timeout in `idleTimeoutSeconds` and the time of the expiry in `expiresAt` of each answer.
+
+#### Scenario: Effective timeout in each answer
+
+- **WHEN** a person gets a change order in `planning`
+- **THEN** the answer has `idleTimeoutSeconds` 2592000 and `expiresAt` 30 days after `updatedAt`, and a change order in a terminal state has an empty `expiresAt`
 
 #### Scenario: Idle for 31 days
 
