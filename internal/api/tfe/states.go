@@ -64,10 +64,10 @@ type stateVersionAttributes struct {
 	TerraformVersion   string                `json:"terraform-version"`   //nolint:tagliatelle // The TFE wire name; it must not change.
 	Holder             string                `json:"holder"`
 	Force              bool                  `json:"force"`
-	RestoredFrom       string                `json:"restored-from"`  //nolint:tagliatelle // The TFE wire name; it must not change.
-	FenceBy            string                `json:"fence-by"`       //nolint:tagliatelle // The TFE wire name; it must not change.
-	UnlockedWrite      bool                  `json:"unlocked-write"` //nolint:tagliatelle // The TFE wire name; it must not change.
-	ClientEncrypted    *bool                 `json:"client-encrypted"`
+	RestoredFrom       string                `json:"restored-from"`    //nolint:tagliatelle // The TFE wire name; it must not change.
+	FenceBy            string                `json:"fence-by"`         //nolint:tagliatelle // The TFE wire name; it must not change.
+	UnlockedWrite      bool                  `json:"unlocked-write"`   //nolint:tagliatelle // The TFE wire name; it must not change.
+	ClientEncrypted    *bool                 `json:"client-encrypted"` //nolint:tagliatelle // The TFE wire name; it must not change.
 }
 
 // relationshipList is one JSON:API relationship with several targets: the
