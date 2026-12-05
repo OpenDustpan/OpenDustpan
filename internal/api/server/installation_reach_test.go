@@ -78,9 +78,10 @@ func (r reachSettingFixed) Effective(_ context.Context, _ setting.Scope, key str
 
 // reachSettingDeclaration returns the declaration of the reach setting.
 func reachSettingDeclaration() setting.Declaration {
-	for _, d := range access.SettingDeclarations() {
-		if d.Key == access.SettingInstallationGrantsReachNamespaces {
-			return d
+	decls := access.SettingDeclarations()
+	for i := range decls {
+		if decls[i].Key == access.SettingInstallationGrantsReachNamespaces {
+			return decls[i]
 		}
 	}
 

@@ -40,15 +40,17 @@ func (r capReader) Effective(ctx context.Context, scope setting.Scope, key strin
 
 // declarationOf returns the declaration of the access setting with key.
 func declarationOf(key string) (setting.Declaration, bool) {
-	for _, d := range access.SettingDeclarations() {
-		if d.Key == key {
-			return d, true
+	decls := access.SettingDeclarations()
+	for i := range decls {
+		if decls[i].Key == key {
+			return decls[i], true
 		}
 	}
 
 	return setting.Declaration{
 		Key: "", Level: "", Kind: "", Default: "", Secret: false, Database: false, StaticCredentialHost: false,
 		Apply: "", Check: nil, ReducesSecurity: nil, Doc: "",
+		Limit: 0,
 	}, false
 }
 
@@ -493,15 +495,17 @@ func (r reachReader) Effective(context.Context, setting.Scope, string) (setting.
 // registry. An empty declaration is returned when the registry does not hold
 // it, and the declaration tests fail then.
 func reachDeclaration() setting.Declaration {
-	for _, d := range access.SettingDeclarations() {
-		if d.Key == access.SettingInstallationGrantsReachNamespaces {
-			return d
+	decls := access.SettingDeclarations()
+	for i := range decls {
+		if decls[i].Key == access.SettingInstallationGrantsReachNamespaces {
+			return decls[i]
 		}
 	}
 
 	return setting.Declaration{
 		Key: "", Level: "", Kind: "", Default: "", Secret: false, Database: false,
 		StaticCredentialHost: false, Apply: "", Check: nil, ReducesSecurity: nil, Doc: "",
+		Limit: 0,
 	}
 }
 

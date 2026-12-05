@@ -50,9 +50,54 @@ func coverageSignInRoutes(tb testing.TB) []RouteRef {
 	}
 
 	handler, err := serverapi.NewHandler(&serverapi.Config{
-		ProxyRules: nil, FirstAdministrator: nil, LocalUsers: coverageLocalUsers(tb, st, principals, settings), Preferences: nil, GitHostLinks: nil, Settings: nil, GitHost: nil, Idempotency: nil, Instances: nil, StoreChecks: nil, Workers: nil, TempAdmins: nil, Now: nil, Authenticator: coverageAuthenticator{}, Authorizer: coverageAuthorizer{}, Logger: slog.New(slog.DiscardHandler), Namespaces: coverageNamespaces(tb), Backups: nil, Restores: nil, Maintenance: coverageMaintenance{}, Metrics: coverageMetrics{}, Version: "test", Schema: coverageSchema{}, Journal: nil, Principals: principals, Access: nil, Reach: coverageReach(settings), Tokens: nil, Audit: coverageAuditStore{}, OnAuditFailure: nil, DeletedUnits: nil, AuditSinks: nil, AuditChain: nil, IPAllowlists: nil, Gates: nil, SessionPolicy: nil, Agent: nil, SignIn: coverageSignIn(
+		ProxyRules:         nil,
+		FirstAdministrator: nil,
+		LocalUsers:         coverageLocalUsers(tb, st, principals, settings),
+		Preferences:        nil,
+		GitHostLinks:       nil,
+		Settings:           nil,
+		GitHost:            nil,
+		Idempotency:        nil,
+		Instances:          nil,
+		StoreChecks:        nil,
+		Workers:            nil,
+		TempAdmins:         nil,
+		Now:                nil,
+		Authenticator:      coverageAuthenticator{},
+		Authorizer:         coverageAuthorizer{},
+		Logger:             slog.New(slog.DiscardHandler),
+		Namespaces:         coverageNamespaces(tb),
+		Backups:            nil,
+		Restores:           nil,
+		Maintenance:        coverageMaintenance{},
+		Metrics:            coverageMetrics{},
+		Version:            "test",
+		Schema:             coverageSchema{},
+		Journal:            nil,
+		Principals:         principals,
+		Access:             nil,
+		Reach:              coverageReach(settings),
+		Tokens:             nil,
+		Audit:              coverageAuditStore{},
+		OnAuditFailure:     nil,
+		DeletedUnits:       nil,
+		AuditSinks:         nil,
+		AuditChain:         nil,
+		IPAllowlists:       nil,
+		Gates:              nil,
+		SessionPolicy:      nil,
+		Agent:              nil,
+		SignIn: coverageSignIn(
 			coverageSignInService(tb, st, principals, sessions), sessions, admin, code, coveragePasskeys(tb, st),
-		), CheckpointEpochs: nil, Cursors: nil, InstallationKind: installation.KindDev, StateWriteGates: stategate.Effective{Mode: "", Reason: "", Checked: nil, Unchecked: nil}, DenialLimiter: nil, LockRecorder: nil, NamespaceRecorder: nil})
+		),
+		CheckpointEpochs:  nil,
+		Cursors:           nil,
+		InstallationKind:  installation.KindDev,
+		StateWriteGates:   stategate.Effective{Mode: "", Reason: "", Checked: nil, Unchecked: nil},
+		DenialLimiter:     nil,
+		LockRecorder:      nil,
+		NamespaceRecorder: nil,
+	})
 	if err != nil {
 		tb.Fatalf("server handler with the sign-in: %v", err)
 	}

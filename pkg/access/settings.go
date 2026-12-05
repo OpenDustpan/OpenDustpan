@@ -106,6 +106,7 @@ func installationReachDeclaration() setting.Declaration {
 		Doc: "Whether a grant on the installation reaches the actions inside each namespace. " +
 			"The default is true. With false, a grant on the installation gives only the operator " +
 			"actions, and no action inside a namespace. A grant on a namespace is not affected.",
+		Limit: 0,
 	}
 }
 

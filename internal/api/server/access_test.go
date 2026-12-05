@@ -325,6 +325,7 @@ func newAccessFixtureAll(t *testing.T, parts accessFixtureParts) accessFixture {
 	if passkeys == nil {
 		passkeys = newRoutePasskeysGuarded(t, st, authz, &access.ReachConfig{
 			Grants: st, Roles: st, Callers: st, Principals: st, Collections: stubCollections{}, Units: st,
+			Settings: access.FixedSettings(true),
 		})
 	}
 

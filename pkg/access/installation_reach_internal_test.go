@@ -158,6 +158,7 @@ func TestWithinCopiesSettingsPort(t *testing.T) {
 					Grants: nil, Roles: nil, Units: nil, Collections: nil, Callers: nil, Principals: nil, Settings: nil,
 				},
 				now: nil, newID: nil, bootstrap: nil, settings: nil, limits: nil,
+				holder: nil,
 			}
 			obj := identity.NamespaceObject("acme")
 			// within returns no error: it always returns a copy of the Service.

@@ -19,9 +19,18 @@ func newNoPublicURLFixture(t *testing.T) accessFixture {
 	t.Helper()
 
 	return newAccessFixtureAll(t, accessFixtureParts{
-		entries: func(st *sqlite.Store) auditStore { return st }, passkeys: nil, tweak: nil,
-		links: noGitHostLinks, ports: accessPorts{collections: nil, settings: nil, authzSettings: nil},
-		now: nil, logger: nil, noSignIn: true, getGrantErr: nil, afterRevoke: nil, tokenList: nil, principalReadFails: "",
+		entries:            func(st *sqlite.Store) auditStore { return st },
+		passkeys:           nil,
+		tweak:              nil,
+		links:              noGitHostLinks,
+		ports:              accessPorts{collections: nil, settings: nil, authzSettings: nil},
+		now:                nil,
+		logger:             nil,
+		noSignIn:           true,
+		getGrantErr:        nil,
+		afterRevoke:        nil,
+		tokenList:          nil,
+		principalReadFails: "",
 	})
 }
 

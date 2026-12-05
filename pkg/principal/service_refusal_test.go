@@ -123,7 +123,13 @@ func TestUpdatePrincipalWritesADeniedEntryForAStoredAgentThatIsNotValid(t *testi
 
 			name := "renamed"
 
-			_, err = svc.UpdatePrincipal(t.Context(), testEntry(), adminCaller(), row.ID, principal.Change{DisplayName: &name})
+			_, err = svc.UpdatePrincipal(
+				t.Context(),
+				testEntry(),
+				adminCaller(),
+				row.ID,
+				principal.Change{DisplayName: &name},
+			)
 			if !errors.Is(err, principal.ErrInvalid) {
 				t.Fatalf("UpdatePrincipal of %s = %v, want ErrInvalid", tc.name, err)
 			}
