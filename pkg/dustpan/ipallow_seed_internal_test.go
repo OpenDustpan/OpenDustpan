@@ -22,7 +22,7 @@ const OpenInstallationList = "0.0.0.0/0,::/0"
 // SeedInstallationList writes the installation list straight into the
 // settings store of st. It is the layer below the PATCH check, so a test can
 // give a server a list before the first request.
-func SeedInstallationList(t *testing.T, st *sqlite.Store, value string) {
+func SeedInstallationList(t testing.TB, st *sqlite.Store, value string) {
 	t.Helper()
 
 	reg, err := setting.NewRegistry(ipallow.SettingDeclarations())
