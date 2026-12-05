@@ -49,6 +49,9 @@ Out of scope:
 Depends on:
 
 - keep-two-working-break-glass
+- ip-allowlists-namespace-key
+
+Task 1.3 writes the namespace list through the settings key `ipAllowlist.namespace`, which `ip-allowlists-namespace-key` adds.
 
 ## Usability
 
