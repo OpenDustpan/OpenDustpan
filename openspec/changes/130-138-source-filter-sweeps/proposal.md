@@ -26,7 +26,7 @@ Evidence for the claims above:
 
 - The source filter route exists on main. Proof: ANY/GET/PUT /api/dustpan/v1/namespaces/{}/source-filter in the route table
 - The source filter error codes exist. Proof: internal/errcode/catalog_source.go:8 source.filter-invalid
-- The sweep claim type and the report header type exist. Proof: pkg/runner/store.go:276 SweepClaim and internal/unmanaged/report.go:43 ReportHeader
+- The sweep claim type and the report header type exist. Proof: pkg/runner/store.go:295 SweepClaim and internal/unmanaged/report.go:43 ReportHeader
 - The runner pool route exists on main. Proof: ANY /api/dustpan/v1/namespaces/{}/runner-pools in the route table
 
 ## What Changes
@@ -64,8 +64,8 @@ Each fact names its file, line and function on main. The change specifies only t
 
 - The store lists source filters. (`internal/store/postgres/sourcefilter.go:21 (func Store.SourceFilters)`)
 - The server wires source filters through an option. (`pkg/dustpan/sourcefilter.go:15 (func WithSourceFilters)`)
-- The runner package defines the sweep claim type. (`pkg/runner/store.go:276 (type SweepClaim)`)
-- The runner package defines the sweep claimer port. (`pkg/runner/store.go:251 (type SweepClaimer)`)
+- The runner package defines the sweep claim type. (`pkg/runner/store.go:295 (type SweepClaim)`)
+- The runner package defines the sweep claimer port. (`pkg/runner/store.go:269 (type SweepClaimer)`)
 - The unmanaged package defines the report header. (`internal/unmanaged/report.go:43 (type ReportHeader)`)
 - The source filter error codes exist. (`internal/errcode/catalog_source.go:8 (code source.filter-invalid)`)
 
