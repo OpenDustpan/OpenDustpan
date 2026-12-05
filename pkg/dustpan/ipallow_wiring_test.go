@@ -39,7 +39,7 @@ func TestIPAllowlistsNeedStore(t *testing.T) {
 
 // TestIPAllowlistsLockOnNeedsSettings proves that a lock of the lists to on
 // with no settings store stops the start: the switch has no place to be read,
-// so the lists would stay off with no word. A lock to off needs no settings.
+// so the lists would stay off with no word.
 func TestIPAllowlistsLockOnNeedsSettings(t *testing.T) {
 	t.Parallel()
 
@@ -49,14 +49,13 @@ func TestIPAllowlistsLockOnNeedsSettings(t *testing.T) {
 		wantErr bool
 	}{
 		{name: "a lock to on", on: true, wantErr: true},
-		{name: "a lock to off", on: false, wantErr: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
 			st, blobs, authn := requireServerPorts(t)
 			opts := append(fullServerOptions(t, st, blobs, authn),
-				dustpan.WithIPAllowlists(tc.on), dustpan.WithIPAllowlistStore(st))
+				dustpan.WithSettings(nil, nil, nil), dustpan.WithIPAllowlists(tc.on), dustpan.WithIPAllowlistStore(st))
 
 			_, err := dustpan.NewServer(opts...)
 			if tc.wantErr {

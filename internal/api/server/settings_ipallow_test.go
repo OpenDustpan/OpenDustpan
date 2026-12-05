@@ -20,11 +20,11 @@ import (
 	"opendustpan.org/opendustpan/pkg/setting/settingtest"
 )
 
-// patchFrom sends a merge patch to the installation settings as a caller at addr.
-func (e settingsEnv) patchFrom(t *testing.T, addr, ifMatch, body string) response {
+// patchFrom sends a merge patch to the installation settings as a caller at 198.51.100.7.
+func (e settingsEnv) patchFrom(t *testing.T, ifMatch, body string) response {
 	t.Helper()
 
-	ctx := clientip.WithAddr(t.Context(), netip.MustParseAddr(addr))
+	ctx := clientip.WithAddr(t.Context(), netip.MustParseAddr("198.51.100.7"))
 	req := httptest.NewRequestWithContext(ctx, http.MethodPatch, settingsURL, strings.NewReader(body))
 	req.Header.Set("Authorization", "Bearer test-token")
 	req.Header.Set("Content-Type", mergePatchType)
@@ -68,7 +68,7 @@ func TestSettingsPatchRefusesAnIPAllowlistLockout(t *testing.T) {
 			t.Parallel()
 
 			e := newSettingsEnvWith(t, limitRegistry(t), nil)
-			r := e.patchFrom(t, "198.51.100.7", `"0"`, tt.body)
+			r := e.patchFrom(t, `"0"`, tt.body)
 
 			wantSettingsStatus(t, r, http.StatusBadRequest)
 
@@ -101,16 +101,16 @@ func TestSettingsPatchAcceptsAnIPAllowlistThatAdmitsTheCaller(t *testing.T) {
 
 	e := newSettingsEnvWith(t, limitRegistry(t), nil)
 
-	r := e.patchFrom(t, "198.51.100.7", `"0"`,
+	r := e.patchFrom(t, `"0"`,
 		`{"ipAllowlist.enabled":true,"ipAllowlist.installation":"198.51.100.0/24"}`)
 	wantSettingsStatus(t, r, http.StatusOK)
 
 	// Removing the list while the lists stay on is a lockout, with the lists on.
-	r = e.patchFrom(t, "198.51.100.7", `"1"`, `{"ipAllowlist.installation":null}`)
+	r = e.patchFrom(t, `"1"`, `{"ipAllowlist.installation":null}`)
 	wantSettingsStatus(t, r, http.StatusBadRequest)
 
 	// The recovery step: turn the lists off first.
-	r = e.patchFrom(t, "198.51.100.7", `"1"`, `{"ipAllowlist.enabled":false}`)
+	r = e.patchFrom(t, `"1"`, `{"ipAllowlist.enabled":false}`)
 	wantSettingsStatus(t, r, http.StatusOK)
 }
 
@@ -191,7 +191,7 @@ func TestSettingsPatchRefusesAnIPAllowlistLockoutFromHostileState(t *testing.T) 
 			}
 
 			e := newSettingsEnvStore(t, limitRegistry(t), tt.static, wrap)
-			r := e.patchFrom(t, "198.51.100.7", `"0"`, tt.body)
+			r := e.patchFrom(t, `"0"`, tt.body)
 
 			wantSettingsStatus(t, r, http.StatusBadRequest)
 
@@ -217,30 +217,28 @@ func TestSettingsPatchRefusesAnIPAllowlistLockoutFromHostileState(t *testing.T) 
 func TestSettingsPatchRefusesWhenTheSettingsCannotBeRead(t *testing.T) {
 	t.Parallel()
 
-	{
-		t.Run("the first read fails", func(t *testing.T) {
-			t.Parallel()
+	t.Run("the first read fails", func(t *testing.T) {
+		t.Parallel()
 
-			wrap := func(s setting.Store) setting.Store {
-				return overlayStore{Store: s, values: nil, failFrom: 1, reads: new(atomic.Int32)}
-			}
+		wrap := func(s setting.Store) setting.Store {
+			return overlayStore{Store: s, values: nil, failFrom: 1, reads: new(atomic.Int32)}
+		}
 
-			e := newSettingsEnvStore(t, limitRegistry(t), nil, wrap)
-			r := e.patchFrom(t, "198.51.100.7", `"0"`,
-				`{"ipAllowlist.enabled":true,"ipAllowlist.installation":"198.51.100.0/24"}`)
+		e := newSettingsEnvStore(t, limitRegistry(t), nil, wrap)
+		r := e.patchFrom(t, `"0"`,
+			`{"ipAllowlist.enabled":true,"ipAllowlist.installation":"198.51.100.0/24"}`)
 
-			if r.status < http.StatusInternalServerError {
-				t.Fatalf("status = %d %s, want a server error", r.status, r.body)
-			}
+		if r.status < http.StatusInternalServerError {
+			t.Fatalf("status = %d %s, want a server error", r.status, r.body)
+		}
 
-			stored, err := e.st.SettingStore().Load(t.Context(), setting.InstallationScope())
-			if err != nil {
-				t.Fatalf("load: %v", err)
-			}
+		stored, err := e.st.SettingStore().Load(t.Context(), setting.InstallationScope())
+		if err != nil {
+			t.Fatalf("load: %v", err)
+		}
 
-			if stored.Revision != 0 {
-				t.Fatalf("revision after the refusal = %d, want 0: the change must write nothing", stored.Revision)
-			}
-		})
-	}
+		if stored.Revision != 0 {
+			t.Fatalf("revision after the refusal = %d, want 0: the change must write nothing", stored.Revision)
+		}
+	})
 }
