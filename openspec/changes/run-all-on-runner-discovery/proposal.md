@@ -37,6 +37,7 @@ Errors the person may hit, and the one command that helps:
 | A unit names a workspace that does not exist. | The attach fails. The discovery job ends `failed`. The text names the unit path, the workspace name and the call that makes the workspace. | `POST /api/v2/organizations/{organization}/workspaces` |
 | The discovery step runs longer than the step timeout. | The discovery job ends `failed` with the reason of a step timeout. The job shows the effective timeout. | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}` |
 | The starter cannot author a discovered unit. | The attach fails with 403. The discovery job ends `failed`. The text names the unit. No revision is attached. | `GET /api/dustpan/v1/me/grants` |
+| A second create of the change order of one discovery job. | The create answers 409 with `changeorder.discovery-exists` and names the job. | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}` |
 | The caller lacks `namespace:start-run-all`. | The start answers 403 with `access.denied` and starts no job. | `GET /api/dustpan/v1/me/grants` |
 | The Terragrunt directory escapes the source snapshot. | The launcher refuses the step with the code `run.discovery-refused` and reads no file outside the snapshot. | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}` |
 
@@ -61,7 +62,12 @@ Evidence for the claims above:
   principal, with the grants of that principal. The server limits it to the
   namespace of the job and to the change order of this job: one create, and
   attaches to that change order. The token rule of a unit job has the same
-  shape, with a limit to the unit.
+  shape, with a limit to the unit. The discovery token gets no unit action,
+  also not the output and secret reads that a unit job token passes through.
+- A partial unique index on the discovery job ID of the change orders table
+  allows one change order for each discovery job, also for two parallel
+  creates. A second create fails with the NEW sentinel
+  `changeorder.ErrDiscoveryOrderExists`.
 - At the create and at each attach, the server checks `changeorder:author`
   of the starting principal on each discovered unit. A unit that the starter
   cannot author refuses the attach, and the error names the unit.

@@ -40,13 +40,14 @@ No new or changed port, type, endpoint, schema or CLI output. The change uses:
 
 | Layer | Guard | Hostile test (removal test) | Denial entry |
 | --- | --- | --- | --- |
-| authorization | The discovery token is limited to one create and the attaches of revisions of the change order of its job. | `TestDiscoveryTokenCannotApproveOrApply` calls the reviews route, the apply route and the jobs start route for an apply job with the token. | `TestDiscoveryTokenDenialsAudited` reads 3 audit entries with the outcome `denied` and the missing action. |
+| authorization | The discovery token is limited to one create and the attaches of revisions of the change order of its job. The grants of the starter cannot widen it. | `TestDiscoveryTokenCannotApproveOrApply` calls the reviews route, the apply route and the jobs start route for an apply job with the token, while the starter holds a role with approve, apply, the job start and `unit:write`. | `TestDiscoveryTokenDenialsAudited` reads 3 audit entries with the outcome `denied` and the token limit (`identity.ErrJobTokenOutsideChangeOrder`). |
 | service | An author cannot approve (`ErrSelfApproval`). | `TestRequesterCannotApprove` calls the service with the requester, the handler skipped. | `TestRequesterSelfApprovalAudited` reads the refused review entry. |
 | store | The apply transaction checks `approved` and the digest of the current revision. | `TestApplyRefusedBeforeApprovalAndOnOldDigest` calls the store with the service checks skipped. | `TestApplyRefusalAudited` reads the refused apply entry. |
-| job start | An apply job of a change order starts only from `changeorder.apply`. A direct start has no grant of the unit. | `TestRunnerCannotStartFanOutApply` starts an apply job of a unit of the change order with the discovery token and with a runner token. | The denied start entry. |
+| job start | An apply job of a change order starts only from `changeorder.apply`. The token limit refuses a direct start with the discovery token, whatever the starter holds. | `TestRunnerCannotStartFanOutApply` starts an apply job of a unit of the change order with the discovery token and with a runner token, while the starter holds a role with the job start. | The denied start entries. |
 
 ## Risks
 
 - The change order core is not on main. This change cannot land before it.
-- A later change that gives the discovery token a wider grant would break
-  these tests. That is their purpose.
+- A later change that widens the token limit of a discovery job, or that
+  lets the grants of the starter pass through it, would break these tests.
+  That is their purpose.

@@ -25,6 +25,22 @@ the job. The server runs no code of the repository.
    so nothing lives after the job: the token ends with the job, as every job
    token. The change order service checks `changeorder:author` of the
    starter on each unit at the create and at each attach.
+   - A call outside the limit fails with the NEW sentinel
+     `identity.ErrJobTokenOutsideChangeOrder`, wrapped with the denial of
+     the subject, the action and the object, the same shape as
+     `identity.ErrJobTokenOtherUnit` of a unit job token. The rule returns
+     it before it asks the next authorizer, so the grants of the starter
+     cannot change the result.
+   - The token rule passes no action to the next authorizer without the
+     limit check. The
+     pass-through of `unit:read-outputs` and `unit:read-secrets` that a unit
+     job token has does not apply to a discovery token: the rule denies
+     every unit action, also these two, before it asks the next authorizer.
+   - Only `namespace:start-run-all` on the namespace cancels a discovery
+     job. `job:cancel` does not cancel it, and `job:approve` does not apply
+     to it: a discovery job has no approval step.
+   - The token ends at the job end or at its expiry, whichever comes first.
+     A call after the expiry fails closed like a call after the job end.
 3. **The change order is the record.** The shim creates the change order and
    attaches revision 1 with the job token, through the existing create route
    of the change order API. The change order stores the ID of the discovery
@@ -44,6 +60,15 @@ the job. The server runs no code of the repository.
    limit of ADR 190 (the same value that the attach checks). The discovery
    step uses the step timeout of the job, whose effective value the jobs API
    shows.
+7. **One change order for each discovery job, in the store.** A rule that
+   reads before it writes cannot stop two parallel creates with one token.
+   So the column `discovery_job_id` of the change orders table has a partial
+   unique index (`WHERE discovery_job_id IS NOT NULL`) in both dialects. The
+   create writes the job ID in the same transaction as the change order. A
+   second create with the same job ID violates the index, and the store
+   returns the NEW sentinel `changeorder.ErrDiscoveryOrderExists` (409,
+   `changeorder.discovery-exists`). The one-create check of the token rule
+   stays as a defense-in-depth layer with a comment that names the index.
 
 No structure makes a path escape or a count above the limit impossible on the
 runner, because the input is a repository that a principal names. So these
@@ -116,10 +141,16 @@ Schema (SQLite and PostgreSQL), table `change_order_edges`:
 
 Primary key `(change_order_id, revision, from_unit_id, to_unit_id)`. Foreign
 key `(change_order_id, revision)` to the revisions table. Column
-`discovery_job_id` (nullable) on the change orders table.
+`discovery_job_id` (nullable) on the change orders table, with the partial
+unique index `change_orders_discovery_job_id_key` on `discovery_job_id`
+`WHERE discovery_job_id IS NOT NULL` in both dialects.
 
 Error code: `run.discovery-refused`, arguments `reason` (`too-many-units`,
 `foreign-namespace`, `path-escape`), `count`, `limit`, `path`, `namespace`.
+
+Error code: `changeorder.discovery-exists` (409), argument `job` (the
+discovery job ID), for a second create of the change order of one discovery
+job.
 
 ## Layers (defense in depth)
 
@@ -129,7 +160,8 @@ Error code: `run.discovery-refused`, arguments `reason` (`too-many-units`,
 | shim | More than 100 units, or a unit of another namespace, is refused before the attach. | `TestShimRefusesLimitAndForeignUnit` gives the shim 101 units and a unit of another namespace, with the attach stubbed to accept all. | The job audit entry names `run.discovery-refused`. |
 | change order service | The attach checks of ADR 190 decision 3 (namespace, 1 to 100 units) and `NewEdges`. | `TestAttachRefusesForeignUnitAndCycle` calls the service with the shim skipped. | The audit entry of the refused attach. |
 | jobs API | `namespace:start-run-all` on the namespace for the start and the cancel, `job:read` for the read. | `TestStartDiscoveryDeniedWithoutAction` calls the route with a principal that lacks the action. | The denied audit entry of the start. |
-| token rule | The token is limited to the namespace and to the change order of its job: one create, attaches to that change order only. A call after the job end is denied. | `TestDiscoveryTokenLimit` calls the rule with a second create, an attach to another change order and a call after the job end, with the authorizer stubbed to allow all. | The denied audit entry of each call. |
+| token rule | The token is limited to the namespace and to the change order of its job: one create, attaches to that change order only. A call after the job end or after the token expiry is denied. Each unit action is denied, also `unit:read-outputs`, `unit:read-secrets` and `unit:write`. The one-create check has a defense-in-depth comment that names the unique index. | `TestDiscoveryTokenLimit` calls the rule with a second create, an attach to another change order, a call after the job end, a call after the token expiry, and `unit:read-secrets`, `unit:read-outputs` and `unit:write` on a unit of the namespace, with the next authorizer stubbed to allow all. | The denied audit entry of each call. |
+| store | The partial unique index on `discovery_job_id` allows one change order for each discovery job. The create writes the job ID in its own transaction. | `TestCreateOneOrderForEachDiscoveryJob` in the change order store conformance suite runs two parallel creates with the same discovery job ID, the token rule and the service skipped. | The refused create returns `changeorder.ErrDiscoveryOrderExists`, and the service writes the audit entry of the refused create. |
 | change order service | `changeorder:author` of the starter on each unit, at the create and at each attach. | `TestAttachRefusesUnitStarterCannotAuthor` calls the service with the token rule skipped. | The denied audit entry names the unit. |
 | sandbox | The discovery step has the sandbox of every step: no state write. | `TestDiscoveryStepWritesNoState` runs a hook that tries a state write. | The denied audit entry of the state write. |
 

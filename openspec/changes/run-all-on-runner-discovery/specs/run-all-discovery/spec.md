@@ -26,7 +26,7 @@ The jobs API SHALL check the NEW action `namespace:start-run-all` on the namespa
 
 ### Requirement: discovery-token-limit
 
-The token of a discovery job SHALL have no stored grant. It SHALL act as the starting principal, with the grants of that principal. The server SHALL limit it to the namespace of the job and to the change order of this job: it SHALL create that change order one time and attach revisions to it, and SHALL do nothing else.
+The token of a discovery job SHALL have no stored grant. It SHALL act as the starting principal, with the grants of that principal. The server SHALL limit it to the namespace of the job and to the change order of this job: it SHALL create that change order one time and attach revisions to it, and SHALL do nothing else. The token rule SHALL deny each unit action before it asks the next authorizer. The pass-through of `unit:read-outputs` and `unit:read-secrets` that a unit job token has SHALL NOT apply to a discovery token. The token SHALL end at the job end or at its expiry, whichever comes first.
 
 #### Scenario: A second create is denied
 - **WHEN** the token of a discovery job that already created its change order calls the change order create route again
@@ -39,6 +39,30 @@ The token of a discovery job SHALL have no stored grant. It SHALL act as the sta
 #### Scenario: The token ends with the job
 - **WHEN** a discovery job ends and its token then calls the change order create route
 - **THEN** the server denies the call and writes an audit entry with the outcome denied.
+
+#### Scenario: The token expires before the job ends
+- **WHEN** the token of a running discovery job expires and the shim then attaches a revision
+- **THEN** the server denies the call, attaches no revision, and writes an audit entry with the outcome denied.
+
+#### Scenario: Unit reads and writes are denied
+- **WHEN** the token of a discovery job calls `unit:read-secrets`, `unit:read-outputs` or `unit:write` on a unit of its namespace, and the next authorizer would allow each call
+- **THEN** the server denies each call and writes an audit entry with the outcome denied.
+
+### Requirement: discovery-one-order
+
+The store SHALL allow one change order for each discovery job, with a partial unique index on the discovery job ID in both dialects. The create SHALL write the job ID in its own transaction. A second create with the same job ID SHALL fail with `changeorder.ErrDiscoveryOrderExists`.
+
+#### Scenario: Two parallel creates
+- **WHEN** two creates with the same discovery job ID reach the store at the same time, with the token rule and the service checks skipped
+- **THEN** exactly one create succeeds, the other fails with `changeorder.ErrDiscoveryOrderExists`, and one change order exists.
+
+### Requirement: discovery-cancel
+
+Only `namespace:start-run-all` on the namespace SHALL cancel a discovery job. `job:cancel` SHALL NOT cancel it, and `job:approve` SHALL NOT apply to it.
+
+#### Scenario: job:cancel does not cancel a discovery job
+- **WHEN** a principal with `job:cancel` and without `namespace:start-run-all` on the namespace cancels a discovery job
+- **THEN** the server answers 403 with `access.denied`, the job keeps running, and the server writes an audit entry with the outcome denied.
 
 ### Requirement: discovery-author-check
 

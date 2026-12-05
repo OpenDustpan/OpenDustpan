@@ -113,9 +113,9 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Decisions that apply: 6 (changed).
 - Changed by: ADR 310 changes decision 8; ADR 401 changes decisions 6 and 10. Chain to the end: ADR 310, ADR 401.
 - Current rule: this ADR, with ADR 310 and ADR 401.
-- Quote: "With that grant, the token can create the change order of this job and attach its revision. It can do nothing else."
+- Quote (ADR 401 decision 3, which changes decision 6): "The token can create that change order one time, and it can attach revisions to it. It can do nothing else."
 - Quote: "The runner is never the author, so ADR 191 decision 2 stays as it is."
-- Effect: the hostile tests prove "nothing else" for the approve, the apply and the job start.
+- Effect: the hostile tests prove "nothing else" for the approve, the apply and the job start, with a starter whose grants allow each of them.
 - Conflict: none.
 
 **ADR 190: Change orders: an object above jobs** (owner-tagged: decision 5).

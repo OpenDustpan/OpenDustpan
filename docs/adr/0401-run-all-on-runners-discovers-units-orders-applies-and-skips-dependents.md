@@ -74,6 +74,9 @@ token wider than its principal.
    - The action gives no authority on a unit. Without `changeorder:author`
      on a unit, the start action does not let a principal put that unit in
      a change order.
+   - The namespace service principal holds `unit:run-plan` through a code
+     rule of the server, not through a role. So it does not get
+     `namespace:start-run-all`.
 4. **A jobs API call starts the discovery job, and the launcher writes the
    change order (owner, 2026-12-05).** A person or a script starts a
    discovery job in a namespace with a code location, a directory, a runner
