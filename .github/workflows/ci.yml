@@ -350,13 +350,15 @@ jobs:
   # about the same test time. Each shard has its own build cache entry. The
   # go job below is the required check: it passes when each shard passes.
   go-shard:
-    name: go (shard ${{ matrix.shard }} of 4)
+    name: go (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     strategy:
       fail-fast: false
+      # The shard count comes from the size of this list (strategy.job-total),
+      # so each package runs in exactly one shard. Change only the list.
       matrix:
         shard: [ 1, 2, 3, 4 ]
     services:
@@ -434,7 +436,7 @@ jobs:
       - name: Test
         env:
           DUSTPAN_TEST_POSTGRES_URL: postgres://postgres:postgres@localhost:${{ job.services.postgres.ports['5432'] }}/postgres?sslmode=disable
-        run: make test-ci-other GO_TEST_SHARD=${{ matrix.shard }}/4 ${{ github.event_name == 'schedule' && 'GO_TEST_COUNT=-count=1' || '' }}
+        run: make test-ci-other GO_TEST_SHARD=${{ matrix.shard }}/${{ strategy.job-total }} ${{ github.event_name == 'schedule' && 'GO_TEST_COUNT=-count=1' || '' }}
       # A skipped TestConformance passes the step above. This step runs the
       # suite again against the server of this job (no test cache) and fails
       # unless the top test passed. The pending cases of blobtest skip inside
