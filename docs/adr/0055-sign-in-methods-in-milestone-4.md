@@ -23,6 +23,8 @@ Changed by:
   Each outbound connection of a sign-in method uses the egress rules.
 - ADR 321 extends decision 9: the server finds an LDAP removal at each sign-in
   and with an hourly sync.
+- ADR 403 changes decision 8: each list applies to every credential, and a
+  request must pass each list that is on.
 
 ## Context
 

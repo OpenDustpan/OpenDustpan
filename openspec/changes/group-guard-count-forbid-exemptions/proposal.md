@@ -31,6 +31,7 @@ Evidence for the claims above:
 
 - The group membership guard checks groups named in forbid when and unless clauses by stable group ID.
 - A widening add or remove needs the caller to hold each limited action at the scope of the limit, and writes an audit entry.
+- The principal service refuses a membership write that names a group as the member (ADR 404 decision 1). The refusal names the rule and writes a denied audit entry, as the refusal of the kind agent does.
 
 Out of scope:
 
@@ -58,6 +59,8 @@ Each fact names its file, line and function on main. The change specifies only t
 - A test covers that CheckGroupGrants reads the access limits. (`pkg/access/group_limits_test.go:91`)
 - A test covers that a refusal hides a limit the caller cannot read. (`pkg/access/group_limits_test.go:578`)
 - A test covers group grants. (`pkg/access/access_test.go:385`)
+- The principal service refuses a member of the kind agent after the authorization of the caller. It writes one audit entry with the outcome `denied` and the cause "the kind agent holds no membership". (`pkg/principal/service.go:666 (AddMember)`, `pkg/principal/agent.go:201 (refuse)`, test `pkg/principal/service_refusal_test.go:144 (TestAddMemberWritesADeniedEntryForAnAgent)`)
+- A group ID as the member is not refused by name. `memberKind` reads no principal and gives an empty kind. The store then answers `principal.ErrNotFound`, with no denied audit entry and no text that names the rule. (`pkg/principal/service.go:955 (memberKind)`, `internal/store/sqlite/principals.go:708 (groupAndPrincipalExist)`, `internal/store/postgres/principals.go:621 (groupAndPrincipalExist)`)
 
 ## ADR check
 
