@@ -2,7 +2,7 @@
 
 ### Requirement: Disable notice
 
-After the disable of a break-glass account is stored, the server SHALL append one notification of type `break-glass.disabled` for the administrators. Its severity SHALL be warning, and its outbox SHALL be the outbox of the server scope. The notification SHALL name the stable ID of the account, the actor and the number of working break-glass accounts that stay. Its summary SHALL hold only these IDs, the actor kind and the count.
+When the disable of a break-glass account is stored, the server SHALL append one notification of type `break-glass.disabled` for the administrators. Its severity SHALL be warning, and its outbox SHALL be the outbox of the server scope. The notification SHALL name the stable ID of the account, the actor and the number of working break-glass accounts that stay. Its summary SHALL hold only the account ID, the actor kind and the actor ID.
 
 #### Scenario: Disable of one of two working accounts
 
@@ -26,19 +26,6 @@ After the disable of a break-glass account is stored, the server SHALL append on
 - **THEN** the summary of the notification holds no part of the display name
 - **AND** the summary holds the stable ID of the account
 
-#### Scenario: Startup with no notification outbox
-
-- **WHEN** the server starts with no notification outbox
-- **THEN** the server writes one Warn log line at startup
-
-#### Scenario: Server with no notification outbox
-
-- **WHEN** the server has no notification outbox
-- **AND** an administrator disables one of two working break-glass accounts
-- **THEN** the answer is 500
-- **AND** the account stays enabled
-- **AND** one audit entry of outcome failure exists with the action `server:manage-principals` and the reason `principal.break-glass-notice-unavailable`
-
 #### Scenario: Read of the target fails
 
 - **WHEN** the read of the target principal fails before the disable
@@ -52,43 +39,56 @@ After the disable of a break-glass account is stored, the server SHALL append on
 - **AND** the disable is not stored
 - **AND** one audit entry of outcome failure exists with the reason `principal.invalid`
 
-### Requirement: Disable notice checks the account
+### Requirement: Disable and notice commit together
 
-The notice service SHALL read the account by its stable ID. It SHALL refuse the notice when the account is not a break-glass account, when the account is still enabled, or when the read fails.
-
-#### Scenario: Not a break-glass account
-
-- **WHEN** the notice service gets the ID of a principal that is not a break-glass account
-- **THEN** it appends no notification
-- **AND** it returns an error
-- **AND** one audit entry of outcome failure exists with the reason `principal.break-glass-notice-refused`
-
-#### Scenario: Account still enabled
-
-- **WHEN** the notice service gets the ID of a break-glass account that is still enabled
-- **THEN** it appends no notification
-- **AND** one audit entry of outcome failure exists with the reason `principal.break-glass-notice-refused`
-
-#### Scenario: Read failure
-
-- **WHEN** the read of the account by the notice service fails
-- **THEN** it appends no notification
-- **AND** one audit entry of outcome failure exists with the reason `principal.break-glass-notice-failed`
-- **AND** one Warn log line names the account ID and the cause
-
-### Requirement: Disable notice audited
-
-The server SHALL write one audit entry with the action `principal:break-glass-disable-notice` for each notice. It SHALL write one entry of outcome failure when the notice cannot be stored.
-
-#### Scenario: Notice stored
-
-- **WHEN** the notice is stored
-- **THEN** one audit entry of outcome success names the account and the actor
+The principal store SHALL write the disable of a break-glass account, its audit entry and its notice in one transaction. When one of these writes fails, the store SHALL store none of them.
 
 #### Scenario: Outbox failure
 
-- **WHEN** the outbox refuses the notice
-- **THEN** the disable stays stored
-- **AND** the caller gets an error
+- **WHEN** the append of the notice to the outbox fails
+- **THEN** the disable is not stored
+- **AND** the account stays enabled
+- **AND** no audit entry of the disable is stored
+- **AND** the answer is 500 with the code `principal.break-glass-notice-failed`
 - **AND** one audit entry of outcome failure exists with the reason `principal.break-glass-notice-failed`
 - **AND** one Warn log line names the account ID and the cause
+
+#### Scenario: Disable failure
+
+- **WHEN** the disable write or its audit entry fails
+- **THEN** no notification is stored
+
+#### Scenario: Dedupe key already held
+
+- **WHEN** the outbox already holds the dedupe key of the notice
+- **THEN** the disable is not stored
+- **AND** the answer is 500 with the code `principal.break-glass-notice-failed`
+
+#### Scenario: Store without the transaction
+
+- **WHEN** the principal store cannot write the disable and the notice in one transaction
+- **AND** an administrator disables one of two working break-glass accounts
+- **THEN** the answer is 500
+- **AND** the account stays enabled
+- **AND** one audit entry of outcome failure exists with the action `server:manage-principals` and the reason `principal.break-glass-notice-unavailable`
+
+#### Scenario: Startup with a store without the transaction
+
+- **WHEN** the server starts with a principal store that cannot write the disable and the notice in one transaction
+- **THEN** the server writes one Warn log line at startup
+
+### Requirement: Disable notice checks the account
+
+The principal service SHALL read the account by its stable ID before the store write. The service and the store SHALL each refuse the disable with notice when the account is not a break-glass account.
+
+#### Scenario: Not a break-glass account
+
+- **WHEN** the principal service gets the ID of a principal that is not a break-glass account for a disable with notice
+- **THEN** it stores no disable and no notification
+- **AND** it returns an error that the handler maps to the code `principal.break-glass-notice-refused`
+
+#### Scenario: Read failure
+
+- **WHEN** the read of the account by the principal service fails
+- **THEN** it stores no disable and no notification
+- **AND** it returns the error of the read

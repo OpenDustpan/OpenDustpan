@@ -1,21 +1,23 @@
 ## Context
 
-A break-glass account is a recovery path. The disable of one is a change that every administrator needs to know. Main stores an audit entry of the disable and sends no notice. The removal alert service already sends a notice of a different kind to the administrators, through the outbox of the server scope. This design adds a second service to that package and reuses its ports.
+A break-glass account is a recovery path. The disable of one is a change that every administrator needs to know. Main stores an audit entry of the disable and sends no notice.
+
+ADR 145 decision 7 says that the store of each domain appends the notifications of a change in the transaction of the change. Main already does this for the session alert. The design applies the same pattern to the disable of a break-glass account.
 
 ## Decisions
 
 1. **Channel.** The notification outbox of the server scope. The sinks that the operator configured deliver the notice. No new channel kind exists.
 2. **Recipients.** `notify.Recipient{Admins: true}`. The set is stored as the administrator grants. No code rule names a person.
-3. **Place of the call.** The disable handler `disablePrincipal` calls `Notify` after the principal service stores the disable. The disable and the notice are two writes, so the notice cannot undo the disable.
-4. **Failure.** A failed notice returns an error that wraps the cause. The service writes an audit entry of outcome failure and one Warn log line with the account ID and the cause. The disable stays stored. A rollback would restore an account that an administrator chose to disable.
-5. **Type.** One new type, `break-glass.disabled`, in the catalog `Types()`. The type has a test that the catalog and the constants agree.
-6. **Reuse.** `NewDisableNotice` takes the same ports as `New` of the removal alert, without the removal log, the member list and the limits. The two services share no state.
-7. **The service reads the account.** `NewDisableNotice` takes the NEW port `BreakGlassReader` as its second argument. It is not a field of the shared `Config`, so `New` of the removal alert does not change. `Notify` reads the account by stable ID. It does not trust the handler to say that the account is break-glass.
-8. **Wiring (lead decision, option 1).** The handler reads the service from the NEW field `BreakGlassDisableNotice` of `server.Config`. `newServerHandler` in `pkg/dustpan/area_installation.go` builds it and sets the field. An unwired service is not reachable, so it does not ship.
-9. **The outbox is its own field.** `audit.Store` cannot also be a `notify.Outbox`, because both have a method `Append` with other signatures. The NEW field `outbox notify.Outbox` of `serverHandlerInputs` carries the outbox.
-10. **No outbox.** When the server has no outbox, the field stays nil and `newServerHandler` writes one Warn log line at startup. A disable of a break-glass account then fails closed before the store write.
-11. **The count is the working count.** `working.remaining` is the answer of `CountWorkingBreakGlass` after the disable. A working account is enabled and has a passkey and a grant. Main has no port that counts enabled accounts, so the notice names the count that exists.
-12. **The summary is a fixed template.** It holds the account ID, the actor kind, the actor ID and the count. It never holds a display name or other free text.
+3. **One transaction.** The principal store writes the disable, its audit entry and the notice in one transaction. Both commit or neither does.
+4. **Failure.** Any failure in the transaction rolls back the disable, its audit entry and the notice. The account stays enabled, and the caller gets an error.
+5. **The port.** The NEW port `principal.BreakGlassNoticeStore` holds one method. It follows the session alert port (main): `pkg/session/service.go:125 (type AlertStore)`.
+6. **The service fails closed.** `DisableBreakGlass` type-asserts the store to the NEW port. A store that does not meet it refuses the disable before any write, as `createWithAlert` does (main, `pkg/session/service.go:333`).
+7. **The service reads the account.** `DisableBreakGlass` reads the account by stable ID and refuses an account that is not break-glass. The store reads the flag again in the transaction.
+8. **The count is the working count.** The store counts the working break-glass accounts after the disable, in the same transaction. A working account is enabled and has a passkey and a grant.
+9. **The summary is a fixed template.** It holds the account ID, the actor kind and the actor ID. It never holds a display name or other free text.
+10. **No new wiring.** The handler already holds the principal service. The principal store and the outbox are the same SQL store. No field of `server.Config` changes.
+11. **No separate notice audit action.** The audit entry of the disable commits with the notice. It is the record of both.
+12. **Dedupe key.** The key holds the account ID and the disable time in milliseconds. The store refuses the disable when the outbox already holds the key. A skipped append can then never leave a disable without its notice.
 
 ## Contract
 
@@ -25,8 +27,53 @@ All names in this section are NEW, except the names that say "(main)".
 // pkg/notify
 const BreakGlassDisabled Type = "break-glass.disabled" // NEW, listed in Types()
 
-// pkg/principal
-const ActionBreakGlassDisableNotice = "principal:break-glass-disable-notice" // NEW
+// pkg/principal (NEW attribute keys of the notice)
+const (
+	NoticeAttrPrincipalID      = "principal.id"
+	NoticeAttrActorKind        = "actor.kind"
+	NoticeAttrActorID          = "actor.id"
+	NoticeAttrDisabledAt       = "disabled.at"
+	NoticeAttrWorkingRemaining = "working.remaining"
+)
+
+// pkg/principal (NEW errors)
+var (
+	// ErrNotBreakGlass reports a principal that is not a break-glass account.
+	ErrNotBreakGlass = errors.New("the principal is not a break-glass account")
+	// ErrBreakGlassNoticeFailed reports a notice that the store could not append.
+	ErrBreakGlassNoticeFailed = errors.New("the break-glass disable notice could not be stored")
+	// ErrBreakGlassNoticeUnavailable reports a store that cannot write the
+	// disable and the notice in one transaction.
+	ErrBreakGlassNoticeUnavailable = errors.New("the store cannot write the break-glass disable notice")
+)
+
+// BreakGlassNoticeStore is a Store that disables a break-glass account and
+// appends its notice in one transaction. Both SQL stores meet it.
+type BreakGlassNoticeStore interface {
+	// DisableBreakGlassWithNotice disables the break-glass account id, writes
+	// the audit entry e and appends the notification n to the outbox of
+	// @server, in one transaction. It sets the attribute working.remaining on
+	// a copy of n to the working count after the disable.
+	//
+	// It returns notify.ErrInvalid (main) and changes nothing when n fails
+	// n.Validate or its scope is not notify.ServerScope().
+	// It returns ErrNotFound (main), ErrNotBreakGlass, ErrDisabled (main) or
+	// ErrNoWorkingBreakGlass (main) and changes nothing when the guard refuses.
+	// It returns an error that wraps ErrBreakGlassNoticeFailed and the cause
+	// when the append fails or the outbox already holds the dedupe key of n.
+	// Each error rolls back the disable, the audit entry and the notice.
+	DisableBreakGlassWithNotice(ctx context.Context, id string, e audit.Entry, n notify.Notification) error
+}
+
+// DisableBreakGlass checks its input, reads the account id by stable ID,
+// refuses an account that is not break-glass with ErrNotBreakGlass, builds
+// the notice and calls DisableBreakGlassWithNotice. It returns
+// ErrInvalid (main) for an input that fails the checks, and
+// ErrBreakGlassNoticeUnavailable when the store does not meet the port.
+func (s *Service) DisableBreakGlass(ctx context.Context, e audit.Entry, caller identity.Principal, id string) error
+
+// WritesBreakGlassNotice reports whether the store meets BreakGlassNoticeStore.
+func (s *Service) WritesBreakGlassNotice() bool
 
 // internal/errcode (catalog_principal.go)
 const (
@@ -34,144 +81,83 @@ const (
 	PrincipalBreakGlassNoticeRefused     = "principal.break-glass-notice-refused"     // NEW
 	PrincipalBreakGlassNoticeUnavailable = "principal.break-glass-notice-unavailable" // NEW
 )
-
-// internal/removalalertsvc (NEW file breakglass_disable.go)
-
-// BreakGlassReader reads one principal by its stable ID and counts the
-// working break-glass accounts. *principal.Service (main) meets it:
-// pkg/principal/service.go:203 and pkg/principal/service.go:341.
-type BreakGlassReader interface {
-	// GetPrincipal returns the principal id, or an error that wraps
-	// principal.ErrNotFound (main).
-	GetPrincipal(ctx context.Context, id string) (principal.Principal, error)
-	// CountWorkingBreakGlass returns the number of working break-glass
-	// accounts at the time at, or principal.ErrBreakGlassUnavailable (main).
-	CountWorkingBreakGlass(ctx context.Context, at time.Time) (int64, error)
-}
-
-var (
-	// ErrNoticeRefused reports an input or an account that the notice refuses.
-	ErrNoticeRefused = errors.New("the break-glass disable notice was refused")
-	// ErrNoticeFailed reports a read, a count or a write that failed.
-	ErrNoticeFailed = errors.New("the break-glass disable notice could not be written")
-)
-
-type DisableNotice struct{ /* unexported: cfg Config (Outbox, Audit, Logger, Now), reader BreakGlassReader */ }
-
-// NewDisableNotice returns ErrMissingDependency (main) when Outbox, Audit,
-// Logger, Now or reader is nil. It ignores Log, Members and Limits.
-func NewDisableNotice(cfg Config, reader BreakGlassReader) (*DisableNotice, error)
-
-// Notify checks the input, reads the account by stable ID, counts the
-// working break-glass accounts, appends one notice to the outbox of @server
-// and writes one audit entry of outcome success. It refuses with an error
-// that wraps ErrNoticeRefused when the input is not valid, the account is
-// not break-glass, or the account is still enabled. It returns an error that
-// wraps ErrNoticeFailed and the cause when the read, the count or the append
-// fails. Each refusal and failure writes one audit entry of outcome failure
-// and one Warn log line with the account ID and the cause.
-func (n *DisableNotice) Notify(ctx context.Context, accountID, actorKind, actorID string) error
 ```
 
-The input checks of `Notify` are allowlists. An input that fails is refused, never changed:
+The input checks of `DisableBreakGlass` are allowlists. An input that fails is refused, never changed:
 
-- `accountID`: starts with `principal.IDPrefix` (pkg/principal/principal.go:184), and `ident.Valid(accountID, 64)` is true (internal/ident/ident.go:64).
-- `actorKind`: one of `person`, `service`, `workload`, `agent` or the empty value. The empty value is the bootstrap token, which has no record. The attribute then holds `unknown`.
-- `actorID`: the subject of the caller (`identity.Principal.Subject`, pkg/identity/identity.go:46). `identity.Principal` holds no record ID. It is 1 to 256 bytes of valid UTF-8 with no control character.
+- `id`: starts with `principal.IDPrefix` (pkg/principal/principal.go:184), and `ident.Valid(id, 64)` is true (internal/ident/ident.go:64).
+- `caller.Kind`: one of `person`, `service`, `workload`, `agent` or the empty value. The empty value is the bootstrap token, which has no record. The attribute then holds `unknown`.
+- `caller.Subject` (pkg/identity/identity.go:46): 1 to 256 bytes of valid UTF-8 with no control character.
 
 The notice:
 
-- Type `break-glass.disabled`, severity warning, recipients `Recipient{Admins: true}`, scope @server, the zero fence.
-- Summary: `fmt.Sprintf("Break-glass account %s was disabled by %s %s. Working break-glass accounts that stay: %d.", accountID, actorKind, actorID, remaining)`. No other value enters it.
-- NEW attribute keys: `principal.id`, `actor.kind`, `actor.id`, `working.remaining`, `disabled.at`. `disabled.at` is the stored `DisabledAt` of the account, in RFC 3339.
+- Type `break-glass.disabled`, severity warning, recipients `Recipient{Admins: true}`, scope @server, ObjectID the account ID.
+- Dedupe key: `break-glass.disabled/<account ID>/<disable time in Unix milliseconds>`.
+- Summary: `fmt.Sprintf("Break-glass account %s was disabled by %s %s.", id, actorKind, caller.Subject)`. No other value enters it.
+- Attributes: `principal.id`, `actor.kind`, `actor.id`, `disabled.at` (the time of the entry, RFC 3339) and `working.remaining` (written by the store).
 
-The audit entries of `Notify` all have the action `principal:break-glass-disable-notice`, scope @server, the actor ID as subject and `principal.Ref(accountID)` as object (pkg/principal/principal.go:766):
+The store adapters, in each dialect:
 
-| Case | Outcome | Reason |
-| --- | --- | --- |
-| Notice stored | success | empty |
-| Invalid input, not break-glass, still enabled | failure | `principal.break-glass-notice-refused` |
-| Read, count or append failed | failure | `principal.break-glass-notice-failed` |
+- They check `n.Validate` and the scope before the transaction.
+- In the transaction (`inRevokingTx` with `guardSiteAdministrator`, main), they read the row of the account and refuse a row that is not break-glass.
+- They run the same disable logic as `DisablePrincipal` (main), with its floor guard.
+- They call `countWorkingBreakGlass` (main) after the disable write.
+- They append the notice with `appendNotifications` (main) and refuse a dedupe key that the outbox already holds.
 
 HTTP:
 
 - The disable handler reads the target before the store write. A failed read refuses the disable. A kind that `principal.ParseKind` refuses (pkg/principal/principal.go:127) refuses the disable with 500 and the reason `principal.invalid`.
-- A break-glass target with a nil `breakGlassNotice` refuses the disable before the store write. The answer is 500 with the code `principal.break-glass-notice-unavailable`.
-- The failure entry of that refusal is the route entry of `servePrincipalChange`. Its action is `server:manage-principals` (pkg/identity/identity.go:302). Its reason is `principal.break-glass-notice-unavailable`.
-- An error from `Notify` after the disable answers 500. The code is `principal.break-glass-notice-failed`, or `principal.break-glass-notice-refused` for ErrNoticeRefused. The disable stays stored. The route writes no second failure entry, because `Notify` wrote one.
+- A break-glass target goes to `DisableBreakGlass`. Any other target goes to `DisablePrincipal` (main).
+- Each refusal writes the one failure entry of `servePrincipalChange`. Its action is `server:manage-principals` (pkg/identity/identity.go:302).
+- The reason of that entry: `principal.break-glass-notice-failed` for ErrBreakGlassNoticeFailed, `principal.break-glass-notice-refused` for ErrNotBreakGlass, `principal.break-glass-notice-unavailable` for ErrBreakGlassNoticeUnavailable.
+- Each refusal of a break-glass target writes one Warn log line with the account ID and the cause.
+
+Startup:
 
 ```go
-// internal/api/server
-type Config struct {
-	// ...
-	// BreakGlassDisableNotice sends the notice of a disabled break-glass
-	// account. Nil makes each disable of a break-glass account fail closed
-	// before the store write.
-	BreakGlassDisableNotice *removalalertsvc.DisableNotice // NEW
+// pkg/dustpan/area_installation.go, in newServerHandler:
+if in.principals != nil && !in.principals.WritesBreakGlassNotice() {
+	in.logger.Warn("break-glass disable notice: the principal store cannot write the notice " +
+		"in the transaction of the disable, so each disable of a break-glass account is refused")
 }
-
-type Handler struct {
-	// ...
-	breakGlassNotice *removalalertsvc.DisableNotice // NEW, from cfg.BreakGlassDisableNotice
-}
-
-// pkg/dustpan
-type serverHandlerInputs struct {
-	// ...
-	outbox notify.Outbox // NEW: the notification outbox, or nil
-}
-
-func outboxOf(st notify.SinkStore) notify.Outbox // NEW
-
-// in newServerHandler, when in.outbox and in.principals are not nil:
-notice, err := removalalertsvc.NewDisableNotice(removalalertsvc.Config{
-	Log: nil, Members: nil, Outbox: in.outbox, Audit: in.extras.audit,
-	Logger: in.logger, Now: in.now, Limits: nil,
-}, in.principals)
-
-// in newServerHandler, when in.outbox is nil: one Warn line at startup.
-in.logger.Warn("break-glass disable notice: the server has no notification outbox, " +
-	"so each disable of a break-glass account is refused")
 ```
 
 ## Structure
 
 - `pkg/notify/notify.go`: NEW const `BreakGlassDisabled` and its line in `Types()`.
-- `pkg/principal/`: NEW const `ActionBreakGlassDisableNotice`, `principal:break-glass-disable-notice`.
+- `pkg/principal/`: NEW port `BreakGlassNoticeStore`, NEW errors, NEW attribute keys, NEW methods `DisableBreakGlass` and `WritesBreakGlassNotice`. The package imports `pkg/notify`; `pkg/notify` does not import `pkg/principal`.
+- NEW `pkg/principal/principaltest/breakglass_notice.go`: the conformance suite `RunBreakGlassNoticeStore`.
+- `internal/store/postgres/principals.go` and `internal/store/sqlite/principals.go`: NEW method `DisableBreakGlassWithNotice`. Each runs the conformance suite.
 - `internal/errcode/catalog_principal.go`: the three NEW codes and their specs.
-- `internal/removalalertsvc/breakglass_disable.go` (NEW): `BreakGlassReader`, `ErrNoticeRefused`, `ErrNoticeFailed`, `DisableNotice`, `NewDisableNotice`, `Notify`.
-- `internal/api/server/server.go`: NEW field `BreakGlassDisableNotice` of `Config`, NEW field `breakGlassNotice` of `Handler`, set in `newHandlerFields`.
-- `internal/api/server/principals.go`: `disablePrincipal` gets its own body, and the enable keeps `switchPrincipal`. `classifyBreakGlass` (line 1382) maps the NEW errors. `servePrincipalChange` (line 493) writes no route failure entry for an error that wraps ErrNoticeRefused or ErrNoticeFailed.
-- `internal/api/server/audit.go`: `refusalReason` (line 57) maps the NEW unavailable error to its code, and the unknown kind to `principal.invalid`.
-- `pkg/dustpan/area_installation.go`: NEW field `outbox` of `serverHandlerInputs`, NEW function `outboxOf`, the call of `NewDisableNotice` and the Warn line in `newServerHandler`.
-- `pkg/dustpan/dustpan.go`: the `serverHandlerInputs` literal sets `outbox: outboxOf(cfg.sinks.store)`.
-- The literals of `server.Config` in 30 files get the NEW field. A struct-field preflight adds it first (tasks.md, task 2.0).
+- `internal/api/server/principals.go`: `disablePrincipal` gets its own body, and the enable keeps `switchPrincipal`. `classifyBreakGlass` (line 1382) maps the NEW errors.
+- `internal/api/server/audit.go`: `refusalReason` (line 57) maps the NEW errors to their codes, and the unknown kind to `principal.invalid`.
+- `pkg/dustpan/area_installation.go`: the Warn line in `newServerHandler`.
 - The generated files of the error catalog come from their generators (`make generate`): `internal/api/apidesc/openapi.json`, `internal/clientgen/golang/testdata/golden/models.go.golden` and `internal/errcode/testdata/catalog/principal.txt`.
-- `e2e/break_glass_test.go`: the step that shows the notice entry after a disable.
+- `e2e/break_glass_test.go`: the step that reads the notice from the outbox after a disable.
 - `docs/guides/break-glass-accounts.md`: the notice.
 
 ## Risks
 
 - A notice flood: one disable gives one notice, and the guard of keep-two-working-break-glass limits the count of disables.
-- The notice text names the actor. The text holds the stable ID of the account, the subject of the actor and a count. A display name never enters it.
-- Residual risk: a disable can be stored without its notice. This occurs when the read, the count, the append or the audit write fails after the commit. The disable is not undone.
-- In that case the caller gets 500, and the failure entry and a Warn log line name the account ID and the cause. When the audit write fails too, only the Warn log line and the 500 answer remain.
-- An administrator can still find the disable through its own audit entry, which commits with the disable.
+- The notice text names the actor. The text holds the stable ID of the account and the subject of the actor. A display name never enters it.
+- A down outbox table blocks each disable of a break-glass account. This is the intended fail-closed result. The administrator can try again.
+- A duplicate dedupe key could skip the append. The store refuses the disable in that case, so the skip can never commit a disable alone.
 
 ## Layers
 
 | Layer | Check | Test that fails when the check is removed |
 | --- | --- | --- |
-| Port adapter (outbox) | Rejects an attribute key with an invalid character. | Hostile key in the attributes table. |
-| Port adapter (principal reader) | Returns ErrNotFound for an unknown ID, never a zero record. | The conformance suite of the principal store (main). |
-| Service, step 1 (boundary) | Refuses an account ID that is not a principal ID, an unknown actor kind, and an empty or control-character actor ID. | Rows of the `Notify` table, one for each field. |
-| Service, step 2 (encode) | The summary is a fixed template of IDs and a count. A display name with CR, LF or markup never reaches it. | Row: the mock returns a display name with CR, LF and `<b>`. The summary equals the template. |
-| Service, step 3 (limit) | One notice for each call. The attribute values are IDs, a kind, a count and a time. | Row: the outbox mock gets one notification with the five keys only. |
-| Service, step 4 (object check) | Reads the account by stable ID. Refuses an account that is not break-glass and an account that is still enabled. | Rows: the mock returns a record with `BreakGlass` false, and one with a zero `DisabledAt`. |
-| Service, step 5 (fail closed) | A failed read, count, append or audit write returns an error. Each refusal and failure writes an audit entry of outcome failure and a Warn log line. | Rows: the mock read fails, the count fails, the outbox fails, the audit fails. Each row checks the entry and the log line. |
+| Store adapter, step 1 (boundary) | Refuses a notification that fails `Validate` or is not in the server scope, before the transaction. | Conformance rows: an invalid notice and an other-scope notice store no disable. |
+| Store adapter, step 4 (object check) | Reads the flag of the row in the transaction and refuses an account that is not break-glass. | Conformance row: a person account is refused with ErrNotBreakGlass, and nothing is stored. |
+| Store adapter, step 5 (fail closed) | A failed append, audit write or disable write rolls back the whole transaction. A held dedupe key refuses the disable. | Adapter tests on both dialects: a trigger breaks each insert. Conformance row: a dedupe-key collision. |
+| Service, step 1 (boundary) | Refuses an ID that is not a principal ID, an unknown caller kind, and an empty or control-character subject. | Rows of the `DisableBreakGlass` table, one for each field. |
+| Service, step 2 (encode) | The summary is a fixed template of IDs. A display name with CR, LF or markup never reaches it. | Row: the store returns a display name with CR, LF and `<b>`. The summary equals the template. |
+| Service, step 3 (limit) | One notice for each call. The attribute values are IDs, a kind and a time. | Row: the store fake gets one notification with the four service keys only. |
+| Service, step 4 (object check) | Reads the account by stable ID and refuses an account that is not break-glass. | Row: the store returns a record with `BreakGlass` false. The store write is not called. |
+| Service, step 5 (fail closed) | A store that does not meet the port refuses with ErrBreakGlassNoticeUnavailable before any write. | Row: a store without the method. No write is called. |
 | HTTP handler, step 1 (boundary) | A failed read of the target, or a kind that `ParseKind` refuses, refuses the disable before the store write. | Rows: the store read fails; the stored kind is `robot`. Each row asserts no stored disable and one failure entry. |
-| HTTP handler, step 4 (object check) | Calls `Notify` only for a break-glass target and only after a stored disable. | Rows: a refused disable sends no notice. A disable of a person that is not break-glass sends none. |
-| HTTP handler, step 5 (fail closed) | Refuses the disable of a break-glass account when no notice service is wired. | Row: a nil `BreakGlassDisableNotice` gives 500, no stored disable and one failure entry with the reason `principal.break-glass-notice-unavailable`. |
+| HTTP handler, step 4 (object check) | Sends a break-glass target to `DisableBreakGlass` and any other target to `DisablePrincipal`. | Rows: a person disable stores no notice; a break-glass disable stores one. |
+| HTTP handler, step 5 (fail closed) | Each NEW error answers 500 with its code and writes one failure entry. | Rows: the store fake returns each NEW error. Each row asserts the code, the reason and no stored disable. |
 
 ## Diagrams
 
@@ -180,25 +166,22 @@ sequenceDiagram
   participant A as Administrator
   participant H as Disable handler
   participant S as Principal service
-  participant N as DisableNotice
-  participant R as BreakGlassReader
-  participant O as Outbox @server
+  participant D as Principal store
   A->>H: POST /api/server/principals/{id}/disable
   H->>S: GetPrincipal (kind, break-glass flag)
-  H->>S: DisablePrincipal
-  S-->>H: stored
-  H->>N: Notify(account ID, actor kind, actor ID)
-  N->>R: GetPrincipal(account ID)
-  N->>R: CountWorkingBreakGlass
-  N->>O: Append(break-glass.disabled)
-  N->>N: Audit entry
-  H-->>A: 200
+  H->>S: DisableBreakGlass(entry, caller, id)
+  S->>D: GetPrincipal(id)
+  S->>D: DisableBreakGlassWithNotice(id, entry, notice)
+  Note over D: One transaction: read flag, floor guard, disable, count, append notice, audit entry
+  D-->>S: committed, or rolled back with an error
+  S-->>H: result
+  H-->>A: 200, or 500 with the code
 ```
 
 ## Quality attributes
 
-- Observability: the notice and its audit entry name the account, the actor and the working count. A failure writes an audit entry and a Warn log line.
-- Reliability: a failed notice never hides a stored disable. The error reaches the caller, the audit log and the log.
+- Observability: the notice and the audit entry of the disable name the account and the actor. The notice names the working count. A refusal writes a failure entry and a Warn log line.
+- Reliability: the disable and its notice commit together. A disable never exists without its notice.
 - Security: no free text from the caller or from the record enters the summary.
 
 ## Threat model
@@ -206,20 +189,24 @@ sequenceDiagram
 | STRIDE | Threat | Control |
 | --- | --- | --- |
 | Spoofing | A caller names another actor. | The actor comes from the session of the request, not from the body. |
-| Spoofing | A caller marks an account as break-glass that is not one. | The service reads the stored record by stable ID. |
+| Spoofing | A caller marks an account as break-glass that is not one. | The service and the store read the stored record by stable ID. |
 | Tampering | A crafted attribute or name breaks the notice. | The attribute keys are constants. The inputs pass allowlists. The summary is a fixed template. |
-| Repudiation | An administrator denies the disable. | The notice and the audit entry name the actor. |
+| Repudiation | An administrator denies the disable. | The notice and the audit entry name the actor, and they commit together. |
+| Repudiation | A disable is stored without its notice. | The store writes both in one transaction. |
 | Information disclosure | The notice leaks account data. | The notice holds the stable ID, the actor and a count. |
 | Denial of service | Many disables flood the outbox. | The floor guard limits the disables. The outbox has its own limits. |
 | Elevation of privilege | A non-administrator reads the notice. | The recipients are the administrators. |
 
 ## Failure modes
 
+All failures roll back. Nothing is stored, and the caller gets an error.
+
 | Failure | Result |
 | --- | --- |
-| The outbox is down. | The disable stays stored. The caller gets 500. An audit entry of outcome failure and a Warn log line exist. |
-| The read or the count of the reader fails after the disable. | The same result as an outbox failure. |
-| The audit write fails. | The caller gets an error that wraps both causes. The Warn log line exists. |
-| The account is not a break-glass account. | The handler does not call `Notify`. A direct call is refused with an audit entry of outcome failure. |
+| The append to the outbox fails. | The disable and its audit entry are not stored. The caller gets 500 with `principal.break-glass-notice-failed`. A failure entry and a Warn log line exist. |
+| The outbox already holds the dedupe key. | The same result as a failed append. |
+| The disable write or the audit write fails. | No notice is stored. The caller gets 500. A failure entry exists when the audit store can write it. |
+| The floor guard refuses the disable. | No notice is stored. The caller gets the code of the guard. |
+| The account is not a break-glass account. | The handler calls `DisablePrincipal`. A direct call of `DisableBreakGlass` is refused with ErrNotBreakGlass. |
 | The stored kind of the target is not known, or the read fails. | The disable is not stored. The caller gets 500 or the code of the read error. A failure entry exists. |
-| The server has no outbox. | A Warn log line at startup. The disable of a break-glass account is not stored. The caller gets 500. An audit entry of outcome failure exists. |
+| The store does not meet the port. | A Warn log line at startup. The disable of a break-glass account is not stored. The caller gets 500 with `principal.break-glass-notice-unavailable`. |
