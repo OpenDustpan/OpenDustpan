@@ -19,4 +19,4 @@
 
 ## 4. Definition of done
 
-- [ ] 4.1 Run the wiring, authorization, e2e, docs and usability checks. Route: GET /api/dustpan/v1/namespaces/{namespace}/units with an access token of a principal that can read units; no new route is added. BLOCKED by the three depends_on changes for the e2e part. Check: `make check` with zero findings; e2e step plus docs usability check pass.
+- [ ] 4.1 Run the wiring, authorization, e2e, docs and usability checks. Route: GET /api/dustpan/v1/namespaces/{namespace}/units with an access token of a principal that can read units; no new route is added. BLOCKED by the three depends_on changes for the e2e part. Check: `make check` with zero findings; e2e step plus docs usability check pass. Confirmed by: CI (the agent runs the fast checks only).
