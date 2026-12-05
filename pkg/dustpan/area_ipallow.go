@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -37,9 +38,11 @@ func WithIPAllowlists(on bool) Option {
 	}
 }
 
-// WithIPAllowlistsIncludeBootstrap applies IP allowlists to the bootstrap
-// admin token too when on is true. Off by default: the bootstrap admin token
-// is exempt, so an administrator cannot lock themselves out.
+// WithIPAllowlistsIncludeBootstrap applies the namespace allowlists to the
+// bootstrap admin token too when on is true. Off by default: the bootstrap
+// admin token is exempt from the namespace lists. The exemption never covers
+// the installation list, which applies to every credentialed request. To
+// recover from a lock-out, start with WithIPAllowlists(false).
 func WithIPAllowlistsIncludeBootstrap(on bool) Option {
 	return func(o *settings) { ipAllowlistConfig(o).includeBootstrap = on }
 }
@@ -135,7 +138,8 @@ func ipAllowlistStatic(cfg *settings) ipAllowlistLockStatic {
 }
 
 // ipAllowlistSwitchError returns the recorder of a failed switch read: one
-// WARN line. The gate still denies (fail closed) when this runs.
+// WARN line and one audit entry in the installation scope. The gate still
+// denies (fail closed) when this runs, also when the record fails.
 func ipAllowlistSwitchError(cfg *settings) func(context.Context, error) {
 	return func(ctx context.Context, err error) {
 		if cfg == nil || cfg.logger == nil {
@@ -143,6 +147,49 @@ func ipAllowlistSwitchError(cfg *settings) func(context.Context, error) {
 		}
 
 		cfg.logger.WarnContext(ctx, "read the IP allowlist switch", slog.String("error", err.Error()))
+
+		server, ok := cfg.namespaceStore.(audit.ServerStore)
+		if !ok || server == nil {
+			return
+		}
+
+		if _, appendErr := server.AppendServer(ctx, ipAllowlistSwitchErrorEntry(time.Now())); appendErr != nil {
+			cfg.logger.WarnContext(ctx, "record the IP allowlist switch read error",
+				slog.String("error", appendErr.Error()))
+		}
+	}
+}
+
+// ipAllowlistSwitchErrorEntry returns the audit entry of a failed switch read:
+// the gate denied the request because it could not tell if the lists are on.
+func ipAllowlistSwitchErrorEntry(at time.Time) audit.Entry {
+	return audit.Entry{
+		At:            at.UTC(),
+		Namespace:     audit.ServerScope,
+		Subject:       ipAllowlistLockSubject,
+		IDPSubject:    "",
+		TokenID:       "",
+		Action:        string(identity.ActionServerManageSettings),
+		Object:        audit.ServerScope.String(),
+		ObjectID:      "",
+		Version:       "",
+		ValuePath:     ipAllowlistLockPath,
+		ValueCount:    nil,
+		Changes:       nil,
+		SourceIP:      "",
+		UserAgent:     "",
+		Channel:       audit.ChannelAPI,
+		Kind:          audit.KindSecurity,
+		Outcome:       audit.OutcomeFailure,
+		RequestID:     "",
+		PrevHash:      "",
+		Hash:          "",
+		Sequence:      0,
+		FenceVersion:  0,
+		Reason:        "the IP allowlist switch could not be read, so the gate denied the request",
+		PrincipalKind: "",
+		JobID:         "",
+		Origin:        nil,
 	}
 }
 
@@ -197,11 +244,15 @@ func allowlistAddressGate(
 	}
 	gate, err := ipallow.NewGate(nil, allow.store, enabled, allow.includeBootstrap, onSwitchError)
 	if err != nil {
+		// Defense in depth: NewGate refuses a nil switch. This branch stays so that
+		// a missing switch never produces a gate that skips the address check,
+		// whatever the callers pass.
 		return denyAddressGate{err: err}
 	}
 	return gate
 }
 
+// denyAddressGate refuses every address check with err.
 type denyAddressGate struct{ err error }
 
 func (g denyAddressGate) CheckAddress(context.Context, namespace.Name) error { return g.err }

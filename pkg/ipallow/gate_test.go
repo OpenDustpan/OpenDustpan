@@ -142,11 +142,10 @@ func enabledFunc(on bool) func(context.Context) (bool, error) {
 }
 
 // gateWith returns a Gate over next and rules with the flags.
-func gateWith(next *fakeNext, rules *fakeRules, enabled, includeBootstrap bool) ipallow.Gate {
-	return ipallow.Gate{
-		Next: next, Rules: rules, Enabled: enabledFunc(enabled), IncludeBootstrap: includeBootstrap,
-		OnSwitchError: nil,
-	}
+func gateWith(tb testing.TB, next *fakeNext, rules *fakeRules, enabled, includeBootstrap bool) ipallow.Gate {
+	tb.Helper()
+
+	return mustGate(tb, next, rules, enabledFunc(enabled), includeBootstrap)
 }
 
 func TestGateDisabledCallsNextOnly(t *testing.T) {
@@ -158,7 +157,7 @@ func TestGateDisabledCallsNextOnly(t *testing.T) {
 		lists: map[namespace.Name]ipallow.List{"acme": mustList(t, []string{"198.51.100.0/24"})},
 		errs:  map[namespace.Name]error{},
 	}
-	gate := gateWith(next, rules, false, false)
+	gate := gateWith(t, next, rules, false, false)
 	obj := identity.NamespaceObject("acme")
 	addr := netip.MustParseAddr("192.0.2.10")
 	ctx := ctxWithAddr(addr)
@@ -181,7 +180,7 @@ func TestGateNoRuleAllows(t *testing.T) {
 
 	next := &fakeNext{calls: 0, err: nil}
 	rules := &fakeRules{calls: 0, lists: map[namespace.Name]ipallow.List{}, errs: map[namespace.Name]error{}}
-	gate := gateWith(next, rules, true, false)
+	gate := gateWith(t, next, rules, true, false)
 	obj := identity.NamespaceObject("acme")
 	ctx := ctxWithAddr(netip.MustParseAddr("192.0.2.10"))
 
@@ -199,7 +198,7 @@ func TestGateAddressInsideAllows(t *testing.T) {
 		lists: map[namespace.Name]ipallow.List{"acme": mustList(t, []string{"198.51.100.0/24"})},
 		errs:  map[namespace.Name]error{},
 	}
-	gate := gateWith(next, rules, true, false)
+	gate := gateWith(t, next, rules, true, false)
 	obj := identity.NamespaceObject("acme")
 	ctx := ctxWithAddr(netip.MustParseAddr("198.51.100.7"))
 
@@ -217,7 +216,7 @@ func TestGateAddressOutsideDeniesWithoutSecrets(t *testing.T) {
 		lists: map[namespace.Name]ipallow.List{"acme": mustList(t, []string{"198.51.100.0/24"})},
 		errs:  map[namespace.Name]error{},
 	}
-	gate := gateWith(next, rules, true, false)
+	gate := gateWith(t, next, rules, true, false)
 	obj := identity.NamespaceObject("acme")
 	ctx := ctxWithAddr(netip.MustParseAddr("192.0.2.10"))
 
@@ -266,7 +265,7 @@ func TestGateUnknownAddressDenied(t *testing.T) {
 				lists: map[namespace.Name]ipallow.List{"acme": mustList(t, []string{"198.51.100.0/24"})},
 				errs:  map[namespace.Name]error{},
 			}
-			gate := gateWith(next, rules, true, false)
+			gate := gateWith(t, next, rules, true, false)
 			obj := identity.NamespaceObject("acme")
 			ctx := context.Background()
 			if !tc.bare {
@@ -305,7 +304,7 @@ func TestGateIPv6(t *testing.T) {
 				lists: map[namespace.Name]ipallow.List{"acme": mustList(t, []string{"2001:db8::/32"})},
 				errs:  map[namespace.Name]error{},
 			}
-			gate := gateWith(next, rules, true, false)
+			gate := gateWith(t, next, rules, true, false)
 			obj := identity.NamespaceObject("acme")
 			ctx := ctxWithAddr(netip.MustParseAddr(tc.address))
 
@@ -330,7 +329,7 @@ func TestGateMappedIPv4InsideIPv4Rule(t *testing.T) {
 		lists: map[namespace.Name]ipallow.List{"acme": mustList(t, []string{"198.51.100.0/24"})},
 		errs:  map[namespace.Name]error{},
 	}
-	gate := gateWith(next, rules, true, false)
+	gate := gateWith(t, next, rules, true, false)
 	obj := identity.NamespaceObject("acme")
 	ctx := ctxWithAddr(netip.MustParseAddr("::ffff:198.51.100.7"))
 
@@ -344,7 +343,7 @@ func TestGateNextDeniesWithoutRulesCall(t *testing.T) {
 
 	next := &fakeNext{calls: 0, err: errNextDenied}
 	rules := &fakeRules{calls: 0, lists: map[namespace.Name]ipallow.List{}, errs: map[namespace.Name]error{}}
-	gate := gateWith(next, rules, true, false)
+	gate := gateWith(t, next, rules, true, false)
 	obj := identity.NamespaceObject("acme")
 	ctx := ctxWithAddr(netip.MustParseAddr("192.0.2.10"))
 
@@ -403,7 +402,7 @@ func TestGateBootstrapExemption(t *testing.T) {
 				lists: map[namespace.Name]ipallow.List{"acme": mustList(t, []string{"198.51.100.0/24"})},
 				errs:  map[namespace.Name]error{},
 			}
-			gate := gateWith(next, rules, true, tc.includeBootstrap)
+			gate := gateWith(t, next, rules, true, tc.includeBootstrap)
 			obj := identity.NamespaceObject("acme")
 			ctx := ctxWithAddr(netip.MustParseAddr("192.0.2.10"))
 
@@ -436,7 +435,7 @@ func TestGateServerAndCallerObjectsSkipRules(t *testing.T) {
 
 			next := &fakeNext{calls: 0, err: nil}
 			rules := &fakeRules{calls: 0, lists: map[namespace.Name]ipallow.List{}, errs: map[namespace.Name]error{}}
-			gate := gateWith(next, rules, true, false)
+			gate := gateWith(t, next, rules, true, false)
 			ctx := ctxWithAddr(netip.MustParseAddr("192.0.2.10"))
 
 			if err := gate.Authorize(ctx, adminPrincipal("alice"), identity.ActionServerObserve, tc.obj); err != nil {
@@ -459,7 +458,7 @@ func TestGateUnknownNamespaceAllows(t *testing.T) {
 		lists: map[namespace.Name]ipallow.List{},
 		errs:  map[namespace.Name]error{"ghost": namespace.ErrNotFound},
 	}
-	gate := gateWith(next, rules, true, false)
+	gate := gateWith(t, next, rules, true, false)
 	obj := identity.NamespaceObject("ghost")
 	ctx := ctxWithAddr(netip.MustParseAddr("192.0.2.10"))
 
@@ -477,7 +476,7 @@ func TestGateRulesErrorFailsClosed(t *testing.T) {
 		lists: map[namespace.Name]ipallow.List{},
 		errs:  map[namespace.Name]error{"acme": errStoreDown},
 	}
-	gate := gateWith(next, rules, true, false)
+	gate := gateWith(t, next, rules, true, false)
 	obj := identity.NamespaceObject("acme")
 	ctx := ctxWithAddr(netip.MustParseAddr("192.0.2.10"))
 
@@ -507,7 +506,7 @@ func TestGateEachNamespaceUsesItsOwnList(t *testing.T) {
 		},
 		errs: map[namespace.Name]error{},
 	}
-	gate := gateWith(next, rules, true, false)
+	gate := gateWith(t, next, rules, true, false)
 	ctx := ctxWithAddr(netip.MustParseAddr("198.51.100.7"))
 
 	acmeErr := gate.Authorize(
@@ -529,4 +528,22 @@ func TestGateEachNamespaceUsesItsOwnList(t *testing.T) {
 	if !errors.Is(globErr, identity.ErrDenied) {
 		t.Fatalf("Authorize glob = %v, want ErrDenied", globErr)
 	}
+}
+
+// mustGate builds a Gate with NewGate and fails the test on an error.
+func mustGate(
+	tb testing.TB,
+	next identity.Authorizer,
+	rules ipallow.Rules,
+	enabled func(context.Context) (bool, error),
+	includeBootstrap bool,
+) ipallow.Gate {
+	tb.Helper()
+
+	gate, err := ipallow.NewGate(next, rules, enabled, includeBootstrap, nil)
+	if err != nil {
+		tb.Fatalf("new gate: %v", err)
+	}
+
+	return gate
 }

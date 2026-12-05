@@ -87,10 +87,12 @@ func TestGateDeniesWhenSwitchUnreadable(t *testing.T) {
 	}
 }
 
-// TestGateAuthorizeUnreadableSwitchIsADenial checks the error class of the
-// denial of Authorize: the adapters treat identity.ErrDenied as a refusal and
-// write the denied entry for it.
-func TestGateAuthorizeUnreadableSwitchIsADenial(t *testing.T) {
+// TestGateAuthorizeUnreadableSwitchIsNotAnAddressRefusal checks the error
+// class of the denial of Authorize: the client address was not the cause, so
+// the error matches neither ErrAddressNotAllowed nor identity.ErrDenied. It
+// wraps the cause. It fails when the gate reports a failed switch read as a
+// refusal of the address.
+func TestGateAuthorizeUnreadableSwitchIsNotAnAddressRefusal(t *testing.T) {
 	t.Parallel()
 
 	gate, _, _ := switchGate(t, false)
@@ -102,8 +104,16 @@ func TestGateAuthorizeUnreadableSwitchIsADenial(t *testing.T) {
 		identity.ActionNamespaceRead,
 		identity.NamespaceObject("acme"),
 	)
-	if !errors.Is(err, identity.ErrDenied) {
-		t.Fatalf("Authorize with an unreadable switch = %v, want ErrDenied", err)
+	if err == nil {
+		t.Fatal("Authorize with an unreadable switch = nil, want an error")
+	}
+
+	if errors.Is(err, ipallow.ErrAddressNotAllowed) || errors.Is(err, identity.ErrDenied) {
+		t.Fatalf("Authorize with an unreadable switch = %v, want an error that is not an address refusal", err)
+	}
+
+	if !errors.Is(err, errSwitchDown) {
+		t.Fatalf("Authorize with an unreadable switch = %v, want an error that wraps the cause", err)
 	}
 }
 

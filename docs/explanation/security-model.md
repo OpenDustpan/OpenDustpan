@@ -400,7 +400,12 @@ A wrong list records wrong audit sources, so review the list when entries name a
 ## IP allowlists of a namespace
 
 IP allowlists are off by default.
-The operator turns them on with `--ip-allowlists`.
+One switch turns them all on: the setting `ipAllowlist.enabled`.
+The switch controls the installation list and the lists of the namespaces.
+An administrator with the action `server:manage-settings` changes the setting.
+The option `--ip-allowlists` locks the switch: `--ip-allowlists=true` locks it on and `--ip-allowlists=false` locks it off.
+While a lock is set, the setting does not change until the next start.
+A lock to off writes a warning to the log and an audit entry at each start.
 Each namespace opts in with its own list through three routes: GET, PUT and DELETE on `/api/server/namespaces/{namespace}/ip-allowlist`.
 These routes need the action `namespace:manage-ip-allowlist` on the namespace.
 The action is in the administration family.
@@ -414,7 +419,9 @@ A request whose client address (see the section about the client address) is out
 The body is the generic text `forbidden`.
 It names neither the list nor the namespace.
 An unknown address is denied.
-The bootstrap admin token is exempt unless `--ip-allowlists-include-bootstrap` is set, so an administrator cannot lock themselves out.
+The bootstrap admin token is exempt from the lists of the namespaces unless `--ip-allowlists-include-bootstrap` is set, so an administrator cannot lock themselves out.
+The bootstrap exemption does not cover the installation list.
+The installation list applies to the bootstrap admin token too.
 Every change is audited in the chain of the namespace in the same transaction.
 The check runs in the authorization step of every route that calls Authorize.
 The Pulumi update-lease routes and the OpenTofu upload-capability routes carry no principal.
@@ -431,20 +438,24 @@ A TFE route that lists units can answer 404 for a namespace that the caller may 
 
 ### Recovery
 
-By default the bootstrap admin token is exempt: it can read, set and delete every rule from any address.
-With `--ip-allowlists-include-bootstrap` the lists apply to it too.
+By default the bootstrap admin token is exempt from the lists of the namespaces: it can read, set and delete every rule from any address.
+With `--ip-allowlists-include-bootstrap` the lists of the namespaces apply to it too.
+The installation list applies to every credential, the bootstrap admin token included.
 A rule that holds none of the addresses that the operator uses locks the namespace.
 The server refuses the REST calls of that namespace from outside the list, including the DELETE of the rule.
 To recover, restart the server without `--ip-allowlists-include-bootstrap`.
-The bootstrap admin token is exempt again.
+The bootstrap admin token is exempt from the lists of the namespaces again.
 Delete the rule with `DELETE /api/server/namespaces/{namespace}/ip-allowlist`.
-Then start with the flag again if wanted.
+Then start with the option again if wanted.
 When the server has no bootstrap admin token, the exemption never applies.
-To recover, restart the server without `--ip-allowlists`.
-Delete the rule with `DELETE /api/server/namespaces/{namespace}/ip-allowlist`.
-Then start with the flag again if wanted.
-To stop the whole feature, restart without `--ip-allowlists`.
-The rules stay stored and do not apply.
+An installation list that holds none of the addresses that the operator uses locks the installation.
+Every credential from outside the list gets 403, the bootstrap admin token included.
+To recover, restart the server with `--ip-allowlists=false`.
+The lock to off turns every list off.
+Set the installation list again with `PATCH /api/dustpan/v1/settings`, and delete a rule of a namespace with `DELETE /api/server/namespaces/{namespace}/ip-allowlist`.
+Then start without the option, or with `--ip-allowlists=true`.
+To stop the whole feature, restart with `--ip-allowlists=false`.
+The rules and the lists stay stored and do not apply.
 
 ## Logs
 

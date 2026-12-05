@@ -173,7 +173,7 @@ func checkAddressGate(t *testing.T, tc checkAddressCase) (ipallow.Gate, *fakeNex
 
 	rules := &fakeRules{calls: 0, lists: lists, errs: errs}
 
-	return gateWith(next, rules, tc.enabled, tc.includeBootstrap), next, rules
+	return gateWith(t, next, rules, tc.enabled, tc.includeBootstrap), next, rules
 }
 
 // expectDenied proves err denies for ns without naming the list or addr.

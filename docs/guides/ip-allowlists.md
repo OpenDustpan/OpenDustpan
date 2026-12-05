@@ -10,7 +10,7 @@ namespace. A request from another address gets `403`.
 An installation can hold two kinds of list. The installation list is a setting
 of the installation, and it applies to every request that uses a credential or
 starts a sign-in. A namespace list is a rule of one namespace, and it applies
-only when the `--ip-allowlists` feature is on. A request must pass the
+only when the switch `ipAllowlist.enabled` is on. A request must pass the
 installation list first, then the namespace list.
 
 The examples use a token in `$TOKEN` and the host `dustpan.example.com`. The
@@ -95,16 +95,27 @@ same way as to the console: each request that carries their access token is
 checked. A CLI from a refused address gets the `403` and cannot run a plan or
 an apply.
 
-## Turn on the namespace feature
+## The switch and its lock
 
-The namespace feature is off by default. Start the server with
-`--ip-allowlists`, or set `DUSTPAN_IP_ALLOWLISTS`. The server needs a store to
-run the feature. Without a store, the server does not start.
+One switch turns on the installation list and the lists of the namespaces: the
+setting `ipAllowlist.enabled`. There is no second switch for the namespaces.
+The switch is off by default.
+
+The option `--ip-allowlists`, or `DUSTPAN_IP_ALLOWLISTS`, locks the switch.
+`--ip-allowlists=true` locks it on. `--ip-allowlists=false` locks it off. While
+the lock is set, the setting does not change until the next start. A lock to off
+writes a warning to the log and an audit entry at each start. The server needs a
+settings store to run the feature. Without a store, a lock to on does not start.
+
+To recover from a list that locks every credential out, or to stop the feature,
+restart the server with `--ip-allowlists=false`. The lists stay stored and do
+not apply. Set the list again, and then start without the option, or with
+`--ip-allowlists=true`.
 
 | Setting | Effect |
 | --- | --- |
-| `--ip-allowlists` | Turns the feature on. The default is off. |
-| `--ip-allowlists-include-bootstrap` | Applies the lists to the bootstrap administrator token too. The default is off, so the bootstrap token is exempt. |
+| `--ip-allowlists` | Locks the switch `ipAllowlist.enabled`: `true` is on and `false` is off. The default is no lock. |
+| `--ip-allowlists-include-bootstrap` | Applies the lists of the namespaces to the bootstrap administrator token too. The default is off, so the bootstrap token is exempt from them. The exemption never covers the installation list. |
 
 Behind a reverse proxy, also set the trusted proxies. Otherwise every client
 appears to come from the proxy's address. Use `--trusted-proxies` and
