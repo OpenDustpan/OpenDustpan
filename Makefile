@@ -476,7 +476,7 @@ ifeq ($(strip $(E2E_TEST_JSON)),)
 else
 	python3 -I scripts/go-test-json-text.py --selftest
 	python3 -I scripts/go-test-json-text.py --slowest 25 --run "$(E2E_TEST_JSON)" -- \
-		go test -json -tags e2e $(RACE_TEST_FLAGS) -count=1 -parallel 16 -timeout 60m ./e2e/...
+		go test -json -tags e2e $(RACE_TEST_FLAGS) -count=1 -parallel 32 -timeout 60m ./e2e/...
 endif
 
 docs-commands-check: ## Run each shell block of README, docs/guides and docs/reference as written; a failure prints page, block index, command and output. Not part of check.
