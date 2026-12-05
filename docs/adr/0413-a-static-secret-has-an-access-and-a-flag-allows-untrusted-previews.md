@@ -10,6 +10,7 @@ Changes:
 - Extends ADR 412 decision 3: a review unit applies on each push with the flagged write entries of the sandbox profile that `reviewUnits` names. With no such entry, review units are plan-only.
 - Changes ADR 407 decision 6: an apply on each push of a review unit in the mode `apply` is the only added automatic start.
 - Changes ADR 267 decision 9: an apply on each push of a review unit in the mode `apply` is the only added automatic start.
+- Changes ADR 412: "the preview entries of its source unit" now applies only in plan-only mode. In the mode `apply`, plans read the flagged read entries of the sandbox profile.
 
 ## Context
 
@@ -62,6 +63,28 @@ RFC 143 asks how an untrusted ref can preview a unit whose profile holds a stati
    - When `reviewUnits` names no sandbox profile, review units are plan-only.
    - When the profile has no flagged write entry, review units are plan-only.
    - In plan-only mode, the API and the plan comment say so, with the reason. There is no silent fallback.
+   - The lead made the calls below (lead, 2026-12-05). They bind later changes. They do not change the owner's words above.
+   - **The sandbox profile and who can set it (lead, 2026-12-05).**
+     - The sandbox profile is in the same namespace as the unit.
+     - Setting `reviewUnits.sandboxProfile` needs `namespace:manage` and `profile:read`.
+     - An unknown ID gets 422.
+     - An ID that the caller cannot read also gets 422. So the response does not show that the ID exists.
+   - **The approval of the head SHA (lead, 2026-12-05).** The apply waits for a valid preview approval of the head SHA. An approval of an older SHA does not start the apply of a new head.
+   - **The revision of the sandbox profile (lead, 2026-12-05).**
+     - The plan stores the revision of the sandbox profile.
+     - At the apply open, the read at that time wins.
+     - A changed revision stops the apply with `profile-changed`.
+     - A removed entry or a removed flag stops the apply with `apply-entry-removed`.
+     - Each stop writes an audit entry. There is no fallback.
+   - **The check at the apply open (lead, 2026-12-05).**
+     - The plan record stores the stable ID of the sandbox profile and its revision ID.
+     - At the apply open, one read checks all of these again:
+       - `enabled` is true.
+       - The effective mode is `apply`.
+       - `sandboxProfile` equals the stored ID.
+       - The revision equals the stored revision.
+     - On any difference, nothing opens. The apply stops with `review-units-disabled`, `mode-changed`, `sandbox-profile-changed` or `profile-changed`.
+     - The stop writes an audit entry and a line in the summary comment. The next push plans again.
 
 ## Not decided here
 
@@ -88,3 +111,10 @@ RFC 143 asks how an untrusted ref can preview a unit whose profile holds a stati
   refines decision 5. The "Changes" list gets items for ADR 407 decision 6
   and ADR 267 decision 9: an apply on each push of a review unit in the mode
   `apply` is the only added automatic start.
+- 2026-12-05, amendment (ADR 413), with the lead's word of 2026-12-05:
+  decision 7 gets four calls of the lead. They are the namespace and the
+  permissions of the sandbox profile, the approval of the head SHA, the
+  revision of the sandbox profile, and the check at the apply open. The
+  "Changes" list gets an item for ADR 412: its words "the preview entries of
+  its source unit" apply only in plan-only mode. The owner's words do not
+  change.
