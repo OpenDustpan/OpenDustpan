@@ -21,7 +21,7 @@ Trigger holds an unexported paths field that only NewTrigger sets, so no stored 
 | --- | --- | --- |
 | boundary check | NewTrigger rejects an invalid paths pattern. | Save a trigger with dot-dot, absolute and empty patterns and show the refusal. |
 | fail closed | The dispatcher refuses a fork push or a missing fork flag with an audit entry. | Send a fork push and show that no plan starts. |
-| authorize at point of use | Each profile open of a forge plan checks the branch protection again and opens no profile for a branch that is not protected. | Start a forge plan of an unprotected branch that needs a profile and show `job.ErrSecretsWithheld` and no open. Start a forge plan of a protected branch, remove the protection before the profile open, and show no open and a denied audit entry. |
+| authorize at point of use | Each profile open of a plan, for every source kind, checks the protection of the ref again. It opens no profile for a ref that is not protected, and for a plan with no ref (a start by a commit hash or by a file set). | Start a forge plan of an unprotected branch that needs a profile and show `job.ErrSecretsWithheld` and no open. Start a forge plan of a protected branch, remove the protection before the profile open, and show no open and a denied audit entry. Start an api plan of an unprotected ref, a plan by a commit hash and a plan by a file set, each with a profile, and show no open for each. |
 
 ## Diagrams
 
@@ -106,6 +106,8 @@ D --> J
 | Forge boundary | E | A fork push runs author code. | authorize at point of use | The job service checks the run-as principal at each start. | Start a plan for a principal with no start grant and show the refusal. |
 | Forge boundary | E | A fork push runs author code. | fail closed | Refuse a fork push or a missing fork flag with an audit entry. | Send a fork push and show that no plan starts. |
 | Forge boundary | I | The code of a branch that is not protected reads a cloud credential in its plan. | fail closed | No profile opens for such a plan; an unreadable branch protection counts as not protected. | Fail the protection read and show that no profile opens. |
+| Server boundary | I | A plan that is not a push plan, of a ref that is not protected, reads a cloud credential. | authorize at point of use | The profile open reads the ref of the job, not its source kind. Under `none`, a ref that is not protected opens no profile. | Start an api, a schedule and a trigger plan of an unprotected ref, each with a profile, and show `job.ErrSecretsWithheld` and no open. |
+| Server boundary | I | A plan with no ref (a start by a commit hash or by a file set) reads a cloud credential. | fail closed | A plan with no ref counts as a plan of a ref that is not protected. | Start a plan by a commit hash and a plan by a file set, each with a profile, and show `job.ErrSecretsWithheld` and no open. |
 
 ## Contracts
 
@@ -119,6 +121,15 @@ D --> J
 | Step | Failure | Retry | State after |
 | --- | --- | --- | --- |
 | Replace the older plan | The cancel of the older plan fails. | No retry; the newer plan proceeds. | The newer plan is queued. |
+
+## The ref decides (owner decision N4, 2026-12-05)
+
+Owner decision N4, option B (ADR 409 decision 1; amends ADR 405 decision 1): "The ref decides for every source kind. An unprotected ref, or a start by hash or file set, opens no profile under `none`."
+
+- The profile open reads the ref of the job location and its protection. It does not read the source kind.
+- A job with an empty ref (a start by a commit hash or by a file set) opens no profile under `none`.
+- An unreadable protection counts as not protected.
+- The source kind stays in the record of the job. It does not change the profile rule.
 
 ## Runner pool required (owner decision Q43-3, 2026-12-05)
 
