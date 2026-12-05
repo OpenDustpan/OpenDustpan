@@ -15,6 +15,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -650,12 +651,39 @@ func TestRecordPruneOneClaim(t *testing.T) {
 
 	checkTickKeysOnce(t, a, kindDecisionRecordPrune)
 
-	entries := pruneEntriesOf(t, st, acme.Name)
-	if len(entries) != 1 {
-		t.Fatalf("entries after the first tick = %d, want 1", len(entries))
+	wantOneRecordPruned(t, pruneEntriesOf(t, st, acme.Name), listOps(t, a, kindDecisionRecordPrune), acme.Name)
+}
+
+// wantOneRecordPruned checks that the entries of the prune runs show that one
+// record was pruned one time. A later tick may read the record before the
+// first tick commits its delete. It then deletes nothing, and its entry says
+// 0. So the check does not count the entries. It needs one entry for the
+// record, only entries for 0 records besides it, and at most one entry for each
+// run, because each run of a tick writes one entry.
+func wantOneRecordPruned(t *testing.T, entries []audit.Entry, ops []durable.Operation, ns namespace.Name) {
+	t.Helper()
+
+	if len(entries) > len(ops) {
+		t.Fatalf("entries = %d for %d runs, want at most one entry for each run", len(entries), len(ops))
 	}
 
-	wantPruneEntry(t, entries[0], acme.Name, 1)
+	withRecord := 0
+
+	for i := range entries {
+		if changeNew(entries[i], "pruned") == "0" {
+			wantPruneEntry(t, entries[i], ns, 0)
+
+			continue
+		}
+
+		withRecord++
+
+		wantPruneEntry(t, entries[i], ns, 1)
+	}
+
+	if withRecord != 1 {
+		t.Fatalf("entries for the one expired record = %d, want 1", withRecord)
+	}
 }
 
 // pruneNamespaceList lists fixed namespaces.

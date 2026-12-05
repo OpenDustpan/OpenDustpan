@@ -211,12 +211,21 @@ func signingKeys(rn *runner.Runner, path string, now time.Time) []runner.Key {
 	return keys
 }
 
+// bodyUnreadableError is the error of readBody when the read of the body
+// fails, so that a caller can tell it from a body over the limit. It has the
+// text and the sentinel of its cause.
+type bodyUnreadableError struct{ cause error }
+
+func (e bodyUnreadableError) Error() string { return e.cause.Error() }
+
+func (e bodyUnreadableError) Unwrap() error { return e.cause }
+
 // readBody reads the body of r up to limit bytes. A longer body is an
-// invalid request.
+// invalid request. A body that cannot be read is a bodyUnreadableError.
 func readBody(r *http.Request, limit int64) ([]byte, error) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
 	if err != nil {
-		return nil, fmt.Errorf("%w: the body is not readable", runner.ErrInvalid)
+		return nil, bodyUnreadableError{cause: fmt.Errorf("%w: the body is not readable", runner.ErrInvalid)}
 	}
 
 	if int64(len(body)) > limit {

@@ -2078,6 +2078,7 @@ WHERE deleted_at_ms IS NULL
   AND ($2::text = '' OR subject COLLATE "C" < $2::text)
   AND ($3::text = '' OR kind = $3::text)
   AND ($4::text = '' OR namespace = $4::text)
+  AND ($5::text = '' OR source = $5::text)
 `
 
 type CountPrincipalsParams struct {
@@ -2085,6 +2086,7 @@ type CountPrincipalsParams struct {
 	High      string
 	Kind      string
 	Namespace string
+	Source    string
 }
 
 func (q *Queries) CountPrincipals(ctx context.Context, arg CountPrincipalsParams) (int64, error) {
@@ -2093,6 +2095,7 @@ func (q *Queries) CountPrincipals(ctx context.Context, arg CountPrincipalsParams
 		arg.High,
 		arg.Kind,
 		arg.Namespace,
+		arg.Source,
 	)
 	var count int64
 	err := row.Scan(&count)
@@ -15745,6 +15748,63 @@ func (q *Queries) LastAuditEntry(ctx context.Context, namespace string) (AuditEn
 	return i, err
 }
 
+const lastAuditEntryOfAction = `-- name: LastAuditEntryOfAction :one
+SELECT namespace, sequence, subject, idp_subject, token_id, action, object, version, value_path,
+       at_ms, source_ip, user_agent, channel, agent_run, agent_session, args_digest, break_glass, delegation_id, secret_stage, tool, kind, outcome, request_id, prev_hash, hash, value_count, changes, object_id,
+       fence_version, reason, principal_kind, job_id
+FROM audit_entries
+WHERE namespace = $1 AND action = $2
+ORDER BY sequence DESC
+LIMIT 1
+`
+
+type LastAuditEntryOfActionParams struct {
+	Namespace string
+	Action    string
+}
+
+// The newest entry of one action in one scope, for a conditional append.
+// A scope with no entry of the action matches no row.
+func (q *Queries) LastAuditEntryOfAction(ctx context.Context, arg LastAuditEntryOfActionParams) (AuditEntry, error) {
+	row := q.db.QueryRow(ctx, lastAuditEntryOfAction, arg.Namespace, arg.Action)
+	var i AuditEntry
+	err := row.Scan(
+		&i.Namespace,
+		&i.Sequence,
+		&i.Subject,
+		&i.IdpSubject,
+		&i.TokenID,
+		&i.Action,
+		&i.Object,
+		&i.Version,
+		&i.ValuePath,
+		&i.AtMs,
+		&i.SourceIp,
+		&i.UserAgent,
+		&i.Channel,
+		&i.AgentRun,
+		&i.AgentSession,
+		&i.ArgsDigest,
+		&i.BreakGlass,
+		&i.DelegationID,
+		&i.SecretStage,
+		&i.Tool,
+		&i.Kind,
+		&i.Outcome,
+		&i.RequestID,
+		&i.PrevHash,
+		&i.Hash,
+		&i.ValueCount,
+		&i.Changes,
+		&i.ObjectID,
+		&i.FenceVersion,
+		&i.Reason,
+		&i.PrincipalKind,
+		&i.JobID,
+	)
+	return i, err
+}
+
 const lastSelfServiceBlueprintVersion = `-- name: LastSelfServiceBlueprintVersion :one
 SELECT CAST(COALESCE(MAX(v.number), 0) AS BIGINT) AS number
 FROM self_service_blueprint_versions AS v
@@ -20249,8 +20309,9 @@ WHERE p.deleted_at_ms IS NULL
   AND ($3::text = '' OR p.subject COLLATE "C" < $3::text)
   AND ($4::text = '' OR p.kind = $4::text)
   AND ($5::text = '' OR p.namespace = $5::text)
+  AND ($6::text = '' OR p.source = $6::text)
 ORDER BY p.subject COLLATE "C"
-LIMIT $6
+LIMIT $7
 `
 
 type ListPrincipalsParams struct {
@@ -20259,6 +20320,7 @@ type ListPrincipalsParams struct {
 	High      string
 	Kind      string
 	Namespace string
+	Source    string
 	RowLimit  int32
 }
 
@@ -20283,6 +20345,7 @@ func (q *Queries) ListPrincipals(ctx context.Context, arg ListPrincipalsParams) 
 		arg.High,
 		arg.Kind,
 		arg.Namespace,
+		arg.Source,
 		arg.RowLimit,
 	)
 	if err != nil {

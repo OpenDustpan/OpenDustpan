@@ -1,10 +1,10 @@
 ## Context
 
-A grant and a member add are act-as paths. On main the reach check runs before the write transaction. This change moves the check into the transaction and stores the approved reach.
+A grant and a member add are act-as paths. On main the reach check runs before the write transaction. This change keeps that check and adds a second cover check inside the write transaction. The check before the transaction stays as a defense-in-depth layer: it refuses a non-covering caller before the write takes any lock, and it does not rely on the check in the transaction. Removing it is a defect of the implementation.
 
 ## Decisions
 
-1. **Check inside the transaction.** Compute reach with the shared reach function. The grant and the member add compare cover in the write transaction. Store the approved reach as a sorted set of action and object pairs with the grant.
+1. **Check inside the transaction.** Compute reach with the shared reach function. The grant and the member add compare cover before the write transaction, as on main, and again in the write transaction.
 2. **Lock rule.** No new isolation level, no retry and no new error. Each write of a grant, of a member add and of any other reach input runs in a transaction that takes the locks below in this order, and nothing takes them in another order, so no write can deadlock. One write skips a step and keeps the order: a revoke runs in `inControlTx` (through `inRevokingTx`), reads no installation state, and so takes lock 2 onward but not lock 1.
    1. The shared write lock and the read of the installation state (the first statement of every write transaction on main).
    2. The advisory lock of the scope @server (exclusive). Every write that changes a reach input takes it before its first write statement: the grants, the roles, the memberships, the principals and the groups of the installation, and the collections. The reach check reads the unit collection (the unit collection read of the reach function), so a collection membership and a grant on a collection are reach inputs. The writers in internal/store/postgres/access.go and internal/store/postgres/principals.go already take it. Ten writers do not: they run in `inFencedAuditedTx`, which takes the namespace row only. They are `DeleteCollection` (internal/store/postgres/collections.go:86, with its revokes at :322), `SetUnitCollection` (internal/store/postgres/collections.go:136), `purgeUnit` (internal/store/postgres/lifecycle.go:483, with `RevokeGrantsOnTarget` at :457 and the membership delete at :590), `RestoreStack` (internal/store/postgres/lifecycle.go:36) and `RestoreWorkspace` (internal/store/postgres/lifecycle.go:230), with the membership repair at :120 and :294; `CreateStackPlaced` (internal/store/postgres/postgres.go:454) and `CreateWorkspacePlaced` (internal/store/postgres/workspaces.go:55), which set the collection membership through `setUnitCollection`; `DeleteNamespacePrincipal` (internal/store/postgres/principals_namespace.go:72), which revokes grants and ends memberships through `endRecordTx`; and `CreateNamespacePrincipal` (internal/store/postgres/principals_namespace.go:22) and `UpdateNamespacePrincipal` (internal/store/postgres/principals_namespace.go:55), which write principals. Their signatures do not change. The rule has no exception: every writer of a reach input takes lock 2.
@@ -19,15 +19,56 @@ A grant and a member add are act-as paths. On main the reach check runs before t
 
    A write that waits for lock 2 ends with the error of its context when the context ends (the deadline of the request or the shutdown), stores nothing and appends no entry. No error of this change is new, and the HTTP answers are 403 and the existing ones.
 
-## Store, backup and sweep
+## Store
 
-The approved reach is a column of the grant, so each adapter and the backup carry it. The writers of collections and of the lifecycle of a unit move to `inLockedFencedAuditedTx` in internal/store/postgres/collections.go and internal/store/postgres/lifecycle.go (see decision 2). The files internal/store/sqlite/migrations/0168_baseline.sql, internal/store/postgres/migrations/0168_baseline.sql, internal/store/sqlite/queries.sql, internal/store/postgres/queries.sql, internal/store/sqlite/access.go and internal/store/postgres/access.go write it in the transaction of the grant. pkg/backup/access_tables.go, pkg/backup/portable_tables.go, pkg/backup/devstrip_coverage_test.go, internal/store/sqlite/backup_columns.go and internal/store/postgres/backup.go put it in the backup and the restore. The conformance cases are in the NEW file pkg/store/storetest/cover_concurrent.go.
-
-The backup and the restore name the column in each grants row. The grants rows that the tests of the store build by hand are in two helpers of pkg/store/storetest: namespacePrincipalGrantRow in pkg/store/storetest/restore_grants.go and DevGrantRow in pkg/store/storetest/devdata_rows.go. Each gets the key "approved_reach" with the empty text "" (an empty reach, the default of the column in both baselines). Nothing else in pkg/store/storetest and pkg/backup builds a grants row: the export of a store writes the column from the baseline, and the grants row of every other test goes through CreateGrant. Without the key, the stage of a backup refuses the row with `row of table "grants" has 14 members, want 15` (the backup reader builds it), which is the failure of TestRestoreConformance and TestDevDataConformance.
+The writers of collections, of the lifecycle of a unit and of namespace principals move to `inLockedFencedAuditedTx` or `inLockedFencedAuditedTxOf` in internal/store/postgres/collections.go, internal/store/postgres/lifecycle.go, internal/store/postgres/postgres.go, internal/store/postgres/workspaces.go and internal/store/postgres/principals_namespace.go (see decision 2). The conformance cases are in the NEW file pkg/store/storetest/cover_concurrent.go. The schema does not change.
 
 ## Structure
 
 An unexported coverProof type with a constructor that returns a value only when the caller reach covers the target reach. The grant and the member add take this type, so no write path skips the check.
+
+The store method CreateGrant keeps its signature on main: `CreateGrant(ctx, g Grant, fence, e, check GrantCheck) error`, with the grant as a value parameter. The cover check inside the transaction runs in the existing `GrantCheck` callback (pkg/access/access.go), which CreateGrant calls with the reads of its write transaction. No pointer to the grant is added, so no referrer of CreateGrant changes. This change adds no store column, no backup or restore change, no field on the grant and no e2e step. The change store-approved-reach-of-grant has them.
+
+### Member add contract
+
+On main, `MemberStore.AddMember(ctx, m Membership, e audit.Entry, more MemberAudit) error` (pkg/principal/store.go:175) has no check in its transaction. `Service.AddMember` (pkg/principal/service.go:598-670) checks the reach of the group before the transaction and calls the store at line 659. The postgres store (internal/store/postgres/principals.go:538-581) and the SQLite store (internal/store/sqlite/principals.go:610) insert with no cover read. The `MemberAudit` argument runs in the transaction, but it is for the audit changes only.
+
+Decision: a required check callback on the store method, the same form as `GrantCheck` on `CreateGrant`. Two other forms were rejected. A check that runs through `MemberAudit` puts authorization into an audit hook, so a caller that passes nil for the audit also skips the check. A second, checked store method next to the unchanged one (rejected; no such method exists) keeps the unchecked method as a write path. With a required argument, the compiler finds every caller, and the store refuses a nil check, so no write path skips the check. These names are NEW and do not exist on main: the type `principal.MemberCheck` (pkg/principal/store.go), the port method `GroupReachCheck` of `principal.GroupReach` (pkg/principal/service.go) and the method `access.Service.GroupReachCheck` (pkg/access/service.go). Benchmark: the grant path of this code base (`GrantCheck`, pkg/access/access.go:611-620), and check-then-act in one transaction under the lock that every writer of the checked data takes.
+
+pkg/access imports pkg/principal, so pkg/principal cannot name `access.GrantReads`. The port is:
+
+```go
+// MemberCheck is a rule that a member add runs in its own transaction,
+// before the write changes anything. The store runs it after the write
+// holds its locks and after it finds the group and the principal, and
+// before the insert and the append of the audit entry. r reads in that
+// transaction, as the reads of a GrantCheck do. The value r also
+// implements access.GrantReads on the same transaction. An error refuses
+// the write: the write changes nothing and returns that error.
+type MemberCheck func(ctx context.Context, r GroupReads) error
+
+// AddMember persists m. [errors as on main] It runs check as a MemberCheck
+// runs. When check is nil, it returns ErrInvalid and writes nothing. When
+// more is not nil, it runs more after check, in the same transaction, and
+// adds the changes that more returns to e before it appends e. An error
+// from check or from more refuses the write.
+AddMember(ctx context.Context, m Membership, e audit.Entry, check MemberCheck, more MemberAudit) error
+```
+
+The order in the transaction is: the locks of design decision 2, the read of the group and the principal (`ErrNotFound`, `ErrManagedByDirectory`), `check`, `more`, the insert (`ErrAlreadyExists`), the append of the audit entry. Both stores give `check` the `grantReads` value of the transaction (`grantReads{q: q}`), which implements `access.GrantReads` and `principal.GroupReads` in both stores now (internal/store/sqlite/access.go:63-64, internal/store/postgres/access.go:60-61).
+
+The check comes from pkg/access. The port `principal.GroupReach` (pkg/principal/service.go:31) gets a second method:
+
+```go
+// GroupReachCheck returns the MemberCheck that a member add to the group
+// groupID, by caller, runs in its write: the check of CheckGroupReach,
+// with the reads of the transaction.
+GroupReachCheck(caller identity.Principal, groupID string) MemberCheck
+```
+
+The NEW method `access.Service.GroupReachCheck` (NEW: it does not exist on main) reads the grants of the group, their roles and the reach of each target through the existing scope helper of the access service (pkg/access/check.go:113), as the existing grant check does (pkg/access/check.go:143), and builds the cover proof. When r does not give the grant reads of the access package, it refuses with an error that wraps the denied error of the identity package. The member add method of the principal service passes the check that the NEW port method `GroupReachCheck` (NEW) gives for the caller and the group. When the service has no group reach port, it passes a check that allows an administrator only, as the group reach check before the write does (pkg/principal/service.go:982). The check before the transaction stays.
+
+Scope of the signature change: the two stores, the member add method of the principal service (its signature does not change), the port `principal.GroupReach` and its implementers (the access service; the fakes `fakeReach` in pkg/principal/guard_test.go:60 and `allowAllReach` in internal/api/server/principals_test.go:1869), the fake stores (`memberAddSpy` in pkg/principal/agent_member_test.go:23, `memberStore` and `captureMemberStore` in pkg/principal/member_test.go:31 and :61), and every direct caller of the store method (tasks 2.2 and 3.2 name each file). A suite that adds a member through the store, not to test the check, passes an allow check that it declares in its own file. No package exports an allow-all check of the NEW type `MemberCheck` (NEW). The group claim path (the add method of the group-claims transaction, internal/store/postgres/group_claims.go:258 and internal/store/sqlite/group_claims.go:275) is a different method with no caller reach. It is not in the scope of this change.
 
 ## Risks
 
@@ -39,6 +80,7 @@ An unexported coverProof type with a constructor that returns a value only when 
 | Layer | Guard | Hostile test |
 | --- | --- | --- |
 | port adapter | The store checks the proof and the fence in the write transaction and fails closed. | Write through the adapter with a missing proof. Expect refusal and no row. |
+| port adapter (member add) | `AddMember` refuses a nil `MemberCheck` with `ErrInvalid`, and runs the check before the insert in the write transaction. | Call `AddMember` with a nil check, and with a check that returns an error. Expect the error, no membership and no audit entry. |
 | service | The service builds the proof and refuses when cover fails. | Remove the check. The tests for a non-covering caller and for concurrent writes fail. |
 | HTTP handler | The handler maps the sentinels to 403. | Send a refused grant and a refused member add. Expect 403. |
 
@@ -73,8 +115,8 @@ flowchart LR
 | Boundary | STRIDE | Threat | Layer | Guard | Hostile test |
 | --- | --- | --- | --- | --- | --- |
 | Untrusted client | E | A caller with a small reach gives a token right to a target with a larger reach and gains its reach. | boundary check | The handler validates the ID of the target with an allowlist. | Send a grant with a malformed target ID. Expect 400 and no row. |
-| Untrusted client | E | A caller with a small reach gives a token right to a target with a larger reach and gains its reach. | encode or contain | The store uses placeholders only and writes the approved reach as a sorted set of typed pairs. | Send a target ID with SQL text. Expect 400 and no row change. |
-| Untrusted client | E | A caller with a small reach gives a token right to a target with a larger reach and gains its reach. | limit | The request body has a size limit and the approved reach has a bound on its pairs. | Send an oversized grant body. Expect 413 and no row. |
+| Untrusted client | E | A caller with a small reach gives a token right to a target with a larger reach and gains its reach. | encode or contain | The store uses placeholders only for every cover read. | Send a target ID with SQL text. Expect 400 and no row change. |
+| Untrusted client | E | A caller with a small reach gives a token right to a target with a larger reach and gains its reach. | limit | The request body has a size limit. | Send an oversized grant body. Expect 413 and no row. |
 | Untrusted client | E | A caller with a small reach gives a token right to a target with a larger reach and gains its reach. | authorize at point of use | The service builds the cover proof for the target at write time. | Send a grant from a non-covering caller. Expect 403 and no grant. |
 | Untrusted client | E | A caller with a small reach gives a token right to a target with a larger reach and gains its reach. | fail closed | The store refuses a write with no proof and writes an audit entry. | Write through the adapter with no proof. Expect refusal and an audit entry. |
 | Server process | T | A concurrent write changes reach between the check and the write. | boundary check | The service rejects a grant whose target or role is not in the current catalog before it opens the transaction. | Send a grant with an unknown role. Expect refusal before any write. |

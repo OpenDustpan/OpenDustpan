@@ -2,6 +2,10 @@
 
 Status: accepted · 2026-11-15. Decided by the project owner (owner, 2026-11-15)
 
+Changed by:
+
+- ADR 394 extends: the housekeeping role `housekeeping-history-retention` also holds `unit:redact`.
+
 Changes:
 
 - Extends ADR 151 decision 29: "No other built-in role gets it" means no other built-in role of a namespace or of a unit. The roles `account-administrator` and `site-administrator` hold `unit:redact` through the family `data` and the family list of ADR 216 decision 17.

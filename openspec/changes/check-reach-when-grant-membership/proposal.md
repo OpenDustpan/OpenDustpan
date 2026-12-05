@@ -6,15 +6,13 @@ Issue: #609, #610.
 
 ## Why
 
-**Persona: site administrator.** A site administrator gives token rights on a service principal to a person or to a group. The server checks cover at the time of the grant and at the member add, before the write. Two gaps remain. The check reads the reach before the write transaction, so a revoke that commits between the read and the write can leave a grant without cover. The server also stores no record of the reach that the granter approved, so no later check can tell that an edge grew. This change closes both gaps. The flag of a grown edge and the token issue check are in separate changes that depend on this one.
+**Persona: site administrator.** A site administrator gives token rights on a service principal to a person or to a group. The server checks cover at the time of the grant and at the member add, before the write. Two gaps remain. The check reads the reach before the write transaction, so a revoke that commits between the read and the write can leave a grant without cover. This change closes that gap. The record of the approved reach, the flag of a grown edge and the token issue check are in separate changes that depend on this one.
 
 The user path this change must make work:
 
-1. **API.** The site administrator grants a role with principal:manage-tokens on a service principal, to a principal or to a group. The server checks cover inside the write transaction and stores the approved reach with the grant.
+1. **API.** The site administrator grants a role with principal:manage-tokens on a service principal, to a principal or to a group. The server checks cover before the write transaction and again inside it.
 2. **API.** The administrator adds a member to a group that holds such a grant. The server checks cover inside the write transaction for each service principal that the group can act as.
-3. **API.** The administrator reads the approved reach of a grant in the access review export.
-4. **Docs page.** The administrator reads the page about principals and groups and finds the approved reach and the refusal text.
-5. **E2e.** The suite drives a refused grant and a refused member add after a concurrent revoke, and reads the approved reach.
+3. **Docs page and e2e.** The refusal text on the page about principals and groups, and the e2e steps for a refused grant and a refused member add, are in the change store-approved-reach-of-grant, which depends on this change.
 
 Errors the person may hit, and the one command that helps:
 
@@ -32,14 +30,13 @@ Evidence for the claims above:
 
 ## What Changes
 
-- The grant service checks cover again inside the write transaction of a grant of a role with a delegation action on a service principal, and stores the approved reach with the grant as a sorted set of action and object pairs.
-- The member add checks cover again inside the write transaction for each service principal that the grants of the group reach.
+- The grant service keeps the cover check before the write transaction, and checks cover again inside the write transaction of a grant of a role with a delegation action on a service principal.
+- The member add keeps the cover check before the write transaction, and checks cover again inside the write transaction for each service principal that the grants of the group reach.
 - Each write that changes a reach input takes the advisory lock of the scope @server before the cover reads, in a fixed order. No retry and no new error exist. Both adapters run the same lock-wait conformance case.
-- The grants rows that the store tests build by hand get the key approved_reach with the empty text (the backup stage refuses a row of 14 members).
-- The access review export lists the approved reach of each grant.
 
 Out of scope:
 
+- The record of the approved reach with each grant, its backup and its place in the access review export. The change store-approved-reach-of-grant has them.
 - The flag of a grown edge, its routes and its end rule. The change flag-widened-act-as-edges has them.
 - The token issue check for a member of a protected group. The change check-reach-on-protected-member-token-issue has it.
 - The trust decision on a protecting grant. The change refuse-protecting-grant-without-trust-decision has it.
@@ -55,10 +52,10 @@ Where the path still costs the person time or surprises them:
 
 Each fact names its file, line and function on main. The change specifies only the difference.
 
-- The grant service refuses a grant of a delegation role on a service principal when the reach does not cover, before the write. (`pkg/access/service.go:1687 (Service.checkPrincipalReach)`)
-- The service calls that check from the grant. (`pkg/access/service.go:354 (Service.Grant)`)
-- The member add checks the reach of every service principal that the grants of the group reach. (`pkg/access/service.go:953 (Service.CheckGroupReach)`)
-- The principal service calls that check before the member add. (`pkg/principal/service.go:913 (Service.checkGroupReach)`)
+- The grant service refuses a grant of a delegation role on a service principal when the reach does not cover, before the write. (`pkg/access/service.go:1722 (Service.checkPrincipalReach)`)
+- The service calls that check from the grant. (`pkg/access/service.go:358 (Service.Grant)`)
+- The member add checks the reach of every service principal that the grants of the group reach. (`pkg/access/service.go:988 (Service.CheckGroupReach)`)
+- The principal service calls that check before the member add. (`pkg/principal/service.go:982 (Service.checkGroupReach)`)
 
 ## Owner decisions that apply
 
@@ -87,7 +84,7 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Current rule: this ADR, with ADR 142, 210, 216, 222, 227, 245, 306, 320, 321, 332, 354, 369.
 - Quote: "Reach and act-as edges. The reach of a principal is the set of actions on objects that the principal can do."
 - Quote: "A grant of an act-as right needs the reach of its target."
-- Effect: Decision 3 is checked at grant and member add, now inside the write transaction. The approved reach is the record that later changes compare with.
+- Effect: Decision 3 is checked at grant and member add, before and now also inside the write transaction. The record of the approved reach is in the change store-approved-reach-of-grant.
 - Conflict: none.
 
 ## Open questions
@@ -97,7 +94,7 @@ none
 Questions considered and answered:
 
 - Must the cover check run in the write transaction? Yes. The reads of the reach are not in the transaction on main, so a concurrent revoke can pass the check (ADR 70 decision 3).
-- What does the edge store as approved reach? A sorted set of action and object pairs of the target at approval time. The check is a subset test.
+- Does the check before the transaction stay? Yes. It is a defense-in-depth layer: it refuses before the write takes a lock, and it does not rely on the check in the transaction.
 - What retry rule applies? None. The write waits for the existing exclusive lock of the scope @server under READ COMMITTED, as the host recovery of ADR 245 and the gap-free sequences of ADR 154 do, so the waiter reads the commit of the writer that held the lock. A serializable transaction is not used: its snapshot comes before the wait.
 
 Drafted by the spec factory of the spec compiler from the roadmap, the issues and the ADRs. Every quote, path and ADR citation was checked by code.

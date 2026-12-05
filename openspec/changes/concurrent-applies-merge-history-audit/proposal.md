@@ -27,7 +27,7 @@ Evidence for the claims above:
 
 ## What Changes
 
-- Store parent version ID and claim ID on each merged state version in the baseline
+- Store parent version ID, base version ID and claim ID on each merged state version in the baseline
 - Show the claim of each state version in the existing state version list
 - Write one merged audit entry per merge with each claim in the same transaction
 - Keep sealed values sealed across merges with no plain secrets in audit

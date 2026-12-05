@@ -1,5 +1,5 @@
 ---
-version: 10
+version: 11
 ---
 
 Issue: #3373.
@@ -38,6 +38,7 @@ Depends on:
 
 - ip-allowlists
 - ip-allowlists-audit-append
+- housekeeping-principals-install (each namespace creation writes the housekeeping grants of the namespace; this change adds the first caller of the recording create, so it must write them too)
 
 Before this change starts, the preflight pull request for the two NEW fields `LockRecorder` and `NamespaceRecorder` of `server.Config` must be on main. It is not a change of `openspec/changes`.
 

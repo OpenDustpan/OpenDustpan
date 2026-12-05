@@ -1600,6 +1600,17 @@ WHERE namespace = $1
 ORDER BY sequence DESC
 LIMIT 1;
 
+-- name: LastAuditEntryOfAction :one
+-- The newest entry of one action in one scope, for a conditional append.
+-- A scope with no entry of the action matches no row.
+SELECT namespace, sequence, subject, idp_subject, token_id, action, object, version, value_path,
+       at_ms, source_ip, user_agent, channel, agent_run, agent_session, args_digest, break_glass, delegation_id, secret_stage, tool, kind, outcome, request_id, prev_hash, hash, value_count, changes, object_id,
+       fence_version, reason, principal_kind, job_id
+FROM audit_entries
+WHERE namespace = $1 AND action = $2
+ORDER BY sequence DESC
+LIMIT 1;
+
 -- name: InsertAuditEntry :exec
 INSERT INTO audit_entries (
     namespace, sequence, subject, idp_subject, token_id, action, object, version, value_path,
@@ -1775,6 +1786,7 @@ WHERE p.deleted_at_ms IS NULL
   AND (@high::text = '' OR p.subject COLLATE "C" < @high::text)
   AND (@kind::text = '' OR p.kind = @kind::text)
   AND (@namespace::text = '' OR p.namespace = @namespace::text)
+  AND (@source::text = '' OR p.source = @source::text)
 ORDER BY p.subject COLLATE "C"
 LIMIT @row_limit;
 
@@ -1784,7 +1796,8 @@ WHERE deleted_at_ms IS NULL
   AND subject COLLATE "C" >= @low::text
   AND (@high::text = '' OR subject COLLATE "C" < @high::text)
   AND (@kind::text = '' OR kind = @kind::text)
-  AND (@namespace::text = '' OR namespace = @namespace::text);
+  AND (@namespace::text = '' OR namespace = @namespace::text)
+  AND (@source::text = '' OR source = @source::text);
 
 -- name: CountWorkingBreakGlassPrincipals :one
 -- The working break-glass accounts of one scope: the installation (an empty

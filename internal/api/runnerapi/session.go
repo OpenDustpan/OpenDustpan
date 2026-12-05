@@ -17,10 +17,12 @@ import (
 	"unicode/utf8"
 
 	"opendustpan.org/opendustpan/internal/api/refusal"
+	"opendustpan.org/opendustpan/internal/clientip"
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 	"opendustpan.org/opendustpan/pkg/workspace"
@@ -132,22 +134,31 @@ func (h *Handler) checkSession(r *http.Request, rt Route, c *call) error {
 
 	proof, err := parseProof(r.Header.Get(protocol.HeaderProof))
 	if err != nil {
+		h.recordPreProofEndRefusal(r, rt, endRefusedBadProofHeader, "")
+
 		return h.refuseSession(r, sessionRefusedProofHeader, err)
 	}
 
+	// Defense in depth: the session lookup refuses an unknown subject too, and
+	// parseProof refuses an empty sub= field too; this check stays so that a new
+	// caller of checkSession cannot skip the bound. It does not rely on parseProof
+	// or on the lookup. The entry of the refusal has no session hash, because the
+	// subject is not inside the bounds.
 	if proof.Subject == "" || len(proof.Subject) > maxSessionID {
+		h.recordPreProofEndRefusal(r, rt, endRefusedSubjectBound, "")
+
 		return h.refuseSession(r, sessionRefusedProofHeader, errProofRefused)
 	}
 
 	sess, err := h.handoffs.Session(r.Context(), proof.Subject)
 	if errors.Is(err, runner.ErrNotFound) {
+		h.recordPreProofEndRefusal(r, rt, endRefusedUnknownSession, proof.Subject)
+
 		return h.refuseSession(r, sessionRefusedUnknown, errProofRefused)
 	}
 
 	if err != nil {
-		if rt.Path == protocol.PathSessionCredentials {
-			h.logCredentialsSessionRefusal(r.Context(), proof.Subject, err)
-		}
+		h.recordSessionRefusal(r, rt, proof.Subject, err)
 
 		return h.refuseSession(r, sessionStoreReason(err), fmt.Errorf("select job session: %w", err))
 	}
@@ -158,6 +169,8 @@ func (h *Handler) checkSession(r *http.Request, rt Route, c *call) error {
 	if err = runner.CheckProof(sess.Key, proof, signed, h.now()); err != nil {
 		// The proof did not verify, so the subject is not authenticated. The
 		// entry names no runner and lands in the installation scope.
+		h.recordPreProofEndRefusal(r, rt, endRefusedBadProof, proof.Subject)
+
 		return h.refuseSession(r, sessionRefusedProofKey, errProofRefused)
 	}
 
@@ -174,6 +187,48 @@ func (h *Handler) checkSession(r *http.Request, rt Route, c *call) error {
 	c.session, c.proof, c.contentSHA256 = sess, proof, sum
 
 	return nil
+}
+
+// recordSessionRefusal records a refusal of the session layer before the proof
+// check. No proof authenticated the request, so a credentials request writes a
+// log record, and an exit report writes an unverified entry that the denial
+// limiter bounds. The refusal stands in each case. An error of the lookup that
+// is not a lost claim or a retired runner is a failure of the server and has
+// the reason unavailable.
+func (h *Handler) recordSessionRefusal(r *http.Request, rt Route, sessionID string, err error) {
+	if rt.Path == protocol.PathSessionCredentials {
+		h.logCredentialsSessionRefusal(r.Context(), sessionID, err)
+
+		return
+	}
+
+	h.recordPreProofEndRefusal(r, rt, lookupRefusalReason(err), sessionID)
+}
+
+// lookupRefusalReason returns the audit reason of err, an error of the session
+// lookup that is not an unknown session.
+func lookupRefusalReason(err error) string {
+	if errors.Is(err, runner.ErrClaimLost) {
+		return endRefusedClaimLost
+	}
+
+	if errors.Is(err, runner.ErrRetired) {
+		return endRefusedRetired
+	}
+
+	return endRefusedUnavailable
+}
+
+// recordPreProofEndRefusal writes the unverified entry of a refusal of the
+// step-end route before the proof check, or at it. Another route writes
+// nothing here. sessionID is empty when no subject is parsed and inside the
+// bounds.
+func (h *Handler) recordPreProofEndRefusal(r *http.Request, rt Route, why, sessionID string) {
+	if rt.Path != protocol.PathSessionStepEnd {
+		return
+	}
+
+	h.recordUnverifiedEndRefusal(r.Context(), r, clientip.String(r), why, sessionID)
 }
 
 // signedHash checks the release and returns the hash that the proof of a
@@ -193,12 +248,26 @@ func (h *Handler) signedHash(r *http.Request, rt Route, c *call) ([]byte, error)
 		return sum, nil
 	}
 
+	// The release check and the read of the body are the two steps of
+	// checkProtocol, split so that the step-end route audits each refusal. The
+	// other routes that share checkProtocol keep it. Each refusal writes the
+	// entry of the step-end route and then the entry of the shared session check.
 	if err := h.checkRelease(r); err != nil {
+		h.recordPreProofEndRefusal(r, rt, endRefusedRelease, "")
+
 		return nil, h.refuseSession(r, sessionRefusedRelease, err)
 	}
 
 	body, err := readBody(r, maxProtocolBody)
 	if err != nil {
+		why := endRefusedBodyTooLarge
+
+		if _, unreadable := errors.AsType[bodyUnreadableError](err); unreadable {
+			why = endRefusedBodyUnreadable
+		}
+
+		h.recordPreProofEndRefusal(r, rt, why, "")
+
 		return nil, h.refuseSession(r, sessionRefusedBody, err)
 	}
 
@@ -706,13 +775,18 @@ func (h *Handler) stepEnd(w http.ResponseWriter, r *http.Request, c *call) {
 	req := protocol.StepEnd{
 		ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
 	}
+	// The proof of the session verified before this handler runs, so each
+	// refusal below gets an audit entry. A body or a field that is not valid is
+	// refused before the phase is read.
 	if err := decodeBody(c.body, &req); err != nil {
+		h.recordUnphasedEndRefusal(r, c, endRefusedInvalid)
 		h.writeError(ctx, w, err)
 
 		return
 	}
 
 	if err := checkStepEnd(&req); err != nil {
+		h.recordUnphasedEndRefusal(r, c, endRefusedInvalid)
 		h.writeError(ctx, w, err)
 
 		return
@@ -720,6 +794,16 @@ func (h *Handler) stepEnd(w http.ResponseWriter, r *http.Request, c *call) {
 
 	sp, err := h.jobPhaseOf(r, c)
 	if err != nil {
+		// Fail closed: each refusal gets an entry. A report under a claim that is
+		// no longer the running claim has the reason claim-lost. Another error
+		// is a failure of the server and has the reason unavailable.
+		why := endRefusedUnavailable
+		if errors.Is(err, runner.ErrClaimLost) {
+			why = endRefusedClaimLost
+		}
+
+		h.recordUnphasedEndRefusal(r, c, why)
+
 		h.writeError(ctx, w, err)
 
 		return
@@ -727,6 +811,9 @@ func (h *Handler) stepEnd(w http.ResponseWriter, r *http.Request, c *call) {
 
 	name, err := stepOf(r)
 	if err != nil {
+		h.recordEndRefusal(r, c, endRefusal{
+			job: string(sp.claim.Job), namespace: sp.pool.Namespace, step: invalidStepLabel, why: endRefusedInvalid,
+		})
 		h.writeError(ctx, w, err)
 
 		return
@@ -745,12 +832,155 @@ func (h *Handler) stepEnd(w http.ResponseWriter, r *http.Request, c *call) {
 	// writes, so a launcher that sends a wrong end changes nothing.
 	want := job.LogExpectation{Chunks: req.LogChunks, SHA256: req.LogSHA256}
 	if err = h.recorder.EndStepChecked(ctx, sp.claim, rec, want); err != nil {
+		// Fail closed: the answer is the answer of the sentinel, and each
+		// refusal gets an audit entry. An error that endRefusalReason does not
+		// know, for example a stale fence or a store that does not answer, has
+		// the reason unavailable.
+		h.recordEndRefusal(r, c, endRefusal{
+			job: string(sp.claim.Job), namespace: sp.pool.Namespace, step: name, why: endRefusalReason(err),
+		})
+
 		h.writeError(ctx, w, err)
 
 		return
 	}
 
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// actionStepEndRefused is the action of the audit entry of a refused exit
+// report.
+const actionStepEndRefused identity.Action = "runner.step.end-refused"
+
+// The reasons of the audit entry of a refused exit report.
+const (
+	endRefusedConflict    = "conflict"
+	endRefusedClaimLost   = "claim-lost"
+	endRefusedCanceled    = "canceled"
+	endRefusedInvalid     = "invalid"
+	endRefusedUnavailable = "unavailable"
+)
+
+// The reasons of the unverified audit entry of an exit report that the server
+// refuses before the proof check, or at it, in the order of the route. The
+// reasons claim-lost and unavailable above are two of them.
+const (
+	endRefusedRelease        = "release"
+	endRefusedBodyTooLarge   = "body-too-large"
+	endRefusedBodyUnreadable = "body-unreadable"
+	endRefusedBadProofHeader = "bad-proof-header"
+	endRefusedSubjectBound   = "subject-bound"
+	endRefusedUnknownSession = "unknown-session"
+	endRefusedRetired        = "retired"
+	endRefusedBadProof       = "bad-proof"
+)
+
+// endRefusalReason returns the audit reason of err, an error of the recorder
+// for an exit report. An error that it does not know, for example a store that
+// does not answer, has the reason unavailable, so that no refusal goes without
+// an entry.
+func endRefusalReason(err error) string {
+	switch {
+	case
+		// Defense in depth: runner.ErrClaimLost wraps durable.ErrClaimLost today;
+		// this term keeps the mapping if the wrap changes.
+		errors.Is(err, runner.ErrClaimLost),
+		errors.Is(err, durable.ErrClaimLost),
+		errors.Is(err, job.ErrClaimLost):
+		return endRefusedClaimLost
+	case errors.Is(err, job.ErrCanceled), errors.Is(err, durable.ErrCanceled):
+		return endRefusedCanceled
+	case
+		errors.Is(err, job.ErrConflict),
+		// Defense in depth: ErrLogDiffers is an ErrConflict today; this term
+		// keeps the mapping if that Is relation changes.
+		errors.Is(err, job.ErrLogDiffers),
+		errors.Is(err, durable.ErrStepDone):
+		return endRefusedConflict
+	case errors.Is(err, job.ErrInvalid), errors.Is(err, runner.ErrInvalid):
+		return endRefusedInvalid
+	default:
+		return endRefusedUnavailable
+	}
+}
+
+// recordEndRefusal writes the audit entry of a refused exit report, through the
+// shared denial limiter, as recordLogRefusal does for a chunk. The entry names
+// the reason, the claim, the job and the checked step name. It never holds the
+// exit code or the hash of the log.
+func (h *Handler) recordEndRefusal(r *http.Request, c *call, e endRefusal) {
+	p := identity.Principal{
+		Subject: c.session.Runner, DisplayName: "", Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
+		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Kind: "", Credential: "",
+		JobID: e.job,
+	}
+
+	reason := fmt.Sprintf("exit report refused: reason %s; claim %s token %d; job %s; step %s",
+		e.why, c.session.Operation, c.session.Token, e.job, e.step)
+
+	h.refusals.Record(r.Context(), r, p, refusal.Denial{
+		Action: actionStepEndRefused, Object: identity.NamespaceObject(e.namespace), Reason: reason,
+		ReasonWithin: nil, Window: 0,
+	})
+}
+
+// endRefusal is what the audit entry of a refused exit report names, beside
+// the claim of the session.
+type endRefusal struct {
+	job       string
+	namespace namespace.Name
+	step      string
+	why       string
+}
+
+// invalidStepLabel stands in the audit entry in place of a step name that is
+// not valid, so that an unchecked name never reaches the entry.
+const invalidStepLabel = "(invalid)"
+
+// recordUnphasedEndRefusal writes the audit entry of an exit report that the
+// server refused after the proof check and before it knows the phase: a body
+// or a field that is not valid, or a claim of the session that is not the
+// running claim, for example after another runner took the phase. The entry
+// takes the namespace from the runner and the job from the stored record of
+// the claim of the session. A job or a step that the server
+// cannot read stands as a fixed placeholder. A runner that the server cannot
+// read leaves the namespace empty, so the entry lands in the installation
+// scope. The entry is written in each case.
+func (h *Handler) recordUnphasedEndRefusal(r *http.Request, c *call, why string) {
+	// Defense in depth: the audit recorder writes the entry with a context that
+	// the client cannot cancel, but the reads of the runner and of the claim run
+	// before it. This context stays so that a client that closes the request
+	// cannot make the entry lose its job and its namespace. It does not rely on
+	// the context of the recorder or on the store of the sessions.
+	ctx := context.WithoutCancel(r.Context())
+	sess := &c.session
+
+	var ns namespace.Name
+
+	rn, err := h.members.Runner(ctx, sess.Runner)
+	if err != nil {
+		h.logger.WarnContext(ctx, "select runner of a refused exit report failed",
+			slog.String("session", sess.ID), slog.String("error", err.Error()))
+	} else {
+		ns = rn.Namespace
+	}
+
+	jobID := "(unknown)"
+
+	claim := durable.Claim{
+		Operation: durable.ID(sess.Operation), Owner: sess.Runner, Token: sess.Token, ExpiresAt: time.Time{},
+	}
+
+	if rec, lookupErr := h.handoffs.LookupClaim(ctx, claim); lookupErr == nil && rec.Job != "" {
+		jobID = rec.Job
+	}
+
+	step, err := stepOf(r)
+	if err != nil {
+		step = invalidStepLabel
+	}
+
+	h.recordEndRefusal(r, c, endRefusal{job: jobID, namespace: ns, step: step, why: why})
 }
 
 // checkStepEnd checks the fields of the end of a step that the server does not
@@ -853,7 +1083,9 @@ func readLogChunk(r *http.Request, c *call) (logChunk, error) {
 		return chunk, invalidLog(logRefusedCapChunkNumber, name, logCapMessage)
 	}
 
-	data, err := io.ReadAll(io.LimitReader(r.Body, job.MaxLogChunk+1))
+	// The read stops one byte above the bound, so a body of any size costs at
+	// most MaxSessionLogChunk+1 bytes of memory.
+	data, err := io.ReadAll(io.LimitReader(r.Body, protocol.MaxSessionLogChunk+1))
 	if err != nil {
 		// The answer stays 400 invalid of the sentinel, and the refusal gets an
 		// audit entry.
@@ -864,9 +1096,12 @@ func readLogChunk(r *http.Request, c *call) (logChunk, error) {
 		}
 	}
 
-	if len(data) > job.MaxLogChunk {
+	// Defense in depth: the read limit above stops the read at one byte over
+	// the bound, and the recorder checks the larger job model bound; this check
+	// stays so that the session path keeps its own bound with neither of them.
+	if len(data) > protocol.MaxSessionLogChunk {
 		return chunk, invalidLog(logRefusedChunkTooLarge, name,
-			fmt.Sprintf("a log chunk has at most %d bytes", job.MaxLogChunk))
+			fmt.Sprintf("a log chunk has at most %d bytes", protocol.MaxSessionLogChunk))
 	}
 
 	// Defense in depth: the proof check refuses a header that is not a

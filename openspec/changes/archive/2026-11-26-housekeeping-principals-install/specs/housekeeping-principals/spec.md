@@ -36,6 +36,8 @@ The server SHALL NOT give any role that a housekeeping principal holds on `@serv
 
 The server SHALL allow the revoke of a grant whose holder has the source `builtin` to a caller that holds `server:manage-access` on `@server` (for a grant on a namespace: `namespace:manage-access` on that namespace), and SHALL NOT apply `checkEscalation` to that revoke. The server SHALL deny the revoke to any other caller, fail closed, and write the denial to the audit log. A create and a change of a grant SHALL keep `checkEscalation`.
 
+The server SHALL allow a caller that holds the manage-access action on every object of the grants of a built-in principal to disable and enable that principal, and SHALL deny the disable and the enable to any other caller, fail closed.
+
 #### Scenario: Site administrator revokes a housekeeping grant
 - **WHEN** a site administrator that is not the bootstrap administrator revokes the grant of `housekeeping-history-retention` on a namespace
 - **THEN** the revoke succeeds, the grant is revoked and the audit log has an entry for it
