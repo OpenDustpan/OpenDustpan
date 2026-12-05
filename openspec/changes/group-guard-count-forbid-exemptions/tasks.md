@@ -6,7 +6,7 @@
 
 - [ ] 1.1 Write failing service tests in NEW file pkg/access/group_guard_forbid_test.go for an add to an unless-named group and a remove from a when-named group by a caller without the limited actions. Check: `go test ./pkg/access -run TestGroupGuardForbidWidening -count=1` (NEW test) fails on main
 - [ ] 1.2 Write a test in pkg/access/group_limits_test.go that a group named by no limit keeps the current guard. Check: `go test ./pkg/access -run TestGroupGuardUnnamedGroup -count=1` (NEW test)
-- [ ] 1.3 Write failing tests in pkg/access/group_limits_test.go for conflicting limits, same group in both clauses, disabled limit, unparsable limit set, rename, nested parent, child, cycle, and hidden limit ID. Check: `go test ./pkg/access -run TestGroupGuardCases -count=1` (NEW test) fails on main
+- [ ] 1.3 Write failing tests in pkg/access/group_limits_test.go for conflicting limits, same group in both clauses, disabled limit, unparsable limit set, rename, a membership write that names a group as the member, and hidden limit ID. Check: `go test ./pkg/access -run TestGroupGuardCases -count=1` (NEW test) fails on main
 - [ ] 1.4 Write a failing race test in NEW file pkg/access/group_guard_race_test.go where a limit save runs during a membership write. Check: `go test -race ./pkg/access -run TestGroupGuardConcurrentLimitSave -count=1` (NEW test) fails on main
 
 ## 2. Build
