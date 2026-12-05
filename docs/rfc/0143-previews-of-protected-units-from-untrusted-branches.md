@@ -94,7 +94,7 @@ Option 4. The items below are a proposal, not decisions.
 ### Approvals
 
 17. An approval of a preview uses an approval rule (ADR 225). The default approvers are the unit administrators and `unitOwners` (owner direction 2).
-18. An approval binds to the commit SHA. A new push resets it. ADR 299 decision 21 binds a trusted comment on a fork in the same way.
+18. An approval binds to the source head SHA (item 23). A new push resets it. ADR 299 decision 21 binds a trusted comment on a fork in the same way.
 19. The preview record names the reason that the preview ran:
     - the rule and the matched paths; or
     - the approver and the reasons of the classifier.
@@ -111,6 +111,29 @@ Option 4. The items below are a proposal, not decisions.
 
 21. A compromised version of a provider that is already in use passes the classifier. Its hash does not change in the diff.
 22. An approver role that is too narrow, or too wide, weakens the approval. The default (unit administrators and unit owners) can be wrong for a team.
+
+### Merge-result commits
+
+A forge can test a merge commit in place of the source head. GitLab merged results pipelines and the GitHub merge queue do this. A GitLab merged results pipeline tests "a temporary merged commit" that is in neither branch. (<https://docs.gitlab.com/ci/pipelines/merged_results_pipelines/>)
+
+23. An approval binds to the source head SHA, never to a merge commit. A move of the target branch does not reset the approval. A new push to the source branch resets it.
+24. The path rule runs on the diff of the author: from merge-base(target, source head) to the source head. The server also checks the content that it will plan (item 25).
+25. The server plans the merge result. Before any credential opens, the server builds or reads the merge commit itself. Then it verifies two facts:
+    - The parents of the merge commit are the current head of the protected target branch and the approved source head.
+    - The diff from the target head to the merge result touches no path outside the diff of the author.
+
+    An extra path fails closed and needs an approval. A conflict resolution or an earlier entry of a merge train can add such a path.
+26. A CI check result counts for a merge commit only when the forge reports its source SHA and its target SHA. The source SHA must equal the approved head. The target SHA must be a commit of the protected branch.
+    - GitLab gives `CI_MERGE_REQUEST_SOURCE_BRANCH_SHA` and `CI_MERGE_REQUEST_TARGET_BRANCH_SHA`. The target SHA is present only in merged results pipelines. The source SHA is empty in a merge request pipeline. (<https://docs.gitlab.com/ci/variables/predefined_variables/>)
+    - GitHub gives `head_sha` and `base_sha` in the `merge_group` event. `head_sha` is the SHA of the merge group. `base_sha` is the SHA of the parent commit of the merge group. (<https://docs.github.com/en/webhooks/webhook-events-and-payloads#merge_group>)
+    - The `merge_group` payload has no field for the head SHA of each pull request in the group. The server gets the source SHA from the parents of the merge commit (item 25).
+    - In a `pull_request` run, `GITHUB_SHA` is the last merge commit on `refs/pull/<number>/merge`. The server reads the two parents from that commit. (<https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows>)
+27. Merge trains and merge queues: a check result from a train pipeline counts only for its position in the train. The plan of a position includes the changes of the earlier entries. Before any credential opens, the server verifies the approval of each earlier entry, or it fails closed.
+    - GitLab: each merge train pipeline includes the changes of the merge requests ahead of it. When a pipeline fails, GitLab removes that merge request and restarts the later pipelines. (<https://docs.gitlab.com/ci/pipelines/merge_trains/>)
+    - GitHub: a merge group includes the latest base branch and the pull requests ahead of it in the queue. When a check fails, GitHub removes that pull request and makes the later groups again. (<https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue>)
+28. Two facts are not confirmed by these docs, so the proposal does not rely on them:
+    - that a move of the target branch always gives a new merge commit SHA;
+    - that `base_sha` of a later merge group is the head of the protected branch. It might be an earlier merge group, so item 26 accepts it only when it is a commit of the protected branch.
 
 ## Open questions
 
