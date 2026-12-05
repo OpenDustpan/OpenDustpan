@@ -57,9 +57,12 @@ GOVULNCHECK   := go run golang.org/x/vuln/cmd/govulncheck@v1.8.0
 # nilaway holds the whole program in memory. With the default GOGC it grew to
 # 13.9 GB and the kernel killed it in a 15 GB container. A lower GOGC and a
 # soft memory limit keep it inside such a container, at some extra CPU time.
-# Set NILAWAY_GOGC or NILAWAY_GOMEMLIMIT to change them.
+# Set NILAWAY_GOGC or NILAWAY_GOMEMLIMIT to change them. The limit is soft:
+# the heap grows past it when the analysis needs more.
 NILAWAY_GOGC      ?= 25
 NILAWAY_GOMEMLIMIT ?= 12GiB
+# The seconds between two lines of memory use in the log of the analysis.
+NILAWAY_MEM_INTERVAL ?= 30
 
 # The packages that nilaway reports on; test-changed sets only the changed ones.
 NILAWAY_PKGS ?= ./...
@@ -81,6 +84,10 @@ nilaway: ## Nil-panic analysis of our packages; dependencies are read but not re
 	GOBIN=$(NILAWAY_BIN_DIR) $$limit go install $(NILAWAY_MOD)
 	@echo "nilaway: analysis start $$(date -u +%H:%M:%SZ)"
 	limit=; if command -v timeout >/dev/null 2>&1; then limit="timeout --signal=QUIT --kill-after=1m $(NILAWAY_TIMEOUT)"; fi; \
+	if command -v free >/dev/null 2>&1; then \
+		while sleep $(NILAWAY_MEM_INTERVAL); do free -m | awk -v t="$$(date -u +%H:%M:%SZ)" '/^Mem:/ {print "nilaway: memory " t " used " $$3 " MiB, available " $$7 " MiB"}'; done & \
+		watcher=$$!; trap 'pkill -P $$watcher 2>/dev/null; kill $$watcher 2>/dev/null' EXIT; \
+	fi; \
 	GOGC=$(NILAWAY_GOGC) GOMEMLIMIT=$(NILAWAY_GOMEMLIMIT) GOFLAGS=-tags=$(ANALYSIS_TAGS) $$limit $(NILAWAY_BIN_DIR)/nilaway -include-pkgs=opendustpan.org/opendustpan $(NILAWAY_PKGS)
 
 vuln: ## Known vulnerabilities in the code paths we call (reads the database at vuln.go.dev).
