@@ -4650,3 +4650,15 @@ decisions:
   accepted_artifact: "docs/adr/0412-a-review-unit-is-an-ephemeral-unit-of-a-review-request.md"
   evidence:
   - "docs/adr/0412-a-review-unit-is-an-ephemeral-unit-of-a-review-request.md"
+- id: "adr-0413"
+  title: "ADR 413: A static secret has an access, and a flag allows untrusted previews"
+  decision: "1. **A static secret has an access (owner, 2026-12-05).** A static secret in a profile can carry `access: read` or `access: write`. - The server exports it only to an open with that access. The plan phase opens with read, and the apply phase opens with write (ADR 203 decision 6). - This extends the role for each access of login blocks (ADR 201, ADR 200) to static values. - So one profile for each unit can hold the shared config, a read credential and a write credential. - A plan never receives a write-only secret.\n2. **The flag \"allowed for untrusted previews\" (owner, 2026-12-05).** - The flag sits on read entries: a static entry or a login block. - The profile owner sets it. Setting the flag writes an audit entry. - The server judges nothing about the key. - A flagged entry previews under the input-path rules of RFC 143. - An unflagged entry previews an untrusted ref only after a preview approval. - A write entry never reaches a plan.\n3. **The proxy (owner, 2026-12-05).** The docs and the console recommend the job proxy. The proxy is never required.\n4. **Several profiles (owner, 2026-12-05).** A team can still split its credentials into several profiles through imports (ADR 201). It does not have to.\n5. **QRU-2 is closed (owner, 2026-12-05).** A review unit runs with the preview entries of its source unit: the read entries with the flag."
+  reason: "ADR 203 decision 6 says: \"The plan phase opens with the access `read`, and the apply phase with `write`.\" A login block can give a role for each access (ADR 201 decision 2, ADR 200). A static secret has no such role. A plan that opens the profile can read each static secret of it."
+  scope:
+  - "docs/adr/0413-a-static-secret-has-an-access-and-a-flag-allows-untrusted-previews.md"
+  currency: "active"
+  source: "adr"
+  accepted_at: "2026-12-05"
+  accepted_artifact: "docs/adr/0413-a-static-secret-has-an-access-and-a-flag-allows-untrusted-previews.md"
+  evidence:
+  - "docs/adr/0413-a-static-secret-has-an-access-and-a-flag-allows-untrusted-previews.md"

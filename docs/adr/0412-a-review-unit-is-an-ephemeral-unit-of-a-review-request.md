@@ -2,6 +2,10 @@
 
 Status: accepted · 2026-12-05. Records a decision of the project owner of 5 December 2026, relayed by the lead
 
+Changed by:
+
+- ADR 413 extends: closes the credential question of "Not decided here". A review unit runs with the preview entries of its source unit.
+
 Changes:
 
 - Extends ADR 405 decision 2: a review unit is an ephemeral unit with the origin "review request". Its definition comes from the source unit's code at the head SHA.
@@ -33,9 +37,17 @@ On 5 December 2026 the owner decided that review units and ephemeral units are t
 
 ## Not decided here
 
-- The credential that a review unit runs with. The lead proposes the preview credential with the flag "allowed for untrusted previews" of RFC 143. That proposal waits for the owner's answer to the static-key question of RFC 143 (QRU-2).
+- The credential that a review unit runs with. ADR 413 decides it (owner, 2026-12-05): a review unit runs with the preview entries of its source unit. These are the read entries with the flag "allowed for untrusted previews".
 - A token claim `unit_origin`. The lead does not add it (RFC 143): the preview credential limits what branch code can reach. This is a call of the lead, not an owner decision.
 
 ## Consequences
 
 - The OpenSpec change for review units uses the ephemeral-unit model of RFC 43 and ADR 407, with the origin "review request".
+
+## Changelog
+
+- 2026-12-05, update (ADR 413): the credential item of "Not decided here"
+  said "The lead proposes the preview credential with the flag "allowed for
+  untrusted previews" of RFC 143. That proposal waits for the owner's answer
+  to the static-key question of RFC 143 (QRU-2)." It now says that ADR 413
+  decides it. The decisions of this ADR do not change.
