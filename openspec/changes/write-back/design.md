@@ -95,6 +95,7 @@ end
 | Client to server boundary | T | A caller edits a file outside the unit config or reads a secret from the job log. | encode or contain | Job log writer strips secret values and writes only the error class. | Forge error with secret leaves no secret in the job log. |
 | Client to server boundary | T | A caller edits a file outside the unit config or reads a secret from the job log. | limit | ValidateEdits caps edit count and value size before the forge call. | Oversize edit batch is refused with no forge call. |
 | Client to server boundary | T | A caller edits a file outside the unit config or reads a secret from the job log. | fail closed | Validation failure fails closed with no job and no forge call. | Invalid edit leaves no job and no commit. |
+| Server to forge boundary | E | The server pushes a commit to the forge in a namespace with no runner pool for jobs (ADR 407 decision 5). | fail closed | The service reads the pools of the namespace at the edit request and again before the push. With no pool for jobs it returns `runner.ErrPoolRequired`, makes no forge write and writes an audit entry. | Edit with no pool gets 409 and no job. Deliver after the last pool is deleted makes no forge write and fails the job. |
 
 ## Failure modes
 
@@ -110,7 +111,7 @@ end
 
 ## Runner pool required (owner decision Q43-3, 2026-12-05)
 
-Owner decision Q43-3 of 5 Dec 2026 (ADR 407, open in another pull request): a feature that needs the server to act is not available without runners. The API says why.
+Owner decision Q43-3 of 5 Dec 2026, recorded as ADR 407 decision 5: "Each feature that needs the server to act on a unit needs a runner." and "Without a runner, the feature is unavailable. The API says why". ADR 407 leaves open whether the gate checks a pool of the unit, a pool of the namespace or a runner that is online. This change checks the pools of the namespace.
 
 - **Which phases act.** The deliver phase writes a commit to the forge, so the server acts. The server needs a runner pool for it. The record of the commit, the close on the next final state version and the expiry change records in the server only. They need no runner pool.
 - **Check.** The service reads the pools of the namespace with `runner.PoolStore.Pools` and keeps the pools with the purpose `jobs`. When none is left, it returns the NEW sentinel `runner.ErrPoolRequired`. The check runs after the boundary check of the input and after the authorization check of the request. A caller without the action gets the existing denial, never 409.
@@ -118,4 +119,7 @@ Owner decision Q43-3 of 5 Dec 2026 (ADR 407, open in another pull request): a fe
 - **Why a new code.** `job.unsupported` has more causes: no code location, more than one pool, an operation with no steps. So it does not name the reason. `unit-settings.pool-unknown` is for a setting that names a pool that does not exist.
 - **Structure.** One sentinel and one code serve every feature, so no feature names the cause in its own words. The check reads the pool store of the namespace only.
 - **Where write-back runs.** The deliver phase still runs in the server on the durable runner, as ADR 101 decision 3 says. The pool is a condition of the feature. It does not move the deliver phase to a runner.
-- **When.** The check runs at the edit request, before the server starts a job. It runs again at the start of the deliver phase, before any forge call, because a person can delete the last pool after the edit. This second check also covers a write-back job that the jobs route started. A due check makes no forge call, fails the job with the code, and writes an audit entry with the code.
+- **When.** The check runs at the edit request, before the server starts a job. It runs again in the deliver phase, before the push, because a person can delete the last pool after the edit. This check also covers a write-back job that the jobs route started.
+- **Retry after a crash.** On a retry of the deliver phase, the trailer scan runs first. When it finds the commit of the job, the server records that commit, whatever the pool state. The pool check runs only when no commit of the job exists, before the push. So the forge never holds a commit that no job record names.
+- **Retry loop.** The loop of 5 attempts for a retryable forge error does not check the pool again. The check runs one time for each run of the deliver phase.
+- **Failed check.** A failed check in the deliver phase makes no forge write, fails the job with the code, and writes an audit entry with the code. A read of the branch head for the trailer scan can come before it.
