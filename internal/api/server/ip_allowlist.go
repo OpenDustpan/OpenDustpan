@@ -136,7 +136,7 @@ func (h *Handler) ipAllowlistRoutes() []Route {
 }
 
 // readIPAllowlist serves GET /api/server/namespaces/{namespace}/ip-allowlist.
-// It answers 200 with the feature switch and the list. A namespace without a
+// It answers 200 with enabled false when the feature is off, or with no
 // rule answers optedIn false with an empty list.
 func (h *Handler) readIPAllowlist(
 	w http.ResponseWriter, r *http.Request, _ identity.Principal, obj identity.Object,
@@ -150,7 +150,12 @@ func (h *Handler) readIPAllowlist(
 		return
 	}
 
-	h.writeJSON(ctx, w, http.StatusOK, ipAllowlistOf(h.ipAllowlists.Enabled(), l))
+	enabled, err := h.ipAllowlists.Enabled(ctx)
+	if err != nil {
+		h.writeError(ctx, w, err)
+		return
+	}
+	h.writeJSON(ctx, w, http.StatusOK, ipAllowlistOf(enabled, l))
 }
 
 // writeIPAllowlist serves PUT /api/server/namespaces/{namespace}/ip-allowlist.
@@ -189,7 +194,12 @@ func (h *Handler) writeIPAllowlist(
 		return
 	}
 
-	h.writeJSON(ctx, w, http.StatusOK, ipAllowlistOf(h.ipAllowlists.Enabled(), l))
+	enabled, err := h.ipAllowlists.Enabled(ctx)
+	if err != nil {
+		h.writeError(ctx, w, err)
+		return
+	}
+	h.writeJSON(ctx, w, http.StatusOK, ipAllowlistOf(enabled, l))
 }
 
 // removeIPAllowlist serves DELETE /api/server/namespaces/{namespace}/ip-allowlist.

@@ -36,7 +36,7 @@ Consider a change done only when `make check` passes with zero findings:
 - `make trivy` reports nothing. Allow a line in `.trivyignore` only with a
   comment that gives a real reason. The target also fails on a dependency
   with a forbidden, restricted or unknown license (for example GPL or AGPL).
-- `make trufflehog` finds no secret in the Git history.
+- `make trufflehog` finds no secret in the commits after the base branch.
   A test builds a fake credential with `internal/fakecred`, so that the text
   `user:pass@` is not in the source. A raw fake credential that must stay gets
   `trufflehog:ignore` and a reason on its line. Do not add a new path to

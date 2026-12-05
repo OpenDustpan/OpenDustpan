@@ -172,6 +172,10 @@ type Service struct {
 	// spools bounds the plugin downloads that hold a spool file at the same
 	// time, server-wide.
 	spools *spoolGate
+	// spoolDir is the directory of the plugin spool files. It is empty in
+	// production, which means the temporary directory of the system. A test of
+	// the package sets it to check that no spool file keeps a name.
+	spoolDir string
 }
 
 // checkConfig returns ErrMissingDependency for the first port of cfg that is nil.
@@ -234,6 +238,7 @@ func New(cfg Config) (*Service, error) {
 		maxModule:  cfg.MaxModuleArchiveBytes,
 		spoolBlob:  nil,
 		spools:     newSpoolGate(cfg.MaxPluginSpools),
+		spoolDir:   "",
 	}
 
 	s.spoolBlob = s.checkedSpool

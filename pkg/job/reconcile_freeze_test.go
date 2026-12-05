@@ -410,6 +410,70 @@ func TestReconcileFrozenDispatchWhenTheStoreIsNoDenier(t *testing.T) {
 	}
 }
 
+// TestFreezeGateRefusalEntryFailureKeepsRefusal checks that a failed fenced
+// write of the denial entry keeps the dispatch refused: the job stays queued,
+// Apply is not called, and the run counts the job as waiting and as failed.
+// Layer: the reconcile. Remove the run.fail call of a failed DenyStart in
+// denyFrozen and this test fails: the run counts no failure.
+func TestFreezeGateRefusalEntryFailureKeepsRefusal(t *testing.T) {
+	t.Parallel()
+
+	unit, err := identity.UnitObject("opentofu", "acme", "network")
+	if err != nil {
+		t.Fatalf("unit object: %v", err)
+	}
+
+	active := listedFreezes{FreezeStore: nil, freezes: []job.Freeze{{
+		ID: "frz-1", Namespace: "acme", Reason: "release week", StartsAt: freezeTestNow().Add(-time.Hour),
+		EndsAt: time.Time{}, CreatedBy: "bo", EndedBy: "",
+	}}, err: nil}
+
+	tests := []struct {
+		name    string
+		freezes listedFreezes
+	}{
+		{"active freeze", active},
+		{"a failed freeze read", listedFreezes{FreezeStore: nil, freezes: nil, err: errFreezeRead}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			store := &queuedStore{
+				Store: nil, queued: *newFreezeJob(unit), applied: atomic.Int32{}, denied: nil, denyErr: errDenyWrite,
+			}
+
+			r, err := job.NewReconciler(job.ReconcilerConfig{
+				Store: freezingStore{queuedStore: store, listedFreezes: tt.freezes}, Namespaces: acmeNamespaces{},
+				QueueTimeout: 0, DispatchTimeout: 0, StateTimeout: 0, MaxPlanAge: 0,
+				Approvers: gate.ApproverPolicy{Production: false, IsDev: nil}, Batch: 0, Now: nil,
+				FreshGuard: freshstep.Guard{}, Log: nil,
+			})
+			if err != nil {
+				t.Fatalf("NewReconciler = %v", err)
+			}
+
+			res, err := r.Reconcile(t.Context())
+			if err != nil {
+				t.Fatalf("Reconcile = %v", err)
+			}
+
+			want := job.ReconcileResult{
+				Ended: 0, Expired: 0, Dispatched: 0, Gated: 0, Replanned: 0, Waiting: 1, Skipped: 0, Failed: 1,
+			}
+
+			if res != want {
+				t.Fatalf("Reconcile = %+v, want %+v", res, want)
+			}
+
+			if store.applied.Load() != 0 || len(store.denied) != 0 {
+				t.Fatalf("Apply calls = %d, denial entries = %d, want none", store.applied.Load(), len(store.denied))
+			}
+		})
+	}
+}
+
 // errFenceRead is the error of a namespace read that fails, so the fence of
 // the denial entry cannot be read.
 var errFenceRead = errors.New("the namespace is down")

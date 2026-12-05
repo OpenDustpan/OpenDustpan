@@ -38,7 +38,7 @@ type serverExtras struct {
 func newServerExtras(cfg *settings, deps installationDeps, principals *principal.Service) (serverExtras, error) {
 	none := serverExtras{allow: nil, audit: nil, settings: nil, localUsers: nil, passkeys: nil}
 
-	allow, err := newIPAllowlistService(cfg.ipAllowlists, deps.services.namespaces, cfg.now)
+	allow, err := newIPAllowlistService(cfg.ipAllowlists, deps.services.namespaces, cfg.now, ipAllowlistSwitch(cfg))
 	if err != nil {
 		return none, err
 	}

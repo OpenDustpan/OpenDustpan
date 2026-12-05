@@ -10,7 +10,7 @@ namespace. A request from another address gets `403`.
 An installation can hold two kinds of list. The installation list is a setting
 of the installation, and it applies to every request that uses a credential or
 starts a sign-in. A namespace list is a rule of one namespace, and it applies
-only when the `--ip-allowlists` feature is on. A request must pass the
+only when the switch `ipAllowlist.enabled` is on. A request must pass the
 installation list first, then the namespace list.
 
 The examples use a token in `$TOKEN` and the host `dustpan.example.com`. The
@@ -38,6 +38,11 @@ curl -si -X PATCH -H "Authorization: Bearer $TOKEN" \
   -d '{"ipAllowlist.enabled":true,"ipAllowlist.installation":"10.0.0.0/8,2001:db8::/32,192.0.2.7"}' \
   https://dustpan.example.com/api/dustpan/v1/settings
 ```
+
+The list must hold the address of the caller. In the example, send the request
+from `10.0.0.0/8`, from `2001:db8::/32` or from `192.0.2.7`, or add the address
+of the caller to the list. Otherwise the answer is `400` with the code
+`ip-allowlist.caller-not-listed`, and nothing changes.
 
 The caller needs `server:manage-settings`. The answer is `200` with the new
 resource and the new `ETag`. The change takes effect at once.
@@ -95,16 +100,43 @@ same way as to the console: each request that carries their access token is
 checked. A CLI from a refused address gets the `403` and cannot run a plan or
 an apply.
 
-## Turn on the namespace feature
+## The switch and its lock
 
-The namespace feature is off by default. Start the server with
-`--ip-allowlists`, or set `DUSTPAN_IP_ALLOWLISTS`. The server needs a store to
-run the feature. Without a store, the server does not start.
+One switch turns on the installation list and the lists of the namespaces: the
+setting `ipAllowlist.enabled`. There is no second switch for the namespaces.
+The switch is off by default.
+
+The option `--ip-allowlists`, or `DUSTPAN_IP_ALLOWLISTS`, locks the switch.
+`--ip-allowlists=true` locks it on. `--ip-allowlists=false` locks it off. While
+the lock is set, the setting does not change until the next start. A lock to off
+writes a warning to the log and an audit entry at each start. The server needs a
+settings store to run the feature. Without a store, a lock to on does not start.
+
+The server refuses two changes that would lock every credential out:
+
+- A start with `--ip-allowlists=true` refuses to run when the installation
+  list `ipAllowlist.installation` is empty or does not decode. The error names
+  `--ip-allowlists` and `ipAllowlist.enabled`, and gives the steps to store a list. To fix it, start with `--ip-allowlists=false`,
+  set the list, and then add `--ip-allowlists=true`. The refusal writes a
+  warning to the log and an audit entry with the outcome `denied`.
+- A `PATCH /api/dustpan/v1/settings` that leaves `ipAllowlist.enabled` on with
+  an installation list that is empty, does not decode, or does not contain the
+  address of the caller gets `400`. The code is `ip-allowlist.empty-list` for a
+  list that is empty or does not decode, and `ip-allowlist.caller-not-listed`
+  when the list does not hold the address of the caller. The change writes
+  nothing. The refusal writes an audit entry with the outcome
+  `denied`. To fix it, put the address of the caller in the same patch, or
+  turn the switch off.
+
+To recover from a list that locks every credential out, or to stop the feature,
+restart the server with `--ip-allowlists=false`. The lists stay stored and do
+not apply. Set the list again, and then start without the option, or with
+`--ip-allowlists=true`.
 
 | Setting | Effect |
 | --- | --- |
-| `--ip-allowlists` | Turns the feature on. The default is off. |
-| `--ip-allowlists-include-bootstrap` | Applies the lists to the bootstrap administrator token too. The default is off, so the bootstrap token is exempt. |
+| `--ip-allowlists` | Locks the switch `ipAllowlist.enabled`: `true` is on and `false` is off. The default is no lock. |
+| `--ip-allowlists-include-bootstrap` | Applies the lists of the namespaces to the bootstrap administrator token too. The default is off, so the bootstrap token is exempt from them. The exemption never covers the installation list. |
 
 Behind a reverse proxy, also set the trusted proxies. Otherwise every client
 appears to come from the proxy's address. Use `--trusted-proxies` and
@@ -252,8 +284,10 @@ The installation list is checked before every credential. Use an address that
 you control in the installation list. If the list refuses every client, send
 the `PATCH` that sets `ipAllowlist.enabled` to `false` from a client in the
 list, or from a client that you add to the list first. Without such a client,
-the setting is only in the database. A person with database access must repair
-it. The server does not start a bypass for the installation list.
+restart the server with `--ip-allowlists=false`. The lock turns the lists off,
+and the stored lists stay. Set a list that has your address. Then start without
+the option, or with `--ip-allowlists=true`. For the steps, read
+[the switch and its lock](#the-switch-and-its-lock).
 
 A namespace list that refuses every client, including the operator, can be
 deleted in two ways.
@@ -290,6 +324,8 @@ lists that you do not need until 1000 namespaces or fewer have a list.
 | Code | Status | Meaning |
 | --- | --- | --- |
 | `access.ip-not-allowed` | `403` | The client address is not in the installation list or in the list of the namespace. For the installation list, the message names the scope `installation`. |
+| `ip-allowlist.empty-list` | `400` | The change leaves the lists on with an installation list that is empty or does not decode. The message names `ipAllowlist.installation`. |
+| `ip-allowlist.caller-not-listed` | `400` | The change leaves the lists on with an installation list that does not hold the address of the caller. The address is the one that the gate checks. |
 | `ip-allowlist.invalid-cidr` | `400` | An entry of a list is not a CIDR or an address, or the list holds more than 64 entries. The message names the entry. |
 | `mfa.fresh-step-required` | `403` | The change needs a fresh sign-in. |
 | `access.denied` | `403` | The caller does not hold the action. |

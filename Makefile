@@ -57,9 +57,12 @@ GOVULNCHECK   := go run golang.org/x/vuln/cmd/govulncheck@v1.8.0
 # nilaway holds the whole program in memory. With the default GOGC it grew to
 # 13.9 GB and the kernel killed it in a 15 GB container. A lower GOGC and a
 # soft memory limit keep it inside such a container, at some extra CPU time.
-# Set NILAWAY_GOGC or NILAWAY_GOMEMLIMIT to change them.
+# Set NILAWAY_GOGC or NILAWAY_GOMEMLIMIT to change them. The limit is soft:
+# the heap grows past it when the analysis needs more.
 NILAWAY_GOGC      ?= 25
 NILAWAY_GOMEMLIMIT ?= 12GiB
+# The seconds between two lines of memory use in the log of the analysis.
+NILAWAY_MEM_INTERVAL ?= 30
 
 # The packages that nilaway reports on; test-changed sets only the changed ones.
 NILAWAY_PKGS ?= ./...
@@ -81,6 +84,10 @@ nilaway: ## Nil-panic analysis of our packages; dependencies are read but not re
 	GOBIN=$(NILAWAY_BIN_DIR) $$limit go install $(NILAWAY_MOD)
 	@echo "nilaway: analysis start $$(date -u +%H:%M:%SZ)"
 	limit=; if command -v timeout >/dev/null 2>&1; then limit="timeout --signal=QUIT --kill-after=1m $(NILAWAY_TIMEOUT)"; fi; \
+	if command -v free >/dev/null 2>&1; then \
+		while sleep $(NILAWAY_MEM_INTERVAL); do free -m | awk -v t="$$(date -u +%H:%M:%SZ)" '/^Mem:/ {print "nilaway: memory " t " used " $$3 " MiB, available " $$7 " MiB"}'; done & \
+		watcher=$$!; trap 'pkill -P $$watcher 2>/dev/null; kill $$watcher 2>/dev/null' EXIT; \
+	fi; \
 	GOGC=$(NILAWAY_GOGC) GOMEMLIMIT=$(NILAWAY_GOMEMLIMIT) GOFLAGS=-tags=$(ANALYSIS_TAGS) $$limit $(NILAWAY_BIN_DIR)/nilaway -include-pkgs=opendustpan.org/opendustpan $(NILAWAY_PKGS)
 
 vuln: ## Known vulnerabilities in the code paths we call (reads the database at vuln.go.dev).
@@ -150,11 +157,18 @@ trivy-canary: ## Trivy license canary: the gate must flag the GPL fixture in tes
 # Each entry stays only because an old commit holds a fake credential in that
 # path. A test builds a fake credential with internal/fakecred, and a raw one
 # carries a trufflehog:ignore tag with a reason. Do not add a path.
-# Scan only the history reachable from HEAD, so a commit on another branch cannot fail this scan.
+# Scan only the commits after TRUFFLEHOG_BASE, the commit where HEAD left the
+# base branch. Without --since-commit, TruffleHog reads the commits of every
+# ref in its clone, also with --branch, so a commit on another branch could
+# fail the scan. TRUFFLEHOG_BASE defaults to the merge base of HEAD and
+# origin/main. CI sets it from the event: the base branch of a pull request,
+# the base of a merge group, or the commit before a push.
 # An unknown result gets up to two more runs, and a verified result fails at once.
-trufflehog: ## TruffleHog: verified secrets in the Git history.
+export TRUFFLEHOG_BASE
+trufflehog: ## TruffleHog: verified secrets in the commits after the base branch.
 	python3 -I scripts/trufflehog-gate.py --selftest
-	python3 -I scripts/trufflehog-gate.py scan -- trufflehog git file://. --branch=HEAD --results=verified,unknown --no-update --exclude-paths=.trufflehog-exclude-paths.txt
+	base="$${TRUFFLEHOG_BASE:-$$(git merge-base HEAD origin/main)}" && \
+	python3 -I scripts/trufflehog-gate.py scan "--base=$$base" -- trufflehog git file://. --branch=HEAD --results=verified,unknown --no-update --exclude-paths=.trufflehog-exclude-paths.txt
 
 # The same platform pairs as scripts/release-build.sh. The release archives
 # and the container image ship these files (third_party_licenses/).
@@ -327,9 +341,18 @@ STORE_TEST_TIMEOUT := 30m
 # 16 and 552 s at 4. The PostgreSQL job raises max_connections for it.
 STORE_TEST_PARALLEL := 16
 
-test-ci-other: ## Go tests as in test, without the two store packages; the go job of CI runs it.
+# GO_TEST_SHARD selects one shard of the packages of test-ci-other, for
+# example GO_TEST_SHARD=2/4. Each shard of the go job of CI sets it.
+# scripts/go-test-shard.py gives each shard about the same test time. Empty
+# means all packages.
+GO_TEST_SHARD ?=
+
+test-ci-other: ## Go tests as in test, without the two store packages; the shards of the go job of CI run it with GO_TEST_SHARD.
 	go list ./... >/dev/null
-	go test $(RACE_TEST_FLAGS) $(GO_TEST_COUNT) -timeout $(GO_TEST_TIMEOUT) $$(go list ./... | grep -v -x -F $(addprefix -e ,$(STORE_TEST_PKGS)))
+	python3 -I scripts/go-test-shard.py --selftest
+	pkgs=$$(go list ./... | grep -v -x -F $(addprefix -e ,$(STORE_TEST_PKGS)) | python3 -I scripts/go-test-shard.py $(GO_TEST_SHARD)) || exit 1; \
+	test -n "$$pkgs" || { echo "test-ci-other: no package to test"; exit 1; }; \
+	go test $(RACE_TEST_FLAGS) $(GO_TEST_COUNT) -timeout $(GO_TEST_TIMEOUT) $$pkgs
 
 # COVER_FLAGS: a fast coverage pass has no -race and no -count. Set mode
 # counts a block once, and that is enough for a percentage. Atomic mode is

@@ -111,6 +111,9 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 	"ipAllowlists": {
 		"checkTLSAndAllowlist": "api", "newServerExtras": "api", "newPulumiHandler": "api",
 		"newAuthPorts": "api", "newTFEHandler": "api",
+		// The lock of the option applies to the settings service. Only the API
+		// reads the switch that it locks.
+		"ipAllowlistStatic": "api",
 	},
 	// The ranges apply to the connections that the routes of a namespace make.
 	"gitHost": {
