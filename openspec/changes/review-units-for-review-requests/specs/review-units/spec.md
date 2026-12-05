@@ -97,12 +97,8 @@ The apply of a review unit SHALL open only the write entries of the sandbox prof
 - **THEN** the apply does not open the sandbox profile and waits for the approval
 
 #### Scenario: Profile changed between plan and apply
-- **WHEN** a new revision of the sandbox profile is written after the plan and before the apply open
+- **WHEN** a new revision of the sandbox profile is written after the plan and before the apply open, and each flagged write entry of the stored revision stays flagged
 - **THEN** the apply opens nothing, stops with the reason `profile-changed`, and writes an audit entry
-
-#### Scenario: Flagged entry removed between plan and apply
-- **WHEN** the profile owner removes a flagged write entry, or its flag, after the plan, and another flagged write entry stays, so the mode stays `apply`
-- **THEN** the apply opens nothing, stops with the reason `apply-entry-removed`, and writes an audit entry
 
 #### Scenario: Approval of an older SHA
 - **WHEN** a valid preview approval exists for an older head SHA only, and a push moves the head to a new SHA whose diff needs an approval
@@ -111,6 +107,18 @@ The apply of a review unit SHALL open only the write entries of the sandbox prof
 #### Scenario: Flag claimed outside the profile
 - **WHEN** a branch file or a job input claims the flag "allowed for review-unit applies" for an entry
 - **THEN** the apply ignores the claim and opens only the entries flagged in the stored profile revision
+
+### Requirement: Removed flagged entry at the apply open
+
+When the current revision lacks a flagged write entry of the stored revision, the apply SHALL open nothing and stop with the reason `apply-entry-removed`, unless no flagged write entry stays. When no flagged write entry stays, the reason SHALL be `mode-changed`, not `apply-entry-removed`.
+
+#### Scenario: Flagged entry removed between plan and apply
+- **WHEN** the profile owner removes a flagged write entry, or its flag, after the plan, and another flagged write entry stays, so the mode stays `apply`
+- **THEN** the apply opens nothing, stops with the reason `apply-entry-removed`, and writes an audit entry
+
+#### Scenario: Last flagged entry removed between plan and apply
+- **WHEN** the profile owner removes the last flagged write entry, or its flag, after the plan, so no flagged write entry stays
+- **THEN** the apply opens nothing, stops with the reason `mode-changed`, not `apply-entry-removed`, and writes one denial audit entry
 
 ### Requirement: Plan record of the sandbox profile
 
@@ -142,7 +150,35 @@ In one read, the apply open SHALL check that `reviewUnits.enabled` is `true`, th
 
 #### Scenario: Mode changed between plan and apply
 - **WHEN** the sandbox profile loses its last flagged write entry after the plan, so the effective mode becomes `plan-only` before the apply open
-- **THEN** the apply opens nothing, stops with the reason `mode-changed`, writes a denial audit entry and a line in the summary comment, and the next push plans in plan-only mode
+- **THEN** the apply opens nothing, stops with the reason `mode-changed`, not `apply-entry-removed`, writes a denial audit entry and a line in the summary comment, and the next push plans in plan-only mode
+
+### Requirement: Order of the checks at the apply open
+
+The checks at the apply open SHALL run in this order: enabled, mode, sandbox profile ID, revision. The first check that finds a difference SHALL name the reason: `review-units-disabled` for enabled, `mode-changed` for the mode, `sandbox-profile-changed` for the sandbox profile ID, and `profile-changed` or `apply-entry-removed` for the revision. The apply SHALL stop with that one reason only and write one denial audit entry.
+
+#### Scenario: Two changes between plan and apply
+- **WHEN** after the plan and before the apply open, one new revision of the sandbox profile changes the value of an entry and removes the flag of the last flagged write entry, so the mode and the revision both differ
+- **THEN** the apply opens nothing and stops with the reason `mode-changed` only, the reason of the first check in the order, not `profile-changed` or `apply-entry-removed`, and writes one denial audit entry
+
+### Requirement: Match of entries across revisions
+
+The apply open SHALL match an entry of the stored revision with an entry of the current revision by its stable entry ID only, never by its name or its position.
+
+#### Scenario: Flagged entry renamed between plan and apply
+- **WHEN** the profile owner renames a flagged write entry, or moves it to another position, after the plan, and the entry keeps its stable entry ID and its flag
+- **THEN** the apply matches it as the same entry by its stable entry ID, opens nothing, and stops with the reason `profile-changed`, not `apply-entry-removed`
+
+#### Scenario: Flagged entry replaced by an entry with the same name
+- **WHEN** the profile owner removes a flagged write entry after the plan, and adds a new flagged write entry with the same name and position, and another flagged write entry of the stored revision stays
+- **THEN** the new entry has another stable entry ID, so the apply opens nothing and stops with the reason `apply-entry-removed`
+
+### Requirement: One read snapshot for the check and the export
+
+The apply open SHALL run the checks and export the flagged write entries from the same read snapshot. A write after that snapshot SHALL NOT reach the export of this open.
+
+#### Scenario: Write after the check snapshot
+- **WHEN** a new revision of the sandbox profile is written after the apply open read its snapshot and before the export
+- **THEN** the open exports only the flagged write entries of the snapshot that it checked, and no value of the new revision reaches this apply
 
 ### Requirement: Credentials of a review unit plan
 
