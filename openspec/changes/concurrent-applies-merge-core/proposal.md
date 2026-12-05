@@ -18,9 +18,11 @@ Errors the person may hit, and the one command that helps:
 
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
-| Base state version is superseded | Server answers 409 with code base-superseded and message Base state version is superseded. Replan from latest. Run `tofu plan`. | `tofu plan` |
-| Upload changes an instance changed after the base | Server answers 409 with code instance-conflict and message Upload changes instance <addr> also changed after the base. Replan from latest. Run `tofu plan`. | `tofu plan` |
-| Strict case holds whole-unit lock | Server answers 423 with code whole-unit-locked and message Workspace holds whole-unit lock for <case>. Run `dustpan workspace lock show <name>`. | `dustpan workspace lock show <name>` |
+| Base state version is superseded | Server answers 409 with code state-version.base-superseded and message Base state version is superseded. Replan from latest. Run `tofu plan`. | `tofu plan` |
+| Upload changes an instance changed after the base | Server answers 409 with code state-version.instance-conflict and message Upload changes instance <addr> also changed after the base. Replan from latest. Run `tofu plan`. | `tofu plan` |
+| Strict case holds whole-unit lock | Server answers 423 with code state-version.whole-unit-locked and message Workspace holds whole-unit lock for <case>. Run `dustpan workspace lock show <name>`. | `dustpan workspace lock show <name>` |
+
+This change is the service core of the path: the merge in the workspace service and the job of the version origin on each state version read. Steps 3 to 5 reach the person when concurrent-applies-merge-tfe wires the core to the upload route, maps the errors above and adds the e2e step and the docs page. The work is split so that each task changes one file and one function.
 
 Evidence for the claims above:
 
@@ -30,14 +32,16 @@ Evidence for the claims above:
 
 ## What Changes
 
-- **SECURITY.** Key the merge by the job stored at create: the create call (`POST /api/v2/workspaces/{id}/state-versions`, job token in the Authorization header) already stores the job of the job token as the origin of the pending version. `GetStateVersion` returns that job. The upload routes keep their upload scope with the capability as the credential. At upload the server finds the claim of that job on the workspace through `ListClaims`. An upload of a job with a claim takes the merge path, checks claim liveness in its commit transaction (409 `claim.ended`, also for a claim that ended before the upload), records the touched addresses with `NoteCommitted` after the commit, and answers a retry with the same capability and content with 200 and no second merge. Each other version takes the existing path. No column, migration or backup change.
+- **SECURITY.** Key the merge by the job stored at create. The create call already stores the job of the job token as the origin of the pending version. The NEW field `OriginJob` of `codec.StateVersionRow` makes each state version read of both SQL adapters return that job. The NEW method `MergeStateUpload` of the workspace service (the parameters of `Upload`) finds the claim of that job on the workspace through `ListClaims`. A version of a job with a claim takes the merge path: it checks claim liveness in its commit transaction (the existing sentinel `ErrClaimEnded`, also for a claim that ended before the upload), records the touched addresses with `NoteCommitted` after the commit, and answers a retry with the same capability and content with no second merge. Each other version goes to the existing `Upload`. No column, migration or backup change.
 - Serve workspace state reads under a claim from the base state version named by the claim
 - Merge state uploads one resource instance at a time under claim fence
 - Commit each merged state version with the next serial in one transaction with compare-and-swap and crash safety
-- Refuse overlapping writes, superseded bases, instance conflicts, empty uploads, hostile uploads, and mismatched fences fail-closed
-- Hold the whole-unit lock for strict cases: data sources, providers configured from resources, root outputs, client-encrypted state, version or lineage mismatch, and local run without wrapper
+- Refuse overlapping writes, superseded bases (NEW `ErrBaseSuperseded`), instance conflicts (NEW `ErrInstanceConflict`), empty uploads, hostile uploads, and mismatched fences fail-closed
+- Hold the whole-unit lock for strict cases (NEW `ErrWholeUnitLocked`): data sources, providers configured from resources, root outputs, client-encrypted state, version or lineage mismatch, and local run without wrapper
 
 Out of scope:
+
+- The TFE-compatible upload route calling the merge, the HTTP answers of the NEW sentinels (409 base-superseded, 409 instance-conflict, 423 whole-unit-locked, 409 claim.ended), the hostile adapter test, the e2e step and the docs page: concurrent-applies-merge-tfe, which depends on this change
 
 - The token claim facts `ref`, `ref_protected` and the event source in the access facts of a state write (ADR 369 decision 2), with the new schema minor version of the access context: a later change
 - Parent pointer, base ID and claim ID on each state version (ADR 368 decision 3): concurrent-applies-merge-history-audit, which changes the store

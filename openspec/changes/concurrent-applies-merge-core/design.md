@@ -2,40 +2,65 @@
 
 Two runner jobs apply disjoint changes to one workspace at the same time. Each job planned from a named base. The server serves that base and merges each upload without a lost resource.
 
+This change is the service core: the merge in the workspace service, the job of the version origin on each state version read, and their tests. The change concurrent-applies-merge-tfe wires the core to the TFE-compatible upload route and adds the adapter test, the docs page and the e2e step. The split keeps each task to one file and one function.
+
 ## Decisions
 
 1. **Serve base per claim.** Serve reads under a claim from the named base state version, never from latest. Reads without a claim return latest. A request names its claim through the job token (ADR 369 decision 1). Decision 4 says how an upload reaches the merge path.
 2. **Merge per instance with atomic commit.** Merge uploads one resource instance at a time and commit with compare-and-swap on the serial in one fenced transaction. A conflict on one instance refuses the whole upload. A failed merge writes nothing.
-3. **Write the merged state through the existing path.** The merged state is stored through the streamed-write path of the workspace service (`copyBlob` and `storeContent`), which records the MD5 of the content. The merge adds no new MD5 call site.
-4. **The create call binds the claim to the state version (SECURITY).** The route `POST /api/v2/workspaces/{id}/state-versions` (`createStateVersion`, the authorized scope) carries the job token in the Authorization header and passes the job token ID of the principal through `workspace.WithJob` to `BeginStateInCollection`. The upload routes `PUT /api/v2/state-uploads/{id}/{token}` and `PUT /api/v2/json-state-uploads/{id}/{token}` are the upload scope: the capability in the path is the credential, the real OpenTofu CLI sends no Authorization header on that PUT, and no authorizer runs. So the upload cannot name a claim, and the create call decides the path. This change adds no column, no migration, no backup column and no new store method.
-   - At create, the store already records the job of a job token as the origin of the pending version (column `origin_job` of `state_versions`, the job field of the version origin, which exists on main). The job comes from the job token of the create request through `workspace.WithJob`, never from the upload request. This change does not store the claim ID or the base ID with the version. ADR 368 decision 3 asks for both on each state version under an apply claim. The change concurrent-applies-merge-history-audit stores them, with the parent ID. Until then, the merge finds the claim through the job, and the job is fixed at create.
-   - The upload routes keep the upload scope and the capability as the credential. Their authentication does not change. `GetStateVersion` of both SQL adapters now returns the job of the version origin from the stored row (the query already selects `origin_job`); the codec row `codec.StateVersionRow` gets the NEW field `OriginJob` to carry it (internal/store/codec/workspaces.go). `uploadState` reads the stored version. The NEW method `MergeStateUpload(ctx, version, content)` of the workspace service handles the version when all of these are true: the job of the version origin is not empty, `LockID` is empty, `UnlockedWrite` is false, and the job has a claim on the workspace. Each other version takes the existing `Upload` path with no change. A header, a query value or a body of the upload request never selects the path.
-   - Claim lookup: `MergeStateUpload` calls `ListClaims(ctx, workspace)` of the `ClaimStore` and keeps the claims with `JobID` equal to the job of the version origin and `WorkspaceID` equal to the workspace of the version. It ignores a refused claim. It takes the newest of the rest (the last in accept order). No new store method. The base of the merge is `Claim.Base` of that claim. If the job has no accepted or ended claim on the workspace, the version takes the existing path, as a job token with no claim does today.
-   - A claim-bound version, in this change, is a version that `MergeStateUpload` handles by the rule above.
-   - Precedence: for one version, the claim-bound merge beats the plain capability upload. There is no other precedence rule. A capability minted at create for a claim-bound version cannot write unmerged state.
-   - Liveness: the upload checks in its commit transaction, with the namespace fence, that the claim is still live (ADR 368 decision 4). The lookup reads ended claims too, so an ended claim answers 409 with the code `claim.ended` and never `ErrClaimRequired`. A superseded base answers 409 `base-superseded`. An instance conflict answers 409 `instance-conflict`. A strict case that holds the whole-unit lock answers 423 `whole-unit-locked`. A wrong capability answers 403 and a checksum mismatch answers 422 (both exist today). Malformed JSON answers 400 or 422. A failed merge writes nothing.
-   - Touches: yes. After a merge commits, `MergeStateUpload` calls `ClaimRegistry.NoteCommitted(ctx, fence, workspace, version, addresses)` with the addresses of the instances that the merge changed, under the same fence, so that a later claim with an older base fails the touched-base check. `AddClaimTouch` runs its own fenced transaction, and this change makes no store edit, so the touch is written right after the commit transaction, not in it. If the touch fails, the upload answers 500, the server logs the error with the version ID, and the commit stays. The per-instance conflict check against the base of each later merge stays as a separate layer that does not rely on the touch. A later change moves the touch into the commit transaction, with a store method that commits the version and the touch together. PM decision, rule 16. Benchmark: a derived record after the commit with a fail-closed independent check, as an outbox written after the commit with a read-side guard.
-   - Idempotency: a retry of a finalized claim-bound upload with the same capability and the same content answers 200, with no second merge and no second serial (ADR 26 decision 7). The server stores the merged result with the version at finalize, and a replay returns it. A retry with different content gets the existing refusal.
-   - The JSON rendering upload keeps discarding the rendering and takes no merge path.
-   - PM decision, rule 16. Benchmark: the S3 presigned-URL pattern. The authenticated call mints a URL bound to the principal and the scope, and the URL carries no more authority than the mint.
-   - Review: this change touches the credential path of a tool-compatible API. It is a SECURITY change. It needs the extra Claude Opus security review (rev2) on the exact head before the merge queue.
+3. **One MD5 helper.** The merged state is bytes in memory. The merge computes their size and MD5 with the existing helper `DigestBytes` of the blob package and writes them through the existing streamed-write path of the workspace service. The merge adds no import of crypto/md5.
+4. **The job stored at create selects the merge (SECURITY).** At create, the store already records the job of a job token as the origin of the pending version (column `origin_job` of `state_versions`, the job field of the version origin, which exists on main). The job comes from the job token of the create request, never from the upload request. This change adds no column, no migration, no backup column and no new store method.
+   - The codec row `codec.StateVersionRow` gets the NEW field `OriginJob`, so that each state version read of both SQL adapters returns the job of the version origin (the queries already select `origin_job`).
+   - The NEW method `MergeStateUpload` of the workspace service handles a version when all of these are true: the job of the version origin is not empty, `LockID` is empty, `UnlockedWrite` is false, and the job has a claim on the workspace. Each other version goes to the existing `Upload` method with no change. The method takes no claim name as input, so no caller can select the path.
+   - Claim lookup: `MergeStateUpload` calls `ListClaims(ctx, workspace)` of the `ClaimStore` and keeps the claims with `JobID` equal to the job of the version origin and `WorkspaceID` equal to the workspace of the version. It ignores a refused claim. It takes the newest of the rest (the last in accept order). The base of the merge is `Claim.Base` of that claim. If the job has no accepted or ended claim on the workspace, the version goes to the existing path, as a job token with no claim does today.
+   - Precedence: for one version, the claim-bound merge beats the plain capability upload. There is no other precedence rule.
+   - Liveness: the commit checks in its transaction, with the namespace fence, that the claim is still live (ADR 368 decision 4). The lookup reads ended claims too, so an ended claim returns `ErrClaimEnded` and never `ErrClaimRequired`. A superseded base returns `ErrBaseSuperseded`, an instance conflict `ErrInstanceConflict`, a strict case `ErrWholeUnitLocked` (all three NEW). A wrong capability and a checksum mismatch return the existing sentinels. A failed merge writes nothing.
+   - Touches: after a merge commits, `MergeStateUpload` calls `ClaimRegistry.NoteCommitted(ctx, fence, workspace, version, addresses)` with the addresses of the instances that the merge changed, under the same fence. `AddClaimTouch` runs its own fenced transaction, so the touch is written right after the commit transaction, not in it. If the touch fails, the method returns the error, logs it with the version ID, and the commit stays. The per-instance conflict check against the base of each later merge stays as a separate layer that does not rely on the touch. A later change moves the touch into the commit transaction. PM decision, rule 16. Benchmark: a derived record after the commit with a fail-closed independent check, as an outbox written after the commit with a read-side guard.
+   - Idempotency: a retry of a finalized claim-bound upload with the same capability and the same content succeeds, with no second merge and no second serial (ADR 26 decision 7). The server stores the merged result with the version at finalize, and a replay returns it. A retry with different content gets the existing refusal.
+   - Review: this change is a SECURITY change. It needs the extra Claude Opus security review (rev2) on the exact head before the merge queue.
+
+## Contract
+
+In NEW file pkg/workspace/claim_merge.go:
+
+```go
+// NEW sentinels.
+var (
+	ErrBaseSuperseded   = errors.New("base state version is superseded")
+	ErrInstanceConflict = errors.New("upload changes an instance changed after the base")
+	ErrWholeUnitLocked  = errors.New("workspace holds the whole-unit lock")
+)
+
+// MergeStateUpload has the parameters of Upload. It merges the upload of a
+// claim-bound version and gives every other version to Upload.
+// Errors: the errors of Upload, ErrClaimEnded, ErrBaseSuperseded,
+// ErrInstanceConflict, ErrWholeUnitLocked.
+func (s *Service) MergeStateUpload(
+	ctx context.Context, id StateVersionID, tok token.Token, content io.Reader,
+) (StateVersion, error)
+```
+
+In internal/store/codec/workspaces.go: the NEW field `OriginJob string` of `StateVersionRow`.
+
+No endpoint, table, column or CLI output changes in this change.
 
 ## Structure
 
-Unexported type claimMerge with fields claimID, jobID, baseID, baseSerial, and claimFence and constructor newClaimMerge that checks the claim state (accepted, or ended for the `claim.ended` answer), that the claim belongs to the stored job and the workspace of the version, base presence, and fence before merge. `newClaimMerge` gets the claim from `ListClaims` (no get-by-ID method). The tests use `MemoryClaimStore`, which runs the same conformance suite as the SQL adapters.
+Unexported type claimMerge with fields claimID, jobID, baseID, baseSerial, and claimFence and constructor newClaimMerge that checks the claim state (accepted, or ended for the `ErrClaimEnded` answer), that the claim belongs to the stored job and the workspace of the version, base presence, and fence before merge. `newClaimMerge` gets the claim from `ListClaims` (no get-by-ID method). The tests use `MemoryClaimStore`, which runs the same conformance suite as the SQL adapters.
 
 ## Risks
 
 - A merge that reads latest instead of base breaks plan safety.
 - A non-atomic commit leaves a half merged state.
 - A missing fence check lets a stale job overwrite a new state version.
-- A path choice that the upload request makes lets a caller of the unauthenticated upload route pick the merge path or skip it. Decision 4 uses the job stored at create.
-- The touch is written after the commit, not in it (decision 4, Touches). A failed touch leaves a committed version with no touch until a later change writes the touch in the commit transaction; the per-instance check of each later merge still refuses an overlap.
+- A path choice that a caller makes lets the caller pick the merge path or skip it. Decision 4 uses the job stored at create, and the method takes no claim name.
+- The touch is written after the commit, not in it (decision 4, Touches). The per-instance check of each later merge still refuses an overlap.
 
 ## Layers (defense in depth)
 
+The adapter layer and its hostile test are in concurrent-applies-merge-tfe.
+
 | Layer | Guard | Hostile test |
 | --- | --- | --- |
-| adapter | HTTP adapter checks claim identity, workspace identity, fence, content type, size, and MD5 before the service call. At create the job comes from the job token only. At upload the job comes from the stored version and never from the request. | Send mismatched fence, foreign claim, bad lineage, and malformed JSON directly to the adapter and expect 409, 422, or 400 with no state change. Also send a create with the job token of a foreign job's claim, an upload for version A with the capability of version B, and a capability of a claim-bound version after the claim ended (409 `claim.ended`). |
-| service | Service checks accepted claim state, base presence, strict cases, empty upload, per-instance conflict, and serial nextness before commit. `MergeStateUpload` checks that the claim it found belongs to the stored job and to the workspace of the version. | Replay an expired claim, an upload outside the claim, a same-instance double change, and a replay of a finalized upload with changed content directly to the service and expect refusal. |
-| store | Store keeps the job of the create (`origin_job`) with the pending version, written at create from the job token, and `GetStateVersion` returns it. It commits blob reference, merged state, and next serial in one fenced transaction with compare-and-swap on current serial, and checks in that transaction that the claim is live. | Run two concurrent commits from the same current serial and prove only one wins; kill the process mid-merge and prove no half state appears; end the claim between create and commit and prove the commit fails with `claim.ended`. |
+| service | Service checks the capability, accepted claim state, base presence, strict cases, empty upload, per-instance conflict, and serial nextness before commit. `MergeStateUpload` checks that the claim it found belongs to the stored job and to the workspace of the version. | Replay an expired claim, an upload outside the claim, a same-instance double change, a foreign claim, and a replay of a finalized upload with changed content directly to the service and expect refusal. |
+| store | Store keeps the job of the create (`origin_job`) with the pending version, written at create from the job token, and each state version read returns it. It commits blob reference, merged state, and next serial in one fenced transaction with compare-and-swap on current serial, and checks in that transaction that the claim is live. | Run two concurrent commits from the same current serial and prove only one wins; kill the process mid-merge and prove no half state appears; end the claim between create and commit and prove the commit fails with `ErrClaimEnded`. |

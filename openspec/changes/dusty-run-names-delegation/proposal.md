@@ -63,7 +63,7 @@ Out of scope:
 Depends on:
 
 - person-delegates-dusty
-- A model connect change that creates Dusty as an agent principal (RFC 121 decision 7, slice 6). No such change is in `openspec/changes/` on 25 November 2026. It is a dependency to be written. This proposal does not name it and does not specify it.
+- dusty-agent-principal-on-model-connect: it creates Dusty as an agent principal when the model connection is stored (RFC 121 decision 7, slice 6).
 
 Builds on (not a change):
 
