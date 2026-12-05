@@ -22,7 +22,7 @@
 - [ ] 1.16 Add failing auth test for read-only caller and missing source read in NEW file pkg/unitsettings/promote_test.go. Check: TestPromoteRefusesWithoutTargetManage fails on main
 - [ ] 1.17 Add failing test for empty field list and no-difference in NEW file pkg/unitsettings/promote_test.go. Check: TestPromoteRefusesEmptyFields fails on main
 - [ ] 1.18 Add failing test for manual lock and running job in NEW file pkg/unitsettings/promote_test.go. Check: TestPromoteRefusesLockedTarget fails on main
-- [ ] 1.19 Add failing test for 201 with committed edit plus decision record on gate refusal in NEW file pkg/unitsettings/promote_test.go. Check: TestPromoteKeepsEditOnGateRefusal fails on main
+- [ ] 1.19 Add failing test for 201 with committed edit plus decision record on gate refusal in NEW file pkg/unitsettings/promote_test.go. Assert that the decision record names the refusing gate and the reason. Check: TestPromoteKeepsEditOnGateRefusal fails on main
 - [ ] 1.20 Add failing test for committed edit when plan fails to start in NEW file pkg/unitsettings/promote_test.go. Check: TestPromoteKeepsEditWhenPlanCannotStart fails on main
 - [ ] 1.21 Add failing test for retry that reuses committed edit after restart in NEW file pkg/unitsettings/promote_test.go. Check: TestPromoteRecoversAfterCrash fails on main
 - [ ] 1.22 Add failing test for a retry with the same Idempotency-Key inside 24 hours that starts at most 1 plan in NEW file pkg/unitsettings/promote_test.go. Check: TestPromoteMatchesRetryByKey fails on main

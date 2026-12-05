@@ -4,18 +4,21 @@ A unit made from a blueprint carries a time to live. The server warns once befor
 
 ## Decisions
 
-1. **Expiry as checked value.** Store expiry as unexported expiresAt plus warned flag plus extension count behind constructor NewLifetime. The constructor rejects missing time, zero time, negative duration, past time, and time past 30 days from create plus one 7 day extension, and normalizes to Unix milliseconds. Stored references use the stable ID of the unit and the stable ID of the job.
+1. **Expiry as checked value.** Store expiry as unexported expiresAt plus warned flag plus extension count behind constructor NewLifetime. The constructor rejects missing time, zero time, negative duration, past time, and time past the namespace maximum from create plus one 7 day extension, and an empty or unknown afterDestroy, and normalizes to Unix milliseconds. Stored references use the stable ID of the unit and the stable ID of the job.
 2. **Destroy as a normal job.** Run the destroy through the existing job path with the same tool, executor, pool, and gates as any other destroy, under the namespace service principal with an audit entry that names actor expiry, job ID, and reason. Expiry tick locks the unit row, then expiry tick and job create commit atomically. Extend is allowed in active and in approval wait before job create; extend after job create is refused with 409 destroy in progress.
 3. **Warning sent once with key.** Send the warning with a per-unit idempotency key of unit ID plus expiry time. BuildWarning makes the payload with unit ID, expiry time, extend next step and review request next step. Persist the warned flag after a successful sink accept only. On extend the warned flag clears and the key changes, so one new warning goes for the new expiry.
-4. **Limits and the time-to-live setting (product manager, rule 16, 14 Nov 2026).** The time to live of a new ephemeral unit is the namespace setting `ephemeralTimeToLive` (NEW field of `unitsettings.NamespaceDefaults`, pkg/unitsettings/unitsettings.go:128), default 30 days (2592000000 ms), at most 30 days. GET /api/dustpan/v1/namespaces/{namespace}/settings/unit-defaults shows its effective value, the default included. One extension of 7 days (604800000 ms) per unit; each extension is an audited action that names its actor. A warning goes out 24 hours (86400000 ms) before expiry. At most 5 destroy attempts with exponential backoff, then the state expiry-failed with an alert. The destroy never approves itself. Benchmark: the auto-destroy of TFC ephemeral workspaces and Pulumi stack TTLs, both configurable with a default; separation of duties for the destroy approval (SOC 2 CC8.1).
+4. **Limits and the maximum time to live (ADR 360 decision 2; ADR 407 Q43-2, owner, 2026-12-05).** The namespace maximum is the namespace setting `ephemeralTimeToLive` (NEW field of `unitsettings.NamespaceDefaults`, pkg/unitsettings/unitsettings.go:128), default 30 days (2592000000 ms). The setting accepts a value from 1 hour to 365 days; the server refuses each other value with 422. GET /api/dustpan/v1/namespaces/{namespace}/settings/unit-defaults shows its effective value, the default included. The maximum holds for every principal, administrators included. No grant and no role skips it. To keep a unit longer, an administrator raises the setting, and that change writes its own audit entry with the old value, the new value and the actor. One extension of 7 days (604800000 ms) per unit; each extension is an audited action that names its actor. A warning goes out 24 hours (86400000 ms) before expiry. At most 5 destroy attempts with exponential backoff, then the state expiry-failed with an alert. The destroy never approves itself. Benchmark: the auto-destroy of TFC ephemeral workspaces and Pulumi stack TTLs, both configurable with a default; separation of duties for the destroy approval (SOC 2 CC8.1). The 365 day ceiling of the setting is a product manager limit (rule 16) that keeps the value bounded.
+5. **`afterDestroy` is required (ADR 407 Q43-1, owner, 2026-12-05).** Each ephemeral unit carries the unit setting `afterDestroy` with the value `keep` or `delete` (RFC 43 decision 11). It has no default, at the blueprint, at the namespace and in code. The server refuses a create, and a setting change, that leaves it empty or gives another value, with 422 after-destroy required. The error names the field and both values. With `keep`, the unit stays with an empty state and its expiry is cleared. With `delete`, the server soft deletes the unit after the destroy succeeds (ADR 47). The unit read shows the value.
 
 ## Structure
 
-Type lifetime with unexported expiresAt, warned flag and extension count, and constructor NewLifetime. Limits: the maximum time to live is 30 days (2592000000 milliseconds) per unit from create. At most 1 extension of 7 days (604800000 milliseconds) per unit. At most 5 destroy attempts per expiry. At most 1 warning per unit per expiry time. Only the constructor makes a value, and it checks that the time is in the future and inside the maximum. Stored references use the stable ID of the unit and the stable ID of the job.
+Type lifetime with unexported expiresAt, warned flag, extension count and afterDestroy, and constructor NewLifetime. NewLifetime takes the namespace maximum as an argument and refuses an empty or unknown afterDestroy. Type afterDestroy is a string-literal type with the two values `keep` and `delete` and no zero value that the server accepts. Limits: the maximum time to live is the namespace maximum per unit from create, 30 days (2592000000 milliseconds) by default. At most 1 extension of 7 days (604800000 milliseconds) per unit. At most 5 destroy attempts per expiry. At most 1 warning per unit per expiry time. Only the constructor makes a value, and it checks that the time is in the future and inside the maximum. Stored references use the stable ID of the unit and the stable ID of the job.
 
 ## Risks
 
 - A destroy runs without approval on a unit that needs approval.
+- An administrator keeps a unit past the namespace maximum without a recorded change of the maximum.
+- The server guesses what to do with a unit after the destroy because `afterDestroy` is empty.
 - A unit stays past expiry when no runner claims the destroy job.
 - A warning never arrives before the destroy or arrives twice.
 
@@ -43,7 +46,7 @@ Developer->>Server: request unit with time to live
 Server->>Sink: warning 24 hours before expiry
 Server->>Runner: destroy job at expiry
 Runner->>Server: destroy complete
-Server->>Developer: unit gone from unit list
+Server->>Developer: afterDestroy keep: unit with empty state; delete: unit gone from unit list
 ```
 
 States and transitions after this change:
@@ -99,7 +102,9 @@ S2-->|warning| W1
 | --- | --- | --- | --- | --- | --- |
 | Developer client to server handler | S | A caller forges expiry or approval to keep a unit or to destroy a unit without grant. | boundary check | Allowlist time-to-live shape and reject missing, zero, or past time with 422. | Send missing and negative TTL directly to the handler; handler returns 422 and fails if guard removed. |
 | Developer client to server handler | S | A caller forges expiry or approval to keep a unit or to destroy a unit without grant. | encode or contain | Encode expiry as Unix milliseconds with stable ID of the unit in storage. | Send hostile expiry string; stored value stays numeric and test fails if encode removed. |
-| Developer client to server handler | S | A caller forges expiry or approval to keep a unit or to destroy a unit without grant. | limit | Limit time to live to 30 days plus one 7 day extension and limit extend to one. | Request 90 day TTL; service refuses and test fails if limit removed. |
+| Developer client to server handler | S | A caller forges expiry or approval to keep a unit or to destroy a unit without grant. | limit | Limit time to live to the namespace maximum plus one 7 day extension, for every principal, and limit extend to one. | Request a TTL past the maximum as a principal with every grant of the namespace; service refuses and test fails if limit removed. |
+| Developer client to server handler | T | A caller leaves `afterDestroy` empty so that the server picks a fate for the unit. | boundary check | Allowlist `afterDestroy` to `keep` and `delete`; reject empty and unknown values with 422. | Send an empty and an unknown `afterDestroy` directly to the handler, the service and NewLifetime; each refuses and each test fails if its guard is removed. |
+| Administrator to namespace settings | E | An administrator keeps a unit past the maximum with no record. | fail closed | A change of `ephemeralTimeToLive` writes its audit entry in the same transaction; on an audit write error the change is refused. | Make the audit append fail; the setting keeps its old value and test fails if guard removed. |
 | Developer client to server handler | S | A caller forges expiry or approval to keep a unit or to destroy a unit without grant. | authorize at point of use | Check create on collection and manage or approve on unit at point of use. | Call extend without manage grant directly on handler; handler returns 403 and fails if guard removed. |
 | Developer client to server handler | S | A caller forges expiry or approval to keep a unit or to destroy a unit without grant. | fail closed | Deny on unknown value and write denial to audit log. | Send unknown expiry shape; handler denies with 422 and fails if guard removed. |
 | Server to webhook sink | T | A warning is lost or doubled so the Developer misses the extend step. | boundary check | Check warning payload shape at sink boundary and reject unknown fields. | Send malformed warning payload to sink client; client rejects and test fails if guard removed. |
@@ -120,7 +125,8 @@ S2-->|warning| W1
 - Invariant: Expiry is set at create and normalized to Unix milliseconds.
 - Invariant: Warned flag sets only after sink accept.
 - Invariant: Extension count is at most one.
-- `NewLifetime`: pre: Expiry time is present and in the future.. Post: Value holds expiresAt in Unix milliseconds inside 30 days from create plus one 7 day extension..
+- Invariant: afterDestroy is `keep` or `delete`, never empty.
+- `NewLifetime`: pre: Expiry time is present and in the future, and afterDestroy is `keep` or `delete`. Post: Value holds expiresAt in Unix milliseconds inside the namespace maximum from create plus one 7 day extension.
 - `MarkWarned`: pre: Sink accepted the warning.. Post: Warned flag is true..
 
 **expiry warning**
