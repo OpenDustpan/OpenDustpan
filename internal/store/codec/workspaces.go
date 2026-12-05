@@ -358,6 +358,7 @@ func FromStateVersionRow(row StateVersionRow) (workspace.StateVersion, error) {
 		RestoredFrom:    workspace.StateVersionID(row.RestoredFrom),
 		FenceBy:         row.FencedBy, UnlockedWrite: row.UnlockedWrite,
 		SensitiveMarks: marks, ClientEncrypted: clientEncryptedBit(row.ClientEncrypted),
-		Origin: identity.StateOrigin{Job: "", Commit: ""},
+		Origin:   identity.StateOrigin{Job: "", Commit: ""},
+		Received: workspace.UploadReceipt{},
 	}, nil
 }

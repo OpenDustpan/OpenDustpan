@@ -138,6 +138,7 @@ func (s *Service) buildFence(
 		FenceBy:         by,
 		UnlockedWrite:   false,
 		Origin:          originFrom(ctx),
+		Received:        UploadReceipt{},
 	}
 
 	key, err := s.blobs.attemptKey(w.NamespaceID, w.ID, sv.ID)

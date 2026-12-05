@@ -379,6 +379,7 @@ func (s *Service) declarePlaceholder(
 		Origin:          originFrom(ctx),
 		// The placeholder holds no bit yet: the finalize writes it.
 		ClientEncrypted: ClientEncryptedUnknown,
+		Received:        UploadReceipt{},
 	}
 
 	if createErr := s.states.CreateStateVersion(ctx, sv, fence, s.maxPending); createErr != nil {

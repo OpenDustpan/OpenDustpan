@@ -854,5 +854,6 @@ func unitStatePending(t *testing.T, w workspace.Workspace) workspace.StateVersio
 		Sealed: true, SensitiveMarks: nil, RestoredFrom: "", FenceBy: "",
 		ClientEncrypted: workspace.ClientEncryptedNo,
 		Origin:          identity.StateOrigin{Job: "", Commit: ""},
+		Received:        workspace.UploadReceipt{},
 	}
 }

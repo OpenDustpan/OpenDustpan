@@ -1089,6 +1089,7 @@ func TestEnterForceLeavesClientEncryptedWorkspaceLocked(t *testing.T) {
 			SensitiveMarks:  nil,
 			FenceBy:         "",
 			UnlockedWrite:   false, Origin: identity.StateOrigin{Job: "", Commit: ""},
+			Received: workspace.UploadReceipt{},
 		},
 	}
 

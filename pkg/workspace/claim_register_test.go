@@ -170,6 +170,7 @@ func fixtureBaseVersion(base workspace.StateVersionID, wsID workspace.ID) worksp
 		RestoredFrom:    "",
 		FenceBy:         "",
 		Origin:          identity.StateOrigin{Job: "", Commit: ""},
+		Received:        workspace.UploadReceipt{},
 	}
 }
 

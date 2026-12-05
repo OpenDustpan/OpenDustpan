@@ -475,6 +475,7 @@ func (stubWorkspaces) BeginStateInCollection(
 			SensitiveMarks:  nil,
 			FenceBy:         "",
 			UnlockedWrite:   false, Origin: identity.StateOrigin{Job: "", Commit: ""},
+			Received: workspace.UploadReceipt{},
 		},
 	}, nil
 }
@@ -554,6 +555,7 @@ func stubStateVersion() workspace.StateVersion {
 		SensitiveMarks:  nil,
 		FenceBy:         "",
 		UnlockedWrite:   false, Origin: identity.StateOrigin{Job: "", Commit: ""},
+		Received: workspace.UploadReceipt{},
 	}
 }
 

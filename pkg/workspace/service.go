@@ -2736,6 +2736,7 @@ func (s *Service) createPending(
 		Origin:          decl.origin,
 		// A pending version holds no bit yet: the finalize writes it.
 		ClientEncrypted: ClientEncryptedUnknown,
+		Received:        UploadReceipt{},
 	}
 
 	if err := s.states.CreateStateVersion(ctx, sv, fence, s.maxPending); err != nil {
