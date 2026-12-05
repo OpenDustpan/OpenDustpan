@@ -46,8 +46,9 @@ platforms.
   stub that answers `errStartUnknown`. The fixes in that pull request that are
   generic stay.
 - Item 3 of issue #1093 (support for Windows) is out of scope.
-- The release build ships only the supported platforms. `scripts/release-build.sh`
-  and `RELEASE_PLATFORMS` in the `Makefile` no longer name `windows/amd64`.
+- The release build ships only the supported platforms. The release tool
+  (`cmd/release`, `make release-build`) and `RELEASE_PLATFORMS` in the
+  `Makefile` do not name `windows/amd64`.
   The release has no `.zip` archive.
 - Code for Windows that existed before this decision stays as it is:
   `devdir_windows.go`, the `case "windows"` branches in `devdir.go` and the

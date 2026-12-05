@@ -18,17 +18,20 @@ import (
 	"testing"
 )
 
-const archiveTestVersion = "v9.9.9"
-
 func archivePlatforms() []string {
 	return []string{"linux_amd64", "linux_arm64", "darwin_amd64", "darwin_arm64"}
 }
 
-// TestReleaseArchivesAreReproducible builds the release archives twice in a
-// temporary copy of the work tree and checks the layout of each archive: the
-// tar order, the owner, the mode and the time of each entry, and the gzip
-// header. The two builds must give byte equal archives and SHA256SUMS. The
-// copy gets a line in the release record for the test version.
+// TestReleaseArchivesAreReproducible is the end-to-end test of the release
+// tool, and the only test of the package that builds the server. It builds
+// the release archives of a test version twice in a temporary copy of the
+// work tree and checks the layout of each archive: the tar order, the owner,
+// the mode and the time of each entry, and the gzip header. The two builds
+// must give byte equal archives and SHA256SUMS, and both sets pass the verify
+// step. Then it installs the archive of the host from the first set and
+// starts the server. The copy gets a line in the release record for the test
+// version. The tests of internal/release check the same layout with stub
+// programs.
 func TestReleaseArchivesAreReproducible(t *testing.T) {
 	t.Parallel()
 
@@ -36,33 +39,51 @@ func TestReleaseArchivesAreReproducible(t *testing.T) {
 		t.Skip("the test builds four platforms twice")
 	}
 
-	tree := copyWorkTree(t)
-	extendRecord(t, tree, archiveTestVersion)
+	tree := t.TempDir()
+	copyWorkTree(t, tree)
+	extendRecord(t, tree, installTestVersion)
 
 	first := filepath.Join(t.TempDir(), "first")
 	second := filepath.Join(t.TempDir(), "second")
 
 	for _, outdir := range []string{first, second} {
-		out, err := runInTree(t, tree, "build", archiveTestVersion, outdir)
-		if err != nil {
-			t.Fatalf("release-build.sh: %v\n%s", err, out)
+		for _, step := range []string{"build", "verify"} {
+			if out, err := runInTree(t, tree, step, installTestVersion, outdir); err != nil {
+				t.Fatalf("release %s: %v\n%s", step, err, out)
+			}
 		}
 	}
+
+	checkSameSets(t, first, second)
+
+	t.Run("the archive of the host installs and starts the server", func(t *testing.T) {
+		t.Parallel()
+
+		checkInstall(t, first)
+	})
+}
+
+// checkSameSets checks that the two sets hold the same five files, byte
+// equal, and checks the layout of each archive.
+func checkSameSets(t *testing.T, first, second string) {
+	t.Helper()
 
 	names := make([]string, 0, 1+len(archivePlatforms()))
 	names = append(names, "SHA256SUMS")
 
 	for _, platform := range archivePlatforms() {
-		names = append(names, "opendustpan_"+archiveTestVersion+"_"+platform+".tar.gz")
+		names = append(names, "opendustpan_"+installTestVersion+"_"+platform+".tar.gz")
 	}
 
-	entries, err := os.ReadDir(first)
-	if err != nil {
-		t.Fatal(err)
-	}
+	for _, dir := range []string{first, second} {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
 
-	if len(entries) != len(names) {
-		t.Errorf("the output holds %d files, want %d: %v", len(entries), len(names), entries)
+		if len(entries) != len(names) {
+			t.Errorf("the output holds %d files, want %d: %v", len(entries), len(names), entries)
+		}
 	}
 
 	for _, name := range names {
@@ -76,12 +97,6 @@ func TestReleaseArchivesAreReproducible(t *testing.T) {
 		if name != "SHA256SUMS" {
 			checkArchiveLayout(t, name, a)
 		}
-	}
-
-	// The good set passes the verify script.
-	out, err := runInTree(t, tree, "verify", archiveTestVersion, first)
-	if err != nil {
-		t.Errorf("release-verify.sh of a good set: %v\n%s", err, out)
 	}
 }
 
@@ -171,47 +186,10 @@ func checkArchiveEntry(t *testing.T, name, entry string, hdr *tar.Header) {
 	}
 }
 
-// TestReleaseBuildRefusesABadVersion sends a version outside the allowlist to
-// the build script. The script refuses it and writes no file.
-func TestReleaseBuildRefusesABadVersion(t *testing.T) {
-	t.Parallel()
-
-	versions := []string{"", "0.1.0", "v0.1", "v0.1.0-rc1", "v01.2.3", "v0.1.0\nv0.2.0", "../v0.1.0", "v0.1.0 "}
-
-	for _, version := range versions {
-		t.Run(strings.ReplaceAll(version, "\n", "_"), func(t *testing.T) {
-			t.Parallel()
-
-			outdir := filepath.Join(t.TempDir(), "out")
-
-			// The script gets the values from the environment, so that the
-			// command line holds no variable.
-			cmd := exec.CommandContext(
-				t.Context(), "bash", "-c", `exec bash ../../scripts/release-build.sh "$RELEASE_VERSION" "$RELEASE_DIR"`,
-			)
-
-			out, err := run(cmd, ".", "RELEASE_VERSION="+version, "RELEASE_DIR="+outdir)
-			if err == nil {
-				t.Fatalf("the script accepted version %q", version)
-			}
-
-			if !strings.Contains(out, "bad version") || !strings.Contains(out, "make release-build VERSION=v0.1.0") {
-				t.Errorf("the script said %q, want a bad version error with the command that helps", out)
-			}
-
-			if _, err := os.Stat(outdir); !errors.Is(err, fs.ErrNotExist) {
-				t.Errorf("the script made %s (stat: %v), want no file", outdir, err)
-			}
-		})
-	}
-}
-
-// copyWorkTree copies the files of the work tree that the build needs to a
-// temporary directory with its own Git repository, and returns it.
-func copyWorkTree(t *testing.T) string {
+// copyWorkTree copies the files of the work tree that the build needs to the
+// directory dst and makes it a Git repository.
+func copyWorkTree(t *testing.T, dst string) {
 	t.Helper()
-
-	dst := t.TempDir()
 
 	if out, err := run(exec.CommandContext(t.Context(), "git", "init", "--quiet"), dst); err != nil {
 		t.Fatalf("git init: %v\n%s", err, out)
@@ -236,8 +214,6 @@ func copyWorkTree(t *testing.T) string {
 			copyFile(t, srcRoot, dstRoot, name)
 		}
 	}
-
-	return dst
 }
 
 // copyFile copies one regular file with its permission bits. It skips a file
@@ -322,9 +298,10 @@ func extendRecord(t *testing.T, dir, version string) {
 	}
 }
 
-// runInTree runs scripts/release-<step>.sh in dir with the Go caches of the
-// test process. The build of the other platforms may need modules that the
-// cache of the test process does not hold, so the Go tool may download them.
+// runInTree runs the step of the release tool (go run ./cmd/release <step>) in
+// dir with the Go caches of the test process. The build of the other
+// platforms may need modules that the cache of the test process does not
+// hold, so the Go tool may download them.
 func runInTree(t *testing.T, dir, step, version, outdir string) (string, error) {
 	t.Helper()
 
@@ -341,13 +318,13 @@ func runInTree(t *testing.T, dir, step, version, outdir string) (string, error) 
 	env := []string{
 		"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), "GOTOOLCHAIN=local",
 		"GOCACHE=" + goEnv[0], "GOMODCACHE=" + goEnv[1],
-		"RELEASE_STEP=" + step, "RELEASE_VERSION=" + version, "RELEASE_DIR=" + outdir,
 	}
 
-	// The step, the version and the directory go in the environment, so that
-	// the command line holds no variable.
-	cmd := exec.CommandContext(t.Context(), "bash", "-c",
-		`exec bash "scripts/release-$RELEASE_STEP.sh" "$RELEASE_VERSION" "$RELEASE_DIR"`)
+	// An argument list, with no shell. The values are fixed strings and
+	// temporary directories of the test.
+	cmd := exec.CommandContext( //nolint:gosec // See the comment above.
+		t.Context(), "go", "run", "./cmd/release", step, version, outdir,
+	)
 	cmd.Dir = dir
 	cmd.Env = env
 

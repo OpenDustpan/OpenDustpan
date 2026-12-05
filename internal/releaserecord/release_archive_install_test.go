@@ -59,26 +59,6 @@ func (p hostPlatform) archiveName() string {
 	return "opendustpan_" + installTestVersion + "_" + p.os + "_" + p.arch + ".tar.gz"
 }
 
-// buildArchiveSet builds the release archives of the test version in a copy of
-// the work tree, checks them with release-verify.sh and answers the output
-// directory.
-func buildArchiveSet(t *testing.T) string {
-	t.Helper()
-
-	tree := copyWorkTree(t)
-	extendRecord(t, tree, installTestVersion)
-
-	outdir := filepath.Join(t.TempDir(), "set")
-
-	for _, step := range []string{"build", "verify"} {
-		if out, err := runInTree(t, tree, step, installTestVersion, outdir); err != nil {
-			t.Fatalf("release-%s.sh: %v\n%s", step, err, out)
-		}
-	}
-
-	return outdir
-}
-
 // installDirectory unpacks the archive of the host from the set into a new
 // directory, after the checksum step, and answers the directory.
 func installDirectory(t *testing.T, set, name string) string {
@@ -264,14 +244,14 @@ func waitReady(t *testing.T, server serveInstance) {
 	}
 }
 
-// TestReleaseArchiveInstallStartsTheServer builds the archives of a test
-// version, checks the archive of the host against SHA256SUMS, unpacks it,
-// reads --version, starts serve on loopback and reads GET /health/ready.
-func TestReleaseArchiveInstallStartsTheServer(t *testing.T) {
-	t.Parallel()
+// checkInstall checks the archive of the host from the set against
+// SHA256SUMS, unpacks it, reads --version, starts serve on loopback and reads
+// GET /health/ready.
+func checkInstall(t *testing.T, set string) {
+	t.Helper()
 
 	platform := hostArchivePlatform(t)
-	dir := installDirectory(t, buildArchiveSet(t), platform.archiveName())
+	dir := installDirectory(t, set, platform.archiveName())
 
 	if got := binaryVersion(t, dir); got != installTestVersion {
 		t.Fatalf("--version printed %q, want %q", got, installTestVersion)
