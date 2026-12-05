@@ -5,7 +5,7 @@
 When a Developer requests an ephemeral unit from a blueprint, the server SHALL store its expiry time normalized to Unix milliseconds.
 
 #### Scenario: Valid time to live
-- **WHEN** a Developer requests a unit from a blueprint with a time to live inside 30 days
+- **WHEN** a Developer requests a unit from a blueprint with a time to live inside the namespace maximum and an `afterDestroy` value
 - **THEN** the server stores the expiry and returns it in the unit read.
 
 #### Scenario: Missing time to live
@@ -19,6 +19,46 @@ When a Developer requests an ephemeral unit from a blueprint, the server SHALL s
 #### Scenario: Zero time to live refused
 - **WHEN** a Developer requests an ephemeral unit with zero or negative time to live
 - **THEN** the server refuses the request with 422 time-to-live required.
+
+#### Scenario: Missing afterDestroy refused
+- **WHEN** a Developer requests an ephemeral unit without `afterDestroy`, or with a value other than `keep` or `delete`
+- **THEN** the server refuses the request with 422 after-destroy required, names the field and both values, and stores nothing.
+
+#### Scenario: No default for afterDestroy
+- **WHEN** neither the request nor the blueprint gives `afterDestroy`
+- **THEN** the server refuses the request with 422 after-destroy required and does not pick a value.
+
+#### Scenario: Blueprint value of afterDestroy is explicit and shown
+- **WHEN** a Developer requests an ephemeral unit without `afterDestroy` from a blueprint whose author set `afterDestroy` to `keep` or `delete`
+- **THEN** the server copies that value onto the unit, and the unit read shows the value with the source `blueprint`.
+
+#### Scenario: Request value of afterDestroy replaces the blueprint value
+- **WHEN** a Developer requests an ephemeral unit with `afterDestroy` from a blueprint that also sets `afterDestroy`
+- **THEN** the server stores the request value, and the unit read shows it with the source `request`.
+
+#### Scenario: Blueprint without a value and create without a value refused
+- **WHEN** a Developer requests an ephemeral unit without `afterDestroy` from a blueprint that has no `afterDestroy`
+- **THEN** the server refuses the request with 422 after-destroy required and stores nothing.
+
+#### Scenario: Blueprint save with an unknown afterDestroy refused
+- **WHEN** a blueprint author saves a blueprint with an `afterDestroy` value other than `keep` or `delete`
+- **THEN** the server refuses the save with 422 and stores nothing.
+
+#### Scenario: Absent blueprint value stays absent
+- **WHEN** a blueprint author saves a blueprint without `afterDestroy`, and the blueprint is read or copied into a new version
+- **THEN** the store, the read and the copy hold no `afterDestroy` value, and the audit entry of the save names its author.
+
+#### Scenario: Change through the settings route
+- **WHEN** a principal changes `afterDestroy` of a unit through PUT /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/settings
+- **THEN** the server stores the new value with the source `request` and writes an audit entry with the old and the new value.
+
+#### Scenario: Reset of the unit settings keeps afterDestroy
+- **WHEN** a principal sends DELETE /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/settings for an ephemeral unit
+- **THEN** the server keeps the stored `afterDestroy` value and its source, because `afterDestroy` has no built-in default, and does not clear or reset them.
+
+#### Scenario: Blueprint change does not change existing units
+- **WHEN** a blueprint author changes `afterDestroy` of a blueprint
+- **THEN** the `afterDestroy` value and source of each existing unit from that blueprint stay the same.
 
 #### Scenario: Expiry stored normalized
 - **WHEN** a Developer requests an ephemeral unit with a valid time to live
@@ -40,6 +80,10 @@ When an ephemeral unit reaches 24 hours before expiry, the server SHALL send one
 - **WHEN** a unit is created with a time to live below 24 hours
 - **THEN** the server sends the warning at once with the same idempotency key.
 
+#### Scenario: Maximum of 1 hour warns at create
+- **WHEN** a unit is created in a namespace whose `ephemeralTimeToLive` is 1 hour, which is shorter than the 24 hour warning time
+- **THEN** the server sends the warning at create, once, with the idempotency key of the unit ID and the expiry time.
+
 #### Scenario: Warning resets on extend
 - **WHEN** a principal extends an ephemeral unit before the destroy job is created
 - **THEN** the server clears the warned flag and sends one new warning with the new key for the new expiry.
@@ -58,7 +102,19 @@ When an ephemeral unit reaches its expiry time, the server SHALL create a destro
 
 #### Scenario: Destroy runs
 - **WHEN** an ephemeral unit reaches its expiry time and no approval rule blocks it
-- **THEN** the server starts a destroy job on a runner and the unit leaves the unit list after the job completes.
+- **THEN** the server starts a destroy job on a runner.
+
+#### Scenario: afterDestroy delete removes the unit
+- **WHEN** the destroy at expiry of a unit with `afterDestroy` `delete` succeeds
+- **THEN** the server soft deletes the unit, and the unit leaves the unit list.
+
+#### Scenario: afterDestroy keep keeps the unit
+- **WHEN** the destroy at expiry of a unit with `afterDestroy` `keep` succeeds
+- **THEN** the unit stays in the unit list with an empty state, and the server clears its expiry.
+
+#### Scenario: Kept unit is an ordinary unit
+- **WHEN** a principal starts an apply on a unit that `afterDestroy` `keep` kept after its expiry
+- **THEN** the server checks the normal apply action on the unit, as for any other unit, and the unit gets no new expiry, no warning and no destroy at expiry.
 
 #### Scenario: Destroy waits
 - **WHEN** an ephemeral unit with an approval rule reaches its expiry time
@@ -89,7 +145,7 @@ When an ephemeral unit reaches its expiry time, the server SHALL create a destro
 - **THEN** the server marks the unit expiry-expired and starts the destroy job path.
 
 #### Scenario: Tool CLI sees gone unit
-- **WHEN** the destroy at expiry completes
+- **WHEN** the destroy at expiry of a unit with `afterDestroy` `delete` completes
 - **THEN** the Pulumi CLI and OpenTofu receive not found for the unit state.
 
 ### Requirement: Review request holds waiting destroy
@@ -114,7 +170,7 @@ Where a destroy waits for approval, the server SHALL hold the destroy until the 
 
 #### Scenario: Extend during wait cancels destroy
 - **WHEN** a principal with manage on the unit extends a unit in approval wait before job create
-- **THEN** the server cancels the waiting destroy and applies the new expiry time inside 30 days from create plus one 7 day extension.
+- **THEN** the server cancels the waiting destroy and applies the new expiry time inside the namespace maximum from create plus one 7 day extension.
 
 #### Scenario: Waiting destroy reminds
 - **WHEN** a destroy waits for approval past 24 hours
@@ -122,15 +178,19 @@ Where a destroy waits for approval, the server SHALL hold the destroy until the 
 
 ### Requirement: Extend time to live
 
-When a principal with the manage action on the unit extends the time to live inside 30 days from create plus one 7 day extension, the server SHALL store the new expiry time.
+When a principal with the manage action on the unit extends the time to live inside the namespace maximum from create plus one 7 day extension, the server SHALL store the new expiry time.
 
 #### Scenario: Extend within maximum
-- **WHEN** a principal with manage on the unit extends inside 30 days from create plus one 7 day extension
+- **WHEN** a principal with manage on the unit extends inside the namespace maximum from create plus one 7 day extension
 - **THEN** the server stores the new expiry time and returns it in the unit read.
 
 #### Scenario: Extend past maximum refused
-- **WHEN** a principal with manage on the unit extends past 30 days from create plus one 7 day extension
+- **WHEN** a principal with manage on the unit extends past the namespace maximum from create plus one 7 day extension
 - **THEN** the server refuses the request with 422 time-to-live past maximum.
+
+#### Scenario: Maximum holds for administrators
+- **WHEN** a principal with every grant of the namespace, or an installation administrator, creates or extends a unit past the namespace maximum
+- **THEN** the server refuses the request with 422 time-to-live past maximum, as for every other principal.
 
 #### Scenario: Extend during destroy refused
 - **WHEN** a principal extends a unit past expiry with a destroy job already created
@@ -139,6 +199,30 @@ When a principal with the manage action on the unit extends the time to live ins
 #### Scenario: Remove expiry
 - **WHEN** a principal with manage on the unit removes expiry before the destroy job is created
 - **THEN** the server clears the expiry and marks the unit non-ephemeral.
+
+### Requirement: Namespace maximum time to live
+
+The namespace setting `ephemeralTimeToLive` SHALL be the maximum time to live of each ephemeral unit in the namespace, for every principal. A change of the setting SHALL write its own audit entry.
+
+#### Scenario: Effective maximum shown
+- **WHEN** a principal reads the unit defaults of a namespace that has not set `ephemeralTimeToLive`
+- **THEN** the answer shows the effective value 2592000000 (30 days) and that it is the default.
+
+#### Scenario: Administrator raises the maximum with an audit entry
+- **WHEN** an administrator raises `ephemeralTimeToLive` of the namespace
+- **THEN** the server stores the new maximum and writes one audit entry with the actor, the old value and the new value.
+
+#### Scenario: Maximum change refused when the audit write fails
+- **WHEN** the audit entry of a change of `ephemeralTimeToLive` cannot be written
+- **THEN** the server refuses the change, and the setting keeps its old value.
+
+#### Scenario: Lower maximum keeps the existing expiry
+- **WHEN** an administrator lowers `ephemeralTimeToLive` of a namespace that has an ephemeral unit with an expiry past the new maximum
+- **THEN** the unit keeps its stored expiry, the new maximum applies only to new units and to extensions, and the API shows both values: the expiry in the unit read and the new maximum in the unit defaults read.
+
+#### Scenario: Maximum out of range refused
+- **WHEN** a principal sets `ephemeralTimeToLive` below 1 hour or above 365 days
+- **THEN** the server refuses the change with 422 and names the range.
 
 ### Requirement: Unit list shows expiry
 
@@ -150,11 +234,11 @@ When a principal lists units, the server SHALL return the expiry time of each ep
 
 ### Requirement: Expiry fields stored
 
-Where an ephemeral unit exists, the server SHALL store its expiry time, warned flag, extension count, and state by the stable ID of the unit.
+Where an ephemeral unit exists, the server SHALL store its expiry time, warned flag, extension count, `afterDestroy` value and state by the stable ID of the unit.
 
 #### Scenario: Fields persist
 - **WHEN** an ephemeral unit is created and extended
-- **THEN** the store holds expiry time, warned flag, extension count, and state with the stable ID of the unit.
+- **THEN** the store holds expiry time, warned flag, extension count, `afterDestroy` value and state with the stable ID of the unit.
 
 ### Requirement: Authorization of ephemeral endpoints
 
@@ -171,3 +255,23 @@ When the server starts or approves a destroy at expiry, the server SHALL write a
 #### Scenario: Destroy audit written
 - **WHEN** the server starts or approves a destroy at expiry
 - **THEN** the audit log holds actor expiry, job ID, and reason expiry for the start and for each approval.
+
+### Requirement: Refuse an ephemeral unit without a runner pool
+
+When a Developer requests an ephemeral unit in a namespace that has no runner pool with the purpose `jobs`, the server SHALL refuse the request with 409 and the error code `runner.pool-required` and SHALL make no unit and store no expiry.
+
+#### Scenario: No runner pool refused
+- **WHEN** a Developer requests an ephemeral unit in a namespace with no runner pool for jobs
+- **THEN** the server answers 409 with the code `runner.pool-required` and the errorArgs `purpose` with the value `jobs` and `feature` with the value `ephemeral-units`, and makes no unit and stores no expiry.
+
+#### Scenario: Caller without the action gets the existing denial
+- **WHEN** a caller without the create action requests an ephemeral unit in a namespace with no runner pool for jobs
+- **THEN** the server answers with the existing denial, 403, or 404 when the caller cannot read the namespace, never 409, and makes no unit and stores no expiry.
+
+### Requirement: Expiry without a runner pool
+
+When an ephemeral unit reaches its expiry time and the namespace has no runner pool with the purpose `jobs`, the server SHALL keep the unit in the state expiry-expired and SHALL write an audit entry with the code `runner.pool-required`.
+
+#### Scenario: No runner pool when due
+- **WHEN** the last runner pool for jobs of the namespace was deleted and an ephemeral unit reaches its expiry time
+- **THEN** the server starts no job, writes an audit entry with the code `runner.pool-required`, and keeps the unit in the state expiry-expired, and the unit read names the code.

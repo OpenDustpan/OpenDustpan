@@ -5,8 +5,8 @@ Dusty acts for one person. A run records the person and the credential that star
 ## Decisions
 
 1. **The run names one Dusty session.** `agent.Run` and `agent.NewRun` get a `SessionID`. The start refuses an empty ID (`agent.session-required`, NEW proposed) and refuses a session that is unknown, ended or of another person (`agent.session-invalid`, NEW proposed). The ID never changes for a run.
-2. **A start comes from a console session.** The start route accepts a console session only, until open question 3 has an answer. A token gets the existing authentication refusal.
-3. **One resolve for the credential and the session.** The `Credentials` port keeps its job. A new small port `Sessions` resolves a session ID to its person and its end. The loop calls it at the start of each step and before each tool call, next to `Credentials.Resolve`. The run keeps no copy of the answer between steps. A session that ended stops the run (stop reason: open question 2).
+2. **A start comes from the person** (ADR 406, D1-2). The start routes of a Dusty session and of a run accept a console session or a personal access token of the person. They refuse a delegated token and a break-glass session with 403 `access.denied`, and write one denial entry. The check reads the kind of the credential at the point of use, not a flag in the request.
+3. **One resolve for the credential and the session.** The `Credentials` port keeps its job. A new small port `Sessions` resolves a session ID to its person and its end. The loop calls it at the start of each step and before each tool call, next to `Credentials.Resolve`. The run keeps no copy of the answer between steps. A session that ended stops the run with the NEW stop reason `session-ended`, and the end entry names the cause of the session end (ADR 406, D1-1).
 4. **The check order allows a tool call.** A new small port `Approvals` runs the order of RFC 139 item 8 for the person, the action, the object and the argument digest. It returns `allow` with the ID of the object that allowed the step, `deny` with the cause, or `ask`. The `Toolset` runs a call only on `allow`, and only when the grants of the person and the ceiling grant of Dusty allow it too (RFC 139 item 18). On `ask` the turn records the approval request and waits. With no live session, `ask` becomes `deny` with `approval-unavailable` (RFC 139 item 9).
 5. **A destroy is always "allow once".** A destroy or a replacement of a stateful resource matches no session approval, hours approval or rule (RFC 139 item 14). The `Approvals` port returns `ask` for it unless an unused "allow once" approval with the same argument digest exists.
 6. **The audit block names the session and the approval.** The loop sets `agentSession` to the session ID and the seventh field to the approval ID that `Approvals` returned, with the credential kind `agent-run` (ADR 402 decision 5). The subject of the entry stays the person.
@@ -22,7 +22,8 @@ Dusty acts for one person. A run records the person and the credential that star
 
 - `POST` start: body with `sessionId`, the prompt, the namespace and the optional limits. Answer: the run with `sessionId`, the person and the state.
 - `GET` run and list: both return `sessionId`, the state (with "waiting for approval") and the stop reason. A list filter `sessionId` selects the runs of one session.
-- Stop reason at the end of a session: open question 2.
+- Stop reason at the end of a session: `session-ended` (NEW). The end entry names the cause of the session end.
+- Credentials that may start: a console session or a personal access token of the person. A delegated token or a break-glass session gets 403 `access.denied`.
 - Error codes (NEW, proposed): `agent.session-required`, `agent.session-invalid`.
 
 ## Risks
@@ -38,4 +39,4 @@ Dusty acts for one person. A run records the person and the credential that star
 | Service | The start resolves the session: person, end | table: unknown, ended, other person |
 | Loop | Each step and each tool call resolve the session again | an end between steps ends the run and no tool runs |
 | Toolset | A call needs `allow` from the check order and the grants of the person and of Dusty | a call with no approval waits; a call with an approval and no grant of the person fails; a destroy under a session approval asks again |
-| HTTP handler | The start route refuses a token and a break-glass session | a token start gets the refusal and writes no run |
+| HTTP handler | The start route accepts a console session and a personal access token of the person only. It refuses a delegated token and a break-glass session. | a delegated-token start and a break-glass start each get 403 `access.denied`, write no run and write one denial entry; a personal access token of another person gets `agent.session-invalid` |

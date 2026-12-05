@@ -32,14 +32,17 @@ Evidence for the claims above:
 ## What Changes
 
 - Each agent step checks the approvals, the rules and the session again, in the order of RFC 139 item 8, at the point of use. The server holds no cache of an allow verdict. An ended object matches no step.
-- The end of a Dusty session (RFC 139 item 5) ends each session approval and each unused "allow once" approval of the session. A Dusty run of the session ends at its next step or before its next tool call. Its stop reason is open question 7.
+- The end of a Dusty session (RFC 139 item 5) ends each session approval and each unused "allow once" approval of the session. A Dusty run of the session ends at its next step or before its next tool call. Its stop reason is the NEW reason `session-ended`, and the entry names the cause of the session end (ADR 406, D1-1).
 - The end of a standing approval (expiry, delete or revoke) disables each standing object that it covers, with the reason `approval-ended` (RFC 139 item 21). A job that the object would start does not start.
 - An "allow for N hours" approval ends at the grant time plus N hours, or earlier on revocation (ADR 402 decision 3). It also ends earlier at each of three causes (ADR 402 decision 3): an administrator disables the person, the agent Dusty, or the namespace grant that the approval uses. Each end writes one audit entry with the cause and the approval ID. A sign-out or the end of the Dusty session does not end it.
 - An "allow always" approval ends at the same three causes (ADR 402 decision 8, owner, 2026-12-05): an administrator disables the person, disables Dusty, or revokes the namespace grant. Each end writes one audit entry with the cause and the approval ID.
-- A running phase gets the result of the check at its next call with the job token, with the rule of ADR 354 decision 2 as ADR 402 extends it. An installation setting holds this behavior. The API shows the effective value (open question 1).
+- A running phase gets the result of the check at its next call with the job token, with the rule of ADR 354 decision 2 as ADR 402 extends it. An installation setting holds this behavior. It is an enum with the values `finish-confirmed` (the default) and `stop-now` (ADR 406, D1-3). The API shows the effective value.
+- An end takes effect at once (ADR 406, D1-5). The end transaction disables the standing objects and cancels the queued work of the object that ended. A fenced sweep covers the ends by time (expiry, idle timeout). With `finish-confirmed`, a confirmed phase still finishes.
+- The end of an approval, a rule or a Dusty session never needs a fresh sign-in (ADR 406, D1-4).
 - Each denial writes one audit entry that names the agent, the session, the approval ID and the cause. The shape is the one of `every-step-audited`.
+- A denial of a step that a standing object started also disables that object at once (ADR 406, D1-6). The standing objects are a run trigger, a drift schedule and a scheduled change (RFC 139 item 21). The disable is an automatic action. It writes its own audit entry that names the server as the actor, the object, the denial entry and the reason. The "why" answer of the object names the denial entry.
 - An agent never ends an approval, a rule or a session of a person. The action has the agent class `never` (RFC 121 decision 20 (e), kept by RFC 139 item 9). A request of an agent is refused and written as a denial.
-- Add the reasons `approval-ended` and `approval-unavailable` to the GLOSSARY entry "Stop reason" (done in this pull request).
+- Add the reasons `approval-ended`, `approval-unavailable` and `session-ended` to the GLOSSARY entry "Stop reason" (done in the pull request of this change).
 
 Out of scope:
 
@@ -58,8 +61,9 @@ Depends on:
 
 Where the path still costs the person time or surprises them:
 
-- The end answer says which object ended and the cause. The work list shows what stopped and what finished. A confirmed phase that finishes shows as such, so the person does not read it as a failure.
+- The end answer says which object ended and the cause. The work list shows what stopped, what was canceled in the queue and what finished. A confirmed phase that finishes shows as such, so the person does not read it as a failure.
 - A denied agent step names the cause of the end and the one command that lists the entries.
+- A trigger that a denial disabled shows the reason, and its disable entry links the denial entry. The person sees why the trigger stopped.
 - An hours approval outlives a sign-out. The console shows its expiry time and a revoke button, so the person does not think that a sign-out ended it.
 
 ## What main already does
@@ -80,8 +84,8 @@ Each quote is copied from the file in `docs/adr/`. The owner tags, the "Changed 
 - Decisions that apply: 2 (extended by ADR 402) and 6 (changed by ADR 402). Changed by: ADR 402. Chain to the end: ADR 402. Current rule: this ADR, with ADR 402.
 - Quote, decision 2: "A phase that the person confirmed finishes, because the person saw and allowed that exact plan. No new phase starts. Every phase that was not confirmed stops at its next call. This is configurable: an installation setting holds the behavior, with the recommended value as the default. The API shows the effective value."
 - Quote, Changed by: "ADR 402 extends decision 2: a revocation is also the end of an approval or of a Dusty session."
-- Effect: the stop of running work follows decision 2 for each end of an approval, a rule or a session. The roadmap text "all running work of the delegation stops" differs from it for a confirmed phase (open question 5).
-- Conflict: none with the ADR. See open question 5 for the roadmap.
+- Effect: the stop of running work follows decision 2 for each end of an approval, a rule or a session. The setting is the enum of ADR 406 (D1-3).
+- Conflict: none with the ADR. Roadmap step 5 still says "delegation". ADR 406 (D1-7) tells the PM to edit step 5 to name the confirmed phase and the setting, and to say "approval". This change does not edit `docs/roadmap.md`.
 
 **ADR 402: Dusty acts on short approvals, not on long delegations** (owner-tagged: "Records the decision of the project owner of 5 December 2026 on RFC 139").
 
@@ -112,8 +116,20 @@ Each quote is copied from the file in `docs/adr/`. The owner tags, the "Changed 
 
 - ADR 385: current rule this ADR; changed by -. ADR 227: current rule this ADR, with ADR 301, 320, 339, 354, 373, 385.
 - Quote, ADR 385 decision 7: "ADR 354 stays: an agent never has a fresh authentication, and an agent holds no right that a person has."
-- Effect: whether a revoke needs a fresh step is open question 2. No ADR line names a revoke.
+- Effect: ADR 406 (D1-4) decides that an end of an approval, a rule or a Dusty session never needs a fresh sign-in. No line of ADR 385 or ADR 227 names a revoke.
 - Conflict: none known.
+
+**ADR 406: Dusty ends, change-order drafts and agent audit** (owner, 2026-12-05). Another pull request writes this ADR now. It is not on main yet, so this check gives the decisions in short form and quotes no line.
+
+- Decisions that apply: D1-1 to D1-7.
+- D1-1: a run of an ended session stops with the NEW reason `session-ended`. The audit entry names the cause.
+- D1-3: the setting of ADR 354 decision 2 is an enum, `finish-confirmed` (default) or `stop-now`.
+- D1-4: an end of an approval, a rule or a Dusty session never needs a fresh sign-in.
+- D1-5: an end takes effect at once. The end transaction disables the standing objects and cancels the queued work. A fenced sweep covers the ends by time. A confirmed phase still finishes.
+- D1-6: one audit entry for each denial. A denial also disables the trigger, the drift schedule or the scheduled change that started the step. The disable writes its own record of who did it and why.
+- D1-7: roadmap step 5 names the confirmed phase and the setting, and says "approval".
+- Effect: open questions 1, 2, 3, 4, 5 and 7 of the earlier draft are answered.
+- Conflict: none. D1-3 keeps the recommended default of ADR 354 decision 2.
 
 **ADR 298: PostgreSQL failover readiness** (not owner-tagged).
 
@@ -124,46 +140,26 @@ Each quote is copied from the file in `docs/adr/`. The owner tags, the "Changed 
 
 ## Open questions
 
-Open questions: 7, parked
+Open questions: 1, parked
 
-The questions below are not decided. No ADR line and no RFC line settles them. The owner decides each one. This change is not spec-ready until each one has an answer in a repository record.
+The question below is not decided. ADR 402 "Consequences" gives it to the PM, and RFC 142 holds it. This change is not spec-ready until it has an answer in a repository record.
 
-1. **What is the shape and the name of the setting of ADR 354 decision 2?** The ADR says "an installation setting holds the behavior" and gives the recommended behavior as the default. Options:
-   - (a) A boolean `agent.finishConfirmedPhase`, default true. Cost: two behaviors only. A third behavior, such as "stop at once, also a confirmed phase", is the value false and nothing else.
-   - (b) An enum with the values `finish-confirmed` and `stop-now`, default `finish-confirmed`. Cost: one more word to document. A later third value does not break a stored value.
-   - (c) A part of the installation agent policy of RFC 121 decision 19 when its slice lands. Cost: this change has no setting until then, and the behavior is fixed in code, which ADR 354 decision 2 forbids.
-   - Decides: the owner.
-2. **Does the end of an approval, a rule or a session need a fresh step?** RFC 121 decision 14 named create, renew and widen, and decision 17 named revoke with no step. ADR 402 recasts decision 14. ADR 385 decision 2 does not list a revoke. Options:
-   - (a) No step on revoke, in any setting. Cost: a stolen console session can end an approval, which stops work and makes no new right. The cut is the fast path in an emergency.
-   - (b) A step when `freshAuthEnabled` is on. Cost: a person with no factor, with the setting on, cannot revoke their own approval (ADR 301 decision 4: "No factor, no fresh step"). An administrator with `server:manage-access` can.
-   - (c) A step always. Cost: the same as (b) with the setting off, and it contradicts "off means no step" (ADR 385 decision 2).
-   - Decides: the owner. The old provisional answer of this change was (c). It is withdrawn.
-3. **Does an end stop idle and queued work at once, or at the next check?** RFC 139 item 21 disables a standing object "at the end". A queued job that no claim picks up and an idle run do not check. Options:
-   - (a) Only the next check. Cost: a queued job stays "queued" in the list until a claim reads it, so the list may show a job that will not run.
-   - (b) The end transaction disables the standing objects and cancels the queued work of the object that ended, and a sweep covers the ends by time (expiry, idle timeout). Cost: a write of many rows inside the end, and a sweep with a fence.
-   - Decides: the owner.
-4. **Does each denial write its own entry when a trigger is denied again and again?** RFC 139 item 19 writes an entry for each event. A schedule that fires every minute writes 1440 entries a day for one ended approval. Options:
-   - (a) One entry for each denial. Cost: the log grows with the schedule, until the trigger is disabled. RFC 139 item 21 disables a standing object at the end, so the number is one for each trigger after the first denial.
-   - (b) One entry for each approval and cause in a period that a setting holds. Cost: one more setting, and the chain does not show each refusal.
-   - Decides: the owner.
-5. **The roadmap step 5 differs from ADR 354 decision 2.** The step says: "all running work of the delegation stops". After ADR 402 the step also names a delegation that no longer exists. ADR 354 decision 2 says that a confirmed phase finishes by default. The ADR "Consequences" changed step 3 of the exit test and did not name step 5. Options:
-   - (a) Change the text of step 5 in `docs/roadmap.md` to name the confirmed phase and the setting. Cost: a roadmap edit that the owner approves.
-   - (b) Keep the text and make the default of the setting `stop-now`. Cost: this contradicts the recommended default that ADR 354 decision 2 gives.
-   - Decides: the owner. This change does not edit `docs/roadmap.md`.
+1. **What does an "allow for N hours" approval match, and how does the server keep it?** The choices are the action, the object or the namespace, and an approval rule of RFC 139 item 7 or an approval object of its own. The tests of the three causes need the stored shape. Decides: the PM, in RFC 142, then a repository record.
 
-6. **What does an "allow for N hours" approval match, and how does the server keep it?** ADR 402 "Consequences" keeps this open for the PM. The choices are the action, the object or the namespace, and an approval rule of RFC 139 item 7 or an approval object of its own. The tests of the three causes need the stored shape. Decides: the PM, then a repository record.
-7. **What is the stop reason of a Dusty run when its session ends?** RFC 139 item 5 lists the causes of the end of a session. It does not name the stop reason of a run. RFC 139 item 21 names `approval-ended` only for a standing object. Options:
-   - (a) The NEW reason `session-ended`, with the cause of the session end in the entry. Cost: one more reason in the GLOSSARY.
-   - (b) The reason `approval-ended` for each end. Cost: a run that ended at sign-out shows "approval ended", which is not what the person did.
-   - Decides: the owner.
 Questions considered and answered:
 
+- What is the shape and the name of the setting of ADR 354 decision 2? An enum, `finish-confirmed` (default) or `stop-now`. ADR 406, D1-3.
+- Does the end of an approval, a rule or a session need a fresh step? No, in any setting. ADR 406, D1-4.
+- Does an end stop idle and queued work at once? Yes. The end transaction disables the standing objects and cancels the queued work, and a fenced sweep covers the ends by time. ADR 406, D1-5.
+- Does each denial write its own entry when a trigger is denied again and again? Yes, one entry for each denial. The first denial also disables the trigger, with its own record. ADR 406, D1-6.
+- Does roadmap step 5 change? Yes. It names the confirmed phase and the setting, and says "approval". ADR 406, D1-7. The PM edits `docs/roadmap.md`. This change does not.
+- What is the stop reason of a Dusty run when its session ends? The NEW reason `session-ended`, with the cause of the session end in the entry. ADR 406, D1-1.
 - Does an "allow always" approval end when an administrator disables the person, the agent Dusty or the namespace grant? Yes. ADR 402 decision 8 (owner, 2026-12-05): "An 'allow always' approval ends when an administrator disables the person, disables Dusty, or revokes the namespace grant." Each end writes an audit entry that names the cause.
 - May an agent end an approval, a rule or a session of its person? No. RFC 121 decision 20 (e), kept by RFC 139 item 9.
 - Does a revoke undo a finished tool call? No. ADR 120 decision 19: "A cancel never undoes a change that a job applied."
-- What happens to a draft change order of the ended session? The change `dusty-proposes-change-order` owns it (its open question 3).
+- What happens to a draft change order of the ended session? It stays, and the person may confirm it (ADR 406, D2-3). The change `dusty-proposes-change-order` owns it.
 - What is the reason of a standing object that an end disabled? `approval-ended` (RFC 139 item 21). `delegation-ended` of RFC 121 decision 33 is withdrawn by ADR 402.
-- Does a sweeper with a 30 second period and a fenced lease belong to this change? No line asks for it. Open question 3 asks whether any sweep exists. The earlier draft named the numbers without a source, and they are removed.
+- Does a sweep belong to this change? Yes. ADR 406 (D1-5): a fenced sweep covers the ends by time. The earlier draft named a period without a source. This change names no period, and the sweep holds a fenced lease.
 - What if the store cannot read an approval or a rule? The step gets `ask`, and `deny` with `approval-unavailable` when nobody can answer (RFC 139 item 9). During a database gap the answer is 503 (ADR 298 decision 2).
 - Does a sign-out end an hours approval? No. ADR 402 decision 3.
 - Is an hours approval renewed? No. A new grant is a new approval with a new ID (ADR 402 decision 3).

@@ -168,19 +168,16 @@ func testListExactFitHasNoEmptyPage(t *testing.T, ts TestStore) {
 }
 
 // testListEmptyScope proves that a scope with no entries lists an empty
-// page, for a namespace and for the server scope.
+// page for a namespace.
 func testListEmptyScope(t *testing.T, ts TestStore) {
 	t.Helper()
 
 	s := ts.Store
 	ns := newNamespace(t, s)
 
-	for _, scope := range []namespace.Name{ns.Name, audit.ServerScope} {
-		got := listPage(t, s, scope, audit.Page{Size: 0, Before: 0})
-
-		if len(got.Entries) != 0 || got.More {
-			t.Fatalf("empty %s = %d entries, More %t, want none", scope, len(got.Entries), got.More)
-		}
+	got := listPage(t, s, ns.Name, audit.Page{Size: 0, Before: 0})
+	if len(got.Entries) != 0 || got.More {
+		t.Fatalf("empty %s = %d entries, More %t, want none", ns.Name, len(got.Entries), got.More)
 	}
 }
 
@@ -412,7 +409,7 @@ func seedHostileScopes(t *testing.T, s Store) hostileScopes {
 
 // hostileCases returns the rows of the hostile table for the scopes of
 // seedHostileScopes.
-func hostileCases(big, small namespace.Name) []hostileCase {
+func hostileCases(big, small namespace.Name, baseServer int) []hostileCase {
 	all := audit.Page{Size: audit.MaxPageSize, Before: 0}
 
 	at := func(before int64) audit.Page { return audit.Page{Size: all.Size, Before: before} }
@@ -426,7 +423,7 @@ func hostileCases(big, small namespace.Name) []hostileCase {
 		refused("size largest int", big, audit.Page{Size: math.MaxInt, Before: 0}),
 		reads("before of a larger scope", small, at(30), 3, "small-"),
 		reads("before above the small namespace", small, at(40), 3, "small-"),
-		reads("server scope with namespace sequences", audit.ServerScope, at(30), 3, "server-"),
+		reads("server scope with namespace sequences", audit.ServerScope, at(30), baseServer+3, ""),
 		reads("namespace with server sequences", big, at(3), 2, "user-"),
 		reads("before largest int64", small, at(math.MaxInt64), 3, "small-"),
 		reads("size 1 holds one entry", big, audit.Page{Size: 1, Before: 0}, 1, "user-"),
@@ -479,9 +476,10 @@ func checkHostileRow(t *testing.T, s Store, tc hostileCase) {
 func testListHostilePageRows(t *testing.T, ts TestStore) {
 	t.Helper()
 
+	baseServer := serverEntryCount(t, ts.Store)
 	scopes := seedHostileScopes(t, ts.Store)
 
-	for _, tc := range hostileCases(scopes.big.Name, scopes.small.Name) {
+	for _, tc := range hostileCases(scopes.big.Name, scopes.small.Name, baseServer) {
 		t.Run(tc.name, func(t *testing.T) {
 			checkHostileRow(t, ts.Store, tc)
 		})

@@ -1,5 +1,5 @@
 ---
-version: 6
+version: 7
 ---
 
 Issue: #1211.
@@ -22,6 +22,7 @@ Errors the person may hit, and the one command that helps:
 | Event for a version older than the last final version of the unit. | The server returns ErrVersionMismatch and starts nothing. Read the trigger to see its last state. | `GET /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/triggers/{trigger_id}` |
 | Job service refuses the plan for one follower. | The server records the error on that trigger and continues with the other followers. Fix the unit settings or pool, then fire the version again by hand. | `GET /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/triggers/{trigger_id}` |
 | Follows plan reads a source output and the last saver lacks the grant. | The server denies the read and writes an audit entry. Ask a namespace administrator to change the grants of the last saver. | `GET /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/triggers` |
+| A fire of a final state version fails with 409 `runner.pool-required`. | The namespace has no runner pool for jobs, so no follows trigger can start a plan. Make a pool, then fire again. | `POST /api/dustpan/v1/namespaces/{namespace}/runner-pools` |
 
 Evidence for the claims above:
 
@@ -111,5 +112,6 @@ Questions considered and answered:
 - Whose grants govern source output reads? ADR 273 decision 5 and ADR 267 decision 14: the last saver, checked at each read.
 - How does fan-out stay safe without a shared transaction? A per-trigger idempotency key per version replays the first job after a crash.
 - Does a follows trigger cross namespaces? ADR 267 decision 21: no.
+- Is the feature available in a namespace with no runner pool? No. Owner decision Q43-3 of 5 Dec 2026 (ADR 407, open in another pull request): a feature that needs the server to act is not available without runners, and the API says why. The refusal uses the NEW code `runner.pool-required` (design.md, "Runner pool required").
 
 Drafted by the spec factory of the spec compiler from the roadmap, the issues and the ADRs. Every quote, path and ADR citation was checked by code.

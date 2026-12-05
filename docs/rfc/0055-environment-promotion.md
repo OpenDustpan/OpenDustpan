@@ -3,6 +3,7 @@ rfc: 55
 title: Environment promotion and comparison
 status: discussing
 created: 2026-10-10
+adr: 331, 407
 ---
 
 # RFC 55. Environment promotion and comparison
@@ -367,7 +368,18 @@ _Avoid_: Preview environment, ephemeral environment, PR environment
 
 ## Outcome
 
-None yet. On 6 November 2026 the owner approved environment promotion in milestone
+On 6 November 2026 the owner approved environment promotion in milestone
 6, option A, on the rule that no feature gets cut
 ([ADR 331](../adr/0331-environment-promotion-is-in-milestone-6.md)). This RFC is
 the research for it. The ordered rollout stays later (ADR 318 decision 3).
+
+Owner decisions on 2026-12-05, recorded as [ADR 407](../adr/0407-namespace-roles-token-policy-ephemeral-units-previews-promotions-and-upgrade-offers.md):
+
+- D10, decision 6: a preview rule can apply, only on the forks that it made.
+  Each gate and each approval rule of the fork applies. This amends ADR 267
+  decision 9.
+- Decision 7: a promotion commits an edit of the target and starts a plan
+  under the gates of the target. When a gate refuses the plan, the answer is
+  201, and the decision record says why the plan stopped.
+
+The rest of the proposal is not accepted yet.

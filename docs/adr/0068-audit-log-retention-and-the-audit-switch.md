@@ -2,6 +2,10 @@
 
 Status: accepted · 2026-10-14
 
+Changed by:
+
+- ADR 408 extends decision 2: a deletion by retention writes a signed anchor entry with the hash of the last deleted entry.
+
 ## Context
 
 ADR 60 decision 21 leaves retention of the audit log open.

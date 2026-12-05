@@ -1,5 +1,5 @@
 ---
-version: 6
+version: 7
 ---
 
 Roadmap: `docs/roadmap.md:212` (Console).
@@ -99,12 +99,20 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Effect: The browser tests call routes with the action of each scope. No action changes.
 - Conflict: none.
 
+**ADR 407: RFC answers of 2026-12-05** (owner, 2026-12-05). Another pull request writes this ADR now. It is not on main yet, so this check gives the decisions in short form and quotes no line.
+
+- Decision that applies: Q19-1.
+- Q19-1: custom roles have two homes. A namespace administrator with `namespace:manage-roles` makes namespace roles. A namespace role holds only actions on objects inside its namespace. An installation role needs `installation:manage-roles`.
+- Effect: the custom-role section of the console shows both homes of a role. The console shows the make control of a namespace role only when the access endpoint answers `namespace:manage-roles` on that namespace. The console computes no access in the browser.
+- Conflict: none. ADR 52 decision 7 (custom roles) stays; ADR 407 says who makes them and where they hold.
+
 ## Open questions
 
 none
 
 Questions considered and answered:
 
+- Who can make custom roles, and can a custom role belong to one namespace? ADR 407 (Q19-1, owner, 2026-12-05) answers it: namespace roles need `namespace:manage-roles` and hold only actions inside their namespace; installation roles need `installation:manage-roles`. The custom-role section follows it. The server owns the routes and the actions.
 - Can the console compute what a person can do in the browser? No. ADR 52 decision 14 answers it. The console calls the caller access endpoint.
 - Does this change define grant routes, export actions or the banner threshold? No. The depends_on changes own them. This change defines no route, no action and no threshold.
 - What is the home of a new member? ADR 215 decision 9 and the setting of decision 10 answer it.
