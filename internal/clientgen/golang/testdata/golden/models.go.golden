@@ -171,6 +171,8 @@ const (
 	ErrorCodeInstanceDraining                      ErrorCode = "instance.draining"
 	ErrorCodeInstanceInvalidId                     ErrorCode = "instance.invalid-id"
 	ErrorCodeInstanceNotFound                      ErrorCode = "instance.not-found"
+	ErrorCodeIpAllowlistCallerNotListed            ErrorCode = "ip-allowlist.caller-not-listed"
+	ErrorCodeIpAllowlistEmptyList                  ErrorCode = "ip-allowlist.empty-list"
 	ErrorCodeIpAllowlistInvalidCidr                ErrorCode = "ip-allowlist.invalid-cidr"
 	ErrorCodeIssuerConflict                        ErrorCode = "issuer.conflict"
 	ErrorCodeIssuerInvalid                         ErrorCode = "issuer.invalid"

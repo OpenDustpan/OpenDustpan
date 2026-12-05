@@ -11,6 +11,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"testing"
@@ -410,8 +411,16 @@ func (e *Env) sendFreshAdminMergePatch(
 		}
 
 		transport := base.Clone()
-		//nolint:exhaustruct_v5 // The dialer sets only the source address; the rest stays zero.
-		transport.DialContext = (&net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(req.Source)}}).DialContext
+
+		var dialer net.Dialer
+
+		addr, err := netip.ParseAddr(req.Source)
+		if err != nil {
+			tb.Fatalf("parse the source address %q: %v", req.Source, err)
+		}
+
+		dialer.LocalAddr = net.TCPAddrFromAddrPort(netip.AddrPortFrom(addr, 0))
+		transport.DialContext = dialer.DialContext
 		browser.Transport = transport
 
 		defer transport.CloseIdleConnections()
