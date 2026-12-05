@@ -24,6 +24,10 @@ func TestSettingStoreConformance(t *testing.T) {
 
 		s := openURL(t, isolatedURL(t, base))
 
+		// The install writes its entries to the server scope at open, so the
+		// harness reads the entries that a case appends above them.
+		installBase := len(allAuditEntries(t, s, audit.ServerScope))
+
 		return settingtest.Harness{
 			Store: s.SettingStore(),
 			Namespace: func(t *testing.T, name string) namespace.Fence {
@@ -34,7 +38,12 @@ func TestSettingStoreConformance(t *testing.T) {
 			Audit: func(t *testing.T, scope namespace.Name) []audit.Entry {
 				t.Helper()
 
-				return allAuditEntries(t, s, scope)
+				entries := allAuditEntries(t, s, scope)
+				if scope == audit.ServerScope {
+					entries = entries[installBase:]
+				}
+
+				return entries
 			},
 		}
 	})

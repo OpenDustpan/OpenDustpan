@@ -568,9 +568,10 @@ type ImportsPurged struct {
 }
 
 type Installation struct {
-	ID    int64
-	State string
-	Kind  pgtype.Text
+	ID                        int64
+	State                     string
+	Kind                      pgtype.Text
+	HousekeepingInstalledAtMs pgtype.Int8
 }
 
 type InstallationSecretKey struct {

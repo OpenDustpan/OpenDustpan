@@ -87,6 +87,14 @@ func copyTemplate(t *testing.T, dst string) {
 		t.Fatalf("build store template: %v", err)
 	}
 
+	copyTemplateFrom(t, src, dst)
+}
+
+// copyTemplateFrom copies the migrated database at src to dst, with its
+// write-ahead log and shared memory files when present.
+func copyTemplateFrom(t *testing.T, src, dst string) {
+	t.Helper()
+
 	copyTemplateFile(t, src, dst)
 
 	for _, ext := range []string{"-wal", "-shm"} {

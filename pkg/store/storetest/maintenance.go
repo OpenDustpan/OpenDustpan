@@ -532,6 +532,13 @@ func RunAuditInMaintenance(t *testing.T, newStore func(t *testing.T) AuditMainte
 		t.Fatalf("set installation state to maintenance: %v", err)
 	}
 
+	// A new store holds the install entries in @server. The probe entry takes
+	// the sequence after them.
+	installed, err := s.List(ctx, audit.ServerScope, audit.Page{Size: audit.MaxPageSize, Before: 0})
+	if err != nil {
+		t.Fatalf("list the server entries of a new store: %v", err)
+	}
+
 	server, err := s.AppendServer(ctx, auditProbeEntry(audit.ServerScope, "req-server"))
 	if err != nil {
 		t.Fatalf("append server entry in maintenance mode: %v", err)
@@ -542,8 +549,9 @@ func RunAuditInMaintenance(t *testing.T, newStore func(t *testing.T) AuditMainte
 		t.Fatalf("append namespace entry in maintenance mode: %v", err)
 	}
 
-	if server.Sequence != 1 || scoped.Sequence != 1 {
-		t.Fatalf("sequences = %d and %d, want 1 and 1", server.Sequence, scoped.Sequence)
+	wantServer := int64(len(installed.Entries)) + 1
+	if server.Sequence != wantServer || scoped.Sequence != 1 {
+		t.Fatalf("sequences = %d and %d, want %d and 1", server.Sequence, scoped.Sequence, wantServer)
 	}
 
 	// The fence still holds: a stale fence is refused in maintenance mode too.
