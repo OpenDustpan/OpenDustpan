@@ -88,7 +88,8 @@ func TestReviewEntryFindsTheUnitOfItsOwnNamespaceByReference(t *testing.T) {
 
 	got := reviewEntry(q, unitGrantRow(inOther), states, nil)
 	if got.ObjectState != ObjectPurged || got.Row.Grant.Object.String() != "pulumi:other/gone/old" {
-		t.Fatalf("grant in other: %v %s, want purged, with the object of the grant", got.ObjectState, got.Row.Grant.Object)
+		t.Fatalf("grant in other: %v %s, want purged, with the object of the grant",
+			got.ObjectState, got.Row.Grant.Object)
 	}
 }
 

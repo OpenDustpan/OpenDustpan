@@ -267,7 +267,9 @@ func (s *Store) ReviewUnits(ctx context.Context, units []access.UnitRef) (map[ac
 
 // reviewStacks puts the state of each stack with an ID in ids and in the
 // namespace ns in out.
-func (s *Store) reviewStacks(ctx context.Context, ns string, ids []string, out map[access.UnitRef]access.UnitState) error {
+func (s *Store) reviewStacks(
+	ctx context.Context, ns string, ids []string, out map[access.UnitRef]access.UnitState,
+) error {
 	if len(ids) == 0 {
 		return nil
 	}
@@ -288,7 +290,8 @@ func (s *Store) reviewStacks(ctx context.Context, ns string, ids []string, out m
 			return objErr
 		}
 
-		out[access.UnitRef{ID: rows[i].ID, Namespace: namespace.Name(ns)}] = access.UnitState{Object: obj.WithUnitID(rows[i].ID), Deleted: rows[i].DeletedAtMs.Valid}
+		ref := access.UnitRef{ID: rows[i].ID, Namespace: namespace.Name(ns)}
+		out[ref] = access.UnitState{Object: obj.WithUnitID(rows[i].ID), Deleted: rows[i].DeletedAtMs.Valid}
 	}
 
 	return nil
@@ -317,7 +320,8 @@ func (s *Store) reviewWorkspaces(
 			return objErr
 		}
 
-		out[access.UnitRef{ID: rows[i].ID, Namespace: namespace.Name(ns)}] = access.UnitState{Object: obj.WithUnitID(rows[i].ID), Deleted: rows[i].DeletedAtMs.Valid}
+		ref := access.UnitRef{ID: rows[i].ID, Namespace: namespace.Name(ns)}
+		out[ref] = access.UnitState{Object: obj.WithUnitID(rows[i].ID), Deleted: rows[i].DeletedAtMs.Valid}
 	}
 
 	return nil

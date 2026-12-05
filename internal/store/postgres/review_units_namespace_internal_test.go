@@ -12,14 +12,24 @@ func reviewForeignNamespaces() []string {
 	return []string{"other", "acm", "acme-x", "ACME", ""}
 }
 
+// stackRowOf returns a stack row with the ID id in the namespace ns.
+func stackRowOf(id, ns string) db.ReviewStacksByIDsRow {
+	var row db.ReviewStacksByIDsRow
+
+	row.ID = id
+	row.Namespace = ns
+
+	return row
+}
+
 // Layer: the adapter filter, alone. Rows of five namespaces go in, and only the
 // rows of acme come out.
 func TestKeepNamespaceKeepsOnlyTheExactNamespace(t *testing.T) {
 	t.Parallel()
 
 	rows := []db.ReviewStacksByIDsRow{
-		{ID: "a", Namespace: "acme"}, {ID: "b", Namespace: "ACME"}, {ID: "c", Namespace: "acm"},
-		{ID: "d", Namespace: "acme-x"}, {ID: "e", Namespace: ""}, {ID: "f", Namespace: "acme"},
+		stackRowOf("a", "acme"), stackRowOf("b", "ACME"), stackRowOf("c", "acm"),
+		stackRowOf("d", "acme-x"), stackRowOf("e", ""), stackRowOf("f", "acme"),
 	}
 
 	kept := keepNamespace("acme", rows, func(r *db.ReviewStacksByIDsRow) string { return r.Namespace })
@@ -27,7 +37,8 @@ func TestKeepNamespaceKeepsOnlyTheExactNamespace(t *testing.T) {
 		t.Fatalf("keepNamespace(acme) = %+v, want the rows a and f", kept)
 	}
 
-	if none := keepNamespace("", rows[:4], func(r *db.ReviewStacksByIDsRow) string { return r.Namespace }); len(none) != 0 {
+	none := keepNamespace("", rows[:4], func(r *db.ReviewStacksByIDsRow) string { return r.Namespace })
+	if len(none) != 0 {
 		t.Fatalf("keepNamespace(empty name) = %+v, want none", none)
 	}
 }

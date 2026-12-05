@@ -497,12 +497,13 @@ func testReviewUnits(t *testing.T, s access.Store) {
 		t.Fatalf("review units = %v, want the stack and the workspace", got)
 	}
 
-	if web := got[access.UnitRef{ID: "stk-web", Namespace: "acme"}]; web.Deleted || web.Object.String() != "pulumi:acme/web/prod" {
+	web := got[access.UnitRef{ID: "stk-web", Namespace: "acme"}]
+	if web.Deleted || web.Object.String() != "pulumi:acme/web/prod" {
 		t.Errorf("stack = %+v, want pulumi:acme/web/prod, live", web)
 	}
 
-	if ws := got[access.UnitRef{ID: "ws-network", Namespace: "acme"}]; !ws.Deleted || ws.Object.String() != "opentofu:acme/network" ||
-		ws.Object.UnitID() != "ws-network" {
+	ws := got[access.UnitRef{ID: "ws-network", Namespace: "acme"}]
+	if !ws.Deleted || ws.Object.String() != "opentofu:acme/network" || ws.Object.UnitID() != "ws-network" {
 		t.Errorf("workspace = %+v, want opentofu:acme/network, deleted, with its name at the delete", ws)
 	}
 }
