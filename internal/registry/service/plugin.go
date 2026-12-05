@@ -613,7 +613,7 @@ func (s *Service) fillSpool(ctx context.Context, dl *pluginDownload) (*os.File, 
 
 	archive := dl.archive
 
-	spool, err := os.CreateTemp("", "dustpan-plugin-*")
+	spool, err := os.CreateTemp(s.spoolDir, "dustpan-plugin-*")
 	if err != nil {
 		return nil, "", readFailed(errArchiveRead)
 	}

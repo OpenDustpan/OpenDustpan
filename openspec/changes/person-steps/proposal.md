@@ -26,7 +26,7 @@ Evidence for the claims above:
 
 - Return every agent-executable step to its source change as a flat task: pure execution, stronger-model reviews (run by the cloud agent as a task step), cloud-agent PM records, and owner pre-approved steps that carry the note "Owner approved 2026-11-21, explicitly not blocking for agents".
 - Pair each usability walk whose check requires a human mind: the change holds the agent pre-run with the transcript as evidence, and this backlog holds the human run-through.
-- Route workflow files the agent cannot push through `.github-workflows-staging/`: the agent writes the full file there, and this backlog holds the human move into the workflow folder of the repository.
+- Route workflow files the agent cannot push through a staging directory. Retired: only a Claude cloud session cannot push to `.github/workflows/`, so a change writes its workflows there directly and the staging directory is removed.
 - Keep strictly-human steps here: owner-gated checks, cross-PR actions, maintainer publishing, and steps from the 12 archived changes (ticked here with evidence since the change is closed).
 - Archive the 12 changes that hold no open task after the move, in the same pull request.
 
