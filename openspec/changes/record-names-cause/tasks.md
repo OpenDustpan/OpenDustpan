@@ -1,27 +1,27 @@
 ## 0. Confirm against the code first
 
-- [ ] 0.1 Confirm against the code first: read each fact of "What main already does" at its file, line and function on the current main, and record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
+- [ ] 0.1 Read each fact of "What main already does" at its file, line and function on the current main, and confirm that the change order core and run-all-on-runner-discovery are on main. Record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
 
 ## 1. Failing tests first
 
-- [ ] 1.1 Write NEW failing test TestFanOutHistoryEntryStoresCause in pkg/history/history_test.go that creates a discovery job plus one fan-out plan job and asserts the history entry carries discovery job ID, requester stable ID, and fixed reason. Check: NEW TestFanOutHistoryEntryStoresCause, fails on main
-- [ ] 1.2 Write NEW failing test TestFanOutAuditEntryStoresCause in pkg/audit/audit_test.go that runs a fan-out apply job and asserts the audit entry carries discovery job ID, requester stable ID, and fixed reason. Check: NEW TestFanOutAuditEntryStoresCause read via ANY /api/audit/entries with access token, fails on main
-- [ ] 1.3 Write NEW failing tests in NEW file pkg/audit/cause_test.go for history and audit cause reads, principal rename, removed principal, service requester, discovery no-cause, non-fan-out omission, re-execution same cause, forged cause ignored, foreign discovery refusal, and partial cause absent. Check: NEW TestFanOutCauseBinding, NEW TestFanOutCauseReads, NEW TestFanOutCauseEdgeCases, fail on main
+- [ ] 1.1 Add `TestNewFanOutCauseRefuses` (table: an empty change order ID, revision 0, an empty discovery job ID, an empty requester ID, a hidden character, a field longer than `MaxAgentFieldLen`) and `TestNewFanOutCauseSetsReason` in NEW file `pkg/audit/cause_test.go`. Check: both fail on main and pass after the change.
+- [ ] 1.2 Add `TestCauseInHash` in `pkg/audit/cause_test.go`: an entry with a nil cause has the hash of main, and a change of one cause field changes the hash. Check: it fails on main and passes after the change.
+- [ ] 1.3 Add `TestFanOutJobAuditCause` and `TestFanOutHistoryCause` in NEW file `internal/api/audit/cause_test.go`: a change order with a discovery job runs one plan job and one apply job. Check: `GET /api/audit/entries/{sequence}` and `GET /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/context` show the cause with the change order, the revision, the discovery job, the requester and the reason `terragrunt run-all fan-out`; both fail on main.
 
-## 2. Implementation
+## 2. Build
 
-- [ ] 2.1 Implement causeRef storage in NEW file pkg/audit/cause.go on fan-out plan and apply jobs with the NEW constructor and copy the three cause fields into history entry rows and audit entry rows using stable IDs. Check: NEW constructor NewCauseRef plus TestFanOutCauseBinding via ANY /api/audit/entries with access token
-- [ ] 2.2 Expose the stored cause fields in pkg/history and pkg/audit on history reads and on the existing ANY /api/audit/entries list and ANY /api/audit/entries/{} read with existing grants and no TFE-compatible adapter field. Check: GET ANY /api/audit/entries with access token returns cause fields; history read returns cause under existing unit grant; no new route
+- [ ] 2.1 Add `Cause`, `NewFanOutCause`, `ReasonRunAllFanOut`, `ErrInvalidCause`, the getters and the field `Entry.Cause` in NEW file `pkg/audit/cause.go`, and the cause block in `ComputeHash`. Check: tests 1.1 and 1.2 pass, and `go test ./pkg/audit/...` passes.
+- [ ] 2.2 SECURITY. Add the six cause columns and the all-or-none check constraint to the audit entries table in the schema of both dialects, and the queries (`make generate`). Check: removal test `TestCauseColumnsAllOrNone` inserts a partial row straight into each dialect and gets a constraint error; denial-entry test: not a request, the test checks that no row exists after the insert. `sqlc diff` is clean.
+- [ ] 2.3 SECURITY. In the job store, read the change order row by the origin of the job in the transaction of the audit entry, and set the cause with `NewFanOutCause` when the row has a discovery job, in both SQL adapters. Check: removal test `TestStoreCauseFromOriginOnly` gives a job spec whose caller-side values name another discovery job and gets the cause of the real change order row; denial-entry test `TestStoreCauseRefusalAudited` makes `NewFanOutCause` fail and reads the refusal entry with the outcome `failure`.
+- [ ] 2.4 SECURITY. Keep the strict decode of the job start request, with no `cause` field, and add a defense-in-depth comment where the handler builds the spec. Check: removal test `TestStartRefusesClientCause` sends a forged `cause` straight to the handler and gets 400 `request.body-invalid` and no job; denial-entry test `TestStartRefusesClientCauseAudited` reads the audit entry with the outcome `failure` and no cause.
+- [ ] 2.5 Add `HistoryCause` and the field `HistoryItem.Cause` in `pkg/objectcontext/reader.go`, and the join of the job, its origin and its change order in the history reader. Check: `TestFanOutHistoryCause` passes, and an item of a job with no origin has no `cause` key.
+- [ ] 2.6 Show `cause` in the entry of the audit API. Check: `TestFanOutJobAuditCause` passes, and an entry without a cause has no `cause` key.
+- [ ] 2.7 Add `TestCauseKeepsStableIDs`: rename the workspace and remove the requester after the apply. Check: the audit entry keeps the same IDs and the subject of the write time, and the history item keeps the same IDs.
+- [ ] 2.8 Add `TestNoCauseOutsideFanOut`: a job with no origin, a job of a change order with no discovery job, and the discovery job itself. Check: none of their audit entries or history items has a cause.
 
-- [ ] 2.3 SECURITY. Build the audit-read grant guard on the audit read route in NEW file pkg/audit/cause_read.go. The guard checks the existing audit-read grant before it returns any cause field of ANY /api/audit/entries and ANY /api/audit/entries/{}. Check: a caller without the audit-read grant gets a denial and no cause field, proved by NEW TestAuditCauseReadRequiresGrant
-- [ ] 2.4 SECURITY. Write NEW hostile test TestAuditCauseReadRequiresGrant in NEW file pkg/audit/cause_test.go that reads the audit entries without the audit-read grant. Check: NEW TestAuditCauseReadRequiresGrant asserts denial and no cause disclosed, via ANY /api/audit/entries and ANY /api/audit/entries/{}, fails before task 2.3
+## 3. Definition of done
 
-## 3. Side effects (computed from main)
-
-- [ ] 3.1 Regenerate `internal/api/apidesc/openapi.json` (`go test ./pkg/dustpan -run TestAPIDescriptionGolden -update-api-description`) and then the clients (`make clients-generate`). Never edit a generated file by hand. Check: the named files change in the same pull request. Confirmed by: the driver's gates.
-
-## 4. Definition of done
-
-- [ ] 4.1 Add the e2e step in NEW file e2e/run_all_cause_test.go (route ANY /api/audit/entries, access token credential) that runs terragrunt run-all apply over 3 units on a runner through the real binary over TLS with real OpenTofu and Terragrunt on PostgreSQL with an access token credential, then asserts each of the 3 plan jobs and 3 apply jobs yields 1 history entry and 1 audit entry with the discovery job ID, requester ID, and fixed reason. Check: e2e terragrunt run-all apply over 3 units asserting each plan and apply entry via ANY /api/audit/entries with access token.
-- [ ] 4.2 Write the NEW docs page docs/guides/terragrunt-fanout-provenance.md that shows how to read the cause fields from history and audit entries for fan-out jobs. Check: docs page for Terragrunt fan-out provenance. `make docs-lint` passes on each edited guide.
-- [ ] 4.3 Run wiring, authorization with audit-read grant, usability from the docs page alone, and make check with zero findings. Check: `make check` with zero findings.
+- [ ] 3.1 Extend the e2e step in `e2e/run_all_on_runner_discovery_test.go`: after the apply of 3 units, read the unit context of each unit and the audit entry of each apply job. Check: each shows the cause with the discovery job, the requester and the reason `terragrunt run-all fan-out`.
+- [ ] 3.2 Add the section "Why a job ran" to `docs/guides/terragrunt-run-all.md`: the two reads, the exact reason value, and each error with the one command that helps. Check: a Go e2e test runs each command of the section against the e2e test server, and `make docs-lint` passes.
+- [ ] 3.3 Agent pre-run (human run-through in person-steps (record-names-cause 3.3)): the developer finds the discovery job and the requester of one apply from the docs page alone. Check: the transcript is in the pull request body.
+- [ ] 3.4 Run the full check suite. Check: `make check` with zero findings. Confirmed by: CI (the agent runs the fast checks only)

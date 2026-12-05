@@ -32,14 +32,14 @@ Evidence for the claims above:
 
 Out of scope:
 
-- Definition of identity.KindAgent, creation, ceiling grants, delegation scope and revocation of agent principals, owned by person-delegates-dusty
+- Definition of identity.KindAgent (on main from the archived change agent-shapes-before-first-tag), the creation and the ceiling grants of Dusty (on main from the archived change dusty-agent-principal-on-model-connect), and the approvals and the ends of the Dusty session (RFC 139, owned by person-delegates-dusty and revoke-stops-work)
 - Change-order approvals and confirmation behavior
 - MCP endpoint and stdio proxy work
 
 Depends on:
 
-- person-delegates-dusty
-- agent-shapes-before-first-tag (it adds the NEW name `identity.KindAgent` and makes `principalSubjects.Subject` refuse it with `identity.ErrDenied`; this change replaces that refusal with the mapping to `gate.PrincipalAgent`)
+- dusty-agent-principal-on-model-connect (archived 2026-12-05): it stores Dusty as a principal of the kind `agent`.
+- agent-shapes-before-first-tag (archived 2026-11-15) (it adds the NEW name `identity.KindAgent` and makes `principalSubjects.Subject` refuse it with `identity.ErrDenied`; this change replaces that refusal with the mapping to `gate.PrincipalAgent`)
 
 ## Usability
 
@@ -64,11 +64,21 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 **ADR 354: Agent principals, delegation and the kind agent** (owner-tagged (all decisions)).
 
-- Decisions that apply: 1 (current).
+- Decisions that apply: 1 (extended by ADR 402).
+- Changed by: ADR 402 changes decisions 3 and 6 and extends decisions 1 and 2. Chain to the end: ADR 402.
+- Current rule: this ADR, with ADR 402.
+- Quote: "The person who delegated may confirm (owner, 2026-11-07). Question 1. The person who delegated (Alice) may confirm a change that her own agent proposed, by default."
+- Effect: The agent stays a principal of its own kind. The state.write facts tell the agent caller from the person, so that gates can tell them apart.
+- Conflict: none.
+
+**ADR 402: Dusty acts on short approvals, not on long delegations** (owner-tagged (all decisions)).
+
+- Decisions that apply: 7 (current), and the Changes item that extends ADR 354 decision 1.
 - Changed by: -. Chain to the end: none.
 - Current rule: this ADR.
-- Quote: "The person who delegated may confirm (owner, 2026-11-07). Question 1. The person who delegated (Alice) may confirm a change that her own agent proposed, by default."
-- Effect: The change keeps the delegation model where a person delegates to an agent; state.write facts distinguish the agent caller from the person so gates can tell them apart.
+- Quote: "Extends ADR 354 decision 1: the person who delegated is now the person of the Dusty session or of the standing approval."
+- Quote, decision 7: "Items 1 to 24 of the "Proposal" of RFC 139 apply."
+- Effect: Dusty acts on approvals, not on a delegation. This change maps only the stored kind `agent` at state.write. It reads no approval and no delegation, so the scopes and the hours scope of ADR 402 do not change it.
 - Conflict: none.
 
 ## Open questions
@@ -78,7 +88,7 @@ none
 Questions considered and answered:
 
 - Should the fix remove gate.PrincipalAgent? No. The roadmap keeps the agent kind and the owner kept it; the fix maps the stored agent kind to gate.PrincipalAgent at state.write.
-- Should this change create agent principals? No. Creation, ceiling grants, scope, revocation, creator, time and principal API exposure belong to person-delegates-dusty; this change only maps the stored kind at gate time.
+- Should this change create agent principals? No. The archived change dusty-agent-principal-on-model-connect creates Dusty with its ceiling grants, creator and time. This change only maps the stored kind at gate time.
 - What error does an unknown principal kind give? Deny with the NEW code gate.unknown-principal-kind, never as person; an unknown kind is a data fault, not a gate denial.
 
 Drafted by the spec factory of the spec compiler from the roadmap, the issues and the ADRs. Every quote, path and ADR citation was checked by code.
