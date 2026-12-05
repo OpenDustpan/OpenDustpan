@@ -24799,8 +24799,13 @@ func (q *Queries) ReviewGrants(ctx context.Context, arg ReviewGrantsParams) ([]R
 }
 
 const reviewStacksByIDs = `-- name: ReviewStacksByIDs :many
-SELECT id, namespace, project, CAST(COALESCE(deleted_name, name) AS TEXT) AS name, deleted_at_ms FROM stacks WHERE id IN (/*SLICE:ids*/?)
+SELECT id, namespace, project, CAST(COALESCE(deleted_name, name) AS TEXT) AS name, deleted_at_ms FROM stacks WHERE namespace = ?1 AND id IN (/*SLICE:ids*/?)
 `
+
+type ReviewStacksByIDsParams struct {
+	Namespace string
+	Ids       []string
+}
 
 type ReviewStacksByIDsRow struct {
 	ID          string
@@ -24812,15 +24817,17 @@ type ReviewStacksByIDsRow struct {
 
 // The stacks of the unit grants of an export, deleted ones included (ADR 47):
 // an export shows a grant on a deleted unit, with its name at the time of
-// the delete, so a reviewer can clean it up.
-func (q *Queries) ReviewStacksByIDs(ctx context.Context, ids []string) ([]ReviewStacksByIDsRow, error) {
+// the delete, so a reviewer can clean it up. The namespace predicate keeps a
+// unit of another namespace out, whatever ID a grant names.
+func (q *Queries) ReviewStacksByIDs(ctx context.Context, arg ReviewStacksByIDsParams) ([]ReviewStacksByIDsRow, error) {
 	query := reviewStacksByIDs
 	var queryParams []interface{}
-	if len(ids) > 0 {
-		for _, v := range ids {
+	queryParams = append(queryParams, arg.Namespace)
+	if len(arg.Ids) > 0 {
+		for _, v := range arg.Ids {
 			queryParams = append(queryParams, v)
 		}
-		query = strings.Replace(query, "/*SLICE:ids*/?", strings.Repeat(",?", len(ids))[1:], 1)
+		query = strings.Replace(query, "/*SLICE:ids*/?", strings.Repeat(",?", len(arg.Ids))[1:], 1)
 	} else {
 		query = strings.Replace(query, "/*SLICE:ids*/?", "NULL", 1)
 	}
@@ -24853,8 +24860,13 @@ func (q *Queries) ReviewStacksByIDs(ctx context.Context, ids []string) ([]Review
 }
 
 const reviewWorkspacesByIDs = `-- name: ReviewWorkspacesByIDs :many
-SELECT id, namespace, CAST(COALESCE(deleted_name, name) AS TEXT) AS name, deleted_at_ms FROM workspaces WHERE id IN (/*SLICE:ids*/?)
+SELECT id, namespace, CAST(COALESCE(deleted_name, name) AS TEXT) AS name, deleted_at_ms FROM workspaces WHERE namespace = ?1 AND id IN (/*SLICE:ids*/?)
 `
+
+type ReviewWorkspacesByIDsParams struct {
+	Namespace string
+	Ids       []string
+}
 
 type ReviewWorkspacesByIDsRow struct {
 	ID          string
@@ -24863,15 +24875,17 @@ type ReviewWorkspacesByIDsRow struct {
 	DeletedAtMs sql.NullInt64
 }
 
-// The workspaces of the unit grants of an export, deleted ones included.
-func (q *Queries) ReviewWorkspacesByIDs(ctx context.Context, ids []string) ([]ReviewWorkspacesByIDsRow, error) {
+// The workspaces of the unit grants of an export, deleted ones included. The
+// namespace predicate keeps a unit of another namespace out.
+func (q *Queries) ReviewWorkspacesByIDs(ctx context.Context, arg ReviewWorkspacesByIDsParams) ([]ReviewWorkspacesByIDsRow, error) {
 	query := reviewWorkspacesByIDs
 	var queryParams []interface{}
-	if len(ids) > 0 {
-		for _, v := range ids {
+	queryParams = append(queryParams, arg.Namespace)
+	if len(arg.Ids) > 0 {
+		for _, v := range arg.Ids {
 			queryParams = append(queryParams, v)
 		}
-		query = strings.Replace(query, "/*SLICE:ids*/?", strings.Repeat(",?", len(ids))[1:], 1)
+		query = strings.Replace(query, "/*SLICE:ids*/?", strings.Repeat(",?", len(arg.Ids))[1:], 1)
 	} else {
 		query = strings.Replace(query, "/*SLICE:ids*/?", "NULL", 1)
 	}
