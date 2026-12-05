@@ -125,6 +125,7 @@ Each quote is copied from the file in `docs/adr/`. The owner tags, the "Changed 
 - D2-4: two steps. The confirm makes the change order. The approval is a separate act with its own audit entry.
 - D2-5: the proof of "no apply before confirm" is `GET /api/audit/entries` with a filter on the object.
 - D2-6: an agent that confirms, and a person of the Dusty session who approves a second time under a two-person rule, get 403 `access.denied`. A failed audit write gets a NEW 503 code and fails closed.
+- Owner decision, 2026-12-05: "A person who confirms a Dusty draft may also approve the change order. Confirm and approve are separate steps, each with its audit entry. Turn the skipped row into an explicit test." Effect: a confirmer who is not the author may approve; design 7a and task 1.2 test it.
 - Effect: the four open questions of this change are answered. The NEW code is `audit.entry-write-unavailable` (503).
 - Conflict: none. ADR 406 amends ADR 344 decision 2, and this change follows the amendment.
 

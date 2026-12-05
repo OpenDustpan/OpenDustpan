@@ -2,6 +2,13 @@
 
 Status: accepted · 2026-12-05. Records the decisions of the project owner of 5 December 2026 on RFC 19, RFC 20, RFC 43, RFC 55 and RFC 56
 
+Changed by:
+
+- ADR 409 changes decision 8: a namespace administrator can allow a direct push for the origin `rollout`.
+- ADR 409 extends decision 3: a blueprint may carry an explicit `afterDestroy`.
+- ADR 409 extends decision 5: an upgrade offer needs a runner pool.
+- ADR 409 extends decision 9: an upgrade offer also needs `unit:edit-inputs` on each unit that it changes.
+
 Changes:
 
 - Extends ADR 216 decision 6: a namespace administrator with `namespace:manage-roles` makes custom roles of the namespace in both homes.
@@ -108,3 +115,11 @@ This is not amended here. The owner decides it:
 - Whether the gate of decision 5 checks for a runner pool of the unit, of the namespace or a runner that is online.
 - The scope of the schedule gate of ADR 267 decision 15 for the starts of a preview rule.
 - Whether the namespace token policy also refuses workload tokens of a kind other than static service tokens.
+
+## Changelog
+
+- 2026-12-05, amendment (ADR 409), with the owner's word of 2026-12-05:
+  decision 8 says "Only the team that owns the target repository can
+  allow a direct push for that repository." The words stay. For the origin
+  `rollout`, a principal with `namespace:manage` on the namespace of the
+  target unit can allow it. Read ADR 409 decision 10.

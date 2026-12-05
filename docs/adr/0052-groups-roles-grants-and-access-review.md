@@ -23,6 +23,8 @@ Changed by:
   the discovery reads of its namespace.
 - ADR 404 extends decision 2: a group holds only principals, and groups do not nest.
 - ADR 408 extends decision 2: a group owns units through an ownership grant, and a group has owners through an ownership grant.
+- ADR 409 changes decision 8: the view of every namespace for site administrators is removed.
+- ADR 409 extends decision 10: an export across namespaces needs a grant on the installation, a fresh authentication and an audit entry.
 .
 ## Context
 
@@ -146,3 +148,12 @@ The project owner answered on 2026-10-11, 2026-10-12 and 2026-10-13:
   a collection and a unit (ADR 17).
 - Groups from an identity provider arrive through SCIM or a sign-in adapter
   (ADR 55).
+
+## Changelog
+
+- 2026-12-05, amendment (ADR 409), with the owner's word of 2026-12-05:
+  decision 8 says "A principal with the right grant on the installation
+  sees and manages every namespace in one view." The words stay. The view
+  is removed, and the export of decision 10 across namespaces needs a grant
+  on the installation, a fresh authentication and an audit entry. Read ADR
+  409 decisions 2 and 3.
