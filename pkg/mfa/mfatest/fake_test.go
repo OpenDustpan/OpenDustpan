@@ -430,7 +430,7 @@ func (s *fakeStore) GetPrincipalBySubject(_ context.Context, subject string) (pr
 }
 
 func (s *fakeStore) ListPrincipals(
-	_ context.Context, q principal.Query, kind principal.Kind,
+	_ context.Context, q principal.Query, kind principal.Kind, source principal.Source,
 ) ([]principal.Principal, int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -439,6 +439,10 @@ func (s *fakeStore) ListPrincipals(
 
 	for _, p := range s.principals {
 		if kind != "" && p.Kind != kind {
+			continue
+		}
+
+		if source != "" && p.Source != source {
 			continue
 		}
 
