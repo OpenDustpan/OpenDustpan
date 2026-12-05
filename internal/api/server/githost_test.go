@@ -745,7 +745,7 @@ func TestGitHostWritesWriteOneAuditEntryWithNoSecret(t *testing.T) {
 		server = append(server, entry.Action)
 	}
 
-	if got := strings.Join(server, ","); got != "git-host-app:put,git-host-installation:assign" {
+	if got := strings.Join(server, ","); got != installEntryActions+"git-host-app:put,git-host-installation:assign" {
 		t.Fatalf("server actions = %s", got)
 	}
 }

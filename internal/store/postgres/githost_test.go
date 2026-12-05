@@ -29,6 +29,10 @@ func gitHostHarness(base string) connectiontest.Factory {
 func newGitHostHarness(t *testing.T, s *postgres.Store, schemaURL string) connectiontest.Harness {
 	t.Helper()
 
+	// The install writes its entries to the server scope at open, so the
+	// harness reads the entries that a case appends above them.
+	installBase := len(allAuditEntries(t, s, audit.ServerScope))
+
 	return connectiontest.Harness{
 		Store: s.GitHost(),
 		Namespace: func(t *testing.T, name string) namespace.Fence {
@@ -39,7 +43,12 @@ func newGitHostHarness(t *testing.T, s *postgres.Store, schemaURL string) connec
 		Audit: func(t *testing.T, scope namespace.Name) []audit.Entry {
 			t.Helper()
 
-			return allAuditEntries(t, s, scope)
+			entries := allAuditEntries(t, s, scope)
+			if scope == audit.ServerScope {
+				entries = entries[installBase:]
+			}
+
+			return entries
 		},
 		SeedReceipts: func(t *testing.T, n int, receivedAt time.Time) {
 			t.Helper()

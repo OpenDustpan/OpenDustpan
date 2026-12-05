@@ -29,6 +29,10 @@ func TestNameLockConformance(t *testing.T) {
 
 		schemaURL := isolatedURL(t, base)
 
+		// The install writes its entries to the server scope at open, so the
+		// harness reads the entries that a case appends above them.
+		installBase := len(serverEntries(t, openURL(t, schemaURL)))
+
 		return authgatetest.NameLockHarness{
 			Open: func(t *testing.T) authgate.NameLockCounter {
 				t.Helper()
@@ -62,7 +66,7 @@ func TestNameLockConformance(t *testing.T) {
 			Entries: func(t *testing.T) []audit.Entry {
 				t.Helper()
 
-				return serverEntries(t, openURL(t, schemaURL))
+				return serverEntries(t, openURL(t, schemaURL))[installBase:]
 			},
 			Notices: func(t *testing.T) []notify.Notification {
 				t.Helper()
@@ -96,16 +100,22 @@ func TestNameLockKey(t *testing.T) {
 	}
 }
 
-// serverEntries returns the audit entries of the installation that s holds.
+// serverEntries returns the audit entries of the installation that s holds,
+// oldest first, with the entries of the install first.
 func serverEntries(t *testing.T, s *postgres.Store) []audit.Entry {
 	t.Helper()
 
-	page, err := s.List(t.Context(), audit.ServerScope, audit.Page{Size: audit.DefaultPageSize, Before: 0})
+	page, err := s.List(t.Context(), audit.ServerScope, audit.Page{Size: audit.MaxPageSize, Before: 0})
 	if err != nil {
 		t.Fatalf("list audit entries: %v", err)
 	}
 
-	return page.Entries
+	out := make([]audit.Entry, len(page.Entries))
+	for i := range page.Entries {
+		out[len(out)-1-i] = page.Entries[i]
+	}
+
+	return out
 }
 
 // serverNotices returns the notifications of the server scope that n holds,

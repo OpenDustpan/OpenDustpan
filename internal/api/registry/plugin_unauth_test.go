@@ -105,9 +105,11 @@ func TestPluginRoutes_RejectUnauthenticatedBeforeService(t *testing.T) {
 				t.Fatalf("list audit: %v", err)
 			}
 
-			// The only entry is the refusal of the handler, in the installation
-			// scope. The registry service writes none: the handler did not call it.
-			if len(page.Entries) != 1 || len(unauthenticatedEntriesFor(t, f, tt.wantReason)) != 1 ||
+			// A new store holds seven install entries. Apart from them, the only
+			// entry is the refusal of the handler, in the installation scope. It is
+			// the newest entry. The registry service writes none: the handler did
+			// not call it.
+			if len(page.Entries) != 8 || len(unauthenticatedEntriesFor(t, f, tt.wantReason)) != 1 ||
 				page.Entries[0].Subject != "anonymous" {
 				t.Errorf("audit entries = %+v, want one denied entry of anonymous with the reason %q",
 					page.Entries, tt.wantReason)

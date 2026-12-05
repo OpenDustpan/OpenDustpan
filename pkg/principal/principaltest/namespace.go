@@ -192,6 +192,13 @@ func testNamespacePrincipalFence(t *testing.T, s NamespaceStore) {
 	ctx := t.Context()
 	p := nsPrincipal("prn-1", "ci-deploy", "acme")
 
+	// A new store holds the install entries in @server. Count them first, so
+	// that the check after the writes compares the chain before and after.
+	before, err := s.List(ctx, audit.ServerScope, audit.Page{Size: audit.MaxPageSize, Before: 0})
+	if err != nil {
+		t.Fatalf("audit of the installation before the writes: %v", err)
+	}
+
 	stale := namespace.Fence{Namespace: "acme", FailoverVersion: 2}
 	wantErr(t, "create with a stale fence", s.CreateNamespacePrincipal(ctx, p, stale, nsEntry("acme")),
 		namespace.ErrFenced)
@@ -200,7 +207,7 @@ func testNamespacePrincipalFence(t *testing.T, s NamespaceStore) {
 	wantErr(t, "create with an entry of another namespace",
 		s.CreateNamespacePrincipal(ctx, p, fenceOf("acme"), nsEntry("beta")), audit.ErrInvalidEntry)
 
-	if _, err := s.GetPrincipal(ctx, "prn-1"); err == nil {
+	if _, getErr := s.GetPrincipal(ctx, "prn-1"); getErr == nil {
 		t.Fatal("a refused write stored the principal")
 	}
 
@@ -212,8 +219,9 @@ func testNamespacePrincipalFence(t *testing.T, s NamespaceStore) {
 	}
 
 	server, err := s.List(ctx, audit.ServerScope, audit.Page{Size: audit.MaxPageSize, Before: 0})
-	if err != nil || len(server.Entries) != 0 {
-		t.Fatalf("audit of the installation = %d entries, %v; want none", len(server.Entries), err)
+	if err != nil || len(server.Entries) != len(before.Entries) {
+		t.Fatalf("audit of the installation = %d entries, %v; want the %d entries from before the writes",
+			len(server.Entries), err, len(before.Entries))
 	}
 }
 

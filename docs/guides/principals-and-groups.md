@@ -136,6 +136,11 @@ lists it. The route `GET /api/server/principals/{principal}/grants` lists the
 grants on the principal as an object, not the grants that it holds. A later
 change refuses a token and a trust rule for a housekeeping principal.
 
+At the start of a new installation, the server writes the installation grant of
+each housekeeping principal on `@server`, each with the install time. The audit
+log shows one entry for each of the seven grants. The server does not write
+these grants again. A revoked grant stays revoked after a restart.
+
 ## Change a principal
 
 `PATCH /api/server/principals/{id}` changes `displayName` only. The body must
