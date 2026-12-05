@@ -26,9 +26,9 @@ Errors the person may hit, and the one command that helps:
 | Turn on review units with a time to live past the namespace maximum fails with 422 time-to-live past maximum. | The server names the maximum. Send a smaller value, or raise `ephemeralTimeToLive` first. | `GET /api/dustpan/v1/namespaces/{namespace}/settings/unit-defaults` |
 | Turn on review units fails with 409 `runner.pool-required`. | The namespace has no runner pool for jobs, so no review unit can be destroyed. Make a pool, then turn the setting on again. | `POST /api/dustpan/v1/namespaces/{namespace}/runner-pools` |
 | A review request gets no review unit. | The list of review units shows the reason: `fork-head`, `forge-unavailable`, `limit` or `name-taken`. | `GET /api/dustpan/v1/namespaces/{namespace}/review-units` |
-| Turn on review units with a sandbox profile that the server cannot find fails with 422 sandbox profile not found. | The server names the profile ID. The caller must also have `profile:read` on that profile. | `GET /api/dustpan/v1/namespaces/{namespace}/profiles` |
+| Turn on review units with a sandbox profile that the server cannot find fails with 422 sandbox profile not found. | The server names the profile ID. The caller must also have `profile:read` on that profile. An ID that the caller cannot read gets the same answer. | `GET /api/dustpan/v1/namespaces/{namespace}/profiles` |
 | A review unit plans but does not apply. | The setting read and the summary comment show the mode `plan-only` and the reason `no-sandbox-profile` or `no-flagged-write-entry`. | `GET /api/dustpan/v1/namespaces/{namespace}/settings/review-units` |
-| The apply of a review unit stops with the reason `profile-changed` or `apply-entry-removed`. | The sandbox profile changed between the plan and the apply. The next push plans again. | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}` |
+| The apply of a review unit stops with the reason `review-units-disabled`, `mode-changed`, `sandbox-profile-changed`, `profile-changed` or `apply-entry-removed`. | The setting or the sandbox profile changed between the plan and the apply. The next push plans again. | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}` |
 | The plan of a review unit fails with `job.ErrSecretsWithheld`. | The plan opened no profile entry for its ref. The text names the setting `reviewRequestPlans.profiles`. | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}` |
 
 ## What Changes
@@ -165,6 +165,9 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - The read at the apply open wins. The apply opens only flagged write entries. The sandbox profile is in the same namespace, and the PUT needs `namespace:manage` and `profile:read`.
 - The 403 for a flag write by a principal who is not the profile owner lives in the change that builds the flag. This change counts only stored flags.
 - An approval of an older SHA does not start the apply of a new head.
+- In the mode `apply`, an unflagged read entry of the sandbox profile opens in the plan only after a valid preview approval of the head SHA.
+- The plan record stores the sandbox profile ID and the revision ID. The apply open checks `enabled`, the mode, the profile ID and the revision ID again in one read. A difference stops the apply with a named reason.
+- An ID that the caller cannot read gets the same 422 as an unknown ID.
 
 **ADR 362: Owner decisions of 8 November 2026** (owner, 2026-11-08)
 

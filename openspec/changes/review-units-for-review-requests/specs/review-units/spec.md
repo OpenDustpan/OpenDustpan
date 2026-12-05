@@ -76,6 +76,10 @@ The server SHALL apply a review unit only in the mode `apply`. The mode SHALL be
 - **WHEN** a principal sets `sandboxProfile` to a profile name, an unknown ID or an ID of another namespace
 - **THEN** the server refuses with 422 sandbox profile not found and stores nothing
 
+#### Scenario: Sandbox profile the caller cannot read
+- **WHEN** a principal with `namespace:manage` sets `sandboxProfile` to the ID of a profile on which it has no `profile:read`
+- **THEN** the server refuses with the same 422 sandbox profile not found as for an unknown ID, with the same body, and stores nothing
+
 #### Scenario: Rename keeps the link
 - **WHEN** the owner renames the sandbox profile
 - **THEN** the setting keeps the same profile ID, and the read shows the new name as a label
@@ -97,7 +101,7 @@ The apply of a review unit SHALL open only the write entries of the sandbox prof
 - **THEN** the apply opens nothing, stops with the reason `profile-changed`, and writes an audit entry
 
 #### Scenario: Flagged entry removed between plan and apply
-- **WHEN** the profile owner removes the flagged write entry, or its flag, after the plan
+- **WHEN** the profile owner removes a flagged write entry, or its flag, after the plan, and another flagged write entry stays, so the mode stays `apply`
 - **THEN** the apply opens nothing, stops with the reason `apply-entry-removed`, and writes an audit entry
 
 #### Scenario: Approval of an older SHA
@@ -107,6 +111,38 @@ The apply of a review unit SHALL open only the write entries of the sandbox prof
 #### Scenario: Flag claimed outside the profile
 - **WHEN** a branch file or a job input claims the flag "allowed for review-unit applies" for an entry
 - **THEN** the apply ignores the claim and opens only the entries flagged in the stored profile revision
+
+### Requirement: Plan record of the sandbox profile
+
+The plan record SHALL store the stable ID of the sandbox profile and the revision ID that the plan read. A revision ID SHALL be a stable ID, unique across all profiles.
+
+#### Scenario: Plan record in the mode apply
+- **WHEN** a plan of a review unit runs in the mode `apply`
+- **THEN** the plan record stores the mode, the stable ID of the sandbox profile and the revision ID that the plan read
+
+#### Scenario: Revision ID of another profile
+- **WHEN** the stored revision ID is compared with a revision of another profile
+- **THEN** the IDs never match, because a revision ID is unique across all profiles
+
+### Requirement: Check again at the apply open
+
+In one read, the apply open SHALL check that `reviewUnits.enabled` is `true`, that the effective mode is `apply`, that `sandboxProfile` equals the stored profile ID and that the revision equals the stored revision. On any difference, it SHALL open nothing and stop with the reason `review-units-disabled`, `mode-changed`, `sandbox-profile-changed` or `profile-changed`.
+
+#### Scenario: Sandbox profile switched between plan and apply
+- **WHEN** `reviewUnits.sandboxProfile` is set to another profile with a flagged write entry after the plan and before the apply open
+- **THEN** the apply opens nothing, stops with the reason `sandbox-profile-changed`, writes a denial audit entry and a line in the summary comment, and the next push plans again
+
+#### Scenario: Sandbox profile cleared between plan and apply
+- **WHEN** `reviewUnits.sandboxProfile` is cleared after the plan and before the apply open
+- **THEN** the apply opens nothing, stops with the reason `mode-changed`, writes a denial audit entry and a line in the summary comment, and the next push plans in plan-only mode
+
+#### Scenario: Review units turned off between plan and apply
+- **WHEN** `reviewUnits.enabled` is set to `false` after the plan and before the apply open
+- **THEN** the apply opens nothing, stops with the reason `review-units-disabled`, and writes a denial audit entry and a line in the summary comment
+
+#### Scenario: Mode changed between plan and apply
+- **WHEN** the sandbox profile loses its last flagged write entry after the plan, so the effective mode becomes `plan-only` before the apply open
+- **THEN** the apply opens nothing, stops with the reason `mode-changed`, writes a denial audit entry and a line in the summary comment, and the next push plans in plan-only mode
 
 ### Requirement: Credentials of a review unit plan
 
@@ -131,6 +167,10 @@ In the mode `apply`, the plan of a review unit SHALL read the sandbox profile. I
 #### Scenario: Unflagged entry without a preview approval
 - **WHEN** the profile that the plan reads has an unflagged read entry and no preview approval exists for the head SHA
 - **THEN** the plan does not open that entry
+
+#### Scenario: Unflagged read entry of the sandbox profile after an approval
+- **WHEN** the mode is `apply`, the sandbox profile has an unflagged read entry, and a valid preview approval exists for the head SHA
+- **THEN** the plan opens that entry, as for an unflagged read entry of the source unit
 
 #### Scenario: Setting none
 - **WHEN** `reviewRequestPlans.profiles` is `none`
