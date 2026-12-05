@@ -396,6 +396,10 @@ func Open(ctx context.Context, path string, opts ...Option) (*Store, error) {
 		return nil, errors.Join(err, conn.Close(), guard.release())
 	}
 
+	if err := s.installHousekeepingGrants(ctx); err != nil {
+		return nil, errors.Join(err, conn.Close(), guard.release())
+	}
+
 	guardCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	s.guardCancel = cancel
 	s.guardDone = make(chan struct{})
