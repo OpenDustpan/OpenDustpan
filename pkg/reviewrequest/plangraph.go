@@ -45,6 +45,8 @@ const (
 	maxClosureNodes = 50_000
 	// maxClosureEdges bounds the edges that one downstream closure visits.
 	maxClosureEdges = 200_000
+	// planPathSegments is the initial capacity of a split path.
+	planPathSegments = 4
 )
 
 // Edge is one dependency edge of a plan: From reads To, directly or through a
@@ -208,10 +210,15 @@ func (g *PlanGraph) addEdges(edges []Edge) error {
 			return fmt.Errorf("%w: %s reads %s", ErrPlanAddress, ident.Echo(e.From), ident.Echo(e.To))
 		}
 
+		// Defense in depth: hasPlanCycle refuses a self edge too. This check
+		// stays so that the edge check does not rely on the cycle check.
 		if e.From == e.To {
 			return fmt.Errorf("%w: %s reads itself", ErrPlanEdge, ident.Echo(e.From))
 		}
 
+		// Defense in depth: the walk of the closure refuses an unknown node
+		// too. This check stays so that an edge to an address that is not in
+		// the plan is refused before the walk.
 		if !g.knownAddress(e.To) {
 			return fmt.Errorf("%w: %s is not in the plan", ErrPlanEdge, ident.Echo(e.To))
 		}
@@ -771,22 +778,25 @@ func scanPlanNumericKey(s string, i int) (int, bool) {
 
 // splitPlanPath splits s at the dots that are outside brackets and quotes.
 func splitPlanPath(s string) []string {
-	out := make([]string, 0, 4)
+	out := make([]string, 0, planPathSegments)
 	start, depth := 0, 0
 
 	for i := 0; i < len(s); i++ {
-		switch {
-		case s[i] == '"':
+		switch s[i] {
+		case '"':
 			i = skipPlanQuoted(s, i)
-		case s[i] == '[':
+		case '[':
 			depth++
-		case s[i] == ']':
+		case ']':
 			if depth > 0 {
 				depth--
 			}
-		case s[i] == '.' && depth == 0:
-			out = append(out, s[start:i])
-			start = i + 1
+		case '.':
+			if depth == 0 {
+				out = append(out, s[start:i])
+				start = i + 1
+			}
+		default:
 		}
 	}
 
@@ -799,10 +809,10 @@ func skipPlanQuoted(s string, i int) int {
 	i++
 
 	for i < len(s) {
-		switch {
-		case s[i] == '\\':
+		switch s[i] {
+		case '\\':
 			i += 2
-		case s[i] == '"':
+		case '"':
 			return i
 		default:
 			i++

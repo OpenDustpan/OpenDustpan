@@ -99,16 +99,9 @@ func inputConflict(a, b reviewrequest.PlanClosure) (reviewrequest.ConflictResult
 // proves disjoint, or for a kind that it does not know.
 func planConflict(plan reviewrequest.PlanClosure) (reviewrequest.ConflictResult, bool) {
 	for _, op := range plan.Operations {
-		switch op.Kind {
-		case reviewrequest.OperationCreate, reviewrequest.OperationUpdate:
-		case reviewrequest.OperationReplaceCreateFirst, reviewrequest.OperationReplaceDeleteFirst:
-		case reviewrequest.OperationDelete:
-			return conflict("", []string{op.Address}), true
-		}
-
 		// A kind that the checker does not know is never proven disjoint. Do
 		// not add a branch that answers disjoint.
-		if !op.Kind.Valid() {
+		if op.Kind == reviewrequest.OperationDelete || !op.Kind.Valid() {
 			return conflict("", []string{op.Address}), true
 		}
 	}

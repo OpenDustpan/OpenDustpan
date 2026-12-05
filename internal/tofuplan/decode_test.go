@@ -76,25 +76,25 @@ func TestDecodeHostilePlans(t *testing.T) {
 	tests := []struct {
 		name string
 		plan string
-		// wantError is true when the decoder must refuse the plan.
-		wantError bool
+		// want is the outcome that the decoder must give.
+		want outcome
 	}{
 		{
-			name:      "an unknown format version",
-			plan:      `{"format_version": "99.0", "resource_changes": []}`,
-			wantError: true,
+			name: "an unknown format version",
+			plan: `{"format_version": "99.0", "resource_changes": []}`,
+			want: outcomeError,
 		},
 		{
 			name: "an address with a newline",
 			plan: `{"format_version": "1.0", "resource_changes": [
 				{"address": "aws_instance.web\nwebserver", "change": {"actions": ["update"]}}]}`,
-			wantError: true,
+			want: outcomeError,
 		},
 		{
 			name: "an address with a path escape",
 			plan: `{"format_version": "1.0", "resource_changes": [
 				{"address": "../aws_instance.web", "change": {"actions": ["update"]}}]}`,
-			wantError: true,
+			want: outcomeError,
 		},
 		{
 			name: "a reference cycle",
@@ -105,14 +105,14 @@ func TestDecodeHostilePlans(t *testing.T) {
 				"prior_state": {"values": {"root_module": {"resources": [
 					{"address": "aws_instance.a", "dependencies": ["aws_instance.b"]},
 					{"address": "aws_instance.b", "dependencies": ["aws_instance.a"]}]}}}}`,
-			wantError: true,
+			want: outcomeError,
 		},
 		{
 			name: "duplicate operations",
 			plan: `{"format_version": "1.0", "resource_changes": [
 				{"address": "aws_instance.web", "change": {"actions": ["update"]}},
 				{"address": "aws_instance.web", "change": {"actions": ["update"]}}]}`,
-			wantError: true,
+			want: outcomeError,
 		},
 		{
 			name: "an edge to an unknown address",
@@ -120,7 +120,7 @@ func TestDecodeHostilePlans(t *testing.T) {
 				"resource_changes": [{"address": "aws_instance.web", "change": {"actions": ["update"]}}],
 				"prior_state": {"values": {"root_module": {"resources": [
 					{"address": "aws_instance.web", "dependencies": ["aws_instance.missing"]}]}}}}`,
-			wantError: false,
+			want: outcomeUnprovable,
 		},
 		{
 			name: "a module output with no resolution",
@@ -131,7 +131,7 @@ func TestDecodeHostilePlans(t *testing.T) {
 				"configuration": {"root_module": {"resources": [
 					{"address": "aws_instance.app",
 					 "expressions": {"web": {"references": ["module.app.output"]}}}]}}}`,
-			wantError: false,
+			want: outcomeUnprovable,
 		},
 	}
 
@@ -139,34 +139,39 @@ func TestDecodeHostilePlans(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			checkHostilePlan(t, tc.plan, tc.wantError)
+			checkHostilePlan(t, tc.plan, tc.want)
 		})
 	}
 }
 
+// outcome is the result that a hostile plan must give.
+type outcome int
+
+const (
+	// outcomeError is a plan that the decoder must refuse.
+	outcomeError outcome = iota
+	// outcomeUnprovable is a plan that the decoder accepts as a graph that
+	// the checker cannot prove.
+	outcomeUnprovable
+)
+
 // checkHostilePlan proves the outcome of one hostile plan.
-func checkHostilePlan(t *testing.T, plan string, wantError bool) {
+func checkHostilePlan(t *testing.T, plan string, want outcome) {
 	t.Helper()
 
 	graph, err := tofuplan.Decode(strings.NewReader(plan), tofuplan.MaxPlanBytes)
-	if wantError {
+
+	switch want {
+	case outcomeError:
 		if err == nil {
 			t.Fatalf("Decode() = %+v, want an error", graph)
 		}
-
-		return
-	}
-
-	if err != nil {
-		if graph.Provable() {
-			t.Fatalf("Decode() = %+v, %v, want a graph that is not provable", graph, err)
+	case outcomeUnprovable:
+		if err == nil && graph.Provable() {
+			t.Fatal("Decode() = a provable graph, want a graph that is not provable")
 		}
-
-		return
-	}
-
-	if graph.Provable() {
-		t.Fatal("Decode() = a provable graph, want an error or a graph that is not provable")
+	default:
+		t.Fatalf("unknown outcome %d", want)
 	}
 }
 

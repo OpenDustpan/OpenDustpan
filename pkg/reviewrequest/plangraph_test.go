@@ -147,6 +147,46 @@ func TestProveReplaceDisjointLimit(t *testing.T) {
 	}
 }
 
+// TestProveReplaceDisjointEdgeLimit proves that a closure above the edge limit
+// is a conflict.
+func TestProveReplaceDisjointEdgeLimit(t *testing.T) {
+	t.Parallel()
+
+	const layer = 450
+
+	ops := make([]reviewrequest.Operation, 0, 2*layer+1)
+	ops = append(ops, testOperation("aws_instance.n0", reviewrequest.OperationReplaceDeleteFirst))
+
+	edges := make([]reviewrequest.Edge, 0, layer*layer+layer)
+
+	for i := range layer {
+		first := fmt.Sprintf("aws_instance.a%d", i)
+		ops = append(ops, testOperation(first, reviewrequest.OperationUpdate))
+		edges = append(edges, reviewrequest.Edge{From: first, To: "aws_instance.n0"})
+
+		second := fmt.Sprintf("aws_instance.b%d", i)
+		ops = append(ops, testOperation(second, reviewrequest.OperationUpdate))
+
+		for j := range layer {
+			edges = append(edges, reviewrequest.Edge{
+				From: second,
+				To:   fmt.Sprintf("aws_instance.a%d", j),
+			})
+		}
+	}
+
+	a := testGraph(t, ops, nil, edges, nil)
+	other := testGraph(t,
+		[]reviewrequest.Operation{testOperation("aws_s3_bucket.logs", reviewrequest.OperationUpdate)},
+		nil, nil, nil,
+	)
+
+	res := reviewrequest.ProveReplaceDisjoint(a, other)
+	if res.Disjoint || res.Reason != reviewrequest.ReasonClosureUnproven {
+		t.Fatalf("ProveReplaceDisjoint(a, other) = %+v, want closure-unproven", res)
+	}
+}
+
 // TestProveReplaceDisjointReaches proves that a closure that reaches the
 // other plan through three hops is a conflict that names both addresses.
 func TestProveReplaceDisjointReaches(t *testing.T) {
@@ -182,6 +222,32 @@ func TestProveReplaceDisjointReaches(t *testing.T) {
 		if !slices.Contains(res.Resources, want) {
 			t.Fatalf("resources = %v, want %s", res.Resources, want)
 		}
+	}
+}
+
+// TestProveReplaceDisjointOtherNamesTheReplacedAddress proves that a
+// replacement conflicts when the other plan reads or writes the replaced
+// address itself.
+func TestProveReplaceDisjointOtherNamesTheReplacedAddress(t *testing.T) {
+	t.Parallel()
+
+	a := testGraph(t,
+		[]reviewrequest.Operation{testOperation("aws_instance.web", reviewrequest.OperationReplaceDeleteFirst)},
+		nil, nil, nil,
+	)
+
+	b := testGraph(t,
+		[]reviewrequest.Operation{testOperation("aws_instance.web", reviewrequest.OperationUpdate)},
+		nil, nil, nil,
+	)
+
+	res := reviewrequest.ProveReplaceDisjoint(a, b)
+	if res.Disjoint || res.Reason != reviewrequest.ReasonClosureReachesOtherPlan {
+		t.Fatalf("ProveReplaceDisjoint(a, b) = %+v, want closure-reaches-other-plan", res)
+	}
+
+	if !slices.Contains(res.Resources, "aws_instance.web") {
+		t.Fatalf("resources = %v, want aws_instance.web", res.Resources)
 	}
 }
 
@@ -307,6 +373,46 @@ func TestNewPlanGraphRefusesHostileInput(t *testing.T) {
 				)
 			},
 			want: reviewrequest.ErrPlanEdge,
+		},
+		{
+			name: "a self edge",
+			build: func() (reviewrequest.PlanGraph, error) {
+				return reviewrequest.NewPlanGraph(
+					[]reviewrequest.Operation{
+						testOperation("aws_instance.web", reviewrequest.OperationUpdate),
+					},
+					nil,
+					[]reviewrequest.Edge{{From: "aws_instance.web", To: "aws_instance.web"}},
+					nil,
+				)
+			},
+			want: reviewrequest.ErrPlanEdge,
+		},
+		{
+			name: "a read with a newline",
+			build: func() (reviewrequest.PlanGraph, error) {
+				return reviewrequest.NewPlanGraph(
+					[]reviewrequest.Operation{
+						testOperation("aws_instance.web", reviewrequest.OperationUpdate),
+					},
+					[]string{"aws_instance.web\n"},
+					nil, nil,
+				)
+			},
+			want: reviewrequest.ErrPlanAddress,
+		},
+		{
+			name: "an unresolved token with a space",
+			build: func() (reviewrequest.PlanGraph, error) {
+				return reviewrequest.NewPlanGraph(
+					[]reviewrequest.Operation{
+						testOperation("aws_instance.web", reviewrequest.OperationUpdate),
+					},
+					nil, nil,
+					[]string{"module.app output"},
+				)
+			},
+			want: reviewrequest.ErrPlanAddress,
 		},
 		{
 			name: "a reference cycle",

@@ -21,6 +21,9 @@ const MaxPlanBytes int64 = 64 << 20
 // maxExpressionDepth bounds the nesting of one configuration expression.
 const maxExpressionDepth = 64
 
+// pathSegments is the initial capacity of a split path.
+const pathSegments = 4
+
 // The names of the actions of a plan change.
 const (
 	actionCreate = "create"
@@ -169,44 +172,85 @@ func (b *planBuilder) registerPriorState(state any) error {
 
 // registerPriorModule records the resources of one module of the prior state.
 func (b *planBuilder) registerPriorModule(prefix string, module map[string]any) error {
-	resources, ok := listOrNil(module["resources"])
-	if !ok {
-		return fmt.Errorf("%w: a state module holds no list of resources", ErrPlanFormat)
+	resources, err := stateModuleResources(module)
+	if err != nil {
+		return err
 	}
 
-	for _, value := range resources {
-		resource, ok := value.(map[string]any)
-		if !ok {
-			return fmt.Errorf("%w: a state resource is not an object", ErrPlanFormat)
-		}
-
-		address, ok := resource["address"].(string)
-		if !ok || address == "" {
+	for _, resource := range resources {
+		address, isString := resource["address"].(string)
+		if !isString || address == "" {
 			return fmt.Errorf("%w: a prior state resource has no address", ErrPlanFormat)
 		}
 
 		b.known[joinPlanPrefix(prefix, address)] = struct{}{}
 	}
 
-	children, ok := listOrNil(module["child_modules"])
-	if !ok {
-		return fmt.Errorf("%w: a state module holds no list of child modules", ErrPlanFormat)
+	children, err := stateModuleChildren(prefix, module)
+	if err != nil {
+		return err
 	}
 
-	for _, value := range children {
-		child, ok := value.(map[string]any)
-		if !ok {
-			return fmt.Errorf("%w: a state child module is not an object", ErrPlanFormat)
-		}
-
-		address, _ := child["address"].(string)
-
-		if err := b.registerPriorModule(joinPlanPrefix(prefix, address), child); err != nil {
+	for _, child := range children {
+		if err := b.registerPriorModule(child.prefix, child.module); err != nil {
 			return err
 		}
 	}
 
 	return nil
+}
+
+// stateModuleResources returns each resource object of one state module.
+func stateModuleResources(module map[string]any) ([]map[string]any, error) {
+	resources, ok := listOrNil(module["resources"])
+	if !ok {
+		return nil, fmt.Errorf("%w: a state module holds no list of resources", ErrPlanFormat)
+	}
+
+	out := make([]map[string]any, 0, len(resources))
+
+	for _, value := range resources {
+		resource, isObject := value.(map[string]any)
+		if !isObject {
+			return nil, fmt.Errorf("%w: a state resource is not an object", ErrPlanFormat)
+		}
+
+		out = append(out, resource)
+	}
+
+	return out, nil
+}
+
+// moduleChild is one child module of a state module, with its joined prefix.
+type moduleChild struct {
+	prefix string
+	module map[string]any
+}
+
+// stateModuleChildren returns each child module of one state module.
+func stateModuleChildren(prefix string, module map[string]any) ([]moduleChild, error) {
+	children, ok := listOrNil(module["child_modules"])
+	if !ok {
+		return nil, fmt.Errorf("%w: a state module holds no list of child modules", ErrPlanFormat)
+	}
+
+	out := make([]moduleChild, 0, len(children))
+
+	for _, value := range children {
+		child, isObject := value.(map[string]any)
+		if !isObject {
+			return nil, fmt.Errorf("%w: a state child module is not an object", ErrPlanFormat)
+		}
+
+		address, isString := child["address"].(string)
+		if !isString || address == "" {
+			return nil, fmt.Errorf("%w: a state child module has no address", ErrPlanFormat)
+		}
+
+		out = append(out, moduleChild{prefix: joinPlanPrefix(prefix, address), module: child})
+	}
+
+	return out, nil
 }
 
 // registerChanges records the operations of the resource changes and the
@@ -238,20 +282,32 @@ func (b *planBuilder) registerChange(change map[string]any) error {
 		return fmt.Errorf("%w: a resource change has no address", ErrPlanFormat)
 	}
 
-	deposed, err := optionalPlanString(change, "deposed")
-	if err != nil {
+	skip, err := b.registerChangeHeader(address, change)
+	if err != nil || skip {
 		return err
 	}
 
+	return b.registerChangeOperation(address, change)
+}
+
+// registerChangeHeader records the address and the unresolved markers of one
+// resource change. It returns true when the change is not an operation of this
+// plan.
+func (b *planBuilder) registerChangeHeader(address string, change map[string]any) (bool, error) {
+	deposed, err := optionalPlanString(change, "deposed")
+	if err != nil {
+		return false, err
+	}
+
 	if deposed != "" {
-		return nil
+		return true, nil
 	}
 
 	b.known[address] = struct{}{}
 
 	previous, err := optionalPlanString(change, "previous_address")
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	if previous != "" {
@@ -260,19 +316,24 @@ func (b *planBuilder) registerChange(change map[string]any) error {
 
 	mode, err := optionalPlanString(change, "mode")
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	switch mode {
 	case "", "managed":
+		return false, nil
 	case "data":
 		b.addUnresolved(address)
 
-		return nil
+		return true, nil
 	default:
-		return fmt.Errorf("%w: the resource %s has the mode %q", ErrPlanFormat, ident.Echo(address), mode)
+		return false, fmt.Errorf("%w: the resource %s has the mode %q", ErrPlanFormat, ident.Echo(address), mode)
 	}
+}
 
+// registerChangeOperation records the operation of one managed resource
+// change.
+func (b *planBuilder) registerChangeOperation(address string, change map[string]any) error {
 	details, ok := change["change"].(map[string]any)
 	if !ok {
 		return fmt.Errorf("%w: the resource %s has no change", ErrPlanFormat, ident.Echo(address))
@@ -365,36 +426,26 @@ func (b *planBuilder) addPriorStateEdges(state any) error {
 
 // addPriorModuleEdges adds the dependencies of one module of the prior state.
 func (b *planBuilder) addPriorModuleEdges(prefix string, module map[string]any) error {
-	resources, ok := listOrNil(module["resources"])
-	if !ok {
-		return fmt.Errorf("%w: a state module holds no list of resources", ErrPlanFormat)
+	resources, err := stateModuleResources(module)
+	if err != nil {
+		return err
 	}
 
-	for _, value := range resources {
-		resource, ok := value.(map[string]any)
-		if !ok {
-			return fmt.Errorf("%w: a state resource is not an object", ErrPlanFormat)
-		}
-
-		if err := b.addStateResourceEdges(prefix, resource); err != nil {
+	for _, resource := range resources {
+		err = b.addStateResourceEdges(prefix, resource)
+		if err != nil {
 			return err
 		}
 	}
 
-	children, ok := listOrNil(module["child_modules"])
-	if !ok {
-		return fmt.Errorf("%w: a state module holds no list of child modules", ErrPlanFormat)
+	children, err := stateModuleChildren(prefix, module)
+	if err != nil {
+		return err
 	}
 
-	for _, value := range children {
-		child, ok := value.(map[string]any)
-		if !ok {
-			return fmt.Errorf("%w: a state child module is not an object", ErrPlanFormat)
-		}
-
-		address, _ := child["address"].(string)
-
-		if err := b.addPriorModuleEdges(joinPlanPrefix(prefix, address), child); err != nil {
+	for _, child := range children {
+		err = b.addPriorModuleEdges(child.prefix, child.module)
+		if err != nil {
 			return err
 		}
 	}
@@ -501,23 +552,8 @@ func (b *planBuilder) registerConfigurationModule(prefix string, module map[stri
 		return nil
 	}
 
-	resources, ok := listOrNil(module["resources"])
-	if !ok {
-		return fmt.Errorf("%w: a configuration module holds no list of resources", ErrPlanFormat)
-	}
-
-	for _, value := range resources {
-		resource, ok := value.(map[string]any)
-		if !ok {
-			return fmt.Errorf("%w: a configuration resource is not an object", ErrPlanFormat)
-		}
-
-		address, ok := resource["address"].(string)
-		if !ok || address == "" {
-			return fmt.Errorf("%w: a configuration resource has no address", ErrPlanFormat)
-		}
-
-		b.known[joinPlanPrefix(prefix, address)] = struct{}{}
+	if err := b.registerConfigurationResources(prefix, module); err != nil {
+		return err
 	}
 
 	calls, ok := optionalObject(module["module_calls"])
@@ -525,9 +561,40 @@ func (b *planBuilder) registerConfigurationModule(prefix string, module map[stri
 		return fmt.Errorf("%w: module_calls is not an object", ErrPlanFormat)
 	}
 
+	return b.registerConfigurationCalls(prefix, calls)
+}
+
+// registerConfigurationResources records the address of each resource of one
+// module of the configuration.
+func (b *planBuilder) registerConfigurationResources(prefix string, module map[string]any) error {
+	resources, ok := listOrNil(module["resources"])
+	if !ok {
+		return fmt.Errorf("%w: a configuration module holds no list of resources", ErrPlanFormat)
+	}
+
+	for _, value := range resources {
+		resource, isObject := value.(map[string]any)
+		if !isObject {
+			return fmt.Errorf("%w: a configuration resource is not an object", ErrPlanFormat)
+		}
+
+		address, isString := resource["address"].(string)
+		if !isString || address == "" {
+			return fmt.Errorf("%w: a configuration resource has no address", ErrPlanFormat)
+		}
+
+		b.known[joinPlanPrefix(prefix, address)] = struct{}{}
+	}
+
+	return nil
+}
+
+// registerConfigurationCalls records the address of each module call and the
+// addresses of the module that it calls.
+func (b *planBuilder) registerConfigurationCalls(prefix string, calls map[string]any) error {
 	for name, value := range calls {
-		call, ok := value.(map[string]any)
-		if !ok {
+		call, isObject := value.(map[string]any)
+		if !isObject {
 			return fmt.Errorf("%w: a module call is not an object", ErrPlanFormat)
 		}
 
@@ -564,8 +631,8 @@ func (b *planBuilder) applyConfiguration(configuration any) error {
 	}
 
 	for key, value := range providers {
-		provider, ok := value.(map[string]any)
-		if !ok {
+		provider, isObject := value.(map[string]any)
+		if !isObject {
 			return fmt.Errorf("%w: a provider configuration is not an object", ErrPlanFormat)
 		}
 
@@ -625,8 +692,8 @@ func (b *planBuilder) applyConfigurationModule(prefix string, module map[string]
 	}
 
 	for _, value := range resources {
-		resource, ok := value.(map[string]any)
-		if !ok {
+		resource, isObject := value.(map[string]any)
+		if !isObject {
 			return fmt.Errorf("%w: a configuration resource is not an object", ErrPlanFormat)
 		}
 
@@ -673,8 +740,8 @@ func (b *planBuilder) applyConfigurationResource(prefix string, resource map[str
 	}
 
 	for _, key := range []string{"count_expression", "for_each_expression"} {
-		more, ok := collectReferences(resource[key], 0)
-		if !ok {
+		more, moreOK := collectReferences(resource[key], 0)
+		if !moreOK {
 			b.addUnresolvedOwners(owners)
 
 			continue
@@ -1038,19 +1105,12 @@ func collectMapReferences(value map[string]any, depth int) ([]string, bool) {
 
 	for key, child := range value {
 		if key == "references" {
-			list, ok := child.([]any)
+			more, ok := collectReferenceList(child)
 			if !ok {
 				return nil, false
 			}
 
-			for _, item := range list {
-				reference, ok := item.(string)
-				if !ok {
-					return nil, false
-				}
-
-				references = append(references, reference)
-			}
+			references = append(references, more...)
 
 			continue
 		}
@@ -1061,6 +1121,27 @@ func collectMapReferences(value map[string]any, depth int) ([]string, bool) {
 		}
 
 		references = append(references, more...)
+	}
+
+	return references, true
+}
+
+// collectReferenceList returns each string of one references array.
+func collectReferenceList(value any) ([]string, bool) {
+	list, ok := value.([]any)
+	if !ok {
+		return nil, false
+	}
+
+	references := make([]string, 0, len(list))
+
+	for _, item := range list {
+		reference, isString := item.(string)
+		if !isString {
+			return nil, false
+		}
+
+		references = append(references, reference)
 	}
 
 	return references, true
@@ -1200,33 +1281,13 @@ func normalizePlanAddress(address string) string {
 
 // splitPath splits s at the dots that are outside brackets and quotes.
 func splitPath(s string) []string {
-	var (
-		out     []string
-		start   int
-		depth   int
-		inQuote bool
-	)
+	out := make([]string, 0, pathSegments)
+	start, depth := 0, 0
 
 	for i := 0; i < len(s); i++ {
-		c := s[i]
-
-		if c == '\\' && inQuote {
-			i++
-
-			continue
-		}
-
-		if c == '"' {
-			inQuote = !inQuote
-
-			continue
-		}
-
-		if inQuote {
-			continue
-		}
-
-		switch c {
+		switch s[i] {
+		case '"':
+			i = skipQuoted(s, i)
 		case '[':
 			depth++
 		case ']':
@@ -1243,4 +1304,23 @@ func splitPath(s string) []string {
 	}
 
 	return append(out, s[start:])
+}
+
+// skipQuoted returns the position of the closing quote of the quoted key that
+// starts at i. An unbalanced key ends at the end of s.
+func skipQuoted(s string, i int) int {
+	i++
+
+	for i < len(s) {
+		switch s[i] {
+		case '\\':
+			i += 2
+		case '"':
+			return i
+		default:
+			i++
+		}
+	}
+
+	return i
 }
