@@ -10,13 +10,13 @@
 - [ ] 1.3 Add a test that the notification holds the fixed attributes and no secret form, with a token name of CR, LF and 1000 characters. Check: NEW TestTokenWarningHoldsNoSecret in internal/tokenwarnsvc fails on main: the NEW package does not exist, and pkg/notify/notify.go:95-136 has no type `token.expiry-warning` to append.
 - [ ] 1.4 Add a test that the outbox error fails the run. Check: NEW TestTokenWarningsOutboxError in internal/tokenwarnsvc fails on main: the NEW package does not exist, and pkg/notify/notify.go:95-136 has no type `token.expiry-warning` to append.
 - [ ] 1.5 Add a test that the catalog has the NEW type and that `Validate` accepts the notification. Check: NEW case in pkg/notify/notify_test.go fails on main: the catalog at pkg/notify/notify.go:95-136 lacks the type (the unknown-type case at pkg/notify/notify_test.go:55 shows the check).
-- [ ] 1.6 Add a test in pkg/dustpan that the schedule list holds the NEW kind once, next to the inactivity kind. Check: NEW case in pkg/dustpan/schedules_internal_test.go fails on main: pkg/dustpan/schedules.go:83 builds no such schedule.
+- [ ] 1.6 Add a test in pkg/dustpan that the schedule list holds the NEW kind once, next to the inactivity kind. Check: NEW case in pkg/dustpan/schedules_internal_test.go fails on main: pkg/dustpan/schedules.go:85 builds no such schedule.
 
 ## 2. Implementation
 
 - [ ] 2.1 Add the NEW constant `TokenExpiryWarning` to the catalog in pkg/notify/notify.go and to `Types()`. Check: `go test ./pkg/notify/...` passes.
 - [ ] 2.2 Add `internal/tokenwarnsvc` with the contract of the design, the NEW file `internal/tokenwarnsvc/leak_test.go` and the constructor that checks the ports. Check: `go test ./internal/tokenwarnsvc/...` passes.
-- [ ] 2.3 Add the durable schedule kind and its job next to `kindInactivity` in pkg/dustpan/schedules.go (:57, :83, :153), and wire the service in `pkg/dustpan`. Check: `go test ./pkg/dustpan/...` passes.
+- [ ] 2.3 Add the durable schedule kind and its job next to `kindInactivity` in pkg/dustpan/schedules.go (:57, :85, :172), and wire the service in `pkg/dustpan`. Check: `go test ./pkg/dustpan/...` passes.
 
 ## 3. Side effects (computed from main)
 
