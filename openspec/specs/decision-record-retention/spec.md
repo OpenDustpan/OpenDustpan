@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change retention-sweep-schedule-lease. Update Purpose after archive.
+Decision record retention is the period for which the server keeps the decision records of the state.write decision point, set by `decisionRecords.retentionHours`. This capability covers the scheduled prune that deletes the records older than that period and the audit entries that it writes. It does not cover audit entries, which the prune never deletes.
 
 ## Requirements
 
