@@ -355,8 +355,10 @@ jobs:
   # about the same test time. Each shard has its own build cache entry. The
   # S3 suite and the build run in the jobs go-s3 and go-build. The go job
   # below is the required check: it passes when each of them passes.
+  # The job has no name: key. GitHub does not expand the matrix of a skipped
+  # job, so a name with a matrix expression shows as raw text there. The
+  # default name shows "go-shard (1)" for a shard and "go-shard" when skipped.
   go-shard:
-    name: go (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
     runs-on: ubuntu-26.04
