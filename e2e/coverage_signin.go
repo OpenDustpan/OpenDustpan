@@ -93,9 +93,11 @@ func coverageSignInRoutes(tb testing.TB) []RouteRef {
 			coverageSignInService(tb, st, principals, sessions), sessions, admin, code, coveragePasskeys(tb, st),
 		),
 		CheckpointEpochs: nil, Cursors: nil,
-		InstallationKind: installation.KindDev,
-		StateWriteGates:  stategate.Effective{Mode: "", Reason: "", Checked: nil, Unchecked: nil},
-		DenialLimiter:    nil,
+		InstallationKind:  installation.KindDev,
+		StateWriteGates:   stategate.Effective{Mode: "", Reason: "", Checked: nil, Unchecked: nil},
+		DenialLimiter:     nil,
+		LockRecorder:      nil,
+		NamespaceRecorder: nil,
 	})
 	if err != nil {
 		tb.Fatalf("server handler with the sign-in: %v", err)
