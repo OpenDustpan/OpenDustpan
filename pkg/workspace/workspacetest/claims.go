@@ -277,6 +277,7 @@ func createClaimWorkspace(t *testing.T, b ClaimBackend, ns *namespace.Namespace,
 		RestoredFrom:    "",
 		FenceBy:         "",
 		Origin:          identity.StateOrigin{Job: "", Commit: ""},
+		Received:        workspace.UploadReceipt{MD5: [16]byte{}, Size: 0},
 	}
 
 	if err := b.CreateStateVersion(t.Context(), sv, fence, workspace.DefaultMaxPendingVersions); err != nil {

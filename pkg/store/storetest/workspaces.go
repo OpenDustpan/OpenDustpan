@@ -503,6 +503,7 @@ func newPendingVersion(
 		UnlockedWrite:   false, Origin: identity.StateOrigin{Job: "", Commit: ""},
 		// A pending version holds no bit yet: the finalize writes it.
 		ClientEncrypted: workspace.ClientEncryptedUnknown,
+		Received:        workspace.UploadReceipt{MD5: [md5.Size]byte{}, Size: 0},
 	}
 }
 
@@ -3510,7 +3511,8 @@ func newFenceVersion(t *testing.T, w workspace.Workspace, serial int64, at time.
 		SensitiveMarks:  nil,
 		FenceBy:         "admin",
 		UnlockedWrite:   false, ClientEncrypted: workspace.ClientEncryptedNo,
-		Origin: identity.StateOrigin{Job: "", Commit: ""},
+		Origin:   identity.StateOrigin{Job: "", Commit: ""},
+		Received: workspace.UploadReceipt{MD5: [md5.Size]byte{}, Size: 0},
 	}
 }
 
