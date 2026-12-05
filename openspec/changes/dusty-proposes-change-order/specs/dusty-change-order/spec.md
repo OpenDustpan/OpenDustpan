@@ -104,6 +104,14 @@ A by-ID path that is not a draft route and loads a change order in the state `dr
 - **WHEN** a caller loads a `draft` change order by ID through the port adapter for a path that is not a draft route
 - **THEN** the adapter returns the refusal and no change order
 
+#### Scenario: port-adapter-refuses-an-unknown-path-class
+- **WHEN** a caller loads a change order by ID through the port adapter with a zero or an unknown path class
+- **THEN** the adapter returns the refusal and no change order
+
+#### Scenario: no-read-gets-the-existing-denial
+- **WHEN** a caller with no read on a `draft` change order calls a by-ID path that is not a draft route
+- **THEN** the authorization check runs first, and the caller gets the existing denial (404 or 403), not the draft refusal
+
 #### Scenario: service-refuses-a-draft
 - **WHEN** the service gets a `draft` change order for a path that is not a draft route, and the adapter returned it
 - **THEN** the service refuses it with `access.denied`, changes nothing and writes one denial entry
