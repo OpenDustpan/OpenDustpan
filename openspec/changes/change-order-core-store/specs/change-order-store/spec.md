@@ -19,6 +19,16 @@ The system SHALL refuse a zero fence, a fence of another namespace and a stale f
 - **WHEN** a caller creates a change order in `acme` with the unit ID of a stack of the namespace `beta`
 - **THEN** the store returns `ErrInvalid` and stores nothing
 
+#### Scenario: Deleted unit
+
+- **WHEN** a caller creates a change order in `acme` with the unit ID of a deleted stack of `acme` that still has an inventory row
+- **THEN** the store returns `ErrInvalid` with the message of an unknown unit ID and stores nothing
+
+#### Scenario: Expiry after a close
+
+- **WHEN** an expiry runs with the version that a list read before a close of the same change order
+- **THEN** the expiry checks the version that its own transaction reads, the change order stays closed, and the audit log has no expiry entry
+
 #### Scenario: Expiry with the fence of another namespace
 
 - **WHEN** a caller expires an idle change order of `acme` with the fence of `beta`

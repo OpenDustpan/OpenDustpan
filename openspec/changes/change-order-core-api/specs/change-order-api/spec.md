@@ -19,6 +19,11 @@ The system SHALL create a change order in the state `planning` with revision 1 o
 - **WHEN** a person with `changeorder:author` on the stack sends a create with the stack and a workspace that the person cannot read with `changeorder:read`
 - **THEN** the server answers `400` with `changeorder.invalid` and the same message and index as for an unknown unit ID, stores nothing, and writes one denial entry
 
+#### Scenario: Unit that the person cannot read and cannot author
+
+- **WHEN** a person with no action on a workspace sends a create with that workspace
+- **THEN** the server answers `400` with `changeorder.invalid` and the same message and index as for an unknown unit ID, never `403`, and stores nothing
+
 #### Scenario: Agent create
 
 - **WHEN** a principal of the kind `agent` sends a create
@@ -46,7 +51,7 @@ The system SHALL answer a get of a change order with a unit that the caller cann
 #### Scenario: Unit filter on a unit that the person cannot read
 
 - **WHEN** a person lists the change orders of `acme` with the `unit` filter on a unit that the person cannot read with `changeorder:read`
-- **THEN** the answer holds no change order, `leftOut` is 0, and the answer has no `nextPageToken`
+- **THEN** the answer holds no change order, `leftOut` is 0, the answer has no `nextPageToken`, and the server writes one denial entry
 
 #### Scenario: Page size above the limit
 
