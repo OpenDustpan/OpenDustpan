@@ -100,6 +100,10 @@ Only `namespace:start-run-all` on the namespace SHALL cancel a discovery job. `j
 - **WHEN** a principal with `job:cancel` and without `namespace:start-run-all` on the namespace cancels a discovery job
 - **THEN** the server answers 403 with `access.denied`, the job keeps running, and the server writes an audit entry with the outcome denied.
 
+#### Scenario: job:approve does not apply to a discovery job
+- **WHEN** a principal with `job:approve` on the namespace approves a discovery job
+- **THEN** the server refuses the call, the job state does not change, and the server writes an audit entry with the outcome denied.
+
 ### Requirement: discovery-author-check
 
 At the create and at each attach, the server SHALL check `changeorder:author` of the starting principal on each discovered unit. A unit that the starter can read and cannot author SHALL refuse the attach with 403, and the error SHALL name the unit. A unit that the starter cannot read SHALL get the same answer as an unknown unit.
@@ -180,6 +184,10 @@ The server SHALL take the discovery job ID of a change order only from the job t
 - **WHEN** a create reaches the change order service with no handler check, and the job of the token does not exist, is not of the kind discovery, is not running, is in another namespace than the path, or already has a change order
 - **THEN** the service refuses it with `changeorder.ErrInvalid`, stores nothing, and writes one audit entry with the outcome denied.
 
+#### Scenario: The handler cannot read the job of the token
+- **WHEN** a discovery job token sends a create, and the handler's read of the job of the token fails or returns an unknown kind, with no service check
+- **THEN** the server answers 400 with `changeorder.invalid`, creates no change order, and writes one audit entry with the outcome denied.
+
 #### Scenario: The stored job cannot be read
 - **WHEN** a create reaches the change order service, and the read of the job of the token fails or returns an unknown kind
 - **THEN** the service refuses it with `changeorder.ErrInvalid`, stores nothing, and writes one audit entry with the outcome denied.
@@ -199,6 +207,10 @@ Only a discovery job token SHALL send `discoveredUnits` or `edges` in a create. 
 #### Scenario: A discovery job token sends plain units
 - **WHEN** a discovery job token sends a create with `units` and no `discoveredUnits`
 - **THEN** the server answers 400 with `changeorder.invalid`, creates no change order, and writes one audit entry with the outcome denied.
+
+#### Scenario: The service gets plain units from a discovery token
+- **WHEN** a create with a plain `units` list from a discovery job token reaches the change order service with no handler check
+- **THEN** the service refuses it with `changeorder.ErrInvalid`, stores nothing, and writes one audit entry with the outcome denied.
 
 #### Scenario: The service gets discovery fields from a person
 - **WHEN** a create with discovered units from a person reaches the change order service with no handler check
