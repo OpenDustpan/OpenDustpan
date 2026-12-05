@@ -51,6 +51,8 @@ Depends on:
 - run-all-on-runner-fanout-plan-apply-jobs
 - `run-all-on-runner-fanout-plan-apply-jobs` (the part before it in the split)
 
+Blocked on: RFC 115 (ADR 304 says no code lands before the owner accepts it).
+
 ## Usability
 
 Where the path still costs the person time or surprises them:
@@ -68,11 +70,28 @@ Each fact names its file, line and function on main. The change specifies only t
 
 Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the "Changed by" chain and the "Current rule" from `docs/adr/INDEX.md`. A decision is owner-tagged when its text carries "(owner)" or "(owner, ADR N)", or when the ADR records decisions of the project owner.
 
-No ADR is touched.
+**ADR 304: Native run-all: fan-out applies in milestone 9** (owner-tagged (all decisions)).
+
+- Decisions that apply: 10 (current), and the Consequences (line 131).
+- Changed by: ADR 310 changes decision 8. Chain to the end: ADR 310.
+- Current rule: this ADR, with ADR 310.
+- Quote: "Dependency order: ordered apply jobs, or a change order that does not order its apply jobs (ADR 190, consequences and open questions)."
+- Quote: "No code lands before the project owner accepts RFC 115." (ADR 304, Consequences, line 131)
+- Effect: decision 10 leaves the dependency order to RFC 115.
+- Conflict: yes. The change decides the dependency order, which decision 10 leaves to RFC 115. ADR 304 (Consequences, line 131) says that no code lands before the owner accepts RFC 115. The change is blocked until the owner accepts RFC 115.
+
+**ADR 190: Change orders: an object above jobs** (owner-tagged: decision 5).
+
+- Decisions that apply: 10 (changed).
+- Changed by: ADR 222 changes decisions 6 and 7; ADR 225 changes decisions 6 and 7; ADR 299 changes decisions 4, 9, 10, 12 and 14; ADR 300 changes decision 10; ADR 344 changes decision 14; ADR 365 changes decision 10.
+- Current rule: this ADR, with ADR 222, 225, 299, 300, 344, 365.
+- Quote: "The apply jobs of one change order run with no order between them."
+- Effect: ordered apply starts change decision 10.
+- Conflict: yes. An ordered start needs an RFC and an ADR that changes decision 10. RFC 115 asks the owner.
 
 ## Open questions
 
-none
+see RFC 115. The project owner decides each open question there. This change is not spec-ready until the owner accepts RFC 115.
 
 Each question below has a provisional answer by the PM decision rule (a benchmark, no persona upset or an escape hatch, not wrong after a step back). The owner reviews them. No provisional answer changes the words of an owner decision.
 

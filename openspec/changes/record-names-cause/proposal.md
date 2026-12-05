@@ -42,6 +42,8 @@ Depends on:
 - run-all-on-runner-discovery
 - run-all-on-runner-fanout-plan-apply-jobs
 
+Blocked on: RFC 115 (ADR 304 says no code lands before the owner accepts it).
+
 ## Usability
 
 Where the path still costs the person time or surprises them:
@@ -71,7 +73,8 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Quote: "The shim lives in the runner and the launcher. It uses only the change order API."
 - Quote: "The plan jobs and apply jobs are the job kinds of ADR 100 and ADR 190."
 - Effect: The change keeps per-unit jobs and entries, links each fan-out entry to the discovery job and requesting principal, and puts no run-all logic in the TFE-compatible adapter.
-- Conflict: none.
+- Quote: "No code lands before the project owner accepts RFC 115." (ADR 304, Consequences, line 131)
+- Conflict: the change adds code, and ADR 304 (Consequences, line 131) says that no code lands before the owner accepts RFC 115. RFC 115 is a draft. The change is blocked until the owner accepts it.
 
 **ADR 310: Run order, run options, per-run values, sources without git and state operations as jobs** (owner-tagged (all decisions)).
 
@@ -84,7 +87,7 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 ## Open questions
 
-none
+see RFC 115. The project owner decides each open question there. This change is not spec-ready until the owner accepts RFC 115.
 
 Questions considered and answered:
 

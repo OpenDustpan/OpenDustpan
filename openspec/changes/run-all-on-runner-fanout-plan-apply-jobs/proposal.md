@@ -43,6 +43,8 @@ Depends on:
 - run-all-on-runner-discovery
 - `run-all-on-runner-discovery` (the part before it in the split)
 
+Blocked on: RFC 115 (ADR 304 says no code lands before the owner accepts it).
+
 ## Usability
 
 Where the path still costs the person time or surprises them:
@@ -61,6 +63,16 @@ Each fact names its file, line and function on main. The change specifies only t
 ## ADR check
 
 Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the "Changed by" chain and the "Current rule" from `docs/adr/INDEX.md`. A decision is owner-tagged when its text carries "(owner)" or "(owner, ADR N)", or when the ADR records decisions of the project owner.
+
+**ADR 304: Native run-all: fan-out applies in milestone 9** (owner-tagged (all decisions)).
+
+- Decisions that apply: 5 (current), 6 (current), and the Consequences (line 131).
+- Changed by: ADR 310 changes decision 8. Chain to the end: ADR 310.
+- Current rule: this ADR, with ADR 310.
+- Quote: "The shim makes one job for each Terragrunt unit."
+- Quote: "No code lands before the project owner accepts RFC 115." (ADR 304, Consequences, line 131)
+- Effect: the change makes the fan-out of decision 5.
+- Conflict: the change adds code, and ADR 304 (Consequences, line 131) says that no code lands before the owner accepts RFC 115. RFC 115 is a draft. The change is blocked until the owner accepts it.
 
 **ADR 190: Change orders: an object above jobs** (owner-tagged: decision 5).
 
@@ -94,7 +106,7 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 ## Open questions
 
-none
+see RFC 115. The project owner decides each open question there. This change is not spec-ready until the owner accepts RFC 115.
 
 Questions considered and answered:
 

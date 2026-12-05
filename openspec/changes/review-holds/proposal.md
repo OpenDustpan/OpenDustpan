@@ -40,6 +40,8 @@ Depends on:
 
 - run-all-on-runner-fanout-plan-apply-jobs
 
+Blocked on: RFC 115 (ADR 304 says no code lands before the owner accepts it).
+
 ## Usability
 
 Where the path still costs the person time or surprises them:
@@ -68,11 +70,12 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Quote: "The shim makes one job for each Terragrunt unit."
 - Quote: "Each unit applies in its own apply job, with its own state version and its own history entry."
 - Effect: The change keeps the change order review rules of decision 2 for fan-out applies. The apply request reads the stored approvals and signatures of decision 5 and blocks each apply job start until that approved state holds.
-- Conflict: none.
+- Quote: "No code lands before the project owner accepts RFC 115." (ADR 304, Consequences, line 131)
+- Conflict: the change adds code, and ADR 304 (Consequences, line 131) says that no code lands before the owner accepts RFC 115. RFC 115 is a draft. The change is blocked until the owner accepts it.
 
 ## Open questions
 
-none
+see RFC 115. The project owner decides each open question there. This change is not spec-ready until the owner accepts RFC 115.
 
 Questions considered and answered:
 

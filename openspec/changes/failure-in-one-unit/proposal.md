@@ -48,6 +48,8 @@ Depends on:
 - record-names-cause
 - review-holds
 
+Blocked on: RFC 115 (ADR 304 says no code lands before the owner accepts it).
+
 ## Usability
 
 Where the path still costs the person time or surprises them:
@@ -73,11 +75,12 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Quote: "Each unit applies in its own apply job, with its own state version and its own history entry."
 - Quote: "A failure in one unit: what happens to the other units when one apply job fails."
 - Effect: The change keeps a failed apply on its own workspace with the prior current state version kept. It leaves the result for the units that did not fail to RFC 115.
-- Conflict: none.
+- Quote: "No code lands before the project owner accepts RFC 115." (ADR 304, Consequences, line 131)
+- Conflict: the change adds code, and ADR 304 (Consequences, line 131) says that no code lands before the owner accepts RFC 115. RFC 115 is a draft. The change is blocked until the owner accepts it.
 
 ## Open questions
 
-none
+see RFC 115. The project owner decides each open question there. This change is not spec-ready until the owner accepts RFC 115.
 
 Each question below has a provisional answer by the PM decision rule (a benchmark, no persona upset or an escape hatch, not wrong after a step back). The owner reviews them on 14 Nov. No provisional answer changes the words of an owner decision.
 

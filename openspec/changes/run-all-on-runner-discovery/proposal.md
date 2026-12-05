@@ -44,6 +44,8 @@ Out of scope:
 - Result of one failed unit on the other units
 - Local run-all and run-all in the CI of a team
 
+Blocked on: RFC 115 (ADR 304 says no code lands before the owner accepts it).
+
 ## Usability
 
 Where the path still costs the person time or surprises them:
@@ -64,11 +66,21 @@ Each fact names its file, line and function on main. The change specifies only t
 
 Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the "Changed by" chain and the "Current rule" from `docs/adr/INDEX.md`. A decision is owner-tagged when its text carries "(owner)" or "(owner, ADR N)", or when the ADR records decisions of the project owner.
 
-No ADR is touched.
+**ADR 304: Native run-all: fan-out applies in milestone 9** (owner-tagged (all decisions)).
+
+- Decisions that apply: 6 (current), 10 (current), and the Consequences (line 131).
+- Changed by: ADR 310 changes decision 8. Chain to the end: ADR 310.
+- Current rule: this ADR, with ADR 310.
+- Quote: "The discovery job is a job kind of the tool-neutral job model (ADR 100)."
+- Quote: "It holds one stored grant: `changeorder:author` on that namespace."
+- Quote: "Unit discovery: how the discovery job finds the Terragrunt units and maps each one to a unit of OpenDustpan."
+- Quote: "No code lands before the project owner accepts RFC 115." (ADR 304, Consequences, line 131)
+- Effect: decision 6 makes the discovery job a job kind with no unit and one stored grant, under which the job creates the change order of this job. Decision 10 leaves unit discovery to RFC 115.
+- Conflict: yes. The change decides unit discovery (a discovery record, references by workspace name, a limit of 200 units and a timeout of 300 seconds), which decision 10 leaves to RFC 115. The change has no job kind, no stored grant and no change order, which decision 6 requires. ADR 304 (Consequences, line 131) says that no code lands before the owner accepts RFC 115. The change is blocked until the owner accepts RFC 115.
 
 ## Open questions
 
-none
+see RFC 115. The project owner decides each open question there. This change is not spec-ready until the owner accepts RFC 115.
 
 Questions considered and answered:
 
