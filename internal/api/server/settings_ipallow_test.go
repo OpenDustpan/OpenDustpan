@@ -153,7 +153,7 @@ func (o overlayStore) Load(ctx context.Context, scope setting.Scope) (setting.St
 // states to the request path: a stored list that does not decode and a locked
 // switch. The checks of the value and the write refuse a hostile patch value
 // first, so the internal test of the check sends the other states. Each answer
-// is a 400 with the code ip-allowlist.empty-list. The locked-switch row is
+// is a 400 with the code of its row. The locked-switch row is
 // also an edit of a locked key: it must get the lock-out refusal, not the
 // locked conflict.
 func TestSettingsPatchRefusesAnIPAllowlistLockoutFromHostileState(t *testing.T) {
@@ -168,17 +168,30 @@ func TestSettingsPatchRefusesAnIPAllowlistLockoutFromHostileState(t *testing.T) 
 		stored map[string]string
 		static setting.Static
 		body   string
+		code   string
 	}{
 		{
 			"a stored list that does not decode, with a patch that turns the switch on",
 			map[string]string{ipallow.SettingInstallation: "not-a-cidr"},
 			nil,
 			`{"ipAllowlist.enabled":true}`,
+			"ip-allowlist.empty-list",
+		},
+		{
+			// A locked key other than the switch, with a list that leaves out the
+			// caller (198.51.100.7): the write is a lock-out and an edit of a
+			// locked key at once.
+			"a locked key other than the switch, with a list that leaves out the caller",
+			nil,
+			settingtest.StaticMap{settingtest.KeyLimit: settingtest.File("3")},
+			`{"` + settingtest.KeyLimit + `":4,"ipAllowlist.enabled":true,"ipAllowlist.installation":"203.0.113.0/24"}`,
+			"ip-allowlist.caller-not-listed",
 		},
 		{
 			"a locked switch that a patch turns off with no list",
 			nil, lockedOn,
 			`{"ipAllowlist.enabled":false,"ipAllowlist.installation":""}`,
+			"ip-allowlist.empty-list",
 		},
 	}
 
@@ -195,8 +208,8 @@ func TestSettingsPatchRefusesAnIPAllowlistLockoutFromHostileState(t *testing.T) 
 
 			wantSettingsStatus(t, r, http.StatusBadRequest)
 
-			if !strings.Contains(r.body, `"errorCode":"ip-allowlist.empty-list"`) {
-				t.Fatalf("body = %s, want ip-allowlist.empty-list", r.body)
+			if !strings.Contains(r.body, `"errorCode":"`+tt.code+`"`) {
+				t.Fatalf("body = %s, want %s", r.body, tt.code)
 			}
 
 			// A write that is a lock-out and also an edit of a locked key gets the
@@ -204,8 +217,8 @@ func TestSettingsPatchRefusesAnIPAllowlistLockoutFromHostileState(t *testing.T) 
 			// check runs before the write.
 			entries := serverEntries(t, e.st)
 			if len(entries) != 1 || entries[0].Outcome != audit.OutcomeDenied ||
-				entries[0].Reason != "ip-allowlist.empty-list" {
-				t.Fatalf("entries = %+v, want one denied entry with reason ip-allowlist.empty-list", entries)
+				entries[0].Reason != tt.code {
+				t.Fatalf("entries = %+v, want one denied entry with reason %s", entries, tt.code)
 			}
 		})
 	}

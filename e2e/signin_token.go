@@ -354,10 +354,45 @@ func (e *Env) FreshAdminMergePatch(ctx context.Context, tb testing.TB, path, ifM
 	return status, answer
 }
 
+// MergePatchRequest is one merge patch of a settings resource for
+// FreshAdminMergePatchFrom.
+type MergePatchRequest struct {
+	// Source is the local address that the request leaves from.
+	Source string
+	// Path is the settings resource.
+	Path string
+	// IfMatch is the revision of the resource.
+	IfMatch string
+	// Body is the merge patch.
+	Body string
+}
+
+// FreshAdminMergePatchFrom is FreshAdminMergePatch for a request that leaves
+// from the local address req.Source. The sign-in itself leaves from the default
+// address. A step uses it when the change must keep the caller inside an IP
+// allowlist: the refusal of a lock-out checks the address of the request.
+func (e *Env) FreshAdminMergePatchFrom(ctx context.Context, tb testing.TB, req MergePatchRequest) (int, string) {
+	tb.Helper()
+
+	status, _, answer := e.sendFreshAdminMergePatch(ctx, tb, req)
+
+	return status, answer
+}
+
 // freshAdminMergePatchHeader is FreshAdminMergePatch that also returns the
 // headers of the answer.
 func (e *Env) freshAdminMergePatchHeader(
 	ctx context.Context, tb testing.TB, path, ifMatch, body string,
+) (int, http.Header, string) {
+	tb.Helper()
+
+	return e.sendFreshAdminMergePatch(ctx, tb, MergePatchRequest{Source: "", Path: path, IfMatch: ifMatch, Body: body})
+}
+
+// sendFreshAdminMergePatch sends the merge patch. An empty req.Source keeps
+// the default address.
+func (e *Env) sendFreshAdminMergePatch(
+	ctx context.Context, tb testing.TB, req MergePatchRequest,
 ) (int, http.Header, string) {
 	tb.Helper()
 
@@ -368,13 +403,27 @@ func (e *Env) freshAdminMergePatchHeader(
 	browser := e.BrowserClient(tb)
 	csrf := e.signInAs(ctx, tb, browser, e.signInSubjectOf(ctx, tb, e.freshAdmin(ctx, tb)))
 
+	if req.Source != "" {
+		base, ok := browser.Transport.(*http.Transport)
+		if !ok {
+			tb.Fatal("the browser client has no HTTP transport")
+		}
+
+		transport := base.Clone()
+		//nolint:exhaustruct_v5 // The dialer sets only the source address; the rest stays zero.
+		transport.DialContext = (&net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(req.Source)}}).DialContext
+		browser.Transport = transport
+
+		defer transport.CloseIdleConnections()
+	}
+
 	header := sessionHeader(csrf)
 	header.Set("Content-Type", "application/merge-patch+json")
-	header.Set("If-Match", ifMatch)
+	header.Set("If-Match", req.IfMatch)
 	header.Set("Idempotency-Key", NewIdempotencyKey())
 
 	return e.browserDoHeader(ctx, tb, browser, browserRequest{
-		method: http.MethodPatch, target: e.URL + path, body: body, header: header,
+		method: http.MethodPatch, target: e.URL + req.Path, body: req.Body, header: header,
 	})
 }
 

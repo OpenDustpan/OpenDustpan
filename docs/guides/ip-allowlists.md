@@ -39,6 +39,11 @@ curl -si -X PATCH -H "Authorization: Bearer $TOKEN" \
   https://dustpan.example.com/api/dustpan/v1/settings
 ```
 
+The list must hold the address of the caller. In the example, send the request
+from `10.0.0.0/8`, from `2001:db8::/32` or from `192.0.2.7`, or add the address
+of the caller to the list. Otherwise the answer is `400` with the code
+`ip-allowlist.caller-not-listed`, and nothing changes.
+
 The caller needs `server:manage-settings`. The answer is `200` with the new
 resource and the new `ETag`. The change takes effect at once.
 
