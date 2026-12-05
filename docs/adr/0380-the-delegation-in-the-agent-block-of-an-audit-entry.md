@@ -2,6 +2,10 @@
 
 Status: accepted · 2026-11-15. Decided by the project owner
 
+Changed by:
+
+- ADR 402 changes decision 1: the seventh field of the agent block is `approvalID`, the ID of the object that allowed the step.
+
 Changes:
 
 - Changes ADR 126 decision 10: the agent block holds seven fields, with the delegation ID as the seventh. The rule that old entries hash as before goes.
