@@ -738,10 +738,11 @@ func openStagedAccess(ctx context.Context, path string) (*sql.DB, error) {
 	query.Set("_txlock", "immediate")
 	query.Add("_pragma", "busy_timeout(10000)")
 	query.Add("_pragma", "foreign_keys(on)")
+	query.Set("modeof", abs)
 
-	dsn := (&url.URL{Scheme: fileScheme, Path: abs, RawQuery: query.Encode()}).String()
+	dsn := (&url.URL{Scheme: fileScheme, Path: abs, RawQuery: encodeDSNQuery(query)}).String()
 
-	conn, err := sql.Open("sqlite3", dsn)
+	conn, err := openPrivate(dsn, abs)
 	if err != nil {
 		return nil, fmt.Errorf("open staged access tables: %w", backup.ErrExportRead)
 	}

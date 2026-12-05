@@ -547,7 +547,7 @@ func openDatabase(
 	query.Add("_pragma", fmt.Sprintf("wal_autocheckpoint(%d)", walAutoCheckpointFrames))
 	query.Add("_pragma", fmt.Sprintf("journal_size_limit(%d)", walJournalSizeLimitBytes))
 
-	dsn := (&url.URL{Scheme: fileScheme, Path: abs, RawQuery: query.Encode()}).String()
+	dsn := (&url.URL{Scheme: fileScheme, Path: abs, RawQuery: encodeDSNQuery(query)}).String()
 
 	// The driver sets the mode of an existing -wal file to the mode of the
 	// database file when it opens it. The check comes first, so that a wide
@@ -558,7 +558,7 @@ func openDatabase(
 		return nil, nil, err
 	}
 
-	conn, err := openGuardedFile(dsn, abs)
+	conn, err := openGuardedFile(dsn, abs, policy)
 	if err != nil {
 		return nil, nil, fmt.Errorf("open sqlite database: %w", err)
 	}

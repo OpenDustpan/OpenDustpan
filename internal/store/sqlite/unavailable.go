@@ -40,13 +40,13 @@ func translate(err error) error {
 
 // openGuarded opens dsn with a driver that translates its errors.
 func openGuarded(dsn string) (*sql.DB, error) {
-	return openGuardedFile(dsn, "")
+	return openGuardedFile(dsn, "", refuseWide)
 }
 
 // openGuardedFile opens dsn like openGuarded. With a path in dbPath, each new
-// connection first makes the missing -wal and -shm files of that database
-// with the mode of the database file (see makeSidecarFiles).
-func openGuardedFile(dsn, dbPath string) (*sql.DB, error) {
+// connection also runs the file mode layers of privateConnector, with policy,
+// for the database at dbPath.
+func openGuardedFile(dsn, dbPath string, policy widePolicy) (*sql.DB, error) {
 	probe, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite probe: %w", err)
@@ -58,26 +58,21 @@ func openGuardedFile(dsn, dbPath string) (*sql.DB, error) {
 		return nil, fmt.Errorf("close sqlite probe: %w", err)
 	}
 
-	return sql.OpenDB(guardedConnector{inner: inner, dsn: dsn, dbPath: dbPath}), nil
+	var connector driver.Connector = guardedConnector{inner: inner, dsn: dsn}
+
+	if dbPath != "" {
+		connector = privateConnector{inner: connector, dbPath: dbPath, policy: policy, makeSidecars: true}
+	}
+
+	return sql.OpenDB(connector), nil
 }
 
 type guardedConnector struct {
-	inner  driver.Driver
-	dsn    string
-	dbPath string
+	inner driver.Driver
+	dsn   string
 }
 
 func (c guardedConnector) Connect(context.Context) (driver.Conn, error) {
-	// The ncruces driver makes the -wal and -shm files itself, with mode 0666
-	// narrowed by the umask. SQLite with its own file layer makes them with
-	// the mode of the database file. The store makes them first, so no file
-	// exists with a wider mode, not even for a moment.
-	if c.dbPath != "" {
-		if err := makeSidecarFiles(c.dbPath); err != nil {
-			return nil, err
-		}
-	}
-
 	conn, err := c.inner.Open(c.dsn)
 	if err != nil {
 		return nil, translate(err)

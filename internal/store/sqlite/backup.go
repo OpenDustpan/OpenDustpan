@@ -1125,12 +1125,13 @@ func openSnapshot(ctx context.Context, path string) (*sql.DB, error) {
 
 	query := url.Values{}
 	query.Set(dsnModeKey, "ro")
+	query.Set("modeof", abs)
 	query.Add("_pragma", "query_only(on)")
 	query.Add("_pragma", "busy_timeout(10000)")
 
-	dsn := (&url.URL{Scheme: fileScheme, Path: abs, RawQuery: query.Encode()}).String()
+	dsn := (&url.URL{Scheme: fileScheme, Path: abs, RawQuery: encodeDSNQuery(query)}).String()
 
-	conn, err := sql.Open("sqlite3", dsn)
+	conn, err := openPrivate(dsn, abs)
 	if err != nil {
 		return nil, fmt.Errorf("open backup snapshot: %w", err)
 	}

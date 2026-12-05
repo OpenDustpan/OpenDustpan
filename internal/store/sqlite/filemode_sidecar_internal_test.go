@@ -1,18 +1,25 @@
 package sqlite
 
 import (
+	"database/sql"
 	"errors"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"syscall"
+	"strings"
 	"testing"
 )
 
 // The ncruces driver makes a -wal or -shm file with mode 0666 narrowed by the
 // umask. These tests send hostile input to each layer that keeps the files
 // private, as if the other layers did not exist.
+//
+// The wiring tests (the tests of Open and openDatabase that check the modes of
+// the -wal and -shm files that SQLite makes) fail without the layers only when
+// the umask of the process is 022, and CI uses 022. With umask 077 the umask
+// alone makes the files private, so such a test passes without the layers. The
+// tests do not call syscall.Umask: it changes the umask of the whole process,
+// and the parallel tests share it.
 
 func writeDatabaseStub(t *testing.T) string {
 	t.Helper()
@@ -183,67 +190,197 @@ func TestModeOfParameterGivesWALFileDatabaseMode(t *testing.T) {
 	}
 }
 
-// umaskChildEnv marks the child process of
-// TestSidecarFilesUnderUmask022. The umask belongs to the process, so the test
-// sets it in a child process and the parallel tests of this process keep theirs.
-const umaskChildEnv = "OPENDUSTPAN_TEST_UMASK_CHILD"
-
-// With umask 022 the driver alone makes -wal and -shm with mode 0644. After
-// Open and some writes the files must have no group or other bits.
-func TestSidecarFilesUnderUmask022(t *testing.T) {
-	if _, child := os.LookupEnv(umaskChildEnv); child {
-		checkSidecarFilesUnderUmask(t)
-
-		return
-	}
-
+// Layer: the check after the connect (privateConnector), alone. The DSN has no
+// modeof parameter, so the driver keeps the mode of an existing -wal file, and
+// the connector does not tighten it: the new connection fails with ErrFileMode.
+func TestPrivateConnectorRefusesWideSidecarFile(t *testing.T) {
 	t.Parallel()
 
-	exe, err := os.Executable()
+	path := writeDatabaseStub(t)
+	dsn := (&url.URL{
+		Scheme:   fileScheme,
+		Path:     path,
+		RawQuery: url.Values{"_pragma": {"journal_mode(wal)"}}.Encode(),
+	}).String()
+
+	// The first connection makes the -wal and -shm files, and stays open.
+	first, err := openPrivate(dsn, path)
 	if err != nil {
-		t.Fatalf("executable: %v", err)
+		t.Fatalf("openPrivate: %v", err)
 	}
 
-	//nolint:gosec // The test starts its own test binary.
-	cmd := exec.CommandContext(t.Context(), exe, "-test.run", "^TestSidecarFilesUnderUmask022$", "-test.count=1")
-	cmd.Env = append(os.Environ(), umaskChildEnv+"=1")
+	t.Cleanup(func() {
+		if closeErr := first.Close(); closeErr != nil {
+			t.Logf("close: %v", closeErr)
+		}
+	})
 
-	if out, runErr := cmd.CombinedOutput(); runErr != nil {
-		t.Fatalf("child with umask 022: %v\n%s", runErr, out)
+	if _, execErr := first.ExecContext(t.Context(), "CREATE TABLE t (id INTEGER)"); execErr != nil {
+		t.Fatalf("create table: %v", execErr)
+	}
+
+	//nolint:gosec // The test needs a wide file.
+	if chmodErr := os.Chmod(path+shmSuffix, 0o644); chmodErr != nil {
+		t.Fatalf("chmod shm: %v", chmodErr)
+	}
+
+	second, err := openPrivate(dsn, path)
+	if err != nil {
+		t.Fatalf("openPrivate: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if closeErr := second.Close(); closeErr != nil {
+			t.Logf("close: %v", closeErr)
+		}
+	})
+
+	if pingErr := second.PingContext(t.Context()); !errors.Is(pingErr, ErrFileMode) {
+		t.Fatalf("connect with a wide -shm file = %v, want ErrFileMode", pingErr)
+	}
+
+	if got := sidecarModeOf(t, path+shmSuffix).Perm(); got != 0o644 {
+		t.Fatalf("-shm mode = %04o, want 0644: the connector must not change a file", got)
 	}
 }
 
-func checkSidecarFilesUnderUmask(t *testing.T) {
+func requireNoError(t *testing.T, what string, err error) {
 	t.Helper()
 
-	syscall.Umask(0o022)
-
-	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
-		t.Fatalf("resolve temp dir: %v", err)
+		t.Fatalf("%s: %v", what, err)
 	}
+}
 
-	path := filepath.Join(dir, "dustpan.db")
+// requirePrivateFiles checks that each of the database files that exists has
+// no group or other bits.
+func requirePrivateFiles(t *testing.T, path string) {
+	t.Helper()
 
-	st, err := Open(t.Context(), path)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
+	for _, file := range databaseFiles(path) {
+		if _, err := os.Lstat(file); err != nil {
+			continue
+		}
+
+		if got := sidecarModeOf(t, file).Perm(); got&groupOtherBits != 0 {
+			t.Errorf("%s mode = %04o, want no group or other bits", file, got)
+		}
 	}
+}
 
-	for range 3 {
-		_, err := st.conn.ExecContext(t.Context(), "CREATE TABLE IF NOT EXISTS umask_probe (id INTEGER)")
-		if err != nil {
-			t.Fatalf("write: %v", err)
+// The DSN holds the database path in the URL path and in the modeof
+// parameter. A path with a character that has a meaning in a URL must open the
+// file at that path, and no other file, with private files.
+func TestOpenPathsWithURLCharacters(t *testing.T) {
+	t.Parallel()
+
+	names := []string{"a?b.db", "a&b.db", "a=b.db", "a%b.db", "a%20b.db", "a#b.db", "a b.db", "a+b.db", "100%.db"}
+
+	for _, name := range names {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			dir, err := filepath.EvalSymlinks(t.TempDir())
+			requireNoError(t, "resolve temp dir", err)
+
+			path := filepath.Join(dir, name)
+
+			st, err := Open(t.Context(), path)
+			requireNoError(t, "Open", err)
+
+			_, err = st.conn.ExecContext(t.Context(), "CREATE TABLE t (id INTEGER)")
+			requireNoError(t, "write", err)
+
+			requirePrivateFiles(t, path)
+			requireNoError(t, "close", st.Close())
+
+			entries, err := os.ReadDir(dir)
+			requireNoError(t, "read dir", err)
+
+			for _, entry := range entries {
+				if !strings.HasPrefix(entry.Name(), name) {
+					t.Errorf("unexpected file %q beside the database %q", entry.Name(), name)
+				}
+			}
+		})
+	}
+}
+
+// makeWALFile makes the staged file at a new path a database in WAL mode, as a
+// restore copy can be, with no sidecar files.
+func makeWALFile(t *testing.T) string {
+	t.Helper()
+
+	path, err := snapshotPath(t.TempDir())
+	requireNoError(t, "snapshotPath", err)
+
+	prep, err := openGuarded("file:" + path + "?_pragma=journal_mode(wal)")
+	requireNoError(t, "prepare", err)
+
+	_, err = prep.ExecContext(t.Context(), "CREATE TABLE namespaces (id INTEGER)")
+	requireNoError(t, "prepare table", err)
+	requireNoError(t, "prepare close", prep.Close())
+
+	for _, name := range databaseFiles(path)[1:] {
+		if err := os.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("remove %s: %v", name, err)
 		}
 	}
 
-	for _, name := range databaseFiles(path) {
-		if got := sidecarModeOf(t, name).Perm(); got&groupOtherBits != 0 {
-			t.Errorf("%s mode = %04o under umask 022, want no group or other bits", name, got)
-		}
+	return path
+}
+
+// Layers of the other openers (openSnapshot, openStagedAccess): a staged file
+// in WAL mode gets private -wal and -shm files, and a wide file that was there
+// fails the open. The file stays as it was.
+func TestStagedOpenersKeepSidecarFilesPrivate(t *testing.T) {
+	t.Parallel()
+
+	openers := map[string]func(path string) (*sql.DB, error){
+		"openSnapshot":     func(path string) (*sql.DB, error) { return openSnapshot(t.Context(), path) },
+		"openStagedAccess": func(path string) (*sql.DB, error) { return openStagedAccess(t.Context(), path) },
 	}
 
-	if err := st.Close(); err != nil {
-		t.Fatalf("close: %v", err)
+	for name, open := range openers {
+		t.Run(name+" makes private files", func(t *testing.T) {
+			t.Parallel()
+
+			path := makeWALFile(t)
+
+			conn, err := open(path)
+			requireNoError(t, "open", err)
+
+			var count int64
+
+			requireNoError(t, "read", conn.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM namespaces").Scan(&count))
+			requirePrivateFiles(t, path)
+			requireNoError(t, "close", conn.Close())
+		})
+
+		t.Run(name+" refuses a wide file", func(t *testing.T) {
+			t.Parallel()
+
+			path := makeWALFile(t)
+
+			//nolint:gosec // The test needs a wide file.
+			requireNoError(t, "write shm", os.WriteFile(path+shmSuffix, nil, 0o644))
+			//nolint:gosec // The test needs a wide file.
+			requireNoError(t, "chmod shm", os.Chmod(path+shmSuffix, 0o644))
+
+			conn, err := open(path)
+			if err == nil {
+				err = conn.PingContext(t.Context())
+
+				requireNoError(t, "close", conn.Close())
+			}
+
+			if err == nil {
+				t.Fatal("open with a wide -shm file succeeded")
+			}
+
+			if got := sidecarModeOf(t, path+shmSuffix).Perm(); got != 0o644 {
+				t.Fatalf("-shm mode = %04o, want 0644: the opener must not change a file", got)
+			}
+		})
 	}
 }
