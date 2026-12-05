@@ -3,7 +3,7 @@ rfc: 4
 title: What sits under a namespace
 status: discussing
 created: 2026-10-10
-adr: 51, 61           # the collection part only
+adr: 51, 61, 408      # the collection part, environments, views and ownership
 ---
 
 # RFC 4. What sits under a namespace
@@ -263,4 +263,17 @@ questions for collections", under the delegation of the owner. To move a unit,
 a person needs rights on the unit, on the old collection and on the target
 collection. A stack-name pattern of a placement rule is a glob with `*`. A
 change to a placement rule does not change units that exist.
+
+Owner decisions on 2026-12-05, recorded as [ADR 408](../adr/0408-environment-labels-one-namespace-per-view-group-ownership-and-audit-retention.md):
+
+- Decision 1: an environment is a label with a reserved key, not an object of
+  its own. The promotion paths of RFC 55 give the order. This answers "Is
+  environment a concept of its own, or only a tag?"
+- Decision 2: no view reads more than one namespace, for any principal. The
+  one exception is the remote read of outputs through output sharing. This
+  answers "Can a view span namespaces?"
+- Decisions 3 and 4: a group owns units through an ownership grant. A group
+  has owners through an ownership grant too. This answers "Do teams own
+  units directly, or through a group?"
+
 The rest of this RFC has no outcome yet.

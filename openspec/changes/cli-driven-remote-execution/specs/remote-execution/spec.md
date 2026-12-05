@@ -42,11 +42,11 @@ When the Developer runs tofu plan on a workspace with `execution-mode` `agent`, 
 
 ### Requirement: Pool required
 
-When the workspace sets `execution-mode` `agent` but the namespace has no runner pool, the server SHALL refuse the run.
+When the workspace sets `execution-mode` `agent` but the namespace has no runner pool with the purpose `jobs`, the server SHALL refuse the run with 409 and the error code `runner.pool-required` and SHALL start no job.
 
 #### Scenario: Missing pool refused
-- **WHEN** the namespace has no runner pool
-- **THEN** the server refuses the run with a JSON:API error that names the runner pool.
+- **WHEN** the namespace has no runner pool for jobs
+- **THEN** the server refuses the run with 409 and a JSON:API error with the code `runner.pool-required` and the meta args `purpose` with the value `jobs` and `feature` with the value `remote-plans`, and starts no job.
 
 ### Requirement: Gate refusal ends errored
 

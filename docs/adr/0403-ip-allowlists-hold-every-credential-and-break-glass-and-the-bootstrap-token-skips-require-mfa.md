@@ -45,3 +45,12 @@ Designed against these, as a comparison only, never a compliance claim:
 - An inbound forge webhook carries no credential of a principal. It keeps its signature checks (ADR 271), and this ADR does not change it.
 - The guide for IP allowlists tells the administrator what to do before the feature goes on. The administrator puts the networks of runners, SCIM clients and workloads in the lists.
 - The bootstrap admin token keeps its own controls. These are one use, an audit entry for each use, and the retire step of ADR 53 decision 9.
+- The namespace gate on main exempts the bootstrap admin token by default. The change that implements decision 2 removes that exemption.
+
+## Changelog
+
+- 2026-12-05, consequence item (ADR 365): the "Consequences" section gets the
+  item on the namespace gate and the bootstrap admin token. No word of a
+  decision changes. The item records the state of the code on main: the
+  namespace gate exempts the bootstrap admin token unless its option includes
+  it. Decision 2 (owner) puts the bootstrap admin token in the lists.

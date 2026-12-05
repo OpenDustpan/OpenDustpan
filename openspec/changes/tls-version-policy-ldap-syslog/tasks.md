@@ -1,6 +1,6 @@
 ## 0. Check against the code first
 
-- [ ] 0.1 Check the code first. Read each fact of "What main lacks" and run its proof command. Check: the pull request body lists the differences between this text and the code.
+- [ ] 0.1 Check the code first. Read each fact of "What main lacks" and run its proof command. The facts name `internal/ldapauth/conn.go`, `pkg/logsink/syslog/syslog.go` and `cmd/opendustpan/auditsinks.go`. Check: the pull request body lists the differences between this text and the code.
 
 ## 1. Failing tests
 
@@ -27,7 +27,7 @@ Each security test below sends hostile input to one layer, as if the other layer
   - `internal/signinsvc/password_ldap_test.go`.
   - `internal/api/server/passwordsignin_test.go`.
   Check: the tests of task 1.1 pass, and `go vet ./...` passes.
-- [ ] 2.2 SECURITY. In `pkg/logsink/syslog/syslog.go`, use TLS 1.3 when the sink has no TLS configuration. Keep the floor of TLS 1.2 for a given configuration. Update the doc comment of the TLS configuration field. In `cmd/opendustpan/auditsinks.go`, give the syslog TLS function the policy from the egress options of the sink configuration. Set the minimum version from the policy for the host and port of the sink URL. Check: the tests of task 1.2 pass. `go vet -tags e2e ./...` passes, because `e2e/sinks.go` builds a syslog configuration.
+- [ ] 2.2 SECURITY. In `pkg/logsink/syslog/syslog.go`, use TLS 1.3 when the sink has no TLS configuration. Keep the floor of TLS 1.2 for a given configuration. Update the doc comment of the TLS configuration field. In `cmd/opendustpan/auditsinks.go`, give the syslog TLS function the policy from the egress options of the sink configuration. Set the minimum version from the policy for the host and port of the sink URL. No route: the test calls the syslog sink and the TLS function only. Check: the tests of task 1.2 pass. `go vet -tags e2e ./...` passes, because `e2e/sinks.go` builds a syslog configuration.
 - [ ] 2.3 Write the NEW guide `docs/guides/allow-tls12-one-directory-server.md`. It gives the error that the operator sees and the one setting. It gives the exact key form with the default ports 636 and 389. It states the risk of TLS 1.2 and how to remove the key. Add it to `docs/commands-pending-pages.txt`, like `docs/guides/ldap-sign-in.md`. Change the TLS section of `docs/guides/ldap-sign-in.md` to say TLS 1.3 and to link the guide. Check: `make docs-lint` passes.
-- [ ] 2.4 Add LDAP and syslog to the list of covered connections on the reference page of the change tls-version-policy-core. Check: `make docs-lint` passes.
-- [ ] 2.5 Run `make test-changed`. Check: it passes. The pull request body lists each mutant and the test that kills it.
+- [ ] 2.4 Add LDAP and syslog to the list of covered connections on the reference page `docs/reference/tls.md` (NEW in the change tls-version-policy-core). Check: `make docs-lint` passes.
+- [ ] 2.5 Run the fast checks of the change with `make test-changed`. It covers `internal/ldapauth/conn.go` and the other files of this change. Check: it passes. The pull request body lists each mutant and the test that kills it.

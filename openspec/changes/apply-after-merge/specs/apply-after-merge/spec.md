@@ -107,3 +107,11 @@ If the forge no longer serves the pinned merge commit sha at checkout, then the 
 #### Scenario: Pinned commit gone at checkout
 - **WHEN** the forge no longer serves the pinned merge commit sha at checkout
 - **THEN** the job ends as failed and names the missing commit sha
+
+### Requirement: Merge without a runner pool
+
+When the server receives a merged pull request event and the namespace of a touched unit has no runner pool with the purpose `jobs`, the server SHALL start no apply job for that unit and SHALL write an audit entry with the code `runner.pool-required`.
+
+#### Scenario: No runner pool when due
+- **WHEN** the namespace of a touched unit has no runner pool for jobs and a merged pull request event arrives
+- **THEN** the server starts no job, writes an audit entry with the code `runner.pool-required`, and names the unit and the merge commit sha in the audit entry.

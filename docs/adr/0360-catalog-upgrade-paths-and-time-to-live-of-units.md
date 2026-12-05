@@ -2,6 +2,10 @@
 
 Status: accepted · 2026-11-07. Records decisions 14.1 and 43.1 of the project owner of 18 October 2026
 
+Changed by:
+
+- ADR 407 extends decision 2: `afterDestroy` has no default, the namespace maximum holds for everyone, and a time to live needs a runner.
+
 Changes:
 
 - Extends ADR 112: a request upgrades by three paths, and a time to live is a unit setting. This answers two open questions of ADR 112 in part.

@@ -3,7 +3,7 @@ rfc: 19
 title: Users, teams and roles
 status: discussing
 created: 2026-10-10
-adr: 52, 222, 223, 313, 404
+adr: 52, 222, 223, 313, 404, 407
 ---
 
 # RFC 19. Users, teams and roles
@@ -389,5 +389,12 @@ decision 1: a group cannot be a member of another group. A group holds only
 principals. This answers "Can a group be a member of another group?". A
 directory group that holds other groups still gives a flat list of
 principals.
+
+Owner decision on 2026-12-05, recorded as [ADR 407](../adr/0407-namespace-roles-token-policy-ephemeral-units-previews-promotions-and-upgrade-offers.md) decision 1: a namespace
+administrator with `namespace:manage-roles` makes custom roles of the
+namespace, in both homes. Such a role holds only actions on objects inside
+the namespace. A custom role of the installation needs
+`installation:manage-roles`. This answers "Which administrators can make
+custom roles, and can a custom role belong to one namespace?"
 
 The other questions in "Open questions" have no outcome yet.

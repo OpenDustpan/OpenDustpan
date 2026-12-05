@@ -35,3 +35,19 @@ When a principal without the manage action on the unit saves a trigger, the serv
 #### Scenario: Create without grant
 - **WHEN** a principal without the manage action creates a trigger
 - **THEN** the server refuses with 403 and writes a denial audit entry
+
+### Requirement: Refuse a trigger without a runner pool
+
+When a principal saves, enables or fires a trigger of a unit in a namespace that has no runner pool with the purpose `jobs`, the server SHALL refuse the request with 409 and the error code `runner.pool-required` and SHALL store no trigger change and start no job.
+
+#### Scenario: No runner pool refused
+- **WHEN** a principal saves or fires a trigger in a namespace with no runner pool for jobs
+- **THEN** the server answers 409 with the code `runner.pool-required` and the errorArgs `purpose` with the value `jobs` and `feature` with the value `run-triggers`, and stores no trigger change and starts no job.
+
+### Requirement: Trigger start without a runner pool
+
+When an enabled trigger fires without a person and the namespace has no runner pool with the purpose `jobs`, the server SHALL keep the trigger as it is and SHALL write an audit entry with the code `runner.pool-required`.
+
+#### Scenario: No runner pool when due
+- **WHEN** the last runner pool for jobs of the namespace was deleted and an enabled trigger fires without a person
+- **THEN** the server starts no job, writes an audit entry with the code `runner.pool-required`, and names the trigger in the audit entry.

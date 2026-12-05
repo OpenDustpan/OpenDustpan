@@ -1,5 +1,5 @@
 ---
-version: 5
+version: 6
 ---
 
 Roadmap: `docs/roadmap.md:367` (Ephemeral units).
@@ -22,6 +22,7 @@ Errors the person may hit, and the one command that helps:
 | Create without a time to live fails with 422 time-to-live required. | The server refuses the request and names the field. Run the create call again with a time to live inside the maximum. | `POST /api/dustpan/v1/namespaces/{namespace}/units` |
 | Extend past the maximum fails with 422 time-to-live past maximum. | The server refuses the extension and names the maximum. Run the extend call again with a smaller value. | `POST /api/dustpan/v1/namespaces/{namespace}/units/{unit}/extend` |
 | Destroy with an unmet approval rule waits with 409 approval wait on the destroy action. | The server holds the destroy in approval wait and names the review request. Approve the review request, then check the job status. | `GET /api/dustpan/v1/namespaces/{namespace}/units/{unit}` |
+| Create of an ephemeral unit fails with 409 `runner.pool-required`. | The namespace has no runner pool for jobs, so the server cannot destroy the unit at expiry. Make a pool, then create the unit again. | `POST /api/dustpan/v1/namespaces/{namespace}/runner-pools` |
 
 Evidence for the claims above:
 
@@ -87,5 +88,6 @@ Questions considered and answered:
 - How does the destroy at expiry run and where does approval wait apply? Pack lists e2e/jobs_api_test.go and e2e/approval_rules_test.go with no ephemeral file. The destroy reuses the job path and waits on the review request of the unit. This change adds no approvals route.
 - Can a unit be extended after expiry processing started? Extend is allowed before the destroy job is created, including during approval wait. After the commit, extend is refused with 409.
 - What stops an endless destroy retry and a double tick on several replicas? At most 5 destroy attempts with exponential backoff, then state expiry-failed with an alert. The expiry tick takes the unit row lock so one replica wins.
+- Is the feature available in a namespace with no runner pool? No. Owner decision Q43-3 of 5 Dec 2026 (ADR 407, open in another pull request): a feature that needs the server to act is not available without runners, and the API says why. The refusal uses the NEW code `runner.pool-required` (design.md, "Runner pool required").
 
 Drafted by the spec factory of the spec compiler from the roadmap, the issues and the ADRs. Every quote, path and ADR citation was checked by code.
