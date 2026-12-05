@@ -29,6 +29,47 @@ An unexported coverProof type with a constructor that returns a value only when 
 
 The store method CreateGrant keeps its signature on main: `CreateGrant(ctx, g Grant, fence, e, check GrantCheck) error`, with the grant as a value parameter. The cover check inside the transaction runs in the existing `GrantCheck` callback (pkg/access/access.go), which CreateGrant calls with the reads of its write transaction. No pointer to the grant is added, so no referrer of CreateGrant changes. This change adds no store column, no backup or restore change, no field on the grant and no e2e step. The change store-approved-reach-of-grant has them.
 
+### Member add contract
+
+On main, `MemberStore.AddMember(ctx, m Membership, e audit.Entry, more MemberAudit) error` (pkg/principal/store.go:173) has no check in its transaction. `Service.AddMember` (pkg/principal/service.go:581-652) checks the reach of the group before the transaction and calls the store at line 642. The postgres store (internal/store/postgres/principals.go:527-568) and the SQLite store (internal/store/sqlite/principals.go:599) insert with no cover read. The `MemberAudit` argument runs in the transaction, but it is for the audit changes only.
+
+Decision: a required check callback on the store method, the same form as `GrantCheck` on `CreateGrant`. Two other forms were rejected. A check that runs through `MemberAudit` puts authorization into an audit hook, so a caller that passes nil for the audit also skips the check. A second method `AddMemberChecked` keeps the unchecked method as a write path. With a required argument, the compiler finds every caller, and the store refuses a nil check, so no write path skips the check. Benchmark: the grant path of this code base (`GrantCheck`, pkg/access/access.go:611-620), and check-then-act in one transaction under the lock that every writer of the checked data takes.
+
+pkg/access imports pkg/principal, so pkg/principal cannot name `access.GrantReads`. The port is:
+
+```go
+// MemberCheck is a rule that a member add runs in its own transaction,
+// before the write changes anything. The store runs it after the write
+// holds its locks and after it finds the group and the principal, and
+// before the insert and the append of the audit entry. r reads in that
+// transaction, as the reads of a GrantCheck do. The value r also
+// implements access.GrantReads on the same transaction. An error refuses
+// the write: the write changes nothing and returns that error.
+type MemberCheck func(ctx context.Context, r GroupReads) error
+
+// AddMember persists m. [errors as on main] It runs check as a MemberCheck
+// runs. When check is nil, it returns ErrInvalid and writes nothing. When
+// more is not nil, it runs more after check, in the same transaction, and
+// adds the changes that more returns to e before it appends e. An error
+// from check or from more refuses the write.
+AddMember(ctx context.Context, m Membership, e audit.Entry, check MemberCheck, more MemberAudit) error
+```
+
+The order in the transaction is: the locks of design decision 2, the read of the group and the principal (`ErrNotFound`, `ErrManagedByDirectory`), `check`, `more`, the insert (`ErrAlreadyExists`), the append of the audit entry. Both stores give `check` the `grantReads` value of the transaction (`grantReads{q: q}`), which implements `access.GrantReads` and `principal.GroupReads` in both stores now (internal/store/sqlite/access.go:63-64, internal/store/postgres/access.go:60-61).
+
+The check comes from pkg/access. The port `principal.GroupReach` (pkg/principal/service.go:31) gets a second method:
+
+```go
+// GroupReachCheck returns the MemberCheck that a member add to the group
+// groupID, by caller, runs in its write: the check of CheckGroupReach,
+// with the reads of the transaction.
+GroupReachCheck(caller identity.Principal, groupID string) MemberCheck
+```
+
+`access.Service.GroupReachCheck` reads the grants of the group, their roles and the reach of each target with `s.within`, as `grantCheck` does (pkg/access/check.go:139), and builds the coverProof. When r does not implement `access.GrantReads`, it refuses with an error that wraps `identity.ErrDenied`. `principal.Service.AddMember` passes `s.groupReach.GroupReachCheck(caller, groupID)`. When `s.groupReach` is nil, it passes a check that allows an administrator only, as `checkGroupReach` does before the write (pkg/principal/service.go:965). The check before the transaction stays.
+
+Scope of the signature change: the two stores, `principal.Service.AddMember`, the port `principal.GroupReach` and its implementers (`access.Service`; the fakes `fakeReach` in pkg/principal/guard_test.go:60 and `allowAllReach` in internal/api/server/principals_test.go:1727), the fake stores (`memberAddSpy` in pkg/principal/agent_member_test.go:23, `memberStore` and `captureMemberStore` in pkg/principal/member_test.go:31 and :61), and every direct caller of the store method in the suites (`rg -n '\.AddMember\(' pkg internal cmd`). A suite that adds a member through the store, not to test the check, passes an allow check that it declares in its own file. No package exports an allow-all `MemberCheck`. The group claim path (`claimTx.AddMember` in internal/store/postgres/group_claims.go:258 and internal/store/sqlite/group_claims.go:275) is a different method with no caller reach. It is not in the scope of this change.
+
 ## Risks
 
 - The reach function can differ between paths. One shared function and one proof type prevent it.
@@ -39,6 +80,7 @@ The store method CreateGrant keeps its signature on main: `CreateGrant(ctx, g Gr
 | Layer | Guard | Hostile test |
 | --- | --- | --- |
 | port adapter | The store checks the proof and the fence in the write transaction and fails closed. | Write through the adapter with a missing proof. Expect refusal and no row. |
+| port adapter (member add) | `AddMember` refuses a nil `MemberCheck` with `ErrInvalid`, and runs the check before the insert in the write transaction. | Call `AddMember` with a nil check, and with a check that returns an error. Expect the error, no membership and no audit entry. |
 | service | The service builds the proof and refuses when cover fails. | Remove the check. The tests for a non-covering caller and for concurrent writes fail. |
 | HTTP handler | The handler maps the sentinels to 403. | Send a refused grant and a refused member add. Expect 403. |
 
