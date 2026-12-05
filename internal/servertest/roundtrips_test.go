@@ -1196,7 +1196,9 @@ func requestFlows() []requestFlow {
 		}},
 		// The budget is 14. The publish reads the staged files from the blob
 		// store, unpacks the archive and writes the release with its audit entry.
-		{"registry publish", 14, func(h *rtHarness) {
+		// The check of the namespace object reads the reach setting once, which
+		// adds reachSettingReadTrips.
+		{"registry publish", 14 + reachSettingReadTrips, func(h *rtHarness) {
 			req := h.stageRelease()
 			h.measure(func() { h.call(http.MethodPut, req.path, req.body, http.StatusOK) })
 		}},
