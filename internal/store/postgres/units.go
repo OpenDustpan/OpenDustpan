@@ -104,24 +104,24 @@ func (s *Store) UnitObjects(ctx context.Context, ids []string) (map[string]ident
 		return out, nil
 	}
 
-	if err := s.unitStacks(ctx, stacks, out); err != nil {
+	if err := unitStacksWith(ctx, s.queries, stacks, out); err != nil {
 		return nil, err
 	}
 
-	if err := s.unitWorkspaces(ctx, workspaces, out); err != nil {
+	if err := unitWorkspacesWith(ctx, s.queries, workspaces, out); err != nil {
 		return nil, err
 	}
 
 	return out, nil
 }
 
-// unitStacks puts the unit reference of each stack with an ID in ids in out.
-func (s *Store) unitStacks(ctx context.Context, ids []string, out map[string]identity.Object) error {
+// unitStacksWith puts the unit reference of each stack with an ID in ids in out.
+func unitStacksWith(ctx context.Context, q *db.Queries, ids []string, out map[string]identity.Object) error {
 	if len(ids) == 0 {
 		return nil
 	}
 
-	rows, err := s.queries.UnitStacksByIDs(ctx, ids)
+	rows, err := q.UnitStacksByIDs(ctx, ids)
 	if err != nil {
 		return fmt.Errorf("read stacks of grants: %w", err)
 	}
@@ -138,14 +138,14 @@ func (s *Store) unitStacks(ctx context.Context, ids []string, out map[string]ide
 	return nil
 }
 
-// unitWorkspaces puts the unit reference of each workspace with an ID in ids
+// unitWorkspacesWith puts the unit reference of each workspace with an ID in ids
 // in out.
-func (s *Store) unitWorkspaces(ctx context.Context, ids []string, out map[string]identity.Object) error {
+func unitWorkspacesWith(ctx context.Context, q *db.Queries, ids []string, out map[string]identity.Object) error {
 	if len(ids) == 0 {
 		return nil
 	}
 
-	rows, err := s.queries.UnitWorkspacesByIDs(ctx, ids)
+	rows, err := q.UnitWorkspacesByIDs(ctx, ids)
 	if err != nil {
 		return fmt.Errorf("read workspaces of grants: %w", err)
 	}

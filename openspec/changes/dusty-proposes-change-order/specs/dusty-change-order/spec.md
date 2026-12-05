@@ -1,23 +1,23 @@
 ## ADDED Requirements
 
-### Requirement: dusty-writes-a-draft-under-a-delegation
+### Requirement: dusty-writes-a-draft-in-a-session
 
-When Dusty acts under a live delegation that covers the unit, the server SHALL store a draft that names the person, the agent and the delegation, and SHALL NOT treat the draft as a change order.
+When Dusty acts in a live Dusty session and the check order allows the draft write for the unit, the server SHALL store a draft that names the person, the agent, the session and the approval ID, and SHALL NOT treat the draft as a change order.
 
-#### Scenario: draft-under-a-live-delegation
-- **WHEN** Dusty writes a draft for a unit that the delegation covers
-- **THEN** the draft names the person, the agent and the delegation, and no change order exists
+#### Scenario: draft-in-a-live-session
+- **WHEN** Dusty writes a draft for a unit and an approval of the person allows it
+- **THEN** the draft names the person, the agent, the session and the approval ID, and no change order exists
 
-### Requirement: ended-or-uncovering-delegation-refuses-the-draft
+### Requirement: a-refused-check-refuses-the-draft
 
-If the delegation has ended or does not cover the unit, then the server SHALL refuse the draft and SHALL store nothing.
+If the session has ended, or the check order does not give allow for the unit, then the server SHALL refuse the draft and SHALL store nothing.
 
-#### Scenario: ended-delegation
-- **WHEN** Dusty drafts after the delegation ended
-- **THEN** the server refuses the draft with `delegation.ended` and stores nothing
+#### Scenario: ended-session
+- **WHEN** Dusty drafts after the session ended and nobody can answer
+- **THEN** the server refuses the draft with `approval-unavailable` and stores nothing
 
-#### Scenario: unit-not-covered
-- **WHEN** Dusty drafts for a unit that the delegation does not cover
+#### Scenario: unit-denied
+- **WHEN** Dusty drafts for a unit that a deny rule or the ceiling refuses
 - **THEN** the server refuses the draft and stores nothing
 
 ### Requirement: draft-once-for-one-key
