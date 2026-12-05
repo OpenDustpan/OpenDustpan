@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -58,6 +59,7 @@ type grantReads struct {
 
 var (
 	_ access.GrantReads    = grantReads{q: nil}
+	_ access.ReachReads    = grantReads{q: nil}
 	_ principal.GroupReads = grantReads{q: nil}
 )
 
@@ -98,6 +100,111 @@ func (r grantReads) GetPrincipal(ctx context.Context, id string) (principal.Prin
 	}
 
 	return principalOf(principalRow(row)), nil
+}
+
+// GetPrincipalBySubject implements access.ReachReads.
+func (r grantReads) GetPrincipalBySubject(ctx context.Context, subject string) (principal.Principal, error) {
+	row, err := r.q.GetPrincipalBySubject(ctx, subject)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return principal.Principal{}, principal.ErrNotFound
+	}
+
+	if err != nil {
+		return principal.Principal{}, fmt.Errorf("select principal by subject: %w", err)
+	}
+
+	return principalOf(principalRow(row)), nil
+}
+
+// ListNamespacePrincipals implements access.ReachReads. It reads the page and
+// the total with the queries of the transaction, without a new transaction.
+func (r grantReads) ListNamespacePrincipals(
+	ctx context.Context, ns namespace.Name, pq principal.Query,
+) ([]principal.Principal, int64, error) {
+	if ns == "" {
+		return nil, 0, fmt.Errorf("%w: no namespace", principal.ErrInvalid)
+	}
+
+	filter := principalFilter{kind: "", source: "", ns: ns}
+	rows, err := listPrincipalRows(ctx, r.q, pq, filter)
+	if err != nil {
+		return nil, 0, fmt.Errorf("select page: %w", err)
+	}
+
+	total, err := countPrincipalRows(ctx, r.q, pq, filter)
+	if err != nil {
+		return nil, 0, fmt.Errorf("count rows: %w", err)
+	}
+
+	return mapRows(rows, principalFromList), total, nil
+}
+
+// UnitObjects implements access.ReachReads.
+func (r grantReads) UnitObjects(ctx context.Context, ids []string) (map[string]identity.Object, error) {
+	split := splitUnitIDs(ids)
+	out := make(map[string]identity.Object, len(ids))
+	if len(split.stacks) == 0 && len(split.workspaces) == 0 {
+		return out, nil
+	}
+	if err := unitStacksWith(ctx, r.q, split.stacks, out); err != nil {
+		return nil, err
+	}
+	if err := unitWorkspacesWith(ctx, r.q, split.workspaces, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// UnitID implements access.ReachReads.
+func (r grantReads) UnitID(ctx context.Context, obj identity.Object) (string, bool, error) {
+	if !obj.IsUnit() {
+		return "", false, nil
+	}
+	return unitIDWith(ctx, r.q, obj)
+}
+
+// CollectionID implements access.ReachReads.
+func (r grantReads) CollectionID(ctx context.Context, coll identity.Object) (string, bool, error) {
+	if !coll.IsCollection() {
+		return "", false, fmt.Errorf("collection id of %s: %w", coll, identity.ErrInvalidObject)
+	}
+	name, err := collection.ParseName(coll.CollectionName())
+	if err != nil {
+		return "", false, fmt.Errorf("collection id of %s: %w", coll, err)
+	}
+	row, err := r.q.GetCollection(ctx, db.GetCollectionParams{
+		Namespace: coll.Namespace().String(),
+		NameKey:   name.Key(),
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("collection id of %s: %w", coll, err)
+	}
+	return row.ID, true, nil
+}
+
+// CollectionOf implements access.ReachReads.
+func (r grantReads) CollectionOf(ctx context.Context, unit identity.Object) (string, bool, error) {
+	if !unit.IsUnit() {
+		return "", false, fmt.Errorf("collection of %s: %w", unit, identity.ErrInvalidObject)
+	}
+	unitID, found, err := unitIDWith(ctx, r.q, unit)
+	if err != nil {
+		return "", false, fmt.Errorf("collection of %s: %w", unit, err)
+	}
+	if !found {
+		return "", false, nil
+	}
+	name, err := r.q.GetUnitCollection(ctx, unitID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("collection of %s: %w", unit, err)
+	}
+	return name, true, nil
 }
 
 // insertGrant inserts g with q.

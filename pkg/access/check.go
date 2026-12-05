@@ -17,9 +17,27 @@ type principalReader interface {
 	GetPrincipal(ctx context.Context, id string) (principal.Principal, error)
 }
 
+// ReachReads is the reads of a write transaction that the reach needs.
+type ReachReads interface {
+	GrantReads
+	GetPrincipal(ctx context.Context, id string) (principal.Principal, error)
+	GetPrincipalBySubject(ctx context.Context, subject string) (principal.Principal, error) // principal.ErrNotFound
+	ListNamespacePrincipals(
+		ctx context.Context, ns namespace.Name, q principal.Query,
+	) ([]principal.Principal, int64, error)
+	UnitObjects(ctx context.Context, ids []string) (map[string]identity.Object, error)
+	CollectionID(ctx context.Context, collection identity.Object) (string, bool, error)
+	CollectionOf(ctx context.Context, unit identity.Object) (string, bool, error)
+	UnitID(ctx context.Context, obj identity.Object) (string, bool, error)
+}
+
 // errNoPrincipalReadInWrite marks a principal read that the transaction of a
 // write cannot do.
 var errNoPrincipalReadInWrite = errors.New("no principal read in the write")
+
+// errNoReachReadInWrite marks a reach read that the transaction of a write
+// cannot do.
+var errNoReachReadInWrite = errors.New("no reach read in the write")
 
 // writePrincipals is the principal port of an Authorizer inside the
 // transaction of a write. It reads one principal in that transaction, and
@@ -43,6 +61,80 @@ func (writePrincipals) ListNamespacePrincipals(
 	return nil, 0, fmt.Errorf("%w: principals of namespace %q", errNoPrincipalReadInWrite, ns.String())
 }
 
+// writeReach reads the reach ports inside the transaction of a write. With
+// no ReachReads, each read fails closed.
+type writeReach struct {
+	reads ReachReads
+}
+
+func (r writeReach) GetPrincipal(ctx context.Context, id string) (principal.Principal, error) {
+	if r.reads == nil {
+		return principal.Principal{}, fmt.Errorf("%w: principal %q", errNoReachReadInWrite, id)
+	}
+
+	return r.reads.GetPrincipal(ctx, id)
+}
+
+func (r writeReach) GetPrincipalBySubject(ctx context.Context, subject string) (principal.Principal, error) {
+	if r.reads == nil {
+		return principal.Principal{}, fmt.Errorf("%w: subject %q", errNoReachReadInWrite, subject)
+	}
+
+	return r.reads.GetPrincipalBySubject(ctx, subject)
+}
+
+func (writeReach) GetGroup(_ context.Context, id string) (principal.Group, error) {
+	return principal.Group{}, fmt.Errorf("%w: group %q", errNoReachReadInWrite, id)
+}
+
+func (writeReach) ListMembers(
+	_ context.Context, groupID string, _ principal.Query,
+) ([]principal.Member, int64, error) {
+	return nil, 0, fmt.Errorf("%w: members of group %q", errNoReachReadInWrite, groupID)
+}
+
+func (r writeReach) ListNamespacePrincipals(
+	ctx context.Context, ns namespace.Name, q principal.Query,
+) ([]principal.Principal, int64, error) {
+	if r.reads == nil {
+		return nil, 0, fmt.Errorf("%w: principals of namespace %q", errNoReachReadInWrite, ns.String())
+	}
+
+	return r.reads.ListNamespacePrincipals(ctx, ns, q)
+}
+
+func (r writeReach) UnitObjects(ctx context.Context, ids []string) (map[string]identity.Object, error) {
+	if r.reads == nil {
+		return nil, fmt.Errorf("%w: units", errNoReachReadInWrite)
+	}
+
+	return r.reads.UnitObjects(ctx, ids)
+}
+
+func (r writeReach) UnitID(ctx context.Context, obj identity.Object) (string, bool, error) {
+	if r.reads == nil {
+		return "", false, fmt.Errorf("%w: unit %s", errNoReachReadInWrite, obj.String())
+	}
+
+	return r.reads.UnitID(ctx, obj)
+}
+
+func (r writeReach) CollectionID(ctx context.Context, collection identity.Object) (string, bool, error) {
+	if r.reads == nil {
+		return "", false, fmt.Errorf("%w: collection %s", errNoReachReadInWrite, collection.String())
+	}
+
+	return r.reads.CollectionID(ctx, collection)
+}
+
+func (r writeReach) CollectionOf(ctx context.Context, unit identity.Object) (string, bool, error) {
+	if r.reads == nil {
+		return "", false, fmt.Errorf("%w: collection of %s", errNoReachReadInWrite, unit.String())
+	}
+
+	return r.reads.CollectionOf(ctx, unit)
+}
+
 // readsStore is the Store of an Authorizer inside the transaction of a
 // write. It reads the grants, the roles and where a role is granted with
 // reads, in that transaction. The checks of a write read nothing else of
@@ -60,6 +152,19 @@ func (s readsStore) GrantsOn(ctx context.Context, subjects []Subject, objects []
 	}
 
 	return grants, nil
+}
+
+func (s readsStore) GrantsOf(ctx context.Context, subject Subject) ([]Grant, error) {
+	grants, err := s.reads.GrantsOf(ctx, subject)
+	if err != nil {
+		return nil, fmt.Errorf("read grants in the write: %w", err)
+	}
+
+	return grants, nil
+}
+
+func (readsStore) GrantsOfSubjects(_ context.Context, _ []Subject) ([]Grant, error) {
+	return nil, fmt.Errorf("%w: grants of subjects", errNoReachReadInWrite)
 }
 
 func (s readsStore) GetRoles(ctx context.Context, ids []string) ([]Role, error) {
@@ -131,6 +236,34 @@ func (s *Service) within(
 
 	if reader, ok := reads.(principalReader); ok {
 		w.holder = reader
+	}
+
+	// Defense in depth: the cover check inside the write transaction reads
+	// reach only through the transaction reads. Pool ports see no transaction
+	// snapshot and, on PostgreSQL, can wait for a connection while the grant
+	// holds the scope lock. Each reach port fails closed when the reads do
+	// not implement ReachReads.
+	// Settings is the one reach port that stays a pool port: it reads the
+	// installation settings, not the rows that a grant write changes.
+	w.reach = s.reach
+	if rr, ok := reads.(ReachReads); ok {
+		tx := writeReach{reads: rr}
+		w.directory = tx
+		w.reach.Grants = st
+		w.reach.Roles = st
+		w.reach.Callers = reads
+		w.reach.Principals = tx
+		w.reach.Units = tx
+		w.reach.Collections = tx
+	} else {
+		refused := writeReach{reads: nil}
+		w.directory = refused
+		w.reach.Grants = st
+		w.reach.Roles = st
+		w.reach.Callers = reads
+		w.reach.Principals = refused
+		w.reach.Units = refused
+		w.reach.Collections = refused
 	}
 
 	return &w, WithoutRequestCache(ctx)

@@ -17,6 +17,10 @@ import (
 	"opendustpan.org/opendustpan/pkg/principal"
 )
 
+// errNotReachReads is the error of a store whose reads of a grant check do
+// not implement access.ReachReads.
+var errNotReachReads = errors.New("the reads of a grant check do not implement ReachReads")
+
 // errCheck is the error of a check that refuses its write.
 var errCheck = errors.New("check refused the write")
 
@@ -45,6 +49,7 @@ func checkCases() []struct {
 		{name: "a grant check reads the current grants, roles and subjects", test: testGrantCheckReads},
 		{name: "a role check reads where the role is granted", test: testRoleCheckReads},
 		{name: "a grant check reads the collection of a unit", test: testCheckReadsUnitCollection},
+		{name: "a grant check reads the reach inputs in the write", test: testGrantCheckReadsReach},
 		{name: "a grant check reads no subject of a disabled principal", test: testCheckReadsNoDisabledSubject},
 	}
 }
@@ -1037,4 +1042,117 @@ func testCheckSeesMove(t *testing.T, a, b access.Store) {
 	if !errors.Is(err, access.ErrUnitMoved) {
 		t.Fatalf("grant after a move of the unit: err = %v, want ErrUnitMoved", err)
 	}
+}
+
+// testGrantCheckReadsReach checks that the reads of a grant check answer the
+// reach inputs: a principal by subject, the principals of a namespace, the
+// objects and IDs of units and the ID of a collection.
+func testGrantCheckReadsReach(t *testing.T, s access.Store) {
+	t.Helper()
+
+	ps, isPrincipals := s.(principal.Store)
+	if !isPrincipals {
+		t.Skip("the store keeps no principals")
+	}
+
+	seedCaller(t, ps)
+
+	ran := false
+	check := func(ctx context.Context, r access.GrantReads) error {
+		ran = true
+
+		rr, ok := r.(access.ReachReads)
+		if !ok {
+			return fmt.Errorf("%w: %T", errNotReachReads, r)
+		}
+
+		return assertReachReads(ctx, t, rr)
+	}
+
+	g := newGrant("grt-reach", principalSubject("prn-a"), access.RoleViewer, identity.ServerObject())
+	if err := s.CreateGrant(t.Context(), g, fenceOf(t, s, ""), entry(), check); err != nil {
+		t.Fatalf("grant with a reach check: %v", err)
+	}
+
+	if !ran {
+		t.Fatal("the store did not run the check of the grant")
+	}
+}
+
+// assertReachReads checks each ReachReads method of rr on the data of
+// seedCaller and on objects that do not exist.
+func assertReachReads(ctx context.Context, t *testing.T, rr access.ReachReads) error {
+	t.Helper()
+
+	if err := assertPrincipalReads(ctx, rr); err != nil {
+		return err
+	}
+
+	return assertUnitReads(ctx, rr)
+}
+
+// assertPrincipalReads checks the principal reads of rr.
+func assertPrincipalReads(ctx context.Context, rr access.ReachReads) error {
+	got, err := rr.GetPrincipalBySubject(ctx, "alice")
+	if err != nil || got.ID != "prn-a" {
+		return fmt.Errorf("principal by subject alice = %q, %w; want prn-a", got.ID, err)
+	}
+
+	if _, err = rr.GetPrincipalBySubject(ctx, "nobody"); !errors.Is(err, principal.ErrNotFound) {
+		return fmt.Errorf("principal by subject nobody: err = %w, want ErrNotFound", err)
+	}
+
+	q := principal.Query{After: "", Low: "", High: "", Limit: 10, InstallationOnly: false}
+
+	page, total, err := rr.ListNamespacePrincipals(ctx, "no-such-namespace", q)
+	if err != nil || len(page) != 0 || total != 0 {
+		return fmt.Errorf("principals of an empty namespace = %d of %d, %w; want none", len(page), total, err)
+	}
+
+	if _, _, err = rr.ListNamespacePrincipals(ctx, "", q); !errors.Is(err, principal.ErrInvalid) {
+		return fmt.Errorf("principals of no namespace: err = %w, want ErrInvalid", err)
+	}
+
+	return nil
+}
+
+// assertUnitReads checks the unit and collection reads of rr on objects that
+// do not exist.
+func assertUnitReads(ctx context.Context, rr access.ReachReads) error {
+	objects, err := rr.UnitObjects(ctx, []string{"stk-missing", "wsp-missing"})
+	if err != nil || len(objects) != 0 {
+		return fmt.Errorf("objects of missing units = %v, %w; want none", objects, err)
+	}
+
+	unit, err := identity.UnitObject("pulumi", "no-such-namespace", "proj/missing")
+	if err != nil {
+		return fmt.Errorf("build unit: %w", err)
+	}
+
+	reads := []struct {
+		read func() (string, bool, error)
+		name string
+	}{
+		{
+			name: "unit ID of a missing unit",
+			read: func() (string, bool, error) { return rr.UnitID(ctx, unit) },
+		},
+		{
+			name: "collection of a missing unit",
+			read: func() (string, bool, error) { return rr.CollectionOf(ctx, unit) },
+		},
+		{
+			name: "collection ID of a missing collection",
+			read: func() (string, bool, error) {
+				return rr.CollectionID(ctx, identity.CollectionObject("no-such-namespace", "missing"))
+			},
+		},
+	}
+	for _, r := range reads {
+		if id, found, readErr := r.read(); readErr != nil || found || id != "" {
+			return fmt.Errorf("%s = %q %v, %w; want none", r.name, id, found, readErr)
+		}
+	}
+
+	return nil
 }
