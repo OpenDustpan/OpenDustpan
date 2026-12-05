@@ -14,10 +14,13 @@ their leaf tests, to stderr, and to the file that GITHUB_STEP_SUMMARY names
 when it is set.
 
 Usage:
+    go-test-json-text.py [--slowest N] --run <json file> -- go test -json ...
     go test -json ... | go-test-json-text.py [--slowest N]
     go-test-json-text.py --selftest
 
-The exit status is 0; the caller takes the status of go test.
+With --run, the script runs the command, writes its JSON output to the file
+and exits with the status of the command. Without --run, it reads stdin and
+exits with status 0; the caller then takes the status of go test.
 
 Standard library only.
 """
@@ -25,6 +28,7 @@ Standard library only.
 import io
 import json
 import os
+import subprocess
 import sys
 
 
@@ -78,26 +82,55 @@ def report(rows, out):
         out.write(f"| {name} | {seconds:.1f} |\n")
 
 
+USAGE = "go-test-json-text: usage: go-test-json-text.py [--slowest N] [--run <json file> -- <command>...]"
+
+
 def main(argv):
     if argv == ["--selftest"]:
         return selftest()
     n = 15
-    if len(argv) == 2 and argv[0] == "--slowest" and argv[1].isdigit():
-        n = int(argv[1])
-    elif argv:
-        print("go-test-json-text: usage: go-test-json-text.py [--slowest N]", file=sys.stderr)
-        return 2
+    if len(argv) >= 2 and argv[0] == "--slowest":
+        if not argv[1].isdigit():
+            print(USAGE, file=sys.stderr)
+            return 2
+        n, argv = int(argv[1]), argv[2:]
     printer = Printer(sys.stdout)
-    for raw in sys.stdin:
-        printer.line(raw)
-        sys.stdout.flush()
+    status = 0
+    if argv and argv[0] == "--run":
+        if len(argv) < 4 or argv[2] != "--" or not argv[1]:
+            print(USAGE, file=sys.stderr)
+            return 2
+        status = run(argv[3:], argv[1], printer)
+    elif argv:
+        print(USAGE, file=sys.stderr)
+        return 2
+    else:
+        for raw in sys.stdin:
+            printer.line(raw)
+            sys.stdout.flush()
     rows = printer.slowest(n)
     report(rows, sys.stderr)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a", encoding="utf-8") as f:
             report(rows, f)
-    return 0
+    return status
+
+
+def run(cmd, path, printer):
+    """Run cmd, write each line of its stdout to path and to printer, and
+    return its exit status. Its stderr goes to the stderr of this script."""
+    with open(path, "w", encoding="utf-8") as out:
+        try:
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True, errors="replace")
+        except OSError as err:
+            print(f"go-test-json-text: cannot run {cmd[0]}: {err}", file=sys.stderr)
+            return 1
+        for raw in proc.stdout:
+            out.write(raw)
+            printer.line(raw)
+            sys.stdout.flush()
+        return proc.wait()
 
 
 def selftest():
@@ -129,6 +162,17 @@ def selftest():
     if printer.slowest(5) != [("TestC", 7.5), ("TestA", 5.0)]:
         print(f"selftest: slowest = {printer.slowest(5)}", file=sys.stderr)
         return 1
+    for code in (0, 3):
+        path = os.path.join(os.environ.get("TMPDIR", "/tmp"), f"go-test-json-text-selftest-{os.getpid()}.json")
+        line = json.dumps({"Action": "output", "Package": "p", "Output": "ok\tp\t0.1s\n"})
+        out = io.StringIO()
+        got = run([sys.executable, "-I", "-c", f"print({line!r}); raise SystemExit({code})"], path, Printer(out))
+        with open(path, encoding="utf-8") as f:
+            kept = f.read()
+        os.remove(path)
+        if got != code or kept.strip() != line or out.getvalue() != "ok\tp\t0.1s\n":
+            print(f"selftest: run gave status {got}, file {kept!r}, text {out.getvalue()!r}", file=sys.stderr)
+            return 1
     print("go-test-json-text: selftest passed", file=sys.stderr)
     return 0
 
