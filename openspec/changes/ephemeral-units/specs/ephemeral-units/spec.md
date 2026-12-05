@@ -52,6 +52,10 @@ When a Developer requests an ephemeral unit from a blueprint, the server SHALL s
 - **WHEN** a principal changes `afterDestroy` of a unit through PUT /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/settings
 - **THEN** the server stores the new value with the source `request` and writes an audit entry with the old and the new value.
 
+#### Scenario: Reset of the unit settings keeps afterDestroy
+- **WHEN** a principal sends DELETE /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/settings for an ephemeral unit
+- **THEN** the server keeps the stored `afterDestroy` value and its source, because `afterDestroy` has no built-in default, and does not clear or reset them.
+
 #### Scenario: Blueprint change does not change existing units
 - **WHEN** a blueprint author changes `afterDestroy` of a blueprint
 - **THEN** the `afterDestroy` value and source of each existing unit from that blueprint stay the same.
@@ -259,6 +263,10 @@ When a Developer requests an ephemeral unit in a namespace that has no runner po
 #### Scenario: No runner pool refused
 - **WHEN** a Developer requests an ephemeral unit in a namespace with no runner pool for jobs
 - **THEN** the server answers 409 with the code `runner.pool-required` and the errorArgs `purpose` with the value `jobs` and `feature` with the value `ephemeral-units`, and makes no unit and stores no expiry.
+
+#### Scenario: Caller without the action gets the existing denial
+- **WHEN** a caller without the create action requests an ephemeral unit in a namespace with no runner pool for jobs
+- **THEN** the server answers 403, not 409, and makes no unit and stores no expiry.
 
 ### Requirement: Expiry without a runner pool
 

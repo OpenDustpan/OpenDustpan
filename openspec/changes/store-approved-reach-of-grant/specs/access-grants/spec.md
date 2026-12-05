@@ -9,8 +9,8 @@ When a grant gives a role with principal:manage-tokens on a principal, the serve
 - **THEN** the server stores the grant with its approved reach
 
 #### Scenario: Server-made grant stores the reach of its role
-- **WHEN** the server writes a grant with no cover proof, for the first administrator, the temporary site administrator or a demo user
-- **THEN** the server stores the reach that the role of the grant gives on its object, computed in the write transaction
+- **WHEN** the server writes a grant with no cover proof, for the first administrator, the temporary site administrator, a demo user or a housekeeping grant `grt-housekeeping-*`
+- **THEN** the server stores the reach that the role of the grant gives on its object, computed in the write transaction by the store
 
 #### Scenario: Access review shows approved reach
 - **WHEN** a caller reads the access review of a principal
