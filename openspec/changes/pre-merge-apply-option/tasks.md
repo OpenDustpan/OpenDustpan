@@ -10,6 +10,7 @@
 - [ ] 1.4 Add failing test for the re-check before the first change and for a forge failure in NEW file pkg/dustpan/premergeapply_test.go. Check: TestPreMergeApplyStopsOnHeadMoveBeforeFirstChange fails on main.
 - [ ] 1.5 Add failing test for two concurrent branch apply requests on one unit in NEW file pkg/dustpan/premergeapply_test.go. Check: TestPreMergeApplyConcurrentRefusedAsLocked fails on main.
 - [ ] 1.6 Add failing test for the setting permission in NEW file pkg/dustpan/premergeapply_test.go. Check: TestPreMergeApplySettingAuth fails on main.
+- [ ] 1.7 Add the failing tests `TestPreMergeApplyRefusedWithoutRunnerPool` in pkg/dustpan/premergeapply_test.go for the requirements of a missing runner pool: the 409 answer with `runner.pool-required` and its errorArgs, and no write. One row: a caller without the action, in a namespace with no runner pool, gets 403 and not 409. A mutant that moves the pool check before the authorization check fails that row. One more row: a job start with no pool writes an audit entry with the code and leaves no queued job. Check: `go test ./pkg/dustpan/ -run 'TestPreMergeApplyRefusedWithoutRunnerPool'` fails on main.
 
 ## 2. Side effects (computed from main)
 

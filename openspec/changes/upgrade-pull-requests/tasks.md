@@ -12,6 +12,7 @@
 - [ ] 1.6 Add failing test in NEW file internal/upgradesvc/plan_test.go for plan status posted to the forge request. Check: TestUpgradeStatusPostedToForge fails on main.
 - [ ] 1.7 Add failing test in NEW file internal/upgradesvc/writer_test.go for no link, revoked credential, rate limit, collision, moved base, and absent pin. Check: TestUpgradeForgeRefusalsStored fails on main.
 - [ ] 1.8 Add failing test in NEW file internal/upgradesvc/poll_test.go for poll that marks merged, closed with suppression, and superseded. Check: TestUpgradeClosePollMarksClosed fails on main.
+- [ ] 1.9 Add the failing tests `TestUpgradeScanWithoutRunnerPoolOpensNothing` in internal/upgradesvc/scan_test.go for the requirements of a missing runner pool: this change has no request, so no 409 answer. The test checks the audit entry with the code `runner.pool-required` and that no job is made. Check: `go test ./internal/upgradesvc/ -run 'TestUpgradeScanWithoutRunnerPoolOpensNothing'` fails on main.
 
 ## 2. Build
 

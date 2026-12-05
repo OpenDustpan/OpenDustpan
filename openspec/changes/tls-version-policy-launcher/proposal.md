@@ -29,7 +29,7 @@ Errors the person may hit, and the one command that helps:
 
 - The launcher reads the two flags of ADR 399 decision 7: `--allow-tls12 true|false` and `--tls12-destinations host:port,...`. Each launcher flag takes a value, so the boolean is `true` or `false`.
 - `launcher.Args` gets the NEW fields `AllowTLS12` and `TLS12Destinations`. `launcher.Command` renders them when they are set.
-- The launcher builds its policy with `tlspolicy.New`. Its transport to the server takes the minimum version from `MinVersionFor` of the server `host:port`.
+- The launcher builds its policy with `tlspolicy.New`. Its transport to the server takes the minimum version from the NEW method `MinVersionFor` of the server `host:port`.
 - `proxy.Config` of the job proxy gets the NEW field `TLS tlspolicy.Policy`. The upstream TLS takes the minimum version from the policy for the `host:port` of the rule. The TLS that the proxy ends for a step takes `Listener()`.
 - `runnerproxysvc.Config` gets the NEW field `TLS tlspolicy.Policy` and passes it to the job proxy.
 - `docs/reference/launcher.md` lists the two flags.
@@ -51,7 +51,7 @@ No preflight is needed. Measured on main 0c7e88e4a: the literals of `proxy.Confi
 ## What main lacks
 
 - The launcher transport sets TLS 1.2. Proof: `rg -n 'VersionTLS12' cmd/dustpan-launcher/transport.go` prints line 57.
-- The job proxy sets TLS 1.2 for each upstream and for the TLS that it ends. Proof: `rg -n 'VersionTLS12' pkg/launcher/proxy --glob '*.go'` prints `forward.go:593` and `conn.go:370`.
+- The job proxy sets TLS 1.2 for each upstream and for the TLS that it ends. Proof: `rg -n 'VersionTLS12' pkg/launcher/proxy --glob '*.go'` prints `pkg/launcher/proxy/forward.go:593` and `pkg/launcher/proxy/conn.go:370`.
 - The launcher has no TLS flag. Proof: `rg -n 'tls12' pkg/launcher/launcher.go` prints nothing.
 
 ## ADR check

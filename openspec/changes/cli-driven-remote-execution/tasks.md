@@ -6,6 +6,7 @@
 
 - [ ] 1.1 Add failing adapter tests in NEW file internal/api/tfe/remoteplan_test.go for upload, plan start, argument allowlist, secret variables, signed log read, poll answers, gate refusal, missing pool, local mode, missing grant, cancel and apply refusal. Check: `go test ./internal/api/tfe/ -run TestRemotePlan -count=1` fails on main.
 - [ ] 1.2 Add failing service tests in NEW file pkg/job/remoteplan_test.go for the run grant check and the change.propose gates. Check: `go test ./pkg/job/ -run TestRemotePlanGates -count=1` fails on main.
+- [ ] 1.3 Add the failing test `TestRemotePlanMissingPoolCode` in internal/api/tfe/remoteplan_test.go for the requirement "Pool required": the 409 answer with the code `runner.pool-required`, its meta args, and no job. One row: a caller without the action, in a namespace with no runner pool, gets 403 and not 409. A mutant that moves the pool check before the authorization check fails that row. Check: `go test ./internal/api/tfe/ -run TestRemotePlanMissingPoolCode` fails on main.
 
 ## 2. Build
 

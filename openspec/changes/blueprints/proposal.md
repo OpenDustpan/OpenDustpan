@@ -1,5 +1,5 @@
 ---
-version: 6
+version: 7
 ---
 
 Roadmap: `docs/roadmap.md:360` (Blueprints).
@@ -23,6 +23,7 @@ Errors the person may hit, and the one command that helps:
 | Quota refuses a create past its limit | 422 self-service.check-failed: the failure has the code `quota` and names the rule and its limit. List the units of the namespace. | `GET /api/dustpan/v1/namespaces/{namespace}/units` |
 | Request names a blueprint of another namespace or a missing name | 404 self-service.blueprint-not-found: the blueprint is unknown in this namespace. List the blueprints of the namespace. | `GET /api/dustpan/v1/self-service/blueprints/{namespace}` |
 | Another revision of the request has not ended | 409 self-service.request-in-flight: the request has a revision in flight. Read the request and wait for its revision to end. | `GET /api/dustpan/v1/namespaces/{namespace}/self-service/requests/{request}` |
+| A Self-service request fails with 409 `runner.pool-required`. | The namespace has no runner pool for jobs, so the server cannot apply the unit. Make a pool, then submit the request again. | `POST /api/dustpan/v1/namespaces/{namespace}/runner-pools` |
 
 Evidence for the claims above:
 
@@ -176,5 +177,6 @@ Questions considered and answered:
 - Can a request use a blueprint of another namespace? ADR 218 decision 3: no, answered as not found.
 - How does a retry stay idempotent? The route takes Idempotency-Key (ADR 117 decision 5). The job start key is the revision key (`StartRequestFor`, `request.go:235`).
 - What does the request service leave for later? Check, Options, Render, Cancel and the expire schedule. A reservation still ends at its end time, because `quota.Counter.Usage` counts only open reservations whose end time is after the time of the check (`internal/quota/counter.go:140`).
+- Is the feature available in a namespace with no runner pool? No. Owner decision Q43-3 of 5 Dec 2026 (ADR 407, open in another pull request): a feature that needs the server to act is not available without runners, and the API says why. The refusal uses the NEW code `runner.pool-required` (design.md, "Runner pool required").
 
 Drafted by the spec factory of the spec compiler from the roadmap, the issues and the ADRs. Regrounded by hand against main at bdc9ea147.

@@ -1,6 +1,6 @@
 ## 0. Check against the code first
 
-- [ ] 0.1 Check the code first. Read each fact of "What main lacks" and run its proof command. Check: the pull request body lists the differences between this text and the code.
+- [ ] 0.1 Check the code first. Read each fact of "What main lacks" and run its proof command. The facts name `internal/egress/egresshttp/egresshttp.go` and `pkg/notify/chat/loopback_e2e.go`. Check: the pull request body lists the differences between this text and the code.
 
 ## 1. Failing tests
 
@@ -15,7 +15,7 @@ Each security test below sends hostile input to one layer, as if the other layer
   - A TLS 1.1 peer with the setting for all connections. Result: refused.
   - One handshake for each failed request. Result: no retry.
   Check: each row fails on main. `internal/egress/egresshttp/egresshttp.go:98` sets TLS 1.2 for each host. `rg -n 'tlspolicy' internal/egress --glob '*.go'` prints nothing. Mutant 1: the version from the policy replaced with TLS 1.2, and the default row fails. Mutant 2: the wrap removed, and the error row fails.
-- [ ] 1.2 SECURITY. Write `TestEgressTLSKeyDoesNotOpenRefusedHost` in the same file. A TLS 1.2 key for a host that the egress rules refuse gives the refusal of the egress rules, and no TLS handshake starts. Check: the test fails when the TLS dial uses a plain dialer in place of the guarded dialer (mutant).
+- [ ] 1.2 SECURITY. Write `TestEgressTLSKeyDoesNotOpenRefusedHost` in the NEW file `internal/egress/egresshttp/tls_policy_test.go` of task 1.1. A TLS 1.2 key for a host that the egress rules refuse gives the refusal of the egress rules, and no TLS handshake starts. Check: the test fails when the TLS dial uses a plain dialer in place of the guarded dialer (mutant).
 
 ## 2. Implementation
 
@@ -34,6 +34,6 @@ Each security test below sends hostile input to one layer, as if the other layer
   - `internal/egress/egresshttp/egresshttp_test.go`.
   - `e2e/sinks.go`.
   Check: `go build ./...` and `go vet -tags e2e ./...` pass. `TestServerEgressUsesPolicy` in the NEW file `pkg/dustpan/tls_policy_egress_test.go` passes. It starts the server with a key, and a webhook to that key passes with TLS 1.2.
-- [ ] 2.3 In `pkg/notify/chat/loopback_e2e.go`, pass the zero policy to the egress client and set the minimum version TLS 1.3 on the loopback transport. Check: `rg -n 'VersionTLS12' pkg/notify/chat/loopback_e2e.go` prints nothing, and `go vet -tags e2e ./pkg/notify/chat/` passes.
-- [ ] 2.4 Add the egress HTTP client to the list of covered connections on the reference page of the change tls-version-policy-core. Check: `make docs-lint` passes.
-- [ ] 2.5 Run `make test-changed`. Check: it passes. The pull request body lists each mutant and the test that kills it.
+- [ ] 2.3 In `pkg/notify/chat/loopback_e2e.go`, pass the zero policy to the egress client and set the minimum version TLS 1.3 on the loopback transport. No route: the test helper builds a loopback client only. Check: `rg -n 'tls.VersionTLS12' pkg/notify/chat/loopback_e2e.go` prints nothing, and `go vet -tags e2e ./pkg/notify/chat/` passes.
+- [ ] 2.4 Add the egress HTTP client to the list of covered connections on the reference page `docs/reference/tls.md` (NEW in the change tls-version-policy-core). Check: `make docs-lint` passes.
+- [ ] 2.5 Run the fast checks of the change with `make test-changed`. It covers `internal/egress/egresshttp/egresshttp.go` and the other files of this change. Check: it passes. The pull request body lists each mutant and the test that kills it.
