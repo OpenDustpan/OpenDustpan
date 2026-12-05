@@ -1,5 +1,5 @@
 ---
-version: 1
+version: 5
 ---
 
 Roadmap: `docs/roadmap.md:769` (A person delegates to Dusty).
@@ -30,6 +30,8 @@ Errors the person may hit, and the one command that helps:
 | Start with a session that is unknown, ended or of another person | 422 with the NEW proposed error code `agent.session-invalid`. The text names the cause. No run is written. | The same list route |
 | Start with a delegated token or a break-glass session | 403 with the existing error code `access.denied`. No run is written, and one denial entry is written. | Start the run from the console, or with a personal access token |
 | A tool call that nobody can approve (no live session) | The call is denied with the reason `approval-unavailable` (RFC 139 item 9). No tool runs. | `GET /api/audit/entries` |
+| A tool call with a reason that `audit.ValidateReason` refuses | 400 with the existing error code `audit.reason-invalid`. The answer repeats nothing of the reason. No check and no effect runs. One denial entry with the fixed reason "reason not valid" is written. | Send the call again with a reason of at most 500 characters on one line |
+| A tool call whose audit entry cannot be written | 503 with the NEW error code `audit.entry-write-unavailable` (from `every-step-audited`). The call has no effect. | `GET /api/audit/entries` after the database is back |
 | A tool call that the never class, the ceiling or a deny rule refuses | The call fails with the existing agent denial. The entry names the never class, the policy rule or the deny rule (RFC 139 item 18). | `GET /api/audit/entries` |
 
 Evidence for the claims above:
@@ -40,11 +42,14 @@ Evidence for the claims above:
 - The loop resolves the credential at each step and before each tool call, and ends the run with `credential-ended`. Proof: `internal/agent/loop.go:64` (`type Credentials interface`) and `internal/agent/agent.go:99` (`StopCredentialEnded`).
 - The loop is a durable kind with four steps. Proof: `internal/agent/loop.go:18` (`KindTurn`) and `internal/agent/loop.go:124` (`func TurnKind`).
 - Main has no SQL adapter of `agent.RunStore`, no route that starts a run and no code that registers `TurnKind` in the server. Proof: `rg -n 'agent\.RunStore|agent\.TurnKind|agent\.NewRun' -g '*.go' cmd internal pkg` prints only `internal/agent/` and `internal/agent/agenttest/`.
+- Main has no production `Toolset`. Proof: `agent.Toolset` is an interface (`internal/agent/toolset.go:18`), its only implementation is the fake in `internal/agent/agenttest/toolset_fake_test.go`, and `rg -n 'RecordToolCall' -g '*.go' -g '!*_test.go' .` prints only `internal/agent/toolset.go:133` and `:135`. Tasks 2.3 and 2.8 of this change edit `internal/agent/toolset.go`, so the `Toolset` assertions that `every-step-audited` cannot test live here (tasks 1.7 to 1.11).
 - No Dusty session, approval or agent approval rule exists on main. Proof: `rg -n 'approval-ended|approval-unavailable|DustySession' -g '*.go' .` prints nothing.
 
 ## What Changes
 
 This change is the Dusty run job: a run in a Dusty session, with the check of RFC 139 item 8 at each tool call.
+
+This change lands the production agent.Toolset.
 
 - A run records the ID of its Dusty session. The start of a run takes it, and a start with no live session of the same person fails (RFC 139 item 3).
 - A console session or a personal access token of the person can start a Dusty session and a run. A delegated token never can (ADR 406, D1-2).
@@ -52,6 +57,8 @@ This change is the Dusty run job: a run in a Dusty session, with the check of RF
 - Each tool call runs the order of RFC 139 item 8: the never class, the administrator ceiling, deny rules, ask rules, allow rules, the autonomy level, and then `ask`. The grants of the person and the ceiling grant of Dusty still apply (RFC 139 item 18).
 - An `ask` sends the approval request of RFC 139 item 10 to the person, and the turn waits for the answer. When nobody can answer, the call is denied with `approval-unavailable` (RFC 139 item 9).
 - A destroy or a replacement of a stateful resource is always "allow once" with the typed confirmation (RFC 139 item 14). No session approval, hours approval or rule covers it.
+- The `Toolset` checks the reason of each tool call with `audit.ValidateReason` before any other check and before any effect (ADR 406, D3-1). A refusal answers 400 `audit.reason-invalid` with the NEW sentinel `agent.ErrInvalidReason`, and writes one denial entry with the fixed reason "reason not valid" and no part of the value.
+- When the `ToolAuditor` returns an error, the `Toolset` runs no effect and fails the call with `ErrAuditFailed`, which the API maps to 503 `audit.entry-write-unavailable` (ADR 406, D2-6). Record before effect: before the effect, the `Toolset` writes the entry of an allowed step; on any error, the step has no effect. After the effect, it writes an outcome entry linked to the first entry by its step ID: done, or failed with the cause. If the outcome write fails, it writes one log line with the step ID, and the effect stays, because it cannot be undone. When the effect is a write to the same store, one transaction for both is allowed but not required.
 - The audit entry of each tool call carries the session ID in `agentSession`, the approval ID in the seventh field and the credential kind `agent-run` (RFC 139 item 17, ADR 402 decision 5).
 - The SQL adapter of `agent.RunStore` for each dialect, the routes to start, read, list and cancel a run, and the wiring of `TurnKind` in the server (ADR 120 decision 8 and the route table of ADR 120). These do not exist on main, and a run in a session needs them.
 - A user docs page for a run in a Dusty session.
@@ -69,7 +76,7 @@ Out of scope:
 Depends on:
 
 - `person-delegates-dusty`, re-written after ADR 402. The re-written change does not exist yet.
-- `every-step-audited` (the field `ApprovalID`).
+- `every-step-audited` (the field `ApprovalID`, the fields `ApprovalID`, `Reason` and `Cause` of `ToolCallRecord`, the `ToolAuditor` adapter, the `StepID` that `RecordToolCall` returns, the method `RecordToolOutcome`, the port `audit.MultiAppender` and the code `audit.entry-write-unavailable`). Task 2.8 fills those fields at each tool call. Tasks 1.7 to 1.11 hold the `Toolset` assertions that moved from `every-step-audited` (its old tasks 1.1 to 1.2c), because main has no production `Toolset` and this change edits it. Task 3.5 holds the e2e step of an agent step that moved from `every-step-audited`. `every-step-audited` does not depend on this change.
 - `dusty-agent-principal-on-model-connect` (archived 2026-12-05, on main).
 
 Builds on (not a change):
@@ -131,12 +138,17 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Effect: Decision 15 no longer holds (ADR 354). The change keeps the chain of turn operations and the resolve at each step. It adds the Dusty session to that resolve and a stop reason next to `credential-ended`. It never stores a credential.
 - Conflict: none after ADR 354.
 
-**ADR 406: Dusty ends, change-order drafts and agent audit** (owner, 2026-12-05). Another pull request writes this ADR now. It is not on main yet, so this check gives the decisions in short form and quotes no line.
+**ADR 406: Dusty: the ends of a session, change order drafts and the audit of agent steps** (owner-tagged (all decisions), 2026-12-05). On main: `docs/adr/0406-dusty-session-ends-change-order-drafts-and-the-audit-of-agent-steps.md`.
 
-- Decisions that apply: D1-1 and D1-2.
-- D1-1: a run of an ended Dusty session stops with the NEW reason `session-ended`. The audit entry names the cause.
-- D1-2: a console session or a personal access token of the person can start a Dusty session. A delegated token never can.
-- Effect: open questions 2 and 3 of the earlier draft are answered. The start route accepts a console session and a personal access token, and refuses a delegated token.
+- Decisions that apply: 1 (D1-1), 2 (D1-2), 13 (D2-6), 14 (D3-1), all current.
+- Changed by: ADR 409 extends decision 11, which this change does not use. Chain to the end: ADR 409.
+- Current rule: this ADR, with ADR 409.
+- Quote, decision 1 (D1-1): "A Dusty run gets the stop reason `session-ended` when its Dusty session ends." and "The audit entry of the stop names the cause."
+- Quote, decision 2 (D1-2): "A console session of the person or a personal access token of the person starts a Dusty session. A delegated token never starts one."
+- Quote, decision 13 (D2-6): "A denial entry that the server cannot write answers 503 with a new error code for a failed audit write. The call fails closed: the server does not do the step."
+- Quote, decision 14 (D3-1): "The reason of an agent step comes from the call. `audit.ValidateReason` accepts or refuses it as it is, with no other allowlist."
+- Effect: open questions 2 and 3 of the earlier draft are answered. The start route accepts a console session and a personal access token, and refuses a delegated token. The `Toolset` checks the reason first, and a failed audit write stops the step with 503.
+- Record before effect: decision 10 of `design.md` follows ADR 406 decision 13 (D2-6), line 84: "A denial entry that the server cannot write answers 503 with a new error code for a failed audit write. The call fails closed: the server does not do the step." The entry of an allowed step is written before the effect, so a failed write stops the step. The outcome entry after the effect links to that first entry. A failed outcome write leaves the effect and the first entry, and writes one log line with the step ID.
 - Conflict: none. RFC 139 item 3 names the console session that started a Dusty session. D1-2 adds the personal access token and does not remove the console session.
 
 **ADR 297: Console sessions are sealed cookies, not stored sessions** (owner direction, 2026-10-31).
@@ -169,4 +181,6 @@ Questions considered and answered:
 - May a personal access token or a delegated token start a Dusty run? A console session or a personal access token of the person can. A delegated token never can (ADR 406, D1-2).
 - Does a Dusty run name a delegation, or an approval? A Dusty session, which holds the approvals (owner, 2026-12-05, ADR 402).
 - What allows a tool call? The order of RFC 139 item 8, with the grants of the person and the ceiling of Dusty (RFC 139 item 18).
+- Where are the `Toolset` assertions of `every-step-audited`? Here, in tasks 1.7 to 1.11, because main has no production `Toolset` and tasks 2.3 and 2.8 edit it. The dependency goes one way: this change depends on `every-step-audited`.
+- What does a call with an invalid reason get? 400 `audit.reason-invalid` before any check or effect, and one denial entry with the fixed reason "reason not valid" (ADR 406, D3-1).
 - What does the audit entry of a call name? The session in `agentSession` and the approval ID in the seventh field (ADR 402 decision 5).
