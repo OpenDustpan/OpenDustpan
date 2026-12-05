@@ -4,6 +4,8 @@ Status: accepted · 2026-10-17. Decision 10 superseded in part by ADR 126. Decis
 
 Changed by:
 
+- ADR 401 changes decision 8: the object of a job action on a discovery job is
+  the namespace of the job.
 - ADR 110 changes decisions 1 and 8: several gates for each phase kind and
   Catalog start actions.
 - ADR 126 changes decision 10: the agent field of an audit entry.

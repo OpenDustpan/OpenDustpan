@@ -1,57 +1,33 @@
 ## ADDED Requirements
 
-### Requirement: failed-apply-promotes-no-current-state
+### Requirement: failed-unit-skips-dependents
 
-When an apply job of a fan-out change order fails, the server SHALL keep the prior current state version for its workspace.
+When the apply of a unit of a change order that discovery made fails, the store SHALL mark the apply of each unit that depends on it, directly or through other units, `skipped`, in the same transaction, with the failed unit and its job. No apply job of a skipped unit SHALL start.
 
-#### Scenario: failed unit keeps prior current state
-- **WHEN** the apply job for one of the three workspaces fails
-- **THEN** the workspace keeps its prior current state version and the job outcome is failed with the failure reason
+#### Scenario: A failed unit skips its dependent
+- **WHEN** units `a`, `b` and `c` apply, `b` depends on `a`, `c` has no edge, and the apply of `a` fails
+- **THEN** the apply of `b` is `skipped` with `a` and the job of `a`, no apply job of `b` starts, and the apply of `c` succeeds.
 
-#### Scenario: crash during apply promotes nothing
-- **WHEN** the runner crashes in the middle of a fan-out apply job
-- **THEN** the job outcome is failed and the workspace keeps its prior current state version
+#### Scenario: A transitive dependent is skipped
+- **WHEN** `c` depends on `b`, `b` depends on `a`, and the apply of `a` fails
+- **THEN** the applies of `b` and `c` are `skipped`, each with `a` and the job of `a`.
 
-#### Scenario: cancelled apply promotes nothing
-- **WHEN** a fan-out apply job is cancelled before it promotes state
-- **THEN** the job outcome is cancelled and the workspace keeps its prior current state version
+#### Scenario: A start failure skips the dependents
+- **WHEN** the start of the apply of `a` fails and `b` depends on `a`
+- **THEN** the apply of `a` is `failed` with the reason, and the apply of `b` is `skipped` with `a` and an empty job.
 
-### Requirement: failure-record-names-unit-and-reason
+#### Scenario: The failed unit has no new state version
+- **WHEN** the apply job of `a` fails
+- **THEN** `a` has no new state version.
 
-When an apply job of a fan-out change order fails, the server SHALL write the workspace stable ID and the failure reason on its history entry and its audit entry.
+### Requirement: skipped-ends-partially-applied
 
-#### Scenario: history and audit name the failed unit
-- **WHEN** an apply job of a fan-out change order fails
-- **THEN** the history entry and the audit entry name the workspace stable ID and the failure reason
+A skipped apply SHALL count as an apply that ended and did not succeed.
 
-#### Scenario: provider secret is not stored in the record
-- **WHEN** the provider failure text holds a secret value
-- **THEN** the records carry the failure reason without the secret value
+#### Scenario: The change order ends partially-applied
+- **WHEN** the apply of `a` fails, the apply of `b` is skipped and the apply of `c` succeeds
+- **THEN** the change order moves to `partially-applied` through `jobs-ended-some-failed`.
 
-### Requirement: failed-apply-releases-lock
-
-When a fan-out apply job fails or is cancelled, the server SHALL release the workspace lock of its workspace.
-
-#### Scenario: lock releases after failure
-- **WHEN** a fan-out apply job fails or is cancelled
-- **THEN** the workspace lock is released and a later claim takes it
-
-#### Scenario: lock releases after a second failure
-- **WHEN** a later apply job for the same workspace also fails
-- **THEN** the workspace lock is released again and the prior current state version stays
-
-### Requirement: other-units-keep-own-outcome
-
-When one apply job of a fan-out change order fails, the server SHALL leave each other apply job to its own outcome under the existing change order rules.
-
-#### Scenario: other units keep their own outcomes
-- **WHEN** one apply job of a three-unit fan-out change order fails
-- **THEN** each apply job of the other two workspaces keeps its own outcome and its own current state version rule
-
-### Requirement: change-order-reflects-partial-result
-
-When one apply job of a fan-out change order fails, the server SHALL report the per-unit outcomes on the change order under the existing change order rules.
-
-#### Scenario: change order shows partial result
-- **WHEN** one apply job of a three-unit fan-out change order fails
-- **THEN** the change order lists one failed unit outcome and one outcome for each other unit under the existing change order rules
+#### Scenario: A retry is a new plan revision
+- **WHEN** the developer attaches a new plan revision to a `partially-applied` change order
+- **THEN** the change order moves to `planning` and plans each unit of the new revision.

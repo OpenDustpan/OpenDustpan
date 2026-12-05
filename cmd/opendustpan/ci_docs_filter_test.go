@@ -8,35 +8,6 @@ import (
 	"testing"
 )
 
-// docsPathsReadByGoTests holds one path for each docs tree that a Go test
-// reads. The go job of CI runs these tests only when the changes job sets
-// code=true, so each path must match a pattern of the filter that sets
-// code=true. Add a path here when a Go test starts to read a new docs tree.
-//
-//   - docs/guides, docs/reference: TestDocsRoutesAreServed (this package), the
-//     e2e page tests and TestConfigurationReference.
-//   - docs/reference/code-rules.md: the code rules catalog test.
-//   - docs/tfe-api.md: the TFE endpoint list test.
-//   - docs/adr, docs/rfc, docs/explanation and every other .md file under
-//     docs/: TestCheckRealTree in internal/adrnumbers walks docs/ for ADR
-//     citations.
-//   - docs/commands-checked-pages.txt: the page lists of the docs commands
-//     check in e2e.
-func docsPathsReadByGoTests() []string {
-	return []string{
-		"docs/guides/context.md",
-		"docs/reference/configuration.md",
-		"docs/reference/code-rules.md",
-		"docs/reference/helm-values.md",
-		"docs/tfe-api.md",
-		"docs/adr/0001-example.md",
-		"docs/rfc/0001-example.md",
-		"docs/explanation/example.md",
-		"docs/roadmap.md",
-		"docs/commands-checked-pages.txt",
-	}
-}
-
 // docsPathsReadByE2ETests holds one path for each docs tree that a test of the
 // e2e package reads. The e2e job of CI runs only when the changes job sets
 // e2e=true, so each path must match a pattern of the filter that sets e2e=true.
@@ -160,11 +131,10 @@ func sets(rules []classifyRule, path, output string) bool {
 	return false
 }
 
-// TestCIFilterRunsGoTestsForDocsTheyRead fails when a docs path that a Go test
-// reads is not code=true in the classify step of the CI workflow. A change of
-// such a path must run the go job: a docs-only change that the filter skips can
-// break main, and the merge queue is the only gate.
-func TestCIFilterRunsGoTestsForDocsTheyRead(t *testing.T) {
+// TestCIFilterSkipsGoForDocs fails when a change under docs/ sets code=true
+// in the classify step of the CI workflow. The Go tests that read the docs run
+// in the lint job (make test-docs), so a docs-only change needs no go job.
+func TestCIFilterSkipsGoForDocs(t *testing.T) {
 	t.Parallel()
 
 	raw, err := os.ReadFile(filepath.Join(repoRoot(t), ".github", "workflows", "ci.yml"))
@@ -174,11 +144,22 @@ func TestCIFilterRunsGoTestsForDocsTheyRead(t *testing.T) {
 
 	rules := rulesSetting(t, string(raw), classifyCodeTrue)
 
-	for _, path := range docsPathsReadByGoTests() {
-		if !sets(rules, path, classifyCodeTrue) {
-			t.Errorf("ci.yml does not set code=true for %s, which a Go test reads: "+
-				"a docs-only change of it skips the go job", path)
+	for _, path := range []string{
+		"docs/guides/context.md",
+		"docs/reference/configuration.md",
+		"docs/adr/0001-example.md",
+		"docs/tfe-api.md",
+		"docs/roadmap.md",
+		"openspec/changes/x/tasks.md",
+		"README.md",
+	} {
+		if sets(rules, path, classifyCodeTrue) {
+			t.Errorf("ci.yml sets code=true for %s: a docs-only change runs the go job", path)
 		}
+	}
+
+	if !sets(rules, "pkg/a/a.go", classifyCodeTrue) {
+		t.Error("ci.yml does not set code=true for pkg/a/a.go")
 	}
 }
 
