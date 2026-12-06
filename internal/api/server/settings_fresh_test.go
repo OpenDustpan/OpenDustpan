@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/idempotent"
+	apiserver "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/freshstep"
@@ -51,14 +52,23 @@ func newKeyedSettingsEnvWith(t *testing.T, reg *setting.Registry) keyedSettingsE
 func newKeyedSettingsEnvAs(t *testing.T, reg *setting.Registry, authz identity.Authorizer) keyedSettingsEnv {
 	t.Helper()
 
-	return newKeyedSettingsEnvSignIn(t, reg, authz, true)
+	return newKeyedSettingsEnvPick(t, reg, authz, func(signIn *apiserver.SignIn) *apiserver.SignIn { return signIn })
 }
 
-// newKeyedSettingsEnvSignIn is newKeyedSettingsEnvAs with a console sign-in
-// only when withSignIn is true. With false, the handler has no sign-in, as a
-// server with no console sign-in has.
-func newKeyedSettingsEnvSignIn(
-	t *testing.T, reg *setting.Registry, authz identity.Authorizer, withSignIn bool,
+// newKeyedSettingsEnvNoSignIn is newKeyedSettingsEnvAs with no console
+// sign-in: the handler has no sign-in, as a server with no console sign-in
+// has.
+func newKeyedSettingsEnvNoSignIn(t *testing.T, reg *setting.Registry, authz identity.Authorizer) keyedSettingsEnv {
+	t.Helper()
+
+	return newKeyedSettingsEnvPick(t, reg, authz, func(*apiserver.SignIn) *apiserver.SignIn { return nil })
+}
+
+// newKeyedSettingsEnvPick is newKeyedSettingsEnvAs with the sign-in that pick
+// returns for the sign-in that the test store gives.
+func newKeyedSettingsEnvPick(
+	t *testing.T, reg *setting.Registry, authz identity.Authorizer,
+	pick func(*apiserver.SignIn) *apiserver.SignIn,
 ) keyedSettingsEnv {
 	t.Helper()
 
@@ -80,9 +90,7 @@ func newKeyedSettingsEnvSignIn(
 	cfg := settingsConfig(t, st, namespaces, authz, svc)
 
 	signIn, sessions := signInOf(t, st)
-	if withSignIn {
-		cfg.SignIn = signIn
-	}
+	cfg.SignIn = pick(signIn)
 
 	cfg.Principals = seedRoutePrincipals(t, st)
 
@@ -373,8 +381,10 @@ func (e keyedSettingsEnv) failureEntries(t *testing.T) int {
 
 	count := 0
 
-	for _, entry := range serverEntries(t, e.st) {
-		if entry.Outcome == audit.OutcomeFailure {
+	entries := serverEntries(t, e.st)
+
+	for i := range entries {
+		if entries[i].Outcome == audit.OutcomeFailure {
 			count++
 		}
 	}
@@ -515,7 +525,7 @@ func TestFreshAuthEnabledOffWithNoConsoleSignIn(t *testing.T) {
 		t.Fatalf("registry: %v", err)
 	}
 
-	e := newKeyedSettingsEnvSignIn(t, reg, allowAll{}, false)
+	e := newKeyedSettingsEnvNoSignIn(t, reg, allowAll{})
 
 	wantSettingsStatus(
 		t, e.patch(t, tokenPatch(settingsURL, `"0"`, "key-nc-on", `{"freshAuthEnabled":true}`)), http.StatusOK,
