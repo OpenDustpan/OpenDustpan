@@ -202,6 +202,7 @@ const (
 	ErrorCodeJournalBuildTimeout                   ErrorCode = "journal.build-timeout"
 	ErrorCodeJournalConflict                       ErrorCode = "journal.conflict"
 	ErrorCodeJournalIncomplete                     ErrorCode = "journal.incomplete"
+	ErrorCodeLauncherStepInvalid                   ErrorCode = "launcher.step-invalid"
 	ErrorCodeLocalUserBreakGlass                   ErrorCode = "local-user.break-glass"
 	ErrorCodeLocalUserCodeInvalid                  ErrorCode = "local-user.code-invalid"
 	ErrorCodeLocalUserCurrentPasswordRequired      ErrorCode = "local-user.current-password-required"

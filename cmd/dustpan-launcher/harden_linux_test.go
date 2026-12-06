@@ -187,9 +187,14 @@ func runAgainst(t *testing.T, ts *httptest.Server, bin string, extra ...*os.File
 		t.Fatalf("close the pipe: %v", err)
 	}
 
+	workDir := filepath.Join(dir, "work")
+	if err = os.Mkdir(workDir, 0o700); err != nil {
+		t.Fatalf("make the work directory: %v", err)
+	}
+
 	var stderr bytes.Buffer
 
-	cmd := command(bin, "run", "--server", ts.URL, "--handoff", "pipe", "--work-dir", filepath.Join(dir, "work"),
+	cmd := command(bin, "run", "--server", ts.URL, "--handoff", "pipe", "--work-dir", workDir,
 		"--secrets-dir", "/dev/shm")
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "SSL_CERT_FILE=" + cert}
 	cmd.ExtraFiles = append([]*os.File{r}, extra...)

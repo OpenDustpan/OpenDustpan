@@ -39,7 +39,7 @@ func TestUsageGroupsByIntent(t *testing.T) {
 			"placement add", "placement list", "placement delete",
 			"runner pools list",
 			"host create-temp-admin", "audit-chain status", "audit-chain approve",
-			"store check",
+			"store check", "job steps validate",
 		}},
 		{"Back up", []string{"backup", "backup check", "restore"}},
 		{"Upgrade", []string{"upgrade check"}},

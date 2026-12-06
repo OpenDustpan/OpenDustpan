@@ -5,10 +5,10 @@ package run
 import "syscall"
 
 // sysProcAttr returns the attributes of the process of a step: its own
-// process group.
+// session, which makes it the leader of its own process group.
 func sysProcAttr() *syscall.SysProcAttr {
 	a := new(syscall.SysProcAttr)
-	a.Setpgid = true
+	a.Setsid = true
 
 	return a
 }

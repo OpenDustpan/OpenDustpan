@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"hash"
 	"log/slog"
 	"sync"
@@ -14,24 +15,48 @@ import (
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
 
+// minChunkEvery is the shortest time between the start of two log chunks of
+// one step: at most maxChunksPerSecond chunks per second.
+const (
+	maxChunksPerSecond = 100
+	minChunkEvery      = time.Second / maxChunksPerSecond
+)
+
+// errLogRateEnded reports a wait for the log rate that the step ended.
+var errLogRateEnded = errors.New("the wait for the log rate ended")
+
 // logSink cuts the masked output of a step into chunks and stores each
-// chunk through the session, in order. After a failed upload it drops the
-// rest of the log, so the count and the hash of the end of the step name
-// what the server holds.
+// chunk through the session, in order. A failed chunk stops the sequence:
+// a later chunk would leave a gap that the server refuses, so the sink
+// drops the rest and the end of the step carries errLogNotStored. The
+// count and the hash of the end then name what the server holds. A failed
+// store of the next sequence also ends the step: a later chunk could repeat
+// a sequence after a restart.
 type logSink struct {
 	// put stores the chunk seq, with its retries.
-	put  func(seq int, chunk []byte) error
-	run  *phaseRun
-	step string
-	size int
+	put func(seq int, chunk []byte) error
+	// persist stores the next log sequence, the chunk count and the running
+	// hash after the server acknowledged a chunk.
+	persist func(seq, chunks int, sum string) error
+	run     *phaseRun
+	step    string
+	size    int
+	// now reads the clock of the rate, and wait waits for it. A test
+	// replaces both.
+	now    func() time.Time
+	wait   func(d time.Duration) bool
+	refuse func(reason string) error
+	// logRefusal writes the error of a refusal that the audit sink refused.
+	logRefusal func(err error)
 
-	mu     sync.Mutex
-	buf    []byte
-	chunks int
-	bytes  int
-	hash   hash.Hash
-	err    error
-	capped bool
+	mu        sync.Mutex
+	buf       []byte
+	chunks    int
+	bytes     int
+	hash      hash.Hash
+	err       error
+	capped    bool
+	lastChunk time.Time
 }
 
 // newLogSink returns the sink of the log of step.
@@ -41,12 +66,36 @@ func newLogSink(ctx context.Context, r *phaseRun, step string) *logSink {
 		size = DefaultChunkSize
 	}
 
+	// The server takes at most protocol.MaxSessionLogChunk bytes in one
+	// chunk. A configuration above that bound is cut at the bound.
+	if size > protocol.MaxSessionLogChunk {
+		size = protocol.MaxSessionLogChunk
+	}
+
 	return &logSink{
 		put: func(seq int, chunk []byte) error {
 			return r.retry(ctx, func() error { return r.sess.PutLog(ctx, step, seq, chunk) })
 		},
-		run: r, step: step, size: size, mu: sync.Mutex{}, buf: nil, chunks: 0, bytes: 0,
-		hash: sha256.New(), err: nil, capped: false,
+		persist: nil,
+		run:     r, step: step, size: size, now: time.Now,
+		wait:       func(d time.Duration) bool { return waitTimer(ctx, d) },
+		refuse:     func(reason string) error { return r.refuse(ctx, step, reason) },
+		logRefusal: func(err error) { r.logRefusal(ctx, err) },
+		mu:         sync.Mutex{}, buf: nil, chunks: 0, bytes: 0,
+		hash: sha256.New(), err: nil, capped: false, lastChunk: time.Time{},
+	}
+}
+
+// waitTimer waits for d and reports false when ctx ends first.
+func waitTimer(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+
+	select {
+	case <-t.C:
+		return true
+	case <-ctx.Done():
+		return false
 	}
 }
 
@@ -120,10 +169,27 @@ func (s *logSink) send(chunk []byte) {
 		return
 	}
 
+	// Defense in depth: the server checks the claim of each chunk; this
+	// check stays so that a step whose claim the session no longer names
+	// sends no more work.
+	if err := s.run.authorizeClaimAtUse(s.run.claim); err != nil {
+		s.err = fmt.Errorf("%w: %w", errLogNotStored, err)
+		s.run.markLost()
+		s.logRefusal(s.refuse(claimLostReason))
+
+		return
+	}
+
+	if !s.rateWait() {
+		s.err = errLogRateEnded
+
+		return
+	}
+
 	data := append([]byte(nil), chunk...)
 
 	if err := s.put(s.chunks, data); err != nil {
-		s.err = err
+		s.err = fmt.Errorf("%w: %w", errLogNotStored, err)
 
 		if errors.Is(err, session.ErrClaimLost) {
 			s.run.markLost()
@@ -140,6 +206,44 @@ func (s *logSink) send(chunk []byte) {
 	// stores the log that the launcher sent. It is not a password hash: it
 	// covers the masked log, which holds no secret value.
 	s.hash.Write(data)
+
+	if s.persist == nil {
+		return
+	}
+
+	sum := hex.EncodeToString(s.hash.Sum(nil))
+	if err := s.persist(s.chunks, s.chunks, sum); err != nil {
+		s.err = fmt.Errorf("%w: %w", errStepState, err)
+		// The next sequence of the log is not durable, so a chunk after this
+		// one could repeat a sequence after a restart. End the step now: the
+		// wait loop kills its process group on this mark.
+		s.run.markLogStateStopped()
+	}
+}
+
+// rateWait waits for the shortest gap before the next chunk. It reports
+// false when the step ends first. The caller holds mu.
+func (s *logSink) rateWait() bool {
+	now := s.now()
+	if !s.lastChunk.IsZero() {
+		if gap := minChunkEvery - now.Sub(s.lastChunk); gap > 0 {
+			if !s.wait(gap) {
+				return false
+			}
+		}
+	}
+
+	s.lastChunk = s.now()
+
+	return true
+}
+
+// errValue returns the first error of the log, or nil.
+func (s *logSink) errValue() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.err
 }
 
 // sum returns the hex SHA-256 of the stored log, or "" for a log with no
