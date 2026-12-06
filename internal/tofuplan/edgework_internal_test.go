@@ -313,7 +313,8 @@ func TestConfigurationResourceMarksItsOwnersOnce(t *testing.T) {
 		t.Fatalf("applyConfigurationResource() error = %v", err)
 	}
 
-	if b.work != hostileCount {
-		t.Fatalf("work = %d, want %d: one mark of each owner", b.work, hostileCount)
+	// One unit for the bytes of the address, then one mark of each owner.
+	if want := hostileCount + 1; b.work != want {
+		t.Fatalf("work = %d, want %d: one mark of each owner", b.work, want)
 	}
 }

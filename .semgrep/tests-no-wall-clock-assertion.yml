@@ -385,13 +385,6 @@ rules:
       # proxy, and a lower bound, so load cannot make it fail.
       - pattern-not-inside: |
           func TestLatencyThroughProxy(...) { ... }
-      # Rank 68. TestDecodeLargePlanIsFast in
-      # internal/tofuplan/decode_closure_test.go: upper bound 1s (scaled under
-      # -race) on one decode of a plan with 8,000 changes. Permanent: the only
-      # guard against a linear scan in instancesOf; the bound of 1s is about
-      # 10x the measured time.
-      - pattern-not-inside: |
-          func TestDecodeLargePlanIsFast(...) { ... }
     paths:
       include:
         - "*_test.go"

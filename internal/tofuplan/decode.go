@@ -54,6 +54,17 @@ const pathSegments = 4
 // maxReferenceLength bounds one configuration reference, in bytes.
 const maxReferenceLength = 512
 
+// maxAddressLength bounds one address, one module name and one joined address
+// of a plan, in bytes. The graph in pkg/reviewrequest holds the same bound.
+const maxAddressLength = 512
+
+// addressBytesPerUnit is the count of bytes of an address that cost one unit
+// of the work budget, in addition to the one unit of the visit.
+const addressBytesPerUnit = 64
+
+// moduleCallPrefix is the first part of the address of a module call.
+const moduleCallPrefix = "module."
+
 // The names of the actions of a plan change.
 const (
 	actionCreate = "create"
@@ -249,12 +260,17 @@ func (b *planBuilder) registerPriorModule(prefix string, module map[string]any) 
 	}
 
 	for _, resource := range resources {
-		address, isString := resource["address"].(string)
-		if !isString || address == "" {
-			return fmt.Errorf("%w: a prior state resource has no address", ErrPlanFormat)
+		address, isString := b.addressText(resource["address"])
+		if !isString {
+			return fmt.Errorf("%w: a prior state resource has no valid address", ErrPlanFormat)
 		}
 
-		full := joinPlanPrefix(prefix, address)
+		full, joined := b.joinAddress(prefix, address)
+		if !joined {
+			return fmt.Errorf("%w: the address of a prior state resource is not valid with its module",
+				ErrPlanFormat)
+		}
+
 		b.known[full] = struct{}{}
 
 		if instErr := b.registerPriorInstances(full, resource); instErr != nil {
@@ -262,7 +278,7 @@ func (b *planBuilder) registerPriorModule(prefix string, module map[string]any) 
 		}
 	}
 
-	children, err := stateModuleChildren(prefix, module)
+	children, err := b.stateModuleChildren(prefix, module)
 	if err != nil {
 		return err
 	}
@@ -307,7 +323,13 @@ func (b *planBuilder) registerPriorInstances(address string, resource map[string
 			return fmt.Errorf("%w: the state resource %s: %w", ErrPlanFormat, ident.Echo(address), err)
 		}
 
-		b.addInstance(address + key)
+		full, joined := b.joinInstanceKey(address, key)
+		if !joined {
+			return fmt.Errorf("%w: an instance address of the state resource %s is longer than %d bytes",
+				ErrPlanFormat, ident.Echo(address), maxAddressLength)
+		}
+
+		b.addInstance(full)
 	}
 
 	return nil
@@ -326,6 +348,13 @@ func instanceKeySuffix(key any) (string, error) {
 
 		return "[" + strconv.FormatFloat(typed, 'f', -1, 64) + "]", nil
 	case string:
+		// Defense in depth: joinInstanceKey checks the joined address too. This
+		// check stops the copy that strconv.Quote makes of a long key before
+		// it starts, and it does not rely on that check.
+		if len(typed) > maxAddressLength {
+			return "", errInstanceKey
+		}
+
 		return "[" + strconv.Quote(typed) + "]", nil
 	default:
 		return "", errInstanceKey
@@ -363,9 +392,9 @@ func (b *planBuilder) registerDrift(value any) error {
 			return fmt.Errorf("%w: a drifted resource is not an object", ErrPlanFormat)
 		}
 
-		address, isString := change["address"].(string)
-		if !isString || address == "" {
-			return fmt.Errorf("%w: a drifted resource has no address", ErrPlanFormat)
+		address, isString := b.addressText(change["address"])
+		if !isString {
+			return fmt.Errorf("%w: a drifted resource has no valid address", ErrPlanFormat)
 		}
 
 		b.known[address] = struct{}{}
@@ -403,7 +432,7 @@ type moduleChild struct {
 }
 
 // stateModuleChildren returns each child module of one state module.
-func stateModuleChildren(prefix string, module map[string]any) ([]moduleChild, error) {
+func (b *planBuilder) stateModuleChildren(prefix string, module map[string]any) ([]moduleChild, error) {
 	children, ok := listOrNil(module["child_modules"])
 	if !ok {
 		return nil, fmt.Errorf("%w: a state module holds no list of child modules", ErrPlanFormat)
@@ -417,12 +446,18 @@ func stateModuleChildren(prefix string, module map[string]any) ([]moduleChild, e
 			return nil, fmt.Errorf("%w: a state child module is not an object", ErrPlanFormat)
 		}
 
-		address, isString := child["address"].(string)
-		if !isString || address == "" {
-			return nil, fmt.Errorf("%w: a state child module has no address", ErrPlanFormat)
+		address, isString := b.addressText(child["address"])
+		if !isString {
+			return nil, fmt.Errorf("%w: a state child module has no valid address", ErrPlanFormat)
 		}
 
-		out = append(out, moduleChild{prefix: joinPlanPrefix(prefix, address), module: child})
+		full, joined := b.joinAddress(prefix, address)
+		if !joined {
+			return nil, fmt.Errorf("%w: the address of a state child module is not valid with its module",
+				ErrPlanFormat)
+		}
+
+		out = append(out, moduleChild{prefix: full, module: child})
 	}
 
 	return out, nil
@@ -456,9 +491,9 @@ func (b *planBuilder) registerChanges(value any) error {
 
 // registerChange records one resource change.
 func (b *planBuilder) registerChange(change map[string]any) error {
-	address, ok := change["address"].(string)
-	if !ok || address == "" {
-		return fmt.Errorf("%w: a resource change has no address", ErrPlanFormat)
+	address, ok := b.addressText(change["address"])
+	if !ok {
+		return fmt.Errorf("%w: a resource change has no valid address", ErrPlanFormat)
 	}
 
 	skip, err := b.registerChangeHeader(address, change)
@@ -625,7 +660,7 @@ func (b *planBuilder) addPriorModuleEdges(prefix string, module map[string]any) 
 		}
 	}
 
-	children, err := stateModuleChildren(prefix, module)
+	children, err := b.stateModuleChildren(prefix, module)
 	if err != nil {
 		return err
 	}
@@ -643,12 +678,15 @@ func (b *planBuilder) addPriorModuleEdges(prefix string, module map[string]any) 
 // addStateResourceEdges adds the dependencies of one resource of the prior
 // state.
 func (b *planBuilder) addStateResourceEdges(prefix string, resource map[string]any) error {
-	address, ok := resource["address"].(string)
-	if !ok || address == "" {
-		return fmt.Errorf("%w: a prior state resource has no address", ErrPlanFormat)
+	address, ok := b.addressText(resource["address"])
+	if !ok {
+		return fmt.Errorf("%w: a prior state resource has no valid address", ErrPlanFormat)
 	}
 
-	address = joinPlanPrefix(prefix, address)
+	address, ok = b.joinAddress(prefix, address)
+	if !ok {
+		return fmt.Errorf("%w: the address of a prior state resource is not valid with its module", ErrPlanFormat)
+	}
 
 	dependencies, ok := stringList(resource["dependencies"])
 	if !ok {
@@ -817,12 +855,18 @@ func (b *planBuilder) registerConfigurationResources(prefix string, module map[s
 			return fmt.Errorf("%w: a configuration resource is not an object", ErrPlanFormat)
 		}
 
-		address, isString := resource["address"].(string)
-		if !isString || address == "" {
-			return fmt.Errorf("%w: a configuration resource has no address", ErrPlanFormat)
+		address, isString := b.addressText(resource["address"])
+		if !isString {
+			return fmt.Errorf("%w: a configuration resource has no valid address", ErrPlanFormat)
 		}
 
-		b.known[joinPlanPrefix(prefix, address)] = struct{}{}
+		full, joined := b.joinAddress(prefix, address)
+		if !joined {
+			return fmt.Errorf("%w: the address of a configuration resource is not valid with its module",
+				ErrPlanFormat)
+		}
+
+		b.known[full] = struct{}{}
 	}
 
 	return nil
@@ -837,7 +881,11 @@ func (b *planBuilder) registerConfigurationCalls(prefix string, calls map[string
 			return fmt.Errorf("%w: a module call is not an object", ErrPlanFormat)
 		}
 
-		callPrefix := joinPlanPrefix(prefix, "module."+name)
+		callPrefix, named := b.moduleCallAddress(prefix, name)
+		if !named {
+			return fmt.Errorf("%w: a module call has a name that is not valid", ErrPlanFormat)
+		}
+
 		b.known[callPrefix] = struct{}{}
 
 		child, ok := optionalObject(call["module"])
@@ -941,17 +989,22 @@ func (b *planBuilder) applyConfigurationModule(prefix string, module map[string]
 // applyConfigurationResource adds the edges and the reads of one
 // configuration resource.
 func (b *planBuilder) applyConfigurationResource(prefix string, resource map[string]any) error {
-	address, ok := resource["address"].(string)
-	if !ok || address == "" {
-		return fmt.Errorf("%w: a configuration resource has no address", ErrPlanFormat)
+	address, ok := b.addressText(resource["address"])
+	if !ok {
+		return fmt.Errorf("%w: a configuration resource has no valid address", ErrPlanFormat)
 	}
 
-	owners := b.instancesOf(joinPlanPrefix(prefix, address))
+	full, ok := b.joinAddress(prefix, address)
+	if !ok {
+		return fmt.Errorf("%w: the address of a configuration resource is not valid with its module", ErrPlanFormat)
+	}
+
+	owners := b.instancesOf(full)
 	if len(owners) == 0 {
 		// Defense in depth: an unchanged resource can read a replaced one, so
 		// its edges stay in the graph. The plan does not write the reader, so
 		// the closure test answers a conflict.
-		owners = []string{joinPlanPrefix(prefix, address)}
+		owners = []string{full}
 	}
 
 	references, ok := collectReferences(resource["expressions"], 0)
@@ -991,7 +1044,11 @@ func (b *planBuilder) applyModuleCalls(prefix string, calls map[string]any) erro
 			return fmt.Errorf("%w: a module call is not an object", ErrPlanFormat)
 		}
 
-		callPrefix := joinPlanPrefix(prefix, "module."+name)
+		callPrefix, named := b.moduleCallAddress(prefix, name)
+		if !named {
+			return fmt.Errorf("%w: a module call has a name that is not valid", ErrPlanFormat)
+		}
+
 		b.addModuleCallMarker(callPrefix, call)
 
 		child, ok := optionalObject(call["module"])
@@ -1092,7 +1149,12 @@ func (b *planBuilder) applyReference(prefix string, owners []string, reference s
 		return true
 	}
 
-	targets := b.closureTargets(joinPlanPrefix(prefix, target))
+	full, joined := b.joinAddress(prefix, target)
+	if !joined {
+		return true
+	}
+
+	targets := b.closureTargets(full)
 	if len(targets) == 0 {
 		return true
 	}
@@ -1529,7 +1591,86 @@ func providerAddress(key string) string {
 	return "provider." + key
 }
 
-// joinPlanPrefix joins a module prefix and a relative address.
+// validAddressText reports whether s can be an address, a module name or the
+// joined result of both: not empty, at most maxAddressLength bytes, valid
+// UTF-8, no hidden character and no "..".
+func validAddressText(s string) bool {
+	return s != "" && len(s) <= maxAddressLength && utf8.ValidString(s) && !ident.HasHidden(s) &&
+		!strings.Contains(s, "..")
+}
+
+// addressText returns the address that value holds, when value is a string
+// that validAddressText accepts. It charges the bytes of the address to the
+// work budget, so that a long but valid address also counts. It reads the
+// length before any copy.
+func (b *planBuilder) addressText(value any) (string, bool) {
+	text, ok := value.(string)
+	if !ok || !validAddressText(text) {
+		return "", false
+	}
+
+	b.charge(1 + len(text)/addressBytesPerUnit)
+
+	return text, true
+}
+
+// joinAddress joins a module prefix and a relative address. It checks the
+// length of each part before it builds the result, and it checks the result
+// again. The caller has charged the bytes of the parts, so the join does not.
+func (b *planBuilder) joinAddress(prefix, address string) (string, bool) {
+	// Defense in depth: addressText and the result check below also stop a long
+	// part. This check stays so that a caller cannot make the join copy a
+	// huge part. It does not rely on the read check or on the result check.
+	if len(prefix) > maxAddressLength || len(address) > maxAddressLength {
+		return "", false
+	}
+
+	joined := joinPlanPrefix(prefix, address)
+	// Defense in depth: the parts are valid, but the join of two valid parts
+	// can make ".." or exceed the limit. The check of the plan graph in
+	// pkg/reviewrequest does not replace it.
+	if !validAddressText(joined) {
+		return "", false
+	}
+
+	return joined, true
+}
+
+// joinInstanceKey joins an address and the suffix of an instance key. It
+// checks the sum of the lengths before the copy, and the result after it.
+func (b *planBuilder) joinInstanceKey(address, key string) (string, bool) {
+	// Defense in depth: this check stops the copy of a long join. It does not
+	// rely on the result check below or on the check of the key.
+	if len(address)+len(key) > maxAddressLength {
+		return "", false
+	}
+
+	joined := address + key
+	// Defense in depth: this check stops a result that the length check does
+	// not see, for example "..". It does not rely on the length check above.
+	if !validAddressText(joined) {
+		return "", false
+	}
+
+	b.charge(1 + len(joined)/addressBytesPerUnit)
+
+	return joined, true
+}
+
+// moduleCallAddress returns the address of the call of a module: the prefix,
+// then "module." and the name. It checks the name before the join.
+func (b *planBuilder) moduleCallAddress(prefix, name string) (string, bool) {
+	if !validAddressText(name) {
+		return "", false
+	}
+
+	b.charge(1 + len(name)/addressBytesPerUnit)
+
+	return b.joinAddress(prefix, moduleCallPrefix+name)
+}
+
+// joinPlanPrefix joins a module prefix and a relative address. The caller has
+// checked the length of both parts.
 func joinPlanPrefix(prefix, address string) string {
 	if prefix == "" || address == "" {
 		return address

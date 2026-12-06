@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"opendustpan.org/opendustpan/internal/tofuplan"
 	"opendustpan.org/opendustpan/pkg/reviewrequest"
@@ -273,28 +272,16 @@ func TestDecodePriorStateLimits(t *testing.T) {
 	})
 }
 
-// TestDecodeLargePlanIsFast proves that a plan with 8000 changes in one chain
-// of dependencies decodes in under one second. The decoder builds its map of
-// instances one time, so the time is not quadratic.
-func TestDecodeLargePlanIsFast(t *testing.T) {
+// TestDecodeLargeChainStaysInBudget proves that a plan with 8000 changes in
+// one chain of dependencies decodes inside the work budget and keeps each
+// operation. A quadratic scan of the changes would pass the budget, and the
+// decoder would refuse the plan.
+func TestDecodeLargeChainStaysInBudget(t *testing.T) {
 	t.Parallel()
 
 	const count = 8000
 
-	plan := chainPlan(count)
-
-	nsPerOp, err := decodeNsPerOp(plan)
-	if err != nil {
-		t.Fatalf("Decode() error = %v", err)
-	}
-
-	// The limit is one second. The race detector slows the code, so the limit
-	// grows by raceSlowdown when it runs.
-	if limit := int64(time.Second) * raceSlowdown; nsPerOp > limit {
-		t.Fatalf("Decode() of %d changes took %d ns, want under %d ns", count, nsPerOp, limit)
-	}
-
-	graph, err := tofuplan.Decode(strings.NewReader(plan), tofuplan.MaxPlanBytes)
+	graph, err := tofuplan.Decode(strings.NewReader(chainPlan(count)), tofuplan.MaxPlanBytes)
 	if err != nil {
 		t.Fatalf("Decode() error = %v", err)
 	}
@@ -302,26 +289,6 @@ func TestDecodeLargePlanIsFast(t *testing.T) {
 	if len(graph.Operations()) != count {
 		t.Fatalf("Operations() = %d, want %d", len(graph.Operations()), count)
 	}
-}
-
-// decodeNsPerOp returns the time of one decode of plan. testing.Benchmark
-// measures it, so the test reads no clock itself.
-func decodeNsPerOp(plan string) (int64, error) {
-	var decodeErr error
-
-	result := testing.Benchmark(func(b *testing.B) {
-		b.Helper()
-
-		for range b.N {
-			if _, err := tofuplan.Decode(strings.NewReader(plan), tofuplan.MaxPlanBytes); err != nil {
-				decodeErr = err
-
-				return
-			}
-		}
-	})
-
-	return result.NsPerOp(), decodeErr
 }
 
 // chainPlan returns a plan of count changes. The first change replaces a

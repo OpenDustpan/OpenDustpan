@@ -606,6 +606,9 @@ func planAddressKind(addr string) planAddressKindValue {
 // validPlanAddress reports whether s is an OpenTofu resource address, a data
 // source address, a provider configuration address or a module path followed
 // by one of them.
+// Defense in depth: the plan decoder in internal/tofuplan checks each address
+// with the same limits when it reads one. This check stays because the graph
+// can come from another source. It does not rely on that decoder.
 func validPlanAddress(s string) bool {
 	if s == "" || len(s) > maxPlanAddressLength || ident.HasHidden(s) || strings.Contains(s, "..") {
 		return false
@@ -723,6 +726,9 @@ func validPlanResourceTail(s string, i int) bool {
 
 // validPlanReference reports whether s is a token that a plan may name in its
 // unresolved list: a reference such as a module output or a root variable.
+// Defense in depth: the plan decoder in internal/tofuplan checks each address
+// with the same limits when it reads one. This check stays because the graph
+// can come from another source. It does not rely on that decoder.
 func validPlanReference(s string) bool {
 	if s == "" || len(s) > maxPlanAddressLength || !utf8.ValidString(s) || ident.HasHidden(s) ||
 		strings.Contains(s, "..") {
