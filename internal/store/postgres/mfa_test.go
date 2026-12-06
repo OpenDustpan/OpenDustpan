@@ -2,12 +2,14 @@ package postgres_test
 
 import (
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/stepup/stepuptest"
 	"opendustpan.org/opendustpan/internal/store/postgres"
+	"opendustpan.org/opendustpan/pkg/backup/backuptest"
 	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/mfa/mfatest"
 )
@@ -73,4 +75,46 @@ func TestCompletePendingZeroCompletion(t *testing.T) {
 			t.Errorf("%s completion: got %v, want mfa.ErrInvalid", name, err)
 		}
 	}
+}
+
+// mfaRestoreStore adds the hooks of the second-factor restore suite to a
+// backup store.
+type mfaRestoreStore struct {
+	*backupStore
+}
+
+// FailAppendOf makes each later append of an entry about object fail.
+func (s mfaRestoreStore) FailAppendOf(object string) {
+	failAppendStore{Store: s.Store, t: s.t}.FailAppendOf(object)
+}
+
+// TOTPAttemptRows returns the count of the attempts rows of personID.
+func (s mfaRestoreStore) TOTPAttemptRows(personID string) int {
+	s.t.Helper()
+
+	var n int
+
+	q := `SELECT COUNT(*) FROM mfa_totp_attempts WHERE person_id = $1`
+	if err := postgres.Pool(s.Store).QueryRow(s.t.Context(), q, personID).Scan(&n); err != nil {
+		s.t.Fatalf("count the attempts rows: %v", err)
+	}
+
+	return n
+}
+
+// TestMFARestoreConformance runs the hostile tests of the backup and restore
+// rules of the second factors.
+func TestMFARestoreConformance(t *testing.T) {
+	t.Parallel()
+
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL conformance suite", envURL)
+	}
+
+	backuptest.RunMFARestore(t, func(t *testing.T) backuptest.MFARestoreStore {
+		t.Helper()
+
+		return mfaRestoreStore{backupStore: openBackup(t, base)}
+	})
 }

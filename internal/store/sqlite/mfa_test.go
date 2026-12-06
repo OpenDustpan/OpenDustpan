@@ -8,6 +8,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/stepup/stepuptest"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
+	"opendustpan.org/opendustpan/pkg/backup/backuptest"
 	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/mfa/mfatest"
 )
@@ -69,4 +70,46 @@ func TestCompletePendingZeroCompletion(t *testing.T) {
 			t.Errorf("%s completion: got %v, want mfa.ErrInvalid", name, err)
 		}
 	}
+}
+
+// mfaRestoreStore adds the hooks of the second-factor restore suite to a
+// backup store.
+type mfaRestoreStore struct {
+	*backupStore
+}
+
+// FailAppendOf makes each later append of an entry about object fail.
+func (s mfaRestoreStore) FailAppendOf(object string) {
+	failAppendStore{Store: s.Store, t: s.t}.FailAppendOf(object)
+}
+
+// TOTPAttemptRows returns the count of the attempts rows of personID.
+func (s mfaRestoreStore) TOTPAttemptRows(personID string) int {
+	s.t.Helper()
+
+	var n int
+
+	q := `SELECT COUNT(*) FROM mfa_totp_attempts WHERE person_id = ?`
+	if err := sqlite.DB(s.Store).QueryRowContext(s.t.Context(), q, personID).Scan(&n); err != nil {
+		s.t.Fatalf("count the attempts rows: %v", err)
+	}
+
+	return n
+}
+
+// TestMFARestoreConformance runs the hostile tests of the backup and restore
+// rules of the second factors.
+func TestMFARestoreConformance(t *testing.T) {
+	t.Parallel()
+
+	backuptest.RunMFARestore(t, func(t *testing.T) backuptest.MFARestoreStore {
+		t.Helper()
+
+		b, ok := openBackup(t).(*backupStore)
+		if !ok {
+			t.Fatal("the SQLite backup store has another type")
+		}
+
+		return mfaRestoreStore{backupStore: b}
+	})
 }
