@@ -2,7 +2,7 @@
 
 ### Requirement: Cleanup mode selection
 
-The launcher SHALL select one cleanup mode at its start, before the first step: `pid1` when its process ID is 1, else `subreaper` when `prctl(PR_SET_CHILD_SUBREAPER, 1)` succeeds. On Linux, when the call fails, the launcher SHALL refuse the first step. A build for a platform with no subreaper SHALL use `process-group`. The mode SHALL NOT change during the run.
+The launcher SHALL select one cleanup mode at its start, before the first step: `pid1` when its process ID is 1, else `subreaper` on Linux. In mode `subreaper`, the launcher SHALL call `prctl(PR_SET_CHILD_SUBREAPER, 1)`. When the call fails, the mode stays `subreaper`, and the launcher SHALL refuse the first step. A build for a platform with no subreaper SHALL use `process-group`. The mode SHALL NOT change during the run.
 
 #### Scenario: launcher as PID 1
 - **WHEN** the launcher starts as process 1 of its PID namespace
@@ -14,7 +14,9 @@ The launcher SHALL select one cleanup mode at its start, before the first step: 
 
 #### Scenario: failed subreaper call on Linux
 - **WHEN** the launcher on Linux is not process 1 and `prctl(PR_SET_CHILD_SUBREAPER, 1)` fails
-- **THEN** the launcher writes `the launcher could not set the child subreaper flag: <error>.`, writes a failure record with the reason `subreaper` to the step audit, sends the step end of the first step with `sweepFailure` `subreaper`, finishes the phase as failed, and starts no step command
+- **THEN** the launcher writes `the launcher could not set the child subreaper flag: <error>.` and a failure record with the reason `subreaper` to the step audit
+- **AND** it writes the begin record of the first step and starts no step command
+- **AND** it sends the step end of the first step with exit code -1, `cleanupMode` `subreaper` and `sweepFailure` `subreaper`, and finishes the phase as failed
 
 #### Scenario: platform with no subreaper
 - **WHEN** the launcher is built for macOS
@@ -234,11 +236,39 @@ The sweep helper SHALL accept exactly one of these argument lists after `Args[0]
 
 ### Requirement: Helper guard executable path
 
-The launcher SHALL start the sweep helper from the path `/proc/self/exe`, with `Args[0]` `dustpan-sweep-helper`. It SHALL NOT look up the helper on `PATH` or by a file name in the work directory.
+The launcher SHALL start the sweep helper from the path `/proc/self/exe`, with `Args[0]` `dustpan-sweep-helper`. It SHALL NOT start the helper from a path that a step can write. Examples are the directory of `copy --dest`, which can be an `emptyDir` with mode 0777, a lookup on `PATH`, and the work directory.
 
 #### Scenario: helper from the running binary
 - **WHEN** the launcher starts the sweep helper, and the `PATH` of the step has a directory with a file `dustpan-sweep-helper`
 - **THEN** the path of the started process is `/proc/self/exe`, `Args[0]` is `dustpan-sweep-helper`, and the file on `PATH` does not run
+
+#### Scenario: replaced copy of the launcher
+- **WHEN** a step replaces the file `dustpan-launcher` in the directory of `copy --dest` with another program, and the launcher then starts the sweep helper
+- **THEN** the helper is the binary of the running launcher, and the other program does not run
+
+### Requirement: Mode of the launcher binary
+
+The command `copy` SHALL write the launcher binary with mode 0711. So the step user can run the binary but cannot read it. The kernel then makes the helper not dumpable at its `execve`, before the helper calls `PR_SET_DUMPABLE` 0.
+
+#### Scenario: execute-only copy
+- **WHEN** `dustpan-launcher copy --dest <directory>` copies the binary
+- **THEN** the file `<directory>/dustpan-launcher` has mode 0711
+
+#### Scenario: helper not dumpable from its start
+- **WHEN** the launcher starts the sweep helper from a binary with mode 0711 that the step user does not own
+- **THEN** a process of the step user cannot attach to the helper with `ptrace` at any time, also before the helper calls `PR_SET_DUMPABLE` 0
+
+### Requirement: Helper reads no secret
+
+The sweep helper SHALL read no environment variable, open no socket, and read no secret, token file or file of the work directory. It SHALL read only `/proc`. A start of the launcher binary with `Args[0]` `dustpan-sweep-helper` by a step SHALL give the step no privilege, because the helper has the user ID of the step.
+
+#### Scenario: helper reads only /proc
+- **WHEN** the sweep helper runs in each of its modes
+- **THEN** it opens no socket and no path outside `/proc`
+
+#### Scenario: helper started by a step
+- **WHEN** a process of the step runs the launcher binary with `Args[0]` `dustpan-sweep-helper` and the argument list `pid1`
+- **THEN** the helper runs as the step user, with the permissions of the step and no other permission, and it signals only processes that the step can signal itself
 
 ### Requirement: Group kill of a separate step user
 
@@ -290,11 +320,15 @@ Each record of a killed process SHALL hold the process ID and the `comm` name on
 
 ### Requirement: Reap of orphans
 
-The launcher SHALL reap each zombie child with `wait4` before the new scan of `/proc`, only when no step command and no helper runs. It SHALL reap the helper only after the scan that lists the helper. The new scan SHALL NOT count a zombie that the launcher reaped. It SHALL count a zombie whose parent is another process. The zombie limit: while a step command or a helper runs, each zombie orphan keeps its process ID and counts against the process limit.
+The launcher SHALL reap each zombie child before the new scan, only when no step command and no helper runs. It SHALL peek the process ID with `waitid(WNOWAIT)`, read `comm`, then reap that process ID. It SHALL reap the helper only after the scan that lists it. The scan SHALL NOT count a reaped zombie, and SHALL count a zombie of another parent. The zombie limit: while a step command or a helper runs, each zombie orphan counts against the process limit.
 
 #### Scenario: reaped zombie not counted
 - **WHEN** an orphan of the step is a zombie child of the launcher after the kill
 - **THEN** the launcher reaps it, writes one record, and the new scan does not count it
+
+#### Scenario: comm read before the reap
+- **WHEN** an orphan of the step is a zombie child of the launcher
+- **THEN** the launcher gets its process ID with the peek, reads its `comm`, and then reaps that process ID only, and the record holds both values
 
 #### Scenario: no reap while a helper runs
 - **WHEN** a zombie orphan is a child of the launcher while the sweep helper runs
