@@ -35,7 +35,7 @@ Errors the person may hit, and the one command that helps:
 
 - Before each step of the role `tool`, the launcher calls the session route for credentials. It is the one source of the token and of the profile files.
 - The launcher writes each profile file at `<step directory>/profile/<name>` through `os.Root`. It creates the file with mode 0600, sets the owner before the first byte, and checks both with `fstat`.
-- The launcher sets the variable of each file to its path. A fixed rule refuses variables that change the start of a process or the tool (Q1).
+- The launcher sets the variable of each file to its path. The shared rule `profile.CheckFileVariable` refuses variables that change the start of a process or the tool (Q1).
 - The launcher adds each file content and the token to the masks.
 - A helper socket server listens at `<step directory>/helper.sock` during a tool step only. It answers one request on each connection, only to a peer whose user ID is the step user.
 - The server checks each request again at the boundary: size, unknown fields, kind and host. It answers with `OpenTofuAnswer`.
@@ -48,7 +48,7 @@ Not in this change:
 - The OpenTofu configuration file, the Pulumi credentials file and the Git configuration of a step. A later change writes them.
 - `exports.variables`, `exports.opentofu` and `exports.pulumi` of a profile.
 - The renewal of a token file (ADR 203 decision 7).
-- The server fill of `Files` in the credentials answer (Q3).
+- The server fill of `Files` in the credentials answer. `refuseStep` stays for a step with a profile until it lands (Q3).
 - A Git forge token. No protocol field carries one, so the Git kind gets no token.
 
 ## Depends on
@@ -72,7 +72,7 @@ Quotes are from `docs/adr/` on main. "Current rule" is from `docs/adr/INDEX.md`.
 
 - Decision 7 (owner): "The helper asks the launcher over a Unix socket in the directory of the step. The launcher answers the job token for the host of the server only, and `{}` for any other host". This change implements it. No conflict.
 - Decision 7 (owner): "The launcher writes each credential file of the profile ... The profile names the variable that points to the file ... The variable holds the path." This change implements it. No conflict.
-- Decision 11: "creates the directory of each step, its credential files, the helper socket and the checkout, and gives them to the step user and its group (`launcher.StepUser.Owner`) before it writes a credential". Each file gets its owner before its first byte. The order for the directory is Q5.
+- Decision 11: "creates the directory of each step, its credential files, the helper socket and the checkout, and gives them to the step user and its group (`launcher.StepUser.Owner`) before it writes a credential". Each file gets its owner before its first byte. The step directory goes to the step user last (Q5, lead, 2026-12-06).
 - Decision 11: "The launcher answers on the socket only a peer whose user ID, from the credentials of the socket, is the step user." This change implements it. No conflict.
 - Decision 11: "answers on the helper socket only during a step of the role `tool`. A hook step after a tool step finds no credential." This change implements it.
 - Decision 11 accepted risk: "A process that a tool step starts and leaves running can ask the helper socket while that step runs." No change. The ADR 414 sweep applies.
@@ -86,19 +86,19 @@ Quotes are from `docs/adr/` on main. "Current rule" is from `docs/adr/INDEX.md`.
 
 **ADR 101 decision 10:** no credential in a variable. A variable holds only a path. No conflict.
 
-**ADR 250** (owner). Changed by ADR 382 (decision 3), ADR 396 (decision 5). Decision 3: "Every denial and every use of a privilege goes to the audit log." Q2 gives the path of the socket denials.
+**ADR 250** (owner). Changed by ADR 382 (decision 3), ADR 396 (decision 5). Decision 3: "Every denial and every use of a privilege goes to the audit log." Each step with a socket denial gives one audit entry `runner.helper.denied` (Q2).
 
 rg used: `rg -l -i 'helper socket|SO_PEERCRED|peer' docs/adr` gives 0134. `rg -l 'exports.files' docs/adr` gives 0200, 0203, 0209. `rg -n 'helper.sock|CredentialFile' openspec` gives no output.
 
 ## Open questions
 
-Open questions: 5 (Q1 to Q5). Each needs a lead call. Each touches security semantics, so this change does not answer it.
+Open questions: none. The lead answered Q1 to Q5 on 2026-12-06 and accepted each recommendation. Each answer is below, with the question it closes.
 
-- **Q1. The rule for the variable of a credential file.** A profile could set `LD_PRELOAD`, `PATH`, `DUSTPAN_HELPER_SOCKET` or `HTTPS_PROXY` to a file path. Options: (a) a fixed allowlist pattern `^[A-Z][A-Z0-9_]{0,63}$` plus a fixed denylist in code, recorded in the catalog of code rules. The denylist holds the loader variables, `DUSTPAN_*`, the tool variables and the ADR 330 proxy and CA variables; (b) a fixed allowlist of names only; (c) one shared function in `pkg/profile`, checked at the profile save and again in the launcher. Recommendation: (c) with the rule of (a). The save gives an early error, and the launcher check stays as a separate layer. Note: `job.IsCredentialEnv` matches `_CREDENTIALS`, so it cannot be the rule.
-- **Q2. The record of a socket denial.** Options: (a) the step end carries a count and the first reason, and the server writes one audit entry `runner.helper.denied` for each step with a denial; (b) a new session route for each denial; (c) the launcher log only. Recommendation: (a). It has a bounded cost, and (c) does not meet ADR 250 decision 3.
-- **Q3. Reachability.** The server answers `Files: nil` today. Options: (a) keep `refuseStep` for a profile step until the server change lands; (b) lift it now; (c) add the server fill to this change. Recommendation: (a). Lifting it now would run a step with no files and no error.
-- **Q4. Limits.** Proposed: at most 64 files, 64 KiB for each file, 1 MiB in total; a request of at most 1 KiB; a read deadline of 5 s; at most 16 open connections. Recommendation: these values, as constants in `pkg/launcher`.
-- **Q5. The owner of the step directory.** Without `CAP_DAC_OVERRIDE`, the launcher cannot write into a directory with mode 0700 of the step user. Options: (a) the launcher gives the directory to the step user last, and gives each file its owner before its bytes; (b) the launcher gets `CAP_DAC_OVERRIDE`. Recommendation: (a), with an ADR 134 wording refinement if the lead finds one is necessary.
+- **Q1. The rule for the variable of a credential file.** Answer (lead, 2026-12-06): one shared function `profile.CheckFileVariable` in `pkg/profile`. The profile save calls it, and the launcher calls it again. The rule is the pattern `^[A-Z][A-Z0-9_]{0,63}$` plus a fixed denylist, recorded in the catalog of code rules (`docs/reference/code-rules.md`). The denylist has two prefix rules: `DUSTPAN_` and `LD_`. The prefix `DUSTPAN_` covers `DUSTPAN_JOB_ID`, `DUSTPAN_PHASE`, `DUSTPAN_STEP`, `DUSTPAN_UNIT`, `DUSTPAN_NAMESPACE`, `DUSTPAN_COMMIT`, `DUSTPAN_SERVER_URL`, `DUSTPAN_SWEEP_REPORT` and `DUSTPAN_HELPER_SOCKET`. The prefix `LD_` covers `LD_PRELOAD`, `LD_LIBRARY_PATH` and `LD_AUDIT`. The denylist has these exact names: `PATH`, `HOME`, `TMPDIR`, `LANG`, `TF_CLI_CONFIG_FILE`, `PULUMI_HOME`, `PULUMI_BACKEND_URL`, `GIT_CONFIG_GLOBAL`, `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`, `AWS_CA_BUNDLE`, `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`. The pattern refuses the lower-case names `https_proxy`, `http_proxy` and `no_proxy`. The rule is not `job.IsCredentialEnv`, which matches `_CREDENTIALS`.
+- **Q2. The record of a socket denial.** Answer (lead, 2026-12-06): the step end carries a denial count and the first reason. The server writes one audit entry `runner.helper.denied` for each step with a denial.
+- **Q3. Reachability.** Answer (lead, 2026-12-06): keep `refuseStep` for a step with a profile until the server fills `Files`. Lifting it now would run a step with no files and no error.
+- **Q4. Limits.** Answer (lead, 2026-12-06): at most 64 files, 64 KiB for each file, 1 MiB in total; a request of at most 1 KiB; a read deadline of 5 s; at most 16 open connections. Each limit gets a test at the limit and a test one over it.
+- **Q5. The owner of the step directory.** Answer (lead, 2026-12-06): each file gets its owner before its first byte. The step directory goes to the step user last. The launcher gets no `CAP_DAC_OVERRIDE`.
 
 Considered and answered:
 

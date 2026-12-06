@@ -31,16 +31,49 @@ The launcher SHALL set the variable of each credential file to the path of the f
 
 ### Requirement: The variable of a credential file follows a fixed rule
 
-The launcher SHALL refuse a credential file whose variable does not follow the fixed rule of the Q1 answer. The rule SHALL refuse at least `LD_PRELOAD`, `PATH`, each variable that starts with `DUSTPAN_`, the tool variables and the proxy and CA variables.
+The profile save and the launcher SHALL each call `profile.CheckFileVariable`. It SHALL accept only a name that matches `^[A-Z][A-Z0-9_]{0,63}$` and is not on the denylist. The denylist SHALL be fixed in code and recorded in the catalog of code rules. The pattern refuses the lower-case names `https_proxy`, `http_proxy` and `no_proxy`.
 
 #### Scenario: A loader variable is refused
 
 - **WHEN** the credentials answer holds a file with the variable `LD_PRELOAD`
 - **THEN** the launcher does not start the step, and the step end reason names the variable
 
+#### Scenario: A profile with a denied variable is not saved
+
+- **WHEN** a person saves a profile whose `exports.files` entry has the variable `DUSTPAN_HELPER_SOCKET`
+- **THEN** the save is refused with an error that names the variable
+
+#### Scenario: A cloud key variable is accepted
+
+- **WHEN** the variable is `GOOGLE_APPLICATION_CREDENTIALS`
+- **THEN** the save and the launcher accept it
+
+### Requirement: The prefix rules of the variable denylist
+
+`profile.CheckFileVariable` SHALL refuse each name that starts with `DUSTPAN_` or `LD_`. The prefix `DUSTPAN_` covers `DUSTPAN_JOB_ID`, `DUSTPAN_PHASE`, `DUSTPAN_STEP`, `DUSTPAN_UNIT`, `DUSTPAN_NAMESPACE`, `DUSTPAN_COMMIT`, `DUSTPAN_SERVER_URL`, `DUSTPAN_SWEEP_REPORT` and `DUSTPAN_HELPER_SOCKET`. The prefix `LD_` covers `LD_PRELOAD`, `LD_LIBRARY_PATH` and `LD_AUDIT`.
+
+#### Scenario: A launcher variable is refused
+
+- **WHEN** the variable is `DUSTPAN_SERVER_URL`
+- **THEN** `profile.CheckFileVariable` returns an error that names the variable
+
+### Requirement: The exact names of the variable denylist
+
+`profile.CheckFileVariable` SHALL refuse each of these exact names: `PATH`, `HOME`, `TMPDIR`, `LANG`, `TF_CLI_CONFIG_FILE`, `PULUMI_HOME`, `PULUMI_BACKEND_URL`, `GIT_CONFIG_GLOBAL`, `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`, `AWS_CA_BUNDLE`, `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`.
+
+#### Scenario: A CA variable is refused
+
+- **WHEN** the variable is `SSL_CERT_FILE`
+- **THEN** `profile.CheckFileVariable` returns an error that names the variable
+
 ### Requirement: Limits of the credential files
 
 The launcher SHALL refuse more than `MaxCredentialFiles` files, a file larger than `MaxCredentialFileBytes`, and more than `MaxCredentialBytes` in total.
+
+#### Scenario: At the limit
+
+- **WHEN** the answer holds 64 files of at most 16 KiB each
+- **THEN** the launcher writes all 64 files
 
 #### Scenario: Too many bytes
 
@@ -85,10 +118,34 @@ The launcher SHALL read one request line of at most `MaxHelperRequest` bytes wit
 - **WHEN** the step user sends a request with the kind `ssh`
 - **THEN** the launcher closes the connection with no answer and records one denial
 
+#### Scenario: Connection 17
+
+- **WHEN** 16 connections are open and a seventeenth connects
+- **THEN** the launcher closes the seventeenth with no bytes
+
 #### Scenario: A slow client
 
 - **WHEN** a client sends no newline within `HelperReadTimeout`
 - **THEN** the launcher closes the connection
+
+### Requirement: Socket denials reach the audit log
+
+The step end SHALL carry the count of socket denials and the first reason. The server SHALL write one audit entry `runner.helper.denied` for each step with a count above 0.
+
+#### Scenario: Three denials in one step
+
+- **WHEN** the launcher refuses three connections in one step
+- **THEN** the step end carries the count 3 and the first reason
+- **AND** the server writes one audit entry `runner.helper.denied` with outcome denied
+
+### Requirement: Order of the owners
+
+The launcher SHALL set the owner of each credential file before its first byte. It SHALL give the step directory to the step user last, after the files and the socket exist.
+
+#### Scenario: No credential before the owner
+
+- **WHEN** the launcher writes a credential file
+- **THEN** the file already has the owner of the step user
 
 ### Requirement: Start checks of the helper
 

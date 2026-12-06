@@ -15,6 +15,7 @@ The launcher has a helper client (`pkg/launcher/helper`) but no server. It never
 - NEW `pkg/launcher/run/credfiles.go`: `writeProfileFiles(root *os.Root, id stepIdentity, files []protocol.CredentialFile) ([]string, error)`. It returns the variable lines `NAME=<path>`.
 - NEW `pkg/launcher/run/helpersrv.go`: an unexported type `helperServer`. Only `startHelper` makes one. It holds the listener, the expected peer UID, the server URL and the token. Its fields are unexported, so no caller can change the peer UID after the start.
 - NEW `pkg/launcher/run/peercred_linux.go`: `peerUID(c *net.UnixConn) (uint32, error)` with `syscall.GetsockoptUcred(fd, SOL_SOCKET, SO_PEERCRED)`. Standard library only. The `run` mode is Linux only.
+- `pkg/profile`: NEW `func CheckFileVariable(name string) error` with the pattern and the denylist of Q1. The profile save of `exports.files` (pkg/profile/exports.go) and `writeProfileFiles` both call it. Each call is a separate layer.
 - (read only) `pkg/launcher/helper/helper.go`: `ValidHost`, `MaxHost` and the request shape. The server reuses `ValidHost` and does not copy it.
 
 ## Contract
@@ -32,6 +33,7 @@ const (
 
 var (
     ErrCredentialFile = errors.New("credential file is not valid")
+    // ErrCredentialVar wraps profile.ErrFileVariable.
     ErrCredentialVar  = errors.New("credential variable is not valid") // Q1
     ErrHelperPeer     = errors.New("helper peer is not the step user")
     ErrHelperRequest  = errors.New("helper request is not valid")
@@ -46,7 +48,13 @@ func (s *helperServer) Close() error // stops the listener, waits for each conne
 
 - `ErrSocketPath` and `ErrPeerCred` end the launcher before the handoff, with `ExitUsage` and `ExitSandbox`.
 - `ErrCredentialFile`, `ErrCredentialVar` and a `startHelper` error fail the step before its start.
-- `ErrHelperPeer` and `ErrHelperRequest` close one connection and record one denial (Q2). The step continues.
+- `ErrHelperPeer` and `ErrHelperRequest` close one connection and record one denial. The step continues.
+- The step end carries `helperDenied` (a count) and `helperDeniedReason` (the first reason). The server writes one audit entry `runner.helper.denied` for each step with a count above 0 (Q2, lead, 2026-12-06).
+- Order (Q5, lead, 2026-12-06). The launcher creates the step directory and `profile/` as its own user. It creates each file and sets its owner before the first byte. It binds the socket. Last, it gives `profile/` and the step directory to the step user.
+
+## Variable rule (Q1, lead, 2026-12-06)
+
+Pattern `^[A-Z][A-Z0-9_]{0,63}$`. The denylist has two prefix rules: `DUSTPAN_` and `LD_`. The prefix `DUSTPAN_` covers `DUSTPAN_JOB_ID`, `DUSTPAN_PHASE`, `DUSTPAN_STEP`, `DUSTPAN_UNIT`, `DUSTPAN_NAMESPACE`, `DUSTPAN_COMMIT`, `DUSTPAN_SERVER_URL`, `DUSTPAN_SWEEP_REPORT` and `DUSTPAN_HELPER_SOCKET`. The prefix `LD_` covers `LD_PRELOAD`, `LD_LIBRARY_PATH` and `LD_AUDIT`. The denylist has these exact names: `PATH`, `HOME`, `TMPDIR`, `LANG`, `TF_CLI_CONFIG_FILE`, `PULUMI_HOME`, `PULUMI_BACKEND_URL`, `GIT_CONFIG_GLOBAL`, `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`, `AWS_CA_BUNDLE`, `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`. The pattern refuses the lower-case names `https_proxy`, `http_proxy` and `no_proxy`. The catalog of code rules records the rule.
 
 ## Layers (defense in depth)
 
@@ -77,6 +85,7 @@ Each redundant check has a defense-in-depth comment. The server check of `ValidH
 
 ## Risks
 
+- The directory goes to the step user last (Q5). Until then a step process cannot open it, because no step has started.
 - `fchown` to another user needs `CAP_CHOWN`. The capability set comes from `launcher-step-user`. If that change does not keep `CAP_CHOWN`, task 0.3 stops and reports.
 - `SO_PEERCRED` gives the credentials at `connect` time. A peer that changes its user ID after `connect` keeps the old one. A step user has no `CAP_SETUID`, so it cannot change its user ID.
 - The socket path limit of 107 bytes can refuse a long `--secrets-dir`. The start check gives the length and the flag.
