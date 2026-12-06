@@ -29,7 +29,6 @@ Errors the person may hit, and the one command that helps:
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
 | The variable of a file is not on the allowlist. | The save answers 400: `exports.files.<name>.variable <value> is not a credential file variable. Use one of the list in the guide.` | `curl` of the profile, in the guide |
-| The socket path is too long. | The launcher ends with `ExitUsage` before the handoff: `the helper socket path is <n> bytes; the limit is 107. Use a --secrets-dir of 61 bytes or less.` | `dustpan-launcher run --help` |
 | `--secrets-dir` holds a `:`. | The launcher ends with `ExitUsage`: `--secrets-dir must not hold ":".` | `dustpan-launcher run --help` |
 | The bind child sends a descriptor that is not the expected listener. | The launcher ends with `ExitSandbox`: `the helper listener is not valid: <check>.` | `dustpan-launcher run --help` |
 | The kernel gives no peer credentials. | The launcher ends with `ExitSandbox`: `the launcher cannot read the user ID of a socket peer.` | `uname -r` in the image |
@@ -59,7 +58,7 @@ Not in this change:
 - The renewal of a token file (ADR 203 decision 7).
 - The server fill of `Files` in the credentials answer. `refuseStep` stays for a step with a profile until it lands (Q3).
 - A Git forge token. No protocol field carries one, so the Git kind gets no token.
-- The definition of the step root, the per-step directory, the child `dustpan-step-child` and its operations `mkdir`, `write` and `bind`. `launcher-step-user` owns them (lead, 2026-12-06).
+- The definition of the step root, the per-step directory, the child `dustpan-step-child`, its operations `mkdir`, `write` and `bind`, the volume mode check (`ErrVolumeMode`) and the `--secrets-dir` length limit of 55 bytes. `launcher-step-user` owns them (lead, 2026-12-06).
 
 ## Depends on
 

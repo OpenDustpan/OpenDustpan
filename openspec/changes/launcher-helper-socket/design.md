@@ -76,18 +76,18 @@ A credential file can run code. An AWS profile can name `credential_process` (ht
 
 `launcher-step-user` defines the step root and the per-step directory. In short (lead, 2026-12-06):
 
-- The memory volume directory (`--secrets-dir`) has mode 0711. Other users cannot list it. The launcher checks it at the start, and ends with `ExitSandbox` if not.
-- The step root is in it, with mode 1733, so that the child can make a directory in it. Its name is 26 base32 characters of 128 random bits from `crypto/rand`. A third UID cannot list the volume directory and cannot guess the name.
+- The memory volume directory (`--secrets-dir`) has mode 0711. Other users cannot list it. With a step user, the launcher checks it at the start, and ends with `ExitSandbox` and the sentinel `ErrVolumeMode` if not.
+- The step root is `<volume>/steps-<26 characters>`, with mode 1733 with a step user, so that the child can make a directory in it. The 26 characters are lowercase base32 of 128 random bits from `crypto/rand`. A third UID cannot list the volume directory and cannot guess the name.
 - Each step has the directory `s-<index>`, at most 6 bytes. The child makes it with mode 0700 and the step user as owner. A name that exists already fails closed with `EEXIST`.
 
 If the names or the modes of `launcher-step-user` change, this change follows them.
 
 The paths of a tool step:
 
-- `<s-dir>/helper.sock`: the helper socket, mode 0600.
+- `<s-dir>/helper.sock`: the helper socket, mode 0600. The full path is `<volume>/steps-<26 characters>/s-<index>/helper.sock`.
 - `<s-dir>/profile/`: the credential files, mode 0600, in a directory of mode 0700.
 
-The longest socket path is the length of `--secrets-dir` plus 46 bytes. The 46 bytes are 26 for the step root name, 6 for `s-<index>`, 11 for `helper.sock`, and 3 for the separators. `sun_path` has 108 bytes, with one byte for the end NUL, so the limit is 107. So `--secrets-dir` has at most 61 bytes. The start check computes the sum and refuses a sum above 107 with `ExitUsage`. `TestHelperSocketPathFits` builds the real path of step index 9999 and asserts that its length equals the sum.
+`launcher-step-user` owns the path budget. The fixed parts of the socket path are 52 bytes, and `sun_path` allows 107 bytes, so `--secrets-dir` has at most 55 bytes. `launcher.Parse` refuses a longer value with `ExitUsage` (`ErrSecretsDirLong`, `TestParseRefusesALongSecretsDir`, `TestHelperSocketPathBudget`). This change adds no budget and no length check of its own.
 
 ## Who binds the socket (lead, 2026-12-06)
 
@@ -112,7 +112,7 @@ The longest socket path is the length of `--secrets-dir` plus 46 bytes. The 46 b
 // pkg/launcher
 const (
     MaxCredentialFiles     = 64        // Q4
-    MaxCredentialFileBytes = 64 << 10  // Q4
+    MaxCredentialFileBytes = 64 << 10  // Q4; equals stepchild.MaxWriteBytes of launcher-step-user
     MaxCredentialBytes     = 1 << 20   // Q4
     MaxHelperRequest       = 1 << 10   // Q4
     HelperReadTimeout      = 5 * time.Second // Q4
@@ -217,5 +217,5 @@ Each redundant check has a defense-in-depth comment. The server check of `ValidH
 
 - The child owns each file from its creation. A file made by the launcher process would have the launcher as owner. The `fstat` check of the owner refuses it.
 - `SO_PEERCRED` gives the credentials at `connect` time. A peer that changes its user ID after `connect` keeps the old one. A step user has no `CAP_SETUID`, so it cannot change its user ID.
-- The socket path limit of 107 bytes refuses a `--secrets-dir` longer than 61 bytes. The start check gives the length and the flag.
+- The socket path limit of `launcher-step-user` refuses a `--secrets-dir` longer than 55 bytes.
 - A field of a credential file that a step prints alone is not masked. The mask is the whole content. The guide says so.

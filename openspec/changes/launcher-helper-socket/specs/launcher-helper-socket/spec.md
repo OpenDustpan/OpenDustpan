@@ -226,12 +226,7 @@ The step end SHALL carry `helperDenials`: one entry for each reason with a count
 
 ### Requirement: Start checks of the helper
 
-Before the handoff, the launcher SHALL compute the longest socket path: the length of `--secrets-dir` plus 46 bytes. It SHALL end with `ExitUsage` when the sum is above 107 bytes, or when `--secrets-dir` holds a `:`. The launcher SHALL check that it can read the credentials of a socket peer, and end with `ExitSandbox` if not.
-
-#### Scenario: A long secrets directory
-
-- **WHEN** `--secrets-dir` has 62 bytes, so the longest socket path has 108 bytes
-- **THEN** the launcher ends with `ExitUsage` and logs the length, the limit and the flag `--secrets-dir`
+Before the handoff, the launcher SHALL end with `ExitUsage` when `--secrets-dir` holds a `:`. The length limit of `--secrets-dir` (55 bytes) is the rule of `launcher-step-user`. The launcher SHALL check that it can read the credentials of a socket peer, and end with `ExitSandbox` if not.
 
 #### Scenario: A colon in the secrets directory
 
