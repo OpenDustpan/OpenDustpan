@@ -168,6 +168,10 @@ The apply open SHALL read the setting and the sandbox profile before any check. 
 - **WHEN** after the plan and before the apply open, the sandbox profile is deleted, so its deletion time is set or the stored pair of the profile ID and the revision number no longer resolves, and `reviewUnits.sandboxProfile` still holds its ID
 - **THEN** the apply opens nothing, stops with the reason `sandbox-profile-changed`, not `mode-changed`, and writes one denial audit entry and a line in the summary comment
 
+#### Scenario: Deleted profile never gives mode-changed
+- **WHEN** the sandbox profile is deleted after the plan, and its stored revision has another flagged write entry, so a mode computed from that revision would differ from the planned mode
+- **THEN** the mode check computes no mode from the deleted profile (lead, 2026-12-06, confirmed), and the apply opens nothing and stops with the reason `sandbox-profile-changed` only, not `mode-changed`, with one denial audit entry
+
 ### Requirement: Order of the checks at the apply open
 
 The checks at the apply open SHALL run in this order: enabled, mode, sandbox profile ID, revision. The first check that finds a difference SHALL name the reason: `review-units-disabled` for enabled, `mode-changed` for the mode, `sandbox-profile-changed` for the sandbox profile ID, and `profile-changed` or `apply-entry-removed` for the revision. The apply SHALL stop with that one reason only and write one denial audit entry.
