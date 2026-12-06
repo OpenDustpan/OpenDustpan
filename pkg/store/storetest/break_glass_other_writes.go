@@ -9,6 +9,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/mfa"
+	"opendustpan.org/opendustpan/pkg/mfa/mfatest"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
@@ -48,6 +49,8 @@ func RunBreakGlassOtherWrites(t *testing.T, newStore BreakGlassWriteFactory) {
 		{name: "a revoke that does not lower the count passes below the floor", test: testRevokeKeepsCountBelowFloor},
 		{name: "a revoke of a grant of another person never counts", test: testRevokeOtherGrantNeverCounts},
 		{name: "two parallel revokes store one when they would leave one", test: testRevokeParallelStoresOne},
+		{name: "the only live passkey of a working account stays", test: testRemoveOnlyPasskeyRefused},
+		{name: "one of two live passkeys goes and the count stays", test: testRemoveOneOfTwoPasskeys},
 	}
 
 	for _, tc := range cases {
@@ -256,5 +259,65 @@ func storeAdministrator(t *testing.T, s breakGlassSeeder, id string, breakGlass 
 		ServerChange(now(), "grant:grt-"+id), nil)
 	if err != nil {
 		t.Fatalf("create grant of %q: %v", id, err)
+	}
+}
+
+// addSecondPasskey stores a second live passkey for the account id.
+func addSecondPasskey(t *testing.T, s breakGlassSeeder, id string) {
+	t.Helper()
+
+	passkey := mfa.Passkey{
+		CreatedAt: now(), LastUsedAt: time.Time{}, SuspendedAt: time.Time{},
+		ID: "pky-two-" + id, PersonID: id, Name: "second-" + id,
+		CredentialID: []byte("credential-2-" + id), PublicKey: mfatest.ValidPublicKey(),
+		Transports: nil, AAGUID: [16]byte{}, SignCount: 0, BackupEligible: false,
+	}
+
+	if err := s.AddPasskey(t.Context(), passkey, ServerChange(now(), "passkey:"+passkey.ID)); err != nil {
+		t.Fatalf("add second passkey of %q: %v", id, err)
+	}
+}
+
+// removePasskey removes the passkey pkyID of the account id.
+func removePasskey(s breakGlassSeeder, t *testing.T, id, pkyID string) error {
+	t.Helper()
+
+	return s.RemovePasskey(t.Context(), id, pkyID, ServerChange(now(), "passkey:"+pkyID))
+}
+
+// testRemoveOnlyPasskeyRefused proves that the removal of the only live
+// passkey of a working account is refused with mfa.ErrLastCredential, so the
+// removal of a passkey never lowers the working count. It passes on main
+// and stays as a regression case.
+func testRemoveOnlyPasskeyRefused(t *testing.T, s BreakGlassWriteStore) {
+	t.Helper()
+
+	seedWorkingBreakGlass(t, s, "prn-bg-1")
+	seedWorkingBreakGlass(t, s, "prn-bg-2")
+
+	if err := removePasskey(s, t, "prn-bg-1", "pky-prn-bg-1"); !errors.Is(err, mfa.ErrLastCredential) {
+		t.Fatalf("remove the only live passkey = %v, want mfa.ErrLastCredential", err)
+	}
+
+	if got := workingCount(t, s); got != 2 {
+		t.Fatalf("working accounts after the refused removal = %d, want 2", got)
+	}
+}
+
+// testRemoveOneOfTwoPasskeys proves that the removal of one of two live
+// passkeys passes and leaves the working count as it was.
+func testRemoveOneOfTwoPasskeys(t *testing.T, s BreakGlassWriteStore) {
+	t.Helper()
+
+	seedWorkingBreakGlass(t, s, "prn-bg-1")
+	seedWorkingBreakGlass(t, s, "prn-bg-2")
+	addSecondPasskey(t, s, "prn-bg-1")
+
+	if err := removePasskey(s, t, "prn-bg-1", "pky-prn-bg-1"); err != nil {
+		t.Fatalf("remove one of two live passkeys = %v, want nil", err)
+	}
+
+	if got := workingCount(t, s); got != 2 {
+		t.Fatalf("working accounts after the removal = %d, want 2", got)
 	}
 }
