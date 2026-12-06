@@ -127,6 +127,8 @@ const escapedUserAgentPrefix = "escaped-user-agent:"
 // a User-Agent header. It never refuses a value, because the server must
 // still record the action of a request whatever its header holds.
 //
+// Call it once for each header value. A second call escapes the result again.
+//
 // A value that holds no hidden rune (ident.IsHiddenRune), is valid UTF-8 and
 // does not start with the escaped prefix is cut to MaxUserAgentLen bytes on a
 // rune boundary and returned. Any other value is returned as the escaped

@@ -102,7 +102,9 @@ An entry holds these fields:
   character, a line or paragraph separator, or invalid UTF-8, the entry
   keeps `escaped-user-agent:` and the quoted ASCII form of the value, for
   example `escaped-user-agent:"curl/8.0\u202e"`. A header that starts with
-  `escaped-user-agent:` gets the same form. The other `Where` field is
+  `escaped-user-agent:` gets the same form. The server cuts a long escaped
+  value at the 512 byte limit, so the cut text may not be a complete quoted
+  string. The other `Where` field is
   `channel` (`api` or `console`, as the client
   declares it in the `Dustpan-Channel` header). Unknown values are `api`.
   Calls of an agent declare `agent` (the built-in agent), `mcp` or
