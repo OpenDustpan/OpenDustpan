@@ -83,7 +83,7 @@ func insertHostileJob(t *testing.T, stores backupStores, id, unit string) {
 		t.Fatalf("create namespace: %v", err)
 	}
 
-	conn, err := sql.Open("sqlite", "file:"+stores.path+"?_pragma=busy_timeout(10000)")
+	conn, err := sql.Open("sqlite3", "file:"+stores.path+"?_pragma=busy_timeout(10000)")
 	if err != nil {
 		t.Fatalf("open the database: %v", err)
 	}

@@ -1091,7 +1091,7 @@ func TestBreakGlassRotateRefusesOtherRecords(t *testing.T) {
 func plantBreakGlassRecord(t *testing.T, f accessFixture, id, kind, namespace string) {
 	t.Helper()
 
-	conn, err := sql.Open("sqlite", f.path)
+	conn, err := sql.Open("sqlite3", f.path)
 	if err != nil {
 		t.Fatalf("open database: %v", err)
 	}

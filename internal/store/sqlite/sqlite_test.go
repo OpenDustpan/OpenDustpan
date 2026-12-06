@@ -1090,7 +1090,7 @@ func (s *backupStore) IdempotencyStore() idempotency.Store { //nolint:ireturn //
 // EraseKindForTest implements storetest.KindEraser: it sets the stored
 // installation kind back to NULL through a second handle, behind the port.
 func (s *backupStore) EraseKindForTest(ctx context.Context) error {
-	raw, err := sql.Open("sqlite", "file:"+s.path+"?_pragma=busy_timeout(10000)")
+	raw, err := sql.Open("sqlite3", "file:"+s.path+"?_pragma=busy_timeout(10000)")
 	if err != nil {
 		return fmt.Errorf("open the database file: %w", err)
 	}

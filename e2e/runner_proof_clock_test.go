@@ -92,3 +92,46 @@ func createClockPool(ctx context.Context, t *testing.T, env *e2e.Env) string {
 
 	return poolID
 }
+
+// TestFakeLauncherProofFollowsServerClock proves that the proof of a fake
+// launcher uses the clock of the server, as the proof of a fake runner does.
+// After the clock moves five minutes, the exchange of the handoff token for a
+// job session must still answer 200. A proof that is signed with the real time is more than the proof
+// window from the clock of the server, and the exchange answers 401 bad-proof.
+//
+// Removal test: sign the session of OpenSession with the real time, and the
+// exchange fails with 401 bad-proof.
+func TestFakeLauncherProofFollowsServerClock(t *testing.T) {
+	t.Parallel()
+
+	stores, err := e2e.Databases()
+	if err != nil {
+		t.Fatalf("stores: %v", err)
+	}
+
+	for _, store := range stores {
+		t.Run(string(store), func(t *testing.T) {
+			t.Parallel()
+
+			if store == e2e.StorePostgres && e2e.PostgresURL() == "" {
+				t.Skip("set DUSTPAN_TEST_POSTGRES_URL to run the PostgreSQL suite")
+			}
+
+			env := e2e.NewEnvWithSignIn(t.Context(), t, e2e.NoCLI(), store)
+			if !env.SharesClock() {
+				t.Skip("the server runs on the real time: the binary server has no test clock")
+			}
+
+			ctx := t.Context()
+			runner := runnerApplyPool(ctx, t, env)
+
+			env.Clock(t).Advance(clockSkew)
+
+			// The claim opens the job session: its exchange is signed with the
+			// session client of the fake launcher.
+			if run := runnerApplyClaim(ctx, t, env, runner, "launcher-proof-clock"); run.launcher.ID == "" {
+				t.Fatal("the launcher has no session")
+			}
+		})
+	}
+}
