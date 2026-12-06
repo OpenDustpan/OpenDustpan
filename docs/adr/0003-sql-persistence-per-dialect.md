@@ -5,6 +5,7 @@ Status: accepted · 2026-10-08 · two decisions superseded in part by ADR 274
 Changed by:
 
 - ADR 274 changes: each dialect as a full adapter, and driver error codes.
+- ADR 415 extends: the pure-Go driver of SQLite is `github.com/ncruces/go-sqlite3`.
 
 ## Context
 

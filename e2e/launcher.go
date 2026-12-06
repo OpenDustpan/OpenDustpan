@@ -287,8 +287,14 @@ func (t *tamperTransport) Do(ctx context.Context, req *session.Request) (*sessio
 func (e *Env) OpenSession(ctx context.Context, tb testing.TB, handoff string) *FakeLauncher {
 	tb.Helper()
 
+	// The client signs with the clock of the server, as the client of the runner
+	// does. The in-process server runs on a TestClock that stands still, and a
+	// slow scenario of the CI takes more than the ProofWindow of one minute. A
+	// proof that the launcher signs with the real time is then too old, and the
+	// exchange and each later call answer 401 bad-proof.
 	tamper := &tamperTransport{inner: envTransport{env: e}, mu: sync.Mutex{}, body: nil}
-	client := &session.Client{Server: e.URL, Transport: tamper, Release: launcherRelease, Now: nil}
+	client := e.protocolClient()
+	client.Transport = tamper
 
 	sess, err := session.Open(ctx, client, handoff)
 	if err != nil {

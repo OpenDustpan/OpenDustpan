@@ -257,35 +257,35 @@ type killSite struct {
 	timeout protocol.Duration
 	// failOn is the signal whose kill returns the error.
 	failOn syscall.Signal
-	// trigger makes the site happen while the step runs. It may be nil.
-	trigger func(r *phaseRun, cancel context.CancelFunc)
+	// trigger makes the site happen while the step runs. It may be nil. It calls
+	// afterStart to run a change once the process of the step started: a change
+	// before the start would refuse the step and never reach the kill site.
+	trigger func(r *phaseRun, cancel context.CancelFunc, afterStart func(f func()))
 }
 
 // killSites lists the kill sites that a unit test can reach with no step user.
 func killSites() []killSite {
 	idle := []string{"sleep", "30"}
 	ignoresInt := []string{"sh", "-c", `trap "" INT; sleep 30`}
-	after := func(f func()) { time.AfterFunc(150*time.Millisecond, f) }
-
 	const timeoutMs = 200
 
 	return []killSite{
 		{"end of step", []string{"true"}, 0, syscall.SIGKILL, nil},
 		{"timeout", idle, timeoutMs, syscall.SIGINT, nil},
-		{"cancel", idle, 0, syscall.SIGINT, func(r *phaseRun, _ context.CancelFunc) {
+		{"cancel", idle, 0, syscall.SIGINT, func(r *phaseRun, _ context.CancelFunc, after func(func())) {
 			after(func() { r.set(func() { r.canceled = true }) })
 		}},
-		{"stop signal", idle, 0, syscall.SIGINT, func(r *phaseRun, _ context.CancelFunc) {
+		{"stop signal", idle, 0, syscall.SIGINT, func(r *phaseRun, _ context.CancelFunc, after func(func())) {
 			stop := make(chan struct{})
 			r.cfg.Stop = stop
 
 			after(func() { close(stop) })
 		}},
 		{"grace", ignoresInt, timeoutMs, syscall.SIGKILL, nil},
-		{"end of context", idle, 0, syscall.SIGKILL, func(_ *phaseRun, cancel context.CancelFunc) {
+		{"end of context", idle, 0, syscall.SIGKILL, func(_ *phaseRun, cancel context.CancelFunc, after func(func())) {
 			after(cancel)
 		}},
-		{"lost claim", idle, 0, syscall.SIGKILL, func(r *phaseRun, _ context.CancelFunc) {
+		{"lost claim", idle, 0, syscall.SIGKILL, func(r *phaseRun, _ context.CancelFunc, after func(func())) {
 			after(r.markLost)
 		}},
 	}
@@ -356,10 +356,40 @@ func runKillSite(t *testing.T, site killSite, killErr error, observe func(target
 	defer cancel()
 
 	if site.trigger != nil {
-		site.trigger(r, cancel)
+		site.trigger(r, cancel, afterStart(t, r))
 	}
 
 	return r.runStep(ctx, &r.sess.Assignment.Steps[0])
+}
+
+// afterStart returns a function that runs f once the process of the step has
+// started, and never when the test ends first. The start is the moment when the
+// launcher reads the identity of the process. A fixed wait from the beginning
+// of the test is no start: under load the change came before the start, the
+// step was refused, and no kill happened.
+func afterStart(t *testing.T, r *phaseRun) func(f func()) {
+	t.Helper()
+
+	started := make(chan struct{})
+
+	var once sync.Once
+
+	read := r.processIdent
+	r.processIdent = func(pid int) (processIdentity, error) {
+		once.Do(func() { close(started) })
+
+		return read(pid)
+	}
+
+	return func(f func()) {
+		go func() {
+			select {
+			case <-started:
+				f()
+			case <-t.Context().Done():
+			}
+		}()
+	}
 }
 
 // TestSignalFailureStartsNoNextStep checks that a failed group kill ends the

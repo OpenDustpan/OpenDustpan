@@ -1,5 +1,5 @@
 ---
-version: 3
+version: 4
 ---
 
 Issue: #609
@@ -26,15 +26,18 @@ Evidence for the claims above:
 
 ## What Changes
 
-- The grant service keeps the cover check before the write transaction, and checks cover again inside the write transaction of a grant of a role with a delegation action on a service principal, in the existing `GrantCheck` callback of the store method of a grant.
-- Every read of the check inside the transaction goes through the reads of that transaction. The check builds its own `ReachConfig` and its own reader of the principal of the caller from those reads, and touches no pool port of the service (the directory and the reach config). A NEW interface ReachReads in pkg/access holds the reads that `GrantReads` does not have and that the reach needs. The grantReads type of each SQL store implements it with the queries of its transaction. Reads that do not implement ReachReads, and a read that it cannot answer, refuse the grant: the check fails closed and never reads "none".
+Main already checks cover inside the write transaction of a grant, through the reads of that transaction only (commit f321f4162). This change adds the one part that is still missing: the proof type of design decision 1.
+
+- Add the unexported type `coverProof` and its constructor `newCoverProof` in the NEW file pkg/access/cover.go. The constructor compares the reach of the caller with the reach of the target. It returns a proof only when the reach of the caller covers the reach of the target. Otherwise it returns no proof and the missing actions, or an error.
+- The cover check before the write transaction and the cover check inside it get their result only from `newCoverProof`. No other code of pkg/access compares two reaches. A check that gets no proof refuses the grant.
+- The proof keeps the sorted set of action and object pairs of the target that it approved, so that the changes check-reach-when-grant-membership and store-approved-reach-of-grant can use it.
 
 Out of scope:
 
 - The member add, its store contract and the lock order of the writers of collections, of the lifecycle of a unit and of namespace principals. The change check-reach-when-grant-membership has them.
 - The record of the approved reach with each grant, its backup and its place in the access review export. The change store-approved-reach-of-grant has them.
 - The flag of a grown edge, its routes and its end rule. The change flag-widened-act-as-edges has them.
-- The cover check outside the write transaction and the description of account-administrator. Main has both.
+- The cover check outside the write transaction, the cover check inside it, the interface ReachReads and its two adapters, and the description of account-administrator. Main has all of them.
 
 ## Usability
 
@@ -44,14 +47,17 @@ Where the path still costs the person time or surprises them:
 
 ## What main already does
 
-Each fact names its file, line and function on main. The change specifies only the difference.
+Each fact names its file, line and function on main (fb0ff9a). The change specifies only the difference.
 
-- The grant service refuses a grant of a delegation role on a service principal when the reach does not cover, before the write. (`pkg/access/service.go:1722 (Service.checkPrincipalReach)`)
-- The service calls that check from the grant. (`pkg/access/service.go:358 (Service.Grant)`)
-- The check reads the principal of the caller with the pool port of the directory of the service and the reaches with the pool ports of the reach config of the service. (`pkg/access/service.go:1752 (Service.missingReachActions)`)
-- The service for a write transaction replaces the store, the authorizer and the holder, but not the directory and not the reach config. (`pkg/access/check.go:113 (Service.within)`)
-- The reads of a write transaction implement `GrantReads` and `GetPrincipal`, but not `GetPrincipalBySubject`, `ListNamespacePrincipals`, `UnitObjects` or the reads of collections. (`internal/store/postgres/access.go:53 (grantReads)`, `internal/store/sqlite/access.go:55 (grantReads)`)
-- A read of the collection of a name in a write transaction exists for the rules of output sharing. (`internal/store/postgres/outputsharerules.go:381 (ruleTx.CollectionID)`)
+- The grant service refuses a grant of a delegation role on a service principal when the reach does not cover, before the write. (`pkg/access/service.go:1725 (Service.checkPrincipalReach)`)
+- The service calls that check from the grant before the write transaction. (`pkg/access/service.go:380 (Service.Grant)`) A second caller checks the grants of a group the same way. (`pkg/access/service.go:1009`)
+- The check compares the two reaches with `Reach.Missing`, and this is the only call of `Reach.Missing` in the code of pkg/access that is not a test. (`pkg/access/service.go:1777 (Service.missingReachActions)`)
+- The grant check that runs inside the write transaction calls the same check on a copy of the service. (`pkg/access/check.go:308 (Service.grantCheck)`)
+- That copy reads the grants, the roles, the callers, the principals, the units and the collections only through the reads of the transaction, when the reads implement `ReachReads`. When they do not, each reach port refuses, and the grant is refused. (`pkg/access/check.go:218 (Service.within)`)
+- The interface `ReachReads` holds the grant reads and the reads of a principal by ID and by subject, of the principals of a namespace, of units, of a collection, of the collection of a unit and of the ID of a unit. (`pkg/access/check.go:21 (ReachReads)`)
+- The reads of a write transaction of each SQL store implement `ReachReads`, with a compile-time assertion. (`internal/store/postgres/access.go:62 (grantReads)`, `internal/store/sqlite/access.go:65 (grantReads)`)
+- Tests guard the check inside the transaction: TestGrantCoverRefusesDirect, TestGrantCoverChangeBetweenChecksDirect, TestGrantCoverRefusesGroup, TestGrantCoverChangeBetweenChecksGroup, TestGrantCoverReadsNoPoolPortInWriteTransaction and TestGrantCoverRefusesWhenReadsLackReach. (`pkg/access/cover_grant_test.go`)
+- Main has no type `coverProof` and no function `newCoverProof`. (`grep -rn coverProof pkg/access/` prints nothing.)
 
 ## Owner decisions that apply
 
@@ -97,7 +103,7 @@ none
 Questions considered and answered:
 
 - Who makes custom roles, and does the cover check treat a namespace role differently? ADR 407 (Q19-1, owner, 2026-12-05) answers who makes them. The cover check reads the actions of the role through the reads of the transaction, whatever the home of the role. The change that makes namespace roles owns their routes and their guards.
-- Must the cover check run in the write transaction? Yes. The reads of the reach are not in the transaction on main, so a concurrent revoke can pass the check (ADR 70 decision 3).
+- Must the cover check run in the write transaction? Yes. A check that reads the reach outside the transaction lets a concurrent revoke pass the check (ADR 70 decision 3). Main does it since commit f321f4162.
 - Does the check before the transaction stay? Yes. It is a defense-in-depth layer: it refuses before the write takes a lock, and it does not rely on the check in the transaction.
 - Must the check inside the transaction read through the transaction? Yes. A read through a pool port sees no snapshot of the transaction. On PostgreSQL, concurrent delegation grants can also use all connections of the pool while one of them holds the lock of the scope @server and waits for a pool connection, until the context ends. The Claude security review of the first implementation found this.
 - Can a port of the reach inside the transaction be nil? No. A nil `Units` or `Collections` port drops the grants on units and collections from both reaches, so the reach of the target can look smaller than it is and the check can pass. Each port reads through the transaction, or returns an error.
@@ -106,3 +112,5 @@ Questions considered and answered:
 Split from the change check-reach-when-grant-membership (version 9) by the PM. The quotes, paths and ADR citations are copied from that change.
 
 Version 2 (PM): the check inside the transaction reads only through the reads of the transaction (tasks 2.2 to 2.4), and a test fails when it touches a pool port (task 1.2). The store change of task 2.4 is allowed by name.
+
+Version 4 (PM, 2026-12-06): commit f321f4162 put the check inside the transaction, ReachReads and its two adapters on main. Tasks 1.1 to 2.5 of version 3 are done there, with other test names. This version marks them done and keeps only the proof type of design decision 1.
