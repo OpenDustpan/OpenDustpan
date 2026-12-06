@@ -308,8 +308,28 @@ again. The
 The installation setting `freshAuthEnabled` turns the fresh step on and off for
 the approval of a `destroy` and for the changes that make a setting weaker. Its
 default is `false`: no person gets a request for a fresh authentication. Read
-the value and its source with `GET /api/dustpan/v1/settings`. Change it with
-`PATCH /api/dustpan/v1/settings`.
+the value and its source with `GET /api/dustpan/v1/settings`. The entry
+`freshAuthEnabled` shows `value`, `default` and `source`. Change it with
+`PATCH /api/dustpan/v1/settings`. The request needs three headers:
+
+- `Content-Type: application/merge-patch+json`
+- `If-Match` with the `ETag` that the `GET` returned
+- `Idempotency-Key` with a new random value
+
+```sh
+curl -X PATCH "$SERVER/api/dustpan/v1/settings" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/merge-patch+json" \
+  -H "If-Match: \"$ETAG\"" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -d '{"freshAuthEnabled": true}'
+```
+
+The answer has the status 200, and the `GET` then shows `"source": "database"`.
+To turn the setting off, send `{"freshAuthEnabled": false}` from a console
+session with a recent sign-in. An access token gets 403
+`mfa.fresh-step-required` for this change, and a server with no console
+(`opendustpan dev`) cannot make the change.
 
 - With the setting off, an access token that holds `job:approve` may approve a
   `destroy`, and may make a setting weaker. The grant and the audit entry are
