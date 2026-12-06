@@ -64,7 +64,7 @@ Every kill site of a step SHALL use one group kill path. The kill sites are end 
 
 ### Requirement: Group kill before the reap
 
-The launcher SHALL never reap the step process before the group kill. At a site where the step still runs, the launcher SHALL kill the group directly, with no wait first. Only at the end-of-step site SHALL the launcher peek with `waitid(P_PID, pid, WEXITED|WNOWAIT)`, kill the group, then reap. This rule SHALL apply with and without a step user. One reaper SHALL replace the `cmd.Wait` goroutine, and no second reaper SHALL exist.
+The launcher SHALL never reap the step process before the group kill. At a site where the step still runs, the launcher SHALL kill the group directly, with no wait first. Only at the end-of-step site SHALL the launcher peek with `waitid(P_PID, pid, WEXITED|WNOWAIT)`, kill the group, then reap. This rule SHALL apply with and without a step user. One reaper SHALL replace the `cmd.Wait` goroutine, and no second reaper of the step command SHALL exist. The orphan reap of the sweep is not a reaper of the step command.
 
 #### Scenario: process group ID kept until the kill
 - **WHEN** the step command ends while a process of its group still runs
