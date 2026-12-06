@@ -42,7 +42,7 @@ The launcher SHALL check the step user once, before the session exchange. It SHA
 
 ### Requirement: Capability sets of the launcher
 
-In `run` mode, the launcher SHALL read its capability sets once, before the session exchange. With no step user, it SHALL first drop permitted, effective and ambient with `capset`. Then all three SHALL be empty. With a step user, permitted and effective SHALL be exactly `CAP_SETUID` and `CAP_SETGID`, and ambient empty. `NoNewPrivs` SHALL be 1. The bounding set SHALL not be checked. A refusal SHALL end with `ExitSandbox`.
+In `run` mode, the launcher SHALL read its capability sets once, before the session exchange. With no step user, it SHALL first drop permitted, effective and ambient with `capset`. Then all three SHALL be empty. With a step user, permitted and effective SHALL be exactly `CAP_SETUID` and `CAP_SETGID`, and ambient empty. `NoNewPrivs` SHALL be 1. The bounding set SHALL not be checked. A refusal SHALL end with `ExitSandbox`. The launcher SHALL be built with `CGO_ENABLED=0`.
 
 #### Scenario: full bounding set and no step user
 - **WHEN** a non-root launcher with a full bounding set and no step user starts `run`
@@ -210,7 +210,11 @@ With a separate step user, a child with the step credential SHALL resolve the `d
 
 ### Requirement: Signals to the process group of a step
 
-With a separate step user, every kill of a step group SHALL go through a child with the step credential: end of a step, interrupt, grace kill, context end, lost claim and `checkStarted`. `ESRCH` SHALL be success. Another failure SHALL fail the step and the phase, and end the launcher with `ExitSandbox`. Signals and times SHALL not change.
+With a separate step user, every kill of a step group SHALL go through a child with the step credential: end of a step, interrupt, grace kill, context end, lost claim and `checkStarted`. `ESRCH` SHALL be success. Another failure SHALL fail the step and the phase, and end the launcher with `ExitSandbox`. Signals and times SHALL not change. The launcher SHALL wait with `WNOWAIT`, kill the group, and only then reap the step process.
+
+#### Scenario: group kill before the reap
+- **WHEN** a step process ends and its group has a process that is still running
+- **THEN** the launcher keeps the step process as a zombie, kills the group, and then reaps the step process
 
 #### Scenario: timeout of a step of the step user
 - **WHEN** a step of the step user `3000:3000` runs past its timeout
