@@ -44,3 +44,25 @@ func TestCaseNames(t *testing.T) {
 		})
 	}
 }
+
+// TestCaseNamesAcrossSuites checks that no case name is in two suites, because
+// the suites share one list of subtest names in a report.
+func TestCaseNamesAcrossSuites(t *testing.T) {
+	t.Parallel()
+
+	owner := make(map[string]string)
+
+	for suite, names := range map[string][]string{
+		"store":    stepuptest.CaseNames(),
+		"verifier": stepuptest.VerifierCaseNames(),
+		"totp":     stepuptest.TOTPCaseNames(),
+	} {
+		for _, name := range names {
+			if other, ok := owner[name]; ok {
+				t.Fatalf("the case name %q is in the suites %s and %s", name, other, suite)
+			}
+
+			owner[name] = suite
+		}
+	}
+}
