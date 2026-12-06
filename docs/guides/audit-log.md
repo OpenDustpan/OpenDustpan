@@ -97,7 +97,13 @@ An entry holds these fields:
   secret values of a decrypt call, else omitted).
 - When: `atMs` (UTC, Unix milliseconds).
 - Where: `sourceIP` (the remote address the server sees), `userAgent`
-  (capped at 512 bytes), `channel` (`api` or `console`, as the client
+  (at most 512 bytes). The server never refuses a request for its
+  `User-Agent` header. If the header holds a control character, a format
+  character, a line or paragraph separator, or invalid UTF-8, the entry
+  keeps `escaped-user-agent:` and the quoted ASCII form of the value, for
+  example `escaped-user-agent:"curl/8.0\u202e"`. A header that starts with
+  `escaped-user-agent:` gets the same form. The other `Where` field is
+  `channel` (`api` or `console`, as the client
   declares it in the `Dustpan-Channel` header). Unknown values are `api`.
   Calls of an agent declare `agent` (the built-in agent), `mcp` or
   `mcp-proxy` (an outside agent). The server writes two more channels on

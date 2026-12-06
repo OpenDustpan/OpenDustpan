@@ -481,7 +481,7 @@ func (s *Service) entry(a attempt) audit.Entry {
 
 	return audit.Entry{
 		At: a.now, Namespace: audit.ServerScope, Subject: a.subject, Action: a.action, Object: a.object,
-		SourceIP: a.request.SourceIP, UserAgent: audit.TruncateUserAgent(a.request.UserAgent), Channel: channel,
+		SourceIP: a.request.SourceIP, UserAgent: audit.UserAgentFromHeader(a.request.UserAgent), Channel: channel,
 		Kind: audit.KindChange, Outcome: audit.OutcomeSuccess, RequestID: a.request.RequestID,
 		IDPSubject: "", TokenID: "", Version: "", ValuePath: "", ValueCount: nil, Changes: nil, ObjectID: "",
 		PrevHash: "", Hash: "", Sequence: 0, FenceVersion: 0, PrincipalKind: "", JobID: "", Reason: "", Origin: nil,

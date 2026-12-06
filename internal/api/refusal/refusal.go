@@ -755,7 +755,7 @@ func deniedEntry(
 		ValueCount:    nil,
 		Changes:       nil,
 		SourceIP:      clientip.String(req),
-		UserAgent:     Clean(audit.TruncateUserAgent(userAgent), audit.MaxUserAgentLen),
+		UserAgent:     audit.UserAgentFromHeader(userAgent),
 		Channel:       channel,
 		Kind:          kindOf(action),
 		Outcome:       audit.OutcomeDenied,

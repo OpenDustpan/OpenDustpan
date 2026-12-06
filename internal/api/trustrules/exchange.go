@@ -120,7 +120,7 @@ func (h *Handler) requestEntry(r *http.Request) audit.Entry {
 	return audit.Entry{
 		At: h.now().UTC(), Namespace: "", Subject: "", IDPSubject: "", TokenID: "", Action: "", Object: "",
 		Version: "", ValuePath: "", ValueCount: nil, Changes: nil, SourceIP: clientip.String(r),
-		UserAgent: audit.TruncateUserAgent(apidesc.Header(r, "User-Agent")), Channel: audit.ChannelAPI,
+		UserAgent: audit.UserAgentFromHeader(apidesc.Header(r, "User-Agent")), Channel: audit.ChannelAPI,
 		Kind: audit.KindChange, Outcome: audit.OutcomeSuccess, RequestID: requestid.FromContext(r.Context()),
 		ObjectID: "", PrevHash: "", Hash: "", Sequence: 0, FenceVersion: 0, PrincipalKind: "", JobID: "",
 		Reason: "",

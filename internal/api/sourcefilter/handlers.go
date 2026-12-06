@@ -124,7 +124,7 @@ func (h *Handler) changeEntry(r *http.Request, p identity.Principal, obj identit
 		Action: string(identity.ActionNamespaceManageRunners), Object: obj.String(), Version: "", ValuePath: "",
 		ValueCount: nil,
 		Changes:    []audit.Change{{Key: changeKey, Old: nil, New: text, Layer: "", TakesEffect: ""}},
-		SourceIP:   clientip.String(r), UserAgent: audit.TruncateUserAgent(apidesc.Header(r, "User-Agent")),
+		SourceIP:   clientip.String(r), UserAgent: audit.UserAgentFromHeader(apidesc.Header(r, "User-Agent")),
 		Channel: sessionauth.AuditChannel(r, channelHeader), Kind: audit.KindChange, Outcome: audit.OutcomeSuccess,
 		RequestID: requestid.FromContext(r.Context()), ObjectID: "", PrevHash: "", Hash: "", Sequence: 0,
 		FenceVersion: 0, PrincipalKind: string(p.Kind), JobID: "", Reason: "",
