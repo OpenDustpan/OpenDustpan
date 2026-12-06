@@ -2,6 +2,8 @@
 version: 3
 ---
 
+Issue: #4811
+
 ## Why
 
 ADR 129 (accepted 2026-10-18, owner) says: "The capability probe is a durable operation." A connection document says what a server should accept. Only a call shows what it accepts. Dusty needs tool calls, and a small local model can answer with none. Without a probe, the operator learns this in the first run of a person. The probe runs at connect time, costs a known number of tokens, and shows the operator the field that needs a change.
