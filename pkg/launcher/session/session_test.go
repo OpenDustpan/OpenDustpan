@@ -183,7 +183,9 @@ func emptyEnd() protocol.StepEnd {
 
 	return protocol.StepEnd{
 		ExitCode: 0, StartedAt: now, FinishedAt: now, LogChunks: 0, LogSHA256: "",
-		CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone,
+		CleanupMode:  protocol.CleanupProcessGroup,
+		SweepFailure: protocol.SweepFailureNone,
+		RunAs:        nil,
 	}
 }
 

@@ -472,6 +472,7 @@ func decodePhase(b *phaseBody) job.Phase {
 			Log:         decodeLog(s.Log),
 			Earlier:     earlier,
 			CleanupMode: job.CleanupMode(s.CleanupMode),
+			RunAs:       nil,
 		})
 	}
 

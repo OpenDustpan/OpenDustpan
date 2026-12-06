@@ -19,7 +19,7 @@ import (
 func sweepEnd(l *launcher, mode protocol.CleanupMode, failure protocol.SweepFailure) lcall {
 	return l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 		ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
-		CleanupMode: mode, SweepFailure: failure,
+		CleanupMode: mode, SweepFailure: failure, RunAs: nil,
 	})
 }
 

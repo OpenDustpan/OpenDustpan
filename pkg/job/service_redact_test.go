@@ -142,6 +142,7 @@ func (r *rig) seedLog(mod func(*job.LogRef)) {
 			Name: "plan", Token: 1, ExitCode: 0, StartedAt: closed.Add(-time.Minute), FinishedAt: closed, Log: &ref,
 			Earlier:     nil,
 			CleanupMode: "",
+			RunAs:       nil,
 		}}
 	})
 }

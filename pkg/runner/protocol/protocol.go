@@ -11,6 +11,7 @@
 package protocol
 
 import (
+	"encoding/json"
 	"slices"
 	"time"
 )
@@ -362,6 +363,10 @@ type SessionRequest struct {
 	Proof        []byte `json:"proof"`
 	// Release is the release of the launcher.
 	Release string `json:"release"`
+	// StepUser is the user of the steps, as {"uid": <n>, "gid": <n>}, or absent
+	// when the steps run as the user of the launcher. The server reads it with
+	// a strict tokenizer, so the field is raw here.
+	StepUser json.RawMessage `json:"stepUser,omitempty"`
 }
 
 // SessionResponse holds the job session and the assignment.
@@ -560,6 +565,10 @@ type StepEnd struct {
 	// SweepFailure is the reason of a failed sweep or a refused start, or
 	// empty when the sweep succeeded.
 	SweepFailure SweepFailure `json:"sweepFailure,omitempty"`
+	// RunAs is the user and the group that the step ran as, as
+	// {"uid": <n>, "gid": <n>}, or absent. The server reads it with a strict
+	// tokenizer, so the field is raw here.
+	RunAs json.RawMessage `json:"runAs,omitempty"`
 }
 
 // CleanupMode is how the launcher ends the processes that a step leaves.

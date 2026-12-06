@@ -63,7 +63,7 @@ func (h *Handler) checkHandoff(r *http.Request, c *call) error {
 
 	c.body = body
 
-	req := protocol.SessionRequest{HandoffToken: "", PublicKey: nil, Proof: nil, Release: ""}
+	req := protocol.SessionRequest{HandoffToken: "", PublicKey: nil, Proof: nil, Release: "", StepUser: nil}
 	if err = decodeBody(c.body, &req); err != nil {
 		return h.refuseSession(r, handoffRefusedBodyDecode, err)
 	}
@@ -114,6 +114,15 @@ func (h *Handler) checkHandoff(r *http.Request, c *call) error {
 // it returns the audit reason of the refusal.
 func (h *Handler) checkSessionRequest(req *protocol.SessionRequest, now time.Time) (runner.Key, string, error) {
 	var none runner.Key
+
+	// This server does not support a step user yet. A request that carries one
+	// is refused, so that a launcher never runs its steps as a user that the
+	// server did not check or record. The change that adds the step user
+	// replaces this check with the real rules.
+	if len(req.StepUser) > 0 {
+		return none, handoffRefusedStepUserUnsupported, fmt.Errorf("%w: this server does not support a step user",
+			runner.ErrInvalid)
+	}
 
 	if !strings.HasPrefix(req.HandoffToken, runner.HandoffTokenPrefix) || len(req.HandoffToken) > maxSessionID {
 		return none, handoffRefusedTokenForm, fmt.Errorf("%w: the handoff token is not a handoff token",
@@ -342,12 +351,15 @@ const (
 // addition to the reasons above. A reason is a code: no entry holds the token,
 // the key, the proof or the text of an error.
 const (
-	handoffRefusedBodyDecode      = "body-decode"
-	handoffRefusedTokenForm       = "token-form"
-	handoffRefusedKey             = "key"
-	handoffRefusedLauncherRelease = "launcher-release"
-	handoffRefusedChallenge       = "challenge"
-	handoffRefusedNonce           = "nonce-replay"
+	handoffRefusedBodyDecode = "body-decode"
+	// handoffRefusedStepUserUnsupported is a request with a stepUser, which this
+	// server does not support yet.
+	handoffRefusedStepUserUnsupported = "step-user-unsupported"
+	handoffRefusedTokenForm           = "token-form"
+	handoffRefusedKey                 = "key"
+	handoffRefusedLauncherRelease     = "launcher-release"
+	handoffRefusedChallenge           = "challenge"
+	handoffRefusedNonce               = "nonce-replay"
 )
 
 // sessionStoreReason returns the reason of a refusal that the session store
@@ -853,6 +865,7 @@ func (h *Handler) stepEnd(w http.ResponseWriter, r *http.Request, c *call) {
 		Log:         nil,
 		Earlier:     nil,
 		CleanupMode: job.CleanupMode(req.CleanupMode),
+		RunAs:       nil,
 	}
 	// The recorder compares the log with the count and the hash before it
 	// writes, so a launcher that sends a wrong end changes nothing.
@@ -892,7 +905,7 @@ func (h *Handler) stepEnd(w http.ResponseWriter, r *http.Request, c *call) {
 func (h *Handler) readStepEnd(w http.ResponseWriter, r *http.Request, c *call) (protocol.StepEnd, bool) {
 	req := protocol.StepEnd{
 		ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
-		CleanupMode: "", SweepFailure: "",
+		CleanupMode: "", SweepFailure: "", RunAs: nil,
 	}
 
 	err := decodeBody(c.body, &req)
@@ -1091,6 +1104,11 @@ func checkStepEnd(req *protocol.StepEnd) error {
 	}
 
 	switch {
+	// This server does not support a step user yet, so no step end has a runAs.
+	// The change that adds the step user replaces this check with the real
+	// rules.
+	case len(req.RunAs) > 0:
+		return fmt.Errorf("%w: this server does not support runAs", runner.ErrInvalid)
 	case req.ExitCode < -1 || req.ExitCode > job.MaxExitCode:
 		return fmt.Errorf("%w: the exit code is -1 to %d", runner.ErrInvalid, job.MaxExitCode)
 	case req.LogChunks < 0 || req.LogChunks > protocol.MaxLogChunksPerStep:

@@ -111,6 +111,15 @@ type StepRecord struct {
 	// CleanupMode is how the launcher ended the processes that the step
 	// left. It is empty until the launcher reports a mode.
 	CleanupMode CleanupMode
+	// RunAs is the user and the group that the launcher ran the step as. It is
+	// nil until the launcher reports it.
+	RunAs *RunAs
+}
+
+// RunAs is the user and the group that a step ran as.
+type RunAs struct {
+	UID uint32
+	GID uint32
 }
 
 // CleanupMode is how the launcher ends the processes that a step leaves.

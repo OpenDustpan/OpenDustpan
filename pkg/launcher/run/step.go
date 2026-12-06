@@ -271,7 +271,7 @@ func (r *phaseRun) reportStored(ctx context.Context, step *protocol.Step, st Ste
 	end := protocol.StepEnd{
 		ExitCode: st.ExitCode, StartedAt: parseTime(st.StartedAt), FinishedAt: parseTime(st.FinishedAt),
 		LogChunks: st.LogChunks, LogSHA256: st.LogSHA256,
-		CleanupMode: st.CleanupMode, SweepFailure: st.SweepFailure,
+		CleanupMode: st.CleanupMode, SweepFailure: st.SweepFailure, RunAs: nil,
 	}
 
 	if err := r.retry(ctx, func() error { return r.sess.EndStep(ctx, step.Name, end) }); err != nil {

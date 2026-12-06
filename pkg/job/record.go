@@ -271,6 +271,7 @@ func BeginStepRecord(j *Job, k StepKey, now time.Time) (bool, error) {
 		Name: k.Name, Token: k.Token, ExitCode: 0, StartedAt: now, FinishedAt: time.Time{}, Log: nil,
 		Earlier:     nil,
 		CleanupMode: "",
+		RunAs:       nil,
 	})
 
 	return true, nil

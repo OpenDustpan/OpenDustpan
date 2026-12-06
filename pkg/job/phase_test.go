@@ -304,6 +304,7 @@ func begun(name string, token int64) job.StepRecord {
 		Name: name, Token: token, ExitCode: 0, StartedAt: time.Unix(10, 0), FinishedAt: time.Time{}, Log: nil,
 		Earlier:     nil,
 		CleanupMode: "",
+		RunAs:       nil,
 	}
 }
 

@@ -31,15 +31,13 @@ name: auto-regen
 on:
   push:
     branches: [ main ]
-  # A person turns auto-merge on or adds the label auto-regen. There is no
-  # event for a removal from the queue that this workflow can use: a
-  # pull_request run never starts for a pull request that conflicts (it has no
-  # merge commit), and pull_request_target has no dequeued type. The push to
-  # main is the event that makes the conflict.
-  # pull_request_target runs the workflow file of main, never the file of the
-  # pull request. The jobs below never run pull request code with a secret.
-  pull_request_target:
-    types: [ auto_merge_enabled, labeled ]
+  # The push to main is the event that makes the conflict. No pull request
+  # event starts this workflow: a pull_request run never starts for a pull
+  # request that conflicts (it has no merge commit), and GitHub blocks
+  # pull_request_target in public repositories by default. After a person
+  # turns auto-merge on or adds the label auto-regen, the next push to main or
+  # the schedule finds the pull request. A workflow_dispatch run with the
+  # number of the pull request finds it at once.
   # The backstop: a conflict that the other events missed, for example while
   # GitHub still computed the mergeable state.
   schedule:
@@ -73,7 +71,6 @@ jobs:
         id: find
         env:
           GH_TOKEN: ${{ github.token }}
-          EVENT_PR: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.number || '' }}
           INPUT_PR: ${{ github.event_name == 'workflow_dispatch' && inputs.pr || '' }}
         run: |
           main_sha="$(git rev-parse HEAD)"

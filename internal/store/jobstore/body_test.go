@@ -67,6 +67,7 @@ func fullJob(t *testing.T) job.Job {
 					Replaces: "",
 				}},
 				CleanupMode: "",
+				RunAs:       nil,
 			}},
 			StateVersion: "sv-1",
 			Plan: &job.PlanRef{

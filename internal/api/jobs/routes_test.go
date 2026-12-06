@@ -484,6 +484,7 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 					},
 					Earlier:     nil,
 					CleanupMode: job.CleanupPID1,
+					RunAs:       nil,
 				}},
 				StateVersion: "sv-1",
 				Plan: &job.PlanRef{
