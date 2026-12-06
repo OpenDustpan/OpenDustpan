@@ -484,7 +484,7 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 						Replaces: "",
 					},
 					Earlier:     nil,
-					CleanupMode: "",
+					CleanupMode: job.CleanupPID1,
 					RunAs:       nil,
 				}},
 				StateVersion: "sv-1",
@@ -805,7 +805,7 @@ func TestJobDocument(t *testing.T) {
 		`"id":"` + testJob + `"`, `"namespace":"acme"`, `"tool":"OpenTofu"`, `"id":"` + testUnit + `"`,
 		`"operation":"apply"`, `"executor":"runner"`, `"state":"running"`, `"current":1`, `"startedBy":"ada"`,
 		`"version":3`, `"source":"schedule"`, `"kind":"plan"`, `"kind":"apply"`, `"stateVersion":"sv-1"`, `"poolID":"pool-1"`,
-		`"profile":"prf-secret-profile"`, `"repository":"acme/infra"`, `"exitCode":0`, `"subject":"bo"`, `"verdict":"approve"`,
+		`"profile":"prf-secret-profile"`, `"repository":"acme/infra"`, `"exitCode":0`, `"cleanupMode":"pid1"`, `"subject":"bo"`, `"verdict":"approve"`,
 		`"name":"plan","role":"tool","phase":"plan","changesResources":false`,
 	} {
 		if !strings.Contains(body, want) {
@@ -1137,4 +1137,56 @@ func TestCreateJobNeverTakesAUnitID(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestJobShowsOnlyAKnownCleanupMode proves that a stored value that no launcher
+// sends, for example a row of another version, does not reach the answer, and
+// that a step with no mode has no key.
+//
+// Removal test: return the stored value as it is, and the bad row shows it.
+func TestJobShowsOnlyAKnownCleanupMode(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name string
+		mode job.CleanupMode
+		want string
+	}{
+		{"a known mode", job.CleanupSubreaper, `"cleanupMode":"subreaper"`},
+		{"no mode", "", ""},
+		{"an unknown mode", "cgroup", ""},
+		{"an upper case mode", "PID1", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			doc := jobDocumentWithMode(t, tt.mode)
+
+			if tt.want != "" && !strings.Contains(doc, tt.want) {
+				t.Fatalf("job document = %s, want %s", doc, tt.want)
+			}
+
+			if tt.want == "" && strings.Contains(doc, "cleanupMode") {
+				t.Fatalf("job document = %s, want no cleanupMode key", doc)
+			}
+		})
+	}
+}
+
+// jobDocumentWithMode returns the body of the job document of a job whose
+// first step has the cleanup mode mode.
+func jobDocumentWithMode(t *testing.T, mode job.CleanupMode) string {
+	t.Helper()
+
+	j := runningJob(t, testJob)
+	j.Phases[0].Steps[0].CleanupMode = mode
+
+	handler := newHandler(t, newAuthorizer(holdsBoth()...), newFakeJobs(j))
+	rec := serve(t, handler, request{method: http.MethodGet, path: jobPath("acme", testJob), token: testToken})
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+
+	return rec.Body.String()
 }

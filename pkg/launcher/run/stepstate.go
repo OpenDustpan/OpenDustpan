@@ -14,6 +14,7 @@ import (
 	"sync"
 
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
 
 // The states of a local step state file.
@@ -69,6 +70,10 @@ type StepState struct {
 	// restart uses it as a second fact when it judges a member of the group.
 	Sid      int  `json:"sid,omitempty"`
 	Reported bool `json:"reported,omitempty"`
+	// CleanupMode is the cleanup mode that the step ended with, and
+	// SweepFailure the reason of a failed sweep. A restart reports them.
+	CleanupMode  protocol.CleanupMode  `json:"cleanupMode,omitempty"`
+	SweepFailure protocol.SweepFailure `json:"sweepFailure,omitempty"`
 }
 
 // The operations of the store that a test can fail.
@@ -386,7 +391,35 @@ func (s StepState) validate() error {
 		return err
 	}
 
+	if err := s.validateSweep(); err != nil {
+		return err
+	}
+
 	return s.validateProcess()
+}
+
+// validateSweep checks the stored cleanup mode and sweep failure. Each is on
+// an allowlist.
+//
+// Defense in depth: the server checks both values of a step end too, and the
+// launcher stores only its own values; this check stays so that a state file
+// that another release or a person wrote never reaches the step end.
+func (s StepState) validateSweep() error {
+	switch s.CleanupMode {
+	case "", protocol.CleanupPID1, protocol.CleanupSubreaper, protocol.CleanupProcessGroup:
+	default:
+		return fmt.Errorf("%w: cleanup mode %q", ErrStepState, s.CleanupMode)
+	}
+
+	switch s.SweepFailure {
+	case protocol.SweepFailureNone, protocol.SweepFailureSubreaper, protocol.SweepFailureSurvivor,
+		protocol.SweepFailureCapRounds, protocol.SweepFailureCapTime, protocol.SweepFailureProc,
+		protocol.SweepFailureHelper:
+	default:
+		return fmt.Errorf("%w: sweep failure %q", ErrStepState, s.SweepFailure)
+	}
+
+	return nil
 }
 
 // validateNameState checks the name, the state and the exit code.

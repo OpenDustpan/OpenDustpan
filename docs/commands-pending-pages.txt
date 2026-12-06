@@ -55,6 +55,7 @@ docs/guides/slack-notifications.md
 docs/guides/soak.md
 docs/guides/state-versions.md
 docs/guides/state-write-gates.md
+docs/guides/step-process-cleanup.md
 docs/guides/terragrunt.md
 docs/guides/unmanaged-sweep-store.md
 docs/reference/api-description.md
@@ -64,6 +65,7 @@ docs/reference/gate-config-api.md
 docs/reference/inventory-api.md
 docs/reference/preferences-api.md
 docs/reference/profiles-api.md
+docs/reference/runner-api.md
 docs/reference/s3-latency-benchmark.md
 docs/reference/settings-api.md
 docs/reference/typescript-client.md

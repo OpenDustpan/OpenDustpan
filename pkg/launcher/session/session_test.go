@@ -181,7 +181,12 @@ func open(t *testing.T, f *fakeServer) *session.Session {
 func emptyEnd() protocol.StepEnd {
 	now := time.Now()
 
-	return protocol.StepEnd{ExitCode: 0, StartedAt: now, FinishedAt: now, LogChunks: 0, LogSHA256: "", RunAs: nil}
+	return protocol.StepEnd{
+		ExitCode: 0, StartedAt: now, FinishedAt: now, LogChunks: 0, LogSHA256: "",
+		CleanupMode:  protocol.CleanupProcessGroup,
+		SweepFailure: protocol.SweepFailureNone,
+		RunAs:        nil,
+	}
 }
 
 func TestOpenAndCalls(t *testing.T) {
