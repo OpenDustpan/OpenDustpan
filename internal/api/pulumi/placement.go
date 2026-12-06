@@ -72,6 +72,7 @@ func (h *Handler) choosePlacement(
 			return none, false
 		}
 
+		h.recordPlacementRefusal(r, p, ref, "placement is not configured")
 		h.writeError(ctx, w, errPlacementOff)
 
 		return none, false
@@ -97,7 +98,7 @@ func (h *Handler) choosePlacement(
 	}
 
 	if err != nil {
-		h.recordPlacementRefusal(r, p, ref.Namespace)
+		h.recordPlacementRefusal(r, p, ref, "stack placement failed")
 		h.writeError(ctx, w, err)
 
 		return none, false
@@ -114,7 +115,7 @@ func (h *Handler) choosePlacement(
 
 	id, err := h.readPlacementCollection(ctx, target, &rule)
 	if err != nil {
-		h.recordPlacementRefusal(r, p, ref.Namespace)
+		h.recordPlacementRefusal(r, p, ref, "stack placement failed")
 		h.writeError(ctx, w, err)
 
 		return none, false
@@ -139,10 +140,21 @@ func (h *Handler) readPlacementCollection(
 	return id, nil
 }
 
-func (h *Handler) recordPlacementRefusal(r *http.Request, p identity.Principal, ns namespace.Name) {
+// recordPlacementRefusal writes the entry of a create that the placement
+// refused. The entry names the unit, so a user can ask why the stack is
+// missing.
+func (h *Handler) recordPlacementRefusal(r *http.Request, p identity.Principal, ref stack.Ref, reason string) {
+	obj, err := unitObject(ref)
+	if err != nil {
+		// The route parsed the reference before the placement ran, so this is
+		// unreachable in practice. It falls back to the namespace, so the
+		// entry still carries the namespace of the refusal.
+		obj = identity.NamespaceObject(ref.Namespace)
+	}
+
 	h.guard.Record(r.Context(), r, p, refusal.Denial{
-		Action: identity.ActionCollectionCreateUnit, Object: identity.NamespaceObject(ns),
-		Reason: "stack placement failed", ReasonWithin: nil, Window: 0,
+		Action: identity.ActionCollectionCreateUnit, Object: obj,
+		Reason: reason, ReasonWithin: nil, Window: 0,
 	})
 }
 

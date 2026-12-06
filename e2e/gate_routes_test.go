@@ -74,8 +74,11 @@ func runGateRoutesOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
 	restoreFreshAuth := env.EnableFreshAuth(ctx, t)
 	defer restoreFreshAuth()
 
+	// The namespace opts out of the default placement, so the seeded
+	// catch-all rules of the harness place its units.
 	gateRoutesCall(ctx, t, env, principalStep{
-		http.MethodPost, "/api/server/namespaces", `{"name":"` + gateRoutesNamespace + `"}`, http.StatusCreated,
+		http.MethodPost, "/api/server/namespaces",
+		`{"name":"` + gateRoutesNamespace + `","defaultPlacement":false}`, http.StatusCreated,
 	})
 
 	env.SeedCatchAllPlacement(ctx, t, gateRoutesNamespace)

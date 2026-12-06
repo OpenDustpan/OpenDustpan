@@ -279,32 +279,22 @@ func TestPlacementWritesAreAudited(t *testing.T) {
 	}
 }
 
-func TestPlacementCollectionDeleteTakesRulesAndAuditsThem(t *testing.T) {
+func TestPlacementCollectionDeleteWithRuleIsRefused(t *testing.T) {
 	t.Parallel()
 
 	f := newPlacementFixture(t)
-	rule := f.mustCreate("payments", "prod*", "payments-prod", 0)
+	f.mustCreate("payments", "prod*", "payments-prod", 0)
 
 	ref := collection.Ref{Namespace: f.ns, Name: mustCollectionName(t, "payments-prod")}
-	if err := f.colls.Delete(t.Context(), ref, placementEntry(f.ns, "collection:delete")); err != nil {
-		t.Fatalf("delete collection: %v", err)
+	err := f.colls.Delete(t.Context(), ref, placementEntry(f.ns, "collection:delete"))
+	if !errors.Is(err, collection.ErrRuleNames) {
+		t.Fatalf("delete collection = %v, want collection.ErrRuleNames", err)
 	}
 
-	f.wantOrder()
+	// The refused delete changed nothing: the rule and the collection stay.
+	f.wantOrder("payments/prod*")
 
-	var named bool
-
-	for _, e := range f.auditEntries() {
-		if e.Action != "collection:delete" {
-			continue
-		}
-
-		for _, c := range e.Changes {
-			named = named || (c.Key == "placement-rule:"+rule.ID && c.New == "removed")
-		}
-	}
-
-	if !named {
-		t.Error("the audit entry of the collection delete does not name the deleted rule")
+	if _, getErr := f.colls.Get(t.Context(), ref); getErr != nil {
+		t.Fatalf("read the collection after the refused delete: %v", getErr)
 	}
 }

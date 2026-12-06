@@ -178,8 +178,10 @@ func checkCollectionGrantReads(t *testing.T, cli e2e.Install, store e2e.Store) {
 		http.MethodPost, "/api/server/principals",
 		`{"subject":"` + e2e.SignInSubject("dana") + `","kind":"person"}`, http.StatusCreated,
 	}, &dana)
+	// The namespace opts out of the default placement, so the seeded
+	// catch-all rules of the harness place its units.
 	principalCall(ctx, t, env, principalStep{
-		http.MethodPost, "/api/server/namespaces", `{"name":"review"}`, http.StatusCreated,
+		http.MethodPost, "/api/server/namespaces", `{"name":"review","defaultPlacement":false}`, http.StatusCreated,
 	}, nil)
 
 	for _, unit := range []string{"api/stage", "web/other", "db/loose"} {

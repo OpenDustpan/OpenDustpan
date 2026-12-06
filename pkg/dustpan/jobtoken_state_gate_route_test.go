@@ -368,8 +368,16 @@ func (e gateEnv) bindJobToStack(t *testing.T) {
 
 	f := e.f
 
-	const collPath = "/api/dustpan/v1/namespaces/acme/collections/default"
-	collStatus, collBody := f.do(t, http.MethodGet, collPath, adminToken, "")
+	// The seed of the fixture opted out of the default placement, so the
+	// collection is made here. A repeat of the test makes a 409, which is
+	// safe: the read below takes the ID of the collection that exists.
+	const collList = "/api/dustpan/v1/namespaces/acme/collections"
+	const collPath = collList + "/default"
+	collStatus, collBody := f.do(t, http.MethodPost, collList, adminToken, `{"name":"default"}`)
+	if collStatus != http.StatusCreated && collStatus != http.StatusConflict {
+		t.Fatalf("create collection %s = %d %s", collPath, collStatus, collBody)
+	}
+	collStatus, collBody = f.do(t, http.MethodGet, collPath, adminToken, "")
 	var coll struct {
 		ID string `json:"id"`
 	}

@@ -90,12 +90,14 @@ func runPlannerReadsOnStore(t *testing.T, pulumiCLI, tofuCLI e2e.Install, store 
 }
 
 // plannerSetup makes the namespace, the collection and the placement rules
-// of the planner test.
+// of the planner test. The namespace opts out of the default placement,
+// because the rules of the steps must place their units.
 func plannerSetup(ctx context.Context, t *testing.T, env *e2e.Env) {
 	t.Helper()
 
 	principalCall(ctx, t, env, principalStep{
-		http.MethodPost, "/api/server/namespaces", `{"name":"` + plannerNamespace + `"}`, http.StatusCreated,
+		http.MethodPost, "/api/server/namespaces",
+		`{"name":"` + plannerNamespace + `","defaultPlacement":false}`, http.StatusCreated,
 	}, nil)
 
 	base := "/api/dustpan/v1/namespaces/" + plannerNamespace

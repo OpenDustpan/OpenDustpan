@@ -1480,7 +1480,13 @@ func TestCreateNamespaceGrantsTheCreator(t *testing.T) {
 		Overrides: namespace.Overrides{Forced: false, Unlocked: false}, FailoverVersion: 1,
 	}
 
-	g, err := f.svc.CreateNamespace(t.Context(), testEntry(), account, ns)
+	g, err := f.svc.CreateNamespace(
+		t.Context(),
+		testEntry(),
+		account,
+		ns,
+		access.CreateOptions{DefaultPlacement: false},
+	)
 	if err != nil || g == nil {
 		t.Fatalf("create namespace = %v, %v, want a grant", g, err)
 	}
@@ -1497,7 +1503,7 @@ func TestCreateNamespaceGrantsTheCreator(t *testing.T) {
 	ns.Name = "delta"
 	ns.ID = namespace.NewID()
 
-	g, err = f.svc.CreateNamespace(t.Context(), testEntry(), admin, ns)
+	g, err = f.svc.CreateNamespace(t.Context(), testEntry(), admin, ns, access.CreateOptions{DefaultPlacement: false})
 	if err != nil || g != nil {
 		t.Fatalf("bootstrap admin create namespace = %v, %v, want no grant", g, err)
 	}
