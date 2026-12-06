@@ -2,7 +2,6 @@ package jobtest
 
 import (
 	"errors"
-	"strings"
 	"testing"
 	"time"
 
@@ -360,15 +359,31 @@ func testKeyExpiredOtherUnit(t *testing.T, h Harness) {
 		t.Fatalf("the old job = key %q, error %v; want no key", got.IdempotencyKey, err)
 	}
 
+	checkOtherUnitClear(t, h, f, &old, second)
+}
+
+// checkOtherUnitClear checks the one job:key-expired entry of the clear: the
+// old job, the unit of the old job, the principal and the full reason, which
+// names both units by their stable unit IDs.
+func checkOtherUnitClear(t *testing.T, h Harness, f fixture, old *job.Job, second identity.Object) {
+	t.Helper()
+
 	cleared := keyExpiredEntriesOf(t, h, f)
 	if len(cleared) != 1 {
 		t.Fatalf("job:key-expired entries = %d, want 1", len(cleared))
 	}
 
+	if old.Spec.Unit.UnitID() == "" || second.UnitID() == "" {
+		t.Fatalf("unit IDs = %q and %q, want both set", old.Spec.Unit.UnitID(), second.UnitID())
+	}
+
+	wantReason := "the idempotency key of job " + string(old.ID) + " on unit ID " + old.Spec.Unit.UnitID() +
+		" is older than the key retention; the new start is on unit ID " + second.UnitID()
+
 	if cleared[0].JobID != string(old.ID) || cleared[0].Object != f.unit.String() ||
-		cleared[0].Subject != "al" || !strings.Contains(cleared[0].Reason, "unit "+second.String()) {
-		t.Fatalf("job:key-expired entry = %+v, want the old job, unit %s, the principal and unit %s",
-			cleared[0], f.unit, second)
+		cleared[0].Subject != "al" || cleared[0].Reason != wantReason {
+		t.Fatalf("job:key-expired entry = %+v, want the old job, unit %s, the principal and reason %q",
+			cleared[0], f.unit, wantReason)
 	}
 }
 

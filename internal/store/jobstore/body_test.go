@@ -504,6 +504,44 @@ func TestDamageReasonNamesTheKindOnly(t *testing.T) {
 	}
 }
 
+// TestBodyRefusesAHiddenRuneInTheUnitName proves that a stored row whose unit
+// name holds a line break or a text-direction or separator character is a
+// damaged row. The audit reason and the logs name this unit, so a stored
+// name must not hold a character that changes how the text reads.
+func TestBodyRefusesAHiddenRuneInTheUnitName(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		json string
+	}{
+		{name: "CR", json: `net\rx`},
+		{name: "LF", json: `net\nx`},
+		{name: "U+202E", json: `net\u202ex`},
+		{name: "U+2028", json: `net\u2028x`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			body := damagedBody(t, `"name":"net"`, `"name":"`+tt.json+`"`)
+
+			j := fullJob(t)
+			r := jobstore.Row{
+				ID: j.ID, Namespace: "acme", NamespaceID: j.NamespaceID, UnitID: "unt-1", Seq: 1, State: j.State,
+				Wait: j.Wait, Phase: j.Current, Changes: false, Operation: "", Key: j.IdempotencyKey,
+				Version: j.Version, Body: body, CreatedMs: j.CreatedAt.UnixMilli(), UpdatedMs: j.UpdatedAt.UnixMilli(),
+				StateChangedMs: 0,
+			}
+
+			if _, err := jobstore.RowToJob(&r); !errors.Is(err, jobstore.ErrDamaged) {
+				t.Fatalf("RowToJob with %s in the unit name = %v, want ErrDamaged", tt.name, err)
+			}
+		})
+	}
+}
+
 // TestRowMustAgreeWithItsBody proves that a row whose columns name another
 // namespace or another unit than its body is refused: each layer of the
 // fence and of the one-change rule reads a different copy of these values.

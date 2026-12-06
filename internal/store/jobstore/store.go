@@ -902,6 +902,17 @@ func keyExpiredEntries(e []audit.Entry, old *job.Job, newUnit identity.Object, n
 	start := e[0]
 	unit := old.Spec.Unit
 
+	// Defense in depth: the SQL WHERE of JobByKey and jobOf scope the key to
+	// one namespace too; this check stays so that an entry can never name a
+	// unit of another namespace than the start. It does not rely on them.
+	if unit.Namespace() != newUnit.Namespace() || unit.Namespace() != start.Namespace {
+		return nil, fmt.Errorf(
+			"%w: the old unit, the new unit and the start entry of the clear of the key of job %s are not in one namespace",
+			audit.ErrInvalidEntry,
+			old.ID,
+		)
+	}
+
 	entry := audit.Entry{
 		At:            now.UTC(),
 		Namespace:     start.Namespace,
@@ -928,13 +939,30 @@ func keyExpiredEntries(e []audit.Entry, old *job.Job, newUnit identity.Object, n
 		PrincipalKind: start.PrincipalKind,
 		JobID:         string(old.ID),
 		Reason: fmt.Sprintf(
-			"the idempotency key of job %s on unit %s is older than the key retention; the new start is on unit %s",
-			old.ID, unit, newUnit,
+			"the idempotency key of job %s on unit ID %s is older than the key retention; the new start is on unit ID %s",
+			old.ID,
+			unitIDText(unit),
+			unitIDText(newUnit),
 		),
 		Origin: nil,
 	}
 
 	return []audit.Entry{entry}, nil
+}
+
+// noUnitID is the text for a unit reference that has no stable ID.
+const noUnitID = "(none)"
+
+// unitIDText returns the stable ID of a unit reference for the reason of an
+// audit entry. A label of a unit can be 100 characters long in each part, so
+// the reason names the ID, which has a fixed small size. A reference with no
+// ID gives noUnitID: the text shows the gap, and the clear still succeeds.
+func unitIDText(o identity.Object) string {
+	if id := o.UnitID(); id != "" {
+		return id
+	}
+
+	return noUnitID
 }
 
 // sameSpec reports whether two specs encode to the same JSON.

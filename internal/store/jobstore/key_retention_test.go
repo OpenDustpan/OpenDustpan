@@ -10,6 +10,8 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 // errAuditWrite is the error that the fake transaction gives when its audit
@@ -535,7 +537,180 @@ func TestKeyExpiredEntryNamesBothUnits(t *testing.T) {
 		t.Fatalf("entry = %+v, want the old unit, the principal and the old job", got[0])
 	}
 
-	if !strings.Contains(got[0].Reason, "unit "+newUnit.String()) {
-		t.Fatalf("reason %q does not name the new unit %s", got[0].Reason, newUnit)
+	wantReason := "the idempotency key of job " + string(old.ID) + " on unit ID " + testUnitID +
+		" is older than the key retention; the new start is on unit ID unit-other"
+	if got[0].Reason != wantReason {
+		t.Fatalf("reason = %q, want %q", got[0].Reason, wantReason)
+	}
+}
+
+// TestKeyExpiredEntryNamesAUnitWithNoID proves that a unit with no stable ID
+// shows the gap in the reason and the entry stays valid, so the clear works.
+func TestKeyExpiredEntryNamesAUnitWithNoID(t *testing.T) {
+	t.Parallel()
+
+	clock := time.UnixMilli(testClockMs).UTC()
+	old := testJob(testUnit(t), clock)
+
+	newUnit, err := identity.UnitObject("opentofu", testNamespace, "other")
+	if err != nil {
+		t.Fatalf("unit object: %v", err)
+	}
+
+	got, err := jobstore.BuildKeyExpiredEntries([]audit.Entry{startEntry(newUnit, clock)}, &old, newUnit, clock)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("BuildKeyExpiredEntries = %v, %v; want one entry", got, err)
+	}
+
+	if !strings.HasSuffix(got[0].Reason, "the new start is on unit ID (none)") {
+		t.Fatalf("reason = %q, want it to show that the new unit has no ID", got[0].Reason)
+	}
+
+	if err := got[0].Validate(); err != nil {
+		t.Fatalf("entry is not valid: %v", err)
+	}
+}
+
+// TestKeyExpiredEntryValidatesAtTheMaximumNames proves that the entry of the
+// clear stays valid when both units have the longest names of their tool, so
+// no expired key stays held because the reason is too long.
+func TestKeyExpiredEntryValidatesAtTheMaximumNames(t *testing.T) {
+	t.Parallel()
+
+	ns, err := namespace.ParseName(strings.Repeat("n", namespace.MaxNameLength))
+	if err != nil {
+		t.Fatalf("namespace: %v", err)
+	}
+
+	longID := "unt-" + strings.Repeat("0", 36)
+	tests := []struct {
+		name string
+		tool string
+		unit string
+	}{
+		{name: "Pulumi", tool: "pulumi", unit: strings.Repeat("p", 100) + "/" + strings.Repeat("s", 100)},
+		{name: "OpenTofu", tool: "opentofu", unit: strings.Repeat("w", identity.MaxUnitLength)},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			clock := time.UnixMilli(testClockMs).UTC()
+
+			unit, uErr := identity.UnitObject(tt.tool, ns, tt.unit)
+			if uErr != nil {
+				t.Fatalf("unit object: %v", uErr)
+			}
+
+			unit = unit.WithUnitID(longID)
+			old := testJob(unit, clock)
+			old.ID = job.ID("job-" + strings.Repeat("0", 36))
+
+			start := startEntry(unit, clock)
+			start.Namespace = ns
+
+			got, bErr := jobstore.BuildKeyExpiredEntries([]audit.Entry{start}, &old, unit, clock)
+			if bErr != nil || len(got) != 1 {
+				t.Fatalf("BuildKeyExpiredEntries = %v, %v; want one entry", got, bErr)
+			}
+
+			if vErr := got[0].Validate(); vErr != nil {
+				t.Fatalf("entry of the clear is not valid (reason of %d runes): %v", len([]rune(got[0].Reason)), vErr)
+			}
+		})
+	}
+}
+
+// TestCreateKeyRetentionClearSucceedsAtTheMaximumNames proves that Create
+// clears the expired key when the old unit and the new unit have the longest
+// names of their tools, and that the key goes to the new job.
+func TestCreateKeyRetentionClearSucceedsAtTheMaximumNames(t *testing.T) {
+	t.Parallel()
+
+	clock := time.UnixMilli(testClockMs).UTC()
+	pulumiName := strings.Repeat("p", 100) + "/" + strings.Repeat("s", 100)
+
+	oldUnit, err := identity.UnitObject("pulumi", testNamespace, pulumiName)
+	if err != nil {
+		t.Fatalf("unit object: %v", err)
+	}
+
+	newUnit, err := identity.UnitObject("opentofu", testNamespace, strings.Repeat("w", identity.MaxUnitLength))
+	if err != nil {
+		t.Fatalf("unit object: %v", err)
+	}
+
+	oldUnit = oldUnit.WithUnitID("unt-" + strings.Repeat("1", 36))
+	newUnit = newUnit.WithUnitID("unt-" + strings.Repeat("2", 36))
+
+	tx := newFakeTx(clock)
+	s := jobstore.New(fakeRunner{tx: tx}, idempotency.JobStartRetention())
+
+	old := testJob(oldUnit, clock)
+	old.ID = job.ID("job-" + strings.Repeat("0", 36))
+	old.IdempotencyKey = "start-1"
+	old.CreatedAt = clock.Add(-idempotency.MinRetention - time.Millisecond)
+	tx.put(t, &old)
+
+	j := testJob(newUnit, clock)
+	j.ID = "job-new"
+	j.IdempotencyKey = "start-1"
+
+	if _, _, err := s.Create(t.Context(), j, nil, testFence(), []audit.Entry{startEntry(newUnit, clock)}); err != nil {
+		t.Fatalf("Create with the longest unit names: %v", err)
+	}
+
+	if len(tx.audits) != 2 || tx.audits[0].Action != jobstore.KeyExpiredAction {
+		t.Fatalf("Create appended %d audit entries, want the clear and the start", len(tx.audits))
+	}
+}
+
+// TestKeyExpiredEntryRefusesUnitsOfAnotherNamespace proves that the entry is
+// built only when the old unit, the new unit and the start entry share one
+// namespace. Each row fails when the check is removed.
+func TestKeyExpiredEntryRefusesUnitsOfAnotherNamespace(t *testing.T) {
+	t.Parallel()
+
+	other, err := namespace.ParseName("other-ns")
+	if err != nil {
+		t.Fatalf("namespace: %v", err)
+	}
+
+	otherUnit, err := identity.UnitObject("opentofu", other, "net")
+	if err != nil {
+		t.Fatalf("unit object: %v", err)
+	}
+
+	tests := []struct {
+		name     string
+		newUnit  identity.Object
+		startNS  namespace.Name
+		oldInNS2 bool
+	}{
+		{name: "new unit in another namespace", newUnit: otherUnit, startNS: testNamespace, oldInNS2: false},
+		{name: "start entry in another namespace", newUnit: testUnit(t), startNS: other, oldInNS2: false},
+		{name: "old unit in another namespace", newUnit: testUnit(t), startNS: testNamespace, oldInNS2: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			clock := time.UnixMilli(testClockMs).UTC()
+			old := testJob(testUnit(t), clock)
+
+			if tt.oldInNS2 {
+				old = testJob(otherUnit, clock)
+			}
+
+			start := startEntry(tt.newUnit, clock)
+			start.Namespace = tt.startNS
+
+			got, bErr := jobstore.BuildKeyExpiredEntries([]audit.Entry{start}, &old, tt.newUnit, clock)
+			if !errors.Is(bErr, audit.ErrInvalidEntry) || got != nil {
+				t.Fatalf("BuildKeyExpiredEntries = %v, %v; want ErrInvalidEntry and no entry", got, bErr)
+			}
+		})
 	}
 }
