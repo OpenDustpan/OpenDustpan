@@ -3,6 +3,7 @@ package tfe_test
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -219,5 +220,38 @@ func TestModuleFileRouteChecksTheHostFirst(t *testing.T) {
 	got := f.serve(t, regReq{host: "evil.example.com", target: u.RequestURI(), token: "", headers: nil})
 	if got.Code != http.StatusNotFound {
 		t.Fatalf("file on another host = %d, want 404", got.Code)
+	}
+}
+
+// TestModuleHostGateRefusalOfOneClientDoesNotHideAnother sends a flood of
+// requests for another host from one client, and then one from a second client
+// in the same window. The subject of the entry is the gate for every client, so
+// the key of the limiter holds the client address: the flood writes one entry,
+// and the second client gets its own entry with its own source address.
+func TestModuleHostGateRefusalOfOneClientDoesNotHideAnother(t *testing.T) {
+	t.Parallel()
+
+	f := newRegistryFixture(t, registryHost, allowAll())
+
+	send := func(addr string) {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, moduleVersionsPath, http.NoBody)
+		req.Host = "evil.example.com"
+		req.RemoteAddr = addr
+
+		f.handler.ServeHTTP(httptest.NewRecorder(), req)
+	}
+
+	for range 5 {
+		send("198.51.100.1:4000")
+	}
+
+	if n := len(f.audits.entries); n != 1 {
+		t.Fatalf("entries after a flood of one client = %d, want 1", n)
+	}
+
+	send("203.0.113.9:4000")
+
+	if n := len(f.audits.entries); n != 2 || f.audits.entries[1].SourceIP != "203.0.113.9" {
+		t.Fatalf("entries = %+v, want a second entry with the source address of the second client", f.audits.entries)
 	}
 }

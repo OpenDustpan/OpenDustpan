@@ -301,8 +301,10 @@ func TestFailedAppendKeepsTheRefusalUnderFlood(t *testing.T) {
 		}
 	}
 
-	if failures != 1 {
-		t.Fatalf("counted %d failures, want 1 (the limiter holds back the other 2)", failures)
+	// A failed append gives its write back to the limiter, so each of the 3
+	// refusals tries its entry, and each failure is counted.
+	if failures != 3 {
+		t.Fatalf("counted %d failures, want 3 (each failed append gives its write back)", failures)
 	}
 }
 
