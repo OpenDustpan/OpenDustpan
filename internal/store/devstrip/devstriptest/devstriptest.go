@@ -71,6 +71,9 @@ func allowedTables() []string {
 	}
 }
 
+// minStatements is the least number of statements that the strip runs.
+const minStatements = 20
+
 // CheckStatements runs the strip with dialect against a querier that keeps
 // each statement, and checks that each statement has the shape of a statement of
 // the strip (no semicolon, no comment, no double quote, no backslash) and names
@@ -89,8 +92,8 @@ func CheckStatements(t *testing.T, dialect devstrip.Dialect) {
 		t.Logf("Run = %v (the texts that it ran are still checked)", err)
 	}
 
-	if len(q.texts) < 20 {
-		t.Fatalf("the strip ran %d statements, want at least 20", len(q.texts))
+	if len(q.texts) < minStatements {
+		t.Fatalf("the strip ran %d statements, want at least %d", len(q.texts), minStatements)
 	}
 
 	for _, text := range q.texts {

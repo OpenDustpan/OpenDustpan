@@ -8,7 +8,6 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
-	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -138,52 +137,15 @@ func clearJournalOnEnter(ctx context.Context, q *db.Queries, next maintenance.St
 	return nil
 }
 
-// replayStep is one statement of the replay of a revocation. params names
-// the parameters of the statement, in order: ?1 the target, ?2 the time in
-// Unix milliseconds, ?3 the actor or the end reason. Each step names its own
-// set, so a step never gets a parameter that its statement does not use.
-type replayStep struct {
-	sql    string
-	params paramSet
-}
-
-// errReplayParams is the error of a replay step with no valid parameter set.
-var errReplayParams = errors.New("replay step has no valid parameter set")
-
-// paramSet is the list of parameters of a replay statement. The zero value is
-// not a valid set: a step that names no set fails the replay.
-type paramSet int
-
-// The parameter sets of the replay statements.
-const (
-	paramsUnset paramSet = iota
-	paramsTarget
-	paramsTargetTime
-	paramsTargetTimeActor
-	paramsTargetTimeEndReason
-)
-
-// args returns the parameters of the step for the journal row r, or an error
-// for a step with no valid parameter set.
-func (st replayStep) args(r maintenance.Revocation) ([]any, error) {
-	switch st.params {
-	case paramsTarget:
-		return []any{r.Target}, nil
-	case paramsTargetTime:
-		return []any{r.Target, codec.Millis(r.At)}, nil
-	case paramsTargetTimeActor:
-		return []any{r.Target, codec.Millis(r.At), r.Actor}, nil
-	case paramsTargetTimeEndReason:
-		return []any{r.Target, codec.Millis(r.At), r.EndReason}, nil
-	case paramsUnset:
-		return nil, fmt.Errorf("%w: the step names none", errReplayParams)
-	default:
-		return nil, fmt.Errorf("%w: %d", errReplayParams, st.params)
-	}
-}
+// replayStep is one statement of the replay of a revocation: a call of a query
+// that sqlc generates, with the parameters of the journal row. It returns the
+// number of rows that the statement changed. The generated parameter struct
+// names each parameter, so a step cannot give a statement more or fewer
+// parameters than it has.
+type replayStep func(ctx context.Context, q *db.Queries, r maintenance.Revocation) (int64, error)
 
 // replayPlan returns the statements that apply a revocation of kind to the
-// staged file (main), or false for an unknown kind. The first statement is the
+// staged file, or false for an unknown kind. The first statement is the
 // one that tells whether the staged data held a live row: the replay writes an
 // audit entry only when it changed that row. Every statement only ends,
 // revokes or disables, and only where the staged row is still live, so a
@@ -192,74 +154,23 @@ func (st replayStep) args(r maintenance.Revocation) ([]any, error) {
 func replayPlan(kind string) ([]replayStep, bool) {
 	switch kind {
 	case maintenance.RevokedSession:
-		return []replayStep{
-			{
-				sql:    `UPDATE main.sessions SET ended_at_ms = ?2, end_reason = ?3 WHERE id = ?1 AND ended_at_ms IS NULL`,
-				params: paramsTargetTimeEndReason,
-			},
-		}, true
+		return []replayStep{replayEndSession}, true
 	case maintenance.RevokedToken:
-		return []replayStep{
-			{
-				sql:    `UPDATE main.access_tokens SET revoked_at_ms = ?2 WHERE id = ?1 AND revoked_at_ms IS NULL`,
-				params: paramsTargetTime,
-			},
-		}, true
+		return []replayStep{replayRevokeToken}, true
 	case maintenance.RevokedPrincipal:
-		return []replayStep{
-			// The last enabled break-glass account of a scope stays enabled,
-			// as in DisablePrincipal: a restore must not leave the installation
-			// or a namespace with no way in. The count is in the scope of the
-			// target only (its namespace, or the installation when it is
-			// empty): an account of another scope does not let the replay
-			// disable the last one of this scope. Defense in depth: the floor
-			// check of the swap counts working accounts after the replay too;
-			// this condition stays so that the replay alone never disables the
-			// last enabled account of a scope.
-			{sql: `UPDATE main.principals SET disabled_at_ms = ?2, updated_at_ms = ?2
-WHERE id = ?1 AND deleted_at_ms IS NULL AND disabled_at_ms IS NULL
-  AND (break_glass = 0 OR EXISTS (
-    SELECT 1 FROM main.principals o
-    WHERE o.id <> principals.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace = principals.namespace
-      AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL
-  ))`, params: paramsTargetTime},
-		}, true
+		return []replayStep{replayDisablePrincipal}, true
 	case maintenance.RevokedTempAdmin:
 		return tempAdminPlan(), true
 	case maintenance.RevokedGrant:
-		return []replayStep{
-			{
-				sql:    `UPDATE main.grants SET revoked_at_ms = ?2, revoked_by = ?3 WHERE id = ?1 AND revoked_at_ms IS NULL`,
-				params: paramsTargetTimeActor,
-			},
-		}, true
+		return []replayStep{replayRevokeGrant}, true
 	case maintenance.RevokedJoinToken:
-		return []replayStep{
-			{sql: `UPDATE main.runner_join_tokens SET revoked_at_ms = ?2
-WHERE id = ?1 AND revoked_at_ms = 0 AND used_at_ms = 0`, params: paramsTargetTime},
-		}, true
+		return []replayStep{replayRevokeJoinToken}, true
 	case maintenance.RevokedProvider:
-		return []replayStep{
-			{sql: `UPDATE main.sign_in_providers SET enabled = 0, updated_at_ms = ?2, version = version + 1
-WHERE provider_id = ?1 AND enabled = 1`, params: paramsTargetTime},
-			{
-				sql: `UPDATE main.sessions SET ended_at_ms = ?2, end_reason = ?3
-WHERE ended_at_ms IS NULL AND principal_id IN (
-  SELECT id FROM main.principals WHERE substr(subject, 1, length(?1) + 1) = ?1 || ':')`,
-				params: paramsTargetTimeEndReason,
-			},
-		}, true
+		return []replayStep{replayDisableProvider, replayEndProviderSessions}, true
 	case maintenance.RevokedRunner:
 		// The retire ends the live claims of the runner, as Runners.Retire
 		// does. The first statement tells whether the staged runner was live.
-		return []replayStep{
-			{
-				sql:    `UPDATE main.runners SET retired_at_ms = ?2 WHERE id = ?1 AND retired_at_ms = 0`,
-				params: paramsTargetTime,
-			},
-			{sql: `UPDATE main.durable_operations SET claim_owner = NULL, claim_expires_at_ms = 0
-WHERE state = 'running' AND claim_owner = ?1`, params: paramsTarget},
-		}, true
+		return []replayStep{replayRetireRunner, replayReleaseRunnerClaims}, true
 	default:
 		return nil, false
 	}
@@ -269,67 +180,137 @@ WHERE state = 'running' AND claim_owner = ?1`, params: paramsTarget},
 // temporary administrator: the whole expiry, as ExpireTempAdmin does it.
 func tempAdminPlan() []replayStep {
 	return []replayStep{
-		{
-			sql:    `UPDATE main.temp_admins SET ended_at_ms = ?2 WHERE principal_id = ?1 AND ended_at_ms IS NULL`,
-			params: paramsTargetTime,
-		},
-		{sql: `UPDATE main.principals SET disabled_at_ms = ?2
-WHERE id = ?1 AND deleted_at_ms IS NULL AND disabled_at_ms IS NULL`, params: paramsTargetTime},
-		{
-			sql: `UPDATE main.grants SET revoked_at_ms = ?2, revoked_by = ?3
-WHERE subject_kind = '` + string(access.SubjectPrincipal) + `' AND subject_id = ?1 AND revoked_at_ms IS NULL`,
-			params: paramsTargetTimeActor,
-		},
-		{
-			sql:    `UPDATE main.group_members SET removed_at_ms = ?2 WHERE principal_id = ?1 AND removed_at_ms IS NULL`,
-			params: paramsTargetTime,
-		},
-		{
-			sql: `UPDATE main.access_tokens SET revoked_at_ms = ?2
-WHERE principal_id = ?1 AND revoked_at_ms IS NULL AND disabled_at_ms IS NULL AND expires_at_ms > ?2`,
-			params: paramsTargetTime,
-		},
+		replayEndTempAdmin,
+		replayTempAdminDisablePrincipal,
+		replayTempAdminRevokeGrants,
+		replayTempAdminRemoveMemberships,
+		replayTempAdminRevokeTokens,
 	}
+}
+
+func replayEndSession(ctx context.Context, q *db.Queries, r maintenance.Revocation) (int64, error) {
+	return q.ReplayEndSession(ctx, db.ReplayEndSessionParams{
+		AtMs: codec.Millis(r.At), EndReason: r.EndReason, Target: r.Target,
+	})
+}
+
+func replayRevokeToken(ctx context.Context, q *db.Queries, r maintenance.Revocation) (int64, error) {
+	return q.ReplayRevokeToken(ctx, db.ReplayRevokeTokenParams{AtMs: codec.Millis(r.At), Target: r.Target})
+}
+
+func replayDisablePrincipal(ctx context.Context, q *db.Queries, r maintenance.Revocation) (int64, error) {
+	return q.ReplayDisablePrincipal(ctx, db.ReplayDisablePrincipalParams{AtMs: codec.Millis(r.At), Target: r.Target})
+}
+
+func replayRevokeGrant(ctx context.Context, q *db.Queries, r maintenance.Revocation) (int64, error) {
+	return q.ReplayRevokeGrant(ctx, db.ReplayRevokeGrantParams{
+		AtMs: codec.Millis(r.At), RevokedBy: r.Actor, Target: r.Target,
+	})
+}
+
+func replayRevokeJoinToken(ctx context.Context, q *db.Queries, r maintenance.Revocation) (int64, error) {
+	return q.ReplayRevokeJoinToken(ctx, db.ReplayRevokeJoinTokenParams{AtMs: codec.Millis(r.At), Target: r.Target})
+}
+
+func replayDisableProvider(ctx context.Context, q *db.Queries, r maintenance.Revocation) (int64, error) {
+	return q.ReplayDisableProvider(ctx, db.ReplayDisableProviderParams{AtMs: codec.Millis(r.At), Target: r.Target})
+}
+
+func replayEndProviderSessions(ctx context.Context, q *db.Queries, r maintenance.Revocation) (int64, error) {
+	return q.ReplayEndProviderSessions(ctx, db.ReplayEndProviderSessionsParams{
+		AtMs: codec.Millis(r.At), EndReason: r.EndReason, Target: r.Target,
+	})
+}
+
+func replayRetireRunner(ctx context.Context, q *db.Queries, r maintenance.Revocation) (int64, error) {
+	return q.ReplayRetireRunner(ctx, db.ReplayRetireRunnerParams{AtMs: codec.Millis(r.At), Target: r.Target})
+}
+
+func replayReleaseRunnerClaims(ctx context.Context, q *db.Queries, r maintenance.Revocation) (int64, error) {
+	return q.ReplayReleaseRunnerClaims(ctx, r.Target)
+}
+
+func replayEndTempAdmin(ctx context.Context, q *db.Queries, r maintenance.Revocation) (int64, error) {
+	return q.ReplayEndTempAdmin(ctx, db.ReplayEndTempAdminParams{AtMs: codec.Millis(r.At), Target: r.Target})
+}
+
+func replayTempAdminDisablePrincipal(ctx context.Context, q *db.Queries, r maintenance.Revocation) (int64, error) {
+	return q.ReplayTempAdminDisablePrincipal(ctx, db.ReplayTempAdminDisablePrincipalParams{
+		AtMs: codec.Millis(r.At), Target: r.Target,
+	})
+}
+
+func replayTempAdminRevokeGrants(ctx context.Context, q *db.Queries, r maintenance.Revocation) (int64, error) {
+	return q.ReplayTempAdminRevokeGrants(ctx, db.ReplayTempAdminRevokeGrantsParams{
+		AtMs: codec.Millis(r.At), RevokedBy: r.Actor, Target: r.Target,
+	})
+}
+
+func replayTempAdminRemoveMemberships(ctx context.Context, q *db.Queries, r maintenance.Revocation) (int64, error) {
+	return q.ReplayTempAdminRemoveMemberships(ctx, db.ReplayTempAdminRemoveMembershipsParams{
+		AtMs: codec.Millis(r.At), Target: r.Target,
+	})
+}
+
+func replayTempAdminRevokeTokens(ctx context.Context, q *db.Queries, r maintenance.Revocation) (int64, error) {
+	return q.ReplayTempAdminRevokeTokens(ctx, db.ReplayTempAdminRevokeTokensParams{
+		AtMs: codec.Millis(r.At), Target: r.Target,
+	})
 }
 
 // readJournal returns the rows of the revocation journal of the staged file
 // in the order they were written.
 func readJournal(ctx context.Context, tx *sql.Tx) ([]maintenance.Revocation, error) {
-	const query = `SELECT id, kind, target, end_reason, actor, object, at_ms
-FROM main.maintenance_revocations ORDER BY id`
-
-	rows, err := statementOf(query).query(ctx, tx)
+	rows, err := db.New(tx).ReadMaintenanceRevocations(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("read revocation journal: %w", err)
 	}
 
-	defer func() {
-		if closeErr := rows.Close(); closeErr != nil {
-			_ = closeErr
-		}
-	}()
+	out := make([]maintenance.Revocation, 0, len(rows))
 
-	var out []maintenance.Revocation
-
-	for rows.Next() {
-		var (
-			r  maintenance.Revocation
-			ms int64
-		)
-
-		if err := rows.Scan(&r.ID, &r.Kind, &r.Target, &r.EndReason, &r.Actor, &r.Object, &ms); err != nil {
-			return nil, fmt.Errorf("read revocation journal: %w", err)
-		}
-
-		r.At = codec.FromMillis(ms)
-		out = append(out, r)
-	}
-
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read revocation journal: %w", err)
+	for i := range rows {
+		out = append(out, maintenance.Revocation{
+			ID: rows[i].ID, Kind: rows[i].Kind, Target: rows[i].Target, EndReason: rows[i].EndReason,
+			Actor: rows[i].Actor, Object: rows[i].Object, At: codec.FromMillis(rows[i].AtMs),
+		})
 	}
 
 	return out, nil
+}
+
+// errReplayShadow reports an object in the temporary schema of the connection of
+// the replay. SQLite searches the temporary schema before main, so a temporary
+// table of the name of a replay table would take its place, and the replay would
+// change nothing and say nothing.
+var errReplayShadow = errors.New("the replay connection has an object in its temporary schema")
+
+// tempObjectCount counts the objects of the temporary schema. It is the one
+// statement of the replay that is not a sqlc query: sqlc does not know the
+// table sqlite_temp_schema, so it cannot generate this statement.
+const tempObjectCount = `SELECT COUNT(*) FROM sqlite_temp_schema`
+
+// refuseTempShadows fails closed when the temporary schema of the connection of
+// tx holds an object. The replay queries name no schema (sqlc refuses a
+// schema name), so they find a table in the temporary schema first, then in
+// main, then in an attached database. The attached live database comes after
+// main and takes no place of a table of main.
+//
+// Defense in depth: the connection of a restore makes no temporary object, and
+// a backup file cannot make one. This check stays so that a later change of the
+// connection cannot make a revocation vanish in silence. It does not rely on
+// that.
+func refuseTempShadows(ctx context.Context, tx *sql.Tx) error {
+	var n int64
+
+	if err := statementOf(tempObjectCount).queryRow(ctx, tx).Scan(&n); err != nil {
+		return fmt.Errorf("count the temporary objects of the replay connection: %w", err)
+	}
+
+	if n != 0 {
+		return fmt.Errorf("%w: %d objects", errReplayShadow, n)
+	}
+
+	return nil
 }
 
 // replayRevocations applies the journal to the staged file, in tx, and
@@ -341,6 +322,10 @@ FROM main.maintenance_revocations ORDER BY id`
 // its checks (an unknown kind, a target that is not an ID) changes nothing
 // and gets an entry with the outcome denied.
 func replayRevocations(ctx context.Context, tx *sql.Tx) error {
+	if err := refuseTempShadows(ctx, tx); err != nil {
+		return err
+	}
+
 	journal, err := readJournal(ctx, tx)
 	if err != nil {
 		return err
@@ -405,19 +390,10 @@ func replayRevocation(ctx context.Context, tx *sql.Tx, r maintenance.Revocation)
 // first one changed a staged row.
 func applyReplayPlan(ctx context.Context, tx *sql.Tx, r maintenance.Revocation, plan []replayStep) (bool, error) {
 	applied := false
+	q := db.New(tx)
 
 	for i, step := range plan {
-		args, err := step.args(r)
-		if err != nil {
-			return false, fmt.Errorf("replay revocation %d (%s): %w", r.ID, r.Kind, err)
-		}
-
-		res, err := statementOf(step.sql).exec(ctx, tx, args...)
-		if err != nil {
-			return false, fmt.Errorf("replay revocation %d (%s): %w", r.ID, r.Kind, err)
-		}
-
-		n, err := res.RowsAffected()
+		n, err := step(ctx, q, r)
 		if err != nil {
 			return false, fmt.Errorf("replay revocation %d (%s): %w", r.ID, r.Kind, err)
 		}
