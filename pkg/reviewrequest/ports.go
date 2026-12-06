@@ -114,14 +114,15 @@ type ClosureResolver interface {
 }
 
 // PlanClosure is the set of changed resources of one plan of one unit and
-// their dependency closure, also across units through outputs.
-// UnseenReaders counts the readers of an output of the unit that the reader
-// of the check cannot see.
+// their dependency closure, also across units through outputs. Graph holds
+// the operations, the read set and the dependency edges that the closure test
+// uses. UnseenReaders counts the readers of an output of the unit that the
+// reader of the check cannot see.
 type PlanClosure struct {
 	Unit          identity.Object
 	Operations    []Operation
-	Closure       []string
 	UnseenReaders int
+	Graph         PlanGraph
 }
 
 // ConflictResult is the result of one conflict check. Disjoint is true only
@@ -136,10 +137,11 @@ type ConflictResult struct {
 // ConflictChecker decides whether two plans conflict.
 type ConflictChecker interface {
 	// Check compares a and b. Each case that the checker cannot prove
-	// disjoint is a conflict: provider changes, replacements, renames,
-	// data sources, deletes and changes of a parent resource are never
-	// proven disjoint, and an unseen reader is a conflict. It returns
-	// ErrInvalid for a plan with no unit or no operations, and the caller
-	// treats the error as a conflict.
+	// disjoint is a conflict: provider changes, deletes, data sources,
+	// renames and changes of a parent resource are never proven disjoint, a
+	// replacement is disjoint only when its closure stays in its own plan,
+	// and an unseen reader is a conflict. It returns ErrInvalid for a plan
+	// with no unit or no operations, and the caller treats the error as a
+	// conflict.
 	Check(ctx context.Context, a, b PlanClosure) (ConflictResult, error)
 }
