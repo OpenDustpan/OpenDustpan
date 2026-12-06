@@ -19,7 +19,12 @@ func TestCoverProof(t *testing.T) {
 
 	f, acct := coverFixture(t)
 
-	holder, err := access.ReachOf(t.Context(), f.reach(), acct.ID)
+	acctRec, err := f.store.GetPrincipalBySubject(t.Context(), acct.Subject)
+	if err != nil {
+		t.Fatalf("admin principal: %v", err)
+	}
+
+	holder, err := access.ReachOf(t.Context(), f.reach(), acctRec.ID)
 	if err != nil {
 		t.Fatalf("holder reach: %v", err)
 	}
@@ -82,7 +87,7 @@ func TestCoverProof(t *testing.T) {
 		cfg := f.reach()
 		cfg.Settings = settings
 
-		broken, brokenErr := access.ReachOf(t.Context(), cfg, acct.ID)
+		broken, brokenErr := access.ReachOf(t.Context(), cfg, acctRec.ID)
 		if brokenErr != nil {
 			t.Fatalf("reach: %v", brokenErr)
 		}
@@ -130,7 +135,7 @@ func compareStrings(a, b string) int {
 func TestCoverProofOnlyFromCompare(t *testing.T) {
 	t.Parallel()
 
-	f, acct := coverFixture(t)
+	f, _ := coverFixture(t)
 
 	t.Run("zero value is no proof", func(t *testing.T) {
 		t.Parallel()
