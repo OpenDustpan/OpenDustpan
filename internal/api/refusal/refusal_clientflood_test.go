@@ -281,3 +281,51 @@ func TestClientFloodDoesNotHideAKnownClient(t *testing.T) {
 		t.Fatalf("wrote %d entries, want 1: the known client counts, the new client opens the aggregate", got)
 	}
 }
+
+// TestSubjectWithTheTextOfAClientDoesNotHideTheClient sends a refusal of an
+// authenticated principal whose subject is the address of an anonymous client,
+// and a refusal of that client, with the same action, kind and scope. Each
+// writes an entry of its own: a subject is any claim text of an identity
+// provider, so it must not share the window of a client.
+func TestSubjectWithTheTextOfAClientDoesNotHideTheClient(t *testing.T) {
+	t.Parallel()
+
+	for _, order := range []string{"client first", "principal first"} {
+		store, failures := newFakeStore(nil), 0
+		rec := newRecorder(t, store, longLimiter(), &failures)
+		lookalike := person("198.51.100.7")
+		anonymous := person("unverified-launcher")
+
+		client := func() {
+			rec.RecordKeyed(
+				t.Context(),
+				fromClient(t, "198.51.100.7:4000"),
+				anonymous,
+				keyedDenial("same"),
+				floodHint(),
+			)
+		}
+		principal := func() {
+			rec.RecordKeyed(t.Context(), fromClient(t, "198.51.100.7:4000"), lookalike, keyedDenial("same"),
+				refusal.KeyHint{Code: "proof-key", ByClient: false})
+		}
+
+		if order == "client first" {
+			client()
+			principal()
+		} else {
+			principal()
+			client()
+		}
+
+		if got := len(store.entries); got != 2 {
+			t.Fatalf("%s: %d entries, want 2: the principal and the client share one window", order, got)
+		}
+
+		// The second refusal must not go into the overflow entry: it needs a
+		// key of its own, not only a refusal to share the slot of the other.
+		if got := entriesWithAction(store.entries, "denials:suppressed"); got != 0 {
+			t.Fatalf("%s: %d overflow entries, want 0: the principal and the client share a slot", order, got)
+		}
+	}
+}

@@ -21,8 +21,12 @@
 // scope. The aggregate keeps the count and the first client of its window. When
 // the other half is full too, the denial goes into the aggregate of all
 // principals, as for a full table. So client keys never use more than their
-// share, and the other keys keep the rest of the table. The Limiter starts no
-// goroutine.
+// share, and the other keys keep the rest of the table. The room has a floor of
+// one key: a table of MaxKeys 1 to 3 holds one client key, no aggregate key of
+// a network, and a new client then goes into the aggregate of all principals.
+// The room is part of each key that the Limiter holds, so the key of a client,
+// the aggregate key of a network and the key of a principal are never equal,
+// whatever their text. The Limiter starts no goroutine.
 package denylimit
 
 import (
@@ -70,6 +74,10 @@ type Key struct {
 	Action    string
 	Kind      string
 	Scope     string
+	// room says which room of the table the key uses. Only AllowClient sets it,
+	// so a key that a caller makes is never equal to the key of a client or to
+	// the aggregate key of a network, whatever its text.
+	room slotKind
 }
 
 // Pending is a count of denials that no entry carries yet, found after the
@@ -146,7 +154,7 @@ const (
 )
 
 // noKey returns the Key with no field set.
-func noKey() Key { return Key{Principal: "", Action: "", Kind: "", Scope: ""} }
+func noKey() Key { return Key{Principal: "", Action: "", Kind: "", Scope: "", room: slotNormal} }
 
 // networkKindPrefix starts the Kind of the aggregate key of a network, so that
 // it never equals the key of a principal.
@@ -247,7 +255,18 @@ func (l *Limiter) AllowWindow(key Key, window time.Duration) Decision {
 	now := l.now()
 	d := newDecision(l.sweep(now, key))
 
+	// The key of a caller is in the normal room, whatever its text.
+	key.room = slotNormal
+
 	if s, ok := l.keys[key]; ok {
+		// Defense in depth: the room is part of the key, so a slot of another
+		// kind cannot be here. This check stays so that a later change of the
+		// key never lets a call count a denial in the slot of a client or of a
+		// network; it does not rely on the room of the key.
+		if s.kind != slotNormal {
+			return l.overflowDecision(d, now)
+		}
+
 		return l.touch(d, s, now)
 	}
 
@@ -304,9 +323,22 @@ func (l *Limiter) AllowClient(key Key, network string, window time.Duration) Dec
 	defer l.mu.Unlock()
 
 	now := l.now()
+
+	// The key of a client is in the room of single clients, so it is never equal
+	// to the key of a principal, whatever its text.
+	key.room = slotSingle
 	d := newDecision(l.sweep(now, key))
+	d.slotKey = key
 
 	if s, ok := l.keys[key]; ok {
+		// Defense in depth: the room is part of the key, so a slot of another
+		// kind cannot be here. This check stays so that a later change of the
+		// key never lets a client count a denial in the slot of a principal or
+		// of a network; it does not rely on the room of the key.
+		if s.kind != slotSingle {
+			return l.overflowDecision(d, now)
+		}
+
 		return l.touch(d, s, now)
 	}
 
@@ -318,9 +350,20 @@ func (l *Limiter) AllowClient(key Key, network string, window time.Duration) Dec
 		return d
 	}
 
-	agg := Key{Principal: network, Action: key.Action, Kind: networkKindPrefix + key.Kind, Scope: key.Scope}
+	agg := Key{
+		Principal: network,
+		Action:    key.Action,
+		Kind:      networkKindPrefix + key.Kind,
+		Scope:     key.Scope,
+		room:      slotNet,
+	}
 
 	if s, ok := l.keys[agg]; ok {
+		// Defense in depth: see the check of the key of the client above.
+		if s.kind != slotNet {
+			return l.overflowDecision(d, now)
+		}
+
 		d.slotKey = agg
 		d = l.touch(d, s, now)
 
@@ -368,7 +411,7 @@ func (l *Limiter) Release(key Key, d Decision) {
 // aggregateKey returns the key that holds the denials of a principal beyond its
 // bound of keys.
 func aggregateKey(principal string) Key {
-	return Key{Principal: principal, Action: AggregateMark, Kind: AggregateMark, Scope: AggregateMark}
+	return Key{Principal: principal, Action: AggregateMark, Kind: AggregateMark, Scope: AggregateMark, room: slotNormal}
 }
 
 // isAggregate reports whether key is the aggregate key of its principal.
@@ -393,7 +436,7 @@ func (l *Limiter) Drain() []Pending {
 
 	if l.overflow.suppressed > 0 {
 		out = append(out, Pending{
-			Key:        Key{Principal: "", Action: "", Kind: "", Scope: ""},
+			Key:        noKey(),
 			Suppressed: l.overflow.suppressed, Overflow: true, Network: "", First: "",
 		})
 	}
@@ -489,7 +532,7 @@ func (l *Limiter) sweep(now time.Time, current Key) []Pending {
 	if !l.overflow.start.IsZero() && now.Sub(l.overflow.start) >= l.window && l.overflow.suppressed > 0 &&
 		len(out) < l.maxFlush {
 		out = append(out, Pending{
-			Key:        Key{Principal: "", Action: "", Kind: "", Scope: ""},
+			Key:        noKey(),
 			Suppressed: l.overflow.suppressed, Overflow: true, Network: "", First: "",
 		})
 		l.overflow = slot{start: time.Time{}, suppressed: 0, window: 0, kind: slotNormal, first: ""}
@@ -519,6 +562,9 @@ func (l *Limiter) touch(d Decision, s *slot, now time.Time) Decision {
 // pendingOf returns the count of the slot s of key as a Pending.
 func pendingOf(key Key, s *slot) Pending {
 	p := Pending{Key: key, Suppressed: s.suppressed, Overflow: false, Network: "", First: ""}
+
+	// The room of a key is not part of the entry.
+	p.Key.room = slotNormal
 
 	if s.kind == slotNet {
 		// The entry names the kind of the denials, not the key of the aggregate.

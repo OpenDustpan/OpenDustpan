@@ -152,6 +152,9 @@ for each window. The entry names the network. The count entry that follows
 gives the number of refusals and the first client of the network. When the 512
 keys of networks are in use too, the refusal goes into the one entry for
 refusals that the server cannot track one by one (action `denials:suppressed`).
+One network can open more than one key of a network, because each action,
+reason code and scope has its own key. All keys of networks together stay
+inside the 512 of their room.
 
 The join has no proof of an existing key. The join token and the signature of
 the new key over the join challenge authenticate it. A join with the name of a
