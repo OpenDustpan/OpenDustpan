@@ -1,6 +1,7 @@
 package run
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -24,9 +25,6 @@ var (
 	// ErrVolumeMode reports a memory volume directory that is not a directory
 	// with mode 0711 and the launcher user or user 0 as owner.
 	ErrVolumeMode = errors.New("the memory volume directory has another mode or owner")
-	// ErrStepUserNoKillPath reports a step user that the launcher refuses until
-	// each kill site signals the group through the step child.
-	ErrStepUserNoKillPath = errors.New("a step user needs the signal path of the step child")
 	// ErrStepOwner reports a directory that exists, or that has another owner,
 	// mode or type after the step child made it.
 	ErrStepOwner = errors.New("the directory of the step has another owner, mode or type")
@@ -93,19 +91,9 @@ func newStepIdentity(
 		return stepIdentity{}, err
 	}
 
-	if err := requireKillPath(); err != nil {
-		return stepIdentity{}, err
-	}
-
 	copied := *u
 
 	return stepIdentity{user: &copied, self: self, exe: childExe}, nil
-}
-
-// requireKillPath refuses a step user until each kill site signals the group
-// of a step through the step child: the launcher itself would get EPERM.
-func requireKillPath() error {
-	return ErrStepUserNoKillPath
 }
 
 // checkStepUser refuses a step user that is user 0, group 0, the user of the
@@ -208,4 +196,34 @@ func exitFor(err error) launcher.ExitCode {
 	}
 
 	return launcher.ExitSandbox
+}
+
+// runAs returns the user and the group of the steps for the step end, as raw
+// JSON, or nil for the user of the launcher. The server needs it only for a
+// session with a step user.
+func (s stepIdentity) runAs() json.RawMessage {
+	if s.user == nil {
+		return nil
+	}
+
+	raw, err := json.Marshal(s.user)
+	if err != nil {
+		// A struct of two numbers always encodes; an error here sends no runAs,
+		// and the server refuses the step end of a session with a step user.
+		return nil
+	}
+
+	return raw
+}
+
+// credentialMatches reports whether cred is the credential of this identity:
+// nil for the launcher user, and the step user and group with an empty list of
+// other groups for a step user.
+func (s stepIdentity) credentialMatches(cred *syscall.Credential) bool {
+	want := s.credential()
+	if want == nil || cred == nil {
+		return want == nil && cred == nil
+	}
+
+	return cred.Uid == want.Uid && cred.Gid == want.Gid && len(cred.Groups) == 0 && !cred.NoSetGroups
 }

@@ -271,7 +271,7 @@ func (r *phaseRun) reportStored(ctx context.Context, step *protocol.Step, st Ste
 	end := protocol.StepEnd{
 		ExitCode: st.ExitCode, StartedAt: parseTime(st.StartedAt), FinishedAt: parseTime(st.FinishedAt),
 		LogChunks: st.LogChunks, LogSHA256: st.LogSHA256,
-		CleanupMode: st.CleanupMode, SweepFailure: st.SweepFailure, RunAs: nil,
+		CleanupMode: st.CleanupMode, SweepFailure: st.SweepFailure, RunAs: r.identity.runAs(),
 	}
 
 	if err := r.retry(ctx, func() error { return r.sess.EndStep(ctx, step.Name, end) }); err != nil {
@@ -865,6 +865,17 @@ func (r *phaseRun) execStep(ctx context.Context, step *protocol.Step, log launch
 		return stepResult{exitCode: -1, reason: err.Error()}
 	}
 
+	// Defense in depth: command takes the credential from the identity, and the
+	// kernel sets it at the start; this check stays so that a changed command
+	// never starts a step as another user than the identity.
+	if !r.identity.credentialMatches(cmd.SysProcAttr.Credential) {
+		reason := "the credential of the step is not the step identity"
+		r.logRefusal(ctx, r.refuse(ctx, step.Name, reason))
+		r.note(log, reason)
+
+		return stepResult{exitCode: -1, reason: reason}
+	}
+
 	// This release does not deliver credentials. A tool step whose
 	// assignment names a profile was refused above, so a tool step that
 	// reaches this point runs with no credentials.
@@ -894,11 +905,46 @@ func (r *phaseRun) execStep(ctx context.Context, step *protocol.Step, log launch
 		return res
 	}
 
+	// A process that started as another user than the step identity ends with
+	// its group.
+	if err := r.identity.checkStarted(cmd.Process.Pid, r.procFS); err != nil {
+		return r.failStarted(ctx, step, cmd, log, pr, pw, err)
+	}
+
 	// The launcher keeps only the read end: the output ends when every
 	// process of the step closed the write end.
 	r.closeFile(pw)
 
 	return r.endStep(ctx, step, cmd, log, pr)
+}
+
+// failStarted ends a step whose process has another user, group or group list
+// than the step identity. It kills the group through the kill path of the
+// identity, reaps the process after the kill, and fails the phase closed.
+func (r *phaseRun) failStarted(
+	ctx context.Context, step *protocol.Step, cmd *exec.Cmd, log launcher.Masker, pr, pw *os.File, cause error,
+) stepResult {
+	r.signalGroup(cmd.Process.Pid, syscall.SIGKILL)
+	groupErr := r.takeSignalErr()
+
+	if waitErr := cmd.Wait(); waitErr != nil {
+		r.log.WarnContext(ctx, "reap a step with another credential", slog.Any("error", waitErr))
+	}
+
+	r.closeFile(pw)
+	r.closeFile(pr)
+	r.setSandboxErr(cause)
+
+	if groupErr != nil {
+		return r.signalFailed(ctx, step.Name, groupErr)
+	}
+
+	reason := ErrStepCredential.Error()
+	r.log.WarnContext(ctx, "the started process has another credential", slog.String("step", step.Name),
+		slog.Any("error", cause))
+	r.note(log, reason)
+
+	return stepResult{exitCode: -1, reason: reason}
 }
 
 // endStep waits for the end of a running step, ends its group, reaps it,
@@ -1021,12 +1067,31 @@ func (r *phaseRun) note(log launcher.Masker, text string) {
 // is pid. A group with no process left is not an error. Any other failure
 // is returned and written to the log: the caller must end the step closed.
 func (r *phaseRun) killGroup(pid int, sig syscall.Signal) error {
+	// With a step user, the launcher has no capability to signal a process of
+	// that user, so the step child does it. An empty group is success.
+	if r.identity.hasStepUser() && pid > 1 {
+		if err := r.identity.signalGroup(context.Background(), pid, sig); err != nil {
+			r.log.Warn("signal a step", slog.Int("pid", pid), slog.Any("error", err))
+
+			return err
+		}
+
+		return nil
+	}
+
 	return r.send(-pid, pid, sig, "signal the process group of a step")
 }
 
 // killProcess sends sig to the process pid only. The caller must hold the
 // process: the pid must not be free for reuse.
 func (r *phaseRun) killProcess(pid int, sig syscall.Signal) error {
+	// With a step user, the launcher cannot signal the process, and the step
+	// child signals a group only. The started process leads its own group, so
+	// the group kill that comes with this call reaches it.
+	if r.identity.hasStepUser() {
+		return nil
+	}
+
 	return r.send(pid, pid, sig, "signal the process of a step")
 }
 

@@ -154,11 +154,6 @@ func TestNewStepIdentityRefuses(t *testing.T) {
 			launcher.StepUser{UID: stepUID, GID: stepGID},
 			stepCaps(), work, dir(0o711, 4000), ErrVolumeMode, launcher.ExitSandbox,
 		},
-		{
-			"a step user before the kill path",
-			launcher.StepUser{UID: stepUID, GID: stepGID},
-			stepCaps(), work, volume, ErrStepUserNoKillPath, launcher.ExitSandbox,
-		},
 	}
 
 	for _, tt := range tests {

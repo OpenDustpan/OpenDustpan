@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -65,6 +66,13 @@ type Config struct {
 	// Audit records a step that the launcher refuses. Run refuses a nil
 	// audit: a refusal must leave a record.
 	Audit StepAudit
+	// StepUser is the user of the steps, or nil for the user of the launcher.
+	StepUser *launcher.StepUser
+	// SecretsDir is the memory volume directory. Run makes the step root in it.
+	SecretsDir string
+	// Capabilities reads the capability sets of the launcher. Run refuses a nil
+	// function: the capability rule must run.
+	Capabilities func() (runner.CapabilitySets, error)
 	// sweepSys holds the system calls of the sweep. A test replaces it. Nil
 	// takes the system calls of the platform.
 	sweepSys procSys
@@ -109,8 +117,8 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 	// Defense in depth: cmd/dustpan-launcher makes both values and refuses
 	// to call Run without them; this check stays so that a new caller cannot
 	// run a step with no resume state or no audit record.
-	if cfg == nil || cfg.StepState == nil || cfg.Audit == nil {
-		logger(cfg).WarnContext(ctx, "the launcher has no step state or audit")
+	if cfg == nil || cfg.StepState == nil || cfg.Audit == nil || cfg.Capabilities == nil || cfg.SecretsDir == "" {
+		logger(cfg).WarnContext(ctx, "the launcher has no step state, audit, capability reader or memory volume")
 
 		return launcher.ExitSandbox
 	}
@@ -132,6 +140,11 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 		checkout:        "",
 		home:            "",
 		tmp:             "",
+		identity:        stepIdentity{user: nil, self: launcher.Owner{UID: 0, GID: 0}, exe: childExe},
+		stepRoot:        "",
+		stepRootDir:     nil,
+		procFS:          os.DirFS("/proc"),
+		sandboxErr:      nil,
 		processIdent:    readProcessIdentity,
 		members:         procGroupMembers,
 		kill:            syscall.Kill,
@@ -146,6 +159,21 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 		startLimitValue: 0,
 	}
 
+	if code := r.setupIdentity(ctx); code != launcher.ExitOK {
+		return code
+	}
+
+	code := r.runAfterSetup(ctx)
+	if rootCode := r.closeStepRoot(ctx); code == launcher.ExitOK {
+		code = rootCode
+	}
+
+	return code
+}
+
+// runAfterSetup is the rest of Run, after the check of the step user and the
+// step root. The caller removes the step root.
+func (r *phaseRun) runAfterSetup(ctx context.Context) launcher.ExitCode {
 	if err := r.prepareDirs(); err != nil {
 		r.log.WarnContext(ctx, "prepare the work directory", slog.Any("error", err))
 
@@ -250,6 +278,17 @@ type phaseRun struct {
 	checkout string
 	home     string
 	tmp      string
+	// identity is the checked user of the steps. It is the one field of the
+	// run that holds a user of a step.
+	identity stepIdentity
+	// stepRoot is the path of the step root, and stepRootDir its open handle.
+	stepRoot    string
+	stepRootDir *os.Root
+	// procFS is /proc for the check of a started process. A test replaces it.
+	procFS fs.FS
+	// sandboxErr is the first failure that ends the launcher with
+	// launcher.ExitSandbox after the phase report.
+	sandboxErr error
 }
 
 // prepareDirs creates the checkout, the home and the temporary directory of
@@ -285,6 +324,10 @@ func (r *phaseRun) prepareDirs() error {
 	r.home = filepath.Join(r.cfg.WorkDir, "home")
 	r.tmp = filepath.Join(r.cfg.WorkDir, "tmp")
 
+	if r.identity.hasStepUser() {
+		return r.prepareStepUserDirs()
+	}
+
 	for _, dir := range []string{r.checkout, r.home, r.tmp} {
 		if err := os.MkdirAll(dir, launcher.ModeDir); err != nil {
 			return fmt.Errorf("create %s: %w", filepath.Base(dir), err)
@@ -293,6 +336,28 @@ func (r *phaseRun) prepareDirs() error {
 		if err := os.Chmod(dir, launcher.ModeDir); err != nil {
 			return fmt.Errorf("set the mode of %s: %w", filepath.Base(dir), err)
 		}
+	}
+
+	return nil
+}
+
+// prepareStepUserDirs makes the checkout, the home and the temporary directory
+// through the step child, so that the step user owns them. A directory that
+// exists is refused.
+func (r *phaseRun) prepareStepUserDirs() error {
+	root, err := os.OpenRoot(r.cfg.WorkDir)
+	if err != nil {
+		return fmt.Errorf("open the work directory: %w", err)
+	}
+
+	for _, name := range []string{"checkout", "home", "tmp"} {
+		if err = r.identity.mkdir(context.Background(), root, name); err != nil {
+			return errors.Join(err, root.Close())
+		}
+	}
+
+	if err = root.Close(); err != nil {
+		return fmt.Errorf("close the work directory: %w", err)
 	}
 
 	return nil
@@ -403,6 +468,10 @@ func (r *phaseRun) runPhase(ctx context.Context) launcher.ExitCode {
 		r.log.WarnContext(ctx, "the claim is lost: the launcher reports nothing more")
 
 		return launcher.ExitClaimLost
+	}
+
+	if code == launcher.ExitOK && r.sandboxFailed() {
+		return launcher.ExitSandbox
 	}
 
 	return code
@@ -579,7 +648,15 @@ func (r *phaseRun) runSteps(ctx context.Context) protocol.Finish {
 	for i := range r.sess.Assignment.Steps {
 		step := &r.sess.Assignment.Steps[i]
 
+		if err := r.beginStepDir(ctx, i); err != nil {
+			return r.sandboxFinish(ctx, step.Name, err)
+		}
+
 		res := r.runStep(ctx, step)
+
+		if err := r.endStepDir(ctx, i); err != nil && res.reason == "" {
+			return r.sandboxFinish(ctx, step.Name, err)
+		}
 
 		switch {
 		case r.isLost():
@@ -596,6 +673,46 @@ func (r *phaseRun) runSteps(ctx context.Context) protocol.Finish {
 	}
 
 	return protocol.Finish{Succeeded: true, Message: ""}
+}
+
+// sandboxFinish fails the phase for a failure of the sandbox of a step: the
+// directory of the step. The launcher ends with launcher.ExitSandbox after the
+// report.
+func (r *phaseRun) sandboxFinish(ctx context.Context, step string, err error) protocol.Finish {
+	r.log.WarnContext(ctx, "the sandbox of a step failed", slog.String("step", step), slog.Any("error", err))
+	r.setSandboxErr(err)
+
+	return protocol.Finish{Succeeded: false, Message: fmt.Sprintf("step %s: %s", step, sandboxReason(err))}
+}
+
+// sandboxReason returns the text of a failure of the sandbox that the server
+// keeps: the sentinel only, with no path.
+func sandboxReason(err error) string {
+	for _, s := range []error{ErrStepOwner, ErrStepDirRemove, ErrStepSignal, ErrStepCredential, ErrStepUserWorkDir} {
+		if errors.Is(err, s) {
+			return s.Error()
+		}
+	}
+
+	return "the sandbox of the step failed"
+}
+
+// setSandboxErr keeps the first failure of the sandbox.
+func (r *phaseRun) setSandboxErr(err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if r.sandboxErr == nil {
+		r.sandboxErr = err
+	}
+}
+
+// sandboxFailed reports whether a failure of the sandbox was kept.
+func (r *phaseRun) sandboxFailed() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return r.sandboxErr != nil
 }
 
 // selectCleanup opens the system calls of the sweep, selects the cleanup mode

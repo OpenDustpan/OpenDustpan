@@ -1,0 +1,164 @@
+package run
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"strconv"
+
+	"opendustpan.org/opendustpan/pkg/launcher"
+	"opendustpan.org/opendustpan/pkg/runner"
+)
+
+// setupIdentity checks the step user and the capabilities of the launcher, and
+// makes the step root in the memory volume directory. It runs before the work
+// directory is prepared and before the session exchange. It returns an exit
+// code other than launcher.ExitOK for a refusal.
+func (r *phaseRun) setupIdentity(ctx context.Context) launcher.ExitCode {
+	caps, err := r.cfg.Capabilities()
+	if err != nil {
+		r.log.WarnContext(ctx, "read the capabilities of the launcher", slog.Any("error", err))
+
+		return launcher.ExitSandbox
+	}
+
+	self, err := processOwner()
+	if err != nil {
+		r.log.WarnContext(ctx, "read the user of the launcher", slog.Any("error", err))
+
+		return launcher.ExitSandbox
+	}
+
+	// The two directories matter for a step user only: the checks of the
+	// identity read them then. A failed Stat of the work directory is a refusal
+	// of that check, and prepareDirs reports it for the user of the launcher.
+	work, workErr := os.Stat(r.cfg.WorkDir)
+	volume, volumeErr := os.Lstat(r.cfg.SecretsDir)
+
+	if r.cfg.StepUser != nil && (workErr != nil || volumeErr != nil) {
+		r.log.WarnContext(ctx, "read the directories of the step user",
+			slog.Any("error", errors.Join(workErr, volumeErr)))
+
+		return launcher.ExitSandbox
+	}
+
+	id, err := newStepIdentity(r.cfg.StepUser, self, caps, work, volume)
+	if err != nil {
+		r.log.WarnContext(ctx, "check the step user", slog.Any("error", err))
+
+		return exitFor(err)
+	}
+
+	r.identity = id
+
+	if id.hasStepUser() {
+		r.log.InfoContext(ctx, "steps run as a step user",
+			slog.Uint64("uid", uint64(id.owner().UID)), slog.Uint64("gid", uint64(id.owner().GID)))
+	} else {
+		r.log.InfoContext(ctx, "steps run as the launcher user",
+			slog.Uint64("uid", uint64(self.UID)), slog.Uint64("gid", uint64(self.GID)))
+	}
+
+	return r.openStepRoot(ctx)
+}
+
+// openStepRoot makes the step root and opens it.
+func (r *phaseRun) openStepRoot(ctx context.Context) launcher.ExitCode {
+	path, err := r.identity.makeStepRoot(r.cfg.SecretsDir, rand.Reader)
+	if err != nil {
+		r.log.WarnContext(ctx, "make the step root", slog.Any("error", err))
+
+		return launcher.ExitSandbox
+	}
+
+	r.stepRoot = path
+
+	root, err := os.OpenRoot(path)
+	if err != nil {
+		r.log.WarnContext(ctx, "open the step root", slog.Any("error", err))
+
+		return launcher.ExitSandbox
+	}
+
+	r.stepRootDir = root
+
+	return launcher.ExitOK
+}
+
+// closeStepRoot closes the step root and removes it. A failure gives a log line
+// and the exit code launcher.ExitSandbox.
+func (r *phaseRun) closeStepRoot(ctx context.Context) launcher.ExitCode {
+	code := launcher.ExitOK
+
+	if r.stepRootDir != nil {
+		if err := r.stepRootDir.Close(); err != nil {
+			r.log.WarnContext(ctx, "close the step root", slog.Any("error", err))
+		}
+	}
+
+	if r.stepRoot != "" {
+		if err := removeStepRoot(r.stepRoot); err != nil {
+			r.log.WarnContext(ctx, "remove the step root", slog.Any("error", err))
+
+			code = launcher.ExitSandbox
+		}
+	}
+
+	return code
+}
+
+// beginStepDir makes the directory of the step with the index i in the step
+// root. A failure is a refusal of the step.
+func (r *phaseRun) beginStepDir(ctx context.Context, i int) error {
+	name, err := stepDirName(i)
+	if err != nil {
+		return err
+	}
+
+	return r.identity.mkdir(ctx, r.stepRootDir, name)
+}
+
+// endStepDir removes the directory of the step with the index i. A failed
+// removal starts no later step.
+func (r *phaseRun) endStepDir(ctx context.Context, i int) error {
+	name, err := stepDirName(i)
+	if err != nil {
+		return err
+	}
+
+	return r.identity.remove(ctx, r.stepRootDir, name)
+}
+
+// processOwner returns the user and the group of the launcher process.
+func processOwner() (launcher.Owner, error) {
+	uid, err := strconv.ParseUint(strconv.Itoa(os.Getuid()), 10, 32)
+	if err != nil {
+		return launcher.Owner{}, fmt.Errorf("read the user: %w", err)
+	}
+
+	gid, err := strconv.ParseUint(strconv.Itoa(os.Getgid()), 10, 32)
+	if err != nil {
+		return launcher.Owner{}, fmt.Errorf("read the group: %w", err)
+	}
+
+	return launcher.Owner{UID: uint32(uid), GID: uint32(gid)}, nil
+}
+
+// readCapabilities reads the capability sets of the launcher from its status
+// file.
+func readCapabilities() (runner.CapabilitySets, error) {
+	status, err := os.ReadFile("/proc/self/status")
+	if err != nil {
+		return runner.CapabilitySets{}, fmt.Errorf("read /proc/self/status: %w", err)
+	}
+
+	sets, err := runner.ReadCapabilitySets(string(status))
+	if err != nil {
+		return runner.CapabilitySets{}, fmt.Errorf("read the capability sets: %w", err)
+	}
+
+	return sets, nil
+}
