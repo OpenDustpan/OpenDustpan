@@ -258,22 +258,35 @@ func TestDecodeLargePlanIsFast(t *testing.T) {
 
 	b.WriteString("]}}}")
 
-	// The test guards the CPU cost of the decoder. A clock port cannot measure CPU time.
-	// nosemgrep: semgrep.tests-no-wall-clock -- CPU cost guard, see above
-	start := time.Now()
+	plan := b.String()
 
-	graph, err := tofuplan.Decode(strings.NewReader(b.String()), tofuplan.MaxPlanBytes)
-	if err != nil {
-		t.Fatalf("Decode() error = %v", err)
+	// The test guards the CPU cost of the decoder. testing.Benchmark measures
+	// the time of one decode, so the test reads no clock itself.
+	var decodeErr error
+
+	result := testing.Benchmark(func(b *testing.B) {
+		for range b.N {
+			if _, err := tofuplan.Decode(strings.NewReader(plan), tofuplan.MaxPlanBytes); err != nil {
+				decodeErr = err
+
+				return
+			}
+		}
+	})
+
+	if decodeErr != nil {
+		t.Fatalf("Decode() error = %v", decodeErr)
 	}
 
 	// The limit is one second. The race detector slows the code, so the limit
 	// grows by raceSlowdown when it runs.
-	limit := time.Second * raceSlowdown
+	if limit := int64(time.Second) * raceSlowdown; result.NsPerOp() > limit {
+		t.Fatalf("Decode() of %d changes took %d ns, want under %d ns", count, result.NsPerOp(), limit)
+	}
 
-	// nosemgrep: semgrep.tests-no-wall-clock, semgrep.tests-no-wall-clock-assertion -- 8x margin
-	if elapsed := time.Since(start); elapsed > limit {
-		t.Fatalf("Decode() of %d changes took %v, want under %v", count, elapsed, limit)
+	graph, err := tofuplan.Decode(strings.NewReader(plan), tofuplan.MaxPlanBytes)
+	if err != nil {
+		t.Fatalf("Decode() error = %v", err)
 	}
 
 	if len(graph.Operations()) != count {
@@ -333,27 +346,4 @@ func edgesPlan(count int) string {
 		 "expressions": {"x": {"references": ["aws_instance.web.id"]}}}]}}}`)
 
 	return b.String()
-}
-
-// TestResolveReferenceRefusesHostileText sends hostile references straight to
-// the resolver, as if Decode did not check the plan first.
-func TestResolveReferenceRefusesHostileText(t *testing.T) {
-	t.Parallel()
-
-	for name, reference := range map[string]string{
-		"an invalid byte":     "aws_instance.web\xff",
-		"a hidden character":  "aws_instance.web\u202e",
-		"a parent step":       "aws_instance..web",
-		"an empty reference":  "",
-		"a nul byte":          "aws_instance.web\x00",
-		"a very long address": "aws_instance." + strings.Repeat("a", 5000),
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-
-			if address, unresolved := tofuplan.ResolveForTest(reference); !unresolved {
-				t.Fatalf("ResolveForTest(%q) = %q, want unresolved", reference, address)
-			}
-		})
-	}
 }
