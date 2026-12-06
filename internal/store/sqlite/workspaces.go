@@ -922,6 +922,8 @@ func finalizeFenceRow(ctx context.Context, q *db.Queries, row codec.StateVersion
 		ContentKey:      row.ContentKey,
 		Size:            row.Size,
 		ClientEncrypted: clientEncryptedColumn(row.ClientEncrypted),
+		ReceivedMd5:     row.ReceivedMD5,
+		ReceivedSize:    row.ReceivedSize,
 		ID:              row.ID,
 	})
 	if err != nil {
@@ -1067,6 +1069,8 @@ func writeFinalize(
 		ContentKey:      row.ContentKey,
 		Size:            row.Size,
 		ClientEncrypted: clientEncryptedColumn(row.ClientEncrypted),
+		ReceivedMd5:     row.ReceivedMD5,
+		ReceivedSize:    row.ReceivedSize,
 		ID:              row.ID,
 	})
 	if err != nil {
@@ -1385,6 +1389,8 @@ func stateFromRow(row db.StateVersion) (workspace.StateVersion, error) {
 		FinalizedAtMs:     row.FinalizedAtMs,
 		UploadExpiresAtMs: row.UploadExpiresAtMs,
 		OriginJob:         row.OriginJob,
+		ReceivedMD5:       row.ReceivedMd5,
+		ReceivedSize:      row.ReceivedSize,
 	})
 	if err != nil {
 		return workspace.StateVersion{}, err

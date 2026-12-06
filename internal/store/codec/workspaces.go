@@ -70,6 +70,10 @@ type StateVersionRow struct {
 	FinalizedAtMs     int64
 	UploadExpiresAtMs int64
 	OriginJob         string
+	// ReceivedMD5 is the MD5 of the bytes of the finalized upload. An empty
+	// value is a zero receipt: no upload finalized the version.
+	ReceivedMD5  []byte
+	ReceivedSize int64
 }
 
 // ToWorkspaceRow converts a domain workspace into a row. The current state
@@ -170,6 +174,13 @@ func toStateVersionRow(sv workspace.StateVersion) StateVersionRow {
 		marks = nil
 	}
 
+	// The column is NOT NULL. A zero receipt stores an empty digest, which
+	// reads back as a zero receipt.
+	received := []byte{}
+	if sv.Received != (workspace.UploadReceipt{MD5: [md5.Size]byte{}, Size: 0}) {
+		received = append([]byte{}, sv.Received.MD5[:]...)
+	}
+
 	return StateVersionRow{
 		ID:                sv.ID.String(),
 		WorkspaceID:       sv.Workspace.String(),
@@ -194,6 +205,8 @@ func toStateVersionRow(sv workspace.StateVersion) StateVersionRow {
 		FinalizedAtMs:     OptionalMillis(sv.FinalizedAt),
 		UploadExpiresAtMs: Millis(sv.UploadExpiresAt),
 		OriginJob:         sv.Origin.Job,
+		ReceivedMD5:       received,
+		ReceivedSize:      sv.Received.Size,
 	}
 }
 
@@ -339,6 +352,11 @@ func FromStateVersionRow(row StateVersionRow) (workspace.StateVersion, error) {
 		return workspace.StateVersion{}, err
 	}
 
+	received, err := decodeUploadReceipt(row)
+	if err != nil {
+		return workspace.StateVersion{}, err
+	}
+
 	return workspace.StateVersion{
 		CreatedAt:       FromMillis(row.CreatedAtMs),
 		FinalizedAt:     finalizedAt,
@@ -361,6 +379,36 @@ func FromStateVersionRow(row StateVersionRow) (workspace.StateVersion, error) {
 		FenceBy:         row.FencedBy, UnlockedWrite: row.UnlockedWrite,
 		SensitiveMarks: marks, ClientEncrypted: clientEncryptedBit(row.ClientEncrypted),
 		Origin:   identity.StateOrigin{Job: row.OriginJob, Commit: ""},
-		Received: workspace.UploadReceipt{MD5: [md5.Size]byte{}, Size: 0},
+		Received: received,
 	}, nil
+}
+
+// decodeUploadReceipt reads the upload receipt of a row. An empty MD5 with a
+// size of 0 is a zero receipt. A 16-byte MD5 with a size that is not negative
+// is a receipt. Any other row is corrupt: a receipt never falls back to the
+// MD5 and size of the stored content.
+func decodeUploadReceipt(row StateVersionRow) (workspace.UploadReceipt, error) {
+	if row.ReceivedSize < 0 {
+		return workspace.UploadReceipt{}, fmt.Errorf(
+			"%w: state version %s receipt size is %d", ErrCorruptRow, row.ID, row.ReceivedSize,
+		)
+	}
+
+	switch len(row.ReceivedMD5) {
+	case 0:
+		if row.ReceivedSize != 0 {
+			return workspace.UploadReceipt{}, fmt.Errorf(
+				"%w: state version %s has a receipt size of %d and no receipt MD5",
+				ErrCorruptRow, row.ID, row.ReceivedSize,
+			)
+		}
+
+		return workspace.UploadReceipt{MD5: [md5.Size]byte{}, Size: 0}, nil
+	case md5.Size:
+		return workspace.UploadReceipt{MD5: [md5.Size]byte(row.ReceivedMD5), Size: row.ReceivedSize}, nil
+	default:
+		return workspace.UploadReceipt{}, fmt.Errorf(
+			"%w: state version %s receipt MD5 has %d bytes", ErrCorruptRow, row.ID, len(row.ReceivedMD5),
+		)
+	}
 }

@@ -1463,6 +1463,8 @@ type StateVersion struct {
 	UnlockedWrite     bool
 	OriginJob         string
 	ClientEncrypted   sql.NullInt64
+	ReceivedMd5       []byte
+	ReceivedSize      int64
 }
 
 type StoreCheck struct {
