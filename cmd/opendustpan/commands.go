@@ -34,6 +34,7 @@ func commandTable() cli.Table {
 		}),
 		cli.BackupCheckCommand(client.BackupCheck),
 		cli.StoreCheckCommand(client.StoreCheck),
+		jobStepsValidateCommand(jobStepsValidate),
 		cli.ServeCommand(func(ctx context.Context, args []string, _, stderr io.Writer) error {
 			return serveCommand(ctx, args, stderr)
 		}),
