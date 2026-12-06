@@ -34,7 +34,7 @@ Evidence for the claims above:
 - `audit.unavailable` is NEW. The code `audit.entry-read-unavailable` exists (`internal/errcode/catalog_audit.go:11`), but it means a store that cannot read one entry, and `internal/api/audit/audit.go:580` answers it with 501. The catalog says that a code never changes its meaning (`internal/errcode/catalog_audit.go:3`). Other domains use the same form for a store gap, for example `namespace.unavailable` (`internal/errcode/catalog_namespace.go:15`).
 - The entry has a `Reason` field and a check for it. Proof: `pkg/audit/audit.go:153` (`MaxReasonLen` is 500), `:182` (`ErrInvalidReason`) and `:195` (`ValidateReason`).
 - The agent block exists on main with six of its seven fields. Proof: `pkg/audit/audit.go:256` (`NewOrigin`). The seventh field is `DelegationID` in the code on main. ADR 402 decision 5 renames it to `approvalID`. It depends on an approval object that main does not have (`rg -n 'DelegationID' -g '*.go' .` finds no production use).
-- Main has no production `Toolset`. `agent.Toolset` is an interface (`internal/agent/toolset.go:18`). Its only implementation is the fake in `internal/agent/agenttest/toolset_fake_test.go`. No code outside a test calls `RecordToolCall`: `rg -n 'RecordToolCall' -g '*.go' -g '!*_test.go' .` prints only `internal/agent/toolset.go:133` and `:135` (the port itself). So this change tests the adapter of the port directly, and the `Toolset` assertions are in `dusty-run-names-delegation`.
+- Main has no production `Toolset`. `agent.Toolset` is an interface (`internal/agent/toolset.go:18`). Its only implementation is the fake in (read only) `internal/agent/agenttest/toolset_fake_test.go`. No code outside a test calls `RecordToolCall`: `rg -n 'RecordToolCall' -g '*.go' -g '!*_test.go' .` prints only `internal/agent/toolset.go:133` and `:135` (the port itself). So this change tests the adapter of the port directly, and the `Toolset` assertions are in `dusty-run-names-delegation`.
 - The audit store writes one entry for each call: `Store.Append` (`pkg/audit/audit.go:780`) and `ServerStore.AppendServer` (`pkg/audit/audit.go:815`). No port writes two entries in one transaction: `rg -n '^\s+Append[A-Za-z]*\(' pkg/audit -g '!*_test.go'` prints only `pkg/audit/audit.go:780` (`Append`), `:815` (`AppendServer`) and `:839` (`AppendIfNewestDiffers`), and each writes one entry. The NEW port `audit.MultiAppender` fills the gap for the tool entry and the reveal entry.
 - The audit export is covered by e2e and the guide exists. Proof: `e2e/audit_export_test.go` and `docs/guides/audit-log.md`.
 
@@ -81,7 +81,7 @@ Where the path still costs the person time or surprises them:
 
 Each fact names its file, line and function on main. The change specifies only the difference.
 
-- Context writes are audited on main. (`pkg/dustpan/context_test.go:747 (TestContextWritesAreAudited)`)
+- Context writes are audited on main. (`pkg/dustpan/context_test.go:748 (TestContextWritesAreAudited)`)
 - Audit chain families are tested on main. (`pkg/access/audit_chain_families_test.go:11 (TestAuditChainFamilies)`)
 - User-agent truncation for audit entries is tested on main. (`pkg/audit/user_agent_test.go:14 (TestTruncateUserAgentKeepsRunes)`)
 - The audit kind `audit-read` is defined on main. (`pkg/audit/audit.go:69 (audit-read)`)
