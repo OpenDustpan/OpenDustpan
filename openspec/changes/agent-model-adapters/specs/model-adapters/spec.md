@@ -49,3 +49,14 @@ The store SHALL seal an opaque reasoning part with the run, turn and part as add
 #### Scenario: A canary in an opaque part
 - **WHEN** an opaque reasoning part holds a canary
 - **THEN** the part comes back byte for byte and no readable record holds the canary
+
+### Requirement: The filter never changes an opaque part
+The filter SHALL NOT read or change an opaque reasoning part.
+
+#### Scenario: A canary in an opaque part
+- **WHEN** an opaque part holds the canary
+- **THEN** the part is unchanged and no readable record holds the canary
+
+#### Scenario: A canary in a readable reasoning part
+- **WHEN** the readable copy of a reasoning part holds the canary
+- **THEN** the transcript holds `[removed: secret-like text]` in place of the canary
