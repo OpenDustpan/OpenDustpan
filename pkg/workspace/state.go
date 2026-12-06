@@ -230,7 +230,7 @@ type StateVersion struct {
 	FenceBy string
 	// Origin names the job whose token wrote the version, and the commit it
 	// wrote. The store records it with the declare and uses it when the
-	// version finalizes. GetStateVersion returns the job.
+	// version finalizes. A read returns the job and a zero commit.
 	Origin identity.StateOrigin
 }
 

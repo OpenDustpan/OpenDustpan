@@ -572,6 +572,8 @@ func (s *Service) uploadAfterCheck(ctx context.Context, sv StateVersion, content
 	sv.Status = StatusFinalized
 	sv.FinalizedAt = s.clock()
 	sv.Size = body.size
+	// The stored bytes of a plain upload are the request bytes, as in Upload.
+	sv.Received = UploadReceipt{MD5: sv.MD5, Size: body.size}
 	sv.Content = key
 	sv.Outputs = body.outputs.stored
 	sv.ClientEncrypted = NewClientEncrypted(body.encrypted)
