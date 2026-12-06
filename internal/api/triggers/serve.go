@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"strings"
 
 	"opendustpan.org/opendustpan/internal/api/admit"
 	"opendustpan.org/opendustpan/internal/api/apidesc"
@@ -338,7 +337,7 @@ func requestInfo(r *http.Request) trigger.RequestInfo {
 	return trigger.RequestInfo{
 		Channel:   sessionauth.AuditChannel(r, channelHeader),
 		SourceIP:  clientip.String(r),
-		UserAgent: truncate(apidesc.Header(r, "User-Agent"), audit.MaxUserAgentLen),
+		UserAgent: audit.UserAgentFromHeader(apidesc.Header(r, "User-Agent")),
 		RequestID: requestid.FromContext(r.Context()),
 	}
 }
@@ -548,13 +547,4 @@ func toolLabel(code string) string {
 	default:
 		return code
 	}
-}
-
-// truncate cuts s to at most n bytes.
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-
-	return strings.ToValidUTF8(s[:n], "")
 }

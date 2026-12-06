@@ -100,6 +100,9 @@ type stepRecordBody struct {
 	FinishedAt time.Time `json:"finishedAt"`
 	Log        *logBody  `json:"log"`
 	Earlier    []logBody `json:"earlier,omitempty"`
+	// CleanupMode is how the launcher ended the processes of the step. A step
+	// with no mode writes no key.
+	CleanupMode string `json:"cleanupMode,omitempty"`
 }
 
 type planPartBody struct {
@@ -284,7 +287,8 @@ func decodeSpec(b *specBody) (job.Spec, error) {
 		Executor: job.ExecutorKind(b.Executor),
 		Location: job.Location(b.Location), LocationSource: job.LocationSource(b.LocationSource), Steps: nil,
 		Pool: b.Pool, Profile: b.Profile, Edits: nil, Delivery: job.Delivery(b.Delivery),
-		Defaulted: slices.Clone(b.Defaulted),
+		Defaulted:    slices.Clone(b.Defaulted),
+		RefProtected: false,
 	}
 
 	for i := range b.Steps {
@@ -423,7 +427,7 @@ func encodePhase(p *job.Phase) phaseBody {
 
 		out.Steps = append(out.Steps, stepRecordBody{
 			Name: s.Name, Token: s.Token, ExitCode: s.ExitCode, StartedAt: s.StartedAt, FinishedAt: s.FinishedAt,
-			Log: encodeLog(s.Log), Earlier: earlier,
+			Log: encodeLog(s.Log), Earlier: earlier, CleanupMode: string(s.CleanupMode),
 		})
 	}
 
@@ -468,7 +472,7 @@ func decodePhase(b *phaseBody) job.Phase {
 			Name: s.Name, Token: s.Token, ExitCode: s.ExitCode, StartedAt: s.StartedAt, FinishedAt: s.FinishedAt,
 			Log:         decodeLog(s.Log),
 			Earlier:     earlier,
-			CleanupMode: "",
+			CleanupMode: job.CleanupMode(s.CleanupMode),
 			RunAs:       nil,
 		})
 	}

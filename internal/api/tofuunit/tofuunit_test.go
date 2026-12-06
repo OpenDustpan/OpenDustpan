@@ -420,6 +420,43 @@ func TestEntryCutsUserAgent(t *testing.T) {
 	}
 }
 
+// TestEntryEscapesHostileUserAgent checks that Entry stores a hostile user
+// agent in the escaped form once, and that the form passes Entry.Validate.
+func TestEntryEscapesHostileUserAgent(t *testing.T) {
+	t.Parallel()
+
+	agents := map[string]string{
+		"right-to-left override": "tofu/1.0" + string(rune(0x202e)) + "0.1/uofot",
+		"invalid UTF-8":          "tofu/1.0\xff",
+		"value with the prefix":  `escaped-user-agent:"tofu/1.0"`,
+	}
+
+	_, obj, p := fixture(t)
+
+	for name, agent := range agents {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/x", http.NoBody)
+			r.Header.Set("User-Agent", agent)
+
+			e := tofuunit.Entry(r, p, obj, tofuunit.Detail{
+				At: time.Unix(1700000000, 0).UTC(), Action: identity.ActionUnitReadSecrets,
+				Version: "", ValuePath: "",
+				Kind: audit.KindReveal, Outcome: audit.OutcomeSuccess, Reason: "why",
+			})
+
+			if want := audit.UserAgentFromHeader(agent); e.UserAgent != want || e.UserAgent == agent {
+				t.Errorf("user agent = %q, want %q", e.UserAgent, want)
+			}
+
+			if err := e.Validate(); err != nil {
+				t.Errorf("Validate = %v, want nil", err)
+			}
+		})
+	}
+}
+
 // TestReadKind checks that only a person reads with the kind reveal.
 func TestReadKind(t *testing.T) {
 	t.Parallel()

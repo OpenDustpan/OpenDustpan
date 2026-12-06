@@ -203,6 +203,7 @@ func (f *sessionJobs) Get(_ context.Context, id job.ID) (job.Job, error) {
 		Unit: unit, Operation: job.OperationPlan, Purpose: "", Executor: job.ExecutorRunner,
 		Location:       job.Location{Connection: "", Repository: "", Ref: "", Directory: "", Revision: ""},
 		LocationSource: "", Steps: steps, Pool: "", Profile: "prf-default", Edits: nil, Delivery: "", Defaulted: nil,
+		RefProtected: false,
 	}
 	phase := job.Phase{
 		Kind: job.PhasePlan, Operation: string(id), Claims: 1, Executor: "", Steps: records, StateVersion: "",

@@ -66,6 +66,7 @@ func RunJobBackup(t *testing.T, newBackup func(t *testing.T) JobBackup) {
 					Dir: "", Timeout: 0, AllowFailure: false, ChangesResources: false, Outputs: nil,
 				}},
 				Pool: "rpl-default", Profile: "prf-default", Edits: nil, Delivery: "", Defaulted: list,
+				RefProtected: false,
 			},
 			State: job.StateQueued, Wait: job.WaitNone, Reason: "",
 			Phases: []job.Phase{{

@@ -153,3 +153,68 @@ const (
 	grantObjectKindInstallation = "installation"
 	grantObjectKindNamespace    = "namespace"
 )
+
+// writeCounter reads the working break-glass count in the transaction of a
+// write. It implements the reader of principal.NewBreakGlassWrite.
+type writeCounter struct {
+	q  *db.Queries
+	at time.Time
+}
+
+// CountWorkingInScope reads the working count of the scope ns at the time of
+// the counter. An empty ns is the installation.
+func (c writeCounter) CountWorkingInScope(ctx context.Context, ns namespace.Name) (int64, error) {
+	return countWorkingBreakGlassInNamespace(ctx, c.q, ns, c.at)
+}
+
+// guardBreakGlassGrant wraps the revoke of the grant id. For a grant that can
+// make a break-glass account work, it counts the working accounts of the scope
+// of the grant before and after the change, in the same transaction, and
+// returns principal.ErrNoWorkingBreakGlass when the change lowers the count
+// below the floor. For any other grant it runs the change and counts nothing.
+//
+// Defense in depth: the service and the HTTP handler do not check the floor
+// for a revoke. This guard stops the write alone, so a new caller of the store
+// cannot skip it.
+func (s *Store) guardBreakGlassGrant(
+	ctx context.Context, id string, change func(q *db.Queries) error,
+) func(q *db.Queries) error {
+	return func(q *db.Queries) error {
+		row, err := q.GetGrant(ctx, id)
+		if err != nil {
+			// A missing grant is the business of the change, which returns
+			// access.ErrNotFound. Any other read error fails closed.
+			if errors.Is(err, pgx.ErrNoRows) {
+				return change(q)
+			}
+
+			return fmt.Errorf("select grant: %w", err)
+		}
+
+		scope, counts := principal.WorkingGrantScope(
+			row.ObjectKind,
+			row.Role,
+			principal.HasCondition(row.Condition.Valid),
+			namespace.Name(row.Namespace),
+		)
+		if !counts {
+			return change(q)
+		}
+
+		guard := principal.NewBreakGlassWrite(writeCounter{q: q, at: s.now()}, scope)
+
+		if err := principal.Enforce(ctx, guard); err != nil {
+			return fmt.Errorf("check the break-glass floor: %w", err)
+		}
+
+		if err := change(q); err != nil {
+			return err
+		}
+
+		if err := principal.Enforce(ctx, guard); err != nil {
+			return fmt.Errorf("check the break-glass floor: %w", err)
+		}
+
+		return nil
+	}
+}

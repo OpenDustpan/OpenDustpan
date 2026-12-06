@@ -337,6 +337,12 @@ type Spec struct {
 	// the rest of the spec, so a later change of the settings changes neither
 	// a value nor this list.
 	Defaulted []string
+	// RefProtected tells whether the ref of Location was a protected branch
+	// of the namespace when the job started. The service sets it at start,
+	// after the planner, and a planner or a request never sets it. It is
+	// fixed with the rest of the spec, so a later change of the protected
+	// branches does not change it. An absent field reads as false.
+	RefProtected bool
 }
 
 // The names that Spec.Defaulted holds.

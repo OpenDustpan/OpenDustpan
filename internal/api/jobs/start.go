@@ -373,7 +373,7 @@ func (h *Handler) startRequest(r *http.Request, t *target, b *startBody, key str
 		Unit: unit, Operation: op, Purpose: "", Executor: "", Location: loc, Pool: b.Pool, Edits: nil, Delivery: "",
 		Source: job.SourceAPI, IdempotencyKey: key, Reason: b.Reason, BreakGlass: nil, Trigger: nil,
 		Channel:  sessionauth.AuditChannel(r, channelHeader),
-		SourceIP: clientip.String(r), UserAgent: truncate(userAgent(r), audit.MaxUserAgentLen),
+		SourceIP: clientip.String(r), UserAgent: audit.UserAgentFromHeader(userAgent(r)),
 		RequestID: requestid.FromContext(r.Context()),
 	}, nil
 }
@@ -411,13 +411,4 @@ func withBreakGlass(req job.StartRequest, b *startBody) (job.StartRequest, error
 	req.BreakGlass = &job.BreakGlass{Reason: *b.BreakFreezeReason, Freeze: ""}
 
 	return req, nil
-}
-
-// truncate cuts s to at most n bytes.
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-
-	return strings.ToValidUTF8(s[:n], "")
 }

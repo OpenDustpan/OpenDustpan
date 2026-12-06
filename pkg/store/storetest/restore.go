@@ -1079,7 +1079,7 @@ func disableBreakGlassForRestore(t *testing.T, s breakGlassRestoreStore, id stri
 }
 
 // seedWorkingBreakGlass stores a working break-glass account.
-func seedWorkingBreakGlass(t *testing.T, s breakGlassRestoreStore, id string) {
+func seedWorkingBreakGlass(t *testing.T, s breakGlassSeeder, id string) {
 	t.Helper()
 
 	ctx := t.Context()

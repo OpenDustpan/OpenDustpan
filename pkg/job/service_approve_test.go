@@ -94,6 +94,7 @@ func (r *rig) seed(mod func(*job.Job)) job.Job {
 			Unit: r.unit, Operation: job.OperationApply, Purpose: "", Executor: job.ExecutorRunner,
 			Location: emptyLocation(), Steps: nil, Pool: "pool-1", Profile: "", Edits: nil, Delivery: "",
 			Defaulted: nil, LocationSource: "",
+			RefProtected: false,
 		},
 		State: job.StateAwaitingApproval, Wait: job.WaitNone, Reason: "",
 		Phases: []job.Phase{

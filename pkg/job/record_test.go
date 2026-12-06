@@ -77,6 +77,7 @@ func recordJob() *job.Job {
 			Edits:          nil,
 			Delivery:       "",
 			Defaulted:      nil,
+			RefProtected:   false,
 		},
 		Phases: []job.Phase{
 			emptyPhase(job.PhasePlan),
@@ -268,7 +269,12 @@ func TestEndStepRecord(t *testing.T) {
 
 			key := job.StepKey{Phase: 0, Token: token, Name: stepRun}
 
-			changed, err := job.EndStepRecord(j, key, tt.exit, tt.closing, epoch())
+			changed, err := job.EndStepRecord(
+				j,
+				key,
+				job.StepEndRecord{Exit: tt.exit, Closing: tt.closing, CleanupMode: ""},
+				epoch(),
+			)
 			if !expect(err, tt.want) || changed != tt.changed {
 				t.Fatalf("EndStepRecord = %v, %v; want %v, %v", changed, err, tt.want, tt.changed)
 			}

@@ -4523,6 +4523,9 @@
       },
       "JobStepRecord": {
         "properties": {
+          "cleanupMode": {
+            "type": "string"
+          },
           "exitCode": {
             "format": "int64",
             "type": "integer"

@@ -104,7 +104,8 @@ func input(t *testing.T, executor job.ExecutorKind, op job.Operation) job.Decisi
 			},
 			LocationSource: "",
 			Steps:          nil, Pool: "", Profile: "", Edits: nil, Delivery: "",
-			Defaulted: nil,
+			Defaulted:    nil,
+			RefProtected: false,
 		},
 	}
 }

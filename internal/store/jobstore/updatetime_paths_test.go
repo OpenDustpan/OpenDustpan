@@ -71,6 +71,7 @@ func testJob(unit identity.Object, updatedAt time.Time) job.Job {
 				Timeout: 0, AllowFailure: false, ChangesResources: true, Outputs: nil,
 			}},
 			Pool: "", Profile: "", Edits: nil, Delivery: "", Defaulted: nil,
+			RefProtected: false,
 		},
 		State: job.StateQueued, Wait: job.WaitNone, Reason: "",
 		Phases:  []job.Phase{testPhase(job.PhaseApply, "")},
@@ -240,7 +241,9 @@ func writeSave(t *testing.T, s *jobstore.Store, _ *fakeTx, id job.ID) {
 		return
 	}
 
-	if err := s.EndStep(t.Context(), pc, "apply", 0, nil); err != nil {
+	end := job.StepEndRecord{Exit: 0, Closing: nil, CleanupMode: ""}
+
+	if err := s.EndStep(t.Context(), pc, "apply", end); err != nil {
 		t.Fatalf("end step: %v", err)
 	}
 }

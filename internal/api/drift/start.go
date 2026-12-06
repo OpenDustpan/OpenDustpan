@@ -135,7 +135,7 @@ func checkRequest(r *http.Request, t *target, b *startBody) drift.CheckRequest {
 	req := drift.CheckRequest{
 		Unit: t.obj, Location: job.Location{Connection: "", Repository: "", Ref: "", Directory: "", Revision: ""},
 		Pool: "", Reason: "", Channel: sessionauth.AuditChannel(r, channelHeader), SourceIP: clientip.String(r),
-		UserAgent: truncate(userAgent(r), audit.MaxUserAgentLen), RequestID: requestid.FromContext(r.Context()),
+		UserAgent: audit.UserAgentFromHeader(userAgent(r)), RequestID: requestid.FromContext(r.Context()),
 	}
 
 	// The pool and the code location decide which hosts run which code. The
@@ -242,13 +242,4 @@ func readStartBody(w http.ResponseWriter, r *http.Request) (*startBody, error) {
 	}
 
 	return &body, nil
-}
-
-// truncate cuts s to at most n bytes.
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-
-	return strings.ToValidUTF8(s[:n], "")
 }

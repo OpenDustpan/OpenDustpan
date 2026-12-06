@@ -356,7 +356,7 @@ func (m *memDB) BeginStep(ctx context.Context, pc job.PhaseClaim, name string) e
 }
 
 // EndStep implements job.RecordStore.
-func (m *memDB) EndStep(ctx context.Context, pc job.PhaseClaim, name string, exit int, closing *job.LogClose) error {
+func (m *memDB) EndStep(ctx context.Context, pc job.PhaseClaim, name string, end job.StepEndRecord) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -367,7 +367,7 @@ func (m *memDB) EndStep(ctx context.Context, pc job.PhaseClaim, name string, exi
 
 	now := time.Now().UTC()
 
-	changed, err := job.EndStepRecord(&next, memKey(&pc, name), exit, closing, now)
+	changed, err := job.EndStepRecord(&next, memKey(&pc, name), end, now)
 	if err != nil {
 		return fmt.Errorf("end step: %w", err)
 	}
