@@ -40,7 +40,11 @@ const maxSessionID = 128
 // signed by the new session key, with the hex SHA-256 of the handoff token as
 // its subject, and the body holds the signature of the session challenge by
 // the same key. The server keeps the nonce of the proof, so a replayed
-// exchange fails.
+// exchange fails. A commit that fails after the nonce was written keeps the
+// nonce: the launcher then signs a new proof with a new nonce for its next try.
+//
+// Each refusal writes one runner.session.refused entry with its own reason
+// (refuseSession). The entry holds a reason code only.
 //
 // Defense in depth: OpenSession checks the token, its expiry and its claim in
 // its own transaction. These checks stay so that a request without the new
@@ -315,11 +319,12 @@ func contentHash(r *http.Request) ([]byte, error) {
 }
 
 // actionSessionRefused is the action of the audit entry of a refusal of the
-// shared session check of an upload.
+// shared session check of a session route, and of a refusal of the session
+// exchange before the store call.
 const actionSessionRefused identity.Action = "runner.session.refused"
 
-// The reasons of the audit entry of a refusal of the shared session check of an
-// upload.
+// The reasons of the audit entry of a refusal of the shared session check of a
+// session route and of the session exchange.
 const (
 	sessionRefusedRelease     = "release"
 	sessionRefusedBody        = "body"
@@ -357,11 +362,17 @@ func sessionStoreReason(err error) string {
 	}
 }
 
-// refuseSession writes the denial entry of a refusal of the shared session check
-// of a session route, and returns err unchanged. A refusal with a server status
-// writes an entry too. The check names no runner and no claim: the proof is not
-// verified when it refuses, so the entry lands in the installation scope with
-// the unverified subject.
+// refuseSession writes the denial entry of a refusal of the shared session
+// check of a session route, or of the session exchange, and returns err
+// unchanged. A refusal with a server status writes an entry too. The check
+// names no runner and no claim: the proof is not verified when it refuses, so
+// the entry lands in the installation scope with the unverified subject.
+//
+// The limit of the entries is per key. All refusals here have the same subject
+// and the same action, so the key holds the reason code and the client address:
+// a flood of one reason from one client does not hide a refusal of another
+// reason, or of another client, in the same window. The code is one of the fixed
+// reasons of this file.
 //
 // Defense in depth: the handler answers the same refusal; this entry stays so
 // that each refusal of the check is audited, whichever layer makes it.
@@ -371,11 +382,11 @@ func (h *Handler) refuseSession(r *http.Request, reason string, err error) error
 		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Kind: "", Credential: "", JobID: "",
 	}
 
-	h.refusals.Record(r.Context(), r, p, refusal.Denial{
+	h.refusals.RecordKeyed(r.Context(), r, p, refusal.Denial{
 		Action: actionSessionRefused, Object: identity.ServerObject(),
 		Reason:       "session check refused: reason " + reason,
 		ReasonWithin: nil, Window: 0,
-	})
+	}, refusal.KeyHint{Code: reason, ByClient: true})
 
 	return err
 }

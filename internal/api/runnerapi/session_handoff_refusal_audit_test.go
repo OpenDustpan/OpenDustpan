@@ -2,17 +2,38 @@ package runnerapi_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
+	"errors"
 	"fmt"
+	"io"
+	"maps"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/runnerapi"
+	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
+
+// errUnreadable is the error of a request body that cannot be read.
+var errUnreadable = errors.New("the connection broke")
+
+// everyRefusalLimiter returns a limiter that writes the entry of each refusal:
+// its window ends at once. A test with it sees a second audit call for one
+// refusal as a second entry, which the default window would hold back.
+func everyRefusalLimiter() *denylimit.Limiter {
+	return denylimit.New(denylimit.Config{
+		Window: time.Nanosecond, MaxKeys: 0, MaxFlush: 0, MaxKeysPerPrincipal: 0, Now: nil,
+	})
+}
 
 // handoffRefusalCase is one refusal of the session exchange before the store
 // call. send turns the valid exchange x into the refused request and returns
@@ -34,24 +55,40 @@ func handoffBody(x exchange) protocol.SessionRequest {
 	}
 }
 
-// sendHandoffRaw sends raw as the body of a session exchange, with a valid
-// release header and the proof header proof when it is not empty.
-func (s *sessionEnv) sendHandoffRaw(raw []byte, proof string) (int, []byte) {
+// validHandoffHeaders returns the headers of a session exchange that pass the
+// release check, with the proof header proof when it is not empty.
+func validHandoffHeaders(proof string) http.Header {
+	h := http.Header{}
+	h.Set(protocol.HeaderRelease, "0.4.0")
+
+	if proof != "" {
+		h.Set(protocol.HeaderProof, proof)
+	}
+
+	return h
+}
+
+// sendHandoffBody sends body as the body of a session exchange to path, with
+// the headers hdr and no other.
+func (s *sessionEnv) sendHandoffBody(path string, body io.Reader, hdr http.Header) (int, []byte) {
 	s.t.Helper()
 
-	req, err := http.NewRequestWithContext(s.t.Context(), http.MethodPost, s.server.URL+protocol.PathSession,
-		bytes.NewReader(raw))
+	req, err := http.NewRequestWithContext(s.t.Context(), http.MethodPost, s.server.URL+path, body)
 	if err != nil {
 		s.t.Fatalf("request: %v", err)
 	}
 
-	req.Header.Set(protocol.HeaderRelease, "0.4.0")
-
-	if proof != "" {
-		req.Header.Set(protocol.HeaderProof, proof)
-	}
+	maps.Copy(req.Header, hdr)
 
 	return s.send(req)
+}
+
+// sendHandoffRaw sends raw as the body of a session exchange, with the headers
+// hdr.
+func (s *sessionEnv) sendHandoffRaw(raw []byte, hdr http.Header) (int, []byte) {
+	s.t.Helper()
+
+	return s.sendHandoffBody(protocol.PathSession, bytes.NewReader(raw), hdr)
 }
 
 // viaExchange returns a send function that changes the exchange and sends it
@@ -71,15 +108,45 @@ func handoffRefusalCases() []handoffRefusalCase {
 			send: viaExchange(func(_ *sessionEnv, x *exchange) { x.release = "9.9.9" }),
 		},
 		{
+			name: "release header missing", reason: "release", status: http.StatusBadRequest,
+			send: func(s *sessionEnv, x exchange) (int, []byte) {
+				return s.sendHandoffRaw(encodeBody(s.t, handoffBody(x)), http.Header{})
+			},
+		},
+		{
+			name: "release header that does not parse", reason: "release", status: http.StatusBadRequest,
+			send: func(s *sessionEnv, x exchange) (int, []byte) {
+				hdr := http.Header{}
+				hdr.Set(protocol.HeaderRelease, "not-a-release")
+
+				return s.sendHandoffRaw(encodeBody(s.t, handoffBody(x)), hdr)
+			},
+		},
+		{
+			name: "body that cannot be read", reason: "body", status: http.StatusBadRequest,
+			send: func(s *sessionEnv, _ exchange) (int, []byte) {
+				// An HTTP client does not send a body that fails to read, so the test
+				// calls the handler with such a request.
+				req := httptest.NewRequestWithContext(s.t.Context(), http.MethodPost, protocol.PathSession,
+					iotest.ErrReader(errUnreadable))
+				maps.Copy(req.Header, validHandoffHeaders(""))
+
+				rec := httptest.NewRecorder()
+				s.handler.ServeHTTP(rec, req)
+
+				return rec.Code, rec.Body.Bytes()
+			},
+		},
+		{
 			name: "body too large", reason: "body", status: http.StatusBadRequest,
 			send: func(s *sessionEnv, _ exchange) (int, []byte) {
-				return s.sendHandoffRaw(bytes.Repeat([]byte("x"), protocol.MaxBody+1), "")
+				return s.sendHandoffRaw(bytes.Repeat([]byte("x"), protocol.MaxBody+1), validHandoffHeaders(""))
 			},
 		},
 		{
 			name: "body that does not decode", reason: "body-decode", status: http.StatusBadRequest,
 			send: func(s *sessionEnv, _ exchange) (int, []byte) {
-				return s.sendHandoffRaw([]byte("{not json"), "")
+				return s.sendHandoffRaw([]byte("{not json"), validHandoffHeaders(""))
 			},
 		},
 		{
@@ -102,7 +169,7 @@ func handoffRefusalCases() []handoffRefusalCase {
 				req := handoffBody(x)
 				req.Release = "9.9.9"
 
-				return s.sendHandoffRaw(encodeBody(s.t, req), "")
+				return s.sendHandoffRaw(encodeBody(s.t, req), validHandoffHeaders(""))
 			},
 		},
 		{
@@ -111,7 +178,7 @@ func handoffRefusalCases() []handoffRefusalCase {
 				req := handoffBody(x)
 				req.Release = "not-a-release"
 
-				return s.sendHandoffRaw(encodeBody(s.t, req), "")
+				return s.sendHandoffRaw(encodeBody(s.t, req), validHandoffHeaders(""))
 			},
 		},
 		{
@@ -125,13 +192,13 @@ func handoffRefusalCases() []handoffRefusalCase {
 		{
 			name: "no proof header", reason: "proof-header", status: http.StatusUnauthorized,
 			send: func(s *sessionEnv, x exchange) (int, []byte) {
-				return s.sendHandoffRaw(encodeBody(s.t, handoffBody(x)), "")
+				return s.sendHandoffRaw(encodeBody(s.t, handoffBody(x)), validHandoffHeaders(""))
 			},
 		},
 		{
 			name: "proof header that does not parse", reason: "proof-header", status: http.StatusUnauthorized,
 			send: func(s *sessionEnv, x exchange) (int, []byte) {
-				return s.sendHandoffRaw(encodeBody(s.t, handoffBody(x)), "v1 garbage")
+				return s.sendHandoffRaw(encodeBody(s.t, handoffBody(x)), validHandoffHeaders("v1 garbage"))
 			},
 		},
 		{
@@ -173,7 +240,7 @@ func TestHandoffRefusalIsRecorded(t *testing.T) {
 			t.Run(b.name+"/"+tc.name, func(t *testing.T) {
 				t.Parallel()
 
-				s, log := newAuditedSessionEnv(t, b, nil)
+				s, log := newAuditedSessionEnv(t, b, everyRefusalLimiter())
 				x := s.newExchange(s.runner.handoff(s.work.Operation))
 
 				status, body := tc.send(s, x)
@@ -181,7 +248,7 @@ func TestHandoffRefusalIsRecorded(t *testing.T) {
 					t.Fatalf("answer = %d %s, want %d", status, body, tc.status)
 				}
 
-				requireHandoffRefusal(t, log, tc.reason, &x)
+				requireHandoffRefusal(t, log, tc.reason, protocol.PathSession, &x)
 			})
 		}
 	}
@@ -189,7 +256,7 @@ func TestHandoffRefusalIsRecorded(t *testing.T) {
 
 // requireHandoffRefusal checks that log holds exactly one denial of the session
 // exchange, with the reason, and that it holds no secret of the exchange x.
-func requireHandoffRefusal(t *testing.T, log *testAudit, reason string, x *exchange) {
+func requireHandoffRefusal(t *testing.T, log *testAudit, reason, route string, x *exchange) {
 	t.Helper()
 
 	entries := log.entriesOf(sessionRefusedAction)
@@ -198,7 +265,7 @@ func requireHandoffRefusal(t *testing.T, log *testAudit, reason string, x *excha
 	}
 
 	e := &entries[0]
-	want := "session check refused: reason " + reason + " on POST " + protocol.PathSession
+	want := "session check refused: reason " + reason + " on POST " + route
 	if e.Outcome != audit.OutcomeDenied || e.Reason != want {
 		t.Fatalf("entry = %+v, want a denial with the reason %q", *e, want)
 	}
@@ -237,4 +304,76 @@ func TestHandoffExchangeWritesNoRefusal(t *testing.T) {
 			}
 		})
 	}
+}
+
+// failingNonceStore is a session store whose nonce write fails with an error
+// that is not a replay: a store that cannot write.
+type failingNonceStore struct {
+	runner.SessionStore
+
+	// armed is set when the test sends the exchange: the other requests of the
+	// test keep nonces too.
+	armed *atomic.Bool
+}
+
+func (f failingNonceStore) UseNonce(
+	ctx context.Context, subject, nonce string, expires, now time.Time,
+) error {
+	if f.armed.Load() {
+		return errUnreadable
+	}
+
+	if err := f.SessionStore.UseNonce(ctx, subject, nonce, expires, now); err != nil {
+		return fmt.Errorf("use nonce: %w", err)
+	}
+
+	return nil
+}
+
+// TestHandoffStoreFailureIsRecorded sends a valid exchange to a server whose
+// store cannot keep the nonce. The refusal is a failure of the server, and its
+// entry has the reason session-store, not nonce-replay. The nonce write is the
+// last check, so no proof that passed the earlier checks is lost silently.
+func TestHandoffStoreFailureIsRecorded(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range wiringBackends() {
+		t.Run(b.name, func(t *testing.T) {
+			t.Parallel()
+
+			var armed atomic.Bool
+
+			s, log := newAuditedSessionEnvWith(t, b, func(cfg *runnerapi.Config) {
+				cfg.Handoffs = failingNonceStore{SessionStore: cfg.Handoffs, armed: &armed}
+				cfg.DenialLimiter = everyRefusalLimiter()
+			})
+			x := s.newExchange(s.runner.handoff(s.work.Operation))
+
+			armed.Store(true)
+
+			if status, body := s.sendExchange(x); status < http.StatusInternalServerError {
+				t.Fatalf("exchange = %d %s, want a server error", status, body)
+			}
+
+			requireHandoffRefusal(t, log, "session-store", protocol.PathSession, &x)
+		})
+	}
+}
+
+// TestProxyHandoffRefusalIsRecorded sends a refused exchange to the proxy
+// session route. It shares checkHandoff with the launcher route, so a refusal
+// there writes the same entry with the same reason.
+func TestProxyHandoffRefusalIsRecorded(t *testing.T) {
+	t.Parallel()
+
+	p := newProxyEnv(t)
+
+	x := p.newExchange(runner.HandoffTokenPrefix + strings.Repeat("a", 64))
+	x.pub = []byte("short")
+
+	if status, body := p.proxyExchange(x); status != http.StatusBadRequest {
+		t.Fatalf("proxy exchange with a bad key = %d %s, want 400", status, body)
+	}
+
+	requireHandoffRefusal(t, p.audit, "key", protocol.PathProxySession, &x)
 }
