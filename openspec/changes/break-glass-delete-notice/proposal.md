@@ -53,6 +53,7 @@ Out of scope:
 Depends on:
 
 - break-glass-disable-notice
+- PR #4775 (branch `pm/break-glass-disable-notice-wiring`). It adds to break-glass-disable-notice the names that this change uses: the port `BreakGlassNoticeStore`, `DisableBreakGlass`, `DisableBreakGlassWithNotice`, and the errors `ErrNotBreakGlass`, `ErrBreakGlassNeedsNotice`, `ErrBreakGlassNoticeFailed`, `ErrBreakGlassNoticeUnavailable` and `ErrBreakGlassActorRefused` with their codes. On 2026-12-06 (main 2ed38da89), PR #4775 is open, and main has none of these names. This change merges only after PR #4775, and its build starts only after the code of break-glass-disable-notice is on main (task 0.1).
 
 ## Usability
 

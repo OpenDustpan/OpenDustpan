@@ -13,7 +13,7 @@ The change break-glass-disable-notice gives the disable of a break-glass account
    - `endNamespacePrincipal` (pkg/principal/namespace.go).
    - `Store.DeletePrincipal`, in each dialect. It reads the row in its transaction.
    - `Store.DeleteNamespacePrincipal`, in each dialect. It reads the row in its fenced transaction.
-5. **Maintenance mode.** The delete of a break-glass account is refused in maintenance mode with `maintenance.ErrInMaintenance` (main). The server answers 503 with the code `maintenance.in-maintenance` and writes one failure audit entry. As on main, that write is best effort: a failed write is logged and does not change the answer. No delete, no notice and no journal entry is stored. The delete route stays off `maintenance.ReducingRoutes()`, so the revocation journal gets no new kind. The operator uses the disable, which works in maintenance mode.
+5. **Maintenance mode.** The delete of a break-glass account is refused in maintenance mode with `maintenance.ErrInMaintenance` (main). The server answers 503 with the code `maintenance.in-maintenance` and writes one failure audit entry with the reason `maintenance.in-maintenance`. As on main, that write is best effort: a failed write is logged and does not change the answer. No delete, no notice and no journal entry is stored. The delete route stays off `maintenance.ReducingRoutes()`, so the revocation journal gets no new kind. The operator uses the disable, which works in maintenance mode.
 6. **Namespace delete.** A change that adds a namespace delete must add the `break-glass.deleted` notices for the break-glass accounts that it ends.
 7. **Error text.** The four notice errors come from break-glass-disable-notice (#4775). This change sets text that fits a disable and a delete:
    - `ErrBreakGlassNeedsNotice`: from "a break-glass account is disabled only with its notice" to "a break-glass account is disabled or deleted only with its notice". Its doc comment names both methods.
@@ -93,10 +93,10 @@ The notice: type `break-glass.deleted`, severity warning, dedupe key `break-glas
 | Service `DeleteNamespaceBreakGlass`, step 4 (namespace) | `checkInNamespace` refuses an account of another namespace. | Row: an account of namespace B through namespace A returns ErrNotFound, and the fake store records no delete and no notice. |
 | HTTP handler | Sends a break-glass target to `DeleteBreakGlass` or `DeleteNamespaceBreakGlass`. | Rows: a person delete stores no notice; a break-glass delete stores one. |
 | HTTP namespace handler, step 4 | Reads the target in the namespace of the route. | Row: an account of namespace B through the route of namespace A answers 404. Nothing is stored, and one failure entry exists. |
-| HTTP handler, step 5 (maintenance) | Answers 503 with `maintenance.in-maintenance` and one failure audit entry. | Row in maintenance mode: no delete and no notice is stored. |
+| HTTP handler, step 5 (maintenance) | Answers 503 with `maintenance.in-maintenance` and one failure audit entry with the reason `maintenance.in-maintenance`. | Pinning row of task 1.6a, for the scenario "Delete in maintenance mode": no delete and no notice is stored. The refusal passes on main and pins it. The reason assertion fails on main. |
 | Reducing routes | The delete routes of a principal are not on the list. | Route test row that reads `maintenance.ReducingRoutes()`. |
 
 ## Risks
 
 - A test on main that deletes a break-glass account with `DeletePrincipal` or `DeleteNamespacePrincipal` must move to a new method. Task 0.2 lists them.
-- An operator in maintenance mode cannot delete a break-glass account. The disable removes the same access, and the error names the command that helps.
+- An operator in maintenance mode cannot delete a break-glass account. The disable removes the same access. The 503 answer on main says "the installation is in maintenance mode: try again later" and does not name the disable. The guide (task 3.1) names the command that helps: `POST /api/server/principals/{id}/disable`.
