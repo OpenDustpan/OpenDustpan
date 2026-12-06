@@ -363,13 +363,19 @@ func replayPlan(live, kind string) ([]replayStep, bool) {
 		}, true
 	case maintenance.RevokedPrincipal:
 		return []replayStep{
-			// The last enabled break-glass account stays enabled, as in
-			// DisablePrincipal: a restore must not leave the installation with
-			// no way in.
+			// The last enabled break-glass account of a scope stays enabled,
+			// as in DisablePrincipal: a restore must not leave the installation
+			// or a namespace with no way in. The count is in the scope of p
+			// only (its namespace, or the installation when it is empty): an
+			// account of another scope does not let the replay disable the last
+			// one of this scope. Defense in depth: the floor check of the swap
+			// counts working accounts after the replay too; this condition
+			// stays so that the replay alone never disables the last enabled
+			// account of a scope.
 			{sql: "UPDATE " + schema + ".principals AS p SET disabled_at_ms = $2, updated_at_ms = $2 " +
 				"WHERE p.id = $1 AND p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL " +
 				"AND (NOT p.break_glass OR EXISTS (SELECT 1 FROM " + schema + ".principals o " +
-				"WHERE o.id <> p.id AND o.break_glass AND o.kind = 'person' AND o.namespace = '' " +
+				"WHERE o.id <> p.id AND o.break_glass AND o.kind = 'person' AND o.namespace = p.namespace " +
 				"AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL))", params: paramsTargetTime},
 		}, true
 	case maintenance.RevokedTempAdmin:
@@ -567,9 +573,10 @@ func applyReplayPlan(ctx context.Context, tx pgx.Tx, r maintenance.Revocation, p
 
 // keptBreakGlassEntry returns the entry of a replayed disable that changed no
 // row. When the target is an enabled break-glass account of the restored data,
-// the conditional update kept it as the last one: the entry has the outcome
-// denied and the reason principal.no-working-break-glass. Otherwise the target was
-// disabled, ended or not in the restored data, and kept is false.
+// of the installation or of a namespace, the conditional update kept it as
+// the last one of its scope: the entry has the outcome denied and the reason
+// principal.no-working-break-glass. Otherwise the target was disabled, ended
+// or not in the restored data, and kept is false.
 func keptBreakGlassEntry(
 	ctx context.Context, tx pgx.Tx, live string, r maintenance.Revocation,
 ) (audit.Entry, bool, error) {
@@ -579,7 +586,7 @@ func keptBreakGlassEntry(
 	)
 
 	err := tx.QueryRow(ctx, "SELECT COUNT(*) FROM "+pgIdent(live)+".principals "+
-		"WHERE id = $1 AND namespace = '' AND break_glass AND deleted_at_ms IS NULL AND disabled_at_ms IS NULL",
+		"WHERE id = $1 AND break_glass AND deleted_at_ms IS NULL AND disabled_at_ms IS NULL",
 		r.Target).Scan(&n)
 	if err != nil {
 		return none, false, fmt.Errorf("replay revocation %d (%s): %w", r.ID, r.Kind, err)
