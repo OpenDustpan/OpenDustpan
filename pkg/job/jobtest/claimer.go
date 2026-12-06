@@ -1222,8 +1222,8 @@ func testTakeoverDeliver(t *testing.T, h Harness) {
 
 	found := false
 
-	for _, r := range c.Job.Phases[0].Steps {
-		found = found || r.Name == job.WriteBackStepCommit
+	for i := range c.Job.Phases[0].Steps {
+		found = found || c.Job.Phases[0].Steps[i].Name == job.WriteBackStepCommit
 	}
 
 	if !found {

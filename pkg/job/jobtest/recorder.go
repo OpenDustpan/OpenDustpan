@@ -567,8 +567,8 @@ func testStepEndInvalid(t *testing.T, h RecorderHarness) {
 		"a name that is not a step": endRecord(a, "Not A Step", 0),
 	}
 
-	for what, rec := range cases {
-		if err := h.Recorder.EndStep(t.Context(), a.Claim, rec); !errors.Is(err, job.ErrInvalid) {
+	for what := range cases {
+		if err := h.Recorder.EndStep(t.Context(), a.Claim, cases[what]); !errors.Is(err, job.ErrInvalid) {
 			t.Errorf("EndStep with %s = %v, want ErrInvalid", what, err)
 		}
 	}
