@@ -44,6 +44,7 @@ const (
 	opRemove = "remove"
 	opRead   = "read"
 	opGroup  = "group"
+	opBind   = "bind"
 )
 
 // The names that a directory operation accepts.
@@ -170,6 +171,8 @@ func run(args []string, in *IO) error {
 		return doRemove(&o)
 	case opRead:
 		return doRead(&o, in)
+	case opBind:
+		return doBind(&o, in)
 	default:
 		return doGroup(&o, in)
 	}
@@ -198,6 +201,8 @@ func parse(args []string) (op, error) {
 		return parseRead(args)
 	case opGroup:
 		return parseGroup(args)
+	case opBind:
+		return parseBind(args)
 	default:
 		return op{}, fmt.Errorf("%w: unknown operation", ErrArgs)
 	}
