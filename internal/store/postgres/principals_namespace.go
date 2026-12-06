@@ -60,19 +60,29 @@ func (s *Store) UpdateNamespacePrincipal(
 // DeleteNamespacePrincipal implements principal.Store. It ends the
 // principal, its grants and the grants on it in the transaction of the
 // entry. A principal of a namespace is a member of no group.
+//
+// The transaction takes the advisory lock of the scope @server first, then
+// the namespace row. A disable of a principal holds the same lock and no
+// namespace row. Without the lock, a disable and this delete of the last two
+// enabled break-glass persons of a namespace both pass the check of the
+// break-glass rule under READ COMMITTED, and no enabled person stays.
 func (s *Store) DeleteNamespacePrincipal(
 	ctx context.Context, id string, fence namespace.Fence, e audit.Entry,
 ) error {
+	// Defense in depth: inLockedFencedAuditedTx checks the entry against the
+	// fence, and the fenced transaction checks the fence too. This check stays
+	// so that an empty namespace or a fence of another namespace is refused
+	// before the transaction starts. It does not rely on those layers.
 	if err := principalFence(fence.Namespace, fence); err != nil {
 		return err
 	}
 
 	ns := fence.Namespace
 
-	return s.inFencedAuditedTx(
+	return s.inLockedFencedAuditedTx(
 		ctx,
 		fence,
-		&e,
+		e,
 		endRecordTx(ctx, e, access.Subject{Kind: access.SubjectPrincipal, ID: id}, ending{
 			record:  func(q *db.Queries, at int64) (int64, error) { return endPrincipal(ctx, q, id, ns, at) },
 			members: func(q *db.Queries, at int64) error { return endPrincipalMemberships(ctx, q, id, at) },

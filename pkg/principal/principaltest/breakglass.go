@@ -2,9 +2,11 @@ package principaltest
 
 import (
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
 
@@ -196,16 +198,21 @@ type WriteHolder interface {
 	WaitForLockWaiters(t *testing.T, n int)
 }
 
-// runParallel runs the two writes at the same time and returns their errors.
+// RunParallelWrites is the barrier of the parallel cases of the break-glass
+// rule. Another conformance case can use it for its own pair of writes. It
+// runs the two writes at the same time and returns their errors in order.
 //
-// When the store is a WriteHolder, the case holds the audit appends until both
+// When s is a WriteHolder, the barrier holds the audit appends until both
 // writes wait for a lock. A write appends its audit entry after its statement.
 // So when the store does not serialize the two writes, both statements see the
 // other account as enabled before either one commits, and both succeed: the
-// case fails every time, not only on a lucky interleaving. When the store
+// case fails on each run, not only on a lucky interleaving. When the store
 // serializes them, one write waits for the lock of the other and the case
-// passes.
-func runParallel(t *testing.T, s principal.Store, writes [2]func() error) []error {
+// passes. One run is enough: a case does not repeat it in a loop.
+//
+// The barrier counts the lock waiters of the whole store. Run one pair at a
+// time on a store, and do not share the store with another case that writes.
+func RunParallelWrites(t *testing.T, s any, writes [2]func() error) []error {
 	t.Helper()
 
 	var (
@@ -250,7 +257,7 @@ func testBreakGlassParallel(t *testing.T, s principal.Store) {
 	breakGlassPerson(t, s, "prn-1", "first")
 	breakGlassPerson(t, s, "prn-2", "second")
 
-	results := runParallel(t, s, [2]func() error{
+	results := RunParallelWrites(t, s, [2]func() error{
 		func() error { return s.DisablePrincipal(t.Context(), "prn-1", entry()) },
 		func() error { return s.DisablePrincipal(t.Context(), "prn-2", entry()) },
 	})
@@ -270,7 +277,7 @@ func testBreakGlassParallelDelete(t *testing.T, s principal.Store) {
 	breakGlassPerson(t, s, "prn-1", "first")
 	breakGlassPerson(t, s, "prn-2", "second")
 
-	results := runParallel(t, s, [2]func() error{
+	results := RunParallelWrites(t, s, [2]func() error{
 		func() error { return s.DisablePrincipal(t.Context(), "prn-1", entry()) },
 		func() error { return s.DeletePrincipal(t.Context(), "prn-2", entry()) },
 	})
@@ -279,6 +286,72 @@ func testBreakGlassParallelDelete(t *testing.T, s principal.Store) {
 
 	if got := countEnabled(t, s, "prn-1", "prn-2"); got != 1 {
 		t.Fatalf("enabled break-glass accounts after the parallel writes = %d, want 1", got)
+	}
+}
+
+// testBreakGlassParallelNamespaceDelete is testBreakGlassParallelDelete for
+// the last two enabled break-glass persons of a namespace. Each row runs two
+// writes at the same time: a disable through the installation port, a delete
+// through the namespace port, or both deletes. The store must serialize each
+// pair, so exactly one write of a pair is refused and one person stays enabled.
+func testBreakGlassParallelNamespaceDelete(t *testing.T, s principal.Store) {
+	t.Helper()
+
+	store, ok := s.(workingBreakGlassStore)
+	if !ok {
+		t.Skip("the store keeps no namespaces")
+	}
+
+	ctx := t.Context()
+
+	disable := func(id string) func() error {
+		return func() error { return s.DisablePrincipal(ctx, id, entry()) }
+	}
+
+	remove := func(ns namespace.Name, id string) func() error {
+		return func() error { return s.DeleteNamespacePrincipal(ctx, id, fenceOf(ns), nsEntry(ns)) }
+	}
+
+	cases := []struct {
+		writes func(ns namespace.Name) [2]func() error
+		name   string
+	}{
+		{
+			name: "disable of one and namespace delete of the other",
+			writes: func(ns namespace.Name) [2]func() error {
+				return [2]func() error{disable(string(ns) + "-1"), remove(ns, string(ns)+"-2")}
+			},
+		},
+		{
+			name: "namespace delete of one and disable of the other",
+			writes: func(ns namespace.Name) [2]func() error {
+				return [2]func() error{remove(ns, string(ns)+"-1"), disable(string(ns) + "-2")}
+			},
+		},
+		{
+			name: "namespace deletes of both",
+			writes: func(ns namespace.Name) [2]func() error {
+				return [2]func() error{remove(ns, string(ns)+"-1"), remove(ns, string(ns)+"-2")}
+			},
+		},
+	}
+
+	// The rows run one after the other: RunParallelWrites counts the lock waiters
+	// of the whole store, so a second pair at the same time would confuse it.
+	for i, tc := range cases {
+		ns := namespace.Name(fmt.Sprintf("parallel-bg-%d", i))
+
+		countCreateNamespace(t, store, ns)
+		countNamespaceBreakGlass(t, store, ns, string(ns)+"-1")
+		countNamespaceBreakGlass(t, store, ns, string(ns)+"-2")
+
+		results := RunParallelWrites(t, s, tc.writes(ns))
+
+		assertOneRefused(t, tc.name, results)
+
+		if got := countEnabled(t, s, string(ns)+"-1", string(ns)+"-2"); got != 1 {
+			t.Fatalf("%s: enabled break-glass persons of the namespace = %d, want 1", tc.name, got)
+		}
 	}
 }
 
