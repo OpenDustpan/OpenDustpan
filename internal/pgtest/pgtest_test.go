@@ -303,6 +303,8 @@ func TestDropSchemaAtCleanupDropsBothSchemas(t *testing.T) {
 	// failed run leaves nothing.
 	t.Cleanup(func() { dropSchemas(t, base, schemas) })
 
+	createTables(t, base, schemas)
+
 	rec := newRecorder(t)
 	pgtest.DropSchemaAtCleanup(rec, base, name)
 	rec.runCleanups()
@@ -313,6 +315,29 @@ func TestDropSchemaAtCleanupDropsBothSchemas(t *testing.T) {
 
 	if got := countSchemas(t, base, schemas); got != 0 {
 		t.Fatalf("schemas after the cleanup: got %d, want 0", got)
+	}
+}
+
+// createTables makes a table with an index in each schema of schemas.
+func createTables(t *testing.T, base string, schemas []string) {
+	t.Helper()
+
+	conn, err := pgx.Connect(t.Context(), base)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+
+	defer func() {
+		if closeErr := conn.Close(t.Context()); closeErr != nil {
+			t.Errorf("close: %v", closeErr)
+		}
+	}()
+
+	for _, schema := range schemas {
+		stmt := "CREATE TABLE " + pgx.Identifier{schema, "t"}.Sanitize() + " (id bigint PRIMARY KEY, body text)"
+		if _, execErr := conn.Exec(t.Context(), stmt); execErr != nil {
+			t.Fatalf("create table: %v", execErr)
+		}
 	}
 }
 
