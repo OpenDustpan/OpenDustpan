@@ -268,6 +268,23 @@ WHERE state = 'running' AND claim_owner = ?1`, params: paramsTarget},
 // tempAdminPlan returns the statements of the replay of the expiry of a
 // temporary administrator: the whole expiry, as ExpireTempAdmin does it.
 func tempAdminPlan() []replayStep {
+	// keptTarget holds when step 1 kept the target: it is an enabled break-glass
+	// account and no other enabled break-glass account is in its scope. The
+	// account then keeps its grants, group memberships and tokens, so that it
+	// can still sign in. Defense in depth: step 1 has the same scope term; this
+	// condition stays so that a later step never takes away the access of the
+	// last working account, even if step 1 changes.
+	const keptTarget = `
+  AND NOT EXISTS (
+    SELECT 1 FROM main.principals t
+    WHERE t.id = ?1 AND t.break_glass = 1 AND t.deleted_at_ms IS NULL AND t.disabled_at_ms IS NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM main.principals o
+        WHERE o.id <> t.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace = t.namespace
+          AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL
+      )
+  )`
+
 	return []replayStep{
 		{
 			sql:    `UPDATE main.temp_admins SET ended_at_ms = ?2 WHERE principal_id = ?1 AND ended_at_ms IS NULL`,
@@ -288,16 +305,16 @@ WHERE id = ?1 AND deleted_at_ms IS NULL AND disabled_at_ms IS NULL
   ))`, params: paramsTargetTime},
 		{
 			sql: `UPDATE main.grants SET revoked_at_ms = ?2, revoked_by = ?3
-WHERE subject_kind = '` + string(access.SubjectPrincipal) + `' AND subject_id = ?1 AND revoked_at_ms IS NULL`,
+WHERE subject_kind = '` + string(access.SubjectPrincipal) + `' AND subject_id = ?1 AND revoked_at_ms IS NULL` + keptTarget,
 			params: paramsTargetTimeActor,
 		},
 		{
-			sql:    `UPDATE main.group_members SET removed_at_ms = ?2 WHERE principal_id = ?1 AND removed_at_ms IS NULL`,
+			sql:    `UPDATE main.group_members SET removed_at_ms = ?2 WHERE principal_id = ?1 AND removed_at_ms IS NULL` + keptTarget,
 			params: paramsTargetTime,
 		},
 		{
 			sql: `UPDATE main.access_tokens SET revoked_at_ms = ?2
-WHERE principal_id = ?1 AND revoked_at_ms IS NULL AND disabled_at_ms IS NULL AND expires_at_ms > ?2`,
+WHERE principal_id = ?1 AND revoked_at_ms IS NULL AND disabled_at_ms IS NULL AND expires_at_ms > ?2` + keptTarget,
 			params: paramsTargetTime,
 		},
 	}

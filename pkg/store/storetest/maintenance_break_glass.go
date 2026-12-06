@@ -5,7 +5,9 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -335,5 +337,107 @@ func testRestoreKeepsOneBreakGlassInScope(t *testing.T, s RevocationStore, tc br
 		kept.Object != principal.Ref(b) {
 		t.Fatalf("entry of the skipped disable = outcome %q, reason %q, object %q; want denied, %q, %q",
 			kept.Outcome, kept.Reason, kept.Object, maintenance.ReasonNoWorkingBreakGlass, principal.Ref(b))
+	}
+}
+
+// testRestoreKeepsAccessOfKeptBreakGlassAtTempAdminExpiry proves that the
+// replay of the expiry of a temporary administrator takes nothing from the
+// break-glass account that it keeps enabled. The backup holds the break-glass
+// accounts A and B, both temporary administrators, and each holds a grant on
+// the installation and a token. In maintenance mode the expiry of A and of B
+// runs, and the restore replays both. The replay ends both records, disables
+// A and takes away its grant and token. It keeps B enabled, and B keeps its
+// grant and its token, so that the installation keeps one account that can
+// sign in. The test fails when a step after the disable has no such condition.
+func testRestoreKeepsAccessOfKeptBreakGlassAtTempAdminExpiry(t *testing.T, s RevocationStore) {
+	t.Helper()
+
+	ctx := t.Context()
+
+	for i, id := range []string{"prn-bg-a", "prn-bg-b"} {
+		revBreakGlass(t, s, id)
+		revBreakGlassTempAdmin(t, s, id)
+		revMustGrantFor(t, s, revGrantSpec{id: "grt-" + id, holder: id, obj: identity.ServerObject()}, revNoFence())
+		revMustToken(t, s, revToken("tok-"+id, id, accesstoken.KindPersonal), 100+i)
+	}
+
+	export := revTakeExport(t, s)
+
+	revEnter(t, s)
+
+	for i, id := range []string{"prn-bg-a", "prn-bg-b"} {
+		if err := s.ExpireTempAdmin(ctx, id, revEntry(tempadmin.Ref(id), revAt(10+i))); err != nil {
+			t.Fatalf("expiry of %s in maintenance mode: %v", id, err)
+		}
+	}
+
+	revStageAndApply(t, s, export)
+
+	if got := countEnabledBreakGlass(t, s, "prn-bg-a", "prn-bg-b"); got < 1 {
+		t.Fatalf("enabled break-glass accounts after the restore = %d, want at least one", got)
+	}
+
+	revGrantRevoked(t, s, "grt-prn-bg-a")
+	revTokenRevoked(t, s, "tok-prn-bg-a")
+	revGrantLive(t, s, "grt-prn-bg-b")
+	revTokenActive(t, s, "tok-prn-bg-b")
+}
+
+// testRestoreKeepsBreakGlassOfScopeAtTempAdminExpiry proves that the replay of
+// the expiry of a temporary administrator counts the floor in the scope of the
+// account only: an enabled break-glass account of another scope does not let
+// the replay disable the last one of the scope. The backup holds the account A
+// of the target scope, a temporary administrator, and an enabled account of
+// another scope. The live data gets C in the target scope, and in maintenance
+// mode the expiry of A runs. The restore replaces the data with the backup,
+// which holds no C, and replays the expiry. A must stay enabled, with its
+// grant, and the audit log must hold a denied entry for it. The test fails
+// when the replay counts an account of another scope.
+func testRestoreKeepsBreakGlassOfScopeAtTempAdminExpiry(t *testing.T, s RevocationStore, tc breakGlassScopeCase) {
+	t.Helper()
+
+	revNamespaceNamed(t, s, "team")
+	revNamespaceNamed(t, s, "other")
+
+	const a, c, bystander = "prn-scope-a", "prn-scope-c", "prn-scope-bystander"
+
+	revBreakGlassIn(t, s, a, tc.target)
+	revBreakGlassIn(t, s, bystander, tc.bystander)
+	revBreakGlassTempAdmin(t, s, a)
+
+	obj, fence := identity.ServerObject(), revNoFence()
+	if tc.target != "" {
+		obj, fence = identity.NamespaceObject(tc.target), namespace.Fence{Namespace: tc.target, FailoverVersion: 1}
+	}
+
+	revMustGrantFor(t, s, revGrantSpec{id: "grt-" + a, holder: a, obj: obj}, fence)
+
+	export := revTakeExport(t, s)
+
+	revBreakGlassIn(t, s, c, tc.target)
+	revEnter(t, s)
+
+	if err := s.ExpireTempAdmin(t.Context(), a, revEntry(tempadmin.Ref(a), revAt(10))); err != nil {
+		t.Fatalf("expiry of %s in maintenance mode: %v", a, err)
+	}
+
+	revStageAndApply(t, s, export)
+
+	if countEnabledBreakGlass(t, s, a) != 1 {
+		t.Fatal("the break-glass account of the target scope is not enabled after the restore")
+	}
+
+	revGrantLive(t, s, "grt-"+a)
+
+	entries := revReplayEntries(t, s)
+	if len(entries) != 1 {
+		t.Fatalf("replay audit entries = %d, want 1: the expiry that kept the account", len(entries))
+	}
+
+	kept := entries[0]
+	if kept.Outcome != audit.OutcomeDenied || kept.Reason != maintenance.ReasonNoWorkingBreakGlass ||
+		kept.Object != tempadmin.Ref(a) {
+		t.Fatalf("entry of the expiry that kept the account = outcome %q, reason %q, object %q; want denied, %q, %q",
+			kept.Outcome, kept.Reason, kept.Object, maintenance.ReasonNoWorkingBreakGlass, tempadmin.Ref(a))
 	}
 }

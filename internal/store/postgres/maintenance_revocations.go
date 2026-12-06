@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math/big"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -424,6 +425,20 @@ func replayPlan(live, kind string) ([]replayStep, bool) {
 // tempAdminPlan returns the statements of the replay of the expiry of a
 // temporary administrator: the whole expiry, as ExpireTempAdmin does it.
 func tempAdminPlan(schema string) []replayStep {
+	// keptTarget holds when step 1 kept the target: it is an enabled break-glass
+	// account and no other enabled break-glass account is in its scope. The
+	// account then keeps its grants, group memberships and tokens, so that it
+	// can still sign in. Defense in depth: step 1 has the same scope term; this
+	// condition stays so that a later step never takes away the access of the
+	// last working account, even if step 1 changes.
+	const keptTarget = " AND NOT EXISTS (SELECT 1 FROM %[1]s.principals t WHERE t.id = $1 " +
+		"AND t.break_glass AND t.deleted_at_ms IS NULL AND t.disabled_at_ms IS NULL " +
+		"AND NOT EXISTS (SELECT 1 FROM %[1]s.principals o WHERE o.id <> t.id AND o.break_glass " +
+		"AND o.kind = 'person' AND o.namespace = t.namespace " +
+		"AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL))"
+
+	kept := strings.ReplaceAll(keptTarget, "%[1]s", schema)
+
 	return []replayStep{
 		{sql: "UPDATE " + schema + ".temp_admins SET ended_at_ms = $2 " +
 			"WHERE principal_id = $1 AND ended_at_ms IS NULL", params: paramsTargetTime},
@@ -440,12 +455,12 @@ func tempAdminPlan(schema string) []replayStep {
 			"AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL))", params: paramsTargetTime},
 		{sql: "UPDATE " + schema + ".grants SET revoked_at_ms = $2, revoked_by = $3 " +
 			"WHERE subject_kind = '" + string(access.SubjectPrincipal) + "' AND subject_id = $1 " +
-			"AND revoked_at_ms IS NULL", params: paramsTargetTimeActor},
+			"AND revoked_at_ms IS NULL" + kept, params: paramsTargetTimeActor},
 		{sql: "UPDATE " + schema + ".group_members SET removed_at_ms = $2 " +
-			"WHERE principal_id = $1 AND removed_at_ms IS NULL", params: paramsTargetTime},
+			"WHERE principal_id = $1 AND removed_at_ms IS NULL" + kept, params: paramsTargetTime},
 		{
 			sql: "UPDATE " + schema + ".access_tokens SET revoked_at_ms = $2 " +
-				"WHERE principal_id = $1 AND revoked_at_ms IS NULL AND disabled_at_ms IS NULL AND expires_at_ms > $2",
+				"WHERE principal_id = $1 AND revoked_at_ms IS NULL AND disabled_at_ms IS NULL AND expires_at_ms > $2" + kept,
 			params: paramsTargetTime,
 		},
 	}
