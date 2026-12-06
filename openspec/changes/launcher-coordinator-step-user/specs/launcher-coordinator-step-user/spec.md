@@ -2,7 +2,7 @@
 
 ### Requirement: Check of the step user setting
 
-A coordinator SHALL check its step user with `runner.CheckStepUser` at its start, before it joins. The check SHALL accept no step user. It SHALL accept a UID and a GID that are both not 0 only for the isolation `firecracker` or `gvisor`. Any other value SHALL return `ErrInvalid` with the reason, and the coordinator SHALL NOT join.
+A coordinator SHALL check its step user with `runner.CheckStepUser` at its start, before it joins. The check SHALL accept no step user. It SHALL accept a UID and a GID from 1 to 4294967294 only for the isolation `firecracker` or `gvisor`. Any other value SHALL return `ErrInvalid` with the reason, and the coordinator SHALL NOT join.
 
 #### Scenario: step user on a Kubernetes runner
 - **WHEN** `runner.CheckStepUser` gets the isolation `kubernetes` and `3000:3000`
@@ -12,78 +12,102 @@ A coordinator SHALL check its step user with `runner.CheckStepUser` at its start
 - **WHEN** `runner.CheckStepUser` gets the isolation `gvisor` and `3000:0`
 - **THEN** it returns `ErrInvalid` with the reason `the step user must have a user and a group, and neither can be 0.`
 
+#### Scenario: user above the maximum
+- **WHEN** `runner.CheckStepUser` gets the isolation `gvisor` and `4294967295:1`
+- **THEN** it returns `ErrInvalid` with the reason `the step user must have a user and a group of at most 4294967294.`
+
 #### Scenario: no step user
 - **WHEN** `runner.CheckStepUser` gets the isolation `process` and `0:0`
 - **THEN** it returns no error
 
 ### Requirement: Step user on the command line of the launcher
 
-`launcher.Command` SHALL write `--step-uid <uid> --step-gid <gid>` in decimal when `Args.StepUser` is not zero. It SHALL write neither flag for a zero `Args.StepUser`. `launcher.Parse` of the result SHALL give the same `Args.StepUser`.
+`launcher.Command` SHALL write `--step-uid <uid> --step-gid <gid>` in decimal when `Args.StepUser` is not nil. It SHALL write neither flag for a nil `Args.StepUser`. `launcher.Parse` of the result SHALL give the same `Args.StepUser`.
 
 #### Scenario: round trip
-- **WHEN** `launcher.Command` gets `Args.StepUser` `3000:3000`
-- **THEN** the command line holds `--step-uid 3000 --step-gid 3000`, and `launcher.Parse` of it gives `3000:3000`
+- **WHEN** `launcher.Command` gets `Args.StepUser` `4294967294:1`
+- **THEN** the command line holds `--step-uid 4294967294 --step-gid 1`, and `launcher.Parse` of it gives `4294967294:1`
 
 #### Scenario: no step user
-- **WHEN** `launcher.Command` gets a zero `Args.StepUser`
+- **WHEN** `launcher.Command` gets a nil `Args.StepUser`
 - **THEN** the command line holds no `--step-uid` and no `--step-gid`
 
-### Requirement: Check of the sandbox spec before the start
+### Requirement: Checks of the sandbox spec at the start of a claim
 
-Before `Sandbox.Start`, the coordinator SHALL call `launcher.CheckSandboxSpec`. It SHALL parse `spec.Args` and compare the step user with `StepUID` and `StepGID`. It SHALL apply `runner.CheckStepUser` again. On a refusal, no sandbox SHALL start, the job log SHALL get the blocked line with the reason `start-failed`, and the claim SHALL fail with `ErrClaimFailed` (lead, 2026-12-06).
+`runnerproxysvc.Coordinator.Start` SHALL call `runner.CheckStepUser` and `launcher.CheckSandboxSpec` after the check of `Log`, and before `Opener.Open`, the start of the job proxy and `Sandbox.Start`. `launcher.CheckSandboxSpec` SHALL parse `spec.Args` and compare the step user with `StepUID` and `StepGID` (lead, 2026-12-06).
 
 #### Scenario: command line and spec differ
 - **WHEN** a claim has `StepUID` 3000, `StepGID` 3000 and the flags `--step-uid 0 --step-gid 3000`
-- **THEN** no sandbox starts, the job log gets the blocked line with reason `start-failed`, and `Start` returns `ErrClaimFailed`
+- **THEN** `Opener.Open` is not called, no sandbox starts, the job log gets the blocked line with reason `start-failed`, and `Start` returns `ErrClaimFailed`
 
 #### Scenario: same step user
 - **WHEN** a claim on `gvisor` has `StepUID` 3000, `StepGID` 3000 and the flags `--step-uid 3000 --step-gid 3000`
-- **THEN** the sandbox starts, and the launcher logs `steps run as the step user 3000:3000.`
+- **THEN** the sandbox starts
 
-### Requirement: Record of a refused step user
+### Requirement: Result of a refusal at the start of a claim
 
-After a refusal of `launcher.CheckSandboxSpec`, the coordinator SHALL release the claim with the reason `step-user-refused`. For that reason, the server SHALL write one audit entry before the release: action `claim-refused`, the runner as subject, outcome failure, reason `step-user-refused`. It SHALL write no entry with another reason text. If the append fails, the server SHALL NOT release the claim (lead, 2026-12-06).
+On a refusal of a check at the start of a claim, no proxy session SHALL open, and no proxy and no sandbox SHALL start. The job log SHALL get the blocked line with the reason `start-failed`. `Start` SHALL return an error that wraps `ErrClaimFailed` and `ErrStepUserRefused` (lead, 2026-12-06).
 
-#### Scenario: refusal recorded
-- **WHEN** a claim has a step user mismatch
-- **THEN** the coordinator releases the claim with `step-user-refused`, and the audit log gets one entry with outcome failure and reason `step-user-refused`
+#### Scenario: isolation refused at the start
+- **WHEN** a claim on `kubernetes` has `StepUID` 3000 and `StepGID` 3000
+- **THEN** `Opener.Open` is not called, the job log gets the blocked line with reason `start-failed`, and the error wraps `ErrStepUserRefused`
+
+### Requirement: Capability rule of the launcher by reference
+
+The launcher SHALL apply the capability rule of `launcher-step-user`, with `runner.CheckLauncherCapabilities` and the reader of `/proc/self/status` of that change. This change SHALL NOT define a second rule. A launcher that the rule refuses SHALL end with `ExitSandbox`, and the coordinator SHALL release the claim with the reason `launcher-exit` and the exit code 67 (lead, 2026-12-06).
+
+#### Scenario: sandbox without a capability
+- **WHEN** a coordinator starts the launcher with `3000:3000` and the sandbox gives no `CAP_SETGID`
+- **THEN** the launcher ends with `ExitSandbox` and logs `capability CAP_SETGID is missing from the effective set.`, and the coordinator releases the claim with `launcher-exit` and the exit code 67
+
+### Requirement: Allowlist of release reasons
+
+The server SHALL check the reason and the exit code of a release with an allowlist. `step-user-refused` SHALL have no exit code. `launcher-exit` SHALL have an exit code of `launcher.DispositionRelease`: 64, 65, 66 or 67. Another exit code SHALL give 400 `invalid` and no release. Another reason text SHALL release the claim with no entry (rev2, lead, 2026-12-06).
+
+#### Scenario: exit code not allowed
+- **WHEN** a runner releases a claim with `launcher-exit` and the exit code 1
+- **THEN** the server answers 400 with the error code `invalid`, and the claim is not released
 
 #### Scenario: other reason text
 - **WHEN** a runner releases a claim with the reason `image pull failed`
 - **THEN** the claim is released, and the audit log gets no entry
 
-### Requirement: Capability set of the launcher
+### Requirement: Record of a refused claim
 
-This requirement is the one definition of the capability set of the launcher (lead, 2026-12-06). With a step user, the bounding, permitted and effective sets SHALL hold exactly `CAP_SETUID` and `CAP_SETGID`, and the ambient set SHALL be empty. `PR_SET_NO_NEW_PRIVS` SHALL be set. With no step user, all four sets SHALL be empty. `runner.StepUserCapabilities()` SHALL return this set. Any other set SHALL end the launcher with `ExitSandbox`.
+The coordinator SHALL release a refused claim with `step-user-refused`, or with `launcher-exit` and the exit code. For these two reasons, the server SHALL release the claim first. Then it SHALL write one audit entry: action `claim-refused`, the runner as subject, outcome denied, the reason, the exit code and the release result. If the append fails, the server SHALL answer with an error and log the reason, and the release SHALL stay (rev2, lead, 2026-12-06).
 
-#### Scenario: capability missing
-- **WHEN** the launcher has the step user `3000:3000` and no `CAP_SETUID` in its effective set
-- **THEN** `runner.CheckLauncherCapabilities` returns `ErrInvalid` with the reason `capability CAP_SETUID is missing from the effective set.`, and the launcher ends with `ExitSandbox`
+#### Scenario: refusal recorded
+- **WHEN** a claim has a step user mismatch
+- **THEN** the coordinator releases the claim with `step-user-refused`, the server releases it, and the audit log gets one entry with outcome denied, reason `step-user-refused` and release `released`
 
-#### Scenario: extra capability
-- **WHEN** the launcher has the step user `3000:3000` and `CAP_SYS_ADMIN` in its bounding set
-- **THEN** `runner.CheckLauncherCapabilities` returns `ErrInvalid` with the reason `the bounding set has the capability 21, which is not in the step user capabilities.`
+#### Scenario: launcher exit recorded
+- **WHEN** the launcher of a claim ends with the exit code 67
+- **THEN** the coordinator releases the claim with `launcher-exit` and the exit code 67, and the audit log gets one entry with outcome denied and exit code 67
 
-#### Scenario: no step user
-- **WHEN** the launcher has no step user and `CAP_SETUID` in its permitted set
-- **THEN** `runner.CheckLauncherCapabilities` returns `ErrInvalid`, and the launcher ends with `ExitSandbox`
+### Requirement: A release that fails
 
-### Requirement: Actions as the step user in a child process
+If the release of a refused claim fails, the coordinator SHALL stop the renewal of the claim and log one line with the reason. The claim SHALL end at the expiry of its lease, and the next poll SHALL take the operation over. The store SHALL add 1 to `durable.Operation.Expiries` (rev2, lead, 2026-12-06).
 
-The launcher SHALL do each action as the step user in a short-lived child process with the step credential: a directory creation, a write into a directory of the step user, the read of the checkout, and the signal to the process group at a timeout, a cancel or a lost claim. A file from the child SHALL have the step user as owner with no `fchown`. A failed group kill SHALL fail the step closed, with a record (lead, 2026-12-06).
+#### Scenario: release error
+- **WHEN** the release of a refused claim returns an error
+- **THEN** the coordinator does not renew the claim, it logs `the release of the claim <operation> failed, and the claim ends when its lease expires: <reason>.`, and after the lease expiry a takeover adds 1 to `Expiries`
 
-#### Scenario: group kill refused
-- **WHEN** the signal to the process group of a step at a timeout returns `EPERM`
-- **THEN** the step fails, and the step end records the reason
+### Requirement: Bound on refusals
 
-#### Scenario: directory of the step user
-- **WHEN** the launcher makes the work directory of a step for the step user `3000:3000`
-- **THEN** a child with the credential `3000:3000` makes it, and its owner is `3000:3000` with no `fchown`
+The release of a job phase with `step-user-refused` or `launcher-exit` SHALL add 1 to `job.Phase.Refusals` in the transaction of the release. The third refusal SHALL fail the phase in the same transaction with the reason `the runner refused this phase 3 times.`, and the audit entry SHALL have release `phase-failed` (rev2, lead, 2026-12-06).
 
-### Requirement: Exit codes of a refused step user
+#### Scenario: third refusal
+- **WHEN** a runner releases the same phase with `step-user-refused` 3 times
+- **THEN** the phase fails with the reason `the runner refused this phase 3 times.`, and no claim of the phase follows
 
-The launcher SHALL keep its exit codes for a step user from a coordinator. A step user that `launcher-step-user` refuses as a value SHALL end the launcher with `ExitUsage`. A capability set that the requirement "Capability set of the launcher" refuses SHALL end it with `ExitSandbox`. This change SHALL add no exit code.
+#### Scenario: second refusal
+- **WHEN** a runner releases the same phase with `step-user-refused` 2 times
+- **THEN** the phase is in the queue again with `Refusals` 2
 
-#### Scenario: sandbox without a capability
-- **WHEN** a coordinator starts the launcher with `3000:3000` and no `CAP_SETGID`
-- **THEN** the launcher ends with `ExitSandbox`, and the coordinator reads that exit code
+### Requirement: Actions as the step user by reference
+
+The rule that each action as the step user runs in a short-lived child is in `launcher-step-user` and `launcher-helper-socket`. This change SHALL NOT add an action as the step user (lead, 2026-12-06).
+
+#### Scenario: no action as the step user here
+- **WHEN** a reviewer reads the diff of this change
+- **THEN** it holds no `exec.Cmd` with a step credential, no `fchown` and no `CAP_CHOWN`

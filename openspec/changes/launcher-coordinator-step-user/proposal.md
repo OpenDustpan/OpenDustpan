@@ -27,30 +27,43 @@ Errors the person may hit, and the one command that helps:
 | --- | --- | --- |
 | Step user set on a Kubernetes or a `process` runner. | The coordinator does not join and logs `a step user is for the isolation firecracker or gvisor only, not <isolation>.` | `opendustpan runner pools list --namespace <ns>` |
 | Step user with UID 0, GID 0, or only one of the two. | The coordinator does not join and logs `the step user must have a user and a group, and neither can be 0.` | `id <user>` in the image |
+| Step user with a UID or a GID above 4294967294. | The coordinator does not join and logs `the step user must have a user and a group of at most 4294967294.` | `id <user>` in the image |
 | The command line and the spec of a claim name different step users. | No sandbox starts. The job log gets the blocked line with the reason `start-failed`. The audit log gets one entry with the reason `step-user-refused`. | `curl` of the job, in the guide |
-| The sandbox gives the launcher a capability set other than the step user capabilities. | The launcher ends with `ExitSandbox` and names the missing or extra capability. | `grep Cap /proc/self/status` in the image |
+| The sandbox gives the launcher a capability set other than the rule of `launcher-step-user` allows. | The launcher ends with `ExitSandbox` and names the missing or extra capability, for example `capability CAP_SETUID is missing from the effective set.` | `grep -E '^(Cap|NoNewPrivs)' /proc/self/status` in the image |
+| The launcher cannot read its capability sets, or `NoNewPrivs` is not 1 (`launcher-step-user`). | The launcher ends with `ExitSandbox` and names the line of `/proc/self/status`. The coordinator releases the claim with the exit code 67. | `grep -E '^(Cap|NoNewPrivs)' /proc/self/status` in the image |
+| The same job is refused 3 times. | The phase fails with the reason `the runner refused this phase 3 times.` | `opendustpan jobs get <job>` |
 
 ## What Changes
 
 - `runner.SandboxSpec` gets `StepUID` and `StepGID` (`uint32`). Both zero means no step user.
-- NEW `runner.CheckStepUser(iso, uid, gid)`: none, or a pair of non-zero values on `firecracker` or `gvisor`. Else `ErrInvalid`.
-- `launcher.Command` writes `--step-uid` and `--step-gid` from `Args.StepUser` when it is not zero.
+- NEW `runner.CheckStepUser(iso, uid, gid)`: none, or a pair of values from 1 to 4294967294 on `firecracker` or `gvisor`. Else `ErrInvalid`.
+- `launcher.Command` writes `--step-uid` and `--step-gid` from `Args.StepUser` when it is not nil.
 - NEW `launcher.CheckSandboxSpec(iso, spec)`: parses `spec.Args` with `launcher.Parse` and compares the step user with `StepUID` and `StepGID`. It also calls `runner.CheckStepUser`.
-- NEW `runner.StepUserCapabilities()`: the one definition of the capability set of a launcher with a step user: `CAP_SETUID` and `CAP_SETGID` (Q2). The rule that each action as the step user runs in a child process with the step credential (Q2). NEW `runner.CheckLauncherCapabilities` compares the sets of the launcher with it.
-- `runnerproxysvc.Coordinator.startSandbox` calls `launcher.CheckSandboxSpec` before `Sandbox.Start`. On a refusal, the coordinator releases the claim with the reason `step-user-refused` (Q3).
-- The release handler of the runner API writes one audit entry with outcome failure and reason `step-user-refused` (Q3).
+- `runnerproxysvc.Coordinator.Start` calls `runner.CheckStepUser` and `launcher.CheckSandboxSpec` first, after the check of `Log` and before `Opener.Open` and the job proxy. On a refusal, the coordinator releases the claim with the reason `step-user-refused` (Q3).
+- When the launcher ends with an exit code of `launcher.DispositionRelease`, for example `ExitSandbox`, the coordinator releases the claim with the reason `launcher-exit` and that exit code. `ReleaseRequest` gets `exitCode`.
+- The release handler of the runner API releases the claim first. Then it writes one audit entry with outcome denied, the reason, the exit code and the release result (Q3).
+- If a release fails, the coordinator stops the renewal and logs the reason. The claim ends at the expiry of its lease (Q4).
+- After 3 refusals of the same phase, the phase fails with a stated reason (Q5). `job.Phase` gets `Refusals`.
 - A section of the guide `docs/guides/runner-step-user.md` and an e2e step.
 
-Not in this change: the settings, the flags and the sandbox adapters of the `dustpan-runner` binary (Q1, task 4.1). No new exit code: the launcher keeps `ExitUsage` and `ExitSandbox`.
+Not in this change:
+
+- The capability rule of the launcher, `runner.CheckLauncherCapabilities`, the reader of `/proc/self/status` and the check in the mode `run`. `launcher-step-user` (PR #4817) defines them (Q2). This change only refers to them.
+- The rule that each action as the step user runs in a child process. It is in `launcher-step-user` and `launcher-helper-socket` (lead, 2026-12-06).
+- The settings, the flags and the sandbox adapters of the `dustpan-runner` binary (Q1, task 5.1).
+- A new exit code. The launcher keeps `ExitUsage` and `ExitSandbox`.
 
 ## Depends on
 
-- `launcher-step-user` (`Args.StepUser`, the flags and their parse).
+- `launcher-step-user` (PR #4817): `Args.StepUser`, the flags and their parse, the capability rule with `runner.CheckLauncherCapabilities` and the reader of `/proc/self/status` (its task 3.3), and the kill path (its task 3.8). Its revision has no `fchown` and no `CAP_CHOWN`.
+- `launcher-helper-socket` (PR #4821): the helper socket and the credential files from the child of the step user. Its revision has no `fchown` and no `CAP_CHOWN`.
+- Each task after the gates is blocked by `launcher-step-user`, task 3.8 included (task 0.2).
 
 ## Usability
 
 - The coordinator logs its effective step user at its start, also "none". No default is hidden.
 - A wrong setting stops the coordinator before it joins, so no claim fails late.
+- A refused job does not loop. The third refusal fails the phase with a stated reason.
 
 ## ADR check
 
@@ -75,11 +88,15 @@ Open questions: none.
 Answered:
 
 - **Q1. Where the coordinator code lands.** Answer (lead, 2026-12-06): this change holds the ports, the checks, the `runnerproxysvc` call and the e2e step. Task 4.1 names the `dustpan-runner` follow-up: the flag `--step-user <uid>:<gid>`, a log line with the effective value, and the fill of `SandboxSpec`. A person with access to `dustpan-runner` files it.
-- **Q2. Capabilities of the launcher (security semantics).** Answer (lead, 2026-12-06): with a step user, exactly `CAP_SETUID` and `CAP_SETGID` in the bounding, permitted and effective sets, an empty ambient set, and `PR_SET_NO_NEW_PRIVS`. With no step user, no capability. The first answer also had `CAP_CHOWN`; the lead removed it (lead, 2026-12-06). Each action as the step user runs in a short-lived child process with the step credential: a directory creation, a write into a directory of the step user, the read of the checkout, and the signal to the process group at a timeout, a cancel or a lost claim. A file that the child makes has the right owner with no `fchown`. A failed group kill fails the step closed, with a record (lead, 2026-12-06). This change holds the one definition: the requirement "Capability set of the launcher" and `runner.StepUserCapabilities()`. `launcher-step-user` and `launcher-helper-socket` refer to it. `PR_SET_NO_NEW_PRIVS`: no change. The launcher sets it on main at its start (`cmd/dustpan-launcher/harden_linux.go:29`), and each step inherits it.
-- **Q3. The record of a coordinator refusal (security semantics).** Answer (lead, 2026-12-06): the blocked line with reason `start-failed` in the job log, and the claim fails with `ErrClaimFailed`. The coordinator also releases the claim with the reason `step-user-refused`. The server writes one audit entry with outcome failure and that reason.
+- **Q2. Capabilities of the launcher (security semantics).** Answer (lead, 2026-12-06): `launcher-step-user` (PR #4817) holds the one rule, `runner.CheckLauncherCapabilities` and the reader of `/proc/self/status` (rev2 of #4817, lead, 2026-12-06). The rule, for the mode `run` only: with no step user, the launcher drops its permitted, effective and ambient sets to empty with `capset`. Then it reads them again, and requires all three empty and `NoNewPrivs` 1. With a step user, the permitted and effective sets hold exactly `CAP_SETUID` and `CAP_SETGID`, the ambient set is empty, and `NoNewPrivs` is 1. The bounding set is not checked in either case. With `no_new_privs` and an empty ambient set, `execve` cannot add a capability from it. Any other value ends the launcher with `ExitSandbox`. This change only refers to the rule. The rule that each action as the step user runs in a short-lived child is in `launcher-step-user` and `launcher-helper-socket` (PR #4821) (rev2, lead, 2026-12-06).
+- **Q3. The record of a coordinator refusal (security semantics).** Answer (lead, 2026-12-06): the blocked line with reason `start-failed` in the job log, and the claim fails with `ErrClaimFailed`. The coordinator releases the claim with the reason `step-user-refused`. After a launcher exit of `launcher.DispositionRelease`, it releases with the reason `launcher-exit` and the exit code. The server releases the claim first. Then it writes one audit entry with outcome denied, the reason, the exit code and the release result. Outcome denied is the same as `runner.EventHandoffRefused` and `openspec/project.md` (rev2, lead, 2026-12-06).
+- **Q4. A release that fails (rev2, lead, 2026-12-06).** The coordinator stops the renewal of the claim. The claim ends at the expiry of its lease, and the next poll takes the operation over. The record is the durable counter `durable.Operation.Expiries` and one coordinator log line with the reason. A claim does not end after `runner.MaxSessionWait`: no session opened.
+- **Q5. A loop of refusals (rev2, lead, 2026-12-06).** After 3 refusals of the same phase, the phase fails with the reason `the runner refused this phase 3 times.` A refusal is a release with `step-user-refused` or `launcher-exit`.
+- **Q6. The largest step user (rev2 of #4817, lead, 2026-12-06).** 4294967294. `CheckStepUser` refuses 4294967295, as `launcher.Parse` does.
 
 Considered and answered:
 
 - Does the runner send its step user to the server at join? No. The session request of each phase carries `stepUser`, and the server audits it (`launcher-step-user` Q7).
 - Is a struct-field preflight needed for `SandboxSpec`? No. Two literals in one file.
+- Is a struct-field preflight needed for `job.Phase.Refusals`? Yes. `git grep -l -E 'job\.Phase\{' origin/main -- '*.go' | wc -l` gives 32 at f51f8c472. Task 0.4 lands it first.
 - Why the release path for the audit entry? `PathClaimRelease` exists for "a claim whose launcher never opened a session" (`pkg/runner/protocol/protocol.go:45`). Today its handler `releaseClaim` writes only a log line.

@@ -1,18 +1,23 @@
 ## Context
 
-`launcher-step-user` makes the launcher run each step as a step user, from the flags `--step-uid` and `--step-gid`. No coordinator sets them. The coordinators live in `OpenDustpan/dustpan-runner` (ADR 282 decision 4, owner). This change adds the shared parts in this repository: the spec field, the command line, two checks, the one definition of the capability set of the launcher, and the audit entry of a refusal (lead, 2026-12-06).
+`launcher-step-user` makes the launcher run each step as a step user, from the flags `--step-uid` and `--step-gid`. No coordinator sets them. The coordinators live in `OpenDustpan/dustpan-runner` (ADR 282 decision 4, owner). This change adds the shared parts in this repository: the spec field, the command line, two checks, the release of a refused claim and its audit entry, and the bound on refusals (lead, 2026-12-06).
 
 ## Decisions
 
 1. **One source in the spec.** `runner.SandboxSpec` gets `StepUID` and `StepGID`. Both zero means no step user. The coordinator fills them from its setting and builds `Args` with `launcher.Command` from the same value.
-2. **A check of the setting.** `runner.CheckStepUser(iso, uid, gid)` accepts both zero. It accepts two non-zero values only for `firecracker` and `gvisor`. Else it returns `ErrInvalid` with the reason. The coordinator calls it at its start, before it joins (ADR 137 decision 1, owner: one isolation kind).
-3. **The command line.** `launcher.Command` writes `--step-uid <uid> --step-gid <gid>` when `Args.StepUser` is not zero, with `strconv.FormatUint`. `launcher.Parse` of the result gives the same `Args`.
+2. **A check of the setting.** `runner.CheckStepUser(iso, uid, gid)` accepts both zero. It accepts two values from 1 to 4294967294 only for `firecracker` and `gvisor`. 4294967295 is refused, as `launcher.Parse` of `launcher-step-user` refuses it (rev2 of #4817, lead, 2026-12-06). Else it returns `ErrInvalid` with the reason. The coordinator calls it at its start, before it joins (ADR 137 decision 1, owner: one isolation kind).
+3. **The command line.** `launcher.Command` writes `--step-uid <uid> --step-gid <gid>` when `Args.StepUser` is not nil, with `strconv.FormatUint`. `launcher.Parse` of the result gives the same `Args`.
 4. **A check at the point of use.** `launcher.CheckSandboxSpec(iso, spec)` parses `spec.Args` with `launcher.Parse`. The parsed step user must equal `StepUID` and `StepGID`. Then it calls `runner.CheckStepUser`. It lives in `pkg/launcher`, because `pkg/launcher` imports `pkg/runner`.
-5. **The coordinator of the job proxy.** `runnerproxysvc.Coordinator.startSandbox` calls `launcher.CheckSandboxSpec(c.sandbox.Isolation(), spec)` before `Sandbox.Start`. A refusal gives `failStart` with `ReasonStartFailed`. No sandbox starts. The text of the cause stays in the returned error, as today. The error wraps `ErrClaimFailed` and the NEW `ErrStepUserRefused`.
-6. **Exit codes.** No new exit code. A launcher that gets a bad step user still ends with `ExitUsage`. A launcher whose capability sets fail `runner.CheckLauncherCapabilities` ends with `ExitSandbox`.
-7. **One capability set (lead, 2026-12-06).** `runner.StepUserCapabilities()` returns a new slice: `CAP_SETGID` (bit 6) and `CAP_SETUID` (bit 7). The lead first named `CAP_CHOWN` too, then removed it (lead, 2026-12-06). It is a function, not a variable, so no caller can change it. It is in `pkg/runner`, because `pkg/launcher` imports `pkg/runner` and `pkg/runner` imports no launcher package but `pkg/launcher/session`. `runner.CheckLauncherCapabilities(stepUser, sets)` takes the four sets as bit masks. With a step user, the bounding, permitted and effective sets must equal the set, and the ambient set must be empty. With no step user, all four sets must be empty. An extra capability is refused, not dropped: a drop from the bounding set needs `CAP_SETPCAP`, which the set does not hold. `launcher-step-user` calls the check in `newStepIdentity`, and a sandbox adapter of `dustpan-runner` gives exactly this set. `PR_SET_NO_NEW_PRIVS` stays part of the set; it is not added again, because the launcher sets it on main (`cmd/dustpan-launcher/harden_linux.go:29`).
-8. **Each action as the step user runs in a child (lead, 2026-12-06).** The launcher does no action as the step user in its own process. Each such action runs in a short-lived child process with the step credential: a directory creation, a write into a directory of the step user, the read of the checkout, and the signal to the process group of a step at a timeout, a cancel or a lost claim. A file that the child makes has the step user as owner, so no `fchown` and no `CAP_CHOWN` are necessary. A group kill that fails, with `EPERM` or any other error, fails the step closed, and the step end records the reason. `launcher-step-user` and `launcher-helper-socket` implement it.
-9. **The audit entry of a refusal (lead, 2026-12-06).** After a refusal with `ErrStepUserRefused`, the coordinator calls `Opener.Release(ctx, operation, protocol.ReleaseReasonStepUserRefused)`. That is `PathClaimRelease` with `ReleaseRequest.Reason` `step-user-refused`. The handler `releaseClaim` compares the reason with an allowlist. For `step-user-refused`, it appends one entry before `giveBack`: action `runner.EventClaimRefused` (`claim-refused`), the runner as the subject, outcome failure, and the change `reason` = `step-user-refused`. Any other reason text writes no entry and never reaches the audit log. An append error gives an error answer, and the claim is not released. The claim then ends with `ErrorClaimLost` after `runner.MaxSessionWait`.
+5. **The checks come first in `Start` (lead, 2026-12-06).** `runnerproxysvc.Coordinator.Start` checks `Log`. Then it calls `runner.CheckStepUser(c.sandbox.Isolation(), spec.StepUID, spec.StepGID)` and `launcher.CheckSandboxSpec(c.sandbox.Isolation(), spec)`, before `Opener.Open`, before the job proxy starts and before `Sandbox.Start`. A refusal gives `failStart` with `ReasonStartFailed`. No proxy session opens, no proxy starts and no sandbox starts. The error wraps `ErrClaimFailed` and the NEW `ErrStepUserRefused`.
+6. **Exit codes.** No new exit code. A launcher that gets a bad step user ends with `ExitUsage`. A launcher whose capability sets fail the rule of `launcher-step-user` ends with `ExitSandbox`. When `Phase.Wait` gets an exit code with `launcher.DispositionFor(code) == DispositionRelease`, the coordinator releases the claim with the reason `launcher-exit` and that exit code (lead, 2026-12-06).
+7. **The capability rule is in `launcher-step-user` (B6, B7, lead, 2026-12-06).** `launcher-step-user` (PR #4817) defines `runner.CheckLauncherCapabilities`, the reader of `/proc/self/status` and the call in the mode `run`. This change does not define them. The rule, for reference: with no step user, the launcher drops its permitted, effective and ambient sets to empty with `capset`, reads them again, and requires all three empty and `NoNewPrivs` 1. With a step user, the permitted and effective sets hold exactly `CAP_SETUID` and `CAP_SETGID`, the ambient set is empty, and `NoNewPrivs` is 1. The bounding set is not checked in either case. If this text and #4817 differ, #4817 is correct. This change uses only the exit code `ExitSandbox` of that rule.
+8. **Actions as the step user (lead, 2026-12-06).** Each action as the step user runs in a short-lived child process. `launcher-step-user` (its decisions 6 and 14, task 3.8) and `launcher-helper-socket` (PR #4821) hold this rule. Both have no `fchown` and no `CAP_CHOWN`. This change only refers to the rule.
+9. **The release of a refused claim (rev2, lead, 2026-12-06).**
+   - After a refusal with `ErrStepUserRefused`, the coordinator calls `Opener.Release(ctx, operation, protocol.ReleaseRequest{Reason: "step-user-refused"})`. After a launcher exit of `DispositionRelease`, it sends `Reason: "launcher-exit"` and `ExitCode`.
+   - The handler `releaseClaim` checks the request with an allowlist. `step-user-refused` has no exit code. `launcher-exit` has an exit code of `DispositionRelease`: 64, 65, 66 or 67. Another exit code, or an exit code with another reason, gives 400 `invalid` and no release. Another reason text keeps the release of today with no entry.
+   - For the two reasons, the handler first calls `giveBack`. Then it appends one entry: action `runner.EventClaimRefused` (`claim-refused`), the runner as the subject, outcome denied, and the changes `reason`, `exitCode` and `release` (`released`, `failed` or `phase-failed`). An append error gives an error answer and one log line. The release stays.
+   - The release of a job phase with one of the two reasons adds 1 to `job.Phase.Refusals` in the transaction of the release. When the count reaches 3, the same transaction fails the phase with the reason `the runner refused this phase 3 times.`, and `release` is `phase-failed`. A sweep claim has no step user, so the handler refuses the two reasons for it with 400 `invalid`.
+   - If the release fails, the coordinator stops the renewal of the claim and logs `the release of the claim <operation> failed, and the claim ends when its lease expires: <reason>.` The claim ends at the expiry of its lease. The next poll takes the operation over, and the store adds 1 to `durable.Operation.Expiries`. That counter and the log line are the record. No session opened, so `runner.MaxSessionWait` does not apply.
 
 ## Contract
 
@@ -23,58 +28,64 @@ type SandboxSpec struct {
 	StepUID uint32 // zero with StepGID zero: no step user
 	StepGID uint32
 }
+const MaxStepID = 4294967294
 func CheckStepUser(iso Isolation, uid, gid uint32) error // wraps ErrInvalid
-
-// pkg/runner/capability.go (NEW)
-type Capability struct { Name string; Bit uint }
-type CapabilitySets struct { Bounding, Permitted, Effective, Ambient uint64 }
-func StepUserCapabilities() []Capability // CAP_SETGID, CAP_SETUID
-func CheckLauncherCapabilities(stepUser bool, s CapabilitySets) error // wraps ErrInvalid
 
 // pkg/runner/audit.go
 const EventClaimRefused Event = "claim-refused"
 // pkg/runner/protocol/protocol.go
-const ReleaseReasonStepUserRefused = "step-user-refused"
+const (
+	ReleaseReasonStepUserRefused = "step-user-refused"
+	ReleaseReasonLauncherExit    = "launcher-exit"
+)
+type ReleaseRequest struct {
+	Reason   string `json:"reason"`
+	ExitCode *int   `json:"exitCode,omitempty"` // only with launcher-exit
+}
+// pkg/job/job.go
+type Phase struct {
+	// ... existing fields
+	Refusals int // releases with a refusal reason; 3 fails the phase
+}
 // internal/runnerproxysvc/coordinator.go
 var ErrStepUserRefused = errors.New("the step user of the claim was refused")
-type Opener interface { /* existing */ Release(ctx context.Context, operation, reason string) error }
+type Opener interface { /* existing */ Release(ctx context.Context, operation string, r protocol.ReleaseRequest) error }
 
 // pkg/launcher/launcher.go
 func Command(bin string, a *Args) []string // also writes --step-uid, --step-gid
 func CheckSandboxSpec(iso runner.Isolation, spec *runner.SandboxSpec) error // wraps runner.ErrInvalid
 ```
 
+`runner.CheckLauncherCapabilities`, `runner.CapabilitySets` and the reader of `/proc/self/status` are in `launcher-step-user`. This change does not define them.
+
 The reasons of `CheckStepUser`, in strict STE:
 
 - `a step user is for the isolation firecracker or gvisor only, not <isolation>.`
 - `the step user must have a user and a group, and neither can be 0.`
+- `the step user must have a user and a group of at most 4294967294.`
 
 The reason of `CheckSandboxSpec` for a mismatch: `the command line names the step user <uid>:<gid>, and the spec names <uid>:<gid>.`
 
-The reasons of `CheckLauncherCapabilities`:
-
-- `capability <name> is missing from the <set> set.`
-- `the <set> set has the capability <bit>, which is not in the step user capabilities.`
-- `the <set> set has the capability <bit>, and the launcher has no step user.`
+The capability reasons are in `launcher-step-user`. One text is the same in both changes: `capability <name> is missing from the effective set.`
 
 ## Layers (defense in depth)
 
-| Layer | Guard | Hostile case | Removal test |
-| --- | --- | --- | --- |
-| Boundary: `runner.CheckStepUser` | Allowlist of isolation kinds; both values non-zero, or both zero. | `kubernetes` and `process` with `3000:3000`; an unknown kind; `0:3000`; `3000:0`. | `TestCheckStepUserRefuses` |
-| Encode: `launcher.Command` | Writes both flags from one value, decimal only. | `Args.StepUser` of `4294967295:1` round trips; a zero value writes no flag. | `TestCommandWritesTheStepUser` |
-| Point of use: `launcher.CheckSandboxSpec` | Parsed flags equal the spec; isolation allowed. | Spec `3000:3000` with flags `0:3000`; flags with no spec value; spec with no flags; `kubernetes`. | `TestCheckSandboxSpecRefuses` |
-| Point of use: `runnerproxysvc` `startSandbox` | Calls the check before `Sandbox.Start`. | A spec with a mismatch, given straight to `Start` with a fake sandbox. | `TestCoordinatorRefusesAStepUserMismatch` |
-| Launcher (`launcher-step-user`, `launcher-helper-socket`): child with the step credential | Each action as the step user runs in a child; a failed group kill fails the step. | A kill that returns `EPERM`; a file made by the child. | Tests of those changes |
-| Limit: `runner.CheckLauncherCapabilities` | Exactly the step user capabilities, or none. | Each set without each capability; an extra `CAP_SYS_ADMIN` (bit 21) in each set; a non-empty ambient set; any capability with no step user. | `TestCheckLauncherCapabilitiesRefuses` |
-| Record: coordinator release | Releases with `step-user-refused` after a refusal. | A mismatch with a fake opener. | `TestCoordinatorReleasesARefusedStepUser` |
-| Record: runner API `releaseClaim` | One audit entry for `step-user-refused`; no entry for other text. | The reason `step-user-refused`; a reason with CR and LF; an unknown reason; an audit store that fails. | `TestReleaseClaimAuditsAStepUserRefusal` |
-| Launcher (`launcher-step-user`) | `Parse` and `newStepIdentity`. | Not changed here. | Tests of `launcher-step-user` |
+| Layer | Guard | Hostile case | Removal test | Denial record |
+| --- | --- | --- | --- | --- |
+| Boundary: `runner.CheckStepUser` | Allowlist of isolation kinds; both values from 1 to 4294967294, or both zero. | `kubernetes` and `process` with `3000:3000`; an unknown kind; `0:3000`; `3000:0`; `4294967295:1`. | `TestCheckStepUserRefuses` | `TestCoordinatorReleasesARefusedStepUser`, `TestReleaseClaimAuditsARefusal` |
+| Encode: `launcher.Command` | Writes both flags from one value, decimal only. | `4294967294:1` round trips; `4294967295:1` gives `ErrUsage` from `Parse`; a nil value writes no flag. | `TestCommandWritesTheStepUser` | Not a guard of a request |
+| Point of use: `launcher.CheckSandboxSpec` | Parsed flags equal the spec; isolation allowed. | Spec `3000:3000` with flags `0:3000`; flags with no spec value; spec with no flags; `kubernetes`. | `TestCheckSandboxSpecRefuses` | `TestCoordinatorReleasesARefusedStepUser`, `TestReleaseClaimAuditsARefusal` |
+| Point of use: `runnerproxysvc` `Start` | Calls both checks before `Open`, the proxy and `Sandbox.Start`. | A spec with a mismatch, given straight to `Start` with a fake opener and a fake sandbox. | `TestCoordinatorRefusesAStepUserMismatch` | The blocked line `start-failed` |
+| Launcher (`launcher-step-user`) | `Parse`, `newStepIdentity`, the capability rule, the child. | Not changed here. | Tests of `launcher-step-user` | Tests of `launcher-step-user` |
+| Record: coordinator release | Releases with `step-user-refused`, or `launcher-exit` and the exit code; a failed release stops the renewal and logs. | A mismatch with a fake opener; `ExitSandbox` from a fake handle; an opener that fails. | `TestCoordinatorReleasesARefusedStepUser` | The log line of decision 9 |
+| Record: runner API `releaseClaim` | Allowlist of reasons and exit codes; release first, then one entry with outcome denied. | Each reason; CR and LF in the reason; exit code 0, 1 and 68; an exit code with `step-user-refused`; an audit store that fails; a release that fails. | `TestReleaseClaimAuditsARefusal` | The same test reads the entry |
+| Limit: the bound on refusals | The third refusal fails the phase in the transaction of the release. | 3 releases of one phase; 2 releases, then a claim; a sweep claim. | `TestReleaseClaimFailsThePhaseAfterThreeRefusals` | The entry with `release` `phase-failed` |
 
 Each removal test sends the hostile input straight to its layer and fails when the guard is removed. Each redundant check gets a comment that names the other layers it does not rely on.
 
 ## Risks
 
 - Q1: until `dustpan-runner` fills `SandboxSpec`, no step runs as a step user in production.
-- Q2: a sandbox adapter that gives a different set makes each claim end with `ExitSandbox`. That fails closed.
-- Q2: a launcher with no step user that runs as UID 0 with capabilities, for example in a local test, now ends with `ExitSandbox`. No release shipped this, so no upgrade path is needed. Task 0.3 lists each e2e harness that starts the launcher this way.
+- A sandbox adapter that gives a different capability set makes each claim end with `ExitSandbox`. That fails closed. The third such claim fails the phase, so the job does not loop.
+- The no-step-user drop of `launcher-step-user` changes the harnesses that start the launcher in the mode `run`. Task 0.3 lists them.
+- e2e: no CI job has gVisor or a host that can give `CAP_SETUID` and `CAP_SETGID` to the launcher (`.github/workflows/ci.yml` jobs `e2e-shard`, `e2e`, `e2e-journal`, `upgrade-test`; `.github/workflows/e2e-nightly.yml` job `e2e-binary`). So the e2e step with a step user skips with the reason. That is a known limit. Unit tests cover the same checks (task 1.8).
