@@ -17,8 +17,13 @@ import (
 // the transaction of the write holds the principal row as a lock of the row
 // would.
 //
-// Defense in depth: the service of the sign-in checks the kind of the
-// principal too. This check does not rely on that service, so that a new
+// It returns the refusal of the requirement second-factor-writes-refuse-
+// non-person. EnrollTOTP, ReplaceRecoveryCodes and UseRecoveryCode call it
+// through inPersonAuditedTx, which commits their denial entry, and
+// CreatePending calls it directly.
+//
+// Defense in depth: the service of the later change mfa checks the kind of
+// the principal too. This guard does not rely on that check, so that a new
 // caller cannot store a second factor for a service or an agent.
 func requirePerson(ctx context.Context, q *db.Queries, id string, refusal error) error {
 	p, err := q.GetLocalUserPrincipal(ctx, id)
@@ -52,6 +57,8 @@ func (s *Store) inPersonAuditedTx(
 	var refused error
 
 	err := s.inTx(ctx, func(q *db.Queries) error {
+		// Defense in depth: the service of the later change mfa checks the
+		// kind of the principal too. This guard does not rely on that check.
 		if err := requirePerson(ctx, q, personID, refusal); err != nil {
 			refused = err
 
