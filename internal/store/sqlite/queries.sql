@@ -2995,7 +2995,8 @@ WHERE principals.id = sqlc.arg('id') AND principals.deleted_at_ms IS NULL AND pr
 -- exists in its scope (its namespace, or the installation when the namespace is
 -- empty), as in DisablePrincipal. SQLite runs one write transaction at a time,
 -- so the check and the change see one state.
-UPDATE principals SET disabled_at_ms = CAST(sqlc.arg('disabled_at_ms') AS INTEGER)
+UPDATE principals SET disabled_at_ms = CAST(sqlc.arg('disabled_at_ms') AS INTEGER),
+  updated_at_ms = CAST(sqlc.arg('disabled_at_ms') AS INTEGER)
 WHERE principals.id = sqlc.arg('id') AND principals.deleted_at_ms IS NULL AND principals.disabled_at_ms IS NULL
   AND (principals.break_glass = 0 OR EXISTS (
     SELECT 1 FROM principals o
