@@ -835,7 +835,11 @@ func scanPlanIndex(s string, i int) (int, bool) {
 	return i + 1, true
 }
 
-// scanPlanQuotedKey scans one quoted instance key.
+// scanPlanQuotedKey scans one quoted instance key. The key is data, so the
+// scan accepts each byte that is not a control byte. The whole-text checks of
+// validPlanAddress refuse control, format, line and paragraph separator
+// characters and "..". A filler letter such as U+3164 is a letter, so a quoted
+// key may hold it.
 func scanPlanQuotedKey(s string, i int) (int, bool) {
 	i++
 

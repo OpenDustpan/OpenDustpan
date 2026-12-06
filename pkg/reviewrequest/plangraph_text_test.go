@@ -26,6 +26,12 @@ func TestNewPlanGraphRefusesHostileText(t *testing.T) {
 		"an empty text":  "",
 		"a path escape":  "aws_instance.a/../b",
 		"a quote escape": `aws_instance.a["b\"]`,
+		// Only the checks of the whole text refuse these four: the scan of a
+		// quoted key reads any byte that is not a control byte.
+		"a hidden character in a quoted key": "aws_instance.a[\"\u200b\"]",
+		"two dots in a quoted key":           `aws_instance.a["a..b"]`,
+		"a hidden character in a module key": "module.m[\"\u200b\"].aws_instance.a",
+		"two dots in a module key":           `module.m["a..b"].aws_instance.a`,
 	}
 
 	places := map[string]func(text string) (reviewrequest.PlanGraph, error){
@@ -118,10 +124,23 @@ func TestExportedGrammarMatchesTheGraph(t *testing.T) {
 	for _, module := range []string{
 		"", "module.", "module.a.", "aws_instance.a", "module..a", "module.a\u202eb",
 		"module." + strings.Repeat("a", 513),
+		"module.m[\"\u200b\"]", `module.m["a..b"]`,
 	} {
 		if reviewrequest.IsPlanModuleAddress(module) {
 			t.Errorf("IsPlanModuleAddress(%.20q) = true, want false", module)
 		}
+	}
+
+	// A quoted key may hold a letter such as U+3164, which only looks blank:
+	// the grammar reads the key as data, and the check for hidden characters
+	// refuses control, format and separator characters only.
+	if !reviewrequest.IsPlanAddress("aws_instance.a[\"\u3164\"]") {
+		t.Error("IsPlanAddress() = false, want true for a quoted key with U+3164")
+	}
+
+	if reviewrequest.IsPlanAddress("aws_instance.a[\"\u200b\"]") ||
+		reviewrequest.IsPlanAddress("aws_instance.a[\"\u202e\"]") {
+		t.Error("IsPlanAddress() = true, want false for a quoted key with a hidden character")
 	}
 
 	if !reviewrequest.IsPlanReference("var.a") || reviewrequest.IsPlanReference("var..a") {

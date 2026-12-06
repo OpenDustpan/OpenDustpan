@@ -5,8 +5,12 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"os"
+	"slices"
 	"strings"
 	"testing"
+
+	"opendustpan.org/opendustpan/pkg/reviewrequest"
 )
 
 // TestJoinsDoNotAllocateForALongPart sends a part that is too long straight
@@ -92,19 +96,19 @@ func TestTokenBytesAreCharged(t *testing.T) {
 
 	b := newPlanBuilder()
 
-	if address, err := b.providerAddress("aws"); err != nil || address != "provider.aws" || b.work != 1 {
-		t.Fatalf("providerAddress(aws) = %q, %v, work = %d, want provider.aws, nil and 1", address, err, b.work)
+	if ref, err := b.providerAddress("aws", nil); err != nil || ref.address != "provider.aws" || b.work != 1 {
+		t.Fatalf("providerAddress(aws) = %q, %v, work = %d, want provider.aws, nil and 1", ref.address, err, b.work)
 	}
 
-	long := strings.Repeat("a", maxAddressLength)
+	long := strings.Repeat("a", maxAddressLength-len("provider."))
 	b = newPlanBuilder()
 
-	if _, err := b.providerAddress(long); err != nil || b.work != 1+maxAddressLength/addressBytesPerUnit {
+	if _, err := b.providerAddress(long, nil); err != nil || b.work != 1+len(long)/addressBytesPerUnit {
 		t.Fatalf("providerAddress(long): error = %v, work = %d, want nil and %d",
-			err, b.work, 1+maxAddressLength/addressBytesPerUnit)
+			err, b.work, 1+len(long)/addressBytesPerUnit)
 	}
 
-	if _, err := b.providerAddress(long + "a"); !errors.Is(err, ErrPlanFormat) {
+	if _, err := b.providerAddress(long+"a", nil); !errors.Is(err, ErrPlanFormat) {
 		t.Fatalf("providerAddress(too long) error = %v, want ErrPlanFormat", err)
 	}
 }
@@ -132,9 +136,107 @@ func TestStepErrorReportsASpentBudget(t *testing.T) {
 	}
 }
 
-// TestPlanStringsAreReadOnlyByCheckedReaders parses the source of the decoder
-// and allows a type assertion to string only in the functions that check the
-// text or that echo it. A new raw read of a plan string fails this test.
+// rawStringReads returns the name of each function of file that reads a plan
+// string without a checked reader: a type assertion to string, or a case
+// string of a type switch. allowed names the functions that may.
+//
+// The scan is not complete. A helper such as fmt.Sprint turns a value into
+// text without a type assertion, and this test does not see it; a review of
+// the helper calls is the layer for that case.
+func rawStringReads(file *ast.File, allowed map[string]bool) []string {
+	var found []string
+
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || allowed[fn.Name.Name] {
+			continue
+		}
+
+		ast.Inspect(fn, func(n ast.Node) bool {
+			found = append(found, stringReadsOf(fn.Name.Name, n)...)
+
+			return true
+		})
+	}
+
+	return found
+}
+
+// stringReadsOf returns the raw string reads that node is, for the function
+// that has the given name.
+func stringReadsOf(name string, node ast.Node) []string {
+	switch typed := node.(type) {
+	case *ast.TypeAssertExpr:
+		if isStringIdent(typed.Type) {
+			return []string{name + ": a type assertion to string"}
+		}
+	case *ast.TypeSwitchStmt:
+		var found []string
+
+		for _, clause := range typed.Body.List {
+			cc, isClause := clause.(*ast.CaseClause)
+			if !isClause {
+				continue
+			}
+
+			if slices.ContainsFunc(cc.List, isStringIdent) {
+				found = append(found, name+": a case string of a type switch")
+			}
+		}
+
+		return found
+	default:
+	}
+
+	return nil
+}
+
+// isStringIdent reports whether expression is the identifier string.
+func isStringIdent(expression ast.Expr) bool {
+	name, ok := expression.(*ast.Ident)
+
+	return ok && name.Name == "string"
+}
+
+// TestRawStringReadScanFindsBothForms proves that the scan reports a type
+// assertion and a case clause of a type switch, and that it skips an allowed
+// function.
+func TestRawStringReadScanFindsBothForms(t *testing.T) {
+	t.Parallel()
+
+	source := `package p
+
+func assertion(v any) string { s, _ := v.(string); return s }
+
+func switched(v any) string {
+	switch s := v.(type) {
+	case string:
+		return s
+	}
+
+	return ""
+}
+
+func skipped(v any) string { s, _ := v.(string); return s }
+`
+
+	file, err := parser.ParseFile(token.NewFileSet(), "p.go", source, 0)
+	if err != nil {
+		t.Fatalf("ParseFile() error = %v", err)
+	}
+
+	found := rawStringReads(file, map[string]bool{"skipped": true})
+	want := []string{"assertion: a type assertion to string", "switched: a case string of a type switch"}
+
+	if !slices.Equal(found, want) {
+		t.Fatalf("rawStringReads() = %q, want %q", found, want)
+	}
+}
+
+// TestPlanStringsAreReadOnlyByCheckedReaders parses each source file of the
+// package, except the tests, and allows a read of a plan string as a string
+// only in the functions that check the text or that echo it. A new raw read
+// of a plan string fails this test.
 func TestPlanStringsAreReadOnlyByCheckedReaders(t *testing.T) {
 	t.Parallel()
 
@@ -148,28 +250,112 @@ func TestPlanStringsAreReadOnlyByCheckedReaders(t *testing.T) {
 		"instanceKeySuffix":    true,
 	}
 
-	file, err := parser.ParseFile(token.NewFileSet(), "decode.go", nil, 0)
+	entries, err := os.ReadDir(".")
 	if err != nil {
-		t.Fatalf("ParseFile() error = %v", err)
+		t.Fatalf("ReadDir() error = %v", err)
 	}
 
-	for _, decl := range file.Decls {
-		fn, ok := decl.(*ast.FuncDecl)
-		if !ok {
+	parsed := 0
+
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
 			continue
 		}
 
-		ast.Inspect(fn, func(n ast.Node) bool {
-			assertion, ok := n.(*ast.TypeAssertExpr)
-			if !ok || assertion.Type == nil {
-				return true
-			}
+		file, err := parser.ParseFile(token.NewFileSet(), name, nil, 0)
+		if err != nil {
+			t.Fatalf("ParseFile(%s) error = %v", name, err)
+		}
 
-			if ident, ok := assertion.Type.(*ast.Ident); ok && ident.Name == "string" && !allowed[fn.Name.Name] {
-				t.Errorf("%s reads a plan string with a type assertion; use a checked reader", fn.Name.Name)
-			}
+		parsed++
 
-			return true
-		})
+		for _, found := range rawStringReads(file, allowed) {
+			t.Errorf("%s: %s; use a checked reader", name, found)
+		}
+	}
+
+	if parsed == 0 {
+		t.Fatal("no source file was parsed")
+	}
+}
+
+// TestApplyOutputsRefusesAHostileName sends hostile output names straight to
+// applyOutputs. The name check there is a defense-in-depth layer: it does not
+// rely on the key checks of the decoder above it or on the graph checks below.
+func TestApplyOutputsRefusesAHostileName(t *testing.T) {
+	t.Parallel()
+
+	for _, name := range []string{"a b", "a\u200bb", "a\nb", "", strings.Repeat("a", maxReferenceLength+1)} {
+		b := newPlanBuilder()
+
+		err := b.applyOutputs("", map[string]any{name: map[string]any{}})
+		if !errors.Is(err, ErrPlanFormat) {
+			t.Fatalf("applyOutputs(%q) = %v, want ErrPlanFormat", name, err)
+		}
+	}
+}
+
+// TestApplyProviderReadsAtItsPrefix sends a provider of a module straight to
+// applyProvider. The reference of the provider must resolve inside the module,
+// so the edge goes to the resource of the module and not to a resource of the
+// root module.
+func TestApplyProviderReadsAtItsPrefix(t *testing.T) {
+	t.Parallel()
+
+	b := newPlanBuilder()
+	b.addInstance("module.child.aws_instance.a")
+	b.addInstance("aws_instance.a")
+
+	provider := map[string]any{"expressions": map[string]any{
+		"region": map[string]any{"references": []any{"aws_instance.a"}},
+	}}
+
+	b.applyProvider("module.child.provider.aws", "module.child", provider)
+
+	want := reviewrequest.Edge{From: "module.child.provider.aws", To: "module.child.aws_instance.a"}
+	if _, ok := b.edges[want]; !ok {
+		t.Fatalf("edges = %v, want %v", b.edges, want)
+	}
+
+	if len(b.edges) != 1 {
+		t.Fatalf("edges = %v, want one edge", b.edges)
+	}
+}
+
+// TestProviderAddressRefusesAMismatch sends a module key and a module address
+// that differ straight to providerAddress.
+func TestProviderAddressRefusesAMismatch(t *testing.T) {
+	t.Parallel()
+
+	b := newPlanBuilder()
+
+	_, err := b.providerAddress("module.a:aws", "module.b")
+	if !errors.Is(err, ErrPlanFormat) {
+		t.Fatalf("err = %v, want ErrPlanFormat", err)
+	}
+
+	ref, err := b.providerAddress("module.a:aws", "module.a")
+	if err != nil || ref.prefix != "module.a" {
+		t.Fatalf("prefix = %q, err = %v, want module.a and nil", ref.prefix, err)
+	}
+}
+
+// TestChangeOperationEchoesFewActions sends a long list of unknown actions
+// straight to registerChangeOperation. The error must name only the first
+// actions, so a hostile list cannot grow the message.
+func TestChangeOperationEchoesFewActions(t *testing.T) {
+	t.Parallel()
+
+	actions := []any{"a1", "a2", "a3", "a4", "a5", "a6"}
+	change := map[string]any{"change": map[string]any{"actions": actions}}
+
+	err := newPlanBuilder().registerChangeOperation("aws_instance.a", change)
+	if err == nil || !errors.Is(err, ErrPlanFormat) {
+		t.Fatalf("err = %v, want ErrPlanFormat", err)
+	}
+
+	if !strings.Contains(err.Error(), "a4") || strings.Contains(err.Error(), "a5") {
+		t.Fatalf("err = %q, want the first %d actions only", err, maxEchoedActions)
 	}
 }

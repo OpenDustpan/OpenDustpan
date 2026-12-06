@@ -66,6 +66,10 @@ const addressBytesPerUnit = 64
 const moduleCallPrefix = "module."
 
 // The names of the actions of a plan change.
+// maxEchoedActions is the number of actions that an error message repeats.
+// A plan may list many actions, and the message must stay short.
+const maxEchoedActions = 4
+
 const (
 	actionCreate = "create"
 	actionDelete = "delete"
@@ -594,7 +598,7 @@ func (b *planBuilder) registerChangeOperation(address string, change map[string]
 			"%w: the resource %s has the actions %s",
 			ErrPlanFormat,
 			ident.Echo(address),
-			ident.Echo(strings.Join(actions, ",")),
+			ident.Echo(strings.Join(actions[:min(len(actions), maxEchoedActions)], ",")),
 		)
 	}
 
@@ -834,13 +838,20 @@ func (b *planBuilder) registerConfiguration(configuration any) error {
 		return fmt.Errorf("%w: provider_config is not an object", ErrPlanFormat)
 	}
 
-	for key := range providers {
-		address, err := b.providerAddress(key)
+	for key, value := range providers {
+		// A value that is not an object is refused by applyConfiguration.
+		var moduleAddress any
+
+		if provider, isObject := value.(map[string]any); isObject {
+			moduleAddress = provider["module_address"]
+		}
+
+		ref, err := b.providerAddress(key, moduleAddress)
 		if err != nil {
 			return err
 		}
 
-		b.known[address] = struct{}{}
+		b.known[ref.address] = struct{}{}
 	}
 
 	module, ok := optionalObject(config["root_module"])
@@ -951,12 +962,12 @@ func (b *planBuilder) applyConfiguration(configuration any) error {
 			return fmt.Errorf("%w: a provider configuration is not an object", ErrPlanFormat)
 		}
 
-		address, err := b.providerAddress(key)
+		ref, err := b.providerAddress(key, provider["module_address"])
 		if err != nil {
 			return err
 		}
 
-		b.applyProvider(address, provider)
+		b.applyProvider(ref.address, ref.prefix, provider)
 	}
 
 	module, ok := optionalObject(config["root_module"])
@@ -969,7 +980,7 @@ func (b *planBuilder) applyConfiguration(configuration any) error {
 
 // applyProvider adds the edges of one provider configuration and the read of
 // each resource that it reads.
-func (b *planBuilder) applyProvider(address string, provider map[string]any) {
+func (b *planBuilder) applyProvider(address, prefix string, provider map[string]any) {
 	references, ok := collectReferences(provider["expressions"], 0)
 	if !ok {
 		b.addUnresolved(address)
@@ -978,9 +989,12 @@ func (b *planBuilder) applyProvider(address string, provider map[string]any) {
 	}
 
 	// A reference that the decoder cannot resolve makes the provider
-	// unprovable, in the same way as for a resource. A root var.* reference
-	// reads no resource, so it is ignored and the provider stays provable.
-	if b.applyReferences("", []string{address}, references) {
+	// unprovable, in the same way as for a resource. The provider reads at the
+	// prefix of its module. A var.* reference reads no resource, so it is
+	// ignored and the provider stays provable. In a module, the value of the
+	// variable comes from the module call, and addModuleCallMarker marks the
+	// call unresolved when an input is not a literal.
+	if b.applyReferences(prefix, []string{address}, references) {
 		b.addUnresolved(address)
 	}
 }
@@ -1122,8 +1136,11 @@ func (b *planBuilder) addModuleCallMarker(callPrefix string, call map[string]any
 		return nil
 	}
 
+	// Any input that is not resolved marks the call: a resource, a local value
+	// or an output of another module. A literal input and a var.* of the root
+	// module read no resource, so they do not mark it.
 	for _, reference := range references {
-		if _, state := resolveReference(reference); state == referenceResource {
+		if _, state := resolveReference(reference); state != referenceIgnored {
 			b.addUnresolved(callPrefix)
 
 			return nil
@@ -1659,14 +1676,56 @@ func (b *planBuilder) textList(value any, valid func(string) bool) ([]string, bo
 	return out, true
 }
 
-// providerAddress returns the address of one provider configuration. It
-// refuses a key that is not a valid token, and it charges the bytes of the key.
-func (b *planBuilder) providerAddress(key string) (string, error) {
+// providerRef is the graph address of a provider and the address of its module.
+type providerRef struct {
+	address string
+	prefix  string
+}
+
+// providerAddress returns the address of one provider configuration and the
+// prefix of its module. The key is "aws" or "aws.alias" in the root module,
+// and "module.child:aws" in a module. The module comes from module_address
+// when the plan gives it, and from the part of the key before the colon. The
+// two must agree. The address has the form of the plan graph, for example
+// "module.child.provider.aws". It refuses a key that is not a valid token and
+// a module that is not valid, and it charges the bytes of the key.
+func (b *planBuilder) providerAddress(key string, moduleAddress any) (providerRef, error) {
 	if !b.tokenOK(key) {
-		return "", fmt.Errorf("%w: the provider key %s is not valid", ErrPlanFormat, ident.Echo(key))
+		return providerRef{}, fmt.Errorf("%w: the provider key %s is not valid", ErrPlanFormat, ident.Echo(key))
 	}
 
-	return "provider." + key, nil
+	prefix, name, hasModule := strings.Cut(key, ":")
+	if !hasModule {
+		prefix, name = "", key
+	}
+
+	if moduleAddress != nil {
+		module, ok := b.addressText(moduleAddress)
+		if !ok || !reviewrequest.IsPlanModuleAddress(module) || (prefix != "" && prefix != module) {
+			return providerRef{}, fmt.Errorf(
+				"%w: the module of the provider %s is not valid",
+				ErrPlanFormat,
+				ident.Echo(key),
+			)
+		}
+
+		prefix = module
+	}
+
+	if hasModule && !reviewrequest.IsPlanModuleAddress(prefix) {
+		return providerRef{}, fmt.Errorf(
+			"%w: the module of the provider %s is not valid",
+			ErrPlanFormat,
+			ident.Echo(key),
+		)
+	}
+
+	address, ok := b.joinAddress(prefix, "provider."+name)
+	if !ok || !reviewrequest.IsPlanAddress(address) {
+		return providerRef{}, fmt.Errorf("%w: the provider key %s is not valid", ErrPlanFormat, ident.Echo(key))
+	}
+
+	return providerRef{address: address, prefix: prefix}, nil
 }
 
 // tokenOK reports whether s is a valid token, and it charges the bytes of s.

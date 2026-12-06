@@ -31,6 +31,11 @@ func listEntries() map[string]string {
 		"two dots":                 `["aws_instance..a"]`,
 		"an entry that is no text": `[42]`,
 		"a space":                  `["aws_instance.a b"]`,
+		// The reference grammar accepts these two, and the address grammar
+		// refuses them.
+		"a colon":              `["a:b"]`,
+		"a slash":              `["x/y"]`,
+		"a colon after a name": `["aws_instance.a:b"]`,
 	}
 }
 
@@ -169,5 +174,132 @@ func TestDecodeProviderWithNoReferenceIsProvable(t *testing.T) {
 
 	if graph := decodePlan(t, plan); !graph.Provable() {
 		t.Fatal("Provable() = false, want true: the provider has no reference")
+	}
+}
+
+// moduleProviderPlan builds a plan with a provider of the module "child" that
+// reads var.region, and a call of that module with the input that the test
+// gives. key and moduleAddress are the key of the provider and its
+// module_address.
+func moduleProviderPlan(key, moduleAddress, input string) string {
+	return `{"format_version": "1.0", "resource_changes": [
+	{"address": "aws_instance.a", "mode": "managed", "change": {"actions": ["delete", "create"]}}],
+	"configuration": {"provider_config": {"` + key + `": {` + moduleAddress +
+		`"expressions": {"region": {"references": ["var.region"]}}}},
+	"root_module": {"module_calls": {"child": {"expressions": {"region": ` + input + `}, "module": {}}}}}}`
+}
+
+// TestDecodeModuleProviderReadsThroughTheCall sends a provider of a module
+// that reads var.region. The call gives the value. Only a literal input keeps
+// the plan provable: each other input can read a resource, so the call is
+// unresolved.
+func TestDecodeModuleProviderReadsThroughTheCall(t *testing.T) {
+	t.Parallel()
+
+	inputs := map[string]bool{
+		`{"references": ["local.x"]}`:           false,
+		`{"references": ["module.other.out"]}`:  false,
+		`{"references": ["aws_instance.a.id"]}`: false,
+		`{"references": ["data.aws_x.y.id"]}`:   false,
+		`{"references": ["var.region"]}`:        true,
+		`{"constant_value": "us-east-1"}`:       true,
+	}
+
+	places := map[string]string{
+		"a key with a module":           `module.child:aws`,
+		"a key with a module and alias": `module.child:aws.west`,
+	}
+
+	for placeName, key := range places {
+		for input, provable := range inputs {
+			t.Run(placeName+" with "+input, func(t *testing.T) {
+				t.Parallel()
+
+				plan := moduleProviderPlan(key, `"module_address": "module.child", `, input)
+
+				graph := decodePlan(t, plan)
+				if got := graph.Provable(); got != provable {
+					t.Fatalf("Provable() = %v, want %v", got, provable)
+				}
+			})
+		}
+	}
+}
+
+// TestDecodeModuleProviderWithoutModuleAddress sends a provider of a module
+// whose plan gives only the key. The module comes from the key.
+func TestDecodeModuleProviderWithoutModuleAddress(t *testing.T) {
+	t.Parallel()
+
+	for input, provable := range map[string]bool{
+		`{"references": ["local.x"]}`:     false,
+		`{"constant_value": "us-east-1"}`: true,
+	} {
+		t.Run(input, func(t *testing.T) {
+			t.Parallel()
+
+			plan := moduleProviderPlan(`module.child:aws`, ``, input)
+
+			graph := decodePlan(t, plan)
+			if got := graph.Provable(); got != provable {
+				t.Fatalf("Provable() = %v, want %v", got, provable)
+			}
+		})
+	}
+}
+
+// TestDecodeModuleProviderThatReadsAResourceDecodes sends a provider of a
+// module that reads a resource of that module, with a key that holds a colon.
+// The plan must decode, and the plan is not provable.
+func TestDecodeModuleProviderThatReadsAResourceDecodes(t *testing.T) {
+	t.Parallel()
+
+	plan := `{"format_version": "1.0", "resource_changes": [
+	{"address": "module.child.aws_instance.a", "mode": "managed", "change": {"actions": ["delete", "create"]}}],
+	"configuration": {"provider_config": {"module.child:aws": {"module_address": "module.child",
+	"expressions": {"region": {"references": ["aws_instance.a.id"]}}}},
+	"root_module": {"module_calls": {"child": {"module": {"resources": [{"address": "aws_instance.a"}]}}}}}}`
+
+	graph := decodePlan(t, plan)
+	if graph.Provable() {
+		t.Fatal("Provable() = true, want false: the provider reads a resource")
+	}
+}
+
+// TestDecodeRefusesAHostileProviderModule sends a module that is not valid,
+// or that does not match the key, to the provider configuration.
+func TestDecodeRefusesAHostileProviderModule(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]string{
+		"a key with a module that is no module": `{"provider_config": {"aws_instance.a:aws": {"expressions": {}}}}`,
+		"a key with an empty module":            `{"provider_config": {":aws": {"expressions": {}}}}`,
+		"a key with a hidden module":            `{"provider_config": {"module.a\u202eb:aws": {"expressions": {}}}}`,
+		"a key with two colons":                 `{"provider_config": {"module.a:aws:b": {"expressions": {}}}}`,
+		"a key with a long module": `{"provider_config": {"module.` + strings.Repeat(
+			"a",
+			600,
+		) + `:aws": {"expressions": {}}}}`,
+		"a module_address that is no module": `{"provider_config": {"aws": {"module_address": "aws_instance.a", "expressions": {}}}}`,
+		"a module_address that is no text":   `{"provider_config": {"aws": {"module_address": 42, "expressions": {}}}}`,
+		"a module_address with two dots":     `{"provider_config": {"aws": {"module_address": "module..a", "expressions": {}}}}`,
+		"a module_address of 256 KiB": `{"provider_config": {"aws": {"module_address": "module.` + strings.Repeat(
+			"a",
+			longText,
+		) + `", "expressions": {}}}}`,
+		"a module_address that differs": `{"provider_config": {"module.a:aws": {"module_address": "module.b", "expressions": {}}}}`,
+	}
+
+	for name, configuration := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			plan := `{"format_version": "1.0", "configuration": ` + configuration + `}`
+
+			_, err := tofuplan.Decode(strings.NewReader(plan), tofuplan.MaxPlanBytes)
+			if !errors.Is(err, tofuplan.ErrPlanFormat) {
+				t.Fatalf("Decode() error = %v, want ErrPlanFormat", err)
+			}
+		})
 	}
 }

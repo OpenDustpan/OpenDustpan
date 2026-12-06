@@ -201,13 +201,20 @@ func TestInstanceKeyJoinIsChecked(t *testing.T) {
 }
 
 // TestReferenceJoinIsChecked sends a reference that is valid alone and too
-// long with its module prefix. It must stay unresolved and add no edge.
+// long with its module prefix. joinAddress refuses the join, and the
+// reference stays unresolved with no edge. The check in applyReference is a
+// second layer: closureTargets would also find no target for a join that is
+// too long, so only the row of joinAddress fails when the join check goes.
 func TestReferenceJoinIsChecked(t *testing.T) {
 	t.Parallel()
 
 	b := largeBuilder("aws_instance.b")
 	prefix := "module." + strings.Repeat("m", 300)
 	reference := "aws_instance." + strings.Repeat("a", 300)
+
+	if joined, ok := b.joinAddress(prefix, reference); ok || joined != "" {
+		t.Fatalf("joinAddress() = %.20q, %v, want an empty text and false: the join is too long", joined, ok)
+	}
 
 	if !b.applyReference(prefix, []string{"aws_instance.b[0]"}, reference) {
 		t.Fatal("applyReference() = false, want true: the joined address is too long")
