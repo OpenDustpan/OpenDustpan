@@ -37,7 +37,7 @@ type pgTxQuerier struct {
 
 // Exec implements devstrip.Querier.
 func (q pgTxQuerier) Exec(ctx context.Context, query string, args ...any) (int64, error) {
-	tag, err := q.tx.Exec(ctx, devstrip.Rebind(query), args...)
+	tag, err := statementOf(devstrip.Rebind(query)).exec(ctx, q.tx, args...)
 	if err != nil {
 		return 0, fmt.Errorf("run a statement on the staging schema: %w", err)
 	}
@@ -49,7 +49,7 @@ func (q pgTxQuerier) Exec(ctx context.Context, query string, args ...any) (int64
 //
 //nolint:ireturn // The Querier port returns the Rows interface.
 func (q pgTxQuerier) Query(ctx context.Context, query string, args ...any) (devstrip.Rows, error) {
-	rows, err := q.tx.Query(ctx, devstrip.Rebind(query), args...)
+	rows, err := statementOf(devstrip.Rebind(query)).query(ctx, q.tx, args...)
 	if err != nil {
 		return nil, fmt.Errorf("run a query on the staging schema: %w", err)
 	}
@@ -80,11 +80,11 @@ func readWriteOpts() pgx.TxOptions {
 func setSearchPath(ctx context.Context, tx pgx.Tx, schema string) (string, error) {
 	var previous string
 
-	if err := tx.QueryRow(ctx, "SELECT current_setting('search_path')").Scan(&previous); err != nil {
+	if err := statementOf("SELECT current_setting('search_path')").queryRow(ctx, tx).Scan(&previous); err != nil {
 		return "", fmt.Errorf("read the search path: %w", backup.ErrExportRead)
 	}
 
-	if _, err := tx.Exec(ctx, "SELECT set_config('search_path', $1, true)", pgIdent(schema)); err != nil {
+	if _, err := statementOf("SELECT set_config('search_path', $1, true)").exec(ctx, tx, pgIdent(schema)); err != nil {
 		return "", fmt.Errorf("set the staging search path: %w", backup.ErrExportRead)
 	}
 
@@ -93,7 +93,7 @@ func setSearchPath(ctx context.Context, tx pgx.Tx, schema string) (string, error
 
 // restoreSearchPath sets the search path of tx back to previous.
 func restoreSearchPath(ctx context.Context, tx pgx.Tx, previous string) error {
-	if _, err := tx.Exec(ctx, "SELECT set_config('search_path', $1, true)", previous); err != nil {
+	if _, err := statementOf("SELECT set_config('search_path', $1, true)").exec(ctx, tx, previous); err != nil {
 		return fmt.Errorf("restore the search path: %w", backup.ErrExportRead)
 	}
 
@@ -178,7 +178,7 @@ func (s *Store) stripSchema(
 func checkSwapDev(ctx context.Context, tx pgx.Tx, staging string) error {
 	var raw pgtype.Text
 
-	if err := tx.QueryRow(ctx, `SELECT kind FROM installation WHERE id = 1`).Scan(&raw); err != nil {
+	if err := statementOf(`SELECT kind FROM installation WHERE id = 1`).queryRow(ctx, tx).Scan(&raw); err != nil {
 		return fmt.Errorf("apply staged data: read the live installation kind: %w", installation.ErrUnavailable)
 	}
 

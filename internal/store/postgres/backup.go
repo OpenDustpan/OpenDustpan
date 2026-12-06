@@ -1484,7 +1484,7 @@ func (s *Store) createStagingSchema(ctx context.Context, staging string) error {
 		// that moves the installation table makes it, and a later migration
 		// that changes a control table finds the table through it.
 		path := pgIdent(staging) + ", " + pgIdent(staging+"_control")
-		if _, err := tx.Exec(ctx, "SET LOCAL search_path TO "+path); err != nil {
+		if _, err := statementOf("SET LOCAL search_path TO "+path).exec(ctx, tx); err != nil {
 			return fmt.Errorf("set staging search path: %w", err)
 		}
 
@@ -1493,14 +1493,14 @@ func (s *Store) createStagingSchema(ctx context.Context, staging string) error {
 			name    TEXT   NOT NULL
 		)`
 
-		if _, err := tx.Exec(ctx, createMigrations); err != nil {
+		if _, err := statementOf(createMigrations).exec(ctx, tx); err != nil {
 			return fmt.Errorf("create staging schema_migrations: %w", err)
 		}
 
 		for _, m := range all {
 			// No arguments, so pgx uses the simple protocol, which allows
 			// several statements, as the migration runner does.
-			if _, err := tx.Exec(ctx, m.SQL); err != nil {
+			if _, err := statementOf(m.SQL).exec(ctx, tx); err != nil {
 				return fmt.Errorf("build staging schema at migration %s: %w", m.Name, err)
 			}
 
@@ -1786,7 +1786,7 @@ func checkStagedBlobRefs(staged, want []backup.BlobRef) error {
 // of a schema change.
 func (s *Store) createSchema(ctx context.Context, name string) error {
 	return s.inLongTx(ctx, schemaBound(), defaultTx(), func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "CREATE SCHEMA "+pgIdent(name)); err != nil {
+		if _, err := statementOf("CREATE SCHEMA "+pgIdent(name)).exec(ctx, tx); err != nil {
 			return fmt.Errorf("create schema: %w", err)
 		}
 
@@ -1804,11 +1804,15 @@ func (s *Store) dropStagingSchema(ctx context.Context, staging string) error {
 	}
 
 	return s.inLongTx(ctx, schemaBound(), defaultTx(), func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "DROP SCHEMA IF EXISTS "+pgIdent(staging)+" CASCADE"); err != nil {
+		if _, err := statementOf("DROP SCHEMA IF EXISTS "+pgIdent(staging)+" CASCADE").exec(ctx, tx); err != nil {
 			return fmt.Errorf("drop staging schema: %w", err)
 		}
 
-		if _, err := tx.Exec(ctx, "DROP SCHEMA IF EXISTS "+pgIdent(staging+"_control")+" CASCADE"); err != nil {
+		stmt := statementOf(
+			"DROP SCHEMA IF EXISTS " + pgIdent(staging+"_control") + " CASCADE",
+		)
+
+		if _, err := stmt.exec(ctx, tx); err != nil {
 			return fmt.Errorf("drop staging control schema: %w", err)
 		}
 

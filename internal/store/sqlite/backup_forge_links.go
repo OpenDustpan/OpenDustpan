@@ -45,8 +45,9 @@ func sqliteForgeLinkBackupTables() []sqliteBackupTable {
 // Defense in depth: the store checks a row again when it reads it. This check
 // stays so that a bad row fails the restore and does not wait for a reader.
 func checkStagedForgeLinks(ctx context.Context, conn *sql.DB) (err error) {
-	links, queryErr := conn.QueryContext(ctx,
-		`SELECT kind, host, account_id, login, principal_id, linked_at_ms FROM forge_account_links`)
+	links, queryErr := statementOf(
+		`SELECT kind, host, account_id, login, principal_id, linked_at_ms FROM forge_account_links`,
+	).query(ctx, conn)
 	if queryErr != nil {
 		return fmt.Errorf("read staged Git host account links: %w", backup.ErrExportRead)
 	}
@@ -80,11 +81,8 @@ func checkStagedForgeLinks(ctx context.Context, conn *sql.DB) (err error) {
 
 // checkStagedForgeRequests checks each link request of a staged backup.
 func checkStagedForgeRequests(ctx context.Context, conn *sql.DB) (err error) {
-	rows, queryErr := conn.QueryContext(
-		ctx,
-		`SELECT token_sha256, principal_id, created_at_ms, expires_at_ms, proved_kind,
-proved_host, proved_account_id, proved_login, proved_delivery_id, proved_at_ms, used_at_ms FROM forge_link_requests`,
-	)
+	rows, queryErr := statementOf(`SELECT token_sha256, principal_id, created_at_ms, expires_at_ms, proved_kind,
+proved_host, proved_account_id, proved_login, proved_delivery_id, proved_at_ms, used_at_ms FROM forge_link_requests`).query(ctx, conn)
 	if queryErr != nil {
 		return fmt.Errorf("read staged link requests: %w", backup.ErrExportRead)
 	}

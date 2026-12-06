@@ -11,7 +11,7 @@
 # nilaway and govulncheck need no install: the targets build the pinned versions below
 # (govulncheck with go run, nilaway with go install into NILAWAY_BIN_DIR).
 
-.PHONY: cover regenerate-baseline release-record-check release-build release-verify ai-pr-spec-check pin-frozen files-check ignored-check check fmt lint subtestcheck nolint-check nilaway vuln semgrep trivy trivy-canary trufflehog licenses docs-lint openspec-validate adr-index adr-decisions chart-lint test test-changed test-nocache test-notify test-postgres test-s3 bench bench-s3 bench-s3-protocol load e2e e2e-report-checks docs-commands-check e2e-ha upgrade-test mixed-version-test crash-test soak faults generate build build-launcher image-smoke compose-smoke demo checks-agent clients-conformance clients-generate clients-check clients-ts-test pr-body-check change-archived-check test-docs
+.PHONY: lint-raw-sql-fixture coverregenerate-baseline release-record-check release-build release-verify ai-pr-spec-check pin-frozen files-check ignored-check check fmt lint subtestcheck nolint-check nilaway vuln semgrep trivy trivy-canary trufflehog licenses docs-lint openspec-validate adr-index adr-decisions chart-lint test test-changed test-nocache test-notify test-postgres test-s3 bench bench-s3 bench-s3-protocol load e2e e2e-report-checks docs-commands-check e2e-ha upgrade-test mixed-version-test crash-test soak faults generate build build-launcher image-smoke compose-smoke demo checks-agent clients-conformance clients-generate clients-check clients-ts-test pr-body-check change-archived-check test-docs
 
 check: lint subtestcheck lint-journal-build nilaway vuln semgrep trivy trufflehog licenses docs-lint openspec-validate release-record-check pin-frozen files-check ignored-check test bench journal-guard journal-test ## Everything CI checks.
 
@@ -31,6 +31,18 @@ lint: ## Strict lint, tidy and generated-code checks for Go.
 	python3 -I scripts/cover-summary.py --selftest
 	python3 -I scripts/code-tools-hook.py --selftest
 	golangci-lint run ./...
+	$(MAKE) lint-raw-sql-fixture
+
+# The fixture in testdata/lint-raw-sql runs raw SQL on each handle that the
+# rule of .golangci.yml refuses. The linter must report one finding for each of
+# its 5 calls, or the rule does not work. golangci-lint run ./... skips the
+# fixture, because Go tools skip a testdata directory.
+lint-raw-sql-fixture: ## The lint rule for raw SQL must flag each call of testdata/lint-raw-sql, or the rule is not trusted.
+	@found=$$(golangci-lint run ./testdata/lint-raw-sql/ 2>&1 | grep -c 'forbidden because "Run SQL through a statement'); \
+	if [ "$$found" -ne 5 ]; then \
+		echo "lint-raw-sql-fixture: the linter found $$found of the 5 raw SQL calls of testdata/lint-raw-sql"; exit 1; \
+	fi; \
+	echo "lint-raw-sql-fixture: the linter found all 5 raw SQL calls"
 
 subtestcheck: ## Report a t.Error or t.Fatal that follows a parallel t.Run and reads a variable that the subtest writes.
 	go run ./cmd/subtestcheck .

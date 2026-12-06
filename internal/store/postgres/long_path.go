@@ -181,7 +181,7 @@ func setLocalBounds(ctx context.Context, tx pgx.Tx, bound longBound) error {
 	statement := strconv.FormatInt(bound.statement.Milliseconds(), 10)
 	idle := strconv.FormatInt(bound.idle.Milliseconds(), 10)
 
-	if _, err := tx.Exec(ctx, query, statement, idle); err != nil {
+	if _, err := statementOf(query).exec(ctx, tx, statement, idle); err != nil {
 		return fmt.Errorf("set the bounds of the %s: %w", bound.name, translate(err))
 	}
 

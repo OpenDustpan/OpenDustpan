@@ -18,9 +18,7 @@ import (
 // of the removal as no marker. This check stays so that a restore never
 // brings in a marker that silences the alert.
 func checkStagedRemovalAlerts(ctx context.Context, conn *sql.DB, restoreAt time.Time) (err error) {
-	rows, err := conn.QueryContext(
-		ctx, `SELECT source_kind, source_id, alerted_at_ms FROM member_removal_alerts`,
-	)
+	rows, err := statementOf(`SELECT source_kind, source_id, alerted_at_ms FROM member_removal_alerts`).query(ctx, conn)
 	if err != nil {
 		return fmt.Errorf("read staged removal alert markers: %w", backup.ErrExportRead)
 	}

@@ -21,7 +21,7 @@ import (
 // bring in a value that one of those layers refuses; it does not rely on any of
 // them.
 func checkStagedStackTags(ctx context.Context, conn *sql.DB) error {
-	rows, err := conn.QueryContext(ctx, `SELECT stack_id, name, value FROM stack_tags`)
+	rows, err := statementOf(`SELECT stack_id, name, value FROM stack_tags`).query(ctx, conn)
 	if err != nil {
 		return fmt.Errorf("read staged stack tags: %w", backup.ErrExportRead)
 	}

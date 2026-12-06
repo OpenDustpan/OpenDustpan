@@ -87,7 +87,7 @@ func checkStagedJobs(ctx context.Context, conn *sql.DB) error {
 j.current_operation, j.idempotency_key, j.version, j.body, j.created_at_ms, j.updated_at_ms, j.state_changed_at_ms
 FROM jobs AS j LEFT JOIN namespaces AS n ON n.id = j.namespace_id`
 
-	rows, err := conn.QueryContext(ctx, query)
+	rows, err := statementOf(query).query(ctx, conn)
 	if err != nil {
 		return fmt.Errorf("read staged jobs: %w", backup.ErrExportRead)
 	}

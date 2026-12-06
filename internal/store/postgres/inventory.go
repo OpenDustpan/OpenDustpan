@@ -297,7 +297,7 @@ func queryDeletedPage(ctx context.Context, tx pgx.Tx, q inventory.DeletedQuery) 
 
 	var total int
 
-	count := tx.QueryRow(ctx, "SELECT COUNT(*) FROM inventory_deleted WHERE "+where, args...)
+	count := statementOf("SELECT COUNT(*) FROM inventory_deleted WHERE "+where).queryRow(ctx, tx, args...)
 	if err := count.Scan(&total); err != nil {
 		return inventory.DeletedPage{}, fmt.Errorf("count deleted inventory: %w", err)
 	}
@@ -312,10 +312,10 @@ func queryDeletedPage(ctx context.Context, tx pgx.Tx, q inventory.DeletedQuery) 
 	size := q.PageSize()
 	args = append(args, size+1)
 
-	rows, err := tx.Query(ctx,
+	rows, err := statementOf(
 		"SELECT namespace, tool, unit_id, name, deleted_at_ms, purge_after_ms FROM inventory_deleted WHERE "+
 			where+fmt.Sprintf(` ORDER BY tool COLLATE "C", name COLLATE "C", unit_id COLLATE "C" LIMIT $%d`, len(args)),
-		args...)
+	).query(ctx, tx, args...)
 	if err != nil {
 		return inventory.DeletedPage{}, fmt.Errorf("select deleted inventory: %w", err)
 	}

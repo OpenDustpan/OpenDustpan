@@ -40,7 +40,7 @@ func checkStagedDriftResults(ctx context.Context, conn *sql.DB) error {
 	const query = `SELECT d.unit_id, n.name, d.tool, d.job_id, d.status, d.checked_at_ms, d.truncated, d.resources_json
 FROM drift_results AS d LEFT JOIN namespaces AS n ON n.id = d.namespace_id`
 
-	rows, err := conn.QueryContext(ctx, query)
+	rows, err := statementOf(query).query(ctx, conn)
 	if err != nil {
 		return fmt.Errorf("read staged drift results: %w", backup.ErrExportRead)
 	}

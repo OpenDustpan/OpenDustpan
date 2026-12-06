@@ -252,7 +252,7 @@ func breakGlassNamespaceScopes(ctx context.Context, tx *sql.Tx, schema breakGlas
 			string(schema), principal.ErrBreakGlassUnavailable)
 	}
 
-	rows, err := tx.QueryContext(ctx, text)
+	rows, err := statementOf(text).query(ctx, tx)
 	if err != nil {
 		return nil, fmt.Errorf("list the namespaces of the break-glass accounts: %w: %w",
 			principal.ErrBreakGlassUnavailable, err)

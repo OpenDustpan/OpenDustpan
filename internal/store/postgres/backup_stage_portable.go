@@ -95,28 +95,28 @@ func (s *Store) loadPortableStaging(
 	ctx context.Context, schema string, open backup.PortableOpener, index map[string]backup.PortableFile,
 ) error {
 	clearErr := s.inLongTx(ctx, backupBound(), readWriteTx(), func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "SET LOCAL search_path TO "+pgIdent(schema)); err != nil {
+		if _, err := statementOf("SET LOCAL search_path TO "+pgIdent(schema)).exec(ctx, tx); err != nil {
 			return fmt.Errorf("set staging search path: %w", backup.ErrExportRead)
 		}
 
 		// The migration seeds the token policy row too (ADR 53).
-		if _, err := tx.Exec(ctx, `DELETE FROM access_token_policy`); err != nil {
+		if _, err := statementOf(`DELETE FROM access_token_policy`).exec(ctx, tx); err != nil {
 			return fmt.Errorf("clear staged token policy: %w", backup.ErrCorrupt)
 		}
 
 		// The migration seeds the session policy row too.
-		if _, err := tx.Exec(ctx, `DELETE FROM session_policy`); err != nil {
+		if _, err := statementOf(`DELETE FROM session_policy`).exec(ctx, tx); err != nil {
 			return fmt.Errorf("clear staged session policy: %w", backup.ErrCorrupt)
 		}
 
 		// The migration seeds the housekeeping principals and their grants on
 		// the installation. The backup holds its own rows of both tables, so
 		// the seeded ones go first.
-		if _, err := tx.Exec(ctx, `DELETE FROM grants`); err != nil {
+		if _, err := statementOf(`DELETE FROM grants`).exec(ctx, tx); err != nil {
 			return fmt.Errorf("clear staged grants: %w", backup.ErrExportRead)
 		}
 
-		if _, err := tx.Exec(ctx, `DELETE FROM principals`); err != nil {
+		if _, err := statementOf(`DELETE FROM principals`).exec(ctx, tx); err != nil {
 			return fmt.Errorf("clear staged principals: %w", backup.ErrExportRead)
 		}
 
@@ -193,11 +193,11 @@ func (s *Store) insertPortableBatch(
 	ctx context.Context, schema string, table backup.PortableTable, rows [][]any,
 ) error {
 	return s.inLongTx(ctx, backupBound(), readWriteTx(), func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "SET LOCAL search_path TO "+pgIdent(schema)); err != nil {
+		if _, err := statementOf("SET LOCAL search_path TO "+pgIdent(schema)).exec(ctx, tx); err != nil {
 			return fmt.Errorf("set staging search path: %w", backup.ErrExportRead)
 		}
 
-		if _, err := tx.Exec(ctx, insertPortableSQL(table, len(rows)), flattenRows(rows)...); err != nil {
+		if _, err := statementOf(insertPortableSQL(table, len(rows))).exec(ctx, tx, flattenRows(rows)...); err != nil {
 			return fmt.Errorf("load rows of table %q: %w", table.Table, backup.ErrCorrupt)
 		}
 

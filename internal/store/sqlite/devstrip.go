@@ -41,7 +41,7 @@ type sqlTxQuerier struct {
 
 // Exec implements devstrip.Querier.
 func (q sqlTxQuerier) Exec(ctx context.Context, query string, args ...any) (int64, error) {
-	res, err := q.tx.ExecContext(ctx, query, args...)
+	res, err := statementOf(query).exec(ctx, q.tx, args...)
 	if err != nil {
 		return 0, fmt.Errorf("run a statement on the staged file: %w", err)
 	}
@@ -58,7 +58,7 @@ func (q sqlTxQuerier) Exec(ctx context.Context, query string, args ...any) (int6
 //
 //nolint:ireturn,rowserrcheck // The Querier port returns the Rows interface, and the caller checks Rows.Err.
 func (q sqlTxQuerier) Query(ctx context.Context, query string, args ...any) (devstrip.Rows, error) {
-	rows, err := q.tx.QueryContext(ctx, query, args...)
+	rows, err := statementOf(query).query(ctx, q.tx, args...)
 	if err != nil {
 		return nil, fmt.Errorf("query the staged file: %w", err)
 	}

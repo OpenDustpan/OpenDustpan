@@ -70,7 +70,7 @@ FROM unmanaged_targets AS t
 LEFT JOIN namespaces AS n ON n.id = t.namespace_id
 LEFT JOIN runner_pools AS p ON p.id = t.pool_id`
 
-	rows, err := conn.QueryContext(ctx, query)
+	rows, err := statementOf(query).query(ctx, conn)
 	if err != nil {
 		return fmt.Errorf("read staged sweep targets: %w", backup.ErrExportRead)
 	}
@@ -145,7 +145,7 @@ func checkStagedUnmanagedScans(ctx context.Context, conn *sql.DB) error {
 s.counts_json, s.report_key, s.created_at_ms, s.ended_at_ms
 FROM unmanaged_scans AS s LEFT JOIN namespaces AS n ON n.id = s.namespace_id`
 
-	rows, err := conn.QueryContext(ctx, query)
+	rows, err := statementOf(query).query(ctx, conn)
 	if err != nil {
 		return fmt.Errorf("read staged sweeps: %w", backup.ErrExportRead)
 	}

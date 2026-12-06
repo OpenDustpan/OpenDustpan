@@ -271,7 +271,7 @@ func restoreUnitState(ctx context.Context, tx pgx.Tx, live string) error {
 		" WHERE v.stack_id = c.stack_id)" + update
 
 	for _, stmt := range []string{workspaces, stacks} {
-		if _, err := tx.Exec(ctx, stmt); err != nil {
+		if _, err := statementOf(stmt).exec(ctx, tx); err != nil {
 			return fmt.Errorf("derive unit state: %w", err)
 		}
 	}

@@ -19,7 +19,7 @@ import (
 // backup fails before the restore changes the live database, and it does not
 // rely on the constraint.
 func checkStagedGrantIDs(ctx context.Context, conn *sql.DB) (err error) {
-	rows, queryErr := conn.QueryContext(ctx, `SELECT id FROM grants`)
+	rows, queryErr := statementOf(`SELECT id FROM grants`).query(ctx, conn)
 	if queryErr != nil {
 		return fmt.Errorf("read staged grant IDs: %w", backup.ErrExportRead)
 	}

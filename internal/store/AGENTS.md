@@ -11,6 +11,12 @@ These rules add to the rules in the root `AGENTS.md`. They do not replace them.
   never at the end of the file: next to the queries of its area, in the name
   order of those queries. Do not sort the existing blocks.
 - Write dynamic queries by hand in the adapter. Use placeholders only.
+- Run hand-written SQL only through a statement: `statementOf(text).exec`,
+  `.query` or `.queryRow` (`statement.go` of each dialect). A statement counts
+  the placeholders of the text against the arguments of the call and refuses a
+  call that does not match. `golangci-lint` refuses `Exec`, `Query` and
+  `QueryRow` on `*sql.DB`, `*sql.Tx`, `*sql.Conn`, `pgx.Tx` and
+  `*pgxpool.Pool` outside a test. Put a fixed query in `queries.sql` instead.
 
 ## Schema
 

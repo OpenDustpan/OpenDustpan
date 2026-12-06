@@ -298,7 +298,7 @@ func readJournal(ctx context.Context, tx *sql.Tx) ([]maintenance.Revocation, err
 	const query = `SELECT id, kind, target, end_reason, actor, object, at_ms
 FROM main.maintenance_revocations ORDER BY id`
 
-	rows, err := tx.QueryContext(ctx, query)
+	rows, err := statementOf(query).query(ctx, tx)
 	if err != nil {
 		return nil, fmt.Errorf("read revocation journal: %w", err)
 	}
@@ -412,7 +412,7 @@ func applyReplayPlan(ctx context.Context, tx *sql.Tx, r maintenance.Revocation, 
 			return false, fmt.Errorf("replay revocation %d (%s): %w", r.ID, r.Kind, err)
 		}
 
-		res, err := tx.ExecContext(ctx, step.sql, args...)
+		res, err := statementOf(step.sql).exec(ctx, tx, args...)
 		if err != nil {
 			return false, fmt.Errorf("replay revocation %d (%s): %w", r.ID, r.Kind, err)
 		}

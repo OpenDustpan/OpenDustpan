@@ -109,7 +109,7 @@ func (s *Store) queryUnitPage(ctx context.Context, tx *sql.Tx, q inventory.UnitQ
 
 	query, args := unitPageQuery(q)
 
-	rows, err := tx.QueryContext(ctx, query, args...)
+	rows, err := statementOf(query).query(ctx, tx, args...)
 	if err != nil {
 		return nil, fmt.Errorf("select inventory page: %w", err)
 	}
@@ -162,7 +162,7 @@ func namespaceLocked(ctx context.Context, tx *sql.Tx, q inventory.UnitQuery) (bo
 
 	locked := false
 
-	if err := tx.QueryRowContext(ctx, namespaceLockedQuery, q.Namespace.String()).Scan(&locked); err != nil {
+	if err := statementOf(namespaceLockedQuery).queryRow(ctx, tx, q.Namespace.String()).Scan(&locked); err != nil {
 		return false, fmt.Errorf("select namespace manual lock: %w", err)
 	}
 

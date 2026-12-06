@@ -166,35 +166,35 @@ func loadPortableTables(
 ) error {
 	// The migration seeds the installation row. The backup holds its own row, so
 	// the seeded one goes first.
-	if _, err := conn.ExecContext(ctx, `DELETE FROM installation`); err != nil {
+	if _, err := statementOf(`DELETE FROM installation`).exec(ctx, conn); err != nil {
 		return fmt.Errorf("clear staged installation state: %w", backup.ErrExportRead)
 	}
 
 	// The migration seeds the token policy row too (ADR 53).
-	if _, err := conn.ExecContext(ctx, `DELETE FROM access_token_policy`); err != nil {
+	if _, err := statementOf(`DELETE FROM access_token_policy`).exec(ctx, conn); err != nil {
 		return fmt.Errorf("clear staged token policy: %w", backup.ErrExportRead)
 	}
 
 	// The migration seeds the session policy row too.
-	if _, err := conn.ExecContext(ctx, `DELETE FROM session_policy`); err != nil {
+	if _, err := statementOf(`DELETE FROM session_policy`).exec(ctx, conn); err != nil {
 		return fmt.Errorf("clear staged session policy: %w", backup.ErrExportRead)
 	}
 
 	// The migration seeds the housekeeping principals and their grants on the
 	// installation. The backup holds its own rows of both tables, so the seeded
 	// ones go first.
-	if _, err := conn.ExecContext(ctx, `DELETE FROM grants`); err != nil {
+	if _, err := statementOf(`DELETE FROM grants`).exec(ctx, conn); err != nil {
 		return fmt.Errorf("clear staged grants: %w", backup.ErrExportRead)
 	}
 
-	if _, err := conn.ExecContext(ctx, `DELETE FROM principals`); err != nil {
+	if _, err := statementOf(`DELETE FROM principals`).exec(ctx, conn); err != nil {
 		return fmt.Errorf("clear staged principals: %w", backup.ErrExportRead)
 	}
 
 	// The open of the staging file writes the install grants and their audit
 	// entries. The backup holds its own audit entries, so the seeded ones go
 	// first.
-	if _, err := conn.ExecContext(ctx, `DELETE FROM audit_entries`); err != nil {
+	if _, err := statementOf(`DELETE FROM audit_entries`).exec(ctx, conn); err != nil {
 		return fmt.Errorf("clear staged audit entries: %w", backup.ErrExportRead)
 	}
 
@@ -266,7 +266,7 @@ func insertBatch(ctx context.Context, conn *sql.DB, table backup.PortableTable, 
 		}
 	}()
 
-	if _, err := tx.ExecContext(ctx, insertSQL(table, len(rows)), flatten(rows)...); err != nil {
+	if _, err := statementOf(insertSQL(table, len(rows))).exec(ctx, tx, flatten(rows)...); err != nil {
 		return fmt.Errorf("load rows of table %q: %w", table.Table, backup.ErrCorrupt)
 	}
 
@@ -344,7 +344,7 @@ func sqliteValues(table backup.PortableTable, values []any, notNull map[string]b
 // notNullColumns returns the names of the NOT NULL columns of table in the
 // staging database, by portable name.
 func notNullColumns(ctx context.Context, conn *sql.DB, table string) (map[string]bool, error) {
-	rows, err := conn.QueryContext(ctx, `SELECT name, "notnull" FROM pragma_table_info(?)`, table)
+	rows, err := statementOf(`SELECT name, "notnull" FROM pragma_table_info(?)`).query(ctx, conn, table)
 	if err != nil {
 		return nil, fmt.Errorf("read columns of table %q: %w", table, backup.ErrSchemaRead)
 	}

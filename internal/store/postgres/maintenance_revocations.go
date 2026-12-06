@@ -164,7 +164,7 @@ func journalRevocation(ctx context.Context, q *db.Queries, rev revocation, e aud
 // that names the cause: a long snapshot read, for example a backup.
 func lockSwap(ctx context.Context, tx pgx.Tx, live string) error {
 	var previous string
-	if err := tx.QueryRow(ctx, "SELECT current_setting('lock_timeout')").Scan(&previous); err != nil {
+	if err := statementOf("SELECT current_setting('lock_timeout')").queryRow(ctx, tx).Scan(&previous); err != nil {
 		return fmt.Errorf("read lock timeout: %w", err)
 	}
 
@@ -176,7 +176,11 @@ func lockSwap(ctx context.Context, tx pgx.Tx, live string) error {
 		if err == nil {
 			// The attempt set the timeout for this transaction. Put the
 			// earlier value back for the rest of the swap.
-			if _, resetErr := tx.Exec(ctx, "SELECT set_config('lock_timeout', $1, true)", previous); resetErr != nil {
+			stmt := statementOf(
+				"SELECT set_config('lock_timeout', $1, true)",
+			)
+
+			if _, resetErr := stmt.exec(ctx, tx, previous); resetErr != nil {
 				return fmt.Errorf("restore lock timeout: %w", resetErr)
 			}
 
@@ -264,12 +268,12 @@ func tryLockSwap(ctx context.Context, tx pgx.Tx, query string) (err error) {
 
 	timeout := strconv.FormatInt(swapLockTimeout.Milliseconds(), 10) + "ms"
 
-	if _, err = attempt.Exec(ctx, "SELECT set_config('lock_timeout', $1, true)", timeout); err != nil {
+	if _, err = statementOf("SELECT set_config('lock_timeout', $1, true)").exec(ctx, attempt, timeout); err != nil {
 		return fmt.Errorf("set lock timeout: %w", err)
 	}
 
-	if _, err = attempt.Exec(ctx, query); err != nil {
-		return err //nolint:wrapcheck // The caller reads the SQLSTATE.
+	if _, err = statementOf(query).exec(ctx, attempt); err != nil {
+		return err
 	}
 
 	if err = attempt.Commit(ctx); err != nil {
@@ -449,7 +453,7 @@ func readJournal(ctx context.Context, tx pgx.Tx, live string) ([]maintenance.Rev
 		live,
 	) + " ORDER BY id"
 
-	rows, err := tx.Query(ctx, query)
+	rows, err := statementOf(query).query(ctx, tx)
 	if err != nil {
 		return nil, fmt.Errorf("read revocation journal: %w", err)
 	}
@@ -558,7 +562,7 @@ func applyReplayPlan(ctx context.Context, tx pgx.Tx, r maintenance.Revocation, p
 			return false, fmt.Errorf("replay revocation %d (%s): %w", r.ID, r.Kind, err)
 		}
 
-		tag, err := tx.Exec(ctx, step.sql, args...)
+		tag, err := statementOf(step.sql).exec(ctx, tx, args...)
 		if err != nil {
 			return false, fmt.Errorf("replay revocation %d (%s): %w", r.ID, r.Kind, err)
 		}
@@ -585,9 +589,8 @@ func keptBreakGlassEntry(
 		n    int64
 	)
 
-	err := tx.QueryRow(ctx, "SELECT COUNT(*) FROM "+pgIdent(live)+".principals "+
-		"WHERE id = $1 AND break_glass AND deleted_at_ms IS NULL AND disabled_at_ms IS NULL",
-		r.Target).Scan(&n)
+	err := statementOf("SELECT COUNT(*) FROM "+pgIdent(live)+".principals "+
+		"WHERE id = $1 AND break_glass AND deleted_at_ms IS NULL AND disabled_at_ms IS NULL").queryRow(ctx, tx, r.Target).Scan(&n)
 	if err != nil {
 		return none, false, fmt.Errorf("replay revocation %d (%s): %w", r.ID, r.Kind, err)
 	}

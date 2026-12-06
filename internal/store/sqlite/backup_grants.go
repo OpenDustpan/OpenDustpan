@@ -35,7 +35,7 @@ FROM group_members AS m
 JOIN principals AS p ON p.id = m.principal_id
 WHERE p.namespace <> ''`
 
-	rows, queryErr := conn.QueryContext(ctx, query)
+	rows, queryErr := statementOf(query).query(ctx, conn)
 	if queryErr != nil {
 		return fmt.Errorf("read staged memberships: %w", backup.ErrExportRead)
 	}
@@ -108,7 +108,7 @@ LEFT JOIN workspaces AS w ON g.target = 'unit:' || w.id
 LEFT JOIN collections AS c ON g.target = 'collection:' || c.id
 WHERE g.subject_kind = ? AND p.namespace <> ''`
 
-	rows, queryErr := conn.QueryContext(ctx, query, string(access.SubjectPrincipal))
+	rows, queryErr := statementOf(query).query(ctx, conn, string(access.SubjectPrincipal))
 	if queryErr != nil {
 		return fmt.Errorf("read staged grants: %w", backup.ErrExportRead)
 	}

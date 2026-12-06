@@ -307,7 +307,7 @@ func (t *jobTx) Awaiting(ctx context.Context, ns namespace.Name, unitID string) 
 func (t *jobTx) List(ctx context.Context, q jobstore.Query) ([]jobstore.Row, error) {
 	query, args := listJobsQuery(q)
 
-	rows, err := t.tx.QueryContext(ctx, query, args...)
+	rows, err := statementOf(query).query(ctx, t.tx, args...)
 	if err != nil {
 		return nil, fmt.Errorf("select jobs: %w", err)
 	}

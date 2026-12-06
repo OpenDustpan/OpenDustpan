@@ -552,6 +552,19 @@ linters:
         - pattern: ^unicode\.(IsControl|C|Cc|Cf|Other|Zl|Zp|Categories)$
           pkg: ^unicode$
           msg: Call ident.IsHiddenRune, ident.HasHidden or ident.IsHiddenRuneExcept.
+        # Raw SQL is a reviewed exception. A store runs hand-written SQL only
+        # through a statement (statementOf(text).exec, .query, .queryRow), which counts
+        # the placeholders of the text against the arguments of the call. A
+        # fixed query belongs in queries.sql and sqlc.
+        - pattern: ^sql\.(DB|Tx|Conn)\.(Exec|ExecContext|Query|QueryContext|QueryRow|QueryRowContext)$
+          pkg: ^database/sql$
+          msg: Run SQL through a statement (statementOf(text).exec, .query or .queryRow) or a sqlc query, never on the handle.
+        - pattern: ^pgx\.Tx\.(Exec|Query|QueryRow)$
+          pkg: ^github\.com/jackc/pgx/v5$
+          msg: Run SQL through a statement (statementOf(text).exec, .query or .queryRow) or a sqlc query, never on the handle.
+        - pattern: ^pgxpool\.(Pool|Conn)\.(Exec|Query|QueryRow)$
+          pkg: ^github\.com/jackc/pgx/v5/pgxpool$
+          msg: Run SQL through a statement (statementOf(text).exec, .query or .queryRow) or a sqlc query, never on the handle.
       analyze-types: true
 
     funlen:
@@ -775,6 +788,19 @@ linters:
         linters:
           - forbidigo
         text: os\.Exit
+      # A test reads and plants rows through the raw handle of the database
+      # that it tests.
+      - path: _test\.go$
+        linters:
+          - forbidigo
+        text: Run SQL through a statement
+      # The end-to-end suite damages a row of the database of a server under
+      # test, and the S3 benchmark makes its own tables. Neither is a store: they
+      # run no store code, and a statement is a type of a store package.
+      - path: ^(e2e/|cmd/s3bench/)
+        linters:
+          - forbidigo
+        text: Run SQL through a statement
 
 formatters:
   enable:

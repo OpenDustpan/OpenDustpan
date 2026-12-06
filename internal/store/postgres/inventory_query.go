@@ -79,7 +79,7 @@ func (s *Store) QueryUnits(ctx context.Context, q inventory.UnitQuery) ([]invent
 		var nsLocked bool
 
 		if q.LockedOnly() {
-			err := tx.QueryRow(ctx, namespaceLockedQuery, q.Namespace.String()).Scan(&nsLocked)
+			err := statementOf(namespaceLockedQuery).queryRow(ctx, tx, q.Namespace.String()).Scan(&nsLocked)
 			if err != nil {
 				return fmt.Errorf("select namespace manual lock: %w", err)
 			}
@@ -109,7 +109,7 @@ func (s *Store) QueryUnits(ctx context.Context, q inventory.UnitQuery) ([]invent
 // queryUnitPage runs the page statement and the label statement of QueryUnits
 // on tx.
 func queryUnitPage(ctx context.Context, q *db.Queries, tx pgx.Tx, query string, args []any) ([]inventory.Entry, error) {
-	rows, err := tx.Query(ctx, query, args...)
+	rows, err := statementOf(query).query(ctx, tx, args...)
 	if err != nil {
 		return nil, fmt.Errorf("select inventory page: %w", err)
 	}

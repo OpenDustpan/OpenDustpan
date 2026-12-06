@@ -28,7 +28,7 @@ func (s *Store) checkSwapMinimum(ctx context.Context, tx pgx.Tx) error {
 func (s *Store) checkTxMinimum(ctx context.Context, tx pgx.Tx) error {
 	var minimums []string
 
-	if err := tx.QueryRow(ctx, `SELECT `+minimumsSQL).Scan(&minimums); err != nil {
+	if err := statementOf(`SELECT `+minimumsSQL).queryRow(ctx, tx).Scan(&minimums); err != nil {
 		return fmt.Errorf("read schema minimum postgres database: %w", maintenance.ErrUnavailable)
 	}
 
