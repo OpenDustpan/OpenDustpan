@@ -53,6 +53,7 @@ func planSpec(t *testing.T) job.Spec {
 		Edits:          nil,
 		Delivery:       "",
 		Defaulted:      nil,
+		RefProtected:   false,
 	}
 }
 

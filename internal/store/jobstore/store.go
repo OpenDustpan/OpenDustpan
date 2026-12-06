@@ -1107,6 +1107,7 @@ func emptySpec() job.Spec {
 		Edits:          nil,
 		Delivery:       "",
 		Defaulted:      nil,
+		RefProtected:   false,
 	}
 }
 

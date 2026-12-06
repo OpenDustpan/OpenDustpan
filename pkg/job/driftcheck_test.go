@@ -32,6 +32,7 @@ func specOf(op job.Operation, purpose job.Purpose, executor job.ExecutorKind) jo
 		Unit: identity.Object{}, Operation: op, Purpose: purpose, Executor: executor,
 		Location: emptyLocation(), LocationSource: "", Steps: nil, Pool: "", Profile: "", Edits: nil,
 		Delivery: "", Defaulted: nil,
+		RefProtected: false,
 	}
 }
 

@@ -340,6 +340,7 @@ func dispatchCredentialsJob(
 				Dir: "", Timeout: timeout, AllowFailure: false, ChangesResources: false, Outputs: nil,
 			}},
 			Pool: pool, Profile: "prf-default", Edits: nil, Delivery: "", Defaulted: nil,
+			RefProtected: false,
 		},
 		State:  job.StateQueued,
 		Wait:   job.WaitNone,
