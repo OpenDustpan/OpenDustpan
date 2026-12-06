@@ -299,6 +299,7 @@ func mustTOTPPrincipal(t *testing.T, s TOTPStore, p principal.Principal) {
 	t.Helper()
 	var e audit.Entry
 	e.Subject = "prn-creator"
+	e.Channel = audit.ChannelStartup
 	e.Kind = audit.KindChange
 	e.Action = "principal:create"
 	e.Object = p.ID
