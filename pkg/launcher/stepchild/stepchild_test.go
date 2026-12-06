@@ -1,0 +1,374 @@
+package stepchild_test
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+
+	"opendustpan.org/opendustpan/pkg/launcher/stepchild"
+)
+
+// fake is a System that records its calls.
+type fake struct {
+	hardened int
+	umasks   []int
+	kills    []string
+	killErr  error
+}
+
+func (f *fake) system() stepchild.System {
+	return stepchild.System{
+		Harden: func() error { f.hardened++; return nil },
+		Umask:  func(m int) int { f.umasks = append(f.umasks, m); return 0 },
+		Kill: func(pid int, sig syscall.Signal) error {
+			f.kills = append(f.kills, strconv.Itoa(pid)+" "+sig.String())
+
+			return f.killErr
+		},
+		Euid: os.Geteuid,
+	}
+}
+
+// call runs the child with args, the standard input stdin and the environment
+// env. It returns the exit code, the standard output and the standard error.
+func call(f *fake, env []string, stdin string, args ...string) result {
+	var out, errOut bytes.Buffer
+
+	code := stepchild.Main(args, &errOut, &stepchild.IO{
+		Stdin: strings.NewReader(stdin), Stdout: &out, Environ: env, Sys: f.system(),
+	})
+
+	return result{code: code, out: out.String(), stderr: errOut.String()}
+}
+
+// result is the outcome of one run of the child.
+type result struct {
+	code        int
+	out, stderr string
+}
+
+// exitCode runs the child and returns its exit code.
+func exitCode(f *fake, stdin string, args ...string) int {
+	return call(f, nil, stdin, args...).code
+}
+
+// tree makes a step root with the step directory s-0 and a link out of it.
+func tree(t *testing.T) string {
+	t.Helper()
+
+	base := t.TempDir()
+	root := filepath.Join(base, "root")
+	outside := filepath.Join(base, "outside")
+
+	for _, d := range []string{root, outside, filepath.Join(root, "s-0", "profile")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+
+	return root
+}
+
+// outsideOf returns the directory next to the step root that the links of the
+// tests point to.
+func outsideOf(root string) string {
+	return filepath.Join(filepath.Dir(root), "outside")
+}
+
+// entries returns the names below dir, for the check that a refusal changed
+// nothing.
+func entries(t *testing.T, dir string) string {
+	t.Helper()
+
+	var names []string
+
+	err := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+
+		info, ierr := d.Info()
+		if ierr != nil {
+			return fmt.Errorf("info %s: %w", p, ierr)
+		}
+
+		names = append(names, p+" "+info.Mode().String())
+
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk: %v", err)
+	}
+
+	return strings.Join(names, "\n")
+}
+
+// TestStepChildRefuses is the table of the allowlist and of the hostile
+// inputs. Each row ends with exit code 1, one line on standard error and no
+// change of the tree.
+//
+// Removal test: remove the allowlist of the operation name, and the row chmod
+// changes a mode.
+func TestStepChildRefuses(t *testing.T) {
+	t.Parallel()
+
+	root := tree(t)
+	outside := outsideOf(root)
+
+	if err := os.Symlink(outside, filepath.Join(root, "link")); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	if err := os.WriteFile(filepath.Join(root, "file"), []byte("x"), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	sdir := filepath.Join(root, "s-0")
+	big := strings.Repeat("a", stepchild.MaxWriteBytes+1)
+
+	tests := []struct {
+		name  string
+		env   []string
+		stdin string
+		args  []string
+	}{
+		{"an unknown operation", nil, "", []string{"frobnicate", root, "home"}},
+		{"chmod", nil, "", []string{"chmod", root, "0777"}},
+		{"no operation", nil, "", nil},
+		{"a non-empty environment", []string{"LD_PRELOAD=/x.so"}, "", []string{"mkdir", root, "home"}},
+		{"a relative parent", nil, "", []string{"mkdir", "root", "home"}},
+		{"a path with parent steps", nil, "", []string{"mkdir", root + "/../x", "home"}},
+		{"an unclean path", nil, "", []string{"mkdir", root + "//", "home"}},
+		{"a name outside the allowlist", nil, "", []string{"mkdir", root, "etc"}},
+		{"a name with a slash", nil, "", []string{"mkdir", root, "a/b"}},
+		{"the index 10000", nil, "", []string{"mkdir", root, "s-10000"}},
+		{"a leading zero in the index", nil, "", []string{"mkdir", root, "s-01"}},
+		{"profile outside a step directory", nil, "", []string{"mkdir", root, "profile"}},
+		{"an upper case name", nil, "", []string{"mkdir", root, "Home"}},
+		{"a dot name", nil, "", []string{"mkdir", root, ".x"}},
+		{"a name of 64 characters", nil, "", []string{"mkdir", root, strings.Repeat("a", 64)}},
+		{"a second operation", nil, "", []string{"mkdir", root, "home", "mkdir", root, "tmp"}},
+		{"group 0", nil, "", []string{"group", "0", "KILL"}},
+		{"group 1", nil, "", []string{"group", "1", "KILL"}},
+		{"group -1", nil, "", []string{"group", "-1", "KILL"}},
+		{"a leading zero in the group", nil, "", []string{"group", "077", "KILL"}},
+		{"a signal TERM", nil, "", []string{"group", "77", "TERM"}},
+		{"a signal 9", nil, "", []string{"group", "77", "9"}},
+		{"a group with a letter", nil, "", []string{"group", "077x", "KILL"}},
+		{"a long group", nil, "", []string{"group", strings.Repeat("9", 4096), "KILL"}},
+		{"read with parent steps", nil, "", []string{"read", root, "../x"}},
+		{"read with an absolute dir", nil, "", []string{"read", root, "/etc"}},
+		{"read of a link out of the checkout", nil, "", []string{"read", root, "link"}},
+		{"read of a file", nil, "", []string{"read", root, "file"}},
+		{"write with a bad file name", nil, "x", []string{"write", sdir, "profile", "Token"}},
+		{"write with a dot name", nil, "x", []string{"write", sdir, "profile", ".x"}},
+		{"write with a name of 64 characters", nil, "x", []string{"write", sdir, "profile", strings.Repeat("a", 64)}},
+		{"write with two dots", nil, "x", []string{"write", sdir, "profile", "a..b"}},
+		{"write with a slash", nil, "x", []string{"write", sdir, "profile", "a/b"}},
+		{"write outside a step directory", nil, "x", []string{"write", root, "profile", "ok"}},
+		{"write to another directory name", nil, "x", []string{"write", sdir, "home", "ok"}},
+		{"write of 65537 bytes", nil, big, []string{"write", sdir, "profile", "big"}},
+		{"remove of a name outside the allowlist", nil, "", []string{"remove", root, "etc"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			assertRefused(t, root, tt.env, tt.stdin, tt.args)
+		})
+	}
+}
+
+// TestStepChildMkdir checks the happy path of mkdir: a directory with mode
+// 0700 and the umask 0077, and a refusal of an entry that exists, also a link,
+// which keeps its mode.
+func TestStepChildMkdir(t *testing.T) {
+	t.Parallel()
+
+	root := tree(t)
+	f := new(fake)
+
+	if r := call(f, nil, "", "mkdir", root, "home"); r.code != 0 {
+		t.Fatalf("mkdir exit %d: %s", r.code, r.stderr)
+	}
+
+	info, err := os.Lstat(filepath.Join(root, "home"))
+	if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+		t.Fatalf("home = %v, %v, want a directory with mode 0700", info, err)
+	}
+
+	if f.hardened != 1 || len(f.umasks) == 0 || f.umasks[0] != 0o077 {
+		t.Fatalf("hardened %d, umasks %v, want one hardening and the umask 0077", f.hardened, f.umasks)
+	}
+}
+
+// TestStepChildMkdirRefusesAnEntry checks that mkdir refuses an entry that
+// exists, a directory with another mode and a link, and that each keeps its
+// mode.
+func TestStepChildMkdirRefusesAnEntry(t *testing.T) {
+	t.Parallel()
+
+	root := tree(t)
+	outside := outsideOf(root)
+
+	if err := os.Mkdir(filepath.Join(root, "home"), 0o500); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+
+	if err := os.Symlink(outside, filepath.Join(root, "tmp")); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	for _, name := range []string{"home", "tmp"} {
+		if code := exitCode(new(fake), "", "mkdir", root, name); code != 1 {
+			t.Fatalf("mkdir over %s exit %d, want 1", name, code)
+		}
+	}
+
+	info, err := os.Lstat(filepath.Join(root, "home"))
+	if err != nil || info.Mode().Perm() != 0o500 {
+		t.Fatalf("home after a refusal = %v, %v, want the mode 0500 kept", info, err)
+	}
+
+	if info, err = os.Lstat(outside); err != nil || info.Mode().Perm() != 0o700 {
+		t.Fatalf("the target of the link = %v, %v, want it unchanged", info, err)
+	}
+}
+
+// TestStepChildWrite checks that a write of 65536 bytes works with mode 0600,
+// that it never replaces a file, and that it never writes through a link.
+func TestStepChildWrite(t *testing.T) {
+	t.Parallel()
+
+	root := tree(t)
+	outside := outsideOf(root)
+	sdir := filepath.Join(root, "s-0")
+	content := strings.Repeat("a", stepchild.MaxWriteBytes)
+
+	name := strings.Repeat("n", stepchild.MaxFileName)
+
+	if r := call(new(fake), nil, content, "write", sdir, "profile", name); r.code != 0 {
+		t.Fatalf("write exit %d: %s", r.code, r.stderr)
+	}
+
+	path := filepath.Join(sdir, "profile", strings.Repeat("n", stepchild.MaxFileName))
+
+	info, err := os.Lstat(path)
+	if err != nil || info.Mode().Perm() != 0o600 || info.Size() != stepchild.MaxWriteBytes {
+		t.Fatalf("file = %v, %v, want mode 0600 and 65536 bytes", info, err)
+	}
+
+	if code := exitCode(new(fake), "other", "write", sdir, "profile", name); code != 1 {
+		t.Fatalf("a second write exit %d, want 1: the file exists", code)
+	}
+
+	target := filepath.Join(outside, "secret")
+	if err = os.WriteFile(target, []byte("keep"), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	if err = os.Symlink(target, filepath.Join(sdir, "profile", "linked")); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	if code := exitCode(new(fake), "evil", "write", sdir, "profile", "linked"); code != 1 {
+		t.Fatalf("a write at a link exit %d, want 1", code)
+	}
+
+	if got, rerr := os.ReadFile(filepath.Clean(target)); rerr != nil || string(got) != "keep" {
+		t.Fatalf("the file behind the link = %q, want it unchanged", got)
+	}
+}
+
+// TestStepChildRemoveReadGroup checks the other operations.
+func TestStepChildRemoveReadGroup(t *testing.T) {
+	t.Parallel()
+
+	root := tree(t)
+
+	if r := call(new(fake), nil, "", "read", root, "s-0"); r.code != 0 || r.out != "s-0" {
+		t.Fatalf("read exit %d, output %q, want 0 and s-0", r.code, r.out)
+	}
+
+	if r := call(new(fake), nil, "", "remove", root, "s-0"); r.code != 0 {
+		t.Fatalf("remove exit %d: %s", r.code, r.stderr)
+	}
+
+	if _, err := os.Lstat(filepath.Join(root, "s-0")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("s-0 after the remove = %v, want it gone", err)
+	}
+
+	f := new(fake)
+	if code := exitCode(f, "", "group", "4242", "INT"); code != 0 || len(f.kills) != 1 ||
+		f.kills[0] != "-4242 interrupt" {
+		t.Fatalf("group INT exit %d, kills %v, want one kill of -4242", code, f.kills)
+	}
+
+	// ESRCH is success: no process of the group is left.
+	g := &fake{hardened: 0, umasks: nil, kills: nil, killErr: syscall.ESRCH}
+	if code := exitCode(g, "", "group", "4242", "KILL"); code != 0 {
+		t.Fatalf("group KILL with ESRCH exit %d, want 0", code)
+	}
+
+	h := &fake{hardened: 0, umasks: nil, kills: nil, killErr: syscall.EPERM}
+	if code := exitCode(h, "", "group", "4242", "KILL"); code != 1 {
+		t.Fatalf("group KILL with EPERM exit %d, want 1", code)
+	}
+}
+
+// TestStepChildHardensFirst checks that the child sets no_new_privs and not
+// dumpable before any other call, and refuses to go on when that fails.
+func TestStepChildHardensFirst(t *testing.T) {
+	t.Parallel()
+
+	var order []string
+
+	sys := stepchild.System{
+		Harden: func() error { order = append(order, "harden"); return syscall.EPERM },
+		Umask:  func(int) int { order = append(order, "umask"); return 0 },
+		Kill:   func(int, syscall.Signal) error { order = append(order, "kill"); return nil },
+		Euid:   os.Geteuid,
+	}
+
+	var errOut bytes.Buffer
+
+	code := stepchild.Main([]string{"group", "4242", "KILL"}, &errOut, &stepchild.IO{
+		Stdin: strings.NewReader(""), Stdout: new(bytes.Buffer), Environ: nil, Sys: sys,
+	})
+	if code != 1 || strings.Join(order, ",") != "harden" {
+		t.Fatalf("exit %d, calls %v, want exit 1 and the hardening only", code, order)
+	}
+}
+
+// assertRefused runs the child and checks that it refuses: exit code 1, one
+// line on standard error, no output, no kill and no change of the tree.
+func assertRefused(t *testing.T, root string, env []string, stdin string, args []string) {
+	t.Helper()
+
+	before := entries(t, root)
+	f := new(fake)
+
+	r := call(f, env, stdin, args...)
+	if r.code != 1 || r.out != "" {
+		t.Fatalf("exit %d, stdout %q, want exit 1 and no output", r.code, r.out)
+	}
+
+	if strings.Count(r.stderr, "\n") != 1 || !strings.HasSuffix(r.stderr, "\n") {
+		t.Fatalf("stderr = %q, want one line", r.stderr)
+	}
+
+	if after := entries(t, root); after != before {
+		t.Fatalf("the tree changed:\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+
+	if len(f.kills) != 0 {
+		t.Fatalf("kills = %v, want none", f.kills)
+	}
+}

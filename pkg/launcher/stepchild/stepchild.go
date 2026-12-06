@@ -1,0 +1,486 @@
+// Package stepchild is the short-lived child of the launcher that does each
+// action as the step user: it makes and removes the directories of a step,
+// writes a file, reads the step directory and signals a process group. The
+// launcher keeps only CAP_SETUID and CAP_SETGID, so it cannot do these
+// actions for a file or a process of another user. It starts this child with
+// the credential of the step user, and the child does one action.
+//
+// The child trusts nothing. It checks its argument list against an allowlist,
+// refuses a non-empty environment, and reaches each path through an os.Root
+// of its directory.
+package stepchild
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"syscall"
+)
+
+// Name is the base name of the program under which the launcher starts the
+// child. launcher.Parse selects the mode by it.
+const Name = "dustpan-step-child"
+
+// Limits of the child.
+const (
+	// MaxWriteBytes is the largest content of a write.
+	MaxWriteBytes = 64 << 10
+	// MaxStepIndex is the largest index of the directory of a step.
+	MaxStepIndex = 9999
+	// MaxFileName is the longest file name of a write.
+	MaxFileName = 63
+)
+
+// The operations of the child.
+const (
+	opMkdir  = "mkdir"
+	opWrite  = "write"
+	opRemove = "remove"
+	opRead   = "read"
+	opGroup  = "group"
+)
+
+// The names that a directory operation accepts.
+const (
+	nameCheckout = "checkout"
+	nameHome     = "home"
+	nameTmp      = "tmp"
+	nameProfile  = "profile"
+)
+
+// Errors of the child. Each one is the one line on its standard error.
+var (
+	// ErrArgs reports an argument list that is not on the allowlist.
+	ErrArgs = errors.New("the argument list is not valid")
+	// ErrEnvironment reports a non-empty environment.
+	ErrEnvironment = errors.New("the environment is not empty")
+	// ErrHarden reports a failed set of no_new_privs or of not dumpable.
+	ErrHarden = errors.New("the child could not harden itself")
+	// ErrOwner reports a new directory with another owner or another mode.
+	ErrOwner = errors.New("the new directory has another owner or another mode")
+	// ErrTooLarge reports content above MaxWriteBytes.
+	ErrTooLarge = errors.New("the content is too large")
+	// ErrNotDirectory reports a step directory that is not a directory.
+	ErrNotDirectory = errors.New("the path is not a directory")
+)
+
+// System holds the calls of the child that a test replaces. It is a struct of
+// functions.
+type System struct {
+	// Harden sets no_new_privs and not dumpable.
+	Harden func() error
+	// Umask sets the file mode creation mask.
+	Umask func(mask int) int
+	// Kill sends a signal.
+	Kill func(pid int, sig syscall.Signal) error
+	// Euid returns the effective user ID.
+	Euid func() int
+}
+
+// IO holds the standard streams and the environment of the child.
+type IO struct {
+	Stdin   io.Reader
+	Stdout  io.Writer
+	Environ []string
+	Sys     System
+}
+
+// Main runs one operation of args, the arguments after the program name. It
+// returns 0 on success, and 1 after one line on stderr.
+func Main(args []string, stderr io.Writer, in *IO) int {
+	if err := run(args, in); err != nil {
+		// A line of the error only: no path of the step and no content.
+		if _, werr := fmt.Fprintln(stderr, "dustpan-step-child: "+oneLine(err.Error())); werr != nil {
+			return 1
+		}
+
+		return 1
+	}
+
+	return 0
+}
+
+// oneLine returns s with each control character replaced, so that the answer
+// is one line.
+func oneLine(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r < ' ' || r == 0x7f {
+			return '?'
+		}
+
+		return r
+	}, s)
+}
+
+// op is one checked operation.
+type op struct {
+	kind string
+	// dir is the absolute clean directory of the operation: the parent, the
+	// step directory or the checkout.
+	dir string
+	// name is the entry name, the file name or the relative directory.
+	name string
+	// sub is the second name of a write: the file name.
+	sub string
+	// pgid and sig are for a group operation.
+	pgid int
+	sig  syscall.Signal
+}
+
+// stepUmask is the umask of every file and directory that the child makes: the
+// owner only.
+const stepUmask = 0o077
+
+// newOp returns an operation of kind with the directory and the name.
+func newOp(kind, dir, name string) op {
+	return op{kind: kind, dir: dir, name: name, sub: "", pgid: 0, sig: 0}
+}
+
+// run checks the environment and the argument list, hardens the child, and
+// does the operation.
+func run(args []string, in *IO) error {
+	// Defense in depth: the launcher starts the child with an empty
+	// environment; this check stays so that a changed start path cannot give
+	// the child a variable such as LD_PRELOAD.
+	if len(in.Environ) != 0 {
+		return ErrEnvironment
+	}
+
+	o, err := parse(args)
+	if err != nil {
+		return err
+	}
+
+	if err = in.Sys.Harden(); err != nil {
+		return fmt.Errorf("%w: %w", ErrHarden, err)
+	}
+
+	switch o.kind {
+	case opMkdir:
+		return doMkdir(&o, in)
+	case opWrite:
+		return doWrite(&o, in)
+	case opRemove:
+		return doRemove(&o)
+	case opRead:
+		return doRead(&o, in)
+	default:
+		return doGroup(&o, in)
+	}
+}
+
+var (
+	stepDirRe  = regexp.MustCompile(`^s-(0|[1-9]\d{0,3})$`)
+	fileNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
+)
+
+// parse checks an argument list against the allowlist. It refuses anything
+// else; it never repairs a value.
+func parse(args []string) (op, error) {
+	if len(args) == 0 {
+		return op{}, fmt.Errorf("%w: no operation", ErrArgs)
+	}
+
+	switch args[0] {
+	case opMkdir:
+		return parseMkdir(args)
+	case opWrite:
+		return parseWrite(args)
+	case opRemove:
+		return parseRemove(args)
+	case opRead:
+		return parseRead(args)
+	case opGroup:
+		return parseGroup(args)
+	default:
+		return op{}, fmt.Errorf("%w: unknown operation", ErrArgs)
+	}
+}
+
+// cleanAbs reports whether p is an absolute clean path.
+func cleanAbs(p string) bool {
+	return p != "" && filepath.IsAbs(p) && filepath.Clean(p) == p && !strings.ContainsRune(p, 0)
+}
+
+// stepDirIndex reports whether name is s-<index> with an index from 0 to
+// MaxStepIndex and no leading zero.
+func stepDirIndex(name string) bool {
+	m := stepDirRe.FindStringSubmatch(name)
+	if m == nil {
+		return false
+	}
+
+	n, err := strconv.Atoi(m[1])
+
+	return err == nil && n <= MaxStepIndex
+}
+
+// dirName reports whether name is a name that a directory operation accepts
+// below dir.
+func dirName(dir, name string) bool {
+	switch name {
+	case nameCheckout, nameHome, nameTmp:
+		return true
+	case nameProfile:
+		// The profile directory is in the directory of a step.
+		return stepDirIndex(filepath.Base(dir))
+	default:
+		return stepDirIndex(name)
+	}
+}
+
+func parseMkdir(args []string) (op, error) {
+	if len(args) != 3 || !cleanAbs(args[1]) || !dirName(args[1], args[2]) {
+		return op{}, fmt.Errorf("%w: mkdir takes a clean absolute directory and an allowed name", ErrArgs)
+	}
+
+	return newOp(opMkdir, args[1], args[2]), nil
+}
+
+func parseRemove(args []string) (op, error) {
+	if len(args) != 3 || !cleanAbs(args[1]) || !dirName(args[1], args[2]) {
+		return op{}, fmt.Errorf("%w: remove takes a clean absolute directory and an allowed name", ErrArgs)
+	}
+
+	return newOp(opRemove, args[1], args[2]), nil
+}
+
+func parseWrite(args []string) (op, error) {
+	const argc = 4
+
+	if len(args) != argc || !cleanAbs(args[1]) || !stepDirIndex(filepath.Base(args[1])) || args[2] != nameProfile ||
+		!fileNameRe.MatchString(args[3]) || strings.Contains(args[3], "..") {
+		return op{}, fmt.Errorf("%w: write takes a step directory, profile and a file name", ErrArgs)
+	}
+
+	o := newOp(opWrite, args[1], nameProfile)
+	o.sub = args[3]
+
+	return o, nil
+}
+
+func parseRead(args []string) (op, error) {
+	if len(args) != 3 || !cleanAbs(args[1]) || !filepath.IsLocal(args[2]) {
+		return op{}, fmt.Errorf("%w: read takes a clean absolute checkout and a local path", ErrArgs)
+	}
+
+	return newOp(opRead, args[1], args[2]), nil
+}
+
+func parseGroup(args []string) (op, error) {
+	const argc = 3
+
+	if len(args) != argc {
+		return op{}, fmt.Errorf("%w: group takes a group and a signal", ErrArgs)
+	}
+
+	pgid, ok := groupNumber(args[1])
+	if !ok {
+		return op{}, fmt.Errorf("%w: the group is not a decimal number above 1", ErrArgs)
+	}
+
+	var sig syscall.Signal
+
+	switch args[2] {
+	case "INT":
+		sig = syscall.SIGINT
+	case "KILL":
+		sig = syscall.SIGKILL
+	default:
+		return op{}, fmt.Errorf("%w: the signal is INT or KILL", ErrArgs)
+	}
+
+	o := newOp(opGroup, "", "")
+	o.pgid, o.sig = pgid, sig
+
+	return o, nil
+}
+
+// maxGroupDigits is the longest decimal text of a group number.
+const maxGroupDigits = 10
+
+// groupNumber parses a decimal group number above 1 with no sign and no
+// leading zero.
+func groupNumber(text string) (int, bool) {
+	if text == "" || len(text) > maxGroupDigits || (len(text) > 1 && text[0] == '0') {
+		return 0, false
+	}
+
+	for _, r := range text {
+		if r < '0' || r > '9' {
+			return 0, false
+		}
+	}
+
+	pgid, err := strconv.Atoi(text)
+	// Defense in depth: group 0, 1 and negative numbers address the caller, the
+	// init process or every process; the text check above refuses a sign, and
+	// this check refuses the numbers 0 and 1.
+	if err != nil || pgid <= 1 {
+		return 0, false
+	}
+
+	return pgid, true
+}
+
+// openRoot opens dir as an os.Root.
+func openRoot(dir string) (*os.Root, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, fmt.Errorf("open the directory: %w", err)
+	}
+
+	return root, nil
+}
+
+// closeRoot closes root and joins its error to err.
+func closeRoot(root *os.Root, err error) error {
+	if cerr := root.Close(); cerr != nil {
+		return errors.Join(err, fmt.Errorf("close the directory: %w", cerr))
+	}
+
+	return err
+}
+
+// ownDirMode is the mode of a directory that the child makes.
+const ownDirMode = 0o700
+
+// doMkdir makes the directory with umask 0077 and mode 0700. It refuses an
+// entry that exists, also a link, so no existing directory gets a new mode.
+func doMkdir(o *op, in *IO) error {
+	root, err := openRoot(o.dir)
+	if err != nil {
+		return err
+	}
+
+	in.Sys.Umask(stepUmask)
+
+	err = root.Mkdir(o.name, ownDirMode)
+	if err == nil {
+		err = checkNewDir(root, o.name, in)
+	}
+
+	return closeRoot(root, err)
+}
+
+// checkNewDir checks the new directory through its descriptor: a directory
+// with mode 0700 and the user of the child as owner.
+func checkNewDir(root *os.Root, name string, in *IO) error {
+	f, err := root.Open(name)
+	if err != nil {
+		return fmt.Errorf("open the new directory: %w", err)
+	}
+
+	info, statErr := f.Stat()
+	closeErr := f.Close()
+
+	if statErr != nil {
+		return fmt.Errorf("stat the new directory: %w", statErr)
+	}
+
+	if closeErr != nil {
+		return fmt.Errorf("close the new directory: %w", closeErr)
+	}
+
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || !info.IsDir() || info.Mode().Perm() != ownDirMode ||
+		info.Mode()&(fs.ModeSetuid|fs.ModeSetgid|fs.ModeSticky) != 0 ||
+		int(st.Uid) != in.Sys.Euid() {
+		return ErrOwner
+	}
+
+	return nil
+}
+
+// ownFileMode is the mode of a file that the child writes.
+const ownFileMode = 0o600
+
+// doWrite writes the content of standard input to a new file in the profile
+// directory of a step. The file must not exist.
+func doWrite(o *op, in *IO) error {
+	content, err := io.ReadAll(io.LimitReader(in.Stdin, MaxWriteBytes+1))
+	if err != nil {
+		return fmt.Errorf("read the content: %w", err)
+	}
+
+	if len(content) > MaxWriteBytes {
+		return ErrTooLarge
+	}
+
+	root, err := openRoot(filepath.Join(o.dir, o.name))
+	if err != nil {
+		return err
+	}
+
+	in.Sys.Umask(stepUmask)
+
+	f, err := root.OpenFile(o.sub, os.O_CREATE|os.O_EXCL|os.O_WRONLY|syscall.O_NOFOLLOW, ownFileMode)
+	if err != nil {
+		return closeRoot(root, fmt.Errorf("create the file: %w", err))
+	}
+
+	_, err = f.Write(content)
+	if cerr := f.Close(); cerr != nil {
+		err = errors.Join(err, cerr)
+	}
+
+	if err != nil {
+		return closeRoot(root, fmt.Errorf("write the file: %w", err))
+	}
+
+	return closeRoot(root, nil)
+}
+
+// doRemove removes the entry and what it holds, through the os.Root of its
+// directory.
+func doRemove(o *op) error {
+	root, err := openRoot(o.dir)
+	if err != nil {
+		return err
+	}
+
+	if rerr := root.RemoveAll(o.name); rerr != nil {
+		err = fmt.Errorf("remove the entry: %w", rerr)
+	}
+
+	return closeRoot(root, err)
+}
+
+// doRead checks that dir is a directory in the checkout, and writes its
+// name to standard output.
+func doRead(o *op, in *IO) error {
+	root, err := openRoot(o.dir)
+	if err != nil {
+		return err
+	}
+
+	info, serr := root.Stat(o.name)
+
+	switch {
+	case serr != nil:
+		err = fmt.Errorf("stat the directory: %w", serr)
+	case !info.IsDir():
+		err = ErrNotDirectory
+	default:
+		_, err = io.WriteString(in.Stdout, o.name)
+	}
+
+	return closeRoot(root, err)
+}
+
+// doGroup sends the signal to the process group. A group with no process left
+// is success.
+func doGroup(o *op, in *IO) error {
+	err := in.Sys.Kill(-o.pgid, o.sig)
+	if err != nil && !errors.Is(err, syscall.ESRCH) {
+		return fmt.Errorf("signal the group: %w", err)
+	}
+
+	return nil
+}
