@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/access"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/mfa/mfatest"
@@ -26,6 +27,8 @@ type breakGlassSeeder interface {
 // for the other writes use.
 type BreakGlassWriteStore interface {
 	breakGlassSeeder
+	principal.NamespaceRecordStore
+	namespace.Store
 	principal.WorkingBreakGlassCounter
 }
 
@@ -49,6 +52,12 @@ func RunBreakGlassOtherWrites(t *testing.T, newStore BreakGlassWriteFactory) {
 		{name: "a revoke that does not lower the count passes below the floor", test: testRevokeKeepsCountBelowFloor},
 		{name: "a revoke of a grant of another person never counts", test: testRevokeOtherGrantNeverCounts},
 		{name: "two parallel revokes store one when they would leave one", test: testRevokeParallelStoresOne},
+		{name: "a revoke in a namespace that leaves one working account is refused", test: testNamespaceRevokeRefused},
+		{name: "a revoke in a namespace that leaves two working accounts passes", test: testNamespaceRevokePasses},
+		{
+			name: "a refused revoke in a namespace leaves the count of another namespace",
+			test: testNamespaceRevokeLeavesOther,
+		},
 		{name: "the only live passkey of a working account stays", test: testRemoveOnlyPasskeyRefused},
 		{name: "one of two live passkeys goes and the count stays", test: testRemoveOneOfTwoPasskeys},
 	}
@@ -321,5 +330,155 @@ func testRemoveOneOfTwoPasskeys(t *testing.T, s BreakGlassWriteStore) {
 
 	if got := workingCount(t, s); got != 2 {
 		t.Fatalf("working accounts after the removal = %d, want 2", got)
+	}
+}
+
+// seedNamespaceBreakGlass stores a working break-glass account of the
+// namespace ns: the person of ns, one live passkey and the admin grant on ns.
+func seedNamespaceBreakGlass(t *testing.T, s BreakGlassWriteStore, ns namespace.Name, id string) {
+	t.Helper()
+
+	ctx := t.Context()
+
+	p := principal.Principal{
+		CreatedAt: now(), UpdatedAt: now(), DisabledAt: time.Time{},
+		ID: id, Subject: id + "@example.com", DisplayName: id, Kind: principal.KindPerson,
+		Source: principal.SourceLocal, Namespace: ns, GroupCount: 0, BreakGlass: true,
+	}
+
+	ensureNamespace(t, s, ns)
+
+	fence := namespace.Fence{Namespace: ns, FailoverVersion: 1}
+
+	entry := revEntryIn(ns, principal.Ref(id), now())
+	if err := s.CreateNamespacePrincipal(ctx, p, fence, entry); err != nil {
+		t.Fatalf("create principal %q of %q: %v", id, ns, err)
+	}
+
+	passkey := mfa.Passkey{
+		CreatedAt: now(), LastUsedAt: time.Time{}, SuspendedAt: time.Time{},
+		ID: "pky-" + id, PersonID: id, Name: "key-" + id,
+		CredentialID: []byte("credential-" + id), PublicKey: mfatest.ValidPublicKey(),
+		Transports: nil, AAGUID: [16]byte{}, SignCount: 0, BackupEligible: false,
+	}
+
+	if err := s.AddPasskey(ctx, passkey, ServerChange(now(), "passkey:pky-"+id)); err != nil {
+		t.Fatalf("add passkey of %q: %v", id, err)
+	}
+
+	grant := access.Grant{
+		CreatedAt: now(), Condition: nil, Object: identity.NamespaceObject(ns), ID: "grt-" + id,
+		Role: access.RoleAdmin, CreatedBy: "admin",
+		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: id},
+	}
+
+	err := s.CreateGrant(ctx, grant, fence, inNamespace(ns, ServerChange(now(), "grant:grt-"+id)), nil)
+	if err != nil {
+		t.Fatalf("create grant of %q in %q: %v", id, ns, err)
+	}
+}
+
+// revokeNamespaceGrant ends the admin grant of the account id on the
+// namespace ns.
+func revokeNamespaceGrant(t *testing.T, s access.GrantStore, ns namespace.Name, id string) error {
+	t.Helper()
+
+	return s.RevokeGrant(t.Context(), "grt-"+id, namespace.Fence{Namespace: ns, FailoverVersion: 1},
+		inNamespace(ns, ServerChange(now(), "grant:grt-"+id)), nil)
+}
+
+// inNamespace puts the audit entry e in the namespace ns.
+func inNamespace(ns namespace.Name, e audit.Entry) audit.Entry {
+	e.Namespace = ns
+
+	return e
+}
+
+// namespaceCount returns the count of working break-glass accounts of ns.
+func namespaceCount(t *testing.T, s principal.WorkingBreakGlassCounter, ns namespace.Name) int64 {
+	t.Helper()
+
+	n, err := s.CountWorkingBreakGlassInNamespace(t.Context(), ns, now())
+	if err != nil {
+		t.Fatalf("count the working accounts of %q: %v", ns, err)
+	}
+
+	return n
+}
+
+// testNamespaceRevokeRefused proves that the guard reads the scope of the
+// grant: the revoke of one of two namespace admin grants is refused, and the
+// grant stays current. A guard that counted the installation would see no
+// change and let the revoke pass.
+func testNamespaceRevokeRefused(t *testing.T, s BreakGlassWriteStore) {
+	t.Helper()
+
+	seedNamespaceBreakGlass(t, s, "team-a", "prn-a-1")
+	seedNamespaceBreakGlass(t, s, "team-a", "prn-a-2")
+
+	wantNoWorkingBreakGlass(t, "namespace revoke leaves one", revokeNamespaceGrant(t, s, "team-a", "prn-a-1"))
+
+	if got := namespaceCount(t, s, "team-a"); got != 2 {
+		t.Fatalf("working accounts of team-a after a refused revoke = %d, want 2", got)
+	}
+
+	wantGrantCurrent(t, s, "prn-a-1", true)
+}
+
+// testNamespaceRevokePasses proves that the revoke of one of three namespace
+// admin grants passes and the count falls to two.
+func testNamespaceRevokePasses(t *testing.T, s BreakGlassWriteStore) {
+	t.Helper()
+
+	seedNamespaceBreakGlass(t, s, "team-a", "prn-a-1")
+	seedNamespaceBreakGlass(t, s, "team-a", "prn-a-2")
+	seedNamespaceBreakGlass(t, s, "team-a", "prn-a-3")
+
+	if err := revokeNamespaceGrant(t, s, "team-a", "prn-a-1"); err != nil {
+		t.Fatalf("namespace revoke that leaves two = %v, want nil", err)
+	}
+
+	if got := namespaceCount(t, s, "team-a"); got != 2 {
+		t.Fatalf("working accounts of team-a = %d, want 2", got)
+	}
+
+	wantGrantCurrent(t, s, "prn-a-1", false)
+}
+
+// testNamespaceRevokeLeavesOther proves that a revoke in one namespace does
+// not read the other: namespace team-b holds one working account, below the
+// floor, and its count stays one when the revoke in team-a is refused. The
+// revoke in team-a is refused because of team-a, not because of team-b.
+func testNamespaceRevokeLeavesOther(t *testing.T, s BreakGlassWriteStore) {
+	t.Helper()
+
+	seedNamespaceBreakGlass(t, s, "team-a", "prn-a-1")
+	seedNamespaceBreakGlass(t, s, "team-a", "prn-a-2")
+	seedNamespaceBreakGlass(t, s, "team-b", "prn-b-1")
+
+	wantNoWorkingBreakGlass(t, "revoke in team-a", revokeNamespaceGrant(t, s, "team-a", "prn-a-1"))
+
+	if got := namespaceCount(t, s, "team-b"); got != 1 {
+		t.Fatalf("working accounts of team-b after a refused revoke in team-a = %d, want 1", got)
+	}
+
+	if got := namespaceCount(t, s, "team-a"); got != 2 {
+		t.Fatalf("working accounts of team-a = %d, want 2", got)
+	}
+
+	wantGrantCurrent(t, s, "prn-b-1", true)
+}
+
+// ensureNamespace creates the namespace name when it does not exist.
+func ensureNamespace(t *testing.T, s namespace.Store, name namespace.Name) {
+	t.Helper()
+
+	n := namespace.Namespace{
+		ID: namespace.NewID(), CreatedAt: now(), Name: name, PrimaryInstallation: "eu-west",
+		FailoverVersion: 1, Overrides: namespace.Overrides{Forced: false, Unlocked: false},
+	}
+
+	if err := s.CreateNamespace(t.Context(), n); err != nil && !errors.Is(err, namespace.ErrAlreadyExists) {
+		t.Fatalf("create namespace %q: %v", name, err)
 	}
 }
