@@ -70,7 +70,7 @@ func TestCompletePendingZeroCompletion(t *testing.T) {
 	var d mfa.Digest
 
 	for name, c := range map[string]*mfa.Completion{"nil": nil, "zero": {}} {
-		_, err := s.CompletePending(t.Context(), d, time.Now(), c)
+		_, err := s.CompletePending(t.Context(), d, time.Unix(1_700_000_000, 0), c)
 		if !errors.Is(err, mfa.ErrInvalid) {
 			t.Errorf("%s completion: got %v, want mfa.ErrInvalid", name, err)
 		}
