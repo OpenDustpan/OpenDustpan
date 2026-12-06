@@ -17,8 +17,8 @@ One ADR gives one entry:
   ADR numbers.
 - reason: the start of the "Context" section, at most REASON_MAX characters.
 - scope: the repository paths that the ADR names in code spans and that
-  exist in the repository. When the ADR names no such path, the scope is
-  the ADR file.
+  Git tracks (a tracked file, or a directory that holds one). When the ADR
+  names no such path, the scope is the ADR file.
 - currency: "superseded" when the status line starts with "superseded by
   ADR N", with superseded_by set to that ADR. Else "active".
 - accepted_at: the date of the status line.
@@ -29,10 +29,13 @@ cannot know the hash of the commit that adds the ADR to main, because a
 squash merge makes a new commit. A hash in the file would make the check
 fail on main after each merge of an ADR.
 
-The output depends only on the ADR files and on which named paths exist in
-the tree, so that the check gives the same result on each machine and in a
-shallow clone. When a change removes a path that an ADR names, the check
-fails until `make adr-decisions` runs again.
+The output depends only on the ADR files and on which named paths Git
+tracks, so that the check gives the same result on each machine, in a
+shallow clone, and in a tree that holds generated or untracked files (for
+example the generated client in clients/typescript/src). The script reads
+the Git index with `git ls-files` and never looks at the disk for a scope
+path. When a change removes a path that an ADR names, the check fails until
+`make adr-decisions` runs again.
 
 Usage:
     adr-decisions.py             write .repowise/decisions.yaml
@@ -45,7 +48,9 @@ Standard library only.
 import json
 import pathlib
 import re
+import subprocess
 import sys
+import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ADR_DIR = ROOT / "docs" / "adr"
@@ -187,14 +192,41 @@ def decision_text(decision_lines):
     return "\n".join(plain(p) for p in out)
 
 
-def scope(text):
-    """The repository paths that the ADR names in code spans, sorted."""
+def tracked_paths(root):
+    """The paths that Git tracks under root: each file and each directory.
+
+    The index is the one source. A file that exists on disk and is not
+    tracked (a generated file, a build output) is not in the result, so the
+    output of this script does not depend on what a machine has built.
+    Fails closed: when git cannot list the files, the script stops.
+    """
+    try:
+        done = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "-z"],
+            check=True,
+            capture_output=True,
+        )
+    except (OSError, subprocess.CalledProcessError) as err:
+        raise ADRError(f"cannot list the tracked files with git ls-files: {err}") from err
+    files = {f for f in done.stdout.decode("utf-8").split("\0") if f}
+    if not files:
+        raise ADRError("git ls-files lists no tracked file")
+    found = set(files)
+    for name in files:
+        parts = name.split("/")
+        for i in range(1, len(parts)):
+            found.add("/".join(parts[:i]))
+    return frozenset(found)
+
+
+def scope(text, tracked):
+    """The tracked repository paths that the ADR names in code spans, sorted."""
     found = set()
     for span in CODE_SPAN.findall(text):
         token = span.strip()
         if token.endswith("/..."):
             token = token[: -len("/...")]
-        if token in ROOT_FILES and (ROOT / token).exists():
+        if token in ROOT_FILES and token in tracked:
             found.add(token)
             continue
         if not PATH.match(token) or ".." in token.split("/"):
@@ -203,14 +235,15 @@ def scope(text):
         if token.startswith(NOT_SCOPE):
             continue
         # An ADR can name a path of another project, for example of the
-        # Pulumi CLI. A path that this repository does not hold is not scope.
-        if not (ROOT / token).exists():
+        # Pulumi CLI. A path that Git does not track is not scope, also when
+        # the path exists on disk.
+        if token not in tracked:
             continue
         found.add(token)
     return sorted(found)
 
 
-def parse(name, text):
+def parse(name, text, tracked):
     """Make the entry of one ADR. Raise ADRError when the ADR has no such form."""
     match = FILE_NAME.match(name)
     if not match:
@@ -241,7 +274,7 @@ def parse(name, text):
         "title": f"ADR {number}: {title.group(2).strip()}",
         "decision": decision_text(body["Decision"]),
         "reason": reason(body["Context"]),
-        "scope": scope(text) or [path],
+        "scope": scope(text, tracked) or [path],
         "currency": "active",
         "source": "adr",
         "accepted_at": date.group(1),
@@ -290,7 +323,7 @@ def render(entries):
     return "".join(out)
 
 
-def load(adr_dir):
+def load(adr_dir, tracked):
     entries = []
     ids = {}
     for path in sorted(adr_dir.iterdir()):
@@ -304,7 +337,7 @@ def load(adr_dir):
             raise ADRError(f"{path.name}: not a regular file")
         if path.stat().st_size > FILE_MAX:
             raise ADRError(f"{path.name}: larger than {FILE_MAX} bytes")
-        entry = parse(path.name, path.read_text(encoding="utf-8"))
+        entry = parse(path.name, path.read_text(encoding="utf-8"), tracked)
         if entry["id"] in ids:
             raise ADRError(f"{path.name}: the id {entry['id']} is also the id of {ids[entry['id']]}")
         ids[entry["id"]] = path.name
@@ -348,8 +381,43 @@ Teams need a [sample](x.md). It is short.
 """
 
 
+# The tracked paths of the sample: Makefile, pkg/store (a directory with a
+# tracked file) and the ADR file. pkg/sample and the Pulumi CLI path are not
+# tracked.
+TRACKED = frozenset({"Makefile", "pkg", "pkg/store", "pkg/store/store.go"})
+
+
+def selftest_tracked(tmp):
+    """A path that is on disk and not tracked is not scope."""
+    git = ["git", "-C", str(tmp), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    subprocess.run([*git, "init", "-q"], check=True)
+    (tmp / "pkg" / "store").mkdir(parents=True)
+    (tmp / "pkg" / "store" / "store.go").write_text("package store\n")
+    (tmp / "Makefile").write_text("all:\n")
+    subprocess.run([*git, "add", "Makefile", "pkg/store/store.go"], check=True)
+    # Generated files: on disk, not in the index.
+    (tmp / "clients" / "typescript" / "src").mkdir(parents=True)
+    (tmp / "clients" / "typescript" / "src" / "index.ts").write_text("x\n")
+    (tmp / "pkg" / "generated").mkdir()
+    (tmp / "pkg" / "generated" / "g.go").write_text("package g\n")
+    tracked = tracked_paths(tmp)
+    assert tracked == {"Makefile", "pkg", "pkg/store", "pkg/store/store.go"}, sorted(tracked)
+    text = "Use `Makefile`, `pkg/store/`, `pkg/generated/` and `clients/typescript/src`."
+    assert scope(text, tracked) == ["Makefile", "pkg/store"], scope(text, tracked)
+    # The same text gives the same scope when the paths do not exist at all.
+    assert scope(text, tracked) == scope(text.replace("generated", "absent").replace("typescript/src", "typescript/none"), tracked)
+    # A tree without a Git index fails closed.
+    with tempfile.TemporaryDirectory() as bare:
+        try:
+            tracked_paths(pathlib.Path(bare))
+        except ADRError:
+            pass
+        else:
+            raise AssertionError("listed tracked files outside a Git tree")
+
+
 def selftest():
-    e = parse("0007-sample.md", SAMPLE)
+    e = parse("0007-sample.md", SAMPLE, TRACKED)
     assert e["id"] == "adr-0007", e["id"]
     assert e["title"] == "ADR 7: A sample decision", e["title"]
     # pkg/sample and the Pulumi CLI path do not exist in this repository.
@@ -359,7 +427,7 @@ def selftest():
     assert "superseded in part by ADR 9. Extended by ADR 10." in e["decision"], e["decision"]
     assert e["accepted_at"] == "2026-10-08", e
     whole = SAMPLE.replace("accepted · 2026-10-08. Decision 2", "superseded by ADR 35 · accepted 2026-10-08. Decision 2")
-    w = parse("0007-sample.md", whole)
+    w = parse("0007-sample.md", whole, TRACKED)
     assert w["currency"] == "superseded" and w["superseded_by"] == "adr-0035", w
     for bad, why in (
         ("# 8. Wrong number\n\nStatus: accepted · 2026-10-08\n", "title number"),
@@ -368,13 +436,13 @@ def selftest():
         ("# 7. No decision\n\nStatus: accepted · 2026-10-08\n\n## Context\n\nx\n", "Decision"),
     ):
         try:
-            parse("0007-sample.md", bad)
+            parse("0007-sample.md", bad, TRACKED)
         except ADRError as err:
             assert why in str(err), (why, err)
         else:
             raise AssertionError(f"accepted an ADR without {why}")
     try:
-        parse("7-sample.md", SAMPLE)
+        parse("7-sample.md", SAMPLE, TRACKED)
     except ADRError:
         pass
     else:
@@ -384,6 +452,8 @@ def selftest():
     assert text.startswith(HEADER) and "version: 1\n" in text
     assert '  superseded_by: "adr-0035"\n' in text
     assert scalar('a "b"\nc\\') == '"a \\"b\\"\\nc\\\\"'
+    with tempfile.TemporaryDirectory() as tmp:
+        selftest_tracked(pathlib.Path(tmp))
     print("adr-decisions selftest: ok")
 
 
@@ -395,7 +465,7 @@ def main(argv):
         print("usage: adr-decisions.py [--check | --selftest]", file=sys.stderr)
         return 2
     try:
-        entries = load(ADR_DIR)
+        entries = load(ADR_DIR, tracked_paths(ROOT))
     except (ADRError, OSError, UnicodeDecodeError) as err:
         print(f"adr-decisions: {err}", file=sys.stderr)
         return 1
