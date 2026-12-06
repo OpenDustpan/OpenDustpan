@@ -3351,7 +3351,8 @@ WHERE principals.id = sqlc.arg('id') AND principals.deleted_at_ms IS NULL AND pr
 -- empty), as in DisablePrincipal. The condition alone does not stop two writes
 -- at the same time: the caller holds the advisory lock of the server audit
 -- scope (LockServerAuditScope) first, which serializes them.
-UPDATE principals SET disabled_at_ms = sqlc.arg('disabled_at_ms')::bigint
+UPDATE principals SET disabled_at_ms = sqlc.arg('disabled_at_ms')::bigint,
+  updated_at_ms = sqlc.arg('disabled_at_ms')::bigint
 WHERE principals.id = sqlc.arg('id') AND principals.deleted_at_ms IS NULL AND principals.disabled_at_ms IS NULL
   AND (NOT principals.break_glass OR EXISTS (
     SELECT 1 FROM principals o

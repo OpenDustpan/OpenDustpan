@@ -5555,7 +5555,8 @@ func (q *Queries) DisablePrincipal(ctx context.Context, arg DisablePrincipalPara
 }
 
 const disablePrincipalForExpiry = `-- name: DisablePrincipalForExpiry :execrows
-UPDATE principals SET disabled_at_ms = $1::bigint
+UPDATE principals SET disabled_at_ms = $1::bigint,
+  updated_at_ms = $1::bigint
 WHERE principals.id = $2 AND principals.deleted_at_ms IS NULL AND principals.disabled_at_ms IS NULL
   AND (NOT principals.break_glass OR EXISTS (
     SELECT 1 FROM principals o
