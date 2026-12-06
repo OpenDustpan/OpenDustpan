@@ -5556,7 +5556,12 @@ func (q *Queries) DisablePrincipal(ctx context.Context, arg DisablePrincipalPara
 
 const disablePrincipalForExpiry = `-- name: DisablePrincipalForExpiry :execrows
 UPDATE principals SET disabled_at_ms = $1::bigint
-WHERE id = $2 AND deleted_at_ms IS NULL AND disabled_at_ms IS NULL
+WHERE principals.id = $2 AND principals.deleted_at_ms IS NULL AND principals.disabled_at_ms IS NULL
+  AND (NOT principals.break_glass OR EXISTS (
+    SELECT 1 FROM principals o
+    WHERE o.id <> principals.id AND o.break_glass AND o.kind = 'person' AND o.namespace = principals.namespace
+      AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL
+  ))
 `
 
 type DisablePrincipalForExpiryParams struct {
@@ -5565,7 +5570,12 @@ type DisablePrincipalForExpiryParams struct {
 }
 
 // Disables the principal at the expiry of its temporary administrator
-// record. A principal that is already disabled stays as it is.
+// record. A principal that is already disabled stays as it is. An enabled
+// break-glass account stays enabled while no other enabled break-glass person
+// exists in its scope (its namespace, or the installation when the namespace is
+// empty), as in DisablePrincipal. The condition alone does not stop two writes
+// at the same time: the caller holds the advisory lock of the server audit
+// scope (LockServerAuditScope) first, which serializes them.
 func (q *Queries) DisablePrincipalForExpiry(ctx context.Context, arg DisablePrincipalForExpiryParams) (int64, error) {
 	result, err := q.db.Exec(ctx, disablePrincipalForExpiry, arg.DisabledAtMs, arg.ID)
 	if err != nil {

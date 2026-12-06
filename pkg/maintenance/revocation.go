@@ -219,6 +219,18 @@ func (r Revocation) KeptEntry(reason string) audit.Entry {
 	return e
 }
 
+// KeptExpiryEntry returns the audit entry of the expiry of a temporary
+// administrator that ended its record and kept its account, because the account
+// is the last enabled break-glass person of its scope: e with the outcome
+// denied and the reason ReasonNoWorkingBreakGlass. A person can read from it
+// that the account still works.
+func KeptExpiryEntry(e audit.Entry) audit.Entry {
+	e.Outcome = audit.OutcomeDenied
+	e.Reason = ReasonNoWorkingBreakGlass
+
+	return e
+}
+
 // CheckedReplayEntry returns ReplayEntry(invalid), after validate accepts it.
 // Defense in depth: Validate and the checks of the replay do not look at the
 // whole audit entry, so a row can pass them and still make an entry that the
