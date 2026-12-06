@@ -40,6 +40,7 @@ func TestRefuseStepAfterALostClaim(t *testing.T) {
 			r := &phaseRun{
 				cfg: &cfg, log: slog.New(slog.DiscardHandler), sess: nil, profile: "", claim: "",
 				store: nil, audit: nil, processIdent: nil, members: nil, kill: nil, now: guardClock, claimKey: nil,
+				sys: nil, sweep: processGroupSweeperValue(), sweepInitErr: nil, sweepFailure: "",
 				start: nil, startWait: nil, startLimitValue: 0, mu: sync.Mutex{}, lost: false, canceled: false,
 				logStateStopped: false, signalErr: nil, events: make(chan struct{}, 1), checkout: "", home: "", tmp: "",
 			}

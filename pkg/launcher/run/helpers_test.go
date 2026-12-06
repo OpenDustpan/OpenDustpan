@@ -74,9 +74,45 @@ func stepProgram(mode string) {
 		if _, err := fmt.Fprintln(os.Stdout, strings.Join(names, " ")); err != nil {
 			return
 		}
+	default:
+		sweepProgram(mode)
+	}
+}
+
+// sweepProgram runs the programs of the sweep tests: the launcher harness,
+// the nested step, and the signals that end the program.
+func sweepProgram(mode string) {
+	switch mode {
+	case "sweep-setsid", "sweep-double-fork", "sweep-nested":
+		if code := run.SweepHarness(mode); code != 0 {
+			if _, err := fmt.Fprintf(os.Stdout, "harness-error=%d\n", code); err != nil {
+				return
+			}
+		}
+	case "sweep-nested-step":
+		nestedStep()
 	case "sigterm", "sigkill":
 		signalSelf(mode)
 	default:
+	}
+}
+
+// nestedStep is a step that is a child subreaper. It starts a process that
+// starts a daemon and exits, so the daemon goes to this step. The step prints
+// the process ID of the daemon and exits, so the daemon goes to the launcher.
+func nestedStep() {
+	if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, 36, 1, 0); errno != 0 {
+		return
+	}
+
+	out, err := exec.CommandContext(context.Background(), "sh", "-c",
+		`(sleep 300 >/dev/null 2>&1 3>&- & echo "pid=$!" >&3) 3>&1 >/dev/null`).Output()
+	if err != nil {
+		return
+	}
+
+	if _, err = os.Stdout.Write(out); err != nil {
+		return
 	}
 }
 
@@ -286,7 +322,9 @@ func (f *fakeServer) log(step string) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	return string(bytes.Join(f.logs[step], nil))
+	// The first line is the note of the cleanup mode. TestRunWritesTheCleanupMode
+	// checks it; the other tests compare the output of the step.
+	return strings.TrimPrefix(string(bytes.Join(f.logs[step], nil)), run.CleanupModeLine("process-group"))
 }
 
 // lockedBuffer is a buffer that the logger of a run writes to.
@@ -323,8 +361,30 @@ type auditRefusal struct {
 
 // recordingAudit records each refusal in memory.
 type recordingAudit struct {
-	mu    sync.Mutex
-	calls []auditRefusal
+	mu       sync.Mutex
+	calls    []auditRefusal
+	kills    []run.SweepKill
+	failures []string
+}
+
+// RecordSweepKill records one process that a sweep ended.
+func (a *recordingAudit) RecordSweepKill(_ context.Context, _, _ string, kill run.SweepKill) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	a.kills = append(a.kills, kill)
+
+	return nil
+}
+
+// RecordSweepFailure records the reason of a failed sweep.
+func (a *recordingAudit) RecordSweepFailure(_ context.Context, _, _, reason string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	a.failures = append(a.failures, reason)
+
+	return nil
 }
 
 // RecordStepRefusal records one refusal.
@@ -384,17 +444,23 @@ func config(t *testing.T, f *fakeServer) runConfig {
 
 	messages := &lockedBuffer{mu: sync.Mutex{}, buf: bytes.Buffer{}}
 	workDir := t.TempDir()
-	audit := &recordingAudit{mu: sync.Mutex{}, calls: nil}
+	audit := &recordingAudit{mu: sync.Mutex{}, calls: nil, kills: nil, failures: nil}
 	store := stepStore(t, workDir)
 
-	return runConfig{messages: messages, workDir: workDir, store: store, audit: audit, Config: &run.Config{
+	cfg := &run.Config{
 		Client:  &session.Client{Server: server, Transport: f, Release: "0.0.1", Now: nil},
 		Handoff: handoff, WorkDir: workDir, Path: os.Getenv("PATH"), Stop: nil,
 		Logger:     slog.New(slog.NewTextHandler(messages, nil)),
 		Grace:      func(bool) time.Duration { return 2 * time.Second },
 		RenewEvery: 50 * time.Millisecond, ChunkSize: 0, FlushEvery: 50 * time.Millisecond, Retry: time.Millisecond,
 		Sleep: nil, StepState: store, Audit: audit,
-	}}
+	}
+
+	// The tests run steps in parallel in one process: a sweep of one run
+	// would end the steps of the others.
+	run.NoSweep(cfg)
+
+	return runConfig{messages: messages, workDir: workDir, store: store, audit: audit, Config: cfg}
 }
 
 // step returns a step of the role hook with args.

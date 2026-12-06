@@ -73,6 +73,10 @@ type procSys interface {
 	kill(pid int, sig syscall.Signal) error
 	// reap collects the zombie child pid (wait4 with WNOHANG).
 	reap(pid int) error
+	// waitEnd returns when process pid has ended, and leaves it as a zombie:
+	// it does not reap it. The launcher kills the group of the step before
+	// it reaps the step process.
+	waitEnd(pid int) error
 	// setChildSubreaper sets PR_SET_CHILD_SUBREAPER. It returns
 	// errNoSubreaper on a platform that has no such flag.
 	setChildSubreaper() error

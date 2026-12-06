@@ -221,7 +221,7 @@ func TestStepStateRootRefusesEscape(t *testing.T) {
 	err = store.writeFile("../escape", StepState{
 		Name: "../escape", State: stepDone, ExitCode: 0, Reason: "", StartedAt: "", FinishedAt: "",
 		NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 0, PidStart: "", BootID: "", Sid: 0,
-		Reported: false,
+		Reported: false, CleanupMode: "", SweepFailure: "",
 	})
 	if err == nil {
 		t.Fatal("writeFile = nil error, want the os root to refuse the escape")
@@ -241,7 +241,7 @@ func TestStepStateValidateRefusesAHostileName(t *testing.T) {
 	st := StepState{
 		Name: "../x", State: stepDone, ExitCode: 0, Reason: "", StartedAt: "", FinishedAt: "",
 		NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 0, PidStart: "", BootID: "", Sid: 0,
-		Reported: false,
+		Reported: false, CleanupMode: "", SweepFailure: "",
 	}
 
 	if err := st.validate(); !errors.Is(err, ErrStepID) {
@@ -380,7 +380,7 @@ func checkWriteFileFails(t *testing.T, op string) {
 	previous := StepState{
 		Name: "step", State: stepDone, ExitCode: 1, Reason: "", StartedAt: "", FinishedAt: "",
 		NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 0, PidStart: "", BootID: "", Sid: 0,
-		Reported: false,
+		Reported: false, CleanupMode: "", SweepFailure: "",
 	}
 	if err = store.Store("step", previous); err != nil {
 		t.Fatalf("store the previous state: %v", err)
@@ -442,7 +442,7 @@ func TestStepStoreFailTempReportsTheRemoveError(t *testing.T) {
 	previous := StepState{
 		Name: "step", State: stepDone, ExitCode: 1, Reason: "", StartedAt: "", FinishedAt: "",
 		NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 0, PidStart: "", BootID: "", Sid: 0,
-		Reported: false,
+		Reported: false, CleanupMode: "", SweepFailure: "",
 	}
 	if err = store.Store("step", previous); err != nil {
 		t.Fatalf("store the previous state: %v", err)

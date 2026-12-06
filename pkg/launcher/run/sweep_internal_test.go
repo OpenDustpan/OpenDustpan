@@ -136,6 +136,8 @@ func (w *fakeWorld) kill(pid int, sig syscall.Signal) error {
 	return nil
 }
 
+func (w *fakeWorld) waitEnd(int) error { return nil }
+
 func (w *fakeWorld) reap(pid int) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
