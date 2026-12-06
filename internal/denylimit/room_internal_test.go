@@ -88,8 +88,13 @@ func TestReleaseOfASweptClientKeyDoesNotCountInTheAggregateOfAPrincipal(t *testi
 
 	// The sweep of this call drops the client key. The next two calls make the
 	// key of the principal and then its aggregate key.
-	l.Allow(key("one"))
-	l.Allow(key("two"))
+	if d := l.Allow(key("one")); !d.Write {
+		t.Fatalf("first key of the principal %+v, want a write", d)
+	}
+
+	if d := l.Allow(key("two")); !d.Write {
+		t.Fatalf("second key of the principal %+v, want a write", d)
+	}
 
 	if l.keys[aggregateKey(text)] == nil {
 		t.Fatal("the principal has no aggregate key, so the test cannot prove the guard")
@@ -111,7 +116,7 @@ func TestSlotOfRefusesASlotOfAnotherKind(t *testing.T) {
 	client := Key{Principal: "198.51.100.7", Action: "a", Kind: "k", Scope: "s", room: slotSingle}
 	l.keys[client] = &slot{start: time.Time{}, suppressed: 0, window: 0, kind: slotNormal, first: ""}
 
-	if s := l.slotOf(client, Decision{}); s != nil {
+	if s := l.slotOf(client, newDecision(nil)); s != nil {
 		t.Fatalf("slotOf returned a slot of kind %v for a key of the room %v, want nil", s.kind, client.room)
 	}
 }
