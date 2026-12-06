@@ -11,8 +11,10 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/launcher"
@@ -57,6 +59,17 @@ type Config struct {
 	// Sleep waits before a retry of a call and reports false when the
 	// wait ended before the duration. Nil waits on the clock.
 	Sleep func(ctx context.Context, d time.Duration) bool
+	// StepState is the durable local state of the steps. Run refuses a nil
+	// store: a step must resume after a restart.
+	StepState *StepStore
+	// Audit records a step that the launcher refuses. Run refuses a nil
+	// audit: a refusal must leave a record.
+	Audit StepAudit
+}
+
+// StepAudit records a step that the launcher refuses before it starts.
+type StepAudit interface {
+	RecordStepRefusal(ctx context.Context, claim, step, reason string) error
 }
 
 // Defaults of Config.
@@ -79,20 +92,45 @@ const (
 // step.
 const notePrefix = "dustpan-launcher: "
 
+// errWorkDir reports a work directory that the launcher cannot use.
+var errWorkDir = errors.New("the work directory is not valid")
+
 // Run runs one phase and returns the exit code of the launcher.
 func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
+	// Defense in depth: cmd/dustpan-launcher makes both values and refuses
+	// to call Run without them; this check stays so that a new caller cannot
+	// run a step with no resume state or no audit record.
+	if cfg == nil || cfg.StepState == nil || cfg.Audit == nil {
+		logger(cfg).WarnContext(ctx, "the launcher has no step state or audit")
+
+		return launcher.ExitSandbox
+	}
+
 	r := &phaseRun{
-		cfg:      cfg,
-		log:      logger(cfg),
-		sess:     nil,
-		profile:  "",
-		mu:       sync.Mutex{},
-		lost:     false,
-		canceled: false,
-		events:   make(chan struct{}, 1),
-		checkout: "",
-		home:     "",
-		tmp:      "",
+		cfg:             cfg,
+		log:             logger(cfg),
+		sess:            nil,
+		profile:         "",
+		claim:           "",
+		store:           cfg.StepState,
+		audit:           cfg.Audit,
+		mu:              sync.Mutex{},
+		lost:            false,
+		canceled:        false,
+		logStateStopped: false,
+		signalErr:       nil,
+		events:          make(chan struct{}, 1),
+		checkout:        "",
+		home:            "",
+		tmp:             "",
+		processIdent:    readProcessIdentity,
+		members:         procGroupMembers,
+		kill:            syscall.Kill,
+		now:             time.Now,
+		claimKey:        nil,
+		start:           nil,
+		startWait:       nil,
+		startLimitValue: 0,
 	}
 
 	if err := r.prepareDirs(); err != nil {
@@ -108,13 +146,27 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 
 	r.sess = sess
 	r.profile = sess.Assignment.Profile
+	r.claim = sess.Assignment.Job + "/" + sess.Assignment.Phase
+	r.claimKey = sess.ClaimKey
+
+	// The token owns the claim that the open exchange named. A claim that
+	// does not pass the check at open stops the launcher before a step. The
+	// assignment names no step yet, so the audit record names the claim
+	// only.
+	if err := r.authorizeClaimAtUse(r.claim); err != nil {
+		r.markLost()
+		r.logRefusal(ctx, r.refuse(ctx, "", claimLostReason))
+		r.log.WarnContext(ctx, "the claim of the session is not valid", slog.Any("error", err))
+
+		return launcher.ExitClaimLost
+	}
 
 	return r.runPhase(ctx)
 }
 
 // logger returns the logger of cfg, or a logger that writes nothing.
 func logger(cfg *Config) *slog.Logger {
-	if cfg.Logger == nil {
+	if cfg == nil || cfg.Logger == nil {
 		return slog.New(slog.DiscardHandler)
 	}
 
@@ -130,11 +182,41 @@ type phaseRun struct {
 	// profile is the profile of the assignment: the credentials that the
 	// tool steps need, or empty when they need none.
 	profile string
-	// mu guards lost and canceled, which the renewal sets.
-	mu       sync.Mutex
-	lost     bool
-	canceled bool
-	// events gets a value when lost or canceled changes.
+	// claim is the key of the claim that the session runs.
+	claim string
+	// store keeps the durable local state of the steps.
+	store *StepStore
+	// audit records a step that the launcher refuses.
+	audit StepAudit
+	// processIdent reads the identity of a process. A test replaces it.
+	processIdent func(pid int) (processIdentity, error)
+	// members lists the members of a process group. A test replaces it.
+	members func(pgid int) ([]int, error)
+	// kill sends a signal. A test replaces it.
+	kill func(pid int, sig syscall.Signal) error
+	// now returns the time of the step state. A test replaces it.
+	now func() time.Time
+	// claimKey returns the key of the claim of the session. A test replaces
+	// it to prove the check at use on its own.
+	claimKey func() (string, error)
+	// start starts the process of a step. A test replaces it.
+	start func(cmd *exec.Cmd) error
+	// startWait returns the channel that ends the wait for the start of a
+	// step. Nil waits startLimit. A test replaces it.
+	startWait func() <-chan time.Time
+	// startLimitValue is the longest wait for the start of a step. Zero
+	// takes startWait, the constant. A test sets it.
+	startLimitValue time.Duration
+	// mu guards lost, canceled, logStateStopped and signalErr, which the
+	// renewal, the log sink and the signals set.
+	mu              sync.Mutex
+	lost            bool
+	canceled        bool
+	logStateStopped bool
+	// signalErr is the first signal of the running step that failed for a
+	// reason other than an empty group.
+	signalErr error
+	// events gets a value when one of those changes.
 	events   chan struct{}
 	checkout string
 	home     string
@@ -145,7 +227,29 @@ type phaseRun struct {
 // the steps in the work directory, with mode launcher.ModeDir.
 func (r *phaseRun) prepareDirs() error {
 	if !filepath.IsAbs(r.cfg.WorkDir) {
-		return fmt.Errorf("%w: the work directory is not an absolute path", launcher.ErrUsage)
+		return fmt.Errorf("%w: the work directory %q is not an absolute path; set --work-dir",
+			launcher.ErrUsage, r.cfg.WorkDir)
+	}
+
+	// Defense in depth: cmd/dustpan-launcher/newStepState refuses the same
+	// work directory before it calls Run; this check stays so that a caller
+	// of Run cannot make the checkout, the home and the temporary directory
+	// under the root.
+	if filepath.Clean(r.cfg.WorkDir) == string(filepath.Separator) {
+		return fmt.Errorf("%w: the work directory %q is the root; set --work-dir",
+			launcher.ErrUsage, r.cfg.WorkDir)
+	}
+
+	info, err := os.Stat(r.cfg.WorkDir)
+	if err != nil {
+		return fmt.Errorf("open the work directory %q, and set --work-dir: %w", r.cfg.WorkDir, err)
+	}
+
+	// Defense in depth: the work directory must exist and be a directory
+	// before the launcher makes the three directories below it; this check
+	// stays so that a file that the flag names cannot become a checkout.
+	if !info.IsDir() {
+		return fmt.Errorf("%w: %q is not a directory; set --work-dir", errWorkDir, r.cfg.WorkDir)
 	}
 
 	r.checkout = filepath.Join(r.cfg.WorkDir, "checkout")
@@ -197,6 +301,10 @@ func (r *phaseRun) open(ctx context.Context) (*session.Session, launcher.ExitCod
 			if !sleep(ctx, r.cfg.Stop, versionAheadWait) {
 				return nil, launcher.ExitHandoff
 			}
+		case errors.Is(err, session.ErrClaimLost):
+			r.log.WarnContext(ctx, "the claim of the session is lost", slog.Any("error", err))
+
+			return nil, launcher.ExitClaimLost
 		case errors.Is(err, session.ErrVersionUnsupported):
 			r.log.WarnContext(ctx, "the server refused the release of the launcher", slog.Any("error", err))
 
@@ -420,6 +528,21 @@ func (r *phaseRun) isCanceled() bool {
 	defer r.mu.Unlock()
 
 	return r.canceled
+}
+
+// markLogStateStopped records that the launcher cannot store the next log
+// sequence of a step, so the step ends now.
+func (r *phaseRun) markLogStateStopped() {
+	r.set(func() { r.logStateStopped = true })
+}
+
+// isLogStateStopped reports whether the launcher ends a step because it
+// cannot store the next log sequence.
+func (r *phaseRun) isLogStateStopped() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return r.logStateStopped
 }
 
 // runSteps runs each step in order and returns the outcome of the phase.

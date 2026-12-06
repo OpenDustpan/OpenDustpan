@@ -4,7 +4,7 @@ The ports and suites exist in pkg/history. Main has the deleted-units routes, th
 
 ## Decisions
 
-1. **Adapters follow the existing port.** The SQL adapters implement pkg/history with hand-written queries in name order in queries.sql and baseline objects in name order. No numbered migration. Adapters translate driver errors to domain sentinels.
+1. **Adapters follow the existing port.** The SQL adapters implement pkg/history with hand-written queries in name order in internal/store/sqlite/queries.sql and internal/store/postgres/queries.sql and baseline objects in name order. No numbered migration. Adapters translate driver errors to domain sentinels.
 2. **Redaction destroys content and keeps metadata.** Redact marks the row. The service deletes each blob copy before it marks the row redacted. Each job artifact retention tick runs a repair pass that deletes orphan copies and writes one audit entry per copy. List and point-in-time reads return 200 with redacted true. A direct read returns 410.
 3. **Artifact expiry and tombstone expiry stay separate.** Job artifacts expire 30 days after write through the existing job artifact schedule, not through the deleted-units sweep. Tombstones last 30 days after delete through the existing deleted-units sweep. Restore uses the existing deleted-units restore route with its existing action. The sweep is idempotent and rechecks the tombstone in its delete transaction. A Restore that starts first wins. A second Redact gets 409. No sweep deletes history metadata.
 

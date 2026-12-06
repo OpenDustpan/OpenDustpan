@@ -225,7 +225,7 @@ func workingBreakGlassQuery(schema breakGlassSchema) (string, error) {
 
 // countWorkingBreakGlass counts the working break-glass accounts of the
 // installation at the time at in the schema.
-func countWorkingBreakGlass(ctx context.Context, q sqlQueryer, schema breakGlassSchema, at time.Time) (int64, error) {
+func countWorkingBreakGlass(ctx context.Context, q rowRunner, schema breakGlassSchema, at time.Time) (int64, error) {
 	return countWorkingBreakGlassInNamespace(ctx, q, schema, "", at)
 }
 
@@ -252,7 +252,7 @@ func breakGlassNamespaceScopes(ctx context.Context, tx *sql.Tx, schema breakGlas
 			string(schema), principal.ErrBreakGlassUnavailable)
 	}
 
-	rows, err := tx.QueryContext(ctx, text)
+	rows, err := statementOf(text).query(ctx, tx)
 	if err != nil {
 		return nil, fmt.Errorf("list the namespaces of the break-glass accounts: %w: %w",
 			principal.ErrBreakGlassUnavailable, err)
@@ -300,7 +300,7 @@ func breakGlassNamespaceScopes(ctx context.Context, tx *sql.Tx, schema breakGlas
 // countWorkingBreakGlassInNamespace counts the working break-glass accounts of
 // the scope ns at the time at in the schema. An empty ns is the installation.
 func countWorkingBreakGlassInNamespace(
-	ctx context.Context, q sqlQueryer, schema breakGlassSchema, ns namespace.Name, at time.Time,
+	ctx context.Context, q rowRunner, schema breakGlassSchema, ns namespace.Name, at time.Time,
 ) (int64, error) {
 	query, queryErr := workingBreakGlassQuery(schema)
 	if queryErr != nil {
@@ -314,7 +314,7 @@ func countWorkingBreakGlassInNamespace(
 
 	var n int64
 
-	err := q.QueryRowContext(ctx, query, codec.Millis(at), string(ns), objectKind).Scan(&n)
+	err := statementOf(query).queryRow(ctx, q, codec.Millis(at), string(ns), objectKind).Scan(&n)
 	if err != nil {
 		return 0, fmt.Errorf("count working break-glass accounts: %w: %w", principal.ErrBreakGlassUnavailable, err)
 	}

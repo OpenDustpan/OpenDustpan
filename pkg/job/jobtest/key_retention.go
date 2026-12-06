@@ -7,6 +7,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/idempotency"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 )
 
@@ -25,6 +26,12 @@ func keyRetentionCases() []suiteCase {
 			testKeyPastRetentionStartsNewJob,
 		},
 		{"a key clear writes a job:key-expired entry that names the old job", testKeyClearAudits},
+		{
+			"a start on another unit under an expired key clears the old key and names both units",
+			testKeyExpiredOtherUnit,
+		},
+		{"a key of another principal clears nothing", testKeyExpiredOtherPrincipal},
+		{"a start on another unit under a key inside the retention conflicts", testKeyOtherUnitWithin24Hours},
 		{"another request under an expired key starts a new job", testExpiredKeyWithAnotherRequestStarts},
 		{"a retry after the new job replays the new job", testRetryAfterNewJobReplays},
 		{"a failed start under an expired key keeps the old key and writes no entry", testFailedExpiredStartKeepsKey},
@@ -292,5 +299,152 @@ func testFailedExpiredStartKeepsKey(t *testing.T, h Harness) {
 		if entries[i].Action == keyExpiredAction {
 			t.Fatal("the failed start left a job:key-expired entry")
 		}
+	}
+}
+
+// otherUnit creates a second unit in the namespace of f.
+func otherUnit(t *testing.T, h Harness, f fixture) identity.Object {
+	t.Helper()
+
+	unit, err := h.Domain.CreateUnit(t.Context(), f.fence, "opentofu", "other")
+	if err != nil {
+		t.Fatalf("CreateUnit: %v", err)
+	}
+
+	return unit
+}
+
+// keyExpiredEntriesOf returns the job:key-expired entries of the namespace of f.
+func keyExpiredEntriesOf(t *testing.T, h Harness, f fixture) []audit.Entry {
+	t.Helper()
+
+	var out []audit.Entry
+
+	entries := allEntries(t, h, f)
+	for i := range entries {
+		if entries[i].Action == keyExpiredAction {
+			out = append(out, entries[i])
+		}
+	}
+
+	return out
+}
+
+// testKeyExpiredOtherUnit proves that an expired key that names a job on one
+// unit is free for a start on another unit of the namespace: the new job
+// holds the key, the old job holds none, and one job:key-expired entry names
+// the old job, the unit of the old job and the unit of the new start.
+func testKeyExpiredOtherUnit(t *testing.T, h Harness) {
+	t.Helper()
+
+	requireAgeJob(t, h)
+	f := setUp(t, h)
+	second := otherUnit(t, h, f)
+	old := create(t, h, f, newJob(f.unit, job.OperationPlan, "start-other-unit"), nil)
+
+	h.AgeJob(t, old.ID, idempotency.MinRetention+time.Millisecond)
+
+	next, created, err := h.Jobs.Create(t.Context(), *newJob(second, job.OperationPlan, "start-other-unit"), nil,
+		f.fence, []audit.Entry{entry(second, job.ActionUnitRunPlan)})
+	if err != nil || !created || next.ID == old.ID {
+		t.Fatalf("Create on the other unit = %s, created %v, error %v; want a new job", next.ID, created, err)
+	}
+
+	if next.IdempotencyKey != "start-other-unit" {
+		t.Fatalf("the job on the other unit holds key %q, want start-other-unit", next.IdempotencyKey)
+	}
+
+	got, err := h.Jobs.Get(t.Context(), old.ID)
+	if err != nil || got.IdempotencyKey != "" {
+		t.Fatalf("the old job = key %q, error %v; want no key", got.IdempotencyKey, err)
+	}
+
+	checkOtherUnitClear(t, h, f, &old, second)
+}
+
+// checkOtherUnitClear checks the one job:key-expired entry of the clear: the
+// old job, the unit of the old job, the principal and the full reason, which
+// names both units by their stable unit IDs.
+func checkOtherUnitClear(t *testing.T, h Harness, f fixture, old *job.Job, second identity.Object) {
+	t.Helper()
+
+	cleared := keyExpiredEntriesOf(t, h, f)
+	if len(cleared) != 1 {
+		t.Fatalf("job:key-expired entries = %d, want 1", len(cleared))
+	}
+
+	if old.Spec.Unit.UnitID() == "" || second.UnitID() == "" {
+		t.Fatalf("unit IDs = %q and %q, want both set", old.Spec.Unit.UnitID(), second.UnitID())
+	}
+
+	wantReason := "the idempotency key of job " + string(old.ID) + " on unit ID " + old.Spec.Unit.UnitID() +
+		" is older than the key retention; the new start is on unit ID " + second.UnitID()
+
+	if cleared[0].JobID != string(old.ID) || cleared[0].Object != f.unit.String() ||
+		cleared[0].Subject != "al" || cleared[0].Reason != wantReason {
+		t.Fatalf("job:key-expired entry = %+v, want the old job, unit %s, the principal and reason %q",
+			cleared[0], f.unit, wantReason)
+	}
+}
+
+// testKeyExpiredOtherPrincipal proves that a start under the key of another
+// principal clears nothing: the store keeps the key of each principal apart,
+// so the aged job keeps its key and its version, and no job:key-expired entry
+// exists.
+func testKeyExpiredOtherPrincipal(t *testing.T, h Harness) {
+	t.Helper()
+
+	requireAgeJob(t, h)
+	f := setUp(t, h)
+	old := create(t, h, f, newJob(f.unit, job.OperationPlan, "k1:principal-a"), nil)
+
+	h.AgeJob(t, old.ID, idempotency.MinRetention+time.Millisecond)
+
+	next := create(t, h, f, newJob(f.unit, job.OperationPlan, "k1:principal-b"), nil)
+	if next.ID == old.ID {
+		t.Fatal("the start of the other principal answered the old job")
+	}
+
+	got, err := h.Jobs.Get(t.Context(), old.ID)
+	if err != nil {
+		t.Fatalf("Get the old job: %v", err)
+	}
+
+	if got.IdempotencyKey != "k1:principal-a" || got.Version != old.Version {
+		t.Fatalf("the old job = key %q, version %d; want key k1:principal-a, version %d",
+			got.IdempotencyKey, got.Version, old.Version)
+	}
+
+	if n := len(keyExpiredEntriesOf(t, h, f)); n != 0 {
+		t.Fatalf("job:key-expired entries = %d, want none", n)
+	}
+}
+
+// testKeyOtherUnitWithin24Hours proves that the same key on another unit
+// inside the retention gives ErrKeyConflict, stores no job, and leaves the key
+// of the first job.
+func testKeyOtherUnitWithin24Hours(t *testing.T, h Harness) {
+	t.Helper()
+
+	requireAgeJob(t, h)
+	f := setUp(t, h)
+	second := otherUnit(t, h, f)
+	first := create(t, h, f, newJob(f.unit, job.OperationPlan, "start-inside-other"), nil)
+
+	h.AgeJob(t, first.ID, idempotency.MinRetention-time.Hour)
+
+	next, created, err := h.Jobs.Create(t.Context(), *newJob(second, job.OperationPlan, "start-inside-other"), nil,
+		f.fence, []audit.Entry{entry(second, job.ActionUnitRunPlan)})
+	if !errors.Is(err, job.ErrKeyConflict) || created {
+		t.Fatalf("Create = %s, created %v, error %v; want ErrKeyConflict", next.ID, created, err)
+	}
+
+	got, getErr := h.Jobs.Get(t.Context(), first.ID)
+	if getErr != nil || got.IdempotencyKey != "start-inside-other" {
+		t.Fatalf("the first job = key %q, error %v; want its key", got.IdempotencyKey, getErr)
+	}
+
+	if n := len(keyExpiredEntriesOf(t, h, f)); n != 0 {
+		t.Fatalf("job:key-expired entries = %d, want none", n)
 	}
 }

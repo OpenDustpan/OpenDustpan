@@ -85,7 +85,7 @@ func checkStagedItemKeys(ctx context.Context, pool pgQuerier, staging string) er
 	) +
 		" AS n ON n.id = k.namespace_id"
 
-	rows, err := pool.Query(ctx, query)
+	rows, err := statementOf(query).query(ctx, pool)
 	if err != nil {
 		return fmt.Errorf("read staged item keys: %w", backup.ErrExportRead)
 	}
@@ -148,7 +148,7 @@ func checkStagedJobArtifacts(ctx context.Context, pool pgQuerier, staging string
 	query := "SELECT p.id, n.id, p.body FROM " + stagingTable(staging, "job_plans") + " AS p LEFT JOIN " +
 		stagingTable(staging, "namespaces") + " AS n ON n.id = p.namespace_id"
 
-	rows, err := pool.Query(ctx, query)
+	rows, err := statementOf(query).query(ctx, pool)
 	if err != nil {
 		return fmt.Errorf("read staged plans: %w", backup.ErrExportRead)
 	}
@@ -202,7 +202,7 @@ func checkStagedLogChunks(ctx context.Context, pool pgQuerier, staging string) e
 	) +
 		" AS l ON l.id = c.log_id AND l.namespace_id = c.namespace_id"
 
-	rows, err := pool.Query(ctx, query)
+	rows, err := statementOf(query).query(ctx, pool)
 	if err != nil {
 		return fmt.Errorf("read staged log chunks: %w", backup.ErrExportRead)
 	}
@@ -253,7 +253,7 @@ func checkStagedLogNamespaces(ctx context.Context, pool pgQuerier, staging strin
 
 		query := "SELECT COUNT(*) FROM " + stagingTable(staging, table) + " AS t LEFT JOIN " +
 			stagingTable(staging, "namespaces") + " AS n ON n.id = t.namespace_id WHERE n.id IS NULL"
-		if err := pool.QueryRow(ctx, query).Scan(&orphans); err != nil {
+		if err := statementOf(query).queryRow(ctx, pool).Scan(&orphans); err != nil {
 			return fmt.Errorf("read staged %s: %w", table, backup.ErrExportRead)
 		}
 

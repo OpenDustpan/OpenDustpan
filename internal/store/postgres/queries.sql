@@ -1427,6 +1427,12 @@ UPDATE installation
 SET state = $1
 WHERE id = 1 AND state = $2;
 
+-- name: MarkHousekeepingInstalled :execrows
+-- Records the install time of the housekeeping grants, once.
+UPDATE installation
+SET housekeeping_installed_at_ms = $1
+WHERE id = 1 AND housekeeping_installed_at_ms IS NULL;
+
 -- name: RecordMaintenanceRevocation :exec
 -- Journals one write that only reduces access, when the installation is in
 -- maintenance mode, and nothing otherwise. A restore applies the journal
@@ -1445,6 +1451,160 @@ WHERE (SELECT state FROM installation WHERE id = 1 FOR SHARE) = 'maintenance';
 -- state is not maintenance yet. Run it before the state changes.
 DELETE FROM maintenance_revocations
 WHERE (SELECT state FROM installation WHERE id = 1) <> 'maintenance';
+
+-- name: CurrentSearchPath :one
+-- The search path of the session, so a caller that changes it for one
+-- transaction can set it back.
+SELECT current_setting('search_path')::text;
+
+-- name: SetLocalSearchPath :exec
+-- Sets the search path until the end of the transaction, as SET LOCAL does.
+-- The value is a parameter, and the caller quotes each schema name.
+SELECT set_config('search_path', sqlc.arg(path)::text, true);
+
+-- name: ReadMaintenanceRevocations :many
+-- The revocation journal, in the order of the writes. A restore reads it in the
+-- schema search path of the live schema and its control schema, and applies it
+-- with the Replay queries below.
+SELECT id, kind, target, end_reason, actor, object, at_ms FROM maintenance_revocations ORDER BY id;
+
+-- name: ReplayDisablePrincipal :execrows
+-- Replays the disable of a principal. The last enabled break-glass account of
+-- a scope stays enabled, as in DisablePrincipal: a restore must not leave the
+-- installation or a namespace with no way in. The count is in the scope of the
+-- target only (its namespace, or the installation when it is empty): an
+-- account of another scope does not let the replay disable the last one of
+-- this scope. Defense in depth: the floor check of the swap counts working
+-- accounts after the replay too; this condition stays so that the replay alone
+-- never disables the last enabled account of a scope.
+UPDATE principals AS p SET disabled_at_ms = @at_ms::bigint, updated_at_ms = @at_ms::bigint
+WHERE p.id = @target::text AND p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL
+  AND (NOT p.break_glass OR EXISTS (
+    SELECT 1 FROM principals o
+    WHERE o.id <> p.id AND o.break_glass AND o.kind = 'person' AND o.namespace = p.namespace
+      AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL));
+
+-- name: ReplayDisableProvider :execrows
+-- Replays the disable of a sign-in provider. It only disables a provider that
+-- is enabled.
+UPDATE sign_in_providers SET enabled = FALSE, updated_at_ms = @at_ms::bigint, version = version + 1
+WHERE provider_id = @target::text AND enabled;
+
+-- name: ReplayEndProviderSessions :execrows
+-- Replays the end of the live sessions of the principals of a sign-in
+-- provider: the subjects of the provider start with its ID and a colon.
+UPDATE sessions SET ended_at_ms = @at_ms::bigint, end_reason = @end_reason::text
+WHERE ended_at_ms IS NULL AND principal_id IN (
+  SELECT id FROM principals WHERE starts_with(subject, @target::text || ':'));
+
+-- name: ReplayEndSession :execrows
+-- Replays the end of a session. It only ends a live session.
+UPDATE sessions SET ended_at_ms = @at_ms::bigint, end_reason = @end_reason::text
+WHERE id = @target::text AND ended_at_ms IS NULL;
+
+-- name: ReplayEndTempAdmin :execrows
+-- Replays the end of a temporary administrator. It only ends a live one.
+UPDATE temp_admins SET ended_at_ms = @at_ms::bigint
+WHERE principal_id = @target::text AND ended_at_ms IS NULL;
+
+-- name: ReplayReleaseRunnerClaims :execrows
+-- Replays the release of the live claims of a retired runner, as
+-- Runners.Retire does.
+UPDATE durable_operations SET claim_owner = NULL, claim_expires_at_ms = 0
+WHERE state = 'running' AND claim_owner = @target::text;
+
+-- name: ReplayRetireRunner :execrows
+-- Replays the retire of a runner. It only retires a runner that is live.
+UPDATE runners SET retired_at_ms = @at_ms::bigint
+WHERE id = @target::text AND retired_at_ms = 0;
+
+-- name: ReplayRevokeGrant :execrows
+-- Replays the revoke of a grant. The live check is num_nulls(revoked_at_ms) = 1,
+-- not IS NULL, so no partial index of the live grants can serve this lookup by
+-- ID. Only NULL reads as live: a stored -1 or 0 does not, as with IS NULL.
+UPDATE grants SET revoked_at_ms = @at_ms::bigint, revoked_by = @revoked_by::text
+WHERE id = @target::text AND num_nulls(revoked_at_ms) = 1;
+
+-- name: ReplayRevokeJoinToken :execrows
+-- Replays the revoke of a runner join token. It only revokes a token that is
+-- neither revoked nor used.
+UPDATE runner_join_tokens SET revoked_at_ms = @at_ms::bigint
+WHERE id = @target::text AND revoked_at_ms = 0 AND used_at_ms = 0;
+
+-- name: ReplayRevokeToken :execrows
+-- Replays the revoke of an access token. It only revokes a live token.
+UPDATE access_tokens SET revoked_at_ms = @at_ms::bigint
+WHERE id = @target::text AND revoked_at_ms IS NULL;
+
+-- name: ReplayTempAdminDisablePrincipal :execrows
+-- Replays the disable of the principal of a temporary administrator whose
+-- time ended. The last enabled break-glass account of a scope stays enabled, as
+-- in the replay of the disable of a principal, in the scope of the target only.
+-- Defense in depth: the floor check of the swap cannot see a scope that had no
+-- working account before the restore, and the expiry of a temporary
+-- administrator does not refuse a break-glass target; this condition stays so
+-- that the replay alone never disables the last enabled account of a scope.
+UPDATE principals AS p SET disabled_at_ms = @at_ms::bigint
+WHERE p.id = @target::text AND p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL
+  AND (NOT p.break_glass OR EXISTS (
+    SELECT 1 FROM principals o
+    WHERE o.id <> p.id AND o.break_glass AND o.kind = 'person' AND o.namespace = p.namespace
+      AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL));
+
+-- name: ReplayTempAdminRemoveMemberships :execrows
+-- Replays the end of the group memberships of the principal of a temporary
+-- administrator whose time ended.
+-- The target of the expiry keeps this access when it is the last enabled
+-- break-glass account of its scope, the account that the disable of the
+-- principal kept enabled. Defense in depth: the disable has the same scope
+-- term; this condition stays so that a later step never takes away the access
+-- of the last working account of a scope.
+UPDATE group_members SET removed_at_ms = @at_ms::bigint
+WHERE principal_id = @target::text AND removed_at_ms IS NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM principals t
+    WHERE t.id = @target::text AND t.break_glass AND t.deleted_at_ms IS NULL AND t.disabled_at_ms IS NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM principals o
+        WHERE o.id <> t.id AND o.break_glass AND o.kind = 'person' AND o.namespace = t.namespace
+          AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL));
+
+-- name: ReplayTempAdminRevokeGrants :execrows
+-- Replays the revoke of the grants to the principal of a temporary
+-- administrator whose time ended.
+-- The target of the expiry keeps this access when it is the last enabled
+-- break-glass account of its scope, the account that the disable of the
+-- principal kept enabled. Defense in depth: the disable has the same scope
+-- term; this condition stays so that a later step never takes away the access
+-- of the last working account of a scope.
+UPDATE grants SET revoked_at_ms = @at_ms::bigint, revoked_by = @revoked_by::text
+WHERE subject_kind = 'principal' AND subject_id = @target::text AND revoked_at_ms IS NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM principals t
+    WHERE t.id = @target::text AND t.break_glass AND t.deleted_at_ms IS NULL AND t.disabled_at_ms IS NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM principals o
+        WHERE o.id <> t.id AND o.break_glass AND o.kind = 'person' AND o.namespace = t.namespace
+          AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL));
+
+-- name: ReplayTempAdminRevokeTokens :execrows
+-- Replays the revoke of the live access tokens of the principal of a
+-- temporary administrator whose time ended.
+-- The target of the expiry keeps this access when it is the last enabled
+-- break-glass account of its scope, the account that the disable of the
+-- principal kept enabled. Defense in depth: the disable has the same scope
+-- term; this condition stays so that a later step never takes away the access
+-- of the last working account of a scope.
+UPDATE access_tokens SET revoked_at_ms = @at_ms::bigint
+WHERE principal_id = @target::text AND revoked_at_ms IS NULL AND disabled_at_ms IS NULL
+  AND expires_at_ms > @at_ms::bigint
+  AND NOT EXISTS (
+    SELECT 1 FROM principals t
+    WHERE t.id = @target::text AND t.break_glass AND t.deleted_at_ms IS NULL AND t.disabled_at_ms IS NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM principals o
+        WHERE o.id <> t.id AND o.break_glass AND o.kind = 'person' AND o.namespace = t.namespace
+          AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL));
 
 -- name: SetLockTimeout :exec
 -- Limits the wait for a lock in this transaction, as SET LOCAL lock_timeout.
@@ -1898,13 +2058,6 @@ WHERE principals.id = $2 AND principals.namespace = $3 AND num_nulls(principals.
 SELECT COUNT(*) FROM principals p
 JOIN local_users u ON u.principal_id = p.id
 WHERE p.break_glass AND u.password_hash <> '';
-
--- name: CountEnabledBreakGlassPrincipal :one
--- 1 when the principal is an enabled break-glass account of the
--- installation, so a write that changed no row of it was the refusal of the
--- last one.
-SELECT COUNT(*) FROM principals
-WHERE id = $1 AND namespace = '' AND break_glass AND deleted_at_ms IS NULL AND disabled_at_ms IS NULL;
 
 -- name: CountEnabledBreakGlassTarget :one
 -- 1 when the principal is an enabled break-glass account, in any scope: the
@@ -2472,12 +2625,14 @@ WHERE (g.subject_kind = 'principal' OR m.principal_id IS NOT NULL)
 -- name: ReviewStacksByIDs :many
 -- The stacks of the unit grants of an export, deleted ones included (ADR 47):
 -- an export shows a grant on a deleted unit, with its name at the time of
--- the delete, so a reviewer can clean it up.
-SELECT id, namespace, project, CAST(COALESCE(deleted_name, name) AS TEXT) AS name, deleted_at_ms FROM stacks WHERE id = ANY(@ids::text[]);
+-- the delete, so a reviewer can clean it up. The namespace predicate keeps a
+-- unit of another namespace out, whatever ID a grant names.
+SELECT id, namespace, project, CAST(COALESCE(deleted_name, name) AS TEXT) AS name, deleted_at_ms FROM stacks WHERE namespace = @namespace::text AND id = ANY(@ids::text[]);
 
 -- name: ReviewWorkspacesByIDs :many
--- The workspaces of the unit grants of an export, deleted ones included.
-SELECT id, namespace, CAST(COALESCE(deleted_name, name) AS TEXT) AS name, deleted_at_ms FROM workspaces WHERE id = ANY(@ids::text[]);
+-- The workspaces of the unit grants of an export, deleted ones included. The
+-- namespace predicate keeps a unit of another namespace out.
+SELECT id, namespace, CAST(COALESCE(deleted_name, name) AS TEXT) AS name, deleted_at_ms FROM workspaces WHERE namespace = @namespace::text AND id = ANY(@ids::text[]);
 
 -- name: UnitStackID :one
 -- The stable ID of a Pulumi stack, for a grant on the unit (ADR 19, ADR 52).
@@ -3190,9 +3345,20 @@ WHERE principals.id = sqlc.arg('id') AND principals.deleted_at_ms IS NULL AND pr
 
 -- name: DisablePrincipalForExpiry :execrows
 -- Disables the principal at the expiry of its temporary administrator
--- record. A principal that is already disabled stays as it is.
-UPDATE principals SET disabled_at_ms = sqlc.arg('disabled_at_ms')::bigint
-WHERE id = sqlc.arg('id') AND deleted_at_ms IS NULL AND disabled_at_ms IS NULL;
+-- record. A principal that is already disabled stays as it is. An enabled
+-- break-glass account stays enabled while no other enabled break-glass person
+-- exists in its scope (its namespace, or the installation when the namespace is
+-- empty), as in DisablePrincipal. The condition alone does not stop two writes
+-- at the same time: the caller holds the advisory lock of the server audit
+-- scope (LockServerAuditScope) first, which serializes them.
+UPDATE principals SET disabled_at_ms = sqlc.arg('disabled_at_ms')::bigint,
+  updated_at_ms = sqlc.arg('disabled_at_ms')::bigint
+WHERE principals.id = sqlc.arg('id') AND principals.deleted_at_ms IS NULL AND principals.disabled_at_ms IS NULL
+  AND (NOT principals.break_glass OR EXISTS (
+    SELECT 1 FROM principals o
+    WHERE o.id <> principals.id AND o.break_glass AND o.kind = 'person' AND o.namespace = principals.namespace
+      AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL
+  ));
 
 -- name: InsertBreakGlassReview :execrows
 -- Inserts the review of a new use. The unique index on (use_kind, use_ref)

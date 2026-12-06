@@ -1,17 +1,17 @@
 ## Context
 
-The change keep-two-working-break-glass adds the count function and the set type for disable, delete and restore. Three other writes can lower the count: the revoke of an access grant, the removal of a passkey and the write of an IP allowlist. Each one has its own transaction in its own port. This design adds the same check to each, with the one count function and the one sentinel, and adds no new route.
+The change keep-two-working-break-glass adds the count function and the set type for disable, delete and restore. Two other writes could lower the count: the revoke of an access grant and the removal of a passkey. This design adds the check to the revoke, with the one count function and the one sentinel, and adds no new route. The passkey removal cannot lower the count on main (decision 5).
 
 ## Decisions
 
-1. **One rule, three writes.** Each write runs the count function inside its own transaction, after its own change. It is refused when the count fell and the count after the write is below FloorWorkingPaths (2). A write that does not lower the count is never refused (Owner decision, 13 Nov 2026 (queue P19), item 17).
+1. **One rule, one guarded write.** The revoke runs the count function inside its own transaction, after its own change. It is refused when the count fell and the count after the write is below FloorWorkingPaths (2). A write that does not lower the count is never refused (Owner decision, 13 Nov 2026 (queue P19), item 17).
 2. **The same entry point.** The write builds a change with the NEW constructor NewBreakGlassWrite (see "Contract") and calls Enforce of pkg/principal before and after its own change, in its transaction, as the swap does. Enforce applies requireFloor, the rule of the change keep-two-working-break-glass. No second count code and no second sentinel exist. The sentinel is ErrNoWorkingBreakGlass and the code is principal.no-working-break-glass.
 3. **Count before and after.** The write reads the count before its change and after it, in the same transaction. A write whose after-count is not lower than its before-count passes. This keeps recovery possible below the floor.
 4. **Only the grants that make an account work.** For RevokeGrant the write reads the grant first. If the grant is the grant that makes a break-glass account work (the role admin on the namespace on the hosted service, the site administrator grant on a self-hosted installation), the count runs. For any other grant the count does not run, so the cost of other revokes is unchanged.
-5. **Only the passkeys of break-glass accounts.** For RemovePasskey the write reads the person first. If the person is not a break-glass account the count does not run.
-6. **IP allowlist: count in the transaction.** SetNamespaceList runs the count after the list is replaced. On a self-hosted installation the namespace lists do not apply to installation sign-in, so the count does not fall and the write passes. The call stays so that a count that later reads the lists is covered with no new write path.
+5. **No count in RemovePasskey (lead, 2026-12-06).** A break-glass account works only with at least one live passkey (suspended_at_ms = 0). RemovePasskey on main calls leavesLive (`internal/store/passkeystore/passkeystore.go:413`, :567), which refuses with mfa.ErrLastCredential each removal that leaves the person with no live passkey. A removal of a non-last live passkey keeps the account working, and a removal of a suspended passkey changes nothing. So no removal that main allows lowers the count, and a count there could never refuse or be tested. The change adds no count. A regression case in pkg/store/storetest/break_glass_other_writes.go removes the last live passkey of a break-glass account when exactly two working accounts exist, and asserts both mfa.ErrLastCredential and an unchanged working count. The case fails if leavesLive stops refusing. Changed by the lead on 2026-12-06: before, this decision put the count in RemovePasskey.
+6. **IP allowlist: no guard.** The guard does not count network reach (ADR 403 decision 4). A write of an IP allowlist runs no count, and this change adds no code to it. The count function does not read the lists. The change `ip-allowlists-namespace-key` adds the key `ipAllowlist.namespace` and holds the test of this rule (lead, 2026-12-06). Its doc comment in pkg/principal/breakglass_count.go loses the text that says an installation-level list must join the count.
 7. **Audit.** Each refusal writes an audit entry in the same transaction as the check, with the action of the route and the object of the write. A refusal changes no row of the write.
-8. **Errors.** The adapters return the sentinel. The HTTP code maps it next to ErrLastSiteAdministrator in internal/api/server/access.go, in classifyIPAllowlist in internal/api/server/ip_allowlist.go, and in the passkey handler in internal/api/server/passkeys.go. All three answer 409.
+8. **Errors.** The adapters return the sentinel. The HTTP code maps it next to ErrLastSiteAdministrator in internal/api/server/access.go and answers 409. The passkey handler keeps the mapping of main: ErrLastCredential gives 409 with local-user.last-credential.
 
 ## Contract
 
@@ -32,24 +32,24 @@ func NewBreakGlassWrite(r writeReader, ns namespace.Name) *BreakGlassChange
 ```
 
 - Enforce (main) on the second call applies requireFloor (main): it returns ErrNoWorkingBreakGlass (main) when the after-count is lower than the before-count and below FloorWorkingPaths (main, 2). A nil reader returns ErrBreakGlassUnavailable (main).
-- The port documentation of RevokeGrant (pkg/access), SetNamespaceList (pkg/ipallow) and RemovePasskey (pkg/mfa) lists ErrNoWorkingBreakGlass.
-- HTTP: the revoke-grant, passkey-removal and IP-allowlist routes answer 409 with the code principal.no-working-break-glass (main has the code). No new route, action or code.
+- The port documentation of RevokeGrant (pkg/access) lists ErrNoWorkingBreakGlass. The documentation of RemovePasskey (pkg/mfa) does not change.
+- HTTP: the revoke-grant route answers 409 with the code principal.no-working-break-glass (main has the code). The route table declares 2xx answers only, and each route has one `default` error answer. The error code list of the API description already holds the code, so no generated file changes (lead, 2026-12-06). No new route, action or code.
 
 ## Structure
 
-No new exported type. The conformance suites of the three ports get the cases of the guard, and each adapter calls the set of the change keep-two-working-break-glass in the transaction of its write. The passkey body is shared in internal/store/passkeystore/passkeystore.go, so the two passkey adapters get the guard from one function. RevokeGrant and SetNamespaceList have two adapters each (SQLite and PostgreSQL). Each adapter calls the one count function.
+No new exported type. The conformance suite gets the cases of the guard and the passkey regression case, and each access adapter calls the set of the change keep-two-working-break-glass in the transaction of its write. RevokeGrant has two adapters (SQLite and PostgreSQL). Each adapter calls the one count function.
 
 ## Risks
 
 - A revoke is refused and the administrator cannot remove a departed person. The 409 text names the live count and the route that lists the accounts. The administrator adds an account first, then revokes.
 - A count that runs in every revoke makes revokes slower. Decision 4 limits the count to the grants that make a break-glass account work.
-- The IP allowlist guard never refuses today. The conformance suite uses a counter that reports a lower count, so the guard has a test that fails when the call is removed.
+- An IP allowlist can leave every break-glass person outside while the guard passes. The guide for break-glass accounts says so and names host recovery as the way out.
 
 ## Layers (defense in depth)
 
 | Layer | Guard | Hostile test |
 | --- | --- | --- |
-| service | The passkey service (internal/mfasvc) passes the actor and returns the sentinel unchanged. The access and allowlist handlers call their stores directly, so they have no service layer. | Call the passkey service to lower the count below two. The service returns the sentinel. |
+| service | The access handler calls its store directly, so the revoke has no service layer. The passkey service is not changed. | None for the guard. |
 | store adapter | Each adapter counts in the transaction of its write and refuses below the floor. | Call each store method directly to lower the count below two. The store refuses and the row is unchanged. |
 | HTTP handler | The handlers keep their actions and the fresh step, and map the sentinel to 409. | Send each write over HTTP to lower the count below two. The answer is 409 with principal.no-working-break-glass. |
 
@@ -61,11 +61,9 @@ Modules that the change touches, and their imports on main:
 flowchart LR
 P1[pkg/access]
 P2[pkg/mfa]
-P3[pkg/ipallow]
 P4[pkg/principal]
 P1 --> P4
 P2 --> P4
-P3 --> P4
 ```
 
 ## Quality attributes
@@ -98,14 +96,14 @@ flowchart LR
 
 | Boundary | STRIDE | Threat | Layer | Guard | Hostile test |
 | --- | --- | --- | --- | --- | --- |
-| Client to server | E | A caller revokes a grant, removes a passkey or writes a list so that fewer than two working paths stay. | boundary check | The handler validates the id and the body and keeps its action and fresh step. | Send a malformed grant id and a malformed passkey id. Both get 400 or 404 and the count is unchanged. |
-| Client to server | E | A caller revokes a grant, removes a passkey or writes a list so that fewer than two working paths stay. | encode or contain | The stores use SQL placeholders only, and the ids are stable IDs. | Send an id with SQL text. The store matches no row. |
-| Client to server | E | A caller revokes a grant, removes a passkey or writes a list so that fewer than two working paths stay. | limit | One write changes one grant, one passkey or one list. | Send a list of ids in the id field. The handler rejects it. |
-| Client to server | E | A caller revokes a grant, removes a passkey or writes a list so that fewer than two working paths stay. | authorize at point of use | Each write checks its own action on its own object, as on main. | Call the service with an actor that lacks the action. It refuses and the count is unchanged. |
-| Client to server | E | A caller revokes a grant, removes a passkey or writes a list so that fewer than two working paths stay. | fail closed | A failed count denies the write and writes an audit entry. | Make the count fail. The write is denied. |
+| Client to server | E | A caller revokes a grant so that fewer than two working paths stay. | boundary check | The handler validates the id and the body and keeps its action and fresh step. | Send a malformed grant id and a malformed passkey id. Both get 400 or 404 and the count is unchanged. |
+| Client to server | E | A caller revokes a grant so that fewer than two working paths stay. | encode or contain | The stores use SQL placeholders only, and the ids are stable IDs. | Send an id with SQL text. The store matches no row. |
+| Client to server | E | A caller revokes a grant so that fewer than two working paths stay. | limit | One write changes one grant. | Send a list of ids in the id field. The handler rejects it. |
+| Client to server | E | A caller revokes a grant so that fewer than two working paths stay. | authorize at point of use | Each write checks its own action on its own object, as on main. | Call the service with an actor that lacks the action. It refuses and the count is unchanged. |
+| Client to server | E | A caller revokes a grant so that fewer than two working paths stay. | fail closed | A failed count denies the write and writes an audit entry. | Make the count fail. The write is denied. |
 | Server to data | D | Two writes run in parallel and each one alone leaves two working paths, but together they leave fewer. | boundary check | The store reads the grant or the person before it counts. | Revoke a grant that does not belong to a break-glass account. The count does not run. |
 | Server to data | D | Two writes run in parallel and each one alone leaves two working paths, but together they leave fewer. | encode or contain | The count reads rows of its own scope with placeholders. | Revoke in namespace A and check that the count of namespace B is unchanged. |
-| Server to data | D | Two writes run in parallel and each one alone leaves two working paths, but together they leave fewer. | limit | The count runs in the write transaction, so the database serializes the two writes on the rows. | Remove two passkeys of two accounts in parallel. One write is refused. |
+| Server to data | D | Two writes run in parallel and each one alone leaves two working paths, but together they leave fewer. | limit | The count runs in the write transaction, so the database serializes the two writes on the rows. | Revoke the grants of two break-glass accounts in parallel when three working accounts exist. One write is refused. |
 | Server to data | D | Two writes run in parallel and each one alone leaves two working paths, but together they leave fewer. | authorize at point of use | Each adapter counts for each caller, whatever the service or handler did. | Call each store method directly. The store refuses. |
 | Server to data | D | Two writes run in parallel and each one alone leaves two working paths, but together they leave fewer. | fail closed | A refusal rolls back the whole write. | Refuse a revoke and read the grant. It is unchanged. |
 | Client to server | R | A refused write leaves no record of who tried it. | boundary check | The handler sets the actor from the checked identity, never from the body. | Send a body with a forged actor. The entry names the real caller. |
@@ -119,5 +117,5 @@ flowchart LR
 | Step | Failure | Retry | State after |
 | --- | --- | --- | --- |
 | Revoke of a grant that leaves one working account | The count after the write is below two. | The caller adds an account, then revokes. | The grant stays and the audit log records the refusal. |
-| Removal of the last passkey of a break-glass account | The count after the write is below two. | The caller rotates the credential instead. | The passkey stays. |
-| Write of a list with a count that fails | The count returns an error. | The caller sends the write again. | The transaction rolls back and the list stays. |
+| Removal of the last live passkey of a break-glass account | ErrLastCredential (main), before any count. | The caller adds a passkey first, then removes the old one. | The passkey stays and the working count is unchanged. |
+| Revoke with a count that fails | The count returns an error. | The caller sends the write again. | The transaction rolls back and the grant stays. |

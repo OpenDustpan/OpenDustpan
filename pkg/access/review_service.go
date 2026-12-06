@@ -353,7 +353,7 @@ func (s *Service) reviewPage(
 // checks the source of every entry with checkEntrySource, which fails closed
 // on a row the code cannot classify.
 func reviewEntry(
-	q ReviewQuery, row ReviewRow, states map[string]UnitState, grantAccess map[string]bool,
+	q ReviewQuery, row ReviewRow, states map[UnitRef]UnitState, grantAccess map[string]bool,
 ) ReviewEntry {
 	e := ReviewEntry{
 		InheritedFrom: nil, EffectiveUntil: nil, EffectiveFrom: row.Grant.CreatedAt, ObjectState: ObjectLive,
@@ -361,7 +361,18 @@ func reviewEntry(
 	}
 
 	if row.Grant.Object.IsUnit() {
-		state, found := states[row.Grant.Object.UnitID()]
+		// The states are keyed by the reference, so a unit of another namespace
+		// with the same ID is another key.
+		ref := UnitRef{ID: row.Grant.Object.UnitID(), Namespace: row.Grant.Object.Namespace()}
+		state, found := states[ref]
+
+		// Defense in depth: the store reads each unit in the namespace of the
+		// grant and keys it by the reference. This check stays so that a store
+		// that ignores the namespace cannot show the name of a unit of another
+		// namespace: the row then shows no unit. It does not rely on the store.
+		if found && state.Object.Namespace() != row.Grant.Object.Namespace() {
+			found = false
+		}
 
 		switch {
 		case !found:
@@ -447,21 +458,22 @@ func (s *Service) bootstrapEntries(scope ReviewScope) []ReviewEntry {
 	return out
 }
 
-// unitStates reads the state of each unit that the grants of rows name.
-func (s *Service) unitStates(ctx context.Context, rs ReviewStore, rows []ReviewRow) (map[string]UnitState, error) {
-	var ids []string
+// unitStates reads the state of each unit that the grants of rows name. It
+// asks for each unit in the namespace of the object of its grant.
+func (s *Service) unitStates(ctx context.Context, rs ReviewStore, rows []ReviewRow) (map[UnitRef]UnitState, error) {
+	var refs []UnitRef
 
 	for i := range rows {
 		if id := rows[i].Grant.Object.UnitID(); id != "" {
-			ids = append(ids, id)
+			refs = append(refs, UnitRef{ID: id, Namespace: rows[i].Grant.Object.Namespace()})
 		}
 	}
 
-	if len(ids) == 0 {
-		return map[string]UnitState{}, nil
+	if len(refs) == 0 {
+		return map[UnitRef]UnitState{}, nil
 	}
 
-	states, err := rs.ReviewUnits(ctx, ids)
+	states, err := rs.ReviewUnits(ctx, refs)
 	if err != nil {
 		return nil, fmt.Errorf("read units of grants: %w", err)
 	}

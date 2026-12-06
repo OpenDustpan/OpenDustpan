@@ -35,7 +35,7 @@ func checkStagedSavedViews(ctx context.Context, pool pgQuerier, staging string) 
 		stagingTable(staging, "saved_views") + " AS v LEFT JOIN " + stagingTable(staging, "namespaces") +
 		" AS n ON n.id = v.namespace_id"
 
-	rows, err := pool.Query(ctx, query)
+	rows, err := statementOf(query).query(ctx, pool)
 	if err != nil {
 		return fmt.Errorf("read staged saved views: %w", backup.ErrExportRead)
 	}

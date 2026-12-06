@@ -211,19 +211,23 @@ func readOnlyAccess(opts pgx.TxOptions) bool {
 // guardedDB is the db.DBTX of the store pool. It bounds each statement by the
 // statement deadline and translates its error, so no call site does.
 type guardedDB struct {
-	inner interface {
-		Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
-		Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-		QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-	}
-	rt roundTrip
+	inner dbRunner
+	rt    roundTrip
+}
+
+// dbRunner is what guardedDB wraps: a pool, a connection or a transaction. It
+// is a named type, so that the rules of the linter read a call on it.
+type dbRunner interface {
+	execRunner
+	queryRunner
+	rowRunner
 }
 
 func (g guardedDB) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
 	bounded, cancel := g.rt.bound(ctx)
 	defer cancel()
 
-	tag, err := g.inner.Exec(bounded, sql, args...)
+	tag, err := forwardExec(bounded, g.inner, sql, args)
 
 	return tag, g.rt.report(causeOf(bounded), err)
 }
@@ -231,7 +235,7 @@ func (g guardedDB) Exec(ctx context.Context, sql string, args ...any) (pgconn.Co
 func (g guardedDB) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	bounded, cancel := g.rt.bound(ctx)
 
-	rows, err := g.inner.Query(bounded, sql, args...)
+	rows, err := forwardQuery(bounded, g.inner, sql, args)
 	if err != nil {
 		cancel()
 
@@ -244,7 +248,12 @@ func (g guardedDB) Query(ctx context.Context, sql string, args ...any) (pgx.Rows
 func (g guardedDB) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	bounded, cancel := g.rt.bound(ctx)
 
-	return guardedRow{Row: g.inner.QueryRow(bounded, sql, args...), cause: causeOf(bounded), cancel: cancel, rt: g.rt}
+	return guardedRow{
+		Row:    forwardQueryRow(bounded, g.inner, sql, args),
+		cause:  causeOf(bounded),
+		cancel: cancel,
+		rt:     g.rt,
+	}
 }
 
 // guardedRows keeps the statement deadline until the read of the rows ends,
@@ -371,7 +380,7 @@ func (t guardedTx) CopyFrom(
 	bounded, cancel := t.rt.bound(ctx)
 	defer cancel()
 
-	n, err := t.Tx.CopyFrom(bounded, table, columns, src)
+	n, err := forwardCopyFrom(bounded, t.Tx, table, columns, src)
 
 	return n, t.rt.report(causeOf(bounded), err)
 }
@@ -380,7 +389,7 @@ func (t guardedTx) Prepare(ctx context.Context, name, sql string) (*pgconn.State
 	bounded, cancel := t.rt.bound(ctx)
 	defer cancel()
 
-	desc, err := t.Tx.Prepare(bounded, name, sql)
+	desc, err := forwardPrepare(bounded, t.Tx, name, sql)
 
 	return desc, t.rt.report(causeOf(bounded), err)
 }
@@ -388,19 +397,24 @@ func (t guardedTx) Prepare(ctx context.Context, name, sql string) (*pgconn.State
 func (t guardedTx) SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults {
 	bounded, cancel := t.rt.bound(ctx)
 
-	return guardedBatch{BatchResults: t.Tx.SendBatch(bounded, b), cause: causeOf(bounded), cancel: cancel, rt: t.rt}
+	return guardedBatch{
+		BatchResults: sendBatch(bounded, t.Tx, b),
+		cause:        causeOf(bounded),
+		cancel:       cancel,
+		rt:           t.rt,
+	}
 }
 
 func (t guardedTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-	return t.inner().Exec(ctx, sql, args...)
+	return forwardExec(ctx, t.inner(), sql, args)
 }
 
 func (t guardedTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	return t.inner().Query(ctx, sql, args...)
+	return forwardQuery(ctx, t.inner(), sql, args)
 }
 
 func (t guardedTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	return t.inner().QueryRow(ctx, sql, args...)
+	return forwardQueryRow(ctx, t.inner(), sql, args)
 }
 
 // inner returns the statement wrapper of the transaction.
@@ -417,13 +431,13 @@ type guardedBatch struct {
 }
 
 func (b guardedBatch) Exec() (pgconn.CommandTag, error) {
-	tag, err := b.BatchResults.Exec()
+	tag, err := forwardBatchExec(b.BatchResults)
 
 	return tag, b.rt.report(b.cause, err)
 }
 
 func (b guardedBatch) Query() (pgx.Rows, error) {
-	rows, err := b.BatchResults.Query()
+	rows, err := forwardBatchQuery(b.BatchResults)
 	if err != nil {
 		return rows, b.rt.report(b.cause, err)
 	}
@@ -433,7 +447,12 @@ func (b guardedBatch) Query() (pgx.Rows, error) {
 }
 
 func (b guardedBatch) QueryRow() pgx.Row {
-	return guardedRow{Row: b.BatchResults.QueryRow(), cause: b.cause, cancel: func() {}, rt: b.rt}
+	return guardedRow{
+		Row:    forwardBatchRow(b.BatchResults),
+		cause:  b.cause,
+		cancel: func() {},
+		rt:     b.rt,
+	}
 }
 
 func (b guardedBatch) Close() error {

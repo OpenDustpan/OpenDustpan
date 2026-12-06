@@ -168,6 +168,14 @@ func MigratedURLWithTimeout(tb testing.TB, base, template string, timeout time.D
 // that stays fills the disk of the database server.
 // The cleanup runs after the cleanups that close the stores of the schema,
 // because it is registered before them.
+//
+// One DROP SCHEMA ... CASCADE takes a lock on each object of the schema in one
+// transaction, more than 450 for a store schema. The server holds
+// max_locks_per_transaction times max_connections locks for all sessions
+// together (6,400 with the defaults), so parallel drops can fill the lock table
+// ("out of shared memory", SQLSTATE 53200). The cleanup drops each table in a
+// statement of its own first. The drop of the schema then has almost no
+// object left to lock.
 func DropSchemaAtCleanup(tb testing.TB, base, name string) {
 	tb.Helper()
 
@@ -188,12 +196,42 @@ func DropSchemaAtCleanup(tb testing.TB, base, name string) {
 		}()
 
 		for _, schema := range []string{name, name + "_control"} {
+			dropSchemaTables(ctx, tb, conn, schema)
+
 			drop := "DROP SCHEMA IF EXISTS " + pgx.Identifier{schema}.Sanitize() + " CASCADE"
 			if _, execErr := conn.Exec(ctx, drop); execErr != nil {
 				tb.Errorf("drop schema %s: %v", schema, execErr)
 			}
 		}
 	})
+}
+
+// dropSchemaTables drops each table of schema in a statement of its own. A
+// failure here is not an error of the test: the drop of the schema that
+// follows removes what is left and reports its own error.
+func dropSchemaTables(ctx context.Context, tb testing.TB, conn *pgx.Conn, schema string) {
+	tb.Helper()
+
+	rows, err := conn.Query(ctx, "SELECT tablename FROM pg_tables WHERE schemaname = $1", schema)
+	if err != nil {
+		tb.Logf("list tables of schema %s: %v", schema, err)
+
+		return
+	}
+
+	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		tb.Logf("read tables of schema %s: %v", schema, err)
+
+		return
+	}
+
+	for _, table := range tables {
+		_, err = conn.Exec(ctx, "DROP TABLE IF EXISTS "+pgx.Identifier{schema, table}.Sanitize()+" CASCADE")
+		if err != nil {
+			tb.Logf("drop table %s.%s: %v", schema, table, err)
+		}
+	}
 }
 
 // Logf writes one line of a report.

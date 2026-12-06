@@ -9,7 +9,7 @@ The server SHALL answer list and read requests for the ownership rules of a scop
 - **THEN** The server answers the items of the scope with paging and the ETag of each rule.
 
 #### Scenario: List without object read fails
-- **WHEN** The caller holds namespace read but not the ownership-rule read action on the scope.
+- **WHEN** The caller holds namespace read but not namespace:read-gates on the scope.
 - **THEN** The server answers 403 and lists nothing.
 
 #### Scenario: Bad page token fails
@@ -45,11 +45,11 @@ Where a caller writes an ownership rule, an approval rule or an approval default
 - **THEN** The server treats the write as non-weakening.
 
 #### Scenario: Widened when weakens
-- **WHEN** A write widens the when expression or the unless body so the rule covers fewer changes.
+- **WHEN** A write changes the `when` entries so the rule gives `auto` to more changes or covers fewer changes.
 - **THEN** The server treats the write as weakening.
 
 #### Scenario: Narrowed when tightens
-- **WHEN** A write narrows the when expression or the unless body so the rule covers more changes.
+- **WHEN** A write changes the `when` entries so the rule gives `never` to more changes and adds or changes no `auto` entry.
 - **THEN** The server treats the write as non-weakening.
 
 #### Scenario: Delete removes a requirement
@@ -58,10 +58,10 @@ Where a caller writes an ownership rule, an approval rule or an approval default
 
 ### Requirement: Undecidable comparison fails closed
 
-If the server cannot decide whether a when, unless or paths change widens coverage, then the server SHALL treat the write as weakening.
+If the server cannot decide whether a `when` or paths change widens coverage, then the server SHALL treat the write as weakening.
 
 #### Scenario: Undecidable expression weakens
-- **WHEN** The server cannot decide whether a when, unless or glob change widens coverage.
+- **WHEN** The server cannot decide whether a `when` or glob change widens coverage.
 - **THEN** The server treats the write as weakening.
 
 ### Requirement: Create rule
@@ -73,7 +73,7 @@ When a caller creates an ownership rule, the server SHALL require If-None-Match 
 - **THEN** The server saves the rule and answers the rule with its new ETag.
 
 #### Scenario: Create adds a requirement
-- **WHEN** A caller creates a new ownership rule in evaluate mode.
+- **WHEN** A caller creates a new ownership rule in evaluate mode with no `auto` entry.
 - **THEN** The server treats the write as non-weakening.
 
 #### Scenario: Duplicate create refused
@@ -111,6 +111,66 @@ When a caller updates an existing ownership rule, the server SHALL check If-Matc
 #### Scenario: Narrower reuse refused
 - **WHEN** A narrower scope saves a rule with the ID of a rule of a wider scope that holds it.
 - **THEN** The server refuses the save and names the wider scope.
+
+### Requirement: Entry with no result refused
+
+If a saved `when` entry has no `result`, then the server SHALL refuse the save with 422 gate.invalid, store no rule and write an audit entry of the refusal with the rule ID, the entry index and the cause.
+
+#### Scenario: Entry with no result
+- **WHEN** A caller saves a rule whose `when` entry 1 has an `if` and no `result`.
+- **THEN** The server answers 422 gate.invalid, names entry 1, stores no rule and writes one audit entry of the refusal.
+
+#### Scenario: Result with an unknown value
+- **WHEN** A caller saves an entry with the `result` `always`.
+- **THEN** The server answers 422 gate.invalid and stores no rule.
+
+### Requirement: Entry limit and form of when refused at save
+
+If a saved `when` has more than 20 entries, is not a list of entries, or has an entry with a `result` that is not `auto` or `never`, then the server SHALL refuse the save with 422 gate.invalid, store no rule and write an audit entry of the refusal with the rule ID and the cause (ADR 410 decision 2). The evaluation gives `never` for such a stored rule as a second layer.
+
+#### Scenario: Save of 21 entries
+- **WHEN** A caller saves a rule whose `when` has 21 entries.
+- **THEN** The server answers 422 gate.invalid with the cause "when has 21 entries; the limit is 20", stores no rule and writes one audit entry of the refusal.
+
+#### Scenario: Save of 20 entries
+- **WHEN** A caller with the manage action saves a rule whose `when` has 20 valid entries and no `auto` entry.
+- **THEN** The server saves the rule.
+
+#### Scenario: Save of when as a string
+- **WHEN** A caller saves a rule whose `when` is a string, not a list of entries.
+- **THEN** The server answers 422 gate.invalid, stores no rule and writes one audit entry of the refusal.
+
+#### Scenario: Unknown result is audited
+- **WHEN** A caller saves an entry with the `result` `always`.
+- **THEN** The server writes one audit entry of the refusal with the rule ID and the entry index.
+
+### Requirement: Fresh authentication for an auto entry
+
+When a save adds or changes an `auto` entry, the server SHALL require the manage action and a fresh authentication, and the audit entry of the save SHALL name each such entry. A save changes an `auto` entry also when it changes the index of that entry or changes an entry before it. One example is a reorder that moves an `auto` entry above a `never` entry. Another example is a delete or a narrower `if` of a `never` entry before an `auto` entry.
+
+#### Scenario: Add auto without fresh authentication
+- **WHEN** A caller with an access token creates a rule with an `auto` entry, or adds an `auto` entry to a rule.
+- **THEN** The server answers 403 mfa.fresh-step-required, the rule is unchanged, and an audit entry records the refusal.
+
+#### Scenario: Change an entry to auto without fresh authentication
+- **WHEN** A person session with no fresh authentication changes a `never` entry to `auto`, or changes the `if` of an `auto` entry.
+- **THEN** The server answers 403 mfa.fresh-step-required and the rule is unchanged.
+
+#### Scenario: Reorder moves auto above never
+- **WHEN** A caller with an access token moves an `auto` entry before a `never` entry of an ownership rule in `evaluate` mode.
+- **THEN** The server answers 403 mfa.fresh-step-required, the rule is unchanged, and an audit entry records the refusal.
+
+#### Scenario: Delete a never entry before an auto entry
+- **WHEN** A person session with no fresh authentication deletes or narrows a `never` entry that comes before an `auto` entry.
+- **THEN** The server answers 403 mfa.fresh-step-required and the rule is unchanged.
+
+#### Scenario: Save with no auto change
+- **WHEN** A caller with an access token creates a rule whose entries are all `never`.
+- **THEN** The server saves the rule with no fresh authentication.
+
+#### Scenario: Auto with fresh authentication
+- **WHEN** A person with a fresh authentication within the window adds an `auto` entry.
+- **THEN** The server saves the rule, and the audit entry names the `auto` entry by index.
 
 ### Requirement: Delete with precondition
 
@@ -150,11 +210,35 @@ When a caller sends a mutating ownership-rule request with an Idempotency-Key, t
 
 ### Requirement: Non-weakening write with access token
 
-When a write does not weaken security, the server SHALL accept it with an access token.
+When a create, or a change of a rule whose stored mode and new mode are `evaluate`, does not weaken security and adds or changes no `auto` entry, the server SHALL accept it with an access token.
 
-#### Scenario: Tighten with access token
-- **WHEN** A caller with an access token creates or tightens an ownership rule.
+#### Scenario: Create with access token
+- **WHEN** A caller with an access token creates an ownership rule and adds no `auto` entry.
 - **THEN** The server saves the rule.
+
+#### Scenario: Create an enforce-mode rule with access token
+- **WHEN** A caller with an access token creates an ownership rule in `enforce` mode and adds no `auto` entry.
+- **THEN** The server saves the rule.
+
+#### Scenario: Tighten an evaluate-mode rule with access token
+- **WHEN** A caller with an access token tightens an ownership rule in `evaluate` mode, keeps it in `evaluate` mode and adds or changes no `auto` entry.
+- **THEN** The server saves the rule.
+
+### Requirement: Change of an enforce-mode rule needs fresh authentication
+
+When a caller changes or deletes an ownership rule whose stored mode or new mode is `enforce`, the server SHALL require a fresh authentication, also for a change that tightens the rule. The new mode `enforce` counts (ADR 410 decision 4).
+
+#### Scenario: Access token tightens an enforce-mode rule
+- **WHEN** A caller with an access token tightens an ownership rule in `enforce` mode.
+- **THEN** The server answers 403 mfa.fresh-step-required, stores nothing and writes an audit entry of the refusal.
+
+#### Scenario: Access token moves a rule to enforce mode
+- **WHEN** A caller with an access token changes the mode of an ownership rule from `evaluate` to `enforce`.
+- **THEN** The server answers 403 mfa.fresh-step-required, stores nothing and writes an audit entry of the refusal.
+
+#### Scenario: Fresh session tightens an enforce-mode rule
+- **WHEN** A person with a fresh authentication within the window tightens an ownership rule in `enforce` mode.
+- **THEN** The server saves the rule and writes an audit entry.
 
 ### Requirement: Weakening write with access token
 

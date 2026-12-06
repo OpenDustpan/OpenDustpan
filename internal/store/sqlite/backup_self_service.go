@@ -57,7 +57,7 @@ func checkStagedSelfServiceDrafts(ctx context.Context, conn *sql.DB) error {
 	const query = `SELECT n.name, b.name, b.draft_json
 FROM self_service_blueprints AS b LEFT JOIN namespaces AS n ON n.id = b.namespace_id`
 
-	rows, err := conn.QueryContext(ctx, query)
+	rows, err := statementOf(query).query(ctx, conn)
 	if err != nil {
 		return fmt.Errorf("read staged blueprints: %w", backup.ErrExportRead)
 	}
@@ -103,7 +103,7 @@ func checkStagedSelfServiceVersions(ctx context.Context, conn *sql.DB) error {
 v.published_at_ms, v.retired
 FROM self_service_blueprint_versions AS v LEFT JOIN namespaces AS n ON n.id = v.namespace_id`
 
-	rows, err := conn.QueryContext(ctx, query)
+	rows, err := statementOf(query).query(ctx, conn)
 	if err != nil {
 		return fmt.Errorf("read staged blueprint versions: %w", backup.ErrExportRead)
 	}

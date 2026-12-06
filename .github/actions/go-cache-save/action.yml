@@ -35,15 +35,18 @@ runs:
         dir="$HOME/.cache/go-build"
         : "${GO_CACHE_NAME:?go-cache-restore did not run in this job}"
         : "${GO_CACHE_MARKER:?go-cache-restore did not run in this job}"
-        # The ceiling of the build cache entry of each job, in MiB. The values
-        # are about 1.5 times the size of the entries of December 2026 (with the
-        # module cache, which is now an entry of its own). A job that borrows
+        # The ceiling of the build cache of each job, in MiB on the disk (du),
+        # not the compressed size that gh cache list shows. The values are about
+        # 1.5 times the size on the disk in December 2026. A job that borrows
         # the entry of another job (GO_CACHE_FROM) has the ceiling of that job.
-        # Lower a ceiling when the summaries show that the entry is smaller.
+        # A job above its ceiling saves no entry, so its next run starts cold
+        # and is above the ceiling again. Lower a ceiling only when the
+        # summaries show that the size on the disk is smaller.
         case "$GO_CACHE_NAME" in
           go|go-shard-*|journal-test) ceiling=4500 ;;
           e2e|e2e-journal|upgrade-test|crash-test|faults) ceiling=3500 ;;
-          golangci-lint|golangci-lint-journal) ceiling=1750 ;;
+          golangci-lint|golangci-lint-journal) ceiling=3200 ;;
+          e2e-shard-*) ceiling=2000 ;;
           *) ceiling=1000 ;;
         esac
         removed=$(find "$dir" -mindepth 2 -path "$dir/[0-9a-f][0-9a-f]/*" -type f ! -newer "$GO_CACHE_MARKER" -print -delete | wc -l)

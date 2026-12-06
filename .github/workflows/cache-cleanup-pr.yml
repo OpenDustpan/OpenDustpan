@@ -3,10 +3,14 @@
 # after the close. cache-watch.yml removes the entries that a run saved after
 # this workflow, and GitHub removes an entry after 7 days with no use.
 #
-# The trigger is pull_request_target, because the token of a pull_request
-# event from a fork can only read, and cannot remove a cache entry. This
-# workflow checks out no code and runs no code of the pull request. It uses
-# only the number of the pull request, through the environment.
+# The trigger is pull_request. GitHub blocks pull_request_target in public
+# repositories by default. Only collaborators can open a pull request here, so
+# the branch of each pull request is in this repository and its token can
+# remove cache entries. The token of a pull request from a fork can only read:
+# for such a pull request this workflow fails, and the sweep of
+# cache-watch.yml removes the entries. This workflow checks out no code and
+# runs no code of the pull request. It uses only the number of the pull
+# request, through the environment.
 #
 # cancel-closed-pr.yml stays a workflow of its own: its concurrency group must
 # be the group of ci.yml, and this workflow must not cancel CI or be canceled
@@ -14,7 +18,7 @@
 name: cache-cleanup-pr
 
 on:
-  pull_request_target:
+  pull_request:
     types: [ closed ]
 
 permissions:

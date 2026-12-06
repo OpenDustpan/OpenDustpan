@@ -84,7 +84,7 @@ func checkStagedAgentRecords(ctx context.Context, pool pgQuerier, staging string
 	for _, check := range checks {
 		var n int64
 
-		if err := pool.QueryRow(ctx, check.query).Scan(&n); err != nil {
+		if err := statementOf(check.query).queryRow(ctx, pool).Scan(&n); err != nil {
 			return fmt.Errorf("read staged agent records: %w", backup.ErrExportRead)
 		}
 

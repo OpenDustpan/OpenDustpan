@@ -85,7 +85,7 @@ func dropIssuerKeysIn(ctx context.Context, tx *sql.Tx, keep string) ([]backup.Is
 		`DELETE FROM issuer_keys WHERE ` + notKept,
 		`UPDATE issuer_settings SET copy_check = '' WHERE ` + notKept,
 	} {
-		if _, err := tx.ExecContext(ctx, stmt, keep); err != nil {
+		if _, err := statementOf(stmt).exec(ctx, tx, keep); err != nil {
 			return nil, fmt.Errorf("drop the issuer keys of the staged file: %w", backup.ErrExportRead)
 		}
 	}
@@ -102,7 +102,7 @@ func dropIssuerKeysIn(ctx context.Context, tx *sql.Tx, keep string) ([]backup.Is
 
 // collectDrops adds the rows of query to counts: a namespace and a key count.
 func collectDrops(ctx context.Context, tx *sql.Tx, query, keep string, counts map[string]int64) (err error) {
-	rows, err := tx.QueryContext(ctx, query, keep)
+	rows, err := statementOf(query).query(ctx, tx, keep)
 	if err != nil {
 		return fmt.Errorf("list the issuer keys of the staged file: %w", backup.ErrExportRead)
 	}

@@ -28,7 +28,7 @@ Errors the person may hit, and the one command that helps:
 
 ## What Changes
 
-- `ldapauth.Config` gets the NEW field `TLS tlspolicy.Policy`. The method takes the minimum version for ldaps and for StartTLS from `MinVersionFor` of the directory address in lowercase. It wraps a handshake error with `tlspolicy.WrapHandshake` before it logs the error.
+- `ldapauth.Config` gets the NEW field `TLS tlspolicy.Policy`. The method takes the minimum version for ldaps and for StartTLS from the NEW method `MinVersionFor` of the directory address in lowercase. It wraps a handshake error with the NEW function `tlspolicy.WrapHandshake` before it logs the error.
 - `pkg/dustpan/ldap.go` sets the field from the policy that the start builds.
 - The syslog sink of `pkg/logsink/syslog` uses TLS 1.3 when its configuration has no TLS configuration. The floor for a given configuration stays TLS 1.2.
 - The syslog sinks of the server take the minimum version from the policy for the `host:port` of the sink URL. The policy comes from the egress options that `tls-version-policy-egress-http` adds to the sink configuration.

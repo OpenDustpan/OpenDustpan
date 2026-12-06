@@ -2906,6 +2906,7 @@
           "journal.build-timeout",
           "journal.conflict",
           "journal.incomplete",
+          "launcher.step-invalid",
           "local-user.break-glass",
           "local-user.code-invalid",
           "local-user.current-password-required",

@@ -84,7 +84,7 @@ func checkStagedJobs(ctx context.Context, pool pgQuerier, staging string) error 
 		"j.state_changed_at_ms FROM " + stagingTable(staging, "jobs") + " AS j LEFT JOIN " +
 		stagingTable(staging, "namespaces") + " AS n ON n.id = j.namespace_id"
 
-	rows, err := pool.Query(ctx, query)
+	rows, err := statementOf(query).query(ctx, pool)
 	if err != nil {
 		return fmt.Errorf("read staged jobs: %w", backup.ErrExportRead)
 	}

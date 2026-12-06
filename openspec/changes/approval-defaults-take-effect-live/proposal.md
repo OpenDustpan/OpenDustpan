@@ -28,26 +28,26 @@ The first version of this change said that no code wires `job.Decider`. That pre
 
 | Part of the first version | State on main | Proof |
 | --- | --- | --- |
-| Wire `jobgate.Decider` into the job service | DONE | `pkg/dustpan/jobservice.go:45` builds it with `jobgate.New`, and `jobservice.go:69` passes it as `Decider` to `job.NewService`. The call is in `pkg/job/service_start.go:417`. |
-| The default gives the phase that changes a gate | DONE | `pkg/gate/jobgate/jobgate.go:73` (`Decide`). Tests: `TestDecideGatesTheApplyPhase` (`jobgate_test.go:189`), `TestDecideFailsClosed` (`:426`), `TestDecideStoreErrorsRefuse` (`:479`). |
-| Apply with no default needs no approval | DONE | `TestDecideWithNoDefaultNeedsNoApproval` (`jobgate_test.go:152`). A plan and a drift check get no gate (`:380`, `:396`). |
-| A job with a gate waits in `awaiting-approval` and resumes on the last approval | DONE at the service | `TestStartGateOnFirstPhase` (`pkg/job/service_test.go:963`), `TestApproveRecordsTheVerdict` (`service_approve_test.go:154`), `testReconcileGate` (`jobtest/reconcile.go:245`). |
-| The wait and the signatures survive a restart | DONE | The gates and approvals are fields of the stored phase, and the store suites run `jobtest` (`jobtest/approve.go:163`, `jobtest/reconcile.go:245`). An approval wait holds no runner claim, so a lease loss does not touch it. |
-| A plan that went stale sends the job back to plan | DONE | `ErrPlanStale` (`pkg/job/record.go:492`), `EventReplan` (`pkg/job/state.go:117`), `docs/guides/approval-rules.md:39`. |
+| Wire `jobgate.Decider` into the job service | DONE | `pkg/dustpan/jobservice.go:50` builds it with `jobgate.New`, and `pkg/dustpan/jobservice.go:81` passes it as `Decider` to `job.NewService`. The call is in `pkg/job/service_start.go:493`. |
+| The default gives the phase that changes a gate | DONE | `pkg/gate/jobgate/jobgate.go:76` (`Decide`). Tests: `TestDecideGatesTheApplyPhase` (`pkg/gate/jobgate/jobgate_test.go:201`), `TestDecideFailsClosed` (`:439`), `TestDecideStoreErrorsRefuse` (`:580`). |
+| Apply with no default needs no approval | DONE | `TestDecideWithNoDefaultNeedsNoApproval` (`pkg/gate/jobgate/jobgate_test.go:164`). A plan and a drift check get no gate (`:393`, `:409`). |
+| A job with a gate waits in `awaiting-approval` and resumes on the last approval | DONE at the service | `TestStartGateOnFirstPhase` (`pkg/job/service_test.go:1262`), `TestApproveRecordsTheVerdict` (`pkg/job/service_approve_test.go:166`), `testReconcileGate` (`pkg/job/jobtest/reconcile.go:272`). |
+| The wait and the signatures survive a restart | DONE | The gates and approvals are fields of the stored phase, and the store suites run `jobtest` (`pkg/job/jobtest/approve.go:18`, `pkg/job/jobtest/reconcile.go:272`). An approval wait holds no runner claim, so a lease loss does not touch it. |
+| A plan that went stale sends the job back to plan | DONE | `ErrPlanStale` (`pkg/job/record.go:523`), `EventReplan` (`pkg/job/state.go:122`), `docs/guides/approval-rules.md:53`. |
 | A principal without the action is refused | DONE at the service | `TestStartApplyAndDestroyNeedTheirActions` (`pkg/job/service_applydestroy_test.go:74`). The route side is owned by `planner-role-2`. |
-| A gate at change.propose or state.write stops a start and a claim | DONE as a refusal, not as an evaluation | `jobGates.Enforced` (`pkg/dustpan/jobservice.go:275`), `checkGates` (`pkg/job/service_start.go:370`), `gateRefusal` (`pkg/job/claimer.go:512`). The answer says the server "cannot evaluate it for a job yet" (`pkg/job/service.go:85`). |
-| **A start of an apply or a destroy** | **MISSING** | `checkPlanRequest` and `startsOnRunner` refuse every operation but a plan (`pkg/dustpan/jobservice.go:597`, `:622`). Test: `TestJobPlannerRefusesApplyAndDestroyWithTheOldAnswer` (`pkg/dustpan/jobservice_internal_test.go:531`). Docs: `docs/reference/jobs-api.md:8`. So `Decide` is reached with a plan only, and `Decide` gives a plan no gate. No approval default takes effect on a live job. |
-| **A recheck of the defaults before the apply phase dispatches** | **MISSING** | The gates of a job are stored at the start. `reconcile.go:372` reads only the stored gates. A default saved after the start changes nothing. |
+| A gate at change.propose or state.write stops a start and a claim | DONE as a refusal, not as an evaluation | `jobGates.Enforced` (`pkg/dustpan/jobservice.go:383`), `checkGates` (`pkg/job/service_start.go:546`), `gateRefusal` (`pkg/job/claimer.go:760`). The answer says the server "cannot evaluate it for a job yet" (`pkg/job/service.go:86`). |
+| **A start of an apply or a destroy** | **MISSING** | `checkPlanRequest` and `startsOnRunner` refuse every operation but a plan (`pkg/dustpan/jobservice.go:705`, `:730`). Test: `TestJobPlannerRefusesApplyAndDestroyWithTheOldAnswer` (`pkg/dustpan/jobservice_internal_test.go:531`). Docs: `docs/reference/jobs-api.md:8`. So `Decide` is reached with a plan only, and `Decide` gives a plan no gate. No approval default takes effect on a live job. |
+| **A recheck of the defaults before the apply phase dispatches** | **MISSING** | The gates of a job are stored at the start. `pkg/job/reconcile.go:361` reads only the stored gates. A default saved after the start changes nothing. |
 | **A removed default does not release a wait** | PARTLY | It holds by construction, because no code path removes a stored gate. No test names it. |
-| **The record of the decision names the policy** | **MISSING** | `Decision.PolicyVersion` is set (`jobgate.go:143`) and no code reads it: `rg -n 'PolicyVersion' --glob '*.go' pkg internal cmd` finds no reader in `pkg/job`. |
-| Docs and e2e | **MISSING** | `e2e/jobs_api_test.go:186` says the API starts plan jobs only. `docs/guides/approval-rules.md:16` says that a job that the CLI of the tool starts waits for no approval. |
+| **The record of the decision names the policy** | **MISSING** | `Decision.PolicyVersion` is set (`pkg/gate/jobgate/jobgate.go:146`) and no code reads it: `rg -n 'PolicyVersion' --glob '*.go' pkg internal cmd` finds no reader in `pkg/job`. |
+| Docs and e2e | **MISSING** | `e2e/jobs_api_test.go:227` says the API starts plan jobs only. `docs/guides/approval-rules.md:16` says that a job that the CLI of the tool starts waits for no approval. |
 
 The first version also named two parts that main does not have and that this change does not need:
 
 - `internal/jobsvc`, `StartJob`, `ApproveJob` and `DispatchApply` do not exist. The job service is `pkg/job` (`Service.Start`, `Service.Approve`) and the dispatch is `Reconciler` (`pkg/job/reconcile.go`).
 - The real Pulumi CLI and the real OpenTofu CLI do not start a job through this API. They use their own APIs. The docs say that such a change waits for no approval (`docs/guides/approval-rules.md:16`).
 
-Proof of the first negative claim: `rg -n -F 'jobgate.New' --glob '!*_test.go' pkg internal cmd` finds `pkg/dustpan/jobservice.go:45`.
+Proof of the first negative claim: `rg -n -F 'jobgate.New' --glob '!*_test.go' pkg internal cmd` finds `pkg/dustpan/jobservice.go:50`.
 
 ## What Changes
 
@@ -89,7 +89,7 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Quote (decision 12): "**Approve-first** is the default. Each phase that changes gets a confirmation gate (decision 2), with or without a policy."
 - Quote (decision 12): "A runner job whose phases change resources or state (`apply`, `destroy`, `refresh`) fails in the same way. A runner job that only plans starts in this mode, as in every mode." ("in the same way" is `ErrAgentDenied` in review-request mode.)
 - Quote (decision 12): "`job.CheckAgent` holds the rule at start, and a table-driven test checks it."
-- Effect: An apply or a destroy start needs `unit:run-apply` or `unit:run-destroy` on the unit. Once apply starts, `job.CheckAgent` applies the agent modes to it. `pkg/job/service_start.go:412` already calls it (`checkAgent`), and this change adds no other rule. ADR 128 changes decisions 2, 7, 9, 10 and 12 of this ADR for the agent reference. This change does not touch the agent block.
+- Effect: An apply or a destroy start needs `unit:run-apply` or `unit:run-destroy` on the unit. Once apply starts, `job.CheckAgent` applies the agent modes to it. `pkg/job/service_start.go:488` already calls it (`checkAgent`), and this change adds no other rule. ADR 128 changes decisions 2, 7, 9, 10 and 12 of this ADR for the agent reference. This change does not touch the agent block.
 - Conflict: none. The ADR names runner apply and destroy as jobs that the server starts.
 
 **ADR 125: Agent changes go through the job model as review requests or approve-first** (not owner-tagged in `docs/adr/INDEX.md`; a decision of the project manager for the owner).
@@ -144,9 +144,9 @@ none
 
 Questions considered and answered:
 
-- Is `job.Decider` wired? Yes. `rg -n -F 'jobgate.New' --glob '!*_test.go' pkg internal cmd` finds `pkg/dustpan/jobservice.go:45`. The first version said it is not.
-- Where does the recheck run? In `Reconciler`, which is the one place that dispatches a queued phase (`pkg/job/reconcile.go:372`). It already moves a queued job with a closed gate to `awaiting-approval`. ADR 224 decision 2 gives the recheck at `change.apply`, and "A recheck only adds" gives the removal rule.
-- Is a refusal of an enforced Cedar gate still right while this change lands? Yes. The start and the claim refuse a gate that nobody evaluates (`pkg/job/service_start.go:370`). This change does not change that.
+- Is `job.Decider` wired? Yes. `rg -n -F 'jobgate.New' --glob '!*_test.go' pkg internal cmd` finds `pkg/dustpan/jobservice.go:50`. The first version said it is not.
+- Where does the recheck run? In `Reconciler`, which is the one place that dispatches a queued phase (`pkg/job/reconcile.go:361`). It already moves a queued job with a closed gate to `awaiting-approval`. ADR 224 decision 2 gives the recheck at `change.apply`, and "A recheck only adds" gives the removal rule.
+- Is a refusal of an enforced Cedar gate still right while this change lands? Yes. The start and the claim refuse a gate that nobody evaluates (`pkg/job/service_start.go:546`). This change does not change that.
 - Does the lift of the refusal need a security decision? No. The apply start keeps each existing check: the actions of the starter on the unit, the access limits, the gates guard, the freeze and the fence. The change adds no new way to start a job.
 
 Rewritten on 20 Nov 2026 from the evidence above, replacing the factory draft of the first version. Every path and line was checked on main.

@@ -545,7 +545,7 @@ func (s *Store) checkNoUnknownTables(ctx context.Context, lists map[string][]str
 		WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('schema_migrations', 'audit_chain_state')
 		ORDER BY name`
 
-	rows, err := s.conn.QueryContext(ctx, query)
+	rows, err := statementOf(query).query(ctx, s.conn)
 	if err != nil {
 		return fmt.Errorf("select schema tables: %w", err)
 	}
@@ -602,7 +602,7 @@ func (s *Store) checkPortableColumns(ctx context.Context) error {
 // liveColumns returns the column names of table in schema order, read with
 // pragma_table_info.
 func (s *Store) liveColumns(ctx context.Context, table string) ([]string, error) {
-	rows, err := s.conn.QueryContext(ctx, `SELECT name FROM pragma_table_info(?) ORDER BY cid`, table)
+	rows, err := statementOf(`SELECT name FROM pragma_table_info(?) ORDER BY cid`).query(ctx, s.conn, table)
 	if err != nil {
 		return nil, fmt.Errorf("read columns of table %q: %w", table, backup.ErrSchemaRead)
 	}
@@ -645,7 +645,7 @@ func (s *Store) SchemaTables(ctx context.Context) ([]string, error) {
 		WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('schema_migrations', 'audit_chain_state')
 		ORDER BY name`
 
-	rows, err := s.conn.QueryContext(ctx, query)
+	rows, err := statementOf(query).query(ctx, s.conn)
 	if err != nil {
 		return nil, fmt.Errorf("select schema tables: %w", err)
 	}
@@ -743,9 +743,9 @@ func (s *Store) capture(ctx context.Context) (string, error) {
 		return "", err
 	}
 
-	vacuum := "VACUUM INTO " + quoteLiteral(snap) //nolint:gosec // No bind parameter; quoted temp path.
+	vacuum := "VACUUM INTO " + quoteLiteral(snap)
 
-	if _, err := s.conn.ExecContext(ctx, vacuum); err != nil {
+	if _, err := statementOf(vacuum).exec(ctx, s.conn); err != nil {
 		removeSnapshot(snap)
 
 		return "", fmt.Errorf("capture backup snapshot: %w", err)
@@ -907,7 +907,7 @@ func checkRowCounts(loaded, want map[string]int64) error {
 // row reports a child row without its parent. A valid backup never reports
 // one: the live database enforces its foreign keys on every write.
 func checkForeignKeys(ctx context.Context, conn *sql.DB) error {
-	rows, err := conn.QueryContext(ctx, `PRAGMA foreign_key_check`)
+	rows, err := statementOf(`PRAGMA foreign_key_check`).query(ctx, conn)
 	if err != nil {
 		return fmt.Errorf("check backup foreign keys: %w", err)
 	}
@@ -982,7 +982,7 @@ func checkStagedRows(ctx context.Context, conn *sql.DB, restoreAt time.Time) err
 // checkStagedNamespaceIDs refuses a staged backup with a namespace whose ID is
 // not a valid namespace ID. It returns ErrCorrupt.
 func checkStagedNamespaceIDs(ctx context.Context, conn *sql.DB) error {
-	rows, err := conn.QueryContext(ctx, `SELECT name, id FROM namespaces`)
+	rows, err := statementOf(`SELECT name, id FROM namespaces`).query(ctx, conn)
 	if err != nil {
 		return fmt.Errorf("read staged namespaces: %w", backup.ErrExportRead)
 	}
@@ -1018,7 +1018,7 @@ func checkSealedStateVersions(ctx context.Context, conn *sql.DB) error {
 
 	var unsealed bool
 
-	if err := conn.QueryRowContext(ctx, query).Scan(&unsealed); err != nil {
+	if err := statementOf(query).queryRow(ctx, conn).Scan(&unsealed); err != nil {
 		return fmt.Errorf("read staged state versions: %w", backup.ErrExportRead)
 	}
 
@@ -1065,7 +1065,7 @@ func checkStagedBlobs(staged, want []backup.BlobRef) error {
 
 // checkIntegrity runs PRAGMA integrity_check: exactly one row holding "ok".
 func checkIntegrity(ctx context.Context, conn *sql.DB) error {
-	rows, err := conn.QueryContext(ctx, `PRAGMA integrity_check`)
+	rows, err := statementOf(`PRAGMA integrity_check`).query(ctx, conn)
 	if err != nil {
 		return fmt.Errorf("check backup integrity: %w", err)
 	}
@@ -1208,7 +1208,7 @@ func schemaVersion(ctx context.Context, conn *sql.DB) (int64, error) {
 
 	var version int64
 
-	if err := conn.QueryRowContext(ctx, query).Scan(&version); err != nil {
+	if err := statementOf(query).queryRow(ctx, conn).Scan(&version); err != nil {
 		return 0, fmt.Errorf("read schema version: %w", err)
 	}
 
@@ -1218,7 +1218,7 @@ func schemaVersion(ctx context.Context, conn *sql.DB) (int64, error) {
 // stringColumn runs a fixed single-column query and returns every value,
 // never nil.
 func stringColumn(ctx context.Context, conn *sql.DB, query string) ([]string, error) {
-	rows, err := conn.QueryContext(ctx, query)
+	rows, err := statementOf(query).query(ctx, conn)
 	if err != nil {
 		return nil, fmt.Errorf("read backup summary: %w", err)
 	}
@@ -1253,7 +1253,7 @@ func stringColumn(ctx context.Context, conn *sql.DB, query string) ([]string, er
 func countRows(ctx context.Context, conn *sql.DB, table string) (int64, error) {
 	var n int64
 
-	if err := conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM "`+table+`"`).Scan(&n); err != nil {
+	if err := statementOf(`SELECT COUNT(*) FROM "`+table+`"`).queryRow(ctx, conn).Scan(&n); err != nil {
 		return 0, fmt.Errorf("count rows of %s: %w", table, err)
 	}
 
@@ -1283,7 +1283,7 @@ func blobRefs(ctx context.Context, conn *sql.DB) (blobrefs.BackupRefs, error) {
 			blob_size AS size, blob_md5 AS md5, 0 AS sealed FROM item_keys WHERE shredded_at_ms = 0
 		ORDER BY content_key`
 
-	rows, err := conn.QueryContext(ctx, query)
+	rows, err := statementOf(query).query(ctx, conn)
 	if err != nil {
 		return blobrefs.BackupRefs{}, fmt.Errorf("read backup blob references: %w", err)
 	}

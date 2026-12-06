@@ -277,7 +277,7 @@ func queryDeletedPage(ctx context.Context, tx *sql.Tx, q inventory.DeletedQuery)
 	countQuery := "SELECT COUNT(*) FROM inventory_deleted WHERE " + // #nosec G202 // Fixed fragments only.
 		where
 
-	count := tx.QueryRowContext(ctx, countQuery, args...)
+	count := statementOf(countQuery).queryRow(ctx, tx, args...)
 	if err := count.Scan(&total); err != nil {
 		return inventory.DeletedPage{}, fmt.Errorf("count deleted inventory: %w", err)
 	}
@@ -290,10 +290,11 @@ func queryDeletedPage(ctx context.Context, tx *sql.Tx, q inventory.DeletedQuery)
 	size := q.PageSize()
 	args = append(args, size+1)
 
-	rows, err := tx.QueryContext(ctx,
+	rows, err := statementOf(
 		"SELECT namespace, tool, unit_id, name, deleted_at_ms, purge_after_ms FROM inventory_deleted WHERE "+
 			where+ // #nosec G202 // Fixed fragments from deletedFilter; every value is a bound argument.
-			" ORDER BY tool, name, unit_id LIMIT ?", args...)
+			" ORDER BY tool, name, unit_id LIMIT ?",
+	).query(ctx, tx, args...)
 	if err != nil {
 		return inventory.DeletedPage{}, fmt.Errorf("select deleted inventory: %w", err)
 	}

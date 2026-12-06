@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -192,7 +193,9 @@ func (f *sessionJobs) Get(_ context.Context, id job.ID) (job.Job, error) {
 
 		records = append(records, job.StepRecord{
 			Name: name, Token: 1, ExitCode: code, StartedAt: time.Time{}, FinishedAt: time.Time{}, Log: ref,
-			Earlier: nil,
+			Earlier:     nil,
+			CleanupMode: "",
+			RunAs:       nil,
 		})
 	}
 
@@ -305,8 +308,10 @@ func (f *sessionJobs) logJob(c job.PhaseClaim) job.Job {
 	for _, name := range names {
 		steps = append(steps, job.StepRecord{
 			Name: name, Token: c.Claim.Token, ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{},
-			Log:     f.logRef(name),
-			Earlier: nil,
+			Log:         f.logRef(name),
+			Earlier:     nil,
+			CleanupMode: "",
+			RunAs:       nil,
 		})
 	}
 
@@ -512,6 +517,8 @@ type exchange struct {
 	subject string
 	// challenge, when set, replaces the token of the signed challenge.
 	challenge string
+	// stepUser is the raw stepUser of the request, or nil for none.
+	stepUser json.RawMessage
 }
 
 // newExchange returns a valid exchange of the handoff token.
@@ -522,7 +529,7 @@ func (s *sessionEnv) newExchange(token string) exchange {
 
 	return exchange{
 		token: token, pub: pub, priv: priv, signer: priv, release: "0.4.0", at: s.clock.now(),
-		nonce: newNonce(s.t), subject: "", challenge: "",
+		nonce: newNonce(s.t), subject: "", challenge: "", stepUser: nil,
 	}
 }
 
@@ -547,6 +554,7 @@ func (s *sessionEnv) exchangeAt(url string, x exchange) (int, []byte) {
 		HandoffToken: x.token,
 		PublicKey:    x.pub,
 		Release:      x.release,
+		StepUser:     x.stepUser,
 		Proof: ed25519.Sign(
 			x.priv,
 			runner.SessionChallenge(serverURL, challengeToken, runner.Key{Public: x.pub, CreatedAt: time.Time{}}),

@@ -26,10 +26,10 @@ func (s *Store) AppliedMigrations(ctx context.Context) ([]schema.AppliedMigratio
 
 	var exists bool
 
-	err = tx.QueryRow(ctx, `SELECT EXISTS (
+	err = statementOf(`SELECT EXISTS (
 		SELECT 1 FROM information_schema.tables
 		WHERE table_schema = current_schema() AND table_name = 'schema_migrations'
-	)`).Scan(&exists)
+	)`).queryRow(ctx, tx).Scan(&exists)
 	if err != nil {
 		return nil, fmt.Errorf("check schema_migrations: %w", err)
 	}
@@ -43,7 +43,7 @@ func (s *Store) AppliedMigrations(ctx context.Context) ([]schema.AppliedMigratio
 		return nil, err
 	}
 
-	rows, err := tx.Query(ctx, query)
+	rows, err := statementOf(query).query(ctx, tx)
 	if err != nil {
 		return nil, fmt.Errorf("read schema migrations: %w", err)
 	}

@@ -228,6 +228,10 @@ type Store interface {
 	// that the principal holds and every grant on it, ends every group
 	// membership of the principal and every live token of the principal,
 	// and keeps the record as a tombstone, so a later use is still denied.
+	// When the principal is the last enabled break-glass person of its
+	// scope, the record ends, but the principal stays enabled with its
+	// grants, memberships and tokens, and the entry has the outcome denied
+	// and the reason principal.no-working-break-glass.
 	// It returns ErrNotFound when no record exists, and ErrExpired when
 	// the record already ended: a repeated expiry writes no second entry.
 	ExpireTempAdmin(ctx context.Context, principalID string, e audit.Entry) error

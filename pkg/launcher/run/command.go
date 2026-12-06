@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"opendustpan.org/opendustpan/pkg/job"
@@ -18,6 +19,36 @@ import (
 // phase fails with the reason.
 var ErrStepRefused = errors.New("the launcher does not start the step")
 
+// checkedCommand is an argument list that passed CheckCommand. Only the
+// constructor makes a value.
+type checkedCommand struct {
+	args []string
+}
+
+// CheckCommand returns the checked command of args, or a refusal. The
+// program is a bare name or a clean absolute path.
+func CheckCommand(args []string) (checkedCommand, error) {
+	if err := CheckStepArgs(args); err != nil {
+		return checkedCommand{}, err
+	}
+
+	if len(args) == 0 || args[0] == "" {
+		return checkedCommand{}, fmt.Errorf("%w: the step has no program", ErrStepRefused)
+	}
+
+	prog := args[0]
+
+	switch {
+	case filepath.IsAbs(prog) && filepath.Clean(prog) != prog:
+		return checkedCommand{}, fmt.Errorf("%w: the program of the step is not a clean absolute path", ErrStepRefused)
+	case !filepath.IsAbs(prog) && strings.ContainsRune(prog, '/'):
+		return checkedCommand{}, fmt.Errorf("%w: the program of the step is not a bare name or an absolute path",
+			ErrStepRefused)
+	default:
+		return checkedCommand{args: slices.Clone(args)}, nil
+	}
+}
+
 // command returns the process of the step: its program, its arguments, its
 // directory and its environment. It starts nothing.
 func (r *phaseRun) command(step *protocol.Step) (*exec.Cmd, error) {
@@ -28,7 +59,12 @@ func (r *phaseRun) command(step *protocol.Step) (*exec.Cmd, error) {
 		return nil, fmt.Errorf("%w: the role of the step is not tool or hook", ErrStepRefused)
 	}
 
-	prog, err := r.program(step.Args)
+	checked, err := CheckCommand(step.Args)
+	if err != nil {
+		return nil, err
+	}
+
+	prog, err := r.program(checked.args)
 	if err != nil {
 		return nil, err
 	}
@@ -65,7 +101,7 @@ func (r *phaseRun) command(step *protocol.Step) (*exec.Cmd, error) {
 	// refusal_test.go.
 	// nosemgrep: go.lang.security.audit.dangerous-exec-cmd.dangerous-exec-cmd
 	return &exec.Cmd{
-		Path: prog, Args: step.Args, Env: env, Dir: dir, Stdin: nil, Stdout: nil, Stderr: nil, ExtraFiles: nil,
+		Path: prog, Args: checked.args, Env: env, Dir: dir, Stdin: nil, Stdout: nil, Stderr: nil, ExtraFiles: nil,
 		SysProcAttr: sysProcAttr(), Process: nil, ProcessState: nil, Err: nil, Cancel: nil, WaitDelay: 0,
 	}, nil
 }

@@ -454,6 +454,8 @@ Explanation:
 
 - [Security model](docs/explanation/security-model.md): what the server
   protects, how, and what it does not protect.
+- [Plan conflicts](docs/explanation/plan-conflicts.md): when two OpenTofu
+  plans can apply at the same time, and why an unproven closure waits.
 - [Concepts](#concepts) below.
 - [Roadmap](docs/roadmap.md): the planned work and the tests for each step.
 - [Architecture decisions](docs/adr/) and [open proposals](docs/rfc/).

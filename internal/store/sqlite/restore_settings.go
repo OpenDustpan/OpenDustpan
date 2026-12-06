@@ -75,9 +75,10 @@ func (s *Store) readLiveSettingRows(ctx context.Context, keys []string) ([]liveS
 	for _, key := range keys {
 		row := liveSettingRow{key: key, value: "", updatedAtMs: 0, found: false}
 
-		err := s.conn.QueryRowContext(
-			ctx, `SELECT value, updated_at_ms FROM settings WHERE scope_id = ? AND key = ?`, serverScopeID, key,
-		).Scan(&row.value, &row.updatedAtMs)
+		err := statementOf(
+			`SELECT value, updated_at_ms FROM settings WHERE scope_id = ? AND key = ?`,
+		).queryRow(ctx, s.conn, serverScopeID, key).
+			Scan(&row.value, &row.updatedAtMs)
 
 		switch {
 		case err == nil:
@@ -98,7 +99,9 @@ func (s *Store) readLiveSettingRows(ctx context.Context, keys []string) ([]liveS
 // inserts the live row when there is one.
 func writeStagedSettingRows(ctx context.Context, tx *sql.Tx, rows []liveSettingRow) error {
 	for _, row := range rows {
-		_, err := tx.ExecContext(ctx, `DELETE FROM settings WHERE scope_id = ? AND key = ?`, serverScopeID, row.key)
+		_, err := statementOf(
+			`DELETE FROM settings WHERE scope_id = ? AND key = ?`,
+		).exec(ctx, tx, serverScopeID, row.key)
 		if err != nil {
 			return fmt.Errorf("clear staged setting row %q: %w", row.key, backup.ErrExportRead)
 		}
@@ -107,10 +110,9 @@ func writeStagedSettingRows(ctx context.Context, tx *sql.Tx, rows []liveSettingR
 			continue
 		}
 
-		_, err = tx.ExecContext(
-			ctx, `INSERT INTO settings (scope_id, key, value, updated_at_ms) VALUES (?, ?, ?, ?)`,
-			serverScopeID, row.key, row.value, row.updatedAtMs,
-		)
+		_, err = statementOf(
+			`INSERT INTO settings (scope_id, key, value, updated_at_ms) VALUES (?, ?, ?, ?)`,
+		).exec(ctx, tx, serverScopeID, row.key, row.value, row.updatedAtMs)
 		if err != nil {
 			return fmt.Errorf("keep setting row %q: %w", row.key, backup.ErrExportRead)
 		}
@@ -124,10 +126,10 @@ func writeStagedSettingRows(ctx context.Context, tx *sql.Tx, rows []liveSettingR
 func stagedSettingText(ctx context.Context, tx *sql.Tx) (string, error) {
 	var value string
 
-	err := tx.QueryRowContext(
-		ctx, `SELECT value FROM main.settings WHERE scope_id = ? AND key = ?`,
-		serverScopeID, backup.SettingRestoreAccessTables,
-	).Scan(&value)
+	err := statementOf(
+		`SELECT value FROM main.settings WHERE scope_id = ? AND key = ?`,
+	).queryRow(ctx, tx, serverScopeID, backup.SettingRestoreAccessTables).
+		Scan(&value)
 
 	switch {
 	case err == nil:

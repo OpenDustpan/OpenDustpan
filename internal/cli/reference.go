@@ -378,6 +378,13 @@ func clientRows() []clientRow {
 		{"opendustpan backup check --backup <id>", BackupCheckCommand(nil)},
 		{"opendustpan restore --backup <id>", RestoreCommand(nil)},
 		{"opendustpan store check --target <blobs|backup>", StoreCheckCommand(nil)},
+		{
+			"opendustpan job steps validate <file>",
+			Command{
+				Path: []string{"job", "steps", "validate"}, Synopsis: "Check a local steps file.", Settings: nil,
+				Run: nil,
+			},
+		},
 		{"opendustpan upgrade check", UpgradeCheckCommand(nil)},
 		{"opendustpan audit-chain status", AuditChainStatusCommand(nil)},
 		{"opendustpan audit-chain approve", AuditChainApproveCommand(nil)},

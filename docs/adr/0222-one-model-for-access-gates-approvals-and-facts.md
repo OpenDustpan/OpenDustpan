@@ -9,6 +9,8 @@ Changed by:
 - ADR 335 extends decision 7: Cedar is the default engine, and another engine can be an adapter.
 - ADR 351 extends: the gates over facts also decide the admission of a package.
 - ADR 354 changes decision 5: two evaluations for a delegated request.
+- ADR 411 changes decision 6: a repository file on the protected branch can
+  hold a gate or an approval rule.
 .
 ## Context
 

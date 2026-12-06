@@ -500,6 +500,7 @@ func jobSessionRoutes() []sessionRoute {
 
 				return l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 					ExitCode: 0, StartedAt: now, FinishedAt: now, LogChunks: 0, LogSHA256: "",
+					RunAs: nil,
 				})
 			},
 		},
@@ -547,12 +548,19 @@ func runJobRouteRefusal(t *testing.T, b backend, rt sessionRoute) {
 
 	sEntries := log.entriesOf(sessionRefusedAction)
 	rEntries := replicaLog.entriesOf(sessionRefusedAction)
-	// The proof-key and the release refusals are both pre-verified refusals
-	// of the same unverified subject on the same server, so the denial limiter
-	// holds the second one back in the same window. The retired refusal goes to
-	// the replica, which has its own limiter.
-	if len(sEntries) != 1 || len(rEntries) != 1 {
-		t.Fatalf("session refusal entries on %s: server=%+v replica=%+v, want 1 and 1", rt.name, sEntries, rEntries)
+	// The proof-key and the release refusals are pre-verified refusals of the
+	// same unverified subject on the same server. The limit is per reason code
+	// and client, so each of them has its entry in the window, and the first one
+	// does not hide the second. The retired refusal goes to the replica, which has
+	// its own limiter.
+	if len(sEntries) != 2 || len(rEntries) != 1 {
+		t.Fatalf("session refusal entries on %s: server=%+v replica=%+v, want 2 and 1", rt.name, sEntries, rEntries)
+	}
+
+	for i, reason := range []string{"reason proof-key", "reason release"} {
+		if !strings.Contains(sEntries[i].Reason, reason) {
+			t.Fatalf("entry %d on %s = %q, want the %s", i, rt.name, sEntries[i].Reason, reason)
+		}
 	}
 }
 

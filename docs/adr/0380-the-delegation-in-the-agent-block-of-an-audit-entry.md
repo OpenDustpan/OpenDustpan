@@ -5,6 +5,7 @@ Status: accepted · 2026-11-15. Decided by the project owner
 Changed by:
 
 - ADR 402 changes decision 1: the seventh field of the agent block is `approvalID`, the ID of the object that allowed the step.
+- ADR 406 extends decision 2: an entry with only `approvalID` set writes the block. `NewOrigin` accepts it.
 
 Changes:
 
@@ -61,3 +62,10 @@ its upgrade path).
   six fields. The seventh comes with `audit-agent-block`, inside the agent
   block type, so no literal of `audit.Entry` changes for it.
 - A later field of the block is a new ADR with the owner's word.
+
+## Changelog
+
+- 2026-12-05, amendment (ADR 406), with the owner's word of 2026-12-05:
+  decision 2 says "An entry with any of the seven fields set writes the
+  block." The words stay. An entry with only `approvalID` set writes the
+  block, and `audit.NewOrigin` accepts it. Read ADR 406 decision 15.

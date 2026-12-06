@@ -79,6 +79,7 @@ func runJobSessionLogCap(t *testing.T, store e2e.Store) {
 	wantNoContent(t, "end the step", func() (int, []byte) {
 		return launcher.Post(ctx, t, pathOf(protocol.PathSessionStepEnd, step, 0), protocol.StepEnd{
 			ExitCode: 0, StartedAt: now, FinishedAt: now.Add(time.Second), LogChunks: 1, LogSHA256: sum,
+			RunAs: nil,
 		})
 	})
 

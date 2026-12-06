@@ -21,6 +21,7 @@ Changed by:
 - ADR 300 changes decision 10: a manual lock can cover the whole installation.
 - ADR 309 extends decision 5: the batch record and the first bulk actions.
 - ADR 353 changes decision 2: a trusted source needs more than a branch name, and a team can turn on proxy-only credentials.
+- ADR 405 extends decision 2: a review request plan of a branch that is not protected opens no profile by default.
 .
 ## Context
 

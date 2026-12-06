@@ -90,6 +90,18 @@ func TestSharedConformance(t *testing.T) {
 	})
 }
 
+// conformanceInstallTime is before every event time of the conformance
+// suites, so the install grants and their entries sit before every value a
+// suite writes or reads.
+//
+// A suite that uses it opens a store on an empty schema, because a clone of
+// the template database already holds the install of the real time.
+func conformanceInstallTime() time.Time {
+	return time.Date(2026, time.October, 13, 20, 0, 0, 0, time.UTC)
+}
+
+// TestAccessConformance runs the role and grant store suite.
+
 // TestAccessConformance runs the role and grant store suite.
 func TestAccessConformance(t *testing.T) {
 	t.Parallel()
@@ -102,7 +114,7 @@ func TestAccessConformance(t *testing.T) {
 	accesstest.Run(t, func(t *testing.T) access.Store {
 		t.Helper()
 
-		return open(t, base)
+		return openURLAt(t, emptySchemaURL(t, base), conformanceInstallTime())
 	})
 }
 
@@ -198,7 +210,9 @@ func (s *rawTokenStore) InsertRawToken(
 	return nil
 }
 
-// TestSessionConformance runs the session store suite.
+// TestSessionConformance runs the session store suite. Its entries carry the
+// fixed times of the suite, so the store opens at the install time before
+// them: an entry the suite appends keeps its own time.
 func TestSessionConformance(t *testing.T) {
 	t.Parallel()
 
@@ -210,7 +224,7 @@ func TestSessionConformance(t *testing.T) {
 	sessiontest.Run(t, func(t *testing.T) sessiontest.Store {
 		t.Helper()
 
-		return open(t, base)
+		return openURLAt(t, emptySchemaURL(t, base), conformanceInstallTime())
 	})
 }
 
@@ -1483,6 +1497,21 @@ func openURL(tb testing.TB, schemaURL string) *postgres.Store {
 	tb.Helper()
 
 	s, err := postgres.Open(tb.Context(), schemaURL)
+	if err != nil {
+		tb.Fatalf("open store: %v", err)
+	}
+
+	tb.Cleanup(s.Close)
+
+	return s
+}
+
+// openURLAt returns a store on the schema that schemaURL names, with its
+// clock at at.
+func openURLAt(tb testing.TB, schemaURL string, at time.Time) *postgres.Store {
+	tb.Helper()
+
+	s, err := postgres.OpenAtForTest(tb.Context(), schemaURL, at)
 	if err != nil {
 		tb.Fatalf("open store: %v", err)
 	}

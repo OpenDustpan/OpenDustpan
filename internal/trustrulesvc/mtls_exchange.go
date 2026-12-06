@@ -658,7 +658,7 @@ func (e *MtlsExchanger) writeHeld(ctx context.Context, request audit.Entry, held
 			}
 
 			err = e.refuser.flush(ctx, request, []denylimit.Pending{{
-				Key: unsignedKey(ns), Suppressed: h.Count, Overflow: false,
+				Key: unsignedKey(ns), Suppressed: h.Count, Overflow: false, Network: "", First: "",
 			}})
 		}
 

@@ -338,6 +338,16 @@ func disablePrincipalRow(ctx context.Context, q *db.Queries, id string, at int64
 		return nil
 	}
 
+	return explainUnchangedDisable(ctx, q, id)
+}
+
+// explainUnchangedDisable runs after a disable of the principal id that
+// changed no row, in the same transaction. It returns ErrNotFound when no such
+// principal exists, ErrNoWorkingBreakGlass when id is an enabled break-glass
+// account and its scope holds no other enabled one, and ErrDisabled when it is
+// disabled already. The scope is the namespace of id: the installation or one
+// namespace. A break-glass account of another scope never counts.
+func explainUnchangedDisable(ctx context.Context, q *db.Queries, id string) error {
 	live, err := q.CountLivePrincipal(ctx, id)
 	if err != nil {
 		return fmt.Errorf("select principal: %w", err)

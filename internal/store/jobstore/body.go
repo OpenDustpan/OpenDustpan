@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -230,6 +231,13 @@ func decodeUnit(b unitBody) (identity.Object, error) {
 	o, err := identity.UnitObject(b.Tool, ns, b.Name)
 	if err != nil {
 		return identity.Object{}, fmt.Errorf("unit object: %w", err)
+	}
+
+	// An empty ID is allowed: the reference has no stable ID then. Any other
+	// value must be in the stable ID format, so that a stored row cannot put
+	// a hidden rune or free text into an audit reason.
+	if b.UnitID != "" && !ident.ValidSlug(b.UnitID, maxUnitIDLength) {
+		return identity.Object{}, fmt.Errorf("unit ID: %w", errBodyUnit)
 	}
 
 	return o.WithUnitID(b.UnitID), nil
@@ -458,8 +466,10 @@ func decodePhase(b *phaseBody) job.Phase {
 
 		out.Steps = append(out.Steps, job.StepRecord{
 			Name: s.Name, Token: s.Token, ExitCode: s.ExitCode, StartedAt: s.StartedAt, FinishedAt: s.FinishedAt,
-			Log:     decodeLog(s.Log),
-			Earlier: earlier,
+			Log:         decodeLog(s.Log),
+			Earlier:     earlier,
+			CleanupMode: "",
+			RunAs:       nil,
 		})
 	}
 
@@ -692,3 +702,8 @@ func decodeBody(body string, j *job.Job) error {
 
 	return nil
 }
+
+// maxUnitIDLength is the largest length of a stable unit ID that the store
+// accepts in a stored row and prints in an audit reason. An ID that the server
+// makes has a prefix and 20 characters.
+const maxUnitIDLength = 64

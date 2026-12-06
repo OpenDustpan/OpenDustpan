@@ -14,6 +14,8 @@ Changed by:
   principal of its trigger.
 - ADR 370 changes decision 14: no start of a trigger runs as the namespace
   service principal.
+- ADR 407 changes decision 9: a preview rule can apply, only to the forks that it made.
+- ADR 413 changes decision 9: an apply on each push of a review unit in the mode `apply` is the only added automatic start.
 
 ## Context
 

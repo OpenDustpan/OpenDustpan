@@ -348,10 +348,12 @@ func (h *Handler) recordPublicURLRequired(ctx context.Context, r *http.Request) 
 
 	p.Subject = passwordSignInAuditActor
 
-	h.guard.Record(ctx, r, p, denials.Denial{
+	// Every caller has the one actor subject, so the limiter keys the entry by
+	// the client address. One client cannot hide the refusal of another.
+	h.guard.RecordKeyed(ctx, r, p, denials.Denial{
 		Action: identity.Action(session.ActionSignIn), Object: identity.ServerObject(), Reason: reasonPublicURLRequired,
 		ReasonWithin: nil, Window: 0,
-	})
+	}, denials.KeyHint{Code: "", ByClient: true})
 }
 
 // failPassword spends one unit of the password budget of the address of the

@@ -338,7 +338,7 @@ func (t *jobTx) List(ctx context.Context, q jobstore.Query) ([]jobstore.Row, err
 
 	query += " ORDER BY j.seq DESC, j.id DESC LIMIT " + arg(q.Limit)
 
-	rows, err := t.tx.Query(ctx, query, args...)
+	rows, err := statementOf(query).query(ctx, t.tx, args...)
 	if err != nil {
 		return nil, fmt.Errorf("select jobs: %w", err)
 	}

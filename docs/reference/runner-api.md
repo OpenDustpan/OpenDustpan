@@ -117,6 +117,45 @@ two minutes and refuses a second proof with the same nonce. The exchange of a
 handoff token for a job session (`POST /session`) is the fourth path that needs
 a nonce.
 
+The server keeps the nonce of the exchange after it checked the proof and
+before the session opens. When the session does not open after that, the nonce
+stays used, and the launcher signs a new proof with a new nonce for its next try.
+Each exchange that the server refuses before it opens the session writes one
+denial entry with the action `runner.session.refused` in the installation scope.
+The same holds for the proxy session (`POST /proxy/session`). The entry holds
+the unverified subject, the client address and one reason code, and never the
+token, its hash, the key, the proof or the text of an error. The reason code is
+one of `release` (no release header, a release that does not parse, or a release
+outside the skew), `body` (the body cannot be read, or has more than 4 MiB),
+`body-decode` (the body is not a valid request), `token-form` (the token has no
+handoff prefix, or is too long), `key` (the key is not an Ed25519 key),
+`launcher-release` (the release in the body does not parse, or is outside the
+skew), `challenge` (the signature of the session challenge does not match the
+key), `proof-header` (the proof header is missing or does not parse), `proof-key`
+(the proof has another subject or another key, or is too old), `nonce-replay`
+(the server saw the nonce before) and `session-store` (the store cannot keep the
+nonce). A refusal of the token or of the claim, after these checks, writes the
+entry `handoff-refused`. The server limits the entries for each client address
+(an IPv4 address in full, an IPv6 address by its first 64 bits), each reason code
+and each window, so a flood of one reason from one address does
+not hide a refusal of another reason. It writes one count entry for the refusals
+that it holds back. The refusal stands when the limit or a failed write stops an
+entry.
+
+The table of the limit holds at most 4096 keys. The keys of clients that no
+credential verified use at most 1024 of them (one quarter), so a flood of
+clients cannot take the keys of authenticated principals. Of these 1024 keys,
+512 are for single clients and 512 are for networks. When the 512 keys of single
+clients are in use, a refusal of a new client goes into one key for its network
+(an IPv4 /24 or an IPv6 /48), with the same reason code. That key writes one entry
+for each window. The entry names the network. The count entry that follows
+gives the number of refusals and the first client of the network. When the 512
+keys of networks are in use too, the refusal goes into the one entry for
+refusals that the server cannot track one by one (action `denials:suppressed`).
+One network can open more than one key of a network, because each action,
+reason code and scope has its own key. All keys of networks together stay
+inside the 512 of their room.
+
 The join has no proof of an existing key. The join token and the signature of
 the new key over the join challenge authenticate it. A join with the name of a
 runner that is online fails with 409. A key older than 30 days gets

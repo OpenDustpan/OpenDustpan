@@ -249,7 +249,7 @@ def selftest():
         return 1
 
     script_dir = os.path.dirname(os.path.abspath(__file__))
-    for name in ("go-test-times.txt", "store-test-times-sqlite.txt", "store-test-times-postgres.txt"):
+    for name in ("go-test-times.txt",):
         with open(os.path.join(script_dir, name), encoding="utf-8") as f:
             read_times(f.read())
     print("go-test-shard: selftest passed", file=sys.stderr)

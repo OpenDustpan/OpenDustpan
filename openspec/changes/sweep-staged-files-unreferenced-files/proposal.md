@@ -71,7 +71,7 @@ Each fact names its file, line and function on main. The change specifies only t
 - The registry error code registry.not-staged exists (`internal/errcode/catalog_registry.go:23 (RegistryNotStaged)`)
 - A sweep of unreferenced blobs exists for stack updates and is a model for the test (`pkg/stack/updates_test.go:1628 (TestSweepDeletesUnreferencedBlobs)`)
 - Components start background work by component (`pkg/dustpan/components_internal_test.go:71 (TestStartBackgroundByComponent)`)
-- An installation sweep route POST /api/server/deleted-units/sweep exists for deleted units (`internal/api/server/deleted.go:30 (deletedSweepPath)`)
+- An installation sweep route POST /api/dustpan/v1/deleted-units/sweep exists for deleted units (`internal/api/server/deleted.go:30 (deletedSweepPath)`)
 
 ## Owner decisions that apply
 

@@ -392,6 +392,9 @@ publish names the provider, the version, the fingerprint of the key and the
 hashes of the checksums file and the signature file. The entry of a module
 publish names the module, the version and the hash of the archive.
 
+A refusal of a client that no credential verified uses a limited room of the
+limit on entries. See the [runner API reference](../reference/runner-api.md) for the room.
+
 ## Rules for a provider archive
 
 The server unpacks each provider archive in memory and refuses the publish

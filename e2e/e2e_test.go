@@ -112,25 +112,22 @@ func sharedFetcher(t *testing.T) *e2e.Fetcher {
 func TestCLIs(t *testing.T) {
 	t.Parallel()
 
+	checks, err := e2e.ReportChecks()
+	if err != nil {
+		t.Fatalf("report checks: %v", err)
+	}
+
 	reports := e2e.ReportDir()
-	if err := e2e.ClearReports(reports); err != nil {
+	if err = e2e.ClearReports(reports); err != nil {
 		t.Fatalf("clear old reports: %v", err)
 	}
 
 	// Runs after every parallel subtest has finished and written its report.
-	t.Cleanup(func() {
-		if err := e2e.WriteSummary(reports); err != nil {
-			t.Errorf("write summary: %v", err)
-		}
-
-		// Fails for every served route that no step reached, so an
-		// endpoint can never land without its e2e step again.
-		checkRouteCoverage(t, reports)
-
-		// Fails when a CLI version loses a route, a status or a field that its
-		// contract file records, and lists the new reads of a version with no file.
-		checkContracts(t, reports)
-	})
+	// A shard of the suite runs the checks later, on the reports of all shards
+	// (TestReportChecks).
+	if checks == e2e.ReportChecksAtEnd {
+		t.Cleanup(func() { runReportChecks(t, reports) })
+	}
 
 	fetcher := sharedFetcher(t)
 

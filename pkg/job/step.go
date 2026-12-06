@@ -108,7 +108,22 @@ type StepRecord struct {
 	Log *LogRef
 	// Earlier holds the older log versions of the step, oldest first.
 	Earlier []LogRef
+	// CleanupMode is how the launcher ended the processes that the step
+	// left. It is empty until the launcher reports a mode.
+	CleanupMode CleanupMode
+	// RunAs is the user and the group that the launcher ran the step as. It is
+	// nil until the launcher reports it.
+	RunAs *RunAs
 }
+
+// RunAs is the user and the group that a step ran as.
+type RunAs struct {
+	UID uint32
+	GID uint32
+}
+
+// CleanupMode is how the launcher ends the processes that a step leaves.
+type CleanupMode string
 
 // LogVersionOf returns the log version with the ID version from the step
 // records of the phases of j, or nil. It finds the current version of a step
@@ -163,6 +178,41 @@ var (
 //   - a step that changes resources in the plan phase,
 //   - an output of an unknown kind.
 func ValidateSteps(steps []Step) error {
+	if err := ValidateStepSet(steps); err != nil {
+		return err
+	}
+
+	for i := range steps {
+		s := &steps[i]
+		if err := s.validate(); err != nil {
+			return fmt.Errorf("step %d %q: %w", i, s.Name, err)
+		}
+	}
+
+	return nil
+}
+
+// ValidateStepName checks the name of one step: 1 to MaxStepName lowercase
+// letters, digits and '-', with a letter or a digit at each end.
+func ValidateStepName(name string) error {
+	if len(name) > MaxStepName || !stepNamePattern.MatchString(name) {
+		return fmt.Errorf("%w: name must be 1 to %d lowercase letters, digits and '-'", ErrInvalid, MaxStepName)
+	}
+
+	return nil
+}
+
+// ValidateStepArgs checks the argument list of one step: 1 to MaxArgs
+// arguments, at most MaxArgsBytes bytes in all, no NUL byte, and a program
+// that is a bare name or a clean absolute path.
+func ValidateStepArgs(args []string) error {
+	return validateArgs(args)
+}
+
+// ValidateStepSet checks the rules across the steps of one job: 1 to
+// MaxSteps steps, a unique name for each step, and at most MaxArgsBytes of
+// arguments in all.
+func ValidateStepSet(steps []Step) error {
 	if len(steps) == 0 || len(steps) > MaxSteps {
 		return fmt.Errorf("%w: a runner job needs 1 to %d steps, got %d", ErrInvalid, MaxSteps, len(steps))
 	}
@@ -172,7 +222,7 @@ func ValidateSteps(steps []Step) error {
 
 	for i := range steps {
 		s := &steps[i]
-		if err := s.validate(); err != nil {
+		if err := ValidateStepName(s.Name); err != nil {
 			return fmt.Errorf("step %d %q: %w", i, s.Name, err)
 		}
 
@@ -217,9 +267,11 @@ func (s *Step) validate() error {
 
 // validateFields checks the name, role, phase and directory of one step.
 func (s *Step) validateFields() error {
+	if err := ValidateStepName(s.Name); err != nil {
+		return err
+	}
+
 	switch {
-	case len(s.Name) > MaxStepName || !stepNamePattern.MatchString(s.Name):
-		return fmt.Errorf("%w: name must be 1 to %d lowercase letters, digits and '-'", ErrInvalid, MaxStepName)
 	case s.Role != RoleHook && s.Role != RoleTool:
 		return fmt.Errorf("%w: unknown role %q", ErrInvalid, s.Role)
 	case s.Phase != PhasePlan && s.Phase != PhaseApply:

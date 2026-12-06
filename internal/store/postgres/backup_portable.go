@@ -69,7 +69,7 @@ func (s *Store) ExportPortable(
 // JSON text, so the portable writer holds the value as JSON.
 func pgReader(tx pgx.Tx) backup.PortableReader {
 	return func(ctx context.Context, table backup.PortableTable, emit func(values []any) error) error {
-		rows, err := tx.Query(ctx, pgSelect(table))
+		rows, err := statementOf(pgSelect(table)).query(ctx, tx)
 		if err != nil {
 			return fmt.Errorf("select rows of table %q: %w", table.Table, backup.ErrExportRead)
 		}

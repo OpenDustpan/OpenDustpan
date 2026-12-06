@@ -1,37 +1,40 @@
 ---
-version: 8
+version: 11
 ---
 
 Issue: #698, #2964.
 
 ## Problem
 
-The problem: a principal with an every-object scope lists namespaces from an address outside the allowlist of one namespace. The list still shows that namespace, while the gated check refuses each object of it. The scope cannot name the namespaces that it leaves out. The fix adds an exclusion list to the scope, as the accepted decision says. The read of the namespaces that have a list pages, so no list call fails for the installation.
+The problem: a principal lists namespaces from an address outside the allowlist of one namespace. The list must leave out that namespace, because the gated check refuses each object of it. Main already leaves it out, but the read of the namespaces that have a list refuses at more than 1000 namespaces. Then the whole namespace list fails. The owner decided on 2026-12-05 that the excluded namespaces stay only on the namespace list, with no every-object read. This change keeps the exclusions on the namespace list, makes the read page, and adds the hostile tests.
 
 ## Evidence
 
-- The access code has a ListObjects entry point that returns a scope. Proof: pkg/access/authorizer.go:258 (func Authorizer.ListObjects)
-- The identity conformance helper for list checks exists. Proof: pkg/identity/identitytest/identitytest.go:176:func CheckListWithinAuthorize(ctx context.Context, t *testing.T, c ListCheck) {
-- The ipallow port declares NamespacesWithList. Proof: pkg/ipallow/ipallow.go:35:	NamespacesWithList(ctx context.Context) ([]namespace.Name, error)
+- The gate puts each refused namespace in the left-out set of the scope. Proof: pkg/ipallow/gate.go:110 (func Gate.ListObjects)
+- The gate reads the namespaces with a list and fails closed on an error. Proof: pkg/ipallow/gate.go:189 (func Gate.refusedNamespaces)
+- The read refuses at more than 1000 namespaces. Proof: pkg/ipallow/ipallow.go:18:const MaxNamespacesWithList = 1000
+- The namespace list builds its filter from the scope. Proof: internal/api/server/namespaces.go:439 (func Handler.visibleNamespaces)
 
 ## Fix boundary
 
-- The scope of an every-object grant names excluded namespaces.
-- The IP allowlist gate fills the list for each request.
-- The namespace filter of both dialects, the deleted-units read scope, the namespace list and the caller-access API apply the list.
-- NamespacesWithList reads in pages of 50 by default and 200 at most, and the gate reads each page.
-- The conformance check of list against authorize covers a scope with exclusions.
+- Only the namespace list (GET /api/server/namespaces) applies the excluded namespaces. No other list, read or scope consumer gets them.
+- The filter runs in the SQL query of the namespace list, before the page, in both dialects. The names go to the query as placeholders.
+- NamespacesWithList reads in pages of 50 by default and 200 at most. The gate reads each page, so no namespace list fails for the size of the installation.
+- The gate fails closed on a read error: the namespace list answers an error and no page.
 
 Out of scope:
 
+- The removal of the every-object read `All` from `identity.Scope`. A later change does it.
+- Caller access shows `all` with its excluded namespaces on main (`pkg/access/caller_access.go:119`). That answer goes away with `All` in the later change. An answer of `all` without the excluded names would claim too much, so this change keeps it.
+- How the namespace list finds the namespaces of a principal with a grant on the installation, with no `All`. ADR 409 lists it under "Not decided here". This change keeps the candidate set that main gives the namespace list.
 - MFA, SCIM, mTLS and the other steps of the milestone
 - New sign-in methods
 
 ## Check
 
-- Add the conformance row that leaves out a namespace, in pkg/identity/identitytest/identitytest.go:176 (func CheckListWithinAuthorize). Check: `go test ./pkg/identity/identitytest -count=1`
-- Add store tests of the NOT IN filter and of the paged read at 200 names and one past it, in the NEW file pkg/store/namespace_exclusion_test.go. Check: `go test ./pkg/store/... -count=1`
-- Wire the gate, run the e2e step with an access token against GET /api/dustpan/v1/namespaces/{namespace}/collections, update the docs page, run the usability check. Check: `make check` with zero findings
+- Add store tests of the paged read at 200 names and one past it, in `internal/store/sqlite/ipallow_test.go` and `internal/store/postgres/ipallow_test.go`. Check: `go test -timeout 60m ./internal/store/sqlite ./internal/store/postgres -run NamespacesWithList -count=1`
+- Add the hostile handler test of the namespace list from a refused address, in the NEW file `internal/api/server/namespaces_list_refused_test.go`. Check: `go test ./internal/api/server -run TestNamespaceListFromRefusedAddress -count=1`
+- Run the e2e step with an access token against GET /api/server/namespaces from a refused address, update the docs page, run the usability check. Check: `make check` with zero findings
 
 Depends on:
 
@@ -42,7 +45,11 @@ Depends on:
 
 Each fact names its file, line and function on main. The change specifies only the difference.
 
-- ListObjects returns the scope of objects. (`pkg/access/authorizer.go:258 (func Authorizer.ListObjects)`)
+- The gate leaves out each namespace whose list refuses the client address. (`pkg/ipallow/gate.go:110 (func Gate.ListObjects)`)
+- The gate fails closed when the read of the lists fails. (`pkg/ipallow/gate.go:189 (func Gate.refusedNamespaces)`)
+- The read returns at most 1000 namespaces and otherwise fails with `ErrTooManyLists`. (`internal/store/sqlite/ipallow.go:45 (func Store.NamespacesWithList)`, `internal/store/postgres/ipallow.go:43 (func Store.NamespacesWithList)`)
+- The namespace list filters in SQL before the page. (`internal/store/sqlite/namespace_page.go:19 (func Store.PageNamespaces)`, `internal/store/postgres/namespace_page.go:20 (func Store.PageNamespaces)`)
+- The namespace list builds its filter from the left-out set of the scope. (`internal/api/server/namespaces.go:439 (func Handler.visibleNamespaces)`)
 
 ## ADR check
 
@@ -50,13 +57,31 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 **ADR 361: A scope that covers every object names the namespaces that it leaves out** (owner-tagged: decision 1, 2, 3).
 
-- Decisions that apply: 1 (current), 2 (current), 3 (current).
+- Decisions that apply: 1 (changed), 2 (changed), 3 (changed).
+- Changed by: ADR 409 changes decisions 1, 2 and 3. Chain to the end: ADR 409.
+- Current rule: ADR 409 decision 5.
+- Quote: "`identity.Scope` gets a list of excluded namespaces next to `All`."
+- Quote: "The IP allowlist gate fills the list (owner, option A of #698)."
+- Effect: The change keeps the gate fill of ADR 361, but only the namespace list applies the excluded namespaces, as ADR 409 decision 5 says.
+- Conflict: none.
+
+**ADR 409: The ref of a plan, one namespace for each view, ownership rule entries, server-made grants, upgrade offers and drafts** (owner-tagged: decision 5).
+
+- Decisions that apply: 5 (current).
 - Changed by: -. Chain to the end: none.
 - Current rule: this ADR.
-- Quote: "`identity.Scope` gets a list of excluded namespaces next to `All`."
-- Quote: "The list has a meaning only when `All` is set."
-- Quote: "The IP allowlist gate fills the list (owner, option A of #698)."
-- Effect: The change follows the decisions: it adds the exclusion list, the gate fill and the consumer updates.
+- Quote: "drop the every-object read (`All`). Exclusions stay only on the namespace list."
+- Quote: "How the namespace list finds the namespaces of a principal with a grant on the installation, with no `All` (decision 5)."
+- Effect: The change applies the excluded namespaces only on the namespace list. It does not decide the second quote, which is under "Not decided here". It keeps the candidate set of main.
+- Conflict: none.
+
+**ADR 408: Environment labels, one namespace for each view, group ownership and audit retention** (owner-tagged: decision 2).
+
+- Decisions that apply: 2 (changed).
+- Changed by: ADR 409 changes decision 2. Chain to the end: ADR 409.
+- Current rule: this ADR, with ADR 409.
+- Quote: "No view reads more than one namespace (owner, 2026-12-05)."
+- Effect: The namespace list reads only the names of namespaces, not the objects in them. The change adds no view that reads objects of more than one namespace.
 - Conflict: none.
 
 **ADR 55: Sign-in and provisioning methods in milestone 4** (not owner-tagged).
@@ -75,8 +100,9 @@ none
 
 Questions considered and answered:
 
-- Exclusion list or explicit list? ADR 361 decisions 1 and 2 choose the exclusion list.
-- Which consumers apply it? ADR 361 decision 3 lists them.
+- Exclusion list or explicit list? ADR 361 decisions 1 and 2 chose the exclusion list. ADR 409 decision 5 (owner, 2026-12-05) keeps the exclusions only on the namespace list.
+- Which consumers apply it? Only the namespace list leaves out namespaces (ADR 409 decision 5). The deleted-units read and the other lists refuse through the gated check. Caller access keeps its report of `all` with the excluded names until `All` goes away.
+- Does the change remove `All` from `identity.Scope`? No. A later change does it, after the owner decides how the namespace list finds the namespaces of a principal with a grant on the installation.
 - What if the feature is off? ADR 55 decision 8: no list, no exclusion.
 - Refuse or page a large read of namespaces with a list? Page it. The PM decided: list APIs of AWS and Google page and do not refuse. Page size 50 by default, 200 at most.
 

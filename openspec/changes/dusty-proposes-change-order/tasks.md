@@ -1,17 +1,34 @@
 ## 0. Confirm against the code first
 
 - [ ] 0.1 Confirm against the code first: read each fact of "What main already does" at its file, line and function on the current main, and record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
-- [ ] 0.2 BLOCKED by the open questions of the proposal and by the dependencies to be written (the change order package and the model connect). Check: each answer is a repository record, and each dependency is on main.
+- [ ] 0.2 BLOCKED by the dependency to be written (the change order package). ADR 406 answers the open questions. Check: ADR 406 is on main, and each dependency is on main.
 
 ## 1. Failing tests
 
-- [ ] 1.1 In the NEW file `internal/agent/propose_test.go`, add failing tests: `TestDustyDraftNamesPersonAgentSessionAndApproval`, `TestDustyDraftAfterSessionEndIsRefused`, `TestDustyDraftDeniedByARuleIsRefused`, `TestDustyDraftOnceForOneKey`. Check: each fails on main. BLOCKED by open questions 1 and 2.
-- [ ] 1.2 Add the line of each NEW error code in its place in the name order of the catalog file. BLOCKED by open question 4. Check: `go test ./internal/errcode/ -run TestNewCodesHaveTheirLine -count=1` passes.
+- [ ] 1.1 In the NEW file `internal/agent/propose_test.go`, add failing tests: `TestDustyDraftNamesPersonAgentSessionAndApproval`, `TestDustyDraftAfterSessionEndIsRefused`, `TestDustyDraftDeniedByARuleIsRefused`, `TestDustyDraftOnceForOneKey`, `TestDustyDraftWithNoReachOnOneUnitIsRefused` (403 `access.denied` and one denial entry), `TestDustyDraftFailsClosedOnAuditWrite` (503 `audit.entry-write-unavailable`, no row) and `TestDraftOutlivesItsSession`. Check: each fails on main.
+- [ ] 1.1a In the NEW file `pkg/changeorder/draft_state_test.go` (the package comes from the change order work, a dependency to be written), add failing tests. Check: each fails on main.
+  - Query readers, one test each: `TestReviewRuleIgnoresADraft`, `TestGateIgnoresADraft`, `TestMergeQueueIgnoresADraft`, `TestScheduleIgnoresADraft`, `TestOpenChangeOrderLimitIgnoresADraft` and `TestDependencyOrderIgnoresADraft`.
+  - By-ID paths, one test each: `TestApprovalOfADraftIsRefused`, `TestVerdictOnADraftIsRefused`, `TestSignatureOnADraftIsRefused`, `TestPlanJobOfADraftIsRefused`, `TestApplyOfADraftIsRefused`, `TestJobRequestForADraftIsRefused`, `TestMergeQueueEntryOfADraftIsRefused` and `TestScheduleOfADraftIsRefused`. Each test is a table with one hostile row for each layer: the port adapter, the service with a fake adapter that skips its check, and the HTTP handler with a fake service that skips its check. Each row checks 403 `access.denied` (the adapter row checks the refusal), no change, and one denial entry at the service and the handler. Each test also has a row for a caller with no read on the change order: the caller gets the existing denial (404 or 403), not the draft refusal, because the state check runs after the authorization check.
+  - Path class: `TestByIDLoadRefusesAnUnknownPathClass`, a table at the port adapter with a zero path class row and an unknown path class row. Each row checks the refusal and no change order.
+  - Routes: `TestReadShowsTheDraftState` and `TestListShowsTheDraftState`.
+- [ ] 1.2 Add the line of the NEW error code `audit.entry-write-unavailable` (503) in its place in the name order of the catalog file, and its row in `docs/reference/tool-neutral-error-codes.md`, section "Audit API". Add the NEW action `changeorder:draft` to the action catalog. Check: `go test ./internal/errcode/ -run TestNewCodesHaveTheirLine -count=1` passes.
 
 ## 2. Build
 
-- [ ] 2.1 Write the draft with the check order of RFC 139 item 8 in the same transaction. BLOCKED by open questions 1 and 2. Check: the tests of 1.1 pass.
-- [ ] 2.2 SECURITY. Add the hostile tests of the layers table of `design.md`, and for each guard a test that fails when the guard is removed. Check: remove each guard in turn in a local run and see its test fail.
+- [ ] 2.1 Write the draft as a change order in the state `draft`, with the check order of RFC 139 item 8, the action `changeorder:draft`, the reach of the person on each unit and the audit entry in the same transaction. Check: the tests of 1.1 pass.
+- [ ] 2.1a Make each query reader name the states that it reads, and leave out `draft`. Make the by-ID load of each path that is not a draft route refuse `draft` in the port adapter, the service and the HTTP handler. Give each redundant state check a defense-in-depth comment that names the other two layers. Return the state in the list and read routes. Check: the tests of 1.1a pass.
+- [ ] 2.2 SECURITY. Add the hostile tests of the layers table of `design.md`. For each guard, one test fails when the guard is removed, and one test reads the denial entry that the guard writes. The guards and their tests:
+  - check order and reach: `TestDustyDraftDeniedByARuleIsRefused` and `TestDustyDraftWithNoReachOnOneUnitIsRefused`;
+  - session end: `TestDustyDraftAfterSessionEndIsRefused`;
+  - one row for each key: `TestDustyDraftOnceForOneKey`;
+  - query readers of change orders: the six query reader tests of 1.1a;
+  - draft state at the port adapter: the adapter rows of the eight by-ID tests of 1.1a. Mutant: remove the state check from the port adapter, and see each adapter row fail;
+  - path class at the port adapter: `TestByIDLoadRefusesAnUnknownPathClass`. Mutant: let the adapter accept a zero path class, and see the row fail;
+  - order of the checks: the no-read rows of the eight by-ID tests of 1.1a. Mutant: move the state check before the authorization check, and see each no-read row fail;
+  - draft state at the service: the service rows of the eight by-ID tests of 1.1a. Mutant: remove the state check from the service;
+  - draft state at the HTTP handler: the handler rows of the eight by-ID tests of 1.1a. Mutant: remove the state check from the handler;
+  - audit write: `TestDustyDraftFailsClosedOnAuditWrite`.
+  Check: remove each guard in turn in a local run and see its test fail.
 
 ## 3. Side effects (computed from main)
 

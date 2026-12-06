@@ -1,5 +1,5 @@
 ---
-version: 1
+version: 4
 ---
 
 Issue: #609, #610.
@@ -8,7 +8,7 @@ Issue: #609, #610.
 
 **Persona: site administrator.** A site administrator gives token rights on a service principal to a person or to a group. The server checks cover at the time of the grant, but it stores no record of the reach that the granter approved, so no later check can tell that an edge grew. This change stores the approved reach with each grant and shows it in the access review export. The flag of a grown edge is in the change flag-widened-act-as-edges, which reads this record.
 
-Depends on the open change check-reach-when-grant-membership, and on a mechanical preflight that adds the field `ApprovedReach` to `access.Grant` (`access.Grant` literals are in 78 files).
+Depends on the open change check-reach-when-grant-membership, and on a mechanical preflight that adds the field `ApprovedReach` to `access.Grant` (`access.Grant` literals are in 87 files on main). The preflight PR adds ApprovedReach to access.Grant in every existing literal; this change does not touch those files.
 
 The user path this change must make work:
 
@@ -51,8 +51,8 @@ Where the path still costs the person time or surprises them:
 
 Each fact names its file, line and function on main. The change specifies only the difference.
 
-- The grant service refuses a grant of a delegation role on a service principal when the reach does not cover, before the write. (`pkg/access/service.go:1687 (Service.checkPrincipalReach)`)
-- The service calls that check from the grant. (`pkg/access/service.go:354 (Service.Grant)`)
+- The grant service refuses a grant of a delegation role on a service principal when the reach does not cover, before the write. (`pkg/access/service.go:1725 (Service.checkPrincipalReach)`)
+- The service calls that check from the grant. (`pkg/access/service.go:358 (Service.Grant)`)
 
 ## Owner decisions that apply
 
@@ -86,9 +86,11 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 ## Open questions
 
-none
+None.
 
 Questions considered and answered:
+
+- Which approved reach do the grants store that the server writes outside `Service.Grant`, with no cover proof (the first administrator, the temporary site administrator, the demo users)? The owner decided (2026-12-05): compute the reach from the role of the grant at the write, in the same transaction (option c). Task 2.1b does it. ADR 409 decision 8 applies the rule also to the housekeeping grants `grt-housekeeping-*`, at each write path.
 
 - What does the edge store as approved reach? A sorted set of action and object pairs of the target at approval time. A later check is a subset test.
 - What do grants made before this change hold? No tag shipped, so no grant exists to convert. The column has the empty text as its default in both baselines.

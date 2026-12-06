@@ -306,6 +306,13 @@ func Open(ctx context.Context, url string, opts ...Option) (*Store, error) {
 		return nil, err
 	}
 
+	if err := s.installHousekeepingGrants(ctx); err != nil {
+		s.guard.close()
+		pool.Close()
+
+		return nil, err
+	}
+
 	return s, nil
 }
 
@@ -1339,12 +1346,17 @@ func readWritable(
 ) (*int64, error) {
 	var batch pgx.Batch
 
-	batch.Queue(writeLockSQL, writeLockClass)
+	if err := statementOf(writeLockSQL).queue(&batch, writeLockClass); err != nil {
+		return nil, err
+	}
 
+	readArgs := []any{}
 	if fenceName != nil {
-		batch.Queue(readSQL, *fenceName)
-	} else {
-		batch.Queue(readSQL)
+		readArgs = append(readArgs, *fenceName)
+	}
+
+	if err := statementOf(readSQL).queue(&batch, readArgs...); err != nil {
+		return nil, err
 	}
 
 	var (
@@ -1353,7 +1365,7 @@ func readWritable(
 		minimums []string
 	)
 
-	results := tx.SendBatch(ctx, &batch)
+	results := sendBatch(ctx, tx, &batch)
 
 	_, lockErr := results.Exec()
 
@@ -1581,7 +1593,7 @@ type migrateRules struct {
 // gets a *schema.MinimumError and applies nothing. With noMigrate, a pending
 // migration gives schema.ErrMigrationsPending and applies nothing.
 func migrateTx(ctx context.Context, tx pgx.Tx, all []migrate.Migration, rules migrateRules) error {
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, migrationLockID); err != nil {
+	if _, err := statementOf(`SELECT pg_advisory_xact_lock($1)`).exec(ctx, tx, migrationLockID); err != nil {
 		return fmt.Errorf("take migration lock: %w", err)
 	}
 
@@ -1590,7 +1602,7 @@ func migrateTx(ctx context.Context, tx pgx.Tx, all []migrate.Migration, rules mi
 		name    TEXT   NOT NULL
 	)`
 
-	if _, err := tx.Exec(ctx, createTable); err != nil {
+	if _, err := statementOf(createTable).exec(ctx, tx); err != nil {
 		return fmt.Errorf("create schema_migrations: %w", err)
 	}
 
@@ -1659,7 +1671,9 @@ func checkInstances(ctx context.Context, tx pgx.Tx, pending []migrate.Migration)
 	}
 
 	var present bool
-	if err := tx.QueryRow(ctx, `SELECT to_regclass('instance_versions') IS NOT NULL`).Scan(&present); err != nil {
+	stmt := statementOf(`SELECT to_regclass('instance_versions') IS NOT NULL`)
+
+	if err := stmt.queryRow(ctx, tx).Scan(&present); err != nil {
 		return fmt.Errorf("check instance versions table: %w", err)
 	}
 
@@ -1667,7 +1681,9 @@ func checkInstances(ctx context.Context, tx pgx.Tx, pending []migrate.Migration)
 		return nil
 	}
 
-	rows, err := tx.Query(ctx, `SELECT id, binary_version FROM instance_versions ORDER BY started_at_ms, id`)
+	rows, err := statementOf(
+		`SELECT id, binary_version FROM instance_versions ORDER BY started_at_ms, id`,
+	).query(ctx, tx)
 	if err != nil {
 		return fmt.Errorf("read instance versions: %w", err)
 	}
@@ -1696,7 +1712,7 @@ func recordedMigrations(ctx context.Context, tx pgx.Tx) ([]schema.AppliedMigrati
 		return nil, err
 	}
 
-	rows, err := tx.Query(ctx, query)
+	rows, err := statementOf(query).query(ctx, tx)
 	if err != nil {
 		return nil, fmt.Errorf("read schema versions: %w", err)
 	}
@@ -1736,7 +1752,9 @@ func recordedVersions(recorded []schema.AppliedMigration) []int64 {
 func apply(ctx context.Context, tx pgx.Tx, m migrate.Migration) error {
 	var applied bool
 
-	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE version = $1)`, m.Version).
+	err := statementOf(
+		`SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE version = $1)`,
+	).queryRow(ctx, tx, m.Version).
 		Scan(&applied)
 	if err != nil {
 		return fmt.Errorf("check migration %s: %w", m.Name, err)
@@ -1747,7 +1765,7 @@ func apply(ctx context.Context, tx pgx.Tx, m migrate.Migration) error {
 	}
 
 	// No arguments, so pgx uses the simple protocol, which allows several statements.
-	if _, err := tx.Exec(ctx, m.SQL); err != nil {
+	if _, err := statementOf(m.SQL).exec(ctx, tx); err != nil {
 		return fmt.Errorf("apply migration %s: %w", m.Name, err)
 	}
 
@@ -1760,11 +1778,11 @@ func apply(ctx context.Context, tx pgx.Tx, m migrate.Migration) error {
 func hasVersionColumn(ctx context.Context, tx pgx.Tx, column string) (bool, error) {
 	var exists bool
 
-	err := tx.QueryRow(ctx, `SELECT EXISTS (
+	err := statementOf(`SELECT EXISTS (
 		SELECT 1 FROM information_schema.columns
 		WHERE table_schema = current_schema() AND table_name = 'schema_migrations'
 			AND column_name = $1
-	)`, column).Scan(&exists)
+	)`).queryRow(ctx, tx, column).Scan(&exists)
 	if err != nil {
 		return false, fmt.Errorf("check schema_migrations columns: %w", err)
 	}
@@ -1816,8 +1834,10 @@ func verifyRecorded(ctx context.Context, tx pgx.Tx, embedded []migrate.Migration
 	for _, m := range embedded {
 		var present bool
 
-		presentErr := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE version = $1)`,
-			m.Version).Scan(&present)
+		presentErr := statementOf(
+			`SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE version = $1)`,
+		).queryRow(ctx, tx, m.Version).
+			Scan(&present)
 		if presentErr != nil {
 			return fmt.Errorf("read migration %s: %w", m.Name, presentErr)
 		}
@@ -1833,7 +1853,9 @@ func verifyRecorded(ctx context.Context, tx pgx.Tx, embedded []migrate.Migration
 
 		var name, digest string
 
-		readErr := tx.QueryRow(ctx, `SELECT name, sha256 FROM schema_migrations WHERE version = $1`, m.Version).
+		readErr := statementOf(
+			`SELECT name, sha256 FROM schema_migrations WHERE version = $1`,
+		).queryRow(ctx, tx, m.Version).
 			Scan(&name, &digest)
 		if readErr != nil {
 			return fmt.Errorf("read migration %s: %w", m.Name, readErr)
@@ -1876,7 +1898,7 @@ func recordMigration(ctx context.Context, tx pgx.Tx, m migrate.Migration) error 
 	}
 
 	const record = `INSERT INTO schema_migrations (version, name, min_binary_version, sha256) VALUES ($1, $2, $3, $4)`
-	if _, err := tx.Exec(ctx, record, m.Version, m.Name, m.MinBinaryVersion, m.SHA256); err != nil {
+	if _, err := statementOf(record).exec(ctx, tx, m.Version, m.Name, m.MinBinaryVersion, m.SHA256); err != nil {
 		return fmt.Errorf("record migration %s: %w", m.Name, err)
 	}
 

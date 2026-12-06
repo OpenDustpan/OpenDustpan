@@ -71,7 +71,7 @@ func checkStagedUnmanagedTargets(ctx context.Context, pool pgQuerier, staging st
 		" AS n ON n.id = t.namespace_id LEFT JOIN " + stagingTable(staging, "runner_pools") +
 		" AS p ON p.id = t.pool_id"
 
-	rows, err := pool.Query(ctx, query)
+	rows, err := statementOf(query).query(ctx, pool)
 	if err != nil {
 		return fmt.Errorf("read staged sweep targets: %w", backup.ErrExportRead)
 	}
@@ -133,7 +133,7 @@ func checkStagedUnmanagedScans(ctx context.Context, pool pgQuerier, staging stri
 		"s.counts_json, s.report_key, s.created_at_ms, s.ended_at_ms FROM " + stagingTable(staging, "unmanaged_scans") +
 		" AS s LEFT JOIN " + stagingTable(staging, "namespaces") + " AS n ON n.id = s.namespace_id"
 
-	rows, err := pool.Query(ctx, query)
+	rows, err := statementOf(query).query(ctx, pool)
 	if err != nil {
 		return fmt.Errorf("read staged sweeps: %w", backup.ErrExportRead)
 	}

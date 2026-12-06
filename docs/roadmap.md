@@ -386,11 +386,12 @@ version in its matrix:
    allows it. An artifact that no rule allows is refused, and the error
    names the artifact. Design needed: the curation part of RFC 10 is open.
    The step proves the behavior that the design gives.
-6. **Upgrade pull requests.** A unit pins an old version of a provider or a
-   module that the registry has in a newer version. The server opens a pull
-   request on the fake forge that changes the pin. Its plan runs as in
-   milestone 5 step 7. Design needed: RFC 56 is a draft. The step proves the
-   behavior that the design gives.
+6. **Upgrade review requests.** A unit made from a blueprint pins an old
+   version of the blueprint. The server opens a review request on the fake
+   forge that changes the pinned version. Its plan runs as in milestone 5
+   step 7. Upgrades of providers and modules in the code of a team are later
+   work. Design needed: RFC 56 is not accepted. The step proves the behavior
+   that the design gives.
 7. **The job proxy.** A job of a unit with proxy rules runs next to its
    job proxy. The job proxy applies the outbound guard to each rule host. A
    request that no proxy rule allows is refused, and the job log shows
@@ -412,7 +413,7 @@ The full Pulumi and OpenTofu scenarios of milestones 1 to 5 still pass.
 | server  | [RFC 43](rfc/0043-ephemeral-units.md) Ephemeral units                           | all                     | draft; design needed |
 | server  | [RFC 55](rfc/0055-environment-promotion.md) Environment promotion               | all                     | draft; design needed; in milestone 6 (ADR 331) |
 | server  | [RFC 10](rfc/0010-artifact-registry-and-curated-upstreams.md) Artifact registry | all, with curated upstreams | accepted in part (ADR 257); providers done; design needed for curation |
-| server  | [RFC 56](rfc/0056-upgrade-pull-requests.md) Upgrade pull requests               | all                     | draft; design needed |
+| server  | [RFC 56](rfc/0056-upgrade-pull-requests.md) Upgrade review requests             | blueprint versions only | discussing; design needed |
 | server  | [RFC 16](rfc/0016-egress-proxy.md) Job proxy                                    | all                     | discussing; accepted in part (ADR 327, ADR 330); items P13 to P17 and P19 wait for the owner |
 | server  | [RFC 114](rfc/0114-review-requests-and-change-orders.md) Review requests and change orders | review modes 1 and 3 | accepted (ADR 299, ADR 328) |
 | console | [RFC 14](rfc/0014-blueprints.md) Blueprints                                     | catalog and create form | accepted; domain core built |
@@ -782,11 +783,15 @@ names.
 4. **Every step is audited.** Pass: each step has an audit entry that names
    the agent, the delegation and the reason. The hash chain of the namespace
    verifies.
-5. **A revoke stops the work.** The person revokes the delegation while Dusty
-   has running and scheduled work. Pass: a phase that a person confirmed
-   finishes, and no new phase starts ([ADR 354](adr/0354-agent-principals-delegation-and-the-kind-agent.md)).
+5. **An end stops the work.** The person ends the approval while Dusty has
+   running and scheduled work. Pass: with the installation setting
+   ([ADR 354](adr/0354-agent-principals-delegation-and-the-kind-agent.md))
+   `finish-confirmed` (the default), the phase that the person confirmed
+   finishes, and no new phase starts. With `stop-now`, each phase stops at
+   its next call, also the confirmed phase
+   ([ADR 406](adr/0406-dusty-session-ends-change-order-drafts-and-the-audit-of-agent-steps.md)).
    Each phase that no person confirmed stops at its next call. No scheduled
-   work of the delegation starts, and the next request of the agent is denied
+   work of the approval starts, and the next request of the agent is denied
    and written to the audit log.
 
 ## Accepted designs that wait for adapters

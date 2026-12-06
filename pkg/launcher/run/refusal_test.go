@@ -416,10 +416,15 @@ func TestAHostileStepNameIsNeverSent(t *testing.T) {
 	t.Parallel()
 
 	f := newFake(step("../finish", "true"))
-	wantExit(t, config(t, f), launcher.ExitOK)
+	cfg := config(t, f)
+	wantExit(t, cfg, launcher.ExitOK)
 
 	if len(f.begun) != 0 || f.finish == nil || f.finish.Succeeded {
 		t.Fatalf("begun = %v, finish = %+v; want no call of the step and a failed phase", f.begun, f.finish)
+	}
+
+	if len(cfg.audit.calls) != 1 || cfg.audit.calls[0].reason != "the step name is not valid" {
+		t.Fatalf("audit calls = %+v, want one refusal of the hostile name", cfg.audit.calls)
 	}
 }
 

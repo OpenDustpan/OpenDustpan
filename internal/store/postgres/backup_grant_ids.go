@@ -18,7 +18,7 @@ import (
 // backup fails before the restore changes the live database, and it does not
 // rely on the constraint.
 func checkStagedGrantIDs(ctx context.Context, pool pgQuerier, staging string) error {
-	rows, err := pool.Query(ctx, "SELECT id FROM "+stagingTable(staging, backup.TableGrants))
+	rows, err := statementOf("SELECT id FROM "+stagingTable(staging, backup.TableGrants)).query(ctx, pool)
 	if err != nil {
 		return fmt.Errorf("read staged grant IDs: %w", backup.ErrExportRead)
 	}

@@ -13,6 +13,7 @@ Changed by:
 - ADR 286 changes: the words catalog and promotion become self-service and
   failover.
 - ADR 308 extends: adoption of existing units, no move of a request, and git drift.
+- ADR 407 changes decision 5: the delivery of a request of the origin `rollout` is a review request by default. Only the team that owns the target repository can allow a direct push.
 
 ## Context
 

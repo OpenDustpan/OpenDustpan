@@ -44,10 +44,10 @@ func (r *reporter) principals(ctx context.Context, q Querier, d Dialect) ([]stri
 
 	r.add(backup.RemovedPrincipals, total)
 
-	rows, err := q.Query(ctx, fmt.Sprintf(
+	rows, err := statementOf(fmt.Sprintf(
 		"SELECT id, subject FROM principals WHERE %s ORDER BY subject, id LIMIT %d",
 		d.matchSubject(), backup.MaxAuditedPrincipals,
-	))
+	)).query(ctx, q)
 	if err != nil {
 		return nil, fmt.Errorf("read the dev principals of the staging area: %w", backup.ErrExportRead)
 	}
@@ -105,7 +105,7 @@ func (r *reporter) class(ctx context.Context, q Querier, d Dialect, c class, ids
 		return nil
 	}
 
-	if _, err := q.Exec(ctx, "DELETE FROM "+c.table+" WHERE "+c.where(d)); err != nil {
+	if _, err := statementOf("DELETE FROM "+c.table+" WHERE "+c.where(d)).exec(ctx, q); err != nil {
 		return fmt.Errorf("remove dev rows of table %q: %w", c.table, backup.ErrExportRead)
 	}
 
@@ -158,10 +158,9 @@ func (r *reporter) perPrincipal(ctx context.Context, q Querier, d Dialect, c cla
 func groupCounts(ctx context.Context, q Querier, c class, args []any) (map[string]int64, error) {
 	fail := fmt.Errorf("count dev rows of table %q: %w", c.table, backup.ErrExportRead)
 
-	rows, err := q.Query(ctx,
+	rows, err := statementOf(
 		"SELECT "+c.link+", COUNT(*) FROM "+c.table+" WHERE "+c.ofPrincipals(len(args))+" GROUP BY "+c.link,
-		args...,
-	)
+	).query(ctx, q, args...)
 	if err != nil {
 		return nil, fail
 	}
@@ -211,7 +210,7 @@ func (r *reporter) remove(ctx context.Context, q Querier, d Dialect) error {
 	}
 
 	for _, step := range steps {
-		n, err := q.Exec(ctx, "DELETE FROM "+step.table+" WHERE "+step.where)
+		n, err := statementOf("DELETE FROM "+step.table+" WHERE "+step.where).exec(ctx, q)
 		if err != nil {
 			return fmt.Errorf("remove dev rows of table %q: %w", step.table, backup.ErrExportRead)
 		}
@@ -295,7 +294,7 @@ WHERE NOT (kind = 'agent' AND id NOT IN (SELECT principal_id FROM agent_record))
 			where: "kind = 'agent' AND id NOT IN (SELECT principal_id FROM " + backup.TableAgentRecord + ")",
 		},
 	} {
-		n, err := q.Exec(ctx, "DELETE FROM "+step.table+" WHERE "+step.where)
+		n, err := statementOf("DELETE FROM "+step.table+" WHERE "+step.where).exec(ctx, q)
 		if err != nil {
 			return fmt.Errorf("remove dangling rows of table %q: %w", step.table, backup.ErrExportRead)
 		}

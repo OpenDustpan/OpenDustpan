@@ -298,7 +298,7 @@ func (a allowlistAudit) record(ctx context.Context, r *http.Request, denial allo
 		Kind: string(denial.Scope), Scope: string(audit.ServerScope),
 	}
 
-	decision := denylimit.Decision{Write: true, Suppressed: 0, Overflow: false, Flush: nil}
+	decision := denylimit.Decision{Write: true, Suppressed: 0, Overflow: false, Network: "", First: "", Flush: nil}
 	if a.limiter != nil {
 		decision = a.limiter.Allow(key)
 	}

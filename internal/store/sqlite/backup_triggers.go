@@ -59,7 +59,7 @@ t.source_tool, t.source_unit_id, t.enabled, t.last_saver_subject, t.last_saver_i
 t.next_slot_ms
 FROM triggers AS t LEFT JOIN namespaces AS n ON n.id = t.namespace_id`
 
-	rows, err := conn.QueryContext(ctx, query)
+	rows, err := statementOf(query).query(ctx, conn)
 	if err != nil {
 		return fmt.Errorf("read staged triggers: %w", backup.ErrExportRead)
 	}

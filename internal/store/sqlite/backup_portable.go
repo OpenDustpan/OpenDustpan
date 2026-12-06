@@ -61,7 +61,7 @@ func (s *Store) ExportPortable(
 // is a missing time, so it is written as null (ADR 42, decision 3).
 func sqliteReader(conn *sql.DB) backup.PortableReader {
 	return func(ctx context.Context, table backup.PortableTable, emit func(values []any) error) error {
-		rows, err := conn.QueryContext(ctx, sqliteSelect(table))
+		rows, err := statementOf(sqliteSelect(table)).query(ctx, conn)
 		if err != nil {
 			return fmt.Errorf("select rows of table %q: %w", table.Table, backup.ErrExportRead)
 		}

@@ -1423,21 +1423,6 @@ func (q *Queries) CountCallerGrants(ctx context.Context, arg CountCallerGrantsPa
 	return count, err
 }
 
-const countEnabledBreakGlassPrincipal = `-- name: CountEnabledBreakGlassPrincipal :one
-SELECT COUNT(*) FROM principals
-WHERE id = $1 AND namespace = '' AND break_glass AND deleted_at_ms IS NULL AND disabled_at_ms IS NULL
-`
-
-// 1 when the principal is an enabled break-glass account of the
-// installation, so a write that changed no row of it was the refusal of the
-// last one.
-func (q *Queries) CountEnabledBreakGlassPrincipal(ctx context.Context, id string) (int64, error) {
-	row := q.db.QueryRow(ctx, countEnabledBreakGlassPrincipal, id)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const countEnabledBreakGlassTarget = `-- name: CountEnabledBreakGlassTarget :one
 SELECT COUNT(*) FROM principals
 WHERE id = $1 AND break_glass AND deleted_at_ms IS NULL AND disabled_at_ms IS NULL
@@ -3738,6 +3723,19 @@ func (q *Queries) CreateWorkspace(ctx context.Context, arg CreateWorkspaceParams
 	return result.RowsAffected(), nil
 }
 
+const currentSearchPath = `-- name: CurrentSearchPath :one
+SELECT current_setting('search_path')::text
+`
+
+// The search path of the session, so a caller that changes it for one
+// transaction can set it back.
+func (q *Queries) CurrentSearchPath(ctx context.Context) (string, error) {
+	row := q.db.QueryRow(ctx, currentSearchPath)
+	var column_1 string
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const databaseNowMs = `-- name: DatabaseNowMs :one
 SELECT FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint AS now_ms
 `
@@ -5557,8 +5555,14 @@ func (q *Queries) DisablePrincipal(ctx context.Context, arg DisablePrincipalPara
 }
 
 const disablePrincipalForExpiry = `-- name: DisablePrincipalForExpiry :execrows
-UPDATE principals SET disabled_at_ms = $1::bigint
-WHERE id = $2 AND deleted_at_ms IS NULL AND disabled_at_ms IS NULL
+UPDATE principals SET disabled_at_ms = $1::bigint,
+  updated_at_ms = $1::bigint
+WHERE principals.id = $2 AND principals.deleted_at_ms IS NULL AND principals.disabled_at_ms IS NULL
+  AND (NOT principals.break_glass OR EXISTS (
+    SELECT 1 FROM principals o
+    WHERE o.id <> principals.id AND o.break_glass AND o.kind = 'person' AND o.namespace = principals.namespace
+      AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL
+  ))
 `
 
 type DisablePrincipalForExpiryParams struct {
@@ -5567,7 +5571,12 @@ type DisablePrincipalForExpiryParams struct {
 }
 
 // Disables the principal at the expiry of its temporary administrator
-// record. A principal that is already disabled stays as it is.
+// record. A principal that is already disabled stays as it is. An enabled
+// break-glass account stays enabled while no other enabled break-glass person
+// exists in its scope (its namespace, or the installation when the namespace is
+// empty), as in DisablePrincipal. The condition alone does not stop two writes
+// at the same time: the caller holds the advisory lock of the server audit
+// scope (LockServerAuditScope) first, which serializes them.
 func (q *Queries) DisablePrincipalForExpiry(ctx context.Context, arg DisablePrincipalForExpiryParams) (int64, error) {
 	result, err := q.db.Exec(ctx, disablePrincipalForExpiry, arg.DisabledAtMs, arg.ID)
 	if err != nil {
@@ -23378,6 +23387,21 @@ func (q *Queries) LockWritesExclusive(ctx context.Context, class int32) error {
 	return err
 }
 
+const markHousekeepingInstalled = `-- name: MarkHousekeepingInstalled :execrows
+UPDATE installation
+SET housekeeping_installed_at_ms = $1
+WHERE id = 1 AND housekeeping_installed_at_ms IS NULL
+`
+
+// Records the install time of the housekeeping grants, once.
+func (q *Queries) MarkHousekeepingInstalled(ctx context.Context, housekeepingInstalledAtMs pgtype.Int8) (int64, error) {
+	result, err := q.db.Exec(ctx, markHousekeepingInstalled, housekeepingInstalledAtMs)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const markMemberRemovalAlert = `-- name: MarkMemberRemovalAlert :exec
 INSERT INTO member_removal_alerts (source_kind, source_id, alerted_at_ms)
 VALUES ($1, $2, $3)
@@ -24572,6 +24596,41 @@ func (q *Queries) QueryGateRecords(ctx context.Context, arg QueryGateRecordsPara
 	return items, nil
 }
 
+const readMaintenanceRevocations = `-- name: ReadMaintenanceRevocations :many
+SELECT id, kind, target, end_reason, actor, object, at_ms FROM maintenance_revocations ORDER BY id
+`
+
+// The revocation journal, in the order of the writes. A restore reads it in the
+// schema search path of the live schema and its control schema, and applies it
+// with the Replay queries below.
+func (q *Queries) ReadMaintenanceRevocations(ctx context.Context) ([]MaintenanceRevocation, error) {
+	rows, err := q.db.Query(ctx, readMaintenanceRevocations)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []MaintenanceRevocation
+	for rows.Next() {
+		var i MaintenanceRevocation
+		if err := rows.Scan(
+			&i.ID,
+			&i.Kind,
+			&i.Target,
+			&i.EndReason,
+			&i.Actor,
+			&i.Object,
+			&i.AtMs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const readWorkspace = `-- name: ReadWorkspace :one
 SELECT w.id, w.namespace, w.name, w.revision, w.lock_id, w.lock_holder, w.lock_reason, w.locked_at_ms, w.current_state_version_id, w.created_at_ms, w.updated_at_ms, w.allow_forced_writes, w.allow_unlocked_writes, w.deleted_at_ms, w.deleted_name, w.last_release_lock_id, w.last_release_holder, w.last_release_by, w.last_release_kind, w.last_release_at_ms, n.id AS namespace_id,
        EXISTS (SELECT 1 FROM collection_members AS m WHERE m.unit_id = w.id AND m.namespace = w.namespace) AS in_collection
@@ -25271,6 +25330,339 @@ func (q *Queries) ReplaceIdempotencyServerKey(ctx context.Context, arg ReplaceId
 	return result.RowsAffected(), nil
 }
 
+const replayDisablePrincipal = `-- name: ReplayDisablePrincipal :execrows
+UPDATE principals AS p SET disabled_at_ms = $1::bigint, updated_at_ms = $1::bigint
+WHERE p.id = $2::text AND p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL
+  AND (NOT p.break_glass OR EXISTS (
+    SELECT 1 FROM principals o
+    WHERE o.id <> p.id AND o.break_glass AND o.kind = 'person' AND o.namespace = p.namespace
+      AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL))
+`
+
+type ReplayDisablePrincipalParams struct {
+	AtMs   int64
+	Target string
+}
+
+// Replays the disable of a principal. The last enabled break-glass account of
+// a scope stays enabled, as in DisablePrincipal: a restore must not leave the
+// installation or a namespace with no way in. The count is in the scope of the
+// target only (its namespace, or the installation when it is empty): an
+// account of another scope does not let the replay disable the last one of
+// this scope. Defense in depth: the floor check of the swap counts working
+// accounts after the replay too; this condition stays so that the replay alone
+// never disables the last enabled account of a scope.
+func (q *Queries) ReplayDisablePrincipal(ctx context.Context, arg ReplayDisablePrincipalParams) (int64, error) {
+	result, err := q.db.Exec(ctx, replayDisablePrincipal, arg.AtMs, arg.Target)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const replayDisableProvider = `-- name: ReplayDisableProvider :execrows
+UPDATE sign_in_providers SET enabled = FALSE, updated_at_ms = $1::bigint, version = version + 1
+WHERE provider_id = $2::text AND enabled
+`
+
+type ReplayDisableProviderParams struct {
+	AtMs   int64
+	Target string
+}
+
+// Replays the disable of a sign-in provider. It only disables a provider that
+// is enabled.
+func (q *Queries) ReplayDisableProvider(ctx context.Context, arg ReplayDisableProviderParams) (int64, error) {
+	result, err := q.db.Exec(ctx, replayDisableProvider, arg.AtMs, arg.Target)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const replayEndProviderSessions = `-- name: ReplayEndProviderSessions :execrows
+UPDATE sessions SET ended_at_ms = $1::bigint, end_reason = $2::text
+WHERE ended_at_ms IS NULL AND principal_id IN (
+  SELECT id FROM principals WHERE starts_with(subject, $3::text || ':'))
+`
+
+type ReplayEndProviderSessionsParams struct {
+	AtMs      int64
+	EndReason string
+	Target    string
+}
+
+// Replays the end of the live sessions of the principals of a sign-in
+// provider: the subjects of the provider start with its ID and a colon.
+func (q *Queries) ReplayEndProviderSessions(ctx context.Context, arg ReplayEndProviderSessionsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, replayEndProviderSessions, arg.AtMs, arg.EndReason, arg.Target)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const replayEndSession = `-- name: ReplayEndSession :execrows
+UPDATE sessions SET ended_at_ms = $1::bigint, end_reason = $2::text
+WHERE id = $3::text AND ended_at_ms IS NULL
+`
+
+type ReplayEndSessionParams struct {
+	AtMs      int64
+	EndReason string
+	Target    string
+}
+
+// Replays the end of a session. It only ends a live session.
+func (q *Queries) ReplayEndSession(ctx context.Context, arg ReplayEndSessionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, replayEndSession, arg.AtMs, arg.EndReason, arg.Target)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const replayEndTempAdmin = `-- name: ReplayEndTempAdmin :execrows
+UPDATE temp_admins SET ended_at_ms = $1::bigint
+WHERE principal_id = $2::text AND ended_at_ms IS NULL
+`
+
+type ReplayEndTempAdminParams struct {
+	AtMs   int64
+	Target string
+}
+
+// Replays the end of a temporary administrator. It only ends a live one.
+func (q *Queries) ReplayEndTempAdmin(ctx context.Context, arg ReplayEndTempAdminParams) (int64, error) {
+	result, err := q.db.Exec(ctx, replayEndTempAdmin, arg.AtMs, arg.Target)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const replayReleaseRunnerClaims = `-- name: ReplayReleaseRunnerClaims :execrows
+UPDATE durable_operations SET claim_owner = NULL, claim_expires_at_ms = 0
+WHERE state = 'running' AND claim_owner = $1::text
+`
+
+// Replays the release of the live claims of a retired runner, as
+// Runners.Retire does.
+func (q *Queries) ReplayReleaseRunnerClaims(ctx context.Context, target string) (int64, error) {
+	result, err := q.db.Exec(ctx, replayReleaseRunnerClaims, target)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const replayRetireRunner = `-- name: ReplayRetireRunner :execrows
+UPDATE runners SET retired_at_ms = $1::bigint
+WHERE id = $2::text AND retired_at_ms = 0
+`
+
+type ReplayRetireRunnerParams struct {
+	AtMs   int64
+	Target string
+}
+
+// Replays the retire of a runner. It only retires a runner that is live.
+func (q *Queries) ReplayRetireRunner(ctx context.Context, arg ReplayRetireRunnerParams) (int64, error) {
+	result, err := q.db.Exec(ctx, replayRetireRunner, arg.AtMs, arg.Target)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const replayRevokeGrant = `-- name: ReplayRevokeGrant :execrows
+UPDATE grants SET revoked_at_ms = $1::bigint, revoked_by = $2::text
+WHERE id = $3::text AND num_nulls(revoked_at_ms) = 1
+`
+
+type ReplayRevokeGrantParams struct {
+	AtMs      int64
+	RevokedBy string
+	Target    string
+}
+
+// Replays the revoke of a grant. The live check is num_nulls(revoked_at_ms) = 1,
+// not IS NULL, so no partial index of the live grants can serve this lookup by
+// ID. Only NULL reads as live: a stored -1 or 0 does not, as with IS NULL.
+func (q *Queries) ReplayRevokeGrant(ctx context.Context, arg ReplayRevokeGrantParams) (int64, error) {
+	result, err := q.db.Exec(ctx, replayRevokeGrant, arg.AtMs, arg.RevokedBy, arg.Target)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const replayRevokeJoinToken = `-- name: ReplayRevokeJoinToken :execrows
+UPDATE runner_join_tokens SET revoked_at_ms = $1::bigint
+WHERE id = $2::text AND revoked_at_ms = 0 AND used_at_ms = 0
+`
+
+type ReplayRevokeJoinTokenParams struct {
+	AtMs   int64
+	Target string
+}
+
+// Replays the revoke of a runner join token. It only revokes a token that is
+// neither revoked nor used.
+func (q *Queries) ReplayRevokeJoinToken(ctx context.Context, arg ReplayRevokeJoinTokenParams) (int64, error) {
+	result, err := q.db.Exec(ctx, replayRevokeJoinToken, arg.AtMs, arg.Target)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const replayRevokeToken = `-- name: ReplayRevokeToken :execrows
+UPDATE access_tokens SET revoked_at_ms = $1::bigint
+WHERE id = $2::text AND revoked_at_ms IS NULL
+`
+
+type ReplayRevokeTokenParams struct {
+	AtMs   int64
+	Target string
+}
+
+// Replays the revoke of an access token. It only revokes a live token.
+func (q *Queries) ReplayRevokeToken(ctx context.Context, arg ReplayRevokeTokenParams) (int64, error) {
+	result, err := q.db.Exec(ctx, replayRevokeToken, arg.AtMs, arg.Target)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const replayTempAdminDisablePrincipal = `-- name: ReplayTempAdminDisablePrincipal :execrows
+UPDATE principals AS p SET disabled_at_ms = $1::bigint
+WHERE p.id = $2::text AND p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL
+  AND (NOT p.break_glass OR EXISTS (
+    SELECT 1 FROM principals o
+    WHERE o.id <> p.id AND o.break_glass AND o.kind = 'person' AND o.namespace = p.namespace
+      AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL))
+`
+
+type ReplayTempAdminDisablePrincipalParams struct {
+	AtMs   int64
+	Target string
+}
+
+// Replays the disable of the principal of a temporary administrator whose
+// time ended. The last enabled break-glass account of a scope stays enabled, as
+// in the replay of the disable of a principal, in the scope of the target only.
+// Defense in depth: the floor check of the swap cannot see a scope that had no
+// working account before the restore, and the expiry of a temporary
+// administrator does not refuse a break-glass target; this condition stays so
+// that the replay alone never disables the last enabled account of a scope.
+func (q *Queries) ReplayTempAdminDisablePrincipal(ctx context.Context, arg ReplayTempAdminDisablePrincipalParams) (int64, error) {
+	result, err := q.db.Exec(ctx, replayTempAdminDisablePrincipal, arg.AtMs, arg.Target)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const replayTempAdminRemoveMemberships = `-- name: ReplayTempAdminRemoveMemberships :execrows
+UPDATE group_members SET removed_at_ms = $1::bigint
+WHERE principal_id = $2::text AND removed_at_ms IS NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM principals t
+    WHERE t.id = $2::text AND t.break_glass AND t.deleted_at_ms IS NULL AND t.disabled_at_ms IS NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM principals o
+        WHERE o.id <> t.id AND o.break_glass AND o.kind = 'person' AND o.namespace = t.namespace
+          AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL))
+`
+
+type ReplayTempAdminRemoveMembershipsParams struct {
+	AtMs   int64
+	Target string
+}
+
+// Replays the end of the group memberships of the principal of a temporary
+// administrator whose time ended.
+// The target of the expiry keeps this access when it is the last enabled
+// break-glass account of its scope, the account that the disable of the
+// principal kept enabled. Defense in depth: the disable has the same scope
+// term; this condition stays so that a later step never takes away the access
+// of the last working account of a scope.
+func (q *Queries) ReplayTempAdminRemoveMemberships(ctx context.Context, arg ReplayTempAdminRemoveMembershipsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, replayTempAdminRemoveMemberships, arg.AtMs, arg.Target)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const replayTempAdminRevokeGrants = `-- name: ReplayTempAdminRevokeGrants :execrows
+UPDATE grants SET revoked_at_ms = $1::bigint, revoked_by = $2::text
+WHERE subject_kind = 'principal' AND subject_id = $3::text AND revoked_at_ms IS NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM principals t
+    WHERE t.id = $3::text AND t.break_glass AND t.deleted_at_ms IS NULL AND t.disabled_at_ms IS NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM principals o
+        WHERE o.id <> t.id AND o.break_glass AND o.kind = 'person' AND o.namespace = t.namespace
+          AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL))
+`
+
+type ReplayTempAdminRevokeGrantsParams struct {
+	AtMs      int64
+	RevokedBy string
+	Target    string
+}
+
+// Replays the revoke of the grants to the principal of a temporary
+// administrator whose time ended.
+// The target of the expiry keeps this access when it is the last enabled
+// break-glass account of its scope, the account that the disable of the
+// principal kept enabled. Defense in depth: the disable has the same scope
+// term; this condition stays so that a later step never takes away the access
+// of the last working account of a scope.
+func (q *Queries) ReplayTempAdminRevokeGrants(ctx context.Context, arg ReplayTempAdminRevokeGrantsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, replayTempAdminRevokeGrants, arg.AtMs, arg.RevokedBy, arg.Target)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const replayTempAdminRevokeTokens = `-- name: ReplayTempAdminRevokeTokens :execrows
+UPDATE access_tokens SET revoked_at_ms = $1::bigint
+WHERE principal_id = $2::text AND revoked_at_ms IS NULL AND disabled_at_ms IS NULL
+  AND expires_at_ms > $1::bigint
+  AND NOT EXISTS (
+    SELECT 1 FROM principals t
+    WHERE t.id = $2::text AND t.break_glass AND t.deleted_at_ms IS NULL AND t.disabled_at_ms IS NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM principals o
+        WHERE o.id <> t.id AND o.break_glass AND o.kind = 'person' AND o.namespace = t.namespace
+          AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL))
+`
+
+type ReplayTempAdminRevokeTokensParams struct {
+	AtMs   int64
+	Target string
+}
+
+// Replays the revoke of the live access tokens of the principal of a
+// temporary administrator whose time ended.
+// The target of the expiry keeps this access when it is the last enabled
+// break-glass account of its scope, the account that the disable of the
+// principal kept enabled. Defense in depth: the disable has the same scope
+// term; this condition stays so that a later step never takes away the access
+// of the last working account of a scope.
+func (q *Queries) ReplayTempAdminRevokeTokens(ctx context.Context, arg ReplayTempAdminRevokeTokensParams) (int64, error) {
+	result, err := q.db.Exec(ctx, replayTempAdminRevokeTokens, arg.AtMs, arg.Target)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const requeueRedactionTarget = `-- name: RequeueRedactionTarget :execrows
 UPDATE redaction_targets SET state = 'pending', done_at_ms = 0
 WHERE redaction_targets.ref = $1 AND redaction_targets.state = 'done'
@@ -25587,8 +25979,13 @@ func (q *Queries) ReviewGrants(ctx context.Context, arg ReviewGrantsParams) ([]R
 }
 
 const reviewStacksByIDs = `-- name: ReviewStacksByIDs :many
-SELECT id, namespace, project, CAST(COALESCE(deleted_name, name) AS TEXT) AS name, deleted_at_ms FROM stacks WHERE id = ANY($1::text[])
+SELECT id, namespace, project, CAST(COALESCE(deleted_name, name) AS TEXT) AS name, deleted_at_ms FROM stacks WHERE namespace = $1::text AND id = ANY($2::text[])
 `
+
+type ReviewStacksByIDsParams struct {
+	Namespace string
+	Ids       []string
+}
 
 type ReviewStacksByIDsRow struct {
 	ID          string
@@ -25600,9 +25997,10 @@ type ReviewStacksByIDsRow struct {
 
 // The stacks of the unit grants of an export, deleted ones included (ADR 47):
 // an export shows a grant on a deleted unit, with its name at the time of
-// the delete, so a reviewer can clean it up.
-func (q *Queries) ReviewStacksByIDs(ctx context.Context, ids []string) ([]ReviewStacksByIDsRow, error) {
-	rows, err := q.db.Query(ctx, reviewStacksByIDs, ids)
+// the delete, so a reviewer can clean it up. The namespace predicate keeps a
+// unit of another namespace out, whatever ID a grant names.
+func (q *Queries) ReviewStacksByIDs(ctx context.Context, arg ReviewStacksByIDsParams) ([]ReviewStacksByIDsRow, error) {
+	rows, err := q.db.Query(ctx, reviewStacksByIDs, arg.Namespace, arg.Ids)
 	if err != nil {
 		return nil, err
 	}
@@ -25628,8 +26026,13 @@ func (q *Queries) ReviewStacksByIDs(ctx context.Context, ids []string) ([]Review
 }
 
 const reviewWorkspacesByIDs = `-- name: ReviewWorkspacesByIDs :many
-SELECT id, namespace, CAST(COALESCE(deleted_name, name) AS TEXT) AS name, deleted_at_ms FROM workspaces WHERE id = ANY($1::text[])
+SELECT id, namespace, CAST(COALESCE(deleted_name, name) AS TEXT) AS name, deleted_at_ms FROM workspaces WHERE namespace = $1::text AND id = ANY($2::text[])
 `
+
+type ReviewWorkspacesByIDsParams struct {
+	Namespace string
+	Ids       []string
+}
 
 type ReviewWorkspacesByIDsRow struct {
 	ID          string
@@ -25638,9 +26041,10 @@ type ReviewWorkspacesByIDsRow struct {
 	DeletedAtMs pgtype.Int8
 }
 
-// The workspaces of the unit grants of an export, deleted ones included.
-func (q *Queries) ReviewWorkspacesByIDs(ctx context.Context, ids []string) ([]ReviewWorkspacesByIDsRow, error) {
-	rows, err := q.db.Query(ctx, reviewWorkspacesByIDs, ids)
+// The workspaces of the unit grants of an export, deleted ones included. The
+// namespace predicate keeps a unit of another namespace out.
+func (q *Queries) ReviewWorkspacesByIDs(ctx context.Context, arg ReviewWorkspacesByIDsParams) ([]ReviewWorkspacesByIDsRow, error) {
+	rows, err := q.db.Query(ctx, reviewWorkspacesByIDs, arg.Namespace, arg.Ids)
 	if err != nil {
 		return nil, err
 	}
@@ -26450,6 +26854,17 @@ type SetLastSignInParams struct {
 
 func (q *Queries) SetLastSignIn(ctx context.Context, arg SetLastSignInParams) error {
 	_, err := q.db.Exec(ctx, setLastSignIn, arg.AtMs, arg.ID)
+	return err
+}
+
+const setLocalSearchPath = `-- name: SetLocalSearchPath :exec
+SELECT set_config('search_path', $1::text, true)
+`
+
+// Sets the search path until the end of the transaction, as SET LOCAL does.
+// The value is a parameter, and the caller quotes each schema name.
+func (q *Queries) SetLocalSearchPath(ctx context.Context, path string) error {
+	_, err := q.db.Exec(ctx, setLocalSearchPath, path)
 	return err
 }
 

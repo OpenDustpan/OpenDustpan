@@ -230,7 +230,7 @@ func (g BreakGlassStore) Get(ctx context.Context, scope namespace.Name, id strin
 func (g BreakGlassStore) List(ctx context.Context, f breakglass.Filter) ([]breakglass.Review, error) {
 	query, args := breakGlassListQuery(f)
 
-	rows, err := g.s.reads.Query(ctx, query, args...)
+	rows, err := statementOf(query).query(ctx, g.s.reads, args...)
 	if err != nil {
 		return nil, fmt.Errorf("select break-glass reviews: %w", err)
 	}

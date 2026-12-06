@@ -95,7 +95,7 @@ func checkStagedNotifications(ctx context.Context, conn *sql.DB) error {
 	} {
 		var scope string
 
-		err := conn.QueryRowContext(ctx, check.query).Scan(&scope)
+		err := statementOf(check.query).queryRow(ctx, conn).Scan(&scope)
 
 		switch {
 		case err == nil:
@@ -187,7 +187,7 @@ type stagedQuery struct {
 // eachStaged runs q and calls check for each row. It stops at the first error
 // of check, and closes the rows.
 func eachStaged(ctx context.Context, conn *sql.DB, q stagedQuery, check func(rows *sql.Rows) error) error {
-	rows, err := conn.QueryContext(ctx, q.sql)
+	rows, err := statementOf(q.sql).query(ctx, conn)
 	if err != nil {
 		return fmt.Errorf("read staged %s: %w", q.what, backup.ErrExportRead)
 	}

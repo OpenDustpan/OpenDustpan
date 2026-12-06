@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -52,33 +53,73 @@ func TestRunShipsAuditEntriesToAFileSink(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := runServer(ctx, srv)
 
+	// A new store holds the seven install entries in the installation scope.
+	// The shipper sends them once, so the file holds them besides the two
+	// entries of the test.
 	first := appendAuditEntry(t, st, acme, "req-1")
-	waitForLines(t, path, 1)
+	waitForLines(t, path, installGrantCount+1)
 
 	second := appendAuditEntry(t, st, acme, "req-2")
-	lines := waitForLines(t, path, 2)
+	lines := waitForLines(t, path, installGrantCount+2)
 
-	for i, want := range []audit.Entry{first, second} {
-		for _, part := range []string{
-			`"msg":"audit entry"`,
-			`"scope":"acme"`,
-			`"requestID":"` + want.RequestID + `"`,
-			`"hash":"` + want.Hash + `"`,
-		} {
-			if !strings.Contains(lines[i], part) {
-				t.Fatalf("line %d %s lacks %s", i, lines[i], part)
-			}
-		}
+	if installLines := countInstallLines(lines); installLines != installGrantCount {
+		t.Fatalf("install lines = %d, want %d: %q", installLines, installGrantCount, lines)
+	}
+
+	for _, want := range []audit.Entry{first, second} {
+		checkShippedLine(t, lines, want)
 	}
 
 	// The shipper counts a batch just after it moves the cursor, so wait for
 	// the count before the server stops.
-	waitForMetric(t, srv, `dustpan_audit_sink_entries_total{sink="file"} 2`)
+	waitForMetric(t, srv, `dustpan_audit_sink_entries_total{sink="file"} `+strconv.Itoa(installGrantCount+2))
 
 	cancel()
 
 	if runErr := <-done; runErr != nil {
 		t.Fatalf("run: %v", runErr)
+	}
+}
+
+// countInstallLines counts the shipped lines of the install entries.
+func countInstallLines(lines []string) int {
+	count := 0
+
+	for _, line := range lines {
+		if strings.Contains(line, `"scope":"@server"`) && strings.Contains(line, `"action":"server:manage-access"`) {
+			count++
+		}
+	}
+
+	return count
+}
+
+// checkShippedLine checks that the lines hold the entry once, with its scope and hash.
+func checkShippedLine(t *testing.T, lines []string, want audit.Entry) {
+	t.Helper()
+
+	found := 0
+
+	for _, line := range lines {
+		if !strings.Contains(line, `"requestID":"`+want.RequestID+`"`) {
+			continue
+		}
+
+		found++
+
+		for _, part := range []string{
+			`"msg":"audit entry"`,
+			`"scope":"acme"`,
+			`"hash":"` + want.Hash + `"`,
+		} {
+			if !strings.Contains(line, part) {
+				t.Fatalf("line %s lacks %s", line, part)
+			}
+		}
+	}
+
+	if found != 1 {
+		t.Fatalf("request %s is in %d lines, want 1: %q", want.RequestID, found, lines)
 	}
 }
 

@@ -224,6 +224,7 @@ func Open(ctx context.Context, c *Client, handoff string) (*Session, error) {
 
 	body, err := json.Marshal(protocol.SessionRequest{
 		HandoffToken: handoff, PublicKey: pub, Release: c.Release, Proof: ed25519.Sign(priv, challenge),
+		StepUser: nil,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("encode the session exchange: %w", err)
@@ -252,6 +253,16 @@ func Open(ctx context.Context, c *Client, handoff string) (*Session, error) {
 		client: c, key: priv, ID: sr.Session, ExpiresAt: sr.ExpiresAt, Lease: sr.Lease.Std(),
 		AssignmentVersion: sr.AssignmentVersion, Assignment: sr.Assignment,
 	}, nil
+}
+
+// ClaimKey returns the key of the claim that the session runs: its job and
+// its phase. It fails when the assignment names no valid job or phase.
+func (s *Session) ClaimKey() (string, error) {
+	if !job.ValidStepName(s.Assignment.Job) || !job.ValidStepName(s.Assignment.Phase) {
+		return "", fmt.Errorf("%w: the assignment names no valid claim", ErrInvalid)
+	}
+
+	return s.Assignment.Job + "/" + s.Assignment.Phase, nil
 }
 
 // HTTP methods and statuses that the protocol uses. The package names them

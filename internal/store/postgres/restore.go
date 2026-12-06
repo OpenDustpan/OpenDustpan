@@ -197,7 +197,7 @@ func (s *Store) swapLockedTx(
 ) error {
 	var live string
 
-	if err := tx.QueryRow(ctx, "SELECT current_schema()").Scan(&live); err != nil {
+	if err := statementOf("SELECT current_schema()").queryRow(ctx, tx).Scan(&live); err != nil {
 		return fmt.Errorf("read live schema: %w", err)
 	}
 
@@ -306,11 +306,19 @@ func (s *Store) swapIn(
 
 	previous, drop := previousSchema(in.live, in.plan.previous)
 
-	if _, err := tx.Exec(ctx, "ALTER SCHEMA "+pgIdent(in.live)+" RENAME TO "+pgIdent(previous)); err != nil {
+	stmt := statementOf(
+		"ALTER SCHEMA " + pgIdent(in.live) + " RENAME TO " + pgIdent(previous),
+	)
+
+	if _, err := stmt.exec(ctx, tx); err != nil {
 		return fmt.Errorf("move live schema aside: %w", err)
 	}
 
-	if _, err := tx.Exec(ctx, "ALTER SCHEMA "+pgIdent(in.plan.staging)+" RENAME TO "+pgIdent(in.live)); err != nil {
+	stmt = statementOf(
+		"ALTER SCHEMA " + pgIdent(in.plan.staging) + " RENAME TO " + pgIdent(in.live),
+	)
+
+	if _, err := stmt.exec(ctx, tx); err != nil {
 		return fmt.Errorf("move staged schema live: %w", err)
 	}
 
@@ -382,12 +390,16 @@ func (s *Store) finishSwap(
 	// tables after the swap commits. A restore that runs as a durable
 	// operation keeps the old schema for its cleanup step instead.
 	if names.drop {
-		if _, err := tx.Exec(ctx, "DROP SCHEMA "+pgIdent(previous)+" CASCADE"); err != nil {
+		if _, err := statementOf("DROP SCHEMA "+pgIdent(previous)+" CASCADE").exec(ctx, tx); err != nil {
 			return fmt.Errorf("drop previous schema: %w", err)
 		}
 	}
 
-	if _, err := tx.Exec(ctx, "DROP SCHEMA IF EXISTS "+pgIdent(staging+"_control")+" CASCADE"); err != nil {
+	stmt := statementOf(
+		"DROP SCHEMA IF EXISTS " + pgIdent(staging+"_control") + " CASCADE",
+	)
+
+	if _, err := stmt.exec(ctx, tx); err != nil {
 		return fmt.Errorf("drop staging control schema: %w", err)
 	}
 
@@ -425,7 +437,7 @@ func deriveUnitState(ctx context.Context, tx pgx.Tx, live string, logger *slog.L
 func fenceRestored(ctx context.Context, tx pgx.Tx, live string, kept *backup.KeepAccessResult) error {
 	fenceNamespaces := "UPDATE " + pgIdent(live) + ".namespaces SET failover_version = failover_version + 1"
 
-	if _, err := tx.Exec(ctx, fenceNamespaces); err != nil {
+	if _, err := statementOf(fenceNamespaces).exec(ctx, tx); err != nil {
 		return fmt.Errorf("fence namespaces after restore: %w", err)
 	}
 
@@ -436,14 +448,14 @@ func fenceRestored(ctx context.Context, tx pgx.Tx, live string, kept *backup.Kee
 	releaseLocks := "UPDATE " + pgIdent(live) + ".workspaces " +
 		"SET lock_id = '', lock_holder = '', lock_reason = '', locked_at_ms = 0 WHERE lock_id <> ''"
 
-	if _, err := tx.Exec(ctx, releaseLocks); err != nil {
+	if _, err := statementOf(releaseLocks).exec(ctx, tx); err != nil {
 		return fmt.Errorf("release workspace locks after restore: %w", err)
 	}
 
 	clearInventory := "UPDATE " + pgIdent(live) + ".inventory " +
 		"SET lock_holder = NULL, lock_since_ms = NULL, lock_operation = NULL WHERE tool = $1"
 
-	if _, err := tx.Exec(ctx, clearInventory, inventoryToolOpenTofu); err != nil {
+	if _, err := statementOf(clearInventory).exec(ctx, tx, inventoryToolOpenTofu); err != nil {
 		return fmt.Errorf("clear workspace inventory locks after restore: %w", err)
 	}
 
@@ -457,7 +469,7 @@ func fenceRestored(ctx context.Context, tx pgx.Tx, live string, kept *backup.Kee
 	expireLeases := "UPDATE " + pgIdent(live) + ".updates " +
 		"SET lease_expires_at_ms = 0, revision = revision + 1 WHERE status = $1"
 
-	tag, err := tx.Exec(ctx, expireLeases, string(stack.StatusRunning))
+	tag, err := statementOf(expireLeases).exec(ctx, tx, string(stack.StatusRunning))
 	if err != nil {
 		return fmt.Errorf("expire update leases after restore: %w", err)
 	}
@@ -469,11 +481,11 @@ func fenceRestored(ctx context.Context, tx pgx.Tx, live string, kept *backup.Kee
 	// every sink receive the restored log again from its first entry. A
 	// restored lease could block that reship, so the reset releases every
 	// lease too.
-	if _, err := tx.Exec(ctx, "DELETE FROM "+pgIdent(live)+".audit_sink_cursors"); err != nil {
+	if _, err := statementOf("DELETE FROM "+pgIdent(live)+".audit_sink_cursors").exec(ctx, tx); err != nil {
 		return fmt.Errorf("reset audit sink cursors after restore: %w", err)
 	}
 
-	if _, err := tx.Exec(ctx, "DELETE FROM "+pgIdent(live)+".audit_sink_leases"); err != nil {
+	if _, err := statementOf("DELETE FROM "+pgIdent(live)+".audit_sink_leases").exec(ctx, tx); err != nil {
 		return fmt.Errorf("reset audit sink leases after restore: %w", err)
 	}
 
@@ -506,7 +518,7 @@ func keepControlTables(ctx context.Context, tx pgx.Tx, srv serverAuditTx, live, 
 	// until the swap commits, so the copy has the last committed rows.
 	lock := "LOCK TABLE " + strings.Join(locks, ", ") + " IN EXCLUSIVE MODE"
 
-	if _, lockErr := tx.Exec(ctx, lock); lockErr != nil {
+	if _, lockErr := statementOf(lock).exec(ctx, tx); lockErr != nil {
 		return fmt.Errorf("keep control tables: %w", lockErr)
 	}
 
@@ -535,7 +547,7 @@ func keepControlTables(ctx context.Context, tx pgx.Tx, srv serverAuditTx, live, 
 	}
 
 	for _, stmt := range stmts {
-		if _, execErr := tx.Exec(ctx, stmt); execErr != nil {
+		if _, execErr := statementOf(stmt).exec(ctx, tx); execErr != nil {
 			return fmt.Errorf("keep control tables: %w", execErr)
 		}
 	}
@@ -572,7 +584,7 @@ func droppedRunnerCredentials(
 
 // runnerIDsOf runs query in tx and returns the runner_id of every row.
 func runnerIDsOf(ctx context.Context, tx pgx.Tx, query string) ([]string, error) {
-	rows, err := tx.Query(ctx, query)
+	rows, err := statementOf(query).query(ctx, tx)
 	if err != nil {
 		return nil, fmt.Errorf("read dropped runner credentials: %w", err)
 	}
@@ -699,7 +711,7 @@ var controlSchemaTables = []string{
 // still waits. Every schema seeds the row, so a previous schema without it
 // is audit.ErrChainStateMissing.
 func keepChainState(ctx context.Context, tx pgx.Tx, live, previous string) error {
-	if _, err := tx.Exec(ctx, "DELETE FROM "+pgIdent(live)+".audit_chain_state"); err != nil {
+	if _, err := statementOf("DELETE FROM "+pgIdent(live)+".audit_chain_state").exec(ctx, tx); err != nil {
 		return fmt.Errorf("keep audit chain state: %w", err)
 	}
 
@@ -709,7 +721,7 @@ func keepChainState(ctx context.Context, tx pgx.Tx, live, previous string) error
 		" SELECT id, state, changed_at_ms, changed_by, pending, false, true, 0 FROM " +
 		pgIdent(previous) + ".audit_chain_state"
 
-	tag, err := tx.Exec(ctx, keep)
+	tag, err := statementOf(keep).exec(ctx, tx)
 	if err != nil {
 		return fmt.Errorf("keep audit chain state: %w", err)
 	}

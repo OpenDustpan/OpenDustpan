@@ -40,36 +40,49 @@ const maxSessionID = 128
 // signed by the new session key, with the hex SHA-256 of the handoff token as
 // its subject, and the body holds the signature of the session challenge by
 // the same key. The server keeps the nonce of the proof, so a replayed
-// exchange fails.
+// exchange fails. A commit that fails after the nonce was written keeps the
+// nonce: the launcher then signs a new proof with a new nonce for its next try.
+//
+// Each refusal writes one runner.session.refused entry with its own reason
+// (refuseSession). The entry holds a reason code only.
 //
 // Defense in depth: OpenSession checks the token, its expiry and its claim in
 // its own transaction. These checks stay so that a request without the new
 // key never reaches the store, and so that a request that has the token but
 // not the key never uses it.
 func (h *Handler) checkHandoff(r *http.Request, c *call) error {
-	if err := h.checkProtocol(r, c); err != nil {
-		return err
+	if err := h.checkRelease(r); err != nil {
+		return h.refuseSession(r, sessionRefusedRelease, err)
 	}
 
-	req := protocol.SessionRequest{HandoffToken: "", PublicKey: nil, Proof: nil, Release: ""}
-	if err := decodeBody(c.body, &req); err != nil {
-		return err
+	body, err := readBody(r, maxProtocolBody)
+	if err != nil {
+		return h.refuseSession(r, sessionRefusedBody, err)
+	}
+
+	c.body = body
+
+	req := protocol.SessionRequest{HandoffToken: "", PublicKey: nil, Proof: nil, Release: "", StepUser: nil}
+	if err = decodeBody(c.body, &req); err != nil {
+		return h.refuseSession(r, handoffRefusedBodyDecode, err)
 	}
 
 	now := h.now()
 
-	key, err := h.checkSessionRequest(&req, now)
+	key, reason, err := h.checkSessionRequest(&req, now)
 	if err != nil {
-		return err
+		return h.refuseSession(r, reason, err)
 	}
 
 	if !ed25519.Verify(key.Public, runner.SessionChallenge(h.serverURL, req.HandoffToken, key), req.Proof) {
-		return fmt.Errorf("%w: the signature of the session challenge does not match the key", runner.ErrBadProof)
+		challengeErr := fmt.Errorf("%w: the session challenge signature does not match the key", runner.ErrBadProof)
+
+		return h.refuseSession(r, handoffRefusedChallenge, challengeErr)
 	}
 
 	proof, err := parseProof(r.Header.Get(protocol.HeaderProof))
 	if err != nil {
-		return err
+		return h.refuseSession(r, sessionRefusedProofHeader, err)
 	}
 
 	subject := sha256Hex(req.HandoffToken)
@@ -77,11 +90,16 @@ func (h *Handler) checkHandoff(r *http.Request, c *call) error {
 	signed := runner.Signed{Method: r.Method, PathQuery: r.URL.RequestURI(), BodySHA256: sum[:]}
 
 	if proof.Subject != subject || runner.CheckProof(key, proof, signed, now) != nil {
-		return errProofRefused
+		return h.refuseSession(r, sessionRefusedProofKey, errProofRefused)
 	}
 
 	if err = h.handoffs.UseNonce(r.Context(), subject, proof.Nonce, runner.NonceExpiry(proof), now); err != nil {
-		return fmt.Errorf("keep nonce: %w", err)
+		reason = sessionRefusedStore
+		if errors.Is(err, runner.ErrReplay) {
+			reason = handoffRefusedNonce
+		}
+
+		return h.refuseSession(r, reason, fmt.Errorf("keep nonce: %w", err))
 	}
 
 	c.handoff = req
@@ -91,29 +109,40 @@ func (h *Handler) checkHandoff(r *http.Request, c *call) error {
 
 // checkSessionRequest checks the fields of a session exchange and returns the
 // new session key: the handoff token has the form of one, the key is an
-// Ed25519 key, and the release of the launcher is inside the skew.
-func (h *Handler) checkSessionRequest(req *protocol.SessionRequest, now time.Time) (runner.Key, error) {
+// Ed25519 key, and the release of the launcher is inside the skew. On an error
+// it returns the audit reason of the refusal.
+func (h *Handler) checkSessionRequest(req *protocol.SessionRequest, now time.Time) (runner.Key, string, error) {
 	var none runner.Key
 
+	// This server does not support a step user yet. A request that carries one
+	// is refused, so that a launcher never runs its steps as a user that the
+	// server did not check or record. The change that adds the step user
+	// replaces this check with the real rules.
+	if len(req.StepUser) > 0 {
+		return none, handoffRefusedStepUserUnsupported, fmt.Errorf("%w: this server does not support a step user",
+			runner.ErrInvalid)
+	}
+
 	if !strings.HasPrefix(req.HandoffToken, runner.HandoffTokenPrefix) || len(req.HandoffToken) > maxSessionID {
-		return none, fmt.Errorf("%w: the handoff token is not a handoff token", runner.ErrInvalid)
+		return none, handoffRefusedTokenForm, fmt.Errorf("%w: the handoff token is not a handoff token",
+			runner.ErrInvalid)
 	}
 
 	key := runner.Key{Public: req.PublicKey, CreatedAt: now}
 	if err := key.Validate(); err != nil {
-		return none, err
+		return none, handoffRefusedKey, err
 	}
 
 	rel, err := runner.ParseRelease(req.Release)
 	if err != nil {
-		return none, fmt.Errorf("parse launcher release: %w", err)
+		return none, handoffRefusedLauncherRelease, fmt.Errorf("parse launcher release: %w", err)
 	}
 
 	if err = runner.CheckSkew(h.release, rel); err != nil {
-		return none, fmt.Errorf("check launcher release: %w", err)
+		return none, handoffRefusedLauncherRelease, fmt.Errorf("check launcher release: %w", err)
 	}
 
-	return key, nil
+	return key, "", nil
 }
 
 // checkSession checks the release, reads the body, and checks the proof of
@@ -299,11 +328,12 @@ func contentHash(r *http.Request) ([]byte, error) {
 }
 
 // actionSessionRefused is the action of the audit entry of a refusal of the
-// shared session check of an upload.
+// shared session check of a session route, and of a refusal of the session
+// exchange before the store call.
 const actionSessionRefused identity.Action = "runner.session.refused"
 
-// The reasons of the audit entry of a refusal of the shared session check of an
-// upload.
+// The reasons of the audit entry of a refusal of the shared session check of a
+// session route and of the session exchange.
 const (
 	sessionRefusedRelease     = "release"
 	sessionRefusedBody        = "body"
@@ -314,6 +344,21 @@ const (
 	sessionRefusedExpired     = "session-expired"
 	sessionRefusedRetired     = "session-retired"
 	sessionRefusedStore       = "session-store"
+)
+
+// The reasons of the audit entry of a refusal of the session exchange, in
+// addition to the reasons above. A reason is a code: no entry holds the token,
+// the key, the proof or the text of an error.
+const (
+	handoffRefusedBodyDecode = "body-decode"
+	// handoffRefusedStepUserUnsupported is a request with a stepUser, which this
+	// server does not support yet.
+	handoffRefusedStepUserUnsupported = "step-user-unsupported"
+	handoffRefusedTokenForm           = "token-form"
+	handoffRefusedKey                 = "key"
+	handoffRefusedLauncherRelease     = "launcher-release"
+	handoffRefusedChallenge           = "challenge"
+	handoffRefusedNonce               = "nonce-replay"
 )
 
 // sessionStoreReason returns the reason of a refusal that the session store
@@ -329,11 +374,17 @@ func sessionStoreReason(err error) string {
 	}
 }
 
-// refuseSession writes the denial entry of a refusal of the shared session check
-// of a session route, and returns err unchanged. A refusal with a server status
-// writes an entry too. The check names no runner and no claim: the proof is not
-// verified when it refuses, so the entry lands in the installation scope with
-// the unverified subject.
+// refuseSession writes the denial entry of a refusal of the shared session
+// check of a session route, or of the session exchange, and returns err
+// unchanged. A refusal with a server status writes an entry too. The check
+// names no runner and no claim: the proof is not verified when it refuses, so
+// the entry lands in the installation scope with the unverified subject.
+//
+// The limit of the entries is per key. All refusals here have the same subject
+// and the same action, so the key holds the reason code and the client address:
+// a flood of one reason from one client does not hide a refusal of another
+// reason, or of another client, in the same window. The code is one of the fixed
+// reasons of this file.
 //
 // Defense in depth: the handler answers the same refusal; this entry stays so
 // that each refusal of the check is audited, whichever layer makes it.
@@ -343,11 +394,11 @@ func (h *Handler) refuseSession(r *http.Request, reason string, err error) error
 		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Kind: "", Credential: "", JobID: "",
 	}
 
-	h.refusals.Record(r.Context(), r, p, refusal.Denial{
+	h.refusals.RecordKeyed(r.Context(), r, p, refusal.Denial{
 		Action: actionSessionRefused, Object: identity.ServerObject(),
 		Reason:       "session check refused: reason " + reason,
 		ReasonWithin: nil, Window: 0,
-	})
+	}, refusal.KeyHint{Code: reason, ByClient: true})
 
 	return err
 }
@@ -774,6 +825,7 @@ func (h *Handler) stepEnd(w http.ResponseWriter, r *http.Request, c *call) {
 
 	req := protocol.StepEnd{
 		ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
+		RunAs: nil,
 	}
 	// The proof of the session verified before this handler runs, so each
 	// refusal below gets an audit entry. A body or a field that is not valid is
@@ -820,13 +872,15 @@ func (h *Handler) stepEnd(w http.ResponseWriter, r *http.Request, c *call) {
 	}
 
 	rec := job.StepRecord{
-		Name:       name,
-		Token:      sp.claim.Claim.Token,
-		ExitCode:   req.ExitCode,
-		StartedAt:  time.Time{},
-		FinishedAt: time.Time{},
-		Log:        nil,
-		Earlier:    nil,
+		Name:        name,
+		Token:       sp.claim.Claim.Token,
+		ExitCode:    req.ExitCode,
+		StartedAt:   time.Time{},
+		FinishedAt:  time.Time{},
+		Log:         nil,
+		Earlier:     nil,
+		CleanupMode: "",
+		RunAs:       nil,
 	}
 	// The recorder compares the log with the count and the hash before it
 	// writes, so a launcher that sends a wrong end changes nothing.
@@ -987,6 +1041,11 @@ func (h *Handler) recordUnphasedEndRefusal(r *http.Request, c *call, why string)
 // take from its own records.
 func checkStepEnd(req *protocol.StepEnd) error {
 	switch {
+	// This server does not support a step user yet, so no step end has a runAs.
+	// The change that adds the step user replaces this check with the real
+	// rules.
+	case len(req.RunAs) > 0:
+		return fmt.Errorf("%w: this server does not support runAs", runner.ErrInvalid)
 	case req.ExitCode < -1 || req.ExitCode > job.MaxExitCode:
 		return fmt.Errorf("%w: the exit code is -1 to %d", runner.ErrInvalid, job.MaxExitCode)
 	case req.LogChunks < 0 || req.LogChunks > protocol.MaxLogChunksPerStep:

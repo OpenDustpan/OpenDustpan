@@ -44,7 +44,7 @@ func checkStagedSavedViews(ctx context.Context, conn *sql.DB) error {
 	COUNT(*) OVER (PARTITION BY v.namespace_id, v.owner), COUNT(*) OVER (PARTITION BY v.namespace_id)
 FROM saved_views AS v LEFT JOIN namespaces AS n ON n.id = v.namespace_id`
 
-	rows, err := conn.QueryContext(ctx, query)
+	rows, err := statementOf(query).query(ctx, conn)
 	if err != nil {
 		return fmt.Errorf("read staged saved views: %w", backup.ErrExportRead)
 	}
