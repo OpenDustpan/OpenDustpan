@@ -18,6 +18,40 @@ The change check-reach-when-grant-membership checks cover inside the write trans
    - Thus a grant of site-administrator on the installation stores the same reach through the first-administrator path and through `Service.Grant`. A caller cannot choose a reach with either argument.
    - **The restore.** The restore writes the grants rows with the approved reach of the backup, and checks only the form of the column (the backup row of the layer table). It does not compute the reach again. The approved reach is the record of the approval at grant time. A recompute at restore would replace it with the reach at restore time, and it would remove the record of an edge that grew after the grant. A restore without `server:restore-access` keeps the live access tables, the grants included, so it writes no grants row from the backup (ADR 70 decision 7, ADR 389). A restore with `server:restore-access` can write each grants row and each role of the backup, so a changed approved reach gives that caller no right that it does not have already.
 
+## Contract
+
+Go (pkg/access):
+
+```go
+// ReachPair is one action on one object of an approved reach. (NEW)
+type ReachPair struct {
+	Action identity.Action
+	Object identity.Object
+}
+
+// Grant gets one NEW field. The preflight adds it with the zero value (nil, the empty set).
+type Grant struct {
+	// ... the fields of main (pkg/access/access.go:455)
+	ApprovedReach []ReachPair // NEW: sorted by Action, then by Object.String(); no duplicates
+}
+
+// RoleApprovedReach gives the sorted pairs of the delegation actions of role on obj.
+// A role with no delegation action gives nil (the empty set). (NEW)
+func RoleApprovedReach(role Role, obj identity.Object) []ReachPair
+```
+
+Errors. `CreateGrant` and `CreateHostRecovery` of each adapter return an error that wraps `access.ErrInvalid` (pkg/access/access.go:63) and write no row when the reach is not sorted, has a duplicate pair, or differs from the reference of decision 5. They return an error that wraps `access.ErrUnknownAction` (pkg/access/access.go:96) and write no row when a pair names an action that is not known. The signatures of `Service.Grant`, `CreateGrant` and `CreateHostRecovery` do not change.
+
+Stored schema (internal/store/sqlite/migrations/0168_baseline.sql and internal/store/postgres/migrations/0168_baseline.sql), table `grants`:
+
+| Column | SQLite | PostgreSQL | Value |
+| --- | --- | --- | --- |
+| `approved_reach` (NEW) | `TEXT NOT NULL DEFAULT ''` | `TEXT NOT NULL DEFAULT ''` | The empty text for the empty set. Otherwise a JSON array of `[action, object]` string pairs, in the order of `ApprovedReach`, with no white space. |
+
+No new key and no new index. The backup grants row has 15 members, with `approved_reach` between `condition` and `created_at_ms`.
+
+API. The existing access-review routes (GET /api/server/access-review, GET /api/server/namespaces/{namespace}/access-review, GET /api/server/namespaces/{namespace}/collections/{collection}/access-review, GET /api/server/namespaces/{namespace}/unit-access-review and GET /api/server/principals/{principal}/access-review) keep their actions, status codes, error codes, paging and ETag. Each grant row gets the field `approvedReach` (NEW): a JSON array of objects `{"action": "<action>", "object": "<object>"}`, in the order of `ApprovedReach`, and `[]` for the empty set.
+
 ## Store and backup
 
 The approved reach is a column of the grant, so each adapter and the backup carry it. The files internal/store/sqlite/migrations/0168_baseline.sql, internal/store/postgres/migrations/0168_baseline.sql, internal/store/sqlite/queries.sql, internal/store/postgres/queries.sql, internal/store/sqlite/access.go and internal/store/postgres/access.go write it in the transaction of the grant. pkg/backup/access_tables.go, pkg/backup/portable_tables.go, pkg/backup/devstrip_coverage_test.go, internal/store/sqlite/backup_columns.go and internal/store/postgres/backup.go put it in the backup and the restore. The conformance cases are in the NEW file pkg/store/storetest/approved_reach.go.
