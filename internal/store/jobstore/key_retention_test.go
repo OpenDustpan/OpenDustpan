@@ -310,6 +310,55 @@ func TestCreateKeyRetentionClearValidatesEntry(t *testing.T) {
 	}
 }
 
+// TestCreateKeyRetentionClearRefusalsMatchErrInvalid proves that Create
+// returns an error that matches job.ErrInvalid when the clear of an expired
+// key has no entry, and when the entry of the clear does not validate. The
+// service writes its denial entry only for that error, so each row fails when
+// the wrap of job.ErrInvalid is removed from its refusal.
+func TestCreateKeyRetentionClearRefusalsMatchErrInvalid(t *testing.T) {
+	t.Parallel()
+
+	clock := time.UnixMilli(testClockMs).UTC()
+	unit := testUnit(t)
+
+	start := []audit.Entry{startEntry(unit, clock)}
+
+	tests := []struct {
+		name    string
+		oldID   job.ID
+		entries []audit.Entry
+	}{
+		{name: "no entry", oldID: "job-old", entries: nil},
+		// The reason of the clear holds the ID of the old job, so a hidden
+		// rune in that ID makes the entry of the clear invalid.
+		{name: "an entry of the clear that does not validate", oldID: "job-old\u200b1", entries: start},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			tx := newFakeTx(clock)
+			s := jobstore.New(fakeRunner{tx: tx}, idempotency.JobStartRetention())
+
+			old := testJob(unit, clock)
+			old.ID = tt.oldID
+			old.IdempotencyKey = "start-1"
+			old.CreatedAt = clock.Add(-idempotency.MinRetention - time.Millisecond)
+			tx.put(t, &old)
+
+			j := testJob(unit, clock)
+			j.ID = "job-new"
+			j.IdempotencyKey = "start-1"
+
+			_, _, err := s.Create(t.Context(), j, nil, testFence(), tt.entries)
+			if !errors.Is(err, job.ErrInvalid) || !errors.Is(err, audit.ErrInvalidEntry) {
+				t.Fatalf("Create = %v, want job.ErrInvalid and audit.ErrInvalidEntry", err)
+			}
+		})
+	}
+}
+
 // TestCreateKeyRetentionClearNeedsAudit proves that a start that gives no
 // audit entry cannot clear an expired key: it gets ErrInvalidEntry, the old
 // job keeps the key and no job is stored.
