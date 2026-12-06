@@ -389,9 +389,9 @@ type startResult struct {
 
 // waitStarted starts cmd, stores the identity of the process, and kills the
 // process and its group at once when the identity cannot be stored, the
-// process is not the leader of its session, or the start is too slow. The process ID comes from the start goroutine, so
-// the caller
-// never reads a pid that the goroutine is still writing.
+// process is not the leader of its session, or the start is too slow. The
+// process ID comes from the start goroutine, so the caller never reads a pid
+// that the goroutine is still writing.
 func (r *phaseRun) waitStarted(name string, cmd *exec.Cmd) error {
 	started := make(chan startResult, 1)
 
@@ -481,14 +481,15 @@ func (r *phaseRun) startLimit() time.Duration {
 //
 // When the stored leader has ended, the launcher sends no signal. It scans
 // the group, judges each member, writes an audit record and a log line that
-// name the step and the reason, and returns no error. The namespace sweep
-// ends what is left.
+// name the step and the reason, and returns no error. This launcher release
+// runs no sweep, so the processes that are left run until an operator ends
+// them on the host.
 //
 // Known limits:
 //   - A process that a step leaves in no session and no group of the step is
 //     not found. A setpgid inside the session, a second setsid and the
-//     descendants of such a process are not reached by the group signal. The
-//     namespace sweep covers them.
+//     descendants of such a process are not reached by the group signal. This
+//     release runs no sweep, so an operator ends them on the host.
 //   - Between the check of the leader and the signal, the leader and every
 //     member can end and a new process can take the number. The window is
 //     the time of two system calls, and the launcher cannot close it.
@@ -547,13 +548,18 @@ const (
 	memberOther
 )
 
+// leaderGoneLog is the text of the log line that the launcher writes when the
+// stored leader of a step has ended.
+const leaderGoneLog = "the leader of the step has ended; the launcher sent no signal and runs no sweep"
+
 // leaderGoneReason is the reason that the launcher records when the stored
 // leader of a step has ended. The launcher sends no signal then: the number
 // of the group may belong to a new process.
 func leaderGoneReason(step string, members int) string {
 	return fmt.Sprintf(
 		"the launcher restarted while step %q ran, and the leader of the step has ended; "+
-			"the launcher sent no signal, %d process(es) of its session may run, and the namespace sweep ends them",
+			"the launcher sent no signal, %d process(es) of its session may still run, "+
+			"and this launcher release runs no sweep, so end them on the host",
 		step, members,
 	)
 }
@@ -591,7 +597,7 @@ func (r *phaseRun) endLeaderless(ctx context.Context, st *StepState, leaderStart
 
 	reason := leaderGoneReason(st.Name, found)
 	r.log.WarnContext(
-		ctx, "the leader of the step has ended; no signal sent",
+		ctx, leaderGoneLog,
 		slog.String("step", st.Name), slog.Int("members", found),
 	)
 

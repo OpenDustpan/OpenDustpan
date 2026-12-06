@@ -2,8 +2,11 @@ package run
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"strconv"
@@ -169,7 +172,11 @@ func wantLeaderGoneRecord(t *testing.T, r *phaseRun, members int) {
 	audit.mu.Lock()
 	defer audit.mu.Unlock()
 
-	want := leaderGoneReason("step", members)
+	// The text is fixed here, not built by leaderGoneReason: a record states
+	// what the platform did, and this release runs no sweep.
+	want := fmt.Sprintf("the launcher restarted while step %q ran, and the leader of the step has ended; "+
+		"the launcher sent no signal, %d process(es) of its session may still run, "+
+		"and this launcher release runs no sweep, so end them on the host", "step", members)
 	if len(audit.calls) != 1 || !strings.HasSuffix(audit.calls[0], " step "+want) {
 		t.Fatalf("audit = %q, want one record with %q", audit.calls, want)
 	}
@@ -917,5 +924,30 @@ func TestOnStartRefusesAProcessThatLeadsNoSessionAndGroup(t *testing.T) {
 				t.Fatalf("onStart = %v with the state %+v, want an error and no running state", err, got)
 			}
 		})
+	}
+}
+
+// TestEndOrphanLogsThatTheLauncherSentNoSignal proves that the launcher logs
+// the fixed leader-gone text with the step name when the leader has ended.
+func TestEndOrphanLogsThatTheLauncherSentNoSignal(t *testing.T) {
+	t.Parallel()
+
+	surv := startSurvivor(t)
+
+	var buf bytes.Buffer
+
+	r := guardRun(t, newGuardTransport(), assignmentOf("", ""))
+	r.kill = (&killRecorder{mu: sync.Mutex{}, calls: nil, pids: nil}).kill
+	r.log = slog.New(slog.NewTextHandler(&buf, nil))
+
+	if err := r.endOrphan(t.Context(), &surv.state); err != nil {
+		t.Fatalf("endOrphan = %v", err)
+	}
+
+	got := buf.String()
+	for _, want := range []string{leaderGoneLog, "step=" + surv.state.Name} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("log = %q, want it to contain %q", got, want)
+		}
 	}
 }

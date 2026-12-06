@@ -93,8 +93,9 @@ The launcher keeps the state of each step in its work directory. When it
 restarts while a step ran, it ends the process group of that step only while
 the leader of the step still runs. When the leader has ended, the launcher
 sends no signal, because a new process can have the number of the group. It
-writes an audit record and a log line that name the step, and the namespace
-sweep ends the processes that are left. A step that was still starting is
+writes an audit record and a log line that name the step and the number of
+processes that may still run. This launcher release runs no sweep, so end
+those processes on the host. A step that was still starting is
 refused, and the launcher does not start it again.
 
 ### The program and the environment of a step
