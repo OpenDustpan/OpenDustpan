@@ -135,8 +135,9 @@ key), `proof-header` (the proof header is missing or does not parse), `proof-key
 (the proof has another subject or another key, or is too old), `nonce-replay`
 (the server saw the nonce before) and `session-store` (the store cannot keep the
 nonce). A refusal of the token or of the claim, after these checks, writes the
-entry `handoff-refused`. The server limits the entries for each client address,
-each reason code and each window, so a flood of one reason from one address does
+entry `handoff-refused`. The server limits the entries for each client address
+(an IPv4 address in full, an IPv6 address by its first 64 bits), each reason code
+and each window, so a flood of one reason from one address does
 not hide a refusal of another reason. It writes one count entry for the refusals
 that it holds back. The refusal stands when the limit or a failed write stops an
 entry.
