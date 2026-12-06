@@ -87,5 +87,6 @@ Each removal test sends the hostile input straight to its layer and fails when t
 
 - Q1: until `dustpan-runner` fills `SandboxSpec`, no step runs as a step user in production.
 - A sandbox adapter that gives a different capability set makes each claim end with `ExitSandbox`. That fails closed. The third such claim fails the phase, so the job does not loop.
+- `capset` on all threads (`syscall.AllThreadsSyscall`) fails when cgo is on. So the launcher is built with `CGO_ENABLED=0`, and a test or a build check enforces it. `launcher-step-user` (PR #4817) owns that check. This change refers to it.
 - The no-step-user drop of `launcher-step-user` changes the harnesses that start the launcher in the mode `run`. Task 0.3 lists them.
 - e2e: no CI job has gVisor or a host that can give `CAP_SETUID` and `CAP_SETGID` to the launcher (`.github/workflows/ci.yml` jobs `e2e-shard`, `e2e`, `e2e-journal`, `upgrade-test`; `.github/workflows/e2e-nightly.yml` job `e2e-binary`). So the e2e step with a step user skips with the reason. That is a known limit. Unit tests cover the same checks (task 1.8).

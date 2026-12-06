@@ -56,7 +56,7 @@ Not in this change:
 ## Depends on
 
 - `launcher-step-user` (PR #4817): `Args.StepUser`, the flags and their parse, the capability rule with `runner.CheckLauncherCapabilities` and the reader of `/proc/self/status` (its task 3.3), and the kill path (its task 3.8). Its revision has no `fchown` and no `CAP_CHOWN`.
-- `launcher-helper-socket` (PR #4821): the helper socket and the credential files from the child of the step user. Its revision has no `fchown` and no `CAP_CHOWN`.
+- Not a dependency: `launcher-helper-socket` (PR #4821). No task of this change needs it, and gate 0.2 does not name it. The merge order is #4817, then #4821, then this change.
 - Each task after the gates is blocked by `launcher-step-user`, task 3.8 included (task 0.2).
 
 ## Usability
