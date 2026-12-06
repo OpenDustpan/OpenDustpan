@@ -3,6 +3,7 @@
 package run
 
 import (
+	"context"
 	"os/exec"
 	"strconv"
 	"testing"
@@ -29,12 +30,16 @@ func TestWaitEndReturnsAtTheEndAndDoesNotReap(t *testing.T) {
 
 	go func() { done <- sys.waitEnd(cmd.Process.Pid) }()
 
+	// The wait ends with the deadline of a context, not with a read of the clock.
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
 	select {
 	case err = <-done:
 		if err != nil {
 			t.Fatalf("waitEnd: %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-ctx.Done():
 		t.Fatal("waitEnd did not return after the process ended")
 	}
 
