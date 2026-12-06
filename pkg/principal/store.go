@@ -140,7 +140,9 @@ type GroupStore interface {
 	// DeleteGroup ends the group with the ID id and each membership in it,
 	// at e.At. It returns ErrNotFound when no such group exists, and
 	// access.ErrLastSiteAdministrator when it ends the last site
-	// administrator (see Store).
+	// administrator (see Store), and ErrNoWorkingBreakGlass when it lowers
+	// the count of working break-glass accounts of a scope below
+	// FloorWorkingPaths.
 	DeleteGroup(ctx context.Context, id string, e audit.Entry) error
 }
 
@@ -176,8 +178,10 @@ type MemberStore interface {
 	// RemoveMember ends the membership of the principal principalID in the
 	// group groupID, at e.At. It returns ErrNotFound when no such
 	// membership exists, ErrManagedByDirectory when the source of the
-	// group is not SourceLocal, and access.ErrLastSiteAdministrator when it
-	// ends the last site administrator (see Store).
+	// group is not SourceLocal, access.ErrLastSiteAdministrator when it
+	// ends the last site administrator (see Store), and
+	// ErrNoWorkingBreakGlass when it lowers the count of working
+	// break-glass accounts of a scope below FloorWorkingPaths.
 	RemoveMember(ctx context.Context, groupID, principalID string, e audit.Entry) error
 	// ListMembers returns the members of the group groupID, ordered by
 	// subject: the rows of q, with the subject as the key. It returns

@@ -620,10 +620,13 @@ func (s *Store) DeleteGroup(ctx context.Context, id string, e audit.Entry) error
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	return s.endRecord(ctx, e, access.Subject{Kind: access.SubjectGroup, ID: id}, ending{
+	subject := access.Subject{Kind: access.SubjectGroup, ID: id}
+	end := ending{
 		record:  func(q *db.Queries, at int64) (int64, error) { return endGroup(ctx, q, id, at) },
 		members: func(q *db.Queries, at int64) error { return endGroupMemberships(ctx, q, id, at) },
-	})
+	}
+
+	return s.inAuditedTx(ctx, e, s.guardBreakGlassGroup(ctx, id, endRecordTx(ctx, e, subject, end)))
 }
 
 // AddMember implements principal.Store. It checks the group and the
@@ -763,7 +766,7 @@ func (s *Store) RemoveMember(ctx context.Context, groupID, principalID string, e
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	return s.inAuditedTx(ctx, e, guardSiteAdministrator(ctx, func(q *db.Queries) error {
+	return s.inAuditedTx(ctx, e, s.guardBreakGlassGroup(ctx, groupID, guardSiteAdministrator(ctx, func(q *db.Queries) error {
 		if err := localGroup(ctx, q, groupID); err != nil {
 			return err
 		}
@@ -782,7 +785,7 @@ func (s *Store) RemoveMember(ctx context.Context, groupID, principalID string, e
 		}
 
 		return nil
-	}))
+	})))
 }
 
 // ListMembers implements principal.Store. It reads the group, the page and

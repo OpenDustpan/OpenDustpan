@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
@@ -217,4 +219,99 @@ func (s *Store) guardBreakGlassGrant(
 
 		return nil
 	}
+}
+
+// guardBreakGlassGroup wraps a write that ends a membership of the group id:
+// the removal of a member and the deletion of the group. It reads the current
+// grants of the group. For each scope where the group holds a grant that makes
+// a break-glass account work, and only when a break-glass person is an active
+// member, it counts the working accounts before and after the change, in the
+// same transaction. It returns principal.ErrNoWorkingBreakGlass when the
+// change lowers the count of a scope below the floor, and the change stays
+// out of the commit. For any other group it runs the change and counts
+// nothing. A failed read denies the write.
+//
+// The guard of the last site administrator is the inner part of the change, so
+// when both rules refuse, its error comes first.
+//
+// Defense in depth: the service and the HTTP handler do not check the floor
+// for a group write. This guard stops the write alone, so a new caller of the
+// store cannot skip it.
+func (s *Store) guardBreakGlassGroup(
+	ctx context.Context, id string, change func(q *db.Queries) error,
+) func(q *db.Queries) error {
+	return func(q *db.Queries) error {
+		scopes, err := breakGlassGroupScopes(ctx, q, id)
+		if err != nil {
+			return err
+		}
+
+		if len(scopes) == 0 {
+			return change(q)
+		}
+
+		counter := writeCounter{q: q, at: s.now()}
+		guards := make([]*principal.BreakGlassChange, 0, len(scopes))
+
+		for _, scope := range scopes {
+			guard := principal.NewBreakGlassWrite(counter, scope)
+			if err := principal.Enforce(ctx, guard); err != nil {
+				return fmt.Errorf("check the break-glass floor: %w", err)
+			}
+
+			guards = append(guards, guard)
+		}
+
+		if err := change(q); err != nil {
+			return err
+		}
+
+		for _, guard := range guards {
+			if err := principal.Enforce(ctx, guard); err != nil {
+				return fmt.Errorf("check the break-glass floor: %w", err)
+			}
+		}
+
+		return nil
+	}
+}
+
+// breakGlassGroupScopes returns the scopes where the group id holds a current
+// grant that makes a break-glass account work, in the order of the grants and
+// with no repeat. It returns none when no break-glass person is an active
+// member of the group. A failed read returns the error.
+func breakGlassGroupScopes(ctx context.Context, q *db.Queries, id string) ([]namespace.Name, error) {
+	rows, err := q.GrantsOfSubject(ctx, db.GrantsOfSubjectParams{SubjectKind: string(access.SubjectGroup), SubjectID: id})
+	if err != nil {
+		return nil, fmt.Errorf("select grants of group: %w", err)
+	}
+
+	var scopes []namespace.Name
+
+	for i := range rows {
+		scope, counts := principal.WorkingGrantScope(
+			rows[i].ObjectKind,
+			rows[i].Role,
+			principal.HasCondition(rows[i].Condition.Valid),
+			namespace.Name(rows[i].Namespace),
+		)
+		if counts && !slices.Contains(scopes, scope) {
+			scopes = append(scopes, scope)
+		}
+	}
+
+	if len(scopes) == 0 {
+		return nil, nil
+	}
+
+	n, err := q.CountActiveBreakGlassMembers(ctx, id)
+	if err != nil {
+		return nil, fmt.Errorf("count break-glass members of group: %w", err)
+	}
+
+	if n == 0 {
+		return nil, nil
+	}
+
+	return scopes, nil
 }
