@@ -103,6 +103,10 @@ func RunRevocations(t *testing.T, newStore RevocationFactory) {
 		{name: "the last break-glass account stays in maintenance mode", test: testBreakGlassInMaintenance},
 		{name: "a restore replays a disable but keeps one break-glass account", test: testRestoreKeepsOneBreakGlass},
 		{
+			name: "the expiry of a break-glass temporary administrator with another account disables it",
+			test: testExpiryDisablesBreakGlassWithAnother,
+		},
+		{
 			name: "a restore replays the expiry of a temporary administrator but keeps one break-glass account",
 			test: testRestoreKeepsOneBreakGlassAtTempAdminExpiry,
 		},
@@ -116,6 +120,13 @@ func RunRevocations(t *testing.T, newStore RevocationFactory) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			tc.test(t, newStore(t))
+		})
+	}
+
+	for _, tc := range breakGlassScopeCases() {
+		t.Run("the expiry keeps the last break-glass account of the scope: "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			testExpiryKeepsLastBreakGlass(t, newStore(t), tc)
 		})
 	}
 

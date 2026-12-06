@@ -2990,9 +2990,18 @@ WHERE principals.id = sqlc.arg('id') AND principals.deleted_at_ms IS NULL AND pr
 
 -- name: DisablePrincipalForExpiry :execrows
 -- Disables the principal at the expiry of its temporary administrator
--- record. A principal that is already disabled stays as it is.
+-- record. A principal that is already disabled stays as it is. An enabled
+-- break-glass account stays enabled while no other enabled break-glass person
+-- exists in its scope (its namespace, or the installation when the namespace is
+-- empty), as in DisablePrincipal. SQLite runs one write transaction at a time,
+-- so the check and the change see one state.
 UPDATE principals SET disabled_at_ms = CAST(sqlc.arg('disabled_at_ms') AS INTEGER)
-WHERE id = sqlc.arg('id') AND deleted_at_ms IS NULL AND disabled_at_ms IS NULL;
+WHERE principals.id = sqlc.arg('id') AND principals.deleted_at_ms IS NULL AND principals.disabled_at_ms IS NULL
+  AND (principals.break_glass = 0 OR EXISTS (
+    SELECT 1 FROM principals o
+    WHERE o.id <> principals.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace = principals.namespace
+      AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL
+  ));
 
 -- name: InsertBreakGlassReview :execrows
 -- Inserts the review of a new use. The unique index on (use_kind, use_ref)

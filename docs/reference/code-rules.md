@@ -158,17 +158,21 @@ suffix" for each reason that gets this text.
     removal would leave no site administrator` as a change with the key
     `reason`, not in the reason field of the entry.
   - The expiry of a temporary administrator (`ExpireTempAdmin`, the same in
-    both dialects) runs no guard, and the disable of the principal tests no
-    break-glass rule either. In one transaction it ends the record of the
-    temporary administrator (`tempadmin.ErrExpired` when the record already
-    ended, `tempadmin.ErrNotFound` when none exists), disables the principal,
-    ends the grants of the principal and the grants held on it, ends its group
-    memberships, and ends its live tokens, which are the tokens that no one
-    revoked or disabled and whose expiry is later than the time of the
-    expiry. It does this also when the principal is the last site
-    administrator. In maintenance mode it writes the expiry to the
-    revocation journal, and a restore replays it. It writes the audit entry
-    in the same transaction. This behavior is under owner review.
+    both dialects) runs no site administrator guard. In one transaction it
+    ends the record of the temporary administrator (`tempadmin.ErrExpired`
+    when the record already ended, `tempadmin.ErrNotFound` when none exists),
+    disables the principal, ends the grants of the principal and the grants
+    held on it, ends its group memberships, and ends its live tokens, which
+    are the tokens that no one revoked or disabled and whose expiry is later
+    than the time of the expiry. It does this also when the principal is the
+    last site administrator. One rule keeps a way in: when the principal is the
+    last enabled break-glass person of its scope (its namespace, or the
+    installation), the expiry ends the record and keeps the account enabled,
+    with its grants, group memberships and tokens, and the audit entry has the
+    outcome `denied` and the reason `principal.no-working-break-glass`. In
+    maintenance mode it writes the expiry to the revocation journal, and a
+    restore replays it with the same rule. It writes the audit entry in the
+    same transaction. This behavior is under owner review.
 
 ## Grants and roles
 
