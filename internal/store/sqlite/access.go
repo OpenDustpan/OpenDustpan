@@ -371,28 +371,34 @@ func (s *Store) RevokeGrant(
 
 	rev := revocation{kind: maintenance.RevokedGrant, target: id, endReason: ""}
 
-	return s.inRevokingGrantTx(ctx, fence, e, rev, guardSiteAdministrator(ctx, s.guardBreakGlassGrant(ctx, id, func(q *db.Queries) error {
-		if err := runCheck(ctx, q, check); err != nil {
-			return err
-		}
+	return s.inRevokingGrantTx(
+		ctx,
+		fence,
+		e,
+		rev,
+		guardSiteAdministrator(ctx, s.guardBreakGlassGrant(ctx, id, func(q *db.Queries) error {
+			if err := runCheck(ctx, q, check); err != nil {
+				return err
+			}
 
-		if err := grantInNamespace(ctx, q, id, fence.Namespace); err != nil {
-			return err
-		}
+			if err := grantInNamespace(ctx, q, id, fence.Namespace); err != nil {
+				return err
+			}
 
-		n, err := q.RevokeGrant(ctx, db.RevokeGrantParams{
-			RevokedAtMs: nullMillis(codec.Millis(e.At)), RevokedBy: e.Subject, ID: id,
-		})
-		if err != nil {
-			return fmt.Errorf("revoke grant: %w", err)
-		}
+			n, err := q.RevokeGrant(ctx, db.RevokeGrantParams{
+				RevokedAtMs: nullMillis(codec.Millis(e.At)), RevokedBy: e.Subject, ID: id,
+			})
+			if err != nil {
+				return fmt.Errorf("revoke grant: %w", err)
+			}
 
-		if n == 0 {
-			return access.ErrNotFound
-		}
+			if n == 0 {
+				return access.ErrNotFound
+			}
 
-		return nil
-	})))
+			return nil
+		})),
+	)
 }
 
 // ListGrantsOn implements access.GrantStore. It reads the page and the

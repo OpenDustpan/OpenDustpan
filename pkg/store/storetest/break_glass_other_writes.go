@@ -75,7 +75,7 @@ func workingCount(t *testing.T, s principal.WorkingBreakGlassCounter) int64 {
 }
 
 // revokeBreakGlassGrant ends the grant of the account id on the installation.
-func revokeBreakGlassGrant(s access.GrantStore, t *testing.T, id string) error {
+func revokeBreakGlassGrant(t *testing.T, s access.GrantStore, id string) error {
 	t.Helper()
 
 	return s.RevokeGrant(t.Context(), "grt-"+id, revNoFence(), ServerChange(now(), "grant:grt-"+id), nil)
@@ -101,6 +101,8 @@ func wantGrantCurrent(t *testing.T, s access.GrantStore, id string, current bool
 		t.Fatalf("get grant of %q = %v; want the grant to stay current", id, err)
 	case !current && !errors.Is(err, access.ErrNotFound):
 		t.Fatalf("get grant of %q = %v; want access.ErrNotFound", id, err)
+	default:
+		// The grant is in the wanted state.
 	}
 }
 
@@ -110,7 +112,7 @@ func testRevokeLeavesOneRefused(t *testing.T, s BreakGlassWriteStore) {
 	seedWorkingBreakGlass(t, s, "prn-bg-1")
 	seedWorkingBreakGlass(t, s, "prn-bg-2")
 
-	wantNoWorkingBreakGlass(t, "revoke leaves one", revokeBreakGlassGrant(s, t, "prn-bg-1"))
+	wantNoWorkingBreakGlass(t, "revoke leaves one", revokeBreakGlassGrant(t, s, "prn-bg-1"))
 
 	if got := workingCount(t, s); got != 2 {
 		t.Fatalf("working accounts after a refused revoke = %d, want 2", got)
@@ -126,7 +128,7 @@ func testRevokeLeavesTwoPasses(t *testing.T, s BreakGlassWriteStore) {
 		seedWorkingBreakGlass(t, s, id)
 	}
 
-	if err := revokeBreakGlassGrant(s, t, "prn-bg-1"); err != nil {
+	if err := revokeBreakGlassGrant(t, s, "prn-bg-1"); err != nil {
 		t.Fatalf("revoke with two accounts left = %v, want nil", err)
 	}
 
@@ -153,7 +155,7 @@ func testRevokeKeepsCountBelowFloor(t *testing.T, s BreakGlassWriteStore) {
 	seedWorkingBreakGlass(t, s, "prn-bg-1")
 	seedBreakGlassWithoutPasskey(t, s, "prn-bg-2")
 
-	if err := revokeBreakGlassGrant(s, t, "prn-bg-2"); err != nil {
+	if err := revokeBreakGlassGrant(t, s, "prn-bg-2"); err != nil {
 		t.Fatalf("revoke that keeps the count = %v, want nil", err)
 	}
 
@@ -169,7 +171,7 @@ func testRevokeOtherGrantNeverCounts(t *testing.T, s BreakGlassWriteStore) {
 	seedWorkingBreakGlass(t, s, "prn-bg-1")
 	seedPlainAdministrator(t, s, "prn-ops")
 
-	if err := revokeBreakGlassGrant(s, t, "prn-ops"); err != nil {
+	if err := revokeBreakGlassGrant(t, s, "prn-ops"); err != nil {
 		t.Fatalf("revoke of a grant of a person that is no break-glass account = %v, want nil", err)
 	}
 
@@ -196,7 +198,7 @@ func testRevokeParallelStoresOne(t *testing.T, s BreakGlassWriteStore) {
 		wg.Go(func() {
 			<-start
 
-			results[i] = revokeBreakGlassGrant(s, t, ids[i])
+			results[i] = revokeBreakGlassGrant(t, s, ids[i])
 		})
 	}
 
@@ -279,7 +281,7 @@ func addSecondPasskey(t *testing.T, s breakGlassSeeder, id string) {
 }
 
 // removePasskey removes the passkey pkyID of the account id.
-func removePasskey(s breakGlassSeeder, t *testing.T, id, pkyID string) error {
+func removePasskey(t *testing.T, s breakGlassSeeder, id, pkyID string) error {
 	t.Helper()
 
 	return s.RemovePasskey(t.Context(), id, pkyID, ServerChange(now(), "passkey:"+pkyID))
@@ -295,7 +297,7 @@ func testRemoveOnlyPasskeyRefused(t *testing.T, s BreakGlassWriteStore) {
 	seedWorkingBreakGlass(t, s, "prn-bg-1")
 	seedWorkingBreakGlass(t, s, "prn-bg-2")
 
-	if err := removePasskey(s, t, "prn-bg-1", "pky-prn-bg-1"); !errors.Is(err, mfa.ErrLastCredential) {
+	if err := removePasskey(t, s, "prn-bg-1", "pky-prn-bg-1"); !errors.Is(err, mfa.ErrLastCredential) {
 		t.Fatalf("remove the only live passkey = %v, want mfa.ErrLastCredential", err)
 	}
 
@@ -313,7 +315,7 @@ func testRemoveOneOfTwoPasskeys(t *testing.T, s BreakGlassWriteStore) {
 	seedWorkingBreakGlass(t, s, "prn-bg-2")
 	addSecondPasskey(t, s, "prn-bg-1")
 
-	if err := removePasskey(s, t, "prn-bg-1", "pky-prn-bg-1"); err != nil {
+	if err := removePasskey(t, s, "prn-bg-1", "pky-prn-bg-1"); err != nil {
 		t.Fatalf("remove one of two live passkeys = %v, want nil", err)
 	}
 

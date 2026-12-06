@@ -191,7 +191,12 @@ func (s *Store) guardBreakGlassGrant(
 			return fmt.Errorf("select grant: %w", err)
 		}
 
-		scope, counts := principal.WorkingGrantScope(row.ObjectKind, row.Role, row.Condition.Valid, namespace.Name(row.Namespace))
+		scope, counts := principal.WorkingGrantScope(
+			row.ObjectKind,
+			row.Role,
+			row.Condition.Valid,
+			namespace.Name(row.Namespace),
+		)
 		if !counts {
 			return change(q)
 		}

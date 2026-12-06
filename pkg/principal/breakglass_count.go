@@ -47,6 +47,8 @@ type WorkingBreakGlassCounter interface {
 // These are the grants that the count of working accounts reads. The scope is
 // the empty namespace for the installation, and ns for a namespace. A revoke of
 // any other grant never lowers the count, so no check runs for it.
+//
+//nolint:revive // conditional is a stored fact of the grant, not a mode of the function.
 func WorkingGrantScope(objectKind, role string, conditional bool, ns namespace.Name) (namespace.Name, bool) {
 	if conditional {
 		return "", false

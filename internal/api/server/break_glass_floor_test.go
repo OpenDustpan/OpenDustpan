@@ -64,7 +64,12 @@ func TestBreakGlassFloorOtherWrites(t *testing.T) {
 
 		var answer errorAnswer
 
-		f.as(t, "boss", apiCall{http.MethodDelete, "/api/server/grants/grt-seed-bg-a", "", http.StatusConflict}, &answer)
+		f.as(
+			t,
+			"boss",
+			apiCall{http.MethodDelete, "/api/server/grants/grt-seed-bg-a", "", http.StatusConflict},
+			&answer,
+		)
 
 		if answer.ErrorCode != errcode.PrincipalNoWorkingBreakGlass {
 			t.Fatalf("error code = %q, want %q", answer.ErrorCode, errcode.PrincipalNoWorkingBreakGlass)
@@ -117,7 +122,8 @@ func wantOneBreakGlassRefusal(t *testing.T, f accessFixture, object string) {
 
 	for i := range listing.Entries {
 		e := &listing.Entries[i]
-		if e.Outcome == audit.OutcomeFailure && e.Action == string(identity.ActionServerManageAccess) && e.Object == object {
+		if e.Outcome == audit.OutcomeFailure && e.Action == string(identity.ActionServerManageAccess) &&
+			e.Object == object {
 			failures = append(failures, *e)
 		}
 	}

@@ -30,63 +30,76 @@ func (r *scriptedWriteReader) CountWorkingInScope(_ context.Context, ns namespac
 	return n, nil
 }
 
+var errWriteRead = errors.New("read failed")
+
+// writeCase is one row of TestBreakGlassWriteEnforce.
+type writeCase struct {
+	name    string
+	counts  []int64
+	err     error
+	nilRead bool
+	want    error
+}
+
+// countRow builds a row whose reader returns the counts and never fails.
+func countRow(name string, want error, counts ...int64) writeCase {
+	return writeCase{name: name, counts: counts, err: nil, nilRead: false, want: want}
+}
+
+// runWriteCase calls Enforce before and after a write, as an adapter does,
+// and checks the result of the second call.
+func runWriteCase(t *testing.T, tc writeCase) {
+	t.Helper()
+
+	var reader *scriptedWriteReader
+
+	change := principal.NewBreakGlassWrite(nil, "")
+	if !tc.nilRead {
+		reader = &scriptedWriteReader{counts: tc.counts, err: tc.err, scopes: nil}
+		change = principal.NewBreakGlassWrite(reader, "")
+	}
+
+	if err := principal.Enforce(t.Context(), change); err != nil && !tc.nilRead {
+		t.Fatalf("first Enforce = %v, want nil", err)
+	}
+
+	got := principal.Enforce(t.Context(), change)
+	if tc.want == nil {
+		if got != nil {
+			t.Fatalf("second Enforce = %v, want nil", got)
+		}
+
+		return
+	}
+
+	if !errors.Is(got, tc.want) {
+		t.Fatalf("second Enforce = %v, want %v", got, tc.want)
+	}
+}
+
 // TestBreakGlassWriteEnforce is the table of the cases of a write that can
 // lower the working count. Each row calls Enforce before and after the write,
 // as an adapter does, and checks the result of the second call.
 func TestBreakGlassWriteEnforce(t *testing.T) {
 	t.Parallel()
 
-	readErr := errors.New("read failed")
-
-	cases := []struct {
-		name    string
-		counts  []int64
-		err     error
-		nilRead bool
-		want    error
-	}{
-		{name: "lowers from three to two", counts: []int64{3, 2}, want: nil},
-		{name: "lowers from two to one", counts: []int64{2, 1}, want: principal.ErrNoWorkingBreakGlass},
-		{name: "lowers from two to zero", counts: []int64{2, 0}, want: principal.ErrNoWorkingBreakGlass},
-		{name: "lowers from one to zero", counts: []int64{1, 0}, want: principal.ErrNoWorkingBreakGlass},
-		{name: "keeps one", counts: []int64{1, 1}, want: nil},
-		{name: "keeps zero", counts: []int64{0, 0}, want: nil},
-		{name: "raises the count", counts: []int64{1, 2}, want: nil},
-		{name: "negative count", counts: []int64{2, -1}, want: principal.ErrBreakGlassUnavailable},
-		{name: "read fails", counts: []int64{2}, err: readErr, want: readErr},
-		{name: "nil reader", nilRead: true, want: principal.ErrBreakGlassUnavailable},
+	cases := []writeCase{
+		countRow("lowers from three to two", nil, 3, 2),
+		countRow("lowers from two to one", principal.ErrNoWorkingBreakGlass, 2, 1),
+		countRow("lowers from two to zero", principal.ErrNoWorkingBreakGlass, 2, 0),
+		countRow("lowers from one to zero", principal.ErrNoWorkingBreakGlass, 1, 0),
+		countRow("keeps one", nil, 1, 1),
+		countRow("keeps zero", nil, 0, 0),
+		countRow("raises the count", nil, 1, 2),
+		countRow("negative count", principal.ErrBreakGlassUnavailable, 2, -1),
+		{name: "read fails", counts: []int64{2}, err: errWriteRead, nilRead: false, want: errWriteRead},
+		{name: "nil reader", counts: nil, err: nil, nilRead: true, want: principal.ErrBreakGlassUnavailable},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-
-			var change *principal.BreakGlassChange
-
-			reader := &scriptedWriteReader{counts: tc.counts, err: tc.err, scopes: nil}
-			if tc.nilRead {
-				change = principal.NewBreakGlassWrite(nil, "")
-			} else {
-				change = principal.NewBreakGlassWrite(reader, "")
-			}
-
-			if err := principal.Enforce(t.Context(), change); err != nil && !tc.nilRead {
-				t.Fatalf("first Enforce = %v, want nil", err)
-			}
-
-			got := principal.Enforce(t.Context(), change)
-
-			if tc.want == nil {
-				if got != nil {
-					t.Fatalf("second Enforce = %v, want nil", got)
-				}
-
-				return
-			}
-
-			if !errors.Is(got, tc.want) {
-				t.Fatalf("second Enforce = %v, want %v", got, tc.want)
-			}
+			runWriteCase(t, tc)
 		})
 	}
 }

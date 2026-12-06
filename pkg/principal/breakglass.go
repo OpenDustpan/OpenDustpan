@@ -122,7 +122,16 @@ type BreakGlassChange struct {
 // empty id. The readers are unexported interfaces, so no exported type reads
 // or returns a count. Only the adapters call this function.
 func NewBreakGlassChange(end endReader, id string, swap swapReader) *BreakGlassChange {
-	return &BreakGlassChange{end: end, id: id, swap: swap, before: nil, scopes: nil, phase: 0}
+	return &BreakGlassChange{
+		end:        end,
+		id:         id,
+		swap:       swap,
+		before:     nil,
+		scopes:     nil,
+		phase:      0,
+		write:      nil,
+		writeScope: "",
+	}
 }
 
 // NewBreakGlassWrite returns the change of one write that can lower the count
