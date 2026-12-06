@@ -50,13 +50,13 @@ Out of scope:
 - The disable notice (change break-glass-disable-notice, PR #4775).
 - A notice for a sweep. No sweep of break-glass accounts exists on main. A later change that adds one uses this path.
 - A notice for a namespace delete. No namespace delete exists on main (task 0.3). A change that adds a namespace delete must add the notices.
-- The bug of the plain `DeleteNamespacePrincipal` on main. Issue #4804 covers it.
+- The bug of the plain `DeleteNamespacePrincipal` on main. Issue #4804 covers it, and PR #4814 fixes it.
 
 Depends on:
 
 - break-glass-disable-notice
 - PR #4775 (branch `pm/break-glass-disable-notice-wiring`). It adds to break-glass-disable-notice the names that this change uses: the port `BreakGlassNoticeStore`, `DisableBreakGlass`, `DisableBreakGlassWithNotice`, and the errors `ErrNotBreakGlass`, `ErrBreakGlassNeedsNotice`, `ErrBreakGlassNoticeFailed`, `ErrBreakGlassNoticeUnavailable` and `ErrBreakGlassActorRefused` with their codes. On 2026-12-06 (main d1b4b37f1), PR #4775 is open, and main has none of these names. Merge order: PR #4775, then PR #4789. The build of this change starts only after the code of break-glass-disable-notice is on main (task 0.1).
-- Issue #4804. Its fix moves the plain `DeleteNamespacePrincipal` of PostgreSQL to `inLockedFencedAuditedTx`, and its conformance row deletes a break-glass person with that plain delete. On 2026-12-06 (main d1b4b37f1), issue #4804 is open, and `DeleteNamespacePrincipal` (`internal/store/postgres/principals_namespace.go:63`) runs in `inFencedAuditedTx`. The fix of #4804 lands before the build of this change. Task 0.5 confirms it. Task 1.7 then moves its row to `DeleteNamespaceBreakGlassWithNotice`. Task 1.2a defines its own barrier.
+- PR #4814 (Fixes #4804). It moves the plain `DeleteNamespacePrincipal` of PostgreSQL to `inLockedFencedAuditedTx`, and its conformance row deletes a break-glass person with that plain delete. On 2026-12-06 (main d1b4b37f1), PR #4814 is open, and on main `DeleteNamespacePrincipal` (`internal/store/postgres/principals_namespace.go:63`) runs in `inFencedAuditedTx`. Merge order: PR #4814 before the build of this change. Task 0.5 confirms it. Task 1.7 then moves its row to `DeleteNamespaceBreakGlassWithNotice`. Task 1.2a defines its own barrier.
 
 ## Usability
 
