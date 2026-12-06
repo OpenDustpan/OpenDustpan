@@ -227,7 +227,7 @@ func ageCancelSQLite(path string) func(context.Context, string, time.Duration) e
 			return fmt.Errorf("%w: %q", errOperationID, operation)
 		}
 
-		conn, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)")
+		conn, err := sql.Open("sqlite3", "file:"+path+"?_pragma=busy_timeout(5000)")
 		if err != nil {
 			return fmt.Errorf("open: %w", err)
 		}
