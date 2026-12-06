@@ -192,6 +192,7 @@ func placeOnce(t *testing.T, c request) (workspace.Placement, error) {
 		Request:    httpReq,
 		Principal:  principal,
 		Ref:        newRef(t),
+		Project:    "",
 		Guard:      c.guard,
 		Namespaces: namespacesStub{err: c.nsErr},
 		Workspaces: workspacesStub{exists: c.wsExists},

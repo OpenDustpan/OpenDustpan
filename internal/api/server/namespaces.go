@@ -155,9 +155,9 @@ func (h *Handler) createNamespace(w http.ResponseWriter, r *http.Request, p iden
 
 // storeNamespace stores the namespace name. With an access service, the
 // namespace, the namespace-admin grant of the creator, the default placement
-// (unless the request opts out) and the audit entries commit together. It does not wrap the error: the error of either service
-// already starts with "create namespace" and the name, and the 400 and 409
-// answers send its text.
+// (unless the request opts out) and the audit entries commit together. It
+// does not wrap the error: the error of either service already starts with
+// "create namespace" and the name, and the 400 and 409 answers send its text.
 func (h *Handler) storeNamespace(
 	r *http.Request,
 	p identity.Principal,
@@ -171,7 +171,9 @@ func (h *Handler) storeNamespace(
 	ns := h.namespaces.New(name)
 
 	e := callerEntry(r, p, identity.ActionServerCreateNamespace)
-	if _, err := h.access.CreateNamespace(r.Context(), e, p, ns, access.CreateOptions{DefaultPlacement: defaultPlacement}); err != nil {
+	opts := access.CreateOptions{DefaultPlacement: defaultPlacement}
+
+	if _, err := h.access.CreateNamespace(r.Context(), e, p, ns, opts); err != nil {
 		return namespace.Namespace{}, err
 	}
 

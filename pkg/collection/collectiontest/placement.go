@@ -720,8 +720,9 @@ func testRuleCollectionDelete(t *testing.T, s PlacementStore) {
 	wantProjects(t, s, ns.Name, "a", "b", "c", "d")
 
 	// Without the rules that name it, the collection can go.
-	for _, r := range []collection.Rule{rules[0], rules[2]} {
-		if err := s.DeletePlacementRule(t.Context(), ns.Name, r.ID, ns.Fence(), auditFor(ns.Fence())); err != nil {
+	for _, i := range []int{0, 2} {
+		err := s.DeletePlacementRule(t.Context(), ns.Name, rules[i].ID, ns.Fence(), auditFor(ns.Fence()))
+		if err != nil {
 			t.Fatalf("DeletePlacementRule: %v", err)
 		}
 	}

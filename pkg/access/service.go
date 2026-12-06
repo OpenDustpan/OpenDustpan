@@ -777,34 +777,6 @@ const DefaultCollectionName = "default"
 // server makes them with the namespace, so no principal made them.
 const defaultRuleCreator = "@server"
 
-// namespaceDefault builds the default collection and one catch-all placement
-// rule for each tool of ns. The rules hold the creator @server, so a user can
-// tell them from the rules of a person.
-func (s *Service) namespaceDefault(e audit.Entry, ns namespace.Namespace) (*NamespaceDefault, error) {
-	name, err := collection.ParseName(DefaultCollectionName)
-	if err != nil {
-		return nil, fmt.Errorf("default collection name: %w", err)
-	}
-
-	now := s.Now()
-	col := collection.Collection{
-		CreatedAt: now, ID: s.newID("col-"), Ref: collection.Ref{Namespace: ns.Name, Name: name},
-	}
-
-	tools := collection.PlacementTools()
-	rules := make([]collection.Rule, 0, len(tools))
-
-	for i, tool := range tools {
-		rules = append(rules, collection.Rule{
-			CreatedAt: now, ID: s.newID("plr-"), Namespace: ns.Name, Tool: tool,
-			Project: "*", Stack: "*", CollectionID: col.ID, CollectionName: name,
-			CreatedBy: defaultRuleCreator, Position: i + 1,
-		})
-	}
-
-	return &NamespaceDefault{Collection: col, Rules: rules, Entry: e}, nil
-}
-
 // RoleRef returns the audit object of the role id: "role:<id>".
 func RoleRef(id string) string {
 	return "role:" + id
@@ -1113,6 +1085,34 @@ func (s *Service) CheckMove(
 
 		cursor = page.NextCursor
 	}
+}
+
+// namespaceDefault builds the default collection and one catch-all placement
+// rule for each tool of ns. The rules hold the creator @server, so a user can
+// tell them from the rules of a person.
+func (s *Service) namespaceDefault(e audit.Entry, ns namespace.Namespace) (*NamespaceDefault, error) {
+	name, err := collection.ParseName(DefaultCollectionName)
+	if err != nil {
+		return nil, fmt.Errorf("default collection name: %w", err)
+	}
+
+	now := s.Now()
+	col := collection.Collection{
+		CreatedAt: now, ID: s.newID("col-"), Ref: collection.Ref{Namespace: ns.Name, Name: name},
+	}
+
+	tools := collection.PlacementTools()
+	rules := make([]collection.Rule, 0, len(tools))
+
+	for i, tool := range tools {
+		rules = append(rules, collection.Rule{
+			CreatedAt: now, ID: s.newID("plr-"), Namespace: ns.Name, Tool: tool,
+			Project: "*", Stack: "*", CollectionID: col.ID, CollectionName: name,
+			CreatedBy: defaultRuleCreator, Position: i + 1,
+		})
+	}
+
+	return &NamespaceDefault{Collection: col, Rules: rules, Entry: e}, nil
 }
 
 // isSiteAdministrator reports whether the access decision makes caller a
