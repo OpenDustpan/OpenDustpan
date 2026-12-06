@@ -14,7 +14,7 @@ The launcher SHALL take the step user only from the flags `--step-uid` and `--st
 
 ### Requirement: Check of the step user at the start
 
-The launcher SHALL check the step user once, before the handoff. It SHALL refuse UID 0, GID 0 and the UID of the launcher with `ExitUsage`. It SHALL refuse a step user when its effective capability set has no `CAP_SETUID` or no `CAP_SETGID`, with `ExitSandbox`. It SHALL refuse a work directory that the step user cannot search, with `ExitSandbox`. No refusal SHALL fall back to the launcher user.
+The launcher SHALL check the step user once, before the handoff. It SHALL refuse UID 0, GID 0, the UID of the launcher and the GID of the launcher with `ExitUsage`. It SHALL refuse a step user when its effective capability set has no `CAP_SETUID` or no `CAP_SETGID`, with `ExitSandbox`. It SHALL refuse a work directory that the step user cannot search, with `ExitSandbox`. No refusal SHALL fall back to the launcher user.
 
 #### Scenario: step user is user 0
 - **WHEN** the step user is `0:2000`
@@ -23,6 +23,10 @@ The launcher SHALL check the step user once, before the handoff. It SHALL refuse
 #### Scenario: step user is the launcher user
 - **WHEN** the launcher runs as UID 2000 and the step user is `2000:3000`
 - **THEN** the launcher logs `the step user must not be the user of the launcher (2000).` and ends with `ExitUsage`
+
+#### Scenario: step group is the launcher group
+- **WHEN** the launcher runs as `2000:2000` and the step user is `3000:2000`
+- **THEN** the launcher logs `the step group must not be the group of the launcher (2000).` and ends with `ExitUsage` before the handoff
 
 #### Scenario: capability missing
 - **WHEN** the step user is `3000:3000` and the effective set of the launcher has no `CAP_SETGID`
@@ -96,10 +100,18 @@ The session request SHALL carry `stepUser` with the `uid` and the `gid` of a sep
 - **WHEN** a launcher with no step user exchanges its handoff token
 - **THEN** the server writes no audit entry `runner.phase.step-user`
 
-#### Scenario: session request with step user 0
-- **WHEN** a session request carries `"stepUser": {"uid": 0, "gid": 3000}`
-- **THEN** the server answers 400 with error code `invalid` and opens no session
-
 #### Scenario: run as another user than the session
 - **WHEN** the session has the step user `3000:3000` and a step end carries `"runAs": {"uid": 3001, "gid": 3000}`
 - **THEN** the server answers 400 with error code `invalid`, stores no step end, and writes `runner.step.end-refused` with outcome denied
+
+### Requirement: Audit of a refused step user
+
+The server SHALL write the audit entry `runner.session.refused` with outcome denied for each session request whose `stepUser` it refuses. The reason SHALL be `step-user-invalid` for a `uid` or `gid` of 0. The reason SHALL be `step-user-range` for a `uid` or `gid` that is not a whole number from 0 to 2^32-1.
+
+#### Scenario: session request with step user 0
+- **WHEN** a session request carries `"stepUser": {"uid": 0, "gid": 3000}`
+- **THEN** the server answers 400 with error code `invalid`, opens no session, and writes `runner.session.refused` with outcome denied and reason `step-user-invalid`
+
+#### Scenario: session request with a step user out of range
+- **WHEN** a session request carries `"stepUser": {"uid": 4294967296, "gid": 3000}`
+- **THEN** the server answers 400 with error code `invalid`, opens no session, and writes `runner.session.refused` with outcome denied and reason `step-user-range`

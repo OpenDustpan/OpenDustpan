@@ -18,7 +18,7 @@ The change `launcher-namespace-sweep` gates its part 2 (the sweep helper and the
 
 The user path this change must make work:
 
-1. **Coordinator.** The operator configures the step user for the pool on a Firecracker or gVisor place. The coordinator starts `dustpan-launcher run` with `--step-uid` and `--step-gid` (Q1).
+1. **Coordinator.** The operator configures the step user for the pool on a Firecracker or gVisor place. The coordinator starts `dustpan-launcher run` with `--step-uid` and `--step-gid` (Q1). No Firecracker or gVisor coordinator code on main sets these flags. The follow-up change `launcher-coordinator-step-user` does it.
 2. **Launcher start.** The launcher checks the step user before the handoff. It logs one line with the effective step user, or with the reason that the steps run as the launcher user.
 3. **Each step.** The launcher creates the directories of the step with the step user as owner. Then it starts the step with a `Credential` of that user and group.
 4. **API.** The step record shows the user ID and the group ID that the step ran as (`curl` command in the guide).
@@ -30,6 +30,7 @@ Errors the person may hit, and the one command that helps:
 | --- | --- | --- |
 | Step user is UID 0 or GID 0. | The launcher ends with `ExitUsage` before the handoff and logs `the step user must not be user 0 or group 0.` | `dustpan-launcher run --help` |
 | Step user is the user of the launcher. | The launcher ends with `ExitUsage` and logs `the step user must not be the user of the launcher (<uid>).` | `id -u` in the image |
+| Step group is the group of the launcher. | The launcher ends with `ExitUsage` and logs `the step group must not be the group of the launcher (<gid>).` | `id -g` in the image |
 | Step user set, but the launcher has no `CAP_SETUID` or `CAP_SETGID`. | The launcher ends with `ExitSandbox` and logs `the launcher cannot run steps as user <uid>: capability <name> is missing.` | `grep Cap /proc/self/status` in the image |
 | The work directory is not searchable by the step user. | The launcher ends with `ExitSandbox` and logs `the step user <uid> cannot reach the work directory <path>.` | `ls -ld <path>` |
 | A step directory has the wrong owner after its creation. | The step does not start. The step end gives the reason `the step directory has owner <uid>, not the step user <uid>.` | `curl` of the job, in the guide |
@@ -37,12 +38,12 @@ Errors the person may hit, and the one command that helps:
 ## What Changes
 
 - The launcher gets the step user from the flags `--step-uid` and `--step-gid` of `run`, which the coordinator sets (Q1). With no step user, the steps run as the launcher user, as today, and the launcher logs that.
-- The launcher checks the step user at its start: not 0, not the launcher user, and the launcher has `CAP_SETUID` and `CAP_SETGID`. A failed check ends the launcher before the handoff, with `ExitUsage` or `ExitSandbox` (Q8). No new exit code.
+- The launcher checks the step user at its start: not 0, not the launcher user and not the launcher group. The launcher must have `CAP_SETUID` and `CAP_SETGID`. A failed check ends the launcher before the handoff, with `ExitUsage` or `ExitSandbox` (Q8). No new exit code.
 - An unexported type `stepIdentity` in `pkg/launcher/run` holds the checked step user. Only its constructor makes a value. The phase run holds no other user or group.
 - `command` sets `SysProcAttr.Credential` from `stepIdentity`, with no supplementary groups (Q3).
 - `prepareDirs` and the step directory code create each directory and set its owner from `stepIdentity` with `fchown`. Then they check the owner and the mode with `fstat`.
 - The step end carries the user ID and the group ID of the step (`runAs`). The server stores them on the step record and shows them in the job API (Q7).
-- The session request carries the step user, or none. The server writes one audit entry `runner.phase.step-user` for each phase that runs steps as a step user (Q7).
+- The session request carries the step user, or none. The server writes one audit entry `runner.phase.step-user` for each phase that runs steps as a step user (Q7). A refused `stepUser` gives the audit entry `runner.session.refused` with a reason (Q7).
 - The guide and the coordinators set a step user only in Firecracker and gVisor (Q2, Q6).
 - The NEW guide `docs/guides/runner-step-user.md` and an e2e step.
 
@@ -52,11 +53,13 @@ Not in this change:
 - A step user on Kubernetes. ADR 136 decision 2 does not change (Q2).
 - A step user in the `process` sandbox (Q6).
 - The sweep helper. It is part 2 of `launcher-namespace-sweep`.
+- The code of the Firecracker and gVisor coordinators that passes `--step-uid` and `--step-gid`. No change in `openspec/changes` owns these coordinators. The NEW follow-up change `launcher-coordinator-step-user` does it (lead, 2026-12-06).
 
 ## Depends on
 
 - `130-138-launcher-steps-execution` (the step records and the step end).
 - Nothing else. Part 2 of `launcher-namespace-sweep` and the change `launcher-helper-socket` depend on this change.
+- Follow-up dependency (lead, 2026-12-06): the NEW change `launcher-coordinator-step-user`. It makes the Firecracker and gVisor coordinators pass `--step-uid` and `--step-gid`. It depends on this change. Until it lands, no step runs as a step user in production (task 4.1).
 
 ## Usability
 
@@ -81,7 +84,7 @@ Quotes are from `docs/adr/` on main at 03ca83c2b. "Current rule" is from `docs/a
 
 **ADR 137: The machine coordinator.** Changed by: ADR 139 (decision 4), ADR 330 (decision 6). Decision 2 (owner): "`process`: a child process in its own Linux namespaces (user, mount, PID, ...)". A second user ID in a user namespace needs a mapping of more than one ID. This change sets no step user in `process` (Q6). No conflict.
 
-**ADR 250: Defense in depth for security code** (owner). Changed by: ADR 382 (decision 3), ADR 396 (decision 5). Decision 3: "Fail closed and record: an unknown value, a parse error, missing configuration or a dependency error means deny. Every denial and every use of a privilege goes to the audit log." The checks of this change fail closed. The `runAs` field of each step and one audit entry `runner.phase.step-user` for each phase record the use of `CAP_SETUID` (Q7).
+**ADR 250: Defense in depth for security code** (owner). Changed by: ADR 382 (decision 3), ADR 396 (decision 5). Decision 3: "Fail closed and record: an unknown value, a parse error, missing configuration or a dependency error means deny. Every denial and every use of a privilege goes to the audit log." The checks of this change fail closed. A refused `stepUser` writes `runner.session.refused` with its reason. The `runAs` field of each step and one audit entry `runner.phase.step-user` for each phase record the use of `CAP_SETUID` (Q7).
 
 **ADR 414: The launcher sweeps the processes of a step, with no cgroup.** Not changed by another ADR. "The launcher starts it with the `CAP_SETUID` and `CAP_SETGID` that ADR 134 decision 11 already needs." No conflict: this change gives the step user that the helper uses.
 
@@ -97,8 +100,8 @@ Open questions: none. The lead answered Q1 to Q8 on 2026-12-06. Each answer is b
 - **Q4. The owner of the home and the temporary directory.** Answer (lead, 2026-12-06): the step user and its group, with mode 0700, as the checkout.
 - **Q5. Which change writes the credential files, the helper socket and the peer check.** Answer (lead, 2026-12-06): the separate change `launcher-helper-socket`. It holds the profile credential files, the helper socket server and the peer UID check. It comes after this change. This change does not hold them.
 - **Q6. The `process` sandbox.** Answer (lead, 2026-12-06): no step user in `process` for now. The guide says so.
-- **Q7. The record of the privilege use.** Answer (lead, 2026-12-06): the `runAs` field of each step, plus one audit entry for each phase. The server writes `runner.phase.step-user` at the session exchange of a phase that names a step user.
-- **Q8. The refused values and the exit codes.** Answer (lead, 2026-12-06): refuse UID 0, GID 0 and the launcher UID. An invalid step user ends the launcher with `ExitUsage`. A missing capability, or a work directory that the step user cannot reach, ends it with `ExitSandbox`. No new exit code. The rule does not refuse a step GID equal to the launcher GID. The directories of the launcher have mode 0700, so the group gets no access.
+- **Q7. The record of the privilege use.** Answer (lead, 2026-12-06): the `runAs` field of each step, plus one audit entry for each phase. The server writes `runner.phase.step-user` at the session exchange of a phase that names a step user. A refused session exchange writes `runner.session.refused` with a reason field, so one action covers all session refusals (lead, 2026-12-06). The new reasons are `step-user-invalid` (UID 0 or GID 0) and `step-user-range` (not a whole number from 0 to 2^32-1). The existing reasons of the upload check stay the same.
+- **Q8. The refused values and the exit codes.** Answer (lead, 2026-12-06): refuse UID 0, GID 0, the launcher UID and the launcher GID (lead, 2026-12-06). An invalid step user ends the launcher with `ExitUsage`. A missing capability, or a work directory that the step user cannot reach, ends it with `ExitSandbox`. No new exit code. A step GID equal to the launcher GID ends the launcher with `ExitUsage` (lead, 2026-12-06). Then no file of the launcher group is open to a step.
 
 Considered and answered:
 
