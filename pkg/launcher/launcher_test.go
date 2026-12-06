@@ -491,3 +491,50 @@ func TestParseSelectsTheStepChildByName(t *testing.T) {
 		t.Fatalf("Parse by mode argument error = %v, want ErrUsage", err)
 	}
 }
+
+// TestParseRefusesALongSecretsDir checks the limit of the memory volume
+// directory, and that the limit follows from the shared constants.
+//
+// Removal test: remove the check, and the row of 56 bytes passes.
+func TestParseRefusesALongSecretsDir(t *testing.T) {
+	t.Parallel()
+
+	if launcher.SocketFixedBytes != 52 || launcher.MaxSecretsDirBytes != 55 {
+		t.Fatalf("budget = %d fixed and %d volume bytes, want 52 and 55",
+			launcher.SocketFixedBytes, launcher.MaxSecretsDirBytes)
+	}
+
+	tests := []struct {
+		name    string
+		bytes   int
+		wantErr bool
+	}{
+		{"the limit passes", launcher.MaxSecretsDirBytes, false},
+		{"one byte more", launcher.MaxSecretsDirBytes + 1, true},
+		{"a long path", 4096, true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := "/" + strings.Repeat("a", tt.bytes-1)
+			_, err := launcher.Parse([]string{
+				"/dustpan/bin/dustpan-launcher", "run", "--server", server, "--handoff", "stdin",
+				"--secrets-dir", dir,
+			})
+
+			if tt.wantErr && !errors.Is(err, launcher.ErrSecretsDirLong) {
+				t.Fatalf("Parse error = %v, want ErrSecretsDirLong", err)
+			}
+
+			if tt.wantErr && !errors.Is(err, launcher.ErrUsage) {
+				t.Fatalf("Parse error = %v, want ErrUsage", err)
+			}
+
+			if !tt.wantErr && err != nil {
+				t.Fatalf("Parse error = %v, want none", err)
+			}
+		})
+	}
+}

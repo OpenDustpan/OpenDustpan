@@ -252,6 +252,10 @@ func runArgs(flags map[string]string) (Args, error) {
 		a.SecretsDir = DefaultSecretsDir
 	}
 
+	if err := checkSecretsDir(a.SecretsDir); err != nil {
+		return Args{}, err
+	}
+
 	if flags["--dest"] != "" {
 		return Args{}, fmt.Errorf("%w: flag --dest is for mode %s only", ErrUsage, ModeCopy)
 	}
