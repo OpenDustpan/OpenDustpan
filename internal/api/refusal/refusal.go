@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -62,6 +63,11 @@ const (
 	ReasonFailed = "authorization failed"
 )
 
+// MaxCodeBytes bounds the code of a KeyHint in the key of the limiter. Record cuts
+// a longer code to this length, so two codes that share their first MaxCodeBytes
+// bytes share a key. A caller keeps each of its codes at most this long.
+const MaxCodeBytes = 64
+
 // unknownScope is the scope in the key of the limiter for a namespace that does
 // not exist. A caller can name any namespace, so all such names count as one.
 const unknownScope = "@unknown"
@@ -107,6 +113,25 @@ type Denial struct {
 	// window of the limiter of the Recorder. A caller uses one window for each
 	// action and object kind.
 	Window time.Duration
+}
+
+// KeyHint changes the key of the limiter of one refusal. The zero value keeps
+// the key that Record has always used: the subject, the action, the kind of
+// the object and the scope.
+type KeyHint struct {
+	// Code is a fixed code for the cause of the refusal. It is part of the key,
+	// so refusals with different causes never share an entry: a flood of one
+	// cause cannot hide another one in the same window. The caller takes the
+	// code from a small set that its code fixes, and never from a request. Record
+	// cuts it to a bounded length in any case.
+	Code string
+	// ByClient makes the client the principal of the key, in place of the
+	// subject. A refusal of a caller that no credential verified has the same
+	// subject for every client, so one client that floods the route would use the
+	// entry of all others. An IPv4 client is its address. An IPv6 client is its
+	// /64 prefix: one network of that size has 2^64 addresses, and a flood from
+	// it must not open a key for each one. The text is cleaned and bounded.
+	ByClient bool
 }
 
 // WithLimiter sets the limiter and returns r. The default is a limiter with
@@ -208,7 +233,17 @@ func ReasonFor(err error) string {
 // the text and the handling of a failed append are the same as for Authorize.
 // Record never returns an error: the caller returns its own refusal.
 func (r *Recorder) Record(ctx context.Context, req *http.Request, p identity.Principal, d Denial) {
-	action, obj := d.Action, d.Object
+	r.RecordKeyed(ctx, req, p, d, KeyHint{Code: "", ByClient: false})
+}
+
+// RecordKeyed is Record with a hint for the key of the limiter. The limit is
+// per key, so a caller whose refusals have several causes, or whose subject is
+// the same for every client, gives the hint that keeps one cause or one client
+// from using up the entry of another.
+func (r *Recorder) RecordKeyed(
+	ctx context.Context, req *http.Request, p identity.Principal, d Denial, hint KeyHint,
+) {
+	obj := d.Object
 
 	// A guest has no subject. The adapters authenticate a caller before they
 	// check its routes, so a guest reaches here only through a bug, and it
@@ -230,14 +265,8 @@ func (r *Recorder) Record(ctx context.Context, req *http.Request, p identity.Pri
 	}
 
 	target := r.resolve(ctx, scope)
-	subject := Clean(p.Subject, maxSubjectBytes)
-
-	decision := r.limiter.AllowWindow(denylimit.Key{
-		Principal: subject,
-		Action:    string(action),
-		Kind:      r.keyKind(obj),
-		Scope:     target.key,
-	}, d.Window)
+	key := r.limiterKey(req, p, d, hint, target)
+	decision := r.limiter.AllowWindow(key, d.Window)
 
 	// The counts of earlier windows go out after the entry of this refusal,
 	// so a slow store cannot use up the time of that entry.
@@ -248,7 +277,9 @@ func (r *Recorder) Record(ctx context.Context, req *http.Request, p identity.Pri
 	}
 
 	if decision.Overflow {
-		r.write(ctx, overflowEntry(decision.Suppressed))
+		if !r.write(ctx, overflowEntry(decision.Suppressed)) {
+			r.limiter.Release(key, decision)
+		}
 
 		return
 	}
@@ -256,7 +287,40 @@ func (r *Recorder) Record(ctx context.Context, req *http.Request, p identity.Pri
 	entry := deniedEntry(ctx, req, p, d, scope)
 	entry.Reason = reasonOf(req, d, decision.Suppressed)
 
-	r.writeTarget(ctx, target, entry)
+	if !r.writeTarget(ctx, target, entry) {
+		// Give the write back, so the next refusal of this key writes an entry
+		// and a failed append never hides the refusals of its window.
+		r.limiter.Release(key, decision)
+	}
+}
+
+// ipv6KeyBits is the length of the prefix that the key of an IPv6 client holds.
+const ipv6KeyBits = 64
+
+// clientKey returns the text of the client of the key: an IPv4 address in full,
+// an IPv6 address as its /64 prefix, and for an address that does not parse the
+// cleaned and bounded text. addr is the answer of clientip.String.
+func clientKey(addr string) string {
+	parsed, err := netip.ParseAddr(addr)
+	if err != nil {
+		return Clean(addr, maxSubjectBytes)
+	}
+
+	// Defense in depth: clientip.Of already reads an IPv4-mapped address as its
+	// IPv4 address. This line stays so that an address from another source
+	// cannot reach the prefix step in mapped form: every mapped IPv4 client
+	// would then share the one key ::/64. It does not rely on clientip.Of.
+	parsed = parsed.Unmap()
+	if parsed.Is4() {
+		return parsed.String()
+	}
+
+	prefix, err := parsed.Prefix(ipv6KeyBits)
+	if err != nil {
+		return Clean(addr, maxSubjectBytes)
+	}
+
+	return prefix.String()
 }
 
 // Flush writes the counts that the limiter still holds, as entries of their
@@ -265,6 +329,23 @@ func (r *Recorder) Record(ctx context.Context, req *http.Request, p identity.Pri
 // ctx is done.
 func (r *Recorder) Flush(ctx context.Context) {
 	r.writeAll(ctx, flushEntries(r.limiter.Drain()))
+}
+
+// limiterKey returns the key of the limiter for one refusal.
+func (r *Recorder) limiterKey(
+	req *http.Request, p identity.Principal, d Denial, hint KeyHint, t target,
+) denylimit.Key {
+	principal := Clean(p.Subject, maxSubjectBytes)
+	if hint.ByClient {
+		principal = clientKey(clientip.String(req))
+	}
+
+	kind := r.keyKind(d.Object)
+	if hint.Code != "" {
+		kind += ":" + Clean(hint.Code, MaxCodeBytes)
+	}
+
+	return denylimit.Key{Principal: principal, Action: string(d.Action), Kind: kind, Scope: t.key}
 }
 
 // flushAfter writes the entries that carry the counts of pending, with a
@@ -288,6 +369,8 @@ func (r *Recorder) writeAll(ctx context.Context, entries []audit.Entry) {
 			return
 		}
 
+		// A failed append is logged and counted by write. The flush has no
+		// decision of the limiter to give back.
 		r.write(ctx, entries[i])
 	}
 }
@@ -328,17 +411,22 @@ func (r *Recorder) resolve(ctx context.Context, scope namespace.Name) target {
 	return t
 }
 
-// writeTarget appends entry in the scope that resolve found.
-func (r *Recorder) writeTarget(ctx context.Context, t target, entry audit.Entry) {
+// writeTarget appends entry in the scope that resolve found. It reports
+// whether the append worked; it logged and counted a failure.
+func (r *Recorder) writeTarget(ctx context.Context, t target, entry audit.Entry) bool {
 	switch {
 	case t.unknown:
-		r.write(ctx, unknownEntry(entry))
+		return r.write(ctx, unknownEntry(entry))
 	case t.ns != nil:
 		if _, err := r.store.Append(ctx, t.ns.Fence(), entry); err != nil {
 			r.fail(ctx, fmt.Errorf("append entry: %w", err))
+
+			return false
 		}
+
+		return true
 	default:
-		r.write(ctx, entry)
+		return r.write(ctx, entry)
 	}
 }
 
@@ -352,11 +440,16 @@ func unknownEntry(entry audit.Entry) audit.Entry {
 	return entry
 }
 
-// write appends entry in its scope, and logs and counts a failure.
-func (r *Recorder) write(ctx context.Context, entry audit.Entry) {
+// write appends entry in its scope, and logs and counts a failure. It reports
+// whether the append worked.
+func (r *Recorder) write(ctx context.Context, entry audit.Entry) bool {
 	if err := r.append(ctx, entry); err != nil {
 		r.fail(ctx, err)
+
+		return false
 	}
+
+	return true
 }
 
 // fail logs and counts an append that failed.

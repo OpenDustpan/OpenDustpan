@@ -464,9 +464,11 @@ func (h *Handler) recordUnauthenticatedPlugin(ctx context.Context, r *http.Reque
 
 	guest.Subject = anonymousSubject
 
-	h.guard.Record(ctx, r, guest, refusal.Denial{
+	// Every anonymous caller has the one subject, so the limiter keys the entry
+	// by the client address. One client cannot hide the refusal of another.
+	h.guard.RecordKeyed(ctx, r, guest, refusal.Denial{
 		Action: action, Object: obj, Reason: reason, ReasonWithin: nil, Window: 0,
-	})
+	}, refusal.KeyHint{Code: "", ByClient: true})
 }
 
 // The fixed reasons of the audit entry of a plugin request with no valid token.

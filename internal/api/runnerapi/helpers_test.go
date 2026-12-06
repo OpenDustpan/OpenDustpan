@@ -394,6 +394,10 @@ type serveOptions struct {
 	mutate func(cfg *runnerapi.Config)
 }
 
+// testClientHeader is the header with which a test gives the source address of
+// a request to the test server.
+const testClientHeader = "X-Test-Client-Address"
+
 // serve returns a handler over s on a test server. Two calls with the stores
 // of two instances of one installation give two replicas of the server.
 func serve(t *testing.T, s stores, opts serveOptions) (*runnerapi.Handler, *httptest.Server, *opsClaimer) {
@@ -423,7 +427,16 @@ func serve(t *testing.T, s stores, opts serveOptions) (*runnerapi.Handler, *http
 	mux.Handle("/api/dustpan/v1/", pools)
 	mux.Handle("/", h)
 
-	srv := httptest.NewServer(mux)
+	// A test sets the source address of a request with the header of
+	// testClientHeader, because a client of the test server always comes from
+	// the loopback address.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if addr := r.Header.Get(testClientHeader); addr != "" {
+			r.RemoteAddr = addr
+		}
+
+		mux.ServeHTTP(w, r)
+	}))
 	t.Cleanup(srv.Close)
 
 	return h, srv, claimer

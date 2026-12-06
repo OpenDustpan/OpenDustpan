@@ -301,10 +301,12 @@ func (h *Handler) denyHost(w http.ResponseWriter, r *http.Request) {
 
 	gate.Subject = registryHostGateSubject
 
-	h.guard.Record(ctx, r, gate, refusal.Denial{
+	// Every client has the one gate subject, so the limiter keys the entry by
+	// the client address. One client cannot hide the refusal of another.
+	h.guard.RecordKeyed(ctx, r, gate, refusal.Denial{
 		Action: identity.ActionRegistryRead, Object: obj, Reason: "request for another host",
 		ReasonWithin: nil, Window: 0,
-	})
+	}, refusal.KeyHint{Code: "", ByClient: true})
 
 	h.registryNotFound(ctx, w)
 }
