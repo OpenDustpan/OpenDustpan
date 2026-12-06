@@ -26,6 +26,7 @@ Errors the person may hit, and the one command that helps:
 | The store cannot write the delete and the notice in one transaction. | The delete is not stored. The answer is 500 with the code `principal.break-glass-notice-unavailable`. The audit log records the refused delete. | `GET /api/server/principals/{id}` |
 | The caller has an empty kind and is not the bootstrap token, or the record of the caller is deleted. | The delete is not stored. The answer is 500 with the code `principal.break-glass-notice-refused`. The audit log records the refused delete. | `GET /api/server/principals/{id}` |
 | The installation is in maintenance mode. | The delete is not stored. The answer is 503 with the code `maintenance.in-maintenance` (main). The audit log records the refused delete. | `POST /api/server/principals/{id}/disable` |
+| A failover moved the namespace during the delete, so the fence is stale. | The delete is not stored. The answer is 409 with the code `namespace.fenced`. The audit log records the refused delete with the reason `namespace.fenced`. | `GET /api/server/namespaces/{namespace}/principals` |
 | The account is in another namespace than the route. | The delete is not stored. The answer is 404. The audit log records the refused delete. | `GET /api/server/namespaces/{namespace}/principals` |
 
 ## What Changes
@@ -56,7 +57,12 @@ Depends on:
 
 - break-glass-disable-notice
 - PR #4775 (branch `pm/break-glass-disable-notice-wiring`). It adds to break-glass-disable-notice the names that this change uses: the port `BreakGlassNoticeStore`, `DisableBreakGlass`, `DisableBreakGlassWithNotice`, and the errors `ErrNotBreakGlass`, `ErrBreakGlassNeedsNotice`, `ErrBreakGlassNoticeFailed`, `ErrBreakGlassNoticeUnavailable` and `ErrBreakGlassActorRefused` with their codes. On 2026-12-06 (main d1b4b37f1), PR #4775 is open, and main has none of these names. Merge order: PR #4775, then PR #4789. The build of this change starts only after the code of break-glass-disable-notice is on main (task 0.1).
-- PR #4814 (Fixes #4804). It moves the plain `DeleteNamespacePrincipal` of PostgreSQL to `inLockedFencedAuditedTx`, and its conformance row deletes a break-glass person with that plain delete. On 2026-12-06 (main d1b4b37f1), PR #4814 is open, and on main `DeleteNamespacePrincipal` (`internal/store/postgres/principals_namespace.go:63`) runs in `inFencedAuditedTx`. Merge order: PR #4814 before the build of this change. Task 0.5 confirms it. Task 1.7 then moves its row to `DeleteNamespaceBreakGlassWithNotice`. Task 1.2a defines its own barrier.
+- PR #4814 (Fixes #4804). It moves the plain `DeleteNamespacePrincipal` of PostgreSQL to `inLockedFencedAuditedTx`, and its conformance row deletes a break-glass person with that plain delete. On 2026-12-06 (main d1b4b37f1), PR #4814 is open, and on main `DeleteNamespacePrincipal` (`internal/store/postgres/principals_namespace.go:63`) runs in `inFencedAuditedTx`. Merge order: PR #4814 before the build of this change. Task 0.5 confirms it. Task 1.7 then moves its row to `DeleteNamespaceBreakGlassWithNotice` and `DisableBreakGlassWithNotice`. Task 1.2a uses `principaltest.RunParallelWrites` of PR #4814 with the PostgreSQL `WriteHolder`, in this order:
+  1. `HoldAuditWrites` holds `audit_entries` in EXCLUSIVE MODE.
+  2. `WaitForLockWaiters(t, 2)` waits, with a limit of 1 minute and `t.Fatalf` on timeout.
+  3. The release of the lock comes before `wg.Wait`.
+
+  With the fix, the first writer waits on the lock of `audit_entries`. The second writer waits on the lock of @server (`pg_advisory_xact_lock(418581342580)`). Without the lock of @server on the namespace delete, both writers wait on `audit_entries`. Both commit, and the row fails with "0 refused". This failure holds only while `DisableBreakGlassWithNotice` does not lock the namespace row.
 
 ## Usability
 
