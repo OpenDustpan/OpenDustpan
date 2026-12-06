@@ -89,8 +89,10 @@ func runCollectionCommandsOnStore(t *testing.T, tofuCLI e2e.Install, store e2e.S
 
 	// The harness made its own namespace with a rule, so this test makes a
 	// namespace of its own, as the guide makes "acme" with `namespace create`.
+	// It opts out of the default placement, so the server holds no placement
+	// rule for it before the steps add one.
 	status, answer, err := env.ServerAPIStatus(ctx, http.MethodPost,
-		"/api/server/namespaces", `{"name":"`+ns+`"}`)
+		"/api/server/namespaces", `{"name":"`+ns+`","defaultPlacement":false}`)
 	if err != nil || status != http.StatusCreated {
 		t.Fatalf("create the namespace: status %d, %v (%s)", status, err, answer)
 	}

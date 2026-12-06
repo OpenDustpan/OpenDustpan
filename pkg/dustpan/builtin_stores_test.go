@@ -149,7 +149,9 @@ func TestOpenStoreWithBuiltinStore(t *testing.T) {
 func runStackUpdateAndStateWrite(t *testing.T, f fixture) {
 	t.Helper()
 
-	status, body := serveServerAPI(t, f, http.MethodPost, "/api/server/namespaces", `{"name":"acme"}`)
+	// The seed opts out of the default placement and sets it itself.
+	status, body := serveServerAPI(t, f, http.MethodPost, "/api/server/namespaces",
+		`{"name":"acme","defaultPlacement":false}`)
 	if status != http.StatusCreated {
 		t.Fatalf("create namespace: status %d, body %s", status, body)
 	}

@@ -6,6 +6,9 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -85,8 +88,11 @@ func runPlacementRuleAPIOnStore(t *testing.T, cli e2e.Install, store e2e.Store) 
 
 	checkReady(ctx, t, env)
 
+	// The rule routes steps opt out of the default placement: they make their
+	// own rules and check their count.
 	principalCall(ctx, t, env, principalStep{
-		http.MethodPost, "/api/server/namespaces", `{"name":"` + placementNamespace + `"}`, http.StatusCreated,
+		http.MethodPost, "/api/server/namespaces",
+		`{"name":"` + placementNamespace + `","defaultPlacement":false}`, http.StatusCreated,
 	}, nil)
 
 	// A rule names a collection that exists.
@@ -539,12 +545,14 @@ func TestPlacement(t *testing.T) {
 }
 
 // placementSetup makes the namespace of the placement steps with the
-// collections in collections.
+// collections in collections. The namespace opts out of the default
+// placement, because the steps make their own rules.
 func placementSetup(ctx context.Context, t *testing.T, env *e2e.Env, collections ...string) {
 	t.Helper()
 
 	principalCall(ctx, t, env, principalStep{
-		http.MethodPost, "/api/server/namespaces", `{"name":"` + placementNamespace + `"}`, http.StatusCreated,
+		http.MethodPost, "/api/server/namespaces",
+		`{"name":"` + placementNamespace + `","defaultPlacement":false}`, http.StatusCreated,
 	}, nil)
 
 	for _, name := range collections {
@@ -641,4 +649,316 @@ func placementPulumiRefused(ctx context.Context, t *testing.T, env *e2e.Env) {
 	if got, found := placementCollectionOf(ctx, t, env, "dev"); found {
 		t.Fatalf("the refused stack exists in collection %q, want no unit", got)
 	}
+}
+
+// placementDefaultNames are the two namespaces of the default steps: one with
+// the default placement and one that opts out.
+const (
+	placementDefaultName   = "placed"
+	placementOptOutName    = "placed-strict"
+	placementDefaultLoader = "placed-developer"
+)
+
+// placementRefList is the part of the unit list that the default steps read.
+type placementRefList struct {
+	Units []placementUnit `json:"units"`
+}
+
+// placementRefCollection returns the collection of the unit reference, and
+// false when the namespace holds no such unit.
+func placementRefCollection(ctx context.Context, t *testing.T, env *e2e.Env, ns, reference string) (string, bool) {
+	t.Helper()
+
+	var doc placementRefList
+
+	body := placementCall(ctx, t, env, principalStep{
+		http.MethodGet, "/api/dustpan/v1/namespaces/" + ns + "/units", "", http.StatusOK,
+	})
+	if err := json.Unmarshal([]byte(body), &doc); err != nil {
+		t.Fatalf("decode the unit list %s: %v", body, err)
+	}
+
+	for _, u := range doc.Units {
+		if u.Reference == reference {
+			return u.Collection, true
+		}
+	}
+
+	return "", false
+}
+
+// TestPlacementDefault proves the default placement of a new namespace with
+// the real CLIs on each store: the namespace create route stores the
+// collection default and the catch-all rules unless the request opts out, a
+// "pulumi stack init" lands in the default, the TFE project path places a
+// workspace in the collection that the project names, and the opt-out holds
+// no collection and no rule, so a stack there is refused.
+func TestPlacementDefault(t *testing.T) {
+	t.Parallel()
+
+	fetcher := sharedFetcher(t)
+
+	databases, err := e2e.Databases()
+	if err != nil {
+		t.Fatalf("stores: %v", err)
+	}
+
+	installCtx, cancel := context.WithTimeout(t.Context(), installLimit)
+	t.Cleanup(cancel)
+
+	pulumiVersion, tofuVersion := e2e.Pulumi().Single(), e2e.OpenTofu().Single()
+	if pulumiVersion == "" || tofuVersion == "" {
+		t.Fatal("each tool needs at least one version in its matrix")
+	}
+
+	pulumiCLI, err := fetcher.Install(installCtx, e2e.Pulumi(), pulumiVersion)
+	if err != nil {
+		t.Fatalf("install the Pulumi CLI: %v", err)
+	}
+
+	tofuCLI, err := fetcher.Install(installCtx, e2e.OpenTofu(), tofuVersion)
+	if err != nil {
+		t.Fatalf("install OpenTofu: %v", err)
+	}
+
+	for _, db := range databases {
+		t.Run(string(db), func(t *testing.T) {
+			t.Parallel()
+
+			if db == e2e.StorePostgres && e2e.PostgresURL() == "" {
+				t.Skip("set DUSTPAN_TEST_POSTGRES_URL to run the PostgreSQL suite")
+			}
+
+			ctx := t.Context()
+			env := e2e.NewEnv(ctx, t, pulumiCLI, db)
+
+			checkReady(ctx, t, env)
+			placementDefaultOnStore(ctx, t, env, pulumiCLI, tofuCLI)
+		})
+	}
+}
+
+// placementDefaultOnStore runs the default steps on one store.
+func placementDefaultOnStore(ctx context.Context, t *testing.T, env *e2e.Env, pulumiCLI, tofuCLI e2e.Install) {
+	t.Helper()
+
+	defID := placementSetupDefault(ctx, t, env)
+	developer := placementDeveloper(ctx, t, env, placementDefaultName)
+	env.Step(ctx, t, step("login", contains(env.URL), "login"))
+
+	placementCheckStack(ctx, t, env, pulumiCLI, developer)
+	placementCheckProject(ctx, t, env, developer, tofuCLI)
+	placementCheckStrict(ctx, t, env, pulumiCLI)
+	_ = defID
+}
+
+// placementSetupDefault makes the namespace with the default and checks the
+// collection and the catch-all rules. It answers the ID of default.
+func placementSetupDefault(ctx context.Context, t *testing.T, env *e2e.Env) string {
+	t.Helper()
+
+	principalCall(ctx, t, env, principalStep{
+		http.MethodPost, "/api/server/namespaces", `{"name":"` + placementDefaultName + `"}`, http.StatusCreated,
+	}, nil)
+
+	var def struct {
+		ID string `json:"id"`
+	}
+	defBody := placementCall(ctx, t, env, principalStep{
+		http.MethodGet, placementBaseOf(placementDefaultName) + "/collections/default", "", http.StatusOK,
+	})
+	decodeErr := json.Unmarshal([]byte(defBody), &def)
+	if decodeErr != nil || !strings.HasPrefix(def.ID, "col-") {
+		t.Fatalf("the collection default = %s (%v), want a col- ID", defBody, decodeErr)
+	}
+
+	rules := placementListOf(ctx, t, env, placementDefaultName)
+	if len(rules) != 2 {
+		t.Fatalf("the default namespace holds %d placement rules, want one per tool", len(rules))
+	}
+
+	for i, tool := range []string{"pulumi", "opentofu"} {
+		if rules[i].Stack != "*" || rules[i].CollectionID != def.ID || rules[i].Position != i+1 {
+			t.Fatalf("default rule %d = %+v, want the %s catch-all naming %s", i+1, rules[i], tool, def.ID)
+		}
+	}
+
+	return def.ID
+}
+
+// placementCheckStack runs pulumi stack init with the developer token and
+// checks that the default places the stack.
+func placementCheckStack(
+	ctx context.Context, t *testing.T, env *e2e.Env, pulumiCLI e2e.Install, developer struct{ token string },
+) {
+	t.Helper()
+
+	res, err := env.RunAs(ctx, pulumiCLI, env.ProjectDir(),
+		[]string{"PULUMI_ACCESS_TOKEN=" + developer.token},
+		"stack", "init", placementDefaultName+"/"+e2e.Project+"/dev", "--no-select")
+	if err != nil {
+		t.Fatalf("pulumi stack init dev: %v", err)
+	}
+	if res.ExitCode != 0 {
+		t.Fatalf("pulumi stack init dev exits %d:\n%s\n%s", res.ExitCode, res.Stdout, res.Stderr)
+	}
+
+	got, found := placementRefCollection(ctx, t, env, placementDefaultName,
+		"pulumi:"+placementDefaultName+"/"+e2e.Project+"/dev")
+	if !found || got != "default" {
+		t.Fatalf("stack dev is in collection %q (found %t), want default", got, found)
+	}
+}
+
+// placementCheckProject runs the TFE project path: a workspace create that
+// names a project goes into the collection that the project names, and tofu
+// init of that workspace passes.
+func placementCheckProject(
+	ctx context.Context, t *testing.T, env *e2e.Env, developer struct{ token string }, tofuCLI e2e.Install,
+) {
+	t.Helper()
+
+	principalCall(ctx, t, env, principalStep{
+		http.MethodPost, placementBaseOf(placementDefaultName) + "/collections", collectionBody(t, "payments"),
+		http.StatusCreated,
+	}, nil)
+
+	status, body, err := env.TFEStatus(ctx, developer.token, http.MethodPost,
+		"/api/v2/organizations/"+placementDefaultName+"/workspaces",
+		`{"data":{"type":"workspaces","attributes":{"name":"payments-web","project":"payments"}}}`)
+	if err != nil || status != http.StatusCreated {
+		t.Fatalf("workspace create with project = %d, %v (%s); want 201", status, err, body)
+	}
+
+	got, found := placementRefCollection(
+		ctx,
+		t,
+		env,
+		placementDefaultName,
+		"opentofu:"+placementDefaultName+"/payments-web",
+	)
+	if !found || got != "payments" {
+		t.Fatalf("workspace payments-web is in collection %q (found %t), want payments", got, found)
+	}
+
+	dir := env.TofuDirWithToken(t, developer.token)
+	writeErr := os.WriteFile(filepath.Join(dir, "main.tf"),
+		[]byte(tofuConfigOf(env, placementDefaultName, "payments-web")), 0o600)
+	if writeErr != nil {
+		t.Fatalf("write the configuration: %v", writeErr)
+	}
+
+	res, runErr := env.RunTofuIn(ctx, tofuCLI, dir, "init", "-input=false", "-no-color")
+	if runErr != nil || res.ExitCode != 0 {
+		t.Fatalf("tofu init of the made workspace: %v, exit %d:\n%s\n%s", runErr, res.ExitCode, res.Stdout, res.Stderr)
+	}
+}
+
+// placementCheckStrict makes the strict namespace with the opt-out and checks
+// that it holds no collection and no rule, so the server refuses the first
+// stack.
+func placementCheckStrict(ctx context.Context, t *testing.T, env *e2e.Env, pulumiCLI e2e.Install) {
+	t.Helper()
+
+	principalCall(ctx, t, env, principalStep{
+		http.MethodPost, "/api/server/namespaces",
+		`{"name":"` + placementOptOutName + `","defaultPlacement":false}`, http.StatusCreated,
+	}, nil)
+
+	var strict struct {
+		Collections []placementUnit `json:"collections"`
+	}
+	strictBody := placementCall(ctx, t, env, principalStep{
+		http.MethodGet, placementBaseOf(placementOptOutName) + "/collections", "", http.StatusOK,
+	})
+	decodeErr := json.Unmarshal([]byte(strictBody), &strict)
+	if decodeErr != nil || len(strict.Collections) != 0 {
+		t.Fatalf("collections of the strict namespace = %s (%v), want none", strictBody, decodeErr)
+	}
+
+	if rules := placementListOf(ctx, t, env, placementOptOutName); len(rules) != 0 {
+		t.Fatalf("the strict namespace holds %d placement rules, want none", len(rules))
+	}
+
+	strictDeveloper := placementDeveloper(ctx, t, env, placementOptOutName)
+
+	res, err := env.RunAs(ctx, pulumiCLI, env.ProjectDir(),
+		[]string{"PULUMI_ACCESS_TOKEN=" + strictDeveloper.token},
+		"stack", "init", placementOptOutName+"/"+e2e.Project+"/dev", "--no-select")
+	if err != nil || res.ExitCode == 0 {
+		t.Fatalf("pulumi stack init in the strict namespace exits %d (%v):\n%s\n%s",
+			res.ExitCode, err, res.Stdout, res.Stderr)
+	}
+
+	if !strings.Contains(res.Stderr, "no placement rule matches") {
+		t.Fatalf("the refusal %s does not name the rules", res.Stderr)
+	}
+}
+
+// placementDeveloper makes a person with the actions of a developer on ns and
+// issues the person an access token: unit:manage, collection:create-unit and
+// the reads the CLI makes.
+func placementDeveloper(ctx context.Context, t *testing.T, env *e2e.Env, ns string) struct{ token string } {
+	t.Helper()
+
+	var role e2eRole
+	principalCall(ctx, t, env, principalStep{
+		http.MethodPost,
+		"/api/server/roles",
+		`{"name":"` + ns + `-developer","actions":["namespace:read","unit:manage","unit:read","collection:create-unit"]}`,
+		http.StatusCreated,
+	}, &role)
+
+	var person e2ePrincipal
+	principalCall(ctx, t, env, principalStep{
+		http.MethodPost, "/api/server/principals",
+		`{"subject":"` + e2e.SignInSubject(placementDefaultLoader) + `","kind":"person"}`,
+		http.StatusCreated,
+	}, &person)
+
+	principalCall(ctx, t, env, principalStep{
+		http.MethodPost, "/api/server/namespaces/" + ns + "/grants",
+		`{"subject":"principal:` + person.ID + `","role":"` + role.ID + `"}`,
+		http.StatusCreated,
+	}, nil)
+
+	token := env.PersonalToken(ctx, t, person.ID, "placed-check")
+
+	return struct{ token string }{token: token.Secret}
+}
+
+// placementBaseOf returns the namespace path of the dustpan API of ns.
+func placementBaseOf(ns string) string {
+	return "/api/dustpan/v1/namespaces/" + ns
+}
+
+// placementListOf reads the rule list of ns in list order.
+func placementListOf(ctx context.Context, t *testing.T, env *e2e.Env, ns string) []placementRule {
+	t.Helper()
+
+	var doc placementRuleList
+	body := placementCall(ctx, t, env, principalStep{
+		http.MethodGet, placementBaseOf(ns) + "/placement-rules", "", http.StatusOK,
+	})
+
+	if err := json.Unmarshal([]byte(body), &doc); err != nil {
+		t.Fatalf("decode the rule list %s: %v", body, err)
+	}
+
+	return doc.Rules
+}
+
+// tofuConfigOf returns the cloud block configuration of the workspace name in
+// ns.
+func tofuConfigOf(env *e2e.Env, ns, workspace string) string {
+	return `terraform {
+  cloud {
+    hostname     = ` + strconv.Quote(env.Host()) + `
+    organization = ` + strconv.Quote(ns) + `
+    workspaces {
+      name = ` + strconv.Quote(workspace) + `
+    }
+  }
+}
+`
 }

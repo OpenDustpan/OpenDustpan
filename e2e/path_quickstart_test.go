@@ -104,9 +104,10 @@ func runQuickstartOnStore(t *testing.T, pulumiCLI, tofuCLI e2e.Install, store e2
 
 	// The harness made "acme" with a rule, so this namespace stands in for it.
 	// "opendustpan namespace create" makes a namespace through this route of
-	// the installation API.
+	// the installation API. The quickstart proves the refusal of a namespace
+	// with no rule, so it opts out of the default placement.
 	status, answer, err := env.ServerAPIStatus(ctx, http.MethodPost,
-		"/api/server/namespaces", `{"name":"`+quickstartNamespace+`"}`)
+		"/api/server/namespaces", `{"name":"`+quickstartNamespace+`","defaultPlacement":false}`)
 	if err != nil || status != http.StatusCreated {
 		t.Fatalf("create the namespace: status %d, %v (%s)", status, err, answer)
 	}
