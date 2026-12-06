@@ -48,7 +48,7 @@ Errors the person may hit, and the one command that helps:
 - The launcher checks each request again at the boundary: size, unknown fields, kind and host. It answers with `OpenTofuAnswer`.
 - Each refused connection closes with no answer. The launcher counts the denial under one of five reasons. The step end carries one count for each reason (Q2). A failed audit write answers 503, and the launcher sends the step end again.
 - At the step end, the removal of `launcher-step-user` removes the step directory with the socket. A failed removal starts no later step.
-- A start self-test of the peer credentials, a check of the longest socket path, and a refusal of `:` in `--secrets-dir`. They end the launcher with `ExitSandbox` and `ExitUsage`.
+- A start self-test of the peer credentials (`ExitSandbox`) and a refusal of `:` in `--secrets-dir` (`ExitUsage`). The length limit of `--secrets-dir` is `ErrSecretsDirLong` of `launcher-step-user`.
 - The NEW guide `docs/guides/launcher-credentials.md`, the `exports.files` section of `docs/reference/profiles-api.md`, and e2e steps.
 
 Not in this change:
@@ -63,7 +63,7 @@ Not in this change:
 ## Depends on
 
 - `launcher-step-user` (PR #4817). It defines the step root, the per-step directory, the child `dustpan-step-child`, its operations and the removal with `ErrStepDirRemove`. This change uses them through `stepIdentity`.
-- `launcher-coordinator-step-user` (PR #4825). It defines the one capability set, `runner.StepUserCapabilities()`, and the child model. This change owns the helper-socket part of that child model, with its own requirement and task 1.17 (lead, 2026-12-06). The capability error text is the same in both changes.
+- The order is `launcher-step-user` (#4817), then this change, then `launcher-coordinator-step-user` (PR #4825). `launcher-step-user` defines `runner.StepUserCapabilities()`, the capability set and `runner.CheckLauncherCapabilities` with its error text. `launcher-coordinator-step-user` builds on this change and is not a dependency of it. This change owns the helper-socket part of the child model, with its own requirement and task 1.17 (lead, 2026-12-06).
 - `launcher-namespace-sweep`, part 1 and part 2. Part 1 sweeps the processes of a step after each step. Part 2 does it for a separate step user. Its reap rule names the `dustpan-step-child` processes, and the group kill goes only through `dustpan-step-child`. Task 2.4 is gated on both (task 0.4).
 - `130-138-launcher-steps-execution` (the step start and the step end).
 - This change does not repeat their scope.

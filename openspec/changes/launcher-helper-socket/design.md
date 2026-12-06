@@ -1,6 +1,6 @@
 ## Context
 
-The launcher has a helper client (`pkg/launcher/helper`) but no server. It never asks the session for the credentials of a step. A tool step with a profile fails in `refuseStep`. This change adds the schema of `exports.files` and the credential files of the profile. It adds the helper socket server and the peer check that ADR 134 decision 11 requires. It builds on `stepIdentity`, the step root, the per-step directory and the step-user child of `launcher-step-user`, and on the capability set of `launcher-coordinator-step-user`.
+The launcher has a helper client (`pkg/launcher/helper`) but no server. It never asks the session for the credentials of a step. A tool step with a profile fails in `refuseStep`. This change adds the schema of `exports.files` and the credential files of the profile. It adds the helper socket server and the peer check that ADR 134 decision 11 requires. It builds on `stepIdentity`, the step root, the per-step directory and the step-user child of `launcher-step-user`, and on the capability set `runner.StepUserCapabilities()` that `launcher-step-user` defines.
 
 ## Decisions
 
@@ -8,8 +8,8 @@ The launcher has a helper client (`pkg/launcher/helper`) but no server. It never
 - The files and the socket are in the per-step directory `s-<index>` of `launcher-step-user`. It has mode 0700 and the step user as owner. It is on the memory volume, never in `--work-dir`.
 - `launcher-step-user` owns the step root, the per-step directory, the child `dustpan-step-child` and the grammar of its operations (lead, 2026-12-06). This change refers to them and does not define them again.
 - This change uses three operations of that grammar: `mkdir <s-dir> profile`, `write <s-dir> profile <file name>` and `bind <s-dir> helper.sock`. Each child does one operation. The removal of `s-<index>` is the removal of `launcher-step-user`.
-- The step user makes the helper socket and the credential files in a short-lived child with the step credential, so they get the right owner with no `fchown` and no `CAP_CHOWN`. The capability set is the one in `launcher-coordinator-step-user` (`runner.StepUserCapabilities()`).
-- This change owns the helper-socket part of decision 8 of `launcher-coordinator-step-user` (lead, 2026-12-06). With a step user, the launcher process never makes `profile/`, a credential file or `helper.sock`, and never removes the per-step directory. It calls no `fchown` and needs no `CAP_CHOWN`. Before the first child, the launcher calls `runner.CheckLauncherCapabilities`. A missing capability ends it with `ExitSandbox` and the shared reason text, for example `capability CAP_SETUID is missing from the effective set.`
+- The step user makes the helper socket and the credential files in a short-lived child with the step credential, so they get the right owner with no `fchown` and no `CAP_CHOWN`. The capability set is `runner.StepUserCapabilities()` of `launcher-step-user`.
+- This change owns the helper-socket part of the child model (lead, 2026-12-06). The order is `launcher-step-user`, then this change, then `launcher-coordinator-step-user`, which builds on this change. With a step user, the launcher process never makes `profile/`, a credential file or `helper.sock`, and never removes the per-step directory. It calls no `fchown` and needs no `CAP_CHOWN`. Before the first child, the launcher calls `runner.CheckLauncherCapabilities`. A missing capability ends it with `ExitSandbox` and the shared reason text, for example `capability CAP_SETUID is missing from the effective set.`
 - With no step user, no child starts, as in `launcher-step-user`. The launcher makes `profile/`, the files and the socket itself, with the same checks. It uses the removal of `launcher-step-user` and its sentinel.
 - One request on each connection. The wire format is the format of the existing client: one JSON line `{"kind","host"}` in, one JSON line `{"token"}` out.
 - The answer uses `launcher.OpenTofuAnswer`. The Git kind answers no token, because no protocol field carries a forge token.
@@ -125,12 +125,9 @@ var (
     ErrCredentialVar  = errors.New("credential variable is not valid") // Q1
     ErrHelperPeer     = errors.New("helper peer is not the step user")
     ErrHelperRequest  = errors.New("helper request is not valid")
-    ErrSocketPath     = errors.New("helper socket path is too long")
     ErrPeerCred       = errors.New("peer credentials are not available")
-    ErrHelperListener = errors.New("helper listener is not valid")
-    ErrHelperBind     = errors.New("helper socket bind failed")
 )
-// ErrStepDirRemove is the sentinel of launcher-step-user. This change adds none.
+// ErrStepDirRemove, ErrSecretsDirLong and ErrHelperSocket are sentinels of launcher-step-user. This change adds none of them.
 
 // pkg/profile
 var ErrFileVariable = errors.New("variable is not a credential file variable")
@@ -164,11 +161,10 @@ func (s *helperServer) Close() ([]protocol.HelperDenial, error) // stops the lis
 
 The comments `// Q1` and `// Q4` in this Contract are references for the reader of the spec. The implementer must not copy them into code. Code comments hold no question, ADR or PR number.
 
-- `ErrSocketPath` and `ErrPeerCred` end the launcher before the handoff, with `ExitUsage` and `ExitSandbox`.
+- `ErrPeerCred` ends the launcher before the handoff with `ExitSandbox`. A `--secrets-dir` over 55 bytes gives `ErrSecretsDirLong` of `launcher-step-user` and `ExitUsage`.
 - `ErrCredentialFile`, `ErrCredentialVar` and a `startHelper` error fail the step before its start. `startHelper` refuses an empty token.
 - `ErrHelperPeer` and `ErrHelperRequest` close one connection and count one denial. The step continues.
-- `ErrHelperListener` ends the launcher with `ExitSandbox`.
-- `ErrHelperBind` fails the step before its start. `EADDRINUSE` gives it, with no unlink and no retry.
+- `ErrHelperSocket` of `launcher-step-user` covers a received descriptor that fails a check (the launcher ends with `ExitSandbox`) and `EADDRINUSE` at the bind (the step fails, with no unlink and no retry).
 - `ErrStepDirRemove` of `launcher-step-user` starts no later step.
 - The launcher counts each denial under its reason. A count stops at `MaxHelperDenialCount`. The step end lists each reason with a count above 0, in the order of the enum.
 - The server checks `helperDenials`. It answers 400 for an unknown reason, a reason twice, more than 5 entries, a count below 1 or a count above `MaxHelperDenialCount`. A 400 writes the audit entry `runner.step.end-refused`.
@@ -188,7 +184,7 @@ The comments `// Q1` and `// Q4` in this Contract are references for the reader 
 | 1. Boundary allowlist | step end `helperDenials` | reason enum, unique, counts in range | the denial record test (1.13) | remove the enum check: the row `other` stores |
 | 2. Containment | file path | the `write` operation of `launcher-step-user`: `os.Root`, `O_EXCL`, `O_NOFOLLOW` | `TestCredentialFilesStayInRoot` | replace `root.OpenFile` with `os.OpenFile`: the link row writes outside |
 | 2. Containment | socket path | bind through `os.Root`; `EADDRINUSE` fails closed | `TestHelperSocketPathContained` | bind the full path: the row with a link at the per-step directory binds outside |
-| 2. Containment | received listener | `SO_DOMAIN`, `SO_TYPE`, `SO_ACCEPTCONN`, `getsockname` | `TestHelperListenerChecked` | remove the `getsockname` compare: a listener on another path is used |
+| 2. Containment | received listener | `SO_DOMAIN`, `SO_TYPE`, `SO_ACCEPTCONN`, `getsockname` | `TestHelperListenerChecked`; `TestReceivedListenerRefuses` of `launcher-step-user` | remove the `getsockname` compare: a listener on another path is used |
 | 3. Smallest effect | modes and owner | 0700 `<s-dir>`, 0600 socket by `fchmodat`, 0600 files, owner from the child, `fstat` check | `TestHelperSocketModeAndOwner`, `TestCredentialFilesModeAndOwner`, `TestHelperPathStepUserOnly` | remove the `fchmodat`, or the `fstat` check: the row of that check passes |
 | 3. Smallest effect | time and count | read deadline, connection cap, tool step only, close and removal at the step end | `TestHelperServerLimits`, `TestHookStepGetsNoSocket`, `TestStepDirRemovedByChild` | remove the deadline: the slow row blocks past 5 s |
 | 4. Point of use | peer | `peerUID(conn) == id.uid` on each connection, before the read | `TestHelperSocketRefusesAnotherPeer`, `TestHelperPathStepUserOnly` | remove the compare: the other-UID row gets a token |
