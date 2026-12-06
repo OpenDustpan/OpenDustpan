@@ -8,14 +8,14 @@ ADR 129 (accepted 2026-10-18, owner) says: "One adapter serves every server of i
 
 ## What Changes
 
-- Two adapters, each in its own package: `pkg/modeladapter/chatcompletions` and `pkg/modeladapter/messages` (decisions 5 and 8). Each uses `net/http` and `encoding/json` only. No adapter has a code path for the name of a provider or a host (decision 8).
+- Two NEW adapters, each in its own NEW package: add the new packages pkg/modeladapter/chatcompletions and pkg/modeladapter/messages (decisions 5 and 8). Each uses `net/http` and `encoding/json` only. No adapter has a code path for the name of a provider or a host (decision 8).
 - The request rules of decisions 13 to 17: output token field, `tool_choice` and parallel tool calls, `whole` and `stream` transport, reasoning parts, cache modes.
 - The conversation key of decisions 18 to 20: the HMAC key of the installation (one row, sealed, made at start), the key for each conversation, no end-user field.
 - `providerFields` with the deep merge and the owned-path check (decision 21).
 - The error mapping, the request ID headers and the rate limit wait (decisions 22 and 23).
 - The dial guard, no proxy, no redirect, and the limits of a call (decisions 27 and 28).
-- The changes to the model port (decision 37): the part kind `opaque`, `ErrModelQuota`, and the stop reasons `model-quota`, `model-rate-limited` and `connection-changed`, with the cases that `agenttest.RunModel` gets.
-- The adapter of the port for a connection: `agent.NewModel(spec ConnectionSpec, open func(SecretRef) ([]byte, error), clock, logger)` that returns the model of ADR 121.
+- The changes to the model port (decision 37): the NEW part kind `opaque`, the NEW sentinel `ErrModelQuota`, and the stop reasons `model-quota`, `model-rate-limited` and `connection-changed`, with the cases that `agenttest.RunModel` gets.
+- The NEW adapter of the port for a connection: `agent.NewModel(spec ConnectionSpec, open func(SecretRef) ([]byte, error), clock, logger)` that returns the model of ADR 121.
 
 ## Out of scope
 
@@ -51,7 +51,7 @@ The persona is the administrator who uses a model server that the project does n
 - ADR 120 decisions 16, 20 and 23: the output token budget, the token ledger and the stable system prompt.
 - ADR 124 decision 9: a revealed value stays masked in the transcript.
 - ADR 23: the HMAC key is sealed in the scope `@server`.
-- ADR 250 and ADR 364: the layers table in design.md, no new lint rule.
+- ADR 250 and ADR 364: the layers table of the design, no new lint rule.
 
 ## Open questions
 

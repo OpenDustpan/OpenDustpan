@@ -5,12 +5,12 @@ The connection document of ADR 129 names a format and the fields that differ bet
 ## Decisions
 
 1. Each format is one package: `pkg/modeladapter/chatcompletions` and `pkg/modeladapter/messages`. Both import `net/http` and `encoding/json` only. Both are outside the domain packages of the depguard rule, as ADR 129 decision 8 says.
-2. `agent.NewModel` picks the adapter by `spec.Format()` from a fixed map. An unknown format fails closed with `ErrFormatNotSupported`. No code path names a provider or a host.
+2. The NEW function `agent.NewModel` picks the adapter by the existing method `ConnectionSpec.Format` (internal/agent/connection.go:713) from a fixed map. An unknown format fails closed with `ErrFormatNotSupported`. No code path names a provider or a host.
 3. The request body is built as an ordered structure and written in canonical JSON, so the bytes of the tool catalog and the prefix stay the same between requests (decisions 14 and 20).
-4. `providerFields` is merged by the rule of decision 21, after the adapter writes its own fields. The owned paths are a fixed list in `pkg/modeladapter/owned.go`. The validation function `OwnedPathConflict(spec)` is called by `ParseConnectionSpec` in the change `agent-connection-document-and-secrets`, so this check has one source. If that change merged first, this change moves the call there in its task 2.1.
+4. `providerFields` is merged by the rule of decision 21, after the adapter writes its own fields. The owned paths are a fixed list in the NEW file pkg/modeladapter/owned.go. The NEW validation function `OwnedPathConflict(spec)` is called by the existing function ParseConnectionSpec (internal/agent/connection.go:291), so this check has one source. The change agent-connection-document-and-secrets is archived on main without this function, so this change adds it and the call in its task 2.1.
 5. The conversation key follows decision 19: the first 26 characters of the lower-case base32 of HMAC-SHA256 over the ID of the first run. The HMAC key is a row in a table with one row and a unique key, inserted with `ON CONFLICT DO NOTHING` and then read, at start and before any route is served. No route reads or rotates it.
 6. The dial guard is a `net.Dialer.Control` function on a client that the adapter owns. It checks each resolved address: the always-denied list first, then a public address or a CIDR entry on its port (decision 27). The client has `Proxy: nil`, `CheckRedirect` that returns `http.ErrUseLastResponse`, a call timeout of 10 minutes, a stream idle timeout of 2 minutes and a body limit of 4 MiB (decision 28). The client closes idle connections when the allowlist changes.
-7. The error mapping reads `error.type` and `error.code` of the body and never its text. The table of decision 22 is data in `errors.go`, and a table test covers each row.
+7. The error mapping reads only the type and the code members of the error object of the answer body, and never its text. The table of decision 22 is data in the NEW file pkg/modeladapter/errors.go, and a table test covers each row.
 8. The rate limit wait parses the four forms of decision 23 with one function and the clock of the adapter. A wait above 5 minutes returns `ErrModelRateLimited` with the wait, and the loop stops the run with `model-rate-limited`.
 9. The adapters hold no secret filter. The filter is the change `agent-secret-filter` (ADR 129 decision 24). An adapter never logs or returns a secret value, and the answer of an adapter is the input of the filter.
 10. The opaque part (decision 37) is a new part kind with the format name and the bytes. The store seals it with the run, turn and part as additional data. The filter of the later change never changes it. The transcript record of an opaque part holds its size and format only.
@@ -59,7 +59,7 @@ No new route. The adapters send HTTP requests to the base address of the documen
 | connection address | Use | Dial guard on each resolved address; always-denied list first | `TestDialGuard_DeniedAddress_Table`, `TestDialGuard_Rebinding` |
 | redirect and proxy | Use | `ErrUseLastResponse`; `Proxy: nil` with `HTTP_PROXY` set in the test | `TestClient_NoRedirect`, `TestClient_IgnoresProxyEnv` |
 | call time | Limit | 10 minute call, 2 minute stream idle | `TestClient_StreamIdleTimeout` |
-| error body | Boundary | Mapping reads `error.type` and `error.code` only | `TestErrorMapping_Table`, `TestErrorMapping_IgnoresText` |
+| error body | Boundary | Mapping reads the type and the code members of the error object only | `TestErrorMapping_Table`, `TestErrorMapping_IgnoresText` |
 | rate limit wait | Boundary | Four forms parsed; a wait above 5 minutes stops the run | `TestWait_Forms_Table`, `TestWait_AboveLimit` |
 | conversation key | Boundary | No run ID, subject, namespace or name in the key | `TestConversationKey_NoIdentity` |
 | HMAC key | Store | One row, unique key, never answered by a route | `TestHMACKey_TwoInstances`, `TestHMACKey_NoRoute` |
