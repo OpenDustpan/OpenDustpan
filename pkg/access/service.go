@@ -1788,12 +1788,13 @@ func (s *Service) missingReachActions(
 
 	target, err := ReachOf(ctx, s.reach, principalID)
 	if err != nil {
-		return reachCheck{holder: holder}, fmt.Errorf("read the reach of principal %q: %w", principalID, err)
+		return reachCheck{holder: holder, proof: nil, missing: nil},
+			fmt.Errorf("read the reach of principal %q: %w", principalID, err)
 	}
 
 	proof, missing, err := newCoverProof(ctx, holder, target)
 	if err != nil {
-		return reachCheck{holder: holder}, err
+		return reachCheck{holder: holder, proof: nil, missing: nil}, err
 	}
 
 	return reachCheck{holder: holder, proof: proof, missing: missing}, nil
