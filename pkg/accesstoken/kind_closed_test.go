@@ -41,7 +41,7 @@ func storeTokenOfKind(t *testing.T, f *fixture, k accesstoken.Kind) accesstoken.
 
 	// No port writes a kind that it does not know, so change the stored row
 	// with a second connection, as a row of another version would be.
-	conn, openErr := sql.Open("sqlite", f.path)
+	conn, openErr := sql.Open("sqlite3", f.path)
 	if openErr != nil {
 		t.Fatalf("open database: %v", openErr)
 	}

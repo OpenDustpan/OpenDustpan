@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"modernc.org/sqlite"
+	sqlite3 "github.com/ncruces/go-sqlite3"
 
 	"opendustpan.org/opendustpan/internal/store/storeerr"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -123,7 +123,9 @@ func checkBusy(t *testing.T, tc busyCase) {
 		t.Fatal("got no error")
 	}
 
-	if driverErr, ok := errors.AsType[*sqlite.Error](err); !ok || driverErr == nil {
+	// The driver reports a busy error as a result code, and an error of any
+	// other class as *sqlite3.Error or as a result code: both are driver errors.
+	if _, ok := errors.AsType[sqlite3.ErrorCode](err); !ok {
 		t.Fatalf("err = %v lost the driver error", err)
 	}
 
