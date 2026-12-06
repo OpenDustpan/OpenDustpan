@@ -159,7 +159,7 @@ func TestFlushRefusesACountThatNamesNoNamespace(t *testing.T) {
 				Principal: p, Action: denylimit.AggregateMark, Kind: denylimit.AggregateMark,
 				Scope: denylimit.AggregateMark,
 			},
-			Suppressed: 3, Overflow: false,
+			Suppressed: 3, Overflow: false, Network: "", First: "",
 		}}
 
 		if err := bareExchanger().flush(t.Context(), emptyInternalEntry(), pending); err == nil {

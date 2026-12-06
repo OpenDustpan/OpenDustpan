@@ -1,6 +1,13 @@
 // Package refusal writes the audit entry of a request that the Authorizer
 // refuses. The tool adapters check their routes through Recorder.Authorize, so
 // a refusal writes its entry the same way for every tool.
+//
+// The limiter of a Recorder holds at most denylimit.DefaultMaxKeys keys. The keys
+// of clients that no credential verified (KeyHint.ByClient) use at most
+// denylimit.DefaultMaxClientKeys of them: one quarter, so 1024 with the default.
+// Half of that room is for single clients and half for the aggregate keys of
+// networks, an IPv4 /24 or an IPv6 /48. Beyond both, refusals go into the one
+// overflow entry.
 package refusal
 
 import (
@@ -131,6 +138,14 @@ type KeyHint struct {
 	// entry of all others. An IPv4 client is its address. An IPv6 client is its
 	// /64 prefix: one network of that size has 2^64 addresses, and a flood from
 	// it must not open a key for each one. The text is cleaned and bounded.
+	//
+	// The keys of clients have their own room in the table of the limiter: one
+	// quarter of denylimit.DefaultMaxKeys, half of it for single clients. When that
+	// room is full, a new client goes into one aggregate key for its network: an
+	// IPv4 /24 or an IPv6 /48, with the same code. The aggregate counts the
+	// refusals and names the first client of its window. When the aggregates
+	// are full too, the refusal goes into the overflow entry. A flood of clients
+	// never takes the keys of authenticated principals.
 	ByClient bool
 }
 
@@ -266,7 +281,13 @@ func (r *Recorder) RecordKeyed(
 
 	target := r.resolve(ctx, scope)
 	key := r.limiterKey(req, p, d, hint, target)
-	decision := r.limiter.AllowWindow(key, d.Window)
+
+	var decision denylimit.Decision
+	if hint.ByClient {
+		decision = r.limiter.AllowClient(key, clientNetwork(clientip.String(req)), d.Window)
+	} else {
+		decision = r.limiter.AllowWindow(key, d.Window)
+	}
 
 	// The counts of earlier windows go out after the entry of this refusal,
 	// so a slow store cannot use up the time of that entry.
@@ -285,7 +306,7 @@ func (r *Recorder) RecordKeyed(
 	}
 
 	entry := deniedEntry(ctx, req, p, d, scope)
-	entry.Reason = reasonOf(req, d, decision.Suppressed)
+	entry.Reason = reasonOf(req, d, decision.Suppressed, decision.Network)
 
 	if !r.writeTarget(ctx, target, entry) {
 		// Give the write back, so the next refusal of this key writes an entry
@@ -296,6 +317,18 @@ func (r *Recorder) RecordKeyed(
 
 // ipv6KeyBits is the length of the prefix that the key of an IPv6 client holds.
 const ipv6KeyBits = 64
+
+// The length of the prefix of the network of a client. A client key that does
+// not fit in the room of the single clients goes into the aggregate key of its
+// network.
+const (
+	ipv4NetworkBits = 24
+	ipv6NetworkBits = 48
+)
+
+// unparsedNetwork is the network of a client address that does not parse. The
+// text of such an address is request text, so all of them count as one network.
+const unparsedNetwork = "@unparsed"
 
 // clientKey returns the text of the client of the key: an IPv4 address in full,
 // an IPv6 address as its /64 prefix, and for an address that does not parse the
@@ -318,6 +351,32 @@ func clientKey(addr string) string {
 	prefix, err := parsed.Prefix(ipv6KeyBits)
 	if err != nil {
 		return Clean(addr, maxSubjectBytes)
+	}
+
+	return prefix.String()
+}
+
+// clientNetwork returns the network of the client for the aggregate key: an IPv4
+// /24 or an IPv6 /48. An address that does not parse gives unparsedNetwork. addr
+// is the answer of clientip.String.
+func clientNetwork(addr string) string {
+	parsed, err := netip.ParseAddr(addr)
+	if err != nil {
+		return unparsedNetwork
+	}
+
+	// Defense in depth: see clientKey; a mapped address must not give the
+	// network ::/48. This does not rely on clientip.Of or on clientKey.
+	parsed = parsed.Unmap()
+
+	bits := ipv6NetworkBits
+	if parsed.Is4() {
+		bits = ipv4NetworkBits
+	}
+
+	prefix, err := parsed.Prefix(bits)
+	if err != nil {
+		return unparsedNetwork
 	}
 
 	return prefix.String()
@@ -538,7 +597,7 @@ func objectKind(obj identity.Object) string {
 // number of refusals that the limiter held back before this entry. The route
 // and the count come first in the budget, so a long reason gets shorter and
 // they stay.
-func reasonOf(req *http.Request, d Denial, suppressed int) string {
+func reasonOf(req *http.Request, d Denial, suppressed int, network string) string {
 	tail := ""
 
 	if route := routeOf(req); route != "" {
@@ -547,6 +606,13 @@ func reasonOf(req *http.Request, d Denial, suppressed int) string {
 
 	if suppressed > 0 {
 		tail += fmt.Sprintf("; %d further refusals since the last entry", suppressed)
+	}
+
+	// The entry opens the window of the aggregate key of a network: the client
+	// of this refusal is the first client of the window, and the key counts the
+	// later clients of the network.
+	if network != "" {
+		tail += "; counts the clients of network " + Clean(network, maxSubjectBytes) + " from now on"
 	}
 
 	limit := max(0, audit.MaxReasonLen-len(tail))
@@ -606,6 +672,14 @@ func flushEntry(pending denylimit.Pending) audit.Entry {
 	e := baseEntry(scope, pending.Key.Principal, pending.Key.Action)
 	e.Object = pending.Key.Kind
 	e.Reason = fmt.Sprintf("%d further refusals in the last window were not recorded one by one", pending.Suppressed)
+
+	if pending.Network != "" {
+		network, first := Clean(pending.Network, maxSubjectBytes), Clean(pending.First, maxSubjectBytes)
+		e.Reason = fmt.Sprintf(
+			"%d further refusals of clients of network %s were not recorded one by one; first client %s",
+			pending.Suppressed, network, first,
+		)
+	}
 
 	return e
 }
