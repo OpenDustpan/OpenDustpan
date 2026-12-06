@@ -359,3 +359,30 @@ func TestChangeOperationEchoesFewActions(t *testing.T) {
 		t.Fatalf("err = %q, want the first %d actions only", err, maxEchoedActions)
 	}
 }
+
+// TestStateListRefusesATokenThatIsNotAnAddress sends an entry that the token
+// grammar accepts and the address grammar refuses straight to
+// addStateResourceEdges, once for each of the three state lists. The check of
+// each list is a defense-in-depth layer: it does not rely on the graph checks
+// that run after the decoder.
+func TestStateListRefusesATokenThatIsNotAnAddress(t *testing.T) {
+	t.Parallel()
+
+	for _, entry := range []string{"a:b", "x/y"} {
+		rows := map[string]map[string]any{
+			"dependencies": {"address": "aws_instance.a", "dependencies": []any{entry}},
+			"depends_on":   {"address": "aws_instance.a", "depends_on": []any{entry}},
+			"instance": {
+				"address":   "aws_instance.a",
+				"instances": []any{map[string]any{"dependencies": []any{entry}}},
+			},
+		}
+
+		for name, resource := range rows {
+			err := newPlanBuilder().addStateResourceEdges("", resource)
+			if !errors.Is(err, ErrPlanFormat) {
+				t.Fatalf("%s entry %q: err = %v, want ErrPlanFormat", name, entry, err)
+			}
+		}
+	}
+}
