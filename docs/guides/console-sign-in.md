@@ -443,6 +443,9 @@ the failure limit of its address. A sign-out writes an entry with the
 action `session:sign-out`. No entry holds a code, a token, a state or a
 cookie value.
 
+A refusal of a client that no credential verified uses a limited room of the
+limit on entries. See the [runner API reference](../reference/runner-api.md) for the room.
+
 An entry of a request with the session cookie has the channel `console`,
 whatever channel the request declares. Its subject is the subject of the
 person, and it has no token ID. In the installation audit log, the entry

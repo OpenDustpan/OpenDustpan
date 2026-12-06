@@ -385,6 +385,9 @@ administrator can act as. Otherwise the reset answers `403` with the error
 code `local-user.outside-reach`, and the audit log records the refusal. Ask
 an administrator who holds each grant of the person.
 
+A refusal of a client that no credential verified uses a limited room of the
+limit on entries. See the [runner API reference](../reference/runner-api.md) for the room.
+
 A break-glass account never has a password. The server refuses a set-up code
 and a reset for it with the error code `local-user.break-glass`.
 
