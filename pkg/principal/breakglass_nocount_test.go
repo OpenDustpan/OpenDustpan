@@ -45,9 +45,10 @@ func TestBreakGlassTakesNoCount(t *testing.T) {
 		}
 	}
 
-	// NewBreakGlassChange and Enforce: the one constructor of the adapters and
-	// the one entry point. The readers are unexported interfaces.
-	if exported != 2 {
-		t.Fatalf("breakglass.go exports %d functions, want 2 (NewBreakGlassChange, Enforce)", exported)
+	// NewBreakGlassChange and NewBreakGlassWrite: the two constructors of the
+	// adapters. Enforce: the one entry point. The readers are unexported
+	// interfaces.
+	if exported != 3 {
+		t.Fatalf("breakglass.go exports %d functions, want 3 (NewBreakGlassChange, NewBreakGlassWrite, Enforce)", exported)
 	}
 }
