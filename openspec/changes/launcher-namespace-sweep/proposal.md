@@ -2,6 +2,8 @@
 version: 2
 ---
 
+Issue: #4844.
+
 ## Why
 
 **Persona: runner operator.** A runner operator runs jobs on team hosts and in Kubernetes. They need each step to end with all of its processes, so that no process of one step runs into the next step or after the job.
@@ -101,14 +103,14 @@ Each fact names its file, line and function on main. The change specifies only t
 - The launcher starts each step in its own process group, with a parent-death signal `SIGKILL` on Linux. (`pkg/launcher/run/sysproc_linux.go:11 (func sysProcAttr)`)
 - After a step ends, the launcher sends `SIGKILL` to the group, then waits up to 5 seconds for the output pipe. (`pkg/launcher/run/step.go:245 (func execStep)`, `pkg/launcher/run/step.go:33 (const pumpWait)`)
 - The launcher sends `SIGINT`, then `SIGKILL` after the grace period, to the group at a timeout or a cancel. (`pkg/launcher/run/step.go:308 (func interrupt)`, `pkg/launcher/run/step.go:321 (func wait)`)
-- The launcher sets `PR_SET_DUMPABLE` and `PR_SET_NO_NEW_PRIVS` through a raw `prctl` call with local constants. (`cmd/dustpan-launcher/harden_linux.go`)
-- The launcher handles `SIGTERM` and `SIGINT` and stops its phase. (`cmd/dustpan-launcher/main.go (func runMode, signal.Notify)`)
+- The launcher sets `PR_SET_DUMPABLE` and `PR_SET_NO_NEW_PRIVS` through a raw `prctl` call with local constants. (`cmd/dustpan-launcher/harden_linux.go:24 (func harden)`)
+- The launcher handles `SIGTERM` and `SIGINT` and stops its phase. (`cmd/dustpan-launcher/main.go:118 (func runModeWith)`)
 - The launcher writes its own lines into the log of a step with the prefix `dustpan-launcher: `. (`pkg/launcher/run/run.go:80 (const notePrefix)`, `pkg/launcher/run/step.go:269 (func note)`)
-- The server checks a step end and audits a refusal as `runner.step.end-refused`. (`internal/api/runnerapi/session.go:986 (func checkStepEnd)`)
-- The server writes no audit entry for an accepted step end. (`internal/api/runnerapi/session.go:772 (func stepEnd)`)
+- The server checks a step end and audits a refusal as `runner.step.end-refused`. (`internal/api/runnerapi/session.go:1027 (func checkStepEnd)`, `internal/api/runnerapi/session.go:892 (const actionStepEndRefused)`)
+- The server writes no audit entry for an accepted step end. (`internal/api/runnerapi/session.go:811 (func stepEnd)`)
 - The type `launcher.StepUser` exists, with `Owner` and `Isolated`, but no production code uses it. No step runs as a separate step user, and the step command has no `Credential`. (`pkg/launcher/credentials.go:219 (type StepUser)`, `pkg/launcher/run/command.go:69`, `pkg/launcher/run/sysproc_linux.go:11 (func sysProcAttr)`; the evidence is under "Why")
 - The launcher selects a helper mode by the base name of the program. (`pkg/launcher/launcher.go:144 (func Parse)`)
-- The mode `run` stops with exit code 67 on a system other than Linux. (`pkg/launcher/volume_other.go (func prepareVolume)`, `docs/reference/launcher.md`)
+- The mode `run` stops with exit code 67 on a system other than Linux. (`pkg/launcher/volume_other.go:9 (func prepareVolume)`, `docs/reference/launcher.md`)
 
 ## ADR check
 
