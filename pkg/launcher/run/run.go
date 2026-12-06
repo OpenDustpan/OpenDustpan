@@ -65,11 +65,20 @@ type Config struct {
 	// Audit records a step that the launcher refuses. Run refuses a nil
 	// audit: a refusal must leave a record.
 	Audit StepAudit
+	// sweepSys holds the system calls of the sweep. A test replaces it. Nil
+	// takes the system calls of the platform.
+	sweepSys procSys
 }
 
-// StepAudit records a step that the launcher refuses before it starts.
+// StepAudit records a step that the launcher refuses before it starts, each
+// process that a sweep ends and each failed sweep.
 type StepAudit interface {
 	RecordStepRefusal(ctx context.Context, claim, step, reason string) error
+	// RecordSweepKill records one process that the sweep after a step ended.
+	RecordSweepKill(ctx context.Context, claim, step string, kill SweepKill) error
+	// RecordSweepFailure records a failed sweep or a refused start. reason is
+	// one of the values of protocol.SweepFailure.
+	RecordSweepFailure(ctx context.Context, claim, step, reason string) error
 }
 
 // Defaults of Config.
@@ -128,6 +137,10 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 		kill:            syscall.Kill,
 		now:             time.Now,
 		claimKey:        nil,
+		sys:             nil,
+		sweep:           processGroupSweeperValue(),
+		sweepInitErr:    nil,
+		sweepFailure:    protocol.SweepFailureNone,
 		start:           nil,
 		startWait:       nil,
 		startLimitValue: 0,
@@ -135,6 +148,12 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 
 	if err := r.prepareDirs(); err != nil {
 		r.log.WarnContext(ctx, "prepare the work directory", slog.Any("error", err))
+
+		return launcher.ExitSandbox
+	}
+
+	if err := r.selectCleanup(ctx); err != nil {
+		r.log.WarnContext(ctx, "select the cleanup mode", slog.Any("error", err))
 
 		return launcher.ExitSandbox
 	}
@@ -196,6 +215,16 @@ type phaseRun struct {
 	kill func(pid int, sig syscall.Signal) error
 	// now returns the time of the step state. A test replaces it.
 	now func() time.Time
+	// sys holds the system calls of the sweep and of the wait for a step.
+	sys procSys
+	// sweep ends the processes that a step left. selectSweeper made it at the
+	// start of Run.
+	sweep sweeper
+	// sweepInitErr is the error of the subreaper call on Linux. The launcher
+	// refuses each step then.
+	sweepInitErr error
+	// sweepFailure is the reason of the failed sweep of the running step.
+	sweepFailure protocol.SweepFailure
 	// claimKey returns the key of the claim of the session. A test replaces
 	// it to prove the check at use on its own.
 	claimKey func() (string, error)
@@ -567,4 +596,59 @@ func (r *phaseRun) runSteps(ctx context.Context) protocol.Finish {
 	}
 
 	return protocol.Finish{Succeeded: true, Message: ""}
+}
+
+// selectCleanup opens the system calls of the sweep, selects the cleanup mode
+// one time and writes it to the log of the launcher. A failed subreaper call
+// on Linux does not stop the launcher here: it refuses each step, and the step
+// end carries the reason.
+func (r *phaseRun) selectCleanup(ctx context.Context) error {
+	sys := r.cfg.sweepSys
+
+	if sys == nil {
+		def, err := defaultSweepSys()
+		if err != nil {
+			return err
+		}
+
+		sys = def
+	}
+
+	r.sys = sys
+
+	sw, err := selectSweeper(sys, time.Now)
+	if err != nil {
+		r.sweepInitErr = err
+	}
+
+	r.sweep = sw
+	r.log.InfoContext(
+		ctx,
+		"cleanup mode",
+		slog.String("mode", string(sw.mode)),
+		slog.String("note", cleanupLine(sw.mode)),
+	)
+
+	return nil
+}
+
+// cleanupLine is the line that names the cleanup mode, in the log of the
+// launcher at its start and in the log of each step.
+func cleanupLine(mode protocol.CleanupMode) string {
+	switch mode {
+	case protocol.CleanupPID1:
+		return "cleanup mode pid1: the launcher ends every process of its namespace after each step."
+	case protocol.CleanupSubreaper:
+		return "cleanup mode subreaper: a process of a step can stay after a crash of the launcher."
+	case protocol.CleanupProcessGroup:
+		return "cleanup mode process-group: a process that leaves the process group of the step can stay."
+	default:
+		return "cleanup mode unknown."
+	}
+}
+
+// processGroupSweeperValue is the sweeper of a phaseRun before Run selects
+// one.
+func processGroupSweeperValue() sweeper {
+	return sweeper{mode: protocol.CleanupProcessGroup, sweep: processGroupSweep}
 }

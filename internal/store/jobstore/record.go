@@ -86,7 +86,7 @@ func (s *Store) BeginStep(ctx context.Context, pc job.PhaseClaim, name string) e
 
 // EndStep implements job.RecordStore.
 func (s *Store) EndStep(
-	ctx context.Context, pc job.PhaseClaim, name string, exit int, closing *job.LogClose,
+	ctx context.Context, pc job.PhaseClaim, name string, end job.StepEndRecord,
 ) error {
 	return s.run.Write(ctx, pc.Fence, func(tx Tx) error {
 		j, err := claimed(ctx, tx, pc)
@@ -99,7 +99,7 @@ func (s *Store) EndStep(
 			return err
 		}
 
-		changed, err := job.EndStepRecord(&j, stepKey(&pc, name), exit, closing, now)
+		changed, err := job.EndStepRecord(&j, stepKey(&pc, name), end, now)
 		if err != nil || !changed {
 			return err
 		}

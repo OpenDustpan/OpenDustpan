@@ -19,6 +19,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/clientip"
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -823,24 +824,8 @@ func (h *Handler) stepBegin(w http.ResponseWriter, r *http.Request, c *call) {
 func (h *Handler) stepEnd(w http.ResponseWriter, r *http.Request, c *call) {
 	ctx := r.Context()
 
-	req := protocol.StepEnd{
-		ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
-		RunAs: nil,
-	}
-	// The proof of the session verified before this handler runs, so each
-	// refusal below gets an audit entry. A body or a field that is not valid is
-	// refused before the phase is read.
-	if err := decodeBody(c.body, &req); err != nil {
-		h.recordUnphasedEndRefusal(r, c, endRefusedInvalid)
-		h.writeError(ctx, w, err)
-
-		return
-	}
-
-	if err := checkStepEnd(&req); err != nil {
-		h.recordUnphasedEndRefusal(r, c, endRefusedInvalid)
-		h.writeError(ctx, w, err)
-
+	req, ok := h.readStepEnd(w, r, c)
+	if !ok {
 		return
 	}
 
@@ -879,7 +864,7 @@ func (h *Handler) stepEnd(w http.ResponseWriter, r *http.Request, c *call) {
 		FinishedAt:  time.Time{},
 		Log:         nil,
 		Earlier:     nil,
-		CleanupMode: "",
+		CleanupMode: job.CleanupMode(req.CleanupMode),
 		RunAs:       nil,
 	}
 	// The recorder compares the log with the count and the hash before it
@@ -899,7 +884,75 @@ func (h *Handler) stepEnd(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 
+	// The step is stored. A failed sweep needs its entry before the answer, so
+	// that the server has at least one entry for each failed sweep: when the
+	// write fails, the answer is 503, and the retry of the end writes it again.
+	if req.SweepFailure != protocol.SweepFailureNone {
+		if err = h.recordSweepFailure(r, c, &sp, name, req.SweepFailure); err != nil {
+			h.writeError(ctx, w, err)
+
+			return
+		}
+	}
+
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// readStepEnd decodes and checks the body of a step end. The proof of the
+// session verified before the handler runs, so each refusal gets an audit
+// entry. A body or a field that is not valid is refused before the phase is
+// read. It answers a refusal itself and returns false.
+func (h *Handler) readStepEnd(w http.ResponseWriter, r *http.Request, c *call) (protocol.StepEnd, bool) {
+	req := protocol.StepEnd{
+		ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
+		CleanupMode: "", SweepFailure: "", RunAs: nil,
+	}
+
+	err := decodeBody(c.body, &req)
+	if err == nil {
+		err = checkStepEnd(&req)
+	}
+
+	if err != nil {
+		h.recordUnphasedEndRefusal(r, c, endRefusedInvalid)
+		h.writeError(r.Context(), w, err)
+
+		return req, false
+	}
+
+	return req, true
+}
+
+// actionStepSweepFailed is the action of the audit entry of a step end that
+// reports a failed sweep or a refused start.
+const actionStepSweepFailed identity.Action = "runner.step.sweep-failed"
+
+// recordSweepFailure writes the audit entry of a failed sweep, with the outcome
+// failure. The entry names the reason, the claim, the job and the step. It
+// holds no process name and no exit code.
+func (h *Handler) recordSweepFailure(
+	r *http.Request, c *call, sp *sessionPhase, step string, failure protocol.SweepFailure,
+) error {
+	ctx := r.Context()
+	ns := sp.pool.Namespace
+
+	fence, err := h.fenceOf(r, ns)
+	if err != nil {
+		return fmt.Errorf("%w: %w", namespace.ErrUnavailable, err)
+	}
+
+	rule := runner.AuditRule{Action: actionStepSweepFailed, Kind: audit.KindChange}
+	e := h.entry(r, ns, c.session.Runner, rule, h.now())
+	e.Outcome = audit.OutcomeFailure
+	e.JobID = string(sp.claim.Job)
+	e.Reason = fmt.Sprintf("sweep failed: reason %s; claim %s token %d; job %s; step %s",
+		failure, c.session.Operation, c.session.Token, e.JobID, step)
+
+	if _, err = h.audit.Append(ctx, fence, e); err != nil {
+		return fmt.Errorf("%w: append the entry of a failed sweep: %w", namespace.ErrUnavailable, err)
+	}
+
+	return nil
 }
 
 // actionStepEndRefused is the action of the audit entry of a refused exit
@@ -1040,6 +1093,16 @@ func (h *Handler) recordUnphasedEndRefusal(r *http.Request, c *call, why string)
 // checkStepEnd checks the fields of the end of a step that the server does not
 // take from its own records.
 func checkStepEnd(req *protocol.StepEnd) error {
+	// Allowlists: the cleanup mode must be one of three values, also on the
+	// first end of a step, and the sweep failure one of the values or empty.
+	if _, err := job.ParseCleanupMode(string(req.CleanupMode)); err != nil {
+		return fmt.Errorf("%w: %w", runner.ErrInvalid, err)
+	}
+
+	if _, err := job.ParseSweepFailure(string(req.SweepFailure)); err != nil {
+		return fmt.Errorf("%w: %w", runner.ErrInvalid, err)
+	}
+
 	switch {
 	// This server does not support a step user yet, so no step end has a runAs.
 	// The change that adds the step user replaces this check with the real

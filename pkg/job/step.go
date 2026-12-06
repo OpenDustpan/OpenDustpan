@@ -125,6 +125,63 @@ type RunAs struct {
 // CleanupMode is how the launcher ends the processes that a step leaves.
 type CleanupMode string
 
+// The cleanup modes. They are the values of the runner protocol.
+const (
+	// CleanupPID1 is the mode of a launcher that is process 1 of its namespace.
+	CleanupPID1 CleanupMode = "pid1"
+	// CleanupSubreaper is the mode of a launcher that is a child subreaper.
+	CleanupSubreaper CleanupMode = "subreaper"
+	// CleanupProcessGroup is the mode of a platform with no child subreaper.
+	CleanupProcessGroup CleanupMode = "process-group"
+)
+
+// ParseCleanupMode returns the cleanup mode named s. It wraps ErrInvalid for
+// a value that is not "pid1", "subreaper" or "process-group", also for "".
+func ParseCleanupMode(s string) (CleanupMode, error) {
+	switch m := CleanupMode(s); m {
+	case CleanupPID1, CleanupSubreaper, CleanupProcessGroup:
+		return m, nil
+	default:
+		return "", fmt.Errorf("%w: the cleanup mode %q is not pid1, subreaper or process-group", ErrInvalid, s)
+	}
+}
+
+// SweepFailure is the reason of a failed sweep or a refused start of a step.
+type SweepFailure string
+
+// The reasons of a failed sweep. They are the values of the runner protocol.
+const (
+	// SweepFailureNone means that the sweep succeeded.
+	SweepFailureNone SweepFailure = ""
+	// SweepFailureSubreaper means that the launcher could not set the child
+	// subreaper flag.
+	SweepFailureSubreaper SweepFailure = "subreaper"
+	// SweepFailureSurvivor means that a process stayed after the sweep.
+	SweepFailureSurvivor SweepFailure = "survivor"
+	// SweepFailureCapRounds means that the sweep stopped at its cap of rounds.
+	SweepFailureCapRounds SweepFailure = "cap-rounds"
+	// SweepFailureCapTime means that the sweep stopped at its cap of time.
+	SweepFailureCapTime SweepFailure = "cap-time"
+	// SweepFailureProc means that the scan of /proc cannot see every process.
+	SweepFailureProc SweepFailure = "proc"
+	// SweepFailureHelper is reserved for the sweep helper of a separate step
+	// user.
+	SweepFailureHelper SweepFailure = "helper"
+)
+
+// ParseSweepFailure returns the reason named s. It wraps ErrInvalid for a
+// value that is not "", "subreaper", "survivor", "cap-rounds", "cap-time",
+// "proc" or "helper".
+func ParseSweepFailure(s string) (SweepFailure, error) {
+	switch f := SweepFailure(s); f {
+	case SweepFailureNone, SweepFailureSubreaper, SweepFailureSurvivor, SweepFailureCapRounds,
+		SweepFailureCapTime, SweepFailureProc, SweepFailureHelper:
+		return f, nil
+	default:
+		return "", fmt.Errorf("%w: the sweep failure %q is not a reason that the launcher sends", ErrInvalid, s)
+	}
+}
+
 // LogVersionOf returns the log version with the ID version from the step
 // records of the phases of j, or nil. It finds the current version of a step
 // and its earlier versions, so a retry after a redaction still finds the old

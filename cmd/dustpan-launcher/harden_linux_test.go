@@ -154,7 +154,7 @@ func TestEachStepHasNoNewPrivs(t *testing.T) {
 	}
 
 	for _, s := range srv.steps {
-		if got := strings.Join(strings.Fields(string(srv.logs[s.Name])), " "); got != "NoNewPrivs: 1" {
+		if got := strings.Join(strings.Fields(stepOutput(srv.logs[s.Name])), " "); got != "NoNewPrivs: 1" {
 			t.Errorf("step %s: %q, want NoNewPrivs: 1", s.Name, got)
 		}
 	}
@@ -262,7 +262,21 @@ func TestNoInheritedDescriptorReachesAStep(t *testing.T) {
 	defer srv.mu.Unlock()
 
 	// ls reads the directory through the lowest free descriptor, 3.
-	if got := strings.Join(strings.Fields(string(srv.logs["fds"])), " "); got != "0 1 2 3" {
+	if got := strings.Join(strings.Fields(stepOutput(srv.logs["fds"])), " "); got != "0 1 2 3" {
 		t.Fatalf("descriptors of the step = %q, want 0 1 2 3", got)
 	}
+}
+
+// stepOutput returns the output of a step without the lines that the launcher
+// itself writes to the log, for example the note of the cleanup mode.
+func stepOutput(log []byte) string {
+	var out []string
+
+	for line := range strings.SplitSeq(string(log), "\n") {
+		if !strings.HasPrefix(line, "dustpan-launcher: ") {
+			out = append(out, line)
+		}
+	}
+
+	return strings.Join(out, "\n")
 }
