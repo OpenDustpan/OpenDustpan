@@ -1,5 +1,5 @@
 ---
-version: 12
+version: 14
 ---
 
 Issue: #3257.
@@ -33,7 +33,7 @@ The path after this change:
 
 ## Fix boundary
 
-- Declare the installation setting `freshAuthEnabled`: boolean, effective default `false`, reduces security when it goes from on to off. Its settings API shows the effective value and its source. A flag, an environment variable or the configuration file may set it.
+- Declare the installation setting `freshAuthEnabled`: boolean, effective default `false`, reduces security when it goes from on to off. Its settings API shows the effective value and its source. No flag, environment variable or configuration file key sets it in this change. A static key is a separate change (`fresh-auth-static-setting`).
 - One decision point, the NEW `freshstep.Policy` (in the existing package `pkg/freshstep`, extended: main has only the type `Guard`), that every fresh-step call site asks. With the setting off it answers "no step". The handler, the service and the store each read the same effective value. None keeps its own rule.
 - Gate each call site that the `rg` of task 1.1 finds, except the sites that ADR 385 decision 5 keeps.
 - The refusal of the approval route (`internal/api/jobs/approve.go`, "no session MFA proof yet") is not the answer with the setting off. With the setting on, the fresh fact of #3257 is a separate change that depends on this one.
