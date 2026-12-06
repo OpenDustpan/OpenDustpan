@@ -48,7 +48,7 @@ Evidence for the claims above:
 This change has two parts (lead, 2026-12-06):
 
 - Part 1 builds now, after `130-138-launcher-steps-execution`. It is the sweep of mode `pid1` by the own `kill(-1)` of the launcher after the `getpid()` check, and mode `subreaper`. It also has the visibility check, the scan proof, the reap and the pidfd walk. It also has the step session (`Setsid`), the mode 0711 of `copy`, the records, the step end fields and the audit entry.
-- Part 2 is gated: the sweep helper, the helper guards and the group kill of a separate step user. Each of its tasks says "BLOCKED by launcher-step-user". Task 0.3 stops them until the change `launcher-step-user` is on main. That change makes a step run as a separate step user. Before it, part 2 has no caller and no test that can run it. In the spec, the name of each part 2 requirement ends with "(part 2)".
+- Part 2 is gated: the sweep helper, the helper guards and the group kill of a separate step user. Each of its tasks says "Part 2: blocked by launcher-step-user". Task 0.3 stops them until the change `launcher-step-user` is on main. That change makes a step run as a separate step user. Before it, part 2 has no caller and no test that can run it. In the spec, the name of each part 2 requirement ends with "(part 2)".
 - The change stays open after part 1 merges. Nobody archives it until `launcher-step-user` merges and the part 2 tasks are ticked (lead, 2026-12-06). Part 2 does not move to the change `launcher-step-user` (lead, 2026-12-06).
 
 The changes. A bullet that starts with "Part 2" is gated by task 0.3:
