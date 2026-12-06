@@ -24708,7 +24708,11 @@ func (q *Queries) ReplayRevokeToken(ctx context.Context, arg ReplayRevokeTokenPa
 
 const replayTempAdminDisablePrincipal = `-- name: ReplayTempAdminDisablePrincipal :execrows
 UPDATE principals SET disabled_at_ms = CAST(?1 AS INTEGER)
-WHERE id = ?2 AND deleted_at_ms IS NULL AND disabled_at_ms IS NULL
+WHERE principals.id = ?2 AND principals.deleted_at_ms IS NULL AND principals.disabled_at_ms IS NULL
+  AND (principals.break_glass = 0 OR EXISTS (
+    SELECT 1 FROM principals o
+    WHERE o.id <> principals.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace = principals.namespace
+      AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL))
 `
 
 type ReplayTempAdminDisablePrincipalParams struct {
@@ -24717,7 +24721,12 @@ type ReplayTempAdminDisablePrincipalParams struct {
 }
 
 // Replays the disable of the principal of a temporary administrator whose
-// time ended.
+// time ended. The last enabled break-glass account of a scope stays enabled, as
+// in the replay of the disable of a principal, in the scope of the target only.
+// Defense in depth: the floor check of the swap cannot see a scope that had no
+// working account before the restore, and the expiry of a temporary
+// administrator does not refuse a break-glass target; this condition stays so
+// that the replay alone never disables the last enabled account of a scope.
 func (q *Queries) ReplayTempAdminDisablePrincipal(ctx context.Context, arg ReplayTempAdminDisablePrincipalParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, replayTempAdminDisablePrincipal, arg.AtMs, arg.Target)
 	if err != nil {
@@ -24729,6 +24738,13 @@ func (q *Queries) ReplayTempAdminDisablePrincipal(ctx context.Context, arg Repla
 const replayTempAdminRemoveMemberships = `-- name: ReplayTempAdminRemoveMemberships :execrows
 UPDATE group_members SET removed_at_ms = CAST(?1 AS INTEGER)
 WHERE principal_id = ?2 AND removed_at_ms IS NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM principals t
+    WHERE t.id = ?2 AND t.break_glass = 1 AND t.deleted_at_ms IS NULL AND t.disabled_at_ms IS NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM principals o
+        WHERE o.id <> t.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace = t.namespace
+          AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL))
 `
 
 type ReplayTempAdminRemoveMembershipsParams struct {
@@ -24738,6 +24754,11 @@ type ReplayTempAdminRemoveMembershipsParams struct {
 
 // Replays the end of the group memberships of the principal of a temporary
 // administrator whose time ended.
+// The target of the expiry keeps this access when it is the last enabled
+// break-glass account of its scope, the account that the disable of the
+// principal kept enabled. Defense in depth: the disable has the same scope
+// term; this condition stays so that a later step never takes away the access
+// of the last working account of a scope.
 func (q *Queries) ReplayTempAdminRemoveMemberships(ctx context.Context, arg ReplayTempAdminRemoveMembershipsParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, replayTempAdminRemoveMemberships, arg.AtMs, arg.Target)
 	if err != nil {
@@ -24749,6 +24770,13 @@ func (q *Queries) ReplayTempAdminRemoveMemberships(ctx context.Context, arg Repl
 const replayTempAdminRevokeGrants = `-- name: ReplayTempAdminRevokeGrants :execrows
 UPDATE grants SET revoked_at_ms = CAST(?1 AS INTEGER), revoked_by = ?2
 WHERE subject_kind = 'principal' AND subject_id = ?3 AND revoked_at_ms IS NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM principals t
+    WHERE t.id = ?3 AND t.break_glass = 1 AND t.deleted_at_ms IS NULL AND t.disabled_at_ms IS NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM principals o
+        WHERE o.id <> t.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace = t.namespace
+          AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL))
 `
 
 type ReplayTempAdminRevokeGrantsParams struct {
@@ -24759,6 +24787,11 @@ type ReplayTempAdminRevokeGrantsParams struct {
 
 // Replays the revoke of the grants to the principal of a temporary
 // administrator whose time ended.
+// The target of the expiry keeps this access when it is the last enabled
+// break-glass account of its scope, the account that the disable of the
+// principal kept enabled. Defense in depth: the disable has the same scope
+// term; this condition stays so that a later step never takes away the access
+// of the last working account of a scope.
 func (q *Queries) ReplayTempAdminRevokeGrants(ctx context.Context, arg ReplayTempAdminRevokeGrantsParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, replayTempAdminRevokeGrants, arg.AtMs, arg.RevokedBy, arg.Target)
 	if err != nil {
@@ -24771,6 +24804,13 @@ const replayTempAdminRevokeTokens = `-- name: ReplayTempAdminRevokeTokens :execr
 UPDATE access_tokens SET revoked_at_ms = CAST(?1 AS INTEGER)
 WHERE principal_id = ?2 AND revoked_at_ms IS NULL AND disabled_at_ms IS NULL
   AND expires_at_ms > CAST(?1 AS INTEGER)
+  AND NOT EXISTS (
+    SELECT 1 FROM principals t
+    WHERE t.id = ?2 AND t.break_glass = 1 AND t.deleted_at_ms IS NULL AND t.disabled_at_ms IS NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM principals o
+        WHERE o.id <> t.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace = t.namespace
+          AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL))
 `
 
 type ReplayTempAdminRevokeTokensParams struct {
@@ -24780,6 +24820,11 @@ type ReplayTempAdminRevokeTokensParams struct {
 
 // Replays the revoke of the live access tokens of the principal of a
 // temporary administrator whose time ended.
+// The target of the expiry keeps this access when it is the last enabled
+// break-glass account of its scope, the account that the disable of the
+// principal kept enabled. Defense in depth: the disable has the same scope
+// term; this condition stays so that a later step never takes away the access
+// of the last working account of a scope.
 func (q *Queries) ReplayTempAdminRevokeTokens(ctx context.Context, arg ReplayTempAdminRevokeTokensParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, replayTempAdminRevokeTokens, arg.AtMs, arg.Target)
 	if err != nil {

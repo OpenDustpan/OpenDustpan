@@ -561,7 +561,10 @@ func replayRevocation(ctx context.Context, tx pgx.Tx, r maintenance.Revocation) 
 		return nil, err
 	}
 
-	if !applied && r.Kind == maintenance.RevokedPrincipal {
+	// A disable of a principal that changed no row, or an expiry of a temporary
+	// administrator that changed its row, may have left a break-glass account
+	// enabled as the last one of its scope.
+	if (!applied && r.Kind == maintenance.RevokedPrincipal) || (applied && r.Kind == maintenance.RevokedTempAdmin) {
 		entry, kept, err := keptBreakGlassEntry(ctx, tx, r)
 		if err != nil {
 			return nil, err

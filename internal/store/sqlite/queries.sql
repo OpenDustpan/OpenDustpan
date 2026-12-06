@@ -1373,28 +1373,73 @@ WHERE id = sqlc.arg('target') AND revoked_at_ms IS NULL;
 
 -- name: ReplayTempAdminDisablePrincipal :execrows
 -- Replays the disable of the principal of a temporary administrator whose
--- time ended.
+-- time ended. The last enabled break-glass account of a scope stays enabled, as
+-- in the replay of the disable of a principal, in the scope of the target only.
+-- Defense in depth: the floor check of the swap cannot see a scope that had no
+-- working account before the restore, and the expiry of a temporary
+-- administrator does not refuse a break-glass target; this condition stays so
+-- that the replay alone never disables the last enabled account of a scope.
 UPDATE principals SET disabled_at_ms = CAST(sqlc.arg('at_ms') AS INTEGER)
-WHERE id = sqlc.arg('target') AND deleted_at_ms IS NULL AND disabled_at_ms IS NULL;
+WHERE principals.id = sqlc.arg('target') AND principals.deleted_at_ms IS NULL AND principals.disabled_at_ms IS NULL
+  AND (principals.break_glass = 0 OR EXISTS (
+    SELECT 1 FROM principals o
+    WHERE o.id <> principals.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace = principals.namespace
+      AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL));
 
 -- name: ReplayTempAdminRemoveMemberships :execrows
 -- Replays the end of the group memberships of the principal of a temporary
 -- administrator whose time ended.
+-- The target of the expiry keeps this access when it is the last enabled
+-- break-glass account of its scope, the account that the disable of the
+-- principal kept enabled. Defense in depth: the disable has the same scope
+-- term; this condition stays so that a later step never takes away the access
+-- of the last working account of a scope.
 UPDATE group_members SET removed_at_ms = CAST(sqlc.arg('at_ms') AS INTEGER)
-WHERE principal_id = sqlc.arg('target') AND removed_at_ms IS NULL;
+WHERE principal_id = sqlc.arg('target') AND removed_at_ms IS NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM principals t
+    WHERE t.id = sqlc.arg('target') AND t.break_glass = 1 AND t.deleted_at_ms IS NULL AND t.disabled_at_ms IS NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM principals o
+        WHERE o.id <> t.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace = t.namespace
+          AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL));
 
 -- name: ReplayTempAdminRevokeGrants :execrows
 -- Replays the revoke of the grants to the principal of a temporary
 -- administrator whose time ended.
+-- The target of the expiry keeps this access when it is the last enabled
+-- break-glass account of its scope, the account that the disable of the
+-- principal kept enabled. Defense in depth: the disable has the same scope
+-- term; this condition stays so that a later step never takes away the access
+-- of the last working account of a scope.
 UPDATE grants SET revoked_at_ms = CAST(sqlc.arg('at_ms') AS INTEGER), revoked_by = sqlc.arg('revoked_by')
-WHERE subject_kind = 'principal' AND subject_id = sqlc.arg('target') AND revoked_at_ms IS NULL;
+WHERE subject_kind = 'principal' AND subject_id = sqlc.arg('target') AND revoked_at_ms IS NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM principals t
+    WHERE t.id = sqlc.arg('target') AND t.break_glass = 1 AND t.deleted_at_ms IS NULL AND t.disabled_at_ms IS NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM principals o
+        WHERE o.id <> t.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace = t.namespace
+          AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL));
 
 -- name: ReplayTempAdminRevokeTokens :execrows
 -- Replays the revoke of the live access tokens of the principal of a
 -- temporary administrator whose time ended.
+-- The target of the expiry keeps this access when it is the last enabled
+-- break-glass account of its scope, the account that the disable of the
+-- principal kept enabled. Defense in depth: the disable has the same scope
+-- term; this condition stays so that a later step never takes away the access
+-- of the last working account of a scope.
 UPDATE access_tokens SET revoked_at_ms = CAST(sqlc.arg('at_ms') AS INTEGER)
 WHERE principal_id = sqlc.arg('target') AND revoked_at_ms IS NULL AND disabled_at_ms IS NULL
-  AND expires_at_ms > CAST(sqlc.arg('at_ms') AS INTEGER);
+  AND expires_at_ms > CAST(sqlc.arg('at_ms') AS INTEGER)
+  AND NOT EXISTS (
+    SELECT 1 FROM principals t
+    WHERE t.id = sqlc.arg('target') AND t.break_glass = 1 AND t.deleted_at_ms IS NULL AND t.disabled_at_ms IS NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM principals o
+        WHERE o.id <> t.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace = t.namespace
+          AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL));
 
 -- name: GetInstallationKind :one
 -- The installation kind: dev, production or NULL before the first claim. The

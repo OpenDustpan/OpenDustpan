@@ -157,7 +157,9 @@ type accessPlanCase struct {
 // carries the check of the last break-glass account. That check is a SubPlan
 // over the few live rows of the installation, not a lookup by ID.
 func lookupPlan(plan, statement string) string {
-	if statement != "DeletePrincipal" && statement != "replay "+maintenance.RevokedPrincipal {
+	if statement != "DeletePrincipal" &&
+		statement != "replay "+maintenance.RevokedPrincipal &&
+		statement != "replay "+maintenance.RevokedTempAdmin {
 		return plan
 	}
 
