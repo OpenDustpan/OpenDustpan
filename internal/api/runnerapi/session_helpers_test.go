@@ -553,6 +553,7 @@ func (s *sessionEnv) exchangeAt(url string, x exchange) (int, []byte) {
 			x.priv,
 			runner.SessionChallenge(serverURL, challengeToken, runner.Key{Public: x.pub, CreatedAt: time.Time{}}),
 		),
+		StepUser: nil,
 	}
 	raw := encodeBody(s.t, req)
 

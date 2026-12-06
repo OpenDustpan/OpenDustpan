@@ -103,6 +103,7 @@ func (r *launched) streamsWhileTheStepRuns(ctx context.Context, t *testing.T, st
 		return run.launcher.Post(ctx, t, endPath, protocol.StepEnd{
 			ExitCode: 0, StartedAt: now, FinishedAt: now.Add(time.Second), LogChunks: 2,
 			LogSHA256: hex.EncodeToString(sha256Of(whole)),
+			RunAs:     nil,
 		})
 	})
 	wantNoContent(t, "finish the phase", func() (int, []byte) {

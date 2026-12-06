@@ -62,7 +62,7 @@ func (h *Handler) checkHandoff(r *http.Request, c *call) error {
 
 	c.body = body
 
-	req := protocol.SessionRequest{HandoffToken: "", PublicKey: nil, Proof: nil, Release: ""}
+	req := protocol.SessionRequest{HandoffToken: "", PublicKey: nil, Proof: nil, Release: "", StepUser: nil}
 	if err = decodeBody(c.body, &req); err != nil {
 		return h.refuseSession(r, handoffRefusedBodyDecode, err)
 	}
@@ -813,6 +813,7 @@ func (h *Handler) stepEnd(w http.ResponseWriter, r *http.Request, c *call) {
 
 	req := protocol.StepEnd{
 		ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
+		RunAs: nil,
 	}
 	// The proof of the session verified before this handler runs, so each
 	// refusal below gets an audit entry. A body or a field that is not valid is

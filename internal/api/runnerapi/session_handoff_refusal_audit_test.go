@@ -52,6 +52,7 @@ func handoffBody(x exchange) protocol.SessionRequest {
 
 	return protocol.SessionRequest{
 		HandoffToken: x.token, PublicKey: x.pub, Release: x.release, Proof: ed25519.Sign(x.priv, challenge),
+		StepUser: nil,
 	}
 }
 
