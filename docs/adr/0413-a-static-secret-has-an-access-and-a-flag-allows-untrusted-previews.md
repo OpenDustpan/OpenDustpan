@@ -75,9 +75,10 @@ RFC 143 asks how an untrusted ref can preview a unit whose profile holds a stati
      - At the apply open, the read at that time wins.
      - A changed revision stops the apply with `profile-changed`.
      - A removed entry or a removed flag stops the apply with `apply-entry-removed`.
+     - The two rules above overlap with the mode check. When the current revision has no flagged write entry, the mode check stops first. The reason is `mode-changed`, not `apply-entry-removed`.
      - Each stop writes an audit entry. There is no fallback.
    - **The check at the apply open (lead, 2026-12-05).**
-     - The plan record stores the stable ID of the sandbox profile and its revision ID.
+     - The plan record stores the pair of the profile ID and the revision number. The profile ID is the stable ID of the sandbox profile.
      - At the apply open, one read checks all of these again:
        - `enabled` is true.
        - The effective mode is `apply`.
@@ -118,3 +119,13 @@ RFC 143 asks how an untrusted ref can preview a unit whose profile holds a stati
   "Changes" list gets an item for ADR 412: its words "the preview entries of
   its source unit" apply only in plan-only mode. The owner's words do not
   change.
+- 2026-12-05, amendment (ADR 413), with the lead's word of 2026-12-05:
+  decision 7 gets the order of its revision rules against the mode check,
+  and names the revision by the pair of the profile ID and the revision
+  number. The revision call gets a line on its overlap with the mode check:
+  when the last flagged write entry is removed, the reason is
+  `mode-changed`, not `apply-entry-removed`. The check at the apply open
+  said "The plan record stores the stable ID of the sandbox profile and its
+  revision ID." It now says "The plan record stores the pair of the profile
+  ID and the revision number. The profile ID is the stable ID of the
+  sandbox profile." The owner's words do not change.
