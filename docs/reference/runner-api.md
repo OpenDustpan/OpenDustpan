@@ -142,6 +142,17 @@ not hide a refusal of another reason. It writes one count entry for the refusals
 that it holds back. The refusal stands when the limit or a failed write stops an
 entry.
 
+The table of the limit holds at most 4096 keys. The keys of clients that no
+credential verified use at most 1024 of them (one quarter), so a flood of
+clients cannot take the keys of authenticated principals. Of these 1024 keys,
+512 are for single clients and 512 are for networks. When the 512 keys of single
+clients are in use, a refusal of a new client goes into one key for its network
+(an IPv4 /24 or an IPv6 /48), with the same reason code. That key writes one entry
+for each window. The entry names the network. The count entry that follows
+gives the number of refusals and the first client of the network. When the 512
+keys of networks are in use too, the refusal goes into the one entry for
+refusals that the server cannot track one by one (action `denials:suppressed`).
+
 The join has no proof of an existing key. The join token and the signature of
 the new key over the join challenge authenticate it. A join with the name of a
 runner that is online fails with 409. A key older than 30 days gets

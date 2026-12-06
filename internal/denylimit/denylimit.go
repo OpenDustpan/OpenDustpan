@@ -11,11 +11,22 @@
 // goes into the aggregate key of that principal, so its entry still names the
 // principal and one principal cannot use the room of the others. A denial of a
 // new key beyond MaxKeys goes into one aggregate for all principals: one entry
-// for each window, with the count of the denials that it stands for. The
-// Limiter starts no goroutine.
+// for each window, with the count of the denials that it stands for.
+//
+// The key of a client that no credential verified (AllowClient) is a special
+// case: a flood can make any number of such keys. A Limiter holds at most
+// DefaultMaxClientKeys of them, one quarter of MaxKeys. Half of that room holds
+// the keys of single clients. When it is full, a new client key goes into one
+// aggregate key for the network of the client, with the same action, kind and
+// scope. The aggregate keeps the count and the first client of its window. When
+// the other half is full too, the denial goes into the aggregate of all
+// principals, as for a full table. So client keys never use more than their
+// share, and the other keys keep the rest of the table. The Limiter starts no
+// goroutine.
 package denylimit
 
 import (
+	"strings"
 	"sync"
 	"time"
 )
@@ -31,7 +42,19 @@ const (
 	// DefaultMaxKeysPerPrincipal is the number of keys that one principal may
 	// hold. The aggregate key of the principal is not in the count.
 	DefaultMaxKeysPerPrincipal = 64
+	// DefaultMaxClientKeys is the number of keys that the clients that no
+	// credential verified may hold in all: one quarter of DefaultMaxKeys. Half of
+	// it is for the keys of single clients, and half for the aggregate keys of
+	// networks.
+	DefaultMaxClientKeys = DefaultMaxKeys / clientShare
 )
+
+// clientShare is the part of the table for client keys: one of clientShare.
+const clientShare = 4
+
+// networkShare is the part of the client room for the aggregate keys of networks:
+// one of networkShare.
+const networkShare = 2
 
 // AggregateMark is the value of the Action, Kind and Scope of the aggregate key
 // of a principal.
@@ -57,6 +80,12 @@ type Pending struct {
 	// Overflow is true for the aggregate of the denials of keys beyond MaxKeys.
 	// Key is empty then.
 	Overflow bool
+	// Network is the network of an aggregate key of a network. It is empty for
+	// any other key.
+	Network string
+	// First is the first client of the window of an aggregate key of a network.
+	// It is empty for any other key.
+	First string
 }
 
 // Decision is the answer of Allow.
@@ -69,6 +98,14 @@ type Decision struct {
 	// Overflow is true when the entry is the aggregate of the denials of keys
 	// beyond MaxKeys. Suppressed then counts the denials of the aggregate.
 	Overflow bool
+	// Network is the network of the aggregate key that this denial joined, when
+	// Write is true and the denial of a client opened a window of that key.
+	Network string
+	// First is the first client of that window.
+	First string
+	// slotKey is the key whose slot counted this denial, for Release. It is the
+	// zero Key when the key of the call counted it.
+	slotKey Key
 	// Flush holds counts of earlier windows that the caller writes as entries of
 	// their own. It holds at most Config.MaxFlush items.
 	Flush []Pending
@@ -90,7 +127,30 @@ type slot struct {
 	suppressed int
 	// window is the window of this key. Zero means the window of the Limiter.
 	window time.Duration
+	// kind says which room of the table the key uses.
+	kind slotKind
+	// first is the first client of the window of an aggregate key of a network.
+	first string
 }
+
+// slotKind says which room of the table a key uses.
+type slotKind int
+
+const (
+	// slotNormal is a key of an authenticated principal, or an aggregate key.
+	slotNormal slotKind = iota
+	// slotSingle is the key of one client that no credential verified.
+	slotSingle
+	// slotNet is the aggregate key of the clients of one network.
+	slotNet
+)
+
+// noKey returns the Key with no field set.
+func noKey() Key { return Key{Principal: "", Action: "", Kind: "", Scope: ""} }
+
+// networkKindPrefix starts the Kind of the aggregate key of a network, so that
+// it never equals the key of a principal.
+const networkKindPrefix = "network:"
 
 // span returns the window of s: its own, or def when s has none.
 func (s *slot) span(def time.Duration) time.Duration {
@@ -107,11 +167,18 @@ type Limiter struct {
 	maxKeys  int
 	maxFlush int
 	perPrin  int
-	now      func() time.Time
+	// maxSingle and maxNet bound the keys of single clients and the aggregate
+	// keys of networks. Together they are DefaultMaxClientKeys at the default
+	// table, and one quarter of MaxKeys in any case.
+	maxSingle int
+	maxNet    int
+	now       func() time.Time
 
 	mu        sync.Mutex
 	keys      map[Key]*slot
 	perCount  map[string]int
+	singles   int
+	nets      int
 	overflow  slot
 	lastSweep time.Time
 }
@@ -127,8 +194,12 @@ func New(cfg Config) *Limiter {
 		mu:        sync.Mutex{},
 		keys:      make(map[Key]*slot),
 		perCount:  make(map[string]int),
-		overflow:  slot{start: time.Time{}, suppressed: 0, window: 0},
+		singles:   0,
+		nets:      0,
+		overflow:  slot{start: time.Time{}, suppressed: 0, window: 0, kind: slotNormal, first: ""},
 		lastSweep: time.Time{},
+		maxSingle: 0,
+		maxNet:    0,
 	}
 
 	if l.window <= 0 {
@@ -151,6 +222,12 @@ func New(cfg Config) *Limiter {
 		l.now = time.Now
 	}
 
+	// One quarter of the table is for clients, at least one key. A network key
+	// takes half of it.
+	clientKeys := max(l.maxKeys/clientShare, 1)
+	l.maxNet = clientKeys / networkShare
+	l.maxSingle = clientKeys - l.maxNet
+
 	return l
 }
 
@@ -168,7 +245,7 @@ func (l *Limiter) AllowWindow(key Key, window time.Duration) Decision {
 	defer l.mu.Unlock()
 
 	now := l.now()
-	d := Decision{Write: false, Suppressed: 0, Overflow: false, Flush: l.sweep(now, key)}
+	d := newDecision(l.sweep(now, key))
 
 	if s, ok := l.keys[key]; ok {
 		return l.touch(d, s, now)
@@ -185,7 +262,7 @@ func (l *Limiter) AllowWindow(key Key, window time.Duration) Decision {
 	}
 
 	if len(l.keys) < l.maxKeys {
-		l.keys[key] = &slot{start: now, suppressed: 0, window: max(window, 0)}
+		l.keys[key] = &slot{start: now, suppressed: 0, window: max(window, 0), kind: slotNormal, first: ""}
 
 		if !isAggregate(key) {
 			l.perCount[key.Principal]++
@@ -197,18 +274,73 @@ func (l *Limiter) AllowWindow(key Key, window time.Duration) Decision {
 	}
 
 	// The table is full: this denial joins the aggregate.
-	d.Overflow = true
+	return l.overflowDecision(d, now)
+}
 
-	if !l.overflow.start.IsZero() && now.Sub(l.overflow.start) < l.window {
-		l.overflow.suppressed++
+// newDecision returns the Decision of a denial that is not written yet.
+func newDecision(flush []Pending) Decision {
+	return Decision{
+		Write:      false,
+		Suppressed: 0,
+		Overflow:   false,
+		Network:    "",
+		First:      "",
+		slotKey:    noKey(),
+		Flush:      flush,
+	}
+}
+
+// AllowClient is AllowWindow for a client that no credential verified. key
+// names the client as its Principal, and network names the network of the
+// client, for example "192.0.2.0/24". The caller fixes the network by the
+// client, so one client is always in one network. Single clients have room for
+// the first keys. The next client goes into the aggregate key of its network,
+// which has the action, the kind and the scope of key and the network as its
+// Principal. A decision that opens the window of such a key has Network and
+// First. When both rooms are full, the denial goes into the aggregate of all
+// principals. The keys of clients never use more than one quarter of MaxKeys.
+func (l *Limiter) AllowClient(key Key, network string, window time.Duration) Decision {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	now := l.now()
+	d := newDecision(l.sweep(now, key))
+
+	if s, ok := l.keys[key]; ok {
+		return l.touch(d, s, now)
+	}
+
+	if l.singles < l.maxSingle && len(l.keys) < l.maxKeys {
+		l.keys[key] = &slot{start: now, suppressed: 0, window: max(window, 0), kind: slotSingle, first: ""}
+		l.singles++
+		d.Write = true
 
 		return d
 	}
 
-	d.Write, d.Suppressed = true, l.overflow.suppressed
-	l.overflow = slot{start: now, suppressed: 0, window: 0}
+	agg := Key{Principal: network, Action: key.Action, Kind: networkKindPrefix + key.Kind, Scope: key.Scope}
 
-	return d
+	if s, ok := l.keys[agg]; ok {
+		d.slotKey = agg
+		d = l.touch(d, s, now)
+
+		if d.Write {
+			s.first = key.Principal
+			d.Network, d.First = network, key.Principal
+		}
+
+		return d
+	}
+
+	if l.nets < l.maxNet && len(l.keys) < l.maxKeys {
+		l.keys[agg] = &slot{start: now, suppressed: 0, window: max(window, 0), kind: slotNet, first: key.Principal}
+		l.nets++
+		d.Write, d.Network, d.First, d.slotKey = true, network, key.Principal, agg
+
+		return d
+	}
+
+	return l.overflowDecision(d, now)
 }
 
 // Release gives back the write of d, the decision of Allow for key, when the
@@ -224,16 +356,9 @@ func (l *Limiter) Release(key Key, d Decision) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	s := &l.overflow
-
-	if !d.Overflow {
-		var ok bool
-
-		if s, ok = l.keys[key]; !ok {
-			if s, ok = l.keys[aggregateKey(key.Principal)]; !ok {
-				return
-			}
-		}
+	s := l.slotOf(key, d)
+	if s == nil {
+		return
 	}
 
 	s.start = time.Time{}
@@ -262,20 +387,21 @@ func (l *Limiter) Drain() []Pending {
 
 	for k, s := range l.keys {
 		if s.suppressed > 0 {
-			out = append(out, Pending{Key: k, Suppressed: s.suppressed, Overflow: false})
+			out = append(out, pendingOf(k, s))
 		}
 	}
 
 	if l.overflow.suppressed > 0 {
 		out = append(out, Pending{
 			Key:        Key{Principal: "", Action: "", Kind: "", Scope: ""},
-			Suppressed: l.overflow.suppressed, Overflow: true,
+			Suppressed: l.overflow.suppressed, Overflow: true, Network: "", First: "",
 		})
 	}
 
 	l.keys = make(map[Key]*slot)
 	l.perCount = make(map[string]int)
-	l.overflow = slot{start: time.Time{}, suppressed: 0, window: 0}
+	l.singles, l.nets = 0, 0
+	l.overflow = slot{start: time.Time{}, suppressed: 0, window: 0, kind: slotNormal, first: ""}
 
 	return out
 }
@@ -286,6 +412,41 @@ func (l *Limiter) Len() int {
 	defer l.mu.Unlock()
 
 	return len(l.keys)
+}
+
+// overflowDecision counts a denial in the aggregate of all principals. The
+// caller holds l.mu.
+func (l *Limiter) overflowDecision(d Decision, now time.Time) Decision {
+	d.Overflow = true
+
+	if !l.overflow.start.IsZero() && now.Sub(l.overflow.start) < l.window {
+		l.overflow.suppressed++
+
+		return d
+	}
+
+	d.Write, d.Suppressed = true, l.overflow.suppressed
+	l.overflow = slot{start: now, suppressed: 0, window: 0, kind: slotNormal, first: ""}
+
+	return d
+}
+
+// slotOf returns the slot that counted the denial of d for key, or nil when the
+// table no longer holds it. The caller holds l.mu.
+func (l *Limiter) slotOf(key Key, d Decision) *slot {
+	if d.Overflow {
+		return &l.overflow
+	}
+
+	if d.slotKey != noKey() {
+		key = d.slotKey
+	}
+
+	if s, ok := l.keys[key]; ok {
+		return s
+	}
+
+	return l.keys[aggregateKey(key.Principal)]
 }
 
 // sweep drops the keys whose window ended and returns their counts that no
@@ -309,7 +470,7 @@ func (l *Limiter) sweep(now time.Time, current Key) []Pending {
 		}
 
 		if s.suppressed == 0 {
-			l.forget(k)
+			l.forget(k, s)
 
 			continue
 		}
@@ -320,18 +481,18 @@ func (l *Limiter) sweep(now time.Time, current Key) []Pending {
 			continue
 		}
 
-		out = append(out, Pending{Key: k, Suppressed: s.suppressed, Overflow: false})
+		out = append(out, pendingOf(k, s))
 
-		l.forget(k)
+		l.forget(k, s)
 	}
 
 	if !l.overflow.start.IsZero() && now.Sub(l.overflow.start) >= l.window && l.overflow.suppressed > 0 &&
 		len(out) < l.maxFlush {
 		out = append(out, Pending{
 			Key:        Key{Principal: "", Action: "", Kind: "", Scope: ""},
-			Suppressed: l.overflow.suppressed, Overflow: true,
+			Suppressed: l.overflow.suppressed, Overflow: true, Network: "", First: "",
 		})
-		l.overflow = slot{start: time.Time{}, suppressed: 0, window: 0}
+		l.overflow = slot{start: time.Time{}, suppressed: 0, window: 0, kind: slotNormal, first: ""}
 	}
 
 	if complete {
@@ -355,10 +516,35 @@ func (l *Limiter) touch(d Decision, s *slot, now time.Time) Decision {
 	return d
 }
 
-// forget removes key from the table and from the count of its principal. The
-// caller holds l.mu.
-func (l *Limiter) forget(key Key) {
+// pendingOf returns the count of the slot s of key as a Pending.
+func pendingOf(key Key, s *slot) Pending {
+	p := Pending{Key: key, Suppressed: s.suppressed, Overflow: false, Network: "", First: ""}
+
+	if s.kind == slotNet {
+		// The entry names the kind of the denials, not the key of the aggregate.
+		p.Key.Kind = strings.TrimPrefix(key.Kind, networkKindPrefix)
+		p.Network, p.First = key.Principal, s.first
+	}
+
+	return p
+}
+
+// forget removes key, whose slot is s, from the table and from the count of its
+// room. The caller holds l.mu.
+func (l *Limiter) forget(key Key, s *slot) {
 	delete(l.keys, key)
+
+	if s.kind == slotSingle {
+		l.singles--
+
+		return
+	}
+
+	if s.kind == slotNet {
+		l.nets--
+
+		return
+	}
 
 	if isAggregate(key) {
 		return
