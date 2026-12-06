@@ -196,7 +196,7 @@ func testAcceptedStepOnce(t *testing.T, s TOTPStore) {
 	at := totpAt(startSecond)
 	f.mustAccept(f.mustBegin(at), firstStep)
 	f.refuseAccept(f.mustBegin(at), firstStep, at, stepup.ErrUsed)
-	f.wantState(1, firstStep, false, false)
+	f.wantState(totpState{failures: 1, lastStep: firstStep, locked: false, disabled: false})
 }
 
 func testBeginRecordsReservation(t *testing.T, s TOTPStore) {
@@ -249,7 +249,7 @@ func testAcceptFabricated(t *testing.T, s TOTPStore) {
 	for i := range copies {
 		f.refuseAccept(copies[i], firstStep, at, stepup.ErrNotFound)
 	}
-	f.wantState(1, 0, false, false)
+	f.wantState(totpState{failures: 1, lastStep: 0, locked: false, disabled: false})
 	f.mustAccept(live, firstStep)
 }
 
@@ -259,7 +259,7 @@ func testAcceptConsumed(t *testing.T, s TOTPStore) {
 	a := f.mustBegin(totpAt(startSecond))
 	f.mustAccept(a, firstStep)
 	f.refuseAccept(a, firstStep+1, a.At, stepup.ErrUsed)
-	f.wantState(0, firstStep, false, false)
+	f.wantState(totpState{failures: 0, lastStep: firstStep, locked: false, disabled: false})
 }
 
 func testAcceptExpired(t *testing.T, s TOTPStore) {
@@ -271,7 +271,7 @@ func testAcceptExpired(t *testing.T, s TOTPStore) {
 	b := f.mustBegin(at)
 	f.refuseAccept(b, firstStep+1, b.ExpiresAt, stepup.ErrExpired)
 	f.refuseAccept(b, firstStep+1, b.ExpiresAt.Add(stepup.ReservationTTL), stepup.ErrExpired)
-	f.wantState(1, firstStep, false, false)
+	f.wantState(totpState{failures: 1, lastStep: firstStep, locked: false, disabled: false})
 	// The expired reservation was not consumed.
 	f.mustAccept(b, firstStep+1)
 	// A reservation is valid up to its expiry.
@@ -287,9 +287,9 @@ func testAcceptNotHigher(t *testing.T, s TOTPStore) {
 	f.mustAccept(f.mustBegin(at), firstStep)
 	a := f.mustBegin(at)
 	f.refuseAccept(a, firstStep, at, stepup.ErrUsed)
-	f.wantState(1, firstStep, false, false)
+	f.wantState(totpState{failures: 1, lastStep: firstStep, locked: false, disabled: false})
 	f.refuseAccept(a, firstStep+1, at, stepup.ErrUsed)
-	f.wantState(1, firstStep, false, false)
+	f.wantState(totpState{failures: 1, lastStep: firstStep, locked: false, disabled: false})
 }
 
 func testPassAfterOwnLock(t *testing.T, s TOTPStore) {
@@ -297,9 +297,9 @@ func testPassAfterOwnLock(t *testing.T, s TOTPStore) {
 	f := newFixture(t, s, personOne, factorOne)
 	at := totpAt(startSecond)
 	list, _ := f.drive(stepup.TOTPLockLimit, at)
-	f.wantState(stepup.TOTPLockLimit, 0, true, false)
+	f.wantState(totpState{failures: stepup.TOTPLockLimit, lastStep: 0, locked: true, disabled: false})
 	f.mustAccept(list[len(list)-1], firstStep)
-	f.wantState(0, firstStep, false, false)
+	f.wantState(totpState{failures: 0, lastStep: firstStep, locked: false, disabled: false})
 }
 
 func testPassAfterConcurrentLock(t *testing.T, s TOTPStore) {
@@ -307,10 +307,10 @@ func testPassAfterConcurrentLock(t *testing.T, s TOTPStore) {
 	f := newFixture(t, s, personOne, factorOne)
 	at := totpAt(startSecond)
 	list, _ := f.drive(stepup.TOTPLockLimit, at)
-	f.wantState(stepup.TOTPLockLimit, 0, true, false)
+	f.wantState(totpState{failures: stepup.TOTPLockLimit, lastStep: 0, locked: true, disabled: false})
 	// The ninth attempt came before the attempt that set the lock.
 	f.mustAccept(list[smallBatch-1], firstStep)
-	f.wantState(0, firstStep, false, false)
+	f.wantState(totpState{failures: 0, lastStep: firstStep, locked: false, disabled: false})
 }
 
 func testDisabledStale(t *testing.T, s TOTPStore) {
@@ -318,11 +318,11 @@ func testDisabledStale(t *testing.T, s TOTPStore) {
 	f := newFixture(t, s, personOne, factorOne)
 	list, _ := f.drive(stepup.TOTPDisableLimit, totpAt(startSecond))
 	stale := list[stepup.TOTPDisableLimit-6]
-	f.wantState(stepup.TOTPDisableLimit, 0, true, true)
+	f.wantState(totpState{failures: stepup.TOTPDisableLimit, lastStep: 0, locked: true, disabled: true})
 	for range 2 {
 		f.refuseAccept(stale, firstStep, stale.At, stepup.ErrDisabled)
 	}
-	f.wantState(stepup.TOTPDisableLimit, 0, true, true)
+	f.wantState(totpState{failures: stepup.TOTPDisableLimit, lastStep: 0, locked: true, disabled: true})
 }
 
 func testResetEndsReservations(t *testing.T, s TOTPStore) {
@@ -340,7 +340,7 @@ func testResetEndsReservations(t *testing.T, s TOTPStore) {
 	g.enroll("tot-3", []byte{3})
 	g.confirm("tot-3")
 	g.refuseAccept(b, firstStep, at, stepup.ErrNotFound)
-	g.wantState(0, 0, false, false)
+	g.wantState(totpState{failures: 0, lastStep: 0, locked: false, disabled: false})
 }
 
 func testEarlierStep(t *testing.T, s TOTPStore) {
@@ -349,7 +349,7 @@ func testEarlierStep(t *testing.T, s TOTPStore) {
 	at := totpAt(startSecond)
 	f.mustAccept(f.mustBegin(at), firstStep)
 	f.refuseAccept(f.mustBegin(at), firstStep-1, at, stepup.ErrUsed)
-	f.wantState(1, firstStep, false, false)
+	f.wantState(totpState{failures: 1, lastStep: firstStep, locked: false, disabled: false})
 }
 
 func testTwoAcceptsOneStep(t *testing.T, s TOTPStore) {
@@ -364,12 +364,12 @@ func testTwoAcceptsOneStep(t *testing.T, s TOTPStore) {
 		_, err := f.accept(list[i], firstStep, at)
 		return err
 	})
-	if passed, refused, other := tally(errs, stepup.ErrUsed); passed != 1 || refused != racers-1 || other != 0 {
+	if c := tally(errs, stepup.ErrUsed); c.passed != 1 || c.refused != racers-1 || c.other != 0 {
 		t.Fatalf(
 			"accepts at the same time = %d passed, %d ErrUsed, %d other; want 1, %d, 0",
-			passed,
-			refused,
-			other,
+			c.passed,
+			c.refused,
+			c.other,
 			racers-1,
 		)
 	}

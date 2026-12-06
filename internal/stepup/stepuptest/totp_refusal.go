@@ -47,7 +47,7 @@ func testBeginBadID(t *testing.T, s TOTPStore) {
 		countAbout(t, s, e.Object, 1)
 		countAbout(t, s, l.Object, 0)
 	}
-	f.wantState(0, 0, false, false)
+	f.wantState(totpState{failures: 0, lastStep: 0, locked: false, disabled: false})
 }
 
 func testSignInBadID(t *testing.T, s TOTPStore) {
@@ -60,7 +60,7 @@ func testSignInBadID(t *testing.T, s TOTPStore) {
 		wantErr(t, "sign-in step with "+c[0]+"/"+c[1], err, stepup.ErrInvalid)
 		countAbout(t, s, e.Object, 1)
 	}
-	f.wantState(0, 0, false, false)
+	f.wantState(totpState{failures: 0, lastStep: 0, locked: false, disabled: false})
 }
 
 func testFailBadID(t *testing.T, s TOTPStore) {
@@ -105,7 +105,7 @@ func testResetBadID(t *testing.T, s TOTPStore) {
 		wantErr(t, "reset of person "+bad, s.ResetTOTP(t.Context(), bad, e), stepup.ErrInvalid)
 		countAbout(t, s, e.Object, 1)
 	}
-	f.wantState(0, 0, false, false)
+	f.wantState(totpState{failures: 0, lastStep: 0, locked: false, disabled: false})
 	if got := f.factorNow(); got.ID != factorOne {
 		t.Fatalf("factor after a refused reset = %s, want tot-1", got.ID)
 	}

@@ -20,7 +20,7 @@ func testBeginCounts(t *testing.T, s TOTPStore) {
 		}
 		countAbout(t, s, b.entry, 1)
 		countAbout(t, s, b.lockout, 0)
-		f.wantState(want, 0, false, false)
+		f.wantState(totpState{failures: want, lastStep: 0, locked: false, disabled: false})
 	}
 }
 
@@ -33,7 +33,7 @@ func testBeginForeignLockout(t *testing.T, s TOTPStore) {
 	_, err := s.BeginTOTPAttempt(t.Context(), personOne, at, e, l)
 	wantErr(t, "attempt with a lockout entry of another scope", err, audit.ErrInvalidEntry)
 	wantNoEntries(t, s, e.Object, l.Object)
-	f.wantState(0, 0, false, false)
+	f.wantState(totpState{failures: 0, lastStep: 0, locked: false, disabled: false})
 	if a := f.mustBegin(at); a.Count != 1 {
 		t.Fatalf("count of the next attempt = %d, want 1", a.Count)
 	}
@@ -77,7 +77,7 @@ func testLockLimitAccepts(t *testing.T, s TOTPStore) {
 		t.Fatalf("count of the last attempt = %d, want %d", last.Count, stepup.TOTPLockLimit)
 	}
 	f.mustAccept(last, firstStep)
-	f.wantState(0, firstStep, false, false)
+	f.wantState(totpState{failures: 0, lastStep: firstStep, locked: false, disabled: false})
 	if a := f.mustBegin(at); a.Count != 1 {
 		t.Fatalf("count after the good code = %d, want 1", a.Count)
 	}
@@ -93,18 +93,18 @@ func testAfterLockLimit(t *testing.T, s TOTPStore) {
 			t.Fatalf("attempt after the lock limit: err = %v, want ErrLocked", b.err)
 		}
 	}
-	f.wantState(stepup.TOTPLockLimit, 0, true, false)
+	f.wantState(totpState{failures: stepup.TOTPLockLimit, lastStep: 0, locked: true, disabled: false})
 }
 
 func testUpperLimitDisables(t *testing.T, s TOTPStore) {
 	t.Helper()
 	f := newFixture(t, s, personOne, factorOne)
 	_, at := f.drive(stepup.TOTPDisableLimit-1, totpAt(startSecond))
-	f.wantState(stepup.TOTPDisableLimit-1, 0, true, false)
+	f.wantState(totpState{failures: stepup.TOTPDisableLimit - 1, lastStep: 0, locked: true, disabled: false})
 	if a := f.mustBegin(at); a.Count != stepup.TOTPDisableLimit {
 		t.Fatalf("count of the attempt at the upper limit = %d, want %d", a.Count, stepup.TOTPDisableLimit)
 	}
-	f.wantState(stepup.TOTPDisableLimit, 0, true, true)
+	f.wantState(totpState{failures: stepup.TOTPDisableLimit, lastStep: 0, locked: true, disabled: true})
 }
 
 func testAfterUpperLimit(t *testing.T, s TOTPStore) {
@@ -116,7 +116,7 @@ func testAfterUpperLimit(t *testing.T, s TOTPStore) {
 			t.Fatalf("attempt after the upper limit: err = %v, want ErrDisabled", b.err)
 		}
 	}
-	f.wantState(stepup.TOTPDisableLimit, 0, true, true)
+	f.wantState(totpState{failures: stepup.TOTPDisableLimit, lastStep: 0, locked: true, disabled: true})
 }
 
 func testConcurrentAttempts(t *testing.T, s TOTPStore) {
@@ -125,31 +125,33 @@ func testConcurrentAttempts(t *testing.T, s TOTPStore) {
 	at := totpAt(startSecond)
 	const calls = stepup.TOTPLockLimit + 5
 	errs := atOnce(calls, func(int) error { return f.begin(at).err })
-	passed, refused, other := tally(errs, stepup.ErrLocked)
+	c := tally(errs, stepup.ErrLocked)
+	passed, refused, other := c.passed, c.refused, c.other
 	if passed != stepup.TOTPLockLimit || refused != calls-stepup.TOTPLockLimit || other != 0 {
 		t.Fatalf("attempts at the same time = %d passed, %d ErrLocked, %d other; want %d, %d, 0",
 			passed, refused, other, stepup.TOTPLockLimit, calls-stepup.TOTPLockLimit)
 	}
-	f.wantState(stepup.TOTPLockLimit, 0, true, false)
+	f.wantState(totpState{failures: stepup.TOTPLockLimit, lastStep: 0, locked: true, disabled: false})
 
 	g := newFixture(t, s, personTwo, "tot-2")
 	_, next := g.drive(stepup.TOTPDisableLimit-stepup.TOTPLockLimit, at)
 	errs = atOnce(calls*twice, func(int) error { return g.begin(next).err })
-	passed, refused, other = tally(errs, stepup.ErrDisabled)
+	c = tally(errs, stepup.ErrDisabled)
+	passed, refused, other = c.passed, c.refused, c.other
 	if passed != stepup.TOTPLockLimit || refused != calls*twice-stepup.TOTPLockLimit || other != 0 {
 		t.Fatalf("attempts at the upper limit = %d passed, %d ErrDisabled, %d other; want %d, %d, 0",
 			passed, refused, other, stepup.TOTPLockLimit, calls*twice-stepup.TOTPLockLimit)
 	}
-	g.wantState(stepup.TOTPDisableLimit, 0, true, true)
+	g.wantState(totpState{failures: stepup.TOTPDisableLimit, lastStep: 0, locked: true, disabled: true})
 }
 
 func testGoodCodeResets(t *testing.T, s TOTPStore) {
 	t.Helper()
 	f := newFixture(t, s, personOne, factorOne)
 	list, _ := f.drive(someAttempts, totpAt(startSecond))
-	f.wantState(someAttempts, 0, false, false)
+	f.wantState(totpState{failures: someAttempts, lastStep: 0, locked: false, disabled: false})
 	f.mustAccept(list[someAttempts-1], firstStep)
-	f.wantState(0, firstStep, false, false)
+	f.wantState(totpState{failures: 0, lastStep: firstStep, locked: false, disabled: false})
 }
 
 func testAcceptAfterReset(t *testing.T, s TOTPStore) {
@@ -164,7 +166,7 @@ func testAcceptAfterReset(t *testing.T, s TOTPStore) {
 	f.enroll("tot-9", []byte{9})
 	f.confirm("tot-9")
 	f.refuseAccept(a, firstStep, at, stepup.ErrNotFound)
-	f.wantState(0, 0, false, false)
+	f.wantState(totpState{failures: 0, lastStep: 0, locked: false, disabled: false})
 	if b := f.mustBegin(at); b.Count != 1 || b.TOTPID != "tot-9" {
 		t.Fatalf("attempt on the new factor = %+v, want count 1 on tot-9", b)
 	}
@@ -189,7 +191,7 @@ func testAcceptDisablingAttempt(t *testing.T, s TOTPStore) {
 	f := newFixture(t, s, personOne, factorOne)
 	list, _ := f.drive(stepup.TOTPDisableLimit, totpAt(startSecond))
 	last := list[len(list)-1]
-	f.wantState(stepup.TOTPDisableLimit, 0, true, true)
+	f.wantState(totpState{failures: stepup.TOTPDisableLimit, lastStep: 0, locked: true, disabled: true})
 	f.refuseAccept(last, firstStep, last.At, stepup.ErrDisabled)
-	f.wantState(stepup.TOTPDisableLimit, 0, true, true)
+	f.wantState(totpState{failures: stepup.TOTPDisableLimit, lastStep: 0, locked: true, disabled: true})
 }

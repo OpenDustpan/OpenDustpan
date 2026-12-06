@@ -284,11 +284,18 @@ func countAbout(t *testing.T, s audit.Store, object string, want int) {
 	}
 }
 
+// totpState is the step-up state that a test expects of the active factor.
+type totpState struct {
+	failures int
+	lastStep int64
+	locked   bool
+	disabled bool
+}
+
 // wantState expects the step-up state of the active factor.
-//
-//nolint:revive // One flag for each field of the state keeps each call short.
-func (f *totpFixture) wantState(failures int, lastStep int64, locked, disabled bool) {
+func (f *totpFixture) wantState(want totpState) {
 	f.t.Helper()
+	failures, lastStep, locked, disabled := want.failures, want.lastStep, want.locked, want.disabled
 	got := f.factorNow()
 	if got.Failures != failures || got.LastStep != lastStep || got.Disabled != disabled ||
 		got.LockedUntil.IsZero() == locked {
@@ -322,11 +329,13 @@ func atOnce(n int, fn func(i int) error) []error {
 	return errs
 }
 
+// counts holds the number of errors of each kind that tally finds.
+type counts struct{ passed, refused, other int }
+
 // tally counts the errors that are nil, the errors that match want and the
 // other errors.
-//
-//nolint:nonamedreturns // The names tell the three counts of one type apart.
-func tally(errs []error, want error) (passed, refused, other int) {
+func tally(errs []error, want error) counts {
+	var passed, refused, other int
 	for _, err := range errs {
 		switch {
 		case err == nil:
@@ -337,5 +346,5 @@ func tally(errs []error, want error) (passed, refused, other int) {
 			other++
 		}
 	}
-	return passed, refused, other
+	return counts{passed: passed, refused: refused, other: other}
 }

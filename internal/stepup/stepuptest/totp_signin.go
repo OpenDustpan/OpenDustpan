@@ -18,7 +18,7 @@ func testSignInHigher(t *testing.T, s TOTPStore) {
 			t.Fatalf("sign-in step %d: %v", step, err)
 		}
 		countAbout(t, s, object, 0)
-		f.wantState(0, step, false, false)
+		f.wantState(totpState{failures: 0, lastStep: step, locked: false, disabled: false})
 	}
 }
 
@@ -29,15 +29,13 @@ func testSignInUsed(t *testing.T, s TOTPStore) {
 	f.mustSignIn(firstStep, at)
 	f.refuseSignIn(firstStep, at, stepup.ErrUsed)
 	f.refuseSignIn(firstStep-1, at, stepup.ErrUsed)
-	f.wantState(0, firstStep, false, false)
+	f.wantState(totpState{failures: 0, lastStep: firstStep, locked: false, disabled: false})
 }
 
 // notActive makes the three states of a factor that is not active: a person
 // with no factor, a person with only a pending factor and an ID that is not
 // the active factor.
-//
-//nolint:nonamedreturns // The names tell the two strings apart.
-func notActive(t *testing.T, s TOTPStore) (person, factor string) {
+func notActive(t *testing.T, s TOTPStore) inactiveFactor {
 	t.Helper()
 	newPerson(t, s, "prn-none")
 	newFixture(t, s, personTwo, "tot-2")
@@ -47,12 +45,16 @@ func notActive(t *testing.T, s TOTPStore) (person, factor string) {
 	g.person = "prn-p3"
 	newPerson(t, s, g.person)
 	g.enroll("tot-3", []byte{3})
-	return g.person, "tot-3"
+	return inactiveFactor{person: g.person, factor: "tot-3"}
 }
+
+// inactiveFactor names the person and the factor ID of a pending factor.
+type inactiveFactor struct{ person, factor string }
 
 func testSignInNotActive(t *testing.T, s TOTPStore) {
 	t.Helper()
-	pending, pendingFactor := notActive(t, s)
+	inactive := notActive(t, s)
+	pending, pendingFactor := inactive.person, inactive.factor
 	at := totpAt(startSecond)
 	for _, c := range [][2]string{{"prn-none", factorOne}, {pending, pendingFactor}, {personTwo, factorOther}} {
 		e := serverEntry("totp:signin-not-active-"+c[0]+c[1], totpAt(entrySecond))
@@ -64,7 +66,8 @@ func testSignInNotActive(t *testing.T, s TOTPStore) {
 
 func testSignInFailNotActive(t *testing.T, s TOTPStore) {
 	t.Helper()
-	pending, pendingFactor := notActive(t, s)
+	inactive := notActive(t, s)
+	pending, pendingFactor := inactive.person, inactive.factor
 	at := totpAt(startSecond)
 	for _, c := range [][2]string{{"prn-none", factorOne}, {pending, pendingFactor}, {personTwo, factorOther}} {
 		for i := range stepup.TOTPSignInMaxFailures {
@@ -90,13 +93,13 @@ func testSignInCountersStay(t *testing.T, s TOTPStore) {
 	f := newFixture(t, s, personOne, factorOne)
 	at := totpAt(startSecond)
 	f.drive(fewAttempts, at)
-	f.wantState(fewAttempts, 0, false, false)
+	f.wantState(totpState{failures: fewAttempts, lastStep: 0, locked: false, disabled: false})
 	f.mustSignIn(firstStep, at)
-	f.wantState(fewAttempts, firstStep, false, false)
+	f.wantState(totpState{failures: fewAttempts, lastStep: firstStep, locked: false, disabled: false})
 	f.refuseSignIn(firstStep, at, stepup.ErrUsed)
-	f.wantState(fewAttempts, firstStep, false, false)
+	f.wantState(totpState{failures: fewAttempts, lastStep: firstStep, locked: false, disabled: false})
 	f.failN(fewAttempts, at)
-	f.wantState(fewAttempts, firstStep, false, false)
+	f.wantState(totpState{failures: fewAttempts, lastStep: firstStep, locked: false, disabled: false})
 }
 
 func testSignInTwoAtOnce(t *testing.T, s TOTPStore) {
@@ -107,16 +110,16 @@ func testSignInTwoAtOnce(t *testing.T, s TOTPStore) {
 		_, err := f.signIn(firstStep, at)
 		return err
 	})
-	if passed, refused, other := tally(errs, stepup.ErrUsed); passed != 1 || refused != racers-1 || other != 0 {
+	if c := tally(errs, stepup.ErrUsed); c.passed != 1 || c.refused != racers-1 || c.other != 0 {
 		t.Fatalf(
 			"sign-in steps at the same time = %d passed, %d ErrUsed, %d other; want 1, %d, 0",
-			passed,
-			refused,
-			other,
+			c.passed,
+			c.refused,
+			c.other,
 			racers-1,
 		)
 	}
-	f.wantState(0, firstStep, false, false)
+	f.wantState(totpState{failures: 0, lastStep: firstStep, locked: false, disabled: false})
 }
 
 // lockSignIn makes the sign-in lock with the fifth failed check at the time
@@ -140,7 +143,7 @@ func testSignInFifthLocks(t *testing.T, s TOTPStore) {
 	lockout := lockSignIn(t, f, at)
 	countAbout(t, s, lockout, 1)
 	f.refuseSignIn(firstStep+1, at, stepup.ErrLocked)
-	f.wantState(0, firstStep, false, false)
+	f.wantState(totpState{failures: 0, lastStep: firstStep, locked: false, disabled: false})
 }
 
 func testSignInLockedGood(t *testing.T, s TOTPStore) {
@@ -150,7 +153,7 @@ func testSignInLockedGood(t *testing.T, s TOTPStore) {
 	lockSignIn(t, f, at)
 	f.refuseSignIn(firstStep, at, stepup.ErrLocked)
 	f.refuseSignIn(firstStep, at.Add(stepup.TOTPLockDuration/twice), stepup.ErrLocked)
-	f.wantState(0, 0, false, false)
+	f.wantState(totpState{failures: 0, lastStep: 0, locked: false, disabled: false})
 }
 
 func testSignInFailWhileLocked(t *testing.T, s TOTPStore) {
@@ -188,7 +191,7 @@ func testSignInSuccessResets(t *testing.T, s TOTPStore) {
 		}
 		f.mustSignIn(firstStep+round, at)
 	}
-	f.wantState(0, firstStep+twice, false, false)
+	f.wantState(totpState{failures: 0, lastStep: firstStep + twice, locked: false, disabled: false})
 }
 
 func testSignInIndependent(t *testing.T, s TOTPStore) {
@@ -199,7 +202,7 @@ func testSignInIndependent(t *testing.T, s TOTPStore) {
 	f := newFixture(t, s, personOne, factorOne)
 	f.drive(stepup.TOTPLockLimit, at)
 	f.mustSignIn(firstStep, at)
-	f.wantState(stepup.TOTPLockLimit, firstStep, true, false)
+	f.wantState(totpState{failures: stepup.TOTPLockLimit, lastStep: firstStep, locked: true, disabled: false})
 
 	// A sign-in lock does not stop an attempt of the step-up.
 	g := newFixture(t, s, personTwo, "tot-2")
@@ -207,7 +210,7 @@ func testSignInIndependent(t *testing.T, s TOTPStore) {
 	if a := g.mustBegin(at); a.Count != 1 {
 		t.Fatalf("count of the attempt in a sign-in lock = %d, want 1", a.Count)
 	}
-	g.wantState(1, 0, false, false)
+	g.wantState(totpState{failures: 1, lastStep: 0, locked: false, disabled: false})
 
 	// An attempt of the step-up is no failed sign-in check.
 	h := newFixture(t, s, "prn-p3", "tot-3")
@@ -226,7 +229,7 @@ func testSignInDisabled(t *testing.T, s TOTPStore) {
 	if r := f.fail(at); r.err != nil {
 		t.Fatalf("failed check on a disabled factor: %v", r.err)
 	}
-	f.wantState(stepup.TOTPDisableLimit, 0, true, true)
+	f.wantState(totpState{failures: stepup.TOTPDisableLimit, lastStep: 0, locked: true, disabled: true})
 }
 
 func testSignInForeignEntry(t *testing.T, s TOTPStore) {
@@ -237,7 +240,7 @@ func testSignInForeignEntry(t *testing.T, s TOTPStore) {
 	err := s.AcceptSignInStep(t.Context(), personOne, factorOne, firstStep, at, e)
 	wantErr(t, "sign-in step with an entry of another scope", err, audit.ErrInvalidEntry)
 	wantNoEntries(t, s, e.Object)
-	f.wantState(0, 0, false, false)
+	f.wantState(totpState{failures: 0, lastStep: 0, locked: false, disabled: false})
 	f.mustSignIn(firstStep, at)
 }
 
@@ -250,7 +253,7 @@ func testAcceptStepNotFoundExpired(t *testing.T, s TOTPStore) {
 	missing.ID = "tra-missing"
 	f.refuseAccept(missing, firstStep, at, stepup.ErrNotFound)
 	f.refuseAccept(a, firstStep, a.ExpiresAt, stepup.ErrExpired)
-	f.wantState(1, 0, false, false)
+	f.wantState(totpState{failures: 1, lastStep: 0, locked: false, disabled: false})
 }
 
 func testAcceptStepUsed(t *testing.T, s TOTPStore) {
@@ -261,5 +264,5 @@ func testAcceptStepUsed(t *testing.T, s TOTPStore) {
 	f.mustAccept(a, firstStep)
 	f.refuseAccept(a, firstStep+1, at, stepup.ErrUsed)
 	f.refuseAccept(f.mustBegin(at), firstStep, at, stepup.ErrUsed)
-	f.wantState(1, firstStep, false, false)
+	f.wantState(totpState{failures: 1, lastStep: firstStep, locked: false, disabled: false})
 }
