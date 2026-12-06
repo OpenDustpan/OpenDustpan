@@ -1452,6 +1452,115 @@ WHERE (SELECT state FROM installation WHERE id = 1 FOR SHARE) = 'maintenance';
 DELETE FROM maintenance_revocations
 WHERE (SELECT state FROM installation WHERE id = 1) <> 'maintenance';
 
+-- name: CurrentSearchPath :one
+-- The search path of the session, so a caller that changes it for one
+-- transaction can set it back.
+SELECT current_setting('search_path')::text;
+
+-- name: SetLocalSearchPath :exec
+-- Sets the search path until the end of the transaction, as SET LOCAL does.
+-- The value is a parameter, and the caller quotes each schema name.
+SELECT set_config('search_path', sqlc.arg(path)::text, true);
+
+-- name: ReadMaintenanceRevocations :many
+-- The revocation journal, in the order of the writes. A restore reads it in the
+-- schema search path of the live schema and its control schema, and applies it
+-- with the Replay queries below.
+SELECT id, kind, target, end_reason, actor, object, at_ms FROM maintenance_revocations ORDER BY id;
+
+-- name: ReplayDisablePrincipal :execrows
+-- Replays the disable of a principal. The last enabled break-glass account of
+-- a scope stays enabled, as in DisablePrincipal: a restore must not leave the
+-- installation or a namespace with no way in. The count is in the scope of the
+-- target only (its namespace, or the installation when it is empty): an
+-- account of another scope does not let the replay disable the last one of
+-- this scope. Defense in depth: the floor check of the swap counts working
+-- accounts after the replay too; this condition stays so that the replay alone
+-- never disables the last enabled account of a scope.
+UPDATE principals AS p SET disabled_at_ms = @at_ms::bigint, updated_at_ms = @at_ms::bigint
+WHERE p.id = @target::text AND p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL
+  AND (NOT p.break_glass OR EXISTS (
+    SELECT 1 FROM principals o
+    WHERE o.id <> p.id AND o.break_glass AND o.kind = 'person' AND o.namespace = p.namespace
+      AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL));
+
+-- name: ReplayDisableProvider :execrows
+-- Replays the disable of a sign-in provider. It only disables a provider that
+-- is enabled.
+UPDATE sign_in_providers SET enabled = FALSE, updated_at_ms = @at_ms::bigint, version = version + 1
+WHERE provider_id = @target::text AND enabled;
+
+-- name: ReplayEndProviderSessions :execrows
+-- Replays the end of the live sessions of the principals of a sign-in
+-- provider: the subjects of the provider start with its ID and a colon.
+UPDATE sessions SET ended_at_ms = @at_ms::bigint, end_reason = @end_reason::text
+WHERE ended_at_ms IS NULL AND principal_id IN (
+  SELECT id FROM principals WHERE starts_with(subject, @target::text || ':'));
+
+-- name: ReplayEndSession :execrows
+-- Replays the end of a session. It only ends a live session.
+UPDATE sessions SET ended_at_ms = @at_ms::bigint, end_reason = @end_reason::text
+WHERE id = @target::text AND ended_at_ms IS NULL;
+
+-- name: ReplayEndTempAdmin :execrows
+-- Replays the end of a temporary administrator. It only ends a live one.
+UPDATE temp_admins SET ended_at_ms = @at_ms::bigint
+WHERE principal_id = @target::text AND ended_at_ms IS NULL;
+
+-- name: ReplayReleaseRunnerClaims :execrows
+-- Replays the release of the live claims of a retired runner, as
+-- Runners.Retire does.
+UPDATE durable_operations SET claim_owner = NULL, claim_expires_at_ms = 0
+WHERE state = 'running' AND claim_owner = @target::text;
+
+-- name: ReplayRetireRunner :execrows
+-- Replays the retire of a runner. It only retires a runner that is live.
+UPDATE runners SET retired_at_ms = @at_ms::bigint
+WHERE id = @target::text AND retired_at_ms = 0;
+
+-- name: ReplayRevokeGrant :execrows
+-- Replays the revoke of a grant. The live check is num_nulls(revoked_at_ms) = 1,
+-- not IS NULL, so no partial index of the live grants can serve this lookup by
+-- ID. Only NULL reads as live: a stored -1 or 0 does not, as with IS NULL.
+UPDATE grants SET revoked_at_ms = @at_ms::bigint, revoked_by = @revoked_by::text
+WHERE id = @target::text AND num_nulls(revoked_at_ms) = 1;
+
+-- name: ReplayRevokeJoinToken :execrows
+-- Replays the revoke of a runner join token. It only revokes a token that is
+-- neither revoked nor used.
+UPDATE runner_join_tokens SET revoked_at_ms = @at_ms::bigint
+WHERE id = @target::text AND revoked_at_ms = 0 AND used_at_ms = 0;
+
+-- name: ReplayRevokeToken :execrows
+-- Replays the revoke of an access token. It only revokes a live token.
+UPDATE access_tokens SET revoked_at_ms = @at_ms::bigint
+WHERE id = @target::text AND revoked_at_ms IS NULL;
+
+-- name: ReplayTempAdminDisablePrincipal :execrows
+-- Replays the disable of the principal of a temporary administrator whose
+-- time ended.
+UPDATE principals SET disabled_at_ms = @at_ms::bigint
+WHERE id = @target::text AND deleted_at_ms IS NULL AND disabled_at_ms IS NULL;
+
+-- name: ReplayTempAdminRemoveMemberships :execrows
+-- Replays the end of the group memberships of the principal of a temporary
+-- administrator whose time ended.
+UPDATE group_members SET removed_at_ms = @at_ms::bigint
+WHERE principal_id = @target::text AND removed_at_ms IS NULL;
+
+-- name: ReplayTempAdminRevokeGrants :execrows
+-- Replays the revoke of the grants to the principal of a temporary
+-- administrator whose time ended.
+UPDATE grants SET revoked_at_ms = @at_ms::bigint, revoked_by = @revoked_by::text
+WHERE subject_kind = 'principal' AND subject_id = @target::text AND revoked_at_ms IS NULL;
+
+-- name: ReplayTempAdminRevokeTokens :execrows
+-- Replays the revoke of the live access tokens of the principal of a
+-- temporary administrator whose time ended.
+UPDATE access_tokens SET revoked_at_ms = @at_ms::bigint
+WHERE principal_id = @target::text AND revoked_at_ms IS NULL AND disabled_at_ms IS NULL
+  AND expires_at_ms > @at_ms::bigint;
+
 -- name: SetLockTimeout :exec
 -- Limits the wait for a lock in this transaction, as SET LOCAL lock_timeout.
 -- The timeout is a PostgreSQL duration text, for example 10000ms.

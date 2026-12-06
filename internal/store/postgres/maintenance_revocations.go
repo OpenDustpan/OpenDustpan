@@ -14,7 +14,6 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
-	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -296,126 +295,40 @@ func revocationJournal(live string) string {
 	return pgIdent(live+"_control") + ".maintenance_revocations"
 }
 
-// replayStep is one statement of the replay of a revocation. params names
-// the parameters of the statement, in order: $1 the target, $2 the time in
-// Unix milliseconds, $3 the actor or the end reason. Each step names its own
-// set, so a step never gets a parameter that its statement does not use.
-type replayStep struct {
-	sql    string
-	params paramSet
-}
-
-// errReplayParams is the error of a replay step with no valid parameter set.
-var errReplayParams = errors.New("replay step has no valid parameter set")
-
-// paramSet is the list of parameters of a replay statement. The zero value is
-// not a valid set: a step that names no set fails the replay.
-type paramSet int
-
-// The parameter sets of the replay statements.
-const (
-	paramsUnset paramSet = iota
-	paramsTarget
-	paramsTargetTime
-	paramsTargetTimeActor
-	paramsTargetTimeEndReason
-)
-
-// args returns the parameters of the step for the journal row r, or an error
-// for a step with no valid parameter set.
-func (st replayStep) args(r maintenance.Revocation) ([]any, error) {
-	switch st.params {
-	case paramsTarget:
-		return []any{r.Target}, nil
-	case paramsTargetTime:
-		return []any{r.Target, codec.Millis(r.At)}, nil
-	case paramsTargetTimeActor:
-		return []any{r.Target, codec.Millis(r.At), r.Actor}, nil
-	case paramsTargetTimeEndReason:
-		return []any{r.Target, codec.Millis(r.At), r.EndReason}, nil
-	case paramsUnset:
-		return nil, fmt.Errorf("%w: the step names none", errReplayParams)
-	default:
-		return nil, fmt.Errorf("%w: %d", errReplayParams, st.params)
-	}
-}
+// replayStep is one statement of the replay of a revocation: a call of a query
+// that sqlc generates, with the parameters of the journal row. It returns the
+// number of rows that the statement changed. The generated parameter struct
+// names each parameter, so a step cannot give a statement more or fewer
+// parameters than it has.
+type replayStep func(ctx context.Context, q *db.Queries, r maintenance.Revocation) (int64, error)
 
 // replayPlan returns the statements that apply a revocation of kind to the
-// schema live, or false for an unknown kind. The first statement is the one
-// that tells whether the restored data held a live row: the replay writes an
+// restored schema, or false for an unknown kind. The first statement is the
+// one that tells whether the restored data held a live row: the replay writes an
 // audit entry only when it changed that row. Every statement only ends,
 // revokes or disables, and only where the restored row is still live, so a
 // replay never grants access and a second replay changes nothing. A target
 // that the backup does not hold matches no row.
-func replayPlan(live, kind string) ([]replayStep, bool) {
-	schema := pgIdent(live)
-
+func replayPlan(kind string) ([]replayStep, bool) {
 	switch kind {
 	case maintenance.RevokedSession:
-		return []replayStep{
-			{sql: "UPDATE " + schema + ".sessions SET ended_at_ms = $2, end_reason = $3 " +
-				"WHERE id = $1 AND ended_at_ms IS NULL", params: paramsTargetTimeEndReason},
-		}, true
+		return []replayStep{replayEndSession}, true
 	case maintenance.RevokedToken:
-		return []replayStep{
-			{sql: "UPDATE " + schema + ".access_tokens SET revoked_at_ms = $2 " +
-				"WHERE id = $1 AND revoked_at_ms IS NULL", params: paramsTargetTime},
-		}, true
+		return []replayStep{replayRevokeToken}, true
 	case maintenance.RevokedPrincipal:
-		return []replayStep{
-			// The last enabled break-glass account of a scope stays enabled,
-			// as in DisablePrincipal: a restore must not leave the installation
-			// or a namespace with no way in. The count is in the scope of p
-			// only (its namespace, or the installation when it is empty): an
-			// account of another scope does not let the replay disable the last
-			// one of this scope. Defense in depth: the floor check of the swap
-			// counts working accounts after the replay too; this condition
-			// stays so that the replay alone never disables the last enabled
-			// account of a scope.
-			{sql: "UPDATE " + schema + ".principals AS p SET disabled_at_ms = $2, updated_at_ms = $2 " +
-				"WHERE p.id = $1 AND p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL " +
-				"AND (NOT p.break_glass OR EXISTS (SELECT 1 FROM " + schema + ".principals o " +
-				"WHERE o.id <> p.id AND o.break_glass AND o.kind = 'person' AND o.namespace = p.namespace " +
-				"AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL))", params: paramsTargetTime},
-		}, true
+		return []replayStep{replayDisablePrincipal}, true
 	case maintenance.RevokedTempAdmin:
-		return tempAdminPlan(schema), true
+		return tempAdminPlan(), true
 	case maintenance.RevokedGrant:
-		// The live check is num_nulls(revoked_at_ms) = 1, not IS NULL, so no
-		// partial index of the live grants can serve this lookup by ID.
-		// Only NULL reads as live: a stored -1 or 0 does not, as with IS NULL.
-		return []replayStep{
-			{sql: "UPDATE " + schema + ".grants SET revoked_at_ms = $2, revoked_by = $3 " +
-				"WHERE id = $1 AND num_nulls(revoked_at_ms) = 1", params: paramsTargetTimeActor},
-		}, true
+		return []replayStep{replayRevokeGrant}, true
 	case maintenance.RevokedJoinToken:
-		return []replayStep{
-			{sql: "UPDATE " + schema + ".runner_join_tokens SET revoked_at_ms = $2 " +
-				"WHERE id = $1 AND revoked_at_ms = 0 AND used_at_ms = 0", params: paramsTargetTime},
-		}, true
+		return []replayStep{replayRevokeJoinToken}, true
 	case maintenance.RevokedProvider:
-		return []replayStep{
-			{sql: "UPDATE " + schema + ".sign_in_providers SET enabled = FALSE, updated_at_ms = $2, " +
-				"version = version + 1 WHERE provider_id = $1 AND enabled", params: paramsTargetTime},
-			{
-				sql: "UPDATE " + schema + ".sessions SET ended_at_ms = $2, end_reason = $3 " +
-					"WHERE ended_at_ms IS NULL AND principal_id IN " +
-					"(SELECT id FROM " + schema + ".principals WHERE starts_with(subject, $1::text || ':'))",
-				params: paramsTargetTimeEndReason,
-			},
-		}, true
+		return []replayStep{replayDisableProvider, replayEndProviderSessions}, true
 	case maintenance.RevokedRunner:
 		// The retire ends the live claims of the runner, as Runners.Retire
-		// does. The first statement tells whether the restored runner was
-		// live.
-		return []replayStep{
-			{
-				sql:    "UPDATE " + schema + ".runners SET retired_at_ms = $2 WHERE id = $1 AND retired_at_ms = 0",
-				params: paramsTargetTime,
-			},
-			{sql: "UPDATE " + schema + ".durable_operations SET claim_owner = NULL, claim_expires_at_ms = 0 " +
-				"WHERE state = 'running' AND claim_owner = $1::text", params: paramsTarget},
-		}, true
+		// does. The first statement tells whether the restored runner was live.
+		return []replayStep{replayRetireRunner, replayReleaseRunnerClaims}, true
 	default:
 		return nil, false
 	}
@@ -423,60 +336,156 @@ func replayPlan(live, kind string) ([]replayStep, bool) {
 
 // tempAdminPlan returns the statements of the replay of the expiry of a
 // temporary administrator: the whole expiry, as ExpireTempAdmin does it.
-func tempAdminPlan(schema string) []replayStep {
+func tempAdminPlan() []replayStep {
 	return []replayStep{
-		{sql: "UPDATE " + schema + ".temp_admins SET ended_at_ms = $2 " +
-			"WHERE principal_id = $1 AND ended_at_ms IS NULL", params: paramsTargetTime},
-		{sql: "UPDATE " + schema + ".principals SET disabled_at_ms = $2 " +
-			"WHERE id = $1 AND deleted_at_ms IS NULL AND disabled_at_ms IS NULL", params: paramsTargetTime},
-		{sql: "UPDATE " + schema + ".grants SET revoked_at_ms = $2, revoked_by = $3 " +
-			"WHERE subject_kind = '" + string(access.SubjectPrincipal) + "' AND subject_id = $1 " +
-			"AND revoked_at_ms IS NULL", params: paramsTargetTimeActor},
-		{sql: "UPDATE " + schema + ".group_members SET removed_at_ms = $2 " +
-			"WHERE principal_id = $1 AND removed_at_ms IS NULL", params: paramsTargetTime},
-		{
-			sql: "UPDATE " + schema + ".access_tokens SET revoked_at_ms = $2 " +
-				"WHERE principal_id = $1 AND revoked_at_ms IS NULL AND disabled_at_ms IS NULL AND expires_at_ms > $2",
-			params: paramsTargetTime,
-		},
+		replayEndTempAdmin,
+		replayTempAdminDisablePrincipal,
+		replayTempAdminRevokeGrants,
+		replayTempAdminRemoveMemberships,
+		replayTempAdminRevokeTokens,
 	}
 }
 
-// readJournal returns the rows of the revocation journal in the order they
-// were written.
-func readJournal(ctx context.Context, tx pgx.Tx, live string) ([]maintenance.Revocation, error) {
-	query := "SELECT id, kind, target, end_reason, actor, object, at_ms FROM " + revocationJournal(
-		live,
-	) + " ORDER BY id"
+func replayEndSession(ctx context.Context, q *db.Queries, r maintenance.Revocation) (int64, error) {
+	return q.ReplayEndSession(ctx, db.ReplayEndSessionParams{
+		AtMs: codec.Millis(r.At), EndReason: r.EndReason, Target: r.Target,
+	})
+}
 
-	rows, err := tx.Query(ctx, query)
+func replayRevokeToken(ctx context.Context, q *db.Queries, r maintenance.Revocation) (int64, error) {
+	return q.ReplayRevokeToken(ctx, db.ReplayRevokeTokenParams{AtMs: codec.Millis(r.At), Target: r.Target})
+}
+
+func replayDisablePrincipal(ctx context.Context, q *db.Queries, r maintenance.Revocation) (int64, error) {
+	return q.ReplayDisablePrincipal(ctx, db.ReplayDisablePrincipalParams{AtMs: codec.Millis(r.At), Target: r.Target})
+}
+
+func replayRevokeGrant(ctx context.Context, q *db.Queries, r maintenance.Revocation) (int64, error) {
+	return q.ReplayRevokeGrant(ctx, db.ReplayRevokeGrantParams{
+		AtMs: codec.Millis(r.At), RevokedBy: r.Actor, Target: r.Target,
+	})
+}
+
+func replayRevokeJoinToken(ctx context.Context, q *db.Queries, r maintenance.Revocation) (int64, error) {
+	return q.ReplayRevokeJoinToken(ctx, db.ReplayRevokeJoinTokenParams{AtMs: codec.Millis(r.At), Target: r.Target})
+}
+
+func replayDisableProvider(ctx context.Context, q *db.Queries, r maintenance.Revocation) (int64, error) {
+	return q.ReplayDisableProvider(ctx, db.ReplayDisableProviderParams{AtMs: codec.Millis(r.At), Target: r.Target})
+}
+
+func replayEndProviderSessions(ctx context.Context, q *db.Queries, r maintenance.Revocation) (int64, error) {
+	return q.ReplayEndProviderSessions(ctx, db.ReplayEndProviderSessionsParams{
+		AtMs: codec.Millis(r.At), EndReason: r.EndReason, Target: r.Target,
+	})
+}
+
+func replayRetireRunner(ctx context.Context, q *db.Queries, r maintenance.Revocation) (int64, error) {
+	return q.ReplayRetireRunner(ctx, db.ReplayRetireRunnerParams{AtMs: codec.Millis(r.At), Target: r.Target})
+}
+
+func replayReleaseRunnerClaims(ctx context.Context, q *db.Queries, r maintenance.Revocation) (int64, error) {
+	return q.ReplayReleaseRunnerClaims(ctx, r.Target)
+}
+
+func replayEndTempAdmin(ctx context.Context, q *db.Queries, r maintenance.Revocation) (int64, error) {
+	return q.ReplayEndTempAdmin(ctx, db.ReplayEndTempAdminParams{AtMs: codec.Millis(r.At), Target: r.Target})
+}
+
+func replayTempAdminDisablePrincipal(ctx context.Context, q *db.Queries, r maintenance.Revocation) (int64, error) {
+	return q.ReplayTempAdminDisablePrincipal(ctx, db.ReplayTempAdminDisablePrincipalParams{
+		AtMs: codec.Millis(r.At), Target: r.Target,
+	})
+}
+
+func replayTempAdminRevokeGrants(ctx context.Context, q *db.Queries, r maintenance.Revocation) (int64, error) {
+	return q.ReplayTempAdminRevokeGrants(ctx, db.ReplayTempAdminRevokeGrantsParams{
+		AtMs: codec.Millis(r.At), RevokedBy: r.Actor, Target: r.Target,
+	})
+}
+
+func replayTempAdminRemoveMemberships(ctx context.Context, q *db.Queries, r maintenance.Revocation) (int64, error) {
+	return q.ReplayTempAdminRemoveMemberships(ctx, db.ReplayTempAdminRemoveMembershipsParams{
+		AtMs: codec.Millis(r.At), Target: r.Target,
+	})
+}
+
+func replayTempAdminRevokeTokens(ctx context.Context, q *db.Queries, r maintenance.Revocation) (int64, error) {
+	return q.ReplayTempAdminRevokeTokens(ctx, db.ReplayTempAdminRevokeTokensParams{
+		AtMs: codec.Millis(r.At), Target: r.Target,
+	})
+}
+
+// readJournal returns the rows of the revocation journal in the order they
+// were written. The caller sets the search path of the transaction of q to the
+// control schema of the live schema and pg_temp (setReplaySearchPath), so the
+// journal is the one of the control schema and no other relation of that
+// name.
+func readJournal(ctx context.Context, q *db.Queries) ([]maintenance.Revocation, error) {
+	rows, err := q.ReadMaintenanceRevocations(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("read revocation journal: %w", err)
 	}
 
-	defer rows.Close()
+	out := make([]maintenance.Revocation, 0, len(rows))
 
-	var out []maintenance.Revocation
-
-	for rows.Next() {
-		var (
-			r  maintenance.Revocation
-			ms int64
-		)
-
-		if err := rows.Scan(&r.ID, &r.Kind, &r.Target, &r.EndReason, &r.Actor, &r.Object, &ms); err != nil {
-			return nil, fmt.Errorf("read revocation journal: %w", err)
-		}
-
-		r.At = codec.FromMillis(ms)
-		out = append(out, r)
-	}
-
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read revocation journal: %w", err)
+	for i := range rows {
+		out = append(out, maintenance.Revocation{
+			ID: rows[i].ID, Kind: rows[i].Kind, Target: rows[i].Target, EndReason: rows[i].EndReason,
+			Actor: rows[i].Actor, Object: rows[i].Object, At: codec.FromMillis(rows[i].AtMs),
+		})
 	}
 
 	return out, nil
+}
+
+// errReplaySchema reports a live schema name that the replay refuses to put in
+// a search path.
+var errReplaySchema = errors.New("replay refuses the schema name")
+
+// controlSuffix is appended to the name of the live schema to name its control
+// schema.
+const controlSuffix = "_control"
+
+// replaySearchPath returns the value of the search path for the replay: the
+// schema, quoted, and pg_temp last. Without pg_temp in the list, PostgreSQL
+// searches the schema of the temporary tables of the session first, so a
+// temporary table of the name of a replay table would take its place.
+//
+// The name is security input: it becomes part of a setting that decides which
+// table a statement changes. It must be a plain identifier, and it is quoted
+// with pgx.Identifier. PostgreSQL cuts a name that is longer than 63 bytes in
+// the same way at each use, as for the search path of the pool.
+//
+// Defense in depth: Open refuses a live schema name that checkIdent refuses,
+// because the name comes from the server configuration. This check stays so
+// that a caller that passes another name cannot put it in a search path. It
+// does not rely on Open.
+func replaySearchPath(schema string) (string, error) {
+	if err := checkIdent(schema); err != nil {
+		return "", fmt.Errorf("%w: %w", errReplaySchema, err)
+	}
+
+	return pgx.Identifier{schema}.Sanitize() + ", pg_temp", nil
+}
+
+// setReplaySearchPath sets the search path of the transaction of q to schema
+// and pg_temp, until the transaction ends. The setting is local to the
+// transaction, so it never reaches a pooled connection. The replay sets one
+// schema at a time: the journal is in the control schema, and the tables of the
+// replay are in the live schema, so a table of the same name in the other
+// schema cannot take the place of the right one.
+func setReplaySearchPath(ctx context.Context, q *db.Queries, schema string) error {
+	path, err := replaySearchPath(schema)
+	if err != nil {
+		return err
+	}
+
+	if err = q.SetLocalSearchPath(ctx, path); err != nil {
+		return fmt.Errorf("set the search path of the replay: %w", err)
+	}
+
+	return nil
 }
 
 // replayRevocations applies the journal to the restored schema live, in tx,
@@ -489,24 +498,47 @@ func readJournal(ctx context.Context, tx pgx.Tx, live string) ([]maintenance.Rev
 func (s *Store) replayRevocations(
 	ctx context.Context, srv serverAuditTx, tx pgx.Tx, live string,
 ) error {
-	journal, err := readJournal(ctx, tx, live)
+	q := db.New(tx)
+
+	previous, err := q.CurrentSearchPath(ctx)
+	if err != nil {
+		return fmt.Errorf("read the search path: %w", err)
+	}
+
+	// The journal is in the control schema only.
+	if setErr := setReplaySearchPath(ctx, q, live+controlSuffix); setErr != nil {
+		return setErr
+	}
+
+	journal, err := readJournal(ctx, q)
 	if err != nil {
 		return err
 	}
 
+	// The tables of the replay are in the live schema only.
+	if setErr := setReplaySearchPath(ctx, q, live); setErr != nil {
+		return setErr
+	}
+
 	for _, r := range journal {
-		entry, err := replayRevocation(ctx, tx, live, r)
-		if err != nil {
-			return err
+		entry, replayErr := replayRevocation(ctx, tx, r)
+		if replayErr != nil {
+			return replayErr
 		}
 
 		if entry == nil {
 			continue
 		}
 
-		if _, err := appendServerEntry(ctx, srv, *entry); err != nil {
-			return fmt.Errorf("append replay audit entry: %w", err)
+		if _, appendErr := appendServerEntry(ctx, srv, *entry); appendErr != nil {
+			return fmt.Errorf("append replay audit entry: %w", appendErr)
 		}
+	}
+
+	// The rest of the swap runs in this transaction with the search path that
+	// it had before.
+	if err = q.SetLocalSearchPath(ctx, previous); err != nil {
+		return fmt.Errorf("restore the search path: %w", err)
 	}
 
 	return nil
@@ -514,12 +546,12 @@ func (s *Store) replayRevocations(
 
 // replayRevocation applies one journal row in tx. It returns the audit entry
 // to append, or nil when the restored data held nothing live to change.
-func replayRevocation(ctx context.Context, tx pgx.Tx, live string, r maintenance.Revocation) (*audit.Entry, error) {
+func replayRevocation(ctx context.Context, tx pgx.Tx, r maintenance.Revocation) (*audit.Entry, error) {
 	if err := r.Validate(); err != nil {
 		return checkedReplayEntry(r, err)
 	}
 
-	plan, known := replayPlan(live, r.Kind)
+	plan, known := replayPlan(r.Kind)
 	if !known {
 		return checkedReplayEntry(r, fmt.Errorf("%w: unknown kind %q", maintenance.ErrInvalidRevocation, r.Kind))
 	}
@@ -530,7 +562,7 @@ func replayRevocation(ctx context.Context, tx pgx.Tx, live string, r maintenance
 	}
 
 	if !applied && r.Kind == maintenance.RevokedPrincipal {
-		entry, kept, err := keptBreakGlassEntry(ctx, tx, live, r)
+		entry, kept, err := keptBreakGlassEntry(ctx, tx, r)
 		if err != nil {
 			return nil, err
 		}
@@ -551,19 +583,15 @@ func replayRevocation(ctx context.Context, tx pgx.Tx, live string, r maintenance
 // first one changed a restored row.
 func applyReplayPlan(ctx context.Context, tx pgx.Tx, r maintenance.Revocation, plan []replayStep) (bool, error) {
 	applied := false
+	q := db.New(tx)
 
 	for i, step := range plan {
-		args, err := step.args(r)
+		n, err := step(ctx, q, r)
 		if err != nil {
 			return false, fmt.Errorf("replay revocation %d (%s): %w", r.ID, r.Kind, err)
 		}
 
-		tag, err := tx.Exec(ctx, step.sql, args...)
-		if err != nil {
-			return false, fmt.Errorf("replay revocation %d (%s): %w", r.ID, r.Kind, err)
-		}
-
-		if i == 0 && tag.RowsAffected() > 0 {
+		if i == 0 && n > 0 {
 			applied = true
 		}
 	}
@@ -577,17 +605,10 @@ func applyReplayPlan(ctx context.Context, tx pgx.Tx, r maintenance.Revocation, p
 // the last one of its scope: the entry has the outcome denied and the reason
 // principal.no-working-break-glass. Otherwise the target was disabled, ended
 // or not in the restored data, and kept is false.
-func keptBreakGlassEntry(
-	ctx context.Context, tx pgx.Tx, live string, r maintenance.Revocation,
-) (audit.Entry, bool, error) {
-	var (
-		none audit.Entry
-		n    int64
-	)
+func keptBreakGlassEntry(ctx context.Context, tx pgx.Tx, r maintenance.Revocation) (audit.Entry, bool, error) {
+	var none audit.Entry
 
-	err := tx.QueryRow(ctx, "SELECT COUNT(*) FROM "+pgIdent(live)+".principals "+
-		"WHERE id = $1 AND break_glass AND deleted_at_ms IS NULL AND disabled_at_ms IS NULL",
-		r.Target).Scan(&n)
+	n, err := db.New(tx).CountEnabledBreakGlassTarget(ctx, r.Target)
 	if err != nil {
 		return none, false, fmt.Errorf("replay revocation %d (%s): %w", r.ID, r.Kind, err)
 	}
