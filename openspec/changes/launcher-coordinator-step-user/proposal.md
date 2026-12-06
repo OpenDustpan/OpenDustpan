@@ -27,8 +27,8 @@ Errors the person may hit, and the one command that helps:
 | --- | --- | --- |
 | Step user set on a Kubernetes or a `process` runner. | The coordinator does not join and logs `a step user is for the isolation firecracker or gvisor only, not <isolation>.` | `opendustpan runner pools list --namespace <ns>` |
 | Step user with UID 0, GID 0, or only one of the two. | The coordinator does not join and logs `the step user must have a user and a group, and neither can be 0.` | `id <user>` in the image |
-| The command line and the spec of a claim name different step users. | No sandbox starts. The job log gets the blocked line with the reason `start-failed`. | `curl` of the job, in the guide |
-| The sandbox gives the launcher no `CAP_SETUID` or `CAP_SETGID`. | The launcher ends with `ExitSandbox` (`launcher-step-user`). | `grep Cap /proc/self/status` in the image |
+| The command line and the spec of a claim name different step users. | No sandbox starts. The job log gets the blocked line with the reason `start-failed`. The audit log gets one entry with the reason `step-user-refused`. | `curl` of the job, in the guide |
+| The sandbox gives the launcher a capability set other than the step user capabilities. | The launcher ends with `ExitSandbox` and names the missing or extra capability. | `grep Cap /proc/self/status` in the image |
 
 ## What Changes
 
@@ -36,10 +36,12 @@ Errors the person may hit, and the one command that helps:
 - NEW `runner.CheckStepUser(iso, uid, gid)`: none, or a pair of non-zero values on `firecracker` or `gvisor`. Else `ErrInvalid`.
 - `launcher.Command` writes `--step-uid` and `--step-gid` from `Args.StepUser` when it is not zero.
 - NEW `launcher.CheckSandboxSpec(iso, spec)`: parses `spec.Args` with `launcher.Parse` and compares the step user with `StepUID` and `StepGID`. It also calls `runner.CheckStepUser`.
-- `runnerproxysvc.Coordinator.startSandbox` calls `launcher.CheckSandboxSpec` before `Sandbox.Start`.
+- NEW `runner.StepUserCapabilities()`: the one definition of the capability set of a launcher with a step user: `CAP_SETUID` and `CAP_SETGID` (Q2). The rule that each action as the step user runs in a child process with the step credential (Q2). NEW `runner.CheckLauncherCapabilities` compares the sets of the launcher with it.
+- `runnerproxysvc.Coordinator.startSandbox` calls `launcher.CheckSandboxSpec` before `Sandbox.Start`. On a refusal, the coordinator releases the claim with the reason `step-user-refused` (Q3).
+- The release handler of the runner API writes one audit entry with outcome failure and reason `step-user-refused` (Q3).
 - A section of the guide `docs/guides/runner-step-user.md` and an e2e step.
 
-Not in this change: the settings, the flags and the sandbox adapters of the `dustpan-runner` binary (Q1). The capabilities that a sandbox adapter gives the launcher (Q2). No new exit code: the launcher keeps `ExitUsage` and `ExitSandbox`.
+Not in this change: the settings, the flags and the sandbox adapters of the `dustpan-runner` binary (Q1, task 4.1). No new exit code: the launcher keeps `ExitUsage` and `ExitSandbox`.
 
 ## Depends on
 
@@ -62,19 +64,22 @@ Quotes are from `docs/adr/` on main at cdaf189a4. "Current rule" is from `docs/a
 
 **ADR 282: Runners and remote runs.** Changed by ADR 304 (decision 5), ADR 343 (decision 4). Decision 4 (owner): "The `dustpan-runner` binary, with its coordinators, `client-go` and go-containerregistry, lives in its own repository, `OpenDustpan/dustpan-runner`." ADR 343 decision 6 (owner): "The runner lives in its own repository, as ADR 282 decision 4 says." So this change holds only the shared ports and checks in this repository (Q1). No conflict.
 
-**ADR 250: Defense in depth** (owner). Current rule: "this ADR, with ADR 382, 396". Decision 3: "Fail closed and record: an unknown value, a parse error, missing configuration or a dependency error means deny. Every denial and every use of a privilege goes to the audit log." Each check fails closed. The record of a coordinator refusal is Q3.
+**ADR 250: Defense in depth** (owner). Current rule: "this ADR, with ADR 382, 396". Decision 3: "Fail closed and record: an unknown value, a parse error, missing configuration or a dependency error means deny. Every denial and every use of a privilege goes to the audit log." Each check fails closed. A coordinator refusal gets a job log line and a server audit entry (Q3).
 
 rg used: `rg -l -i 'step user|StepUser|CAP_SETUID' docs/adr` gives 0134 and 0414. `rg -l 'dustpan-runner' docs/adr` gives 0133, 0136, 0139, 0282 and 0343. `rg -l -i 'step user|step-uid|CAP_SETUID' docs/rfc` gives no output.
 
 ## Open questions
 
-Open questions: 3. Each one is for the lead.
+Open questions: none.
 
-- **Q1. Where the coordinator code lands.** ADR 282 decision 4 (owner) puts the coordinators in `OpenDustpan/dustpan-runner`. Recommendation: this change holds the ports, the checks, `runnerproxysvc` and the e2e step in this repository. A follow-up in `dustpan-runner` adds the setting `--step-user <uid>:<gid>` and fills `SandboxSpec`.
-- **Q2. Capabilities of the launcher in a gVisor sandbox (security semantics).** Recommendation: only with a step user, the gVisor adapter starts the launcher as UID 0 with only `CAP_SETUID` and `CAP_SETGID` in the bounding, permitted and effective sets, and no ambient set. Without a step user, it gives no capability. The `launcher-step-user` e2e step uses the same set.
-- **Q3. The record of a coordinator refusal (security semantics).** A refusal in `startSandbox` happens before the job session, so the server writes no audit entry. Recommendation: the blocked line with reason `start-failed` in the job log is the record, and the claim fails with `ErrClaimFailed`.
+Answered:
+
+- **Q1. Where the coordinator code lands.** Answer (lead, 2026-12-06): this change holds the ports, the checks, the `runnerproxysvc` call and the e2e step. Task 4.1 names the `dustpan-runner` follow-up: the flag `--step-user <uid>:<gid>`, a log line with the effective value, and the fill of `SandboxSpec`. A person with access to `dustpan-runner` files it.
+- **Q2. Capabilities of the launcher (security semantics).** Answer (lead, 2026-12-06): with a step user, exactly `CAP_SETUID` and `CAP_SETGID` in the bounding, permitted and effective sets, an empty ambient set, and `PR_SET_NO_NEW_PRIVS`. With no step user, no capability. The first answer also had `CAP_CHOWN`; the lead removed it (lead, 2026-12-06). Each action as the step user runs in a short-lived child process with the step credential: a directory creation, a write into a directory of the step user, the read of the checkout, and the signal to the process group at a timeout, a cancel or a lost claim. A file that the child makes has the right owner with no `fchown`. A failed group kill fails the step closed, with a record (lead, 2026-12-06). This change holds the one definition: the requirement "Capability set of the launcher" and `runner.StepUserCapabilities()`. `launcher-step-user` and `launcher-helper-socket` refer to it. `PR_SET_NO_NEW_PRIVS`: no change. The launcher sets it on main at its start (`cmd/dustpan-launcher/harden_linux.go:29`), and each step inherits it.
+- **Q3. The record of a coordinator refusal (security semantics).** Answer (lead, 2026-12-06): the blocked line with reason `start-failed` in the job log, and the claim fails with `ErrClaimFailed`. The coordinator also releases the claim with the reason `step-user-refused`. The server writes one audit entry with outcome failure and that reason.
 
 Considered and answered:
 
 - Does the runner send its step user to the server at join? No. The session request of each phase carries `stepUser`, and the server audits it (`launcher-step-user` Q7).
 - Is a struct-field preflight needed for `SandboxSpec`? No. Two literals in one file.
+- Why the release path for the audit entry? `PathClaimRelease` exists for "a claim whose launcher never opened a session" (`pkg/runner/protocol/protocol.go:45`). Today its handler `releaseClaim` writes only a log line.
