@@ -10,6 +10,7 @@ import (
 	"slices"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -809,7 +810,7 @@ func (s *Store) sameKey(ctx context.Context, tx Tx, j *job.Job, now time.Time,
 	}
 
 	if expired {
-		return noJob(), false, clearExpiredKey(ctx, tx, &first, now, e)
+		return noJob(), false, clearExpiredKey(ctx, tx, expiredKey{old: &first, newUnit: j.Spec.Unit}, now, e)
 	}
 
 	same, err := sameSpec(&first.Spec, &j.Spec)
@@ -827,22 +828,35 @@ func (s *Store) sameKey(ctx context.Context, tx Tx, j *job.Job, now time.Time,
 	return first, true, nil
 }
 
+// expiredKey is the expired job that holds a key and the unit of the new
+// start that uses the key.
+type expiredKey struct {
+	old     *job.Job
+	newUnit identity.Object
+}
+
 // clearExpiredKey clears the key of the expired job old in the transaction tx
-// and appends the audit entry of the clear. It returns ErrKeyIndex when the
+// and appends the audit entry of the clear. The entry names the unit of old
+// and newUnit, the unit of the new start. The two units may differ: the key
+// belongs to the principal of the start, so the clear needs no check on the
+// unit of old. It returns ErrKeyIndex when the
 // clear found a newer version of the old row: another start took the key, and
 // Create runs again and reads the new job.
-func clearExpiredKey(ctx context.Context, tx Tx, old *job.Job, now time.Time, e []audit.Entry) error {
+func clearExpiredKey(ctx context.Context, tx Tx, c expiredKey, now time.Time, e []audit.Entry) error {
+	old, newUnit := c.old, c.newUnit
+
 	// Defense in depth: the caller gives the entries too; this check stays so
 	// that a new caller cannot clear a key without a record.
 	if len(e) == 0 {
 		return fmt.Errorf(
-			"%w: the start gives no audit entry for the clear of the key of job %s",
+			"%w: %w: the start gives no audit entry for the clear of the key of job %s",
+			job.ErrInvalid,
 			audit.ErrInvalidEntry,
 			old.ID,
 		)
 	}
 
-	entries, err := keyExpiredEntries(e, old, now)
+	entries, err := keyExpiredEntries(e, old, newUnit, now)
 	if err != nil {
 		return err
 	}
@@ -851,7 +865,12 @@ func clearExpiredKey(ctx context.Context, tx Tx, old *job.Job, now time.Time, e 
 	// so that the key is not cleared when an adapter appends the entry
 	// without its own check.
 	if err := entries[0].Validate(); err != nil {
-		return fmt.Errorf("validate the audit entry of the clear of the key of job %s: %w", old.ID, err)
+		return fmt.Errorf(
+			"validate the audit entry of the clear of the key of job %s: %w: %w",
+			old.ID,
+			job.ErrInvalid,
+			err,
+		)
 	}
 
 	prev := old.Version
@@ -871,16 +890,18 @@ func clearExpiredKey(ctx context.Context, tx Tx, old *job.Job, now time.Time, e 
 
 // keyExpiredEntries returns the audit entry of the clear of the key of the
 // expired job old: it has the actor fields of the entry of the new start, the
-// unit and the ID of old, and the reason for the clear. It returns
+// unit of old, the ID of old, and the reason for the clear, which names the
+// unit of the new start. It returns
 // audit.ErrInvalidEntry when the start gives no entry, so that a caller that
 // clears a key cannot write no record.
-func keyExpiredEntries(e []audit.Entry, old *job.Job, now time.Time) ([]audit.Entry, error) {
+func keyExpiredEntries(e []audit.Entry, old *job.Job, newUnit identity.Object, now time.Time) ([]audit.Entry, error) {
 	// Defense in depth: clearExpiredKey refuses a start with no entry too;
 	// this check stays so that a new caller cannot clear a key with no
 	// record.
 	if len(e) == 0 {
 		return nil, fmt.Errorf(
-			"%w: the start gives no audit entry for the clear of the key of job %s",
+			"%w: %w: the start gives no audit entry for the clear of the key of job %s",
+			job.ErrInvalid,
 			audit.ErrInvalidEntry,
 			old.ID,
 		)
@@ -888,6 +909,20 @@ func keyExpiredEntries(e []audit.Entry, old *job.Job, now time.Time) ([]audit.En
 
 	start := e[0]
 	unit := old.Spec.Unit
+
+	// Defense in depth: the SQL WHERE of JobByKey and jobOf scope the key to
+	// one namespace too; this check stays so that an entry can never name a
+	// unit of another namespace than the start. It does not rely on them.
+	if unit.Namespace() != newUnit.Namespace() || unit.Namespace() != start.Namespace {
+		// The wrap of job.ErrInvalid makes the service write a denial entry
+		// with a fixed reason. The text names no unit and no namespace.
+		return nil, fmt.Errorf(
+			"%w: %w: the old unit, the new unit and the start entry of the clear of the key of job %s are not in one namespace",
+			job.ErrInvalid,
+			audit.ErrInvalidEntry,
+			old.ID,
+		)
+	}
 
 	entry := audit.Entry{
 		At:            now.UTC(),
@@ -914,11 +949,43 @@ func keyExpiredEntries(e []audit.Entry, old *job.Job, now time.Time) ([]audit.En
 		FenceVersion:  0,
 		PrincipalKind: start.PrincipalKind,
 		JobID:         string(old.ID),
-		Reason:        fmt.Sprintf("the idempotency key of job %s is older than the key retention", old.ID),
-		Origin:        nil,
+		Reason: fmt.Sprintf(
+			"the idempotency key of job %s on unit ID %s is older than the key retention; the new start is on unit ID %s",
+			old.ID,
+			unitIDText(unit),
+			unitIDText(newUnit),
+		),
+		Origin: nil,
 	}
 
 	return []audit.Entry{entry}, nil
+}
+
+// noUnitID is the text for a unit reference that has no stable ID.
+const noUnitID = "(none)"
+
+// invalidUnitID is the text for a unit ID that is not in the stable ID format.
+const invalidUnitID = "(invalid)"
+
+// unitIDText returns the stable ID of a unit reference for the reason of an
+// audit entry. A label of a unit can be 100 characters long in each part, so
+// the reason names the ID, which has a fixed small size. A reference with no
+// ID gives noUnitID: the text shows the gap, and the clear still succeeds.
+func unitIDText(o identity.Object) string {
+	id := o.UnitID()
+	if id == "" {
+		return noUnitID
+	}
+
+	// Defense in depth: decodeUnit checks the unit ID of a stored row too;
+	// this check stays so that a unit reference from another source can
+	// never put a hidden rune or free text into the reason. It does not
+	// rely on the decode or on Entry.Validate.
+	if !ident.ValidSlug(id, maxUnitIDLength) {
+		return invalidUnitID
+	}
+
+	return id
 }
 
 // sameSpec reports whether two specs encode to the same JSON.

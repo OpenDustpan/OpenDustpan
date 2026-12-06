@@ -62,6 +62,8 @@ func CheckJobFreeze(ctx context.Context, tx Tx, j *job.Job, now time.Time) error
 func NextJobUpdateAt(now, stored time.Time) time.Time { return nextUpdateAt(now, stored) }
 
 // BuildKeyExpiredEntries exposes keyExpiredEntries to the black-box tests.
-func BuildKeyExpiredEntries(e []audit.Entry, old *job.Job, now time.Time) ([]audit.Entry, error) {
-	return keyExpiredEntries(e, old, now)
+func BuildKeyExpiredEntries(
+	e []audit.Entry, old *job.Job, newUnit identity.Object, now time.Time,
+) ([]audit.Entry, error) {
+	return keyExpiredEntries(e, old, newUnit, now)
 }
