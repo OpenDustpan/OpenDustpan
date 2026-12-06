@@ -371,7 +371,7 @@ func (t guardedTx) CopyFrom(
 	bounded, cancel := t.rt.bound(ctx)
 	defer cancel()
 
-	n, err := t.Tx.CopyFrom(bounded, table, columns, src)
+	n, err := forwardCopyFrom(bounded, t.Tx, table, columns, src)
 
 	return n, t.rt.report(causeOf(bounded), err)
 }
@@ -380,7 +380,7 @@ func (t guardedTx) Prepare(ctx context.Context, name, sql string) (*pgconn.State
 	bounded, cancel := t.rt.bound(ctx)
 	defer cancel()
 
-	desc, err := t.Tx.Prepare(bounded, name, sql)
+	desc, err := forwardPrepare(bounded, t.Tx, name, sql)
 
 	return desc, t.rt.report(causeOf(bounded), err)
 }

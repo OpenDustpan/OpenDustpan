@@ -137,6 +137,33 @@ func forwardQueryRow(ctx context.Context, x rowRunner, text string, args []any) 
 	return x.QueryRow(ctx, text, args...)
 }
 
+// forwardPrepare and forwardCopyFrom forward a prepare and a copy of a caller
+// that is already checked, for the same wrappers and with the same rule.
+func forwardPrepare(ctx context.Context, x interface {
+	Prepare(ctx context.Context, name, sql string) (*pgconn.StatementDescription, error)
+}, name, text string,
+) (*pgconn.StatementDescription, error) {
+	desc, err := x.Prepare(ctx, name, text)
+	if err != nil {
+		return desc, fmt.Errorf("forward the prepare: %w", err)
+	}
+
+	return desc, nil
+}
+
+func forwardCopyFrom(
+	ctx context.Context, x interface {
+		CopyFrom(ctx context.Context, table pgx.Identifier, columns []string, src pgx.CopyFromSource) (int64, error)
+	}, table pgx.Identifier, columns []string, src pgx.CopyFromSource,
+) (int64, error) {
+	n, err := x.CopyFrom(ctx, table, columns, src)
+	if err != nil {
+		return n, fmt.Errorf("forward the copy: %w", err)
+	}
+
+	return n, nil
+}
+
 // forwardBatchExec, forwardBatchQuery and forwardBatchRow read the next result
 // of a batch that was sent through sendBatch. They take no SQL text.
 func forwardBatchExec(r pgx.BatchResults) (pgconn.CommandTag, error) {
