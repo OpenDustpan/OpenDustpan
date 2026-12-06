@@ -112,24 +112,24 @@ func (r *phaseRun) closeStepRoot(ctx context.Context) launcher.ExitCode {
 
 // beginStepDir makes the directory of the step with the index i in the step
 // root. A failure is a refusal of the step.
-func (r *phaseRun) beginStepDir(ctx context.Context, i int) error {
+func (r *phaseRun) beginStepDir(i int) error {
 	name, err := stepDirName(i)
 	if err != nil {
 		return err
 	}
 
-	return r.identity.mkdir(ctx, r.stepRootDir, name)
+	return r.identity.mkdir(r.stepRootDir, name)
 }
 
 // endStepDir removes the directory of the step with the index i. A failed
 // removal starts no later step.
-func (r *phaseRun) endStepDir(ctx context.Context, i int) error {
+func (r *phaseRun) endStepDir(i int) error {
 	name, err := stepDirName(i)
 	if err != nil {
 		return err
 	}
 
-	return r.identity.remove(ctx, r.stepRootDir, name)
+	return r.identity.remove(r.stepRootDir, name)
 }
 
 // processOwner returns the user and the group of the launcher process.
@@ -147,9 +147,9 @@ func processOwner() (launcher.Owner, error) {
 	return launcher.Owner{UID: uint32(uid), GID: uint32(gid)}, nil
 }
 
-// readCapabilities reads the capability sets of the launcher from its status
+// ReadCapabilities reads the capability sets of the launcher from its status
 // file.
-func readCapabilities() (runner.CapabilitySets, error) {
+func ReadCapabilities() (runner.CapabilitySets, error) {
 	status, err := os.ReadFile("/proc/self/status")
 	if err != nil {
 		return runner.CapabilitySets{}, fmt.Errorf("read /proc/self/status: %w", err)

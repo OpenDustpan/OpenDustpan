@@ -1,7 +1,6 @@
 package run
 
 import (
-	"context"
 	"fmt"
 	"io"
 	"net"
@@ -22,13 +21,13 @@ const profileDir = "profile"
 const ownerFileMode = 0o600
 
 // mkdirProfile makes the directory profile in the directory of a step.
-func (s stepIdentity) mkdirProfile(ctx context.Context, sDir string) error {
+func (s stepIdentity) mkdirProfile(sDir string) error {
 	root, err := os.OpenRoot(sDir)
 	if err != nil {
 		return fmt.Errorf("%w: open the directory of the step: %w", ErrStepOwner, err)
 	}
 
-	err = s.mkdirIn(ctx, root, sDir, profileDir)
+	err = s.mkdirIn(root, sDir, profileDir)
 
 	if cerr := root.Close(); cerr != nil && err == nil {
 		err = fmt.Errorf("close the directory of the step: %w", cerr)
@@ -39,12 +38,12 @@ func (s stepIdentity) mkdirProfile(ctx context.Context, sDir string) error {
 
 // mkdirIn makes name in root. For a step user the child gets the directory of
 // the step as its parent argument.
-func (s stepIdentity) mkdirIn(ctx context.Context, root *os.Root, sDir, name string) error {
+func (s stepIdentity) mkdirIn(root *os.Root, sDir, name string) error {
 	if s.user == nil {
-		return s.mkdir(ctx, root, name)
+		return s.mkdir(root, name)
 	}
 
-	if err := s.runChild(ctx, []string{"mkdir", sDir, name}, nil, io.Discard); err != nil {
+	if err := s.runChild([]string{"mkdir", sDir, name}, nil, io.Discard); err != nil {
 		return mapMkdirError(err)
 	}
 
@@ -54,9 +53,9 @@ func (s stepIdentity) mkdirIn(ctx context.Context, root *os.Root, sDir, name str
 // writeProfile writes the content to a new file with mode 0600 in the profile
 // directory of a step. The file must not exist, and a link is not followed.
 // The content has at most stepchild.MaxWriteBytes bytes.
-func (s stepIdentity) writeProfile(ctx context.Context, sDir, name string, content io.Reader) error {
+func (s stepIdentity) writeProfile(sDir, name string, content io.Reader) error {
 	if s.user != nil {
-		return s.runChild(ctx, []string{"write", sDir, profileDir, name}, content, io.Discard)
+		return s.runChild([]string{"write", sDir, profileDir, name}, content, io.Discard)
 	}
 
 	data, err := io.ReadAll(io.LimitReader(content, stepchild.MaxWriteBytes+1))
@@ -96,7 +95,7 @@ func (s stepIdentity) writeProfile(ctx context.Context, sDir, name string, conte
 // mode 0600, and returns its listener. With a step user, the child binds it
 // and sends the descriptor over a SOCK_SEQPACKET socketpair on its standard
 // output. The launcher checks the descriptor before its first use.
-func (s stepIdentity) bindHelper(ctx context.Context, sDir string) (*net.UnixListener, error) {
+func (s stepIdentity) bindHelper(sDir string) (*net.UnixListener, error) {
 	want := filepath.Join(sDir, stepchild.HelperSocket)
 
 	if s.user == nil {
@@ -112,7 +111,7 @@ func (s stepIdentity) bindHelper(ctx context.Context, sDir string) (*net.UnixLis
 
 	defer closeQuietly(ownEnd)
 
-	runErr := s.runChild(ctx, []string{"bind", sDir, stepchild.HelperSocket}, nil, childEnd)
+	runErr := s.runChild([]string{"bind", sDir, stepchild.HelperSocket}, nil, childEnd)
 	// The launcher closes its copy of the child end, so that the read below
 	// ends when the child ends.
 	closeQuietly(childEnd)

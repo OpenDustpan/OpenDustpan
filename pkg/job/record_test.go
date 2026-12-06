@@ -271,7 +271,7 @@ func TestEndStepRecord(t *testing.T) {
 			changed, err := job.EndStepRecord(
 				j,
 				key,
-				job.StepEndRecord{Exit: tt.exit, Closing: tt.closing, CleanupMode: ""},
+				job.StepEndRecord{Exit: tt.exit, Closing: tt.closing, CleanupMode: "", RunAs: nil},
 				epoch(),
 			)
 			if !expect(err, tt.want) || changed != tt.changed {

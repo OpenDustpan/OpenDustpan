@@ -1,7 +1,6 @@
 package run
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -185,9 +184,12 @@ func (r *phaseRun) stepDir(dir string) (string, error) {
 	// With a step user, the checkout has mode 0700 and the step user owns it,
 	// so the launcher cannot open it: the step child checks the directory.
 	if r.identity.hasStepUser() {
-		path, err := r.identity.stepDir(context.Background(), r.checkout, dir)
+		path, err := r.identity.stepDir(r.checkout, dir)
 		if err != nil {
-			return "", fmt.Errorf("%w: the directory of the step is not a directory inside the checkout", ErrStepRefused)
+			return "", fmt.Errorf(
+				"%w: the directory of the step is not a directory inside the checkout",
+				ErrStepRefused,
+			)
 		}
 
 		return path, nil

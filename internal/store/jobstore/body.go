@@ -103,6 +103,15 @@ type stepRecordBody struct {
 	// CleanupMode is how the launcher ended the processes of the step. A step
 	// with no mode writes no key.
 	CleanupMode string `json:"cleanupMode,omitempty"`
+	// RunAs is the user and the group that the step ran as. A step with none
+	// writes no key.
+	RunAs *runAsBody `json:"runAs,omitempty"`
+}
+
+// runAsBody is the stored form of job.RunAs.
+type runAsBody struct {
+	UID uint32 `json:"uid"`
+	GID uint32 `json:"gid"`
 }
 
 type planPartBody struct {
@@ -426,7 +435,7 @@ func encodePhase(p *job.Phase) phaseBody {
 
 		out.Steps = append(out.Steps, stepRecordBody{
 			Name: s.Name, Token: s.Token, ExitCode: s.ExitCode, StartedAt: s.StartedAt, FinishedAt: s.FinishedAt,
-			Log: encodeLog(s.Log), Earlier: earlier, CleanupMode: string(s.CleanupMode),
+			Log: encodeLog(s.Log), Earlier: earlier, CleanupMode: string(s.CleanupMode), RunAs: encodeRunAs(s.RunAs),
 		})
 	}
 
@@ -472,7 +481,7 @@ func decodePhase(b *phaseBody) job.Phase {
 			Log:         decodeLog(s.Log),
 			Earlier:     earlier,
 			CleanupMode: job.CleanupMode(s.CleanupMode),
-			RunAs:       nil,
+			RunAs:       decodeRunAs(s.RunAs),
 		})
 	}
 
@@ -710,3 +719,21 @@ func decodeBody(body string, j *job.Job) error {
 // accepts in a stored row and prints in an audit reason. An ID that the server
 // makes has a prefix and 20 characters.
 const maxUnitIDLength = 64
+
+// encodeRunAs returns the stored form of r, or nil.
+func encodeRunAs(r *job.RunAs) *runAsBody {
+	if r == nil {
+		return nil
+	}
+
+	return &runAsBody{UID: r.UID, GID: r.GID}
+}
+
+// decodeRunAs returns the run-as of a stored step, or nil.
+func decodeRunAs(b *runAsBody) *job.RunAs {
+	if b == nil {
+		return nil
+	}
+
+	return &job.RunAs{UID: b.UID, GID: b.GID}
+}

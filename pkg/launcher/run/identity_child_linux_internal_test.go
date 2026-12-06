@@ -3,7 +3,6 @@
 package run
 
 import (
-	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -108,7 +107,7 @@ func stepDirOf(t *testing.T, e childEnv) (*os.Root, string) {
 
 	t.Cleanup(func() { closeRoot(root) })
 
-	if err = e.id.mkdir(context.Background(), root, "s-0"); err != nil {
+	if err = e.id.mkdir(root, "s-0"); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
 
@@ -121,22 +120,21 @@ func TestStepIdentityMkdirAndRemove(t *testing.T) {
 	t.Parallel()
 
 	e := newChildEnv(t)
-	ctx := context.Background()
 	root, sdir := stepDirOf(t, e)
 
 	if uid, mode := owner(t, sdir); uid != stepUID || mode.Perm() != 0o700 {
 		t.Fatalf("s-0 = owner %d, mode %v, want the step user and 0700", uid, mode)
 	}
 
-	if err := e.id.mkdir(ctx, root, "s-0"); !errors.Is(err, ErrStepOwner) {
+	if err := e.id.mkdir(root, "s-0"); !errors.Is(err, ErrStepOwner) {
 		t.Fatalf("a second mkdir = %v, want ErrStepOwner: the directory exists", err)
 	}
 
-	if err := e.id.mkdirProfile(ctx, sdir); err != nil {
+	if err := e.id.mkdirProfile(sdir); err != nil {
 		t.Fatalf("mkdirProfile: %v", err)
 	}
 
-	if err := e.id.remove(ctx, root, "s-0"); err != nil {
+	if err := e.id.remove(root, "s-0"); err != nil {
 		t.Fatalf("remove: %v", err)
 	}
 
@@ -151,14 +149,13 @@ func TestStepIdentityWriteProfile(t *testing.T) {
 	t.Parallel()
 
 	e := newChildEnv(t)
-	ctx := context.Background()
 	_, sdir := stepDirOf(t, e)
 
-	if err := e.id.mkdirProfile(ctx, sdir); err != nil {
+	if err := e.id.mkdirProfile(sdir); err != nil {
 		t.Fatalf("mkdirProfile: %v", err)
 	}
 
-	if err := e.id.writeProfile(ctx, sdir, "token", strings.NewReader("secret")); err != nil {
+	if err := e.id.writeProfile(sdir, "token", strings.NewReader("secret")); err != nil {
 		t.Fatalf("writeProfile: %v", err)
 	}
 
@@ -166,7 +163,7 @@ func TestStepIdentityWriteProfile(t *testing.T) {
 		t.Fatalf("token = owner %d, mode %v, want the step user and 0600", uid, mode)
 	}
 
-	if err := e.id.writeProfile(ctx, sdir, "token", strings.NewReader("other")); err == nil {
+	if err := e.id.writeProfile(sdir, "token", strings.NewReader("other")); err == nil {
 		t.Fatal("a second write over the file passed, want a refusal")
 	}
 }
@@ -177,10 +174,9 @@ func TestStepIdentityBindHelper(t *testing.T) {
 	t.Parallel()
 
 	e := newChildEnv(t)
-	ctx := context.Background()
 	_, sdir := stepDirOf(t, e)
 
-	ln, err := e.id.bindHelper(ctx, sdir)
+	ln, err := e.id.bindHelper(sdir)
 	if err != nil {
 		t.Fatalf("bindHelper: %v", err)
 	}
@@ -194,7 +190,7 @@ func TestStepIdentityBindHelper(t *testing.T) {
 		t.Fatalf("close: %v", err)
 	}
 
-	if _, err = e.id.bindHelper(ctx, sdir); !errors.Is(err, ErrHelperSocket) {
+	if _, err = e.id.bindHelper(sdir); !errors.Is(err, ErrHelperSocket) {
 		t.Fatalf("a second bind = %v, want ErrHelperSocket: EADDRINUSE", err)
 	}
 }
@@ -205,7 +201,6 @@ func TestStepIdentitySignalGroup(t *testing.T) {
 	t.Parallel()
 
 	e := newChildEnv(t)
-	ctx := context.Background()
 
 	attr := sysProcAttr()
 	attr.Credential = e.id.credential()
@@ -219,7 +214,7 @@ func TestStepIdentitySignalGroup(t *testing.T) {
 
 	pgid := cmd.Process.Pid
 
-	if err := e.id.signalGroup(ctx, pgid, syscall.SIGKILL); err != nil {
+	if err := e.id.signalGroup(pgid, syscall.SIGKILL); err != nil {
 		t.Fatalf("signalGroup: %v", err)
 	}
 
@@ -228,7 +223,7 @@ func TestStepIdentitySignalGroup(t *testing.T) {
 	}
 
 	// The group is empty now: ESRCH is success.
-	if err := e.id.signalGroup(ctx, pgid, syscall.SIGKILL); err != nil {
+	if err := e.id.signalGroup(pgid, syscall.SIGKILL); err != nil {
 		t.Fatalf("signalGroup of an empty group: %v", err)
 	}
 }
@@ -239,7 +234,6 @@ func TestStepIdentityStepDir(t *testing.T) {
 	t.Parallel()
 
 	e := newChildEnv(t)
-	ctx := context.Background()
 
 	checkout := filepath.Join(e.base, "checkout")
 	if err := os.MkdirAll(filepath.Join(checkout, "sub"), 0o700); err != nil {
@@ -256,13 +250,13 @@ func TestStepIdentityStepDir(t *testing.T) {
 		t.Fatalf("symlink: %v", err)
 	}
 
-	got, err := e.id.stepDir(ctx, checkout, "sub")
+	got, err := e.id.stepDir(checkout, "sub")
 	if err != nil || got != filepath.Join(checkout, "sub") {
 		t.Fatalf("stepDir = %q, %v, want the directory", got, err)
 	}
 
 	for _, dir := range []string{"../x", "/etc", "out", "missing"} {
-		if _, err = e.id.stepDir(ctx, checkout, dir); !errors.Is(err, ErrStepChild) {
+		if _, err = e.id.stepDir(checkout, dir); !errors.Is(err, ErrStepChild) {
 			t.Fatalf("stepDir(%q) = %v, want ErrStepChild", dir, err)
 		}
 	}

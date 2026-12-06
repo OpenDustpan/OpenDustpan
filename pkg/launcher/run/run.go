@@ -171,46 +171,6 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 	return code
 }
 
-// runAfterSetup is the rest of Run, after the check of the step user and the
-// step root. The caller removes the step root.
-func (r *phaseRun) runAfterSetup(ctx context.Context) launcher.ExitCode {
-	if err := r.prepareDirs(); err != nil {
-		r.log.WarnContext(ctx, "prepare the work directory", slog.Any("error", err))
-
-		return launcher.ExitSandbox
-	}
-
-	if err := r.selectCleanup(ctx); err != nil {
-		r.log.WarnContext(ctx, "select the cleanup mode", slog.Any("error", err))
-
-		return launcher.ExitSandbox
-	}
-
-	sess, code := r.open(ctx)
-	if sess == nil {
-		return code
-	}
-
-	r.sess = sess
-	r.profile = sess.Assignment.Profile
-	r.claim = sess.Assignment.Job + "/" + sess.Assignment.Phase
-	r.claimKey = sess.ClaimKey
-
-	// The token owns the claim that the open exchange named. A claim that
-	// does not pass the check at open stops the launcher before a step. The
-	// assignment names no step yet, so the audit record names the claim
-	// only.
-	if err := r.authorizeClaimAtUse(r.claim); err != nil {
-		r.markLost()
-		r.logRefusal(ctx, r.refuse(ctx, "", claimLostReason))
-		r.log.WarnContext(ctx, "the claim of the session is not valid", slog.Any("error", err))
-
-		return launcher.ExitClaimLost
-	}
-
-	return r.runPhase(ctx)
-}
-
 // logger returns the logger of cfg, or a logger that writes nothing.
 func logger(cfg *Config) *slog.Logger {
 	if cfg == nil || cfg.Logger == nil {
@@ -291,6 +251,46 @@ type phaseRun struct {
 	sandboxErr error
 }
 
+// runAfterSetup is the rest of Run, after the check of the step user and the
+// step root. The caller removes the step root.
+func (r *phaseRun) runAfterSetup(ctx context.Context) launcher.ExitCode {
+	if err := r.prepareDirs(); err != nil {
+		r.log.WarnContext(ctx, "prepare the work directory", slog.Any("error", err))
+
+		return launcher.ExitSandbox
+	}
+
+	if err := r.selectCleanup(ctx); err != nil {
+		r.log.WarnContext(ctx, "select the cleanup mode", slog.Any("error", err))
+
+		return launcher.ExitSandbox
+	}
+
+	sess, code := r.open(ctx)
+	if sess == nil {
+		return code
+	}
+
+	r.sess = sess
+	r.profile = sess.Assignment.Profile
+	r.claim = sess.Assignment.Job + "/" + sess.Assignment.Phase
+	r.claimKey = sess.ClaimKey
+
+	// The token owns the claim that the open exchange named. A claim that
+	// does not pass the check at open stops the launcher before a step. The
+	// assignment names no step yet, so the audit record names the claim
+	// only.
+	if err := r.authorizeClaimAtUse(r.claim); err != nil {
+		r.markLost()
+		r.logRefusal(ctx, r.refuse(ctx, "", claimLostReason))
+		r.log.WarnContext(ctx, "the claim of the session is not valid", slog.Any("error", err))
+
+		return launcher.ExitClaimLost
+	}
+
+	return r.runPhase(ctx)
+}
+
 // prepareDirs creates the checkout, the home and the temporary directory of
 // the steps in the work directory, with mode launcher.ModeDir.
 func (r *phaseRun) prepareDirs() error {
@@ -351,7 +351,7 @@ func (r *phaseRun) prepareStepUserDirs() error {
 	}
 
 	for _, name := range []string{"checkout", "home", "tmp"} {
-		if err = r.identity.mkdir(context.Background(), root, name); err != nil {
+		if err = r.identity.mkdir(root, name); err != nil {
 			return errors.Join(err, root.Close())
 		}
 	}
@@ -648,13 +648,13 @@ func (r *phaseRun) runSteps(ctx context.Context) protocol.Finish {
 	for i := range r.sess.Assignment.Steps {
 		step := &r.sess.Assignment.Steps[i]
 
-		if err := r.beginStepDir(ctx, i); err != nil {
+		if err := r.beginStepDir(i); err != nil {
 			return r.sandboxFinish(ctx, step.Name, err)
 		}
 
 		res := r.runStep(ctx, step)
 
-		if err := r.endStepDir(ctx, i); err != nil && res.reason == "" {
+		if err := r.endStepDir(i); err != nil && res.reason == "" {
 			return r.sandboxFinish(ctx, step.Name, err)
 		}
 

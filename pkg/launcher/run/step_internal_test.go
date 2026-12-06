@@ -266,7 +266,13 @@ func guardRun(t *testing.T, tr *guardTransport, a protocol.Assignment) *phaseRun
 
 	tr.assignment = a
 
-	client := &session.Client{Server: "https://dustpan.example.com", Transport: tr, Release: "0.0.1", Now: nil}
+	client := &session.Client{
+		Server:    "https://dustpan.example.com",
+		Transport: tr,
+		Release:   "0.0.1",
+		Now:       nil,
+		StepUser:  nil,
+	}
 
 	sess, err := session.Open(t.Context(), client, "dph_0123456789abcdefSECRET")
 	if err != nil {

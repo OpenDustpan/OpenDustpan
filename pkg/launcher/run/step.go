@@ -908,7 +908,7 @@ func (r *phaseRun) execStep(ctx context.Context, step *protocol.Step, log launch
 	// A process that started as another user than the step identity ends with
 	// its group.
 	if err := r.identity.checkStarted(cmd.Process.Pid, r.procFS); err != nil {
-		return r.failStarted(ctx, step, cmd, log, pr, pw, err)
+		return r.failStarted(ctx, &startedStep{step: step, cmd: cmd, log: log, pr: pr, pw: pw}, err)
 	}
 
 	// The launcher keeps only the read end: the output ends when every
@@ -918,12 +918,22 @@ func (r *phaseRun) execStep(ctx context.Context, step *protocol.Step, log launch
 	return r.endStep(ctx, step, cmd, log, pr)
 }
 
+// startedStep is a step whose process started: the step, the process, its log
+// and the two ends of its output pipe.
+type startedStep struct {
+	step *protocol.Step
+	cmd  *exec.Cmd
+	log  launcher.Masker
+	pr   *os.File
+	pw   *os.File
+}
+
 // failStarted ends a step whose process has another user, group or group list
 // than the step identity. It kills the group through the kill path of the
 // identity, reaps the process after the kill, and fails the phase closed.
-func (r *phaseRun) failStarted(
-	ctx context.Context, step *protocol.Step, cmd *exec.Cmd, log launcher.Masker, pr, pw *os.File, cause error,
-) stepResult {
+func (r *phaseRun) failStarted(ctx context.Context, st *startedStep, cause error) stepResult {
+	step, cmd, log, pr, pw := st.step, st.cmd, st.log, st.pr, st.pw
+
 	r.signalGroup(cmd.Process.Pid, syscall.SIGKILL)
 	groupErr := r.takeSignalErr()
 
@@ -1070,7 +1080,7 @@ func (r *phaseRun) killGroup(pid int, sig syscall.Signal) error {
 	// With a step user, the launcher has no capability to signal a process of
 	// that user, so the step child does it. An empty group is success.
 	if r.identity.hasStepUser() && pid > 1 {
-		if err := r.identity.signalGroup(context.Background(), pid, sig); err != nil {
+		if err := r.identity.signalGroup(pid, sig); err != nil {
 			r.log.Warn("signal a step", slog.Int("pid", pid), slog.Any("error", err))
 
 			return err

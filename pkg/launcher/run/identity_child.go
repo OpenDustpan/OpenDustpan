@@ -2,7 +2,6 @@ package run
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -49,7 +48,7 @@ func (c *capped) Write(p []byte) (int, error) {
 // The launcher cannot signal the child, because it has no CAP_KILL. So the wait
 // stops at childWait, and the call fails closed. The child ends itself and
 // Pdeathsig covers the end of the launcher.
-func (s stepIdentity) runChild(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) error {
+func (s stepIdentity) runChild(args []string, stdin io.Reader, stdout io.Writer) error {
 	var errOut capped
 
 	attr := sysProcAttr()
@@ -84,8 +83,6 @@ func (s stepIdentity) runChild(ctx context.Context, args []string, stdin io.Read
 		return nil
 	case <-timer.C:
 		return fmt.Errorf("%w: it did not end in %s%s", ErrStepChild, childWait, errSuffix(&errOut))
-	case <-ctx.Done():
-		return fmt.Errorf("%w: %w", ErrStepChild, ctx.Err())
 	}
 }
 
@@ -110,12 +107,12 @@ func childMessage(errOut *capped, err error) string {
 // mkdir makes the directory name in parent with mode 0700 and the owner of the
 // steps. With a step user, the child makes it with umask 0077 and refuses an
 // entry that exists. Then the launcher checks the directory again with Lstat.
-func (s stepIdentity) mkdir(ctx context.Context, parent *os.Root, name string) error {
+func (s stepIdentity) mkdir(parent *os.Root, name string) error {
 	if s.user == nil {
 		if err := parent.Mkdir(name, ownerMode); err != nil {
 			return fmt.Errorf("%w: %w", ErrStepOwner, err)
 		}
-	} else if err := s.runChild(ctx, []string{"mkdir", parent.Name(), name}, nil, io.Discard); err != nil {
+	} else if err := s.runChild([]string{"mkdir", parent.Name(), name}, nil, io.Discard); err != nil {
 		return mapMkdirError(err)
 	}
 
@@ -158,7 +155,7 @@ func (s stepIdentity) checkDir(parent *os.Root, name string) error {
 }
 
 // remove removes the directory name in parent and what it holds.
-func (s stepIdentity) remove(ctx context.Context, parent *os.Root, name string) error {
+func (s stepIdentity) remove(parent *os.Root, name string) error {
 	if s.user == nil {
 		if err := parent.RemoveAll(name); err != nil {
 			return fmt.Errorf("%w: %w", ErrStepDirRemove, err)
@@ -167,7 +164,7 @@ func (s stepIdentity) remove(ctx context.Context, parent *os.Root, name string) 
 		return nil
 	}
 
-	if err := s.runChild(ctx, []string{"remove", parent.Name(), name}, nil, io.Discard); err != nil {
+	if err := s.runChild([]string{"remove", parent.Name(), name}, nil, io.Discard); err != nil {
 		return fmt.Errorf("%w: %w", ErrStepDirRemove, err)
 	}
 
@@ -177,10 +174,10 @@ func (s stepIdentity) remove(ctx context.Context, parent *os.Root, name string) 
 // stepDir checks the working directory dir of a step in the checkout, as the
 // step user, and returns its path. The checkout is a directory of the step
 // user, so the launcher cannot read it: the child answers.
-func (s stepIdentity) stepDir(ctx context.Context, checkout, dir string) (string, error) {
+func (s stepIdentity) stepDir(checkout, dir string) (string, error) {
 	var out capped
 
-	if err := s.runChild(ctx, []string{"read", checkout, dir}, nil, &out); err != nil {
+	if err := s.runChild([]string{"read", checkout, dir}, nil, &out); err != nil {
 		return "", err
 	}
 
@@ -194,13 +191,13 @@ func (s stepIdentity) stepDir(ctx context.Context, checkout, dir string) (string
 // signalGroup sends the signal sig to the process group pgid through the step
 // child. The launcher has no CAP_KILL, so it cannot signal the group of the
 // step user itself. An empty group is success: no process is left.
-func (s stepIdentity) signalGroup(ctx context.Context, pgid int, sig syscall.Signal) error {
+func (s stepIdentity) signalGroup(pgid int, sig syscall.Signal) error {
 	name := "KILL"
 	if sig == syscall.SIGINT {
 		name = "INT"
 	}
 
-	if err := s.runChild(ctx, []string{"group", strconv.Itoa(pgid), name}, nil, io.Discard); err != nil {
+	if err := s.runChild([]string{"group", strconv.Itoa(pgid), name}, nil, io.Discard); err != nil {
 		return fmt.Errorf("%w: %w", ErrStepSignal, err)
 	}
 
