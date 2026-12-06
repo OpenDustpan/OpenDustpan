@@ -110,7 +110,7 @@ func removeStagedPasskey(t *testing.T, s *Store, a backup.StagingArea, id string
 		t.Fatalf("path of the staging area: %v", err)
 	}
 
-	conn, err := sql.Open("sqlite", path)
+	conn, err := sql.Open("sqlite3", path)
 	if err != nil {
 		t.Fatalf("open the staged file: %v", err)
 	}

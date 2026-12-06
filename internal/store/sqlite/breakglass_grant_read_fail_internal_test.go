@@ -20,7 +20,7 @@ func TestGuardBreakGlassGrantFailsClosedWhenTheGrantReadFails(t *testing.T) {
 
 	s := openSeededKeepStore(t)
 
-	closed, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "closed.db"))
+	closed, err := sql.Open("sqlite3", filepath.Join(t.TempDir(), "closed.db"))
 	if err != nil {
 		t.Fatalf("open database: %v", err)
 	}

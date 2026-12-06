@@ -144,7 +144,7 @@ func restoreIntoProductionDatabase(t *testing.T, rows map[string][]map[string]an
 
 	// A copy of the files under the wrong command: the database says
 	// production now.
-	raw, err := sql.Open("sqlite", "file:"+dstPath+"?_pragma=busy_timeout(10000)")
+	raw, err := sql.Open("sqlite3", "file:"+dstPath+"?_pragma=busy_timeout(10000)")
 	if err != nil {
 		t.Fatalf("open the database file: %v", err)
 	}

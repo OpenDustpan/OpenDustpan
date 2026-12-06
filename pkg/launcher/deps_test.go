@@ -19,6 +19,7 @@ func TestLinkedDependencies(t *testing.T) {
 		"database/sql",
 		"github.com/jackc/pgx",
 		"modernc.org/sqlite",
+		"github.com/ncruces/go-sqlite3",
 		"github.com/mattn/go-sqlite3",
 		"github.com/lib/pq",
 		"opendustpan.org/opendustpan/pkg/forge",

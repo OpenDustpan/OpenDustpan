@@ -32,7 +32,7 @@ func (e storedDigestEraser) EraseRegistryReleaseFiles(ctx context.Context) error
 
 // erase runs stmt on a second handle of the database.
 func (e storedDigestEraser) erase(ctx context.Context, stmt string) error {
-	conn, err := sql.Open("sqlite", "file:"+e.path+"?_pragma=busy_timeout(10000)")
+	conn, err := sql.Open("sqlite3", "file:"+e.path+"?_pragma=busy_timeout(10000)")
 	if err != nil {
 		return fmt.Errorf("open the database: %w", err)
 	}
