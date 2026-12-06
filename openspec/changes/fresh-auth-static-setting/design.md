@@ -1,18 +1,18 @@
 ---
-version: 1
+version: 2
 ---
 
 ## Context
 
 `pkg/setting` already has the static layer (`Static`, `StaticValue`, sources `flag`, `env`, `file`). `applyEdit` (`pkg/setting/change.go:216`) refuses a database edit of a key that the static layer sets, with `ErrLocked` and the source. `--ip-allowlists` (`internal/cli/settings.go:267`, `cmd/opendustpan/main.go:1315`) is the model of a boolean lock.
 
-`requireFreshStep` (`internal/api/server/settings.go:569-583`) returns no error when `h.signIn` is nil.
+`requireFreshStep` (`internal/api/server/settings.go:569-583`) returns no error when `h.signIn` is nil. `h.signIn` is nil on `opendustpan serve` with no OIDC or LDAP provider and no HTTPS `--public-url` (`newSignIn`, `pkg/dustpan/signin.go:84`), and on an SDK embedder with no sign-in. `opendustpan dev` always has a console sign-in.
 
 ## Decisions
 
 1. **The static key is a lock.** It follows `--ip-allowlists`: a boolean serve setting with no default value. With a value, `Static.Lookup("freshAuthEnabled")` gives it, and the database value has no effect.
 2. **No step for the static layer.** A start with the key reads no request, so no step applies (ADR 385 decision 1, ADR 212 decision 3). The change between two starts writes the audit entry that `SyncStatic` writes for each static setting.
-3. **The handler with no sign-in wiring refuses on to off.** `requireFreshStep` takes the edits. When `h.signIn` is nil and an edit turns `freshAuthEnabled` from on to off, it returns the fresh-step error. The message names `--fresh-auth-enabled` and `DUSTPAN_FRESH_AUTH_ENABLED`. The refusal writes an audit entry, as each refusal of the settings handler does. Other edits keep the current rule for a handler with no sign-in wiring.
+3. **A server with no console sign-in refuses on to off.** `requireFreshStep` takes the edits. When `h.signIn` is nil and an edit turns `freshAuthEnabled` from on to off, it returns the fresh-step error. The message names `--fresh-auth-enabled` and `DUSTPAN_FRESH_AUTH_ENABLED`. The refusal writes an audit entry, as each refusal of the settings handler does. Other edits keep the current rule for a handler with no sign-in wiring.
 4. **Defense in depth.** The setting service checks the same rule: a weaker change of `freshAuthEnabled` with no fresh proof in the request context and no sign-in wiring is refused, also when the handler does not check. A test sends the edit to the service directly.
 
 ## Risks

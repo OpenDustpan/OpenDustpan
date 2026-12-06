@@ -15,13 +15,13 @@ The server SHALL accept the flag `--fresh-auth-enabled`, the environment variabl
 - **WHEN** the server starts with `DUSTPAN_FRESH_AUTH_ENABLED=maybe`
 - **THEN** the server does not start, and the error names `DUSTPAN_FRESH_AUTH_ENABLED`
 
-### Requirement: Turning the setting off with no sign-in wiring is refused
-A settings handler with no sign-in wiring SHALL refuse a change of `freshAuthEnabled` from on to off with 403 `mfa.fresh-step-required`, SHALL write the refusal to the audit log, and SHALL name the static key in the message. The setting service SHALL refuse the same change when no fresh proof is present, also when the handler does not check.
+### Requirement: Turning the setting off with no console sign-in is refused
+A server with no console sign-in SHALL refuse a change of `freshAuthEnabled` from on to off with 403 `mfa.fresh-step-required`, SHALL write the refusal to the audit log, and SHALL name the static key in the message. The setting service SHALL refuse the same change when no fresh proof is present, also when the handler does not check.
 
-#### Scenario: On to off with no sign-in wiring
-- **WHEN** the setting is on in the database, the settings handler has no sign-in wiring, and a request turns the setting off
+#### Scenario: On to off on serve with no console sign-in
+- **WHEN** the setting is on in the database, `opendustpan serve` runs with no OIDC or LDAP provider and no HTTPS `--public-url`, and a request with an access token that holds the settings grant turns the setting off
 - **THEN** the answer is 403 `mfa.fresh-step-required`, the message names `--fresh-auth-enabled`, the setting stays on, and an audit entry records the refusal
 
-#### Scenario: Off to on with no sign-in wiring
-- **WHEN** the setting is off, the settings handler has no sign-in wiring, and a request turns the setting on
+#### Scenario: Off to on with no console sign-in
+- **WHEN** the setting is off, the server has no console sign-in, and a request turns the setting on
 - **THEN** the change needs no step, and an audit entry holds both values
