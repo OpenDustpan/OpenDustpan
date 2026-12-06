@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // Name is the base name of the program under which the launcher starts the
@@ -35,6 +36,9 @@ const (
 	MaxStepIndex = 9999
 	// MaxFileName is the longest file name of a write.
 	MaxFileName = 63
+	// MaxRun is the time after which the program of the child ends itself. The
+	// launcher waits one second more, and then fails closed.
+	MaxRun = 5 * time.Second
 )
 
 // The operations of the child.

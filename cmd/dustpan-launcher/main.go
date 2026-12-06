@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"syscall"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/logguard"
 	"opendustpan.org/opendustpan/pkg/launcher"
@@ -114,6 +115,10 @@ func helperMode(args *launcher.Args, log *slog.Logger) launcher.ExitCode {
 // stepChildMode does one file operation of the step child. The launcher
 // starts it through the name launcher.StepChild, with no environment.
 func stepChildMode(args *launcher.Args, stderr io.Writer) launcher.ExitCode {
+	// The child ends itself: the launcher has no CAP_KILL for a process of the
+	// step user, so it only waits a little longer and then fails closed.
+	time.AfterFunc(stepchild.MaxRun, func() { syscall.Exit(int(helperFailed)) })
+
 	return launcher.ExitCode(stepchild.Main(args.HelperArgs, stderr, &stepchild.IO{
 		Stdin: os.Stdin, Stdout: os.Stdout, Environ: os.Environ(), Sys: stepchild.Real(),
 	}))

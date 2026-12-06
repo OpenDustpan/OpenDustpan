@@ -15,12 +15,13 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/launcher"
+	"opendustpan.org/opendustpan/pkg/launcher/stepchild"
 )
 
 // childWait is the longest wait of the launcher for the step child. The child
 // ends itself after five seconds, so the launcher gives it one second more and
 // then fails closed.
-const childWait = 6 * time.Second
+const childWait = stepchild.MaxRun + time.Second
 
 // childErrBytes is the most that the launcher keeps of the standard error of
 // the child.
