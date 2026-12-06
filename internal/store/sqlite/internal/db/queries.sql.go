@@ -24520,7 +24520,7 @@ UPDATE principals SET disabled_at_ms = CAST(?1 AS INTEGER), updated_at_ms = CAST
 WHERE principals.id = ?2 AND principals.deleted_at_ms IS NULL AND principals.disabled_at_ms IS NULL
   AND (principals.break_glass = 0 OR EXISTS (
     SELECT 1 FROM principals o
-    WHERE o.id <> principals.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace = ''
+    WHERE o.id <> principals.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace = principals.namespace
       AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL
   ))
 `
@@ -24530,9 +24530,14 @@ type ReplayDisablePrincipalParams struct {
 	Target string
 }
 
-// Replays the disable of a principal. The last enabled break-glass account
-// stays enabled, as in DisablePrincipal: a restore must not leave the
-// installation with no way in.
+// Replays the disable of a principal. The last enabled break-glass account of
+// a scope stays enabled, as in DisablePrincipal: a restore must not leave the
+// installation or a namespace with no way in. The count is in the scope of the
+// target only (its namespace, or the installation when it is empty): an
+// account of another scope does not let the replay disable the last one of
+// this scope. Defense in depth: the floor check of the swap counts working
+// accounts after the replay too; this condition stays so that the replay alone
+// never disables the last enabled account of a scope.
 func (q *Queries) ReplayDisablePrincipal(ctx context.Context, arg ReplayDisablePrincipalParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, replayDisablePrincipal, arg.AtMs, arg.Target)
 	if err != nil {
@@ -25119,8 +25124,13 @@ func (q *Queries) ReviewGrants(ctx context.Context, arg ReviewGrantsParams) ([]R
 }
 
 const reviewStacksByIDs = `-- name: ReviewStacksByIDs :many
-SELECT id, namespace, project, CAST(COALESCE(deleted_name, name) AS TEXT) AS name, deleted_at_ms FROM stacks WHERE id IN (/*SLICE:ids*/?)
+SELECT id, namespace, project, CAST(COALESCE(deleted_name, name) AS TEXT) AS name, deleted_at_ms FROM stacks WHERE namespace = ?1 AND id IN (/*SLICE:ids*/?)
 `
+
+type ReviewStacksByIDsParams struct {
+	Namespace string
+	Ids       []string
+}
 
 type ReviewStacksByIDsRow struct {
 	ID          string
@@ -25132,15 +25142,17 @@ type ReviewStacksByIDsRow struct {
 
 // The stacks of the unit grants of an export, deleted ones included (ADR 47):
 // an export shows a grant on a deleted unit, with its name at the time of
-// the delete, so a reviewer can clean it up.
-func (q *Queries) ReviewStacksByIDs(ctx context.Context, ids []string) ([]ReviewStacksByIDsRow, error) {
+// the delete, so a reviewer can clean it up. The namespace predicate keeps a
+// unit of another namespace out, whatever ID a grant names.
+func (q *Queries) ReviewStacksByIDs(ctx context.Context, arg ReviewStacksByIDsParams) ([]ReviewStacksByIDsRow, error) {
 	query := reviewStacksByIDs
 	var queryParams []interface{}
-	if len(ids) > 0 {
-		for _, v := range ids {
+	queryParams = append(queryParams, arg.Namespace)
+	if len(arg.Ids) > 0 {
+		for _, v := range arg.Ids {
 			queryParams = append(queryParams, v)
 		}
-		query = strings.Replace(query, "/*SLICE:ids*/?", strings.Repeat(",?", len(ids))[1:], 1)
+		query = strings.Replace(query, "/*SLICE:ids*/?", strings.Repeat(",?", len(arg.Ids))[1:], 1)
 	} else {
 		query = strings.Replace(query, "/*SLICE:ids*/?", "NULL", 1)
 	}
@@ -25173,8 +25185,13 @@ func (q *Queries) ReviewStacksByIDs(ctx context.Context, ids []string) ([]Review
 }
 
 const reviewWorkspacesByIDs = `-- name: ReviewWorkspacesByIDs :many
-SELECT id, namespace, CAST(COALESCE(deleted_name, name) AS TEXT) AS name, deleted_at_ms FROM workspaces WHERE id IN (/*SLICE:ids*/?)
+SELECT id, namespace, CAST(COALESCE(deleted_name, name) AS TEXT) AS name, deleted_at_ms FROM workspaces WHERE namespace = ?1 AND id IN (/*SLICE:ids*/?)
 `
+
+type ReviewWorkspacesByIDsParams struct {
+	Namespace string
+	Ids       []string
+}
 
 type ReviewWorkspacesByIDsRow struct {
 	ID          string
@@ -25183,15 +25200,17 @@ type ReviewWorkspacesByIDsRow struct {
 	DeletedAtMs sql.NullInt64
 }
 
-// The workspaces of the unit grants of an export, deleted ones included.
-func (q *Queries) ReviewWorkspacesByIDs(ctx context.Context, ids []string) ([]ReviewWorkspacesByIDsRow, error) {
+// The workspaces of the unit grants of an export, deleted ones included. The
+// namespace predicate keeps a unit of another namespace out.
+func (q *Queries) ReviewWorkspacesByIDs(ctx context.Context, arg ReviewWorkspacesByIDsParams) ([]ReviewWorkspacesByIDsRow, error) {
 	query := reviewWorkspacesByIDs
 	var queryParams []interface{}
-	if len(ids) > 0 {
-		for _, v := range ids {
+	queryParams = append(queryParams, arg.Namespace)
+	if len(arg.Ids) > 0 {
+		for _, v := range arg.Ids {
 			queryParams = append(queryParams, v)
 		}
-		query = strings.Replace(query, "/*SLICE:ids*/?", strings.Repeat(",?", len(ids))[1:], 1)
+		query = strings.Replace(query, "/*SLICE:ids*/?", strings.Repeat(",?", len(arg.Ids))[1:], 1)
 	} else {
 		query = strings.Replace(query, "/*SLICE:ids*/?", "NULL", 1)
 	}

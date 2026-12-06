@@ -37,7 +37,7 @@
 - [ ] 3.2 NEW page `docs/guides/dusty-runs.md`: the six steps of the user path, the errors and the one command that helps for each.
 - [ ] 3.3 An e2e step that starts a run, answers one approval request, ends the session and sees the stop reason.
 - [ ] 3.4 Usability check of the user path with the persona developer.
-- [ ] 3.5 Extend `e2e/audit_export_test.go` on PostgreSQL through the real binary over TLS (moved from `every-step-audited` task 4.1): start a Dusty session, allow one step once, run the agent step, list `GET /api/audit/entries` and call `GET /api/audit/check`. Check: the NEW step function `checkAgentAudit`, next to `checkAuditExport`, passes in CI, and each agent entry holds the approval ID and the reason.
+- [ ] 3.5 e2e step of every-step-audited (lead, 2026-12-06; moved from `every-step-audited` task 4.1): the NEW step function `checkAgentAudit` in `e2e/audit_export_test.go`. Extend that file on PostgreSQL through the real binary over TLS: start a Dusty session, allow one step once, run the agent step, list `GET /api/audit/entries` and call `GET /api/audit/check`. Check: the NEW step function `checkAgentAudit`, next to `checkAuditExport`, passes in CI, and each agent entry holds the approval ID and the reason.
 
 ## 4. Definition of done
 

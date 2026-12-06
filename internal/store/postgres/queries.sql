@@ -1459,14 +1459,19 @@ WHERE (SELECT state FROM installation WHERE id = 1) <> 'maintenance';
 SELECT id, kind, target, end_reason, actor, object, at_ms FROM maintenance_revocations ORDER BY id;
 
 -- name: ReplayDisablePrincipal :execrows
--- Replays the disable of a principal. The last enabled break-glass account
--- stays enabled, as in DisablePrincipal: a restore must not leave the
--- installation with no way in.
+-- Replays the disable of a principal. The last enabled break-glass account of
+-- a scope stays enabled, as in DisablePrincipal: a restore must not leave the
+-- installation or a namespace with no way in. The count is in the scope of the
+-- target only (its namespace, or the installation when it is empty): an
+-- account of another scope does not let the replay disable the last one of
+-- this scope. Defense in depth: the floor check of the swap counts working
+-- accounts after the replay too; this condition stays so that the replay alone
+-- never disables the last enabled account of a scope.
 UPDATE principals AS p SET disabled_at_ms = @at_ms::bigint, updated_at_ms = @at_ms::bigint
 WHERE p.id = @target::text AND p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL
   AND (NOT p.break_glass OR EXISTS (
     SELECT 1 FROM principals o
-    WHERE o.id <> p.id AND o.break_glass AND o.kind = 'person' AND o.namespace = ''
+    WHERE o.id <> p.id AND o.break_glass AND o.kind = 'person' AND o.namespace = p.namespace
       AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL));
 
 -- name: ReplayDisableProvider :execrows
@@ -2572,12 +2577,14 @@ WHERE (g.subject_kind = 'principal' OR m.principal_id IS NOT NULL)
 -- name: ReviewStacksByIDs :many
 -- The stacks of the unit grants of an export, deleted ones included (ADR 47):
 -- an export shows a grant on a deleted unit, with its name at the time of
--- the delete, so a reviewer can clean it up.
-SELECT id, namespace, project, CAST(COALESCE(deleted_name, name) AS TEXT) AS name, deleted_at_ms FROM stacks WHERE id = ANY(@ids::text[]);
+-- the delete, so a reviewer can clean it up. The namespace predicate keeps a
+-- unit of another namespace out, whatever ID a grant names.
+SELECT id, namespace, project, CAST(COALESCE(deleted_name, name) AS TEXT) AS name, deleted_at_ms FROM stacks WHERE namespace = @namespace::text AND id = ANY(@ids::text[]);
 
 -- name: ReviewWorkspacesByIDs :many
--- The workspaces of the unit grants of an export, deleted ones included.
-SELECT id, namespace, CAST(COALESCE(deleted_name, name) AS TEXT) AS name, deleted_at_ms FROM workspaces WHERE id = ANY(@ids::text[]);
+-- The workspaces of the unit grants of an export, deleted ones included. The
+-- namespace predicate keeps a unit of another namespace out.
+SELECT id, namespace, CAST(COALESCE(deleted_name, name) AS TEXT) AS name, deleted_at_ms FROM workspaces WHERE namespace = @namespace::text AND id = ANY(@ids::text[]);
 
 -- name: UnitStackID :one
 -- The stable ID of a Pulumi stack, for a grant on the unit (ADR 19, ADR 52).

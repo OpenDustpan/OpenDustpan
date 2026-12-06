@@ -25326,7 +25326,7 @@ UPDATE principals AS p SET disabled_at_ms = $1::bigint, updated_at_ms = $1::bigi
 WHERE p.id = $2::text AND p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL
   AND (NOT p.break_glass OR EXISTS (
     SELECT 1 FROM principals o
-    WHERE o.id <> p.id AND o.break_glass AND o.kind = 'person' AND o.namespace = ''
+    WHERE o.id <> p.id AND o.break_glass AND o.kind = 'person' AND o.namespace = p.namespace
       AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL))
 `
 
@@ -25335,9 +25335,14 @@ type ReplayDisablePrincipalParams struct {
 	Target string
 }
 
-// Replays the disable of a principal. The last enabled break-glass account
-// stays enabled, as in DisablePrincipal: a restore must not leave the
-// installation with no way in.
+// Replays the disable of a principal. The last enabled break-glass account of
+// a scope stays enabled, as in DisablePrincipal: a restore must not leave the
+// installation or a namespace with no way in. The count is in the scope of the
+// target only (its namespace, or the installation when it is empty): an
+// account of another scope does not let the replay disable the last one of
+// this scope. Defense in depth: the floor check of the swap counts working
+// accounts after the replay too; this condition stays so that the replay alone
+// never disables the last enabled account of a scope.
 func (q *Queries) ReplayDisablePrincipal(ctx context.Context, arg ReplayDisablePrincipalParams) (int64, error) {
 	result, err := q.db.Exec(ctx, replayDisablePrincipal, arg.AtMs, arg.Target)
 	if err != nil {
@@ -25920,8 +25925,13 @@ func (q *Queries) ReviewGrants(ctx context.Context, arg ReviewGrantsParams) ([]R
 }
 
 const reviewStacksByIDs = `-- name: ReviewStacksByIDs :many
-SELECT id, namespace, project, CAST(COALESCE(deleted_name, name) AS TEXT) AS name, deleted_at_ms FROM stacks WHERE id = ANY($1::text[])
+SELECT id, namespace, project, CAST(COALESCE(deleted_name, name) AS TEXT) AS name, deleted_at_ms FROM stacks WHERE namespace = $1::text AND id = ANY($2::text[])
 `
+
+type ReviewStacksByIDsParams struct {
+	Namespace string
+	Ids       []string
+}
 
 type ReviewStacksByIDsRow struct {
 	ID          string
@@ -25933,9 +25943,10 @@ type ReviewStacksByIDsRow struct {
 
 // The stacks of the unit grants of an export, deleted ones included (ADR 47):
 // an export shows a grant on a deleted unit, with its name at the time of
-// the delete, so a reviewer can clean it up.
-func (q *Queries) ReviewStacksByIDs(ctx context.Context, ids []string) ([]ReviewStacksByIDsRow, error) {
-	rows, err := q.db.Query(ctx, reviewStacksByIDs, ids)
+// the delete, so a reviewer can clean it up. The namespace predicate keeps a
+// unit of another namespace out, whatever ID a grant names.
+func (q *Queries) ReviewStacksByIDs(ctx context.Context, arg ReviewStacksByIDsParams) ([]ReviewStacksByIDsRow, error) {
+	rows, err := q.db.Query(ctx, reviewStacksByIDs, arg.Namespace, arg.Ids)
 	if err != nil {
 		return nil, err
 	}
@@ -25961,8 +25972,13 @@ func (q *Queries) ReviewStacksByIDs(ctx context.Context, ids []string) ([]Review
 }
 
 const reviewWorkspacesByIDs = `-- name: ReviewWorkspacesByIDs :many
-SELECT id, namespace, CAST(COALESCE(deleted_name, name) AS TEXT) AS name, deleted_at_ms FROM workspaces WHERE id = ANY($1::text[])
+SELECT id, namespace, CAST(COALESCE(deleted_name, name) AS TEXT) AS name, deleted_at_ms FROM workspaces WHERE namespace = $1::text AND id = ANY($2::text[])
 `
+
+type ReviewWorkspacesByIDsParams struct {
+	Namespace string
+	Ids       []string
+}
 
 type ReviewWorkspacesByIDsRow struct {
 	ID          string
@@ -25971,9 +25987,10 @@ type ReviewWorkspacesByIDsRow struct {
 	DeletedAtMs pgtype.Int8
 }
 
-// The workspaces of the unit grants of an export, deleted ones included.
-func (q *Queries) ReviewWorkspacesByIDs(ctx context.Context, ids []string) ([]ReviewWorkspacesByIDsRow, error) {
-	rows, err := q.db.Query(ctx, reviewWorkspacesByIDs, ids)
+// The workspaces of the unit grants of an export, deleted ones included. The
+// namespace predicate keeps a unit of another namespace out.
+func (q *Queries) ReviewWorkspacesByIDs(ctx context.Context, arg ReviewWorkspacesByIDsParams) ([]ReviewWorkspacesByIDsRow, error) {
+	rows, err := q.db.Query(ctx, reviewWorkspacesByIDs, arg.Namespace, arg.Ids)
 	if err != nil {
 		return nil, err
 	}

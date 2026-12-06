@@ -7,6 +7,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/maintenance"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
 
@@ -142,4 +143,120 @@ func countEnabledBreakGlass(t *testing.T, s RevocationStore, ids ...string) int 
 	}
 
 	return n
+}
+
+// revBreakGlassIn stores an enabled break-glass person with the ID id in the
+// scope ns: the installation when ns is empty, else the namespace ns, which
+// must exist.
+func revBreakGlassIn(t *testing.T, s RevocationStore, id string, ns namespace.Name) {
+	t.Helper()
+
+	if ns == "" {
+		revBreakGlass(t, s, id)
+
+		return
+	}
+
+	p := principal.Principal{
+		CreatedAt: revAt(0), UpdatedAt: revAt(0), DisabledAt: time.Time{},
+		ID: id, Subject: "subject-" + id, DisplayName: "Name of " + id, Kind: principal.KindPerson,
+		Source: principal.SourceLocal, Namespace: ns, GroupCount: 0, BreakGlass: true,
+	}
+
+	fence := namespace.Fence{Namespace: ns, FailoverVersion: 1}
+	entry := revEntryIn(ns, principal.Ref(id), revAt(0))
+
+	if err := s.CreateNamespacePrincipal(t.Context(), p, fence, entry); err != nil {
+		t.Fatalf("create break-glass principal %q of %q: %v", id, ns, err)
+	}
+}
+
+// revNamespaceNamed creates the namespace name.
+func revNamespaceNamed(t *testing.T, s RevocationStore, name namespace.Name) {
+	t.Helper()
+
+	ns := namespace.Namespace{
+		ID: namespace.NewID(), CreatedAt: revAt(0), Name: name, PrimaryInstallation: "eu-west",
+		FailoverVersion: 1, Overrides: namespace.Overrides{Forced: false, Unlocked: false},
+	}
+
+	if err := s.CreateNamespace(t.Context(), ns); err != nil {
+		t.Fatalf("create namespace %q: %v", name, err)
+	}
+}
+
+// breakGlassScopeCase is one row of the scope cases of the replay: the scope
+// of the disabled accounts and the scope of an enabled break-glass account
+// that the replay must not count.
+type breakGlassScopeCase struct {
+	name      string
+	target    namespace.Name
+	bystander namespace.Name
+}
+
+// breakGlassScopeCases returns the scope cases of the replay of a disable.
+func breakGlassScopeCases() []breakGlassScopeCase {
+	return []breakGlassScopeCase{
+		{name: "a namespace account with an installation account", target: "team", bystander: ""},
+		{name: "a namespace account with an account of another namespace", target: "team", bystander: "other"},
+		{name: "an installation account with a namespace account", target: "", bystander: "team"},
+	}
+}
+
+// testRestoreKeepsOneBreakGlassInScope proves that the replay of a disable
+// counts the floor in the scope of the disabled account only: an enabled
+// break-glass account of another scope does not let the replay disable the
+// last one of the scope. The backup holds the accounts A and B of the target
+// scope and an enabled account of another scope. Later the live data gets C
+// in the target scope, and in maintenance mode A and B are disabled, which the
+// store allows while C is enabled. The restore replaces the data with the
+// backup, which holds no C, and replays both disables. The test fails when the
+// replay counts an account of another scope: B must stay enabled, and the
+// audit log must hold a denied entry for it.
+func testRestoreKeepsOneBreakGlassInScope(t *testing.T, s RevocationStore, tc breakGlassScopeCase) {
+	t.Helper()
+
+	revNamespaceNamed(t, s, "team")
+	revNamespaceNamed(t, s, "other")
+
+	const a, b, c, bystander = "prn-scope-a", "prn-scope-b", "prn-scope-c", "prn-scope-bystander"
+
+	revBreakGlassIn(t, s, a, tc.target)
+	revBreakGlassIn(t, s, b, tc.target)
+	revBreakGlassIn(t, s, bystander, tc.bystander)
+
+	export := revTakeExport(t, s)
+
+	revBreakGlassIn(t, s, c, tc.target)
+	revEnter(t, s)
+
+	for i, id := range []string{a, b} {
+		err := s.DisablePrincipal(t.Context(), id, revEntry(principal.Ref(id), revAt(10+i)))
+		if err != nil {
+			t.Fatalf("disable of %s in maintenance mode: %v", id, err)
+		}
+	}
+
+	revStageAndApply(t, s, export)
+
+	if n := countEnabledBreakGlass(t, s, a, b); n != 1 {
+		t.Fatalf("enabled break-glass accounts of the target scope after the restore = %d, want 1", n)
+	}
+
+	if countEnabledBreakGlass(t, s, bystander) != 1 {
+		t.Fatal("the break-glass account of the other scope is not enabled after the restore")
+	}
+
+	entries := revReplayEntries(t, s)
+	if len(entries) != 2 {
+		t.Fatalf("replay audit entries = %d, want 2: the disable that applied and the one that was skipped",
+			len(entries))
+	}
+
+	kept := entries[1]
+	if kept.Outcome != audit.OutcomeDenied || kept.Reason != maintenance.ReasonNoWorkingBreakGlass ||
+		kept.Object != principal.Ref(b) {
+		t.Fatalf("entry of the skipped disable = outcome %q, reason %q, object %q; want denied, %q, %q",
+			kept.Outcome, kept.Reason, kept.Object, maintenance.ReasonNoWorkingBreakGlass, principal.Ref(b))
+	}
 }

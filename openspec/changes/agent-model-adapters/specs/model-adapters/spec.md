@@ -30,10 +30,10 @@ The adapter SHALL send a conversation key only in the places that the document n
 - **THEN** the document fails validation
 
 ### Requirement: Errors map by type and code
-The adapter SHALL map an answer to a sentinel by status and by the fields `error.type` and `error.code`, and SHALL NOT read the text of the error. A wait above 5 minutes SHALL stop the run with `model-rate-limited`.
+The adapter SHALL map an answer to a sentinel by status and by the type and the code members of the error object of the answer body, and SHALL NOT read the text of the error. A wait above 5 minutes SHALL stop the run with `model-rate-limited`.
 
 #### Scenario: A 429 with a quota code
-- **WHEN** the answer is 429 and its `error.code` is in `errors.quota`
+- **WHEN** the answer is 429 and the code member of its error object is in the quota list of the errors field of the connection document (internal/agent/connection.go:277)
 - **THEN** the call fails with `ErrModelQuota` and the run stops with `model-quota`
 
 ### Requirement: The connection is guarded where it opens

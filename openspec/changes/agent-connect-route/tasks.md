@@ -27,5 +27,6 @@
 ## 4. Definition of done
 
 - [ ] 4.1 e2e step: create a secret item, send the `PUT` against a fake model server, read the probe until `passed`, read the connection, and see Dusty in the principal list.
-- [ ] 4.2 Usability check: an administrator with the page only connects a model, and fixes a document after a failed probe.
-- [ ] 4.3 `make check` passes with zero findings. Paste the output into the pull request.
+- [ ] 4.2 e2e step of the model adapters (lead, 2026-12-06; moved from `agent-model-adapters` task 4.1): the NEW test `TestAgentConnectModelFormats` in the NEW file `e2e/agent_connect_test.go`, on PostgreSQL through the real binary. It drives the path that a user can reach: for each format, `chat-completions` and `messages`, start a local fake server of that format, create a secret item, send `PUT /api/agent/connection` with a document of that format, read the probe with `GET /api/agent/connection/probes/{id}` until `passed`, and read the connection. Check: the probe called the fake server through the adapter of the format, the `tools` and `tool-result` checks passed with one tool call, and the probe ledger rows hold the tokens and the cache fields.
+- [ ] 4.3 Usability check: an administrator with the page only connects a model, and fixes a document after a failed probe.
+- [ ] 4.4 `make check` passes with zero findings. Paste the output into the pull request.
