@@ -316,20 +316,28 @@ the value and its source with `GET /api/dustpan/v1/settings`. The entry
 - `If-Match` with the `ETag` that the `GET` returned
 - `Idempotency-Key` with a new random value
 
+The `ETag` already has its quotes, so send it as it is:
+
 ```sh
+ETAG=$(curl -sI -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/settings" \
+  | tr -d '\r' | awk 'tolower($1) == "etag:" {print $2}')
+
 curl -X PATCH "$SERVER/api/dustpan/v1/settings" \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/merge-patch+json" \
-  -H "If-Match: \"$ETAG\"" \
+  -H "If-Match: $ETAG" \
   -H "Idempotency-Key: $(uuidgen)" \
   -d '{"freshAuthEnabled": true}'
 ```
 
 The answer has the status 200, and the `GET` then shows `"source": "database"`.
-To turn the setting off, send `{"freshAuthEnabled": false}` from a console
-session with a recent sign-in. An access token gets 403
-`mfa.fresh-step-required` for this change, and a server with no console
-(`opendustpan dev`) cannot make the change.
+To turn the setting off, send `{"freshAuthEnabled": false}`. On a server with
+a console sign-in (`opendustpan dev` has one when it prints a sign-in link),
+the change needs a console session with a recent sign-in. An access token gets
+403 `mfa.fresh-step-required` for this change. On a server with no console
+sign-in, no step exists, so an access token with the settings grant can turn
+the setting off. This is a known gap, and a later change closes it. The change
+writes one audit entry with the old and the new value.
 
 - With the setting off, an access token that holds `job:approve` may approve a
   `destroy`, and may make a setting weaker. The grant and the audit entry are
