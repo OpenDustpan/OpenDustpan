@@ -291,13 +291,57 @@ func TestDecodeHostilePlans(t *testing.T) {
 			name: "an unknown resource mode",
 			plan: `{"format_version": "1.0", "resource_changes": [
 				{"address": "aws_instance.web", "mode": "strange",
-				 "change": {"actions": ["update"]}}]}`,
+				 "change": {"actions": ["update"]}},
+				{"address": "aws_s3_bucket.logs", "mode": "managed", "change": {"actions": ["update"]}}]}`,
 			want: outcomeError,
 		},
 		{
 			name: "an unknown action",
 			plan: `{"format_version": "1.0", "resource_changes": [
-				{"address": "aws_instance.web", "mode": "managed", "change": {"actions": ["explode"]}}]}`,
+				{"address": "aws_instance.web", "mode": "managed", "change": {"actions": ["explode"]}},
+				{"address": "aws_s3_bucket.logs", "mode": "managed", "change": {"actions": ["update"]}}]}`,
+			want: outcomeError,
+		},
+		{
+			name: "a replace of two deletes",
+			plan: `{"format_version": "1.0", "resource_changes": [
+				{"address": "aws_instance.web", "mode": "managed", "change": {"actions": ["delete", "delete"]}},
+				{"address": "aws_s3_bucket.logs", "mode": "managed", "change": {"actions": ["update"]}}]}`,
+			want: outcomeError,
+		},
+		{
+			name: "a replace of two creates",
+			plan: `{"format_version": "1.0", "resource_changes": [
+				{"address": "aws_instance.web", "mode": "managed", "change": {"actions": ["create", "create"]}},
+				{"address": "aws_s3_bucket.logs", "mode": "managed", "change": {"actions": ["update"]}}]}`,
+			want: outcomeError,
+		},
+		{
+			name: "a replace of an update and a create",
+			plan: `{"format_version": "1.0", "resource_changes": [
+				{"address": "aws_instance.web", "mode": "managed", "change": {"actions": ["update", "create"]}},
+				{"address": "aws_s3_bucket.logs", "mode": "managed", "change": {"actions": ["update"]}}]}`,
+			want: outcomeError,
+		},
+		{
+			name: "an action list with three actions",
+			plan: `{"format_version": "1.0", "resource_changes": [
+				{"address": "aws_instance.web", "mode": "managed", "change": {"actions": ["create", "delete", "update"]}},
+				{"address": "aws_s3_bucket.logs", "mode": "managed", "change": {"actions": ["update"]}}]}`,
+			want: outcomeError,
+		},
+		{
+			name: "an action list with no action",
+			plan: `{"format_version": "1.0", "resource_changes": [
+				{"address": "aws_instance.web", "mode": "managed", "change": {"actions": []}},
+				{"address": "aws_s3_bucket.logs", "mode": "managed", "change": {"actions": ["update"]}}]}`,
+			want: outcomeError,
+		},
+		{
+			name: "an action list with two updates",
+			plan: `{"format_version": "1.0", "resource_changes": [
+				{"address": "aws_instance.web", "mode": "managed", "change": {"actions": ["update", "update"]}},
+				{"address": "aws_s3_bucket.logs", "mode": "managed", "change": {"actions": ["update"]}}]}`,
 			want: outcomeError,
 		},
 		{

@@ -286,3 +286,42 @@ func testGraphOfOps(t *testing.T, ops []reviewrequest.Operation) reviewrequest.P
 
 	return graph
 }
+
+// TestCheckerGraphThatIsNotProvableIsConflict proves that the checker refuses
+// a graph that is not provable, with its own check and without
+// ProveReplaceDisjoint. The graph names the same operations as the plan and
+// has no unseen reader, so only the provable check can catch it.
+func TestCheckerGraphThatIsNotProvableIsConflict(t *testing.T) {
+	t.Parallel()
+
+	ops := []reviewrequest.Operation{{
+		Address: "aws_instance.web",
+		Kind:    reviewrequest.OperationReplaceDeleteFirst,
+	}}
+
+	graph, err := reviewrequest.NewPlanGraph(ops, nil, nil, []string{"aws_instance.web"})
+	if err != nil {
+		t.Fatalf("NewPlanGraph: %v", err)
+	}
+
+	if graph.Provable() {
+		t.Fatal("the fixture graph is provable, want a graph that is not")
+	}
+
+	a := testPlanClosure(t, graph, ops)
+	b := testPlanClosure(t, testGraphOf(t, "aws_s3_bucket.logs"), []reviewrequest.Operation{{
+		Address: "aws_s3_bucket.logs",
+		Kind:    reviewrequest.OperationUpdate,
+	}})
+
+	for name, pair := range map[string][2]reviewrequest.PlanClosure{"first": {a, b}, "second": {b, a}} {
+		res, err := conflictcheck.Checker{}.Check(t.Context(), pair[0], pair[1])
+		if err != nil {
+			t.Fatalf("%s: Check() error = %v", name, err)
+		}
+
+		if res.Disjoint || res.Reason != reviewrequest.ReasonClosureUnproven {
+			t.Fatalf("%s: Check() = %+v, want closure-unproven", name, res)
+		}
+	}
+}

@@ -528,6 +528,11 @@ func (g *PlanGraph) touchesClosure(replaced string, closure []string) (ConflictR
 		}
 	}
 
+	// Defense in depth: the loop above catches each edge whose target is read
+	// or written, so this loop is not reachable through NewPlanGraph today.
+	// It stays so that a graph with an edge that the index does not hold is
+	// still a conflict, and it does not rely on the index. An internal test
+	// calls it directly.
 	for _, e := range g.edges {
 		if _, ok := closureSet[NormalizeAddress(e.To)]; !ok {
 			continue
