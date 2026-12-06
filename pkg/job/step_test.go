@@ -414,3 +414,66 @@ func itoa(n int) string {
 
 	return itoa(n/10) + digits[n%10:n%10+1]
 }
+
+// TestParseCleanupMode checks the allowlist of the cleanup modes: each value
+// that the launcher never sends, also the empty value, is ErrInvalid.
+//
+// Removal test: let the default case return the value, and each bad row
+// passes.
+func TestParseCleanupMode(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		in   string
+		want job.CleanupMode
+		ok   bool
+	}{
+		{"pid1", job.CleanupPID1, true},
+		{"subreaper", job.CleanupSubreaper, true},
+		{"process-group", job.CleanupProcessGroup, true},
+		{"", "", false},
+		{"PID1", "", false},
+		{"cgroup", "", false},
+		{"pid1 ", "", false},
+		{strings.Repeat("a", 4096), "", false},
+	}
+
+	for _, tt := range tests {
+		got, err := job.ParseCleanupMode(tt.in)
+		if tt.ok != (err == nil) || got != tt.want || (!tt.ok && !errors.Is(err, job.ErrInvalid)) {
+			t.Fatalf("ParseCleanupMode(%.20q) = %q, %v; want %q, ok %t", tt.in, got, err, tt.want, tt.ok)
+		}
+	}
+}
+
+// TestParseSweepFailure checks the allowlist of the sweep failures. The empty
+// value is allowed: it means that the sweep succeeded.
+func TestParseSweepFailure(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		in   string
+		want job.SweepFailure
+		ok   bool
+	}{
+		{"", job.SweepFailureNone, true},
+		{"subreaper", job.SweepFailureSubreaper, true},
+		{"survivor", job.SweepFailureSurvivor, true},
+		{"cap-rounds", job.SweepFailureCapRounds, true},
+		{"cap-time", job.SweepFailureCapTime, true},
+		{"proc", job.SweepFailureProc, true},
+		{"helper", job.SweepFailureHelper, true},
+		{"ok", "", false},
+		{"Survivor", "", false},
+		{"survivor ", "", false},
+		{"cap", "", false},
+		{strings.Repeat("a", 4096), "", false},
+	}
+
+	for _, tt := range tests {
+		got, err := job.ParseSweepFailure(tt.in)
+		if tt.ok != (err == nil) || got != tt.want || (!tt.ok && !errors.Is(err, job.ErrInvalid)) {
+			t.Fatalf("ParseSweepFailure(%.20q) = %q, %v; want %q, ok %t", tt.in, got, err, tt.want, tt.ok)
+		}
+	}
+}

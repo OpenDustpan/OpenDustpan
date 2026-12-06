@@ -625,6 +625,15 @@ func (r *DurableRecorder) finishStep(ctx context.Context, c PhaseClaim, rec Step
 			rec.Token, c.Claim.Token)
 	}
 
+	// Defense in depth: the runner API checks the mode of a launcher too; this
+	// check stays so that no caller stores a value that the launcher never
+	// sends. An empty mode is a step that no launcher ran.
+	if rec.CleanupMode != "" {
+		if _, modeErr := ParseCleanupMode(string(rec.CleanupMode)); modeErr != nil {
+			return modeErr
+		}
+	}
+
 	closing, err := r.closeLog(ctx, c, rec.Name)
 	if err != nil {
 		return err
@@ -636,7 +645,7 @@ func (r *DurableRecorder) finishStep(ctx context.Context, c PhaseClaim, rec Step
 		}
 	}
 
-	return r.store.EndStep(ctx, c, rec.Name, rec.ExitCode, closing)
+	return r.store.EndStep(ctx, c, rec.Name, StepEndRecord{Exit: rec.ExitCode, Closing: closing, CleanupMode: rec.CleanupMode})
 }
 
 // compareLog compares the log that the end of the step closes with want. The

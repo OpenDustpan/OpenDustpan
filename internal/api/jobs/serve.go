@@ -102,6 +102,10 @@ type stepRecordResponse struct {
 	StartedAt  *time.Time `json:"startedAt,omitempty"`
 	FinishedAt *time.Time `json:"finishedAt,omitempty"`
 	Log        *logRef    `json:"log,omitempty"`
+	// CleanupMode is how the launcher ended the processes that the step left:
+	// pid1, subreaper or process-group. A step that no launcher ran, or that
+	// has not ended, has no mode.
+	CleanupMode string `json:"cleanupMode,omitempty"`
 }
 
 type logRef struct {
@@ -403,7 +407,7 @@ func toPhaseResponse(p *job.Phase, startedBy string, policy gate.ApproverPolicy,
 		s := &p.Steps[i]
 		rec := stepRecordResponse{
 			Name: s.Name, ExitCode: s.ExitCode, StartedAt: timeOrNil(s.StartedAt), FinishedAt: timeOrNil(s.FinishedAt),
-			Log: nil,
+			Log: nil, CleanupMode: cleanupModeOf(s.CleanupMode),
 		}
 
 		if l := s.Log; l != nil {
@@ -481,4 +485,16 @@ func toolLabel(code string) string {
 	default:
 		return code
 	}
+}
+
+// cleanupModeOf returns the cleanup mode of a step record for the answer. A
+// stored value that is not a mode that a launcher sends, for example a row of
+// another version, shows as no mode.
+func cleanupModeOf(m job.CleanupMode) string {
+	mode, err := job.ParseCleanupMode(string(m))
+	if err != nil {
+		return ""
+	}
+
+	return string(mode)
 }

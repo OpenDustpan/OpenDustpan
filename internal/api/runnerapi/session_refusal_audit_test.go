@@ -500,6 +500,7 @@ func jobSessionRoutes() []sessionRoute {
 
 				return l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 					ExitCode: 0, StartedAt: now, FinishedAt: now, LogChunks: 0, LogSHA256: "",
+					CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone,
 				})
 			},
 		},
