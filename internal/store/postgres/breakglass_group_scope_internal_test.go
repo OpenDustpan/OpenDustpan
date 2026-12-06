@@ -136,7 +136,7 @@ func insertGroupMemberRow(t *testing.T, s *Store, at time.Time, groupID, princip
 	t.Helper()
 
 	query := `INSERT INTO group_members (group_id, principal_id, added_at_ms, source, source_id, state, suspended_at_ms, pinned)
-		 VALUES ($1, $2, $3, 'local', '', 'active', 0, 0)`
+		 VALUES ($1, $2, $3, 'local', '', 'active', 0, false)`
 	_, err := s.pool.Exec(t.Context(), query, groupID, principalID, at.UnixMilli())
 	if err != nil {
 		t.Fatalf("insert group membership of %q: %v", principalID, err)
