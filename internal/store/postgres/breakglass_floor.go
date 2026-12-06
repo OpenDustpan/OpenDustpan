@@ -304,7 +304,7 @@ func breakGlassGroupScopes(ctx context.Context, q *db.Queries, id string) ([]nam
 		db.GrantsOfSubjectParams{SubjectKind: string(access.SubjectGroup), SubjectID: id},
 	)
 	if err != nil {
-		return nil, fmt.Errorf("select grants of group: %w", err)
+		return nil, fmt.Errorf("select grants of group: %w: %w", principal.ErrBreakGlassUnavailable, err)
 	}
 
 	var scopes []namespace.Name
@@ -327,7 +327,7 @@ func breakGlassGroupScopes(ctx context.Context, q *db.Queries, id string) ([]nam
 
 	n, err := q.CountActiveBreakGlassMembers(ctx, id)
 	if err != nil {
-		return nil, fmt.Errorf("count break-glass members of group: %w", err)
+		return nil, fmt.Errorf("count break-glass members of group: %w: %w", principal.ErrBreakGlassUnavailable, err)
 	}
 
 	if n == 0 {
