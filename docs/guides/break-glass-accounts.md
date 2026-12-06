@@ -210,9 +210,9 @@ works, also when the installation has fewer than two working accounts, so you
 can recover. The revoke of any other grant runs no count. The server counts in
 the same database transaction as the write.
 
-The removal of a passkey keeps the floor without a count: the server refuses to
-remove the last live passkey of a break-glass account, so a removal never
-lowers the count. To replace a passkey, add the new passkey first, then remove
+The delete of a passkey keeps the floor without a count: the server refuses to
+delete the last live passkey of a break-glass account, so a delete never
+lowers the count. To replace a passkey, add the new passkey first, then delete
 the old one.
 
 The guard does not count network reach. An IP allowlist can leave every
