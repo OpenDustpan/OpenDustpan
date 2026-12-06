@@ -500,10 +500,9 @@ func TestFreshAuthEnabledOnKeepsTheWeakerChangeStep(t *testing.T) {
 
 // TestFreshAuthEnabledOffWithNoConsoleSignIn pins the behavior of a server with
 // no console sign-in as it is today. `opendustpan serve` has no console sign-in
-// when it has no OIDC or LDAP provider and no HTTPS public URL. `opendustpan
-// dev` has a console sign-in, and with `--console-dir` it prints a link for a
-// fresh session that can turn the setting off. A handler
-// that an embedder builds with no sign-in wiring has none either. There, no
+// when it has no OIDC or LDAP provider and no --public-url that the sign-in
+// accepts: HTTPS, or HTTP on localhost or a loopback address. A handler that an
+// embedder builds with no sign-in wiring has none either. There, no
 // authentication step exists, so an access token with the settings grant
 // changes freshAuthEnabled from on to off, and the change writes one audit
 // entry with the old and the new value. This is a known gap. A later change

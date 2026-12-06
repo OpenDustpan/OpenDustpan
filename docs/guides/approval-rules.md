@@ -331,19 +331,23 @@ curl -X PATCH "$SERVER/api/dustpan/v1/settings" \
 ```
 
 The answer has the status 200, and the `GET` then shows `"source": "database"`.
-To turn the setting off, send `{"freshAuthEnabled": false}`. This change needs a
-console session with a recent sign-in. An access token gets 403
-`mfa.fresh-step-required` for this change. The change writes one audit entry
-with the old and the new value. What happens depends on the server:
+To turn the setting off, send `{"freshAuthEnabled": false}`.
 
-- `opendustpan dev` with `--console-dir` prints a sign-in link. Sign in with
-  the link and send the change from that session.
-- `opendustpan dev` without `--console-dir` serves no console, so the server
-  refuses the change to off. Turn the setting on there only if you can start a
-  new dev server to turn it off again.
-- A server with no OIDC or LDAP provider and no HTTPS `--public-url` has no
-  console sign-in. On that server, an access token with the settings grant can
-  turn the setting off. This is a known gap, and a later change closes it.
+On a server with a console sign-in, turning the setting off needs a console
+session with a recent sign-in. An access token gets 403
+`mfa.fresh-step-required`. The change writes one audit entry with the old and
+the new value.
+
+- `opendustpan dev` has a console sign-in. Its only sign-in method is the link
+  that it prints with `--console-dir` on the first start of its directory, on a
+  terminal. The link works one time, for 10 minutes. Sign in with it and send
+  the change from that session. After a restart there is no link, and the
+  server refuses the change to off. Turn the setting on in a dev directory only
+  if you can start a new directory to turn it off again.
+- A server has no console sign-in when it has no OIDC or LDAP provider and no
+  `--public-url` that the sign-in accepts (HTTPS, or HTTP on localhost or a
+  loopback address). On such a server, an access token with the settings grant
+  can turn the setting off. This is a known gap. A later change closes it.
 
 - With the setting off, an access token that holds `job:approve` may approve a
   `destroy`, and may make a setting weaker. The grant and the audit entry are
