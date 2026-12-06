@@ -2,6 +2,8 @@
 version: 2
 ---
 
+Issue: #4845.
+
 ## Why
 
 **Persona: platform engineer with a runner pool.** The engineer runs OpenTofu jobs on a self-hosted runner. The job uses a profile with a credential file, for example a cloud key file. The engineer wants the tool step to get the file and the OpenTofu credentials helper to work. No credential may go into a variable, a flag or a log.

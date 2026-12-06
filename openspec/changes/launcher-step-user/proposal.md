@@ -2,6 +2,8 @@
 version: 2
 ---
 
+Issue: #4843.
+
 ## Why
 
 **Persona: runner operator.** A runner operator runs jobs in a Firecracker microVM or a gVisor container. Some run them in a pod that gives the launcher `CAP_SETUID` and `CAP_SETGID`. The operator wants each step to run as a user other than the user of the launcher. Then a process of a step cannot read the files of the launcher, and it cannot signal the launcher.

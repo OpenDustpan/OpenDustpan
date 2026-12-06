@@ -2,6 +2,8 @@
 version: 2
 ---
 
+Issue: #4844.
+
 ## Why
 
 **Persona: runner operator.** A runner operator runs jobs on team hosts and in Kubernetes. They need each step to end with all of its processes, so that no process of one step runs into the next step or after the job.
@@ -46,7 +48,7 @@ Evidence for the claims above:
 This change has two parts (lead, 2026-12-06):
 
 - Part 1 builds now, after `130-138-launcher-steps-execution`. It is the sweep of mode `pid1` by the own `kill(-1)` of the launcher after the `getpid()` check, and mode `subreaper`. It also has the visibility check, the scan proof, the reap and the pidfd walk. It also has the step session (`Setsid`), the mode 0711 of `copy`, the records, the step end fields and the audit entry.
-- Part 2 is gated: the sweep helper, the helper guards and the group kill of a separate step user. Each of its tasks says "BLOCKED by launcher-step-user". Task 0.3 stops them until the change `launcher-step-user` is on main. That change makes a step run as a separate step user. Before it, part 2 has no caller and no test that can run it. In the spec, the name of each part 2 requirement ends with "(part 2)".
+- Part 2 is gated: the sweep helper, the helper guards and the group kill of a separate step user. Each of its tasks says "Part 2: blocked by launcher-step-user". Task 0.3 stops them until the change `launcher-step-user` is on main. That change makes a step run as a separate step user. Before it, part 2 has no caller and no test that can run it. In the spec, the name of each part 2 requirement ends with "(part 2)".
 - The change stays open after part 1 merges. Nobody archives it until `launcher-step-user` merges and the part 2 tasks are ticked (lead, 2026-12-06). Part 2 does not move to the change `launcher-step-user` (lead, 2026-12-06).
 
 The changes. A bullet that starts with "Part 2" is gated by task 0.3:
@@ -101,14 +103,14 @@ Each fact names its file, line and function on main. The change specifies only t
 - The launcher starts each step in its own process group, with a parent-death signal `SIGKILL` on Linux. (`pkg/launcher/run/sysproc_linux.go:11 (func sysProcAttr)`)
 - After a step ends, the launcher sends `SIGKILL` to the group, then waits up to 5 seconds for the output pipe. (`pkg/launcher/run/step.go:245 (func execStep)`, `pkg/launcher/run/step.go:33 (const pumpWait)`)
 - The launcher sends `SIGINT`, then `SIGKILL` after the grace period, to the group at a timeout or a cancel. (`pkg/launcher/run/step.go:308 (func interrupt)`, `pkg/launcher/run/step.go:321 (func wait)`)
-- The launcher sets `PR_SET_DUMPABLE` and `PR_SET_NO_NEW_PRIVS` through a raw `prctl` call with local constants. (`cmd/dustpan-launcher/harden_linux.go`)
-- The launcher handles `SIGTERM` and `SIGINT` and stops its phase. (`cmd/dustpan-launcher/main.go (func runMode, signal.Notify)`)
+- The launcher sets `PR_SET_DUMPABLE` and `PR_SET_NO_NEW_PRIVS` through a raw `prctl` call with local constants. (`cmd/dustpan-launcher/harden_linux.go:24 (func harden)`)
+- The launcher handles `SIGTERM` and `SIGINT` and stops its phase. (`cmd/dustpan-launcher/main.go:118 (func runModeWith)`)
 - The launcher writes its own lines into the log of a step with the prefix `dustpan-launcher: `. (`pkg/launcher/run/run.go:80 (const notePrefix)`, `pkg/launcher/run/step.go:269 (func note)`)
-- The server checks a step end and audits a refusal as `runner.step.end-refused`. (`internal/api/runnerapi/session.go:986 (func checkStepEnd)`)
-- The server writes no audit entry for an accepted step end. (`internal/api/runnerapi/session.go:772 (func stepEnd)`)
+- The server checks a step end and audits a refusal as `runner.step.end-refused`. (`internal/api/runnerapi/session.go:1027 (func checkStepEnd)`, `internal/api/runnerapi/session.go:892 (const actionStepEndRefused)`)
+- The server writes no audit entry for an accepted step end. (`internal/api/runnerapi/session.go:811 (func stepEnd)`)
 - The type `launcher.StepUser` exists, with `Owner` and `Isolated`, but no production code uses it. No step runs as a separate step user, and the step command has no `Credential`. (`pkg/launcher/credentials.go:219 (type StepUser)`, `pkg/launcher/run/command.go:69`, `pkg/launcher/run/sysproc_linux.go:11 (func sysProcAttr)`; the evidence is under "Why")
 - The launcher selects a helper mode by the base name of the program. (`pkg/launcher/launcher.go:144 (func Parse)`)
-- The mode `run` stops with exit code 67 on a system other than Linux. (`pkg/launcher/volume_other.go (func prepareVolume)`, `docs/reference/launcher.md`)
+- The mode `run` stops with exit code 67 on a system other than Linux. (`pkg/launcher/volume_other.go:9 (func prepareVolume)`, `docs/reference/launcher.md`)
 
 ## ADR check
 
