@@ -214,6 +214,15 @@ func makeSidecarFiles(path string) error {
 			return quotedPathError("create database sidecar file", name, createErr)
 		}
 
+		// The create narrows the mode by the umask. The file has the mode of
+		// the database file, whatever the umask, so a sidecar file that SQLite
+		// makes has the mode that the operator gave to the database file. The
+		// file is the one that this call made (the create is exclusive), so
+		// the change follows no link.
+		if chmodErr := file.Chmod(info.Mode().Perm()); chmodErr != nil {
+			return errors.Join(quotedPathError("set mode of database sidecar file", name, chmodErr), file.Close())
+		}
+
 		if closeErr := file.Close(); closeErr != nil {
 			return quotedPathError("create database sidecar file", name, closeErr)
 		}

@@ -472,3 +472,27 @@ func TestPoolConnectRefusesWideWALFileBeforeDriverChangesIt(t *testing.T) {
 	requireNoError(t, "close held", held.Close())
 	requireNoError(t, "close", st.Close())
 }
+
+// Layer: makeSidecarFiles. A sidecar file has the mode of the database file
+// and not the mode that the umask leaves. Mode 0664 loses its group write bit
+// under umask 022, so a create that only narrows by the umask fails this test.
+func TestMakeSidecarFilesCopiesModeWhateverTheUmask(t *testing.T) {
+	t.Parallel()
+
+	path := writeDatabaseStub(t)
+	const want os.FileMode = 0o664
+
+	if err := os.Chmod(path, want); err != nil {
+		t.Fatalf("chmod database file: %v", err)
+	}
+
+	if err := makeSidecarFiles(path); err != nil {
+		t.Fatalf("makeSidecarFiles: %v", err)
+	}
+
+	for _, name := range databaseFiles(path)[1:] {
+		if got := sidecarModeOf(t, name).Perm(); got != want {
+			t.Fatalf("%s mode = %04o, want %04o", name, got, want)
+		}
+	}
+}
