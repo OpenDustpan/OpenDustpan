@@ -2,11 +2,13 @@ package run
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -232,5 +234,212 @@ func TestGroupKillRunsBeforeTheReap(t *testing.T) {
 		if s != "present" {
 			t.Fatalf("process entries at the group kills = %v, want the step process unreaped at each", states)
 		}
+	}
+}
+
+// killSite is one place where the launcher kills the group of a step.
+type killSite struct {
+	name string
+	// args and timeout are the program and the timeout of the step.
+	args    []string
+	timeout protocol.Duration
+	// failOn is the signal whose kill returns the error.
+	failOn syscall.Signal
+	// trigger makes the site happen while the step runs. It may be nil.
+	trigger func(r *phaseRun, cancel context.CancelFunc)
+}
+
+// killSites lists the kill sites that a unit test can reach with no step user.
+func killSites() []killSite {
+	idle := []string{"sleep", "30"}
+	ignoresInt := []string{"sh", "-c", `trap "" INT; sleep 30`}
+	after := func(f func()) { time.AfterFunc(150*time.Millisecond, f) }
+
+	const timeoutMs = 200
+
+	return []killSite{
+		{"end of step", []string{"true"}, 0, syscall.SIGKILL, nil},
+		{"timeout", idle, timeoutMs, syscall.SIGINT, nil},
+		{"cancel", idle, 0, syscall.SIGINT, func(r *phaseRun, _ context.CancelFunc) {
+			after(func() { r.set(func() { r.canceled = true }) })
+		}},
+		{"stop signal", idle, 0, syscall.SIGINT, func(r *phaseRun, _ context.CancelFunc) {
+			stop := make(chan struct{})
+			r.cfg.Stop = stop
+
+			after(func() { close(stop) })
+		}},
+		{"grace", ignoresInt, timeoutMs, syscall.SIGKILL, nil},
+		{"end of context", idle, 0, syscall.SIGKILL, func(_ *phaseRun, cancel context.CancelFunc) {
+			after(cancel)
+		}},
+		{"lost claim", idle, 0, syscall.SIGKILL, func(r *phaseRun, _ context.CancelFunc) {
+			after(r.markLost)
+		}},
+	}
+}
+
+// TestGroupKillFailureFailsTheStep gives each kill site a group kill that
+// fails with EPERM, and a step with no step user. The kill itself reaches the
+// process, so the step ends. The step fails closed with the reason of main, and
+// a kill that fails with ESRCH (an empty group) does not fail the step.
+//
+// Removal test: let the failure of a signal only go to the log, and each EPERM
+// row passes the step.
+func TestGroupKillFailureFailsTheStep(t *testing.T) {
+	t.Parallel()
+
+	for _, site := range killSites() {
+		for _, tt := range []struct {
+			name string
+			err  error
+			fail bool
+		}{{"EPERM", syscall.EPERM, true}, {"ESRCH", syscall.ESRCH, false}} {
+			t.Run(site.name+"/"+tt.name, func(t *testing.T) {
+				t.Parallel()
+
+				a := assignmentOf("", "")
+				a.Steps = []protocol.Step{{
+					Name: "only", Role: "hook", Args: site.args, Env: nil, Dir: "", Timeout: site.timeout,
+					AllowFailure: false, ChangesResources: false, Outputs: nil,
+				}}
+
+				tr := newGuardTransport()
+				r := guardRun(t, tr, a)
+				r.cfg.Grace = func(bool) time.Duration { return 100 * time.Millisecond }
+
+				r.kill = func(target int, sig syscall.Signal) error {
+					err := syscall.Kill(target, sig)
+					if sig == site.failOn {
+						return tt.err
+					}
+
+					return err
+				}
+
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+
+				if site.trigger != nil {
+					site.trigger(r, cancel)
+				}
+
+				res := r.runStep(ctx, &r.sess.Assignment.Steps[0])
+				if tt.fail && res.reason != signalFailedReason {
+					t.Fatalf("result = %+v, want the reason %q", res, signalFailedReason)
+				}
+
+				if !tt.fail && res.reason == signalFailedReason {
+					t.Fatalf("result = %+v, want no signal failure for an empty group", res)
+				}
+			})
+		}
+	}
+}
+
+// TestSignalFailureStartsNoNextStep checks that a failed group kill ends the
+// phase: the second step never begins.
+func TestSignalFailureStartsNoNextStep(t *testing.T) {
+	t.Parallel()
+
+	a := assignmentOf("", "")
+	for _, name := range []string{"first", "second"} {
+		a.Steps = append(a.Steps, protocol.Step{
+			Name: name, Role: "hook", Args: []string{"true"}, Env: nil, Dir: "", Timeout: 0,
+			AllowFailure: false, ChangesResources: false, Outputs: nil,
+		})
+	}
+
+	tr := newGuardTransport()
+	r := guardRun(t, tr, a)
+	r.kill = func(target int, sig syscall.Signal) error {
+		_ = syscall.Kill(target, sig)
+
+		return syscall.EPERM
+	}
+
+	fin := r.runSteps(t.Context())
+	if fin.Succeeded || !strings.Contains(fin.Message, signalFailedReason) {
+		t.Fatalf("finish = %+v, want a failed phase with %q", fin, signalFailedReason)
+	}
+
+	tr.mu.Lock()
+	begins := tr.begins
+	tr.mu.Unlock()
+
+	if begins != 1 {
+		t.Fatalf("begins = %d, want 1: the second step must not begin", begins)
+	}
+}
+
+// TestSweepDoesNotCountAReapedZombie gives a zombie child that the sweep
+// reaps: the new scan lists nothing and the sweep succeeds with one record.
+//
+// Removal test: remove the reap, and the zombie stays in the scan, so the sweep
+// fails with survivor.
+func TestSweepDoesNotCountAReapedZombie(t *testing.T) {
+	t.Parallel()
+
+	w := newWorld(1)
+	z := w.add(77, 1, "zombie")
+	z.zombie = true
+
+	res, err := w.pid1(t, newClock(time.Millisecond)).sweep(t.Context())
+	if err != nil || len(res.Kills) != 1 || res.Kills[0].PID != 77 {
+		t.Fatalf("sweep = %+v, %v, want success with one record of process 77", res, err)
+	}
+
+	// Without the reap, the same zombie fails the sweep.
+	w2 := newWorld(1)
+	z2 := w2.add(77, 1, "zombie")
+	z2.zombie = true
+	z2.immune = true
+	w2.reapDisabled = true
+
+	res2, err2 := w2.pid1(t, newClock(time.Millisecond)).sweep(t.Context())
+	if !errors.Is(err2, errSweepSurvivor) {
+		t.Fatalf("sweep without the reap = %+v, %v, want a survivor failure", res2, err2)
+	}
+}
+
+// TestSweepReapsNoRunningCommand proves that the sweep reaps only after the
+// step command ended and was reaped: at each reap, no process of the step is
+// left in /proc.
+//
+// Removal test: sweep before the reap of the step command, and the step
+// process still has an entry at the first reap.
+func TestSweepReapsNoRunningCommand(t *testing.T) {
+	t.Parallel()
+
+	w := newWorld(1)
+	w.add(10, 1, "daemon")
+
+	r, _, _ := sweepPhase(t, w, "only")
+
+	var stepPID atomic.Int64
+
+	r.kill = func(target int, sig syscall.Signal) error {
+		stepPID.Store(int64(-target))
+
+		return syscall.Kill(target, sig)
+	}
+
+	w.onReap = func() {
+		pid := stepPID.Load()
+		if pid == 0 {
+			return
+		}
+
+		if _, err := os.Stat("/proc/" + strconv.FormatInt(pid, 10) + "/stat"); err == nil {
+			t.Errorf("the step process %d still exists at a reap of the sweep", pid)
+		}
+	}
+
+	if fin := r.runSteps(t.Context()); !fin.Succeeded {
+		t.Fatalf("finish = %+v, want success", fin)
+	}
+
+	if stepPID.Load() == 0 {
+		t.Fatal("the step process ID was not seen")
 	}
 }

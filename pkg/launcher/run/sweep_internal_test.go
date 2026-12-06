@@ -51,6 +51,10 @@ type fakeWorld struct {
 	nextStat  map[int]uint64
 	// nextStart gives each added process its own start time.
 	nextStart uint64
+	// reapDisabled makes reap leave the zombie in place.
+	reapDisabled bool
+	// onReap runs at each reap, before it removes the process.
+	onReap func()
 	// killed lists the process IDs that got a signal through a pidfd.
 	killed []int
 }
@@ -143,7 +147,14 @@ func (w *fakeWorld) reap(pid int) error {
 	defer w.mu.Unlock()
 
 	w.recordf("reap(%d)", pid)
-	delete(w.procs, pid)
+
+	if w.onReap != nil {
+		w.onReap()
+	}
+
+	if !w.reapDisabled {
+		delete(w.procs, pid)
+	}
 
 	return nil
 }

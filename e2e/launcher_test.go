@@ -12,7 +12,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -27,6 +29,10 @@ const launcherLimit = 2 * time.Minute
 
 // memoryDir is the memory-backed volume of the secrets directory.
 const memoryDir = "/dev/shm"
+
+// subreaperNote is the first line of the log of each step. The launcher of
+// the suite is not process 1, so it selects the mode subreaper.
+const subreaperNote = "dustpan-launcher: cleanup mode subreaper: a process of a step can stay after a crash of the launcher.\n"
 
 // TestLauncher drives the real launcher binary against the server of each
 // store: a fake runner claims the phase of a started job and hands the
@@ -94,7 +100,7 @@ func onePhase(t *testing.T, env *e2e.Env, bin string) {
 	// The default plan steps of OpenTofu run the program "tofu", which is a
 	// link to echo here: the log holds the arguments of the step after the
 	// lines of the launcher.
-	want := "dustpan-launcher: this launcher release gives no credentials to a tool step\n" +
+	want := subreaperNote + "dustpan-launcher: this launcher release gives no credentials to a tool step\n" +
 		"init -input=false\n"
 	if got := env.JobStepLog(t.Context(), t, e2e.Namespace, c.job, "init"); got != want {
 		t.Fatalf("stored log of init = %q, want %q", got, want)
@@ -128,9 +134,10 @@ type launcherPhase struct {
 
 // launcherStep is the record of a step of launcherPhase.
 type launcherStep struct {
-	Name     string       `json:"name"`
-	ExitCode int          `json:"exitCode"`
-	Log      *launcherLog `json:"log"`
+	Name        string       `json:"name"`
+	ExitCode    int          `json:"exitCode"`
+	CleanupMode string       `json:"cleanupMode"`
+	Log         *launcherLog `json:"log"`
 }
 
 // launcherLog is the log of launcherStep.
@@ -155,6 +162,10 @@ func checkLauncherJob(body string) error {
 	for _, s := range doc.Phases[0].Steps {
 		if s.ExitCode != 0 || s.Log == nil || !s.Log.Closed {
 			return fmt.Errorf("%w: step %s: exit %d, log %+v", errLauncherRun, s.Name, s.ExitCode, s.Log)
+		}
+
+		if s.CleanupMode != "subreaper" {
+			return fmt.Errorf("%w: step %s: cleanup mode %q, want subreaper", errLauncherRun, s.Name, s.CleanupMode)
 		}
 
 		names = append(names, s.Name)
@@ -195,14 +206,20 @@ func buildLauncherBinary(t *testing.T) string {
 func runLauncher(t *testing.T, env *e2e.Env, bin, handoff string) (int, string) {
 	t.Helper()
 
+	// The shim is a script and not a link to echo: on a host where echo is a
+	// multi-call binary, a link with another name fails with exit code 1.
+	return runLauncherWith(t, env, bin, handoff, "#!/bin/sh\necho \"$@\"\n")
+}
+
+// runLauncherWith is runLauncher with the text of the tofu shim.
+func runLauncherWith(t *testing.T, env *e2e.Env, bin, handoff, shim string) (int, string) {
+	t.Helper()
+
 	tools := filepath.Join(t.TempDir(), "test-shim-bin")
 	if err := os.Mkdir(tools, 0o700); err != nil {
 		t.Fatalf("make the test shim directory: %v", err)
 	}
 
-	// The shim is a script and not a link to echo: on a host where echo is a
-	// multi-call binary, a link with another name fails with exit code 1.
-	shim := "#!/bin/sh\necho \"$@\"\n"
 	writeShim(t, tools, shim)
 
 	r, w, err := os.Pipe()
@@ -313,5 +330,90 @@ func writeShim(t *testing.T, dir, body string) {
 
 	if err = root.Close(); err != nil {
 		t.Fatalf("close the test shim directory: %v", err)
+	}
+}
+
+// TestLauncherSweepsASetsidEscapee drives the real launcher binary with a step
+// that leaves a process in its own session. The group kill of the step cannot
+// reach it. The sweep ends it: after the launcher ended, the process is gone,
+// the log of the step holds the mode line and one sweep record, and the jobs
+// API shows the mode.
+func TestLauncherSweepsASetsidEscapee(t *testing.T) {
+	t.Parallel()
+
+	if runtime.GOOS != "linux" {
+		t.Skip("the launcher runs steps on Linux only")
+	}
+
+	if !onMemoryVolume(memoryDir) {
+		t.Skip("the launcher needs " + memoryDir + " on tmpfs")
+	}
+
+	stores, err := e2e.Databases()
+	if err != nil {
+		t.Fatalf("stores: %v", err)
+	}
+
+	bin := buildLauncherBinary(t)
+
+	for _, store := range stores {
+		t.Run(string(store), func(t *testing.T) {
+			t.Parallel()
+
+			escapee(t, e2e.NewEnvWithRealTimeSignIn(t.Context(), t, e2e.NoCLI(), store), bin)
+		})
+	}
+}
+
+// escapee runs a phase whose first step leaves a sleeping process in its own
+// session, and checks the sweep.
+func escapee(t *testing.T, env *e2e.Env, bin string) {
+	t.Helper()
+
+	c := claimAPhase(t, env)
+	env.LogJobStepsOnFailure(t, e2e.Namespace, c.job, c.handoff)
+
+	pidFile := filepath.Join(t.TempDir(), "escapee.pid")
+
+	// The first call of the shim (the step init) starts the escapee in a new
+	// session and waits until it wrote its process ID. Any other call echoes.
+	shim := "#!/bin/sh\n" +
+		"if [ \"$1\" = init ]; then\n" +
+		"  setsid sh -c 'echo $$ > " + pidFile + "; exec sleep 1000' </dev/null >/dev/null 2>&1 &\n" +
+		"  while [ ! -s " + pidFile + " ]; do :; done\n" +
+		"fi\n" +
+		"echo \"$@\"\n"
+
+	code, stderr := runLauncherWith(t, env, bin, c.handoff, shim)
+	if code != int(launcher.ExitOK) {
+		t.Fatalf("the launcher ended with %d, want 0:\n%s", code, stderr)
+	}
+
+	raw, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatalf("read the process ID of the escapee: %v", err)
+	}
+
+	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil {
+		t.Fatalf("the process ID of the escapee %q: %v", raw, err)
+	}
+
+	// The launcher ended, so the process is gone, or it would have outlived
+	// the launcher: the sweep ended it and the launcher reaped it.
+	if kerr := syscall.Kill(pid, 0); !errors.Is(kerr, syscall.ESRCH) {
+		t.Fatalf("kill(%d, 0) = %v, want ESRCH: the sweep left the escapee", pid, kerr)
+	}
+
+	readsThePhase(t, env, c.job)
+
+	if env.InProcess() {
+		return
+	}
+
+	log := env.JobStepLog(t.Context(), t, e2e.Namespace, c.job, "init")
+	if !strings.HasPrefix(log, subreaperNote) ||
+		strings.Count(log, "dustpan-launcher: the process sweep ended process "+strconv.Itoa(pid)+" (sleep).") != 1 {
+		t.Fatalf("stored log of init = %q, want the mode line and one sweep record of process %d", log, pid)
 	}
 }
