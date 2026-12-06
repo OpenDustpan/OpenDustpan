@@ -62,7 +62,7 @@ When a push reaches a review request with a review unit, the server SHALL record
 
 ### Requirement: Mode of review units
 
-The server SHALL apply a review unit only in the mode `apply`. The mode SHALL be `plan-only` when `sandboxProfile` is empty, when the profile is deleted, or when the profile has no write entry with the flag "allowed for review-unit applies". A plan SHALL never read a deleted profile (lead, 2026-12-06). The setting read, the list of review units and the summary comment SHALL show the mode and the reason.
+The server SHALL apply a review unit only in the mode `apply`. The mode SHALL be `plan-only` when `sandboxProfile` is empty, when the profile is deleted, or when the profile has no write entry with the flag "allowed for review-unit applies". A plan SHALL never read a deleted profile (lead, 2026-12-06). `sandbox-profile-deleted` SHALL never stop the apply open. The setting read, the list of review units and the summary comment SHALL show the mode and the reason.
 
 #### Scenario: No sandbox profile
 - **WHEN** review units are on and `sandboxProfile` is empty
@@ -72,10 +72,6 @@ The server SHALL apply a review unit only in the mode `apply`. The mode SHALL be
 - **WHEN** `sandboxProfile` names a profile that has write entries, and none carries the flag "allowed for review-unit applies"
 - **THEN** each push starts a plan and no apply, and the setting read and the summary comment show `plan-only` with the reason `no-flagged-write-entry`
 
-#### Scenario: Deleted sandbox profile at a push
-- **WHEN** review units are on, and `sandboxProfile` holds the ID of a profile whose deletion time is set
-- **THEN** each push starts a plan and no apply, the plan reads the profile of the source unit and never the deleted profile, and the setting read and the summary comment show `plan-only` with the reason `sandbox-profile-deleted` (lead, 2026-12-06)
-
 #### Scenario: Sandbox profile by stable ID
 - **WHEN** a principal sets `sandboxProfile` to a profile name, an unknown ID or an ID of another namespace
 - **THEN** the server refuses with 422 sandbox profile not found and stores nothing
@@ -84,9 +80,29 @@ The server SHALL apply a review unit only in the mode `apply`. The mode SHALL be
 - **WHEN** a principal with `namespace:manage` sets `sandboxProfile` to the ID of a profile on which it has no `profile:read`
 - **THEN** the server refuses with the same 422 sandbox profile not found as for an unknown ID, with the same body, and stores nothing
 
+#### Scenario: Deleted sandbox profile at the PUT
+- **WHEN** a principal sets `sandboxProfile` to the ID of a deleted profile of the namespace
+- **THEN** the server refuses with the same 422 sandbox profile not found and the same body as for an unknown ID. It stores nothing (lead, 2026-12-06)
+
 #### Scenario: Rename keeps the link
 - **WHEN** the owner renames the sandbox profile
 - **THEN** the setting keeps the same profile ID, and the read shows the new name as a label
+
+### Requirement: Reason of a deleted sandbox profile
+
+The reason `sandbox-profile-deleted` SHALL take precedence over `no-flagged-write-entry`. `sandbox-profile-deleted` SHALL be a reason of the mode at a push, the plan open included, and in the setting read only (lead, 2026-12-06). It SHALL never stop the apply open, and the apply open SHALL never map it to `mode-changed`.
+
+#### Scenario: Deleted sandbox profile at a push
+- **WHEN** review units are on, and `sandboxProfile` holds the ID of a profile whose deletion time is set. That profile has a flagged write entry and a flagged read entry
+- **THEN** each push starts a plan and no apply. The plan reads the profile of the source unit and never the deleted profile. No entry of the deleted profile opens. The setting read and the summary comment show `plan-only` with the reason `sandbox-profile-deleted` (lead, 2026-12-06)
+
+#### Scenario: Deleted profile with no flagged write entry
+- **WHEN** `sandboxProfile` holds the ID of a deleted profile that has no flagged write entry
+- **THEN** the setting read and the summary comment show `plan-only` with the reason `sandbox-profile-deleted`, not `no-flagged-write-entry`
+
+#### Scenario: Profile deleted between the push and the plan open
+- **WHEN** the mode at a push is `apply`, and the sandbox profile is deleted before the plan open
+- **THEN** the plan open gives `plan-only` with the reason `sandbox-profile-deleted`, no entry opens, and no apply starts (lead, 2026-12-06)
 
 ### Requirement: Credentials of a review unit apply
 
@@ -142,11 +158,7 @@ The plan record SHALL store the revision that the plan read as one reference: th
 
 ### Requirement: Check again at the apply open
 
-In one read, the apply open SHALL check that `reviewUnits.enabled` is `true`, that the effective mode is `apply`, that the ID check holds (`sandboxProfile` equals the stored ID, that profile is not deleted, and the stored pair resolves), and that the revision equals the stored revision. On any difference, it SHALL open nothing and stop with the reason `review-units-disabled`, `mode-changed`, `sandbox-profile-changed`, `profile-changed` or `apply-entry-removed`.
-
-#### Scenario: Sandbox profile switched between plan and apply
-- **WHEN** `reviewUnits.sandboxProfile` is set to another profile with a flagged write entry after the plan and before the apply open
-- **THEN** the apply opens nothing, stops with the reason `sandbox-profile-changed`, writes a denial audit entry and a line in the summary comment, and the next push plans again
+In one read, the apply open SHALL check these again. `reviewUnits.enabled` SHALL be `true`. The mode check SHALL hold when the profile that `sandboxProfile` names is deleted, or when the effective mode is `apply`. For a deleted profile, the ID check SHALL stop the apply. The revision SHALL equal the stored revision. On any difference, it SHALL open nothing and stop with the reason `review-units-disabled`, `mode-changed`, `sandbox-profile-changed`, `profile-changed` or `apply-entry-removed`.
 
 #### Scenario: Sandbox profile cleared between plan and apply
 - **WHEN** `reviewUnits.sandboxProfile` is cleared after the plan and before the apply open
@@ -160,9 +172,17 @@ In one read, the apply open SHALL check that `reviewUnits.enabled` is `true`, th
 - **WHEN** the sandbox profile loses its last flagged write entry after the plan, so the effective mode becomes `plan-only` before the apply open
 - **THEN** the apply opens nothing, stops with the reason `mode-changed`, not `apply-entry-removed`, writes a denial audit entry and a line in the summary comment, and the next push plans in plan-only mode
 
+### Requirement: ID check at the apply open
+
+The ID check SHALL hold when `sandboxProfile` equals the stored ID, that profile is not deleted, and the stored pair resolves (lead, 2026-12-06). Otherwise it SHALL stop the apply with the reason `sandbox-profile-changed`.
+
+#### Scenario: Sandbox profile switched between plan and apply
+- **WHEN** `reviewUnits.sandboxProfile` is set to another profile with a flagged write entry after the plan and before the apply open
+- **THEN** the apply opens nothing, stops with the reason `sandbox-profile-changed`, writes a denial audit entry and a line in the summary comment, and the next push plans again
+
 ### Requirement: Order of the checks at the apply open
 
-The checks at the apply open SHALL run in this order: read, enabled, mode, sandbox profile ID, revision (lead, 2026-12-06). The first check that stops the apply SHALL name the reason: `profile-unavailable` for the read, `review-units-disabled` for enabled, `mode-changed` for the mode, `sandbox-profile-changed` for the ID check, and `profile-changed` or `apply-entry-removed` for the revision. The apply SHALL stop with that one reason only and write one denial audit entry.
+The checks at the apply open SHALL run in this order: read, enabled, mode, sandbox profile ID, revision (lead, 2026-12-06). The first check that stops the apply SHALL name the one reason, with one denial audit entry. The reasons are `profile-unavailable` (read), `review-units-disabled` (enabled), `mode-changed` (mode), `sandbox-profile-changed` (ID), and `profile-changed` or `apply-entry-removed` (revision). The mode check SHALL hold for a deleted profile, and the ID check SHALL stop the apply.
 
 #### Scenario: Two changes between plan and apply
 - **WHEN** after the plan and before the apply open, one new revision of the sandbox profile changes the value of an entry and removes the flag of the last flagged write entry, so the mode and the revision both differ
@@ -174,7 +194,7 @@ The checks at the apply open SHALL run in this order: read, enabled, mode, sandb
 
 ### Requirement: Failed read or deleted sandbox profile at the apply open
 
-The apply open SHALL read the setting and the sandbox profile before any check. When that read fails, it SHALL open nothing and stop with the reason `profile-unavailable` (lead, 2026-12-06). For a deleted sandbox profile, the mode check SHALL find no difference, and the ID check SHALL stop the apply with `sandbox-profile-changed`, unless an earlier check stops the apply (lead, 2026-12-06). A stored pair that does not resolve SHALL be a value of the read, not a read error.
+The apply open SHALL read the setting and the sandbox profile before any check. When that read fails, it SHALL open nothing and stop with the reason `profile-unavailable` (lead, 2026-12-06). The mode check SHALL hold for a deleted profile. The ID check SHALL stop the apply with `sandbox-profile-changed`, unless an earlier check stops the apply (lead, 2026-12-06). A stored pair that does not resolve SHALL be a value of the read, not a read error.
 
 #### Scenario: Profile read fails at the apply open
 - **WHEN** the read of the setting or of the sandbox profile fails at the apply open
@@ -184,9 +204,9 @@ The apply open SHALL read the setting and the sandbox profile before any check. 
 - **WHEN** after the plan and before the apply open, the sandbox profile is deleted, so its deletion time is set or the stored pair of the profile ID and the revision number no longer resolves, and `reviewUnits.sandboxProfile` still holds its ID
 - **THEN** the apply opens nothing, stops with the reason `sandbox-profile-changed`, not `mode-changed`, and writes one denial audit entry and a line in the summary comment
 
-#### Scenario: Deleted profile never gives mode-changed
+#### Scenario: Deleted profile still named gives sandbox-profile-changed
 - **WHEN** after the plan, the profile owner writes a new revision of the sandbox profile with no flagged write entry, and then deletes the profile, and `reviewUnits.sandboxProfile` still holds its ID
-- **THEN** the mode check computes no mode from the deleted profile and finds no difference (lead, 2026-12-06, confirmed), and the ID check stops the apply with the reason `sandbox-profile-changed` only, not `mode-changed`, with one denial audit entry
+- **THEN** the mode check holds for the deleted profile and computes no mode from it (lead, 2026-12-06, confirmed). The ID check stops the apply with the reason `sandbox-profile-changed` only, not `mode-changed`, with one denial audit entry
 
 #### Scenario: Review units turned off and profile deleted
 - **WHEN** after the plan, `reviewUnits.enabled` is set to `false`, and the sandbox profile is deleted
