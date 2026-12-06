@@ -46,27 +46,20 @@ func (q pgTxQuerier) Run(ctx context.Context, s devstrip.Statement, args ...any)
 }
 
 // Read implements devstrip.Querier.
-//
-//nolint:ireturn // The Querier port returns the Rows interface.
 func (q pgTxQuerier) Read(ctx context.Context, s devstrip.Statement, args ...any) (devstrip.Rows, error) {
 	rows, err := statementOf(devstrip.Rebind(s.Text())).query(ctx, q.tx, args...)
 	if err != nil {
-		return nil, fmt.Errorf("run a query on the staging schema: %w", err)
+		return devstrip.Rows{}, fmt.Errorf("run a query on the staging schema: %w", err)
 	}
 
-	return pgRows{Rows: rows}, nil
-}
+	return devstrip.Rows{
+		Next: rows.Next, Scan: rows.Scan, Err: rows.Err,
+		Close: func() error {
+			rows.Close()
 
-// pgRows adapts pgx.Rows to devstrip.Rows.
-type pgRows struct {
-	pgx.Rows
-}
-
-// Close implements devstrip.Rows.
-func (r pgRows) Close() error {
-	r.Rows.Close()
-
-	return nil
+			return nil
+		},
+	}, nil
 }
 
 // readWriteOpts returns the options of the transaction of the strip.

@@ -26,15 +26,7 @@ func (s Statement) exec(ctx context.Context, q Querier, args ...any) (int64, err
 	return q.Run(ctx, s, args...)
 }
 
-// rowCursor holds the Rows of a query. It is a struct, so that query returns no
-// interface.
-type rowCursor struct {
-	Rows
-}
-
 // query runs s with args through q and returns its rows.
-func (s Statement) query(ctx context.Context, q Querier, args ...any) (rowCursor, error) {
-	rows, err := q.Read(ctx, s, args...)
-
-	return rowCursor{Rows: rows}, err
+func (s Statement) query(ctx context.Context, q Querier, args ...any) (Rows, error) {
+	return q.Read(ctx, s, args...)
 }

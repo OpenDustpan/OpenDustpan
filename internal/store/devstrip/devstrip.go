@@ -31,12 +31,13 @@ type Querier interface {
 	Read(ctx context.Context, s Statement, args ...any) (Rows, error)
 }
 
-// Rows is the cursor of a query.
-type Rows interface {
-	Next() bool
-	Scan(dest ...any) error
-	Err() error
-	Close() error
+// Rows is the cursor of a query. It is a struct of functions, so that no port
+// returns an interface. An adapter sets all four.
+type Rows struct {
+	Next  func() bool
+	Scan  func(dest ...any) error
+	Err   func() error
+	Close func() error
 }
 
 // Dialect holds the SQL fragments that differ between the engines.

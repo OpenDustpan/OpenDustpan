@@ -23,44 +23,38 @@ func (q *recordingQuerier) Run(_ context.Context, s devstrip.Statement, _ ...any
 	return 1, nil
 }
 
-//nolint:ireturn // The Querier port returns the Rows interface.
 func (q *recordingQuerier) Read(_ context.Context, s devstrip.Statement, _ ...any) (devstrip.Rows, error) {
 	q.texts = append(q.texts, s.Text())
 
-	return &countRows{remaining: strings.Count(s.Text(), "COUNT(*)")}, nil
+	remaining := strings.Count(s.Text(), "COUNT(*)")
+
+	return devstrip.Rows{
+		Next: func() bool {
+			if remaining > 0 {
+				remaining--
+
+				return true
+			}
+
+			return false
+		},
+		Scan: func(dest ...any) error {
+			for _, d := range dest {
+				switch p := d.(type) {
+				case *int64:
+					*p = 1
+				case *string:
+					*p = "dev:someone"
+				default:
+				}
+			}
+
+			return nil
+		},
+		Err:   func() error { return nil },
+		Close: func() error { return nil },
+	}, nil
 }
-
-// countRows is a cursor of at most one row that sets each count to 1.
-type countRows struct {
-	remaining int
-}
-
-func (r *countRows) Next() bool {
-	if r.remaining > 0 {
-		r.remaining--
-
-		return true
-	}
-
-	return false
-}
-
-func (r *countRows) Scan(dest ...any) error {
-	for _, d := range dest {
-		switch p := d.(type) {
-		case *int64:
-			*p = 1
-		case *string:
-			*p = "dev:someone"
-		default:
-		}
-	}
-
-	return nil
-}
-
-func (r *countRows) Err() error   { return nil }
-func (r *countRows) Close() error { return nil }
 
 // allowedTables returns the closed list of tables that the strip names. A table
 // of a statement comes from the code of the package, never from the staged file

@@ -55,15 +55,20 @@ func (q sqlTxQuerier) Run(ctx context.Context, s devstrip.Statement, args ...any
 }
 
 // Read implements devstrip.Querier.
-//
-//nolint:ireturn,rowserrcheck // The Querier port returns the Rows interface, and the caller checks Rows.Err.
 func (q sqlTxQuerier) Read(ctx context.Context, s devstrip.Statement, args ...any) (devstrip.Rows, error) {
 	rows, err := statementOf(s.Text()).query(ctx, q.tx, args...)
 	if err != nil {
-		return nil, fmt.Errorf("query the staged file: %w", err)
+		return devstrip.Rows{}, fmt.Errorf("query the staged file: %w", err)
 	}
 
-	return rows, nil
+	return devstrip.Rows{
+		Next: rows.Next,
+		Scan: rows.Scan,
+		Err:  func() error { return rows.Err() },
+		Close: func() error {
+			return rows.Close()
+		},
+	}, nil
 }
 
 // StripDevStaged implements backup.DevStripper on the staged file. It never
