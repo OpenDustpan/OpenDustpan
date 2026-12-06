@@ -39,6 +39,7 @@ func RunBreakGlassGroupWrites(t *testing.T, newStore BreakGlassWriteFactory) {
 		{name: "a removal below the floor that does not lower the count passes", test: testRemovalKeepsCountBelowFloor},
 		{name: "a group with admin on a namespace changes no count of a namespace", test: testNamespaceGroupChangesNoNamespaceCount},
 		{name: "a revoke in a namespace does not count another namespace", test: testNamespaceRevokeIgnoresOtherNamespace},
+		{name: "the last-site-administrator error comes before the floor error", test: testLastSiteAdministratorFirst},
 		{name: "two parallel removals store one when they would leave one", test: testMemberRemovalParallelStoresOne},
 	}
 
@@ -389,5 +390,28 @@ func testMemberRemovalParallelStoresOne(t *testing.T, s BreakGlassWriteStore) {
 
 	if got := workingCount(t, s); got != 2 {
 		t.Fatalf("working accounts after the parallel removals = %d, want 2", got)
+	}
+}
+
+// testLastSiteAdministratorFirst proves the order of the two rules when both
+// refuse. The group holds the only site-administrator path, through one
+// working account, so each write ends the last site administrator and lowers
+// the working count below the floor. The write answers
+// access.ErrLastSiteAdministrator, not the floor error.
+func testLastSiteAdministratorFirst(t *testing.T, s BreakGlassWriteStore) {
+	t.Helper()
+
+	seedGroupWithGrant(t, s, groupWritesGroup, "", access.RoleSiteAdministrator)
+	seedGroupMemberBreakGlass(t, s, "", "prn-bg-1", true)
+	addGroupMembers(t, s, groupWritesGroup, "prn-bg-1")
+
+	err := removeGroupMember(t, s, groupWritesGroup, "prn-bg-1")
+	if !errors.Is(err, access.ErrLastSiteAdministrator) || errors.Is(err, principal.ErrNoWorkingBreakGlass) {
+		t.Fatalf("removal of the last site administrator = %v, want only access.ErrLastSiteAdministrator", err)
+	}
+
+	err = s.DeleteGroup(t.Context(), groupWritesGroup, ServerChange(now(), "group:"+groupWritesGroup))
+	if !errors.Is(err, access.ErrLastSiteAdministrator) || errors.Is(err, principal.ErrNoWorkingBreakGlass) {
+		t.Fatalf("deletion of the last site administrator group = %v, want only access.ErrLastSiteAdministrator", err)
 	}
 }
