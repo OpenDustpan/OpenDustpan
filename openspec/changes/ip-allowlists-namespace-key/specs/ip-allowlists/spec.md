@@ -32,6 +32,14 @@ The list of a namespace SHALL apply to every credential of a principal, the boot
 - **WHEN** a request with a runner token or a job token calls a namespace route from an address outside the list of that namespace
 - **THEN** the server answers 403 with error code access.ip-not-allowed and writes an audit entry with outcome `denied`
 
+### Requirement: Namespace list write runs no break-glass count
+
+The guard of the working break-glass accounts SHALL NOT count network reach. A write of the key `ipAllowlist.namespace` SHALL NOT run the count of working break-glass accounts, and SHALL NOT answer principal.no-working-break-glass.
+
+#### Scenario: List write that leaves every break-glass person outside
+- **WHEN** a site administrator writes a list that holds no address of any break-glass person, and the other checks of the list pass
+- **THEN** the server accepts the write and does not count the working break-glass accounts
+
 ### Requirement: Removed route of the namespace list
 
 The server SHALL NOT serve the route `/api/server/namespaces/{namespace}/ip-allowlist`.

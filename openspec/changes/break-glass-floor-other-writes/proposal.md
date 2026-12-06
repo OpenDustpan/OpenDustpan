@@ -1,5 +1,5 @@
 ---
-version: 2
+version: 3
 ---
 
 Issue: #623.
@@ -49,9 +49,8 @@ Out of scope:
 Depends on:
 
 - keep-two-working-break-glass
-- ip-allowlists-namespace-key
 
-Task 1.3 writes the namespace list through the settings key `ipAllowlist.namespace`, which `ip-allowlists-namespace-key` adds.
+The test that a write of the namespace list runs no count is in the change `ip-allowlists-namespace-key` (task 1.4), because that change adds the key `ipAllowlist.namespace` (lead, 2026-12-06).
 
 ## Usability
 
