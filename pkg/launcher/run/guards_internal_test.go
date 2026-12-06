@@ -276,13 +276,13 @@ func TestEndOrphanRefusesAPidBelowOne(t *testing.T) {
 	rec := &killRecorder{mu: sync.Mutex{}, calls: nil, pids: nil}
 	r.kill = rec.kill
 	r.processIdent = func(int) (processIdentity, error) {
-		return processIdentity{bootID: "0123abcd-0000", start: "42", group: 12345, session: 4242}, nil
+		return processIdentity{bootID: "0123abcd-0000", start: "42", group: 12345, session: 12345}, nil
 	}
 
 	st := StepState{
 		Name: "step", State: stepRunning, ExitCode: -1, Reason: "", StartedAt: "", FinishedAt: "",
 		NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 0,
-		PidStart: "0123abcd-0000:42", BootID: "0123abcd-0000", Sid: 4242, Reported: false,
+		PidStart: "0123abcd-0000:42", BootID: "0123abcd-0000", Sid: 12345, Reported: false,
 	}
 
 	if err := r.endOrphan(&st); !errors.Is(err, ErrStepState) {

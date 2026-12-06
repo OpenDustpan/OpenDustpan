@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -113,6 +114,16 @@ func (s *StepStore) Close() error {
 	}
 
 	return nil
+}
+
+// Path returns the path of the state file of the step called name. The
+// refusal text of a step names it, so that an operator can delete it.
+func (s *StepStore) Path(name string) string {
+	if s == nil || s.root == nil {
+		return name
+	}
+
+	return filepath.Join(s.root.Name(), name)
 }
 
 // Load reads the state of the step called name. A missing file returns an
@@ -429,7 +440,7 @@ func (s StepState) validateProcess() error {
 	// A running step with a process must name the boot and the start of that
 	// process. Without them a restart cannot tell the process group of the
 	// step from a group that has the same number.
-	if s.State == stepRunning && (s.BootID == "" || s.PidStart == "" || s.Sid <= 0) {
+	if s.State == stepRunning && (s.BootID == "" || s.PidStart == "" || s.Sid != s.Pid) {
 		return fmt.Errorf("%w: the running step has no process identity", ErrStepState)
 	}
 
@@ -437,6 +448,9 @@ func (s StepState) validateProcess() error {
 		return fmt.Errorf("%w: boot ID", ErrStepState)
 	}
 
+	// Defense in depth: the check above covers a running step; this check
+	// stays so that a state in another state never keeps a session that no
+	// process has, and a later change of the state cannot make it valid.
 	if s.Sid < 0 {
 		return fmt.Errorf("%w: session %d", ErrStepState, s.Sid)
 	}

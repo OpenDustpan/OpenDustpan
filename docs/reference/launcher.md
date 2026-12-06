@@ -70,8 +70,8 @@ once, closes the pipe, and never writes the token to its output or to a log.
    `POST /runner/v1/session/renew`.
 5. For each step, in order, it:
    1. records the start of the step.
-   2. starts the argument list of the step with no shell, in its own process
-      group, with the standard input on `/dev/null`, and the standard output
+   2. starts the argument list of the step with no shell, in its own session
+      and process group, with the standard input on `/dev/null`, and the standard output
       and the standard error on one pipe.
    3. sends the output as log chunks of at most 256 KiB, at least every
       2 seconds, to `PUT /runner/v1/session/steps/{step}/logs/{seq}`, after

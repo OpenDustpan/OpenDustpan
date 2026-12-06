@@ -71,6 +71,9 @@ func (r *phaseRun) runStep(ctx context.Context, step *protocol.Step) stepResult 
 		return r.freshStep(ctx, step)
 	default:
 		r.log.WarnContext(ctx, "read the local step state", slog.String("step", step.Name), slog.Any("error", err))
+		// Fail closed: a state that the launcher cannot read may hold a
+		// running step, so the refusal has an audit record.
+		r.logRefusal(ctx, r.refuse(ctx, step.Name, errStepState.Error()))
 
 		return stepResult{exitCode: -1, reason: errStepState.Error()}
 	}
@@ -101,7 +104,7 @@ func (r *phaseRun) resumeStep(ctx context.Context, step *protocol.Step, st StepS
 			r.log.ErrorContext(
 				ctx, "end the process group of the step", slog.String("step", step.Name), slog.Any("error", err),
 			)
-			reason := orphanUnknownReason(step.Name)
+			reason := orphanUnknownReason(step.Name, r.store.Path(step.Name))
 			r.logRefusal(ctx, r.refuse(ctx, step.Name, reason))
 
 			return stepResult{exitCode: -1, reason: reason}
@@ -348,6 +351,19 @@ func (r *phaseRun) onStart(name string, pid int) error {
 		return fmt.Errorf("%w: read the start identity: %w", errStepState, err)
 	}
 
+	// The step starts in its own session, so it leads its session and its
+	// group. Fail closed: a step that does not is refused, and the caller
+	// ends its group.
+	//
+	// Defense in depth: the start attributes make the step a session leader;
+	// this check stays so that a changed start path cannot store an identity
+	// that endOrphan cannot judge.
+	if ident.session != pid || ident.group != pid {
+		return fmt.Errorf(
+			"%w: pid %d leads group %d and session %d, not its own", errStepState, pid, ident.group, ident.session,
+		)
+	}
+
 	err = r.updateStepState(name, func(st *StepState) error {
 		st.State = stepRunning
 		st.Pid = pid
@@ -449,22 +465,25 @@ func (r *phaseRun) startLimit() time.Duration {
 // fails closed: it returns an error when it cannot scan the process groups or
 // cannot decide, and the caller must then not store the step as ended.
 //
+// A step starts in its own session, so the step leader has the same number as
+// its session and its group. The kernel gives that number to no new process
+// while one member of the session or the group runs, so the stored pid cannot
+// be reused while a member lives.
+//
 // It judges the stored pid first. With the same boot, a live process with the
 // stored pid and the stored start time is the leader of the step, and its
 // group ends. A live process with the pid and another start time is a new
-// process: the group number may belong to an unrelated group, so no signal
-// goes out, whatever the members are. When the leader has ended, the kernel
-// gives the number of the group to no other group while one member runs, so a
-// member proves that the group is the group of the step. Each member must
-// then be in the stored session and have started at or after the leader, or
-// the launcher refuses.
+// process, and no signal goes out. When the leader has ended, the members of
+// the group decide. A live member with the stored pid means that the pid runs
+// again, and no signal goes out. Each other member must be in the stored
+// session and in the group of the step, and must have started at or after the
+// leader, or the launcher refuses.
 //
-// Known limit: a process of the same session that reuses the pid, whose new
-// leader has also ended, and whose members all started after it, cannot be
-// told from the step. The launcher then ends that group. The start of the
-// step stores the session as a second fact; it does not remove this case.
+// Known limit: when no member of the step lives, the launcher kills nothing.
+// A process that a step leaves in no session and no group of the step is not
+// found.
 func (r *phaseRun) endOrphan(st *StepState) error {
-	if st.Pid <= 0 || st.BootID == "" || st.PidStart == "" || st.Sid <= 0 {
+	if st.Pid <= 0 || st.BootID == "" || st.PidStart == "" || st.Sid != st.Pid {
 		return fmt.Errorf("%w: the step has no process identity", ErrStepState)
 	}
 
@@ -495,14 +514,30 @@ func (r *phaseRun) endLiveLeader(st *StepState, leader processIdentity) error {
 	// Defense in depth: the start time says that the process is the leader
 	// of the step; this check stays so that a process that is not a group
 	// leader never makes the launcher signal the group of its number.
-	if leader.group != st.Pid {
-		return fmt.Errorf("%w: pid %d leads group %d, not its own group", ErrStepState, st.Pid, leader.group)
+	if leader.group != st.Pid || leader.session != st.Sid {
+		return fmt.Errorf(
+			"%w: pid %d leads group %d and session %d, not its own", ErrStepState, st.Pid, leader.group, leader.session,
+		)
 	}
 
 	r.killGroup(st.Pid, syscall.SIGKILL)
 
 	return nil
 }
+
+// memberVerdict is the decision about one member of the group of an orphan
+// step.
+type memberVerdict int
+
+const (
+	// memberOfStep is a member that the launcher judged to belong to the step.
+	memberOfStep memberVerdict = iota
+	// memberEnded is a member that ended during the scan: it is no member.
+	memberEnded
+	// memberOther is a process that proves that the group is not the group of
+	// the step, so the launcher sends no signal and returns no error.
+	memberOther
+)
 
 // endLeaderless decides for a stored pid that has ended: the members of the
 // group, if any, decide. The launcher sends no signal until it has judged
@@ -516,36 +551,16 @@ func (r *phaseRun) endLeaderless(st *StepState, leaderStart uint64) error {
 	found := false
 
 	for _, pid := range members {
-		ident, err := r.processIdent(pid)
+		verdict, err := r.judgeMember(st, leaderStart, pid)
 		if err != nil {
-			// A member that ended during the scan is not a member.
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-
-			return fmt.Errorf("read the identity of pid %d: %w", pid, err)
+			return err
 		}
 
-		if ident.bootID != st.BootID {
+		if verdict == memberOther {
 			return nil
 		}
 
-		// The second fact: a member of another session is not a process of
-		// the step, so the group number belongs to an unrelated group.
-		//
-		// Defense in depth: the start time check below does not rely on this
-		// check, and this check does not rely on it.
-		if ident.session != st.Sid {
-			return fmt.Errorf("%w: pid %d of group %d is in session %d, not session %d of the step",
-				ErrStepState, pid, st.Pid, ident.session, st.Sid)
-		}
-
-		start, ok := parseStartTime(ident.start)
-		if !ok || start < leaderStart {
-			return fmt.Errorf("%w: pid %d of group %d started before the leader of the step", ErrStepState, pid, st.Pid)
-		}
-
-		found = true
+		found = found || verdict == memberOfStep
 	}
 
 	if found {
@@ -553,6 +568,64 @@ func (r *phaseRun) endLeaderless(st *StepState, leaderStart uint64) error {
 	}
 
 	return nil
+}
+
+// judgeMember decides whether the process pid, listed as a member of the
+// group of the stored step, belongs to the step. It returns an error for a
+// member that proves a group that the launcher cannot judge.
+func (r *phaseRun) judgeMember(st *StepState, leaderStart uint64, pid int) (memberVerdict, error) {
+	// A member with the stored pid is a process that runs with the pid of
+	// the leader that ended: the pid is in use again, so the group is not
+	// the group of the step. No signal goes out.
+	//
+	// Defense in depth: the session and the start time checks below do not
+	// rely on this check, and it does not rely on them.
+	if pid == st.Pid {
+		return memberOther, nil
+	}
+
+	ident, err := r.processIdent(pid)
+	if err != nil {
+		// A member that ended during the scan is not a member.
+		if errors.Is(err, os.ErrNotExist) {
+			return memberEnded, nil
+		}
+
+		return memberOther, fmt.Errorf("read the identity of pid %d: %w", pid, err)
+	}
+
+	if ident.bootID != st.BootID {
+		return memberOther, nil
+	}
+
+	// Defense in depth: the scan lists the members of the group, and a
+	// member can leave the group before it is read; this check stays so that
+	// the launcher never signals a group that holds a process that is not in
+	// it.
+	if ident.group != st.Pid {
+		return memberOther, fmt.Errorf(
+			"%w: pid %d is in group %d, not group %d of the step", ErrStepState, pid, ident.group, st.Pid,
+		)
+	}
+
+	// The second fact: a member of another session is not a process of the
+	// step, so the group number belongs to an unrelated group.
+	//
+	// Defense in depth: the start time check below does not rely on this
+	// check, and this check does not rely on it.
+	if ident.session != st.Sid {
+		return memberOther, fmt.Errorf("%w: pid %d of group %d is in session %d, not session %d of the step",
+			ErrStepState, pid, st.Pid, ident.session, st.Sid)
+	}
+
+	start, ok := parseStartTime(ident.start)
+	if !ok || start < leaderStart {
+		return memberOther, fmt.Errorf(
+			"%w: pid %d of group %d started before the leader of the step", ErrStepState, pid, st.Pid,
+		)
+	}
+
+	return memberOfStep, nil
 }
 
 // procGroupMembers returns the members of the process group pgid from /proc.
@@ -630,13 +703,14 @@ func (r *phaseRun) flushEvery() time.Duration {
 const claimLostReason = "the claim is lost"
 
 // orphanUnknownReason is the reason of a running step whose process group the
-// launcher could not end after a restart. It names the step. The name is a
-// valid step name, so it holds no hostile text.
-func orphanUnknownReason(step string) string {
+// launcher could not end after a restart. It names the step, its state file
+// and the one action of the operator. The name is a valid step name, so it
+// holds no hostile text.
+func orphanUnknownReason(step, stateFile string) string {
 	return fmt.Sprintf(
 		"the launcher restarted while step %q ran and could not end its process group; "+
-			"check the host for a process of this step",
-		step,
+			"if no process of step %q runs, delete %q and start the launcher again",
+		step, step, stateFile,
 	)
 }
 
