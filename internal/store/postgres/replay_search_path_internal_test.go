@@ -127,7 +127,7 @@ func replayTransaction(ctx context.Context, t *testing.T, conn *pgx.Conn, end fu
 }
 
 // showSearchPath returns the search path that q sees.
-func showSearchPath(ctx context.Context, t *testing.T, q rowQuerier) string {
+func showSearchPath(ctx context.Context, t *testing.T, q rowRunner) string {
 	t.Helper()
 
 	var path string
@@ -136,9 +136,4 @@ func showSearchPath(ctx context.Context, t *testing.T, q rowQuerier) string {
 	}
 
 	return path
-}
-
-// rowQuerier is the part of a connection and of a transaction that reads one row.
-type rowQuerier interface {
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }

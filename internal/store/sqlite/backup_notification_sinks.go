@@ -139,7 +139,7 @@ FROM notification_sinks AS s
 LEFT JOIN namespaces AS n ON n.id = s.scope
 ORDER BY s.id`
 
-	rows, err := conn.QueryContext(ctx, query)
+	rows, err := statementOf(query).query(ctx, conn)
 	if err != nil {
 		return nil, fmt.Errorf("read staged sinks: %w", backup.ErrExportRead)
 	}
@@ -174,7 +174,7 @@ ORDER BY s.id`
 func stagedSinkSecrets(ctx context.Context, conn *sql.DB) ([]sinkstore.Secret, error) {
 	const query = `SELECT scope, ref, sink_id FROM notification_sink_secrets ORDER BY sink_id, position`
 
-	rows, err := conn.QueryContext(ctx, query)
+	rows, err := statementOf(query).query(ctx, conn)
 	if err != nil {
 		return nil, fmt.Errorf("read staged sink secrets: %w", backup.ErrExportRead)
 	}
@@ -205,7 +205,7 @@ func stagedSinkSecrets(ctx context.Context, conn *sql.DB) ([]sinkstore.Secret, e
 func stagedSinkRefs(ctx context.Context, conn *sql.DB) (map[string]bool, error) {
 	const query = `SELECT scope, ref FROM notification_sink_refs`
 
-	rows, err := conn.QueryContext(ctx, query)
+	rows, err := statementOf(query).query(ctx, conn)
 	if err != nil {
 		return nil, fmt.Errorf("read staged sink refs: %w", backup.ErrExportRead)
 	}

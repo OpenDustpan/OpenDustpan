@@ -25,7 +25,7 @@ func checkStagedRemovalAlerts(
 	query := "SELECT source_kind, source_id, alerted_at_ms FROM " +
 		stagingTable(staging, "member_removal_alerts")
 
-	rows, err := pool.Query(ctx, query)
+	rows, err := statementOf(query).query(ctx, pool)
 	if err != nil {
 		return fmt.Errorf("read staged removal alert markers: %w", backup.ErrExportRead)
 	}

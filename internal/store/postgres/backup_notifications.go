@@ -24,7 +24,7 @@ func checkStagedNotifications(ctx context.Context, pool pgQuerier, staging strin
 	for _, check := range stagedNotificationChecks(staging) {
 		var scope string
 
-		err := pool.QueryRow(ctx, check.query).Scan(&scope)
+		err := statementOf(check.query).queryRow(ctx, pool).Scan(&scope)
 
 		switch {
 		case err == nil:
@@ -181,7 +181,7 @@ type stagedQuery struct {
 // eachStaged runs q and calls check for each row. It stops at the first error
 // of check, and closes the rows.
 func eachStaged(ctx context.Context, pool pgQuerier, q stagedQuery, check func(rows pgx.Rows) error) error {
-	rows, err := pool.Query(ctx, q.sql)
+	rows, err := statementOf(q.sql).query(ctx, pool)
 	if err != nil {
 		return fmt.Errorf("read staged %s: %w", q.what, backup.ErrExportRead)
 	}

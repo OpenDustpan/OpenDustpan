@@ -904,10 +904,10 @@ func checkWidenedSetting(ctx context.Context, tx pgx.Tx, d backup.SwapDecision) 
 
 	var value string
 
-	err := tx.QueryRow(
-		ctx, `SELECT value FROM settings WHERE scope_id = $1 AND key = $2 FOR SHARE`,
-		serverScopeID, backup.SettingRestoreAccessTables,
-	).Scan(&value)
+	err := statementOf(
+		`SELECT value FROM settings WHERE scope_id = $1 AND key = $2 FOR SHARE`,
+	).queryRow(ctx, tx, serverScopeID, backup.SettingRestoreAccessTables).
+		Scan(&value)
 
 	switch {
 	case err == nil && backup.EffectiveRestoreAccessSettingText(value) == "true":
@@ -961,7 +961,9 @@ func (s *Store) checkSwapStart(
 func (s *Store) schemaExists(ctx context.Context, name string) (bool, error) {
 	var n int
 
-	if err := s.reads.QueryRow(ctx, "SELECT count(*) FROM pg_namespace WHERE nspname = $1", name).Scan(&n); err != nil {
+	stmt := statementOf("SELECT count(*) FROM pg_namespace WHERE nspname = $1")
+
+	if err := stmt.queryRow(ctx, s.reads, name).Scan(&n); err != nil {
 		return false, fmt.Errorf("read schema %q: %w", name, err)
 	}
 
@@ -1035,7 +1037,7 @@ func cleanSchemas(drop []backup.StagingArea, previous []string) ([]string, error
 // locks for lockWait at most, and a drop that waits longer is ErrRestoreBusy.
 func dropCleanSchemas(ctx context.Context, tx pgx.Tx, names []string, lockWait time.Duration) error {
 	wait := strconv.FormatInt(max(lockWait, time.Millisecond).Milliseconds(), 10) + "ms"
-	if _, err := tx.Exec(ctx, "SELECT set_config('lock_timeout', $1, true)", wait); err != nil {
+	if _, err := statementOf("SELECT set_config('lock_timeout', $1, true)").exec(ctx, tx, wait); err != nil {
 		return fmt.Errorf("set the lock timeout of the cleanup: %w", err)
 	}
 
@@ -1047,7 +1049,7 @@ func dropCleanSchemas(ctx context.Context, tx pgx.Tx, names []string, lockWait t
 			return fmt.Errorf("drop schema %q: %w", name, backup.ErrCorrupt)
 		}
 
-		if _, err := tx.Exec(ctx, "DROP SCHEMA IF EXISTS "+pgIdent(name)+" CASCADE"); err != nil {
+		if _, err := statementOf("DROP SCHEMA IF EXISTS "+pgIdent(name)+" CASCADE").exec(ctx, tx); err != nil {
 			if isLockTimeout(err) {
 				return fmt.Errorf("drop schema %q: %w", name, backup.ErrRestoreBusy)
 			}
@@ -1099,8 +1101,9 @@ func cleanPlan(
 // schemasWithPrefix returns the names of the schemas of this database that
 // start with prefix, in order.
 func (s *Store) schemasWithPrefix(ctx context.Context, prefix string) ([]string, error) {
-	rows, err := s.reads.Query(ctx,
-		"SELECT nspname FROM pg_namespace WHERE starts_with(nspname, $1) ORDER BY nspname", prefix)
+	rows, err := statementOf(
+		"SELECT nspname FROM pg_namespace WHERE starts_with(nspname, $1) ORDER BY nspname",
+	).query(ctx, s.reads, prefix)
 	if err != nil {
 		return nil, fmt.Errorf("list schemas: %w", err)
 	}

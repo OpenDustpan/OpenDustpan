@@ -63,7 +63,7 @@ func checkKind(ctx context.Context, tx pgx.Tx, want installation.Kind) error {
 
 	var table bool
 
-	if err := tx.QueryRow(ctx, `SELECT to_regclass('installation') IS NOT NULL`).Scan(&table); err != nil {
+	if err := statementOf(`SELECT to_regclass('installation') IS NOT NULL`).queryRow(ctx, tx).Scan(&table); err != nil {
 		return fmt.Errorf("check installation table: %w", err)
 	}
 
@@ -73,10 +73,10 @@ func checkKind(ctx context.Context, tx pgx.Tx, want installation.Kind) error {
 
 	var present bool
 
-	err := tx.QueryRow(ctx, `SELECT EXISTS (
+	err := statementOf(`SELECT EXISTS (
 		SELECT 1 FROM pg_attribute
 		WHERE attrelid = to_regclass('installation') AND attname = 'kind' AND NOT attisdropped
-	)`).Scan(&present)
+	)`).queryRow(ctx, tx).Scan(&present)
 	if err != nil {
 		return fmt.Errorf("check installation columns: %w", err)
 	}
@@ -88,7 +88,7 @@ func checkKind(ctx context.Context, tx pgx.Tx, want installation.Kind) error {
 
 	var raw pgtype.Text
 
-	err = tx.QueryRow(ctx, `SELECT kind FROM installation WHERE id = 1`).Scan(&raw)
+	err = statementOf(`SELECT kind FROM installation WHERE id = 1`).queryRow(ctx, tx).Scan(&raw)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("read installation kind: row is missing: %w", installation.ErrUnavailable)
 	}

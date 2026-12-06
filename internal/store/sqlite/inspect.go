@@ -15,9 +15,10 @@ import (
 func (s *Store) AppliedMigrations(ctx context.Context) ([]schema.AppliedMigration, error) {
 	var exists int64
 
-	err := s.conn.QueryRowContext(ctx,
+	err := statementOf(
 		`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'`,
-	).Scan(&exists)
+	).queryRow(ctx, s.conn).
+		Scan(&exists)
 	if err != nil {
 		return nil, fmt.Errorf("check schema_migrations: %w", err)
 	}
@@ -31,7 +32,7 @@ func (s *Store) AppliedMigrations(ctx context.Context) ([]schema.AppliedMigratio
 		return nil, err
 	}
 
-	rows, err := s.conn.QueryContext(ctx, query)
+	rows, err := statementOf(query).query(ctx, s.conn)
 	if err != nil {
 		return nil, fmt.Errorf("read schema migrations: %w", err)
 	}

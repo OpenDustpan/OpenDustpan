@@ -580,7 +580,7 @@ func openDatabase(
 	// One read makes them now. The check before the read stays first, because
 	// the read makes SQLite replace a -wal or -shm file that was there. This
 	// second check lists the new files, so the caller can warn for them.
-	if _, readErr := conn.ExecContext(ctx, "SELECT 1 FROM sqlite_master LIMIT 1"); readErr != nil {
+	if _, readErr := statementOf("SELECT 1 FROM sqlite_master LIMIT 1").exec(ctx, conn); readErr != nil {
 		return nil, nil, errors.Join(fmt.Errorf("read sqlite database: %w", readErr), conn.Close())
 	}
 
@@ -1745,7 +1745,7 @@ func (s *Store) migrateAll(ctx context.Context, all []migrate.Migration) error {
 	) STRICT`
 
 	if !s.noMigrate {
-		if _, execErr := s.conn.ExecContext(ctx, createTable); execErr != nil {
+		if _, execErr := statementOf(createTable).exec(ctx, s.conn); execErr != nil {
 			return fmt.Errorf("create schema_migrations: %w", execErr)
 		}
 	}
@@ -1809,9 +1809,10 @@ func (s *Store) checkInstances(ctx context.Context, pending []migrate.Migration)
 
 	var tables int64
 
-	err := s.conn.QueryRowContext(ctx,
+	err := statementOf(
 		`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'instance_versions'`,
-	).Scan(&tables)
+	).queryRow(ctx, s.conn).
+		Scan(&tables)
 	if err != nil {
 		return fmt.Errorf("check instance versions table: %w", err)
 	}
@@ -1820,7 +1821,9 @@ func (s *Store) checkInstances(ctx context.Context, pending []migrate.Migration)
 		return nil
 	}
 
-	rows, err := s.conn.QueryContext(ctx, `SELECT id, binary_version FROM instance_versions ORDER BY started_at_ms, id`)
+	rows, err := statementOf(
+		`SELECT id, binary_version FROM instance_versions ORDER BY started_at_ms, id`,
+	).query(ctx, s.conn)
 	if err != nil {
 		return fmt.Errorf("read instance versions: %w", err)
 	}
@@ -1850,11 +1853,6 @@ func (s *Store) checkInstances(ctx context.Context, pending []migrate.Migration)
 	return migrate.CheckInstances(pending, instances)
 }
 
-// sqlQueryer runs one query on a connection or in a transaction.
-type sqlQueryer interface {
-	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
-}
-
 // dsnModeKey is the key of the open mode of a database file in its URL.
 const dsnModeKey = "mode"
 
@@ -1865,12 +1863,13 @@ const versionSumColumn = "sha256"
 // hasVersionColumn reports whether schema_migrations has the column. The
 // baseline adds the min_binary_version and the sha256 columns, so a version
 // table from before it lacks them.
-func hasVersionColumn(ctx context.Context, q sqlQueryer, column string) (bool, error) {
+func hasVersionColumn(ctx context.Context, q rowRunner, column string) (bool, error) {
 	var count int64
 
-	err := q.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM pragma_table_info('schema_migrations') WHERE name = ?`, column,
-	).Scan(&count)
+	err := statementOf(
+		`SELECT COUNT(*) FROM pragma_table_info('schema_migrations') WHERE name = ?`,
+	).queryRow(ctx, q, column).
+		Scan(&count)
 	if err != nil {
 		return false, fmt.Errorf("check schema_migrations columns: %w", err)
 	}
@@ -1882,7 +1881,7 @@ func hasVersionColumn(ctx context.Context, q sqlQueryer, column string) (bool, e
 // ordered by version: the version, the name, the minimum binary version and
 // the SHA-256. A column that the table lacks reads as the empty value, so the
 // schema check refuses a recorded migration with no SHA-256.
-func appliedQuery(ctx context.Context, q sqlQueryer) (string, error) {
+func appliedQuery(ctx context.Context, q rowRunner) (string, error) {
 	hasMinimum, err := hasVersionColumn(ctx, q, "min_binary_version")
 	if err != nil {
 		return "", err
@@ -1913,7 +1912,7 @@ func appliedQuery(ctx context.Context, q sqlQueryer) (string, error) {
 // Defense in depth: migrate.Check compares the same rows, and the baseline
 // check refuses a database from before the baseline; this check stays so
 // that a new caller of Check, or a change to it, cannot skip the comparison.
-func verifyRecorded(ctx context.Context, q sqlQueryer, embedded []migrate.Migration) error {
+func verifyRecorded(ctx context.Context, q rowRunner, embedded []migrate.Migration) error {
 	hasSum, err := hasVersionColumn(ctx, q, versionSumColumn)
 	if err != nil {
 		return err
@@ -1922,7 +1921,7 @@ func verifyRecorded(ctx context.Context, q sqlQueryer, embedded []migrate.Migrat
 	for _, m := range embedded {
 		var count int64
 
-		countErr := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE version = ?`, m.Version).
+		countErr := statementOf(`SELECT COUNT(*) FROM schema_migrations WHERE version = ?`).queryRow(ctx, q, m.Version).
 			Scan(&count)
 		if countErr != nil {
 			return fmt.Errorf("read migration %s: %w", m.Name, countErr)
@@ -1939,7 +1938,9 @@ func verifyRecorded(ctx context.Context, q sqlQueryer, embedded []migrate.Migrat
 
 		var name, digest string
 
-		readErr := q.QueryRowContext(ctx, `SELECT name, sha256 FROM schema_migrations WHERE version = ?`, m.Version).
+		readErr := statementOf(
+			`SELECT name, sha256 FROM schema_migrations WHERE version = ?`,
+		).queryRow(ctx, q, m.Version).
 			Scan(&name, &digest)
 		if readErr != nil {
 			return fmt.Errorf("read migration %s: %w", m.Name, readErr)
@@ -1971,7 +1972,7 @@ func (s *Store) recordedMigrations(ctx context.Context) ([]schema.AppliedMigrati
 		return nil, err
 	}
 
-	rows, err := s.conn.QueryContext(ctx, query)
+	rows, err := statementOf(query).query(ctx, s.conn)
 	if err != nil {
 		return nil, fmt.Errorf("read schema versions: %w", err)
 	}
@@ -2020,7 +2021,10 @@ func (s *Store) apply(ctx context.Context, m migrate.Migration) error {
 
 	var applied int64
 
-	err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE version = ?`, m.Version).Scan(&applied)
+	err = statementOf(
+		`SELECT COUNT(*) FROM schema_migrations WHERE version = ?`,
+	).queryRow(ctx, tx, m.Version).
+		Scan(&applied)
 	if err != nil {
 		return errors.Join(fmt.Errorf("check migration %s: %w", m.Name, err), rollback(tx))
 	}
@@ -2029,7 +2033,7 @@ func (s *Store) apply(ctx context.Context, m migrate.Migration) error {
 		return rollback(tx)
 	}
 
-	if _, err := tx.ExecContext(ctx, m.SQL); err != nil {
+	if _, err := statementOf(m.SQL).exec(ctx, tx); err != nil {
 		return errors.Join(fmt.Errorf("apply migration %s: %w", m.Name, err), rollback(tx))
 	}
 
@@ -2063,7 +2067,7 @@ func recordMigration(ctx context.Context, tx *sql.Tx, m migrate.Migration) error
 	}
 
 	const record = `INSERT INTO schema_migrations (version, name, min_binary_version, sha256) VALUES (?, ?, ?, ?)`
-	if _, err := tx.ExecContext(ctx, record, m.Version, m.Name, m.MinBinaryVersion, m.SHA256); err != nil {
+	if _, err := statementOf(record).exec(ctx, tx, m.Version, m.Name, m.MinBinaryVersion, m.SHA256); err != nil {
 		return fmt.Errorf("record migration %s: %w", m.Name, err)
 	}
 
@@ -2273,14 +2277,18 @@ func (s *Store) guardCheckpoint(ctx context.Context) truncateResult {
 		}
 	}()
 
-	if _, err := conn.ExecContext(work, fmt.Sprintf("PRAGMA busy_timeout(%d)", walGuardBusyTimeoutMs)); err != nil {
+	stmt := statementOf(
+		fmt.Sprintf("PRAGMA busy_timeout(%d)", walGuardBusyTimeoutMs),
+	)
+
+	if _, err := stmt.exec(work, conn); err != nil {
 		s.logger.DebugContext(work, "set guard busy timeout", slog.String("error", err.Error()))
 
 		return truncateResult{succeeded: false, slowBusy: false, slowAttempts: 0, attempts: 0}
 	}
 
 	defer func() {
-		_, restoreErr := conn.ExecContext(work, fmt.Sprintf("PRAGMA busy_timeout(%d)", walGuardDefaultTimeoutMs))
+		_, restoreErr := statementOf(fmt.Sprintf("PRAGMA busy_timeout(%d)", walGuardDefaultTimeoutMs)).exec(work, conn)
 		if restoreErr != nil {
 			s.logger.DebugContext(work, "restore guard busy timeout", slog.String("error", restoreErr.Error()))
 		}
@@ -2312,7 +2320,10 @@ func (s *Store) runTruncate(shutdown, work context.Context, conn *sql.Conn) trun
 
 		start := time.Now()
 
-		err := conn.QueryRowContext(work, `PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &logFrames, &checkpointed)
+		err := statementOf(
+			`PRAGMA wal_checkpoint(TRUNCATE)`,
+		).queryRow(work, conn).
+			Scan(&busy, &logFrames, &checkpointed)
 		elapsed := time.Since(start)
 
 		if err != nil {

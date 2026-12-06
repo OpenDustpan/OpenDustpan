@@ -293,7 +293,7 @@ func (s *Store) workCopy(ctx context.Context, plan swapPlan) (string, error) {
 		return "", clearErr
 	}
 
-	if _, execErr := conn.ExecContext(ctx, `VACUUM INTO ?`, work); execErr != nil {
+	if _, execErr := statementOf(`VACUUM INTO ?`).exec(ctx, conn, work); execErr != nil {
 		removeSnapshot(work)
 
 		return "", fmt.Errorf("copy staged file for the swap: %w", backup.ErrExportRead)
@@ -483,7 +483,7 @@ func attachLiveDatabase(ctx context.Context, conn *sql.DB, live string) error {
 		return fmt.Errorf("fence staged namespaces: %w", err)
 	}
 
-	if _, execErr := conn.ExecContext(ctx, `ATTACH DATABASE ? AS live`, liveAbs); execErr != nil {
+	if _, execErr := statementOf(`ATTACH DATABASE ? AS live`).exec(ctx, conn, liveAbs); execErr != nil {
 		return fmt.Errorf("fence staged namespaces: attach the live database: %w", execErr)
 	}
 
@@ -509,7 +509,7 @@ func applyStagedFence(
 
 	const fence = `UPDATE main.namespaces SET failover_version = failover_version + 1`
 
-	if _, execErr := tx.ExecContext(ctx, fence); execErr != nil {
+	if _, execErr := statementOf(fence).exec(ctx, tx); execErr != nil {
 		return 0, errors.Join(fmt.Errorf("fence staged namespaces: %w", execErr), tx.Rollback())
 	}
 
@@ -576,7 +576,7 @@ func releaseStagedWorkspaceLocks(ctx context.Context, tx *sql.Tx) error {
 SET lock_id = '', lock_holder = '', lock_reason = '', locked_at_ms = 0
 WHERE lock_id <> ''`
 
-	if _, err := tx.ExecContext(ctx, release); err != nil {
+	if _, err := statementOf(release).exec(ctx, tx); err != nil {
 		return fmt.Errorf("release staged workspace locks: %w", err)
 	}
 
@@ -584,7 +584,7 @@ WHERE lock_id <> ''`
 SET lock_holder = NULL, lock_since_ms = NULL, lock_operation = NULL
 WHERE tool = ?`
 
-	if _, err := tx.ExecContext(ctx, clearInventory, workspaceInventoryTool); err != nil {
+	if _, err := statementOf(clearInventory).exec(ctx, tx, workspaceInventoryTool); err != nil {
 		return fmt.Errorf("clear staged workspace inventory locks: %w", err)
 	}
 
@@ -605,7 +605,7 @@ func expireStagedUpdateLeases(ctx context.Context, tx *sql.Tx) (int64, error) {
 SET lease_expires_at_ms = 0, revision = revision + 1
 WHERE status = ?`
 
-	res, err := tx.ExecContext(ctx, expire, string(stack.StatusRunning))
+	res, err := statementOf(expire).exec(ctx, tx, string(stack.StatusRunning))
 	if err != nil {
 		return 0, fmt.Errorf("expire staged update leases: %w", err)
 	}
@@ -626,11 +626,11 @@ WHERE status = ?`
 // every lease too. The control tables stay across the swap with the live
 // rows, so no running backup or restore row needs failing.
 func resetStagedRuntimeRows(ctx context.Context, tx *sql.Tx) error {
-	if _, err := tx.ExecContext(ctx, `DELETE FROM main.audit_sink_cursors`); err != nil {
+	if _, err := statementOf(`DELETE FROM main.audit_sink_cursors`).exec(ctx, tx); err != nil {
 		return fmt.Errorf("reset staged audit sink cursors: %w", err)
 	}
 
-	if _, err := tx.ExecContext(ctx, `DELETE FROM main.audit_sink_leases`); err != nil {
+	if _, err := statementOf(`DELETE FROM main.audit_sink_leases`).exec(ctx, tx); err != nil {
 		return fmt.Errorf("reset staged audit sink leases: %w", err)
 	}
 
@@ -669,7 +669,7 @@ func writeStagedBookkeeping(ctx context.Context, tx *sql.Tx, keep bookkeeping) e
 
 	chain := keep.chain
 
-	_, err := tx.ExecContext(ctx, keepChain, string(chain.State), codec.Millis(chain.ChangedAt), chain.ChangedBy,
+	_, err := statementOf(keepChain).exec(ctx, tx, string(chain.State), codec.Millis(chain.ChangedAt), chain.ChangedBy,
 		chain.Pending)
 	if err != nil {
 		return fmt.Errorf("keep audit chain state: %w", err)
@@ -851,7 +851,7 @@ func copyControlTables(ctx context.Context, tx *sql.Tx) error {
 	}
 
 	for _, stmt := range keepControlStatements {
-		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+		if _, err := statementOf(stmt).exec(ctx, tx); err != nil {
 			return fmt.Errorf("keep control tables: %w", err)
 		}
 	}
@@ -899,7 +899,7 @@ func runnerIDsOf(ctx context.Context, tx *sql.Tx, query string) ([]string, error
 // readRunnerIDs runs query in tx and appends the runner_id of every row to
 // out. It returns the close error of the rows too.
 func readRunnerIDs(ctx context.Context, tx *sql.Tx, query string, out *[]string) (err error) {
-	rows, queryErr := tx.QueryContext(ctx, query)
+	rows, queryErr := statementOf(query).query(ctx, tx)
 	if queryErr != nil {
 		return fmt.Errorf("read dropped runner credentials: %w", queryErr)
 	}

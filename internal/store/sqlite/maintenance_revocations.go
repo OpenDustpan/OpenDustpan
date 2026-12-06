@@ -302,7 +302,7 @@ const tempObjectCount = `SELECT COUNT(*) FROM sqlite_temp_schema`
 func refuseTempShadows(ctx context.Context, tx *sql.Tx) error {
 	var n int64
 
-	if err := tx.QueryRowContext(ctx, tempObjectCount).Scan(&n); err != nil {
+	if err := statementOf(tempObjectCount).queryRow(ctx, tx).Scan(&n); err != nil {
 		return fmt.Errorf("count the temporary objects of the replay connection: %w", err)
 	}
 

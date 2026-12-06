@@ -59,7 +59,7 @@ func checkStagedSelfServiceDrafts(ctx context.Context, pool pgQuerier, staging s
 	query := "SELECT n.name, b.name, b.draft_json FROM " + stagingTable(staging, "self_service_blueprints") +
 		" AS b LEFT JOIN " + stagingTable(staging, "namespaces") + " AS n ON n.id = b.namespace_id"
 
-	rows, err := pool.Query(ctx, query)
+	rows, err := statementOf(query).query(ctx, pool)
 	if err != nil {
 		return fmt.Errorf("read staged blueprints: %w", backup.ErrExportRead)
 	}
@@ -101,7 +101,7 @@ func checkStagedSelfServiceVersions(ctx context.Context, pool pgQuerier, staging
 		"v.published_at_ms, v.retired FROM " + stagingTable(staging, "self_service_blueprint_versions") +
 		" AS v LEFT JOIN " + stagingTable(staging, "namespaces") + " AS n ON n.id = v.namespace_id"
 
-	rows, err := pool.Query(ctx, query)
+	rows, err := statementOf(query).query(ctx, pool)
 	if err != nil {
 		return fmt.Errorf("read staged blueprint versions: %w", backup.ErrExportRead)
 	}

@@ -71,7 +71,7 @@ func checkStagedRegistrations(ctx context.Context, pool pgQuerier, staging strin
 		"created_at_ms, updated_at_ms, old_event_secret_ends_at_ms, old_event_secret_set_id, old_sealed_event_secret FROM " +
 		stagingTable(staging, backup.TableGitHostAppRegistrations)
 
-	rows, err := pool.Query(ctx, query)
+	rows, err := statementOf(query).query(ctx, pool)
 	if err != nil {
 		return fmt.Errorf("read staged Git host registrations: %w", backup.ErrExportRead)
 	}
@@ -113,7 +113,7 @@ func checkStagedAssignments(ctx context.Context, pool pgQuerier, staging string)
 		stagingTable(staging, backup.TableGitHostInstallations) + " AS i LEFT JOIN " +
 		stagingTable(staging, "namespaces") + " AS n ON n.id = i.namespace_id"
 
-	rows, err := pool.Query(ctx, query)
+	rows, err := statementOf(query).query(ctx, pool)
 	if err != nil {
 		return fmt.Errorf("read staged Git host assignments: %w", backup.ErrExportRead)
 	}
@@ -167,7 +167,7 @@ func checkStagedConnections(ctx context.Context, pool pgQuerier, staging string)
 		"c.version, c.created_at_ms, c.updated_at_ms FROM " + stagingTable(staging, "git_host_connections") +
 		" AS c LEFT JOIN " + stagingTable(staging, "namespaces") + " AS n ON n.id = c.namespace_id"
 
-	rows, err := pool.Query(ctx, query)
+	rows, err := statementOf(query).query(ctx, pool)
 	if err != nil {
 		return fmt.Errorf("read staged Git host connections: %w", backup.ErrExportRead)
 	}

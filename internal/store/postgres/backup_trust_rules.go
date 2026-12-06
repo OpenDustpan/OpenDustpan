@@ -63,7 +63,7 @@ func checkStagedTrustRules(ctx context.Context, pool pgQuerier, staging string, 
 		"COALESCE(p.deleted_at_ms, 0), p.id IS NOT NULL FROM " + stagingTable(staging, backup.TableTrustRules) +
 		" AS r LEFT JOIN " + stagingTable(staging, backup.TablePrincipals) + " AS p ON p.id = r.principal_id"
 
-	rows, err := pool.Query(ctx, query)
+	rows, err := statementOf(query).query(ctx, pool)
 	if err != nil {
 		return fmt.Errorf("read staged trust rules: %w", backup.ErrExportRead)
 	}
@@ -186,9 +186,9 @@ func checkStagedTrustBundles(
 func readStagedTrustBundles(
 	ctx context.Context, pool pgQuerier, staging string,
 ) (map[string]stagedTrustBundle, error) {
-	rows, err := pool.Query(
-		ctx, "SELECT id, namespace, active_version, revision FROM "+stagingTable(staging, backup.TableTrustBundles),
-	)
+	rows, err := statementOf(
+		"SELECT id, namespace, active_version, revision FROM "+stagingTable(staging, backup.TableTrustBundles),
+	).query(ctx, pool)
 	if err != nil {
 		return nil, fmt.Errorf("read staged trust bundles: %w", backup.ErrExportRead)
 	}
@@ -230,10 +230,8 @@ func readStagedTrustVersions(
 	ctx context.Context, pool pgQuerier, staging string,
 	bundles map[string]stagedTrustBundle, restoreAt time.Time,
 ) error {
-	rows, err := pool.Query(
-		ctx, "SELECT bundle_id, version, pem FROM "+
-			stagingTable(staging, backup.TableTrustBundleVersions)+" ORDER BY bundle_id, version",
-	)
+	rows, err := statementOf("SELECT bundle_id, version, pem FROM "+
+		stagingTable(staging, backup.TableTrustBundleVersions)+" ORDER BY bundle_id, version").query(ctx, pool)
 	if err != nil {
 		return fmt.Errorf("read staged trust bundle versions: %w", backup.ErrExportRead)
 	}

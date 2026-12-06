@@ -95,7 +95,7 @@ sealed_event_secret, event_secret_set_id, event_secret_created_at_ms, address_di
 updated_at_ms, old_event_secret_ends_at_ms, old_event_secret_set_id, old_sealed_event_secret
 FROM git_host_app_registrations`
 
-	rows, err := conn.QueryContext(ctx, query)
+	rows, err := statementOf(query).query(ctx, conn)
 	if err != nil {
 		return fmt.Errorf("read staged Git host registrations: %w", backup.ErrExportRead)
 	}
@@ -138,7 +138,7 @@ func checkStagedAssignments(ctx context.Context, conn *sql.DB) error {
 	const query = `SELECT i.installation_id, n.name, i.version, i.created_at_ms, i.updated_at_ms
 FROM git_host_installations AS i LEFT JOIN namespaces AS n ON n.id = i.namespace_id`
 
-	rows, err := conn.QueryContext(ctx, query)
+	rows, err := statementOf(query).query(ctx, conn)
 	if err != nil {
 		return fmt.Errorf("read staged Git host assignments: %w", backup.ErrExportRead)
 	}
@@ -194,7 +194,7 @@ func checkStagedConnections(ctx context.Context, conn *sql.DB) error {
 c.version, c.created_at_ms, c.updated_at_ms
 FROM git_host_connections AS c LEFT JOIN namespaces AS n ON n.id = c.namespace_id`
 
-	rows, err := conn.QueryContext(ctx, query)
+	rows, err := statementOf(query).query(ctx, conn)
 	if err != nil {
 		return fmt.Errorf("read staged Git host connections: %w", backup.ErrExportRead)
 	}

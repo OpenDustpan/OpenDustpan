@@ -113,7 +113,7 @@ func (g *poolGuard) idleReadOnly(ctx context.Context) bool {
 	found := false
 
 	for _, conn := range g.pool.AcquireAllIdle(ctx) {
-		results, err := conn.Conn().PgConn().Exec(ctx, writableQuery).ReadAll()
+		results, err := simpleExec(ctx, conn.Conn().PgConn(), simpleWritable)
 		if err == nil && errors.Is(writableAnswer(results), errNotWritable) {
 			found = true
 		}
@@ -171,7 +171,7 @@ func (g *poolGuard) checkWritable(ctx context.Context) (bool, error) {
 		return false, fmt.Errorf("check that the database accepts writes: %w", translate(err))
 	}
 
-	results, err := conn.Conn().PgConn().Exec(ctx, writableQuery).ReadAll()
+	results, err := simpleExec(ctx, conn.Conn().PgConn(), simpleWritable)
 	conn.Release()
 
 	if err != nil {

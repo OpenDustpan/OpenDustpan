@@ -163,7 +163,7 @@ func journalRevocation(ctx context.Context, q *db.Queries, rev revocation, e aud
 // that names the cause: a long snapshot read, for example a backup.
 func lockSwap(ctx context.Context, tx pgx.Tx, live string) error {
 	var previous string
-	if err := tx.QueryRow(ctx, "SELECT current_setting('lock_timeout')").Scan(&previous); err != nil {
+	if err := statementOf("SELECT current_setting('lock_timeout')").queryRow(ctx, tx).Scan(&previous); err != nil {
 		return fmt.Errorf("read lock timeout: %w", err)
 	}
 
@@ -175,7 +175,9 @@ func lockSwap(ctx context.Context, tx pgx.Tx, live string) error {
 		if err == nil {
 			// The attempt set the timeout for this transaction. Put the
 			// earlier value back for the rest of the swap.
-			if _, resetErr := tx.Exec(ctx, "SELECT set_config('lock_timeout', $1, true)", previous); resetErr != nil {
+			reset := statementOf("SELECT set_config('lock_timeout', $1, true)")
+
+			if _, resetErr := reset.exec(ctx, tx, previous); resetErr != nil {
 				return fmt.Errorf("restore lock timeout: %w", resetErr)
 			}
 
@@ -263,12 +265,12 @@ func tryLockSwap(ctx context.Context, tx pgx.Tx, query string) (err error) {
 
 	timeout := strconv.FormatInt(swapLockTimeout.Milliseconds(), 10) + "ms"
 
-	if _, err = attempt.Exec(ctx, "SELECT set_config('lock_timeout', $1, true)", timeout); err != nil {
+	if _, err = statementOf("SELECT set_config('lock_timeout', $1, true)").exec(ctx, attempt, timeout); err != nil {
 		return fmt.Errorf("set lock timeout: %w", err)
 	}
 
-	if _, err = attempt.Exec(ctx, query); err != nil {
-		return err //nolint:wrapcheck // The caller reads the SQLSTATE.
+	if _, err = statementOf(query).exec(ctx, attempt); err != nil {
+		return err
 	}
 
 	if err = attempt.Commit(ctx); err != nil {

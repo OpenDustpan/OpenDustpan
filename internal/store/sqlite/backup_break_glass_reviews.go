@@ -44,7 +44,7 @@ r.verdict_note, r.verdict_auth, r.verdict_auth_at_ms, r.verdict_reviewed_at_ms, 
 n.id IS NOT NULL
 FROM break_glass_reviews AS r LEFT JOIN namespaces AS n ON n.name = r.use_scope`
 
-	rows, err := conn.QueryContext(ctx, query)
+	rows, err := statementOf(query).query(ctx, conn)
 	if err != nil {
 		return fmt.Errorf("read staged break-glass reviews: %w", backup.ErrExportRead)
 	}

@@ -235,7 +235,7 @@ func (g BreakGlassStore) List(ctx context.Context, f breakglass.Filter) ([]break
 	g.s.mu.RLock()
 	defer g.s.mu.RUnlock()
 
-	rows, err := g.s.conn.QueryContext(ctx, query, args...)
+	rows, err := statementOf(query).query(ctx, g.s.conn, args...)
 	if err != nil {
 		return nil, fmt.Errorf("select break-glass reviews: %w", err)
 	}

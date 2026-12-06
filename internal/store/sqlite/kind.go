@@ -67,9 +67,10 @@ func (s *Store) checkKind(ctx context.Context) error {
 
 	var tables int64
 
-	err := s.conn.QueryRowContext(ctx,
+	err := statementOf(
 		`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'installation'`,
-	).Scan(&tables)
+	).queryRow(ctx, s.conn).
+		Scan(&tables)
 	if err != nil {
 		return fmt.Errorf("check installation table: %w", err)
 	}
@@ -80,9 +81,10 @@ func (s *Store) checkKind(ctx context.Context) error {
 
 	var columns int64
 
-	err = s.conn.QueryRowContext(ctx,
+	err = statementOf(
 		`SELECT COUNT(*) FROM pragma_table_info('installation') WHERE name = 'kind'`,
-	).Scan(&columns)
+	).queryRow(ctx, s.conn).
+		Scan(&columns)
 	if err != nil {
 		return fmt.Errorf("check installation columns: %w", err)
 	}
@@ -180,7 +182,7 @@ func StoredKind(ctx context.Context, path string) (installation.Kind, error) {
 func readStoredKind(ctx context.Context, conn *sql.DB) (installation.Kind, error) {
 	var raw sql.NullString
 
-	err := conn.QueryRowContext(ctx, `SELECT kind FROM installation WHERE id = 1`).Scan(&raw)
+	err := statementOf(`SELECT kind FROM installation WHERE id = 1`).queryRow(ctx, conn).Scan(&raw)
 	if err != nil {
 		return "", fmt.Errorf("read installation kind: %w", storeerr.Sentinel(installation.ErrUnavailable, err))
 	}

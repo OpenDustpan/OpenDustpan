@@ -80,7 +80,7 @@ WHERE p.kind = 'agent' AND r.principal_id IS NULL`,
 	for _, check := range checks {
 		var n int64
 
-		if err := conn.QueryRowContext(ctx, check.query).Scan(&n); err != nil {
+		if err := statementOf(check.query).queryRow(ctx, conn).Scan(&n); err != nil {
 			return fmt.Errorf("read staged agent records: %w", backup.ErrExportRead)
 		}
 
