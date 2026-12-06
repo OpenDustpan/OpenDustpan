@@ -93,6 +93,11 @@ func forwardConnExec(
 ) (driver.Result, error) {
 	res, err := x.ExecContext(ctx, query, args)
 	if err != nil {
+		// database/sql compares this error with ==, so it must not be wrapped.
+		if errors.Is(err, driver.ErrSkip) {
+			return nil, driver.ErrSkip
+		}
+
 		return nil, fmt.Errorf("forward the statement: %w", err)
 	}
 
@@ -104,6 +109,11 @@ func forwardConnQuery(
 ) (driver.Rows, error) {
 	rows, err := x.QueryContext(ctx, query, args)
 	if err != nil {
+		// database/sql compares this error with ==, so it must not be wrapped.
+		if errors.Is(err, driver.ErrSkip) {
+			return nil, driver.ErrSkip
+		}
+
 		return nil, fmt.Errorf("forward the query: %w", err)
 	}
 
@@ -115,6 +125,11 @@ func forwardConnQuery(
 func forwardConnPrepare(ctx context.Context, x driver.ConnPrepareContext, query string) (driver.Stmt, error) {
 	st, err := x.PrepareContext(ctx, query)
 	if err != nil {
+		// database/sql compares this error with ==, so it must not be wrapped.
+		if errors.Is(err, driver.ErrSkip) {
+			return nil, driver.ErrSkip
+		}
+
 		return nil, fmt.Errorf("forward the prepare: %w", err)
 	}
 
@@ -124,6 +139,11 @@ func forwardConnPrepare(ctx context.Context, x driver.ConnPrepareContext, query 
 func forwardStmtExec(ctx context.Context, x driver.StmtExecContext, args []driver.NamedValue) (driver.Result, error) {
 	res, err := x.ExecContext(ctx, args)
 	if err != nil {
+		// database/sql compares this error with ==, so it must not be wrapped.
+		if errors.Is(err, driver.ErrSkip) {
+			return nil, driver.ErrSkip
+		}
+
 		return nil, fmt.Errorf("forward the prepared statement: %w", err)
 	}
 
@@ -133,6 +153,11 @@ func forwardStmtExec(ctx context.Context, x driver.StmtExecContext, args []drive
 func forwardStmtQuery(ctx context.Context, x driver.StmtQueryContext, args []driver.NamedValue) (driver.Rows, error) {
 	rows, err := x.QueryContext(ctx, args)
 	if err != nil {
+		// database/sql compares this error with ==, so it must not be wrapped.
+		if errors.Is(err, driver.ErrSkip) {
+			return nil, driver.ErrSkip
+		}
+
 		return nil, fmt.Errorf("forward the prepared query: %w", err)
 	}
 

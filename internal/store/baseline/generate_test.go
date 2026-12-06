@@ -39,7 +39,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-	_ "modernc.org/sqlite" // The driver of the SQLite adapter.
+	_ "github.com/ncruces/go-sqlite3/driver" // The driver of the SQLite adapter.
 
 	"opendustpan.org/opendustpan/internal/store/migrate"
 )
@@ -549,7 +549,7 @@ func openSQLite(t *testing.T) *sql.DB {
 		RawQuery: query.Encode(),
 	}).String()
 
-	db, err := sql.Open("sqlite", dsn)
+	db, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}

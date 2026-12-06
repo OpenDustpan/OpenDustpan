@@ -75,7 +75,7 @@ func runReset(t *testing.T, dir string) (string, error) {
 func execDevDB(t *testing.T, dir string, statements ...string) {
 	t.Helper()
 
-	conn, err := sql.Open("sqlite", filepath.Join(dir, devDBName))
+	conn, err := sql.Open("sqlite3", filepath.Join(dir, devDBName))
 	if err != nil {
 		t.Fatalf("open raw database: %v", err)
 	}
@@ -705,7 +705,7 @@ func addNamespace(t *testing.T, dir, name string) {
 func checkKeptNamespaces(t *testing.T, path string, want []string) {
 	t.Helper()
 
-	conn, err := sql.Open("sqlite", path)
+	conn, err := sql.Open("sqlite3", path)
 	if err != nil {
 		t.Fatalf("open the kept database: %v", err)
 	}

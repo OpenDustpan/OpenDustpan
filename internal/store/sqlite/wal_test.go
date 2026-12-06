@@ -408,10 +408,13 @@ func openRawDB(path string) (*sql.DB, error) {
 
 	query := url.Values{}
 	query.Add("_pragma", "busy_timeout(10000)")
+	// The driver starts a transaction with BEGIN IMMEDIATE by default. A raw
+	// handle that holds a read transaction must not hold the write lock.
+	query.Set("_txlock", "deferred")
 
 	dsn := (&url.URL{Scheme: "file", Path: path, RawQuery: query.Encode()}).String()
 
-	conn, err := sql.Open("sqlite", dsn)
+	conn, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open raw database: %w", err)
 	}

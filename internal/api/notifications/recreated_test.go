@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	_ "modernc.org/sqlite"
+	_ "github.com/ncruces/go-sqlite3/driver"
 )
 
 // TestRecreatedNamespaceListsNoSinks proves that the API resolves the
@@ -22,7 +22,7 @@ func TestRecreatedNamespaceListsNoSinks(t *testing.T) {
 	created := f.do(t, send("admin", http.MethodPost, base, webhookBody(t, "Ops")))
 	wantCode(t, "create", created, http.StatusCreated)
 
-	db, err := sql.Open("sqlite", f.path)
+	db, err := sql.Open("sqlite3", "file:"+f.path+"?_pragma=foreign_keys(off)")
 	if err != nil {
 		t.Fatalf("open the store file: %v", err)
 	}

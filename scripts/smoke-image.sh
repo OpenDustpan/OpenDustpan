@@ -246,7 +246,8 @@ echo "smoke-image: user $USER_NAME (uid $UID_NUM)"
 echo "smoke-image: checking the license files in /licenses"
 LICENSE_FILES="$(docker cp "$CONTAINER:/licenses" - | tar -t)"
 for want in licenses/LICENSE licenses/third_party_licenses/go/LICENSE \
-  licenses/third_party_licenses/modernc.org/sqlite/LICENSE \
+  licenses/third_party_licenses/github.com/ncruces/go-sqlite3/LICENSE \
+  licenses/third_party_licenses/github.com/ncruces/go-sqlite3-wasm/v6/LICENSE \
   licenses/third_party_licenses/github.com/jackc/pgx/v5/LICENSE; do
   if ! grep -qx "$want" <<<"$LICENSE_FILES"; then
     fail "the image has no /$want"

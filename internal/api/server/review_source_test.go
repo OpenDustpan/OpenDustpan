@@ -22,7 +22,7 @@ import (
 func plantUnknownMembershipSource(t *testing.T, f accessFixture, group, principalID string) {
 	t.Helper()
 
-	conn, err := sql.Open("sqlite", f.path)
+	conn, err := sql.Open("sqlite3", f.path)
 	if err != nil {
 		t.Fatalf("open database: %v", err)
 	}

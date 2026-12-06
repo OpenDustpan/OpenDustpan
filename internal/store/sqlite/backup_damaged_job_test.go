@@ -35,7 +35,7 @@ func insertDamagedJobs(t *testing.T, st *backupStore, rows []damagedJobRow) {
 		t.Fatalf("create namespace: %v", err)
 	}
 
-	conn, err := sql.Open("sqlite", "file:"+st.path+"?_pragma=busy_timeout(10000)")
+	conn, err := sql.Open("sqlite3", "file:"+st.path+"?_pragma=busy_timeout(10000)")
 	if err != nil {
 		t.Fatalf("open the database: %v", err)
 	}
