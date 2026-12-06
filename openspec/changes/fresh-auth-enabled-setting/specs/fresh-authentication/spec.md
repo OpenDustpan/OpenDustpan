@@ -28,6 +28,14 @@ A change of `freshAuthEnabled` from on to off SHALL need a fresh step while it i
 - **WHEN** the setting is on and a request with no fresh step turns it off
 - **THEN** the answer is 403 `mfa.fresh-step-required` and the setting stays on
 
+#### Scenario: On to off with sign-in wiring and no console
+- **WHEN** the setting is on, the server has its console sign-in wiring but serves no console (as `opendustpan dev` does), and a request with an access token turns the setting off
+- **THEN** the answer is 403 `mfa.fresh-step-required`, the setting stays on, and the refusal writes an audit entry
+
+#### Scenario: On to off with no sign-in wiring (known gap)
+- **WHEN** the setting is on, the server has no console sign-in (`opendustpan serve` with no OIDC or LDAP provider and no HTTPS `--public-url`, or a handler that an embedder of the public SDK builds without sign-in), and a request with an access token that holds the settings grant turns the setting off
+- **THEN** the change needs no fresh step, because no step exists to ask for, and an audit entry holds both values
+
 #### Scenario: Off to on
 - **WHEN** the setting is off and a request with an access token turns it on
 - **THEN** the setting is on and an audit entry holds both values
