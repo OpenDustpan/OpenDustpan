@@ -23,7 +23,7 @@ A driver rehearsal on main found that main cannot hold three tasks of the first 
 - `UsageRecord` and `TurnRecord` in `internal/agent/store.go` hold no count field, and no code writes a model step record.
 - `PartKind` in `internal/agent/model.go` has only `text`, `tool-call` and `tool-result`: main has no reasoning part and no opaque part.
 
-So this change keeps the filter, `FilterModel` and `CheckNoSecretValue` with their tests. The wiring into the loop, the count in the run record, the e2e canary step, and the reasoning and opaque part cases move to the future change that builds the model step of the agent loop. No change in `openspec/changes/` builds that step today. Section 5 of `tasks.md` holds the moved tasks and the moved requirements with their words.
+So this change keeps the filter, `FilterModel` and `CheckNoSecretValue` with their tests. The reasoning and opaque part cases move to the change `agent-model-adapters`, which adds those part kinds (lead, 2026-12-06). The wiring into the loop, the count in the run record and the e2e canary step move to issue #4829, for the future change that builds the model step of the agent loop. No change in `openspec/changes/` builds that step today. Section 5 of `tasks.md` holds the moved tasks and the moved requirements with their words.
 
 ## Out of scope
 
@@ -31,7 +31,7 @@ So this change keeps the filter, `FilterModel` and `CheckNoSecretValue` with the
 - The document and the secret items: the change `agent-connection-document-and-secrets`.
 - The probe: the change `agent-connection-probe`. It calls the filter on a failure text that it builds.
 - A filter for other output (logs, audit): they never hold a value by rule, and each has its own test.
-- The items of section 5 of `tasks.md` (Moved out): the future change that builds the model step of the agent loop.
+- The items of section 5 of `tasks.md` (Moved out): issue #4829 and the change `agent-model-adapters`.
 - The route answer to a secret value in a document field: the change `agent-connect-route` (its requirement "The route refuses a secret value in the document").
 
 ## Depends on
