@@ -237,15 +237,12 @@ func endInstallationPrincipal(ctx context.Context, q *db.Queries, id string, at 
 
 	if n == 0 {
 		// The write changed no row. When the principal is an enabled
-		// break-glass account of the installation, the conditional update
-		// kept it as the last one.
-		enabledBreakGlass, countErr := q.CountEnabledBreakGlassPrincipal(ctx, id)
-		if countErr != nil {
-			return 0, fmt.Errorf("select break-glass principal: %w", countErr)
-		}
-
-		if enabledBreakGlass > 0 {
-			return 0, principal.ErrNoWorkingBreakGlass
+		// break-glass account of the installation and the installation holds
+		// no other enabled one, the conditional update kept it as the last
+		// one. The read counts the scope of the principal, and a principal of
+		// a namespace is not found here.
+		if err := enforceBeforeEndIn(ctx, q, id, ""); err != nil {
+			return 0, err
 		}
 
 		return 0, nil
@@ -308,29 +305,34 @@ func (s *Store) DisablePrincipal(ctx context.Context, id string, e audit.Entry) 
 			return nil
 		}
 
-		live, err := q.CountLivePrincipal(ctx, id)
-		if err != nil {
-			return fmt.Errorf("select principal: %w", err)
-		}
-
-		if live == 0 {
-			return principal.ErrNotFound
-		}
-
-		// The write changed no row of a principal that exists. It is either
-		// disabled already, or the conditional update kept the last enabled
-		// break-glass account.
-		enabledBreakGlass, err := q.CountEnabledBreakGlassPrincipal(ctx, id)
-		if err != nil {
-			return fmt.Errorf("select break-glass principal: %w", err)
-		}
-
-		if enabledBreakGlass > 0 {
-			return principal.ErrNoWorkingBreakGlass
-		}
-
-		return principal.ErrDisabled
+		return explainUnchangedDisable(ctx, q, id)
 	}))
+}
+
+// explainUnchangedDisable runs after a disable of the principal id that
+// changed no row, in the same transaction. It returns ErrNotFound when no such
+// principal exists, ErrNoWorkingBreakGlass when id is an enabled break-glass
+// account and its scope holds no other enabled one, and ErrDisabled when it is
+// disabled already. The scope is the namespace of id: the installation or one
+// namespace. A break-glass account of another scope never counts.
+func explainUnchangedDisable(ctx context.Context, q *db.Queries, id string) error {
+	live, err := q.CountLivePrincipal(ctx, id)
+	if err != nil {
+		return fmt.Errorf("select principal: %w", err)
+	}
+
+	if live == 0 {
+		return principal.ErrNotFound
+	}
+
+	// The write changed no row of a principal that exists. It is either
+	// disabled already, or the conditional update kept the last enabled
+	// break-glass account of its scope.
+	if err := principal.Enforce(ctx, principal.NewBreakGlassChange(q, id, nil)); err != nil {
+		return err
+	}
+
+	return principal.ErrDisabled
 }
 
 // ending ends one record and then its memberships, at the time at.
