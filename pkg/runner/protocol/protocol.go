@@ -554,7 +554,52 @@ type StepEnd struct {
 	// SHA-256 of the whole log.
 	LogChunks int    `json:"logChunks"`
 	LogSHA256 string `json:"logSha256"`
+	// CleanupMode is how the launcher ends the processes that the step left.
+	// The server refuses an empty or unknown value.
+	CleanupMode CleanupMode `json:"cleanupMode"`
+	// SweepFailure is the reason of a failed sweep or a refused start, or
+	// empty when the sweep succeeded.
+	SweepFailure SweepFailure `json:"sweepFailure,omitempty"`
 }
+
+// CleanupMode is how the launcher ends the processes that a step leaves.
+type CleanupMode string
+
+// The cleanup modes of the launcher.
+const (
+	// CleanupPID1 is the mode of a launcher that is process 1 of its PID
+	// namespace: it ends every other process of the namespace.
+	CleanupPID1 CleanupMode = "pid1"
+	// CleanupSubreaper is the mode of a launcher that is not process 1 and
+	// is a child subreaper: it ends each process that a step leaves below it.
+	CleanupSubreaper CleanupMode = "subreaper"
+	// CleanupProcessGroup is the mode of a platform with no subreaper: only
+	// the process group of the step ends.
+	CleanupProcessGroup CleanupMode = "process-group"
+)
+
+// SweepFailure is the reason of a failed sweep or a refused start.
+type SweepFailure string
+
+// The reasons of a failed sweep.
+const (
+	// SweepFailureNone means that the sweep succeeded.
+	SweepFailureNone SweepFailure = ""
+	// SweepFailureSubreaper means that the launcher could not set the child
+	// subreaper flag.
+	SweepFailureSubreaper SweepFailure = "subreaper"
+	// SweepFailureSurvivor means that a process stayed after the sweep.
+	SweepFailureSurvivor SweepFailure = "survivor"
+	// SweepFailureCapRounds means that the sweep stopped at its cap of rounds.
+	SweepFailureCapRounds SweepFailure = "cap-rounds"
+	// SweepFailureCapTime means that the sweep stopped at its cap of time.
+	SweepFailureCapTime SweepFailure = "cap-time"
+	// SweepFailureProc means that the scan of /proc cannot see every process.
+	SweepFailureProc SweepFailure = "proc"
+	// SweepFailureHelper is reserved for the sweep helper of a separate step
+	// user.
+	SweepFailureHelper SweepFailure = "helper"
+)
 
 // PlanCommit stores the staged parts as the plan. A second commit with the
 // same parts and hashes under the same claim changes nothing and answers
