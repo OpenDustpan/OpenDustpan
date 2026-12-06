@@ -89,8 +89,9 @@
   - `pkg/principal/principaltest/breakglass.go`, `testNoWorkingBreakGlassRefused`: lines 105, 109 and 127.
   - `pkg/principal/principaltest/breakglass.go`, `testBreakGlassDisabledOrEndedDoNotCount`: lines 147 and 151.
   - `pkg/principal/principaltest/breakglass.go`, `testBreakGlassRuleIsForBreakGlassOnly`: line 176 disables `prn-1`, which is not a break-glass account. It stays on `DisablePrincipal`.
-  - `pkg/principal/principaltest/breakglass.go`, `testBreakGlassParallel`: lines 254 and 255. The two calls stay parallel through `runParallel`, and `assertOneRefused` still accepts ErrNoWorkingBreakGlass.
-  - `pkg/principal/principaltest/breakglass.go`, `testBreakGlassParallelDelete`: line 274. It stays parallel with the delete.
+  - `pkg/principal/principaltest/breakglass.go`, `testBreakGlassParallel`: lines 254 and 255. The two calls stay parallel through the barrier of the file, and `assertOneRefused` still accepts ErrNoWorkingBreakGlass. On main cdaf189a4, the barrier is `runParallel`. PR #4814 renames it to `RunParallelWrites`, with the same `principal.Store` argument. Use the name that main has when the build starts.
+  - `pkg/principal/principaltest/breakglass.go`, `testBreakGlassParallelDelete`: line 274. It stays parallel with the delete, through the same barrier.
+  - `pkg/principal/principaltest/breakglass.go`, `testBreakGlassParallelNamespaceDelete`, only if PR #4814 is on main: each `DisablePrincipal` call of its `disable` helper calls `DisableBreakGlassWithNotice`. Its namespace delete stays on `DeleteNamespacePrincipal`. On main cdaf189a4, this function does not exist.
   - `pkg/principal/principaltest/breakglass_count.go`, `LastBreakGlassOfNamespaceRefused`: lines 183, 192 and 197. These are namespace accounts.
   - `pkg/principal/principaltest/breakglass_count.go`, `countDisabled`: line 609.
   - `pkg/store/storetest/maintenance_break_glass.go`, `testBreakGlassInMaintenance`: lines 41 and 47.

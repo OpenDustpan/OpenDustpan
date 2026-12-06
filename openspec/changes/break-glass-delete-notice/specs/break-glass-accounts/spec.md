@@ -72,7 +72,7 @@ In maintenance mode, the server SHALL refuse the delete of a break-glass account
 
 ### Requirement: Reason of a failure entry
 
-`refusalReason` SHALL map `namespace.ErrFenced` to the reason `namespace.fenced` on every caller, so every failure entry names its reason (lead, 2026-12-06). Every failure audit entry of a principal, break-glass or access change SHALL name `maintenance.in-maintenance` or `namespace.fenced` when the matching error refused it.
+`refusalReason` SHALL map `namespace.ErrFenced` to the reason `namespace.fenced` on every caller, so every failure entry names its reason (lead, 2026-12-06). The failure entry of a refused delete of a break-glass account, on the installation route and on the namespace route, SHALL name `maintenance.in-maintenance` or `namespace.fenced` when the matching error refused it.
 
 #### Scenario: Stale fence through the namespace route
 
