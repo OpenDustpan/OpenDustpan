@@ -331,12 +331,11 @@ curl -X PATCH "$SERVER/api/dustpan/v1/settings" \
 ```
 
 The answer has the status 200, and the `GET` then shows `"source": "database"`.
-To turn the setting off, send `{"freshAuthEnabled": false}`. On a server with
-a console sign-in (`opendustpan dev` has one when it prints a sign-in link),
-the change needs a console session with a recent sign-in. An access token gets
-403 `mfa.fresh-step-required` for this change. On a server with no console
-sign-in, no step exists, so an access token with the settings grant can turn
-the setting off. This is a known gap, and a later change closes it. The change
+To turn the setting off, send `{"freshAuthEnabled": false}`. This change needs
+a console session with a recent sign-in. An access token gets 403
+`mfa.fresh-step-required` for this change. `opendustpan dev` serves no console,
+so on that server the change to off is refused. Turn the setting on there only
+if you can start a new dev server to turn it off again. The change
 writes one audit entry with the old and the new value.
 
 - With the setting off, an access token that holds `job:approve` may approve a
