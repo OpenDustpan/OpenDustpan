@@ -82,8 +82,9 @@ step. It ends with exit code 0, because the server has the outcome. In mode
 On Linux, a failed subreaper call has no fallback mode. The launcher fails the
 phase.
 
-Read the reason of a step in the job. The field `cleanupMode` shows the mode of
-the step:
+Read the mode of a step in the job. The response that starts the job holds the
+job ID. The list `GET /namespaces/{namespace}/jobs` also shows it. The field
+`cleanupMode` of each step record shows the mode of the step:
 
 ```sh
 curl -H "Authorization: Bearer $TOKEN" \
