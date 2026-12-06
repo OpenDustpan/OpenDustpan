@@ -1,6 +1,7 @@
 package workspace_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -520,4 +521,157 @@ func TestCapabilityRetry_SameContentSucceeds(t *testing.T) {
 	if first.ID != second.ID {
 		t.Fatalf("retry created different version %s vs %s", first.ID, second.ID)
 	}
+}
+
+// mergeBase is the base state of the receipt tests: one resource instance.
+const mergeBase = `{"version":4,"serial":1,"lineage":"l1","outputs":{},"resources":[{"mode":"managed","type":"null_resource","name":"a","provider":"provider[\"registry.opentofu.org/hashicorp/null\"]","instances":[{"schema_version":0,"attributes":{"id":"a0"}}]}]}`
+
+// mergeRequest is the request of job-a. Its trailing newline makes the request
+// bytes differ from the merged bytes that the server stores.
+const mergeRequest = `{"version":4,"serial":2,"lineage":"l1","outputs":{},"resources":[{"mode":"managed","type":"null_resource","name":"a","provider":"provider[\"registry.opentofu.org/hashicorp/null\"]","instances":[{"schema_version":0,"attributes":{"id":"a1"}}]}]}` + "\n"
+
+// mergedUpload declares and merges the request of job-a on a fixture with a
+// claim. It returns the declaration and the finalized merged version.
+func mergedUpload(t *testing.T, f fixture) (workspace.PendingState, workspace.StateVersion) {
+	t.Helper()
+
+	ctx := t.Context()
+	if _, err := f.svc.Lock(ctx, f.ws.ID, "alice", "apply"); err != nil {
+		t.Fatalf("lock: %v", err)
+	}
+	if err := f.push(t, newState("l1", 1, mergeBase), mergeBase); err != nil {
+		t.Fatalf("push base: %v", err)
+	}
+	base, err := f.svc.Current(ctx, f.ws.ID)
+	if err != nil {
+		t.Fatalf("current: %v", err)
+	}
+	if _, err = f.svc.Unlock(ctx, f.ws.ID, "alice"); err != nil {
+		t.Fatalf("unlock: %v", err)
+	}
+	registerClaim(t, f, "job-a", base.ID, "null_resource.a")
+	if _, err = f.svc.Lock(ctx, f.ws.ID, "alice", "apply"); err != nil {
+		t.Fatalf("lock again: %v", err)
+	}
+
+	pending, err := f.svc.BeginState(
+		workspace.WithJob(ctx, "job-a"), f.ws.ID, "alice",
+		newState("l1", 2, mergeRequest), authority(forcedOnly(), nil),
+	)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	merged, err := f.svc.MergeStateUpload(ctx, pending.Version.ID, pending.Upload, strings.NewReader(mergeRequest))
+	if err != nil {
+		t.Fatalf("merge: %v", err)
+	}
+
+	return pending, merged
+}
+
+// TestMergeRetry_ComparesUploadReceipt proves a retry of a finalized upload is
+// compared with the receipt of the upload, never with the MD5 and size of the
+// stored content. Case (c) is the removal test of the zero-receipt guard.
+func TestMergeRetry_ComparesUploadReceipt(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a: the original request bytes return the published version", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFixtureSized(t, openFixtureBlobs(t), blobguardtest.None{}, nil, 1<<20)
+		pending, merged := mergedUpload(t, f)
+
+		if merged.Received.Size != int64(len(mergeRequest)) || merged.Received.MD5 != rawSum(mergeRequest) {
+			t.Fatalf("receipt = %v, want the MD5 and size of the request", merged.Received)
+		}
+
+		again, err := f.svc.MergeStateUpload(t.Context(), pending.Version.ID, pending.Upload, strings.NewReader(mergeRequest))
+		if err != nil {
+			t.Fatalf("retry: %v", err)
+		}
+		if again.ID != merged.ID || again.Serial != merged.Serial {
+			t.Fatalf("retry = %s serial %d, want %s serial %d", again.ID, again.Serial, merged.ID, merged.Serial)
+		}
+
+		cur, err := f.svc.Current(t.Context(), f.ws.ID)
+		if err != nil || cur.ID != merged.ID || cur.Serial != 2 {
+			t.Fatalf("current = %s serial %d, %v; want %s serial 2 (no second merge)", cur.ID, cur.Serial, err, merged.ID)
+		}
+	})
+
+	t.Run("b: other bytes are denied", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFixtureSized(t, openFixtureBlobs(t), blobguardtest.None{}, nil, 1<<20)
+		pending, _ := mergedUpload(t, f)
+
+		_, err := f.svc.MergeStateUpload(t.Context(), pending.Version.ID, pending.Upload, strings.NewReader(mergeRequest+" "))
+		if !errors.Is(err, workspace.ErrUploadDenied) {
+			t.Fatalf("retry with other bytes: %v, want ErrUploadDenied", err)
+		}
+	})
+
+	t.Run("c: a version with a zero receipt denies even bytes that match its MD5 and size", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFixtureSized(t, openFixtureBlobs(t), blobguardtest.None{}, nil, 1<<20)
+		ctx := t.Context()
+		if _, err := f.svc.Lock(ctx, f.ws.ID, "alice", "apply"); err != nil {
+			t.Fatalf("lock: %v", err)
+		}
+		pending, err := f.svc.BeginState(ctx, f.ws.ID, "alice", newState("l1", 1, mergeBase), authority(forcedOnly(), noRecord))
+		if err != nil {
+			t.Fatalf("begin: %v", err)
+		}
+		done, err := f.svc.Upload(ctx, pending.Version.ID, pending.Upload, strings.NewReader(mergeBase))
+		if err != nil {
+			t.Fatalf("upload: %v", err)
+		}
+
+		// A restored version has no receipt: clear the one the upload kept.
+		f.store.mu.Lock()
+		stored := f.store.versions[done.ID]
+		stored.Received = workspace.UploadReceipt{}
+		f.store.versions[done.ID] = stored
+		f.store.mu.Unlock()
+
+		_, err = f.svc.MergeStateUpload(ctx, pending.Version.ID, pending.Upload, strings.NewReader(mergeBase))
+		if !errors.Is(err, workspace.ErrUploadDenied) {
+			t.Fatalf("retry of a zero receipt: %v, want ErrUploadDenied", err)
+		}
+	})
+
+	t.Run("d: a changed stored blob fails Open with ErrStoredContentMismatch", func(t *testing.T) {
+		t.Parallel()
+
+		blobs, _ := openDirBlobs(t)
+		f := newFixtureSized(t, blobs, blobguardtest.None{}, nil, 1<<20)
+		_, merged := mergedUpload(t, f)
+
+		sealed, err := f.secrets.SealState(
+			t.Context(), f.ws.Ref.Namespace, f.ws.ID.String(), string(merged.ID), strings.NewReader("tampered"),
+		)
+		if err != nil {
+			t.Fatalf("seal: %v", err)
+		}
+		tampered, err := io.ReadAll(sealed)
+		if err != nil {
+			t.Fatalf("read sealed: %v", err)
+		}
+		if err = blobs.Delete(t.Context(), merged.Content); err != nil {
+			t.Fatalf("delete blob: %v", err)
+		}
+		if err = blobs.Put(t.Context(), merged.Content, bytes.NewReader(tampered)); err != nil {
+			t.Fatalf("tamper blob: %v", err)
+		}
+
+		rc, err := f.svc.Open(t.Context(), merged)
+		if err == nil {
+			_, err = io.Copy(io.Discard, rc)
+			err = errors.Join(err, rc.Close())
+		}
+		if !errors.Is(err, workspace.ErrStoredContentMismatch) {
+			t.Fatalf("open of a changed blob: %v, want ErrStoredContentMismatch", err)
+		}
+	})
 }

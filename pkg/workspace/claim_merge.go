@@ -717,6 +717,10 @@ func (s *Service) MergeStateUpload(ctx context.Context, id StateVersionID, tok t
 	}
 	sv.Status = StatusFinalized
 	sv.FinalizedAt = s.clock()
+	// The receipt is the declared MD5 and the size of the request bytes. The
+	// request check above refused bytes with another MD5. Copy it before MD5
+	// and Size take the digest of the merged bytes.
+	sv.Received = UploadReceipt{MD5: sv.MD5, Size: int64(len(data))}
 	sv.Size = mergedDigest.Size
 	sv.Content = key
 	sv.Outputs = outputs.stored

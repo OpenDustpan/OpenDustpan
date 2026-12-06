@@ -1398,6 +1398,9 @@ func (s *Service) Upload(
 	sv.Status = StatusFinalized
 	sv.FinalizedAt = s.clock()
 	sv.Size = body.size
+	// The stored bytes of a plain upload are the request bytes, so the
+	// receipt holds the declared MD5 and the size that was read.
+	sv.Received = UploadReceipt{MD5: sv.MD5, Size: body.size}
 	sv.Content = key
 	sv.Outputs = body.outputs.stored
 	// The bit is read from the streamed document, so Latest answers from the
@@ -2433,6 +2436,16 @@ func (s *Service) copyBlob(
 // confirmRetry answers a retried upload of a finalized version: the same
 // content succeeds without being stored again, other content is denied.
 func (s *Service) confirmRetry(sv StateVersion, content io.Reader) (StateVersion, error) {
+	// A version with a zero receipt, such as a restore, has no upload to
+	// retry. The MD5 and size of the stored content never replace a missing
+	// receipt. Defense in depth: the capability check of the caller denies
+	// such a version too; this check stays so that a new caller cannot skip it.
+	if sv.Received == (UploadReceipt{MD5: [md5.Size]byte{}, Size: 0}) {
+		return StateVersion{}, fmt.Errorf(
+			"%w: state version %s has no upload receipt", ErrUploadDenied, sv.ID,
+		)
+	}
+
 	digest := md5.New() //nolint:gosec // Required by the TFE protocol; integrity only.
 
 	n, err := io.Copy(digest, io.LimitReader(content, s.maxState+1))
@@ -2440,7 +2453,7 @@ func (s *Service) confirmRetry(sv StateVersion, content io.Reader) (StateVersion
 		return StateVersion{}, fmt.Errorf("read retried upload of %s: %w", sv.ID, err)
 	}
 
-	if n != sv.Size || [md5.Size]byte(digest.Sum(nil)) != sv.MD5 {
+	if n != sv.Received.Size || [md5.Size]byte(digest.Sum(nil)) != sv.Received.MD5 {
 		return StateVersion{}, fmt.Errorf(
 			"%w: state version %s is finalized with other content",
 			ErrUploadDenied,
