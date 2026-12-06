@@ -65,11 +65,11 @@ const addressBytesPerUnit = 64
 // moduleCallPrefix is the first part of the address of a module call.
 const moduleCallPrefix = "module."
 
-// The names of the actions of a plan change.
 // maxEchoedActions is the number of actions that an error message repeats.
 // A plan may list many actions, and the message must stay short.
 const maxEchoedActions = 4
 
+// The names of the actions of a plan change.
 const (
 	actionCreate = "create"
 	actionDelete = "delete"
@@ -1712,6 +1712,9 @@ func (b *planBuilder) providerAddress(key string, moduleAddress any) (providerRe
 		prefix = module
 	}
 
+	// Defense in depth: the IsPlanAddress check of the joined address below
+	// is the other layer. This check stays, and does not rely on that one, so
+	// that a new caller cannot skip it.
 	if hasModule && !reviewrequest.IsPlanModuleAddress(prefix) {
 		return providerRef{}, fmt.Errorf(
 			"%w: the module of the provider %s is not valid",

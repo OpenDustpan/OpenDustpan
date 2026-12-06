@@ -2,6 +2,7 @@ package tofuplan_test
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -263,6 +264,32 @@ func TestDecodeModuleProviderThatReadsAResourceDecodes(t *testing.T) {
 	graph := decodePlan(t, plan)
 	if graph.Provable() {
 		t.Fatal("Provable() = true, want false: the provider reads a resource")
+	}
+}
+
+// TestDecodeModuleProviderKeyWithoutModuleReadsAtModuleAddress sends a
+// provider with the key "aws" and the module_address "module.child". The
+// module comes from module_address, so the provider reads the resource of the
+// module and not a resource of the root module.
+func TestDecodeModuleProviderKeyWithoutModuleReadsAtModuleAddress(t *testing.T) {
+	t.Parallel()
+
+	plan := `{"format_version": "1.0", "resource_changes": [
+	{"address": "module.child.aws_instance.a", "mode": "managed", "change": {"actions": ["delete", "create"]}},
+	{"address": "aws_instance.a", "mode": "managed", "change": {"actions": ["no-op"]}}],
+	"configuration": {"provider_config": {"aws": {"module_address": "module.child",
+	"expressions": {"region": {"references": ["aws_instance.a.id"]}}}},
+	"root_module": {"module_calls": {"child": {"module": {"resources": [
+	{"address": "aws_instance.a"}]}}}}}}`
+
+	graph := decodePlan(t, plan)
+
+	if !slices.Contains(graph.Reads(), "module.child.aws_instance.a") {
+		t.Fatalf("Reads() = %v, want the resource of the module", graph.Reads())
+	}
+
+	if slices.Contains(graph.Reads(), "aws_instance.a") {
+		t.Fatalf("Reads() = %v, want no read of the root resource", graph.Reads())
 	}
 }
 
