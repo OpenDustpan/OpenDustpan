@@ -251,11 +251,24 @@ func TestDecodePriorStateLimits(t *testing.T) {
 	t.Run("repeated state dependency of large resources", func(t *testing.T) {
 		t.Parallel()
 
-		// 20 000 instances of a and of b, and 20 entries of b on a. Each
-		// entry would visit 400 000 000 pairs.
+		// 20 000 instances of a and of b, and 20 entries of b on a. The pair
+		// of lists holds 400 000 000 pairs.
 		_, err := tofuplan.Decode(strings.NewReader(repeatedDependencyPlan(20_000, 20)), tofuplan.MaxPlanBytes)
 		if !errors.Is(err, tofuplan.ErrPlanTooLarge) {
 			t.Fatalf("Decode() error = %v, want ErrPlanTooLarge", err)
+		}
+	})
+
+	t.Run("unknown state dependencies of a large resource", func(t *testing.T) {
+		t.Parallel()
+
+		// One resource of 20 000 instances and 20 000 unknown entries. The
+		// readers are marked once, so the result holds the 20 000 instances
+		// as unresolved and is not provable. The work counter of the builder
+		// is checked by TestUnknownStateDependenciesMarkTheReadersOnce.
+		graph := decodePlan(t, unknownDependenciesPlan(20_000, 20_000))
+		if graph.Provable() {
+			t.Fatal("Provable() = true, want false: the owners are unresolved")
 		}
 	})
 }
@@ -368,7 +381,18 @@ func changesPlan(count int) string {
 
 // referencesPlan returns a plan with count references from app to web.
 func referencesPlan(count int) string {
-	refs := strings.TrimSuffix(strings.Repeat(`"aws_instance.web.id",`, count), ",")
+	// The references differ by attribute, so that none is a repeat.
+	var names strings.Builder
+
+	for i := range count {
+		if i > 0 {
+			names.WriteString(",")
+		}
+
+		fmt.Fprintf(&names, `"aws_instance.web.attr%d"`, i)
+	}
+
+	refs := names.String()
 
 	return `{"format_version": "1.0", "resource_changes": [
 		{"address": "aws_instance.web", "mode": "managed", "change": {"actions": ["update"]}},
@@ -425,15 +449,54 @@ func priorInstancesPlan(count int) string {
 }
 
 // stateDependenciesPlan returns a plan whose prior state holds a resource b
-// with count dependency entries on the resource a.
+// with count distinct dependency entries that name no resource.
 func stateDependenciesPlan(count int) string {
-	deps := strings.TrimSuffix(strings.Repeat(`"aws_instance.a",`, count), ",")
+	var names strings.Builder
+
+	for i := range count {
+		if i > 0 {
+			names.WriteString(",")
+		}
+
+		fmt.Fprintf(&names, `"aws_instance.u%d"`, i)
+	}
+
+	deps := names.String()
 
 	return `{"format_version": "1.0", "resource_changes": [
 		{"address": "aws_s3_bucket.logs", "mode": "managed", "change": {"actions": ["update"]}}],
 		"prior_state": {"values": {"root_module": {"resources": [
 		{"address": "aws_instance.a", "instances": [{}]},
 		{"address": "aws_instance.b", "instances": [{"dependencies": [` + deps + `]}]}]}}}}`
+}
+
+// unknownDependenciesPlan returns a plan whose prior state holds one resource
+// with count instances and entries distinct dependency entries that name no
+// resource.
+func unknownDependenciesPlan(count, entries int) string {
+	var inst, deps strings.Builder
+
+	for i := range count {
+		if i > 0 {
+			inst.WriteString(",")
+		}
+
+		fmt.Fprintf(&inst, `{"index_key": %d}`, i)
+	}
+
+	for i := range entries {
+		if i > 0 {
+			deps.WriteString(",")
+		}
+
+		fmt.Fprintf(&deps, `"aws_instance.unknown%d"`, i)
+	}
+
+	return `{"format_version": "1.0", "resource_changes": [
+		{"address": "aws_s3_bucket.logs", "mode": "managed", "change": {"actions": ["update"]}}],
+		"prior_state": {"values": {"root_module": {"resources": [
+		{"address": "aws_instance.b", "instances": [` + inst.String() + `],
+		 "dependencies": [` + deps.String() + `]}]}}}}`
 }
 
 // repeatedDependencyPlan returns a plan whose prior state holds resources a

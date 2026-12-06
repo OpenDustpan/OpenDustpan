@@ -33,6 +33,11 @@ const maxReferences = 100_000
 // maxEdges bounds the dependency edges that Decode records for one plan.
 const maxEdges = 200_000
 
+// maxWork bounds the work of the whole decode. Each loop whose length depends
+// on the input charges the budget before it runs (see charge). The unit is
+// one visit of a reader, an owner, a target or an instance.
+const maxWork = 500_000
+
 // maxPriorInstances bounds the instances of the prior state that Decode
 // records for one plan.
 const maxPriorInstances = 100_000
@@ -86,12 +91,14 @@ type planBuilder struct {
 	instances   map[string][]string
 	instanceSet map[string]struct{}
 	references  int
-	edgeLimit   bool
 
-	// edgeWork counts the pairs of a reader and a target that the edge loops
-	// would visit, including pairs that give an edge that exists already. It
-	// bounds the CPU of the loops, which the count of edges does not.
-	edgeWork int
+	// work counts the visits that the loops of the decoder would make,
+	// including visits that change nothing. It bounds the CPU of the loops,
+	// which the count of edges does not. workLimit is true when a charge
+	// passed maxWork or the edges passed maxEdges; Decode then refuses the
+	// plan.
+	work      int
+	workLimit bool
 
 	// priorInstances counts the instances of the prior state.
 	priorInstances int
@@ -165,9 +172,10 @@ func decodePlanDocument(doc map[string]any) (reviewrequest.PlanGraph, error) {
 		return reviewrequest.PlanGraph{}, err
 	}
 
-	if b.edgeLimit {
-		return reviewrequest.PlanGraph{}, fmt.Errorf("%w: the plan holds more than %d dependency edges",
-			ErrPlanTooLarge, maxEdges)
+	if b.workLimit {
+		return reviewrequest.PlanGraph{}, fmt.Errorf(
+			"%w: the plan needs more than %d units of work or %d dependency edges", ErrPlanTooLarge, maxWork, maxEdges,
+		)
 	}
 
 	if b.references > maxReferences {
@@ -211,9 +219,9 @@ func newPlanBuilder() *planBuilder {
 		instances:   map[string][]string{},
 		instanceSet: map[string]struct{}{},
 		references:  0,
-		edgeLimit:   false,
 
-		edgeWork:       0,
+		work:           0,
+		workLimit:      false,
 		priorInstances: 0,
 	}
 }
@@ -687,34 +695,65 @@ func (b *planBuilder) applyStateDependencies(address string, dependencies []stri
 		readers = []string{address}
 	}
 
-	for _, dependency := range dependencies {
+	unresolved := false
+
+	// A repeated entry adds nothing, so each distinct entry is resolved once.
+	for _, dependency := range uniqueStrings(dependencies) {
 		// A dependency entry counts as a reference. Decode refuses the plan
 		// after the walk, so stop the work here.
-		if b.edgeLimit {
-			return
-		}
-
-		b.references++
-		if b.references > maxReferences {
+		if !b.countReference() {
 			return
 		}
 
 		targets := b.closureTargets(dependency)
 		if len(targets) == 0 {
-			b.addUnresolvedOwners(readers)
+			unresolved = true
 
 			continue
 		}
 
-		b.addEdges(readers, targets)
-
-		for _, target := range targets {
-			// Defense in depth: the edge names the dependency, so the
-			// dependency is a read whether or not the plan changes its
-			// reader. The closure test relies on both.
-			b.addRead(target)
-		}
+		b.addDependencies(readers, targets)
 	}
+
+	// The readers are marked once for each resource, not once for each entry.
+	if unresolved {
+		b.addUnresolvedOwners(readers)
+	}
+}
+
+// uniqueStrings returns the values of list once each, in the order of the
+// first use. It allocates only for a list with a repeat.
+func uniqueStrings(list []string) []string {
+	if len(list) <= 1 {
+		return list
+	}
+
+	seen := make(map[string]struct{}, len(list))
+	result := make([]string, 0, len(list))
+
+	for _, value := range list {
+		if _, ok := seen[value]; ok {
+			continue
+		}
+
+		seen[value] = struct{}{}
+		result = append(result, value)
+	}
+
+	return result
+}
+
+// countReference counts one configuration reference. It returns false when the
+// work budget is spent or the plan holds too many references; the caller then
+// stops, and Decode refuses the plan after the walk.
+func (b *planBuilder) countReference() bool {
+	if b.workLimit {
+		return false
+	}
+
+	b.references++
+
+	return b.references <= maxReferences
 }
 
 // registerConfiguration records the address of each resource and module call
@@ -916,16 +955,12 @@ func (b *planBuilder) applyConfigurationResource(prefix string, resource map[str
 	}
 
 	references, ok := collectReferences(resource["expressions"], 0)
-	if !ok {
-		b.addUnresolvedOwners(owners)
-
-		return nil
-	}
+	unresolved := !ok
 
 	for _, key := range []string{"count_expression", "for_each_expression"} {
 		more, moreOK := collectReferences(resource[key], 0)
 		if !moreOK {
-			b.addUnresolvedOwners(owners)
+			unresolved = true
 
 			continue
 		}
@@ -933,16 +968,16 @@ func (b *planBuilder) applyConfigurationResource(prefix string, resource map[str
 		references = append(references, more...)
 	}
 
-	b.applyReferences(prefix, owners, references)
-
-	dependsOn, ok := stringList(resource["depends_on"])
-	if !ok {
-		b.addUnresolvedOwners(owners)
-
-		return nil
+	dependsOn, dependsOK := stringList(resource["depends_on"])
+	if !dependsOK {
+		unresolved = true
 	}
 
-	b.applyReferences(prefix, owners, dependsOn)
+	// The owners are marked once for each resource, not once for each
+	// reference or each failed part.
+	if b.applyReferences(prefix, owners, append(references, dependsOn...)) || unresolved {
+		b.addUnresolvedOwners(owners)
+	}
 
 	return nil
 }
@@ -1023,58 +1058,48 @@ func (b *planBuilder) applyOutputs(prefix string, outputs map[string]any) error 
 	return nil
 }
 
-// applyReferences resolves each reference and adds an edge from each owner to
-// its target, and the read of the target. prefix is the module that holds the
-// expression; a relative reference names a resource of that module.
-func (b *planBuilder) applyReferences(prefix string, owners, references []string) {
-	for _, reference := range references {
-		b.applyReference(prefix, owners, reference)
+// applyReferences resolves each distinct reference and adds an edge from each
+// owner to its target, and the read of the target. prefix is the module that
+// holds the expression; a relative reference names a resource of that module.
+// It returns true when a reference is unresolved; the caller then marks the
+// owners once.
+func (b *planBuilder) applyReferences(prefix string, owners, references []string) bool {
+	unresolved := false
+
+	for _, reference := range uniqueStrings(references) {
+		if !b.countReference() {
+			return unresolved
+		}
+
+		if b.applyReference(prefix, owners, reference) {
+			unresolved = true
+		}
 	}
+
+	return unresolved
 }
 
-// applyReference resolves one reference.
-func (b *planBuilder) applyReference(prefix string, owners []string, reference string) {
-	if b.edgeLimit {
-		return
-	}
-
-	b.references++
-	if b.references > maxReferences {
-		// Decode refuses the plan after the walk. Stop the work here so that
-		// a plan with many references costs no more CPU.
-		return
-	}
-
+// applyReference resolves one reference. It returns true when the decoder
+// cannot resolve it.
+func (b *planBuilder) applyReference(prefix string, owners []string, reference string) bool {
 	target, state := resolveReference(reference)
 
 	if state == referenceIgnored {
-		return
+		return false
 	}
 
 	if state == referenceUnresolved {
-		for _, owner := range owners {
-			b.addUnresolved(owner)
-		}
-
-		return
+		return true
 	}
 
-	target = joinPlanPrefix(prefix, target)
-
-	targets := b.closureTargets(target)
+	targets := b.closureTargets(joinPlanPrefix(prefix, target))
 	if len(targets) == 0 {
-		for _, owner := range owners {
-			b.addUnresolved(owner)
-		}
-
-		return
+		return true
 	}
 
-	b.addEdges(owners, targets)
+	b.addDependencies(owners, targets)
 
-	for _, instance := range targets {
-		b.addRead(instance)
-	}
+	return false
 }
 
 // closureTargets returns the addresses that one resolved reference target
@@ -1170,19 +1195,30 @@ func (b *planBuilder) addRead(address string) {
 	b.reads[address] = struct{}{}
 }
 
-// addEdges records an edge from each reader to each target, except a reader
-// that is the target. It charges len(readers) x len(targets) against the edge
-// work budget before the loop, and sets edgeLimit without a loop when the
-// charge passes the budget.
-func (b *planBuilder) addEdges(readers, targets []string) {
-	if b.edgeLimit {
-		return
+// charge adds n visits to the work budget of the decode. It returns false,
+// and sets workLimit, when the budget is spent. Each loop whose length depends
+// on the input charges before it runs and stops when charge returns false.
+func (b *planBuilder) charge(n int) bool {
+	if b.workLimit {
+		return false
 	}
 
-	b.edgeWork += len(readers) * len(targets)
-	if b.edgeWork > maxEdges {
-		b.edgeLimit = true
+	b.work += n
+	if b.work > maxWork {
+		b.workLimit = true
 
+		return false
+	}
+
+	return true
+}
+
+// addDependencies records an edge from each reader to each target, except a
+// reader that is the target, and the read of each target. The edge loop
+// charges len(readers) x len(targets), and the read loop charges
+// len(targets), before it runs.
+func (b *planBuilder) addDependencies(readers, targets []string) {
+	if !b.charge(len(readers)*len(targets) + len(targets)) {
 		return
 	}
 
@@ -1192,13 +1228,18 @@ func (b *planBuilder) addEdges(readers, targets []string) {
 				b.addEdge(reviewrequest.Edge{From: reader, To: target})
 			}
 		}
+
+		// Defense in depth: the edge names the dependency, so the dependency
+		// is a read whether or not the plan changes its reader. The closure
+		// test relies on both.
+		b.addRead(target)
 	}
 }
 
 // addEdge records one dependency edge.
 func (b *planBuilder) addEdge(edge reviewrequest.Edge) {
 	if len(b.edges) >= maxEdges {
-		b.edgeLimit = true
+		b.workLimit = true
 
 		return
 	}
@@ -1206,8 +1247,13 @@ func (b *planBuilder) addEdge(edge reviewrequest.Edge) {
 	b.edges[edge] = struct{}{}
 }
 
-// addUnresolved records each owner as unresolved.
+// addUnresolvedOwners records each owner as unresolved. It charges
+// len(owners) before the loop.
 func (b *planBuilder) addUnresolvedOwners(owners []string) {
+	if !b.charge(len(owners)) {
+		return
+	}
+
 	for _, owner := range owners {
 		b.addUnresolved(owner)
 	}
