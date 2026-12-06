@@ -53,10 +53,15 @@ const (
 	TableDurableSteps      = "durable_steps"
 	TableDurableSchedules  = "durable_schedules"
 	TableSignInFailures    = "sign_in_failures"
-	TableAuditChainCheck   = "audit_chain_check"
-	TableAuditChainMark    = "audit_chain_mark"
-	TableNameLocks         = "name_locks"
-	TableNameLockKey       = "name_lock_key"
+	// TableTOTPAttempts holds the reservations of the TOTP attempts of the
+	// step-up. A backup leaves it out and a restore keeps the live rows: the
+	// lock is on the factor row, and a restore that replaces access carries
+	// the live lock of each person into the restored factor rows.
+	TableTOTPAttempts    = "mfa_totp_attempts"
+	TableAuditChainCheck = "audit_chain_check"
+	TableAuditChainMark  = "audit_chain_mark"
+	TableNameLocks       = "name_locks"
+	TableNameLockKey     = "name_lock_key"
 	// TableUsedTickets holds the records of the CAS tickets that a server used.
 	// A restore keeps the live rows: a backup that brought back older rows
 	// would let a ticket that a server used after the backup work again.
@@ -86,7 +91,15 @@ const (
 	TableIdempotencyServerKey = "idempotency_server_key"
 	TableJobTokens            = "job_tokens"
 	TableLocalUserResets      = "local_user_resets"
-	TablePasskeyChallenges    = "passkey_challenges"
+	// TableMFAPendingSignIns holds the pending sign-ins that wait for a
+	// second factor. A row lives for minutes, so a backup leaves it out and a
+	// restore cancels each pending sign-in.
+	TableMFAPendingSignIns = "mfa_pending_sign_ins"
+	// TableMFARecoveryCodes holds the digests of the recovery codes. A backup
+	// leaves it out: a restore of an older backup must not make a used code
+	// valid again. A restore that replaces access leaves it empty.
+	TableMFARecoveryCodes  = "mfa_recovery_codes"
+	TablePasskeyChallenges = "passkey_challenges"
 	// TableProfileOpenSessions holds the open sessions of profiles: each row
 	// holds a result that is sealed with the data key of a profile and that
 	// ends within hours. A backup leaves it out and a restore empties it.
@@ -129,6 +142,13 @@ const (
 	// check, so a restore keeps the live rows and a backup leaves them out.
 	TableStoreChecks = "store_checks"
 )
+
+// TableTOTPFactors holds the TOTP factor of each person: the sealed secret,
+// the last accepted time step and the lock state. A row names a principal by
+// a foreign key and is a credential of that principal, so the table is one of
+// AccessTables and moves with the principals table: a restore without
+// server:restore-access never brings in a factor.
+const TableTOTPFactors = "mfa_totp_factors"
 
 // Tables lists every table that an export covers, in foreign-key order, so an
 // import can load parents before children. Both dialects share the table
@@ -222,6 +242,7 @@ var Tables = []string{
 	TableLocalUsers,
 	TableSessionGenerations,
 	TablePasskeys,
+	TableTOTPFactors,
 	"saved_views",
 	"drift_results",
 	"unit_settings",
