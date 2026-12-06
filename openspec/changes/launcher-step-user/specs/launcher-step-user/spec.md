@@ -218,11 +218,11 @@ With a separate step user, every kill of a step group SHALL go through a child w
 
 #### Scenario: group kill before the reap
 - **WHEN** a step process ends and its group has a process that is still running
-- **THEN** the launcher peeks with `WNOWAIT` and keeps the step process as a zombie, kills the group, and then reaps the step process
+- **THEN** the launcher waits for the end with the pidfd of the step process, which does not reap it, keeps the step process as a zombie, kills the group, and then reaps the step process
 
 #### Scenario: group kill of a running step
 - **WHEN** a step still runs at a timeout, a cancel, a stop signal, the grace kill, the end of the context, a lost claim or `checkStarted`
-- **THEN** the unreaped leader keeps the PGID, and the launcher kills the group directly, with no `waitid` and no reap before the kill
+- **THEN** the unreaped leader keeps the PGID, and the launcher kills the group directly, with no wait and no reap before the kill
 
 #### Scenario: timeout of a step of the step user
 - **WHEN** a step of the step user `3000:3000` runs past its timeout
