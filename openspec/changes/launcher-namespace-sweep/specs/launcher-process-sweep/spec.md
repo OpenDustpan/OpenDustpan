@@ -64,15 +64,19 @@ Every kill site of a step SHALL use one group kill path. The kill sites are end 
 
 ### Requirement: Group kill before the reap
 
-The launcher SHALL do each group kill of a step before it reaps the step command. It SHALL peek the end with `waitid(P_PID, pid, WEXITED|WNOWAIT)`, then do the group kill, then reap the command. The zombie keeps its process ID, so the process group ID cannot be used again before the kill. This order SHALL apply with and without a step user.
+The launcher SHALL never reap the step process before the group kill. At a site where the step still runs, the launcher SHALL kill the group directly, with no wait first. Only at the end-of-step site SHALL the launcher peek with `waitid(P_PID, pid, WEXITED|WNOWAIT)`, kill the group, then reap. This rule SHALL apply with and without a step user. One reaper SHALL replace the `cmd.Wait` goroutine, and no second reaper SHALL exist.
 
 #### Scenario: process group ID kept until the kill
 - **WHEN** the step command ends while a process of its group still runs
-- **THEN** the launcher peeks the end with `WNOWAIT`, and does the group kill while the command is a zombie. It reaps the command after the kill
+- **THEN** the launcher peeks the end with `WNOWAIT`, and does the group kill while the command is a zombie. The zombie keeps its process ID, so the process group ID cannot be used again before the kill. It reaps the command after the kill
+
+#### Scenario: group kill of a running step
+- **WHEN** a step still runs at a timeout, a cancel, a stop signal, the grace kill, the end of the context, a lost claim or `checkStarted`
+- **THEN** the unreaped leader keeps the PGID, and the launcher kills the group directly, with no `waitid` and no reap before the kill
 
 #### Scenario: same order through the step-user child (part 2)
 - **WHEN** a step of a separate step user ends
-- **THEN** the order is the peek with `WNOWAIT`, then `group <pgid> KILL` through `dustpan-step-child`, then the reap
+- **THEN** the order is the peek with `WNOWAIT`, then `group <pgid> KILL` through `dustpan-step-child`, then the reap after the child ends
 
 ### Requirement: Capability rule of the launcher
 
