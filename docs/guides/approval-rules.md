@@ -338,7 +338,7 @@ session with a recent sign-in. An access token gets 403
 `mfa.fresh-step-required`. The change writes one audit entry with the old and
 the new value.
 
-- `opendustpan dev` has a console sign-in. Its only sign-in method is the link
+- `opendustpan dev` has a console sign-in. Its built-in sign-in method is the link
   that it prints with `--console-dir` on the first start of its directory, on a
   terminal. The link works one time, for 10 minutes. Sign in with it and send
   the change from that session. After a restart there is no link, and the
