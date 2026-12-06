@@ -2,6 +2,7 @@ package jobstore_test
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -446,7 +447,7 @@ func TestKeyExpiredEntriesRefusesNoEntry(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			got, err := jobstore.BuildKeyExpiredEntries(tt.entries, &old, clock)
+			got, err := jobstore.BuildKeyExpiredEntries(tt.entries, &old, old.Spec.Unit, clock)
 			if !errors.Is(err, audit.ErrInvalidEntry) {
 				t.Fatalf("BuildKeyExpiredEntries(%s) = %v, %v; want ErrInvalidEntry", tt.name, got, err)
 			}
@@ -503,5 +504,38 @@ func TestCreateKeyRetentionLostClear(t *testing.T) {
 
 	if _, ok, getErr := tx.Job(t.Context(), j.ID); getErr != nil || ok {
 		t.Fatalf("Create stored job %s: ok %t, error %v; want no job", j.ID, ok, getErr)
+	}
+}
+
+// TestKeyExpiredEntryNamesBothUnits proves that the entry of the clear names
+// the unit of the old job in its object and the unit of the new start in its
+// reason, and that the actor and the old job are those the entry must name.
+func TestKeyExpiredEntryNamesBothUnits(t *testing.T) {
+	t.Parallel()
+
+	clock := time.UnixMilli(testClockMs).UTC()
+	oldUnit := testUnit(t)
+	old := testJob(oldUnit, clock)
+
+	newUnit, err := identity.UnitObject("opentofu", testNamespace, "other")
+	if err != nil {
+		t.Fatalf("unit object: %v", err)
+	}
+
+	newUnit = newUnit.WithUnitID("unit-other")
+
+	start := startEntry(newUnit, clock)
+
+	got, err := jobstore.BuildKeyExpiredEntries([]audit.Entry{start}, &old, newUnit, clock)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("BuildKeyExpiredEntries = %v, %v; want one entry", got, err)
+	}
+
+	if got[0].Object != oldUnit.String() || got[0].Subject != "alice" || got[0].JobID != string(old.ID) {
+		t.Fatalf("entry = %+v, want the old unit, the principal and the old job", got[0])
+	}
+
+	if !strings.Contains(got[0].Reason, "unit "+newUnit.String()) {
+		t.Fatalf("reason %q does not name the new unit %s", got[0].Reason, newUnit)
 	}
 }

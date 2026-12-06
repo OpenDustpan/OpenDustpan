@@ -809,7 +809,7 @@ func (s *Store) sameKey(ctx context.Context, tx Tx, j *job.Job, now time.Time,
 	}
 
 	if expired {
-		return noJob(), false, clearExpiredKey(ctx, tx, &first, now, e)
+		return noJob(), false, clearExpiredKey(ctx, tx, expiredKey{old: &first, newUnit: j.Spec.Unit}, now, e)
 	}
 
 	same, err := sameSpec(&first.Spec, &j.Spec)
@@ -827,11 +827,23 @@ func (s *Store) sameKey(ctx context.Context, tx Tx, j *job.Job, now time.Time,
 	return first, true, nil
 }
 
+// expiredKey is the expired job that holds a key and the unit of the new
+// start that uses the key.
+type expiredKey struct {
+	old     *job.Job
+	newUnit identity.Object
+}
+
 // clearExpiredKey clears the key of the expired job old in the transaction tx
-// and appends the audit entry of the clear. It returns ErrKeyIndex when the
+// and appends the audit entry of the clear. The entry names the unit of old
+// and newUnit, the unit of the new start. The two units may differ: the key
+// belongs to the principal of the start, so the clear needs no check on the
+// unit of old. It returns ErrKeyIndex when the
 // clear found a newer version of the old row: another start took the key, and
 // Create runs again and reads the new job.
-func clearExpiredKey(ctx context.Context, tx Tx, old *job.Job, now time.Time, e []audit.Entry) error {
+func clearExpiredKey(ctx context.Context, tx Tx, c expiredKey, now time.Time, e []audit.Entry) error {
+	old, newUnit := c.old, c.newUnit
+
 	// Defense in depth: the caller gives the entries too; this check stays so
 	// that a new caller cannot clear a key without a record.
 	if len(e) == 0 {
@@ -842,7 +854,7 @@ func clearExpiredKey(ctx context.Context, tx Tx, old *job.Job, now time.Time, e 
 		)
 	}
 
-	entries, err := keyExpiredEntries(e, old, now)
+	entries, err := keyExpiredEntries(e, old, newUnit, now)
 	if err != nil {
 		return err
 	}
@@ -871,10 +883,11 @@ func clearExpiredKey(ctx context.Context, tx Tx, old *job.Job, now time.Time, e 
 
 // keyExpiredEntries returns the audit entry of the clear of the key of the
 // expired job old: it has the actor fields of the entry of the new start, the
-// unit and the ID of old, and the reason for the clear. It returns
+// unit of old, the ID of old, and the reason for the clear, which names the
+// unit of the new start. It returns
 // audit.ErrInvalidEntry when the start gives no entry, so that a caller that
 // clears a key cannot write no record.
-func keyExpiredEntries(e []audit.Entry, old *job.Job, now time.Time) ([]audit.Entry, error) {
+func keyExpiredEntries(e []audit.Entry, old *job.Job, newUnit identity.Object, now time.Time) ([]audit.Entry, error) {
 	// Defense in depth: clearExpiredKey refuses a start with no entry too;
 	// this check stays so that a new caller cannot clear a key with no
 	// record.
@@ -914,8 +927,11 @@ func keyExpiredEntries(e []audit.Entry, old *job.Job, now time.Time) ([]audit.En
 		FenceVersion:  0,
 		PrincipalKind: start.PrincipalKind,
 		JobID:         string(old.ID),
-		Reason:        fmt.Sprintf("the idempotency key of job %s is older than the key retention", old.ID),
-		Origin:        nil,
+		Reason: fmt.Sprintf(
+			"the idempotency key of job %s on unit %s is older than the key retention; the new start is on unit %s",
+			old.ID, unit, newUnit,
+		),
+		Origin: nil,
 	}
 
 	return []audit.Entry{entry}, nil

@@ -36,6 +36,35 @@ of the first request. The answer does not show the key. To start the other reque
 
 The retention is 24 hours. This version has no setting for it.
 
+## A key that names a job on another unit
+
+A key belongs to the caller and to the namespace. It does not belong to a
+unit. After 24 hours, a start on unit B can take a key that names a job on
+unit A of the same namespace. Within the 24 hours, the same key with a start
+on another unit fails with 422 and the code `request.idempotency-key-reused`.
+
+When the server takes the expired key, it takes the key from the old job. The
+server writes no check of the permissions on unit A for this change. The reason
+is that the server stores the key with the name of the caller. The old job is
+a job that the same caller started with this key, and the caller holds the
+permission for the new start on unit B. The change removes the key and adds 1
+to the version of the old job. It changes no other field.
+
+The audit entry `job:key-expired` names these facts:
+
+| Field | Value |
+| --- | --- |
+| Object | The unit of the old job (unit A). |
+| Job | The old job. |
+| Subject | The caller that sent the new start. |
+| Reason | The old job, its unit, and the unit of the new start (unit B). |
+
+Another caller that sends the same key string gets another key. The server
+does not touch the job of the first caller.
+
+If the clear fails, the start fails and the old job keeps its key. Send the
+start again with the same key.
+
 ## Related
 
 - [Jobs API](jobs-api.md)
