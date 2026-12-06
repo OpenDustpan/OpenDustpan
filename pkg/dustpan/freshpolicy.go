@@ -3,7 +3,6 @@ package dustpan
 import (
 	"context"
 	"fmt"
-	"strconv"
 
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/setting"
@@ -33,7 +32,11 @@ func freshPolicyOf(cfg *settings) freshstep.SettingPolicy {
 			return false, fmt.Errorf("read the fresh authentication setting: %w", err)
 		}
 
-		on, err := strconv.ParseBool(item.Value)
+		// Defense in depth: the setting service refuses a write of a value that
+		// is not "true" or "false". This read stays strict, so that a restored
+		// row or a row of another version with "0", "F" or "FALSE" requires
+		// the step and does not turn it off.
+		on, err := setting.FreshAuthOn(item.Value)
 		if err != nil {
 			return false, fmt.Errorf("read the fresh authentication setting: %w", err)
 		}

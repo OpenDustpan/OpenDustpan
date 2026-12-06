@@ -147,7 +147,14 @@ func seedPasskey(ctx context.Context, st namespace.Store, in *passkeySeed) error
 		return fmt.Errorf("relying party: %w", err)
 	}
 
-	svc, err := mfasvc.New(mfasvc.Config{Store: rows, RP: rp, Audit: rows, Now: nil, Log: slog.Default()})
+	// The seed writes the passkey straight to the store of the test, with no
+	// console session, so its fresh check passes. The server builds its own
+	// service with the real check.
+	seedFresh := func(context.Context) error { return nil }
+
+	svc, err := mfasvc.New(mfasvc.Config{
+		Store: rows, RP: rp, Audit: rows, Fresh: seedFresh, Now: nil, Log: slog.Default(),
+	})
 	if err != nil {
 		return fmt.Errorf("passkey service: %w", err)
 	}

@@ -688,7 +688,7 @@ func TestPasskeySignInChallengeCap(t *testing.T) {
 			}
 
 			svc, err := mfasvc.New(mfasvc.Config{
-				Store: capped, RP: rp, Audit: st, Now: nil, Log: slog.New(slog.DiscardHandler),
+				Store: capped, RP: rp, Audit: st, Fresh: serviceFresh, Now: nil, Log: slog.New(slog.DiscardHandler),
 			})
 			if err != nil {
 				t.Fatalf("passkey service: %v", err)

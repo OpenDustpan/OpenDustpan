@@ -1,10 +1,10 @@
 package dustpan
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"strings"
-	"time"
 
 	"opendustpan.org/opendustpan/internal/authgate"
 	"opendustpan.org/opendustpan/internal/mfasvc"
@@ -38,18 +38,34 @@ func watchBreakGlass(svc *mfasvc.Service, store namespace.Store, log *slog.Logge
 	svc.WatchBreakGlass(principals, counter)
 }
 
+// factorFreshCheck returns the fresh check of a factor change: the context
+// carries a console session whose sign-in is inside the token freshness
+// window of the session policy. It does not ask the setting freshAuthEnabled,
+// so the setting never turns off the step of a factor change.
+func factorFreshCheck(cfg *settings) (mfasvc.FreshCheck, error) {
+	policies, err := newSessionPolicyService(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("passkey freshness: %w", err)
+	}
+
+	check := tokenFreshCheck(policies, cfg.now, cfg.logger)
+
+	return func(ctx context.Context) error { return check(ctx, "") }, nil
+}
+
 // newPasskeyService builds the service of the passkeys on the namespace
 // store when that store also holds passkeys. The relying party ID and the
-// origin come from publicURL, the external URL of the server. The entries of
-// the changes and of the refusals go to entries, in the scope of the
-// installation.
+// origin come from publicURL, the external URL of the server. base gives the
+// audit log of the changes and of the refusals (in the scope of the
+// installation), the fresh check of a factor change and the clock; the
+// function sets its store, its relying party and log.
 //
 // A public URL that cannot give a relying party is not a start-up error: the
 // server runs as before, with no passkey route, and the log line names the
 // reason. A browser runs a passkey ceremony only in a secure context, so the
 // URL is https, or http on localhost.
 func newPasskeyService(
-	store namespace.Store, publicURL string, entries mfasvc.Auditor, now func() time.Time, log *slog.Logger,
+	store namespace.Store, publicURL string, base mfasvc.Config, log *slog.Logger,
 ) (passkeyWiring, error) {
 	none := passkeyWiring{service: nil}
 
@@ -74,7 +90,9 @@ func newPasskeyService(
 		return none, nil
 	}
 
-	svc, err := mfasvc.New(mfasvc.Config{Store: passkeys, RP: rp, Audit: entries, Now: now, Log: log})
+	base.Store, base.RP, base.Log = passkeys, rp, log
+
+	svc, err := mfasvc.New(base)
 	if err != nil {
 		return none, fmt.Errorf("passkeys: %w", err)
 	}

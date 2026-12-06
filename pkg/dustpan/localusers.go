@@ -65,7 +65,14 @@ func newServerExtras(cfg *settings, deps installationDeps, principals *principal
 		}
 	}
 
-	passkeys, err := newPasskeyService(cfg.namespaceStore, cfg.publicURL, serverAudit, cfg.now, cfg.logger)
+	fresh, err := factorFreshCheck(cfg)
+	if err != nil {
+		return none, err
+	}
+
+	passkeys, err := newPasskeyService(cfg.namespaceStore, cfg.publicURL, mfasvc.Config{
+		Store: nil, RP: nil, Audit: serverAudit, Fresh: fresh, Now: cfg.now, Log: nil,
+	}, cfg.logger)
 	if err != nil {
 		return none, err
 	}

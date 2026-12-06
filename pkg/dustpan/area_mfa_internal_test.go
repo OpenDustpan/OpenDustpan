@@ -2,12 +2,14 @@ package dustpan
 
 import (
 	"bytes"
+	"context"
 	"log/slog"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/mfasvc"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -47,7 +49,11 @@ func (tc passkeyWiringCase) run(t *testing.T, st *sqlite.Store) {
 
 	log := slog.New(slog.NewTextHandler(&out, nil))
 
-	got, err := newPasskeyService(store, tc.url, st, time.Now, log)
+	refuse := func(context.Context) error { return errTokenFreshStep }
+
+	got, err := newPasskeyService(store, tc.url, mfasvc.Config{
+		Store: nil, RP: nil, Audit: st, Fresh: refuse, Now: time.Now, Log: nil,
+	}, log)
 	if err != nil {
 		t.Fatalf("newPasskeyService: %v", err)
 	}

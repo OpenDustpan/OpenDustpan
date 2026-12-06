@@ -322,3 +322,33 @@ func (h *Handler) fresh(action identity.Action, serve RouteHandler) RouteHandler
 		serve(w, r, p, obj)
 	}
 }
+
+// freshFactor wraps the change or the reset of a sign-in factor (a passkey, a
+// password reset). It asks for a fresh authentication as fresh does, but it
+// does not ask the policy: the setting freshAuthEnabled does not turn off the
+// step of a factor change. A request with no console session gets 403 with
+// the error code mfa.fresh-step-required, and a session with an old sign-in
+// gets the same 403 with the path of a new sign-in. Each refusal writes one
+// failure entry for action on the object, best effort.
+func (h *Handler) freshFactor(action identity.Action, serve RouteHandler) RouteHandler {
+	return func(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
+		ctx := h.withFreshness(r.Context())
+
+		r = r.WithContext(ctx)
+
+		// Defense in depth: the passkey service checks the sign-in age of the
+		// session too, and the handlers behind this wrapper check the session
+		// of a person. This check stays so that a stolen session with an old
+		// sign-in never reaches a factor change, whatever the setting says.
+		if err := h.checkSignInFreshness(r); err != nil {
+			h.appendObjectChange(r, p, obj, serverChange{
+				at: h.now(), action: action, object: obj.String(), outcome: audit.OutcomeFailure,
+			})
+			h.writeError(ctx, w, err)
+
+			return
+		}
+
+		serve(w, r, p, obj)
+	}
+}

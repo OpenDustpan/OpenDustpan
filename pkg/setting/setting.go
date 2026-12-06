@@ -373,6 +373,25 @@ const SettingFreshAuthEnabled = "freshAuthEnabled"
 // valueFalse is the stored text of a bool setting that is off.
 const valueFalse = "false"
 
+// valueTrue is the stored text of a bool setting that is on.
+const valueTrue = "true"
+
+// FreshAuthOn reads a value of freshAuthEnabled. Only the exact texts "true"
+// and "false" are values. Each other text, for example "0", "F", "FALSE" or a
+// value of a restored row that another version wrote, returns an error that
+// wraps ErrInvalidValue. A caller treats the error as on: the step is
+// required.
+func FreshAuthOn(value string) (bool, error) {
+	switch value {
+	case valueTrue:
+		return true, nil
+	case valueFalse:
+		return false, nil
+	default:
+		return true, keyError(ErrInvalidValue, SettingFreshAuthEnabled, "the value is not true or false")
+	}
+}
+
 // FreshAuthEnabledDeclaration returns the declaration of freshAuthEnabled. Its
 // effective default is false. A change from on to off is a weaker change, and
 // the change needs a fresh step while the setting is on. A change from off to
@@ -381,9 +400,15 @@ func FreshAuthEnabledDeclaration() Declaration {
 	return Declaration{
 		Key: SettingFreshAuthEnabled, Level: LevelInstallation, Kind: KindBool, Default: valueFalse,
 		Secret: false, Database: true, StaticCredentialHost: false, Apply: ApplyLive, Check: nil,
-		// Fail closed: a value other than "false" counts as on, so the change to
-		// "false" is a weaker change.
-		ReducesSecurity: func(old, next string) bool { return old != valueFalse && next == valueFalse },
+		// Fail closed: the values are read as FreshAuthOn reads them. A value
+		// that is not "true" or "false" counts as on, so only a change from
+		// such a value or from "true" to exactly "false" is a weaker change.
+		ReducesSecurity: func(old, next string) bool {
+			oldOn, oldErr := FreshAuthOn(old)
+			nextOn, nextErr := FreshAuthOn(next)
+
+			return (oldErr != nil || oldOn) && nextErr == nil && !nextOn
+		},
 		Doc: "Ask a person for a fresh authentication at each step of the fresh-authentication window. " +
 			"Off lets an access token with the grant approve a destroy and make a setting weaker.",
 	}

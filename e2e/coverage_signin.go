@@ -184,7 +184,11 @@ func coveragePasskeys(tb testing.TB, st *sqlite.Store) *mfasvc.Service {
 		tb.Fatalf("relying party: %v", err)
 	}
 
-	svc, err := mfasvc.New(mfasvc.Config{Store: st, RP: rp, Audit: st, Now: nil, Log: nil})
+	// The route table needs only the service. Its fresh check refuses each
+	// factor change.
+	refuse := func(context.Context) error { return mfasvc.ErrFreshStepRequired }
+
+	svc, err := mfasvc.New(mfasvc.Config{Store: st, RP: rp, Audit: st, Fresh: refuse, Now: nil, Log: nil})
 	if err != nil {
 		tb.Fatalf("passkey service: %v", err)
 	}

@@ -44,7 +44,7 @@ func newRoutePasskeys(t *testing.T, st *sqlite.Store) *mfasvc.Service {
 	}
 
 	svc, err := mfasvc.New(mfasvc.Config{
-		Store: st, RP: rp, Audit: st, Now: nil, Log: slog.New(slog.DiscardHandler),
+		Store: st, RP: rp, Audit: st, Fresh: serviceFresh, Now: nil, Log: slog.New(slog.DiscardHandler),
 	})
 	if err != nil {
 		t.Fatalf("passkey service: %v", err)
@@ -52,6 +52,11 @@ func newRoutePasskeys(t *testing.T, st *sqlite.Store) *mfasvc.Service {
 
 	return svc
 }
+
+// serviceFresh is the fresh check of the passkey service of the route tests.
+// It passes each call, so these tests see the check of the HTTP adapter
+// alone. The mfasvc tests cover the check of the service.
+func serviceFresh(context.Context) error { return nil }
 
 // passkeyDoc is the body of a passkey.
 type passkeyDoc struct {
@@ -674,6 +679,7 @@ func TestPasskeyErrorAnswers(t *testing.T) {
 		status  int
 		errCode string
 	}{
+		{"no fresh sign-in", mfasvc.ErrFreshStepRequired, "begin", http.StatusForbidden, errcode.MFAFreshStepRequired},
 		{"wrong person", mfa.ErrWrongPerson, "finish", http.StatusForbidden, errcode.MFACeremonyWrongPerson},
 		{"verification", mfa.ErrVerification, "finish", http.StatusBadRequest, errcode.MFACeremonyFailed},
 		{"limit", mfa.ErrLimit, "begin", http.StatusConflict, errcode.MFAKeyLimit},
