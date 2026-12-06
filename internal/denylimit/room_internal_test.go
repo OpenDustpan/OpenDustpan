@@ -102,7 +102,12 @@ func TestReleaseOfASweptClientKeyDoesNotCountInTheAggregateOfAPrincipal(t *testi
 
 	l.Release(key("client"), client)
 
-	if got := l.keys[aggregateKey(text)].suppressed; got != 0 {
+	aggregate := l.keys[aggregateKey(text)]
+	if aggregate == nil {
+		t.Fatal("the release removed the aggregate key of the principal")
+	}
+
+	if got := aggregate.suppressed; got != 0 {
 		t.Fatalf("aggregate of the principal counted %d after the release of a swept client key, want 0", got)
 	}
 }
