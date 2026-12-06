@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"opendustpan.org/opendustpan/internal/pgtest"
 	"opendustpan.org/opendustpan/internal/store/postgres"
 )
 
@@ -53,15 +54,9 @@ func newSchema(t *testing.T) string {
 	q.Set("search_path", name)
 	u.RawQuery = q.Encode()
 
-	t.Cleanup(func() {
-		// The store keeps its control tables in a second schema, <name>_control.
-		for _, schema := range []string{name, name + "_control"} {
-			drop := "DROP SCHEMA IF EXISTS " + pgx.Identifier{schema}.Sanitize() + " CASCADE"
-			if dropErr := execSQL(context.Background(), base, drop); dropErr != nil {
-				t.Errorf("drop schema %s: %v", schema, dropErr)
-			}
-		}
-	})
+	// The cleanup drops the tables one at a time, then the schema and the
+	// control schema <name>_control of the store.
+	pgtest.DropSchemaAtCleanup(t, base, name)
 
 	return u.String()
 }

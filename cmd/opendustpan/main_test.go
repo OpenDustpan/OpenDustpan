@@ -702,6 +702,60 @@ func TestServeSizeFlagDefaults(t *testing.T) {
 	}
 }
 
+// TestServeRefusesNegativePluginSpools proves the start check of serve and of
+// dev: a negative --max-plugin-spools is refused with the error that names the
+// setting, and 0 (the default) and a positive value pass. It fails when the
+// check is removed.
+func TestServeRefusesNegativePluginSpools(t *testing.T) {
+	t.Parallel()
+
+	for _, value := range []string{"-1", "-9223372036854775808"} {
+		var f serveFlags
+
+		fs := newTestFlagSet(&f)
+		if err := fs.Parse([]string{"--max-plugin-spools=" + value}); err != nil {
+			t.Fatalf("parse %s: %v", value, err)
+		}
+
+		if err := f.check(); !errors.Is(err, errPluginSpools) {
+			t.Fatalf("serve check with --max-plugin-spools=%s = %v, want errPluginSpools", value, err)
+		}
+
+		var d devFlags
+
+		d.listen, d.logLevel, d.logFormat, d.pluginSpools = "127.0.0.1:0", f.logLevel, f.logFormat, f.maxPluginSpools
+
+		if err := d.check(); !errors.Is(err, errPluginSpools) {
+			t.Fatalf("dev check with --max-plugin-spools=%s = %v, want errPluginSpools", value, err)
+		}
+	}
+
+	// The negative delta cutoff check is in the same function (checkCountFlags),
+	// so a separate row proves that this check refuses on its own.
+	var cutoff serveFlags
+
+	if err := newTestFlagSet(&cutoff).Parse([]string{"--checkpoint-delta-cutoff=-1"}); err != nil {
+		t.Fatalf("parse the delta cutoff: %v", err)
+	}
+
+	if err := cutoff.check(); !errors.Is(err, errDeltaCutoff) {
+		t.Fatalf("serve check with --checkpoint-delta-cutoff=-1 = %v, want errDeltaCutoff", err)
+	}
+
+	for _, value := range []string{"0", "8", "64"} {
+		var f serveFlags
+
+		fs := newTestFlagSet(&f)
+		if err := fs.Parse([]string{"--max-plugin-spools=" + value}); err != nil {
+			t.Fatalf("parse %s: %v", value, err)
+		}
+
+		if err := f.check(); errors.Is(err, errPluginSpools) {
+			t.Fatalf("serve check with --max-plugin-spools=%s = %v, want no spool refusal", value, err)
+		}
+	}
+}
+
 func TestVersionFlag(t *testing.T) {
 	t.Parallel()
 

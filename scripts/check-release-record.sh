@@ -5,7 +5,7 @@
 # The script refuses when internal/releaserecord/shipped.txt has no line for
 # the version, or when the lines of the version and the migration files of
 # the work tree differ in a file name or a SHA-256, in either store dialect.
-# scripts/release-build.sh runs it before it builds anything, so a release
+# The release tool (make release-build) runs it before it builds anything, so a release
 # cannot go out with an empty record.
 #
 # Defense in depth: the record turns the checks of the shipped migrations on,

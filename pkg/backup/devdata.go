@@ -143,6 +143,11 @@ const (
 	RemovedSessionGenerations DevRemovalClass = "session-generations"
 	// RemovedPasskeys counts the passkeys of a removed principal.
 	RemovedPasskeys DevRemovalClass = "passkeys"
+	// RemovedAgentRecords counts the agent records and the agent sponsor rows
+	// that go with a removed principal: the record of a removed agent, and a
+	// sponsor row whose agent, sponsor or adder the strip removes. A record
+	// says who answers for an agent, so it goes with the person.
+	RemovedAgentRecords DevRemovalClass = "agent-records"
 	// RemovedApprovers counts dev subjects removed from Approvers.Users of
 	// approval rules, approval defaults and ownership rules. The rule stays.
 	// A rule that loses its last approver gets Users with the value
@@ -151,8 +156,8 @@ const (
 	// DevStripReport.Approvers.
 	RemovedApprovers DevRemovalClass = "approvers"
 	// RemovedDangling counts grants, group memberships, sessions, tokens,
-	// preferences, trust rules, local user records, session generations and
-	// passkeys that name a principal
+	// preferences, trust rules, local user records, session generations,
+	// passkeys and agent records that name a principal
 	// that does not exist, or a subject with the reserved prefix and no
 	// principal row. Data that was already wrong
 	// before the restore is in this class.

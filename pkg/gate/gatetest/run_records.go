@@ -28,6 +28,7 @@ func recordRunners() map[string]runner {
 		"prune-expired-deletes-expired":       once(casePruneDeletesExpired),
 		"prune-expired-keeps-others":          once(casePruneKeepsOthers),
 		"prune-expired-batch-order":           once(casePruneBatchOrder),
+		"prune-expired-entry-count":           once(casePruneEntryCount),
 		"prune-expired-refuses-hostile-input": once(casePruneHostile),
 	}
 }
@@ -608,6 +609,105 @@ func casePruneBatchOrder(t *testing.T, e *env) {
 	if len(got) != 1 || got[0] != ids[2] {
 		t.Fatalf("PruneExpired(second) = %v, want [%s]", got, ids[2])
 	}
+}
+
+// wantLastChange fails the test when the last audit entry of ns has no change
+// key, or when its new value is not want. A Domain without an Auditor skips
+// the check.
+func (e *env) wantLastChange(ns namespace.Name, key, want string) {
+	e.t.Helper()
+
+	entries, ok := e.entries(ns)
+	if !ok {
+		return
+	}
+
+	if len(entries) == 0 {
+		e.t.Fatalf("audit entries of %s = 0, want the entry of a prune", ns)
+	}
+
+	last := entries[len(entries)-1]
+
+	for _, c := range last.Changes {
+		if c.Key != key {
+			continue
+		}
+
+		if c.New != want {
+			e.t.Fatalf("last audit entry of %s has change %q = %q, want %q", ns, key, c.New, want)
+		}
+
+		return
+	}
+
+	e.t.Fatalf("last audit entry of %s has no change %q: %v", ns, key, last.Changes)
+}
+
+func casePruneEntryCount(t *testing.T, e *env) {
+	t.Helper()
+
+	base := recordTime()
+	records := make([]gate.Record, 0, 3)
+
+	for i := range 3 {
+		r := stateWriteRecord(t, "acme", base.Add(time.Duration(i)*time.Minute))
+		mustNil(t, "Put()", e.putRecord(r))
+		records = append(records, r)
+	}
+
+	req, err := gate.NewPruneRequest(base.Add(3*time.Minute), 2)
+	mustNil(t, "NewPruneRequest()", err)
+
+	rs := e.h.Store.Records()
+	ctx := t.Context()
+
+	// A failed entry appends nothing and deletes nothing.
+	invalid := e.entry(acmeScope())
+	invalid.Subject = ""
+
+	_, err = rs.PruneExpired(ctx, "acme", req, e.acme, invalid)
+	wantErr(t, "PruneExpired(invalid entry)", err, audit.ErrInvalidEntry)
+
+	for i := range records {
+		if _, err = rs.Get(ctx, "acme", records[i].ID); err != nil {
+			t.Fatalf("Get(%s) = %v, want the record after a failed entry", records[i].ID, err)
+		}
+	}
+
+	e.wantEntries("acme", 0)
+
+	// A full batch deletes the batch size and names that count.
+	got, err := rs.PruneExpired(ctx, "acme", req, e.acme, e.entry(acmeScope()))
+	mustNil(t, "PruneExpired(full batch)", err)
+
+	if len(got) != 2 {
+		t.Fatalf("PruneExpired(full batch) = %v, want 2 records", got)
+	}
+
+	e.wantEntries("acme", 1)
+	e.wantLastChange("acme", "pruned", "2")
+
+	// A short batch deletes fewer records and names that count.
+	got, err = rs.PruneExpired(ctx, "acme", req, e.acme, e.entry(acmeScope()))
+	mustNil(t, "PruneExpired(short batch)", err)
+
+	if len(got) != 1 {
+		t.Fatalf("PruneExpired(short batch) = %v, want 1 record", got)
+	}
+
+	e.wantEntries("acme", 2)
+	e.wantLastChange("acme", "pruned", "1")
+
+	// A call with no matching record appends the count 0.
+	got, err = rs.PruneExpired(ctx, "acme", req, e.acme, e.entry(acmeScope()))
+	mustNil(t, "PruneExpired(no match)", err)
+
+	if len(got) != 0 {
+		t.Fatalf("PruneExpired(no match) = %v, want no record", got)
+	}
+
+	e.wantEntries("acme", 3)
+	e.wantLastChange("acme", "pruned", "0")
 }
 
 func casePruneHostile(t *testing.T, e *env) {

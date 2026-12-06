@@ -404,8 +404,8 @@ func testJobOfAnotherNamespace(t *testing.T, h Harness) {
 	starter := h.Principal(t, "alice")
 	op := liveOperation("op-job-other-namespace")
 
-	foreign := otherUnit.WithUnitID(unit.UnitID())
-	j := h.Job(t, foreign, starter, op)
+	j := h.Job(t, otherUnit, starter, op)
+	h.SetJobUnitID(t, j.ID, unit.UnitID())
 	tok := liveToken(t, unit, starter, j.ID, op)
 
 	if err := tryIssue(t, h, tok, fence); !errors.Is(err, jobtoken.ErrNotLive) {

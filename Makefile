@@ -8,9 +8,10 @@
 #   python3       any 3.x, standard library only (for docs-lint)
 #   node 22 and tsc 6.0.2 (typescript on npm), only for clients-ts-test and clients-conformance
 #   node 20.19 or later with npx, for openspec-validate (the CLI comes from npm at a pinned version)
-# nilaway and govulncheck need no install: go run builds the pinned versions below.
+# nilaway and govulncheck need no install: the targets build the pinned versions below
+# (govulncheck with go run, nilaway with go install into NILAWAY_BIN_DIR).
 
-.PHONY: cover regenerate-baseline release-record-check release-build release-verify ai-pr-spec-check pin-frozen files-check ignored-check check fmt lint subtestcheck nolint-check nilaway vuln semgrep trivy trivy-canary trufflehog licenses docs-lint openspec-validate adr-index adr-decisions chart-lint test test-changed test-nocache test-notify test-postgres test-s3 bench bench-s3 bench-s3-protocol load e2e docs-commands-check e2e-ha upgrade-test mixed-version-test crash-test soak faults generate build build-launcher image-smoke compose-smoke demo checks-agent clients-conformance clients-generate clients-check clients-ts-test pr-body-check change-archived-check
+.PHONY: lint-raw-sql-fixture cover regenerate-baseline release-record-check release-build release-verify ai-pr-spec-check pin-frozen files-check ignored-check check fmt lint subtestcheck nolint-check nilaway vuln semgrep trivy trivy-canary trufflehog licenses docs-lint openspec-validate adr-index adr-decisions chart-lint test test-changed test-nocache test-notify test-postgres test-s3 bench bench-s3 bench-s3-protocol load e2e e2e-report-checks docs-commands-check e2e-ha upgrade-test mixed-version-test crash-test soak faults generate build build-launcher image-smoke compose-smoke demo checks-agent clients-conformance clients-generate clients-check clients-ts-test pr-body-check change-archived-check test-docs
 
 check: lint subtestcheck lint-journal-build nilaway vuln semgrep trivy trufflehog licenses docs-lint openspec-validate release-record-check pin-frozen files-check ignored-check test bench journal-guard journal-test ## Everything CI checks.
 
@@ -28,7 +29,24 @@ lint: ## Strict lint, tidy and generated-code checks for Go.
 	python3 -I scripts/module-age-gate.py
 	go test -count=1 ./internal/adrnumbers
 	python3 -I scripts/cover-summary.py --selftest
+	python3 -I scripts/code-tools-hook.py --selftest
 	golangci-lint run ./...
+	$(MAKE) lint-raw-sql-fixture
+
+# The fixture in testdata/lint-raw-sql runs raw SQL in each way that the rule of
+# .golangci.yml refuses: on a handle, through an interface and through an
+# embedded handle. The linter must report each line that the fixture marks
+# "// finding", and no other line, or the rule does not work. golangci-lint run
+# ./... skips the fixture, because Go tools skip a testdata directory.
+RAW_SQL_FIXTURE := testdata/lint-raw-sql
+
+lint-raw-sql-fixture: ## The lint rule for raw SQL must flag each marked line of testdata/lint-raw-sql, and no other, or the rule is not trusted.
+	@want=$$(grep -n '// finding' $(RAW_SQL_FIXTURE)/raw.go | cut -d: -f1 | sort -n | tr '\n' ' '); \
+	got=$$(golangci-lint run ./$(RAW_SQL_FIXTURE)/ 2>&1 | grep 'forbidigo' | sed -n 's|^$(RAW_SQL_FIXTURE)/raw.go:\([0-9]*\):.*|\1|p' | sort -un | tr '\n' ' '); \
+	if [ "$$want" != "$$got" ]; then \
+		echo "lint-raw-sql-fixture: the linter flagged the lines [$$got], the fixture marks [$$want]"; exit 1; \
+	fi; \
+	echo "lint-raw-sql-fixture: the linter flagged each of the lines [$$got]"
 
 subtestcheck: ## Report a t.Error or t.Fatal that follows a parallel t.Run and reads a variable that the subtest writes.
 	go run ./cmd/subtestcheck .
@@ -49,21 +67,72 @@ lint-journal-build: ## Lint the journal recording build: some files are left out
 
 # The same build tags as .golangci.yml, so the e2e and upgrade packages are checked too.
 ANALYSIS_TAGS := e2e,upgrade,soak
-NILAWAY       := go run go.uber.org/nilaway/cmd/nilaway@v0.0.0-20260918162853-acb8859b9031
+NILAWAY_MOD   := go.uber.org/nilaway/cmd/nilaway@v0.0.0-20260918162853-acb8859b9031
 GOVULNCHECK   := go run golang.org/x/vuln/cmd/govulncheck@v1.8.0
 
 # nilaway holds the whole program in memory. With the default GOGC it grew to
 # 13.9 GB and the kernel killed it in a 15 GB container. A lower GOGC and a
 # soft memory limit keep it inside such a container, at some extra CPU time.
-# Set NILAWAY_GOGC or NILAWAY_GOMEMLIMIT to change them.
+# Set NILAWAY_GOGC or NILAWAY_GOMEMLIMIT to change them. The limit is soft:
+# the heap grows past it when the analysis needs more.
 NILAWAY_GOGC      ?= 25
 NILAWAY_GOMEMLIMIT ?= 12GiB
+# The seconds between two lines of memory use in the log of the analysis.
+NILAWAY_MEM_INTERVAL ?= 30
 
 # The packages that nilaway reports on; test-changed sets only the changed ones.
 NILAWAY_PKGS ?= ./...
+# With the default ./..., the target runs nilaway in NILAWAY_SHARDS groups, one
+# after the other, so that one run holds fewer packages in memory. The groups
+# are contiguous parts of the dependency order of the module (go list -deps):
+# each group imports only packages in its own group or in an earlier group.
+# The target prints each group before it runs it. The split should lose no
+# finding: nilaway passes its inference to the next package as an analysis
+# fact, so a run analyzes each dependency of its group from source too and
+# reports only on the group. Set NILAWAY_SHARDS=1 for one run over all
+# packages.
+NILAWAY_SHARDS ?= 3
+
+# A stall must fail the step with a log before the CI job timeout cancels the
+# job, because a canceled job loses its log. The target builds nilaway first
+# and runs the build and the binary each under timeout. The limits together
+# stay below the job timeout. A line with the time comes before each phase,
+# so that the log shows which phase stopped. On SIGQUIT the Go runtime prints the
+# stacks of all goroutines and exits with an error. Where timeout is not
+# installed (some macOS machines), nilaway runs without a time limit.
+NILAWAY_BIN_DIR ?= /var/tmp/opendustpan-tools
+# NILAWAY_TIMEOUT is the limit of one group. The install limit and the limits
+# of the groups, each with its minute to kill, stay below the 30-minute job
+# timeout of CI.
+NILAWAY_TIMEOUT ?= 6m
+NILAWAY_INSTALL_TIMEOUT ?= 5m
 
 nilaway: ## Nil-panic analysis of our packages; dependencies are read but not reported.
-	GOGC=$(NILAWAY_GOGC) GOMEMLIMIT=$(NILAWAY_GOMEMLIMIT) GOFLAGS=-tags=$(ANALYSIS_TAGS) $(NILAWAY) -include-pkgs=opendustpan.org/opendustpan $(NILAWAY_PKGS)
+	@echo "nilaway: install start $$(date -u +%H:%M:%SZ)"
+	limit=; if command -v timeout >/dev/null 2>&1; then limit="timeout --signal=QUIT --kill-after=1m $(NILAWAY_INSTALL_TIMEOUT)"; fi; \
+	GOBIN=$(NILAWAY_BIN_DIR) $$limit go install $(NILAWAY_MOD)
+	@echo "nilaway: analysis start $$(date -u +%H:%M:%SZ)"
+	limit=; if command -v timeout >/dev/null 2>&1; then limit="timeout --signal=QUIT --kill-after=1m $(NILAWAY_TIMEOUT)"; fi; \
+	if command -v free >/dev/null 2>&1; then \
+		while sleep $(NILAWAY_MEM_INTERVAL); do free -m | awk -v t="$$(date -u +%H:%M:%SZ)" '/^Mem:/ {print "nilaway: memory " t " used " $$3 " MiB, available " $$7 " MiB"}'; done & \
+		watcher=$$!; trap 'pkill -P $$watcher 2>/dev/null; kill $$watcher 2>/dev/null' EXIT; \
+	fi; \
+	shards=$(NILAWAY_SHARDS); pkgs="$(NILAWAY_PKGS)"; \
+	if [ "$(NILAWAY_PKGS)" = "./..." ] && [ "$$shards" -gt 1 ]; then \
+		pkgs=$$(go list -tags $(ANALYSIS_TAGS) -deps -f '{{with .Module}}{{if eq .Path "opendustpan.org/opendustpan"}}{{$$.ImportPath}}{{end}}{{end}}' ./... | grep .) || exit 1; \
+	else \
+		shards=1; \
+	fi; \
+	n=$$(printf '%s\n' $$pkgs | wc -l); \
+	for i in $$(seq 1 $$shards); do \
+		first=$$(( (i - 1) * n / shards + 1 )); last=$$(( i * n / shards )); \
+		group=$$(printf '%s\n' $$pkgs | sed -n "$${first},$${last}p"); \
+		[ -n "$$group" ] || continue; \
+		echo "nilaway: group $$i of $$shards start $$(date -u +%H:%M:%SZ), $$(( last - first + 1 )) entries:"; \
+		printf '  %s\n' $$group; \
+		GOGC=$(NILAWAY_GOGC) GOMEMLIMIT=$(NILAWAY_GOMEMLIMIT) GOFLAGS=-tags=$(ANALYSIS_TAGS) $$limit $(NILAWAY_BIN_DIR)/nilaway -include-pkgs=opendustpan.org/opendustpan $$group || exit 1; \
+	done; \
+	echo "nilaway: $$shards of $$shards groups passed $$(date -u +%H:%M:%SZ)"
 
 vuln: ## Known vulnerabilities in the code paths we call (reads the database at vuln.go.dev).
 	$(GOVULNCHECK) -tags $(ANALYSIS_TAGS) ./...
@@ -132,13 +201,20 @@ trivy-canary: ## Trivy license canary: the gate must flag the GPL fixture in tes
 # Each entry stays only because an old commit holds a fake credential in that
 # path. A test builds a fake credential with internal/fakecred, and a raw one
 # carries a trufflehog:ignore tag with a reason. Do not add a path.
-# Scan only the history reachable from HEAD, so a commit on another branch cannot fail this scan.
+# Scan only the commits after TRUFFLEHOG_BASE, the commit where HEAD left the
+# base branch. Without --since-commit, TruffleHog reads the commits of every
+# ref in its clone, also with --branch, so a commit on another branch could
+# fail the scan. TRUFFLEHOG_BASE defaults to the merge base of HEAD and
+# origin/main. CI sets it from the event: the base branch of a pull request,
+# the base of a merge group, or the commit before a push.
 # An unknown result gets up to two more runs, and a verified result fails at once.
-trufflehog: ## TruffleHog: verified secrets in the Git history.
+export TRUFFLEHOG_BASE
+trufflehog: ## TruffleHog: verified secrets in the commits after the base branch.
 	python3 -I scripts/trufflehog-gate.py --selftest
-	python3 -I scripts/trufflehog-gate.py scan -- trufflehog git file://. --branch=HEAD --results=verified,unknown --no-update --exclude-paths=.trufflehog-exclude-paths.txt
+	base="$${TRUFFLEHOG_BASE:-$$(git merge-base HEAD origin/main)}" && \
+	python3 -I scripts/trufflehog-gate.py scan "--base=$$base" -- trufflehog git file://. --branch=HEAD --results=verified,unknown --no-update --exclude-paths=.trufflehog-exclude-paths.txt
 
-# The same platform pairs as scripts/release-build.sh. The release archives
+# The same platform pairs as the release tool (cmd/release). The release archives
 # and the container image ship these files (third_party_licenses/).
 RELEASE_PLATFORMS := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64
 
@@ -195,24 +271,25 @@ release-record-check: ## Check the release record: the cases that need no tag, o
 ifeq ($(origin VERSION),command line)
 	./scripts/check-release-record.sh "$$RELEASE_VERSION"
 else
-	go test ./internal/releaserecord -run 'TestCheckReleaseRecordRefuses|TestReleaseBuildChecksTheRecordFirst|TestReleaseRecordTargetMode' -count=1
+	go test ./internal/releaserecord -run 'TestCheckReleaseRecordRefuses|TestReleaseRecordTargetMode' -count=1
+	go test ./internal/release -run 'TestBuildChecksTheRecordFirst' -count=1
 endif
 
 # The release archives of one version: make release-build VERSION=v0.1.0. The
-# archives and SHA256SUMS go to RELEASE_DIR. The script refuses a version that
-# the release record does not list. The version goes to the script through the
-# environment, so that a shell never reads it as code.
+# archives and SHA256SUMS go to RELEASE_DIR. The release tool (cmd/release)
+# refuses a version that the release record does not list. The version goes to
+# the tool through the environment, so that a shell never reads it as code.
 RELEASE_DIR ?= /var/tmp/opendustpan-release/$(VERSION)
 
 release-build: export RELEASE_VERSION := $(VERSION)
 release-build: export RELEASE_OUT := $(RELEASE_DIR)
 release-build: ## Build the four release archives and SHA256SUMS: VERSION=vX.Y.Z, in RELEASE_DIR.
-	./scripts/release-build.sh "$$RELEASE_VERSION" "$$RELEASE_OUT"
+	go run ./cmd/release build "$$RELEASE_VERSION" "$$RELEASE_OUT"
 
 release-verify: export RELEASE_VERSION := $(VERSION)
 release-verify: export RELEASE_OUT := $(RELEASE_DIR)
 release-verify: ## Check the archives and SHA256SUMS of one version: VERSION=vX.Y.Z, in RELEASE_DIR.
-	./scripts/release-verify.sh "$$RELEASE_VERSION" "$$RELEASE_OUT"
+	go run ./cmd/release verify "$$RELEASE_VERSION" "$$RELEASE_OUT"
 
 # The pull request body and the author email of each commit of the pull
 # request, one per line. They have no defaults: CI passes both files, and a
@@ -309,9 +386,18 @@ STORE_TEST_TIMEOUT := 30m
 # 16 and 552 s at 4. The PostgreSQL job raises max_connections for it.
 STORE_TEST_PARALLEL := 16
 
-test-ci-other: ## Go tests as in test, without the two store packages; the go job of CI runs it.
+# GO_TEST_SHARD selects one shard of the packages of test-ci-other, for
+# example GO_TEST_SHARD=2/4. Each shard of the go job of CI sets it.
+# scripts/go-test-shard.py gives each shard about the same test time. Empty
+# means all packages.
+GO_TEST_SHARD ?=
+
+test-ci-other: ## Go tests as in test, without the two store packages; the shards of the go job of CI run it with GO_TEST_SHARD.
 	go list ./... >/dev/null
-	go test $(RACE_TEST_FLAGS) $(GO_TEST_COUNT) -timeout $(GO_TEST_TIMEOUT) $$(go list ./... | grep -v -x -F $(addprefix -e ,$(STORE_TEST_PKGS)))
+	python3 -I scripts/go-test-shard.py --selftest
+	pkgs=$$(go list ./... | grep -v -x -F $(addprefix -e ,$(STORE_TEST_PKGS)) | python3 -I scripts/go-test-shard.py $(GO_TEST_SHARD)) || exit 1; \
+	test -n "$$pkgs" || { echo "test-ci-other: no package to test"; exit 1; }; \
+	go test $(RACE_TEST_FLAGS) $(GO_TEST_COUNT) -timeout $(GO_TEST_TIMEOUT) $$pkgs
 
 # COVER_FLAGS: a fast coverage pass has no -race and no -count. Set mode
 # counts a block once, and that is enough for a percentage. Atomic mode is
@@ -326,9 +412,54 @@ cover: ## Fast coverage pass for the packages of test-ci-other, without -race: w
 	python3 -I scripts/cover-summary.py coverage.out || test $$status -ne 0 || status=1; \
 	exit $$status
 
-test-ci-store: ## Go tests of one store package, STORE=sqlite or STORE=postgres; each store job of CI runs it.
+# The Go tests that compare code with a file under docs/. The lint job of CI
+# runs them on each event, so a docs-only change needs no go job. A package
+# with a Go file that names a path under docs/ must be in DOCS_TEST_PKGS, and
+# each name in DOCS_TEST_RUN must be a test of one of these packages
+# (TestDocsReadersRunInTestDocs in cmd/opendustpan checks both).
+DOCS_TEST_PKGS := ./cmd/opendustpan/ ./deploy/helm/charttest/ ./internal/adrnumbers/ ./internal/api/runnerapi/ ./internal/api/tfe/ ./internal/cli/ ./internal/coderules/ ./internal/releaserecord/
+DOCS_TEST_RUN := ^(TestDocsRoutesAreServed|TestValuesReference|TestCheckRealTree|TestRunnerAPIDocStatesTheCancelBound|TestEndpointListMatchesRoutes|TestConfigurationReference|TestCatalogMatchesCode|TestInstallGuideArchiveSectionPromisesNoDownload|TestInstallGuideReleaseSection)$$
+
+test-docs: ## The Go tests that compare code with the docs; the lint job of CI runs it on each event.
+	go test -run '$(DOCS_TEST_RUN)' $(DOCS_TEST_PKGS)
+
+# STORE_TEST_SHARD selects one shard of the top-level tests of the store
+# package, for example STORE_TEST_SHARD=2/3. Each shard of a store job of CI
+# sets it. scripts/go-test-shard.py gives each shard about the same test time
+# from the time file STORE_TEST_TIMES. Each shard is a process of its own: the
+# SQLite driver takes one lock of the process for each memory allocation, so
+# more processes run more cases at a time. Empty means the whole package.
+STORE_TEST_SHARD ?=
+
+# STORE_TEST_TIMES names the time file of the store shards. The test-times job
+# of CI gets it from the newest run on main (.github/actions/test-times-save).
+# Empty means no time file: each test goes to a shard by the hash of its name.
+STORE_TEST_TIMES ?=
+
+# STORE_TEST_JSON names a file for the go test -json output of a shard. The
+# terminal still shows the text of a run without -v
+# (scripts/go-test-json-text.py), and the job summary lists the slowest tests.
+# The store jobs of CI set it and keep the file as an artifact, so the time
+# files come from CI runs (go-test-shard.py --times-from-json). Empty means no
+# file.
+STORE_TEST_JSON ?=
+
+test-ci-store: ## Go tests of one store package, STORE=sqlite or STORE=postgres, all or one shard (STORE_TEST_SHARD=1/3); the store jobs of CI run it.
 	@case "$(STORE)" in sqlite|postgres) ;; *) echo "set STORE=sqlite or STORE=postgres"; exit 1 ;; esac
+ifeq ($(strip $(STORE_TEST_SHARD)),)
 	go test $(RACE_TEST_FLAGS) $(GO_TEST_COUNT) -parallel $(STORE_TEST_PARALLEL) -timeout $(STORE_TEST_TIMEOUT) ./internal/store/$(STORE)/
+else
+	python3 -I scripts/go-test-shard.py --selftest
+	tests=$$(go test $(RACE_TEST_FLAGS) -list '.*' ./internal/store/$(STORE)/ | grep '^Test' | python3 -I scripts/go-test-shard.py --times $(if $(strip $(STORE_TEST_TIMES)),"$(STORE_TEST_TIMES)",/dev/null) $(STORE_TEST_SHARD)) || exit 1; \
+	test -n "$$tests" || { echo "test-ci-store: no test in shard $(STORE_TEST_SHARD)"; exit 1; }; \
+	run="^($$(echo $$tests | tr ' ' '|'))$$"; \
+	if [ -z "$(STORE_TEST_JSON)" ]; then \
+		exec go test $(RACE_TEST_FLAGS) $(GO_TEST_COUNT) -parallel $(STORE_TEST_PARALLEL) -timeout $(STORE_TEST_TIMEOUT) -run "$$run" ./internal/store/$(STORE)/; \
+	fi; \
+	python3 -I scripts/go-test-json-text.py --selftest || exit 1; \
+	exec python3 -I scripts/go-test-json-text.py --run "$(STORE_TEST_JSON)" -- \
+		go test -json $(RACE_TEST_FLAGS) $(GO_TEST_COUNT) -parallel $(STORE_TEST_PARALLEL) -timeout $(STORE_TEST_TIMEOUT) -run "$$run" ./internal/store/$(STORE)/
+endif
 
 test-postgres: ## Go tests including PostgreSQL (needs DUSTPAN_TEST_POSTGRES_URL).
 	@test -n "$$DUSTPAN_TEST_POSTGRES_URL" || (echo "set DUSTPAN_TEST_POSTGRES_URL" && exit 1)
@@ -353,8 +484,42 @@ test-s3: ## Go tests in pkg/blob/s3 against a live S3-compatible server (needs D
 	@test -n "$$DUSTPAN_TEST_S3_ENDPOINT" && test -n "$$DUSTPAN_TEST_S3_BUCKET" && test -n "$$DUSTPAN_TEST_S3_ACCESS_KEY" && test -n "$$DUSTPAN_TEST_S3_SECRET_KEY" || (echo "set DUSTPAN_TEST_S3_ENDPOINT, DUSTPAN_TEST_S3_BUCKET, DUSTPAN_TEST_S3_ACCESS_KEY and DUSTPAN_TEST_S3_SECRET_KEY" && exit 1)
 	go test $(RACE_TEST_FLAGS) -count=1 -timeout $(TEST_TIMEOUT) ./pkg/blob/s3/...
 
-e2e: ## Drive real Pulumi CLI and OpenTofu versions against the server (downloads CLIs; see e2e/doc.go). Not part of check; CI runs it as its own job.
-	go test -tags e2e $(RACE_TEST_FLAGS) -count=1 -parallel 16 -timeout 60m ./e2e/...
+# E2E_TEST_JSON names a file for the go test -json output of make e2e, as
+# STORE_TEST_JSON does for the store shards. The e2e job of CI sets it and
+# keeps the file as an artifact, for the times of the CLI chains and steps.
+# Empty means no file.
+E2E_TEST_JSON ?=
+
+# E2E_SHARD selects one shard of the top-level e2e tests, for example
+# E2E_SHARD=2/3. Each shard of the e2e job of CI sets it, on a runner of its
+# own: the suite is bound by the CPU of one runner. scripts/go-test-shard.py
+# gives each shard about the same test time from the time file E2E_TEST_TIMES.
+# A shard runs no report check (E2E_REPORT_CHECKS=later): the e2e job runs
+# make e2e-report-checks on the reports of all shards. Empty means the whole
+# suite, with the report checks at the end of TestCLIs.
+E2E_SHARD ?=
+
+# E2E_TEST_TIMES names the time file of the e2e shards, as STORE_TEST_TIMES
+# does for the store shards. Empty means no time file.
+E2E_TEST_TIMES ?=
+
+E2E_GO_TEST = go test $(if $(strip $(E2E_TEST_JSON)),-json) -tags e2e $(RACE_TEST_FLAGS) -count=1 -parallel 16 -timeout 60m
+E2E_TEXT = $(if $(strip $(E2E_TEST_JSON)),python3 -I scripts/go-test-json-text.py --slowest 25 --run "$(E2E_TEST_JSON)" --)
+
+e2e: ## Drive real Pulumi CLI and OpenTofu versions against the server (downloads CLIs; see e2e/doc.go), all or one shard (E2E_SHARD=1/3). Not part of check; CI runs it as its own job.
+ifneq ($(strip $(E2E_TEST_JSON)),)
+	python3 -I scripts/go-test-json-text.py --selftest
+endif
+ifeq ($(strip $(E2E_SHARD)),)
+	$(E2E_TEXT) $(E2E_GO_TEST) ./e2e/...
+else
+	@tests=$$(go test -tags e2e $(RACE_TEST_FLAGS) -list '.*' ./e2e/... | grep '^Test' | grep -vx 'TestReportChecks' | sort -u | python3 -I scripts/go-test-shard.py --times $(if $(strip $(E2E_TEST_TIMES)),"$(E2E_TEST_TIMES)",/dev/null) $(E2E_SHARD)) || exit 1; \
+	test -n "$$tests" || { echo "e2e: no test in shard $(E2E_SHARD)"; exit 1; }; \
+	E2E_REPORT_CHECKS=later exec $(E2E_TEXT) $(E2E_GO_TEST) -run "^($$(echo $$tests | tr ' ' '|'))$$" ./e2e/...
+endif
+
+e2e-report-checks: ## Write the e2e summary and check the route coverage and the CLI contracts on the reports in e2e/report (E2E_REPORT_DIR); the e2e job of CI runs it on the reports of all shards.
+	E2E_REPORT_CHECKS=only go test -tags e2e $(RACE_TEST_FLAGS) -count=1 -timeout 10m -run '^TestReportChecks$$' ./e2e/
 
 docs-commands-check: ## Run each shell block of README, docs/guides and docs/reference as written; a failure prints page, block index, command and output. Not part of check.
 	E2E_DOCS_COMMANDS=1 go test -tags e2e -count=1 -timeout 60m -run 'TestDocsCommands|TestDocsCommandRunsAsWritten' ./e2e/

@@ -154,7 +154,7 @@ func TestEachStepHasNoNewPrivs(t *testing.T) {
 	}
 
 	for _, s := range srv.steps {
-		if got := strings.Join(strings.Fields(string(srv.logs[s.Name])), " "); got != "NoNewPrivs: 1" {
+		if got := strings.Join(strings.Fields(stepOutput(srv.logs[s.Name])), " "); got != "NoNewPrivs: 1" {
 			t.Errorf("step %s: %q, want NoNewPrivs: 1", s.Name, got)
 		}
 	}
@@ -187,9 +187,14 @@ func runAgainst(t *testing.T, ts *httptest.Server, bin string, extra ...*os.File
 		t.Fatalf("close the pipe: %v", err)
 	}
 
+	workDir := filepath.Join(dir, "work")
+	if err = os.Mkdir(workDir, 0o700); err != nil {
+		t.Fatalf("make the work directory: %v", err)
+	}
+
 	var stderr bytes.Buffer
 
-	cmd := command(bin, "run", "--server", ts.URL, "--handoff", "pipe", "--work-dir", filepath.Join(dir, "work"),
+	cmd := command(bin, "run", "--server", ts.URL, "--handoff", "pipe", "--work-dir", workDir,
 		"--secrets-dir", "/dev/shm")
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "SSL_CERT_FILE=" + cert}
 	cmd.ExtraFiles = append([]*os.File{r}, extra...)
@@ -257,7 +262,21 @@ func TestNoInheritedDescriptorReachesAStep(t *testing.T) {
 	defer srv.mu.Unlock()
 
 	// ls reads the directory through the lowest free descriptor, 3.
-	if got := strings.Join(strings.Fields(string(srv.logs["fds"])), " "); got != "0 1 2 3" {
+	if got := strings.Join(strings.Fields(stepOutput(srv.logs["fds"])), " "); got != "0 1 2 3" {
 		t.Fatalf("descriptors of the step = %q, want 0 1 2 3", got)
 	}
+}
+
+// stepOutput returns the output of a step without the lines that the launcher
+// itself writes to the log, for example the note of the cleanup mode.
+func stepOutput(log []byte) string {
+	var out []string
+
+	for line := range strings.SplitSeq(string(log), "\n") {
+		if !strings.HasPrefix(line, "dustpan-launcher: ") {
+			out = append(out, line)
+		}
+	}
+
+	return strings.Join(out, "\n")
 }

@@ -17,7 +17,7 @@ Build it with `make build-launcher`. The binary is `bin/dustpan-launcher`.
 | Command line | What it does |
 | --- | --- |
 | `dustpan-launcher run --server <URL> --handoff <handoff>` | Runs one claimed phase. |
-| `dustpan-launcher copy --dest <directory>` | Copies the binary to the directory as `dustpan-launcher` with mode 0755, and stops. The init container of a Kubernetes Job uses it. |
+| `dustpan-launcher copy --dest <directory>` | Copies the binary to the directory as `dustpan-launcher` with mode 0711, and stops. The owner reads, writes and runs the copy. Every other user only runs it. The init container of a Kubernetes Job uses it. |
 | `terraform-credentials-dustpan get <host>` | The credentials helper of OpenTofu. |
 | `git-credential-dustpan get` | The git credential helper of the git credential mode `forge`. |
 
@@ -35,7 +35,7 @@ git.
 | --- | --- |
 | `--server` | The URL of the server, with `https`, and with no user, query or fragment. Use the public URL of the server: the session exchange signs it. |
 | `--handoff` | How the launcher gets the handoff token: `pipe`, `stdin`, `kubernetes` or `vsock`. |
-| `--work-dir` | The directory of the checkout, the home directory and the temporary directory of the steps. The default is `/dustpan/work`. |
+| `--work-dir` | The directory of the checkout, the home directory and the temporary directory of the steps. The default is `/dustpan/work`. The directory must exist before the launcher starts, and the launcher does not create it. A missing directory stops the launcher with the sandbox exit code 67 and an error that names the directory and `--work-dir`. |
 | `--secrets-dir` | The memory-backed volume of the credential files. The default is `/dustpan/secrets`. It must be on `tmpfs` or `ramfs`. |
 | `--coordinator`, `--ca-file`, `--token-file` | For the handoff `kubernetes` only. |
 
@@ -70,8 +70,8 @@ once, closes the pipe, and never writes the token to its output or to a log.
    `POST /runner/v1/session/renew`.
 5. For each step, in order, it:
    1. records the start of the step.
-   2. starts the argument list of the step with no shell, in its own process
-      group, with the standard input on `/dev/null`, and the standard output
+   2. starts the argument list of the step with no shell, in its own session
+      and process group, with the standard input on `/dev/null`, and the standard output
       and the standard error on one pipe.
    3. sends the output as log chunks of at most 256 KiB, at least every
       2 seconds, to `PUT /runner/v1/session/steps/{step}/logs/{seq}`, after
@@ -86,6 +86,17 @@ once, closes the pipe, and never writes the token to its output or to a log.
    succeeds when each step ends with the exit code 0, or with another code
    on a step that allows a failure. The first step that fails stops the
    phase, and the finish names the step.
+
+### After a launcher restart
+
+The launcher keeps the state of each step in its work directory. When it
+restarts while a step ran, it ends the process group of that step only while
+the leader of the step still runs. When the leader has ended, the launcher
+sends no signal, because a new process can have the number of the group. It
+writes an audit record and a log line that name the step and the number of
+processes that may still run. This launcher release runs no sweep, so end
+those processes on the host. A step that was still starting is
+refused, and the launcher does not start it again.
 
 ### The program and the environment of a step
 
@@ -169,3 +180,31 @@ A helper mode stops with 0 when it answered, and with 1 when it failed.
 - **Handoffs.** The handoffs `kubernetes` and `vsock` stop the launcher with
   the exit code 65.
 - **Step users.** The steps run as the user of the launcher.
+
+## Cleanup mode
+
+The launcher selects one cleanup mode when it starts, and writes it to its log,
+to the log of each step and to the step end. The guide
+[End the processes that a step leaves](../guides/step-process-cleanup.md) tells
+what each mode does.
+
+| Mode | Start line |
+| --- | --- |
+| `pid1` | `cleanup mode pid1: the launcher ends every process of its namespace after each step.` |
+| `subreaper` | `cleanup mode subreaper: a process of a step can stay after a crash of the launcher.` |
+| `process-group` | `cleanup mode process-group: a process that leaves the process group of the step can stay.` |
+
+The step end has two fields:
+
+| Field | Value |
+| --- | --- |
+| `cleanupMode` | `pid1`, `subreaper` or `process-group`. The server refuses a step end with another value, or with none. |
+| `sweepFailure` | Empty when the sweep succeeded. Else `subreaper`, `survivor`, `cap-rounds`, `cap-time` or `proc`. The server refuses another value. |
+
+For each process that a sweep ends, the launcher writes one line to the log of
+the step: `the process sweep ended process <pid> (<comm>).` A failed sweep
+writes `the process sweep left <n> processes.`,
+`the process sweep stopped at its cap of 64 rounds.` or
+`the process sweep stopped at its cap of 5 seconds after <n> rounds.` A failed
+subreaper call on Linux writes `the launcher could not set the child subreaper
+flag: <error>.` and refuses the first step.

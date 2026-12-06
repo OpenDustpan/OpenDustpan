@@ -1,1 +1,3 @@
 ip-allowlist.invalid-cidr
+ip-allowlist.empty-list
+ip-allowlist.caller-not-listed

@@ -165,6 +165,7 @@ func awaitingWriteBackJob(
 				Path: "network.tfvars.json", Keys: map[string][]byte{"size": []byte(`"large"`)},
 			}},
 			Delivery: job.DeliveryDirectPush, Defaulted: nil,
+			RefProtected: false,
 		},
 		Phases: make([]job.Phase, len(phases)),
 	}
@@ -297,6 +298,7 @@ func stateWriteJob(t *testing.T, s *sqlite.Store, fence namespace.Fence, unit id
 				Dir: "", Timeout: 0, AllowFailure: false, ChangesResources: false, Outputs: nil,
 			}},
 			Pool: "rpl-default", Profile: "prf-default", Edits: nil, Delivery: "", Defaulted: nil,
+			RefProtected: false,
 		},
 		Phases: make([]job.Phase, len(phases)),
 	}
@@ -347,6 +349,7 @@ func pendingStateWrite(t *testing.T, w workspace.Workspace, jobID string) worksp
 		Sealed: true, SensitiveMarks: nil, RestoredFrom: "", FenceBy: "",
 		ClientEncrypted: workspace.ClientEncryptedNo,
 		Origin:          identity.StateOrigin{Job: jobID, Commit: ""},
+		Received:        workspace.UploadReceipt{MD5: [16]byte{}, Size: 0},
 	}
 }
 

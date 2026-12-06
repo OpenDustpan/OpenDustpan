@@ -1,0 +1,85 @@
+# Saves the Go caches that go-cache-restore restored. A push run on main saves
+# the entry of main. A pull request run saves the entry of its pull request,
+# which GitHub gives to no other ref, so a pull request cannot change the
+# entries that main uses. A merge group does not save. A scheduled run does not
+# save: it runs the tests with -count=1, so it uses no test result, and its
+# entry would hold none. cache-watch.yml removes the entries of a pull request
+# that is closed and each entry that a newer entry of the same job replaces.
+#
+# Before the save, the first step removes each build cache file that the job
+# did not use (see go-cache-restore). Then it compares the size with the
+# ceiling of the job. Above the ceiling, the job saves no build cache entry
+# and writes a warning, and the job passes. The ceilings are in the table in
+# the step, the one place for them. The step summary shows the size, the
+# ceiling and the number of removed files.
+#
+# The job continues to save after a failed step: the build cache is still
+# valid. The step that uses this action needs if: ${{ !cancelled() }}.
+name: Save the Go caches
+description: Remove the unused Go build cache files and save the Go caches of one CI job.
+
+inputs:
+  save-modules:
+    description: Also save the module cache when the restore found no entry for this go.sum. Only one job sets it.
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Remove the unused Go build cache files
+      id: prune
+      if: ${{ !cancelled() && ((github.ref == 'refs/heads/main' && github.event_name == 'push') || github.event_name == 'pull_request') }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        dir="$HOME/.cache/go-build"
+        : "${GO_CACHE_NAME:?go-cache-restore did not run in this job}"
+        : "${GO_CACHE_MARKER:?go-cache-restore did not run in this job}"
+        # The ceiling of the build cache of each job, in MiB on the disk (du),
+        # not the compressed size that gh cache list shows. The values are about
+        # 1.5 times the size on the disk in December 2026. A job that borrows
+        # the entry of another job (GO_CACHE_FROM) has the ceiling of that job.
+        # A job above its ceiling saves no entry, so its next run starts cold
+        # and is above the ceiling again. Lower a ceiling only when the
+        # summaries show that the size on the disk is smaller.
+        case "$GO_CACHE_NAME" in
+          go|go-shard-*|journal-test) ceiling=4500 ;;
+          e2e|e2e-journal|upgrade-test|crash-test|faults) ceiling=3500 ;;
+          golangci-lint|golangci-lint-journal) ceiling=3200 ;;
+          e2e-shard-*) ceiling=2000 ;;
+          *) ceiling=1000 ;;
+        esac
+        removed=$(find "$dir" -mindepth 2 -path "$dir/[0-9a-f][0-9a-f]/*" -type f ! -newer "$GO_CACHE_MARKER" -print -delete | wc -l)
+        files=$(find "$dir" -mindepth 2 -type f | wc -l)
+        size=$(( $(du -sk "$dir" | cut -f1) / 1024 ))
+        save=true
+        if [ "$size" -gt "$ceiling" ]; then
+          save=false
+          echo "::warning title=Go build cache above its ceiling::$GO_CACHE_NAME: the build cache is $size MiB, above the ceiling of $ceiling MiB. The job saved no entry. Find what makes the cache grow, or change the ceiling in .github/actions/go-cache-save/action.yml."
+        fi
+        echo "save=$save" >> "$GITHUB_OUTPUT"
+        {
+          echo "### Save of the Go build cache of $GO_CACHE_NAME"
+          echo "- removed $removed files that the job did not use"
+          echo "- $files files, $size MiB, ceiling $ceiling MiB"
+          echo "- saved: $save"
+        } >> "$GITHUB_STEP_SUMMARY"
+    - name: Save the Go build cache
+      if: ${{ !cancelled() && steps.prune.outputs.save == 'true' }}
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/go-build
+        key: ${{ env.GO_CACHE_KEY }}
+    # go mod download gets each module of the build list, also the modules
+    # that this job did not need, so that the entry serves every job.
+    - name: Download all Go modules
+      id: modules
+      if: ${{ !cancelled() && inputs.save-modules == 'true' && env.GO_CACHE_MODULES_HIT != 'true' && github.ref == 'refs/heads/main' && github.event_name == 'push' }}
+      shell: bash
+      run: go mod download
+    - name: Save the Go module cache
+      if: ${{ !cancelled() && steps.modules.outcome == 'success' }}
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/go/pkg/mod
+        key: gomod-${{ runner.os }}-${{ hashFiles('**/go.sum') }}

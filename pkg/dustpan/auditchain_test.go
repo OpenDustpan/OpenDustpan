@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/store/sqlite"
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob/fs"
 	"opendustpan.org/opendustpan/pkg/dustpan"
@@ -32,6 +33,10 @@ func TestAuditChainIsOnByDefault(t *testing.T) {
 	st := openChainStore(t)
 	acme := createChainNamespace(t, st)
 
+	// A new store holds the install entries in the server scope. The start
+	// writes none besides them.
+	serverBefore := len(listServer(t, st))
+
 	srv := runChainServer(t, st, audit.ChainOn)
 	waitForMetricLine(t, srv.srv, "dustpan_audit_chain_invalid 0")
 
@@ -39,8 +44,12 @@ func TestAuditChainIsOnByDefault(t *testing.T) {
 		t.Fatal("entry with the default setting: no hash, want the chain on")
 	}
 
-	if got := listServer(t, st); len(got) != 0 {
-		t.Fatalf("server scope after a start: got %d entries, want none", len(got))
+	if got := listServer(t, st); len(got) != serverBefore {
+		t.Fatalf(
+			"server scope after a start: got %d entries, want the %d from before the start",
+			len(got),
+			serverBefore,
+		)
 	}
 
 	if status, body := srv.do(t, http.MethodGet, "/api/stacks"); status == http.StatusServiceUnavailable {
@@ -496,6 +505,7 @@ func runChainServer(
 		dustpan.WithAuthenticator(authn),
 		dustpan.WithListener(ln),
 		dustpan.WithAuditChain(setting),
+		dustpan.WithSettings(st.SettingStore(), access.SettingDeclarations(), nil),
 	}, signInOptions(t, st)...), extra...)...)
 	if err != nil {
 		t.Fatalf("new server: %v", err)

@@ -161,7 +161,7 @@ func (h *Handler) entry(
 	return audit.Entry{
 		At: at, Namespace: ns, Subject: subject, IDPSubject: "", TokenID: "", Action: string(rule.Action),
 		Object: identity.NamespaceObject(ns).String(), Version: "", ValuePath: "", ValueCount: nil,
-		Changes: nil, SourceIP: clientip.String(r), UserAgent: audit.TruncateUserAgent(r.UserAgent()),
+		Changes: nil, SourceIP: clientip.String(r), UserAgent: audit.UserAgentFromHeader(r.UserAgent()),
 		Channel: sessionauth.AuditChannel(r, channelHeader), Kind: rule.Kind, Outcome: audit.OutcomeSuccess,
 		RequestID: requestid.FromContext(r.Context()), ObjectID: "", PrevHash: "", Hash: "", Sequence: 0,
 		FenceVersion: 0, PrincipalKind: "", JobID: "", Reason: "",
@@ -532,7 +532,11 @@ func (h *Handler) claimPhase(
 }
 
 // claimSweep takes one sweep of the kinds for the runner and records the
-// claim.
+// claim. A refusal of the claim writes an audit entry and the poll answers 204
+// (see recordSweepClaimFailure). A poll that finds no work writes no entry. An
+// error of the sweep claimer that no sentinel matches is a failure of the
+// server: the poll answers 500 and the handler writes one denial entry with
+// the reason server-failure. The error writer logs the error.
 func (h *Handler) claimSweep(
 	r *http.Request, rn *runner.Runner, pool *runner.Pool, kinds []durable.Kind, maxVersions map[durable.Kind]int,
 ) (protocol.Work, bool, error) {
@@ -551,10 +555,14 @@ func (h *Handler) claimSweep(
 		TakeCanceled: false,
 	})
 	if errors.Is(err, durable.ErrNoWork) {
+		h.recordSweepClaimFailure(r, rn, pool, err)
+
 		return none, false, nil
 	}
 
 	if err != nil {
+		h.recordSweepClaimFailure(r, rn, pool, err)
+
 		return none, false, fmt.Errorf("claim sweep: %w", err)
 	}
 

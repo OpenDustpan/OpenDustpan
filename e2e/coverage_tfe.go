@@ -196,6 +196,10 @@ func (coverageWorkspaces) ReadStateAt(
 	return workspace.StateAtRead{}, workspace.ErrNoStateAt
 }
 
+func (coverageWorkspaces) ClientEncryptedOf(_ context.Context, _ workspace.StateVersion) (bool, error) {
+	return false, workspace.ErrStateVersionNotFound
+}
+
 func (coverageWorkspaces) DiffStates(
 	_ context.Context, _, _ workspace.StateVersionID, _ string, _ int,
 ) (workspace.StateDiff, error) {

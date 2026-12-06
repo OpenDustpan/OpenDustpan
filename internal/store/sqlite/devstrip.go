@@ -39,9 +39,9 @@ type sqlTxQuerier struct {
 	tx *sql.Tx
 }
 
-// Exec implements devstrip.Querier.
-func (q sqlTxQuerier) Exec(ctx context.Context, query string, args ...any) (int64, error) {
-	res, err := q.tx.ExecContext(ctx, query, args...)
+// Run implements devstrip.Querier.
+func (q sqlTxQuerier) Run(ctx context.Context, s devstrip.Statement, args ...any) (int64, error) {
+	res, err := statementOf(s.Text()).exec(ctx, q.tx, args...)
 	if err != nil {
 		return 0, fmt.Errorf("run a statement on the staged file: %w", err)
 	}
@@ -54,16 +54,31 @@ func (q sqlTxQuerier) Exec(ctx context.Context, query string, args ...any) (int6
 	return n, nil
 }
 
-// Query implements devstrip.Querier.
-//
-//nolint:ireturn,rowserrcheck // The Querier port returns the Rows interface, and the caller checks Rows.Err.
-func (q sqlTxQuerier) Query(ctx context.Context, query string, args ...any) (devstrip.Rows, error) {
-	rows, err := q.tx.QueryContext(ctx, query, args...)
+// Read implements devstrip.Querier.
+func (q sqlTxQuerier) Read(ctx context.Context, s devstrip.Statement, args ...any) (devstrip.Rows, error) {
+	rows, err := statementOf(s.Text()).query(ctx, q.tx, args...)
 	if err != nil {
-		return nil, fmt.Errorf("query the staged file: %w", err)
+		return devstrip.Rows{}, fmt.Errorf("query the staged file: %w", err)
 	}
 
-	return rows, nil
+	// Defense in depth: the caller of Rows checks Err after its last Next. This
+	// check stays so that an error that the driver already holds when the query
+	// returns never reaches a caller that forgot to check; it does not rely on
+	// the check of the caller.
+	if rowsErr := rows.Err(); rowsErr != nil {
+		return devstrip.Rows{}, errors.Join(fmt.Errorf("query the staged file: %w", rowsErr), rows.Close())
+	}
+
+	return devstrip.Rows{
+		Next: rows.Next,
+		Scan: rows.Scan,
+		// Defense in depth: this is the check of the caller, after its last Next.
+		// The check above, in Read, does not stand in for it.
+		Err: func() error { return rows.Err() },
+		Close: func() error {
+			return rows.Close()
+		},
+	}, nil
 }
 
 // StripDevStaged implements backup.DevStripper on the staged file. It never

@@ -1,5 +1,5 @@
 ---
-version: 1
+version: 2
 ---
 
 Issue: #3373 (the token part of IP allowlists).
@@ -72,12 +72,24 @@ Each quote is copied from `docs/adr/`. The chains are those of `docs/adr/INDEX.m
 **ADR 55: Sign-in and provisioning methods in milestone 4** (not owner-tagged).
 
 - Decisions that apply: 8 (current).
-- Changed by: ADR 70 changes decisions 4, 9 and 11; ADR 285 changes decision 5; ADR 297 changes decision 9; ADR 301 extends decisions 6, 7 and 10; ADR 320 changes decisions 1 and 2; ADR 321 extends decisions 1, 6, 7 and 9. Current rule: this ADR, with ADR 70, 285, 297, 301, 320, 321.
+- Changed by: ADR 70 changes decisions 4, 9 and 11; ADR 285 changes decision 5; ADR 297 changes decision 9; ADR 301 extends decisions 6, 7 and 10; ADR 320 changes decisions 1 and 2; ADR 321 extends decisions 1, 6, 7 and 9; ADR 403 changes decision 8. Current rule: this ADR, with ADR 70, 285, 297, 301, 320, 321, 403.
 - Quote (decision 8, `docs/adr/0055-sign-in-methods-in-milestone-4.md:89`): "IP allowlists are off by default, and each scope opts in."
 - Quote: "Then each scope opts in on its own: the installation, each namespace and each access token."
 - Quote: "When the feature is on, each list applies to console sign-in and to requests with an access token."
 - Effect: Decision 8 puts a list on each access token. Main has none. This change adds it.
 - Conflict: none. Decision 8 names no setter and no step for a token list. Owner decision 8 of this change names them.
+
+**ADR 403: IP allowlists hold for every credential and for break-glass, and the bootstrap token skips "require MFA"** (owner-tagged (all decisions)).
+
+- Decisions that apply: 1, 2, 3, 4, 5 (current).
+- Changes: ADR 55 decision 8. Extends: ADR 70 decision 24. Changed by: -. Current rule: this ADR.
+- Quote (decision 1): "A request must pass each list that is on and that applies to it."
+- Quote (decision 2): "When the feature is on, the lists apply to every credential of a principal."
+- Quote (decision 3): "The way out of such a lockout is the host recovery of ADR 245, or a break-glass person inside the list."
+- Quote (decision 2, as amended): "They also include a SCIM token, a job token, a runner token and the bootstrap admin token."
+- Quote (decision 5, as amended): "The exemption is from "require MFA" only. The IP allowlists apply to the bootstrap admin token (decision 2)."
+- Effect: The ADR 55 decision 8 quote above names console sign-in and access tokens only. ADR 403 widens it to every credential: sessions, access, exchanged, SCIM, job and runner tokens, and the bootstrap admin token. On main, only the installation list runs before authentication ((read only) `pkg/dustpan/ipallow.go` line 480), so it holds for each credential. The namespace lists run after authentication, in the authorizer gate ((read only) `pkg/dustpan/area_ipallow.go` lines 214 and 235). That gate exempts the bootstrap admin token by default ((read only) `pkg/ipallow/gate.go` line 244, flag `--ip-allowlists-include-bootstrap`). Task 2.5 of `ip-allowlists-namespace-key` removes the flag and the exemption. Break-glass accounts get no exemption from the installation list. A token list is one more list that can only narrow access, as the guard of decision 6 of the design already says.
+- Conflict: none.
 
 **ADR 53 and ADR 70: access tokens** (not owner-tagged; the ADR 53 text of decision 3 records "The owner wrote this with \"I guess\"").
 

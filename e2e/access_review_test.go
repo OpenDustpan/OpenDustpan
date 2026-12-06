@@ -10,10 +10,12 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/e2e"
+	"opendustpan.org/opendustpan/pkg/principal"
 )
 
 // e2eReviewRow and e2eReview decode the access-review wire forms.
@@ -154,6 +156,10 @@ func runReviewOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
 	env := e2e.NewEnvWithRealTimeSignIn(ctx, t, cli, store)
 
 	checkReady(ctx, t, env)
+
+	t.Run("housekeeping install restart", func(t *testing.T) {
+		checkHousekeepingInstallRestart(ctx, t, env)
+	})
 
 	f := seedReview(ctx, t, env)
 
@@ -315,6 +321,24 @@ func grantRows(rows []e2eReviewRow) []e2eReviewRow {
 	return slices.DeleteFunc(slices.Clone(rows), func(r e2eReviewRow) bool { return r.Holder != "" })
 }
 
+// seedReviewOf returns the rows of reviewOf without the grants that the
+// server gives to the housekeeping principals: on the installation at
+// install, and on each namespace when it is created. A row counts as one of
+// them only when it holds the role of the purpose of its principal.
+func seedReviewOf(ctx context.Context, t *testing.T, env *e2e.Env, path string, query url.Values) []e2eReviewRow {
+	t.Helper()
+
+	roles := make(map[[2]string]bool)
+	for _, p := range principal.HousekeepingPurposes() {
+		roles[[2]string{"principal:" + p.ID(), p.InstallationRole()}] = p.ActsOnInstallation()
+		roles[[2]string{"principal:" + p.ID(), p.NamespaceRole()}] = p.ActsInsideNamespace()
+	}
+
+	return slices.DeleteFunc(reviewOf(ctx, t, env, path, query), func(r e2eReviewRow) bool {
+		return roles[[2]string{r.Subject, r.Role}]
+	})
+}
+
 // bootstrapRows returns the count of the rows of bootstrap admin tokens in
 // an export with query: one for each of the two tokens of the harness, or
 // none with a subject filter.
@@ -358,6 +382,178 @@ func sorted(s ...string) []string {
 	return out
 }
 
+// housekeepingInstallState is the install state that a restart must keep.
+type housekeepingInstallState struct {
+	grantIDs []string
+	atMs     int64
+}
+
+// checkHousekeepingInstallRestart reads the install grants and their audit
+// entries from a new installation, restarts the real binary on the same data,
+// and proves that the same seven grants and seven entries remain.
+func checkHousekeepingInstallRestart(ctx context.Context, t *testing.T, env *e2e.Env) {
+	t.Helper()
+
+	if !e2e.UseBinaryServer() {
+		t.Skip("the restart step needs E2E_SERVER=binary")
+	}
+
+	before := readHousekeepingInstallState(ctx, t, env)
+
+	env.StopServer(ctx, t)
+	env.StartServer(ctx, t)
+
+	after := readHousekeepingInstallState(ctx, t, env)
+
+	if !slices.Equal(before.grantIDs, after.grantIDs) || before.atMs != after.atMs {
+		t.Fatalf("install state after a restart = %v at %d, want %v at %d",
+			after.grantIDs, after.atMs, before.grantIDs, before.atMs)
+	}
+}
+
+// readHousekeepingInstallState reads the seven install grants and the seven
+// audit entries of the installation.
+func readHousekeepingInstallState(ctx context.Context, t *testing.T, env *e2e.Env) housekeepingInstallState {
+	t.Helper()
+
+	state := readInstallGrantIDs(ctx, t, env)
+
+	checkInstallAuditEntries(ctx, t, env, state)
+
+	return state
+}
+
+// readInstallGrantIDs reads the install grant of each purpose that acts on
+// the installation, and answers their IDs with their one shared time.
+func readInstallGrantIDs(ctx context.Context, t *testing.T, env *e2e.Env) housekeepingInstallState {
+	t.Helper()
+
+	rows := reviewOf(ctx, t, env, "/api/server/access-review", url.Values{})
+
+	var state housekeepingInstallState
+
+	for _, purpose := range principal.HousekeepingPurposes() {
+		if !purpose.ActsOnInstallation() {
+			continue
+		}
+
+		found := findInstallGrant(t, rows, purpose)
+
+		state.atMs = checkInstallTime(t, state.atMs, *found.GrantedAtMs)
+		state.grantIDs = append(state.grantIDs, found.GrantID)
+	}
+
+	slices.Sort(state.grantIDs)
+
+	return state
+}
+
+// checkInstallTime answers the one shared install time of at and want, and
+// fails the test when they differ.
+func checkInstallTime(t *testing.T, at, want int64) int64 {
+	t.Helper()
+
+	if at == 0 {
+		return want
+	}
+
+	if at != want {
+		t.Fatalf("install grant times = %d and %d, want one time", at, want)
+	}
+
+	return at
+}
+
+// checkInstallAuditEntries proves that the audit log of @server holds one
+// install entry for each grant of state.
+func checkInstallAuditEntries(ctx context.Context, t *testing.T, env *e2e.Env, state housekeepingInstallState) {
+	t.Helper()
+
+	entries := readAuditEntries(ctx, t, env, "@server")
+	byObject := countInstallEntries(entries)
+
+	if len(byObject) != len(state.grantIDs) {
+		t.Fatalf("install audit objects = %d, want %d: %v", len(byObject), len(state.grantIDs), byObject)
+	}
+
+	for _, id := range state.grantIDs {
+		if got := countInstallEntriesForGrant(byObject, id); got != 1 {
+			t.Fatalf("install audit entries for grant %q = %d, want 1", id, got)
+		}
+	}
+}
+
+// countInstallEntries counts the install entries of the installation by their
+// object.
+func countInstallEntries(entries []auditListItem) map[string]int {
+	byObject := map[string]int{}
+
+	for i := range entries {
+		entry := &entries[i]
+		if entry.Subject != "@server" || entry.Reason != "housekeeping grants of the install" {
+			continue
+		}
+
+		byObject[entry.Object]++
+	}
+
+	return byObject
+}
+
+// countInstallEntriesForGrant answers how many of the install entries name
+// the grant id.
+func countInstallEntriesForGrant(byObject map[string]int, id string) int {
+	found := 0
+
+	for object, count := range byObject {
+		if strings.HasPrefix(object, "grant:"+id+" ") {
+			found += count
+		}
+	}
+
+	return found
+}
+
+// findInstallGrant returns the current install grant of purpose.
+func findInstallGrant(t *testing.T, rows []e2eReviewRow, purpose principal.HousekeepingPurpose) *e2eReviewRow {
+	t.Helper()
+
+	var found *e2eReviewRow
+
+	for i := range rows {
+		row := &rows[i]
+
+		if row.Subject != "principal:"+purpose.ID() || row.Role != purpose.InstallationRole() ||
+			row.Object != "@server" {
+			continue
+		}
+
+		if found != nil {
+			t.Fatalf("install grants of %q = 2, want 1", purpose.Name())
+		}
+
+		found = row
+	}
+
+	if found == nil {
+		t.Fatalf("install grants of %q = 0, want 1", purpose.Name())
+	}
+
+	if found.GrantedBy != "@server" {
+		t.Fatalf("install grant of %q granted by %q, want @server", purpose.Name(), found.GrantedBy)
+	}
+
+	if found.GrantedAtMs == nil || *found.GrantedAtMs <= 0 {
+		t.Fatalf("install grant of %q granted at %v, want a time greater than 0", purpose.Name(), found.GrantedAtMs)
+	}
+
+	if found.RevokedAtMs != nil {
+		t.Fatalf("install grant of %q revoked at %d, want none", purpose.Name(), *found.RevokedAtMs)
+	}
+
+	return found
+}
+
 // checkReviewScopes reads the snapshot of each scope. A scope lists the
 // grants on its object and inside it, and the grants with data access on
 // the objects that contain it.
@@ -383,13 +579,13 @@ func checkReviewScopes(ctx context.Context, t *testing.T, env *e2e.Env, f review
 			"maintainer@pulumi:review/web/prod<",
 		)},
 	} {
-		got := reviewRoles(reviewOf(ctx, t, env, c.path, c.query))
+		got := reviewRoles(seedReviewOf(ctx, t, env, c.path, c.query))
 		if !slices.Equal(got, c.want) {
 			t.Fatalf("%s rows = %q, want %q", c.path, got, c.want)
 		}
 	}
 
-	rows := reviewOf(ctx, t, env, "/api/server/access-review", url.Values{})
+	rows := seedReviewOf(ctx, t, env, "/api/server/access-review", url.Values{})
 	for i := range rows {
 		// The site administrator of the fresh sessions is not part of the seed.
 		if rows[i].GrantID == "grt-e2e-fresh-admin" {
@@ -505,7 +701,7 @@ func checkReviewHistory(ctx context.Context, t *testing.T, env *e2e.Env, f revie
 		http.MethodDelete, "/api/server/groups/" + f.reviewers.ID + "/members/" + f.carol.ID, "", http.StatusNoContent,
 	}, nil)
 
-	if rows := reviewOf(ctx, t, env, "/api/server/access-review", url.Values{}); len(rows) != 5 {
+	if rows := seedReviewOf(ctx, t, env, "/api/server/access-review", url.Values{}); len(rows) != 5 {
 		t.Fatalf("snapshot after the revoke = %q, want 5 rows, with the site administrator of the fresh sessions",
 			reviewRoles(rows))
 	}
@@ -519,7 +715,7 @@ func checkReviewHistory(ctx context.Context, t *testing.T, env *e2e.Env, f revie
 		"to":   {strconv.FormatInt(time.Now().UnixMilli()+1, 10)},
 	}
 
-	rows := reviewOf(ctx, t, env, "/api/server/access-review", window)
+	rows := seedReviewOf(ctx, t, env, "/api/server/access-review", window)
 	if len(rows) != 6 {
 		t.Fatalf("history = %q, want 6 rows, with the site administrator of the fresh sessions", reviewRoles(rows))
 	}

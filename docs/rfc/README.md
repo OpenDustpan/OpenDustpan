@@ -181,3 +181,10 @@ both together.
 | [134](0134-machine-approvers-for-job-approvals.md) | Machine approvers for job approvals | discussing; the owner decided on 2026-11-20, the ADR follows |
 | [135](0135-a-rate-limit-on-profile-opens.md) | A rate limit on profile opens | discussing; the owner decided on 2026-11-20 that a rate limit replaces the cap of 100 open sessions (ADR 392), its form is open |
 | [136](0136-stored-references-to-stable-ids-for-views-profiles-and-approvers.md) | Stored references to stable IDs for saved views, profiles and approvers | discussing |
+| [137](0137-install-of-a-private-pulumi-plugin-with-the-cli.md) | Install of a private Pulumi plugin with the CLI | draft |
+| [138](0138-post-quantum-readiness.md) | Post-quantum readiness | discussing; options chosen by the owner (2026-12-04) |
+| [139](0139-dusty-acts-on-short-approvals.md) | Dusty acts on short approvals, not on long delegations | accepted (ADR 402) |
+| [140](0140-sqlite-driver.md) | The SQLite driver of the SQLite store | discussing |
+| [141](0141-automatic-apply-by-the-operation-source-on-an-ownership-rule.md) | Automatic apply by the operation source on an ownership rule | discussing |
+| [142](0142-the-match-and-the-stored-form-of-an-hours-approval.md) | The match and the stored form of an hours approval | discussing |
+| [143](0143-previews-of-protected-units-from-untrusted-branches.md) | Previews of protected units from untrusted branches | discussing |

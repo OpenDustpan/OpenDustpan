@@ -302,11 +302,37 @@ type env struct {
 type memAudit struct {
 	mu      sync.Mutex
 	entries []audit.Entry
-	err     error
+	// server holds the entries of the installation scope.
+	server []audit.Entry
+	err    error
 }
 
 func newMemAudit() *memAudit {
-	return &memAudit{mu: sync.Mutex{}, entries: nil, err: nil}
+	return &memAudit{mu: sync.Mutex{}, entries: nil, server: nil, err: nil}
+}
+
+// AppendServer records e as an entry of the installation scope, or returns the
+// error of the audit store. It refuses an entry of another scope, as the real
+// store does.
+func (m *memAudit) AppendServer(_ context.Context, e audit.Entry) (audit.Entry, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.err != nil {
+		return audit.Entry{}, m.err
+	}
+
+	if e.Namespace != audit.ServerScope {
+		return audit.Entry{}, audit.ErrInvalidEntry
+	}
+
+	if err := e.Validate(); err != nil {
+		return audit.Entry{}, fmt.Errorf("validate: %w", err)
+	}
+
+	m.server = append(m.server, e)
+
+	return e, nil
 }
 
 // Append records e, or returns the error of the audit store.
@@ -321,6 +347,28 @@ func (m *memAudit) Append(_ context.Context, _ namespace.Fence, e audit.Entry) (
 	m.entries = append(m.entries, e)
 
 	return e, nil
+}
+
+// serverEntries returns a copy of the entries of the installation scope.
+func (m *memAudit) serverEntries() []audit.Entry {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	return append([]audit.Entry(nil), m.server...)
+}
+
+// testAuthz is the authorizer of the service in these tests. It allows each
+// action, except each action on the subjects in deny.
+type testAuthz struct{ deny map[string]bool }
+
+func (a testAuthz) Authorize(
+	_ context.Context, p identity.Principal, action identity.Action, obj identity.Object,
+) error {
+	if a.deny[p.Subject] {
+		return fmt.Errorf("%w: %s may not %s on %s", identity.ErrDenied, p.Subject, action, obj.String())
+	}
+
+	return nil
 }
 
 // principalOf returns a person with the given subject.
@@ -373,7 +421,7 @@ func config(store *memStore, blobs blob.Store, ns nsStub, at time.Time) service.
 // auditSinks are the audit dependencies of a service config: the audit store,
 // the logger and the audit failure hook.
 type auditSinks struct {
-	aud    service.Auditor
+	aud    *memAudit
 	logger *slog.Logger
 	onFail func()
 }
@@ -390,13 +438,17 @@ func configAudit(store *memStore, blobs blob.Store, ns nsStub, at time.Time, sin
 		Inspector:             v,
 		Blobs:                 blobs,
 		Namespaces:            ns,
+		Authorizer:            testAuthz{deny: nil},
 		Audit:                 sinks.aud,
+		ServerAudit:           sinks.aud,
+		DenialLimiter:         nil,
 		Logger:                sinks.logger,
 		OnAuditFailure:        sinks.onFail,
 		Now:                   func() time.Time { return at },
 		MaxArchiveBytes:       1 << 20,
 		MaxReleaseBytes:       3 << 20,
 		MaxModuleArchiveBytes: 0,
+		MaxPluginSpools:       0,
 	}
 }
 

@@ -94,42 +94,56 @@ func (s *Store) GetPrincipalBySubject(ctx context.Context, subject string) (prin
 // ListPrincipals implements principal.Store. It reads the page and the
 // total in one REPEATABLE READ snapshot.
 func (s *Store) ListPrincipals(
-	ctx context.Context, pq principal.Query, kind principal.Kind,
+	ctx context.Context, pq principal.Query, kind principal.Kind, source principal.Source,
 ) ([]principal.Principal, int64, error) {
+	filter := principalFilter{kind: kind, source: source, ns: ""}
+
 	return listPage(ctx, s, pq, pageReads[db.ListPrincipalsRow, principal.Principal]{
 		list: func(ctx context.Context, q *db.Queries, pq principal.Query) ([]db.ListPrincipalsRow, error) {
-			return listPrincipalRows(ctx, q, pq, kind, "")
+			return listPrincipalRows(ctx, q, pq, filter)
 		},
 		count: func(ctx context.Context, q *db.Queries, pq principal.Query) (int64, error) {
-			return countPrincipalRows(ctx, q, pq, kind, "")
+			return countPrincipalRows(ctx, q, pq, filter)
 		},
 		conv: principalFromList,
 	})
 }
 
-// listPrincipalRows reads one page of principals. An empty ns reads the
+// principalFilter is the filter of the reads of the principals. An empty kind,
+// source or namespace keeps every value, and an empty namespace reads the
 // principals of every namespace and of the installation.
+type principalFilter struct {
+	kind   principal.Kind
+	source principal.Source
+	ns     namespace.Name
+}
+
+// listPrincipalRows reads one page of principals.
 func listPrincipalRows(
-	ctx context.Context, q *db.Queries, pq principal.Query, kind principal.Kind, ns namespace.Name,
+	ctx context.Context, q *db.Queries, pq principal.Query, f principalFilter,
 ) ([]db.ListPrincipalsRow, error) {
 	return q.ListPrincipals(
 		ctx,
 		db.ListPrincipalsParams{
-			After:     pq.After,
-			Low:       pq.Low,
-			High:      pq.High,
-			Kind:      string(kind),
-			Namespace: ns.String(),
-			RowLimit:  rowLimit(pq.Limit),
+			After:            pq.After,
+			Low:              pq.Low,
+			High:             pq.High,
+			Kind:             string(f.kind),
+			Namespace:        f.ns.String(),
+			InstallationOnly: pq.InstallationOnly,
+			RowLimit:         rowLimit(pq.Limit),
+			Source:           string(f.source),
 		},
 	)
 }
 
 func countPrincipalRows(
-	ctx context.Context, q *db.Queries, pq principal.Query, kind principal.Kind, ns namespace.Name,
+	ctx context.Context, q *db.Queries, pq principal.Query, f principalFilter,
 ) (int64, error) {
 	return q.CountPrincipals(ctx, db.CountPrincipalsParams{
-		Low: pq.Low, High: pq.High, Kind: string(kind), Namespace: ns.String(),
+		Low: pq.Low, High: pq.High, Kind: string(f.kind), Namespace: f.ns.String(),
+		InstallationOnly: pq.InstallationOnly,
+		Source:           string(f.source),
 	})
 }
 
@@ -223,15 +237,12 @@ func endInstallationPrincipal(ctx context.Context, q *db.Queries, id string, at 
 
 	if n == 0 {
 		// The write changed no row. When the principal is an enabled
-		// break-glass account of the installation, the conditional update
-		// kept it as the last one.
-		enabledBreakGlass, countErr := q.CountEnabledBreakGlassPrincipal(ctx, id)
-		if countErr != nil {
-			return 0, fmt.Errorf("select break-glass principal: %w", countErr)
-		}
-
-		if enabledBreakGlass > 0 {
-			return 0, principal.ErrNoWorkingBreakGlass
+		// break-glass account of the installation and the installation holds
+		// no other enabled one, the conditional update kept it as the last
+		// one. The read counts the scope of the principal, and a principal of
+		// a namespace is not found here.
+		if err := enforceBeforeEndIn(ctx, q, id, ""); err != nil {
+			return 0, err
 		}
 
 		return 0, nil
@@ -275,6 +286,16 @@ func (s *Store) DisablePrincipal(ctx context.Context, id string, e audit.Entry) 
 	rev := revocation{kind: maintenance.RevokedPrincipal, target: id, endReason: ""}
 
 	return s.inRevokingTx(ctx, e, rev, guardSiteAdministrator(ctx, func(q *db.Queries) error {
+		// Defense in depth: the conditional update keeps the last enabled
+		// break-glass account in its own statement, and the read after an
+		// update that changed no row refuses it too. This check stays so
+		// that a change of the update or of that read cannot disable the
+		// last account. It does not rely on the conditional update or on the
+		// read after it.
+		if err := enforceBeforeEnd(ctx, q, id); err != nil {
+			return err
+		}
+
 		n, err := q.DisablePrincipal(ctx, db.DisablePrincipalParams{DisabledAtMs: codec.Millis(e.At), ID: id})
 		if err != nil {
 			return fmt.Errorf("disable principal: %w", err)
@@ -284,29 +305,34 @@ func (s *Store) DisablePrincipal(ctx context.Context, id string, e audit.Entry) 
 			return nil
 		}
 
-		live, err := q.CountLivePrincipal(ctx, id)
-		if err != nil {
-			return fmt.Errorf("select principal: %w", err)
-		}
-
-		if live == 0 {
-			return principal.ErrNotFound
-		}
-
-		// The write changed no row of a principal that exists. It is either
-		// disabled already, or the conditional update kept the last enabled
-		// break-glass account.
-		enabledBreakGlass, err := q.CountEnabledBreakGlassPrincipal(ctx, id)
-		if err != nil {
-			return fmt.Errorf("select break-glass principal: %w", err)
-		}
-
-		if enabledBreakGlass > 0 {
-			return principal.ErrNoWorkingBreakGlass
-		}
-
-		return principal.ErrDisabled
+		return explainUnchangedDisable(ctx, q, id)
 	}))
+}
+
+// explainUnchangedDisable runs after a disable of the principal id that
+// changed no row, in the same transaction. It returns ErrNotFound when no such
+// principal exists, ErrNoWorkingBreakGlass when id is an enabled break-glass
+// account and its scope holds no other enabled one, and ErrDisabled when it is
+// disabled already. The scope is the namespace of id: the installation or one
+// namespace. A break-glass account of another scope never counts.
+func explainUnchangedDisable(ctx context.Context, q *db.Queries, id string) error {
+	live, err := q.CountLivePrincipal(ctx, id)
+	if err != nil {
+		return fmt.Errorf("select principal: %w", err)
+	}
+
+	if live == 0 {
+		return principal.ErrNotFound
+	}
+
+	// The write changed no row of a principal that exists. It is either
+	// disabled already, or the conditional update kept the last enabled
+	// break-glass account of its scope.
+	if err := principal.Enforce(ctx, principal.NewBreakGlassChange(q, id, nil)); err != nil {
+		return err
+	}
+
+	return principal.ErrDisabled
 }
 
 // ending ends one record and then its memberships, at the time at.
@@ -318,6 +344,18 @@ type ending struct {
 // endPrincipal ends the principal id of the namespace ns ("" for the
 // installation) at the time at.
 func endPrincipal(ctx context.Context, q *db.Queries, id string, ns namespace.Name, at int64) (int64, error) {
+	// The check runs before the conditional write, in the same transaction.
+	//
+	// Defense in depth: the conditional update keeps the last enabled
+	// break-glass account in its own statement, and for the installation the
+	// read in endInstallationPrincipal after an update that changed no row
+	// refuses it too. This check stays so that a change of the update or of
+	// that read cannot end the last account. It does not rely on the
+	// conditional update or on the read after it.
+	if err := enforceBeforeEndIn(ctx, q, id, ns); err != nil {
+		return 0, err
+	}
+
 	n, err := q.DeletePrincipal(
 		ctx,
 		db.DeletePrincipalParams{DeletedAtMs: nullMillis(at), ID: id, Namespace: ns.String()},

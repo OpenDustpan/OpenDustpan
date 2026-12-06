@@ -67,6 +67,7 @@ var settingFields = map[string]string{ //nolint:gochecknoglobals // A fixed decl
 	"max-secret-batch-bytes":          "maxSecretBatchBytes",
 	"max-state-bytes":                 "maxStateBytes",
 	"max-body-bytes-in-flight":        "maxBodyBytesInFlight",
+	"max-plugin-spools":               "maxPluginSpools",
 	"soft-delete-retention":           "softDeleteRetention",
 	"audit-sink":                      "auditSinks",
 	"destination-ports":               "sinks",
@@ -110,6 +111,9 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 	"ipAllowlists": {
 		"checkTLSAndAllowlist": "api", "newServerExtras": "api", "newPulumiHandler": "api",
 		"newAuthPorts": "api", "newTFEHandler": "api",
+		// The lock of the option applies to the settings service. Only the API
+		// reads the switch that it locks.
+		"ipAllowlistStatic": "api",
 	},
 	// The ranges apply to the connections that the routes of a namespace make.
 	"gitHost": {
@@ -139,6 +143,7 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 	"maxSecretBatchBytes":     {"newServices": "api"},
 	"maxStateBytes":           {"newTFEHandler": "api", "newWorkspaceService": "api"},
 	"maxBodyBytesInFlight":    {"newAdapters": "api", "newPulumiHandler": "api"},
+	"maxPluginSpools":         {"newRegistryService": "api"},
 	// The api component records the end of the retention of a delete in
 	// PurgeAfter. The worker component purges at that end.
 	"softDeleteRetention": {"checkSettings": "all", "newServices": "all", "newWorkspaceService": "all"},

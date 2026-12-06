@@ -140,7 +140,9 @@ func (r *rig) seedLog(mod func(*job.LogRef)) {
 	r.seed(func(j *job.Job) {
 		j.Phases[0].Steps = []job.StepRecord{{
 			Name: "plan", Token: 1, ExitCode: 0, StartedAt: closed.Add(-time.Minute), FinishedAt: closed, Log: &ref,
-			Earlier: nil,
+			Earlier:     nil,
+			CleanupMode: "",
+			RunAs:       nil,
 		}}
 	})
 }

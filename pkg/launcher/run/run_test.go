@@ -1,14 +1,399 @@
 package run_test
 
 import (
+	"bytes"
+	"os"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/launcher"
+	"opendustpan.org/opendustpan/pkg/launcher/run"
 	"opendustpan.org/opendustpan/pkg/launcher/session"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
+
+// signalExitBase is the base of the exit code of a process that a signal
+// ended.
+const signalExitBase = 128
+
+// TestLauncherRefusesShellArgs proves that shell text in one argument stays
+// one argument: no shell runs, so the marker file never appears.
+func TestLauncherRefusesShellArgs(t *testing.T) {
+	t.Parallel()
+
+	marker := filepath.Join(t.TempDir(), "started")
+	f := newFake(step("echo", "echo", "x; touch "+marker))
+
+	wantExit(t, config(t, f), launcher.ExitOK)
+
+	if got := f.log("echo"); got != "x; touch "+marker+"\n" {
+		t.Fatalf("log = %q, want the argument as it is", got)
+	}
+
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("a shell ran the semicolon text")
+	}
+}
+
+// TestLauncherReportExitAfterRestart proves that a restart before the report
+// of a done step starts no step twice and reports the stored exit once.
+func TestLauncherReportExitAfterRestart(t *testing.T) {
+	t.Parallel()
+
+	f := newFake(step("done", "echo", "hi"))
+	cfg := config(t, f)
+
+	st := run.StepState{
+		Name:         "done",
+		State:        "done",
+		ExitCode:     3,
+		Reason:       "",
+		StartedAt:    "2026-12-05T12:00:00Z",
+		FinishedAt:   "2026-12-05T12:00:01Z",
+		NextLogSeq:   1,
+		LogChunks:    1,
+		LogSHA256:    sum("hi\n"),
+		LogNotStore:  false,
+		Pid:          0,
+		PidStart:     "",
+		BootID:       "",
+		Sid:          0,
+		Reported:     false,
+		CleanupMode:  "",
+		SweepFailure: "",
+	}
+	if err := cfg.StepState.Store("done", st); err != nil {
+		t.Fatalf("store the done state: %v", err)
+	}
+
+	wantExit(t, cfg, launcher.ExitOK)
+
+	if len(f.begun) != 0 {
+		t.Fatalf("begun = %v, want no second start", f.begun)
+	}
+
+	got := f.ends["done"]
+	if got.ExitCode != 3 || got.LogChunks != 1 || got.LogSHA256 != sum("hi\n") {
+		t.Fatalf("report after the restart = %+v, want the stored exit", got)
+	}
+
+	stored, err := cfg.StepState.Load("done")
+	if err != nil {
+		t.Fatalf("load the stored state: %v", err)
+	}
+
+	if !stored.Reported {
+		t.Fatal("the stored state is not reported after the report")
+	}
+}
+
+// TestLauncherRestartKeepsLogCountAndHash proves that the state file holds
+// the next log sequence, the chunk count and the running hash after each
+// acknowledged chunk, and that a report after a restart gives them.
+func TestLauncherRestartKeepsLogCountAndHash(t *testing.T) {
+	t.Parallel()
+
+	first := newFake(step("chunks", "printf", "abc"))
+	cfg := config(t, first)
+	cfg.ChunkSize = 1
+	wantExit(t, cfg, launcher.ExitOK)
+
+	st, err := cfg.StepState.Load("chunks")
+	if err != nil {
+		t.Fatalf("load the stored state: %v", err)
+	}
+
+	// The chunk size is 1, so each byte of the cleanup mode note is a chunk.
+	note := run.CleanupModeLine("process-group")
+	chunks := len(note) + 3
+
+	if st.NextLogSeq != chunks || st.LogChunks != chunks || st.LogSHA256 != sum(note+"abc") {
+		t.Fatalf("state = %+v, want the next sequence %d, the count %d and the hash of the log", st, chunks, chunks)
+	}
+
+	// A restart during the step reads the stored log values and reports
+	// them. The running state has a process, so it carries a pid and an
+	// identity that no live process matches: the orphan kill finds nothing.
+	st.State = "running"
+	st.Reported = false
+	st.Pid = 4242
+	st.PidStart = "0123abcd-0000:42"
+	st.BootID = "0123abcd-0000"
+	st.Sid = 4242
+
+	if err = cfg.StepState.Store("chunks", st); err != nil {
+		t.Fatalf("store the running state: %v", err)
+	}
+
+	second := newFake(step("chunks", "printf", "abc"))
+	restarted := config(t, second)
+	restarted.WorkDir = cfg.WorkDir
+	restarted.StepState = cfg.StepState
+
+	wantExit(t, restarted, launcher.ExitOK)
+
+	got := second.ends["chunks"]
+	if got.LogChunks != chunks || got.LogSHA256 != sum(note+"abc") {
+		t.Fatalf("report after the restart = %+v, want the count %d and the hash of the stored log", got, chunks)
+	}
+
+	if chunks := len(second.logs["chunks"]); chunks != 0 {
+		t.Fatalf("chunks after the restart = %d, want no chunk and no repeated sequence", chunks)
+	}
+}
+
+// TestLauncherRefusesBadArgumentBounds proves that each launcher-side
+// argument bound refuses the step with an audit entry and starts no process.
+func TestLauncherRefusesBadArgumentBounds(t *testing.T) {
+	t.Parallel()
+
+	many := make([]string, 0, job.MaxArgs+1)
+	many = append(many, "true")
+	many = append(many, make([]string, job.MaxArgs)...)
+
+	cases := []struct {
+		name string
+		step protocol.Step
+	}{
+		{"zero arguments", step("bad")},
+		{"257 arguments", step("bad", many...)},
+		{"a NUL byte", step("bad", "true", "a\x00b")},
+		{"above the byte bound", step("bad", "true", strings.Repeat("a", job.MaxArgsBytes))},
+		{"an empty program", step("bad", "")},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFake(tc.step)
+			cfg := config(t, f)
+
+			wantExit(t, cfg, launcher.ExitOK)
+
+			if f.finish == nil || f.finish.Succeeded {
+				t.Fatalf("finish = %+v, want a refused step", f.finish)
+			}
+
+			refusals := cfg.audit.calls
+			if len(refusals) != 1 {
+				t.Fatalf("audit calls = %+v, want one refusal", refusals)
+			}
+
+			if refusals[0].claim != "job-1/plan" || refusals[0].step != "bad" || refusals[0].reason == "" {
+				t.Fatalf("audit refusal = %+v, want the claim, the step and the reason", refusals[0])
+			}
+
+			if end := f.ends["bad"]; end.ExitCode != -1 {
+				t.Fatalf("end = %+v, want the exit code -1 of a refused step", end)
+			}
+		})
+	}
+}
+
+// TestLauncherResumesTheStreamAtTheNextSeq proves that a broken chunk is
+// sent again at the same sequence and the next chunk continues, with no
+// repeated sequence at the server.
+func TestLauncherResumesTheStreamAtTheNextSeq(t *testing.T) {
+	t.Parallel()
+
+	f := newFake(step("resume", "printf", "abc"))
+	cfg := config(t, f)
+	cfg.ChunkSize = 1
+
+	broken := false
+	f.logAnswer = func(_ string, seq int) *session.Response {
+		if seq == 1 && !broken {
+			broken = true
+
+			return refusal(503, protocol.ErrorUnavailable)
+		}
+
+		return nil
+	}
+
+	wantExit(t, cfg, launcher.ExitOK)
+
+	tr := cfg.StepState
+	st, err := tr.Load("resume")
+	if err != nil {
+		t.Fatalf("load the stored state: %v", err)
+	}
+
+	note := run.CleanupModeLine("process-group")
+	want := len(note) + 3
+
+	if st.NextLogSeq != want || st.LogChunks != want || st.LogSHA256 != sum(note+"abc") {
+		t.Fatalf("state = %+v, want the next sequence %d and the hash of the log", st, want)
+	}
+
+	stored := f.logs["resume"]
+	if len(stored) != want {
+		t.Fatalf("chunks = %d, want %d with no repeat", len(stored), want)
+	}
+
+	for i, chunk := range stored {
+		if len(chunk) != 1 {
+			t.Fatalf("chunk %d = %q, want one byte", i, chunk)
+		}
+	}
+}
+
+// TestRunRefusesAConfigWithNoStepStateOrAudit proves that Run refuses a
+// config that has no durable state or no audit before it opens a session.
+func TestRunRefusesAConfigWithNoStepStateOrAudit(t *testing.T) {
+	t.Parallel()
+
+	if code := run.Run(t.Context(), nil); code != launcher.ExitSandbox {
+		t.Fatalf("Run(nil) = %d, want ExitSandbox", code)
+	}
+
+	tests := []struct {
+		name   string
+		change func(cfg *run.Config)
+	}{
+		{"no step state", func(cfg *run.Config) { cfg.StepState = nil }},
+		{"no audit", func(cfg *run.Config) { cfg.Audit = nil }},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFake(step("ok", "true"))
+			cfg := config(t, f)
+			tt.change(cfg.Config)
+
+			wantExit(t, cfg, launcher.ExitSandbox)
+
+			if len(f.begun) != 0 {
+				t.Fatalf("begun = %v, want no step", f.begun)
+			}
+		})
+	}
+}
+
+// TestRunRefusesABadWorkDir proves that a work directory that is the root,
+// is missing, or is not a directory stops the launcher before a step, with
+// a message that names the directory and --work-dir.
+func TestRunRefusesABadWorkDir(t *testing.T) {
+	t.Parallel()
+
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatalf("write the file: %v", err)
+	}
+
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("read the working directory: %v", err)
+	}
+
+	relative, err := filepath.Rel(cwd, t.TempDir())
+	if err != nil {
+		t.Fatalf("make the relative path: %v", err)
+	}
+
+	tests := []struct {
+		name    string
+		workDir string
+	}{
+		{"the root", "/"},
+		{"a relative directory", relative},
+		{"a missing directory", filepath.Join(t.TempDir(), "missing")},
+		{"a file", file},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFake(step("ok", "true"))
+			cfg := config(t, f)
+			cfg.WorkDir = tt.workDir
+
+			wantExit(t, cfg, launcher.ExitSandbox)
+
+			if len(f.begun) != 0 {
+				t.Fatalf("begun = %v, want no step", f.begun)
+			}
+
+			// The guard of prepareDirs alone writes this text; a later
+			// failure of the file system does not name the value and the
+			// flag in one message.
+			text := cfg.messages.String()
+			if !strings.Contains(text, tt.workDir) || !strings.Contains(text, "--work-dir") {
+				t.Fatalf("messages = %q, want the value %q and --work-dir", text, tt.workDir)
+			}
+		})
+	}
+}
+
+// TestLauncherRefusesAHostileClaimAtOpen proves that a session whose claim
+// the check at open refuses stops the launcher and writes an audit record.
+func TestLauncherRefusesAHostileClaimAtOpen(t *testing.T) {
+	t.Parallel()
+
+	f := newFake(step("ok", "true"))
+	f.assignment.Job = "../../escape"
+	cfg := config(t, f)
+
+	wantExit(t, cfg, launcher.ExitClaimLost)
+
+	if len(f.begun) != 0 {
+		t.Fatalf("begun = %v, want no step", f.begun)
+	}
+
+	refusals := cfg.audit.calls
+	if len(refusals) != 1 || refusals[0].reason != "the claim is lost" || refusals[0].claim == "" {
+		t.Fatalf("audit calls = %+v, want one refusal of the claim", refusals)
+	}
+}
+
+// TestLauncherDeniesTokenFromOtherClaim proves that a token from another
+// claim gets claim-lost with status 409 at open, at stream and at exit.
+func TestLauncherDeniesTokenFromOtherClaim(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name   string
+		change func(f *fakeServer)
+		code   launcher.ExitCode
+	}{
+		{
+			"open",
+			func(f *fakeServer) { f.openAnswer = refusal(409, protocol.ErrorClaimLost) },
+			launcher.ExitClaimLost,
+		},
+		{
+			"stream",
+			func(f *fakeServer) {
+				f.logAnswer = func(string, int) *session.Response { return refusal(409, protocol.ErrorClaimLost) }
+			},
+			launcher.ExitClaimLost,
+		},
+		{
+			"exit",
+			func(f *fakeServer) { f.endAnswer = refusal(409, protocol.ErrorClaimLost) },
+			launcher.ExitClaimLost,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFake(step("one", "echo", "hi"))
+			tc.change(f)
+
+			wantExit(t, config(t, f), tc.code)
+		})
+	}
+}
 
 func TestRunsTheStepsAndFinishes(t *testing.T) {
 	t.Parallel()
@@ -25,13 +410,15 @@ func TestRunsTheStepsAndFinishes(t *testing.T) {
 	}
 
 	end := f.ends["say"]
-	if end.ExitCode != 0 || end.LogChunks != 1 || end.LogSHA256 != sum("hello world\n") ||
+	// The log of each step starts with the note of the cleanup mode.
+	if end.ExitCode != 0 || end.LogChunks != len(f.logs["say"]) ||
+		end.LogSHA256 != sum(run.CleanupModeLine("process-group")+"hello world\n") ||
 		end.FinishedAt.Before(end.StartedAt) {
 		t.Fatalf("end of say = %+v", end)
 	}
 
-	if end := f.ends["ok"]; end.LogChunks != 0 || end.LogSHA256 != "" {
-		t.Fatalf("end of ok = %+v, want no log", end)
+	if end := f.ends["ok"]; end.LogChunks != 1 || end.LogSHA256 != sum(run.CleanupModeLine("process-group")) {
+		t.Fatalf("end of ok = %+v, want the log of the cleanup mode note only", end)
 	}
 
 	if f.finish == nil || !f.finish.Succeeded {
@@ -96,7 +483,8 @@ func TestMasksAcrossChunkBorders(t *testing.T) {
 	}
 
 	end := f.ends["leak"]
-	if end.LogChunks != len(f.logs["leak"]) || end.LogChunks < 2 || end.LogSHA256 != sum(got) {
+	if end.LogChunks != len(f.logs["leak"]) || end.LogChunks < 2 ||
+		end.LogSHA256 != sum(run.CleanupModeLine("process-group")+got) {
 		t.Fatalf("end = %+v with %d chunks, want the count and the hash of the stored log", end, len(f.logs["leak"]))
 	}
 }
@@ -139,8 +527,11 @@ func TestACancelStopsTheProcessGroup(t *testing.T) {
 	t.Parallel()
 
 	f := newFake(selfStep(t, "wait", "spawn-wait"), step("after", "true"))
-	f.renew = func(n int) *session.Response {
-		if n < 3 {
+	f.renew = func(int) *session.Response {
+		// Cancel only after the child printed its process ID, so that the
+		// test never depends on the order of the two timers. The fake holds
+		// its lock in the call of this hook.
+		if !strings.Contains(string(bytes.Join(f.logs["wait"], nil)), "child=") {
 			return nil
 		}
 
@@ -163,8 +554,11 @@ func TestALostClaimKillsTheStep(t *testing.T) {
 	t.Parallel()
 
 	f := newFake(selfStep(t, "wait", "spawn-wait"), step("after", "true"))
-	f.renew = func(n int) *session.Response {
-		if n < 3 {
+	f.renew = func(int) *session.Response {
+		// Lose the claim only after the child printed its process ID, so
+		// that the test never depends on the order of the two timers. The
+		// fake holds its lock in the call of this hook.
+		if !strings.Contains(string(bytes.Join(f.logs["wait"], nil)), "child=") {
 			return nil
 		}
 
@@ -176,6 +570,83 @@ func TestALostClaimKillsTheStep(t *testing.T) {
 
 	if f.finishes != 0 || len(f.ends) != 0 {
 		t.Fatalf("finishes = %d, ends = %v; want no report after a lost claim", f.finishes, f.ends)
+	}
+}
+
+// TestLauncherFailsClosedOnBadProgram proves that a bad program starts no
+// process and leaves an audit entry with the claim and the step.
+func TestLauncherFailsClosedOnBadProgram(t *testing.T) {
+	t.Parallel()
+
+	f := newFake(step("bad", "./relative-program"))
+	cfg := config(t, f)
+
+	wantExit(t, cfg, launcher.ExitOK)
+
+	if f.finish == nil || f.finish.Succeeded {
+		t.Fatalf("finish = %+v, want a failed phase", f.finish)
+	}
+
+	refusals := cfg.audit.calls
+	if len(refusals) != 1 {
+		t.Fatalf("audit calls = %+v, want one refusal", refusals)
+	}
+
+	if refusals[0].claim != "job-1/plan" || refusals[0].step != "bad" || refusals[0].reason == "" {
+		t.Fatalf("audit refusal = %+v, want the claim, the step and the reason", refusals[0])
+	}
+
+	if len(f.begun) != 1 || f.begun[0] != "bad" {
+		t.Fatalf("begun = %v, want the refused step", f.begun)
+	}
+}
+
+// TestStepSignalExitCodes proves that a step that ends on a signal reports
+// the exit code 128 plus the signal number.
+func TestStepSignalExitCodes(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		mode string
+		want int
+	}{
+		{"sigterm", signalExitBase + int(syscall.SIGTERM)},
+		{"sigkill", signalExitBase + int(syscall.SIGKILL)},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.mode, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFake(selfStep(t, "signal", tt.mode))
+			wantExit(t, config(t, f), launcher.ExitOK)
+
+			if end := f.ends["signal"]; end.ExitCode != tt.want {
+				t.Fatalf("end = %+v, want the exit code %d", end, tt.want)
+			}
+		})
+	}
+}
+
+// TestStepEndsWithLogNotStored proves that a step whose log the server did
+// not store ends with the log error, and reports the log it did store.
+func TestStepEndsWithLogNotStored(t *testing.T) {
+	t.Parallel()
+
+	f := newFake(step("leak", "echo", "hello"))
+	f.logAnswer = func(string, int) *session.Response {
+		return refusal(400, protocol.ErrorInvalid)
+	}
+
+	wantExit(t, config(t, f), launcher.ExitOK)
+
+	if f.finish == nil || f.finish.Succeeded ||
+		!strings.Contains(f.finish.Message, "the log of the step could not be stored") {
+		t.Fatalf("finish = %+v, want the log error", f.finish)
+	}
+
+	if end := f.ends["leak"]; end.LogChunks != 0 || end.LogSHA256 != "" {
+		t.Fatalf("end = %+v, want the log that the server stored", end)
 	}
 }
 
@@ -220,9 +691,36 @@ func TestTheLauncherStopsAStep(t *testing.T) {
 				t.Fatalf("finish = %+v, want %q", f.finish, tc.message)
 			}
 
-			if f.ends["slow"].ExitCode != -1 {
-				t.Fatalf("end = %+v, want the exit code -1 of a signal", f.ends["slow"])
+			if f.ends["slow"].ExitCode != signalExitBase+int(syscall.SIGINT) {
+				t.Fatalf("end = %+v, want the exit code of SIGINT", f.ends["slow"])
 			}
 		})
+	}
+}
+
+// TestRunWritesTheCleanupMode checks that the launcher writes its cleanup
+// mode to its own log and to the log of each step, and that the step end
+// carries it.
+func TestRunWritesTheCleanupMode(t *testing.T) {
+	t.Parallel()
+
+	f := newFake(step("say", "printf", "x"))
+	cfg := config(t, f)
+	wantExit(t, cfg, launcher.ExitOK)
+
+	if !strings.Contains(cfg.messages.String(), "cleanup mode") ||
+		!strings.Contains(cfg.messages.String(), "process-group") {
+		t.Fatalf("launcher log = %q, want the cleanup mode", cfg.messages.String())
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if got := string(bytes.Join(f.logs["say"], nil)); !strings.HasPrefix(got, run.CleanupModeLine("process-group")) {
+		t.Fatalf("step log = %q, want it to start with the cleanup mode note", got)
+	}
+
+	if end := f.ends["say"]; end.CleanupMode != "process-group" || end.SweepFailure != "" {
+		t.Fatalf("end = %+v, want the mode process-group and no failure", end)
 	}
 }

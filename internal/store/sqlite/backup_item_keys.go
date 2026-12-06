@@ -56,7 +56,7 @@ func checkStagedItemKeys(ctx context.Context, conn *sql.DB) error {
 	k.blob_version, k.blob_size, k.blob_md5, k.blob_attempt
 FROM item_keys AS k LEFT JOIN namespaces AS n ON n.id = k.namespace_id`
 
-	rows, err := conn.QueryContext(ctx, query)
+	rows, err := statementOf(query).query(ctx, conn)
 	if err != nil {
 		return fmt.Errorf("read staged item keys: %w", backup.ErrExportRead)
 	}
@@ -111,7 +111,7 @@ func checkStagedJobArtifacts(ctx context.Context, conn *sql.DB) error {
 
 		query := "SELECT COUNT(*) FROM " + table + " AS t LEFT JOIN namespaces AS n ON n.id = t.namespace_id " +
 			"WHERE n.id IS NULL"
-		if err := conn.QueryRowContext(ctx, query).Scan(&orphans); err != nil {
+		if err := statementOf(query).queryRow(ctx, conn).Scan(&orphans); err != nil {
 			return fmt.Errorf("read staged %s: %w", table, backup.ErrExportRead)
 		}
 
@@ -124,8 +124,8 @@ func checkStagedJobArtifacts(ctx context.Context, conn *sql.DB) error {
 		return err
 	}
 
-	rows, err := conn.QueryContext(ctx, `SELECT p.id, n.id, p.body FROM job_plans AS p
-LEFT JOIN namespaces AS n ON n.id = p.namespace_id`)
+	rows, err := statementOf(`SELECT p.id, n.id, p.body FROM job_plans AS p
+LEFT JOIN namespaces AS n ON n.id = p.namespace_id`).query(ctx, conn)
 	if err != nil {
 		return fmt.Errorf("read staged plans: %w", backup.ErrExportRead)
 	}
@@ -167,11 +167,10 @@ LEFT JOIN namespaces AS n ON n.id = p.namespace_id`)
 // Defense in depth: a reader checks the hash of a log again. This check stays
 // so that a bad row fails the restore and does not wait for a reader.
 func checkStagedLogChunks(ctx context.Context, conn *sql.DB) error {
-	rows, err := conn.QueryContext(
-		ctx,
+	rows, err := statementOf(
 		`SELECT c.log_id, c.seq, c.sha256, c.size, l.id, l.job_id, c.blob_key, c.confirmed = 1 FROM job_log_chunks AS c
 LEFT JOIN job_logs AS l ON l.id = c.log_id AND l.namespace_id = c.namespace_id`,
-	)
+	).query(ctx, conn)
 	if err != nil {
 		return fmt.Errorf("read staged log chunks: %w", backup.ErrExportRead)
 	}

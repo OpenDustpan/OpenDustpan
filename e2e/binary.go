@@ -123,6 +123,11 @@ type envInput struct {
 	// test can drive version 1 with a CLI that offers version 2. Nil answers
 	// the negotiated version.
 	journalCap *JournalVersionCap
+	// overTLS makes the in-process server serve HTTPS. It is a property of
+	// the environment: the constructors set it for OpenTofu, whose service
+	// discovery refuses plain HTTP, and NewEnvOverTLS sets it for a test that
+	// runs no CLI. The server binary serves HTTPS when --tls-cert and --tls-key are set.
+	overTLS bool
 	// sinkSenders replace the built-in notification sink senders of the
 	// in-process server. The server binary has no such seam.
 	sinkSenders []notify.Sender
@@ -161,8 +166,7 @@ type backendConfig struct {
 	// DUSTPAN_DISABLE_PULUMI_JOURNALING=true when set, so an inherited
 	// variable never changes a test backend.
 	disableJournaling bool
-	// ipAllowlists passes --ip-allowlists with
-	// --ip-allowlists-include-bootstrap when set, so the binary server checks
+	// ipAllowlists passes --ip-allowlists-include-bootstrap when set, so the binary server checks
 	// the lists of every namespace, including for the bootstrap admin token.
 	ipAllowlists bool
 	// auditChain passes --audit-chain with this value when set, so a test
@@ -561,7 +565,7 @@ func serveArgs(cfg backendConfig, port string) []string {
 	args = append(args, "--trusted-proxies", "127.0.0.1/32")
 
 	if cfg.ipAllowlists {
-		args = append(args, "--ip-allowlists", "--ip-allowlists-include-bootstrap")
+		args = append(args, "--ip-allowlists-include-bootstrap")
 	}
 
 	if cfg.blobStore != "" {

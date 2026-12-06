@@ -1040,7 +1040,7 @@ func loadDurable(ctx context.Context, q *db.Queries, row db.DurableOperation) (d
 
 // queryDurableRows runs query in tx and scans the operation rows.
 func queryDurableRows(ctx context.Context, tx *sql.Tx, query string, args []any) ([]db.DurableOperation, error) {
-	rows, err := tx.QueryContext(ctx, query, args...)
+	rows, err := statementOf(query).query(ctx, tx, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list durable operations: %w", err)
 	}

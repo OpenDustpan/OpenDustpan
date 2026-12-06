@@ -32,9 +32,9 @@ const haReportDirMode = 0o750
 //
 // The steps run in order on one cluster per pair: alternation, a kill during
 // work, a kill during a backup, a kill during a restore, a rolling deploy, the
-// job schedules, a database outage and a missing worker. The step for a
-// missing worker runs last, because it restarts every instance
-// with only the api component.
+// job schedules, the prune of the decision records, a database outage and a
+// missing worker. The step for a missing worker runs last, because it
+// restarts every instance with only the api component.
 func TestHighAvailability(t *testing.T) {
 	t.Parallel()
 
@@ -121,6 +121,7 @@ func runHighAvailability(t *testing.T, pair backupPair, store e2e.Store) {
 	})
 
 	t.Run("6 schedules", func(t *testing.T) { haSchedules(t, env) })
+	t.Run("6a decision record prune", func(t *testing.T) { haRecordPrune(t, env, pair) })
 
 	var window haRetryWindow
 

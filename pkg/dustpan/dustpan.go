@@ -73,6 +73,7 @@ import (
 	"opendustpan.org/opendustpan/internal/scopeaudit"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/storecheck"
+	"opendustpan.org/opendustpan/internal/unmanaged"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -113,6 +114,13 @@ var ErrMissingOption = errors.New("missing required option")
 
 // ErrInvalidOption reports an option with a value that the server refuses.
 var ErrInvalidOption = errors.New("invalid option")
+
+// errBuiltinStoreWithoutSettings is returned when a built-in store has no
+// WithSettings. It wraps ErrMissingOption and names the fix.
+var errBuiltinStoreWithoutSettings = fmt.Errorf(
+	"%w: WithSettings. Open the store with OpenStore, pass it with WithBuiltinStore, and give WithSettings",
+	ErrMissingOption,
+)
 
 // MinSoftDeleteRetention is the shortest soft-delete retention that
 // WithSoftDeleteRetention accepts (ADR 47, decision 2). There is no maximum.
@@ -186,6 +194,11 @@ type settings struct {
 	stateStore      workspace.StateStore
 	blobStore       blob.Store
 	blobCacheBytes  int64
+	// scanStore is the sweep store: the targets and the sweeps. The server
+	// wires the sweep claimer only when it, the blob store, the durable store
+	// and the secret key store are set. It is nil otherwise, and a sweep pool
+	// gets no work.
+	scanStore unmanaged.ScanStore
 	// workspaceBlobs is the blob store of the workspace service: the blob
 	// store behind the in-process cache when WithBlobCache sets a size, else
 	// blobStore. Every other user reads blobStore.
@@ -235,6 +248,9 @@ type settings struct {
 	softDeleteRetention  time.Duration
 	jobRetention         jobRetention
 	maxBodyBytesInFlight int64
+	// maxPluginSpools bounds the plugin downloads that hold a spool file at
+	// the same time. Zero means the default of the registry service.
+	maxPluginSpools int
 	// checkpointDeltaCutoff is the checkpoint size in bytes from which the
 	// CLI sends delta uploads. Zero hides the delta capability.
 	checkpointDeltaCutoff int
@@ -396,6 +412,13 @@ func WithBlobStore(s blob.Store) Option {
 	return func(o *settings) { o.blobStore = s }
 }
 
+// WithScanStore sets the sweep store: the targets and the sweeps. The server
+// wires the sweep claimer only when it, the blob store, the durable store and
+// the secret key store are set. Without it, a sweep pool gets no work.
+func WithScanStore(s unmanaged.ScanStore) Option {
+	return func(o *settings) { o.scanStore = s }
+}
+
 // WithBlobCache keeps up to maxBytes of OpenTofu state blobs in memory, so a
 // repeat read of a state version does not reach the blob store. Zero, the
 // default, turns the cache off. A negative value makes NewServer fail with
@@ -546,6 +569,13 @@ func WithMaxBodyBytesInFlight(n int64) Option {
 	return func(o *settings) { o.maxBodyBytesInFlight = n }
 }
 
+// WithMaxPluginSpools bounds the plugin downloads that hold a spool file at
+// the same time. Zero means the default of the registry service. A negative
+// value makes NewServer fail.
+func WithMaxPluginSpools(n int) Option {
+	return func(o *settings) { o.maxPluginSpools = n }
+}
+
 // WithDisablePulumiJournaling turns Pulumi journaling off when disabled is
 // true. The server then answers journalVersion 0 at the start of a Pulumi
 // update, so the Pulumi CLI saves checkpoints. Journaling is on by default.
@@ -662,6 +692,12 @@ type Server struct {
 	// name-lock-prune deletes the counts that can no longer change a lock.
 	// It is nil when the store keeps no such counts.
 	nameLocks nameLockPrune
+	// recordPrune deletes the expired state.write decision records: the
+	// schedule decision-record-prune. It is nil without the gate store or
+	// without the settings.
+	recordPrune *recordPruner
+	// recordPruneEvery is the period of that schedule.
+	recordPruneEvery time.Duration
 	// issuer is the OIDC issuer, or nil. The schedule issuer.rotate calls it.
 	issuer          *issuersvc.Service
 	inactivityEvery time.Duration
@@ -673,6 +709,8 @@ type Server struct {
 	// stateWrite is the effective value of the state.write gates, which the
 	// start writes to the log, and to the audit log when the gates are off.
 	stateWrite stateWriteStart
+	// ipLock is what the start needs to record a lock of the IP allowlists to off.
+	ipLock ipAllowlistLockStart
 }
 
 // services holds the domain services that NewServer wires together.
@@ -744,6 +782,7 @@ func defaultSettings() *settings {
 		stateStore:              nil,
 		blobStore:               nil,
 		blobCacheBytes:          0,
+		scanStore:               nil,
 		workspaceBlobs:          nil,
 		inventoryReader:         nil,
 		profiles:                defaultProfileSettings(),
@@ -787,6 +826,7 @@ func defaultSettings() *settings {
 		softDeleteRetention:     0,
 		jobRetention:            defaultJobRetention(),
 		maxBodyBytesInFlight:    0,
+		maxPluginSpools:         0,
 		backup:                  defaultBackupSettings(),
 		beforeServe:             nil,
 		installationKind:        "",
@@ -844,6 +884,14 @@ func NewServer(opts ...Option) (*Server, error) {
 	}
 
 	closeStore := cfg.builtinStore.closeFunc()
+
+	if cfg.builtinStore.source != builtinStoreNone && cfg.settingsConfig.store == nil {
+		if closeStore == nil {
+			return nil, errBuiltinStoreWithoutSettings
+		}
+
+		return nil, errors.Join(errBuiltinStoreWithoutSettings, closeStore())
+	}
 
 	srv, err := buildServer(cfg)
 	if err != nil {
@@ -984,7 +1032,7 @@ func newAuthPorts(cfg *settings, tokens *accesstoken.Service) (authPorts, error)
 			identity.ActionTokenManageOwn, identity.ActionCallerManagePreferences, identity.ActionCallerManageSignIn,
 			identity.ActionCallerManageGitHostLinks,
 		},
-	}}, cfg.ipAllowlists)
+	}}, cfg.ipAllowlists, ipAllowlistSwitch(cfg), ipAllowlistSwitchError(cfg))
 
 	// The rule of job tokens wraps the whole chain of an embedder, so no
 	// Authorizer of an embedder can widen a job token: the rule decides
@@ -1165,8 +1213,7 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		observed:      observed,
 		chain:         mount.chain,
 		ready:         mount.ready, drainPeriod: cfg.drainPeriod,
-		tokens:      svc.tokens,
-		tempAdmins:  svc.tempAdmins,
+		tokens: svc.tokens, tempAdmins: svc.tempAdmins,
 		shipper:     shipper,
 		beforeServe: cfg.beforeServe,
 		deleted:     svc.deleted, claimSweeper: svc.claimSweeper,
@@ -1177,10 +1224,11 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		durable:      cfg.durableStore,
 		durableOwner: durableOwner(cfg),
 		reconciler:   reconciler, artifactSweeper: artifactSweeper, supersededSweeper: svc.updates, issuer: svc.issuer,
-		inactivityEvery: sweepEvery, deletedEvery: deletedSweepEvery,
+		inactivityEvery: sweepEvery, deletedEvery: deletedSweepEvery, ipLock: newIPAllowlistLockStart(cfg),
 		idempotency: cfg.idempotencyStore, idempotencyEvery: idempotencySweepEvery,
 		profileSessions: cfg.profiles.sessions, profileSessionsEvery: profileSessionSweepEvery,
 		components: cfg.components, nameLocks: nameLocksOf(cfg), closeBuiltin: nil,
+		recordPrune: recordPrunerOf(cfg), recordPruneEvery: decisionRecordPruneEvery,
 		watch: cfg.watch, auditChainEvery: cfg.auditChainInterval, stateWrite: newStateWriteStart(cfg, svc),
 	}
 
@@ -1812,7 +1860,7 @@ func newTFEHandler(
 		Authorizer:    cfg.authorizer,
 		Sessions:      cfg.sessionCookies,
 		SessionPolicy: sessionPolicy,
-		AddressGate:   allowlistAddressGate(cfg.ipAllowlists),
+		AddressGate:   allowlistAddressGate(cfg.ipAllowlists, ipAllowlistSwitch(cfg), ipAllowlistSwitchError(cfg)),
 		Logger:        cfg.logger,
 		Namespaces:    svc.namespaces,
 		Workspaces:    svc.workspaces,
@@ -2100,11 +2148,17 @@ func checkTLSAndAllowlist(cfg *settings) error {
 	}
 
 	allow := cfg.ipAllowlists
-	if allow != nil && allow.enabled && allow.store == nil {
+	if allow != nil && allow.lock != nil && allow.store == nil {
 		return fmt.Errorf(
-			"%w: --ip-allowlists needs a store: pass WithIPAllowlistStore",
+			"%w: the lists need a store: pass WithIPAllowlistStore",
 			ErrMissingOption,
 		)
+	}
+
+	// A lock to on with no settings store has no switch to read: the lists
+	// would stay off with no word. The start refuses it.
+	if allow != nil && allow.lock != nil && *allow.lock && cfg.settingsConfig.store == nil {
+		return fmt.Errorf("%w: the lock of the IP allowlists needs the settings: pass WithSettings", ErrMissingOption)
 	}
 
 	return checkKindSettings(cfg)
@@ -2801,15 +2855,19 @@ func newPulumiHandler(
 	}
 
 	handler, err := pulumi.NewHandler(pulumi.Config{
-		Stacks:               svc.stacks,
-		Updates:              svc.updates,
-		Secrets:              svc.secrets,
-		Namespaces:           svc.namespaces,
-		Authenticator:        cfg.authenticator,
-		Authorizer:           cfg.authorizer,
-		Sessions:             cfg.sessionCookies,
-		SessionPolicy:        sessionPolicy,
-		AddressGate:          allowlistAddressGate(cfg.ipAllowlists),
+		Stacks:        svc.stacks,
+		Updates:       svc.updates,
+		Secrets:       svc.secrets,
+		Namespaces:    svc.namespaces,
+		Authenticator: cfg.authenticator,
+		Authorizer:    cfg.authorizer,
+		Sessions:      cfg.sessionCookies,
+		SessionPolicy: sessionPolicy,
+		AddressGate: allowlistAddressGate(
+			cfg.ipAllowlists,
+			ipAllowlistSwitch(cfg),
+			ipAllowlistSwitchError(cfg),
+		),
 		Logger:               cfg.logger,
 		BaseURL:              base,
 		MaxBodyBytesInFlight: cfg.maxBodyBytesInFlight,
@@ -3292,7 +3350,25 @@ func newPrincipalService(cfg *settings, grants *access.Service) (*principal.Serv
 		return nil, fmt.Errorf("principal service: %w", err)
 	}
 
+	if grants != nil {
+		svc = svc.WithInstallationReach(grants.Authorizer())
+	} else if installationReach, ok := cfg.authorizer.(principal.InstallationReach); ok {
+		svc = svc.WithInstallationReach(installationReach)
+	} else {
+		svc = svc.WithInstallationReach(noInstallationReach{})
+	}
+
 	return svc, nil
+}
+
+// noInstallationReach is the reach port of a principal service that has no
+// access service and no authorizer that reads the reach. It cannot read the
+// setting, so each namespace check fails and denies.
+type noInstallationReach struct{}
+
+// GrantsReachNamespaces always returns an error, so the service denies.
+func (noInstallationReach) GrantsReachNamespaces(context.Context) (bool, error) {
+	return false, fmt.Errorf("installation reach: %w", principal.ErrMissingDependency)
 }
 
 // withRequestCache gives each request its own access cache, so the
@@ -3366,7 +3442,20 @@ func defaultAuthorizer(cfg *settings) (identity.Authorizer, error) {
 		return nil, fmt.Errorf("authorizer: %w", err)
 	}
 
-	return authz, nil
+	return withSettingsPort(authz, cfg), nil
+}
+
+// withSettingsPort gives authz the settings service when the server keeps
+// settings. The service is passed only when it is not nil, so that a nil
+// service does not become a non-nil port. Without a service, authz keeps the
+// default of the setting.
+func withSettingsPort(authz *access.Authorizer, cfg *settings) *access.Authorizer {
+	svc := newSettingService(cfg, cfg.namespaceStore)
+	if svc == nil {
+		return authz
+	}
+
+	return authz.WithSettingsPort(svc)
 }
 
 // newCollectionService builds the collection service on the namespace store
@@ -3473,11 +3562,8 @@ func newAccessService(cfg *settings) (*access.Service, error) {
 		if err != nil {
 			return nil, fmt.Errorf("access authorizer: %w", err)
 		}
-	}
 
-	var settings access.Settings
-	if settingsSvc := newSettingService(cfg, cfg.namespaceStore); settingsSvc != nil {
-		settings = settingsSvc
+		authz = withSettingsPort(authz, cfg)
 	}
 
 	reach, reachErr := reachConfig(cfg)
@@ -3491,11 +3577,20 @@ func newAccessService(cfg *settings) (*access.Service, error) {
 		limits = reader
 	}
 
-	svc, err := access.NewService(access.ServiceConfig{
+	svcCfg := access.ServiceConfig{
 		Store: stores, Directory: stores, Namespaces: cfg.namespaceStore, Authorizer: authz,
 		Reach: reach, Now: nil, NewID: nil,
-		BootstrapAdmins: adminSubjectsOf(cfg.authenticator), Settings: settings, LimitGroups: limits,
-	})
+		BootstrapAdmins: adminSubjectsOf(cfg.authenticator), Settings: nil, LimitGroups: limits,
+	}
+
+	settingSvc := newSettingService(cfg, cfg.namespaceStore)
+	if settingSvc == nil {
+		return nil, fmt.Errorf("access service: %w: settings", access.ErrMissingDependency)
+	}
+
+	svcCfg.Settings = settingSvc
+
+	svc, err := access.NewService(svcCfg)
 	if err != nil {
 		return nil, fmt.Errorf("access service: %w", err)
 	}

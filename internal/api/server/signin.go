@@ -575,7 +575,7 @@ func signInEntry(r *http.Request, subject, action string) audit.Entry {
 	return audit.Entry{
 		At: time.Time{}, Namespace: "", Subject: subject, IDPSubject: "", TokenID: "", Action: action,
 		Object: "", Version: "", ValuePath: "", ValueCount: nil, Changes: nil, SourceIP: clientip.String(r),
-		UserAgent: audit.TruncateUserAgent(userAgent(r)), Channel: audit.ChannelConsole, Kind: "", Outcome: "",
+		UserAgent: audit.UserAgentFromHeader(userAgent(r)), Channel: audit.ChannelConsole, Kind: "", Outcome: "",
 		RequestID: requestid.FromContext(r.Context()), ObjectID: "", PrevHash: "", Hash: "", Sequence: 0,
 		FenceVersion:  0,
 		Reason:        "",
@@ -771,8 +771,13 @@ func (h *Handler) recordOtherSiteSignIn(ctx context.Context, r *http.Request, ac
 
 	p.Subject = actor
 
-	h.guard.Record(ctx, r, p, denials.Denial{
+	// The limiter keys the entry by the client address and by the actor, which
+	// is the sign-in route of a configured provider or the password route. The
+	// actor comes from the server configuration, never from the request, so the
+	// caller cannot open a new key with it. One client cannot hide the refusal
+	// of another, and a refusal of one route does not hide that of another.
+	h.guard.RecordKeyed(ctx, r, p, denials.Denial{
 		Action: identity.Action(session.ActionSignIn), Object: identity.ServerObject(), Reason: reasonOtherSite,
 		ReasonWithin: nil, Window: 0,
-	})
+	}, denials.KeyHint{Code: actor, ByClient: true})
 }

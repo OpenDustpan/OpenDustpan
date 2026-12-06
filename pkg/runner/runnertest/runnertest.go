@@ -39,6 +39,22 @@ type Harness struct {
 	// Canceler requests a cancel, for the cases of a launcher that renews
 	// during a cancel.
 	Canceler Canceler
+	// Sweeps claims sweeps in the operation store, which reads the purpose
+	// of the pool and checks the fence in the claim. The case
+	// SweepClaimPurposeOrFenceChanges runs on it.
+	Sweeps runner.SweepClaimStore
+	// SweepStarter starts the operation of a sweep, so a case seeds the work
+	// that a claim takes.
+	SweepStarter SweepStarter
+}
+
+// SweepStarter starts the durable operation of a sweep, as a sweep start
+// does. It is a port of its own, so that Domain stays small.
+type SweepStarter interface {
+	// StartOperation starts one operation of kind with the key key, as
+	// durable.Store.Start does: two starts with one key give one operation.
+	// The operation waits for a claim.
+	StartOperation(ctx context.Context, kind durable.Kind, key string) (durable.ID, error)
 }
 
 // Canceler requests the cancel of an operation. It is a port of its own, so
@@ -147,6 +163,7 @@ func Run(t *testing.T, newHarness Factory) {
 		{"TestPoolStore_CrossNamespaceWriteRefused_RevokeJoinToken", testPoolStoreCrossNamespaceRevokeRefused},
 		{"a session of a runner that no longer exists is refused", testSessionOfDeletedRunner},
 		{"each change appends its audit entry", testAuditEntries},
+		{"SweepClaimPurposeOrFenceChanges", testSweepClaimPurposeOrFenceChanges},
 	}
 
 	for _, tc := range append(cases, sessionRenewRefusals()...) {

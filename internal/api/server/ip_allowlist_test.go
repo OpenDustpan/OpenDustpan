@@ -43,7 +43,7 @@ type ipHandlerConfig struct {
 	rules   ipallow.Store
 	authn   identity.Authenticator
 	authz   identity.Authorizer
-	enabled bool
+	enabled func(context.Context) (bool, error)
 }
 
 // allowAllConfig returns the config of a handler that allows every action,
@@ -53,7 +53,7 @@ func allowAllConfig() ipHandlerConfig {
 		rules:   nil,
 		authn:   tokenAuthenticator{},
 		authz:   selectiveAuthorizer{deny: map[identity.Action]bool{}},
-		enabled: true,
+		enabled: func(context.Context) (bool, error) { return true, nil },
 	}
 }
 
@@ -141,6 +141,8 @@ func newIPAllowHandler(
 		DenialLimiter:      nil,
 		Instances:          nil,
 		StoreChecks:        nil,
+		LockRecorder:       nil,
+		NamespaceRecorder:  nil,
 	})
 	if err != nil {
 		t.Fatalf("handler: %v", err)
@@ -413,7 +415,7 @@ func TestIPAllowlistDisabled(t *testing.T) {
 	seedIPAllowlist(t, st, "acme", "10.0.0.0/8")
 
 	cfg := allowAllConfig()
-	cfg.enabled = false
+	cfg.enabled = func(context.Context) (bool, error) { return false, nil }
 	handler := newIPAllowHandler(t, st, nss, cfg)
 
 	doc := decodeIPAllowlistDoc(t, serveIPAllowlist(t, handler, ipGet("acme")))

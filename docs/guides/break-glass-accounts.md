@@ -37,6 +37,113 @@ override) or U+200B (zero-width space), because the administrators read the
 reason in the alert and a hidden character could show other text than the
 stored text.
 
+## Add an account
+
+A site administrator adds a break-glass account, its first passkey and its
+grant in two requests. Each needs a recent sign-in.
+
+1. Make the passkey with an authenticator, in a browser on the origin of the
+   server. Call `navigator.credentials.create()` with a `publicKey` option
+   whose `rp.id` is the host of the server. The answer is a
+   `PublicKeyCredential` (see the WebAuthn specification of the W3C):
+
+   - `credential` is the `rawId` of the answer.
+   - `publicKey` is the COSE public key of the credential. Read it from
+     `response.getAuthenticatorData()`: after 32 bytes of the RP ID hash,
+     1 byte of flags, 4 bytes of the sign count, 16 bytes of the AAGUID,
+     2 bytes of the credential ID length (big-endian) and the credential
+     ID, the COSE key is the next CBOR item. Do not send the value of
+     `response.getPublicKey()`: it is a DER key, not a COSE key.
+
+   The route does not start a ceremony. The routes
+   `/api/dustpan/v1/me/passkeys/register/begin` and `register/finish`
+   enroll a passkey for the person who is signed in, not for a break-glass
+   account. Send `POST /api/dustpan/v1/break-glass/accounts` with the person
+   and the passkey:
+
+    ```json
+    {
+      "subject": "break-glass:recovery",
+      "displayName": "Recovery",
+      "name": "recovery-key",
+      "credential": "<base64url>",
+      "publicKey": "<base64url>",
+      "transports": ["usb"],
+      "signCount": 0,
+      "backupEligible": false
+    }
+    ```
+
+   The credential ID and the public key are base64url without padding. The
+   server refuses a public key that is not a COSE key of a supported
+   algorithm with `400`. The
+   `displayName` value can be empty. It has a maximum of 255 bytes. It can
+   contain letters, digits, single spaces and the characters
+   `. , ' - _ ( ) & @ + : # /`. It cannot start or end with a space. The
+   server refuses a different value with `400`. The answer is `201` with the account and its passkeys. The route accepts the
+   add when no working account exists, and it does not lower any count.
+
+2. Give the account the role `site-administrator` on the installation with
+   `POST /api/server/grants` and the body
+   `{"subject":"principal:<id>","role":"site-administrator"}`. A break-glass account with a passkey but no
+   administration grant signs in, but it cannot change anything. The working
+   count includes only an account with a grant.
+
+The add route writes the account and its passkey in one transaction. If the
+add fails, the server stores nothing: make the request again. If the
+grant request fails, retry it: the account has a passkey but no grant, and the
+count does not include it.
+
+The action `server:manage-principals` allows the add and the rotation. The
+action `server:read-principals` allows the list. Both actions apply to the
+installation object.
+
+## List the accounts and the count
+
+`GET /api/dustpan/v1/break-glass/accounts` returns each break-glass account with
+its passkeys, and the live count:
+
+```json
+{
+  "accounts": [{"id": "prn-...", "subject": "break-glass:recovery", "enabled": true, "passkeys": []}],
+  "working": 1,
+  "missing": 1,
+  "floor": 2
+}
+```
+
+`working` is the count of the working break-glass accounts at the request
+time. `missing` is the count that the installation needs to reach `floor`,
+and `0` at or above it. The count reads the rows at the request time, so an
+account that stops working, by a suspended passkey or a revoked grant, leaves
+the count without a write.
+
+## Rotate a passkey
+
+`POST /api/dustpan/v1/break-glass/accounts/{id}/rotate` replaces one passkey of
+an account with a new one. The rotation needs a recent sign-in. Make the new
+passkey as in step 1 of [Add an account](#add-an-account). The body names
+the old passkey and the new one:
+
+```json
+{
+  "oldPasskey": "pky-...",
+  "name": "next-key",
+  "credential": "<base64url>",
+  "publicKey": "<base64url>",
+  "transports": ["usb"],
+  "signCount": 0,
+  "backupEligible": false
+}
+```
+
+The server writes the new passkey, deletes the old one and writes the audit
+entry in one database transaction. A failed write keeps the old passkey. Two
+rotations of one account run one after the other, and the second rotation
+sees the new passkey. An account that is not a break-glass account, or a
+passkey that the account does not hold, answers `404` with the error code
+`break-glass.not-found`. The answer of a change is `204`.
+
 ## The session limit
 
 A session of a break-glass account ends 1 hour after the sign-in. The limit is
@@ -61,8 +168,8 @@ needs no credential ID from the person who sends the response.
 
 ## The rule
 
-The server refuses to disable or delete the last enabled break-glass
-account. This applies to two requests:
+The guard keeps one enabled account. The server refuses to disable or delete
+the last enabled break-glass account. This applies to two requests:
 
 - `POST /api/server/principals/{id}/disable`
 - `DELETE /api/server/principals/{id}`
@@ -86,6 +193,32 @@ sign in. The server checks the count in the same database transaction as the
 write. When two administrators disable the last two accounts at the same time,
 one request succeeds and the other answers 409.
 
+## Other writes that the guard checks
+
+The guard also checks the write that ends the grant of a working account:
+
+- `DELETE /api/server/grants/{id}`, for a grant without a condition of the
+  site administrator role or the account administrator role on the
+  installation, or of the admin role on a namespace.
+
+The server refuses the revoke when it lowers the count of working accounts of
+the scope and leaves fewer than two. It answers 409 with the error code
+`principal.no-working-break-glass`, changes nothing, and writes one audit
+entry with the outcome `failure` and the reason
+`principal.no-working-break-glass`. A revoke that does not lower the count
+works, also when the installation has fewer than two working accounts, so you
+can recover. The revoke of any other grant runs no count. The server counts in
+the same database transaction as the write.
+
+The delete of a passkey keeps the floor without a count: the server refuses to
+delete the last live passkey of a break-glass account, so a delete never
+lowers the count. To replace a passkey, add the new passkey first, then delete
+the old one.
+
+The guard does not count network reach. An IP allowlist can leave every
+break-glass person outside while the count stays as it is. The way out is host
+recovery.
+
 ## Disable one of two accounts
 
 You can disable one break-glass account at any time, also when you suspect a
@@ -98,6 +231,8 @@ for every other principal. A caller that does not hold them gets 403.
 
 ## Replace the last account
 
+This is the upgrade path for a break-glass account.
+
 1. Make the second break-glass account before you disable the first.
 2. Check that the second account can sign in.
 3. Disable the first account.
@@ -107,7 +242,11 @@ The enable of a disabled account is not a revocation. It stays refused with
 
 ## Other paths
 
-The inactivity disable never disables a break-glass account. The expiry of a
+The inactivity disable never disables a break-glass account. The sweep writes
+one audit entry for each break-glass account that it skips in a run. A run
+that skips none writes no entry. Each entry is in the scope `@server`, with
+the reason `break-glass account is exempt`. The entry names the account, so the
+audit log shows why the account stayed enabled. The expiry of a
 temporary administrator ends a temporary administrator only, and a temporary
 administrator is never a break-glass account.
 
@@ -127,8 +266,8 @@ not deleted, has a passkey that is not suspended, and holds a current grant
 without a condition of `site-administrator` or `account-administrator` on the
 installation, directly or through a group. The restore stops with the code
 `principal.no-working-break-glass` when it lowers this count and leaves fewer
-than two working accounts. A restore that does not lower the count continues,
-also when the count is below two.
+than two working break-glass accounts. A restore that does not lower the count
+continues, also when the count is below two.
 
 A break-glass account has no password, and no request of the API can give
 it one. A restore writes the rows of the backup, so it checks this rule too.

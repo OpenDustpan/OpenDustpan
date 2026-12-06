@@ -77,6 +77,7 @@ func Catalog() []Spec {
 func areas() []func() []Spec {
 	return []func() []Spec{
 		accessSpecs,
+		agentSpecs,
 		agentConnectionSpecs,
 		auditChainSpecs,
 		auditSpecs,
@@ -96,6 +97,7 @@ func areas() []func() []Spec {
 		jobLogSpecs,
 		jobSpecs,
 		journalSpecs,
+		launcherSpecs,
 		localUserSpecs,
 		lockSpecs,
 		maintenanceSpecs,

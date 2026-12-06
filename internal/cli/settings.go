@@ -265,18 +265,22 @@ var Settings = []*Setting{
 	).WithFile("trusted-proxy-header"),
 	boolSetting(
 		"ip-allowlists", "DUSTPAN_IP_ALLOWLISTS",
-		"turn on IP allowlists: a namespace that has a list refuses requests from addresses outside it "+
+		"lock the switch of the IP allowlists (the setting ipAllowlist.enabled) to on or to off "+
 			"(DUSTPAN_IP_ALLOWLISTS)",
-		"(none: off). Set `true` to turn the feature on. A namespace opts in with its own list. "+
+		"(none: no lock). Without the option, an administrator turns the lists on with the setting "+
+			"`ipAllowlist.enabled`. `true` locks the switch on and `false` locks it off, so the setting "+
+			"does not change until the next start. A namespace opts in with its own list. "+
 			"The server needs `--trusted-proxies` and `--trusted-proxy-header` when a proxy sits in front of it, "+
 			"or every client reads as the address of the proxy. "+
 			"See Recovery in docs/explanation/security-model.md for the recovery path.",
-	).WithFile("ip-allowlists"),
+	).WithFile("ipAllowlist.enabled"),
 	boolSetting(
-		"ip-allowlists-include-bootstrap", "DUSTPAN_IP_ALLOWLISTS_INCLUDE_BOOTSTRAP",
-		"apply IP allowlists to the bootstrap admin token too (DUSTPAN_IP_ALLOWLISTS_INCLUDE_BOOTSTRAP)",
-		"(none: the bootstrap admin token is exempt, so an administrator cannot lock themselves out). "+
-			"Set `true` to apply the lists to it as well. See Recovery in docs/explanation/security-model.md for the recovery path.",
+		"ip-allowlists-include-bootstrap",
+		"DUSTPAN_IP_ALLOWLISTS_INCLUDE_BOOTSTRAP",
+		"apply the IP allowlists of the namespaces to the bootstrap admin token too (DUSTPAN_IP_ALLOWLISTS_INCLUDE_BOOTSTRAP)",
+		"(none: the bootstrap admin token is exempt from the lists of the namespaces, so an administrator cannot lock themselves out). "+
+			"Set `true` to apply them to it as well. The exemption never covers the installation list. "+
+			"See Recovery in docs/explanation/security-model.md for the recovery path.",
 	).WithFile("ip-allowlists-include-bootstrap"),
 	stringSetting(
 		"git-host-allowed-ranges", "DUSTPAN_GIT_HOST_ALLOWED_RANGES", "",
@@ -382,6 +386,13 @@ var Settings = []*Setting{
 			"about 72 MiB of the budget. Installations with large outputs should raise this value. An upload "+
 			"that can never fit answers 413.",
 	).WithFile("max-body-bytes-in-flight"),
+	intSetting(
+		"max-plugin-spools", "DUSTPAN_MAX_PLUGIN_SPOOLS", "8",
+		"concurrent plugin downloads that hold a spool file, 0 means the default of 8 plugin downloads, "+
+			"a negative value stops the start (DUSTPAN_MAX_PLUGIN_SPOOLS)",
+		"`8` plugin downloads at the same time. `0` means the same as `8`. Each download holds a temporary "+
+			"file of up to 512 MiB until the send ends. A download over the bound answers 503 with `Retry-After`.",
+	).WithFile("max-plugin-spools"),
 	stringSetting(
 		"soft-delete-retention", "DUSTPAN_SOFT_DELETE_RETENTION", "720h",
 		"how long a deleted stack or workspace stays before its final delete, at least 1h "+

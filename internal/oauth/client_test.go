@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -688,7 +689,11 @@ func discoveryServer(t *testing.T, doc func(base string) map[string]any) *httpte
 
 		w.Header().Set("Content-Type", "application/json")
 
-		if _, err := w.Write(body); err != nil {
+		// A client that refuses a large answer closes the connection before
+		// it reads all of it, so the write can fail with a broken pipe or a
+		// reset. Each other write error fails the test.
+		if _, err := w.Write(body); err != nil && !errors.Is(err, syscall.EPIPE) &&
+			!errors.Is(err, syscall.ECONNRESET) {
 			t.Errorf("write discovery: %v", err)
 		}
 	}))

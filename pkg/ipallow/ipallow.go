@@ -58,7 +58,7 @@ type Config struct {
 	Store      Store
 	Namespaces *namespace.Service
 	Now        func() time.Time
-	Enabled    bool
+	Enabled    func(context.Context) (bool, error)
 }
 
 // Service implements the IP allowlist use cases.
@@ -66,8 +66,12 @@ type Service struct {
 	store      Store
 	namespaces *namespace.Service
 	now        func() time.Time
-	enabled    bool
+	enabled    func(context.Context) (bool, error)
 }
+
+// errServiceNoSwitch reports a service without a switch. A service with no
+// switch cannot exist: NewService refuses it, so no service silently allows.
+var errServiceNoSwitch = errors.New("ipallow: enabled switch is required")
 
 // NewService returns a Service. Store and Namespaces are required; Now
 // defaults to time.Now.
@@ -84,13 +88,16 @@ func NewService(cfg Config) (*Service, error) {
 	if now == nil {
 		now = time.Now
 	}
+	if cfg.Enabled == nil {
+		return nil, errServiceNoSwitch
+	}
 
 	return &Service{store: cfg.Store, namespaces: cfg.Namespaces, now: now, enabled: cfg.Enabled}, nil
 }
 
 // Enabled reports whether IP allowlists are on for this installation.
-func (s *Service) Enabled() bool {
-	return s.enabled
+func (s *Service) Enabled(ctx context.Context) (bool, error) {
+	return s.enabled(ctx)
 }
 
 // Get returns the list of the namespace ns. The zero List means the namespace
@@ -110,7 +117,11 @@ func (s *Service) Get(ctx context.Context, ns namespace.Name) (List, error) {
 // installation and is fenced. e is the audit entry of the caller; Set stamps e.At
 // with the time in UTC and sets e.Namespace to ns.
 func (s *Service) Set(ctx context.Context, ns namespace.Name, items []string, e audit.Entry) (List, error) {
-	if !s.enabled {
+	on, err := s.enabled(ctx)
+	if err != nil {
+		return List{}, fmt.Errorf("check IP allowlist switch: %w", err)
+	}
+	if !on {
 		return List{}, ErrDisabled
 	}
 

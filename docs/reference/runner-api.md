@@ -63,6 +63,9 @@ an administrator retires it or changes the pool again.
 A namespace has at most 50 pools. `DELETE` fails with 409 while a phase or a
 sweep that did not end names the pool.
 
+A sweep runs on a pool of the namespace with the purpose `sweeps`. The host
+identity of such a pool has no write access.
+
 ### Join tokens
 
 `POST /runner-pools/{pool}/join-tokens` has an optional body `{"ttl": <milliseconds>}`.
@@ -113,6 +116,45 @@ On `/rotate`, `/poll` and `/claims/{operation}/handoff`, it keeps the nonce for
 two minutes and refuses a second proof with the same nonce. The exchange of a
 handoff token for a job session (`POST /session`) is the fourth path that needs
 a nonce.
+
+The server keeps the nonce of the exchange after it checked the proof and
+before the session opens. When the session does not open after that, the nonce
+stays used, and the launcher signs a new proof with a new nonce for its next try.
+Each exchange that the server refuses before it opens the session writes one
+denial entry with the action `runner.session.refused` in the installation scope.
+The same holds for the proxy session (`POST /proxy/session`). The entry holds
+the unverified subject, the client address and one reason code, and never the
+token, its hash, the key, the proof or the text of an error. The reason code is
+one of `release` (no release header, a release that does not parse, or a release
+outside the skew), `body` (the body cannot be read, or has more than 4 MiB),
+`body-decode` (the body is not a valid request), `token-form` (the token has no
+handoff prefix, or is too long), `key` (the key is not an Ed25519 key),
+`launcher-release` (the release in the body does not parse, or is outside the
+skew), `challenge` (the signature of the session challenge does not match the
+key), `proof-header` (the proof header is missing or does not parse), `proof-key`
+(the proof has another subject or another key, or is too old), `nonce-replay`
+(the server saw the nonce before) and `session-store` (the store cannot keep the
+nonce). A refusal of the token or of the claim, after these checks, writes the
+entry `handoff-refused`. The server limits the entries for each client address
+(an IPv4 address in full, an IPv6 address by its first 64 bits), each reason code
+and each window, so a flood of one reason from one address does
+not hide a refusal of another reason. It writes one count entry for the refusals
+that it holds back. The refusal stands when the limit or a failed write stops an
+entry.
+
+The table of the limit holds at most 4096 keys. The keys of clients that no
+credential verified use at most 1024 of them (one quarter), so a flood of
+clients cannot take the keys of authenticated principals. Of these 1024 keys,
+512 are for single clients and 512 are for networks. When the 512 keys of single
+clients are in use, a refusal of a new client goes into one key for its network
+(an IPv4 /24 or an IPv6 /48), with the same reason code. That key writes one entry
+for each window. The entry names the network. The count entry that follows
+gives the number of refusals and the first client of the network. When the 512
+keys of networks are in use too, the refusal goes into the one entry for
+refusals that the server cannot track one by one (action `denials:suppressed`).
+One network can open more than one key of a network, because each action,
+reason code and scope has its own key. All keys of networks together stay
+inside the 512 of their room.
 
 The join has no proof of an existing key. The join token and the signature of
 the new key over the join challenge authenticate it. A join with the name of a
@@ -166,7 +208,7 @@ runner key cannot call them.
 | `POST /session/renew` | none | the new expiry, `canceled` |
 | `POST /session/steps/{step}/begin` | none | 204 |
 | `POST /session/steps/{step}/end` | the exit code, the times, the number of chunks and the SHA-256 of the log | 204 |
-| `PUT /session/steps/{step}/logs/{seq}` | one chunk of the log, at most 1 MiB, within the caps of the step and the phase | 204 |
+| `PUT /session/steps/{step}/logs/{seq}` | one chunk of the log, at most 64 KiB (65,536 bytes), within the caps of the step and the phase | 204 |
 | `PUT /session/plan/uploads/{part}` | one part of the plan, `plan-display` or `plan-apply` | 204 |
 | `POST /session/plan/commit` | the kind, the size and the SHA-256 of each part, 1 to 8 parts | 204 |
 | `GET /session/plan/parts/{part}` | none | the part, with its size and hash in the headers |
@@ -226,7 +268,7 @@ the next entry.
 | `cap-step` | the chunk passes the cap of 256 MiB of a step | `invalid` |
 | `cap-phase` | the chunk passes the cap of 100,000 chunks or 1 GiB of a phase | `invalid` |
 | `body-unreadable` | the server cannot read the body of the chunk | `invalid` |
-| `chunk-too-large` | the chunk has more than 1 MiB | `invalid` |
+| `chunk-too-large` | the chunk has more than 64 KiB (65,536 bytes) | `invalid` |
 | `hash-header` | the signed `Dustpan-Content-SHA256` is not a SHA-256 | `invalid` |
 | `hash-body` | the body has another SHA-256 than the signed `Dustpan-Content-SHA256` | `bad-proof` |
 | `hash-mismatch` | a stored chunk with the same number has another hash | `conflict` |
@@ -236,8 +278,51 @@ the next entry.
 | `unknown` | the recorder refuses the chunk with a cap or a rule that the server does not know | the answer of the error of the recorder |
 
 The end of a step names the number of chunks and the SHA-256 of the whole log.
-The server compares both with the log that it stored, and answers `conflict`
-when they differ. A step end that repeats the first one changes nothing. A
+It also names `cleanupMode` and, after a failed sweep, `sweepFailure`. The
+`cleanupMode` is `pid1`, `subreaper` or `process-group`. The server refuses an
+empty or unknown mode with 400 and the code `invalid`. The `sweepFailure` is
+empty, or one of `subreaper`, `survivor`, `cap-rounds`, `cap-time`, `proc` and
+`helper`. The server refuses another value in the same way. The server compares
+both the chunks and the hash with the log that it stored, and answers `conflict`
+when they differ. A step end with another cleanup mode than the first one gets
+`conflict`, as an end with another exit code does.
+
+For each step end with a `sweepFailure`, the server writes an audit entry with
+the action `runner.step.sweep-failed` and the outcome `failure`, in the
+namespace of the pool, before it answers 204. The reason is
+`sweep failed: reason <reason>; claim <operation> token <n>; job <job>; step <step>`.
+When the server cannot write the entry, it answers 503 with the code
+`unavailable`. The launcher sends the end again, and the server writes the entry
+on the retry. The step end holds no process name. Read the entries with:
+
+```sh
+curl -H "Authorization: token $DUSTPAN_ADMIN_TOKEN" \
+  "$SERVER/api/audit/entries?organization=acme&pageSize=50"
+```
+
+The server answers `conflict` when the chunks or the hash differ. A step end that repeats the first one changes nothing. A
+step end with another exit code than the first one gets `conflict`, and the
+stored exit code stays. For each step end that the server refuses after it
+checks the proof of the session, it writes an audit entry with the action
+`runner.step.end-refused` in the namespace of the pool. The entry names the
+reason (`conflict`, `claim-lost`, `canceled`, `invalid`, or `unavailable` when
+the server cannot record the report), the claim, the job and the step, and
+never holds the exit code. A session whose claim is no
+longer live gets `claim-lost` before the server checks the proof. Each step end
+that the server refuses before the proof check, or at it, also writes an entry
+with the action `runner.step.end-refused` in the installation scope. The reason
+is one of `release` (no release header, or a release outside the skew),
+`body-too-large` (the body has more than 4 MiB), `body-unreadable` (the server
+cannot read the body), `bad-proof-header`, `subject-bound`, `unknown-session`,
+`claim-lost`, `retired`, `unavailable` (the lookup of the session fails) and
+`bad-proof` (the signature, the time or the nonce is not valid). No proof
+authenticated the request, so the entry is marked as not verified. It holds the
+session ID only as a hash of 16 hex digits, and only when the header gives a
+session ID that is inside the bounds (`unknown-session`, `claim-lost`,
+`retired`, `unavailable` and `bad-proof`). It holds no runner, claim, job or
+token text. The server limits these
+entries for each client address in one window, and writes one count entry for
+the rest. The refusal stands when the limit or a failed write stops an entry. A
 finish ends the phase once. A second finish gets `claim-lost`, because the
 phase has no live claim.
 
@@ -306,6 +391,68 @@ text `job token is for one unit only. Read the job to see its unit.` A job token
 that is not known, or that ended, gets 401 with the text `job token ended. Read
 the job state.` A job token cannot call the REST API.
 
+### Sweeps
+
+A sweep is a durable operation of a pool of the purpose `sweeps`. A poll of a
+runner of that pool claims it, and the claim gives the launcher the work of the
+sweep with no steps.
+
+The claim reads the purpose of the pool and the fence of its namespace in the
+same database transaction. When the purpose is not `sweeps` or the fence
+changed, the poll gets 204 with no work, and the sweep stays queued.
+
+The report of a sweep goes up under the job session of the sweep claim. A
+session of a sweep has no steps, no logs, no plan and no
+credentials, so those paths are not used by a sweep.
+
+`PUT /session/sweep-report` takes the report of the sweep, with the header
+`Dustpan-Content-SHA256`. The proof of the launcher signs that hash. A body that
+does not have the signed hash gets 401 `bad-proof`. A request of a session that
+is not a sweep session gets 400 `invalid`, and a request of a session that lost
+its claim gets 409 `claim-lost`. The server checks the proof and the session
+claim before the handler runs. Each refusal of that check on a session route,
+for example an upload, a step or a finish, writes a denial entry. Examples of
+such a refusal are a proof of another key and a missing hash header. The denial
+entry has the action `runner.session.refused` and the reason of the refusal.
+Each refusal of the handler writes an audit entry with the action
+`runner.sweep.report.refused`. A sweep has no finish. A finish of a sweep
+session gets 400 `invalid` and writes an audit entry with the action
+`runner.sweep.finish.refused`. The reason of that entry names the code
+`runner.sweep-no-finish`. When a poll takes a sweep claim and then
+refuses it because the pool or its fence changed, the server releases the claim
+and writes an audit entry with the action `runner.sweep.claim.released`. When
+a poll asks for a sweep claim that the server refuses before it takes a claim,
+for example for a pool that does not run sweeps, a kind of another pool or a
+fence of another namespace, the server writes an audit entry with the action
+`runner.sweep.claim.refused`.
+
+The server serves the route and gives sweep work to a sweep pool when it has a
+sweep store, a blob store, a durable store and a secret key store. The built-in
+SQLite and PostgreSQL stores have all four. A server that does not have all
+four gives no sweep work, and a report to the route gets 404 `not-found` with
+this message:
+`the server has no scan store; start it with --database set to a SQLite or PostgreSQL database`. A
+poll that claims a sweep moves it
+to `running`. A release moves it back to `dispatched`. A report that the server
+accepts moves the sweep to `matching` and ends the claim.
+
+The report is lines of JSON. The first line is the header, and each scope of
+the header must be a scope of the target of the sweep. Each other line is one
+record, and the server skips an empty line after the header. The bounds are
+1 GiB for the report, 64 KiB for one line and 5,000,000 records. A report above
+a bound gets 413 `invalid`. A report with no header, a malformed line or a
+scope outside the target gets 400 `invalid`. The server writes the report
+encrypted under a key for each attempt, and deletes it when the report is
+refused or the sweep does not end. A crash between the upload and the end of
+the sweep can leave the encrypted report without a reference. No cleanup
+deletes such a report yet. The upload ends the claim, so a second upload gets 409
+`claim-lost`.
+
+The exchange of the handoff token of a sweep claim at `POST /session` answers
+the session and the assignment of the sweep, with no steps. A sweep session
+cannot call the step routes, the log route or the finish route. Each of these
+calls gets 400 `invalid`.
+
 ## The job proxy session
 
 The job proxy of a claim exchanges its own handoff token for a proxy session.
@@ -326,9 +473,8 @@ rules with their digest, the server host, the allowed ranges and the upstream
 URL. It never holds the credential. The proxy reads the credential with the
 second path, and each read writes an audit entry.
 
-The paths for the source and the report of a sweep are not part of this API
-yet. A session of a sweep has no steps, no logs, no plan, no credentials and no
-finish.
+The source of a sweep and its finish are not part of this API. A session of a
+sweep has no steps, no logs, no plan, no credentials and no finish.
 
 ## Errors of the protocol
 

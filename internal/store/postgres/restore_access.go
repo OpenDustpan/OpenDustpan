@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -87,11 +88,11 @@ func swapSchemas(
 ) error {
 	live, previous, staging := names.live, names.previous, names.staging
 
-	if _, err := tx.Exec(ctx, "ALTER SCHEMA "+pgIdent(live)+" RENAME TO "+pgIdent(previous)); err != nil {
+	if _, err := statementOf("ALTER SCHEMA "+pgIdent(live)+" RENAME TO "+pgIdent(previous)).exec(ctx, tx); err != nil {
 		return fmt.Errorf("move live schema aside: %w", err)
 	}
 
-	if _, err := tx.Exec(ctx, "ALTER SCHEMA "+pgIdent(staging)+" RENAME TO "+pgIdent(live)); err != nil {
+	if _, err := statementOf("ALTER SCHEMA "+pgIdent(staging)+" RENAME TO "+pgIdent(live)).exec(ctx, tx); err != nil {
 		return fmt.Errorf("move staged schema live: %w", err)
 	}
 
@@ -100,12 +101,16 @@ func swapSchemas(
 	}
 
 	if names.drop {
-		if _, err := tx.Exec(ctx, "DROP SCHEMA "+pgIdent(previous)+" CASCADE"); err != nil {
+		if _, err := statementOf("DROP SCHEMA "+pgIdent(previous)+" CASCADE").exec(ctx, tx); err != nil {
 			return fmt.Errorf("drop previous schema: %w", err)
 		}
 	}
 
-	if _, err := tx.Exec(ctx, "DROP SCHEMA IF EXISTS "+pgIdent(staging+"_control")+" CASCADE"); err != nil {
+	stmt := statementOf(
+		"DROP SCHEMA IF EXISTS " + pgIdent(staging+"_control") + " CASCADE",
+	)
+
+	if _, err := stmt.exec(ctx, tx); err != nil {
 		return fmt.Errorf("drop staging control schema: %w", err)
 	}
 
@@ -121,7 +126,7 @@ func lockLiveAccessTables(ctx context.Context, tx pgx.Tx, live string) error {
 	}
 
 	query := "LOCK TABLE " + strings.Join(tables, ", ") + " IN SHARE MODE"
-	if _, err := tx.Exec(ctx, query); err != nil {
+	if _, err := statementOf(query).exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock live access tables: %w", backup.ErrExportRead)
 	}
 
@@ -137,16 +142,11 @@ func keepAccessTables(ctx context.Context, tx pgx.Tx, live, staging string) erro
 		return err
 	}
 
-	for _, table := range keepCopyTables() {
+	for _, table := range keepClearTables() {
 		clearQuery := "DELETE FROM " + pgIdent(staging) + "." + pgIdent(table)
-		if _, err := tx.Exec(ctx, clearQuery); err != nil {
+		if _, err := statementOf(clearQuery).exec(ctx, tx); err != nil {
 			return fmt.Errorf("clear staged access table %q: %w", table, backup.ErrExportRead)
 		}
-	}
-
-	clearGroups := "DELETE FROM " + pgIdent(staging) + "." + pgIdent(backup.TablePrincipalGroups)
-	if _, err := tx.Exec(ctx, clearGroups); err != nil {
-		return fmt.Errorf("clear staged access table %q: %w", backup.TablePrincipalGroups, backup.ErrExportRead)
 	}
 
 	if err := copyAccessTable(ctx, tx, live, staging, backup.TablePrincipalGroups); err != nil {
@@ -188,6 +188,38 @@ func keepCopyTables() []string {
 	return out
 }
 
+// keepClearTables lists the access tables that a keep clears from the
+// staged schema before it reloads them, children before parents so no
+// delete breaks a foreign key. agent_sponsor names agent_record, and
+// trust_bundle_versions names trust_bundles, so the reverse order of
+// backup.AccessTables deletes each child before the table that it names,
+// and the members and the mappings of a group before the group. trust_rules
+// also names trust_bundles, and there the reverse order holds the parent
+// first, so the list moves trust_rules in front of trust_bundles; the list
+// of the SQLite adapter holds the reverse order without this move, and
+// PostgreSQL checks the foreign key of the rules at the delete, so this
+// list cannot drop the bundles while the staged rules still name them.
+// Principals merge by ID in mergePrincipals instead, so the list skips
+// them, like keepCopyTables: dropping a table from backup.AccessTables
+// drops it from the keep on both dialects.
+func keepClearTables() []string {
+	out := make([]string, 0, len(backup.AccessTables))
+
+	for _, table := range slices.Backward(backup.AccessTables) {
+		if table == backup.TablePrincipals || table == backup.TableTrustRules {
+			continue
+		}
+
+		out = append(out, table)
+	}
+
+	// Insert the rules at the place of the bundles, so the rules are cleared
+	// immediately before the bundles that they name.
+	bundles := slices.Index(out, backup.TableTrustBundles)
+
+	return slices.Insert(out, bundles, backup.TableTrustRules)
+}
+
 // copyAccessTable copies every row of table from the live schema into the
 // staged schema, naming every column so no query selects star. The source
 // table carries the alias src, and every selected column names it: a
@@ -212,7 +244,7 @@ func copyAccessTable(ctx context.Context, tx pgx.Tx, live, staging, table string
 		" (" + strings.Join(quoted, ", ") + ")" +
 		" SELECT " + strings.Join(from, ", ") +
 		" FROM " + pgIdent(live) + "." + pgIdent(table) + " AS src"
-	if _, err := tx.Exec(ctx, query); err != nil {
+	if _, err := statementOf(query).exec(ctx, tx); err != nil {
 		return keepAccessError("copy access table "+table, err)
 	}
 
@@ -259,7 +291,7 @@ func checkKeptAccessReferences(ctx context.Context, tx pgx.Tx, live, staging str
 // stringSet returns the distinct text values of a one-column query over the
 // staged what. A failure maps to ErrExportRead without driver text.
 func stringSet(ctx context.Context, tx pgx.Tx, what, query string) (map[string]bool, error) {
-	rows, err := tx.Query(ctx, query)
+	rows, err := statementOf(query).query(ctx, tx)
 	if err != nil {
 		return nil, fmt.Errorf("read staged %s: %w", what, backup.ErrExportRead)
 	}
@@ -290,9 +322,8 @@ func stringSet(ctx context.Context, tx pgx.Tx, what, query string) (map[string]b
 func checkKeptGrants(
 	ctx context.Context, tx pgx.Tx, live string, stagedNS, stagedUnits map[string]bool,
 ) error {
-	rows, err := tx.Query(ctx,
-		"SELECT "+pgIdent("id")+", "+pgIdent("namespace")+", "+pgIdent("target")+
-			" FROM "+pgIdent(live)+".grants WHERE revoked_at_ms IS NULL")
+	rows, err := statementOf("SELECT "+pgIdent("id")+", "+pgIdent("namespace")+", "+pgIdent("target")+
+		" FROM "+pgIdent(live)+".grants WHERE revoked_at_ms IS NULL").query(ctx, tx)
 	if err != nil {
 		return fmt.Errorf("check kept grants: %w", backup.ErrExportRead)
 	}
@@ -338,9 +369,8 @@ func checkKeptGrants(
 func checkKeptPrincipals(
 	ctx context.Context, tx pgx.Tx, live string, stagedNS map[string]bool,
 ) error {
-	rows, err := tx.Query(ctx,
-		"SELECT "+pgIdent("id")+", "+pgIdent("namespace")+
-			" FROM "+pgIdent(live)+".principals WHERE deleted_at_ms IS NULL")
+	rows, err := statementOf("SELECT "+pgIdent("id")+", "+pgIdent("namespace")+
+		" FROM "+pgIdent(live)+".principals WHERE deleted_at_ms IS NULL").query(ctx, tx)
 	if err != nil {
 		return fmt.Errorf("check kept principals: %w", backup.ErrExportRead)
 	}
@@ -389,7 +419,7 @@ func mergePrincipals(ctx context.Context, tx pgx.Tx, live, staging string) error
 
 	deleteQuery := "DELETE FROM " + pgIdent(staging) + "." + pgIdent(backup.TablePrincipals) +
 		" WHERE id NOT IN (SELECT id FROM " + pgIdent(live) + "." + pgIdent(backup.TablePrincipals) + ")"
-	if _, err := tx.Exec(ctx, deleteQuery); err != nil {
+	if _, err := statementOf(deleteQuery).exec(ctx, tx); err != nil {
 		return keepAccessError("clear extra staged principals", err)
 	}
 
@@ -403,7 +433,7 @@ func mergePrincipals(ctx context.Context, tx pgx.Tx, live, staging string) error
 		" SELECT " + strings.Join(qualifiedColumns("src", columns), ", ") +
 		" FROM " + pgIdent(live) + "." + pgIdent(backup.TablePrincipals) + " AS src" +
 		" WHERE id NOT IN (SELECT id FROM " + pgIdent(staging) + "." + pgIdent(backup.TablePrincipals) + ")"
-	if _, err := tx.Exec(ctx, insertQuery); err != nil {
+	if _, err := statementOf(insertQuery).exec(ctx, tx); err != nil {
 		return keepAccessError("keep staged principals", err)
 	}
 
@@ -432,7 +462,7 @@ func updateExistingPrincipals(
 	updateQuery := "UPDATE " + pgIdent(staging) + "." + pgIdent(backup.TablePrincipals) +
 		" AS staged SET " + strings.Join(sets, ", ") +
 		" FROM " + pgIdent(live) + "." + pgIdent(backup.TablePrincipals) + " AS live WHERE staged.id = live.id"
-	if _, err := tx.Exec(ctx, updateQuery); err != nil {
+	if _, err := statementOf(updateQuery).exec(ctx, tx); err != nil {
 		return keepAccessError("keep staged principals", err)
 	}
 
@@ -441,11 +471,8 @@ func updateExistingPrincipals(
 
 // tableColumns returns the column names of table in schema in ordinal order.
 func tableColumns(ctx context.Context, tx pgx.Tx, schema, table string) ([]string, error) {
-	rows, err := tx.Query(ctx,
-		`SELECT column_name FROM information_schema.columns`+
-			` WHERE table_schema = $1 AND table_name = $2 ORDER BY ordinal_position`,
-		schema, table,
-	)
+	rows, err := statementOf(`SELECT column_name FROM information_schema.columns`+
+		` WHERE table_schema = $1 AND table_name = $2 ORDER BY ordinal_position`).query(ctx, tx, schema, table)
 	if err != nil {
 		return nil, fmt.Errorf("read columns of table %q: %w", table, backup.ErrExportRead)
 	}

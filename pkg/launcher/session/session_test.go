@@ -181,7 +181,12 @@ func open(t *testing.T, f *fakeServer) *session.Session {
 func emptyEnd() protocol.StepEnd {
 	now := time.Now()
 
-	return protocol.StepEnd{ExitCode: 0, StartedAt: now, FinishedAt: now, LogChunks: 0, LogSHA256: ""}
+	return protocol.StepEnd{
+		ExitCode: 0, StartedAt: now, FinishedAt: now, LogChunks: 0, LogSHA256: "",
+		CleanupMode:  protocol.CleanupProcessGroup,
+		SweepFailure: protocol.SweepFailureNone,
+		RunAs:        nil,
+	}
 }
 
 func TestOpenAndCalls(t *testing.T) {
@@ -233,6 +238,52 @@ func TestOpenAndCalls(t *testing.T) {
 	}
 
 	checkCalls(t, f.calls, want)
+}
+
+// TestClaimKey proves that the key of a claim is its job and its phase, and
+// that an assignment that names no valid claim fails closed.
+func TestClaimKey(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		job  string
+		ph   string
+		key  string
+		ok   bool
+	}{
+		{"a claim", "job-1", "plan", "job-1/plan", true},
+		{"a hostile job", "../../escape", "plan", "", false},
+		{"a hostile phase", "job-1", "../../escape", "", false},
+		{"an empty phase", "job-1", "", "", false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			sess := &session.Session{
+				ID: "", ExpiresAt: time.Time{}, Lease: 0, AssignmentVersion: 0,
+				Assignment: protocol.Assignment{
+					Namespace: "acme", Unit: "", Tool: "", Job: tt.job, Phase: tt.ph, Sweep: "", ServerURL: server,
+					Source: nil, Steps: nil, Plan: nil, GitCredentials: "", GitHelper: "", Profile: "",
+				},
+			}
+
+			key, err := sess.ClaimKey()
+			if tt.ok {
+				if err != nil || key != tt.key {
+					t.Fatalf("ClaimKey = %q, %v; want %q", key, err, tt.key)
+				}
+
+				return
+			}
+
+			if !errors.Is(err, session.ErrInvalid) {
+				t.Fatalf("ClaimKey = %q, %v; want ErrInvalid", key, err)
+			}
+		})
+	}
 }
 
 // checkCalls checks the paths of the calls, and that no header holds the

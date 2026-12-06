@@ -246,6 +246,7 @@ func stateWriteJob(t *testing.T, s *postgres.Store, fence namespace.Fence, unit 
 				Dir: "", Timeout: 0, AllowFailure: false, ChangesResources: false, Outputs: nil,
 			}},
 			Pool: "rpl-default", Profile: "prf-default", Edits: nil, Delivery: "", Defaulted: nil,
+			RefProtected: false,
 		},
 		Phases: make([]job.Phase, len(phases)),
 	}
@@ -854,5 +855,6 @@ func unitStatePending(t *testing.T, w workspace.Workspace) workspace.StateVersio
 		Sealed: true, SensitiveMarks: nil, RestoredFrom: "", FenceBy: "",
 		ClientEncrypted: workspace.ClientEncryptedNo,
 		Origin:          identity.StateOrigin{Job: "", Commit: ""},
+		Received:        workspace.UploadReceipt{MD5: [16]byte{}, Size: 0},
 	}
 }

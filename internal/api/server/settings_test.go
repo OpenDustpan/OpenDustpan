@@ -17,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/egress/plainconn"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/setting"
@@ -53,6 +54,18 @@ func newSettingsEnvWith(
 ) settingsEnv {
 	t.Helper()
 
+	return newSettingsEnvStore(t, reg, static, nil, deny...)
+}
+
+// newSettingsEnvStore is newSettingsEnvWith with a wrapper of the settings
+// store: wrap gets the store of the test database and returns the store that
+// the service reads and writes. A nil wrap keeps the store.
+func newSettingsEnvStore(
+	t *testing.T, reg *setting.Registry, static setting.Static,
+	wrap func(setting.Store) setting.Store, deny ...identity.Action,
+) settingsEnv {
+	t.Helper()
+
 	st := openRouteTestStore(t)
 
 	namespaces, err := namespace.NewService(namespace.Config{Store: st, Now: nil, Installation: "test"})
@@ -69,9 +82,14 @@ func newSettingsEnvWith(
 		denied[action] = true
 	}
 
+	store := setting.Store(st.SettingStore())
+	if wrap != nil {
+		store = wrap(store)
+	}
+
 	cfg := settingsConfig(
 		t, st, namespaces, selectiveAuthorizer{deny: denied},
-		setting.NewService(st.SettingStore(), reg, static, st, nil),
+		setting.NewService(store, reg, static, st, nil),
 	)
 	handler, err := newCheckedHandler(t, cfg)
 	if err != nil {
@@ -131,6 +149,8 @@ func settingsConfig(
 		Instances:          nil,
 		StoreChecks:        nil,
 		GitHostLinks:       nil,
+		LockRecorder:       nil,
+		NamespaceRecorder:  nil,
 	}
 }
 
@@ -419,81 +439,109 @@ func TestSettingsPatchThatChangesNothingWritesNothing(t *testing.T) {
 	}
 }
 
+// limitRegistry returns the registry of the settings tests plus the
+// installation list of the IP allowlist, which the row about the limit of
+// 4096 bytes needs.
+func limitRegistry(t *testing.T) *setting.Registry {
+	t.Helper()
+
+	decls := append(settingtest.Declarations(), ipallow.SettingDeclarations()...)
+
+	reg, err := setting.NewRegistry(decls)
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+
+	return reg
+}
+
 func TestSettingsPatchRefusals(t *testing.T) {
 	t.Parallel()
 
-	e := newSettingsEnv(t, settingtest.StaticMap{settingtest.KeyLimit: settingtest.File("3")})
+	e := newSettingsEnvWith(t, limitRegistry(t), settingtest.StaticMap{settingtest.KeyLimit: settingtest.File("3")})
 
 	tests := []struct {
 		name   string
 		call   settingsCall
 		status int
 		code   string
+		want   string
 	}{
 		{
 			"no If-Match",
 			settingsCall{http.MethodPatch, settingsURL, `{}`, mergePatchType, ""},
-			http.StatusPreconditionRequired, "request.precondition-required",
+			http.StatusPreconditionRequired, "request.precondition-required", "",
 		},
 		{
 			"a stale revision",
 			settingsCall{http.MethodPatch, settingsURL, `{"test.label":"a"}`, mergePatchType, `"9"`},
-			http.StatusPreconditionFailed, "settings.revision-stale",
+			http.StatusPreconditionFailed, "settings.revision-stale", "",
 		},
 		{
 			"a weak tag",
 			settingsCall{http.MethodPatch, settingsURL, `{}`, mergePatchType, `W/"0"`},
-			http.StatusPreconditionFailed, "settings.revision-stale",
+			http.StatusPreconditionFailed, "settings.revision-stale", "",
 		},
 		{
 			"an If-Match that is not a revision",
 			settingsCall{http.MethodPatch, settingsURL, `{}`, mergePatchType, `0`},
-			http.StatusBadRequest, "request.if-match-invalid",
+			http.StatusBadRequest, "request.if-match-invalid", "",
 		},
 		{
 			"a wrong content type",
 			settingsCall{http.MethodPatch, settingsURL, `{}`, "application/json", `"0"`},
-			http.StatusUnsupportedMediaType, "request.content-type-unsupported",
+			http.StatusUnsupportedMediaType, "request.content-type-unsupported", "",
 		},
 		{
 			"a body that is not an object",
 			settingsCall{http.MethodPatch, settingsURL, `[]`, mergePatchType, `"0"`},
-			http.StatusBadRequest, "settings.patch-invalid",
+			http.StatusBadRequest, "settings.patch-invalid", "",
 		},
 		{
 			"a nested value",
 			settingsCall{http.MethodPatch, settingsURL, `{"test.label":{"a":1}}`, mergePatchType, `"0"`},
-			http.StatusBadRequest, "settings.value-invalid",
+			http.StatusBadRequest, "settings.value-invalid", "",
 		},
 		{
 			"an unknown key",
 			settingsCall{http.MethodPatch, settingsURL, `{"nope":1}`, mergePatchType, `"0"`},
-			http.StatusBadRequest, "settings.key-unknown",
+			http.StatusBadRequest, "settings.key-unknown", "",
 		},
 		{
 			"a key of the other level",
 			settingsCall{http.MethodPatch, settingsURL, `{"test.nsFlag":true}`, mergePatchType, `"0"`},
-			http.StatusBadRequest, "settings.key-unknown",
+			http.StatusBadRequest, "settings.key-unknown", "",
 		},
 		{
 			"a value of the wrong kind",
 			settingsCall{http.MethodPatch, settingsURL, `{"test.enabled":"yes"}`, mergePatchType, `"0"`},
-			http.StatusBadRequest, "settings.value-invalid",
+			http.StatusBadRequest, "settings.value-invalid", "",
 		},
 		{
 			"a locked key",
 			settingsCall{http.MethodPatch, settingsURL, `{"test.label":"a","test.limit":5}`, mergePatchType, `"0"`},
-			http.StatusConflict, "settings.locked",
+			http.StatusConflict, "settings.locked", "",
 		},
 		{
 			"a static-only key",
 			settingsCall{http.MethodPatch, settingsURL, `{"test.fixed":"a"}`, mergePatchType, `"0"`},
-			http.StatusConflict, "settings.static-only",
+			http.StatusConflict, "settings.static-only", "",
 		},
 		{
 			"a secret that only the static layer sets",
 			settingsCall{http.MethodPatch, settingsURL, `{"test.secret":"hunter2"}`, mergePatchType, `"0"`},
-			http.StatusConflict, "settings.static-only",
+			http.StatusConflict, "settings.static-only", "",
+		},
+		{
+			"a value over the limit of the list",
+			settingsCall{
+				http.MethodPatch,
+				settingsURL,
+				`{"` + ipallow.SettingInstallation + `":"` + strings.Repeat("a", 4097) + `"}`,
+				mergePatchType,
+				`"0"`,
+			},
+			http.StatusBadRequest, "ip-allowlist.invalid-cidr", "limit: 4096 bytes",
 		},
 		{
 			"a body over the limit",
@@ -505,7 +553,7 @@ func TestSettingsPatchRefusals(t *testing.T) {
 				`"0"`,
 			},
 			http.StatusRequestEntityTooLarge,
-			"request.body-too-large",
+			"request.body-too-large", "",
 		},
 	}
 
@@ -518,6 +566,10 @@ func TestSettingsPatchRefusals(t *testing.T) {
 
 			if !strings.Contains(r.body, `"errorCode":"`+tc.code+`"`) {
 				t.Fatalf("body = %s, want the code %s", r.body, tc.code)
+			}
+
+			if tc.want != "" && !strings.Contains(r.body, tc.want) {
+				t.Fatalf("body = %s, want %q", r.body, tc.want)
 			}
 
 			if strings.Contains(r.body, "hunter2") {

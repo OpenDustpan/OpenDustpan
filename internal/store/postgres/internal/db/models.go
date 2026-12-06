@@ -66,6 +66,13 @@ type AgentEgressAllowlistRule struct {
 	Http int32
 }
 
+type AgentRecord struct {
+	PrincipalID     string
+	FallbackGroupID string
+	CreatorID       string
+	CreatedAtMs     int64
+}
+
 type AgentSecretItem struct {
 	Ref          string
 	Name         string
@@ -78,6 +85,13 @@ type AgentSecretItem struct {
 type AgentSecretRef struct {
 	Ref    string
 	Secret string
+}
+
+type AgentSponsor struct {
+	PrincipalID string
+	SponsorID   string
+	AddedBy     string
+	AddedAtMs   int64
 }
 
 type AuditChainCheck struct {
@@ -554,9 +568,10 @@ type ImportsPurged struct {
 }
 
 type Installation struct {
-	ID    int64
-	State string
-	Kind  pgtype.Text
+	ID                        int64
+	State                     string
+	Kind                      pgtype.Text
+	HousekeepingInstalledAtMs pgtype.Int8
 }
 
 type InstallationSecretKey struct {
@@ -1112,6 +1127,36 @@ type QuotaReservationKey struct {
 	Scope         string
 }
 
+type Redaction struct {
+	ID           string
+	NamespaceID  string
+	Tool         string
+	UnitID       string
+	Kind         string
+	ItemID       string
+	Cause        string
+	Reason       string
+	ActorSubject string
+	ActorTokenID string
+	ActorJobID   string
+	ItemKeyID    string
+	AuditHash    string
+	BlobKeys     string
+	RedactedAtMs int64
+}
+
+type RedactionTarget struct {
+	RedactionID string
+	Ordinal     int64
+	Kind        string
+	Ref         string
+	State       string
+	DoneAtMs    int64
+	Attempts    int64
+	LastTryAtMs int64
+	LastError   string
+}
+
 type RegistryKey struct {
 	NamespaceID string
 	Fingerprint string
@@ -1530,6 +1575,7 @@ type UnmanagedScan struct {
 	Reason      string
 	ScopesJson  string
 	CountsJson  string
+	ReportKey   string
 	CreatedAtMs int64
 	EndedAtMs   int64
 }

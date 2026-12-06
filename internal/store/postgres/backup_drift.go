@@ -41,7 +41,7 @@ func checkStagedDriftResults(ctx context.Context, pool pgQuerier, staging string
 	) +
 		" AS n ON n.id = d.namespace_id"
 
-	rows, err := pool.Query(ctx, query)
+	rows, err := statementOf(query).query(ctx, pool)
 	if err != nil {
 		return fmt.Errorf("read staged drift results: %w", backup.ErrExportRead)
 	}

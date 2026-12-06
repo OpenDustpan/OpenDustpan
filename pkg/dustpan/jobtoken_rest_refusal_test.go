@@ -342,6 +342,7 @@ func (s *jobTokenServer) dispatchJob(t *testing.T, pool string, unit identity.Ob
 			Dir: "", Timeout: 0, AllowFailure: false, ChangesResources: false, Outputs: nil,
 		}},
 		Pool: pool, Profile: "prf-default", Edits: nil, Delivery: "", Defaulted: nil,
+		RefProtected: false,
 	}
 	j.State = job.StateQueued
 	j.Wait = job.WaitNone

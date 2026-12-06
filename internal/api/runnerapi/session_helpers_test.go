@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -80,6 +81,12 @@ func (f *sessionJobs) EndStep(_ context.Context, c job.PhaseClaim, r job.StepRec
 
 	if r.Token != c.Claim.Token {
 		return fmt.Errorf("%w: token", job.ErrInvalid)
+	}
+
+	// As the recorder does: a second end with another exit code is a conflict
+	// and keeps the stored code.
+	if prev, ok := f.ended[r.Name]; ok && prev != r.ExitCode {
+		return fmt.Errorf("%w: step %q ended with exit code %d, not %d", job.ErrConflict, r.Name, prev, r.ExitCode)
 	}
 
 	f.ended[r.Name] = r.ExitCode
@@ -186,7 +193,9 @@ func (f *sessionJobs) Get(_ context.Context, id job.ID) (job.Job, error) {
 
 		records = append(records, job.StepRecord{
 			Name: name, Token: 1, ExitCode: code, StartedAt: time.Time{}, FinishedAt: time.Time{}, Log: ref,
-			Earlier: nil,
+			Earlier:     nil,
+			CleanupMode: "",
+			RunAs:       nil,
 		})
 	}
 
@@ -194,6 +203,7 @@ func (f *sessionJobs) Get(_ context.Context, id job.ID) (job.Job, error) {
 		Unit: unit, Operation: job.OperationPlan, Purpose: "", Executor: job.ExecutorRunner,
 		Location:       job.Location{Connection: "", Repository: "", Ref: "", Directory: "", Revision: ""},
 		LocationSource: "", Steps: steps, Pool: "", Profile: "prf-default", Edits: nil, Delivery: "", Defaulted: nil,
+		RefProtected: false,
 	}
 	phase := job.Phase{
 		Kind: job.PhasePlan, Operation: string(id), Claims: 1, Executor: "", Steps: records, StateVersion: "",
@@ -299,8 +309,10 @@ func (f *sessionJobs) logJob(c job.PhaseClaim) job.Job {
 	for _, name := range names {
 		steps = append(steps, job.StepRecord{
 			Name: name, Token: c.Claim.Token, ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{},
-			Log:     f.logRef(name),
-			Earlier: nil,
+			Log:         f.logRef(name),
+			Earlier:     nil,
+			CleanupMode: "",
+			RunAs:       nil,
 		})
 	}
 
@@ -506,6 +518,8 @@ type exchange struct {
 	subject string
 	// challenge, when set, replaces the token of the signed challenge.
 	challenge string
+	// stepUser is the raw stepUser of the request, or nil for none.
+	stepUser json.RawMessage
 }
 
 // newExchange returns a valid exchange of the handoff token.
@@ -516,7 +530,7 @@ func (s *sessionEnv) newExchange(token string) exchange {
 
 	return exchange{
 		token: token, pub: pub, priv: priv, signer: priv, release: "0.4.0", at: s.clock.now(),
-		nonce: newNonce(s.t), subject: "", challenge: "",
+		nonce: newNonce(s.t), subject: "", challenge: "", stepUser: nil,
 	}
 }
 
@@ -541,6 +555,7 @@ func (s *sessionEnv) exchangeAt(url string, x exchange) (int, []byte) {
 		HandoffToken: x.token,
 		PublicKey:    x.pub,
 		Release:      x.release,
+		StepUser:     x.stepUser,
 		Proof: ed25519.Sign(
 			x.priv,
 			runner.SessionChallenge(serverURL, challengeToken, runner.Key{Public: x.pub, CreatedAt: time.Time{}}),
@@ -648,13 +663,15 @@ type lcall struct {
 	signedBody []byte
 	// server, when set, is the URL of the server that gets the call.
 	server string
+	// noProof sends the call with no proof header.
+	noProof bool
 }
 
 // post returns a POST call of the path with a JSON body.
 func (l *launcher) post(path string, body any) lcall {
 	return lcall{
 		method: http.MethodPost, path: path, body: encodeBody(l.e.t, body), content: nil, key: l.priv, subject: l.id,
-		at: l.e.clock.now(), release: "0.4.0", signedBody: nil, server: "",
+		at: l.e.clock.now(), release: "0.4.0", signedBody: nil, server: "", noProof: false,
 	}
 }
 
@@ -662,7 +679,7 @@ func (l *launcher) post(path string, body any) lcall {
 func (l *launcher) upload(path string, chunk []byte) lcall {
 	return lcall{
 		method: http.MethodPut, path: path, body: chunk, content: chunk, key: l.priv, subject: l.id,
-		at: l.e.clock.now(), release: "0.4.0", signedBody: nil, server: "",
+		at: l.e.clock.now(), release: "0.4.0", signedBody: nil, server: "", noProof: false,
 	}
 }
 
@@ -673,6 +690,10 @@ func (l *launcher) do(c lcall) (int, []byte) {
 	release := c.release
 	if release == "-" {
 		release = ""
+	}
+
+	if c.noProof {
+		return l.sendNoProof(c, release)
 	}
 
 	signed := sum(c.body)

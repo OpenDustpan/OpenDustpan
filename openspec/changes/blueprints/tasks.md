@@ -1,30 +1,33 @@
 ## 0. Confirm against the code first
 
-- [ ] 0.1 Confirm against the code first: read each fact of "What main already does" at its file, line and function on the current main, and record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
+- [ ] 0.1 Confirm against the code first: read each fact of "What main already does" at its file, line and symbol on the current main, and record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
 
 ## 1. Failing tests first
 
-- [ ] 1.1 Failing tests for bad input error that names the input, in pkg/catalog/request_test.go (NEW). Check: TestSelfServiceRequestValidation
-- [ ] 1.2 Failing tests for quota refusal, in pkg/catalog/quota_test.go (NEW). Check: TestSelfServiceQuotaRefused
-- [ ] 1.3 Failing tests for deterministic render, in pkg/catalog/render_test.go (NEW). Check: TestSelfServiceRenderDeterministic
-- [ ] 1.4 Failing tests for one revision in flight and retry, in pkg/catalog/concurrent_test.go (NEW). Check: TestSelfServiceConcurrentSubmit
-- [ ] 1.5 Failing tests for Idempotency-Key retry and conflict, in pkg/catalog/idempotency_test.go (NEW). Check: TestSelfServiceIdempotencyKey
-- [ ] 1.6 Failing authorization test, in pkg/catalog/authz_test.go (NEW). Check: TestSelfServiceDeny
+- [ ] 1.1 Run `selfservicetest.Run` and `selfservicetest.RunUnitTx` against the NEW SQL request stores, in internal/store/sqlite/self_service_requests_test.go (NEW) and internal/store/postgres/self_service_requests_test.go (NEW). Check: TestSelfServiceRequestsConformance
+- [ ] 1.2 Add failing service tests in internal/selfservicesvc/requests_test.go (NEW). Cover a bad input, a quota refusal, a blueprint of another namespace, a revision in flight and a missing action. Check: TestRequestsSubmit
+- [ ] 1.3 Failing tests for the durable operations `self-service.start` and `self-service.quota`, in internal/selfservicesvc/requests_durable_test.go (NEW). Check: TestRequestsStartAndQuota
+- [ ] 1.4 Failing handler tests for each route, the Idempotency-Key retry and conflict, the body limit and the denial audit, in internal/api/selfservice/requests_test.go (NEW). Check: TestRequestRoutes
+- [ ] 1.5 Add the failing tests `TestRequestRefusedWithoutRunnerPool` in internal/selfservicesvc/requests_test.go for the requirements of a missing runner pool: the 409 answer with `runner.pool-required` and its errorArgs, and no write. One row: a caller without the action, in a namespace with no runner pool, gets the existing denial (403 or 404), never 409. A mutant that moves the pool check before the authorization check fails that row. One more row: a job start with no pool writes an audit entry with the code and leaves no queued job. Check: `go test ./internal/selfservicesvc/ -run 'TestRequestRefusedWithoutRunnerPool'` fails on main.
 
 ## 2. Build
 
-- [ ] 2.1 Implement the core and quota reservation in pkg/catalog/engine.go (NEW). Check: `go test ./pkg/catalog/... ./pkg/quota/...` passes
-- [ ] 2.2 Wire the NEW request routes with actions and audit, declared in the route table of its adapter package (`go test ./pkg/dustpan -run TestAPIDescriptionGolden -update-api-description` then writes internal/api/apidesc/openapi.json; never edit it by hand) and adapted in internal/api/selfservice/requests.go (NEW, in the existing package internal/api/selfservice). Check: `POST /api/dustpan/v1/namespaces/{namespace}/self-service/requests` (NEW) makes a unit seen in `GET /api/dustpan/v1/namespaces/{namespace}/units`
+- [ ] 2.1 Add the request and revision tables to internal/store/sqlite/migrations/0168_baseline.sql and internal/store/postgres/migrations/0168_baseline.sql, the queries, and the adapters in internal/store/sqlite/self_service_requests.go (NEW) and internal/store/postgres/self_service_requests.go (NEW). Regenerate with `make generate`. Check: `go test ./internal/store/sqlite/ -run TestSelfServiceRequests` passes, and the same on PostgreSQL
+- [ ] 2.2 Implement the adapters of `selfservice.UnitTx` and `selfservice.UnitProvisioner` for each tool, in internal/selfservicesvc/units.go (NEW). Check: `go test ./internal/selfservicesvc/...` passes
+- [ ] 2.3 Implement the request service and the two durable handlers in internal/selfservicesvc/requests.go (NEW). Check: `go test ./internal/selfservicesvc/...` passes
+- [ ] 2.4 Add the error codes `self-service.check-failed`, `self-service.request-in-flight` and `self-service.request-not-found` to internal/errcode/catalog_selfservice.go. Check: `go test ./internal/errcode/...` passes
+- [ ] 2.5 Add the request routes with their actions and audit, in internal/api/selfservice/requests.go (NEW), and declare them in the route table of internal/api/selfservice/selfservice.go. Check: `go test ./internal/api/selfservice/...` passes
+- [ ] 2.6 Wire the request store, the service and the routes in pkg/dustpan/selfservice.go, pkg/dustpan/builtin_stores.go and internal/servertest/servertest.go. Check: `POST /api/dustpan/v1/namespaces/{namespace}/self-service/requests` (NEW) makes a unit seen in `GET /api/dustpan/v1/namespaces/{namespace}/units`
 
-## 3. Side effects (computed from main)
+## 3. Side effects
 
-- [ ] 3.1 Set the round-trip budgets of each request flow that the change adds or changes, in `internal/servertest/roundtrips_conflict_test.go`, `internal/servertest/roundtrips_model_test.go`, `internal/servertest/roundtrips_test.go`. Check: the named files change in the same pull request
-- [ ] 3.2 Regenerate `internal/api/apidesc/openapi.json` (`go test ./pkg/dustpan -run TestAPIDescriptionGolden -update-api-description`) and then the clients (`make clients-generate`). Never edit a generated file by hand. Check: the named files change in the same pull request. Confirmed by: the driver's gates.
+- [ ] 3.1 Set the round-trip budgets of each new request flow, in `internal/servertest/roundtrips_test.go`, `internal/servertest/roundtrips_model_test.go` and `internal/servertest/roundtrips_conflict_test.go`. Check: the named files change in the same pull request
+- [ ] 3.2 Regenerate `internal/api/apidesc/openapi.json` (`go test ./pkg/dustpan -run TestAPIDescriptionGolden -update-api-description`) and then the clients (`make clients-generate`). Never edit a generated file by hand. Check: the named files change in the same pull request.
 
 ## 4. Definition of done
 
-- [ ] 4.1 Route test lists each route with its action Check: route test passes
-- [ ] 4.2 e2e step with the real Pulumi CLI and OpenTofu: publish through POST /api/dustpan/v1/self-service/blueprints/{}/{}/versions, submit through the NEW POST /api/dustpan/v1/namespaces/{namespace}/self-service/requests with an access token, a runner applies Check: `make e2e` passes on SQLite and PostgreSQL.
-- [ ] 4.3 Docs page commands run as written Check: docs/guides/publish-a-blueprint.md commands run in a test.go runs each command of the docs page against the e2e test server).
-- [ ] 4.4 Usability check from the docs page alone Check: Each error names one command.
-- [ ] 4.5 Run make check Check: `make check` reports zero findings.
+- [ ] 4.1 The route test lists each route with its actions. Check: `go test ./internal/api/selfservice/ -run TestRoutes` passes
+- [ ] 4.2 Turn on the skipped steps of e2e/path_self_service_test.go for the real Pulumi CLI and OpenTofu. Submit through the NEW POST route with an access token. Get 422 for a bad input. See a runner apply the unit. Check: `make e2e` passes on SQLite and PostgreSQL.
+- [ ] 4.3 Write the guide docs/guides/request-a-unit-from-a-blueprint.md (NEW), list the routes in docs/reference/self-service-api.md, and run each command of the guide in e2e/request_a_unit_docs_test.go (NEW). Check: `make docs-lint` passes and the docs test passes.
+- [ ] 4.4 Usability check from the docs page alone. Check: each error names one command.
+- [ ] 4.5 Run make check. Check: `make check` reports zero findings. Confirmed by: CI (the agent runs the fast checks only).

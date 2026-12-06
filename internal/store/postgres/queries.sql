@@ -972,6 +972,10 @@ LEFT JOIN namespaces AS ns ON ns.name = i.namespace
 LEFT JOIN manual_locks AS nl ON nl.kind = 'namespace' AND nl.object_id = ns.id
 WHERE i.unit_id = $1;
 
+-- name: GetUnitNamespaceByID :one
+-- The namespace of one live unit by its stable ID.
+SELECT namespace FROM inventory WHERE unit_id = $1;
+
 -- name: ListInventoryUnitLabels :many
 -- Every label of one live unit.
 SELECT label_key, label_value
@@ -1423,6 +1427,12 @@ UPDATE installation
 SET state = $1
 WHERE id = 1 AND state = $2;
 
+-- name: MarkHousekeepingInstalled :execrows
+-- Records the install time of the housekeeping grants, once.
+UPDATE installation
+SET housekeeping_installed_at_ms = $1
+WHERE id = 1 AND housekeeping_installed_at_ms IS NULL;
+
 -- name: RecordMaintenanceRevocation :exec
 -- Journals one write that only reduces access, when the installation is in
 -- maintenance mode, and nothing otherwise. A restore applies the journal
@@ -1441,6 +1451,160 @@ WHERE (SELECT state FROM installation WHERE id = 1 FOR SHARE) = 'maintenance';
 -- state is not maintenance yet. Run it before the state changes.
 DELETE FROM maintenance_revocations
 WHERE (SELECT state FROM installation WHERE id = 1) <> 'maintenance';
+
+-- name: CurrentSearchPath :one
+-- The search path of the session, so a caller that changes it for one
+-- transaction can set it back.
+SELECT current_setting('search_path')::text;
+
+-- name: SetLocalSearchPath :exec
+-- Sets the search path until the end of the transaction, as SET LOCAL does.
+-- The value is a parameter, and the caller quotes each schema name.
+SELECT set_config('search_path', sqlc.arg(path)::text, true);
+
+-- name: ReadMaintenanceRevocations :many
+-- The revocation journal, in the order of the writes. A restore reads it in the
+-- schema search path of the live schema and its control schema, and applies it
+-- with the Replay queries below.
+SELECT id, kind, target, end_reason, actor, object, at_ms FROM maintenance_revocations ORDER BY id;
+
+-- name: ReplayDisablePrincipal :execrows
+-- Replays the disable of a principal. The last enabled break-glass account of
+-- a scope stays enabled, as in DisablePrincipal: a restore must not leave the
+-- installation or a namespace with no way in. The count is in the scope of the
+-- target only (its namespace, or the installation when it is empty): an
+-- account of another scope does not let the replay disable the last one of
+-- this scope. Defense in depth: the floor check of the swap counts working
+-- accounts after the replay too; this condition stays so that the replay alone
+-- never disables the last enabled account of a scope.
+UPDATE principals AS p SET disabled_at_ms = @at_ms::bigint, updated_at_ms = @at_ms::bigint
+WHERE p.id = @target::text AND p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL
+  AND (NOT p.break_glass OR EXISTS (
+    SELECT 1 FROM principals o
+    WHERE o.id <> p.id AND o.break_glass AND o.kind = 'person' AND o.namespace = p.namespace
+      AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL));
+
+-- name: ReplayDisableProvider :execrows
+-- Replays the disable of a sign-in provider. It only disables a provider that
+-- is enabled.
+UPDATE sign_in_providers SET enabled = FALSE, updated_at_ms = @at_ms::bigint, version = version + 1
+WHERE provider_id = @target::text AND enabled;
+
+-- name: ReplayEndProviderSessions :execrows
+-- Replays the end of the live sessions of the principals of a sign-in
+-- provider: the subjects of the provider start with its ID and a colon.
+UPDATE sessions SET ended_at_ms = @at_ms::bigint, end_reason = @end_reason::text
+WHERE ended_at_ms IS NULL AND principal_id IN (
+  SELECT id FROM principals WHERE starts_with(subject, @target::text || ':'));
+
+-- name: ReplayEndSession :execrows
+-- Replays the end of a session. It only ends a live session.
+UPDATE sessions SET ended_at_ms = @at_ms::bigint, end_reason = @end_reason::text
+WHERE id = @target::text AND ended_at_ms IS NULL;
+
+-- name: ReplayEndTempAdmin :execrows
+-- Replays the end of a temporary administrator. It only ends a live one.
+UPDATE temp_admins SET ended_at_ms = @at_ms::bigint
+WHERE principal_id = @target::text AND ended_at_ms IS NULL;
+
+-- name: ReplayReleaseRunnerClaims :execrows
+-- Replays the release of the live claims of a retired runner, as
+-- Runners.Retire does.
+UPDATE durable_operations SET claim_owner = NULL, claim_expires_at_ms = 0
+WHERE state = 'running' AND claim_owner = @target::text;
+
+-- name: ReplayRetireRunner :execrows
+-- Replays the retire of a runner. It only retires a runner that is live.
+UPDATE runners SET retired_at_ms = @at_ms::bigint
+WHERE id = @target::text AND retired_at_ms = 0;
+
+-- name: ReplayRevokeGrant :execrows
+-- Replays the revoke of a grant. The live check is num_nulls(revoked_at_ms) = 1,
+-- not IS NULL, so no partial index of the live grants can serve this lookup by
+-- ID. Only NULL reads as live: a stored -1 or 0 does not, as with IS NULL.
+UPDATE grants SET revoked_at_ms = @at_ms::bigint, revoked_by = @revoked_by::text
+WHERE id = @target::text AND num_nulls(revoked_at_ms) = 1;
+
+-- name: ReplayRevokeJoinToken :execrows
+-- Replays the revoke of a runner join token. It only revokes a token that is
+-- neither revoked nor used.
+UPDATE runner_join_tokens SET revoked_at_ms = @at_ms::bigint
+WHERE id = @target::text AND revoked_at_ms = 0 AND used_at_ms = 0;
+
+-- name: ReplayRevokeToken :execrows
+-- Replays the revoke of an access token. It only revokes a live token.
+UPDATE access_tokens SET revoked_at_ms = @at_ms::bigint
+WHERE id = @target::text AND revoked_at_ms IS NULL;
+
+-- name: ReplayTempAdminDisablePrincipal :execrows
+-- Replays the disable of the principal of a temporary administrator whose
+-- time ended. The last enabled break-glass account of a scope stays enabled, as
+-- in the replay of the disable of a principal, in the scope of the target only.
+-- Defense in depth: the floor check of the swap cannot see a scope that had no
+-- working account before the restore, and the expiry of a temporary
+-- administrator does not refuse a break-glass target; this condition stays so
+-- that the replay alone never disables the last enabled account of a scope.
+UPDATE principals AS p SET disabled_at_ms = @at_ms::bigint
+WHERE p.id = @target::text AND p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL
+  AND (NOT p.break_glass OR EXISTS (
+    SELECT 1 FROM principals o
+    WHERE o.id <> p.id AND o.break_glass AND o.kind = 'person' AND o.namespace = p.namespace
+      AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL));
+
+-- name: ReplayTempAdminRemoveMemberships :execrows
+-- Replays the end of the group memberships of the principal of a temporary
+-- administrator whose time ended.
+-- The target of the expiry keeps this access when it is the last enabled
+-- break-glass account of its scope, the account that the disable of the
+-- principal kept enabled. Defense in depth: the disable has the same scope
+-- term; this condition stays so that a later step never takes away the access
+-- of the last working account of a scope.
+UPDATE group_members SET removed_at_ms = @at_ms::bigint
+WHERE principal_id = @target::text AND removed_at_ms IS NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM principals t
+    WHERE t.id = @target::text AND t.break_glass AND t.deleted_at_ms IS NULL AND t.disabled_at_ms IS NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM principals o
+        WHERE o.id <> t.id AND o.break_glass AND o.kind = 'person' AND o.namespace = t.namespace
+          AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL));
+
+-- name: ReplayTempAdminRevokeGrants :execrows
+-- Replays the revoke of the grants to the principal of a temporary
+-- administrator whose time ended.
+-- The target of the expiry keeps this access when it is the last enabled
+-- break-glass account of its scope, the account that the disable of the
+-- principal kept enabled. Defense in depth: the disable has the same scope
+-- term; this condition stays so that a later step never takes away the access
+-- of the last working account of a scope.
+UPDATE grants SET revoked_at_ms = @at_ms::bigint, revoked_by = @revoked_by::text
+WHERE subject_kind = 'principal' AND subject_id = @target::text AND revoked_at_ms IS NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM principals t
+    WHERE t.id = @target::text AND t.break_glass AND t.deleted_at_ms IS NULL AND t.disabled_at_ms IS NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM principals o
+        WHERE o.id <> t.id AND o.break_glass AND o.kind = 'person' AND o.namespace = t.namespace
+          AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL));
+
+-- name: ReplayTempAdminRevokeTokens :execrows
+-- Replays the revoke of the live access tokens of the principal of a
+-- temporary administrator whose time ended.
+-- The target of the expiry keeps this access when it is the last enabled
+-- break-glass account of its scope, the account that the disable of the
+-- principal kept enabled. Defense in depth: the disable has the same scope
+-- term; this condition stays so that a later step never takes away the access
+-- of the last working account of a scope.
+UPDATE access_tokens SET revoked_at_ms = @at_ms::bigint
+WHERE principal_id = @target::text AND revoked_at_ms IS NULL AND disabled_at_ms IS NULL
+  AND expires_at_ms > @at_ms::bigint
+  AND NOT EXISTS (
+    SELECT 1 FROM principals t
+    WHERE t.id = @target::text AND t.break_glass AND t.deleted_at_ms IS NULL AND t.disabled_at_ms IS NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM principals o
+        WHERE o.id <> t.id AND o.break_glass AND o.kind = 'person' AND o.namespace = t.namespace
+          AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL));
 
 -- name: SetLockTimeout :exec
 -- Limits the wait for a lock in this transaction, as SET LOCAL lock_timeout.
@@ -1596,6 +1760,17 @@ WHERE namespace = $1
 ORDER BY sequence DESC
 LIMIT 1;
 
+-- name: LastAuditEntryOfAction :one
+-- The newest entry of one action in one scope, for a conditional append.
+-- A scope with no entry of the action matches no row.
+SELECT namespace, sequence, subject, idp_subject, token_id, action, object, version, value_path,
+       at_ms, source_ip, user_agent, channel, agent_run, agent_session, args_digest, break_glass, delegation_id, secret_stage, tool, kind, outcome, request_id, prev_hash, hash, value_count, changes, object_id,
+       fence_version, reason, principal_kind, job_id
+FROM audit_entries
+WHERE namespace = $1 AND action = $2
+ORDER BY sequence DESC
+LIMIT 1;
+
 -- name: InsertAuditEntry :exec
 INSERT INTO audit_entries (
     namespace, sequence, subject, idp_subject, token_id, action, object, version, value_path,
@@ -1720,6 +1895,29 @@ WHERE stack_id = $1 AND id = $2;
 UPDATE updates SET journal_closed = TRUE
 WHERE stack_id = $1 AND id = $2;
 
+-- name: CreateAgentRecord :execrows
+INSERT INTO agent_record (principal_id, fallback_group_id, creator_id, created_at_ms)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT DO NOTHING;
+
+-- name: CreateAgentSponsor :execrows
+INSERT INTO agent_sponsor (principal_id, sponsor_id, added_by, added_at_ms)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT DO NOTHING;
+
+-- name: GetAgentRecord :one
+SELECT principal_id, fallback_group_id, creator_id, created_at_ms FROM agent_record
+WHERE principal_id = $1;
+
+-- name: GetAgentSponsorCheck :one
+SELECT id, kind, disabled_at_ms FROM principals
+WHERE id = $1 AND deleted_at_ms IS NULL;
+
+-- name: ListAgentSponsors :many
+SELECT principal_id, sponsor_id, added_by, added_at_ms FROM agent_sponsor
+WHERE principal_id = $1
+ORDER BY sponsor_id;
+
 -- name: CreatePrincipal :execrows
 INSERT INTO principals (id, subject, display_name, kind, source, created_at_ms, updated_at_ms, namespace, break_glass)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
@@ -1748,6 +1946,8 @@ WHERE p.deleted_at_ms IS NULL
   AND (@high::text = '' OR p.subject COLLATE "C" < @high::text)
   AND (@kind::text = '' OR p.kind = @kind::text)
   AND (@namespace::text = '' OR p.namespace = @namespace::text)
+  AND (@installation_only::boolean = false OR p.namespace = '')
+  AND (@source::text = '' OR p.source = @source::text)
 ORDER BY p.subject COLLATE "C"
 LIMIT @row_limit;
 
@@ -1757,20 +1957,22 @@ WHERE deleted_at_ms IS NULL
   AND subject COLLATE "C" >= @low::text
   AND (@high::text = '' OR subject COLLATE "C" < @high::text)
   AND (@kind::text = '' OR kind = @kind::text)
-  AND (@namespace::text = '' OR namespace = @namespace::text);
+  AND (@namespace::text = '' OR namespace = @namespace::text)
+  AND (@installation_only::boolean = false OR namespace = '')
+  AND (@source::text = '' OR source = @source::text);
 
 -- name: CountWorkingBreakGlassPrincipals :one
--- The working break-glass accounts of the installation: an enabled local
--- person of the installation with a passkey that is not suspended, and a
--- current grant without a condition of an administration role on the
--- installation, directly or through an active membership of a group that
--- exists. An installation-level IP allowlist must join this count when one
--- exists; the current allowlists are per namespace and do not apply to
--- installation sign-in.
+-- The working break-glass accounts of one scope: the installation (an empty
+-- namespace, with grants on the installation) or one namespace (its
+-- principals, with grants on its namespace object). An enabled local person
+-- of the scope with a passkey that is not suspended, and a current grant
+-- without a condition of an administration role on the scope, directly or
+-- through an active membership of a group that exists. The count does not read
+-- the IP allowlists: it does not count network reach.
 SELECT COUNT(*) FROM principals p
 WHERE p.break_glass
   AND p.kind = 'person'
-  AND p.namespace = ''
+  AND p.namespace = @namespace::text
   AND p.deleted_at_ms IS NULL
   AND p.disabled_at_ms IS NULL
   AND p.source = 'local'
@@ -1782,8 +1984,12 @@ WHERE p.break_glass
   )
   AND EXISTS (
     SELECT 1 FROM grants g
-    WHERE g.object_kind = 'installation'
-      AND g.role IN ('site-administrator', 'account-administrator')
+    WHERE g.object_kind = @object_kind::text
+      AND g.namespace = @namespace::text
+      AND (
+        (g.object_kind = 'installation' AND g.role IN ('site-administrator', 'account-administrator'))
+        OR (g.object_kind = 'namespace' AND g.role = 'admin')
+      )
       AND g.revoked_at_ms IS NULL
       AND g.condition IS NULL
       AND g.created_at_ms <= @at_ms::bigint
@@ -1802,6 +2008,16 @@ WHERE p.break_glass
         ))
       )
   );
+
+-- name: ListBreakGlassNamespaceScopes :many
+-- The namespaces that hold a break-glass person: the scopes that the
+-- namespace count of a restore reads. The installation is no row: its empty
+-- namespace is the scope of CountWorkingBreakGlass.
+SELECT DISTINCT p.namespace FROM principals p
+WHERE p.break_glass
+  AND p.kind = 'person'
+  AND p.deleted_at_ms IS NULL
+  AND p.namespace <> '';
 
 -- name: GetPrincipalNamespace :one
 -- The namespace of a current principal: empty for a principal of the
@@ -1830,7 +2046,7 @@ UPDATE principals SET deleted_at_ms = $1
 WHERE principals.id = $2 AND principals.namespace = $3 AND num_nulls(principals.deleted_at_ms) = 1
   AND (NOT principals.break_glass OR principals.disabled_at_ms IS NOT NULL OR EXISTS (
     SELECT 1 FROM principals o
-    WHERE o.id <> principals.id AND o.break_glass AND o.kind = 'person' AND o.namespace = ''
+    WHERE o.id <> principals.id AND o.break_glass AND o.kind = 'person' AND o.namespace = principals.namespace
       AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL
   ));
 
@@ -1842,12 +2058,21 @@ SELECT COUNT(*) FROM principals p
 JOIN local_users u ON u.principal_id = p.id
 WHERE p.break_glass AND u.password_hash <> '';
 
--- name: CountEnabledBreakGlassPrincipal :one
--- 1 when the principal is an enabled break-glass account of the
--- installation, so a write that changed no row of it was the refusal of the
--- last one.
+-- name: CountEnabledBreakGlassTarget :one
+-- 1 when the principal is an enabled break-glass account, in any scope: the
+-- installation or one namespace.
 SELECT COUNT(*) FROM principals
-WHERE id = $1 AND namespace = '' AND break_glass AND deleted_at_ms IS NULL AND disabled_at_ms IS NULL;
+WHERE id = $1 AND break_glass AND deleted_at_ms IS NULL AND disabled_at_ms IS NULL;
+
+-- name: CountOtherEnabledBreakGlassInScope :one
+-- The scope rows of a disable or a delete: the enabled break-glass persons of
+-- the same namespace as the principal, other than the principal. The
+-- installation scope is the empty namespace. A person of another namespace
+-- never counts.
+SELECT COUNT(*) FROM principals o
+JOIN principals t ON t.id = $1
+WHERE o.id <> t.id AND o.namespace = t.namespace AND o.break_glass AND o.kind = 'person'
+  AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL;
 
 -- name: EndMembershipsOfPrincipal :exec
 UPDATE group_members SET removed_at_ms = $1
@@ -2399,12 +2624,14 @@ WHERE (g.subject_kind = 'principal' OR m.principal_id IS NOT NULL)
 -- name: ReviewStacksByIDs :many
 -- The stacks of the unit grants of an export, deleted ones included (ADR 47):
 -- an export shows a grant on a deleted unit, with its name at the time of
--- the delete, so a reviewer can clean it up.
-SELECT id, namespace, project, CAST(COALESCE(deleted_name, name) AS TEXT) AS name, deleted_at_ms FROM stacks WHERE id = ANY(@ids::text[]);
+-- the delete, so a reviewer can clean it up. The namespace predicate keeps a
+-- unit of another namespace out, whatever ID a grant names.
+SELECT id, namespace, project, CAST(COALESCE(deleted_name, name) AS TEXT) AS name, deleted_at_ms FROM stacks WHERE namespace = @namespace::text AND id = ANY(@ids::text[]);
 
 -- name: ReviewWorkspacesByIDs :many
--- The workspaces of the unit grants of an export, deleted ones included.
-SELECT id, namespace, CAST(COALESCE(deleted_name, name) AS TEXT) AS name, deleted_at_ms FROM workspaces WHERE id = ANY(@ids::text[]);
+-- The workspaces of the unit grants of an export, deleted ones included. The
+-- namespace predicate keeps a unit of another namespace out.
+SELECT id, namespace, CAST(COALESCE(deleted_name, name) AS TEXT) AS name, deleted_at_ms FROM workspaces WHERE namespace = @namespace::text AND id = ANY(@ids::text[]);
 
 -- name: UnitStackID :one
 -- The stable ID of a Pulumi stack, for a grant on the unit (ADR 19, ADR 52).
@@ -2850,6 +3077,29 @@ WHERE kind = 'person' AND deleted_at_ms IS NULL AND disabled_at_ms IS NULL
   AND id NOT IN (SELECT principal_id FROM temp_admins WHERE expires_at_ms > sqlc.arg('at_ms')::bigint)
 RETURNING id;
 
+-- name: ListSweepSkippedBreakGlassPrincipals :many
+-- The enabled break-glass persons that the inactivity disable of the same
+-- parameters would disable if the exemption did not keep them. The sweep
+-- writes one audit record for each of them in the transaction of its run.
+-- Every condition of DisableInactivePrincipals is here, with break_glass
+-- flipped, so a record names an account that the rule would have disabled.
+SELECT id FROM principals
+WHERE kind = 'person' AND deleted_at_ms IS NULL AND disabled_at_ms IS NULL
+  AND break_glass = TRUE
+  AND created_at_ms <= sqlc.arg('cutoff_ms')::bigint
+  AND last_active_at_ms <= sqlc.arg('cutoff_ms')::bigint
+  AND COALESCE(last_sign_in_at_ms, 0) <= sqlc.arg('cutoff_ms')::bigint
+  AND NOT EXISTS (
+    SELECT 1 FROM access_tokens t
+    WHERE t.principal_id = principals.id
+      AND (t.created_at_ms > sqlc.arg('cutoff_ms')::bigint OR t.last_used_at_ms > sqlc.arg('cutoff_ms')::bigint)
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM sessions s
+    WHERE s.principal_id = principals.id AND s.last_seen_at_ms > sqlc.arg('cutoff_ms')::bigint
+  )
+  AND id NOT IN (SELECT principal_id FROM temp_admins WHERE expires_at_ms > sqlc.arg('at_ms')::bigint);
+
 -- name: EnablePrincipal :execrows
 -- An enable also sets the activity baseline from the database clock, the
 -- clock of the sweep, so the next sweep does not disable the principal again.
@@ -3088,15 +3338,26 @@ UPDATE principals SET disabled_at_ms = sqlc.arg('disabled_at_ms')::bigint,
 WHERE principals.id = sqlc.arg('id') AND principals.deleted_at_ms IS NULL AND principals.disabled_at_ms IS NULL
   AND (NOT principals.break_glass OR EXISTS (
     SELECT 1 FROM principals o
-    WHERE o.id <> principals.id AND o.break_glass AND o.kind = 'person' AND o.namespace = ''
+    WHERE o.id <> principals.id AND o.break_glass AND o.kind = 'person' AND o.namespace = principals.namespace
       AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL
   ));
 
 -- name: DisablePrincipalForExpiry :execrows
 -- Disables the principal at the expiry of its temporary administrator
--- record. A principal that is already disabled stays as it is.
-UPDATE principals SET disabled_at_ms = sqlc.arg('disabled_at_ms')::bigint
-WHERE id = sqlc.arg('id') AND deleted_at_ms IS NULL AND disabled_at_ms IS NULL;
+-- record. A principal that is already disabled stays as it is. An enabled
+-- break-glass account stays enabled while no other enabled break-glass person
+-- exists in its scope (its namespace, or the installation when the namespace is
+-- empty), as in DisablePrincipal. The condition alone does not stop two writes
+-- at the same time: the caller holds the advisory lock of the server audit
+-- scope (LockServerAuditScope) first, which serializes them.
+UPDATE principals SET disabled_at_ms = sqlc.arg('disabled_at_ms')::bigint,
+  updated_at_ms = sqlc.arg('disabled_at_ms')::bigint
+WHERE principals.id = sqlc.arg('id') AND principals.deleted_at_ms IS NULL AND principals.disabled_at_ms IS NULL
+  AND (NOT principals.break_glass OR EXISTS (
+    SELECT 1 FROM principals o
+    WHERE o.id <> principals.id AND o.break_glass AND o.kind = 'person' AND o.namespace = principals.namespace
+      AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL
+  ));
 
 -- name: InsertBreakGlassReview :execrows
 -- Inserts the review of a new use. The unique index on (use_kind, use_ref)
@@ -4929,19 +5190,39 @@ ORDER BY j.seq
 LIMIT sqlc.arg(max_rows);
 
 -- name: GetActiveJobFreeze :one
-SELECT f.id FROM job_freezes AS f
-JOIN namespaces AS n ON n.id = f.namespace_id
-WHERE n.name = sqlc.arg(namespace) AND f.starts_at_ms <= sqlc.arg(now_ms)
+-- The read locks the namespace row FOR SHARE, so a freeze create that locks
+-- the same row FOR NO KEY UPDATE waits, and a freeze that the create commits
+-- first is seen here. The left join keeps the namespace row when no freeze is
+-- active, so the read locks the row either way. A lock on a freeze row alone
+-- locks an existing row only.
+-- Defense in depth: the fence check of a write transaction locks the same
+-- namespace row FOR UPDATE (GetFailoverVersionForUpdate); this lock stays so
+-- that a read outside a fenced write cannot pass a freeze create.
+SELECT f.id AS id
+FROM namespaces AS n
+LEFT JOIN job_freezes AS f
+  ON f.namespace_id = n.id AND f.starts_at_ms <= sqlc.arg(now_ms)
   AND (f.ends_at_ms = 0 OR sqlc.arg(now_ms) < f.ends_at_ms)
-ORDER BY f.starts_at_ms, f.id
-LIMIT 1;
+WHERE n.name = sqlc.arg(namespace)
+ORDER BY f.starts_at_ms NULLS LAST, f.id
+LIMIT 1
+FOR SHARE OF n;
 
 -- name: InsertJobFreeze :execrows
-INSERT INTO job_freezes (id, namespace_id, reason, starts_at_ms, ends_at_ms, created_by, ended_by)
-VALUES (
-    sqlc.arg(id), (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace)), sqlc.arg(reason),
-    sqlc.arg(starts_at_ms), sqlc.arg(ends_at_ms), sqlc.arg(created_by), sqlc.arg(ended_by)
+-- The insert locks the namespace row FOR NO KEY UPDATE before it inserts, so
+-- a dispatch that reads the active freeze with the same row FOR SHARE waits,
+-- and a freeze that this insert makes cannot pass a dispatch that read no
+-- freeze. A lock on the freeze row alone locks an existing row only.
+-- Defense in depth: the fence check of a write transaction locks the same
+-- namespace row FOR UPDATE (GetFailoverVersionForUpdate); this lock stays so
+-- that an insert without that fence lock cannot pass a dispatch.
+WITH locked AS (
+    SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace) FOR NO KEY UPDATE
 )
+INSERT INTO job_freezes (id, namespace_id, reason, starts_at_ms, ends_at_ms, created_by, ended_by)
+SELECT sqlc.arg(id), locked.id, sqlc.arg(reason), sqlc.arg(starts_at_ms), sqlc.arg(ends_at_ms),
+       sqlc.arg(created_by), sqlc.arg(ended_by)
+FROM locked
 ON CONFLICT (id) DO NOTHING;
 
 -- name: GetJobFreeze :one
@@ -4959,7 +5240,9 @@ SELECT f.id, n.name AS namespace, f.reason, f.starts_at_ms, f.ends_at_ms, f.crea
 FROM job_freezes AS f
 JOIN namespaces AS n ON n.id = f.namespace_id
 WHERE n.name = sqlc.arg(namespace) AND (f.ends_at_ms = 0 OR f.ends_at_ms > sqlc.arg(since_ms))
-ORDER BY f.starts_at_ms, f.id;
+  AND (f.starts_at_ms > sqlc.arg(after_starts_ms) OR (f.starts_at_ms = sqlc.arg(after_starts_ms) AND f.id > sqlc.arg(after_id)))
+ORDER BY f.starts_at_ms, f.id
+LIMIT sqlc.arg(max_rows);
 
 -- name: FinalizeReleasedUnitState :one
 -- Make the current state version of the unit final, with the origin of a
@@ -5898,6 +6181,115 @@ SELECT DISTINCT wrapper_id
 FROM item_keys
 WHERE shredded_at_ms = 0
 ORDER BY wrapper_id;
+
+-- name: FinishRedactionTarget :execrows
+-- The caller checks the fence in the same transaction. Only a pending target
+-- changes, so a second finish keeps the first time.
+UPDATE redaction_targets SET state = 'done', done_at_ms = sqlc.arg(done_at_ms)
+WHERE redaction_targets.redaction_id = sqlc.arg(redaction_id) AND redaction_targets.ref = sqlc.arg(ref)
+  AND redaction_targets.state = 'pending';
+
+-- name: GetRedaction :one
+SELECT r.id, n.name AS namespace, r.tool, r.unit_id, r.kind, r.item_id, r.cause, r.reason, r.actor_subject,
+       r.actor_token_id, r.actor_job_id, r.item_key_id, r.audit_hash, r.blob_keys, r.redacted_at_ms
+FROM redactions AS r
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE r.id = sqlc.arg(id) AND n.name = sqlc.arg(namespace);
+
+-- name: GetRedactionInNamespace :one
+SELECT r.id
+FROM redactions AS r
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE r.id = sqlc.arg(id) AND n.name = sqlc.arg(namespace);
+
+-- name: GetRedactionOfItem :one
+SELECT r.id, n.name AS namespace, r.tool, r.unit_id, r.kind, r.item_id, r.cause, r.reason, r.actor_subject,
+       r.actor_token_id, r.actor_job_id, r.item_key_id, r.audit_hash, r.blob_keys, r.redacted_at_ms
+FROM redactions AS r
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE n.name = sqlc.arg(namespace) AND r.tool = sqlc.arg(tool) AND r.unit_id = sqlc.arg(unit_id)
+  AND r.kind = sqlc.arg(kind) AND r.item_id = sqlc.arg(item_id);
+
+-- name: GetRedactionTargetState :one
+SELECT t.state
+FROM redaction_targets AS t
+WHERE t.redaction_id = sqlc.arg(redaction_id) AND t.ref = sqlc.arg(ref);
+
+-- name: InsertRedaction :execrows
+-- The caller checks the fence in the same transaction. A record of the same
+-- item is not written: the caller reads the stored record.
+INSERT INTO redactions (
+    id, namespace_id, tool, unit_id, kind, item_id, cause, reason, actor_subject, actor_token_id, actor_job_id,
+    item_key_id, audit_hash, blob_keys, redacted_at_ms
+)
+VALUES (
+    sqlc.arg(id), (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace)), sqlc.arg(tool),
+    sqlc.arg(unit_id), sqlc.arg(kind), sqlc.arg(item_id), sqlc.arg(cause), sqlc.arg(reason),
+    sqlc.arg(actor_subject), sqlc.arg(actor_token_id), sqlc.arg(actor_job_id), sqlc.arg(item_key_id),
+    sqlc.arg(audit_hash), sqlc.arg(blob_keys), sqlc.arg(redacted_at_ms)
+)
+ON CONFLICT DO NOTHING;
+
+-- name: InsertRedactionTarget :exec
+-- The caller checks the fence in the same transaction.
+INSERT INTO redaction_targets (redaction_id, ordinal, kind, ref, state, done_at_ms, attempts, last_try_at_ms, last_error)
+VALUES (sqlc.arg(redaction_id), sqlc.arg(ordinal), sqlc.arg(kind), sqlc.arg(ref), 'pending', 0, 0, 0, '');
+
+-- name: ListPendingRedactions :many
+SELECT r.id, n.name AS namespace, r.tool, r.unit_id, r.kind, r.item_id, r.cause, r.reason, r.actor_subject,
+       r.actor_token_id, r.actor_job_id, r.item_key_id, r.audit_hash, r.blob_keys, r.redacted_at_ms
+FROM redactions AS r
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE r.id > sqlc.arg(after)
+  AND EXISTS (SELECT 1 FROM redaction_targets AS t WHERE t.redaction_id = r.id AND t.state = 'pending')
+ORDER BY r.id
+LIMIT sqlc.arg(max_rows)::bigint;
+
+-- name: ListRedactionTargets :many
+SELECT t.ordinal, t.ref, t.state, t.done_at_ms, t.attempts, t.last_try_at_ms, t.last_error
+FROM redaction_targets AS t
+WHERE t.redaction_id = sqlc.arg(redaction_id)
+ORDER BY t.ordinal;
+
+-- name: ListRedactionsOfUnit :many
+SELECT r.id, n.name AS namespace, r.tool, r.unit_id, r.kind, r.item_id, r.cause, r.reason, r.actor_subject,
+       r.actor_token_id, r.actor_job_id, r.item_key_id, r.audit_hash, r.blob_keys, r.redacted_at_ms
+FROM redactions AS r
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE n.name = sqlc.arg(namespace) AND r.tool = sqlc.arg(tool) AND r.unit_id = sqlc.arg(unit_id)
+ORDER BY r.redacted_at_ms DESC, r.id DESC
+LIMIT sqlc.arg(max_rows)::bigint;
+
+-- name: ListRedactionsOfUnitAfter :many
+SELECT r.id, n.name AS namespace, r.tool, r.unit_id, r.kind, r.item_id, r.cause, r.reason, r.actor_subject,
+       r.actor_token_id, r.actor_job_id, r.item_key_id, r.audit_hash, r.blob_keys, r.redacted_at_ms
+FROM redactions AS r
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE n.name = sqlc.arg(namespace) AND r.tool = sqlc.arg(tool) AND r.unit_id = sqlc.arg(unit_id)
+  AND (r.redacted_at_ms < sqlc.arg(after_ms) OR (r.redacted_at_ms = sqlc.arg(after_ms) AND r.id < sqlc.arg(after_id)))
+ORDER BY r.redacted_at_ms DESC, r.id DESC
+LIMIT sqlc.arg(max_rows)::bigint;
+
+-- name: NoteRedactionTargetFailure :execrows
+-- The caller checks the fence in the same transaction. Only a pending target
+-- counts the try, so a done target keeps its count and its text.
+UPDATE redaction_targets SET attempts = attempts + 1, last_error = sqlc.arg(last_error),
+    last_try_at_ms = sqlc.arg(last_try_at_ms)
+WHERE redaction_targets.redaction_id = sqlc.arg(redaction_id) AND redaction_targets.ref = sqlc.arg(ref)
+  AND redaction_targets.state = 'pending';
+
+-- name: RequeueRedactionTarget :execrows
+-- A restore calls it with the names of the live target and the source target
+-- only. It keeps the count of tries. It changes only the records of the
+-- namespace; the caller checks the fence in the same transaction.
+UPDATE redaction_targets SET state = 'pending', done_at_ms = 0
+WHERE redaction_targets.ref = sqlc.arg(ref) AND redaction_targets.state = 'done'
+  AND redaction_targets.redaction_id IN (
+      SELECT r.id
+      FROM redactions AS r
+      JOIN namespaces AS n ON n.id = r.namespace_id
+      WHERE n.name = sqlc.arg(namespace)
+  );
 
 -- name: SetTransactionTimeout :exec
 -- The attempt deadline of an item key transaction, on the clock of the
@@ -6982,7 +7374,7 @@ DELETE FROM unmanaged_targets WHERE namespace_id = sqlc.arg(namespace_id) AND na
 
 -- name: GetUnmanagedScan :one
 SELECT s.id, n.name AS namespace, s.seq, s.target, s.kind, s.status, s.started_by, s.reason, s.scopes_json,
-       s.counts_json, s.created_at_ms, s.ended_at_ms
+       s.counts_json, s.report_key, s.created_at_ms, s.ended_at_ms
 FROM unmanaged_scans AS s
 JOIN namespaces AS n ON n.id = s.namespace_id
 WHERE n.name = sqlc.arg(namespace) AND s.id = sqlc.arg(id);
@@ -6999,11 +7391,11 @@ WHERE t.namespace_id = sqlc.arg(namespace_id) AND t.name = sqlc.arg(name)
 
 -- name: InsertUnmanagedScan :exec
 INSERT INTO unmanaged_scans (
-    id, namespace_id, seq, target, kind, status, started_by, reason, scopes_json, counts_json,
+    id, namespace_id, seq, target, kind, status, started_by, reason, scopes_json, counts_json, report_key,
     created_at_ms, ended_at_ms
 ) VALUES (
     sqlc.arg(id), sqlc.arg(namespace_id), sqlc.arg(seq), sqlc.arg(target), sqlc.arg(kind), sqlc.arg(status),
-    sqlc.arg(started_by), sqlc.arg(reason), sqlc.arg(scopes_json), sqlc.arg(counts_json),
+    sqlc.arg(started_by), sqlc.arg(reason), sqlc.arg(scopes_json), sqlc.arg(counts_json), sqlc.arg(report_key),
     sqlc.arg(created_at_ms), sqlc.arg(ended_at_ms)
 );
 
@@ -7023,7 +7415,7 @@ ON CONFLICT (namespace_id, name) DO NOTHING;
 -- target is empty. It starts after the sweep whose ID is after, and an unknown
 -- after gives no row.
 SELECT s.id, n.name AS namespace, s.seq, s.target, s.kind, s.status, s.started_by, s.reason, s.scopes_json,
-       s.counts_json, s.created_at_ms, s.ended_at_ms
+       s.counts_json, s.report_key, s.created_at_ms, s.ended_at_ms
 FROM unmanaged_scans AS s
 JOIN namespaces AS n ON n.id = s.namespace_id
 WHERE n.name = sqlc.arg(namespace)
@@ -7054,10 +7446,11 @@ FROM unmanaged_scans AS s
 WHERE s.namespace_id = sqlc.arg(namespace_id);
 
 -- name: UpdateUnmanagedScan :exec
--- It replaces the status, the reason, the scopes, the counts and the end of the
--- sweep. The caller read the sweep in the same transaction.
+-- It replaces the status, the reason, the scopes, the counts, the report key
+-- and the end of the sweep. The caller read the sweep in the same transaction.
 UPDATE unmanaged_scans SET status = sqlc.arg(status), reason = sqlc.arg(reason),
-    scopes_json = sqlc.arg(scopes_json), counts_json = sqlc.arg(counts_json), ended_at_ms = sqlc.arg(ended_at_ms)
+    scopes_json = sqlc.arg(scopes_json), counts_json = sqlc.arg(counts_json), report_key = sqlc.arg(report_key),
+    ended_at_ms = sqlc.arg(ended_at_ms)
 WHERE namespace_id = sqlc.arg(namespace_id) AND id = sqlc.arg(id);
 
 -- name: UpdateUnmanagedTarget :execrows

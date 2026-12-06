@@ -71,6 +71,7 @@ func testJob(unit identity.Object, updatedAt time.Time) job.Job {
 				Timeout: 0, AllowFailure: false, ChangesResources: true, Outputs: nil,
 			}},
 			Pool: "", Profile: "", Edits: nil, Delivery: "", Defaulted: nil,
+			RefProtected: false,
 		},
 		State: job.StateQueued, Wait: job.WaitNone, Reason: "",
 		Phases:  []job.Phase{testPhase(job.PhaseApply, "")},
@@ -214,7 +215,9 @@ func writeStepRecord(t *testing.T, s *jobstore.Store, _ *fakeTx, id job.ID) {
 
 	r := job.StepRecord{
 		Name: name, Token: testClaimToken, ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, Log: nil,
-		Earlier: nil,
+		Earlier:     nil,
+		CleanupMode: "",
+		RunAs:       nil,
 	}
 
 	if err := s.AppendStepRecord(t.Context(), phaseClaimOf(id), r); err != nil {
@@ -238,7 +241,9 @@ func writeSave(t *testing.T, s *jobstore.Store, _ *fakeTx, id job.ID) {
 		return
 	}
 
-	if err := s.EndStep(t.Context(), pc, "apply", 0, nil); err != nil {
+	end := job.StepEndRecord{Exit: 0, Closing: nil, CleanupMode: ""}
+
+	if err := s.EndStep(t.Context(), pc, "apply", end); err != nil {
 		t.Fatalf("end step: %v", err)
 	}
 }
@@ -386,6 +391,11 @@ func (f *fakeTx) InsertJob(_ context.Context, r jobstore.Row) error {
 	f.order = append(f.order, r.ID)
 
 	return nil
+}
+
+// UnitNamespace implements jobstore.Tx: every unit is live in the test namespace.
+func (f *fakeTx) UnitNamespace(context.Context, string) (namespace.Name, bool, error) {
+	return testNamespace, true, nil
 }
 
 // CountOpen implements jobstore.Tx.

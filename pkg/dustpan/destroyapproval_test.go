@@ -249,6 +249,14 @@ func checkDestroyApprovalResult(t *testing.T, st *destroyApprovalStore, authAt t
 	}
 }
 
+// destroyApprovalDenials is a job.DenialAuditor that keeps no entry: the cases
+// approve and start no job.
+type destroyApprovalDenials struct{}
+
+func (destroyApprovalDenials) Append(_ context.Context, _ namespace.Fence, e audit.Entry) (audit.Entry, error) {
+	return e, nil
+}
+
 func destroyApprovalService(t *testing.T, at time.Time) destroyApprovalRig {
 	t.Helper()
 
@@ -271,6 +279,7 @@ func destroyApprovalService(t *testing.T, at time.Time) destroyApprovalRig {
 	cfg.Store, cfg.Units, cfg.Planner, cfg.Decider, cfg.Gates = st, ports, ports, ports, ports
 	cfg.Executors = []job.Executor{destroyApprovalExecutor{Executor: nil}}
 	cfg.Authorizer, cfg.Fences = identity.AdminOnly{}, destroyApprovalFence{}
+	cfg.Denials = destroyApprovalDenials{}
 	cfg.Now, cfg.Log = func() time.Time { return at }, slog.New(slog.DiscardHandler)
 	cfg.Approvers = &gate.ApproverPolicy{Production: false, IsDev: nil}
 

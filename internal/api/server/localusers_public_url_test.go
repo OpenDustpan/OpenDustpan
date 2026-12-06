@@ -19,9 +19,18 @@ func newNoPublicURLFixture(t *testing.T) accessFixture {
 	t.Helper()
 
 	return newAccessFixtureAll(t, accessFixtureParts{
-		entries: func(st *sqlite.Store) auditStore { return st }, passkeys: nil, tweak: nil,
-		links: noGitHostLinks, ports: accessPorts{collections: nil, settings: nil}, now: nil, logger: nil,
-		noSignIn: true, getGrantErr: nil, afterRevoke: nil, tokenList: nil,
+		entries:            func(st *sqlite.Store) auditStore { return st },
+		passkeys:           nil,
+		tweak:              nil,
+		links:              noGitHostLinks,
+		ports:              accessPorts{collections: nil, settings: nil, authzSettings: nil},
+		now:                nil,
+		logger:             nil,
+		noSignIn:           true,
+		getGrantErr:        nil,
+		afterRevoke:        nil,
+		tokenList:          nil,
+		principalReadFails: "",
 	})
 }
 
@@ -216,4 +225,56 @@ func TestNoPublicURLAuditIsBounded(t *testing.T) {
 	if got := deniedPublicURLEntries(t, f); len(got) != 1 {
 		t.Fatalf("denied entries after 100 refusals = %d, want 1", len(got))
 	}
+}
+
+// TestNoPublicURLRefusalOfOneClientDoesNotHideAnother sends a flood of password
+// checks from one client, and then one from a second client in the same
+// window. The subject of the entry is the same for every client, so the key of
+// the limiter holds the client address: the flood writes one entry, and the
+// second client gets its own entry with its own source address.
+func TestNoPublicURLRefusalOfOneClientDoesNotHideAnother(t *testing.T) {
+	t.Parallel()
+
+	f := newNoPublicURLFixture(t)
+
+	send := func(addr string) {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/dustpan/v1/sign-in/password",
+			strings.NewReader(`{"username":"alice","password":"x"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.RemoteAddr = addr
+
+		f.handler.ServeHTTP(httptest.NewRecorder(), req)
+	}
+
+	for range 5 {
+		send("198.51.100.1:4000")
+	}
+
+	if got := publicURLEntries(t, f); len(got) != 1 {
+		t.Fatalf("entries after a flood of one client = %d, want 1", len(got))
+	}
+
+	send("203.0.113.9:4000")
+
+	got := publicURLEntries(t, f)
+	if len(got) != 2 || !hasSourceIP(got, "203.0.113.9") {
+		t.Fatalf("entries = %+v, want a second entry with the source address of the second client", got)
+	}
+}
+
+// publicURLEntries returns the denied entries of the refusal for a missing
+// public URL in the installation scope.
+func publicURLEntries(t *testing.T, f accessFixture) []audit.Entry {
+	t.Helper()
+
+	var out []audit.Entry
+
+	all := serverEntries(t, f.store)
+	for i := range all {
+		if all[i].Outcome == audit.OutcomeDenied && strings.Contains(all[i].Reason, "public URL") {
+			out = append(out, all[i])
+		}
+	}
+
+	return out
 }

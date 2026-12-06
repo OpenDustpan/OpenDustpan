@@ -37,6 +37,7 @@ func RunNamespace(t *testing.T, newStore NamespaceFactory) {
 		{name: "the writes of the installation do not act on it", test: testInstallationWritesRefuse},
 		{name: "update and delete act in its own namespace only", test: testNamespacePrincipalUpdateDelete},
 		{name: "a principal of a namespace cannot join a group", test: testNamespacePrincipalNoGroup},
+		{name: "an installation only query leaves out the principals of a namespace", test: testInstallationOnlyQuery},
 	}
 
 	for _, tc := range cases {
@@ -97,6 +98,50 @@ func mustCreateNamespacePrincipal(t *testing.T, s NamespaceStore, p principal.Pr
 	}
 }
 
+// testInstallationOnlyQuery checks that Query.InstallationOnly keeps the
+// principals of a namespace out of the rows and out of the total.
+func testInstallationOnlyQuery(t *testing.T, s NamespaceStore) {
+	t.Helper()
+
+	mustCreateNamespacePrincipal(t, s, nsPrincipal("prn-1", "ci-deploy", "acme"))
+	mustCreatePrincipal(t, s, newPrincipal("prn-2", "alice", principal.KindPerson))
+
+	cases := []struct {
+		name string
+		only bool
+		want []string
+	}{
+		{name: "installation only", only: true, want: withSeededSubjects("alice")},
+		{name: "every principal", only: false, want: withSeededSubjects("alice", "ci-deploy")},
+	}
+
+	for _, tc := range cases {
+		q := all()
+		q.InstallationOnly = tc.only
+
+		rows, total, err := s.ListPrincipals(t.Context(), q, "", "")
+		if err != nil {
+			t.Fatalf("%s: list: %v", tc.name, err)
+		}
+
+		if total != int64(len(tc.want)) {
+			t.Fatalf("%s: total = %d, want %d", tc.name, total, len(tc.want))
+		}
+
+		equalStrings(t, tc.name, subjects(rows), tc.want)
+	}
+}
+
+// withSeededSubjects returns the subjects of the principals that the baseline
+// seeds and the subjects extra, in subject order. The seeded principals belong
+// to the installation, so each list of the installation holds them.
+func withSeededSubjects(extra ...string) []string {
+	out := append(housekeepingSubjects(), extra...)
+	slices.Sort(out)
+
+	return out
+}
+
 func testNamespacePrincipalRoundTrip(t *testing.T, s NamespaceStore) {
 	t.Helper()
 
@@ -135,8 +180,8 @@ func checkNamespaceLists(t *testing.T, s NamespaceStore, p principal.Principal) 
 		t.Fatalf("principals of beta = %+v, %d, %v; want none", rows, total, err)
 	}
 
-	rows, total, err = s.ListPrincipals(ctx, all(), "")
-	if err != nil || total != 2 || !slices.Contains(rows, p) {
+	rows, total, err = s.ListPrincipals(ctx, all(), "", "")
+	if err != nil || total != 2+seededPrincipals() || !slices.Contains(rows, p) {
 		t.Fatalf("principals of the installation = %+v, %d, %v; want both, with the namespace", rows, total, err)
 	}
 }
@@ -147,6 +192,13 @@ func testNamespacePrincipalFence(t *testing.T, s NamespaceStore) {
 	ctx := t.Context()
 	p := nsPrincipal("prn-1", "ci-deploy", "acme")
 
+	// A new store holds the install entries in @server. Count them first, so
+	// that the check after the writes compares the chain before and after.
+	before, err := s.List(ctx, audit.ServerScope, audit.Page{Size: audit.MaxPageSize, Before: 0})
+	if err != nil {
+		t.Fatalf("audit of the installation before the writes: %v", err)
+	}
+
 	stale := namespace.Fence{Namespace: "acme", FailoverVersion: 2}
 	wantErr(t, "create with a stale fence", s.CreateNamespacePrincipal(ctx, p, stale, nsEntry("acme")),
 		namespace.ErrFenced)
@@ -155,7 +207,7 @@ func testNamespacePrincipalFence(t *testing.T, s NamespaceStore) {
 	wantErr(t, "create with an entry of another namespace",
 		s.CreateNamespacePrincipal(ctx, p, fenceOf("acme"), nsEntry("beta")), audit.ErrInvalidEntry)
 
-	if _, err := s.GetPrincipal(ctx, "prn-1"); err == nil {
+	if _, getErr := s.GetPrincipal(ctx, "prn-1"); getErr == nil {
 		t.Fatal("a refused write stored the principal")
 	}
 
@@ -167,8 +219,9 @@ func testNamespacePrincipalFence(t *testing.T, s NamespaceStore) {
 	}
 
 	server, err := s.List(ctx, audit.ServerScope, audit.Page{Size: audit.MaxPageSize, Before: 0})
-	if err != nil || len(server.Entries) != 0 {
-		t.Fatalf("audit of the installation = %d entries, %v; want none", len(server.Entries), err)
+	if err != nil || len(server.Entries) != len(before.Entries) {
+		t.Fatalf("audit of the installation = %d entries, %v; want the %d entries from before the writes",
+			len(server.Entries), err, len(before.Entries))
 	}
 }
 

@@ -18,6 +18,9 @@ func DecodeJobBody(body string, j *job.Job) error { return decodeBody(body, j) }
 // RowToJob exposes jobOf to the black-box tests.
 func RowToJob(r *Row) (job.Job, error) { return jobOf(r) }
 
+// FindLogOfRow exposes logOfRow to the black-box tests.
+func FindLogOfRow(j *job.Job, r *LogRow) *job.LogRef { return logOfRow(j, r) }
+
 // CheckReservedPlan exposes checkReserved to the black-box tests.
 func CheckReservedPlan(
 	ctx context.Context, tx Tx, j *job.Job, pc *job.PhaseClaim, p *job.PlanRef,
@@ -49,10 +52,18 @@ func ReadFreshRequired(ctx context.Context, s *Store, tx Tx) (bool, error) {
 	return freshRequired(ctx, s.fresh, tx)
 }
 
+// CheckJobFreeze exposes checkFreeze, the freeze rule of a dispatch, to the
+// black-box tests.
+func CheckJobFreeze(ctx context.Context, tx Tx, j *job.Job, now time.Time) error {
+	return checkFreeze(ctx, tx, j, now)
+}
+
 // NextJobUpdateAt exposes nextUpdateAt to the black-box tests.
 func NextJobUpdateAt(now, stored time.Time) time.Time { return nextUpdateAt(now, stored) }
 
 // BuildKeyExpiredEntries exposes keyExpiredEntries to the black-box tests.
-func BuildKeyExpiredEntries(e []audit.Entry, old *job.Job, now time.Time) ([]audit.Entry, error) {
-	return keyExpiredEntries(e, old, now)
+func BuildKeyExpiredEntries(
+	e []audit.Entry, old *job.Job, newUnit identity.Object, now time.Time,
+) ([]audit.Entry, error) {
+	return keyExpiredEntries(e, old, newUnit, now)
 }

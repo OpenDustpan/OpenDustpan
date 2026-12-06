@@ -27,7 +27,7 @@ func checkConnection(ctx context.Context, pool *pgxpool.Pool) error {
 	}
 
 	var raw string
-	if err := pool.QueryRow(ctx, "SELECT current_setting('server_version_num')").Scan(&raw); err != nil {
+	if err := statementOf("SELECT current_setting('server_version_num')").queryRow(ctx, pool).Scan(&raw); err != nil {
 		return fmt.Errorf("read postgres server version: %w", err)
 	}
 

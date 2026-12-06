@@ -23,6 +23,7 @@ func sweepChainServer(
 	t.Helper()
 
 	return &Server{
+		ipLock:               ipAllowlistLockStart{settings: nil, audit: nil},
 		claimSweeper:         nil,
 		kind:                 kindState{store: nil, principals: nil, kind: ""},
 		instances:            instanceState{store: nil, id: "", version: "", registered: nil},
@@ -34,6 +35,8 @@ func sweepChainServer(
 		artifactSweeper:      nil,
 		supersededSweeper:    nil,
 		nameLocks:            nameLockPrune{locks: nil},
+		recordPrune:          nil,
+		recordPruneEvery:     0,
 		profileSessions:      nil,
 		profileSessionsEvery: 0,
 		issuer:               nil,
@@ -228,7 +231,13 @@ func TestSweepOnceSkipsWhileChainChangeWaits(t *testing.T) {
 		TempAdmins: nil,
 		Store:      st, Principals: st, Audit: st, Guard: noFreshStepGuard(t), Authorizer: nil,
 		Reach: access.ReachConfig{
-			Grants: nil, Roles: nil, Callers: nil, Principals: nil, Collections: nil, Units: nil,
+			Grants:      nil,
+			Roles:       nil,
+			Callers:     nil,
+			Principals:  nil,
+			Collections: nil,
+			Units:       nil,
+			Settings:    access.FixedSettings(true),
 		},
 		Logger: nil, Now: nil,
 		NewID: nil,

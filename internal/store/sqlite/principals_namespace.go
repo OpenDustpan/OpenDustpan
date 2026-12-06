@@ -41,10 +41,10 @@ func (s *Store) ListNamespacePrincipals(
 
 	return listPage(ctx, s, pq, pageReads[db.ListPrincipalsRow, principal.Principal]{
 		list: func(ctx context.Context, q *db.Queries, pq principal.Query) ([]db.ListPrincipalsRow, error) {
-			return listPrincipalRows(ctx, q, pq, "", ns)
+			return listPrincipalRows(ctx, q, pq, principalFilter{kind: "", source: "", ns: ns})
 		},
 		count: func(ctx context.Context, q *db.Queries, pq principal.Query) (int64, error) {
-			return countPrincipalRows(ctx, q, pq, "", ns)
+			return countPrincipalRows(ctx, q, pq, principalFilter{kind: "", source: "", ns: ns})
 		},
 		conv: principalFromList,
 	})
@@ -72,6 +72,10 @@ func (s *Store) UpdateNamespacePrincipal(
 func (s *Store) DeleteNamespacePrincipal(
 	ctx context.Context, id string, fence namespace.Fence, e audit.Entry,
 ) error {
+	// Defense in depth: inFencedAuditedTx checks the entry against the fence,
+	// and the fenced transaction checks the fence too. This check stays so
+	// that an empty namespace is refused before the transaction starts. It
+	// does not rely on those layers.
 	if err := principalFence(fence.Namespace, fence); err != nil {
 		return err
 	}

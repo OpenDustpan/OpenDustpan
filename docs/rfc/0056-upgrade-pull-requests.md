@@ -1,15 +1,15 @@
 ---
 rfc: 56
 title: Upgrade pull requests for providers, modules and blueprints
-status: discussing
+status: accepted
 created: 2026-10-10
+adr: 407
 ---
 
 # RFC 56. Upgrade pull requests for providers, modules and blueprints
 
-Status: discussing. A stub opened from the competitor review in the research doc
-"IaC and TACOS landscape". The section "Proposal (2026-10-30)" is ready to
-accept.
+Status: accepted. The project owner accepted the "Proposal (2026-10-30)" on
+2026-12-05 as [ADR 407](../adr/0407-namespace-roles-token-policy-ephemeral-units-previews-promotions-and-upgrade-offers.md), with decision 3 changed. See "Outcome".
 
 ## Problem
 
@@ -246,4 +246,16 @@ bump, Renovate PR
 
 ## Outcome
 
-None yet.
+Owner decision on 2026-12-05, recorded as [ADR 407](../adr/0407-namespace-roles-token-policy-ephemeral-units-previews-promotions-and-upgrade-offers.md) decisions 8 and 9.
+Decisions 1 to 11 of the "Proposal (2026-10-30)" apply, with one change:
+
+- Decision 3 changes. The delivery of an offer is configurable. The default
+  is a review request. Only the team that owns the target repository can
+  allow a direct push for that repository. This differs from the proposal.
+- Decisions 1, 2 and 4 to 11 apply as written.
+
+Owner decisions on 2026-12-05, recorded as [ADR 409](../adr/0409-profile-refs-views-ownership-rule-entries-server-grants-upgrade-offers-and-drafts.md) decisions 9 to 11:
+
+- The rollout call needs `blueprint:roll-out` on the blueprint and `unit:edit-inputs` on each unit that the offer changes.
+- A principal with `namespace:manage` on the namespace of the target unit can allow a direct push for the origin `rollout`. This changes the sentence about the team that owns the target repository.
+- An upgrade offer needs a runner pool.

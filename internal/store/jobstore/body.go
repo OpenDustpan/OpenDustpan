@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -88,6 +89,7 @@ type logBody struct {
 	RedactedAt time.Time `json:"redactedAt"`
 	ReplacedBy string    `json:"replacedBy"`
 	Matches    int       `json:"matches"`
+	Replaces   string    `json:"replaces,omitempty"`
 }
 
 type stepRecordBody struct {
@@ -97,6 +99,10 @@ type stepRecordBody struct {
 	StartedAt  time.Time `json:"startedAt"`
 	FinishedAt time.Time `json:"finishedAt"`
 	Log        *logBody  `json:"log"`
+	Earlier    []logBody `json:"earlier,omitempty"`
+	// CleanupMode is how the launcher ended the processes of the step. A step
+	// with no mode writes no key.
+	CleanupMode string `json:"cleanupMode,omitempty"`
 }
 
 type planPartBody struct {
@@ -230,6 +236,13 @@ func decodeUnit(b unitBody) (identity.Object, error) {
 		return identity.Object{}, fmt.Errorf("unit object: %w", err)
 	}
 
+	// An empty ID is allowed: the reference has no stable ID then. Any other
+	// value must be in the stable ID format, so that a stored row cannot put
+	// a hidden rune or free text into an audit reason.
+	if b.UnitID != "" && !ident.ValidSlug(b.UnitID, maxUnitIDLength) {
+		return identity.Object{}, fmt.Errorf("unit ID: %w", errBodyUnit)
+	}
+
 	return o.WithUnitID(b.UnitID), nil
 }
 
@@ -274,7 +287,8 @@ func decodeSpec(b *specBody) (job.Spec, error) {
 		Executor: job.ExecutorKind(b.Executor),
 		Location: job.Location(b.Location), LocationSource: job.LocationSource(b.LocationSource), Steps: nil,
 		Pool: b.Pool, Profile: b.Profile, Edits: nil, Delivery: job.Delivery(b.Delivery),
-		Defaulted: slices.Clone(b.Defaulted),
+		Defaulted:    slices.Clone(b.Defaulted),
+		RefProtected: false,
 	}
 
 	for i := range b.Steps {
@@ -307,7 +321,7 @@ func encodeLog(l *job.LogRef) *logBody {
 	return &logBody{
 		ID: l.ID, ItemKey: string(l.ItemKey), Version: l.Version, Chunks: l.Chunks, SHA256: l.SHA256, Size: l.Size,
 		CreatedAt: l.CreatedAt, ClosedAt: l.ClosedAt, ExpiresAt: l.ExpiresAt, RedactedAt: l.RedactedAt,
-		ReplacedBy: l.ReplacedBy, Matches: l.Matches,
+		ReplacedBy: l.ReplacedBy, Matches: l.Matches, Replaces: l.Replaces,
 	}
 }
 
@@ -319,8 +333,7 @@ func decodeLog(b *logBody) *job.LogRef {
 	return &job.LogRef{
 		ID: b.ID, ItemKey: secret.ItemKeyID(b.ItemKey), Version: b.Version, Chunks: b.Chunks, SHA256: b.SHA256,
 		Size: b.Size, CreatedAt: b.CreatedAt, ClosedAt: b.ClosedAt, ExpiresAt: b.ExpiresAt,
-		RedactedAt: b.RedactedAt, ReplacedBy: b.ReplacedBy, Matches: b.Matches,
-		Replaces: "",
+		RedactedAt: b.RedactedAt, ReplacedBy: b.ReplacedBy, Matches: b.Matches, Replaces: b.Replaces,
 	}
 }
 
@@ -403,9 +416,18 @@ func encodePhase(p *job.Phase) phaseBody {
 
 	for i := range p.Steps {
 		s := &p.Steps[i]
+		// Keep a nil slice when there is no earlier version, so that the decoded job equals the original.
+		var earlier []logBody
+		if len(s.Earlier) > 0 {
+			earlier = make([]logBody, 0, len(s.Earlier))
+		}
+		for e := range s.Earlier {
+			earlier = append(earlier, *encodeLog(&s.Earlier[e]))
+		}
+
 		out.Steps = append(out.Steps, stepRecordBody{
 			Name: s.Name, Token: s.Token, ExitCode: s.ExitCode, StartedAt: s.StartedAt, FinishedAt: s.FinishedAt,
-			Log: encodeLog(s.Log),
+			Log: encodeLog(s.Log), Earlier: earlier, CleanupMode: string(s.CleanupMode),
 		})
 	}
 
@@ -437,10 +459,21 @@ func decodePhase(b *phaseBody) job.Phase {
 
 	for i := range b.Steps {
 		s := &b.Steps[i]
+		// Keep a nil slice when there is no earlier version, so that the decoded job equals the original.
+		var earlier []job.LogRef
+		if len(s.Earlier) > 0 {
+			earlier = make([]job.LogRef, 0, len(s.Earlier))
+		}
+		for e := range s.Earlier {
+			earlier = append(earlier, *decodeLog(&s.Earlier[e]))
+		}
+
 		out.Steps = append(out.Steps, job.StepRecord{
 			Name: s.Name, Token: s.Token, ExitCode: s.ExitCode, StartedAt: s.StartedAt, FinishedAt: s.FinishedAt,
-			Log:     decodeLog(s.Log),
-			Earlier: nil,
+			Log:         decodeLog(s.Log),
+			Earlier:     earlier,
+			CleanupMode: job.CleanupMode(s.CleanupMode),
+			RunAs:       nil,
 		})
 	}
 
@@ -673,3 +706,8 @@ func decodeBody(body string, j *job.Job) error {
 
 	return nil
 }
+
+// maxUnitIDLength is the largest length of a stable unit ID that the store
+// accepts in a stored row and prints in an audit reason. An ID that the server
+// makes has a prefix and 20 characters.
+const maxUnitIDLength = 64

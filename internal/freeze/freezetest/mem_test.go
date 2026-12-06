@@ -1,6 +1,7 @@
 package freezetest_test
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -260,7 +261,13 @@ func (m *memStore) EndFreeze(_ context.Context, id, by string, fence namespace.F
 }
 
 // ListFreezes implements job.FreezeStore.
-func (m *memStore) ListFreezes(_ context.Context, ns namespace.Name, since time.Time) ([]job.Freeze, error) {
+func (m *memStore) ListFreezes(
+	_ context.Context, ns namespace.Name, since time.Time, page job.FreezePage,
+) ([]job.Freeze, error) {
+	if err := page.Validate(); err != nil {
+		return nil, err
+	}
+
 	var out []job.Freeze
 
 	m.Read(func() {
@@ -271,9 +278,19 @@ func (m *memStore) ListFreezes(_ context.Context, ns namespace.Name, since time.
 		}
 	})
 
-	slices.SortFunc(out, func(a, b job.Freeze) int { return a.StartsAt.Compare(b.StartsAt) })
+	slices.SortFunc(out, func(a, b job.Freeze) int {
+		return cmp.Or(cmp.Compare(a.StartsAt.UnixMilli(), b.StartsAt.UnixMilli()), cmp.Compare(a.ID, b.ID))
+	})
 
-	return out, nil
+	if page.After.ID != "" {
+		after := page.After
+		out = slices.DeleteFunc(out, func(f job.Freeze) bool {
+			return cmp.Or(cmp.Compare(f.StartsAt.UnixMilli(), after.StartsAt.UnixMilli()),
+				cmp.Compare(f.ID, after.ID)) <= 0
+		})
+	}
+
+	return out[:min(len(out), page.Limit)], nil
 }
 
 // schedule returns a scope function that looks up the schedule id, keeps

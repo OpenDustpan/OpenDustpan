@@ -272,8 +272,8 @@ func NeedsCommitLookup(p *Phase) bool {
 		return true
 	}
 
-	for _, r := range p.Steps {
-		if r.Name == WriteBackStepCommit {
+	for i := range p.Steps {
+		if p.Steps[i].Name == WriteBackStepCommit {
 			return true
 		}
 	}

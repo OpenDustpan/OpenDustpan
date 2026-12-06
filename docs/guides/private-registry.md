@@ -392,6 +392,9 @@ publish names the provider, the version, the fingerprint of the key and the
 hashes of the checksums file and the signature file. The entry of a module
 publish names the module, the version and the hash of the archive.
 
+A refusal of a client that no credential verified uses a limited room of the
+limit on entries. See the [runner API reference](../reference/runner-api.md) for the room.
+
 ## Rules for a provider archive
 
 The server unpacks each provider archive in memory and refuses the publish
@@ -447,6 +450,7 @@ A request has at most one manifest file. To find the cause, run
 | Archives for one version | 64 |
 | Trusted keys for one namespace | 16 |
 | Validity of a signed file address | 15 minutes |
+| Pulumi plugin downloads at the same time, for the server | 8, set by `--max-plugin-spools` (`DUSTPAN_MAX_PLUGIN_SPOOLS`). A download over the limit gets 503 with `Retry-After` |
 
 ## Known limits of this release
 

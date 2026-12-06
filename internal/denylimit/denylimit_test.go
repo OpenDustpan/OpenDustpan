@@ -400,7 +400,10 @@ func TestReleaseGivesTheWindowBack(t *testing.T) {
 	}
 
 	// A decision that did not write gives nothing back.
-	l.Release(key("bo"), denylimit.Decision{Write: false, Suppressed: 0, Overflow: false, Flush: nil})
+	l.Release(
+		key("bo"),
+		denylimit.Decision{Write: false, Suppressed: 0, Overflow: false, Network: "", First: "", Flush: nil},
+	)
 
 	if d := l.Allow(key("bo")); d.Write {
 		t.Fatalf("a denial after a release of no write = %+v, want no write", d)

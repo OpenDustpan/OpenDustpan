@@ -35,7 +35,7 @@ func sqliteRegistryBackupTables() []sqliteBackupTable {
 		},
 		{
 			table:   "registry_keys",
-			columns: []string{backupColNamespaceID, "fingerprint", "armored_key", "added_by", "added_at_ms"},
+			columns: []string{backupColNamespaceID, "fingerprint", "armored_key", "added_by", backupColAddedAtMs},
 		},
 	}
 }
@@ -53,7 +53,7 @@ r.signature_sha256, r.key_fingerprint, r.protocols, r.published_by, r.archives_j
 r.stored_files_json
 FROM registry_releases AS r LEFT JOIN namespaces AS n ON n.id = r.namespace_id`
 
-	rows, err := conn.QueryContext(ctx, query)
+	rows, err := statementOf(query).query(ctx, conn)
 	if err != nil {
 		return fmt.Errorf("read staged registry releases: %w", backup.ErrExportRead)
 	}
@@ -119,7 +119,7 @@ func checkStagedRegistryKeys(ctx context.Context, conn *sql.DB) error {
 	const query = `SELECT n.name, k.fingerprint, k.armored_key, k.added_by, k.added_at_ms
 FROM registry_keys AS k LEFT JOIN namespaces AS n ON n.id = k.namespace_id`
 
-	rows, err := conn.QueryContext(ctx, query)
+	rows, err := statementOf(query).query(ctx, conn)
 	if err != nil {
 		return fmt.Errorf("read staged registry keys: %w", backup.ErrExportRead)
 	}

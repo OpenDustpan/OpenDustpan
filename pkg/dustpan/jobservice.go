@@ -36,10 +36,12 @@ import (
 //nolint:ireturn // The port is the contract of the result.
 func newJobService(svc services, cfg *settings) (job.Starter, error) {
 	gates, hasGates := cfg.namespaceStore.(gate.Store)
+	denials, hasDenials := cfg.namespaceStore.(job.DenialAuditor)
 
 	// Fail closed: with no gate service the start cannot check the access
-	// limits of the starter, so the server starts no job.
-	if !hasGates || svc.gates == nil || lacksJobPorts(svc, cfg) {
+	// limits of the starter, and with no denial auditor it cannot record a
+	// refused start, so the server starts no job.
+	if !hasGates || !hasDenials || svc.gates == nil || lacksJobPorts(svc, cfg) {
 		return nil, nil //nolint:nilnil // No job service: the server lacks a port that it needs.
 	}
 
@@ -67,19 +69,14 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 
 	approvers := jobApprovers(cfg)
 
-	// The store reads the same setting as the service and the handler, in the
-	// transaction of each approval. A store with no such setter keeps its
-	// default and requires the step.
-	if s, ok := cfg.jobStore.(freshResolverSetter); ok {
-		s.SetFreshResolver(freshResolverOf(cfg))
-	}
+	setStoreFreshResolver(cfg)
 
 	freshGuard, err := job.NewFreshGuard(freshPolicyOf(cfg))
 	if err != nil {
 		return nil, fmt.Errorf("job service: %w", err)
 	}
 
-	starter, svcErr := job.NewService(job.ServiceConfig{
+	svcCfg := job.ServiceConfig{
 		Store: cfg.jobStore, Units: jobUnits{facts: facts}, Planner: newJobPlanner(cfg),
 		Executors: []job.Executor{executor}, Decider: decider,
 		// The access limits of the starter hold for the start action, as for a
@@ -87,19 +84,53 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 		// for the job token, so this is the only check of the person.
 		Authorizer: unitLimits{grants: cfg.authorizer, limited: gate.LimitedAuthorizer(cfg.authorizer, svc.gates)},
 		Gates:      jobGates{snapshots: gates, members: facts},
-		Fences:     jobFences{namespaces: svc.namespaces}, Freezes: freezes, Switches: nil, Now: cfg.now, NewID: nil,
+		Fences:     jobFences{namespaces: svc.namespaces}, Denials: denials,
+		Freezes: freezes, Switches: nil, Now: cfg.now, NewID: nil,
 		Log: log, Approvers: &approvers, MaxPlanAge: 0, Groups: jobGroups{principals: principalStoreOf(cfg)},
-		// No adapter of job.ArtifactStore exists yet, so the service refuses a
-		// redaction of a log.
+		// The store of job logs: setJobArtifacts sets it.
 		Artifacts: nil,
 		// The same setting decides in the handler, the service and the store.
 		FreshGuard: freshGuard,
-	})
+	}
+
+	if err := setJobArtifacts(&svcCfg, svc, cfg); err != nil {
+		return nil, err
+	}
+
+	starter, svcErr := job.NewService(svcCfg)
 	if svcErr != nil {
 		return nil, fmt.Errorf("job service: %w", svcErr)
 	}
 
 	return starter, nil
+}
+
+// setStoreFreshResolver gives the job store the same setting that the service
+// and the handler read, so that the store reads it in the transaction of each
+// approval. A store with no such setter keeps its default and requires the
+// step.
+func setStoreFreshResolver(cfg *settings) {
+	if s, ok := cfg.jobStore.(freshResolverSetter); ok {
+		s.SetFreshResolver(freshResolverOf(cfg))
+	}
+}
+
+// setJobArtifacts sets the store of job logs of the service configuration.
+// When the server lacks a port that the store needs, Artifacts stays nil and
+// the service refuses a redaction of a log with job.ErrUnsupported. A nil
+// store must stay a nil interface: a typed nil would pass the nil check of the
+// service.
+func setJobArtifacts(c *job.ServiceConfig, svc services, cfg *settings) error {
+	logStore, canRedact, err := newJobArtifactStore(svc, cfg)
+	if err != nil {
+		return err
+	}
+
+	if canRedact {
+		c.Artifacts = logStore
+	}
+
+	return nil
 }
 
 // freshResolverSetter is a job store that reads the fresh authentication
@@ -664,6 +695,7 @@ func (p jobPlanner) Plan(ctx context.Context, unit identity.Object, req *job.Sta
 		Unit: unit, Operation: req.Operation, Purpose: req.Purpose, Executor: job.ExecutorRunner,
 		Location: req.Location, LocationSource: job.LocationSourceRequest, Steps: steps, Pool: poolID, Profile: "",
 		Edits: nil, Delivery: "", Defaulted: nil,
+		RefProtected: false,
 	}, nil
 }
 

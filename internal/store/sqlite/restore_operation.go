@@ -888,10 +888,10 @@ func (s *Store) checkWidenedSetting(ctx context.Context, d backup.SwapDecision) 
 
 	var value string
 
-	err := s.conn.QueryRowContext(
-		ctx, `SELECT value FROM main.settings WHERE scope_id = ? AND key = ?`,
-		serverScopeID, backup.SettingRestoreAccessTables,
-	).Scan(&value)
+	err := statementOf(
+		`SELECT value FROM main.settings WHERE scope_id = ? AND key = ?`,
+	).queryRow(ctx, s.conn, serverScopeID, backup.SettingRestoreAccessTables).
+		Scan(&value)
 
 	switch {
 	case err == nil && backup.EffectiveRestoreAccessSettingText(value) == "true":

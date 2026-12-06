@@ -143,6 +143,107 @@ func TestValidateSteps(t *testing.T) {
 	}
 }
 
+// largeStep returns a step whose arguments are above the byte bound.
+func largeStep() job.Step {
+	s := planStep("plan")
+	s.Args = []string{"tofu", strings.Repeat("a", job.MaxArgsBytes)}
+
+	return s
+}
+
+// TestValidateStepName checks the name rule of one step.
+func TestValidateStepName(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		want bool
+	}{
+		{"plan", true},
+		{"apply-1", true},
+		{"", false},
+		{"Plan", false},
+		{"plan-", false},
+		{"-plan", false},
+		{"foo_bar", false},
+		{strings.Repeat("a", job.MaxStepName+1), false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := job.ValidateStepName(tt.name)
+			if (err == nil) != tt.want || (!tt.want && !errors.Is(err, job.ErrInvalid)) {
+				t.Fatalf("ValidateStepName(%q) = %v, want valid %t", tt.name, err, tt.want)
+			}
+		})
+	}
+}
+
+// TestValidateStepArgs checks the argument rule of one step.
+func TestValidateStepArgs(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		args []string
+		want bool
+	}{
+		{"bare program", []string{"tofu", "plan"}, true},
+		{"absolute program", []string{"/usr/bin/tofu"}, true},
+		{"no argument", nil, false},
+		{"empty program", []string{""}, false},
+		{"relative program", []string{"bin/tofu"}, false},
+		{"unclean absolute program", []string{"/usr/../bin/tofu"}, false},
+		{"NUL byte", []string{"tofu", "a\x00b"}, false},
+		{"too many arguments", append([]string{"tofu"}, make([]string, job.MaxArgs)...), false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := job.ValidateStepArgs(tt.args)
+			if (err == nil) != tt.want || (!tt.want && !errors.Is(err, job.ErrInvalid)) {
+				t.Fatalf("ValidateStepArgs = %v, want valid %t", err, tt.want)
+			}
+		})
+	}
+}
+
+// TestValidateStepSet checks the rules across the steps of one job.
+func TestValidateStepSet(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		steps []job.Step
+		want  bool
+	}{
+		{"one step", []job.Step{planStep("plan")}, true},
+		{"no step", nil, false},
+		{"too many steps", make([]job.Step, job.MaxSteps+1), false},
+		{"duplicate name", []job.Step{planStep("plan"), planStep("plan")}, false},
+		{
+			"too many bytes",
+			[]job.Step{largeStep()},
+			false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := job.ValidateStepSet(tt.steps)
+			if (err == nil) != tt.want || (!tt.want && !errors.Is(err, job.ErrInvalid)) {
+				t.Fatalf("ValidateStepSet = %v, want valid %t", err, tt.want)
+			}
+		})
+	}
+}
+
 func TestIsCredentialEnv(t *testing.T) {
 	t.Parallel()
 
@@ -250,6 +351,60 @@ func TestValidateEdits(t *testing.T) {
 	}
 }
 
+// TestLogVersionOf proves that the lookup finds the current version of a step
+// and its earlier versions, and no version of another step or another job.
+func TestLogVersionOf(t *testing.T) {
+	t.Parallel()
+
+	// The literals name no field on purpose: exhaustruct requires every field
+	// of a struct literal, and these tests need only the ID and the version.
+	var old, cur, other job.LogRef
+	old.ID, old.Version = "jlv-old", 1
+	cur.ID, cur.Version = "jlv-cur", 2
+	other.ID, other.Version = "jlv-other", 1
+
+	var planStep, applyStep job.StepRecord
+	planStep.Name, planStep.Log, planStep.Earlier = "plan", &cur, []job.LogRef{old}
+	applyStep.Name, applyStep.Log = "apply", &other
+
+	var planPhase, applyPhase job.Phase
+	planPhase.Steps = []job.StepRecord{planStep}
+	applyPhase.Steps = []job.StepRecord{applyStep}
+
+	var j job.Job
+	j.Phases = []job.Phase{planPhase, applyPhase}
+
+	tests := []struct {
+		name    string
+		version string
+		want    string
+	}{
+		{"current version", "jlv-cur", "jlv-cur"},
+		{"earlier version", "jlv-old", "jlv-old"},
+		{"version of another step", "jlv-other", "jlv-other"},
+		{"no such version", "jlv-missing", ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got := job.LogVersionOf(&j, tt.version)
+			if tt.want == "" {
+				if got != nil {
+					t.Fatalf("LogVersionOf(%q) = %q, want nil", tt.version, got.ID)
+				}
+
+				return
+			}
+
+			if got == nil || got.ID != tt.want {
+				t.Fatalf("LogVersionOf(%q) = %v, want %q", tt.version, got, tt.want)
+			}
+		})
+	}
+}
+
 // itoa formats n for the test step names.
 func itoa(n int) string {
 	const digits = "0123456789"
@@ -258,4 +413,67 @@ func itoa(n int) string {
 	}
 
 	return itoa(n/10) + digits[n%10:n%10+1]
+}
+
+// TestParseCleanupMode checks the allowlist of the cleanup modes: each value
+// that the launcher never sends, also the empty value, is ErrInvalid.
+//
+// Removal test: let the default case return the value, and each bad row
+// passes.
+func TestParseCleanupMode(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		in   string
+		want job.CleanupMode
+		ok   bool
+	}{
+		{"pid1", job.CleanupPID1, true},
+		{"subreaper", job.CleanupSubreaper, true},
+		{"process-group", job.CleanupProcessGroup, true},
+		{"", "", false},
+		{"PID1", "", false},
+		{"cgroup", "", false},
+		{"pid1 ", "", false},
+		{strings.Repeat("a", 4096), "", false},
+	}
+
+	for _, tt := range tests {
+		got, err := job.ParseCleanupMode(tt.in)
+		if tt.ok != (err == nil) || got != tt.want || (!tt.ok && !errors.Is(err, job.ErrInvalid)) {
+			t.Fatalf("ParseCleanupMode(%.20q) = %q, %v; want %q, ok %t", tt.in, got, err, tt.want, tt.ok)
+		}
+	}
+}
+
+// TestParseSweepFailure checks the allowlist of the sweep failures. The empty
+// value is allowed: it means that the sweep succeeded.
+func TestParseSweepFailure(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		in   string
+		want job.SweepFailure
+		ok   bool
+	}{
+		{"", job.SweepFailureNone, true},
+		{"subreaper", job.SweepFailureSubreaper, true},
+		{"survivor", job.SweepFailureSurvivor, true},
+		{"cap-rounds", job.SweepFailureCapRounds, true},
+		{"cap-time", job.SweepFailureCapTime, true},
+		{"proc", job.SweepFailureProc, true},
+		{"helper", job.SweepFailureHelper, true},
+		{"ok", "", false},
+		{"Survivor", "", false},
+		{"survivor ", "", false},
+		{"cap", "", false},
+		{strings.Repeat("a", 4096), "", false},
+	}
+
+	for _, tt := range tests {
+		got, err := job.ParseSweepFailure(tt.in)
+		if tt.ok != (err == nil) || got != tt.want || (!tt.ok && !errors.Is(err, job.ErrInvalid)) {
+			t.Fatalf("ParseSweepFailure(%.20q) = %q, %v; want %q, ok %t", tt.in, got, err, tt.want, tt.ok)
+		}
+	}
 }

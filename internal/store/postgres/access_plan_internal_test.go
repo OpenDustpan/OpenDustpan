@@ -26,7 +26,9 @@ func TestAccessByIDReadsUseThePrimaryKey(t *testing.T) {
 
 	ctx := t.Context()
 	recorder := &sqlRecorder{sql: ""}
-	conn := genericPlanConn(ctx, t, openKeepLockStore(t, testPostgresURL(t)), recorder)
+	s := openKeepLockStore(t, testPostgresURL(t))
+	clearSeededAccessRows(ctx, t, s)
+	conn := genericPlanConn(ctx, t, s, recorder)
 
 	for i, tc := range accessPlanCases(ctx, db.New(conn)) {
 		// The database holds no row, so a read finds no row.
@@ -54,34 +56,63 @@ func TestReplayByIDStatementsUseThePrimaryKey(t *testing.T) {
 	t.Parallel()
 
 	ctx := t.Context()
+	recorder := &sqlRecorder{sql: ""}
 	s := openKeepLockStore(t, testPostgresURL(t))
-	conn := genericPlanConn(ctx, t, s, nil)
-	live := liveSchema(ctx, t, s)
+	clearSeededAccessRows(ctx, t, s)
+	conn := genericPlanConn(ctx, t, s, recorder)
+	q := db.New(conn)
 
 	for i, tc := range []struct {
 		kind string
 		args string
 		pkey string
-		step int
+		send func() error
 	}{
-		{kind: maintenance.RevokedPrincipal, step: 0, args: "('p-x', '1')", pkey: "principals_pkey"},
-		{kind: maintenance.RevokedTempAdmin, step: 1, args: "('p-x', '1')", pkey: "principals_pkey"},
-		{kind: maintenance.RevokedGrant, step: 0, args: "('g-x', '1', 'x')", pkey: "grants_pkey"},
+		{kind: maintenance.RevokedPrincipal, args: "('1', 'p-x')", pkey: "principals_pkey", send: func() error {
+			_, err := q.ReplayDisablePrincipal(ctx, db.ReplayDisablePrincipalParams{AtMs: 1, Target: "p-x"})
+
+			return err
+		}},
+		{kind: maintenance.RevokedTempAdmin, args: "('1', 'p-x')", pkey: "principals_pkey", send: func() error {
+			_, err := q.ReplayTempAdminDisablePrincipal(ctx, db.ReplayTempAdminDisablePrincipalParams{
+				AtMs: 1, Target: "p-x",
+			})
+
+			return err
+		}},
+		{kind: maintenance.RevokedGrant, args: "('1', 'x', 'g-x')", pkey: "grants_pkey", send: func() error {
+			_, err := q.ReplayRevokeGrant(ctx, db.ReplayRevokeGrantParams{AtMs: 1, RevokedBy: "x", Target: "g-x"})
+
+			return err
+		}},
 	} {
-		steps, ok := replayPlan(live, tc.kind)
-		if !ok || len(steps) <= tc.step {
-			t.Fatalf("%s: replay plan has no step %d", tc.kind, tc.step)
+		// The database holds no row, so the statement changes no row.
+		if sendErr := tc.send(); sendErr != nil {
+			t.Fatalf("%s: %v", tc.kind, sendErr)
 		}
 
-		plan, err := genericPlan(ctx, conn, "replay_plan_"+strconv.Itoa(i), steps[tc.step].sql, tc.args)
+		plan, err := genericPlan(ctx, conn, "replay_plan_"+strconv.Itoa(i), recorder.sql, tc.args)
 		if err != nil {
 			t.Fatalf("%s: %v", tc.kind, err)
 		}
 
 		lookup := lookupPlan(plan, "replay "+tc.kind)
 		if !strings.Contains(lookup, tc.pkey) || usesLiveIndex(lookup) {
-			t.Errorf("%s step %d: the generic plan does not use %s:\n%s", tc.kind, tc.step, tc.pkey, plan)
+			t.Errorf("%s: the generic plan does not use %s:\n%s", tc.kind, tc.pkey, plan)
 		}
+	}
+}
+
+// clearSeededAccessRows removes the housekeeping principals and grants that
+// the baseline seeds. The index builds of the baseline run after the seed, so
+// they record statistics of a table of one page, and with them the planner
+// prefers a sequential scan. TRUNCATE also clears these statistics, so the
+// tables are again those of a database with no statistics.
+func clearSeededAccessRows(ctx context.Context, t *testing.T, s *Store) {
+	t.Helper()
+
+	if _, err := s.pool.Exec(ctx, "TRUNCATE grants, principals CASCADE"); err != nil {
+		t.Fatalf("clear the seeded access rows: %v", err)
 	}
 }
 
@@ -126,7 +157,9 @@ type accessPlanCase struct {
 // carries the check of the last break-glass account. That check is a SubPlan
 // over the few live rows of the installation, not a lookup by ID.
 func lookupPlan(plan, statement string) string {
-	if statement != "DeletePrincipal" && statement != "replay "+maintenance.RevokedPrincipal {
+	if statement != "DeletePrincipal" &&
+		statement != "replay "+maintenance.RevokedPrincipal &&
+		statement != "replay "+maintenance.RevokedTempAdmin {
 		return plan
 	}
 

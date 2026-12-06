@@ -37,10 +37,17 @@ const (
 // standard output, which is the log of the step.
 //   - spawn: start a child that sleeps, print its process ID and end.
 //   - spawn-wait: the same, then wait until a signal ends it.
+//   - pid-wait: print its own process ID, then wait until a signal ends it.
 //   - names: print the names of the variables of the environment, never
 //     their values.
 func stepProgram(mode string) {
 	switch mode {
+	case "pid-wait":
+		if _, err := fmt.Fprintf(os.Stdout, "pid=%d\n", os.Getpid()); err != nil {
+			return
+		}
+
+		<-time.After(5 * time.Minute)
 	case "spawn", "spawn-wait":
 		child := exec.CommandContext(context.Background(), "sleep", "300")
 		if err := child.Start(); err != nil {
@@ -68,6 +75,56 @@ func stepProgram(mode string) {
 			return
 		}
 	default:
+		sweepProgram(mode)
+	}
+}
+
+// sweepProgram runs the programs of the sweep tests: the launcher harness,
+// the nested step, and the signals that end the program.
+func sweepProgram(mode string) {
+	switch mode {
+	case "sweep-setsid", "sweep-double-fork", "sweep-nested":
+		if code := run.SweepHarness(mode); code != 0 {
+			if _, err := fmt.Fprintf(os.Stdout, "harness-error=%d\n", code); err != nil {
+				return
+			}
+		}
+	case "sweep-nested-step":
+		nestedStep()
+	case "sigterm", "sigkill":
+		signalSelf(mode)
+	default:
+	}
+}
+
+// nestedStep is a step that is a child subreaper. It starts a process that
+// starts a daemon and exits, so the daemon goes to this step. The step prints
+// the process ID of the daemon and exits, so the daemon goes to the launcher.
+func nestedStep() {
+	if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, 36, 1, 0); errno != 0 {
+		return
+	}
+
+	out, err := exec.CommandContext(context.Background(), "sh", "-c",
+		`(sleep 300 >/dev/null 2>&1 3>&- & echo "pid=$!" >&3) 3>&1 >/dev/null`).Output()
+	if err != nil {
+		return
+	}
+
+	if _, err = os.Stdout.Write(out); err != nil {
+		return
+	}
+}
+
+// signalSelf ends the process with SIGTERM, or with SIGKILL for sigkill.
+func signalSelf(mode string) {
+	sig := syscall.SIGTERM
+	if mode == "sigkill" {
+		sig = syscall.SIGKILL
+	}
+
+	if err := syscall.Kill(os.Getpid(), sig); err != nil {
+		return
 	}
 }
 
@@ -84,6 +141,10 @@ type fakeServer struct {
 	// without the lock, so that a renewal is answered while it waits. A
 	// non-nil answer replaces the default answer.
 	begin func(name string) *session.Response
+	// logAnswer replaces the answer to a log chunk when it is not nil.
+	logAnswer func(name string, seq int) *session.Response
+	// endAnswer replaces the answer to the end of a step when it is not nil.
+	endAnswer *session.Response
 	// finishAnswer replaces the answer to the finish when it is not nil.
 	finishAnswer *session.Response
 	renewals     int
@@ -102,8 +163,9 @@ func newFake(steps ...protocol.Step) *fakeServer {
 			ServerURL: server, Source: nil, Steps: steps, Plan: nil, GitCredentials: "none", GitHelper: "",
 			Profile: "",
 		},
-		openAnswer: nil, renew: nil, begin: nil, finishAnswer: nil, renewals: 0, begun: nil,
-		logs: map[string][][]byte{}, ends: map[string]protocol.StepEnd{}, finish: nil, finishes: 0,
+		openAnswer: nil, renew: nil, begin: nil, logAnswer: nil, endAnswer: nil, finishAnswer: nil, renewals: 0,
+		begun: nil,
+		logs:  map[string][][]byte{}, ends: map[string]protocol.StepEnd{}, finish: nil, finishes: 0,
 	}
 }
 
@@ -225,6 +287,10 @@ func (f *fakeServer) step(req *session.Request) (*session.Response, error) {
 	case action == "begin":
 		f.begun = append(f.begun, name)
 	case action == "end":
+		if f.endAnswer != nil {
+			return f.endAnswer, nil
+		}
+
 		var end protocol.StepEnd
 		if !decode(req.Body, &end) {
 			return refusal(400, protocol.ErrorInvalid), nil
@@ -235,6 +301,12 @@ func (f *fakeServer) step(req *session.Request) (*session.Response, error) {
 		seq, ok := chunkNumber(action)
 		if !ok || seq != len(f.logs[name]) {
 			return refusal(400, protocol.ErrorInvalid), nil
+		}
+
+		if f.logAnswer != nil {
+			if answer := f.logAnswer(name, seq); answer != nil {
+				return answer, nil
+			}
 		}
 
 		f.logs[name] = append(f.logs[name], bytes.Clone(req.Body))
@@ -250,7 +322,9 @@ func (f *fakeServer) log(step string) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	return string(bytes.Join(f.logs[step], nil))
+	// The first line is the note of the cleanup mode. TestRunWritesTheCleanupMode
+	// checks it; the other tests compare the output of the step.
+	return strings.TrimPrefix(string(bytes.Join(f.logs[step], nil)), run.CleanupModeLine("process-group"))
 }
 
 // lockedBuffer is a buffer that the logger of a run writes to.
@@ -278,11 +352,90 @@ func (b *lockedBuffer) String() string {
 	return b.buf.String()
 }
 
+// auditRefusal is one refusal that the test audit recorded.
+type auditRefusal struct {
+	claim  string
+	step   string
+	reason string
+}
+
+// recordingAudit records each refusal in memory.
+type recordingAudit struct {
+	mu       sync.Mutex
+	calls    []auditRefusal
+	kills    []run.SweepKill
+	failures []string
+}
+
+// RecordSweepKill records one process that a sweep ended.
+func (a *recordingAudit) RecordSweepKill(_ context.Context, _, _ string, kill run.SweepKill) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	a.kills = append(a.kills, kill)
+
+	return nil
+}
+
+// RecordSweepFailure records the reason of a failed sweep.
+func (a *recordingAudit) RecordSweepFailure(_ context.Context, _, _, reason string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	a.failures = append(a.failures, reason)
+
+	return nil
+}
+
+// RecordStepRefusal records one refusal.
+func (a *recordingAudit) RecordStepRefusal(_ context.Context, claim, step, reason string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	a.calls = append(a.calls, auditRefusal{claim: claim, step: step, reason: reason})
+
+	return nil
+}
+
+// stepStore returns the step store of workDir, and makes the steps directory.
+func stepStore(t *testing.T, workDir string) *run.StepStore {
+	t.Helper()
+
+	work, err := os.OpenRoot(workDir)
+	if err != nil {
+		t.Fatalf("open the work directory: %v", err)
+	}
+
+	if err = work.Mkdir("steps", 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+		t.Fatalf("make the steps directory: %v", err)
+	}
+
+	steps, err := work.OpenRoot("steps")
+	if err != nil {
+		t.Fatalf("open the steps directory: %v", err)
+	}
+
+	if err = work.Close(); err != nil {
+		t.Fatalf("close the work directory: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if closeErr := steps.Close(); closeErr != nil {
+			t.Errorf("close the steps directory: %v", closeErr)
+		}
+	})
+
+	return run.NewStepState(steps)
+}
+
 // runConfig is the configuration of a run and the buffer of its messages.
 type runConfig struct {
 	*run.Config
 
 	messages *lockedBuffer
+	workDir  string
+	store    *run.StepStore
+	audit    *recordingAudit
 }
 
 // config returns the configuration of a run against f.
@@ -290,15 +443,24 @@ func config(t *testing.T, f *fakeServer) runConfig {
 	t.Helper()
 
 	messages := &lockedBuffer{mu: sync.Mutex{}, buf: bytes.Buffer{}}
+	workDir := t.TempDir()
+	audit := &recordingAudit{mu: sync.Mutex{}, calls: nil, kills: nil, failures: nil}
+	store := stepStore(t, workDir)
 
-	return runConfig{messages: messages, Config: &run.Config{
+	cfg := &run.Config{
 		Client:  &session.Client{Server: server, Transport: f, Release: "0.0.1", Now: nil},
-		Handoff: handoff, WorkDir: t.TempDir(), Path: os.Getenv("PATH"), Stop: nil,
+		Handoff: handoff, WorkDir: workDir, Path: os.Getenv("PATH"), Stop: nil,
 		Logger:     slog.New(slog.NewTextHandler(messages, nil)),
 		Grace:      func(bool) time.Duration { return 2 * time.Second },
 		RenewEvery: 50 * time.Millisecond, ChunkSize: 0, FlushEvery: 50 * time.Millisecond, Retry: time.Millisecond,
-		Sleep: nil,
-	}}
+		Sleep: nil, StepState: store, Audit: audit,
+	}
+
+	// The tests run steps in parallel in one process: a sweep of one run
+	// would end the steps of the others.
+	run.NoSweep(cfg)
+
+	return runConfig{messages: messages, workDir: workDir, store: store, audit: audit, Config: cfg}
 }
 
 // step returns a step of the role hook with args.
@@ -329,14 +491,21 @@ func selfStep(t *testing.T, name, mode string) protocol.Step {
 func childOf(t *testing.T, log string) int {
 	t.Helper()
 
-	_, rest, ok := strings.Cut(log, "child=")
+	return pidOf(t, log, "child=")
+}
+
+// pidOf returns the process ID after key in the log of a step program.
+func pidOf(t *testing.T, log, key string) int {
+	t.Helper()
+
+	_, rest, ok := strings.Cut(log, key)
 	if !ok {
-		t.Fatalf("the log %q has no child", log)
+		t.Fatalf("the log %q has no %q", log, key)
 	}
 
 	pid, err := strconv.Atoi(strings.TrimSpace(strings.SplitN(rest, "\n", 2)[0]))
 	if err != nil {
-		t.Fatalf("child pid in %q: %v", log, err)
+		t.Fatalf("pid in %q: %v", log, err)
 	}
 
 	return pid

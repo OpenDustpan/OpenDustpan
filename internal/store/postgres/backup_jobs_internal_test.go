@@ -82,6 +82,7 @@ func seedStagedJobRow(t *testing.T, s *Store) job.ID {
 				Dir: "", Timeout: 0, AllowFailure: false, ChangesResources: false, Outputs: nil,
 			}},
 			Pool: "rpl-default", Profile: "prf-default", Edits: nil, Delivery: "", Defaulted: nil,
+			RefProtected: false,
 		},
 		Phases: make([]job.Phase, len(phases)),
 	}

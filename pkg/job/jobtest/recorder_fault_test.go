@@ -114,6 +114,7 @@ func newPlanJob(unit identity.Object) *job.Job {
 			Location:       job.Location{Connection: "", Repository: "", Ref: "", Directory: "", Revision: ""},
 			LocationSource: "", Steps: []job.Step{step}, Pool: "rpl-default", Profile: "prf-default", Edits: nil,
 			Delivery: "", Defaulted: nil,
+			RefProtected: false,
 		},
 		Phases: make([]job.Phase, len(phases)),
 	}
@@ -163,8 +164,10 @@ func listJobBlobs(t *testing.T, h *jobtest.RecorderHarness) []string {
 func planClaim(a *job.Assignment) job.StepRecord {
 	return job.StepRecord{
 		Name: "plan", Token: a.Claim.Claim.Token, ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{},
-		Log:     nil,
-		Earlier: nil,
+		Log:         nil,
+		Earlier:     nil,
+		CleanupMode: "",
+		RunAs:       nil,
 	}
 }
 

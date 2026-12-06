@@ -48,7 +48,7 @@ func checkStagedRegistryReleases(ctx context.Context, pool pgQuerier, staging st
 		stagingTable(staging, "registry_releases") + " AS r LEFT JOIN " + stagingTable(staging, "namespaces") +
 		" AS n ON n.id = r.namespace_id"
 
-	rows, err := pool.Query(ctx, query)
+	rows, err := statementOf(query).query(ctx, pool)
 	if err != nil {
 		return fmt.Errorf("read staged registry releases: %w", backup.ErrExportRead)
 	}
@@ -113,7 +113,7 @@ func checkStagedRegistryKeys(ctx context.Context, pool pgQuerier, staging string
 		stagingTable(staging, "registry_keys") + " AS k LEFT JOIN " + stagingTable(staging, "namespaces") +
 		" AS n ON n.id = k.namespace_id"
 
-	rows, err := pool.Query(ctx, query)
+	rows, err := statementOf(query).query(ctx, pool)
 	if err != nil {
 		return fmt.Errorf("read staged registry keys: %w", backup.ErrExportRead)
 	}

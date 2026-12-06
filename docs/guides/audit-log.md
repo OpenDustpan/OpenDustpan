@@ -97,7 +97,15 @@ An entry holds these fields:
   secret values of a decrypt call, else omitted).
 - When: `atMs` (UTC, Unix milliseconds).
 - Where: `sourceIP` (the remote address the server sees), `userAgent`
-  (capped at 512 bytes), `channel` (`api` or `console`, as the client
+  (at most 512 bytes). The server never refuses a request for its
+  `User-Agent` header. If the header holds a control character, a format
+  character, a line or paragraph separator, or invalid UTF-8, the entry
+  keeps `escaped-user-agent:` and the quoted ASCII form of the value, for
+  example `escaped-user-agent:"curl/8.0\u202e"`. A header that starts with
+  `escaped-user-agent:` gets the same form. The server cuts a long escaped
+  value at the 512 byte limit, so the cut text may not be a complete quoted
+  string. The other `Where` field is
+  `channel` (`api` or `console`, as the client
   declares it in the `Dustpan-Channel` header). Unknown values are `api`.
   Calls of an agent declare `agent` (the built-in agent), `mcp` or
   `mcp-proxy` (an outside agent). The server writes two more channels on
@@ -206,8 +214,8 @@ one transaction, so a failed write of the entry rolls the job back.
 
 If the server answers `audit.entry-not-found`, the namespace holds no entry
 at that sequence: run `GET /api/audit/entries` and open a sequence from the
-list. If the check answers `audit.entry-read-unavailable`, the store could not
-read an entry: run `GET /api/audit/check` again.
+list. If the server answers `audit.entry-read-unavailable`, this server cannot
+read one entry: run `GET /api/audit/entries` and find the entry in the list.
 
 ## Force-unlock entries
 

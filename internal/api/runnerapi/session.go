@@ -17,10 +17,13 @@ import (
 	"unicode/utf8"
 
 	"opendustpan.org/opendustpan/internal/api/refusal"
+	"opendustpan.org/opendustpan/internal/clientip"
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 	"opendustpan.org/opendustpan/pkg/workspace"
@@ -38,36 +41,49 @@ const maxSessionID = 128
 // signed by the new session key, with the hex SHA-256 of the handoff token as
 // its subject, and the body holds the signature of the session challenge by
 // the same key. The server keeps the nonce of the proof, so a replayed
-// exchange fails.
+// exchange fails. A commit that fails after the nonce was written keeps the
+// nonce: the launcher then signs a new proof with a new nonce for its next try.
+//
+// Each refusal writes one runner.session.refused entry with its own reason
+// (refuseSession). The entry holds a reason code only.
 //
 // Defense in depth: OpenSession checks the token, its expiry and its claim in
 // its own transaction. These checks stay so that a request without the new
 // key never reaches the store, and so that a request that has the token but
 // not the key never uses it.
 func (h *Handler) checkHandoff(r *http.Request, c *call) error {
-	if err := h.checkProtocol(r, c); err != nil {
-		return err
+	if err := h.checkRelease(r); err != nil {
+		return h.refuseSession(r, sessionRefusedRelease, err)
 	}
 
-	req := protocol.SessionRequest{HandoffToken: "", PublicKey: nil, Proof: nil, Release: ""}
-	if err := decodeBody(c.body, &req); err != nil {
-		return err
+	body, err := readBody(r, maxProtocolBody)
+	if err != nil {
+		return h.refuseSession(r, sessionRefusedBody, err)
+	}
+
+	c.body = body
+
+	req := protocol.SessionRequest{HandoffToken: "", PublicKey: nil, Proof: nil, Release: "", StepUser: nil}
+	if err = decodeBody(c.body, &req); err != nil {
+		return h.refuseSession(r, handoffRefusedBodyDecode, err)
 	}
 
 	now := h.now()
 
-	key, err := h.checkSessionRequest(&req, now)
+	key, reason, err := h.checkSessionRequest(&req, now)
 	if err != nil {
-		return err
+		return h.refuseSession(r, reason, err)
 	}
 
 	if !ed25519.Verify(key.Public, runner.SessionChallenge(h.serverURL, req.HandoffToken, key), req.Proof) {
-		return fmt.Errorf("%w: the signature of the session challenge does not match the key", runner.ErrBadProof)
+		challengeErr := fmt.Errorf("%w: the session challenge signature does not match the key", runner.ErrBadProof)
+
+		return h.refuseSession(r, handoffRefusedChallenge, challengeErr)
 	}
 
 	proof, err := parseProof(r.Header.Get(protocol.HeaderProof))
 	if err != nil {
-		return err
+		return h.refuseSession(r, sessionRefusedProofHeader, err)
 	}
 
 	subject := sha256Hex(req.HandoffToken)
@@ -75,11 +91,16 @@ func (h *Handler) checkHandoff(r *http.Request, c *call) error {
 	signed := runner.Signed{Method: r.Method, PathQuery: r.URL.RequestURI(), BodySHA256: sum[:]}
 
 	if proof.Subject != subject || runner.CheckProof(key, proof, signed, now) != nil {
-		return errProofRefused
+		return h.refuseSession(r, sessionRefusedProofKey, errProofRefused)
 	}
 
 	if err = h.handoffs.UseNonce(r.Context(), subject, proof.Nonce, runner.NonceExpiry(proof), now); err != nil {
-		return fmt.Errorf("keep nonce: %w", err)
+		reason = sessionRefusedStore
+		if errors.Is(err, runner.ErrReplay) {
+			reason = handoffRefusedNonce
+		}
+
+		return h.refuseSession(r, reason, fmt.Errorf("keep nonce: %w", err))
 	}
 
 	c.handoff = req
@@ -89,29 +110,40 @@ func (h *Handler) checkHandoff(r *http.Request, c *call) error {
 
 // checkSessionRequest checks the fields of a session exchange and returns the
 // new session key: the handoff token has the form of one, the key is an
-// Ed25519 key, and the release of the launcher is inside the skew.
-func (h *Handler) checkSessionRequest(req *protocol.SessionRequest, now time.Time) (runner.Key, error) {
+// Ed25519 key, and the release of the launcher is inside the skew. On an error
+// it returns the audit reason of the refusal.
+func (h *Handler) checkSessionRequest(req *protocol.SessionRequest, now time.Time) (runner.Key, string, error) {
 	var none runner.Key
 
+	// This server does not support a step user yet. A request that carries one
+	// is refused, so that a launcher never runs its steps as a user that the
+	// server did not check or record. The change that adds the step user
+	// replaces this check with the real rules.
+	if len(req.StepUser) > 0 {
+		return none, handoffRefusedStepUserUnsupported, fmt.Errorf("%w: this server does not support a step user",
+			runner.ErrInvalid)
+	}
+
 	if !strings.HasPrefix(req.HandoffToken, runner.HandoffTokenPrefix) || len(req.HandoffToken) > maxSessionID {
-		return none, fmt.Errorf("%w: the handoff token is not a handoff token", runner.ErrInvalid)
+		return none, handoffRefusedTokenForm, fmt.Errorf("%w: the handoff token is not a handoff token",
+			runner.ErrInvalid)
 	}
 
 	key := runner.Key{Public: req.PublicKey, CreatedAt: now}
 	if err := key.Validate(); err != nil {
-		return none, err
+		return none, handoffRefusedKey, err
 	}
 
 	rel, err := runner.ParseRelease(req.Release)
 	if err != nil {
-		return none, fmt.Errorf("parse launcher release: %w", err)
+		return none, handoffRefusedLauncherRelease, fmt.Errorf("parse launcher release: %w", err)
 	}
 
 	if err = runner.CheckSkew(h.release, rel); err != nil {
-		return none, fmt.Errorf("check launcher release: %w", err)
+		return none, handoffRefusedLauncherRelease, fmt.Errorf("check launcher release: %w", err)
 	}
 
-	return key, nil
+	return key, "", nil
 }
 
 // checkSession checks the release, reads the body, and checks the proof of
@@ -132,29 +164,44 @@ func (h *Handler) checkSession(r *http.Request, rt Route, c *call) error {
 
 	proof, err := parseProof(r.Header.Get(protocol.HeaderProof))
 	if err != nil {
-		return err
+		h.recordPreProofEndRefusal(r, rt, endRefusedBadProofHeader, "")
+
+		return h.refuseSession(r, sessionRefusedProofHeader, err)
 	}
 
+	// Defense in depth: the session lookup refuses an unknown subject too, and
+	// parseProof refuses an empty sub= field too; this check stays so that a new
+	// caller of checkSession cannot skip the bound. It does not rely on parseProof
+	// or on the lookup. The entry of the refusal has no session hash, because the
+	// subject is not inside the bounds.
 	if proof.Subject == "" || len(proof.Subject) > maxSessionID {
-		return errProofRefused
+		h.recordPreProofEndRefusal(r, rt, endRefusedSubjectBound, "")
+
+		return h.refuseSession(r, sessionRefusedProofHeader, errProofRefused)
 	}
 
 	sess, err := h.handoffs.Session(r.Context(), proof.Subject)
 	if errors.Is(err, runner.ErrNotFound) {
-		return errProofRefused
+		h.recordPreProofEndRefusal(r, rt, endRefusedUnknownSession, proof.Subject)
+
+		return h.refuseSession(r, sessionRefusedUnknown, errProofRefused)
 	}
 
 	if err != nil {
-		if rt.Path == protocol.PathSessionCredentials {
-			h.logCredentialsSessionRefusal(r.Context(), proof.Subject, err)
-		}
+		h.recordSessionRefusal(r, rt, proof.Subject, err)
 
-		return fmt.Errorf("select job session: %w", err)
+		return h.refuseSession(r, sessionStoreReason(err), fmt.Errorf("select job session: %w", err))
 	}
 
-	signed := runner.Signed{Method: r.Method, PathQuery: r.URL.RequestURI(), BodySHA256: sum}
+	signed := runner.Signed{
+		Method: r.Method, PathQuery: r.URL.RequestURI(), BodySHA256: sum,
+	}
 	if err = runner.CheckProof(sess.Key, proof, signed, h.now()); err != nil {
-		return errProofRefused
+		// The proof did not verify, so the subject is not authenticated. The
+		// entry names no runner and lands in the installation scope.
+		h.recordPreProofEndRefusal(r, rt, endRefusedBadProof, proof.Subject)
+
+		return h.refuseSession(r, sessionRefusedProofKey, errProofRefused)
 	}
 
 	// The proof came first, so a caller without the key learns nothing about
@@ -172,21 +219,89 @@ func (h *Handler) checkSession(r *http.Request, rt Route, c *call) error {
 	return nil
 }
 
+// recordSessionRefusal records a refusal of the session layer before the proof
+// check. No proof authenticated the request, so a credentials request writes a
+// log record, and an exit report writes an unverified entry that the denial
+// limiter bounds. The refusal stands in each case. An error of the lookup that
+// is not a lost claim or a retired runner is a failure of the server and has
+// the reason unavailable.
+func (h *Handler) recordSessionRefusal(r *http.Request, rt Route, sessionID string, err error) {
+	if rt.Path == protocol.PathSessionCredentials {
+		h.logCredentialsSessionRefusal(r.Context(), sessionID, err)
+
+		return
+	}
+
+	h.recordPreProofEndRefusal(r, rt, lookupRefusalReason(err), sessionID)
+}
+
+// lookupRefusalReason returns the audit reason of err, an error of the session
+// lookup that is not an unknown session.
+func lookupRefusalReason(err error) string {
+	if errors.Is(err, runner.ErrClaimLost) {
+		return endRefusedClaimLost
+	}
+
+	if errors.Is(err, runner.ErrRetired) {
+		return endRefusedRetired
+	}
+
+	return endRefusedUnavailable
+}
+
+// recordPreProofEndRefusal writes the unverified entry of a refusal of the
+// step-end route before the proof check, or at it. Another route writes
+// nothing here. sessionID is empty when no subject is parsed and inside the
+// bounds.
+func (h *Handler) recordPreProofEndRefusal(r *http.Request, rt Route, why, sessionID string) {
+	if rt.Path != protocol.PathSessionStepEnd {
+		return
+	}
+
+	h.recordUnverifiedEndRefusal(r.Context(), r, clientip.String(r), why, sessionID)
+}
+
 // signedHash checks the release and returns the hash that the proof of a
 // session request signs: the hash of the JSON body, which it reads, or for an
 // upload the value of the header, which leaves the body to the handler.
 func (h *Handler) signedHash(r *http.Request, rt Route, c *call) ([]byte, error) {
 	if isUpload(rt.Path) {
 		if err := h.checkRelease(r); err != nil {
-			return nil, err
+			return nil, h.refuseSession(r, sessionRefusedRelease, err)
 		}
 
-		return contentHash(r)
+		sum, err := contentHash(r)
+		if err != nil {
+			return nil, h.refuseSession(r, sessionRefusedHashHeader, err)
+		}
+
+		return sum, nil
 	}
 
-	if err := h.checkProtocol(r, c); err != nil {
-		return nil, err
+	// The release check and the read of the body are the two steps of
+	// checkProtocol, split so that the step-end route audits each refusal. The
+	// other routes that share checkProtocol keep it. Each refusal writes the
+	// entry of the step-end route and then the entry of the shared session check.
+	if err := h.checkRelease(r); err != nil {
+		h.recordPreProofEndRefusal(r, rt, endRefusedRelease, "")
+
+		return nil, h.refuseSession(r, sessionRefusedRelease, err)
 	}
+
+	body, err := readBody(r, maxProtocolBody)
+	if err != nil {
+		why := endRefusedBodyTooLarge
+
+		if _, unreadable := errors.AsType[bodyUnreadableError](err); unreadable {
+			why = endRefusedBodyUnreadable
+		}
+
+		h.recordPreProofEndRefusal(r, rt, why, "")
+
+		return nil, h.refuseSession(r, sessionRefusedBody, err)
+	}
+
+	c.body = body
 
 	digest := sha256.Sum256(c.body)
 
@@ -195,13 +310,98 @@ func (h *Handler) signedHash(r *http.Request, rt Route, c *call) ([]byte, error)
 
 // contentHash returns the SHA-256 of the body of an upload, from its header.
 func contentHash(r *http.Request) ([]byte, error) {
-	sum, err := hex.DecodeString(r.Header.Get(protocol.HeaderContentSHA256))
+	raw := r.Header.Get(protocol.HeaderContentSHA256)
+
+	// Without the header the proof has no signed hash, so it cannot verify: it
+	// is bad-proof, as for a proof that does not match the body. A header that
+	// is present but is no hash stays invalid.
+	if raw == "" {
+		return nil, fmt.Errorf("%w: the request has no %s header", runner.ErrBadProof, protocol.HeaderContentSHA256)
+	}
+
+	sum, err := hex.DecodeString(raw)
 	if err != nil || len(sum) != sha256.Size {
 		return nil, fmt.Errorf("%w: the %s header is not a SHA-256 in hex", runner.ErrInvalid,
 			protocol.HeaderContentSHA256)
 	}
 
 	return sum, nil
+}
+
+// actionSessionRefused is the action of the audit entry of a refusal of the
+// shared session check of a session route, and of a refusal of the session
+// exchange before the store call.
+const actionSessionRefused identity.Action = "runner.session.refused"
+
+// The reasons of the audit entry of a refusal of the shared session check of a
+// session route and of the session exchange.
+const (
+	sessionRefusedRelease     = "release"
+	sessionRefusedBody        = "body"
+	sessionRefusedHashHeader  = "hash-header"
+	sessionRefusedProofHeader = "proof-header"
+	sessionRefusedProofKey    = "proof-key"
+	sessionRefusedUnknown     = "session-unknown"
+	sessionRefusedExpired     = "session-expired"
+	sessionRefusedRetired     = "session-retired"
+	sessionRefusedStore       = "session-store"
+)
+
+// The reasons of the audit entry of a refusal of the session exchange, in
+// addition to the reasons above. A reason is a code: no entry holds the token,
+// the key, the proof or the text of an error.
+const (
+	handoffRefusedBodyDecode = "body-decode"
+	// handoffRefusedStepUserUnsupported is a request with a stepUser, which this
+	// server does not support yet.
+	handoffRefusedStepUserUnsupported = "step-user-unsupported"
+	handoffRefusedTokenForm           = "token-form"
+	handoffRefusedKey                 = "key"
+	handoffRefusedLauncherRelease     = "launcher-release"
+	handoffRefusedChallenge           = "challenge"
+	handoffRefusedNonce               = "nonce-replay"
+)
+
+// sessionStoreReason returns the reason of a refusal that the session store
+// gave for a session.
+func sessionStoreReason(err error) string {
+	switch {
+	case errors.Is(err, runner.ErrClaimLost):
+		return sessionRefusedExpired
+	case errors.Is(err, runner.ErrRetired):
+		return sessionRefusedRetired
+	default:
+		return sessionRefusedStore
+	}
+}
+
+// refuseSession writes the denial entry of a refusal of the shared session
+// check of a session route, or of the session exchange, and returns err
+// unchanged. A refusal with a server status writes an entry too. The check
+// names no runner and no claim: the proof is not verified when it refuses, so
+// the entry lands in the installation scope with the unverified subject.
+//
+// The limit of the entries is per key. All refusals here have the same subject
+// and the same action, so the key holds the reason code and the client address:
+// a flood of one reason from one client does not hide a refusal of another
+// reason, or of another client, in the same window. The code is one of the fixed
+// reasons of this file.
+//
+// Defense in depth: the handler answers the same refusal; this entry stays so
+// that each refusal of the check is audited, whichever layer makes it.
+func (h *Handler) refuseSession(r *http.Request, reason string, err error) error {
+	p := identity.Principal{
+		Subject: unverifiedSubject, DisplayName: "", Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
+		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Kind: "", Credential: "", JobID: "",
+	}
+
+	h.refusals.RecordKeyed(r.Context(), r, p, refusal.Denial{
+		Action: actionSessionRefused, Object: identity.ServerObject(),
+		Reason:       "session check refused: reason " + reason,
+		ReasonWithin: nil, Window: 0,
+	}, refusal.KeyHint{Code: reason, ByClient: true})
+
+	return err
 }
 
 // sessionPhase is the phase that a job session works on, with what a write
@@ -396,8 +596,8 @@ func (h *Handler) openSession(w http.ResponseWriter, r *http.Request, c *call) {
 
 	now := h.now()
 	key := runner.Key{Public: c.handoff.PublicKey, CreatedAt: now}
-
-	sess, err := h.handoffs.OpenSession(ctx, sha256Hex(c.handoff.HandoffToken), runner.SessionKindLauncher, key, now)
+	sum := sha256Hex(c.handoff.HandoffToken)
+	sess, err := h.handoffs.OpenSession(ctx, sum, runner.SessionKindLauncher, key, now)
 	if err != nil {
 		// The request names no runner before the session opens, so the entry
 		// holds no claimed runner ID and the installation scope.
@@ -432,7 +632,29 @@ func (h *Handler) sessionResponse(r *http.Request, sess *runner.Session) (protoc
 	}
 
 	if sp.sweep {
-		return none, fmt.Errorf("%w: this server serves no session for a sweep", runner.ErrInvalid)
+		// For a sweep session, the assignment has the sweep ID but no job,
+		// phase, unit or tool.
+		return protocol.SessionResponse{
+			Session:           sess.ID,
+			ExpiresAt:         sp.claim.Claim.ExpiresAt.UTC(),
+			Lease:             protocol.FromStd(sp.pool.EffectiveLease()),
+			AssignmentVersion: runner.AssignmentVersion,
+			Assignment: protocol.Assignment{
+				Namespace:      sp.pool.Namespace.String(),
+				Unit:           "",
+				Tool:           "",
+				Job:            "",
+				Phase:          "",
+				Sweep:          sp.op.Key, // The operation key is the sweep ID
+				ServerURL:      h.serverURL,
+				Source:         nil,
+				Steps:          nil,
+				Plan:           nil,
+				GitCredentials: gitModeOf(sp.pool.GitCredentials),
+				GitHelper:      sp.pool.GitCredentials.Helper,
+				Profile:        "",
+			},
+		}, nil
 	}
 
 	j, err := h.jobs.Get(ctx, sp.claim.Job)
@@ -602,23 +824,23 @@ func (h *Handler) stepBegin(w http.ResponseWriter, r *http.Request, c *call) {
 func (h *Handler) stepEnd(w http.ResponseWriter, r *http.Request, c *call) {
 	ctx := r.Context()
 
-	req := protocol.StepEnd{
-		ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
-	}
-	if err := decodeBody(c.body, &req); err != nil {
-		h.writeError(ctx, w, err)
-
-		return
-	}
-
-	if err := checkStepEnd(&req); err != nil {
-		h.writeError(ctx, w, err)
-
+	req, ok := h.readStepEnd(w, r, c)
+	if !ok {
 		return
 	}
 
 	sp, err := h.jobPhaseOf(r, c)
 	if err != nil {
+		// Fail closed: each refusal gets an entry. A report under a claim that is
+		// no longer the running claim has the reason claim-lost. Another error
+		// is a failure of the server and has the reason unavailable.
+		why := endRefusedUnavailable
+		if errors.Is(err, runner.ErrClaimLost) {
+			why = endRefusedClaimLost
+		}
+
+		h.recordUnphasedEndRefusal(r, c, why)
+
 		h.writeError(ctx, w, err)
 
 		return
@@ -626,36 +848,267 @@ func (h *Handler) stepEnd(w http.ResponseWriter, r *http.Request, c *call) {
 
 	name, err := stepOf(r)
 	if err != nil {
+		h.recordEndRefusal(r, c, endRefusal{
+			job: string(sp.claim.Job), namespace: sp.pool.Namespace, step: invalidStepLabel, why: endRefusedInvalid,
+		})
 		h.writeError(ctx, w, err)
 
 		return
 	}
 
 	rec := job.StepRecord{
-		Name:       name,
-		Token:      sp.claim.Claim.Token,
-		ExitCode:   req.ExitCode,
-		StartedAt:  time.Time{},
-		FinishedAt: time.Time{},
-		Log:        nil,
-		Earlier:    nil,
+		Name:        name,
+		Token:       sp.claim.Claim.Token,
+		ExitCode:    req.ExitCode,
+		StartedAt:   time.Time{},
+		FinishedAt:  time.Time{},
+		Log:         nil,
+		Earlier:     nil,
+		CleanupMode: job.CleanupMode(req.CleanupMode),
+		RunAs:       nil,
 	}
 	// The recorder compares the log with the count and the hash before it
 	// writes, so a launcher that sends a wrong end changes nothing.
 	want := job.LogExpectation{Chunks: req.LogChunks, SHA256: req.LogSHA256}
 	if err = h.recorder.EndStepChecked(ctx, sp.claim, rec, want); err != nil {
+		// Fail closed: the answer is the answer of the sentinel, and each
+		// refusal gets an audit entry. An error that endRefusalReason does not
+		// know, for example a stale fence or a store that does not answer, has
+		// the reason unavailable.
+		h.recordEndRefusal(r, c, endRefusal{
+			job: string(sp.claim.Job), namespace: sp.pool.Namespace, step: name, why: endRefusalReason(err),
+		})
+
 		h.writeError(ctx, w, err)
 
 		return
 	}
 
+	// The step is stored. A failed sweep needs its entry before the answer, so
+	// that the server has at least one entry for each failed sweep: when the
+	// write fails, the answer is 503, and the retry of the end writes it again.
+	if req.SweepFailure != protocol.SweepFailureNone {
+		if err = h.recordSweepFailure(r, c, &sp, name, req.SweepFailure); err != nil {
+			h.writeError(ctx, w, err)
+
+			return
+		}
+	}
+
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// readStepEnd decodes and checks the body of a step end. The proof of the
+// session verified before the handler runs, so each refusal gets an audit
+// entry. A body or a field that is not valid is refused before the phase is
+// read. It answers a refusal itself and returns false.
+func (h *Handler) readStepEnd(w http.ResponseWriter, r *http.Request, c *call) (protocol.StepEnd, bool) {
+	req := protocol.StepEnd{
+		ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
+		CleanupMode: "", SweepFailure: "", RunAs: nil,
+	}
+
+	err := decodeBody(c.body, &req)
+	if err == nil {
+		err = checkStepEnd(&req)
+	}
+
+	if err != nil {
+		h.recordUnphasedEndRefusal(r, c, endRefusedInvalid)
+		h.writeError(r.Context(), w, err)
+
+		return req, false
+	}
+
+	return req, true
+}
+
+// actionStepSweepFailed is the action of the audit entry of a step end that
+// reports a failed sweep or a refused start.
+const actionStepSweepFailed identity.Action = "runner.step.sweep-failed"
+
+// recordSweepFailure writes the audit entry of a failed sweep, with the outcome
+// failure. The entry names the reason, the claim, the job and the step. It
+// holds no process name and no exit code.
+func (h *Handler) recordSweepFailure(
+	r *http.Request, c *call, sp *sessionPhase, step string, failure protocol.SweepFailure,
+) error {
+	ctx := r.Context()
+	ns := sp.pool.Namespace
+
+	fence, err := h.fenceOf(r, ns)
+	if err != nil {
+		return fmt.Errorf("%w: %w", namespace.ErrUnavailable, err)
+	}
+
+	rule := runner.AuditRule{Action: actionStepSweepFailed, Kind: audit.KindChange}
+	e := h.entry(r, ns, c.session.Runner, rule, h.now())
+	e.Outcome = audit.OutcomeFailure
+	e.JobID = string(sp.claim.Job)
+	e.Reason = fmt.Sprintf("sweep failed: reason %s; claim %s token %d; job %s; step %s",
+		failure, c.session.Operation, c.session.Token, e.JobID, step)
+
+	if _, err = h.audit.Append(ctx, fence, e); err != nil {
+		return fmt.Errorf("%w: append the entry of a failed sweep: %w", namespace.ErrUnavailable, err)
+	}
+
+	return nil
+}
+
+// actionStepEndRefused is the action of the audit entry of a refused exit
+// report.
+const actionStepEndRefused identity.Action = "runner.step.end-refused"
+
+// The reasons of the audit entry of a refused exit report.
+const (
+	endRefusedConflict    = "conflict"
+	endRefusedClaimLost   = "claim-lost"
+	endRefusedCanceled    = "canceled"
+	endRefusedInvalid     = "invalid"
+	endRefusedUnavailable = "unavailable"
+)
+
+// The reasons of the unverified audit entry of an exit report that the server
+// refuses before the proof check, or at it, in the order of the route. The
+// reasons claim-lost and unavailable above are two of them.
+const (
+	endRefusedRelease        = "release"
+	endRefusedBodyTooLarge   = "body-too-large"
+	endRefusedBodyUnreadable = "body-unreadable"
+	endRefusedBadProofHeader = "bad-proof-header"
+	endRefusedSubjectBound   = "subject-bound"
+	endRefusedUnknownSession = "unknown-session"
+	endRefusedRetired        = "retired"
+	endRefusedBadProof       = "bad-proof"
+)
+
+// endRefusalReason returns the audit reason of err, an error of the recorder
+// for an exit report. An error that it does not know, for example a store that
+// does not answer, has the reason unavailable, so that no refusal goes without
+// an entry.
+func endRefusalReason(err error) string {
+	switch {
+	case
+		// Defense in depth: runner.ErrClaimLost wraps durable.ErrClaimLost today;
+		// this term keeps the mapping if the wrap changes.
+		errors.Is(err, runner.ErrClaimLost),
+		errors.Is(err, durable.ErrClaimLost),
+		errors.Is(err, job.ErrClaimLost):
+		return endRefusedClaimLost
+	case errors.Is(err, job.ErrCanceled), errors.Is(err, durable.ErrCanceled):
+		return endRefusedCanceled
+	case
+		errors.Is(err, job.ErrConflict),
+		// Defense in depth: ErrLogDiffers is an ErrConflict today; this term
+		// keeps the mapping if that Is relation changes.
+		errors.Is(err, job.ErrLogDiffers),
+		errors.Is(err, durable.ErrStepDone):
+		return endRefusedConflict
+	case errors.Is(err, job.ErrInvalid), errors.Is(err, runner.ErrInvalid):
+		return endRefusedInvalid
+	default:
+		return endRefusedUnavailable
+	}
+}
+
+// recordEndRefusal writes the audit entry of a refused exit report, through the
+// shared denial limiter, as recordLogRefusal does for a chunk. The entry names
+// the reason, the claim, the job and the checked step name. It never holds the
+// exit code or the hash of the log.
+func (h *Handler) recordEndRefusal(r *http.Request, c *call, e endRefusal) {
+	p := identity.Principal{
+		Subject: c.session.Runner, DisplayName: "", Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
+		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Kind: "", Credential: "",
+		JobID: e.job,
+	}
+
+	reason := fmt.Sprintf("exit report refused: reason %s; claim %s token %d; job %s; step %s",
+		e.why, c.session.Operation, c.session.Token, e.job, e.step)
+
+	h.refusals.Record(r.Context(), r, p, refusal.Denial{
+		Action: actionStepEndRefused, Object: identity.NamespaceObject(e.namespace), Reason: reason,
+		ReasonWithin: nil, Window: 0,
+	})
+}
+
+// endRefusal is what the audit entry of a refused exit report names, beside
+// the claim of the session.
+type endRefusal struct {
+	job       string
+	namespace namespace.Name
+	step      string
+	why       string
+}
+
+// invalidStepLabel stands in the audit entry in place of a step name that is
+// not valid, so that an unchecked name never reaches the entry.
+const invalidStepLabel = "(invalid)"
+
+// recordUnphasedEndRefusal writes the audit entry of an exit report that the
+// server refused after the proof check and before it knows the phase: a body
+// or a field that is not valid, or a claim of the session that is not the
+// running claim, for example after another runner took the phase. The entry
+// takes the namespace from the runner and the job from the stored record of
+// the claim of the session. A job or a step that the server
+// cannot read stands as a fixed placeholder. A runner that the server cannot
+// read leaves the namespace empty, so the entry lands in the installation
+// scope. The entry is written in each case.
+func (h *Handler) recordUnphasedEndRefusal(r *http.Request, c *call, why string) {
+	// Defense in depth: the audit recorder writes the entry with a context that
+	// the client cannot cancel, but the reads of the runner and of the claim run
+	// before it. This context stays so that a client that closes the request
+	// cannot make the entry lose its job and its namespace. It does not rely on
+	// the context of the recorder or on the store of the sessions.
+	ctx := context.WithoutCancel(r.Context())
+	sess := &c.session
+
+	var ns namespace.Name
+
+	rn, err := h.members.Runner(ctx, sess.Runner)
+	if err != nil {
+		h.logger.WarnContext(ctx, "select runner of a refused exit report failed",
+			slog.String("session", sess.ID), slog.String("error", err.Error()))
+	} else {
+		ns = rn.Namespace
+	}
+
+	jobID := "(unknown)"
+
+	claim := durable.Claim{
+		Operation: durable.ID(sess.Operation), Owner: sess.Runner, Token: sess.Token, ExpiresAt: time.Time{},
+	}
+
+	if rec, lookupErr := h.handoffs.LookupClaim(ctx, claim); lookupErr == nil && rec.Job != "" {
+		jobID = rec.Job
+	}
+
+	step, err := stepOf(r)
+	if err != nil {
+		step = invalidStepLabel
+	}
+
+	h.recordEndRefusal(r, c, endRefusal{job: jobID, namespace: ns, step: step, why: why})
 }
 
 // checkStepEnd checks the fields of the end of a step that the server does not
 // take from its own records.
 func checkStepEnd(req *protocol.StepEnd) error {
+	// Allowlists: the cleanup mode must be one of three values, also on the
+	// first end of a step, and the sweep failure one of the values or empty.
+	if _, err := job.ParseCleanupMode(string(req.CleanupMode)); err != nil {
+		return fmt.Errorf("%w: %w", runner.ErrInvalid, err)
+	}
+
+	if _, err := job.ParseSweepFailure(string(req.SweepFailure)); err != nil {
+		return fmt.Errorf("%w: %w", runner.ErrInvalid, err)
+	}
+
 	switch {
+	// This server does not support a step user yet, so no step end has a runAs.
+	// The change that adds the step user replaces this check with the real
+	// rules.
+	case len(req.RunAs) > 0:
+		return fmt.Errorf("%w: this server does not support runAs", runner.ErrInvalid)
 	case req.ExitCode < -1 || req.ExitCode > job.MaxExitCode:
 		return fmt.Errorf("%w: the exit code is -1 to %d", runner.ErrInvalid, job.MaxExitCode)
 	case req.LogChunks < 0 || req.LogChunks > protocol.MaxLogChunksPerStep:
@@ -752,7 +1205,9 @@ func readLogChunk(r *http.Request, c *call) (logChunk, error) {
 		return chunk, invalidLog(logRefusedCapChunkNumber, name, logCapMessage)
 	}
 
-	data, err := io.ReadAll(io.LimitReader(r.Body, job.MaxLogChunk+1))
+	// The read stops one byte above the bound, so a body of any size costs at
+	// most MaxSessionLogChunk+1 bytes of memory.
+	data, err := io.ReadAll(io.LimitReader(r.Body, protocol.MaxSessionLogChunk+1))
 	if err != nil {
 		// The answer stays 400 invalid of the sentinel, and the refusal gets an
 		// audit entry.
@@ -763,9 +1218,12 @@ func readLogChunk(r *http.Request, c *call) (logChunk, error) {
 		}
 	}
 
-	if len(data) > job.MaxLogChunk {
+	// Defense in depth: the read limit above stops the read at one byte over
+	// the bound, and the recorder checks the larger job model bound; this check
+	// stays so that the session path keeps its own bound with neither of them.
+	if len(data) > protocol.MaxSessionLogChunk {
 		return chunk, invalidLog(logRefusedChunkTooLarge, name,
-			fmt.Sprintf("a log chunk has at most %d bytes", job.MaxLogChunk))
+			fmt.Sprintf("a log chunk has at most %d bytes", protocol.MaxSessionLogChunk))
 	}
 
 	// Defense in depth: the proof check refuses a header that is not a
@@ -974,7 +1432,9 @@ func (h *Handler) finish(w http.ResponseWriter, r *http.Request, c *call) {
 	}
 
 	if sp.sweep {
-		h.writeError(ctx, w, fmt.Errorf("%w: a sweep has no finish", runner.ErrInvalid))
+		err = fmt.Errorf("finish of a sweep session: %w", errSweepNoFinish)
+		h.recordSweepFinishRefusal(r, c, identity.NamespaceObject(sp.pool.Namespace), err)
+		h.writeError(ctx, w, err)
 
 		return
 	}

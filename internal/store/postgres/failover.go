@@ -339,7 +339,7 @@ const writableQuery = "SELECT pg_is_in_recovery(), current_setting('transaction_
 // connection to a server in recovery and to a server whose transactions are
 // read-only. An answer with an unexpected shape also refuses the connection.
 func validateWritable(ctx context.Context, conn *pgconn.PgConn) error {
-	results, err := conn.Exec(ctx, writableQuery).ReadAll()
+	results, err := simpleExec(ctx, conn, simpleWritable)
 	if err != nil {
 		return fmt.Errorf("check that the server accepts writes: %w", err)
 	}

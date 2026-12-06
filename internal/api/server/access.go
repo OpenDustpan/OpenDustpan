@@ -45,6 +45,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/principal"
 )
 
 // Body errors of the role and grant routes. classifyAccess maps each to 400.
@@ -395,6 +396,12 @@ func (h *Handler) grantRoutes() []Route {
 		))
 	}
 
+	// Defense in depth: the service authorizes the manage-access action of
+	// the grant's object again at the point of use, in the transaction of the
+	// revoke, and it requires that action for a grant whose holder is a
+	// principal of the source builtin. This route check stays so that a
+	// caller without the action never reaches the service. It does not rely
+	// on the service check.
 	out = append(out, Route{
 		Method: http.MethodDelete, Path: serverGrantsPath + grantIDSuffix, Scope: ScopeAuthorized,
 		Actions: []identity.Action{
@@ -881,6 +888,16 @@ func classifyAccess(err error) (failure, bool) {
 		// The first case, so that an error that also wraps another error of
 		// this list keeps the answer and the code of this refusal.
 		return failCoded(http.StatusConflict, err.Error(), errcode.AccessLastSiteAdministrator), true
+	case errors.Is(err, principal.ErrNoWorkingBreakGlass):
+		// The revoke of a grant that leaves too few working break-glass
+		// accounts. The text is the fixed text of the principal routes, so
+		// it names no account.
+		//
+		// Defense in depth: classifyBreakGlass answers first for the routes
+		// that it handles. This case stays so that a new caller of
+		// classifyIdentity cannot skip the mapping, and it does not rely on
+		// the order of the callers.
+		return failCoded(http.StatusConflict, noWorkingBreakGlassMessage, errcode.PrincipalNoWorkingBreakGlass), true
 	case errors.Is(err, errCallerQuery), errors.Is(err, errCallerObjectsQuery):
 		return failCoded(http.StatusBadRequest, err.Error(), errcode.RequestInvalidQuery), true
 	case errors.Is(err, errCallerPageSize):

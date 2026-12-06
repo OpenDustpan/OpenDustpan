@@ -137,8 +137,10 @@ CREATE TABLE backups (
 
 CREATE TABLE installation (
     id    INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
-    state TEXT    NOT NULL DEFAULT 'normal' CHECK (state IN ('normal', 'maintenance'))
-, kind TEXT CHECK (kind IS NULL OR kind IN ('dev', 'production'))) STRICT;
+    state TEXT    NOT NULL DEFAULT 'normal' CHECK (state IN ('normal', 'maintenance')),
+    kind TEXT CHECK (kind IS NULL OR kind IN ('dev', 'production')),
+    housekeeping_installed_at_ms INTEGER
+) STRICT;
 
 CREATE TABLE restores (
     id            TEXT    NOT NULL PRIMARY KEY,
@@ -177,6 +179,21 @@ CREATE TABLE "update_journal" (
     FOREIGN KEY (stack_id, update_id) REFERENCES updates (stack_id, id) ON DELETE CASCADE
 ) STRICT;
 
+CREATE TABLE agent_record (
+    principal_id      TEXT    NOT NULL PRIMARY KEY REFERENCES principals (id),
+    fallback_group_id TEXT    NOT NULL DEFAULT '',
+    creator_id        TEXT    NOT NULL REFERENCES principals (id),
+    created_at_ms     INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE agent_sponsor (
+    principal_id TEXT    NOT NULL REFERENCES agent_record (principal_id),
+    sponsor_id   TEXT    NOT NULL REFERENCES principals (id),
+    added_by     TEXT    NOT NULL REFERENCES principals (id),
+    added_at_ms  INTEGER NOT NULL,
+    PRIMARY KEY (principal_id, sponsor_id)
+) STRICT;
+
 CREATE TABLE principals (
     id            TEXT    NOT NULL PRIMARY KEY,
     subject       TEXT    NOT NULL,
@@ -186,7 +203,7 @@ CREATE TABLE principals (
     created_at_ms INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL,
     deleted_at_ms INTEGER
-, disabled_at_ms INTEGER, last_active_at_ms INTEGER NOT NULL DEFAULT 0, last_sign_in_at_ms INTEGER, namespace TEXT NOT NULL DEFAULT '', break_glass INTEGER NOT NULL DEFAULT 0) STRICT;
+, disabled_at_ms INTEGER, last_active_at_ms INTEGER NOT NULL DEFAULT 0, last_sign_in_at_ms INTEGER, namespace TEXT NOT NULL DEFAULT '', break_glass INTEGER NOT NULL DEFAULT 0 CHECK (break_glass IN (0, 1))) STRICT;
 
 CREATE TABLE principal_groups (
     id            TEXT    NOT NULL PRIMARY KEY,
@@ -1425,6 +1442,44 @@ CREATE TABLE quota_requests (
     at_ms        INTEGER NOT NULL
 ) STRICT;
 
+CREATE TABLE redactions (
+    id             TEXT    NOT NULL PRIMARY KEY CHECK (substr(id, 1, 4) = 'rdx-' AND length(id) BETWEEN 5 AND 100),
+    namespace_id   TEXT    NOT NULL REFERENCES namespaces (id),
+    tool           TEXT    NOT NULL CHECK (tool <> ''),
+    unit_id        TEXT    NOT NULL CHECK (unit_id <> ''),
+    kind           TEXT    NOT NULL CHECK (kind IN ('state', 'plan', 'job-log')),
+    item_id        TEXT    NOT NULL CHECK (item_id <> ''),
+    cause          TEXT    NOT NULL CHECK (cause IN ('request', 'retention', 'restore')),
+    -- The reason of the person. It holds no text of the match.
+    reason         TEXT    NOT NULL,
+    actor_subject  TEXT    NOT NULL CHECK (actor_subject <> ''),
+    actor_token_id TEXT    NOT NULL,
+    actor_job_id   TEXT    NOT NULL,
+    item_key_id    TEXT    NOT NULL CHECK (item_key_id <> ''),
+    audit_hash     TEXT    NOT NULL,
+    -- The blob keys that the redaction deletes, as a JSON array of strings.
+    blob_keys      TEXT    NOT NULL DEFAULT '[]',
+    redacted_at_ms INTEGER NOT NULL,
+    UNIQUE (namespace_id, tool, unit_id, kind, item_id)
+) STRICT;
+
+CREATE INDEX redactions_unit_time ON redactions (namespace_id, tool, unit_id, redacted_at_ms, id);
+
+CREATE TABLE redaction_targets (
+    redaction_id   TEXT    NOT NULL REFERENCES redactions (id),
+    ordinal        INTEGER NOT NULL CHECK (ordinal >= 0),
+    kind           TEXT    NOT NULL CHECK (kind IN ('live', 'backup')),
+    ref            TEXT    NOT NULL CHECK (ref <> ''),
+    state          TEXT    NOT NULL CHECK (state IN ('pending', 'done')),
+    done_at_ms     INTEGER NOT NULL DEFAULT 0 CHECK (done_at_ms >= 0),
+    attempts       INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    last_try_at_ms INTEGER NOT NULL DEFAULT 0 CHECK (last_try_at_ms >= 0),
+    last_error     TEXT    NOT NULL DEFAULT '',
+    PRIMARY KEY (redaction_id, ordinal),
+    UNIQUE (redaction_id, ref),
+    CHECK ((kind = 'live') = (ref = '@live'))
+) STRICT;
+
 CREATE TABLE store_checks (
     id            TEXT    NOT NULL PRIMARY KEY CHECK (length(id) BETWEEN 5 AND 40),
     target        TEXT    NOT NULL CHECK (target IN ('blobs', 'backup')),
@@ -1562,7 +1617,7 @@ CREATE TABLE notification_deliveries (
 CREATE TABLE settings (
     scope_id      TEXT    NOT NULL,
     key           TEXT    NOT NULL CHECK (length(key) BETWEEN 1 AND 64),
-    value         TEXT    NOT NULL CHECK (length(value) <= 1024),
+    value         TEXT    NOT NULL CHECK (CASE WHEN key = 'ipAllowlist.installation' THEN length(CAST(value AS BLOB)) <= 4096 ELSE length(CAST(value AS BLOB)) <= 1024 END),
     updated_at_ms INTEGER NOT NULL,
     PRIMARY KEY (scope_id, key)
 ) STRICT;
@@ -1843,6 +1898,7 @@ CREATE TABLE unmanaged_scans (
     reason        TEXT    NOT NULL,
     scopes_json   TEXT    NOT NULL,
     counts_json   TEXT    NOT NULL,
+    report_key    TEXT    NOT NULL DEFAULT '',
     created_at_ms INTEGER NOT NULL,
     ended_at_ms   INTEGER NOT NULL,
     UNIQUE (namespace_id, seq)
@@ -1865,6 +1921,8 @@ CREATE INDEX inventory_unit_id ON inventory (unit_id);
 CREATE INDEX state_versions_workspace_id ON state_versions (workspace_id);
 
 CREATE INDEX state_versions_workspace_finalized ON state_versions (workspace_id, finalized_at_ms DESC);
+
+CREATE INDEX agent_sponsor_sponsor ON agent_sponsor (sponsor_id);
 
 CREATE UNIQUE INDEX principals_subject ON principals (subject) WHERE deleted_at_ms IS NULL;
 
@@ -1978,6 +2036,9 @@ CREATE INDEX jobs_open ON jobs (namespace_id, state)
     WHERE state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired');
 
 CREATE INDEX job_freezes_namespace ON job_freezes (namespace_id, starts_at_ms);
+
+CREATE UNIQUE INDEX job_freezes_one_open ON job_freezes (namespace_id)
+    WHERE ends_at_ms = 0;
 
 CREATE UNIQUE INDEX saved_views_owner_name ON saved_views (namespace_id, owner, name);
 
@@ -2113,3 +2174,19 @@ INSERT INTO access_token_policy (id, max_lifetime_ms, inactivity_ms, disable_tok
 INSERT INTO session_policy (id, idle_ms, max_length_ms, updated_at_ms, token_freshness_ms) VALUES (1, 900000, 43200000, 0, NULL);
 
 INSERT INTO audit_chain_state (id, state, changed_at_ms, changed_by, pending, entered_maintenance, log_replaced, migrating_at_ms) VALUES (1, 'on', 0, '', 0, 0, 0, 0);
+
+-- The install writes the housekeeping principals. The install step writes
+-- the grants on the installation for the purposes that act on the
+-- installation, with the install time and one audit entry for each grant.
+INSERT INTO principals (id, subject, display_name, kind, source, created_at_ms, updated_at_ms) VALUES
+    ('prn-housekeeping-agent-reaper', 'housekeeping:agent-reaper', 'housekeeping:agent-reaper', 'service', 'builtin', 0, 0),
+    ('prn-housekeeping-artifact-sweep', 'housekeeping:artifact-sweep', 'housekeeping:artifact-sweep', 'service', 'builtin', 0, 0),
+    ('prn-housekeeping-blob-sweep', 'housekeeping:blob-sweep', 'housekeeping:blob-sweep', 'service', 'builtin', 0, 0),
+    ('prn-housekeeping-checkpoint-sweep', 'housekeeping:checkpoint-sweep', 'housekeeping:checkpoint-sweep', 'service', 'builtin', 0, 0),
+    ('prn-housekeeping-history-retention', 'housekeeping:history-retention', 'housekeeping:history-retention', 'service', 'builtin', 0, 0),
+    ('prn-housekeeping-issuer-rotation', 'housekeeping:issuer-rotation', 'housekeeping:issuer-rotation', 'service', 'builtin', 0, 0),
+    ('prn-housekeeping-job-reconcile', 'housekeeping:job-reconcile', 'housekeeping:job-reconcile', 'service', 'builtin', 0, 0),
+    ('prn-housekeeping-name-lock-prune', 'housekeeping:name-lock-prune', 'housekeeping:name-lock-prune', 'service', 'builtin', 0, 0),
+    ('prn-housekeeping-saved-view-cleanup', 'housekeeping:saved-view-cleanup', 'housekeeping:saved-view-cleanup', 'service', 'builtin', 0, 0),
+    ('prn-housekeeping-temp-admin-expiry', 'housekeeping:temp-admin-expiry', 'housekeeping:temp-admin-expiry', 'service', 'builtin', 0, 0),
+    ('prn-housekeeping-token-sweep', 'housekeeping:token-sweep', 'housekeeping:token-sweep', 'service', 'builtin', 0, 0);

@@ -91,6 +91,8 @@ func retentionScenario(ctx context.Context, t *testing.T, env *e2e.Env) {
 	retentionStays(ctx, t, env)
 
 	retentionLonger(ctx, t, env, tag)
+
+	retentionAuditEntries(ctx, t, env)
 }
 
 // retentionShorter proves that a shorter period needs a fresh authentication.
@@ -148,4 +150,30 @@ func retentionLonger(ctx context.Context, t *testing.T, env *e2e.Env, tag string
 	if item := settingFor(t, doc, retentionKey); item.Value != float64(17520) || item.Source != "database" {
 		t.Fatalf("%s = %+v, want 17520 from the database", retentionKey, item)
 	}
+}
+
+// retentionAuditEntries runs the command of the docs page that reads the
+// entries: it lists the audit entries of the namespace of the records with
+// the token of the administrator. The entries of the changes of the setting
+// are in the scope @server, so the step reads them there and wants the entry
+// of one change that went through.
+func retentionAuditEntries(ctx context.Context, t *testing.T, env *e2e.Env) {
+	t.Helper()
+
+	if _, err := fetchAuditEntries(ctx, env, e2e.Namespace); err != nil {
+		t.Fatalf("list the audit entries of %s: %v", e2e.Namespace, err)
+	}
+
+	entries, err := fetchAuditEntries(ctx, env, "@server")
+	if err != nil {
+		t.Fatalf("list the audit entries of @server: %v", err)
+	}
+
+	for i := range entries {
+		if entries[i].Action == "server:manage-settings" && entries[i].Outcome == "success" {
+			return
+		}
+	}
+
+	t.Fatal("the audit log of @server holds no entry of a change of the settings")
 }

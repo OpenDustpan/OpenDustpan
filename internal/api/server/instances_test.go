@@ -75,6 +75,8 @@ func newInstanceHandler(
 		DenialLimiter:      nil,
 		Instances:          instances,
 		StoreChecks:        nil,
+		LockRecorder:       nil,
+		NamespaceRecorder:  nil,
 	})
 	if err != nil {
 		t.Fatalf("handler: %v", err)
@@ -99,7 +101,19 @@ func seedInstances(t *testing.T, st *sqlite.Store) {
 	}
 }
 
-// serverEntries returns the entries of the scope @server.
+// installEntryCount is the number of entries that a new store holds in the
+// server scope: one entry for each of the seven install grants.
+const installEntryCount = 7
+
+// installEntryActions is the action list of the install entries, in the
+// order that the test helpers print them, with the comma that ends the list.
+const installEntryActions = "server:manage-access,server:manage-access,server:manage-access," +
+	"server:manage-access,server:manage-access,server:manage-access,server:manage-access,"
+
+// serverEntries returns the entries of the server scope that come after the
+// install entries of a new store, newest first. It fails the test unless the
+// oldest installEntryCount entries are the install entries, so a missing or a
+// changed install entry is a failure and not a hidden row.
 func serverEntries(t *testing.T, st *sqlite.Store) []audit.Entry {
 	t.Helper()
 
@@ -108,7 +122,38 @@ func serverEntries(t *testing.T, st *sqlite.Store) []audit.Entry {
 		t.Fatalf("list server scope: %v", err)
 	}
 
-	return listing.Entries
+	return afterInstallEntries(t, listing.Entries)
+}
+
+// afterInstallEntries checks that the oldest installEntryCount entries of
+// entries (newest first) are the install entries, and returns the entries
+// that are newer.
+func afterInstallEntries(t *testing.T, entries []audit.Entry) []audit.Entry {
+	t.Helper()
+
+	if len(entries) < installEntryCount {
+		t.Fatalf("server entries = %d, want at least the %d install entries", len(entries), installEntryCount)
+	}
+
+	newer := len(entries) - installEntryCount
+	grants := make(map[string]bool, installEntryCount)
+
+	for i := range entries[newer:] {
+		e := entries[newer+i]
+		if e.Action != string(identity.ActionServerManageAccess) || e.Subject != "@server" ||
+			e.Kind != audit.KindChange || e.Outcome != audit.OutcomeSuccess || !strings.HasPrefix(e.Object, "grant:") ||
+			e.Reason != "housekeeping grants of the install" || e.Channel != audit.ChannelStartup {
+			t.Fatalf("entry %d of the server scope = %+v, want an install entry", newer+i, e)
+		}
+
+		if grants[e.Object] {
+			t.Fatalf("entry %d of the server scope names %s again, want seven distinct grants", newer+i, e.Object)
+		}
+
+		grants[e.Object] = true
+	}
+
+	return entries[:newer]
 }
 
 func TestListInstances(t *testing.T) {

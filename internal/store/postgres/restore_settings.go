@@ -30,7 +30,9 @@ func keepLiveSettings(ctx context.Context, tx pgx.Tx, live, staging string, keys
 	liveTable := pgIdent(live) + ".settings"
 
 	for _, key := range keys {
-		_, err := tx.Exec(ctx, "DELETE FROM "+stagedTable+" WHERE scope_id = $1 AND key = $2", serverScopeID, key)
+		_, err := statementOf(
+			"DELETE FROM "+stagedTable+" WHERE scope_id = $1 AND key = $2",
+		).exec(ctx, tx, serverScopeID, key)
 		if err != nil {
 			return fmt.Errorf("clear staged setting row %q: %w", key, backup.ErrExportRead)
 		}
@@ -38,7 +40,7 @@ func keepLiveSettings(ctx context.Context, tx pgx.Tx, live, staging string, keys
 		insert := "INSERT INTO " + stagedTable + " (scope_id, key, value, updated_at_ms) " +
 			"SELECT scope_id, key, value, updated_at_ms FROM " + liveTable + " WHERE scope_id = $1 AND key = $2"
 
-		if _, err = tx.Exec(ctx, insert, serverScopeID, key); err != nil {
+		if _, err = statementOf(insert).exec(ctx, tx, serverScopeID, key); err != nil {
 			return fmt.Errorf("keep setting row %q: %w", key, backup.ErrExportRead)
 		}
 	}
@@ -51,10 +53,10 @@ func keepLiveSettings(ctx context.Context, tx pgx.Tx, live, staging string, keys
 func swappedSettingText(ctx context.Context, tx pgx.Tx) (string, error) {
 	var value string
 
-	err := tx.QueryRow(
-		ctx, `SELECT value FROM settings WHERE scope_id = $1 AND key = $2`,
-		serverScopeID, backup.SettingRestoreAccessTables,
-	).Scan(&value)
+	err := statementOf(
+		`SELECT value FROM settings WHERE scope_id = $1 AND key = $2`,
+	).queryRow(ctx, tx, serverScopeID, backup.SettingRestoreAccessTables).
+		Scan(&value)
 
 	switch {
 	case err == nil:

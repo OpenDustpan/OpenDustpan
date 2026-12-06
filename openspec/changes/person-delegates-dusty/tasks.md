@@ -1,8 +1,8 @@
 ## 0. Confirm against the code first
 
 - [ ] 0.1 Confirm against the code first: read each fact of "What main already does" at its file, line and function on the current main, and record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
-- [ ] 0.2 BLOCKED by the open questions of the proposal. Do not start a task that names an open question until the owner's answer is a repository record (an ADR or an ADR amendment). Check: the pull request body lists each answer with its record.
-- [ ] 0.3 BLOCKED by the dependencies to be written: the model connect change that creates Dusty, and the change for the agent class of each catalog action. Check: each exists in `openspec/changes/` and is merged or has its code on main.
+- [ ] 0.2 BLOCKED(owner): blocked by the open questions of the proposal. Do not start a task that names an open question until the owner's answer is a repository record (an ADR or an ADR amendment). Check: the pull request body lists each answer with its record.
+- [ ] 0.3 BLOCKED by the change dusty-agent-principal-on-model-connect, and by the change for the agent class of each catalog action, which is still to be written. Check: each exists in `openspec/changes/` and is archived on main or has its code on main.
 
 ## 1. Failing tests first
 
@@ -35,4 +35,4 @@ Each scenario of the delta spec maps to one named test. Each test fails on main 
 
 - [ ] 4.1 Add the NEW e2e file `e2e/delegation_to_dusty_test.go` against the real binary over TLS on PostgreSQL: sign in to the console, create a delegation, list, read, renew and revoke it, and read the entries. The existing `e2e/delegation_test.go` tests the act-as right and stays as it is. BLOCKED by the model connect change for the agent principal. Check: the step passes in CI.
 - [ ] 4.2 Run the usability check of the delegation path from the docs page alone. Check: a person completes create, list, read, renew and revoke, and each error names the one command that helps.
-- [ ] 4.3 Run the full check suite. Check: `make check` with zero findings.
+- [ ] 4.3 Run the full check suite. Check: `make check` with zero findings. Confirmed by: CI (the agent runs the fast checks only).

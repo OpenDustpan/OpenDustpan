@@ -40,9 +40,11 @@ func plainSettingsError(err error) plainSettings {
 // plainSettingItem returns the effective item of the plain-connection
 // setting with the value.
 func plainSettingItem(value string) setting.Item {
-	for _, d := range plainconn.SettingDeclarations() {
+	declarations := plainconn.SettingDeclarations()
+	for i := range declarations {
+		d := &declarations[i]
 		if d.Key == plainconn.SettingAllowPlainConnections {
-			return setting.Effective(d, &value, nil)
+			return setting.Effective(*d, &value, nil)
 		}
 	}
 

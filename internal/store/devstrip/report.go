@@ -44,10 +44,10 @@ func (r *reporter) principals(ctx context.Context, q Querier, d Dialect) ([]stri
 
 	r.add(backup.RemovedPrincipals, total)
 
-	rows, err := q.Query(ctx, fmt.Sprintf(
+	rows, err := statementOf(fmt.Sprintf(
 		"SELECT id, subject FROM principals WHERE %s ORDER BY subject, id LIMIT %d",
 		d.matchSubject(), backup.MaxAuditedPrincipals,
-	))
+	)).query(ctx, q)
 	if err != nil {
 		return nil, fmt.Errorf("read the dev principals of the staging area: %w", backup.ErrExportRead)
 	}
@@ -105,7 +105,7 @@ func (r *reporter) class(ctx context.Context, q Querier, d Dialect, c class, ids
 		return nil
 	}
 
-	if _, err := q.Exec(ctx, "DELETE FROM "+c.table+" WHERE "+c.where(d)); err != nil {
+	if _, err := statementOf("DELETE FROM "+c.table+" WHERE "+c.where(d)).exec(ctx, q); err != nil {
 		return fmt.Errorf("remove dev rows of table %q: %w", c.table, backup.ErrExportRead)
 	}
 
@@ -125,9 +125,11 @@ func (r *reporter) perPrincipal(ctx context.Context, q Querier, d Dialect, c cla
 		return err
 	}
 
+	// Two classes can share one name (the record and the sponsor rows of an
+	// agent), so each count adds to the count of the name.
 	for i, id := range ids {
 		if n := counts[id]; n > 0 {
-			r.report.Principals[i].Counts[c.name] = n
+			r.report.Principals[i].Counts[c.name] += n
 		}
 	}
 
@@ -146,7 +148,7 @@ func (r *reporter) perPrincipal(ctx context.Context, q Querier, d Dialect, c cla
 	}
 
 	if other > 0 {
-		r.report.OtherCounts[c.name] = other
+		r.report.OtherCounts[c.name] += other
 	}
 
 	return nil
@@ -156,10 +158,9 @@ func (r *reporter) perPrincipal(ctx context.Context, q Querier, d Dialect, c cla
 func groupCounts(ctx context.Context, q Querier, c class, args []any) (map[string]int64, error) {
 	fail := fmt.Errorf("count dev rows of table %q: %w", c.table, backup.ErrExportRead)
 
-	rows, err := q.Query(ctx,
+	rows, err := statementOf(
 		"SELECT "+c.link+", COUNT(*) FROM "+c.table+" WHERE "+c.ofPrincipals(len(args))+" GROUP BY "+c.link,
-		args...,
-	)
+	).query(ctx, q, args...)
 	if err != nil {
 		return nil, fail
 	}
@@ -209,7 +210,7 @@ func (r *reporter) remove(ctx context.Context, q Querier, d Dialect) error {
 	}
 
 	for _, step := range steps {
-		n, err := q.Exec(ctx, "DELETE FROM "+step.table+" WHERE "+step.where)
+		n, err := statementOf("DELETE FROM "+step.table+" WHERE "+step.where).exec(ctx, q)
 		if err != nil {
 			return fmt.Errorf("remove dev rows of table %q: %w", step.table, backup.ErrExportRead)
 		}
@@ -222,32 +223,78 @@ func (r *reporter) remove(ctx context.Context, q Querier, d Dialect) error {
 	return nil
 }
 
-// dangling removes the rows that name a principal that the staging area does
-// not hold: grants, group memberships, sessions, access tokens,
-// preferences, trust rules, local users, session generations and passkeys. The
-// foreign keys of the staged data may be wrong already, so the strip does not
-// rely on them.
+// dangling removes the rows that name a principal that the strip removes:
+// grants, group memberships, sessions, access tokens, preferences, trust
+// rules, local users, session generations and passkeys. The foreign keys of
+// the staged data may be wrong already, so the strip does not rely on them.
+//
+// An agent stays only with its record and 1 to 5 sponsors that are persons.
+// The strip first removes each sponsor row that names a principal that goes
+// or a sponsor that is not a person, then the sponsor rows of each record
+// that goes, then each record that names a principal that goes, that names a
+// principal that is not of the kind agent, or that holds no sponsor, and then
+// each agent principal without its record. The steps between remove the
+// grants, the sessions, the access tokens and the other rows of that agent
+// principal, because a row that still names the principal can refuse its
+// delete. The stripped data then passes the staged check of the agent
+// records.
 func (r *reporter) dangling(ctx context.Context, q Querier) error {
-	const missing = "NOT IN (SELECT id FROM principals)"
+	// staying is the principal IDs that the strip keeps. An agent principal
+	// without its record goes, so the rows that name it are dangling.
+	const staying = `SELECT id FROM principals
+WHERE NOT (kind = 'agent' AND id NOT IN (SELECT principal_id FROM agent_record))`
+	const gone = "NOT IN (" + staying + ")"
 
 	for _, step := range []struct{ table, where string }{
 		{
-			table: "grants",
-			where: "subject_kind = 'principal' AND (subject_id " + missing +
-				" OR subject NOT IN (SELECT 'principal:' || id FROM principals))",
+			table: backup.TableAgentSponsor,
+			where: "principal_id " + gone + " OR sponsor_id " + gone + " OR added_by " + gone +
+				" OR sponsor_id NOT IN (SELECT id FROM principals WHERE kind = 'person')",
 		},
-		{table: "group_members", where: "principal_id " + missing},
-		{table: "sessions", where: "principal_id " + missing},
-		{table: "access_tokens", where: "principal_id " + missing},
-		{table: "person_preferences", where: "principal_id " + missing},
-		{table: "forge_account_links", where: "principal_id " + missing},
-		{table: "forge_link_requests", where: "principal_id " + missing},
-		{table: backup.TableTrustRules, where: "principal_id " + missing},
-		{table: backup.TableLocalUsers, where: "principal_id " + missing},
-		{table: backup.TableSessionGenerations, where: "principal_id " + missing},
-		{table: backup.TablePasskeys, where: "principal_id " + missing},
+		{
+			// The sponsor rows of a record that goes must go before the
+			// record: the foreign key of agent_sponsor to agent_record
+			// refuses the delete of a record that its sponsors still name.
+			table: backup.TableAgentSponsor,
+			where: "principal_id IN (SELECT principal_id FROM " + backup.TableAgentRecord +
+				" WHERE principal_id " + gone + " OR creator_id " + gone +
+				" OR principal_id NOT IN (SELECT id FROM principals WHERE kind = 'agent'))",
+		},
+		{
+			table: backup.TableAgentRecord,
+			where: "principal_id " + gone + " OR creator_id " + gone +
+				" OR principal_id NOT IN (SELECT id FROM principals WHERE kind = 'agent')" +
+				" OR principal_id NOT IN (SELECT principal_id FROM " + backup.TableAgentSponsor + ")",
+		},
+		{
+			table: backup.TableAgentSponsor,
+			where: "principal_id NOT IN (SELECT principal_id FROM " + backup.TableAgentRecord + ")",
+		},
+		{
+			table: "grants",
+			where: "subject_kind = 'principal' AND (subject_id " + gone +
+				" OR subject NOT IN (SELECT 'principal:' || id FROM (" + staying + ") AS staying_principal))",
+		},
+		{table: "group_members", where: "principal_id " + gone},
+		{table: "sessions", where: "principal_id " + gone},
+		{table: "access_tokens", where: "principal_id " + gone},
+		{table: "person_preferences", where: "principal_id " + gone},
+		{table: "forge_account_links", where: "principal_id " + gone},
+		{table: "forge_link_requests", where: "principal_id " + gone},
+		{table: backup.TableTrustRules, where: "principal_id " + gone},
+		{table: backup.TableLocalUsers, where: "principal_id " + gone},
+		{table: backup.TableSessionGenerations, where: "principal_id " + gone},
+		{table: backup.TablePasskeys, where: "principal_id " + gone},
+		{table: "job_tokens", where: "starter_id " + gone},
+		{
+			// The agent principal goes last: the steps above remove the rows
+			// that name it, because the delete of a principal that a foreign
+			// key still names fails.
+			table: "principals",
+			where: "kind = 'agent' AND id NOT IN (SELECT principal_id FROM " + backup.TableAgentRecord + ")",
+		},
 	} {
-		n, err := q.Exec(ctx, "DELETE FROM "+step.table+" WHERE "+step.where)
+		n, err := statementOf("DELETE FROM "+step.table+" WHERE "+step.where).exec(ctx, q)
 		if err != nil {
 			return fmt.Errorf("remove dangling rows of table %q: %w", step.table, backup.ErrExportRead)
 		}

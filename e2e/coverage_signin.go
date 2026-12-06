@@ -12,6 +12,7 @@ import (
 
 	serverapi "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/api/stategate"
+	"opendustpan.org/opendustpan/internal/cli"
 	"opendustpan.org/opendustpan/internal/devcode"
 	"opendustpan.org/opendustpan/internal/localusersvc"
 	"opendustpan.org/opendustpan/internal/mfasvc"
@@ -27,6 +28,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/session"
+	"opendustpan.org/opendustpan/pkg/setting"
 )
 
 // coverageSignInRoutes returns the sign-in rows of the installation route
@@ -34,6 +36,77 @@ import (
 // a principal store and a session store, so the table comes from a handler over
 // a temporary SQLite store.
 func coverageSignInRoutes(tb testing.TB) []RouteRef {
+	tb.Helper()
+
+	st := coverageStore(tb)
+	settings := coverageSettings(tb, st)
+	principals, sessions := coverageSignInServices(tb, st)
+	admin := coverageProviderAdmin(tb, st)
+
+	// A one-time code mounts the dev sign-in route, so the route table holds it.
+	code, _, err := devcode.Make(nil)
+	if err != nil {
+		tb.Fatalf("make dev sign-in code: %v", err)
+	}
+
+	handler, err := serverapi.NewHandler(&serverapi.Config{
+		ProxyRules:         nil,
+		FirstAdministrator: nil,
+		LocalUsers:         coverageLocalUsers(tb, st, principals, settings),
+		Preferences:        nil,
+		GitHostLinks:       nil,
+		Settings:           nil,
+		GitHost:            nil,
+		Idempotency:        nil,
+		Instances:          nil,
+		StoreChecks:        nil,
+		Workers:            nil,
+		TempAdmins:         nil,
+		Now:                nil,
+		Authenticator:      coverageAuthenticator{},
+		Authorizer:         coverageAuthorizer{},
+		Logger:             slog.New(slog.DiscardHandler),
+		Namespaces:         coverageNamespaces(tb),
+		Backups:            nil,
+		Restores:           nil,
+		Maintenance:        coverageMaintenance{},
+		Metrics:            coverageMetrics{},
+		Version:            "test",
+		Schema:             coverageSchema{},
+		Journal:            nil,
+		Principals:         principals,
+		Access:             nil,
+		Reach:              coverageReach(settings),
+		Tokens:             nil,
+		Audit:              coverageAuditStore{},
+		OnAuditFailure:     nil,
+		DeletedUnits:       nil,
+		AuditSinks:         nil,
+		AuditChain:         nil,
+		IPAllowlists:       nil,
+		Gates:              nil,
+		SessionPolicy:      nil,
+		Agent:              nil,
+		SignIn: coverageSignIn(
+			coverageSignInService(tb, st, principals, sessions), sessions, admin, code, coveragePasskeys(tb, st),
+		),
+		CheckpointEpochs:  nil,
+		Cursors:           nil,
+		InstallationKind:  installation.KindDev,
+		StateWriteGates:   stategate.Effective{Mode: "", Reason: "", Checked: nil, Unchecked: nil},
+		DenialLimiter:     nil,
+		LockRecorder:      nil,
+		NamespaceRecorder: nil,
+	})
+	if err != nil {
+		tb.Fatalf("server handler with the sign-in: %v", err)
+	}
+
+	return signInRows(handler)
+}
+
+// coverageStore opens a temporary SQLite store and closes it in a cleanup.
+func coverageStore(tb testing.TB) *sqlite.Store {
 	tb.Helper()
 
 	// The route coverage check runs in a cleanup, after the context of the
@@ -49,59 +122,21 @@ func coverageSignInRoutes(tb testing.TB) []RouteRef {
 		}
 	})
 
-	principals, sessions := coverageSignInServices(tb, st)
-	admin := coverageProviderAdmin(tb, st)
+	return st
+}
 
-	// A one-time code mounts the dev sign-in route, so the route table holds it.
-	code, _, err := devcode.Make(nil)
+// coverageSettings returns the settings reader over st, built as the server
+// builds it: the settings service over the setting store of st, with the
+// declarations of the installation.
+func coverageSettings(tb testing.TB, st *sqlite.Store) *setting.Service {
+	tb.Helper()
+
+	registry, err := setting.NewRegistry(cli.SettingDeclarations())
 	if err != nil {
-		tb.Fatalf("make dev sign-in code: %v", err)
+		tb.Fatalf("settings registry: %v", err)
 	}
 
-	handler, err := serverapi.NewHandler(&serverapi.Config{
-		ProxyRules: nil, FirstAdministrator: nil,
-		Agent:         nil,
-		LocalUsers:    coverageLocalUsers(tb, st, principals),
-		Preferences:   nil,
-		GitHostLinks:  nil,
-		Settings:      nil,
-		GitHost:       nil,
-		Idempotency:   nil,
-		Instances:     nil,
-		StoreChecks:   nil,
-		Workers:       nil,
-		TempAdmins:    nil,
-		Now:           nil,
-		Authenticator: coverageAuthenticator{},
-		Authorizer:    coverageAuthorizer{},
-		Logger:        slog.New(slog.DiscardHandler),
-		Namespaces:    coverageNamespaces(tb),
-		Backups:       nil,
-		Restores:      nil,
-		Maintenance:   coverageMaintenance{},
-		Metrics:       coverageMetrics{},
-		Version:       "test",
-		Schema:        coverageSchema{},
-		Journal:       nil,
-		Principals:    principals,
-		Access:        nil,
-		Reach:         coverageReach(),
-		Tokens:        nil, Audit: coverageAuditStore{}, OnAuditFailure: nil,
-		DeletedUnits: nil, AuditSinks: nil, AuditChain: nil,
-		IPAllowlists: nil, Gates: nil, SessionPolicy: nil,
-		SignIn: coverageSignIn(
-			coverageSignInService(tb, st, principals, sessions), sessions, admin, code, coveragePasskeys(tb, st),
-		),
-		CheckpointEpochs: nil, Cursors: nil,
-		InstallationKind: installation.KindDev,
-		StateWriteGates:  stategate.Effective{Mode: "", Reason: "", Checked: nil, Unchecked: nil},
-		DenialLimiter:    nil,
-	})
-	if err != nil {
-		tb.Fatalf("server handler with the sign-in: %v", err)
-	}
-
-	return signInRows(handler)
+	return setting.NewService(st.SettingStore(), registry, nil, nil, nil)
 }
 
 // coverageSignInServices returns the principal service and the session service
@@ -129,8 +164,11 @@ func coverageSignInServices(tb testing.TB, st *sqlite.Store) (*principal.Service
 }
 
 // coverageLocalUsers returns the local user service over st, so the route
-// table holds the local user routes and the password sign-in.
-func coverageLocalUsers(tb testing.TB, st *sqlite.Store, principals *principal.Service) *localusersvc.Service {
+// table holds the local user routes and the password sign-in. Its reach config
+// holds settings, the settings reader over st.
+func coverageLocalUsers(
+	tb testing.TB, st *sqlite.Store, principals *principal.Service, settings *setting.Service,
+) *localusersvc.Service {
 	tb.Helper()
 
 	budget, err := argon2id.NewBudget(localuser.DefaultHashMemoryBudgetKiB)
@@ -157,6 +195,7 @@ func coverageLocalUsers(tb testing.TB, st *sqlite.Store, principals *principal.S
 		SSO:         nil,
 		Reach: access.ReachConfig{
 			Grants: st, Roles: st, Callers: st, Principals: st, Collections: nil, Units: st,
+			Settings: settings,
 		},
 		Subjects: st,
 		Kind:     installation.KindDev,
@@ -179,7 +218,9 @@ func coveragePasskeys(tb testing.TB, st *sqlite.Store) *mfasvc.Service {
 		tb.Fatalf("relying party: %v", err)
 	}
 
-	svc, err := mfasvc.New(mfasvc.Config{Store: st, RP: rp, Audit: st, Now: nil, Log: nil})
+	svc, err := mfasvc.New(
+		mfasvc.Config{Store: st, RP: rp, Audit: st, Now: nil, Log: nil, Authorizer: nil, Reach: nil, FreshWindow: nil},
+	)
 	if err != nil {
 		tb.Fatalf("passkey service: %v", err)
 	}

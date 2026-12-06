@@ -81,7 +81,7 @@ func TestGateListObjectsDropsDeniedNamespaces(t *testing.T) {
 	t.Parallel()
 
 	f := newListFixture(t)
-	gate := ipallow.Gate{Next: scopeNext{scope: f.scope}, Rules: f.rules, Enabled: true, IncludeBootstrap: false}
+	gate := mustGate(t, scopeNext{scope: f.scope}, f.rules, enabledFunc(true), false)
 	ctx := ctxWithAddr(netip.MustParseAddr("192.0.2.10"))
 
 	got, err := gate.ListObjects(ctx, userPrincipal("alice"), identity.ActionUnitRead)
@@ -137,12 +137,7 @@ func TestGateListObjectsKeepsScope(t *testing.T) {
 			t.Parallel()
 
 			f := newListFixture(t)
-			gate := ipallow.Gate{
-				Next:             scopeNext{scope: f.scope},
-				Rules:            f.rules,
-				Enabled:          tc.enabled,
-				IncludeBootstrap: false,
-			}
+			gate := mustGate(t, scopeNext{scope: f.scope}, f.rules, enabledFunc(tc.enabled), false)
 
 			got, err := gate.ListObjects(ctxWithAddr(netip.MustParseAddr(tc.addr)), tc.p, identity.ActionUnitRead)
 			if err != nil {
@@ -164,7 +159,7 @@ func TestGateListObjectsFailsClosed(t *testing.T) {
 
 	f := newListFixture(t)
 	f.rules.errs["beta"] = errStoreDown
-	gate := ipallow.Gate{Next: scopeNext{scope: f.scope}, Rules: f.rules, Enabled: true, IncludeBootstrap: false}
+	gate := mustGate(t, scopeNext{scope: f.scope}, f.rules, enabledFunc(true), false)
 
 	_, err := gate.ListObjects(ctxWithAddr(netip.MustParseAddr("198.51.100.7")), userPrincipal("alice"),
 		identity.ActionUnitRead)
@@ -197,7 +192,7 @@ func TestGateListWithinAuthorize(t *testing.T) {
 		lists: map[namespace.Name]ipallow.List{"acme": mustList(t, []string{"198.51.100.0/24"})},
 		errs:  map[namespace.Name]error{},
 	}
-	gate := ipallow.Gate{Next: next, Rules: rules, Enabled: true, IncludeBootstrap: false}
+	gate := mustGate(t, next, rules, enabledFunc(true), false)
 
 	every := []identity.Object{
 		identity.NamespaceObject("acme"), identity.NamespaceObject("beta"), unitIn("acme"), unitIn("beta"),
@@ -216,9 +211,8 @@ type exactAll struct{ scopeNext }
 
 func (exactAll) ScopeExact() bool { return true }
 
-// TestGateScopeExact proves that the gate says its scope is exact only when
-// it is off and the scope of Next is exact: an enabled gate refuses objects
-// that a scope that covers every object holds.
+// TestGateScopeExact proves that the gate never says its scope is exact: the
+// switch is dynamic, so the gate cannot prove it is off.
 func TestGateScopeExact(t *testing.T) {
 	t.Parallel()
 
@@ -229,26 +223,22 @@ func TestGateScopeExact(t *testing.T) {
 	}{
 		{
 			name: "off over exact",
-			gate: ipallow.Gate{Next: identity.AdminOnly{}, Rules: nil, Enabled: false, IncludeBootstrap: false},
-			want: true,
+			gate: mustGate(t, identity.AdminOnly{}, nil, enabledFunc(false), false),
+			want: false,
 		},
 		{
 			name: "on over exact",
-			gate: ipallow.Gate{Next: identity.AdminOnly{}, Rules: nil, Enabled: true, IncludeBootstrap: false},
+			gate: mustGate(t, identity.AdminOnly{}, nil, enabledFunc(true), false),
 			want: false,
 		},
 		{
 			name: "off over no marker",
-			gate: ipallow.Gate{
-				Next: &fakeNext{calls: 0, err: nil}, Rules: nil, Enabled: false, IncludeBootstrap: false,
-			},
+			gate: mustGate(t, &fakeNext{calls: 0, err: nil}, nil, enabledFunc(false), false),
 			want: false,
 		},
 		{
 			name: "on over no marker",
-			gate: ipallow.Gate{
-				Next: &fakeNext{calls: 0, err: nil}, Rules: nil, Enabled: true, IncludeBootstrap: false,
-			},
+			gate: mustGate(t, &fakeNext{calls: 0, err: nil}, nil, enabledFunc(true), false),
 			want: false,
 		},
 	}
@@ -279,7 +269,7 @@ func TestGateExactScopeWithinAuthorize(t *testing.T) {
 
 	for _, enabled := range []bool{true, false} {
 		next := exactAll{scopeNext{scope: identity.Every()}}
-		gate := ipallow.Gate{Next: next, Rules: f.rules, Enabled: enabled, IncludeBootstrap: false}
+		gate := mustGate(t, next, f.rules, enabledFunc(enabled), false)
 
 		identitytest.CheckExactScope(
 			clientip.WithAddr(t.Context(), netip.MustParseAddr("192.0.2.10")),
@@ -347,9 +337,7 @@ func TestGateListObjectsEveryObjectLeavesOutRefused(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			gate := ipallow.Gate{
-				Next: scopeNext{scope: tc.next}, Rules: everyRules(t), Enabled: true, IncludeBootstrap: false,
-			}
+			gate := mustGate(t, scopeNext{scope: tc.next}, everyRules(t), enabledFunc(true), false)
 
 			got, err := gate.ListObjects(
 				ctxWithAddr(tc.addr),
@@ -398,7 +386,7 @@ func TestGateListObjectsEveryObjectInsideEveryList(t *testing.T) {
 
 	rules := everyRules(t)
 	rules.lists["beta"] = mustList(t, []string{"198.51.100.0/24"})
-	gate := ipallow.Gate{Next: scopeNext{scope: identity.Every()}, Rules: rules, Enabled: true, IncludeBootstrap: false}
+	gate := mustGate(t, scopeNext{scope: identity.Every()}, rules, enabledFunc(true), false)
 
 	got, err := gate.ListObjects(ctxWithAddr(netip.MustParseAddr("198.51.100.7")), adminPrincipal("ops-admin"),
 		identity.ActionNamespaceRead)
@@ -431,9 +419,7 @@ func TestGateListObjectsEveryObjectExempt(t *testing.T) {
 			t.Parallel()
 
 			rules := everyRules(t)
-			gate := ipallow.Gate{
-				Next: scopeNext{scope: identity.Every()}, Rules: rules, Enabled: tc.enabled, IncludeBootstrap: false,
-			}
+			gate := mustGate(t, scopeNext{scope: identity.Every()}, rules, enabledFunc(tc.enabled), false)
 
 			got, err := gate.ListObjects(ctxWithAddr(netip.MustParseAddr("192.0.2.10")), tc.p,
 				identity.ActionNamespaceRead)
@@ -488,9 +474,7 @@ func TestGateListObjectsEveryObjectFailsClosed(t *testing.T) {
 
 			rules := everyRules(t)
 			tc.prepare(rules)
-			gate := ipallow.Gate{
-				Next: scopeNext{scope: identity.Every()}, Rules: rules, Enabled: true, IncludeBootstrap: false,
-			}
+			gate := mustGate(t, scopeNext{scope: identity.Every()}, rules, enabledFunc(true), false)
 
 			got, err := gate.ListObjects(ctxWithAddr(netip.MustParseAddr("198.51.100.7")), adminPrincipal("ops-admin"),
 				identity.ActionNamespaceRead)
@@ -514,7 +498,7 @@ func TestGateListObjectsEveryObjectFiltersExplicitSets(t *testing.T) {
 
 	next := identity.Every()
 	next.Namespaces = []identity.Object{identity.NamespaceObject("acme"), identity.NamespaceObject("gamma")}
-	gate := ipallow.Gate{Next: scopeNext{scope: next}, Rules: everyRules(t), Enabled: true, IncludeBootstrap: false}
+	gate := mustGate(t, scopeNext{scope: next}, everyRules(t), enabledFunc(true), false)
 
 	got, err := gate.ListObjects(ctxWithAddr(netip.MustParseAddr("192.0.2.10")), userPrincipal("alice"),
 		identity.ActionNamespaceRead)
@@ -542,14 +526,7 @@ func TestGateEveryObjectListWithinAuthorize(t *testing.T) {
 		return obj
 	}
 
-	gate := ipallow.Gate{
-		Next: exactAll{
-			scopeNext{scope: identity.Every()},
-		},
-		Rules:            everyRules(t),
-		Enabled:          true,
-		IncludeBootstrap: false,
-	}
+	gate := mustGate(t, exactAll{scopeNext{scope: identity.Every()}}, everyRules(t), enabledFunc(true), false)
 	every := []identity.Object{
 		identity.NamespaceObject("acme"), identity.NamespaceObject("beta"), identity.NamespaceObject("gamma"),
 		unitIn("acme"), unitIn("beta"), unitIn("gamma"), identity.CollectionObject("beta", "web"),

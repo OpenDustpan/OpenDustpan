@@ -19,6 +19,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/jobtoken"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/mfa"
+	"opendustpan.org/opendustpan/pkg/mfa/mfatest"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/stack"
@@ -1078,7 +1079,7 @@ func disableBreakGlassForRestore(t *testing.T, s breakGlassRestoreStore, id stri
 }
 
 // seedWorkingBreakGlass stores a working break-glass account.
-func seedWorkingBreakGlass(t *testing.T, s breakGlassRestoreStore, id string) {
+func seedWorkingBreakGlass(t *testing.T, s breakGlassSeeder, id string) {
 	t.Helper()
 
 	ctx := t.Context()
@@ -1096,7 +1097,7 @@ func seedWorkingBreakGlass(t *testing.T, s breakGlassRestoreStore, id string) {
 	passkey := mfa.Passkey{
 		CreatedAt: now(), LastUsedAt: time.Time{}, SuspendedAt: time.Time{},
 		ID: "pky-" + id, PersonID: id, Name: "key-" + id,
-		CredentialID: []byte("credential-" + id), PublicKey: []byte("public-key-" + id),
+		CredentialID: []byte("credential-" + id), PublicKey: mfatest.ValidPublicKey(),
 		Transports: nil, AAGUID: [16]byte{}, SignCount: 0, BackupEligible: false,
 	}
 

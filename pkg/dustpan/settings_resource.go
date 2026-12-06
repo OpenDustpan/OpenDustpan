@@ -26,6 +26,7 @@ func drainPeriodDeclaration(period time.Duration) setting.Declaration {
 		Doc: "The time between the stop signal and the start of the shutdown. In it, GET /health/ready " +
 			"answers 503 and the server serves all other requests, so a load balancer takes the instance " +
 			"out of its pool.",
+		Limit: 0,
 	}
 }
 
@@ -47,9 +48,9 @@ func retentionCheck(value string) error {
 // decisionRecordRetentionDeclaration returns the declaration of the retention
 // period of the decision records, in whole hours. The default "0" keeps the
 // records forever. The setting prunes decision records only and never an audit
-// entry. No job reads it yet, so the setting alone deletes nothing. A change
-// to a shorter period, or from keep-forever to a period, needs a fresh
-// authentication, because it deletes evidence sooner.
+// entry. A server with a durable store prunes the records about once an hour.
+// A change to a shorter period, or from keep-forever to a period, needs a
+// fresh authentication, because it deletes evidence sooner.
 func decisionRecordRetentionDeclaration() setting.Declaration {
 	return setting.Declaration{
 		Key: gate.RetentionKey, Level: setting.LevelInstallation, Kind: setting.KindInt, Default: "0",
@@ -59,8 +60,9 @@ func decisionRecordRetentionDeclaration() setting.Declaration {
 		Check:           retentionCheck,
 		ReducesSecurity: gate.RetentionReducesSecurity,
 		Doc: fmt.Sprintf("The hours that the server keeps decision records, from %d to %d. 0 keeps decision "+
-			"records forever. The setting never deletes an audit entry. No job deletes decision records yet.",
-			gate.MinRetentionHours, gate.MaxRetentionHours),
+			"records forever. The setting never deletes an audit entry. A server with a durable store deletes "+
+			"the expired decision records about once an hour.", gate.MinRetentionHours, gate.MaxRetentionHours),
+		Limit: 0,
 	}
 }
 
@@ -72,7 +74,20 @@ func settingDeclarations(cfg *settings) []setting.Declaration {
 
 	out := make([]setting.Declaration, 0, len(cfg.settingsConfig.declarations)+len(allowlist))
 	out = append(out, cfg.settingsConfig.declarations...)
-	out = append(out, allowlist...)
+
+	// The declarations that the caller gave may hold the allowlist settings
+	// already (the command does). A key that two declarations share is an error,
+	// so a declaration of the allowlist that the caller gave is not added again.
+	given := make(map[string]bool, len(out))
+	for i := range out {
+		given[out[i].Key] = true
+	}
+
+	for i := range allowlist {
+		if !given[allowlist[i].Key] {
+			out = append(out, allowlist[i])
+		}
+	}
 
 	out = append(out, decisionRecordRetentionDeclaration(), drainPeriodDeclaration(cfg.drainPeriod),
 		setting.FreshAuthEnabledDeclaration())
@@ -132,7 +147,7 @@ func newSettingService(cfg *settings, namespaces setting.Namespaces) *setting.Se
 		return nil
 	}
 
-	return setting.NewService(cfg.settingsConfig.store, registry, cfg.settingsConfig.static, namespaces, cfg.now)
+	return setting.NewService(cfg.settingsConfig.store, registry, ipAllowlistStatic(cfg), namespaces, cfg.now)
 }
 
 // restoreAccessSettingStaticReader returns the reader that says whether the

@@ -318,29 +318,69 @@ func checkLimiterEntries(t *testing.T, st chainStore) {
 func checkLimiterScopes(t *testing.T, st chainStore) {
 	t.Helper()
 
-	var aggregate, flushed, missing bool
+	var seen limiterScan
 
 	for _, scope := range []namespace.Name{"acme", audit.ServerScope} {
-		list, err := st.List(t.Context(), scope, audit.Page{Size: 100, Before: 0})
-		if err != nil {
-			t.Fatalf("list %s: %v", scope, err)
-		}
-
-		for i := range list.Entries {
-			e := list.Entries[i]
-			if e.Outcome != audit.OutcomeDenied {
-				t.Fatalf("entry %+v has the outcome %q, want denied", e, e.Outcome)
-			}
-
-			aggregate = aggregate || e.Action == "denials:suppressed"
-			flushed = flushed || strings.Contains(e.Reason, "further refusals in the last window")
-			missing = missing || strings.Contains(e.Reason, "does not exist")
-		}
+		seen.add(t, st, scope)
 	}
 
-	if !aggregate || !flushed || !missing {
-		t.Fatalf("aggregate = %v, flush = %v, missing namespace = %v, want all true", aggregate, flushed, missing)
+	if seen.installEntries != installGrantCount {
+		t.Fatalf("install entries = %d, want %d", seen.installEntries, installGrantCount)
 	}
+
+	if !seen.aggregate || !seen.flushed || !seen.missing {
+		t.Fatalf("aggregate = %v, flush = %v, missing namespace = %v, want all true",
+			seen.aggregate, seen.flushed, seen.missing)
+	}
+}
+
+// limiterScan collects what the scopes hold: the denial entries of the flood
+// limit and the install entries.
+type limiterScan struct {
+	aggregate, flushed, missing bool
+	installEntries              int
+}
+
+// add reads the entries of one scope. A new store holds the seven entries of
+// the install grants in the installation scope. Each one is counted as an
+// install entry. Every other entry must be a denial.
+func (l *limiterScan) add(t *testing.T, st chainStore, scope namespace.Name) {
+	t.Helper()
+
+	list, err := st.List(t.Context(), scope, audit.Page{Size: 100, Before: 0})
+	if err != nil {
+		t.Fatalf("list %s: %v", scope, err)
+	}
+
+	for i := range list.Entries {
+		e := list.Entries[i]
+
+		if isInstallGrantEntry(e) {
+			l.installEntries++
+
+			continue
+		}
+
+		if e.Outcome != audit.OutcomeDenied {
+			t.Fatalf("entry %+v has the outcome %q, want denied", e, e.Outcome)
+		}
+
+		l.aggregate = l.aggregate || e.Action == "denials:suppressed"
+		l.flushed = l.flushed || strings.Contains(e.Reason, "further refusals in the last window")
+		l.missing = l.missing || strings.Contains(e.Reason, "does not exist")
+	}
+}
+
+// installGrantCount is the number of grants, and of entries in the
+// installation scope, that the install of a new store writes.
+const installGrantCount = 7
+
+// isInstallGrantEntry reports whether e is the entry that the install of a
+// new store writes for a grant on the installation.
+func isInstallGrantEntry(e audit.Entry) bool {
+	return e.Namespace == audit.ServerScope && e.Action == string(identity.ActionServerManageAccess) &&
+		e.Subject == "@server" && e.Kind == audit.KindChange && e.Outcome == audit.OutcomeSuccess &&
+		strings.HasPrefix(e.Object, "grant:")
 }
 
 // TestRunFlushesDenialCountsAtShutdown proves Run writes the counts that the

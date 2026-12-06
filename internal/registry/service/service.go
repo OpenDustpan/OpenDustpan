@@ -26,6 +26,7 @@ import (
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -78,8 +79,8 @@ type Namespaces interface {
 	GetNamespace(ctx context.Context, name namespace.Name) (namespace.Namespace, error)
 }
 
-// Config holds the dependencies of a Service. Every field except Now and
-// Limits is required.
+// Config holds the dependencies of a Service. Every field except Now,
+// DenialLimiter and the limits is required.
 type Config struct {
 	Store      registry.Store
 	Keys       registry.KeyStore
@@ -87,8 +88,19 @@ type Config struct {
 	Inspector  registry.KeyInspector
 	Blobs      blob.Store
 	Namespaces Namespaces
+	// Authorizer is required: it checks the registry read action of each plugin
+	// download and the registry publish action of each plugin publish at the
+	// point of use.
+	Authorizer Authorizer
 	// Audit is required: it records the refused publishes.
 	Audit Auditor
+	// ServerAudit is required: it records the refusals that name no namespace
+	// record, in the installation scope.
+	ServerAudit audit.ServerStore
+	// DenialLimiter bounds the installation-scope entries of the refusals that
+	// a caller can repeat. The server passes the limiter that its HTTP adapters
+	// share. Nil means a limiter with the default bounds of package denylimit.
+	DenialLimiter *denylimit.Limiter
 	// Logger is required: it logs a refused publish whose audit entry could not be written.
 	Logger *slog.Logger
 	// OnAuditFailure is required: it runs once for each refused publish whose audit entry
@@ -101,11 +113,35 @@ type Config struct {
 	MaxReleaseBytes int64
 	// MaxModuleArchiveBytes overrides DefaultMaxModuleArchiveBytes when above zero.
 	MaxModuleArchiveBytes int64
+	// MaxPluginSpools bounds the plugin downloads that hold a spool file at the
+	// same time, server-wide. Zero means DefaultMaxPluginSpools. New refuses a
+	// negative value.
+	MaxPluginSpools int
 }
+
+// DefaultMaxPluginSpools is the default bound of the plugin downloads that hold
+// a spool file at the same time. A spool holds up to DefaultMaxArchiveBytes.
+const DefaultMaxPluginSpools = 8
+
+// errNegativeSpools reports a config with a negative MaxPluginSpools.
+var errNegativeSpools = errors.New(
+	"the plugin spool bound must not be negative: set --max-plugin-spools (DUSTPAN_MAX_PLUGIN_SPOOLS) to 0 or more",
+)
 
 // Auditor appends the entries of refused publishes. audit.Store satisfies it.
 type Auditor interface {
 	Append(ctx context.Context, fence namespace.Fence, e audit.Entry) (audit.Entry, error)
+}
+
+// Authorizer decides whether a principal may act on an object.
+// identity.Authorizer satisfies it. The service asks it for the registry read
+// action before each read of a plugin archive, and for the registry publish
+// action before each plugin publish, so a caller that skips the check of its
+// own route still cannot read or publish without the action.
+type Authorizer interface {
+	// Authorize returns nil if allowed and an error wrapping identity.ErrDenied
+	// otherwise.
+	Authorize(ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object) error
 }
 
 // Service implements the use cases of the registry.
@@ -116,44 +152,62 @@ type Service struct {
 	inspector  registry.KeyInspector
 	blobs      blob.Store
 	namespaces Namespaces
+	authorizer Authorizer
 	auditor    Auditor
+	// server writes the entries of the installation scope.
+	server audit.ServerStore
+	// limiter bounds the entries of the refusals that a caller can repeat in
+	// the installation scope.
+	limiter    *denylimit.Limiter
 	logger     *slog.Logger
 	onAudit    func()
 	now        func() time.Time
 	maxFile    int64
 	maxRelease int64
 	maxModule  int64
+	// spoolBlob copies and checks the blob of a plugin download. New sets it to
+	// checkedSpool; a test of the package replaces it to reach the spool guard
+	// of StreamPluginArchive.
+	spoolBlob func(ctx context.Context, c *Caller, req PluginRequest, dl *pluginDownload) (*spoolFile, string, error)
+	// spools bounds the plugin downloads that hold a spool file at the same
+	// time, server-wide.
+	spools *spoolGate
+	// spoolDir is the directory of the plugin spool files. It is empty in
+	// production, which means the temporary directory of the system. A test of
+	// the package sets it to check that no spool file keeps a name.
+	spoolDir string
 }
 
 // checkConfig returns ErrMissingDependency for the first port of cfg that is nil.
 func checkConfig(cfg Config) error {
-	missing := ""
-
-	switch {
-	case cfg.Store == nil:
-		missing = "store"
-	case cfg.Keys == nil:
-		missing = "key store"
-	case cfg.Verifier == nil:
-		missing = "signature verifier"
-	case cfg.Inspector == nil:
-		missing = "key inspector"
-	case cfg.Blobs == nil:
-		missing = "blob store"
-	case cfg.Namespaces == nil:
-		missing = "namespaces"
-	case cfg.Audit == nil:
-		missing = "audit"
-	case cfg.Logger == nil:
-		missing = "logger"
-	case cfg.OnAuditFailure == nil:
-		missing = "audit failure hook"
-	default:
-		// Every port is set: missing stays empty.
+	ports := []struct {
+		name string
+		set  bool
+	}{
+		{"store", cfg.Store != nil},
+		{"key store", cfg.Keys != nil},
+		{"signature verifier", cfg.Verifier != nil},
+		{"key inspector", cfg.Inspector != nil},
+		{"blob store", cfg.Blobs != nil},
+		{"namespaces", cfg.Namespaces != nil},
+		{"authorizer", cfg.Authorizer != nil},
+		{"audit", cfg.Audit != nil},
+		{"server audit", cfg.ServerAudit != nil},
+		{"logger", cfg.Logger != nil},
+		{"audit failure hook", cfg.OnAuditFailure != nil},
 	}
 
-	if missing != "" {
-		return fmt.Errorf("%w: %s", ErrMissingDependency, missing)
+	for _, p := range ports {
+		if !p.set {
+			return fmt.Errorf("%w: %s", ErrMissingDependency, p.name)
+		}
+	}
+
+	// Defense in depth: the start check of the server refuses a negative
+	// --max-plugin-spools too. This check stays so that a new caller of New
+	// cannot make a gate with no slot. It does not rely on the start check.
+	if cfg.MaxPluginSpools < 0 {
+		return errNegativeSpools
 	}
 
 	return nil
@@ -166,14 +220,37 @@ func New(cfg Config) (*Service, error) {
 	}
 
 	s := &Service{
-		store: cfg.Store, keys: cfg.Keys, verifier: cfg.Verifier, inspector: cfg.Inspector, blobs: cfg.Blobs,
-		namespaces: cfg.Namespaces, auditor: cfg.Audit, logger: cfg.Logger, onAudit: cfg.OnAuditFailure,
-		now: cfg.Now, maxFile: cfg.MaxArchiveBytes,
-		maxRelease: cfg.MaxReleaseBytes, maxModule: cfg.MaxModuleArchiveBytes,
+		store:      cfg.Store,
+		keys:       cfg.Keys,
+		verifier:   cfg.Verifier,
+		inspector:  cfg.Inspector,
+		blobs:      cfg.Blobs,
+		namespaces: cfg.Namespaces,
+		authorizer: cfg.Authorizer,
+		auditor:    cfg.Audit,
+		server:     cfg.ServerAudit,
+		limiter:    cfg.DenialLimiter,
+		logger:     cfg.Logger,
+		onAudit:    cfg.OnAuditFailure,
+		now:        cfg.Now,
+		maxFile:    cfg.MaxArchiveBytes,
+		maxRelease: cfg.MaxReleaseBytes,
+		maxModule:  cfg.MaxModuleArchiveBytes,
+		spoolBlob:  nil,
+		spools:     newSpoolGate(cfg.MaxPluginSpools),
+		spoolDir:   "",
 	}
+
+	s.spoolBlob = s.checkedSpool
 
 	if s.now == nil {
 		s.now = time.Now
+	}
+
+	if s.limiter == nil {
+		s.limiter = denylimit.New(denylimit.Config{
+			Window: 0, MaxKeys: 0, MaxFlush: 0, MaxKeysPerPrincipal: 0, Now: s.now,
+		})
 	}
 
 	if s.maxFile <= 0 {

@@ -20,7 +20,7 @@ import (
 // byte. This check stays so that a changed backup cannot bring in a value that
 // one of those layers refuses; it does not rely on any of them.
 func checkStagedStackTags(ctx context.Context, pool pgQuerier, staging string) error {
-	rows, err := pool.Query(ctx, "SELECT stack_id, name, value FROM "+stagingTable(staging, "stack_tags"))
+	rows, err := statementOf("SELECT stack_id, name, value FROM "+stagingTable(staging, "stack_tags")).query(ctx, pool)
 	if err != nil {
 		return fmt.Errorf("read staged stack tags: %w", backup.ErrExportRead)
 	}

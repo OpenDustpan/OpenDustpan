@@ -62,7 +62,7 @@ p.kind, p.namespace,
 COALESCE(p.deleted_at_ms, 0), p.id IS NOT NULL
 FROM trust_rules AS r LEFT JOIN principals AS p ON p.id = r.principal_id`
 
-	rows, queryErr := conn.QueryContext(ctx, query)
+	rows, queryErr := statementOf(query).query(ctx, conn)
 	if queryErr != nil {
 		return fmt.Errorf("read staged trust rules: %w", backup.ErrExportRead)
 	}
@@ -170,7 +170,7 @@ func checkStagedTrustBundles(
 // readStagedTrustBundles reads the staged trust bundles by ID. A bundle
 // with a revision below 1 makes the backup corrupt.
 func readStagedTrustBundles(ctx context.Context, conn *sql.DB) (map[string]stagedTrustBundle, error) {
-	rows, err := conn.QueryContext(ctx, `SELECT id, namespace, active_version, revision FROM trust_bundles`)
+	rows, err := statementOf(`SELECT id, namespace, active_version, revision FROM trust_bundles`).query(ctx, conn)
 	if err != nil {
 		return nil, fmt.Errorf("read staged trust bundles: %w", backup.ErrExportRead)
 	}
@@ -215,9 +215,9 @@ func readStagedTrustBundles(ctx context.Context, conn *sql.DB) (map[string]stage
 func readStagedTrustVersions(
 	ctx context.Context, conn *sql.DB, bundles map[string]stagedTrustBundle, restoreAt time.Time,
 ) error {
-	rows, err := conn.QueryContext(
-		ctx, `SELECT bundle_id, version, pem FROM trust_bundle_versions ORDER BY bundle_id, version`,
-	)
+	rows, err := statementOf(
+		`SELECT bundle_id, version, pem FROM trust_bundle_versions ORDER BY bundle_id, version`,
+	).query(ctx, conn)
 	if err != nil {
 		return fmt.Errorf("read staged trust bundle versions: %w", backup.ErrExportRead)
 	}

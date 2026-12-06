@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -259,6 +260,11 @@ func TestStoreLostWhenDatabaseIsReadOnly(t *testing.T) {
 		t.Fatalf("CheckWritable before the change = %t, %v, want true and no error", ok, err)
 	}
 
+	// Open several sessions at once, so that the pool holds more idle sessions
+	// than the calls below use: the check at the end then meets a session that
+	// the test ended, in each run and not only under load.
+	warmPool(t, s)
+
 	makeDatabaseReadOnly(t, schemaURL)
 	terminateSessions(t.Context(), t, base, app)
 
@@ -276,9 +282,71 @@ func TestStoreLostWhenDatabaseIsReadOnly(t *testing.T) {
 
 	checkAPIAnswers503(t, err)
 
-	if ok, checkErr := s.CheckWritable(t.Context()); checkErr != nil || ok {
-		t.Fatalf("CheckWritable on a read-only database = %t, %v, want false and no error", ok, checkErr)
+	waitForReadOnlyAnswer(t, s)
+}
+
+// warmReads is the number of reads that warmPool runs at the same time.
+const warmReads = 16
+
+// warmPool runs warmReads reads of the store at the same time, so that the pool
+// opens several sessions and keeps them idle.
+func warmPool(t *testing.T, s *postgres.Store) {
+	t.Helper()
+
+	var wg sync.WaitGroup
+
+	for range warmReads {
+		wg.Go(func() {
+			// The answer does not matter: the read only needs a session.
+			if _, err := s.GetNamespace(t.Context(), "acme"); err != nil && !errors.Is(err, namespace.ErrNotFound) {
+				t.Errorf("warm read: %v", err)
+			}
+		})
 	}
+
+	wg.Wait()
+}
+
+// idleSessionBound is the most calls of CheckWritable that the test makes
+// while the pool still holds a session that the test ended. The pool holds no
+// more sessions than this, and each call that meets one drops it.
+const idleSessionBound = 32
+
+// waitForReadOnlyAnswer checks that CheckWritable answers false with no error
+// on a read-only database. The pool may still hold an idle session that the
+// test ended: it does not know that the session is dead until a call uses it.
+// A call that gets such a session answers namespace.ErrUnavailable and drops
+// it, so the test repeats the call until the pool holds none. Any other error,
+// and a true answer, fail the test at once. The answer after the last dead
+// session is the one that the test proves: false, with no error, and the same
+// answer again.
+func waitForReadOnlyAnswer(t *testing.T, s *postgres.Store) {
+	t.Helper()
+
+	for range idleSessionBound {
+		ok, err := s.CheckWritable(t.Context())
+
+		switch {
+		case ok:
+			t.Fatalf("CheckWritable on a read-only database = true, %v, want false", err)
+		case err == nil:
+			// The pool holds no ended session now: the answer must stay the same.
+			if again, againErr := s.CheckWritable(t.Context()); again || againErr != nil {
+				t.Fatalf("CheckWritable again = %t, %v, want false and no error", again, againErr)
+			}
+
+			return
+		case !errors.Is(err, namespace.ErrUnavailable):
+			t.Fatalf(
+				"CheckWritable on a read-only database: err = %v, want false and no error, or namespace.ErrUnavailable",
+				err,
+			)
+		default:
+			// A session that the test ended: the call dropped it. Try again.
+		}
+	}
+
+	t.Fatalf("CheckWritable still failed after %d calls: want false and no error", idleSessionBound)
 }
 
 // TestOpenRefusesReadOnlySessionWithReadWriteAttribute proves that the store

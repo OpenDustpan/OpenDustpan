@@ -44,7 +44,7 @@ func checkStagedBreakGlassReviews(ctx context.Context, pool pgQuerier, staging s
 		"r.version, n.id IS NOT NULL FROM " + stagingTable(staging, "break_glass_reviews") +
 		" AS r LEFT JOIN " + stagingTable(staging, "namespaces") + " AS n ON n.name = r.use_scope"
 
-	rows, err := pool.Query(ctx, query)
+	rows, err := statementOf(query).query(ctx, pool)
 	if err != nil {
 		return fmt.Errorf("read staged break-glass reviews: %w", backup.ErrExportRead)
 	}

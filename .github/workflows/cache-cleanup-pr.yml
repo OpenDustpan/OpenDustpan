@@ -1,0 +1,49 @@
+# Removes the cache entries of a pull request when it closes (merged or not).
+# Only the runs of that pull request can read them, so they are of no use
+# after the close. cache-watch.yml removes the entries that a run saved after
+# this workflow, and GitHub removes an entry after 7 days with no use.
+#
+# The trigger is pull_request. GitHub blocks pull_request_target in public
+# repositories by default. Only collaborators can open a pull request here, so
+# the branch of each pull request is in this repository and its token can
+# remove cache entries. The token of a pull request from a fork can only read:
+# for such a pull request this workflow fails, and the sweep of
+# cache-watch.yml removes the entries. This workflow checks out no code and
+# runs no code of the pull request. It uses only the number of the pull
+# request, through the environment.
+#
+# cancel-closed-pr.yml stays a workflow of its own: its concurrency group must
+# be the group of ci.yml, and this workflow must not cancel CI or be canceled
+# by it.
+name: cache-cleanup-pr
+
+on:
+  pull_request:
+    types: [ closed ]
+
+permissions:
+  actions: write
+
+jobs:
+  remove:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - name: Remove the cache entries of the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]] || { echo "::error::the pull request number is not a number"; exit 1; }
+          ref="refs/pull/$PR_NUMBER/merge"
+          gh cache list --ref "$ref" --limit 1000 --json key,sizeInBytes \
+            --jq '.[] | "\(.sizeInBytes / 1048576 | floor) MiB  \(.key)"' > "$RUNNER_TEMP/entries.txt"
+          gh cache delete --all --ref "$ref" --succeed-on-no-caches
+          {
+            echo "### Removed the cache entries of $ref"
+            echo '```'
+            cat "$RUNNER_TEMP/entries.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -131,7 +131,7 @@ func (s *Store) readOneAccessTable(
 	query := "SELECT " + strings.Join(columns, ", ") + // #nosec G202 // Constant names from the portable spec.
 		` FROM "` + spec.Table + `"`
 
-	rows, err := s.conn.QueryContext(ctx, query)
+	rows, err := statementOf(query).query(ctx, s.conn)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read live access table %q: %w", spec.Table, backup.ErrExportRead)
 	}
@@ -246,7 +246,7 @@ func readStagedNamespacesAndUnits(ctx context.Context, path string) (stagedRefs,
 // stringSet returns the distinct text values of a one-column query over the
 // staged what. A failure maps to ErrExportRead without driver text.
 func stringSet(ctx context.Context, conn *sql.DB, what, query string) (map[string]bool, error) {
-	rows, err := conn.QueryContext(ctx, query)
+	rows, err := statementOf(query).query(ctx, conn)
 	if err != nil {
 		return nil, fmt.Errorf("read staged %s: %w", what, backup.ErrExportRead)
 	}
@@ -438,7 +438,7 @@ func overwriteStagedAccessTables(
 
 	for _, table := range keepClearTables() {
 		clearQuery := `DELETE FROM "` + table + `"` // #nosec G202 // Table names are the fixed access tables.
-		if _, err := tx.ExecContext(ctx, clearQuery); err != nil {
+		if _, err := statementOf(clearQuery).exec(ctx, tx); err != nil {
 			return fmt.Errorf("clear staged access table %q: %w", table, backup.ErrExportRead)
 		}
 	}
@@ -591,7 +591,7 @@ func deleteExtraPrincipals(
 
 		deleteQuery := `DELETE FROM "` + backup.TablePrincipals +
 			`" WHERE "id" = ?` // #nosec G202 // Table name is the fixed principals table.
-		if _, err := tx.ExecContext(ctx, deleteQuery, id); err != nil {
+		if _, err := statementOf(deleteQuery).exec(ctx, tx, id); err != nil {
 			return fmt.Errorf("clear extra staged principal: %w", backup.ErrExportRead)
 		}
 	}
@@ -615,7 +615,7 @@ func livePrincipalIDs(live accessRows, byID int) map[string]bool {
 // stagedIDs returns the IDs of the staged table.
 func stagedIDs(ctx context.Context, tx *sql.Tx, table string) (map[string]bool, error) {
 	selectQuery := `SELECT "id" FROM "` + table + `"` // #nosec G202 // Table name is a fixed access table.
-	rows, err := tx.QueryContext(ctx, selectQuery)
+	rows, err := statementOf(selectQuery).query(ctx, tx)
 	if err != nil {
 		return nil, fmt.Errorf("read staged access table %q: %w", table, backup.ErrExportRead)
 	}
@@ -670,7 +670,7 @@ func updateStagedRow(ctx context.Context, tx *sql.Tx, update stagedRowUpdate) er
 
 	updateQuery := `UPDATE "` + update.table + `" SET ` + strings.Join(sets, ", ") +
 		` WHERE "id" = ?` // #nosec G202 // Table name is a fixed access table.
-	if _, err := tx.ExecContext(ctx, updateQuery, args...); err != nil {
+	if _, err := statementOf(updateQuery).exec(ctx, tx, args...); err != nil {
 		return fmt.Errorf("keep staged access table %q: %w", update.table, backup.ErrExportRead)
 	}
 
@@ -701,7 +701,7 @@ func insertStagedRows(
 
 		insertQuery := `INSERT INTO "` + table + `" (` + strings.Join(columns, ", ") + `) VALUES ` +
 			strings.Join(groups, ", ") // #nosec G202 // Table and column names come from the portable spec.
-		if _, err := tx.ExecContext(ctx, insertQuery, args...); err != nil {
+		if _, err := statementOf(insertQuery).exec(ctx, tx, args...); err != nil {
 			// A live row that names a namespace the backup does not hold breaks a
 			// foreign key: the backup names data that is not in the current
 			// access tables.
@@ -768,7 +768,7 @@ func checkStagedForeignKeys(ctx context.Context, path string) error {
 		_ = conn.Close() //nolint:errcheck // Best-effort close of the check handle.
 	}()
 
-	rows, err := conn.QueryContext(ctx, `PRAGMA foreign_key_check`)
+	rows, err := statementOf(`PRAGMA foreign_key_check`).query(ctx, conn)
 	if err != nil {
 		return fmt.Errorf("check kept access tables: %w", backup.ErrExportRead)
 	}

@@ -37,7 +37,7 @@ func checkStagedUnitSettings(ctx context.Context, pool pgQuerier, staging string
 	query := "SELECT s.unit_id, n.name, s.version, s.body FROM " + stagingTable(staging, "unit_settings") +
 		" AS s LEFT JOIN " + stagingTable(staging, "namespaces") + " AS n ON n.id = s.namespace_id"
 
-	rows, err := pool.Query(ctx, query)
+	rows, err := statementOf(query).query(ctx, pool)
 	if err != nil {
 		return fmt.Errorf("read staged unit settings: %w", backup.ErrExportRead)
 	}
@@ -80,7 +80,7 @@ func checkStagedUnitDefaults(ctx context.Context, pool pgQuerier, staging string
 	query := "SELECT n.name, d.pool, d.version FROM " + stagingTable(staging, "unit_defaults") +
 		" AS d LEFT JOIN " + stagingTable(staging, "namespaces") + " AS n ON n.id = d.namespace_id"
 
-	rows, err := pool.Query(ctx, query)
+	rows, err := statementOf(query).query(ctx, pool)
 	if err != nil {
 		return fmt.Errorf("read staged unit defaults: %w", backup.ErrExportRead)
 	}

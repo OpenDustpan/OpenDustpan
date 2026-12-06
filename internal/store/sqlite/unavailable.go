@@ -104,21 +104,11 @@ var errDriverShape = errors.New("the sqlite driver does not implement the forwar
 type guardedConn struct{ inner innerConn }
 
 func (c *guardedConn) Prepare(query string) (driver.Stmt, error) {
-	return c.PrepareContext(context.Background(), query)
+	return c.prepareNamed(context.Background(), query)
 }
 
 func (c *guardedConn) PrepareContext(ctx context.Context, query string) (driver.Stmt, error) {
-	st, err := c.inner.PrepareContext(ctx, query)
-	if err != nil {
-		return nil, translate(err)
-	}
-
-	inner, ok := st.(innerStmt)
-	if !ok {
-		return nil, errDriverShape
-	}
-
-	return &guardedStmt{inner: inner}, nil
+	return c.prepareNamed(ctx, query)
 }
 
 func (c *guardedConn) Close() error { return translate(c.inner.Close()) }
@@ -142,7 +132,7 @@ func (c *guardedConn) BeginTx(ctx context.Context, opts driver.TxOptions) (drive
 func (c *guardedConn) ExecContext(
 	ctx context.Context, query string, args []driver.NamedValue,
 ) (driver.Result, error) {
-	res, err := c.inner.ExecContext(ctx, query, args)
+	res, err := forwardConnExec(ctx, c.inner, query, args)
 
 	return res, translate(err)
 }
@@ -150,7 +140,7 @@ func (c *guardedConn) ExecContext(
 func (c *guardedConn) QueryContext(
 	ctx context.Context, query string, args []driver.NamedValue,
 ) (driver.Rows, error) {
-	rows, err := c.inner.QueryContext(ctx, query, args)
+	rows, err := forwardConnQuery(ctx, c.inner, query, args)
 	if err != nil {
 		return nil, translate(err)
 	}
@@ -166,6 +156,20 @@ func (c *guardedConn) ResetSession(ctx context.Context) error {
 
 func (c *guardedConn) IsValid() bool { return c.inner.IsValid() }
 
+func (c *guardedConn) prepareNamed(ctx context.Context, query string) (driver.Stmt, error) {
+	st, err := forwardConnPrepare(ctx, c.inner, query)
+	if err != nil {
+		return nil, translate(err)
+	}
+
+	inner, ok := st.(innerStmt)
+	if !ok {
+		return nil, errDriverShape
+	}
+
+	return &guardedStmt{inner: inner}, nil
+}
+
 type guardedTx struct{ inner driver.Tx }
 
 func (t guardedTx) Commit() error   { return translate(t.inner.Commit()) }
@@ -177,21 +181,29 @@ func (s *guardedStmt) Close() error  { return translate(s.inner.Close()) }
 func (s *guardedStmt) NumInput() int { return s.inner.NumInput() }
 
 func (s *guardedStmt) Exec(args []driver.Value) (driver.Result, error) {
-	return s.ExecContext(context.Background(), namedValues(args))
+	return s.execNamed(context.Background(), namedValues(args))
 }
 
 func (s *guardedStmt) Query(args []driver.Value) (driver.Rows, error) {
-	return s.QueryContext(context.Background(), namedValues(args))
+	return s.queryNamed(context.Background(), namedValues(args))
 }
 
 func (s *guardedStmt) ExecContext(ctx context.Context, args []driver.NamedValue) (driver.Result, error) {
-	res, err := s.inner.ExecContext(ctx, args)
+	return s.execNamed(ctx, args)
+}
+
+func (s *guardedStmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
+	return s.queryNamed(ctx, args)
+}
+
+func (s *guardedStmt) execNamed(ctx context.Context, args []driver.NamedValue) (driver.Result, error) {
+	res, err := forwardStmtExec(ctx, s.inner, args)
 
 	return res, translate(err)
 }
 
-func (s *guardedStmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
-	rows, err := s.inner.QueryContext(ctx, args)
+func (s *guardedStmt) queryNamed(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
+	rows, err := forwardStmtQuery(ctx, s.inner, args)
 	if err != nil {
 		return nil, translate(err)
 	}

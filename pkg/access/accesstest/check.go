@@ -15,7 +15,12 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
+
+// errNotReachReads is the error of a store whose reads of a grant check do
+// not implement access.ReachReads.
+var errNotReachReads = errors.New("the reads of a grant check do not implement ReachReads")
 
 // errCheck is the error of a check that refuses its write.
 var errCheck = errors.New("check refused the write")
@@ -38,9 +43,14 @@ func checkCases() []struct {
 		{name: "a grant that its check refuses changes nothing", test: testGrantCheckRefuses},
 		{name: "a role update that its check refuses changes nothing", test: testRoleCheckRefuses},
 		{name: "a revoke that its check refuses changes nothing", test: testRevokeCheckRefuses},
+		{
+			name: "a revoke check reads the source of a builtin holder in the write",
+			test: testRevokeCheckReadsBuiltinHolder,
+		},
 		{name: "a grant check reads the current grants, roles and subjects", test: testGrantCheckReads},
 		{name: "a role check reads where the role is granted", test: testRoleCheckReads},
 		{name: "a grant check reads the collection of a unit", test: testCheckReadsUnitCollection},
+		{name: "a grant check reads the reach inputs in the write", test: testGrantCheckReadsReach},
 		{name: "a grant check reads no subject of a disabled principal", test: testCheckReadsNoDisabledSubject},
 	}
 }
@@ -103,11 +113,72 @@ func testRevokeCheckRefuses(t *testing.T, s access.Store) {
 	}
 }
 
+// builtinHolderReads reads the record of a grant holder in the transaction
+// of a write. Both SQL adapters meet it.
+type builtinHolderReads interface {
+	GetPrincipal(ctx context.Context, id string) (principal.Principal, error)
+}
+
+// testRevokeCheckReadsBuiltinHolder checks that the check of a revoke reads
+// the record of a holder of the source builtin in the transaction of the
+// write: the check allows the revoke only when the read answers that source.
+func testRevokeCheckReadsBuiltinHolder(t *testing.T, s access.Store) {
+	t.Helper()
+
+	ps, ok := s.(principal.Store)
+	if !ok {
+		t.Skip("the store keeps no principals")
+	}
+
+	ctx := t.Context()
+	id := "prn-builtin-check"
+
+	err := ps.CreatePrincipal(ctx, principal.Principal{
+		CreatedAt: at(0), UpdatedAt: at(0), DisabledAt: time.Time{}, ID: id,
+		Subject: "housekeeping:check", DisplayName: "housekeeping:check", Kind: principal.KindService,
+		Source: principal.SourceBuiltin, Namespace: "", GroupCount: 0, BreakGlass: false,
+	}, entry())
+	if err != nil {
+		t.Fatalf("create builtin principal: %v", err)
+	}
+
+	g := newGrant("grt-builtin-check", principalSubject(id), access.RoleViewer, identity.ServerObject())
+
+	if err := createGrant(t, s, g, entry()); err != nil {
+		t.Fatalf("create grant: %v", err)
+	}
+
+	check := func(ctx context.Context, r access.GrantReads) error {
+		reader, ok := r.(builtinHolderReads)
+		if !ok {
+			return errCheck
+		}
+
+		p, err := reader.GetPrincipal(ctx, id)
+		if err != nil {
+			return err
+		}
+
+		if p.Source != principal.SourceBuiltin {
+			return errCheck
+		}
+
+		return nil
+	}
+
+	if err := s.RevokeGrant(ctx, g.ID, fenceOf(t, s, ""), entry(), check); err != nil {
+		t.Fatalf("revoke with a check that reads the source of the builtin holder: %v", err)
+	}
+
+	if _, err := s.GetGrant(ctx, g.ID); !errors.Is(err, access.ErrNotFound) {
+		t.Fatalf("grant after the revoke = %v, want ErrNotFound", err)
+	}
+}
+
 // testRoleCheckRefuses checks that a role update whose check fails keeps
 // the role as it was and returns the error of the check.
 func testRoleCheckRefuses(t *testing.T, s access.Store) {
 	t.Helper()
-
 	ctx := t.Context()
 	before := newRole("rol-1", "Deployer", identity.ActionUnitRead)
 	mustCreateRole(t, s, before)
@@ -972,4 +1043,217 @@ func testCheckSeesMove(t *testing.T, a, b access.Store) {
 	if !errors.Is(err, access.ErrUnitMoved) {
 		t.Fatalf("grant after a move of the unit: err = %v, want ErrUnitMoved", err)
 	}
+}
+
+// testGrantCheckReadsReach checks that the reads of a grant check answer the
+// reach inputs: a principal by subject, the principals of a namespace, the
+// objects and IDs of units and the ID of a collection.
+func testGrantCheckReadsReach(t *testing.T, s access.Store) {
+	t.Helper()
+
+	ps, isPrincipals := s.(principal.Store)
+	if !isPrincipals {
+		t.Skip("the store keeps no principals")
+	}
+
+	seedCaller(t, ps)
+	seedReachInventory(t, s, ps)
+
+	ran := false
+	check := func(ctx context.Context, r access.GrantReads) error {
+		ran = true
+
+		rr, ok := r.(access.ReachReads)
+		if !ok {
+			return fmt.Errorf("%w: %T", errNotReachReads, r)
+		}
+
+		return assertReachReads(ctx, t, rr)
+	}
+
+	g := newGrant("grt-reach", principalSubject("prn-a"), access.RoleViewer, identity.ServerObject())
+	if err := s.CreateGrant(t.Context(), g, fenceOf(t, s, ""), entry(), check); err != nil {
+		t.Fatalf("grant with a reach check: %v", err)
+	}
+
+	if !ran {
+		t.Fatal("the store did not run the check of the grant")
+	}
+}
+
+// assertReachReads checks each ReachReads method of rr on the data of
+// seedCaller and on objects that do not exist.
+func assertReachReads(ctx context.Context, t *testing.T, rr access.ReachReads) error {
+	t.Helper()
+
+	if err := assertPrincipalReads(ctx, rr); err != nil {
+		return err
+	}
+
+	if err := assertUnitReads(ctx, rr); err != nil {
+		return err
+	}
+
+	return assertSeededReads(ctx, rr)
+}
+
+// seedReachInventory stores what the reach reads must find: the stack web/prod
+// (ID stk-web) in the collection blue (ID col-1), the OpenTofu workspace live
+// (ID ws-live) and one service principal that belongs to the namespace acme.
+// A store without collections, workspaces or principals skips the test.
+func seedReachInventory(t *testing.T, s access.Store, ps principal.Store) {
+	t.Helper()
+
+	ws, ok := any(s).(interface {
+		CreateWorkspace(ctx context.Context, w workspace.Workspace, fence namespace.Fence) error
+	})
+	if !ok {
+		t.Skip("the store keeps no workspaces")
+	}
+
+	seedCollections(t, s)
+	mustCreateWorkspace(t, s, ws, "live", "ws-live")
+
+	svc := principal.Principal{
+		CreatedAt: at(0), UpdatedAt: at(0), ID: "prn-ns", Subject: "ns-bot", DisplayName: "",
+		Kind: principal.KindService, Source: principal.SourceLocal, Namespace: "acme", GroupCount: 0,
+		BreakGlass: false, DisabledAt: time.Time{},
+	}
+	fence := fenceOf(t, s, "acme")
+	if err := ps.CreateNamespacePrincipal(t.Context(), svc, fence, scoped(entry(), "acme")); err != nil {
+		t.Fatalf("create namespace principal: %v", err)
+	}
+}
+
+// errSeededRead marks a reach read that did not find what seedReachInventory
+// stored.
+var errSeededRead = errors.New("reach read does not match the stored data")
+
+// assertSeededReads checks the unit, collection and principal reads of rr on
+// the data of seedReachInventory: each read must find what is stored. A read
+// that answers none, or the wrong row, fails here.
+func assertSeededReads(ctx context.Context, rr access.ReachReads) error {
+	if err := assertSeededUnits(ctx, rr); err != nil {
+		return err
+	}
+
+	if err := assertSeededCollections(ctx, rr); err != nil {
+		return err
+	}
+
+	q := principal.Query{After: "", Low: "", High: "", Limit: 10, InstallationOnly: false}
+
+	page, total, err := rr.ListNamespacePrincipals(ctx, "acme", q)
+	if err != nil || len(page) != 1 || total != 1 || page[0].ID != "prn-ns" {
+		return fmt.Errorf(
+			"%w: principals of acme = %d of %d, %w; want only prn-ns", errSeededRead, len(page), total, err,
+		)
+	}
+
+	return nil
+}
+
+// assertSeededUnits checks the unit reads of rr on the seeded data.
+func assertSeededUnits(ctx context.Context, rr access.ReachReads) error {
+	web, err := identity.UnitObject("pulumi", "acme", "web/prod")
+	if err != nil {
+		return fmt.Errorf("build unit: %w", err)
+	}
+
+	objects, err := rr.UnitObjects(ctx, []string{"stk-web", "ws-live"})
+	if err != nil || len(objects) != 2 {
+		return fmt.Errorf("%w: objects of two units = %v, %w; want 2", errSeededRead, objects, err)
+	}
+
+	for id, want := range map[string]string{"stk-web": "pulumi:acme/web/prod", "ws-live": "opentofu:acme/live"} {
+		if got := objects[id].WithUnitID("").String(); got != want {
+			return fmt.Errorf("%w: object of unit %s = %q, want %q", errSeededRead, id, got, want)
+		}
+	}
+
+	if id, found, idErr := rr.UnitID(ctx, web); idErr != nil || !found || id != "stk-web" {
+		return fmt.Errorf("%w: unit ID of web/prod = %q %t, %w; want stk-web", errSeededRead, id, found, idErr)
+	}
+
+	if name, found, colErr := rr.CollectionOf(ctx, web); colErr != nil || !found || name != "blue" {
+		return fmt.Errorf("%w: collection of web/prod = %q %t, %w; want blue", errSeededRead, name, found, colErr)
+	}
+
+	return nil
+}
+
+// assertSeededCollections checks the collection reads of rr on the seeded data.
+func assertSeededCollections(ctx context.Context, rr access.ReachReads) error {
+	blue := identity.CollectionObject("acme", "blue")
+	if id, found, err := rr.CollectionID(ctx, blue); err != nil || !found || id != "col-1" {
+		return fmt.Errorf("%w: ID of collection blue = %q %t, %w; want col-1", errSeededRead, id, found, err)
+	}
+
+	return nil
+}
+
+// assertPrincipalReads checks the principal reads of rr.
+func assertPrincipalReads(ctx context.Context, rr access.ReachReads) error {
+	got, err := rr.GetPrincipalBySubject(ctx, "alice")
+	if err != nil || got.ID != "prn-a" {
+		return fmt.Errorf("principal by subject alice = %q, %w; want prn-a", got.ID, err)
+	}
+
+	if _, err = rr.GetPrincipalBySubject(ctx, "nobody"); !errors.Is(err, principal.ErrNotFound) {
+		return fmt.Errorf("principal by subject nobody: err = %w, want ErrNotFound", err)
+	}
+
+	q := principal.Query{After: "", Low: "", High: "", Limit: 10, InstallationOnly: false}
+
+	page, total, err := rr.ListNamespacePrincipals(ctx, "no-such-namespace", q)
+	if err != nil || len(page) != 0 || total != 0 {
+		return fmt.Errorf("principals of an empty namespace = %d of %d, %w; want none", len(page), total, err)
+	}
+
+	if _, _, err = rr.ListNamespacePrincipals(ctx, "", q); !errors.Is(err, principal.ErrInvalid) {
+		return fmt.Errorf("principals of no namespace: err = %w, want ErrInvalid", err)
+	}
+
+	return nil
+}
+
+// assertUnitReads checks the unit and collection reads of rr on objects that
+// do not exist.
+func assertUnitReads(ctx context.Context, rr access.ReachReads) error {
+	objects, err := rr.UnitObjects(ctx, []string{"stk-missing", "wsp-missing"})
+	if err != nil || len(objects) != 0 {
+		return fmt.Errorf("objects of missing units = %v, %w; want none", objects, err)
+	}
+
+	unit, err := identity.UnitObject("pulumi", "no-such-namespace", "proj/missing")
+	if err != nil {
+		return fmt.Errorf("build unit: %w", err)
+	}
+
+	reads := []struct {
+		read func() (string, bool, error)
+		name string
+	}{
+		{
+			name: "unit ID of a missing unit",
+			read: func() (string, bool, error) { return rr.UnitID(ctx, unit) },
+		},
+		{
+			name: "collection of a missing unit",
+			read: func() (string, bool, error) { return rr.CollectionOf(ctx, unit) },
+		},
+		{
+			name: "collection ID of a missing collection",
+			read: func() (string, bool, error) {
+				return rr.CollectionID(ctx, identity.CollectionObject("no-such-namespace", "missing"))
+			},
+		},
+	}
+	for _, r := range reads {
+		if id, found, readErr := r.read(); readErr != nil || found || id != "" {
+			return fmt.Errorf("%s = %q %v, %w; want none", r.name, id, found, readErr)
+		}
+	}
+
+	return nil
 }

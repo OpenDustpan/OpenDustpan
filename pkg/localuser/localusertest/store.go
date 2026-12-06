@@ -463,6 +463,12 @@ func testCreateNotPerson(t *testing.T, s Store) {
 	err := s.CreateUser(t.Context(), newUser("lus-1", "prn-svc", "svc"), entry("local-user:lus-1", at(1)))
 	wantErr(t, "create a user of a service principal", err, principal.ErrNotFound)
 
+	// An agent principal has no password: the store refuses a user for it.
+	mustPrincipal(t, s, "prn-agent", principal.AgentSubject, principal.KindAgent)
+
+	err = s.CreateUser(t.Context(), newUser("lus-3", "prn-agent", "agent"), entry("local-user:lus-3", at(1)))
+	wantErr(t, "create a user of an agent principal", err, principal.ErrNotFound)
+
 	err = s.CreateUser(t.Context(), newUser("lus-2", "prn-missing", "ghost"), entry("local-user:lus-2", at(1)))
 	wantErr(t, "create a user of a missing principal", err, principal.ErrNotFound)
 	wantEntries(t, s, "local-user:", 0)

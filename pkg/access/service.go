@@ -121,6 +121,9 @@ type Service struct {
 	bootstrap  []string
 	settings   Settings
 	limits     LimitGroups
+	// holder reads the holder of a grant in the transaction of a write,
+	// when the Service runs in one. Nil reads the directory.
+	holder principalReader
 }
 
 // NewService returns a Service. Store, Directory, Namespaces and Authorizer
@@ -158,6 +161,7 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 		bootstrap:  slices.Clone(cfg.BootstrapAdmins),
 		settings:   cfg.Settings,
 		limits:     cfg.LimitGroups,
+		holder:     nil,
 	}, nil
 }
 
@@ -366,12 +370,23 @@ func (s *Service) Grant(ctx context.Context, e audit.Entry, granter identity.Pri
 		return Grant{}, err
 	}
 
-	// Defense in depth: the check of the actions of granter runs again in
-	// the transaction of the write. The reach of the principal is read
-	// here, before the write: the reach reads the grants, the roles, the
-	// callers and the principals of the whole installation.
+	// Defense in depth: this reach check runs before the write transaction.
+	// The same cover check runs again in the write transaction in
+	// grantCheck. It stays here so a non-covering caller is refused before
+	// the write takes a lock, and it does not rely on the check in the
+	// transaction. The reach of the principal is read here, before the
+	// write: the reach reads the grants, the roles, the callers and the
+	// principals of the whole installation.
 	if reachErr := s.checkPrincipalReach(ctx, granter, in.Object, role); reachErr != nil {
 		return Grant{}, reachErr
+	}
+
+	if escErr := s.checkEscalation(ctx, granter, in.Object, role); escErr != nil {
+		return Grant{}, escErr
+	}
+
+	if agentErr := s.checkGranteeNotAgent(ctx, e, in.Subject, role); agentErr != nil {
+		return Grant{}, agentErr
 	}
 
 	chain, err := s.authz.chain(ctx, in.Object)
@@ -398,6 +413,72 @@ func (s *Service) Grant(ctx context.Context, e audit.Entry, granter identity.Pri
 	}
 
 	return g, nil
+}
+
+// ConnectGrantCheck returns the check that the connect store runs for the
+// ceiling grant g of an agent in the transaction of the connect write: the
+// role of g, as it is in that transaction, goes on the object of g and is
+// not protected, and granter still holds the action that the connect needs on
+// that object: server:manage-agent on the installation, and the
+// manage-access action of the object on any other object. It reads the chain
+// of the object of g before the write. It meets the grant checks port of the
+// agent service.
+func (s *Service) ConnectGrantCheck(ctx context.Context, granter identity.Principal, g Grant) (GrantCheck, error) {
+	chain, err := s.authz.chain(ctx, g.Object)
+	if err != nil {
+		return nil, err
+	}
+
+	return func(ctx context.Context, reads GrantReads) error {
+		w, ctx := s.within(ctx, reads, g.Object, chain)
+
+		r, err := w.GetRole(ctx, g.Role)
+		if err != nil {
+			return err
+		}
+
+		// Defense in depth: checkRoleOn refuses an unknown kind too. This
+		// check stays so that a new case in checkRoleOn cannot let an object
+		// of no known kind take a ceiling grant.
+		kind, ok := KindOf(g.Object)
+		if !ok {
+			return fmt.Errorf("%w: the object %q takes no ceiling grant of an agent", ErrInvalid, g.Object.String())
+		}
+
+		if err := checkRoleOn(kind, r); err != nil {
+			return err
+		}
+
+		// Defense in depth: NewConnectWrite accepts the two ceiling roles
+		// only, and Grant refuses a protected role for an agent. This check
+		// stays so that a role that changes to hold a sensitive action, or a
+		// caller that skips the constructor, cannot give the agent that role.
+		if IsProtectedRole(r) {
+			return fmt.Errorf(
+				"%w: the role %q is protected; an agent holds its ceiling grants only",
+				ErrInvalid, r.ID,
+			)
+		}
+
+		// Defense in depth: the connect service authorizes granter for the
+		// same action before it builds the write. This check stays so that a
+		// grant that a revoke made stale, or a caller that skips the service,
+		// cannot give the agent a role on an object that granter cannot
+		// manage.
+		return w.authz.Authorize(ctx, granter, connectGrantAction(kind), g.Object)
+	}, nil
+}
+
+// connectGrantAction returns the action that the granter of a ceiling grant
+// of an agent holds on an object of kind: server:manage-agent on the
+// installation, and the manage-access action of the object on any other
+// object.
+func connectGrantAction(kind ObjectKind) identity.Action {
+	if kind == ObjectInstallation {
+		return identity.ActionServerManageAgent
+	}
+
+	return manageAccessAction(kind)
 }
 
 // GetGrant returns the current grant with the ID id, or ErrNotFound.
@@ -532,6 +613,17 @@ func (s *Service) ListGrants(ctx context.Context, obj identity.Object, req PageR
 	return out, nil
 }
 
+// GrantsOf returns the current grants of subject, on every object. A read
+// takes no audit entry.
+func (s *Service) GrantsOf(ctx context.Context, subject Subject) ([]Grant, error) {
+	grants, err := s.store.GrantsOf(ctx, subject)
+	if err != nil {
+		return nil, fmt.Errorf("read grants of %s: %w", subject.String(), err)
+	}
+
+	return grants, nil
+}
+
 // grantFilters checks the holder and role filters of req and sets them on
 // q.
 func grantFilters(q *GrantQuery, req PageRequest) error {
@@ -593,10 +685,38 @@ func grantQuery(req PageRequest) (GrantQuery, error) {
 	return q, nil
 }
 
-// CreateNamespace stores ns with the entry e. When creator is a stored
-// principal, it stores the grant of the namespace-admin role on ns to
-// creator in the same transaction. The bootstrap admin token has no stored
-// principal: it already holds every action, so it gets no grant.
+// housekeepingGrantCreator is the creator of the housekeeping grants of a new
+// namespace: the server itself.
+const housekeepingGrantCreator = "@server"
+
+// housekeepingNamespaceGrants returns the grants of the housekeeping
+// principals that act inside a namespace, on ns. The creator of each grant is
+// the server and its time is the creation time of the namespace. newID makes
+// the ID of each grant. The store writes the audit entry of each grant.
+func housekeepingNamespaceGrants(newID func(prefix string) string, ns namespace.Namespace) []Grant {
+	var grants []Grant
+
+	for _, p := range principal.HousekeepingPurposes() {
+		if !p.ActsInsideNamespace() {
+			continue
+		}
+
+		grants = append(grants, Grant{
+			CreatedAt: ns.CreatedAt, Condition: nil, Object: identity.NamespaceObject(ns.Name),
+			ID: newID(grantIDPrefix), Role: p.NamespaceRole(), CreatedBy: housekeepingGrantCreator,
+			Subject: Subject{Kind: SubjectPrincipal, ID: p.ID()},
+		})
+	}
+
+	return grants
+}
+
+// CreateNamespace stores ns with the entry e. It stores the grants of the
+// housekeeping principals that act inside a namespace on ns in the same
+// transaction. When creator is a stored principal, it stores the grant of the
+// namespace-admin role on ns to creator too. The bootstrap admin token has no
+// stored principal: it already holds every action, so it gets no creator
+// grant.
 func (s *Service) CreateNamespace(
 	ctx context.Context,
 	e audit.Entry,
@@ -605,12 +725,12 @@ func (s *Service) CreateNamespace(
 ) (*Grant, error) {
 	record, err := s.directory.GetPrincipalBySubject(ctx, creator.Subject)
 
+	grants := housekeepingNamespaceGrants(s.newID, ns)
+
 	switch {
 	case errors.Is(err, principal.ErrNotFound) && creator.Admin:
-		var none Grant // A grant with no ID stores the namespace alone.
-
 		entry := change(e, s.Now(), "namespace:"+ns.Name.String())
-		if createErr := s.store.CreateNamespaceWithGrant(ctx, ns, none, entry); createErr != nil {
+		if createErr := s.store.CreateNamespaceWithGrants(ctx, ns, grants, entry); createErr != nil {
 			return nil, fmt.Errorf("create namespace %q: %w", ns.Name, createErr)
 		}
 
@@ -624,8 +744,11 @@ func (s *Service) CreateNamespace(
 		Role: RoleNamespaceAdmin, CreatedBy: creator.Subject,
 		Subject: Subject{Kind: SubjectPrincipal, ID: record.ID},
 	}
+	creatorEntry := change(e, g.CreatedAt, GrantRef(g))
 
-	if err := s.store.CreateNamespaceWithGrant(ctx, ns, g, change(e, g.CreatedAt, GrantRef(g))); err != nil {
+	grants = append([]Grant{g}, grants...)
+
+	if err := s.store.CreateNamespaceWithGrants(ctx, ns, grants, creatorEntry); err != nil {
 		return nil, fmt.Errorf("create namespace %q: %w", ns.Name, err)
 	}
 
@@ -967,6 +1090,59 @@ func (s *Service) isSiteAdministrator(ctx context.Context, caller identity.Princ
 	}
 
 	return true, nil
+}
+
+// checkGranteeNotAgent refuses a protected role for a grantee of the kind
+// agent, and writes its denied entry. The caller runs it after the granter
+// is authorized, so a caller without the right learns nothing about the
+// kind of the grantee.
+//
+// Defense in depth: the connect transaction refuses a protected role for the
+// kind agent too, in its grant check. This check stays so that a caller that
+// skips the connect cannot give Dusty a role above its ceiling: an agent
+// holds its ceiling grants only.
+func (s *Service) checkGranteeNotAgent(ctx context.Context, e audit.Entry, subject Subject, role Role) error {
+	if subject.Kind != SubjectPrincipal || !IsProtectedRole(role) {
+		return nil
+	}
+
+	p, err := s.directory.GetPrincipal(ctx, subject.ID)
+	if err != nil {
+		// Fail closed: a grantee that cannot be read may be an agent.
+		return s.refuseAgentGrant(ctx, e, role.ID, "the grantee of a protected role cannot be read",
+			fmt.Errorf("grant subject %s: %w", subject.String(), err))
+	}
+
+	if p.Kind == principal.KindAgent {
+		return s.refuseAgentGrant(ctx, e, role.ID, "a protected role is not for an agent", fmt.Errorf(
+			"%w: the role %q is protected; an agent holds its ceiling grants only",
+			ErrInvalid, role.ID,
+		))
+	}
+
+	return nil
+}
+
+// refuseAgentGrant appends one entry of the outcome denied for the refused
+// grant of the protected role roleID, with the cause, in the scope of the
+// installation, and returns err. The refusal changes no record, so the entry
+// is the only write. The entry holds no value of the input. A failed append
+// joins its error to err.
+func (s *Service) refuseAgentGrant(ctx context.Context, e audit.Entry, roleID, cause string, err error) error {
+	e.At = s.Now()
+	e.Namespace = audit.ServerScope
+	e.Kind = audit.KindChange
+	e.Outcome = audit.OutcomeDenied
+	e.Object = RoleRef(roleID)
+	e.Changes = []audit.Change{{
+		Key: "cause", Old: nil, New: cause, Layer: "", TakesEffect: "",
+	}}
+
+	if _, appendErr := s.store.AppendServer(ctx, e); appendErr != nil {
+		return errors.Join(err, fmt.Errorf("append the audit entry of a refused grant: %w", appendErr))
+	}
+
+	return err
 }
 
 // limitReadable reports whether caller may read the gate configuration of
@@ -1321,7 +1497,7 @@ func (s *Service) checkNamespaceTokenGranter(
 		return err
 	}
 
-	for _, a := range Actions(FamilyData) {
+	for _, a := range familyActions(FamilyData) {
 		if !held.has(a) {
 			return fmt.Errorf("%w: role %q holds %s, which needs every data action on namespace %q or %s "+
 				"on the installation",
@@ -1543,6 +1719,9 @@ func (e *escalationError) MissingActions() []HeldAction {
 // service principal, and when the role holds no delegation action. A
 // missing port, a granter with no principal record and a failed read refuse
 // the grant. The refusal names the principal, and no cause.
+//
+// Defense in depth: callers run this before the write transaction, and
+// grantCheck runs the same cover check inside the write transaction.
 func (s *Service) checkPrincipalReach(
 	ctx context.Context, granter identity.Principal, obj identity.Object, role Role,
 ) error {
@@ -1765,7 +1944,35 @@ func sameTarget(a, b identity.Object) bool {
 
 // checkGrantHeld refuses when caller does not hold every action that g
 // gives on its object: the rule of a revoke, and of a change of who holds g.
+// A grant whose holder is a principal of the source builtin needs the
+// manage-access action of its object instead, never each action of its role:
+// the roles of the housekeeping principals are in no other built-in role, so
+// a site administrator holds none of their actions. A holder of another
+// source keeps the rule of every action.
 func (s *Service) checkGrantHeld(ctx context.Context, caller identity.Principal, g Grant) error {
+	source, err := s.grantHolderSource(ctx, g)
+	if err != nil {
+		return err
+	}
+
+	if source == principal.SourceBuiltin {
+		kind, ok := KindOf(g.Object)
+		if !ok {
+			return fmt.Errorf("%w: object %q takes no grant", ErrInvalid, g.Object.String())
+		}
+
+		// On the guard path of DisablePrincipal and EnablePrincipal
+		// (CheckPrincipalGrants), this check is the only authorization after
+		// the route: no other check follows it, so a change that makes it
+		// pass for a caller without manage-access lets that caller disable or
+		// enable a built-in principal. On the revoke path it is a defense in
+		// depth: revokeCheck authorizes this action again in the transaction
+		// of the write, and the route of the revoke authorizes it before the
+		// call. This check does not rely on them, so that a new caller of the
+		// service cannot end the grant of a built-in principal without it.
+		return s.authz.Authorize(ctx, caller, manageAccessAction(kind), g.Object)
+	}
+
 	role, err := s.GetRole(ctx, g.Role)
 	if errors.Is(err, ErrNotFound) {
 		// A deleted custom role gives nothing, so nothing is taken away.
@@ -1777,6 +1984,33 @@ func (s *Service) checkGrantHeld(ctx context.Context, caller identity.Principal,
 	}
 
 	return s.checkEscalation(ctx, caller, g.Object, role)
+}
+
+// grantHolderSource returns the source of the holder of g. A group has no
+// source of a principal. It reads the holder in the transaction of a write
+// when the Service runs in one, so the check reads no connection other than
+// its own. An unknown holder kind, an unknown principal and a failed read
+// return an error: the check denies.
+func (s *Service) grantHolderSource(ctx context.Context, g Grant) (principal.Source, error) {
+	switch g.Subject.Kind {
+	case SubjectGroup:
+		return "", nil
+	case SubjectPrincipal:
+	default:
+		return "", fmt.Errorf("%w: grant holder kind %q", ErrInvalid, g.Subject.Kind)
+	}
+
+	reader := s.holder
+	if reader == nil {
+		reader = s.directory
+	}
+
+	p, err := reader.GetPrincipal(ctx, g.Subject.ID)
+	if err != nil {
+		return "", fmt.Errorf("read grant holder %s: %w", g.Subject.String(), err)
+	}
+
+	return p.Source, nil
 }
 
 // checkPlacement refuses a role with an action outside the data family

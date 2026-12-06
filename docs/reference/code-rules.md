@@ -158,17 +158,21 @@ suffix" for each reason that gets this text.
     removal would leave no site administrator` as a change with the key
     `reason`, not in the reason field of the entry.
   - The expiry of a temporary administrator (`ExpireTempAdmin`, the same in
-    both dialects) runs no guard, and the disable of the principal tests no
-    break-glass rule either. In one transaction it ends the record of the
-    temporary administrator (`tempadmin.ErrExpired` when the record already
-    ended, `tempadmin.ErrNotFound` when none exists), disables the principal,
-    ends the grants of the principal and the grants held on it, ends its group
-    memberships, and ends its live tokens, which are the tokens that no one
-    revoked or disabled and whose expiry is later than the time of the
-    expiry. It does this also when the principal is the last site
-    administrator. In maintenance mode it writes the expiry to the
-    revocation journal, and a restore replays it. It writes the audit entry
-    in the same transaction. This behavior is under owner review.
+    both dialects) runs no site administrator guard. In one transaction it
+    ends the record of the temporary administrator (`tempadmin.ErrExpired`
+    when the record already ended, `tempadmin.ErrNotFound` when none exists),
+    disables the principal, ends the grants of the principal and the grants
+    held on it, ends its group memberships, and ends its live tokens, which
+    are the tokens that no one revoked or disabled and whose expiry is later
+    than the time of the expiry. It does this also when the principal is the
+    last site administrator. One rule keeps a way in: when the principal is the
+    last enabled break-glass person of its scope (its namespace, or the
+    installation), the expiry ends the record and keeps the account enabled,
+    with its grants, group memberships and tokens, and the audit entry has the
+    outcome `denied` and the reason `principal.no-working-break-glass`. In
+    maintenance mode it writes the expiry to the revocation journal, and a
+    restore replays it with the same rule. It writes the audit entry in the
+    same transaction. This behavior is under owner review.
 
 ## Grants and roles
 
@@ -215,6 +219,19 @@ suffix" for each reason that gets this text.
     group route writes a `failure` entry when the change has a record. That
     entry holds the reason of the missing actions for any escalation refusal
     that names at least one missing action.
+- A principal service that has no port for the setting
+  `access.installationGrantsReachNamespaces` uses the default value `true`.
+  The server gives the port to its principal service when the server keeps
+  grants, or when its authorizer reads the setting. A server that keeps no
+  grants has no grant on the installation that the setting can limit, and only
+  an administrator changes a principal there. A program that builds its own
+  principal service with the SDK and gives no port gets the value `true` for
+  the list of the principals and for each change to a principal of a
+  namespace ([Grants on the installation and
+  namespaces](../guides/roles-and-grants.md#grants-on-the-installation-and-namespaces)).
+- A revoked housekeeping grant stays revoked. The server writes these grants
+  only at the install and when it creates a namespace, and never writes them
+  again for that namespace.
 <!-- code-rule: access.ErrBuiltIn -->
 - A built-in role cannot be changed or deleted. The server answers 409 with
   no specific code. The server writes an audit entry with the outcome

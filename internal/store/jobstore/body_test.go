@@ -1,6 +1,7 @@
 package jobstore_test
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -45,8 +46,9 @@ func fullJob(t *testing.T) job.Job {
 				ChangesResources: true, Outputs: []job.Output{{Kind: job.OutputPlanDisplay, Path: "plan.json"}},
 			}},
 			Pool: "pool-1", Profile: "prf-1", Defaulted: []string{"pool", "profile"},
-			Edits:    []job.FileEdit{{Path: "a.json", Keys: map[string][]byte{"k": []byte(`"v"`)}}},
-			Delivery: job.DeliveryReviewRequest,
+			Edits:        []job.FileEdit{{Path: "a.json", Keys: map[string][]byte{"k": []byte(`"v"`)}}},
+			Delivery:     job.DeliveryReviewRequest,
+			RefProtected: false,
 		},
 		State:  job.StateAwaitingState,
 		Wait:   job.WaitFrozen,
@@ -58,9 +60,15 @@ func fullJob(t *testing.T) job.Job {
 				Log: &job.LogRef{
 					ID: "jlv-1", ItemKey: "ik-1", Version: 2, Chunks: 3, SHA256: "cc", Size: 99, CreatedAt: at,
 					ClosedAt: at, ExpiresAt: at, RedactedAt: at, ReplacedBy: "bo", Matches: 4,
-					Replaces: "",
+					Replaces: "jlv-0",
 				},
-				Earlier: nil,
+				Earlier: []job.LogRef{{
+					ID: "jlv-0", ItemKey: "ik-0", Version: 1, Chunks: 1, SHA256: "aa", Size: 9, CreatedAt: at,
+					ClosedAt: at.Add(time.Second), ExpiresAt: at, RedactedAt: at, ReplacedBy: "bo", Matches: 1,
+					Replaces: "",
+				}},
+				CleanupMode: "",
+				RunAs:       nil,
 			}},
 			StateVersion: "sv-1",
 			Plan: &job.PlanRef{
@@ -157,6 +165,89 @@ func TestBodyRoundTrip(t *testing.T) {
 
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("decoded job differs from the job:\n got %+v\nwant %+v", got, want)
+	}
+}
+
+// TestLogOfRowFindsEarlierVersion proves that the store finds the version of a
+// step record after a redaction moved it to the earlier versions, so a retry
+// does not report the version as missing.
+func TestLogOfRowFindsEarlierVersion(t *testing.T) {
+	t.Parallel()
+
+	// The literals name no field on purpose: exhaustruct requires every field
+	// of a struct literal, and this test needs only the ID and the version.
+	var old, cur job.LogRef
+	old.ID, old.Version = "jlv-old", 1
+	cur.ID, cur.Version = "jlv-cur", 2
+	var step job.StepRecord
+	step.Name, step.Token, step.Log, step.Earlier = "plan", 3, &cur, []job.LogRef{old}
+	var phase job.Phase
+	phase.Steps = []job.StepRecord{step}
+	var j job.Job
+	j.Phases = []job.Phase{phase}
+
+	row := jobstore.LogRow{ID: "jlv-old", Job: "job-1", Phase: 0, Step: "plan", Token: 3, CreatedMs: 0}
+	got := jobstore.FindLogOfRow(&j, &row)
+	if got == nil || got.ID != "jlv-old" {
+		t.Fatalf("FindLogOfRow = %v, want version jlv-old", got)
+	}
+
+	row.ID = "jlv-missing"
+	if got := jobstore.FindLogOfRow(&j, &row); got != nil {
+		t.Fatalf("FindLogOfRow = %v, want nil for a version that the job does not hold", got)
+	}
+}
+
+// TestLogOfRowRefusesAVersionOfAnotherStep proves that a row that names the step
+// B and the version of the step A finds no version, in the current log and in the
+// earlier versions of A.
+func TestLogOfRowRefusesAVersionOfAnotherStep(t *testing.T) {
+	t.Parallel()
+
+	// The literals name no field on purpose: see TestLogOfRowFindsEarlierVersion.
+	var curA, oldA, curB job.LogRef
+	curA.ID, curA.Version = "jlv-a-cur", 2
+	oldA.ID, oldA.Version = "jlv-a-old", 1
+	curB.ID, curB.Version = "jlv-b-cur", 1
+
+	var stepA, stepB job.StepRecord
+	stepA.Name, stepA.Token, stepA.Log, stepA.Earlier = "plan", 3, &curA, []job.LogRef{oldA}
+	stepB.Name, stepB.Token, stepB.Log = "apply", 3, &curB
+
+	var phase job.Phase
+	phase.Steps = []job.StepRecord{stepA, stepB}
+	var j job.Job
+	j.Phases = []job.Phase{phase}
+
+	rowOf := func(id, step string, token int64) jobstore.LogRow {
+		return jobstore.LogRow{ID: id, Job: "job-1", Phase: 0, Step: step, Token: token, CreatedMs: 0}
+	}
+
+	tests := []struct {
+		name string
+		row  jobstore.LogRow
+		want string
+	}{
+		{"own current version", rowOf("jlv-b-cur", "apply", 3), "jlv-b-cur"},
+		{"current version of another step", rowOf("jlv-a-cur", "apply", 3), ""},
+		{"earlier version of another step", rowOf("jlv-a-old", "apply", 3), ""},
+		{"own earlier version", rowOf("jlv-a-old", "plan", 3), "jlv-a-old"},
+		{"token of another record", rowOf("jlv-a-old", "plan", 4), ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got := jobstore.FindLogOfRow(&j, &tt.row)
+			if tt.want == "" && got != nil {
+				t.Fatalf("FindLogOfRow = %v, want nil", got)
+			}
+
+			if tt.want != "" && (got == nil || got.ID != tt.want) {
+				t.Fatalf("FindLogOfRow = %v, want version %s", got, tt.want)
+			}
+		})
 	}
 }
 
@@ -417,6 +508,44 @@ func TestDamageReasonNamesTheKindOnly(t *testing.T) {
 	}
 }
 
+// TestBodyRefusesAHiddenRuneInTheUnitName proves that a stored row whose unit
+// name holds a line break or a text-direction or separator character is a
+// damaged row. The audit reason and the logs name this unit, so a stored
+// name must not hold a character that changes how the text reads.
+func TestBodyRefusesAHiddenRuneInTheUnitName(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		json string
+	}{
+		{name: "CR", json: `net\rx`},
+		{name: "LF", json: `net\nx`},
+		{name: "U+202E", json: `net\u202ex`},
+		{name: "U+2028", json: `net\u2028x`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			body := damagedBody(t, `"name":"net"`, `"name":"`+tt.json+`"`)
+
+			j := fullJob(t)
+			r := jobstore.Row{
+				ID: j.ID, Namespace: "acme", NamespaceID: j.NamespaceID, UnitID: "unt-1", Seq: 1, State: j.State,
+				Wait: j.Wait, Phase: j.Current, Changes: false, Operation: "", Key: j.IdempotencyKey,
+				Version: j.Version, Body: body, CreatedMs: j.CreatedAt.UnixMilli(), UpdatedMs: j.UpdatedAt.UnixMilli(),
+				StateChangedMs: 0,
+			}
+
+			if _, err := jobstore.RowToJob(&r); !errors.Is(err, jobstore.ErrDamaged) {
+				t.Fatalf("RowToJob with %s in the unit name = %v, want ErrDamaged", tt.name, err)
+			}
+		})
+	}
+}
+
 // TestRowMustAgreeWithItsBody proves that a row whose columns name another
 // namespace or another unit than its body is refused: each layer of the
 // fence and of the one-change rule reads a different copy of these values.
@@ -499,5 +628,54 @@ func TestBodyKeepsThePurpose(t *testing.T) {
 	var got job.Job
 	if err := jobstore.DecodeJobBody(old, &got); err != nil || got.Spec.Purpose != job.PurposeNone {
 		t.Fatalf("DecodeBody of an old body = purpose %q, %v; want none", got.Spec.Purpose, err)
+	}
+}
+
+// TestBodyRefusesAnUnitIDThatIsNotAStableID proves that a stored row with a
+// unit ID that has a hidden rune, free text or a wrong size is damaged. An
+// empty ID is allowed: the reference has no stable ID then.
+func TestBodyRefusesAnUnitIDThatIsNotAStableID(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		id     string
+		damage bool
+	}{
+		{name: "empty", id: "", damage: false},
+		{name: "stable ID", id: "unt-abc123", damage: false},
+		{name: "LF", id: "unt-1\nFORGED", damage: true},
+		{name: "CR", id: "unt-1\rx", damage: true},
+		{name: "U+202E", id: "unt-1" + string(rune(0x202e)) + "x", damage: true},
+		{name: "U+2028", id: "unt-1" + string(rune(0x2028)) + "x", damage: true},
+		{name: "spaces", id: "unt 1 and a sentence", damage: true},
+		{name: "too long", id: "unt-" + strings.Repeat("a", 65), damage: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			idJSON, err := json.Marshal(tt.id)
+			if err != nil {
+				t.Fatalf("Marshal = %v", err)
+			}
+
+			// The row column holds the same ID as the body, so that only the check
+			// of the ID can refuse the row.
+			j := fullJob(t)
+			body := damagedBody(t, `"unitID":"unt-1"`, `"unitID":`+string(idJSON))
+			r := jobstore.Row{
+				ID: j.ID, Namespace: "acme", NamespaceID: j.NamespaceID, UnitID: tt.id, Seq: 1, State: j.State,
+				Wait: j.Wait, Phase: j.Current, Changes: false, Operation: "", Key: j.IdempotencyKey,
+				Version: j.Version, Body: body, CreatedMs: j.CreatedAt.UnixMilli(), UpdatedMs: j.UpdatedAt.UnixMilli(),
+				StateChangedMs: 0,
+			}
+
+			_, err = jobstore.RowToJob(&r)
+			if got := errors.Is(err, jobstore.ErrDamaged); got != tt.damage {
+				t.Fatalf("RowToJob with unit ID %q = %v, want damaged %v", tt.id, err, tt.damage)
+			}
+		})
 	}
 }

@@ -3,6 +3,7 @@ package runnerapi_test
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -45,6 +46,7 @@ func TestSessionHostileRunnerKeyOnLogAndStep(t *testing.T) {
 				{"step begin", l.post(stepPath(protocol.PathSessionStepBegin, "init"), nil)},
 				{"step end", l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 					ExitCode: 0, StartedAt: now, FinishedAt: now, LogChunks: 0, LogSHA256: "",
+					CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
 				})},
 				{"log chunk", l.upload(logPath(0), []byte("x"))},
 				{"plan part", l.upload(planUploadPath("plan-display"), []byte("x"))},
@@ -131,6 +133,20 @@ func TestSessionHostileSessionKeyOnRunnerPath(t *testing.T) {
 func newAuditedSessionEnv(t *testing.T, b backend, limiter *denylimit.Limiter) (*sessionEnv, *testAudit) {
 	t.Helper()
 
+	return newAuditedSessionEnvWith(t, b, func(cfg *runnerapi.Config) {
+		if limiter != nil {
+			cfg.DenialLimiter = limiter
+		}
+	})
+}
+
+// newAuditedSessionEnvWith is newAuditedSessionEnv with a change of the Config
+// of the handler.
+func newAuditedSessionEnvWith(
+	t *testing.T, b backend, mutate func(cfg *runnerapi.Config),
+) (*sessionEnv, *testAudit) {
+	t.Helper()
+
 	var written *testAudit
 
 	s := newSessionEnvWith(t, b, func(cfg *runnerapi.Config) {
@@ -138,9 +154,7 @@ func newAuditedSessionEnv(t *testing.T, b backend, limiter *denylimit.Limiter) (
 			written = a
 		}
 
-		if limiter != nil {
-			cfg.DenialLimiter = limiter
-		}
+		mutate(cfg)
 	})
 
 	if written == nil {
@@ -439,7 +453,7 @@ func logRefusalCases() []logRefusalCase {
 
 	none := func(*testing.T, *sessionEnv, *launcher) {}
 	chunk := []byte(refusedChunk)
-	tooLarge := bytes.Repeat(chunk, job.MaxLogChunk/len(chunk)+1)
+	tooLarge := bytes.Repeat([]byte("a"), protocol.MaxSessionLogChunk+1)
 	// otherHash is a SHA-256 that is not the hash of the chunk.
 	otherHash := sha256.Sum256([]byte("another body"))
 
@@ -467,10 +481,11 @@ func logRefusalCases() []logRefusalCase {
 			status: http.StatusBadRequest, code: protocol.ErrorInvalid, message: capMessage, reason: "cap-phase",
 		},
 		{
-			name: "a chunk above 1 MiB", guard: "putLog, the size of a chunk",
+			name: "a chunk of 65537 bytes", guard: "putLog, the size of a chunk",
 			prepare: none, send: uploadLog("init", "0", tooLarge), recorder: false,
 			status: http.StatusBadRequest, code: protocol.ErrorInvalid,
-			message: fmt.Sprintf("a log chunk has at most %d bytes", job.MaxLogChunk), reason: "chunk-too-large",
+			message: fmt.Sprintf("a log chunk has at most %d bytes", protocol.MaxSessionLogChunk),
+			reason:  "chunk-too-large",
 		},
 		{
 			name: "a signed hash that is not a SHA-256", guard: "putLog, the length of the signed hash",
@@ -600,6 +615,107 @@ func sendLogRefusal(t *testing.T, b backend, tc *logRefusalCase) logRefusalResul
 	}
 }
 
+// TestSessionLogChunkAtTheBound proves the edge of the bound of a log chunk: a
+// chunk of 65536 bytes is stored, and a chunk of 65537 bytes is refused with
+// invalid and the reason chunk-too-large, one denial entry, and no stored
+// byte. With the bound at the job model bound of 1 MiB, the second half fails.
+func TestSessionLogChunkAtTheBound(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range wiringBackends() {
+		t.Run(b.name, func(t *testing.T) {
+			t.Parallel()
+
+			s, log := newAuditedSessionEnv(t, b, nil)
+			l := s.launch()
+
+			atBound := bytes.Repeat([]byte("a"), protocol.MaxSessionLogChunk)
+			l.expect(t, "a chunk of 65536 bytes", l.upload(logPath(0), atBound), http.StatusNoContent, "")
+
+			if got := s.jobs.initChunks(); len(got) != 1 {
+				t.Fatalf("stored chunks = %v, want chunk 0", got)
+			}
+
+			l.expect(t, "a chunk of 65537 bytes",
+				l.upload(logPath(1), bytes.Repeat([]byte("a"), protocol.MaxSessionLogChunk+1)),
+				http.StatusBadRequest, protocol.ErrorInvalid)
+
+			if got := s.jobs.initChunks(); len(got) != 1 {
+				t.Fatalf("stored chunks after the refusal = %v, want only chunk 0", got)
+			}
+
+			entries := log.logRefusals()
+			if len(entries) != 1 || !strings.Contains(entries[0].Reason, "reason chunk-too-large;") ||
+				entries[0].Outcome != audit.OutcomeDenied {
+				t.Fatalf("entries = %+v, want one denial with the reason chunk-too-large", entries)
+			}
+		})
+	}
+}
+
+// countingReader is an endless body that counts the bytes that a reader takes.
+type countingReader struct {
+	left int
+	read int
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	if c.left == 0 {
+		return 0, io.EOF
+	}
+
+	n := min(len(p), c.left)
+	for i := range n {
+		p[i] = 'a'
+	}
+
+	c.left -= n
+	c.read += n
+
+	return n, nil
+}
+
+// TestSessionLogBodyReadLimit proves the read limit of the handler: a body of
+// 8 MiB is read to at most 65537 bytes, and the chunk is refused. With the
+// limit removed or raised, the handler reads more and the test fails.
+func TestSessionLogBodyReadLimit(t *testing.T) {
+	t.Parallel()
+
+	const bodySize = 8 << 20
+
+	for _, b := range wiringBackends() {
+		t.Run(b.name, func(t *testing.T) {
+			t.Parallel()
+
+			s, log := newAuditedSessionEnv(t, b, nil)
+			s.launch()
+
+			sess := runner.Session{
+				ID: "", Kind: runner.SessionKindLauncher, Operation: s.work.Operation, Token: s.work.Token,
+				Runner: s.runner.id, Key: runner.Key{Public: nil, CreatedAt: time.Time{}}, CreatedAt: time.Time{},
+			}
+			body := &countingReader{left: bodySize, read: 0}
+			signed := sha256.Sum256([]byte("not the hash of the body"))
+
+			status, _ := runnerapi.PutLog(t.Context(), s.handler, sess, runnerapi.LogPut{
+				Step: "init", Seq: "0", Signed: signed[:], Body: body,
+			})
+			if status != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400", status)
+			}
+
+			if body.read > protocol.MaxSessionLogChunk+1 {
+				t.Fatalf("the handler read %d bytes, want at most %d", body.read, protocol.MaxSessionLogChunk+1)
+			}
+
+			if entries := log.logRefusals(); len(entries) != 1 ||
+				!strings.Contains(entries[0].Reason, "reason chunk-too-large;") {
+				t.Fatalf("entries = %+v, want one with the reason chunk-too-large", entries)
+			}
+		})
+	}
+}
+
 // TestSessionHostilePlanCommitOtherParts proves the rule of a repeated plan
 // commit at the handler: the same parts again answer 204, and other parts
 // after a commit answer conflict and leave the stored plan. It runs the flow
@@ -675,11 +791,61 @@ func requireSweepPool(t *testing.T, s *sessionEnv) {
 	}
 }
 
-// TestSessionHostileNamespaceSweepPool proves the purpose rule of the session
-// paths: a claim of a namespace pool with the sweep purpose gets no job
-// session. The exchange refuses it and opens no session. A session that the
-// store opened anyway (as if the exchange check failed) gets no step, log or
-// finish, and the recorder sees no call.
+// requireSweepExchange exchanges the handoff token of a sweep claim and checks
+// that the answer names the session and the sweep.
+func requireSweepExchange(t *testing.T, s *sessionEnv, x exchange) protocol.SessionResponse {
+	t.Helper()
+
+	status, body := s.sendExchange(x)
+	if status != http.StatusOK {
+		t.Fatalf("sweep session exchange = %d %s, want 200", status, body)
+	}
+
+	var resp protocol.SessionResponse
+	if err := json.Unmarshal(body, &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+
+	if resp.Session == "" || resp.Assignment.Sweep == "" {
+		t.Fatalf("sweep session missing session or sweep: %+v", resp)
+	}
+
+	return resp
+}
+
+// requireSweepStepRefused checks that the job session paths (step begin, log,
+// step end) refuse a session that a sweep opened, because a sweep has no steps
+// or logs.
+func requireSweepStepRefused(t *testing.T, s *sessionEnv, l *launcher) {
+	t.Helper()
+
+	now := time.Date(2026, time.November, 1, 12, 0, 0, 0, time.UTC)
+
+	calls := []struct {
+		name string
+		call lcall
+	}{
+		{"step begin", l.post(stepPath(protocol.PathSessionStepBegin, "init"), nil)},
+		{"log chunk", l.upload(logPath(0), []byte("x"))},
+		{"step end", l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
+			ExitCode: 0, StartedAt: now, FinishedAt: now, LogChunks: 0, LogSHA256: "",
+			CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
+		})},
+	}
+
+	for i := range calls {
+		c := &calls[i]
+		l.expect(t, c.name+" of a sweep pool claim", c.call, http.StatusBadRequest, protocol.ErrorInvalid)
+	}
+
+	if got := s.jobs.called(); len(got) != 0 {
+		t.Fatalf("a claim of a sweep pool reached the recorder: %v", got)
+	}
+}
+
+// TestSessionHostileNamespaceSweepPool proves that a sweep session can
+// exchange its handoff token, but the job session paths (step begin, log,
+// step end) refuse it because a sweep has no steps or logs.
 func TestSessionHostileNamespaceSweepPool(t *testing.T) {
 	t.Parallel()
 
@@ -690,36 +856,12 @@ func TestSessionHostileNamespaceSweepPool(t *testing.T) {
 			s := newSweepEnv(t, b)
 			requireSweepPool(t, s)
 
+			// The exchange succeeds for a sweep pool claim.
 			x := s.newExchange(s.runner.handoff(s.work.Operation))
-			if status, body := s.sendExchange(x); status != http.StatusBadRequest ||
-				errorCode(t, body) != protocol.ErrorInvalid {
-				t.Fatalf("job session for a sweep pool = %d %s, want 400 %s", status, body, protocol.ErrorInvalid)
-			}
+			resp := requireSweepExchange(t, s, x)
 
-			// A second claim of the pool, whose session the store opens, as if
-			// the check of the exchange failed.
-			s = newSweepEnv(t, b)
-			l := s.launchSweep()
-			now := time.Date(2026, time.November, 1, 12, 0, 0, 0, time.UTC)
-
-			calls := []struct {
-				name string
-				call lcall
-			}{
-				{"step begin", l.post(stepPath(protocol.PathSessionStepBegin, "init"), nil)},
-				{"log chunk", l.upload(logPath(0), []byte("x"))},
-				{"step end", l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
-					ExitCode: 0, StartedAt: now, FinishedAt: now, LogChunks: 0, LogSHA256: "",
-				})},
-			}
-
-			for _, c := range calls {
-				l.expect(t, c.name+" of a sweep pool claim", c.call, http.StatusBadRequest, protocol.ErrorInvalid)
-			}
-
-			if got := s.jobs.called(); len(got) != 0 {
-				t.Fatalf("a claim of a sweep pool reached the recorder: %v", got)
-			}
+			// A session opened for a sweep cannot use job session paths.
+			requireSweepStepRefused(t, s, &launcher{e: s, id: resp.Session, pub: x.pub, priv: x.priv})
 		})
 	}
 }

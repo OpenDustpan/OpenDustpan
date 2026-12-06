@@ -12,6 +12,10 @@ Changed by:
 - ADR 344 changes decision 14: an agent can draft a change order. A person must make the draft a change order.
 - ADR 365 changes decision 10: a wording refinement, an apply job only for a
   unit whose plan has a change.
+- ADR 401 extends decision 3: the dependency edges of a revision that
+  discovery makes.
+- ADR 401 changes decision 10: dependency order and `skipped` dependents for
+  change orders that discovery makes.
 
 ## Context
 

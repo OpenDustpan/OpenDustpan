@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -468,7 +470,24 @@ func (s *Store) CreateFreeze(ctx context.Context, f job.Freeze, fence namespace.
 	}
 
 	return s.run.Write(ctx, fence, func(tx Tx) error {
-		err := tx.InsertFreeze(ctx, FreezeRow{
+		now, err := tx.Now(ctx)
+		if err != nil {
+			return err
+		}
+
+		// Defense in depth: the unique index of the open freezes refuses a
+		// second open freeze too. This check stays so that the refusal does not
+		// depend on the index, and so that it names the active freeze.
+		id, active, err := tx.ActiveFreeze(ctx, f.Namespace, now)
+		if err != nil {
+			return err
+		}
+
+		if active {
+			return fmt.Errorf("%w: freeze %s is active", job.ErrFreezeActive, id)
+		}
+
+		err = tx.InsertFreeze(ctx, FreezeRow{
 			ID: f.ID, Namespace: f.Namespace, Reason: f.Reason, StartsMs: f.StartsAt.UnixMilli(),
 			EndsMs: millisOrZero(f.EndsAt), CreatedBy: f.CreatedBy, EndedBy: "",
 		})
@@ -476,6 +495,23 @@ func (s *Store) CreateFreeze(ctx context.Context, f job.Freeze, fence namespace.
 			return err
 		}
 
+		return tx.AppendAudit(ctx, entries)
+	})
+}
+
+// DenyStart implements job.StartDenier. It appends the entry of a refused start in
+// one fenced transaction and changes nothing else.
+func (s *Store) DenyStart(ctx context.Context, fence namespace.Fence, e audit.Entry) error {
+	if e.Outcome != audit.OutcomeDenied {
+		return fmt.Errorf("%w: the entry of a refused start has the outcome %q", job.ErrInvalid, audit.OutcomeDenied)
+	}
+
+	entries := []audit.Entry{e}
+	if err := checkEntries(entries, fence); err != nil {
+		return fmt.Errorf("%w: %w", job.ErrInvalid, err)
+	}
+
+	return s.run.Write(ctx, fence, func(tx Tx) error {
 		return tx.AppendAudit(ctx, entries)
 	})
 }
@@ -517,16 +553,37 @@ func (s *Store) EndFreeze(ctx context.Context, id, by string, fence namespace.Fe
 }
 
 // ListFreezes implements job.FreezeStore.
-func (s *Store) ListFreezes(ctx context.Context, ns namespace.Name, since time.Time) ([]job.Freeze, error) {
+func (s *Store) ListFreezes(
+	ctx context.Context, ns namespace.Name, since time.Time, page job.FreezePage,
+) ([]job.Freeze, error) {
+	// Defense in depth: the adapters bind the limit as a placeholder and the
+	// service and the handler check the page size too; this check stays so that
+	// a new caller never reads an unbounded or a negative page.
+	if err := page.Validate(); err != nil {
+		return nil, err
+	}
+
+	after := FreezeAfter{StartsMs: math.MinInt64, ID: ""}
+	if page.After.ID != "" {
+		after = FreezeAfter{StartsMs: page.After.StartsAt.UnixMilli(), ID: page.After.ID}
+	}
+
 	var out []job.Freeze
 
 	err := s.run.Read(ctx, func(tx Tx) error {
-		rows, err := tx.Freezes(ctx, ns, since.UnixMilli())
+		rows, err := tx.Freezes(ctx, ns, since.UnixMilli(), after, page.Limit)
 		if err != nil {
 			return err
 		}
 
 		for _, r := range rows {
+			// Defense in depth: the route and the freeze gate refuse an empty ID
+			// too; this check stays so that a damaged row never reaches a caller
+			// as a freeze that no cursor can follow.
+			if r.ID == "" {
+				return fmt.Errorf("%w: a freeze of namespace %s has an empty ID", job.ErrFreezeDamaged, ns)
+			}
+
 			f := job.Freeze{
 				ID: r.ID, Namespace: r.Namespace, Reason: r.Reason, StartsAt: time.UnixMilli(r.StartsMs).UTC(),
 				EndsAt: time.Time{}, CreatedBy: r.CreatedBy, EndedBy: r.EndedBy,
@@ -540,15 +597,54 @@ func (s *Store) ListFreezes(ctx context.Context, ns namespace.Name, since time.T
 
 		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
 
-	return out, err
+	return out, nil
 }
 
-// createIn stores j in the transaction tx, or returns the job that its
-// idempotency key already names.
-func (s *Store) createIn(ctx context.Context, tx Tx, j *job.Job, d *durable.StartRequest,
-	e []audit.Entry,
-) (job.Job, bool, error) {
+// createRequest is what one create stores: the job, its dispatch, the fence of
+// its namespace and its audit entries.
+type createRequest struct {
+	job      *job.Job
+	dispatch *durable.StartRequest
+	fence    namespace.Fence
+	entries  []audit.Entry
+}
+
+// checkUnitNamespace returns job.ErrInvalid and job.ErrUnitOutsideFence unless the unit ID of j names a
+// live unit of the namespace ns. An unknown unit ID and a failed read refuse
+// the job (fail closed).
+//
+// Defense in depth: checkNewJob checks the namespace of the reference, and the
+// service and the handler resolve the unit. This read stays so that a caller
+// with a forged reference cannot reach a unit of another namespace.
+func checkUnitNamespace(ctx context.Context, tx Tx, j *job.Job, ns namespace.Name) error {
+	unitNS, found, err := tx.UnitNamespace(ctx, j.Spec.Unit.UnitID())
+	if err != nil {
+		// Fail closed: a failed read is a refusal, so that the service writes
+		// its denial entry. The text is fixed: it holds no driver text, so that
+		// no caller can read the cause of the failure from the error.
+		return fmt.Errorf("the unit of the job could not be checked: %w: %w",
+			job.ErrInvalid, job.ErrUnitOutsideFence)
+	}
+
+	if !found || unitNS != ns {
+		// The text is fixed: it names no namespace that owns the unit and no
+		// unit ID of another namespace.
+		return fmt.Errorf("the unit of the job is not a live unit of the namespace of the fence: %w: %w",
+			job.ErrInvalid, job.ErrUnitOutsideFence)
+	}
+
+	return nil
+}
+
+// createIn stores the job of req in the transaction tx, or returns the job that
+// its idempotency key already names.
+func (s *Store) createIn(ctx context.Context, tx Tx, req *createRequest) (job.Job, bool, error) {
+	j, d, e := req.job, req.dispatch, req.entries
+
 	now, err := tx.Now(ctx)
 	if err != nil {
 		return job.Job{}, false, err
@@ -557,6 +653,10 @@ func (s *Store) createIn(ctx context.Context, tx Tx, j *job.Job, d *durable.Star
 	first, ok, err := s.sameKey(ctx, tx, j, now, e)
 	if err != nil || ok {
 		return first, false, err
+	}
+
+	if unitErr := checkUnitNamespace(ctx, tx, j, req.fence.Namespace); unitErr != nil {
+		return job.Job{}, false, unitErr
 	}
 
 	if limitErr := checkLimits(ctx, tx, j.Spec.Unit.Namespace(), j.Spec.Unit.UnitID()); limitErr != nil {
@@ -607,7 +707,7 @@ func (s *Store) createOnce(ctx context.Context, j *job.Job, d *durable.StartRequ
 	err := s.run.Write(ctx, fence, func(tx Tx) error {
 		var err error
 
-		out, created, err = s.createIn(ctx, tx, j, d, e)
+		out, created, err = s.createIn(ctx, tx, &createRequest{job: j, dispatch: d, fence: fence, entries: e})
 
 		return err
 	})
@@ -710,7 +810,7 @@ func (s *Store) sameKey(ctx context.Context, tx Tx, j *job.Job, now time.Time,
 	}
 
 	if expired {
-		return noJob(), false, clearExpiredKey(ctx, tx, &first, now, e)
+		return noJob(), false, clearExpiredKey(ctx, tx, expiredKey{old: &first, newUnit: j.Spec.Unit}, now, e)
 	}
 
 	same, err := sameSpec(&first.Spec, &j.Spec)
@@ -728,22 +828,35 @@ func (s *Store) sameKey(ctx context.Context, tx Tx, j *job.Job, now time.Time,
 	return first, true, nil
 }
 
+// expiredKey is the expired job that holds a key and the unit of the new
+// start that uses the key.
+type expiredKey struct {
+	old     *job.Job
+	newUnit identity.Object
+}
+
 // clearExpiredKey clears the key of the expired job old in the transaction tx
-// and appends the audit entry of the clear. It returns ErrKeyIndex when the
+// and appends the audit entry of the clear. The entry names the unit of old
+// and newUnit, the unit of the new start. The two units may differ: the key
+// belongs to the principal of the start, so the clear needs no check on the
+// unit of old. It returns ErrKeyIndex when the
 // clear found a newer version of the old row: another start took the key, and
 // Create runs again and reads the new job.
-func clearExpiredKey(ctx context.Context, tx Tx, old *job.Job, now time.Time, e []audit.Entry) error {
+func clearExpiredKey(ctx context.Context, tx Tx, c expiredKey, now time.Time, e []audit.Entry) error {
+	old, newUnit := c.old, c.newUnit
+
 	// Defense in depth: the caller gives the entries too; this check stays so
 	// that a new caller cannot clear a key without a record.
 	if len(e) == 0 {
 		return fmt.Errorf(
-			"%w: the start gives no audit entry for the clear of the key of job %s",
+			"%w: %w: the start gives no audit entry for the clear of the key of job %s",
+			job.ErrInvalid,
 			audit.ErrInvalidEntry,
 			old.ID,
 		)
 	}
 
-	entries, err := keyExpiredEntries(e, old, now)
+	entries, err := keyExpiredEntries(e, old, newUnit, now)
 	if err != nil {
 		return err
 	}
@@ -752,7 +865,12 @@ func clearExpiredKey(ctx context.Context, tx Tx, old *job.Job, now time.Time, e 
 	// so that the key is not cleared when an adapter appends the entry
 	// without its own check.
 	if err := entries[0].Validate(); err != nil {
-		return fmt.Errorf("validate the audit entry of the clear of the key of job %s: %w", old.ID, err)
+		return fmt.Errorf(
+			"validate the audit entry of the clear of the key of job %s: %w: %w",
+			old.ID,
+			job.ErrInvalid,
+			err,
+		)
 	}
 
 	prev := old.Version
@@ -772,16 +890,18 @@ func clearExpiredKey(ctx context.Context, tx Tx, old *job.Job, now time.Time, e 
 
 // keyExpiredEntries returns the audit entry of the clear of the key of the
 // expired job old: it has the actor fields of the entry of the new start, the
-// unit and the ID of old, and the reason for the clear. It returns
+// unit of old, the ID of old, and the reason for the clear, which names the
+// unit of the new start. It returns
 // audit.ErrInvalidEntry when the start gives no entry, so that a caller that
 // clears a key cannot write no record.
-func keyExpiredEntries(e []audit.Entry, old *job.Job, now time.Time) ([]audit.Entry, error) {
+func keyExpiredEntries(e []audit.Entry, old *job.Job, newUnit identity.Object, now time.Time) ([]audit.Entry, error) {
 	// Defense in depth: clearExpiredKey refuses a start with no entry too;
 	// this check stays so that a new caller cannot clear a key with no
 	// record.
 	if len(e) == 0 {
 		return nil, fmt.Errorf(
-			"%w: the start gives no audit entry for the clear of the key of job %s",
+			"%w: %w: the start gives no audit entry for the clear of the key of job %s",
+			job.ErrInvalid,
 			audit.ErrInvalidEntry,
 			old.ID,
 		)
@@ -789,6 +909,20 @@ func keyExpiredEntries(e []audit.Entry, old *job.Job, now time.Time) ([]audit.En
 
 	start := e[0]
 	unit := old.Spec.Unit
+
+	// Defense in depth: the SQL WHERE of JobByKey and jobOf scope the key to
+	// one namespace too; this check stays so that an entry can never name a
+	// unit of another namespace than the start. It does not rely on them.
+	if unit.Namespace() != newUnit.Namespace() || unit.Namespace() != start.Namespace {
+		// The wrap of job.ErrInvalid makes the service write a denial entry
+		// with a fixed reason. The text names no unit and no namespace.
+		return nil, fmt.Errorf(
+			"%w: %w: the old unit, the new unit and the start entry of the clear of the key of job %s are not in one namespace",
+			job.ErrInvalid,
+			audit.ErrInvalidEntry,
+			old.ID,
+		)
+	}
 
 	entry := audit.Entry{
 		At:            now.UTC(),
@@ -815,11 +949,43 @@ func keyExpiredEntries(e []audit.Entry, old *job.Job, now time.Time) ([]audit.En
 		FenceVersion:  0,
 		PrincipalKind: start.PrincipalKind,
 		JobID:         string(old.ID),
-		Reason:        fmt.Sprintf("the idempotency key of job %s is older than the key retention", old.ID),
-		Origin:        nil,
+		Reason: fmt.Sprintf(
+			"the idempotency key of job %s on unit ID %s is older than the key retention; the new start is on unit ID %s",
+			old.ID,
+			unitIDText(unit),
+			unitIDText(newUnit),
+		),
+		Origin: nil,
 	}
 
 	return []audit.Entry{entry}, nil
+}
+
+// noUnitID is the text for a unit reference that has no stable ID.
+const noUnitID = "(none)"
+
+// invalidUnitID is the text for a unit ID that is not in the stable ID format.
+const invalidUnitID = "(invalid)"
+
+// unitIDText returns the stable ID of a unit reference for the reason of an
+// audit entry. A label of a unit can be 100 characters long in each part, so
+// the reason names the ID, which has a fixed small size. A reference with no
+// ID gives noUnitID: the text shows the gap, and the clear still succeeds.
+func unitIDText(o identity.Object) string {
+	id := o.UnitID()
+	if id == "" {
+		return noUnitID
+	}
+
+	// Defense in depth: decodeUnit checks the unit ID of a stored row too;
+	// this check stays so that a unit reference from another source can
+	// never put a hidden rune or free text into the reason. It does not
+	// rely on the decode or on Entry.Validate.
+	if !ident.ValidSlug(id, maxUnitIDLength) {
+		return invalidUnitID
+	}
+
+	return id
 }
 
 // sameSpec reports whether two specs encode to the same JSON.
@@ -1008,6 +1174,7 @@ func emptySpec() job.Spec {
 		Edits:          nil,
 		Delivery:       "",
 		Defaulted:      nil,
+		RefProtected:   false,
 	}
 }
 

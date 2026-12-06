@@ -1,0 +1,134 @@
+# Keeps the GitHub Actions cache of the repository small, and watches it.
+#
+# The sweep job removes:
+# - each entry of a pull request that is closed. cache-cleanup-pr.yml removes
+#   them at the close; the sweep removes an entry that a run saved after that.
+# - each Go build cache entry and each test times entry (test-times-*) that a
+#   newer entry of the same job and ref replaces. A restore takes only the newest entry. The sweep keeps the 2
+#   newest entries of each job on main, so that a job that started its restore
+#   before a save still finds its entry, and the newest entry of each job of an
+#   open pull request.
+# The summary of the run lists each removed entry and the reason.
+#
+# GitHub starts the schedule much less often than every 30 minutes (about
+# every 6 hours, seen in December 2026). So each completed ci run on main
+# starts the sweep too.
+#
+# The usage job then compares the use with the limit. Near the cache limit,
+# GitHub removes the least recently used entries, also entries that a job
+# needs. From 80% of the limit, the job writes a warning with the 3 key
+# prefixes that use the most space. From 90%, the job fails, so that GitHub
+# sends a notification. The summary of each run lists the use of each prefix.
+# The repository variable CACHE_LIMIT_GB holds the limit: the token of a
+# workflow cannot read the storage-limit endpoint. Change the variable when
+# the limit of the repository changes.
+name: cache-watch
+
+on:
+  schedule:
+    - cron: "7,37 * * * *"
+  workflow_run:
+    workflows: [ ci ]
+    types: [ completed ]
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: cache-watch
+  cancel-in-progress: false
+
+jobs:
+  sweep:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      pull-requests: read
+    steps:
+      - name: Remove the entries that no run can use
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          removed="$RUNNER_TEMP/removed.txt"
+          : > "$removed"
+          remove() { # id key reason
+            if gh cache delete "$1" >/dev/null; then
+              echo "$2: $3" >> "$removed"
+            else
+              echo "::warning::cannot remove $2"
+            fi
+          }
+          list() {
+            gh cache list --limit 1000 --json id,key,ref,createdAt > "$RUNNER_TEMP/entries.json"
+          }
+
+          list
+          for n in $(jq -r '.[].ref | capture("^refs/pull/(?<n>[0-9]+)/merge$").n' "$RUNNER_TEMP/entries.json" | sort -un); do
+            if ! state=$(gh pr view "$n" --json state --jq .state); then
+              echo "::warning::cannot read the state of pull request $n; its entries stay"
+              continue
+            fi
+            [ "$state" = OPEN ] && continue
+            jq -r --arg ref "refs/pull/$n/merge" '.[] | select(.ref == $ref) | "\(.id) \(.key)"' "$RUNNER_TEMP/entries.json" |
+              while read -r id key; do remove "$id" "$key" "pull request $n is $state"; done
+          done
+
+          list
+          jq -r '
+            map(select(.key | test("^(gobuild|test-times)-.+-(main|pr[0-9]+)-[0-9a-f]{40}-[0-9]+-[0-9]+$")))
+            | group_by(.ref + " " + (.key | sub("-[0-9a-f]{40}-[0-9]+-[0-9]+$"; "")))
+            | map(sort_by(.createdAt) | reverse | if .[0].ref == "refs/heads/main" then .[2:] else .[1:] end)
+            | .[][] | "\(.id) \(.key)"' "$RUNNER_TEMP/entries.json" |
+            while read -r id key; do remove "$id" "$key" "a newer entry of the same job and ref replaces it"; done
+
+          {
+            echo "### Removed cache entries: $(wc -l < "$removed")"
+            echo '```'
+            cat "$removed"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  usage:
+    needs: sweep
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    steps:
+      - name: Compare the cache use with the limit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          CACHE_LIMIT_GB: ${{ vars.CACHE_LIMIT_GB }}
+        run: |
+          set -euo pipefail
+          limit_gb="$CACHE_LIMIT_GB"
+          [[ "$limit_gb" =~ ^[1-9][0-9]{0,5}$ ]] || { echo "::error::the repository variable CACHE_LIMIT_GB is not a number of GiB. Set it: gh variable set CACHE_LIMIT_GB --body 100"; exit 1; }
+          used=$(gh api "repos/$GH_REPO/actions/cache/usage" --jq .active_caches_size_in_bytes)
+          [[ "$used" =~ ^[0-9]+$ ]] || { echo "::error::the cache API gave no number"; exit 1; }
+          limit=$(( limit_gb * 1024 * 1024 * 1024 ))
+          pct=$(( used * 100 / limit ))
+          # A key without its commit and run: gobuild-Linux-go-main, for example.
+          prefixes=$(gh cache list --limit 1000 --json key,sizeInBytes --jq '
+            map({p: (.key | sub("-[0-9a-f]{40}(-.*)?$"; "") | sub("-[0-9a-f]{64}$"; "")), s: .sizeInBytes})
+            | group_by(.p) | map({p: .[0].p, n: length, s: (map(.s) | add)})
+            | sort_by(-.s) | .[] | "\(.s / 1048576 | floor) MiB  \(.n) entries  \(.p)"')
+          {
+            echo "### Actions cache: $(( used / 1048576 )) MiB of $limit_gb GiB ($pct%)"
+            echo "The limit comes from the repository variable CACHE_LIMIT_GB."
+            echo '```'
+            echo "$prefixes"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          top=$(echo "$prefixes" | head -3 | tr '\n' ';')
+          if [ "$pct" -ge 90 ]; then
+            echo "::error title=Actions cache at its limit::$pct% of $limit_gb GiB is used. The largest prefixes: $top"
+            exit 1
+          elif [ "$pct" -ge 80 ]; then
+            echo "::warning title=Actions cache near its limit::$pct% of $limit_gb GiB is used. The largest prefixes: $top"
+          fi

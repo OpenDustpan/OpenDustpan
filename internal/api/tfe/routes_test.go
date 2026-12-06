@@ -475,6 +475,7 @@ func (stubWorkspaces) BeginStateInCollection(
 			SensitiveMarks:  nil,
 			FenceBy:         "",
 			UnlockedWrite:   false, Origin: identity.StateOrigin{Job: "", Commit: ""},
+			Received: workspace.UploadReceipt{MD5: [md5.Size]byte{}, Size: 0},
 		},
 	}, nil
 }
@@ -554,6 +555,7 @@ func stubStateVersion() workspace.StateVersion {
 		SensitiveMarks:  nil,
 		FenceBy:         "",
 		UnlockedWrite:   false, Origin: identity.StateOrigin{Job: "", Commit: ""},
+		Received: workspace.UploadReceipt{MD5: [md5.Size]byte{}, Size: 0},
 	}
 }
 
@@ -782,6 +784,12 @@ func stubReadStateAt(ctx context.Context, req workspace.StateAtRequest) (workspa
 	}
 
 	return out, err
+}
+
+// ClientEncryptedOf answers the stored bit of sv; an unknown bit answers
+// false, as the stub content is plain.
+func (stubWorkspaces) ClientEncryptedOf(_ context.Context, sv workspace.StateVersion) (bool, error) {
+	return sv.ClientEncrypted.Encrypted(), nil
 }
 
 func (stubWorkspaces) DiffStates(
@@ -1926,6 +1934,10 @@ func (errorWorkspaces) ReadStateAt(
 	_ context.Context, _ workspace.ID, _ workspace.StateAtRequest,
 ) (workspace.StateAtRead, error) {
 	return workspace.StateAtRead{}, errTestInternal
+}
+
+func (errorWorkspaces) ClientEncryptedOf(_ context.Context, _ workspace.StateVersion) (bool, error) {
+	return false, errTestInternal
 }
 
 func (errorWorkspaces) DiffStates(

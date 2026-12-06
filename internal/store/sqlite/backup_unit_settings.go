@@ -38,7 +38,7 @@ func checkStagedUnitSettings(ctx context.Context, conn *sql.DB) (retErr error) {
 	const settings = `SELECT s.unit_id, n.name, s.version, s.body
 FROM unit_settings AS s LEFT JOIN namespaces AS n ON n.id = s.namespace_id`
 
-	rows, err := conn.QueryContext(ctx, settings)
+	rows, err := statementOf(settings).query(ctx, conn)
 	if err != nil {
 		return fmt.Errorf("read staged unit settings: %w", backup.ErrExportRead)
 	}
@@ -85,7 +85,7 @@ func checkStagedUnitDefaults(ctx context.Context, conn *sql.DB) (retErr error) {
 	const defaults = `SELECT n.name, d.pool, d.version
 FROM unit_defaults AS d LEFT JOIN namespaces AS n ON n.id = d.namespace_id`
 
-	rows, err := conn.QueryContext(ctx, defaults)
+	rows, err := statementOf(defaults).query(ctx, conn)
 	if err != nil {
 		return fmt.Errorf("read staged unit defaults: %w", backup.ErrExportRead)
 	}

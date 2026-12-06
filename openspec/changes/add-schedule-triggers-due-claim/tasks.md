@@ -7,6 +7,7 @@
 - [ ] 1.1 Add conformance cases for ClaimDue: double claim, invalid slot and collapse of missed slots in pkg/trigger/triggertest/dispatcher.go. ClaimDue is NEW. It is an in-process test: BLOCKED by no route, because the harness calls the store port directly with no credential. Check: TestClaimDueDoubleStart fails on main
 - [ ] 1.2 Add a case to the Dispatcher.Scheduled suite in pkg/trigger/triggertest that returns ErrInvalid for a foreign slot. It is an in-process test: BLOCKED by no route, because the suite calls the dispatcher directly with no credential. Check: TestDispatcherScheduledInvalidSlot fails on main
 - [ ] 1.3 Add cron tests for parser, Next, presets and spread in the new cron package, by extending in place the existing file internal/cron/cron_test.go (main has it; add only the new cases). Check: TestSchedulePresetSpread fails on main
+- [ ] 1.4 Add the failing tests `TestScheduleTriggerRefusedWithoutRunnerPool` and `TestDueSlotWithoutRunnerPoolStartsNoJob` in pkg/trigger/schedule_pool_test.go for the requirements of a missing runner pool: the 409 answer with `runner.pool-required` and its errorArgs, and no write. The due test reads the audit entry with the code. One row: a caller without the action, in a namespace with no runner pool, gets the existing denial (403 or 404), never 409. A mutant that moves the pool check before the authorization check fails that row. Check: `go test ./pkg/trigger/... -run 'TestScheduleTriggerRefusedWithoutRunnerPool|TestDueSlotWithoutRunnerPoolStartsNoJob'` fails on main.
 
 ## 2. Build
 
@@ -24,4 +25,4 @@
 - [ ] 4.1 Check the trigger routes declare their actions, and that the tick has no public route. Check: Route test lists the actions
 - [ ] 4.2 Add an e2e step in the NEW file e2e/schedule_trigger_test.go: save a daily trigger with `POST /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/triggers` with a personal token of a namespace administrator, then read the job with `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}`. Check: e2e step shows one plan job with source kind schedule.
 - [ ] 4.3 Agent pre-run (human run-through in person-steps (add-schedule-triggers-due-claim 4.3)): Run a usability check of the docs page, with each error naming one command. Check: The persona follows the page alone. Record the transcript in the pull request body.
-- [ ] 4.4 Run make check. Check: `make check` reports zero findings.
+- [ ] 4.4 Run make check. Check: `make check` reports zero findings. Confirmed by: CI (the agent runs the fast checks only).

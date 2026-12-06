@@ -3,6 +3,7 @@ rfc: 22
 title: Audit log
 status: discussing
 created: 2026-10-10
+adr: 60, 68, 408
 ---
 
 # RFC 22. Audit log
@@ -137,8 +138,14 @@ namespace wait 1.1 ms less at p50), and a retention anchor for the check.
 ## Outcome
 
 Partly accepted: ADR 60 (the port, the entry fields, query and export, the
-log sinks, and opt-in tamper evidence that is off by default). Retention
-waits for the owner.
+log sinks, and opt-in tamper evidence that is off by default).
+
+Owner decision on 2026-12-05, recorded as [ADR 408](../adr/0408-environment-labels-one-namespace-per-view-group-ownership-and-audit-retention.md) decision 5: the server keeps
+the audit log forever by default. When an operator sets a retention period,
+each deletion writes a signed anchor entry with the hash of the last deleted
+entry. The chain check starts from the anchor. This answers "Retention: how
+long the server keeps entries, and how a delete of old entries keeps the
+chain check valid".
 
 The existing chain of an installation: on 2026-10-14 the lead accepted the
 lead proposal under the delegation of the owner. An installation with

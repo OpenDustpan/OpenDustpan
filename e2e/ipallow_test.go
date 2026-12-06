@@ -77,6 +77,11 @@ func runIPAllowlistOnStore(t *testing.T, cli, tofu e2e.Install, store e2e.Store)
 
 	checkReady(ctx, t, env)
 
+	// The one switch turns the namespace lists on with the installation list. The
+	// installation list holds every address first, so the namespace lists decide in
+	// the steps below. The last step narrows it.
+	patchInstallationList(ctx, t, env, `{"ipAllowlist.enabled":true,"ipAllowlist.installation":"0.0.0.0/0,::/0"}`)
+
 	checkIPAllowlistCreateLocked(ctx, t, env)
 	unitID := checkIPAllowlistCreateUnit(ctx, t, env)
 	checkIPAllowlistEmpty(ctx, t, env)
@@ -493,7 +498,10 @@ func checkIPAllowlistInstallationList(ctx context.Context, t *testing.T, env *e2
 		t.Fatalf("CLIs inside the installation list: %+v, want both to pass", runs)
 	}
 
-	patchInstallationList(ctx, t, env, `{"ipAllowlist.installation":"`+ipAllowlistSource+`/32"}`)
+	// The caller leaves from the listed source: a change that leaves the caller
+	// outside the list gets 400 ip-allowlist.caller-not-listed.
+	patchInstallationListFrom(ctx, t, env, ipAllowlistSource,
+		`{"ipAllowlist.installation":"`+ipAllowlistSource+`/32"}`)
 
 	if runs := runCLIsWithToken(ctx, t, env, tofu); runs.pulumi || runs.tofu {
 		t.Fatalf("CLIs outside the installation list: %+v, want both to fail", runs)
@@ -516,6 +524,23 @@ func patchInstallationList(ctx context.Context, t *testing.T, env *e2e.Env, body
 	status, answer := env.FreshAdminMergePatch(ctx, t, settingsRoute, resp.Header.Get("ETag"), body)
 	if status != http.StatusOK {
 		t.Fatalf("PATCH %s answers %d %s, want 200", body, status, answer)
+	}
+}
+
+// patchInstallationListFrom is patchInstallationList for a request that leaves
+// from the local address source.
+func patchInstallationListFrom(ctx context.Context, t *testing.T, env *e2e.Env, source, body string) {
+	t.Helper()
+
+	env.PrepareFreshAdmin(ctx, t)
+
+	resp, _ := settingsRead(ctx, t, env, settingsRoute)
+
+	status, answer := env.FreshAdminMergePatchFrom(ctx, t, e2e.MergePatchRequest{
+		Source: source, Path: settingsRoute, IfMatch: resp.Header.Get("ETag"), Body: body,
+	})
+	if status != http.StatusOK {
+		t.Fatalf("PATCH %s from %s answers %d %s, want 200", body, source, status, answer)
 	}
 }
 

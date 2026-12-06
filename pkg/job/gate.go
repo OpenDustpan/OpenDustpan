@@ -544,7 +544,51 @@ type FreezeStore interface {
 	// store, and records by. It returns ErrNotFound for an unknown ID, and
 	// ErrFinished for a freeze that already ended.
 	EndFreeze(ctx context.Context, id, by string, fence namespace.Fence, e audit.Entry) error
-	// ListFreezes returns the freezes of ns that end after since, or never
-	// end, ordered by start.
-	ListFreezes(ctx context.Context, ns namespace.Name, since time.Time) ([]Freeze, error)
+	// ListFreezes returns one page of the freezes of ns that end after since,
+	// or never end. The order is the start of the freeze, then its ID. The page
+	// holds at most page.Limit freezes, and begins after page.After. A page
+	// that holds fewer than page.Limit freezes is the last page. It returns
+	// ErrInvalid for a page that fails FreezePage.Validate.
+	ListFreezes(ctx context.Context, ns namespace.Name, since time.Time, page FreezePage) ([]Freeze, error)
+}
+
+// MaxFreezePage is the largest number of freezes that one ListFreezes call
+// returns.
+const MaxFreezePage = 500
+
+// FreezeCursor names the position after one freeze in the order of
+// ListFreezes. The zero value is the position before the first freeze.
+type FreezeCursor struct {
+	// StartsAt is the start of the last freeze of the previous page.
+	StartsAt time.Time
+	// ID is the ID of the last freeze of the previous page.
+	ID string
+}
+
+// CursorAfter returns the cursor that continues after f.
+func CursorAfter(f *Freeze) FreezeCursor {
+	return FreezeCursor{StartsAt: f.StartsAt, ID: f.ID}
+}
+
+// FreezePage is the bound of one ListFreezes call.
+type FreezePage struct {
+	// After is the cursor of the last freeze of the previous page, or the zero
+	// cursor for the first page.
+	After FreezeCursor
+	// Limit is the largest number of freezes to return, from 1 to MaxFreezePage.
+	Limit int
+}
+
+// Validate returns ErrInvalid for a limit that is below 1 or above
+// MaxFreezePage, and for a cursor that has only one of its two fields.
+func (p FreezePage) Validate() error {
+	if p.Limit < 1 || p.Limit > MaxFreezePage {
+		return fmt.Errorf("%w: a freeze page has 1 to %d freezes, not %d", ErrInvalid, MaxFreezePage, p.Limit)
+	}
+
+	if (p.After.ID == "") != p.After.StartsAt.IsZero() {
+		return fmt.Errorf("%w: a freeze cursor needs both a start time and an ID", ErrInvalid)
+	}
+
+	return nil
 }

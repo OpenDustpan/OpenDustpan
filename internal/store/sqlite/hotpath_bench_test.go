@@ -94,6 +94,7 @@ func hotpathPlanJob(b *testing.B, unit identity.Object) *job.Job {
 			Location:       job.Location{Connection: "", Repository: "", Ref: "", Directory: "", Revision: ""},
 			LocationSource: "", Steps: []job.Step{step}, Pool: "rpl-default", Profile: "prf-default", Edits: nil,
 			Delivery: "", Defaulted: nil,
+			RefProtected: false,
 		},
 		Phases: make([]job.Phase, len(phases)),
 	}

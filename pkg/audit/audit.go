@@ -114,14 +114,39 @@ const (
 )
 
 // MaxUserAgentLen caps the user agent that an entry keeps, in bytes. The
-// HTTP adapter truncates longer values with TruncateUserAgent before it
+// HTTP adapter makes the stored text with UserAgentFromHeader before it
 // appends.
 const MaxUserAgentLen = 512
 
-// TruncateUserAgent cuts s to at most MaxUserAgentLen bytes on a UTF-8 rune
-// boundary, so a multi-byte rune is never split and the entry keeps valid
-// UTF-8. A shorter s is returned unchanged.
-func TruncateUserAgent(s string) string {
+// escapedUserAgentPrefix starts each user agent that UserAgentFromHeader
+// escaped. A user agent that starts with it is escaped too, so a stored text
+// that starts with it always comes from one escaped value.
+const escapedUserAgentPrefix = "escaped-user-agent:"
+
+// UserAgentFromHeader makes the user agent text of an entry from the value of
+// a User-Agent header. It never refuses a value, because the server must
+// still record the action of a request whatever its header holds.
+//
+// Call it once for each header value. A second call escapes the result again.
+//
+// A value that holds no hidden rune (ident.IsHiddenRune), is valid UTF-8 and
+// does not start with the escaped prefix is cut to MaxUserAgentLen bytes on a
+// rune boundary and returned. Any other value is returned as the escaped
+// prefix and the strconv.QuoteToASCII form of the value, cut to
+// MaxUserAgentLen bytes. The result is ASCII, so no hidden rune stays in it
+// and a clean value can never give the same text.
+func UserAgentFromHeader(s string) string {
+	if utf8.ValidString(s) && !ident.HasHidden(s) && !strings.HasPrefix(s, escapedUserAgentPrefix) {
+		return cutUserAgent(s)
+	}
+
+	return cutUserAgent(escapedUserAgentPrefix + strconv.QuoteToASCII(s))
+}
+
+// cutUserAgent cuts s to at most MaxUserAgentLen bytes on a UTF-8 rune
+// boundary, so a multi-byte rune is never split. A shorter s is returned
+// unchanged.
+func cutUserAgent(s string) string {
 	if len(s) <= MaxUserAgentLen {
 		return s
 	}
@@ -495,6 +520,13 @@ func (e Entry) validateWhat() error {
 		return fmt.Errorf("%w: object ID holds a hidden character", ErrInvalidEntry)
 	case len(e.UserAgent) > MaxUserAgentLen:
 		return fmt.Errorf("%w: user agent longer than %d bytes", ErrInvalidEntry, MaxUserAgentLen)
+	case !utf8.ValidString(e.UserAgent) || ident.HasHidden(e.UserAgent):
+		// Defense in depth: the adapters make the user agent with
+		// UserAgentFromHeader, which escapes these values. This check stays
+		// so that a caller that skips that function cannot store a user agent
+		// that looks different from its bytes. It does not rely on that
+		// function.
+		return fmt.Errorf("%w: user agent holds a hidden character or invalid UTF-8", ErrInvalidEntry)
 	default:
 		if err := ValidateReason(e.Reason); err != nil {
 			return fmt.Errorf("%w: %w", ErrInvalidEntry, err)
@@ -813,4 +845,46 @@ type ServerStore interface {
 	// sequence, also when they run at the same time. It returns
 	// ErrInvalidEntry if e fails validation or names another scope.
 	AppendServer(ctx context.Context, e Entry) (Entry, error)
+}
+
+// Conditional is the entry and the decision for a conditional append: the
+// append writes Entry only when Differs returns true for the newest entry of
+// the same action in the same scope.
+type Conditional struct {
+	Entry   Entry
+	Differs func(newest Entry, found bool) bool
+}
+
+// ConditionalAppender appends an entry only when the newest entry of the same
+// action in the same scope differs. It reads and appends in one transaction
+// under the audit lock of the scope.
+//
+// AppendIfNewestDiffers reads the newest entry in the scope of fence whose
+// action is e.Action, calls differs with that entry and whether it was found,
+// and appends e only when differs returns true. It returns the stored entry
+// and true when it appended, or a zero Entry and false when it did not. It
+// returns ErrInvalidEntry if e fails validation, differs is nil, or e names
+// another namespace than fence, namespace.ErrNotFound if the fence names a
+// missing namespace, and namespace.ErrFenced if the fence carries a stale
+// failover version.
+type ConditionalAppender interface {
+	AppendIfNewestDiffers(
+		ctx context.Context,
+		fence namespace.Fence,
+		e Entry,
+		differs func(newest Entry, found bool) bool,
+	) (Entry, bool, error)
+}
+
+// NamespaceRecorder creates a namespace and a conditional audit entry in one
+// transaction. The conditional append runs after the create in the same
+// transaction, in the audit scope of the new namespace. A failed append rolls
+// the namespace back. The port is in pkg/audit, not pkg/namespace, because
+// pkg/audit imports pkg/namespace and the other direction is an import cycle.
+type NamespaceRecorder interface {
+	// CreateNamespaceRecording persists ns and appends rec in the audit scope
+	// of the new namespace in the same transaction. It returns
+	// namespace.ErrAlreadyExists when the name is taken. A failed conditional
+	// append rolls the whole transaction back.
+	CreateNamespaceRecording(ctx context.Context, ns namespace.Namespace, rec Conditional) error
 }

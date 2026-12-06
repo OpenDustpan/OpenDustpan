@@ -36,7 +36,7 @@ func checkStagedNamespacePrincipalMemberships(
 		"JOIN " + stagingTable(staging, backup.TablePrincipals) + " AS p ON p.id = m.principal_id " +
 		"WHERE p.namespace <> ''"
 
-	rows, err := pool.Query(ctx, query)
+	rows, err := statementOf(query).query(ctx, pool)
 	if err != nil {
 		return fmt.Errorf("read staged memberships: %w", backup.ErrExportRead)
 	}
@@ -104,7 +104,7 @@ func checkStagedNamespacePrincipalGrants(ctx context.Context, pool pgQuerier, st
 		"LEFT JOIN " + stagingTable(staging, "collections") + " AS c ON g.target = 'collection:' || c.id " +
 		"WHERE g.subject_kind = $1 AND p.namespace <> ''"
 
-	rows, err := pool.Query(ctx, query, string(access.SubjectPrincipal))
+	rows, err := statementOf(query).query(ctx, pool, string(access.SubjectPrincipal))
 	if err != nil {
 		return fmt.Errorf("read staged grants: %w", backup.ErrExportRead)
 	}

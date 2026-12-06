@@ -13,6 +13,7 @@ import (
 	"opendustpan.org/opendustpan/internal/unmanaged"
 	"opendustpan.org/opendustpan/internal/unmanaged/unmanagedtest"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -26,38 +27,51 @@ type indexed struct {
 // mem is the reference adapter of the three ports. It runs the suite, so
 // each case runs before any SQL adapter exists.
 type mem struct {
-	fences   map[namespace.Name]int64
-	pools    map[namespace.Name]map[string]string
-	ids      map[namespace.Name]int
-	gone     map[int]bool
-	links    map[int]map[int]bool
-	index    map[graph.Unit]*indexed
-	findings map[namespace.Name]map[unmanaged.ResourceKey]*unmanaged.Finding
-	seen     map[string]map[unmanaged.ResourceKey]bool
-	rules    map[namespace.Name]map[string]unmanaged.IgnoreRule
-	targets  map[namespace.Name]map[string]unmanaged.Target
-	scans    map[namespace.Name][]*unmanaged.Scan
+	fences     map[namespace.Name]int64
+	pools      map[namespace.Name]map[string]string
+	ids        map[namespace.Name]int
+	gone       map[int]bool
+	links      map[int]map[int]bool
+	index      map[graph.Unit]*indexed
+	findings   map[namespace.Name]map[unmanaged.ResourceKey]*unmanaged.Finding
+	seen       map[string]map[unmanaged.ResourceKey]bool
+	rules      map[namespace.Name]map[string]unmanaged.IgnoreRule
+	targets    map[namespace.Name]map[string]unmanaged.Target
+	scans      map[namespace.Name][]*unmanaged.Scan
+	reportKeys map[string]string
+	scanClaims map[string]durable.Claim
+	// opStates is the state of the durable operation of each claimed sweep:
+	// running after the claim, succeeded after an upload, failed after a fail.
+	opStates map[durable.ID]durable.State
 	audited  []audit.Entry
 	next     int
 	mu       sync.Mutex
+	// clock gives the time of a claim check. The suite sets the expiry of a
+	// claim against the clock of the process, so the reference adapter reads
+	// the same clock through this field.
+	clock func() time.Time
 }
 
 func newMem() *mem {
 	return &mem{
-		fences:   map[namespace.Name]int64{},
-		pools:    map[namespace.Name]map[string]string{},
-		ids:      map[namespace.Name]int{},
-		gone:     map[int]bool{},
-		links:    map[int]map[int]bool{},
-		index:    map[graph.Unit]*indexed{},
-		findings: map[namespace.Name]map[unmanaged.ResourceKey]*unmanaged.Finding{},
-		seen:     map[string]map[unmanaged.ResourceKey]bool{},
-		rules:    map[namespace.Name]map[string]unmanaged.IgnoreRule{},
-		targets:  map[namespace.Name]map[string]unmanaged.Target{},
-		scans:    map[namespace.Name][]*unmanaged.Scan{},
-		audited:  nil,
-		next:     0,
-		mu:       sync.Mutex{},
+		fences:     map[namespace.Name]int64{},
+		pools:      map[namespace.Name]map[string]string{},
+		ids:        map[namespace.Name]int{},
+		gone:       map[int]bool{},
+		links:      map[int]map[int]bool{},
+		index:      map[graph.Unit]*indexed{},
+		findings:   map[namespace.Name]map[unmanaged.ResourceKey]*unmanaged.Finding{},
+		seen:       map[string]map[unmanaged.ResourceKey]bool{},
+		rules:      map[namespace.Name]map[string]unmanaged.IgnoreRule{},
+		targets:    map[namespace.Name]map[string]unmanaged.Target{},
+		scans:      map[namespace.Name][]*unmanaged.Scan{},
+		reportKeys: map[string]string{},
+		scanClaims: map[string]durable.Claim{},
+		opStates:   map[durable.ID]durable.State{},
+		audited:    nil,
+		next:       0,
+		mu:         sync.Mutex{},
+		clock:      time.Now,
 	}
 }
 
@@ -791,6 +805,14 @@ func (m *mem) AdvanceScan(
 
 	s.Status = to
 
+	if applyAdvanceScanUpdate(s, a, e.At) {
+		m.audited = append(m.audited, e)
+	}
+
+	return *s, nil
+}
+
+func applyAdvanceScanUpdate(s *unmanaged.Scan, a unmanaged.ScanAdvance, at time.Time) bool {
 	if a.Update.Scopes != nil {
 		s.Scopes = slices.Clone(a.Update.Scopes)
 	}
@@ -803,12 +825,12 @@ func (m *mem) AdvanceScan(
 		s.Reason = a.Update.Reason
 	}
 
-	if to.Terminal() {
-		s.EndedAt = e.At
-		m.audited = append(m.audited, e)
+	if s.Status.Terminal() {
+		s.EndedAt = at
 	}
 
-	return *s, nil
+	return a.Event == unmanaged.ScanEventDispatch || a.Event == unmanaged.ScanEventClaim ||
+		a.Event == unmanaged.ScanEventRelease || s.Status.Terminal()
 }
 
 func (m *mem) Scan(_ context.Context, ns namespace.Name, id string) (unmanaged.Scan, error) {
@@ -943,6 +965,113 @@ func (m *mem) DropNamespace(_ context.Context, ns namespace.Name, e audit.Entry)
 	return nil
 }
 
+func (m *mem) CompleteScan(
+	_ context.Context, c unmanaged.ScanCompletion, fence namespace.Fence, e audit.Entry,
+) (unmanaged.Scan, error) {
+	if err := unmanaged.CheckCompletion(c); err != nil {
+		return unmanaged.Scan{}, err
+	}
+
+	// Defense in depth: the report store checks the completion too. This check
+	// stays so that the reference adapter refuses what the SQL adapters refuse.
+	// It does not rely on the report store.
+	if c.Namespace != fence.Namespace {
+		return unmanaged.Scan{}, fmt.Errorf("%w: sweep names %q, fence names %q",
+			namespace.ErrFenced, c.Namespace, fence.Namespace)
+	}
+
+	// Defense in depth: the report store builds the entry with the namespace of
+	// the fence, and the SQL adapters check the entry again in their own
+	// transaction. This check stays so that the reference adapter refuses an
+	// entry of another namespace as they do. It does not rely on the report
+	// store, on the SQL adapters or on the check of the sweep namespace above.
+	if e.Namespace != fence.Namespace {
+		return unmanaged.Scan{}, fmt.Errorf("%w: entry names %q, fence names %q",
+			audit.ErrInvalidEntry, e.Namespace, fence.Namespace)
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if err := m.fenced(fence); err != nil {
+		return unmanaged.Scan{}, err
+	}
+
+	s := m.scanOf(c.Namespace, c.ID)
+	if s == nil {
+		return unmanaged.Scan{}, unmanaged.ErrNotFound
+	}
+
+	ck := scanClaimKey(c.Namespace, c.ID)
+	if !m.liveScanClaim(ck, c.Claim) {
+		return unmanaged.Scan{}, durable.ErrClaimLost
+	}
+
+	// A claim that expired, or that has no expiry, is lost.
+	if !c.Claim.ExpiresAt.After(m.clock()) {
+		return unmanaged.Scan{}, durable.ErrClaimLost
+	}
+
+	to, err := unmanaged.NextScan(s.Kind, s.Status, c.Event)
+	if err != nil {
+		return unmanaged.Scan{}, err
+	}
+
+	s.Status = to
+	applyScanUpdate(s, c.Update)
+
+	if c.Event == unmanaged.ScanEventUploaded {
+		m.reportKeys[ck] = c.ReportKey
+	}
+	if to.Terminal() {
+		s.EndedAt = e.At
+	}
+
+	m.audited = append(m.audited, e)
+	delete(m.scanClaims, ck)
+
+	m.opStates[c.Claim.Operation] = durable.StateSucceeded
+	if c.Event == unmanaged.ScanEventFail {
+		m.opStates[c.Claim.Operation] = durable.StateFailed
+	}
+
+	return *s, nil
+}
+
+func (m *mem) ScanReportKey(_ context.Context, ns namespace.Name, id string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.reportKeys[scanClaimKey(ns, id)], nil
+}
+
+// liveScanClaim reports whether got is the live claim of the sweep ck. The
+// caller holds m.mu.
+func (m *mem) liveScanClaim(ck string, got durable.Claim) bool {
+	claim, ok := m.scanClaims[ck]
+	if !ok || claim.Token != got.Token {
+		return false
+	}
+
+	// Authorization at the point of use: the claim must name the operation of
+	// this sweep, not another operation that happens to hold the same token.
+	return got.Operation == claim.Operation
+}
+
+// applyScanUpdate writes the parts of u that are set to s.
+func applyScanUpdate(s *unmanaged.Scan, u unmanaged.ScanUpdate) {
+	if u.Scopes != nil {
+		s.Scopes = slices.Clone(u.Scopes)
+	}
+
+	if u.Counts != nil {
+		s.Counts = *u.Counts
+	}
+
+	if u.Reason != "" {
+		s.Reason = u.Reason
+	}
+}
+
 // liveLinks returns the names of the live namespaces linked with ns, or none
 // when ns is deleted. The caller holds m.mu.
 func (m *mem) liveLinks(ns namespace.Name) map[namespace.Name]bool {
@@ -1004,6 +1133,10 @@ func (m *mem) allHolders(ns namespace.Name) map[unmanaged.ResourceKey][]unmanage
 	}
 
 	return out
+}
+
+func scanClaimKey(ns namespace.Name, id string) string {
+	return ns.String() + "\x00" + id
 }
 
 func (m *mem) scanOf(ns namespace.Name, id string) *unmanaged.Scan {
@@ -1157,6 +1290,30 @@ func countKind(counts *unmanaged.ScanCounts, k unmanaged.Kind) {
 	}
 }
 
+// operationState is the OperationState hook of the harness: the state of the
+// durable operation of a claimed sweep.
+func (m *mem) operationState(_ *testing.T, id durable.ID) durable.State {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	return m.opStates[id]
+}
+
+// extendClaim is the ExtendClaim hook of the harness: it extends a live claim
+// and returns durable.ErrClaimLost for a claim that ended.
+func (m *mem) extendClaim(_ *testing.T, c durable.Claim) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	for _, live := range m.scanClaims {
+		if live.Operation == c.Operation && live.Token == c.Token {
+			return nil
+		}
+	}
+
+	return durable.ErrClaimLost
+}
+
 func TestMem(t *testing.T) {
 	t.Parallel()
 
@@ -1165,6 +1322,7 @@ func TestMem(t *testing.T) {
 
 		return unmanagedtest.Harness{
 			Index: m, Links: m, Findings: m, Scans: m,
+			OperationState: m.operationState, ExtendClaim: m.extendClaim,
 			Namespace: func(_ *testing.T, name string) namespace.Fence {
 				m.mu.Lock()
 				defer m.mu.Unlock()
@@ -1182,6 +1340,19 @@ func TestMem(t *testing.T) {
 				}
 
 				return namespace.Fence{Namespace: ns, FailoverVersion: 1}
+			},
+			ClaimScan: func(_ *testing.T, ns namespace.Name, id string) durable.Claim {
+				m.mu.Lock()
+				defer m.mu.Unlock()
+				c := durable.Claim{
+					Operation: durable.ID(id), Owner: "runner-1", Token: int64(m.next + 1),
+					ExpiresAt: m.clock().Add(time.Hour),
+				}
+				m.next++
+				m.scanClaims[scanClaimKey(ns, id)] = c
+				m.opStates[c.Operation] = durable.StateRunning
+
+				return c
 			},
 			PurgeNamespace: func(_ *testing.T, name string) {
 				m.mu.Lock()
@@ -1219,10 +1390,25 @@ func TestMem(t *testing.T) {
 
 				m.pools[namespace.Name(ns)][name] = purpose
 			},
-			// The memory adapter keys its rows by namespace name and writes no
-			// audit entry, so it has no rename by ID and no audit to fail.
+			// The memory adapter keys its rows by namespace name and keeps its
+			// audit entries in a list with no transaction, so it has no rename by
+			// ID and no audit to fail. Audited reads that list.
 			RenameNamespace: nil,
 			FailAudit:       nil,
+			Audited: func(_ *testing.T, ns namespace.Name) []audit.Entry {
+				m.mu.Lock()
+				defer m.mu.Unlock()
+
+				var out []audit.Entry
+
+				for _, e := range m.audited {
+					if e.Namespace == ns {
+						out = append(out, e)
+					}
+				}
+
+				return out
+			},
 		}
 	})
 }

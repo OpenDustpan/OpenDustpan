@@ -66,9 +66,10 @@ func mustAppend(t *testing.T, h RecorderHarness, a *job.Assignment, seq int, con
 func logOf(t *testing.T, h RecorderHarness, a *job.Assignment) *job.LogRef {
 	t.Helper()
 
-	for _, r := range stepsOf(t, h, a) {
-		if r.Name == stepPrepare {
-			return r.Log
+	steps := stepsOf(t, h, a)
+	for i := range steps {
+		if steps[i].Name == stepPrepare {
+			return steps[i].Log
 		}
 	}
 
@@ -354,9 +355,10 @@ func testLogItemKey(t *testing.T, h RecorderHarness) {
 
 	var second *job.LogRef
 
-	for _, r := range stepsOf(t, h, a) {
-		if r.Name == stepApply {
-			second = r.Log
+	steps := stepsOf(t, h, a)
+	for i := range steps {
+		if steps[i].Name == stepApply {
+			second = steps[i].Log
 		}
 	}
 

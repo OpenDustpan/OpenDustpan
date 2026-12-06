@@ -51,7 +51,8 @@ The answer is a JSON:API document. `data.id` names the current version.
       "lineage": "6f2c1e0a-4b8d-4f2a-9c3e-1d5b7a9c0e21",
       "md5": "3f1c9d4b7a2e5068c1d8f0a4b6e2d7c9",
       "size": 4821,
-      "restored-from": ""
+      "restored-from": "",
+      "client-encrypted": false
     },
     "links": {
       "self": "/api/v2/state-versions/sv-0123456789abcdefghij"
@@ -61,6 +62,13 @@ The answer is a JSON:API document. `data.id` names the current version.
 ```
 
 A workspace without state answers 404 with the code `workspace.no-state`.
+
+`client-encrypted` is `true` when the OpenTofu CLI encrypted the state before
+the upload, and `false` for a plain state. The routes that read the resources
+of a state or diff two states refuse an encrypted state. Every state
+version document has this attribute: the current version, one version, the
+list of versions and the state at a time. A version that has no content yet,
+for example in the answer to its create, has the value `null`.
 
 ### Read the state of a stack
 

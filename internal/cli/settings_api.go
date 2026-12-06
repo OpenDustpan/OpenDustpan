@@ -8,6 +8,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/egress/plainconn"
+	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
@@ -46,6 +47,7 @@ func SettingDeclarations() []setting.Declaration {
 	held := localuser.SettingDeclarations()
 	held = append(held, session.SettingDeclarations()...)
 	held = append(held, access.SettingDeclarations()...)
+	held = append(held, ipallow.SettingDeclarations()...)
 	held = append(held, plainconn.SettingDeclarations()...)
 	held = append(held, principal.RemovalAlertSettingDeclarations()...)
 	held = append(held, tempadmin.SessionLimitSettingDeclarations()...)
@@ -53,7 +55,8 @@ func SettingDeclarations() []setting.Declaration {
 	held = append(held, brandingPresetDeclaration())
 
 	declared := make(map[string]bool, len(held))
-	for _, d := range held {
+	for i := range held {
+		d := &held[i]
 		if d.Database {
 			declared[d.Key] = true
 		}
@@ -68,6 +71,7 @@ func SettingDeclarations() []setting.Declaration {
 			Key: s.File, Level: setting.LevelInstallation, Kind: kindOf(s.Kind), Default: defaultOf(s),
 			Secret: s.Sensitive, Database: false, StaticCredentialHost: s.StaticCredentialHost,
 			Apply: setting.ApplyRestart, Check: nil, ReducesSecurity: nil, Doc: docOf(s),
+			Limit: 0,
 		})
 	}
 
@@ -87,7 +91,8 @@ func brandingPresetDeclaration() setting.Declaration {
 
 			return nil
 		},
-		Doc: "The name of the branding preset of the installation. Empty means the standard palette.",
+		Doc:   "The name of the branding preset of the installation. Empty means the standard palette.",
+		Limit: 0,
 	}
 }
 

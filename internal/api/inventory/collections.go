@@ -555,7 +555,7 @@ func auditEntry(
 		ValuePath:     "",
 		ValueCount:    nil,
 		SourceIP:      clientip.String(r),
-		UserAgent:     audit.TruncateUserAgent(userAgent(r)),
+		UserAgent:     audit.UserAgentFromHeader(userAgent(r)),
 		Channel:       sessionauth.AuditChannel(r, channelHeader),
 		Kind:          audit.KindChange,
 		Outcome:       audit.OutcomeSuccess,

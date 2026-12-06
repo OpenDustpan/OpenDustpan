@@ -527,10 +527,11 @@ func TestLDAPRouteRefusesAnotherSite(t *testing.T) {
 
 // TestLDAPRouteOfAnotherSiteHasABoundedAudit proves the bound of the audit of
 // the check against login CSRF on the password route of a provider. 50
-// refusals with 50 Origins and 50 source addresses write one denied entry for
-// the configured provider, and 50 refusals with 50 other provider names write
-// one denied entry for all of them. The caller cannot open a new key of the
-// limiter with the path, the Origin or the address.
+// refusals of one client with 50 Origins write one denied entry for the
+// configured provider, and 50 refusals with 50 other provider names write one
+// denied entry for all of them. The caller cannot open a new key of the
+// limiter with the path or the Origin. The address of the client is part of the
+// key, so a second client has its own entries.
 func TestLDAPRouteOfAnotherSiteHasABoundedAudit(t *testing.T) {
 	t.Parallel()
 
@@ -542,7 +543,7 @@ func TestLDAPRouteOfAnotherSiteHasABoundedAudit(t *testing.T) {
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, strings.NewReader(body))
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("Origin", fmt.Sprintf("https://evil-%d.example", i))
-			req.RemoteAddr = fmt.Sprintf("198.51.100.%d:4000", i+1)
+			req.RemoteAddr = "198.51.100.1:4000"
 
 			rec := httptest.NewRecorder()
 			e.handler.ServeHTTP(rec, req)

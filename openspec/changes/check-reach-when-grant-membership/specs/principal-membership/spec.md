@@ -15,3 +15,7 @@ When a member add gives a principal an act-as path through a group that holds pr
 #### Scenario: Concurrent add
 - **WHEN** two adds run at the same time and one invalidates the cover of the other
 - **THEN** the server refuses the add that no longer has cover
+
+#### Scenario: Member add with no check
+- **WHEN** a code path calls the store to add a member with no cover check
+- **THEN** the store refuses the add and writes no membership and no audit entry

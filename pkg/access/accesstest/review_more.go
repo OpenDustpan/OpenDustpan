@@ -3,12 +3,14 @@ package accesstest
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/inventory"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
@@ -76,6 +78,7 @@ func testReviewMembershipSources(t *testing.T, s access.Store) {
 	t.Helper()
 
 	rs := reviewStore(t, s)
+	install := installGrantIDs(t, rs)
 	members := reviewMemberships()
 	seedReviewMembers(t, s, members)
 
@@ -84,9 +87,10 @@ func testReviewMembershipSources(t *testing.T, s access.Store) {
 		q.Expand, q.History = true, history
 		q.FromMs, q.ToMs = at(0).UnixMilli(), at(60).UnixMilli()
 
-		rows := review(t, rs, "membership sources", q, "grt-ops", "grt-ops", "grt-ops")
+		want := slices.Concat(install, []string{"grt-ops", "grt-ops", "grt-ops"})
+		rows := review(t, rs, "membership sources", q, want...)
 		for i := range members {
-			checkReviewMembership(t, rows[i].Via, wantVia{member: members[i], suspended: false})
+			checkReviewMembership(t, rows[i+len(install)].Via, wantVia{member: members[i], suspended: false})
 		}
 	}
 
@@ -130,6 +134,7 @@ func testReviewMembershipSuspension(t *testing.T, s access.Store) {
 	t.Helper()
 
 	rs := reviewStore(t, s)
+	install := installGrantIDs(t, rs)
 	members := reviewMemberships()
 	members[1].State, members[1].SuspendedAt = principal.MembershipStateSuspended, at(20)
 	members[2].State, members[2].SuspendedAt = principal.MembershipStateSuspended, at(40)
@@ -146,14 +151,16 @@ func testReviewMembershipSuspension(t *testing.T, s access.Store) {
 	} {
 		q := everyRow(allScope())
 		q.Expand, q.AsOfMs = true, at(c.minute).UnixMilli()
-		rows := review(t, rs, "snapshot membership suspension", q, "grt-ops", "grt-ops", "grt-ops")
+
+		want := slices.Concat(install, []string{"grt-ops", "grt-ops", "grt-ops"})
+		rows := review(t, rs, "snapshot membership suspension", q, want...)
 
 		for i := range members {
-			checkReviewMembership(t, rows[i].Via, wantVia{member: members[i], suspended: c.want[i]})
+			checkReviewMembership(t, rows[i+len(install)].Via, wantVia{member: members[i], suspended: c.want[i]})
 		}
 	}
 
-	checkReviewSuspensionFilters(t, rs, members)
+	checkReviewSuspensionFilters(t, rs, members, install)
 
 	for i := range members {
 		q := callerQuery(snapshotMinute)
@@ -168,7 +175,9 @@ func testReviewMembershipSuspension(t *testing.T, s access.Store) {
 }
 
 // checkReviewSuspensionFilters checks expanded and filtered snapshots and histories.
-func checkReviewSuspensionFilters(t *testing.T, rs access.ReviewStore, members []principal.Membership) {
+func checkReviewSuspensionFilters(
+	t *testing.T, rs access.ReviewStore, members []principal.Membership, install []string,
+) {
 	t.Helper()
 
 	for _, history := range []bool{false, true} {
@@ -176,9 +185,9 @@ func checkReviewSuspensionFilters(t *testing.T, rs access.ReviewStore, members [
 		q.Expand, q.History = true, history
 		q.FromMs, q.ToMs = at(0).UnixMilli(), at(60).UnixMilli()
 
-		want := []string{"grt-ops", "grt-ops", "grt-ops"}
+		want := slices.Concat(install, []string{"grt-ops", "grt-ops", "grt-ops"})
 		if history {
-			want = want[:1]
+			want = slices.Concat(install, []string{"grt-ops"})
 		}
 
 		review(t, rs, "expanded membership suspension", q, want...)
@@ -244,6 +253,7 @@ func testReviewAsOf(t *testing.T, s access.Store) {
 	t.Helper()
 
 	rs := reviewStore(t, s)
+	install := installGrantIDs(t, rs)
 
 	ps, ok := s.(principal.Store)
 	if !ok {
@@ -267,10 +277,10 @@ func testReviewAsOf(t *testing.T, s access.Store) {
 		return q
 	}
 
-	review(t, rs, "snapshot at minute 0", asOf(0))
-	review(t, rs, "snapshot at minute 1", asOf(1), "grt-1")
-	review(t, rs, "snapshot at minute 4", asOf(4), "grt-1", "grt-2")
-	review(t, rs, "snapshot at minute 5", asOf(5), "grt-2")
+	review(t, rs, "snapshot at minute 0", asOf(0), install...)
+	review(t, rs, "snapshot at minute 1", asOf(1), slices.Concat(install, []string{"grt-1"})...)
+	review(t, rs, "snapshot at minute 4", asOf(4), slices.Concat(install, []string{"grt-1", "grt-2"})...)
+	review(t, rs, "snapshot at minute 5", asOf(5), slices.Concat(install, []string{"grt-2"})...)
 
 	// alice is a member from minute 2 to 6 and from minute 8.
 	q := asOf(4)
@@ -291,6 +301,7 @@ func testReviewExpand(t *testing.T, s access.Store) {
 	t.Helper()
 
 	rs := reviewStore(t, s)
+	install := installGrantIDs(t, rs)
 
 	ps, ok := s.(principal.Store)
 	if !ok {
@@ -309,34 +320,37 @@ func testReviewExpand(t *testing.T, s access.Store) {
 	q := everyRow(allScope())
 	q.Expand = true
 
-	rows := review(t, rs, "expanded export", q, "grt-1", "grt-2", "grt-2", "grt-3")
+	want := slices.Concat(install, []string{"grt-1", "grt-2", "grt-2", "grt-3"})
+	rows := review(t, rs, "expanded export", q, want...)
 
-	members := []string{rows[1].Via.PrincipalSubject, rows[2].Via.PrincipalSubject}
-	if members[0] != "xavier" || members[1] != "yvonne" || rows[1].Via.PrincipalID != "prn-x" {
+	offset := len(install)
+	members := []string{rows[offset+1].Via.PrincipalSubject, rows[offset+2].Via.PrincipalSubject}
+	if members[0] != "xavier" || members[1] != "yvonne" || rows[offset+1].Via.PrincipalID != "prn-x" {
 		t.Fatalf("member rows = %v, want xavier then yvonne", members)
 	}
 
-	if rows[3].Via != nil {
-		t.Fatalf("row of a group with no member = %+v, want no via", rows[3])
+	if rows[offset+3].Via != nil {
+		t.Fatalf("row of a group with no member = %+v, want no via", rows[offset+3])
 	}
 
-	checkExpandedPages(t, rs, q)
+	checkExpandedPages(t, rs, q, install)
 }
 
-// checkExpandedPages reads the expanded export of q two rows at a time. The
-// two members joined in the same millisecond, so a page can end between
-// them.
-func checkExpandedPages(t *testing.T, rs access.ReviewStore, q access.ReviewQuery) {
+// checkExpandedPages reads the expanded export with a page that ends between
+// xavier and yvonne. The seeded grants and grt-1 come first, so that page
+// holds the seeded grants, grt-1 and xavier.
+func checkExpandedPages(t *testing.T, rs access.ReviewStore, q access.ReviewQuery, install []string) {
 	t.Helper()
 
-	q.Limit, q.Count = 2, false
+	q.Limit, q.Count = len(install)+2, false
 
 	first, _, err := rs.ReviewGrants(t.Context(), q)
-	if err != nil || len(first) != 2 || first[1].Via == nil || first[1].Via.PrincipalID != "prn-x" {
-		t.Fatalf("first expanded page = %+v, %v; want grt-1 and xavier", first, err)
+	if err != nil || len(first) != q.Limit || first[len(first)-1].Via == nil ||
+		first[len(first)-1].Via.PrincipalID != "prn-x" {
+		t.Fatalf("first expanded page = %+v, %v; want the seeded grants, grt-1 and xavier", first, err)
 	}
 
-	q.After = first[1].Key()
+	q.After = first[len(first)-1].Key()
 
 	next, _, err := rs.ReviewGrants(t.Context(), q)
 	if err != nil || len(next) != 2 || next[0].Via == nil || next[0].Via.PrincipalID != "prn-y" {
@@ -425,14 +439,16 @@ func testReviewCount(t *testing.T, s access.Store) {
 	t.Helper()
 
 	rs := reviewStore(t, s)
+	install := installGrantIDs(t, rs)
 	seedReview(t, s)
 
 	q := everyRow(allScope())
 	q.Count = false
 
 	rows, total, err := rs.ReviewGrants(t.Context(), q)
-	if err != nil || len(rows) != 6 || total != 0 {
-		t.Fatalf("export with no count = %d rows, total %d, %v; want 6 rows and no count", len(rows), total, err)
+	if err != nil || len(rows) != 6+len(install) || total != 0 {
+		t.Fatalf("export with no count = %d rows, total %d, %v; want %d rows and no count",
+			len(rows), total, err, 6+len(install))
 	}
 }
 
@@ -468,7 +484,11 @@ func testReviewUnits(t *testing.T, s access.Store) {
 	// the same units.
 	assertLiveStack(t, us)
 
-	got, err := rs.ReviewUnits(ctx, []string{"stk-web", "ws-network", "stk-purged"})
+	got, err := rs.ReviewUnits(ctx, []access.UnitRef{
+		{ID: "stk-web", Namespace: "acme"},
+		{ID: "ws-network", Namespace: "acme"},
+		{ID: "stk-purged", Namespace: "acme"},
+	})
 	if err != nil {
 		t.Fatalf("review units: %v", err)
 	}
@@ -477,12 +497,61 @@ func testReviewUnits(t *testing.T, s access.Store) {
 		t.Fatalf("review units = %v, want the stack and the workspace", got)
 	}
 
-	if web := got["stk-web"]; web.Deleted || web.Object.String() != "pulumi:acme/web/prod" {
+	web := got[access.UnitRef{ID: "stk-web", Namespace: "acme"}]
+	if web.Deleted || web.Object.String() != "pulumi:acme/web/prod" {
 		t.Errorf("stack = %+v, want pulumi:acme/web/prod, live", web)
 	}
 
-	if ws := got["ws-network"]; !ws.Deleted || ws.Object.String() != "opentofu:acme/network" ||
-		ws.Object.UnitID() != "ws-network" {
+	ws := got[access.UnitRef{ID: "ws-network", Namespace: "acme"}]
+	if !ws.Deleted || ws.Object.String() != "opentofu:acme/network" || ws.Object.UnitID() != "ws-network" {
 		t.Errorf("workspace = %+v, want opentofu:acme/network, deleted, with its name at the delete", ws)
+	}
+}
+
+// testReviewUnitsNamespace sends hostile input to the namespace predicate of
+// ReviewUnits: the stable ID of a unit of acme with the namespace of another
+// namespace (a namespace that does not exist, a prefix, a longer name, another
+// case, or the empty name) returns nothing, and a request with the same ID in two
+// namespaces returns only the key of the namespace that holds the unit.
+func testReviewUnitsNamespace(t *testing.T, s access.Store) {
+	t.Helper()
+
+	rs := reviewStore(t, s)
+	us := unitStore(t, s)
+
+	// The stack stk-web and the workspace ws-network are in acme.
+	assertLiveStack(t, us)
+
+	ctx := t.Context()
+
+	for _, ns := range []namespace.Name{"other", "acm", "acme-x", "ACME", ""} {
+		got, err := rs.ReviewUnits(ctx, []access.UnitRef{
+			{ID: "stk-web", Namespace: ns}, {ID: "ws-network", Namespace: ns},
+		})
+		if err != nil {
+			t.Fatalf("review units in %q: %v", ns, err)
+		}
+
+		if len(got) != 0 {
+			t.Errorf("review units of acme in namespace %q = %v, want none", ns, got)
+		}
+	}
+
+	// The same ID in two namespaces is two references: only the reference in
+	// its own namespace has a unit, and the other one has none.
+	acme := access.UnitRef{ID: "stk-web", Namespace: "acme"}
+	other := access.UnitRef{ID: "stk-web", Namespace: "other"}
+
+	got, err := rs.ReviewUnits(ctx, []access.UnitRef{other, acme, {ID: "ws-network", Namespace: ""}})
+	if err != nil {
+		t.Fatalf("review mixed units: %v", err)
+	}
+
+	if _, leaked := got[other]; leaked {
+		t.Errorf("mixed request has a unit for %+v, a namespace that does not hold it: %v", other, got)
+	}
+
+	if _, found := got[acme]; !found || len(got) != 1 {
+		t.Errorf("mixed request = %v, want only the key %+v", got, acme)
 	}
 }

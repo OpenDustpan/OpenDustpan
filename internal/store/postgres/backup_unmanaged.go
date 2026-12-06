@@ -40,6 +40,7 @@ func pgCopyUnmanagedTables() []pgCopyTable {
 				pgColReason,
 				"scopes_json",
 				"counts_json",
+				"report_key",
 				pgColCreatedAtMs,
 				pgColEndedAtMs,
 			},
@@ -70,7 +71,7 @@ func checkStagedUnmanagedTargets(ctx context.Context, pool pgQuerier, staging st
 		" AS n ON n.id = t.namespace_id LEFT JOIN " + stagingTable(staging, "runner_pools") +
 		" AS p ON p.id = t.pool_id"
 
-	rows, err := pool.Query(ctx, query)
+	rows, err := statementOf(query).query(ctx, pool)
 	if err != nil {
 		return fmt.Errorf("read staged sweep targets: %w", backup.ErrExportRead)
 	}
@@ -129,10 +130,10 @@ func checkStagedUnmanagedTargets(ctx context.Context, pool pgQuerier, staging st
 
 func checkStagedUnmanagedScans(ctx context.Context, pool pgQuerier, staging string) error {
 	query := "SELECT n.name, s.id, s.seq, s.target, s.kind, s.status, s.started_by, s.reason, s.scopes_json, " +
-		"s.counts_json, s.created_at_ms, s.ended_at_ms FROM " + stagingTable(staging, "unmanaged_scans") +
+		"s.counts_json, s.report_key, s.created_at_ms, s.ended_at_ms FROM " + stagingTable(staging, "unmanaged_scans") +
 		" AS s LEFT JOIN " + stagingTable(staging, "namespaces") + " AS n ON n.id = s.namespace_id"
 
-	rows, err := pool.Query(ctx, query)
+	rows, err := statementOf(query).query(ctx, pool)
 	if err != nil {
 		return fmt.Errorf("read staged sweeps: %w", backup.ErrExportRead)
 	}
@@ -147,7 +148,7 @@ func checkStagedUnmanagedScans(ctx context.Context, pool pgQuerier, staging stri
 
 		scanErr := rows.Scan(
 			&ns, &row.ID, &row.Seq, &row.Target, &row.Kind, &row.Status, &row.StartedBy, &row.Reason,
-			&row.ScopesJSON, &row.CountsJSON, &row.CreatedAtMs, &row.EndedAtMs,
+			&row.ScopesJSON, &row.CountsJSON, &row.ReportKey, &row.CreatedAtMs, &row.EndedAtMs,
 		)
 		if scanErr != nil {
 			return fmt.Errorf("read staged sweeps: %w", backup.ErrExportRead)

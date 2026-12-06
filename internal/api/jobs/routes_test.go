@@ -241,14 +241,18 @@ var errNoListing = errors.New("no route lists objects")
 // recordingAuthorizer allows the checks that holds names, as "<action> <object>",
 // returns fail[key] for checks in fail, and records every check in order.
 type recordingAuthorizer struct {
-	holds  map[string]bool
-	fail   map[string]error
+	holds map[string]bool
+	fail  map[string]error
+	// once holds the checks that pass one time without a hold, and then follow the holds.
+	once   map[string]bool
 	checks []string
 	mu     sync.Mutex
 }
 
 func newAuthorizer(holds ...string) *recordingAuthorizer {
-	a := &recordingAuthorizer{holds: map[string]bool{}, fail: map[string]error{}, checks: nil, mu: sync.Mutex{}}
+	a := &recordingAuthorizer{
+		holds: map[string]bool{}, fail: map[string]error{}, once: map[string]bool{}, checks: nil, mu: sync.Mutex{},
+	}
 	for _, h := range holds {
 		a.holds[h] = true
 	}
@@ -265,6 +269,12 @@ func (a *recordingAuthorizer) Authorize(
 	defer a.mu.Unlock()
 
 	a.checks = append(a.checks, key)
+
+	if a.once[key] {
+		delete(a.once, key)
+
+		return nil
+	}
 
 	if err := a.fail[key]; err != nil {
 		return err
@@ -365,6 +375,7 @@ func newLoggedWorkerHandler(
 		Cursors:        deps.cursors,
 		Approvers:      gate.ApproverPolicy{Production: false, IsDev: nil},
 		Starter:        deps.starter,
+		Freezes:        nil,
 		Workers:        workers,
 		Pools:          nil,
 		Authenticator:  tokenAuthenticator{},
@@ -374,6 +385,7 @@ func newLoggedWorkerHandler(
 		DenialLimiter:  nil,
 		Sessions:       nil,
 		Logger:         logger,
+		Now:            nil,
 		FreshPolicy:    nil,
 	})
 	if err != nil {
@@ -439,7 +451,8 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 				},
 			},
 			Pool: "pool-1", Profile: "prf-secret-profile", Edits: nil, Delivery: "",
-			Defaulted: nil,
+			Defaulted:    nil,
+			RefProtected: false,
 		},
 		State:          job.StateRunning,
 		Wait:           job.WaitNone,
@@ -470,7 +483,9 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 						ReplacedBy: "", Matches: 0,
 						Replaces: "",
 					},
-					Earlier: nil,
+					Earlier:     nil,
+					CleanupMode: job.CleanupPID1,
+					RunAs:       nil,
 				}},
 				StateVersion: "sv-1",
 				Plan: &job.PlanRef{
@@ -790,7 +805,7 @@ func TestJobDocument(t *testing.T) {
 		`"id":"` + testJob + `"`, `"namespace":"acme"`, `"tool":"OpenTofu"`, `"id":"` + testUnit + `"`,
 		`"operation":"apply"`, `"executor":"runner"`, `"state":"running"`, `"current":1`, `"startedBy":"ada"`,
 		`"version":3`, `"source":"schedule"`, `"kind":"plan"`, `"kind":"apply"`, `"stateVersion":"sv-1"`, `"poolID":"pool-1"`,
-		`"profile":"prf-secret-profile"`, `"repository":"acme/infra"`, `"exitCode":0`, `"subject":"bo"`, `"verdict":"approve"`,
+		`"profile":"prf-secret-profile"`, `"repository":"acme/infra"`, `"exitCode":0`, `"cleanupMode":"pid1"`, `"subject":"bo"`, `"verdict":"approve"`,
 		`"name":"plan","role":"tool","phase":"plan","changesResources":false`,
 	} {
 		if !strings.Contains(body, want) {
@@ -914,6 +929,7 @@ func TestNewHandlerNeedsItsDependencies(t *testing.T) {
 		Cursors:        nil,
 		Approvers:      gate.ApproverPolicy{Production: false, IsDev: nil},
 		Starter:        nil,
+		Freezes:        nil,
 		Workers:        nil,
 		Pools:          nil,
 		Authenticator:  nil,
@@ -923,6 +939,7 @@ func TestNewHandlerNeedsItsDependencies(t *testing.T) {
 		DenialLimiter:  nil,
 		Sessions:       nil,
 		Logger:         nil,
+		Now:            nil,
 		FreshPolicy:    nil,
 	})
 	if !errors.Is(err, jobsapi.ErrMissingDependency) {
@@ -1065,4 +1082,111 @@ func TestDescriptionHoldsTheChecksOfTheRoute(t *testing.T) {
 	if want := describedKinds(op.ActionObjects); !maps.Equal(got, want) {
 		t.Errorf("the route checks %v, and the description lists %v", got, want)
 	}
+}
+
+// TestCreateJobNeverTakesAUnitID proves that a body with the stable ID of a
+// unit of another namespace starts no job on that unit: the handler refuses the
+// field, or the unit of the request is the unit that the namespace of the path
+// and the tool and the name of the body name, with no unit ID.
+func TestCreateJobNeverTakesAUnitID(t *testing.T) {
+	t.Parallel()
+
+	const foreignID = "unt-of-another-namespace"
+
+	tests := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "a unit ID in the unit",
+			body: `{"unit":{"tool":"opentofu","name":"net","id":"` + foreignID + `","unitId":"` + foreignID +
+				`"},"operation":"plan","pool":"ci"}`,
+		},
+		{
+			name: "a unit ID beside the unit",
+			body: `{"unit":{"tool":"opentofu","name":"net"},"unitId":"` + foreignID + `","unit_id":"` + foreignID +
+				`","operation":"plan","pool":"ci"}`,
+		},
+		{
+			name: "a namespace beside the unit",
+			body: `{"unit":{"tool":"opentofu","name":"net","namespace":"beta"},"namespace":"beta",` +
+				`"operation":"plan","pool":"ci"}`,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			starter := newFakeStarter(t)
+			h := newStartHandler(t, newAuthorizer(readsNamespace()...), newFakeJobs(), starter, nil)
+
+			rec := post(t, h, testToken, tc.body)
+			if rec.Code >= http.StatusInternalServerError {
+				t.Fatalf("status = %d %s, want a refusal or a start", rec.Code, rec.Body.String())
+			}
+
+			starter.mu.Lock()
+			defer starter.mu.Unlock()
+
+			for _, req := range starter.requests {
+				if req.Unit.UnitID() != "" || req.Unit.String() != "opentofu:acme/net" {
+					t.Fatalf("start of %s with unit ID %q, want opentofu:acme/net with no unit ID",
+						req.Unit, req.Unit.UnitID())
+				}
+			}
+		})
+	}
+}
+
+// TestJobShowsOnlyAKnownCleanupMode proves that a stored value that no launcher
+// sends, for example a row of another version, does not reach the answer, and
+// that a step with no mode has no key.
+//
+// Removal test: return the stored value as it is, and the bad row shows it.
+func TestJobShowsOnlyAKnownCleanupMode(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name string
+		mode job.CleanupMode
+		want string
+	}{
+		{"a known mode", job.CleanupSubreaper, `"cleanupMode":"subreaper"`},
+		{"no mode", "", ""},
+		{"an unknown mode", "cgroup", ""},
+		{"an upper case mode", "PID1", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			doc := jobDocumentWithMode(t, tt.mode)
+
+			if tt.want != "" && !strings.Contains(doc, tt.want) {
+				t.Fatalf("job document = %s, want %s", doc, tt.want)
+			}
+
+			if tt.want == "" && strings.Contains(doc, "cleanupMode") {
+				t.Fatalf("job document = %s, want no cleanupMode key", doc)
+			}
+		})
+	}
+}
+
+// jobDocumentWithMode returns the body of the job document of a job whose
+// first step has the cleanup mode mode.
+func jobDocumentWithMode(t *testing.T, mode job.CleanupMode) string {
+	t.Helper()
+
+	j := runningJob(t, testJob)
+	j.Phases[0].Steps[0].CleanupMode = mode
+
+	handler := newHandler(t, newAuthorizer(holdsBoth()...), newFakeJobs(j))
+	rec := serve(t, handler, request{method: http.MethodGet, path: jobPath("acme", testJob), token: testToken})
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+
+	return rec.Body.String()
 }

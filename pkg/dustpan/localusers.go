@@ -38,7 +38,7 @@ type serverExtras struct {
 func newServerExtras(cfg *settings, deps installationDeps, principals *principal.Service) (serverExtras, error) {
 	none := serverExtras{allow: nil, audit: nil, settings: nil, localUsers: nil, passkeys: nil}
 
-	allow, err := newIPAllowlistService(cfg.ipAllowlists, deps.services.namespaces, cfg.now)
+	allow, err := newIPAllowlistService(cfg.ipAllowlists, deps.services.namespaces, cfg.now, ipAllowlistSwitch(cfg))
 	if err != nil {
 		return none, err
 	}
@@ -65,7 +65,29 @@ func newServerExtras(cfg *settings, deps installationDeps, principals *principal
 		}
 	}
 
-	passkeys, err := newPasskeyService(cfg.namespaceStore, cfg.publicURL, serverAudit, cfg.now, cfg.logger)
+	// A rotation hands the caller the account. Without the access service, or
+	// without grants in the store, no stored grant can show the reach of the
+	// caller, so the rotation reads no reach and fails closed.
+	var reach *access.ReachConfig
+
+	if deps.services.access != nil {
+		reachCfg, reachErr := reachConfig(cfg)
+		if reachErr != nil {
+			return none, reachErr
+		}
+
+		reach = &reachCfg
+	}
+
+	passkeys, err := newPasskeyService(
+		cfg.namespaceStore, cfg.publicURL, cfg.now, cfg.logger,
+		passkeyAccess{
+			entries: serverAudit, authz: cfg.authorizer, reach: reach,
+			window: func(ctx context.Context) time.Duration {
+				return freshnessWindowOf(ctx, deps.policies, cfg.logger)
+			},
+		},
+	)
 	if err != nil {
 		return none, err
 	}
@@ -284,7 +306,9 @@ func newLocalUserService(
 // grants gives an empty config: a reset of a person and a token change then
 // fail closed.
 func reachConfig(cfg *settings) (access.ReachConfig, error) {
-	none := access.ReachConfig{Grants: nil, Roles: nil, Callers: nil, Principals: nil, Collections: nil, Units: nil}
+	none := access.ReachConfig{
+		Grants: nil, Roles: nil, Callers: nil, Principals: nil, Collections: nil, Units: nil, Settings: nil,
+	}
 
 	stores, ok := cfg.namespaceStore.(accessStores)
 	if !ok {
@@ -296,9 +320,18 @@ func reachConfig(cfg *settings) (access.ReachConfig, error) {
 		return none, err
 	}
 
-	return access.ReachConfig{
+	reach := access.ReachConfig{
 		Grants: stores, Roles: stores, Callers: stores, Principals: stores, Collections: collections, Units: stores,
-	}, nil
+		Settings: nil,
+	}
+
+	// The service is set only when it is not nil, so that a nil service does not
+	// become a non-nil port. A nil port makes the reach fail closed.
+	if svc := newSettingService(cfg, cfg.namespaceStore); svc != nil {
+		reach.Settings = svc
+	}
+
+	return reach, nil
 }
 
 // identityProviders returns the function that tells whether the installation

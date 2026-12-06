@@ -25,7 +25,7 @@
 #       awk -v tag=v0.1.0 -v d=$d '{print tag, d, $2, $1}'
 #   done >> internal/releaserecord/shipped.txt
 #
-# Then run scripts/check-release-record.sh <tag>. scripts/release-build.sh
+# Then run scripts/check-release-record.sh <tag>. make release-build
 # runs it too, and refuses a version that has no lines here, or whose lines
 # differ from the migration files of the work tree.
 #
