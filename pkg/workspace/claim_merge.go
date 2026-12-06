@@ -1,0 +1,744 @@
+package workspace
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"reflect"
+	"slices"
+	"strconv"
+
+	"opendustpan.org/opendustpan/internal/token"
+	"opendustpan.org/opendustpan/pkg/blob"
+	"opendustpan.org/opendustpan/pkg/namespace"
+)
+
+// ErrBaseSuperseded reports that the named base state version of an apply
+// claim is no longer available.
+var ErrBaseSuperseded = errors.New("base state version is superseded")
+
+// ErrInstanceConflict reports that an upload changes an instance already
+// changed after its base.
+var ErrInstanceConflict = errors.New("upload changes an instance changed after the base")
+
+// ErrWholeUnitLocked reports that a strict whole-unit case holds the whole
+// workspace lock.
+var ErrWholeUnitLocked = errors.New("workspace holds whole-unit lock")
+
+// ErrBadState reports malformed state.
+var ErrBadState = errors.New("invalid state JSON")
+
+// ErrOutsideClaim reports that an upload touches an instance outside its claim.
+var ErrOutsideClaim = errors.New("upload touches an instance outside its claim")
+
+// ErrEmptyUpload reports an upload with no resource instance change.
+var ErrEmptyUpload = errors.New("upload holds no resource instance change")
+
+type claimMerge struct {
+	baseID     StateVersionID
+	baseSerial int64
+	claim      Claim
+}
+
+func newClaimMerge(nowClaim Claim, base StateVersion, ws ID) (claimMerge, error) {
+	if nowClaim.WorkspaceID != ws {
+		return claimMerge{}, fmt.Errorf("%w: claim workspace mismatch", ErrClaimNotFound)
+	}
+	if nowClaim.State == ClaimEnded {
+		return claimMerge{}, fmt.Errorf("%w: claim %s", ErrClaimEnded, nowClaim.ID)
+	}
+	if nowClaim.State != ClaimAccepted {
+		return claimMerge{}, fmt.Errorf("%w: claim %s not accepted", ErrClaimNotFound, nowClaim.ID)
+	}
+	if base.ID != nowClaim.Base {
+		return claimMerge{}, fmt.Errorf("%w: base %s", ErrBaseSuperseded, nowClaim.Base)
+	}
+	if base.Workspace != ws || base.Status != StatusFinalized {
+		return claimMerge{}, fmt.Errorf("%w: base %s", ErrBaseSuperseded, nowClaim.Base)
+	}
+	return claimMerge{baseID: base.ID, baseSerial: base.Serial, claim: nowClaim}, nil
+}
+
+// acceptedClaim returns the accepted claim of jobID on workspace ws. The bool
+// is false when jobID holds no accepted claim.
+func (s *Service) acceptedClaim(ctx context.Context, ws ID, jobID string) (Claim, bool, error) {
+	var none Claim
+	claims, err := s.claims.ListClaims(ctx, ws)
+	if err != nil {
+		return none, false, fmt.Errorf("list claims of %s: %w", ws, err)
+	}
+	now := s.clock()
+	for i := range claims {
+		c := &claims[i]
+		if c.JobID != jobID || c.State != ClaimAccepted {
+			continue
+		}
+		if !c.LeaseEndsAt.IsZero() && !c.LeaseEndsAt.After(now) {
+			return none, false, fmt.Errorf("%w: claim %s", ErrClaimEnded, c.ID)
+		}
+		return *c, true, nil
+	}
+	return none, false, nil
+}
+
+// ReadStateForClaim returns the named base state version of the accepted claim
+// of jobID on workspace id.
+func (s *Service) ReadStateForClaim(ctx context.Context, id ID, jobID string) (StateVersion, error) {
+	if s.claims == nil || jobID == "" {
+		return s.Current(ctx, id)
+	}
+	c, ok, err := s.acceptedClaim(ctx, id, jobID)
+	if err != nil {
+		return StateVersion{}, err
+	}
+	if !ok {
+		return s.Current(ctx, id)
+	}
+	sv, err := s.ReadState(ctx, c.Base)
+	if err != nil {
+		if errors.Is(err, ErrStateVersionNotFound) {
+			return StateVersion{}, fmt.Errorf("%w: %s", ErrBaseSuperseded, c.Base)
+		}
+		return StateVersion{}, err
+	}
+	return sv, nil
+}
+
+func (s *Service) readStateDoc(ctx context.Context, sv StateVersion) (map[string]any, error) {
+	rc, err := s.Open(ctx, sv)
+	if err != nil {
+		return nil, err
+	}
+	data, err := io.ReadAll(rc)
+	closeErr := rc.Close()
+	if err != nil {
+		return nil, fmt.Errorf("read state %s: %w", sv.ID, err)
+	}
+	if closeErr != nil {
+		return nil, fmt.Errorf("close state %s: %w", sv.ID, closeErr)
+	}
+	return decodeStateObject(data)
+}
+
+func decodeStateObject(data []byte) (map[string]any, error) {
+	doc, err := decodeBoundedState(data)
+	if err != nil {
+		return nil, err
+	}
+	obj, ok := doc.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("%w: state is not an object", ErrBadState)
+	}
+	return obj, nil
+}
+
+func stateSerial(obj map[string]any) (int64, error) {
+	switch v := obj[stateKeySerial].(type) {
+	case json.Number:
+		n, err := v.Int64()
+		if err != nil {
+			return 0, fmt.Errorf("%w: serial", ErrBadState)
+		}
+		return n, nil
+	case float64:
+		return int64(v), nil
+	default:
+		return 0, fmt.Errorf("%w: serial", ErrBadState)
+	}
+}
+
+func stateLineage(obj map[string]any) string {
+	s, ok := obj["lineage"].(string)
+	if !ok {
+		return ""
+	}
+	return s
+}
+
+func claimAddresses(cl Claim) map[string]struct{} {
+	out := make(map[string]struct{}, len(cl.Addresses))
+	for _, a := range cl.Addresses {
+		out[a] = struct{}{}
+	}
+	return out
+}
+
+func instanceAttrs(inst map[string]any) any {
+	attrs, ok := inst["attributes"].(map[string]any)
+	if !ok || attrs == nil {
+		return map[string]any{}
+	}
+	return attrs
+}
+
+func sameInstance(a, b map[string]any) bool {
+	return reflect.DeepEqual(instanceAttrs(a), instanceAttrs(b)) &&
+		reflect.DeepEqual(a["index_key"], b["index_key"])
+}
+
+func instanceMap(obj map[string]any) map[string]map[string]any {
+	instances := tofuInstances(obj)
+	out := make(map[string]map[string]any, len(instances))
+	for _, inst := range instances {
+		out[tofuInstanceAddress(obj, inst)] = inst
+	}
+	return out
+}
+
+func changedInstanceAddresses(base, other map[string]any) (map[string]struct{}, error) {
+	if err := checkTofuInstanceShapes(base, nil); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrBadState, err)
+	}
+	if err := checkTofuInstanceShapes(other, nil); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrBadState, err)
+	}
+	bm := instanceMap(base)
+	om := instanceMap(other)
+	changed := map[string]struct{}{}
+	for addr, bi := range bm {
+		oi, ok := om[addr]
+		if !ok {
+			changed[addr] = struct{}{}
+			continue
+		}
+		if !sameInstance(bi, oi) {
+			changed[addr] = struct{}{}
+		}
+	}
+	for addr := range om {
+		if _, ok := bm[addr]; !ok {
+			changed[addr] = struct{}{}
+		}
+	}
+	return changed, nil
+}
+
+func resourcesByBase(doc map[string]any) (map[string]map[string]any, error) {
+	entries, skipped := tofuStateResources(doc)
+	if entries == nil && skipped {
+		return nil, fmt.Errorf("%w: %s", ErrBadState, resourcesMemberName)
+	}
+	out := make(map[string]map[string]any, len(entries))
+	for _, e := range entries {
+		out[tofuResourceBase(e.obj)] = e.obj
+	}
+	return out, nil
+}
+
+func topLevelNonInstanceEqual(a, b map[string]any) bool {
+	keys := map[string]struct{}{}
+	for _, doc := range []map[string]any{a, b} {
+		for k := range doc {
+			if k == resourcesMemberName || k == stateKeySerial {
+				continue
+			}
+			keys[k] = struct{}{}
+		}
+	}
+	for k := range keys {
+		if !reflect.DeepEqual(a[k], b[k]) {
+			return false
+		}
+	}
+	return true
+}
+
+func resourceLike(obj map[string]any) map[string]any {
+	return map[string]any{
+		typeFieldName:       tofuField(obj, typeFieldName),
+		nameFieldName:       tofuField(obj, nameFieldName),
+		modeFieldName:       tofuField(obj, modeFieldName),
+		providerFieldName:   tofuField(obj, providerFieldName),
+		moduleFieldName:     tofuField(obj, moduleFieldName),
+		instancesMemberName: []any{},
+	}
+}
+
+func sortedInstances(inst map[string]map[string]any) []any {
+	addrs := make([]string, 0, len(inst))
+	for a := range inst {
+		addrs = append(addrs, a)
+	}
+	slices.Sort(addrs)
+	out := make([]any, 0, len(addrs))
+	for _, a := range addrs {
+		out = append(out, inst[a])
+	}
+	return out
+}
+
+func checkMergeDocs(cm claimMerge, baseDoc, curDoc, uploadDoc map[string]any) error {
+	baseSerial, err := stateSerial(baseDoc)
+	if err != nil {
+		return err
+	}
+	_, err = stateSerial(curDoc)
+	if err != nil {
+		return err
+	}
+	if baseSerial != cm.baseSerial {
+		return fmt.Errorf("%w: base serial changed", ErrBaseSuperseded)
+	}
+	if stateLineage(baseDoc) != stateLineage(curDoc) {
+		return fmt.Errorf("%w: lineage mismatch", ErrBadState)
+	}
+	if stateLineage(uploadDoc) != stateLineage(curDoc) {
+		return ErrWholeUnitLocked
+	}
+	if !topLevelNonInstanceEqual(baseDoc, uploadDoc) || !topLevelNonInstanceEqual(curDoc, uploadDoc) {
+		return ErrWholeUnitLocked
+	}
+	return nil
+}
+
+func checkInstanceConflicts(instChanges, curChanges map[string]struct{}, upInst, curInst map[string]map[string]any) error {
+	for addr := range instChanges {
+		if _, conflict := curChanges[addr]; !conflict {
+			continue
+		}
+		ui, uok := upInst[addr]
+		ci, cok := curInst[addr]
+		if uok && cok && sameInstance(ui, ci) {
+			continue
+		}
+		if !uok && !cok {
+			continue
+		}
+		return fmt.Errorf("%w: %s", ErrInstanceConflict, addr)
+	}
+	return nil
+}
+
+type mergeViews struct {
+	base    map[string]map[string]any
+	cur     map[string]map[string]any
+	upload  map[string]map[string]any
+	allowed map[string]struct{}
+	changed map[string]struct{}
+	merged  map[string]map[string]any
+}
+
+type baseResource struct {
+	base   map[string]any
+	upload map[string]any
+	cur    map[string]any
+	uOK    bool
+	cOK    bool
+}
+
+func (v mergeViews) resourcesOf(b string) baseResource {
+	bObj, bOK := v.base[b]
+	if !bOK {
+		bObj = map[string]any{typeFieldName: "", nameFieldName: "", instancesMemberName: []any{}}
+	}
+	uObj, uOK := v.upload[b]
+	if !uOK {
+		uObj = resourceLike(bObj)
+	}
+	cObj, cOK := v.cur[b]
+	if !cOK {
+		cObj = resourceLike(uObj)
+	}
+	return baseResource{base: bObj, upload: uObj, cur: cObj, uOK: uOK, cOK: cOK}
+}
+
+func (v mergeViews) uploadChanges(r baseResource) (map[string]struct{}, error) {
+	instChanges, err := changedInstanceAddresses(r.base, r.upload)
+	if err != nil {
+		return nil, err
+	}
+	for addr := range instChanges {
+		if _, ok := v.allowed[addr]; !ok {
+			return nil, fmt.Errorf("%w: %s", ErrOutsideClaim, addr)
+		}
+	}
+	for addr := range instChanges {
+		v.changed[addr] = struct{}{}
+	}
+	return instChanges, nil
+}
+
+func (v mergeViews) checkCurrent(r baseResource, instChanges map[string]struct{}) error {
+	curChanges, err := changedInstanceAddresses(r.base, r.cur)
+	if err != nil {
+		return err
+	}
+	return checkInstanceConflicts(instChanges, curChanges, instanceMap(r.upload), instanceMap(r.cur))
+}
+
+func (v mergeViews) writeBase(b string, r baseResource, instChanges map[string]struct{}) error {
+	upInst := instanceMap(r.upload)
+	mergedObj, err := cloneObject(r.cur)
+	if err != nil {
+		return err
+	}
+	mergedInst := instanceMap(mergedObj)
+	for addr := range instChanges {
+		ui, ok := upInst[addr]
+		if !ok {
+			delete(mergedInst, addr)
+			continue
+		}
+		copied, cloneErr := cloneObject(ui)
+		if cloneErr != nil {
+			return cloneErr
+		}
+		mergedInst[addr] = copied
+	}
+	mergedObj[instancesMemberName] = sortedInstances(mergedInst)
+	if len(mergedInst) == 0 && !r.uOK && !r.cOK {
+		delete(v.merged, b)
+	} else {
+		v.merged[b] = mergedObj
+	}
+	return nil
+}
+
+func (v mergeViews) mergeBase(b string) error {
+	r := v.resourcesOf(b)
+	instChanges, err := v.uploadChanges(r)
+	if err != nil {
+		return err
+	}
+	if len(instChanges) == 0 {
+		return nil
+	}
+	if err := v.checkCurrent(r, instChanges); err != nil {
+		return err
+	}
+	return v.writeBase(b, r, instChanges)
+}
+
+func orderedResources(curDoc, uploadDoc map[string]any, merged map[string]map[string]any) []any {
+	curEntries, _ := tofuStateResources(curDoc)
+	upEntries, _ := tofuStateResources(uploadDoc)
+	seen := map[string]struct{}{}
+	out := make([]any, 0, len(merged))
+	for _, e := range curEntries {
+		b := tofuResourceBase(e.obj)
+		seen[b] = struct{}{}
+		if mr, ok := merged[b]; ok {
+			out = append(out, mr)
+		}
+	}
+	for _, e := range upEntries {
+		b := tofuResourceBase(e.obj)
+		if _, ok := seen[b]; ok {
+			continue
+		}
+		seen[b] = struct{}{}
+		if mr, ok := merged[b]; ok {
+			out = append(out, mr)
+		}
+	}
+	return out
+}
+
+func mergeClaimState(cm claimMerge, baseDoc, curDoc, uploadDoc map[string]any) (map[string]any, map[string]struct{}, error) {
+	if err := checkMergeDocs(cm, baseDoc, curDoc, uploadDoc); err != nil {
+		return nil, nil, err
+	}
+	baseRes, err := resourcesByBase(baseDoc)
+	if err != nil {
+		return nil, nil, err
+	}
+	curRes, err := resourcesByBase(curDoc)
+	if err != nil {
+		return nil, nil, err
+	}
+	upRes, err := resourcesByBase(uploadDoc)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	v := mergeViews{
+		base:    baseRes,
+		cur:     curRes,
+		upload:  upRes,
+		allowed: claimAddresses(cm.claim),
+		changed: map[string]struct{}{},
+		merged:  make(map[string]map[string]any, len(curRes)),
+	}
+	maps.Copy(v.merged, curRes)
+
+	bases := map[string]struct{}{}
+	for b := range baseRes {
+		bases[b] = struct{}{}
+	}
+	for b := range upRes {
+		bases[b] = struct{}{}
+	}
+	for b := range bases {
+		if err := v.mergeBase(b); err != nil {
+			return nil, nil, err
+		}
+	}
+	if len(v.changed) == 0 {
+		return nil, nil, ErrEmptyUpload
+	}
+
+	merged, err := cloneObject(curDoc)
+	if err != nil {
+		return nil, nil, err
+	}
+	curSerial, err := stateSerial(curDoc)
+	if err != nil {
+		return nil, nil, err
+	}
+	merged[resourcesMemberName] = orderedResources(curDoc, uploadDoc, v.merged)
+	merged[stateKeySerial] = json.Number(strconv.FormatInt(curSerial+1, 10))
+	return merged, v.changed, nil
+}
+
+func cloneObject(obj map[string]any) (map[string]any, error) {
+	b, err := json.Marshal(obj)
+	if err != nil {
+		return nil, fmt.Errorf("%w: copy state object: %w", ErrBadState, err)
+	}
+	var out map[string]any
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.UseNumber()
+	if err := d.Decode(&out); err != nil {
+		return nil, fmt.Errorf("%w: copy state object: %w", ErrBadState, err)
+	}
+	return out, nil
+}
+
+func (s *Service) claimForJob(ctx context.Context, ws ID, jobID string) (Claim, bool, error) {
+	claims, err := s.claims.ListClaims(ctx, ws)
+	if err != nil {
+		return Claim{}, false, fmt.Errorf("list claims of %s: %w", ws, err)
+	}
+	var (
+		found bool
+		out   Claim
+	)
+	for i := range claims {
+		c := claims[i]
+		if c.JobID != jobID || c.WorkspaceID != ws {
+			continue
+		}
+		if c.State == ClaimRefused {
+			continue
+		}
+		if c.State != ClaimAccepted && c.State != ClaimEnded {
+			continue
+		}
+		// ListClaims returns newest first; keep the newest matching claim.
+		if !found {
+			out = c
+			found = true
+		}
+	}
+	return out, found, nil
+}
+
+func (s *Service) mergeWorkspace(ctx context.Context, wsID ID) (Workspace, namespace.Fence, error) {
+	w, err := s.GetByID(ctx, wsID)
+	if err != nil {
+		return Workspace{}, namespace.Fence{}, err
+	}
+	fence, err := s.fence(ctx, w.Ref.Namespace)
+	if err != nil {
+		return Workspace{}, namespace.Fence{}, err
+	}
+	return w, fence, nil
+}
+
+func (s *Service) uploadAfterCheck(ctx context.Context, sv StateVersion, content io.Reader) (StateVersion, error) {
+	w, err := s.GetByID(ctx, sv.Workspace)
+	if err != nil {
+		return StateVersion{}, err
+	}
+	fence, err := s.fence(ctx, w.Ref.Namespace)
+	if err != nil {
+		return StateVersion{}, err
+	}
+	key, err := s.blobs.attemptKey(w.NamespaceID, w.ID, sv.ID)
+	if err != nil {
+		return StateVersion{}, err
+	}
+	if err := s.noteAttempt(ctx, w, sv.ID, key, fence); err != nil {
+		return StateVersion{}, err
+	}
+	body, err := s.storeUploadBody(ctx, w, sv, key, content)
+	if err != nil {
+		return StateVersion{}, err
+	}
+	sv.Status = StatusFinalized
+	sv.FinalizedAt = s.clock()
+	sv.Size = body.size
+	sv.Content = key
+	sv.Outputs = body.outputs.stored
+	sv.ClientEncrypted = NewClientEncrypted(body.encrypted)
+	if err := s.states.FinalizeStateVersion(ctx, sv, fence); err != nil {
+		err = fmt.Errorf("finalize state %s: %w", sv.ID, err)
+		if rejected(err) {
+			return StateVersion{}, errors.Join(err, s.deleteOnCleanup(ctx, w, key))
+		}
+		return StateVersion{}, err
+	}
+	return sv, nil
+}
+
+// MergeStateUpload merges the upload of a claim-bound version and gives every
+// other version to Upload.
+func (s *Service) MergeStateUpload(ctx context.Context, id StateVersionID, tok token.Token, content io.Reader) (StateVersion, error) {
+	unlock := s.lockKey("upload/" + id.String())
+	defer unlock()
+
+	sv, err := s.states.GetStateVersion(ctx, id)
+	if err != nil {
+		return StateVersion{}, fmt.Errorf("upload state %s: %w", id, err)
+	}
+	if err := sv.checkUploadCapability(tok, s.clock()); err != nil {
+		return StateVersion{}, err
+	}
+	if sv.retriedBy(tok) {
+		return s.confirmRetry(sv, content)
+	}
+
+	if s.claims == nil || sv.Origin.Job == "" {
+		return s.uploadAfterCheck(ctx, sv, content)
+	}
+
+	claim, found, err := s.claimForJob(ctx, sv.Workspace, sv.Origin.Job)
+	if err != nil {
+		return StateVersion{}, err
+	}
+	if !found {
+		return s.uploadAfterCheck(ctx, sv, content)
+	}
+	if claim.State == ClaimEnded {
+		return StateVersion{}, fmt.Errorf("%w: claim %s", ErrClaimEnded, claim.ID)
+	}
+
+	w, fence, err := s.mergeWorkspace(ctx, sv.Workspace)
+	if err != nil {
+		return StateVersion{}, err
+	}
+	base, err := s.states.GetStateVersion(ctx, claim.Base)
+	if err != nil {
+		if errors.Is(err, ErrStateVersionNotFound) {
+			return StateVersion{}, fmt.Errorf("%w: base %s", ErrBaseSuperseded, claim.Base)
+		}
+		return StateVersion{}, err
+	}
+	cm, err := newClaimMerge(claim, base, sv.Workspace)
+	if err != nil {
+		return StateVersion{}, err
+	}
+	// The commit must observe a live claim. Re-read the claim before computing
+	// the merged version; the final store write is fenced by namespace.
+	live, liveFound, err := s.claimForJob(ctx, sv.Workspace, sv.Origin.Job)
+	if err != nil {
+		return StateVersion{}, err
+	}
+	if !liveFound {
+		return s.uploadAfterCheck(ctx, sv, content)
+	}
+	if live.State == ClaimEnded {
+		return StateVersion{}, fmt.Errorf("%w: claim %s", ErrClaimEnded, live.ID)
+	}
+
+	data, err := io.ReadAll(content)
+	if err != nil {
+		return StateVersion{}, fmt.Errorf("read upload of %s: %w", sv.ID, err)
+	}
+	if len(data) == 0 {
+		return StateVersion{}, ErrBadState
+	}
+	uploadDigest := blob.DigestBytes(data)
+	if uploadDigest.MD5 != sv.MD5 {
+		return StateVersion{}, fmt.Errorf("%w: upload of %s", ErrChecksumMismatch, sv.ID)
+	}
+	uploadDoc, err := decodeStateObject(data)
+	if err != nil {
+		return StateVersion{}, fmt.Errorf("%w: %w", ErrBadState, err)
+	}
+
+	cur, err := s.Current(ctx, sv.Workspace)
+	if err != nil {
+		return StateVersion{}, err
+	}
+	baseDoc, err := s.readStateDoc(ctx, base)
+	if err != nil {
+		if errors.Is(err, ErrStateVersionNotFound) {
+			return StateVersion{}, fmt.Errorf("%w: base %s", ErrBaseSuperseded, base.ID)
+		}
+		return StateVersion{}, err
+	}
+	curDoc, err := s.readStateDoc(ctx, cur)
+	if err != nil {
+		return StateVersion{}, err
+	}
+	merged, changed, err := mergeClaimState(cm, baseDoc, curDoc, uploadDoc)
+	if err != nil {
+		return StateVersion{}, err
+	}
+	mergedBytes, err := json.Marshal(merged)
+	if err != nil {
+		return StateVersion{}, fmt.Errorf("marshal merged state: %w", err)
+	}
+	mergedDigest := blob.DigestBytes(mergedBytes)
+
+	key, err := s.blobs.attemptKey(w.NamespaceID, w.ID, sv.ID)
+	if err != nil {
+		return StateVersion{}, err
+	}
+	if err := s.noteAttempt(ctx, w, sv.ID, key, fence); err != nil {
+		return StateVersion{}, err
+	}
+
+	_, err = s.store(ctx, storeInput{
+		namespace:   w.Ref.Namespace,
+		namespaceID: w.NamespaceID,
+		workspace:   w.ID,
+		version:     string(sv.ID),
+		key:         key,
+		want:        mergedDigest.MD5,
+		content:     bytes.NewReader(mergedBytes),
+		unchecked:   false,
+	})
+	if err != nil {
+		return StateVersion{}, err
+	}
+	meta, err := readStateMeta(bytes.NewReader(mergedBytes), func(int) error { return nil })
+	if err != nil {
+		return StateVersion{}, errors.Join(err, s.deleteOnCleanup(ctx, w, key))
+	}
+	outputs, err := s.streamedOutputs(ctx, w, string(sv.ID), meta)
+	if err != nil {
+		return StateVersion{}, errors.Join(err, s.deleteOnCleanup(ctx, w, key))
+	}
+	sv.Status = StatusFinalized
+	sv.FinalizedAt = s.clock()
+	sv.Size = mergedDigest.Size
+	sv.Content = key
+	sv.Outputs = outputs.stored
+	sv.ClientEncrypted = NewClientEncrypted(meta.ClientEncrypted)
+	sv.Serial = cur.Serial + 1
+	sv.Lineage = cur.Lineage
+	sv.MD5 = mergedDigest.MD5
+
+	if err := s.states.FinalizeStateVersionExpecting(ctx, sv, fence, cur.ID); err != nil {
+		err = fmt.Errorf("finalize state %s: %w", sv.ID, err)
+		if rejected(err) {
+			return StateVersion{}, errors.Join(err, s.deleteOnCleanup(ctx, w, key))
+		}
+		return StateVersion{}, err
+	}
+	addresses := make([]string, 0, len(changed))
+	for addr := range changed {
+		addresses = append(addresses, addr)
+	}
+	slices.Sort(addresses)
+	if err := s.claims.AddClaimTouch(ctx, fence, sv.Workspace, sv.ID, addresses); err != nil {
+		return StateVersion{}, fmt.Errorf("note committed version %s: %w", sv.ID, err)
+	}
+	return sv, nil
+}

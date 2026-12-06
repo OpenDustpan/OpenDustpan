@@ -36,10 +36,11 @@ const (
 	// resourceFieldNames name the identity fields of a streamed resource
 	// that the instance address is built from. They repeat the wire names,
 	// so the lookup and the read agree.
-	modeFieldName   = "mode"
-	typeFieldName   = "type"
-	nameFieldName   = "name"
-	moduleFieldName = "module"
+	modeFieldName     = "mode"
+	typeFieldName     = "type"
+	nameFieldName     = "name"
+	moduleFieldName   = "module"
+	providerFieldName = "provider"
 )
 
 // Limit: a reveal that needs the full instance decodes the one target
@@ -693,7 +694,7 @@ func parseRevealTarget(path string, marks SensitiveMarks) (revealTarget, bool) {
 	}
 
 	tokens := splitPointer(path)
-	if len(tokens) < 6 || tokens[0] != "resources" || tokens[2] != "instances" ||
+	if len(tokens) < 6 || tokens[0] != resourcesMemberName || tokens[2] != instancesMemberName ||
 		tokens[4] != "attributes" {
 		return noTarget, false
 	}

@@ -1384,6 +1384,7 @@ func stateFromRow(row db.StateVersion) (workspace.StateVersion, error) {
 		CreatedAtMs:       row.CreatedAtMs,
 		FinalizedAtMs:     row.FinalizedAtMs,
 		UploadExpiresAtMs: row.UploadExpiresAtMs,
+		OriginJob:         row.OriginJob,
 	})
 	if err != nil {
 		return workspace.StateVersion{}, err

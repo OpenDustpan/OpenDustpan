@@ -2493,7 +2493,7 @@ func maskSide(ctx context.Context, work *maskWork, side tofuResourceSide) (tofuD
 func diffTofuResource(ctx context.Context, work *maskWork, pair tofuResourcePair) (tofuDiffResource, error) {
 	out := tofuDiffResource{paths: []string{}, secrets: []string{}}
 
-	for _, field := range []string{"type", "provider", "module", "mode"} {
+	for _, field := range []string{typeFieldName, providerFieldName, moduleFieldName, modeFieldName} {
 		if tofuField(pair.from.obj, field) != tofuField(pair.to.obj, field) {
 			out.paths = append(out.paths, "/"+field)
 		}

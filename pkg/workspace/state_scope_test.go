@@ -637,6 +637,7 @@ func serviceWith(t *testing.T, f fixture, states workspace.StateStore) *workspac
 	t.Helper()
 
 	svc, err := workspace.NewService(workspace.Config{
+		Claims:             nil,
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
 		Workspaces:         f.store,
