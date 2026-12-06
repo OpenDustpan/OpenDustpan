@@ -88,7 +88,7 @@ func callerEntry(r *http.Request, p identity.Principal, action identity.Action) 
 		ValueCount:    nil,
 		Changes:       sessionChanges(r),
 		SourceIP:      clientip.String(r),
-		UserAgent:     audit.TruncateUserAgent(userAgent(r)),
+		UserAgent:     audit.UserAgentFromHeader(userAgent(r)),
 		Channel:       callerChannel(r),
 		Kind:          "",
 		Outcome:       "",

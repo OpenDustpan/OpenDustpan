@@ -240,7 +240,7 @@ func (h *Handler) firstAdministratorRoutes() []Route {
 func firstAdminRequest(r *http.Request) firstadminsvc.Request {
 	return firstadminsvc.Request{
 		SourceIP:  clientip.String(r),
-		UserAgent: audit.TruncateUserAgent(userAgent(r)),
+		UserAgent: audit.UserAgentFromHeader(userAgent(r)),
 		RequestID: requestid.FromContext(r.Context()),
 		Channel:   callerChannel(r),
 	}

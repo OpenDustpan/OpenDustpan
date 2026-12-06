@@ -103,6 +103,11 @@ type Config struct {
 }
 
 // Request holds the facts of one request that an audit entry records.
+//
+// UserAgent is the text that the HTTP adapter made with
+// audit.UserAgentFromHeader. The service copies it as it is. A second call of
+// that function would escape the text again. audit.Entry.Validate stays the
+// second layer for a caller that skips the adapter.
 type Request struct {
 	SourceIP  string
 	UserAgent string
@@ -481,7 +486,7 @@ func (s *Service) entry(a attempt) audit.Entry {
 
 	return audit.Entry{
 		At: a.now, Namespace: audit.ServerScope, Subject: a.subject, Action: a.action, Object: a.object,
-		SourceIP: a.request.SourceIP, UserAgent: audit.TruncateUserAgent(a.request.UserAgent), Channel: channel,
+		SourceIP: a.request.SourceIP, UserAgent: a.request.UserAgent, Channel: channel,
 		Kind: audit.KindChange, Outcome: audit.OutcomeSuccess, RequestID: a.request.RequestID,
 		IDPSubject: "", TokenID: "", Version: "", ValuePath: "", ValueCount: nil, Changes: nil, ObjectID: "",
 		PrevHash: "", Hash: "", Sequence: 0, FenceVersion: 0, PrincipalKind: "", JobID: "", Reason: "", Origin: nil,
