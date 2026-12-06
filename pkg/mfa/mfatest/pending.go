@@ -1,14 +1,20 @@
 package mfatest
 
 import (
+	"crypto/sha256"
 	"errors"
+	"slices"
 	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/session"
 )
 
 // pendingCase is one case of the recovery-code and pending sign-in suites.
@@ -17,21 +23,15 @@ type pendingCase struct {
 	test func(t *testing.T, s Store)
 }
 
-// skipCase skips a case that has no adapter yet.
-func skipCase(t *testing.T, _ Store) {
-	t.Helper()
-	t.Skip("no adapter implements the recovery code and pending sign-in ports yet")
-}
-
 // recoveryCases returns the cases of the recovery-code suite, in the order
 // of the run.
 func recoveryCases() []pendingCase {
 	return []pendingCase{
-		{name: "a replace stores the digests and deletes the earlier set", test: skipCase},
-		{name: "a replace with a count other than RecoveryCodeCount fails with ErrInvalid", test: skipCase},
-		{name: "a code works once and the count of codes left goes down", test: skipCase},
-		{name: "a code of another person fails with ErrNotFound", test: skipCase},
-		{name: "two uses of one code at the same time: one wins", test: skipCase},
+		{name: "a replace stores the digests and deletes the earlier set", test: testRecoveryReplace},
+		{name: "a replace with a count other than RecoveryCodeCount fails with ErrInvalid", test: testRecoveryCount},
+		{name: "a code works once and the count of codes left goes down", test: testRecoveryUseOnce},
+		{name: "a code of another person fails with ErrNotFound", test: testRecoveryOtherPerson},
+		{name: "two uses of one code at the same time: one wins", test: testRecoveryConcurrent},
 		{
 			name: "a replace or a use for a principal that is not a person or does not exist fails with " +
 				"ErrInvalid, stores nothing and appends one denial entry",
@@ -44,21 +44,21 @@ func recoveryCases() []pendingCase {
 // of the run.
 func pendingCases() []pendingCase {
 	return []pendingCase{
-		{name: "a created pending sign-in reads back by its digest", test: skipCase},
-		{name: "a pending sign-in after its expiry fails with ErrNotFound", test: skipCase},
-		{name: "each failure counts and the failure at the limit makes it void", test: skipCase},
-		{name: "a pending sign-in that is void fails with ErrVoid and counts nothing", test: skipCase},
-		{name: "concurrent failures never pass PendingMaxFailures", test: skipCase},
+		{name: "a created pending sign-in reads back by its digest", test: testPendingReadBack},
+		{name: "a pending sign-in after its expiry fails with ErrNotFound", test: testPendingExpiry},
+		{name: "each failure counts and the failure at the limit makes it void", test: testPendingFailures},
+		{name: "a pending sign-in that is void fails with ErrVoid and counts nothing", test: testPendingVoid},
+		{name: "concurrent failures never pass PendingMaxFailures", test: testPendingConcurrentFailures},
 		{
 			name: "a complete makes the session, deletes the pending sign-in and appends one entry in one transaction",
-			test: skipCase,
+			test: testPendingComplete,
 		},
-		{name: "a second complete fails with ErrNotFound and makes no session", test: skipCase},
-		{name: "a complete whose session write fails keeps the pending sign-in", test: skipCase},
-		{name: "a complete for a session of another person fails with ErrInvalid", test: skipCase},
+		{name: "a second complete fails with ErrNotFound and makes no session", test: testPendingSecondComplete},
+		{name: "a complete whose session write fails keeps the pending sign-in", test: testPendingSessionWriteFails},
+		{name: "a complete for a session of another person fails with ErrInvalid", test: testPendingOtherPersonSession},
 		{
 			name: "a session from CompletePending reads back through session.Store and meets each check of CreateSession",
-			test: skipCase,
+			test: testPendingSessionChecks,
 		},
 		{
 			name: "a complete with a nil completion fails with ErrInvalid and keeps the pending sign-in",
@@ -68,14 +68,14 @@ func pendingCases() []pendingCase {
 			name: "a complete with a zero completion fails with ErrInvalid and keeps the pending sign-in",
 			test: testCompleteZero,
 		},
-		{name: "a complete of a void pending sign-in fails with ErrVoid", test: skipCase},
-		{name: "two completes at the same time: one wins and one session exists", test: skipCase},
-		{name: "a prune deletes the expired pending sign-ins only", test: skipCase},
+		{name: "a complete of a void pending sign-in fails with ErrVoid", test: testPendingCompleteVoid},
+		{name: "two completes at the same time: one wins and one session exists", test: testPendingConcurrentComplete},
+		{name: "a prune deletes the expired pending sign-ins only", test: testPendingPrune},
 		{
 			name: "a change with an entry of another scope fails with audit.ErrInvalidEntry and changes nothing",
-			test: skipCase,
+			test: testScopeRefused,
 		},
-		{name: "the store keeps the digest of a code and a pending secret, never the secret", test: skipCase},
+		{name: "the store keeps the digest of a code and a pending secret, never the secret", test: testDigestOnly},
 		{
 			name: "a created pending sign-in of a principal that is not a person or does not exist fails " +
 				"with ErrInvalid and stores nothing",
@@ -262,4 +262,789 @@ func wantOneDenial(t *testing.T, s audit.Store, object string) {
 	if len(got) != 1 || got[0].Outcome != audit.OutcomeDenied {
 		t.Fatalf("entries about %s = %+v, want exactly one denied entry", object, got)
 	}
+}
+
+// personID makes the person prn-person with the subject person-1 and returns
+// its ID.
+func personID(t *testing.T, s Store) string {
+	t.Helper()
+
+	mustPrincipal(t, s, principalOf("prn-person", "person-1", principal.KindPerson))
+
+	return "prn-person"
+}
+
+// secondPerson makes the person prn-other with the subject person-2.
+func secondPerson(t *testing.T, s Store) string {
+	t.Helper()
+
+	mustPrincipal(t, s, principalOf("prn-other", "person-2", principal.KindPerson))
+
+	return "prn-other"
+}
+
+// recoveryDigestsOf returns RecoveryCodeCount distinct digests of the set
+// named set.
+func recoveryDigestsOf(set string) []mfa.Digest {
+	ds := make([]mfa.Digest, 0, mfa.RecoveryCodeCount)
+
+	for i := range mfa.RecoveryCodeCount {
+		ds = append(ds, mfa.DigestOf([]byte("recovery-"+set+"-"+strconv.Itoa(i))))
+	}
+
+	return ds
+}
+
+// mustReplace stores the set ds for the person id.
+func mustReplace(t *testing.T, s Store, id string, ds []mfa.Digest, object string) {
+	t.Helper()
+
+	if err := s.ReplaceRecoveryCodes(t.Context(), id, ds, entry(object, at(10))); err != nil {
+		t.Fatalf("replace the codes of %s: %v", id, err)
+	}
+}
+
+// wantLeft fails the test when the person id has not left codes.
+func wantLeft(t *testing.T, s Store, id string, left int) {
+	t.Helper()
+
+	got, err := s.RecoveryCodesLeft(t.Context(), id)
+	if err != nil || got != left {
+		t.Fatalf("codes left of %s = %d, %v; want %d, nil", id, got, err, left)
+	}
+}
+
+// mustCreatePending stores the pending sign-in n of the person id.
+func mustCreatePending(t *testing.T, s Store, n int, id string) mfa.Digest {
+	t.Helper()
+
+	d := pendingDigest(n)
+	if err := s.CreatePending(t.Context(), pendingOf(n, id), d); err != nil {
+		t.Fatalf("create pending %d: %v", n, err)
+	}
+
+	return d
+}
+
+// wantPending fails the test when the pending sign-in d is not readable at
+// the time at(second).
+func wantPending(t *testing.T, s Store, d mfa.Digest, second int) {
+	t.Helper()
+
+	if _, err := s.PendingByDigest(t.Context(), d, at(second)); err != nil {
+		t.Fatalf("pending sign-in: err = %v, want nil", err)
+	}
+}
+
+// completionOf builds the completion that makes the session n of the person
+// id, with the audit entry about object.
+func completionOf(t *testing.T, n int, id, object string) *mfa.Completion {
+	t.Helper()
+
+	return completionWith(t, sessionOf(n, id), sessionDigest(strconv.Itoa(n)), entry(object, at(2)))
+}
+
+// completionWith builds a completion from its three parts.
+func completionWith(t *testing.T, s session.Session, sd session.Digest, e audit.Entry) *mfa.Completion {
+	t.Helper()
+
+	c, err := mfa.NewCompletion(s, sd, e)
+	if err != nil {
+		t.Fatalf("new completion: %v", err)
+	}
+
+	return &c
+}
+
+// sessionOf returns a valid new session ses-<n> of the person id.
+func sessionOf(n int, id string) session.Session {
+	return session.Session{
+		CreatedAt:   at(1),
+		LastSeenAt:  at(1),
+		AuthTime:    at(1),
+		EndedAt:     time.Time{},
+		ID:          "ses-" + strconv.Itoa(n),
+		PrincipalID: id,
+		Provider:    "local",
+		EndReason:   "",
+		SourceIP:    "192.0.2.1",
+		UserAgent:   "mfatest",
+		Generation:  0,
+	}
+}
+
+// flipped returns d with one bit changed.
+func flipped(d mfa.Digest) mfa.Digest {
+	d[0] ^= 1
+
+	return d
+}
+
+func testRecoveryReplace(t *testing.T, s Store) {
+	t.Helper()
+
+	id := personID(t, s)
+	first, second := recoveryDigestsOf("a"), recoveryDigestsOf("b")
+
+	mustReplace(t, s, id, first, "recovery:replace-1")
+	wantLeft(t, s, id, mfa.RecoveryCodeCount)
+	mustReplace(t, s, id, second, "recovery:replace-2")
+	wantLeft(t, s, id, mfa.RecoveryCodeCount)
+
+	_, err := s.UseRecoveryCode(
+		t.Context(),
+		id,
+		first[0],
+		entry("recovery:use-old", at(11)),
+	)
+
+	if !errors.Is(err, mfa.ErrNotFound) {
+		t.Fatalf("use of a code of the earlier set: err = %v, want ErrNotFound", err)
+	}
+
+	left, err := s.UseRecoveryCode(
+		t.Context(),
+		id,
+		second[0],
+		entry("recovery:use-new", at(12)),
+	)
+
+	if err != nil || left != mfa.RecoveryCodeCount-1 {
+		t.Fatalf("use of a code of the new set = %d, %v; want %d, nil", left, err, mfa.RecoveryCodeCount-1)
+	}
+
+	for _, object := range []string{"recovery:replace-1", "recovery:replace-2"} {
+		if got := entries(t, s, object); len(got) != 1 {
+			t.Fatalf("entries about %s = %d, want 1", object, len(got))
+		}
+	}
+}
+
+func testRecoveryCount(t *testing.T, s Store) {
+	t.Helper()
+
+	id := personID(t, s)
+	set := recoveryDigestsOf("a")
+	dup := slices.Clone(set)
+	dup[1] = dup[0]
+
+	mustReplace(t, s, id, set, "recovery:replace-ok")
+
+	for name, ds := range map[string][]mfa.Digest{
+		"none":       nil,
+		"too few":    set[:mfa.RecoveryCodeCount-1],
+		"too many":   append(slices.Clone(set), mfa.DigestOf([]byte("extra"))),
+		"duplicates": dup,
+	} {
+		object := "recovery:replace-bad-" + strings.ReplaceAll(name, " ", "-")
+
+		err := s.ReplaceRecoveryCodes(t.Context(), id, ds, entry(object, at(11)))
+		if !errors.Is(err, mfa.ErrInvalid) {
+			t.Fatalf("replace with %s: err = %v, want ErrInvalid", name, err)
+		}
+
+		if got := entries(t, s, object); len(got) != 0 {
+			t.Fatalf("replace with %s appended %d entries, want 0", name, len(got))
+		}
+
+		wantLeft(t, s, id, mfa.RecoveryCodeCount)
+	}
+
+	if _, err := s.UseRecoveryCode(t.Context(), id, set[0], entry("recovery:use-kept", at(12))); err != nil {
+		t.Fatalf("use of a code of the kept set: %v", err)
+	}
+}
+
+func testRecoveryUseOnce(t *testing.T, s Store) {
+	t.Helper()
+
+	id := personID(t, s)
+	set := recoveryDigestsOf("a")
+	mustReplace(t, s, id, set, "recovery:replace")
+
+	left, err := s.UseRecoveryCode(t.Context(), id, set[3], entry("recovery:use-1", at(11)))
+	if err != nil || left != mfa.RecoveryCodeCount-1 {
+		t.Fatalf("first use = %d, %v; want %d, nil", left, err, mfa.RecoveryCodeCount-1)
+	}
+
+	_, err = s.UseRecoveryCode(
+		t.Context(),
+		id,
+		set[3],
+		entry("recovery:use-2", at(12)),
+	)
+
+	if !errors.Is(err, mfa.ErrNotFound) {
+		t.Fatalf("second use: err = %v, want ErrNotFound", err)
+	}
+
+	wantLeft(t, s, id, mfa.RecoveryCodeCount-1)
+
+	if got := entries(t, s, "recovery:use-1"); len(got) != 1 {
+		t.Fatalf("entries of the first use = %d, want 1", len(got))
+	}
+
+	if got := entries(t, s, "recovery:use-2"); len(got) != 0 {
+		t.Fatalf("entries of the refused use = %d, want 0", len(got))
+	}
+
+	// The store keeps and compares the digest it gets: one changed bit finds nothing.
+	_, err = s.UseRecoveryCode(
+		t.Context(),
+		id,
+		flipped(set[4]),
+		entry("recovery:use-3", at(13)),
+	)
+
+	if !errors.Is(err, mfa.ErrNotFound) {
+		t.Fatalf("use of a changed digest: err = %v, want ErrNotFound", err)
+	}
+}
+
+func testRecoveryOtherPerson(t *testing.T, s Store) {
+	t.Helper()
+
+	id, other := personID(t, s), secondPerson(t, s)
+	set := recoveryDigestsOf("a")
+	mustReplace(t, s, id, set, "recovery:replace")
+
+	_, err := s.UseRecoveryCode(
+		t.Context(),
+		other,
+		set[0],
+		entry("recovery:use-other", at(11)),
+	)
+
+	if !errors.Is(err, mfa.ErrNotFound) {
+		t.Fatalf("use of a code of another person: err = %v, want ErrNotFound", err)
+	}
+
+	wantLeft(t, s, id, mfa.RecoveryCodeCount)
+	wantLeft(t, s, other, 0)
+}
+
+func testRecoveryConcurrent(t *testing.T, s Store) {
+	t.Helper()
+
+	id := personID(t, s)
+	set := recoveryDigestsOf("a")
+	mustReplace(t, s, id, set, "recovery:replace")
+
+	const callers = 8
+
+	var (
+		wg   sync.WaitGroup
+		wins atomic.Int32
+	)
+
+	for i := range callers {
+		wg.Go(func() {
+			_, err := s.UseRecoveryCode(t.Context(), id, set[0], entry("recovery:use-"+strconv.Itoa(i), at(11)))
+
+			switch {
+			case err == nil:
+				wins.Add(1)
+			case !errors.Is(err, mfa.ErrNotFound):
+				t.Errorf("concurrent use: err = %v, want nil or ErrNotFound", err)
+			default:
+				// The other result is the expected loss.
+			}
+		})
+	}
+
+	wg.Wait()
+
+	if wins.Load() != 1 {
+		t.Fatalf("concurrent uses of one code: %d wins, want 1", wins.Load())
+	}
+
+	wantLeft(t, s, id, mfa.RecoveryCodeCount-1)
+}
+
+func testPendingReadBack(t *testing.T, s Store) {
+	t.Helper()
+
+	id := personID(t, s)
+	want := pendingOf(1, id)
+	d := mustCreatePending(t, s, 1, id)
+
+	got, err := s.PendingByDigest(t.Context(), d, at(1))
+	if err != nil {
+		t.Fatalf("pending by digest: %v", err)
+	}
+
+	if !samePending(got, want) {
+		t.Fatalf("pending = %+v, want %+v", got, want)
+	}
+
+	if err := s.CreatePending(t.Context(), pendingOf(2, id), d); !errors.Is(err, mfa.ErrAlreadyExists) {
+		t.Fatalf("create with a digest in use: err = %v, want ErrAlreadyExists", err)
+	}
+
+	if _, err := s.PendingByDigest(t.Context(), flipped(d), at(1)); !errors.Is(err, mfa.ErrNotFound) {
+		t.Fatalf("pending by a changed digest: err = %v, want ErrNotFound", err)
+	}
+
+	bad := pendingOf(3, id)
+	bad.Method = "telepathy"
+
+	if err := s.CreatePending(t.Context(), bad, pendingDigest(3)); !errors.Is(err, mfa.ErrInvalid) {
+		t.Fatalf("create with a method that is not allowed: err = %v, want ErrInvalid", err)
+	}
+}
+
+// samePending reports whether got is the pending sign-in want with no failure.
+func samePending(got, want mfa.Pending) bool {
+	return got.ID == want.ID && got.PersonID == want.PersonID && got.Method == want.Method &&
+		got.SourceIP == want.SourceIP && got.UserAgent == want.UserAgent && got.Failures == 0 &&
+		got.EnrollsOnly == want.EnrollsOnly && got.CreatedAt.Equal(want.CreatedAt) &&
+		got.ExpiresAt.Equal(want.ExpiresAt) && got.FirstAt.Equal(want.FirstAt)
+}
+
+func testPendingExpiry(t *testing.T, s Store) {
+	t.Helper()
+
+	d := mustCreatePending(t, s, 1, personID(t, s))
+	life := int(mfa.PendingLifetime / time.Second)
+
+	wantPending(t, s, d, life-1)
+
+	if _, err := s.PendingByDigest(t.Context(), d, at(life)); !errors.Is(err, mfa.ErrNotFound) {
+		t.Fatalf("pending at its expiry: err = %v, want ErrNotFound", err)
+	}
+
+	if _, err := s.FailPending(t.Context(), d, at(life)); !errors.Is(err, mfa.ErrNotFound) {
+		t.Fatalf("fail after the expiry: err = %v, want ErrNotFound", err)
+	}
+}
+
+func testPendingFailures(t *testing.T, s Store) {
+	t.Helper()
+
+	d := mustCreatePending(t, s, 1, personID(t, s))
+
+	for i := 1; i <= mfa.PendingMaxFailures; i++ {
+		n, err := s.FailPending(t.Context(), d, at(1))
+		if err != nil || n != i {
+			t.Fatalf("failure %d = %d, %v; want %d, nil", i, n, err, i)
+		}
+
+		if i < mfa.PendingMaxFailures {
+			wantPending(t, s, d, 1)
+		}
+	}
+
+	if _, err := s.PendingByDigest(t.Context(), d, at(1)); !errors.Is(err, mfa.ErrVoid) {
+		t.Fatalf("pending at the failure limit: err = %v, want ErrVoid", err)
+	}
+}
+
+func testPendingVoid(t *testing.T, s Store) {
+	t.Helper()
+
+	d := mustCreatePending(t, s, 1, personID(t, s))
+
+	for range mfa.PendingMaxFailures {
+		if _, err := s.FailPending(t.Context(), d, at(1)); err != nil {
+			t.Fatalf("fail: %v", err)
+		}
+	}
+
+	for range 2 {
+		if n, err := s.FailPending(t.Context(), d, at(1)); !errors.Is(err, mfa.ErrVoid) || n != 0 {
+			t.Fatalf("fail of a void pending sign-in = %d, %v; want 0, ErrVoid", n, err)
+		}
+	}
+}
+
+func testPendingConcurrentFailures(t *testing.T, s Store) {
+	t.Helper()
+
+	d := mustCreatePending(t, s, 1, personID(t, s))
+
+	const callers = 20
+
+	var (
+		wg     sync.WaitGroup
+		passed atomic.Int32
+	)
+
+	for range callers {
+		wg.Go(func() {
+			_, err := s.FailPending(t.Context(), d, at(1))
+
+			switch {
+			case err == nil:
+				passed.Add(1)
+			case !errors.Is(err, mfa.ErrVoid):
+				t.Errorf("concurrent fail: err = %v, want nil or ErrVoid", err)
+			default:
+				// The other result is the expected loss.
+			}
+		})
+	}
+
+	wg.Wait()
+
+	if passed.Load() != mfa.PendingMaxFailures {
+		t.Fatalf("concurrent failures that passed = %d, want %d", passed.Load(), mfa.PendingMaxFailures)
+	}
+}
+
+func testPendingComplete(t *testing.T, s Store) {
+	t.Helper()
+
+	id := personID(t, s)
+	d := mustCreatePending(t, s, 1, id)
+
+	p, err := s.CompletePending(t.Context(), d, at(2), completionOf(t, 1, id, "pending:complete"))
+	if err != nil || p.ID != pendingOf(1, id).ID {
+		t.Fatalf("complete = %+v, %v; want the pending sign-in psi-1, nil", p, err)
+	}
+
+	if _, byErr := s.PendingByDigest(t.Context(), d, at(2)); !errors.Is(byErr, mfa.ErrNotFound) {
+		t.Fatalf("pending after the complete: err = %v, want ErrNotFound", byErr)
+	}
+
+	got, err := s.GetSession(t.Context(), "ses-1")
+	if err != nil || got.PrincipalID != id {
+		t.Fatalf("session after the complete = %+v, %v; want a session of %s", got, err, id)
+	}
+
+	if got := entries(t, s, "pending:complete"); len(got) != 1 {
+		t.Fatalf("entries of the complete = %d, want 1", len(got))
+	}
+}
+
+func testPendingSecondComplete(t *testing.T, s Store) {
+	t.Helper()
+
+	id := personID(t, s)
+	d := mustCreatePending(t, s, 1, id)
+
+	if _, err := s.CompletePending(t.Context(), d, at(2), completionOf(t, 1, id, "pending:complete-1")); err != nil {
+		t.Fatalf("first complete: %v", err)
+	}
+
+	_, err := s.CompletePending(
+		t.Context(),
+		d,
+		at(2),
+		completionOf(t, 2, id, "pending:complete-2"),
+	)
+
+	if !errors.Is(err, mfa.ErrNotFound) {
+		t.Fatalf("second complete: err = %v, want ErrNotFound", err)
+	}
+
+	if _, err := s.GetSession(t.Context(), "ses-2"); !errors.Is(err, session.ErrNotFound) {
+		t.Fatalf("session of the second complete: err = %v, want ErrNotFound", err)
+	}
+
+	if got := entries(t, s, "pending:complete-2"); len(got) != 0 {
+		t.Fatalf("entries of the second complete = %d, want 0", len(got))
+	}
+}
+
+func testPendingSessionWriteFails(t *testing.T, s Store) {
+	t.Helper()
+
+	id := personID(t, s)
+	first := mustCreatePending(t, s, 1, id)
+	second := mustCreatePending(t, s, 2, id)
+
+	_, chkErr := s.CompletePending(t.Context(), first, at(2), completionOf(t, 1, id, "pending:complete-1"))
+
+	if chkErr != nil {
+		t.Fatalf("first complete: %v", chkErr)
+	}
+
+	// The session ID ses-1 is in use, so the session write fails.
+	_, err := s.CompletePending(t.Context(), second, at(2), completionOf(t, 1, id, "pending:complete-2"))
+	if !errors.Is(err, session.ErrAlreadyExists) {
+		t.Fatalf("complete with a session ID in use: err = %v, want session.ErrAlreadyExists", err)
+	}
+
+	wantPending(t, s, second, 2)
+
+	if got := entries(t, s, "pending:complete-2"); len(got) != 0 {
+		t.Fatalf("entries of the failed complete = %d, want 0", len(got))
+	}
+}
+
+func testPendingOtherPersonSession(t *testing.T, s Store) {
+	t.Helper()
+
+	id, other := personID(t, s), secondPerson(t, s)
+	d := mustCreatePending(t, s, 1, id)
+
+	_, err := s.CompletePending(
+		t.Context(),
+		d,
+		at(2),
+		completionOf(t, 1, other, "pending:complete"),
+	)
+
+	if !errors.Is(err, mfa.ErrInvalid) {
+		t.Fatalf("complete with a session of another person: err = %v, want ErrInvalid", err)
+	}
+
+	wantPending(t, s, d, 2)
+
+	if _, err := s.GetSession(t.Context(), "ses-1"); !errors.Is(err, session.ErrNotFound) {
+		t.Fatalf("session after the refusal: err = %v, want ErrNotFound", err)
+	}
+}
+
+func testPendingSessionChecks(t *testing.T, s Store) {
+	t.Helper()
+
+	id := personID(t, s)
+	d := mustCreatePending(t, s, 1, id)
+
+	// A session that CreateSession refuses is refused here too, and the
+	// pending sign-in stays.
+	bad := sessionOf(1, id)
+	bad.ID = "not-a-session-id"
+
+	_, err := s.CompletePending(
+		t.Context(),
+		d,
+		at(2),
+		completionWith(t, bad, sessionDigest("x"), entry("pending:complete-bad", at(2))),
+	)
+
+	if !errors.Is(err, session.ErrInvalid) {
+		t.Fatalf("complete with an invalid session: err = %v, want session.ErrInvalid", err)
+	}
+
+	wantPending(t, s, d, 2)
+
+	if disErr := s.DisablePrincipal(t.Context(), id, entry(principal.Ref(id), at(1))); disErr != nil {
+		t.Fatalf("disable the person: %v", disErr)
+	}
+
+	_, err = s.CompletePending(
+		t.Context(),
+		d,
+		at(2),
+		completionOf(t, 2, id, "pending:complete-disabled"),
+	)
+
+	if !errors.Is(err, session.ErrPrincipalDisabled) {
+		t.Fatalf("complete for a disabled person: err = %v, want session.ErrPrincipalDisabled", err)
+	}
+
+	wantPending(t, s, d, 2)
+
+	if enErr := s.EnablePrincipal(t.Context(), id, entry(principal.Ref(id), at(3))); enErr != nil {
+		t.Fatalf("enable the person: %v", enErr)
+	}
+
+	_, goodErr := s.CompletePending(t.Context(), d, at(4), completionOf(t, 3, id, "pending:complete-good"))
+
+	if goodErr != nil {
+		t.Fatalf("complete after the enable: %v", goodErr)
+	}
+
+	got, err := s.GetSession(t.Context(), "ses-3")
+	if err != nil || got.ID != "ses-3" || got.PrincipalID != id || !got.CreatedAt.Equal(at(1)) {
+		t.Fatalf("session read back = %+v, %v; want ses-3 of %s", got, err, id)
+	}
+}
+
+func testPendingCompleteVoid(t *testing.T, s Store) {
+	t.Helper()
+
+	id := personID(t, s)
+	d := mustCreatePending(t, s, 1, id)
+
+	for range mfa.PendingMaxFailures {
+		if _, err := s.FailPending(t.Context(), d, at(1)); err != nil {
+			t.Fatalf("fail: %v", err)
+		}
+	}
+
+	_, err := s.CompletePending(
+		t.Context(),
+		d,
+		at(2),
+		completionOf(t, 1, id, "pending:complete"),
+	)
+
+	if !errors.Is(err, mfa.ErrVoid) {
+		t.Fatalf("complete of a void pending sign-in: err = %v, want ErrVoid", err)
+	}
+
+	if _, err := s.GetSession(t.Context(), "ses-1"); !errors.Is(err, session.ErrNotFound) {
+		t.Fatalf("session after the refusal: err = %v, want ErrNotFound", err)
+	}
+}
+
+func testPendingConcurrentComplete(t *testing.T, s Store) {
+	t.Helper()
+
+	id := personID(t, s)
+	d := mustCreatePending(t, s, 1, id)
+
+	const callers = 6
+
+	var (
+		wg   sync.WaitGroup
+		wins atomic.Int32
+	)
+
+	for i := range callers {
+		c := completionOf(t, i+1, id, "pending:complete-"+strconv.Itoa(i))
+
+		wg.Go(func() {
+			_, err := s.CompletePending(t.Context(), d, at(2), c)
+
+			switch {
+			case err == nil:
+				wins.Add(1)
+			case !errors.Is(err, mfa.ErrNotFound):
+				t.Errorf("concurrent complete: err = %v, want nil or ErrNotFound", err)
+			default:
+				// The other result is the expected loss.
+			}
+		})
+	}
+
+	wg.Wait()
+
+	if wins.Load() != 1 {
+		t.Fatalf("concurrent completes: %d wins, want 1", wins.Load())
+	}
+
+	made := 0
+
+	for i := range callers {
+		if _, err := s.GetSession(t.Context(), "ses-"+strconv.Itoa(i+1)); err == nil {
+			made++
+		}
+	}
+
+	if made != 1 {
+		t.Fatalf("sessions after the concurrent completes = %d, want 1", made)
+	}
+}
+
+func testPendingPrune(t *testing.T, s Store) {
+	t.Helper()
+
+	id := personID(t, s)
+	life := int(mfa.PendingLifetime / time.Second)
+
+	early := pendingOf(1, id)
+	late := pendingOf(2, id)
+	late.CreatedAt, late.FirstAt = at(100), at(100)
+	late.ExpiresAt = at(100).Add(mfa.PendingLifetime)
+
+	if err := s.CreatePending(t.Context(), early, pendingDigest(1)); err != nil {
+		t.Fatalf("create early: %v", err)
+	}
+
+	if err := s.CreatePending(t.Context(), late, pendingDigest(2)); err != nil {
+		t.Fatalf("create late: %v", err)
+	}
+
+	if n, err := s.PrunePending(t.Context(), at(life-1)); err != nil || n != 0 {
+		t.Fatalf("prune before any expiry = %d, %v; want 0, nil", n, err)
+	}
+
+	if n, err := s.PrunePending(t.Context(), at(life)); err != nil || n != 1 {
+		t.Fatalf("prune at the first expiry = %d, %v; want 1, nil", n, err)
+	}
+
+	wantPending(t, s, pendingDigest(2), life)
+
+	if n, err := s.PrunePending(t.Context(), at(life)); err != nil || n != 0 {
+		t.Fatalf("second prune = %d, %v; want 0, nil", n, err)
+	}
+}
+
+func testScopeRefused(t *testing.T, s Store) {
+	t.Helper()
+
+	id := personID(t, s)
+	set := recoveryDigestsOf("a")
+	mustReplace(t, s, id, set, "recovery:replace")
+	d := mustCreatePending(t, s, 1, id)
+
+	err := s.ReplaceRecoveryCodes(t.Context(), id, recoveryDigestsOf("b"), otherScope("recovery:replace-scope", at(11)))
+	if !errors.Is(err, audit.ErrInvalidEntry) {
+		t.Fatalf("replace with an entry of another scope: err = %v, want audit.ErrInvalidEntry", err)
+	}
+
+	_, err = s.UseRecoveryCode(
+		t.Context(),
+		id,
+		set[0],
+		otherScope("recovery:use-scope", at(12)),
+	)
+
+	if !errors.Is(err, audit.ErrInvalidEntry) {
+		t.Fatalf("use with an entry of another scope: err = %v, want audit.ErrInvalidEntry", err)
+	}
+
+	scoped := entry("pending:complete-scope", at(2))
+	scoped.Namespace = "team"
+
+	_, err = s.CompletePending(
+		t.Context(),
+		d,
+		at(2),
+		completionWith(t, sessionOf(2, id), sessionDigest("y"), scoped),
+	)
+
+	if !errors.Is(err, audit.ErrInvalidEntry) {
+		t.Fatalf("complete with an entry of another scope: err = %v, want audit.ErrInvalidEntry", err)
+	}
+
+	wantPending(t, s, d, 2)
+	wantLeft(t, s, id, mfa.RecoveryCodeCount)
+
+	for _, object := range []string{"recovery:replace-scope", "recovery:use-scope", "pending:complete-scope"} {
+		if got := entries(t, s, object); len(got) != 0 {
+			t.Fatalf("entries about %s = %d, want 0", object, len(got))
+		}
+	}
+}
+
+func testDigestOnly(t *testing.T, s Store) {
+	t.Helper()
+
+	id := personID(t, s)
+	secret := []byte("pending-secret-0")
+	d := mfa.DigestOf(secret)
+
+	if err := s.CreatePending(t.Context(), pendingOf(0, id), d); err != nil {
+		t.Fatalf("create pending: %v", err)
+	}
+
+	// The caller gives a digest, and the store keys by the whole digest. The
+	// secret as bytes of a digest, the digest of the digest and a digest with
+	// a changed last byte find nothing.
+	var asDigest mfa.Digest
+
+	copy(asDigest[:], secret)
+
+	lastByte := d
+	lastByte[len(lastByte)-1] ^= 1
+
+	for name, key := range map[string]mfa.Digest{
+		"secret": asDigest, "digest of the digest": mfa.DigestOf(d[:]), "changed last byte": lastByte,
+	} {
+		if _, err := s.PendingByDigest(t.Context(), key, at(1)); !errors.Is(err, mfa.ErrNotFound) {
+			t.Fatalf("pending by the %s: err = %v, want ErrNotFound", name, err)
+		}
+	}
+
+	wantPending(t, s, d, 1)
+}
+
+// sessionDigest returns the digest that keys a session, from a label.
+func sessionDigest(label string) session.Digest {
+	return sha256.Sum256([]byte("session-secret-" + label))
 }

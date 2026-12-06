@@ -24,6 +24,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/mfa/mfatest"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/session"
 )
 
 // mfaFake selects the fake store the child process serves to the suite.
@@ -151,7 +152,11 @@ type fakeStore struct {
 	principals map[string]principal.Principal
 	recovery   map[string][]mfa.Digest
 	pending    map[mfa.Digest]mfa.Pending
-	entries    []audit.Entry
+	sessions   map[string]session.Session
+	// knob names one deliberate fault of the fake, for a sensitivity test. It
+	// is empty for a store that keeps every rule.
+	knob    string
+	entries []audit.Entry
 }
 
 // newFakeStore returns an empty store for one subtest.
@@ -163,6 +168,8 @@ func newFakeStore(checkPerson bool) *fakeStore {
 		principals:  make(map[string]principal.Principal),
 		recovery:    make(map[string][]mfa.Digest),
 		pending:     make(map[mfa.Digest]mfa.Pending),
+		sessions:    make(map[string]session.Session),
+		knob:        "",
 		entries:     nil,
 	}
 }
@@ -239,11 +246,21 @@ func (s *fakeStore) ReplaceRecoveryCodes(
 		return err
 	}
 
-	if len(ds) != mfa.RecoveryCodeCount || !distinctDigests(ds) {
+	if s.knob != "no-count" && (len(ds) != mfa.RecoveryCodeCount || !distinctDigests(ds)) {
 		return mfa.ErrInvalid
 	}
 
-	s.recovery[personID] = slices.Clone(ds)
+	if err := s.scopeRefusal(e); err != nil {
+		return err
+	}
+
+	if s.knob == "no-delete" {
+		s.recovery[personID] = append(s.recovery[personID], ds...)
+	} else {
+		s.recovery[personID] = slices.Clone(ds)
+	}
+
+	s.appendEntry(e)
 
 	return nil
 }
@@ -258,20 +275,44 @@ func (s *fakeStore) UseRecoveryCode(_ context.Context, personID string, d mfa.Di
 		return 0, err
 	}
 
-	codes, ok := s.recovery[personID]
-	if !ok {
-		return 0, mfa.ErrNotFound
+	if err := s.scopeRefusal(e); err != nil {
+		return 0, err
 	}
 
+	owner := personID
+	if s.knob == "any-person" {
+		for id, codes := range s.recovery {
+			if slices.Contains(codes, d) {
+				owner = id
+			}
+		}
+	}
+
+	codes := s.recovery[owner]
+
 	idx := slices.Index(codes, d)
+	if s.knob == "rehash" {
+		idx = slices.Index(codes, mfa.DigestOf(d[:]))
+	}
+
 	if idx < 0 {
 		return len(codes), mfa.ErrNotFound
 	}
 
-	next := make([]mfa.Digest, 0, len(codes)-1)
-	next = append(next, codes[:idx]...)
-	next = append(next, codes[idx+1:]...)
-	s.recovery[personID] = next
+	if s.knob == "split-use" {
+		s.mu.Unlock()
+		pause()
+		s.mu.Lock()
+	}
+
+	next := make([]mfa.Digest, 0, len(codes))
+	next = append(next, codes...)
+
+	if s.knob != "reuse" {
+		next = slices.DeleteFunc(next, func(x mfa.Digest) bool { return x == d })
+	}
+
+	s.recovery[owner] = next
 	s.appendEntry(e)
 
 	return len(next), nil
@@ -292,7 +333,15 @@ func (s *fakeStore) CreatePending(_ context.Context, p mfa.Pending, d mfa.Digest
 		return err
 	}
 
-	if _, ok := s.pending[d]; ok {
+	if s.knob != "no-validate" {
+		if err := p.Validate(); err != nil {
+			return err
+		}
+	}
+
+	d = s.key(d)
+
+	if _, ok := s.pending[d]; ok && s.knob != "overwrite" {
 		return mfa.ErrAlreadyExists
 	}
 
@@ -305,28 +354,45 @@ func (s *fakeStore) PendingByDigest(_ context.Context, d mfa.Digest, now time.Ti
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	p, ok := s.pending[d]
-	if !ok {
-		return mfa.Pending{}, mfa.ErrNotFound
-	}
-
-	if !p.ExpiresAt.After(now) {
-		return mfa.Pending{}, mfa.ErrNotFound
-	}
-
-	if p.Failures >= mfa.PendingMaxFailures {
-		return mfa.Pending{}, mfa.ErrVoid
-	}
-
-	return p, nil
+	return s.live(d, now)
 }
 
-func (s *fakeStore) FailPending(_ context.Context, _ mfa.Digest, _ time.Time) (int, error) {
-	return 0, mfa.ErrNotFound
+func (s *fakeStore) FailPending(_ context.Context, d mfa.Digest, now time.Time) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	p, err := s.live(d, now)
+	if err != nil {
+		if s.knob == "void-counts" && errors.Is(err, mfa.ErrVoid) {
+			p = s.pending[d]
+			p.Failures++
+			s.pending[d] = p
+
+			return p.Failures, nil
+		}
+
+		return 0, err
+	}
+
+	if s.knob == "split-fail" {
+		s.mu.Unlock()
+		pause()
+		s.mu.Lock()
+	}
+
+	p.Failures++
+
+	if s.knob == "no-count-fail" {
+		p.Failures = 0
+	}
+
+	s.pending[d] = p
+
+	return p.Failures, nil
 }
 
 func (s *fakeStore) CompletePending(
-	_ context.Context, _ mfa.Digest, _ time.Time, c *mfa.Completion,
+	_ context.Context, d mfa.Digest, now time.Time, c *mfa.Completion,
 ) (mfa.Pending, error) {
 	if c == nil {
 		return mfa.Pending{}, fmt.Errorf("%w: the completion is nil", mfa.ErrInvalid)
@@ -340,11 +406,77 @@ func (s *fakeStore) CompletePending(
 		return mfa.Pending{}, fmt.Errorf("%w: the completion has no session", mfa.ErrInvalid)
 	}
 
-	return mfa.Pending{}, mfa.ErrNotFound
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := s.scopeRefusal(c.Entry()); err != nil {
+		return mfa.Pending{}, err
+	}
+
+	p, err := s.live(d, now)
+	if err != nil {
+		return mfa.Pending{}, err
+	}
+
+	sess := c.Session()
+
+	if err := s.checkCompletion(p, sess); err != nil {
+		return mfa.Pending{}, err
+	}
+
+	if s.knob == "split-complete" {
+		s.mu.Unlock()
+		pause()
+		s.mu.Lock()
+	}
+
+	if s.knob == "drop-early" {
+		delete(s.pending, d)
+	}
+
+	if _, ok := s.sessions[sess.ID]; ok {
+		return mfa.Pending{}, session.ErrAlreadyExists
+	}
+
+	if s.knob != "keep-pending" {
+		delete(s.pending, d)
+	}
+
+	s.sessions[sess.ID] = sess
+	s.appendEntry(c.Entry())
+
+	return p, nil
 }
 
-func (s *fakeStore) PrunePending(_ context.Context, _ time.Time) (int64, error) {
-	return 0, nil
+func (s *fakeStore) PrunePending(_ context.Context, now time.Time) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var n int64
+
+	for d := range s.pending {
+		if s.pending[d].ExpiresAt.After(now) && s.knob != "prune-all" {
+			continue
+		}
+
+		delete(s.pending, d)
+
+		n++
+	}
+
+	return n, nil
+}
+
+func (s *fakeStore) GetSession(_ context.Context, id string) (session.Session, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	sess, ok := s.sessions[id]
+	if !ok {
+		return session.Session{}, session.ErrNotFound
+	}
+
+	return sess, nil
 }
 
 func (s *fakeStore) Append(_ context.Context, fence namespace.Fence, e audit.Entry) (audit.Entry, error) {
@@ -614,4 +746,173 @@ func principalsAfter(ps []principal.Principal, after string) []principal.Princip
 	}
 
 	return kept
+}
+
+// teethEnv selects, in the child process, the fault that the fake has.
+const teethEnv = "OPENDUSTPAN_MFASTORE_KNOB"
+
+// teeth lists, for each case of the suite, a fault of the store that the
+// case must catch. A case that passes on its faulty store has no teeth.
+func teeth() []struct{ knob, name string } {
+	return []struct{ knob, name string }{
+		{"no-delete", "a replace stores the digests and deletes the earlier set"},
+		{"no-count", "a replace with a count other than RecoveryCodeCount fails with ErrInvalid"},
+		{"reuse", "a code works once and the count of codes left goes down"},
+		{"rehash", "a code works once and the count of codes left goes down"},
+		{"any-person", "a code of another person fails with ErrNotFound"},
+		{"split-use", "two uses of one code at the same time: one wins"},
+		{"overwrite", "a created pending sign-in reads back by its digest"},
+		{"no-validate", "a created pending sign-in reads back by its digest"},
+		{"no-expiry", "a pending sign-in after its expiry fails with ErrNotFound"},
+		{"no-count-fail", "each failure counts and the failure at the limit makes it void"},
+		{"no-void", "each failure counts and the failure at the limit makes it void"},
+		{"void-counts", "a pending sign-in that is void fails with ErrVoid and counts nothing"},
+		{"split-fail", "concurrent failures never pass PendingMaxFailures"},
+		{
+			"keep-pending",
+			"a complete makes the session, deletes the pending sign-in and appends one entry in one transaction",
+		},
+		{"keep-pending", "a second complete fails with ErrNotFound and makes no session"},
+		{"drop-early", "a complete whose session write fails keeps the pending sign-in"},
+		{"other-person", "a complete for a session of another person fails with ErrInvalid"},
+		{
+			"no-session-check",
+			"a session from CompletePending reads back through session.Store and meets each check of CreateSession",
+		},
+		{
+			"no-disabled-check",
+			"a session from CompletePending reads back through session.Store and meets each check of CreateSession",
+		},
+		{"no-void", "a complete of a void pending sign-in fails with ErrVoid"},
+		{"split-complete", "two completes at the same time: one wins and one session exists"},
+		{"prune-all", "a prune deletes the expired pending sign-ins only"},
+		{"no-scope", "a change with an entry of another scope fails with audit.ErrInvalidEntry and changes nothing"},
+		{"pending-truncate", "the store keeps the digest of a code and a pending secret, never the secret"},
+	}
+}
+
+// TestCasesHaveTeeth proves that each case fails on a store with a fault
+// that it must catch. The child process runs the case against the faulty
+// fake, and the case must fail there.
+func TestCasesHaveTeeth(t *testing.T) {
+	t.Parallel()
+
+	if knob := os.Getenv(teethEnv); knob != "" {
+		name := os.Getenv(teethEnv + "_CASE")
+
+		mfatest.CheckCase(t, name, func(t *testing.T) mfatest.Store {
+			t.Helper()
+
+			s := newFakeStore(true)
+			s.knob = knob
+
+			return s
+		})
+
+		return
+	}
+
+	for _, tc := range teeth() {
+		t.Run(tc.knob+"/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			out, err := testchild.Run(t, "^TestCasesHaveTeeth$", teethEnv+"="+tc.knob, teethEnv+"_CASE="+tc.name)
+			if err == nil {
+				t.Fatalf("the case passed on a store with the fault %q, want a failure", tc.knob)
+			}
+
+			if !strings.Contains(out, "--- FAIL: TestCasesHaveTeeth/") {
+				t.Fatalf("the child output does not show the case failing:\n%s", out)
+			}
+		})
+	}
+}
+
+// pause gives other goroutines time to run between the two halves of a split
+// transaction.
+func pause() {
+	timer := time.NewTimer(20 * time.Millisecond)
+	defer timer.Stop()
+
+	<-timer.C
+}
+
+// scopeRefusal answers the refusal of an entry that is not in the scope
+// @server, the scope of every entry of these ports. The knob "no-scope"
+// removes it.
+func (s *fakeStore) scopeRefusal(e audit.Entry) error {
+	if s.knob == "no-scope" {
+		return nil
+	}
+
+	if err := e.Validate(); err != nil {
+		return fmt.Errorf("check entry: %w", err)
+	}
+
+	if e.Namespace != audit.ServerScope {
+		return fmt.Errorf("%w: the entry names %q, not %q", audit.ErrInvalidEntry, e.Namespace, audit.ServerScope)
+	}
+
+	return nil
+}
+
+// key returns the key of the pending sign-in d. With the fault
+// "pending-truncate" the store keeps only the first bytes of the digest.
+func (s *fakeStore) key(d mfa.Digest) mfa.Digest {
+	if s.knob == "pending-truncate" {
+		clear(d[8:])
+	}
+
+	return d
+}
+
+// live returns the pending sign-in d, and the errors of PendingByDigest. The
+// caller holds the lock.
+func (s *fakeStore) live(d mfa.Digest, now time.Time) (mfa.Pending, error) {
+	d = s.key(d)
+	p, ok := s.pending[d]
+	if !ok {
+		return mfa.Pending{}, mfa.ErrNotFound
+	}
+
+	if !p.ExpiresAt.After(now) && s.knob != "no-expiry" {
+		return mfa.Pending{}, mfa.ErrNotFound
+	}
+
+	if p.Failures >= mfa.PendingMaxFailures && s.knob != "no-void" {
+		return mfa.Pending{}, mfa.ErrVoid
+	}
+
+	return p, nil
+}
+
+// checkSession makes the checks of session.Store.CreateSession that do not
+// need a stored session. The caller holds the lock.
+func (s *fakeStore) checkSession(sess session.Session) error {
+	if s.knob != "no-session-check" {
+		if err := sess.Validate(); err != nil {
+			return fmt.Errorf("check session: %w", err)
+		}
+	}
+
+	owner, ok := s.principals[sess.PrincipalID]
+	if !ok || owner.Kind != principal.KindPerson {
+		return session.ErrPrincipalNotFound
+	}
+
+	if !owner.DisabledAt.IsZero() && s.knob != "no-disabled-check" {
+		return session.ErrPrincipalDisabled
+	}
+
+	return nil
+}
+
+// checkCompletion makes the checks of a session that completes the pending
+// sign-in p. The caller holds the lock.
+func (s *fakeStore) checkCompletion(p mfa.Pending, sess session.Session) error {
+	if sess.PrincipalID != p.PersonID && s.knob != "other-person" {
+		return fmt.Errorf("%w: the session names another person", mfa.ErrInvalid)
+	}
+
+	return s.checkSession(sess)
 }
