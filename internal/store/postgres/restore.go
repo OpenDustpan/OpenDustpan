@@ -374,7 +374,18 @@ func (s *Store) finishSwap(
 		return err
 	}
 
+	// The second-factor step reads the live rows before the copy of the
+	// control tables replaces the attempts of the restored schema.
+	mfa, err := secondFactorStep(ctx, tx, srv, live, previous)
+	if err != nil {
+		return err
+	}
+
 	if err := keepControlTables(ctx, tx, srv, live, previous); err != nil {
+		return err
+	}
+
+	if err := appendMFARestore(ctx, srv, mfa); err != nil {
 		return err
 	}
 
@@ -543,7 +554,7 @@ func keepControlTables(ctx context.Context, tx pgx.Tx, srv serverAuditTx, live, 
 		columns := strings.Join(spec.columns, ", ")
 
 		stmts = append(stmts, "INSERT INTO "+pgIdent(live)+"."+spec.table+" ("+columns+") SELECT "+
-			columns+" FROM "+keepFrom(live, previous, spec))
+			keepSelect(live, spec)+" FROM "+keepFrom(live, previous, spec))
 	}
 
 	for _, stmt := range stmts {
@@ -644,6 +655,10 @@ func appendDroppedRunnerCredentials(
 // keeps the credential only while the restored schema holds its runner. A
 // credential of a runner that the restored schema does not hold names no
 // runner, and a later use must fail as unknown, never with a store error.
+//
+// A TOTP attempt names the factor of its person. The copy keeps the attempts
+// of each person who has a factor in the restored schema, so the foreign key
+// holds (see keepSelect).
 func keepFrom(live, previous string, spec pgCopyTable) string {
 	from := pgIdent(previous) + "." + spec.table
 
@@ -651,7 +666,51 @@ func keepFrom(live, previous string, spec pgCopyTable) string {
 		return from + " t WHERE EXISTS (SELECT 1 FROM " + pgIdent(live) + ".runners r WHERE r.id = t.runner_id)"
 	}
 
+	if spec.table == backup.TableTOTPAttempts {
+		return from + " t WHERE " + stagedTOTPFactorOf(live, "t") + " IS NOT NULL"
+	}
+
 	return from
+}
+
+// keepSelect returns the select list of the copy of the control table spec
+// into the restored schema live: the columns of spec, with the factor of a
+// TOTP attempt named by stagedTOTPFactorOf. A reservation that names another
+// factor ID is refused at its use, so the copy makes no attempt valid. A swap
+// that keeps the access tables holds the live factors, so the copy changes no
+// attempt there.
+func keepSelect(live string, spec pgCopyTable) string {
+	if spec.table != backup.TableTOTPAttempts {
+		return strings.Join(spec.columns, ", ")
+	}
+
+	out := make([]string, 0, len(spec.columns))
+
+	for _, column := range spec.columns {
+		if column == pgColTOTPID {
+			out = append(out, stagedTOTPFactorOf(live, "t"))
+
+			continue
+		}
+
+		out = append(out, "t."+column)
+	}
+
+	return strings.Join(out, ", ")
+}
+
+// stagedTOTPFactorOf returns the SQL expression of the factor in the restored
+// schema live of the person of the attempt row alias of the schema before
+// the swap: the factor that the attempt names when the restored schema holds
+// it for the same person, else the active factor of the person, else the
+// pending one. The expression is NULL when the restored schema holds no
+// factor of the person. alias is a fixed name of this file.
+func stagedTOTPFactorOf(live, alias string) string {
+	factors := pgIdent(live) + "." + backup.TableTOTPFactors
+
+	return "COALESCE((SELECT f.id FROM " + factors + " f WHERE f.id = " + alias + ".totp_id AND f.person_id = " +
+		alias + ".person_id), (SELECT f.id FROM " + factors + " f WHERE f.person_id = " + alias +
+		".person_id ORDER BY f.pending, f.id LIMIT 1))"
 }
 
 // errNoColumnList reports a control table with no column list in the adapter.
@@ -750,4 +809,234 @@ func (s *Store) BumpFailoverVersions(ctx context.Context) (int64, error) {
 	}
 
 	return n, nil
+}
+
+// secondFactorStep runs the step of the second factors of a swap that
+// replaces the access tables, in tx, before the copy of the control tables:
+// it carries the live lock state of each person into the restored TOTP
+// factors of the schema live and leaves the recovery codes of live empty.
+// previous is the schema of the installation before the swap. It returns the
+// record of the audit entries. The count of the removed recovery codes lives
+// only here, never in keepControlTables, so a swap that keeps the access
+// tables never counts or writes it.
+func secondFactorStep(
+	ctx context.Context, tx pgx.Tx, srv serverAuditTx, live, previous string,
+) (backup.MFARestore, error) {
+	// The lock holds every TOTP write and every recovery code write of the
+	// installation before the swap out until the swap commits, so the reads
+	// and the carry see the last committed rows.
+	lock := "LOCK TABLE " + pgIdent(previous) + "." + backup.TableTOTPFactors + ", " + pgIdent(previous) + "." +
+		backup.TableMFARecoveryCodes + " IN EXCLUSIVE MODE"
+	if _, err := statementOf(lock).exec(ctx, tx); err != nil {
+		return backup.MFARestore{}, fmt.Errorf("lock second-factor tables: %w", err)
+	}
+
+	nowMs, err := storeNow(ctx, srv.q)
+	if err != nil {
+		return backup.MFARestore{}, err
+	}
+
+	rec, err := readMFARestore(ctx, tx, mfaSchemas{live: live, previous: previous}, nowMs)
+	if err != nil {
+		return backup.MFARestore{}, err
+	}
+
+	carried, err := carryTOTPLocks(ctx, tx, live, previous)
+	if err != nil {
+		return backup.MFARestore{}, err
+	}
+
+	rec.Carried = backup.CarriedTOTPLocks{Factors: carried}
+
+	cleared, err := clearRecoveryCodes(ctx, tx, live, previous)
+	if err != nil {
+		return backup.MFARestore{}, err
+	}
+
+	rec.Cleared = backup.ClearedRecoveryCodes{Codes: cleared}
+
+	return rec, nil
+}
+
+// mfaSchemas names the schemas of the second-factor step: the restored
+// schema live and the schema previous of the installation before the swap.
+type mfaSchemas struct {
+	live     string
+	previous string
+}
+
+// readMFARestore reads, before the carry, what the swap does to the second
+// factors: the restored factors that lose the disable of their person, the
+// live factors with a lock or a disable whose person has no factor in the
+// restored schema, and the live attempts of such a person. nowMs is the
+// clock of the store.
+func readMFARestore(ctx context.Context, tx pgx.Tx, in mfaSchemas, nowMs int64) (backup.MFARestore, error) {
+	restored := pgIdent(in.live) + "." + backup.TableTOTPFactors
+	before := pgIdent(in.previous) + "." + backup.TableTOTPFactors
+
+	carriedDisables := "SELECT f.id, f.person_id FROM " + restored + " f WHERE NOT f.disabled AND EXISTS (" +
+		"SELECT 1 FROM " + before + " l WHERE l.person_id = f.person_id AND l.disabled) ORDER BY f.id"
+	endedDisables := "SELECT l.id, l.person_id FROM " + before + " l WHERE l.disabled AND NOT EXISTS (" +
+		"SELECT 1 FROM " + restored + " f WHERE f.person_id = l.person_id) ORDER BY l.id"
+	endedLocks := "SELECT COUNT(*) FROM " + before + " l WHERE NOT EXISTS (" +
+		"SELECT 1 FROM " + restored + " f WHERE f.person_id = l.person_id)" +
+		" AND (l.disabled OR l.locked_until_ms > $1 OR l.sign_in_locked_until_ms > $1)"
+	droppedAttempts := "SELECT COUNT(*) FROM " + pgIdent(in.previous) + "." + backup.TableTOTPAttempts +
+		" t WHERE " + stagedTOTPFactorOf(in.live, "t") + " IS NULL"
+
+	var rec backup.MFARestore
+
+	carried, err := factorPairsOf(ctx, tx, carriedDisables)
+	if err != nil {
+		return backup.MFARestore{}, err
+	}
+
+	for _, p := range carried {
+		rec.CarriedDisables = append(rec.CarriedDisables, backup.CarriedTOTPDisable{FactorID: p[0], PersonID: p[1]})
+	}
+
+	ended, err := factorPairsOf(ctx, tx, endedDisables)
+	if err != nil {
+		return backup.MFARestore{}, err
+	}
+
+	for _, p := range ended {
+		rec.EndedDisables = append(rec.EndedDisables, backup.EndedTOTPDisable{FactorID: p[0], PersonID: p[1]})
+	}
+
+	if err := statementOf(endedLocks).queryRow(ctx, tx, nowMs).Scan(&rec.Ended.Factors); err != nil {
+		return backup.MFARestore{}, fmt.Errorf("count ended TOTP locks: %w", err)
+	}
+
+	if err := statementOf(droppedAttempts).queryRow(ctx, tx).Scan(&rec.Dropped.Attempts); err != nil {
+		return backup.MFARestore{}, fmt.Errorf("count dropped TOTP attempts: %w", err)
+	}
+
+	return rec, nil
+}
+
+// factorPairsOf runs query in tx and returns the factor ID and the person ID
+// of every row.
+func factorPairsOf(ctx context.Context, tx pgx.Tx, query string) ([][2]string, error) {
+	rows, err := statementOf(query).query(ctx, tx)
+	if err != nil {
+		return nil, fmt.Errorf("read TOTP factors of the restore: %w", err)
+	}
+
+	defer rows.Close()
+
+	var out [][2]string
+
+	for rows.Next() {
+		var pair [2]string
+
+		if err := rows.Scan(&pair[0], &pair[1]); err != nil {
+			return nil, fmt.Errorf("read TOTP factors of the restore: %w", err)
+		}
+
+		out = append(out, pair)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read TOTP factors of the restore: %w", err)
+	}
+
+	return out, nil
+}
+
+// carryTOTPLocks copies the live lock state of each person of the schema
+// previous into each restored factor of the same person in the schema live,
+// in tx, and keeps the stricter value of each field: the higher failure
+// counts and last step, the later lock ends, and the disable when either side
+// holds it. The match is by person, not by factor ID: the state of all live
+// factors of the person counts, so a lock carries over also when the factor
+// IDs differ. A restore never makes a used step valid again and never ends a
+// lock while the restored schema holds a factor of the person. It returns the
+// count of the restored factors that it changed.
+func carryTOTPLocks(ctx context.Context, tx pgx.Tx, live, previous string) (int64, error) {
+	carry := "UPDATE " + pgIdent(live) + "." + backup.TableTOTPFactors + " AS f SET" +
+		" failures = GREATEST(f.failures, l.failures)," +
+		" locked_until_ms = GREATEST(f.locked_until_ms, l.locked_until_ms)," +
+		" disabled = f.disabled OR l.disabled," +
+		" last_step = GREATEST(f.last_step, l.last_step)," +
+		" sign_in_failures = GREATEST(f.sign_in_failures, l.sign_in_failures)," +
+		" sign_in_locked_until_ms = GREATEST(f.sign_in_locked_until_ms, l.sign_in_locked_until_ms)" +
+		" FROM (SELECT person_id, max(failures) AS failures, max(locked_until_ms) AS locked_until_ms," +
+		" bool_or(disabled) AS disabled, max(last_step) AS last_step, max(sign_in_failures) AS sign_in_failures," +
+		" max(sign_in_locked_until_ms) AS sign_in_locked_until_ms FROM " + pgIdent(previous) + "." +
+		backup.TableTOTPFactors + " GROUP BY person_id) AS l" +
+		" WHERE l.person_id = f.person_id AND (l.failures > f.failures OR l.locked_until_ms > f.locked_until_ms" +
+		" OR (l.disabled AND NOT f.disabled) OR l.last_step > f.last_step" +
+		" OR l.sign_in_failures > f.sign_in_failures OR l.sign_in_locked_until_ms > f.sign_in_locked_until_ms)"
+
+	tag, err := statementOf(carry).exec(ctx, tx)
+	if err != nil {
+		return 0, fmt.Errorf("carry TOTP locks: %w", err)
+	}
+
+	return tag.RowsAffected(), nil
+}
+
+// clearRecoveryCodes leaves the recovery codes of the restored schema live
+// empty, in tx, and returns the count of the codes of the schema previous
+// that the swap removes. A backup carries no recovery code, so a code of an
+// older backup never becomes valid again.
+func clearRecoveryCodes(ctx context.Context, tx pgx.Tx, live, previous string) (int64, error) {
+	var n int64
+
+	count := "SELECT COUNT(*) FROM " + pgIdent(previous) + "." + backup.TableMFARecoveryCodes
+	if err := statementOf(count).queryRow(ctx, tx).Scan(&n); err != nil {
+		return 0, fmt.Errorf("count live recovery codes: %w", err)
+	}
+
+	// Defense in depth: the staging schema loads only the tables of a backup,
+	// and a backup carries no recovery code. This delete stays so that a
+	// staged schema that holds codes cannot make them valid. It does not rely
+	// on the stage.
+	if _, err := statementOf("DELETE FROM "+pgIdent(live)+"."+backup.TableMFARecoveryCodes).exec(ctx, tx); err != nil {
+		return 0, fmt.Errorf("clear restored recovery codes: %w", err)
+	}
+
+	return n, nil
+}
+
+// keepRecoveryCodes copies the live recovery codes into the staged schema, in
+// tx, for a swap that keeps the access tables. That swap keeps the principals
+// of the live schema, so each code keeps its person. A code whose person the
+// staged schema does not hold fails the foreign key, and the swap fails
+// closed.
+func keepRecoveryCodes(ctx context.Context, tx pgx.Tx, live, staging string) error {
+	keep := "INSERT INTO " + pgIdent(staging) + "." + backup.TableMFARecoveryCodes + " (person_id, digest)" +
+		" SELECT person_id, digest FROM " + pgIdent(live) + "." + backup.TableMFARecoveryCodes
+
+	if _, err := statementOf(keep).exec(ctx, tx); err != nil {
+		return keepAccessError("keep recovery codes", err)
+	}
+
+	return nil
+}
+
+// appendMFARestore appends the audit entries of rec in srv, the locked server
+// audit transaction of the swap, after the copy of the control tables. It
+// writes no entry for an empty record. The entries follow the chain state
+// that the swap kept.
+func appendMFARestore(ctx context.Context, srv serverAuditTx, rec backup.MFARestore) error {
+	if rec.Empty() {
+		return nil
+	}
+
+	nowMs, err := storeNow(ctx, srv.q)
+	if err != nil {
+		return err
+	}
+
+	entries := rec.Entries(codec.FromMillis(nowMs))
+
+	for i := range entries {
+		if _, err := appendServerEntry(ctx, srv, entries[i]); err != nil {
+			return fmt.Errorf("append second-factor restore entry: %w", err)
+		}
+	}
+
+	return nil
 }
