@@ -84,17 +84,22 @@ For a break-glass account of a namespace, the server SHALL count the working bre
 
 - **WHEN** the namespace row of a break-glass account of a namespace does not exist
 - **AND** an administrator disables that account
-- **THEN** the disable fails with an error that wraps `ErrBreakGlassNoticeFailed`
+- **THEN** the disable fails with an error that wraps `ErrBreakGlassNoticeFailed` and `namespace.ErrNotFound`
+- **AND** the error does not wrap `notify.ErrInvalid`
 - **AND** the account stays enabled
-- **AND** no notification and no audit entry of the disable is stored
+- **AND** no notification of type `break-glass.disabled` is stored in any scope
+- **AND** no audit entry of the disable is stored
 
 #### Scenario: Namespace row missing at the restore replay
 
-- **WHEN** the staged data of a restore holds a break-glass account of a namespace with no namespace row
-- **AND** the journal holds a disable of that account
-- **AND** the restore applies the staged data with `ApplyRestoreArea`
-- **THEN** the replay fails, and the restore fails and rolls back
-- **AND** no notification and no replay audit entry is stored
+- **WHEN** a backup holds two working break-glass accounts of a namespace
+- **AND** an administrator disables one of them with its notice in maintenance mode
+- **AND** the staged data of a restore of that backup has no row for the namespace
+- **AND** the restore applies the staged data with `ApplyRestoreArea` and a real restore ID
+- **THEN** `ApplyRestoreArea` returns an error that wraps `ErrBreakGlassNoticeFailed` and `namespace.ErrNotFound`, and not `notify.ErrInvalid`
+- **AND** the restore rolls back
+- **AND** the live outbox and the live principals do not change
+- **AND** no replay notification and no replay audit entry is stored
 
 ### Requirement: Disable and notice commit together
 

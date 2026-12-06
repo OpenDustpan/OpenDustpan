@@ -16,12 +16,14 @@
 - [ ] 0.14 Confirm `IsBootstrap` (`internal/firstadminsvc/service.go:164`) and the fields `Admin`, `Kind` and `TokenID` of `identity.Principal` (`pkg/identity/identity.go:44`).
 - [ ] 0.15 Confirm the source of the restore ID: `backup.RestoreID` and `ParseRestoreID` (`pkg/backup/restore_record.go:26`, `pkg/backup/restore_operation.go:311`), and `ApplyRestoreArea` of both dialects as the production source. PostgreSQL: its `swapPlan` literal (`internal/store/postgres/restore_operation.go:842`). SQLite: its `swapPlan` literal (`internal/store/sqlite/restore_operation.go:831`), the type `swapPlan` (`internal/store/sqlite/restore.go:132`) and the call of `replayStagedRevocations` (`internal/store/sqlite/restore.go:537`). Confirm that `ApplyStaging` and `ApplyStagingKeepingAccess` have no production caller. If a production caller exists, stop and report to the PM. The known storetest row `testRestoreKeepsOneBreakGlass` replays a break-glass disable through `ApplyStaging` (`revStageAndApply`, `pkg/store/storetest/maintenance_revocations.go:1370`). It is part of this change: task 1.8 moves it to `ApplyRestoreArea`. Move in the same way each other storetest row that replays a break-glass disable through `ApplyStaging`. The known rows, checked on main (274625dec):
   - `pkg/store/storetest/restore.go:814`, the row "replace refuses a replay that leaves one of two" of `testRestoreRefusesTooFewWorkingBreakGlass`. It disables through `disableBreakGlassForRestore` (line 1076) and applies through `ApplyStaging` (line 887). Task 1.8 moves it.
+  - `pkg/store/storetest/restore.go:821`, the keep-access row "keep access allows a replay that cannot lower the kept live data". It disables through `disableBreakGlassForRestore` and applies through `ApplyStagingKeepingAccess` (line 1000). Task 1.8 moves it. The lines 814, 821, 878, 964, 1000 and 1076 are the same on main 2ed38da89.
   - Check these rows. Each disables a break-glass account through `DisablePrincipal`, and task 1.8 changes it when it must: `pkg/backup/restore_breakglass_test.go:358`, `internal/store/postgres/breakglass_prewrite_internal_test.go:128`, `pkg/principal/breakglass_test.go:57`, `:61` and `:74`, `pkg/principal/breakglass_add_test.go:430` and `pkg/principal/breakglass_guard_test.go:414`.
 - [ ] 0.16 Confirm whether `principals.namespace` has a foreign key to `namespaces` in both dialects (`internal/store/postgres/migrations/0168_baseline.sql:1146`, `internal/store/sqlite/migrations/0168_baseline.sql:197`). On main (checked 2026-12-05) neither baseline has this foreign key. Then a missing namespace row fails the replay only through the error of `GetNamespaceID`. Do not add a foreign key in this change. Write the result in the pull request body.
+- [ ] 0.17 Confirm on main that the error chain of the swap keeps the error of the replay, as the design gives it ("The error chain of the swap"). If a step formats the error with `%v`, stop and report to the PM.
 
 ## 1. Failing tests first
 
-- [ ] 1.1 `pkg/notify/notify_test.go`: `Types()` holds `break-glass.disabled`.
+- [ ] 1.1 `pkg/notify/notify_test.go`: `Types()` holds `break-glass.disabled`. NEW row, the second layer of design decision 17: `NewNamespaceScope("", "team-a").Validate()` wraps notify.ErrInvalid, and a `break-glass.disabled` notification in that scope fails `Validate` with notify.ErrInvalid. The row fails when the `namespace.ParseID` check of `Scope.Validate` is removed.
 - [ ] 1.2 NEW `pkg/principal/principaltest/breakglass_notice.go`, `RunBreakGlassNoticeStore`. Rows:
   - Commit: the disable of one of two working accounts stores the disable, its audit entry and one notice. The notice has `working.remaining` 1.
   - Floor: the disable of the last working account is refused with ErrNoWorkingBreakGlass. No notice and no disable are stored.
@@ -39,9 +41,20 @@
 - [ ] 1.4 NEW adapter internal tests in both dialects, with a trigger that aborts an insert (the pattern of `failAuditInserts`, main):
   - The insert into the notifications table fails. The account stays enabled, no audit entry of the disable exists, and the result wraps ErrBreakGlassNoticeFailed.
   - The insert of the audit entry fails. No notice exists, and the account stays enabled.
-  - Live, missing namespace: create a break-glass account of a namespace. Delete its namespace row with raw SQL. Then call `DisableBreakGlassWithNotice`. The result wraps ErrBreakGlassNoticeFailed. The account stays enabled. No notice and no audit entry of the disable exist.
-  - Replay, missing namespace: the staged data holds a break-glass account of a namespace with no namespace row, and the journal holds its disable. Apply it with `ApplyRestoreArea` and a real restore ID. The restore fails and rolls back. No notice and no replay audit entry exist.
-  - Each of the two rows above must fail when the error check after `GetNamespaceID` is removed. Show this for each row in each dialect.
+  - The two missing-namespace rows below use a namespace that holds no row with a foreign key to `namespaces`. On main the principals, passkeys and grants of the namespace have no such key. When the namespace holds other rows, delete those rows first with raw SQL. Never turn off foreign-key checks globally: no `PRAGMA foreign_keys = OFF`, and no `session_replication_role`. Each raw delete asserts that it removed exactly one namespace row.
+  - Both rows assert `errors.Is(err, namespace.ErrNotFound)`, `errors.Is(err, principal.ErrBreakGlassNoticeFailed)` and `!errors.Is(err, notify.ErrInvalid)`.
+  - Live, missing namespace: seed two working break-glass accounts of a namespace. Delete the namespace row with raw SQL. Call `DisableBreakGlassWithNotice` for one account. Assert the error as above. The account stays enabled. Count with raw SQL the `break-glass.disabled` rows of the notifications table in every scope, not only @server: the count is 0. No audit entry of the disable exists.
+  - Replay, missing namespace. The sequence:
+    1. Seed two working break-glass accounts of a namespace.
+    2. Take the backup.
+    3. Enter maintenance mode.
+    4. Disable one of the two accounts with `DisableBreakGlassWithNotice`. The live disable succeeds, because the live namespace row exists.
+    5. Record the live outbox (every scope) and the live principals.
+    6. Stage the backup with a real restore ID, as `newStagedRestore` does (`pkg/store/storetest/restore_staging.go:50`).
+    7. In the STAGED data, delete the namespace row with raw SQL (PostgreSQL: the staging schema of the area; SQLite: the staged file of the area).
+    8. Call `ApplyRestoreArea` with that area. Assert the error that it returns, as above.
+  - After the rollback of the replay row, assert three things. First, no notice with `actor.id` `restore-replay` or with the `restore.id` of this restore exists in any scope: count the rows with raw SQL. Second, the live outbox and the live principals equal the records of step 5. Third, no replay audit entry exists.
+  - Each of the two rows must fail when the error check after `GetNamespaceID` is removed. Show this for each row in each dialect.
 - [ ] 1.5 NEW `pkg/principal/breakglass_notice_test.go`. One table. The store is a fake. Rows:
   - Boundary: an ID with no `prn-` prefix, with a `/`, and of 65 bytes. Each is refused with ErrInvalid, and the store write is not called.
   - Boundary: the caller kind `robot` is refused with ErrInvalid.
@@ -53,6 +66,7 @@
   - Bootstrap refused: an empty kind with `Admin` false, an empty kind with a `TokenID`, and an empty kind with a stored record. Each returns ErrBreakGlassActorRefused, and the store write is not called.
   - Deleted record: a known kind and ErrNotFound (the record is deleted). The result is ErrBreakGlassActorRefused, and the store write is not called.
   - Namespace reach: a caller that is not an administrator and has no reach to the namespace of the account is refused by `loadGuardedPrincipal`. The store write is not called.
+  - Pass-through: the store fake returns an error that wraps ErrBreakGlassNoticeFailed and namespace.ErrNotFound. `DisableBreakGlass` returns an error with both in its chain (`errors.Is` for each). The service cannot see a missing namespace row. The store rows of task 1.4 test that case.
   - `DisablePrincipal` of a break-glass target returns ErrBreakGlassNeedsNotice. The store write is not called.
   - Fail closed: a store without the port. The result wraps ErrBreakGlassNoticeUnavailable, and no write is called.
   - Limit: the success row checks one notification with the keys `principal.id`, `actor.kind`, `actor.id` and `disabled.at` only. It checks the summary, the recipients, the severity and the dedupe key.
@@ -65,7 +79,7 @@
   - The stored kind of the target is `robot`. The answer is 500, no disable is stored, and one failure entry has the reason `principal.invalid`.
   - The store returns each NEW error. The answer is 500 with its code. No disable is stored. One failure entry has the action `server:manage-principals` and the reason of the code. One Warn log line names the account ID.
 - [ ] 1.7 NEW `internal/signinsvc/breakglass_disable_test.go`. The lookup is stubbed to return a break-glass account. The store fake refuses with ErrBreakGlassNeedsNotice. The sign-in is refused, and the account stays enabled.
-- [ ] 1.8 Change these tests on main. Each disable of a break-glass account calls `DisableBreakGlassWithNotice` instead of `DisablePrincipal`, through a type assertion to `principal.BreakGlassNoticeStore`. A failed type assertion calls `t.Fatal`. It never calls `t.Skip`. Each test keeps its ErrNoWorkingBreakGlass assertion. Add `backup.RestoreOperations` and `backup.RestoreStaging` to `RevocationStore` (`pkg/store/storetest/maintenance_revocations.go:46`) and to `breakGlassRestoreStore` (`pkg/store/storetest/restore.go:795`). Then a store without the restore ports fails to compile, and no row skips. The lines are checked against main (merge-base 110918495).
+- [ ] 1.8 Change these tests on main. Each store test that disables a break-glass account calls `DisableBreakGlassWithNotice` instead of `DisablePrincipal`, through a type assertion to `principal.BreakGlassNoticeStore`. Each service test calls the service method `DisableBreakGlass` instead of the service `DisablePrincipal`. A failed type assertion calls `t.Fatal`. It never calls `t.Skip`. Each test keeps its ErrNoWorkingBreakGlass assertion. Add `backup.RestoreOperations` and `backup.RestoreStaging` to `RevocationStore` (`pkg/store/storetest/maintenance_revocations.go:46`) and to `breakGlassRestoreStore` (`pkg/store/storetest/restore.go:795`). Then a store without the restore ports fails to compile, and no row skips. The lines are checked against main (merge-base 110918495).
   - `pkg/principal/principaltest/breakglass.go`, `testNoWorkingBreakGlassRefused`: lines 105, 109 and 127.
   - `pkg/principal/principaltest/breakglass.go`, `testBreakGlassDisabledOrEndedDoNotCount`: lines 147 and 151.
   - `pkg/principal/principaltest/breakglass.go`, `testBreakGlassRuleIsForBreakGlassOnly`: line 176 disables `prn-1`, which is not a break-glass account. It stays on `DisablePrincipal`.
@@ -75,7 +89,10 @@
   - `pkg/principal/principaltest/breakglass_count.go`, `countDisabled`: line 609.
   - `pkg/store/storetest/maintenance_break_glass.go`, `testBreakGlassInMaintenance`: lines 41 and 47.
   - `pkg/store/storetest/maintenance_break_glass.go`, `testRestoreKeepsOneBreakGlass`: line 92. It also restores through the durable restore operation: `ApplyRestoreArea` with a staging area of a real restore ID, as `newStagedRestore` does (`pkg/store/storetest/restore_staging.go:50`). It does not use `revStageAndApply` (line 98). Add the assertion: the restored outbox holds exactly one `break-glass.disabled` notice, for `prn-bg-a`, and no notice for the kept `prn-bg-b`.
-  - `pkg/store/storetest/restore.go`, `testRestoreRefusesTooFewWorkingBreakGlass`: the row at line 814. `disableBreakGlassForRestore` (line 1076) calls `DisableBreakGlassWithNotice`. The row applies through `ApplyRestoreArea` with a staging area of a real restore ID, not through `ApplyStaging` (line 887). It keeps its ErrNoWorkingBreakGlass assertion.
+  - `pkg/store/storetest/restore.go`, `testRestoreRefusesTooFewWorkingBreakGlass`: the row at line 814. `disableBreakGlassForRestore` (line 1069, the disable at line 1076) calls `DisableBreakGlassWithNotice`. The row applies through `ApplyRestoreArea` with a staging area of a real restore ID, not through `ApplyStaging` (line 887). It keeps its ErrNoWorkingBreakGlass assertion.
+  - `pkg/store/storetest/restore.go`, the keep-access row at line 821, "keep access allows a replay that cannot lower the kept live data". It replays a break-glass disable through `ApplyStagingKeepingAccess` (line 1000), which gives no restore ID. It applies through `ApplyRestoreArea` with `backup.PlainSwap(true)` and a staging area of a real restore ID instead.
+  - `pkg/store/storetest/restore.go`, lines 878 (`runBreakGlassRestoreCase`) and 964 (`runBreakGlassKeepAccessCase`): change `t.Skip` to `t.Fatal`.
+  - The service tests call the service `DisableBreakGlass`: `pkg/principal/breakglass_test.go` lines 57, 61 and 74, and `pkg/principal/breakglass_guard_test.go` line 414. The fake store of these tests meets `principal.BreakGlassNoticeStore`. `pkg/principal/breakglass_add_test.go` line 430 calls the store directly, so it calls `DisableBreakGlassWithNotice`.
   - The rows that task 0.15 names, when they disable a break-glass account.
   - Any other test that task 0.10 finds.
 - [ ] 1.9 `pkg/dustpan`: a test of `newServerHandler` with a principal store that does not meet the port. One Warn log line exists.
