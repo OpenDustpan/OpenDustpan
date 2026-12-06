@@ -7,8 +7,8 @@ A probe turns a connection document into a result that an operator can read. It 
 1. The probe is the operation kind `agent.probe`. One step runs one check. The operation holds the probe ID, the document source (a pending document ID or an inline document) and the `If-Match` version. A step is idempotent: a second run of a step with the same key writes no second ledger row.
 2. An inline document (the `POST` route) is held in the operation payload, sealed as the other operation payloads are. It is not stored as a connection and holds no pending row. It holds only references. The probe opens each secret at the call.
 3. The probe checks only the document of its own probe ID (decision 29). A step reads the pending document by ID, and the promote step compares the `If-Match` version in the same transaction as the write.
-4. Each check has its timeout: 2 minutes, `reach` 10 seconds. The probe has a total of 10 minutes. A timeout fails the check with the sentinel `ErrProbeTimeout`.
-5. `reach` opens a TCP connection and a TLS handshake for `https`, with the dial guard. It sends no HTTP request. The other checks use `agent.NewModel` of the document.
+4. Each check has its timeout: 2 minutes, `reach` 10 seconds. The probe has a total of 10 minutes. A timeout fails the check with the NEW sentinel `ErrProbeTimeout`.
+5. `reach` opens a TCP connection and a TLS handshake for `https`, with the dial guard. It sends no HTTP request. The other checks use the NEW function `agent.NewModel` (from the change agent-model-adapters) on the document.
 6. Each probe call sends the lower of `outputTokens.max` and 1,024 as the output token limit. A full probe makes at most 7 calls.
 7. The error text of a failure is a fixed text for each check and cause, written in strict STE. It names the field to look at. It never holds a byte of the answer of the server. The status class is `4xx`, `5xx` or `network`.
 8. The ledger row of a call has the origin `probe`, no run, and the key probe ID, check name and attempt number. A second row with the same key changes nothing.
@@ -52,7 +52,7 @@ var (
 )
 ```
 
-Packages: `internal/agent` (types and the port), `internal/agent/agenttest` (conformance suite `ProbesSuite`), `internal/agentsvc` (the steps), `internal/store/{sqlite,postgres}` (probe rows, ledger rows, the counter), `internal/api/server` (two routes).
+Packages: `internal/agent` (types and the port), `internal/agent/agenttest` (conformance suite `ProbesSuite`), `internal/agentsvc` (the steps), `internal/store/sqlite` and `internal/store/postgres` (probe rows, ledger rows, the counter), `internal/api/server` (two routes).
 
 ## Contract
 
