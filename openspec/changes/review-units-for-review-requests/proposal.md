@@ -27,7 +27,7 @@ Errors the person may hit, and the one command that helps:
 | Turn on review units fails with 409 `runner.pool-required`. | The namespace has no runner pool for jobs, so no review unit can be destroyed. Make a pool, then turn the setting on again. | `POST /api/dustpan/v1/namespaces/{namespace}/runner-pools` |
 | A review request gets no review unit. | The list of review units shows the reason: `fork-head`, `forge-unavailable`, `limit` or `name-taken`. | `GET /api/dustpan/v1/namespaces/{namespace}/review-units` |
 | Turn on review units with a sandbox profile that the server cannot find fails with 422 sandbox profile not found. | The server names the profile ID. The caller must also have `profile:read` on that profile. An ID that the caller cannot read gets the same answer. | `GET /api/dustpan/v1/namespaces/{namespace}/profiles` |
-| A review unit plans but does not apply. | The setting read and the summary comment show the mode `plan-only` and the reason `no-sandbox-profile` or `no-flagged-write-entry`. | `GET /api/dustpan/v1/namespaces/{namespace}/settings/review-units` |
+| A review unit plans but does not apply. | The setting read and the summary comment show the mode `plan-only` and the reason `no-sandbox-profile`, `no-flagged-write-entry` or `sandbox-profile-deleted`. | `GET /api/dustpan/v1/namespaces/{namespace}/settings/review-units` |
 | The apply of a review unit stops with the reason `review-units-disabled`, `mode-changed`, `sandbox-profile-changed`, `profile-changed`, `apply-entry-removed` or `profile-unavailable`. | The setting or the sandbox profile changed, or the sandbox profile was deleted, between the plan and the apply. With `profile-unavailable`, the server could not read the setting or the sandbox profile at the apply open. The next push plans again. | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}` |
 | The plan of a review unit fails with `job.ErrSecretsWithheld`. | The plan opened no profile entry for its ref. The text names the setting `reviewRequestPlans.profiles`. | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}` |
 
@@ -36,7 +36,7 @@ Errors the person may hit, and the one command that helps:
 - The NEW namespace setting `reviewUnits` has four fields: `enabled` (default `false`), `timeToLive`, `afterDestroy` and `sandboxProfile`. `timeToLive` and `afterDestroy` are required when `enabled` is `true`. They have no default. `sandboxProfile` is optional. It holds the stable ID of a profile, never its name (ADR 362). The route is `GET/PUT /api/dustpan/v1/namespaces/{namespace}/settings/review-units` (NEW).
 - When a review request opens, the server starts one ephemeral unit of the origin `review-request` for each source unit that it matches. The unit is created at the head SHA from the code of the source unit.
 - On each push, the server records the new head SHA and starts a plan of the review unit at that SHA. In the mode `apply`, an apply of that plan follows.
-- The mode is `apply` only when `sandboxProfile` names a profile with at least one write entry with the flag "allowed for review-unit applies". Otherwise the mode is `plan-only`, with the reason `no-sandbox-profile` or `no-flagged-write-entry`. The setting read, the list of review units and the summary comment show the mode and the reason. There is no silent fallback.
+- The mode is `apply` only when `sandboxProfile` names a profile with at least one write entry with the flag "allowed for review-unit applies". Otherwise the mode is `plan-only`, with the reason `no-sandbox-profile`, `no-flagged-write-entry` or `sandbox-profile-deleted`. The setting read, the list of review units and the summary comment show the mode and the reason. There is no silent fallback.
 - When the review request closes or merges, the server ends the review unit through the end call of `ephemeral-units`.
 - `pkg/reviewunit` is a link record: the review request ID, the source unit ID, the ephemeral unit ID, the head SHA and the reason of a refusal.
 - The fork rule `SameRepository`, the limit of 20 open review units and the name `<source name>-rr<number>` stay as before.
@@ -189,7 +189,7 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 >      - The stop writes an audit entry and a line in the summary comment. The next push plans again.
 
 - Changed by: none. The ADR's changelog records the lead's calls of 2026-12-05 in decision 7, and the overlap of `apply-entry-removed` with the mode check. Current rule: "this ADR".
-- Effect: design decisions 2, 6 and 7. The setting `reviewUnits` gets `sandboxProfile`. The effective mode and its reason are in the API and the summary comment. This change refines the two lead calls quoted above: the order of the checks, the reason when no flagged write entry stays, and the match of entries by stable entry ID in one read snapshot (lead, 2026-12-05). The stored revision is the pair of the stable profile ID and the revision number (lead, 2026-12-05).
+- Effect: design decisions 2, 6 and 7. The setting `reviewUnits` gets `sandboxProfile`. The effective mode and its reason are in the API and the summary comment. This change refines the two lead calls quoted above: the order of the checks, the reason when no flagged write entry stays, and the match of entries by stable entry ID in one read snapshot (lead, 2026-12-05). The stored revision is the pair of the stable profile ID and the revision number (lead, 2026-12-05). The rule for a deleted sandbox profile refines the ID check of ADR 413 decision 7 (lead, 2026-12-06).
 - Conflict: none.
 
 **Lead decisions (lead, 2026-12-05)**, partly recorded in ADR 413 decision 7 and all recorded in this change:
@@ -202,14 +202,17 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - In the mode `apply`, an unflagged read entry of the sandbox profile opens in the plan only after a valid preview approval of the head SHA.
 - The plan record stores the revision as the pair of the sandbox profile ID and the revision number. The apply open checks `enabled`, the mode and the pair again in one read. A difference stops the apply with a named reason.
 - An ID that the caller cannot read gets the same 422 as an unknown ID.
-- The checks at the apply open run in the order enabled, mode, sandbox profile ID, revision. The first difference names the one reason, with one audit entry. This refines the check at the apply open of ADR 413 decision 7.
+- The checks at the apply open run in the order enabled, mode, sandbox profile ID, revision. The first difference names the one reason, with one audit entry. This refines the check at the apply open of ADR 413 decision 7 (superseded by the 2026-12-06 order with the read step).
 - A removed entry or flag gives `apply-entry-removed`, unless the current revision has no flagged write entry. Then the reason is `mode-changed`. This refines the revision call of ADR 413 decision 7.
 - The apply open matches entries across revisions by their stable entry ID, never by name or position (ADR 362). It exports the entries from the same read snapshot as the checks.
 
 **Lead decisions (lead, 2026-12-06)**, recorded in this change. They replace the call of 2026-12-05 on a failed read at the apply open, which gave no reason:
 
 - When the read of the setting or of the sandbox profile fails at the apply open, the apply opens nothing and stops with the new reason `profile-unavailable`, as `forge-unavailable` is for a failed forge read (lead, 2026-12-06).
-- When the sandbox profile is deleted between the plan and the apply, so its deletion time is set or the stored pair no longer resolves, the apply opens nothing and stops with the reason `sandbox-profile-changed` (lead, 2026-12-06).
+- When the sandbox profile is deleted between the plan and the apply, so its deletion time is set or the stored pair no longer resolves, the apply opens nothing and stops with the reason `sandbox-profile-changed`, unless an earlier check stops the apply. This refines the ID check of ADR 413 decision 7 (lead, 2026-12-06).
+- The checks at the apply open run in the order read, enabled, mode, sandbox profile ID, revision. The ID check holds when `sandboxProfile` equals the stored ID, that profile is not deleted, and the stored pair resolves. A stored pair that does not resolve is a value of the read, not a read error (lead, 2026-12-06).
+- The mode check computes no mode from a deleted profile, so it finds no difference for it, and the ID check stops the apply (lead, 2026-12-06, confirmed).
+- When `sandboxProfile` names a deleted profile at a push, the mode is `plan-only` with the new reason `sandbox-profile-deleted`. The setting read and the summary comment show it. A plan never reads a deleted profile (lead, 2026-12-06).
 
 **ADR 362: Owner decisions of 8 November 2026** (owner, 2026-11-08)
 

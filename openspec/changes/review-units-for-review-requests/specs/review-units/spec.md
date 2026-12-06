@@ -62,7 +62,7 @@ When a push reaches a review request with a review unit, the server SHALL record
 
 ### Requirement: Mode of review units
 
-The server SHALL apply a review unit only in the mode `apply`. The mode SHALL be `plan-only` when `sandboxProfile` is empty, or when the profile has no write entry with the flag "allowed for review-unit applies". The setting read, the list of review units and the summary comment SHALL show the mode and the reason.
+The server SHALL apply a review unit only in the mode `apply`. The mode SHALL be `plan-only` when `sandboxProfile` is empty, when the profile is deleted, or when the profile has no write entry with the flag "allowed for review-unit applies". A plan SHALL never read a deleted profile (lead, 2026-12-06). The setting read, the list of review units and the summary comment SHALL show the mode and the reason.
 
 #### Scenario: No sandbox profile
 - **WHEN** review units are on and `sandboxProfile` is empty
@@ -71,6 +71,10 @@ The server SHALL apply a review unit only in the mode `apply`. The mode SHALL be
 #### Scenario: No flagged write entry
 - **WHEN** `sandboxProfile` names a profile that has write entries, and none carries the flag "allowed for review-unit applies"
 - **THEN** each push starts a plan and no apply, and the setting read and the summary comment show `plan-only` with the reason `no-flagged-write-entry`
+
+#### Scenario: Deleted sandbox profile at a push
+- **WHEN** review units are on, and `sandboxProfile` holds the ID of a profile whose deletion time is set
+- **THEN** each push starts a plan and no apply, the plan reads the profile of the source unit and never the deleted profile, and the setting read and the summary comment show `plan-only` with the reason `sandbox-profile-deleted` (lead, 2026-12-06)
 
 #### Scenario: Sandbox profile by stable ID
 - **WHEN** a principal sets `sandboxProfile` to a profile name, an unknown ID or an ID of another namespace
@@ -138,7 +142,7 @@ The plan record SHALL store the revision that the plan read as one reference: th
 
 ### Requirement: Check again at the apply open
 
-In one read, the apply open SHALL check that `reviewUnits.enabled` is `true`, that the effective mode is `apply`, that `sandboxProfile` equals the stored profile ID and that the revision equals the stored revision. On any difference, it SHALL open nothing and stop with the reason `review-units-disabled`, `mode-changed`, `sandbox-profile-changed`, `profile-changed` or `apply-entry-removed`.
+In one read, the apply open SHALL check that `reviewUnits.enabled` is `true`, that the effective mode is `apply`, that the ID check holds (`sandboxProfile` equals the stored ID, that profile is not deleted, and the stored pair resolves), and that the revision equals the stored revision. On any difference, it SHALL open nothing and stop with the reason `review-units-disabled`, `mode-changed`, `sandbox-profile-changed`, `profile-changed` or `apply-entry-removed`.
 
 #### Scenario: Sandbox profile switched between plan and apply
 - **WHEN** `reviewUnits.sandboxProfile` is set to another profile with a flagged write entry after the plan and before the apply open
@@ -156,9 +160,21 @@ In one read, the apply open SHALL check that `reviewUnits.enabled` is `true`, th
 - **WHEN** the sandbox profile loses its last flagged write entry after the plan, so the effective mode becomes `plan-only` before the apply open
 - **THEN** the apply opens nothing, stops with the reason `mode-changed`, not `apply-entry-removed`, writes a denial audit entry and a line in the summary comment, and the next push plans in plan-only mode
 
+### Requirement: Order of the checks at the apply open
+
+The checks at the apply open SHALL run in this order: read, enabled, mode, sandbox profile ID, revision (lead, 2026-12-06). The first check that stops the apply SHALL name the reason: `profile-unavailable` for the read, `review-units-disabled` for enabled, `mode-changed` for the mode, `sandbox-profile-changed` for the ID check, and `profile-changed` or `apply-entry-removed` for the revision. The apply SHALL stop with that one reason only and write one denial audit entry.
+
+#### Scenario: Two changes between plan and apply
+- **WHEN** after the plan and before the apply open, one new revision of the sandbox profile changes the value of an entry and removes the flag of the last flagged write entry, so the mode and the revision both differ
+- **THEN** the apply opens nothing and stops with the reason `mode-changed` only, the reason of the first check in the order, not `profile-changed` or `apply-entry-removed`, and writes one denial audit entry
+
+#### Scenario: Removed entry and changed value in one revision
+- **WHEN** between the plan and the apply open, one new revision removes a flagged write entry. It also changes the value of another flagged write entry that stays
+- **THEN** the mode stays `apply`, and the apply opens nothing and stops with the reason `apply-entry-removed` only, not `profile-changed`, and writes one denial audit entry
+
 ### Requirement: Failed read or deleted sandbox profile at the apply open
 
-The apply open SHALL read the setting and the sandbox profile before any check. When that read fails, it SHALL open nothing and stop with the reason `profile-unavailable` (lead, 2026-12-06). When the sandbox profile is deleted, or the stored pair no longer resolves to a revision, it SHALL open nothing and stop with the reason `sandbox-profile-changed`, not `mode-changed` (lead, 2026-12-06).
+The apply open SHALL read the setting and the sandbox profile before any check. When that read fails, it SHALL open nothing and stop with the reason `profile-unavailable` (lead, 2026-12-06). For a deleted sandbox profile, the mode check SHALL find no difference, and the ID check SHALL stop the apply with `sandbox-profile-changed`, unless an earlier check stops the apply (lead, 2026-12-06). A stored pair that does not resolve SHALL be a value of the read, not a read error.
 
 #### Scenario: Profile read fails at the apply open
 - **WHEN** the read of the setting or of the sandbox profile fails at the apply open
@@ -169,20 +185,12 @@ The apply open SHALL read the setting and the sandbox profile before any check. 
 - **THEN** the apply opens nothing, stops with the reason `sandbox-profile-changed`, not `mode-changed`, and writes one denial audit entry and a line in the summary comment
 
 #### Scenario: Deleted profile never gives mode-changed
-- **WHEN** the sandbox profile is deleted after the plan, and its stored revision has another flagged write entry, so a mode computed from that revision would differ from the planned mode
-- **THEN** the mode check computes no mode from the deleted profile (lead, 2026-12-06, confirmed), and the apply opens nothing and stops with the reason `sandbox-profile-changed` only, not `mode-changed`, with one denial audit entry
+- **WHEN** after the plan, the profile owner writes a new revision of the sandbox profile with no flagged write entry, and then deletes the profile, and `reviewUnits.sandboxProfile` still holds its ID
+- **THEN** the mode check computes no mode from the deleted profile and finds no difference (lead, 2026-12-06, confirmed), and the ID check stops the apply with the reason `sandbox-profile-changed` only, not `mode-changed`, with one denial audit entry
 
-### Requirement: Order of the checks at the apply open
-
-The checks at the apply open SHALL run in this order: enabled, mode, sandbox profile ID, revision. The first check that finds a difference SHALL name the reason: `review-units-disabled` for enabled, `mode-changed` for the mode, `sandbox-profile-changed` for the sandbox profile ID, and `profile-changed` or `apply-entry-removed` for the revision. The apply SHALL stop with that one reason only and write one denial audit entry.
-
-#### Scenario: Two changes between plan and apply
-- **WHEN** after the plan and before the apply open, one new revision of the sandbox profile changes the value of an entry and removes the flag of the last flagged write entry, so the mode and the revision both differ
-- **THEN** the apply opens nothing and stops with the reason `mode-changed` only, the reason of the first check in the order, not `profile-changed` or `apply-entry-removed`, and writes one denial audit entry
-
-#### Scenario: Removed entry and changed value in one revision
-- **WHEN** between the plan and the apply open, one new revision removes a flagged write entry. It also changes the value of another flagged write entry that stays
-- **THEN** the mode stays `apply`, and the apply opens nothing and stops with the reason `apply-entry-removed` only, not `profile-changed`, and writes one denial audit entry
+#### Scenario: Review units turned off and profile deleted
+- **WHEN** after the plan, `reviewUnits.enabled` is set to `false`, and the sandbox profile is deleted
+- **THEN** the enabled check runs first, and the apply opens nothing and stops with the reason `review-units-disabled` only, with one denial audit entry
 
 ### Requirement: Match of entries across revisions
 
