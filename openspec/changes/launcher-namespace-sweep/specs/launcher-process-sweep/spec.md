@@ -228,10 +228,10 @@ The launcher SHALL start the sweep helper in its own session, with `Setsid`. The
 
 ### Requirement: Helper guard argument allowlist (part 2)
 
-The sweep helper SHALL accept exactly one of these argument lists after `Args[0]`: `pid1`; `subreaper`; `group <pgid> <signal>`. In `group`, `<pgid>` SHALL be a decimal number above 1 that fits an `int` and is not the process ID of the helper, and `<signal>` SHALL be `INT` or `KILL`. The helper SHALL refuse any other list with exit code 1 and no signal.
+The sweep helper SHALL accept exactly one of these argument lists after `Args[0]`: `pid1`; `subreaper`. The helper SHALL refuse any other list, `group` included, with exit code 1 and no signal. The group kill of a separate step user is not a mode of the sweep helper.
 
 #### Scenario: unknown helper argument
-- **WHEN** the sweep helper starts with the arguments `all`, no argument, `pid1 pid1`, `group 1 KILL`, `group -1 KILL`, `group 77 TERM` or `group 077x KILL`
+- **WHEN** the sweep helper starts with the arguments `all`, no argument, `pid1 pid1`, `group 77 KILL`, `group 77 INT` or `group 1 KILL`
 - **THEN** the helper sends no signal and exits with code 1
 
 #### Scenario: helper mode in the launcher parser
@@ -276,18 +276,30 @@ The sweep helper SHALL read no environment variable, open no socket, and read no
 
 ### Requirement: Group kill of a separate step user (part 2)
 
-When a step runs as a separate step user, the group kill of the launcher at a timeout and at a cancel SHALL also go through the sweep helper, with the arguments `group <pgid> INT` and `group <pgid> KILL`. The launcher SHALL send its own group kill first, as a layer. The wait for each helper, and the wait for the step command after the `KILL`, SHALL stop at 5 seconds. When a wait stops at its bound, the step SHALL fail with the reason `helper`. The launcher SHALL NOT hang.
+When a step runs as a separate step user, the group kill at a timeout and at a cancel SHALL go only through `dustpan-step-child`, the step-user child of `launcher-step-user` (its task 3.8). The child SHALL get `group <pgid> INT`, and after the grace period `group <pgid> KILL`. The group kill SHALL NOT go through the sweep helper or any other path. With no step user, the launcher SHALL start no `dustpan-step-child`, and SHALL kill its own group directly.
 
 #### Scenario: timeout of a step of a separate step user
 - **WHEN** a step of a separate step user passes its timeout
-- **THEN** the helper sends `SIGINT` to the process group of the step session, and after the grace period `SIGKILL`, and the step ends
+- **THEN** `dustpan-step-child` sends `SIGINT` to the process group of the step session, and after the grace period `SIGKILL`, and the step ends
+
+#### Scenario: no group kill through the sweep helper
+- **WHEN** a step of a separate step user passes its timeout
+- **THEN** no sweep helper starts with a `group` argument list, and the launcher sends no group signal itself
+
+#### Scenario: no step user
+- **WHEN** a step with no step user passes its timeout
+- **THEN** no `dustpan-step-child` starts, and the launcher sends `SIGINT` and then `SIGKILL` to the process group itself
+
+### Requirement: Bound of the group kill (part 2)
+
+The wait for each `dustpan-step-child` of a group kill, and the wait for the step command after the `KILL`, SHALL stop at 5 seconds. When a wait stops at its bound, the step SHALL fail with the reason `helper`. The launcher SHALL NOT hang.
 
 #### Scenario: group that does not end
-- **WHEN** a step of a separate step user is canceled, and the step command does not end within 5 seconds after the `KILL` through the helper
+- **WHEN** a step of a separate step user is canceled, and the step command does not end within 5 seconds after the `KILL` through `dustpan-step-child`
 - **THEN** the launcher stops the wait, the step fails with the reason `helper`, the phase finishes as failed, and no next step starts
 
-#### Scenario: group helper passes its bound
-- **WHEN** the helper of a group kill does not end within 5 seconds
+#### Scenario: step-user child passes its bound
+- **WHEN** the `dustpan-step-child` of a group kill does not end within 5 seconds
 - **THEN** the launcher stops the wait and the step fails with the reason `helper`; in mode `pid1` the launcher then exits
 
 ### Requirement: Bound of the sweep
@@ -324,7 +336,7 @@ Each record of a killed process SHALL hold the process ID and the `comm` name on
 
 ### Requirement: Reap of orphans
 
-The launcher SHALL reap each zombie child before the new scan, only when no step command and no helper (part 2) runs. It SHALL peek the process ID with `waitid(WNOWAIT)`, read `comm`, then reap that process ID. It SHALL reap the helper (part 2) only after the scan that lists it. The scan SHALL NOT count a reaped zombie, and SHALL count a zombie of another parent. The zombie limit: while a step command or a helper (part 2) runs, each zombie orphan counts against the process limit.
+The launcher SHALL reap each zombie child before the new scan, only when no step command, no `dustpan-step-child` process of `launcher-step-user` and no helper (part 2) runs. It SHALL peek the process ID with `waitid(WNOWAIT)`, read `comm`, then reap that process ID. It SHALL reap the helper (part 2) only after the scan that lists it. The scan SHALL NOT count a reaped zombie, and SHALL count a zombie of another parent.
 
 #### Scenario: reaped zombie not counted
 - **WHEN** an orphan of the step is a zombie child of the launcher after the kill
@@ -341,6 +353,14 @@ The launcher SHALL reap each zombie child before the new scan, only when no step
 #### Scenario: zombie of another parent
 - **WHEN** the new scan lists a zombie whose parent is a live process other than the launcher
 - **THEN** the scan counts it, and the sweep does not end
+
+### Requirement: Zombie limit while a child runs
+
+While a step command, a `dustpan-step-child` process or a helper (part 2) runs, the launcher SHALL NOT reap an orphan. Each zombie orphan SHALL count against the process limit until the next reap.
+
+#### Scenario: no reap while a step child runs
+- **WHEN** a zombie orphan is a child of the launcher while a `dustpan-step-child` process runs
+- **THEN** the launcher does not call `wait4(-1)` until the step child ends
 
 ### Requirement: Named limits of the sweep
 
