@@ -212,7 +212,7 @@ type WriteHolder interface {
 //
 // The barrier counts the lock waiters of the whole store. Run one pair at a
 // time on a store, and do not share the store with another case that writes.
-func RunParallelWrites(t *testing.T, s any, writes [2]func() error) []error {
+func RunParallelWrites(t *testing.T, s principal.Store, writes [2]func() error) []error {
 	t.Helper()
 
 	var (
@@ -290,10 +290,14 @@ func testBreakGlassParallelDelete(t *testing.T, s principal.Store) {
 }
 
 // testBreakGlassParallelNamespaceDelete is testBreakGlassParallelDelete for
-// the last two enabled break-glass persons of a namespace. Each row runs two
-// writes at the same time: a disable through the installation port, a delete
-// through the namespace port, or both deletes. The store must serialize each
-// pair, so exactly one write of a pair is refused and one person stays enabled.
+// the last two enabled break-glass persons of a namespace. Each row makes two
+// namespaces, a and b, with two enabled break-glass persons each, and runs two
+// writes at the same time: a disable through the installation port and a
+// delete through the namespace port. When both writes end a person of a, the
+// store must serialize them, so exactly one write is refused and one person of
+// a stays enabled. When the writes end persons of different namespaces, the
+// rule of one namespace does not refuse a write in the other, so both writes
+// work and each namespace keeps one enabled person.
 func testBreakGlassParallelNamespaceDelete(t *testing.T, s principal.Store) {
 	t.Helper()
 
@@ -312,45 +316,62 @@ func testBreakGlassParallelNamespaceDelete(t *testing.T, s principal.Store) {
 		return func() error { return s.DeleteNamespacePrincipal(ctx, id, fenceOf(ns), nsEntry(ns)) }
 	}
 
+	person := func(ns namespace.Name, n int) string { return fmt.Sprintf("%s-%d", ns, n) }
+
 	cases := []struct {
-		writes func(ns namespace.Name) [2]func() error
-		name   string
+		writes  func(a, b namespace.Name) [2]func() error
+		name    string
+		enabled [2]int
+		refused int
 	}{
 		{
 			name: "disable of one and namespace delete of the other",
-			writes: func(ns namespace.Name) [2]func() error {
-				return [2]func() error{disable(string(ns) + "-1"), remove(ns, string(ns)+"-2")}
+			writes: func(a, _ namespace.Name) [2]func() error {
+				return [2]func() error{disable(person(a, 1)), remove(a, person(a, 2))}
 			},
+			enabled: [2]int{1, 2},
+			refused: 1,
 		},
 		{
 			name: "namespace delete of one and disable of the other",
-			writes: func(ns namespace.Name) [2]func() error {
-				return [2]func() error{remove(ns, string(ns)+"-1"), disable(string(ns) + "-2")}
+			writes: func(a, _ namespace.Name) [2]func() error {
+				return [2]func() error{remove(a, person(a, 1)), disable(person(a, 2))}
 			},
+			enabled: [2]int{1, 2},
+			refused: 1,
 		},
 		{
-			name: "namespace deletes of both",
-			writes: func(ns namespace.Name) [2]func() error {
-				return [2]func() error{remove(ns, string(ns)+"-1"), remove(ns, string(ns)+"-2")}
+			name: "disable in one namespace and namespace delete in another",
+			writes: func(a, b namespace.Name) [2]func() error {
+				return [2]func() error{disable(person(a, 1)), remove(b, person(b, 2))}
 			},
+			enabled: [2]int{1, 1},
+			refused: 0,
 		},
 	}
 
 	// The rows run one after the other: RunParallelWrites counts the lock waiters
 	// of the whole store, so a second pair at the same time would confuse it.
 	for i, tc := range cases {
-		ns := namespace.Name(fmt.Sprintf("parallel-bg-%d", i))
+		spaces := [2]namespace.Name{
+			namespace.Name(fmt.Sprintf("parallel-bg-%d-a", i)),
+			namespace.Name(fmt.Sprintf("parallel-bg-%d-b", i)),
+		}
 
-		countCreateNamespace(t, store, ns)
-		countNamespaceBreakGlass(t, store, ns, string(ns)+"-1")
-		countNamespaceBreakGlass(t, store, ns, string(ns)+"-2")
+		for _, ns := range spaces {
+			countCreateNamespace(t, store, ns)
+			countNamespaceBreakGlass(t, store, ns, person(ns, 1))
+			countNamespaceBreakGlass(t, store, ns, person(ns, 2))
+		}
 
-		results := RunParallelWrites(t, s, tc.writes(ns))
+		results := RunParallelWrites(t, s, tc.writes(spaces[0], spaces[1]))
 
-		assertOneRefused(t, tc.name, results)
+		assertRefused(t, tc.name, results, tc.refused)
 
-		if got := countEnabled(t, s, string(ns)+"-1", string(ns)+"-2"); got != 1 {
-			t.Fatalf("%s: enabled break-glass persons of the namespace = %d, want 1", tc.name, got)
+		for j, ns := range spaces {
+			if got := countEnabled(t, s, person(ns, 1), person(ns, 2)); got != tc.enabled[j] {
+				t.Fatalf("%s: enabled break-glass persons of %q = %d, want %d", tc.name, ns, got, tc.enabled[j])
+			}
 		}
 	}
 }
@@ -358,6 +379,14 @@ func testBreakGlassParallelNamespaceDelete(t *testing.T, s principal.Store) {
 // assertOneRefused fails the test unless exactly one of results is
 // principal.ErrNoWorkingBreakGlass and the others are nil.
 func assertOneRefused(t *testing.T, what string, results []error) {
+	t.Helper()
+
+	assertRefused(t, what, results, 1)
+}
+
+// assertRefused fails the test unless exactly want of results are
+// principal.ErrNoWorkingBreakGlass and the others are nil.
+func assertRefused(t *testing.T, what string, results []error, want int) {
 	t.Helper()
 
 	refused := 0
@@ -372,7 +401,7 @@ func assertOneRefused(t *testing.T, what string, results []error) {
 		}
 	}
 
-	if refused != 1 {
-		t.Fatalf("%s: %d refused (%v), want exactly one", what, refused, results)
+	if refused != want {
+		t.Fatalf("%s: %d refused (%v), want %d", what, refused, results, want)
 	}
 }
