@@ -1,0 +1,209 @@
+package postgres
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"opendustpan.org/opendustpan/internal/store/codec"
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
+	"opendustpan.org/opendustpan/pkg/mfa"
+	"opendustpan.org/opendustpan/pkg/session"
+)
+
+var _ mfa.PendingStore = (*Store)(nil)
+
+// CreatePending implements mfa.PendingStore. The call has no audit entry, so
+// a refusal of a principal that is not a person writes none.
+func (s *Store) CreatePending(ctx context.Context, p mfa.Pending, d mfa.Digest) error {
+	// Defense in depth: the service builds the value from its own checks.
+	// This check does not rely on it, and the table checks the same bounds.
+	if err := p.Validate(); err != nil {
+		return err
+	}
+
+	return s.inTx(ctx, func(q *db.Queries) error {
+		if err := requirePerson(ctx, q, p.PersonID, mfa.ErrInvalid); err != nil {
+			return err
+		}
+
+		n, err := q.CreateMFAPendingSignIn(ctx, db.CreateMFAPendingSignInParams{
+			Digest:      d.String(),
+			ID:          p.ID,
+			PersonID:    p.PersonID,
+			Method:      string(p.Method),
+			SourceIp:    p.SourceIP,
+			UserAgent:   p.UserAgent,
+			EnrollsOnly: p.EnrollsOnly,
+			CreatedAtMs: codec.Millis(p.CreatedAt),
+			FirstAtMs:   codec.Millis(p.FirstAt),
+			ExpiresAtMs: codec.Millis(p.ExpiresAt),
+		})
+		if err != nil {
+			return fmt.Errorf("insert pending sign-in: %w", err)
+		}
+
+		if n != 1 {
+			return mfa.ErrAlreadyExists
+		}
+
+		return nil
+	})
+}
+
+// PendingByDigest implements mfa.PendingStore.
+func (s *Store) PendingByDigest(ctx context.Context, d mfa.Digest, at time.Time) (mfa.Pending, error) {
+	return livePending(ctx, s.queries, d, at)
+}
+
+// livePending returns the pending sign-in d that is not expired at the time
+// at and not void.
+func livePending(ctx context.Context, q *db.Queries, d mfa.Digest, at time.Time) (mfa.Pending, error) {
+	r, err := q.GetMFAPendingSignIn(ctx, d.String())
+	if errors.Is(err, pgx.ErrNoRows) {
+		return mfa.Pending{}, mfa.ErrNotFound
+	}
+
+	if err != nil {
+		return mfa.Pending{}, fmt.Errorf("select pending sign-in: %w", err)
+	}
+
+	if r.ExpiresAtMs <= codec.Millis(at) {
+		return mfa.Pending{}, mfa.ErrNotFound
+	}
+
+	if r.Failures >= mfa.PendingMaxFailures {
+		return mfa.Pending{}, mfa.ErrVoid
+	}
+
+	return pendingOf(r), nil
+}
+
+func pendingOf(r db.MfaPendingSignIn) mfa.Pending {
+	return mfa.Pending{
+		CreatedAt:   codec.FromMillis(r.CreatedAtMs),
+		ExpiresAt:   codec.FromMillis(r.ExpiresAtMs),
+		FirstAt:     codec.FromMillis(r.FirstAtMs),
+		ID:          r.ID,
+		PersonID:    r.PersonID,
+		Method:      mfa.FirstMethod(r.Method),
+		SourceIP:    r.SourceIp,
+		UserAgent:   r.UserAgent,
+		Failures:    int(r.Failures),
+		EnrollsOnly: r.EnrollsOnly,
+	}
+}
+
+// FailPending implements mfa.PendingStore.
+func (s *Store) FailPending(ctx context.Context, d mfa.Digest, at time.Time) (int, error) {
+	count := 0
+
+	err := s.inTx(ctx, func(q *db.Queries) error {
+		if _, err := livePending(ctx, q, d, at); err != nil {
+			return err
+		}
+
+		n, err := q.FailMFAPendingSignIn(ctx, db.FailMFAPendingSignInParams{
+			Digest:      d.String(),
+			MaxFailures: mfa.PendingMaxFailures,
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return mfa.ErrVoid
+		}
+
+		if err != nil {
+			return fmt.Errorf("count pending sign-in failure: %w", err)
+		}
+
+		count = int(n)
+
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+
+	return count, nil
+}
+
+// CompletePending implements mfa.PendingStore. The pending sign-in, the
+// session and the entry change together, or none does.
+func (s *Store) CompletePending(
+	ctx context.Context, d mfa.Digest, at time.Time, c *mfa.Completion,
+) (mfa.Pending, error) {
+	// Defense in depth: mfa.NewCompletion refuses these parts, but a zero
+	// Completion is a valid Go value. This check does not rely on the
+	// constructor, so that a zero value makes no session.
+	if c == nil {
+		return mfa.Pending{}, fmt.Errorf("%w: no completion", mfa.ErrInvalid)
+	}
+
+	ss, sd, e := c.Session(), c.Digest(), c.Entry()
+
+	if ss.ID == "" || sd == (session.Digest{}) || e.Action == "" {
+		return mfa.Pending{}, fmt.Errorf("%w: the completion is not complete", mfa.ErrInvalid)
+	}
+
+	if err := ss.Validate(); err != nil {
+		return mfa.Pending{}, err
+	}
+
+	var done mfa.Pending
+
+	err := s.inAuditedTx(ctx, e, func(q *db.Queries) error {
+		p, err := livePending(ctx, q, d, at)
+		if err != nil {
+			return err
+		}
+
+		if ss.PrincipalID != p.PersonID {
+			return fmt.Errorf("%w: the session names another person than the pending sign-in", mfa.ErrInvalid)
+		}
+
+		n, err := q.DeleteMFAPendingSignIn(ctx, d.String())
+		if err != nil {
+			return fmt.Errorf("delete pending sign-in: %w", err)
+		}
+
+		if n != 1 {
+			return mfa.ErrNotFound
+		}
+
+		if err := insertSession(ctx, q, ss, sd); err != nil {
+			return err
+		}
+
+		done = p
+
+		return nil
+	})
+	if err != nil {
+		return mfa.Pending{}, err
+	}
+
+	return done, nil
+}
+
+// PrunePending implements mfa.PendingStore.
+func (s *Store) PrunePending(ctx context.Context, at time.Time) (int64, error) {
+	var n int64
+
+	err := s.inTx(ctx, func(q *db.Queries) error {
+		var err error
+
+		n, err = q.DeleteExpiredMFAPendingSignIns(ctx, codec.Millis(at))
+		if err != nil {
+			return fmt.Errorf("prune pending sign-ins: %w", err)
+		}
+
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+
+	return n, nil
+}
