@@ -2,6 +2,7 @@ package run
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -107,21 +108,21 @@ func processEnded(pid int) bool {
 func waitEnded(t *testing.T, pid int) bool {
 	t.Helper()
 
-	deadline := time.Now().Add(5 * time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
 
-	for time.Now().Before(deadline) {
-		if processEnded(pid) {
-			return true
-		}
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
 
+	for !processEnded(pid) {
 		select {
-		case <-t.Context().Done():
+		case <-ctx.Done():
 			return processEnded(pid)
-		case <-time.After(10 * time.Millisecond):
+		case <-tick.C:
 		}
 	}
 
-	return processEnded(pid)
+	return true
 }
 
 // TestEndOrphanEndsAChildThatSurvivesItsLeader proves that a child that
