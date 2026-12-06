@@ -1,13 +1,13 @@
 ---
 rfc: 140
 title: The SQLite driver of the SQLite store
-status: discussing
+status: accepted
 created: 2026-12-05
 ---
 
 # RFC 140. The SQLite driver of the SQLite store
 
-Status: discussing. The project owner asked for this RFC and gave it priority. It edits no ADR.
+Status: accepted. The project owner accepted this RFC on 2026-12-06 as [ADR 415](../adr/0415-the-sqlite-store-uses-the-ncruces-driver.md). See "Outcome".
 
 ## Problem
 
@@ -240,4 +240,4 @@ Open questions: none. The owner accepts or changes the decision on the pull requ
 
 ## Outcome
 
-Empty until the RFC is accepted or dropped.
+Accepted by the owner on 6 December 2026 as [ADR 415](../adr/0415-the-sqlite-store-uses-the-ncruces-driver.md). The SQLite store uses `github.com/ncruces/go-sqlite3` (option B), in the order of the recommendation.
