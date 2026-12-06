@@ -9,7 +9,7 @@
 # Subcommands:
 #   find OUT_FILE
 #       Write a JSON list of candidate pull requests to OUT_FILE. Reads
-#       GITHUB_REPOSITORY, EVENT_PR and INPUT_PR. Needs gh and jq
+#       GITHUB_REPOSITORY and INPUT_PR. Needs gh and jq
 #       with a read token. Runs no pull request code.
 #   dispatch PRS_JSON MAIN_SHA
 #       Dispatch auto-regen-resolve.yml on the branch of each pull request in
@@ -330,9 +330,6 @@ cmd_find() {
 	if [ -n "${INPUT_PR:-}" ]; then
 		[[ "$INPUT_PR" =~ ^[0-9]{1,7}$ ]] || die "the pr input is not a number: $INPUT_PR"
 		numbers=("$INPUT_PR")
-	elif [ -n "${EVENT_PR:-}" ]; then
-		[[ "$EVENT_PR" =~ ^[0-9]{1,7}$ ]] || die "the event pull request is not a number: $EVENT_PR"
-		numbers=("$EVENT_PR")
 	else
 		# The list gives no mergeable state, so ask for each pull request
 		# alone. To save requests, keep only the ones that can be candidates.
