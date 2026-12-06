@@ -27,6 +27,6 @@
 
 ## 4. Definition of done
 
-- [ ] 4.1 e2e step: a fake server of each format serves one agent turn with a tool call; the run records tokens and the cache fields. BLOCKED by the missing route: main serves no route that connects a model or starts an agent turn (the connect route is the change agent-connect-route).
+- [x] 4.1 Not applicable here (lead, 2026-12-06): this change does no e2e step. The e2e step of the adapters is task 4.2 of `agent-connect-route`, the test `TestAgentConnectModelFormats` in `e2e/agent_connect_test.go`: a fake server of each format serves the probe calls with a tool call through the connect route, and the probe ledger records the tokens and the cache fields. The tests of tasks 1.1 to 1.4 cover the adapters here. So the e2e step is BLOCKED by the missing route that connects a model, which the change agent-connect-route adds.
 - [ ] 4.2 Usability check: an administrator who reads the page only sets `outputTokens.field` for a server that refuses `max_tokens`. The error says which field fixes it.
 - [ ] 4.3 `make check` passes with zero findings. Paste the output into the pull request.
