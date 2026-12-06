@@ -947,7 +947,7 @@ func TestEndOrphanLogsThatTheLauncherSentNoSignal(t *testing.T) {
 
 	got := buf.String()
 	for _, want := range []string{
-		"the leader of the step has ended; the launcher sent no signal and runs no sweep, so end them on the host",
+		"the leader of the step has ended; the launcher sent no signal and runs no sweep, so end the processes of its session on the host",
 		"step=" + surv.state.Name,
 	} {
 		if !strings.Contains(got, want) {
