@@ -361,6 +361,8 @@ func testRestoreKeepsAccessOfKeptBreakGlassAtTempAdminExpiry(t *testing.T, s Rev
 		revMustToken(t, s, revToken("tok-"+id, id, accesstoken.KindPersonal), 100+i)
 	}
 
+	revMustGroupWithMembers(t, s, "grp-bg", "prn-bg-a", "prn-bg-b")
+
 	export := revTakeExport(t, s)
 
 	revEnter(t, s)
@@ -381,6 +383,54 @@ func testRestoreKeepsAccessOfKeptBreakGlassAtTempAdminExpiry(t *testing.T, s Rev
 	revTokenRevoked(t, s, "tok-prn-bg-a")
 	revGrantLive(t, s, "grt-prn-bg-b")
 	revTokenActive(t, s, "tok-prn-bg-b")
+
+	revWantActiveGroups(t, s, "prn-bg-a", nil)
+	revWantActiveGroups(t, s, "prn-bg-b", []string{"Bg"})
+}
+
+// revMustGroupWithMembers creates a local group with the ID id and the name
+// "Bg", and puts each of the principals in it.
+func revMustGroupWithMembers(t *testing.T, s RevocationStore, id string, principals ...string) {
+	t.Helper()
+
+	ctx := t.Context()
+	at := revAt(0)
+
+	g := principal.Group{
+		CreatedAt: at, UpdatedAt: at, ID: id, Name: "Bg", Description: "", Source: principal.SourceLocal,
+		MemberCount: 0, ClosedToIdentityProvider: false,
+	}
+
+	if err := s.CreateGroup(ctx, g, revEntry("group:"+id, at)); err != nil {
+		t.Fatalf("create group %q: %v", id, err)
+	}
+
+	for _, p := range principals {
+		m := principal.Membership{
+			AddedAt: at, SuspendedAt: time.Time{}, GroupID: id, PrincipalID: p,
+			Source: principal.MembershipSourceLocal, SourceID: "", State: principal.MembershipStateActive,
+			Pinned: false,
+		}
+
+		if err := s.AddMember(ctx, m, revEntry("group:"+id+"#member:"+p, at), nil); err != nil {
+			t.Fatalf("add %q to group %q: %v", p, id, err)
+		}
+	}
+}
+
+// revWantActiveGroups fails the test when the names of the groups in which
+// the principal has an active membership differ from want.
+func revWantActiveGroups(t *testing.T, s RevocationStore, id string, want []string) {
+	t.Helper()
+
+	got, err := s.ListActiveGroupNamesOf(t.Context(), id)
+	if err != nil {
+		t.Fatalf("active groups of %q: %v", id, err)
+	}
+
+	if len(got) != len(want) || (len(want) == 1 && got[0] != want[0]) {
+		t.Fatalf("active groups of %q = %v, want %v", id, got, want)
+	}
 }
 
 // testRestoreKeepsBreakGlassOfScopeAtTempAdminExpiry proves that the replay of

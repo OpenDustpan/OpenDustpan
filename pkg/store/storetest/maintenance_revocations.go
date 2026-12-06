@@ -52,6 +52,8 @@ type RevocationStore interface {
 	accesstoken.Store
 	principal.RecordStore
 	principal.NamespaceRecordStore
+	principal.GroupStore
+	principal.MemberStore
 	tempadmin.Store
 	access.GrantStore
 	access.ReviewStore
