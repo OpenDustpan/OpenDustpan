@@ -1,0 +1,31 @@
+## 0. Confirm against the code first
+
+- [ ] 0.1 Gate. Do not start a task until the proposal says "Open questions: none". Q1 to Q8 need the lead (Q2 may need the owner, Q5 the PM). Check: the section "Open questions" of `proposal.md` reads "none".
+- [ ] 0.2 Read each fact of the evidence under "Why" at its file and line on the current main, after `130-138-launcher-steps-execution` is merged. Check: each `git grep` of the proposal gives the same output, or the PR body gives the new output.
+- [ ] 0.3 The struct-field preflight lands first, in its own pull request. It adds `RunAsUID uint32` and `RunAsGID uint32` to `job.StepRecord` in the existing file pkg/job/step.go. When more than 10 files have a literal, the fixer fills the zero value. Check: `go build ./...` and `go vet -tags e2e ./...` pass.
+
+## 1. Failing tests first
+
+- [ ] 1.1 SECURITY. Add the failing hostile test `TestParseRefusesAHostileStepUser` for the source of Q1 (with option (a), in the existing file pkg/launcher/launcher_test.go). Rows: `-1`, `0x10`, `4294967296`, an empty value, one flag without the other, a flag twice. Each gives `launcher.ErrUsage`. Removal test: remove the range check, and the row `4294967296` fails. Denial entry: none, because the refusal is before the handoff and the exit code 64 goes to the coordinator. Check: the test fails on main.
+- [ ] 1.2 SECURITY. Add the NEW file pkg/launcher/run/identity_internal_test.go with `TestNewStepIdentityRefuses`. Rows: UID 0; GID 0; the launcher UID; no `CAP_SETUID`; no `CAP_SETGID`; a work directory with mode 0700 of the launcher. Each row calls `newStepIdentity` straight and expects its sentinel of the Contract. A row with a zero `StepUser` expects the launcher user and no error. Removal test: each guard has a row that passes when the guard is removed. Check: the test fails on main.
+- [ ] 1.3 SECURITY. Add `TestExecStepRefusesAnotherCredential` to the existing file pkg/launcher/run/refuse_internal_test.go. It gives a `cmd` with a nil `Credential` and one with UID 0 straight to the check before the start. It expects no start, exit code -1 and the reason of the spec. Removal test: remove the check, and the fake start runs. Denial entry: the step end holds the reason. Check: the test fails on main.
+- [ ] 1.4 SECURITY. Add `TestCheckStartedRefuses` to pkg/launcher/run/identity_internal_test.go with a fake `/proc` (`fstest.MapFS`). Rows: `Uid: 0 0 0 0`; another `Gid:`; no `Uid:` line; a read error. Each expects `ErrStepCredential`. Removal test: remove the compare, and the row `Uid: 0` passes. Check: the test fails on main.
+- [ ] 1.5 SECURITY. Add `TestMkdirRefusesAWrongOwner` to pkg/launcher/run/identity_internal_test.go. Rows: a fake `fchown` with no effect; a link at the name; an existing directory with mode 0777. Each expects `ErrStepOwner` and no step start. Removal test: remove the `fstat` check, and the first row passes. Check: the test fails on main.
+- [ ] 1.6 SECURITY. Add `TestStepEndRefusesABadRunAs` to the existing file internal/api/runnerapi/session_test.go. Rows: no `runAs`; `uid` -1; `uid` 4294967296; `uid` as a string. Each expects 400, error code `invalid`, no stored step end, and one audit entry `runner.step.end-refused` with outcome denied. Removal test: remove the check, and the row with no `runAs` gives 204. Check: the test fails on main.
+- [ ] 1.7 Add `TestPhaseRunHoldsOneIdentity` to pkg/launcher/run/identity_internal_test.go. It lists the fields of `phaseRun` with `reflect` and fails on a field of type `launcher.StepUser` or a `uint32` named for a user or a group. Check: the test fails on main, because `stepIdentity` does not exist.
+
+## 2. Build
+
+- [ ] 2.1 Add the source of Q1 (with option (a): `--step-uid` and `--step-gid` in the existing file pkg/launcher/launcher.go, `Args.StepUser`). Check: 1.1 passes.
+- [ ] 2.2 Add the NEW file pkg/launcher/run/identity.go with `stepIdentity`, `newStepIdentity`, `credential`, `mkdir`, `checkStarted` and the sentinels of the Contract. Read the capabilities from `/proc/self/status` `CapEff`. Check: 1.2, 1.4, 1.5 and 1.7 pass.
+- [ ] 2.3 Add `StepUser launcher.StepUser` to `run.Config` in pkg/launcher/run/run.go. `Run` calls `newStepIdentity` before the handoff and ends with the exit code of the Contract. `prepareDirs` uses `mkdir`. Log the line of the Contract. Check: `go test ./pkg/launcher/run/` passes.
+- [ ] 2.4 In pkg/launcher/run/command.go and pkg/launcher/run/sysproc_linux.go, set `Credential` from `stepIdentity`. In pkg/launcher/run/step.go, add the check before the start and `checkStarted` after it, each with a defense-in-depth comment. Check: 1.3 passes.
+- [ ] 2.5 Pass the step user from cmd/dustpan-launcher/main.go to `run.Config`. Check: `go test ./cmd/dustpan-launcher/` passes.
+- [ ] 2.6 Add `RunAs` to `protocol.StepEnd` in pkg/runner/protocol, the check and the store in internal/api/runnerapi/session.go, and `runAs` in the job view of internal/api/jobs. Regenerate the API description and the clients with `make generate`. Check: 1.6 passes and `sqlc diff` is clean.
+
+## 3. E2e and docs
+
+- [ ] 3.1 Add the e2e step `TestLauncherStepUser` in the NEW file e2e/launcher_step_user_test.go. It runs the real launcher binary as UID 0 with only `CAP_SETUID` and `CAP_SETGID` (`unshare` or a container), with the step user `3000:3000`. A step runs `id -u`, `id -G` and reads `CapEff`. The test asserts the log line `steps run as the step user 3000:3000.`, the step log `3000`, `CapEff` 0 and `runAs` in the job API. A second run with UID 0 as the step user asserts exit code 64. The test skips with the reason when the host cannot give the capabilities. Check: `make e2e` with `-run TestLauncherStepUser` passes in CI.
+- [ ] 3.2 Write the NEW guide docs/guides/runner-step-user.md. It gives each place (Firecracker, gVisor, Kubernetes after Q2, `process` after Q6) and the configuration. It gives the log lines, each error with its one command, and the `curl` command that reads `runAs`. Check: `make docs-lint` reports nothing, and each command on the page runs in a test.
+- [ ] 3.3 Usability check: a runner operator follows the guide alone and sees `runAs` in the job API. Check: the PR body records where the path costs time.
+- [ ] 3.4 `make check` with zero findings. Check: the output in the PR body.
