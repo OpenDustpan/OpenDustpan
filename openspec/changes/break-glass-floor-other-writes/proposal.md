@@ -6,20 +6,20 @@ Issue: #623.
 
 ## Why
 
-**Persona: site administrator.** A site administrator must recover an installation when the identity provider fails. The change keep-two-working-break-glass guards disable, delete and restore. Two other writes can also take a break-glass account out of work and leave fewer than two working paths: a revoke of an access grant and a removal of a passkey. This change puts the same guard on them. A write of an IP allowlist gets no guard, because the guard does not count network reach (ADR 403 decision 4).
+**Persona: site administrator.** A site administrator must recover an installation when the identity provider fails. The change keep-two-working-break-glass guards disable, delete and restore. Two other writes could also take a break-glass account out of work and leave fewer than two working paths: a revoke of an access grant and a removal of a passkey. This change puts the same guard on the revoke. Main already refuses the removal of the last live passkey of a break-glass account with ErrLastCredential, and an account without a live passkey does not work. So no passkey removal that main allows lowers the count. This change adds no count to RemovePasskey and adds a regression case that holds the refusal (lead, 2026-12-06). A write of an IP allowlist gets no guard, because the guard does not count network reach (ADR 403 decision 4).
 
 The user path this change must make work:
 
 1. **API.** The site administrator revokes a grant or removes a passkey, as before, when two working break-glass accounts stay.
-2. **API.** The site administrator tries one of these writes and it would leave fewer than two working paths. The server answers 409 with the live count and does not change the data.
-3. **Docs page.** The site administrator reads in the guide for break-glass accounts which writes keep the floor of two. The guide also says that the guard does not count network reach, and that host recovery is the way out of an IP allowlist lockout.
+2. **API.** The site administrator tries a revoke that would leave fewer than two working paths. The server answers 409 with the live count and does not change the data. A removal of the last live passkey of a break-glass account gets 409 with local-user.last-credential, as on main.
+3. **Docs page.** The site administrator reads in the guide for break-glass accounts which writes keep the floor of two, and why a passkey removal keeps it. The guide also says that the guard does not count network reach, and that host recovery is the way out of an IP allowlist lockout.
 
 Errors the person may hit, and the one command that helps:
 
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
 | A revoke of a grant lowers the count below two. | 409 with code principal.no-working-break-glass. The audit log records the refused change. | `GET /api/dustpan/v1/break-glass/accounts` |
-| A removal of a passkey lowers the count below two. | 409 with code principal.no-working-break-glass. | `GET /api/dustpan/v1/break-glass/accounts` |
+| A removal of the last live passkey of a break-glass account. | 409 with code local-user.last-credential (main). The count does not change. | `GET /api/dustpan/v1/break-glass/accounts` |
 
 Evidence for the claims above:
 
@@ -31,7 +31,8 @@ Evidence for the claims above:
 
 ## What Changes
 
-- A guard in the write transaction of two writes: `RevokeGrant` of the access store and `RemovePasskey` of the passkey store. Each write counts the working break-glass accounts in its own transaction, after its own change, with the count function of the change keep-two-working-break-glass.
+- A guard in the write transaction of `RevokeGrant` of the access store. The write counts the working break-glass accounts in its own transaction, after its own change, with the count function of the change keep-two-working-break-glass.
+- No guard in `RemovePasskey` (lead, 2026-12-06). Main refuses the removal of the last live passkey of a break-glass account with ErrLastCredential (`internal/store/passkeystore/passkeystore.go:413`, func leavesLive at :567), before any count could run. A count there could never refuse and no test could reach it. A regression case in storetest holds the refusal and the unchanged working count instead.
 - The rule is the one of ADR 70 decision 24: a write is refused when it lowers the count and the count after it is below FloorWorkingPaths (2). A write that does not lower the count, or raises it, is never refused, also when the count is already below two. This lets an installation recover.
 - The refusal returns ErrNoWorkingBreakGlass. The adapters map it to 409 with the code principal.no-working-break-glass, the one code of the change keep-two-working-break-glass. No new code, action or route exists.
 - Each refusal writes an audit entry in the same transaction as the check, with the action of the route and the object of the write.
@@ -58,7 +59,7 @@ Where the path still costs the person time or surprises them:
 
 - A refused write costs one round trip. The 409 text names the live count and the route that lists the accounts.
 - A write that does not touch a break-glass account never sees the guard, so the usual routes stay as fast as on main.
-- The refused passkey removal names the credential that would leave the account without a working path.
+- The refused passkey removal answers with the code local-user.last-credential of main, not principal.no-working-break-glass. The guide explains that the last live passkey of a break-glass account cannot be removed.
 
 ## What main already does
 
@@ -88,7 +89,7 @@ Each quote is copied from the file in `docs/adr/`.
 - Changed by: ADR 216 changes decisions 11, 23, 24 and 28; ADR 306 changes decisions 24, 25 and 26. Chain to the end: see the change keep-two-working-break-glass.
 - Current rule: this ADR, with ADR 216 and ADR 306.
 - Quote: "A guard keeps two working paths. The first setup cannot finish without two break-glass accounts. The server refuses each change that leaves fewer than two working paths, a restore included. It counts only an account that"
-- Effect: Revoke and RemovePasskey keep the floor of two. ADR 306 decision 3 lowers the floor to one only for disable, delete and the sweep. ADR 403 extends decision 24: an IP allowlist is not a block, so a list write is not guarded.
+- Effect: Revoke and RemovePasskey keep the floor of two: the revoke through the new guard, RemovePasskey through ErrLastCredential of main (lead, 2026-12-06). ADR 306 decision 3 lowers the floor to one only for disable, delete and the sweep. ADR 403 extends decision 24: an IP allowlist is not a block, so a list write is not guarded.
 - Conflict: none.
 
 **ADR 403: IP allowlists hold for every credential and for break-glass, and the bootstrap token skips "require MFA"** (owner-tagged (all decisions)).
