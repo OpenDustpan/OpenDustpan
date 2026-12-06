@@ -32,9 +32,21 @@ The launcher SHALL write its cleanup mode to the log of each step and in each st
 - **WHEN** a step end has an empty `cleanupMode` or a value other than `pid1`, `subreaper` or `process-group`
 - **THEN** the server answers 400 with code `invalid` and writes the audit entry `runner.step.end-refused` with outcome denied
 
+### Requirement: Step session
+
+The launcher SHALL start each step command in its own step session, with `Setsid`. The step command SHALL be the leader of the step session and of its process group. The group kill of the step SHALL send its signal to that process group.
+
+#### Scenario: step in its own step session
+- **WHEN** the launcher starts a step command
+- **THEN** the session ID and the process group ID of the command are its process ID, and the command has no controlling terminal
+
+#### Scenario: group kill reaches the step session
+- **WHEN** a step command starts a child that stays in the step session, and the step ends
+- **THEN** the group kill to the process group of the step session ends the child before the sweep starts
+
 ### Requirement: Namespace sweep as PID 1
 
-In mode `pid1`, after each step ends, also after a timeout or a cancel, the launcher SHALL first send `SIGKILL` to the process group of the step. It SHALL then check that `getpid()` is 1 and send `kill(-1, SIGKILL)`. It SHALL reap each zombie child and scan `/proc` again. It SHALL repeat these rounds until the scan lists no process other than the launcher. The launcher SHALL NOT take the return value of `kill(-1)` as proof.
+In mode `pid1`, after each step ends, also after a timeout or a cancel, the launcher SHALL first send `SIGKILL` to the process group of the step. It SHALL then check that `getpid()` is 1 and send `kill(-1, SIGKILL)`. It SHALL reap each zombie child and scan `/proc` again. It SHALL repeat these rounds until the scan lists no process other than the launcher and its helpers. The launcher SHALL NOT take the return value of `kill(-1)` as proof.
 
 #### Scenario: setsid escapee
 - **WHEN** a step starts a child that calls `setsid()` and keeps running, and the step ends
@@ -68,6 +80,38 @@ In mode `subreaper`, after each step ends, the launcher SHALL first send `SIGKIL
 - **WHEN** the sweep of mode `subreaper` runs
 - **THEN** it sends no signal to process ID -1
 
+### Requirement: Visibility of /proc
+
+Before each scan of a sweep, the launcher SHALL prove that the scan can see the processes of the step. In every mode, `/proc/self` SHALL resolve to `getpid()`. A `/proc` mount with a `hidepid` value other than `0` or `off`, or with `subset=pid`, SHALL fail the check. While a helper runs, the scan SHALL list its process ID and start time. A read that fails with `EACCES` or `EPERM` SHALL mean that the scan cannot see. Each failure SHALL fail the sweep with the reason `proc`.
+
+#### Scenario: /proc of another namespace
+- **WHEN** `/proc/self` resolves to `4242`, and `getpid()` gives `1` in mode `pid1` or `300` in mode `subreaper`
+- **THEN** the sweep sends no signal, writes a failure record with the reason `proc`, and the phase finishes as failed
+
+#### Scenario: hidepid mount
+- **WHEN** `/proc/self/mountinfo` shows the `/proc` mount with `hidepid=2` or `hidepid=invisible`
+- **THEN** the sweep fails with the reason `proc` before its first signal
+
+#### Scenario: subset=pid mount
+- **WHEN** `/proc/self/mountinfo` shows the `/proc` mount with `subset=pid`
+- **THEN** the sweep fails with the reason `proc` before its first signal
+
+#### Scenario: mountinfo cannot be read
+- **WHEN** the launcher cannot read `/proc/self/mountinfo`, or it shows no `proc` mount at `/proc`
+- **THEN** the sweep fails with the reason `proc`
+
+#### Scenario: helper missing from the scan
+- **WHEN** a sweep helper runs as the step user, and the scan does not list its process ID with the start time that the launcher read after the start
+- **THEN** the sweep fails with the reason `proc`, and it does not take the empty scan as proof
+
+#### Scenario: EACCES is not gone
+- **WHEN** the read of `/proc/77/stat` fails with `EACCES`
+- **THEN** the sweep fails with the reason `proc`, and it does not count process 77 as gone
+
+#### Scenario: ENOENT is gone
+- **WHEN** the read of `/proc/77/stat` fails with `ENOENT` or `ESRCH`
+- **THEN** the scan counts process 77 as gone
+
 ### Requirement: Identity check of the walk
 
 The walk of `/proc`, in the launcher and in the sweep helper, SHALL open each target with `pidfd_open` and read its start time from `/proc/<pid>/stat` again. It SHALL send the signal with `pidfd_send_signal` only when the start time is the one of the scan. Else it SHALL send no signal, and the next round SHALL scan again.
@@ -78,7 +122,7 @@ The walk of `/proc`, in the launcher and in the sweep helper, SHALL open each ta
 
 ### Requirement: Sweep of a separate step user
 
-When a step runs as a separate step user, each round of the sweep SHALL run the sweep helper as the step user, after the kill of the launcher, and wait for its end. The helper SHALL be the launcher binary with the base name `dustpan-sweep-helper`. The launcher SHALL NOT get `CAP_KILL`. A helper that cannot start, exits with a code other than 0, or passes its timeout SHALL fail the sweep with the reason `helper`.
+When a step runs as a separate step user, each round SHALL run the sweep helper as the step user, after the kill of the launcher. The helper is the launcher binary with `Args[0]` `dustpan-sweep-helper`. The launcher SHALL NOT get `CAP_KILL`. It SHALL wait for the helper in a goroutine, at most until the sweep bound. A helper that cannot start, fails, ends by a signal or passes the bound SHALL fail the sweep with the reason `helper`. In mode `pid1`, the launcher SHALL then exit.
 
 #### Scenario: step-user process survives the kill of the launcher
 - **WHEN** a step runs as a separate step user, and a process of that user survives the `kill(-1)` of the launcher
@@ -88,17 +132,129 @@ When a step runs as a separate step user, each round of the sweep SHALL run the 
 - **WHEN** the sweep helper exits with code 0 but a process of the step user stays
 - **THEN** the new scan finds the process, and the sweep fails closed at its bound
 
+#### Scenario: helper passes the bound
+- **WHEN** the sweep helper does not end before the rest of the sweep bound, for example because a process of the step user stopped it with `SIGSTOP`
+- **THEN** the launcher stops the wait, writes `the sweep helper did not end the processes of the step user: <error>.` with the reason `helper`, and runs no next round
+
+#### Scenario: stopped helper as PID 1
+- **WHEN** the launcher is process 1, and the sweep fails with the reason `helper` because the helper passed the bound
+- **THEN** the launcher sends the step end with `sweepFailure` `helper`, finishes the phase as failed and exits, and the kernel ends the helper and every other process of the namespace
+
+#### Scenario: helper start failure
+- **WHEN** the launcher cannot start the sweep helper, for example because the step user cannot run the launcher binary
+- **THEN** the sweep fails with the reason `helper`, and no next step starts
+
+#### Scenario: helper ended by a signal
+- **WHEN** the sweep helper ends by a signal, for example `SIGKILL` from a process of the step user
+- **THEN** the sweep fails with the reason `helper`, also when the new scan is empty
+
 ### Requirement: Kill of the sweep helper
 
-In mode `pid1`, the sweep helper SHALL check that its parent is process 1 before it calls `kill(-1, SIGKILL)`. In mode `subreaper`, the helper SHALL walk `/proc` for the children of the launcher and SHALL NOT call `kill(-1)`.
+In mode `pid1`, the sweep helper SHALL check that its parent is process 1 before it calls `kill(-1, SIGKILL)`. In mode `subreaper`, the helper SHALL walk `/proc` for the children of the launcher and SHALL NOT call `kill(-1)`. In mode `subreaper`, the helper SHALL refuse to run when `getppid()` is 1. It SHALL check before each signal that `getppid()` is still the parent of its start. The walk of the helper SHALL skip the process ID of the helper (`getpid()`).
 
 #### Scenario: helper in subreaper mode
 - **WHEN** the sweep helper starts in mode `subreaper`
 - **THEN** it signals only the children of its parent, through a pidfd, and sends no signal to process ID -1
 
+#### Scenario: helper skips itself
+- **WHEN** the sweep helper walks `/proc` in mode `subreaper`, and the walk lists the helper as a child of the launcher
+- **THEN** the helper sends no signal to its own process ID, and it exits with code 0 after it signals the other children
+
+#### Scenario: helper in subreaper mode under process 1
+- **WHEN** the sweep helper starts in mode `subreaper` and `getppid()` is 1
+- **THEN** the helper sends no signal, writes `the sweep helper refused the walk: its parent is process 1.`, and exits with code 1
+
+#### Scenario: parent changes during the walk
+- **WHEN** the parent of the sweep helper ends during the walk, so that `getppid()` gives a new value before the next signal
+- **THEN** the helper sends no next signal, writes `the sweep helper stopped: its parent changed from process <n> to process <m>.`, and exits with code 1
+
 #### Scenario: helper under a parent that is not process 1
 - **WHEN** the sweep helper starts in mode `pid1` and `getppid()` is not 1
 - **THEN** the helper sends no signal to process ID -1, writes `the sweep helper refused kill(-1): its parent is process <n>, not process 1.`, and exits with code 1, and the sweep fails with the reason `helper`
+
+### Requirement: Helper guard no new privileges
+
+The sweep helper SHALL set `PR_SET_NO_NEW_PRIVS` before it sends any signal. When the call fails, the helper SHALL send no signal and exit with code 1.
+
+#### Scenario: no new privileges in the helper
+- **WHEN** the launcher starts the sweep helper as the step user
+- **THEN** `/proc/self/status` of the helper shows `NoNewPrivs: 1` before its first signal
+
+#### Scenario: failed no-new-privileges call
+- **WHEN** the call `prctl(PR_SET_NO_NEW_PRIVS, 1)` of the helper fails
+- **THEN** the helper sends no signal and exits with code 1, and the sweep fails with the reason `helper`
+
+### Requirement: Helper guard not dumpable
+
+The sweep helper SHALL set `PR_SET_DUMPABLE` to 0 before it sends any signal. When the call fails, the helper SHALL send no signal and exit with code 1.
+
+#### Scenario: helper not dumpable
+- **WHEN** the launcher starts the sweep helper as the step user
+- **THEN** `prctl(PR_GET_DUMPABLE)` in the helper gives 0 before its first signal
+
+#### Scenario: failed dumpable call
+- **WHEN** the call `prctl(PR_SET_DUMPABLE, 0)` of the helper fails
+- **THEN** the helper sends no signal and exits with code 1
+
+### Requirement: Helper guard empty environment
+
+The launcher SHALL start the sweep helper with an empty environment, not with the environment of the launcher. The helper SHALL refuse to run when its environment is not empty.
+
+#### Scenario: helper gets no variable
+- **WHEN** the launcher has the variable `DUSTPAN_JOB_TOKEN` and starts the sweep helper
+- **THEN** the helper has no environment variable
+
+#### Scenario: helper with a variable refuses
+- **WHEN** the sweep helper starts with the variable `LD_PRELOAD` in its environment
+- **THEN** the helper sends no signal and exits with code 1
+
+### Requirement: Helper guard own session
+
+The launcher SHALL start the sweep helper in its own session, with `Setsid`. The helper SHALL refuse to run when its session ID is not its process ID.
+
+#### Scenario: helper in its own session
+- **WHEN** the launcher starts the sweep helper
+- **THEN** the session ID and the process group ID of the helper are its process ID, so a group kill of the step does not reach the helper
+
+#### Scenario: helper outside its own session refuses
+- **WHEN** the sweep helper starts with a session ID other than its process ID
+- **THEN** the helper sends no signal and exits with code 1
+
+### Requirement: Helper guard argument allowlist
+
+The sweep helper SHALL accept exactly one of these argument lists after `Args[0]`: `pid1`; `subreaper`; `group <pgid> <signal>`. In `group`, `<pgid>` SHALL be a decimal number above 1 that fits an `int` and is not the process ID of the helper, and `<signal>` SHALL be `INT` or `KILL`. The helper SHALL refuse any other list with exit code 1 and no signal.
+
+#### Scenario: unknown helper argument
+- **WHEN** the sweep helper starts with the arguments `all`, no argument, `pid1 pid1`, `group 1 KILL`, `group -1 KILL`, `group 77 TERM` or `group 077x KILL`
+- **THEN** the helper sends no signal and exits with code 1
+
+#### Scenario: helper mode in the launcher parser
+- **WHEN** `launcher.Parse` gets `Args[0]` `dustpan-sweep-helper` with an argument list that is not on the allowlist
+- **THEN** it returns a usage error, and no helper code runs
+
+### Requirement: Helper guard executable path
+
+The launcher SHALL start the sweep helper from the path `/proc/self/exe`, with `Args[0]` `dustpan-sweep-helper`. It SHALL NOT look up the helper on `PATH` or by a file name in the work directory.
+
+#### Scenario: helper from the running binary
+- **WHEN** the launcher starts the sweep helper, and the `PATH` of the step has a directory with a file `dustpan-sweep-helper`
+- **THEN** the path of the started process is `/proc/self/exe`, `Args[0]` is `dustpan-sweep-helper`, and the file on `PATH` does not run
+
+### Requirement: Group kill of a separate step user
+
+When a step runs as a separate step user, the group kill of the launcher at a timeout and at a cancel SHALL also go through the sweep helper, with the arguments `group <pgid> INT` and `group <pgid> KILL`. The launcher SHALL send its own group kill first, as a layer. The wait for each helper, and the wait for the step command after the `KILL`, SHALL stop at 5 seconds. When a wait stops at its bound, the step SHALL fail with the reason `helper`. The launcher SHALL NOT hang.
+
+#### Scenario: timeout of a step of a separate step user
+- **WHEN** a step of a separate step user passes its timeout
+- **THEN** the helper sends `SIGINT` to the process group of the step session, and after the grace period `SIGKILL`, and the step ends
+
+#### Scenario: group that does not end
+- **WHEN** a step of a separate step user is canceled, and the step command does not end within 5 seconds after the `KILL` through the helper
+- **THEN** the launcher stops the wait, the step fails with the reason `helper`, the phase finishes as failed, and no next step starts
+
+#### Scenario: group helper passes its bound
+- **WHEN** the helper of a group kill does not end within 5 seconds
+- **THEN** the launcher stops the wait and the step fails with the reason `helper`; in mode `pid1` the launcher then exits
 
 ### Requirement: Bound of the sweep
 
@@ -134,15 +290,31 @@ Each record of a killed process SHALL hold the process ID and the `comm` name on
 
 ### Requirement: Reap of orphans
 
-The launcher SHALL reap each zombie child with `wait4` before the new scan of `/proc`, and only when no step command and no helper runs. The new scan SHALL NOT count a zombie that the launcher reaped. It SHALL count a zombie whose parent is another process.
+The launcher SHALL reap each zombie child with `wait4` before the new scan of `/proc`, only when no step command and no helper runs. It SHALL reap the helper only after the scan that lists the helper. The new scan SHALL NOT count a zombie that the launcher reaped. It SHALL count a zombie whose parent is another process. The zombie limit: while a step command or a helper runs, each zombie orphan keeps its process ID and counts against the process limit.
 
 #### Scenario: reaped zombie not counted
 - **WHEN** an orphan of the step is a zombie child of the launcher after the kill
 - **THEN** the launcher reaps it, writes one record, and the new scan does not count it
 
+#### Scenario: no reap while a helper runs
+- **WHEN** a zombie orphan is a child of the launcher while the sweep helper runs
+- **THEN** the launcher does not call `wait4(-1)` until the helper ends and the scan lists the helper
+
 #### Scenario: zombie of another parent
 - **WHEN** the new scan lists a zombie whose parent is a live process other than the launcher
 - **THEN** the scan counts it, and the sweep does not end
+
+### Requirement: Named limits of the sweep
+
+The guide and the start line of mode `subreaper` SHALL name each limit of the sweep. The limits are: a crash of the launcher in mode `subreaper` can leave processes; mode `subreaper` reaches only processes below the launcher in the process tree; a helper that passes its bound in mode `subreaper` can stay until the launcher ends; and the zombie limit.
+
+#### Scenario: limit in the start line
+- **WHEN** the launcher starts in mode `subreaper`
+- **THEN** the launcher log holds the line `cleanup mode subreaper: a process of a step can stay after a crash of the launcher.`
+
+#### Scenario: limits in the guide
+- **WHEN** an operator reads `docs/guides/step-process-cleanup.md`
+- **THEN** the section "Limits" names each of the four limits, with the mode that has it
 
 ### Requirement: Sweep failure in the audit
 
