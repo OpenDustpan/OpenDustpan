@@ -536,11 +536,12 @@ func newRig(t *testing.T, opts ...rigOption) *rig {
 							Outputs:          nil,
 						},
 					},
-					Pool:      "pool-1",
-					Profile:   "",
-					Edits:     nil,
-					Delivery:  "",
-					Defaulted: nil,
+					Pool:         "pool-1",
+					Profile:      "",
+					Edits:        nil,
+					Delivery:     "",
+					Defaulted:    nil,
+					RefProtected: false,
 				}
 			},
 		},
@@ -925,6 +926,7 @@ func TestStartRefusesWhenPortsFail(t *testing.T) {
 					Unit: u, Operation: job.OperationDestroy, Purpose: "", Executor: job.ExecutorRunner,
 					Location: emptyLocation(), LocationSource: "", Steps: nil, Pool: "p", Profile: "", Edits: nil,
 					Delivery: "", Defaulted: nil,
+					RefProtected: false,
 				}
 			}
 		}},

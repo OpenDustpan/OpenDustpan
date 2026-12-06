@@ -71,6 +71,7 @@ func testJob(unit identity.Object, updatedAt time.Time) job.Job {
 				Timeout: 0, AllowFailure: false, ChangesResources: true, Outputs: nil,
 			}},
 			Pool: "", Profile: "", Edits: nil, Delivery: "", Defaulted: nil,
+			RefProtected: false,
 		},
 		State: job.StateQueued, Wait: job.WaitNone, Reason: "",
 		Phases:  []job.Phase{testPhase(job.PhaseApply, "")},

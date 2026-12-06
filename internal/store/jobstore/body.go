@@ -284,7 +284,8 @@ func decodeSpec(b *specBody) (job.Spec, error) {
 		Executor: job.ExecutorKind(b.Executor),
 		Location: job.Location(b.Location), LocationSource: job.LocationSource(b.LocationSource), Steps: nil,
 		Pool: b.Pool, Profile: b.Profile, Edits: nil, Delivery: job.Delivery(b.Delivery),
-		Defaulted: slices.Clone(b.Defaulted),
+		Defaulted:    slices.Clone(b.Defaulted),
+		RefProtected: false,
 	}
 
 	for i := range b.Steps {
