@@ -882,7 +882,16 @@ func (r *phaseRun) execStep(ctx context.Context, step *protocol.Step, log launch
 	if res, failed := r.startProcess(step.Name, cmd, log, pr, pw); failed {
 		// Pid 0 sends no signal: the call only reads the failed signals of
 		// the refused start, if any.
-		return r.endGroup(ctx, step.Name, 0, res)
+		res = r.endGroup(ctx, step.Name, 0, res)
+
+		// A refused start can come after the exec: the program of the step ran
+		// and can have left a process in another session before the launcher
+		// killed it. The process is reaped, so the sweep runs here too.
+		if cmd.Process != nil {
+			res = r.sweepStep(ctx, step, log, res)
+		}
+
+		return res
 	}
 
 	// The launcher keeps only the read end: the output ends when every
@@ -1319,6 +1328,11 @@ func (r *phaseRun) noteSweepFailure(f protocol.SweepFailure) {
 // and proves it with a new scan of /proc. A failed sweep fails the step: the
 // phase finishes failed, and no next step starts.
 func (r *phaseRun) sweepStep(ctx context.Context, step *protocol.Step, log launcher.Masker, res stepResult) stepResult {
+	// The sweep must run after a cancel or the end of the context: those are the
+	// moments when a step leaves a process behind. It has its own bound of 64
+	// rounds and 5 seconds, so a detached context cannot make it hang.
+	ctx = context.WithoutCancel(ctx)
+
 	out, err := r.sweep.sweep(ctx)
 
 	for _, k := range out.Kills {

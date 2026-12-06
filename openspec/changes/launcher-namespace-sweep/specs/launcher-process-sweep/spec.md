@@ -56,7 +56,7 @@ Every kill site of a step SHALL use one group kill path. The kill sites are end 
 
 #### Scenario: group kill fails with no step user
 - **WHEN** a step with no step user ends, and `kill(-pgid, SIGKILL)` gives `EPERM`
-- **THEN** the step and the phase fail with the message `the launcher could not signal the process group of the step: <error>.` The step end carries it, and no next step starts
+- **THEN** the step and the phase fail with the message `the launcher could not signal the process group of the step`. The error goes to the log of the launcher. The step end carries it, and no next step starts
 
 #### Scenario: group with no process left
 - **WHEN** the group kill of a step with no step user gives `ESRCH`

@@ -82,6 +82,12 @@ step. It ends with exit code 0, because the server has the outcome. In mode
 On Linux, a failed subreaper call has no fallback mode. The launcher fails the
 phase.
 
+The launcher waits for the end of each step on a pidfd. On a kernel older than
+5.3, or under a `seccomp` filter that refuses `pidfd_open`, the launcher cannot
+wait. Each step then ends at once: the launcher kills its process group and
+reports the reason `the launcher lost the process of the step`. This fails
+closed. Run the launcher on a newer kernel, or allow `pidfd_open` in the filter.
+
 Read the mode of a step in the job. The response that starts the job holds the
 job ID. The list `GET /namespaces/{namespace}/jobs` also shows it. The field
 `cleanupMode` of each step record shows the mode of the step:

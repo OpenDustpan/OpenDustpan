@@ -7,6 +7,10 @@
 // opens a pidfd, reads the start time of the process again, and signals only
 // through the descriptor. The descriptor names one process for its whole
 // life, so a reused number gets no signal.
+//
+// This package never calls kill(2). Mode pid1 in pkg/launcher/run does: its
+// pid1Sweeper calls kill(-1) itself, behind two checks of its process ID. That
+// call does not go through this package.
 package procwalk
 
 import (
