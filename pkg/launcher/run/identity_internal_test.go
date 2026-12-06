@@ -238,7 +238,11 @@ func TestNewStepIdentityRefusesAVolumeMode(t *testing.T) {
 func TestStepIdentityCredential(t *testing.T) {
 	t.Parallel()
 
-	id := stepIdentity{user: &launcher.StepUser{UID: stepUID, GID: stepGID}, self: launcher.Owner{UID: 1, GID: 1}}
+	id := stepIdentity{
+		user: &launcher.StepUser{UID: stepUID, GID: stepGID},
+		self: launcher.Owner{UID: 1, GID: 1},
+		exe:  "",
+	}
 
 	cred := id.credential()
 	if cred == nil || cred.Uid != stepUID || cred.Gid != stepGID || cred.Groups == nil || len(cred.Groups) != 0 ||

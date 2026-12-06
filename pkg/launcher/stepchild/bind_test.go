@@ -1,3 +1,5 @@
+//go:build linux
+
 package stepchild_test
 
 import (

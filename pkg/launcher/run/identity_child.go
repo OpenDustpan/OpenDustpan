@@ -1,0 +1,217 @@
+package run
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"opendustpan.org/opendustpan/pkg/launcher"
+)
+
+// childWait is the longest wait of the launcher for the step child. The child
+// ends itself after five seconds, so the launcher gives it one second more and
+// then fails closed.
+const childWait = 6 * time.Second
+
+// childErrBytes is the most that the launcher keeps of the standard error of
+// the child.
+const childErrBytes = 512
+
+// capped is a writer that keeps the first childErrBytes bytes.
+type capped struct {
+	buf bytes.Buffer
+}
+
+func (c *capped) Write(p []byte) (int, error) {
+	if room := childErrBytes - c.buf.Len(); room > 0 {
+		c.buf.Write(p[:min(room, len(p))])
+	}
+
+	return len(p), nil
+}
+
+// runChild starts the step child with the arguments args, the standard input
+// stdin and the standard output stdout, as the step user, and waits for it.
+// The start follows the rules of the child: an empty environment, the
+// credential of the step user with an empty list of groups, its own session,
+// SIGKILL when the launcher ends, and no other descriptor.
+//
+// The launcher cannot signal the child, because it has no CAP_KILL. So the wait
+// stops at childWait, and the call fails closed. The child ends itself and
+// Pdeathsig covers the end of the launcher.
+func (s stepIdentity) runChild(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) error {
+	var errOut capped
+
+	attr := sysProcAttr()
+	attr.Credential = s.credential()
+
+	// The path is the launcher itself, not a value from outside: it is a
+	// constant, and a test changes it on its own identity.
+	// nosemgrep: go.lang.security.audit.dangerous-exec-cmd.dangerous-exec-cmd
+	cmd := &exec.Cmd{
+		Path: s.exe, Args: append([]string{launcher.StepChild}, args...), Env: []string{}, Dir: "",
+		Stdin: stdin, Stdout: stdout, Stderr: &errOut, ExtraFiles: nil, SysProcAttr: attr,
+		Process: nil, ProcessState: nil, Err: nil, Cancel: nil, WaitDelay: 0,
+	}
+
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("%w: start: %w", ErrStepChild, err)
+	}
+
+	done := make(chan error, 1)
+
+	go func() { done <- cmd.Wait() }()
+
+	timer := time.NewTimer(childWait)
+	defer timer.Stop()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			return fmt.Errorf("%w: %s", ErrStepChild, childMessage(&errOut, err))
+		}
+
+		return nil
+	case <-timer.C:
+		return fmt.Errorf("%w: it did not end in %s%s", ErrStepChild, childWait, errSuffix(&errOut))
+	case <-ctx.Done():
+		return fmt.Errorf("%w: %w", ErrStepChild, ctx.Err())
+	}
+}
+
+// errSuffix returns what the child wrote to its standard error, for a message.
+func errSuffix(errOut *capped) string {
+	if line := bytes.TrimSpace(errOut.buf.Bytes()); len(line) != 0 {
+		return ": " + string(line)
+	}
+
+	return ""
+}
+
+// childMessage returns the one line of the child, or the error of its wait.
+func childMessage(errOut *capped, err error) string {
+	if line := bytes.TrimSpace(errOut.buf.Bytes()); len(line) != 0 {
+		return string(line)
+	}
+
+	return err.Error()
+}
+
+// mkdir makes the directory name in parent with mode 0700 and the owner of the
+// steps. With a step user, the child makes it with umask 0077 and refuses an
+// entry that exists. Then the launcher checks the directory again with Lstat.
+func (s stepIdentity) mkdir(ctx context.Context, parent *os.Root, name string) error {
+	if s.user == nil {
+		if err := parent.Mkdir(name, ownerMode); err != nil {
+			return fmt.Errorf("%w: %w", ErrStepOwner, err)
+		}
+	} else if err := s.runChild(ctx, []string{"mkdir", parent.Name(), name}, nil, io.Discard); err != nil {
+		return mapMkdirError(err)
+	}
+
+	// Defense in depth: the child checks the owner and the mode of its new
+	// directory with fstat; this check stays so that a child that lies, or a
+	// swap between the two, cannot give the step a directory of another user.
+	return s.checkDir(parent, name)
+}
+
+// ownerMode is the mode of each directory that the launcher or the child makes
+// for the steps.
+const ownerMode = 0o700
+
+// mapMkdirError gives an EACCES of the child the work directory sentinel, and
+// each other failure the owner sentinel.
+func mapMkdirError(err error) error {
+	if errors.Is(err, syscall.EACCES) || strings.Contains(err.Error(), syscall.EACCES.Error()) {
+		return fmt.Errorf("%w: %w", ErrStepUserWorkDir, err)
+	}
+
+	return fmt.Errorf("%w: %w", ErrStepOwner, err)
+}
+
+// checkDir checks that name in parent is a directory with mode 0700 and the
+// owner of the steps, with no following of a link.
+func (s stepIdentity) checkDir(parent *os.Root, name string) error {
+	info, err := parent.Lstat(name)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrStepOwner, err)
+	}
+
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || info.Mode().Type() != os.ModeDir || info.Mode().Perm() != ownerMode ||
+		info.Mode()&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky) != 0 ||
+		st.Uid != s.owner().UID || (s.user != nil && st.Gid != s.owner().GID) {
+		return fmt.Errorf("%w: use a directory that the step user owns with mode 0700", ErrStepOwner)
+	}
+
+	return nil
+}
+
+// remove removes the directory name in parent and what it holds.
+func (s stepIdentity) remove(ctx context.Context, parent *os.Root, name string) error {
+	if s.user == nil {
+		if err := parent.RemoveAll(name); err != nil {
+			return fmt.Errorf("%w: %w", ErrStepDirRemove, err)
+		}
+
+		return nil
+	}
+
+	if err := s.runChild(ctx, []string{"remove", parent.Name(), name}, nil, io.Discard); err != nil {
+		return fmt.Errorf("%w: %w", ErrStepDirRemove, err)
+	}
+
+	return nil
+}
+
+// stepDir checks the working directory dir of a step in the checkout, as the
+// step user, and returns its path. The checkout is a directory of the step
+// user, so the launcher cannot read it: the child answers.
+func (s stepIdentity) stepDir(ctx context.Context, checkout, dir string) (string, error) {
+	var out capped
+
+	if err := s.runChild(ctx, []string{"read", checkout, dir}, nil, &out); err != nil {
+		return "", err
+	}
+
+	if out.buf.String() != dir {
+		return "", fmt.Errorf("%w: the child checked another directory", ErrStepChild)
+	}
+
+	return filepath.Join(checkout, dir), nil
+}
+
+// signalGroup sends the signal sig to the process group pgid through the step
+// child. The launcher has no CAP_KILL, so it cannot signal the group of the
+// step user itself. An empty group is success: no process is left.
+func (s stepIdentity) signalGroup(ctx context.Context, pgid int, sig syscall.Signal) error {
+	name := "KILL"
+	if sig == syscall.SIGINT {
+		name = "INT"
+	}
+
+	if err := s.runChild(ctx, []string{"group", strconv.Itoa(pgid), name}, nil, io.Discard); err != nil {
+		return fmt.Errorf("%w: %w", ErrStepSignal, err)
+	}
+
+	return nil
+}
+
+// stepDirName returns the name of the directory of the step with the index, in
+// the step root. It refuses an index above the cap.
+func stepDirName(index int) (string, error) {
+	if index < 0 || index > launcher.MaxStepIndex {
+		return "", fmt.Errorf("%w: the index %d is not from 0 to %d", ErrStepOwner, index, launcher.MaxStepIndex)
+	}
+
+	return "s-" + strconv.Itoa(index), nil
+}

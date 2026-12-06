@@ -19,3 +19,10 @@ func Real() System {
 		Euid:   func() int { return -1 },
 	}
 }
+
+// openParent returns dir itself: the step child runs steps with a step user on
+// Linux only, and this path of a build for another system only lets the tests
+// of the argument list run.
+func openParent(dir string) (string, func() error, error) {
+	return dir, func() error { return nil }, nil
+}

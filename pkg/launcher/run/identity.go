@@ -27,7 +27,24 @@ var (
 	// ErrStepUserNoKillPath reports a step user that the launcher refuses until
 	// each kill site signals the group through the step child.
 	ErrStepUserNoKillPath = errors.New("a step user needs the signal path of the step child")
+	// ErrStepOwner reports a directory that exists, or that has another owner,
+	// mode or type after the step child made it.
+	ErrStepOwner = errors.New("the directory of the step has another owner, mode or type")
+	// ErrStepDirRemove reports a directory of a step that the launcher could
+	// not remove.
+	ErrStepDirRemove = errors.New("the directory of the step could not be removed")
+	// ErrStepSignal reports a signal to a process group that failed for a
+	// reason other than an empty group.
+	ErrStepSignal = errors.New("the launcher could not signal the process group of the step")
+	// ErrStepChild reports a step child that failed or did not end.
+	ErrStepChild = errors.New("the step child failed")
+	// ErrHelperSocket reports a helper socket that fails a check, or a bind
+	// that gets EADDRINUSE.
+	ErrHelperSocket = errors.New("the helper socket is not valid")
 )
+
+// childExe is the program that starts as the step child: the launcher itself.
+const childExe = "/proc/self/exe"
 
 // volumeMode is the mode of the memory volume directory with a step user:
 // search for all, and no read for the group and for others.
@@ -38,6 +55,8 @@ const volumeMode fs.FileMode = 0o711
 type stepIdentity struct {
 	user *launcher.StepUser
 	self launcher.Owner
+	// exe is the program that starts as the step child. Only a test changes it.
+	exe string
 }
 
 // newStepIdentity checks the step user once, at the start of the launcher. It
@@ -67,7 +86,7 @@ func newStepIdentity(
 	}
 
 	if u == nil {
-		return stepIdentity{user: nil, self: self}, nil
+		return stepIdentity{user: nil, self: self, exe: childExe}, nil
 	}
 
 	if err := checkStepUserDirs(*u, self, work, volume); err != nil {
@@ -80,7 +99,7 @@ func newStepIdentity(
 
 	copied := *u
 
-	return stepIdentity{user: &copied, self: self}, nil
+	return stepIdentity{user: &copied, self: self, exe: childExe}, nil
 }
 
 // requireKillPath refuses a step user until each kill site signals the group

@@ -358,26 +358,41 @@ const ownDirMode = 0o700
 
 // doMkdir makes the directory with umask 0077 and mode 0700. It refuses an
 // entry that exists, also a link, so no existing directory gets a new mode.
+// The parent opens with no read permission, because the step root has none.
 func doMkdir(o *op, in *IO) error {
-	root, err := openRoot(o.dir)
+	parent, closeParent, err := openParent(o.dir)
 	if err != nil {
 		return err
 	}
 
 	in.Sys.Umask(stepUmask)
 
-	err = root.Mkdir(o.name, ownDirMode)
-	if err == nil {
-		err = checkNewDir(root, o.name, in)
+	target := filepath.Join(parent, o.name)
+
+	err = syscall.Mkdir(target, ownDirMode)
+	if err != nil {
+		err = fmt.Errorf("make the directory: %w", err)
+	} else {
+		err = checkNewDir(target, in)
 	}
 
-	return closeRoot(root, err)
+	return joinClose(err, closeParent)
+}
+
+// joinClose runs closeFn and adds its error to err.
+func joinClose(err error, closeFn func() error) error {
+	if cerr := closeFn(); cerr != nil {
+		return errors.Join(err, cerr)
+	}
+
+	return err
 }
 
 // checkNewDir checks the new directory through its descriptor: a directory
-// with mode 0700 and the user of the child as owner.
-func checkNewDir(root *os.Root, name string, in *IO) error {
-	f, err := root.Open(name)
+// with mode 0700 and the user of the child as owner. The open does not follow a
+// link.
+func checkNewDir(path string, in *IO) error {
+	f, err := os.OpenFile(filepath.Clean(path), os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return fmt.Errorf("open the new directory: %w", err)
 	}
@@ -442,16 +457,64 @@ func doWrite(o *op, in *IO) error {
 	return closeRoot(root, nil)
 }
 
-// doRemove removes the entry and what it holds, through the os.Root of its
-// directory.
+// doRemove removes the entry and what it holds. A directory is emptied through
+// an os.Root of itself, and its entry is removed through the open parent, which
+// needs no read permission. A link or a file at the name is unlinked and not
+// followed.
 func doRemove(o *op) error {
-	root, err := openRoot(o.dir)
+	parent, closeParent, err := openParent(o.dir)
 	if err != nil {
 		return err
 	}
 
-	if rerr := root.RemoveAll(o.name); rerr != nil {
-		err = fmt.Errorf("remove the entry: %w", rerr)
+	return joinClose(removeEntry(filepath.Join(parent, o.name)), closeParent)
+}
+
+// removeEntry removes the entry at path, with no following of a link.
+func removeEntry(path string) error {
+	f, err := os.OpenFile(filepath.Clean(path), os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		// Not a directory, or a link, or missing: unlink it. A missing entry is
+		// success, as RemoveAll.
+		if uerr := syscall.Unlink(path); uerr != nil && !errors.Is(uerr, fs.ErrNotExist) {
+			return fmt.Errorf("remove the entry: %w", uerr)
+		}
+
+		return nil
+	}
+
+	err = emptyDir(f)
+	if cerr := f.Close(); cerr != nil {
+		err = errors.Join(err, cerr)
+	}
+
+	if err != nil {
+		return err
+	}
+
+	if rerr := syscall.Rmdir(path); rerr != nil {
+		return fmt.Errorf("remove the directory: %w", rerr)
+	}
+
+	return nil
+}
+
+// emptyDir removes each entry of the open directory f, through an os.Root.
+func emptyDir(f *os.File) error {
+	names, err := f.Readdirnames(-1)
+	if err != nil {
+		return fmt.Errorf("list the directory: %w", err)
+	}
+
+	root, err := os.OpenRoot("/proc/self/fd/" + strconv.Itoa(int(f.Fd())))
+	if err != nil {
+		return fmt.Errorf("open the directory: %w", err)
+	}
+
+	for _, name := range names {
+		if rerr := root.RemoveAll(name); rerr != nil {
+			err = errors.Join(err, fmt.Errorf("remove %s: %w", name, rerr))
+		}
 	}
 
 	return closeRoot(root, err)
