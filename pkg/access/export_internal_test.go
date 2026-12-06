@@ -55,3 +55,25 @@ func RequireNoCoverProofForTest() error {
 func RequireCoverProofFromCompareForTest(target Reach) error {
 	return requireCoverProof(&coverProof{reach: target.heldActions()})
 }
+
+// ErrNoCoverProofForTest exposes the cause of the refusal of a missing proof.
+var ErrNoCoverProofForTest = errNoCoverProof
+
+// RefuseReachNoProofForTest exposes the last step of the reach check of a
+// grant. It passes a compare that failed no read, holds no missing action
+// and gave no proof.
+func RefuseReachNoProofForTest(ctx context.Context, principalID string) error {
+	var holder Reach
+
+	return refuseReach(ctx, principalID, reachCheck{holder: holder, proof: nil, missing: nil}, nil)
+}
+
+// RefuseReachWithProofForTest passes a compare that approved the reach of
+// target: no failed read, no missing action and a proof.
+func RefuseReachWithProofForTest(ctx context.Context, principalID string, target Reach) error {
+	var holder Reach
+
+	check := reachCheck{holder: holder, proof: &coverProof{reach: target.heldActions()}, missing: nil}
+
+	return refuseReach(ctx, principalID, check, nil)
+}

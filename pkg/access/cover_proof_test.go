@@ -164,7 +164,7 @@ func TestCoverProofOnlyFromCompare(t *testing.T) {
 
 	r := newCoverReaches(t)
 
-	t.Run("zero value is no proof", func(t *testing.T) {
+	t.Run("nil proof is no proof", func(t *testing.T) {
 		t.Parallel()
 
 		if err := access.RequireNoCoverProofForTest(); !errors.Is(err, access.ErrEscalation) {
@@ -173,6 +173,25 @@ func TestCoverProofOnlyFromCompare(t *testing.T) {
 
 		if err := access.RequireCoverProofFromCompareForTest(access.Reach{}); err != nil {
 			t.Fatalf("a proof from the compare: err = %v, want nil", err)
+		}
+	})
+
+	t.Run("the last step of the check refuses a missing proof", func(t *testing.T) {
+		t.Parallel()
+
+		err := access.RefuseReachNoProofForTest(t.Context(), "principal-1")
+		if !errors.Is(err, access.ErrEscalation) || !errors.Is(err, access.ErrNoCoverProofForTest) {
+			t.Fatalf("err = %v, want ErrEscalation caused by the missing proof", err)
+		}
+
+		want := access.ErrEscalation.Error() +
+			": the reach of an object that you cannot read is not inside the reach of the caller"
+		if err.Error() != want {
+			t.Fatalf("text = %q, want %q", err.Error(), want)
+		}
+
+		if err := access.RefuseReachWithProofForTest(t.Context(), "principal-1", access.Reach{}); err != nil {
+			t.Fatalf("a compare with a proof: err = %v, want nil", err)
 		}
 	})
 

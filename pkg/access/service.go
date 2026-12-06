@@ -1737,21 +1737,27 @@ func (s *Service) checkPrincipalReach(
 	principalID := obj.PrincipalID()
 
 	check, err := s.missingReachActions(ctx, granter, principalID)
-	holder, proof, missing := check.holder, check.proof, check.missing
 
+	return refuseReach(ctx, principalID, check, err)
+}
+
+// refuseReach turns the result of the reach compare into the answer of
+// checkPrincipalReach. It refuses when the compare failed, when the granter
+// lacks an action, and when the compare gave no cover proof.
+func refuseReach(ctx context.Context, principalID string, check reachCheck, err error) error {
 	if err != nil {
-		return principalReachRefusal(ctx, holder, principalID, missing, err)
+		return principalReachRefusal(ctx, check.holder, principalID, check.missing, err)
 	}
 
-	if len(missing) > 0 {
-		return principalReachRefusal(ctx, holder, principalID, missing, nil)
+	if len(check.missing) > 0 {
+		return principalReachRefusal(ctx, check.holder, principalID, check.missing, nil)
 	}
 
 	// Defense in depth: the missing actions above are empty only when the
 	// compare approved the reach. This check stays so that a new caller
 	// cannot skip the proof.
-	if err := requireCoverProof(proof); err != nil {
-		return principalReachRefusal(ctx, holder, principalID, missing, err)
+	if err := requireCoverProof(check.proof); err != nil {
+		return principalReachRefusal(ctx, check.holder, principalID, check.missing, err)
 	}
 
 	return nil
