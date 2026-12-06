@@ -8,7 +8,7 @@ Changed by:
   DUSTPAN_SNAPSHOT.
 - ADR 330 extends decision 6: the CA bundle and the proxy variables of the tool steps.
 - ADR 414 extends decision 2: the launcher binary also runs as the sweep helper of a separate step user.
-- ADR 414 extends decision 5: the launcher also sweeps the processes that leave the process group.
+- ADR 414 extends decision 5: each step starts in its own session, and the launcher also sweeps the processes that leave the process group.
 - ADR 414 extends decision 9: the sweep after the `SIGKILL` to the group.
 - ADR 414 extends decision 11: every process of the step ends before the next step.
 - ADR 414 extends: answers the open question on limits of the CPU and the memory.
@@ -239,3 +239,6 @@ The rules are in `pkg/launcher`.
   Before: "Does the launcher limit the CPU and the memory of a step, for
   example with a cgroup, or does it leave that to the Job and the sandbox?"
   The decisions of this ADR do not change.
+- 2026-12-05, update (ADR 414): the "Changed by" item for decision 5 now names the session of each step.
+  Before: "the launcher also sweeps the processes that leave the process group."
+  Decision 5 does not change. A new session also makes a new process group.
