@@ -64,19 +64,19 @@ Every kill site of a step SHALL use one group kill path. The kill sites are end 
 
 ### Requirement: Group kill before the reap
 
-The launcher SHALL never reap the step process before the group kill. At a site where the step still runs, the launcher SHALL kill the group directly, with no wait first. Only at the end-of-step site SHALL the launcher peek with `waitid(P_PID, pid, WEXITED|WNOWAIT)`, kill the group, then reap. This rule SHALL apply with and without a step user. One reaper SHALL replace the `cmd.Wait` goroutine, and no second reaper of the step command SHALL exist.
+The launcher SHALL never reap the step process before the group kill. At a site where the step still runs, the launcher SHALL kill the group directly, with no wait first. Only at the end-of-step site SHALL the launcher wait for the end of the step on a pidfd (`pidfd_open` and a blocking `epoll_wait`, which does not reap), kill the group, then reap. This rule SHALL apply with and without a step user. One reaper SHALL replace the `cmd.Wait` goroutine, and no second reaper of the step command SHALL exist.
 
 #### Scenario: process group ID kept until the kill
 - **WHEN** the step command ends while a process of its group still runs
-- **THEN** the launcher peeks the end with `WNOWAIT`, and does the group kill while the command is a zombie. The zombie keeps its process ID, so the process group ID cannot be used again before the kill. It reaps the command after the kill
+- **THEN** the launcher waits for the end on a pidfd, and does the group kill while the command is a zombie. The zombie keeps its process ID, so the process group ID cannot be used again before the kill. It reaps the command after the kill
 
 #### Scenario: group kill of a running step
 - **WHEN** a step still runs at a timeout, a cancel, a stop signal, the grace kill, the end of the context, a lost claim or `checkStarted`
-- **THEN** the unreaped leader keeps the PGID, and the launcher kills the group directly, with no `waitid` and no reap before the kill
+- **THEN** the unreaped leader keeps the PGID, and the launcher kills the group directly, with no pidfd wait and no reap before the kill
 
 #### Scenario: same order through the step-user child (part 2)
 - **WHEN** a step of a separate step user ends
-- **THEN** the order is the peek with `WNOWAIT`, then `group <pgid> KILL` through `dustpan-step-child`, then the reap after the child ends
+- **THEN** the order is the pidfd wait, then `group <pgid> KILL` through `dustpan-step-child`, then the reap after the child ends
 
 ### Requirement: Capability rule of the launcher
 
@@ -354,8 +354,12 @@ The wait for each `dustpan-step-child` of a group kill, and the wait for the ste
 
 One sweep SHALL stop after 64 rounds or 5 seconds. The bound SHALL apply to the new scan of `/proc` that proves the sweep. At the bound, or when a process stays, the launcher SHALL write a failure record, send the reason in the step end as `sweepFailure`, finish the phase as failed, and start no next step. The failure record SHALL name the bound that stopped the sweep.
 
+#### Scenario: processes that the sweep cannot end
+- **WHEN** the scan lists the same processes in 3 rounds in a row, or a kill fails and the next scan lists the same processes as the scan before it, for example a process of another user, or the zombie of another parent
+- **THEN** the sweep stops at once with the reason `survivor`, because more rounds cannot end them, the launcher writes `the process sweep left <n> processes.`, the phase finishes as failed, and no next step starts
+
 #### Scenario: fork flood
-- **WHEN** a step keeps forking during the sweep, so that a new process is present after each round
+- **WHEN** a step keeps forking during the sweep, so that the set of processes changes in each round and a new process is present after each round
 - **THEN** the sweep stops at round 64, the launcher writes `the process sweep stopped at its cap of 64 rounds.` with the reason `cap-rounds`, the phase finishes as failed, and no next step starts
 
 #### Scenario: time bound
@@ -384,7 +388,7 @@ Each record of a killed process SHALL hold the process ID and the `comm` name on
 
 ### Requirement: Reap of orphans
 
-The launcher SHALL reap each zombie child before the new scan, only when no step command, no `dustpan-step-child` process of `launcher-step-user` and no helper (part 2) runs. It SHALL peek the process ID with `waitid(WNOWAIT)`, read `comm`, then reap that process ID. It SHALL reap the helper (part 2) only after the scan that lists it. The scan SHALL NOT count a reaped zombie, and SHALL count a zombie of another parent.
+The launcher SHALL reap each zombie child before the new scan, only when no step command, no `dustpan-step-child` process of `launcher-step-user` and no helper (part 2) runs. It SHALL find the zombie child in the scan of `/proc`, read `comm`, then reap that process ID. It SHALL reap the helper (part 2) only after the scan that lists it. The scan SHALL NOT count a reaped zombie, and SHALL count a zombie of another parent.
 
 #### Scenario: reaped zombie not counted
 - **WHEN** an orphan of the step is a zombie child of the launcher after the kill
@@ -392,7 +396,7 @@ The launcher SHALL reap each zombie child before the new scan, only when no step
 
 #### Scenario: comm read before the reap
 - **WHEN** an orphan of the step is a zombie child of the launcher
-- **THEN** the launcher gets its process ID with the peek, reads its `comm`, and then reaps that process ID only, and the record holds both values
+- **THEN** the launcher gets its process ID from the scan, reads its `comm`, and then reaps that process ID only, and the record holds both values
 
 #### Scenario: no reap while a helper runs (part 2)
 - **WHEN** a zombie orphan is a child of the launcher while the sweep helper runs

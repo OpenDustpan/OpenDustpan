@@ -239,7 +239,9 @@ func writeSave(t *testing.T, s *jobstore.Store, _ *fakeTx, id job.ID) {
 		return
 	}
 
-	if err := s.EndStep(t.Context(), pc, "apply", job.StepEndRecord{Exit: 0, Closing: nil, CleanupMode: ""}); err != nil {
+	end := job.StepEndRecord{Exit: 0, Closing: nil, CleanupMode: ""}
+
+	if err := s.EndStep(t.Context(), pc, "apply", end); err != nil {
 		t.Fatalf("end step: %v", err)
 	}
 }

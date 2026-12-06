@@ -645,7 +645,12 @@ func (r *DurableRecorder) finishStep(ctx context.Context, c PhaseClaim, rec Step
 		}
 	}
 
-	return r.store.EndStep(ctx, c, rec.Name, StepEndRecord{Exit: rec.ExitCode, Closing: closing, CleanupMode: rec.CleanupMode})
+	return r.store.EndStep(
+		ctx,
+		c,
+		rec.Name,
+		StepEndRecord{Exit: rec.ExitCode, Closing: closing, CleanupMode: rec.CleanupMode},
+	)
 }
 
 // compareLog compares the log that the end of the step closes with want. The

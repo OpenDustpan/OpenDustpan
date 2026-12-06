@@ -980,22 +980,18 @@ func testStepEndCleanupMode(t *testing.T, h RecorderHarness) {
 	mustBegin(t, h, a, stepPrepare)
 	mustBegin(t, h, a, stepApply)
 
-	withMode := func(name string, mode job.CleanupMode) job.StepRecord {
-		rec := endRecord(a, name, 0)
+	withMode := func(mode job.CleanupMode) job.StepRecord {
+		rec := endRecord(a, stepPrepare, 0)
 		rec.CleanupMode = mode
 
 		return rec
 	}
 
-	for _, bad := range []job.CleanupMode{"PID1", "pid1 ", "cgroup", job.CleanupMode(strings.Repeat("a", 4096))} {
-		if err := h.Recorder.EndStep(
-			t.Context(),
-			a.Claim,
-			withMode(stepPrepare, bad),
-		); !errors.Is(
-			err,
-			job.ErrInvalid,
-		) {
+	const longMode = 4096
+
+	for _, bad := range []job.CleanupMode{"PID1", "pid1 ", "cgroup", job.CleanupMode(strings.Repeat("a", longMode))} {
+		err := h.Recorder.EndStep(t.Context(), a.Claim, withMode(bad))
+		if !errors.Is(err, job.ErrInvalid) {
 			t.Fatalf("EndStep with the mode %.20q = %v, want ErrInvalid", bad, err)
 		}
 	}
@@ -1004,7 +1000,7 @@ func testStepEndCleanupMode(t *testing.T, h RecorderHarness) {
 		t.Fatalf("steps after a refused end = %+v, want the step open with no mode", got)
 	}
 
-	if err := h.Recorder.EndStep(t.Context(), a.Claim, withMode(stepPrepare, job.CleanupPID1)); err != nil {
+	if err := h.Recorder.EndStep(t.Context(), a.Claim, withMode(job.CleanupPID1)); err != nil {
 		t.Fatalf("EndStep with the mode pid1 = %v", err)
 	}
 
@@ -1017,7 +1013,7 @@ func testStepEndCleanupMode(t *testing.T, h RecorderHarness) {
 
 	before := versionOf(t, h, a)
 
-	if err := h.Recorder.EndStep(t.Context(), a.Claim, withMode(stepPrepare, job.CleanupPID1)); err != nil {
+	if err := h.Recorder.EndStep(t.Context(), a.Claim, withMode(job.CleanupPID1)); err != nil {
 		t.Fatalf("a second end with the same mode = %v, want no error", err)
 	}
 
@@ -1025,9 +1021,8 @@ func testStepEndCleanupMode(t *testing.T, h RecorderHarness) {
 		t.Fatalf("version after a second end = %d, want %d", after, before)
 	}
 
-	if err := h.Recorder.EndStep(
-		t.Context(), a.Claim, withMode(stepPrepare, job.CleanupSubreaper),
-	); !errors.Is(err, job.ErrConflict) {
+	err := h.Recorder.EndStep(t.Context(), a.Claim, withMode(job.CleanupSubreaper))
+	if !errors.Is(err, job.ErrConflict) {
 		t.Fatalf("a second end with another mode = %v, want ErrConflict", err)
 	}
 }

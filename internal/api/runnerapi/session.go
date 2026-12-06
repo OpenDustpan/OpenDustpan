@@ -812,24 +812,8 @@ func (h *Handler) stepBegin(w http.ResponseWriter, r *http.Request, c *call) {
 func (h *Handler) stepEnd(w http.ResponseWriter, r *http.Request, c *call) {
 	ctx := r.Context()
 
-	req := protocol.StepEnd{
-		ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
-		CleanupMode: "", SweepFailure: "",
-	}
-	// The proof of the session verified before this handler runs, so each
-	// refusal below gets an audit entry. A body or a field that is not valid is
-	// refused before the phase is read.
-	if err := decodeBody(c.body, &req); err != nil {
-		h.recordUnphasedEndRefusal(r, c, endRefusedInvalid)
-		h.writeError(ctx, w, err)
-
-		return
-	}
-
-	if err := checkStepEnd(&req); err != nil {
-		h.recordUnphasedEndRefusal(r, c, endRefusedInvalid)
-		h.writeError(ctx, w, err)
-
+	req, ok := h.readStepEnd(w, r, c)
+	if !ok {
 		return
 	}
 
@@ -899,6 +883,31 @@ func (h *Handler) stepEnd(w http.ResponseWriter, r *http.Request, c *call) {
 	}
 
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// readStepEnd decodes and checks the body of a step end. The proof of the
+// session verified before the handler runs, so each refusal gets an audit
+// entry. A body or a field that is not valid is refused before the phase is
+// read. It answers a refusal itself and returns false.
+func (h *Handler) readStepEnd(w http.ResponseWriter, r *http.Request, c *call) (protocol.StepEnd, bool) {
+	req := protocol.StepEnd{
+		ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
+		CleanupMode: "", SweepFailure: "",
+	}
+
+	err := decodeBody(c.body, &req)
+	if err == nil {
+		err = checkStepEnd(&req)
+	}
+
+	if err != nil {
+		h.recordUnphasedEndRefusal(r, c, endRefusedInvalid)
+		h.writeError(r.Context(), w, err)
+
+		return req, false
+	}
+
+	return req, true
 }
 
 // actionStepSweepFailed is the action of the audit entry of a step end that

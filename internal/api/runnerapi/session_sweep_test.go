@@ -194,7 +194,12 @@ func TestStepEndAuditWriteFailureAnswers503(t *testing.T) {
 			failing.fail.Store(true)
 
 			s, log := newAuditedSessionEnvWith(t, b, func(cfg *runnerapi.Config) {
-				failing.testAudit, _ = cfg.Audit.(*testAudit)
+				base, ok := cfg.Audit.(*testAudit)
+				if !ok {
+					t.Error("the handler has no test audit log")
+				}
+
+				failing.testAudit = base
 				cfg.Audit = failing
 			})
 			l := s.launch()
