@@ -2,6 +2,8 @@
 version: 2
 ---
 
+Issue: #4844.
+
 ## Why
 
 **Persona: runner operator.** A runner operator runs jobs on team hosts and in Kubernetes. They need each step to end with all of its processes, so that no process of one step runs into the next step or after the job.
