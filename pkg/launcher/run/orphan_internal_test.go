@@ -160,7 +160,8 @@ func TestEndOrphanSendsNoSignalWhenTheLeaderEnded(t *testing.T) {
 }
 
 // wantLeaderGoneRecord checks the audit record of a leader that ended: one
-// record, with the step name and the namespace sweep.
+// record, with the step name, the number of processes that may still run,
+// and the instruction to end them on the host.
 func wantLeaderGoneRecord(t *testing.T, r *phaseRun, members int) {
 	t.Helper()
 
@@ -945,7 +946,10 @@ func TestEndOrphanLogsThatTheLauncherSentNoSignal(t *testing.T) {
 	}
 
 	got := buf.String()
-	for _, want := range []string{leaderGoneLog, "step=" + surv.state.Name} {
+	for _, want := range []string{
+		"the leader of the step has ended; the launcher sent no signal and runs no sweep, so end them on the host",
+		"step=" + surv.state.Name,
+	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("log = %q, want it to contain %q", got, want)
 		}
