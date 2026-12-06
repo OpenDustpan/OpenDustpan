@@ -179,7 +179,7 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 >      - The two rules above overlap with the mode check. When the current revision has no flagged write entry, the mode check stops first. The reason is `mode-changed`, not `apply-entry-removed`.
 >      - Each stop writes an audit entry. There is no fallback.
 >    - **The check at the apply open (lead, 2026-12-05).**
->      - The plan record stores the stable ID of the sandbox profile and its revision ID.
+>      - The plan record stores the pair of the profile ID and the revision number. The profile ID is the stable ID of the sandbox profile.
 >      - At the apply open, one read checks all of these again:
 >        - `enabled` is true.
 >        - The effective mode is `apply`.
