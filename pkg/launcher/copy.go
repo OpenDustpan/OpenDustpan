@@ -11,8 +11,12 @@ import (
 // ErrCopy reports a copy of the launcher binary that failed.
 var ErrCopy = errors.New("copy of the launcher binary failed")
 
-// ModeBinary is the mode of the copied launcher binary.
-const ModeBinary = 0o755
+// ModeBinary is the mode of the copied launcher binary: the owner reads,
+// writes and runs it, and every other user can only run it. The kernel makes a
+// process that runs a file that it cannot read not dumpable, so no process of
+// another user can attach to the launcher or to a copy of it that runs as
+// another user.
+const ModeBinary = 0o711
 
 // copyTemp is the name of the copy while it is written.
 const copyTemp = "." + Binary + ".tmp"

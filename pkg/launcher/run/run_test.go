@@ -697,3 +697,30 @@ func TestTheLauncherStopsAStep(t *testing.T) {
 		})
 	}
 }
+
+// TestRunWritesTheCleanupMode checks that the launcher writes its cleanup
+// mode to its own log and to the log of each step, and that the step end
+// carries it.
+func TestRunWritesTheCleanupMode(t *testing.T) {
+	t.Parallel()
+
+	f := newFake(step("say", "printf", "x"))
+	cfg := config(t, f)
+	wantExit(t, cfg, launcher.ExitOK)
+
+	if !strings.Contains(cfg.messages.String(), "cleanup mode") ||
+		!strings.Contains(cfg.messages.String(), "process-group") {
+		t.Fatalf("launcher log = %q, want the cleanup mode", cfg.messages.String())
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if got := string(bytes.Join(f.logs["say"], nil)); !strings.HasPrefix(got, run.CleanupModeLine("process-group")) {
+		t.Fatalf("step log = %q, want it to start with the cleanup mode note", got)
+	}
+
+	if end := f.ends["say"]; end.CleanupMode != "process-group" || end.SweepFailure != "" {
+		t.Fatalf("end = %+v, want the mode process-group and no failure", end)
+	}
+}

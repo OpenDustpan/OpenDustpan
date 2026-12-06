@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
 
 // TestBootIDInRefusesHostileContent checks that the boot ID of a stored
@@ -599,5 +601,49 @@ func TestStepStoreRemoveReportsTheRemoveError(t *testing.T) {
 
 	if err := NewStepState(root).Remove("step"); err == nil {
 		t.Fatal("Remove = nil error, want the error of removing the directory")
+	}
+}
+
+// TestStepStateRefusesABadSweepValue gives a state file with a cleanup mode
+// or a sweep failure that the launcher never stores. Each is on an allowlist.
+//
+// Removal test: remove validateSweep from validate, and each bad row passes.
+func TestStepStateRefusesABadSweepValue(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		mode    protocol.CleanupMode
+		failure protocol.SweepFailure
+		want    bool
+	}{
+		{"no values", "", "", true},
+		{"pid1", protocol.CleanupPID1, "", true},
+		{"subreaper and its failure", protocol.CleanupSubreaper, protocol.SweepFailureSubreaper, true},
+		{"every failure", protocol.CleanupPID1, protocol.SweepFailureCapTime, true},
+		{"an upper case mode", "PID1", "", false},
+		{"a mode with a space", "pid1 ", "", false},
+		{"a cgroup mode", "cgroup", "", false},
+		{"a long mode", protocol.CleanupMode(strings.Repeat("a", 4096)), "", false},
+		{"an unknown failure", protocol.CleanupPID1, "ok", false},
+		{"a failure with a space", protocol.CleanupPID1, "survivor ", false},
+		{"a long failure", protocol.CleanupPID1, protocol.SweepFailure(strings.Repeat("a", 4096)), false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			st := StepState{
+				Name: "step", State: stepDone, ExitCode: 0, Reason: "", StartedAt: "", FinishedAt: "",
+				NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 0, PidStart: "", BootID: "",
+				Sid: 0, Reported: false, CleanupMode: tt.mode, SweepFailure: tt.failure,
+			}
+
+			err := st.validate()
+			if (err == nil) != tt.want || (err != nil && !errors.Is(err, ErrStepState)) {
+				t.Fatalf("validate = %v, want ok %t and ErrStepState on a refusal", err, tt.want)
+			}
+		})
 	}
 }
