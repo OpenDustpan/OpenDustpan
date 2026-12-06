@@ -46,7 +46,8 @@ func TestBreakGlassColumnRefusesOtherValues(t *testing.T) {
 		}
 	}
 
-	if _, err := s.conn.ExecContext(ctx, `UPDATE principals SET break_glass = 0 WHERE id = 'prn-check-ok'`); err != nil {
+	const reset = `UPDATE principals SET break_glass = 0 WHERE id = 'prn-check-ok'`
+	if _, err := s.conn.ExecContext(ctx, reset); err != nil {
 		t.Fatalf("update to break_glass = 0: %v", err)
 	}
 }
