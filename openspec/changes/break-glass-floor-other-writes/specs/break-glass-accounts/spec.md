@@ -36,14 +36,6 @@ If the removal of a passkey lowers the count of working break-glass accounts and
 - **WHEN** two administrators remove the last passkeys of two break-glass accounts in parallel and three working accounts exist
 - **THEN** at most one removal is stored when it would leave fewer than two, and the other one answers 409
 
-### Requirement: ip-allowlist-write-not-counted
-
-The guard SHALL NOT count network reach. A write of an IP allowlist SHALL NOT run the count of working break-glass accounts, and SHALL NOT answer principal.no-working-break-glass.
-
-#### Scenario: List write that leaves every break-glass person outside
-- **WHEN** a site administrator writes a list that holds no address of any break-glass person, and the other checks of the list pass
-- **THEN** the server accepts the write and does not count the working break-glass accounts
-
 ### Requirement: floor-refusal-audited
 
 Each refusal of a guarded write SHALL write an audit entry in the same transaction as the check, and SHALL change no row of the write.

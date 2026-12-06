@@ -1,5 +1,5 @@
 ---
-version: 11
+version: 12
 ---
 
 Issue: #3373.
@@ -33,6 +33,7 @@ Errors the person may hit, and the one command that helps:
 - The generated files (API description, clients, `sqlc`, error catalog) change in this part with their generators.
 - The bootstrap admin token loses its default exemption from the namespace lists (ADR 403 decision 2). The option `--ip-allowlists-include-bootstrap` and the server option `WithIPAllowlistsIncludeBootstrap` go. No tag shipped them, so there is no compatibility shim.
 - A test proves that a runner token and a job token from a denied address get the same refusal on a namespace route.
+- A test proves that a write of the key `ipAllowlist.namespace` runs no count of working break-glass accounts (ADR 403 decision 4). The test moved here from the change `break-glass-floor-other-writes`, because this change adds the key (lead, 2026-12-06).
 
 Out of scope: the view, the docs page, the e2e step, the lock entry, the own list of an access token.
 

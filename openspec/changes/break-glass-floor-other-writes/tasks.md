@@ -6,8 +6,7 @@
 
 - [ ] 1.1 Write the failing conformance cases of the guard in pkg/store/storetest/break_glass_other_writes.go (NEW), run by every adapter: a revoke of the grant of a break-glass account that leaves one working account is refused with ErrNoWorkingBreakGlass; the same revoke when two stay passes; a revoke that does not lower the count passes below the floor; a revoke of a grant that is not a break-glass grant never counts. Check: `go test ./internal/store/sqlite/ -run BreakGlassOtherWrites -count=1` (NEW test) fails on main.
 - [ ] 1.2 Add the failing cases for RemovePasskey in pkg/mfa/mfatest/passkeys.go (extend): the removal of the last passkey of a break-glass account is refused when it leaves fewer than two working accounts, and the removal of a passkey of another person never counts. Check: `go test ./internal/store/sqlite/ -run Passkey -count=1` fails on main.
-- [ ] 1.3 Add a case to pkg/store/storetest/ipallow.go (extend): with one working break-glass account, a write of the key `ipAllowlist.namespace` through `setting.Store.Update` on the namespace scope passes and stores the list. The list holds no address of that account. This write replaces `SetNamespaceList`, which the change `ip-allowlists-namespace-key` removes. The guard does not count network reach. Add a second case with a counter fake. The fake is a `CountWorkingInScope` reader that reports a lower count after the write than before it (1, then 0, below FloorWorkingPaths). With the fake in place, the same write still passes and stores the list, and the fake records no call. Check: `go test ./internal/store/sqlite/ -run TestIPAllowlistConformance -count=1` passes once `ip-allowlists-namespace-key` is on main.
-- [ ] 1.4 Write the failing service test of the passkey removal in NEW file internal/mfasvc/break_glass_floor_test.go (the access handler calls its store directly, so it has no service layer) and the failing HTTP tests in NEW file internal/api/server/break_glass_floor_test.go: each of the two writes answers 409 with principal.no-working-break-glass and writes an audit entry. Check: `go test ./internal/api/server/ -run '^TestBreakGlassFloorOtherWrites$' -count=1` (own top-level test, NEW) fails on main.
+- [ ] 1.3 Write the failing service test of the passkey removal in NEW file internal/mfasvc/break_glass_floor_test.go (the access handler calls its store directly, so it has no service layer) and the failing HTTP tests in NEW file internal/api/server/break_glass_floor_test.go: each of the two writes answers 409 with principal.no-working-break-glass and writes an audit entry. Check: `go test ./internal/api/server/ -run '^TestBreakGlassFloorOtherWrites$' -count=1` (own top-level test, NEW) fails on main.
 
 ## 2. Build
 
@@ -19,7 +18,7 @@
 
 ## 3. Side effects (computed from main)
 
-- [ ] 3.1 Add the 409 answer with principal.no-working-break-glass to the two routes in the route table, then regenerate internal/api/apidesc/openapi.json (`go test ./pkg/dustpan -run TestAPIDescriptionGolden -update-api-description`) and the clients (`make clients-generate`). Never edit a generated file by hand. Check: the named files change in the same pull request. Confirmed by: the driver's gates.
+- [ ] 3.1 Confirm that the API description and the clients do not change. The route table declares 2xx answers only (`internal/api/apidesc/collect.go`, `Label.WithStatus`), and each route has one `default` error answer. Do not change the route table and do not regenerate a file. Check: `make clients-check` shows no change, and `rg -n 'principal.no-working-break-glass' internal/api/apidesc/openapi.json` finds the code in the error code list. Confirmed by: the driver's gates.
 
 ## 4. Definition of done
 
