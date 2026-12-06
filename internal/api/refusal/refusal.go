@@ -306,6 +306,10 @@ func clientKey(addr string) string {
 		return Clean(addr, maxSubjectBytes)
 	}
 
+	// Defense in depth: clientip.Of already reads an IPv4-mapped address as its
+	// IPv4 address. This line stays so that an address from another source
+	// cannot reach the prefix step in mapped form: every mapped IPv4 client
+	// would then share the one key ::/64. It does not rely on clientip.Of.
 	parsed = parsed.Unmap()
 	if parsed.Is4() {
 		return parsed.String()
