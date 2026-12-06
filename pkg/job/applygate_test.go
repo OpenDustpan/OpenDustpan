@@ -225,7 +225,8 @@ func (g *gateRig) write(t *testing.T, op string) error {
 	case "end":
 		rec := job.StepRecord{
 			Name: "apply", Token: 0, ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, Log: nil,
-			Earlier: nil,
+			Earlier:     nil,
+			CleanupMode: "",
 		}
 
 		return g.recorder.EndStepChecked(ctx, g.claim, rec, job.LogExpectation{Chunks: 0, SHA256: ""})

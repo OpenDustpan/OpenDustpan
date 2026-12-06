@@ -482,7 +482,8 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 						ReplacedBy: "", Matches: 0,
 						Replaces: "",
 					},
-					Earlier: nil,
+					Earlier:     nil,
+					CleanupMode: "",
 				}},
 				StateVersion: "sv-1",
 				Plan: &job.PlanRef{

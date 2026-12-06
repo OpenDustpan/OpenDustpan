@@ -79,7 +79,8 @@ Not in this change:
 ## Depends on
 
 - `130-138-launcher-steps-execution` (the step records and the step end).
-- Nothing else. Part 2 of `launcher-namespace-sweep` and the change `launcher-helper-socket` depend on this change.
+- Part 1 of `launcher-namespace-sweep`, for its task 2.18: the single reaper that tasks 2.9, 2.20 and 3.8 use. Until that task is on main, main has no reaper, and the kill path of this change has nothing to call.
+- Part 2 of `launcher-namespace-sweep` and the change `launcher-helper-socket` depend on this change.
 - Follow-up dependency (lead, 2026-12-06): the coordinator part of `launcher-coordinator-step-user` makes the Firecracker and gVisor coordinators pass `--step-uid` and `--step-gid`. It depends on the kill path of this change (task 3.8) on main (B2). Until it lands, no step runs as a step user in production (task 5.1).
 
 ## Usability

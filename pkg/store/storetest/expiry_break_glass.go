@@ -133,10 +133,28 @@ func testExpiryDisablesBreakGlassWithAnother(t *testing.T, s RevocationStore) {
 	revPrincipalDisabled(t, s, a)
 	revGrantRevoked(t, s, "grt-"+a)
 	revTokenRevoked(t, s, "tok-"+a)
+	revUpdatedAtIsDisabledAt(t, s, a)
 
 	entries := revExpiryEntries(t, s, a)
 	if len(entries) != 2 || entries[1].Outcome != audit.OutcomeSuccess || entries[1].Reason != "" {
 		t.Fatalf("entries of %s = %+v, want the creation and an expiry with the outcome success and no reason",
 			a, entries)
+	}
+}
+
+// revUpdatedAtIsDisabledAt fails the test when the principal id has an update
+// time other than its disable time. A disable changes the row, so both times
+// must be the same, as for DisablePrincipal.
+func revUpdatedAtIsDisabledAt(t *testing.T, s RevocationStore, id string) {
+	t.Helper()
+
+	got, err := s.GetPrincipal(t.Context(), id)
+	if err != nil {
+		t.Fatalf("get principal %q: %v", id, err)
+	}
+
+	if !got.UpdatedAt.Equal(got.DisabledAt) {
+		t.Fatalf("principal %q has updated at %v and disabled at %v, want the same time",
+			id, got.UpdatedAt, got.DisabledAt)
 	}
 }

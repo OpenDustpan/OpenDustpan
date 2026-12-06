@@ -108,7 +108,13 @@ type StepRecord struct {
 	Log *LogRef
 	// Earlier holds the older log versions of the step, oldest first.
 	Earlier []LogRef
+	// CleanupMode is how the launcher ended the processes that the step
+	// left. It is empty until the launcher reports a mode.
+	CleanupMode CleanupMode
 }
+
+// CleanupMode is how the launcher ends the processes that a step leaves.
+type CleanupMode string
 
 // LogVersionOf returns the log version with the ID version from the step
 // records of the phases of j, or nil. It finds the current version of a step

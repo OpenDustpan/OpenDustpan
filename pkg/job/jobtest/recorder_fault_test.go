@@ -163,8 +163,9 @@ func listJobBlobs(t *testing.T, h *jobtest.RecorderHarness) []string {
 func planClaim(a *job.Assignment) job.StepRecord {
 	return job.StepRecord{
 		Name: "plan", Token: a.Claim.Claim.Token, ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{},
-		Log:     nil,
-		Earlier: nil,
+		Log:         nil,
+		Earlier:     nil,
+		CleanupMode: "",
 	}
 }
 

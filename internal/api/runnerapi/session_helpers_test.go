@@ -192,7 +192,8 @@ func (f *sessionJobs) Get(_ context.Context, id job.ID) (job.Job, error) {
 
 		records = append(records, job.StepRecord{
 			Name: name, Token: 1, ExitCode: code, StartedAt: time.Time{}, FinishedAt: time.Time{}, Log: ref,
-			Earlier: nil,
+			Earlier:     nil,
+			CleanupMode: "",
 		})
 	}
 
@@ -305,8 +306,9 @@ func (f *sessionJobs) logJob(c job.PhaseClaim) job.Job {
 	for _, name := range names {
 		steps = append(steps, job.StepRecord{
 			Name: name, Token: c.Claim.Token, ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{},
-			Log:     f.logRef(name),
-			Earlier: nil,
+			Log:         f.logRef(name),
+			Earlier:     nil,
+			CleanupMode: "",
 		})
 	}
 

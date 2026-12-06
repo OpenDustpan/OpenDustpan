@@ -106,9 +106,10 @@ func testLogCapPhaseChunks(t *testing.T, h RecorderHarness) {
 	err := appendCapped(t, h, a, chunkOf{stepApply, 0, "y"}, caps)
 	wantCap(t, "a chunk above the phase chunk cap", err, job.LogCapPhaseChunks)
 
-	for _, r := range stepsOf(t, h, a) {
-		if r.Name == stepApply && r.Log != nil {
-			t.Fatalf("log of the step apply after the refusal = %+v; want none", r.Log)
+	steps := stepsOf(t, h, a)
+	for i := range steps {
+		if steps[i].Name == stepApply && steps[i].Log != nil {
+			t.Fatalf("log of the step apply after the refusal = %+v; want none", steps[i].Log)
 		}
 	}
 }
