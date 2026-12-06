@@ -114,10 +114,14 @@ Before the session exchange, a child of a separate step user SHALL create the ch
 
 ### Requirement: Step root and directory of each step
 
-The launcher SHALL create the step root `steps-` and 26 base32 characters of 128 `crypto/rand` bits on the memory volume. With a step user, the volume SHALL have mode 0711, and the root mode 1733 with the launcher as owner. It SHALL check type, owner and mode with `Lstat`, and refuse a link, with `ExitSandbox`. A step user child SHALL create `s-<index>` with `mkdirat`, mode 0700, index 0 to 9999, and refuse `EEXIST`. The launcher SHALL remove the empty root at the end.
+The launcher SHALL create the step root `steps-` and 26 base32 characters (128 `crypto/rand` bits) on the volume. With a step user, the volume SHALL have mode 0711 and owner 0 or the launcher, and the root mode 1733 with the launcher as owner. It SHALL check type, owner and mode with `Lstat`, and refuse a link, with `ExitSandbox`. A step user child SHALL create `s-<index>` with `mkdirat`, mode 0700, index 0 to 9999, and refuse `EEXIST`. The launcher SHALL remove the empty root at the end.
 
 #### Scenario: volume with read for others
 - **WHEN** the step user is `3000:3000` and `--secrets-dir` has mode 0755
+- **THEN** the launcher ends with `ExitSandbox` before the session exchange
+
+#### Scenario: volume owned by the step user
+- **WHEN** the step user is `3000:3000` and `--secrets-dir` has mode 0711 and owner 3000
 - **THEN** the launcher ends with `ExitSandbox` before the session exchange
 
 #### Scenario: step root with a wrong mode
@@ -150,7 +154,7 @@ At the end of each step, the launcher SHALL remove its directory. With a separat
 
 ### Requirement: Helper socket in the directory of a step
 
-A step user child SHALL bind `helper.sock` in `s-<index>`, set mode 0600 with `fchmodat`, and send the listener to the launcher with `SCM_RIGHTS` over its standard output. The launcher SHALL check `SO_DOMAIN`, `SO_TYPE`, `SO_ACCEPTCONN` and `getsockname`, else end with `ExitSandbox`. `EADDRINUSE` SHALL fail the step with no unlink. `--secrets-dir` SHALL have at most 55 bytes, else `ExitUsage`.
+A step user child SHALL bind `helper.sock` in `s-<index>`, set mode 0600 with `fchmodat`, and send the listener to the launcher with `SCM_RIGHTS` over its standard output. The launcher SHALL accept one message: payload `L` and one `SCM_RIGHTS` fd, no `MSG_CTRUNC`. It SHALL check the fd and the full `sun_path`, close each fd on refusal, and end with `ExitSandbox`. `EADDRINUSE` SHALL fail the step with no unlink. `--secrets-dir` SHALL have at most 55 bytes, else `ExitUsage`.
 
 #### Scenario: volume path too long
 - **WHEN** `run` gets a `--secrets-dir` of 56 bytes
@@ -159,6 +163,18 @@ A step user child SHALL bind `helper.sock` in `s-<index>`, set mode 0600 with `f
 #### Scenario: received descriptor is not a listener
 - **WHEN** the descriptor from the child is a socket that does not listen
 - **THEN** the launcher ends with `ExitSandbox`
+
+#### Scenario: node with a wrong mode after the bind
+- **WHEN** `fstatat` with `AT_SYMLINK_NOFOLLOW` shows that `helper.sock` is not a socket of the step UID with mode 0600
+- **THEN** the child ends with exit code 1, and the step fails
+
+#### Scenario: two descriptors
+- **WHEN** the message from the child holds two descriptors
+- **THEN** the launcher closes both and ends with `ExitSandbox`
+
+#### Scenario: abstract socket name
+- **WHEN** `getsockname` of the received socket gives an abstract name
+- **THEN** the launcher closes it and ends with `ExitSandbox`
 
 #### Scenario: third user connects
 - **WHEN** a process of a third UID connects to `helper.sock`
