@@ -61,10 +61,20 @@ func (q sqlTxQuerier) Read(ctx context.Context, s devstrip.Statement, args ...an
 		return devstrip.Rows{}, fmt.Errorf("query the staged file: %w", err)
 	}
 
+	// Defense in depth: the caller of Rows checks Err after its last Next. This
+	// check stays so that an error that the driver already holds when the query
+	// returns never reaches a caller that forgot to check; it does not rely on
+	// the check of the caller.
+	if rowsErr := rows.Err(); rowsErr != nil {
+		return devstrip.Rows{}, errors.Join(fmt.Errorf("query the staged file: %w", rowsErr), rows.Close())
+	}
+
 	return devstrip.Rows{
 		Next: rows.Next,
 		Scan: rows.Scan,
-		Err:  func() error { return rows.Err() },
+		// Defense in depth: this is the check of the caller, after its last Next.
+		// The check above, in Read, does not stand in for it.
+		Err: func() error { return rows.Err() },
 		Close: func() error {
 			return rows.Close()
 		},
