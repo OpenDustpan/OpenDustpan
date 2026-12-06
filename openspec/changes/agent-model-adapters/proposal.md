@@ -2,6 +2,8 @@
 version: 2
 ---
 
+Issue: #4812
+
 ## Why
 
 ADR 129 (accepted 2026-10-18, owner) says: "One adapter serves every server of its format." The model port of ADR 121 has no adapter on main: there is no `pkg/modeladapter`, and `agent.ConnectionSpec` is built by the change `agent-connection-document-and-secrets`. Without an adapter, a connection document is only data. The probe and the connect route cannot call a model. ADR 129 decision 24 also asks for an always-on secret filter, and no change builds it.

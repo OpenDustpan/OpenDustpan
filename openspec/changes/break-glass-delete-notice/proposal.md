@@ -62,7 +62,7 @@ Depends on:
   2. `WaitForLockWaiters(t, 2)` waits, with a limit of 1 minute and `t.Fatalf` on timeout.
   3. The release of the lock comes before `wg.Wait`.
 
-  With the fix, the first writer waits on the lock of `audit_entries`. The second writer waits on the lock of @server (`pg_advisory_xact_lock(418581342580)`). Without the lock of @server on the namespace delete, both writers wait on `audit_entries`. Both commit, and the row fails with "0 refused". This failure holds only while `DisableBreakGlassWithNotice` does not lock the namespace row.
+  With the fix, the first writer waits on the lock of `audit_entries`. The second writer waits on the lock of @server (`pg_advisory_xact_lock(418581342580)`). Without the lock of @server on the namespace delete, both writers wait on a lock. Both commit, and the row fails with "0 refused". This failure holds only while `DisableBreakGlassWithNotice` does not lock the namespace row.
 
 ## Usability
 

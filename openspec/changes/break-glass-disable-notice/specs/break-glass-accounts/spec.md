@@ -170,6 +170,7 @@ The principal service and the principal store SHALL refuse a disable of a break-
 - **AND** a restore replays the disable
 - **THEN** the restored outbox of the server scope holds exactly one notification of type `break-glass.disabled` for that account
 - **AND** the restored outbox of that namespace holds exactly one, with the scope ID of that namespace
+- **AND** each of the two notices has the attributes `restore.id`, `journal.id` and `namespace.id`
 
 #### Scenario: Restore replay without a restore ID
 

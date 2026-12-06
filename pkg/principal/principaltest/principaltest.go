@@ -91,6 +91,10 @@ func Run(t *testing.T, newStore Factory) {
 			test: testBreakGlassParallelDelete,
 		},
 		{
+			name: "parallel disables and namespace deletes of the last two break-glass persons of a namespace leave one",
+			test: testBreakGlassParallelNamespaceDelete,
+		},
+		{
 			name: "an update does not set or clear the break-glass flag",
 			test: testUpdateKeepsBreakGlassFlag,
 		},
