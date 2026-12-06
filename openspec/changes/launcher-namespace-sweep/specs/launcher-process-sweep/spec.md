@@ -52,7 +52,7 @@ The launcher SHALL start each step command in its own step session, with `Setsid
 
 ### Requirement: Namespace sweep as PID 1
 
-In mode `pid1`, after each step ends, also after a timeout or a cancel, the launcher SHALL first send `SIGKILL` to the process group of the step. It SHALL then check that `getpid()` is 1 and send `kill(-1, SIGKILL)`. It SHALL reap each zombie child and scan `/proc` again. It SHALL repeat these rounds until the scan lists no process other than the launcher and its helpers. The launcher SHALL NOT take the return value of `kill(-1)` as proof.
+In mode `pid1`, after each step ends, also after a timeout or a cancel, the launcher SHALL first send `SIGKILL` to the process group of the step. It SHALL then check that `getpid()` is 1 and send `kill(-1, SIGKILL)`. It SHALL reap each zombie child, scan `/proc` again, and repeat until the scan lists no process other than an exempt one. In part 1, the only exemption is the launcher. Part 2 adds the sweep helpers. The launcher SHALL NOT take the return value of `kill(-1)` as proof.
 
 #### Scenario: setsid escapee
 - **WHEN** a step starts a child that calls `setsid()` and keeps running, and the step ends
@@ -72,7 +72,7 @@ In mode `pid1`, after each step ends, also after a timeout or a cancel, the laun
 
 ### Requirement: Subreaper sweep
 
-In mode `subreaper`, after each step ends, the launcher SHALL first send `SIGKILL` to the process group of the step. It SHALL then walk `/proc` and signal each process whose parent is the launcher through a pidfd. It SHALL reap each zombie child, scan `/proc` again, and repeat until the launcher has no child other than its helpers. It SHALL NOT signal a process whose parent is another process. It SHALL NOT call `kill(-1)`.
+In mode `subreaper`, after each step ends, the launcher SHALL first send `SIGKILL` to the process group of the step. It SHALL then walk `/proc` and signal each process whose parent is the launcher through a pidfd. It SHALL reap each zombie child, scan `/proc` again, and repeat until the launcher has no child other than an exempt one. In part 1, the only exemption is the launcher. Part 2 adds the sweep helpers. It SHALL NOT signal a process of another parent. It SHALL NOT call `kill(-1)`.
 
 #### Scenario: setsid escapee in subreaper mode
 - **WHEN** the launcher is a subreaper and a step leaves a child that called `setsid()`
@@ -106,7 +106,7 @@ Before each scan of a sweep, the launcher SHALL prove that the scan can see the 
 - **WHEN** the launcher cannot read `/proc/self/mountinfo`, or it shows no `proc` mount at `/proc`
 - **THEN** the sweep fails with the reason `proc`
 
-#### Scenario: helper missing from the scan
+#### Scenario: helper missing from the scan (part 2)
 - **WHEN** a sweep helper runs as the step user, and the scan does not list its process ID with the start time that the launcher read after the start
 - **THEN** the sweep fails with the reason `proc`, and it does not take the empty scan as proof
 
@@ -120,7 +120,7 @@ Before each scan of a sweep, the launcher SHALL prove that the scan can see the 
 
 ### Requirement: Identity check of the walk
 
-The walk of `/proc`, in the launcher and in the sweep helper, SHALL open each target with `pidfd_open` and read its start time from `/proc/<pid>/stat` again. It SHALL send the signal with `pidfd_send_signal` only when the start time is the one of the scan. Else it SHALL send no signal, and the next round SHALL scan again.
+The walk of `/proc`, in the launcher and in the sweep helper (part 2), SHALL open each target with `pidfd_open` and read its start time from `/proc/<pid>/stat` again. It SHALL send the signal with `pidfd_send_signal` only when the start time is the one of the scan. Else it SHALL send no signal, and the next round SHALL scan again.
 
 #### Scenario: process ID reused during the walk
 - **WHEN** the scan reads process 77 with start time 1000, and after `pidfd_open` the stat file of process 77 gives start time 2000
@@ -252,7 +252,7 @@ The launcher SHALL start the sweep helper from the path `/proc/self/exe`, with `
 
 ### Requirement: Mode of the launcher binary
 
-The command `copy` SHALL write the launcher binary with mode 0711. So the step user can run the binary but cannot read it. The kernel then makes the helper not dumpable at its `execve`, before the helper calls `PR_SET_DUMPABLE` 0.
+The command `copy` SHALL write the launcher binary with mode 0711. So the step user can run the binary but cannot read it. The kernel then makes the sweep helper (part 2) not dumpable at its `execve`, before the helper calls `PR_SET_DUMPABLE` 0.
 
 #### Scenario: execute-only copy
 - **WHEN** `dustpan-launcher copy --dest <directory>` copies the binary
@@ -324,7 +324,7 @@ Each record of a killed process SHALL hold the process ID and the `comm` name on
 
 ### Requirement: Reap of orphans
 
-The launcher SHALL reap each zombie child before the new scan, only when no step command and no helper runs. It SHALL peek the process ID with `waitid(WNOWAIT)`, read `comm`, then reap that process ID. It SHALL reap the helper only after the scan that lists it. The scan SHALL NOT count a reaped zombie, and SHALL count a zombie of another parent. The zombie limit: while a step command or a helper runs, each zombie orphan counts against the process limit.
+The launcher SHALL reap each zombie child before the new scan, only when no step command and no helper (part 2) runs. It SHALL peek the process ID with `waitid(WNOWAIT)`, read `comm`, then reap that process ID. It SHALL reap the helper (part 2) only after the scan that lists it. The scan SHALL NOT count a reaped zombie, and SHALL count a zombie of another parent. The zombie limit: while a step command or a helper (part 2) runs, each zombie orphan counts against the process limit.
 
 #### Scenario: reaped zombie not counted
 - **WHEN** an orphan of the step is a zombie child of the launcher after the kill
@@ -334,7 +334,7 @@ The launcher SHALL reap each zombie child before the new scan, only when no step
 - **WHEN** an orphan of the step is a zombie child of the launcher
 - **THEN** the launcher gets its process ID with the peek, reads its `comm`, and then reaps that process ID only, and the record holds both values
 
-#### Scenario: no reap while a helper runs
+#### Scenario: no reap while a helper runs (part 2)
 - **WHEN** a zombie orphan is a child of the launcher while the sweep helper runs
 - **THEN** the launcher does not call `wait4(-1)` until the helper ends and the scan lists the helper
 
@@ -362,7 +362,7 @@ The guide and the start line of mode `subreaper` SHALL name each limit of the sw
 
 ### Requirement: Sweep failure in the audit
 
-The step end SHALL carry the reason of a failed sweep or a refused start in `sweepFailure`: `subreaper`, `survivor`, `cap-rounds`, `cap-time`, `proc` or `helper`. The server SHALL refuse an unknown value with 400. For an accepted step end with a reason, the server SHALL write the audit entry `runner.step.sweep-failed` with outcome failure before it answers. The stored entry SHALL hold the reason, the job and the step.
+The step end SHALL carry the reason of a failed sweep or a refused start in `sweepFailure`: `subreaper`, `survivor`, `cap-rounds`, `cap-time`, `proc` or `helper` (part 2). The server SHALL refuse an unknown value with 400. For an accepted step end with a reason, the server SHALL write the audit entry `runner.step.sweep-failed` with outcome failure before it answers. The stored entry SHALL hold the reason, the job and the step.
 
 #### Scenario: reason stored in the audit
 - **WHEN** a launcher sends a step end with `sweepFailure` `survivor`
