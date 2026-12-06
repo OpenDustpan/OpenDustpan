@@ -1629,13 +1629,6 @@ SELECT COUNT(*) FROM principals p
 JOIN local_users u ON u.principal_id = p.id
 WHERE p.break_glass = 1 AND u.password_hash <> '';
 
--- name: CountEnabledBreakGlassPrincipal :one
--- 1 when the principal is an enabled break-glass account of the
--- installation, so a write that changed no row of it was the refusal of the
--- last one.
-SELECT COUNT(*) FROM principals
-WHERE id = ? AND namespace = '' AND break_glass = 1 AND deleted_at_ms IS NULL AND disabled_at_ms IS NULL;
-
 -- name: CountEnabledBreakGlassTarget :one
 -- 1 when the principal is an enabled break-glass account, in any scope: the
 -- installation or one namespace.

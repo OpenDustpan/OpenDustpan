@@ -72,6 +72,10 @@ func (s *Store) UpdateNamespacePrincipal(
 func (s *Store) DeleteNamespacePrincipal(
 	ctx context.Context, id string, fence namespace.Fence, e audit.Entry,
 ) error {
+	// Defense in depth: inFencedAuditedTx checks the entry against the fence,
+	// and the fenced transaction checks the fence too. This check stays so
+	// that an empty namespace is refused before the transaction starts. It
+	// does not rely on those layers.
 	if err := principalFence(fence.Namespace, fence); err != nil {
 		return err
 	}
