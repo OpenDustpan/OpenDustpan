@@ -177,31 +177,10 @@ func (t *tokenizer) skipSpace() {
 // input. It returns the reason of the first problem.
 func (t *tokenizer) pairs(ids *idSet) StepUserReason {
 	for {
-		t.skipSpace()
-
-		key, ok := t.key()
-		if !ok {
-			return ReasonStepUserType
-		}
-
-		if reason := ids.claim(key); reason != StepUserOK {
+		if reason := t.pair(ids); reason != StepUserOK {
 			return reason
 		}
 
-		t.skipSpace()
-
-		if !t.eat(':') {
-			return ReasonStepUserType
-		}
-
-		t.skipSpace()
-
-		n, reason := t.number()
-		if reason != StepUserOK {
-			return reason
-		}
-
-		ids.set(key, n)
 		t.skipSpace()
 
 		if t.eat(',') {
@@ -218,6 +197,37 @@ func (t *tokenizer) pairs(ids *idSet) StepUserReason {
 
 		return ReasonStepUserType
 	}
+}
+
+// pair reads one "key": value pair.
+func (t *tokenizer) pair(ids *idSet) StepUserReason {
+	t.skipSpace()
+
+	key, ok := t.key()
+	if !ok {
+		return ReasonStepUserType
+	}
+
+	if reason := ids.claim(key); reason != StepUserOK {
+		return reason
+	}
+
+	t.skipSpace()
+
+	if !t.eat(':') {
+		return ReasonStepUserType
+	}
+
+	t.skipSpace()
+
+	n, reason := t.number()
+	if reason != StepUserOK {
+		return reason
+	}
+
+	ids.set(key, n)
+
+	return StepUserOK
 }
 
 // claim marks the key as seen. It refuses an unknown key and a key twice.
